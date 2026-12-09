@@ -115,7 +115,13 @@ fn every_compile_time_read_names_its_file_in_a_form_the_check_follows() {
     for package in members.iter() {
         let root = package_root(package);
         let built = build_environment(root);
+        // A member nested inside this one is its own package, read against its own build script.
+        let nested: Vec<&Path> =
+            members.iter().map(package_root).filter(|inner| *inner != root && inner.starts_with(root)).collect();
         for path in source::walk(root).rust_files {
+            if nested.iter().any(|inner| path.starts_with(inner)) {
+                continue;
+            }
             let Some(file) = RustSource::read(&path) else {
                 continue;
             };

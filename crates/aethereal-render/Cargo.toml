@@ -26,6 +26,8 @@ host = [
 # (ADR-0045), its encoder built natively and never for a browser.
 # What each tool takes and answers, and its spec, is built without it.
 tools = ["host", "aethereal-tools/host", "dep:aethereal-pace", "dep:aethereal-files", "dep:openh264"]
+# Synthetic resource-ID constructors for unit tests outside `aethereal-render`.
+testing = []
 
 # Writes PNGs of glyphs' distance fields, and of text drawn from them, for eyes to judge (ADR-0052).
 [[example]]

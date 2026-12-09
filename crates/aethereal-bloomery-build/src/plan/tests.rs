@@ -10,10 +10,20 @@ use sabi_contracts::{
     LinkDirectives, LinkInput, LinkOutcome, Module, Object, UnitIr, frame, unframe,
 };
 
+/// The framed object `bytes` of a prebuilt library.
+fn object(bytes: &[u8]) -> Vec<u8> {
+    frame(&Object(bytes.to_vec())).unwrap_or_default()
+}
+
+/// The framed program `bytes` of a prebuilt procedural macro.
+fn program(bytes: &[u8]) -> Vec<u8> {
+    frame(&Module(bytes.to_vec())).unwrap_or_default()
+}
+
 /// The framed one-library set of the sysroot's `core`.
 fn core_set() -> Vec<u8> {
     let mut core = library("core", b"core metadata");
-    core.code = LibraryCode::Objects { objects: vec![sabi_contracts::reference::<Object>(b"core object")] };
+    core.code = LibraryCode::Objects { objects: vec![sabi_contracts::reference::<Object>(&object(b"core object"))] };
     frame(&LibrarySet { libraries: vec![core] }).unwrap_or_default()
 }
 
@@ -238,14 +248,14 @@ fn prebuilt_of(library: Library) -> (Vec<u8>, PrebuiltLibrary) {
 }
 
 /// A plan of `app`, depending on the crate of the graph `lib_a` and on each prebuilt crate `prebuilt` names by its
-/// extern name, over a base layer of `core` and: `flate`, which was compiled against both versions of `miniz_oxide`;
-/// those two versions; the procedural macro `derive_it`; and a prebuilt `lib_a`, which the graph's shadows. Answers the
+/// extern name, over a base layer of `core`, with an object, and, each with its metadata: `flate`, which was compiled against both versions of `miniz_oxide`;
+/// those two versions; the procedural macro `derive_it`, with its program; and a prebuilt `lib_a`, which the graph's shadows. Answers the
 /// plan, or why it was not made, and every framed set the journal keeps.
 fn prebuilt_plan(prebuilt: &[(&'static str, &'static str)]) -> (Result<Plan, Failure>, BTreeMap<Digest, Vec<u8>>) {
     let mut flate = library("flate", b"flate metadata");
-    flate.code = LibraryCode::Objects { objects: vec![sabi_contracts::reference::<Object>(b"flate object")] };
+    flate.code = LibraryCode::Objects { objects: vec![sabi_contracts::reference::<Object>(&object(b"flate object"))] };
     let mut derive = library("derive_it", b"derive metadata");
-    derive.code = LibraryCode::ProcMacro { program: sabi_contracts::reference::<Module>(b"derive program") };
+    derive.code = LibraryCode::ProcMacro { program: sabi_contracts::reference::<Module>(&program(b"derive program")) };
     let libraries = [
         flate,
         library("miniz_oxide", b"miniz 0.8.9"),
@@ -253,9 +263,17 @@ fn prebuilt_plan(prebuilt: &[(&'static str, &'static str)]) -> (Result<Plan, Fai
         derive,
         library("lib_a", b"prebuilt lib_a"),
     ];
-    let mut journal = BTreeMap::from([(Digest::of(&core_set()), core_set())]);
+    let mut journal = BTreeMap::new();
     let mut entries = Vec::new();
-    let mut artifacts = vec![kept(&core_set())];
+    let mut artifacts = Vec::new();
+    let metadata: [&[u8]; 6] =
+        [b"core metadata", b"flate metadata", b"miniz 0.8.9", b"miniz 0.9.1", b"derive metadata", b"prebuilt lib_a"];
+    let metadata = metadata.map(|bytes| frame(&CrateMetadata(bytes.to_vec())).unwrap_or_default());
+    let framed = [core_set(), object(b"core object"), object(b"flate object"), program(b"derive program")];
+    for framed in framed.into_iter().chain(metadata) {
+        artifacts.push(kept(&framed));
+        journal.insert(Digest::of(&framed), framed);
+    }
     for library in libraries {
         let (set, entry) = prebuilt_of(library);
         artifacts.push(kept(&set));
@@ -386,4 +404,79 @@ fn a_prebuilt_dependency_must_name_exactly_one_prebuilt_crate_the_graph_does_not
         assert_eq!(failure.crate_name, "app");
         assert!(failure.detail.contains(why), "{prebuilt:?}: {}", failure.detail);
     }
+}
+
+/// The closure of `root` in `plan`'s store, each member still in the journal filled from `kept` first.
+fn closure(plan: &mut Plan, kept: &BTreeMap<Digest, Vec<u8>>, root: Digest) -> BTreeSet<Digest> {
+    loop {
+        match plan.store().closure(root) {
+            Ok(closure) => return closure,
+            Err(Unready::Fetch(fetch)) => {
+                for blob in fetch {
+                    let bytes = kept.get(&blob.sabi_digest).unwrap_or_else(|| panic!("kept: {}", blob.sabi_digest));
+                    plan.store_mut().fill(blob.sabi_digest, bytes.clone()).unwrap_or_else(|error| panic!("{error}"));
+                }
+            }
+            Err(Unready::Broken(detail)) => panic!("the closure is whole: {detail}"),
+        }
+    }
+}
+
+#[test]
+fn an_analysis_reads_no_prebuilt_object_and_a_link_reads_those_it_links() {
+    // Catches the sysroot's and the prebuilt crates' objects left in what a crate is compiled against, which every
+    // analysis would read from the journal, hash, and lay out in its store for nothing, a procedural macro's program
+    // stripped with them, which the analysis runs, and objects stripped from a link, which would then miss symbols.
+    let (plan, kept) = prebuilt_plan(&[("flate", "flate"), ("derive", "derive_it")]);
+    let mut plan = plan.unwrap_or_else(|failure| panic!("the plan is made: {failure:?}"));
+    let (core_object, flate_object) = (Digest::of(&object(b"core object")), Digest::of(&object(b"flate object")));
+    let derive_program = Digest::of(&program(b"derive program"));
+
+    let first = advance(&mut plan, &kept);
+    let analysis = compiled(&mut plan, "lib_a", &[], Vec::new());
+    answer(&mut plan, &first.ready[0], &analysis);
+    let second = advance(&mut plan, &kept);
+    assert_eq!(named(&second.ready), [(BuildStage::Analyse, "app", "app")]);
+    for step in [&first.ready[0], &second.ready[0]] {
+        let read = closure(&mut plan, &kept, step.input);
+        assert!(!read.contains(&core_object) && !read.contains(&flate_object), "{} reads no object", step.crate_name);
+        assert!(read.contains(&derive_program), "{} runs the procedural macro", step.crate_name);
+    }
+
+    let set = plan
+        .store()
+        .kind(input::<AnalyseInput>(&plan, &second.ready[0]).libraries)
+        .unwrap_or_else(|_| panic!("the set is held"));
+    let linked: Vec<u32> = ["core", "flate", "lib_a"]
+        .iter()
+        .filter_map(|name| set.libraries.iter().position(|library| library.crate_name == *name))
+        .filter_map(|position| u32::try_from(position).ok())
+        .collect();
+    let analysis = compiled(&mut plan, "app", &[], linked);
+    answer(&mut plan, &second.ready[0], &analysis);
+    let third = advance(&mut plan, &kept);
+    assert_eq!(named(&third.ready), [(BuildStage::Link, "app", "app")]);
+    let read = closure(&mut plan, &kept, third.ready[0].input);
+    assert!(read.contains(&core_object) && read.contains(&flate_object), "the link reads the objects it links");
+}
+
+#[test]
+fn every_prebuilt_set_still_in_the_journal_is_named_to_fetch_at_once() {
+    // Catches a set of libraries that stops at the first set still in the journal, which reads a base layer of many
+    // prebuilt crates one round trip at a time, and a shadowed prebuilt crate read though no crate is compiled
+    // against it.
+    let (plan, kept) = prebuilt_plan(&[]);
+    let mut plan = plan.unwrap_or_else(|failure| panic!("the plan is made: {failure:?}"));
+
+    let advanced = plan.advance();
+    let fetched: BTreeSet<Digest> = advanced.fetch.iter().map(|blob| blob.sabi_digest).collect();
+    let (_, shadowed) = prebuilt_of(library("lib_a", b"prebuilt lib_a"));
+    let sets: BTreeSet<Digest> = kept
+        .iter()
+        .filter(|(digest, framed)| **digest != shadowed.set && unframe::<LibrarySet>(framed).is_ok())
+        .map(|(digest, _)| *digest)
+        .collect();
+    assert!(advanced.ready.is_empty());
+    assert_eq!(sets.len(), 5, "`core`, `flate`, two `miniz_oxide`, and `derive_it`");
+    assert_eq!(fetched, sets);
 }

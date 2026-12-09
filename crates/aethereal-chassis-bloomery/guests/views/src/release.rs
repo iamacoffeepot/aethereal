@@ -26,8 +26,12 @@ pub const BRANCH_PREFIX: &str = "branch/";
 /// The head pointing at the active [`ReactorSet`] (ADR-0065).
 pub const ACTIVE_REACTORS: Head<ReactorSet> = Head::new(Symbol::new("reactors/active"));
 
-/// The screen map key under which Bloomery's bundled shell guest (`VoidBackdrop` + `Desk`) is recorded in [`Release`].
+/// The screen map key under which Bloomery's bundled shell guest (`Desk`) is recorded in [`Release`].
 pub const DEFAULT_SHELL_SCREEN: &str = "bloomery";
+
+/// The screen map key under which Bloomery's bundled back layer (`VoidBackdrop`), a guest module of its own, is recorded
+/// in [`Release`].
+pub const BACKDROP_SCREEN: &str = "backdrop";
 
 /// The program map key under which Bloomery's bundled tree tools (`list_tree`, `read_file`, `edit_file`, `diff_trees`)
 /// are recorded in [`Release::programs`].

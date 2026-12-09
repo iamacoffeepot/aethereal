@@ -16,7 +16,9 @@ pub struct WasiSettings {
     /// The most requests waiting for a run at once: one past it is answered busy.
     #[flag]
     pub most_queued_runs: u32,
-    /// The most fuel a run is given, and what a run that names none is given.
+    /// The most fuel a run is given, and what a run that names none is given; 0 runs every module unmetered, its
+    /// executor compiling no fuel checks, so a run is bounded by its memory, stack, and output alone, and a request
+    /// naming fuel is refused.
     #[flag]
     pub most_fuel: u64,
     /// The most bytes a run's linear memory grows to.
@@ -69,9 +71,6 @@ impl WasiSettings {
         if self.most_concurrent_runs == 0 {
             return Err(Unfit::Zero("most_concurrent_runs"));
         }
-        if self.most_fuel == 0 {
-            return Err(Unfit::Zero("most_fuel"));
-        }
         if self.memory_limit_bytes == 0 {
             return Err(Unfit::Zero("memory_limit_bytes"));
         }
@@ -103,7 +102,7 @@ pub struct WasiConfig {
     pub most_concurrent_runs: u32,
     /// The most requests waiting for a run at once.
     pub most_queued_runs: u32,
-    /// The most fuel a run is given.
+    /// The most fuel a run is given, or 0 when runs are unmetered.
     pub most_fuel: u64,
     /// The most bytes a run's linear memory grows to.
     pub memory_limit_bytes: u64,
@@ -116,24 +115,49 @@ pub struct WasiConfig {
 }
 
 impl WasiConfig {
+    /// The fuel a run that names none is given: none when the root runs every module unmetered.
+    const fn fuel(&self) -> Option<u64> {
+        if self.most_fuel == 0 {
+            None
+        } else {
+            Some(self.most_fuel)
+        }
+    }
+
+    /// The fuel `asked` of a request, which the root holds a run to when it meters fuel and `asked` is within it.
+    fn metered(&self, asked: u64) -> Result<u64, Str> {
+        if self.most_fuel == 0 {
+            return Err(text!("the run asks {asked} fuel, but runs are unmetered and held to no fuel"));
+        }
+        if asked > self.most_fuel {
+            return Err(text!("the run asks {asked} fuel, past the {} a run is given", self.most_fuel));
+        }
+
+        Ok(asked)
+    }
+
     /// The bounds a run asking `limits` is held within: the root's own when it names none.
+    ///
+    /// Fuel is metered only when the root meters it: a root of `most_fuel` 0 runs every module unmetered, and a
+    /// request naming fuel of it is refused rather than run unmetered, as its executor compiled no fuel checks to
+    /// hold the run to it; a metered root gives a request naming no fuel its `most_fuel`.
     ///
     /// # Errors
     ///
-    /// Why the limits are refused: one past the root's, or a memory of no bytes.
+    /// Why the limits are refused: one past the root's, fuel named of an unmetered root, or a memory of no bytes.
     pub fn bounds(&self, limits: Option<&WasiLimits>) -> Result<RunBounds, Str> {
         let Some(&WasiLimits { fuel, memory_limit_bytes, max_wasm_stack_bytes, most_output_bytes }) = limits else {
             return Ok(RunBounds {
-                fuel: self.most_fuel,
+                fuel: self.fuel(),
                 memory_limit_bytes: self.memory_limit_bytes,
                 most_stream_bytes: self.most_stream_bytes,
                 most_output_bytes: self.most_output_bytes,
             });
         };
-        let fuel = fuel.unwrap_or(self.most_fuel);
-        if fuel > self.most_fuel {
-            return Err(text!("the run asks {fuel} fuel, past the {} a run is given", self.most_fuel));
-        }
+        let fuel = match fuel {
+            Some(asked) => Some(self.metered(asked)?),
+            None => self.fuel(),
+        };
         if !(1..=self.memory_limit_bytes).contains(&memory_limit_bytes) {
             return Err(text!(
                 "the run asks a memory of {memory_limit_bytes} bytes, outside 1 to {}",
@@ -162,8 +186,8 @@ impl WasiConfig {
 /// The bounds one run is held within, as the root resolved them from its request and its own (ADR-0071).
 #[derive(Plain, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RunBounds {
-    /// The fuel it burns before it faults.
-    pub fuel: u64,
+    /// The fuel it burns before it faults, or none when it runs unmetered.
+    pub fuel: Option<u64>,
     /// The most bytes its linear memory grows to.
     pub memory_limit_bytes: u64,
     /// The most bytes each of its standard streams keeps.
@@ -211,33 +235,54 @@ mod tests {
         assert_eq!(
             asking(Some(7), 1 << 16, 1, Some(0)),
             Ok(RunBounds {
-                fuel: 7,
+                fuel: Some(7),
                 memory_limit_bytes: 1 << 16,
                 most_stream_bytes: config.most_stream_bytes,
                 most_output_bytes: 0,
             })
         );
         let unnamed = asking(None, memory, stack, None);
-        assert_eq!(unnamed.map(|bounds| (bounds.fuel, bounds.most_output_bytes)), Ok((config.most_fuel, output)));
+        assert_eq!(unnamed.map(|bounds| (bounds.fuel, bounds.most_output_bytes)), Ok((Some(config.most_fuel), output)));
         assert_eq!(config.bounds(None).map(|bounds| bounds.memory_limit_bytes), Ok(memory));
+    }
+
+    #[test]
+    fn an_unmetered_root_runs_unmetered_and_refuses_a_request_naming_fuel() {
+        // Catches a `most_fuel` of 0 handed to a run as a fuel of 0, which traps on its first block, a request that
+        // names fuel let through to an executor that compiled no fuel checks, and so ran unbounded while the asker
+        // believed it bounded, and a request naming none given anything but no fuel.
+        let unmetered = WasiSettings { most_fuel: 0, ..WasiSettings::default() };
+        let config = unmetered.config().unwrap_or_else(|unfit| panic!("an unmetered root fits: {unfit}"));
+        let asking = |fuel| {
+            config.bounds(Some(&WasiLimits {
+                fuel,
+                memory_limit_bytes: config.memory_limit_bytes,
+                max_wasm_stack_bytes: config.max_wasm_stack_bytes,
+                most_output_bytes: None,
+            }))
+        };
+        assert_eq!(config.bounds(None).map(|bounds| bounds.fuel), Ok(None));
+        assert_eq!(asking(None).map(|bounds| bounds.fuel), Ok(None));
+        assert!(asking(Some(1)).is_err());
     }
 
     #[test]
     fn a_zero_bound_the_root_reads_is_refused() {
         // Catches a root that begins able to run nothing; a queue of none, which runs only what finds a free slot,
-        // streams kept empty, and runs that may write nothing are choices a host may make.
+        // streams kept empty, runs that may write nothing, and runs unmetered, bounded by their memory, stack, and
+        // output alone, are choices a host may make.
         let zero = |change: fn(&mut WasiSettings)| {
             let mut settings = WasiSettings::default();
             change(&mut settings);
             settings.config()
         };
         assert_eq!(zero(|settings| settings.most_concurrent_runs = 0), Err(Unfit::Zero("most_concurrent_runs")));
-        assert_eq!(zero(|settings| settings.most_fuel = 0), Err(Unfit::Zero("most_fuel")));
         assert_eq!(zero(|settings| settings.memory_limit_bytes = 0), Err(Unfit::Zero("memory_limit_bytes")));
         assert_eq!(zero(|settings| settings.max_wasm_stack_bytes = 0), Err(Unfit::Zero("max_wasm_stack_bytes")));
         assert_eq!(zero(|settings| settings.most_compiled_modules = 0), Err(Unfit::Zero("most_compiled_modules")));
         assert!(zero(|settings| settings.most_queued_runs = 0).is_ok());
         assert!(zero(|settings| settings.most_stream_bytes = 0).is_ok());
         assert!(zero(|settings| settings.most_output_bytes = 0).is_ok());
+        assert!(zero(|settings| settings.most_fuel = 0).is_ok());
     }
 }

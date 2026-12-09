@@ -22,8 +22,8 @@ pub use desk::{
     ScreenOf, Stroke, WORKSPACE_SLOT, format_attachment_badge, format_desk_prompt,
 };
 pub use release::{
-    ACTIVE_REACTORS, BRANCH_PREFIX, DEFAULT_SHELL_SCREEN, DEPLOYED_SOURCE, MAIN_SOURCE, RELEASE_HEAD, Release,
-    TREE_PROGRAMS_KEY, UPSTREAM_SOURCE,
+    ACTIVE_REACTORS, BACKDROP_SCREEN, BRANCH_PREFIX, DEFAULT_SHELL_SCREEN, DEPLOYED_SOURCE, MAIN_SOURCE, RELEASE_HEAD,
+    Release, TREE_PROGRAMS_KEY, UPSTREAM_SOURCE,
 };
 pub use version::{ReleaseVersion, VersionError};
 pub use view::{GenesisQuery, GenesisSnapshot, GenesisView};

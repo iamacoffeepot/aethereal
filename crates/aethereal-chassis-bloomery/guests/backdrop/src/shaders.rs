@@ -406,19 +406,22 @@ fn shade(between: Between) -> @location(0) vec4<f32> {
 }
 ";
 
-/// Builds the `128` × `6` `R8` semantic vocabulary texture for the ocean swell layers.
+/// The semantic vocabulary of the ocean swell layers, one line a row of the word bank, from the sky to the deep.
+pub const WORD_BANK_ROWS: &str = concat!(
+    "   mist    air    horizon    still    void    hush    drift    sky    breath    vapor    open    calm   \n",
+    " foam  spray  crest  spume  break  curl  froth  whitecap  splash  lip  feather  mist  foam  crest  spray \n",
+    " ripple  current  flow  stream  glide  drift  surface  shimmer  channel  race  run  thread  water  flow  \n",
+    " swell  wave  surge  roll  sweep  undulate  curve  tide  crest  heave  billow  rib  grain  woodblock  wave\n",
+    " eddy  whirl  vortex  spiral  coil  turn  twist  swirl  wake  curl  gyre  spin  eddy  spiral  whirl  coil\n",
+    " DEEP  TROUGH  UNDERTOW  HOLLOW  SHADOW  ABYSS  DARK  SWELL  WEIGHT  DEPTH  SURGE  UNDER  TROUGH  SHADOW ",
+);
+
+/// Builds the `128` × `6` `R8` semantic vocabulary texture for the ocean swell layers: each row of [`WORD_BANK_ROWS`]
+/// repeated across the texture's width.
 #[must_use]
 pub fn word_bank_pixels() -> Vec<u8> {
-    let rows: [&str; 6] = [
-        "   mist    air    horizon    still    void    hush    drift    sky    breath    vapor    open    calm   ",
-        " foam  spray  crest  spume  break  curl  froth  whitecap  splash  lip  feather  mist  foam  crest  spray ",
-        " ripple  current  flow  stream  glide  drift  surface  shimmer  channel  race  run  thread  water  flow  ",
-        " swell  wave  surge  roll  sweep  undulate  curve  tide  crest  heave  billow  rib  grain  woodblock  wave",
-        " eddy  whirl  vortex  spiral  coil  turn  twist  swirl  wake  curl  gyre  spin  eddy  spiral  whirl  coil",
-        " DEEP  TROUGH  UNDERTOW  HOLLOW  SHADOW  ABYSS  DARK  SWELL  WEIGHT  DEPTH  SURGE  UNDER  TROUGH  SHADOW ",
-    ];
     let mut pixels = vec![b' '; (WORD_BANK_WIDTH * WORD_BANK_HEIGHT) as usize];
-    for (row_index, text) in rows.iter().enumerate() {
+    for (row_index, text) in WORD_BANK_ROWS.lines().enumerate() {
         let bytes = text.as_bytes();
         for column in 0..WORD_BANK_WIDTH as usize {
             pixels[row_index * WORD_BANK_WIDTH as usize + column] = bytes[column % bytes.len()];

@@ -243,7 +243,7 @@ fn a_run_hands_its_input_store_and_bounds_to_the_executor_and_answers_what_it_le
     let bounds = from_bytes::<RunBounds>(&read(&mut harness, &stdout), &mut Budget::new(1 << 10))?;
     let most_stream_bytes = WasiSettings::default().most_stream_bytes;
     let expected =
-        RunBounds { fuel: 1_000, memory_limit_bytes: 1 << 20, most_stream_bytes, most_output_bytes: 1 << 12 };
+        RunBounds { fuel: Some(1_000), memory_limit_bytes: 1 << 20, most_stream_bytes, most_output_bytes: 1 << 12 };
     assert_eq!(bounds, expected);
     assert!(read(&mut harness, &stderr).is_empty());
 
@@ -353,8 +353,8 @@ fn the_kinds_are_the_same_with_and_without_host() {
     // Tripwire: the ids of the root's name and its state's layout, and of its request and answer, the same with and
     // without `host`.
     let id = |kind: KindId| u64::from_le_bytes(kind.plain_bytes());
-    assert_eq!(id(KindId::of::<Wasi>()), 0xb4aa_f865_7b12_8b18);
+    assert_eq!(id(KindId::of::<Wasi>()), 0x1bf6_95d1_c80b_21bc);
     assert_eq!(id(KindId::of::<RunWasi>()), 0x2001_2f45_5e37_16ff);
     assert_eq!(id(KindId::of::<WasiRan>()), 0x362f_9856_4655_8995);
-    assert_eq!(id(KindId::of::<ExecuteWasi>()), 0x98e4_9422_da98_3616);
+    assert_eq!(id(KindId::of::<ExecuteWasi>()), 0x76e2_b139_9d26_802b);
 }

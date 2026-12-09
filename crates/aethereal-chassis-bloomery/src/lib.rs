@@ -4,7 +4,8 @@
 //!
 //! Both [`VoidBackdrop`] (`PinLayer::Back`) and [`Desk`] (`PinLayer::Top`) are bundled as hot-reloadable default WASM
 //! guests on `CorkBoard<(VoidBackdrop, Desk)>` (ADR-0054), so the shell itself can be refined live in place without
-//! restarting the window:
+//! restarting the window. Each is a module of its own: the backdrop is its own crate, `aethereal-bloomery-backdrop`,
+//! re-exported here, so editing one rebuilds and reloads it alone (ADR-0071):
 //!
 //! ```text
 //! CorkBoard<(VoidBackdrop, Desk)>
@@ -16,15 +17,14 @@
 
 #![forbid(unsafe_code)]
 
-mod backdrop;
 mod desk;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod runtime;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
-pub use backdrop::VoidBackdrop;
+pub use aethereal_bloomery_backdrop::{BackdropFocus, BackdropStyle, MapperStyle, SetBackdropStyle, VoidBackdrop};
 pub use desk::{Activity, Desk, DeskRequested, DeskState, PickPin, Placement, Stroke, Submission, Visibility};
 
 #[cfg(aethereal_guest)]
-aethereal_actor::guest!(VoidBackdrop, Desk);
+aethereal_actor::guest!(Desk);

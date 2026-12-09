@@ -76,6 +76,12 @@ impl SabiStore {
         Ok(())
     }
 
+    /// Holds `framed` under `digest` when the caller already verified `Digest::of(&framed) == digest` (such as from
+    /// the driver's active base-layer cache).
+    pub fn seed_verified(&mut self, digest: Digest, framed: Vec<u8>) {
+        self.entries.insert(digest, Held::Bytes(framed));
+    }
+
     /// Whether the store knows of `digest`, held or kept.
     #[must_use]
     pub fn knows(&self, digest: Digest) -> bool {

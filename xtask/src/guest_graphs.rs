@@ -2,8 +2,8 @@
 //!
 //! Checked in xtask's suite beside [`crate::kind_names`], as a change to any manifest can add the edge.
 //!
-//! A guest is built for wasm32 apart from the workspace, which excludes it (`guests/…`), and runs inside its host's
-//! instance: what it links of a capability crate is that crate's kinds and the actor types it addresses, never what
+//! A guest is built for wasm32 apart from the workspace, which excludes it (`guests/…`), or, as Bloomery's backdrop,
+//! by its own build script as a member of it that builds itself, and runs inside its host's instance: what it links of a capability crate is that crate's kinds and the actor types it addresses, never what
 //! runs them. A crate gates what runs behind its `host` feature, its runnable actors among it (`#[actor(run(with =
 //! "host"))]`), so a guest that turned `host` on would link the GPU, the agents, or the stack it can never open, and
 //! the substrate is the engine a guest's host is. Neither builds into a guest whatever else changes.
@@ -60,16 +60,22 @@ fn a_guest_s_graph_holds_the_features_its_edges_turn_on() {
     assert!(reactor.is_some_and(|features| !features.contains("default")), "and not the reactor's defaults");
 }
 
-/// The directory of each guest: each path the root manifest's `exclude` lists under a `guests` directory.
+/// The directory of each guest: each path the root manifest's `exclude` or `members` lists under a `guests` directory.
 fn guests(workspace: &Path) -> Vec<PathBuf> {
     let root = manifest(workspace);
-    let excluded = root.get("workspace").and_then(|workspace| workspace.get("exclude")).and_then(Value::as_array);
-    let Some(excluded) = excluded else {
-        panic!("the root manifest excludes its guests from the workspace");
+    let listed = |key: &str| {
+        root.get("workspace")
+            .and_then(|workspace| workspace.get(key))
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
     };
+    let excluded = listed("exclude");
+    assert!(!excluded.is_empty(), "the root manifest excludes its guests from the workspace");
 
     excluded
         .iter()
+        .chain(&listed("members"))
         .filter_map(Value::as_str)
         .filter(|path| path.contains("/guests/"))
         .map(|path| workspace.join(path))

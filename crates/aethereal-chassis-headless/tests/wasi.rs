@@ -358,6 +358,34 @@ fn a_run_past_its_fuel_or_memory_and_one_that_traps_each_fault_for_their_own_rea
 }
 
 #[test]
+fn an_unmetered_root_runs_past_what_fuel_would_bound_and_a_metered_one_stops_it() -> Result<(), Unheard> {
+    // Catches an unmetered root whose executor still compiles fuel checks, so its stores, given no fuel, trap at once,
+    // a request naming fuel run unbounded by an unmetered root, and a metered root no longer stopping a long run.
+    let counting = module(
+        &[],
+        "(local $i i32) (loop $again (local.set $i (i32.add (local.get $i) (i32.const 1))) \
+         (br_if $again (i32.lt_u (local.get $i) (i32.const 1000000))))",
+    );
+    let fueled = WasiLimits {
+        fuel: Some(100_000),
+        memory_limit_bytes: 1 << 20,
+        max_wasm_stack_bytes: 1 << 16,
+        most_output_bytes: None,
+    };
+    let mut unmetered = engine(WasiSettings { most_fuel: 0, ..settings() })?;
+    let mut metered = engine(WasiSettings { most_fuel: 100_000, ..settings() })?;
+
+    let counted = Run::of(&counting).ran(&mut unmetered)?;
+    assert_eq!(left(&mut unmetered, counted).exit_code, 0);
+    let refused = Run { limits: Some(fueled), ..Run::of(&counting) }.ran(&mut unmetered)?;
+    assert_eq!(reason(&refused), WasiFaultReason::LimitsRefused);
+    let spent = Run::of(&counting).ran(&mut metered)?;
+    assert_eq!(reason(&spent), WasiFaultReason::FuelExhausted);
+
+    Ok(())
+}
+
+#[test]
 fn a_module_that_imports_outside_preview_1_or_lacks_its_exports_is_refused() -> Result<(), Unheard> {
     // Catches a module handed anything of the host's beside preview 1, an import of a name preview 1 does not have
     // left to fail as it instantiates, and a module run with no `_start` or no memory to answer its calls in.

@@ -3,27 +3,26 @@
 //! ADR-0071).
 
 mod cache;
+mod engine;
 mod module;
 mod run;
 
 pub use cache::{MOST_CACHED_MODULES, default_wasi_cache_dir};
 
-use crate::wasm::{Allocation, Modules, Unstarted, engine, memory_bound, wasm_stack_bound, worker_stack};
+use crate::wasm::{Modules, Unstarted, memory_bound, wasm_stack_bound, worker_stack};
 use crate::{Headless, WorkerStack};
 use aethereal_actor::Service;
 use aethereal_data::text;
 use aethereal_substrate::{Bootstrap, Bootstrapping, Serves, Unbuilt};
 use aethereal_wasi::{Wasi, WasiExecutor, WasiFaultReason, WasiOutcome, WasiRun, WasiSettings, begin_wasi};
 use cache::DiskCache;
+use engine::{WHAT, wasi_engine};
 use run::World;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread;
 use wasmtime::{Engine, InstancePre, Linker};
-
-/// What this executor is called, in what its host says of it.
-const WHAT: &str = "wasi";
 
 /// The WASI root on the headless host, as [`bootstrap_wasi`] stands it up on every native host (ADR-0071).
 impl Bootstrap<Headless> for Wasi {
@@ -81,7 +80,8 @@ pub struct WasmWasiExecutor {
 
 impl WasmWasiExecutor {
     /// An executor sized from `settings`: each memory of at most `memory_limit_bytes`, each run's WebAssembly stack
-    /// `max_wasm_stack_bytes` deep, and room for `most_compiled_modules` modules.
+    /// `max_wasm_stack_bytes` deep, room for `most_compiled_modules` modules, and fuel compiled into each module only
+    /// when `most_fuel` is not 0, on an engine of its own (`wasi_engine`).
     ///
     /// # Errors
     ///
@@ -89,7 +89,7 @@ impl WasmWasiExecutor {
     pub fn new(settings: &WasiSettings) -> Result<Self, Unstarted> {
         let most_memory_bytes = memory_bound(settings.memory_limit_bytes);
         let engine =
-            engine(WHAT, most_memory_bytes, wasm_stack_bound(settings.max_wasm_stack_bytes), Allocation::OnDemand)?;
+            wasi_engine(settings.most_fuel > 0, most_memory_bytes, wasm_stack_bound(settings.max_wasm_stack_bytes))?;
         let mut linker = Linker::new(&engine);
         sabi_wasi::link(&mut linker).map_err(|error| Unstarted::new(WHAT, format!("{error:#}")))?;
         let most_modules = usize::try_from(settings.most_compiled_modules).ok().and_then(NonZeroUsize::new);

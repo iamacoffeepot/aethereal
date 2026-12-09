@@ -147,6 +147,15 @@ pub struct ProgramId {
     pub(crate) id: u64,
 }
 
+#[cfg(feature = "testing")]
+impl ProgramId {
+    /// Constructs a synthetic identifier for unit tests outside `aethereal-render`.
+    #[must_use]
+    pub const fn for_test(id: u64) -> Self {
+        Self { id }
+    }
+}
+
 /// What the renderer answers [`CreateProgram`] with.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.render.programmed")]

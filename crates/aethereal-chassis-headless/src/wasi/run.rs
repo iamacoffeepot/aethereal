@@ -1,5 +1,5 @@
 //! One run of a WASI module: its world laid out in memory over the blobs it was handed, its instance in a store of its
-//! own within its fuel and memory, and what it left read back once it ends (ADR-0071).
+//! own within its fuel, when it is metered, and its memory, and what it left read back once it ends (ADR-0071).
 
 use super::module::START;
 use crate::wasm::{HaltReason, Limiter, halt};
@@ -42,7 +42,10 @@ pub fn run(engine: &Engine, module: &InstancePre<World>, run: &WasiRun<'_>, most
     let mut store =
         Store::new(engine, World { wasi, limiter: Limiter::new(memory_limit_bytes.min(most_memory_bytes)) });
     store.limiter(|world| &mut world.limiter);
-    if let Err(error) = store.set_fuel(run.bounds.fuel) {
+    // An unmetered run's engine compiled no fuel checks, and its store takes none.
+    if let Some(fuel) = run.bounds.fuel
+        && let Err(error) = store.set_fuel(fuel)
+    {
         return fault(WasiFaultReason::ExecutionFailed, text!("the run's fuel was not set: {error}"));
     }
 
