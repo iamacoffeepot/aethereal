@@ -17,7 +17,8 @@
 //! reaction, yielding a [`ReactorStep`] each time it waits for a read or a query; a [`ViewGuest`](guest::ViewGuest) or
 //! a [`ReactorGuest`](guest::ReactorGuest) drives them from the bytes a host hands in, behind the exports the macros
 //! write for WebAssembly, beside the [`VIEW_SECTION_NAME`] or [`REACTOR_SECTION_NAME`] section declaring each. A host
-//! reads those back with [`read_view_manifest`] and [`read_reactor_manifest`].
+//! reads those back with [`read_view_manifest`] and [`read_reactor_manifest`], and writes and reads a view's
+//! queries and answers as they cross its module with [`to_bare`] and [`from_bare`].
 //!
 //! The crate's core depends on the data, journal, and program crates' vocabulary alone, without the actor runtime, so a
 //! view's or a reactor's module builds from them with only `guest`. Its `host` feature, on by default, adds the host's
@@ -60,6 +61,7 @@ pub use contract::{
 pub use event::{
     ReactorAdvanced, ReactorFault, ReactorFaultReason, ReactorRef, ReactorSet, ViewFault, ViewFaultReason, ViewRef,
 };
+pub use exchange::{from_bare, to_bare};
 pub use fold::{Cursors, FoldError};
 #[cfg(feature = "host")]
 pub use host::{

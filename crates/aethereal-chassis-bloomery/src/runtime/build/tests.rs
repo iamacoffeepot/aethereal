@@ -1,16 +1,19 @@
 //! Bloomery's Sabi build: `BuildView` over a build's events, and the runtime's build live, its seed, the build driver,
-//! the WASI root, and the build tools over the journal and the reactors on the headless host, with stand-in `analyse`
-//! and `link` programs, written here as text, that answer every input as Sabi would a crate of no code.
+//! the WASI root, and the build tools over the journal, the reactors, and the library on the headless host, with
+//! stand-in `analyse` and `link` programs, written here as text, that answer every input as Sabi would a crate of no
+//! code. A stand-in `link` leaves the module it is written with, so a test that hot-reloads a build's module links
+//! each version of a guest by moving a toolchain whose `link` leaves it into place.
 
 #![allow(
     clippy::disallowed_methods,
     reason = "the tests lay out a seed's files and their journal's directory on the disk"
 )]
 
-use super::seed::tests::{bundle, sysroot};
+use super::seed::tests::{bundle, gzip, sysroot};
+use super::tools::linked;
 use super::{BuildTools, SabiSeed, SabiSeedSettings, SeedOutcome, SeedStage};
 use crate::runtime::release::bundled_views_wasm;
-use aethereal_actor::Answered;
+use aethereal_actor::{ActorRef, Answered};
 use aethereal_bloomery_build::{
     BaseLayer, BuildCompleted, BuildDriver, BuildDriverSettings, BuildFailed, BuildGraph, BuildRequested, BuildStage,
     BuildStatus, CrateNode, CrateType, SabiToolchain, StepCompleted,
@@ -18,14 +21,19 @@ use aethereal_bloomery_build::{
 use aethereal_bloomery_journal::{
     Append, Appended, Batch, Blob, Cause, Entry, GetHead, HeadIs, Journal, JournalSettings, Ref, Seq,
 };
-use aethereal_bloomery_programs::{BuildQueued, BuildStatus as ReadBuilds, RequestBuild};
+use aethereal_bloomery_programs::{BuildPublished, BuildQueued, BuildStatus as ReadBuilds, PublishBuild, RequestBuild};
+use aethereal_bloomery_reactor::to_bare;
 use aethereal_bloomery_reactor::{
     ReactorSet, ReactorSettings, Reactors, View, ViewFoldStep, ViewQueryReply, ViewRef, ViewRun,
 };
+use aethereal_bloomery_reload::{AskVersion, Greeter, GreeterConfig, Version};
 use aethereal_bloomery_tree::{Name, Node, Tree, TreePath};
 use aethereal_bloomery_views::{ACTIVE_REACTORS, BuildEntry, BuildQuery, BuildSnapshot, BuildView, SABI_TOOLCHAIN};
-use aethereal_chassis_headless::Headless;
-use aethereal_data::{Bare, Budget, Decode, Digest, Encode, Plain, Reader, Str, Writer, from_bytes, text, to_bytes};
+use aethereal_chassis_headless::guest::Runtime;
+use aethereal_chassis_headless::{FileRoots, Headless};
+use aethereal_data::{Bare, Budget, Decode, Digest, Kind as _, Plain, Reader, Str, from_bytes, text, to_bytes};
+use aethereal_files::Files;
+use aethereal_library::Library;
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_substrate::{EngineSettings, Host};
 use aethereal_tools::{CallTool, Called, Caller, ListTools, Sheets, ToolSpec, Toolbox, Tools};
@@ -37,6 +45,7 @@ use sabi_contracts::{
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::{env, fs, process};
 
 /// The smallest module there is, which the stand-in `link` answers with.
@@ -77,16 +86,10 @@ fn blob(bytes: &[u8]) -> Ref<Blob> {
     Batch::new().stage(&Blob(bytes.to_vec())).unwrap_or_else(|error| panic!("a blob stages: {error}"))
 }
 
-/// The bare bytes of `value`, as a view's query crosses into its module.
-fn bare<T: Encode<Bare>>(value: &T) -> Vec<u8> {
-    let mut out = Writer::<Bare>::new(());
-    assert_eq!(value.encode(&mut out), Ok(()));
-    out.into_bytes()
-}
-
 /// What `run` answers `query`.
 fn ask(run: &ViewRun, query: BuildQuery) -> BuildSnapshot {
-    let ViewQueryReply::Answer { payload, .. } = run.query(&bare(&query)) else {
+    let query = to_bare(&query).unwrap_or_else(|error| panic!("the query encodes: {error}"));
+    let ViewQueryReply::Answer { payload, .. } = run.query(&query) else {
         panic!("a view at rest answers");
     };
     let mut budget = Budget::new(1 << 20);
@@ -262,10 +265,15 @@ fn analyse() -> Vec<u8> {
 
 /// The stand-in `link`: every link leaves [`LINKED`].
 fn link() -> Vec<u8> {
+    link_leaving(LINKED)
+}
+
+/// A stand-in `link` whose every link leaves `module`.
+fn link_leaving(module: &[u8]) -> Vec<u8> {
     let mut staged = Vec::new();
     let result = LinkResult {
         diagnostics: stage(&mut staged, &Diagnostics { items: Vec::new() }),
-        outcome: LinkOutcome::Linked { module: stage(&mut staged, &Module(LINKED.to_vec())) },
+        outcome: LinkOutcome::Linked { module: stage(&mut staged, &Module(module.to_vec())) },
         standard_output: stage(&mut staged, &SabiBytes(Vec::new())),
     };
 
@@ -305,13 +313,44 @@ impl Dir {
     }
 }
 
+impl Dir {
+    /// Writes the stand-in programs and the sysroot bundle each gzipped, as Sabi releases them, and answers the settings
+    /// that seed them.
+    fn seed_gzipped(&self) -> SabiSeedSettings {
+        let programs = self.0.join("seed").join("packed");
+        fs::create_dir_all(&programs).unwrap_or_else(|error| panic!("the seed's directory is made: {error}"));
+        for (name, wasm) in [("analyse.wasm.gz", analyse()), ("emit.wasm.gz", link()), ("link.wasm.gz", link())] {
+            fs::write(programs.join(name), gzip(&wasm)).unwrap_or_else(|error| panic!("{name} is written: {error}"));
+        }
+        let (set, artifacts) = sysroot();
+        let bundle_path = self.0.join("seed").join("sysroot.bundle.gz");
+        fs::write(&bundle_path, gzip(&bundle(set, &artifacts)))
+            .unwrap_or_else(|error| panic!("the bundle is written: {error}"));
+
+        SabiSeedSettings {
+            programs_dir: programs.display().to_string(),
+            sysroot_bundle: bundle_path.display().to_string(),
+            ..SabiSeedSettings::default()
+        }
+    }
+
+    /// Where the file capability finds each namespace: `Code` holds nothing, as every module is published from a
+    /// build's.
+    fn roots(&self) -> FileRoots {
+        let at = |name: &str| self.0.join(name).display().to_string();
+
+        FileRoots { assets: at("assets"), save: at("save"), code: at("code"), cache: at("cache"), readers: 2 }
+    }
+}
+
 impl Drop for Dir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
 
-/// Bloomery's build over a journal kept in `dir`, seeded as `seed` says, with the reactors and the build tools.
+/// Bloomery's build over a journal kept in `dir`, seeded as `seed` says, with the reactors, the library and the guests
+/// it publishes, and the build tools.
 fn engine(dir: &Dir, seed: SabiSeedSettings) -> Result<Harness<Headless>, Unheard> {
     let journal = JournalSettings {
         root: dir.0.join("journal").display().to_string(),
@@ -325,6 +364,9 @@ fn engine(dir: &Dir, seed: SabiSeedSettings) -> Result<Harness<Headless>, Unhear
     Harness::of(
         Headless::program()
             .with_engine(EngineSettings { read_limit: 1 << 26, blob_bytes: 1 << 28, ..EngineSettings::default() })
+            .with_guests(Arc::new(Runtime::default()))
+            .root_with::<Files>(dir.roots())
+            .root::<Library>()
             .root_with::<Journal>(journal)
             .root_with::<Wasi>(WasiSettings::default())
             .root_with::<BuildDriver>(BuildDriverSettings::default())
@@ -498,6 +540,187 @@ fn a_second_launch_finds_its_seed_in_place_and_a_request_with_nothing_seeded_is_
     assert_eq!((unseeded.toolchain, unseeded.base), (None, None));
     let refused = call(&mut harness, &RequestBuild { tree, graph: app_graph() })?;
     assert!(refused.is_err_and(|why| why.contains("toolchain")), "nothing is seeded to build with");
+
+    Ok(())
+}
+
+#[test]
+#[cfg(feature = "bundled")]
+fn a_launch_seeded_from_gzipped_releases_lays_down_what_the_raw_files_do() -> Result<(), Unheard> {
+    // Catches a gzipped program or bundle read as raw, which no layout reads, a seed of the gzipped files that comes to
+    // other bytes than the raw ones, which would name another toolchain and base layer, and `.gz` names not looked for
+    // beside the raw ones.
+    let dir = Dir::new("gzipped");
+    let packed = dir.seed_gzipped();
+    {
+        let mut harness = engine(&dir, packed)?;
+        assert!(matches!(seeding(&mut harness)?, SeedOutcome::Seeded { .. }));
+    }
+
+    let mut harness = engine(&dir, dir.seed())?;
+    assert_eq!(seeding(&mut harness)?, SeedOutcome::InPlace, "the raw files lay down what the gzipped ones did");
+
+    Ok(())
+}
+
+/// The snapshot `BuildView` answers of `build` alone, standing as `standing` says, ended or not.
+fn standing(build: u64, standing: BuildStatus, active: bool) -> BuildSnapshot {
+    let entry = BuildEntry {
+        build: Seq::new(build),
+        record: aethereal_bloomery_build::BuildRecord {
+            request: request("app"),
+            completed_steps: 0,
+            failed_steps: Vec::new(),
+            status: standing.clone(),
+        },
+    };
+    let mut snapshot = BuildSnapshot::default();
+    match (standing, active) {
+        (BuildStatus::Running, true) => snapshot.active = Some(entry),
+        (BuildStatus::Running, false) => snapshot.queued.push(entry),
+        _ => snapshot.ended.push(entry),
+    }
+
+    snapshot
+}
+
+#[test]
+fn publish_build_takes_only_a_completed_build_s_module() {
+    // Catches a running or queued build published before it linked anything, a failed build's absent module taken for
+    // one, and a build at another position than the one asked published in its place.
+    let completed =
+        BuildStatus::Completed { wasm: blob(LINKED), cached_steps: 0, ran_steps: 2, diagnostics: Str::default() };
+    assert_eq!(linked(&standing(4, completed.clone(), false), Seq::new(4)), Ok(blob(LINKED)));
+    assert!(linked(&standing(4, completed, false), Seq::new(5)).is_err_and(|why| why.contains("no build")));
+
+    let running = linked(&standing(4, BuildStatus::Running, true), Seq::new(4));
+    assert!(running.is_err_and(|why| why.contains("running")));
+    let queued = linked(&standing(4, BuildStatus::Running, false), Seq::new(4));
+    assert!(queued.is_err_and(|why| why.contains("queued")));
+    let failed =
+        BuildStatus::Failed { failed_crate: text!("app"), detail: text!("broken"), diagnostics: Str::default() };
+    let failed = linked(&standing(4, failed, false), Seq::new(4));
+    assert!(failed.is_err_and(|why| why.contains("failed on `app`") && why.contains("broken")));
+}
+
+/// The guest's first version, which a stand-in `link` leaves.
+#[cfg(feature = "bundled")]
+const RELOAD: &[u8] = include_bytes!(env!("AETHEREAL_BLOOMERY_RELOAD_WASM"));
+
+/// The guest's second version, built with its `reload_v2` cfg.
+#[cfg(feature = "bundled")]
+const RELOAD_V2: &[u8] = include_bytes!(env!("AETHEREAL_BLOOMERY_RELOAD_V2_WASM"));
+
+/// Moves the toolchain to one whose `link` leaves `module`, the seed's `analyse` and `emit` kept, and waits until
+/// `BuildView` has folded the move, so a build requested next links `module`.
+fn link_into_place(harness: &mut Harness<Headless>, module: &[u8]) -> Result<(), Unheard> {
+    let mut batch = Batch::new();
+    let leaving = batch.stage(&Blob(link_leaving(module)))?;
+    let toolchain = batch.stage(&SabiToolchain { analyse: blob(&analyse()), emit: blob(&link()), link: leaving })?;
+    batch.event(&SABI_TOOLCHAIN.move_to(toolchain).into_event(), Cause::Seed)?;
+    commit(harness, &batch)?;
+    overview(harness, |snapshot| snapshot.toolchain == Some(toolchain))?;
+
+    Ok(())
+}
+
+/// Requests a build of `graph` over `tree`, and answers it and how it ended, once it has.
+fn built(harness: &mut Harness<Headless>, tree: Ref<Tree>, graph: BuildGraph) -> Result<(Seq, BuildStatus), Unheard> {
+    let queued = call(harness, &RequestBuild { tree, graph })?;
+    let BuildQueued { build } = queued.unwrap_or_else(|why| panic!("the build is requested: {why}"));
+    let query = ReadBuilds { query: BuildQuery::Build(build) };
+    let ended = harness
+        .wait_until(|harness| Ok(call(harness, &query)?.ok().and_then(|snapshot| snapshot.ended.into_iter().next())))?;
+
+    Ok((build, ended.record.status))
+}
+
+/// Publishes the module `build` linked, then lets the engine run until the live actors have moved onto it.
+fn publish(harness: &mut Harness<Headless>, build: Seq) -> Result<Result<BuildPublished, Str>, Unheard> {
+    let published = call(harness, &PublishBuild { build })?;
+    harness.settle();
+
+    Ok(published)
+}
+
+/// What `greeter` answers which code it runs.
+fn version(harness: &mut Harness<Headless>, greeter: ActorRef<Greeter>) -> Result<(u64, u64), Unheard> {
+    let asked = harness.ask(greeter, &AskVersion)?;
+    let Answered::Yes(Version { version, asked }) = harness.answer(asked)? else {
+        panic!("the greeter answers");
+    };
+
+    Ok((version, asked))
+}
+
+#[test]
+#[cfg(feature = "bundled")]
+fn a_built_guest_is_published_live_upgraded_to_its_next_build_and_rolled_back_to_its_first() -> Result<(), Unheard> {
+    // Catches `publish_build` publishing another blob than the build linked, the library's refusal of a module lost or
+    // answered as a publish, a live guest left on its old code after a publish, its state dropped as it moves, and a
+    // build published before refused when published again, which would leave no way back to it.
+    let dir = Dir::new("reloads");
+    let mut harness = engine(&dir, dir.seed())?;
+    assert!(matches!(seeding(&mut harness)?, SeedOutcome::Seeded { .. }));
+    let tree = deploy_and_stage_app(&mut harness)?;
+    overview(&mut harness, |snapshot| snapshot.toolchain.is_some() && snapshot.base.is_some())?;
+
+    let (empty, _) = built(&mut harness, tree, app_graph())?;
+    let refused = publish(&mut harness, empty)?;
+    assert!(refused.is_err_and(|why| why.contains("library did not publish")), "a module of no kinds is refused");
+
+    link_into_place(&mut harness, RELOAD)?;
+    let (first, status) = built(&mut harness, tree, app_graph())?;
+    assert!(matches!(status, BuildStatus::Completed { wasm, .. } if wasm == blob(RELOAD)), "{status:?}");
+    let published = publish(&mut harness, first)?.unwrap_or_else(|why| panic!("the first build publishes: {why}"));
+    assert_eq!((published.build, published.wasm), (first, blob(RELOAD)));
+    assert!(published.kinds.contains(&Greeter::NAME), "{:?}", published.kinds);
+    let Some(code) = harness.host().engine().head(&Greeter::NAME).map(|head| head.blob().clone()) else {
+        panic!("the build's module made the greeter's head");
+    };
+    harness.host().engine_mut().add_root_from::<Greeter>(&code, &(), &GreeterConfig)?;
+    let greeter = harness.root::<Greeter>();
+    assert_eq!(version(&mut harness, greeter)?, (1, 1), "the first build's code runs");
+
+    link_into_place(&mut harness, RELOAD_V2)?;
+    let (second, _) = built(&mut harness, tree, app_graph())?;
+    let upgraded = publish(&mut harness, second)?.unwrap_or_else(|why| panic!("the second build publishes: {why}"));
+    assert_eq!(upgraded.wasm, blob(RELOAD_V2));
+    assert!(upgraded.publish > published.publish);
+    assert_eq!(version(&mut harness, greeter)?, (2, 2), "the live greeter moved onto the second build, its count kept");
+
+    let rolled_back =
+        publish(&mut harness, first)?.unwrap_or_else(|why| panic!("the first build publishes again: {why}"));
+    assert_eq!(rolled_back.wasm, blob(RELOAD));
+    assert!(rolled_back.publish > upgraded.publish);
+    assert_eq!(version(&mut harness, greeter)?, (1, 3), "the live greeter rolled back to the first build");
+
+    Ok(())
+}
+
+#[test]
+#[cfg(feature = "bundled")]
+fn publish_build_refuses_a_failed_build_and_one_never_requested() -> Result<(), Unheard> {
+    // Catches a failed build's publish reaching the library with no module, and a position no build was requested at
+    // read as one, each answered as though something were published.
+    let dir = Dir::new("refuses");
+    let mut harness = engine(&dir, dir.seed())?;
+    assert!(matches!(seeding(&mut harness)?, SeedOutcome::Seeded { .. }));
+    let tree = deploy_and_stage_app(&mut harness)?;
+    overview(&mut harness, |snapshot| snapshot.toolchain.is_some() && snapshot.base.is_some())?;
+    let mut graph = app_graph();
+    for node in &mut graph.crates {
+        node.source_root = Some(TreePath::parse("missing").unwrap_or_else(|error| panic!("a path: {error:?}")));
+    }
+
+    let (failed, status) = built(&mut harness, tree, graph)?;
+    assert!(matches!(status, BuildStatus::Failed { .. }), "{status:?}");
+    let refused = publish(&mut harness, failed)?;
+    assert!(refused.is_err_and(|why| why.contains("failed on `app`")));
+
+    let never = Seq::new(failed.value() + 1_000);
+    let refused = publish(&mut harness, never)?;
+    assert!(refused.is_err_and(|why| why.contains("no build was requested")));
 
     Ok(())
 }

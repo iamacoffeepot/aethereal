@@ -96,6 +96,7 @@ default-members = [
 exclude = [
     "crates/aethereal-chassis-bloomery/guests/programs",
     "crates/aethereal-chassis-bloomery/guests/reactors",
+    "crates/aethereal-chassis-bloomery/guests/reload",
     "crates/aethereal-chassis-bloomery/guests/views",
     "crates/aethereal-chassis-headless/guests/echo",
     "crates/aethereal-chassis-headless/guests/program",

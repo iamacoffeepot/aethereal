@@ -4,8 +4,9 @@
 //! - On [`DeskRequested`], it prompts the desk session the request names, which the desk chose: it opens that session
 //!   first when it is not yet open, as an ACP session backed by `"agy"` bound to `engine/main`'s Merkle [`Tree`] with
 //!   `list_tree`, `read_file`, `edit_file`, and `diff_trees`, the board's live `list_screens` ([`BoardScreens`]), and
-//!   the build's `request_build` of the workspace and `build_status` (ADR-0071), then emits [`UserPrompted`]. A
-//!   request to a session that has ended is dropped: the desk sees its session ended and asks its next.
+//!   the build's `request_build` of the workspace, `build_status`, and `publish_build` (ADR-0071), then emits
+//!   [`UserPrompted`]. A request to a session that has ended is dropped: the desk sees its session ended and asks its
+//!   next.
 //! - On [`TurnCompleted`], whenever a desk session updated its `workspace` slot to a new [`Tree`], it stages a new
 //!   [`Commit`] parented on the current `engine/main` commit and advances `engine/main`.
 
@@ -20,7 +21,9 @@ use aethereal_bloomery_llm::{
     ToolName, TurnCompleted, UserPrompted, field,
 };
 use aethereal_bloomery_program::FaultError;
-use aethereal_bloomery_programs::{BoardScreens, BuildStatusProgram, RequestBuild, RequestBuildProgram};
+use aethereal_bloomery_programs::{
+    BoardScreens, BuildStatusProgram, PublishBuildProgram, RequestBuild, RequestBuildProgram,
+};
 use aethereal_bloomery_reactor::{Event, OnReaction, Queries, Reactor, ReactorEnv, ReactorName, dispatch_reaction};
 use aethereal_bloomery_tree::programs::{
     DiffTrees, DiffTreesInput, EditFile, EditFileInput, EditFileOutput, ListTree, ListTreeInput, ReadFile,
@@ -38,7 +41,7 @@ use alloc::vec;
 const DEFAULT_ACP_PROFILE: &str = "agy";
 
 /// System prompt steering the coding agent inside Bloomery's desk session.
-const DESK_SYSTEM_PROMPT: &str = "You are running inside Bloomery, the Aethereal omni-application. Use your bloomery MCP tools (`list_tree`, `read_file`, `edit_file`, `diff_trees`) to inspect and modify the workspace Merkle tree (`engine/main`). Call `list_screens` (read only) to see which screens are live on the Bloomery board right now: each screen's name, actor kind, draw layer, and the actor path it stands at beneath the board, with the board's own actor path and the window viewport every screen spans. Inline `:pin_N:` or `:screen/element:` tokens in the user's prose name what the `[Viewport markup]` section describes: spatial pins, inspected UI elements (each with its actor path, screen, key, role, and bounds), and drawn annotations, all in the viewport's logical pixels, which the attached screenshot shows. Call `request_build` with a crate graph (its target a `cdylib`, each crate's `source_root` a directory of the workspace) to compile the workspace through Sabi, and `build_status` to read how it went: its diagnostics, or its module's `.wasm`.";
+const DESK_SYSTEM_PROMPT: &str = "You are running inside Bloomery, the Aethereal omni-application. Use your bloomery MCP tools (`list_tree`, `read_file`, `edit_file`, `diff_trees`) to inspect and modify the workspace Merkle tree (`engine/main`). Call `list_screens` (read only) to see which screens are live on the Bloomery board right now: each screen's name, actor kind, draw layer, and the actor path it stands at beneath the board, with the board's own actor path and the window viewport every screen spans. Inline `:pin_N:` or `:screen/element:` tokens in the user's prose name what the `[Viewport markup]` section describes: spatial pins, inspected UI elements (each with its actor path, screen, key, role, and bounds), and drawn annotations, all in the viewport's logical pixels, which the attached screenshot shows. Call `request_build` with a crate graph (its target a `cdylib`, each crate's `source_root` a directory of the workspace) to compile the workspace through Sabi, and `build_status` to read how it went: its diagnostics, or its module's `.wasm`. Call `publish_build` with a completed build to hot-reload its module into the running engine, live actors moving onto it; publishing an earlier build rolls back to it.";
 
 /// Routes [`DeskRequested`] into Bloomery's ACP session and commits edited workspace trees back onto `engine/main`.
 #[derive(Default)]
@@ -155,8 +158,8 @@ impl OnReaction<Event<TurnCompleted>> for DeskReactor {
 }
 
 /// Builds the ACP [`SessionOpened`] event for Bloomery's desk session with the four workspace tree tools and the
-/// build's `request_build` bound to its workspace, and the board's `list_screens` and the build's `build_status`
-/// offered, which read no slot.
+/// build's `request_build` bound to its workspace, and the board's `list_screens` and the build's `build_status` and
+/// `publish_build` offered, which read no slot.
 fn build_desk_session(session: SessionId, programs: Ref<Blob>, tree: Ref<Tree>) -> Result<SessionOpened, FaultError> {
     let profile = AgentProfileName::parse(DEFAULT_ACP_PROFILE)
         .map_err(|error| FaultError::new(text!("invalid ACP profile name: {error:?}")))?;
@@ -178,6 +181,8 @@ fn build_desk_session(session: SessionId, programs: Ref<Blob>, tree: Ref<Tree>) 
         .map_err(|error| FaultError::new(text!("invalid request_build tool name: {error:?}")))?;
     let build_status_name = ToolName::parse("build_status")
         .map_err(|error| FaultError::new(text!("invalid build_status tool name: {error:?}")))?;
+    let publish_build_name = ToolName::parse("publish_build")
+        .map_err(|error| FaultError::new(text!("invalid publish_build tool name: {error:?}")))?;
 
     let mut builder = SessionBuilder::acp(session, profile, Str::from_static(DESK_SYSTEM_PROMPT));
     let workspace = builder
@@ -222,6 +227,9 @@ fn build_desk_session(session: SessionId, programs: Ref<Blob>, tree: Ref<Tree>) 
     builder
         .offer::<BuildStatusProgram>(build_status_name, programs)
         .map_err(|error| FaultError::new(text!("failed to offer build_status: {error:?}")))?;
+    builder
+        .offer::<PublishBuildProgram>(publish_build_name, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer publish_build: {error:?}")))?;
 
     Ok(builder.build())
 }

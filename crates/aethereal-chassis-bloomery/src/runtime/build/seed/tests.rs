@@ -1,10 +1,13 @@
 //! What a seed reads from Sabi's layouts, and what it lays down.
 
 use super::*;
-use aethereal_bloomery_build::sabi::from_sabi;
+use aethereal_bloomery_build::lay_base;
 use aethereal_data::Digest;
-use sabi_contracts::{CrateMetadata, Library, LibraryCode, LibrarySet, frame, reference, unframe};
+use flate2::Compression;
+use flate2::write::GzEncoder;
+use sabi_contracts::{CrateMetadata, Library, LibraryCode, LibrarySet, frame, reference};
 use std::collections::BTreeMap;
+use std::io::Write as _;
 
 /// A library `name` whose metadata is `metadata`, with no objects, and the framed metadata it cites.
 pub fn library(name: &str, metadata: &[u8]) -> (Library, Vec<u8>) {
@@ -46,6 +49,27 @@ pub fn bundle(set: Digest, artifacts: &BTreeMap<Digest, Vec<u8>>) -> Vec<u8> {
     bundle
 }
 
+/// `bytes`, gzipped as Sabi gzips its release artifacts.
+pub fn gzip(bytes: &[u8]) -> Vec<u8> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+    encoder.write_all(bytes).unwrap_or_else(|error| panic!("gzips: {error}"));
+    encoder.finish().unwrap_or_else(|error| panic!("gzips: {error}"))
+}
+
+#[test]
+fn gunzip_unpacks_within_its_bound_and_refuses_past_it_or_a_stream_cut_short() {
+    // Catches a bound checked only once the whole stream is unpacked, or off by one, which would let a small file
+    // that unpacks without end fill memory, a second gzip member dropped, and a stream cut short taken as whole.
+    let bytes = vec![7_u8; 4096];
+    let packed = gzip(&bytes);
+
+    assert_eq!(gunzip(&packed, 4096), Ok(bytes.clone()));
+    assert!(gunzip(&packed, 4095).is_err(), "one byte past the bound");
+    let twice = [packed.clone(), gzip(b"tail")].concat();
+    assert_eq!(gunzip(&twice, 1 << 20), Ok([bytes, b"tail".to_vec()].concat()), "every member");
+    assert!(gunzip(&packed[..packed.len() - 4], 1 << 20).is_err(), "its length is cut off");
+}
+
 #[test]
 fn a_programs_file_reads_each_digest_and_refuses_one_that_names_no_link() {
     // Catches a key read as another's, a comment or blank line read as a program, and a file missing a program taken
@@ -77,41 +101,6 @@ fn a_bundle_reads_as_sabi_packs_it_and_refuses_one_cut_short_or_holding_other_by
     corrupt[last] ^= 0xFF;
     assert!(SysrootBundle::read(&corrupt).is_err(), "an artifact's bytes are not its digest's");
     assert!(SysrootBundle::read(&[&[0x1F, 0x8B][..], &packed].concat()).is_err(), "gzipped");
-}
-
-#[test]
-fn a_base_layer_packs_each_library_alone_and_holds_every_artifact_it_reaches() {
-    // Catches a base layer naming the sysroot's whole set for one crate, which would bring every crate to a graph that
-    // named one, an artifact a library cites left out, which a build could not lay out, and an artifact that is missing
-    // taken as laid.
-    let (set, artifacts) = sysroot();
-    let lookup = |digest| artifacts.get(&digest).cloned().ok_or_else(|| text!("no {digest}"));
-
-    let LaidBase { base, artifacts: framed } =
-        lay_base(set, text!("wasm32-unknown-unknown"), lookup).unwrap_or_else(|error| panic!("it lays: {error}"));
-    let names: Vec<&str> = base.sysroot_libraries.iter().map(|library| library.crate_name.as_str()).collect();
-    assert_eq!(names, ["alloc", "core"]);
-    let kept: Vec<Digest> = base.artifacts.iter().map(|artifact| artifact.sabi_digest).collect();
-    let digests: Vec<Digest> = framed.iter().map(|bytes| Digest::of(bytes)).collect();
-    assert_eq!(kept, digests, "each artifact is kept as the bytes the layer names it by");
-    for library in &base.sysroot_libraries {
-        let own = framed.iter().find(|bytes| Digest::of(bytes) == library.set);
-        let own = own.unwrap_or_else(|| panic!("{} has its set", library.crate_name));
-        let held = unframe::<LibrarySet>(own).unwrap_or_else(|error| panic!("a set: {error}"));
-        assert_eq!(held.libraries.len(), 1);
-        let metadata = from_sabi(held.libraries[0].metadata.digest());
-        assert!(kept.contains(&metadata), "{}'s metadata is laid", library.crate_name);
-    }
-    assert!(!kept.contains(&set), "the sysroot's whole set is no prebuilt crate's");
-
-    let missing = |digest| {
-        if digest == set {
-            Ok(artifacts[&set].clone())
-        } else {
-            Err(text!("no {digest}"))
-        }
-    };
-    assert!(lay_base(set, text!("wasm32-unknown-unknown"), missing).is_err());
 }
 
 #[test]
