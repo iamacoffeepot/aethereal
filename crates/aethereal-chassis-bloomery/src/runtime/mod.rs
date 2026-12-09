@@ -1,6 +1,7 @@
 //! Bloomery's embedded runtime: the journal, the program driver, the reactors, the outbound HTTPS, tools, and library
-//! effects, and the peer ACP session driver with its loopback MCP tool stack, all running in Bloomery's own process,
-//! standing with no hub (ADR-0053, ADR-0054, ADR-0063, ADR-0064, ADR-0065, ADR-0066, ADR-0067, ADR-0070).
+//! effects, the peer ACP session driver with its loopback MCP tool stack, and the Sabi build over the WASI root, all
+//! running in Bloomery's own process, standing with no hub (ADR-0053, ADR-0054, ADR-0063, ADR-0064, ADR-0065,
+//! ADR-0066, ADR-0067, ADR-0070, ADR-0071).
 //!
 //! A program lists them after its files, its library, its tools, and its TCP capability, in the order each needs the
 //! last, the journal, reactors, and ACP stack from [`RuntimeSettings`]:
@@ -15,6 +16,17 @@
 //! Files ─> Library ───────────────────────────┼──────> LibraryEffects
 //!                │                            v
 //! Processes ─> Acp ──────────────> AcpSessions ─> AcpStack
+//! ```
+//!
+//! The Sabi build stands beside the journal ([`build`]): the WASI root, the build driver, which follows the journal and
+//! runs each requested build's steps through the root, and [`SabiSeed`], which lays Sabi's toolchain and a base layer
+//! down when `--sabi.…` names them. [`BuildTools`] serves the engine's `request_build` and `build_status`, read through
+//! the reactors' `BuildView`, so a toolbox lists it after the reactors.
+//!
+//! ```text
+//! Journal ─┬─> SabiSeed
+//!          └─> BuildDriver ─> Wasi
+//! Journal, Reactors ─> BuildTools
 //! ```
 //!
 //! The library's effects read each module a program publishes from the journal, so they stand after it as well as
@@ -32,17 +44,20 @@
 //! What they keep lives in Bloomery's data directory, the platform's per-user application data
 //! ([`Platform::data_directory`]): the journal beneath `journal/`, view snapshots beneath `snapshots/`. A program's
 //! layers and flags set over these defaults like any other (`--journal.root`, `--reactors.view-snapshot-dir`,
-//! `--set bloomery_acp.working-dir=…`, or `--set journal.root=…`). Each root's flags are named within its section, so the
+//! `--set bloomery_acp.working-dir=…`, or `--set journal.root=…`), the build's as `--build.most-concurrent-steps`,
+//! `--wasi.…`, and `--sabi.toolchain-dir`. Each root's flags are named within its section, so the
 //! driver's and the reactors' flags of one name, `--driver.max-wasm-stack-bytes` and `--reactors.max-wasm-stack-bytes`,
 //! stand side by side unrenamed (ADR-0028).
 
 mod boot;
+pub mod build;
 mod data;
 pub mod release;
 #[cfg(test)]
 mod tests;
 
 pub use boot::{Appending, Boot, BootConfig, BootSettings, Listing, Preparing, Reading, Stage, Staging};
+pub use build::{BuildTools, SabiSeed, SabiSeedSettings};
 pub use data::Platform;
 pub use release::{
     ACTIVE_REACTORS, DEFAULT_SHELL_SCREEN, GenesisError, GenesisPrepared, GenesisQuery, GenesisSnapshot, GenesisSource,
@@ -53,10 +68,12 @@ pub use release::{
 use aethereal_acp::protocol::AgentProfileName;
 use aethereal_acp::{AcpSettings, AgentProfile};
 use aethereal_bloomery_acp::{AcpSessionsSettings, defaults as acp_stack_defaults};
+use aethereal_bloomery_build::BuildDriverSettings;
 use aethereal_bloomery_journal::JournalSettings;
 use aethereal_bloomery_reactor::ReactorSettings;
 use aethereal_data::{Str, text};
 use aethereal_http::stack::StackSettings;
+use aethereal_wasi::WasiSettings;
 use std::env;
 use std::path::Path;
 
@@ -69,7 +86,8 @@ pub const MOST_LOOP_ITERATIONS: u32 = 128;
 pub const DEFAULT_ACP_PROFILE: &str = "agy";
 
 /// The settings of the embedded roots whose defaults Bloomery sets: where the journal and the view snapshots are kept,
-/// how deep a reaction chain loops, and the default ACP agent profile and loopback MCP tool stack.
+/// how deep a reaction chain loops, the default ACP agent profile and loopback MCP tool stack, and the Sabi build's
+/// WASI root, driver, and seed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeSettings {
     /// The journal's settings: its directory beneath Bloomery's data directory.
@@ -85,6 +103,12 @@ pub struct RuntimeSettings {
     pub acp_stack: StackSettings,
     /// Genesis seeding settings for [`Boot`].
     pub boot: BootSettings,
+    /// The WASI root's settings, which every build step runs within.
+    pub wasi: WasiSettings,
+    /// The build driver's settings.
+    pub build: BuildDriverSettings,
+    /// Where [`SabiSeed`] seeds Sabi's toolchain and the base layer from: nowhere unless `--sabi.…` names it.
+    pub sabi: SabiSeedSettings,
 }
 
 impl RuntimeSettings {
@@ -140,6 +164,9 @@ impl RuntimeSettings {
             acp_sessions: AcpSessionsSettings { working_dir, ..AcpSessionsSettings::default() },
             acp_stack: acp_stack_defaults(),
             boot: BootSettings { seed_empty_genesis: cfg!(feature = "bundled"), ..BootSettings::default() },
+            wasi: WasiSettings::default(),
+            build: BuildDriverSettings::default(),
+            sabi: SabiSeedSettings::default(),
         }
     }
 }

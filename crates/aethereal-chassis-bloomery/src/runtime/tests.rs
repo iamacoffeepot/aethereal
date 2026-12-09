@@ -1,10 +1,11 @@
 #![allow(clippy::disallowed_methods, reason = "a test makes and reads back its directory, outside the engine")]
 
-use super::{DEFAULT_ACP_PROFILE, MOST_LOOP_ITERATIONS, Platform, RuntimeSettings};
+use super::{DEFAULT_ACP_PROFILE, MOST_LOOP_ITERATIONS, Platform, RuntimeSettings, SabiSeed};
 use aethereal_acp::protocol::AgentProfileName;
 use aethereal_acp::{Acp, AgentProfile};
 use aethereal_actor::Answered;
 use aethereal_bloomery_acp::{AcpSessions, AcpStack};
+use aethereal_bloomery_build::BuildDriver;
 use aethereal_bloomery_effects::https::HttpsEffects;
 use aethereal_bloomery_effects::library::LibraryEffects;
 use aethereal_bloomery_effects::tools::ToolsEffects;
@@ -25,6 +26,7 @@ use aethereal_substrate::{EngineSettings, Halted, Host, Lifecycle};
 use aethereal_tcp::{Interface, Tcp};
 use aethereal_tls::Tls;
 use aethereal_tools::Tools;
+use aethereal_wasi::Wasi;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::{env, fs, iter, process};
@@ -88,8 +90,8 @@ fn the_journal_and_the_view_snapshots_are_kept_apart_beneath_the_data_directory(
 
 #[test]
 fn a_program_embedding_the_runtime_reads_its_flags_with_none_renamed() {
-    // Catches two of the embedded roots' settings suggesting one flag, as the driver's and the reactors' do, left to
-    // collide: Bloomery would then refuse every command line before it opened its window.
+    // Catches two of the embedded roots' settings suggesting one flag, as the driver's, the reactors', the WASI
+    // root's, and the build driver's do, left to collide: Bloomery would then refuse every command line before it opened its window.
     let runtime = RuntimeSettings::kept_in(Path::new("/data"));
     let program = Headless::program()
         .root_with::<Files>(files(Path::new("/data")))
@@ -100,6 +102,9 @@ fn a_program_embedding_the_runtime_reads_its_flags_with_none_renamed() {
         .root::<Http>()
         .root::<Secrets>()
         .root_with::<Journal>(runtime.journal)
+        .root_with::<Wasi>(runtime.wasi)
+        .root_with::<BuildDriver>(runtime.build)
+        .root_with::<SabiSeed>(runtime.sabi)
         .root::<Driver>()
         .root_with::<Reactors>(runtime.reactors)
         .root::<HttpsEffects>()
@@ -119,6 +124,10 @@ fn a_program_embedding_the_runtime_reads_its_flags_with_none_renamed() {
         "journal.root",
         "driver.max-wasm-stack-bytes",
         "reactors.max-wasm-stack-bytes",
+        "wasi.max-wasm-stack-bytes",
+        "build.max-wasm-stack-bytes",
+        "sabi.toolchain-dir",
+        "sabi.sysroot-bundle",
         "secrets.vault-path",
         "acp.max-line-bytes",
         "mcp.most-tools",

@@ -1,0 +1,503 @@
+//! Bloomery's Sabi build: `BuildView` over a build's events, and the runtime's build live, its seed, the build driver,
+//! the WASI root, and the build tools over the journal and the reactors on the headless host, with stand-in `analyse`
+//! and `link` programs, written here as text, that answer every input as Sabi would a crate of no code.
+
+#![allow(
+    clippy::disallowed_methods,
+    reason = "the tests lay out a seed's files and their journal's directory on the disk"
+)]
+
+use super::seed::tests::{bundle, sysroot};
+use super::{BuildTools, SabiSeed, SabiSeedSettings, SeedOutcome, SeedStage};
+use crate::runtime::release::bundled_views_wasm;
+use aethereal_actor::Answered;
+use aethereal_bloomery_build::{
+    BaseLayer, BuildCompleted, BuildDriver, BuildDriverSettings, BuildFailed, BuildGraph, BuildRequested, BuildStage,
+    BuildStatus, CrateNode, CrateType, SabiToolchain, StepCompleted,
+};
+use aethereal_bloomery_journal::{
+    Append, Appended, Batch, Blob, Cause, Entry, GetHead, HeadIs, Journal, JournalSettings, Ref, Seq,
+};
+use aethereal_bloomery_programs::{BuildQueued, BuildStatus as ReadBuilds, RequestBuild};
+use aethereal_bloomery_reactor::{
+    ReactorSet, ReactorSettings, Reactors, View, ViewFoldStep, ViewQueryReply, ViewRef, ViewRun,
+};
+use aethereal_bloomery_tree::{Name, Node, Tree, TreePath};
+use aethereal_bloomery_views::{ACTIVE_REACTORS, BuildEntry, BuildQuery, BuildSnapshot, BuildView, SABI_TOOLCHAIN};
+use aethereal_chassis_headless::Headless;
+use aethereal_data::{Bare, Budget, Decode, Digest, Encode, Plain, Reader, Str, Writer, from_bytes, text, to_bytes};
+use aethereal_substrate::harness::{Harness, Unheard};
+use aethereal_substrate::{EngineSettings, Host};
+use aethereal_tools::{CallTool, Called, Caller, ListTools, Sheets, ToolSpec, Toolbox, Tools};
+use aethereal_wasi::{Wasi, WasiSettings};
+use sabi_contracts::{
+    AnalyseOutcome, AnalyseResult, Blob as SabiBytes, CrateMetadata, Diagnostics, LinkDirectives, LinkOutcome,
+    LinkResult, Module, frame, reference,
+};
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::PathBuf;
+use std::{env, fs, process};
+
+/// The smallest module there is, which the stand-in `link` answers with.
+const LINKED: &[u8] = b"\0asm\x01\0\0\0";
+
+/// The warning the stand-in `analyse` renders for every crate.
+const WARNING: &str = "warning: stand-in\n";
+
+/// The entries of `batch`'s events, the first at `first`.
+fn entries(batch: Batch, first: u64) -> Vec<Entry> {
+    let (_, events, _) = batch.into_parts();
+    events.into_iter().zip(first..).map(|(event, seq)| event.into_entry(Seq::new(seq), 0)).collect()
+}
+
+/// A request of `target` over nothing: the view reads only its events, never what they cite.
+fn request(target: &'static str) -> BuildRequested {
+    let mut batch = Batch::new();
+    let staged = (
+        batch.stage(&Tree::empty()),
+        batch.stage(&SabiToolchain { analyse: blob(b"analyse"), emit: blob(b"emit"), link: blob(b"link") }),
+        batch.stage(&BaseLayer {
+            triple: text!("wasm32-unknown-unknown"),
+            sysroot_libraries: Vec::new(),
+            libraries: Vec::new(),
+            artifacts: Vec::new(),
+        }),
+        batch.stage(&BuildGraph { target: Str::from_static(target), crates: Vec::new() }),
+    );
+    let (Ok(tree), Ok(toolchain), Ok(base), Ok(graph)) = staged else {
+        panic!("a request's artifacts stage");
+    };
+
+    BuildRequested { target: Str::from_static(target), tree, toolchain, base, graph }
+}
+
+/// A reference to the journal's blob of `bytes`.
+fn blob(bytes: &[u8]) -> Ref<Blob> {
+    Batch::new().stage(&Blob(bytes.to_vec())).unwrap_or_else(|error| panic!("a blob stages: {error}"))
+}
+
+/// The bare bytes of `value`, as a view's query crosses into its module.
+fn bare<T: Encode<Bare>>(value: &T) -> Vec<u8> {
+    let mut out = Writer::<Bare>::new(());
+    assert_eq!(value.encode(&mut out), Ok(()));
+    out.into_bytes()
+}
+
+/// What `run` answers `query`.
+fn ask(run: &ViewRun, query: BuildQuery) -> BuildSnapshot {
+    let ViewQueryReply::Answer { payload, .. } = run.query(&bare(&query)) else {
+        panic!("a view at rest answers");
+    };
+    let mut budget = Budget::new(1 << 20);
+    BuildSnapshot::decode(&mut Reader::<Bare>::new(&payload, &mut budget, ()))
+        .unwrap_or_else(|error| panic!("the snapshot reads: {error}"))
+}
+
+/// The positions of `entries`' builds.
+fn builds(entries: &[BuildEntry]) -> Vec<Seq> {
+    entries.iter().map(|entry| entry.build).collect()
+}
+
+#[test]
+fn build_view_tells_the_active_build_from_those_queued_behind_it_and_those_ended() {
+    // Catches every unfinished build reported active, though the driver works on one at a time, an ended build kept
+    // among the queued, the latest ended not first, a step counted for the wrong build, and the seeded heads lost.
+    let mut batch = Batch::new();
+    for target in ["first", "second", "third"] {
+        assert_eq!(batch.event(&request(target), Cause::Seed), Ok(()));
+    }
+    let toolchain = request("first").toolchain;
+    assert_eq!(batch.event(&SABI_TOOLCHAIN.move_to(toolchain).into_event(), Cause::Seed), Ok(()));
+    let mut run = ViewRun::new::<BuildView>();
+    assert_eq!(run.fold_batch(entries(batch, 1)), ViewFoldStep::Done);
+
+    let snapshot = ask(&run, BuildQuery::Overview { recent: 8 });
+    assert_eq!(snapshot.toolchain, Some(toolchain));
+    assert_eq!(snapshot.base, None);
+    assert_eq!(snapshot.active.as_ref().map(|entry| entry.build), Some(Seq::new(1)));
+    assert_eq!(builds(&snapshot.queued), [Seq::new(2), Seq::new(3)]);
+    assert!(snapshot.ended.is_empty());
+
+    let mut batch = Batch::new();
+    let step = StepCompleted {
+        build: Seq::new(1),
+        stage: BuildStage::Link,
+        crate_name: text!("first"),
+        unit_name: text!("first"),
+        module_digest: Digest::of(b"link"),
+        input_digest: Digest::of(b"input"),
+        result: blob(b"result"),
+        staged: Vec::new(),
+    };
+    let completed = BuildCompleted {
+        build: Seq::new(1),
+        target: text!("first"),
+        wasm: blob(LINKED),
+        diagnostics: text!("warning: first\n"),
+        cached_steps: 0,
+        ran_steps: 1,
+    };
+    let failed = BuildFailed {
+        build: Seq::new(2),
+        target: text!("second"),
+        failed_crate: text!("second"),
+        detail: text!("broken"),
+        diagnostics: text!("error: second\n"),
+    };
+    assert_eq!(batch.event(&step, Cause::Entry(Seq::new(1))), Ok(()));
+    assert_eq!(batch.event(&completed, Cause::Entry(Seq::new(1))), Ok(()));
+    assert_eq!(batch.event(&failed, Cause::Entry(Seq::new(2))), Ok(()));
+    assert_eq!(run.fold_batch(entries(batch, 5)), ViewFoldStep::Done);
+
+    let snapshot = ask(&run, BuildQuery::Overview { recent: 8 });
+    assert_eq!(snapshot.active.as_ref().map(|entry| entry.build), Some(Seq::new(3)));
+    assert!(snapshot.queued.is_empty());
+    assert_eq!(builds(&snapshot.ended), [Seq::new(2), Seq::new(1)], "latest first");
+    let first = &snapshot.ended[1].record;
+    assert_eq!(first.completed_steps, 1);
+    let BuildStatus::Completed { wasm, diagnostics, .. } = &first.status else {
+        panic!("the first build completed: {:?}", first.status);
+    };
+    assert_eq!((*wasm, diagnostics.as_str()), (blob(LINKED), "warning: first\n"));
+    assert_eq!(builds(&ask(&run, BuildQuery::Overview { recent: 1 }).ended), [Seq::new(2)]);
+
+    let one = ask(&run, BuildQuery::Build(Seq::new(1)));
+    assert_eq!((one.active, one.queued.len(), builds(&one.ended)), (None, 0, vec![Seq::new(1)]));
+    let unknown = ask(&run, BuildQuery::Build(Seq::new(4)));
+    assert_eq!((unknown.active, unknown.queued.len(), unknown.ended.len()), (None, 0, 0), "a head move is no build");
+}
+
+/// A program that writes each of `files`, a path beneath `/` and its bytes, and returns: a stand-in for one of Sabi's,
+/// which answers every input alike.
+fn program(files: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let mut data = String::new();
+    let mut calls = String::new();
+    let mut at = 64_usize;
+    let mut place = |bytes: &[u8]| {
+        let _ = write!(data, "  (data (i32.const {at}) \"");
+        for byte in bytes {
+            let _ = write!(data, "\\{byte:02x}");
+        }
+        data.push_str("\")\n");
+        let placed = (at, bytes.len());
+        at += bytes.len().next_multiple_of(8);
+        placed
+    };
+    for (path, bytes) in files {
+        let (path, length) = place(path.as_bytes());
+        let (data, size) = place(bytes);
+        let _ = writeln!(
+            calls,
+            "    (call $write (i32.const {path}) (i32.const {length}) (i32.const {data}) (i32.const {size}))"
+        );
+    }
+    let pages = at.div_ceil(1 << 16) + 1;
+    let text = format!(
+        r#"(module
+  (import "wasi_snapshot_preview1" "path_open"
+    (func $path_open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "fd_write" (func $fd_write (param i32 i32 i32 i32) (result i32)))
+  (memory (export "memory") {pages})
+{data}
+  ;; Creates the file of `len` bytes of path at `path` beneath `/`, descriptor 3, and writes `size` bytes at `bytes`.
+  (func $write (param $path i32) (param $len i32) (param $bytes i32) (param $size i32)
+    (if (call $path_open (i32.const 3) (i32.const 0) (local.get $path) (local.get $len) (i32.const 1)
+          (i64.const 64) (i64.const 0) (i32.const 0) (i32.const 16))
+      (then unreachable))
+    (i32.store (i32.const 0) (local.get $bytes))
+    (i32.store (i32.const 4) (local.get $size))
+    (if (call $fd_write (i32.load (i32.const 16)) (i32.const 0) (i32.const 1) (i32.const 8)) (then unreachable)))
+  (func (export "_start")
+{calls}  ))"#
+    );
+
+    wat::parse_str(&text).unwrap_or_else(|error| panic!("a stand-in program's text parses: {error}"))
+}
+
+/// The files a stand-in program leaves for `result`, framing each of `staged` beside it.
+fn answering<K: sabi_contracts::Kind>(result: &K, staged: Vec<Vec<u8>>) -> Vec<(String, Vec<u8>)> {
+    let mut files: Vec<(String, Vec<u8>)> =
+        staged.into_iter().map(|framed| (format!("out/staged/{}", Digest::of(&framed)), framed)).collect();
+    files.push((String::from("out/result"), frame(result).unwrap_or_else(|error| panic!("frames: {error:?}"))));
+    files
+}
+
+/// Frames `value`, adding its bytes to `staged`, and answers its reference.
+fn stage<K: sabi_contracts::Kind>(staged: &mut Vec<Vec<u8>>, value: &K) -> sabi_contracts::Ref<K> {
+    let framed = frame(value).unwrap_or_else(|error| panic!("frames: {error:?}"));
+    let reference = reference::<K>(&framed);
+    staged.push(framed);
+    reference
+}
+
+/// The stand-in `analyse`: every crate compiles to no unit, warned of [`WARNING`].
+fn analyse() -> Vec<u8> {
+    let mut staged = Vec::new();
+    let empty = stage(&mut staged, &SabiBytes(Vec::new()));
+    let result = AnalyseResult {
+        diagnostics: stage(
+            &mut staged,
+            &Diagnostics { items: vec![String::from(r#"{"rendered":"warning: stand-in\n"}"#)] },
+        ),
+        outcome: AnalyseOutcome::Compiled {
+            metadata: stage(&mut staged, &CrateMetadata(b"app".to_vec())),
+            units: Vec::new(),
+            link: LinkDirectives {
+                exported_symbols: Vec::new(),
+                link_args: Vec::new(),
+                native_libraries: Vec::new(),
+                linker_lints: Vec::new(),
+            },
+            crate_types: vec![String::from("cdylib")],
+            linked_libraries: Vec::new(),
+        },
+        standard_output: empty,
+        standard_error: empty,
+        outputs: Vec::new(),
+    };
+
+    program(&answering(&result, staged))
+}
+
+/// The stand-in `link`: every link leaves [`LINKED`].
+fn link() -> Vec<u8> {
+    let mut staged = Vec::new();
+    let result = LinkResult {
+        diagnostics: stage(&mut staged, &Diagnostics { items: Vec::new() }),
+        outcome: LinkOutcome::Linked { module: stage(&mut staged, &Module(LINKED.to_vec())) },
+        standard_output: stage(&mut staged, &SabiBytes(Vec::new())),
+    };
+
+    program(&answering(&result, staged))
+}
+
+/// A directory for one test, named for it, removed when dropped: the seed's files beneath `seed/`, and the journal
+/// and the view snapshots beside them.
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new(test: &str) -> Self {
+        let root = env::temp_dir().join(format!("aethereal-bloomery-build-{}-{test}", process::id()));
+        let _ = fs::remove_dir_all(&root);
+
+        Self(root)
+    }
+
+    /// Writes the stand-in programs and the sysroot bundle, and answers the settings that seed them.
+    fn seed(&self) -> SabiSeedSettings {
+        let programs = self.0.join("seed").join("programs");
+        fs::create_dir_all(&programs).unwrap_or_else(|error| panic!("the seed's directory is made: {error}"));
+        // `emit` runs on no unit of a crate of none, so any program stands in for it.
+        for (name, wasm) in [("analyse.wasm", analyse()), ("emit.wasm", link()), ("link.wasm", link())] {
+            fs::write(programs.join(name), wasm).unwrap_or_else(|error| panic!("{name} is written: {error}"));
+        }
+        let (set, artifacts) = sysroot();
+        let bundle_path = self.0.join("seed").join("sysroot.bundle");
+        fs::write(&bundle_path, bundle(set, &artifacts))
+            .unwrap_or_else(|error| panic!("the bundle is written: {error}"));
+
+        SabiSeedSettings {
+            programs_dir: programs.display().to_string(),
+            sysroot_bundle: bundle_path.display().to_string(),
+            ..SabiSeedSettings::default()
+        }
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Bloomery's build over a journal kept in `dir`, seeded as `seed` says, with the reactors and the build tools.
+fn engine(dir: &Dir, seed: SabiSeedSettings) -> Result<Harness<Headless>, Unheard> {
+    let journal = JournalSettings {
+        root: dir.0.join("journal").display().to_string(),
+        most_artifact_bytes: 1 << 26,
+        ..JournalSettings::default()
+    };
+    let reactors = ReactorSettings {
+        view_snapshot_dir: dir.0.join("snapshots").display().to_string(),
+        ..ReactorSettings::default()
+    };
+    Harness::of(
+        Headless::program()
+            .with_engine(EngineSettings { read_limit: 1 << 26, blob_bytes: 1 << 28, ..EngineSettings::default() })
+            .root_with::<Journal>(journal)
+            .root_with::<Wasi>(WasiSettings::default())
+            .root_with::<BuildDriver>(BuildDriverSettings::default())
+            .root_with::<SabiSeed>(seed)
+            .root_with::<Reactors>(reactors)
+            .root::<Tools>()
+            .root::<Toolbox<BuildTools, Tools>>(),
+    )
+}
+
+/// How the launch's seeding ended, once it has.
+fn seeding(harness: &mut Harness<Headless>) -> Result<SeedOutcome, Unheard> {
+    let seed = harness.root::<SabiSeed>();
+    harness.wait_until(|harness| match harness.state(seed)?.stage() {
+        SeedStage::Done(outcome) => Ok(Some(outcome.clone())),
+        _ => Ok(None),
+    })
+}
+
+/// The log's head.
+fn head(harness: &mut Harness<Headless>) -> Result<Seq, Unheard> {
+    let journal = harness.root::<Journal>();
+    let asked = harness.ask(journal, &GetHead)?;
+    let Answered::Yes(HeadIs { head }) = harness.answer(asked)? else {
+        panic!("the journal answers its head");
+    };
+
+    Ok(head)
+}
+
+/// Appends `batch` at the head.
+fn commit(harness: &mut Harness<Headless>, batch: &Batch) -> Result<(), Unheard> {
+    let journal = harness.root::<Journal>();
+    let expect_head = head(harness)?;
+    let bytes = harness.put(to_bytes(batch)?)?;
+    let asked = harness.ask(journal, &Append { expect_head, batch: bytes })?;
+    let answered = harness.answer(asked)?;
+    assert!(matches!(answered, Answered::Yes(Appended::Committed { .. })), "the batch commits: {answered:?}");
+
+    Ok(())
+}
+
+fn name(text: &str) -> Name {
+    Name::parse(text).unwrap_or_else(|error| panic!("{text:?} is a name: {error:?}"))
+}
+
+/// Deploys `BuildView` from Bloomery's bundled views, and stages the tree of the crate `app`: a cdylib rooted at
+/// `app/src/lib.rs`. Answers the tree.
+fn deploy_and_stage_app(harness: &mut Harness<Headless>) -> Result<Ref<Tree>, Unheard> {
+    let Some(views) = bundled_views_wasm() else {
+        panic!("the views bundle is built in");
+    };
+    let mut batch = Batch::new();
+    let bundle = batch.stage(&Blob(views.to_vec()))?;
+    let mut set = ReactorSet::default();
+    set.views.insert(BuildView::NAME, ViewRef { bundle, name: BuildView::NAME });
+    let set = batch.stage(&set)?;
+    batch.event(&ACTIVE_REACTORS.move_to(set).into_event(), Cause::Seed)?;
+    let source = batch.stage(&Blob(b"#![no_std]\n".to_vec()))?;
+    let src = batch.stage(&Tree::new(BTreeMap::from([(name("lib.rs"), Node::File(source))])))?;
+    let app = batch.stage(&Tree::new(BTreeMap::from([(name("src"), Node::Directory(src))])))?;
+    let tree = batch.stage(&Tree::new(BTreeMap::from([(name("app"), Node::Directory(app))])))?;
+    commit(harness, &batch)?;
+
+    Ok(tree)
+}
+
+/// What `build_status` answers of an overview, once `BuildView` is deployed and has folded the log up to `ready`'s
+/// liking.
+fn overview(harness: &mut Harness<Headless>, ready: impl Fn(&BuildSnapshot) -> bool) -> Result<BuildSnapshot, Unheard> {
+    let query = ReadBuilds { query: BuildQuery::Overview { recent: 8 } };
+    harness.wait_until(|harness| Ok(call(harness, &query)?.ok().filter(|snapshot| ready(snapshot))))
+}
+
+/// The crate graph of `app`, alone.
+fn app_graph() -> BuildGraph {
+    let path = |text: &str| TreePath::parse(text).unwrap_or_else(|error| panic!("{text} is a path: {error:?}"));
+    let app = CrateNode {
+        name: text!("app"),
+        crate_type: CrateType::Cdylib,
+        edition: text!("2024"),
+        source_root: Some(path("app")),
+        root_file: path("src/lib.rs"),
+        cfgs: Vec::new(),
+        env: Vec::new(),
+        deps: Vec::new(),
+        extra_args: Vec::new(),
+    };
+
+    BuildGraph { target: text!("app"), crates: vec![app] }
+}
+
+/// Calls the engine's tool `T` with `input`, and answers what it answered.
+fn call<T: ToolSpec<Input = T> + Plain>(
+    harness: &mut Harness<Headless>,
+    input: &T,
+) -> Result<Result<T::Output, Str>, Unheard>
+where
+    T::Output: Plain,
+{
+    let tools = harness.root::<Tools>();
+    let asked = harness.ask(tools, &ListTools)?;
+    let Answered::Yes(Sheets { revision, .. }) = harness.answer(asked)? else {
+        panic!("the tools list");
+    };
+    let input = harness.put(to_bytes(input)?)?;
+    let asked =
+        harness.ask(tools, &CallTool { tool: Str::from_static(T::NAME), revision, input, caller: Caller::Owner })?;
+    match harness.answer(asked)? {
+        Answered::Yes(Called::Output(output)) => {
+            let bytes = harness.read(&output).map(<[u8]>::to_vec).unwrap_or_default();
+            Ok(Ok(from_bytes::<T::Output>(&bytes, &mut Budget::new(1 << 20))?))
+        }
+        Answered::Yes(Called::Refused(why)) => Ok(Err(why)),
+        other => panic!("the tool answers a value or a refusal, not {other:?}"),
+    }
+}
+
+#[test]
+#[cfg(feature = "bundled")]
+fn an_agent_requests_a_build_of_the_seeded_toolchain_and_reads_it_complete_through_build_view() -> Result<(), Unheard> {
+    // Catches the seed's toolchain or base layer not laid down whole, so a build cannot gather it; `request_build`
+    // appending a request the driver does not follow, or with the wrong heads; `BuildView` not folding the build's
+    // end; and `build_status` answering something other than the view's snapshot.
+    let dir = Dir::new("requests");
+    let mut harness = engine(&dir, dir.seed())?;
+    assert!(matches!(seeding(&mut harness)?, SeedOutcome::Seeded { .. }));
+    let tree = deploy_and_stage_app(&mut harness)?;
+    let seeded = overview(&mut harness, |snapshot| snapshot.toolchain.is_some() && snapshot.base.is_some())?;
+    assert!(seeded.active.is_none(), "nothing is built yet");
+
+    let queued = call(&mut harness, &RequestBuild { tree, graph: app_graph() })?;
+    let BuildQueued { build } = queued.unwrap_or_else(|why| panic!("the build is requested: {why}"));
+    let query = ReadBuilds { query: BuildQuery::Build(build) };
+    let ended = harness
+        .wait_until(|harness| Ok(call(harness, &query)?.ok().and_then(|snapshot| snapshot.ended.into_iter().next())))?;
+
+    assert_eq!(ended.build, build);
+    assert_eq!(ended.record.request.tree, tree);
+    let BuildStatus::Completed { wasm, diagnostics, ran_steps, .. } = ended.record.status else {
+        panic!("the build completes: {:?}", ended.record.status);
+    };
+    assert_eq!(wasm, blob(LINKED));
+    assert_eq!(diagnostics.as_str(), WARNING);
+    assert_eq!(ran_steps, 2, "the crate's analysis and its link");
+
+    Ok(())
+}
+
+#[test]
+#[cfg(feature = "bundled")]
+fn a_second_launch_finds_its_seed_in_place_and_a_request_with_nothing_seeded_is_refused() -> Result<(), Unheard> {
+    // Catches a seed appended again on every launch, which would move the heads and grow the log each start, and a
+    // build requested with no toolchain, which the driver could only fail.
+    let dir = Dir::new("reseeds");
+    let seed = dir.seed();
+    {
+        let mut harness = engine(&dir, seed.clone())?;
+        assert!(matches!(seeding(&mut harness)?, SeedOutcome::Seeded { .. }));
+    }
+    let mut harness = engine(&dir, seed)?;
+    let before = head(&mut harness)?;
+    assert_eq!(seeding(&mut harness)?, SeedOutcome::InPlace);
+    assert_eq!(head(&mut harness)?, before, "nothing is appended");
+
+    let bare = Dir::new("unseeded");
+    let mut harness = engine(&bare, SabiSeedSettings::default())?;
+    assert_eq!(seeding(&mut harness)?, SeedOutcome::Unconfigured);
+    let tree = deploy_and_stage_app(&mut harness)?;
+    let unseeded = overview(&mut harness, |_| true)?;
+    assert_eq!((unseeded.toolchain, unseeded.base), (None, None));
+    let refused = call(&mut harness, &RequestBuild { tree, graph: app_graph() })?;
+    assert!(refused.is_err_and(|why| why.contains("toolchain")), "nothing is seeded to build with");
+
+    Ok(())
+}

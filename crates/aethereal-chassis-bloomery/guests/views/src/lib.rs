@@ -1,16 +1,18 @@
 //! Bloomery's genesis vocabulary and views bundle: [`Release`], [`ReleaseVersion`], [`DeskRequested`],
-//! [`GenesisView`], and `SessionView` (ADR-0065, ADR-0069).
+//! [`GenesisView`], [`BuildView`], and `SessionView` (ADR-0065, ADR-0069, ADR-0071).
 
 #![no_std]
 #![forbid(unsafe_code)]
 
 extern crate alloc;
 
+mod build;
 mod desk;
 mod release;
 mod version;
 mod view;
 
+pub use build::{BASE_LAYER, BuildEntry, BuildQuery, BuildSnapshot, BuildView, SABI_TOOLCHAIN};
 pub use desk::{
     BASELINE_SLOT, DeskId, DeskLife, DeskRequested, DeskSession, DeskSessions, InspectedElement, PickPin, PinTarget,
     ScreenOf, Stroke, WORKSPACE_SLOT, format_attachment_badge, format_desk_prompt,
@@ -22,4 +24,4 @@ pub use version::{ReleaseVersion, VersionError};
 pub use view::{GenesisQuery, GenesisSnapshot, GenesisView};
 
 #[cfg(feature = "bundle")]
-aethereal_bloomery_reactor::views!(aethereal_bloomery_llm::SessionView, GenesisView);
+aethereal_bloomery_reactor::views!(aethereal_bloomery_llm::SessionView, GenesisView, BuildView);

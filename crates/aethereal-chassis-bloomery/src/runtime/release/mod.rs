@@ -5,8 +5,9 @@
 //! UI screen `.wasm` modules, and its default [`ReactorSet`].
 
 pub use aethereal_bloomery_views::{
-    ACTIVE_REACTORS, DEFAULT_SHELL_SCREEN, GenesisQuery, GenesisSnapshot, GenesisView, MAIN_SOURCE, RELEASE_HEAD,
-    Release, ReleaseVersion, TREE_PROGRAMS_KEY, UPSTREAM_SOURCE, VersionError,
+    ACTIVE_REACTORS, BASE_LAYER, BuildEntry, BuildQuery, BuildSnapshot, BuildView, DEFAULT_SHELL_SCREEN, GenesisQuery,
+    GenesisSnapshot, GenesisView, MAIN_SOURCE, RELEASE_HEAD, Release, ReleaseVersion, SABI_TOOLCHAIN,
+    TREE_PROGRAMS_KEY, UPSTREAM_SOURCE, VersionError,
 };
 
 use aethereal_actor::{Bytes, Fault, Job, Runner, Running};
@@ -82,7 +83,8 @@ pub const fn bundled_programs_wasm() -> Option<&'static [u8]> {
     }
 }
 
-/// Returns the compiled genesis views `.wasm` bundle (`SessionView`, `GenesisView`) when built with `bundled`.
+/// Returns the compiled genesis views `.wasm` bundle (`SessionView`, `GenesisView`, `BuildView`) when built with
+/// `bundled`.
 #[must_use]
 pub const fn bundled_views_wasm() -> Option<&'static [u8]> {
     #[cfg(feature = "bundled")]
@@ -221,7 +223,7 @@ pub fn prepare_genesis_from_archive(
     if let Some(bytes) = views_wasm {
         let bundle = store.write_blob(&Blob(bytes.to_vec())).map_err(|error| GenesisError::new(text!("{error}")))?;
         blobs.push(LandedBlob { reference: bundle, bytes: bytes.to_vec() });
-        for name in [SessionView::NAME, GenesisView::NAME] {
+        for name in [SessionView::NAME, GenesisView::NAME, BuildView::NAME] {
             reactors.views.insert(name, ViewRef { bundle, name });
         }
     }

@@ -1,5 +1,7 @@
 //! Bloomery's genesis tools bundle: the tree tools `list_tree`, `read_file`, `edit_file`, and `diff_trees`
-//! (ADR-0064, ADR-0068), and [`BoardScreens`], the board's `list_screens` read through the engine's tools effect.
+//! (ADR-0064, ADR-0068), [`BoardScreens`], the board's `list_screens` read through the engine's tools effect, and the
+//! build's `request_build` and `build_status` ([`RequestBuildProgram`], [`BuildStatusProgram`]), read the same way
+//! (ADR-0071).
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -8,8 +10,10 @@
 extern crate std;
 
 mod board;
+mod build;
 
 pub use board::BoardScreens;
+pub use build::{BuildQueued, BuildStatus, BuildStatusProgram, RequestBuild, RequestBuildProgram};
 
 #[cfg(feature = "bundle")]
 aethereal_bloomery_program::bundle!(
@@ -17,5 +21,7 @@ aethereal_bloomery_program::bundle!(
     aethereal_bloomery_tree::programs::ReadFile,
     aethereal_bloomery_tree::programs::EditFile,
     aethereal_bloomery_tree::programs::DiffTrees,
-    BoardScreens
+    BoardScreens,
+    RequestBuildProgram,
+    BuildStatusProgram
 );
