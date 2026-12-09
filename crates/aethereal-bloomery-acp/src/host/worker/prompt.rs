@@ -1,9 +1,9 @@
 //! A worker's prompt: its attachments read, sent to the agent, what the agent says gathered and streamed, its
 //! permission requests answered, and its end recorded once its calls have settled (ADR-0069 §6, ADR-0070).
 
+use super::Commit;
 use super::{AcpSession, Attachment, Fetching, Link, Linking, Turning};
 use crate::Verdict;
-use crate::lane::Commit;
 use crate::mail::RunPrompt;
 use crate::stream::{AcpStreamEvent, StreamEvent};
 use aethereal_acp::protocol::{

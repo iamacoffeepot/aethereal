@@ -10,13 +10,12 @@
 #[cfg(test)]
 mod tests;
 
-use crate::lane::Lane;
 use crate::mail::{McpListening, Register, Registered};
 use crate::stream::{AcpStreamEvent, AcpStreamEvents, SubscribeStream};
 use crate::tracker::Tracker;
 use crate::{AcpSessionsSettings, Token};
 use aethereal_actor::{ActorRef, Held, ProtocolRef, Reply, Top, actor};
-use aethereal_bloomery_journal::{Advanced, Seq};
+use aethereal_bloomery_journal::{Advanced, Lane, Seq};
 use aethereal_bloomery_llm::SessionId;
 use aethereal_data::{Bound, Plain, Str};
 use aethereal_tools::ToolScope;
@@ -135,7 +134,6 @@ pub struct AcpSessions {
     pub(crate) tracker: Tracker,
     pub(crate) following: Following,
     pub(crate) cursor: Seq,
-    pub(crate) head: Seq,
     pub(crate) page: Page,
     pub(crate) lane: Lane,
     pub(crate) port: Port,

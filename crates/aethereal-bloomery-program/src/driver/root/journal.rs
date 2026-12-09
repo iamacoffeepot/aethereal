@@ -1,13 +1,12 @@
-//! The driver's log follower, startup recovery, and serialized journal append lane (ADR-0064).
+//! The driver's log follower, its startup recovery, and what each of its appends to the journal comes to (ADR-0064).
 
 use super::{
-    Appending, Asked, Commit, Driver, Lane, Outcome, Paging, PagingLog, Phase, RecoveringRequest, Startup, Unfolded,
-    pack,
+    Appending, Asked, Commit, Driver, Outcome, Paging, PagingLog, Phase, RecoveringRequest, Startup, Unfolded, pack,
 };
 use crate::driver::mail::{Call, Called};
 use crate::{FaultReason, Requested, unpack};
 use aethereal_actor::{Bytes, Fault, Held, Level, Turn, path};
-use aethereal_bloomery_journal::{Append, Appended, Batch, Cause, Entry, Journal, ReadEntries, Seq};
+use aethereal_bloomery_journal::{Appended, Batch, Cause, Entry, Journal, Landed, ReadEntries, Seq};
 use aethereal_data::{Kind, text, to_bytes};
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
@@ -31,7 +30,7 @@ impl Driver {
         }
 
         let is_idle = matches!(self.paging, Paging::Idle);
-        let is_behind = cursor < self.head;
+        let is_behind = cursor < self.lane.head();
         if is_idle && is_behind {
             turn.to(path::<Journal>(())).ask(&ReadEntries { since: cursor, limit: PAGE_ENTRIES }, &PagingLog)?;
             self.paging = Paging::Asked;
@@ -107,7 +106,7 @@ impl Driver {
         }
 
         let batch = pack(&batch, turn)?;
-        self.commits.push_back(Commit::Recovery { entries, batch });
+        self.lane.push(batch, Commit::Recovery { entries });
 
         Ok(())
     }
@@ -135,7 +134,7 @@ impl Driver {
             turn.answer(held, &Called::Unavailable)?;
             return Ok(());
         };
-        self.commits.push_back(Commit::Request { held, batch });
+        self.lane.push(batch, Commit::Request { held });
 
         Ok(())
     }
@@ -143,39 +142,19 @@ impl Driver {
     pub(super) fn pump(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.dispatch(turn)?;
 
-        if let Lane::Appending { .. } = self.lane {
-            return Ok(());
-        }
-
-        let Some(commit) = self.commits.pop_front() else {
+        let Some(append) = self.lane.next_append() else {
             return Ok(());
         };
-        let batch = match &commit {
-            Commit::Request { batch, .. } | Commit::Terminal { batch, .. } | Commit::Recovery { batch, .. } => {
-                batch.clone()
-            }
-        };
-        turn.to(path::<Journal>(())).ask(&Append { expect_head: self.head, batch }, &Appending)?;
-        self.lane = Lane::Appending { commit };
+        turn.to(path::<Journal>(())).ask(&append, &Appending)?;
 
         Ok(())
     }
 
     pub(super) fn landed(&mut self, appended: Appended, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Lane::Appending { commit } = mem::replace(&mut self.lane, Lane::Idle) else {
-            return Ok(());
-        };
-
-        match appended {
-            Appended::Committed { first, head } => {
-                self.head = self.head.max(head);
-                self.committed(commit, first, turn)?;
-            }
-            Appended::HeadMoved { actual } => {
-                self.head = self.head.max(actual);
-                self.commits.push_front(commit);
-            }
-            refused => self.refused(commit, refused, turn)?,
+        match self.lane.landed(appended) {
+            Landed::Committed { commit, first } => self.committed(commit, first, turn)?,
+            Landed::Refused { commit, appended } => self.refused(commit, appended, turn)?,
+            Landed::Retried | Landed::Unasked => {}
         }
 
         self.follow(turn)

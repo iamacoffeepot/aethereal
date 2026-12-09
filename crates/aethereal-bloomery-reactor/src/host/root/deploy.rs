@@ -747,7 +747,7 @@ impl Reactors {
         let Ok(batch) = turn.put(to_bytes(batch)?) else {
             return Err(Fault::new(&Unput)?);
         };
-        self.commits.push_back(Commit::Record { batch });
+        self.lane.push(batch, Commit::Record);
 
         Ok(())
     }

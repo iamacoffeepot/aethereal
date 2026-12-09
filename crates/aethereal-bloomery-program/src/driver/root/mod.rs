@@ -2,7 +2,7 @@
 //! spawns one [`ProgramRun`] child actor per invocation, and appends terminal batches in order (ADR-0064).
 
 mod bundles;
-mod lane;
+mod journal;
 mod run;
 
 pub use run::{CancelRun, ProgramRun, RunConfig, RunFetching, RunFinished, RunLimits, RunRelaying, RunSleeping};
@@ -17,7 +17,7 @@ use aethereal_actor::{
     actor, path,
 };
 use aethereal_bloomery_journal::{
-    Advanced, Appended, ArtifactRead, Batch, EntriesRead, ErasedRef, GetHead, HeadIs, Journal, Listen, Seq,
+    Advanced, Appended, ArtifactRead, Batch, EntriesRead, ErasedRef, GetHead, HeadIs, Journal, Lane, Listen, Seq,
 };
 use aethereal_data::{Bound, Digest, KindId, KindKey, Plain, Str, text, to_bytes};
 use alloc::collections::{BTreeMap, VecDeque};
@@ -35,7 +35,6 @@ pub(super) fn is_clock(kind_id: KindId) -> bool {
 pub struct Driver {
     pub(super) config: DriverConfig,
     pub(super) phase: Phase,
-    pub(super) head: Seq,
     pub(super) startup: Startup,
     pub(super) paging: Paging,
     pub(super) memo: Memo,
@@ -48,9 +47,8 @@ pub struct Driver {
     pub(super) capabilities: BTreeMap<KindId, ProtocolRef<EffectHandler>>,
     /// Cached bundle manifests and compiled [`ProgramBundleCode`] handles by digest.
     pub(super) bundles: BTreeMap<Digest, Bundle>,
-    /// Serialized journal append queue and in-flight append lane.
-    pub(super) commits: VecDeque<Commit>,
-    pub(super) lane: Lane,
+    /// Serialized journal appends, each for what it commits.
+    pub(super) lane: Lane<Commit>,
     /// Callers awaiting terminal entries for a request `Seq`.
     pub(super) waiters: BTreeMap<Seq, Vec<Held<Called>>>,
 }
@@ -152,12 +150,12 @@ pub(super) enum Bundle {
     Uncompiled { manifest: BundleManifest, reason: FaultReason, detail: Str },
 }
 
-/// An append queued for [`Driver`]'s journal commit lane.
+/// What an append on [`Driver`]'s journal lane commits, which it goes on with once the append lands.
 #[derive(Bound)]
 pub(super) enum Commit {
-    Request { held: Held<Called>, batch: Bytes },
-    Terminal { request: Seq, batch: Bytes, outcome: Outcome },
-    Recovery { entries: Vec<RecoveringRequest>, batch: Bytes },
+    Request { held: Held<Called> },
+    Terminal { request: Seq, outcome: Outcome },
+    Recovery { entries: Vec<RecoveringRequest> },
 }
 
 /// Terminal outcome of one invocation, carried from [`ProgramRun`] to [`Driver`].
@@ -177,12 +175,6 @@ impl Outcome {
             Self::Fault { reason, detail } => Called::Fault { seq, reason, detail },
         }
     }
-}
-
-#[derive(Bound)]
-pub(super) enum Lane {
-    Idle,
-    Appending { commit: Commit },
 }
 
 /// Why the driver stopped: the journal did not answer its head.
@@ -234,7 +226,6 @@ impl Driver {
         Ok(Self {
             config,
             phase: Phase::CatchingUp { calls: Vec::new() },
-            head: Seq::ZERO,
             startup: Startup::Asking,
             paging: Paging::Idle,
             memo: Memo::new(),
@@ -243,8 +234,7 @@ impl Driver {
             active: BTreeMap::new(),
             capabilities: BTreeMap::new(),
             bundles: BTreeMap::new(),
-            commits: VecDeque::new(),
-            lane: Lane::Idle,
+            lane: Lane::default(),
             waiters: BTreeMap::new(),
         })
     }
@@ -279,7 +269,7 @@ impl Driver {
 
     #[tell]
     fn advanced(&mut self, Advanced { head }: Advanced, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.head = self.head.max(head);
+        self.lane.advanced(head);
 
         self.follow(turn)
     }
@@ -310,11 +300,8 @@ impl Driver {
         };
         let requested = entry.requested().clone();
         *entry = ActiveRun::Committing { requested };
-        self.commits.push_back(Commit::Terminal {
-            request: finished.request,
-            batch: finished.batch,
-            outcome: finished.outcome,
-        });
+        let commit = Commit::Terminal { request: finished.request, outcome: finished.outcome };
+        self.lane.push(finished.batch, commit);
 
         self.pump(turn)
     }
@@ -369,7 +356,7 @@ impl Driver {
             return Err(Fault::new(&Unheaded)?);
         };
         self.startup = Startup::At(head);
-        self.head = self.head.max(head);
+        self.lane.advanced(head);
 
         self.follow(turn)
     }
@@ -385,7 +372,7 @@ impl Driver {
             turn.log(Level::Error, format_args!("the driver's read of the log failed"));
             return Err(Fault::new(&Unfolded { seq: self.memo.cursor() })?);
         };
-        self.head = self.head.max(head);
+        self.lane.advanced(head);
         self.fold(&entries, turn)?;
 
         self.follow(turn)

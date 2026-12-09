@@ -34,7 +34,7 @@ impl Reactors {
             Phase::Feeding | Phase::Stopping => return Ok(()),
         };
         let is_idle = self.paging == Paging::Idle;
-        let is_behind = since < self.head;
+        let is_behind = since < self.lane.head();
         if is_idle && is_behind {
             turn.to(path::<Journal>(())).ask(&ReadEntries { since, limit: PAGE_ENTRIES }, &PagingLog)?;
             self.paging = Paging::Asked;
@@ -55,7 +55,7 @@ impl Reactors {
             turn.log(Level::Error, format_args!("the reactors' read of the log failed"));
             return Err(Fault::new(&Unfolded { seq: self.cursors.cursor() })?);
         };
-        self.head = self.head.max(head);
+        self.lane.advanced(head);
         let Ok(entries) = unpack::<Vec<Entry>>(turn.read(&entries)) else {
             turn.log(Level::Error, format_args!("the reactors' page of the log does not read"));
             return Err(Fault::new(&Unfolded { seq: self.cursors.cursor() })?);

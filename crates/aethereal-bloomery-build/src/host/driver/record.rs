@@ -2,19 +2,54 @@
 //! end, appended one at a time through its lane.
 
 use super::{Active, Appending, BuildDriver, Building, Ran};
-use crate::host::lane::{Commit, Landed};
 use crate::{BuildCompleted, BuildFailed, Failure, SabiBlob, StepCompleted, StepFailed};
 use aethereal_actor::{Answered, Fault, Level, Turn, path};
-use aethereal_bloomery_journal::{Append, Appended, Batch, Blob, Cause, Journal, Seq};
-use aethereal_data::{Str, text, to_bytes};
+use aethereal_bloomery_journal::{Appended, Batch, Blob, Cause, Journal, Landed, Lane, Seq};
+use aethereal_data::{Plain, Str, text, to_bytes};
 use std::mem;
 use std::vec::Vec;
 
+/// What an append of the driver's records, which it goes on with once the append lands.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.build.commit")]
+pub enum Commit {
+    /// A step's answer, which the memo keeps once it is committed.
+    Step(StepCompleted),
+    /// A build's end: when the journal refuses it, the build is recorded failed in its place.
+    Ended {
+        /// The build.
+        build: Seq,
+        /// Its target.
+        target: Str,
+    },
+    /// A step's failure, or a build's: nothing waits on it.
+    Recorded,
+}
+
+/// Puts `batch` as a blob and queues it on `lane`, recording `commit`: a batch the engine has no room for is logged and
+/// left unrecorded.
+pub(super) fn queue(
+    lane: &mut Lane<Commit>,
+    batch: &Batch,
+    commit: Commit,
+    turn: &mut Turn<'_, BuildDriver>,
+) -> Result<(), Fault> {
+    match turn.put(to_bytes(batch)?) {
+        Ok(batch) => lane.push(batch, commit),
+        Err(refused) => {
+            turn.log(Level::Error, format_args!("the engine had no room for the build driver's append: {refused:?}"));
+        }
+    }
+
+    Ok(())
+}
+
 impl Building {
-    /// The batch recording the answer of the step `step`, which ran and left `ran`, and what it commits.
-    pub(super) fn completed(&self, step: u32, ran: Ran) -> Result<(Vec<u8>, Commit), Fault> {
+    /// The batch recording the answer of the step `step`, which ran and left `ran`, and what it commits: none for a
+    /// step the build does not hold.
+    pub(super) fn completed(&self, step: u32, ran: Ran) -> Result<Option<(Batch, Commit)>, Fault> {
         let Some(step) = self.steps.get(&step) else {
-            return Ok((Vec::new(), Commit::Recorded));
+            return Ok(None);
         };
         let mut batch = Batch::new();
         let result = batch.stage(&Blob(ran.result))?;
@@ -34,7 +69,7 @@ impl Building {
         };
         batch.event(&completed, Cause::Entry(self.build))?;
 
-        Ok((to_bytes(&batch)?, Commit::Step(completed)))
+        Ok(Some((batch, Commit::Step(completed))))
     }
 
     /// The build's failure at `step`, when a step's failed, as `detail` says.
@@ -68,7 +103,7 @@ impl BuildDriver {
         };
         batch.event(&completed, Cause::Entry(building.build))?;
         let commit = Commit::Ended { build: building.build, target: building.request.target };
-        self.lane.push(to_bytes(&batch)?, commit);
+        queue(&mut self.lane, &batch, commit, turn)?;
         self.start_next(turn)?;
 
         self.pump_lane(turn)
@@ -92,7 +127,7 @@ impl BuildDriver {
             };
             let mut batch = Batch::new();
             batch.event(&failed, Cause::Entry(building.build))?;
-            self.lane.push(to_bytes(&batch)?, Commit::Recorded);
+            queue(&mut self.lane, &batch, Commit::Recorded, turn)?;
         }
         let Failure { crate_name, detail, diagnostics, .. } = failure;
 
@@ -113,7 +148,7 @@ impl BuildDriver {
         let failed = BuildFailed { build, target, failed_crate, detail, diagnostics };
         let mut batch = Batch::new();
         batch.event(&failed, Cause::Entry(build))?;
-        self.lane.push(to_bytes(&batch)?, Commit::Recorded);
+        queue(&mut self.lane, &batch, Commit::Recorded, turn)?;
         self.start_next(turn)?;
 
         self.pump_lane(turn)
@@ -121,14 +156,10 @@ impl BuildDriver {
 
     /// Sends the lane's next append, when one waits and none is out.
     pub(super) fn pump_lane(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some((expect_head, batch)) = self.lane.next() else {
+        let Some(append) = self.lane.next_append() else {
             return Ok(());
         };
-        let Ok(batch) = turn.put(batch) else {
-            turn.log(Level::Error, "the engine had no room for the build driver's append");
-            return Ok(());
-        };
-        turn.to(path::<Journal>(())).ask(&Append { expect_head, batch }, &Appending)?;
+        turn.to(path::<Journal>(())).ask(&append, &Appending)?;
 
         Ok(())
     }
@@ -148,19 +179,19 @@ impl BuildDriver {
             }
         };
         match self.lane.landed(appended) {
-            Landed::Committed(Commit::Step(completed)) => self.memo.record(&completed),
+            Landed::Committed { commit: Commit::Step(completed), .. } => self.memo.record(&completed),
             Landed::Refused { commit: Commit::Ended { build, target }, appended } => {
                 let detail = text!("the journal refused the build's end: {appended:?}");
                 let failed =
                     BuildFailed { build, target: target.clone(), failed_crate: target, detail, diagnostics: text!("") };
                 let mut batch = Batch::new();
                 batch.event(&failed, Cause::Entry(build))?;
-                self.lane.push(to_bytes(&batch)?, Commit::Recorded);
+                queue(&mut self.lane, &batch, Commit::Recorded, turn)?;
             }
             Landed::Refused { appended, .. } => {
                 turn.log(Level::Error, format_args!("the journal refused the build driver's record: {appended:?}"));
             }
-            Landed::Committed(_) | Landed::Retried | Landed::Unasked => {}
+            Landed::Committed { .. } | Landed::Retried | Landed::Unasked => {}
         }
 
         self.pump_lane(turn)

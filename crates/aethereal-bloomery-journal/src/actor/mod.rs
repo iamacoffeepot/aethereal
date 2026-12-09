@@ -5,6 +5,7 @@
 mod boundary;
 mod jobs;
 mod journal;
+mod lane;
 mod mail;
 #[cfg(any(test, feature = "memory"))]
 pub mod memory;
@@ -12,6 +13,7 @@ mod settings;
 mod vault;
 
 pub use journal::{Journal, Unopened};
+pub use lane::{Landed, Lane};
 pub use mail::{
     Advanced, Append, Appended, ArtifactCitationsRead, ArtifactRead, EntriesRead, GetHead, HeadIs, Listen,
     ReadArtifact, ReadArtifactCitations, ReadEntries, ReadSchema, SchemaRead, Stage, StagePayload, Staged,

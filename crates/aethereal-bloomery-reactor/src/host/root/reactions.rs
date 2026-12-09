@@ -218,7 +218,7 @@ impl Reactors {
             return;
         }
         active.state = ActiveState::Committing;
-        self.commits.push_back(Commit::Reaction { number, batch, outcome });
+        self.lane.push(batch, Commit::Reaction { number, outcome });
     }
 
     /// A watched [`Reaction`] child ended before sending [`ReactionFinished`]: commit a fault so the barrier does
@@ -260,7 +260,7 @@ impl Reactors {
         let Ok(batch) = turn.put(to_bytes(&batch)?) else {
             return Err(Fault::new(&super::Unput)?);
         };
-        self.commits.push_back(Commit::Reaction { number, batch, outcome: Outcome::Fault });
+        self.lane.push(batch, Commit::Reaction { number, outcome: Outcome::Fault });
 
         Ok(())
     }

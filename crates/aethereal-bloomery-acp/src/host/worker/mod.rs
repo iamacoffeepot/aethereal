@@ -7,7 +7,6 @@ mod link;
 mod prompt;
 
 use crate::host::locks::SlotLocks;
-use crate::lane::{Commit, Landed, Lane};
 use crate::mail::{Registered, RunEnded, RunOutcome, RunPrompt, StopSession, Undriven};
 use crate::root::Appending;
 use crate::{AcpSessions, AcpSessionsSettings};
@@ -17,12 +16,12 @@ use aethereal_acp::protocol::{
 };
 use aethereal_acp::{Acp, AcpConnection, AcpEvent, Opened};
 use aethereal_actor::{ActorRef, Answered, Beginning, Drawn, Fault, Held, Level, Reply, Turn, actor, path};
-use aethereal_bloomery_journal::{Append, Appended, ArtifactRead, Blob, ErasedRef, Journal, Ref, Seq};
+use aethereal_bloomery_journal::{Appended, ArtifactRead, Batch, Blob, ErasedRef, Journal, Landed, Lane, Ref, Seq};
 use aethereal_bloomery_llm::{
     AcpDriver, SessionDriver, SessionOpened, SlotDecl, SlotName, ToolDeclaration, ToolName, UserPrompted,
 };
 use aethereal_bloomery_program::{BundleDescribed, Driver, ProgramManifest, ProgramRef};
-use aethereal_data::{Bound, Plain, Str, text};
+use aethereal_data::{Bound, Plain, Str, text, to_bytes};
 use aethereal_mcp::Mcp;
 use aethereal_tools::{Call, Called, Offered, ToolScope};
 use calls::Pending;
@@ -102,6 +101,18 @@ enum Attachment {
     Reading { mime_type: Str },
     /// Read, as the agent is sent it.
     Read(PromptContent),
+}
+
+/// What an append of the worker's is for, which it goes on with once the append lands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.commit")]
+pub(super) enum Commit {
+    /// A tool call's request, numbered `call` by its session.
+    Request { call: u64 },
+    /// A tool call's settlement.
+    Settled { call: u64 },
+    /// A prompt's end, or a fault: nothing waits on it.
+    Recorded,
 }
 
 /// Where the session's prompt stands.
@@ -199,7 +210,7 @@ pub struct AcpSession {
     locks: SlotLocks,
     /// The ends of runs told before their requests' appends were answered.
     early: BTreeMap<Seq, RunOutcome>,
-    lane: Lane,
+    lane: Lane<Commit>,
     next: u64,
 }
 
@@ -377,31 +388,29 @@ impl AcpSession {
 }
 
 impl AcpSession {
-    /// Queues the batch `batch` for `commit`, and sends the lane's next append.
-    fn record(
-        &mut self,
-        batch: &aethereal_bloomery_journal::Batch,
-        commit: Commit,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        self.lane.push(aethereal_data::to_bytes(batch)?, commit);
+    /// Queues the batch `batch` for `commit`, and sends the lane's next append: a call whose batch the engine has no
+    /// room for fails, as one the journal refused does.
+    fn record(&mut self, batch: &Batch, commit: Commit, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        match turn.put(to_bytes(batch)?) {
+            Ok(batch) => self.lane.push(batch, commit),
+            Err(refused) => {
+                turn.log(Level::Error, format_args!("the engine had no room for the session's append: {refused:?}"));
+                self.unrecorded(commit, text!("the engine had no room for the call's record"), turn)?;
+            }
+        }
 
         self.pump(turn)
     }
 
     /// Sends the lane's next append when none is out; once the session is ending and nothing is left to append, ends.
     fn pump(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some((expect_head, batch)) = self.lane.next() else {
+        let Some(append) = self.lane.next_append() else {
             if self.turning == Turning::Ending && self.lane.is_idle() {
                 turn.close();
             }
             return Ok(());
         };
-        let Ok(batch) = turn.put(batch) else {
-            turn.log(Level::Error, "the engine had no room for the session's append");
-            return Ok(());
-        };
-        turn.to(path::<Journal>(())).ask(&Append { expect_head, batch }, &Appending)?;
+        turn.to(path::<Journal>(())).ask(&append, &Appending)?;
 
         Ok(())
     }
@@ -418,10 +427,14 @@ impl AcpSession {
     /// An append was refused: a call whose request or settlement the journal refused fails; anything else is logged.
     fn refused(&mut self, commit: Commit, appended: &Appended, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         turn.log(Level::Error, format_args!("the journal refused the session's append: {appended:?}"));
+
+        self.unrecorded(commit, text!("the journal refused the call: {appended:?}"), turn)
+    }
+
+    /// An append for `commit` was not recorded, as `detail` says: the call it was for fails.
+    fn unrecorded(&mut self, commit: Commit, detail: Str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         match commit {
-            Commit::Request { call } | Commit::Settled { call } => {
-                self.answer_call(call, text!("the journal refused the call: {appended:?}"), true, turn)
-            }
+            Commit::Request { call } | Commit::Settled { call } => self.answer_call(call, detail, true, turn),
             Commit::Recorded => Ok(()),
         }
     }
