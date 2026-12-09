@@ -139,8 +139,8 @@ pub struct Crate {
     /// The positions in the plan of the crates of the graph it depends on directly, each with the name it uses for
     /// it.
     pub deps: Vec<(u32, Str)>,
-    /// The prebuilt crates it names, each by its crate name with the name it uses for it.
-    pub prebuilt_deps: Vec<(Str, Str)>,
+    /// The prebuilt crates it names, each by its framed one-library set with the name it uses for it.
+    pub prebuilt_deps: Vec<(Digest, Str)>,
     /// The positions in the plan of every crate of the graph it reaches, in plan order.
     pub reaches: Vec<u32>,
     /// Where it stands.

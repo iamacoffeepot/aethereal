@@ -5,9 +5,10 @@ use aethereal_bloomery_build::lay_base;
 use aethereal_data::Digest;
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use sabi_contracts::{CrateMetadata, Library, LibraryCode, LibrarySet, frame, reference};
+use sabi_contracts::{CrateMetadata, Library, LibraryCode, LibrarySet, Module, frame, reference};
 use std::collections::BTreeMap;
 use std::io::Write as _;
+use std::{env, fs, process};
 
 /// A library `name` whose metadata is `metadata`, with no objects, and the framed metadata it cites.
 pub fn library(name: &str, metadata: &[u8]) -> (Library, Vec<u8>) {
@@ -31,6 +32,28 @@ pub fn sysroot() -> (Digest, BTreeMap<Digest, Vec<u8>>) {
     let set = frame(&LibrarySet { libraries: vec![alloc, core] }).unwrap_or_else(|error| panic!("frames: {error:?}"));
     let artifacts: BTreeMap<Digest, Vec<u8>> =
         [set.clone(), core_metadata, alloc_metadata].into_iter().map(|bytes| (Digest::of(&bytes), bytes)).collect();
+
+    (Digest::of(&set), artifacts)
+}
+
+/// A set of prebuilt libraries, as `cargo xtask pack-sabi-base` packs one: two versions of `miniz_oxide`, and the
+/// procedural macro `derive_it` with its program. Its set's digest, and every artifact of its closure by digest.
+pub fn prebuilt() -> (Digest, BTreeMap<Digest, Vec<u8>>) {
+    let (old, old_metadata) = library("miniz_oxide", b"miniz 0.8.9");
+    let (new, new_metadata) = library("miniz_oxide", b"miniz 0.9.1");
+    let (mut derive, derive_metadata) = library("derive_it", b"derive_it");
+    let program = frame(&Module(b"\0asm\x01\0\0\0".to_vec())).unwrap_or_else(|error| panic!("frames: {error:?}"));
+    derive.code = LibraryCode::ProcMacro { program: reference::<Module>(&program) };
+    let mut libraries = vec![old, new, derive];
+    libraries.sort_by(|first, second| {
+        let first_key = (first.crate_name.clone(), first.metadata.digest());
+        first_key.cmp(&(second.crate_name.clone(), second.metadata.digest()))
+    });
+    let set = frame(&LibrarySet { libraries }).unwrap_or_else(|error| panic!("frames: {error:?}"));
+    let artifacts: BTreeMap<Digest, Vec<u8>> = [set.clone(), old_metadata, new_metadata, derive_metadata, program]
+        .into_iter()
+        .map(|bytes| (Digest::of(&bytes), bytes))
+        .collect();
 
     (Digest::of(&set), artifacts)
 }
@@ -78,7 +101,10 @@ fn a_programs_file_reads_each_digest_and_refuses_one_that_names_no_link() {
     let text = format!("# Sabi's programs\nanalyse={analyse}\n\nemit = {emit}\nlink={link}\nlibraries={libraries}\n");
 
     let file = ProgramsFile::parse(&text).unwrap_or_else(|error| panic!("the file reads: {error}"));
-    assert_eq!(file, ProgramsFile { analyse, emit, link, libraries: Some(libraries) });
+    assert_eq!(file, ProgramsFile { analyse, emit, link, libraries: Some(libraries), extra_libraries: None });
+    let extra = Digest::of(b"x");
+    let file = ProgramsFile::parse(&format!("{text}extra_libraries={extra}\n"));
+    assert_eq!(file.map(|file| (file.libraries, file.extra_libraries)), Ok((Some(libraries), Some(extra))));
 
     let no_link = format!("analyse={analyse}\nemit={emit}\n");
     assert!(ProgramsFile::parse(&no_link).is_err());
@@ -92,15 +118,15 @@ fn a_bundle_reads_as_sabi_packs_it_and_refuses_one_cut_short_or_holding_other_by
     let (set, artifacts) = sysroot();
     let packed = bundle(set, &artifacts);
 
-    let read = SysrootBundle::read(&packed).unwrap_or_else(|error| panic!("the bundle reads: {error}"));
-    assert_eq!(read, SysrootBundle { set, artifacts });
+    let read = Bundle::read(&packed).unwrap_or_else(|error| panic!("the bundle reads: {error}"));
+    assert_eq!(read, Bundle { set, artifacts });
 
-    assert!(SysrootBundle::read(&packed[..packed.len() - 1]).is_err(), "cut short");
+    assert!(Bundle::read(&packed[..packed.len() - 1]).is_err(), "cut short");
     let mut corrupt = packed.clone();
     let last = corrupt.len() - 1;
     corrupt[last] ^= 0xFF;
-    assert!(SysrootBundle::read(&corrupt).is_err(), "an artifact's bytes are not its digest's");
-    assert!(SysrootBundle::read(&[&[0x1F, 0x8B][..], &packed].concat()).is_err(), "gzipped");
+    assert!(Bundle::read(&corrupt).is_err(), "an artifact's bytes are not its digest's");
+    assert!(Bundle::read(&[&[0x1F, 0x8B][..], &packed].concat()).is_err(), "gzipped");
 }
 
 #[test]
@@ -111,7 +137,7 @@ fn seeding_the_same_files_again_names_the_same_toolchain_and_base_layer() {
     let (set, artifacts) = sysroot();
     let lay = || {
         let lookup = |digest| artifacts.get(&digest).cloned().ok_or_else(|| text!("no {digest}"));
-        lay_base(set, text!("wasm32-unknown-unknown"), lookup).unwrap_or_else(|error| panic!("it lays: {error}"))
+        lay_base(set, None, text!("wasm32-unknown-unknown"), lookup).unwrap_or_else(|error| panic!("it lays: {error}"))
     };
 
     let first = seeded(Some(programs()), Some(lay())).unwrap_or_else(|error| panic!("it seeds: {error}"));
@@ -125,20 +151,74 @@ fn seeding_the_same_files_again_names_the_same_toolchain_and_base_layer() {
 
 #[test]
 fn settings_seed_from_the_toolchain_directory_unless_a_source_of_their_own_is_named() {
-    // Catches a programs directory or sysroot bundle ignored beside a toolchain directory, and settings that name
-    // nothing taken as a seed.
-    assert_eq!(SabiSeedSettings::default().source(), None);
+    // Catches a programs directory or bundle ignored beside a toolchain directory, settings that name nothing taken as
+    // a seed, and a bundle of prebuilt libraries named with no sysroot to lay it over dropped silently.
+    assert_eq!(SabiSeedSettings::default().source(), Ok(None));
     let toolchain = SabiSeedSettings { toolchain_dir: String::from("sabi"), ..SabiSeedSettings::default() };
-    let source = toolchain.source().unwrap_or_else(|| panic!("a toolchain directory seeds"));
+    let source = toolchain.source().ok().flatten().unwrap_or_else(|| panic!("a toolchain directory seeds"));
     assert_eq!(source.toolchain, Some(ToolchainSource::Sabi(text!("sabi"))));
-    assert_eq!(source.base, Some(BaseSource::Sabi(text!("sabi"))));
+    let sabi = Some(SetSource::Sabi(text!("sabi")));
+    assert_eq!(source.base, Some(BaseSource { sysroot: SetSource::Sabi(text!("sabi")), libraries: sabi }));
 
     let apart = SabiSeedSettings {
         programs_dir: String::from("programs"),
         sysroot_bundle: String::from("sysroot.bundle"),
+        libraries_bundle: String::from("libraries.bundle.gz"),
         ..toolchain
     };
-    let source = apart.source().unwrap_or_else(|| panic!("the sources seed"));
+    let source = apart.source().ok().flatten().unwrap_or_else(|| panic!("the sources seed"));
     assert_eq!(source.toolchain, Some(ToolchainSource::Programs(text!("programs"))));
-    assert_eq!(source.base, Some(BaseSource::Bundle(text!("sysroot.bundle"))));
+    let libraries = Some(SetSource::Bundle(text!("libraries.bundle.gz")));
+    assert_eq!(source.base, Some(BaseSource { sysroot: SetSource::Bundle(text!("sysroot.bundle")), libraries }));
+
+    let alone = SabiSeedSettings { libraries_bundle: String::from("libraries.bundle"), ..SabiSeedSettings::default() };
+    assert!(alone.source().is_err(), "prebuilt libraries need a sysroot");
+}
+
+#[test]
+#[allow(clippy::disallowed_methods, reason = "the test writes a seed's bundles to the disk to load them")]
+fn a_sysroot_and_a_libraries_bundle_lay_one_base_layer_the_same_on_every_load() {
+    // Catches a libraries bundle not read, read as the sysroot, or read only raw, two versions of one crate folded into
+    // one prebuilt crate, a procedural macro's program not kept, and a second load of the same files naming another
+    // base layer, which a launch would take for a new seed.
+    let dir = env::temp_dir().join(format!("aethereal-bloomery-seed-{}-libraries", process::id()));
+    fs::create_dir_all(&dir).unwrap_or_else(|error| panic!("the directory is made: {error}"));
+    let (sysroot_set, sysroot_artifacts) = sysroot();
+    let (libraries_set, libraries_artifacts) = prebuilt();
+    let sysroot_path = dir.join("sysroot.bundle");
+    let libraries_path = dir.join("libraries.bundle.gz");
+    fs::write(&sysroot_path, bundle(sysroot_set, &sysroot_artifacts))
+        .unwrap_or_else(|error| panic!("the sysroot bundle is written: {error}"));
+    fs::write(&libraries_path, gzip(&bundle(libraries_set, &libraries_artifacts)))
+        .unwrap_or_else(|error| panic!("the libraries bundle is written: {error}"));
+    let settings = SabiSeedSettings {
+        sysroot_bundle: sysroot_path.display().to_string(),
+        libraries_bundle: libraries_path.display().to_string(),
+        ..SabiSeedSettings::default()
+    };
+    let source = settings.source().ok().flatten().unwrap_or_else(|| panic!("the bundles seed"));
+
+    let first = load(&source).unwrap_or_else(|error| panic!("it loads: {error}"));
+    let again = load(&source).unwrap_or_else(|error| panic!("it loads: {error}"));
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(first.base, again.base, "the same files lay the same base layer");
+    assert!(first.toolchain.is_none());
+    let program = libraries_artifacts.keys().copied().filter(|digest| !sysroot_artifacts.contains_key(digest));
+    let blobs: Vec<Digest> = first.blobs.iter().map(|blob| Digest::of(blob)).collect();
+    // The set of each prebuilt crate is laid in place of the whole set the bundle names.
+    assert!(program.filter(|digest| *digest != libraries_set).all(|digest| blobs.contains(&digest)));
+
+    let lookup = |digest| {
+        sysroot_artifacts
+            .get(&digest)
+            .or_else(|| libraries_artifacts.get(&digest))
+            .cloned()
+            .ok_or_else(|| text!("no {digest}"))
+    };
+    let laid = lay_base(sysroot_set, Some(libraries_set), text!("wasm32-unknown-unknown"), lookup)
+        .unwrap_or_else(|error| panic!("it lays: {error}"));
+    assert_eq!(laid.base.prebuilt_crate_names(), [text!("derive_it"), text!("miniz_oxide"), text!("miniz_oxide")]);
+    assert_eq!(laid.base.sysroot_crate_names(), [text!("alloc"), text!("core")]);
+    let seeded = seeded(None, Some(laid)).unwrap_or_else(|error| panic!("it seeds: {error}"));
+    assert_eq!(seeded.base, first.base, "the bundles lay what the sets do");
 }

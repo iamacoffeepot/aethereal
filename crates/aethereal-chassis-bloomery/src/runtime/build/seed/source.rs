@@ -5,12 +5,13 @@
 //!
 //! - **Its programs directory**: `analyse.wasm`, `emit.wasm`, and `link.wasm`, each a raw module, or each gzipped
 //!   beside it as Sabi releases them (`analyse.wasm.gz`, ...), which is read in its place.
-//! - **Its toolchain directory**: a `programs` file of `analyse=`, `emit=`, `link=`, and optionally `libraries=` lines,
-//!   each naming an artifact by its digest, and the store `store/<ab>/<digest>` holding each: the programs as framed
-//!   `Module`s, and the `LibrarySet` of the sysroot with every artifact it reaches.
-//! - **Its sysroot bundle**: `WRB1`, the digest of the sysroot's `LibrarySet`, a count, then each framed artifact of
-//!   its closure as its digest, its length, and its bytes, as Sabi packs it for the browser, raw or gzipped
-//!   (`sysroot.bundle.gz`).
+//! - **Its toolchain directory**: a `programs` file of `analyse=`, `emit=`, `link=`, and optionally `libraries=` and
+//!   `extra_libraries=` lines, each naming an artifact by its digest, and the store `store/<ab>/<digest>` holding each:
+//!   the programs as framed `Module`s, the `LibrarySet` of the sysroot, and the `LibrarySet` of prebuilt third-party
+//!   crates and procedural macros, each with every artifact it reaches.
+//! - **A bundle**: `WRB1`, the digest of a `LibrarySet`, a count, then each framed artifact of its closure as its
+//!   digest, its length, and its bytes, as Sabi packs its sysroot for the browser, raw or gzipped
+//!   (`sysroot.bundle.gz`). The prebuilt libraries' bundle, as `cargo xtask pack-sabi-base` packs it, is laid out alike.
 //!
 //! A program or a bundle that begins with gzip's magic is unpacked as it is read, within [`MOST_UNPACKED_BYTES`], so a
 //! small file that unpacks without end is refused before it fills memory. Store entries are read raw, as each is
@@ -37,7 +38,7 @@ pub const MOST_UNPACKED_BYTES: u64 = 1 << 30;
 /// The two bytes a gzip stream begins with.
 const GZIP_MAGIC: [u8; 2] = [0x1F, 0x8B];
 
-/// The four bytes a sysroot bundle begins with.
+/// The four bytes a bundle begins with.
 const BUNDLE_MAGIC: &[u8; 4] = b"WRB1";
 
 /// The bytes of a digest, as a bundle writes one.
@@ -56,14 +57,25 @@ pub enum ToolchainSource {
     Sabi(Str),
 }
 
+/// Where one `LibrarySet` of the base layer is read from.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.build_seed.set_source")]
+pub enum SetSource {
+    /// A `WRB1` bundle of the set.
+    Bundle(Str),
+    /// Sabi's toolchain directory: the set its `programs` file names, and its store.
+    Sabi(Str),
+}
+
 /// Where the base layer's prebuilt crates are read from.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.build_seed.base_source")]
-pub enum BaseSource {
-    /// A `WRB1` sysroot bundle.
-    Bundle(Str),
-    /// The `LibrarySet` the `libraries=` line of Sabi's toolchain directory names, and its store.
-    Sabi(Str),
+pub struct BaseSource {
+    /// The sysroot's set: a bundle, or the set the `libraries=` line of Sabi's toolchain directory names.
+    pub sysroot: SetSource,
+    /// The set of prebuilt third-party crates and procedural macros laid over the sysroot, when one is: a bundle, or the
+    /// set the `extra_libraries=` line of Sabi's toolchain directory names, none when its `programs` file names none.
+    pub libraries: Option<SetSource>,
 }
 
 /// What to seed: Sabi's programs, a base layer, or both, and the target triple the base layer was compiled for.
@@ -78,7 +90,8 @@ pub struct SeedSource {
     pub triple: Str,
 }
 
-/// What Sabi's `programs` file names: each program's digest, and the sysroot's `LibrarySet` when it names one.
+/// What Sabi's `programs` file names: each program's digest, the sysroot's `LibrarySet` when it names one, and the
+/// `LibrarySet` of prebuilt libraries when it names one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProgramsFile {
     /// `analyse=`.
@@ -87,8 +100,10 @@ pub struct ProgramsFile {
     pub emit: Digest,
     /// `link=`.
     pub link: Digest,
-    /// `libraries=`, when given.
+    /// `libraries=`, when given: the sysroot.
     pub libraries: Option<Digest>,
+    /// `extra_libraries=`, when given: the prebuilt libraries.
+    pub extra_libraries: Option<Digest>,
 }
 
 impl ProgramsFile {
@@ -109,8 +124,8 @@ impl ProgramsFile {
                 return Err(text!("`{line}` is not <program>=<digest>"));
             };
             let key = key.trim();
-            if !matches!(key, "analyse" | "emit" | "link" | "libraries") {
-                return Err(text!("`{key}` is not analyse, emit, link, or libraries"));
+            if !matches!(key, "analyse" | "emit" | "link" | "libraries" | "extra_libraries") {
+                return Err(text!("`{key}` is not analyse, emit, link, libraries, or extra_libraries"));
             }
             let Some(digest) = Digest::from_hex(value.trim()) else {
                 return Err(text!("`{}` is not a digest", value.trim()));
@@ -124,21 +139,21 @@ impl ProgramsFile {
             emit: program("emit")?,
             link: program("link")?,
             libraries: named.get("libraries").copied(),
+            extra_libraries: named.get("extra_libraries").copied(),
         })
     }
 }
 
-/// A sysroot bundle, read: the digest of the sysroot's `LibrarySet`, and each framed artifact of its closure by its
-/// digest.
+/// A bundle, read: the digest of its `LibrarySet`, and each framed artifact of its closure by its digest.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SysrootBundle {
-    /// The sysroot's `LibrarySet`.
+pub struct Bundle {
+    /// The bundle's `LibrarySet`.
     pub set: Digest,
     /// Every artifact the bundle holds, each checked to be the bytes its digest names.
     pub artifacts: BTreeMap<Digest, Vec<u8>>,
 }
 
-impl SysrootBundle {
+impl Bundle {
     /// Reads the bundle `bytes`, as Sabi packs one.
     ///
     /// # Errors
@@ -147,7 +162,7 @@ impl SysrootBundle {
     /// whose bytes are not those its digest names.
     pub fn read(bytes: &[u8]) -> Result<Self, Str> {
         let Some(rest) = bytes.strip_prefix(BUNDLE_MAGIC) else {
-            return Err(text!("the sysroot bundle does not begin `WRB1`; a gzipped bundle is unpacked first"));
+            return Err(text!("the bundle does not begin `WRB1`; a gzipped bundle is unpacked first"));
         };
         let (set, rest) = digest_at(rest)?;
         let (count, mut rest) = length_at(rest)?;
@@ -156,16 +171,16 @@ impl SysrootBundle {
             let (digest, after) = digest_at(rest)?;
             let (length, after) = length_at(after)?;
             let Some((framed, after)) = after.split_at_checked(length) else {
-                return Err(text!("the sysroot bundle's artifact {digest} is cut short"));
+                return Err(text!("the bundle's artifact {digest} is cut short"));
             };
             if Digest::of(framed) != digest {
-                return Err(text!("the sysroot bundle's artifact {digest} is not the bytes its digest names"));
+                return Err(text!("the bundle's artifact {digest} is not the bytes its digest names"));
             }
             artifacts.insert(digest, framed.to_vec());
             rest = after;
         }
         if !rest.is_empty() {
-            return Err(text!("the sysroot bundle holds {} bytes past its last artifact", rest.len()));
+            return Err(text!("the bundle holds {} bytes past its last artifact", rest.len()));
         }
 
         Ok(Self { set, artifacts })
@@ -175,7 +190,7 @@ impl SysrootBundle {
 /// The digest at the front of `bytes`, and what follows it.
 fn digest_at(bytes: &[u8]) -> Result<(Digest, &[u8]), Str> {
     let Some((digest, rest)) = bytes.split_first_chunk::<DIGEST_BYTES>() else {
-        return Err(text!("the sysroot bundle is cut short in a digest"));
+        return Err(text!("the bundle is cut short in a digest"));
     };
 
     Ok((Digest::from_bytes(*digest), rest))
@@ -184,7 +199,7 @@ fn digest_at(bytes: &[u8]) -> Result<(Digest, &[u8]), Str> {
 /// The little-endian `u32` at the front of `bytes`, as a length, and what follows it.
 fn length_at(bytes: &[u8]) -> Result<(usize, &[u8]), Str> {
     let Some((length, rest)) = bytes.split_first_chunk::<LENGTH_BYTES>() else {
-        return Err(text!("the sysroot bundle is cut short in a length"));
+        return Err(text!("the bundle is cut short in a length"));
     };
     let length = usize::try_from(u32::from_le_bytes(*length)).map_err(|_| text!("a length does not fit"))?;
 
@@ -290,24 +305,74 @@ pub fn load(source: &SeedSource) -> Result<Seeded, Str> {
         }
         None => None,
     };
-    let triple = source.triple.clone();
     let base = match &source.base {
-        Some(BaseSource::Bundle(path)) => {
-            let SysrootBundle { set, mut artifacts } = SysrootBundle::read(&read_unpacked(Path::new(path.as_str()))?)?;
-            let lookup = |digest| artifacts.remove(&digest).ok_or_else(|| text!("the bundle holds no {digest}"));
-            Some(lay_base(set, triple, lookup)?)
-        }
-        Some(BaseSource::Sabi(dir)) => {
-            let (file, store) = sabi_directory(dir)?;
-            let Some(set) = file.libraries else {
-                return Err(text!("the programs file of {dir} names no `libraries`"));
-            };
-            Some(lay_base(set, triple, |digest| stored(&store, digest))?)
-        }
+        Some(base) => Some(lay(base, source.triple.clone())?),
         None => None,
     };
 
     seeded(programs, base)
+}
+
+/// The base layer `source` names, for `triple`: the sysroot's set and the prebuilt libraries' set when one is named,
+/// each artifact read from whichever bundle or store holds it.
+fn lay(source: &BaseSource, triple: Str) -> Result<LaidBase, Str> {
+    let mut held = Held::default();
+    let sysroot = match &source.sysroot {
+        SetSource::Bundle(path) => held.bundle(path)?,
+        SetSource::Sabi(dir) => {
+            let (file, store) = sabi_directory(dir)?;
+            held.stores.push(store);
+            file.libraries.ok_or_else(|| text!("the programs file of {dir} names no `libraries`"))?
+        }
+    };
+    let libraries = match &source.libraries {
+        Some(SetSource::Bundle(path)) => Some(held.bundle(path)?),
+        Some(SetSource::Sabi(dir)) => {
+            let (file, store) = sabi_directory(dir)?;
+            held.stores.push(store);
+            file.extra_libraries
+        }
+        None => None,
+    };
+
+    lay_base(sysroot, libraries, triple, |digest| held.artifact(digest))
+}
+
+/// Where the artifacts of a base layer's sets are read from: the bundles read, and the stores of Sabi's toolchain
+/// directories.
+#[derive(Default)]
+struct Held {
+    /// Every artifact of every bundle read, by its digest.
+    bundled: BTreeMap<Digest, Vec<u8>>,
+    /// Each store, in the order named.
+    stores: Vec<PathBuf>,
+}
+
+impl Held {
+    /// Reads the bundle at `path`, raw or gzipped, keeping its artifacts, and answers its set.
+    fn bundle(&mut self, path: &str) -> Result<Digest, Str> {
+        let Bundle { set, artifacts } =
+            Bundle::read(&read_unpacked(Path::new(path))?).map_err(|why| text!("{path}: {why}"))?;
+        self.bundled.extend(artifacts);
+
+        Ok(set)
+    }
+
+    /// The artifact `digest`, from a bundle read or the first store holding it.
+    fn artifact(&self, digest: Digest) -> Result<Vec<u8>, Str> {
+        if let Some(bytes) = self.bundled.get(&digest) {
+            return Ok(bytes.clone());
+        }
+        let mut why = text!("no bundle or store holds {digest}");
+        for store in &self.stores {
+            match stored(store, digest) {
+                Ok(bytes) => return Ok(bytes),
+                Err(error) => why = error,
+            }
+        }
+
+        Err(why)
+    }
 }
 
 /// The `programs` file of Sabi's toolchain directory `dir`, and the directory of its store.

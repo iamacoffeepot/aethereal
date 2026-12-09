@@ -6,8 +6,8 @@ use crate::{BuildGraph, CrateType, PrebuiltLibrary};
 use aethereal_data::text;
 use alloc::vec;
 use sabi_contracts::{
-    AnalyseInput, Blob, CrateMetadata, Diagnostics, EmitOutcome, Kind, LibraryCode, LibrarySet, LinkDirectives,
-    LinkInput, LinkOutcome, Module, Object, UnitIr, frame, unframe,
+    AnalyseInput, Blob, CrateMetadata, Diagnostics, EmitOutcome, Kind, Library, LibraryCode, LibrarySet,
+    LinkDirectives, LinkInput, LinkOutcome, Module, Object, UnitIr, frame, unframe,
 };
 
 /// The framed one-library set of the sysroot's `core`.
@@ -226,4 +226,164 @@ fn a_crate_that_does_not_compile_fails_the_build_at_its_step_with_its_diagnostic
     };
     assert_eq!(plan.outcome(), &Outcome::Failed(failure));
     assert!(plan.advance().ready.is_empty());
+}
+
+/// The framed one-library set of `library`, and the base layer's entry for it.
+fn prebuilt_of(library: Library) -> (Vec<u8>, PrebuiltLibrary) {
+    let crate_name = Str::copy_str(&library.crate_name);
+    let set = frame(&LibrarySet { libraries: vec![library] }).unwrap_or_default();
+    let entry = PrebuiltLibrary { crate_name, set: Digest::of(&set) };
+
+    (set, entry)
+}
+
+/// A plan of `app`, depending on the crate of the graph `lib_a` and on each prebuilt crate `prebuilt` names by its
+/// extern name, over a base layer of `core` and: `flate`, which was compiled against both versions of `miniz_oxide`;
+/// those two versions; the procedural macro `derive_it`; and a prebuilt `lib_a`, which the graph's shadows. Answers the
+/// plan, or why it was not made, and every framed set the journal keeps.
+fn prebuilt_plan(prebuilt: &[(&'static str, &'static str)]) -> (Result<Plan, Failure>, BTreeMap<Digest, Vec<u8>>) {
+    let mut flate = library("flate", b"flate metadata");
+    flate.code = LibraryCode::Objects { objects: vec![sabi_contracts::reference::<Object>(b"flate object")] };
+    let mut derive = library("derive_it", b"derive metadata");
+    derive.code = LibraryCode::ProcMacro { program: sabi_contracts::reference::<Module>(b"derive program") };
+    let libraries = [
+        flate,
+        library("miniz_oxide", b"miniz 0.8.9"),
+        library("miniz_oxide", b"miniz 0.9.1"),
+        derive,
+        library("lib_a", b"prebuilt lib_a"),
+    ];
+    let mut journal = BTreeMap::from([(Digest::of(&core_set()), core_set())]);
+    let mut entries = Vec::new();
+    let mut artifacts = vec![kept(&core_set())];
+    for library in libraries {
+        let (set, entry) = prebuilt_of(library);
+        artifacts.push(kept(&set));
+        journal.insert(entry.set, set);
+        entries.push(entry);
+    }
+
+    let mut app = node("app", CrateType::Cdylib, &["lib_a"]);
+    app.deps.extend(prebuilt.iter().map(|(extern_name, crate_name)| crate::CrateDep {
+        extern_name: Str::from_static(extern_name),
+        target: DepTarget::Prebuilt(Str::from_static(crate_name)),
+    }));
+    let graph = BuildGraph { target: text!("app"), crates: vec![app, node("lib_a", CrateType::Rlib, &[])] };
+    let order = graph.validate().unwrap_or_else(|error| panic!("the graph is valid: {error}"));
+    let base = BaseLayer {
+        triple: text!("wasm32-unknown-unknown"),
+        sysroot_libraries: vec![PrebuiltLibrary { crate_name: text!("core"), set: Digest::of(&core_set()) }],
+        libraries: entries,
+        artifacts,
+    };
+    let file = |text: &str| vec![(Str::from_static("src/lib.rs"), text.as_bytes().to_vec())];
+    let programs = Programs {
+        analyse: Digest::of(b"analyse.wasm"),
+        emit: Digest::of(b"emit.wasm"),
+        link: Digest::of(b"link.wasm"),
+    };
+    let inputs = Inputs { graph, order, base, sources: vec![file("pub fn a() {}"), file("fn app() {}")], programs };
+
+    (Plan::new(inputs), journal)
+}
+
+/// A library as a test compares one: its crate name, its extern name, and its metadata.
+type Named = (String, Option<String>, Digest);
+
+/// The digest of `library`'s metadata.
+fn metadata_of(library: &Library) -> Digest {
+    from_sabi(library.metadata.digest())
+}
+
+/// Each library of the set `step` is analysed against, sorted.
+fn analysed_against(plan: &Plan, step: &Step) -> Vec<Named> {
+    let set = plan.store().kind(input::<AnalyseInput>(plan, step).libraries).unwrap_or_else(|_| panic!("held"));
+    let mut named: Vec<Named> = set
+        .libraries
+        .iter()
+        .map(|library| (library.crate_name.clone(), library.extern_name.clone(), metadata_of(library)))
+        .collect();
+    named.sort();
+    named
+}
+
+#[test]
+fn prebuilt_crates_are_named_by_the_crates_using_them_reached_unnamed_otherwise_and_shadowed_by_the_graph() {
+    // Catches a prebuilt crate a crate names given no extern name, so rustc cannot find it; one it reaches only
+    // through another prebuilt crate left out, or only one version of two of one name kept, so rustc cannot resolve
+    // what `flate` was compiled against; a prebuilt crate of a name the graph compiles kept beside the graph's, which
+    // rustc would see as two crates of one name; and a procedural macro's program handed to the link.
+    let (plan, kept) = prebuilt_plan(&[("flate", "flate"), ("derive", "derive_it")]);
+    let mut plan = plan.unwrap_or_else(|failure| panic!("the plan is made: {failure:?}"));
+
+    let first = advance(&mut plan, &kept);
+    assert_eq!(named(&first.ready), [(BuildStage::Analyse, "lib_a", "lib_a")]);
+    let unnamed = |name: &str, metadata: &[u8]| (String::from(name), None, metadata_of(&library(name, metadata)));
+    let prebuilt = [
+        unnamed("derive_it", b"derive metadata"),
+        unnamed("flate", b"flate metadata"),
+        unnamed("miniz_oxide", b"miniz 0.8.9"),
+        unnamed("miniz_oxide", b"miniz 0.9.1"),
+    ];
+    let lib_a_set = analysed_against(&plan, &first.ready[0]);
+    let mut expected = vec![unnamed("core", b"core metadata")];
+    expected.extend(prebuilt.iter().cloned());
+    expected.sort();
+    assert_eq!(lib_a_set, expected, "every prebuilt crate but the shadowed `lib_a`, none named");
+
+    let analysis = compiled(&mut plan, "lib_a", &[], Vec::new());
+    answer(&mut plan, &first.ready[0], &analysis);
+    let second = advance(&mut plan, &kept);
+    assert_eq!(named(&second.ready), [(BuildStage::Analyse, "app", "app")]);
+    let app_set = analysed_against(&plan, &second.ready[0]);
+    let named_as = |name: &str, extern_name: &str, metadata: &[u8]| {
+        (String::from(name), Some(String::from(extern_name)), metadata_of(&library(name, metadata)))
+    };
+    let mut expected = vec![
+        unnamed("core", b"core metadata"),
+        named_as("derive_it", "derive", b"derive metadata"),
+        named_as("flate", "flate", b"flate metadata"),
+        named_as("lib_a", "lib_a", b"lib_a"),
+        prebuilt[2].clone(),
+        prebuilt[3].clone(),
+    ];
+    expected.sort();
+    assert_eq!(app_set, expected, "the graph's `lib_a`, and what `app` names by its names");
+
+    let set = plan
+        .store()
+        .kind(input::<AnalyseInput>(&plan, &second.ready[0]).libraries)
+        .unwrap_or_else(|_| panic!("the set is held"));
+    let linked: Vec<u32> = ["derive_it", "flate", "lib_a"]
+        .iter()
+        .filter_map(|name| set.libraries.iter().position(|library| library.crate_name == *name))
+        .filter_map(|position| u32::try_from(position).ok())
+        .collect();
+    let analysis = compiled(&mut plan, "app", &[], linked);
+    answer(&mut plan, &second.ready[0], &analysis);
+    let third = advance(&mut plan, &kept);
+    assert_eq!(named(&third.ready), [(BuildStage::Link, "app", "app")]);
+    let link = input::<LinkInput>(&plan, &third.ready[0]);
+    let libraries = plan.store().kind(link.libraries).unwrap_or_else(|_| panic!("the libraries are held"));
+    let linked: Vec<&str> = libraries.libraries.iter().map(|library| library.crate_name.as_str()).collect();
+    assert_eq!(linked, ["flate", "lib_a"], "the procedural macro brings no objects to the link");
+}
+
+#[test]
+fn a_prebuilt_dependency_must_name_exactly_one_prebuilt_crate_the_graph_does_not_compile() {
+    // Catches a name two versions share taken as either, which would compile against whichever came first, a name the
+    // graph compiles taken as the prebuilt crate it shadows, and a name the base layer does not hold left to fail in
+    // rustc.
+    for (prebuilt, why) in [
+        ([("miniz", "miniz_oxide")], "versions a dependency's name cannot tell apart"),
+        ([("lib_b", "lib_a")], "compiled by the build"),
+        ([("nothing", "nothing")], "holds no prebuilt `nothing`"),
+    ] {
+        let (plan, _) = prebuilt_plan(&prebuilt);
+        let Err(failure) = plan else {
+            panic!("{prebuilt:?} is refused");
+        };
+        assert_eq!(failure.crate_name, "app");
+        assert!(failure.detail.contains(why), "{prebuilt:?}: {}", failure.detail);
+    }
 }

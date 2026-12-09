@@ -766,7 +766,7 @@ impl Toolchain {
     /// The base layer of every library of the set, each as a set of its own, and the framed artifacts they cite.
     fn base(&self, triple: &str) -> (BaseLayer, Vec<Vec<u8>>) {
         let lookup = |digest| Ok(stored(&self.store, to_sabi(digest)));
-        let laid = lay_base(from_sabi(self.libraries), Str::copy_str(triple), lookup);
+        let laid = lay_base(from_sabi(self.libraries), None, Str::copy_str(triple), lookup);
         let LaidBase { base, artifacts } = laid.unwrap_or_else(|error| panic!("the base layer lays: {error}"));
 
         (base, artifacts)

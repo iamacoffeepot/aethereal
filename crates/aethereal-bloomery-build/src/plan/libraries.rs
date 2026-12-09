@@ -2,8 +2,9 @@
 
 use super::Plan;
 use super::crates::CrateStage;
+use crate::PrebuiltLibrary;
 use crate::sabi::{Unready, library_set, one_library, to_sabi};
-use aethereal_data::{Digest, Str, text};
+use aethereal_data::{Str, text};
 use alloc::vec::Vec;
 use sabi_contracts::{Library, LibraryCode, LibrarySet, Ref};
 
@@ -18,18 +19,22 @@ pub(super) enum Code {
 }
 
 impl Plan {
-    /// The set the crate at `position` is compiled, or linked as `code` says, against: every crate of the base layer,
-    /// the prebuilt ones it names with the names it gives them, and every crate of the graph it reaches, those it names
-    /// directly with theirs.
+    /// The set the crate at `position` is compiled, or linked as `code` says, against: every crate of the sysroot, every
+    /// prebuilt crate no crate of the build shadows, those it names with the names it gives them, and every crate of the
+    /// graph it reaches, those it names directly with theirs.
+    ///
+    /// A prebuilt crate it does not name is in the set unnamed, as rustc finds a crate its dependencies were compiled
+    /// against by its metadata: two versions of one crate are told apart there, and only the libraries rustc says it
+    /// linked are linked, so a procedural macro, whose program runs as a crate is analysed, brings no objects.
     pub(super) fn library_set(&self, position: usize, code: Code) -> Result<LibrarySet, Unready> {
         let krate = &self.crates[position];
         let mut libraries = Vec::new();
-        for (crate_name, set) in &self.sysroot {
-            libraries.push(self.prebuilt(crate_name, *set)?);
+        for library in &self.sysroot {
+            libraries.push(self.prebuilt(library)?);
         }
-        for (crate_name, set) in &self.prebuilt {
-            let mut library = self.prebuilt(crate_name, *set)?;
-            let named = krate.prebuilt_deps.iter().find(|(name, _)| name == crate_name);
+        for prebuilt in &self.prebuilt {
+            let mut library = self.prebuilt(prebuilt)?;
+            let named = krate.prebuilt_deps.iter().find(|(set, _)| *set == prebuilt.set);
             if let Some((_, extern_name)) = named {
                 library.extern_name = Some(extern_name.as_str().into());
             }
@@ -44,11 +49,11 @@ impl Plan {
         Ok(library_set(libraries))
     }
 
-    /// The prebuilt library `crate_name`, alone in the framed set `set`.
-    fn prebuilt(&self, crate_name: &Str, set: Digest) -> Result<Library, Unready> {
-        let set = self.store.kind::<LibrarySet>(Ref::new(to_sabi(set)))?;
+    /// The prebuilt library `prebuilt`, alone in its framed set.
+    fn prebuilt(&self, prebuilt: &PrebuiltLibrary) -> Result<Library, Unready> {
+        let set = self.store.kind::<LibrarySet>(Ref::new(to_sabi(prebuilt.set)))?;
 
-        one_library(set, crate_name).map_err(Unready::Broken)
+        one_library(set, &prebuilt.crate_name).map_err(Unready::Broken)
     }
 
     /// The crate at `position` as a library, named `extern_name` by the crate using it.

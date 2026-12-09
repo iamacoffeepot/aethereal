@@ -128,6 +128,7 @@ fn a_program_embedding_the_runtime_reads_its_flags_with_none_renamed() {
         "build.max-wasm-stack-bytes",
         "sabi.toolchain-dir",
         "sabi.sysroot-bundle",
+        "sabi.libraries-bundle",
         "secrets.vault-path",
         "acp.max-line-bytes",
         "mcp.most-tools",

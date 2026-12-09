@@ -20,9 +20,9 @@ use crate::sabi::{
     Analysed, Emitted, Linked, SabiStore, Unready, analyse_input, frame_sources, from_sabi, link_input, options,
     read_analysed, read_emitted, read_linked, render, to_sabi,
 };
-use crate::{BaseLayer, BuildGraph, BuildStage, CrateType, DepTarget, Order, SabiBlob};
+use crate::{BaseLayer, BuildGraph, BuildStage, CrateType, DepTarget, Order, PrebuiltLibrary, SabiBlob};
 use aethereal_data::{Digest, Plain, Str, text};
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
 use libraries::Code;
@@ -65,9 +65,10 @@ pub struct Plan {
     /// The digests of Sabi's programs.
     programs: Programs,
     /// The base layer's sysroot crates, each by its name with its framed one-library set.
-    sysroot: Vec<(Str, Digest)>,
-    /// The base layer's prebuilt crates, each by its name with its framed one-library set.
-    prebuilt: Vec<(Str, Digest)>,
+    sysroot: Vec<PrebuiltLibrary>,
+    /// The base layer's prebuilt crates no crate the build compiles shadows, in the base layer's order: two versions
+    /// of one crate are two of them, each by its own set.
+    prebuilt: Vec<PrebuiltLibrary>,
     /// Each crate built, in the order they are, the target last.
     crates: Vec<Crate>,
     /// Every artifact the build knows of.
@@ -87,7 +88,7 @@ impl Plan {
     /// # Errors
     ///
     /// The [`Failure`] of a crate whose sources or flags do not frame, or which names a prebuilt crate the base layer
-    /// does not hold.
+    /// holds none of, several of, or one of the build compiles itself.
     pub fn new(inputs: Inputs) -> Result<Self, Failure> {
         let Inputs { graph, order, base, sources, programs } = inputs;
         let mut store = SabiStore::default();
@@ -101,6 +102,10 @@ impl Plan {
             .map(|(position, &index)| (index, u32::try_from(position).unwrap_or(u32::MAX)))
             .collect();
         let target = order.indexes().last().copied();
+        // A crate the build compiles shadows the prebuilt crates of its name: a graph that names one compiles its own.
+        let compiled: BTreeSet<Str> = order.indexes().iter().map(|&index| graph.crates[index].crate_name()).collect();
+        let prebuilt: Vec<PrebuiltLibrary> =
+            base.libraries.iter().filter(|library| !compiled.contains(&library.crate_name)).cloned().collect();
 
         let mut crates: Vec<Crate> = Vec::with_capacity(positions.len());
         for (&index, files) in order.indexes().iter().zip(&sources) {
@@ -136,10 +141,12 @@ impl Plan {
                         deps.push((position, dep.extern_name.clone()));
                     }
                     DepTarget::Prebuilt(name) => {
-                        if !base.libraries.iter().any(|library| library.crate_name == *name) {
-                            return Err(failure(text!("the base layer holds no prebuilt `{name}`")));
+                        let set = prebuilt_named(&prebuilt, &compiled, name).map_err(failure)?;
+                        let is_named_twice = prebuilt_deps.iter().any(|(named, _)| *named == set);
+                        if is_named_twice {
+                            return Err(failure(text!("the prebuilt `{name}` is named twice")));
                         }
-                        prebuilt_deps.push((name.clone(), dep.extern_name.clone()));
+                        prebuilt_deps.push((set, dep.extern_name.clone()));
                     }
                 }
             }
@@ -167,14 +174,10 @@ impl Plan {
             });
         }
 
-        let named = |libraries: &[crate::PrebuiltLibrary]| {
-            libraries.iter().map(|library| (library.crate_name.clone(), library.set)).collect()
-        };
-
         Ok(Self {
             programs,
-            sysroot: named(&base.sysroot_libraries),
-            prebuilt: named(&base.libraries),
+            sysroot: base.sysroot_libraries,
+            prebuilt,
             crates,
             store,
             next_step: 0,
@@ -561,5 +564,28 @@ impl Plan {
     /// The failure of the crate at `position`, by `step` when its result says so.
     fn failure(&self, position: usize, step: Option<u32>, detail: Str) -> Failure {
         Failure { crate_name: self.name(position), step, detail, diagnostics: self.rendered() }
+    }
+}
+
+/// The set of the one prebuilt crate of `prebuilt` named `name`, as a dependency names it.
+///
+/// # Errors
+///
+/// Why the name names no one prebuilt crate: the build compiles a crate of that name itself, which a dependency names
+/// as a crate of the graph; or the base layer holds none of that name, or several, versions a name cannot tell apart.
+fn prebuilt_named(prebuilt: &[PrebuiltLibrary], compiled: &BTreeSet<Str>, name: &Str) -> Result<Digest, Str> {
+    if compiled.contains(name) {
+        return Err(text!(
+            "`{name}` is compiled by the build, so it is named as a crate of the graph, not a prebuilt one"
+        ));
+    }
+    let mut named = prebuilt.iter().filter(|library| library.crate_name == *name);
+    match (named.next(), named.count()) {
+        (None, _) => Err(text!("the base layer holds no prebuilt `{name}`")),
+        (Some(library), 0) => Ok(library.set),
+        (Some(_), more) => Err(text!(
+            "the base layer holds {} prebuilt `{name}`, versions a dependency's name cannot tell apart",
+            more + 1
+        )),
     }
 }

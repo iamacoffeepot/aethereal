@@ -1,0 +1,243 @@
+//! `cargo xtask pack-sabi-base`: packs the libraries Bloomery's guests are built against (the SDK, its third-party
+//! crates, and its procedural macros) as a `WRB1` bundle Bloomery's seed lays over Sabi's sysroot
+//! (`--sabi.libraries-bundle`, ADR-0071).
+//!
+//! The crates are those reachable from `aethereal-chassis-bloomery`'s library for `wasm32-unknown-unknown`, the crate
+//! itself left out. From a Sabi checkout it runs Sabi's `cargo xtask graph` for the graph of them, patches it to build
+//! the libraries alone, builds it with `sabi-pipe graph`, and packs what that left in the store. From a graph already
+//! built it packs alone, reading the graph, the pipe's log, and the store, so packing runs nothing.
+
+mod graph;
+mod pack;
+#[cfg(test)]
+mod tests;
+
+use crate::cargo::{root, run as run_step};
+use crate::failure::Failure;
+use pack::{Bundle, Store, code_of, gzip, libraries, packed_sets, write_file};
+use std::ffi::OsStr;
+use std::fs;
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// The manifest whose library's graph is packed, from the workspace's root.
+const MANIFEST: &str = "crates/aethereal-chassis-bloomery/Cargo.toml";
+
+/// The target the libraries are compiled for: the one Bloomery's builds link for.
+const TARGET: &str = "wasm32-unknown-unknown";
+
+/// Where a build's work goes beneath the workspace's root when `--work` names nowhere.
+const DEFAULT_WORK: &str = "target/sabi-base";
+
+/// What `cargo xtask pack-sabi-base` was asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Request {
+    /// Where the libraries come from.
+    pub source: Source,
+    /// The bundle written.
+    pub out: PathBuf,
+    /// Whether the bundle is written raw where its name would gzip it.
+    pub raw: bool,
+}
+
+impl Request {
+    /// Whether the bundle is gzipped: its name ends `.gz`, and `--raw` was not asked.
+    pub fn gzipped(&self) -> bool {
+        let is_gz = self.out.extension().is_some_and(|extension| extension == "gz");
+        is_gz && !self.raw
+    }
+}
+
+/// Where the packed libraries come from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    /// Built here, with a Sabi checkout's tools.
+    Build {
+        /// The Sabi checkout.
+        sabi_repo: PathBuf,
+        /// Sabi's `programs` file: its programs, and the sysroot's set.
+        programs: PathBuf,
+        /// Sabi's store, which the build fills.
+        store: PathBuf,
+        /// Where the graph, its sources, and the pipe's log are written, when named.
+        work: Option<PathBuf>,
+        /// The `sabi-pipe` binary, when named; otherwise the checkout's, built in release.
+        pipe: Option<PathBuf>,
+    },
+    /// Built already: its patched graph, what `sabi-pipe graph` printed building it, and its store.
+    Built {
+        /// The graph, as patched.
+        graph: PathBuf,
+        /// What `sabi-pipe graph` printed.
+        pipe_log: PathBuf,
+        /// Sabi's store.
+        store: PathBuf,
+        /// Sabi's `programs` file, for the sysroot's set when the graph names none.
+        programs: Option<PathBuf>,
+    },
+}
+
+/// Builds or reads the libraries, packs them, writes the bundle, and reads it back to check it.
+pub fn run(request: &Request) -> Result<(), Failure> {
+    let (graph_path, log, store, programs) = match &request.source {
+        Source::Build { sabi_repo, programs, store, work, pipe } => {
+            let work = work.clone().unwrap_or_else(|| root().join(DEFAULT_WORK));
+            let (graph, log) = build(sabi_repo, programs, store, &work, pipe.as_deref())?;
+            (graph, log, store.clone(), Some(programs.clone()))
+        }
+        Source::Built { graph, pipe_log, store, programs } => {
+            let log = fs::read_to_string(pipe_log)
+                .map_err(|error| Failure::new(format_args!("failed to read {}: {error}", pipe_log.display())))?;
+            (graph.clone(), log, store.clone(), programs.clone())
+        }
+    };
+    let text = fs::read_to_string(&graph_path)
+        .map_err(|error| Failure::new(format_args!("failed to read {}: {error}", graph_path.display())))?;
+    let value: serde_json::Value =
+        serde_json::from_str(&text).map_err(|error| Failure::new(format_args!("refused graph: {error}")))?;
+    let base_dir = graph_path.parent().unwrap_or_else(|| Path::new("."));
+    let described = graph::describe(&value, base_dir)?;
+    let sysroot = match (described.sysroot, &programs) {
+        (Some(sysroot), _) => sysroot,
+        (None, Some(programs)) => sysroot_of(programs)?,
+        (None, None) => return Err(Failure::new("refused: the graph names no sysroot, so --programs must")),
+    };
+
+    let store = Store(store);
+    let (set, extra) = libraries(&described, sysroot, &packed_sets(&log)?, &store)?;
+    let bundle = Bundle::of(&set, &extra, &store)?;
+    let raw = bundle.write()?;
+    let written = if request.gzipped() {
+        gzip(&raw)?
+    } else {
+        raw.clone()
+    };
+    write_file(&request.out, &written)?;
+
+    let read_back = fs::read(&request.out)
+        .map_err(|error| Failure::new(format_args!("failed to read back {}: {error}", request.out.display())))?;
+    if Bundle::read(&read_back)? != bundle {
+        return Err(Failure::new(format_args!(
+            "failed check={}: it does not read back as written",
+            request.out.display()
+        )));
+    }
+    for library in &set.libraries {
+        println!(
+            "library name={} code={} metadata={}",
+            library.crate_name,
+            code_of(library),
+            library.metadata.digest()
+        );
+    }
+    let proc_macros = set.libraries.iter().filter(|library| code_of(library) == "proc-macro").count();
+    println!(
+        "packed libraries={} proc_macros={proc_macros} artifacts={} raw_bytes={} bytes={} set={} out={}",
+        set.libraries.len(),
+        bundle.artifacts.len(),
+        raw.len(),
+        written.len(),
+        bundle.set,
+        request.out.display()
+    );
+
+    Ok(())
+}
+
+/// Builds the libraries with the Sabi checkout `sabi_repo`: its graph of [`MANIFEST`]'s library, patched, built by
+/// `sabi-pipe graph`. Answers where the patched graph is, and what the pipe printed.
+fn build(
+    sabi_repo: &Path,
+    programs: &Path,
+    store: &Path,
+    work: &Path,
+    pipe: Option<&Path>,
+) -> Result<(PathBuf, String), Failure> {
+    let built_graph = work.join("build-graph.json");
+    let manifest = root().join(MANIFEST);
+    let mut graph = sabi_command(sabi_repo, "cargo");
+    graph.args(["xtask", "graph", "--lib", "--target", TARGET]).arg("--manifest-path").arg(&manifest);
+    graph
+        .arg("--work")
+        .arg(work)
+        .arg("--programs")
+        .arg(programs)
+        .arg("--store")
+        .arg(store)
+        .arg("--out")
+        .arg(&built_graph);
+    run_step(&mut graph, "step=sabi-graph")?;
+
+    let text = fs::read_to_string(&built_graph)
+        .map_err(|error| Failure::new(format_args!("failed to read {}: {error}", built_graph.display())))?;
+    let value = serde_json::from_str(&text).map_err(|error| Failure::new(format_args!("refused graph: {error}")))?;
+    let graph::Patched { graph, dropped, stripped } = graph::patch(value)?;
+    let base_graph = work.join("base-graph.json");
+    let pretty = serde_json::to_string_pretty(&graph).map_err(|error| Failure::new(format_args!("graph: {error}")))?;
+    write_file(&base_graph, pretty.as_bytes())?;
+    println!(
+        "patched graph={} dropped={} stripped_cdylib={}",
+        base_graph.display(),
+        dropped.join(","),
+        stripped.join(",")
+    );
+
+    let pipe = if let Some(pipe) = pipe {
+        pipe.to_path_buf()
+    } else {
+        let mut built = sabi_command(sabi_repo, "cargo");
+        built.args(["build", "--release", "-p", "sabi-pipe"]);
+        run_step(&mut built, "step=sabi-pipe-build")?;
+        sabi_repo.join("target/release/sabi-pipe")
+    };
+    let mut command = sabi_command(sabi_repo, &pipe);
+    command.arg("graph").arg("--graph").arg(&base_graph).arg("--programs").arg(programs).arg("--store").arg(store);
+    command.arg("--out-dir").arg(work.join("out"));
+    let log = printed(&mut command)?;
+    write_file(&work.join("pipe.log"), log.as_bytes())?;
+
+    Ok((base_graph, log))
+}
+
+/// A command of `program` run in the Sabi checkout `sabi_repo`, with the toolchain its own files name: none of this
+/// tool's cargo, toolchain, or target directory is handed on.
+fn sabi_command(sabi_repo: &Path, program: impl AsRef<OsStr>) -> Command {
+    let mut command = Command::new(program);
+    command.current_dir(sabi_repo).env("CARGO_TARGET_DIR", sabi_repo.join("target"));
+    for name in ["CARGO", "RUSTC", "RUSTDOC", "RUSTUP_TOOLCHAIN", "CARGO_MANIFEST_DIR"] {
+        command.env_remove(name);
+    }
+    command
+}
+
+/// Runs `command`, printing each line it prints as it prints it, and answers them all.
+fn printed(command: &mut Command) -> Result<String, Failure> {
+    let mut child = command.stdout(Stdio::piped()).spawn()?;
+    let mut log = String::new();
+    if let Some(stdout) = child.stdout.take() {
+        for line in BufReader::new(stdout).lines() {
+            let line = line?;
+            println!("{line}");
+            log.push_str(&line);
+            log.push('\n');
+        }
+    }
+    let succeeded = child.wait()?.success();
+    if !succeeded {
+        return Err(Failure::new("failed step=sabi-pipe-graph"));
+    }
+
+    Ok(log)
+}
+
+/// The sysroot's set Sabi's `programs` file names on its `libraries=` line.
+fn sysroot_of(programs: &Path) -> Result<sabi_contracts::Digest, Failure> {
+    let text = fs::read_to_string(programs)
+        .map_err(|error| Failure::new(format_args!("failed to read {}: {error}", programs.display())))?;
+    let hex = text.lines().find_map(|line| line.trim().strip_prefix("libraries="));
+    let hex =
+        hex.ok_or_else(|| Failure::new(format_args!("refused {}: it names no libraries=", programs.display())))?;
+
+    graph::digest(hex.trim())
+}

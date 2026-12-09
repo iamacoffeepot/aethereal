@@ -16,7 +16,7 @@ mod source;
 pub(super) mod tests;
 
 pub use source::{
-    BaseSource, MOST_UNPACKED_BYTES, Programs, ProgramsFile, SeedSource, Seeded, SysrootBundle, ToolchainSource,
+    BaseSource, Bundle, MOST_UNPACKED_BYTES, Programs, ProgramsFile, SeedSource, Seeded, SetSource, ToolchainSource,
     gunzip, load, seeded,
 };
 
@@ -46,16 +46,21 @@ const DEFAULT_TRIPLE: &str = "wasm32-unknown-unknown";
 #[settings]
 pub struct SabiSeedSettings {
     /// Sabi's toolchain directory: its `programs` file and `store/`. Seeds the toolchain unless `programs_dir` names
-    /// one, and the base layer from its `libraries=` set unless `sysroot_bundle` names one.
+    /// one, the base layer's sysroot from its `libraries=` set unless `sysroot_bundle` names one, and its prebuilt
+    /// libraries from its `extra_libraries=` set, when it names one, unless `libraries_bundle` names one.
     #[flag]
     pub toolchain_dir: String,
     /// A directory holding `analyse.wasm`, `emit.wasm`, and `link.wasm`, each raw or gzipped as Sabi releases it
     /// (`analyse.wasm.gz`, read in its place when it is there): the toolchain.
     #[flag]
     pub programs_dir: String,
-    /// A `WRB1` sysroot bundle, raw or gzipped (`sysroot.bundle.gz`): the base layer.
+    /// A `WRB1` sysroot bundle, raw or gzipped (`sysroot.bundle.gz`): the base layer's standard library.
     #[flag]
     pub sysroot_bundle: String,
+    /// A `WRB1` bundle of prebuilt third-party crates and procedural macros, raw or gzipped, as `cargo xtask
+    /// pack-sabi-base` packs one: laid over the sysroot, which a source must name beside it.
+    #[flag]
+    pub libraries_bundle: String,
     /// The target triple the base layer was compiled for.
     #[flag]
     pub triple: String,
@@ -67,6 +72,7 @@ impl Default for SabiSeedSettings {
             toolchain_dir: String::new(),
             programs_dir: String::new(),
             sysroot_bundle: String::new(),
+            libraries_bundle: String::new(),
             triple: String::from(DEFAULT_TRIPLE),
         }
     }
@@ -74,8 +80,11 @@ impl Default for SabiSeedSettings {
 
 impl SabiSeedSettings {
     /// What the settings seed: none when they name no source.
-    #[must_use]
-    pub fn source(&self) -> Option<SeedSource> {
+    ///
+    /// # Errors
+    ///
+    /// That they name a bundle of prebuilt libraries and no sysroot to lay it over.
+    pub fn source(&self) -> Result<Option<SeedSource>, Str> {
         let toolchain = if !self.programs_dir.is_empty() {
             Some(ToolchainSource::Programs(Str::copy_str(&self.programs_dir)))
         } else if !self.toolchain_dir.is_empty() {
@@ -83,16 +92,32 @@ impl SabiSeedSettings {
         } else {
             None
         };
-        let base = if !self.sysroot_bundle.is_empty() {
-            Some(BaseSource::Bundle(Str::copy_str(&self.sysroot_bundle)))
+        let sysroot = if !self.sysroot_bundle.is_empty() {
+            Some(SetSource::Bundle(Str::copy_str(&self.sysroot_bundle)))
         } else if !self.toolchain_dir.is_empty() {
-            Some(BaseSource::Sabi(Str::copy_str(&self.toolchain_dir)))
+            Some(SetSource::Sabi(Str::copy_str(&self.toolchain_dir)))
         } else {
             None
         };
+        let libraries = if !self.libraries_bundle.is_empty() {
+            Some(SetSource::Bundle(Str::copy_str(&self.libraries_bundle)))
+        } else if !self.toolchain_dir.is_empty() {
+            Some(SetSource::Sabi(Str::copy_str(&self.toolchain_dir)))
+        } else {
+            None
+        };
+        let base = match (sysroot, libraries) {
+            (Some(sysroot), libraries) => Some(BaseSource { sysroot, libraries }),
+            (None, Some(_)) => {
+                return Err(text!(
+                    "--sabi.libraries-bundle is laid over a sysroot: name --sabi.sysroot-bundle or --sabi.toolchain-dir"
+                ));
+            }
+            (None, None) => None,
+        };
         let has_source = toolchain.is_some() || base.is_some();
 
-        has_source.then(|| SeedSource { toolchain, base, triple: Str::copy_str(&self.triple) })
+        Ok(has_source.then(|| SeedSource { toolchain, base, triple: Str::copy_str(&self.triple) }))
     }
 }
 
@@ -257,7 +282,8 @@ impl<H: Host> Bootstrap<H> for SabiSeed {
     type Provides = ();
 
     async fn bootstrap(settings: SabiSeedSettings, (): (), cx: &mut Bootstrapping<'_, H, Self>) -> Result<(), Unbuilt> {
-        cx.begin(&(), SabiSeedConfig { source: settings.source() })?;
+        let source = settings.source().map_err(|why| Unbuilt::Failed(why.as_str().into()))?;
+        cx.begin(&(), SabiSeedConfig { source })?;
 
         Ok(())
     }
