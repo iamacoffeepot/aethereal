@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
-description = "Bloomery's genesis tools bundle: list_tree, read_file, edit_file, diff_trees, the board's list_screens, the build's request_build, build_status, and publish_build, and the branches' list_branches, create_branch, and merge_branch (ADR-0064, ADR-0068, ADR-0071)"
+description = "Bloomery's genesis tools bundle: list_tree, read_file, edit_file, diff_trees, the board's list_screens, pin_screen, unpin_screen, and reorder_screen, the build's plan_crate_graph, request_build, build_status, and publish_build, and the branches' list_branches, create_branch, commit_workspace, and merge_branch (ADR-0064, ADR-0068, ADR-0071)"
 
 # Built by `aethereal-chassis-bloomery`'s build script for wasm32, apart from the workspace, which excludes it.
 
@@ -28,5 +28,6 @@ aethereal-bloomery-views = { path = "../views", default-features = false }
 aethereal-data = { path = "../../../aethereal-data" }
 # Each build tool's spec, without the workers and holders (ADR-0053).
 aethereal-tools = { path = "../../../aethereal-tools", default-features = false }
-# The board's `list_screens` and what it answers, plain data built without the `board` feature (ADR-0059).
+# The board's `list_screens`, `pin_screen`, `unpin_screen`, and `reorder_screen` and what they answer, plain data
+# built without the `board` feature (ADR-0059).
 aethereal-ui = { path = "../../../aethereal-ui" }

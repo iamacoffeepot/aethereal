@@ -1,0 +1,266 @@
+#![allow(
+    clippy::disallowed_methods,
+    reason = "the tests read this repository's own manifests from the disk, as the tree a desk edits holds them"
+)]
+
+use super::{GUEST_CFG, Planned, Sources, Unread, directory, plan};
+use aethereal_bloomery_build::{BuildGraph, CrateNode, CrateType, DepTarget};
+use aethereal_bloomery_journal::{Blob, Ref};
+use aethereal_bloomery_tree::{BlobRead, BlobWrite, MemoryStore, Node, Tree, TreePath, TreeRead, TreeWrite, write};
+use aethereal_data::{Str, text};
+use std::fs;
+use std::path::Path;
+
+/// A tree of `files`, each a path and its bytes, in `store`.
+fn tree_of(store: &mut MemoryStore, files: &[(&str, &[u8])]) -> Ref<Tree> {
+    let mut root = store.write_tree(&Tree::empty()).unwrap_or_else(|error| panic!("the root is written: {error}"));
+    for (path, bytes) in files {
+        let blob = store.write_blob(&Blob(bytes.to_vec())).unwrap_or_else(|error| panic!("{path} is written: {error}"));
+        let at = TreePath::parse(path).unwrap_or_else(|error| panic!("{path} is a path: {error:?}"));
+        root = write(store, root, &at, Node::File(blob)).unwrap_or_else(|error| panic!("{path} is placed: {error}"));
+    }
+
+    root
+}
+
+/// What planning `crate_dir` of `root` against `prebuilt` comes to, each directory and file it asks for read from
+/// `store` as the journal would answer it, one at a time.
+fn planned(store: &MemoryStore, root: Ref<Tree>, crate_dir: &str, prebuilt: &[&str]) -> Result<BuildGraph, Str> {
+    let prebuilt: Vec<Str> = prebuilt.iter().copied().map(Str::copy_str).collect();
+    let crate_dir = directory(crate_dir)?;
+    let mut sources = Sources::default();
+    loop {
+        match plan(&sources, root, crate_dir.as_ref(), &prebuilt) {
+            Planned::Graph(graph) => return Ok(graph),
+            Planned::Refused(why) => return Err(why),
+            Planned::Read(Unread::Tree(tree)) => {
+                let read = store.read_tree(tree).unwrap_or_else(|error| panic!("the store holds {tree:?}: {error}"));
+                sources.keep_tree(tree, read);
+            }
+            Planned::Read(Unread::Blob(blob)) => {
+                let read = store.read_blob(blob).unwrap_or_else(|error| panic!("the store holds {blob:?}: {error}"));
+                sources.keep_blob(blob, read);
+            }
+        }
+    }
+}
+
+/// The node of `graph` named `name`.
+fn node<'a>(graph: &'a BuildGraph, name: &str) -> &'a CrateNode {
+    graph.node(name).unwrap_or_else(|| panic!("{name} is planned: {graph:?}"))
+}
+
+/// The workspace's own file at `path`, from its root.
+fn repository_file(path: &str) -> Vec<u8> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    fs::read(root.join(path)).unwrap_or_else(|error| panic!("{path} reads: {error}"))
+}
+
+/// The tree of the workspace's root manifest and `manifest`, a crate's, read from this repository, and the crate's
+/// directory.
+fn repository<'a>(store: &mut MemoryStore, manifest: &'a str) -> (Ref<Tree>, &'a str) {
+    let root = repository_file("Cargo.toml");
+    let own = repository_file(manifest);
+    let tree = tree_of(store, &[("Cargo.toml", &root), (manifest, &own)]);
+    let dir = manifest.strip_suffix("/Cargo.toml").unwrap_or_else(|| panic!("{manifest} is a crate's manifest"));
+
+    (tree, dir)
+}
+
+#[test]
+fn the_backdrop_plans_as_one_guest_crate_over_the_prebuilt_sdk() {
+    // Catches the plan the live desk had to work out by hand for `VoidBackdrop`: an edition not inherited from the
+    // workspace, a root file or source root off the crate's directory, the guest cfg left out, a dev-dependency
+    // (`aethereal-math`) taken as the guest's, and an SDK crate the base layer holds compiled from the tree.
+    let mut store = MemoryStore::new();
+    let (root, dir) = repository(&mut store, "crates/aethereal-chassis-bloomery/guests/backdrop/Cargo.toml");
+    let prebuilt = ["aethereal_actor", "aethereal_data", "aethereal_lattice", "aethereal_render", "aethereal_ui"];
+
+    let graph = planned(&store, root, dir, &prebuilt).unwrap_or_else(|why| panic!("the backdrop plans: {why}"));
+    assert_eq!(graph.target, text!("aethereal-bloomery-backdrop"));
+    assert_eq!(graph.crates.len(), 1, "every dependency is prebuilt: {graph:?}");
+    let backdrop = node(&graph, "aethereal-bloomery-backdrop");
+    assert_eq!(backdrop.crate_type, CrateType::Cdylib);
+    assert_eq!(backdrop.edition, text!("2024"));
+    assert_eq!(backdrop.source_root.as_ref().map(TreePath::as_str), Some(dir));
+    assert_eq!(backdrop.root_file.as_str(), "src/lib.rs");
+    assert_eq!(backdrop.cfgs, [Str::from_static(GUEST_CFG)], "no default feature, and `bundled` stays off");
+    let deps: Vec<(&str, &DepTarget)> =
+        backdrop.deps.iter().map(|dep| (dep.extern_name.as_str(), &dep.target)).collect();
+    let expected: Vec<(&str, DepTarget)> =
+        prebuilt.iter().map(|name| (*name, DepTarget::Prebuilt(Str::copy_str(name)))).collect();
+    assert_eq!(deps, expected.iter().map(|(name, target)| (*name, target)).collect::<Vec<_>>());
+}
+
+#[test]
+fn the_desk_plans_with_its_guest_dependencies_and_none_of_its_native_chassis_s() {
+    // Catches `[target.'cfg(not(target_arch = "wasm32"))'.dependencies]` taken for a guest, which would put the
+    // substrate, the desktop chassis, and the build driver in the desk's graph; and the target compiled without the
+    // default features its own build script builds it with.
+    let mut store = MemoryStore::new();
+    let (root, dir) = repository(&mut store, "crates/aethereal-chassis-bloomery/Cargo.toml");
+    // The guest SDK the base layer packs, and the native crates a chassis alone builds with, which it holds none of
+    // but which a guest's plan must not reach for either way.
+    let prebuilt = [
+        "aethereal_acp",
+        "aethereal_actor",
+        "aethereal_bloomery_acp",
+        "aethereal_bloomery_backdrop",
+        "aethereal_bloomery_journal",
+        "aethereal_bloomery_llm",
+        "aethereal_bloomery_program",
+        "aethereal_bloomery_reactor",
+        "aethereal_bloomery_tree",
+        "aethereal_bloomery_views",
+        "aethereal_data",
+        "aethereal_lattice",
+        "aethereal_math",
+        "aethereal_render",
+        "aethereal_tools",
+        "aethereal_ui",
+        "aethereal_window",
+        "aethereal_substrate",
+        "aethereal_chassis_desktop",
+        "aethereal_bloomery_build",
+        "toml",
+        "flate2",
+    ];
+
+    let graph = planned(&store, root, dir, &prebuilt).unwrap_or_else(|why| panic!("the desk plans: {why}"));
+    assert_eq!(graph.crates.len(), 1, "{graph:?}");
+    let desk = node(&graph, "aethereal-chassis-bloomery");
+    assert_eq!(desk.crate_type, CrateType::Cdylib);
+    assert_eq!(desk.cfgs, [text!("aethereal_guest"), text!("feature=\"bundled\""), text!("feature=\"default\"")]);
+    let names: Vec<&str> = desk.deps.iter().map(|dep| dep.extern_name.as_str()).collect();
+    for guest in ["aethereal_actor", "aethereal_ui", "aethereal_bloomery_backdrop", "aethereal_bloomery_views"] {
+        assert!(names.contains(&guest), "{guest} is the desk's: {names:?}");
+    }
+    for native in ["aethereal_substrate", "aethereal_chassis_desktop", "aethereal_bloomery_build", "toml", "flate2"] {
+        assert!(!names.contains(&native), "{native} is the native chassis's alone: {names:?}");
+    }
+    assert!(desk.deps.iter().all(|dep| matches!(dep.target, DepTarget::Prebuilt(_))), "{:?}", desk.deps);
+}
+
+/// The manifests of a standalone guest crate, `crates/sabi-badge`, over a helper of its own the base layer does not
+/// hold, in a workspace that sets its edition and a dependency.
+fn badge() -> (MemoryStore, Ref<Tree>) {
+    let workspace = br#"
+[workspace]
+members = ["crates/*"]
+
+[workspace.package]
+edition = "2021"
+version = "0.3.0"
+
+[workspace.dependencies]
+helper = { path = "crates/badge-helper", package = "badge-helper", default-features = false }
+"#;
+    let badge = br#"
+[package]
+name = "sabi-badge"
+edition.workspace = true
+version.workspace = true
+
+[lib]
+path = "lib/badge.rs"
+
+[features]
+default = ["shine"]
+shine = ["helper/glow", "extra?/loud"]
+
+[dependencies]
+helper = { workspace = true, features = ["shapes"] }
+aethereal-ui = { path = "../aethereal-ui" }
+extra = { path = "../extra", optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+native-only = "1"
+
+[dev-dependencies]
+proptest = "1"
+"#;
+    let helper = br#"
+[package]
+name = "badge-helper"
+edition = "2024"
+
+[features]
+default = ["slow"]
+slow = []
+shapes = []
+glow = ["dep:palette"]
+
+[dependencies]
+palette = { path = "../palette", optional = true }
+"#;
+    let palette = b"[package]\nname = \"palette\"\nedition = \"2024\"\n[lib]\nproc-macro = true\n";
+    let mut store = MemoryStore::new();
+    let root = tree_of(
+        &mut store,
+        &[
+            ("Cargo.toml", workspace),
+            ("crates/sabi-badge/Cargo.toml", badge),
+            ("crates/badge-helper/Cargo.toml", helper),
+            ("crates/palette/Cargo.toml", palette),
+        ],
+    );
+
+    (store, root)
+}
+
+#[test]
+fn a_standalone_guest_compiles_its_own_path_dependencies_from_the_tree_with_the_features_turned_on() {
+    // Catches a workspace path dependency the base layer lacks taken as prebuilt (a build refused for a crate it
+    // cannot find), a renamed dependency named by its package rather than its key, `default-features = false` from the
+    // workspace ignored, a feature forwarded to a dependency (`helper/glow`) or the optional dependency it turns on
+    // (`dep:palette`) lost, a weak feature (`extra?/loud`) turning on what it names, and a procedural macro compiled
+    // as a library.
+    let (store, root) = badge();
+
+    let graph = planned(&store, root, "crates/sabi-badge/", &["aethereal_ui"])
+        .unwrap_or_else(|why| panic!("the badge plans: {why}"));
+    let names: Vec<&str> = graph.crates.iter().map(|node| node.name.as_str()).collect();
+    assert_eq!(names, ["sabi-badge", "badge-helper", "palette"], "the target first, then each crate as it was found");
+
+    let target = node(&graph, "sabi-badge");
+    assert_eq!((target.crate_type, target.edition.as_str()), (CrateType::Cdylib, "2021"));
+    assert_eq!(target.root_file.as_str(), "lib/badge.rs");
+    assert_eq!(target.cfgs, [text!("aethereal_guest"), text!("feature=\"default\""), text!("feature=\"shine\"")]);
+    let deps: Vec<(&str, &DepTarget)> = target.deps.iter().map(|dep| (dep.extern_name.as_str(), &dep.target)).collect();
+    let helper = DepTarget::Workspace(text!("badge-helper"));
+    let ui = DepTarget::Prebuilt(text!("aethereal_ui"));
+    assert_eq!(deps, [("aethereal_ui", &ui), ("helper", &helper)], "the optional `extra` stays off");
+    assert!(target.env.iter().any(|var| var.name.as_str() == "CARGO_PKG_VERSION" && var.value.as_str() == "0.3.0"));
+
+    let helper = node(&graph, "badge-helper");
+    assert_eq!((helper.crate_type, helper.edition.as_str()), (CrateType::Rlib, "2024"));
+    assert_eq!(helper.source_root.as_ref().map(TreePath::as_str), Some("crates/badge-helper"));
+    assert_eq!(
+        helper.cfgs,
+        [text!("feature=\"glow\""), text!("feature=\"shapes\"")],
+        "no defaults, as the workspace says"
+    );
+    let palette = DepTarget::Workspace(text!("palette"));
+    assert_eq!(helper.deps.iter().map(|dep| &dep.target).collect::<Vec<_>>(), [&palette]);
+    assert_eq!(node(&graph, "palette").crate_type, CrateType::ProcMacro);
+}
+
+#[test]
+fn a_dependency_neither_the_base_layer_nor_the_tree_gives_or_one_it_cannot_tell_apart_is_refused_by_name() {
+    // Catches a graph planned with a dependency silently dropped, which rustc would refuse only after the build ran,
+    // a name the base layer holds two versions of taken as either, and a directory with no crate planned at all.
+    let mut store = MemoryStore::new();
+    let manifest = b"[package]\nname = \"app\"\nedition = \"2024\"\n[dependencies]\nminiz_oxide = \"0.8\"\n";
+    let root = tree_of(&mut store, &[("app/Cargo.toml", manifest)]);
+
+    let missing = planned(&store, root, "app", &[]);
+    assert!(missing.as_ref().is_err_and(|why| why.contains("`app` depends on `miniz_oxide`")), "{missing:?}");
+    let ambiguous = planned(&store, root, "app", &["miniz_oxide", "miniz_oxide"]);
+    assert!(ambiguous.as_ref().is_err_and(|why| why.contains("2 versions")), "{ambiguous:?}");
+    let held = planned(&store, root, "app", &["miniz_oxide"]);
+    assert!(held.is_ok_and(|graph| graph.crates[0].deps[0].target == DepTarget::Prebuilt(text!("miniz_oxide"))));
+
+    let absent = planned(&store, root, "elsewhere", &[]);
+    assert!(absent.as_ref().is_err_and(|why| why.contains("holds no `elsewhere/Cargo.toml`")), "{absent:?}");
+    assert!(directory("../outside").is_err(), "a directory out of the tree's root is refused");
+}

@@ -1,6 +1,10 @@
-//! [`SourceTools`]: the engine's branch tools, `list_branches`, `create_branch`, and `merge_branch`, and its deploy,
-//! `publish_build`, served over the journal, `BranchView` and `BuildView`, and the library (ADR-0054, ADR-0068,
-//! ADR-0071).
+//! [`SourceTools`]: the engine's branch tools, `list_branches`, `create_branch`, `commit_workspace`, and
+//! `merge_branch`, and its deploy, `publish_build`, served over the journal, `BranchView`, `BuildView`, and
+//! `GenesisView`, and the library (ADR-0054, ADR-0068, ADR-0071).
+//!
+//! `commit_workspace` commits a tree onto a `branch/<name>` as a commit parented on the branch's, and moves the
+//! branch to it, in one batch, so a desk session deploys what it edited in the turn it edited it; when the branch's
+//! commit holds the tree already it commits nothing.
 //!
 //! Bloomery's source is held as heads of commits: `engine/main`, the canonical source; `engine/upstream`, the source
 //! the release shipped; `engine/deployed`, the source whose code is live in the library; and each `branch/<name>`, a
@@ -14,7 +18,9 @@
 //!
 //! 1. **Coherence.** Every build named completed, and all were compiled from one tree, the commit's: a target head's
 //!    commit, or a commit named outright. With `promote`, the commit's history must hold `engine/main`'s, so a
-//!    promotion drops none of it.
+//!    promotion drops none of it. A deploy naming no build is a rollback to the release: the commit must hold the tree
+//!    of the source the [`Release`] shipped, as `engine/upstream` does, and the modules are the release's own screens,
+//!    read from the journal as they were laid down at genesis, so nothing is built.
 //! 2. **Swap.** Every build's module is read from the journal and the library asked to publish them all as one group
 //!    ([`PublishBytes`]), which it takes whole or refuses whole: a refusal ends the deploy with no head moved.
 //! 3. **Record.** Only once the library answered `Published` is one batch appended: [`BuildDeployed`], the move of
@@ -27,8 +33,11 @@
 //! ```text
 //! list_branches ─ QueryView ─> BranchView ─ BranchSnapshot ─> SourceTools
 //! merge_branch  ─ QueryView ─> BranchView ─ ReadArtifact (commits, trees) ─> Journal ─ Append { trees, commit, head }
+//! commit_workspace ─ QueryView ─> BranchView ─ Append { commit, branch } ─> Journal
 //! publish_build ─ QueryView ─> BranchView, BuildView ─ ReadArtifact (commits, modules) ─> Journal
 //!               ─ PublishBytes ─> Library ─ Published ─> Append { BuildDeployed, engine/deployed[, engine/main] }
+//! publish_build (no builds) ─ QueryView ─> BranchView, GenesisView ─ ReadArtifact (release, commits, screens)
+//!               ─> Journal ─ PublishBytes ─> Library ─ Published ─> Append { BuildDeployed, engine/deployed }
 //! ```
 
 mod cache;
@@ -42,13 +51,14 @@ use aethereal_bloomery_journal::{
     Append, Appended, ArtifactRead, Batch, Blob, Cause, Head, Journal, ReadArtifact, Ref, Seq, Symbol,
 };
 use aethereal_bloomery_programs::{
-    BranchMerged, BuildPublished, CreateBranch, DeployTarget, ListBranches, MergeBranch, MergeHow, PublishBuild,
+    BranchMerged, BuildPublished, CommitWorkspace, CreateBranch, DeployTarget, ListBranches, MergeBranch, MergeHow,
+    PublishBuild, WorkspaceCommitted,
 };
 use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewName, ViewQueried, to_bare};
 use aethereal_bloomery_tree::{Commit, MergeStep, Tree, TreeMerge, is_ancestor, merge_base, merge_trees};
 use aethereal_bloomery_views::{
     BRANCH_PREFIX, BranchHead, BranchQuery, BranchSnapshot, BranchView, BuildDeployed, BuildQuery, BuildView,
-    DEPLOYED_SOURCE, MAIN_SOURCE, UPSTREAM_SOURCE,
+    DEPLOYED_SOURCE, GenesisQuery, GenesisView, MAIN_SOURCE, Release, UPSTREAM_SOURCE,
 };
 use aethereal_data::{Bare, Bound, Budget, Encode, KindName, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_library::{BytesPublished, Library, PublishBytes};
@@ -94,6 +104,8 @@ enum Wanted {
     Tree(Ref<Tree>),
     /// The module of a deploy's build, by its place among the deploy's modules.
     Module(u32),
+    /// The release a rollback deploys the screens of.
+    Release(Ref<Release>),
 }
 
 /// What the tools keep for a deploy's publish: which call it answers.
@@ -130,6 +142,8 @@ enum Work {
     Listing,
     /// `create_branch`, asking `BranchView` whether `name` is free and where `from` points.
     Creating { name: Symbol, from: Symbol },
+    /// `commit_workspace`, asking `BranchView` where `branch` points.
+    Committing { branch: Symbol, tree: Ref<Tree>, message: Str },
     /// `merge_branch`.
     Merging { from: Symbol, into: Symbol, stage: Box<MergeStage> },
     /// `publish_build`.
@@ -143,7 +157,9 @@ impl Work {
     const fn cache_mut(&mut self) -> Option<&mut Cache> {
         match self {
             Self::Merging { stage, .. } => stage.cache_mut(),
-            Self::Deploying { stage: DeployStage::Tracing { cache, .. }, .. } => Some(cache),
+            Self::Deploying {
+                stage: DeployStage::Tracing { cache, .. } | DeployStage::Sourcing { cache, .. }, ..
+            } => Some(cache),
             _ => None,
         }
     }
@@ -177,6 +193,12 @@ enum DeployStage {
     Heads,
     /// Asking `BuildView` how the builds stand.
     Builds { commit: Ref<Commit>, main: Option<Ref<Commit>> },
+    /// A rollback to the release, naming no build: asking `GenesisView` which release is active.
+    Release { commit: Ref<Commit>, main: Option<Ref<Commit>> },
+    /// A rollback, reading the release.
+    Shipped { commit: Ref<Commit>, main: Option<Ref<Commit>> },
+    /// A rollback, reading the commit of the source the release shipped, whose tree the target's must be.
+    Sourcing { release: Release, commit: Ref<Commit>, main: Option<Ref<Commit>>, cache: Cache },
     /// Reading the commit, and with `promote` its history back to `engine/main`'s commit, `walk` the generation read
     /// last.
     Tracing { plan: Plan, cache: Cache, walk: Vec<Ref<Commit>> },
@@ -186,7 +208,8 @@ enum DeployStage {
     Publishing { plan: Plan },
 }
 
-/// What a deploy found coherent: the commit, the tree all its builds were compiled from, and each build's module.
+/// What a deploy found coherent: the commit, the tree all its builds were compiled from, and each build's module; or,
+/// for a rollback naming no build, the tree the release shipped and its screens' modules.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 struct Plan {
     commit: Ref<Commit>,
@@ -241,6 +264,13 @@ impl SourceTools {
             CreateBranch::NAME => read::<CreateBranch>(input).and_then(|CreateBranch { name, from }| {
                 Ok(Work::Creating { name: symbol(&text!("{BRANCH_PREFIX}{name}"))?, from: symbol(&from)? })
             }),
+            CommitWorkspace::NAME => {
+                read::<CommitWorkspace>(input).and_then(|CommitWorkspace { branch, tree, message }| {
+                    let branch = symbol(&branch)?;
+                    committable(branch)?;
+                    Ok(Work::Committing { branch, tree, message })
+                })
+            }
             MergeBranch::NAME => read::<MergeBranch>(input).and_then(|MergeBranch { from, into }| {
                 let into = symbol(&into)?;
                 mergeable_into(into)?;
@@ -292,7 +322,25 @@ impl SourceTools {
                     Err(why) => return refuse(held, &deploy_refused(why), turn),
                 }
             }
-            Work::Listing | Work::Creating { .. } | Work::Merging { .. } | Work::Deploying { .. } => {
+            Work::Deploying { request, stage: DeployStage::Release { commit, main } } => {
+                let release = turn.view_answer::<GenesisView>(answered).and_then(|genesis| {
+                    genesis.release.ok_or_else(|| text!("no release is set, so there are no modules it shipped"))
+                });
+                let release = match release {
+                    Ok(release) => release,
+                    Err(why) => return refuse(held, &deploy_refused(why), turn),
+                };
+                let reading = Reading { call, wanted: Wanted::Release(release) };
+                turn.to(path::<Journal>(())).ask(&ReadArtifact { digest: release.digest() }, &reading)?;
+                let stage = DeployStage::Shipped { commit, main };
+                self.calls.insert(call, Pending { held, work: Work::Deploying { request, stage } });
+                return Ok(());
+            }
+            Work::Listing
+            | Work::Creating { .. }
+            | Work::Committing { .. }
+            | Work::Merging { .. }
+            | Work::Deploying { .. } => {
                 let heads = match turn.view_answer::<BranchView>(answered) {
                     Ok(heads) => heads,
                     Err(why) => return refuse(held, &why, turn),
@@ -323,6 +371,7 @@ impl SourceTools {
         match wanted {
             Wanted::Commit(_) | Wanted::Tree(_) => self.kept(call, wanted, answered, turn),
             Wanted::Module(index) => self.fetched(call, index, answered, turn),
+            Wanted::Release(release) => self.shipped(call, release, answered, turn),
         }
     }
 
@@ -425,7 +474,7 @@ impl SourceTools {
             Wanted::Tree(tree) => {
                 turn.artifact::<Tree>(tree.digest(), answered).map(|read| cache.keep_tree(tree, read))
             }
-            Wanted::Module(_) => Ok(()),
+            Wanted::Module(_) | Wanted::Release(_) => Ok(()),
         };
         if let Err(why) = kept {
             return refuse(pending.held, &why, turn);
@@ -437,6 +486,34 @@ impl SourceTools {
         self.calls.insert(call, pending);
 
         Ok(())
+    }
+
+    /// The journal read the release a rollback deploys: the commit of the source it shipped is read next, whose tree
+    /// the target's must be.
+    fn shipped(
+        &mut self,
+        call: u64,
+        reference: Ref<Release>,
+        answered: Answered<ArtifactRead>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let (held, request, commit, main) = match self.calls.remove(&call) {
+            Some(Pending { held, work: Work::Deploying { request, stage: DeployStage::Shipped { commit, main } } }) => {
+                (held, request, commit, main)
+            }
+            Some(other) => {
+                self.calls.insert(call, other);
+                return Ok(());
+            }
+            None => return Ok(()),
+        };
+        let release = match turn.artifact::<Release>(reference.digest(), answered) {
+            Ok(release) => release,
+            Err(why) => return refuse(held, &deploy_refused(text!("the release: {why}")), turn),
+        };
+        let stage = DeployStage::Sourcing { release, commit, main, cache: Cache::default() };
+
+        self.advance(call, Pending { held, work: Work::Deploying { request, stage } }, turn)
     }
 
     /// The journal read one of a deploy's modules: once all are read, they are asked of the library as one group.
@@ -538,6 +615,7 @@ impl Tool for SourceTools {
         vec![
             ToolSheet::json_spec::<ListBranches>(),
             ToolSheet::json_spec::<CreateBranch>(),
+            ToolSheet::json_spec::<CommitWorkspace>(),
             ToolSheet::json_spec::<MergeBranch>(),
             ToolSheet::json_spec::<PublishBuild>(),
         ]
@@ -572,6 +650,24 @@ fn headed(work: Work, heads: &BranchSnapshot, call: u64, turn: &mut Turn<'_, Sou
             batch.event(&Head::<Commit>::new(name).move_to(from.commit).into_event(), Cause::Seed).map_err(unstaged)?;
             Ok(Headed::Append { batch: encoded(&batch)?, output: encoded(&branch)? })
         }
+        Work::Committing { branch, tree, message } => {
+            let parent = head(heads, branch)?;
+            if parent.tree == tree {
+                let output = WorkspaceCommitted { head: branch, commit: parent.commit, tree, changed: false };
+                return Ok(Headed::Answer(encoded(&output)?));
+            }
+            let message = if message.trim().is_empty() {
+                text!("commit of the workspace")
+            } else {
+                message
+            };
+            let commit = Commit { tree, parents: vec![parent.commit], message, author: Some(text!("bloomery")) };
+            let mut batch = Batch::new();
+            let commit = batch.stage(&commit).map_err(unstaged)?;
+            batch.event(&Head::<Commit>::new(branch).move_to(commit).into_event(), Cause::Seed).map_err(unstaged)?;
+            let output = WorkspaceCommitted { head: branch, commit, tree, changed: true };
+            Ok(Headed::Append { batch: encoded(&batch)?, output: encoded(&output)? })
+        }
         Work::Merging { from, into, stage } if matches!(*stage, MergeStage::Heads) => {
             let from = head(heads, from)?;
             let into = head(heads, into)?;
@@ -592,6 +688,15 @@ fn headed(work: Work, heads: &BranchSnapshot, call: u64, turn: &mut Turn<'_, Sou
                 DeployTarget::Commit(commit) => *commit,
             };
             let main = heads.get(MAIN_SOURCE.symbol()).map(|main| main.commit);
+
+            // A deploy naming no build rolls back to the modules the release shipped, which only its own tree holds.
+            if request.builds.is_empty() {
+                ask_view(call, GenesisView::NAME, &GenesisQuery::Current, turn).map_err(deploy_refused)?;
+                return Ok(Headed::Work(Box::new(Work::Deploying {
+                    request,
+                    stage: DeployStage::Release { commit, main },
+                })));
+            }
             let builds = deploy::distinct(&request.builds);
             ask_view(call, BuildView::NAME, &BuildQuery::Builds(builds), turn).map_err(deploy_refused)?;
             Ok(Headed::Work(Box::new(Work::Deploying { request, stage: DeployStage::Builds { commit, main } })))
@@ -604,8 +709,8 @@ fn headed(work: Work, heads: &BranchSnapshot, call: u64, turn: &mut Turn<'_, Sou
 fn step(work: &mut Work, call: u64, turn: &mut Turn<'_, SourceTools>) -> Result<Next, Fault> {
     match work {
         Work::Merging { stage, .. } => step_merge(stage, call, turn),
-        Work::Deploying { stage, .. } => step_deploy(stage, call, turn),
-        Work::Listing | Work::Creating { .. } | Work::Appending { .. } => Ok(Next::Wait),
+        Work::Deploying { request, stage } => step_deploy(stage, request.promote, call, turn),
+        Work::Listing | Work::Creating { .. } | Work::Committing { .. } | Work::Appending { .. } => Ok(Next::Wait),
     }
 }
 
@@ -716,9 +821,26 @@ fn merged(cache: &Cache, from: BranchHead, into: BranchHead, tree: Ref<Tree>) ->
     appended(&batch, &output)
 }
 
-/// Steps a deploy: the commit read, its tree checked against its builds', and with `promote` its history read back to
-/// `engine/main`'s commit; then each module asked of the journal.
-fn step_deploy(stage: &mut DeployStage, call: u64, turn: &mut Turn<'_, SourceTools>) -> Result<Next, Fault> {
+/// Steps a deploy: for a rollback naming no build, the release's source commit read first, for the tree it shipped;
+/// then the commit read, its tree checked against its builds' or the release's, and with `promote` its history read
+/// back to `engine/main`'s commit; then each module asked of the journal.
+fn step_deploy(
+    stage: &mut DeployStage,
+    promote: bool,
+    call: u64,
+    turn: &mut Turn<'_, SourceTools>,
+) -> Result<Next, Fault> {
+    if let DeployStage::Sourcing { release, commit, main, cache } = stage {
+        if ask_commits(cache, &[release.source], call, turn)? {
+            return Ok(Next::Wait);
+        }
+        let plan = match deploy::shipped(release, cache.commit(release.source), *commit, *main, promote) {
+            Ok(plan) => plan,
+            Err(why) => return Ok(Next::Refuse(deploy_refused(why))),
+        };
+        *stage = DeployStage::Tracing { plan, cache: mem::take(cache), walk: vec![*commit] };
+        return Ok(Next::Again);
+    }
     let DeployStage::Tracing { plan, cache, walk } = stage else {
         return Ok(Next::Wait);
     };
@@ -728,6 +850,16 @@ fn step_deploy(stage: &mut DeployStage, call: u64, turn: &mut Turn<'_, SourceToo
     let Some(target) = cache.commit(plan.commit) else {
         return Ok(Next::Refuse(deploy_refused(text!("the commit {} does not read", plan.commit.digest()))));
     };
+    if target.tree != plan.tree && plan.builds.is_empty() {
+        return Ok(Next::Refuse(deploy_refused(text!(
+            "the commit {} holds the tree {}, not {}, the tree of the source the release shipped: a deploy naming no \
+             build puts the release's own modules live, which only its own source holds (`engine/upstream`); build \
+             the commit's tree and name the builds",
+            plan.commit.digest(),
+            target.tree.digest(),
+            plan.tree.digest()
+        ))));
+    }
     if target.tree != plan.tree {
         return Ok(Next::Refuse(deploy_refused(text!(
             "the commit {} holds the tree {}, but its builds were compiled from {}: build the commit's tree, or deploy \
@@ -869,6 +1001,19 @@ fn ask_view<Q: Encode<Bare>>(
 /// The head `symbol` names in `heads`, or why it is not set.
 fn head(heads: &BranchSnapshot, symbol: Symbol) -> Result<BranchHead, Str> {
     heads.get(symbol).copied().ok_or_else(|| text!("`{symbol}` is not set: `list_branches` lists the heads that are"))
+}
+
+/// Why `branch` cannot be committed onto, if it cannot: only a named branch moves by a commit, never one of the
+/// engine's own heads.
+fn committable(branch: Symbol) -> Result<(), Str> {
+    if !branch.as_str().starts_with(BRANCH_PREFIX) {
+        return Err(text!(
+            "`{branch}` is not committed onto: commit onto a `{BRANCH_PREFIX}<name>`, then merge it or deploy it with \
+             `promote` to move `engine/main`; `engine/deployed` moves only by a deploy, and `engine/upstream` never"
+        ));
+    }
+
+    Ok(())
 }
 
 /// Why `into` cannot be merged into, if it cannot: only `engine/main` and a named branch move by a merge.

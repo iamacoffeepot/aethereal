@@ -4,14 +4,18 @@
 //! - On [`DeskRequested`], it prompts the desk session the request names, which the desk chose: it opens that session
 //!   first when it is not yet open, making the session's own feature branch, `branch/desk-<session>` ([`desk_branch`]),
 //!   at `engine/main`'s commit, as an ACP session backed by `"agy"` bound to that commit's Merkle [`Tree`] with
-//!   `list_tree`, `read_file`, `edit_file`, and `diff_trees`, the board's live `list_screens` ([`BoardScreens`]), the
-//!   build's `request_build` of the workspace, `build_status`, and `publish_build`, and the branches' `list_branches`,
-//!   `create_branch`, and `merge_branch` (ADR-0071), then emits [`UserPrompted`]. A request to a session that has
-//!   ended is dropped: the desk sees its session ended and asks its next.
-//! - On [`TurnCompleted`], whenever a desk session updated its `workspace` slot to a new [`Tree`], it stages a new
-//!   [`Commit`] parented on the session's feature branch and moves that branch to it. It never moves `engine/main`,
-//!   which moves only as the agent merges into it or deploys with `promote`, nor `engine/deployed`, which moves only
-//!   once a deploy's modules went live.
+//!   `list_tree`, `read_file`, `edit_file`, and `diff_trees`, the board's live `list_screens`, `pin_screen`,
+//!   `unpin_screen`, and `reorder_screen` ([`BoardScreens`] and its siblings), the build's `plan_crate_graph` and
+//!   `request_build` of the workspace, `build_status`, and `publish_build`, and the branches' `list_branches`,
+//!   `create_branch`, `commit_workspace` of the workspace, and `merge_branch` (ADR-0071), then emits
+//!   [`UserPrompted`]. A request to a session that has ended is dropped: the desk sees its session ended and asks its
+//!   next.
+//! - On [`TurnCompleted`], whenever a desk session updated its `workspace` slot to a [`Tree`] its feature branch does
+//!   not hold yet, it stages a new [`Commit`] parented on the branch and moves the branch to it. A workspace the agent
+//!   committed itself mid-turn with `commit_workspace` is held already, as every view it reads has folded through the
+//!   entries before [`TurnCompleted`]: it is not committed twice. It never moves `engine/main`, which moves only as the
+//!   agent merges into it or deploys with `promote`, nor `engine/deployed`, which moves only once a deploy's modules
+//!   went live.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -23,10 +27,11 @@ use aethereal_bloomery_llm::{
     AgentProfileName, SessionAnswer, SessionBuilder, SessionId, SessionOpened, SessionQuery, SessionView, SlotName,
     ToolName, TurnCompleted, UserPrompted, field,
 };
-use aethereal_bloomery_program::FaultError;
+use aethereal_bloomery_program::{FaultError, Program as _};
 use aethereal_bloomery_programs::{
-    BoardScreens, BuildStatusProgram, CreateBranchProgram, ListBranchesProgram, MergeBranchProgram,
-    PublishBuildProgram, RequestBuild, RequestBuildProgram,
+    BoardScreens, BuildStatusProgram, CommitWorkspace, CommitWorkspaceProgram, CreateBranchProgram,
+    ListBranchesProgram, MergeBranchProgram, PinScreenProgram, PlanCrateGraph, PlanCrateGraphProgram,
+    PublishBuildProgram, ReorderScreenProgram, RequestBuild, RequestBuildProgram, UnpinScreenProgram,
 };
 use aethereal_bloomery_reactor::{Event, OnReaction, Queries, Reactor, ReactorEnv, ReactorName, dispatch_reaction};
 use aethereal_bloomery_tree::programs::{
@@ -50,22 +55,30 @@ const DESK_SYSTEM_PROMPT: &str = "You are running inside Bloomery, the Aethereal
 MCP tools (`list_tree`, `read_file`, `edit_file`, `diff_trees`) to inspect and modify your workspace Merkle tree, \
 which began as `engine/main`'s tree. Call `list_screens` (read only) to see which screens are live on the Bloomery \
 board right now: each screen's name, actor kind, draw layer, and the actor path it stands at beneath the board, with \
-the board's own actor path and the window viewport every screen spans. Inline `:pin_N:` or `:screen/element:` tokens \
-in the user's prose name what the `[Viewport markup]` section describes: spatial pins, inspected UI elements (each \
-with its actor path, screen, key, role, and bounds), and drawn annotations, all in the viewport's logical pixels, \
-which the attached screenshot shows.\n\nSource control works like Git: `engine/main` is the canonical source, \
-`engine/deployed` the source whose code is live, and your session has its own feature branch. Every turn that \
-changes your workspace is committed to your feature branch, never to `engine/main`. `list_branches` shows every head \
-with its commit and tree; `create_branch` makes another; `merge_branch` merges one head into another (`engine/main` \
-or a branch), refusing with every conflicting path when both sides changed one differently: settle those in your \
-workspace and merge again.\n\nBuild and deploy: call `request_build` with a crate graph (its target a `cdylib`, \
-each crate's `source_root` a directory of the workspace) to compile your workspace through Sabi, and `build_status` \
-to read how it went (its diagnostics or its module's `.wasm`), which prebuilt crates the base layer offers \
-(`prebuilt_crates`), and what is deployed. `publish_build` deploys a commit with the completed builds of its tree, \
-all their modules going live as one, live actors moving onto them: deploy your feature branch to preview it without \
-touching `engine/main`; deploy `engine/main` with its builds to snap back; and when the user accepts the change, \
-merge `engine/main` into your branch if it moved, then deploy your branch with `promote` set, or merge your branch \
-into `engine/main` and deploy `engine/main`, so what runs is `engine/main` again.";
+the board's own actor path and the window viewport every screen spans; `pin_screen`, `unpin_screen`, and \
+`reorder_screen` place a screen of a kind the library holds on the board, take it away, and move it between or \
+within the layers `back`, `board`, and `top`. Inline `:pin_N:` or `:screen/element:` tokens in the user's prose name \
+what the `[Viewport markup]` section describes: spatial pins, inspected UI elements (each with its actor path, \
+screen, key, role, and bounds), and drawn annotations, all in the viewport's logical pixels, which the attached \
+screenshot shows.\n\nSource control works like Git: `engine/main` is the canonical source, `engine/deployed` the \
+source whose code is live, `engine/upstream` the source the release shipped, and your session has its own feature \
+branch. `commit_workspace` commits your workspace onto your feature branch at once (and does nothing when the branch \
+holds it already); every turn that leaves your workspace changed is also committed there as it ends, never to \
+`engine/main`. `list_branches` shows every head with its commit and tree; `create_branch` makes another; \
+`merge_branch` merges one head into another (`engine/main` or a branch), refusing with every conflicting path when \
+both sides changed one differently: settle those in your workspace and merge again.\n\nBuild and deploy in one turn: \
+edit with `edit_file`; `commit_workspace` onto your feature branch; `plan_crate_graph` of the crate's directory, \
+which answers the crate graph to build it with (`crates/aethereal-chassis-bloomery/guests/backdrop` for the back \
+layer, `VoidBackdrop`; `crates/aethereal-chassis-bloomery` for the desk, `Desk`; a new guest crate's own directory, \
+which a new screen needs); `request_build` with that graph, which compiles your workspace through Sabi; \
+`build_status` until it completed (its diagnostics, or its module's `.wasm`), which also lists the prebuilt crates \
+the base layer offers (`prebuilt_crates`) and what is deployed; then `publish_build` targeting your feature branch \
+with the build, all its modules going live as one, live actors moving onto them, which previews it without touching \
+`engine/main`; and, for a new screen, `pin_screen` its kind. To undo: `unpin_screen` what you pinned, and deploy \
+`engine/main` with its builds to snap back, or `publish_build` targeting `engine/upstream` with no `builds`, which \
+puts the release's own modules live again at once, with nothing built. When the user accepts the change, merge \
+`engine/main` into your branch if it moved, then deploy your branch with `promote` set, or merge your branch into \
+`engine/main` and deploy `engine/main`, so what runs is `engine/main` again.";
 
 /// Routes [`DeskRequested`] into Bloomery's ACP session and commits edited workspace trees onto the session's feature
 /// branch.
@@ -213,8 +226,9 @@ fn tool(name: &'static str) -> Result<ToolName, FaultError> {
 }
 
 /// Builds the ACP [`SessionOpened`] event for Bloomery's desk session, editing on the feature branch `branch`, with the
-/// four workspace tree tools and the build's `request_build` bound to its workspace, and the board's `list_screens`,
-/// the build's `build_status` and `publish_build`, and the branch tools offered, which read no slot.
+/// four workspace tree tools, the build's `plan_crate_graph` and `request_build`, and `commit_workspace` bound to its
+/// workspace, and the board's tools, the build's `build_status` and `publish_build`, and the other branch tools
+/// offered, which read no slot.
 fn build_desk_session(
     session: SessionId,
     programs: Ref<Blob>,
@@ -273,6 +287,20 @@ fn build_desk_session(
         .offer::<BoardScreens>(list_screens_name, programs)
         .map_err(|error| FaultError::new(text!("failed to offer list_screens: {error:?}")))?;
     builder
+        .offer::<PinScreenProgram>(tool("pin_screen")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer pin_screen: {error:?}")))?;
+    builder
+        .offer::<UnpinScreenProgram>(tool("unpin_screen")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer unpin_screen: {error:?}")))?;
+    builder
+        .offer::<ReorderScreenProgram>(tool("reorder_screen")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer reorder_screen: {error:?}")))?;
+    builder
+        .offer::<PlanCrateGraphProgram>(tool("plan_crate_graph")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer plan_crate_graph: {error:?}")))?
+        .bind_input(field!(PlanCrateGraph::tree), &workspace)
+        .map_err(|error| FaultError::new(text!("failed to bind plan_crate_graph input: {error:?}")))?;
+    builder
         .offer::<RequestBuildProgram>(request_build_name, programs)
         .map_err(|error| FaultError::new(text!("failed to offer request_build: {error:?}")))?
         .bind_input(field!(RequestBuild::tree), &workspace)
@@ -289,6 +317,15 @@ fn build_desk_session(
     builder
         .offer::<CreateBranchProgram>(tool("create_branch")?, programs)
         .map_err(|error| FaultError::new(text!("failed to offer create_branch: {error:?}")))?;
+    builder
+        .offer::<CommitWorkspaceProgram>(tool("commit_workspace")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer commit_workspace: {error:?}")))?
+        .description(text!(
+            "{} Your feature branch, which you commit onto, is `{branch}`.",
+            CommitWorkspaceProgram::DOC
+        ))
+        .bind_input(field!(CommitWorkspace::tree), &workspace)
+        .map_err(|error| FaultError::new(text!("failed to bind commit_workspace input: {error:?}")))?;
     builder
         .offer::<MergeBranchProgram>(tool("merge_branch")?, programs)
         .map_err(|error| FaultError::new(text!("failed to offer merge_branch: {error:?}")))?;

@@ -1,8 +1,10 @@
 //! Bloomery's genesis tools bundle: the tree tools `list_tree`, `read_file`, `edit_file`, and `diff_trees`
-//! (ADR-0064, ADR-0068), [`BoardScreens`], the board's `list_screens` read through the engine's tools effect, and the
-//! build's `request_build`, `build_status`, and `publish_build` ([`RequestBuildProgram`], [`BuildStatusProgram`],
-//! [`PublishBuildProgram`]) and the branches' `list_branches`, `create_branch`, and `merge_branch`
-//! ([`ListBranchesProgram`], [`CreateBranchProgram`], [`MergeBranchProgram`]), read the same way (ADR-0071).
+//! (ADR-0064, ADR-0068); the board's `list_screens`, `pin_screen`, `unpin_screen`, and `reorder_screen`
+//! ([`BoardScreens`], [`PinScreenProgram`], [`UnpinScreenProgram`], [`ReorderScreenProgram`]), called through the
+//! engine's tools effect; the build's `plan_crate_graph`, `request_build`, `build_status`, and `publish_build`
+//! ([`PlanCrateGraphProgram`], [`RequestBuildProgram`], [`BuildStatusProgram`], [`PublishBuildProgram`]); and the
+//! branches' `list_branches`, `create_branch`, `commit_workspace`, and `merge_branch` ([`ListBranchesProgram`],
+//! [`CreateBranchProgram`], [`CommitWorkspaceProgram`], [`MergeBranchProgram`]), called the same way (ADR-0071).
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -15,14 +17,14 @@ mod board;
 mod branch;
 mod build;
 
-pub use board::BoardScreens;
+pub use board::{BoardScreens, PinScreenProgram, ReorderScreenProgram, UnpinScreenProgram};
 pub use branch::{
-    BranchMerged, CreateBranch, CreateBranchProgram, ListBranches, ListBranchesProgram, MergeBranch,
-    MergeBranchProgram, MergeHow,
+    BranchMerged, CommitWorkspace, CommitWorkspaceProgram, CreateBranch, CreateBranchProgram, ListBranches,
+    ListBranchesProgram, MergeBranch, MergeBranchProgram, MergeHow, WorkspaceCommitted,
 };
 pub use build::{
-    BuildPublished, BuildQueued, BuildStatus, BuildStatusProgram, DeployTarget, PublishBuild, PublishBuildProgram,
-    RequestBuild, RequestBuildProgram,
+    BuildPublished, BuildQueued, BuildStatus, BuildStatusProgram, DeployTarget, PlanCrateGraph, PlanCrateGraphProgram,
+    PublishBuild, PublishBuildProgram, RequestBuild, RequestBuildProgram,
 };
 
 #[cfg(feature = "bundle")]
@@ -32,10 +34,15 @@ aethereal_bloomery_program::bundle!(
     aethereal_bloomery_tree::programs::EditFile,
     aethereal_bloomery_tree::programs::DiffTrees,
     BoardScreens,
+    PinScreenProgram,
+    UnpinScreenProgram,
+    ReorderScreenProgram,
+    PlanCrateGraphProgram,
     RequestBuildProgram,
     BuildStatusProgram,
     PublishBuildProgram,
     ListBranchesProgram,
     CreateBranchProgram,
+    CommitWorkspaceProgram,
     MergeBranchProgram
 );

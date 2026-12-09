@@ -1,13 +1,14 @@
 //! What a deploy decides before and after it publishes: whether its builds are coherent, every one completed and
-//! compiled from one tree, and what the library answered of their modules, published as one group (ADR-0054,
-//! ADR-0071).
+//! compiled from one tree, or, for a rollback naming none, what the release shipped; and what the library answered of
+//! their modules, published as one group (ADR-0054, ADR-0071).
 
+use super::Plan;
 use aethereal_actor::{Answered, Turn};
 use aethereal_bloomery_build::BuildStatus as Standing;
 use aethereal_bloomery_journal::{Blob, Ref, Seq};
 use aethereal_bloomery_program::unpack;
-use aethereal_bloomery_tree::Tree;
-use aethereal_bloomery_views::BuildSnapshot;
+use aethereal_bloomery_tree::{Commit, Tree};
+use aethereal_bloomery_views::{BuildSnapshot, Release};
 use aethereal_data::{KindName, Str, text};
 use aethereal_library::{BytesPublished, Holder, MadeModule};
 use core::fmt::Write as _;
@@ -61,6 +62,27 @@ pub fn coherent(snapshot: &BuildSnapshot, builds: &[Seq]) -> Result<(Ref<Tree>, 
     }
 
     Ok((tree, modules))
+}
+
+/// The plan of a rollback to `release` at `commit`, naming no build: its modules are the release's screens', and the
+/// tree the commit must hold is that of `source`, the commit of the source the release shipped, as read. `main` is
+/// where `engine/main` pointed as the deploy began.
+pub fn shipped(
+    release: &Release,
+    source: Option<&Commit>,
+    commit: Ref<Commit>,
+    main: Option<Ref<Commit>>,
+    promote: bool,
+) -> Result<Plan, Str> {
+    let Some(source) = source else {
+        return Err(text!("the release's source commit {} does not read", release.source.digest()));
+    };
+    let modules: Vec<Ref<Blob>> = release.screens.values().copied().collect();
+    if modules.is_empty() {
+        return Err(text!("the release ships no screen modules to roll back to: name the builds to deploy"));
+    }
+
+    Ok(Plan { commit, tree: source.tree, builds: Vec::new(), modules, promote, main })
 }
 
 /// The builds `builds` names, each once, in the order first named.

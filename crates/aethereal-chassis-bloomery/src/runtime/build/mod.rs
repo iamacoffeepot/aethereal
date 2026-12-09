@@ -11,6 +11,7 @@
 //! SourceTools ─ PublishBytes { every deployed build's .wasm } ─> Library ─> live actors move onto them
 //! ```
 
+mod plan;
 mod seed;
 #[cfg(test)]
 mod tests;
@@ -21,4 +22,4 @@ pub use seed::{
     Preparing, Programs, ProgramsFile, SabiSeed, SabiSeedConfig, SabiSeedPrepared, SabiSeedSettings, SeedOutcome,
     SeedSource, SeedStage, Seeded, SetSource, ToolchainSource, gunzip, load, seeded,
 };
-pub use tools::{Appending, BuildTools, BuildToolsConfig, Querying};
+pub use tools::{Appending, BuildTools, BuildToolsConfig, Querying, Reading};

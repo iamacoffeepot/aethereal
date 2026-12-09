@@ -75,6 +75,8 @@ aethereal-window = { path = "../aethereal-window", features = ["tools"] }
 flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"] }
 # The framing of Sabi's artifacts, which a seed reads its toolchain directory and sysroot bundle in (ADR-0071).
 sabi-contracts = { workspace = true }
+# `plan_crate_graph` reads a crate's manifests from the tree as Cargo does (ADR-0071).
+toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 aethereal-chassis-headless = { path = "../aethereal-chassis-headless", features = ["harness"] }

@@ -2,10 +2,11 @@
 //! the markup's; a popup's own draws and hit listed over its anchor's; and where a popup's content is placed.
 
 use super::super::Slot;
-use super::{Popper, Stands};
+use super::super::around::Around;
+use super::{Popper, Stands, Surface, conceal};
 use crate::layout::Boxed;
 use crate::tree::Flat;
-use crate::widget::{Axis, Side, anchor};
+use crate::widget::{Axis, Laid, Side, anchor};
 use aethereal_math::{Rect2, Vec2};
 
 /// What a screen lists of its widgets as a layout walks them: beneath its top layer, then the layer of each open popup,
@@ -118,34 +119,43 @@ pub fn place(anchor: Rect2, extent: Vec2, side: Side, bounds: Rect2) -> Vec2 {
     axis.vector(main) + across.vector(cross)
 }
 
-/// Opens the layer of `popper`, the open popup at `at` in `flat` whose box is `rect`, in `layers`, behind a backdrop
-/// over `screen` when it is modal; and answers each piece of its content by its place, with how far it slides from
-/// where it was laid out, `boxes`, to where it is placed against the popup within `screen`.
+/// The part of a popup laid at `laid` that the scrolls around it leave in view, which its content is placed against so
+/// it never stands against a part they cut away: none when they cut it wholly out of view.
+fn in_view(laid: &Laid) -> Option<Rect2> {
+    let shown = laid.rect.intersection(laid.clip);
+    if shown.is_empty() {
+        return None;
+    }
+
+    Some(shown)
+}
+
+/// Opens the layer of `popper`, the open popup at `at` in `flat` laid at `laid`, in `layers`, behind a backdrop over
+/// `screen` when it is modal; and hands each piece of its content on to `around`, slid from where it was laid out,
+/// `boxes`, to where it is placed within `screen` against the part of the popup in view. While the scrolls around it
+/// cut the popup wholly out of view its content stands hidden in `surfaces`, `ends` the first place past each node's
+/// descendants, and nothing is opened.
 pub fn lift(
-    layers: &mut Layers,
-    flat: &[Flat<'_>],
-    boxes: &[Boxed],
-    at: usize,
-    popper: Popper<'_>,
-    rect: Rect2,
-    screen: Rect2,
-) -> Vec<(usize, Vec2)> {
+    (layers, surfaces, around): (&mut Layers, &mut [Surface], &mut Around),
+    (flat, boxes, ends): (&[Flat<'_>], &[Boxed], &[usize]),
+    (at, popper, laid, screen): (usize, Popper<'_>, &Laid, Rect2),
+) {
     let node = &flat[at];
+    let Some(shown) = in_view(laid) else {
+        conceal((node, flat), ends, surfaces);
+        return;
+    };
     layers.open(at);
     if popper.modal() {
         let backdrop = Slot::Backdrop { path: node.path.clone(), rect: screen };
         layers.list(Stands::Top { popup: at }, vec![backdrop]);
     }
     let first = anchor(node.path);
-    let content = node.children.iter().filter(|child| *flat[**child].path != first);
-
-    content
-        .map(|child| {
-            let laid = boxes[*child].rect;
-            let placed = place(rect, laid.size(), popper.side(), screen);
-            (*child, laid.min - placed)
-        })
-        .collect()
+    for child in node.children.iter().filter(|child| *flat[**child].path != first) {
+        let laid = boxes[*child].rect;
+        let placed = place(shown, laid.size(), popper.side(), screen);
+        around.lift(*child, laid.min - placed, screen);
+    }
 }
 
 /// The first place in `flat` past the anchor of the popup `node` at `at`, `ends` the first place past each node's

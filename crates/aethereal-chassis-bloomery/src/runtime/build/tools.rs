@@ -1,4 +1,10 @@
-//! [`BuildTools`]: the engine's `request_build` and `build_status`, served over the journal and `BuildView` (ADR-0071).
+//! [`BuildTools`]: the engine's `plan_crate_graph`, `request_build`, and `build_status`, served over the journal and
+//! `BuildView` (ADR-0071).
+//!
+//! `plan_crate_graph` asks `BuildView` which prebuilt crates the base layer holds, then reads the manifests of the
+//! crate it is asked of, and of each path dependency it compiles from the tree, from the journal a directory or a file
+//! at a time, as the planner meets each ([`plan`]), and answers the crate graph that builds the crate as a guest. It
+//! writes nothing.
 //!
 //! `request_build` asks `BuildView` which toolchain and base layer are seeded, stages the crate graph it is handed, and
 //! appends one [`BuildRequested`] of it, which the build driver follows; it answers the position of that request, which
@@ -8,17 +14,20 @@
 //! serves.
 //!
 //! ```text
+//! plan_crate_graph ─ QueryView ─> BuildView ─ prebuilt_crates ─> BuildTools ─ ReadArtifact (trees, manifests) ─> Journal
 //! request_build ─ QueryView ─> Reactors ─> BuildView ─ toolchain, base ─> BuildTools ─ Append ─> Journal
 //! build_status  ─ QueryView ─> Reactors ─> BuildView ─ BuildSnapshot ──> BuildTools
 //! Journal ─ BuildRequested ─> BuildDriver
 //! ```
 
+use super::plan::{Planned, Sources, Unread, directory, plan};
 use crate::runtime::asked::Asked;
 use aethereal_actor::{ActorRef, Answered, Anywhere, Bytes, Fault, Held, ProtocolRef, Reply, Turn, actor, path};
 use aethereal_bloomery_build::BuildRequested;
-use aethereal_bloomery_journal::{Append, Appended, Batch, Cause, Journal, Seq};
-use aethereal_bloomery_programs::{BuildQueued, BuildStatus, RequestBuild};
+use aethereal_bloomery_journal::{Append, Appended, ArtifactRead, Batch, Blob, Cause, Journal, ReadArtifact, Ref, Seq};
+use aethereal_bloomery_programs::{BuildQueued, BuildStatus, PlanCrateGraph, RequestBuild};
 use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewQueried, to_bare};
+use aethereal_bloomery_tree::{Tree, TreePath};
 use aethereal_bloomery_views::{BuildQuery, BuildSnapshot, BuildView};
 use aethereal_data::{Bound, Budget, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_tools::{Call, Called, Tool, ToolSheet, ToolSpec, Tooling};
@@ -42,6 +51,14 @@ pub struct Appending {
     call: u64,
 }
 
+/// What the tools keep for a read of a directory or a file a plan needs: which call it answers, and what was asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.build_tools.reading")]
+pub struct Reading {
+    call: u64,
+    wanted: Unread,
+}
+
 /// What the tools are made from: nothing.
 #[derive(Debug, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.build_tools.config")]
@@ -57,9 +74,14 @@ enum Pending {
     Requesting { held: Held<Called>, batch: Bytes },
     /// `build_status`, asking `BuildView`.
     Reading { held: Held<Called> },
+    /// `plan_crate_graph`, asking `BuildView` for the prebuilt crates.
+    Planning { held: Held<Called>, tree: Ref<Tree>, crate_dir: Option<TreePath> },
+    /// `plan_crate_graph`, reading the tree as the plan meets it.
+    Gathering { held: Held<Called>, tree: Ref<Tree>, crate_dir: Option<TreePath>, prebuilt: Vec<Str>, sources: Sources },
 }
 
-/// The tools `request_build` and `build_status`, each held until `BuildView` or the journal answers.
+/// The tools `plan_crate_graph`, `request_build`, and `build_status`, each held until `BuildView` or the journal
+/// answers.
 #[derive(Bound)]
 #[kind(name = "bloomery.build_tools")]
 pub struct BuildTools {
@@ -92,6 +114,17 @@ impl BuildTools {
                     return Ok(Reply::Now(Called::Refused(text!("the graph cannot be built: {error}"))));
                 }
                 self.hold(&BuildQuery::Overview { recent: 0 }, |held| Pending::Resolving { held, request }, turn)
+            }
+            PlanCrateGraph::NAME => {
+                let planned = read::<PlanCrateGraph>(input).and_then(|PlanCrateGraph { tree, crate_dir }| {
+                    directory(&crate_dir).map(|crate_dir| (tree, crate_dir))
+                });
+                let (tree, crate_dir) = match planned {
+                    Ok(planned) => planned,
+                    Err(why) => return Ok(Reply::Now(Called::Refused(why))),
+                };
+                let query = BuildQuery::Overview { recent: 0 };
+                self.hold(&query, |held| Pending::Planning { held, tree, crate_dir }, turn)
             }
             BuildStatus::NAME => match read::<BuildStatus>(input) {
                 Ok(BuildStatus { query }) => self.hold(&query, |held| Pending::Reading { held }, turn),
@@ -135,13 +168,50 @@ impl BuildTools {
                 };
                 self.append(call, held, batch, turn)?;
             }
-            // A call appending its request asked nothing of the view: it is left as it stands.
-            other @ Pending::Requesting { .. } => {
+            Pending::Planning { held, tree, crate_dir } => {
+                let prebuilt = match snapshot {
+                    Ok(snapshot) => snapshot.prebuilt_crates,
+                    Err(why) => {
+                        turn.answer(held, &Called::Refused(why))?;
+                        return Ok(());
+                    }
+                };
+                let gathering = Pending::Gathering { held, tree, crate_dir, prebuilt, sources: Sources::default() };
+                self.plan(call, gathering, turn)?;
+            }
+            // A call appending its request or reading the tree asked nothing of the view: it is left as it stands.
+            other @ (Pending::Requesting { .. } | Pending::Gathering { .. }) => {
                 self.calls.insert(call, other);
             }
         }
 
         Ok(())
+    }
+
+    /// The journal read a directory or a file a plan needs: kept, and the plan made again.
+    #[answer]
+    fn read(
+        &mut self,
+        (answered, Reading { call, wanted }): (Answered<ArtifactRead>, Reading),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(Pending::Gathering { held, tree, crate_dir, prebuilt, mut sources }) = self.calls.remove(&call) else {
+            return Ok(());
+        };
+        let kept = match wanted {
+            Unread::Tree(reference) => {
+                turn.artifact::<Tree>(reference.digest(), answered).map(|read| sources.keep_tree(reference, read))
+            }
+            Unread::Blob(reference) => {
+                turn.artifact::<Blob>(reference.digest(), answered).map(|read| sources.keep_blob(reference, read))
+            }
+        };
+        if let Err(why) = kept {
+            turn.answer(held, &Called::Refused(text!("the tree does not read: {why}")))?;
+            return Ok(());
+        }
+
+        self.plan(call, Pending::Gathering { held, tree, crate_dir, prebuilt, sources }, turn)
     }
 
     /// What became of a request's append: answered with its build once committed, made again when another writer moved
@@ -179,6 +249,31 @@ impl BuildTools {
 }
 
 impl BuildTools {
+    /// Makes the plan `gathering` holds from what it has read: answered with its graph or its refusal, or held while the
+    /// journal reads what it needs next.
+    fn plan(&mut self, call: u64, gathering: Pending, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Pending::Gathering { held, tree, crate_dir, prebuilt, sources } = gathering else {
+            return Ok(());
+        };
+        match plan(&sources, tree, crate_dir.as_ref(), &prebuilt) {
+            Planned::Graph(graph) => {
+                let called = Called::output(turn, to_bytes(&graph)?);
+                turn.answer(held, &called)?;
+            }
+            Planned::Refused(why) => turn.answer(held, &Called::Refused(why))?,
+            Planned::Read(wanted) => {
+                let digest = match wanted {
+                    Unread::Tree(reference) => reference.digest(),
+                    Unread::Blob(reference) => reference.digest(),
+                };
+                turn.to(path::<Journal>(())).ask(&ReadArtifact { digest }, &Reading { call, wanted })?;
+                self.calls.insert(call, Pending::Gathering { held, tree, crate_dir, prebuilt, sources });
+            }
+        }
+
+        Ok(())
+    }
+
     /// Asks `BuildView` `query`, and holds the call as `pending` makes it until the view answers.
     fn hold(
         &mut self,
@@ -210,7 +305,11 @@ impl BuildTools {
 
 impl Tool for BuildTools {
     fn sheets() -> Vec<ToolSheet> {
-        vec![ToolSheet::json_spec::<RequestBuild>(), ToolSheet::json_spec::<BuildStatus>()]
+        vec![
+            ToolSheet::json_spec::<PlanCrateGraph>(),
+            ToolSheet::json_spec::<RequestBuild>(),
+            ToolSheet::json_spec::<BuildStatus>(),
+        ]
     }
 
     fn worker(me: ActorRef<Self>) -> ProtocolRef<Tooling> {
