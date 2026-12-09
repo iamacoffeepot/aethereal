@@ -46,6 +46,9 @@ impl BuildDriver {
             }
             Ok(Gathered::Ready(ready)) => {
                 let Ready { inputs, modules } = *ready;
+                // Keep only the active toolchain's modules so switching toolchains releases old blobs before putting new ones.
+                let needed: BTreeSet<Digest> = modules.iter().map(|wasm| Digest::of(wasm)).collect();
+                self.modules.retain(|digest, _| needed.contains(digest));
                 for wasm in modules {
                     let digest = Digest::of(&wasm);
                     if !self.modules.contains_key(&digest) {

@@ -160,7 +160,7 @@ pub struct BuildDriver {
     lane: Lane,
     queue: VecDeque<Queued>,
     active: Active,
-    /// Each of Sabi's programs read so far, by the BLAKE3 hash of its `.wasm`, kept across builds.
+    /// The active toolchain's programs, by the BLAKE3 hash of each `.wasm`, reused across builds of the same toolchain.
     modules: BTreeMap<Digest, Bytes>,
 }
 

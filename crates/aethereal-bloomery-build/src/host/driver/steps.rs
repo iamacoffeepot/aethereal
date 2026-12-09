@@ -3,13 +3,13 @@
 
 use super::{Active, BuildDriver, Building, Fetching, Purpose, Ran, Running};
 use crate::sabi::{Unready, accept};
-use crate::{BuildStage, Outcome, StepKey};
+use crate::{BuildMemo, BuildStage, Outcome, StepKey};
 use aethereal_actor::{Answered, Bytes, Fault, Level, Turn, path};
 use aethereal_bloomery_journal::{Journal, ReadArtifact};
 use aethereal_data::{Digest, Str, text};
 use aethereal_wasi::{RunWasi, StoreEntry, Wasi, WasiRan};
 use sabi_contracts::{AnalyseResult, EmitResult, Kind, LinkResult, Tag};
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::string::String;
 use std::vec::Vec;
 
@@ -22,12 +22,16 @@ const fn result_tag(stage: BuildStage) -> Tag {
     }
 }
 
-/// What starting a waiting step came to.
-enum Started {
-    /// It was taken from the memo, or its run asked for.
-    Yes,
-    /// It waits on reads of its input's closure, or on a free run.
-    Waits,
+/// What preparing a waiting step asks the driver to do.
+enum Prepared {
+    /// It hit the memo: fetch `digest` from the journal if not already asked.
+    Cached { fetch: Option<Digest> },
+    /// Its input closure still needs these digests fetched from the journal.
+    NeedFetch(Vec<Digest>),
+    /// All concurrent run slots are occupied.
+    Busy,
+    /// Ready to launch on WASI using `module`, `input`, and `closure` from the plan's store.
+    Run { module: Digest, input: Digest, closure: BTreeSet<Digest> },
 }
 
 impl BuildDriver {
@@ -37,6 +41,7 @@ impl BuildDriver {
         let Active::Building(building) = &mut self.active else {
             return Ok(());
         };
+        let build = building.build;
         let advanced = building.plan.advance();
         for step in advanced.accepted {
             if let Some(ran) = building.ran.remove(&step) {
@@ -44,15 +49,24 @@ impl BuildDriver {
                 self.lane.push(batch, commit);
             }
         }
+        let mut to_fetch = Vec::new();
         for blob in advanced.fetch {
-            building.ask(blob.blob.digest(), Purpose::Fill { sabi_digest: blob.sabi_digest }, turn)?;
+            let digest = blob.blob.digest();
+            if building.ask(digest, Purpose::Fill { sabi_digest: blob.sabi_digest }) {
+                to_fetch.push(digest);
+            }
         }
         for step in advanced.ready {
             building.waiting.push_back(step.id);
             building.steps.insert(step.id, step);
         }
+        let outcome = building.plan.outcome().clone();
 
-        match building.plan.outcome().clone() {
+        for digest in to_fetch {
+            turn.to(path::<Journal>(())).ask(&ReadArtifact { digest }, &Fetching { build, digest })?;
+        }
+
+        match outcome {
             Outcome::Building => {}
             Outcome::Failed(failure) => return self.fail_building(failure, turn),
             Outcome::Linked { wasm, diagnostics } => return self.end_completed(wasm, diagnostics, turn),
@@ -69,14 +83,64 @@ impl BuildDriver {
         let Active::Building(building) = &mut self.active else {
             return Ok(());
         };
+        let build = building.build;
         let mut index = 0;
         while index < building.waiting.len() {
             let id = building.waiting[index];
-            match building.start(id, &self.memo, &self.modules, most, limits, turn) {
-                Ok(Started::Yes) => {
+            let prepared = building.prepare(id, &self.memo, most);
+            match prepared {
+                Ok(Prepared::Cached { fetch }) => {
                     building.waiting.remove(index);
+                    if let Some(digest) = fetch {
+                        turn.to(path::<Journal>(())).ask(&ReadArtifact { digest }, &Fetching { build, digest })?;
+                    }
                 }
-                Ok(Started::Waits) => index += 1,
+                Ok(Prepared::NeedFetch(digests)) => {
+                    index += 1;
+                    for digest in digests {
+                        turn.to(path::<Journal>(())).ask(&ReadArtifact { digest }, &Fetching { build, digest })?;
+                    }
+                }
+                Ok(Prepared::Busy) => index += 1,
+                Ok(Prepared::Run { module, input, closure }) => {
+                    let Some(module) = self.modules.get(&module).cloned() else {
+                        let failure = building.failure(None, text!("the program {module} was not read"));
+                        return self.fail_building(failure, turn);
+                    };
+                    let store = building.plan.store();
+                    let put = |turn: &mut Turn<'_, Self>, digest: Digest| -> Result<Bytes, Str> {
+                        let bytes = store.bytes(digest).map_err(|_| text!("{digest} is not held"))?.to_vec();
+                        turn.put(bytes).map_err(|refused| text!("the engine had no room for {digest}: {refused:?}"))
+                    };
+                    let dispatched = (|| -> Result<RunWasi, Str> {
+                        let input = put(turn, input)?;
+                        let mut entries = Vec::with_capacity(closure.len());
+                        for digest in closure {
+                            entries.push(StoreEntry { digest, bytes: put(turn, digest)? });
+                        }
+                        Ok(RunWasi {
+                            module,
+                            input,
+                            store: entries,
+                            args: Vec::new(),
+                            env: Vec::new(),
+                            limits: Some(limits),
+                        })
+                    })();
+                    let run = match dispatched {
+                        Ok(run) => run,
+                        Err(detail) => {
+                            let failure = building.failure(None, detail);
+                            return self.fail_building(failure, turn);
+                        }
+                    };
+                    if let Err(error) = turn.to(path::<Wasi>(())).ask(&run, &Running { build, step: id }) {
+                        let failure = building.failure(None, text!("the run does not encode: {error}"));
+                        return self.fail_building(failure, turn);
+                    }
+                    building.waiting.remove(index);
+                    building.mark_running(id);
+                }
                 Err(detail) => {
                     let failure = building.failure(None, detail);
                     return self.fail_building(failure, turn);
@@ -129,81 +193,55 @@ impl BuildDriver {
 }
 
 impl Building {
-    /// Asks the journal for the artifact `digest`, for `purpose`, unless it is asked already.
-    pub(super) fn ask(
-        &mut self,
-        digest: Digest,
-        purpose: Purpose,
-        turn: &mut Turn<'_, BuildDriver>,
-    ) -> Result<(), Fault> {
+    /// Records `purpose` for the journal artifact `digest`, returning `true` if `digest` must now be asked for.
+    pub(super) fn ask(&mut self, digest: Digest, purpose: Purpose) -> bool {
         let purposes = self.asked.entry(digest).or_default();
         let is_first = purposes.is_empty();
         if !purposes.contains(&purpose) {
             purposes.push(purpose);
         }
-        if is_first {
-            turn.to(path::<Journal>(())).ask(&ReadArtifact { digest }, &Fetching { build: self.build, digest })?;
-        }
 
-        Ok(())
+        is_first
     }
 
-    /// Starts the step `id`: from the memo when it keeps its answer, and otherwise as a run once its input's closure is
-    /// read and fewer than `most` runs are in flight.
-    fn start(
-        &mut self,
-        id: u32,
-        memo: &crate::BuildMemo,
-        modules: &BTreeMap<Digest, Bytes>,
-        most: usize,
-        limits: aethereal_wasi::WasiLimits,
-        turn: &mut Turn<'_, BuildDriver>,
-    ) -> Result<Started, Str> {
+    /// Marks `step` as in flight after its WASI run is dispatched.
+    fn mark_running(&mut self, step: u32) {
+        self.running.insert(step);
+        self.ran_steps += 1;
+    }
+
+    /// Decides what the driver should do for waiting step `id`: serve it from `memo`, fetch missing closure blobs,
+    /// wait for a run slot, or launch it on WASI.
+    fn prepare(&mut self, id: u32, memo: &BuildMemo, most: usize) -> Result<Prepared, Str> {
         let Some(step) = self.steps.get(&id).cloned() else {
             return Err(text!("no step {id} was handed out"));
         };
         if let Some(cached) = memo.get(&StepKey { module: step.module, input: step.input }) {
+            let digest = cached.result.digest();
             let purpose = Purpose::Cached { step: id, staged: cached.staged.clone() };
-            self.ask(cached.result.digest(), purpose, turn).map_err(|error| text!("{error:?}"))?;
-            return Ok(Started::Yes);
+            let fetch = self.ask(digest, purpose).then_some(digest);
+            return Ok(Prepared::Cached { fetch });
         }
 
         let closure = match self.plan.store().closure(step.input) {
             Ok(closure) => closure,
             Err(Unready::Fetch(fetch)) => {
+                let mut digests = Vec::new();
                 for blob in fetch {
-                    let purpose = Purpose::Fill { sabi_digest: blob.sabi_digest };
-                    self.ask(blob.blob.digest(), purpose, turn).map_err(|error| text!("{error:?}"))?;
+                    let digest = blob.blob.digest();
+                    if self.ask(digest, Purpose::Fill { sabi_digest: blob.sabi_digest }) {
+                        digests.push(digest);
+                    }
                 }
-                return Ok(Started::Waits);
+                return Ok(Prepared::NeedFetch(digests));
             }
             Err(Unready::Broken(detail)) => return Err(detail),
         };
         if self.running.len() >= most {
-            return Ok(Started::Waits);
+            return Ok(Prepared::Busy);
         }
 
-        let Some(module) = modules.get(&step.module).cloned() else {
-            return Err(text!("the program {} was not read", step.module));
-        };
-        let store = self.plan.store();
-        let put = |turn: &mut Turn<'_, BuildDriver>, digest: Digest| -> Result<Bytes, Str> {
-            let bytes = store.bytes(digest).map_err(|_| text!("{digest} is not held"))?.to_vec();
-            turn.put(bytes).map_err(|refused| text!("the engine had no room for {digest}: {refused:?}"))
-        };
-        let input = put(turn, step.input)?;
-        let mut entries = Vec::with_capacity(closure.len());
-        for digest in closure {
-            entries.push(StoreEntry { digest, bytes: put(turn, digest)? });
-        }
-        let run = RunWasi { module, input, store: entries, args: Vec::new(), env: Vec::new(), limits: Some(limits) };
-        turn.to(path::<Wasi>(()))
-            .ask(&run, &Running { build: self.build, step: id })
-            .map_err(|error| text!("the run does not encode: {error}"))?;
-        self.running.insert(id);
-        self.ran_steps += 1;
-
-        Ok(Started::Yes)
+        Ok(Prepared::Run { module: step.module, input: step.input, closure })
     }
 
     /// Takes what the step `step` of `stage` left, `result` and the files `staged`: checked against Sabi's contract
