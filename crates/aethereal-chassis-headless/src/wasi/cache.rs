@@ -15,9 +15,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 use wasmtime::{Engine, Module};
 
-/// The most `.cwasm` files a cache directory keeps: the ones written longest ago are pruned past it, so the modules
-/// each toolchain or engine upgrade leaves behind do not grow the directory forever.
-pub const MOST_CACHED_MODULES: usize = 12;
+/// The most `.cwasm` files a cache directory keeps: the ones used longest ago are pruned past it, so the modules each
+/// toolchain or engine upgrade leaves behind do not grow the directory forever. Room for a whole toolchain's modules
+/// and the build steps compiled beside them.
+pub const MOST_CACHED_MODULES: usize = 64;
 
 /// The extension of a cached module's file.
 const EXTENSION: &str = "cwasm";
@@ -70,8 +71,13 @@ impl DiskCache {
         self.dir.join(format!("{}.{EXTENSION}", key.to_hex()))
     }
 
-    /// `wasm` compiled by `engine`, which made this cache: loaded from its file when that loads, else compiled, and
-    /// written to its file, and the cache pruned, when it can be. A file that does not load is removed.
+    /// `wasm` compiled by `engine`, which made this cache: loaded from its file when that loads, its use marked on the
+    /// file, else compiled, and written to its file, and the cache pruned, when it can be. A file that does not load is
+    /// removed.
+    ///
+    /// A module this compiled and wrote is loaded back from its file, so its code is mapped from the file, pages the
+    /// system shares with every process that maps it and can drop and read back, rather than kept in memory of this
+    /// process's own. When it does not load back, the module compiled is answered.
     pub fn module(&self, engine: &Engine, wasm: &[u8]) -> wasmtime::Result<(Module, Origin)> {
         let path = self.path(wasm);
 
@@ -82,6 +88,9 @@ impl DiskCache {
         // another user or process can write to breaks this boundary; hardening it is tracked in issue #987.
         let loaded = unsafe { Module::deserialize_file(engine, &path) };
         if let Ok(module) = loaded {
+            // Pruning drops the files touched longest ago, so a hit marks its file as used now: a module in use outlives
+            // newer ones that are not. A directory the host cannot write to still loads.
+            let _ = File::options().write(true).open(&path).and_then(|file| file.set_modified(SystemTime::now()));
             return Ok((module, Origin::Loaded));
         }
         // A file that is there but does not load is corrupt, truncated, or stale, and is replaced below; one that is not
@@ -90,11 +99,16 @@ impl DiskCache {
 
         let module = Module::new(engine, wasm)?;
         // A module that cannot be written is still compiled: the next miss compiles it again.
-        if self.write(&module, &path).is_ok() {
-            self.prune();
+        if self.write(&module, &path).is_err() {
+            return Ok((module, Origin::Compiled));
         }
+        self.prune();
 
-        Ok((module, Origin::Compiled))
+        // SAFETY: as for the load above: the file is the one this executor has just written whole and renamed into
+        // place, and Wasmtime refuses one that is not a module it serialized for this engine.
+        let reloaded = unsafe { Module::deserialize_file(engine, &path) };
+
+        Ok((reloaded.unwrap_or(module), Origin::Compiled))
     }
 
     /// Writes `module` serialized to `path`, whole or not at all: to a temporary file beside it, renamed onto it.
@@ -113,7 +127,7 @@ impl DiskCache {
         written
     }
 
-    /// Removes the `.cwasm` files written longest ago past [`MOST_CACHED_MODULES`]; any it cannot read or remove it
+    /// Removes the `.cwasm` files used longest ago past [`MOST_CACHED_MODULES`]; any it cannot read or remove it
     /// leaves.
     fn prune(&self) {
         let Ok(entries) = fs::read_dir(&self.dir) else {
@@ -280,5 +294,34 @@ mod tests {
         assert_eq!(kept, expected);
         assert!(cache.path(&wasm).is_file());
         assert!(other.is_file());
+    }
+
+    #[test]
+    fn a_module_loaded_again_outlives_newer_ones_unused_when_the_cache_is_pruned() {
+        // Catches pruning by when a file was written rather than when it was last used, which would drop a module
+        // every build loads as soon as enough others were compiled after it.
+        let scratch = Scratch::new("recency");
+        let engine = engine(true);
+        let cache = DiskCache::new(&engine, scratch.0.clone());
+        let used = answering(1);
+        assert_eq!(fetched(&cache, &engine, &used), (Origin::Compiled, 1));
+        let aged = File::options().write(true).open(cache.path(&used)).and_then(|file| file.set_modified(UNIX_EPOCH));
+        assert!(aged.is_ok(), "the used module's file is aged: {aged:?}");
+        let newer: Vec<PathBuf> =
+            (1..MOST_CACHED_MODULES).map(|index| scratch.0.join(format!("newer-{index}.{EXTENSION}"))).collect();
+        for (seconds, path) in (1..).zip(&newer) {
+            let written =
+                File::create_new(path).and_then(|file| file.set_modified(UNIX_EPOCH + Duration::from_secs(seconds)));
+            assert!(written.is_ok(), "{} is laid: {written:?}", path.display());
+        }
+
+        assert_eq!(fetched(&cache, &engine, &used), (Origin::Loaded, 1));
+        assert_eq!(fetched(&cache, &engine, &answering(2)), (Origin::Compiled, 2));
+        let kept: Vec<bool> = newer.iter().map(|path| path.exists()).collect();
+        let mut expected = vec![true; MOST_CACHED_MODULES - 1];
+        expected[0] = false;
+        assert_eq!(kept, expected);
+        assert!(cache.path(&used).is_file());
+        assert!(cache.path(&answering(2)).is_file());
     }
 }

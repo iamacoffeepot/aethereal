@@ -309,3 +309,13 @@ fn a_job_stopped_right_after_it_is_handed_out_is_dropped_and_never_answers() {
     assert_eq!(in_flight, 0, "no cancelled job stays held in the waiting runner");
     assert_eq!(answered, 0, "no cancelled job answers");
 }
+
+#[test]
+fn runners_beside_an_engine_take_the_cores_it_leaves_free_within_their_cap() {
+    // Catches the cap applied before the engine's workers are taken off, a host whose cores the engine fills left
+    // with no compute thread, or a host of many cores given a compute thread for each.
+    let workers = NonZeroUsize::new(4).unwrap_or(NonZeroUsize::MIN);
+    let threads: Vec<usize> = [2, 6, 12, 64].into_iter().map(|cores| beside_threads(cores, workers).get()).collect();
+
+    assert_eq!(threads, [1, 2, MOST_BESIDE_THREADS, MOST_BESIDE_THREADS]);
+}

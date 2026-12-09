@@ -69,6 +69,10 @@ mod native {
     use std::sync::Arc;
     use std::thread;
 
+    /// The native application's allocator, in place of the system's (the browser chassis keeps its own).
+    #[global_allocator]
+    static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
     /// The most workers the program runs on.
     const MOST_WORKERS: NonZeroUsize = NonZeroUsize::new(4).expect("4 is not zero");
 

@@ -1,4 +1,4 @@
-//! The WASI root: a singleton that runs each [`RunWasi`] as a job on `Runner::Compute`, so a run never holds a step,
+//! The WASI root: a singleton that runs each [`RunWasi`] as a job on `Runner::Io`, so a run never holds a step,
 //! as many at once as its settings allow and the rest in the order asked (ADR-0071).
 
 #[cfg(test)]
@@ -12,7 +12,7 @@ use aethereal_data::{Bound, text};
 use std::collections::{BTreeMap, VecDeque};
 
 /// The WASI capability's root, at `path::<Wasi>(())`: it runs `wasi_snapshot_preview1` modules over content-addressed
-/// inputs on its host's executor, each run a job of its own on `Runner::Compute`, apart from every step (ADR-0071).
+/// inputs on its host's executor, each run a job of its own on `Runner::Io`, apart from every step (ADR-0071).
 ///
 /// A run is answered once its job ends. Past `most_concurrent_runs` in flight, a request waits, in the order asked,
 /// and past `most_queued_runs` waiting it is answered [`WasiFaultReason::Busy`]. A waiting request whose asker's
@@ -103,7 +103,7 @@ impl Wasi {
         below && first
     }
 
-    /// Starts the run `waiting` asks for, as a job on `Runner::Compute`, holding its request until the job ends.
+    /// Starts the run `waiting` asks for, as a job on `Runner::Io`, holding its request until the job ends.
     fn start(&mut self, Waiting { held, run }: Waiting, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let number = self.next;
         self.next += 1;

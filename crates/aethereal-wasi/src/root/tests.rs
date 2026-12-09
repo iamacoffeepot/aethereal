@@ -3,7 +3,7 @@
 
 use crate::{
     ExecuteWasi, Exited, RunBounds, RunWasi, Staged, StoreEntry, Variable, Wasi, WasiExecutor, WasiFaultReason,
-    WasiLimits, WasiOutcome, WasiRan, WasiRun, WasiSettings,
+    WasiLimits, WasiOutcome, WasiRan, WasiRun, WasiRunning, WasiSettings,
 };
 use aethereal_actor::{Answered, Bytes, JobId, JobType, Service, Services};
 use aethereal_data::{Budget, Digest, KindId, from_bytes, text, to_bytes};
@@ -48,7 +48,16 @@ enum Script {
 struct Scripted(BTreeMap<Digest, Script>);
 
 impl WasiExecutor for Scripted {
-    fn run(&self, run: WasiRun<'_>) -> WasiOutcome {
+    fn run(&self, run: WasiRun) -> WasiRunning<'_> {
+        let outcome = self.outcome(&run);
+
+        Box::pin(async move { outcome })
+    }
+}
+
+impl Scripted {
+    /// What the script of `run`'s module says it comes to, answered at once.
+    fn outcome(&self, run: &WasiRun) -> WasiOutcome {
         let Some(script) = self.0.get(&run.module_digest) else {
             return WasiOutcome::Fault { reason: WasiFaultReason::InvalidModule, detail: text!("no script") };
         };

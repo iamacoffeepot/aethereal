@@ -53,7 +53,7 @@ pub use clock::{Monotonic, WallClock};
 #[cfg(not(target_arch = "wasm32"))]
 pub use driver::{WasmExecutor, bootstrap_driver};
 pub use files::{Directories, FileRoots};
-pub use jobs::{Poller, Runners};
+pub use jobs::{MOST_BESIDE_THREADS, Poller, Runners};
 #[cfg(not(target_arch = "wasm32"))]
 pub use journal::{JournalDirectory, bootstrap_journal};
 pub use link::{NoRandomness, SystemRandomness};

@@ -73,6 +73,9 @@ aethereal-wasi = { path = "../aethereal-wasi" }
 aethereal-window = { path = "../aethereal-window", features = ["tools"] }
 # Sabi's release artifacts are gzipped; a seed unpacks them, bounded, over the pure-Rust backend (ADR-0071).
 flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"] }
+# The process's allocator: many threads allocating and freeing at once (workers, jobs, WASI runs, the journal) keep
+# to arenas of their own, and memory freed is handed back to the system rather than held per thread.
+mimalloc = { version = "0.1", default-features = false }
 # The framing of Sabi's artifacts, which a seed reads its toolchain directory and sysroot bundle in (ADR-0071).
 sabi-contracts = { workspace = true }
 # `plan_crate_graph` reads a crate's manifests from the tree as Cargo does (ADR-0071).
