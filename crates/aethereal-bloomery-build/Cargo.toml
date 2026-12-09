@@ -28,15 +28,5 @@ aethereal-wasi = { path = "../aethereal-wasi", default-features = false, optiona
 sabi-contracts = { workspace = true }
 sabi-digest = { workspace = true }
 
-[dev-dependencies]
-aethereal-actor = { path = "../aethereal-actor" }
-# The live tests run the journal, the WASI root, and the driver on the native host (ADR-0036, ADR-0071).
-aethereal-chassis-headless = { path = "../aethereal-chassis-headless", features = ["harness"] }
-aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
-aethereal-wasi = { path = "../aethereal-wasi" }
-# The stand-in programs are written as text, and what a real Sabi link leaves is checked as a module.
-wasmparser = { version = "=0.254.2", default-features = false, features = ["validate", "features"] }
-wat = "1"
-
 [lints]
 workspace = true

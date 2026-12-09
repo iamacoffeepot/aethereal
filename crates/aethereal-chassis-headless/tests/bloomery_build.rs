@@ -3,6 +3,7 @@
 //! runs, memoizes, fails, and recovers its memo exactly as it would over Sabi's own programs. The last test, ignored
 //! unless asked for, builds a crate through Sabi's programs themselves.
 
+#![cfg(not(target_arch = "wasm32"))]
 #![allow(
     clippy::disallowed_methods,
     reason = "the tests lay out their journal's directory and read the Sabi toolchain they are pointed at"

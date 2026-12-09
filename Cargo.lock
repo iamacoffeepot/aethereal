@@ -87,14 +87,11 @@ dependencies = [
  "aethereal-actor",
  "aethereal-bloomery-journal",
  "aethereal-bloomery-tree",
- "aethereal-chassis-headless",
  "aethereal-data",
  "aethereal-substrate",
  "aethereal-wasi",
  "sabi-contracts",
  "sabi-digest",
- "wasmparser 0.254.2",
- "wat",
 ]
 
 [[package]]
@@ -315,6 +312,7 @@ dependencies = [
  "aethereal-acp",
  "aethereal-actor",
  "aethereal-bloomery-acp",
+ "aethereal-bloomery-build",
  "aethereal-bloomery-effects",
  "aethereal-bloomery-journal",
  "aethereal-bloomery-llm",
@@ -357,6 +355,7 @@ dependencies = [
  "rusqlite",
  "rustls",
  "rustls-platform-verifier",
+ "sabi-contracts",
  "sabi-wasi",
  "wasmparser 0.254.2",
  "wasmtime",

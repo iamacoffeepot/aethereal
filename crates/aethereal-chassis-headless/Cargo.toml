@@ -98,6 +98,9 @@ aethereal-library = { path = "../aethereal-library", features = ["tools"] }
 aethereal-link = { path = "../aethereal-link", features = ["tools"] }
 aethereal-mcp = { path = "../aethereal-mcp" }
 # The sessions the peer driver runs, and the tree tools they offer, run as programs (ADR-0068, ADR-0069).
+# The Sabi build driver, exercised live over the journal and native WASI executor (ADR-0071).
+aethereal-bloomery-build = { path = "../aethereal-bloomery-build" }
+sabi-contracts = { workspace = true }
 aethereal-bloomery-llm = { path = "../aethereal-bloomery-llm" }
 aethereal-bloomery-tree = { path = "../aethereal-bloomery-tree", features = ["programs"] }
 aethereal-sessions = { path = "../aethereal-sessions", features = ["tools"] }
@@ -107,6 +110,10 @@ aethereal-tools = { path = "../aethereal-tools" }
 wat = "1"
 # The TLS tests' certificate authorities and servers' certificates, made fresh for each run.
 rcgen = { version = "0.14.11", default-features = false, features = ["aws_lc_rs", "pem"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+# Validates the module a real Sabi link produces in the ignored smoke test (ADR-0071).
+wasmparser = { version = "=0.254.2", default-features = false, features = ["validate", "features"] }
 
 [lints]
 workspace = true
