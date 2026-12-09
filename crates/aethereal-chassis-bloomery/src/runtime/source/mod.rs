@@ -36,7 +36,7 @@ mod deploy;
 
 pub use cache::Cache;
 
-use super::asked::{artifact, view_answer};
+use super::asked::Asked;
 use aethereal_actor::{ActorRef, Answered, Anywhere, Bytes, Fault, Held, Level, ProtocolRef, Reply, Turn, actor, path};
 use aethereal_bloomery_journal::{
     Append, Appended, ArtifactRead, Batch, Blob, Cause, Head, Journal, ReadArtifact, Ref, Seq, Symbol,
@@ -47,8 +47,8 @@ use aethereal_bloomery_programs::{
 use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewName, ViewQueried, to_bare};
 use aethereal_bloomery_tree::{Commit, MergeStep, Tree, TreeMerge, is_ancestor, merge_base, merge_trees};
 use aethereal_bloomery_views::{
-    BRANCH_PREFIX, BranchHead, BranchQuery, BranchSnapshot, BranchView, BuildDeployed, BuildQuery, BuildSnapshot,
-    BuildView, DEPLOYED_SOURCE, MAIN_SOURCE, UPSTREAM_SOURCE,
+    BRANCH_PREFIX, BranchHead, BranchQuery, BranchSnapshot, BranchView, BuildDeployed, BuildQuery, BuildView,
+    DEPLOYED_SOURCE, MAIN_SOURCE, UPSTREAM_SOURCE,
 };
 use aethereal_data::{Bare, Bound, Budget, Encode, KindName, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_library::{BytesPublished, Library, PublishBytes};
@@ -280,7 +280,8 @@ impl SourceTools {
         let work = match work {
             Work::Deploying { request, stage: DeployStage::Builds { commit, main } } => {
                 let builds = deploy::distinct(&request.builds);
-                let plan = view_answer::<BuildSnapshot, _>(BuildView::NAME, answered, turn)
+                let plan = turn
+                    .view_answer::<BuildView>(answered)
                     .and_then(|snapshot| deploy::coherent(&snapshot, &builds))
                     .map(|(tree, modules)| Plan { commit, tree, builds, modules, promote: request.promote, main });
                 match plan {
@@ -292,7 +293,7 @@ impl SourceTools {
                 }
             }
             Work::Listing | Work::Creating { .. } | Work::Merging { .. } | Work::Deploying { .. } => {
-                let heads = match view_answer::<BranchSnapshot, _>(BranchView::NAME, answered, turn) {
+                let heads = match turn.view_answer::<BranchView>(answered) {
                     Ok(heads) => heads,
                     Err(why) => return refuse(held, &why, turn),
                 };
@@ -419,10 +420,10 @@ impl SourceTools {
         };
         let kept = match wanted {
             Wanted::Commit(commit) => {
-                artifact::<Commit, _>(commit.digest(), answered, turn).map(|read| cache.keep_commit(commit, read))
+                turn.artifact::<Commit>(commit.digest(), answered).map(|read| cache.keep_commit(commit, read))
             }
             Wanted::Tree(tree) => {
-                artifact::<Tree, _>(tree.digest(), answered, turn).map(|read| cache.keep_tree(tree, read))
+                turn.artifact::<Tree>(tree.digest(), answered).map(|read| cache.keep_tree(tree, read))
             }
             Wanted::Module(_) => Ok(()),
         };
@@ -460,7 +461,7 @@ impl SourceTools {
         let Some(wasm) = usize::try_from(index).ok().and_then(|index| plan.modules.get(index).copied()) else {
             return Ok(());
         };
-        let module = match artifact::<Blob, _>(wasm.digest(), answered, turn) {
+        let module = match turn.artifact::<Blob>(wasm.digest(), answered) {
             Ok(Blob(module)) => module,
             Err(why) => return refuse(held, &deploy_refused(text!("a build's module: {why}")), turn),
         };

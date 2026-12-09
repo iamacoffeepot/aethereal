@@ -13,7 +13,7 @@
 //! Journal ─ BuildRequested ─> BuildDriver
 //! ```
 
-use crate::runtime::asked::view_answer;
+use crate::runtime::asked::Asked;
 use aethereal_actor::{ActorRef, Answered, Anywhere, Bytes, Fault, Held, ProtocolRef, Reply, Turn, actor, path};
 use aethereal_bloomery_build::BuildRequested;
 use aethereal_bloomery_journal::{Append, Appended, Batch, Cause, Journal, Seq};
@@ -112,7 +112,7 @@ impl BuildTools {
         let Some(pending) = self.calls.remove(&call) else {
             return Ok(());
         };
-        let snapshot = view_answer::<BuildSnapshot, _>(BuildView::NAME, answered, turn);
+        let snapshot = turn.view_answer::<BuildView>(answered);
         match pending {
             Pending::Reading { held } => {
                 let called = match snapshot {
