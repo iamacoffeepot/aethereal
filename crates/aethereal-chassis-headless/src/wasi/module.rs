@@ -1,6 +1,7 @@
 //! What makes a `.wasm` a module the WASI executor runs: it compiles, imports only functions of preview 1, every one of
 //! which its linker defines, and exports a 32-bit memory and a `_start` that takes and answers nothing (ADR-0071).
 
+use super::cache::DiskCache;
 use super::run::World;
 use aethereal_data::{Str, text};
 use wasmtime::{Engine, ExternType, InstancePre, Linker, Module};
@@ -12,11 +13,18 @@ pub const START: &str = "_start";
 /// The export of a module's linear memory, which every call of preview 1 reads and writes.
 const MEMORY: &str = "memory";
 
-/// `wasm` compiled with `engine` and linked by `linker`, ready to instantiate for each run: refused, saying why, when
-/// it does not compile, imports anything but a function of preview 1 or one `linker` does not define, or lacks
-/// `memory` or `_start` of their shapes.
-pub fn compile(engine: &Engine, linker: &Linker<World>, wasm: &[u8]) -> Result<InstancePre<World>, Str> {
-    let module = Module::new(engine, wasm).map_err(|error| text!("the module does not compile: {error}"))?;
+/// `wasm` compiled with `engine`, or loaded from `disk` when it holds it compiled, and linked by `linker`, ready to
+/// instantiate for each run: refused, saying why, when it does not compile, imports anything but a function of preview
+/// 1 or one `linker` does not define, or lacks `memory` or `_start` of their shapes.
+pub fn compile(
+    engine: &Engine,
+    linker: &Linker<World>,
+    disk: Option<&DiskCache>,
+    wasm: &[u8],
+) -> Result<InstancePre<World>, Str> {
+    let module = disk
+        .map_or_else(|| Module::new(engine, wasm), |disk| disk.module(engine, wasm).map(|(module, _)| module))
+        .map_err(|error| text!("the module does not compile: {error}"))?;
     // A module reaches nothing but its world: anything else it imports would hand it what the host never vetted.
     for import in module.imports() {
         let of_preview = import.module() == PREVIEW_1;

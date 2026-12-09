@@ -60,7 +60,7 @@ pub use link::{NoRandomness, SystemRandomness};
 #[cfg(not(target_arch = "wasm32"))]
 pub use reactors::{ViewSnapshotDirectory, WasmReactorExecutor, WasmViewExecutor, bootstrap_reactors};
 #[cfg(not(target_arch = "wasm32"))]
-pub use wasi::{WasmWasiExecutor, bootstrap_wasi};
+pub use wasi::{MOST_CACHED_MODULES, WasmWasiExecutor, bootstrap_wasi, default_wasi_cache_dir};
 #[cfg(not(target_arch = "wasm32"))]
 pub use wasm::Unstarted;
 
