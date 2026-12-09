@@ -1,0 +1,163 @@
+//! The driver follows the log: its memo and its builds' progress folded from every entry, and each build requested
+//! past the history queued.
+
+use super::{Active, Booting, BuildDriver, Following, Page, Paging, Queued};
+use crate::host::lane::{Commit, Lane};
+use crate::host::{BuildDriverSettings, Unfit};
+use crate::{BuildFailed, BuildMemo, BuildProgress, BuildRequested, unpack};
+use aethereal_actor::{Answered, Beginning, Fault, Level, Turn, path};
+use aethereal_bloomery_journal::{
+    Advanced, Batch, Cause, EntriesRead, Entry, GetHead, HeadIs, Journal, Listen, ReadEntries, Seq,
+};
+use aethereal_data::{text, to_bytes};
+use std::collections::{BTreeMap, VecDeque};
+use std::vec::Vec;
+
+/// The most entries the driver asks for in one read of the log.
+const PAGE_ENTRIES: u32 = 256;
+
+/// Why the driver stopped: an entry of the log claims a build's kind and does not read as one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, aethereal_data::Plain)]
+#[kind(name = "bloomery.build.unfolded")]
+pub struct Unfolded {
+    /// The entry's position.
+    pub seq: Seq,
+}
+
+impl BuildDriver {
+    pub(super) fn handle_begin(settings: BuildDriverSettings, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        let settings = match settings.checked() {
+            Ok(settings) => settings,
+            Err(unfit) => return Err(Fault::new::<Unfit>(&unfit)?),
+        };
+        turn.to(path::<Journal>(())).send(&Listen)?;
+        turn.to(path::<Journal>(())).ask(&GetHead, &Booting)?;
+
+        Ok(Self {
+            settings,
+            following: Following::Booting,
+            cursor: Seq::ZERO,
+            head: Seq::ZERO,
+            page: Page::Idle,
+            memo: BuildMemo::default(),
+            progress: BuildProgress::default(),
+            lane: Lane::default(),
+            queue: VecDeque::new(),
+            active: Active::Idle,
+            modules: BTreeMap::new(),
+        })
+    }
+
+    /// The log's head as the driver began: every entry up to it is history.
+    pub(super) fn handle_head_is(
+        &mut self,
+        (answered, Booting): (Answered<HeadIs>, Booting),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Answered::Yes(HeadIs { head }) = answered else {
+            turn.log(Level::Error, format_args!("the journal did not answer its head: {answered:?}"));
+            return Ok(());
+        };
+        self.following = Following::CatchingUp { startup: head };
+        self.head = self.head.max(head);
+        self.lane.advanced(head);
+
+        self.follow(turn)
+    }
+
+    /// The log moved on.
+    pub(super) fn handle_advanced(
+        &mut self,
+        Advanced { head }: Advanced,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.head = self.head.max(head);
+        self.lane.advanced(head);
+
+        self.follow(turn)
+    }
+
+    /// A page of the log: each entry folded, and each build requested past the history queued.
+    pub(super) fn handle_paged(
+        &mut self,
+        (answered, Paging): (Answered<EntriesRead>, Paging),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.page = Page::Idle;
+        let Answered::Yes(EntriesRead::Read { entries, head }) = answered else {
+            turn.log(Level::Error, "the journal did not read its log for the build driver");
+            return Ok(());
+        };
+        self.head = self.head.max(head);
+        let Ok(entries) = unpack::<Vec<Entry>>(turn.read(&entries)) else {
+            turn.log(Level::Error, "a page of the log does not read");
+            return Ok(());
+        };
+        for entry in entries {
+            self.fold(&entry, turn)?;
+            self.cursor = entry.seq;
+            self.caught_up(turn)?;
+        }
+
+        self.follow(turn)
+    }
+
+    /// Folds `entry` into the memo and the builds' progress, and queues the build it requests once live.
+    fn fold(&mut self, entry: &Entry, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let folded = self.memo.fold(entry).and_then(|()| self.progress.fold(entry));
+        if let Err(error) = folded {
+            turn.log(Level::Error, format_args!("the build driver cannot fold entry {:?}: {error}", entry.seq));
+            return Err(Fault::new(&Unfolded { seq: entry.seq })?);
+        }
+
+        // A build is recorded by the position of its request, so the entry requested one when it is recorded there.
+        if self.following == Following::Live
+            && let Some(record) = self.progress.build(entry.seq)
+        {
+            self.queue.push_back(Queued { build: entry.seq, request: record.request.clone() });
+            self.start_next(turn)?;
+        }
+
+        Ok(())
+    }
+
+    /// Asks for the next page of the log when none is out and the log is ahead.
+    pub(super) fn follow(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let is_started = self.following != Following::Booting;
+        let is_behind = self.cursor < self.head;
+        if is_started && is_behind && self.page == Page::Idle {
+            turn.to(path::<Journal>(())).ask(&ReadEntries { since: self.cursor, limit: PAGE_ENTRIES }, &Paging)?;
+            self.page = Page::Asked;
+        }
+
+        self.caught_up(turn)
+    }
+
+    /// Once the history is read, records each build it leaves unfinished as failed: the engine stopped as it ran, and
+    /// a build is begun only by the driver that saw it requested.
+    fn caught_up(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Following::CatchingUp { startup } = self.following else {
+            return Ok(());
+        };
+        if self.cursor < startup {
+            return Ok(());
+        }
+        self.following = Following::Live;
+        let unfinished: Vec<(Seq, BuildRequested)> =
+            self.progress.unfinished().map(|(build, record)| (build, record.request.clone())).collect();
+        for (build, request) in unfinished {
+            let failed = BuildFailed {
+                build,
+                target: request.target.clone(),
+                failed_crate: request.target,
+                detail: text!("the engine stopped while the build ran"),
+                diagnostics: text!(""),
+            };
+            let mut batch = Batch::new();
+            batch.event(&failed, Cause::Entry(build))?;
+            self.lane.push(to_bytes(&batch)?, Commit::Recorded);
+        }
+
+        self.pump_lane(turn)
+    }
+}

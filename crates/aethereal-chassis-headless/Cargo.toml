@@ -54,7 +54,7 @@ wasmparser = { version = "=0.254.2", default-features = false }
 # Programs' runs take their instances from a pool, so a burst of short runs maps no memory of its own (ADR-0064).
 # `gc` and `gc-drc` back WebAssembly exception handling (`wasm_exceptions`); `wasm_gc` and `wasm_function_references`
 # stay explicitly disabled in every engine config.
-wasmtime = { version = "=48.0.11", default-features = false, features = ["cranelift", "gc", "gc-drc", "pooling-allocator", "runtime"] }
+wasmtime = { version = "=48.0.11", default-features = false, features = ["cranelift", "gc", "gc-drc", "parallel-compilation", "pooling-allocator", "runtime"] }
 # `wasi_snapshot_preview1` answered in memory, and linked on Wasmtime by the crate itself: no host file, clock, or
 # randomness reaches a module (ADR-0071).
 sabi-wasi = { workspace = true, features = ["wasmtime"] }

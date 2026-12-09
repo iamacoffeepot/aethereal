@@ -1,0 +1,42 @@
+[package]
+name = "aethereal-bloomery-build"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Bloomery's Sabi build: a crate graph built by Sabi's analyse, emit, and link modules run through the WASI root, each step memoized in the journal by the digests of its module and input (ADR-0071)"
+
+[features]
+default = ["host"]
+# The driver itself: the root that follows the journal and runs each requested build's steps through the WASI root.
+# Without it the crate is the build's journal vocabulary, its pure folds, Sabi's framing, and the build's plan, over
+# `aethereal-data` and the journal's vocabulary alone, so a guest view reads a build without the actor runtime.
+host = ["aethereal-bloomery-journal/actor", "dep:aethereal-actor", "dep:aethereal-substrate", "dep:aethereal-wasi"]
+
+[dependencies]
+aethereal-actor = { path = "../aethereal-actor", optional = true }
+# Diagnostics are JSON items, each read for the text rustc rendered for it (ADR-0007).
+aethereal-data = { path = "../aethereal-data", features = ["json"] }
+# The ledger's vocabulary, and with `host` its root, which a build is requested, read, and recorded through (ADR-0063).
+aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal", default-features = false }
+# The tree a build compiles its crates' sources from (ADR-0068).
+aethereal-bloomery-tree = { path = "../aethereal-bloomery-tree" }
+# The driver bootstraps itself from its settings on every host (ADR-0029).
+aethereal-substrate = { path = "../aethereal-substrate", optional = true }
+# The root each step runs through, addressed by its mail alone: no runtime (ADR-0071).
+aethereal-wasi = { path = "../aethereal-wasi", default-features = false, optional = true }
+sabi-contracts = { workspace = true }
+sabi-digest = { workspace = true }
+
+[dev-dependencies]
+aethereal-actor = { path = "../aethereal-actor" }
+# The live tests run the journal, the WASI root, and the driver on the native host (ADR-0036, ADR-0071).
+aethereal-chassis-headless = { path = "../aethereal-chassis-headless", features = ["harness"] }
+aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
+aethereal-wasi = { path = "../aethereal-wasi" }
+# The stand-in programs are written as text, and what a real Sabi link leaves is checked as a module.
+wasmparser = { version = "=0.254.2", default-features = false, features = ["validate", "features"] }
+wat = "1"
+
+[lints]
+workspace = true

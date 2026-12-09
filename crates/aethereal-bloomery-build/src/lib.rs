@@ -1,0 +1,59 @@
+//! Bloomery's Sabi build (ADR-0071): a crate graph compiled to a module by Sabi's `analyse.wasm`, `emit.wasm`, and
+//! `link.wasm`, each run through the WASI root, and each run's answer memoized in the journal by the digests of its
+//! module and its input.
+//!
+//! A build is requested by journaling a [`BuildRequested`]: the [`Tree`](aethereal_bloomery_tree::Tree) its sources are
+//! read from, the [`SabiToolchain`] it runs, the [`BaseLayer`] of prebuilt crates it compiles against, and the
+//! [`BuildGraph`] of crates it compiles. Each step it runs or takes from the journal is recorded as a
+//! [`StepCompleted`] or [`StepFailed`], and the build ends as a [`BuildCompleted`] holding the linked module's `.wasm`,
+//! or a [`BuildFailed`] holding the diagnostics that say why.
+//!
+//! The crate's core is pure and `#![no_std]`: the journal vocabulary; [`BuildMemo`] and [`BuildProgress`], folds of
+//! the log from `&Entry` alone; Sabi's framing, in [`sabi`], byte for byte as `sabi_contracts` writes it; the
+//! [`Plan`] of one build, a state machine over its crate graph that hands out each step as it is ready and reads each
+//! result; and [`gather`], which reads a request's inputs from the journal's artifacts. The default `host` feature adds
+//! [`BuildDriver`], the root that follows the journal and runs each requested build's steps through the WASI root.
+//! Without it the crate depends on neither the actor runtime nor the substrate, so a guest's view of a build reads it.
+
+#![no_std]
+#![forbid(unsafe_code)]
+#![cfg_attr(
+    not(feature = "host"),
+    allow(rustdoc::broken_intra_doc_links, reason = "the driver, named above, is the `host` feature's")
+)]
+
+extern crate alloc;
+#[cfg(any(test, feature = "host"))]
+extern crate std;
+
+mod fold;
+#[cfg(feature = "host")]
+mod host;
+mod load;
+mod plan;
+pub mod sabi;
+#[cfg(test)]
+mod samples;
+mod vocabulary;
+
+pub use fold::{BuildMemo, BuildProgress, BuildRecord, BuildStatus, CachedStep, FailedStep, StepKey};
+#[cfg(feature = "host")]
+pub use host::{BuildDriver, BuildDriverSettings, Unfit};
+pub use load::{Artifact, Gathered, Ready, gather};
+pub use plan::{Advanced, Compiled, Crate, CrateStage, Failure, Inputs, Outcome, Plan, Programs, Step, Unit};
+pub use vocabulary::{
+    BaseLayer, BuildCompleted, BuildFailed, BuildGraph, BuildRequested, BuildStage, CrateDep, CrateNode, CrateType,
+    DepTarget, EnvVar, GraphError, Order, PrebuiltLibrary, SabiBlob, SabiToolchain, StepCompleted, StepFailed,
+};
+
+use aethereal_bloomery_journal::framing::BYTES_PER_WRITTEN;
+use aethereal_data::{Budget, DecodeError, Plain, from_bytes};
+
+/// The `T` that the plain bytes `bytes` are, read within the journal's budget for what a value read back allocates.
+///
+/// # Errors
+///
+/// Why the bytes do not read as a `T`, or would allocate past the budget.
+pub(crate) fn unpack<T: Plain>(bytes: &[u8]) -> Result<T, DecodeError> {
+    from_bytes::<T>(bytes, &mut Budget::new(bytes.len().saturating_mul(BYTES_PER_WRITTEN)))
+}
