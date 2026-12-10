@@ -27,7 +27,7 @@ pub use protocols::{AnsweredAlike, CarriedBy, Carries, Conforms, Covers, Handled
 pub use spawns::Spawns;
 pub use state::StateSchema;
 
-use crate::Actor;
+use crate::{Actor, TurnMode};
 use crate::{AnsweredWith, Placement, Proving, Relying, Spawner, TypeSegment};
 use aethereal_data::{ActorKey, ActorPath, Keyed, KindId, KindName};
 use core::hint;
@@ -58,6 +58,19 @@ pub struct Declared {
     handlers: &'static [Handler],
     /// Which kinds a reference to it may be cast to, and whether an actor of it runs code that may move.
     takes: Casts,
+    /// Where an actor of it runs its turns: inside the steps, or apart from them, with the most each may take
+    /// (ADR-0072).
+    running: Running,
+}
+
+/// Where a type's actors run their turns (ADR-0072).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Running {
+    /// Inside the steps, which time each turn: a sync actor.
+    InSteps,
+    /// Apart from the steps, one turn at a time, each ended past `deadline_nanos` when the type sets one: a blocking
+    /// actor.
+    Apart { deadline_nanos: Option<u64> },
 }
 
 /// Which kinds a type answers a cast for (ADR-0016), and whether an actor of it runs code that may move onto other
@@ -101,7 +114,39 @@ impl Declared {
         spawns: &'static [KindId],
         handlers: &'static [Handler],
     ) -> Self {
-        Self { name, id, state, config, keyed, spawner, depends, spawns, handlers, takes: Casts::Listed }
+        let (takes, running) = (Casts::Listed, Running::InSteps);
+
+        Self { name, id, state, config, keyed, spawner, depends, spawns, handlers, takes, running }
+    }
+
+    /// The same declaration, run as `blocking` says: apart from the steps, each turn ended past `deadline_nanos` when
+    /// it is set, or inside them, which time every turn and set no deadline of their own (ADR-0072).
+    #[must_use]
+    pub const fn running(mut self, blocking: bool, deadline_nanos: Option<u64>) -> Self {
+        self.running = if blocking {
+            Running::Apart { deadline_nanos }
+        } else {
+            Running::InSteps
+        };
+
+        self
+    }
+
+    /// Whether an actor of it is blocking: its turns run apart from the steps, one at a time, on a snapshot of the step
+    /// each item was handed in, and fold into the step each lands in (ADR-0072).
+    #[must_use]
+    pub const fn is_blocking(&self) -> bool {
+        matches!(self.running, Running::Apart { .. })
+    }
+
+    /// The most nanoseconds one turn of an actor of it may run before the engine asks it to stop and ends it: none for
+    /// a type that sets no deadline, and for a sync type (ADR-0072).
+    #[must_use]
+    pub const fn deadline_nanos(&self) -> Option<u64> {
+        match self.running {
+            Running::Apart { deadline_nanos } => deadline_nanos,
+            Running::InSteps => None,
+        }
     }
 
     /// The same declaration, as a guest's section declares it: an actor of it runs code that may move (ADR-0015,
@@ -116,9 +161,9 @@ impl Declared {
     /// engine's outside (ADR-0036).
     #[must_use]
     pub const fn taking_every_kind(name: KindName, id: KindId, state: StateSchema, config: KindId) -> Self {
-        let (keyed, spawner, takes) = (Keyed::Singleton, Spawner::Nobody, Casts::Every);
+        let (keyed, spawner, takes, running) = (Keyed::Singleton, Spawner::Nobody, Casts::Every, Running::InSteps);
 
-        Self { name, id, state, config, keyed, spawner, depends: &[], spawns: &[], handlers: &[], takes }
+        Self { name, id, state, config, keyed, spawner, depends: &[], spawns: &[], handlers: &[], takes, running }
     }
 
     /// The declaration of the actor type `A`, made when the program is built.
@@ -365,7 +410,7 @@ impl PartialEq for Declared {
     /// each id holds its state's layout (ADR-0006), and whether a guest's section or the program declared it, which is
     /// where it was read, not what it declares.
     fn eq(&self, other: &Self) -> bool {
-        let Self { name, id, state: _, config, keyed, spawner, depends, spawns, handlers, takes } = self;
+        let Self { name, id, state: _, config, keyed, spawner, depends, spawns, handlers, takes, running } = self;
         let takes_every = *takes == Casts::Every;
         let other_takes_every = other.takes == Casts::Every;
 
@@ -378,6 +423,7 @@ impl PartialEq for Declared {
             && *spawns == other.spawns
             && *handlers == other.handlers
             && takes_every == other_takes_every
+            && *running == other.running
     }
 }
 
@@ -398,6 +444,7 @@ impl<A: Actor> Of<A> {
         <A::Spawns as Spawns>::KINDS,
         <A::Handles as HandledList<A>>::HANDLERS,
     )
+    .running(<A::Mode as TurnMode>::BLOCKING, A::DEADLINE_NANOS)
     .checked();
 }
 

@@ -39,6 +39,7 @@ use core::marker::PhantomData;
 /// #             type Handles = (Request<(), ()>,);
 /// #             type Depends = ();
 /// #             type Spawns = ();
+/// #             type Mode = aethereal_actor::SyncTurn;
 /// #
 /// #             fn begin(handler: Self, _: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
 /// #                 Ok(handler)
@@ -116,6 +117,7 @@ use core::marker::PhantomData;
 /// #             type Handles = (Request<(), ()>,);
 /// #             type Depends = ();
 /// #             type Spawns = ();
+/// #             type Mode = aethereal_actor::SyncTurn;
 /// #
 /// #             fn begin(handler: Self, _: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
 /// #                 Ok(handler)

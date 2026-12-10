@@ -57,6 +57,7 @@ macro_rules! stack {
             );
             type Depends = ($crate::stack::__tcp::Tcp, $($depends,)*);
             type Spawns = ();
+            type Mode = $crate::stack::__actor::SyncTurn;
 
             fn begin(
                 settings: $crate::stack::StackSettings,

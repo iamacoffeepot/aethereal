@@ -4,10 +4,13 @@ mod asked;
 mod beginning;
 mod ending;
 mod hosted;
+mod mode;
 #[cfg(feature = "std")]
 mod origin;
 mod read;
 mod refused;
+#[cfg(feature = "std")]
+mod relay;
 mod seat;
 mod spawn;
 #[cfg(test)]
@@ -20,10 +23,13 @@ pub use ending::{Closing, Ending, Why};
 pub use hosted::{
     Broke, FalseRely, FalseSend, FalseStage, FalseWatch, Forged, Garbled, Hosted, Request, Trapped, Unspawned,
 };
+pub use mode::{Blocking, BlockingTurn, Interrupt, SyncTurn, TurnMode};
 #[cfg(feature = "std")]
 pub use origin::Origin;
 pub use read::StoodUp;
 pub use refused::{Dependent, Refused};
+#[cfg(feature = "std")]
+pub use relay::{Apart, Landed, Landing, Relayed, Relaying, TurnPanicked};
 pub use spawn::Spawn;
 pub use to::{Leaves, Lives, Toward, Vantage};
 
@@ -45,9 +51,10 @@ use alloc::vec::Vec;
 use core::fmt;
 use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use asked::has_ended;
-use seat::{Owing, Replying, Seat, SentType, delegate_seat_common};
+use seat::{Owing, Replying, Seat, SentType, delegate_seat_common, delegate_seat_lookup};
 
 /// What logs as one actor in its turn, and does nothing else (ADR-0009): lent by a turn to a helper that logs.
 pub struct Logger<'t> {
@@ -93,7 +100,13 @@ pub struct Turning<'a> {
     tie: Tie,
     /// When the request the item is stops being waited for: `Never` for an item that is no request (ADR-0041).
     due: Due,
+    /// Whether the actor's parent has asked its turn to stop: set apart from the turn, by the engine, for a blocking
+    /// turn, and never for a sync one (ADR-0072).
+    cancel: &'a AtomicBool,
 }
+
+/// The flag of a turn nothing asks to stop: every sync turn's.
+static NOT_CANCELLED: AtomicBool = AtomicBool::new(false);
 
 impl<'a> Turning<'a> {
     /// The turn of the actor `me` names, at `path`, reading `table`, adding to `asked`, lent its part's `instances`
@@ -119,7 +132,29 @@ impl<'a> Turning<'a> {
         tie: Tie,
         due: Due,
     ) -> Self {
-        Self { me, path, above, table, made, asked, instances, keeps, sent, source, chain, tie, due }
+        Self {
+            me,
+            path,
+            above,
+            table,
+            made,
+            asked,
+            instances,
+            keeps,
+            sent,
+            source,
+            chain,
+            tie,
+            due,
+            cancel: &NOT_CANCELLED,
+        }
+    }
+
+    /// The same turn, which reads `cancel` for whether its actor's parent asked it to stop: a blocking turn's, whose
+    /// engine sets the flag apart from it (ADR-0072).
+    #[must_use]
+    pub const fn cancelled_by(self, cancel: &'a AtomicBool) -> Self {
+        Self { cancel, ..self }
     }
 
     /// The source of the item the turn handles.
@@ -174,8 +209,13 @@ impl<'a> Turning<'a> {
 
     /// The turn of the handler of `A`, whose type declares `declared`, and whose guard `F` checked the sender as
     /// `from`.
-    pub(crate) fn declaring<A: Actor, F: Guard<A>>(self, declared: &'static Declared, from: F::Sent) -> Turn<'a, A, F> {
-        let Self { me, path, above, table, made, asked, instances, keeps, sent, source, chain, tie, due } = self;
+    pub(crate) fn declaring<A: Actor, F: Guard<A>>(
+        self,
+        declared: &'static Declared,
+        from: F::Sent,
+    ) -> Turn<'a, A, F, A::Mode> {
+        let Self { me, path, above, table, made, asked, instances, keeps, sent, source, chain, tie, due, cancel } =
+            self;
         let (keeps, pool, held) = keeps.split(asked.most_kept_bytes);
         let seat = Seat {
             me,
@@ -193,7 +233,9 @@ impl<'a> Turning<'a> {
             due,
         };
 
-        Turn { doing: Doing { seat, instances, source, from, chain, of: PhantomData }, pool }
+        let of = PhantomData;
+
+        Turn { doing: Doing { seat, instances, source, from, chain, cancel, of }, pool }
     }
 }
 
@@ -208,12 +250,44 @@ impl<'a> Turning<'a> {
 /// [`Doing`], which it reads and is called as, and the buffers its actor keeps, a [`Pool`], which hands out buffers to
 /// fill and put (ADR-0042). A buffer borrows the pool and not the turn, so the turn sends, reads, and puts while one is
 /// held.
-pub struct Turn<'a, Me, F: Guard<Me> = Anyone> {
-    doing: Doing<'a, Me, F>,
+///
+/// Its color `M` is its actor's: [`SyncTurn`], the default, for a turn run inside a step, and [`Blocking`] for one run
+/// apart from the steps, whose type has no method that reads the live table or stands something up beside the steps
+/// (ADR-0072). What a blocking turn may not do does not build:
+///
+/// ```compile_fail,E0599
+/// use aethereal_actor::{BlockingTurn, Fault, actor};
+/// use aethereal_data::Plain;
+///
+/// #[derive(Plain)]
+/// #[kind(name = "aether.doc.squeeze")]
+/// struct Squeeze;
+///
+/// #[derive(Plain)]
+/// #[kind(name = "aether.doc.press")]
+/// struct Press;
+///
+/// #[actor(blocking)]
+/// impl Press {
+///     fn begin(press: Press) -> Result<Self, Fault> {
+///         Ok(press)
+///     }
+///
+///     #[tell]
+///     fn squeeze(&mut self, _: Squeeze, turn: &mut BlockingTurn<'_, Self>) -> Result<(), Fault> {
+///         // A blocking turn reads no live table.
+///         let _ = turn.resolve(turn.path());
+///
+///         Ok(())
+///     }
+/// }
+/// ```
+pub struct Turn<'a, Me, F: Guard<Me> = Anyone, M = SyncTurn> {
+    doing: Doing<'a, Me, F, M>,
     pool: Pool<'a>,
 }
 
-impl<'a, Me, F: Guard<Me>> Turn<'a, Me, F> {
+impl<'a, Me, F: Guard<Me>, M> Turn<'a, Me, F, M> {
     /// What the turn does, and the buffers its actor keeps, borrowed apart: a buffer the pool hands out borrows the
     /// pool alone, so what the turn does stays free to use, and put it, while the buffer is held (ADR-0042).
     ///
@@ -248,7 +322,7 @@ impl<'a, Me, F: Guard<Me>> Turn<'a, Me, F> {
     ///     }
     /// }
     /// ```
-    pub const fn split(&mut self) -> (&mut Doing<'a, Me, F>, &mut Pool<'a>) {
+    pub const fn split(&mut self) -> (&mut Doing<'a, Me, F, M>, &mut Pool<'a>) {
         (&mut self.doing, &mut self.pool)
     }
 
@@ -256,9 +330,9 @@ impl<'a, Me, F: Guard<Me>> Turn<'a, Me, F> {
     /// [`Anyone`]: code written for any sender, such as a screen's methods, which a guarded handler calls. What `run`
     /// asks is asked of this turn, and the sender it reads is the same, as it came, for the guard checked it already
     /// (ADR-0058).
-    pub fn unguarded<R>(&mut self, run: impl FnOnce(&mut Turn<'_, Me>) -> R) -> R {
+    pub fn unguarded<R>(&mut self, run: impl FnOnce(&mut Turn<'_, Me, Anyone, M>) -> R) -> R {
         let Self { doing, pool } = self;
-        let Doing { seat, instances, source, from: _, chain, of } = doing;
+        let Doing { seat, instances, source, from: _, chain, cancel, of } = doing;
         let mut lent = Turn {
             doing: Doing {
                 seat: seat.reborrow(),
@@ -266,6 +340,7 @@ impl<'a, Me, F: Guard<Me>> Turn<'a, Me, F> {
                 source: *source,
                 from: ErasedActorRef::new(*source),
                 chain: *chain,
+                cancel,
                 of: *of,
             },
             pool: pool.reborrow(),
@@ -289,6 +364,15 @@ impl<'a, Me, F: Guard<Me>> Turn<'a, Me, F> {
     /// itself is read in the call, as in `turn.to(turn.me())`.
     pub fn to<R: Reachable<Me>>(&mut self, target: R) -> Toward<'_, 'a, Me, R::Through, R::At, Lives> {
         self.doing.to(target)
+    }
+
+    /// Whether this turn's actor has been asked to stop: by its parent, through [`Doing::interrupt`], or by its
+    /// deadline, as the engine reads it (ADR-0072). A blocking turn reads it between pieces of its work and returns
+    /// early when it is set. Returning `Ok` keeps the actor for its next item, while past its deadline it ends whatever
+    /// it returns. Never set for a sync turn, which nothing interrupts.
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        self.doing.cancel.load(Ordering::Acquire)
     }
 
     /// Answers the request `held` with `mail`, as [`Doing::answer`] does, called on the turn whole so the mail may be
@@ -319,7 +403,10 @@ impl<'a, Me, F: Guard<Me>> Turn<'a, Me, F> {
     pub fn answer<A: Kind + Encode<Actors>>(&mut self, held: Held<A>, mail: &A) -> Result<(), EncodeError> {
         self.doing.answer(held, mail)
     }
+}
 
+/// What only a sync turn does: run a job, which stands work up beside the steps (ADR-0018, ADR-0072).
+impl<Me, F: Guard<Me>> Turn<'_, Me, F, SyncTurn> {
     /// Runs `job` outside the steps, on its host, keeping `context` until it is answered: the actor is handed what
     /// became of it with the context, as [`Answer<J::Done, C>`](crate::Answer), in a later step, as for a request it
     /// asked (ADR-0018). The job's id is its mail's: it takes the next count of what this actor sends.
@@ -369,23 +456,24 @@ impl<'a, Me, F: Guard<Me>> Turn<'a, Me, F> {
     }
 }
 
-impl<'a, Me, F: Guard<Me>> Deref for Turn<'a, Me, F> {
-    type Target = Doing<'a, Me, F>;
+impl<'a, Me, F: Guard<Me>, M> Deref for Turn<'a, Me, F, M> {
+    type Target = Doing<'a, Me, F, M>;
 
-    fn deref(&self) -> &Doing<'a, Me, F> {
+    fn deref(&self) -> &Doing<'a, Me, F, M> {
         &self.doing
     }
 }
 
-impl<'a, Me, F: Guard<Me>> DerefMut for Turn<'a, Me, F> {
-    fn deref_mut(&mut self) -> &mut Doing<'a, Me, F> {
+impl<'a, Me, F: Guard<Me>, M> DerefMut for Turn<'a, Me, F, M> {
+    fn deref_mut(&mut self) -> &mut Doing<'a, Me, F, M> {
         &mut self.doing
     }
 }
 
 /// What a turn does: every ask and read of a [`Turn`] but those of its buffers, which its [`Pool`] answers. A turn
-/// is called as this, and is split into it and its pool with [`Turn::split`] (ADR-0042).
-pub struct Doing<'a, Me, F: Guard<Me> = Anyone> {
+/// is called as this, and is split into it and its pool with [`Turn::split`] (ADR-0042). Its color `M` is its turn's
+/// (ADR-0072).
+pub struct Doing<'a, Me, F: Guard<Me> = Anyone, M = SyncTurn> {
     seat: Seat<'a>,
     /// The instances of the actor's part, which a child spawned from a blob begins in (ADR-0015).
     instances: &'a mut Instances,
@@ -394,11 +482,13 @@ pub struct Doing<'a, Me, F: Guard<Me> = Anyone> {
     /// The source as the handler's guard checked it (ADR-0058).
     from: F::Sent,
     chain: Chain,
-    of: PhantomData<fn() -> Me>,
+    /// Whether the actor's parent, or its deadline, has asked the turn to stop (ADR-0072).
+    cancel: &'a AtomicBool,
+    of: PhantomData<fn() -> (Me, M)>,
 }
 
 /// The target of a turn's sends and asks, chosen once.
-impl<'a, Me, F: Guard<Me>> Doing<'a, Me, F> {
+impl<'a, Me, F: Guard<Me>, M> Doing<'a, Me, F, M> {
     /// The actor `target` refers to, at the typed path it is, or the several references it holds, as the target of
     /// the sends and asks that chain on what this answers (ADR-0016, ADR-0022). A path is found here, once, as a
     /// resolve sees it: each send and ask through it goes to the actor found then, and to none when the path held no
@@ -437,7 +527,189 @@ impl<'a, Me, F: Guard<Me>> Doing<'a, Me, F> {
     }
 }
 
-impl<Me, F: Guard<Me>> Doing<'_, Me, F> {
+impl<Me, F: Guard<Me>, M> Doing<'_, Me, F, M> {
+    /// The actor this one stands beneath, typed by where its type stands: an [`ActorRef<P>`] beneath the one type
+    /// `P`, an `Option<ActorRef<Self>>` beneath [`Recursive`](crate::Recursive), and an `Option<ErasedActorRef>`
+    /// beneath [`Anywhere`](crate::Anywhere), none for a root (ADR-0022). It is the actor that spawned this one, live
+    /// or not: mail to one that has ended is dropped. A root's turn has no `parent()`, as [`Beginning::parent`] shows.
+    #[must_use]
+    pub fn parent(&self) -> <Me::Parent as Parented<Me>>::Parent
+    where
+        Me: ChildOf,
+        Me::Parent: Parented<Me>,
+    {
+        <Me::Parent as Parented<Me>>::parent(self.seat.above())
+    }
+
+    /// Answers `mail`, the answer its handler returned, to the source of the item being handled: what the engine does
+    /// as the handler returns (ADR-0059).
+    pub(crate) fn answer_now<K: Kind + Encode<Actors>>(&mut self, mail: &K) -> Result<(), EncodeError> {
+        self.seat.reply(self.source, mail)
+    }
+
+    /// How the turn ends, once its handler has returned and its answer is sent: it fails with [`NotOwed`] when it held
+    /// what it did not owe (ADR-0017).
+    #[allow(clippy::inline_always, reason = "once for every turn, after the call to the handler")]
+    #[inline(always)]
+    pub(crate) fn settled(&self) -> Result<(), Fault> {
+        if self.seat.owing == Owing::Misheld {
+            return Err(Fault::bare::<NotOwed>());
+        }
+
+        Ok(())
+    }
+
+    /// Holds the request this turn handles, to answer with an `A` in a later turn through [`answer`](Self::answer)
+    /// and the [`Held<A>`] it answers, beside the [`Later<A>`] the request's handler returns (ADR-0017, ADR-0059). The
+    /// turn then owes the request nothing now, and an answer returned now is refused.
+    ///
+    /// It cannot fail. A turn that holds what it does not owe, its item no request, or one it has held or answered,
+    /// fails with [`NotOwed`] once its handler returns, and the `Held` it is handed names no debt.
+    pub fn hold<A: Kind>(&mut self) -> (Held<A>, Later<A>) {
+        let source = self.source;
+        let owed = match self.seat.hold(source, KindId::of::<A>()) {
+            Ok(owed) => owed,
+            Err(NotOwed) => self.seat.misheld(source),
+        };
+
+        (Held::new(owed, self.seat.due), Later::new())
+    }
+
+    /// Answers the request `held` holds with `mail`, on this turn's chain (ADR-0017). Its asker held it to be answered
+    /// with an `A`.
+    ///
+    /// The turn fails, with [`NotOwed`], when this actor holds no such debt: a held request read back from bytes that
+    /// name another's, or one already answered.
+    ///
+    /// # Errors
+    ///
+    /// Why `mail` could not be written. The request is then still unanswered, and its asker is told so, as of a held
+    /// request dropped.
+    pub fn answer<A: Kind + Encode<Actors>>(&mut self, held: Held<A>, mail: &A) -> Result<(), EncodeError> {
+        let owed = held.owed();
+        self.seat.answer(owed, mail)?;
+        let _ = held.into_owed();
+
+        Ok(())
+    }
+
+    /// Keeps `value`, a resource this actor made, as its own, and answers with the handle to it (ADR-0010). Keeping
+    /// is not an effect: it holds whether or not the turn goes on to fail.
+    ///
+    /// # Errors
+    ///
+    /// [`KeepsNothing`](crate::KeepsNothing) in a guest's code, which keeps nothing it makes.
+    pub fn keep<R: Resource>(&mut self, value: R) -> Result<Handle<R>, Fault> {
+        self.seat.keep(value)
+    }
+
+    /// The resource `handle` names, for this turn to use directly: only this actor holds the handle. It borrows the
+    /// turn whole, so nothing the turn reads, such as a blob, may be held beside it: a resource used through a shared
+    /// reference is reached with [`Self::resource`] instead.
+    ///
+    /// # Errors
+    ///
+    /// [`NotHeld`](crate::NotHeld) when this actor holds no resource of type `R` under the handle's ticket, and
+    /// [`KeepsNothing`](crate::KeepsNothing) in a guest's code.
+    pub fn open<R: Resource>(&mut self, handle: &mut Handle<R>) -> Result<&mut R, Fault> {
+        self.seat.open(handle)
+    }
+
+    /// The resource `handle` names, shared, as [`Self::open`] answers it: for a resource used through a shared
+    /// reference, such as a socket, which the kernel writes and reads through `&` (`Write for &TcpStream`). A shared
+    /// borrow of the turn, it may be held beside what the turn reads, so a connection writes blobs' bytes straight to
+    /// its socket (ADR-0010, ADR-0042).
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::open`].
+    pub fn resource<R: Resource>(&self, handle: &Handle<R>) -> Result<&R, Fault> {
+        self.seat.resource(handle)
+    }
+
+    /// Closes this actor. Its closing turn runs in the next step.
+    pub fn close(&mut self) {
+        self.seat.ask(What::Close);
+    }
+
+    /// Asks the program to stop: the engine lets a cycle under way finish, then runs its last stage, `Stop`
+    /// (ADR-0020). Any actor may ask, and asking again changes nothing.
+    pub fn quit(&mut self) {
+        self.seat.ask(What::Quit);
+    }
+
+    /// Tells the engine this actor holds `bytes` unsent, of the most it may hold, `most`, as a connection holds what
+    /// its socket has not taken yet: the engine names the actors holding the most, and the most any one holds is its
+    /// backlog (ADR-0053). What it said last stands until it says again or ends, and zero takes it off the list.
+    pub fn holds_unsent(&mut self, bytes: u64, most: u64) {
+        self.seat.ask(What::Unsent { bytes, most });
+    }
+
+    delegate_seat_common!();
+
+    /// The source of the item being handled: the sender of mail, or the actor that ended.
+    #[must_use]
+    pub const fn sender(&self) -> ErasedActorRef {
+        ErasedActorRef::new(self.source)
+    }
+
+    /// The sender of the mail being handled, as the handler's guard checked it: an [`ErasedActorRef`] for
+    /// [`Anyone`], which checks nothing, and the reference the guard proved for any other (ADR-0058).
+    #[must_use]
+    pub const fn from(&self) -> &F::Sent {
+        &self.from
+    }
+
+    /// Refuses `mail`, whose sender the handler's guard did not admit: logs it, naming the type its sender sent it as,
+    /// `sent_as`, and the actor it is, and asks the engine to answer it [`Unanswered::Unreadable`] when it is a request
+    /// and otherwise to drop it, as the actor's log records with [`Unreadable::Refused`] (ADR-0058). What the default
+    /// [`refused`](crate::Handles::refused) does.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn refuse<K: Kind>(&mut self, sent_as: SenderType) {
+        let sender = self.source;
+        let kind = &K::NAME;
+        // Read from the stamp the guard read, never the table, so a sender that has ended or moved onto new code since
+        // it sent is named as it sent (ADR-0058).
+        let of = match sent_as {
+            SenderType::Stamped(stamp) => SentType::from(stamp),
+            #[cfg(feature = "guest")]
+            SenderType::Hosted { .. } => self.seat.hosted_type(sent_as),
+        };
+
+        // A table that names no path, as a guest's does, leaves the sender named by its id and seat.
+        match self.seat.table.path_of(sender.id) {
+            Some(path) => self.log(Level::Warn, format_args!("refused {kind} from {path}, {of}")),
+            None => self.log(Level::Warn, format_args!("refused {kind} from {sender:?}, {of}")),
+        }
+        self.seat.ask(What::Unread(Unreadable::Refused));
+    }
+
+    /// Where in its chain the item being handled came (ADR-0012).
+    #[must_use]
+    pub const fn chain(&self) -> Chain {
+        self.chain
+    }
+}
+
+/// What only a sync turn does: read the live table and the engine's views, stand something up beside the steps,
+/// and hand resources on, which a blocking turn, run apart from the steps on a snapshot, never does (ADR-0072).
+impl<Me, F: Guard<Me>> Doing<'_, Me, F, SyncTurn> {
+    delegate_seat_lookup!();
+
+    /// Asks `child`, a blocking actor this one spawned, to stop the turn it has in flight: its next look at
+    /// [`is_cancelled`](Turn::is_cancelled) answers `true`, and a host that can stop its code apart from it does
+    /// (ADR-0072). The ask goes as mail, after what this turn sent it before, and only the child's parent is heeded: the
+    /// child logs one from any other actor and stops nothing. A child with no turn in flight, or one that has ended,
+    /// has nothing to stop. Its turn that returns `Ok` keeps it for its next item.
+    ///
+    /// # Errors
+    ///
+    /// Why the ask could not be written, as for any send.
+    pub fn interrupt<C: Actor<Mode = Blocking>>(&mut self, child: ActorRef<C>) -> Result<(), EncodeError> {
+        self.seat.write_after(child.seated(), &Interrupt, false, Tie::TELL, Due::Never)
+    }
+
     /// The child of type `C` under `key` beneath the actor `parent` refers to, when one is live there, as a resolve
     /// sees it, or this actor stood it up in this turn (ADR-0022). It builds only when `C` may stand beneath the
     /// parent's type, as its parent says ([`ParentOf`]). A child is found while it is live, whether or not its parent
@@ -482,19 +754,6 @@ impl<Me, F: Guard<Me>> Doing<'_, Me, F> {
         let found = self.seat.found_child(parent.seated().id, &segment, KindId::of::<C>())?;
 
         Some(ActorRef::new(found))
-    }
-
-    /// The actor this one stands beneath, typed by where its type stands: an [`ActorRef<P>`] beneath the one type
-    /// `P`, an `Option<ActorRef<Self>>` beneath [`Recursive`](crate::Recursive), and an `Option<ErasedActorRef>`
-    /// beneath [`Anywhere`](crate::Anywhere), none for a root (ADR-0022). It is the actor that spawned this one, live
-    /// or not: mail to one that has ended is dropped. A root's turn has no `parent()`, as [`Beginning::parent`] shows.
-    #[must_use]
-    pub fn parent(&self) -> <Me::Parent as Parented<Me>>::Parent
-    where
-        Me: ChildOf,
-        Me::Parent: Parented<Me>,
-    {
-        <Me::Parent as Parented<Me>>::parent(self.seat.above())
     }
 
     /// Watches the actor `of` refers to, or the one at the typed path it is: when it ends, this actor is handed its
@@ -589,64 +848,12 @@ impl<Me, F: Guard<Me>> Doing<'_, Me, F> {
         self.seat.ask(What::Unsubscribe(KindId::of::<K>()));
     }
 
-    /// Answers `mail`, the answer its handler returned, to the source of the item being handled: what the engine does
-    /// as the handler returns (ADR-0059).
-    pub(crate) fn answer_now<K: Kind + Encode<Actors>>(&mut self, mail: &K) -> Result<(), EncodeError> {
-        self.seat.reply(self.source, mail)
-    }
-
-    /// How the turn ends, once its handler has returned and its answer is sent: it fails with [`NotOwed`] when it held
-    /// what it did not owe (ADR-0017).
-    #[allow(clippy::inline_always, reason = "once for every turn, after the call to the handler")]
-    #[inline(always)]
-    pub(crate) fn settled(&self) -> Result<(), Fault> {
-        if self.seat.owing == Owing::Misheld {
-            return Err(Fault::bare::<NotOwed>());
-        }
-
-        Ok(())
-    }
-
     /// Cancels the job `job` this actor ran: once the turn has run, the context it kept is let go of, so no turn is
     /// handed the job's answer, whether or not it has finished, and the engine asks the host to stop it, which it does
     /// if it can (ADR-0018). Cancelling a job that is no longer in flight, or that another actor ran, does nothing. A
     /// turn that fails cancels nothing.
     pub fn cancel(&mut self, job: JobId) {
         self.seat.cancel(job);
-    }
-
-    /// Holds the request this turn handles, to answer with an `A` in a later turn through [`answer`](Self::answer)
-    /// and the [`Held<A>`] it answers, beside the [`Later<A>`] the request's handler returns (ADR-0017, ADR-0059). The
-    /// turn then owes the request nothing now, and an answer returned now is refused.
-    ///
-    /// It cannot fail. A turn that holds what it does not owe, its item no request, or one it has held or answered,
-    /// fails with [`NotOwed`] once its handler returns, and the `Held` it is handed names no debt.
-    pub fn hold<A: Kind>(&mut self) -> (Held<A>, Later<A>) {
-        let source = self.source;
-        let owed = match self.seat.hold(source, KindId::of::<A>()) {
-            Ok(owed) => owed,
-            Err(NotOwed) => self.seat.misheld(source),
-        };
-
-        (Held::new(owed, self.seat.due), Later::new())
-    }
-
-    /// Answers the request `held` holds with `mail`, on this turn's chain (ADR-0017). Its asker held it to be answered
-    /// with an `A`.
-    ///
-    /// The turn fails, with [`NotOwed`], when this actor holds no such debt: a held request read back from bytes that
-    /// name another's, or one already answered.
-    ///
-    /// # Errors
-    ///
-    /// Why `mail` could not be written. The request is then still unanswered, and its asker is told so, as of a held
-    /// request dropped.
-    pub fn answer<A: Kind + Encode<Actors>>(&mut self, held: Held<A>, mail: &A) -> Result<(), EncodeError> {
-        let owed = held.owed();
-        self.seat.answer(owed, mail)?;
-        let _ = held.into_owed();
-
-        Ok(())
     }
 
     /// Publishes `blobs` as one group, with the engine's one publisher, which this actor holds under `publisher`: the
@@ -669,40 +876,6 @@ impl<Me, F: Guard<Me>> Doing<'_, Me, F> {
         let guests = self.instances.guests();
 
         self.seat.publish(&*guests, publisher, blobs)
-    }
-
-    /// Keeps `value`, a resource this actor made, as its own, and answers with the handle to it (ADR-0010). Keeping
-    /// is not an effect: it holds whether or not the turn goes on to fail.
-    ///
-    /// # Errors
-    ///
-    /// [`KeepsNothing`](crate::KeepsNothing) in a guest's code, which keeps nothing it makes.
-    pub fn keep<R: Resource>(&mut self, value: R) -> Result<Handle<R>, Fault> {
-        self.seat.keep(value)
-    }
-
-    /// The resource `handle` names, for this turn to use directly: only this actor holds the handle. It borrows the
-    /// turn whole, so nothing the turn reads, such as a blob, may be held beside it: a resource used through a shared
-    /// reference is reached with [`Self::resource`] instead.
-    ///
-    /// # Errors
-    ///
-    /// [`NotHeld`](crate::NotHeld) when this actor holds no resource of type `R` under the handle's ticket, and
-    /// [`KeepsNothing`](crate::KeepsNothing) in a guest's code.
-    pub fn open<R: Resource>(&mut self, handle: &mut Handle<R>) -> Result<&mut R, Fault> {
-        self.seat.open(handle)
-    }
-
-    /// The resource `handle` names, shared, as [`Self::open`] answers it: for a resource used through a shared
-    /// reference, such as a socket, which the kernel writes and reads through `&` (`Write for &TcpStream`). A shared
-    /// borrow of the turn, it may be held beside what the turn reads, so a connection writes blobs' bytes straight to
-    /// its socket (ADR-0010, ADR-0042).
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::open`].
-    pub fn resource<R: Resource>(&self, handle: &Handle<R>) -> Result<&R, Fault> {
-        self.seat.resource(handle)
     }
 
     /// Gives up the resource `handle` names, and answers with what names it on its way to a new owner, to send in
@@ -728,26 +901,6 @@ impl<Me, F: Guard<Me>> Doing<'_, Me, F> {
     pub fn take<R: Resource>(&mut self, given: Given<R>) -> Result<Handle<R>, Fault> {
         self.seat.take_arrived(given, self.source)
     }
-
-    /// Closes this actor. Its closing turn runs in the next step.
-    pub fn close(&mut self) {
-        self.seat.ask(What::Close);
-    }
-
-    /// Asks the program to stop: the engine lets a cycle under way finish, then runs its last stage, `Stop`
-    /// (ADR-0020). Any actor may ask, and asking again changes nothing.
-    pub fn quit(&mut self) {
-        self.seat.ask(What::Quit);
-    }
-
-    /// Tells the engine this actor holds `bytes` unsent, of the most it may hold, `most`, as a connection holds what
-    /// its socket has not taken yet: the engine names the actors holding the most, and the most any one holds is its
-    /// backlog (ADR-0053). What it said last stands until it says again or ends, and zero takes it off the list.
-    pub fn holds_unsent(&mut self, bytes: u64, most: u64) {
-        self.seat.ask(What::Unsent { bytes, most });
-    }
-
-    delegate_seat_common!();
 
     /// Takes the blob `code` refers to in as code the engine's guests run, as the chassis's `put_code` does, and
     /// answers with the kinds of the actor types it makes, each once, sorted: what a library publishes it as the head
@@ -799,56 +952,12 @@ impl<Me, F: Guard<Me>> Doing<'_, Me, F> {
         Ok(())
     }
 
-    /// The source of the item being handled: the sender of mail, or the actor that ended.
-    #[must_use]
-    pub const fn sender(&self) -> ErasedActorRef {
-        ErasedActorRef::new(self.source)
-    }
-
-    /// The sender of the mail being handled, as the handler's guard checked it: an [`ErasedActorRef`] for
-    /// [`Anyone`], which checks nothing, and the reference the guard proved for any other (ADR-0058).
-    #[must_use]
-    pub const fn from(&self) -> &F::Sent {
-        &self.from
-    }
-
-    /// Refuses `mail`, whose sender the handler's guard did not admit: logs it, naming the type its sender sent it as,
-    /// `sent_as`, and the actor it is, and asks the engine to answer it [`Unanswered::Unreadable`] when it is a request
-    /// and otherwise to drop it, as the actor's log records with [`Unreadable::Refused`] (ADR-0058). What the default
-    /// [`refused`](crate::Handles::refused) does.
-    #[cold]
-    #[inline(never)]
-    pub(crate) fn refuse<K: Kind>(&mut self, sent_as: SenderType) {
-        let sender = self.source;
-        let kind = &K::NAME;
-        // Read from the stamp the guard read, never the table, so a sender that has ended or moved onto new code since
-        // it sent is named as it sent (ADR-0058).
-        let of = match sent_as {
-            SenderType::Stamped(stamp) => SentType::from(stamp),
-            #[cfg(feature = "guest")]
-            SenderType::Hosted { .. } => self.seat.hosted_type(sent_as),
-        };
-
-        // A table that names no path, as a guest's does, leaves the sender named by its id and seat.
-        match self.seat.table.path_of(sender.id) {
-            Some(path) => self.log(Level::Warn, format_args!("refused {kind} from {path}, {of}")),
-            None => self.log(Level::Warn, format_args!("refused {kind} from {sender:?}, {of}")),
-        }
-        self.seat.ask(What::Unread(Unreadable::Refused));
-    }
-
     /// The id of the child `segment` names beneath the actor `parent` refers to, whether one stands there or not: what
     /// a receiver keeps something of a child by when the child's parent names it in mail, as the renderer keeps the
     /// list of a child a draw list calls (ADR-0055). Only the engine computes an id, so the table answers it.
     #[must_use]
     pub fn child_id(&self, parent: ErasedActorRef, segment: &PathSegment) -> ActorId {
         self.seat.table.child(parent.id(), segment)
-    }
-
-    /// Where in its chain the item being handled came (ADR-0012).
-    #[must_use]
-    pub const fn chain(&self) -> Chain {
-        self.chain
     }
 
     /// A reference to the live actor the typed path `path` names, as of the step's start, proven of its type: none
@@ -904,13 +1013,13 @@ pub trait Mailing<'a, Me> {
     fn toward<R: Reachable<Me>>(&mut self, target: R) -> Toward<'_, 'a, Me, R::Through, R::At, Lives>;
 }
 
-impl<'a, Me, F: Guard<Me>> Mailing<'a, Me> for Doing<'a, Me, F> {
+impl<'a, Me, F: Guard<Me>, M> Mailing<'a, Me> for Doing<'a, Me, F, M> {
     fn toward<R: Reachable<Me>>(&mut self, target: R) -> Toward<'_, 'a, Me, R::Through, R::At, Lives> {
         self.to(target)
     }
 }
 
-impl<'a, Me, F: Guard<Me>> Mailing<'a, Me> for Turn<'a, Me, F> {
+impl<'a, Me, F: Guard<Me>, M> Mailing<'a, Me> for Turn<'a, Me, F, M> {
     fn toward<R: Reachable<Me>>(&mut self, target: R) -> Toward<'_, 'a, Me, R::Through, R::At, Lives> {
         self.doing.to(target)
     }

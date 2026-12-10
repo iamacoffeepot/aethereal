@@ -3,7 +3,7 @@
 use super::Logger;
 use super::asked::{Above, Asked};
 use super::refused::Refused;
-use super::seat::{Owing, Seat, delegate_seat_common};
+use super::seat::{Owing, Seat, delegate_seat_common, delegate_seat_lookup};
 use super::to::{Leaves, Toward, Vantage};
 use crate::Actor;
 use crate::Bytes;
@@ -234,4 +234,5 @@ impl<Me> Ending<'_, Me> {
     }
 
     delegate_seat_common!();
+    delegate_seat_lookup!();
 }

@@ -19,7 +19,7 @@ use crate::{Browser, Cursors, EventLoop, Hosted, Listening, Performance};
 use aethereal_actor::{Service, Services};
 use aethereal_data::Plain;
 use aethereal_pace::Clockwork;
-use aethereal_substrate::{Engine, Host, ProgramError, Serves, Settled, Unbuilt};
+use aethereal_substrate::{Engine, Host, InlineBlocking, ProgramError, Serves, Settled, Unbuilt};
 use aethereal_window::Hosting;
 use core::pin::Pin;
 use std::sync::Arc;
@@ -138,6 +138,8 @@ impl Host for Browser<Performance> {
         Ok(Box::pin(async move {
             let (mut engine, paging) = settled.bootstrap(Paging::new()).await?;
             engine.set_jobs(Arc::new(paging.runner()));
+            // The page has one thread: a blocking actor's turn runs on it between steps (ADR-0072).
+            engine.set_blocking(Arc::new(InlineBlocking));
             engine.set_process(memory::heap);
 
             Ok(paging.start(engine))

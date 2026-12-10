@@ -260,6 +260,20 @@ pub mod holders {
     }
 
     /// Stops noting changes on this thread, and answers with the list they were noted into, for its room.
+    /// Runs `run` with the changes to debts' holders noted into a list of its own, and answers with what it returned and
+    /// the changes: for a blocking turn, run on a thread of the host's crew apart from the steps, whose changes are
+    /// noted again in the step it lands in (ADR-0072). Whatever list the thread had open is put back after.
+    pub fn apart<R>(run: impl FnOnce() -> R) -> (R, Vec<Change>) {
+        let had = OWN.with(|own| mem::replace(&mut *own.borrow_mut(), Buffer::Open(Vec::new())));
+        let ran = run();
+        let changes = OWN.with(|own| match mem::replace(&mut *own.borrow_mut(), had) {
+            Buffer::Open(changes) => changes,
+            Buffer::Closed => Vec::new(),
+        });
+
+        (ran, changes)
+    }
+
     #[must_use]
     pub fn close() -> Vec<Change> {
         OWN.with(|own| match mem::replace(&mut *own.borrow_mut(), Buffer::Closed) {

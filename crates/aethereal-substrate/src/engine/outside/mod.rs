@@ -429,7 +429,8 @@ impl Engine {
         self.actors[self.part(seated.seat)].get(seated).map_or(0, |held| held.keeping.count())
     }
 
-    /// The state of the actor `seated` names, as of the last step, when one of type `T` sits there and its code is here.
+    /// The state of the actor `seated` names, as of the last step, when one of type `T` sits there and its code is here:
+    /// a blocking actor's when it is home between its turns (ADR-0072).
     #[must_use]
     pub fn state<T: 'static>(&self, seated: Seated) -> Option<&T> {
         let held = self.actors[self.part(seated.seat)].get(seated)?;
@@ -437,6 +438,9 @@ impl Engine {
             return None;
         };
         let actor: &dyn Any = actor.as_ref();
+        if let Some(relay) = actor.downcast_ref::<super::blocking::Relay>() {
+            return relay.resident();
+        }
 
         actor.downcast_ref()
     }

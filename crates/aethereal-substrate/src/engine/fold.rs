@@ -1,6 +1,7 @@
 //! The end of a step: each part of the views folded by itself, on the workers (ADR-0011).
 
 use super::birth::{self, Birth};
+use super::blocking::BlockingShard;
 use super::costs::{CostKey, Costs, ItemKind};
 use super::gift::{self, Arrival};
 use super::{Held, Seating, Sitting, item_kind};
@@ -13,6 +14,7 @@ use crate::watch::{Notice, Watches};
 use crate::{BySeat, Column, Lives, Log, Part, lives};
 use aethereal_actor::{Arena, Seated};
 use std::num::NonZeroUsize;
+use std::sync::Arc;
 
 /// The parts of the views one worker folds at the end of a step (ADR-0011).
 pub struct Fold {
@@ -83,6 +85,8 @@ pub struct Folding<'a> {
     pub(super) slice: u64,
     /// The step's arenas, by writer, where the text of the lines its turns logged lies.
     pub(super) written: &'a [Arena],
+    /// What the blocking actors seated in the fold hand their turns out through (ADR-0072).
+    pub(super) blocking: &'a Arc<BlockingShard>,
 }
 
 impl Folding<'_> {
@@ -93,7 +97,7 @@ impl Folding<'_> {
     pub fn fold(&self, mut fold: Fold) -> Fold {
         for pile in &mut fold.parts {
             for bucket in &mut pile.births {
-                pile.born += birth::seat_all(&mut pile.seating, &mut pile.actors, bucket);
+                pile.born += birth::seat_all(&mut pile.seating, &mut pile.actors, bucket, self.blocking);
             }
             for bucket in &mut pile.gifts {
                 gift::arrive_all(&mut pile.actors, bucket, &mut pile.lost);

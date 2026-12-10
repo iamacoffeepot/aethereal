@@ -14,7 +14,7 @@ pub fn emit(block: &Block, handler: &Handler, gate: &TokenStream) -> TokenStream
     let received = handler.listed();
     let mut method = as_trait_method(&handler.method, "handle");
     if !handler.takes_turn() {
-        method.sig.inputs.push(syn::parse_quote!(_: &mut ::aethereal_actor::Turn<'_, Self>));
+        method.sig.inputs.push(syn::parse_quote!(_: &mut ::aethereal_actor::Turn<'_, Self, ::aethereal_actor::Anyone, <Self as ::aethereal_actor::Actor>::Mode>));
     }
 
     quote! {

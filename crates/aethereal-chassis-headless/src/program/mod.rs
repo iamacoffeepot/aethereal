@@ -158,7 +158,7 @@ impl Builds for Headless {
         // Handed on as the runners are made: the runners take what the roots served their jobs, the host the clock.
         let clockwork = mem::take(&mut serving.clockwork);
         let worker_stack = serving.worker_stack();
-        engine.set_jobs(Arc::new(serving.runners(workers)));
+        serving.runners(workers).run_for(&mut engine);
 
         Ok(Self::with_worker_stack(engine, workers, worker_stack).with_clockwork(clockwork))
     }

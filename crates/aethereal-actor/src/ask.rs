@@ -63,6 +63,7 @@ use core::marker::PhantomData;
 ///     type Handles = (Answer<TileIs, Looking>, Answer<TileIs, Glancing>);
 ///     type Depends = ();
 ///     type Spawns = ();
+///     type Mode = aethereal_actor::SyncTurn;
 ///
 ///     fn begin(pointer: Pointer, _: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
 ///         Ok(pointer)

@@ -286,6 +286,17 @@ impl Puts {
         self.hashed.drain(..)
     }
 
+    /// Hands the blobs put since they were last taken, and the hashes computed, to `to`, whose writer the store takes
+    /// them in from under the ids they were put with: a blocking actor's own puts, handed to the turn it lands in
+    /// (ADR-0072). It keeps its counts, so the next it puts has an id no blob has had.
+    pub fn hand_over(&mut self, to: &mut Self) {
+        let mut held = mem::take(&mut self.held);
+        let engine = self.engine;
+        debug_assert!(held.is_empty() || engine == to.engine, "blobs are handed over within their engine");
+        to.held.append(&mut held);
+        to.hashed.append(&mut self.hashed);
+    }
+
     /// Takes the blobs put in this step, each with its id and who put it, for the store to take in, leaving none held.
     pub fn take(&mut self) -> impl Iterator<Item = (BlobId, Stored, Maker)> + '_ {
         let held = mem::take(&mut self.held);
@@ -689,6 +700,26 @@ mod pinned {
                 // A thread being torn down has no buffer left to put back.
                 let _ = OWN.try_with(|own| *own.borrow_mut() = had);
             }
+        }
+
+        /// Runs `run` with the changes to the pins of blobs of the engine `engine` noted into a buffer of its own, and
+        /// answers with what it returned and the changes: for a blocking turn, run on a thread of the host's crew apart
+        /// from the steps, whose changes are noted again in the step it lands in (ADR-0072). Whatever buffer the thread
+        /// had open is put back after, however `run` ends.
+        pub fn apart<R>(engine: u32, run: impl FnOnce() -> R) -> (R, Vec<Change>) {
+            let own = Buffer::Open { engine, changes: Vec::new() };
+            let had = OWN.with(|buffer| mem::replace(&mut *buffer.borrow_mut(), own));
+            let back = PutBack(had);
+            let ran = run();
+            let changes = OWN.with(|buffer| match mem::replace(&mut *buffer.borrow_mut(), Buffer::Closed) {
+                Buffer::Open { changes, .. } => changes,
+                #[cfg(feature = "guest")]
+                Buffer::Every { changes } => changes,
+                Buffer::Queued { .. } | Buffer::Closed => Vec::new(),
+            });
+            drop(back);
+
+            (ran, changes)
         }
 
         /// Takes the changes `queue` holds as this begins, adding them to `into`: what is pushed while it takes waits

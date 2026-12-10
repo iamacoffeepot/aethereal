@@ -259,7 +259,7 @@ impl App {
         let (mut engine, screen) = pollster::block_on(settled.bootstrap(Screen::new(event_loop)))?;
         let (drawing, windowing, runners, clockwork) = screen.into_served().map_err(Failed::Unserved)?;
         let worker_stack = runners.worker_stack();
-        engine.set_jobs(Arc::new(runners.runners(self.workers)));
+        runners.runners(self.workers).run_for(&mut engine);
         engine.set_wake(Waker::from(Arc::new(Proxy(Mutex::new(self.proxy.clone())))));
         let mut headless = Headless::with_worker_stack(engine, self.workers, worker_stack);
         headless.engine_mut().start();

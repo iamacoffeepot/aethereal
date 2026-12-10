@@ -2,7 +2,7 @@
 
 use super::asked::{Above, Asked};
 use super::refused::Refused;
-use super::seat::{Owing, Seat, delegate_seat_common};
+use super::seat::{Owing, Seat, delegate_seat_common, delegate_seat_lookup};
 use super::to::{Lives, Toward, Vantage};
 use super::{Logger, Mailing};
 use crate::Actor;
@@ -326,4 +326,5 @@ impl<Me> Beginning<'_, Me> {
     }
 
     delegate_seat_common!();
+    delegate_seat_lookup!();
 }

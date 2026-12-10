@@ -4,13 +4,14 @@ use super::*;
 use crate::Monotonic;
 use crate::waiting::{self, BUDGET};
 use aethereal_actor::{
-    Answered, Beginning, Fault, Job, Runner, Running, Seated, Services, Sleep, Slept, Time, Turn, Unanswered, WallTime,
-    actor,
+    ActorRef, Answered, Beginning, BlockingTurn, Fault, Job, Runner, Running, Seated, Services, Sleep, Slept, Spawn,
+    Time, Turn, Unanswered, WallTime, actor,
 };
 use aethereal_data::{ActorId, Bound, Plain};
-use aethereal_substrate::harness::{Turned, Unheard};
+use aethereal_substrate::harness::{Harness, Steps, Turned, Unheard};
 use aethereal_substrate::{Clock, Engine};
 use std::future;
+use std::hint;
 use std::thread;
 use std::time::Duration;
 
@@ -309,4 +310,118 @@ fn a_job_stopped_right_after_it_is_handed_out_is_dropped_and_never_answers() {
     assert_eq!(left, 0, "every start-and-stop round ran");
     assert_eq!(in_flight, 0, "no cancelled job stays held in the waiting runner");
     assert_eq!(answered, 0, "no cancelled job answers");
+}
+
+/// What a spinner is asked: to spin until its parent asks it to stop.
+#[derive(Plain)]
+#[kind(name = "aether.test.blocking.spin")]
+struct Spin;
+
+/// What a spinner answers with: whether it was asked to stop, and whether it ran on one of the crew's threads.
+#[derive(Debug, PartialEq, Eq, Plain)]
+#[kind(name = "aether.test.blocking.spun")]
+struct Spun {
+    cancelled: bool,
+    on_the_crew: bool,
+}
+
+/// A blocking actor whose turn runs until its parent asks it to stop: it can come back only if it runs beside the
+/// steps, which carry the ask to it.
+#[derive(Plain)]
+#[kind(name = "aether.test.blocking.spinner")]
+struct Spinner;
+
+#[actor(parent = Foreman, blocking)]
+impl Spinner {
+    fn begin(_: Spinner) -> Result<Self, Fault> {
+        Ok(Self)
+    }
+
+    #[request]
+    fn spin(&mut self, _: Spin, turn: &mut BlockingTurn<'_, Self>) -> Result<Spun, Fault> {
+        while !turn.is_cancelled() {
+            hint::spin_loop();
+        }
+        let on_the_crew = thread::current().name().is_some_and(|name| name.starts_with("aethereal-job-"));
+
+        Ok(Spun { cancelled: true, on_the_crew })
+    }
+}
+
+/// What a foreman is asked: how many orders it has taken, which a sync actor answers while its spinner spins.
+#[derive(Plain)]
+#[kind(name = "aether.test.blocking.tally")]
+struct Tally;
+
+/// How many orders a foreman has taken.
+#[derive(Debug, PartialEq, Eq, Plain)]
+#[kind(name = "aether.test.blocking.tallied")]
+struct Tallied {
+    stops: u64,
+}
+
+/// Tells a foreman to ask its spinner to stop.
+#[derive(Plain)]
+#[kind(name = "aether.test.blocking.stop")]
+struct Stop;
+
+/// The sync parent of a spinner.
+#[derive(Bound)]
+#[kind(name = "aether.test.blocking.foreman")]
+struct Foreman {
+    spinner: ActorRef<Spinner>,
+    stops: u64,
+}
+
+#[actor(spawns(Spinner))]
+impl Foreman {
+    fn begin(_: Spin, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        let Ok(spinner) = Spawn::spawn(turn, &(), Spinner) else {
+            return Err(Fault::new(&Spin)?);
+        };
+
+        Ok(Self { spinner, stops: 0 })
+    }
+
+    #[request]
+    fn tally(&mut self, _: Tally) -> Result<Tallied, Fault> {
+        Ok(Tallied { stops: self.stops })
+    }
+
+    #[tell]
+    fn stop(&mut self, _: Stop, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.interrupt(self.spinner)?;
+        self.stops += 1;
+
+        Ok(())
+    }
+}
+
+#[test]
+fn a_blocking_turn_runs_on_the_job_crew_beside_the_steps_until_its_parent_stops_it() -> Result<(), Unheard> {
+    // Catches a blocking turn run on the stepping thread, which would hold up the steps that carry the ask to stop it
+    // for good, one run anywhere but the crew, and an interrupt that never reaches a turn already running.
+    let one = NonZeroUsize::MIN;
+    let mut engine = Engine::new(one, 1024, 1 << 20, 1 << 20, 0).ready();
+    Runners::new(one, Arc::new(Services::none())).run_for(&mut engine);
+    let mut harness = Harness::over(crate::Headless::new(engine, one))?;
+    harness.add_root::<Foreman>(&(), Spin)?;
+    let foreman = harness.root::<Foreman>();
+    let spinner = harness.state(foreman)?.spinner;
+    let spun = harness.ask(spinner, &Spin)?;
+    harness.wait_until(|harness| Ok(Steps::engine(harness.host()).blocking_in_flight().first().map(|_| ())))?;
+
+    let tallied = harness.ask(foreman, &Tally)?;
+    let while_spinning = harness.answer(tallied)?;
+    harness.tell(foreman, &Stop)?;
+    let stopped = harness.answer(spun)?;
+
+    assert_eq!(while_spinning, Answered::Yes(Tallied { stops: 0 }), "the steps go on while it spins");
+    assert_eq!(
+        stopped,
+        Answered::Yes(Spun { cancelled: true, on_the_crew: true }),
+        "its parent stopped it, on the crew"
+    );
+
+    Ok(())
 }

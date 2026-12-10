@@ -97,6 +97,7 @@ impl Engine {
         if has_come {
             self.expire_due(now);
         }
+        self.expire_blocking(now);
         self.arm();
     }
 
@@ -147,8 +148,11 @@ impl Engine {
     /// one already: a `Sleep` run on the host's runner of jobs, on the engine's own behalf, whose finish rings the
     /// engine's bell as a turn's does (ADR-0010, ADR-0018, ADR-0041).
     pub(super) fn arm(&mut self) {
-        let Some(earliest) = self.deadlines.earliest() else {
-            return;
+        // A blocking turn's deadline wakes the host as a request's does (ADR-0072).
+        let earliest = match (self.deadlines.earliest(), self.earliest_blocking()) {
+            (Some(request), Some(blocking)) => request.min(blocking),
+            (Some(at), None) | (None, Some(at)) => at,
+            (None, None) => return,
         };
         let is_asked = match self.alarm {
             Alarm::Set(at) => at <= earliest,

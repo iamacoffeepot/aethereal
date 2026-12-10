@@ -18,7 +18,7 @@ pub fn emit(block: &Block, handler: &Handler, gate: &TokenStream) -> TokenStream
     let answer = &handler.answer;
     let mut method = as_trait_method(&handler.method, "handle");
     if !handler.takes_turn() {
-        method.sig.inputs.push(syn::parse_quote!(_: &mut ::aethereal_actor::Turn<'_, Self>));
+        method.sig.inputs.push(syn::parse_quote!(_: &mut ::aethereal_actor::Turn<'_, Self, ::aethereal_actor::Anyone, <Self as ::aethereal_actor::Actor>::Mode>));
     }
     let refused = block.refusals.iter().find(|refusal| handler.pairs(refusal)).map(refused);
     let gates: Vec<_> = handler.gates().collect();
@@ -64,7 +64,7 @@ fn refused(refusal: &Handler) -> TokenStream {
         fn refused(
             &mut self,
             mail: #kind,
-            #turn: &mut ::aethereal_actor::Turn<'_, Self>,
+            #turn: &mut ::aethereal_actor::Turn<'_, Self, ::aethereal_actor::Anyone, <Self as ::aethereal_actor::Actor>::Mode>,
         ) -> ::core::result::Result<::aethereal_actor::Refusal<Self::Returns>, ::aethereal_actor::Fault> {
             #answered
         }

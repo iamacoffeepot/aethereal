@@ -189,7 +189,7 @@ fn read_proven<T: Schema>(
     Ok(value)
 }
 
-impl<Me, F: Guard<Me>> Doing<'_, Me, F> {
+impl<Me, F: Guard<Me>, M> Doing<'_, Me, F, M> {
     /// The contents of `mail`, when it is of kind `K`, each protocol reference in them proven as this actor reads it,
     /// as a cast proves one, and held by this actor: what a fallback reads the mail it is handed with (ADR-0054).
     /// Nothing when it is of another kind.

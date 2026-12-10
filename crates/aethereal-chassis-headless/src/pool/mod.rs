@@ -7,7 +7,7 @@ mod worker;
 
 use crate::Monotonic;
 use aethereal_substrate::{Clock, Done, Fold, Folding, Reading, Share, SplitCost, Workers};
-pub use blocking::BlockingCrew;
+pub use blocking::{BlockingCrew, GroupHint};
 pub use cores::Cores;
 use cores::Kept;
 use slot::Board;
