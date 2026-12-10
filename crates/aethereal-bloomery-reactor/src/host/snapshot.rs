@@ -4,7 +4,6 @@
 //! entry fingerprint at `at_seq` before restoring. A host that serves no [`ViewSnapshotStore`] simply answers
 //! `NoStore`, causing view runners to skip snapshot I/O and fold from `Seq::ZERO`.
 
-use super::jobs::cut;
 use crate::ViewRef;
 use aethereal_actor::{Bytes, Fault, Job, Runner, Running};
 use aethereal_bloomery_journal::{Entry, Seq};
@@ -160,4 +159,11 @@ impl Job for SaveViewSnapshot {
 
         Ok(saved)
     }
+}
+
+/// `detail`'s UTF-8 bytes, cut to `most` bytes on a character's boundary, so no detail is longer than its bound.
+fn cut(detail: &str, most: u32) -> Vec<u8> {
+    let most = usize::try_from(most).unwrap_or(usize::MAX);
+
+    detail.as_bytes()[..detail.floor_char_boundary(most)].to_vec()
 }

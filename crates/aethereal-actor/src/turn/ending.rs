@@ -62,14 +62,15 @@ impl<'a> Closing<'a> {
         Self { me, path, above, table, asked, instances, keeps, sent, why }
     }
 
-    /// The same closing turn, lent `instances` in place of its part's: a blocking actor's, whose code runs in instances
-    /// of its own, kept with it from turn to turn, which its closing turn runs in too (ADR-0015, ADR-0072).
+    /// The same closing turn, lent `instances` in place of its part's and reaching what the actor keeps through `keeps`
+    /// in place of its seat's: a blocking actor's, whose code runs in instances of its own and whose resources live
+    /// with it, both kept from turn to turn, which its closing turn runs in and opens too (ADR-0010, ADR-0015, ADR-0072).
     #[must_use]
-    pub fn lent<'b>(self, instances: &'b mut Instances) -> Closing<'b>
+    pub fn lent<'b>(self, instances: &'b mut Instances, keeps: Keeps<'b>) -> Closing<'b>
     where
         'a: 'b,
     {
-        let Self { me, path, above, table, asked, keeps, sent, why, .. } = self;
+        let Self { me, path, above, table, asked, sent, why, .. } = self;
 
         Closing { me, path, above, table, asked, instances, keeps, sent, why }
     }

@@ -1,5 +1,5 @@
-//! The native host's driver: programs' modules compiled and run with wasmtime, each run in a store of its own, served
-//! to the driver's jobs as its [`Executor`] (ADR-0034, ADR-0064).
+//! The native host's driver: programs' modules compiled and run with wasmtime, each run in a store of its own, handed
+//! the driver as its [`ProgramCompiler`] (ADR-0010, ADR-0064, ADR-0072).
 
 mod bundle;
 mod executor;
@@ -11,8 +11,7 @@ pub use executor::WasmExecutor;
 
 use crate::wasm::worker_stack;
 use crate::{Headless, WorkerStack};
-use aethereal_actor::Service;
-use aethereal_bloomery_program::{Driver, DriverSettings, Executor};
+use aethereal_bloomery_program::{Driver, DriverSettings, ProgramCompiler};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Serves, Unbuilt};
 use std::sync::Arc;
 
@@ -32,9 +31,10 @@ impl Bootstrap<Headless> for Driver {
     }
 }
 
-/// The driver's bootstrap on a native host, whichever it is: its runs executed by a [`WasmExecutor`] made from its
-/// settings, served to the host for its runners, which it asks for stacks deep enough for the WebAssembly stack its
-/// settings allow, and the root begun (ADR-0029, ADR-0064). The headless host's bootstrap is this, and the desktop's.
+/// The driver's bootstrap on a native host, whichever it is: its bundles compiled by a [`WasmExecutor`] made from its
+/// settings, handed the root as its [`ProgramCompiler`], the host asked for workers' stacks deep enough for the
+/// WebAssembly stack its settings allow, and the root begun (ADR-0010, ADR-0029, ADR-0064, ADR-0072). The headless
+/// host's bootstrap is this, and the desktop's.
 ///
 /// # Errors
 ///
@@ -42,13 +42,13 @@ impl Bootstrap<Headless> for Driver {
 /// and [`Unbuilt::Refused`] when the root was refused as it began.
 pub fn bootstrap_driver<H>(settings: &DriverSettings, cx: &mut Bootstrapping<'_, H, Driver>) -> Result<(), Unbuilt>
 where
-    H: Serves<WorkerStack> + Serves<Service<dyn Executor>>,
+    H: Serves<WorkerStack>,
 {
     let config = settings.config().map_err(|unfit| Unbuilt::Failed(Box::new(unfit)))?;
     let executor = WasmExecutor::new(settings).map_err(|unstarted| Unbuilt::Unopened(Box::new(unstarted)))?;
     cx.serve(worker_stack(settings.max_wasm_stack_bytes));
-    cx.serve(Service::<dyn Executor>::of(Arc::new(executor)));
-    cx.begin(&(), config)?;
+    let compiler = cx.hand(ProgramCompiler::new(Arc::new(executor)));
+    cx.begin(&(), config.with_compiler(compiler))?;
 
     Ok(())
 }

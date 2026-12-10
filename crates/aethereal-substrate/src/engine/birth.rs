@@ -95,8 +95,9 @@ pub(super) fn seat_all(
 }
 
 /// Seats the actor `me` names, at `path`, under `above`, in its part's `seating` and `actors`, with what it keeps and
-/// the requests it waits on. A blocking actor is seated behind a stand-in that hands its turns out through `blocking`
-/// (ADR-0072).
+/// the requests it waits on. A blocking actor is seated behind a stand-in that hands its turns out through `blocking`,
+/// and keeps what its `begin` took with it, apart from the seat, where what is given it arrives until the stand-in
+/// carries it to the turn of its mail (ADR-0010, ADR-0072).
 pub(super) fn sit(
     seating: &mut Seating,
     actors: &mut BySeat<Held>,
@@ -105,10 +106,10 @@ pub(super) fn sit(
     blocking: &Arc<BlockingShard>,
 ) {
     let kind = actor.declared().id();
-    let actor: Box<dyn Runs> = if actor.declared().is_blocking() {
-        Box::new(Relay::seat(actor, (me, &path, above), blocking))
+    let (actor, keeping): (Box<dyn Runs>, Keeping) = if actor.declared().is_blocking() {
+        (Box::new(Relay::seat(actor, keeping, (me, &path, above), blocking)), Keeping::default())
     } else {
-        actor
+        (actor, keeping)
     };
     let prepares = actor.prepares();
     seating.seated.insert(me, Sitting { path, above, kind, made: Made::none(), prepares });

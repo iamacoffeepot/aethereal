@@ -1,23 +1,29 @@
-//! The WASI root on a desk whose jobs run over a scripted executor, inline as they are handed out or held until the
-//! test lets them go (ADR-0036, ADR-0071).
+//! The WASI root on a desk whose host hands it a scripted executor, each run on a worker whose blocking turn the test
+//! pumps as the harness hands it out (ADR-0071, ADR-0072).
 
 use crate::{
-    ExecuteWasi, Exited, RunBounds, RunWasi, Staged, StoreEntry, Variable, Wasi, WasiExecutor, WasiFaultReason,
-    WasiLimits, WasiOutcome, WasiRan, WasiRun, WasiRunning, WasiSettings,
+    ExecuteWasi, Exited, RunBounds, RunWasi, Staged, StoreEntry, Variable, Wasi, WasiConfig, WasiExecutor,
+    WasiFaultReason, WasiHost, WasiLimits, WasiOutcome, WasiRan, WasiRun, WasiSettings, WasiWorker,
 };
-use aethereal_actor::{Answered, Bytes, JobId, JobType, Service, Services};
-use aethereal_data::{Budget, Digest, KindId, from_bytes, text, to_bytes};
-use aethereal_substrate::harness::{Asked, Harness, Steps, Unheard, desk};
-use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Inline, Jobs, Taken, Unbuilt};
-use std::collections::{BTreeMap, VecDeque};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use aethereal_actor::{Answered, Bytes, Cancels, Fault, Time, Turn, Unanswered, actor, path};
+use aethereal_data::{Bound, Budget, Digest, KindId, Plain, from_bytes, text, to_bytes};
+use aethereal_substrate::harness::{Asked, Benched, Harness, Steps, Unheard, desk};
+use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
 
 desk!(
-    /// A desk that keeps nothing: its jobs are run by the runner the test sets on its engine.
+    /// A desk whose host hands the root the scripted executor.
     struct Desk(());
 );
 
-/// The root begun as a host begins it, its executor served by the runner the test sets.
+desk!(
+    /// A desk whose host hands the root no executor.
+    struct Bare(());
+);
+
+/// The root begun as a host begins it, handed the scripted executor.
 impl Bootstrap<Desk> for Wasi {
     const SECTION: &'static str = "wasi";
     type Settings = WasiSettings;
@@ -25,8 +31,24 @@ impl Bootstrap<Desk> for Wasi {
     type Provides = ();
 
     async fn bootstrap(settings: WasiSettings, (): (), cx: &mut Bootstrapping<'_, Desk, Self>) -> Result<(), Unbuilt> {
-        let config = settings.config().map_err(|unfit| Unbuilt::Failed(Box::new(unfit)))?;
-        cx.begin(&(), config)?;
+        let bounds = settings.bounds().map_err(|unfit| Unbuilt::Failed(Box::new(unfit)))?;
+        let host = cx.hand(WasiHost::new(scripted()));
+        cx.begin(&(), WasiConfig { bounds, host: Some(host) })?;
+
+        Ok(())
+    }
+}
+
+/// The root begun on a host that has no executor to hand it.
+impl Bootstrap<Bare> for Wasi {
+    const SECTION: &'static str = "wasi";
+    type Settings = WasiSettings;
+    type Needs = ();
+    type Provides = ();
+
+    async fn bootstrap(settings: WasiSettings, (): (), cx: &mut Bootstrapping<'_, Bare, Self>) -> Result<(), Unbuilt> {
+        let bounds = settings.bounds().map_err(|unfit| Unbuilt::Failed(Box::new(unfit)))?;
+        cx.begin(&(), WasiConfig { bounds, host: None })?;
 
         Ok(())
     }
@@ -48,15 +70,13 @@ enum Script {
 struct Scripted(BTreeMap<Digest, Script>);
 
 impl WasiExecutor for Scripted {
-    fn run(&self, run: WasiRun) -> WasiRunning<'_> {
-        let outcome = self.outcome(&run);
-
-        Box::pin(async move { outcome })
+    fn run(&self, run: WasiRun, _: Option<&dyn Cancels>) -> WasiOutcome {
+        self.outcome(&run)
     }
 }
 
 impl Scripted {
-    /// What the script of `run`'s module says it comes to, answered at once.
+    /// What the script of `run`'s module says it comes to.
     fn outcome(&self, run: &WasiRun) -> WasiOutcome {
         let Some(script) = self.0.get(&run.module_digest) else {
             return WasiOutcome::Fault { reason: WasiFaultReason::InvalidModule, detail: text!("no script") };
@@ -90,72 +110,25 @@ const ECHO: &[u8] = b"echo";
 const EXIT: &[u8] = b"exit";
 const TRAP: &[u8] = b"trap";
 
-/// The executor every test serves: [`ECHO`] echoes, [`EXIT`] exits 42, and [`TRAP`] traps.
-fn scripted() -> Arc<Services> {
+/// The executor every test's host hands the root: [`ECHO`] echoes, [`EXIT`] exits 42, and [`TRAP`] traps.
+fn scripted() -> Arc<dyn WasiExecutor> {
     let scripts = BTreeMap::from([
         (Digest::of(ECHO), Script::Echo),
         (Digest::of(EXIT), Script::Exit(42)),
         (Digest::of(TRAP), Script::Fault(WasiFaultReason::Trapped)),
     ]);
 
-    Arc::new(Service::<dyn WasiExecutor>::of(Arc::new(Scripted(scripts))).added_to(Services::none()))
+    Arc::new(Scripted(scripts))
 }
 
-/// Runs every job inline as it is handed out, over the scripted executor, but the runs, which it keeps in the order
-/// handed until the test lets the first go. A runner is handed jobs through `&self`, so what it holds is behind a lock
-/// of its own; the test reads how many runs are in flight from the root's state, never from it.
-struct Holding {
-    inline: Inline,
-    held: Mutex<VecDeque<(JobId, JobType, Taken)>>,
+/// A harness running the root with `settings`, handed the scripted executor.
+fn running(settings: WasiSettings) -> Result<Harness<Desk>, Unheard> {
+    Harness::of(Desk::program().root_with::<Wasi>(settings))
 }
 
-impl Holding {
-    fn new() -> Self {
-        Self { inline: Inline::new(scripted()), held: Mutex::default() }
-    }
-
-    /// What it holds, whatever a thread that panicked holding it left.
-    fn held(&self) -> MutexGuard<'_, VecDeque<(JobId, JobType, Taken)>> {
-        self.held.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Runs the run it was handed first of those it holds.
-    fn release_first(&self) {
-        let first = self.held().pop_front();
-        let Some((id, of, taken)) = first else {
-            panic!("a run is held");
-        };
-        self.inline.start(id, of, taken);
-    }
-}
-
-impl Jobs for Holding {
-    fn start(&self, id: JobId, of: JobType, job: Taken) {
-        if of.kind() != KindId::of::<ExecuteWasi>() {
-            self.inline.start(id, of, job);
-            return;
-        }
-        self.held().push_back((id, of, job));
-    }
-
-    fn stop(&self, _: JobId) {}
-
-    fn most(&self) -> usize {
-        usize::MAX
-    }
-}
-
-/// A harness running the root with `settings` over `runner`.
-fn running(runner: Arc<dyn Jobs>, settings: WasiSettings) -> Result<Harness<Desk>, Unheard> {
-    let mut harness = Harness::of(Desk::program().root_with::<Wasi>(settings))?;
-    Steps::engine(harness.host()).set_jobs(runner);
-
-    Ok(harness)
-}
-
-/// A harness running the root with its default settings, every run inline.
+/// A harness running the root with its default settings.
 fn inline() -> Result<Harness<Desk>, Unheard> {
-    running(Arc::new(Inline::new(scripted())), WasiSettings::default())
+    running(WasiSettings::default())
 }
 
 /// A store entry holding `bytes`, put.
@@ -195,8 +168,15 @@ fn ask(
     harness.ask(root, &run)
 }
 
-/// What the root answered `asked`, which it answers.
+/// What the root answered `asked` once every worker's turn has run, which it answers.
 fn ran(harness: &mut Harness<Desk>, asked: Asked<WasiRan>) -> Result<WasiRan, Unheard> {
+    harness.settle_blocking();
+
+    answered(harness, asked)
+}
+
+/// What the root answered `asked`, which it answers without a worker's turn run for it.
+fn answered<H: Benched>(harness: &mut Harness<H>, asked: Asked<WasiRan>) -> Result<WasiRan, Unheard> {
     let Answered::Yes(ran) = harness.answer(asked)? else {
         panic!("the root answers every run");
     };
@@ -220,7 +200,7 @@ fn reason(ran: &WasiRan) -> WasiFaultReason {
 #[test]
 fn a_run_hands_its_input_store_and_bounds_to_the_executor_and_answers_what_it_left() -> Result<(), Unheard> {
     // Catches a store not deduplicated by digest or not in its digests' order, an input, result, or staged file lost
-    // or swapped on its way through the job's blobs, and limits not resolved against the root's before the run.
+    // or swapped on its way through the worker's blobs, and limits not resolved against the root's before the run.
     let mut harness = inline()?;
     let (first, second) = (entry(&mut harness, b"first")?, entry(&mut harness, b"second")?);
     let store = vec![second.clone(), first.clone(), second.clone()];
@@ -322,27 +302,27 @@ fn an_invocation_no_module_can_read_back_is_refused_without_a_run() -> Result<()
 fn runs_past_the_bound_wait_in_order_and_past_the_queue_are_busy() -> Result<(), Unheard> {
     // Catches more runs in flight than the bound, a waiting run started out of order or never once one ends, and a
     // queue that grows past its bound rather than answering busy.
-    let holding = Arc::new(Holding::new());
     let settings = WasiSettings { most_concurrent_runs: 2, most_queued_runs: 1, ..WasiSettings::default() };
-    let mut harness = running(Arc::clone(&holding) as Arc<dyn Jobs>, settings)?;
+    let mut harness = running(settings)?;
     let root = harness.root::<Wasi>();
     let first = ask(&mut harness, EXIT, b"", Vec::new(), None)?;
     let second = ask(&mut harness, ECHO, b"second", Vec::new(), None)?;
     let third = ask(&mut harness, ECHO, b"third", Vec::new(), None)?;
     let fourth = ask(&mut harness, ECHO, b"fourth", Vec::new(), None)?;
 
-    assert_eq!(reason(&ran(&mut harness, fourth)?), WasiFaultReason::Busy);
+    assert_eq!(reason(&answered(&mut harness, fourth)?), WasiFaultReason::Busy);
+    harness.settle();
     let state = harness.state(root)?;
     assert_eq!((state.running.len(), state.queue.len()), (2, 1));
+    assert_eq!(Steps::engine(harness.host()).blocking_in_flight().len(), 2);
 
-    holding.release_first();
-    assert!(matches!(ran(&mut harness, first)?, WasiRan::Done { exit_code: 42, .. }));
+    harness.pump_one_blocking();
+    assert!(matches!(answered(&mut harness, first)?, WasiRan::Done { exit_code: 42, .. }));
+    harness.settle();
     let state = harness.state(root)?;
     assert_eq!((state.running.len(), state.queue.len()), (2, 0));
 
-    holding.release_first();
-    holding.release_first();
-    let results = [ran(&mut harness, second)?, ran(&mut harness, third)?].map(|ran| {
+    let results = [ran(&mut harness, second)?, answered(&mut harness, third)?].map(|ran| {
         let WasiRan::Done { result: Some(result), .. } = ran else {
             panic!("the echo finishes");
         };
@@ -350,7 +330,111 @@ fn runs_past_the_bound_wait_in_order_and_past_the_queue_are_busy() -> Result<(),
     });
     let results = results.map(|result| read(&mut harness, &result));
     assert_eq!(results, [b"second".to_vec(), b"third".to_vec()]);
+    harness.settle();
     assert!(harness.state(root)?.running.is_empty());
+
+    Ok(())
+}
+
+#[test]
+fn a_root_its_host_handed_no_executor_answers_every_run_that_it_failed() -> Result<(), Unheard> {
+    // Catches a root with no executor that holds a run no worker could answer, or spawns a worker with nothing to run
+    // it on.
+    let mut harness = Harness::of(Bare::program().root::<Wasi>())?;
+    let root = harness.root::<Wasi>();
+    let run = RunWasi {
+        module: harness.put(ECHO.to_vec())?,
+        input: harness.put(Vec::new())?,
+        store: Vec::new(),
+        args: Vec::new(),
+        env: Vec::new(),
+        limits: None,
+    };
+    let asked = harness.ask(root, &run)?;
+
+    assert_eq!(reason(&answered(&mut harness, asked)?), WasiFaultReason::ExecutionFailed);
+    harness.settle();
+    assert!(Steps::engine(harness.host()).blocking_in_flight().is_empty());
+
+    Ok(())
+}
+
+/// Tells the asker to ask the root for `run`, due at `due`.
+#[derive(Bound)]
+#[kind(name = "aether.test.wasi.probe")]
+struct Probe {
+    run: RunWasi,
+    due: Time,
+}
+
+/// What the asker keeps while its ask is out.
+#[derive(Plain)]
+#[kind(name = "aether.test.wasi.probing")]
+struct Probing;
+
+/// A root that asks the WASI root for runs by a deadline, keeping what became of each.
+#[derive(Bound)]
+#[kind(name = "aether.test.wasi.asker")]
+struct Asker {
+    unanswered: Vec<Unanswered>,
+}
+
+#[actor(depends(Wasi))]
+impl Asker {
+    fn begin(asker: Self) -> Result<Self, Fault> {
+        Ok(asker)
+    }
+
+    #[tell]
+    fn probe(&mut self, Probe { run, due }: Probe, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.to(path::<Wasi>(())).within(due).ask(&run, &Probing)?;
+
+        Ok(())
+    }
+
+    #[answer]
+    fn probed(
+        &mut self,
+        (answered, Probing): (Answered<WasiRan>, Probing),
+        _: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if let Answered::No(unanswered) = answered {
+            self.unanswered.push(unanswered);
+        }
+
+        Ok(())
+    }
+}
+
+#[test]
+fn a_run_whose_asker_stopped_waiting_is_interrupted_once_it_started_from_the_queue() -> Result<(), Unheard> {
+    // Catches a run started from the queue, in a later turn than the one that held its request, asked of its worker
+    // without its asker's deadline, so the root never learns the asker stopped waiting; and the root's interrupt not
+    // reaching the worker's turn, which would run on for no one.
+    let mut harness = running(WasiSettings { most_concurrent_runs: 1, ..WasiSettings::default() })?;
+    harness.add_root::<Asker>(&(), Asker { unanswered: Vec::new() })?;
+    let (root, asker) = (harness.root::<Wasi>(), harness.root::<Asker>());
+    let first = ask(&mut harness, EXIT, b"", Vec::new(), None)?;
+    let run = request(&mut harness, ECHO, b"", Vec::new(), None)?;
+    harness.tell(asker, &Probe { run, due: Time::from_nanos(1_000_000) })?;
+    harness.settle();
+    assert_eq!(harness.state(root)?.queue.len(), 1);
+
+    harness.pump_one_blocking();
+    assert!(matches!(answered(&mut harness, first)?, WasiRan::Done { exit_code: 42, .. }));
+    harness.settle();
+    let away = Steps::engine(harness.host()).blocking_in_flight();
+    assert!(away.len() == 1 && !away[0].cancelled, "the queued run is away, its asker waiting: {away:?}");
+
+    harness.advance(Duration::from_millis(2));
+    harness.settle();
+    assert_eq!(harness.state(asker)?.unanswered, [Unanswered::Expired]);
+    assert!(harness.state(root)?.running.is_empty());
+    let away = Steps::engine(harness.host()).blocking_in_flight();
+    assert!(away.len() == 1 && away[0].cancelled, "the root interrupted the run's worker: {away:?}");
+
+    harness.settle_blocking();
+    assert!(Steps::engine(harness.host()).blocking_in_flight().is_empty());
 
     Ok(())
 }
@@ -362,8 +446,10 @@ fn the_kinds_are_the_same_with_and_without_host() {
     // Tripwire: the ids of the root's name and its state's layout, and of its request and answer, the same with and
     // without `host`.
     let id = |kind: KindId| u64::from_le_bytes(kind.plain_bytes());
-    assert_eq!(id(KindId::of::<Wasi>()), 0x1bf6_95d1_c80b_21bc);
+    assert_eq!(id(KindId::of::<Wasi>()), 0x40dd_e307_a6f5_97cd);
     assert_eq!(id(KindId::of::<RunWasi>()), 0x2001_2f45_5e37_16ff);
     assert_eq!(id(KindId::of::<WasiRan>()), 0x362f_9856_4655_8995);
     assert_eq!(id(KindId::of::<ExecuteWasi>()), 0x76e2_b139_9d26_802b);
+    assert_eq!(id(KindId::of::<WasiWorker>()), 0xd90e_bb3e_e6ab_64be);
+    assert_eq!(id(KindId::of::<WasiConfig>()), 0x7c2e_8d34_cc8b_5d3e);
 }

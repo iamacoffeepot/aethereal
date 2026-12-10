@@ -6,16 +6,14 @@ mod bench;
 mod driving;
 
 use super::{HttpsEffects, HttpsEffectsConfig};
-use crate::driving::{Replaying, fault, result, run, settle};
+use crate::driving::{add_driver, fault, result, run, settle};
 use crate::https::{
     HttpsAuth, HttpsAuthError, HttpsError, HttpsHeader, HttpsMethod, HttpsOutcome, HttpsReply, HttpsRequest,
 };
 use aethereal_actor::{ActorRef, Answered, Services, Unanswered};
 use aethereal_bloomery_journal::memory::Memory;
 use aethereal_bloomery_journal::{Journal, JournalConfig, Seq, Vault};
-use aethereal_bloomery_program::{
-    Driver, DriverSettings, EffectCall, EffectHandler, Executor, FaultReason, HandleEffect,
-};
+use aethereal_bloomery_program::{EffectCall, EffectHandler, FaultReason, HandleEffect};
 use aethereal_data::{Kind, KindId, Str, text, to_bytes};
 use aethereal_http::HOST_NAME_BYTES;
 use aethereal_secrets::SecretStore;
@@ -27,21 +25,17 @@ use bench::{PEER, SECRET, keyed, store};
 use driving::{Fetch, Mislabel, PROGRAMS};
 use std::sync::Arc;
 
-/// A rig running the journal, the driver over the [`Replaying`] executor, and the handler beside `Http` and `Tls`, its
-/// host serving a store that keeps [`SECRET`] as `anthropic/api-key` for `example.test`, recording its jobs.
+/// A rig running the journal, the driver over the [`Replaying`](crate::driving::Replaying) executor, and the handler
+/// beside `Http` and `Tls`, its host serving a store that keeps [`SECRET`] as `anthropic/api-key` for `example.test`,
+/// recording its jobs.
 fn rig() -> Result<(Harness<Bench>, ActorRef<HttpsEffects>), Unheard> {
     let secrets: Arc<dyn SecretStore> = Arc::new(store(SECRET, &["https:example.test"]));
     let vault: Arc<dyn Vault> = Arc::new(Memory::default());
-    let executor: Arc<dyn Executor> = Arc::new(Replaying(&PROGRAMS));
-    let services =
-        Services::none().with::<dyn SecretStore>(secrets).with::<dyn Vault>(vault).with::<dyn Executor>(executor);
+    let services = Services::none().with::<dyn SecretStore>(secrets).with::<dyn Vault>(vault);
     let mut harness = bench::harness(services)?;
     let journal = JournalConfig { most_artifact_bytes: 1 << 16, most_batch_events: 64, most_read_entries: 64 };
-    let Ok(driver) = DriverSettings::default().config() else {
-        panic!("the default settings fit a driver");
-    };
     harness.add_root::<Journal>(&(), journal)?;
-    harness.add_root::<Driver>(&(), driver)?;
+    add_driver(&mut harness, &PROGRAMS)?;
     harness.add_root::<HttpsEffects>(&(), HttpsEffectsConfig)?;
     Steps::engine(harness.host()).record_jobs();
     settle(&mut harness);

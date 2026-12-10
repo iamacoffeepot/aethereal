@@ -176,9 +176,26 @@ impl<'a> Turning<'a> {
     /// lent, for the host to take the instance its code runs in from.
     #[must_use]
     pub fn hosted(self, declared: &'static Declared) -> (Hosted<'a>, &'a mut Instances) {
-        // A guest's host reads no stop of its own: what interrupts a guest's turn is its instance's (ADR-0072).
-        let Self { me, path, above, table, made, asked, instances, keeps, sent, source, chain, tie, due, cancel: _ } =
-            self;
+        // A guest's host reads no stop of its own: what interrupts a guest's turn is its instance's (ADR-0072). Nor
+        // does it read the mail's id: what came with the mail is in what it keeps already, by its stand-in when it is
+        // a blocking actor's (ADR-0010).
+        let Self {
+            me,
+            path,
+            above,
+            table,
+            made,
+            asked,
+            instances,
+            keeps,
+            sent,
+            source,
+            chain,
+            tie,
+            due,
+            cancel: _,
+            mail: _,
+        } = self;
 
         let owing = Owing::Item(tie);
         // A guest puts by handing its bytes to its host, and its jobs are lent nothing, so its host's turn reaches the

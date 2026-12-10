@@ -6,9 +6,11 @@ use super::{
     ActiveReaction, ActiveState, Bundle, Commit, Compiled, Compiling, Form, Outcome, PendingSpawn, Phase, Reactors,
     Step,
 };
-use crate::host::jobs::{CompileReactorBundle, ReactorBundleCompiled};
+use crate::host::compiler::{
+    CompileReactorBundle, ReactorBundleCompiled, ReactorBundleCompiler, ReactorBundleCompilerConfig,
+};
 use crate::{ReactorAdvanced, ReactorFault, ReactorFaultReason, ReactorName, ViewName};
-use aethereal_actor::{Answered, Ended, ErasedActorRef, Fault, Spawn, Turn};
+use aethereal_actor::{Answered, Bytes, Ended, ErasedActorRef, Fault, Spawn, Turn};
 use aethereal_bloomery_journal::{Batch, Cause, Entry};
 use aethereal_data::{Digest, Str, text, to_bytes};
 use alloc::collections::BTreeMap;
@@ -91,16 +93,45 @@ impl Reactors {
                         turn,
                     );
                 };
-                let job = CompileReactorBundle {
-                    bundle_digest: digest,
-                    bundle_wasm: wasm.clone(),
-                    most_fault_detail_bytes: self.config.most_fault_detail_bytes,
-                };
-                turn.run(&job, &Compiling { digest })?;
-                self.compiled.insert(digest, Compiled::Compiling { waiting: Vec::from([pending]) });
-                Ok(())
+                let wasm = wasm.clone();
+                self.compile(digest, wasm, pending, turn)
             }
         }
+    }
+
+    /// Compiles the reactor bundle `wasm`, whose digest is `digest`, for `pending` and those that come to wait on it,
+    /// on a compiler of its own apart from the steps, which answers once it has: the reaction faults at once on a host
+    /// that compiles no reactor bundle, or when the compiler is refused its seat (ADR-0072).
+    fn compile(
+        &mut self,
+        digest: Digest,
+        wasm: Bytes,
+        pending: PendingSpawn,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(compiler) = &self.reactor_compiler else {
+            let detail = text!("the host serves no reactor executor");
+            return self.fault(pending.number, ReactorFaultReason::Failed, detail, turn);
+        };
+        let share = turn.resource(compiler)?.share();
+        let kept = turn.keep(share)?;
+        let given = turn.give(kept)?;
+        let key = self.compilers;
+        self.compilers += 1;
+        let config = ReactorBundleCompilerConfig { compiler: given };
+        let child = match turn.spawn::<ReactorBundleCompiler>(&key, config) {
+            Ok(child) => child,
+            Err(refused) => {
+                let detail = text!("the reactor bundle's compiler was refused: {refused:?}");
+                return self.fault(pending.number, ReactorFaultReason::Failed, detail, turn);
+            }
+        };
+        let most_fault_detail_bytes = self.config.most_fault_detail_bytes;
+        let compile = CompileReactorBundle { bundle_digest: digest, bundle_wasm: wasm, most_fault_detail_bytes };
+        turn.to(child).ask(&compile, &Compiling { digest })?;
+        self.compiled.insert(digest, Compiled::Compiling { waiting: Vec::from([pending]) });
+
+        Ok(())
     }
 
     /// One-time compilation of the reactor bundle `digest` finished: cache the shareable resource and spawn every
@@ -120,7 +151,7 @@ impl Reactors {
         let compiled = match answered {
             Answered::Yes(compiled) => compiled,
             Answered::No(why) => {
-                let detail = text!("the compile job did not finish: {why:?}");
+                let detail = text!("compiling the reactor bundle did not finish: {why:?}");
                 for pending in waiting {
                     self.fault(pending.number, ReactorFaultReason::Failed, detail.clone(), turn)?;
                 }

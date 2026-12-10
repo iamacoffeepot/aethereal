@@ -5,6 +5,7 @@ use aethereal_actor::Services;
 use aethereal_bloomery_journal::{Batch, Blob, Cause, Entry, Head, Ref, Seq, Symbol};
 use aethereal_bloomery_program::{FaultError, decode};
 use aethereal_data::{Kind, Str, text};
+use aethereal_substrate::InlineBlocking;
 use alloc::collections::BTreeMap;
 use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -190,27 +191,31 @@ fn harness_with_snapshots(
     bundle_digest: Digest,
     folded_entries: &Arc<AtomicUsize>,
     trap_on_snapshot: &Arc<AtomicBool>,
-    settings: ReactorSettings,
+    settings: &ReactorSettings,
 ) -> Result<Harness<Desk>, Unheard> {
     let view_exec = Arc::new(CountingExecutor {
         bundle_digest,
         folded_entries: Arc::clone(folded_entries),
         trap_on_snapshot: Arc::clone(trap_on_snapshot),
     });
-    let reactor_exec = Arc::new(Replaying::new());
     let services = Service::<dyn Vault>::of(Arc::clone(memory) as Arc<dyn Vault>).added_to(
-        Service::<dyn ViewExecutor>::of(view_exec as Arc<dyn ViewExecutor>).added_to(
-            Service::<dyn ReactorExecutor>::of(reactor_exec as Arc<dyn ReactorExecutor>).added_to(
-                Service::<dyn ViewSnapshotStore>::of(Arc::clone(snapshots) as Arc<dyn ViewSnapshotStore>)
-                    .added_to(Services::none()),
-            ),
-        ),
+        Service::<dyn ViewSnapshotStore>::of(Arc::clone(snapshots) as Arc<dyn ViewSnapshotStore>)
+            .added_to(Services::none()),
     );
     let runner = Arc::new(Inline::new(Arc::new(services)));
-    let program = Desk::program().with_cycle::<()>().root_with::<Journal>(roomy()).root_with::<Reactors>(settings);
+    let program = Desk::program().with_cycle::<()>().root_with::<Journal>(roomy());
     let mut harness = Harness::of(program)?;
-    Steps::engine(harness.host()).set_jobs(runner);
-    Steps::engine(harness.host()).record_jobs();
+    let engine = Steps::engine(harness.host());
+    engine.set_jobs(runner);
+    engine.set_blocking(Arc::new(InlineBlocking));
+    engine.record_jobs();
+    let views = engine.hand(ViewCompiler::new(view_exec));
+    let reactors = engine.hand(ReactorCompiler::new(Arc::new(Replaying::new())));
+    let Ok(config) = settings.config() else {
+        panic!("the settings fit");
+    };
+    harness.add_root::<Reactors>(&(), config.with_compilers(views, reactors))?;
+
     Ok(harness)
 }
 
@@ -273,7 +278,7 @@ fn periodic_snapshot_restores_on_restart_and_skips_historical_entries() -> Resul
     let folded_1 = Arc::new(AtomicUsize::new(0));
     let trap = Arc::new(AtomicBool::new(false));
     let view_ref = {
-        let mut h1 = harness_with_snapshots(&memory, &snapshots, digest, &folded_1, &trap, settings.clone())?;
+        let mut h1 = harness_with_snapshots(&memory, &snapshots, digest, &folded_1, &trap, &settings)?;
         let view_ref = deploy_snap_sum(&mut h1, wasm)?;
         seed_bumps(&mut h1, &[1, 2, 3, 4, 5, 6])?;
         assert_eq!(query_total(&mut h1)?, 21);
@@ -286,7 +291,7 @@ fn periodic_snapshot_restores_on_restart_and_skips_historical_entries() -> Resul
 
     // Boot 2: restart against the same journal and snapshot store; add 2 more bumps (7 + 8 = 15, new total = 36).
     let folded_2 = Arc::new(AtomicUsize::new(0));
-    let mut h2 = harness_with_snapshots(&memory, &snapshots, digest, &folded_2, &trap, settings)?;
+    let mut h2 = harness_with_snapshots(&memory, &snapshots, digest, &folded_2, &trap, &settings)?;
     assert_eq!(query_total(&mut h2)?, 21);
     let replayed_on_boot = folded_2.load(Ordering::SeqCst);
     assert!(
@@ -312,14 +317,8 @@ fn corrupt_snapshot_bytes_fall_back_cleanly_to_full_replay() -> Result<(), Unhea
 
     let trap = Arc::new(AtomicBool::new(false));
     let view_ref = {
-        let mut h1 = harness_with_snapshots(
-            &memory,
-            &snapshots,
-            digest,
-            &Arc::new(AtomicUsize::new(0)),
-            &trap,
-            settings.clone(),
-        )?;
+        let mut h1 =
+            harness_with_snapshots(&memory, &snapshots, digest, &Arc::new(AtomicUsize::new(0)), &trap, &settings)?;
         let view_ref = deploy_snap_sum(&mut h1, wasm)?;
         seed_bumps(&mut h1, &[10, 20, 30, 40])?;
         assert_eq!(query_total(&mut h1)?, 100);
@@ -331,7 +330,7 @@ fn corrupt_snapshot_bytes_fall_back_cleanly_to_full_replay() -> Result<(), Unhea
     snapshots.replace_latest_bytes(view_ref, vec![0xff, 0x00]);
 
     let folded_2 = Arc::new(AtomicUsize::new(0));
-    let mut h2 = harness_with_snapshots(&memory, &snapshots, digest, &folded_2, &trap, settings)?;
+    let mut h2 = harness_with_snapshots(&memory, &snapshots, digest, &folded_2, &trap, &settings)?;
     assert_eq!(query_total(&mut h2)?, 100);
     assert_eq!(folded_2.load(Ordering::SeqCst), 4);
     Ok(())
@@ -350,14 +349,8 @@ fn stale_entry_digest_falls_back_cleanly_to_full_replay() -> Result<(), Unheard>
 
     let trap = Arc::new(AtomicBool::new(false));
     let view_ref = {
-        let mut h1 = harness_with_snapshots(
-            &memory,
-            &snapshots,
-            digest,
-            &Arc::new(AtomicUsize::new(0)),
-            &trap,
-            settings.clone(),
-        )?;
+        let mut h1 =
+            harness_with_snapshots(&memory, &snapshots, digest, &Arc::new(AtomicUsize::new(0)), &trap, &settings)?;
         let view_ref = deploy_snap_sum(&mut h1, wasm)?;
         seed_bumps(&mut h1, &[5, 5, 5, 5])?;
         assert_eq!(query_total(&mut h1)?, 20);
@@ -370,7 +363,7 @@ fn stale_entry_digest_falls_back_cleanly_to_full_replay() -> Result<(), Unheard>
     snapshots.replace_latest_bytes(view_ref, 9999_u64.to_le_bytes().to_vec());
 
     let folded_2 = Arc::new(AtomicUsize::new(0));
-    let mut h2 = harness_with_snapshots(&memory, &snapshots, digest, &folded_2, &trap, settings)?;
+    let mut h2 = harness_with_snapshots(&memory, &snapshots, digest, &folded_2, &trap, &settings)?;
     assert_eq!(query_total(&mut h2)?, 20);
     assert_eq!(folded_2.load(Ordering::SeqCst), 4);
     Ok(())
@@ -392,7 +385,7 @@ fn oversized_snapshot_is_skipped_without_faulting_the_view() -> Result<(), Unhea
     };
 
     let trap = Arc::new(AtomicBool::new(false));
-    let mut h1 = harness_with_snapshots(&memory, &snapshots, digest, &Arc::new(AtomicUsize::new(0)), &trap, settings)?;
+    let mut h1 = harness_with_snapshots(&memory, &snapshots, digest, &Arc::new(AtomicUsize::new(0)), &trap, &settings)?;
     let view_ref = deploy_snap_sum(&mut h1, wasm)?;
     seed_bumps(&mut h1, &[1, 2, 3, 4])?;
     assert_eq!(query_total(&mut h1)?, 10);
@@ -413,7 +406,7 @@ fn snapshot_trap_faults_the_view_rather_than_continuing_with_tainted_store() -> 
         ReactorSettings { view_catchup_batch_size: 4, view_snapshot_every_entries: 4, ..ReactorSettings::default() };
 
     let trap = Arc::new(AtomicBool::new(true));
-    let mut h1 = harness_with_snapshots(&memory, &snapshots, digest, &Arc::new(AtomicUsize::new(0)), &trap, settings)?;
+    let mut h1 = harness_with_snapshots(&memory, &snapshots, digest, &Arc::new(AtomicUsize::new(0)), &trap, &settings)?;
     let _ = deploy_snap_sum(&mut h1, wasm)?;
     seed_bumps(&mut h1, &[1, 2, 3, 4])?;
     settle(&mut h1);

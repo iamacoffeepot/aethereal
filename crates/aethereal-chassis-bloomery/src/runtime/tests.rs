@@ -354,9 +354,8 @@ mod booting {
         Append, ArtifactRead, Batch, Blob, EntriesRead, Entry, GetHead, HeadBinding, HeadIs, Heads, Journal,
         ReadArtifact, ReadEntries, Ref, Seq, Vault,
     };
-    use aethereal_bloomery_program::{Driver, DriverSettings, Executor, decode};
+    use aethereal_bloomery_program::{Driver, decode};
     use aethereal_bloomery_reactor::Reactors;
-    use aethereal_chassis_headless::WasmExecutor;
     use aethereal_chassis_headless::guest::Runtime;
     use aethereal_data::{Budget, FilePath, Kind, Plain, from_bytes, to_bytes};
     use aethereal_files::{
@@ -369,7 +368,7 @@ mod booting {
     use aethereal_process::Processes;
     use aethereal_render::Renderer;
     use aethereal_substrate::harness::{Harness, Steps, Unheard};
-    use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Inline, Unbuilt};
+    use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Inline, InlineBlocking, Unbuilt};
     use aethereal_tcp::{Tcp, TcpSettings};
     use aethereal_tools::{LogsTool, Toolbox, Tools};
     use aethereal_ui::{BoardReply, CorkBoard, PinName, UnpinScreen};
@@ -536,14 +535,10 @@ mod booting {
         let built = program.build().map_err(|error| Unheard::Program(error.to_string()))?;
         let mut harness = Harness::over(built)?;
         harness.set_wall_time(WallTime::from_millis(started_millis));
-        // The driver's runs are compiled and run by the executor a native host serves it.
-        let executor =
-            WasmExecutor::new(&DriverSettings::default()).map_err(|error| Unheard::Program(error.to_string()))?;
-        let services = Services::none()
-            .with::<dyn Storage>(Arc::new(MemoryCode::default()))
-            .with::<dyn Vault>(vault)
-            .with::<dyn Executor>(Arc::new(executor));
+        let services = Services::none().with::<dyn Storage>(Arc::new(MemoryCode::default())).with::<dyn Vault>(vault);
         Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))));
+        // The compilers' blocking turns run inline between steps, as a browser's do (ADR-0072).
+        Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
 
         Ok(harness)
     }

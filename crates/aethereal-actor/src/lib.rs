@@ -23,8 +23,6 @@ mod blocking;
 mod boundary;
 mod buffer;
 #[cfg(feature = "std")]
-mod compile;
-#[cfg(feature = "std")]
 mod controller;
 mod declared;
 mod decoded;
@@ -89,8 +87,6 @@ pub use boundary::{
     Actors, ActorsReader, ActorsWriter, Children, Proves, Refers, Table, Within, WithinReader, WithinWriter,
 };
 pub use buffer::{Buffer, BufferGroup, Pool, Utf8Buffer, Utf8BufferGroup};
-#[cfg(feature = "std")]
-pub use compile::{CodeCompiled, CompileCode};
 #[cfg(feature = "std")]
 pub use controller::{Controller, Requests};
 pub use declared::{

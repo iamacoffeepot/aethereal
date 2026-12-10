@@ -117,7 +117,7 @@ fn laid_out(run: &WasiRun, macro_host: WasmtimeMacroHost) -> Files {
 }
 
 /// A read-only file of a run, laid out over the bytes the run shares, never a copy of them: a blob's own buffer, as
-/// the job that asked shares it, for as long as the run's world lasts, which the job awaits (ADR-0018).
+/// the turn that asked shares it, for as long as the run's world lasts, which the turn waits on (ADR-0072).
 #[derive(Debug, Clone)]
 struct Artifact(SharedBytes);
 
@@ -179,7 +179,7 @@ fn failed(store: &Store<World>, error: &wasmtime::Error, what: &str) -> (WasiFau
     (reason, halted.detail)
 }
 
-/// The outcome of a run cancelled before it ended: no job awaits it, but its thread delivers what it came to.
+/// The outcome of a run cancelled before it ended: no one waits on it, but its turn answers what it came to.
 pub fn cancelled() -> WasiOutcome {
     fault(WasiFaultReason::ExecutionFailed, text!("the run was cancelled"))
 }

@@ -1,20 +1,21 @@
-//! A version's way through its runner: one-time opening on the compute runner, paged reads of the log folded inline on
-//! the runner's worker thread (reading cited artifacts from the journal), and inline query answering (ADR-0065, §6).
+//! A version's way through its runner: one-time compiling on a compiler of its own, paged reads of the log folded
+//! inline on the runner's worker thread (reading cited artifacts from the journal), and inline query answering
+//! (ADR-0065, §6, ADR-0072).
 
 use super::{
     CompilingView, FetchingView, LoadingViewSnapshot, Order, PagingView, Read, Role, SavingSnapshot,
     SavingViewSnapshot, Slot, SnapshotStoreState, SnapshotSupport, Stage, Told, Version, ViewRunner, Waiting,
 };
+use crate::host::compiler::{CompileViewBundle, ViewBundleCompiled, ViewBundleCompiler, ViewBundleCompilerConfig};
 use crate::host::executor::{LiveFold, LiveQuery, LiveSnapshot, OpenedView, ViewBundleCode, ViewInstance, ViewLimits};
-use crate::host::jobs::{CompileViewBundle, ViewBundleCompiled, unpack};
 use crate::host::mail::{Deploy, ViewQueried};
 use crate::host::settings::ViewSnapshots;
 use crate::host::snapshot::{
     LoadViewSnapshot, SaveViewSnapshot, ViewSnapshotLoaded, ViewSnapshotSaved, entry_fingerprint,
 };
-use crate::host::{cut, put_text};
+use crate::host::{cut, put_text, unpack};
 use crate::{ViewFaultReason, ViewFoldResume, ViewQueryReply, matches_subscriptions};
-use aethereal_actor::{Answered, Fault, Handle, Level, Turn, path};
+use aethereal_actor::{Answered, Bytes, Fault, Handle, Level, Spawn, Turn, path};
 use aethereal_bloomery_journal::{ArtifactRead, EntriesRead, Entry, Journal, ReadArtifact, ReadEntries, Seq};
 use aethereal_data::{Digest, Str, text};
 use alloc::boxed::Box;
@@ -50,12 +51,7 @@ impl ViewRunner {
 
         let generation = self.next;
         self.next += 1;
-        let compile = CompileViewBundle {
-            bundle_digest: deploy.view.bundle.digest(),
-            bundle_wasm: deploy.wasm,
-            most_fault_detail_bytes: self.config.view.most_fault_detail_bytes,
-        };
-        turn.run(&compile, &CompilingView { generation })?;
+        let digest = deploy.view.bundle.digest();
         self.warming = Slot::Held(Box::new(Version {
             view: deploy.view,
             subscribes: deploy.subscribes,
@@ -68,6 +64,40 @@ impl ViewRunner {
             snapshot_support: SnapshotSupport::Unknown,
             saving_snapshot: SavingSnapshot::Idle,
         }));
+
+        self.compile(generation, digest, deploy.wasm, turn)
+    }
+
+    /// Compiles the bundle `wasm`, whose digest is `digest`, of the version `generation` warming, on a compiler of its
+    /// own apart from the steps, which answers once it has: the version fails at once on a host that compiles no view
+    /// bundle, or when the compiler is refused its seat (ADR-0072).
+    fn compile(
+        &mut self,
+        generation: u64,
+        digest: Digest,
+        wasm: Bytes,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(compiler) = &self.compiler else {
+            let detail = text!("the host serves no view executor");
+            return self.fault(Role::Warming, ViewFaultReason::Failed, Seq::ZERO, detail, turn);
+        };
+        let share = turn.resource(compiler)?.share();
+        let kept = turn.keep(share)?;
+        let given = turn.give(kept)?;
+        let key = self.compilers;
+        self.compilers += 1;
+        let config = ViewBundleCompilerConfig { compiler: given };
+        let child = match turn.spawn::<ViewBundleCompiler>(&key, config) {
+            Ok(child) => child,
+            Err(refused) => {
+                let detail = text!("the view bundle's compiler was refused: {refused:?}");
+                return self.fault(Role::Warming, ViewFaultReason::Failed, Seq::ZERO, detail, turn);
+            }
+        };
+        let most_fault_detail_bytes = self.view.most_fault_detail_bytes;
+        let compile = CompileViewBundle { bundle_digest: digest, bundle_wasm: wasm, most_fault_detail_bytes };
+        turn.to(child).ask(&compile, &CompilingView { generation })?;
 
         Ok(())
     }
@@ -97,7 +127,7 @@ impl ViewRunner {
     /// drops the instance, answers that query and all remaining queued queries `Faulted`, and fails the version
     /// immediately.
     fn drain_queries(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let most = usize::try_from(self.config.view.most_fault_detail_bytes).unwrap_or(usize::MAX);
+        let most = usize::try_from(self.view.most_fault_detail_bytes).unwrap_or(usize::MAX);
         let Slot::Held(version) = &mut self.live else {
             return Ok(());
         };
@@ -146,7 +176,7 @@ impl ViewRunner {
 
     /// Asks the journal for the next page of the log for the version `role` names, idle, from where it has folded to.
     fn page(&mut self, role: Role, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let limit = self.config.view.catchup_batch_size;
+        let limit = self.view.catchup_batch_size;
         let Some(version) = self.slot(role) else {
             return Ok(());
         };
@@ -167,8 +197,8 @@ impl ViewRunner {
     /// The limits applied when opening a view instance.
     fn view_limits(&self) -> ViewLimits {
         ViewLimits {
-            fuel_per_call: self.config.view.fuel_limit,
-            memory_limit_bytes: usize::try_from(self.config.view.memory_limit_bytes).unwrap_or(usize::MAX),
+            fuel_per_call: self.view.fuel_limit,
+            memory_limit_bytes: usize::try_from(self.view.memory_limit_bytes).unwrap_or(usize::MAX),
         }
     }
 
@@ -176,7 +206,7 @@ impl ViewRunner {
     /// (or faults it if opening fails).
     fn open_fresh(&mut self, role: Role, code: Handle<ViewBundleCode>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let limits = self.view_limits();
-        let opened = turn.resource(&code)?.open(self.config.name, limits);
+        let opened = turn.resource(&code)?.open(self.name, limits);
         let _ = turn.give(code)?;
         match opened {
             OpenedView::Ready(instance) => {
@@ -192,7 +222,7 @@ impl ViewRunner {
         }
     }
 
-    /// The version `generation`'s one-time bundle compilation on the compute runner was answered: probes the host
+    /// The version `generation`'s one-time bundle compilation on its compiler was answered: probes the host
     /// snapshot store when snapshots are enabled and entries exist, or opens the view directly at `Seq::ZERO`.
     pub(super) fn compiled_view(
         &mut self,
@@ -207,7 +237,7 @@ impl ViewRunner {
             Answered::Yes(ViewBundleCompiled::Ready { code }) => {
                 let code = turn.take(code)?;
                 let reach = self.reach();
-                let ViewSnapshots::Enabled { most_bytes, .. } = self.config.view.snapshots else {
+                let ViewSnapshots::Enabled { most_bytes, .. } = self.view.snapshots else {
                     return self.open_fresh(role, code, turn);
                 };
                 if self.snapshot_store == SnapshotStoreState::Absent || reach == Seq::ZERO {
@@ -221,7 +251,7 @@ impl ViewRunner {
                     view,
                     at_most_seq: reach,
                     most_bytes,
-                    most_fault_detail_bytes: self.config.view.most_fault_detail_bytes,
+                    most_fault_detail_bytes: self.view.most_fault_detail_bytes,
                 };
                 turn.run(&load, &LoadingViewSnapshot { generation })?;
                 if let Some(version) = self.slot(role) {
@@ -254,7 +284,7 @@ impl ViewRunner {
             return Ok(());
         };
         let reach = self.reach();
-        let name = self.config.name;
+        let name = self.name;
         let Some(version) = self.slot(role) else {
             return Ok(());
         };
@@ -337,7 +367,7 @@ impl ViewRunner {
             return Ok(());
         };
         let reach = self.reach();
-        let name = self.config.name;
+        let name = self.name;
         let Some(version) = self.slot(role) else {
             return Ok(());
         };
@@ -417,7 +447,7 @@ impl ViewRunner {
         {
             version.saving_snapshot = SavingSnapshot::Idle;
         }
-        let name = self.config.name;
+        let name = self.name;
         match answered {
             Answered::Yes(ViewSnapshotSaved::Saved) => {
                 self.snapshot_store = SnapshotStoreState::Available;
@@ -504,10 +534,10 @@ impl ViewRunner {
         through_digest: Option<Digest>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let snapshots = self.config.view.snapshots;
+        let snapshots = self.view.snapshots;
         let store_absent = self.snapshot_store == SnapshotStoreState::Absent;
-        let most_detail = self.config.view.most_fault_detail_bytes;
-        let name = self.config.name;
+        let most_detail = self.view.most_fault_detail_bytes;
+        let name = self.name;
 
         let Some(version) = self.slot(role) else {
             let _ = turn.give(instance)?;

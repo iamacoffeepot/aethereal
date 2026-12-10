@@ -17,9 +17,9 @@ fn a_burst_of_queries_is_answered_whole_inline_with_no_compute_jobs() -> Result<
     settle(&mut harness);
 
     jobs.let_go_all();
-    let started = settle(&mut harness);
+    settle(&mut harness);
 
-    assert!(!started.contains(&KindId::of::<CompileViewBundle>()), "{started:?}");
+    assert_eq!(compiles(&mut harness, SUM)?, 1);
     for asked in asked {
         assert_eq!(total_of(&mut harness, asked)?, Some(4));
     }
@@ -76,9 +76,9 @@ fn a_query_that_halts_its_view_fails_it_at_once_answering_the_queries_before_it(
     let after = asking_direct(&mut harness, BRITTLE, &Probe::Read)?;
 
     jobs.let_go_all();
-    let started = settle(&mut harness);
+    settle(&mut harness);
 
-    assert!(!started.contains(&KindId::of::<CompileViewBundle>()), "{started:?}");
+    assert_eq!(compiles(&mut harness, BRITTLE)?, 1);
     assert_eq!(answered::<Totalled>(&mut harness, read)?, Some(Totalled { total: 4 }));
     assert_eq!(queried(&mut harness, crack)?, ViewQueried::Faulted);
     assert_eq!(queried(&mut harness, after)?, ViewQueried::Faulted);
@@ -152,30 +152,23 @@ fn a_reaction_that_suspends_on_reads_closes_with_nothing_logged_as_dropped() -> 
 }
 
 #[test]
-fn an_unanswered_compile_job_preserves_its_reason_in_view_and_reactor_faults() -> Result<(), Unheard> {
-    // Catches `ViewRunner` or `Reactors` discarding `Unanswered` behind a generic string when a compile job does not
-    // finish.
-    let memory = Arc::new(Memory::default());
-    let jobs =
-        Arc::new(Holding::over(&memory, vec![KindId::of::<CompileViewBundle>(), KindId::of::<CompileReactorBundle>()]));
-    let mut harness = running(Arc::clone(&jobs), ReactorSettings::default())?;
-    deploy(&mut harness, &Deployment::default().view(SUM, &views_one()).reactor(Other::<1>::NAME, &reactors_one()))?;
+fn an_unanswered_compile_preserves_its_reason_in_view_and_reactor_faults() -> Result<(), Unheard> {
+    // Catches `ViewRunner` or `Reactors` discarding `Unanswered` behind a generic string when a compiler ends without
+    // answering.
+    let mut harness = fresh()?;
+    let (views, reactors) = (views_panicking(), reactors_panicking());
+    deploy(&mut harness, &Deployment::default().view(SUM, &views).reactor(Other::<3>::NAME, &reactors))?;
     seed(&mut harness, &[Ping { value: 1 }])?;
-    settle(&mut harness);
-    assert_eq!(jobs.count(), 2);
-    jobs.fail_all();
-    harness.step();
-    settle(&mut harness);
 
     let v_faults = view_faults(&mut harness)?;
     assert_eq!(v_faults.len(), 1, "{v_faults:?}");
     assert_eq!(v_faults[0].reason, ViewFaultReason::Failed);
-    assert!(v_faults[0].detail.contains("Faulted"), "expected Unanswered::Faulted, got {:?}", v_faults[0].detail);
+    assert!(v_faults[0].detail.contains("Ended"), "expected Unanswered::Ended, got {:?}", v_faults[0].detail);
 
     let r_faults = reactor_faults(&mut harness)?;
     assert_eq!(r_faults.len(), 1, "{r_faults:?}");
     assert_eq!(r_faults[0].reason, ReactorFaultReason::Failed);
-    assert!(r_faults[0].detail.contains("Faulted"), "expected Unanswered::Faulted, got {:?}", r_faults[0].detail);
+    assert!(r_faults[0].detail.contains("Ended"), "expected Unanswered::Ended, got {:?}", r_faults[0].detail);
 
     Ok(())
 }

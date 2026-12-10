@@ -157,9 +157,9 @@ impl Runners {
     /// (ADR-0011).
     ///
     /// The cap keeps a host of many cores from standing up a compute thread for each: every one is idle but for the
-    /// jobs that compute, each takes its own allocator arenas and caches, and the jobs that would fill them, WASI runs
-    /// among them, run on threads of their capability's own. [`Self::new`] and [`Self::polling_with_stack`] make as
-    /// many threads as their caller asks.
+    /// jobs and blocking turns that compute, and each takes its own allocator arenas and caches. Past the cap, the
+    /// blocking turns that would fill more threads, WASI runs and module compiles among them, wait for one of these.
+    /// [`Self::new`] and [`Self::polling_with_stack`] make as many threads as their caller asks.
     ///
     /// # Panics
     ///

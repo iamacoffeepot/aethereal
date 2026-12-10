@@ -141,22 +141,6 @@ impl<W: Send + 'static> BlockingPool<W> {
         Self::with_state(name, count, || (), move |(): &mut (), item| run(item))
     }
 
-    /// A pool of `count` threads named `{name}-{n}`, each given a stack of `stack_size_bytes` bytes.
-    ///
-    /// # Panics
-    ///
-    /// Panics when the host cannot make a thread.
-    #[cfg(not(target_arch = "wasm32"))]
-    #[must_use]
-    pub fn with_stack(
-        name: &str,
-        count: NonZeroUsize,
-        stack_size_bytes: usize,
-        run: impl Fn(W) + Send + Sync + 'static,
-    ) -> Self {
-        Self::spawn(name, count, Some(stack_size_bytes), || (), move |(): &mut (), item| run(item))
-    }
-
     /// A pool of `count` threads named `{name}-{n}`, each making its own state with `make` as it starts, then taking
     /// queued work and passing it to `run` with that state. The state is the thread's alone, on its own stack, so it
     /// needs no lock and need not be `Send`: it lives from the thread's first work to its last, and is dropped as the
@@ -171,17 +155,11 @@ impl<W: Send + 'static> BlockingPool<W> {
         Make: Fn() -> S + Send + Sync + 'static,
         Run: Fn(&mut S, W) + Send + Sync + 'static,
     {
-        Self::spawn(name, count, None, make, run)
+        Self::spawn(name, count, make, run)
     }
 
-    /// Spawns `count` threads named `{name}-{n}`, sized to `stack_size_bytes` when given, running `run` with `make`.
-    fn spawn<S, Make, Run>(
-        name: &str,
-        count: NonZeroUsize,
-        stack_size_bytes: Option<usize>,
-        make: Make,
-        run: Run,
-    ) -> Self
+    /// Spawns `count` threads named `{name}-{n}`, running `run` with `make`.
+    fn spawn<S, Make, Run>(name: &str, count: NonZeroUsize, make: Make, run: Run) -> Self
     where
         Make: Fn() -> S + Send + Sync + 'static,
         Run: Fn(&mut S, W) + Send + Sync + 'static,
@@ -198,10 +176,7 @@ impl<W: Send + 'static> BlockingPool<W> {
                 let make = Arc::clone(&make);
                 let run = Arc::clone(&run);
                 let thread_name = format!("{name}-{number}");
-                let mut builder = thread::Builder::new().name(thread_name);
-                if let Some(bytes) = stack_size_bytes {
-                    builder = builder.stack_size(bytes);
-                }
+                let builder = thread::Builder::new().name(thread_name);
                 #[allow(clippy::disallowed_methods)] // The native host owns the real threads (ADR-0001).
                 let spawned = builder.spawn(move || {
                     let mut state = make();

@@ -12,14 +12,14 @@ pub use reaction::{
     AskingView, Reaction, ReactionConfig, ReactionFinished, ReadingArtifact, StartReaction, ViewFailed,
 };
 
-use super::executor::ReactorBundleCode;
-use super::jobs::ReactorBundleCompiled;
+use super::compiler::{ReactorBundleCompiled, ReactorBundleCompiler};
+use super::executor::{ReactorBundleCode, ReactorCompiler, ViewCompiler};
 use super::mail::{
     DescribeReactorBundle, DescribeViewBundle, QueryView, ReactorBundleDescribed, ViewBundleDescribed, ViewFaulted,
     ViewQueried, ViewReached, ViewSwapped, ViewWarmed,
 };
 use super::runner::ViewRunner;
-use super::settings::ReactorConfig;
+use super::settings::{ReactorBounds, ReactorConfig};
 use crate::{
     Cursors, Emission, ReactorBundleManifest, ReactorManifest, ReactorName, ReactorRef, ViewBundleManifest, ViewName,
     ViewRef,
@@ -59,7 +59,8 @@ use depths::Depths;
 /// that a reactor subscribes to and has not yet reacted to, tells every view's runner to [`Advance`](super::Advance)
 /// to it, and waits until every view the reactors that react to it read has reached it; then, every view pinned there,
 /// it spawns each reaction as an isolated [`Reaction`] child actor (at most `most_concurrent_reactions` at once),
-/// sharing a bundle compiled once on the compute runner through the host's [`ReactorExecutor`](crate::ReactorExecutor).
+/// sharing a bundle compiled once on a [`ReactorBundleCompiler`] through the host's
+/// [`ReactorExecutor`](crate::ReactorExecutor).
 /// Each [`Reaction`] executes directly on the engine's worker threads, fanning out its reads directly to the journal
 /// and its queries directly to the views' runners, which answer from the state at that entry and no later. A reaction
 /// to an entry whose causal chain re-enters the reactor more than `most_loop_iterations` times or runs deeper than
@@ -78,7 +79,14 @@ use depths::Depths;
 #[derive(Bound)]
 #[kind(name = "bloomery.reactor.reactors")]
 pub struct Reactors {
-    config: ReactorConfig,
+    config: ReactorBounds,
+    /// What compiles views' bundles, a share of which each view's runner keeps: none on a host that compiles none.
+    view_compiler: Option<Handle<ViewCompiler>>,
+    /// What compiles reactors' bundles, a share of which each of its compilers keeps: none on a host that compiles
+    /// none.
+    reactor_compiler: Option<Handle<ReactorCompiler>>,
+    /// The key of the next reactor bundle's compiler it stands up.
+    compilers: u64,
     phase: Phase,
     /// The log's head as the root began, once the journal has answered it: what it folds up to before it runs.
     startup: Startup,
@@ -326,7 +334,7 @@ enum ConfigArtifact {
 /// Compilation state of a reactor bundle cached by digest.
 #[derive(Bound)]
 enum Compiled {
-    /// One compile job is in flight; these reactions spawn once it lands.
+    /// One compile is in flight on a compiler; these reactions spawn once it lands.
     Compiling { waiting: Vec<PendingSpawn> },
     /// Compiled once and shareable into every [`Reaction`] child actor.
     Ready(Handle<ReactorBundleCode>),
@@ -440,7 +448,7 @@ pub struct PagingLog;
 #[kind(name = "bloomery.reactor.appending")]
 pub struct Appending;
 
-/// What the root keeps for a one-time reactor bundle compilation job.
+/// What the root keeps for a one-time reactor bundle compilation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.reactor.compiling")]
 pub struct Compiling {
@@ -468,16 +476,24 @@ pub enum Fetching {
     Config { digest: Digest },
 }
 
-#[actor(depends(Journal), spawns(ViewRunner, Reaction))]
+#[actor(depends(Journal), spawns(ViewRunner, Reaction, ReactorBundleCompiler))]
 impl Reactors {
     /// Listens for the log's advances, asks its head, and subscribes to `Stop`.
-    fn begin(config: ReactorConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+    fn begin(
+        ReactorConfig { bounds, views, reactors }: ReactorConfig,
+        turn: &mut Beginning<'_, Self>,
+    ) -> Result<Self, Fault> {
+        let view_compiler = views.map(|views| turn.take(views)).transpose()?;
+        let reactor_compiler = reactors.map(|reactors| turn.take(reactors)).transpose()?;
         turn.to(path::<Journal>(())).send(&Listen)?;
         turn.to(path::<Journal>(())).ask(&GetHead, &Heading)?;
         turn.subscribe::<Stop>();
 
         Ok(Self {
-            config,
+            config: bounds,
+            view_compiler,
+            reactor_compiler,
+            compilers: 0,
             phase: Phase::Folding,
             startup: Startup::Asking,
             paging: Paging::Idle,

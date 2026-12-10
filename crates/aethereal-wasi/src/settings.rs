@@ -1,4 +1,4 @@
-//! The WASI root's settings, and what it is made from (ADR-0028, ADR-0071).
+//! The WASI root's settings, and the bounds it runs each module within (ADR-0028, ADR-0071).
 
 use crate::WasiLimits;
 use aethereal_data::{Plain, Str, text};
@@ -67,7 +67,7 @@ impl WasiSettings {
     /// # Errors
     ///
     /// [`Unfit`] naming the first bound that is zero, which no run could be held within.
-    pub const fn config(&self) -> Result<WasiConfig, Unfit> {
+    pub const fn bounds(&self) -> Result<WasiBounds, Unfit> {
         if self.most_concurrent_runs == 0 {
             return Err(Unfit::Zero("most_concurrent_runs"));
         }
@@ -81,7 +81,7 @@ impl WasiSettings {
             return Err(Unfit::Zero("most_compiled_modules"));
         }
 
-        Ok(WasiConfig {
+        Ok(WasiBounds {
             most_concurrent_runs: self.most_concurrent_runs,
             most_queued_runs: self.most_queued_runs,
             most_fuel: self.most_fuel,
@@ -93,11 +93,11 @@ impl WasiSettings {
     }
 }
 
-/// What the WASI root is made from: its bounds, and those it runs each module within. How many modules its executor
-/// keeps compiled is its host's.
+/// The WASI root's bounds, and those it runs each module within, as its settings give them. How many modules its
+/// executor keeps compiled is its host's.
 #[derive(Plain, Debug, Clone, Copy, PartialEq, Eq)]
-#[kind(name = "aether.wasi.config")]
-pub struct WasiConfig {
+#[kind(name = "aether.wasi.bounds")]
+pub struct WasiBounds {
     /// The most runs in flight at once.
     pub most_concurrent_runs: u32,
     /// The most requests waiting for a run at once.
@@ -114,7 +114,7 @@ pub struct WasiConfig {
     pub most_output_bytes: u64,
 }
 
-impl WasiConfig {
+impl WasiBounds {
     /// The fuel a run that names none is given: none when the root runs every module unmetered.
     const fn fuel(&self) -> Option<u64> {
         if self.most_fuel == 0 {
@@ -145,7 +145,7 @@ impl WasiConfig {
     /// # Errors
     ///
     /// Why the limits are refused: one past the root's, fuel named of an unmetered root, or a memory of no bytes.
-    pub fn bounds(&self, limits: Option<&WasiLimits>) -> Result<RunBounds, Str> {
+    pub fn resolve(&self, limits: Option<&WasiLimits>) -> Result<RunBounds, Str> {
         let Some(&WasiLimits { fuel, memory_limit_bytes, max_wasm_stack_bytes, most_output_bytes }) = limits else {
             return Ok(RunBounds {
                 fuel: self.fuel(),
@@ -221,13 +221,12 @@ mod tests {
     fn limits_past_the_root_s_are_refused_and_those_within_are_kept() {
         // Catches a request that raises its own fuel, memory, stack, or output past what the host sized its executor
         // for, a memory of no bytes let through, and fuel or output left unnamed given anything but the root's.
-        let config = WasiSettings::default().config().unwrap_or_else(|unfit| panic!("the defaults fit: {unfit}"));
+        let root = WasiSettings::default().bounds().unwrap_or_else(|unfit| panic!("the defaults fit: {unfit}"));
         let asking = |fuel, memory_limit_bytes, max_wasm_stack_bytes, most_output_bytes| {
-            config.bounds(Some(&WasiLimits { fuel, memory_limit_bytes, max_wasm_stack_bytes, most_output_bytes }))
+            root.resolve(Some(&WasiLimits { fuel, memory_limit_bytes, max_wasm_stack_bytes, most_output_bytes }))
         };
-        let (memory, stack, output) =
-            (config.memory_limit_bytes, config.max_wasm_stack_bytes, config.most_output_bytes);
-        assert!(asking(Some(config.most_fuel + 1), memory, stack, None).is_err());
+        let (memory, stack, output) = (root.memory_limit_bytes, root.max_wasm_stack_bytes, root.most_output_bytes);
+        assert!(asking(Some(root.most_fuel + 1), memory, stack, None).is_err());
         assert!(asking(None, memory + 1, stack, None).is_err());
         assert!(asking(None, 0, stack, None).is_err());
         assert!(asking(None, memory, stack + 1, None).is_err());
@@ -237,13 +236,13 @@ mod tests {
             Ok(RunBounds {
                 fuel: Some(7),
                 memory_limit_bytes: 1 << 16,
-                most_stream_bytes: config.most_stream_bytes,
+                most_stream_bytes: root.most_stream_bytes,
                 most_output_bytes: 0,
             })
         );
         let unnamed = asking(None, memory, stack, None);
-        assert_eq!(unnamed.map(|bounds| (bounds.fuel, bounds.most_output_bytes)), Ok((Some(config.most_fuel), output)));
-        assert_eq!(config.bounds(None).map(|bounds| bounds.memory_limit_bytes), Ok(memory));
+        assert_eq!(unnamed.map(|bounds| (bounds.fuel, bounds.most_output_bytes)), Ok((Some(root.most_fuel), output)));
+        assert_eq!(root.resolve(None).map(|bounds| bounds.memory_limit_bytes), Ok(memory));
     }
 
     #[test]
@@ -252,16 +251,16 @@ mod tests {
         // names fuel let through to an executor that compiled no fuel checks, and so ran unbounded while the asker
         // believed it bounded, and a request naming none given anything but no fuel.
         let unmetered = WasiSettings { most_fuel: 0, ..WasiSettings::default() };
-        let config = unmetered.config().unwrap_or_else(|unfit| panic!("an unmetered root fits: {unfit}"));
+        let root = unmetered.bounds().unwrap_or_else(|unfit| panic!("an unmetered root fits: {unfit}"));
         let asking = |fuel| {
-            config.bounds(Some(&WasiLimits {
+            root.resolve(Some(&WasiLimits {
                 fuel,
-                memory_limit_bytes: config.memory_limit_bytes,
-                max_wasm_stack_bytes: config.max_wasm_stack_bytes,
+                memory_limit_bytes: root.memory_limit_bytes,
+                max_wasm_stack_bytes: root.max_wasm_stack_bytes,
                 most_output_bytes: None,
             }))
         };
-        assert_eq!(config.bounds(None).map(|bounds| bounds.fuel), Ok(None));
+        assert_eq!(root.resolve(None).map(|bounds| bounds.fuel), Ok(None));
         assert_eq!(asking(None).map(|bounds| bounds.fuel), Ok(None));
         assert!(asking(Some(1)).is_err());
     }
@@ -274,7 +273,7 @@ mod tests {
         let zero = |change: fn(&mut WasiSettings)| {
             let mut settings = WasiSettings::default();
             change(&mut settings);
-            settings.config()
+            settings.bounds()
         };
         assert_eq!(zero(|settings| settings.most_concurrent_runs = 0), Err(Unfit::Zero("most_concurrent_runs")));
         assert_eq!(zero(|settings| settings.memory_limit_bytes = 0), Err(Unfit::Zero("memory_limit_bytes")));

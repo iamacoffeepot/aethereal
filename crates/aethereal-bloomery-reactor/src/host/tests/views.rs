@@ -24,9 +24,9 @@ fn a_view_folds_only_what_it_subscribes_to_in_batches_and_answers_directly_and_t
         assert_eq!(batch.event(&Bump { by }, Cause::Seed), Ok(()));
     }
     commit(&mut harness, &batch)?;
-    let jobs = settle(&mut harness);
+    settle(&mut harness);
 
-    assert!(!jobs.contains(&KindId::of::<CompileViewBundle>()), "{jobs:?}");
+    assert_eq!(compiles(&mut harness, SUM)?, 1);
     assert_eq!(total(&mut harness)?, Some(15));
     assert_eq!(ask_direct::<Total, Totalled>(&mut harness, SUM, &Total)?.map(|totalled| totalled.total), Some(15));
 
@@ -41,9 +41,9 @@ fn a_fold_that_reads_what_an_entry_cites_is_resumed_with_it() -> Result<(), Unhe
     deploy(&mut harness, &Deployment::default().view(Tally::NAME, &views))?;
 
     commit(&mut harness, &posting(&[2, 3]))?;
-    let jobs = settle(&mut harness);
+    settle(&mut harness);
 
-    assert!(!jobs.contains(&KindId::of::<CompileViewBundle>()), "{jobs:?}");
+    assert_eq!(compiles(&mut harness, Tally::NAME)?, 1);
     assert_eq!(ask::<Totals, Totaled>(&mut harness, Tally::NAME, &Totals)?, Some(Totaled { total: 5, posts: 1 }));
 
     Ok(())

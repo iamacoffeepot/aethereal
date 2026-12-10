@@ -1,19 +1,19 @@
-//! Bytes a run reads, shared rather than copied: a blob's own buffer, shared with the job that refers to it, or bytes
-//! of the run's own, so a run's module, input, and store reach the executor's thread with no copy (ADR-0018, ADR-0071).
+//! Bytes a run reads, shared rather than copied: a blob's own buffer, shared with the turn whose item pins it, or bytes
+//! of the run's own, so a run's module, input, and store reach the executor with no copy (ADR-0071, ADR-0072).
 
 use aethereal_actor::Stored;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::ops::Deref;
 
-/// Bytes a run reads, which nobody changes: a blob's buffer, shared with the job that refers to it, or bytes of their
+/// Bytes a run reads, which nobody changes: a blob's buffer, shared with the turn whose item pins it, or bytes of their
 /// own. Two are equal when their bytes are, whichever holds them.
 #[derive(Debug, Clone)]
 pub enum SharedBytes {
-    /// A blob's buffer, as the engine holds it, shared with the job that refers to it for as long as the run lasts
-    /// (ADR-0018).
+    /// A blob's buffer, as the engine holds it, shared with the turn whose item pins it for as long as the run lasts
+    /// (ADR-0072).
     Stored(Arc<Stored>),
-    /// Bytes of their own, as a job that read no shared buffer hands them.
+    /// Bytes of their own, as a turn that read no shared buffer hands them.
     Owned(Arc<[u8]>),
 }
 

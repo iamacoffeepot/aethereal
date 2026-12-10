@@ -1,6 +1,8 @@
 //! The driver's settings (ADR-0028, ADR-0064).
 
-use aethereal_data::Plain;
+use super::executor::ProgramCompiler;
+use aethereal_actor::Given;
+use aethereal_data::{Bound, Plain};
 use alloc::string::String;
 use core::error::Error;
 use core::fmt;
@@ -60,12 +62,22 @@ impl Default for DriverSettings {
 }
 
 impl DriverSettings {
-    /// What the root is made from: the settings that are its, and not its host's.
+    /// What the root is made from: the settings that are its, and not its host's, and no compiler, which its host
+    /// hands it with [`DriverConfig::with_compiler`].
     ///
     /// # Errors
     ///
     /// [`Unfit`] naming the first bound that is zero, which no run could be held within.
-    pub const fn config(&self) -> Result<DriverConfig, Unfit> {
+    pub fn config(&self) -> Result<DriverConfig, Unfit> {
+        Ok(DriverConfig { bounds: self.bounds()?, compiler: None })
+    }
+
+    /// The bounds the root keeps: the settings that are its, and not its host's.
+    ///
+    /// # Errors
+    ///
+    /// [`Unfit`] naming the first bound that is zero, which no run could be held within.
+    pub const fn bounds(&self) -> Result<DriverBounds, Unfit> {
         if self.most_concurrent_runs == 0 {
             return Err(Unfit::Zero("most_concurrent_runs"));
         }
@@ -88,7 +100,7 @@ impl DriverSettings {
             return Err(Unfit::Zero("most_compiled_bundles"));
         }
 
-        Ok(DriverConfig {
+        Ok(DriverBounds {
             most_concurrent_runs: self.most_concurrent_runs,
             most_suspended_runs: self.most_suspended_runs,
             fuel_per_run: self.fuel_per_run,
@@ -98,11 +110,28 @@ impl DriverSettings {
     }
 }
 
-/// What the driver's root is made from: its bounds, and those it runs each program within. How many bundles its
-/// executor keeps compiled is its host's.
-#[derive(Plain, Debug, Clone, Copy, PartialEq, Eq)]
+/// What the driver's root is made from: its bounds, and the compiler its host hands it, none on a host that compiles
+/// no bundle, where every run faults that it serves no executor (ADR-0010, ADR-0064).
+#[derive(Bound)]
 #[kind(name = "bloomery.program.driver_config")]
 pub struct DriverConfig {
+    pub bounds: DriverBounds,
+    pub compiler: Option<Given<ProgramCompiler>>,
+}
+
+impl DriverConfig {
+    /// The same config, with `compiler` to compile its bundles with.
+    #[must_use]
+    pub fn with_compiler(self, compiler: Given<ProgramCompiler>) -> Self {
+        Self { compiler: Some(compiler), ..self }
+    }
+}
+
+/// The driver's bounds, and those it runs each program within. How many bundles its executor keeps compiled is its
+/// host's.
+#[derive(Plain, Debug, Clone, Copy, PartialEq, Eq)]
+#[kind(name = "bloomery.program.driver_bounds")]
+pub struct DriverBounds {
     /// The most runs in flight at once.
     pub most_concurrent_runs: u32,
     /// The most sampled runs held suspended at once, waiting on their clock or a capability.
@@ -143,7 +172,7 @@ mod tests {
         let zero = |change: fn(&mut DriverSettings)| {
             let mut settings = DriverSettings::default();
             change(&mut settings);
-            settings.config()
+            settings.bounds()
         };
         assert_eq!(zero(|settings| settings.most_concurrent_runs = 0), Err(Unfit::Zero("most_concurrent_runs")));
         assert_eq!(zero(|settings| settings.most_suspended_runs = 0), Err(Unfit::Zero("most_suspended_runs")));

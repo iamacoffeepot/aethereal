@@ -58,7 +58,7 @@ impl Table for Listed {
         self.seat(id)
     }
 
-    fn blob(&self, _: crate::BlobId) -> Option<&crate::Stored> {
+    fn blob(&self, _: crate::BlobId) -> Option<&Stored> {
         None
     }
 

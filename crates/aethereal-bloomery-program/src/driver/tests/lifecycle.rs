@@ -124,6 +124,7 @@ fn recovery_chunks_and_adapts_when_open_requests_exceed_journal_batch_limit() ->
     let mut harness = Harness::of(program)?;
     harness.set_wall_time(NOW);
     Steps::engine(harness.host()).set_jobs(Arc::new(Holding::over(Shared::over(&memory), Vec::new())));
+    Steps::engine(harness.host()).record_jobs();
 
     let called = call(&mut harness, ProgramRef::of::<Double>(bundle_ref), inputs[0].erase())?;
 

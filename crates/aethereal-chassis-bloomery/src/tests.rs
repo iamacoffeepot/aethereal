@@ -120,6 +120,7 @@ impl Bootstrap<Bench> for aethereal_bloomery_journal::Journal {
     }
 }
 
+/// The driver, its bundles compiled by the executor a native host hands it.
 impl Bootstrap<Bench> for aethereal_bloomery_program::Driver {
     const SECTION: &'static str = "driver";
     type Settings = aethereal_bloomery_program::DriverSettings;
@@ -132,7 +133,10 @@ impl Bootstrap<Bench> for aethereal_bloomery_program::Driver {
         cx: &mut Bootstrapping<'_, Bench, Self>,
     ) -> Result<(), Unbuilt> {
         let config = settings.config().map_err(|unfit| Unbuilt::Failed(Box::new(unfit)))?;
-        cx.begin(&(), config)?;
+        let executor = aethereal_chassis_headless::WasmExecutor::new(&settings)
+            .map_err(|unstarted| Unbuilt::Unopened(Box::new(unstarted)))?;
+        let compiler = cx.hand(aethereal_bloomery_program::ProgramCompiler::new(Arc::new(executor)));
+        cx.begin(&(), config.with_compiler(compiler))?;
 
         Ok(())
     }

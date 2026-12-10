@@ -7,10 +7,10 @@ mod run;
 
 pub use run::{CancelRun, ProgramRun, RunConfig, RunFetching, RunFinished, RunLimits, RunRelaying, RunSleeping};
 
-use super::executor::ProgramBundleCode;
-use super::jobs::{Compiling, ProgramBundleCompiled};
+use super::compiler::{Compiling, ProgramBundleCompiled, ProgramBundleCompiler};
+use super::executor::{ProgramBundleCode, ProgramCompiler};
 use super::mail::{BundleDescribed, Call, Called, DescribeBundle, EffectHandler, RegisterCapability};
-use super::settings::DriverConfig;
+use super::settings::{DriverBounds, DriverConfig};
 use crate::{BundleManifest, ClockNow, ClockUntil, FaultReason, Memo, Mode, Pending, Requested};
 use aethereal_actor::{
     ActorRef, Answered, Beginning, Bytes, Ended, Fault, Handle, Held, Later, Level, ProtocolRef, Stop, Turn, Utf8,
@@ -33,7 +33,11 @@ pub(super) fn is_clock(kind_id: KindId) -> bool {
 #[derive(Bound)]
 #[kind(name = "bloomery.program.driver")]
 pub struct Driver {
-    pub(super) config: DriverConfig,
+    pub(super) config: DriverBounds,
+    /// What compiles its bundles, a share of which each of its compilers keeps: none on a host that compiles none.
+    pub(super) compiler: Option<Handle<ProgramCompiler>>,
+    /// The key of the next compiler it stands up.
+    pub(super) compilers: u64,
     pub(super) phase: Phase,
     pub(super) startup: Startup,
     pub(super) paging: Paging,
@@ -138,7 +142,7 @@ impl Declares {
 pub(super) enum Bundle {
     /// Reading the bundle blob from the journal to parse its manifest.
     Loading { describes: Vec<Held<BundleDescribed>>, runs: Vec<Seq> },
-    /// Manifest parsed; compiling once on `Runner::Compute`.
+    /// Manifest parsed; compiling once on a blocking compiler.
     Compiling { manifest: BundleManifest, runs: Vec<Seq> },
     /// Manifest parsed, not yet compiled (only `DescribeBundle` was asked so far).
     Described { manifest: BundleManifest, wasm: Bytes },
@@ -216,15 +220,18 @@ pub enum Fetching {
     Bundle { digest: Digest },
 }
 
-#[actor(depends(Journal), spawns(ProgramRun))]
+#[actor(depends(Journal), spawns(ProgramRun, ProgramBundleCompiler))]
 impl Driver {
-    fn begin(config: DriverConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+    fn begin(DriverConfig { bounds, compiler }: DriverConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        let compiler = compiler.map(|compiler| turn.take(compiler)).transpose()?;
         turn.to(path::<Journal>(())).send(&Listen)?;
         turn.to(path::<Journal>(())).ask(&GetHead, &Heading)?;
         turn.subscribe::<Stop>();
 
         Ok(Self {
-            config,
+            config: bounds,
+            compiler,
+            compilers: 0,
             phase: Phase::CatchingUp { calls: Vec::new() },
             startup: Startup::Asking,
             paging: Paging::Idle,

@@ -9,12 +9,14 @@ use aethereal_bloomery_journal::{
 };
 use aethereal_bloomery_program::section::Declared;
 use aethereal_bloomery_program::{
-    CompiledProgramBundle, EffectCall, ExecutionLimits, ExecutionStep, Executor, Fault, FaultReason, Program,
-    ProgramBundleCode, Requested, ResumeInput, Run, SECTION_NAME, StartRequest, Step, Suspended, SuspendedRun,
-    Transition, unpack,
+    CompiledProgramBundle, Driver, DriverSettings, EffectCall, ExecutionLimits, ExecutionStep, Executor, Fault,
+    FaultReason, Program, ProgramBundleCode, ProgramCompiler, Requested, ResumeInput, Run, SECTION_NAME, StartRequest,
+    Step, Suspended, SuspendedRun, Transition, unpack,
 };
 use aethereal_data::{Budget, Digest, Encode, EncodeError, Kind, Plain, Str, from_bytes, text, to_bytes};
+use aethereal_substrate::InlineBlocking;
 use aethereal_substrate::harness::{Bench, Harness, Jobbed, Steps, Unheard};
+use std::sync::Arc;
 
 /// The effect a program of a bundle asks under a forged kind, read from what it was started on: what lets a test
 /// relay to a handler a call the program's own environment would not write. None runs the program as it is.
@@ -141,16 +143,37 @@ impl Executor for Replaying {
     }
 }
 
-/// Settles the engine until no step hands out a job: so each job run inline, and all that follows from its answer,
-/// has run.
+/// Adds the driver, with the default settings, its bundles compiled by a [`Replaying`] executor of `programs` on
+/// compilers whose blocking turns run inline between steps, as a browser's do (ADR-0072).
+///
+/// # Errors
+///
+/// Why the driver was refused as it began.
+pub fn add_driver(harness: &mut Harness<Bench>, programs: &'static Programs) -> Result<(), Unheard> {
+    let Ok(config) = DriverSettings::default().config() else {
+        panic!("the default settings fit a driver");
+    };
+    let engine = Steps::engine(harness.host());
+    engine.set_blocking(Arc::new(InlineBlocking));
+    let compiler = engine.hand(ProgramCompiler::new(Arc::new(Replaying(programs))));
+
+    harness.add_root::<Driver>(&(), config.with_compiler(compiler))
+}
+
+/// Settles the engine until no step hands out a job or brings in a blocking turn: so each job and each blocking turn
+/// run inline, and all that follows from its answer, has run. Each finishes into the engine's feed, which only the
+/// next step brings, so it steps once more past each settle, until that step hands out nothing, brings in nothing, and
+/// leaves nothing to run.
 pub fn settle(harness: &mut Harness<Bench>) {
     loop {
         harness.settle();
-        let started = Steps::engine(harness.host())
-            .take_jobbed()
-            .into_iter()
-            .any(|jobbed| matches!(jobbed, Jobbed::Started { .. }));
-        if !started {
+        let flying = Steps::engine(harness.host()).blocking_in_flight().len();
+        harness.step();
+        let engine = Steps::engine(harness.host());
+        let started = engine.take_jobbed().into_iter().any(|jobbed| matches!(jobbed, Jobbed::Started { .. }));
+        let is_still = engine.is_idle() && engine.blocking_in_flight().len() == flying;
+
+        if !started && is_still {
             return;
         }
     }

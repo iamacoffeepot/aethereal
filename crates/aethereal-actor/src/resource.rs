@@ -571,14 +571,27 @@ impl Resources {
     /// Takes out what arrived for the actor with mail it never handled, each with the actor that gave it: for the
     /// engine, as the actor leaves its seat. What it owns stays, and is dropped with it.
     pub(crate) fn take_arriving(&mut self) -> Vec<(Seated, Kept)> {
+        self.take_arriving_with(|_| true)
+    }
+
+    /// Takes out what arrived for the actor with the mail `mail`, each with the actor that gave it: for a blocking
+    /// actor's stand-in, which carries what came with an item to the turn that handles it, apart from the steps, and
+    /// takes back what that turn did not take (ADR-0010, ADR-0072).
+    pub(crate) fn take_arriving_for(&mut self, mail: MailId) -> Vec<(Seated, Kept)> {
+        self.take_arriving_with(|with| with == mail)
+    }
+
+    /// Takes out what arrived for the actor with mail `taken` picks, each with the actor that gave it, in the order it
+    /// arrived. What it owns stays.
+    fn take_arriving_with(&mut self, taken: impl Fn(MailId) -> bool) -> Vec<(Seated, Kept)> {
         let mut arriving = Vec::new();
         let Some(held) = self.held() else {
             return arriving;
         };
         let mut index = 0;
         while index < held.len() {
-            let is_arriving = matches!(held[index], Keep::Arriving { .. });
-            if is_arriving {
+            let is_taken = matches!(held[index], Keep::Arriving { mail, .. } if taken(mail));
+            if is_taken {
                 if let Keep::Arriving { by, kept, .. } = held.remove(index) {
                     arriving.push((by, kept));
                 }

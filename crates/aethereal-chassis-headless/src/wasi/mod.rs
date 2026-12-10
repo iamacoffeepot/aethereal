@@ -1,6 +1,6 @@
 //! The native host's WASI executor: `wasi_snapshot_preview1` modules compiled once with Wasmtime and run with every
-//! call answered in memory by `sabi-wasi`, served to the WASI root's jobs as its [`WasiExecutor`] (ADR-0034,
-//! ADR-0071).
+//! call answered in memory by `sabi-wasi`, handed to the WASI root as its [`WasiExecutor`], each run on the blocking
+//! turn of one of its workers (ADR-0071, ADR-0072).
 
 mod macro_host;
 mod module;
@@ -8,19 +8,16 @@ mod run;
 
 pub use crate::wasm::{MOST_CACHED_MODULES, default_wasm_cache_dir as default_wasi_cache_dir};
 
-use crate::Headless;
-use crate::blocking::{BlockingPool, Deliver, Lost, Oneshot};
 use crate::jobs::MIN_JOB_STACK_BYTES;
 use crate::wasm::{
     DiskCache, EpochCanceller, Epochs, Modules, Unstarted, memory_bound, throughput_engine, wasm_stack_bound,
     worker_stack,
 };
-use aethereal_actor::Service;
+use crate::{Headless, WorkerStack};
+use aethereal_actor::Cancels;
 use aethereal_data::text;
 use aethereal_substrate::{Bootstrap, Bootstrapping, Serves, Unbuilt};
-use aethereal_wasi::{
-    Wasi, WasiExecutor, WasiFaultReason, WasiOutcome, WasiRun, WasiRunning, WasiSettings, begin_wasi,
-};
+use aethereal_wasi::{Wasi, WasiExecutor, WasiFaultReason, WasiOutcome, WasiRun, WasiSettings, begin_wasi};
 use run::World;
 use std::num::NonZeroUsize;
 use std::panic::{self, AssertUnwindSafe};
@@ -52,10 +49,10 @@ impl Bootstrap<Headless> for Wasi {
 }
 
 /// The WASI root's bootstrap on a native host, whichever it is: its runs executed by a [`WasmWasiExecutor`] made from
-/// its settings, keeping what it compiles in their `cache_dir` when they name one, served to the host for its runners,
-/// and the root begun (ADR-0029, ADR-0071). Each run is compiled and run on one of the executor's own threads, deep
-/// enough for the WebAssembly stack the settings allow, so the host's workers and job threads keep their own stacks.
-/// The headless host's bootstrap is this, and the desktop's.
+/// its settings, keeping what it compiles in their `cache_dir` when they name one, handed to the root, and the root
+/// begun (ADR-0029, ADR-0071). Each run is compiled and run on its worker's blocking turn, on a thread of the host's
+/// blocking crew, which it asks for stacks deep enough for the WebAssembly stack its settings allow. The headless
+/// host's bootstrap is this, and the desktop's.
 ///
 /// # Errors
 ///
@@ -63,10 +60,11 @@ impl Bootstrap<Headless> for Wasi {
 /// and [`Unbuilt::Refused`] when the root was refused as it began.
 pub fn bootstrap_wasi<H>(settings: &WasiSettings, cx: &mut Bootstrapping<'_, H, Wasi>) -> Result<(), Unbuilt>
 where
-    H: Serves<Service<dyn WasiExecutor>>,
+    H: Serves<WorkerStack>,
 {
     let executor = WasmWasiExecutor::made(settings, DiskCache::named(&settings.cache_dir))
         .map_err(|unstarted| Unbuilt::Unopened(Box::new(unstarted)))?;
+    cx.serve(worker_stack(settings.max_wasm_stack_bytes));
 
     begin_wasi(settings, Arc::new(executor), cx)
 }
@@ -75,23 +73,18 @@ where
 /// digest, and, when made [`with_cache_dir`](Self::with_cache_dir), kept compiled on disk for the next executor, and
 /// runs each request in a store of its own.
 ///
-/// Every module is compiled, loaded, and run on a pool of threads of the executor's own, `aethereal-wasi-run-{n}`, one
-/// for each run the settings let be in flight at once, each deep enough for the WebAssembly stack they allow and for
-/// Cranelift: the job that asked only awaits the run, so no thread the host computes or waits on is held while it runs,
-/// and no thread is made for a run.
+/// Every module is compiled, loaded, and run on the thread that calls [`run`](WasiExecutor::run): a worker's blocking
+/// turn, on a thread of the host's blocking crew, which the bootstrap asks for stacks deep enough for the WebAssembly
+/// stack the settings allow and for Cranelift. No thread is the executor's own, and none the steps run on is held
+/// while a module runs.
 ///
-/// A run whose job lets its future go before it ends, as a stopped job's is, is cancelled: its engine's epoch moves,
-/// and the run unwinds at its next loop head or call, handing its thread and its pooled slot to the next; a run not
-/// yet begun is never begun. Nothing ticks the epoch otherwise, so a run that is not cancelled is never woken.
+/// A run whose turn is asked to stop, by its worker's parent, its deadline, or its worker's end, is cancelled: its
+/// engine's epoch moves, and the run unwinds at its next loop head or call, handing its thread and its pooled slot to
+/// the next; a run asked to stop before it began is never begun. Nothing ticks the epoch otherwise, so a run that is
+/// not cancelled is never woken.
 pub struct WasmWasiExecutor {
-    /// The threads each run is compiled and run on. Dropping the executor joins them once each has finished its run.
-    runs: BlockingPool<Running>,
-    /// The engine every run's store is made on, whose epoch a cancel moves.
-    engine: Engine,
+    shared: Arc<Shared>,
 }
-
-/// A run handed to a thread of the executor: what to run, what cancels it, and where its outcome goes.
-type Running = (WasiRun, EpochCanceller, Deliver<WasiOutcome>);
 
 /// What every thread of an executor compiles and runs with: the runs' engine, its linker, the modules it compiled, and
 /// the proc-macro programs its runs' macro hosts compiled on an engine of their own, shared by the threads that run at
@@ -113,7 +106,7 @@ struct Shared {
     /// executor is made, and shared with the host's other executors, each module under its own engine's key.
     disk: Option<DiskCache>,
     most_memory_bytes: usize,
-    /// How deep each thread a run or a proc-macro program runs on is.
+    /// How deep each thread a proc-macro program runs on is.
     stack_bytes: usize,
 }
 
@@ -150,18 +143,13 @@ impl Shared {
 
 impl WasmWasiExecutor {
     /// An executor sized from `settings`: each memory of at most `memory_limit_bytes`, each run's WebAssembly stack
-    /// `max_wasm_stack_bytes` deep, room for `most_compiled_modules` modules, `most_concurrent_runs` threads to run
-    /// them on, and fuel compiled into each module only when `most_fuel` is not 0, on a throughput engine of its own
-    /// whose pool holds `most_concurrent_runs` instances on a 64-bit host, and as many again on the sibling engine its
-    /// runs' proc-macro programs run on.
+    /// `max_wasm_stack_bytes` deep, room for `most_compiled_modules` modules, and fuel compiled into each module only
+    /// when `most_fuel` is not 0, on a throughput engine of its own whose pool holds `most_concurrent_runs` instances
+    /// on a 64-bit host, and as many again on the sibling engine its runs' proc-macro programs run on.
     ///
     /// # Errors
     ///
     /// [`Unstarted`] when Wasmtime cannot make the engine, or its linker.
-    ///
-    /// # Panics
-    ///
-    /// Panics when the host cannot make a thread.
     pub fn new(settings: &WasiSettings) -> Result<Self, Unstarted> {
         Self::made(settings, None)
     }
@@ -175,10 +163,6 @@ impl WasmWasiExecutor {
     /// # Errors
     ///
     /// [`Unstarted`] when Wasmtime cannot make the engine, or its linker.
-    ///
-    /// # Panics
-    ///
-    /// Panics when the host cannot make a thread.
     pub fn with_cache_dir(settings: &WasiSettings, dir: PathBuf) -> Result<Self, Unstarted> {
         Self::made(settings, Some(DiskCache::new(dir)))
     }
@@ -203,7 +187,7 @@ impl WasmWasiExecutor {
         // before Wasmtime traps, and for Cranelift compiling a large module, as a job's compute thread is.
         let stack_bytes = worker_stack(settings.max_wasm_stack_bytes).min_bytes().max(MIN_JOB_STACK_BYTES);
         let shared = Arc::new(Shared {
-            engine: engine.clone(),
+            engine,
             macro_engine,
             linker,
             modules: Modules::new(most_modules),
@@ -212,83 +196,30 @@ impl WasmWasiExecutor {
             most_memory_bytes,
             stack_bytes,
         });
-        let threads = usize::try_from(settings.most_concurrent_runs).ok().and_then(NonZeroUsize::new);
-        let runs = BlockingPool::with_stack(
-            "aethereal-wasi-run",
-            threads.unwrap_or(NonZeroUsize::MIN),
-            stack_bytes,
-            move |(run, canceller, done): Running| {
-                // A run cancelled while it waited for a thread is never begun: its job no longer awaits it.
-                if canceller.is_cancelled() {
-                    return done.deliver(run::cancelled());
-                }
 
-                // A run that panics answers its job as failed, and leaves its thread to take the next.
-                let ran = panic::catch_unwind(AssertUnwindSafe(|| shared.run(&run, &canceller)));
-                let outcome = ran.unwrap_or_else(|_| WasiOutcome::Fault {
-                    reason: WasiFaultReason::ExecutionFailed,
-                    detail: text!("the run panicked"),
-                });
-                done.deliver(outcome);
-            },
-        );
-
-        Ok(Self { runs, engine })
+        Ok(Self { shared })
     }
 }
 
 impl WasiExecutor for WasmWasiExecutor {
-    /// Hands `run` to a thread of the executor, and answers its outcome once it ends. Dropping the future before then
-    /// cancels the run.
-    fn run(&self, run: WasiRun) -> WasiRunning<'_> {
-        let (done, asked) = Oneshot::pair();
-        let canceller = EpochCanceller::new(&self.engine);
-        let awaiting = CancelOnDrop::armed(canceller.clone());
-        self.runs.submit((run, canceller, done));
-
-        Box::pin(async move {
-            let outcome = asked.await.unwrap_or_else(|Lost| WasiOutcome::Fault {
-                reason: WasiFaultReason::ExecutionFailed,
-                detail: text!("the run's thread stopped before it ended"),
-            });
-            awaiting.disarm();
-            outcome
-        })
-    }
-}
-
-/// What a run's future holds while it awaits the run: dropped armed, as the future is when its job lets it go before
-/// the run ends, it cancels the run; disarmed once the run's outcome is in, it moves no epoch.
-struct CancelOnDrop {
-    canceller: EpochCanceller,
-    guarding: Guarding,
-}
-
-/// Whether a [`CancelOnDrop`] cancels its run as it drops.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Guarding {
-    /// The run's outcome is not in: dropping cancels the run.
-    Armed,
-    /// The run's outcome is in: dropping does nothing.
-    Disarmed,
-}
-
-impl CancelOnDrop {
-    /// A guard that cancels `canceller`'s run as it drops, unless disarmed first.
-    const fn armed(canceller: EpochCanceller) -> Self {
-        Self { canceller, guarding: Guarding::Armed }
-    }
-
-    /// Lets the guard go without cancelling its run, whose outcome is in.
-    fn disarm(mut self) {
-        self.guarding = Guarding::Disarmed;
-    }
-}
-
-impl Drop for CancelOnDrop {
-    fn drop(&mut self) {
-        if self.guarding == Guarding::Armed {
-            self.canceller.cancel();
+    /// Runs `run` to its end on this thread, or until `cancel` asks it to stop, and answers what it came to.
+    fn run(&self, run: WasiRun, cancel: Option<&dyn Cancels>) -> WasiOutcome {
+        let canceller = EpochCanceller::new(&self.shared.engine);
+        if let Some(cancel) = cancel {
+            let stopping = canceller.clone();
+            cancel.on_cancel(Box::new(move || stopping.cancel()));
         }
+
+        // A run asked to stop before it began is never begun: the hook ran as it was registered.
+        if canceller.is_cancelled() {
+            return run::cancelled();
+        }
+
+        // A run that panics answers as failed, and leaves its thread to take the next turn.
+        let ran = panic::catch_unwind(AssertUnwindSafe(|| self.shared.run(&run, &canceller)));
+        ran.unwrap_or_else(|_| WasiOutcome::Fault {
+            reason: WasiFaultReason::ExecutionFailed,
+            detail: text!("the run panicked"),
+        })
     }
 }

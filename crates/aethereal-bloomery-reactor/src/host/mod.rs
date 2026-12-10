@@ -1,8 +1,9 @@
-//! The host's side of views and reactors: the executors its host serves, the root that deploys and runs them over the
-//! journal, the runner beneath it that keeps each view, their jobs, and their mail (ADR-0065, §1, §6).
+//! The host's side of views and reactors: the executors its host hands in, the root that deploys and runs them over the
+//! journal, the runner beneath it that keeps each view, the compilers beneath them, and their mail (ADR-0065, §1, §6,
+//! ADR-0072).
 
+mod compiler;
 mod executor;
-mod jobs;
 mod mail;
 mod root;
 mod runner;
@@ -12,14 +13,18 @@ mod snapshot;
 mod tests;
 
 use aethereal_actor::{Actor, Refused, Turn, Utf8};
-use aethereal_data::Str;
+use aethereal_bloomery_journal::framing::BYTES_PER_WRITTEN;
+use aethereal_data::{Budget, DecodeError, Plain, Str, from_bytes};
 
+pub use compiler::{
+    CompileReactorBundle, CompileViewBundle, ReactorBundleCompiled, ReactorBundleCompiler, ReactorBundleCompilerConfig,
+    ViewBundleCompiled, ViewBundleCompiler, ViewBundleCompilerConfig,
+};
 pub use executor::{
     CompiledReactorBundle, CompiledViewBundle, InPlaceReactionStep, LiveFold, LiveQuery, LiveSnapshot, LiveView,
-    OpenedView, ReactionLimits, ReactorBundleCode, ReactorExecutionStep, ReactorExecutor, ReactorNeed,
-    SuspendedReaction, SuspendedReactor, ViewBundleCode, ViewExecutor, ViewInstance, ViewLimits,
+    OpenedView, ReactionLimits, ReactorBundleCode, ReactorCompiler, ReactorExecutionStep, ReactorExecutor, ReactorNeed,
+    SuspendedReaction, SuspendedReactor, ViewBundleCode, ViewCompiler, ViewExecutor, ViewInstance, ViewLimits,
 };
-pub use jobs::{CompileReactorBundle, CompileViewBundle, ReactorBundleCompiled, ViewBundleCompiled};
 pub use mail::{
     Advance, Deploy, DescribeReactorBundle, DescribeViewBundle, QueryView, ReactorBundleDescribed, Retire, Swap,
     ViewBundleDescribed, ViewFaulted, ViewQueried, ViewReached, ViewSwapped, ViewWarmed,
@@ -31,7 +36,7 @@ pub use root::{
 pub use runner::{
     CompilingView, FetchingView, LoadingViewSnapshot, PagingView, SavingViewSnapshot, ViewRunner, ViewRunnerConfig,
 };
-pub use settings::{ReactorConfig, ReactorSettings, Unfit, ViewConfig, ViewSnapshots};
+pub use settings::{ReactorBounds, ReactorConfig, ReactorSettings, Unfit, ViewConfig, ViewSnapshots};
 pub use snapshot::{
     LoadViewSnapshot, SaveViewSnapshot, SnapshotLoading, SnapshotSaving, StoredViewSnapshot, ViewSnapshotLoaded,
     ViewSnapshotSaved, ViewSnapshotStore, entry_fingerprint,
@@ -44,6 +49,11 @@ fn cut(detail: Str, most_bytes: usize) -> Str {
     }
 
     detail.slice(0..detail.floor_char_boundary(most_bytes))
+}
+
+/// The `T` that the plain bytes `bytes` hold, within the budget a value read back from its bytes is allowed.
+fn unpack<T: Plain>(bytes: &[u8]) -> Result<T, DecodeError> {
+    from_bytes::<T>(bytes, &mut Budget::new(bytes.len().saturating_mul(BYTES_PER_WRITTEN)))
 }
 
 /// `text` put as a [`Utf8`] blob, written once into a buffer of the actor's pool.

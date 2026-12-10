@@ -10,6 +10,7 @@ use super::super::route::{Lists, Ran};
 use super::super::since::Sees;
 use super::super::{Holding, Reading, Room, SLICE_EVERY, Work, item_kind};
 use super::{Origin, Slice, tied};
+use crate::stream::Handed;
 use crate::{Clock, State, lives};
 use aethereal_actor::{Asked, Chain, Holds, PinSource, Preparing, Reads, Seated, Turning, Unanswered};
 use std::mem;
@@ -129,7 +130,7 @@ impl Reading<'_> {
                         let (item, context) = batch::read(handed, self, carried, &pins, answering);
                         // The item sits one above what the turn sends in its chain.
                         let chain = Chain { root: context.root, depth: context.depth - 1 };
-                        let turning = Turning::new(
+                        let mut turning = Turning::new(
                             me,
                             &seat.path,
                             seat.above,
@@ -144,6 +145,9 @@ impl Reading<'_> {
                             tie,
                             handed.due(),
                         );
+                        if let Handed::Mail { id, .. } = handed {
+                            turning = turning.with_mail(id);
+                        }
                         #[cfg(any(test, feature = "harness"))]
                         let noted = self.recording.note(&item, me, source, tie, chain.depth, self.read_limit);
                         let mut outcome = actor.turn(item, turning);

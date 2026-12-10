@@ -1,9 +1,11 @@
-//! Defaults: the modules a system ships, compiled off the step thread and published only for the kinds that have no
+//! Defaults: the modules a system ships, compiled apart from the steps and published only for the kinds that have no
 //! head (ADR-0054).
 
-use super::{CompilingDefaults, CompilingModule, CompilingStart, Defaulting, Deferred, Library, Reading, Stage};
+use super::{
+    CodeCompiled, CompilingDefaults, CompilingModule, CompilingStart, Defaulting, Deferred, Library, Reading, Stage,
+};
 use crate::{Defaulted, Defaults};
-use aethereal_actor::{Answered, Bytes, CodeCompiled, CompileCode, CompiledCode, Fault, Handle, Level, Reply, Turn};
+use aethereal_actor::{Answered, Bytes, CompiledCode, Fault, Handle, Level, Reply, Turn};
 use aethereal_data::KindName;
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
@@ -31,7 +33,7 @@ impl Library {
                     return Ok(Reply::Now(Defaulted::Taken { published: 0, kept: 0 }));
                 }
                 let (held, later) = turn.hold();
-                self.start_defaults(Deferred { held, modules }, Vec::new(), turn)?;
+                self.enqueue_defaults(vec![Deferred { held, modules }], turn)?;
                 return Ok(Reply::Later(later));
             }
         };
@@ -42,7 +44,8 @@ impl Library {
     }
 
     /// Takes `deferred` in arrival order once `Code` has opened: empty requests are answered at once, and the first
-    /// non-empty one starts compiling with the rest queued behind it.
+    /// non-empty one starts compiling with the rest queued behind it, each module on a compiler of its own. One whose
+    /// compiler is refused its seat is answered that its module is unfit, and the next is taken.
     pub(super) fn enqueue_defaults(&mut self, deferred: Vec<Deferred>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let mut iter = deferred.into_iter();
         while let Some(next) = iter.next() {
@@ -50,14 +53,26 @@ impl Library {
                 turn.answer(next.held, &Defaulted::Taken { published: 0, kept: 0 })?;
                 continue;
             }
-            let rest: Vec<Deferred> = iter.collect();
-            return self.start_defaults(next, rest, turn);
+            let number = self.next_number();
+            let compiling = |place| CompilingModule::Defaulting { number, place };
+            match self.compile_all(&next.modules, compiling, turn)? {
+                Ok(compilers) => {
+                    let Deferred { held, modules } = next;
+                    let active = CompilingDefaults { number, held, modules, compilers, compiled: BTreeMap::new() };
+                    self.defaulting = Defaulting::Compiling { active, queued: iter.collect() };
+                    return Ok(());
+                }
+                Err((place, refused)) => {
+                    turn.log(Level::Error, format_args!("default {place} could not be compiled: {refused:?}"));
+                    turn.answer(next.held, &Defaulted::Unfit { module: place })?;
+                }
+            }
         }
 
         Ok(())
     }
 
-    /// The module at `place` in the defaults batch `number`, compiled off the step thread: once every module of the
+    /// The module at `place` in the defaults batch `number`, compiled apart from the steps: once every module of the
     /// batch has compiled, all are committed and published. One that fails cancels the rest, discards what compiled,
     /// answers `Defaulted::Unfit`, and starts the next queued defaults batch.
     pub(super) fn compiled_for_defaults(
@@ -73,7 +88,7 @@ impl Library {
         if active.number != number {
             return Ok(());
         }
-        active.jobs.remove(&place);
+        active.compilers.remove(&place);
         let why = match answered {
             Answered::Yes(CodeCompiled::Compiled { compiled }) => {
                 let handle = turn.take(compiled)?;
@@ -93,37 +108,17 @@ impl Library {
                 return self.enqueue_defaults(queued, turn);
             }
             Answered::Yes(CodeCompiled::Unfit { why }) => format!("is no module this engine runs: {why:?}"),
+            Answered::Yes(CodeCompiled::Stopped) => String::from("was not compiled, its compiler stopped"),
             Answered::No(why) => format!("could not be compiled: {why:?}"),
         };
         let Defaulting::Compiling { active, queued } = mem::replace(&mut self.defaulting, Defaulting::Idle) else {
             return Ok(());
         };
-        Self::cancel_and_discard(active.jobs, active.compiled, turn)?;
+        Self::cancel_and_discard(active.compilers, active.compiled, turn)?;
         turn.log(Level::Error, format_args!("default {place} {why}"));
         turn.answer(active.held, &Defaulted::Unfit { module: place })?;
 
         self.enqueue_defaults(queued, turn)
-    }
-
-    /// Launches compile jobs for every module of `first`, keeping `queued` behind it in arrival order.
-    fn start_defaults(
-        &mut self,
-        first: Deferred,
-        queued: Vec<Deferred>,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        let number = self.next_number();
-        let mut jobs = BTreeMap::new();
-        for (place, module) in (0..).zip(&first.modules) {
-            let job =
-                turn.run(&CompileCode { code: module.clone() }, &CompilingModule::Defaulting { number, place })?;
-            jobs.insert(place, job);
-        }
-        let active =
-            CompilingDefaults { number, held: first.held, modules: first.modules, jobs, compiled: BTreeMap::new() };
-        self.defaulting = Defaulting::Compiling { active, queued };
-
-        Ok(())
     }
 
     /// Commits every compiled module of `modules` and takes them as defaults, all or none: the modules none of whose
