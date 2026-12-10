@@ -108,7 +108,7 @@ impl BuildDriver {
                 }
                 Ok(Prepared::Busy) => index += 1,
                 Ok(Prepared::Run { module, input, closure }) => {
-                    let Some(module) = self.modules.get(&module).cloned() else {
+                    let Some(module) = self.toolchain.module(module).cloned() else {
                         let failure = building.failure(None, text!("the program {module} was not read"));
                         return self.fail_building(failure, turn);
                     };

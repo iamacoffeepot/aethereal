@@ -42,7 +42,7 @@ pub use fold::{BuildMemo, BuildProgress, BuildRecord, BuildStatus, CachedStep, F
 #[cfg(feature = "host")]
 pub use host::{BuildDriver, BuildDriverSettings, Unfit};
 pub use lay::{LaidBase, lay_base};
-pub use load::{Artifact, Gathered, Ready, gather};
+pub use load::{Artifact, Gathered, Modules, Ready, gather};
 pub use plan::{Advanced, Compiled, Crate, CrateStage, Failure, Inputs, Outcome, Plan, Programs, Step, Unit};
 pub use vocabulary::{
     BaseLayer, BuildCompleted, BuildFailed, BuildGraph, BuildRequested, BuildStage, CrateDep, CrateNode, CrateType,

@@ -6,6 +6,7 @@ mod follow;
 mod gather;
 mod record;
 mod steps;
+mod toolchain;
 
 use crate::host::BuildDriverSettings;
 use crate::{Artifact, BuildMemo, BuildProgress, BuildRequested, Plan, SabiBlob, Step};
@@ -19,6 +20,7 @@ use record::Commit;
 use std::boxed::Box;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::vec::Vec;
+use toolchain::ToolchainCache;
 
 /// What the driver keeps for its ask of the log's head as it begins: nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -166,7 +168,8 @@ impl Building {
 /// the one before it ends: its toolchain, base layer, graph, and sources are read from the journal, and its plan's steps
 /// handed out as they are ready, each taken from the memo when a run of its module on its input is recorded there and
 /// otherwise run, up to `most_concurrent_steps` at once, laid out with exactly its input's closure. What a build read of
-/// its base layer is kept for the next build over the same one, which reads none of it from the journal again.
+/// its toolchain and base layer is kept for the next build over the same ones, which reads none of it from the journal
+/// again.
 #[derive(Bound, Bootstrap)]
 #[kind(name = "bloomery.build")]
 pub struct BuildDriver {
@@ -179,8 +182,9 @@ pub struct BuildDriver {
     lane: Lane<Commit>,
     queue: VecDeque<Queued>,
     active: Active,
-    /// The active toolchain's programs, by the BLAKE3 hash of each `.wasm`, reused across builds of the same toolchain.
-    modules: BTreeMap<Digest, Bytes>,
+    /// The latest build's toolchain, its programs put in the engine, handed to each later build over it, which reads
+    /// none of it from the journal again.
+    toolchain: ToolchainCache,
     /// The artifacts of the latest build's base layer read so far, handed to each later build over it.
     base: BaseCache,
 }

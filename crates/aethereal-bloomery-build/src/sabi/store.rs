@@ -11,13 +11,52 @@ use alloc::vec;
 use alloc::vec::Vec;
 use sabi_contracts::{Kind, citations, frame, unframe};
 
+/// What a framed artifact cites, read once as it enters a store: an artifact is named by its bytes' digest, so what it
+/// cites never changes, and no closure walked through it reads its bytes again.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.build.cited")]
+enum Cited {
+    /// The Sabi digest of each artifact it references, in the order it cites them.
+    Walked(Arc<[Digest]>),
+    /// Why it cannot be walked: it breaks Sabi's contract, which a closure through it answers.
+    Unwalkable(Str),
+}
+
+/// A framed artifact in memory, with what it cites.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.build.framed")]
+pub struct Framed {
+    bytes: Arc<[u8]>,
+    cited: Cited,
+}
+
+impl Framed {
+    /// `bytes`, with what they cite read from them.
+    #[must_use]
+    pub fn new(bytes: Arc<[u8]>) -> Self {
+        let cited = match citations(&bytes) {
+            Ok(cited) => Cited::Walked(cited.into_iter().map(|reference| from_sabi(reference.digest)).collect()),
+            Err(error) => Cited::Unwalkable(text!("{error:?}")),
+        };
+
+        Self { bytes, cited }
+    }
+
+    /// Its framed bytes.
+    #[must_use]
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
 /// Where an artifact's framed bytes are.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.build.held")]
 pub enum Held {
     /// In memory: made by the build, staged by a run it saw, or read from the journal. Shared, so a base layer's
-    /// artifacts, kept by its driver across builds, are handed to each build's store with no copy.
-    Bytes(Arc<[u8]>),
+    /// artifacts, kept by its driver across builds, are handed to each build's store with no copy and no second read
+    /// of what they cite.
+    Bytes(Framed),
     /// In the journal, not yet read.
     Vault(Ref<Blob>),
 }
@@ -43,7 +82,7 @@ impl SabiStore {
     pub fn put(&mut self, framed: impl Into<Arc<[u8]>>) -> Digest {
         let framed = framed.into();
         let digest = Digest::of(&framed);
-        self.entries.insert(digest, Held::Bytes(framed));
+        self.entries.insert(digest, Held::Bytes(Framed::new(framed)));
 
         digest
     }
@@ -75,15 +114,24 @@ impl SabiStore {
         if found != digest {
             return Err(text!("the journal's blob of {digest} holds the bytes of {found}"));
         }
-        self.entries.insert(digest, Held::Bytes(framed));
+        self.entries.insert(digest, Held::Bytes(Framed::new(framed)));
 
         Ok(())
     }
 
-    /// Holds `framed` under `digest` when the caller already verified `Digest::of(&framed) == digest` (such as from
-    /// the driver's active base-layer cache), sharing its bytes rather than copying them.
-    pub fn seed_verified(&mut self, digest: Digest, framed: Arc<[u8]>) {
+    /// Holds `framed` under `digest` when the caller already verified `Digest::of(framed.bytes()) == digest` (such as
+    /// from the driver's active base-layer cache), sharing its bytes and what they cite rather than reading them again.
+    pub fn seed_verified(&mut self, digest: Digest, framed: Framed) {
         self.entries.insert(digest, Held::Bytes(framed));
+    }
+
+    /// The artifact `digest` as held in memory, when it is.
+    #[must_use]
+    pub fn framed(&self, digest: Digest) -> Option<&Framed> {
+        match self.entries.get(&digest) {
+            Some(Held::Bytes(framed)) => Some(framed),
+            Some(Held::Vault(_)) | None => None,
+        }
     }
 
     /// Whether the store knows of `digest`, held or kept.
@@ -99,7 +147,7 @@ impl SabiStore {
     /// [`Unready::Fetch`] when they are in the journal, and [`Unready::Broken`] when the store knows nothing of it.
     pub fn bytes(&self, digest: Digest) -> Result<&[u8], Unready> {
         match self.entries.get(&digest) {
-            Some(Held::Bytes(bytes)) => Ok(bytes),
+            Some(Held::Bytes(framed)) => Ok(framed.bytes()),
             Some(Held::Vault(blob)) => Err(Unready::Fetch(vec![SabiBlob { sabi_digest: digest, blob: *blob }])),
             None => Err(Unready::Broken(text!("no artifact {digest} is known to the build"))),
         }
@@ -133,11 +181,12 @@ impl SabiStore {
                 continue;
             }
             match self.entries.get(&digest) {
-                Some(Held::Bytes(bytes)) => {
-                    let cited = citations(bytes)
-                        .map_err(|error| Unready::Broken(text!("{digest} cannot be walked: {error:?}")))?;
-                    stack.extend(cited.into_iter().map(|reference| from_sabi(reference.digest)));
-                }
+                Some(Held::Bytes(framed)) => match &framed.cited {
+                    Cited::Walked(cited) => stack.extend(cited.iter().copied()),
+                    Cited::Unwalkable(detail) => {
+                        return Err(Unready::Broken(text!("{digest} cannot be walked: {detail}")));
+                    }
+                },
                 Some(Held::Vault(blob)) => fetch.push(SabiBlob { sabi_digest: digest, blob: *blob }),
                 None => return Err(Unready::Broken(text!("the build knows nothing of {digest}, which is cited"))),
             }
@@ -198,5 +247,25 @@ mod tests {
         let root = store.put_kind(&tree).unwrap_or_else(|_| panic!("the tree frames"));
 
         assert!(matches!(store.closure(from_sabi(root.digest())), Err(Unready::Broken(_))));
+    }
+
+    #[test]
+    fn an_artifact_that_cannot_be_walked_breaks_every_closure_through_it() {
+        // Catches citations read once as an artifact enters the store taking one that cannot be walked for a leaf,
+        // which would lay a run out cut short, on the first closure through it or any after.
+        let mut store = SabiStore::default();
+        let unframed = b"no artifact of Sabi's".as_slice();
+        let filled = Digest::of(unframed);
+        store.know(kept(unframed));
+        store.fill(filled, unframed).unwrap_or_else(|error| panic!("the bytes are the artifact's: {error}"));
+        let mut tree = SourceTree::default();
+        tree.files.insert("src/lib.rs".into(), reference::<SabiBytes>(unframed));
+        let root = from_sabi(store.put_kind(&tree).unwrap_or_else(|_| panic!("the tree frames")).digest());
+        let put = store.put(b"neither is this".as_slice());
+
+        for _ in 0..2 {
+            assert!(matches!(store.closure(root), Err(Unready::Broken(_))));
+            assert!(matches!(store.closure(put), Err(Unready::Broken(_))));
+        }
     }
 }

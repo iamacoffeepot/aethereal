@@ -1,9 +1,10 @@
 //! The driver gathers a build's inputs: the toolchain, base layer, graph, and sources its request names, read from the
 //! journal until its plan can be made.
 
+use super::toolchain::ToolchainCache;
 use super::{Active, BuildDriver, Building, Fetching, Gathering, Purpose};
-use crate::{Artifact, Gathered, Plan, Ready, gather, unpack};
-use aethereal_actor::{Answered, Fault, Level, Turn, path};
+use crate::{Artifact, Gathered, Modules, Plan, Programs, Ready, gather, unpack};
+use aethereal_actor::{Answered, Bytes, Fault, Level, Turn, path};
 use aethereal_bloomery_journal::{ArtifactRead, Blob, Journal, ReadArtifact};
 use aethereal_data::{Digest, KindId, Str, text};
 use std::boxed::Box;
@@ -33,7 +34,8 @@ impl BuildDriver {
         let Active::Gathering(gathering) = &mut self.active else {
             return Ok(());
         };
-        let gathered = gather(&gathering.request, &gathering.read);
+        let toolchain = gathering.request.toolchain.digest();
+        let gathered = gather(&gathering.request, &gathering.read, self.toolchain.programs(toolchain));
         let (build, target) = (gathering.build, gathering.request.target.clone());
         match gathered {
             Err(detail) => self.end_failed(build, target.clone(), target, detail, Str::default(), turn),
@@ -47,21 +49,10 @@ impl BuildDriver {
             }
             Ok(Gathered::Ready(ready)) => {
                 let Ready { inputs, modules } = *ready;
-                // Keep only the active toolchain's modules so switching toolchains releases old blobs before putting new ones.
-                let needed: BTreeSet<Digest> = modules.iter().map(|wasm| Digest::of(wasm)).collect();
-                self.modules.retain(|digest, _| needed.contains(digest));
-                for wasm in modules {
-                    let digest = Digest::of(&wasm);
-                    if !self.modules.contains_key(&digest) {
-                        let Ok(bytes) = turn.put(wasm) else {
-                            let detail = text!("the engine had no room for a program of the toolchain");
-                            return self.end_failed(build, target.clone(), target, detail, Str::default(), turn);
-                        };
-                        // Hashed once as it is put, so the engine keeps its hash with it, and no run of it, of all the
-                        // toolchain's builds, hashes it again (ADR-0018).
-                        turn.hash(&bytes);
-                        self.modules.insert(digest, bytes);
-                    }
+                if let Modules::Read(wasm) = modules
+                    && let Err(detail) = self.put_toolchain(toolchain, inputs.programs, wasm, turn)
+                {
+                    return self.end_failed(build, target.clone(), target, detail, Str::default(), turn);
                 }
                 let Active::Gathering(gathering) = mem::replace(&mut self.active, Active::Idle) else {
                     return Ok(());
@@ -93,6 +84,29 @@ impl BuildDriver {
                 self.pump(turn)
             }
         }
+    }
+
+    /// Puts the programs `[analyse, emit, link]` of the toolchain `toolchain`, the journal's digest of it, which hash to
+    /// `programs`, in the engine, and keeps them for every build over it. A program the toolchain kept already shares
+    /// is taken as it was put; the rest of that toolchain is let go of before the new programs are put.
+    fn put_toolchain(
+        &mut self,
+        toolchain: Digest,
+        programs: Programs,
+        [analyse, emit, link]: [Vec<u8>; 3],
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Str> {
+        let [kept_analyse, kept_emit, kept_link] =
+            [programs.analyse, programs.emit, programs.link].map(|digest| self.toolchain.module(digest).cloned());
+        self.toolchain = ToolchainCache::Unkept;
+        let modules = [
+            put_program(turn, analyse, kept_analyse)?,
+            put_program(turn, emit, kept_emit)?,
+            put_program(turn, link, kept_link)?,
+        ];
+        self.toolchain.keep(toolchain, programs, modules);
+
+        Ok(())
     }
 
     /// An artifact a build asked for was read: handed to the gathering, or to what the building asked it for.
@@ -137,11 +151,15 @@ impl BuildDriver {
                                 Purpose::Fill { sabi_digest } => Some(sabi_digest),
                                 Purpose::Cached { .. } => None,
                             };
-                            // Only what the store checked is kept for the builds over the base layer to come.
+                            // Only what the store checked is kept for the builds over the base layer to come, as the
+                            // store holds it, with what it cites read once.
                             match building.fill(purpose, Arc::clone(&bytes)) {
                                 Ok(()) => {
-                                    if let Some(sabi_digest) = remembered {
-                                        self.base.remember(sabi_digest, &bytes);
+                                    let held = remembered.and_then(|sabi_digest| {
+                                        building.plan.store().framed(sabi_digest).map(|framed| (sabi_digest, framed))
+                                    });
+                                    if let Some((sabi_digest, framed)) = held {
+                                        self.base.remember(sabi_digest, framed);
                                     }
                                 }
                                 Err(detail) => failed = Some(detail),
@@ -181,6 +199,19 @@ impl Building {
             }
         }
     }
+}
+
+/// The engine's blob of a program's `wasm`: `kept` when the driver kept it put already, and otherwise put, and hashed
+/// once as it is put, so the engine keeps its hash with it, and no run of it, of all the toolchain's builds, hashes it
+/// again (ADR-0018).
+fn put_program(turn: &mut Turn<'_, BuildDriver>, wasm: Vec<u8>, kept: Option<Bytes>) -> Result<Bytes, Str> {
+    if let Some(bytes) = kept {
+        return Ok(bytes);
+    }
+    let bytes = turn.put(wasm).map_err(|_| text!("the engine had no room for a program of the toolchain"))?;
+    turn.hash(&bytes);
+
+    Ok(bytes)
 }
 
 /// The bytes of the journal's blob `artifact`, read as `digest`.
