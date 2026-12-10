@@ -16,7 +16,7 @@ use aethereal_files::{
 use aethereal_library::Library;
 use aethereal_render::Renderer;
 use aethereal_substrate::harness::{Askable, Harness, Steps, Unheard};
-use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Inline, Jobs, Unbuilt};
+use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Inline, InlineBlocking, Jobs, Unbuilt};
 use aethereal_tools::{CallTool, Called, Caller, CommandLine, Done, FlagsFault, ListTools, ToolSheet, Tools};
 use aethereal_window::{Surface, Windows};
 use core::future;
@@ -532,7 +532,12 @@ fn library_board_harness<D: DefaultPins>(code_files: &[(&str, &[u8])]) -> Result
     let services = Service::<dyn Storage>::of(Arc::new(MemoryCode::with_files(code_files))).added_to(Services::none());
     let mut harness = Harness::of(program)?;
     Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))) as Arc<dyn Jobs>);
+    Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
     let _ = heard_when_ready::<Listener<D>>(&mut harness)?;
+    let library = harness.root::<Library>();
+    let open = harness.ask(library, &aethereal_library::Defaults { modules: Vec::new() })?;
+    let _ = harness.answer(open)?;
+    harness.settle();
 
     Ok((harness, begun))
 }

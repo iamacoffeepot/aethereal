@@ -4,7 +4,9 @@ use super::{
     ActiveRun, Bundle, Commit, Declares, Driver, Fetching, Outcome, Phase, ProgramRun, RunConfig, RunLimits, Unput,
     cut, pack, put_detail,
 };
-use crate::driver::jobs::{CompileProgramBundle, Compiling, ProgramBundleCompiled};
+use crate::driver::compiler::{
+    CompileProgramBundle, Compiling, ProgramBundleCompiled, ProgramBundleCompiler, ProgramBundleCompilerConfig,
+};
 use crate::driver::mail::BundleDescribed;
 use crate::{BundleManifest, FaultReason, Memoized, Mode, Requested, unpack};
 use aethereal_actor::{Answered, Bytes, Fault, Held, Spawn, Turn, path};
@@ -212,12 +214,50 @@ impl Driver {
         }
     }
 
-    fn submit_compile(&self, digest: Digest, wasm: Bytes, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    /// Compiles the bundle `wasm`, whose digest is `digest`, on a compiler of its own apart from the steps, which
+    /// answers once it has: at once that it did not, on a host that compiles no bundle or when the compiler is refused
+    /// its seat (ADR-0072).
+    fn submit_compile(&mut self, digest: Digest, wasm: Bytes, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(compiler) = &self.compiler else {
+            return self.uncompiled(digest, FaultReason::Failed, text!("the host serves no executor"), turn);
+        };
+        let share = turn.resource(compiler)?.share();
+        let kept = turn.keep(share)?;
+        let given = turn.give(kept)?;
+        let key = self.compilers;
+        self.compilers += 1;
+        let config = ProgramBundleCompilerConfig { compiler: given };
+        let child = match turn.spawn::<ProgramBundleCompiler>(&key, config) {
+            Ok(child) => child,
+            Err(refused) => {
+                let detail = text!("the bundle's compiler was refused: {refused:?}");
+                return self.uncompiled(digest, FaultReason::Failed, detail, turn);
+            }
+        };
         let most_fault_detail_bytes = self.config.most_fault_detail_bytes;
-        turn.run(
-            &CompileProgramBundle { bundle_digest: digest, bundle_wasm: wasm, most_fault_detail_bytes },
-            &Compiling { digest },
-        )?;
+        let compile = CompileProgramBundle { bundle_digest: digest, bundle_wasm: wasm, most_fault_detail_bytes };
+        turn.to(child).ask(&compile, &Compiling { digest })?;
+
+        Ok(())
+    }
+
+    /// The bundle of `digest` did not compile, for `reason`, as `detail` says: kept so, and each run waiting on it
+    /// faulted.
+    fn uncompiled(
+        &mut self,
+        digest: Digest,
+        reason: FaultReason,
+        detail: Str,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(Bundle::Compiling { manifest, runs }) = self.bundles.remove(&digest) else {
+            return Ok(());
+        };
+        let detail = cut(detail, self.config.most_fault_detail_bytes);
+        self.bundles.insert(digest, Bundle::Uncompiled { manifest, reason, detail: detail.clone() });
+        for request in runs {
+            self.fault_active(request, reason, detail.clone(), turn)?;
+        }
 
         Ok(())
     }

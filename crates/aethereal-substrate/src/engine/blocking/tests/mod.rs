@@ -1,6 +1,8 @@
 //! Blocking actors on the pumped harness: each turn runs apart when the test pumps it, on the test's thread, and is
 //! folded into the step it lands in (ADR-0072).
 
+mod resources;
+
 use super::{BlockingRunner, BlockingWork, CancelToken};
 use crate::Engine;
 use crate::harness::{Asked, Bench, Harness, Steps, Unheard};

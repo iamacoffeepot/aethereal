@@ -4,11 +4,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "Running `wasi_snapshot_preview1` modules over content-addressed inputs: one root that runs each as a job on the host's WASI executor, and the mail it is asked with (ADR-0071)"
+description = "Running `wasi_snapshot_preview1` modules over content-addressed inputs: one root that runs each on a blocking worker, on the host's WASI executor, and the mail it is asked with (ADR-0071)"
 
 [features]
 default = ["host"]
-# The root's bootstrap on a host, which serves it a chassis's executor (ADR-0029, ADR-0071). Without it the crate is
+# The root's bootstrap on a host, which hands it a chassis's executor (ADR-0029, ADR-0071). Without it the crate is
 # the root and its mail alone, as a guest that asks it builds it: no substrate, and no WebAssembly runtime in any build.
 host = ["dep:aethereal-substrate"]
 
@@ -18,7 +18,7 @@ aethereal-data = { path = "../aethereal-data" }
 aethereal-substrate = { path = "../aethereal-substrate", optional = true }
 
 [dev-dependencies]
-# The tests run the root on a desk whose jobs reach a scripted executor (ADR-0036).
+# The tests run the root on a desk whose host hands it a scripted executor (ADR-0036).
 aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
 
 [lints]

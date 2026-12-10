@@ -1,34 +1,57 @@
-//! The WASI root: a singleton that runs each [`RunWasi`] as a job on `Runner::Io`, so a run never holds a step,
-//! as many at once as its settings allow and the rest in the order asked (ADR-0071).
+//! The WASI root: a singleton that runs each [`RunWasi`] on a blocking worker of its own, so a run never holds a step,
+//! as many at once as its settings allow and the rest in the order asked (ADR-0071, ADR-0072).
 
 #[cfg(test)]
 mod tests;
 
 use crate::invocation;
-use crate::job::{ExecuteWasi, Executing};
-use crate::{RunWasi, WasiConfig, WasiFaultReason, WasiRan};
-use aethereal_actor::{Answered, Due, Fault, Held, Level, Reply, Turn, actor};
+use crate::{
+    ExecuteWasi, Executing, RunWasi, WasiBounds, WasiFaultReason, WasiHost, WasiRan, WasiWorker, WasiWorkerConfig,
+};
+use aethereal_actor::{
+    ActorRef, Answered, Beginning, Due, Fault, Given, Handle, Held, Level, Reply, Spawn, Turn, Unanswered, actor,
+};
 use aethereal_data::{Bound, text};
 use std::collections::{BTreeMap, VecDeque};
 
+/// What the WASI root is made from: its bounds, and the host's executor, which its chassis hands it as it bootstraps
+/// (ADR-0010, ADR-0071). A root handed none answers every run that it failed, as no module can run where it stands.
+#[derive(Bound)]
+#[kind(name = "aether.wasi.config")]
+pub struct WasiConfig {
+    pub bounds: WasiBounds,
+    pub host: Option<Given<WasiHost>>,
+}
+
 /// The WASI capability's root, at `path::<Wasi>(())`: it runs `wasi_snapshot_preview1` modules over content-addressed
-/// inputs on its host's executor, each run a job of its own on `Runner::Io`, apart from every step (ADR-0071).
+/// inputs on its host's executor, each run on a [`WasiWorker`] of its own, a blocking child whose turn runs the module
+/// apart from every step, on the host's blocking crew (ADR-0071, ADR-0072).
 ///
-/// A run is answered once its job ends. Past `most_concurrent_runs` in flight, a request waits, in the order asked,
-/// and past `most_queued_runs` waiting it is answered [`WasiFaultReason::Busy`]. A waiting request whose asker's
-/// deadline passes is let go of as it comes to the front, as the engine has answered its asker; a run already in
-/// flight runs to its end, within its fuel, as its executor cannot be stopped part of the way through, and its answer is
-/// dropped by the engine.
+/// A run is answered once its worker answers. Past `most_concurrent_runs` in flight, a request waits, in the order
+/// asked, and past `most_queued_runs` waiting it is answered [`WasiFaultReason::Busy`]. A run is asked of its worker by
+/// its asker's deadline: a waiting request whose deadline passes is let go of as it comes to the front, as the engine
+/// has answered its asker, and once the deadline of a run in flight passes the engine answers the root that it expired,
+/// and the root interrupts its worker, so the run stops where it stands. A root that ends stops every run still in
+/// flight, as each worker ends with it.
 #[derive(Bound)]
 #[kind(name = "aether.wasi")]
 pub struct Wasi {
-    config: WasiConfig,
-    /// Each run in flight, by the number it was given, with the request it answers.
-    running: BTreeMap<u64, Held<WasiRan>>,
+    bounds: WasiBounds,
+    /// The host's executor, a share of which each worker is given: none where the chassis handed none.
+    host: Option<Handle<WasiHost>>,
+    /// Each run in flight, by the number it was given, which keys its worker.
+    running: BTreeMap<u64, Running>,
     /// The requests waiting for a run, in the order asked.
     queue: VecDeque<Waiting>,
     /// The number the next run is given.
     next: u64,
+}
+
+/// A run in flight: the request it answers, and the worker running it.
+#[derive(Bound)]
+struct Running {
+    held: Held<WasiRan>,
+    worker: ActorRef<WasiWorker>,
 }
 
 /// A request waiting for a run.
@@ -38,21 +61,27 @@ struct Waiting {
     run: ExecuteWasi,
 }
 
-#[actor]
+#[actor(spawns(WasiWorker))]
 impl Wasi {
-    fn begin(config: WasiConfig) -> Result<Self, Fault> {
-        Ok(Self { config, running: BTreeMap::new(), queue: VecDeque::new(), next: 0 })
+    fn begin(config: WasiConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        let WasiConfig { bounds, host } = config;
+        let host = host.map(|given| turn.take(given)).transpose()?;
+
+        Ok(Self { bounds, host, running: BTreeMap::new(), queue: VecDeque::new(), next: 0 })
     }
 
     #[request]
     fn run_wasi(&mut self, asked: RunWasi, turn: &mut Turn<'_, Self>) -> Result<Reply<WasiRan>, Fault> {
         let RunWasi { module, input, store, args, env, limits } = asked;
-        let bounds = match self.config.bounds(limits.as_ref()) {
+        let bounds = match self.bounds.resolve(limits.as_ref()) {
             Ok(bounds) => bounds,
             Err(detail) => return Ok(Reply::Now(WasiRan::Fault { reason: WasiFaultReason::LimitsRefused, detail })),
         };
         if let Err(detail) = invocation::checked(&args, &env) {
             return Ok(Reply::Now(WasiRan::Fault { reason: WasiFaultReason::InvalidInvocation, detail }));
+        }
+        if self.host.is_none() {
+            return Ok(Reply::Now(unhosted()));
         }
         let run = ExecuteWasi { module, input, store, args, env, bounds };
 
@@ -62,7 +91,7 @@ impl Wasi {
             return Ok(Reply::Later(later));
         }
 
-        if self.queue.len() >= usize::try_from(self.config.most_queued_runs).unwrap_or(usize::MAX) {
+        if self.queue.len() >= usize::try_from(self.bounds.most_queued_runs).unwrap_or(usize::MAX) {
             let detail = text!("{} runs are in flight and {} wait", self.running.len(), self.queue.len());
             return Ok(Reply::Now(WasiRan::Fault { reason: WasiFaultReason::Busy, detail }));
         }
@@ -78,14 +107,19 @@ impl Wasi {
         (answered, Executing { number }): (Answered<WasiRan>, Executing),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Some(held) = self.running.remove(&number) else {
+        let Some(Running { held, worker }) = self.running.remove(&number) else {
             return Ok(());
         };
         let ran = match answered {
             Answered::Yes(ran) => ran,
+            // Its asker's deadline passed, and the engine answered it: the rest of the run would answer no one.
+            Answered::No(Unanswered::Expired) => {
+                turn.interrupt(worker)?;
+                return self.pump(turn);
+            }
             Answered::No(unanswered) => WasiRan::Fault {
                 reason: WasiFaultReason::ExecutionFailed,
-                detail: text!("the run's job was not answered: {unanswered:?}"),
+                detail: text!("the run's worker did not answer: {unanswered:?}"),
             },
         };
         turn.answer(held, &ran)?;
@@ -97,25 +131,42 @@ impl Wasi {
 impl Wasi {
     /// Whether another run may start now: fewer than its bound are in flight, and none waits before it.
     fn has_room(&self) -> bool {
-        let below = self.running.len() < usize::try_from(self.config.most_concurrent_runs).unwrap_or(usize::MAX);
+        let below = self.running.len() < usize::try_from(self.bounds.most_concurrent_runs).unwrap_or(usize::MAX);
         let first = self.queue.is_empty();
 
         below && first
     }
 
-    /// Starts the run `waiting` asks for, as a job on `Runner::Io`, holding its request until the job ends.
+    /// Starts the run `waiting` asks for on a worker of its own, given a share of the host's executor, holding its
+    /// request until the worker answers. A worker refused its seat, or a root with no executor to share, answers the
+    /// request that the run failed.
     fn start(&mut self, Waiting { held, run }: Waiting, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let number = self.next;
         self.next += 1;
-        turn.run(&run, &Executing { number })?;
-        self.running.insert(number, held);
+        let Some(host) = &self.host else {
+            turn.answer(held, &unhosted())?;
+            return Ok(());
+        };
+        let share = turn.resource(host)?.share();
+        let kept = turn.keep(share)?;
+        let host = turn.give(kept)?;
+        let worker = match turn.spawn::<WasiWorker>(&number, WasiWorkerConfig { host }) {
+            Ok(worker) => worker,
+            Err(refused) => {
+                let detail = text!("the run's worker was refused: {refused:?}");
+                turn.answer(held, &WasiRan::Fault { reason: WasiFaultReason::ExecutionFailed, detail })?;
+                return Ok(());
+            }
+        };
+        turn.to(worker).within(held.due()).ask(&run, &Executing { number })?;
+        self.running.insert(number, Running { held, worker });
 
         Ok(())
     }
 
     /// Starts the waiting runs there is room for, in the order asked, letting go of those whose asker stopped waiting.
     fn pump(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let most = usize::try_from(self.config.most_concurrent_runs).unwrap_or(usize::MAX);
+        let most = usize::try_from(self.bounds.most_concurrent_runs).unwrap_or(usize::MAX);
         while self.running.len() < most {
             let Some(waiting) = self.queue.pop_front() else {
                 return Ok(());
@@ -132,5 +183,13 @@ impl Wasi {
         }
 
         Ok(())
+    }
+}
+
+/// The answer to a run on a root its host handed no executor: no module can run where it stands.
+fn unhosted() -> WasiRan {
+    WasiRan::Fault {
+        reason: WasiFaultReason::ExecutionFailed,
+        detail: text!("the host handed the root no WASI executor"),
     }
 }

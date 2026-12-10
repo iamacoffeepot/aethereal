@@ -1,14 +1,11 @@
 //! Modules published while the program runs, as one group: modules of `Code` each read, or modules sent as blobs, then
-//! every one compiled off the step thread, committed once all have compiled, and the group published as the head of
+//! every one compiled apart from the steps, committed once all have compiled, and the group published as the head of
 //! every kind its modules make (ADR-0054). Both asks share every step after the read, and differ only in how a module
 //! is named and how what became of the group is answered.
 
-use super::{Answering, CompilingModule, Library, PublishPhase, Publishing, ReadingModule, Stage};
+use super::{Answering, CodeCompiled, CompilingModule, Library, PublishPhase, Publishing, ReadingModule, Stage};
 use crate::{BytesPublished, Holder, Made, MadeModule, ModulesPublished, PublishBytes, PublishModules, Unloaded};
-use aethereal_actor::{
-    Answered, Bytes, CodeCompiled, CompileCode, CompiledCode, Dependent, Fault, Handle, Level, Refused, Reply, Turn,
-    path,
-};
+use aethereal_actor::{Answered, Bytes, CompiledCode, Dependent, Fault, Handle, Level, Refused, Reply, Turn, path};
 use aethereal_data::{EncodeError, KindName, to_bytes};
 use aethereal_files::{FileRead, Files, Namespace, ReadFile};
 use std::collections::BTreeMap;
@@ -73,29 +70,41 @@ impl Library {
         }
         let (held, later) = turn.hold();
         let number = self.next_number();
-        let phase = Self::compile_all(number, modules, turn)?;
-        self.publishing.insert(number, Publishing { answering: Answering::Bytes { held }, phase });
+        self.compile_group(number, Answering::Bytes { held }, modules, turn)?;
 
         Ok(Reply::Later(later))
     }
 
-    /// Runs a compile job for every module of `modules`, for the publish asked under `number`: the phase it then
-    /// stands in.
-    fn compile_all(number: u64, modules: Vec<Bytes>, turn: &mut Turn<'_, Self>) -> Result<PublishPhase, Fault> {
-        let mut jobs = BTreeMap::new();
-        for (place, module) in (0..).zip(&modules) {
-            let job =
-                turn.run(&CompileCode { code: module.clone() }, &CompilingModule::Publishing { number, place })?;
-            jobs.insert(place, job);
-        }
+    /// Stands up a compiler for every module of `modules`, for the publish asked under `number` and answered as
+    /// `answering` says: it then stands compiling, or, when a compiler is refused its seat, is answered that its module
+    /// is unfit.
+    fn compile_group(
+        &mut self,
+        number: u64,
+        answering: Answering,
+        modules: Vec<Bytes>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let compiling = |place| CompilingModule::Publishing { number, place };
+        match self.compile_all(&modules, compiling, turn)? {
+            Ok(compilers) => {
+                let phase = PublishPhase::Compiling { modules, compilers, compiled: BTreeMap::new() };
+                self.publishing.insert(number, Publishing { answering, phase });
 
-        Ok(PublishPhase::Compiling { modules, jobs, compiled: BTreeMap::new() })
+                Ok(())
+            }
+            Err((place, refused)) => {
+                turn.log(Level::Error, format_args!("{} could not be compiled: {refused:?}", answering.module(place)));
+
+                Self::answer_group(answering, Grouped::Unfit { place }, turn)
+            }
+        }
     }
 }
 
 impl Library {
     /// The module at `place` in the paths of the publish asked under `number`, read as `answered` says: once the last
-    /// is read, every module is compiled off the step thread before any is committed. One that is not read refuses the
+    /// is read, every module is compiled apart from the steps before any is committed. One that is not read refuses the
     /// group at once, and the reads still to come are let go without compiling anything.
     pub(super) fn read_to_publish(
         &mut self,
@@ -120,8 +129,10 @@ impl Library {
                     return Ok(());
                 }
                 let modules: Vec<Bytes> = mem::take(read).into_values().collect();
-                publishing.phase = Self::compile_all(number, modules, turn)?;
-                return Ok(());
+                let Some(Publishing { answering, .. }) = self.publishing.remove(&number) else {
+                    return Ok(());
+                };
+                return self.compile_group(number, answering, modules, turn);
             }
             Answered::Yes(FileRead::Missing) => Unloaded::Missing,
             Answered::Yes(FileRead::Unavailable) => Unloaded::Unavailable,
@@ -139,7 +150,7 @@ impl Library {
         Ok(())
     }
 
-    /// The module at `place` in the publish asked under `number`, compiled off the step thread: once every module has
+    /// The module at `place` in the publish asked under `number`, compiled apart from the steps: once every module has
     /// compiled, all are committed and published as one group. One that fails cancels the rest, discards what compiled,
     /// and refuses the group without committing any module.
     pub(super) fn compiled_to_publish(
@@ -152,10 +163,10 @@ impl Library {
         let Some(publishing) = self.publishing.get_mut(&number) else {
             return Ok(());
         };
-        let PublishPhase::Compiling { modules, jobs, compiled } = &mut publishing.phase else {
+        let PublishPhase::Compiling { modules, compilers, compiled } = &mut publishing.phase else {
             return Ok(());
         };
-        jobs.remove(&place);
+        compilers.remove(&place);
         let why = match answered {
             Answered::Yes(CodeCompiled::Compiled { compiled: given }) => {
                 let handle = turn.take(given)?;
@@ -173,14 +184,15 @@ impl Library {
                 return Self::answer_group(answering, grouped, turn);
             }
             Answered::Yes(CodeCompiled::Unfit { why }) => format!("is no module this engine runs: {why:?}"),
+            Answered::Yes(CodeCompiled::Stopped) => String::from("was not compiled, its compiler stopped"),
             Answered::No(why) => format!("could not be compiled: {why:?}"),
         };
-        let Some(Publishing { answering, phase: PublishPhase::Compiling { jobs, compiled, .. } }) =
+        let Some(Publishing { answering, phase: PublishPhase::Compiling { compilers, compiled, .. } }) =
             self.publishing.remove(&number)
         else {
             return Ok(());
         };
-        Self::cancel_and_discard(jobs, compiled, turn)?;
+        Self::cancel_and_discard(compilers, compiled, turn)?;
         turn.log(Level::Error, format_args!("{} {why}", answering.module(place)));
 
         Self::answer_group(answering, Grouped::Unfit { place }, turn)

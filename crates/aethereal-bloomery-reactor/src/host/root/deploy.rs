@@ -5,17 +5,18 @@ use super::{
     Bundle, Commit, Compiled, ConfigArtifact, Cutover, Deployed, Deploying, Deployment, Fetching, Form, Reactors,
     ReactorsDeclared, Serving, Step, Trouble, Unput, Version, ViewSlot, ViewsDeclared, Waiter, Warm,
 };
-use crate::host::jobs::unpack;
+use crate::host::executor::ViewCompiler;
 use crate::host::mail::{
     Advance, Deploy, ReactorBundleDescribed, Retire, ViewBundleDescribed, ViewFaulted, ViewSwapped,
 };
 use crate::host::runner::{ViewRunner, ViewRunnerConfig};
+use crate::host::unpack;
 use crate::host::{cut, put_text};
 use crate::{
     ReactorAdvanced, ReactorFault, ReactorFaultReason, ReactorName, ReactorRef, ReactorSet, Subscription, ViewFault,
     ViewFaultReason, ViewName, ViewRef, read_reactor_manifest, read_view_manifest,
 };
-use aethereal_actor::{Bytes, Fault, Level, Spawn, Turn, path};
+use aethereal_actor::{Bytes, Fault, Given, Level, Spawn, Turn, path};
 use aethereal_bloomery_journal::{ArtifactRead, Batch, Blob, Cause, ErasedRef, Journal, KindSchema, ReadArtifact, Seq};
 use aethereal_data::{Digest, Kind, KindId, KindKey, Str, text, to_bytes};
 use alloc::boxed::Box;
@@ -412,6 +413,17 @@ impl Reactors {
         }
     }
 
+    /// A share of what compiles views' bundles, given for a view's runner to keep: none on a host that compiles none.
+    fn view_compiler_share(&self, turn: &mut Turn<'_, Self>) -> Result<Option<Given<ViewCompiler>>, Fault> {
+        let Some(compiler) = &self.view_compiler else {
+            return Ok(None);
+        };
+        let share = turn.resource(compiler)?.share();
+        let kept = turn.keep(share)?;
+
+        Ok(Some(turn.give(kept)?))
+    }
+
     /// Tells the runner of the view `name` to run `view`, spawning it when the view has none: pinned to serve in place of
     /// none once it has folded up to the barrier, and never past it, so a reaction the replay of a restart runs to an
     /// entry its reactor had not committed sees the view at that entry.
@@ -424,7 +436,8 @@ impl Reactors {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         if !self.views.contains_key(&name) {
-            let config = ViewRunnerConfig { name, view: self.config.view };
+            let compiler = self.view_compiler_share(turn)?;
+            let config = ViewRunnerConfig { name, view: self.config.view, compiler };
             let runner = match turn.spawn::<ViewRunner>(&name, config) {
                 Ok(runner) => runner,
                 Err(refused) => {

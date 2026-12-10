@@ -1,5 +1,6 @@
-//! The driver, on a desk whose jobs run inline over the journal's in-memory vault and an executor that replays each run
-//! through [`Run`], but those the test holds back to let go in its own time (ADR-0036, ADR-0064).
+//! The driver, on a desk whose jobs run inline over the journal's in-memory vault, but those the test holds back to let
+//! go in its own time, and whose compilers' blocking turns the test pumps, over an executor that replays each run
+//! through [`Run`] (ADR-0036, ADR-0064, ADR-0072).
 
 mod effects;
 mod lifecycle;
@@ -55,7 +56,7 @@ impl Bootstrap<Desk> for Journal {
     }
 }
 
-/// The driver begun as a host begins it, its executor served by the runner the test sets.
+/// The driver begun as a host begins it, handed a compiler over the [`Replaying`] executor.
 impl Bootstrap<Desk> for Driver {
     const SECTION: &'static str = "driver";
     type Settings = DriverSettings;
@@ -68,7 +69,8 @@ impl Bootstrap<Desk> for Driver {
         cx: &mut Bootstrapping<'_, Desk, Self>,
     ) -> Result<(), Unbuilt> {
         let config = settings.config().map_err(|unfit| Unbuilt::Failed(Box::new(unfit)))?;
-        cx.begin(&(), config)?;
+        let compiler = cx.hand(ProgramCompiler::new(Arc::new(Replaying)));
+        cx.begin(&(), config.with_compiler(compiler))?;
 
         Ok(())
     }
@@ -302,6 +304,14 @@ fn bundle() -> Blob {
     Blob(module(&[custom(SECTION_NAME, &SECTION)]))
 }
 
+/// The name of the section that marks a bundle whose compile panics.
+const PANICS: &str = "test.panics";
+
+/// The tests' bundle, marked so that compiling it panics.
+fn panicking() -> Blob {
+    Blob(module(&[custom(SECTION_NAME, &SECTION), custom(PANICS, &[])]))
+}
+
 /// The bundle that misdeclares `double`, as a blob.
 fn misdeclared() -> Blob {
     Blob(module(&[custom(SECTION_NAME, &MISDECLARED_SECTION)]))
@@ -336,14 +346,10 @@ fn act(name: ProgramName) -> Option<Act> {
     }
 }
 
-/// An executor that compiles a bundle once it is handed its bytes, and suspends each run as what it was started on and
-/// resumed with, replaying it through a fresh [`Run`] at each step: a `Run` is the guest's, held on one thread, and a
-/// suspended run travels between threads. The bundles it compiled are behind a lock of its own, as the seam needs, and
-/// never read by a test, which sees what it did in the journal and the jobs recorded.
-#[derive(Default)]
-struct Replaying {
-    compiled: Mutex<Vec<Digest>>,
-}
+/// An executor that compiles a bundle once it is handed its bytes, panicking on [`panicking`]'s, and suspends each run
+/// as what it was started on and resumed with, replaying it through a fresh [`Run`] at each step: a `Run` is the
+/// guest's, held on one thread, and a suspended run travels between threads.
+struct Replaying;
 
 /// A suspended run: what it was started on, and each answer it was resumed with since.
 struct Replay {
@@ -431,12 +437,8 @@ impl CompiledProgramBundle for ReplayingBundle {
 }
 
 impl Executor for Replaying {
-    fn compile(&self, bundle_digest: Digest, _: &[u8]) -> Result<ProgramBundleCode, Str> {
-        let mut compiled = self.compiled.lock().unwrap_or_else(PoisonError::into_inner);
-        if !compiled.contains(&bundle_digest) {
-            compiled.push(bundle_digest);
-        }
-        drop(compiled);
+    fn compile(&self, _: Digest, wasm: &[u8]) -> Result<ProgramBundleCode, Str> {
+        assert!(wasm != panicking().0.as_slice(), "the bundle marked {PANICS} does not compile");
 
         Ok(ProgramBundleCode::new(ReplayingBundle))
     }
@@ -540,10 +542,10 @@ impl Vault for Shared {
     }
 }
 
-/// Runs every job inline as it is handed out, over a vault and the [`Replaying`] executor, but those of the kinds it
-/// holds, which it keeps in the order handed until the test lets the first go. A runner is handed jobs through
-/// `&self`, so what it holds is behind a lock of its own; how many it holds is reported only as the seam itself is the
-/// subject: how many runs the driver has in flight at once.
+/// Runs every job inline as it is handed out, over a vault, but those of the kinds it holds, which it keeps in the
+/// order handed until the test lets the first go. A runner is handed jobs through `&self`, so what it holds is behind a
+/// lock of its own; how many it holds is reported only as the seam itself is the subject: how many runs the driver has
+/// in flight at once.
 struct Holding {
     inline: Inline,
     holds: Vec<KindId>,
@@ -553,8 +555,7 @@ struct Holding {
 impl Holding {
     /// Runs jobs over `vault`, holding those of `holds`' kinds.
     fn over(vault: Shared, holds: Vec<KindId>) -> Self {
-        let services = Service::<dyn Vault>::of(Arc::new(vault))
-            .added_to(Service::<dyn Executor>::of(Arc::new(Replaying::default())).added_to(Services::none()));
+        let services = Service::<dyn Vault>::of(Arc::new(vault)).added_to(Services::none());
 
         Self { inline: Inline::new(Arc::new(services)), holds, held: Mutex::default() }
     }
@@ -567,14 +568,6 @@ impl Holding {
     /// How many jobs it holds.
     fn count(&self) -> usize {
         self.held().len()
-    }
-
-    /// Finishes every held job as lost so the engine answers its asker `Unanswered::Faulted`.
-    fn fail_all(&self) {
-        let jobs: Vec<_> = self.held().drain(..).collect();
-        for (_, _, taken) in jobs {
-            taken.finish.done(Err(aethereal_actor::Fault::from(aethereal_actor::Unreadable::Malformed)));
-        }
     }
 
     /// Runs the job it was handed first of those it holds, a sleep, on a timer whose every time has come: so the
@@ -714,6 +707,7 @@ fn events<K: Kind + Plain>(entries: &[Entry]) -> Vec<(Seq, Cause, K)> {
 fn call(harness: &mut Harness<Desk>, program: ProgramRef, input: ErasedRef) -> Result<Called, Unheard> {
     let driver = harness.root::<Driver>();
     let asked = harness.ask(driver, &Call { program, input, cause: Cause::Seed })?;
+    settle(harness);
     let Answered::Yes(called) = harness.answer(asked)? else {
         panic!("the driver answers every call");
     };
@@ -721,14 +715,14 @@ fn call(harness: &mut Harness<Desk>, program: ProgramRef, input: ErasedRef) -> R
     Ok(called)
 }
 
-/// Steps until nothing is left to run, and answers with the kind of each job the engine handed out since this was last
-/// asked. The harness settles once no actor has work, but a job run inline as it is handed out finishes into the
-/// engine's feed, which only the next step brings: so it settles again until a settle hands out no job, after which
-/// nothing waits in the feed.
+/// Steps until nothing is left to run, pumping each compiler's blocking turn, and answers with the kind of each job the
+/// engine handed out since this was last asked. The harness settles once no actor has work and no blocking turn waits,
+/// but a job run inline as it is handed out finishes into the engine's feed, which only the next step brings: so it
+/// settles again until a settle hands out no job, after which nothing waits in the feed.
 fn settle(harness: &mut Harness<Desk>) -> Vec<KindId> {
     let mut started = Vec::new();
     loop {
-        harness.settle();
+        harness.settle_blocking();
         let jobbed: Vec<KindId> = Steps::engine(harness.host())
             .take_jobbed()
             .into_iter()
@@ -742,6 +736,13 @@ fn settle(harness: &mut Harness<Desk>) -> Vec<KindId> {
         }
         started.extend(jobbed);
     }
+}
+
+/// How many compilers the driver has stood up, each compiling one bundle once, as of the last step.
+fn compilers(harness: &mut Harness<Desk>) -> Result<u64, Unheard> {
+    let driver = harness.root::<Driver>();
+
+    Ok(harness.state(driver)?.compilers)
 }
 
 /// How many of `jobs` are of `J`.

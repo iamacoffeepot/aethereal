@@ -190,8 +190,9 @@ impl fmt::Debug for ProgramBundleCode {
     }
 }
 
-/// The host's compiler for program bundles, served to the one-time [`CompileProgramBundle`](crate::CompileProgramBundle) job
-/// (ADR-0034, ADR-0064).
+/// The host's compiler for program bundles, which its bootstrap hands the driver as a [`ProgramCompiler`]: each bundle
+/// is compiled once, on a [`ProgramBundleCompiler`](crate::ProgramBundleCompiler) apart from the steps (ADR-0064,
+/// ADR-0072).
 pub trait Executor: Send + Sync + 'static {
     /// Compiles `bundle_wasm` (whose digest is `bundle_digest`), reusing any cached compiled module for the same
     /// digest, and returns a [`ProgramBundleCode`] that [`ProgramRun`](crate::ProgramRun) actors instantiate directly.
@@ -201,3 +202,33 @@ pub trait Executor: Send + Sync + 'static {
     /// A human-readable detail when the bundle is invalid or fails compilation.
     fn compile(&self, bundle_digest: Digest, bundle_wasm: &[u8]) -> Result<ProgramBundleCode, Str>;
 }
+
+/// The host's [`Executor`], as a resource the chassis hands the driver in its config: the driver keeps it, and gives
+/// each of its compilers a share of it, so a bundle is compiled where the compiler's blocking turn runs (ADR-0010,
+/// ADR-0064, ADR-0072).
+pub struct ProgramCompiler(Arc<dyn Executor>);
+
+impl ProgramCompiler {
+    /// `executor`, as a resource to hand the driver.
+    #[must_use]
+    pub fn new(executor: Arc<dyn Executor>) -> Self {
+        Self(executor)
+    }
+
+    /// Another resource over the same executor, for a compiler to keep while it compiles.
+    #[must_use]
+    pub fn share(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+
+    /// Compiles `bundle_wasm`, whose digest is `bundle_digest`, as [`Executor::compile`] does.
+    ///
+    /// # Errors
+    ///
+    /// A detail of why the bundle did not compile.
+    pub fn compile(&self, bundle_digest: Digest, bundle_wasm: &[u8]) -> Result<ProgramBundleCode, Str> {
+        self.0.compile(bundle_digest, bundle_wasm)
+    }
+}
+
+impl Resource for ProgramCompiler {}

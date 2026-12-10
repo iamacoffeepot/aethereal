@@ -214,6 +214,13 @@ impl Drop for Blocking {
 impl Engine {
     /// Runs this engine's blocking turns on `runner` from now on, and hands it those waiting for a pump (ADR-0072). A
     /// host sets it once, as it makes its runners; until it does, each waits for its harness to pump it.
+    /// Whether a blocking turn has finished and waits in the shard feed for the next bring (ADR-0072).
+    #[cfg(any(test, feature = "harness"))]
+    #[must_use]
+    pub(crate) fn has_finished_blocking(&self) -> bool {
+        !self.blocking.shard.done.is_empty()
+    }
+
     pub fn set_blocking(&mut self, runner: Arc<dyn BlockingRunner>) {
         let Runner::Pumped(pumped) = mem::replace(&mut self.blocking.runner, Runner::Made(runner)) else {
             return;

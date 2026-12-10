@@ -1,27 +1,23 @@
-//! The WASI root bootstrapped on any host that serves its jobs an executor (ADR-0029, ADR-0034, ADR-0071).
+//! The WASI root bootstrapped on any host that hands it an executor (ADR-0010, ADR-0029, ADR-0071).
 
-use crate::{Wasi, WasiExecutor, WasiSettings};
-use aethereal_actor::Service;
-use aethereal_substrate::{Bootstrapping, Serves, Unbuilt};
+use crate::{Wasi, WasiConfig, WasiExecutor, WasiHost, WasiSettings};
+use aethereal_substrate::{Bootstrapping, Host, Unbuilt};
 use std::sync::Arc;
 
-/// Serves `executor` to the root's jobs and begins the root from `settings`: what a chassis's bootstrap of [`Wasi`]
-/// does once it has made its executor, whichever runtime that executor runs modules on.
+/// Hands `executor` to the root as a [`WasiHost`] in its config and begins the root from `settings`: what a chassis's
+/// bootstrap of [`Wasi`] does once it has made its executor, whichever runtime that executor runs modules on.
 ///
 /// # Errors
 ///
 /// [`Unbuilt::Failed`] when `settings` do not fit, and [`Unbuilt::Refused`] when the root was refused as it began.
-pub fn begin_wasi<H>(
+pub fn begin_wasi<H: Host>(
     settings: &WasiSettings,
     executor: Arc<dyn WasiExecutor>,
     cx: &mut Bootstrapping<'_, H, Wasi>,
-) -> Result<(), Unbuilt>
-where
-    H: Serves<Service<dyn WasiExecutor>>,
-{
-    let config = settings.config().map_err(|unfit| Unbuilt::Failed(Box::new(unfit)))?;
-    cx.serve(Service::<dyn WasiExecutor>::of(executor));
-    cx.begin(&(), config)?;
+) -> Result<(), Unbuilt> {
+    let bounds = settings.bounds().map_err(|unfit| Unbuilt::Failed(Box::new(unfit)))?;
+    let host = cx.hand(WasiHost::new(executor));
+    cx.begin(&(), WasiConfig { bounds, host: Some(host) })?;
 
     Ok(())
 }

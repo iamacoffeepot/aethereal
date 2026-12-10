@@ -1,8 +1,10 @@
 //! The reactors' settings (ADR-0028, ADR-0065).
 
+use super::executor::{ReactorCompiler, ViewCompiler};
 use crate::ReactorSet;
+use aethereal_actor::Given;
 use aethereal_bloomery_journal::{Head, Symbol};
-use aethereal_data::Plain;
+use aethereal_data::{Bound, Plain};
 use alloc::string::String;
 use core::error::Error;
 use core::fmt;
@@ -98,12 +100,22 @@ impl Default for ReactorSettings {
 }
 
 impl ReactorSettings {
-    /// What the root is made from: the settings that are its, and not its host's.
+    /// What the root is made from: the settings that are its, and not its host's, and no compilers, which its host
+    /// hands it with [`ReactorConfig::with_compilers`].
     ///
     /// # Errors
     ///
     /// [`Unfit`] naming the symbol when it is not one, or the first bound that is zero, which nothing could run within.
     pub fn config(&self) -> Result<ReactorConfig, Unfit> {
+        Ok(ReactorConfig { bounds: self.bounds()?, views: None, reactors: None })
+    }
+
+    /// The bounds the root keeps: the settings that are its, and not its host's.
+    ///
+    /// # Errors
+    ///
+    /// [`Unfit`] naming the symbol when it is not one, or the first bound that is zero, which nothing could run within.
+    pub fn bounds(&self) -> Result<ReactorBounds, Unfit> {
         let Ok(symbol) = Symbol::parse(&self.reactor_set_symbol) else {
             return Err(Unfit::Symbol);
         };
@@ -134,7 +146,7 @@ impl ReactorSettings {
             }
         };
 
-        Ok(ReactorConfig {
+        Ok(ReactorBounds {
             reactor_set_symbol: symbol,
             most_concurrent_reactions: self.most_concurrent_reactions,
             most_intents_per_reaction: self.most_intents_per_reaction,
@@ -154,11 +166,31 @@ impl ReactorSettings {
     }
 }
 
-/// What the reactors' root is made from: the head it deploys from, its bounds, and those it runs each reaction and
-/// view within. How many bundles its executors keep compiled is its host's.
-#[derive(Plain, Debug, Clone, Copy, PartialEq, Eq)]
+/// What the reactors' root is made from: its bounds, and the compilers its host hands it, none on a host that compiles
+/// no bundle, where every view and every reaction faults that it serves no executor (ADR-0010, ADR-0065).
+#[derive(Bound)]
 #[kind(name = "bloomery.reactor.reactor_config")]
 pub struct ReactorConfig {
+    pub bounds: ReactorBounds,
+    /// What compiles views' bundles, a share of which each view's runner keeps.
+    pub views: Option<Given<ViewCompiler>>,
+    /// What compiles reactors' bundles.
+    pub reactors: Option<Given<ReactorCompiler>>,
+}
+
+impl ReactorConfig {
+    /// The same config, with `views` to compile views' bundles with and `reactors` to compile reactors' bundles with.
+    #[must_use]
+    pub fn with_compilers(self, views: Given<ViewCompiler>, reactors: Given<ReactorCompiler>) -> Self {
+        Self { views: Some(views), reactors: Some(reactors), ..self }
+    }
+}
+
+/// The reactors' root's bounds: the head it deploys from, its bounds, and those it runs each reaction and view within.
+/// How many bundles its executors keep compiled is its host's.
+#[derive(Plain, Debug, Clone, Copy, PartialEq, Eq)]
+#[kind(name = "bloomery.reactor.reactor_bounds")]
+pub struct ReactorBounds {
     /// The symbol of the head whose moves deploy views and reactors.
     pub reactor_set_symbol: Symbol,
     /// The most reactions in flight at once, for one entry.
@@ -179,7 +211,7 @@ pub struct ReactorConfig {
     pub most_fault_detail_bytes: u32,
 }
 
-impl ReactorConfig {
+impl ReactorBounds {
     /// The head whose moves deploy views and reactors.
     #[must_use]
     pub const fn reactor_set(&self) -> Head<ReactorSet> {
@@ -250,7 +282,7 @@ mod tests {
         let changed = |change: fn(&mut ReactorSettings)| {
             let mut settings = ReactorSettings::default();
             change(&mut settings);
-            settings.config()
+            settings.bounds()
         };
         assert_eq!(changed(|settings| settings.reactor_set_symbol = String::from("Not A Symbol")), Err(Unfit::Symbol));
         assert_eq!(

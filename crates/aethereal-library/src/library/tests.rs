@@ -6,7 +6,7 @@ use crate::harness::{
     BARE, FIRST_LAMP, FirstLamp, Flick, NativeModules, SECOND_LAMP, SHADE, Shade, UNFIT, Watch, Watcher,
 };
 use crate::{BytesPublished, Holder, Library, LibraryConfig, MadeModule, PublishBytes};
-use aethereal_actor::{ActorRef, Answered, Bytes, Guests, Services, Table};
+use aethereal_actor::{ActorRef, Answered, Bytes, Entry, Guests, Services, Table};
 use aethereal_data::{ActorPath, Budget, Kind, KindId, KindName, PathSegment, Plain, from_bytes};
 use aethereal_files::{Files, FilesConfig};
 use aethereal_substrate::harness::{Bench, Harness, Jobbed, Steps, Unheard};
@@ -23,7 +23,8 @@ fn lamps() -> Arc<dyn Guests> {
     lamps
 }
 
-/// An engine whose guests' code is the harness's native modules and whose jobs run inline, with the file capability
+/// An engine whose guests' code is the harness's native modules and whose jobs run inline, its blocking turns pumped
+/// by the test, with the file capability
 /// over no storage and the library holding the engine's publisher: its harness, before any step.
 fn unopened() -> Result<Harness<Bench>, Unheard> {
     let jobs: Arc<dyn Jobs> = Arc::new(Inline::new(Arc::new(Services::none())));
@@ -53,11 +54,11 @@ fn opened() -> Result<Harness<Bench>, Unheard> {
     Ok(harness)
 }
 
-/// Settles the engine until no step hands out a job: so each job run inline, and all that follows from its answer,
-/// has run.
+/// Settles the engine until no step hands out a job or a blocking turn: so each job run inline, each compiler's turn
+/// pumped, and all that follows from their answers, has run.
 fn settle(harness: &mut Harness<Bench>) {
     loop {
-        harness.settle();
+        harness.settle_blocking();
         let started = Steps::engine(harness.host())
             .take_jobbed()
             .into_iter()
@@ -73,8 +74,8 @@ fn publish(harness: &mut Harness<Bench>, modules: &[&[u8]]) -> Result<BytesPubli
     let library = harness.root::<Library>();
     let modules = modules.iter().map(|module| harness.put(module.to_vec())).collect::<Result<Vec<Bytes>, _>>()?;
     let asked = harness.ask(library, &PublishBytes { modules })?;
-    let answered = harness.answer(asked)?;
     settle(harness);
+    let answered = harness.answer(asked)?;
     let Answered::Yes(published) = answered else {
         panic!("the library answers each publish: {answered:?}");
     };
@@ -194,5 +195,31 @@ fn a_publish_dropping_what_a_live_holder_relies_on_names_the_holder_and_moves_no
     let holders: Vec<Holder> = read(&mut harness, &holders)?;
     assert_eq!(holders, vec![Holder { path: root_path::<Watcher>(), kinds: vec![KindId::of::<Flick>()] }]);
     assert_eq!(head(&mut harness, &FirstLamp::NAME).map(|(bytes, _)| bytes), Some(FIRST_LAMP.to_vec()));
+    Ok(())
+}
+
+#[test]
+fn a_group_refused_for_one_module_stops_the_compilers_of_the_rest_so_none_hands_its_code_back() -> Result<(), Unheard> {
+    // Catches a sibling of a module the guests' host refused compiled and handed back to a library that no longer
+    // wants it, so what it compiled is dropped as the library's log records, rather than never compiled at all.
+    let mut harness = opened()?;
+    let library = harness.root::<Library>();
+    let modules = [UNFIT, SHADE].map(|module| harness.put(module.to_vec()));
+    let modules = modules.into_iter().collect::<Result<Vec<Bytes>, _>>()?;
+    let asked = harness.ask(library, &PublishBytes { modules })?;
+    harness.settle();
+    let away = Steps::engine(harness.host()).blocking_in_flight().len();
+
+    // The first compiler's turn alone runs, and its refusal lands while its sibling's turn still waits to run.
+    harness.pump_one_blocking();
+    harness.settle();
+    settle(&mut harness);
+    let answered = harness.answer(asked)?;
+
+    assert_eq!(away, 2, "each module's compiler is away at once");
+    assert!(matches!(answered, Answered::Yes(BytesPublished::Unfit { module: 0 })), "{answered:?}");
+    let dropped =
+        Steps::engine(harness.host()).log(library.seated()).filter(|entry| matches!(entry, Entry::Dropped(_))).count();
+    assert_eq!(dropped, 0, "the sibling's compiler handed nothing back for the library to drop");
     Ok(())
 }

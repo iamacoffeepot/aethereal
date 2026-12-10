@@ -96,7 +96,7 @@ pub enum WasiFaultReason {
     MemoryLimitExceeded,
     /// The module trapped.
     Trapped,
-    /// Anything else: the host serves no executor, or the run's job or its outputs failed.
+    /// Anything else: the host handed no executor, or the run's worker or its outputs failed.
     ExecutionFailed,
 }
 

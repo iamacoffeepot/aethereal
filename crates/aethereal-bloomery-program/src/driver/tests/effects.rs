@@ -48,11 +48,13 @@ fn last(harness: &mut Harness<Desk>) -> Result<u64, Unheard> {
     Ok(log(harness)?.last().map_or(0, |entry| entry.seq.value()))
 }
 
-/// Requests `P` on the number `value`, and answers with the request's position.
+/// Requests `P` on the number `value`, settled so its bundle has compiled, and answers with the request's position.
 fn request<P: Program<Input = Number>>(harness: &mut Harness<Desk>, value: u32) -> Result<u64, Unheard> {
     commit(harness, &requesting::<P>(&bundle(), value).0)?;
+    let position = last(harness)?;
+    settle(harness);
 
-    last(harness)
+    Ok(position)
 }
 
 #[test]

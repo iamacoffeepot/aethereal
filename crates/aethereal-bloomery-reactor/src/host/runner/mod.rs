@@ -4,8 +4,8 @@
 
 mod version;
 
-use super::executor::{ViewBundleCode, ViewInstance};
-use super::jobs::ViewBundleCompiled;
+use super::compiler::{ViewBundleCompiled, ViewBundleCompiler};
+use super::executor::{ViewBundleCode, ViewCompiler, ViewInstance};
 use super::mail::{
     Advance, Deploy, QueryView, Retire, Swap, ViewFaulted, ViewQueried, ViewReached, ViewSwapped, ViewWarmed,
 };
@@ -15,7 +15,7 @@ use super::snapshot::{ViewSnapshotLoaded, ViewSnapshotSaved};
 use crate::host::{cut, put_text};
 use crate::{Subscription, ViewFaultReason, ViewName, ViewRef};
 use aethereal_actor::guard::Parent;
-use aethereal_actor::{Answered, Beginning, Bytes, Fault, Handle, Held, Later, Level, Turn, actor};
+use aethereal_actor::{Answered, Beginning, Bytes, Fault, Given, Handle, Held, Later, Level, Turn, actor};
 use aethereal_bloomery_journal::{ArtifactRead, EntriesRead, ErasedRef, Journal, Seq};
 use aethereal_data::{Bound, Digest, Plain, Str};
 use alloc::boxed::Box;
@@ -23,19 +23,23 @@ use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::mem;
 
-/// What a view's runner is made from: its view's name, and what it runs its view within.
-#[derive(Plain, Debug, Clone, Copy, PartialEq, Eq)]
+/// What a view's runner is made from: its view's name, what it runs its view within, and its share of what compiles
+/// views' bundles, none on a host that compiles none.
+#[derive(Bound)]
 #[kind(name = "bloomery.reactor.view_runner_config")]
 pub struct ViewRunnerConfig {
     /// The view's name, its key beneath the root.
     pub name: ViewName,
     /// Its batches, fuel, memory, and faults' details.
     pub view: ViewConfig,
+    /// What compiles its versions' bundles.
+    pub compiler: Option<Given<ViewCompiler>>,
 }
 
 /// A view's runner, at `/reactors/view/<name>` beneath [`Reactors`] (ADR-0065).
 ///
-/// Each deployed version opens once on the compute runner into a [`ViewInstance`] resource owned by this actor, which
+/// Each deployed version compiles once on a [`ViewBundleCompiler`] beneath it, and opens into a [`ViewInstance`]
+/// resource owned by this actor, which
 /// folds batches and answers queries directly in place on its worker thread. Told to [`Advance`] by the root, it reads
 /// the log up to the entry it is told in pages of `catchup_batch_size`, folds the matching entries inline (reading any
 /// cited artifacts directly from the journal), and tells the root it is [`ViewReached`]. It answers each [`QueryView`]
@@ -51,7 +55,15 @@ pub struct ViewRunnerConfig {
 #[derive(Bound)]
 #[kind(name = "bloomery.reactor.view_runner")]
 pub struct ViewRunner {
-    config: ViewRunnerConfig,
+    /// The view's name, its key beneath the root.
+    name: ViewName,
+    /// What it runs its view within.
+    view: ViewConfig,
+    /// What compiles its versions' bundles, a share of which each of its compilers keeps: none on a host that compiles
+    /// none.
+    compiler: Option<Handle<ViewCompiler>>,
+    /// The key of the next compiler it stands up.
+    pub(in crate::host) compilers: u64,
     /// The furthest entry the root has told it to fold.
     target: Seq,
     /// The furthest entry it has told the root it reached.
@@ -177,7 +189,7 @@ enum SavingSnapshot {
 /// Where a version's instance stands.
 #[derive(Bound)]
 enum Stage {
-    /// Its bundle is compiling on the compute runner.
+    /// Its bundle is compiling on a compiler of its own.
     Compiling,
     /// Its bundle is compiled and a stored snapshot is being looked up on `Runner::Io`.
     LoadingSnapshot { code: Handle<ViewBundleCode> },
@@ -252,12 +264,20 @@ pub struct SavingViewSnapshot {
     pub generation: u64,
 }
 
-#[actor(parent = Reactors, key = ViewName, depends(Journal))]
+#[actor(parent = Reactors, key = ViewName, depends(Journal), spawns(ViewBundleCompiler))]
 impl ViewRunner {
     /// Begins with no view: the root tells it to [`Deploy`] one.
-    fn begin(config: ViewRunnerConfig, _: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+    fn begin(
+        ViewRunnerConfig { name, view, compiler }: ViewRunnerConfig,
+        turn: &mut Beginning<'_, Self>,
+    ) -> Result<Self, Fault> {
+        let compiler = compiler.map(|compiler| turn.take(compiler)).transpose()?;
+
         Ok(Self {
-            config,
+            name,
+            view,
+            compiler,
+            compilers: 0,
             target: Seq::ZERO,
             reported: Seq::ZERO,
             live: Slot::Empty,
@@ -273,7 +293,7 @@ impl ViewRunner {
     #[request]
     fn query_view(&mut self, query: QueryView, turn: &mut Turn<'_, Self>) -> Result<Later<ViewQueried>, Fault> {
         let (held, later) = turn.hold();
-        let availability = if query.view == self.config.name {
+        let availability = if query.view == self.name {
             self.availability()
         } else {
             Availability::NotDeployed
@@ -520,7 +540,7 @@ impl ViewRunner {
         if reached && self.reported < self.target {
             self.reported = self.target;
             let parent = turn.parent();
-            turn.to(parent).send(&ViewReached { name: self.config.name, seq: self.target })?;
+            turn.to(parent).send(&ViewReached { name: self.name, seq: self.target })?;
         }
 
         Ok(())
@@ -530,7 +550,7 @@ impl ViewRunner {
     /// deployment pinned; and otherwise said to the root to be warmed once it has folded as far as the one serving, and
     /// swapped in once the root says so and both have folded up to the cutover, or the one serving failed.
     fn swap_when_due(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let name = self.config.name;
+        let name = self.name;
         let swap = self.swap;
         let Slot::Held(warming) = &mut self.warming else {
             return Ok(());
@@ -584,7 +604,7 @@ impl ViewRunner {
         let Slot::Held(live) = &self.live else {
             return Ok(());
         };
-        let swapped = ViewSwapped { name: self.config.name, view: live.view, seq: live.at };
+        let swapped = ViewSwapped { name: self.name, view: live.view, seq: live.at };
         let parent = turn.parent();
         turn.to(parent).send(&swapped)?;
 
@@ -617,8 +637,8 @@ impl ViewRunner {
         detail: Str,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let name = self.config.name;
-        let most = usize::try_from(self.config.view.most_fault_detail_bytes).unwrap_or(usize::MAX);
+        let name = self.name;
+        let most = usize::try_from(self.view.most_fault_detail_bytes).unwrap_or(usize::MAX);
         let Some(version) = self.slot(role) else {
             return Ok(());
         };

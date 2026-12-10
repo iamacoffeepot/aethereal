@@ -58,16 +58,17 @@ enum State {
 }
 
 impl Relay {
-    /// The stand-in for `actor`, sitting in `me`'s seat at `path` beneath `above`, its turns handed out through
-    /// `shard`.
+    /// The stand-in for `actor`, which keeps `keeping`, what its `begin` took among it, sitting in `me`'s seat at `path`
+    /// beneath `above`, its turns handed out through `shard`.
     pub(in crate::engine) fn seat(
         mut actor: Box<dyn Runs>,
+        keeping: Keeping,
         (me, path, above): (Seated, &ActorPath, Above),
         shard: &Arc<BlockingShard>,
     ) -> Self {
         let declared = actor.declared();
         let moves = actor.moving().is_some();
-        let resident = Resident { actor, keeping: Keeping::default(), instances: shard.instances() };
+        let resident = Resident { actor, keeping, instances: shard.instances() };
 
         Self {
             declared,
@@ -108,6 +109,16 @@ impl Relay {
         let actor: &dyn Any = resident.actor.as_ref();
 
         actor.downcast_ref()
+    }
+
+    /// How many resources the actor keeps, its own or arriving for it, when it is home between its turns: none while a
+    /// turn has them away (ADR-0010).
+    #[cfg(any(test, feature = "harness"))]
+    pub(in crate::engine) fn resident_resources(&self) -> usize {
+        match &self.state {
+            State::Home(resident) => resident.keeping.count(),
+            State::Away(_) | State::Back(_) | State::Gone => 0,
+        }
     }
 
     /// The snapshot of `table` the turn of `relayed` reads.
@@ -256,10 +267,11 @@ impl Runs for Relay {
     fn end(self: Box<Self>, closing: Closing<'_>) -> Result<(), Fault> {
         let Self { state, .. } = *self;
         match state {
-            // Its closing turn runs in its own instances, as its turns did, which go with it.
+            // Its closing turn runs in its own instances, and reaches its own resources, as its turns did: both go with
+            // it.
             State::Home(resident) => {
-                let Resident { actor, mut instances, .. } = *resident;
-                actor.end(closing.lent(&mut instances))
+                let Resident { actor, mut keeping, mut instances } = *resident;
+                actor.end(closing.lent(&mut instances, keeping.keeps()))
             }
             State::Away(cancel) => {
                 cancel.cancel();

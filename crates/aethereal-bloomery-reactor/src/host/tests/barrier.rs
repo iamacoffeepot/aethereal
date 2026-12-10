@@ -117,7 +117,7 @@ fn a_restart_reacts_to_an_entry_left_unreacted_at_its_snapshot_while_a_query_wai
     let memory = Arc::new(Memory::default());
     let (views, reactors) = (views_one(), reactors_one());
     {
-        let holding_reactions = Arc::new(Holding::over(&memory, vec![KindId::of::<CompileReactorBundle>()]));
+        let holding_reactions = Arc::new(Holding::over(&memory, vec![ReactorBundleCompiler::NAME]));
         let mut harness = running(holding_reactions, ReactorSettings::default())?;
         deploy(&mut harness, &Deployment::default().view(SUM, &views).reactor(Watch::<0>::NAME, &reactors))?;
         seed(&mut harness, &[Bump { by: 2 }])?;

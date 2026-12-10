@@ -1,20 +1,26 @@
 //! The library root: the engine's one publisher, the head of every kind it has published, and where it stands as the
 //! program starts (ADR-0054).
 
+mod compiler;
 mod defaults;
 mod publish;
 mod start;
 #[cfg(test)]
 mod tests;
 
+pub use compiler::{CodeCompiled, CodeCompiler, CompileCode};
+
 use crate::{BytesPublished, Defaulted, Defaults, ModulesPublished, PublishBytes, PublishModules};
 use aethereal_actor::{
-    Answered, Beginning, Bytes, CodeCompiled, CompiledCode, Fault, Given, Handle, Held, JobId, Publisher, Refused,
-    Reply, Turn, actor, path,
+    ActorRef, Answered, Beginning, Bytes, CompiledCode, Fault, Given, Handle, Held, Publisher, Refused, Reply, Spawn,
+    Turn, actor, path,
 };
 use aethereal_data::{Bound, FilePath, KindName, Plain};
 use aethereal_files::{FileRead, Files, FilesListed, ListFiles, Namespace};
 use std::collections::{BTreeMap, BTreeSet};
+
+/// The compilers of one batch, by the place of the module each compiles.
+type Compilers = BTreeMap<u32, ActorRef<CodeCompiler>>;
 
 /// What the library is made from: the engine's one publisher, which its chassis hands it as it bootstraps (ADR-0054).
 #[derive(Bound)]
@@ -26,13 +32,13 @@ pub struct LibraryConfig {
 /// The program's code: a singleton root that holds the engine's one publisher and says which blob each kind's head is
 /// (ADR-0054). A program lists it after `Files`, with nothing to set. It has no children.
 ///
-/// As it begins it lists `Code`, reads every module there, compiles them off the step thread, and publishes them as one
-/// group: the head of every kind each makes. Two modules that make one kind, a module the guests' host refuses, and a
+/// As it begins it lists `Code`, reads every module there, compiles them apart from the steps, each on a
+/// [`CodeCompiler`] of its own, and publishes them as one group: the head of every kind each makes. Two modules that make one kind, a module the guests' host refuses, and a
 /// listing or a read that fails each stop the program as it starts, logged naming the modules, as a refused tool offer
 /// does: the code a program runs is fixed where it is built, so each is a program built wrong. Once `Code` is published
 /// it is open: it takes [`Defaults`], for the kinds that have no head, and publishes modules of `Code` again, as one
-/// group, for a [`PublishModules`], or modules sent as blobs, for a [`PublishBytes`], compiling every module off the
-/// step thread before committing and publishing.
+/// group, for a [`PublishModules`], or modules sent as blobs, for a [`PublishBytes`], compiling every module apart from
+/// the steps before committing and publishing.
 #[derive(Bound)]
 #[kind(name = "aether.library")]
 pub struct Library {
@@ -44,7 +50,7 @@ pub struct Library {
     defaulting: Defaulting,
     /// The publishes asked of it while it is open, each by the number it gave it.
     publishing: BTreeMap<u64, Publishing>,
-    /// The number of the next read or compile batch it asks for.
+    /// The number of the next read or compile batch it asks for, or of the next compiler it stands up.
     next: u64,
 }
 
@@ -79,8 +85,8 @@ struct Reading {
 struct CompilingStart {
     /// The modules read from `Code`, sorted by path.
     modules: Vec<Module>,
-    /// The in-flight compile jobs, each by its module's place in `modules`.
-    jobs: BTreeMap<u32, JobId>,
+    /// The compilers still compiling, each by its module's place in `modules`.
+    compilers: Compilers,
     /// The compiled modules received so far, each by its module's place in `modules`.
     compiled: BTreeMap<u32, Handle<CompiledCode>>,
     /// The defaults asked meanwhile, in the order asked.
@@ -109,8 +115,8 @@ struct CompilingDefaults {
     number: u64,
     held: Held<Defaulted>,
     modules: Vec<Bytes>,
-    /// The in-flight compile jobs, each by its module's place in `modules`.
-    jobs: BTreeMap<u32, JobId>,
+    /// The compilers still compiling, each by its module's place in `modules`.
+    compilers: Compilers,
     /// The compiled modules received so far, each by its module's place in `modules`.
     compiled: BTreeMap<u32, Handle<CompiledCode>>,
 }
@@ -137,7 +143,7 @@ enum PublishPhase {
     /// Reading the modules at the paths of a [`PublishModules`]: the ones read so far, each by its place in them.
     Reading(BTreeMap<u32, Bytes>),
     /// Compiling every module of `modules` off the step thread before committing and publishing the group.
-    Compiling { modules: Vec<Bytes>, jobs: BTreeMap<u32, JobId>, compiled: BTreeMap<u32, Handle<CompiledCode>> },
+    Compiling { modules: Vec<Bytes>, compilers: Compilers, compiled: BTreeMap<u32, Handle<CompiledCode>> },
 }
 
 /// Defaults asked before `Code` was published, or while earlier defaults are compiling: held, and taken in order.
@@ -162,7 +168,7 @@ pub enum ReadingModule {
     Publishing { number: u64, place: u32 },
 }
 
-/// What the library keeps for a compile job: what it compiles the module for.
+/// What the library keeps for an ask of a compiler: what it compiles the module for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.library.compiling_module")]
 pub enum CompilingModule {
@@ -176,7 +182,7 @@ pub enum CompilingModule {
 }
 
 /// The library is a root, listed by the program.
-#[actor(depends(Files))]
+#[actor(depends(Files), spawns(CodeCompiler))]
 impl Library {
     fn begin(config: LibraryConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         let publisher = turn.take(config.publisher)?;
@@ -215,7 +221,7 @@ impl Library {
         }
     }
 
-    /// A module compiled off the step thread, for what it was compiled for.
+    /// A module compiled apart from the steps, for what it was compiled for.
     #[answer]
     fn code_compiled(
         &mut self,
@@ -300,15 +306,58 @@ impl Library {
         Ok(())
     }
 
-    /// Cancels every remaining compile job in `jobs` and discards every compiled module already received in `compiled`.
+    /// Stands up a compiler for each of `modules`, each asked to compile its module for what `compiling` says of its
+    /// place among them, and answers with each by its place. A compiler refused its seat stops those stood up before
+    /// it, and is answered with its place and why, for its batch to be refused as one whose module did not compile.
+    ///
+    /// # Errors
+    ///
+    /// Why an ask could not be written.
+    fn compile_all<'m>(
+        &mut self,
+        modules: impl IntoIterator<Item = &'m Bytes>,
+        compiling: impl Fn(u32) -> CompilingModule,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Result<Compilers, (u32, Refused)>, Fault> {
+        let mut compilers = BTreeMap::new();
+        for (place, code) in (0..).zip(modules) {
+            let key = self.next_number();
+            let compiler = match turn.spawn::<CodeCompiler>(&key, CodeCompiler) {
+                Ok(compiler) => compiler,
+                Err(refused) => {
+                    Self::stop_compilers(compilers, turn)?;
+                    return Ok(Err((place, refused)));
+                }
+            };
+            turn.to(compiler).ask(&CompileCode { code: code.clone() }, &compiling(place))?;
+            compilers.insert(place, compiler);
+        }
+
+        Ok(Ok(compilers))
+    }
+
+    /// Asks each of `compilers` to stop, as its batch will not be committed: one not yet begun compiles nothing, and
+    /// one under way hands nothing back.
+    ///
+    /// # Errors
+    ///
+    /// Why an ask could not be written.
+    fn stop_compilers(compilers: Compilers, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        for compiler in compilers.into_values() {
+            turn.interrupt(compiler)?;
+        }
+
+        Ok(())
+    }
+
+    /// Stops every compiler still compiling in `compilers` and discards every compiled module already received in
+    /// `compiled`.
     fn cancel_and_discard(
-        jobs: BTreeMap<u32, JobId>,
+        compilers: Compilers,
         compiled: BTreeMap<u32, Handle<CompiledCode>>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        for job in jobs.into_values() {
-            turn.cancel(job);
-        }
+        Self::stop_compilers(compilers, turn)?;
 
         Self::discard_all(compiled, turn)
     }

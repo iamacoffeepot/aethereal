@@ -81,6 +81,12 @@ impl BlockingWork {
         self.leaving.me
     }
 
+    /// The path of the actor whose turn it is: for a runner that hands turns out by what their actors are.
+    #[must_use]
+    pub const fn path(&self) -> &ActorPath {
+        &self.leaving.path
+    }
+
     /// Runs the turn on this thread, which belongs to the cache group numbered `ran_on_group` on the host, nought where
     /// it has none. A panic of its code is caught, and its actor ended for it once the turn is brought in. What the
     /// turn asked for is pushed onto the engine's feed of blocking turns, and the host woken, as a job's outcome is

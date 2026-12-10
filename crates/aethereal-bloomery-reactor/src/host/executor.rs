@@ -1,10 +1,11 @@
-//! The host's executors, where views' and reactors' modules are compiled and run: services the host serves their jobs
-//! (ADR-0034, ADR-0065, §6).
+//! The host's executors, where views' and reactors' modules are compiled and run: resources the host hands the
+//! reactors' root as it begins (ADR-0010, ADR-0065, §6, ADR-0072).
 //!
-//! Each view bundle compiles once on the compute runner into a shareable [`ViewBundleCode`] resource, which its
-//! [`ViewRunner`](crate::ViewRunner) opens into a [`ViewInstance`] and steps (folds and queries) directly in place on
-//! its worker thread. Each reactor bundle compiles once on the compute runner into a shareable [`ReactorBundleCode`]
-//! resource, and each reaction runs as its own child actor
+//! Each view bundle compiles once on a [`ViewBundleCompiler`](crate::ViewBundleCompiler) into a shareable
+//! [`ViewBundleCode`] resource, which its [`ViewRunner`](crate::ViewRunner) opens into a [`ViewInstance`] and steps
+//! (folds and queries) directly in place on its worker thread. Each reactor bundle compiles once on a
+//! [`ReactorBundleCompiler`](crate::ReactorBundleCompiler) into a shareable [`ReactorBundleCode`] resource, and each
+//! reaction runs as its own child actor
 //! directly on the engine's worker threads, owning its isolated store as a [`SuspendedReaction`] resource between reads
 //! and queries.
 
@@ -180,8 +181,8 @@ pub trait CompiledViewBundle: Send + Sync + 'static {
 }
 
 /// A shareable handle to a compiled view bundle, owned as an actor [`Resource`] (ADR-0010, ADR-0065): compiled once on
-/// the compute runner via [`CompileViewBundle`](crate::CompileViewBundle), then opened on the view runner's worker
-/// thread into a [`ViewInstance`].
+/// a [`ViewBundleCompiler`](crate::ViewBundleCompiler), then opened on the view runner's worker thread into a
+/// [`ViewInstance`].
 #[derive(Clone)]
 pub struct ViewBundleCode(Arc<dyn CompiledViewBundle>);
 
@@ -206,10 +207,11 @@ impl fmt::Debug for ViewBundleCode {
     }
 }
 
-/// The host's executor of views, where a view bundle's `.wasm` is compiled once on the compute runner into a
-/// shareable [`ViewBundleCode`], which each [`ViewRunner`](crate::ViewRunner) opens in a store of its own within its
-/// [`ViewLimits`] (ADR-0065): natively, a WebAssembly runtime. A host serves it into the services its runners hand
-/// every job (ADR-0034); one that serves none compiles no view bundle.
+/// The host's executor of views, where a view bundle's `.wasm` is compiled once on a
+/// [`ViewBundleCompiler`](crate::ViewBundleCompiler) into a shareable [`ViewBundleCode`], which each
+/// [`ViewRunner`](crate::ViewRunner) opens in a store of its own within its [`ViewLimits`] (ADR-0065): natively, a
+/// WebAssembly runtime. A host hands it the reactors' root as a [`ViewCompiler`]; one that hands none compiles no view
+/// bundle.
 pub trait ViewExecutor: Send + Sync + 'static {
     /// Compiles the view bundle `bundle_wasm`, whose digest is `bundle_digest`, returning a shareable
     /// [`ViewBundleCode`]. The executor may keep what it compiles of the bundle by its digest.
@@ -219,6 +221,36 @@ pub trait ViewExecutor: Send + Sync + 'static {
     /// Why the bundle could not be compiled.
     fn compile(&self, bundle_digest: Digest, bundle_wasm: &[u8]) -> Result<ViewBundleCode, Str>;
 }
+
+/// The host's [`ViewExecutor`], as a resource the chassis hands the reactors' root in its config: the root keeps it and
+/// gives each view's runner a share of it, which gives each of its compilers one, so a bundle is compiled where the
+/// compiler's blocking turn runs (ADR-0010, ADR-0065, ADR-0072).
+pub struct ViewCompiler(Arc<dyn ViewExecutor>);
+
+impl ViewCompiler {
+    /// `executor`, as a resource to hand the reactors' root.
+    #[must_use]
+    pub fn new(executor: Arc<dyn ViewExecutor>) -> Self {
+        Self(executor)
+    }
+
+    /// Another resource over the same executor, for a runner or a compiler to keep.
+    #[must_use]
+    pub fn share(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+
+    /// Compiles `bundle_wasm`, whose digest is `bundle_digest`, as [`ViewExecutor::compile`] does.
+    ///
+    /// # Errors
+    ///
+    /// Why the bundle could not be compiled.
+    pub fn compile(&self, bundle_digest: Digest, bundle_wasm: &[u8]) -> Result<ViewBundleCode, Str> {
+        self.0.compile(bundle_digest, bundle_wasm)
+    }
+}
+
+impl Resource for ViewCompiler {}
 
 /// A reaction suspended between its steps, as its executor left it: resumed once, with the answer to the step it
 /// yielded, it answers with its next (ADR-0065).
@@ -369,7 +401,8 @@ pub trait CompiledReactorBundle: Send + Sync + 'static {
 }
 
 /// A shareable handle to a compiled reactor bundle, owned as an actor [`Resource`] (ADR-0010, ADR-0065): compiled once
-/// on the compute runner, cached by the root, and shared cheaply into each spawned reaction child actor.
+/// on a [`ReactorBundleCompiler`](crate::ReactorBundleCompiler), cached by the root, and shared cheaply into each
+/// spawned reaction child actor.
 #[derive(Clone)]
 pub struct ReactorBundleCode(Arc<dyn CompiledReactorBundle>);
 
@@ -394,10 +427,10 @@ impl fmt::Debug for ReactorBundleCode {
     }
 }
 
-/// The host's executor of reactors, where a reactor bundle's `.wasm` is compiled once on the compute runner into a
-/// shareable [`ReactorBundleCode`], which each reaction actor instantiates in a store of its own within its
-/// [`ReactionLimits`] (ADR-0065): natively, a WebAssembly runtime. A host serves it into the services its runners hand
-/// every job (ADR-0034); one that serves none compiles no reactor bundle.
+/// The host's executor of reactors, where a reactor bundle's `.wasm` is compiled once on a
+/// [`ReactorBundleCompiler`](crate::ReactorBundleCompiler) into a shareable [`ReactorBundleCode`], which each reaction
+/// actor instantiates in a store of its own within its [`ReactionLimits`] (ADR-0065): natively, a WebAssembly runtime.
+/// A host hands it the reactors' root as a [`ReactorCompiler`]; one that hands none compiles no reactor bundle.
 pub trait ReactorExecutor: Send + Sync + 'static {
     /// Compiles the reactor bundle `bundle_wasm`, whose digest is `bundle_digest`, returning a shareable
     /// [`ReactorBundleCode`]. The executor may keep what it compiles of the bundle by its digest.
@@ -407,3 +440,33 @@ pub trait ReactorExecutor: Send + Sync + 'static {
     /// Why the bundle could not be compiled.
     fn compile(&self, bundle_digest: Digest, bundle_wasm: &[u8]) -> Result<ReactorBundleCode, Str>;
 }
+
+/// The host's [`ReactorExecutor`], as a resource the chassis hands the reactors' root in its config: the root keeps it,
+/// and gives each of its compilers a share of it, so a bundle is compiled where the compiler's blocking turn runs
+/// (ADR-0010, ADR-0065, ADR-0072).
+pub struct ReactorCompiler(Arc<dyn ReactorExecutor>);
+
+impl ReactorCompiler {
+    /// `executor`, as a resource to hand the reactors' root.
+    #[must_use]
+    pub fn new(executor: Arc<dyn ReactorExecutor>) -> Self {
+        Self(executor)
+    }
+
+    /// Another resource over the same executor, for a compiler to keep while it compiles.
+    #[must_use]
+    pub fn share(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+
+    /// Compiles `bundle_wasm`, whose digest is `bundle_digest`, as [`ReactorExecutor::compile`] does.
+    ///
+    /// # Errors
+    ///
+    /// Why the bundle could not be compiled.
+    pub fn compile(&self, bundle_digest: Digest, bundle_wasm: &[u8]) -> Result<ReactorBundleCode, Str> {
+        self.0.compile(bundle_digest, bundle_wasm)
+    }
+}
+
+impl Resource for ReactorCompiler {}

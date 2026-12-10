@@ -631,10 +631,10 @@ impl<H: Steps> Harness<H> {
         }
     }
 
-    /// Steps until the engine has nothing to run.
+    /// Steps until the engine has nothing to run and no finished blocking turn waits to be brought in.
     pub fn settle(&mut self) {
         self.step();
-        while !self.host.engine().is_idle() {
+        while !self.host.engine().is_idle() || self.host.engine().has_finished_blocking() {
             self.step();
         }
     }

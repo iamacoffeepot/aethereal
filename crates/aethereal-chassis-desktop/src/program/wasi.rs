@@ -1,5 +1,6 @@
-//! The WASI root bootstrapped on the desktop: its modules run with wasmtime on threads of their own, deep enough for
-//! the WebAssembly stack its settings allow (ADR-0029, ADR-0034, ADR-0071).
+//! The WASI root bootstrapped on the desktop: its modules run with wasmtime on its workers' blocking turns, on the
+//! runners' crew, whose stacks it asks to be deep enough for the WebAssembly stack its settings allow (ADR-0029,
+//! ADR-0071, ADR-0072).
 
 use crate::running::Desktop;
 use aethereal_chassis_headless::bootstrap_wasi;

@@ -1,4 +1,4 @@
-//! The reactor executor: reactor modules compiled once on the compute runner into a shareable [`ReactorBundleCode`],
+//! The reactor executor: reactor modules compiled once on a blocking compiler into a shareable [`ReactorBundleCode`],
 //! and each reaction instantiated directly on actor worker threads in an isolated store owned between reads and queries
 //! as a [`SuspendedReaction`] (ADR-0065, §6).
 

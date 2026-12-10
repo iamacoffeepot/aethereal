@@ -114,17 +114,18 @@ fn a_pure_programs_result_is_reused_without_running_it_and_a_sampled_ones_or_a_f
     let mut again = Batch::new();
     assert_eq!(again.event(&Requested { program, input: input.erase() }, Cause::Seed), Ok(()));
     commit(&mut harness, &again)?;
-    let reused = settle(&mut harness);
+    settle(&mut harness);
 
     let entries = log(&mut harness)?;
     let reuse = Memoized { program, input: input.erase(), result: doubled_ref(6).erase(), of: Seq::new(2) };
     assert_eq!(memoized(&entries), vec![(Seq::new(4), Cause::Entry(Seq::new(3)), reuse)]);
-    assert_eq!(count::<CompileProgramBundle>(&reused), 0);
+    assert_eq!(compilers(&mut harness)?, 1);
 
     let sampled = summing(&[1]).0;
     for _ in 0..2 {
         commit(&mut harness, &sampled)?;
-        assert_eq!(count::<CompileProgramBundle>(&settle(&mut harness)), 0);
+        settle(&mut harness);
+        assert_eq!(compilers(&mut harness)?, 1);
     }
     let (failing, failing_program, failing_input) = requesting::<Failing>(&bundle(), 1);
     commit(&mut harness, &failing)?;
@@ -191,7 +192,8 @@ fn an_executor_without_the_bundle_compiled_is_handed_its_bytes_once() -> Result<
     let mut harness = fresh()?;
     let (batch, program, _) = requesting::<Double>(&bundle(), 3);
     commit(&mut harness, &batch)?;
-    assert_eq!(count::<CompileProgramBundle>(&settle(&mut harness)), 1, "the bundle compiles once on its first run");
+    settle(&mut harness);
+    assert_eq!(compilers(&mut harness)?, 1, "the bundle compiles once on its first run");
 
     let mut other = Batch::new();
     let staged = other.stage(&Number { value: 5 });
@@ -201,11 +203,8 @@ fn an_executor_without_the_bundle_compiled_is_handed_its_bytes_once() -> Result<
     assert_eq!(other.event(&Requested { program, input: five.erase() }, Cause::Seed), Ok(()));
     commit(&mut harness, &other)?;
 
-    assert_eq!(
-        count::<CompileProgramBundle>(&settle(&mut harness)),
-        0,
-        "subsequent runs reuse the cached ProgramBundleCode"
-    );
+    settle(&mut harness);
+    assert_eq!(compilers(&mut harness)?, 1, "subsequent runs reuse the cached ProgramBundleCode");
     assert_eq!(transitions(&log(&mut harness)?).len(), 2);
 
     Ok(())
@@ -341,21 +340,15 @@ fn a_run_reading_more_than_64_artifacts_pipelines_reads_in_order() -> Result<(),
 }
 
 #[test]
-fn an_unanswered_compile_job_preserves_its_reason_in_the_fault_detail() -> Result<(), Unheard> {
-    // Catches a driver fault that discards `Unanswered` behind a generic string when a compile job fails to answer.
-    let runner =
-        Arc::new(Holding::over(Shared::over(&Arc::new(Memory::default())), vec![KindId::of::<CompileProgramBundle>()]));
-    let mut harness = running(Arc::clone(&runner), DriverSettings::default())?;
-    commit(&mut harness, &requesting::<Double>(&bundle(), 7).0)?;
-    settle(&mut harness);
-    assert_eq!(runner.count(), 1);
-    runner.fail_all();
-    harness.step();
+fn an_unanswered_compile_preserves_its_reason_in_the_fault_detail() -> Result<(), Unheard> {
+    // Catches a driver fault that discards `Unanswered` behind a generic string when a compiler ends without answering.
+    let mut harness = fresh()?;
+    commit(&mut harness, &requesting::<Double>(&panicking(), 7).0)?;
     settle(&mut harness);
 
     let fault = the_fault(&log(&mut harness)?, 1);
     assert_eq!(fault.reason, FaultReason::Failed);
-    assert!(fault.detail.contains("Faulted"), "expected Unanswered::Faulted in detail, got {:?}", fault.detail);
+    assert!(fault.detail.contains("Ended"), "expected Unanswered::Ended in detail, got {:?}", fault.detail);
 
     Ok(())
 }

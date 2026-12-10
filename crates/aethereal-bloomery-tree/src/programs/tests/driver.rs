@@ -1,5 +1,6 @@
 //! The tree programs on the driver, beside the journal over a vault in memory, every job run inline as it is handed
-//! out, and an executor that replays each run through its program's [`Run`] (ADR-0036, ADR-0064).
+//! out, every compiler's blocking turn pumped as the test settles, and an executor that replays each run through its
+//! program's [`Run`] (ADR-0036, ADR-0064, ADR-0072).
 
 use super::Sample;
 use crate::Tree;
@@ -15,8 +16,8 @@ use aethereal_bloomery_journal::{
 };
 use aethereal_bloomery_program::{
     CompiledProgramBundle, Declared, Driver, DriverSettings, ExecutionLimits, ExecutionStep, Executor, FaultReason,
-    Memoized, Program, ProgramBundleCode, Requested, ResumeInput, Run, SECTION_NAME, StartRequest, Step, Suspended,
-    SuspendedRun, Transition, decode, section,
+    Memoized, Program, ProgramBundleCode, ProgramCompiler, Requested, ResumeInput, Run, SECTION_NAME, StartRequest,
+    Step, Suspended, SuspendedRun, Transition, decode, section,
 };
 use aethereal_data::{Budget, Decode, Digest, Encode, Kind, KindId, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_substrate::harness::{Harness, Jobbed, Steps, Unheard, desk};
@@ -49,7 +50,7 @@ impl Bootstrap<Desk> for Journal {
     }
 }
 
-/// The driver begun as a host begins it.
+/// The driver begun as a host begins it, handed a compiler over the [`Compiling`] executor.
 impl Bootstrap<Desk> for Driver {
     const SECTION: &'static str = "driver";
     type Settings = DriverSettings;
@@ -62,7 +63,8 @@ impl Bootstrap<Desk> for Driver {
         cx: &mut Bootstrapping<'_, Desk, Self>,
     ) -> Result<(), Unbuilt> {
         let config = settings.config().map_err(|unfit| Unbuilt::Failed(Box::new(unfit)))?;
-        cx.begin(&(), config)?;
+        let compiler = cx.hand(ProgramCompiler::new(Arc::new(Compiling)));
+        cx.begin(&(), config.with_compiler(compiler))?;
 
         Ok(())
     }
@@ -172,8 +174,7 @@ impl Engine {
     /// An engine whose journal holds the tree programs' bundle and `sample`.
     fn holding(sample: &Sample) -> Result<Self, Unheard> {
         let vault: Arc<dyn Vault> = Arc::new(Memory::default());
-        let services = Service::<dyn Vault>::of(vault)
-            .added_to(Service::<dyn Executor>::of(Arc::new(Compiling) as Arc<dyn Executor>).added_to(Services::none()));
+        let services = Service::<dyn Vault>::of(vault).added_to(Services::none());
         let journal = JournalSettings {
             most_artifact_bytes: 1 << 16,
             most_batch_events: 64,
@@ -248,11 +249,11 @@ impl Engine {
         Ok(())
     }
 
-    /// Steps until nothing is left to run. A job run inline finishes into the engine's feed, which only the next step
-    /// brings: so it settles again until a settle hands out no job.
+    /// Steps until nothing is left to run, pumping each compiler's blocking turn. A job run inline finishes into the
+    /// engine's feed, which only the next step brings: so it settles again until a settle hands out no job.
     fn settle(&mut self) {
         loop {
-            self.harness.settle();
+            self.harness.settle_blocking();
             let jobbed = Steps::engine(self.harness.host()).take_jobbed();
             if !jobbed.iter().any(|jobbed| matches!(jobbed, Jobbed::Started { .. })) {
                 return;

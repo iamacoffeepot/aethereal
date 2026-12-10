@@ -19,7 +19,7 @@ use aethereal_render::stats::FrameBudget;
 use aethereal_render::surface::{Front, WindowFormat};
 use aethereal_render::{Gpu, Renderer, RendererConfig};
 use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
-use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Inline, Jobs, Unbuilt};
+use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Inline, InlineBlocking, Jobs, Unbuilt};
 use aethereal_tools::{CallTool, Called, Caller, Done, ListTools, Toolbox, Tools};
 use aethereal_ui::{CorkBoard, DefaultPin, ListScreens, PinLayer, PinName, PinnedScreen, ScreenList};
 use aethereal_window::{Event, InitialWindows, Mode, Opening, Surface, WindowFeed, Windows};
@@ -213,6 +213,7 @@ fn guest_corkboard() -> Result<(Harness<Desk>, MemoryCode), Unheard> {
     let services = Service::<dyn Storage>::of(Arc::new(code.clone())).added_to(Services::none());
     let mut harness = Harness::of(program)?;
     Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))) as Arc<dyn Jobs>);
+    Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
     // Let Library publish defaults, CorkBoard pin Overlay, and Overlay spawn & offer OverlayTools.
     harness.settle();
     harness.advance(CYCLE);

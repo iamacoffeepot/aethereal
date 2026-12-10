@@ -15,9 +15,7 @@ use crate::{
     Unwritable, Within,
 };
 #[cfg(feature = "std")]
-use crate::{
-    Buffer, Bytes, CompiledCode, Given, Guests, NotHeld, Pool, Resource, Services, Unfit, Utf8, Utf8Buffer, pins,
-};
+use crate::{Buffer, Bytes, Given, NotHeld, Pool, Resource, Services, Utf8, Utf8Buffer, pins};
 use aethereal_data::{
     ActorId, Boundary, Budget, Decode, DecodeError, Digest, Element, Encode, EncodeError, Field, Kind, KindId, Reader,
     Schema, Shape, Writer,
@@ -110,9 +108,6 @@ pub struct Working {
     /// The services its host serves its jobs (ADR-0034).
     #[cfg(feature = "std")]
     services: Arc<Services>,
-    /// The engine's guests host, for jobs that compile guest modules off the step thread (ADR-0015, ADR-0018).
-    #[cfg(feature = "std")]
-    guests: Arc<dyn Guests>,
 }
 
 #[cfg(feature = "std")]
@@ -244,16 +239,6 @@ impl Working {
         self.services.get::<S>()
     }
 
-    /// Compiles the guest module in `code` on this job's thread without committing it under any blob id
-    /// (ADR-0015, ADR-0018).
-    ///
-    /// # Errors
-    ///
-    /// Why the guests' host refused it.
-    pub fn compile_code(&self, code: &Bytes) -> Result<CompiledCode, Unfit> {
-        self.guests.compile(self.read(code))
-    }
-
     /// Puts `bytes` as a blob, which nobody changes from then on, and answers with a reference to it, to hold in what
     /// the job answers with. The engine puts it in its store when the job is answered, out of its budget for blobs,
     /// and writes the blob's own reference over this one where it lies in the answer; a blob that does not fit
@@ -371,15 +356,13 @@ pub struct Lending {
     queue: pins::Queue,
     /// The most bytes of buffers its actor keeps, which a buffer it drops unput is kept under (ADR-0042).
     most_kept_bytes: usize,
-    /// The engine's guests host (ADR-0015, ADR-0018).
-    guests: Arc<dyn Guests>,
 }
 
 #[cfg(feature = "std")]
 impl Lending {
     /// The shared blobs `blobs`, the buffers `buffers`, and the resources `given`, lent by the engine numbered
     /// `engine`, the changes to whose pins go onto `queue`, by an actor that keeps at most `most_kept_bytes` of
-    /// buffers, with the engine's `guests` host. The blobs are ordered by id, as a job finds each by a binary search,
+    /// buffers. The blobs are ordered by id, as a job finds each by a binary search,
     /// and once each: the engine hands them so already, which leaves the sort nothing to move.
     #[must_use]
     pub fn new(
@@ -389,12 +372,11 @@ impl Lending {
         given: Vec<Kept>,
         queue: pins::Queue,
         most_kept_bytes: usize,
-        guests: Arc<dyn Guests>,
     ) -> Self {
         blobs.sort_unstable_by_key(|copied| copied.id);
         blobs.dedup_by_key(|copied| copied.id);
 
-        Self { blobs, buffers, given, engine, queue, most_kept_bytes, guests }
+        Self { blobs, buffers, given, engine, queue, most_kept_bytes }
     }
 }
 
@@ -656,7 +638,7 @@ fn drive<J: Job>(
     timer: Arc<dyn Timer>,
     services: Arc<Services>,
 ) -> Driven {
-    let Lending { blobs, buffers, given, engine, queue, most_kept_bytes, guests } = lent;
+    let Lending { blobs, buffers, given, engine, queue, most_kept_bytes } = lent;
     let running = Box::pin(async move {
         let mut budget = Budget::new(limit);
         let pins = crate::PinSource::job(&blobs);
@@ -664,7 +646,7 @@ fn drive<J: Job>(
         let offers = ActorsReader::of(&pins, Refs::Refused);
         let job = J::decode(&mut Reader::<Actors>::new(&bytes, &mut budget, offers))?;
         let (put, handed) = (Vec::new(), Vec::new());
-        let working = Working { blobs, engine, put, handed, given, timer, services, guests };
+        let working = Working { blobs, engine, put, handed, given, timer, services };
         let mut running = Running { working, buffers, most_kept_bytes };
         let done = job.run(&mut running).await?;
         let Running { working: Working { put, handed, given, .. }, buffers, .. } = running;

@@ -7,8 +7,8 @@
 #![allow(clippy::disallowed_methods, reason = "a test lays out and reads back its files, outside the engine")]
 
 use aethereal_actor::{
-    Actor, ActorRef, Answered, Birth, BlobId, BlobType, Bytes, CompileCode, CompiledCode, Declared, Entry, Guests,
-    Level, ProtocolRef, Refused, Root, Runs, Table, Unfit,
+    Actor, ActorRef, Answered, Birth, BlobId, BlobType, Bytes, CompiledCode, Declared, Entry, Guests, Level,
+    ProtocolRef, Refused, Root, Runs, Table, Unfit,
 };
 use aethereal_chassis_headless::guest::Runtime;
 use aethereal_chassis_headless::waiting::{self, BUDGET};
@@ -19,10 +19,10 @@ use aethereal_data::{
 use aethereal_files::Files;
 use aethereal_guest_echo as echo;
 use aethereal_library::{
-    Defaulted, Defaults, GuestStanding, GuestWaits, HeadRecord, HolderRecord, Library, LibraryTool, LibraryToolConfig,
-    ModulesPublished, Publish, PublishModules, PublishRecord, ReadUpgrades, Unloaded, Upgrading,
+    CodeCompiler, Defaulted, Defaults, GuestStanding, GuestWaits, HeadRecord, HolderRecord, Library, LibraryTool,
+    LibraryToolConfig, ModulesPublished, Publish, PublishModules, PublishRecord, ReadUpgrades, Unloaded, Upgrading,
 };
-use aethereal_substrate::harness::{Harness, Jobbed, Unheard};
+use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_substrate::{Halted, Head, Host, Lifecycle, Program};
 use aethereal_tools::{Call, Called, Caller, Tool, Tooling};
 use std::path::PathBuf;
@@ -688,14 +688,13 @@ fn program_with_guests(dir: &Dir, guests: Arc<dyn Guests>) -> Result<Harness<Hea
 }
 
 #[test]
-fn publish_compiles_modules_on_a_compute_job_while_steps_keep_running() -> Result<(), Unheard> {
+fn publish_compiles_modules_on_a_blocking_compiler_while_steps_keep_running() -> Result<(), Unheard> {
     // Catches `Library::publish_modules` compiling synchronously on the step thread (stalling frames and Wayland ping
-    // handling), or failing to commit and publish once the background `CompileCode` job finishes.
+    // handling), or failing to commit and publish once its `CodeCompiler`'s blocking turn lands.
     let dir = Dir::new("off-thread-publish", &[("echo.wasm", ECHO)]);
     let guests = Arc::new(GatedGuests::new(Some(ECHO_V2)));
     let mut harness = program_with_guests(&dir, Arc::clone(&guests) as Arc<dyn Guests>)?;
     let _release = guests.guard();
-    harness.host().engine_mut().record_jobs();
     let opened = defaults(&mut harness, &[])?;
     assert_eq!(opened, Answered::Yes(Defaulted::Taken { published: 0, kept: 0 }));
 
@@ -708,19 +707,19 @@ fn publish_compiles_modules_on_a_compute_job_while_steps_keep_running() -> Resul
     let library = harness.root::<Library>();
     let asked = harness.ask(library, &PublishModules { paths: vec![FilePath::new("echo2.wasm")] })?;
 
-    let mut saw_compile_job = false;
     waiting::until(BUDGET, || {
         harness.step();
-        let started = harness
-            .host()
-            .engine_mut()
-            .take_jobbed()
-            .into_iter()
-            .any(|jobbed| matches!(jobbed, Jobbed::Started { kind, .. } if kind == KindId::of::<CompileCode>()));
-        saw_compile_job |= started;
         guests.has_entered()
     });
-    assert!(saw_compile_job, "publish runs a `CompileCode` job");
+    // The compile holds its turn in flight while it is blocked inside `Guests::compile`.
+    let compiling = harness
+        .host()
+        .engine_mut()
+        .blocking_in_flight()
+        .into_iter()
+        .filter(|in_flight| *in_flight.actor.last().kind() == CodeCompiler::NAME)
+        .count();
+    assert_eq!(compiling, 1, "publish compiles on a `CodeCompiler`'s blocking turn");
     assert_eq!(guests.commits(), 1, "only startup `echo.wasm` has committed while `echo2.wasm` is still compiling");
 
     // While `echo2.wasm` is blocked inside `Guests::compile` on a compute worker, steps keep running and actors answer.

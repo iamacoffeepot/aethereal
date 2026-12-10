@@ -116,7 +116,7 @@ fn a_new_version_swaps_in_at_its_pinned_cutover_while_the_log_keeps_moving() -> 
     settle(&mut harness);
     assert_eq!(total(&mut harness)?, Some(100 * 13));
     let sum = runner(&mut harness, SUM);
-    assert_eq!(harness.resources(sum), 1);
+    assert_eq!(harness.resources(sum), 2, "the runner holds the new version's instance and its share of the compiler");
     assert_eq!(view_faults(&mut harness)?, []);
 
     Ok(())

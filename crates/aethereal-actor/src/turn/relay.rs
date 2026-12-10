@@ -2,22 +2,24 @@
 //! folds what it asked for into the step it lands in (ADR-0072).
 //!
 //! ```text
-//! step N:   item ──> Turning::relay ──> Relayed (bytes copied, pins kept, request held)
+//! step N:   item ──> Turning::relay ──> Relayed (bytes copied, pins kept, request held, resources carried)
 //! apart:    Relayed::turn(actor, Apart) ──> Landing (what the turn asked for, in its own arena)
-//! step N+k: Turning::land(Landing) ──> the turn's mail, asks, answers, and lines, folded as one turn's
+//! step N+k: Turning::land(Landing) ──> the turn's mail, asks, answers, gifts, and lines, folded as one turn's
 //! ```
 //!
 //! A blocking actor's seat holds a stand-in that runs these, so its mail reaches it as every actor's does: through its
-//! stream, ordered by its senders, with every request it is asked filed beside it as a debt until it is answered.
+//! stream, ordered by its senders, with every request it is asked filed beside it as a debt until it is answered, and
+//! every resource given with it arriving where the actor keeps its own, for the turn of that mail to take (ADR-0010).
 
 use super::{Chain, Logger, Turning};
 use crate::{
-    Above, Arena, Asked, Asking, Batch, Cancels, Due, Ended, Fault, Holds, Instances, Item, Keeping, Mail, Mailed,
-    Owed, Owes, Peeked, PinSource, Pinning, Preparing, Puts, Reads, Runs, Seated, Seats, SenderType, Table, Tie, Tied,
-    Unanswered, What, holders, pins,
+    Above, Arena, Asked, Asking, Batch, Cancels, Due, Ended, Fault, Gift, Holds, Instances, Item, Keeping, Keeps, Kept,
+    Mail, MailId, Mailed, Owed, Owes, Peeked, PinSource, Pinning, Preparing, Puts, Reads, Runs, Seated, Seats,
+    SenderType, Table, Tie, Tied, Unanswered, What, holders, pins,
 };
 use aethereal_data::{ActorPath, KindId, Plain};
 use alloc::vec::Vec;
+use core::mem;
 use std::panic::{self, AssertUnwindSafe};
 
 /// The kind every request a blocking actor is asked is held to be answered with, by the stand-in in its seat: the
@@ -41,6 +43,11 @@ pub struct Relayed {
     chain: Chain,
     tie: Tie,
     due: Due,
+    /// The id of the mail the item is, when it is mail from a stream: what the resources given with it arrive under.
+    mail: Option<MailId>,
+    /// Each resource given with the item, by the actor that gave it, taken out of the seat it arrived at: it arrives
+    /// where the actor keeps its own as its turn begins, for that turn to take (ADR-0010).
+    arrived: Vec<(Seated, Kept)>,
 }
 
 /// What an item carries.
@@ -164,7 +171,13 @@ impl Turning<'_> {
     /// by the engine once the actor ends (ADR-0017, ADR-0072).
     #[must_use]
     pub fn relay(self, item: Item<'_>) -> Relayed {
-        let Self { me, asked, source, chain, tie, due, .. } = self;
+        let Self { me, asked, keeps, source, chain, tie, due, mail, .. } = self;
+        // What came with the mail arrived at the seat, where the stand-in keeps nothing of its own: it goes with the
+        // item, to where the actor keeps its resources (ADR-0010).
+        let arrived = match (mail, keeps) {
+            (Some(mail), Keeps::Here(resources, ..)) => resources.take_arriving_for(mail),
+            (None, _) | (_, Keeps::Claimed(_)) => Vec::new(),
+        };
         if let Tied::Asks(request) = tie.read() {
             let owed = Owed { holder: me, asker: source, request };
             asked.owes.push(Owes::Holds { owed, answer: KindId::of::<Relaying>() });
@@ -180,7 +193,7 @@ impl Turning<'_> {
             Item::Ended(ended) => Carried::Ended(ended),
         };
 
-        Relayed { carried, source, chain, tie, due }
+        Relayed { carried, source, chain, tie, due, mail, arrived }
     }
 
     /// Folds `landing`, what a blocking turn of the actor whose seat this is asked for, into this turn, the one it lands
@@ -208,9 +221,15 @@ impl Turning<'_> {
     #[must_use]
     pub fn land_ended(self, landing: Landing, fault: Fault) -> Landed {
         let Self { me, asked, sent, .. } = self;
-        let Landing { asked: apart, pins, holders, .. } = landing;
+        let Landing { asked: mut apart, pins, holders, .. } = landing;
         note_changes(pins, holders);
         asked.take_lines_by(&apart, me);
+        // What the turn gave goes with no mail, as none of it is sent: each is dropped as its log records, as a sync
+        // turn's are when it fails (ADR-0010).
+        for mut gift in apart.buffers.gifts.drain(..) {
+            gift.on = crate::Carried::Nowhere;
+            asked.buffers.gifts.push(gift);
+        }
         let puts = hand_back_puts(asked, apart);
 
         Landed { outcome: Err(fault), puts, sent, closes: false }
@@ -240,6 +259,14 @@ impl Turning<'_> {
         for (by, mut awaited) in apart.asks.drain(..) {
             awaited.asking_mut().count += offset;
             asked.asks.push((by, awaited));
+        }
+        // Each resource goes with the mail it was carried with, counted on as that mail is; one carried with none is
+        // dropped as the fold reads it, as its giver's log records (ADR-0010).
+        for mut gift in apart.buffers.gifts.drain(..) {
+            if let crate::Carried::To { mail: MailId { count, .. }, .. } = &mut gift.on {
+                *count += offset;
+            }
+            asked.buffers.gifts.push(gift);
         }
         // Each request the actor holds is held by its stand-in already, under the one kind every answer to it settles.
         for owes in apart.owes.drain(..) {
@@ -371,15 +398,16 @@ impl Relayed {
     /// code panicking is caught, and its actor's state is then dropped by whoever reads the landing, as it may be torn
     /// (ADR-0072). The item's copy is let go of here, so what that changes of its pins comes back with the rest.
     #[must_use]
-    pub fn turn(self, actor: &mut dyn Runs, apart: Apart<'_>) -> Landing {
+    pub fn turn(mut self, actor: &mut dyn Runs, apart: Apart<'_>) -> Landing {
         let Apart { me, path, above, table, keeping, instances, sent, cancel, engine, arena, puts, most_kept_bytes } =
             apart;
         let Self { source, tie, .. } = self;
+        let arrived = mem::take(&mut self.arrived);
         let mut asked = Asked::writing(arena, Seats::default(), puts, most_kept_bytes);
         let ((ended, pins), holders) = holders::apart(|| {
             pins::apart(engine, || {
                 let lent = (keeping, instances, cancel);
-                let ran = self.run(actor, (me, path, above, table, sent), lent, &mut asked);
+                let ran = self.run(actor, (me, path, above, table, sent), lent, arrived, &mut asked);
                 drop(self);
 
                 ran
@@ -391,14 +419,22 @@ impl Relayed {
 
     /// Runs the turn of the item by `actor`, adding what it asks for to `asked`: shown it first as a batch of one when
     /// it computes its turns ahead, as a guest's host does, lent the actor's own instances and what stops the turn.
+    /// What `arrived` with the item arrives where the actor keeps its resources as the turn begins, and what the turn
+    /// did not take is handed back however it ended, to be dropped as the actor's log records (ADR-0010).
     fn run(
         &self,
         actor: &mut dyn Runs,
         (me, path, above, table, sent): (Seated, &ActorPath, Above, &dyn Table, u64),
         (keeping, instances, cancel): (&mut Keeping, &mut Instances, &dyn Cancels),
+        arrived: Vec<(Seated, Kept)>,
         asked: &mut Asked,
     ) -> Exit {
-        let Self { carried, source, chain, tie, due } = self;
+        let Self { carried, source, chain, tie, due, mail, .. } = self;
+        if let Some(mail) = *mail {
+            for (by, kept) in arrived {
+                keeping.arrive(by, mail, kept);
+            }
+        }
         let ran = panic::catch_unwind(AssertUnwindSafe(|| {
             let pins;
             let item = match carried {
@@ -440,6 +476,12 @@ impl Relayed {
 
             actor.turn(item, turning)
         }));
+        // What the turn did not take goes back to the fold, as given by the actor with no mail, so the fold drops it
+        // as it drops what a sync turn did not take, the actor's log recording each (ADR-0010).
+        if let Some(mail) = *mail {
+            let untaken = keeping.resources().take_arriving_for(mail);
+            asked.buffers.gifts.extend(untaken.into_iter().map(|(_, kept)| Gift::loose(me, kept)));
+        }
 
         ran.map_or(Exit::Panicked, Exit::Returned)
     }

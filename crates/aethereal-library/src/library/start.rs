@@ -1,10 +1,12 @@
-//! The library as the program starts: `Code` listed, each module read and compiled off the step thread, and every kind
+//! The library as the program starts: `Code` listed, each module read and compiled apart from the steps, and every kind
 //! each makes published once all have compiled, or the program stopped naming the modules that kept it from starting
 //! (ADR-0054).
 
-use super::{CompilingModule, CompilingStart, Deferred, Library, Listing, Module, Reading, ReadingModule, Stage};
+use super::{
+    CodeCompiled, CompilingModule, CompilingStart, Deferred, Library, Listing, Module, Reading, ReadingModule, Stage,
+};
 use crate::Defaulted;
-use aethereal_actor::{Answered, Bytes, CodeCompiled, CompileCode, CompiledCode, Fault, Handle, Level, Turn, path};
+use aethereal_actor::{Answered, Bytes, CompiledCode, Fault, Handle, Level, Turn, path};
 use aethereal_data::{FilePath, KindName};
 use aethereal_files::{FileRead, Files, FilesListed, Namespace, ReadFile};
 use std::collections::{BTreeMap, BTreeSet};
@@ -45,7 +47,7 @@ impl Library {
 
 impl Library {
     /// The module of `Code` at `path`, read as the program starts, as `answered` says: once the last is read, every
-    /// module is compiled off the step thread before any is committed.
+    /// module is compiled apart from the steps before any is committed.
     pub(super) fn read_as_starting(
         &mut self,
         path: FilePath,
@@ -67,12 +69,15 @@ impl Library {
         }
         let (mut modules, deferred) = (mem::take(&mut reading.read), mem::take(&mut reading.deferred));
         modules.sort_by(|a, b| a.path.cmp(&b.path));
-        let mut jobs = BTreeMap::new();
-        for (place, module) in (0..).zip(&modules) {
-            let job = turn.run(&CompileCode { code: module.blob.clone() }, &CompilingModule::Starting { place })?;
-            jobs.insert(place, job);
-        }
-        self.stage = Stage::Compiling(CompilingStart { modules, jobs, compiled: BTreeMap::new(), deferred });
+        let blobs = modules.iter().map(|module| &module.blob);
+        let compilers = match self.compile_all(blobs, |place| CompilingModule::Starting { place }, turn)? {
+            Ok(compilers) => compilers,
+            Err((place, refused)) => {
+                let why = format!("could not be compiled: {refused:?}");
+                return self.stop(turn, &Self::in_code(&modules, place, &why), deferred);
+            }
+        };
+        self.stage = Stage::Compiling(CompilingStart { modules, compilers, compiled: BTreeMap::new(), deferred });
 
         Ok(())
     }
@@ -89,7 +94,7 @@ impl Library {
         let Stage::Compiling(compiling) = &mut self.stage else {
             return Ok(());
         };
-        compiling.jobs.remove(&place);
+        compiling.compilers.remove(&place);
         let why = match answered {
             Answered::Yes(CodeCompiled::Compiled { compiled }) => {
                 let handle = turn.take(compiled)?;
@@ -107,20 +112,25 @@ impl Library {
                 return self.open(&modules, compiled, deferred, turn);
             }
             Answered::Yes(CodeCompiled::Unfit { why }) => format!("is no module this engine runs: {why:?}"),
+            Answered::Yes(CodeCompiled::Stopped) => String::from("was not compiled, its compiler stopped"),
             Answered::No(why) => format!("could not be compiled: {why:?}"),
         };
-        let Stage::Compiling(CompilingStart { modules, jobs, compiled, deferred }) =
+        let Stage::Compiling(CompilingStart { modules, compilers, compiled, deferred }) =
             mem::replace(&mut self.stage, Stage::Stopped)
         else {
             return Ok(());
         };
-        Self::cancel_and_discard(jobs, compiled, turn)?;
-        let reason = usize::try_from(place)
+        Self::cancel_and_discard(compilers, compiled, turn)?;
+
+        self.stop(turn, &Self::in_code(&modules, place, &why), deferred)
+    }
+
+    /// What the log says of the module at `place` in `modules`, of `Code`, that `why`.
+    fn in_code(modules: &[Module], place: u32, why: &str) -> String {
+        usize::try_from(place)
             .ok()
             .and_then(|at| modules.get(at))
-            .map_or_else(|| format!("a module in `Code` {why}"), |module| format!("`{}` in `Code` {why}", module.path));
-
-        self.stop(turn, &reason, deferred)
+            .map_or_else(|| format!("a module in `Code` {why}"), |module| format!("`{}` in `Code` {why}", module.path))
     }
 
     /// Opens when `Code` held no modules, taking any defaults held meanwhile in arrival order.

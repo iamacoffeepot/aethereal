@@ -119,7 +119,7 @@ fn a_view_removed_serves_the_old_version_reading_it_until_the_view_it_moves_to_s
     assert_eq!(total(&mut harness)?, None);
     assert_eq!(ask_direct::<Total, Totalled>(&mut harness, SUM, &Total)?, None);
     let sum = runner(&mut harness, SUM);
-    assert_eq!(harness.resources(sum), 0);
+    assert_eq!(harness.resources(sum), 1, "the runner holds its share of the compiler alone");
 
     Ok(())
 }

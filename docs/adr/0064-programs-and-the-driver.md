@@ -10,7 +10,7 @@ The hub now has a single append-only, content-addressed ledger (`aethereal-bloom
 Existing execution primitives on `main` serve different roles:
 
 - **Guest actors** (`aethereal-actor`, ADR-0015, ADR-0054) are long-lived, addressable, stateful processes that execute turns inside the engine's lockstep steps (ADR-0011). A long CPU computation inside a guest actor turn stalls the step barrier for every other actor (`Journal`, `Render`, `Http`), and the native guest runtime intentionally shares one Wasmtime linear memory per `(blob, partition)` across actors of the same blob.
-- **Host services and `Runner::Cpu` jobs** (ADR-0011, ADR-0018, ADR-0034) run compute off the step thread on worker pools without blocking engine steps, as `CompileCode` already does.
+- **Host services and `Runner::Cpu` jobs** (ADR-0011, ADR-0018, ADR-0034) run compute off the step thread on worker pools without blocking engine steps, as the library's compilers do on blocking actors (ADR-0072).
 - **Processes / shell commands** execute unstructured host binaries with ambient OS authority and untyped byte streams, leaving no schema-typed contract or content-addressed code provenance.
 
 What is already decided and leaned on here:
@@ -21,7 +21,7 @@ What is already decided and leaned on here:
 
 ## Decision
 
-**A new crate, `aethereal-bloomery-program`, defines content-addressed, typed WebAssembly computations (`Program`s), the singleton root coordinator (`Driver`), and per-invocation child actors (`ProgramRun`) that step isolated Wasmtime instances directly on the engine's actor worker threads. Only one-time bundle compilation runs off-step on `Runner::Compute` through the host `Executor` service (`CompileProgramBundle` → `ProgramBundleCode`). Program modules themselves remain stateless, zero-import WASM with a three-export resumable ABI and a compile-time `bloomery.programs` manifest section. Every invocation is requested and finalized in `Journal` (`Requested` → `Transition` | `Memoized` | `Fault`), with deterministic `Pure` runs memoized by `(ProgramRef, input)` and `Sampled` runs reserved for mediated host capabilities.**
+**A new crate, `aethereal-bloomery-program`, defines content-addressed, typed WebAssembly computations (`Program`s), the singleton root coordinator (`Driver`), and per-invocation child actors (`ProgramRun`) that step isolated Wasmtime instances directly on the engine's actor worker threads. Only one-time bundle compilation runs off the steps, on a blocking `ProgramBundleCompiler` child the driver stands up for it over the `ProgramCompiler` resource its host hands it (`CompileProgramBundle` → `ProgramBundleCode`, ADR-0072). Program modules themselves remain stateless, zero-import WASM with a three-export resumable ABI and a compile-time `bloomery.programs` manifest section. Every invocation is requested and finalized in `Journal` (`Requested` → `Transition` | `Memoized` | `Fault`), with deterministic `Pure` runs memoized by `(ProgramRef, input)` and `Sampled` runs reserved for mediated host capabilities.**
 
 ### 1. Crate layout and zero-dependency guest path
 
@@ -30,7 +30,7 @@ A `.wasm` program crate must compile quickly without pulling in `aethereal-actor
 - **`aethereal-bloomery-journal` `actor` feature:** Gate `Journal`, `Vault`, `mail`, `jobs`, `settings`, and the `ActorsWriter`/`WithinWriter` `Cite` impls behind a default-on `actor` feature (`default = ["actor"]`). With `default-features = false`, `aethereal-bloomery-journal` is `#![no_std]` + `alloc` depending solely on `aethereal-data`.
 - **`aethereal-bloomery-program` (`#![no_std]` + `alloc`, `#![forbid(unsafe_code)]`):**
   - **Core (always enabled, depends only on `aethereal-data` and `aethereal-bloomery-journal` with `default-features = false`):** execution vocabulary and Journal event kinds, pure `Memo` and `Pending` folds, the `Program` authoring trait and `Env`, the single-threaded future poll runner, `Step`/`ResumeInput` wire types, `BundleManifest` and a pure-Rust WASM custom-section scanner, output reachability verification, and the `bundle!(...)` registration macro.
-  - **Driver (`driver` feature, default-on on host; disabled in `.wasm` guests):** the `Executor` / `CompiledProgramBundle` / `ProgramBundleCode` / `SuspendedRun` seams, `DriverSettings`/`DriverConfig`, `Driver` singleton root coordinator, `ProgramRun` instanced child actor, one-time `CompileProgramBundle` job on `Runner::Compute`, and `Driver` actor mail (`Call`, `DescribeBundle`, `RegisterCapability`).
+  - **Driver (`driver` feature, default-on on host; disabled in `.wasm` guests):** the `Executor` / `CompiledProgramBundle` / `ProgramBundleCode` / `SuspendedRun` seams and the `ProgramCompiler` resource over an `Executor`, `DriverSettings`/`DriverConfig`/`DriverBounds`, `Driver` singleton root coordinator, `ProgramRun` instanced child actor, the blocking `ProgramBundleCompiler` child each one-time `CompileProgramBundle` is asked of, and `Driver` actor mail (`Call`, `DescribeBundle`, `RegisterCapability`).
 - **Native Wasmtime `Executor` in `aethereal-chassis-headless`** (`cfg(not(target_arch = "wasm32"))`): implements `Executor` using Wasmtime with per-run fuel and memory limits, a compiled-module cache keyed by `Digest`, and detached `Send` stores across yields. `aethereal-bloomery-program` itself compiles cleanly for `wasm32-unknown-unknown` as both host and guest.
 
 ### 2. Program identity, modes, and Journal event kinds
@@ -197,11 +197,11 @@ pub enum ResumeInput {
 }
 ```
 
-### 6. The `Executor` host service and `Driver` root actor
+### 6. The `Executor` host seam and `Driver` root actor
 
-#### `Executor` (`ADR-0034`, `Runner::Cpu`)
+#### `Executor` (ADR-0010, ADR-0072)
 
-`Executor` is a host service trait in `aethereal-bloomery-program` (gated behind `driver`) with one method:
+`Executor` is a host trait in `aethereal-bloomery-program` (gated behind `driver`), which its host hands the driver as a `ProgramCompiler` resource (below), with one method:
 
 - `start(bundle_digest, bundle_wasm: Option<&[u8]>, request: StartRequest, limits) -> ExecutionStep`
 
@@ -230,10 +230,19 @@ Native Wasmtime implementation in `aethereal-chassis-headless`:
 - Compiles each `.wasm` blob once and caches the `Module` in an LRU bounded by `most_compiled_bundles`, keyed by `Digest`, compiling outside the cache's lock and dropping an evicted module outside it.
 - Each run executes in its own fresh Wasmtime `Store` with a `ResourceLimiter` (`memory_limit_bytes`) and fuel budget (`fuel_per_run`). Between yields (`NeedRead` / `NeedEffect`), the `Send` `Store` travels inside the `SuspendedRun` the driver owns, with **zero OS thread held**; dropping it returns its instance to the pool.
 
+#### Compiling a bundle (ADR-0010, ADR-0072)
+
+The executor is not a service the host serves its jobs. The driver's bootstrap hands it to the root as a resource, `cx.hand(ProgramCompiler::new(executor))`, carried in `DriverConfig { bounds: DriverBounds, compiler: Option<Given<ProgramCompiler>> }` (`DriverSettings::config` makes it with no compiler, `DriverConfig::with_compiler` adds one), and the driver's `begin` takes it into an `Option<Handle<ProgramCompiler>>` it keeps for its life.
+
+- To compile a bundle, the driver gives a share of its compiler (`ProgramCompiler::share`, kept and given in its turn) to a new `ProgramBundleCompiler`: a `#[actor(blocking, parent = Driver, key = u64)]` child keyed by a count the driver keeps, so each compile has a seat of its own. It asks the child `CompileProgramBundle { bundle_digest, bundle_wasm, most_fault_detail_bytes }` with `Compiling { digest }` as its context.
+- The compiler's one turn compiles on the host's crew of blocking threads, apart from the steps (inline between steps on a host with one thread), keeps and gives what it compiled as `ProgramBundleCompiled::Ready { code: Given<ProgramBundleCode> }`, or puts the detail of a bundle that does not compile, cut to its bound, as `ProgramBundleCompiled::Fault { reason: BundleInvalid, detail }`, and closes itself: it holds no seat once it has answered.
+- A compiler that ends without answering (its turn panicked) is answered `Unanswered`, which faults each run waiting on the bundle `Failed` with what became of it.
+- A host that hands no compiler, or a compiler refused its seat, faults the bundle at once in the driver's own turn: `Failed`, "the host serves no executor" or why the seat was refused, kept as the bundle's fault for each later run of it.
+
 #### `Driver` singleton root actor (`path::<Driver>(())`)
 
-- **Configuration (`DriverSettings` / `DriverConfig`, ADR-0028):** `most_concurrent_runs`, `most_suspended_runs`, `fuel_per_run`, `memory_limit_bytes`, `max_wasm_stack_bytes`, `max_table_elements`, `most_compiled_bundles`, `most_fault_detail_bytes`. Every bound but `most_fault_detail_bytes` must be non-zero.
-  - `most_concurrent_runs` bounds the runs **in flight**: computing on `Runner::Compute`, reading from the journal, or committing.
+- **Configuration (`DriverSettings` / `DriverBounds`, ADR-0028), with the compiler its host hands it beside them in `DriverConfig`:** `most_concurrent_runs`, `most_suspended_runs`, `fuel_per_run`, `memory_limit_bytes`, `max_wasm_stack_bytes`, `max_table_elements`, `most_compiled_bundles`, `most_fault_detail_bytes`. Every bound but `most_fault_detail_bytes` must be non-zero.
+  - `most_concurrent_runs` bounds the runs **in flight**: waiting on their bundle's compile, stepping, reading from the journal, or committing.
   - `most_suspended_runs` bounds the `Sampled` runs **held suspended** on an effect that waits: a `ClockUntil` sleep or a relayed capability (§7). They hold no place in flight, so runs that sleep or wait on a slow capability never starve `Pure` runs.
 - **Startup (`Phase::CatchingUp` → `Phase::Ready`):**
   1. Sends `Listen` to `Journal` and pages `ReadEntries` from `Seq::ZERO` to current head, folding into `Memo` and `Pending`.
@@ -243,7 +252,7 @@ Native Wasmtime implementation in `aethereal-chassis-headless`:
   - For each dispatched `Requested`:
     1. Reads and caches the bundle's `BundleManifest` (from `Journal::ReadArtifact` if not already known), checking `BundleMissing` / `BundleInvalid` / `UnknownProgram` / `InputType`.
     2. If `Mode::Pure` and `Memo` already has `(program, input) -> (of, result)`, appends `Memoized { program, input, result, of }` (`Cause::Entry(req_seq)`) with no compilation or spawn.
-    3. Otherwise compiles the bundle once via `CompileProgramBundle` on `Runner::Compute` (returning a shareable `Handle<ProgramBundleCode>` cached by digest on `Driver`), clones the `ProgramBundleCode` into a new `ProgramRun` child actor keyed by `req_seq` under `Driver`, and watches it (`turn.watch`).
+    3. Otherwise compiles the bundle once by asking a `ProgramBundleCompiler` child `CompileProgramBundle` (returning a shareable `Handle<ProgramBundleCode>` cached by digest on `Driver`), clones the `ProgramBundleCode` into a new `ProgramRun` child actor keyed by `req_seq` under `Driver`, and watches it (`turn.watch`).
   - Inside `ProgramRun` (running on its own partition and actor worker thread):
     1. `begin` keeps `Handle<ProgramBundleCode>` and asks `Journal` for the input artifact (zero WASM in `Driver`'s turn so spawn bursts spread across partitions).
     2. On `ArtifactRead`, instantiates an isolated Wasmtime store from `ProgramBundleCode` and steps it directly on the actor worker thread; subsequent yields resume in place via `turn.open(&mut run)?.resume_in_place(...)`, dropping the inner store immediately on `Done` or `Fault`.

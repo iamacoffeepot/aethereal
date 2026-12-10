@@ -423,10 +423,22 @@ impl Engine {
     }
 
     /// How many resources the actor `seated` names holds, its own or arriving for it, as of the last step: none when
-    /// it has ended (ADR-0010).
+    /// it has ended (ADR-0010). A blocking actor's own are counted while it is home between its turns, as they go with
+    /// a turn in flight (ADR-0072).
     #[must_use]
     pub fn resources(&self, seated: Seated) -> usize {
-        self.actors[self.part(seated.seat)].get(seated).map_or(0, |held| held.keeping.count())
+        let Some(held) = self.actors[self.part(seated.seat)].get(seated) else {
+            return 0;
+        };
+        let resident = match &held.actor {
+            Holding::Here(actor) => {
+                let actor: &dyn Any = actor.as_ref();
+                actor.downcast_ref::<super::blocking::Relay>().map_or(0, super::blocking::Relay::resident_resources)
+            }
+            Holding::Away => 0,
+        };
+
+        held.keeping.count() + resident
     }
 
     /// The state of the actor `seated` names, as of the last step, when one of type `T` sits there and its code is here:

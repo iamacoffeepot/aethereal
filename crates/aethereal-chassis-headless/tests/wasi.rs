@@ -7,14 +7,14 @@ use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_chassis_headless::{Headless, WasmWasiExecutor};
 use aethereal_data::{Digest, Str, text};
 use aethereal_substrate::harness::{Asked, Harness, Unheard};
-use aethereal_substrate::{EngineSettings, Host};
+use aethereal_substrate::{CancelToken, EngineSettings, Host};
 use aethereal_wasi::{
     Exited, RunWasi, SharedBytes, StoreEntry, StoreFile, Variable, Wasi, WasiExecutor, WasiFaultReason, WasiLimits,
-    WasiOutcome, WasiRan, WasiRun, WasiRunning, WasiSettings,
+    WasiOutcome, WasiRan, WasiRun, WasiSettings,
 };
 use std::fmt::Write;
 use std::path::Path;
-use std::task::{Context, Poll, Waker};
+use std::thread::{self, ScopedJoinHandle};
 use std::{env, fs, process};
 
 /// Where the prelude's helpers keep their scratch: an iovec at 0, the count a call answers at 8, and the descriptor an
@@ -448,9 +448,10 @@ fn runs_in_flight_together_each_answer_their_own_asker() -> Result<(), Unheard> 
 }
 
 #[test]
-fn a_run_recurses_past_a_job_thread_s_stack_within_its_own() -> Result<(), Unheard> {
-    // Catches a run left on the job's thread, whose stack is far shallower than the WebAssembly stack the settings
-    // allow: a compiler's deep recursion would run into the thread's guard page before Wasmtime could trap.
+fn a_run_recurses_as_deep_as_its_settings_allow_on_the_host_s_crew() -> Result<(), Unheard> {
+    // Catches a bootstrap that does not ask the host for threads deep enough for the WebAssembly stack the settings
+    // allow, so the worker's turn runs on a thread far shallower: a compiler's deep recursion would run into the
+    // thread's guard page before Wasmtime could trap.
     let recursing = wat(r#"(module
           (memory (export "memory") 1)
           (func $deep (param $depth i32) (result i32)
@@ -540,7 +541,7 @@ fn a_run_reads_exactly_the_arguments_and_environment_it_was_handed() -> Result<(
 /// The run of `wasm` on `input`, with no store, no arguments, and no environment, within the root's own bounds as
 /// `settings` hold them.
 fn run_of(settings: &WasiSettings, wasm: &[u8], input: &[u8]) -> WasiRun {
-    let bounds = match settings.config().map(|config| config.bounds(None)) {
+    let bounds = match settings.bounds().map(|bounds| bounds.resolve(None)) {
         Ok(Ok(bounds)) => bounds,
         unfit => panic!("the settings fit: {unfit:?}"),
     };
@@ -564,41 +565,7 @@ fn ran_cached(dir: &Path, wasm: &[u8]) -> WasiOutcome {
         Err(unstarted) => panic!("{unstarted}"),
     };
 
-    pollster::block_on(executor.run(run_of(&settings, wasm, b"")))
-}
-
-#[test]
-fn an_executor_handed_more_runs_than_it_has_threads_queues_them_and_answers_each_its_own() {
-    // Catches runs past the executor's threads lost from its queue or never woken, and a run's outcome delivered to
-    // another's asker, as every run is handed to the threads before any is awaited.
-    let (input, result): (&[u8], &[u8]) = (b"in/input", b"out/result");
-    let start = format!(
-        r"(local $read i32)
-        (local.set $read (call $read (call $reading (i32.const 64) (i32.const {})) (i32.const 4096) (i32.const 1024)))
-        (call $write (call $creating (i32.const 128) (i32.const {})) (i32.const 4096) (local.get $read))",
-        len(input),
-        len(result),
-    );
-    let wasm = module(&[(64, input), (128, result)], &start);
-    let settings = WasiSettings { most_concurrent_runs: 2, ..settings() };
-    let executor = match WasmWasiExecutor::new(&settings) {
-        Ok(executor) => executor,
-        Err(unstarted) => panic!("{unstarted}"),
-    };
-    let inputs: Vec<Vec<u8>> = (0..6).map(|number| format!("run {number}").into_bytes()).collect();
-
-    let mut running = Vec::new();
-    for input in &inputs {
-        running.push(executor.run(run_of(&settings, &wasm, input)));
-    }
-    let results: Vec<Option<Vec<u8>>> = running
-        .into_iter()
-        .map(|running| match pollster::block_on(running) {
-            WasiOutcome::Exited(exited) => exited.result,
-            fault @ WasiOutcome::Fault { .. } => panic!("the run exits: {fault:?}"),
-        })
-        .collect();
-    assert_eq!(results, inputs.into_iter().map(Some).collect::<Vec<_>>());
+    executor.run(run_of(&settings, wasm, b""), None)
 }
 
 /// The paths of the `.cwasm` files in `dir`.
@@ -726,7 +693,7 @@ fn run_with_store(settings: &WasiSettings, wasm: &[u8], store: &[&[u8]]) -> Wasi
 
 /// The chunks the run of `wasm` with `store` left as its result, on `executor`, which runs within `settings`.
 fn macro_chunks(executor: &WasmWasiExecutor, settings: &WasiSettings, wasm: &[u8], store: &[&[u8]]) -> Vec<Chunk> {
-    match pollster::block_on(executor.run(run_with_store(settings, wasm, store))) {
+    match executor.run(run_with_store(settings, wasm, store), None) {
         WasiOutcome::Exited(Exited { exit_code: 0, result: Some(result), .. }) => chunks(&result),
         other => panic!("the run exits with a result: {other:?}"),
     }
@@ -819,28 +786,24 @@ fn counting(n: u32) -> Vec<u8> {
     module(&[(128, result)], &start)
 }
 
-/// An unmetered executor of `threads` threads, within the settings every test runs within otherwise.
-fn unmetered(threads: u32) -> (WasiSettings, WasmWasiExecutor) {
-    let settings = WasiSettings { most_concurrent_runs: threads, most_fuel: 0, ..settings() };
+/// An unmetered executor, within the settings every test runs within otherwise.
+fn unmetered() -> (WasiSettings, WasmWasiExecutor) {
+    let settings = WasiSettings { most_fuel: 0, ..settings() };
     match WasmWasiExecutor::new(&settings) {
         Ok(executor) => (settings, executor),
         Err(unstarted) => panic!("{unstarted}"),
     }
 }
 
-/// What `running` came to, once it ends within the test's budget of real time: none when it did not, as a run its
-/// thread never reached, held by a run no cancel ended, would not.
-fn ended(mut running: WasiRunning<'_>) -> Option<WasiOutcome> {
-    let mut context = Context::from_waker(Waker::noop());
-    let mut outcome = None;
-    waiting::until(BUDGET, || {
-        if let Poll::Ready(ended) = running.as_mut().poll(&mut context) {
-            outcome = Some(ended);
-        }
-        outcome.is_some()
-    });
+/// What the thread `running` came to, once it ends within the test's budget of real time: none when it did not, as a
+/// thread whose run no cancel ended would not.
+fn ended<T>(running: ScopedJoinHandle<'_, T>) -> Option<T> {
+    waiting::until(BUDGET, || running.is_finished());
+    if !running.is_finished() {
+        return None;
+    }
 
-    outcome
+    running.join().ok()
 }
 
 /// The result a run that exited left, as text.
@@ -852,30 +815,55 @@ fn result_text(outcome: Option<WasiOutcome>) -> Option<String> {
 }
 
 #[test]
-fn a_dropped_run_is_cancelled_and_hands_the_only_thread_to_the_next() {
-    // Catches a run whose future is dropped, as a stopped job's is, running on unbounded on the executor's only
-    // thread, so the run queued behind it never begins. Whether the cancel lands before the looping run is begun,
-    // as it is armed, or while it loops, the next run must reach its end.
-    let (settings, executor) = unmetered(1);
-    let forever = executor.run(run_of(&settings, &looping(), b""));
-    let next = executor.run(run_of(&settings, &counting(1_000), b""));
+fn a_run_asked_to_stop_unwinds_and_hands_its_thread_to_the_next() {
+    // Catches a run whose turn is asked to stop, as its worker's parent or deadline asks, running on unbounded on its
+    // thread, so the turn never answers and the run after it on that thread never begins. Whether the stop lands
+    // before the looping run is begun, as its hook is registered, or while it loops, the next run must reach its end.
+    let (settings, executor) = unmetered();
+    let token = CancelToken::new();
+    thread::scope(|scope| {
+        let running = scope.spawn(|| {
+            let forever = executor.run(run_of(&settings, &looping(), b""), Some(&token));
+            let next = executor.run(run_of(&settings, &counting(1_000), b""), None);
+            (forever, next)
+        });
+        token.cancel();
 
-    drop(forever);
+        let Some((forever, next)) = ended(running) else {
+            panic!("the looping run unwinds as it is asked to stop");
+        };
+        assert!(matches!(forever, WasiOutcome::Fault { reason: WasiFaultReason::ExecutionFailed, .. }), "{forever:?}");
+        assert_eq!(result_text(Some(next)).as_deref(), Some("1000"));
+    });
+}
 
-    assert_eq!(result_text(ended(next)).as_deref(), Some("1000"));
+#[test]
+fn a_run_asked_to_stop_before_it_begins_is_never_begun() {
+    // Catches a stop that came before the run registered its hook lost, so a run whose worker was already
+    // interrupted loops on, holding its thread, for no one.
+    let (settings, executor) = unmetered();
+    let token = CancelToken::new();
+    token.cancel();
+
+    let outcome = executor.run(run_of(&settings, &looping(), b""), Some(&token));
+
+    assert!(matches!(outcome, WasiOutcome::Fault { reason: WasiFaultReason::ExecutionFailed, .. }), "{outcome:?}");
 }
 
 #[test]
 fn cancelling_one_run_leaves_its_sibling_running_to_its_answer() {
     // Catches a cancel that interrupts every store of the engine, as a callback that ignores its own run's flag, or
     // an engine-wide deadline would, so a healthy run beside the cancelled one faults rather than answering.
-    let (settings, executor) = unmetered(2);
-    let forever = executor.run(run_of(&settings, &looping(), b""));
-    let sibling = executor.run(run_of(&settings, &counting(50_000_000), b""));
+    let (settings, executor) = unmetered();
+    let token = CancelToken::new();
+    thread::scope(|scope| {
+        let forever = scope.spawn(|| executor.run(run_of(&settings, &looping(), b""), Some(&token)));
+        let sibling = scope.spawn(|| executor.run(run_of(&settings, &counting(50_000_000), b""), None));
+        token.cancel();
 
-    drop(forever);
-
-    assert_eq!(result_text(ended(sibling)).as_deref(), Some("50000000"));
+        assert!(ended(forever).is_some(), "the looping run unwinds as it is asked to stop");
+        assert_eq!(result_text(ended(sibling)).as_deref(), Some("50000000"));
+    });
 }
 
 #[test]
@@ -883,13 +871,15 @@ fn runs_after_a_cancel_run_to_their_end_and_their_macro_hosts_with_them() {
     // Catches a store made after a cancel moved the epoch whose deadline was left at its default, which traps at its
     // first check, and a macro host whose programs run on the runs' engine, where Sabi's own unarmed stores would
     // trap once any cancel has moved its epoch.
-    let (settings, executor) = unmetered(1);
-    drop(executor.run(run_of(&settings, &looping(), b"")));
+    let (settings, executor) = unmetered();
+    let token = CancelToken::new();
+    token.cancel();
+    executor.run(run_of(&settings, &looping(), b""), Some(&token));
     let program = framed_module(echoing_macro());
     let wasm = invoking_macro(Digest::of(&program), b"tokens", 1);
 
-    let after = executor.run(run_of(&settings, &counting(1_000), b""));
-    assert_eq!(result_text(ended(after)).as_deref(), Some("1000"));
+    let after = executor.run(run_of(&settings, &counting(1_000), b""), None);
+    assert_eq!(result_text(Some(after)).as_deref(), Some("1000"));
     let invoked = macro_chunks(&executor, &settings, &wasm, &[&program]);
 
     assert_eq!(invoked, [Chunk::Stdout(b"macro:".to_vec()), Chunk::Stdout(b"tokens".to_vec()), Chunk::ExitedOk]);

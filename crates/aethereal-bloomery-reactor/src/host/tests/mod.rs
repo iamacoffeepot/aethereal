@@ -1,6 +1,6 @@
-//! The reactors' root and its views' runners, on a desk whose jobs run inline over the journal's in-memory vault and
-//! executors that replay each view and reaction through the guest's own runners, but those the test holds back to let
-//! go in its own time (ADR-0036, ADR-0065).
+//! The reactors' root and its views' runners, on a desk whose jobs run inline over the journal's in-memory vault, and
+//! whose compilers' blocking turns run inline over executors that replay each view and reaction through the guest's own
+//! runners, but those the test holds back to let go in its own time (ADR-0036, ADR-0065, ADR-0072).
 
 mod barrier;
 mod deploy;
@@ -30,9 +30,11 @@ use aethereal_bloomery_journal::{
     Ref, Seq, Symbol, Vault,
 };
 use aethereal_bloomery_program::{FaultError, Memoized, ProgramName, ProgramRef, Transition, decode};
-use aethereal_data::{Bare, Budget, Decode, Digest, Encode, Kind, KindId, Plain, Str, from_bytes, text, to_bytes};
+use aethereal_data::{
+    Bare, Budget, Decode, Digest, Encode, Kind, KindId, KindName, Plain, Str, from_bytes, text, to_bytes,
+};
 use aethereal_substrate::harness::{Asked, Harness, Jobbed, Steps, Unheard, desk};
-use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Inline, Jobs, Taken, Unbuilt};
+use aethereal_substrate::{BlockingRunner, BlockingWork, Bootstrap, Bootstrapping, Host, Inline, Jobs, Taken, Unbuilt};
 use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::string::{String, ToString};
@@ -63,7 +65,7 @@ impl Bootstrap<Desk> for Journal {
     }
 }
 
-/// The reactors' root begun as a host begins it, its executors served by the runner the test sets.
+/// The reactors' root begun as a host begins it, handed compilers over the [`Replaying`] executors.
 impl Bootstrap<Desk> for Reactors {
     const SECTION: &'static str = "reactors";
     type Settings = ReactorSettings;
@@ -76,7 +78,10 @@ impl Bootstrap<Desk> for Reactors {
         cx: &mut Bootstrapping<'_, Desk, Self>,
     ) -> Result<(), Unbuilt> {
         let config = settings.config().map_err(|unfit| Unbuilt::Failed(Box::new(unfit)))?;
-        cx.begin(&(), config)?;
+        let executors = Arc::new(Replaying::new());
+        let views = cx.hand(ViewCompiler::new(Arc::clone(&executors) as Arc<dyn ViewExecutor>));
+        let reactors = cx.hand(ReactorCompiler::new(executors));
+        cx.begin(&(), config.with_compilers(views, reactors))?;
 
         Ok(())
     }
@@ -146,7 +151,8 @@ impl<const SCALE: u64> View for Sum<SCALE> {
     const DOC: &'static str = match SCALE {
         1 => "Sums every bump.",
         10 => "Sums every bump, times ten.",
-        _ => "Sums every bump, times a hundred.",
+        100 => "Sums every bump, times a hundred.",
+        _ => "Sums every bump, times a thousand.",
     };
 
     type Subscribes = (Event<Bump>,);
@@ -675,6 +681,7 @@ view_bundle!(views_broken: Broken, Tally);
 view_bundle!(views_brittle: Brittle);
 view_bundle!(views_moved: Moved);
 view_bundle!(views_shattered: Shattered);
+view_bundle!(views_panicking: Sum<1000>, Tally);
 /// Reads every note cited by a [`Posted`] event in one `read_all` round and emits their sum as [`Pong`].
 #[derive(Default)]
 struct SumNotes;
@@ -777,13 +784,16 @@ reactor_bundle!(reactors_one:
     Relay0, Relay1, Relay2, Relay3, Relay4, MutualA, MutualB, Fanout,
     Exhausted<STARVED>, Exhausted<BLOATED>, Exhausted<TRAPPED>, MoverOne);
 reactor_bundle!(reactors_two: Watch<1000>, Other<2>, MoverTwo);
+reactor_bundle!(reactors_panicking: Other<3>);
 
-/// Executors that know the tests' bundles by their digests, and replay each view and reaction through the guest's own
-/// runners, a fresh one at each call: a guest's runner is held on one thread, and a view or a suspended reaction
-/// travels between threads. What they know is fixed as they are made, so they hold no lock.
+/// Executors that know the tests' bundles by their digests, panicking as they compile [`views_panicking`] or
+/// [`reactors_panicking`], and replay each view and reaction through the guest's own runners, a fresh one at each call:
+/// a guest's runner is held on one thread, and a view or a suspended reaction travels between threads. What they know
+/// is fixed as they are made, so they hold no lock.
 struct Replaying {
     views: BTreeMap<Digest, &'static [&'static DeclaredView]>,
     reactors: BTreeMap<Digest, &'static [&'static DeclaredReactor]>,
+    panics: [Digest; 2],
 }
 
 impl Replaying {
@@ -806,7 +816,14 @@ impl Replaying {
             .map(|bundle| (bundle.reference().digest(), bundle.declared))
             .collect();
 
-        Self { views, reactors }
+        let panics = [views_panicking().reference().digest(), reactors_panicking().reference().digest()];
+
+        Self { views, reactors, panics }
+    }
+
+    /// Panics when `bundle_digest` is a bundle that does not compile.
+    fn panic_on(&self, bundle_digest: Digest) {
+        assert!(!self.panics.contains(&bundle_digest), "the bundle does not compile");
     }
 }
 
@@ -910,6 +927,7 @@ impl CompiledViewBundle for ReplayingViews {
 
 impl ViewExecutor for Replaying {
     fn compile(&self, bundle_digest: Digest, _: &[u8]) -> Result<ViewBundleCode, Str> {
+        self.panic_on(bundle_digest);
         let Some(&views) = self.views.get(&bundle_digest) else {
             return Err(text!("unknown view bundle"));
         };
@@ -1004,68 +1022,53 @@ impl CompiledReactorBundle for ReplayingBundle {
 
 impl ReactorExecutor for Replaying {
     fn compile(&self, bundle_digest: Digest, _: &[u8]) -> Result<ReactorBundleCode, Str> {
+        self.panic_on(bundle_digest);
         let reactors = self.reactors.get(&bundle_digest).copied().unwrap_or(&[]);
 
         Ok(ReactorBundleCode::new(ReplayingBundle { reactors }))
     }
 }
 
-/// Runs every job inline as it is handed out, over a vault and the [`Replaying`] executors, but those of the kinds it
-/// holds, which it keeps in the order handed until the test lets them go. A runner is handed jobs through `&self`, so
-/// what it holds is behind a lock of its own; how many it holds is reported only as the seam itself is the subject.
+/// Runs every job inline as it is handed out, over a vault, and every blocking turn inline as it is handed out, but
+/// those of actors of the kinds it holds, which it keeps in the order handed until the test lets them go. A runner is
+/// handed turns through `&self`, so what it holds is behind a lock of its own; how many it holds is reported only as
+/// the seam itself is the subject.
 struct Holding {
     inline: Inline,
-    holds: Vec<KindId>,
-    held: Mutex<VecDeque<(JobId, JobType, Taken)>>,
+    holds: Vec<KindName>,
+    held: Mutex<VecDeque<BlockingWork>>,
 }
 
 impl Holding {
-    /// Runs jobs over `memory`, holding those of `holds`' kinds.
-    fn over(memory: &Arc<Memory>, holds: Vec<KindId>) -> Self {
-        let executors = Arc::new(Replaying::new());
-        let services = Service::<dyn Vault>::of(Arc::clone(memory) as Arc<dyn Vault>).added_to(
-            Service::<dyn ViewExecutor>::of(Arc::clone(&executors) as Arc<dyn ViewExecutor>).added_to(
-                Service::<dyn ReactorExecutor>::of(executors as Arc<dyn ReactorExecutor>).added_to(Services::none()),
-            ),
-        );
+    /// Runs jobs over `memory`, holding the blocking turns of actors of `holds`' kinds.
+    fn over(memory: &Arc<Memory>, holds: Vec<KindName>) -> Self {
+        let services = Service::<dyn Vault>::of(Arc::clone(memory) as Arc<dyn Vault>).added_to(Services::none());
 
         Self { inline: Inline::new(Arc::new(services)), holds, held: Mutex::default() }
     }
 
     /// What it holds, whatever a thread that panicked holding it left.
-    fn held(&self) -> MutexGuard<'_, VecDeque<(JobId, JobType, Taken)>> {
+    fn held(&self) -> MutexGuard<'_, VecDeque<BlockingWork>> {
         self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// How many jobs it holds.
+    /// How many turns it holds.
     fn count(&self) -> usize {
         self.held().len()
     }
 
-    /// Finishes every held job as lost so the engine answers its asker `Unanswered::Faulted`.
-    fn fail_all(&self) {
-        let jobs: Vec<_> = self.held().drain(..).collect();
-        for (_, _, taken) in jobs {
-            taken.finish.done(Err(aethereal_actor::Fault::from(aethereal_actor::Unreadable::Malformed)));
-        }
-    }
-
-    /// Runs every job it holds, in the order handed, and holds none from then on.
+    /// Runs every turn it holds, in the order handed.
     fn let_go_all(&self) {
         let held: Vec<_> = self.held().drain(..).collect();
-        for (id, of, job) in held {
-            self.inline.start(id, of, job);
+        for work in held {
+            work.run(0);
         }
     }
 }
 
 impl Jobs for Holding {
     fn start(&self, id: JobId, of: JobType, job: Taken) {
-        if !self.holds.contains(&of.kind()) {
-            self.inline.start(id, of, job);
-            return;
-        }
-        self.held().push_back((id, of, job));
+        self.inline.start(id, of, job);
     }
 
     fn stop(&self, _: JobId) {}
@@ -1075,9 +1078,19 @@ impl Jobs for Holding {
     }
 }
 
-/// A runner holding back every view's opening until the test lets it go.
+impl BlockingRunner for Holding {
+    fn run(&self, work: BlockingWork, near: usize) {
+        if !self.holds.contains(work.path().last().kind()) {
+            work.run(near);
+            return;
+        }
+        self.held().push_back(work);
+    }
+}
+
+/// A runner holding back every view's compiling until the test lets it go.
 fn holding_opens(memory: &Arc<Memory>) -> Arc<Holding> {
-    Arc::new(Holding::over(memory, vec![KindId::of::<CompileViewBundle>()]))
+    Arc::new(Holding::over(memory, vec![ViewBundleCompiler::NAME]))
 }
 
 /// Bounds no test reaches but those that test them.
@@ -1094,7 +1107,8 @@ fn roomy() -> JournalSettings {
 fn running(runner: Arc<Holding>, settings: ReactorSettings) -> Result<Harness<Desk>, Unheard> {
     let program = Desk::program().with_cycle::<()>().root_with::<Journal>(roomy()).root_with::<Reactors>(settings);
     let mut harness = Harness::of(program)?;
-    Steps::engine(harness.host()).set_jobs(runner);
+    Steps::engine(harness.host()).set_jobs(Arc::clone(&runner) as Arc<dyn Jobs>);
+    Steps::engine(harness.host()).set_blocking(runner);
     Steps::engine(harness.host()).record_jobs();
 
     Ok(harness)
@@ -1203,12 +1217,14 @@ fn view_faults(harness: &mut Harness<Desk>) -> Result<Vec<ViewFault>, Unheard> {
 }
 
 /// Steps until nothing is left to run, and answers with the kind of each job the engine handed out since this was last
-/// asked. A job run inline finishes into the engine's feed, which only the next step brings: so it settles again
-/// until a settle hands out no job.
+/// asked. A job or a blocking turn run inline finishes into the engine's feed, which only the next step brings: so it
+/// settles and steps once more, again until that step hands out no job, brings in no turn, and leaves nothing to run.
 fn settle(harness: &mut Harness<Desk>) -> Vec<KindId> {
     let mut started = Vec::new();
     loop {
         harness.settle();
+        let flying = Steps::engine(harness.host()).blocking_in_flight().len();
+        harness.step();
         let jobbed: Vec<KindId> = Steps::engine(harness.host())
             .take_jobbed()
             .into_iter()
@@ -1217,11 +1233,21 @@ fn settle(harness: &mut Harness<Desk>) -> Vec<KindId> {
                 Jobbed::Stopped(_) => None,
             })
             .collect();
-        if jobbed.is_empty() {
+        let engine = Steps::engine(harness.host());
+        let is_still = engine.is_idle() && engine.blocking_in_flight().len() == flying;
+
+        if jobbed.is_empty() && is_still {
             return started;
         }
         started.extend(jobbed);
     }
+}
+
+/// How many times the runner of the view `name` has compiled a version's bundle, as of the last step.
+fn compiles(harness: &mut Harness<Desk>, name: ViewName) -> Result<u64, Unheard> {
+    let runner = runner(harness, name);
+
+    Ok(harness.state(runner)?.compilers)
 }
 
 /// What to deploy: each view and reactor, by its name, from its bundle.

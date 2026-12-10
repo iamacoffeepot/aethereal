@@ -43,11 +43,13 @@ use crate::{
 };
 use crate::{Answer, Cancels, Job, JobId, Unrun};
 #[cfg(feature = "std")]
-use crate::{Buffer, Pool};
+use crate::{Buffer, Pool, Stored};
 use crate::{Bytes, CompiledCode, Publisher, Unfit};
 #[cfg(feature = "std")]
 use aethereal_data::Digest;
 use aethereal_data::{ActorId, ActorPath, Decode, Encode, EncodeError, Kind, KindId, KindName, PathSegment};
+#[cfg(feature = "std")]
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt;
 use core::marker::PhantomData;
@@ -103,6 +105,9 @@ pub struct Turning<'a> {
     /// What asks the turn to stop, set apart from it by its actor's parent or its deadline: a blocking turn's, and none
     /// for a sync one, whose path never reads it (ADR-0072).
     cancel: Option<&'a dyn Cancels>,
+    /// The id of the mail the item is, when the engine handed it from a stream: what a blocking actor's stand-in finds
+    /// the resources that came with it by, to carry them to the turn that handles it (ADR-0010, ADR-0072).
+    mail: Option<MailId>,
 }
 
 impl<'a> Turning<'a> {
@@ -129,7 +134,30 @@ impl<'a> Turning<'a> {
         tie: Tie,
         due: Due,
     ) -> Self {
-        Self { me, path, above, table, made, asked, instances, keeps, sent, source, chain, tie, due, cancel: None }
+        Self {
+            me,
+            path,
+            above,
+            table,
+            made,
+            asked,
+            instances,
+            keeps,
+            sent,
+            source,
+            chain,
+            tie,
+            due,
+            cancel: None,
+            mail: None,
+        }
+    }
+
+    /// The same turn, of the mail `mail` names: what a blocking actor's stand-in carries the resources that came with
+    /// it by (ADR-0010, ADR-0072).
+    #[must_use]
+    pub const fn with_mail(self, mail: MailId) -> Self {
+        Self { mail: Some(mail), ..self }
     }
 
     /// The same turn, which `cancel` asks to stop: a blocking turn's, whose engine asks it apart from it (ADR-0072).
@@ -202,8 +230,9 @@ impl<'a> Turning<'a> {
         declared: &'static Declared,
         from: F::Sent,
     ) -> Turn<'a, A, F, A::Mode> {
-        let Self { me, path, above, table, made, asked, instances, keeps, sent, source, chain, tie, due, cancel } =
-            self;
+        let Self {
+            me, path, above, table, made, asked, instances, keeps, sent, source, chain, tie, due, cancel, ..
+        } = self;
         let (keeps, pool, held) = keeps.split(asked.most_kept_bytes);
         let seat = Seat {
             me,
@@ -615,6 +644,31 @@ impl<Me, F: Guard<Me>, M> Doing<'_, Me, F, M> {
         self.seat.resource(handle)
     }
 
+    /// Gives up the resource `handle` names, and answers with what names it on its way to a new owner, to send in
+    /// mail. The resource goes with the one piece of mail that holds it, and when none does by the end of the turn,
+    /// or the turn fails, it is dropped, as its log records. A blocking turn gives as a sync one does: what it gives
+    /// goes with the mail that holds it once the turn lands (ADR-0010, ADR-0072).
+    ///
+    /// # Errors
+    ///
+    /// [`NotHeld`](crate::NotHeld) when this actor holds no resource of type `R` under the handle's ticket. A guest's
+    /// code holds no values, so its give is a claim its host holds it to when it hands the turn back, and a false one
+    /// fails the turn there with the same fault (ADR-0015).
+    pub fn give<R: Resource>(&mut self, handle: Handle<R>) -> Result<Given<R>, Fault> {
+        self.seat.give(handle)
+    }
+
+    /// Takes the resource `given` names as this actor's own, and answers with the handle to it. It is taken in the
+    /// turn of the mail it came with; what that turn does not take is dropped, and recorded in this actor's log.
+    ///
+    /// # Errors
+    ///
+    /// [`NotHeld`](crate::NotHeld) when no resource of type `R` came under that ticket with the mail being handled,
+    /// or it was taken already. In a guest's code the take is a claim its host holds it to, as a give is.
+    pub fn take<R: Resource>(&mut self, given: Given<R>) -> Result<Handle<R>, Fault> {
+        self.seat.take_arrived(given, self.source)
+    }
+
     /// Closes this actor. Its closing turn runs in the next step.
     pub fn close(&mut self) {
         self.seat.ask(What::Close);
@@ -680,8 +734,8 @@ impl<Me, F: Guard<Me>, M> Doing<'_, Me, F, M> {
     }
 }
 
-/// What only a sync turn does: read the live table and the engine's views, stand something up beside the steps,
-/// and hand resources on, which a blocking turn, run apart from the steps on a snapshot, never does (ADR-0072).
+/// What only a sync turn does: read the live table and the engine's views, or stand something up beside the steps,
+/// which a blocking turn, run apart from the steps on a snapshot, never does (ADR-0072).
 impl<Me, F: Guard<Me>> Doing<'_, Me, F, SyncTurn> {
     delegate_seat_lookup!();
 
@@ -866,30 +920,6 @@ impl<Me, F: Guard<Me>> Doing<'_, Me, F, SyncTurn> {
         self.seat.publish(&*guests, publisher, blobs)
     }
 
-    /// Gives up the resource `handle` names, and answers with what names it on its way to a new owner, to send in
-    /// mail. The resource goes with the one piece of mail that holds it, and when none does by the end of the turn,
-    /// or the turn fails, it is dropped.
-    ///
-    /// # Errors
-    ///
-    /// [`NotHeld`](crate::NotHeld) when this actor holds no resource of type `R` under the handle's ticket. A guest's
-    /// code holds no values, so its give is a claim its host holds it to when it hands the turn back, and a false one
-    /// fails the turn there with the same fault (ADR-0015).
-    pub fn give<R: Resource>(&mut self, handle: Handle<R>) -> Result<Given<R>, Fault> {
-        self.seat.give(handle)
-    }
-
-    /// Takes the resource `given` names as this actor's own, and answers with the handle to it. It is taken in the
-    /// turn of the mail it came with; what that turn does not take is dropped, and recorded in this actor's log.
-    ///
-    /// # Errors
-    ///
-    /// [`NotHeld`](crate::NotHeld) when no resource of type `R` came under that ticket with the mail being handled,
-    /// or it was taken already. In a guest's code the take is a claim its host holds it to, as a give is.
-    pub fn take<R: Resource>(&mut self, given: Given<R>) -> Result<Handle<R>, Fault> {
-        self.seat.take_arrived(given, self.source)
-    }
-
     /// Takes the blob `code` refers to in as code the engine's guests run, as the chassis's `put_code` does, and
     /// answers with the kinds of the actor types it makes, each once, sorted: what a library publishes it as the head
     /// of (ADR-0015, ADR-0054). Its bytes are compiled here, in the turn.
@@ -905,9 +935,10 @@ impl<Me, F: Guard<Me>> Doing<'_, Me, F, SyncTurn> {
         Ok(guests.kinds(code.id()))
     }
 
-    /// Takes `compiled`, a module compiled off the step thread for `code` by [`CompileCode`](crate::CompileCode), out
-    /// of this actor's keeping, commits it into the guests' host under `code`'s id without compiling again, and
-    /// answers with the kinds of the actor types it makes, each once, sorted (ADR-0015, ADR-0018, ADR-0054).
+    /// Takes `compiled`, a module compiled apart from the steps for `code` by a blocking turn's
+    /// [`compile_code`](Doing::compile_code), out of this actor's keeping, commits it into the guests' host under
+    /// `code`'s id without compiling again, and answers with the kinds of the actor types it makes, each once, sorted
+    /// (ADR-0015, ADR-0054, ADR-0072).
     ///
     /// # Errors
     ///
@@ -989,6 +1020,41 @@ impl<Me, F: Guard<Me>> Doing<'_, Me, F, SyncTurn> {
     #[must_use]
     pub fn moves(&self) -> Moves {
         self.seat.moves()
+    }
+}
+
+/// What only a blocking turn does: compile code in the turn, hand a host's stop the turn's own, and share the buffer of a
+/// blob its item pins, each of which would hold up a step or read nothing in a sync turn (ADR-0072).
+impl<'a, Me, F: Guard<Me>> Doing<'a, Me, F, Blocking> {
+    /// Compiles the guest module `code` refers to with the guests' host, without taking it in under any blob's id:
+    /// what a compiler of the library does apart from the steps, keeping the answer as a resource to hand to the
+    /// actor that commits it (ADR-0015, ADR-0054, ADR-0072).
+    ///
+    /// # Errors
+    ///
+    /// Why the guests' host refused it: [`Unfit::NoRuntime`] where the engine runs no guests.
+    #[cfg(feature = "std")]
+    pub fn compile_code(&self, code: &Bytes) -> Result<CompiledCode, Unfit> {
+        self.instances.guests().compile(self.seat.read(code))
+    }
+
+    /// What asks this turn to stop, for code that runs where the turn's own reads of
+    /// [`is_cancelled`](Turn::is_cancelled) cannot reach, as a runtime of a host's own does: it registers the stop it
+    /// can make with [`Cancels::on_cancel`], which runs it once as the turn's parent or its deadline asks, at once when
+    /// either has already (ADR-0072). None where nothing stops the turn.
+    #[must_use]
+    pub const fn cancel_hook(&self) -> Option<&'a dyn Cancels> {
+        self.cancel
+    }
+
+    /// The engine's own buffer of the blob `blob` refers to, shared rather than borrowed, for code that hands the bytes
+    /// on past the turn's borrow, such as a runtime that reads them as the turn waits on it: none for a blob the item
+    /// does not pin, or one the turn put (ADR-0014, ADR-0072). The buffer stays the engine's, so a caller keeps it no
+    /// longer than the turn.
+    #[cfg(feature = "std")]
+    #[must_use]
+    pub fn read_shared(&self, blob: &Bytes) -> Option<Arc<Stored>> {
+        self.seat.table.shared(blob.id()).map(|(stored, _)| stored)
     }
 }
 

@@ -1,7 +1,8 @@
-//! The journal, the driver, and the reactors' root on one harness's engine, every job run inline as it is handed out,
-//! over the journal's in-memory vault and executors that replay each program run, view, and reaction through its
-//! guest's own runner, a fresh one at each call: a guest's runner is held on one thread, and a run, a view, or a
-//! suspended reaction travels between threads. What the executors know is fixed as they are made, so they hold no lock.
+//! The journal, the driver, and the reactors' root on one harness's engine, every job run inline as it is handed out
+//! and every compiler's blocking turn pumped as the engine settles, over the journal's in-memory vault and executors
+//! that replay each program run, view, and reaction through its guest's own runner, a fresh one at each call: a guest's
+//! runner is held on one thread, and a run, a view, or a suspended reaction travels between threads. What the executors
+//! know is fixed as they are made, so they hold no lock.
 //!
 //! An engine made [`Engine::with_https`] also runs `Tcp`, the HTTP root, `Tls`, and the outbound HTTPS effect's
 //! handler, its connections carried over wires whose server the test plays with scripted records, as the handler's own
@@ -18,18 +19,18 @@ use aethereal_bloomery_journal::{
 use aethereal_bloomery_llm::{SessionAnswer, SessionQuery, SessionReactor, SessionView};
 use aethereal_bloomery_program::{
     CompiledProgramBundle, Declared, Driver, DriverSettings, ExecutionLimits, ExecutionStep, Executor, FaultReason,
-    ProgramBundleCode, ResumeInput, Run, StartRequest, Step, Suspended, SuspendedRun, decode,
+    ProgramBundleCode, ProgramCompiler, ResumeInput, Run, StartRequest, Step, Suspended, SuspendedRun, decode,
 };
 use aethereal_bloomery_reactor::section::reactor::DeclaredReactor;
 use aethereal_bloomery_reactor::section::view::DeclaredView;
 use aethereal_bloomery_reactor::section::{reactor, view};
 use aethereal_bloomery_reactor::{
     CompiledReactorBundle, CompiledViewBundle, LiveFold, LiveQuery, LiveSnapshot, LiveView, OpenedView, QueryView,
-    REACTOR_SECTION_NAME, ReactionLimits, Reactor, ReactorBundleCode, ReactorExecutionStep, ReactorExecutor,
-    ReactorFaultReason, ReactorRef, ReactorResume, ReactorRun, ReactorSet, ReactorSettings, ReactorStart, Reactors,
-    SubscriptionSet, SuspendedReaction, SuspendedReactor, VIEW_SECTION_NAME, View, ViewBundleCode, ViewExecutor,
-    ViewFaultReason, ViewFoldResume, ViewFoldStep, ViewInstance, ViewLimits, ViewName, ViewQueried, ViewQueryReply,
-    ViewRef, ViewRun, matches_subscriptions,
+    REACTOR_SECTION_NAME, ReactionLimits, Reactor, ReactorBundleCode, ReactorCompiler, ReactorExecutionStep,
+    ReactorExecutor, ReactorFaultReason, ReactorRef, ReactorResume, ReactorRun, ReactorSet, ReactorSettings,
+    ReactorStart, Reactors, SubscriptionSet, SuspendedReaction, SuspendedReactor, VIEW_SECTION_NAME, View,
+    ViewBundleCode, ViewCompiler, ViewExecutor, ViewFaultReason, ViewFoldResume, ViewFoldStep, ViewInstance,
+    ViewLimits, ViewName, ViewQueried, ViewQueryReply, ViewRef, ViewRun, matches_subscriptions,
 };
 use aethereal_data::{
     ActorPath, Bare, Budget, Decode, Digest, Encode, Kind, KindId, PathSegment, Reader, Str, Writer, bounded,
@@ -68,7 +69,7 @@ impl Bootstrap<Desk> for Journal {
     }
 }
 
-/// The driver begun as a host begins it.
+/// The driver begun as a host begins it, handed a compiler over the [`Guests`]' executor.
 impl Bootstrap<Desk> for Driver {
     const SECTION: &'static str = "driver";
     type Settings = DriverSettings;
@@ -81,13 +82,14 @@ impl Bootstrap<Desk> for Driver {
         cx: &mut Bootstrapping<'_, Desk, Self>,
     ) -> Result<(), Unbuilt> {
         let config = settings.config().map_err(|unfit| Unbuilt::Failed(Box::new(unfit)))?;
-        cx.begin(&(), config)?;
+        let compiler = cx.hand(ProgramCompiler::new(Arc::new(Guests::new())));
+        cx.begin(&(), config.with_compiler(compiler))?;
 
         Ok(())
     }
 }
 
-/// The reactors' root begun as a host begins it.
+/// The reactors' root begun as a host begins it, handed compilers over the [`Guests`]' executors.
 impl Bootstrap<Desk> for Reactors {
     const SECTION: &'static str = "reactors";
     type Settings = ReactorSettings;
@@ -100,7 +102,10 @@ impl Bootstrap<Desk> for Reactors {
         cx: &mut Bootstrapping<'_, Desk, Self>,
     ) -> Result<(), Unbuilt> {
         let config = settings.config().map_err(|unfit| Unbuilt::Failed(Box::new(unfit)))?;
-        cx.begin(&(), config)?;
+        let guests = Arc::new(Guests::new());
+        let views = cx.hand(ViewCompiler::new(Arc::clone(&guests) as Arc<dyn ViewExecutor>));
+        let reactors = cx.hand(ReactorCompiler::new(guests));
+        cx.begin(&(), config.with_compilers(views, reactors))?;
 
         Ok(())
     }
@@ -410,15 +415,8 @@ impl Engine {
     /// A harness running the journal, the driver, and the reactors' root at [`NOW`], its jobs served `services`
     /// beside the guests' own.
     fn harness(services: Services) -> Result<Harness<Desk>, Unheard> {
-        let guests = Arc::new(Guests::new());
         let vault: Arc<dyn Vault> = Arc::new(Memory::default());
-        let services = Service::<dyn Vault>::of(vault).added_to(
-            Service::<dyn Executor>::of(Arc::clone(&guests) as Arc<dyn Executor>).added_to(
-                Service::<dyn ViewExecutor>::of(Arc::clone(&guests) as Arc<dyn ViewExecutor>).added_to(
-                    Service::<dyn ReactorExecutor>::of(guests as Arc<dyn ReactorExecutor>).added_to(services),
-                ),
-            ),
-        );
+        let services = Service::<dyn Vault>::of(vault).added_to(services);
         let journal = JournalSettings {
             most_artifact_bytes: 1 << 20,
             most_batch_events: 64,
@@ -477,11 +475,11 @@ impl Engine {
         self.commit(&batch)
     }
 
-    /// Steps until nothing is left to run. A job run inline finishes into the engine's feed, which only the next step
-    /// brings: so it settles again until a settle hands out no job.
+    /// Steps until nothing is left to run, pumping each compiler's blocking turn. A job run inline finishes into the
+    /// engine's feed, which only the next step brings: so it settles again until a settle hands out no job.
     fn settle(&mut self) {
         loop {
-            self.harness.settle();
+            self.harness.settle_blocking();
             let started = Steps::engine(self.harness.host())
                 .take_jobbed()
                 .into_iter()
