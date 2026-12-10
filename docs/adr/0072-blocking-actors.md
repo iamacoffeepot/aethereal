@@ -116,7 +116,11 @@ The harness pumps turns rather than running them on threads (`Engine::blocking_q
   - **WASI runs (ADR-0071).** The WASI root spawns a `WasiWorker` for each run, given a share of the host's executor (`WasiHost`), a resource the chassis hands the root as it bootstraps. The worker's turn runs the module on the crew's thread it runs on, with the turn's stop registered as the run's epoch cancel (`cancel_hook`). Its ask carries its asker's deadline, and once that passes the root interrupts it.
   - **Bundle compiles (ADR-0064, ADR-0065).** The driver compiles a program's bundle on a `ProgramBundleCompiler`, a view's runner a view's on a `ViewBundleCompiler`, and the reactors a reaction's on a `ReactorBundleCompiler`, each a keyed child given a share of the executor the chassis handed its root as a resource (`ProgramCompiler`, `ViewCompiler`, `ReactorCompiler`). Each turn gives back the compiled bundle with its answer, then closes. A compile that panics ends its compiler, and its asker reads the bundle as failed.
   - **Stacks.** A host's crew runs these turns on threads at least as deep as its roots ask (`Serves<WorkerStack>`), so a bootstrap that runs WebAssembly asks for the stack its settings allow, and no capability keeps threads of its own.
-- **PR 4** retires `Runner::Compute`: what compute work is left moves onto blocking actors on the same crew, leaving `Job` strictly for `Runner::Io` (polled I/O).
+- **PR 4b (implemented)** moves the remaining pure-compute jobs in rendering and Bloomery onto blocking actors on the same crew:
+  - **Clip encoding (ADR-0045).** `RecordTool` spawns a keyed `ClipRecorder` child per clip that owns `Handle<ActiveEncoder>` in place across every frame (no `Given<ClipEncoder>` ping-pong per frame, warm L3 cache affinity via `GroupHint`), encodes frames in FIFO order, finishes the MP4 into a blob, and closes.
+  - **Frame capture, glyph, and mark generation (ADR-0043, ADR-0052, ADR-0061).** `CaptureTool` spawns keyed `PngEncoder` children, and `Renderer` spawns keyed `GlyphGenerator` and `MarkGenerator` children off the render step thread.
+  - **Bloomery startup seeding.** `Boot` and `SabiSeed` spawn `GenesisPreparer` and `SabiSeedPreparer` blocking children to unpack and hash archives and seed toolchains off the step thread.
+  - Only `Draw` (trivial OS CSPRNG) and `TlsOpen`/`TlsHandshakeStep` (host `Service<dyn TlsConnector>`) remain on `Runner::Compute`.
 
 ## Consequences
 

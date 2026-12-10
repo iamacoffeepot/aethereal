@@ -37,8 +37,8 @@ use aethereal_window::Probed;
 // and reaches, none of which a build without `host` has or needs.
 #[cfg(feature = "host")]
 use {
-    crate::host::mark::generate::{MarkGenerated, Marking},
-    crate::host::text::generate::{Generating, GlyphsGenerated},
+    crate::host::mark::generate::{MarkGenerated, MarkGenerator, Marking},
+    crate::host::text::generate::{Generating, GlyphGenerator, GlyphsGenerated},
     crate::host::{Gpu, RendererConfig, mapping::Mapping, renderer::Kept, surface::Front, surface::Present},
     aethereal_actor::{Answered, Beginning, Controller, Ended, Fault, Render, Source, Turn},
     aethereal_window::Window,
@@ -139,7 +139,7 @@ pub enum Release {
 
 /// What the renderer handles, each written in `host`'s renderer: every build reads what it takes and answers from the
 /// signatures here, and only a build with `host` runs it.
-#[actor(depends(Window), run(with = "host"))]
+#[actor(depends(Window), spawns(GlyphGenerator, MarkGenerator), run(with = "host"))]
 impl Renderer {
     fn begin(config: RendererConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         Self::handle_begin(config, turn)

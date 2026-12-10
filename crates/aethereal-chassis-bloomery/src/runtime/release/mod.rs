@@ -10,7 +10,7 @@ pub use aethereal_bloomery_views::{
     Release, ReleaseVersion, SABI_TOOLCHAIN, TREE_PROGRAMS_KEY, UPSTREAM_SOURCE, VersionError,
 };
 
-use aethereal_actor::{Bytes, Fault, Job, Runner, Running};
+use aethereal_actor::{Anywhere, BlockingTurn, Bytes, Fault, actor};
 use aethereal_bloomery_effects::lifecycle::Booted;
 use aethereal_bloomery_journal::{Batch, Blob, Cause, Ref};
 use aethereal_bloomery_llm::{SessionReactor, SessionView};
@@ -276,7 +276,7 @@ pub fn prepare_genesis_from_archive(
     Ok(PreparedGenesis { blobs, batch, commit, release })
 }
 
-#[allow(clippy::disallowed_methods, reason = "PrepareGenesis runs on the host CPU runner outside actor turns")]
+#[allow(clippy::disallowed_methods, reason = "GenesisPreparer runs on the blocking crew outside sync step turns")]
 fn load_archive(source: &GenesisSource) -> Result<TreeArchive, GenesisError> {
     match source {
         GenesisSource::PackFile(path) => {
@@ -296,18 +296,34 @@ fn load_archive(source: &GenesisSource) -> Result<TreeArchive, GenesisError> {
     }
 }
 
-impl Job for PrepareGenesis {
-    type Done = GenesisPrepared;
-    const RUNNER: Runner = Runner::Compute;
+/// What a [`GenesisPreparer`] begins from: nothing.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.genesis_preparer_config")]
+pub struct GenesisPreparerConfig;
 
-    async fn run(self, job: &mut Running) -> Result<GenesisPrepared, Fault> {
-        let archive = match load_archive(&self.source) {
+/// Blocking child actor that unpacks and hashes the genesis archive off the step thread (ADR-0072).
+#[derive(Debug, Plain)]
+#[kind(name = "bloomery.genesis_preparer")]
+pub struct GenesisPreparer;
+
+#[actor(blocking, parent = Anywhere)]
+impl GenesisPreparer {
+    fn begin(_: GenesisPreparerConfig) -> Result<Self, Fault> {
+        Ok(Self)
+    }
+
+    #[request]
+    fn prepare(&mut self, req: PrepareGenesis, turn: &mut BlockingTurn<'_, Self>) -> Result<GenesisPrepared, Fault> {
+        let archive = match load_archive(&req.source) {
             Ok(archive) => archive,
-            Err(error) => return Ok(GenesisPrepared::Failed { detail: error.detail }),
+            Err(error) => {
+                turn.close();
+                return Ok(GenesisPrepared::Failed { detail: error.detail });
+            }
         };
         let mut programs = BTreeMap::new();
         let mut screens = BTreeMap::new();
-        let (views_wasm, reactors_wasm) = if self.include_bundled_shell {
+        let (views_wasm, reactors_wasm) = if req.include_bundled_shell {
             if let Some(wasm) = bundled_programs_wasm()
                 && let Ok(name) = FixedStr::<64>::try_from(TREE_PROGRAMS_KEY)
             {
@@ -329,22 +345,39 @@ impl Job for PrepareGenesis {
         };
         let prepared = match prepare_genesis_from_archive(
             &archive,
-            self.version,
+            req.version,
             &programs,
             &screens,
             views_wasm,
             reactors_wasm,
-            self.started_millis,
+            req.started_millis,
         ) {
             Ok(prepared) => prepared,
-            Err(error) => return Ok(GenesisPrepared::Failed { detail: error.detail }),
+            Err(error) => {
+                turn.close();
+                return Ok(GenesisPrepared::Failed { detail: error.detail });
+            }
         };
         let batch_bytes = match to_bytes(&prepared.batch) {
             Ok(bytes) => bytes,
-            Err(error) => return Ok(GenesisPrepared::Failed { detail: text!("{error}") }),
+            Err(error) => {
+                turn.close();
+                return Ok(GenesisPrepared::Failed { detail: text!("{error}") });
+            }
         };
-        let blobs = prepared.blobs.into_iter().map(|blob| job.put(blob.bytes)).collect();
-        let batch = job.put(batch_bytes);
+        let mut blobs = Vec::with_capacity(prepared.blobs.len());
+        for blob in prepared.blobs {
+            let Ok(bytes) = turn.put(blob.bytes) else {
+                turn.close();
+                return Ok(GenesisPrepared::Failed { detail: text!("genesis blob did not fit in the blob budget") });
+            };
+            blobs.push(bytes);
+        }
+        let Ok(batch) = turn.put(batch_bytes) else {
+            turn.close();
+            return Ok(GenesisPrepared::Failed { detail: text!("genesis batch did not fit in the blob budget") });
+        };
+        turn.close();
 
         Ok(GenesisPrepared::Ready { blobs, batch })
     }

@@ -26,7 +26,8 @@ use crate::host::text::atlas::texture::AtlasTexture;
 use crate::host::text::atlas::{Atlas, Field, GlyphKey};
 use crate::host::text::faces::{Face as KeptFace, Faces, Own, TextFaces, Typeface};
 use crate::host::text::generate::{
-    GenerateGlyphs, Generating, GlyphBitmap, GlyphOutline, GlyphSource, GlyphsGenerated, Ink,
+    GenerateGlyphs, Generating, GlyphBitmap, GlyphGenerator, GlyphGeneratorConfig, GlyphOutline, GlyphSource,
+    GlyphsGenerated, Ink,
 };
 use crate::host::text::glyph_program::{self, INSTANCE_BYTES, Layouts, PICKING, PLACED_BYTES, Pipelines, Placing};
 use crate::host::text::{check as text_check, placement as text_placement};
@@ -37,7 +38,7 @@ use crate::text::{
     ReadMetrics, TextId, TextMade, TextPlaced, Wrap, WriteText, encode_glyph_entries,
 };
 use crate::texture::{TextureFormat, TextureId};
-use aethereal_actor::{Answered, Bytes, Fault, Level, Reply, Turn};
+use aethereal_actor::{Answered, Bytes, Fault, Level, Reply, Spawn, Turn};
 use aethereal_data::ActorId;
 use core::iter;
 use core::ops::Range;
@@ -783,7 +784,18 @@ impl Renderer {
             }
             return Ok(());
         };
-        turn.run(&GenerateGlyphs { glyphs, images }, &generating)?;
+        let key = match generating {
+            Generating::Text { batch } => batch << 1,
+            Generating::Atlas { serial } => (serial << 1) | 1,
+        };
+        let Ok(generator) = turn.spawn::<GlyphGenerator>(&key, GlyphGeneratorConfig) else {
+            turn.log(Level::Warn, format_args!("glyphs were not generated: generator could not start"));
+            if let Generating::Text { batch } = generating {
+                turn.open(&mut self.kept)?.text.ungenerated(batch);
+            }
+            return Ok(());
+        };
+        turn.to(generator).ask(&GenerateGlyphs { glyphs, images }, &generating)?;
 
         Ok(())
     }
@@ -864,7 +876,12 @@ impl Renderer {
             kept.text.pending_atlases.insert(serial, pending);
             (maker, serial)
         })?;
-        turn.run(&GenerateGlyphs { glyphs, images }, &Generating::Atlas { serial })?;
+        let key = (serial << 1) | 1;
+        let Ok(generator) = turn.spawn::<GlyphGenerator>(&key, GlyphGeneratorConfig) else {
+            let _ = turn.open(&mut self.kept)?.text.pending_atlases.remove(&serial);
+            return Ok(Reply::Now(GlyphAtlasMade::Refused(GlyphAtlasRefused::Unstored)));
+        };
+        turn.to(generator).ask(&GenerateGlyphs { glyphs, images }, &Generating::Atlas { serial })?;
         let (held, later) = turn.hold();
         self.owed.atlases.push((serial, maker, held));
 

@@ -13,7 +13,7 @@ use aethereal_render::stats::FrameBudget;
 use aethereal_render::surface::{Front, WindowFormat};
 use aethereal_render::{Gpu, Renderer, RendererConfig};
 use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
-use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Inline, Unbuilt};
+use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Inline, InlineBlocking, Unbuilt};
 use aethereal_tools::Unlisted;
 use aethereal_ui::{KeyPath, PinConfig, PinName, Resize, Segment, Viewport};
 use aethereal_window::{
@@ -321,6 +321,7 @@ pub fn program() -> Result<Harness<Bench>, Unheard> {
     let mut harness = Harness::over(built)?;
     let services = Services::none().with::<dyn Vault>(Arc::new(Memory::default()));
     Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))));
+    Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
     run(&mut harness, 3);
 
     Ok(harness)

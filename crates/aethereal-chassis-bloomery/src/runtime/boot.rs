@@ -11,7 +11,8 @@
 //!     (`bloomery/release`, `engine/upstream`, `engine/main`, and `reactors/active` when non-empty), and [`Booted`].
 
 use super::release::{
-    GenesisPrepared, GenesisSource, PrepareGenesis, RELEASE_HEAD, ReleaseVersion, embedded_source_pack,
+    GenesisPrepared, GenesisPreparer, GenesisPreparerConfig, GenesisSource, PrepareGenesis, RELEASE_HEAD,
+    ReleaseVersion, embedded_source_pack,
 };
 use aethereal_actor::{ActorRef, Answered, Beginning, Bytes, Fault, Level, Turn, actor, path};
 use aethereal_bloomery_effects::https::HttpsEffects;
@@ -219,17 +220,20 @@ impl<H: Host, D: DefaultPins> Bootstrap<H> for Boot<D> {
     }
 }
 
-#[actor(depends(
-    Journal,
-    Tools,
-    CorkBoard<D>,
-    Driver,
-    Reactors,
-    Library,
-    HttpsEffects,
-    ToolsEffects,
-    LibraryEffects
-))]
+#[actor(
+    depends(
+        Journal,
+        Tools,
+        CorkBoard<D>,
+        Driver,
+        Reactors,
+        Library,
+        HttpsEffects,
+        ToolsEffects,
+        LibraryEffects
+    ),
+    spawns(GenesisPreparer)
+)]
 impl<D: DefaultPins> Boot<D> {
     /// Asks the board to say where it stands.
     fn begin(config: BootConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
@@ -340,13 +344,17 @@ impl<D: DefaultPins> Boot<D> {
         let Some(source) = self.genesis.clone() else {
             return self.append_booted(started_millis, head, turn);
         };
-        let job = PrepareGenesis {
+        let req = PrepareGenesis {
             source,
             version: ReleaseVersion::current(),
             started_millis,
             include_bundled_shell: cfg!(feature = "bundled"),
         };
-        turn.run(&job, &Preparing)?;
+        let Ok(preparer) = turn.spawn::<GenesisPreparer>(&(), GenesisPreparerConfig) else {
+            turn.log(Level::Error, format_args!("genesis preparer could not start; falling back to booted"));
+            return self.append_booted(started_millis, head, turn);
+        };
+        turn.to(preparer).ask(&req, &Preparing)?;
         self.stage = Stage::PreparingGenesis { started_millis, head };
 
         Ok(())

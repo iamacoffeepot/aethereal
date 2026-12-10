@@ -72,9 +72,9 @@ pub use boot::{Appending, Boot, BootConfig, BootSettings, Listing, Preparing, Re
 pub use build::{BuildTools, SabiSeed, SabiSeedSettings};
 pub use data::Platform;
 pub use release::{
-    ACTIVE_REACTORS, DEFAULT_SHELL_SCREEN, DEPLOYED_SOURCE, GenesisError, GenesisPrepared, GenesisQuery,
-    GenesisSnapshot, GenesisSource, GenesisView, MAIN_SOURCE, PrepareGenesis, PreparedGenesis, RELEASE_HEAD, Release,
-    ReleaseVersion, TREE_PROGRAMS_KEY, UPSTREAM_SOURCE, VersionError,
+    ACTIVE_REACTORS, DEFAULT_SHELL_SCREEN, DEPLOYED_SOURCE, GenesisError, GenesisPrepared, GenesisPreparer,
+    GenesisPreparerConfig, GenesisQuery, GenesisSnapshot, GenesisSource, GenesisView, MAIN_SOURCE, PrepareGenesis,
+    PreparedGenesis, RELEASE_HEAD, Release, ReleaseVersion, TREE_PROGRAMS_KEY, UPSTREAM_SOURCE, VersionError,
 };
 pub use source::{SourceTools, SourceToolsConfig};
 
