@@ -14,14 +14,23 @@ pub const START: &str = "_start";
 const MEMORY: &str = "memory";
 
 /// `wasm` compiled with `engine`, or loaded from `disk` when it holds it compiled, and linked by `linker`, ready to
-/// instantiate for each run: refused, saying why, when it does not compile, imports anything but a function of preview
-/// 1 or one `linker` does not define, or lacks `memory` or `_start` of their shapes.
+/// instantiate for each run: refused, saying why, when it is no [`program`], or imports a function `linker` does not
+/// define.
 pub fn compile(
     engine: &Engine,
     linker: &Linker<World>,
     disk: Option<&DiskCache>,
     wasm: &[u8],
 ) -> Result<InstancePre<World>, Str> {
+    let module = program(engine, disk, wasm)?;
+
+    linker.instantiate_pre(&module).map_err(|error| text!("the module's imports do not link: {error}"))
+}
+
+/// `wasm` compiled with `engine`, or loaded from `disk` when it holds it compiled: refused, saying why, when it does not
+/// compile, imports anything but a function of preview 1, or lacks `memory` or `_start` of their shapes. A run's module
+/// is one, and so is each proc-macro program a run hands its macro host.
+pub fn program(engine: &Engine, disk: Option<&DiskCache>, wasm: &[u8]) -> Result<Module, Str> {
     let module = disk
         .map_or_else(|| Module::new(engine, wasm), |disk| disk.module(engine, wasm).map(|(module, _)| module))
         .map_err(|error| text!("the module does not compile: {error}"))?;
@@ -51,5 +60,5 @@ pub fn compile(
         return Err(text!("the module exports no `{START}` that takes and answers nothing"));
     }
 
-    linker.instantiate_pre(&module).map_err(|error| text!("the module's imports do not link: {error}"))
+    Ok(module)
 }
