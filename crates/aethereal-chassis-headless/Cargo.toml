@@ -58,6 +58,8 @@ wasmtime = { version = "=48.0.11", default-features = false, features = ["cranel
 # `wasi_snapshot_preview1` answered in memory, and linked on Wasmtime by the crate itself: no host file, clock, or
 # randomness reaches a module (ADR-0071).
 sabi-wasi = { workspace = true, features = ["wasmtime"] }
+# Sabi's artifact contracts: a run's macro host reads each proc-macro program from the framed module its store holds.
+sabi-contracts = { workspace = true }
 # The native journal's ledger (ADR-0063): SQLite, built from its bundled source so no system library is assumed.
 rusqlite = { version = "0.43.0", default-features = false, features = ["bundled", "cache"] }
 # The native TLS connector (ADR-0066): TLS 1.3, and 1.2 for older servers, over `aws-lc-rs`, which prefers the hybrid
@@ -100,7 +102,6 @@ aethereal-mcp = { path = "../aethereal-mcp" }
 # The sessions the peer driver runs, and the tree tools they offer, run as programs (ADR-0068, ADR-0069).
 # The Sabi build driver, exercised live over the journal and native WASI executor (ADR-0071).
 aethereal-bloomery-build = { path = "../aethereal-bloomery-build" }
-sabi-contracts = { workspace = true }
 aethereal-bloomery-llm = { path = "../aethereal-bloomery-llm" }
 aethereal-bloomery-tree = { path = "../aethereal-bloomery-tree", features = ["programs"] }
 aethereal-sessions = { path = "../aethereal-sessions", features = ["tools"] }

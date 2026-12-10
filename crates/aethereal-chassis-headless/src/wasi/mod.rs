@@ -4,6 +4,7 @@
 
 mod cache;
 mod engine;
+mod macro_host;
 mod module;
 mod run;
 
@@ -26,7 +27,11 @@ use std::num::NonZeroUsize;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::Arc;
-use wasmtime::{Engine, InstancePre, Linker};
+use wasmtime::{Engine, InstancePre, Linker, Module};
+
+/// The fewest proc-macro programs an executor keeps compiled: room for every proc-macro of a large build's crate graph,
+/// whatever room the settings give the runs' own modules.
+const MOST_CACHED_MACRO_MODULES: NonZeroUsize = NonZeroUsize::new(MOST_CACHED_MODULES).unwrap();
 
 /// The WASI root on the headless host, as [`bootstrap_wasi`] stands it up on every native host (ADR-0071).
 impl Bootstrap<Headless> for Wasi {
@@ -81,29 +86,45 @@ pub struct WasmWasiExecutor {
     runs: BlockingPool<(WasiRun, Deliver<WasiOutcome>)>,
 }
 
-/// What every thread of an executor compiles and runs with: one engine, its linker, and the modules it compiled, shared
-/// by the threads that run at once.
+/// What every thread of an executor compiles and runs with: one engine, its linker, the modules it compiled, and the
+/// proc-macro programs its runs' macro hosts compiled, shared by the threads that run at once.
 struct Shared {
     engine: Engine,
     linker: Linker<World>,
     modules: Modules<InstancePre<World>>,
+    /// The proc-macro programs runs' macro hosts compiled, by the digest of their framed bytes: kept apart from
+    /// `modules`, so a build's many proc-macros never evict the passes that run them.
+    macro_modules: Modules<Module>,
     /// The directory modules are kept compiled in across executors, when it was given one: fixed as the executor is
     /// made.
     disk: Option<DiskCache>,
     most_memory_bytes: usize,
+    /// How deep each thread a run or a proc-macro program runs on is.
+    stack_bytes: usize,
 }
 
 impl Shared {
     /// Runs `run` to its end on this thread: its module compiled, or loaded, first when it is not yet.
-    fn run(&self, run: &WasiRun) -> WasiOutcome {
+    fn run(self: &Arc<Self>, run: &WasiRun) -> WasiOutcome {
         let compiled = self.modules.compiled(run.module_digest, &run.module, |wasm| {
             module::compile(&self.engine, &self.linker, self.disk.as_ref(), wasm)
         });
 
         match compiled {
-            Ok(module) => run::run(&self.engine, &module, run, self.most_memory_bytes),
+            Ok(module) => run::run(self, &module, run),
             Err(detail) => WasiOutcome::Fault { reason: WasiFaultReason::InvalidModule, detail },
         }
+    }
+
+    /// The engine every run and proc-macro program of the executor runs on.
+    const fn engine(&self) -> &Engine {
+        &self.engine
+    }
+
+    /// The most memory a run whose bounds allow `limit_bytes` grows to: at most the executor's bound, whatever its
+    /// bounds allow, as the engine reserves none larger.
+    fn memory_limit_bytes(&self, limit_bytes: u64) -> usize {
+        usize::try_from(limit_bytes).unwrap_or(usize::MAX).min(self.most_memory_bytes)
     }
 }
 
@@ -150,18 +171,21 @@ impl WasmWasiExecutor {
         let mut linker = Linker::new(&engine);
         sabi_wasi::link(&mut linker).map_err(|error| Unstarted::new(WHAT, format!("{error:#}")))?;
         let most_modules = usize::try_from(settings.most_compiled_modules).ok().and_then(NonZeroUsize::new);
+        let most_modules = most_modules.unwrap_or(NonZeroUsize::MIN);
         let disk = dir.map(|dir| DiskCache::new(&engine, dir));
-        let shared = Arc::new(Shared {
-            engine,
-            linker,
-            modules: Modules::new(most_modules.unwrap_or(NonZeroUsize::MIN)),
-            disk,
-            most_memory_bytes,
-        });
-        let threads = usize::try_from(settings.most_concurrent_runs).ok().and_then(NonZeroUsize::new);
         // Deep enough for the WebAssembly stack the settings allow, as a shallower thread would run into its guard page
         // before Wasmtime traps, and for Cranelift compiling a large module, as a job's compute thread is.
         let stack_bytes = worker_stack(settings.max_wasm_stack_bytes).min_bytes().max(MIN_JOB_STACK_BYTES);
+        let shared = Arc::new(Shared {
+            engine,
+            linker,
+            modules: Modules::new(most_modules),
+            macro_modules: Modules::new(most_modules.max(MOST_CACHED_MACRO_MODULES)),
+            disk,
+            most_memory_bytes,
+            stack_bytes,
+        });
+        let threads = usize::try_from(settings.most_concurrent_runs).ok().and_then(NonZeroUsize::new);
         let runs = BlockingPool::with_stack(
             "aethereal-wasi-run",
             threads.unwrap_or(NonZeroUsize::MIN),

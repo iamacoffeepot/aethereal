@@ -8,8 +8,8 @@ use aethereal_data::{Digest, Str, text};
 use aethereal_substrate::harness::{Asked, Harness, Unheard};
 use aethereal_substrate::{EngineSettings, Host};
 use aethereal_wasi::{
-    Exited, RunWasi, SharedBytes, StoreEntry, Variable, Wasi, WasiExecutor, WasiFaultReason, WasiLimits, WasiOutcome,
-    WasiRan, WasiRun, WasiSettings,
+    Exited, RunWasi, SharedBytes, StoreEntry, StoreFile, Variable, Wasi, WasiExecutor, WasiFaultReason, WasiLimits,
+    WasiOutcome, WasiRan, WasiRun, WasiSettings,
 };
 use std::fmt::Write;
 use std::path::Path;
@@ -631,4 +631,159 @@ fn an_executor_runs_a_module_another_kept_compiled_in_its_cache_directory_the_sa
     assert_eq!(written.len(), 1, "one module is kept: {written:?}");
     assert!(matches!(&compiled, WasiOutcome::Exited(Exited { exit_code: 0, stdout, .. }) if stdout == b"cached"));
     assert_eq!(loaded, compiled);
+}
+
+/// A chunk of what a run's macro host answered one invocation, as Sabi's `/macro-host` frames it: a tag byte, the
+/// payload's length as a little-endian `u32`, and the payload.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Chunk {
+    /// What the proc-macro program wrote to its standard output.
+    Stdout(Vec<u8>),
+    /// The program exited with status 0.
+    ExitedOk,
+    /// The invocation failed, saying why.
+    Fault(String),
+}
+
+/// The chunks `framed` holds, in order.
+fn chunks(mut framed: &[u8]) -> Vec<Chunk> {
+    let mut chunks = Vec::new();
+    while let [tag, a, b, c, d, rest @ ..] = framed {
+        let length = usize::try_from(u32::from_le_bytes([*a, *b, *c, *d])).unwrap_or(usize::MAX).min(rest.len());
+        let (payload, after) = rest.split_at(length);
+        chunks.push(match tag {
+            0 => Chunk::Stdout(payload.to_vec()),
+            1 => Chunk::ExitedOk,
+            2 => Chunk::Fault(String::from_utf8_lossy(payload).into_owned()),
+            other => panic!("no chunk is tagged {other}"),
+        });
+        framed = after;
+    }
+    assert!(framed.is_empty(), "a chunk is cut short: {framed:?}");
+
+    chunks
+}
+
+/// A proc-macro program, as `/macro-host` runs one: it reads one read's worth of its standard input, and writes
+/// `macro:` and what it read to its standard output.
+fn echoing_macro() -> Vec<u8> {
+    let prefix: &[u8] = b"macro:";
+    let start = format!(
+        r"(local $read i32)
+        (local.set $read (call $read (i32.const 0) (i32.const 4096) (i32.const 1024)))
+        (call $write (i32.const 1) (i32.const 64) (i32.const {}))
+        (call $write (i32.const 1) (i32.const 4096) (local.get $read))",
+        len(prefix),
+    );
+
+    module(&[(64, prefix)], &start)
+}
+
+/// A module that asks its macro host for the program `digest` names `invocations` times in turn, each with no
+/// environment and `stdin`, and leaves every chunk it read back, one invocation after another, as its result.
+fn invoking_macro(digest: Digest, stdin: &[u8], invocations: u32) -> Vec<u8> {
+    let (device, result): (&[u8], &[u8]) = (b"macro-host", b"out/result");
+    let mut request = b"SMH1".to_vec();
+    request.extend_from_slice(&digest.bytes());
+    request.extend_from_slice(&0_u32.to_le_bytes());
+    request.extend_from_slice(stdin);
+    // Each invocation opens the device to read and write, writes its request, and reads until the host ends it.
+    let start = format!(
+        r"(local $fd i32) (local $read i32) (local $at i32) (local $left i32)
+        (local.set $at (i32.const 8192))
+        (local.set $left (i32.const {invocations}))
+        (block $invoked (loop $invoke
+          (br_if $invoked (i32.eqz (local.get $left)))
+          (local.set $fd (call $open (i32.const 64) (i32.const {}) (i32.const 0) (i64.const 66)))
+          (call $write (local.get $fd) (i32.const 256) (i32.const {}))
+          (block $ended (loop $more
+            (local.set $read (call $read (local.get $fd) (local.get $at) (i32.const 1024)))
+            (br_if $ended (i32.eqz (local.get $read)))
+            (local.set $at (i32.add (local.get $at) (local.get $read)))
+            (br $more)))
+          (local.set $left (i32.sub (local.get $left) (i32.const 1)))
+          (br $invoke)))
+        (call $write (call $creating (i32.const 128) (i32.const {})) (i32.const 8192)
+          (i32.sub (local.get $at) (i32.const 8192)))",
+        len(device),
+        len(&request),
+        len(result),
+    );
+
+    module(&[(64, device), (128, result), (256, &request)], &start)
+}
+
+/// The run of `wasm` within `settings`, its store holding each of `store`, named by its digest.
+fn run_with_store(settings: &WasiSettings, wasm: &[u8], store: &[&[u8]]) -> WasiRun {
+    let mut store: Vec<StoreFile> =
+        store.iter().map(|bytes| StoreFile { digest: Digest::of(bytes), bytes: SharedBytes::from(*bytes) }).collect();
+    store.sort_by_key(|file| file.digest);
+
+    WasiRun { store, ..run_of(settings, wasm, b"") }
+}
+
+/// The chunks the run of `wasm` with `store` left as its result, on `executor`, which runs within `settings`.
+fn macro_chunks(executor: &WasmWasiExecutor, settings: &WasiSettings, wasm: &[u8], store: &[&[u8]]) -> Vec<Chunk> {
+    match pollster::block_on(executor.run(run_with_store(settings, wasm, store))) {
+        WasiOutcome::Exited(Exited { exit_code: 0, result: Some(result), .. }) => chunks(&result),
+        other => panic!("the run exits with a result: {other:?}"),
+    }
+}
+
+/// A Sabi module artifact framing `wasm`, as a build's store holds a proc-macro program.
+fn framed_module(wasm: Vec<u8>) -> Vec<u8> {
+    match sabi_contracts::frame(&sabi_contracts::Module(wasm)) {
+        Ok(framed) => framed,
+        Err(error) => panic!("the module frames: {error:?}"),
+    }
+}
+
+#[test]
+#[allow(clippy::disallowed_methods, reason = "a test makes and removes the cache directory it hands the executor")]
+fn a_run_s_macro_host_runs_a_program_of_its_store_natively_each_time_it_is_asked() {
+    // Catches `/macro-host` not mounted at the root, a program loaded from anything but its framed module in the
+    // run's store, its standard input or output lost between the run and the program, a program compiled once that
+    // does not run again, and a macro host on an engine of its own, whose programs the executor's disk cache would
+    // never keep.
+    let dir = env::temp_dir().join(format!("aethereal-wasi-macro-host-{}", process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    let settings = settings();
+    let executor = match WasmWasiExecutor::with_cache_dir(&settings, dir.clone()) {
+        Ok(executor) => executor,
+        Err(unstarted) => panic!("{unstarted}"),
+    };
+    let program = framed_module(echoing_macro());
+    let wasm = invoking_macro(Digest::of(&program), b"tokens", 2);
+
+    let first = macro_chunks(&executor, &settings, &wasm, &[&program, b"another file"]);
+    let again = macro_chunks(&executor, &settings, &wasm, &[&program]);
+    let written = cached(&dir);
+    let _ = fs::remove_dir_all(&dir);
+
+    let invocation = [Chunk::Stdout(b"macro:".to_vec()), Chunk::Stdout(b"tokens".to_vec()), Chunk::ExitedOk];
+    let expected = [&invocation[..], &invocation[..]].concat();
+    assert_eq!(first, expected);
+    assert_eq!(again, expected);
+    assert_eq!(written.len(), 2, "the run's module and its macro program are kept compiled: {written:?}");
+}
+
+#[test]
+fn a_run_s_macro_host_refuses_a_program_outside_its_store() {
+    // Catches a macro host that runs any program it can find, kept compiled by another run or named by a digest the
+    // run was never handed, rather than only one of the run's own store, and a refusal that ends the run rather than
+    // answering the invocation.
+    let settings = settings();
+    let executor = match WasmWasiExecutor::new(&settings) {
+        Ok(executor) => executor,
+        Err(unstarted) => panic!("{unstarted}"),
+    };
+    let program = framed_module(echoing_macro());
+    let wasm = invoking_macro(Digest::of(&program), b"tokens", 1);
+    let ran = macro_chunks(&executor, &settings, &wasm, &[&program]);
+    assert_eq!(ran.last(), Some(&Chunk::ExitedOk), "the program runs when the store holds it: {ran:?}");
+
+    let refused = macro_chunks(&executor, &settings, &wasm, &[b"another file"]);
+
+    let message = format!("macro program {} is not in this run's input closure", Digest::of(&program));
+    assert_eq!(refused, [Chunk::Fault(message)]);
 }

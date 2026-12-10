@@ -1,14 +1,16 @@
 //! One run of a WASI module: its world laid out in memory over the blobs it was handed, its instance in a store of its
 //! own within its fuel, when it is metered, and its memory, and what it left read back once it ends (ADR-0071).
 
+use super::Shared;
 use super::module::START;
 use crate::wasm::{HaltReason, Limiter, halt};
 use aethereal_data::{Str, text};
 use aethereal_wasi::{Exited, SharedBytes, Staged, StoreFile, Variable, WasiFaultReason, WasiOutcome, WasiRun};
-use sabi_wasi::{Content, Errno, Exit, Files, Node, Reading, Wasi};
+use sabi_wasi::{Content, Errno, Exit, Files, MACRO_HOST_PATH, Node, Reading, Wasi, WasmtimeMacroHost};
 use std::collections::BTreeMap;
 use std::io::{self, Write};
-use wasmtime::{Engine, InstancePre, Store};
+use std::sync::Arc;
+use wasmtime::{InstancePre, Store};
 
 /// What a run's store holds: the module's world, which every call of preview 1 answers from, its standard output and
 /// standard error kept in it, and the bound its memory grows to.
@@ -24,12 +26,18 @@ impl AsMut<Wasi<io::Empty, Captured, Captured>> for World {
     }
 }
 
-/// Runs `run` on an instance of `module`, made by `engine`, to its end, its memory at most `most_memory_bytes`
-/// whatever its bounds allow, as the engine reserves none larger.
-pub fn run(engine: &Engine, module: &InstancePre<World>, run: &WasiRun, most_memory_bytes: usize) -> WasiOutcome {
+/// Runs `run` on an instance of `module`, made by `shared`'s engine, to its end, its memory at most the executor's
+/// bound whatever its bounds allow, as the engine reserves none larger, and the proc-macro programs it hands its macro
+/// host held to the same bounds.
+pub fn run(shared: &Arc<Shared>, module: &InstancePre<World>, run: &WasiRun) -> WasiOutcome {
+    let memory_limit_bytes = shared.memory_limit_bytes(run.bounds.memory_limit_bytes);
+    let macro_host = match shared.macro_host(run, memory_limit_bytes) {
+        Ok(macro_host) => macro_host,
+        Err(detail) => return fault(WasiFaultReason::ExecutionFailed, detail),
+    };
     let most_stream_bytes = usize::try_from(run.bounds.most_stream_bytes).unwrap_or(usize::MAX);
     let mut wasi = Wasi::with_streams(
-        laid_out(run),
+        laid_out(run, macro_host),
         io::empty(),
         Captured::new(most_stream_bytes),
         Captured::new(most_stream_bytes),
@@ -37,9 +45,7 @@ pub fn run(engine: &Engine, module: &InstancePre<World>, run: &WasiRun, most_mem
     wasi.set_args(&run.args);
     wasi.set_env(run.env.iter().map(|Variable { name, value }| (name, value)));
     wasi.preopen("/", Files::ROOT);
-    let memory_limit_bytes = usize::try_from(run.bounds.memory_limit_bytes).unwrap_or(usize::MAX);
-    let mut store =
-        Store::new(engine, World { wasi, limiter: Limiter::new(memory_limit_bytes.min(most_memory_bytes)) });
+    let mut store = Store::new(shared.engine(), World { wasi, limiter: Limiter::new(memory_limit_bytes) });
     store.limiter(|world| &mut world.limiter);
     // An unmetered run's engine compiled no fuel checks, and its store takes none.
     if let Some(fuel) = run.bounds.fuel
@@ -80,10 +86,10 @@ pub fn run(engine: &Engine, module: &InstancePre<World>, run: &WasiRun, most_mem
 }
 
 /// The tree a run sees under `/`, read-only but for `/out`: its input at `/in/input`, each file of its store at
-/// `/store/<ab>/<digest>`, `<ab>` the digest's first two hex digits, and `/out` holding `/out/staged`, both empty.
-/// The files the module writes hold at most `most_output_bytes` together: a write past it is refused whole, with
-/// `NOSPC`, and only `/out` can be written.
-fn laid_out(run: &WasiRun) -> Files {
+/// `/store/<ab>/<digest>`, `<ab>` the digest's first two hex digits, `/out` holding `/out/staged`, both empty, and
+/// `macro_host` at `/macro-host`. The files the module writes hold at most `most_output_bytes` together: a write past
+/// it is refused whole, with `NOSPC`, and only `/out` can be written.
+fn laid_out(run: &WasiRun, macro_host: WasmtimeMacroHost) -> Files {
     let mut files = Files::with_write_limit(run.bounds.most_output_bytes);
     let input = files.place_directory(Files::ROOT, "in", false);
     files.place_artifact(input, "input", Box::new(Artifact(run.input.clone())));
@@ -97,6 +103,7 @@ fn laid_out(run: &WasiRun) -> Files {
     }
     let out = files.place_directory(Files::ROOT, "out", true);
     files.place_directory(out, "staged", true);
+    files.place_device(Files::ROOT, MACRO_HOST_PATH, Box::new(macro_host));
 
     files
 }
@@ -141,7 +148,7 @@ fn staged(files: &mut Files) -> Vec<Staged> {
     };
     let entries = match files.node(directory) {
         Node::Directory(directory) => directory.entries.clone(),
-        Node::File(_) => BTreeMap::new(),
+        Node::File(_) | Node::Device(_) => BTreeMap::new(),
     };
 
     entries
