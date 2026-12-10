@@ -1,15 +1,16 @@
 //! Blocking actors on the pumped harness: each turn runs apart when the test pumps it, on the test's thread, and is
 //! folded into the step it lands in (ADR-0072).
 
-use super::{BlockingRunner, BlockingWork};
+use super::{BlockingRunner, BlockingWork, CancelToken};
 use crate::Engine;
 use crate::harness::{Asked, Bench, Harness, Steps, Unheard};
 use aethereal_actor::{
-    ActorRef, Answered, Beginning, BlockingTurn, Bytes, Fault, InFlightBlocking, Time, Turn, Unanswered, actor,
+    ActorRef, Answered, Beginning, BlockingTurn, Bytes, Cancels, Fault, InFlightBlocking, Time, Turn, Unanswered, actor,
 };
 use aethereal_data::{Bound, Plain};
 use core::time::Duration;
 use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 /// What a cruncher is asked: to sum the bytes of `blob`, then do what `then` says.
@@ -533,4 +534,46 @@ fn a_blocking_actor_s_next_turn_is_handed_to_the_cache_group_its_last_ran_on() -
     assert_eq!(handed, [0, GROUP, GROUP], "the first goes anywhere, each after it where the last ran");
 
     Ok(())
+}
+
+/// How many times each of a token's hooks ran, by the order they were registered in: the hook seam is the subject, and
+/// nothing a turn records or answers shows whether a host's stop ran, so the hooks report it themselves, each through
+/// an atomic it alone adds to.
+fn hooked(token: &CancelToken, count: usize) -> Vec<Arc<AtomicUsize>> {
+    (0..count)
+        .map(|_| {
+            let ran = Arc::new(AtomicUsize::new(0));
+            let adds = Arc::clone(&ran);
+            Cancels::on_cancel(
+                token,
+                Box::new(move || {
+                    adds.fetch_add(1, Ordering::SeqCst);
+                }),
+            );
+            ran
+        })
+        .collect()
+}
+
+/// How many times each of `hooks` ran.
+fn runs(hooks: &[Arc<AtomicUsize>]) -> Vec<usize> {
+    hooks.iter().map(|ran| ran.load(Ordering::SeqCst)).collect()
+}
+
+#[test]
+fn a_host_s_stop_registered_with_a_token_runs_once_as_it_is_set_or_at_once_once_it_is() {
+    // Catches a stop a guest's host registers after the turn was asked to stop, which a token that only runs hooks as
+    // it is set would never run, so the guest spins on; one run again as the token is set twice; and a hook replaced
+    // by a later one still run, so a canceller of a turn that ended traps the next.
+    let token = CancelToken::new();
+    let before = hooked(&token, 2);
+    let asked_before = Cancels::is_cancelled(&token);
+
+    token.cancel();
+    token.cancel();
+    let after = hooked(&token, 1);
+
+    assert!(!asked_before, "nothing asked it to stop before it was set");
+    assert!(Cancels::is_cancelled(&token), "it reads as asked once set");
+    assert_eq!((runs(&before), runs(&after)), (vec![0, 1], vec![1]), "the last hook before it ran once, and one after");
 }

@@ -32,6 +32,8 @@ pub struct Made {
     /// The kind of each type it spawns (ADR-0059).
     pub spawns: Vec<KindId>,
     pub handlers: Vec<Handled>,
+    /// Where an actor of it runs its turns: inside the steps, or apart from them, as a blocking actor (ADR-0072).
+    pub turns: Turns,
     /// The schema of an actor's state, its names included, which must be of the layout `id` is made from (ADR-0006,
     /// ADR-0054).
     pub state: SchemaNodes,
@@ -42,6 +44,15 @@ pub struct Made {
 pub enum Key {
     Singleton,
     Instanced,
+}
+
+/// Where an actor of a type runs its turns, as a section holds it (ADR-0072).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+pub enum Turns {
+    /// Inside the steps: a sync actor.
+    InSteps,
+    /// Apart from the steps, one at a time, each ended past `deadline_nanos` when the type sets one: a blocking actor.
+    Apart { deadline_nanos: Option<u64> },
 }
 
 /// Who may spawn an actor of a type, as a section holds it.
@@ -201,7 +212,26 @@ const fn declared_type(out: &mut [u8], at: usize, declared: &Declared) -> usize 
     };
     at = depends(out, at, declared.depends());
     at = kinds(out, at, declared.spawns());
-    handlers(out, at, declared.handlers())
+    at = handlers(out, at, declared.handlers());
+
+    turns(out, at, declared)
+}
+
+/// Writes where an actor of the type `declared` runs its turns, as [`Turns`] reads it: inside the steps, or apart from
+/// them with the deadline its type sets, when it sets one (ADR-0072).
+const fn turns(out: &mut [u8], at: usize, declared: &Declared) -> usize {
+    if !declared.is_blocking() {
+        return count(out, at, 0);
+    }
+    let at = count(out, at, 1);
+    match declared.deadline_nanos() {
+        None => put(out, at, &[0]),
+        Some(nanos) => {
+            let at = put(out, at, &[1]);
+
+            put(out, at, &nanos.to_le_bytes())
+        }
+    }
 }
 
 /// The shape of the state of `declared`, as its code is built: what a section is written from.
@@ -360,8 +390,13 @@ impl Made {
         let depends: &'static [&'static TypeSegment] = Box::leak(depends.collect::<Box<[&'static TypeSegment]>>());
         let spawns: &'static [KindId] = Box::leak(self.spawns.clone().into_boxed_slice());
         let state = StateSchema::Read(Box::leak(Box::new(self.state.clone())));
+        let (blocking, deadline_nanos) = match self.turns {
+            Turns::InSteps => (false, None),
+            Turns::Apart { deadline_nanos } => (true, deadline_nanos),
+        };
         let declared =
             Declared::new(name.clone(), self.id, state, self.config, keyed, spawner, depends, spawns, handlers)
+                .running(blocking, deadline_nanos)
                 .by_guest();
 
         Box::leak(Box::new(declared))

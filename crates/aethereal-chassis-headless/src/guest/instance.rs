@@ -6,13 +6,13 @@ use super::calls_out::{Checking, Lending, lending};
 use super::replay::{carried_pins, count, handed_mail, lying, one_turn, record};
 use super::{Code, NO_HANDLE};
 
-use crate::wasm::ride_epochs;
+use crate::wasm::{Cancelled, EpochCanceller, arm_epoch, ride_epochs};
 use aethereal_actor::records::{
     self, Gone, Handed, HolderRecord, ItemHead, Kept, OutHead, PinRecord, Reread, Span, StoodRecord, TakenOver, Waited,
 };
 use aethereal_actor::{
-    Asked, Asking, Batch, BlobId, Broke, Bytes, Fault, Hosted, How, Item, Keeping, Loadable, Memory as InstanceMemory,
-    Peeked, Refused, Runs, SeatNumber, Seated, SenderType, SentAs, Upgrade, Why, holders,
+    Asked, Asking, Batch, BlobId, Broke, Bytes, Cancels, Fault, Hosted, How, Item, Keeping, Loadable,
+    Memory as InstanceMemory, Peeked, Refused, Runs, SeatNumber, Seated, SenderType, SentAs, Upgrade, Why, holders,
 };
 use aethereal_data::{Budget, from_bytes, to_bytes};
 use std::collections::BTreeMap;
@@ -176,7 +176,8 @@ impl Instance {
     /// Panics when the code cannot be instantiated, which its checks as it entered rule out.
     pub(super) fn load(code: &Code, read_limit: usize, number: u64) -> Self {
         let mut store = Store::new(code.module.module().engine(), Lending::Between);
-        // Nothing cancels a guest's instance yet: it runs on through every tick of its engine's epoch.
+        // An instance runs on through every tick of its engine's epoch but while a blocking turn's call that is asked to
+        // stop runs in it, which [`stoppable`] arms it for.
         ride_epochs(&mut store);
         let Ok(instance) = code.module.instantiate(&mut store) else {
             panic!("guest code that entered is instantiated");
@@ -675,4 +676,46 @@ impl Instance {
     pub(super) fn out_head(&self, out: u64) -> Result<OutHead, Broke> {
         OutHead::read(self.written(out)?).ok_or(Broke::Garbled)
     }
+}
+
+/// Makes `call` into the instance whose store is `store`, stopped apart from the guest's code once `cancels` asks the
+/// blocking turn it runs to stop: the store is armed for the call alone, its engine's epoch moved by the stop, so the
+/// code traps at its next loop head or function entry, and the call breaks [`Broke::Cancelled`] (ADR-0071, ADR-0072).
+/// Once it returns, the store rides its engine's epochs again, so a stop asked of a turn that has ended stops none of
+/// the calls after it. A call no one can stop, a sync turn's, runs as it is.
+///
+/// # Errors
+///
+/// Why the call broke: [`Broke::Cancelled`] when it was stopped, and [`Broke::Trapped`] for any other trap.
+pub(super) fn stoppable<R>(
+    store: &mut Store<Lending>,
+    cancels: Option<&dyn Cancels>,
+    call: impl FnOnce(&mut Store<Lending>) -> wasmtime::Result<R>,
+) -> Result<R, Broke> {
+    let Some(cancels) = cancels else {
+        return call(store).map_err(|_| Broke::Trapped);
+    };
+    let canceller = EpochCanceller::new(store.engine());
+    // A fresh canceller has not cancelled, so the store is armed; the turn's stop, asked already or asked later, is
+    // what cancels it, at once as it is registered when it was asked already.
+    if arm_epoch(store, &canceller).is_err() {
+        ride_epochs(store);
+        return Err(Broke::Cancelled);
+    }
+    let stops = canceller.clone();
+    cancels.on_cancel(Box::new(move || stops.cancel()));
+    let called = call(store);
+    ride_epochs(store);
+
+    called.map_err(|error| broke_by(&error))
+}
+
+/// Why a call that returned `error` broke: stopped, when its canceller unwound it, and trapped otherwise.
+fn broke_by(error: &wasmtime::Error) -> Broke {
+    let is_stopped = error.downcast_ref::<Cancelled>().is_some();
+    if is_stopped {
+        return Broke::Cancelled;
+    }
+
+    Broke::Trapped
 }

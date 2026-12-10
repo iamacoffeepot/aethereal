@@ -84,7 +84,7 @@ pub use ask::{Answer, Answered, AnswersByType, Askable, AskedByType, Asking, Awa
 pub use blob::{BlobId, HostPuts, Maker, Puts, Stored};
 #[cfg(feature = "std")]
 pub use blob::{Bytes, Pinning, Utf8, pins, within};
-pub use blocking::{InFlightBlocking, WaitingAsk};
+pub use blocking::{Cancels, InFlightBlocking, WaitingAsk};
 pub use boundary::{
     Actors, ActorsReader, ActorsWriter, Children, Proves, Refers, Table, Within, WithinReader, WithinWriter,
 };
@@ -165,10 +165,10 @@ pub use tuning::{ReadTuning, Tunable, Tune, Tuned, Tunes, Tuning};
 #[cfg(feature = "std")]
 pub use turn::Origin;
 pub use turn::{
-    Above, Asked, Beginning, Blocking, BlockingTurn, Broke, Buffers, Chain, Closing, Dependent, Doing, Ending,
-    FalseRely, FalseSend, FalseStage, FalseWatch, Forged, Garbled, Hosted, Interrupt, Leaves, Lives, Logger, Mailing,
-    Refused, Request, Spawn, Stood, StoodUp, SyncTurn, Toward, Trapped, Turn, TurnMode, Turning, Unspawned, Vantage,
-    Why,
+    Above, Asked, Beginning, Blocking, BlockingTurn, Broke, Buffers, Cancelled, Chain, Closing, Dependent, Doing,
+    Ending, FalseRely, FalseSend, FalseStage, FalseWatch, Forged, Garbled, Hosted, Interrupt, Leaves, Lives, Logger,
+    Mailing, Refused, Request, Spawn, Stood, StoodUp, SyncTurn, Toward, Trapped, Turn, TurnMode, Turning, Unspawned,
+    Vantage, Why,
 };
 #[cfg(feature = "std")]
 pub use turn::{Apart, Landed, Landing, Relayed, Relaying, TurnPanicked};

@@ -36,8 +36,8 @@ use crate::{
     Item, Recent, RecentWire, Tie, Tied, Unanswered,
 };
 use crate::{
-    Arena, Beginning, Birth, BlobType, Closing, CompiledCode, Guests, HostPuts, Instances, Keeps, Mail, PinSource,
-    Preparing, Puts, Refused, Spares, Stored,
+    Arena, Beginning, Birth, BlobType, Cancels, Closing, CompiledCode, Guests, HostPuts, Instances, Keeps, Mail,
+    PinSource, Preparing, Puts, Refused, Spares, Stored,
 };
 use crate::{
     Effect, OldState, Owed, Owes, Proof, Proving, Relying, Runs, SeatNumber, Seated, Seats, SenderType, Table, Time,
@@ -339,6 +339,29 @@ pub struct Calls {
     pub engine_stats_len: extern "C" fn() -> u32,
     /// Copies the host's prepared reply buffer into guest memory at the address.
     pub reply_read: extern "C" fn(u32),
+    /// Whether the blocking turn the call runs has been asked to stop, by its actor's parent or its deadline: one when
+    /// it has, and nought for a sync turn's call, which nothing asks (ADR-0072).
+    pub is_cancelled: extern "C" fn() -> u32,
+}
+
+/// What asks a blocking turn of the guest's to stop, as its code reads it: a call out to its host, which reads the
+/// engine's token for it (ADR-0072).
+struct AskedToStop {
+    calls: &'static Calls,
+}
+
+impl Cancels for AskedToStop {
+    fn is_cancelled(&self) -> bool {
+        (self.calls.is_cancelled)() != 0
+    }
+
+    /// Run at once when the turn has been asked to stop, and dropped otherwise: a guest's code cannot stop itself apart
+    /// from its own look at the flag, which its host stops for it, trapping its instance.
+    fn on_cancel(&self, hook: Box<dyn FnOnce() + Send>) {
+        if self.is_cancelled() {
+            hook();
+        }
+    }
 }
 
 /// What the guest holds: its actors, where its host writes what it hands in, and where it writes what it asked for.
@@ -655,6 +678,13 @@ pub fn turns(types: &[Type], calls: &'static Calls, handle: u32, items: u32, len
             let keeps = Keeps::Claimed(spares);
             let turning =
                 Turning::new(*me, path, *above, &host, &host, asked, instances, keeps, sent, source, chain, tie, due);
+            // Only a blocking turn reads whether it was asked to stop, from its host: a sync turn makes no call out.
+            let asked_to_stop = AskedToStop { calls };
+            let turning = if runs.declared().is_blocking() {
+                turning.cancelled_by(&asked_to_stop)
+            } else {
+                turning
+            };
             let result = runs.turn(item, turning);
             // The buffers its host copied the turn's blobs out of are handed out again from the next turn on.
             spares.keep_all(asked.lent().1.take_copied(), MOST_KEPT_BYTES);
@@ -833,7 +863,7 @@ impl Guest {
     }
 
     /// Keeps `runs`, the child `me` names, standing where `standing` says: under a handle in this instance, or taken
-    /// out when its seat is in another part.
+    /// out when its seat is in another part or it is blocking.
     ///
     /// # Panics
     ///
@@ -847,8 +877,12 @@ impl Guest {
         let Some(actor) = lodged(types, runs) else {
             panic!("the guest began a child of {kind}, a type it does not make");
         };
+        // A blocking child runs in an instance of its own, apart from the steps, so it is taken out wherever it sits
+        // (ADR-0072).
         let is_elsewhere = ELSEWHERE.with_borrow(|elsewhere| elsewhere.contains(&me.seat));
-        if !is_elsewhere {
+        let is_apart = actor.declared().is_blocking();
+        let is_kept_here = !is_elsewhere && !is_apart;
+        if is_kept_here {
             return Held::Here(self.seat(actor, me, standing));
         }
         let at = self.held.len();
@@ -2033,6 +2067,7 @@ macro_rules! guest {
                 safe fn aethereal_recent_len(since: u64) -> u32;
                 safe fn aethereal_engine_stats_len() -> u32;
                 safe fn aethereal_reply_read(at: u32);
+                safe fn aethereal_is_cancelled() -> u32;
             }
 
             fn put(bytes: &[u8]) -> Result<$crate::BlobId, $crate::Refused> {
@@ -2082,6 +2117,7 @@ macro_rules! guest {
                 recent_len: aethereal_recent_len,
                 engine_stats_len: aethereal_engine_stats_len,
                 reply_read: aethereal_reply_read,
+                is_cancelled: aethereal_is_cancelled,
             };
 
             #[unsafe(no_mangle)]

@@ -1,6 +1,7 @@
 //! The section's tests: the schema of a state as a constant writes it, and what a host refuses of a section it reads.
 
 use super::*;
+use crate::{Fault, actor};
 use aethereal_data::{Kind, Schema, SchemaNode, to_bytes};
 use alloc::collections::BTreeMap;
 use alloc::string::String;
@@ -74,6 +75,7 @@ fn section_of_a_point(state: SchemaNodes) -> Vec<u8> {
         depends: vec![],
         spawns: vec![],
         handlers: vec![],
+        turns: Turns::InSteps,
         state,
     };
     let Ok(section) = to_bytes(&vec![point]) else {
@@ -121,4 +123,83 @@ fn a_section_whose_state_does_not_read_back_is_refused() {
     let unread: Vec<u8> = section.iter().copied().take(kept).chain(forward).collect();
 
     assert_eq!(read(&unread, &mut Budget::new(1 << 16)).err(), Some(Unfit::Undeclared));
+}
+
+/// A sync actor, which runs its turns inside the steps.
+#[derive(Plain)]
+#[kind(name = "aether.test.section.prompt")]
+struct Prompt;
+
+#[actor]
+impl Prompt {
+    fn begin(prompt: Prompt) -> Result<Self, Fault> {
+        Ok(prompt)
+    }
+}
+
+/// A blocking actor that sets no deadline.
+#[derive(Plain)]
+#[kind(name = "aether.test.section.grinder")]
+struct Grinder;
+
+#[actor(blocking)]
+impl Grinder {
+    fn begin(grinder: Grinder) -> Result<Self, Fault> {
+        Ok(grinder)
+    }
+}
+
+/// A blocking actor whose every turn ends past its deadline.
+#[derive(Plain)]
+#[kind(name = "aether.test.section.bounded")]
+struct Bounded;
+
+#[actor(blocking, deadline_millis = 250)]
+impl Bounded {
+    fn begin(bounded: Bounded) -> Result<Self, Fault> {
+        Ok(bounded)
+    }
+}
+
+#[test]
+fn a_section_carries_each_type_s_color_and_deadline_to_its_host() {
+    // Catches the constant writer and the plain reader of where a type runs its turns drifting apart, so a host reads
+    // the next field from inside a deadline; a guest's blocking type read back as sync, which its host would run inside
+    // the steps; and a deadline dropped, or read as another, so a spinning guest is never ended (ADR-0072).
+    const TYPES: &[&Declared] = &[Declared::of::<Prompt>(), Declared::of::<Grinder>(), Declared::of::<Bounded>()];
+    const ROOM: usize = room(TYPES);
+    const LEN: usize = len::<ROOM>(TYPES);
+    const BYTES: [u8; LEN] = bytes::<LEN, ROOM>(TYPES);
+
+    let Ok(made) = read(&BYTES, &mut Budget::new(1 << 16)) else {
+        panic!("a section of sync and blocking types reads back");
+    };
+    let turns: Vec<Turns> = made.iter().map(|made| made.turns).collect();
+    let leaked: Vec<(bool, Option<u64>)> =
+        made.iter().map(Made::leak).map(|declared| (declared.is_blocking(), declared.deadline_nanos())).collect();
+
+    assert_eq!(
+        turns,
+        [Turns::InSteps, Turns::Apart { deadline_nanos: None }, Turns::Apart { deadline_nanos: Some(250_000_000) }]
+    );
+    assert_eq!(leaked, [(false, None), (true, None), (true, Some(250_000_000))]);
+}
+
+#[test]
+fn a_section_written_by_its_host_reads_back_as_the_constant_wrote_it() {
+    // Catches `Made`'s plain layout and the constant writer placing where a type runs its turns differently, so a
+    // section a host builds itself, as a test's does, reads as another type than one a guest's build wrote (ADR-0072).
+    const TYPES: &[&Declared] = &[Declared::of::<Bounded>()];
+    const ROOM: usize = room(TYPES);
+    const LEN: usize = len::<ROOM>(TYPES);
+    const BYTES: [u8; LEN] = bytes::<LEN, ROOM>(TYPES);
+    let Ok(made) = read(&BYTES, &mut Budget::new(1 << 16)) else {
+        panic!("a section of a blocking type reads back");
+    };
+
+    let Ok(again) = to_bytes(&made) else {
+        panic!("a section read back encodes");
+    };
+
+    assert_eq!(again, BYTES.to_vec());
 }

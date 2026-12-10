@@ -62,6 +62,18 @@ impl<'a> Closing<'a> {
         Self { me, path, above, table, asked, instances, keeps, sent, why }
     }
 
+    /// The same closing turn, lent `instances` in place of its part's: a blocking actor's, whose code runs in instances
+    /// of its own, kept with it from turn to turn, which its closing turn runs in too (ADR-0015, ADR-0072).
+    #[must_use]
+    pub fn lent<'b>(self, instances: &'b mut Instances) -> Closing<'b>
+    where
+        'a: 'b,
+    {
+        let Self { me, path, above, table, asked, keeps, sent, why, .. } = self;
+
+        Closing { me, path, above, table, asked, instances, keeps, sent, why }
+    }
+
     /// The closing turn of an actor of type `A`.
     pub(crate) fn declaring<A: Actor>(self) -> Ending<'a, A> {
         let Self { me, path, above, table, asked, keeps, sent, why, .. } = self;

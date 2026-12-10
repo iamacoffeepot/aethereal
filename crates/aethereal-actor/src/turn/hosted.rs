@@ -116,6 +116,13 @@ pub struct FalseStage;
 #[kind(name = "aether.actor.trapped")]
 pub struct Trapped;
 
+/// The reason of a guest's blocking turn whose host stopped its code as it was asked to stop, by its actor's parent,
+/// its deadline, or its engine going: the instance it ran in is dropped, as one that trapped is, so the memory the
+/// code was stopped in the middle of is never run again (ADR-0015, ADR-0072).
+#[derive(Debug, PartialEq, Eq, Plain)]
+#[kind(name = "aether.actor.cancelled")]
+pub struct Cancelled;
+
 /// The reason of a guest's call that wrote what does not read back: every actor of its instance ends with it
 /// (ADR-0015).
 #[derive(Debug, PartialEq, Eq, Plain)]
@@ -138,6 +145,8 @@ pub enum Broke {
     Garbled,
     /// The call changed its references to a blob it was not given, or dropped more of them than it held.
     Forged,
+    /// The call was a blocking turn's, and its host stopped it as the turn was asked to stop (ADR-0072).
+    Cancelled,
 }
 
 impl Broke {
@@ -152,6 +161,7 @@ impl Broke {
             Self::Trapped => Fault::new(&Trapped),
             Self::Garbled => Fault::new(&Garbled),
             Self::Forged => Fault::new(&Forged),
+            Self::Cancelled => Fault::new(&Cancelled),
         };
         let Ok(fault) = fault else {
             panic!("a reason that holds nothing is written");

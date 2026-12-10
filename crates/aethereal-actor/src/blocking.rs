@@ -2,10 +2,24 @@
 //! on another for, the edges of the graph of who waits on whom (ADR-0072).
 //!
 //! Both are plain values read off the engine, for a tool or a test to attribute a stall or a cascade of failures to
-//! where it began; nothing an actor's turn reads.
+//! where it began; nothing an actor's turn reads. Beside them is what asks a blocking turn to stop, as its code and the
+//! host that runs it read it ([`Cancels`]).
 
 use crate::{Seated, Time};
 use aethereal_data::ActorPath;
+use alloc::boxed::Box;
+
+/// What asks one blocking turn to stop, as its code and the host that runs it read it (ADR-0072): the engine's token
+/// natively, or the call out to its host that reads that token in a guest. A sync turn has none, so nothing on its
+/// path reads one.
+pub trait Cancels {
+    /// Whether the turn has been asked to stop.
+    fn is_cancelled(&self) -> bool;
+
+    /// Registers `hook`, what stops the turn's code apart from it, as a host that traps a guest's instance does, to
+    /// run once as the turn is asked to stop: at once, on this thread, when it has been already.
+    fn on_cancel(&self, hook: Box<dyn FnOnce() + Send>);
+}
 
 /// A blocking actor's turn in flight, as the engine sees it between steps (ADR-0072).
 #[derive(Debug, Clone, PartialEq, Eq)]

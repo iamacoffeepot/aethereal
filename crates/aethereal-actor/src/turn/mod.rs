@@ -21,7 +21,8 @@ pub use asked::{Above, Asked, Buffers, Stood};
 pub use beginning::Beginning;
 pub use ending::{Closing, Ending, Why};
 pub use hosted::{
-    Broke, FalseRely, FalseSend, FalseStage, FalseWatch, Forged, Garbled, Hosted, Request, Trapped, Unspawned,
+    Broke, Cancelled, FalseRely, FalseSend, FalseStage, FalseWatch, Forged, Garbled, Hosted, Request, Trapped,
+    Unspawned,
 };
 pub use mode::{Blocking, BlockingTurn, Interrupt, SyncTurn, TurnMode};
 #[cfg(feature = "std")]
@@ -40,7 +41,7 @@ use crate::{
     ParentOf, Parented, Path, PathTo, ProtocolRef, Reachable, Receives, Recent, Resource, Seated, Stage, Table, Tie,
     Time, Unreadable, Untaken, Watchable, What, Within,
 };
-use crate::{Answer, Job, JobId, Unrun};
+use crate::{Answer, Cancels, Job, JobId, Unrun};
 #[cfg(feature = "std")]
 use crate::{Buffer, Pool};
 use crate::{Bytes, CompiledCode, Publisher, Unfit};
@@ -51,7 +52,6 @@ use alloc::vec::Vec;
 use core::fmt;
 use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
-use core::sync::atomic::{AtomicBool, Ordering};
 
 use asked::has_ended;
 use seat::{Owing, Replying, Seat, SentType, delegate_seat_common, delegate_seat_lookup};
@@ -100,13 +100,10 @@ pub struct Turning<'a> {
     tie: Tie,
     /// When the request the item is stops being waited for: `Never` for an item that is no request (ADR-0041).
     due: Due,
-    /// Whether the actor's parent has asked its turn to stop: set apart from the turn, by the engine, for a blocking
-    /// turn, and never for a sync one (ADR-0072).
-    cancel: &'a AtomicBool,
+    /// What asks the turn to stop, set apart from it by its actor's parent or its deadline: a blocking turn's, and none
+    /// for a sync one, whose path never reads it (ADR-0072).
+    cancel: Option<&'a dyn Cancels>,
 }
-
-/// The flag of a turn nothing asks to stop: every sync turn's.
-static NOT_CANCELLED: AtomicBool = AtomicBool::new(false);
 
 impl<'a> Turning<'a> {
     /// The turn of the actor `me` names, at `path`, reading `table`, adding to `asked`, lent its part's `instances`
@@ -132,29 +129,20 @@ impl<'a> Turning<'a> {
         tie: Tie,
         due: Due,
     ) -> Self {
-        Self {
-            me,
-            path,
-            above,
-            table,
-            made,
-            asked,
-            instances,
-            keeps,
-            sent,
-            source,
-            chain,
-            tie,
-            due,
-            cancel: &NOT_CANCELLED,
-        }
+        Self { me, path, above, table, made, asked, instances, keeps, sent, source, chain, tie, due, cancel: None }
     }
 
-    /// The same turn, which reads `cancel` for whether its actor's parent asked it to stop: a blocking turn's, whose
-    /// engine sets the flag apart from it (ADR-0072).
+    /// The same turn, which `cancel` asks to stop: a blocking turn's, whose engine asks it apart from it (ADR-0072).
     #[must_use]
-    pub const fn cancelled_by(self, cancel: &'a AtomicBool) -> Self {
-        Self { cancel, ..self }
+    pub const fn cancelled_by(self, cancel: &'a dyn Cancels) -> Self {
+        Self { cancel: Some(cancel), ..self }
+    }
+
+    /// What asks the turn to stop: none for a sync turn. A host that runs the turn's code where it can stop it apart
+    /// from the code, as one that traps a guest's instance, reads it and registers that stop with it (ADR-0072).
+    #[must_use]
+    pub const fn cancels(&self) -> Option<&'a dyn Cancels> {
+        self.cancel
     }
 
     /// The source of the item the turn handles.
@@ -340,7 +328,7 @@ impl<'a, Me, F: Guard<Me>, M> Turn<'a, Me, F, M> {
                 source: *source,
                 from: ErasedActorRef::new(*source),
                 chain: *chain,
-                cancel,
+                cancel: *cancel,
                 of: *of,
             },
             pool: pool.reborrow(),
@@ -372,7 +360,7 @@ impl<'a, Me, F: Guard<Me>, M> Turn<'a, Me, F, M> {
     /// it returns. Never set for a sync turn, which nothing interrupts.
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
-        self.doing.cancel.load(Ordering::Acquire)
+        self.doing.cancel.is_some_and(Cancels::is_cancelled)
     }
 
     /// Answers the request `held` with `mail`, as [`Doing::answer`] does, called on the turn whole so the mail may be
@@ -482,8 +470,8 @@ pub struct Doing<'a, Me, F: Guard<Me> = Anyone, M = SyncTurn> {
     /// The source as the handler's guard checked it (ADR-0058).
     from: F::Sent,
     chain: Chain,
-    /// Whether the actor's parent, or its deadline, has asked the turn to stop (ADR-0072).
-    cancel: &'a AtomicBool,
+    /// What asks the turn to stop, its actor's parent or its deadline: none for a sync turn (ADR-0072).
+    cancel: Option<&'a dyn Cancels>,
     of: PhantomData<fn() -> (Me, M)>,
 }
 

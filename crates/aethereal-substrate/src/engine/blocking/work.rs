@@ -3,7 +3,7 @@
 use super::BlockingShard;
 use super::cancel::CancelToken;
 use super::snapshot::Snapshot;
-use aethereal_actor::{Above, Apart, Arena, Keeping, Landing, Puts, Relayed, Runs, Seated, Time};
+use aethereal_actor::{Above, Apart, Arena, Instances, Keeping, Landing, Puts, Relayed, Runs, Seated, Time};
 use aethereal_data::ActorPath;
 use std::sync::Arc;
 
@@ -19,11 +19,13 @@ pub struct BlockingWork {
     shard: Arc<BlockingShard>,
 }
 
-/// A blocking actor where it lives between its turns: its code and state, and the buffers it keeps (ADR-0042,
-/// ADR-0072).
+/// A blocking actor where it lives between its turns: its code and state, the buffers it keeps, and the instances its
+/// code runs in, its own, so a guest's blocking actor runs in an instance no other actor shares, kept warm from turn to
+/// turn and dropped with it (ADR-0015, ADR-0042, ADR-0072). A native actor loads nothing into them.
 pub(super) struct Resident {
     pub(super) actor: Box<dyn Runs>,
     pub(super) keeping: Keeping,
+    pub(super) instances: Instances,
 }
 
 /// A blocking turn that has run, as the shard's feed holds it until the next bring: the actor, what the turn asked
@@ -92,8 +94,9 @@ impl BlockingWork {
             above,
             table: &snapshot,
             keeping: &mut resident.keeping,
+            instances: &mut resident.instances,
             sent,
-            cancel: cancel.flag(),
+            cancel: &*cancel,
             engine,
             arena: Arena::new(0),
             puts,

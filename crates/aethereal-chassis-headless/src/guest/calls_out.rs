@@ -5,7 +5,9 @@ use super::answering::Answering;
 use super::replay::lying;
 
 use aethereal_actor::records::{Naming, Span, Spawning, refusal};
-use aethereal_actor::{BlobId, Check, HolderSet, Proof, ProtocolId, RecentWire, Refused, Relying, SeatNumber, Seated};
+use aethereal_actor::{
+    BlobId, Cancels, Check, HolderSet, Proof, ProtocolId, RecentWire, Refused, Relying, SeatNumber, Seated,
+};
 use aethereal_data::{ActorId, ActorPath, Budget, KindId, KindName, from_bytes, to_bytes};
 use std::mem;
 use std::ptr::NonNull;
@@ -47,6 +49,7 @@ pub(super) fn calls_out(engine: &wasmtime::Engine) -> wasmtime::Result<Linker<Le
     spawns_out(&mut linker)?;
     blobs_out(&mut linker)?;
     telemetry_out(&mut linker)?;
+    stops_out(&mut linker)?;
 
     Ok(linker)
 }
@@ -351,6 +354,16 @@ pub(super) fn spawns_out(linker: &mut Linker<Lending>) -> wasmtime::Result<()> {
             Ok(1)
         },
     )?;
+
+    Ok(())
+}
+
+/// Links the call out that reads whether the blocking turn the call runs was asked to stop into `linker`: nought for
+/// every other call (ADR-0072).
+pub(super) fn stops_out(linker: &mut Linker<Lending>) -> wasmtime::Result<()> {
+    linker.func_wrap("aethereal", "aethereal_is_cancelled", |mut caller: Caller<'_, Lending>| {
+        answer(&mut caller, |answering| u32::from(answering.cancels.is_some_and(Cancels::is_cancelled)))
+    })?;
 
     Ok(())
 }

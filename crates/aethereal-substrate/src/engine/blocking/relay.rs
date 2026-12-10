@@ -6,8 +6,8 @@ use super::snapshot::Snapshot;
 use super::work::{BlockingDone, Leaving, Resident};
 use super::{BlockingExpired, BlockingLanded, BlockingShard, MOST_BLOCKING_INBOX};
 use aethereal_actor::{
-    Above, Closing, Declared, Fault, Interrupt, Item, Keeping, Landed, Level, Preparing, Relayed, Runs, Seated, Table,
-    Time, Turning,
+    Above, BlobId, Broken, Bytes, Check, Closing, Declared, Fault, Instances, Interrupt, Item, Keeping, Landed, Level,
+    Moving, Preparing, Relayed, Runs, Seated, Staged, Table, Time, Turning, Unstaged, Upgrade,
 };
 use aethereal_data::{ActorPath, KindId, Plain};
 #[cfg(any(test, feature = "harness"))]
@@ -29,7 +29,11 @@ pub struct DeadlinePassed;
 /// Mail reaches the actor as every actor's does, through its stream, its senders' order kept, and every request it is
 /// asked is held here as a debt until its turn answers it, or the engine answers it for an actor that has ended.
 pub(in crate::engine) struct Relay {
+    /// What the actor's type declares: of the code it runs now, which a move onto its kind's head changes (ADR-0054).
     declared: &'static Declared,
+    /// Whether the actor's code moves onto its kind's head, as a guest's does: fixed as it is seated, and known while
+    /// its turn is in flight, as the actor is not here to ask (ADR-0054).
+    moves: bool,
     me: Seated,
     path: ActorPath,
     above: Above,
@@ -57,15 +61,17 @@ impl Relay {
     /// The stand-in for `actor`, sitting in `me`'s seat at `path` beneath `above`, its turns handed out through
     /// `shard`.
     pub(in crate::engine) fn seat(
-        actor: Box<dyn Runs>,
+        mut actor: Box<dyn Runs>,
         (me, path, above): (Seated, &ActorPath, Above),
         shard: &Arc<BlockingShard>,
     ) -> Self {
         let declared = actor.declared();
-        let resident = Resident { actor, keeping: Keeping::default() };
+        let moves = actor.moving().is_some();
+        let resident = Resident { actor, keeping: Keeping::default(), instances: shard.instances() };
 
         Self {
             declared,
+            moves,
             me,
             path: path.clone(),
             above,
@@ -250,13 +256,86 @@ impl Runs for Relay {
     fn end(self: Box<Self>, closing: Closing<'_>) -> Result<(), Fault> {
         let Self { state, .. } = *self;
         match state {
-            State::Home(resident) => resident.actor.end(closing),
+            // Its closing turn runs in its own instances, as its turns did, which go with it.
+            State::Home(resident) => {
+                let Resident { actor, mut instances, .. } = *resident;
+                actor.end(closing.lent(&mut instances))
+            }
             State::Away(cancel) => {
                 cancel.cancel();
                 Ok(())
             }
             State::Back(_) | State::Gone => Ok(()),
         }
+    }
+
+    /// The stand-in itself, when the actor's code moves, as a guest's does: it moves the actor between its turns, and
+    /// holds its publish's group while a turn is away (ADR-0054, ADR-0072).
+    fn moving(&mut self) -> Option<&mut dyn Moving> {
+        if !self.moves {
+            return None;
+        }
+
+        Some(self)
+    }
+}
+
+/// A blocking guest moves onto its kind's head between its turns, in its own instances, never its part's: while a turn
+/// is away its state is with the turn, so it answers that its group waits for it, and its group is asked again after
+/// the next step, as the turn lands (ADR-0054, ADR-0072). The part's `instances` each call is lent are not its.
+impl Moving for Relay {
+    /// Behind while a turn is away or back to fold, as it cannot be asked then, so its group waits for it to land;
+    /// never once it has gone.
+    fn is_behind(&mut self, head: BlobId, _: &mut Instances) -> bool {
+        match &mut self.state {
+            State::Home(resident) => resident.moving(|moving, instances| moving.is_behind(head, instances), false),
+            State::Away(_) | State::Back(_) => true,
+            State::Gone => false,
+        }
+    }
+
+    /// `Later` while a turn is away or back to fold, so its group waits on it.
+    fn ask(&mut self, _: &mut Instances) -> Result<Upgrade, Broken> {
+        match &mut self.state {
+            State::Home(resident) => resident.moving(|moving, instances| moving.ask(instances), Ok(Upgrade::Later)),
+            State::Away(_) | State::Back(_) | State::Gone => Ok(Upgrade::Later),
+        }
+    }
+
+    /// Staged only when it is home: a group is staged in the same look its guests answered `Now` in, so one that left
+    /// since is not, and its group is looked at again after the next step, nothing having ended.
+    fn stage(&mut self, head: &Bytes, _: &mut Instances, check: Check<'_>) -> Result<Staged, Unstaged> {
+        let away = Err(Unstaged::Broke(Broken { ended: Vec::new() }));
+        let State::Home(resident) = &mut self.state else {
+            return away;
+        };
+
+        resident.moving(|moving, instances| moving.stage(head, instances, check), away)
+    }
+
+    /// Its code, and what its type declares, are its new code's from now on.
+    fn commit(&mut self, staged: Staged, _: &mut Instances) {
+        let State::Home(resident) = &mut self.state else {
+            return;
+        };
+        resident.moving(|moving, instances| moving.commit(staged, instances), ());
+        self.declared = resident.actor.declared();
+    }
+
+    fn unstage(&mut self, staged: Staged, _: &mut Instances) {
+        if let State::Home(resident) = &mut self.state {
+            resident.moving(|moving, instances| moving.unstage(staged, instances), ());
+        }
+    }
+}
+
+impl Resident {
+    /// What `run` answers of the actor's code as it moves, lent its own instances: `otherwise` when its code never
+    /// moves.
+    fn moving<R>(&mut self, run: impl FnOnce(&mut dyn Moving, &mut Instances) -> R, otherwise: R) -> R {
+        let Self { actor, instances, .. } = self;
+
+        actor.moving().map_or(otherwise, |moving| run(moving, instances))
     }
 }
 
