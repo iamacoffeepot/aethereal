@@ -80,7 +80,7 @@ fn fault(Halt { reason, detail }: Halt) -> (FaultReason, Str) {
         HaltReason::OutOfFuel => FaultReason::OutOfFuel,
         HaltReason::OutOfMemory => FaultReason::OutOfMemory,
         HaltReason::Trapped => FaultReason::Trapped,
-        HaltReason::Failed => FaultReason::Failed,
+        HaltReason::Cancelled | HaltReason::Failed => FaultReason::Failed,
     };
 
     (reason, detail)

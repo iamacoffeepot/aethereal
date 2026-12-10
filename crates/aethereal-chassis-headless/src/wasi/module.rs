@@ -1,8 +1,8 @@
 //! What makes a `.wasm` a module the WASI executor runs: it compiles, imports only functions of preview 1, every one of
 //! which its linker defines, and exports a 32-bit memory and a `_start` that takes and answers nothing (ADR-0071).
 
-use super::cache::DiskCache;
 use super::run::World;
+use crate::wasm::{DiskCache, compile as compile_module};
 use aethereal_data::{Str, text};
 use wasmtime::{Engine, ExternType, InstancePre, Linker, Module};
 
@@ -31,9 +31,8 @@ pub fn compile(
 /// compile, imports anything but a function of preview 1, or lacks `memory` or `_start` of their shapes. A run's module
 /// is one, and so is each proc-macro program a run hands its macro host.
 pub fn program(engine: &Engine, disk: Option<&DiskCache>, wasm: &[u8]) -> Result<Module, Str> {
-    let module = disk
-        .map_or_else(|| Module::new(engine, wasm), |disk| disk.module(engine, wasm).map(|(module, _)| module))
-        .map_err(|error| text!("the module does not compile: {error}"))?;
+    let (module, _) =
+        compile_module(engine, disk, wasm).map_err(|error| text!("the module does not compile: {error}"))?;
     // A module reaches nothing but its world: anything else it imports would hand it what the host never vetted.
     for import in module.imports() {
         let of_preview = import.module() == PREVIEW_1;

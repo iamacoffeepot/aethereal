@@ -29,7 +29,12 @@ const ECHO: &[u8] = include_bytes!(env!("AETHEREAL_GUEST_ECHO"));
 
 /// `engine`, running guests with wasmtime, and the echo guest put into it as code.
 fn with_echo(setup: Setup<()>) -> (Engine, Bytes) {
-    let mut engine = setup.with_guests(Arc::new(Runtime::default())).ready();
+    with_echo_on(setup, Arc::new(Runtime::default()))
+}
+
+/// `engine`, running guests with `runtime`, and the echo guest put into it as code.
+fn with_echo_on(setup: Setup<()>, runtime: Arc<Runtime>) -> (Engine, Bytes) {
+    let mut engine = setup.with_guests(runtime).ready();
     let Ok(code) = engine.put_code(ECHO.to_vec()) else {
         panic!("the echo guest is fit to run");
     };

@@ -4,7 +4,9 @@
 use super::bundle::{
     VIEW, VIEW_FOLD, VIEW_INIT, VIEW_QUERY, VIEW_RESTORE, VIEW_RESUME, VIEW_SNAPSHOT, Views, compile_views,
 };
-use crate::wasm::{Allocation, Boundary, Halt, HaltReason, Modules, Unstarted, engine, memory_bound, wasm_stack_bound};
+use crate::wasm::{
+    Allocation, Boundary, DiskCache, Halt, HaltReason, Modules, Unstarted, engine, memory_bound, wasm_stack_bound,
+};
 use aethereal_bloomery_journal::{Entry, Seq};
 use aethereal_bloomery_program::FaultError;
 use aethereal_bloomery_reactor::{
@@ -26,13 +28,16 @@ pub struct WasmViewExecutor {
     engine: Engine,
     /// The view modules compiled, by their bundle's digest.
     modules: Modules<Views>,
+    /// The directory modules are kept compiled in across executors and launches, when its settings name one.
+    disk: Option<DiskCache>,
     /// The most bytes any view's memory grows to, which a view's limits are held within.
     most_memory_bytes: usize,
 }
 
 impl WasmViewExecutor {
     /// An executor sized from `settings`: each view's memory of at most `view_memory_limit_bytes`, reserving only that,
-    /// and room for `most_compiled_bundles` modules.
+    /// and room for `most_compiled_bundles` modules, each also kept compiled in `cache_dir` when it names one, and
+    /// loaded from there before it is compiled.
     ///
     /// # Errors
     ///
@@ -43,7 +48,19 @@ impl WasmViewExecutor {
         let engine = engine(VIEW, most_memory_bytes, max_wasm_stack_bytes, Allocation::OnDemand)?;
         let most_bundles = usize::try_from(settings.most_compiled_bundles).ok().and_then(NonZeroUsize::new);
 
-        Ok(Self { engine, modules: Modules::new(most_bundles.unwrap_or(NonZeroUsize::MIN)), most_memory_bytes })
+        Ok(Self {
+            engine,
+            modules: Modules::new(most_bundles.unwrap_or(NonZeroUsize::MIN)),
+            disk: DiskCache::named(&settings.cache_dir),
+            most_memory_bytes,
+        })
+    }
+
+    /// The engine it compiles with, and the directory it keeps what it compiles in, when it was given one: what a test
+    /// compiles beside it with, to read where a module came from.
+    #[cfg(test)]
+    pub(crate) fn compiler(&self) -> (&Engine, Option<&DiskCache>) {
+        (&self.engine, self.disk.as_ref())
     }
 }
 
@@ -70,7 +87,9 @@ impl CompiledViewBundle for CompiledViews {
 
 impl ViewExecutor for WasmViewExecutor {
     fn compile(&self, bundle_digest: Digest, bundle_wasm: &[u8]) -> Result<ViewBundleCode, Str> {
-        let views = self.modules.compiled(bundle_digest, bundle_wasm, |wasm| compile_views(&self.engine, wasm))?;
+        let views = self.modules.compiled(bundle_digest, bundle_wasm, |wasm| {
+            compile_views(&self.engine, self.disk.as_ref(), wasm).map(|(views, _)| views)
+        })?;
 
         Ok(ViewBundleCode::new(CompiledViews {
             engine: self.engine.clone(),
@@ -235,7 +254,7 @@ fn reason(Halt { reason, detail }: Halt) -> (ViewFaultReason, Str) {
         HaltReason::OutOfFuel => ViewFaultReason::OutOfFuel,
         HaltReason::OutOfMemory => ViewFaultReason::OutOfMemory,
         HaltReason::Trapped => ViewFaultReason::Trapped,
-        HaltReason::Failed => ViewFaultReason::Failed,
+        HaltReason::Cancelled | HaltReason::Failed => ViewFaultReason::Failed,
     };
 
     (reason, detail)

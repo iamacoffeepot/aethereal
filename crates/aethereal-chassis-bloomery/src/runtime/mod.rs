@@ -83,13 +83,15 @@ use aethereal_acp::{AcpSettings, AgentProfile};
 use aethereal_bloomery_acp::{AcpSessionsSettings, defaults as acp_stack_defaults};
 use aethereal_bloomery_build::BuildDriverSettings;
 use aethereal_bloomery_journal::JournalSettings;
+use aethereal_bloomery_program::DriverSettings;
 use aethereal_bloomery_reactor::ReactorSettings;
-use aethereal_chassis_headless::default_wasi_cache_dir;
+use aethereal_chassis_headless::default_wasm_cache_dir;
+use aethereal_chassis_headless::guest::Runtime;
 use aethereal_data::{Str, text};
 use aethereal_http::stack::StackSettings;
 use aethereal_wasi::WasiSettings;
 use std::env;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The most times one reactor may already stand on an entry's causal chain before it reacting again is refused as a
 /// loop: an application's reactors answer a person's requests, their effects, and what those bring back, so a chain
@@ -116,15 +118,19 @@ pub const WASI_FUEL: u64 = 0;
 pub const DEFAULT_ACP_PROFILE: &str = "agy";
 
 /// The settings of the embedded roots whose defaults Bloomery sets: where the journal and the view snapshots are kept,
-/// how deep a reaction chain loops, the default ACP agent profile and loopback MCP tool stack, and the Sabi build's
-/// WASI root, driver, and seed.
+/// how deep a reaction chain loops, the default ACP agent profile and loopback MCP tool stack, the Sabi build's WASI
+/// root, driver, and seed, and the one directory every executor of WebAssembly keeps what it compiled in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeSettings {
     /// The journal's settings: its directory beneath Bloomery's data directory, and [`MOST_ARTIFACT_BYTES`].
     pub journal: JournalSettings,
-    /// The reactors' settings: their snapshot directory beneath Bloomery's data directory, and
-    /// [`MOST_LOOP_ITERATIONS`].
+    /// The reactors' settings: their snapshot directory beneath Bloomery's data directory,
+    /// [`MOST_LOOP_ITERATIONS`], and their executors keeping the view and reactor modules they compiled in
+    /// [`cache_dir`](Self::cache_dir), unless `--reactors.cache-dir` names another directory, or none with `""`.
     pub reactors: ReactorSettings,
+    /// The program driver's settings: its executor keeps the program modules it compiled in
+    /// [`cache_dir`](Self::cache_dir), unless `--driver.cache-dir` names another directory, or none with `""`.
+    pub driver: DriverSettings,
     /// The ACP capability's settings, preloaded with the trusted [`DEFAULT_ACP_PROFILE`] (`agy`).
     pub acp: AcpSettings,
     /// The peer ACP session driver's settings: its absolute working directory and permission policy.
@@ -135,13 +141,19 @@ pub struct RuntimeSettings {
     pub boot: BootSettings,
     /// The WASI root's settings, which every build step runs within: unmetered ([`WASI_FUEL`]), so Sabi's passes
     /// run without a fuel check in every block, unless `--wasi.most-fuel` meters them; and its executor keeps the
-    /// modules it compiled in [`default_wasi_cache_dir`], so a launch loads Sabi's programs rather than compiling them
-    /// again, unless `--wasi.cache-dir` names another directory, or none with `""`.
+    /// modules it compiled in [`cache_dir`](Self::cache_dir), so a launch loads Sabi's programs rather than compiling
+    /// them again, unless `--wasi.cache-dir` names another directory, or none with `""`.
     pub wasi: WasiSettings,
     /// The build driver's settings.
     pub build: BuildDriverSettings,
     /// Where [`SabiSeed`] seeds Sabi's toolchain and the base layer from: nowhere unless `--sabi.…` names it.
     pub sabi: SabiSeedSettings,
+    /// The directory every executor of WebAssembly keeps the modules it compiled in, each under its own engine's key,
+    /// so a launch maps the guests, programs, views, reactors, and Sabi programs a launch before it compiled rather
+    /// than compiling them again: [`default_wasm_cache_dir`], or none when the platform names none, or one that is not
+    /// UTF-8. The WASI root, the driver, and the reactors each start from it; the guests' runtime keeps its code there
+    /// ([`guest_runtime`](Self::guest_runtime)).
+    pub cache_dir: String,
 }
 
 impl RuntimeSettings {
@@ -180,11 +192,27 @@ impl RuntimeSettings {
         Self::kept_at(String::from("journal"), String::from("snapshots"), working_dir)
     }
 
+    /// The runtime the guests run on: keeping their compiled code in [`cache_dir`](Self::cache_dir) when there is
+    /// one, so the guests Bloomery bundles are compiled once and mapped from there by every launch after.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the runtime's engine cannot be made.
+    #[must_use]
+    pub fn guest_runtime(&self) -> Runtime {
+        if self.cache_dir.is_empty() {
+            return Runtime::default();
+        }
+
+        Runtime::with_cache_dir(PathBuf::from(&self.cache_dir))
+    }
+
     /// The settings that keep the journal at `journal`, the view snapshots at `snapshots`, and ACP sessions in
     /// `working_dir`.
     fn kept_at(journal: String, snapshots: String, working_dir: Str) -> Self {
         let profile =
             AgentProfileName::parse(Str::copy_str(DEFAULT_ACP_PROFILE)).expect("default ACP profile name is valid");
+        let cache_dir = wasm_cache_dir();
 
         Self {
             journal: JournalSettings {
@@ -195,23 +223,26 @@ impl RuntimeSettings {
             reactors: ReactorSettings {
                 most_loop_iterations: MOST_LOOP_ITERATIONS,
                 view_snapshot_dir: snapshots,
+                cache_dir: cache_dir.clone(),
                 ..ReactorSettings::default()
             },
+            driver: DriverSettings { cache_dir: cache_dir.clone(), ..DriverSettings::default() },
             acp: AcpSettings::default().with_profile(profile, AgentProfile::agy(None)),
             acp_sessions: AcpSessionsSettings { working_dir, ..AcpSessionsSettings::default() },
             acp_stack: acp_stack_defaults(),
             boot: BootSettings { seed_empty_genesis: cfg!(feature = "bundled"), ..BootSettings::default() },
-            wasi: WasiSettings { most_fuel: WASI_FUEL, cache_dir: wasi_cache_dir(), ..WasiSettings::default() },
+            wasi: WasiSettings { most_fuel: WASI_FUEL, cache_dir: cache_dir.clone(), ..WasiSettings::default() },
             build: BuildDriverSettings::default(),
             sabi: SabiSeedSettings::default(),
+            cache_dir,
         }
     }
 }
 
-/// The directory the WASI executor keeps compiled modules in: the platform's cache directory, or none when it names
-/// none, or one that is not UTF-8.
-fn wasi_cache_dir() -> String {
-    default_wasi_cache_dir().and_then(|dir| data::setting(&dir)).unwrap_or_default()
+/// The directory every executor of WebAssembly keeps compiled modules in: the platform's cache directory, or none when
+/// it names none, or one that is not UTF-8.
+fn wasm_cache_dir() -> String {
+    default_wasm_cache_dir().and_then(|dir| data::setting(&dir)).unwrap_or_default()
 }
 
 /// An absolute UTF-8 working directory for ACP `session/new`, preferring `data` when absolute, then the process's

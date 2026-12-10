@@ -2,6 +2,7 @@
 //! into the module's inbox, and what the module answers read back from where it says it lies, within its memory and
 //! its fuel, its failures told apart (ADR-0064, §5, ADR-0065, §5).
 
+use super::epoch::{Cancelled, ride_epochs};
 use super::module::{ALLOC, MEMORY};
 use aethereal_bloomery_journal::framing::BYTES_PER_WRITTEN;
 use aethereal_data::{Budget, Plain, Str, from_bytes, text, to_bytes};
@@ -49,6 +50,8 @@ pub enum HaltReason {
     OutOfMemory,
     /// It trapped.
     Trapped,
+    /// What it ran in was cancelled from another thread ([`EpochCanceller`](super::EpochCanceller)).
+    Cancelled,
     /// Anything else.
     Failed,
 }
@@ -81,7 +84,8 @@ pub struct Boundary {
 
 impl Boundary {
     /// An instance of the `what` module `module`, compiled by `engine` and checked to export its memory and
-    /// `aethereal_alloc`, in a store of its own given `fuel`, its memory at most `most_memory_bytes`.
+    /// `aethereal_alloc`, in a store of its own given `fuel`, its memory at most `most_memory_bytes`, which runs on
+    /// through every tick of its engine's epoch, as nothing cancels it.
     pub fn new(
         engine: &Engine,
         module: &Module,
@@ -90,6 +94,7 @@ impl Boundary {
         fuel: u64,
     ) -> Result<Self, Halt> {
         let mut store = Store::new(engine, Limiter::new(most_memory_bytes));
+        ride_epochs(&mut store);
         store.limiter(|limiter| limiter);
         store.set_fuel(fuel).map_err(|error| Halt::new(HaltReason::Failed, text!("{error}")))?;
         let instance = match Instance::new(&mut store, module, &[]) {
@@ -205,12 +210,13 @@ fn halted(store: &Store<Limiter>, error: &wasmtime::Error, otherwise: HaltReason
     halt(store.data(), error, otherwise, what)
 }
 
-/// The halt of an instance whose store, limited by `limiter`, failed with `error` as it `what`: out of memory when
-/// `limiter` refused a growth, which a module's allocator turns into a trap of its own; out of fuel when it ran out;
-/// `otherwise` else.
+/// The halt of an instance whose store, limited by `limiter`, failed with `error` as it `what`: cancelled when its
+/// epoch callback unwound it with [`Cancelled`]; out of memory when `limiter` refused a growth, which a module's
+/// allocator turns into a trap of its own; out of fuel when it ran out; `otherwise` else.
 pub fn halt(limiter: &Limiter, error: &wasmtime::Error, otherwise: HaltReason, what: &str) -> Halt {
     // With no wasm backtrace kept, a trap's error is its message alone.
     let reason = match error.downcast_ref::<Trap>() {
+        _ if error.downcast_ref::<Cancelled>().is_some() => HaltReason::Cancelled,
         _ if limiter.hit_memory_limit => HaltReason::OutOfMemory,
         Some(Trap::OutOfFuel) => HaltReason::OutOfFuel,
         Some(_) => HaltReason::Trapped,

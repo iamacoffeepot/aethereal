@@ -1,4 +1,5 @@
 use super::*;
+use crate::wasm::{Origin as LoadedFrom, Scratch};
 
 #[test]
 fn a_native_actor_and_a_guest_answer_each_other() {
@@ -90,6 +91,34 @@ fn a_guest_answers_a_native_actors_request() {
     }
 
     assert_eq!(state::<Questioner>(&engine, questioner).questioned, [(0, 0), (10, 1)]);
+}
+
+#[test]
+fn guest_code_kept_compiled_by_one_runtime_loads_in_a_fresh_one_and_answers_after_its_epoch_moved() {
+    // Catches a runtime made with a cache directory that writes nothing to it, or keys its code apart from a fresh
+    // runtime's, so every launch compiles its bundled guests again; and a guest's instance left unarmed on its engine,
+    // which checks its epoch, so the guest traps at its first check once anything has moved the epoch.
+    let scratch = Scratch::new("guests");
+    let compiled = Runtime::with_cache_dir(PathBuf::from(scratch.setting()));
+    assert!(Guests::compile(&compiled, ECHO).is_ok(), "the echo guest is fit to run");
+    assert_eq!(scratch.cached(), 1);
+    let fresh = Arc::new(Runtime::with_cache_dir(PathBuf::from(scratch.setting())));
+    let (engine_of_fresh, disk) = fresh.compiler();
+    let loaded = compile(engine_of_fresh, disk, ECHO).map(|(_, origin)| origin);
+    assert!(matches!(loaded, Ok(LoadedFrom::Loaded)), "the fresh runtime loads the echo guest: {loaded:?}");
+    engine_of_fresh.increment_epoch();
+
+    let (mut engine, code) = with_echo_on(Engine::new(NonZeroUsize::MIN, 1024, 0, 1 << 20, 0), fresh);
+    let Ok(questioner) = engine.add_root::<Questioner>(&(), Questioner { code, questioned: Vec::new() }) else {
+        panic!("the questioner begins");
+    };
+    let clock = Monotonic::new();
+    while !engine.is_idle() {
+        engine.step(Time::ZERO, WallTime::ZERO, &clock);
+    }
+
+    assert_eq!(state::<Questioner>(&engine, questioner).questioned, [(0, 0), (10, 1)]);
+    assert_eq!(scratch.cached(), 1);
 }
 
 /// What a petitioner was answered: which request it was, and its answer's number or why it had none.

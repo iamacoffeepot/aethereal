@@ -2,7 +2,9 @@
 //! built by hand that break the boundary (ADR-0064).
 
 use super::WasmExecutor;
+use super::bundle::compile;
 use crate::wasm::handmade::{self, Function};
+use crate::wasm::{Origin, Scratch};
 use aethereal_bloomery_journal::{Batch, ErasedRef, Journaled, Ref};
 use aethereal_bloomery_program::section::{self, Declared};
 use aethereal_bloomery_program::{
@@ -91,6 +93,33 @@ fn a_bundle_is_compiled_once_and_reused_across_runs() {
     let second = shared.start(request::<Double>(&input), LIMITS);
     assert_eq!(result::<Doubled>(&second), Doubled { value: 8 });
     drop(bundle);
+}
+
+#[test]
+fn a_bundle_kept_compiled_by_one_executor_loads_in_a_fresh_one_and_runs_after_its_epoch_moved() {
+    // Catches an executor whose `cache_dir` setting is ignored, or whose engine keys its modules apart from a fresh
+    // executor's of the same settings, so every launch compiles its bundles again; and a run's store left unarmed on
+    // its engine, which checks its epoch, so the run traps at its first check once anything has moved the epoch.
+    let scratch = Scratch::new("programs");
+    let settings = DriverSettings { cache_dir: scratch.setting(), ..DriverSettings::default() };
+    let made = || WasmExecutor::new(&settings).unwrap_or_else(|unstarted| panic!("{unstarted}"));
+    let wasm = wasm();
+    let digest = Digest::of(&wasm);
+    assert!(made().compile(digest, &wasm).is_ok(), "the guest bundle compiles");
+    assert_eq!(scratch.cached(), 1);
+    let fresh = made();
+    let (engine, disk) = fresh.compiler();
+    let loaded = compile(engine, disk, &wasm).map(|(_, origin)| origin);
+    assert_eq!(loaded, Ok(Origin::Loaded));
+    engine.increment_epoch();
+
+    let Ok(bundle) = fresh.compile(digest, &wasm) else {
+        panic!("the guest bundle loads");
+    };
+    let ran = bundle.start(request::<Double>(&Number { value: 4 }), LIMITS);
+
+    assert_eq!(result::<Doubled>(&ran), Doubled { value: 8 });
+    assert_eq!(scratch.cached(), 1);
 }
 
 #[test]

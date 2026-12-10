@@ -1,8 +1,10 @@
 //! The view and reactor executors driven directly, as the reactors' jobs drive them, on the bundles the build script
 //! built and on modules built by hand that break the boundary (ADR-0065).
 
+use super::bundle::{compile_reactors, compile_views};
 use super::{ViewSnapshotDirectory, WasmReactorExecutor, WasmViewExecutor};
 use crate::wasm::handmade::{self, Function};
+use crate::wasm::{Origin, Scratch};
 use aethereal_bloomery_journal::framing::BYTES_PER_WRITTEN;
 use aethereal_bloomery_journal::{Batch, Cause, Entry, Journaled, Seq};
 use aethereal_bloomery_program::decode;
@@ -120,6 +122,39 @@ fn a_view_opens_by_its_name_folds_and_answers_and_one_its_bundle_lacks_is_unknow
     assert_eq!(ledger.fold_batch(entries(1, &[Bump { by: 3 }, Bump { by: 4 }])), LiveFold::Done);
     assert_eq!(totalled(&mut ledger), Totalled { total: 7, doubled: 0 });
     assert!(matches!(ledger.snapshot(), LiveSnapshot::Snapshot(_)));
+}
+
+#[test]
+fn view_and_reactor_bundles_kept_compiled_load_in_fresh_executors_and_run_after_their_epoch_moved() {
+    // Catches executors whose `cache_dir` setting is ignored, or whose engines key their modules apart from fresh
+    // executors' of the same settings, so every launch compiles its bundles again; and a view's or a reaction's store
+    // left unarmed on its engine, which checks its epoch, so it traps at its first check once the epoch has moved.
+    let scratch = Scratch::new("reactors");
+    let settings = ReactorSettings { cache_dir: scratch.setting(), ..ReactorSettings::default() };
+    let views_made = || WasmViewExecutor::new(&settings).unwrap_or_else(|unstarted| panic!("{unstarted}"));
+    let (views, reactors) = (views(), reactors());
+    assert!(views_made().compile(Digest::of(&views), &views).is_ok(), "the view bundle compiles");
+    assert!(reactor_executor(&settings).compile(Digest::of(&reactors), &reactors).is_ok(), "the reactors compile");
+    assert_eq!(scratch.cached(), 2);
+    let fresh_views = views_made();
+    let fresh_reactors = reactor_executor(&settings);
+    let (view_engine, view_disk) = fresh_views.compiler();
+    let (reactor_engine, reactor_disk) = fresh_reactors.compiler();
+    let views_loaded = compile_views(view_engine, view_disk, &views).map(|(_, origin)| origin);
+    let reactors_loaded = compile_reactors(reactor_engine, reactor_disk, &reactors).map(|(_, origin)| origin);
+    assert_eq!((views_loaded, reactors_loaded), (Ok(Origin::Loaded), Ok(Origin::Loaded)));
+    view_engine.increment_epoch();
+    reactor_engine.increment_epoch();
+
+    let mut ledger = open(&fresh_views, &views, LEDGER, VIEW_LIMITS);
+    assert_eq!(ledger.fold_batch(entries(1, &[Bump { by: 3 }])), LiveFold::Done);
+    assert_eq!(totalled(&mut ledger), Totalled { total: 3, doubled: 0 });
+    let Ok(code) = fresh_reactors.compile(Digest::of(&reactors), &reactors) else {
+        panic!("the reactor bundle loads");
+    };
+    let step = code.start(ping(Echo::NAME, 4), REACTION_LIMITS);
+    assert!(matches!(step, ReactorExecutionStep::Suspended { .. }), "the echo runs to its query, not {step:?}");
+    assert_eq!(scratch.cached(), 2);
 }
 
 /// Whether a ledger opened with `fuel` for each call opens and folds `batch`.

@@ -3,16 +3,18 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use aethereal_actor::{Answered, Bytes};
+use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_chassis_headless::{Headless, WasmWasiExecutor};
 use aethereal_data::{Digest, Str, text};
 use aethereal_substrate::harness::{Asked, Harness, Unheard};
 use aethereal_substrate::{EngineSettings, Host};
 use aethereal_wasi::{
     Exited, RunWasi, SharedBytes, StoreEntry, StoreFile, Variable, Wasi, WasiExecutor, WasiFaultReason, WasiLimits,
-    WasiOutcome, WasiRan, WasiRun, WasiSettings,
+    WasiOutcome, WasiRan, WasiRun, WasiRunning, WasiSettings,
 };
 use std::fmt::Write;
 use std::path::Path;
+use std::task::{Context, Poll, Waker};
 use std::{env, fs, process};
 
 /// Where the prelude's helpers keep their scratch: an iovec at 0, the count a call answers at 8, and the descriptor an
@@ -743,8 +745,8 @@ fn framed_module(wasm: Vec<u8>) -> Vec<u8> {
 fn a_run_s_macro_host_runs_a_program_of_its_store_natively_each_time_it_is_asked() {
     // Catches `/macro-host` not mounted at the root, a program loaded from anything but its framed module in the
     // run's store, its standard input or output lost between the run and the program, a program compiled once that
-    // does not run again, and a macro host on an engine of its own, whose programs the executor's disk cache would
-    // never keep.
+    // does not run again, and a macro host whose programs, on the sibling engine they run on, the executor's disk
+    // cache never keeps.
     let dir = env::temp_dir().join(format!("aethereal-wasi-macro-host-{}", process::id()));
     let _ = fs::remove_dir_all(&dir);
     let settings = settings();
@@ -786,4 +788,109 @@ fn a_run_s_macro_host_refuses_a_program_outside_its_store() {
 
     let message = format!("macro program {} is not in this run's input closure", Digest::of(&program));
     assert_eq!(refused, [Chunk::Fault(message)]);
+}
+
+/// A module that loops forever, burning no fuel when its root is unmetered: what only a cancel ends.
+fn looping() -> Vec<u8> {
+    module(&[], "(loop $forever (br $forever))")
+}
+
+/// A module that counts to `n` in a loop and writes the count it reached, as decimal digits, to its result.
+fn counting(n: u32) -> Vec<u8> {
+    let result: &[u8] = b"out/result";
+    let start = format!(
+        r"(local $i i32) (local $at i32) (local $digits i32)
+        (block $done (loop $again
+          (br_if $done (i32.ge_u (local.get $i) (i32.const {n})))
+          (local.set $i (i32.add (local.get $i) (i32.const 1)))
+          (br $again)))
+        (local.set $at (i32.const 4096))
+        (block $written (loop $digit
+          (local.set $at (i32.sub (local.get $at) (i32.const 1)))
+          (i32.store8 (local.get $at) (i32.add (i32.const 48) (i32.rem_u (local.get $i) (i32.const 10))))
+          (local.set $digits (i32.add (local.get $digits) (i32.const 1)))
+          (local.set $i (i32.div_u (local.get $i) (i32.const 10)))
+          (br_if $written (i32.eqz (local.get $i)))
+          (br $digit)))
+        (call $write (call $creating (i32.const 128) (i32.const {})) (local.get $at) (local.get $digits))",
+        len(result),
+    );
+
+    module(&[(128, result)], &start)
+}
+
+/// An unmetered executor of `threads` threads, within the settings every test runs within otherwise.
+fn unmetered(threads: u32) -> (WasiSettings, WasmWasiExecutor) {
+    let settings = WasiSettings { most_concurrent_runs: threads, most_fuel: 0, ..settings() };
+    match WasmWasiExecutor::new(&settings) {
+        Ok(executor) => (settings, executor),
+        Err(unstarted) => panic!("{unstarted}"),
+    }
+}
+
+/// What `running` came to, once it ends within the test's budget of real time: none when it did not, as a run its
+/// thread never reached, held by a run no cancel ended, would not.
+fn ended(mut running: WasiRunning<'_>) -> Option<WasiOutcome> {
+    let mut context = Context::from_waker(Waker::noop());
+    let mut outcome = None;
+    waiting::until(BUDGET, || {
+        if let Poll::Ready(ended) = running.as_mut().poll(&mut context) {
+            outcome = Some(ended);
+        }
+        outcome.is_some()
+    });
+
+    outcome
+}
+
+/// The result a run that exited left, as text.
+fn result_text(outcome: Option<WasiOutcome>) -> Option<String> {
+    match outcome {
+        Some(WasiOutcome::Exited(Exited { exit_code: 0, result: Some(result), .. })) => String::from_utf8(result).ok(),
+        other => panic!("the run exits with a result: {other:?}"),
+    }
+}
+
+#[test]
+fn a_dropped_run_is_cancelled_and_hands_the_only_thread_to_the_next() {
+    // Catches a run whose future is dropped, as a stopped job's is, running on unbounded on the executor's only
+    // thread, so the run queued behind it never begins. Whether the cancel lands before the looping run is begun,
+    // as it is armed, or while it loops, the next run must reach its end.
+    let (settings, executor) = unmetered(1);
+    let forever = executor.run(run_of(&settings, &looping(), b""));
+    let next = executor.run(run_of(&settings, &counting(1_000), b""));
+
+    drop(forever);
+
+    assert_eq!(result_text(ended(next)).as_deref(), Some("1000"));
+}
+
+#[test]
+fn cancelling_one_run_leaves_its_sibling_running_to_its_answer() {
+    // Catches a cancel that interrupts every store of the engine, as a callback that ignores its own run's flag, or
+    // an engine-wide deadline would, so a healthy run beside the cancelled one faults rather than answering.
+    let (settings, executor) = unmetered(2);
+    let forever = executor.run(run_of(&settings, &looping(), b""));
+    let sibling = executor.run(run_of(&settings, &counting(50_000_000), b""));
+
+    drop(forever);
+
+    assert_eq!(result_text(ended(sibling)).as_deref(), Some("50000000"));
+}
+
+#[test]
+fn runs_after_a_cancel_run_to_their_end_and_their_macro_hosts_with_them() {
+    // Catches a store made after a cancel moved the epoch whose deadline was left at its default, which traps at its
+    // first check, and a macro host whose programs run on the runs' engine, where Sabi's own unarmed stores would
+    // trap once any cancel has moved its epoch.
+    let (settings, executor) = unmetered(1);
+    drop(executor.run(run_of(&settings, &looping(), b"")));
+    let program = framed_module(echoing_macro());
+    let wasm = invoking_macro(Digest::of(&program), b"tokens", 1);
+
+    let after = executor.run(run_of(&settings, &counting(1_000), b""));
+    assert_eq!(result_text(ended(after)).as_deref(), Some("1000"));
+    let invoked = macro_chunks(&executor, &settings, &wasm, &[&program]);
+
+    assert_eq!(invoked, [Chunk::Stdout(b"macro:".to_vec()), Chunk::Stdout(b"tokens".to_vec()), Chunk::ExitedOk]);
 }

@@ -65,6 +65,11 @@ pub struct ReactorSettings {
     /// The most bytes one view snapshot payload may hold.
     #[flag]
     pub most_view_snapshot_bytes: u64,
+    /// The directory the host's executors keep each view and reactor module they compiled in, so another executor, or
+    /// the next launch, loads it rather than compiling it again: relative to where the program runs, or absolute; none
+    /// when empty, the default. Its host's alone.
+    #[flag]
+    pub cache_dir: String,
 }
 
 impl Default for ReactorSettings {
@@ -87,6 +92,7 @@ impl Default for ReactorSettings {
             view_snapshot_dir: String::new(),
             view_snapshot_every_entries: 1024,
             most_view_snapshot_bytes: 16 << 20,
+            cache_dir: String::new(),
         }
     }
 }
