@@ -146,6 +146,7 @@ impl<W: Send + 'static> BlockingPool<W> {
     /// # Panics
     ///
     /// Panics when the host cannot make a thread.
+    #[cfg(not(target_arch = "wasm32"))]
     #[must_use]
     pub fn with_stack(
         name: &str,

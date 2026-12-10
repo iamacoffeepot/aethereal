@@ -1,12 +1,15 @@
 //! The workers a step's shares run on: spinning, parked, or woken, as each step's plan says (ADR-0011).
 
+mod blocking;
 mod cores;
 mod slot;
 mod worker;
 
 use crate::Monotonic;
 use aethereal_substrate::{Clock, Done, Fold, Folding, Reading, Share, SplitCost, Workers};
-use cores::{Cores, Kept};
+pub use blocking::BlockingCrew;
+pub use cores::Cores;
+use cores::Kept;
 use slot::Board;
 use std::num::NonZeroUsize;
 use std::panic;

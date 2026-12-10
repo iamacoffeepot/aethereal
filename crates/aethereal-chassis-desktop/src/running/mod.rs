@@ -174,6 +174,24 @@ enum Next {
     LookAt(u64),
     /// Ends, the program having ended as this says: it ran to its end, or did not boot.
     End(Result<Exit, Failed>),
+    /// Takes the windows' pending events at once, without waiting, then settles again: the engine still had work
+    /// when its budget between events ran out.
+    Continue,
+}
+
+/// What the loop does next once the engine stepped as far as its budget let it: `next` once it `settled`, idle, or
+/// else takes the windows' events at once and settles again.
+fn yielding(settled: bool, next: Next) -> Next {
+    if settled {
+        next
+    } else {
+        Next::Continue
+    }
+}
+
+/// Whether a budget of `budget_nanos` begun at `start_nanos` is spent at `now_nanos`.
+const fn budget_spent(start_nanos: u64, now_nanos: u64, budget_nanos: u64) -> bool {
+    now_nanos.saturating_sub(start_nanos) >= budget_nanos
 }
 
 impl ApplicationHandler<Woken> for App {
@@ -217,6 +235,7 @@ impl ApplicationHandler<Woken> for App {
         let now = self.clock.nanos();
         match running.settle(event_loop, now, self.stop_within) {
             Next::Wait => event_loop.set_control_flow(ControlFlow::Wait),
+            Next::Continue => event_loop.set_control_flow(ControlFlow::Poll),
             Next::LookAt(at) => {
                 let rest = Duration::from_nanos(at.saturating_sub(now));
                 #[allow(clippy::disallowed_methods)] // The native host owns the real clock (ADR-0001).
@@ -343,14 +362,29 @@ impl Running {
     /// windows' events. Each window asked for is opened or closed between steps, on `event_loop`, before the bring
     /// that brings in what the chassis said of it.
     fn step_until_idle(&mut self, event_loop: &ActiveEventLoop) {
+        let _ = self.step_within(event_loop, 0, u64::MAX);
+    }
+
+    /// Steps as [`Self::step_until_idle`] does, but only until `budget_nanos` have passed since `start_nanos` on the
+    /// host's clock: answers whether no actor had anything left to run, the workers parked, or the budget ran out
+    /// first, after a step, with the workers left spinning for the steps the loop runs as it next settles.
+    fn step_within(&mut self, event_loop: &ActiveEventLoop, start_nanos: u64, budget_nanos: u64) -> bool {
         self.between(event_loop);
         while !self.headless.engine().is_idle() {
             self.headless.step();
             self.between(event_loop);
+
+            let spent = budget_spent(start_nanos, self.clock.nanos(), budget_nanos);
+            let busy = !self.headless.engine().is_idle();
+            if spent && busy {
+                return false;
+            }
         }
         self.headless.park();
         // A held cycle that has finished is said to the pacer, whose push wakes the loop to step its turn.
         let _ = self.clockwork.settle(self.headless.engine());
+
+        true
     }
 
     /// Between steps: opens and closes what the window root asked for, takes what the pacer asked, and brings in what
@@ -388,10 +422,12 @@ impl Running {
     /// jobs brought, and says what the loop does next, as the program's lifecycle stands. While it runs capped, the
     /// loop waits until the next frame is due, and asks for it once it is. Once it is asked to stop, `Stop` has
     /// `stop_within` to finish: the loop waits until that time has passed, woken by what `Stop`'s chain waits on as
-    /// it comes in.
+    /// it comes in. The engine is stepped for one frame budget from `now` at the most, and while it still has
+    /// work then, the loop takes the windows' events at once and settles again, so a program that runs on for long
+    /// never keeps a compositor's ping or the user's input unanswered.
     fn settle(&mut self, event_loop: &ActiveEventLoop, now: u64, stop_within: Duration) -> Next {
         self.drawing.poll();
-        self.step_until_idle(event_loop);
+        let settled = self.step_within(event_loop, now, self.drawing.budget.nanos());
         if self.clockwork.runs() && self.drawing.map() {
             self.drawing.finish();
         }
@@ -403,10 +439,12 @@ impl Running {
             (Lifecycle::Stopping(_), Stopping::Not) => {
                 let by = now.saturating_add(within);
                 self.stopping = Stopping::By(by);
-                Next::LookAt(by)
+                yielding(settled, Next::LookAt(by))
             }
             (Lifecycle::Stopping(halted), Stopping::By(by)) if now >= by => Next::End(Ok(Exit::OutOfTime(halted))),
-            (Lifecycle::Stopping(_), Stopping::By(by)) => Next::LookAt(by),
+            (Lifecycle::Stopping(_), Stopping::By(by)) => yielding(settled, Next::LookAt(by)),
+            // Pacing and a held cycle step until idle, so they wait until the engine settles.
+            (Lifecycle::Running | Lifecycle::Waiting | Lifecycle::Booting, _) if !settled => Next::Continue,
             (Lifecycle::Running, _) if !self.clockwork.runs() => self.owed(event_loop, now),
             (Lifecycle::Running, _) => self.paced(event_loop, now),
             (Lifecycle::Waiting | Lifecycle::Booting, _) => Next::Wait,
@@ -470,5 +508,30 @@ impl Running {
                 Next::LookAt(next_nanos)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Next, budget_spent, yielding};
+
+    #[test]
+    fn a_settle_that_ran_out_of_budget_takes_the_windows_events_at_once() {
+        // Catches the flag read the wrong way round: a busy engine left to wait on events nothing will send, or an
+        // idle one spinning the loop.
+        let idle = yielding(true, Next::LookAt(5));
+        let busy = yielding(false, Next::LookAt(5));
+
+        assert!(matches!((idle, busy), (Next::LookAt(5), Next::Continue)));
+    }
+
+    #[test]
+    fn a_budget_is_spent_once_its_time_has_passed_and_not_before() {
+        // Catches a budget counted from zero rather than its start, or one that wraps when the clock reads before it.
+        let spent: Vec<bool> =
+            [(10, 25), (10, 26), (10, 5)].into_iter().map(|(start, now)| budget_spent(start, now, 16)).collect();
+
+        assert_eq!(spent, [false, true, false]);
+        assert!(!budget_spent(0, u64::MAX - 1, u64::MAX));
     }
 }
