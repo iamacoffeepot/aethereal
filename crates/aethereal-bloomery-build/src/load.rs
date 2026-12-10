@@ -27,8 +27,24 @@ pub struct Artifact {
 pub struct Ready {
     /// The plan's inputs.
     pub inputs: Inputs,
-    /// The raw `.wasm` of `analyse`, `emit`, and `link`.
-    pub modules: [Vec<u8>; 3],
+    /// The toolchain's programs, as read or as the driver keeps them.
+    pub modules: Modules,
+}
+
+/// The `.wasm` of a request's toolchain's programs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Modules {
+    /// Kept by the driver from an earlier build over the same toolchain, so none was read.
+    Kept,
+    /// Read from the journal: the raw `.wasm` of `analyse`, `emit`, and `link`, whose digests are the inputs'
+    /// programs.
+    Read([Vec<u8>; 3]),
+}
+
+/// The toolchain a request names: its programs as the driver keeps them, or as the journal names them.
+enum Toolchain {
+    Kept(Programs),
+    Named(SabiToolchain),
 }
 
 /// Each file of a crate's sources, by its path beneath the crate's root, with its bytes.
@@ -43,15 +59,26 @@ pub enum Gathered {
     Ready(Box<Ready>),
 }
 
-/// Gathers what `request` names from `read`, every artifact read so far by its journal digest.
+/// Gathers what `request` names from `read`, every artifact read so far by its journal digest, and `kept`, the
+/// programs of its toolchain when the driver keeps them from an earlier build over it: then neither the toolchain nor
+/// its programs are read.
+///
+/// The programs' `.wasm` are large, so each is only looked for until everything else is read too, and then read once.
 ///
 /// # Errors
 ///
 /// Why the request cannot be built: an artifact of another kind than it names or that does not read, a graph that
 /// cannot be built, or a crate's source root that is not a directory, or holds a symbolic link.
-pub fn gather(request: &BuildRequested, read: &BTreeMap<Digest, Artifact>) -> Result<Gathered, Str> {
+pub fn gather(
+    request: &BuildRequested,
+    read: &BTreeMap<Digest, Artifact>,
+    kept: Option<Programs>,
+) -> Result<Gathered, Str> {
     let mut need = BTreeSet::new();
-    let toolchain = artifact::<SabiToolchain>(request.toolchain.digest(), read, &mut need)?;
+    let toolchain = match kept {
+        Some(programs) => Some(Toolchain::Kept(programs)),
+        None => artifact::<SabiToolchain>(request.toolchain.digest(), read, &mut need)?.map(Toolchain::Named),
+    };
     let base = artifact::<BaseLayer>(request.base.digest(), read, &mut need)?;
     let graph = artifact::<BuildGraph>(request.graph.digest(), read, &mut need)?;
     let (Some(toolchain), Some(base), Some(graph)) = (toolchain, base, graph) else {
@@ -62,9 +89,10 @@ pub fn gather(request: &BuildRequested, read: &BTreeMap<Digest, Artifact>) -> Re
     }
     let order = graph.validate().map_err(|error| error.detail())?;
 
-    let mut modules = Vec::new();
-    for module in [toolchain.analyse, toolchain.emit, toolchain.link] {
-        modules.push(artifact::<Blob>(module.digest(), read, &mut need)?.map(|Blob(wasm)| wasm));
+    if let Toolchain::Named(named) = &toolchain {
+        for module in [named.analyse, named.emit, named.link] {
+            present::<Blob>(module.digest(), read, &mut need)?;
+        }
     }
     let mut sources = Vec::new();
     for &index in order.indexes() {
@@ -77,23 +105,28 @@ pub fn gather(request: &BuildRequested, read: &BTreeMap<Digest, Artifact>) -> Re
         return Ok(Gathered::Need(need));
     }
 
-    let modules: Vec<Vec<u8>> = modules.into_iter().flatten().collect();
-    let Ok([analyse, emit, link]) = <[Vec<u8>; 3]>::try_from(modules) else {
-        return Ok(Gathered::Need(need));
+    let (programs, modules) = match toolchain {
+        Toolchain::Kept(programs) => (programs, Modules::Kept),
+        Toolchain::Named(named) => {
+            let analyse = program(named.analyse, read)?;
+            let emit = program(named.emit, read)?;
+            let link = program(named.link, read)?;
+            let programs = Programs { analyse: Digest::of(&analyse), emit: Digest::of(&emit), link: Digest::of(&link) };
+            (programs, Modules::Read([analyse, emit, link]))
+        }
     };
-    let programs = Programs { analyse: Digest::of(&analyse), emit: Digest::of(&emit), link: Digest::of(&link) };
     let sources = sources.into_iter().flatten().collect();
     let inputs = Inputs { graph, order, base, sources, programs };
 
-    Ok(Gathered::Ready(Box::new(Ready { inputs, modules: [analyse, emit, link] })))
+    Ok(Gathered::Ready(Box::new(Ready { inputs, modules })))
 }
 
-/// The artifact `digest` as a `K`, when it is read: none, and its digest added to `need`, when it is not.
-fn artifact<K: Kind + Plain>(
+/// The artifact `digest` as read, when it is and is a `K`: none, and its digest added to `need`, when it is not read.
+fn present<'read, K: Kind>(
     digest: Digest,
-    read: &BTreeMap<Digest, Artifact>,
+    read: &'read BTreeMap<Digest, Artifact>,
     need: &mut BTreeSet<Digest>,
-) -> Result<Option<K>, Str> {
+) -> Result<Option<&'read Artifact>, Str> {
     let Some(artifact) = read.get(&digest) else {
         need.insert(digest);
         return Ok(None);
@@ -102,7 +135,30 @@ fn artifact<K: Kind + Plain>(
         return Err(text!("the artifact {digest} is no {}", K::NAME));
     }
 
+    Ok(Some(artifact))
+}
+
+/// The artifact `digest` as a `K`, when it is read: none, and its digest added to `need`, when it is not.
+fn artifact<K: Kind + Plain>(
+    digest: Digest,
+    read: &BTreeMap<Digest, Artifact>,
+    need: &mut BTreeSet<Digest>,
+) -> Result<Option<K>, Str> {
+    let Some(artifact) = present::<K>(digest, read, need)? else {
+        return Ok(None);
+    };
+
     unpack::<K>(&artifact.payload).map(Some).map_err(|error| text!("the {} {digest} does not read: {error}", K::NAME))
+}
+
+/// The `.wasm` of the program `module`, which is read.
+fn program(module: Ref<Blob>, read: &BTreeMap<Digest, Artifact>) -> Result<Vec<u8>, Str> {
+    let digest = module.digest();
+    let Some(Blob(wasm)) = artifact::<Blob>(digest, read, &mut BTreeSet::new())? else {
+        return Err(text!("the program {digest} is not read"));
+    };
+
+    Ok(wasm)
 }
 
 /// Every file beneath `root` in `tree`, by its path from there, with its bytes, in the order of their paths: none,
@@ -162,4 +218,74 @@ fn files_under(
     }
 
     Ok(Some(read_files))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::samples::node;
+    use crate::{CrateNode, CrateType};
+    use aethereal_bloomery_journal::{Batch, Journaled};
+    use aethereal_bloomery_tree::Name;
+    use aethereal_data::{Encode, to_bytes};
+
+    /// Reads `value` into `read`, as the journal answers it, answering a reference to it.
+    fn read_in<K: Kind + Plain + Encode<Journaled>>(read: &mut BTreeMap<Digest, Artifact>, value: &K) -> Ref<K> {
+        let staged = Batch::new().stage(value).unwrap_or_else(|error| panic!("a {} stages: {error}", K::NAME));
+        let payload = to_bytes(value).unwrap_or_else(|error| panic!("a {} encodes: {error}", K::NAME));
+        read.insert(staged.digest(), Artifact { kind_id: KindId::of::<K>(), payload });
+        staged
+    }
+
+    #[test]
+    fn a_build_over_the_toolchain_the_driver_keeps_reads_neither_it_nor_its_programs() {
+        // Catches a second build over the same toolchain that reads its hundreds of megabytes of programs from the
+        // journal again, and programs named by digests other than their `.wasm`'s, which no memoized step would match.
+        let mut read = BTreeMap::new();
+        let (analyse, emit, link) = (b"analyse".as_slice(), b"emit".as_slice(), b"link".as_slice());
+        let modules = [analyse, emit, link].map(|wasm| read_in(&mut read, &Blob(wasm.to_vec())));
+        let toolchain = SabiToolchain { analyse: modules[0], emit: modules[1], link: modules[2] };
+        let source = read_in(&mut read, &Blob(b"pub fn app() {}".to_vec()));
+        let name = Name::parse("lib.rs").unwrap_or_else(|error| panic!("a name: {error}"));
+        let tree = Tree::new(BTreeMap::from([(name, Node::File(source))]));
+        let crate_node = CrateNode { source_root: None, ..node("app", CrateType::Cdylib, &[]) };
+        let request = BuildRequested {
+            target: Str::from_static("app"),
+            tree: read_in(&mut read, &tree),
+            toolchain: read_in(&mut read, &toolchain),
+            base: read_in(
+                &mut read,
+                &BaseLayer {
+                    triple: Str::from_static("wasm32-unknown-unknown"),
+                    sysroot_libraries: Vec::new(),
+                    libraries: Vec::new(),
+                    artifacts: Vec::new(),
+                },
+            ),
+            graph: read_in(&mut read, &BuildGraph { target: Str::from_static("app"), crates: vec![crate_node] }),
+        };
+        let programs = Programs { analyse: Digest::of(analyse), emit: Digest::of(emit), link: Digest::of(link) };
+
+        let gathered = gather(&request, &read, None);
+        let Ok(Gathered::Ready(first)) = gathered else {
+            panic!("a request whose every artifact is read is ready: {gathered:?}");
+        };
+        assert_eq!(first.inputs.programs, programs);
+        assert_eq!(first.modules, Modules::Read([analyse.to_vec(), emit.to_vec(), link.to_vec()]));
+
+        // The programs are named in the same round as the sources, so reading the tree is not held up behind them.
+        for digest in modules.map(|module| module.digest()).into_iter().chain([source.digest()]) {
+            read.remove(&digest);
+        }
+        let needed = BTreeSet::from([modules[0].digest(), modules[1].digest(), modules[2].digest(), source.digest()]);
+        assert_eq!(gather(&request, &read, None), Ok(Gathered::Need(needed)));
+
+        read_in(&mut read, &Blob(b"pub fn app() {}".to_vec()));
+        read.remove(&request.toolchain.digest());
+        let Ok(Gathered::Ready(second)) = gather(&request, &read, Some(programs)) else {
+            panic!("a request over the kept toolchain is ready with neither it nor its programs read");
+        };
+        assert_eq!(second.inputs.programs, programs);
+        assert_eq!(second.modules, Modules::Kept);
+    }
 }

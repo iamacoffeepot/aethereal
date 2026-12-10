@@ -23,7 +23,7 @@ pub use link::{Linked, link_input, read_linked};
 pub use options::{FlagError, options};
 pub use output::{Output, accept};
 pub use source::{FramedSources, frame_sources};
-pub use store::{Held, SabiStore, Unready};
+pub use store::{Framed, Held, SabiStore, Unready};
 
 use aethereal_data::Digest;
 

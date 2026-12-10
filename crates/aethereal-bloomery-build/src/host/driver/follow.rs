@@ -3,6 +3,7 @@
 
 use super::base::BaseCache;
 use super::record::{Commit, queue};
+use super::toolchain::ToolchainCache;
 use super::{Active, Booting, BuildDriver, Following, Page, Paging, Queued};
 use crate::host::{BuildDriverSettings, Unfit};
 use crate::{BuildFailed, BuildMemo, BuildProgress, BuildRequested, unpack};
@@ -11,7 +12,7 @@ use aethereal_bloomery_journal::{
     Advanced, Batch, Cause, EntriesRead, Entry, GetHead, HeadIs, Journal, Lane, Listen, ReadEntries, Seq,
 };
 use aethereal_data::text;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::vec::Vec;
 
 /// The most entries the driver asks for in one read of the log.
@@ -44,7 +45,7 @@ impl BuildDriver {
             lane: Lane::default(),
             queue: VecDeque::new(),
             active: Active::Idle,
-            modules: BTreeMap::new(),
+            toolchain: ToolchainCache::Unkept,
             base: BaseCache::Unkept,
         })
     }
