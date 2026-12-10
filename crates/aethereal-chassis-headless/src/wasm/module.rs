@@ -1,6 +1,7 @@
 //! What makes a bundle's `.wasm` a module an executor runs: it compiles, imports nothing, and exports its memory and
 //! each function its boundary is driven through, of its shape (ADR-0064, §5, ADR-0065, §5).
 
+use super::disk_cache::{DiskCache, Origin, compile};
 use aethereal_data::{Str, text};
 use std::fmt::Display;
 use wasmtime::{Engine, ExternType, FuncType, Module, ValType};
@@ -35,11 +36,17 @@ impl Export {
     }
 }
 
-/// The module the bundle `wasm` compiles to with `engine`, once it is checked to be a `what` module, exporting
-/// `exports`: refused, saying why, when it does not compile, it imports anything, or it lacks an export of the shape
-/// the boundary needs.
-pub fn check(engine: &Engine, wasm: &[u8], what: &str, exports: &[Export]) -> Result<Module, Str> {
-    let module = Module::new(engine, wasm).map_err(|error| refused(what, "it does not compile", error))?;
+/// The module the bundle `wasm` compiles to with `engine`, or loads from `disk` when the executor was given one that
+/// holds it, once it is checked to be a `what` module, exporting `exports`, and where it came from: refused, saying
+/// why, when it does not compile, it imports anything, or it lacks an export of the shape the boundary needs.
+pub fn check(
+    engine: &Engine,
+    disk: Option<&DiskCache>,
+    wasm: &[u8],
+    what: &str,
+    exports: &[Export],
+) -> Result<(Module, Origin), Str> {
+    let (module, origin) = compile(engine, disk, wasm).map_err(|error| refused(what, "it does not compile", error))?;
     // A module reaches nothing but its inbox: an import would hand it something its host never vetted.
     if let Some(import) = module.imports().next() {
         return Err(text!("the bundle is not a {what} module: it imports {}::{}", import.module(), import.name()));
@@ -55,7 +62,7 @@ pub fn check(engine: &Engine, wasm: &[u8], what: &str, exports: &[Export]) -> Re
         function(&module, what, *export)?;
     }
 
-    Ok(module)
+    Ok((module, origin))
 }
 
 /// Checks that `module` exports `export` as a function of one `i32` answering what it says.

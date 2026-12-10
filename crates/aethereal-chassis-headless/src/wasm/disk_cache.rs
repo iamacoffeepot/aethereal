@@ -1,9 +1,11 @@
-//! The WASI executor's host-local disk cache: each module it compiled serialized as `<key>.cwasm` in a directory of the
-//! host's, so another executor, or the next process, loads it instead of compiling it again (ADR-0071). The key is the
-//! `.wasm`'s BLAKE3 digest hashed with the engine's precompile compatibility hash, so a module compiled by another
-//! Wasmtime, for another CPU, or with another engine configuration misses rather than loads. The cache is best effort:
-//! nothing it fails to read, write, or prune fails a run.
-#![allow(clippy::disallowed_methods, reason = "the native host's WASI executor owns its cache directory on disk")]
+//! The native host's disk cache of compiled modules, shared by every executor of WebAssembly it runs: guests,
+//! programs, views, reactors, and WASI runs (ADR-0015, ADR-0064, ADR-0065, ADR-0071). Each module compiled is serialized
+//! as `<key>.cwasm` in a directory of the host's, so another executor, or the next process, loads it instead of
+//! compiling it again. The key is the `.wasm`'s BLAKE3 digest hashed with the precompile compatibility hash of the
+//! engine that compiles it, so one directory holds the modules of every engine profile apart: a module compiled by
+//! another Wasmtime, for another CPU, or with another engine configuration misses rather than loads. The cache is best
+//! effort: nothing it fails to read, write, or prune fails a compile.
+#![allow(clippy::disallowed_methods, reason = "the native host's executors own their cache directory on disk")]
 
 use std::env;
 use std::fs::{self, File};
@@ -17,22 +19,28 @@ use wasmtime::{Engine, Module};
 
 /// The most `.cwasm` files a cache directory keeps: the ones used longest ago are pruned past it, so the modules each
 /// toolchain or engine upgrade leaves behind do not grow the directory forever. Room for a whole toolchain's modules
-/// and the build steps compiled beside them.
-pub const MOST_CACHED_MODULES: usize = 64;
+/// and proc-macros, the build steps compiled beside them, and every bundled guest, program, view, and reactor, each
+/// under the profile of its engine.
+pub const MOST_CACHED_MODULES: usize = 128;
 
 /// The extension of a cached module's file.
 const EXTENSION: &str = "cwasm";
 
-/// The directory a native host keeps its compiled WASI modules in, when its platform names one: under
-/// `$XDG_CACHE_HOME`, else under `$HOME/.cache`.
+/// The suffix of the next temporary file a module is written to before it is renamed into place: one counter for the
+/// process, as every executor's cache of one directory writes beside the others' from jobs on every compute thread,
+/// apart from any mail, and two caches of one directory must never pick the same temporary file.
+static NEXT_TEMPORARY: AtomicU64 = AtomicU64::new(0);
+
+/// The directory a native host keeps its compiled modules in, when its platform names one: under `$XDG_CACHE_HOME`,
+/// else under `$HOME/.cache`.
 #[must_use]
-pub fn default_wasi_cache_dir() -> Option<PathBuf> {
+pub fn default_wasm_cache_dir() -> Option<PathBuf> {
     let cache = env::var_os("XDG_CACHE_HOME")
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
         .or_else(|| env::var_os("HOME").filter(|home| !home.is_empty()).map(|home| Path::new(&home).join(".cache")))?;
 
-    Some(cache.join("aethereal").join("wasi"))
+    Some(cache.join("aethereal").join("wasm"))
 }
 
 /// Where a module came from: loaded from the cache, or compiled, and written to it when it could be.
@@ -42,49 +50,68 @@ pub enum Origin {
     Compiled,
 }
 
-/// A directory of compiled modules, for modules compiled by one engine.
+/// `wasm` compiled by `engine`: through `disk` when the executor was given one, else in memory alone.
+///
+/// # Errors
+///
+/// Why Wasmtime did not compile it.
+pub fn compile(engine: &Engine, disk: Option<&DiskCache>, wasm: &[u8]) -> wasmtime::Result<(Module, Origin)> {
+    disk.map_or_else(
+        || Module::new(engine, wasm).map(|module| (module, Origin::Compiled)),
+        |disk| disk.module(engine, wasm),
+    )
+}
+
+/// A directory of compiled modules, for modules compiled by any engine: each is kept under its engine's key.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiskCache {
     dir: PathBuf,
-    /// The engine's precompile compatibility hash, which each key is hashed with.
-    compatibility: blake3::Hash,
-    /// The suffix of the next temporary file a module is written to before it is renamed into place. An atomic, as
-    /// jobs on every compute thread compile apart from any mail; it only keeps this process's temporary files apart.
-    next_temporary: AtomicU64,
 }
 
 impl DiskCache {
-    /// The cache in `dir` for modules `engine` compiles. The directory is made as the first module is written.
-    pub fn new(engine: &Engine, dir: PathBuf) -> Self {
-        let mut hasher = Blake3Hasher(blake3::Hasher::new());
-        engine.precompile_compatibility_hash().hash(&mut hasher);
-
-        Self { dir, compatibility: hasher.0.finalize(), next_temporary: AtomicU64::new(0) }
+    /// The cache in `dir`. The directory is made as the first module is written.
+    #[must_use]
+    pub const fn new(dir: PathBuf) -> Self {
+        Self { dir }
     }
 
-    /// The file `wasm`, compiled by this cache's engine, is kept in.
-    pub fn path(&self, wasm: &[u8]) -> PathBuf {
+    /// The cache a root's `cache_dir` setting names: none when it is empty, as it is by default, so a host touches no
+    /// directory it was not given.
+    #[must_use]
+    pub fn named(cache_dir: &str) -> Option<Self> {
+        (!cache_dir.is_empty()).then(|| Self::new(PathBuf::from(cache_dir)))
+    }
+
+    /// The file `wasm`, compiled by `engine`, is kept in.
+    #[must_use]
+    pub fn path(&self, engine: &Engine, wasm: &[u8]) -> PathBuf {
+        let mut compatibility = Blake3Hasher(blake3::Hasher::new());
+        engine.precompile_compatibility_hash().hash(&mut compatibility);
         let key = blake3::Hasher::new()
             .update(blake3::hash(wasm).as_bytes())
-            .update(self.compatibility.as_bytes())
+            .update(compatibility.0.finalize().as_bytes())
             .finalize();
 
         self.dir.join(format!("{}.{EXTENSION}", key.to_hex()))
     }
 
-    /// `wasm` compiled by `engine`, which made this cache: loaded from its file when that loads, its use marked on the
-    /// file, else compiled, and written to its file, and the cache pruned, when it can be. A file that does not load is
-    /// removed.
+    /// `wasm` compiled by `engine`: loaded from its file when that loads, its use marked on the file, else compiled,
+    /// and written to its file, and the cache pruned, when it can be. A file that does not load is removed.
     ///
     /// A module this compiled and wrote is loaded back from its file, so its code is mapped from the file, pages the
     /// system shares with every process that maps it and can drop and read back, rather than kept in memory of this
     /// process's own. When it does not load back, the module compiled is answered.
+    ///
+    /// # Errors
+    ///
+    /// Why Wasmtime did not compile it.
     pub fn module(&self, engine: &Engine, wasm: &[u8]) -> wasmtime::Result<(Module, Origin)> {
-        let path = self.path(wasm);
+        let path = self.path(engine, wasm);
 
         // SAFETY: `deserialize_file` runs the machine code in the file as it is, so the file must be one Wasmtime
-        // serialized. The cache directory is host-local and written only by this executor, which writes each file
-        // whole before renaming it into place; Wasmtime itself refuses a file of another version, configuration, or
-        // target, or one that is not a module it serialized, and that refusal is caught below. A directory that
+        // serialized. The cache directory is host-local and written only by this host's executors, which write each
+        // file whole before renaming it into place; Wasmtime itself refuses a file of another version, configuration,
+        // or target, or one that is not a module it serialized, and that refusal is caught below. A directory that
         // another user or process can write to breaks this boundary; hardening it is tracked in issue #987.
         let loaded = unsafe { Module::deserialize_file(engine, &path) };
         if let Ok(module) = loaded {
@@ -104,8 +131,8 @@ impl DiskCache {
         }
         self.prune();
 
-        // SAFETY: as for the load above: the file is the one this executor has just written whole and renamed into
-        // place, and Wasmtime refuses one that is not a module it serialized for this engine.
+        // SAFETY: as for the load above: the file is the one this cache has just written whole and renamed into place,
+        // and Wasmtime refuses one that is not a module it serialized for this engine.
         let reloaded = unsafe { Module::deserialize_file(engine, &path) };
 
         Ok((reloaded.unwrap_or(module), Origin::Compiled))
@@ -115,7 +142,7 @@ impl DiskCache {
     fn write(&self, module: &Module, path: &Path) -> io::Result<()> {
         let serialized = module.serialize().map_err(io::Error::other)?;
         fs::create_dir_all(&self.dir)?;
-        let suffix = self.next_temporary.fetch_add(1, Ordering::Relaxed);
+        let suffix = NEXT_TEMPORARY.fetch_add(1, Ordering::Relaxed);
         let temporary = path.with_extension(format!("{}.{suffix}.tmp", process::id()));
         let written = File::create_new(&temporary)
             .and_then(|mut file| file.write_all(&serialized).and_then(|()| file.sync_all()))
@@ -126,7 +153,6 @@ impl DiskCache {
 
         written
     }
-
     /// Removes the `.cwasm` files used longest ago past [`MOST_CACHED_MODULES`]; any it cannot read or remove it
     /// leaves.
     fn prune(&self) {
@@ -167,33 +193,55 @@ impl Hasher for Blake3Hasher {
     }
 }
 
+/// A directory of its own for a test, empty, removed as it drops: where a test's executors keep what they compile.
+#[cfg(test)]
+pub struct Scratch(PathBuf);
+
+#[cfg(test)]
+impl Scratch {
+    /// The directory of `test`, emptied.
+    pub fn new(test: &str) -> Self {
+        let dir = env::temp_dir().join(format!("aethereal-wasm-cache-{}-{test}", process::id()));
+        let _ = fs::remove_dir_all(&dir);
+
+        Self(dir)
+    }
+
+    /// Where it lies, as a root's `cache_dir` setting names it.
+    pub fn setting(&self) -> String {
+        self.0.display().to_string()
+    }
+
+    /// How many `.cwasm` files it holds.
+    pub fn cached(&self) -> usize {
+        fs::read_dir(&self.0).map_or(0, |entries| {
+            entries
+                .filter_map(Result::ok)
+                .filter(|entry| entry.path().extension().is_some_and(|extension| extension == EXTENSION))
+                .count()
+        })
+    }
+}
+
+#[cfg(test)]
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wasi::engine::wasi_engine;
+    use crate::wasm::{
+        Allocation, Epochs, engine as deterministic_engine, guest_engine, ride_epochs, throughput_engine,
+    };
     use std::time::{Duration, UNIX_EPOCH};
-
-    /// A directory of its own for `test`, empty, removed as it drops.
-    struct Scratch(PathBuf);
-
-    impl Scratch {
-        fn new(test: &str) -> Self {
-            let dir = env::temp_dir().join(format!("aethereal-wasi-cache-{}-{test}", process::id()));
-            let _ = fs::remove_dir_all(&dir);
-
-            Self(dir)
-        }
-    }
-
-    impl Drop for Scratch {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
+    use wasmtime::ProfilingStrategy;
 
     /// The WASI executor's engine, burning fuel when `metered`.
     fn engine(metered: bool) -> Engine {
-        match wasi_engine(metered, 1 << 20, 512 << 10, 1) {
+        match throughput_engine("test", Epochs::Interrupt, metered, 1 << 20, 512 << 10, 1) {
             Ok(engine) => engine,
             Err(unstarted) => panic!("{unstarted}"),
         }
@@ -214,6 +262,7 @@ mod tests {
             Err(error) => panic!("the module compiles: {error}"),
         };
         let mut store = wasmtime::Store::new(engine, ());
+        ride_epochs(&mut store);
         let answer = store
             .set_fuel(1_000)
             .and_then(|()| wasmtime::Instance::new(&mut store, &module, &[]))
@@ -234,9 +283,9 @@ mod tests {
         let engine = engine(true);
         let wasm = answering(7);
 
-        assert_eq!(fetched(&DiskCache::new(&engine, scratch.0.clone()), &engine, &wasm), (Origin::Compiled, 7));
-        assert!(DiskCache::new(&engine, scratch.0.clone()).path(&wasm).is_file());
-        assert_eq!(fetched(&DiskCache::new(&engine, scratch.0.clone()), &engine, &wasm), (Origin::Loaded, 7));
+        assert_eq!(fetched(&DiskCache::new(scratch.0.clone()), &engine, &wasm), (Origin::Compiled, 7));
+        assert!(DiskCache::new(scratch.0.clone()).path(&engine, &wasm).is_file());
+        assert_eq!(fetched(&DiskCache::new(scratch.0.clone()), &engine, &wasm), (Origin::Loaded, 7));
     }
 
     #[test]
@@ -244,9 +293,9 @@ mod tests {
         // Catches a file that does not load failing the module, or being left for every later miss to trip on.
         let scratch = Scratch::new("corrupt");
         let engine = engine(true);
-        let cache = DiskCache::new(&engine, scratch.0.clone());
+        let cache = DiskCache::new(scratch.0.clone());
         let wasm = answering(9);
-        let path = cache.path(&wasm);
+        let path = cache.path(&engine, &wasm);
         let laid = fs::create_dir_all(&scratch.0).and_then(|()| fs::write(&path, b"not a module Wasmtime wrote"));
         assert!(laid.is_ok(), "the corrupt file is laid: {laid:?}");
 
@@ -255,16 +304,34 @@ mod tests {
     }
 
     #[test]
-    fn an_engine_configured_otherwise_keeps_its_modules_under_another_key() {
-        // Catches a key of the module alone, which would load code compiled for another engine's configuration: here
-        // one without fuel checks, which a metered executor would load and run unbounded, or one with them, which an
-        // unmetered executor, whose stores take no fuel, would trap on at its first block.
-        let scratch = Scratch::new("compatibility");
+    fn every_engine_profile_keeps_its_modules_under_a_key_of_its_own_in_one_directory() {
+        // Catches a key of the module alone, which would load code compiled for another engine's configuration into
+        // the one directory every executor shares: one without fuel checks, which a metered executor would run
+        // unbounded; one with them, which an unmetered store, given none, would trap on at its first block; one without
+        // epoch checks, which no cancel stops; or one without NaN canonicalization, which breaks determinism. A
+        // deterministic engine's pooled and on-demand instances run the same code, so those two share their key.
+        let scratch = Scratch::new("profiles");
         let wasm = answering(3);
-        let metered = DiskCache::new(&engine(true), scratch.0.clone());
-        let unmetered = DiskCache::new(&engine(false), scratch.0.clone());
+        let cache = DiskCache::new(scratch.0.clone());
+        let deterministic = |allocation| {
+            deterministic_engine("test", 1 << 20, 512 << 10, allocation).unwrap_or_else(|error| panic!("{error}"))
+        };
+        let throughput = |epochs, metered| {
+            throughput_engine("test", epochs, metered, 1 << 20, 512 << 10, 1).unwrap_or_else(|error| panic!("{error}"))
+        };
+        let engines = [
+            throughput(Epochs::Interrupt, true),
+            throughput(Epochs::Interrupt, false),
+            throughput(Epochs::Unchecked, false),
+            deterministic(Allocation::Pooled { slots: 1, table_elements: 1_024 }),
+            guest_engine(ProfilingStrategy::None).unwrap_or_else(|error| panic!("{error:#}")),
+        ];
+        let paths: Vec<PathBuf> = engines.iter().map(|engine| cache.path(engine, &wasm)).collect();
 
-        assert_ne!(metered.path(&wasm), unmetered.path(&wasm));
+        for (at, path) in paths.iter().enumerate() {
+            assert!(!paths[..at].contains(path), "profile {at} shares its key with an earlier one");
+        }
+        assert_eq!(cache.path(&deterministic(Allocation::OnDemand), &wasm), paths[3]);
     }
 
     #[test]
@@ -272,7 +339,7 @@ mod tests {
         // Catches a cache that grows without bound, prunes the newest, or prunes what is not a `.cwasm` file.
         let scratch = Scratch::new("prune");
         let engine = engine(true);
-        let cache = DiskCache::new(&engine, scratch.0.clone());
+        let cache = DiskCache::new(scratch.0.clone());
         let laid = fs::create_dir_all(&scratch.0);
         assert!(laid.is_ok(), "the directory is made: {laid:?}");
         let olds: Vec<PathBuf> =
@@ -292,7 +359,7 @@ mod tests {
         let mut expected = vec![true; MOST_CACHED_MODULES];
         expected[0] = false;
         assert_eq!(kept, expected);
-        assert!(cache.path(&wasm).is_file());
+        assert!(cache.path(&engine, &wasm).is_file());
         assert!(other.is_file());
     }
 
@@ -302,10 +369,11 @@ mod tests {
         // every build loads as soon as enough others were compiled after it.
         let scratch = Scratch::new("recency");
         let engine = engine(true);
-        let cache = DiskCache::new(&engine, scratch.0.clone());
+        let cache = DiskCache::new(scratch.0.clone());
         let used = answering(1);
         assert_eq!(fetched(&cache, &engine, &used), (Origin::Compiled, 1));
-        let aged = File::options().write(true).open(cache.path(&used)).and_then(|file| file.set_modified(UNIX_EPOCH));
+        let aged =
+            File::options().write(true).open(cache.path(&engine, &used)).and_then(|file| file.set_modified(UNIX_EPOCH));
         assert!(aged.is_ok(), "the used module's file is aged: {aged:?}");
         let newer: Vec<PathBuf> =
             (1..MOST_CACHED_MODULES).map(|index| scratch.0.join(format!("newer-{index}.{EXTENSION}"))).collect();
@@ -321,7 +389,7 @@ mod tests {
         let mut expected = vec![true; MOST_CACHED_MODULES - 1];
         expected[0] = false;
         assert_eq!(kept, expected);
-        assert!(cache.path(&used).is_file());
-        assert!(cache.path(&answering(2)).is_file());
+        assert!(cache.path(&engine, &used).is_file());
+        assert!(cache.path(&engine, &answering(2)).is_file());
     }
 }

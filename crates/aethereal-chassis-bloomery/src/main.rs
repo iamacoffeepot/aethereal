@@ -45,7 +45,6 @@ mod native {
     use aethereal_chassis_bloomery::{Desk, VoidBackdrop};
     use aethereal_chassis_desktop::{Desktop, WindowSettings, WindowsSettings};
     use aethereal_chassis_headless::Exit;
-    use aethereal_chassis_headless::guest::Runtime;
     use aethereal_chassis_headless::native::{Launched, NativeLayers};
     use aethereal_files::Files;
     use aethereal_http::Http;
@@ -118,7 +117,7 @@ mod native {
 
         Ok(Desktop::program()
             .with_cycle::<(Tick, Prepare, Render)>()
-            .with_guests(Arc::new(Runtime::default()))
+            .with_guests(Arc::new(runtime.guest_runtime()))
             .with_guest_jobs::<(Sleep, ReadClipboard, WriteClipboard)>()
             .with_engine(engine)
             .root_with::<Windows>(WindowsSettings(vec![window]))
@@ -135,7 +134,7 @@ mod native {
             .root_with::<Wasi>(runtime.wasi)
             .root_with::<BuildDriver>(runtime.build)
             .root_with::<SabiSeed>(runtime.sabi)
-            .root::<Driver>()
+            .root_with::<Driver>(runtime.driver)
             .root_with::<Reactors>(runtime.reactors)
             .root::<HttpsEffects>()
             .root::<ToolsEffects>()

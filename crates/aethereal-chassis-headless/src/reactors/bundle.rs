@@ -1,7 +1,7 @@
 //! What makes a bundle's `.wasm` a view module or a reactor module the executors run: its manifest, and a module that
 //! imports nothing and exports its memory and the functions its views or reactions are driven through (ADR-0065, §5).
 
-use crate::wasm::{Export, check, check_optional_packed, check_optional_unit, refused};
+use crate::wasm::{DiskCache, Export, Origin, check, check_optional_packed, check_optional_unit, refused};
 use aethereal_bloomery_reactor::{
     ReactorBundleManifest, ReactorName, ViewBundleManifest, ViewName, read_reactor_manifest, read_view_manifest,
 };
@@ -70,25 +70,28 @@ impl Reactors {
     }
 }
 
-/// The view module the bundle `wasm` compiles to with `engine`: refused, saying why, when its manifest does not read,
-/// it does not compile, it imports anything, or it lacks an export of the shape the boundary needs.
-pub fn compile_views(engine: &Engine, wasm: &[u8]) -> Result<Views, Str> {
+/// The view module the bundle `wasm` compiles to with `engine`, or loads from `disk` when it holds it, and where it came
+/// from: refused, saying why, when its manifest does not read, it does not compile, it imports anything, or it lacks an
+/// export of the shape the boundary needs.
+pub fn compile_views(engine: &Engine, disk: Option<&DiskCache>, wasm: &[u8]) -> Result<(Views, Origin), Str> {
     let manifest = read_view_manifest(wasm).map_err(|error| refused(VIEW, "its manifest does not read", error))?;
     let exports =
         [Export::packed(VIEW_INIT), Export::packed(VIEW_FOLD), Export::packed(VIEW_RESUME), Export::packed(VIEW_QUERY)];
-    let module = check(engine, wasm, VIEW, &exports)?;
+    let (module, origin) = check(engine, disk, wasm, VIEW, &exports)?;
     check_optional_unit(&module, VIEW, VIEW_SNAPSHOT)?;
     check_optional_packed(&module, VIEW, VIEW_RESTORE)?;
 
-    Ok(Views { module, manifest: Arc::new(manifest) })
+    Ok((Views { module, manifest: Arc::new(manifest) }, origin))
 }
 
-/// The reactor module the bundle `wasm` compiles to with `engine`: refused, saying why, when its manifest does not
-/// read, it does not compile, it imports anything, or it lacks an export of the shape the boundary needs.
-pub fn compile_reactors(engine: &Engine, wasm: &[u8]) -> Result<Reactors, Str> {
+/// The reactor module the bundle `wasm` compiles to with `engine`, or loads from `disk` when it holds it, and where it
+/// came from: refused, saying why, when its manifest does not read, it does not compile, it imports anything, or it
+/// lacks an export of the shape the boundary needs.
+pub fn compile_reactors(engine: &Engine, disk: Option<&DiskCache>, wasm: &[u8]) -> Result<(Reactors, Origin), Str> {
     let manifest =
         read_reactor_manifest(wasm).map_err(|error| refused(REACTOR, "its manifest does not read", error))?;
-    let module = check(engine, wasm, REACTOR, &[Export::packed(REACT_START), Export::packed(REACT_RESUME)])?;
+    let (module, origin) =
+        check(engine, disk, wasm, REACTOR, &[Export::packed(REACT_START), Export::packed(REACT_RESUME)])?;
 
-    Ok(Reactors { module, manifest: Arc::new(manifest) })
+    Ok((Reactors { module, manifest: Arc::new(manifest) }, origin))
 }

@@ -62,7 +62,7 @@ pub use reactors::{ViewSnapshotDirectory, WasmReactorExecutor, WasmViewExecutor,
 #[cfg(not(target_arch = "wasm32"))]
 pub use wasi::{MOST_CACHED_MODULES, WasmWasiExecutor, bootstrap_wasi, default_wasi_cache_dir};
 #[cfg(not(target_arch = "wasm32"))]
-pub use wasm::Unstarted;
+pub use wasm::{Unstarted, default_wasm_cache_dir};
 
 use aethereal_actor::Time;
 use aethereal_pace::Clockwork;

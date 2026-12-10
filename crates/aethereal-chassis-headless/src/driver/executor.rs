@@ -4,7 +4,7 @@
 
 use super::bundle::compile;
 use super::run::{Entry, WasmRun};
-use crate::wasm::{Allocation, Modules, Unstarted, engine, memory_bound, wasm_stack_bound};
+use crate::wasm::{Allocation, DiskCache, Modules, Unstarted, engine, memory_bound, wasm_stack_bound};
 use aethereal_bloomery_program::{
     CompiledProgramBundle, DriverSettings, ExecutionLimits, ExecutionStep, Executor, ProgramBundleCode, StartRequest,
 };
@@ -38,12 +38,15 @@ impl CompiledProgramBundle for WasmBundle {
 pub struct WasmExecutor {
     engine: Engine,
     modules: Modules<Module>,
+    /// The directory modules are kept compiled in across executors and launches, when its settings name one.
+    disk: Option<DiskCache>,
     most_memory_bytes: usize,
 }
 
 impl WasmExecutor {
     /// An executor sized from `settings`: a pool of instances for `most_concurrent_runs` and `most_suspended_runs`,
-    /// each memory of at most `memory_limit_bytes`, and room for `most_compiled_bundles` modules.
+    /// each memory of at most `memory_limit_bytes`, and room for `most_compiled_bundles` modules, each also kept
+    /// compiled in `cache_dir` when it names one, and loaded from there before it is compiled.
     ///
     /// # Errors
     ///
@@ -60,13 +63,27 @@ impl WasmExecutor {
             engine("program", most_memory_bytes, max_wasm_stack_bytes, Allocation::Pooled { slots, table_elements })?;
         let most_bundles = usize::try_from(settings.most_compiled_bundles).ok().and_then(NonZeroUsize::new);
 
-        Ok(Self { engine, modules: Modules::new(most_bundles.unwrap_or(NonZeroUsize::MIN)), most_memory_bytes })
+        Ok(Self {
+            engine,
+            modules: Modules::new(most_bundles.unwrap_or(NonZeroUsize::MIN)),
+            disk: DiskCache::named(&settings.cache_dir),
+            most_memory_bytes,
+        })
+    }
+
+    /// The engine it compiles with, and the directory it keeps what it compiles in, when it was given one: what a test
+    /// compiles beside it with, to read where a module came from.
+    #[cfg(test)]
+    pub(crate) fn compiler(&self) -> (&Engine, Option<&DiskCache>) {
+        (&self.engine, self.disk.as_ref())
     }
 }
 
 impl Executor for WasmExecutor {
     fn compile(&self, bundle_digest: Digest, bundle_wasm: &[u8]) -> Result<ProgramBundleCode, Str> {
-        let module = self.modules.compiled(bundle_digest, bundle_wasm, |wasm| compile(&self.engine, wasm))?;
+        let module = self.modules.compiled(bundle_digest, bundle_wasm, |wasm| {
+            compile(&self.engine, self.disk.as_ref(), wasm).map(|(module, _)| module)
+        })?;
 
         Ok(ProgramBundleCode::new(WasmBundle {
             engine: self.engine.clone(),

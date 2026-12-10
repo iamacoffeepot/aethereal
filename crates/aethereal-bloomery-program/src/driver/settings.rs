@@ -1,6 +1,7 @@
 //! The driver's settings (ADR-0028, ADR-0064).
 
 use aethereal_data::Plain;
+use alloc::string::String;
 use core::error::Error;
 use core::fmt;
 
@@ -35,6 +36,11 @@ pub struct DriverSettings {
     /// The most bytes a fault's detail keeps: a longer one is cut on a character's boundary.
     #[flag]
     pub most_fault_detail_bytes: u32,
+    /// The directory the host's executor keeps each module it compiled in, so another executor, or the next launch,
+    /// loads it rather than compiling it again: relative to where the program runs, or absolute; none when empty, the
+    /// default. Its host's alone.
+    #[flag]
+    pub cache_dir: String,
 }
 
 impl Default for DriverSettings {
@@ -48,6 +54,7 @@ impl Default for DriverSettings {
             max_table_elements: 65_536,
             most_compiled_bundles: 32,
             most_fault_detail_bytes: 4096,
+            cache_dir: String::new(),
         }
     }
 }

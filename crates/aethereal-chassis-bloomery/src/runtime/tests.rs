@@ -75,12 +75,15 @@ fn a_platform_whose_variables_are_missing_or_empty_names_no_data_directory() {
 #[test]
 fn the_journal_and_the_view_snapshots_are_kept_apart_beneath_the_data_directory() {
     // Catches the snapshots written into the journal's own directory, or either one kept outside the data directory,
-    // and the loop limit Bloomery raises left at the reactors' default.
+    // the loop limit Bloomery raises left at the reactors' default, and an executor of WebAssembly left keeping its
+    // modules apart from the one directory the others share, or in none.
     let settings = RuntimeSettings::kept_in(Path::new("/data/bloomery"));
 
     assert_eq!(Path::new(&settings.journal.root), Path::new("/data/bloomery/journal"));
     assert_eq!(Path::new(&settings.reactors.view_snapshot_dir), Path::new("/data/bloomery/snapshots"));
     assert_eq!(settings.reactors.most_loop_iterations, MOST_LOOP_ITERATIONS);
+    let caches = [&settings.wasi.cache_dir, &settings.driver.cache_dir, &settings.reactors.cache_dir];
+    assert_eq!(caches, [&settings.cache_dir; 3], "every executor keeps its modules in the one directory");
     let agy = AgentProfileName::parse(Str::copy_str(DEFAULT_ACP_PROFILE)).expect("default ACP profile name");
     assert_eq!(settings.acp.profile(&agy), Some(&AgentProfile::agy(None)));
     assert_eq!(settings.acp_sessions.working_dir.as_str(), "/data/bloomery");
@@ -105,7 +108,7 @@ fn a_program_embedding_the_runtime_reads_its_flags_with_none_renamed() {
         .root_with::<Wasi>(runtime.wasi)
         .root_with::<BuildDriver>(runtime.build)
         .root_with::<SabiSeed>(runtime.sabi)
-        .root::<Driver>()
+        .root_with::<Driver>(runtime.driver)
         .root_with::<Reactors>(runtime.reactors)
         .root::<HttpsEffects>()
         .root::<ToolsEffects>()
@@ -126,6 +129,9 @@ fn a_program_embedding_the_runtime_reads_its_flags_with_none_renamed() {
         "reactors.max-wasm-stack-bytes",
         "wasi.max-wasm-stack-bytes",
         "build.max-wasm-stack-bytes",
+        "driver.cache-dir",
+        "reactors.cache-dir",
+        "wasi.cache-dir",
         "sabi.toolchain-dir",
         "sabi.sysroot-bundle",
         "sabi.libraries-bundle",

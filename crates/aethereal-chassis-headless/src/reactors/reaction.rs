@@ -3,7 +3,9 @@
 //! as a [`SuspendedReaction`] (ADR-0065, §6).
 
 use super::bundle::{REACT_RESUME, REACT_START, REACTOR, Reactors, compile_reactors};
-use crate::wasm::{Allocation, Boundary, Halt, HaltReason, Modules, Unstarted, engine, memory_bound, wasm_stack_bound};
+use crate::wasm::{
+    Allocation, Boundary, DiskCache, Halt, HaltReason, Modules, Unstarted, engine, memory_bound, wasm_stack_bound,
+};
 use aethereal_bloomery_reactor::{
     CompiledReactorBundle, ReactionLimits, ReactorBundleCode, ReactorExecutionStep, ReactorExecutor,
     ReactorFaultReason, ReactorResume, ReactorSettings, ReactorStart, ReactorStep, SuspendedReaction, SuspendedReactor,
@@ -24,6 +26,8 @@ pub struct WasmReactorExecutor {
     engine: Engine,
     /// The reactor modules compiled, by their bundle's digest.
     modules: Modules<Reactors>,
+    /// The directory modules are kept compiled in across executors and launches, when its settings name one.
+    disk: Option<DiskCache>,
     /// The most bytes any reaction's memory grows to: the pool's bound on a memory, which a reaction's limits are held
     /// within.
     most_memory_bytes: usize,
@@ -32,7 +36,8 @@ pub struct WasmReactorExecutor {
 impl WasmReactorExecutor {
     /// An executor sized from `settings`: a pool of instances for `most_concurrent_reactions` reactions in flight, the
     /// most the root runs at once, each memory of at most `reactor_memory_limit_bytes`, and room for
-    /// `most_compiled_bundles` modules. Each memory reserves only what it may grow to, so the pool's reservation is its
+    /// `most_compiled_bundles` modules, each also kept compiled in `cache_dir` when it names one, and loaded from there
+    /// before it is compiled. Each memory reserves only what it may grow to, so the pool's reservation is its
     /// slots times `reactor_memory_limit_bytes`.
     ///
     /// # Errors
@@ -47,14 +52,27 @@ impl WasmReactorExecutor {
             engine(REACTOR, most_memory_bytes, max_wasm_stack_bytes, Allocation::Pooled { slots, table_elements })?;
         let most_bundles = usize::try_from(settings.most_compiled_bundles).ok().and_then(NonZeroUsize::new);
 
-        Ok(Self { engine, modules: Modules::new(most_bundles.unwrap_or(NonZeroUsize::MIN)), most_memory_bytes })
+        Ok(Self {
+            engine,
+            modules: Modules::new(most_bundles.unwrap_or(NonZeroUsize::MIN)),
+            disk: DiskCache::named(&settings.cache_dir),
+            most_memory_bytes,
+        })
+    }
+
+    /// The engine it compiles with, and the directory it keeps what it compiles in, when it was given one: what a test
+    /// compiles beside it with, to read where a module came from.
+    #[cfg(test)]
+    pub(crate) fn compiler(&self) -> (&Engine, Option<&DiskCache>) {
+        (&self.engine, self.disk.as_ref())
     }
 }
 
 impl ReactorExecutor for WasmReactorExecutor {
     fn compile(&self, bundle_digest: Digest, bundle_wasm: &[u8]) -> Result<ReactorBundleCode, Str> {
-        let reactors =
-            self.modules.compiled(bundle_digest, bundle_wasm, |wasm| compile_reactors(&self.engine, wasm))?;
+        let reactors = self.modules.compiled(bundle_digest, bundle_wasm, |wasm| {
+            compile_reactors(&self.engine, self.disk.as_ref(), wasm).map(|(reactors, _)| reactors)
+        })?;
 
         Ok(ReactorBundleCode::new(WasmReactorBundle {
             engine: self.engine.clone(),
@@ -127,7 +145,7 @@ fn fault(Halt { reason, detail }: Halt) -> ReactorExecutionStep {
         HaltReason::OutOfFuel => ReactorFaultReason::OutOfFuel,
         HaltReason::OutOfMemory => ReactorFaultReason::OutOfMemory,
         HaltReason::Trapped => ReactorFaultReason::Trapped,
-        HaltReason::Failed => ReactorFaultReason::Failed,
+        HaltReason::Cancelled | HaltReason::Failed => ReactorFaultReason::Failed,
     };
 
     ReactorExecutionStep::Fault { reason, detail }

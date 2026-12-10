@@ -29,6 +29,7 @@ use calls_out::{Lending, calls_out};
 use instance::Instance;
 use replay::count;
 
+use crate::wasm::{DiskCache, compile, guest_engine};
 use aethereal_actor::records::{Born, Parent, TurnEnds};
 use aethereal_actor::section::{self, Made};
 use aethereal_actor::{
@@ -39,35 +40,30 @@ use aethereal_data::Digest;
 use aethereal_data::{Budget, KindId, KindName, SchemaNode, SchemaNodes, Str, to_bytes};
 use std::collections::HashMap;
 use std::mem;
+use std::path::PathBuf;
 use std::sync::{Arc, PoisonError, RwLock, Weak};
-use wasmtime::{InstancePre, Module};
+use wasmtime::{InstancePre, ProfilingStrategy};
 
 /// What runs guests' code with wasmtime: one compiler, for every blob, and the blobs it has compiled, by their ids,
 /// as the engine's [`Guests`] (ADR-0015).
+///
+/// Made [`with_cache_dir`](Self::with_cache_dir), it keeps each code it compiled in that directory and loads it from
+/// there before it compiles it, so the next process maps the guests it bundles rather than compiling them again; made
+/// by [`Default`], it touches no directory.
 pub struct Runtime {
     engine: wasmtime::Engine,
     codes: Arc<Codes>,
     /// Each code compiled, by its bytes' hash, so the same code put again, into this engine or another, is compiled
     /// once. Locked, as one runtime may serve several engines, each of which puts code between its own steps.
     compiled: RwLock<Compiles>,
-}
-
-/// The Wasmtime configuration shared by actor guests: disables GC infrastructure and proposals enabled by Cargo's
-/// `gc` feature (used only by Bloomery executors for WebAssembly exception handling).
-fn guest_config() -> wasmtime::Config {
-    let mut config = wasmtime::Config::new();
-    config.wasm_exceptions(false).wasm_gc(false).wasm_function_references(false).gc_support(false);
-
-    config
+    /// The directory code is kept compiled in across runtimes and launches, when it was given one: fixed as the
+    /// runtime is made.
+    disk: Option<DiskCache>,
 }
 
 impl Default for Runtime {
     fn default() -> Self {
-        let Ok(engine) = wasmtime::Engine::new(&guest_config()) else {
-            panic!("the actor guest runtime engine starts");
-        };
-
-        Self { engine, codes: Arc::default(), compiled: RwLock::default() }
+        Self::made(ProfilingStrategy::None, None)
     }
 }
 
@@ -142,13 +138,36 @@ impl Runtime {
     /// Panics when the runtime cannot be made so.
     #[must_use]
     pub fn profiled() -> Self {
-        let mut config = guest_config();
-        config.profiler(wasmtime::ProfilingStrategy::PerfMap);
-        let Ok(engine) = wasmtime::Engine::new(&config) else {
-            panic!("a runtime that names its code to a profiler is made");
+        Self::made(ProfilingStrategy::PerfMap, None)
+    }
+
+    /// A runtime as [`Default`] makes it, which also keeps each code it compiles in `dir`, the directory the host's
+    /// other executors keep theirs in, and loads it from there before it compiles it. Nothing the cache fails to read
+    /// or write fails a code, and the directory is made as the first code is written to it.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the runtime's engine cannot be made.
+    #[must_use]
+    pub fn with_cache_dir(dir: PathBuf) -> Self {
+        Self::made(ProfilingStrategy::None, Some(DiskCache::new(dir)))
+    }
+
+    /// A runtime on a guest engine that names its code to `profiler`, keeping what it compiles in `disk` when given one.
+    fn made(profiler: ProfilingStrategy, disk: Option<DiskCache>) -> Self {
+        let engine = match guest_engine(profiler) {
+            Ok(engine) => engine,
+            Err(error) => panic!("the actor guest runtime's engine starts: {error:#}"),
         };
 
-        Self { engine, codes: Arc::default(), compiled: RwLock::default() }
+        Self { engine, codes: Arc::default(), compiled: RwLock::default(), disk }
+    }
+
+    /// The engine it compiles with, and the directory it keeps what it compiles in, when it was given one: what a test
+    /// compiles beside it with, to read where a code came from.
+    #[cfg(test)]
+    fn compiler(&self) -> (&wasmtime::Engine, Option<&DiskCache>) {
+        (&self.engine, self.disk.as_ref())
     }
 
     /// Compiles `bytes` as guest code without taking it in under any blob id, reusing cached compiled code for the same
@@ -185,7 +204,7 @@ impl Runtime {
 
     /// Compiles `bytes` as guest code, and reads what it makes: refused when it is not fit to run.
     fn compile_module(&self, bytes: &[u8]) -> Result<(InstancePre<Lending>, Vec<Made>), Unfit> {
-        let module = Module::new(&self.engine, bytes)
+        let (module, _) = compile(&self.engine, self.disk.as_ref(), bytes)
             .map_err(|error| Unfit::Uncompiled(Str::from_args(format_args!("{error}"))))?;
         let section = declared_section(bytes).ok_or(Unfit::Undeclared)?;
         let mut budget = Budget::new(1 << 20);

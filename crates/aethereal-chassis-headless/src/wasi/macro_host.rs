@@ -1,5 +1,5 @@
 //! A run's macro host: Sabi's `/macro-host` device, mounted at the root of every run's tree, which runs each proc-macro
-//! program the module asks for natively, on the executor's own engine, rather than inside the module's own interpreter
+//! program the module asks for natively, on the executor's macro engine, rather than inside the module's own interpreter
 //! (ADR-0071).
 //!
 //! The module reaches it only through files of preview 1, opened at `/macro-host`, so it imports nothing else, and one
@@ -41,7 +41,7 @@ impl Shared {
         });
 
         WasmtimeMacroHost::new(MacroHostConfig {
-            engine: self.engine.clone(),
+            engine: self.macro_engine().clone(),
             load_module,
             memory_limit_bytes: Some(memory_limit_bytes),
             fuel_limit: run.bounds.fuel,
@@ -59,7 +59,7 @@ impl Shared {
             let sabi_contracts::Module(wasm) = sabi_contracts::unframe(framed)
                 .map_err(|error| text!("macro program {digest} is no framed module: {error:?}"))?;
 
-            module::program(&self.engine, self.disk.as_ref(), &wasm)
+            module::program(self.macro_engine(), self.disk.as_ref(), &wasm)
         })
     }
 }

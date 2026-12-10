@@ -3,7 +3,7 @@
 
 use super::Shared;
 use super::module::START;
-use crate::wasm::{HaltReason, Limiter, halt};
+use crate::wasm::{EpochCanceller, HaltReason, Limiter, arm_epoch, halt};
 use aethereal_data::{Str, text};
 use aethereal_wasi::{Exited, SharedBytes, Staged, StoreFile, Variable, WasiFaultReason, WasiOutcome, WasiRun};
 use sabi_wasi::{Content, Errno, Exit, Files, MACRO_HOST_PATH, Node, Reading, Wasi, WasmtimeMacroHost};
@@ -26,10 +26,15 @@ impl AsMut<Wasi<io::Empty, Captured, Captured>> for World {
     }
 }
 
-/// Runs `run` on an instance of `module`, made by `shared`'s engine, to its end, its memory at most the executor's
-/// bound whatever its bounds allow, as the engine reserves none larger, and the proc-macro programs it hands its macro
-/// host held to the same bounds.
-pub fn run(shared: &Arc<Shared>, module: &InstancePre<World>, run: &WasiRun) -> WasiOutcome {
+/// Runs `run` on an instance of `module`, made by `shared`'s engine, to its end, or until `canceller` cancels it, its
+/// memory at most the executor's bound whatever its bounds allow, as the engine reserves none larger, and the
+/// proc-macro programs it hands its macro host held to the same bounds.
+pub fn run(
+    shared: &Arc<Shared>,
+    module: &InstancePre<World>,
+    run: &WasiRun,
+    canceller: &EpochCanceller,
+) -> WasiOutcome {
     let memory_limit_bytes = shared.memory_limit_bytes(run.bounds.memory_limit_bytes);
     let macro_host = match shared.macro_host(run, memory_limit_bytes) {
         Ok(macro_host) => macro_host,
@@ -46,6 +51,9 @@ pub fn run(shared: &Arc<Shared>, module: &InstancePre<World>, run: &WasiRun) -> 
     wasi.set_env(run.env.iter().map(|Variable { name, value }| (name, value)));
     wasi.preopen("/", Files::ROOT);
     let mut store = Store::new(shared.engine(), World { wasi, limiter: Limiter::new(memory_limit_bytes) });
+    if arm_epoch(&mut store, canceller).is_err() {
+        return cancelled();
+    }
     store.limiter(|world| &mut world.limiter);
     // An unmetered run's engine compiled no fuel checks, and its store takes none.
     if let Some(fuel) = run.bounds.fuel
@@ -165,10 +173,15 @@ fn failed(store: &Store<World>, error: &wasmtime::Error, what: &str) -> (WasiFau
         HaltReason::OutOfFuel => WasiFaultReason::FuelExhausted,
         HaltReason::OutOfMemory => WasiFaultReason::MemoryLimitExceeded,
         HaltReason::Trapped => WasiFaultReason::Trapped,
-        HaltReason::Failed => WasiFaultReason::ExecutionFailed,
+        HaltReason::Cancelled | HaltReason::Failed => WasiFaultReason::ExecutionFailed,
     };
 
     (reason, halted.detail)
+}
+
+/// The outcome of a run cancelled before it ended: no job awaits it, but its thread delivers what it came to.
+pub fn cancelled() -> WasiOutcome {
+    fault(WasiFaultReason::ExecutionFailed, text!("the run was cancelled"))
 }
 
 /// The outcome of a run that did not finish for `reason`, saying `detail`.

@@ -6,6 +6,7 @@ use super::calls_out::{Checking, Lending, lending};
 use super::replay::{carried_pins, count, handed_mail, lying, one_turn, record};
 use super::{Code, NO_HANDLE};
 
+use crate::wasm::ride_epochs;
 use aethereal_actor::records::{
     self, Gone, Handed, HolderRecord, ItemHead, Kept, OutHead, PinRecord, Reread, Span, StoodRecord, TakenOver, Waited,
 };
@@ -175,6 +176,8 @@ impl Instance {
     /// Panics when the code cannot be instantiated, which its checks as it entered rule out.
     pub(super) fn load(code: &Code, read_limit: usize, number: u64) -> Self {
         let mut store = Store::new(code.module.module().engine(), Lending::Between);
+        // Nothing cancels a guest's instance yet: it runs on through every tick of its engine's epoch.
+        ride_epochs(&mut store);
         let Ok(instance) = code.module.instantiate(&mut store) else {
             panic!("guest code that entered is instantiated");
         };
