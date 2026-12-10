@@ -379,8 +379,10 @@ impl Guests for Runtime {
         let began = began.and_then(|began| held.take_holders(&began.1, &[me]).map(|()| began));
         held.holdings = holdings;
         // A child seated in another part than the one it began in is taken out, to be taken into its own part's
-        // instance on its first batch, as a child its guest spawned is.
-        let is_here = asked.seats_mut().is_own(me.seat);
+        // instance on its first batch, as a child its guest spawned is. A blocking child is taken out wherever it sits,
+        // into an instance of its own, apart from every part's (ADR-0072).
+        let is_in_part = asked.seats_mut().is_own(me.seat);
+        let is_here = is_in_part && !declared.is_blocking();
         let mut hosted = Hosted::beginning(me, path, above, table, asked, declared, keeping);
         let replayed = began.and_then(|(handle, wrote)| {
             let Instance { number, store, memory, actors, holdings, .. } = &mut *held;

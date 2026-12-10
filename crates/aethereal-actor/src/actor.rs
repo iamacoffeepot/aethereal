@@ -1,8 +1,8 @@
 //! An actor: the calls the engine makes of it (ADR-0009, ADR-0013).
 
 use crate::{
-    Actors, Beginning, Chain, ChildOf, Children, Closing, Declared, Depends, Due, Ending, Fault, HandledList, Holds,
-    Instances, Item, Puts, Seated, Seats, Spawns, Table, Tie, TurnMode, Turning, Within,
+    Actors, Beginning, Cancels, Chain, ChildOf, Children, Closing, Declared, Depends, Due, Ending, Fault, HandledList,
+    Holds, Instances, Item, Puts, Seated, Seats, Spawns, Table, Tie, TurnMode, Turning, Within,
 };
 use aethereal_data::{Decode, Encode, Kind};
 use alloc::boxed::Box;
@@ -139,6 +139,9 @@ pub struct Preparing<'a> {
     /// How many pieces of mail the actor had sent before the batch's first turn, and jobs it had run, which its turns
     /// count on from (ADR-0012, ADR-0018).
     sent: u64,
+    /// What asks the batch's turn to stop: a blocking turn's, and none for a sync batch, whose path never reads it
+    /// (ADR-0072).
+    cancel: Option<&'a dyn Cancels>,
 }
 
 /// What a batch's turns read of the engine, the seats their children are given, and where the blobs they put go,
@@ -165,7 +168,21 @@ impl<'a> Preparing<'a> {
     /// sent `sent` pieces of mail and jobs before it: for the engine.
     #[must_use]
     pub const fn new(batch: &'a dyn Batch, instances: &'a mut Instances, reads: Reads<'a>, sent: u64) -> Self {
-        Self { batch, instances, reads, sent }
+        Self { batch, instances, reads, sent, cancel: None }
+    }
+
+    /// The same preparing, of a blocking turn's batch of one, which `cancel` asks to stop (ADR-0072).
+    #[must_use]
+    pub const fn cancelled_by(self, cancel: &'a dyn Cancels) -> Self {
+        Self { cancel: Some(cancel), ..self }
+    }
+
+    /// What asks the batch's turn to stop: none for a sync batch. A host that runs the batch's code where it can stop it
+    /// apart from the code, as one that traps a guest's instance, registers that stop with it, and answers its code's
+    /// look at whether it was asked from it (ADR-0072).
+    #[must_use]
+    pub const fn cancels(&self) -> Option<&'a dyn Cancels> {
+        self.cancel
     }
 
     /// Shows `visit` each item of the batch, in the order their turns will be asked for.

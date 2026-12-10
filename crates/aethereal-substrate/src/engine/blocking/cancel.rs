@@ -1,6 +1,7 @@
 //! What asks a blocking turn to stop: a flag its code reads, and a hook a host that can stop the code apart from it
 //! registers, fired once as the flag is set (ADR-0072).
 
+use aethereal_actor::Cancels;
 use std::mem;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -70,10 +71,15 @@ impl CancelToken {
         }
         *held = Hook::Set(Box::new(hook));
     }
+}
 
-    /// The flag the turn's code reads.
-    pub(super) const fn flag(&self) -> &AtomicBool {
-        &self.cancelled
+impl Cancels for CancelToken {
+    fn is_cancelled(&self) -> bool {
+        Self::is_cancelled(self)
+    }
+
+    fn on_cancel(&self, hook: Box<dyn FnOnce() + Send>) {
+        Self::on_cancel(self, hook);
     }
 }
 

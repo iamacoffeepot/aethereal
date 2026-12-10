@@ -90,7 +90,7 @@ pub enum Upgrade {
 pub trait Moving {
     /// Whether it runs other code than `head`, the blob of its kind's head, and can still be run: an actor of an
     /// instance a trap dropped runs nothing more (ADR-0015).
-    fn is_behind(&self, head: BlobId, instances: &mut Instances) -> bool;
+    fn is_behind(&mut self, head: BlobId, instances: &mut Instances) -> bool;
 
     /// What it answers, asked in a call of its own whether to move.
     ///

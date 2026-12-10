@@ -6,9 +6,9 @@ use super::{Codes, Running};
 use aethereal_actor::records::{Other, Spawning, blob_at, refusal};
 use aethereal_actor::section::{self};
 use aethereal_actor::{
-    Above, Arena, Asked, Birth, BlobId, BlobType, Bytes, Children, Declared, Defers, Gift, Holds, Instances, Keeping,
-    Maker, Pinning, Proof, ProtocolId, Puts, Reads, Refused, Relying, Runs, SeatNumber, Seated, Seats, SenderType,
-    SentAs, StoodUp, Stored, Table, Was, take_loose_ticket,
+    Above, Arena, Asked, Birth, BlobId, BlobType, Bytes, Cancels, Children, Declared, Defers, Gift, Holds, Instances,
+    Keeping, Maker, Pinning, Proof, ProtocolId, Puts, Reads, Refused, Relying, Runs, SeatNumber, Seated, Seats,
+    SenderType, SentAs, StoodUp, Stored, Table, Was, take_loose_ticket,
 };
 use aethereal_data::Digest;
 use aethereal_data::{ActorId, ActorPath, KindName};
@@ -51,6 +51,9 @@ pub(super) struct Answering<'a> {
     /// The most bytes of buffers each actor keeps, which a child of other code begun for the call keeps its buffers
     /// under (ADR-0042).
     pub(super) most_kept_bytes: usize,
+    /// What asks the blocking turn the call runs to stop, which its guest's look at whether it was asked reads: none
+    /// for any other call, whose guest is answered that nothing asked (ADR-0072).
+    pub(super) cancels: Option<&'a dyn Cancels>,
     /// Encoded response bytes prepared by a variable-length read host call (`aethereal_recent_len`,
     /// `aethereal_engine_stats_len`) for the guest's immediately following `aethereal_reply_read` (ADR-0053).
     pub(super) reply: Vec<u8>,
@@ -157,8 +160,14 @@ impl<'a> Answering<'a> {
             stood,
             spawner,
             most_kept_bytes,
+            cancels: None,
             reply: Vec::new(),
         }
+    }
+
+    /// The same answering, for a blocking turn's call, which `cancels` asks to stop (ADR-0072).
+    pub(super) fn cancelled_by(self, cancels: Option<&'a dyn Cancels>) -> Self {
+        Self { cancels, ..self }
     }
 
     /// The type the sender of the `item`th item of the batch the call runs sent it as: none past the batch's last

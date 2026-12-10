@@ -12,12 +12,12 @@
 
 use super::{Chain, Logger, Turning};
 use crate::{
-    Above, Arena, Asked, Asking, Due, Ended, Fault, Instances, Item, Keeping, Mail, Mailed, Owed, Owes, PinSource,
-    Pinning, Puts, Runs, Seated, Seats, SenderType, Table, Tie, Tied, Unanswered, What, holders, pins,
+    Above, Arena, Asked, Asking, Batch, Cancels, Due, Ended, Fault, Holds, Instances, Item, Keeping, Mail, Mailed,
+    Owed, Owes, Peeked, PinSource, Pinning, Preparing, Puts, Reads, Runs, Seated, Seats, SenderType, Table, Tie, Tied,
+    Unanswered, What, holders, pins,
 };
 use aethereal_data::{ActorPath, KindId, Plain};
 use alloc::vec::Vec;
-use core::sync::atomic::AtomicBool;
 use std::panic::{self, AssertUnwindSafe};
 
 /// The kind every request a blocking actor is asked is held to be answered with, by the stand-in in its seat: the
@@ -73,8 +73,8 @@ enum Answering {
 }
 
 /// Where a blocking turn runs, apart from the steps: who the actor is and where it stands, the snapshot of the table
-/// it reads, what it keeps, how many pieces of mail it had sent, the flag its parent or its deadline sets to stop it,
-/// and the arena and puts its mail and blobs are written to (ADR-0072).
+/// it reads, what it keeps, the instances its code runs in, how many pieces of mail it had sent, what its parent or its
+/// deadline asks it to stop through, and the arena and puts its mail and blobs are written to (ADR-0072).
 pub struct Apart<'a> {
     pub me: Seated,
     pub path: &'a ActorPath,
@@ -82,8 +82,11 @@ pub struct Apart<'a> {
     /// A snapshot of the table as the step its item was handed in began: nothing of the live engine.
     pub table: &'a dyn Table,
     pub keeping: &'a mut Keeping,
+    /// The actor's own instances, kept with it from turn to turn: a guest's code runs in an instance of them that no
+    /// other actor shares, and that goes with the actor when it ends (ADR-0015).
+    pub instances: &'a mut Instances,
     pub sent: u64,
-    pub cancel: &'a AtomicBool,
+    pub cancel: &'a dyn Cancels,
     /// Which engine of the process the actor's blobs are pinned in.
     pub engine: u32,
     pub arena: Arena,
@@ -369,12 +372,14 @@ impl Relayed {
     /// (ADR-0072). The item's copy is let go of here, so what that changes of its pins comes back with the rest.
     #[must_use]
     pub fn turn(self, actor: &mut dyn Runs, apart: Apart<'_>) -> Landing {
-        let Apart { me, path, above, table, keeping, sent, cancel, engine, arena, puts, most_kept_bytes } = apart;
+        let Apart { me, path, above, table, keeping, instances, sent, cancel, engine, arena, puts, most_kept_bytes } =
+            apart;
         let Self { source, tie, .. } = self;
         let mut asked = Asked::writing(arena, Seats::default(), puts, most_kept_bytes);
         let ((ended, pins), holders) = holders::apart(|| {
             pins::apart(engine, || {
-                let ran = self.run(actor, (me, path, above, table, keeping, sent, cancel), &mut asked);
+                let lent = (keeping, instances, cancel);
+                let ran = self.run(actor, (me, path, above, table, sent), lent, &mut asked);
                 drop(self);
 
                 ran
@@ -384,25 +389,38 @@ impl Relayed {
         Landing { asked, ended, sent_before: sent, source, tie, pins, holders }
     }
 
-    /// Runs the turn of the item by `actor`, adding what it asks for to `asked`.
-    #[allow(clippy::type_complexity, reason = "the parts of an apart turn, taken apart once")]
+    /// Runs the turn of the item by `actor`, adding what it asks for to `asked`: shown it first as a batch of one when
+    /// it computes its turns ahead, as a guest's host does, lent the actor's own instances and what stops the turn.
     fn run(
         &self,
         actor: &mut dyn Runs,
-        (me, path, above, table, keeping, sent, cancel): (
-            Seated,
-            &ActorPath,
-            Above,
-            &dyn Table,
-            &mut Keeping,
-            u64,
-            &AtomicBool,
-        ),
+        (me, path, above, table, sent): (Seated, &ActorPath, Above, &dyn Table, u64),
+        (keeping, instances, cancel): (&mut Keeping, &mut Instances, &dyn Cancels),
         asked: &mut Asked,
     ) -> Exit {
         let Self { carried, source, chain, tie, due } = self;
-        let mut instances = Instances::default();
         let ran = panic::catch_unwind(AssertUnwindSafe(|| {
+            let pins;
+            let item = match carried {
+                Carried::Ended(ended) => Item::Ended(ended.clone()),
+                Carried::Mail { mail, answering } => {
+                    pins = PinSource::lying(&mail.bytes, &mail.pins);
+                    let sent = Mail::new(mail.kind, &mail.bytes, &pins, *source, mail.sender_type, *chain, mail.limit);
+                    match answering {
+                        Answering::Not => Item::Mail(sent),
+                        Answering::Answer(asking) => Item::Answer { mail: sent, asking },
+                        Answering::Unanswered(asking) => Item::Unanswered { mail: sent, asking },
+                    }
+                }
+            };
+            if actor.prepares() {
+                let batch = One { item: item.clone(), source: *source, chain: *chain, tie: *tie, due: *due };
+                let most_kept_bytes = asked.most_kept_bytes();
+                let (seats, puts, _, gifts) = asked.lent_gifts();
+                let holds = Holds { keeping: &mut *keeping, gifts };
+                let reads = Reads { table, made: &(), seats, puts, holds, most_kept_bytes };
+                actor.prepare(Preparing::new(&batch, &mut *instances, reads, sent).cancelled_by(cancel));
+            }
             let turning = Turning::new(
                 me,
                 path,
@@ -410,7 +428,7 @@ impl Relayed {
                 table,
                 &(),
                 asked,
-                &mut instances,
+                instances,
                 keeping.keeps(),
                 sent,
                 *source,
@@ -419,23 +437,28 @@ impl Relayed {
                 *due,
             )
             .cancelled_by(cancel);
-            match carried {
-                Carried::Ended(ended) => actor.turn(Item::Ended(ended.clone()), turning),
-                Carried::Mail { mail, answering } => {
-                    let pins = PinSource::lying(&mail.bytes, &mail.pins);
-                    let sent = Mail::new(mail.kind, &mail.bytes, &pins, *source, mail.sender_type, *chain, mail.limit);
-                    let item = match answering {
-                        Answering::Not => Item::Mail(sent),
-                        Answering::Answer(asking) => Item::Answer { mail: sent, asking },
-                        Answering::Unanswered(asking) => Item::Unanswered { mail: sent, asking },
-                    };
 
-                    actor.turn(item, turning)
-                }
-            }
+            actor.turn(item, turning)
         }));
 
         ran.map_or(Exit::Panicked, Exit::Returned)
+    }
+}
+
+/// The one item of a blocking turn, as an actor that computes its turns ahead is shown it: a batch of one (ADR-0015,
+/// ADR-0072).
+struct One<'a> {
+    item: Item<'a>,
+    source: Seated,
+    chain: Chain,
+    tie: Tie,
+    due: Due,
+}
+
+impl Batch for One<'_> {
+    fn each(&self, visit: &mut dyn FnMut(Peeked<'_>)) {
+        let Self { item, source, chain, tie, due } = self;
+        visit(Peeked { item: item.clone(), source: *source, chain: *chain, tie: *tie, due: *due });
     }
 }
 

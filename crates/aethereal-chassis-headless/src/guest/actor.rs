@@ -2,7 +2,7 @@
 
 use super::answering::{Answering, Given};
 use super::calls_out::{Checking, lending};
-use super::instance::Instance;
+use super::instance::{Instance, stoppable};
 use super::replay::{record, replay};
 use super::{NO_HANDLE, Running, absent};
 
@@ -168,7 +168,11 @@ impl Runs for Guest {
     /// batch was lent, and keeps what they asked for for [`Self::turn`] to hand back. The guest stops after a turn that
     /// fails or closes it, as the engine does. An actor taken out of the instance it began in, another part's, is
     /// first taken into this part's.
+    ///
+    /// A blocking turn's call is stopped apart from its code as the turn is asked to stop, its instance trapped at its
+    /// next look at its engine's epoch, and the turn fails for it (ADR-0072).
     fn prepare(&mut self, preparing: Preparing<'_>) {
+        let cancels = preparing.cancels();
         let (batch, instances, reads, sent) = preparing.hosted();
         // An actor a trap ended runs nothing more, though its ending is folded only once the step is.
         let is_lost = self.is_lost(instances);
@@ -200,10 +204,13 @@ impl Runs for Guest {
         let lending_with = (&holdings, &sent_as[..], StoodUp::NONE);
         // A batch's guest stands up its own children, whose types its host reads in the call's records.
         let (running, given, spawner) = (&self.running, &mut self.given, &mut NoDefers);
-        let mut answering = Answering::of(lent, &mut *instances, running, given, lending_with, spawner, self.me);
+        let mut answering =
+            Answering::of(lent, &mut *instances, running, given, lending_with, spawner, self.me).cancelled_by(cancels);
         let Instance { store, memory, turns, .. } = &mut *held;
-        let called = lending((store, *memory), &mut answering, |store| turns.call(store, (handle, items, len, sent)));
-        let wrote = called.map_err(|_| Broke::Trapped).and_then(|out| held.out_head(out));
+        let called = stoppable(store, cancels, |store| {
+            lending((store, *memory), &mut answering, |store| turns.call(store, (handle, items, len, sent)))
+        });
+        let wrote = called.and_then(|out| held.out_head(out));
         // The references a child taken out of the instance in the call holds go with it, so their pins are offered
         // to its turn before the call's own changes, which drop the instance's references to them, are taken in.
         let given = &mut self.given;
@@ -355,7 +362,7 @@ pub(super) struct Onto {
 }
 
 impl Moving for Guest {
-    fn is_behind(&self, head: BlobId, instances: &mut Instances) -> bool {
+    fn is_behind(&mut self, head: BlobId, instances: &mut Instances) -> bool {
         head != self.running.pin.id() && !self.is_lost(instances)
     }
 

@@ -25,6 +25,14 @@ struct Member {
     onto: &'static Declared,
 }
 
+impl Member {
+    /// Whether its new code runs its turns otherwise than its old code: sync where it was blocking, or blocking where it
+    /// was sync (ADR-0072).
+    const fn recolors(&self) -> bool {
+        self.was.is_blocking() != self.onto.is_blocking()
+    }
+}
+
 /// The guests of a publish's group, and whether what they are relied on for lets the group move.
 struct Gathered {
     /// Each guest behind the group's heads, sorted by kind, then by id.
@@ -110,6 +118,19 @@ impl Engine {
         let Gathered { members, checked } = self.group_of(publish);
         if members.is_empty() {
             self.heads.fold_records([heads::looked(publish, Became::Moved(Vec::new()))], &[]);
+            return;
+        }
+        // A sync guest sits in its seat, and a blocking one behind a stand-in that runs its turns apart from the steps:
+        // two ways of running that a move between steps does not turn one into the other (ADR-0072).
+        let recolored = members.iter().find(|member| member.recolors());
+        if let Some(&Member { me, onto, .. }) = recolored {
+            let (was, now) = if onto.is_blocking() {
+                ("sync", "blocking")
+            } else {
+                ("blocking", "sync")
+            };
+            let reason = format!("blocking mode changed: its new code is {now}, and it runs as {was}");
+            self.park(publish, &members, (me.id, onto.name().clone()), reason);
             return;
         }
         if let Checked::Unkept { guest, kind, unkept } = checked {

@@ -498,7 +498,10 @@ impl Engine {
             in_flight: Arc::new(()),
             waiting_jobs: VecDeque::new(),
             job_pins: Arc::new(SegQueue::new()),
-            blocking: blocking::Blocking::new(bell.clone()),
+            blocking: blocking::Blocking::new(
+                bell.clone(),
+                blocking::Carried { guests: Arc::new(NoGuests), links: Arc::default(), read_limit },
+            ),
             bell,
             deadlines: Deadlines::default(),
             alarm: Alarm::Unset,
@@ -562,6 +565,12 @@ impl Engine {
         for instances in &mut self.instances {
             *instances = Instances::new(Arc::clone(&self.guests), Arc::clone(&self.links), self.read_limit);
         }
+        let carried = blocking::Carried {
+            guests: Arc::clone(&self.guests),
+            links: Arc::clone(&self.links),
+            read_limit: self.read_limit,
+        };
+        self.blocking.carry(carried);
     }
 
     /// The table of actors, as of the last step.

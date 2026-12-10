@@ -20,7 +20,9 @@ pub use work::BlockingWork;
 use super::wake::Bell;
 use super::{Engine, Holding, ROOTS, parity};
 use crate::lives;
-use aethereal_actor::{Due, InFlightBlocking, MailId, Mailed, Puts, Seated, Tie, Time, WaitingAsk, pins};
+use aethereal_actor::{
+    Due, Guests, InFlightBlocking, Instances, Links, MailId, Mailed, Puts, Seated, Tie, Time, WaitingAsk, pins,
+};
 use aethereal_data::{ActorPath, KindId, Plain};
 use crossbeam_queue::SegQueue;
 use std::any::Any;
@@ -74,6 +76,16 @@ pub(in crate::engine) struct BlockingShard {
     puts: SegQueue<Puts>,
     /// What wakes the host once a turn has run (ADR-0018).
     bell: Bell,
+    /// What each blocking actor's own instances carry, as each part's do: the engine's guests' code, the native types it
+    /// keeps, and its read limit (ADR-0015).
+    carried: Carried,
+}
+
+/// What the instances of a blocking actor carry, as each part's do (ADR-0015).
+pub(in crate::engine) struct Carried {
+    pub(in crate::engine) guests: Arc<dyn Guests>,
+    pub(in crate::engine) links: Arc<Links>,
+    pub(in crate::engine) read_limit: usize,
 }
 
 impl BlockingShard {
@@ -91,6 +103,14 @@ impl BlockingShard {
     /// Puts a blocking turn wrote through, emptied, for another to take.
     fn give_back(&self, puts: Puts) {
         self.puts.push(puts);
+    }
+
+    /// Instances of a blocking actor's own, with nothing loaded yet: what its code runs in from turn to turn, apart
+    /// from every part's (ADR-0015, ADR-0072).
+    fn instances(&self) -> Instances {
+        let Carried { guests, links, read_limit } = &self.carried;
+
+        Instances::new(Arc::clone(guests), Arc::clone(links), *read_limit)
     }
 }
 
@@ -135,8 +155,9 @@ const LAST_WRITER: usize = (1 << 16) - 2;
 impl Blocking {
     /// A blocking shard that wakes the host through `bell`, whose turns wait for a test to pump them until the host
     /// sets a runner.
-    pub(super) fn new(bell: Bell) -> Self {
-        let shard = BlockingShard { leaving: SegQueue::new(), done: SegQueue::new(), puts: SegQueue::new(), bell };
+    pub(super) fn new(bell: Bell, carried: Carried) -> Self {
+        let shard =
+            BlockingShard { leaving: SegQueue::new(), done: SegQueue::new(), puts: SegQueue::new(), bell, carried };
 
         Self {
             shard: Arc::new(shard),
@@ -151,6 +172,15 @@ impl Blocking {
     /// What its stand-ins hand their turns out through.
     pub(super) const fn shard(&self) -> &Arc<BlockingShard> {
         &self.shard
+    }
+
+    /// The same shard, whose blocking actors' instances carry `carried` from now on: set as the engine is made, before
+    /// any actor, as each part's instances are (ADR-0015).
+    pub(super) fn carry(&mut self, carried: Carried) {
+        let bell = self.shard.bell.clone();
+        let shard =
+            BlockingShard { leaving: SegQueue::new(), done: SegQueue::new(), puts: SegQueue::new(), bell, carried };
+        self.shard = Arc::new(shard);
     }
 
     /// The puts of a writer free for a blocking turn, in the engine numbered `engine`: none while every writer is in
