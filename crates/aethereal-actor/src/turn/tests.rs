@@ -6,7 +6,7 @@ use crate::Actor;
 use crate::PinSource;
 use crate::decoded::Refs;
 use crate::records::Staging;
-use crate::{ActorsWriter, Code, Mailed, Runs, SeatNumber, SentAs, Written};
+use crate::{ActorsWriter, Code, Mailed, Runs, SeatNumber, SentAs, SyncTurn, Written};
 use crate::{
     Anyone, Anywhere, Beginning, Claim, Claimed, Ended, Ending, Fault, Hosted, How, Item, Itself, Keeping, Kept, Mail,
     MailId, NotHeld, Payload, Resource, Subscribers, Tick, Unspawned, actor, child, parent, path, protocol,
@@ -259,7 +259,7 @@ const CHAIN: Chain = Chain { root: MailId { sender: ME.id, count: 1 }, depth: 1 
 
 /// The turn of the actor of type `Me` that `me` names, at `path`, reading `table` and adding to `asked`, handling a
 /// poke from `source`.
-fn opened<'a, Me: Actor>(
+fn opened<'a, Me: Actor<Mode = SyncTurn>>(
     me: Seated,
     path: &'a ActorPath,
     above: Above,

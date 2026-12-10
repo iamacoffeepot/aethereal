@@ -85,7 +85,7 @@ pub trait Answering: Sized {
     /// # Errors
     ///
     /// Why the answer could not be written, or that the request was held or answered already.
-    fn send<Me, F: Guard<Me>>(self, doing: &mut Doing<'_, Me, F>, token: Token) -> Result<(), EncodeError>;
+    fn send<Me, F: Guard<Me>, M>(self, doing: &mut Doing<'_, Me, F, M>, token: Token) -> Result<(), EncodeError>;
 }
 
 /// What a kind is answered with: no kind, `()`, or one kind, `(A,)` (ADR-0017). A request is answered with one kind, so
@@ -97,7 +97,7 @@ pub trait Answers: Kinds + sealed::Sealed {
     /// # Errors
     ///
     /// As [`Answering::send`].
-    fn send<Me, F: Guard<Me>>(self, doing: &mut Doing<'_, Me, F>, token: Token) -> Result<(), EncodeError>;
+    fn send<Me, F: Guard<Me>, M>(self, doing: &mut Doing<'_, Me, F, M>, token: Token) -> Result<(), EncodeError>;
 }
 
 /// What only this crate makes: the proof that an answer is sent by the engine, as its handler returns.
@@ -117,7 +117,7 @@ where
     type Answers = R::Kinds;
 
     #[inline]
-    fn send<Me, F: Guard<Me>>(self, doing: &mut Doing<'_, Me, F>, token: Token) -> Result<(), EncodeError> {
+    fn send<Me, F: Guard<Me>, M>(self, doing: &mut Doing<'_, Me, F, M>, token: Token) -> Result<(), EncodeError> {
         self.into_kinds().send(doing, token)
     }
 }
@@ -127,7 +127,7 @@ impl<A: Kind + Encode<Actors>> Answering for Later<A> {
 
     /// The answer is sent later, through the hold that made it.
     #[inline]
-    fn send<Me, F: Guard<Me>>(self, _: &mut Doing<'_, Me, F>, _: Token) -> Result<(), EncodeError> {
+    fn send<Me, F: Guard<Me>, M>(self, _: &mut Doing<'_, Me, F, M>, _: Token) -> Result<(), EncodeError> {
         Ok(())
     }
 }
@@ -136,7 +136,7 @@ impl<A: Kind + Encode<Actors>> Answering for Reply<A> {
     type Answers = (A,);
 
     #[inline]
-    fn send<Me, F: Guard<Me>>(self, doing: &mut Doing<'_, Me, F>, token: Token) -> Result<(), EncodeError> {
+    fn send<Me, F: Guard<Me>, M>(self, doing: &mut Doing<'_, Me, F, M>, token: Token) -> Result<(), EncodeError> {
         match self {
             Self::Now(answer) => (answer,).send(doing, token),
             Self::Later(_) => Ok(()),
@@ -146,14 +146,14 @@ impl<A: Kind + Encode<Actors>> Answering for Reply<A> {
 
 impl Answers for () {
     #[inline]
-    fn send<Me, F: Guard<Me>>(self, _: &mut Doing<'_, Me, F>, _: Token) -> Result<(), EncodeError> {
+    fn send<Me, F: Guard<Me>, M>(self, _: &mut Doing<'_, Me, F, M>, _: Token) -> Result<(), EncodeError> {
         Ok(())
     }
 }
 
 impl<A: Kind + Encode<Actors>> Answers for (A,) {
     #[inline]
-    fn send<Me, F: Guard<Me>>(self, doing: &mut Doing<'_, Me, F>, _: Token) -> Result<(), EncodeError> {
+    fn send<Me, F: Guard<Me>, M>(self, doing: &mut Doing<'_, Me, F, M>, _: Token) -> Result<(), EncodeError> {
         doing.answer_now(&self.0)
     }
 }

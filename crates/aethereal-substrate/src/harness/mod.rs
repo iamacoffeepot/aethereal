@@ -616,6 +616,21 @@ impl<H: Steps> Harness<H> {
         self.host.engine().state(actor.seated()).ok_or(Unheard::NoState)
     }
 
+    /// Runs the first blocking turn waiting for a pump on this thread, for the next step's bring to fold it in:
+    /// answers whether there was one (ADR-0072).
+    pub fn pump_one_blocking(&mut self) -> bool {
+        self.host.engine().pump_one_blocking()
+    }
+
+    /// Steps until the engine has nothing to run, then runs every blocking turn waiting for a pump on this thread and
+    /// steps again, until no turn waits: what an engine with an idle crew comes to (ADR-0072).
+    pub fn settle_blocking(&mut self) {
+        self.settle();
+        while self.host.engine().pump_blocking() > 0 {
+            self.settle();
+        }
+    }
+
     /// Steps until the engine has nothing to run.
     pub fn settle(&mut self) {
         self.step();

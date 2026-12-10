@@ -13,7 +13,7 @@ use quote::quote;
 pub fn emit(block: &Block, options: &Options) -> TokenStream {
     let Block { attrs, generics, self_ty, begin, end, handlers, .. } = block;
     let (impl_generics, _, where_clause) = generics.split_for_impl();
-    let Options { key, parent, depends, spawns, library, run } = options;
+    let Options { key, parent, depends, spawns, library, run, color } = options;
     let gate = run.gate();
 
     let listed: Vec<TokenStream> = handlers.iter().map(Handler::listed).collect();
@@ -25,6 +25,7 @@ pub fn emit(block: &Block, options: &Options) -> TokenStream {
         }
     };
     let spawns = lists::types(spawns, generics);
+    let (mode, deadline) = (color.mode(), color.deadline());
     let config = &begin.config;
     let begin = as_trait_method(&begin.method, "begin");
     let end = match end {
@@ -56,6 +57,10 @@ pub fn emit(block: &Block, options: &Options) -> TokenStream {
             type Handles = #handles;
             type Depends = #depends;
             type Spawns = #spawns;
+            type Mode = #mode;
+
+            const DEADLINE_NANOS: ::core::option::Option<u64> = #deadline;
+
 
             #begin
 

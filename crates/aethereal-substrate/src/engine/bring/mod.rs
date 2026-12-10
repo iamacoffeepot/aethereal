@@ -238,6 +238,7 @@ impl Engine {
     /// or that cannot be written as mail, is dropped and recorded in the owner's log.
     pub fn bring(&mut self) {
         self.bring_jobs();
+        self.bring_blocking();
         // The jobs that finished since the last bring left room for those waiting.
         self.start_waiting();
         // Most engines have no source.

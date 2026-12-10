@@ -1275,7 +1275,14 @@ macro_rules! delegate_seat_common {
         pub const fn path(&self) -> &ActorPath {
             self.seat.path
         }
+    };
+}
+pub(super) use delegate_seat_common;
 
+/// Delegates the reads of the live table, `resolve` and `cast`, of a sync turn's `Doing`, `Beginning`, and `Ending` to
+/// `self.seat`: what a blocking turn, run on a snapshot apart from the steps, has not (ADR-0072).
+macro_rules! delegate_seat_lookup {
+    () => {
         /// A reference to the live actor `path` names, as of the step's start.
         #[must_use]
         pub fn resolve(&self, path: &ActorPath) -> Option<ErasedActorRef> {
@@ -1292,4 +1299,4 @@ macro_rules! delegate_seat_common {
         }
     };
 }
-pub(super) use delegate_seat_common;
+pub(super) use delegate_seat_lookup;

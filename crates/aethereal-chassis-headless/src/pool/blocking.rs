@@ -21,6 +21,20 @@ const SPIN_NANOS: u64 = 50_000;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct GroupHint(usize);
 
+impl GroupHint {
+    /// The group numbered `group`, counted round the crew's groups as work is handed to it.
+    #[must_use]
+    pub const fn new(group: usize) -> Self {
+        Self(group)
+    }
+
+    /// The number of the group.
+    #[must_use]
+    pub const fn group(self) -> usize {
+        self.0
+    }
+}
+
 /// Threads that run blocking work `W`, in groups by the cache their cores share, waking a parked thread whenever one
 /// is.
 ///
@@ -181,7 +195,6 @@ impl<W: Send + 'static> BlockingCrew<W> {
 
     /// Hands `work` to the group `hint`, as when it reads what work that ran there left in its cache, and wakes one of
     /// that group's threads if any is parked, or else another group's.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the jobs hand their work out round the groups, unhinted"))]
     pub fn submit_near(&self, hint: GroupHint, work: W) {
         self.shared.hand(hint.0 % self.shared.groups.len(), work);
     }

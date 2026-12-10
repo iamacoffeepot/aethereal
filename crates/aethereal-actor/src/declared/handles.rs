@@ -270,6 +270,7 @@ pub trait Takes<K: Kind>: ChildOf + Carries<K> {
 /// #     type Handles = (WhichTile,);
 /// #     type Depends = ();
 /// #     type Spawns = ();
+/// #     type Mode = aethereal_actor::SyncTurn;
 /// #
 /// #     fn begin(board: Board, _: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
 /// #         Ok(board)
@@ -308,13 +309,21 @@ pub trait Handles<K: Kind>: Actor + Takes<K> {
 
     /// Handles one piece of mail: a turn of its own, which holds the sender its guard checked. It returns its answer,
     /// which the engine sends.
-    fn handle(&mut self, mail: K, turn: &mut Turn<'_, Self, <Self as Takes<K>>::From>) -> Result<Self::Returns, Fault>;
+    fn handle(
+        &mut self,
+        mail: K,
+        turn: &mut Turn<'_, Self, <Self as Takes<K>>::From, <Self as Actor>::Mode>,
+    ) -> Result<Self::Returns, Fault>;
 
     /// Mail of `K` from a sender `From` refused: by default [`Refusal::Logged`], logged, naming the sender and the type
     /// it sent `K` as, a request answered [`Unanswered::Unreadable`](crate::Unanswered::Unreadable), and other mail
     /// dropped; or an answer in the handler's form, [`Refusal::Answers`], which the engine sends as it sends the
     /// handler's. Its turn holds the sender as an [`ErasedActorRef`], as the guard checked nothing to hand on.
-    fn refused(&mut self, _mail: K, _turn: &mut Turn<'_, Self>) -> Result<Refusal<Self::Returns>, Fault> {
+    fn refused(
+        &mut self,
+        _mail: K,
+        _turn: &mut Turn<'_, Self, Anyone, <Self as Actor>::Mode>,
+    ) -> Result<Refusal<Self::Returns>, Fault> {
         Ok(Refusal::Logged)
     }
 }
@@ -323,7 +332,11 @@ pub trait Handles<K: Kind>: Actor + Takes<K> {
 /// ADR-0058). No sender chooses these, so none has a guard.
 pub trait Receives<H: Received>: Actor {
     /// Handles one item: a turn of its own.
-    fn handle(&mut self, item: H::Item<'_>, turn: &mut Turn<'_, Self>) -> Result<(), Fault>;
+    fn handle(
+        &mut self,
+        item: H::Item<'_>,
+        turn: &mut Turn<'_, Self, Anyone, <Self as Actor>::Mode>,
+    ) -> Result<(), Fault>;
 }
 
 /// Mail of any kind its receiver does not list: the receiver's fallback, which is handed the mail as it came

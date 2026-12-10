@@ -2,6 +2,7 @@
 
 #[cfg(feature = "std")]
 use crate::LiveGuest;
+use crate::Stored;
 #[cfg(feature = "std")]
 use crate::blob::handed_index;
 use crate::decoded::Refs;
@@ -20,6 +21,8 @@ use aethereal_data::{
     Writer, read_text,
 };
 use alloc::string::String;
+#[cfg(feature = "std")]
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 #[cfg(not(feature = "std"))]
 use core::marker::PhantomData;
@@ -86,10 +89,18 @@ pub trait Table {
     fn child_seat(&self, id: ActorId) -> Option<SeatNumber>;
 
     /// What the blob `id` names holds, bytes or text, when the store held it as the step began (ADR-0014, ADR-0062).
-    fn blob(&self, id: BlobId) -> Option<&crate::Stored>;
+    fn blob(&self, id: BlobId) -> Option<&Stored>;
 
     /// The hash the store kept for the blob `id` names as the step began, when it held one.
     fn blob_hash(&self, id: BlobId) -> Option<Digest>;
+
+    /// What the blob `id` names holds, shared rather than borrowed, with its hash when one is kept: for a blocking
+    /// turn's snapshot, which holds what its item refers to while the steps go on without it (ADR-0014, ADR-0072).
+    /// Nothing by default, and for a blob put in the step that has not been taken in yet.
+    #[cfg(feature = "std")]
+    fn shared(&self, _id: BlobId) -> Option<(Arc<Stored>, Option<Digest>)> {
+        None
+    }
 
     /// A pin on the head of the kind `kind`, as the heads view stood when the step began: the blob last published for
     /// it, which a spawn from the head is made from. Nothing when no code has been published for it (ADR-0054).

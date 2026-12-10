@@ -1,6 +1,7 @@
 //! The children a step's turns stood up, seated where their seats lie when the part is folded (ADR-0011).
 
 use super::ask::Waiting;
+use super::blocking::{BlockingShard, Relay};
 use super::debts::Debts;
 use super::due::Expiring;
 use super::made::Made;
@@ -9,6 +10,7 @@ use crate::BySeat;
 use aethereal_actor::{Above, Asked, Keeping, Runs, Seated, Stood};
 use aethereal_data::{ActorId, ActorPath};
 use std::mem;
+use std::sync::Arc;
 
 /// What one child a turn stood up asks of a part: to be seated in it, or to be noted in its parent's seat there.
 pub(super) enum Birth {
@@ -72,12 +74,17 @@ impl Births {
 
 /// Folds one writer's births for a part, in the order the writer put them, into its seats and actors, leaves the
 /// bucket empty, with its room, and answers with how many children it seated.
-pub(super) fn seat_all(seating: &mut Seating, actors: &mut BySeat<Held>, bucket: &mut Vec<Birth>) -> usize {
+pub(super) fn seat_all(
+    seating: &mut Seating,
+    actors: &mut BySeat<Held>,
+    bucket: &mut Vec<Birth>,
+    blocking: &Arc<BlockingShard>,
+) -> usize {
     let mut seated = 0;
     for birth in bucket.drain(..) {
         match birth {
             Birth::Child { me, path, above, actor, keeping, waiting } => {
-                sit(seating, actors, me, path, above, actor, keeping, waiting);
+                sit(seating, actors, (me, path, above), (actor, keeping, waiting), blocking);
                 seated += 1;
             }
             Birth::Made { parent, child } => note(seating, parent, child),
@@ -88,19 +95,21 @@ pub(super) fn seat_all(seating: &mut Seating, actors: &mut BySeat<Held>, bucket:
 }
 
 /// Seats the actor `me` names, at `path`, under `above`, in its part's `seating` and `actors`, with what it keeps and
-/// the requests it waits on.
-#[allow(clippy::too_many_arguments, reason = "what a seat is made of, each its own")]
+/// the requests it waits on. A blocking actor is seated behind a stand-in that hands its turns out through `blocking`
+/// (ADR-0072).
 pub(super) fn sit(
     seating: &mut Seating,
     actors: &mut BySeat<Held>,
-    me: Seated,
-    path: ActorPath,
-    above: Above,
-    actor: Box<dyn Runs>,
-    keeping: Keeping,
-    waiting: Waiting,
+    (me, path, above): (Seated, ActorPath, Above),
+    (actor, keeping, waiting): (Box<dyn Runs>, Keeping, Waiting),
+    blocking: &Arc<BlockingShard>,
 ) {
     let kind = actor.declared().id();
+    let actor: Box<dyn Runs> = if actor.declared().is_blocking() {
+        Box::new(Relay::seat(actor, (me, &path, above), blocking))
+    } else {
+        actor
+    };
     let prepares = actor.prepares();
     seating.seated.insert(me, Sitting { path, above, kind, made: Made::none(), prepares });
     actors.insert(me, Held { actor: Holding::Here(actor), keeping, waiting, debts: Debts::default() });

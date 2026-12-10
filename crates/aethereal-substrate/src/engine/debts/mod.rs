@@ -150,6 +150,16 @@ impl Debts {
         owing.debts.get(&request_id(asker, request)).is_some_and(|debt| debt.asker == asker)
     }
 
+    /// Each debt it owes, in the order its map holds them (ADR-0072).
+    pub(super) fn each(&self) -> impl Iterator<Item = &Debt> + '_ {
+        let owing = match &self.held {
+            Holds::Owes(owing) => Some(owing.debts.values()),
+            Holds::Never => None,
+        };
+
+        owing.into_iter().flatten()
+    }
+
     /// Takes every debt still owed: for an actor that has ended, whose askers are each told so.
     pub(super) fn take_all(&mut self) -> Vec<Debt> {
         match mem::take(&mut self.held) {

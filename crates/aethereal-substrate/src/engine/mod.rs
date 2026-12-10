@@ -3,6 +3,8 @@
 mod ask;
 mod batch;
 mod birth;
+mod blocking;
+pub use blocking::{BlockingRunner, BlockingWork, CancelToken, DeadlinePassed, InlineBlocking, MOST_BLOCKING_INBOX};
 mod bring;
 mod buffers;
 mod costs;
@@ -221,6 +223,9 @@ pub struct Engine {
     deadlines: Deadlines,
     /// The wake the engine has asked of its host for the earliest of them (ADR-0041).
     alarm: Alarm,
+    /// Its blocking actors' turns: what runs them apart from the steps, and those in flight (ADR-0072). Before its
+    /// number, so each turn in flight is asked to stop before what it pins is forgotten.
+    blocking: blocking::Blocking,
     /// Which engine of the process this is, in the id of each blob it holds. Last, so what the engine's actors held
     /// is let go of before the engine is forgotten.
     number: Number,
@@ -431,6 +436,7 @@ impl Engine {
     fn empty(parts: NonZeroUsize, read_limit: usize, mail_bytes: usize, blob_bytes: usize, hops: usize) -> Self {
         let parts = rounded(parts);
         let number = Number::next();
+        let bell = wake::Bell::new();
 
         Self {
             table: ActorTable::new(parts),
@@ -492,7 +498,8 @@ impl Engine {
             in_flight: Arc::new(()),
             waiting_jobs: VecDeque::new(),
             job_pins: Arc::new(SegQueue::new()),
-            bell: wake::Bell::new(),
+            blocking: blocking::Blocking::new(bell.clone()),
+            bell,
             deadlines: Deadlines::default(),
             alarm: Alarm::Unset,
             number,

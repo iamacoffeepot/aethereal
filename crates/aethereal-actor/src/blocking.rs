@@ -1,0 +1,41 @@
+//! What the engine shows of its blocking actors between steps: each turn in flight, and each request an actor waits
+//! on another for, the edges of the graph of who waits on whom (ADR-0072).
+//!
+//! Both are plain values read off the engine, for a tool or a test to attribute a stall or a cascade of failures to
+//! where it began; nothing an actor's turn reads.
+
+use crate::{Seated, Time};
+use aethereal_data::ActorPath;
+
+/// A blocking actor's turn in flight, as the engine sees it between steps (ADR-0072).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InFlightBlocking {
+    /// Where the actor stands.
+    pub actor: ActorPath,
+    /// The actor, and the seat it sits in.
+    pub seat: Seated,
+    /// The time of the step its turn left in.
+    pub started_at: Time,
+    /// How long it has been in flight, as of the last step's time.
+    pub elapsed_nanos: u64,
+    /// When the engine asks it to stop and ends it: none for a type that sets no deadline.
+    pub deadline: Option<Time>,
+    /// How many items wait for it behind the turn in flight.
+    pub inbox_depth: usize,
+    /// Whether it has been asked to stop: by its parent, or by its deadline.
+    pub cancelled: bool,
+}
+
+/// A request one actor waits on another to answer, which the other holds: one edge of the graph of who waits on whom
+/// (ADR-0017, ADR-0072).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitingAsk {
+    /// Where the asker stands.
+    pub asker: ActorPath,
+    /// Where the actor that holds the request stands.
+    pub target: ActorPath,
+    /// The asker's count of the request, which with the asker names it.
+    pub request: u64,
+    /// The actor that holds it, and its seat.
+    pub held_by: Seated,
+}

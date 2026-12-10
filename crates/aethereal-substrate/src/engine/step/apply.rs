@@ -38,7 +38,8 @@ impl Engine {
             let rows = &mut self.lists[self.writing.clone()];
             for row in rows.iter_mut() {
                 let bucket = row.routes.births.bucket_mut(part);
-                let born = birth::seat_all(&mut self.seating[part], &mut self.actors[part], bucket);
+                let born =
+                    birth::seat_all(&mut self.seating[part], &mut self.actors[part], bucket, self.blocking.shard());
                 self.seated[part] += born;
                 self.actors_seated += born;
             }
@@ -65,6 +66,7 @@ impl Engine {
         self.hand_on(forward);
         self.move_groups();
         self.start_waiting();
+        self.dispatch_blocking();
         self.arm();
         self.advance();
     }
@@ -136,7 +138,12 @@ impl Engine {
     /// The engine as the step's workers read it while they fold.
     #[must_use]
     pub fn folding(&self) -> Folding<'_> {
-        Folding { costs: &self.costs, slice: self.slice, written: &self.arenas[parity(self.step)] }
+        Folding {
+            costs: &self.costs,
+            slice: self.slice,
+            written: &self.arenas[parity(self.step)],
+            blocking: self.blocking.shard(),
+        }
     }
 
     /// Ends a step: puts back every part the workers folded, and puts the endings their watches handed on in the
@@ -159,6 +166,7 @@ impl Engine {
         self.hand_on(forward);
         self.move_groups();
         self.start_waiting();
+        self.dispatch_blocking();
         self.arm();
         self.advance();
     }
@@ -313,7 +321,14 @@ impl Engine {
         let part = self.part(me.seat);
         self.seated[part] += 1;
         self.actors_seated += 1;
-        birth::sit(&mut self.seating[part], &mut self.actors[part], me, path, above, actor, keeping, waiting);
+        let shard = self.blocking.shard();
+        birth::sit(
+            &mut self.seating[part],
+            &mut self.actors[part],
+            (me, path, above),
+            (actor, keeping, waiting),
+            shard,
+        );
         if let Above::Actor(parent, _) = above {
             let parent_part = self.part(parent.seat);
             birth::note(&mut self.seating[parent_part], parent, me.id);

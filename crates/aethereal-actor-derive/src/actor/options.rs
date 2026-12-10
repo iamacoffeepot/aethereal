@@ -8,7 +8,7 @@ use syn::meta::{self, ParseNestedMeta};
 use syn::parse::Parser;
 use syn::punctuated::Punctuated;
 use syn::token::Paren;
-use syn::{LitStr, Path, Token, Type, parenthesized, parse_quote};
+use syn::{LitInt, LitStr, Path, Token, Type, parenthesized, parse_quote};
 
 /// The options of an actor block, each its default when left out.
 pub struct Options {
@@ -24,6 +24,35 @@ pub struct Options {
     pub library: Library,
     /// The builds that run it.
     pub run: Run,
+    /// Where its turns run: inside the steps, or apart from them (ADR-0072).
+    pub color: Color,
+}
+
+/// Where an actor's turns run (ADR-0072).
+pub enum Color {
+    /// Inside the steps: a sync actor, the default.
+    Sync,
+    /// Apart from the steps, `#[actor(blocking)]`, each turn ended past `deadline_nanos` when `deadline_millis = …`
+    /// sets one.
+    Blocking { deadline_nanos: Option<u64> },
+}
+
+impl Color {
+    /// The type of its turns' color.
+    pub fn mode(&self) -> TokenStream {
+        match self {
+            Self::Sync => quote!(::aethereal_actor::SyncTurn),
+            Self::Blocking { .. } => quote!(::aethereal_actor::Blocking),
+        }
+    }
+
+    /// The actor's deadline, as `DEADLINE_NANOS` is written: none for a sync actor, or a blocking one that sets none.
+    pub fn deadline(&self) -> TokenStream {
+        match self {
+            Self::Blocking { deadline_nanos: Some(nanos) } => quote!(::core::option::Option::Some(#nanos)),
+            Self::Sync | Self::Blocking { deadline_nanos: None } => quote!(::core::option::Option::None),
+        }
+    }
 }
 
 /// The builds that run an actor, beside those that only address it.
@@ -61,6 +90,8 @@ enum Written {
     Spawns(Vec<Type>),
     With(Path),
     Run(LitStr),
+    Blocking,
+    Deadline(LitInt),
 }
 
 impl Written {
@@ -84,9 +115,16 @@ impl Written {
         if meta.path.is_ident("run") {
             return Ok(Self::Run(feature(meta)?));
         }
+        if meta.path.is_ident("blocking") {
+            return Ok(Self::Blocking);
+        }
+        if meta.path.is_ident("deadline_millis") {
+            return Ok(Self::Deadline(meta.value()?.parse()?));
+        }
 
         Err(meta.error(
-            "`#[actor]` takes `key = K`, `parent = P`, `depends(…)`, `spawns(…)`, `with(…)`, and `run(with = \"…\")`",
+            "`#[actor]` takes `key = K`, `parent = P`, `depends(…)`, `spawns(…)`, `with(…)`, `run(with = \"…\")`, \
+             `blocking`, and `deadline_millis = N`",
         ))
     }
 
@@ -118,20 +156,68 @@ impl Options {
             spawns: Vec::new(),
             library: Library::Own,
             run: Run::Always,
+            color: Color::Sync,
         };
+        let mut is_blocking = false;
+        let mut deadline = None;
+        let mut spawns = None;
         for option in written {
             match option {
                 Written::Key(key) => options.key = key,
                 Written::Parent(parent) => options.parent = parent,
                 Written::Depends(depends) => options.depends = depends,
-                Written::Spawns(spawns) => options.spawns = spawns,
+                Written::Spawns(listed) => {
+                    spawns = listed.first().cloned();
+                    options.spawns = listed;
+                }
                 Written::With(library) => options.library = Library::With(library),
                 Written::Run(feature) => options.run = Run::With(feature),
+                Written::Blocking => is_blocking = true,
+                Written::Deadline(millis) => deadline = Some(millis),
             }
         }
+        options.color = color(is_blocking, deadline.as_ref(), spawns.as_ref())?;
 
         Ok(options)
     }
+}
+
+/// Where an actor's turns run, as `blocking` and `deadline_millis` say, refusing what a blocking actor cannot do: a
+/// spawn, `spawned`, which reads the live table beside the steps, and a deadline on a sync actor, whose turns the steps
+/// time (ADR-0072).
+fn color(is_blocking: bool, deadline: Option<&LitInt>, spawned: Option<&Type>) -> syn::Result<Color> {
+    if !is_blocking {
+        if let Some(deadline) = deadline {
+            let message = "`deadline_millis` is a blocking actor's, `#[actor(blocking, deadline_millis = …)]`: a sync \
+                           actor's turns are timed by the steps they run in";
+            return Err(syn::Error::new_spanned(deadline, message));
+        }
+        return Ok(Color::Sync);
+    }
+
+    if let Some(spawned) = spawned {
+        let message = "a blocking actor spawns nothing: its turns run apart from the steps, on a snapshot of the table, \
+                       so a sync actor spawns what it needs";
+        return Err(syn::Error::new_spanned(spawned, message));
+    }
+    let deadline_nanos = match deadline {
+        None => None,
+        Some(millis) => Some(nanos(millis)?),
+    };
+
+    Ok(Color::Blocking { deadline_nanos })
+}
+
+/// The nanoseconds `millis` milliseconds are, refusing a count that is not a whole number of milliseconds, is nought,
+/// or whose nanoseconds a `u64` does not hold.
+fn nanos(millis: &LitInt) -> syn::Result<u64> {
+    let count: u64 = millis.base10_parse()?;
+    let too_long = || syn::Error::new_spanned(millis, "a deadline's nanoseconds are held in a `u64`");
+    if count == 0 {
+        return Err(syn::Error::new_spanned(millis, "a deadline gives a turn some time: at least one millisecond"));
+    }
+
+    count.checked_mul(1_000_000).ok_or_else(too_long)
 }
 
 /// The types in the parentheses after `meta`'s name.

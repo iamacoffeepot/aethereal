@@ -15,6 +15,7 @@ use aethereal_actor::{
 };
 use aethereal_data::Digest;
 use aethereal_data::{ActorId, ActorPath, KindId, KindName, PathSegment};
+use std::sync::Arc;
 
 /// The table as one actor's turn reads it (ADR-0009, ADR-0013).
 ///
@@ -141,6 +142,10 @@ impl Table for Since<'_> {
 
     fn blob_hash(&self, id: BlobId) -> Option<Digest> {
         self.blobs.hash(id)
+    }
+
+    fn shared(&self, id: BlobId) -> Option<(Arc<Stored>, Option<Digest>)> {
+        self.blobs.shared(id)
     }
 
     /// A pin of its own on the head's blob, as the heads view stood when the step began (ADR-0054).

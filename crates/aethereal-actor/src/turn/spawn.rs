@@ -191,7 +191,7 @@ pub trait Spawn<Me: Actor, I> {
         Me::Spawns: ListsChild<Me, P, I>;
 }
 
-impl<Me: Actor, F: Guard<Me>, I> Spawn<Me, I> for Doing<'_, Me, F> {
+impl<Me: Actor, F: Guard<Me>, I> Spawn<Me, I> for Doing<'_, Me, F, super::SyncTurn> {
     fn spawn<C>(&mut self, key: &C::Key, config: C::Config) -> Result<ActorRef<C>, Refused>
     where
         C: Actor,

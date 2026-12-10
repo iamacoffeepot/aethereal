@@ -2,7 +2,7 @@
 
 use crate::{
     Actors, Beginning, Chain, ChildOf, Children, Closing, Declared, Depends, Due, Ending, Fault, HandledList, Holds,
-    Instances, Item, Puts, Seated, Seats, Spawns, Table, Tie, Turning, Within,
+    Instances, Item, Puts, Seated, Seats, Spawns, Table, Tie, TurnMode, Turning, Within,
 };
 use aethereal_data::{Decode, Encode, Kind};
 use alloc::boxed::Box;
@@ -33,6 +33,16 @@ pub trait Actor: ChildOf + Encode<Within> + Decode<Within> + Send + Sized + 'sta
     /// program's build check follows the list from each root, so what a child reaches is checked however deep it is
     /// spawned (ADR-0059).
     type Spawns: Spawns;
+    /// The color of its turns: [`SyncTurn`](crate::SyncTurn), run inside the steps, or
+    /// [`Blocking`](crate::Blocking), run apart from them on a snapshot of the step and folded into a later one
+    /// (ADR-0072). Every handler of it takes a turn of this color. `#[actor]` writes it: `Blocking` under
+    /// `#[actor(blocking)]`, and `SyncTurn` otherwise.
+    type Mode: TurnMode;
+
+    /// The most nanoseconds one of its blocking turns may run before the engine asks it to stop and, whatever it then
+    /// returns, ends it: none for no deadline, and for every sync actor, whose turns the steps time (ADR-0072).
+    /// `#[actor(blocking, deadline_millis = …)]` writes it.
+    const DEADLINE_NANOS: Option<u64> = None;
 
     /// Makes the actor from `config`. It runs inside the turn of the parent that spawns it.
     fn begin(config: Self::Config, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault>;

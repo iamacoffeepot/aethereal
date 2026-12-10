@@ -8,14 +8,49 @@ mod poller;
 mod tests;
 
 use crate::Monotonic;
-use crate::pool::{BlockingCrew, Cores, WorkerStack};
+use crate::pool::{BlockingCrew, Cores, GroupHint, WorkerStack};
 use aethereal_actor::{JobId, JobType, Runner, Services};
-use aethereal_substrate::{Inline, Jobs, Taken};
+use aethereal_substrate::{BlockingRunner, BlockingWork, Engine, Inline, Jobs, Taken};
 use io::Io;
 pub use poller::Poller;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::thread::JoinHandle;
+
+/// A piece of blocking work the compute crew runs: a job's computation, or a blocking actor's turn (ADR-0018,
+/// ADR-0072).
+#[allow(
+    clippy::large_enum_variant,
+    reason = "jobs are handed out far more often than blocking turns, so a job goes unboxed and a turn boxed; the \
+              lint fires only where pointers are wide"
+)]
+pub enum BlockingTask {
+    /// A job, run with [`Inline`].
+    Job(JobId, JobType, Taken),
+    /// A blocking actor's turn.
+    Actor(Box<BlockingWork>),
+}
+
+impl BlockingTask {
+    /// Runs it with `inline`, on a thread of the crew's group `ran_on`.
+    fn run(self, inline: &Inline, ran_on: GroupHint) {
+        match self {
+            Self::Job(id, of, job) => inline.start(id, of, job),
+            Self::Actor(work) => work.run(ran_on.group()),
+        }
+    }
+}
+
+/// What hands a blocking actor's turn to the compute crew, near the cache its last turn ran in (ADR-0011, ADR-0072).
+struct CrewTurns {
+    crew: Arc<BlockingCrew<BlockingTask>>,
+}
+
+impl BlockingRunner for CrewTurns {
+    fn run(&self, work: BlockingWork, near: usize) {
+        self.crew.submit_near(GroupHint::new(near), BlockingTask::Actor(Box::new(work)));
+    }
+}
 
 /// Minimum stack size for compute job threads so Cranelift compilation on large WebAssembly modules does not
 /// overflow Rust's 2 MiB default thread stack.
@@ -30,7 +65,8 @@ pub const MOST_BESIDE_THREADS: usize = 8;
 /// behind a sleep. Dropping it stops its threads once each has finished what it was running, and drops the jobs not
 /// finished: they go unanswered.
 pub struct Runners {
-    crew: BlockingCrew<(JobId, JobType, Taken)>,
+    /// The compute crew, shared with the engine's blocking actors, whose turns it runs beside its jobs (ADR-0072).
+    crew: Arc<BlockingCrew<BlockingTask>>,
     io: Io,
     /// The waiting thread, held as a list so it can be taken out and joined on drop before the pool drops.
     io_threads: Vec<JoinHandle<()>>,
@@ -74,8 +110,8 @@ impl Runners {
     ) -> Self {
         let inline = Inline::new(Arc::clone(&services));
         let crew =
-            BlockingCrew::unpinned("aethereal-job", job_stack(stack_size_bytes), threads, move |(id, of, job), _| {
-                inline.start(id, of, job);
+            BlockingCrew::unpinned("aethereal-job", job_stack(stack_size_bytes), threads, move |task, ran_on| {
+                BlockingTask::run(task, &inline, ran_on);
             });
 
         Self::with_crew(crew, services, poller)
@@ -83,10 +119,23 @@ impl Runners {
 
     /// Runners computing on `crew`, their jobs reaching the host's `services`, the thread for waiting sleeping in
     /// `poller`.
-    fn with_crew(crew: BlockingCrew<(JobId, JobType, Taken)>, services: Arc<Services>, poller: Arc<Poller>) -> Self {
+    fn with_crew(crew: BlockingCrew<BlockingTask>, services: Arc<Services>, poller: Arc<Poller>) -> Self {
         let (io, waiting) = Io::new(Monotonic::new(), services, poller);
 
-        Self { crew, io, io_threads: vec![waiting] }
+        Self { crew: Arc::new(crew), io, io_threads: vec![waiting] }
+    }
+
+    /// What runs blocking actors' turns on its compute crew, beside its jobs, each handed first to the cache group its
+    /// actor's last turn ran on (ADR-0011, ADR-0072).
+    #[must_use]
+    pub fn blocking_runner(&self) -> Arc<dyn BlockingRunner> {
+        Arc::new(CrewTurns { crew: Arc::clone(&self.crew) })
+    }
+
+    /// Runs `engine`'s jobs and its blocking actors' turns from now on, on these runners' one crew (ADR-0018, ADR-0072).
+    pub fn run_for(self, engine: &mut Engine) {
+        engine.set_blocking(self.blocking_runner());
+        engine.set_jobs(Arc::new(self));
     }
 
     /// Runners on the cores an engine run on `workers` workers leaves free, one at the least, their jobs reaching the
@@ -130,7 +179,7 @@ impl Runners {
             &Cores::of_host(),
             workers,
             MOST_BESIDE_THREADS,
-            move |(id, of, job), _| inline.start(id, of, job),
+            move |task, ran_on| BlockingTask::run(task, &inline, ran_on),
         );
 
         Self::with_crew(crew, services, poller)
@@ -149,7 +198,7 @@ impl Jobs for Runners {
             self.io.start(id, of, job);
             return;
         }
-        self.crew.submit((id, of, job));
+        self.crew.submit(BlockingTask::Job(id, of, job));
     }
 
     /// A job that waits is dropped. One for computing is polled once, and has finished by the time it is taken.
