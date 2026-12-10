@@ -12,15 +12,15 @@ use crate::capture::{crop_or_whole, is_shown, longest_or_frame, unread};
 use crate::readback::Region;
 use crate::readback::{Pixels, ReadBack, Readable};
 use crate::spec::{Record, Recorded};
-use aethereal_actor::{
-    ActorRef, Answered, Anywhere, Bytes, Fault, Handle, Held, ProtocolRef, Reply, Turn, Unanswered, actor, path,
-};
+use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, ProtocolRef, Reply, Turn, actor, path};
 use aethereal_data::{Bound, Budget, DecodeError, FilePath, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_files::{FileWritten, Files, Namespace, WriteFile, Writes};
 use aethereal_pace::{Advance, Advanced, Pace, PaceSet, Pacer, SetPace, Unadvanced};
 use aethereal_tools::{Call, Called, Tool, ToolSheet, Tooling};
 use core::mem;
-use encode::{ClipFinished, EncodeFrame, FinishClip, FrameEncoded};
+use encode::{
+    ActiveEncoder, CancelClip, ClipFinished, ClipRecorder, ClipRecorderConfig, EncodeFrame, FinishClip, FrameEncoded,
+};
 use video::{ClipEncoder, Unencodable, said};
 
 /// The most bytes reading an input may take: a window, counts, a crop, a size, and a name.
@@ -88,9 +88,10 @@ pub struct RecordToolConfig;
 
 /// The tool `record_clip`: holds the program's clock through its [`Pacer`], then for each frame asks the [`Renderer`]
 /// for the next frame drawn onto the window and advances the clock one cycle of the frame's delta. Each frame read
-/// back is encoded by a compute job, given the clip's one `ClipEncoder` and handing it back, one frame at a time and
-/// in order, while the next frame draws. Once every frame is encoded, a last job finishes the MP4, and [`Files`]
-/// writes it. Then it sets the clock back as it found it and answers what it recorded. It records one clip at a time.
+/// back is sent in order to a keyed `ClipRecorder` blocking child that owns the clip's `ClipEncoder` across all
+/// frames while the next frame draws. Once every frame is encoded, the recorder finishes the MP4 and closes, and
+/// [`Files`] writes it. Then it sets the clock back as it found it and answers what it recorded. It records one clip
+/// at a time.
 #[derive(Bound)]
 #[kind(name = "aether.render.record_tool")]
 pub struct RecordTool {
@@ -131,49 +132,29 @@ enum Stage {
 enum Step {
     /// Its frames are drawn and encoded.
     Drawing(Frames),
-    /// Every frame is encoded, and the job finishing its MP4 holds the encoder: the clip's frames are of this size.
-    Finishing(ClipSize),
+    /// Every frame is encoded, and `recorder` is finishing its MP4: the clip's frames are of `size`.
+    Finishing { size: ClipSize, recorder: ActorRef<ClipRecorder> },
     /// Its MP4 is being written, and the call is answered with this once it is.
     Writing(Recorded),
 }
 
-/// How far a clip's frames have got: how many have been asked of the renderer, read back, and encoded; the frames
-/// read back that wait for the encoder, in order; and the encoder.
+/// How far a clip's frames have got: how many have been asked of the renderer, read back, and encoded; and the
+/// blocking recorder actor once the first frame fixes its size.
 #[derive(Bound)]
 struct Frames {
     asked: u32,
     read: u32,
     encoded: u32,
-    waiting: Vec<Waiting>,
     encoder: Encoder,
 }
 
-/// A frame read back that waits for the encoder: its number, its pixels, RGBA rows `frame_width` wide, and the region
-/// of them it is cut to.
-#[derive(Bound)]
-struct Waiting {
-    frame: u32,
-    pixels: Bytes,
-    frame_width: u32,
-    region: Region,
-}
-
-/// A clip's encoder.
+/// A clip's blocking recorder child.
 #[derive(Bound)]
 enum Encoder {
-    /// No frame has been read yet: the encoder is made at the first frame's size.
+    /// No frame has been read yet: the recorder is spawned at the first frame's size.
     Unmade,
-    /// Made for frames of `size`, which every frame of the clip must be.
-    Made { size: ClipSize, at: EncoderAt },
-}
-
-/// Where a clip's encoder is.
-#[derive(Bound)]
-enum EncoderAt {
-    /// The tool holds it, and no frame is being encoded.
-    Here(Handle<ClipEncoder>),
-    /// The job encoding a frame holds it.
-    Away,
+    /// Spawned for frames of `size`, which every frame of the clip must be.
+    Made { size: ClipSize, recorder: ActorRef<ClipRecorder> },
 }
 
 /// The size a clip's frames are encoded at, each side even.
@@ -197,7 +178,7 @@ enum Answering {
     Refused(Str),
 }
 
-#[actor(parent = Anywhere, depends(Pacer, Renderer, Files))]
+#[actor(parent = Anywhere, depends(Pacer, Renderer, Files), spawns(ClipRecorder))]
 impl RecordTool {
     fn begin(_: RecordToolConfig) -> Result<Self, Fault> {
         Ok(Self { clip: Clipping::Idle, next: 0 })
@@ -243,7 +224,7 @@ impl RecordTool {
         };
         match (&recording.stage, answered) {
             (Stage::Holding, Answered::Yes(PaceSet { was })) => {
-                let frames = Frames { asked: 0, read: 0, encoded: 0, waiting: Vec::new(), encoder: Encoder::Unmade };
+                let frames = Frames { asked: 0, read: 0, encoded: 0, encoder: Encoder::Unmade };
                 recording.stage = Stage::Held { was, step: Step::Drawing(frames) };
                 recording.draw_next(turn)?;
             }
@@ -326,15 +307,25 @@ impl RecordTool {
             return Ok(());
         };
 
-        match &frames.encoder {
+        let recorder = match &frames.encoder {
             Encoder::Unmade => {
                 let encoder = match ClipEncoder::new(rate, cut.size.width, cut.size.height) {
                     Ok(encoder) => encoder,
                     Err(why) => return recording.fail(at(frame, &said(why)), turn),
                 };
-                frames.encoder = Encoder::Made { size: cut.size, at: EncoderAt::Here(turn.keep(encoder)?) };
+                let held = turn.keep(ActiveEncoder::new(encoder))?;
+                let given = turn.give(held)?;
+                let config = ClipRecorderConfig { encoder: given, width: cut.size.width, height: cut.size.height };
+                let recorder = match turn.spawn::<ClipRecorder>(&clip, config) {
+                    Ok(recorder) => recorder,
+                    Err(why) => {
+                        return recording.fail(at(frame, &format!("the clip recorder could not start: {why:?}")), turn);
+                    }
+                };
+                frames.encoder = Encoder::Made { size: cut.size, recorder };
+                recorder
             }
-            Encoder::Made { size, .. } if *size == cut.size => {}
+            Encoder::Made { size, recorder } if *size == cut.size => *recorder,
             Encoder::Made { size, .. } => {
                 let ClipSize { width, height } = *size;
                 let ClipSize { width: now_width, height: now_height } = cut.size;
@@ -344,17 +335,17 @@ impl RecordTool {
                 );
                 return recording.fail(at(frame, &resized), turn);
             }
-        }
+        };
 
         frames.read += 1;
-        frames.waiting.push(Waiting { frame, pixels, frame_width: width, region: cut.region });
-        frames.encode_next(turn, clip)?;
+        let encode = EncodeFrame { frame, pixels, frame_width: width, region: cut.region };
+        turn.to(recorder).ask(&encode, &Framing { clip, frame })?;
 
         recording.draw_next(turn)
     }
 
-    /// A frame was encoded, and the encoder handed back: the next frame waiting is encoded, the next drawn when there
-    /// is room for it, and the clip's MP4 finished once the last is in.
+    /// A frame was encoded by the blocking recorder: the next frame is drawn when there is room for it, and the clip's
+    /// MP4 finished once the last is in.
     #[answer]
     fn frame_encoded(
         &mut self,
@@ -364,27 +355,21 @@ impl RecordTool {
         let Some(recording) = self.recording(clip) else {
             return Ok(());
         };
-        let encoder = match answered {
-            Answered::Yes(FrameEncoded::Encoded { encoder }) => encoder,
+        match answered {
+            Answered::Yes(FrameEncoded::Encoded) => {}
             Answered::Yes(FrameEncoded::Refused(why)) => return recording.fail(at(frame, &said(why)), turn),
             Answered::No(why) => {
                 return recording.fail(at(frame, &text!("the frame was not encoded: {why:?}")), turn);
             }
-        };
-        // A clip that has failed takes no encoder back: it is dropped with the answer, and the tool's log says so.
+        }
         let Stage::Held { step: Step::Drawing(frames), .. } = &mut recording.stage else {
             return Ok(());
         };
-        let Encoder::Made { at, .. } = &mut frames.encoder else {
-            return Ok(());
-        };
-        *at = EncoderAt::Here(turn.take(encoder)?);
         frames.encoded += 1;
         let is_last = frames.encoded == recording.asked.frames;
         if is_last {
             return recording.finish(turn);
         }
-        frames.encode_next(turn, clip)?;
 
         recording.draw_next(turn)
     }
@@ -401,8 +386,8 @@ impl RecordTool {
         };
         let mp4 = match answered {
             Answered::Yes(ClipFinished::Finished { mp4 }) => mp4,
+            Answered::Yes(ClipFinished::TooLarge) => return recording.fail(Str::from_static(UNPUT), turn),
             Answered::Yes(ClipFinished::Refused(why)) => return recording.fail(said(why), turn),
-            Answered::No(Unanswered::Faulted) => return recording.fail(Str::from_static(UNPUT), turn),
             Answered::No(why) => return recording.fail(text!("the clip's MP4 was not finished: {why:?}"), turn),
         };
         let Ok(file) = clip_path(&recording.asked.name) else {
@@ -411,7 +396,7 @@ impl RecordTool {
         let Stage::Held { step, .. } = &mut recording.stage else {
             return Ok(());
         };
-        let Step::Finishing(ClipSize { width, height }) = *step else {
+        let Step::Finishing { size: ClipSize { width, height }, .. } = *step else {
             return Ok(());
         };
         let (frames, frames_per_second) = (recording.asked.frames, recording.asked.rate());
@@ -476,32 +461,6 @@ impl RecordTool {
     }
 }
 
-impl Frames {
-    /// Gives the encoder to a job encoding the first frame waiting, when the tool holds it and one waits: frames are
-    /// encoded one at a time, in the order they were read.
-    fn encode_next(&mut self, turn: &mut Turn<'_, RecordTool>, clip: u64) -> Result<(), Fault> {
-        let Encoder::Made { size, at } = &mut self.encoder else {
-            return Ok(());
-        };
-        let is_here = matches!(at, EncoderAt::Here(_));
-        let is_waiting = !self.waiting.is_empty();
-        let starts = is_here && is_waiting;
-        if !starts {
-            return Ok(());
-        }
-        let EncoderAt::Here(encoder) = mem::replace(at, EncoderAt::Away) else {
-            return Ok(());
-        };
-        let Waiting { frame, pixels, frame_width, region } = self.waiting.remove(0);
-        let encoder = turn.give(encoder)?;
-        let ClipSize { width, height } = *size;
-        let job = EncodeFrame { encoder, frame, pixels, frame_width, region, width, height };
-        turn.run(&job, &Framing { clip, frame })?;
-
-        Ok(())
-    }
-}
-
 impl Clip {
     /// Asks for the next frame, when no frame is being drawn, one is left to draw, and fewer than the most are read
     /// back and not yet encoded: the renderer for the next frame drawn onto the window, then the pacer for one cycle
@@ -527,21 +486,16 @@ impl Clip {
         Ok(())
     }
 
-    /// Every frame is encoded, and the tool holds the encoder: it is given to a job that finishes the clip's MP4.
+    /// Every frame is encoded: asks the blocking recorder to finish the clip's MP4 and close.
     fn finish(&mut self, turn: &mut Turn<'_, RecordTool>) -> Result<(), Fault> {
         let Stage::Held { step, .. } = &mut self.stage else {
             return Ok(());
         };
-        let Step::Drawing(Frames { encoder: Encoder::Made { size, at }, .. }) = step else {
+        let Step::Drawing(Frames { encoder: Encoder::Made { size, recorder }, .. }) = *step else {
             return Ok(());
         };
-        let size = *size;
-        let EncoderAt::Here(encoder) = mem::replace(at, EncoderAt::Away) else {
-            return Ok(());
-        };
-        *step = Step::Finishing(size);
-        let finish = FinishClip { encoder: turn.give(encoder)? };
-        turn.run(&finish, &Filing { clip: self.number })?;
+        *step = Step::Finishing { size, recorder };
+        turn.to(recorder).ask(&FinishClip, &Filing { clip: self.number })?;
 
         Ok(())
     }
@@ -558,24 +512,22 @@ impl Clip {
             return Ok(());
         };
         let left = mem::replace(&mut self.stage, Stage::Restoring(ending));
-        release(left, turn)?;
+        release(&left, turn)?;
         turn.to(path::<Pacer>(())).ask(&SetPace { pace: was }, &Pacing { clip: self.number })?;
 
         Ok(())
     }
 }
 
-/// Drops the encoder `left`, a clip's stage it has left, holds, when the tool holds it: given and carried by no mail,
-/// it is dropped as the turn ends, and the tool's log records it (ADR-0010). One a job holds is dropped with the job's
-/// answer, which the clip no longer takes.
-fn release(left: Stage, turn: &mut Turn<'_, RecordTool>) -> Result<(), Fault> {
-    let Stage::Held { step: Step::Drawing(frames), .. } = left else {
+/// Closes any active [`ClipRecorder`] held by `left` when a clip ends or fails early.
+fn release(left: &Stage, turn: &mut Turn<'_, RecordTool>) -> Result<(), Fault> {
+    let (Stage::Held { step: Step::Drawing(Frames { encoder: Encoder::Made { recorder, .. }, .. }), .. }
+    | Stage::Held { step: Step::Finishing { recorder, .. }, .. }) = *left
+    else {
         return Ok(());
     };
-    let Encoder::Made { at: EncoderAt::Here(encoder), .. } = frames.encoder else {
-        return Ok(());
-    };
-    let _dropped = turn.give(encoder)?;
+    turn.interrupt(recorder)?;
+    turn.to(recorder).send(&CancelClip)?;
 
     Ok(())
 }

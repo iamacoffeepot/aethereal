@@ -8,10 +8,10 @@ use super::resources::uploaded;
 use super::text::Opened;
 use super::{Kept, Renderer};
 use crate::host::mark::Field;
-use crate::host::mark::generate::{GenerateMark, MarkGenerated, Marking};
+use crate::host::mark::generate::{GenerateMark, MarkGenerated, MarkGenerator, MarkGeneratorConfig, Marking};
 use crate::mark::{CreateMark, MARK_FIELD_SIZE, MARK_PADDING, MOST_MARK_BYTES, MarkMade, MarkRefused, Marked};
 use crate::texture::{self, TextureFormat, TextureId};
-use aethereal_actor::{Answered, Fault, Reply, Turn};
+use aethereal_actor::{Answered, Fault, Reply, Spawn, Turn};
 use aethereal_data::{ActorId, text};
 
 impl Kept {
@@ -58,7 +58,12 @@ impl Renderer {
             return Ok(Reply::Now(Marked::Refused(MarkRefused::TooLarge { bytes, most: MOST_MARK_BYTES })));
         }
         let (maker, serial) = self.kept_for(turn, |kept, maker| (maker, kept.ids.next()))?;
-        turn.run(&GenerateMark { svg: create.svg }, &Marking { serial })?;
+        let Ok(generator) = turn.spawn::<MarkGenerator>(&serial, MarkGeneratorConfig) else {
+            return Ok(Reply::Now(Marked::Refused(MarkRefused::GenerationFailed(text!(
+                "the mark generator could not start"
+            )))));
+        };
+        turn.to(generator).ask(&GenerateMark { svg: create.svg }, &Marking { serial })?;
         let (held, later) = turn.hold();
         self.owed.marks.push((serial, maker, held));
 

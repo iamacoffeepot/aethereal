@@ -14,7 +14,7 @@ use aethereal_actor::{
 use aethereal_data::{Bound, Plain, Str, to_bytes};
 use aethereal_pace::{Clockwork, Pace, Pacer, PacerConfig, SetPace};
 use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
-use aethereal_substrate::{Bootstrap, Bootstrapping, Feed, Host, Inline, Unbuilt};
+use aethereal_substrate::{Bootstrap, Bootstrapping, Feed, Host, Inline, InlineBlocking, Unbuilt};
 use aethereal_tools::{Call, Called, Caller};
 use aethereal_window::{InitialWindows, Mode, Opening, Surface, WindowFeed, WindowId, Windows};
 use core::any::Any;
@@ -226,6 +226,7 @@ fn capture_harness() -> Result<(Harness<CaptureDesk>, WindowId, ActorRef<Capture
         .root::<CaptureHost>();
     let mut harness = Harness::of(program)?;
     Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(Services::none()))));
+    Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
     let window = harness.host().kept().windows[0].window();
     let host = harness.root::<CaptureHost>();
     harness.settle();

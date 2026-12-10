@@ -9,7 +9,7 @@ use aethereal_render::stats::FrameBudget;
 use aethereal_render::surface::{Front, WindowFormat};
 use aethereal_render::{Gpu, Renderer, RendererConfig};
 use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
-use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Inline, Unbuilt};
+use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Inline, InlineBlocking, Unbuilt};
 use aethereal_window::{InitialWindows, Mode, Opening, Surface, WindowFeed, Windows};
 use core::any::Any;
 use std::collections::HashSet;
@@ -96,6 +96,7 @@ fn renderer() -> Result<Harness<Bench>, Unheard> {
     let built = program.build().map_err(|error| Unheard::Program(error.to_string()))?;
     let mut harness = Harness::over(built)?;
     Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(Services::none()))));
+    Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
 
     Ok(harness)
 }

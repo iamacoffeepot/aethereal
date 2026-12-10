@@ -20,7 +20,7 @@ pub use source::{
     gunzip, load, seeded,
 };
 
-use aethereal_actor::{Answered, Beginning, Bytes, Fault, Job, Level, Runner, Running, Top, Turn, actor, path};
+use aethereal_actor::{Answered, Beginning, BlockingTurn, Bytes, Fault, Level, Top, Turn, actor, path};
 use aethereal_bloomery_build::{BaseLayer, SabiToolchain};
 use aethereal_bloomery_journal::{
     Append, Appended, EntriesRead, Entry, HeadMoved, Journal, ReadEntries, Ref, Seq, Stage as Keep, StagePayload,
@@ -164,22 +164,53 @@ pub enum SabiSeedPrepared {
     },
 }
 
-impl Job for PrepareSabiSeed {
-    type Done = SabiSeedPrepared;
-    const RUNNER: Runner = Runner::Compute;
+/// What a [`SabiSeedPreparer`] begins from: nothing.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.sabi_seed.preparer_config")]
+pub struct SabiSeedPreparerConfig;
 
-    async fn run(self, job: &mut Running) -> Result<SabiSeedPrepared, Fault> {
-        let Seeded { blobs, batch, toolchain, base } = match load(&self.source) {
+/// Blocking child of [`SabiSeed`] that reads and hashes the seed toolchain from disk off the step thread (ADR-0072).
+#[derive(Debug, Plain)]
+#[kind(name = "bloomery.sabi_seed.preparer")]
+pub struct SabiSeedPreparer;
+
+#[actor(blocking, parent = SabiSeed)]
+impl SabiSeedPreparer {
+    fn begin(_: SabiSeedPreparerConfig) -> Result<Self, Fault> {
+        Ok(Self)
+    }
+
+    #[request]
+    fn prepare(&mut self, req: PrepareSabiSeed, turn: &mut BlockingTurn<'_, Self>) -> Result<SabiSeedPrepared, Fault> {
+        let Seeded { blobs, batch, toolchain, base } = match load(&req.source) {
             Ok(seeded) => seeded,
-            Err(detail) => return Ok(SabiSeedPrepared::Failed { detail }),
+            Err(detail) => {
+                turn.close();
+                return Ok(SabiSeedPrepared::Failed { detail });
+            }
         };
-        let batch = match to_bytes(&batch) {
-            Ok(bytes) => job.put(bytes),
-            Err(error) => return Ok(SabiSeedPrepared::Failed { detail: text!("the seed's batch packs: {error}") }),
+        let batch_bytes = match to_bytes(&batch) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                turn.close();
+                return Ok(SabiSeedPrepared::Failed { detail: text!("the seed's batch packs: {error}") });
+            }
         };
-        let blobs = blobs.into_iter().map(|blob| job.put(blob)).collect();
+        let Ok(batch) = turn.put(batch_bytes) else {
+            turn.close();
+            return Ok(SabiSeedPrepared::Failed { detail: text!("the seed's batch did not fit in the blob budget") });
+        };
+        let mut laid_blobs = Vec::with_capacity(blobs.len());
+        for blob in blobs {
+            let Ok(bytes) = turn.put(blob) else {
+                turn.close();
+                return Ok(SabiSeedPrepared::Failed { detail: text!("a seed blob did not fit in the blob budget") });
+            };
+            laid_blobs.push(bytes);
+        }
+        turn.close();
 
-        Ok(SabiSeedPrepared::Ready(Laid { blobs, batch, toolchain, base }))
+        Ok(SabiSeedPrepared::Ready(Laid { blobs: laid_blobs, batch, toolchain, base }))
     }
 }
 
@@ -289,14 +320,19 @@ impl<H: Host> Bootstrap<H> for SabiSeed {
     }
 }
 
-#[actor(parent = Top, depends(Journal))]
+#[actor(parent = Top, depends(Journal), spawns(SabiSeedPreparer))]
 impl SabiSeed {
     /// Reads and lays out the seed when one is named.
     fn begin(config: SabiSeedConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         let Some(source) = config.source else {
             return Ok(Self { stage: SeedStage::Done(SeedOutcome::Unconfigured) });
         };
-        turn.run(&PrepareSabiSeed { source }, &Preparing)?;
+        let Ok(preparer) = turn.spawn::<SabiSeedPreparer>(&(), SabiSeedPreparerConfig) else {
+            return Ok(Self {
+                stage: SeedStage::Done(SeedOutcome::Failed { detail: text!("the seed preparer could not start") }),
+            });
+        };
+        turn.to(preparer).ask(&PrepareSabiSeed { source }, &Preparing)?;
 
         Ok(Self { stage: SeedStage::Preparing })
     }

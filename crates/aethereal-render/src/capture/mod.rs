@@ -19,7 +19,7 @@ use aethereal_data::{Bound, Budget, Plain, Str, from_bytes, text};
 use aethereal_pace::{Pace, PaceRead, Pacer, ReadPace};
 use aethereal_tools::{Call, Called, Tool, ToolSheet, Tooling};
 use aethereal_window::WindowId;
-use encode::{Encode, Encoded};
+use encode::{Encode, Encoded, PngEncoder, PngEncoderConfig};
 use std::collections::BTreeMap;
 
 /// The most bytes reading an input may take: a window, a crop, and a size.
@@ -121,7 +121,7 @@ pub struct CaptureTool {
     next: u64,
 }
 
-#[actor(parent = Anywhere, depends(Pacer, Renderer))]
+#[actor(parent = Anywhere, depends(Pacer, Renderer), spawns(PngEncoder))]
 impl CaptureTool {
     fn begin(_: CaptureToolConfig) -> Result<Self, Fault> {
         Ok(Self { reading: BTreeMap::new(), encoding: BTreeMap::new(), next: 0 })
@@ -218,7 +218,11 @@ impl CaptureTool {
 
         let (sent_width, sent_height) = image::sent_size(region.width, region.height, longest);
         let encode = Encode { pixels, frame_width: width, region, width: sent_width, height: sent_height };
-        turn.run(&encode, &Encoding { number })?;
+        let Ok(encoder) = turn.spawn::<PngEncoder>(&number, PngEncoderConfig) else {
+            turn.answer(held, &refused(text!("the frame encoder could not start")))?;
+            return Ok(());
+        };
+        turn.to(encoder).ask(&encode, &Encoding { number })?;
         let text = said(width, height, crop, sent_width, sent_height);
         self.encoding.insert(number, Made { held, text });
 

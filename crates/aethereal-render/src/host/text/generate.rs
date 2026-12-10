@@ -3,10 +3,11 @@
 //! the atlas has not, and answered with each glyph's texels, which the render root writes into the atlas: an outline's
 //! distance field, or an image shrunk, in its own colours.
 
+use crate::Renderer;
 use crate::font::bitmap::{Bitmap, BitmapMetrics};
 use crate::font::msdf::{self, BASE_PIXELS_PER_EM, DEFAULT_PADDING};
 use crate::font::outline::{Contour, Outline, Segment};
-use aethereal_actor::{Bytes, Fault, Job, Runner, Running};
+use aethereal_actor::{BlockingTurn, Bytes, Fault, actor};
 use aethereal_data::{Bound, Plain};
 use aethereal_math::Vec2;
 
@@ -106,15 +107,38 @@ pub enum Generating {
     Atlas { serial: u64 },
 }
 
-/// It computes, on threads for computing, so no `Render` waits on a glyph.
-impl Job for GenerateGlyphs {
-    type Done = GlyphsGenerated;
-    const RUNNER: Runner = Runner::Compute;
+/// Why glyph generation failed: the generated atlas pixels did not fit in the blob store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.render.glyphs_unput")]
+pub struct GlyphsUnput;
 
-    async fn run(self, job: &mut Running) -> Result<GlyphsGenerated, Fault> {
-        let (fields, pixels) = generate(&self.glyphs, job.read(&self.images));
+/// What a [`GlyphGenerator`] begins from: nothing.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.render.glyph_generator_config")]
+pub struct GlyphGeneratorConfig;
 
-        Ok(GlyphsGenerated { fields, pixels: job.put(pixels) })
+/// Keyed blocking child of [`Renderer`] that generates a batch of glyph MSDFs or bitmaps off the step thread
+/// (ADR-0052, ADR-0072).
+#[derive(Debug, Plain)]
+#[kind(name = "aether.render.glyph_generator")]
+pub struct GlyphGenerator;
+
+#[actor(blocking, parent = Renderer, key = u64)]
+impl GlyphGenerator {
+    fn begin(_: GlyphGeneratorConfig) -> Result<Self, Fault> {
+        Ok(Self)
+    }
+
+    #[request]
+    fn generate(&mut self, req: GenerateGlyphs, turn: &mut BlockingTurn<'_, Self>) -> Result<GlyphsGenerated, Fault> {
+        let (fields, pixels) = generate(&req.glyphs, turn.read(&req.images));
+        let Ok(pixels) = turn.put(pixels) else {
+            turn.close();
+            return Err(Fault::new(&GlyphsUnput)?);
+        };
+        turn.close();
+
+        Ok(GlyphsGenerated { fields, pixels })
     }
 }
 

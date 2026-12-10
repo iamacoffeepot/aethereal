@@ -12,7 +12,7 @@ use aethereal_actor::{Answered, Services};
 use aethereal_data::text;
 use aethereal_math::Vec2;
 use aethereal_substrate::harness::{Steps, Unheard};
-use aethereal_substrate::{Inline, Jobs};
+use aethereal_substrate::{Inline, InlineBlocking, Jobs};
 use std::sync::Arc;
 
 /// A field of a mark of a square `viewBox` 24 across, every texel outside.
@@ -62,6 +62,7 @@ fn a_mark_asked_for_is_answered_once_its_field_is_made_and_one_it_cannot_draw_is
     // tells the asker nothing of the stroke it asked for.
     let (mut harness, _, _) = two_windows()?;
     Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(Services::none()))) as Arc<dyn Jobs>);
+    Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
     let renderer = harness.root::<Renderer>();
     let square = harness.put_utf8(String::from(r#"<svg viewBox="0 0 24 24"><path d="M4 4h16v16H4z"/></svg>"#))?;
     let stroked =
