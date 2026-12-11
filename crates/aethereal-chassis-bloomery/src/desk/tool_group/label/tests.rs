@@ -35,8 +35,8 @@ fn a_target_is_the_first_named_path_and_nothing_when_the_input_names_none() {
 fn search_and_history_tools_describe_their_target_in_plain_words() {
     // Catches newly added search/history tools falling back to raw snake_case names instead of readable summaries.
     assert_eq!(
-        describe(&text!("mcp_bloomery_search_tree"), &text!(""), &text!("crates/"), ToolStatus::Running),
-        text!("Searching crates/")
+        describe(&text!("mcp_bloomery_search_tree"), &text!(""), &text!("src/ui"), ToolStatus::Running),
+        text!("Searching src/ui")
     );
     assert_eq!(
         describe(&text!("mcp_bloomery_commit_log"), &text!(""), &text!("engine/main"), ToolStatus::Done),
