@@ -21,6 +21,8 @@ aethereal-http = { path = "../aethereal-http", optional = true }
 aethereal-tcp = { path = "../aethereal-tcp", optional = true }
 # The tree programs (ADR-0068, §6): the program vocabulary alone, without the driver, so they build into a guest.
 aethereal-bloomery-program = { path = "../aethereal-bloomery-program", default-features = false, optional = true }
+# Linear-time `no_std` regex matching for `SearchTree` (ADR-0068, §6).
+regex-automata = { version = "0.4", default-features = false, features = ["alloc", "syntax", "meta", "hybrid", "nfa-pikevm", "perf-literal", "unicode-case", "unicode-perl", "unicode-word-boundary"], optional = true }
 
 [features]
 # Pure-Bloomery compressed directory tree snapshots (`TreeArchive`), without `std` or Git.
@@ -34,7 +36,7 @@ git = ["dep:miniz_oxide"]
 git-http = ["git", "dep:aethereal-actor", "dep:aethereal-http", "dep:aethereal-tcp", "aethereal-bloomery-journal/actor"]
 # The tree programs (ADR-0068, §6): reading, listing, editing, and diffing trees as pure programs, offered to sessions
 # and run by the driver. Off by default, so the core depends on the journal's vocabulary alone.
-programs = ["dep:aethereal-bloomery-program"]
+programs = ["dep:aethereal-bloomery-program", "dep:regex-automata"]
 
 [dev-dependencies]
 # The programs' tests run them on the driver beside the journal, over a vault in memory (ADR-0064).

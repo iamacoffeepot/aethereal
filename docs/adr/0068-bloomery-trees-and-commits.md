@@ -122,10 +122,11 @@ The §4 operations are what an LLM session's tools (ADR-0069) and a reactor's re
 
 | Program | Name | Input (`bloomery.tree.program.*`) | Result |
 |---|---|---|---|
-| `ReadFile` | `bloomery.tree.read_file` | `ReadFileInput { tree: Ref<Tree>, path: TreePath }` | `ReadFileOutput { blob: Ref<Blob>, bytes: u64, content: Str }` |
-| `ListTree` | `bloomery.tree.list_tree` | `ListTreeInput { tree: Ref<Tree>, path: Option<TreePath>, recursive: bool }` | `ListTreeOutput { entries: Vec<ListedEntry { path: TreePath, node: Node }> }` |
-| `EditFile` | `bloomery.tree.edit_file` | `EditFileInput { tree: Ref<Tree>, path: TreePath, edit: FileEdit }`, `FileEdit` one of `Write { content }`, `Replace { old, new, replace_all }`, `Delete` | `EditFileOutput { new_tree: Ref<Tree>, bytes_written: u64 }` |
-| `DiffTrees` | `bloomery.tree.diff_trees` | `DiffTreesInput { base: Ref<Tree>, target: Ref<Tree> }` | `DiffTreesOutput { changes: Vec<TreeChange> }` |
+| `ReadFile` | `bloomery.tree.read_file` | `ReadFileInput { tree, path, start_line?, end_line? }` | `ReadFileOutput { bytes, total_lines, start_line, end_line, truncated, content }` (`1 | ...` line-numbered slice, bounded to 400 lines / 32 KiB) |
+| `ListTree` | `bloomery.tree.list_tree` | `ListTreeInput { tree, path?, recursive, max_depth?, glob?, max_entries? }` | `ListTreeOutput { entries: Vec<ListedEntry { path, kind: EntryKind }>, total_seen, truncated }` |
+| `SearchTree` | `bloomery.tree.search_tree` | `SearchTreeInput { tree, query, path?, glob?, regex?, case_insensitive?, context_lines?, max_matches? }` | `SearchTreeOutput { matches: Vec<SearchMatch>, files_searched, truncated }` |
+| `EditFile` | `bloomery.tree.edit_file` | `EditFileInput { tree, path, edit: FileEdit }`, `FileEdit` one of `Write`, `Replace`, `ReplaceLines`, `Batch`, `Move`, `Delete` | `EditFileOutput { new_tree, bytes_written, total_lines }` |
+| `DiffTrees` | `bloomery.tree.diff_trees` | `DiffTreesInput { base, target, path?, include_patch?, context_lines?, max_patch_bytes? }` | `DiffTreesOutput { files: Vec<DiffFile>, truncated }` (unified Myers line patches + counts, bounded by `max_patch_bytes`) |
 
 - **Shaped for sessions:** every input is a struct whose tree is a `Ref<Tree>` field, so a session binds it to a slot (`bind_input(field!(EditFileInput::tree), &workspace)`) and the model gives only the rest; `EditFileOutput::new_tree` binds back to the same slot (`bind_output(field!(EditFileOutput::new_tree), &workspace)`). Paths are `TreePath`, which the model writes as a string and the decode checks; text is `Str`. Each program's `DOC` is the tool's description.
 - **One implementation:** a program reads the directories its operation walks through its `Env` into a store of what it fetched, then runs the §4 operation itself (`lookup`, `list`, `write`, `remove`, `diff`) over it. `ListTree` (recursive) and `DiffTrees` read a level of their walk in one round trip, and `DiffTrees` never reads a subtree both trees hold by one reference. `TreeChange` is plain data, so a diff's result holds it as it is.

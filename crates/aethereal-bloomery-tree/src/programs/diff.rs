@@ -1,15 +1,28 @@
-//! `DiffTrees`: what changed between two trees.
+//! `DiffTrees`: Merkle structural diff with bounded unified line patches.
 
-use super::fault;
 use super::fetched::Fetched;
-use crate::{Node, Tree, TreeChange, TreeRead, diff};
-use aethereal_bloomery_journal::Ref;
+use super::patch::unified_diff;
+use super::{BLOB_BATCH_SIZE, EntryKind, fault, text_blob};
+use crate::diff::child;
+use crate::{MemoryError, Node, Tree, TreeChange, TreePath, TreeRead, diff, lookup};
+use aethereal_bloomery_journal::{Blob, Ref};
 use aethereal_bloomery_program::{Env, FaultError, Program, ProgramName, Pure};
-use aethereal_data::Plain;
+use aethereal_data::{Plain, Str};
+use alloc::collections::BTreeMap;
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::iter;
 
-/// The two trees [`DiffTrees`] compares.
+/// Default unified diff context lines.
+const DEFAULT_CONTEXT_LINES: u32 = 3;
+/// Maximum unified diff context lines.
+const MAX_CONTEXT_LINES: u32 = 10;
+/// Default byte budget across all unified patches in one `diff_trees` response.
+const DEFAULT_MAX_PATCH_BYTES: u32 = 32 * 1024;
+/// Hard ceiling on unified patch bytes in one `diff_trees` response.
+const MAX_ALLOWED_PATCH_BYTES: u32 = 48 * 1024;
+
+/// The two trees [`DiffTrees`] compares, and optional path/patch controls.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.tree.program.diff_trees_input")]
 pub struct DiffTreesInput {
@@ -17,40 +30,113 @@ pub struct DiffTreesInput {
     pub base: Ref<Tree>,
     /// The newer tree.
     pub target: Ref<Tree>,
+    /// Optional file or directory path to scope the diff to.
+    pub path: Option<TreePath>,
+    /// Whether to include unified line patches for changed text files (`true` by default).
+    pub include_patch: Option<bool>,
+    /// Number of unchanged context lines around each hunk (`3` by default, capped at `10`).
+    pub context_lines: Option<u32>,
+    /// Maximum total bytes of unified patches returned (`32768` by default, capped at `49152`).
+    pub max_patch_bytes: Option<u32>,
+}
+
+/// Whether a path was added, modified, or removed between `base` and `target`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.tree.program.change_status")]
+pub enum ChangeStatus {
+    /// Present only in `target`.
+    Added,
+    /// Present in both `base` and `target` with different contents or kind.
+    Modified,
+    /// Present only in `base`.
+    Removed,
+}
+
+/// One changed path reported by [`DiffTrees`], with optional line counts and unified patch.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.tree.program.diff_file")]
+pub struct DiffFile {
+    /// Changed path from the tree's root.
+    pub path: TreePath,
+    /// Whether the path was added, modified, or removed.
+    pub status: ChangeStatus,
+    /// Entry kind (`target`'s kind for `Added`/`Modified`, `base`'s kind for `Removed`).
+    pub kind: EntryKind,
+    /// Lines added (0 when `include_patch` is false, non-file, binary, or truncated).
+    pub added_lines: u32,
+    /// Lines removed (0 when `include_patch` is false, non-file, binary, or truncated).
+    pub removed_lines: u32,
+    /// Whether either side was binary, non-UTF-8, or exceeded the text blob limit.
+    pub binary: bool,
+    /// Unified diff hunks (`@@ -old,count +new,count @@`), omitted when `include_patch` is false, non-text, or capped.
+    pub patch: Option<Str>,
 }
 
 /// What changed from one tree to another.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.tree.program.diff_trees_output")]
 pub struct DiffTreesOutput {
-    /// Each change, in the canonical order of [`diff`].
-    pub changes: Vec<TreeChange>,
+    /// Every changed path in canonical walk order, with optional unified patches.
+    pub files: Vec<DiffFile>,
+    /// Whether one or more file patches were omitted or trimmed to fit `max_patch_bytes`.
+    pub truncated: bool,
 }
 
-/// What changed from one tree to another, by [`diff`] (ADR-0068 §6).
+/// What changed from one tree to another (ADR-0068 §6).
 ///
-/// It reads only the directories the diff reads, a level of both trees at a time in one round trip: a subtree both
-/// hold by one reference is never read.
+/// Runs the $O(\text{changed directories})$ Merkle walk first (skipping identical subtrees in one comparison without
+/// reading any blobs), then—when `include_patch` is enabled—batch-fetches only the changed file blobs to compute
+/// unified line diffs within `max_patch_bytes`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct DiffTrees;
 
 impl Program for DiffTrees {
     const NAME: ProgramName = ProgramName::new("bloomery.tree.diff_trees");
-    const DOC: &'static str = "Compares two trees: each path added, modified (its contents, or whether it is a file, an \
-                               executable, a symbolic link, or a directory), or removed from the base tree to the \
-                               target tree, in the order a walk of the trees meets the paths.";
+    const DOC: &'static str = "Compares two trees (the session's baseline and current workspace), returning each \
+                               added, modified, or removed path with its kind, added/removed line counts, and unified \
+                               line diff hunks (bounded by `max_patch_bytes`, default 32 KiB). Pass optional `path` \
+                               to scope to one file or subtree, `include_patch: false` for a fast path-only summary, \
+                               and `context_lines` (default 3).";
 
     type Mode = Pure;
     type Input = DiffTreesInput;
     type Result = DiffTreesOutput;
 
     async fn run(&self, input: &DiffTreesInput, env: &mut Env) -> Result<DiffTreesOutput, FaultError> {
-        let mut fetched = Fetched::new();
-        let mut level = Vec::new();
-        if input.base != input.target {
-            level.push(Pending::Compare(input.base, input.target));
+        let include_patch = input.include_patch.unwrap_or(true);
+        let context_lines = input.context_lines.unwrap_or(DEFAULT_CONTEXT_LINES).min(MAX_CONTEXT_LINES);
+        let max_patch_bytes =
+            usize::try_from(input.max_patch_bytes.unwrap_or(DEFAULT_MAX_PATCH_BYTES).clamp(1, MAX_ALLOWED_PATCH_BYTES))
+                .unwrap_or(32 * 1024);
+
+        let changes = collect_changes(env, input.base, input.target, input.path.as_ref()).await?;
+        if changes.is_empty() {
+            return Ok(DiffTreesOutput { files: Vec::new(), truncated: false });
         }
 
+        if !include_patch {
+            let files = changes.iter().map(summary_of).collect();
+            return Ok(DiffTreesOutput { files, truncated: false });
+        }
+
+        build_patched_output(env, &changes, context_lines, max_patch_bytes).await
+    }
+}
+
+/// Collects structural [`TreeChange`]s between `base` and `target`, optionally scoped to `scope`.
+async fn collect_changes(
+    env: &mut Env,
+    base: Ref<Tree>,
+    target: Ref<Tree>,
+    scope: Option<&TreePath>,
+) -> Result<Vec<TreeChange>, FaultError> {
+    if base == target {
+        return Ok(Vec::new());
+    }
+
+    let mut fetched = Fetched::new();
+    let Some(scope_path) = scope else {
+        let mut level = alloc::vec![Pending::Compare(base, target)];
         while !level.is_empty() {
             fetched.fetch_all(env, level.iter().flat_map(Pending::trees)).await?;
             let mut next = Vec::new();
@@ -59,9 +145,267 @@ impl Program for DiffTrees {
             }
             level = next;
         }
+        return diff(&fetched, base, target).map_err(fault);
+    };
 
-        Ok(DiffTreesOutput { changes: diff(&fetched, input.base, input.target).map_err(fault)? })
+    fetched.fetch_path(env, base, scope_path.parent().as_ref()).await?;
+    fetched.fetch_path(env, target, scope_path.parent().as_ref()).await?;
+    let base_node = lookup(&fetched, base, scope_path).map_err(fault)?;
+    let target_node = lookup(&fetched, target, scope_path).map_err(fault)?;
+
+    match (base_node, target_node) {
+        (None, None) => Ok(Vec::new()),
+        (Some(was), Some(is)) if was == is => Ok(Vec::new()),
+        (Some(Node::Directory(from)), Some(Node::Directory(to))) => {
+            let mut level = alloc::vec![Pending::Compare(from, to)];
+            while !level.is_empty() {
+                fetched.fetch_all(env, level.iter().flat_map(Pending::trees)).await?;
+                let mut next = Vec::new();
+                for pending in level {
+                    pending.beneath(&fetched, &mut next).map_err(fault)?;
+                }
+                level = next;
+            }
+            let sub_changes = diff(&fetched, from, to).map_err(fault)?;
+            prefix_changes(scope_path, sub_changes)
+        }
+        (was, is) => {
+            let mut out = Vec::new();
+            match (&was, &is) {
+                (None, Some(node)) => out.push(TreeChange::Added { path: scope_path.clone(), node: node.clone() }),
+                (Some(node), None) => out.push(TreeChange::Removed { path: scope_path.clone(), node: node.clone() }),
+                (Some(from), Some(to)) => {
+                    out.push(TreeChange::Modified { path: scope_path.clone(), from: from.clone(), to: to.clone() });
+                }
+                (None, None) => {}
+            }
+            if let Some(Node::Directory(dir)) = was {
+                walk_whole(env, &mut fetched, scope_path, dir, WholeSide::Removed, &mut out).await?;
+            }
+            if let Some(Node::Directory(dir)) = is {
+                walk_whole(env, &mut fetched, scope_path, dir, WholeSide::Added, &mut out).await?;
+            }
+            Ok(out)
+        }
     }
+}
+
+/// Whether a whole subtree exists only on the `Added` or `Removed` side.
+#[derive(Debug, Clone, Copy)]
+enum WholeSide {
+    /// Only in `target`.
+    Added,
+    /// Only in `base`.
+    Removed,
+}
+
+/// Reports every entry beneath `root_dir` at `prefix` as added or removed, fetching one level at a time.
+async fn walk_whole(
+    env: &mut Env,
+    fetched: &mut Fetched,
+    prefix: &TreePath,
+    root_dir: Ref<Tree>,
+    side: WholeSide,
+    out: &mut Vec<TreeChange>,
+) -> Result<(), FaultError> {
+    fetched.fetch(env, root_dir).await?;
+    let mut level = alloc::vec![(prefix.clone(), root_dir)];
+    let mut collected = Vec::new();
+
+    while !level.is_empty() {
+        let mut next = Vec::new();
+        for (dir_path, dir_ref) in level {
+            let tree = fetched.read_tree(dir_ref).map_err(fault)?;
+            for (name, node) in tree.entries {
+                let entry_path = child::<MemoryError>(Some(&dir_path), &name).map_err(fault)?;
+                if let Some(sub) = node.directory() {
+                    next.push((entry_path.clone(), sub));
+                }
+                let change = match side {
+                    WholeSide::Added => TreeChange::Added { path: entry_path, node },
+                    WholeSide::Removed => TreeChange::Removed { path: entry_path, node },
+                };
+                collected.push(change);
+            }
+        }
+        if !next.is_empty() {
+            fetched.fetch_all(env, next.iter().map(|(_, sub)| *sub)).await?;
+        }
+        level = next;
+    }
+
+    collected.sort_unstable_by(|left, right| left.path().cmp(right.path()));
+    out.extend(collected);
+    Ok(())
+}
+
+/// Prefixes every relative [`TreeChange`] under `prefix`.
+fn prefix_changes(prefix: &TreePath, changes: Vec<TreeChange>) -> Result<Vec<TreeChange>, FaultError> {
+    let mut out = Vec::with_capacity(changes.len());
+    for change in changes {
+        let joined = TreePath::parse(&alloc::format!("{prefix}/{}", change.path())).map_err(fault)?;
+        out.push(match change {
+            TreeChange::Added { node, .. } => TreeChange::Added { path: joined, node },
+            TreeChange::Modified { from, to, .. } => TreeChange::Modified { path: joined, from, to },
+            TreeChange::Removed { node, .. } => TreeChange::Removed { path: joined, node },
+        });
+    }
+
+    Ok(out)
+}
+
+/// Summary-only [`DiffFile`] without fetching any file blobs.
+fn summary_of(change: &TreeChange) -> DiffFile {
+    match change {
+        TreeChange::Added { path, node } => DiffFile {
+            path: path.clone(),
+            status: ChangeStatus::Added,
+            kind: EntryKind::of(node),
+            added_lines: 0,
+            removed_lines: 0,
+            binary: false,
+            patch: None,
+        },
+        TreeChange::Modified { path, to, .. } => DiffFile {
+            path: path.clone(),
+            status: ChangeStatus::Modified,
+            kind: EntryKind::of(to),
+            added_lines: 0,
+            removed_lines: 0,
+            binary: false,
+            patch: None,
+        },
+        TreeChange::Removed { path, node } => DiffFile {
+            path: path.clone(),
+            status: ChangeStatus::Removed,
+            kind: EntryKind::of(node),
+            added_lines: 0,
+            removed_lines: 0,
+            binary: false,
+            patch: None,
+        },
+    }
+}
+
+/// Blob pair `(old_blob, new_blob)` needed to patch a single [`TreeChange`], if either side is a file.
+const fn blob_pair(change: &TreeChange) -> (Option<Ref<Blob>>, Option<Ref<Blob>>) {
+    match change {
+        TreeChange::Added { node: Node::File(blob) | Node::Executable(blob), .. } => (None, Some(*blob)),
+        TreeChange::Removed { node: Node::File(blob) | Node::Executable(blob), .. } => (Some(*blob), None),
+        TreeChange::Modified { from, to, .. } => {
+            let old = match from {
+                Node::File(blob) | Node::Executable(blob) => Some(*blob),
+                _ => None,
+            };
+            let new = match to {
+                Node::File(blob) | Node::Executable(blob) => Some(*blob),
+                _ => None,
+            };
+            (old, new)
+        }
+        _ => (None, None),
+    }
+}
+
+/// Fetches changed file blobs in bounded batches and attaches unified patches up to `max_patch_bytes`.
+async fn build_patched_output(
+    env: &mut Env,
+    changes: &[TreeChange],
+    context_lines: u32,
+    max_patch_bytes: usize,
+) -> Result<DiffTreesOutput, FaultError> {
+    let mut files = Vec::with_capacity(changes.len());
+    let mut blobs: BTreeMap<Ref<Blob>, Blob> = BTreeMap::new();
+    let mut used_bytes = 0usize;
+    let mut truncated = false;
+    let mut index = 0usize;
+
+    while index < changes.len() {
+        if truncated {
+            files.push(summary_of(&changes[index]));
+            index += 1;
+            continue;
+        }
+
+        // Prefetch up to BLOB_BATCH_SIZE unique blobs starting from `index`.
+        let mut to_fetch: Vec<Ref<Blob>> = Vec::new();
+        let mut lookahead = index;
+        while lookahead < changes.len() && to_fetch.len() < BLOB_BATCH_SIZE {
+            let (old_ref, new_ref) = blob_pair(&changes[lookahead]);
+            for blob_ref in old_ref.into_iter().chain(new_ref) {
+                if !blobs.contains_key(&blob_ref) && !to_fetch.contains(&blob_ref) {
+                    to_fetch.push(blob_ref);
+                }
+            }
+            lookahead += 1;
+        }
+        if !to_fetch.is_empty() {
+            let fetched_blobs = env.read_all(&to_fetch).await;
+            for (blob_ref, result) in to_fetch.into_iter().zip(fetched_blobs) {
+                blobs.insert(blob_ref, result?);
+            }
+        }
+
+        let batch_end = lookahead.max(index + 1);
+        for change in &changes[index..batch_end] {
+            let mut file = summary_of(change);
+            let (old_ref, new_ref) = blob_pair(change);
+            if old_ref.is_none() && new_ref.is_none() {
+                files.push(file);
+                continue;
+            }
+            if truncated {
+                files.push(file);
+                continue;
+            }
+
+            let old_text = old_ref.map_or(Some(""), |blob_ref| blobs.get(&blob_ref).and_then(text_blob));
+            let new_text = new_ref.map_or(Some(""), |blob_ref| blobs.get(&blob_ref).and_then(text_blob));
+            let (Some(old_str), Some(new_str)) = (old_text, new_text) else {
+                file.binary = true;
+                files.push(file);
+                continue;
+            };
+
+            let diffed = unified_diff(old_str, new_str, context_lines);
+            file.added_lines = diffed.added_lines;
+            file.removed_lines = diffed.removed_lines;
+
+            if !diffed.patch.is_empty() {
+                let remaining = max_patch_bytes.saturating_sub(used_bytes);
+                if diffed.patch.len() <= remaining {
+                    used_bytes += diffed.patch.len();
+                    file.patch = Some(Str::from_owned(diffed.patch));
+                } else if used_bytes == 0 {
+                    // First patch alone exceeds budget: trim cleanly at a line boundary so caller still gets useful hunks.
+                    let trimmed = trim_at_line_boundary(&diffed.patch, max_patch_bytes);
+                    used_bytes = max_patch_bytes;
+                    file.patch = Some(Str::from_owned(trimmed));
+                    truncated = true;
+                } else {
+                    truncated = true;
+                }
+            }
+            files.push(file);
+        }
+
+        // Release blobs from this batch once processed so linear memory stays bounded.
+        blobs.clear();
+        index = batch_end;
+    }
+
+    Ok(DiffTreesOutput { files, truncated })
+}
+
+/// Trims `text` to at most `max_bytes` on a UTF-8 line boundary (or character boundary for a single oversized line).
+fn trim_at_line_boundary(text: &str, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return String::from(text);
+    }
+    let prefix = &text[..text.floor_char_boundary(max_bytes)];
+    let cut = prefix.rfind('\n').map_or(prefix.len(), |newline| newline + 1);
+
+    String::from(&text[..cut])
 }
 
 /// Directories a diff reads, on a level of its walk.

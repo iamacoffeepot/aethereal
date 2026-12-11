@@ -6,6 +6,7 @@ mod driver;
 mod edit;
 mod list;
 mod read;
+mod search;
 
 use crate::samples::name;
 use crate::{Name, Node, SymlinkTarget, Tree};

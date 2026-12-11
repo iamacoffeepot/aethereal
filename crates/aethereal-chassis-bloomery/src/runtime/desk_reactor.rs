@@ -10,6 +10,7 @@ use aethereal_bloomery_programs::{
 };
 use aethereal_bloomery_reactor::{ReactorResume, ReactorRun, ReactorSet, ReactorStep, ViewQueryReply, to_bare};
 use aethereal_bloomery_reactors::DeskReactor;
+use aethereal_bloomery_tree::programs::SearchTree;
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{
     BranchHead, BranchSnapshot, DeskId, DeskLife, DeskRequested, DeskSession, DeskSessions, GenesisSnapshot, Release,
@@ -152,9 +153,11 @@ fn a_desk_session_offers_the_board_s_placement_and_the_single_turn_build_tools()
     assert!(forwards::<UnpinScreenProgram, UnpinScreen>());
     assert!(forwards::<ReorderScreenProgram, ReorderScreen>());
 
-    for (name, program) in
-        [("commit_workspace", CommitWorkspaceProgram::NAME), ("plan_crate_graph", PlanCrateGraphProgram::NAME)]
-    {
+    for (name, program) in [
+        ("commit_workspace", CommitWorkspaceProgram::NAME),
+        ("plan_crate_graph", PlanCrateGraphProgram::NAME),
+        ("search_tree", SearchTree::NAME),
+    ] {
         let bound = offer(opened, name);
         assert_eq!(bound.program.name, program);
         let tree_slot = bound.input_bindings.iter().find(|(field, _)| field.as_str() == "tree").map(|(_, slot)| slot);

@@ -319,12 +319,22 @@ fn an_edit_commits_a_tree_the_journal_holds_whole_which_later_runs_read() -> Res
     let new_tree: Tree = engine.artifact(edited.new_tree)?;
     assert_eq!(new_tree.len(), 5);
 
-    let request =
-        engine.request::<ReadFile>(&ReadFileInput { tree: edited.new_tree, path: path("docs/notes/today.md") })?;
-    assert_eq!(engine.result::<ReadFile>(request)?.content, text!("today"));
-    let request = engine.request::<DiffTrees>(&DiffTreesInput { base: sample.root, target: edited.new_tree })?;
-    let paths: Vec<_> =
-        engine.result::<DiffTrees>(request)?.changes.iter().map(|change| change.path().clone()).collect();
+    let request = engine.request::<ReadFile>(&ReadFileInput {
+        tree: edited.new_tree,
+        path: path("docs/notes/today.md"),
+        start_line: None,
+        end_line: None,
+    })?;
+    assert_eq!(engine.result::<ReadFile>(request)?.content, text!("1 | today"));
+    let request = engine.request::<DiffTrees>(&DiffTreesInput {
+        base: sample.root,
+        target: edited.new_tree,
+        path: None,
+        include_patch: None,
+        context_lines: None,
+        max_patch_bytes: None,
+    })?;
+    let paths: Vec<_> = engine.result::<DiffTrees>(request)?.files.iter().map(|file| file.path.clone()).collect();
     assert_eq!(paths, [path("docs/notes"), path("docs/notes/today.md")]);
 
     Ok(())
@@ -336,7 +346,14 @@ fn a_tree_programs_result_is_reused_for_the_same_input() -> Result<(), Unheard> 
     // sampled.
     let sample = Sample::new();
     let mut engine = Engine::holding(&sample)?;
-    let input = ListTreeInput { tree: sample.root, path: Some(path("src")), recursive: true };
+    let input = ListTreeInput {
+        tree: sample.root,
+        path: Some(path("src")),
+        recursive: true,
+        max_depth: None,
+        glob: None,
+        max_entries: None,
+    };
     let first = engine.request::<ListTree>(&input)?;
     let again = engine.request::<ListTree>(&input)?;
 
