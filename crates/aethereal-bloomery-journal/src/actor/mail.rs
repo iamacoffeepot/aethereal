@@ -6,6 +6,7 @@
 use crate::{ErasedRef, KindSchema, Seq};
 use aethereal_actor::{Bytes, Utf8};
 use aethereal_data::{Bound, Digest, KindId, KindKey, Plain};
+use alloc::vec::Vec;
 
 /// What the log's head is: asked of [`Journal`](crate::Journal), and answered a [`HeadIs`] from what it holds, with no
 /// work of its host's.
@@ -166,6 +167,25 @@ pub enum ArtifactRead {
     /// The bytes kept are not the artifact: their digest or their kind is not the one recorded.
     Corrupt,
     /// The host serves no vault, or could not read it, or the artifact was larger than the engine's budget for blobs.
+    Failed,
+}
+
+/// Read every artifact in `digests` in one batch: asked of [`Journal`](crate::Journal), and answered an
+/// [`ArtifactsRead`] with one [`ArtifactRead`] per digest in the order asked.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.journal.read_artifacts")]
+pub struct ReadArtifacts {
+    /// The digests of the artifacts' framed bytes, in order.
+    pub digests: Vec<Digest>,
+}
+
+/// What became of a [`ReadArtifacts`].
+#[derive(Bound)]
+#[kind(name = "bloomery.journal.artifacts_read")]
+pub enum ArtifactsRead {
+    /// One [`ArtifactRead`] per requested digest, in the order asked.
+    Read { items: Vec<ArtifactRead> },
+    /// The host serves no vault, or the batch could not be read or fit in the engine's budget for blobs.
     Failed,
 }
 

@@ -13,7 +13,7 @@ use crate::{
     ClockNow, Effect as EffectOf, EffectCall, Env, FaultError, FaultReason, Memoized, Program, ProgramName, ProgramRef,
     Pure, Requested, ResumeInput, Run, SECTION_NAME, Sampled, StartRequest, Step, Transition,
 };
-use aethereal_actor::{Answered, JobId, JobType, Service, Services, Time, Timer, WallTime};
+use aethereal_actor::{Answered, Cancels, JobId, JobType, Service, Services, Time, Timer, WallTime};
 use aethereal_bloomery_journal::memory::Memory;
 use aethereal_bloomery_journal::{
     Append, Appended, Batch, Blob, Cause, EntriesRead, Entry, ErasedRef, Found, Journal, JournalSettings, KindSchema,
@@ -377,7 +377,7 @@ impl Replay {
 }
 
 impl Suspended for Replay {
-    fn resume(mut self: Box<Self>, input: ResumeInput) -> ExecutionStep {
+    fn resume(mut self: Box<Self>, input: ResumeInput, _: Option<&dyn Cancels>) -> ExecutionStep {
         self.answers.push(input);
         self.step()
     }
@@ -387,7 +387,7 @@ impl Suspended for Replay {
 struct AskClockOnResume;
 
 impl Suspended for AskClockOnResume {
-    fn resume(self: Box<Self>, _: ResumeInput) -> ExecutionStep {
+    fn resume(self: Box<Self>, _: ResumeInput, _: Option<&dyn Cancels>) -> ExecutionStep {
         let call = EffectCall { kind_key: ClockNow::KEY, kind_id: KindId::of::<ClockNow>(), payload: Vec::new() };
         ExecutionStep::NeedEffect { run: SuspendedRun::new(Unanswerable), call }
     }
@@ -397,7 +397,7 @@ impl Suspended for AskClockOnResume {
 struct Unanswerable;
 
 impl Suspended for Unanswerable {
-    fn resume(self: Box<Self>, _: ResumeInput) -> ExecutionStep {
+    fn resume(self: Box<Self>, _: ResumeInput, _: Option<&dyn Cancels>) -> ExecutionStep {
         ExecutionStep::Fault { reason: FaultReason::Failed, detail: text!("an effect is never answered") }
     }
 }
@@ -406,7 +406,7 @@ impl Suspended for Unanswerable {
 struct ReplayingBundle;
 
 impl CompiledProgramBundle for ReplayingBundle {
-    fn start(&self, request: StartRequest, _: ExecutionLimits) -> ExecutionStep {
+    fn start(&self, request: StartRequest, _: ExecutionLimits, _: Option<&dyn Cancels>) -> ExecutionStep {
         let Some(act) = act(request.name) else {
             return ExecutionStep::Fault { reason: FaultReason::UnknownProgram, detail: text!("no such program") };
         };

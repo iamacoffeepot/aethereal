@@ -2,7 +2,7 @@
 //! into the module's inbox, and what the module answers read back from where it says it lies, within its memory and
 //! its fuel, its failures told apart (ADR-0064, §5, ADR-0065, §5).
 
-use super::epoch::{Cancelled, ride_epochs};
+use super::epoch::{Cancelled, EpochCanceller, arm_epoch, ride_epochs};
 use super::module::{ALLOC, MEMORY};
 use aethereal_bloomery_journal::framing::BYTES_PER_WRITTEN;
 use aethereal_data::{Budget, Plain, Str, from_bytes, text, to_bytes};
@@ -108,6 +108,17 @@ impl Boundary {
         let alloc = typed(&instance, &mut store, ALLOC)?;
 
         Ok(Self { what, store, instance, memory, alloc, most_output_bytes: most_memory_bytes })
+    }
+
+    /// Arms this boundary's store so `canceller` unwinds an active call with [`HaltReason::Cancelled`].
+    pub fn arm_cancel(&mut self, canceller: &EpochCanceller) -> Result<(), Halt> {
+        arm_epoch(&mut self.store, canceller)
+            .map_err(|_| Halt::new(HaltReason::Cancelled, text!("the run was cancelled")))
+    }
+
+    /// Resets this boundary's store to ride unrelated engine epoch ticks while suspended between steps.
+    pub fn ride_epochs(&mut self) {
+        ride_epochs(&mut self.store);
     }
 
     /// The export `name`, which answers where its reply lies: the module was checked to export it of its shape as it

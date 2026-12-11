@@ -5,6 +5,7 @@
 use super::bundle::compile;
 use super::run::{Entry, WasmRun};
 use crate::wasm::{Allocation, DiskCache, Modules, Unstarted, engine, memory_bound, wasm_stack_bound};
+use aethereal_actor::Cancels;
 use aethereal_bloomery_program::{
     CompiledProgramBundle, DriverSettings, ExecutionLimits, ExecutionStep, Executor, ProgramBundleCode, StartRequest,
 };
@@ -23,13 +24,13 @@ struct WasmBundle {
 }
 
 impl CompiledProgramBundle for WasmBundle {
-    fn start(&self, request: StartRequest, limits: ExecutionLimits) -> ExecutionStep {
+    fn start(&self, request: StartRequest, limits: ExecutionLimits, cancel: Option<&dyn Cancels>) -> ExecutionStep {
         let run = match WasmRun::new(&self.engine, &self.module, limits, self.most_memory_bytes) {
             Ok(run) => run,
             Err((reason, detail)) => return ExecutionStep::Fault { reason, detail },
         };
 
-        run.advance(Entry::Start, &request)
+        run.advance(Entry::Start, &request, cancel)
     }
 }
 

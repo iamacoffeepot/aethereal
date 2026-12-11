@@ -94,6 +94,8 @@ pub type VaultAppending<'a> = Pin<Box<dyn Future<Output = Result<Decision, Unkep
 pub type VaultPaging<'a> = Pin<Box<dyn Future<Output = Result<EntryPage, Unkept>> + Send + 'a>>;
 /// A read of one artifact, as the vault does it.
 pub type VaultFetching<'a> = Pin<Box<dyn Future<Output = Result<Found<Stored>, Unkept>> + Send + 'a>>;
+/// A batched read of multiple artifacts, as the vault does it.
+pub type VaultFetchingMany<'a> = Pin<Box<dyn Future<Output = Result<Vec<Found<Stored>>, Unkept>> + Send + 'a>>;
 /// A read of what one artifact cites, as the vault does it.
 pub type VaultTracing<'a> = Pin<Box<dyn Future<Output = Result<Found<Vec<ErasedRef>>, Unkept>> + Send + 'a>>;
 /// A read of one kind's schema, as the vault does it.
@@ -136,6 +138,19 @@ pub trait Vault: Send + Sync + 'static {
 
     /// Reads the artifact `digest` names, as it holds it.
     fn read_artifact(&self, digest: Digest) -> VaultFetching<'_>;
+
+    /// Reads every artifact in `digests`, in order. Defaults to reading each digest individually when a vault does not
+    /// batch them in one transaction.
+    fn read_artifacts(&self, digests: Vec<Digest>) -> VaultFetchingMany<'_> {
+        Box::pin(async move {
+            let mut items = Vec::with_capacity(digests.len());
+            for digest in digests {
+                items.push(self.read_artifact(digest).await?);
+            }
+
+            Ok(items)
+        })
+    }
 
     /// Reads what the artifact `digest` names cites, in the order its bytes hold the references: none for a leaf or one
     /// [`stage`](Self::stage) kept, and missing when it keeps no artifact of that digest.

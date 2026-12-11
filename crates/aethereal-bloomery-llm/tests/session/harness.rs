@@ -9,7 +9,9 @@
 //! tests carry them, and its secrets lent from a store the test hands it (ADR-0036, ADR-0066, ADR-0067).
 
 use crate::programs::{anthropic_bundle, providers_bundle, tools_bundle};
-use aethereal_actor::{Actor, ActorRef, Answered, Declared as DeclaredActor, Root, Service, Services, Table, WallTime};
+use aethereal_actor::{
+    Actor, ActorRef, Answered, Cancels, Declared as DeclaredActor, Root, Service, Services, Table, WallTime,
+};
 use aethereal_bloomery_effects::https::{HttpsEffects, HttpsEffectsConfig};
 use aethereal_bloomery_journal::memory::Memory;
 use aethereal_bloomery_journal::{
@@ -218,7 +220,7 @@ impl ProgramReplay {
 }
 
 impl Suspended for ProgramReplay {
-    fn resume(mut self: Box<Self>, input: ResumeInput) -> ExecutionStep {
+    fn resume(mut self: Box<Self>, input: ResumeInput, _: Option<&dyn Cancels>) -> ExecutionStep {
         self.answers.push(input);
         self.step()
     }
@@ -228,7 +230,7 @@ impl Suspended for ProgramReplay {
 struct ProgramCode(&'static [&'static Declared]);
 
 impl CompiledProgramBundle for ProgramCode {
-    fn start(&self, request: StartRequest, _: ExecutionLimits) -> ExecutionStep {
+    fn start(&self, request: StartRequest, _: ExecutionLimits, _: Option<&dyn Cancels>) -> ExecutionStep {
         let Some(&declared) = self.0.iter().find(|declared| declared.name() == request.name) else {
             return ExecutionStep::Fault { reason: FaultReason::UnknownProgram, detail: text!("no such program") };
         };

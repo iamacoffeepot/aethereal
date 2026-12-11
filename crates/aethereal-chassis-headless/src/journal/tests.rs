@@ -158,3 +158,37 @@ fn an_artifact_appended_again_keeps_its_citations_once() -> Result<(), Box<dyn E
 
     Ok(())
 }
+
+#[test]
+fn read_artifacts_returns_inline_file_and_missing_in_order() -> Result<(), Box<dyn Error>> {
+    // Catches a batched vault read that drops out-of-line blob files, reorders results, or fails the whole batch when
+    // one digest is missing.
+    let root = env::temp_dir().join(format!("aethereal-bloomery-journal-{}-read-artifacts-batch", process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let settings = JournalSettings { root: root.display().to_string(), ..JournalSettings::default() };
+
+    let small_payload = to_bytes(&Text(text!("small-inline")))?;
+    let large_payload = to_bytes(&Blob(vec![0xAB; 32 * 1024]))?;
+    let vault = JournalDirectory::new(&settings);
+    assert_eq!(pollster::block_on(vault.open()), Ok(Seq::ZERO));
+    let Ok(small) = pollster::block_on(vault.stage(KindSchema::of::<Text>(), small_payload, 0)) else {
+        panic!("small artifact stages");
+    };
+    let Ok(large) = pollster::block_on(vault.stage(KindSchema::of::<Blob>(), large_payload, 0)) else {
+        panic!("large artifact stages");
+    };
+    let missing = Digest::of(b"never-staged");
+
+    let Ok(batch) = pollster::block_on(vault.read_artifacts(vec![large.digest, missing, small.digest])) else {
+        panic!("batched read succeeds");
+    };
+    drop(vault);
+    let _ = fs::remove_dir_all(&root);
+
+    assert_eq!(batch.len(), 3);
+    assert!(matches!(&batch[0], Found::Found(stored) if stored.kind_id == KindId::of::<Blob>()));
+    assert!(matches!(&batch[1], Found::Missing));
+    assert!(matches!(&batch[2], Found::Found(stored) if stored.kind_id == KindId::of::<Text>()));
+
+    Ok(())
+}

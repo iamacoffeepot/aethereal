@@ -15,11 +15,12 @@ mod vault;
 pub use journal::{Journal, Unopened};
 pub use lane::{Landed, Lane};
 pub use mail::{
-    Advanced, Append, Appended, ArtifactCitationsRead, ArtifactRead, EntriesRead, GetHead, HeadIs, Listen,
-    ReadArtifact, ReadArtifactCitations, ReadEntries, ReadSchema, SchemaRead, Stage, StagePayload, Staged,
+    Advanced, Append, Appended, ArtifactCitationsRead, ArtifactRead, ArtifactsRead, EntriesRead, GetHead, HeadIs,
+    Listen, ReadArtifact, ReadArtifactCitations, ReadArtifacts, ReadEntries, ReadSchema, SchemaRead, Stage,
+    StagePayload, Staged,
 };
 pub use settings::{JournalConfig, JournalSettings, JournalSync};
 pub use vault::{
     Decision, EntryPage, Found, Kept, Stored, Unkept, Vault, VaultAppending, VaultDescribing, VaultFetching,
-    VaultKeeping, VaultOpening, VaultPaging, VaultTracing,
+    VaultFetchingMany, VaultKeeping, VaultOpening, VaultPaging, VaultTracing,
 };

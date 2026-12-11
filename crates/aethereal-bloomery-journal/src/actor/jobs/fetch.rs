@@ -1,9 +1,10 @@
-//! The job that reads one artifact, checking its bytes as it does (ADR-0063).
+//! The jobs that read one or many artifacts, checking their bytes as they do (ADR-0063).
 
 use crate::actor::vault::{Found, Stored};
-use crate::{ArtifactRead, Vault, framing};
+use crate::{ArtifactRead, ArtifactsRead, Vault, framing};
 use aethereal_actor::{Fault, Job, Runner, Running};
 use aethereal_data::{Digest, Plain};
+use alloc::vec::Vec;
 
 /// Reads the artifact `digest` names from the host's vault, checks its framed bytes against `digest` and the kind the
 /// vault recorded, and puts its payload as a blob. Private to this crate, so every artifact read is checked: a vault's
@@ -34,11 +35,62 @@ impl Job for Fetch {
             Ok(Found::Missing) => return Ok(ArtifactRead::Missing),
             Err(_) => return Ok(ArtifactRead::Failed),
         };
-        let Stored { kind_key, kind_id, framed } = stored;
-        let Ok(payload) = framing::verify(&framed, self.digest, kind_id) else {
-            return Ok(ArtifactRead::Corrupt);
-        };
 
-        Ok(ArtifactRead::Found { kind_key, kind_id, payload: job.put(payload) })
+        Ok(verify_and_put(self.digest, stored, job))
     }
+}
+
+/// Reads every artifact in `digests` in one batch from the host's vault, checking each artifact's framed bytes against
+/// its digest and kind before putting its payload as a blob.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.journal.fetch_many")]
+pub struct FetchMany {
+    pub digests: Vec<Digest>,
+}
+
+/// What the journal keeps for a batched read of artifacts it runs: which request it was run for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.journal.fetching_many")]
+pub struct FetchingMany {
+    pub number: u64,
+}
+
+impl Job for FetchMany {
+    type Done = ArtifactsRead;
+    const RUNNER: Runner = Runner::Io;
+
+    async fn run(self, job: &mut Running) -> Result<ArtifactsRead, Fault> {
+        if self.digests.is_empty() {
+            return Ok(ArtifactsRead::Read { items: Vec::new() });
+        }
+        let Some(vault) = job.service::<dyn Vault>() else {
+            return Ok(ArtifactsRead::Failed);
+        };
+        let Ok(found) = vault.read_artifacts(self.digests.clone()).await else {
+            return Ok(ArtifactsRead::Failed);
+        };
+        if found.len() != self.digests.len() {
+            return Ok(ArtifactsRead::Failed);
+        }
+
+        let mut items = Vec::with_capacity(found.len());
+        for (digest, entry) in self.digests.into_iter().zip(found) {
+            let item = match entry {
+                Found::Found(stored) => verify_and_put(digest, stored, job),
+                Found::Missing => ArtifactRead::Missing,
+            };
+            items.push(item);
+        }
+
+        Ok(ArtifactsRead::Read { items })
+    }
+}
+
+/// Verifies `stored` against `digest` and puts its verified payload as a blob.
+fn verify_and_put(digest: Digest, Stored { kind_key, kind_id, framed }: Stored, job: &mut Running) -> ArtifactRead {
+    let Ok(payload) = framing::verify(&framed, digest, kind_id) else {
+        return ArtifactRead::Corrupt;
+    };
+
+    ArtifactRead::Found { kind_key, kind_id, payload: job.put(payload) }
 }

@@ -4,13 +4,13 @@
 mod tests;
 
 use crate::actor::jobs::{
-    Commit, Committed, Committing, Describe, Describing, Fetch, Fetching, Keep, Keeping, Open, Opened, Opening, Page,
-    Paging, Trace, Tracing,
+    Commit, Committed, Committing, Describe, Describing, Fetch, FetchMany, Fetching, FetchingMany, Keep, Keeping, Open,
+    Opened, Opening, Page, Paging, Trace, Tracing,
 };
 use crate::{
-    Advanced, Append, Appended, ArtifactCitationsRead, ArtifactRead, EntriesRead, Entry, GetHead, HeadIs,
-    JournalConfig, Listen, ReadArtifact, ReadArtifactCitations, ReadEntries, ReadSchema, SchemaRead, Seq, Stage,
-    StagePayload, Staged, framing,
+    Advanced, Append, Appended, ArtifactCitationsRead, ArtifactRead, ArtifactsRead, EntriesRead, Entry, GetHead,
+    HeadIs, JournalConfig, Listen, ReadArtifact, ReadArtifactCitations, ReadArtifacts, ReadEntries, ReadSchema,
+    SchemaRead, Seq, Stage, StagePayload, Staged, framing,
 };
 use aethereal_actor::{Answered, Beginning, Bytes, Ended, Fault, Held, Later, Level, Speaks, Subscribers, Turn, actor};
 use aethereal_data::{Bound, Budget, Digest, KindId, Plain, from_bytes, to_bytes};
@@ -57,6 +57,7 @@ enum Ask {
     Append { held: Held<Appended>, expect_head: Seq, batch: Bytes },
     ReadEntries { held: Held<EntriesRead>, read: ReadEntries },
     ReadArtifact { held: Held<ArtifactRead>, digest: Digest },
+    ReadArtifacts { held: Held<ArtifactsRead>, digests: Vec<Digest> },
     ReadArtifactCitations { held: Held<ArtifactCitationsRead>, digest: Digest },
     ReadSchema { held: Held<SchemaRead>, kind_id: KindId },
 }
@@ -167,6 +168,8 @@ struct Ledger {
     pages: BTreeMap<u64, Held<EntriesRead>>,
     /// The reads of artifacts it holds, each by the number of the job it ran for it.
     fetches: BTreeMap<u64, Held<ArtifactRead>>,
+    /// The batched reads of artifacts it holds, each by the number of the job it ran for it.
+    fetches_many: BTreeMap<u64, Held<ArtifactsRead>>,
     /// The reads of what artifacts cite it holds, each by the number of the job it ran for it.
     traces: BTreeMap<u64, Held<ArtifactCitationsRead>>,
     /// The reads of schemas it holds, each by the number of the job it ran for it.
@@ -186,6 +189,7 @@ impl Ledger {
             stagings: BTreeMap::new(),
             pages: BTreeMap::new(),
             fetches: BTreeMap::new(),
+            fetches_many: BTreeMap::new(),
             traces: BTreeMap::new(),
             descriptions: BTreeMap::new(),
             next: 0,
@@ -231,6 +235,15 @@ impl Ledger {
                 let number = self.number();
                 turn.run(&Fetch { digest }, &Fetching { number })?;
                 self.fetches.insert(number, held);
+            }
+            Ask::ReadArtifacts { held, digests } => {
+                if digests.is_empty() {
+                    turn.answer(held, &ArtifactsRead::Read { items: Vec::new() })?;
+                    return Ok(());
+                }
+                let number = self.number();
+                turn.run(&FetchMany { digests }, &FetchingMany { number })?;
+                self.fetches_many.insert(number, held);
             }
             Ask::ReadArtifactCitations { held, digest } => {
                 let number = self.number();
@@ -357,6 +370,18 @@ impl Journal {
     ) -> Result<Later<ArtifactRead>, Fault> {
         let (held, later) = turn.hold();
         self.take(Ask::ReadArtifact { held, digest }, turn)?;
+
+        Ok(later)
+    }
+
+    #[request]
+    fn read_artifacts(
+        &mut self,
+        ReadArtifacts { digests }: ReadArtifacts,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Later<ArtifactsRead>, Fault> {
+        let (held, later) = turn.hold();
+        self.take(Ask::ReadArtifacts { held, digests }, turn)?;
 
         Ok(later)
     }
@@ -513,6 +538,24 @@ impl Journal {
         let read = match answered {
             Answered::Yes(read) => read,
             Answered::No(_) => ArtifactRead::Failed,
+        };
+        turn.answer(held, &read)?;
+
+        Ok(())
+    }
+
+    #[answer]
+    fn fetched_many(
+        &mut self,
+        (answered, FetchingMany { number }): (Answered<ArtifactsRead>, FetchingMany),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(held) = self.open().and_then(|open| open.fetches_many.remove(&number)) else {
+            return Ok(());
+        };
+        let read = match answered {
+            Answered::Yes(read) => read,
+            Answered::No(_) => ArtifactsRead::Failed,
         };
         turn.answer(held, &read)?;
 
