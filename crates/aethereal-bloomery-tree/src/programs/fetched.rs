@@ -4,7 +4,7 @@
 use crate::store::reference_of;
 use crate::{MemoryError, Node, Tree, TreePath, TreeRead, TreeWrite};
 use aethereal_bloomery_journal::Ref;
-use aethereal_bloomery_program::{Env, FaultError};
+use aethereal_bloomery_program::{Env, FaultError, ProgramMode};
 use alloc::collections::btree_map::Entry;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
@@ -26,7 +26,7 @@ impl Fetched {
     }
 
     /// The tree `tree`, read through `env` unless it was already.
-    pub async fn fetch(&mut self, env: &mut Env, tree: Ref<Tree>) -> Result<&Tree, FaultError> {
+    pub async fn fetch<M: ProgramMode>(&mut self, env: &mut Env<M>, tree: Ref<Tree>) -> Result<&Tree, FaultError> {
         let fetched = match self.trees.entry(tree) {
             Entry::Occupied(occupied) => occupied.into_mut(),
             Entry::Vacant(vacant) => vacant.insert(env.read(tree).await?),
@@ -36,9 +36,9 @@ impl Fetched {
     }
 
     /// Reads each of `trees` not read already through `env`, all in one round trip.
-    pub async fn fetch_all(
+    pub async fn fetch_all<M: ProgramMode>(
         &mut self,
-        env: &mut Env,
+        env: &mut Env<M>,
         trees: impl IntoIterator<Item = Ref<Tree>>,
     ) -> Result<(), FaultError> {
         let mut unread: Vec<Ref<Tree>> = trees.into_iter().filter(|tree| !self.trees.contains_key(tree)).collect();
@@ -58,9 +58,9 @@ impl Fetched {
 
     /// Reads `root`, and each directory `path` walks through from it as far as the tree holds them: the directory the
     /// path ends at among them, when it is one.
-    pub async fn fetch_path(
+    pub async fn fetch_path<M: ProgramMode>(
         &mut self,
-        env: &mut Env,
+        env: &mut Env<M>,
         root: Ref<Tree>,
         path: Option<&TreePath>,
     ) -> Result<(), FaultError> {
@@ -76,7 +76,7 @@ impl Fetched {
 
     /// Stages every newly written tree reachable from `root`, children before parents, so no intermediate tree is left
     /// orphaned in the staged batch.
-    pub fn stage_written(self, env: &mut Env, root: Ref<Tree>) -> Result<(), FaultError> {
+    pub fn stage_written<M: ProgramMode>(self, env: &mut Env<M>, root: Ref<Tree>) -> Result<(), FaultError> {
         if !self.written.contains(&root) {
             return Ok(());
         }

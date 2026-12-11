@@ -5,7 +5,7 @@ use super::lines::format_numbered_slice;
 use super::{byte_count, fault, file_contents, present, text_of};
 use crate::{Tree, TreePath, lookup};
 use aethereal_bloomery_journal::Ref;
-use aethereal_bloomery_program::{Env, FaultError, Program, ProgramName, Pure};
+use aethereal_bloomery_program::{Env, FaultError, Program, ProgramMode, ProgramName, Pure};
 use aethereal_data::{Plain, Str};
 
 /// Default maximum lines returned in a single `read_file` call.
@@ -68,22 +68,33 @@ impl Program for ReadFile {
     type Result = ReadFileOutput;
 
     async fn run(&self, input: &ReadFileInput, env: &mut Env) -> Result<ReadFileOutput, FaultError> {
-        let start_line = input.start_line.unwrap_or(1);
-        let mut fetched = Fetched::new();
-        fetched.fetch_path(env, input.tree, input.path.parent().as_ref()).await?;
-        let found = lookup(&fetched, input.tree, &input.path).map_err(fault)?;
-        let blob = file_contents(&input.path, &present(&input.path, found)?)?;
-        let full = text_of(&input.path, env.read(blob).await?)?;
-        let bytes = byte_count(full.len());
-        let slice = format_numbered_slice(&full, start_line, input.end_line, DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES)?;
-
-        Ok(ReadFileOutput {
-            bytes,
-            total_lines: slice.total_lines,
-            start_line: slice.start_line,
-            end_line: slice.end_line,
-            truncated: slice.truncated,
-            content: slice.content,
-        })
+        read_file_in_tree(env, input.tree, &input.path, input.start_line, input.end_line).await
     }
+}
+
+/// Reads a bounded, 1-indexed line-numbered UTF-8 slice of `path` from `tree` through `env`.
+pub async fn read_file_in_tree<M: ProgramMode>(
+    env: &mut Env<M>,
+    tree: Ref<Tree>,
+    path: &TreePath,
+    start_line: Option<u32>,
+    end_line: Option<u32>,
+) -> Result<ReadFileOutput, FaultError> {
+    let start_line = start_line.unwrap_or(1);
+    let mut fetched = Fetched::new();
+    fetched.fetch_path(env, tree, path.parent().as_ref()).await?;
+    let found = lookup(&fetched, tree, path).map_err(fault)?;
+    let blob = file_contents(path, &present(path, found)?)?;
+    let full = text_of(path, env.read(blob).await?)?;
+    let bytes = byte_count(full.len());
+    let slice = format_numbered_slice(&full, start_line, end_line, DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES)?;
+
+    Ok(ReadFileOutput {
+        bytes,
+        total_lines: slice.total_lines,
+        start_line: slice.start_line,
+        end_line: slice.end_line,
+        truncated: slice.truncated,
+        content: slice.content,
+    })
 }

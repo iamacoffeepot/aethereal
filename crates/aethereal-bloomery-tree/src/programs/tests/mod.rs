@@ -4,6 +4,7 @@
 mod diff;
 mod driver;
 mod edit;
+mod history;
 mod list;
 mod read;
 mod search;

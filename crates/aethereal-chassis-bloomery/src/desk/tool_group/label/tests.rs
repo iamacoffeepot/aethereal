@@ -1,4 +1,4 @@
-use super::{bare, target_of};
+use super::{ToolStatus, bare, describe, target_of};
 use aethereal_data::{Budget, Json, text};
 
 /// `text` read as JSON, as an agent sends a call's input.
@@ -29,4 +29,25 @@ fn a_target_is_the_first_named_path_and_nothing_when_the_input_names_none() {
         .map(|input| target_of(&json(input)));
 
     assert_eq!(targets, [text!("a"), text!("c.rs"), text!(""), text!("")]);
+}
+
+#[test]
+fn search_and_history_tools_describe_their_target_in_plain_words() {
+    // Catches newly added search/history tools falling back to raw snake_case names instead of readable summaries.
+    assert_eq!(
+        describe(&text!("mcp_bloomery_search_tree"), &text!(""), &text!("src/ui"), ToolStatus::Running),
+        text!("Searching src/ui")
+    );
+    assert_eq!(
+        describe(&text!("mcp_bloomery_commit_log"), &text!(""), &text!("engine/main"), ToolStatus::Done),
+        text!("Read history of engine/main")
+    );
+    assert_eq!(
+        describe(&text!("mcp_bloomery_show_commit"), &text!(""), &text!("engine/main"), ToolStatus::Done),
+        text!("Inspected commit engine/main")
+    );
+    assert_eq!(
+        describe(&text!("mcp_bloomery_read_file_at"), &text!(""), &text!("src/lib.rs"), ToolStatus::Done),
+        text!("Read src/lib.rs")
+    );
 }

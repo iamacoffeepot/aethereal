@@ -14,6 +14,7 @@ mod diff;
 mod edit;
 mod fetched;
 mod glob;
+mod history;
 mod lines;
 mod list;
 mod patch;
@@ -22,10 +23,14 @@ mod search;
 #[cfg(test)]
 mod tests;
 
-pub use diff::{ChangeStatus, DiffFile, DiffTrees, DiffTreesInput, DiffTreesOutput};
+pub use diff::{ChangeStatus, DiffFile, DiffTrees, DiffTreesInput, DiffTreesOutput, diff_trees_in};
 pub use edit::{EditFile, EditFileInput, EditFileOutput, FileEdit, TextEdit};
+pub use history::{
+    CommitLog, CommitLogInput, CommitLogOutput, CommitSummary, ReadFileAt, ReadFileAtInput, ShowCommit,
+    ShowCommitInput, ShowCommitOutput, commit_log_from, commit_ref_from_digest, read_commit_file, show_commit_in,
+};
 pub use list::{ListTree, ListTreeInput, ListTreeOutput, ListedEntry};
-pub use read::{ReadFile, ReadFileInput, ReadFileOutput};
+pub use read::{ReadFile, ReadFileInput, ReadFileOutput, read_file_in_tree};
 pub use search::{SearchMatch, SearchTree, SearchTreeInput, SearchTreeOutput};
 
 use crate::{Node, SymlinkTarget, TreePath};

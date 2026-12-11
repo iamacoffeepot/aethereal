@@ -6,7 +6,8 @@ use aethereal_bloomery_journal::{Batch, Blob, Cause, Entry, HeadMoved, Journaled
 use aethereal_bloomery_llm::{SessionOpened, SlotName, ToolOffer, TurnCompleted, TurnStopReason};
 use aethereal_bloomery_program::{Program, decode};
 use aethereal_bloomery_programs::{
-    CommitWorkspaceProgram, PinScreenProgram, PlanCrateGraphProgram, ReorderScreenProgram, UnpinScreenProgram,
+    CommitLogProgram, CommitWorkspaceProgram, PinScreenProgram, PlanCrateGraphProgram, ReadFileAtProgram,
+    ReorderScreenProgram, ShowCommitProgram, UnpinScreenProgram,
 };
 use aethereal_bloomery_reactor::{ReactorResume, ReactorRun, ReactorSet, ReactorStep, ViewQueryReply, to_bare};
 use aethereal_bloomery_reactors::DeskReactor;
@@ -144,6 +145,9 @@ fn a_desk_session_offers_the_board_s_placement_and_the_single_turn_build_tools()
         ("pin_screen", PinScreenProgram::NAME),
         ("unpin_screen", UnpinScreenProgram::NAME),
         ("reorder_screen", ReorderScreenProgram::NAME),
+        ("commit_log", CommitLogProgram::NAME),
+        ("show_commit", ShowCommitProgram::NAME),
+        ("read_file_at", ReadFileAtProgram::NAME),
     ] {
         let placing = offer(opened, name);
         assert_eq!((placing.program.bundle, placing.program.name), (programs, program));
