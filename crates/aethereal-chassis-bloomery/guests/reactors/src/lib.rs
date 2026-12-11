@@ -36,7 +36,7 @@ use aethereal_bloomery_programs::{
 use aethereal_bloomery_reactor::{Event, OnReaction, Queries, Reactor, ReactorEnv, ReactorName, dispatch_reaction};
 use aethereal_bloomery_tree::programs::{
     DiffTrees, DiffTreesInput, EditFile, EditFileInput, EditFileOutput, ListTree, ListTreeInput, ReadFile,
-    ReadFileInput,
+    ReadFileInput, SearchTree, SearchTreeInput,
 };
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{
@@ -52,7 +52,11 @@ const DEFAULT_ACP_PROFILE: &str = "agy";
 /// System prompt steering the coding agent inside Bloomery's desk session; the session's feature branch is named after
 /// it.
 const DESK_SYSTEM_PROMPT: &str = "You are running inside Bloomery, the Aethereal omni-application. Use your bloomery \
-MCP tools (`list_tree`, `read_file`, `edit_file`, `diff_trees`) to inspect and modify your workspace Merkle tree, \
+MCP tools (`list_tree`, `search_tree`, `read_file`, `edit_file`, `diff_trees`) to inspect and modify your workspace \
+Merkle tree (`read_file` returns 1-indexed `line | text` slices with optional `start_line`/`end_line`, `edit_file` \
+supports `Write`/`Replace`/`ReplaceLines`/`Batch`/`Move`/`Delete`, `search_tree` searches literals or regexes with \
+optional `glob`/`path`/`context_lines`, `list_tree` supports `max_depth`/`glob`, and `diff_trees` returns unified \
+line patches), \
 which began as `engine/main`'s tree. Call `list_screens` (read only) to see which screens are live on the Bloomery \
 board right now: each screen's name, actor kind, draw layer, and the actor path it stands at beneath the board, with \
 the board's own actor path and the window viewport every screen spans; `pin_screen`, `unpin_screen`, and \
@@ -245,6 +249,7 @@ fn build_desk_session(
     let read_file_name = tool("read_file")?;
     let edit_file_name = tool("edit_file")?;
     let diff_trees_name = tool("diff_trees")?;
+    let search_tree_name = tool("search_tree")?;
     let list_screens_name = tool("list_screens")?;
     let request_build_name = tool("request_build")?;
     let build_status_name = tool("build_status")?;
@@ -283,6 +288,11 @@ fn build_desk_session(
         .map_err(|error| FaultError::new(text!("failed to bind diff_trees base: {error:?}")))?
         .bind_input(field!(DiffTreesInput::target), &workspace)
         .map_err(|error| FaultError::new(text!("failed to bind diff_trees target: {error:?}")))?;
+    builder
+        .offer::<SearchTree>(search_tree_name, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer search_tree: {error:?}")))?
+        .bind_input(field!(SearchTreeInput::tree), &workspace)
+        .map_err(|error| FaultError::new(text!("failed to bind search_tree input: {error:?}")))?;
     builder
         .offer::<BoardScreens>(list_screens_name, programs)
         .map_err(|error| FaultError::new(text!("failed to offer list_screens: {error:?}")))?;

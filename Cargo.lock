@@ -224,6 +224,7 @@ dependencies = [
  "aethereal-tcp",
  "aethereal-tls",
  "miniz_oxide 0.9.1",
+ "regex-automata",
  "unicode-normalization",
 ]
 

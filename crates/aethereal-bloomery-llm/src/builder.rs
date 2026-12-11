@@ -29,7 +29,7 @@ const DEFAULT_MAX_TOKENS: u32 = 4096;
 /// The most turns a prompt may take, unless the session says otherwise.
 const DEFAULT_MAX_TURNS_PER_PROMPT: u32 = 16;
 /// The most bytes of a tool's result the model is shown, unless the session says otherwise.
-const DEFAULT_MAX_TOOL_RESULT_BYTES: u32 = 16 * 1024;
+const DEFAULT_MAX_TOOL_RESULT_BYTES: u32 = 64 * 1024;
 
 /// A field of the struct `Owner`, whose Rust type is `T`, by its name: what [`field!`](crate::field) makes.
 ///
@@ -418,7 +418,7 @@ pub struct SessionBuilder<D = ProgramDriver> {
 
 impl SessionBuilder<ProgramDriver> {
     /// A session `session` of `model` through `provider`, prompted by `system`, with no slots or tools, and the
-    /// defaults: 4096 tokens a turn, 16 turns a prompt, 16384 bytes of a tool's result shown, no reasoning, the
+    /// defaults: 4096 tokens a turn, 16 turns a prompt, 65536 bytes of a tool's result shown, no reasoning, the
     /// provider's default cache, its default sampling, the model's choice of tools, no output schema, and the
     /// provider's own endpoint, credentials, and options.
     #[must_use]
@@ -504,7 +504,7 @@ impl SessionBuilder<ProgramDriver> {
 
 impl SessionBuilder<AcpDriver> {
     /// A session `session` the external agent of the profile `agent` drives, prompted by `system`, with no slots or
-    /// tools, and the defaults: 16384 bytes of a tool's result shown, and the agent's own model and mode in a new
+    /// tools, and the defaults: 65536 bytes of a tool's result shown, and the agent's own model and mode in a new
     /// session of its own.
     #[must_use]
     pub const fn acp(session: SessionId, agent: AgentProfileName, system: Str) -> Self {

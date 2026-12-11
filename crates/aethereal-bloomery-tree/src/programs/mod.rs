@@ -1,13 +1,11 @@
 //! The tree operations as pure Bloomery programs (ADR-0064, ADR-0068 §6), behind the `programs` feature.
 //!
-//! [`ReadFile`], [`ListTree`], [`EditFile`], and [`DiffTrees`] each take a struct naming the tree it works on by
-//! [`Ref<Tree>`](aethereal_bloomery_journal::Ref), so a session binds that field to a slot and its model fills the rest
-//! (ADR-0069), and each is [`Pure`](aethereal_bloomery_program::Pure), so the driver reuses its result for the same input.
-//! A program reads only the trees its operation walks, through its [`Env`](aethereal_bloomery_program::Env), a level of
-//! a walk at a time, then runs the crate's own operation over what it read: [`lookup`](crate::lookup),
-//! [`list`](crate::list), [`write()`](crate::write), [`remove`](crate::remove), or [`diff`](crate::diff). An edit
-//! stages the blob it writes and every directory its spine made new, so its result cites a tree the journal holds
-//! whole.
+//! [`ReadFile`], [`ListTree`], [`EditFile`], [`DiffTrees`], and [`SearchTree`] each take a struct naming the tree it
+//! works on by [`Ref<Tree>`](aethereal_bloomery_journal::Ref), so a session binds that field to a slot and its model
+//! fills the rest (ADR-0069), and each is [`Pure`](aethereal_bloomery_program::Pure), so the driver reuses its result
+//! for the same input. A program reads only the trees and blobs its operation walks, through its
+//! [`Env`](aethereal_bloomery_program::Env), a level or batch at a time, and keeps outputs within structured line and
+//! byte budgets.
 //!
 //! A path the tree does not hold as asked fails the run with a [`FaultError`] saying why, which a session tells its
 //! model as the tool's error.
@@ -15,22 +13,63 @@
 mod diff;
 mod edit;
 mod fetched;
+mod glob;
+mod lines;
 mod list;
+mod patch;
 mod read;
+mod search;
 #[cfg(test)]
 mod tests;
 
-pub use diff::{DiffTrees, DiffTreesInput, DiffTreesOutput};
-pub use edit::{EditFile, EditFileInput, EditFileOutput, FileEdit};
+pub use diff::{ChangeStatus, DiffFile, DiffTrees, DiffTreesInput, DiffTreesOutput};
+pub use edit::{EditFile, EditFileInput, EditFileOutput, FileEdit, TextEdit};
 pub use list::{ListTree, ListTreeInput, ListTreeOutput, ListedEntry};
 pub use read::{ReadFile, ReadFileInput, ReadFileOutput};
+pub use search::{SearchMatch, SearchTree, SearchTreeInput, SearchTreeOutput};
 
-use crate::{Node, TreePath};
+use crate::{Node, SymlinkTarget, TreePath};
 use aethereal_bloomery_journal::{Blob, Ref};
 use aethereal_bloomery_program::FaultError;
-use aethereal_data::{Str, text};
+use aethereal_data::{Plain, Str, text};
 use alloc::string::String;
 use core::fmt::Display;
+use core::str;
+
+/// Maximum blob size examined by text search or patch diffing before treating the file as binary or oversized.
+pub(super) const MAX_TEXT_BLOB_BYTES: usize = 1024 * 1024;
+/// Number of file blobs fetched per batched journal read during search or diff.
+pub(super) const BLOB_BATCH_SIZE: usize = 32;
+
+/// Compact kind of a tree entry, without raw Merkle hashes.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.tree.program.entry_kind")]
+pub enum EntryKind {
+    /// A regular file.
+    File,
+    /// An executable file.
+    Executable,
+    /// A symbolic link pointing at `target`.
+    Symlink {
+        /// Where the symbolic link points.
+        target: SymlinkTarget,
+    },
+    /// A directory.
+    Directory,
+}
+
+impl EntryKind {
+    /// The compact kind of `node`.
+    #[must_use]
+    pub(super) fn of(node: &Node) -> Self {
+        match node {
+            Node::File(_) => Self::File,
+            Node::Executable(_) => Self::Executable,
+            Node::Symlink(target) => Self::Symlink { target: target.clone() },
+            Node::Directory(_) => Self::Directory,
+        }
+    }
+}
 
 /// A failed run, told as `detail`.
 fn fault(detail: impl Display) -> FaultError {
@@ -54,6 +93,15 @@ fn file_contents(path: &TreePath, node: &Node) -> Result<Ref<Blob>, FaultError> 
 /// The text of the file at `path` holding `blob`, refused when it is not UTF-8.
 fn text_of(path: &TreePath, blob: Blob) -> Result<Str, FaultError> {
     String::from_utf8(blob.0).map(Str::from_owned).map_err(|_| fault(format_args!("{path} is not UTF-8 text")))
+}
+
+/// Attempts to view `blob` as UTF-8 text, returning `None` for oversized, binary (containing NUL), or non-UTF-8 blobs.
+fn text_blob(blob: &Blob) -> Option<&str> {
+    if blob.0.len() > MAX_TEXT_BLOB_BYTES || blob.0.contains(&0) {
+        return None;
+    }
+
+    str::from_utf8(&blob.0).ok()
 }
 
 /// `bytes` as a count a result holds.

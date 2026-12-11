@@ -5,8 +5,8 @@ use crate::store::reference_of;
 use crate::{MemoryError, Node, Tree, TreePath, TreeRead, TreeWrite};
 use aethereal_bloomery_journal::Ref;
 use aethereal_bloomery_program::{Env, FaultError};
-use alloc::collections::BTreeMap;
 use alloc::collections::btree_map::Entry;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
 /// The trees a run has read, by reference, and those an operation over them wrote that the journal does not hold.
@@ -16,7 +16,7 @@ use alloc::vec::Vec;
 #[derive(Debug, Default)]
 pub struct Fetched {
     trees: BTreeMap<Ref<Tree>, Tree>,
-    written: Vec<Tree>,
+    written: BTreeSet<Ref<Tree>>,
 }
 
 impl Fetched {
@@ -74,10 +74,41 @@ impl Fetched {
         Ok(())
     }
 
-    /// Stages every tree written that the journal did not hold, from the first written, for a result to cite.
-    pub fn stage_written(self, env: &mut Env) -> Result<(), FaultError> {
-        for tree in &self.written {
-            env.stage(tree)?;
+    /// Stages every newly written tree reachable from `root`, children before parents, so no intermediate tree is left
+    /// orphaned in the staged batch.
+    pub fn stage_written(self, env: &mut Env, root: Ref<Tree>) -> Result<(), FaultError> {
+        if !self.written.contains(&root) {
+            return Ok(());
+        }
+
+        let mut order: Vec<Ref<Tree>> = Vec::new();
+        let mut visited: BTreeSet<Ref<Tree>> = BTreeSet::new();
+        let mut stack: Vec<(Ref<Tree>, bool)> = alloc::vec![(root, false)];
+
+        while let Some((current, expanded)) = stack.pop() {
+            if expanded {
+                order.push(current);
+                continue;
+            }
+            if !visited.insert(current) {
+                continue;
+            }
+            stack.push((current, true));
+            if let Some(tree) = self.trees.get(&current) {
+                for node in tree.entries.values() {
+                    if let Some(child) = node.directory()
+                        && self.written.contains(&child)
+                    {
+                        stack.push((child, false));
+                    }
+                }
+            }
+        }
+
+        for reference in order {
+            if let Some(tree) = self.trees.get(&reference) {
+                env.stage(tree)?;
+            }
         }
 
         Ok(())
@@ -97,7 +128,7 @@ impl TreeWrite for Fetched {
         let reference = reference_of(tree)?;
         if let Entry::Vacant(vacant) = self.trees.entry(reference) {
             vacant.insert(tree.clone());
-            self.written.push(tree.clone());
+            self.written.insert(reference);
         }
 
         Ok(reference)

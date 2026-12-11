@@ -1,4 +1,5 @@
-//! Bloomery's genesis tools bundle: the tree tools `list_tree`, `read_file`, `edit_file`, and `diff_trees`
+//! Bloomery's genesis tools bundle: the tree tools `list_tree`, `read_file`, `edit_file`, `diff_trees`, and
+//! `search_tree`
 //! (ADR-0064, ADR-0068); the board's `list_screens`, `pin_screen`, `unpin_screen`, and `reorder_screen`
 //! ([`BoardScreens`], [`PinScreenProgram`], [`UnpinScreenProgram`], [`ReorderScreenProgram`]), called through the
 //! engine's tools effect; the build's `plan_crate_graph`, `request_build`, `build_status`, and `publish_build`
@@ -33,6 +34,7 @@ aethereal_bloomery_program::bundle!(
     aethereal_bloomery_tree::programs::ReadFile,
     aethereal_bloomery_tree::programs::EditFile,
     aethereal_bloomery_tree::programs::DiffTrees,
+    aethereal_bloomery_tree::programs::SearchTree,
     BoardScreens,
     PinScreenProgram,
     UnpinScreenProgram,

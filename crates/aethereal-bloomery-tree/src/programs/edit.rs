@@ -1,6 +1,7 @@
-//! `EditFile`: a tree with one file written, changed, or removed.
+//! `EditFile`: a tree with one file written, changed, moved, or removed.
 
 use super::fetched::Fetched;
+use super::lines::{apply_batch, count_lines, replace_lines};
 use super::{byte_count, fault, file_contents, present, text_of};
 use crate::store::reference_of;
 use crate::{Node, Tree, TreePath, lookup, remove, write};
@@ -8,6 +9,7 @@ use aethereal_bloomery_journal::{Blob, Ref};
 use aethereal_bloomery_program::{Env, FaultError, Program, ProgramName, Pure};
 use aethereal_data::{Plain, Str, text};
 use alloc::string::String;
+use alloc::vec::Vec;
 
 /// The file [`EditFile`] edits, and how.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -19,6 +21,31 @@ pub struct EditFileInput {
     pub path: TreePath,
     /// What is done to it.
     pub edit: FileEdit,
+}
+
+/// One in-file text transformation used inside [`FileEdit::Batch`].
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.tree.program.text_edit")]
+pub enum TextEdit {
+    /// Replaces text the file holds.
+    Replace {
+        /// The text replaced: found once in the file, or at least once when every occurrence is replaced.
+        old: Str,
+        /// The text put in its place.
+        new: Str,
+        /// Whether every occurrence of `old` is replaced, or its only one.
+        replace_all: bool,
+    },
+    /// Replaces 1-indexed inclusive lines `start_line..=end_line` with `content` (or inserts before `start_line` when
+    /// `end_line + 1 == start_line`; empty `content` deletes the line range).
+    ReplaceLines {
+        /// First 1-indexed line to replace (or insertion point when `end_line + 1 == start_line`).
+        start_line: u32,
+        /// Last 1-indexed line to replace, inclusive (`start_line - 1` to insert without replacing).
+        end_line: u32,
+        /// Replacement text (lines without `"{line} | "` prefixes).
+        content: Str,
+    },
 }
 
 /// What [`EditFile`] does to a file.
@@ -38,6 +65,28 @@ pub enum FileEdit {
         /// Whether every occurrence of `old` is replaced, or its only one.
         replace_all: bool,
     },
+    /// Replaces 1-indexed inclusive lines `start_line..=end_line` with `content` (or inserts before `start_line` when
+    /// `end_line + 1 == start_line`; empty `content` deletes the line range).
+    ReplaceLines {
+        /// First 1-indexed line to replace (or insertion point when `end_line + 1 == start_line`).
+        start_line: u32,
+        /// Last 1-indexed line to replace, inclusive (`start_line - 1` to insert without replacing).
+        end_line: u32,
+        /// Replacement text (lines without `"{line} | "` prefixes).
+        content: Str,
+    },
+    /// Applies multiple text edits to the file in one pass: non-overlapping `ReplaceLines` edits are applied against
+    /// the original line numbers first, then `Replace` edits in order.
+    Batch {
+        /// The edits to apply.
+        edits: Vec<TextEdit>,
+    },
+    /// Moves or renames the file or symbolic link to `to` without reading its blob, preserving executable mode and
+    /// pruning directories left empty at `path`.
+    Move {
+        /// Destination path from the tree's root.
+        to: TreePath,
+    },
     /// Removes the file, and each directory that removal leaves empty, up to the nearest that holds another entry.
     Delete,
 }
@@ -48,26 +97,31 @@ pub enum FileEdit {
 pub struct EditFileOutput {
     /// The root of the tree as edited: every subtree off the file's path keeps its reference.
     pub new_tree: Ref<Tree>,
-    /// How many bytes the file holds as edited: none once removed.
+    /// How many bytes the file holds as edited (`0` for `Delete` and zero-read `Move`).
     pub bytes_written: u64,
+    /// Total number of lines in the file as edited (`0` for `Delete` and zero-read `Move`).
+    pub total_lines: u32,
 }
 
-/// Writes, changes, or removes a file of a tree, making the tree it is in (ADR-0068 §6).
+/// Writes, changes, moves, or removes a file of a tree, making the tree it is in (ADR-0068 §6).
 ///
-/// It reads the directories from the root down to the one holding the file, edits through [`write()`] or [`remove`],
-/// and stages the file's new blob and every directory the edit made new. A file written keeps whether it is
-/// executable. A directory or a symbolic link at the path, nothing there to change or remove, text to replace found
-/// nowhere or, replacing one, more than once, and a file whose path walks through a file fail the run, saying which.
+/// It reads only the directories along the edited path(s), edits through [`write()`] or [`remove`], and stages the new
+/// blob (when rewritten) and every directory the edit made new. A rewritten or moved file keeps whether it is
+/// executable. A directory at the path, a missing file, invalid line ranges, overlapping batch line edits, text to
+/// replace found nowhere or ambiguously without `replace_all`, or walking through a file fail the run, saying which.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct EditFile;
 
 impl Program for EditFile {
     const NAME: ProgramName = ProgramName::new("bloomery.tree.edit_file");
-    const DOC: &'static str = "Edits a file of the tree, by its path from the tree's root: writes it whole as \
-                               `Write` (making it, and its directories, when they are absent), replaces text it holds \
-                               as `Replace` (the `old` text must occur exactly once unless `replace_all` is set), or \
-                               removes it as `Delete` (and each directory that leaves empty). Fails when the path is a directory or a symbolic link, or the \
-                               edit cannot be made as asked.";
+    const DOC: &'static str = "Edits a file of the tree, by its path from the tree's root: `Write` writes it whole \
+                               (making missing directories); `Replace` replaces unique `old` text (or all occurrences \
+                               with `replace_all`); `ReplaceLines` replaces 1-indexed inclusive `start_line..=end_line` \
+                               (pass `end_line = start_line - 1` to insert before `start_line`, or empty `content` to \
+                               delete lines); `Batch` applies multiple `ReplaceLines`/`Replace` edits in one call \
+                               (non-overlapping `ReplaceLines` use original line numbers); `Move` renames a file or \
+                               symlink to `to` without reading its contents; `Delete` removes it and prunes empty \
+                               directories.";
 
     type Mode = Pure;
     type Input = EditFileInput;
@@ -79,32 +133,69 @@ impl Program for EditFile {
         fetched.fetch_path(env, input.tree, path.parent().as_ref()).await?;
         let existing = lookup(&fetched, input.tree, path).map_err(fault)?;
 
-        let (new_tree, bytes_written) = match &input.edit {
+        let (new_tree, bytes_written, total_lines) = match &input.edit {
             FileEdit::Write { content } => {
                 if let Some(node) = &existing {
                     file_contents(path, node)?;
                 }
+                let lines = count_lines(content);
                 let blob = Blob(content.as_bytes().to_vec());
                 let new_tree = put(env, &mut fetched, input.tree, path, existing.as_ref(), &blob)?;
-                (new_tree, byte_count(content.len()))
+                (new_tree, byte_count(content.len()), lines)
             }
             FileEdit::Replace { old, new, replace_all } => {
                 let node = present(path, existing)?;
                 let text = text_of(path, env.read(file_contents(path, &node)?).await?)?;
-                let blob = Blob(replaced(path, &text, old, new, *replace_all)?.into_bytes());
+                let updated = replaced(path, &text, old, new, *replace_all)?;
+                let lines = count_lines(&updated);
+                let blob = Blob(updated.into_bytes());
                 let new_tree = put(env, &mut fetched, input.tree, path, Some(&node), &blob)?;
-                (new_tree, byte_count(blob.0.len()))
+                (new_tree, byte_count(blob.0.len()), lines)
+            }
+            FileEdit::ReplaceLines { start_line, end_line, content } => {
+                let node = present(path, existing)?;
+                let text = text_of(path, env.read(file_contents(path, &node)?).await?)?;
+                let updated = replace_lines(path, &text, *start_line, *end_line, content)?;
+                let lines = count_lines(&updated);
+                let blob = Blob(updated.into_bytes());
+                let new_tree = put(env, &mut fetched, input.tree, path, Some(&node), &blob)?;
+                (new_tree, byte_count(blob.0.len()), lines)
+            }
+            FileEdit::Batch { edits } => {
+                let node = present(path, existing)?;
+                let text = text_of(path, env.read(file_contents(path, &node)?).await?)?;
+                let updated = apply_batch(path, &text, edits)?;
+                let lines = count_lines(&updated);
+                let blob = Blob(updated.into_bytes());
+                let new_tree = put(env, &mut fetched, input.tree, path, Some(&node), &blob)?;
+                (new_tree, byte_count(blob.0.len()), lines)
+            }
+            FileEdit::Move { to } => {
+                let node = present(path, existing)?;
+                if let Node::Directory(_) = node {
+                    return Err(fault(format_args!("{path} is a directory")));
+                }
+                if to == path {
+                    return Ok(EditFileOutput { new_tree: input.tree, bytes_written: 0, total_lines: 0 });
+                }
+                fetched.fetch_path(env, input.tree, to.parent().as_ref()).await?;
+                if let Some(Node::Directory(_)) = lookup(&fetched, input.tree, to).map_err(fault)? {
+                    return Err(fault(format_args!("{to} is a directory")));
+                }
+                let moved = write(&mut fetched, input.tree, to, node).map_err(fault)?;
+                let pruned = remove(&mut fetched, moved, path).map_err(fault)?.root;
+                (pruned, 0, 0)
             }
             FileEdit::Delete => {
                 if let Node::Directory(_) = present(path, existing)? {
                     return Err(fault(format_args!("{path} is a directory")));
                 }
-                (remove(&mut fetched, input.tree, path).map_err(fault)?.root, 0)
+                (remove(&mut fetched, input.tree, path).map_err(fault)?.root, 0, 0)
             }
         };
-        fetched.stage_written(env)?;
+        fetched.stage_written(env, new_tree)?;
 
-        Ok(EditFileOutput { new_tree, bytes_written })
+        Ok(EditFileOutput { new_tree, bytes_written, total_lines })
     }
 }
 
@@ -139,7 +230,13 @@ const fn keeping_mode(existing: Option<&Node>, blob: Ref<Blob>) -> Node {
 }
 
 /// `text`, the file at `path`'s, with `old` replaced by `new`: in its one occurrence, or in each when `replace_all`.
-fn replaced(path: &TreePath, text: &str, old: &str, new: &str, replace_all: bool) -> Result<String, FaultError> {
+pub(super) fn replaced(
+    path: &TreePath,
+    text: &str,
+    old: &str,
+    new: &str,
+    replace_all: bool,
+) -> Result<String, FaultError> {
     if old.is_empty() {
         return Err(FaultError::new(text!("the text to replace is empty")));
     }
