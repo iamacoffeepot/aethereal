@@ -5,7 +5,10 @@ mod bundles;
 mod journal;
 mod run;
 
-pub use run::{CancelRun, ProgramRun, RunConfig, RunFetching, RunFinished, RunLimits, RunRelaying, RunSleeping};
+pub use run::{
+    CancelRun, ProgramRun, RunConfig, RunFetching, RunFinished, RunLimits, RunRelaying, RunSleeping, SleepUntil,
+    SleptAt,
+};
 
 use super::compiler::{Compiling, ProgramBundleCompiled, ProgramBundleCompiler};
 use super::executor::{ProgramBundleCode, ProgramCompiler};
@@ -13,8 +16,8 @@ use super::mail::{BundleDescribed, Call, Called, DescribeBundle, EffectHandler, 
 use super::settings::{DriverBounds, DriverConfig};
 use crate::{BundleManifest, ClockNow, ClockUntil, FaultReason, Memo, Mode, Pending, Requested};
 use aethereal_actor::{
-    ActorRef, Answered, Beginning, Bytes, Ended, Fault, Handle, Held, Later, Level, ProtocolRef, Stop, Turn, Utf8,
-    actor, path,
+    ActorRef, Answered, Beginning, Bytes, Ended, Fault, Handle, Held, JobId, Later, Level, ProtocolRef, Sleep, Slept,
+    Stop, Turn, Utf8, actor, path,
 };
 use aethereal_bloomery_journal::{
     Advanced, Appended, ArtifactRead, Batch, EntriesRead, ErasedRef, GetHead, HeadIs, Journal, Lane, Listen, Seq,
@@ -23,6 +26,7 @@ use aethereal_data::{Bound, Digest, KindId, KindKey, Plain, Str, text, to_bytes}
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::vec::Vec;
 use core::mem;
+use core::time::Duration;
 
 /// Whether `kind_id` is one of the driver's clock's request kinds, which runs serve themselves.
 pub(super) fn is_clock(kind_id: KindId) -> bool {
@@ -55,6 +59,10 @@ pub struct Driver {
     pub(super) lane: Lane<Commit>,
     /// Callers awaiting terminal entries for a request `Seq`.
     pub(super) waiters: BTreeMap<Seq, Vec<Held<Called>>>,
+    /// Pending `ClockUntil` sleep jobs delegated by blocking [`ProgramRun`] children.
+    pub(super) sleeps: BTreeMap<u64, (JobId, Held<SleptAt>)>,
+    /// Monotonic counter keying delegated sleep jobs.
+    pub(super) next_sleep: u64,
 }
 
 /// State of an admitted invocation tracked by [`Driver`].
@@ -220,6 +228,13 @@ pub enum Fetching {
     Bundle { digest: Digest },
 }
 
+/// Context for a `ClockUntil` sleep job run on behalf of a blocking [`ProgramRun`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.program.driver_sleeping")]
+pub struct DriverSleeping {
+    pub number: u64,
+}
+
 #[actor(depends(Journal), spawns(ProgramRun, ProgramBundleCompiler))]
 impl Driver {
     fn begin(DriverConfig { bounds, compiler }: DriverConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
@@ -243,6 +258,8 @@ impl Driver {
             bundles: BTreeMap::new(),
             lane: Lane::default(),
             waiters: BTreeMap::new(),
+            sleeps: BTreeMap::new(),
+            next_sleep: 0,
         })
     }
 
@@ -297,6 +314,47 @@ impl Driver {
         Ok(())
     }
 
+    #[request]
+    fn sleep_until(
+        &mut self,
+        SleepUntil { deadline_millis }: SleepUntil,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Later<SleptAt>, Fault> {
+        let (held, later) = turn.hold();
+        if matches!(self.phase, Phase::Stopping) {
+            return Ok(later);
+        }
+        let wall_millis = turn.wall_time().millis();
+        if wall_millis >= deadline_millis {
+            turn.answer(held, &SleptAt { wall_millis })?;
+            return Ok(later);
+        }
+        let left_millis = deadline_millis.saturating_sub(wall_millis);
+        let until = turn.now() + Duration::from_millis(left_millis);
+        let number = self.next_sleep;
+        self.next_sleep = self.next_sleep.wrapping_add(1);
+        let job = turn.run(&Sleep { until }, &DriverSleeping { number })?;
+        self.sleeps.insert(number, (job, held));
+
+        Ok(later)
+    }
+
+    #[answer]
+    fn driver_slept(
+        &mut self,
+        (answered, DriverSleeping { number }): (Answered<Slept>, DriverSleeping),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some((_, held)) = self.sleeps.remove(&number) else {
+            return Ok(());
+        };
+        if matches!(answered, Answered::Yes(_)) {
+            turn.answer(held, &SleptAt { wall_millis: turn.wall_time().millis() })?;
+        }
+
+        Ok(())
+    }
+
     #[tell]
     fn finished(&mut self, finished: RunFinished, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if matches!(self.phase, Phase::Stopping) {
@@ -342,8 +400,12 @@ impl Driver {
         for held in mem::take(&mut self.waiters).into_values().flatten() {
             turn.answer(held, &Called::Unavailable)?;
         }
+        for (job, _held) in mem::take(&mut self.sleeps).into_values() {
+            turn.cancel(job);
+        }
         for run in mem::take(&mut self.active).into_values() {
             if let ActiveRun::Spawned { child, .. } = run {
+                turn.interrupt(child)?;
                 turn.to(child).send(&CancelRun)?;
             }
         }
@@ -437,7 +499,10 @@ pub(super) fn cut(detail: Str, most_bytes: u32) -> Str {
 }
 
 /// `detail` put as a `Utf8` blob, written once into a buffer of the actor's pool.
-pub(super) fn put_detail<A: aethereal_actor::Actor>(detail: &str, turn: &mut Turn<'_, A>) -> Result<Utf8, Fault> {
+pub(super) fn put_detail<A: aethereal_actor::Actor, M>(
+    detail: &str,
+    turn: &mut Turn<'_, A, aethereal_actor::Anyone, M>,
+) -> Result<Utf8, Fault> {
     let (doing, pool) = turn.split();
     let mut buffer = pool.utf8(detail.len());
     buffer.push_str(detail);
@@ -449,7 +514,10 @@ pub(super) fn put_detail<A: aethereal_actor::Actor>(detail: &str, turn: &mut Tur
 }
 
 /// Packs `batch` as plain bytes in a blob.
-pub(super) fn pack<A: aethereal_actor::Actor>(batch: &Batch, turn: &mut Turn<'_, A>) -> Result<Bytes, Fault> {
+pub(super) fn pack<A: aethereal_actor::Actor, M>(
+    batch: &Batch,
+    turn: &mut Turn<'_, A, aethereal_actor::Anyone, M>,
+) -> Result<Bytes, Fault> {
     let Ok(bytes) = turn.put(to_bytes(batch)?) else {
         return Err(Fault::new(&Unput)?);
     };

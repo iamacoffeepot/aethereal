@@ -19,6 +19,8 @@ pub enum ReadWork {
     Entries { since: Seq, limit: u32, done: Deliver<Result<EntryPage, Unkept>> },
     /// Read the artifact `digest` names.
     Artifact { digest: Digest, done: Deliver<Result<Found<Stored>, Unkept>> },
+    /// Read every artifact in `digests` in one read transaction.
+    Artifacts { digests: Vec<Digest>, done: Deliver<Result<Vec<Found<Stored>>, Unkept>> },
     /// Read what the artifact `digest` names cites.
     Citations { digest: Digest, done: Deliver<Result<Found<Vec<ErasedRef>>, Unkept>> },
     /// Read the schema of the kind `kind_id`.
@@ -55,6 +57,7 @@ impl Reader {
                 done.deliver(self.read(|reading| entries(reading, since, limit)));
             }
             ReadWork::Artifact { digest, done } => done.deliver(self.artifact(digest)),
+            ReadWork::Artifacts { digests, done } => done.deliver(self.artifacts(&digests)),
             ReadWork::Citations { digest, done } => done.deliver(self.read(|reading| citations(reading, digest))),
             ReadWork::Schema { kind_id, done } => done.deliver(self.read(|reading| schema(reading, kind_id))),
         }
@@ -111,6 +114,46 @@ impl Reader {
         };
         let stored = Stored { kind_key: plain(&kind_key)?, kind_id: plain(&kind_id)?, framed };
         Ok(Found::Found(stored))
+    }
+
+    /// Reads every artifact in `digests` in one read transaction, then reads any out-of-line files under `blobs/`.
+    fn artifacts(&mut self, digests: &[Digest]) -> Result<Vec<Found<Stored>>, Unkept> {
+        if digests.is_empty() {
+            return Ok(Vec::new());
+        }
+        let records = self.read(|reading| {
+            let mut statement = reading
+                .prepare_cached(
+                    "SELECT a.kind_key, a.kind_id, b.data                      FROM artifacts a                      LEFT JOIN artifact_blobs b ON b.digest = a.digest                      WHERE a.digest = ?1",
+                )
+                .map_err(|_| Unkept)?;
+            let mut out = Vec::with_capacity(digests.len());
+            for digest in digests {
+                let row = statement
+                    .query_row([&digest.bytes()[..]], |row| {
+                        Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?, row.get::<_, Option<Vec<u8>>>(2)?))
+                    })
+                    .optional()
+                    .map_err(|_| Unkept)?;
+                out.push(row);
+            }
+            Ok(out)
+        })?;
+
+        let mut out = Vec::with_capacity(records.len());
+        for (&digest, record) in digests.iter().zip(records) {
+            let Some((kind_key, kind_id, inline)) = record else {
+                out.push(Found::Missing);
+                continue;
+            };
+            let framed = match inline {
+                Some(bytes) => bytes,
+                None => self.blobs.read(digest)?,
+            };
+            out.push(Found::Found(Stored { kind_key: plain(&kind_key)?, kind_id: plain(&kind_id)?, framed }));
+        }
+
+        Ok(out)
     }
 }
 

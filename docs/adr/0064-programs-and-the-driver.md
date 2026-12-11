@@ -364,11 +364,12 @@ No program asks for it, but a reactor answers it: `aethereal-bloomery-effects`'s
 
 #### Active run budget and shutdown
 
-Because each invocation is its own `ProgramRun` actor scheduled by the actor engine, a run sleeping on `ClockUntil` or awaiting an `EffectHandler` occupies no worker thread—only its seat and isolated Wasmtime store.
+Because each invocation is its own `#[actor(blocking)]` `ProgramRun` actor (ADR-0072), its WebAssembly `start`/`resume` steps execute off the main step barrier on the host's fair-scheduled blocking crew while a run sleeping on `ClockUntil` or awaiting an `EffectHandler` occupies no worker thread—only its seat and isolated Wasmtime store.
 
+- `ProgramRun` batches `Step::Read` requests into `Journal::ReadArtifacts` asks (executed in one SQLite read transaction per batch on the native vault) and delegates `ClockUntil` timers to its sync parent `Driver` via `SleepUntil`.
 - `Driver` bounds live `ProgramRun` children to `most_concurrent_runs + most_suspended_runs`, matching Wasmtime's pooling allocator slots. Excess requests wait in FIFO order and spawn as active runs commit.
 - `Driver` watches every spawned `ProgramRun`; if a child ends unexpectedly before sending `RunFinished`, `Driver` commits a `Fault` so no request is stranded.
-- On `Stop`, `Driver` sends `CancelRun` to every active `ProgramRun` child (which drops its `Handle<SuspendedRun>` and closes, letting the engine cancel any pending `Sleep`) and answers waiting callers `Unavailable`.
+- On `Stop`, `Driver` cancels delegated `Sleep` jobs, interrupts every active `ProgramRun` via `turn.interrupt(child)` (unwinding any running WebAssembly step immediately via `EpochCanceller`), sends `CancelRun` to close idle children, and answers waiting callers `Unavailable`.
 
 Program-to-program sub-calls (`env.call`) are intentionally omitted from v1. Composition across programs happens through callers or Reactors (ADR-0065).
 

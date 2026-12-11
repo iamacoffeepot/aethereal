@@ -11,7 +11,7 @@ mod trace;
 
 pub use commit::{Commit, Committed, Committing};
 pub use describe::{Describe, Describing};
-pub use fetch::{Fetch, Fetching};
+pub use fetch::{Fetch, FetchMany, Fetching, FetchingMany};
 pub use keep::{Keep, Keeping};
 pub use open::{Open, Opened, Opening};
 pub use page::{Page, Paging};

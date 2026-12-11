@@ -3,6 +3,7 @@
 //! run's request to and reads what it came to from (ADR-0063, ADR-0064).
 
 use aethereal_actor::Answered;
+use aethereal_actor::Cancels;
 use aethereal_bloomery_journal::{
     Append, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Entry, Journal, Journaled, ReadArtifact,
     ReadEntries, Ref, Seq,
@@ -103,7 +104,7 @@ impl Replay {
 }
 
 impl Suspended for Replay {
-    fn resume(mut self: Box<Self>, input: ResumeInput) -> ExecutionStep {
+    fn resume(mut self: Box<Self>, input: ResumeInput, _: Option<&dyn Cancels>) -> ExecutionStep {
         self.answers.push(input);
         self.step()
     }
@@ -113,7 +114,7 @@ impl Suspended for Replay {
 struct Refused;
 
 impl Suspended for Refused {
-    fn resume(self: Box<Self>, _: ResumeInput) -> ExecutionStep {
+    fn resume(self: Box<Self>, _: ResumeInput, _: Option<&dyn Cancels>) -> ExecutionStep {
         ExecutionStep::Fault { reason: FaultReason::Failed, detail: text!("a refused effect was answered") }
     }
 }
@@ -122,7 +123,7 @@ impl Suspended for Refused {
 struct ReplayingBundle(&'static Programs);
 
 impl CompiledProgramBundle for ReplayingBundle {
-    fn start(&self, request: StartRequest, _: ExecutionLimits) -> ExecutionStep {
+    fn start(&self, request: StartRequest, _: ExecutionLimits, _: Option<&dyn Cancels>) -> ExecutionStep {
         if let Some(call) = (self.0.forge)(&request) {
             return ExecutionStep::NeedEffect { run: SuspendedRun::new(Refused), call };
         }

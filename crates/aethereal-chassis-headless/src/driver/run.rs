@@ -2,7 +2,8 @@
 //! written into the module's inbox and its steps read back from where the module answers they lie (ADR-0064, §5).
 
 use super::bundle::{RESUME, START, WHAT};
-use crate::wasm::{Boundary, Halt, HaltReason};
+use crate::wasm::{Boundary, EpochCanceller, Halt, HaltReason};
+use aethereal_actor::Cancels;
 use aethereal_bloomery_program::{
     ExecutionLimits, ExecutionStep, FaultReason, ResumeInput, Step, Suspended, SuspendedRun,
 };
@@ -18,9 +19,11 @@ pub enum Entry {
     Resume,
 }
 
-/// A run, suspended between its steps or about to take one: its instance, owned while it waits by the driver, as a
-/// [`SuspendedRun`] holding no thread, and dropped with it when the driver lets it go.
+/// A run, suspended between its steps or about to take one: its instance, owned while it waits by its
+/// [`ProgramRun`](aethereal_bloomery_program::ProgramRun) blocking actor as a [`SuspendedRun`] holding no thread, and
+/// dropped with it when the run ends.
 pub struct WasmRun {
+    engine: Engine,
     boundary: Boundary,
     start: TypedFunc<u32, u64>,
     resume: TypedFunc<u32, u64>,
@@ -40,20 +43,34 @@ impl WasmRun {
             Boundary::new(engine, module, WHAT, most_memory_bytes, limits.fuel_per_run).and_then(|mut boundary| {
                 let start = boundary.export(START)?;
                 let resume = boundary.export(RESUME)?;
-                Ok(Self { boundary, start, resume })
+                Ok(Self { engine: engine.clone(), boundary, start, resume })
             });
 
         made.map_err(fault)
     }
 
-    /// Takes the run's step through `entry` on `input`, and answers with what it came to: suspended again when it waits,
+    /// Takes the run's step through `entry` on `input`, wiring `cancel` to Wasmtime's epoch interruption so an
+    /// interrupt stops the WebAssembly call early, and answers with what it came to: suspended again when it waits,
     /// and dropped when it ended.
-    pub fn advance<T: Plain>(mut self, entry: Entry, input: &T) -> ExecutionStep {
+    pub fn advance<T: Plain>(mut self, entry: Entry, input: &T, cancel: Option<&dyn Cancels>) -> ExecutionStep {
+        if let Some(cancel) = cancel {
+            let canceller = EpochCanceller::new(&self.engine);
+            let stopping = canceller.clone();
+            cancel.on_cancel(Box::new(move || stopping.cancel()));
+            if let Err(halt) = self.boundary.arm_cancel(&canceller) {
+                let (reason, detail) = fault(halt);
+                return ExecutionStep::Fault { reason, detail };
+            }
+        }
+
         let export = match entry {
             Entry::Start => &self.start,
             Entry::Resume => &self.resume,
         };
-        match self.boundary.exchange::<T, Step>(export, input) {
+        let exchanged = self.boundary.exchange::<T, Step>(export, input);
+        self.boundary.ride_epochs();
+
+        match exchanged {
             Ok(Step::Read(targets)) => ExecutionStep::NeedRead { run: SuspendedRun::new(self), targets },
             Ok(Step::Effect(call)) => ExecutionStep::NeedEffect { run: SuspendedRun::new(self), call },
             Ok(Step::Done { result, batch }) => ExecutionStep::Done { result, batch },
@@ -68,8 +85,8 @@ impl WasmRun {
 }
 
 impl Suspended for WasmRun {
-    fn resume(self: Box<Self>, input: ResumeInput) -> ExecutionStep {
-        self.advance(Entry::Resume, &input)
+    fn resume(self: Box<Self>, input: ResumeInput, cancel: Option<&dyn Cancels>) -> ExecutionStep {
+        self.advance(Entry::Resume, &input, cancel)
     }
 }
 

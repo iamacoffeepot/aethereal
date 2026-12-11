@@ -8,7 +8,7 @@ use crate::programs::{
     DiffTrees, DiffTreesInput, EditFile, EditFileInput, FileEdit, ListTree, ListTreeInput, ReadFile, ReadFileInput,
 };
 use crate::samples::path;
-use aethereal_actor::{Answered, Service, Services, WallTime};
+use aethereal_actor::{Answered, Cancels, Service, Services, WallTime};
 use aethereal_bloomery_journal::memory::Memory;
 use aethereal_bloomery_journal::{
     Append, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Entry, Journal, JournalSettings, Journaled,
@@ -136,7 +136,7 @@ impl Replay {
 }
 
 impl Suspended for Replay {
-    fn resume(mut self: Box<Self>, input: ResumeInput) -> ExecutionStep {
+    fn resume(mut self: Box<Self>, input: ResumeInput, _: Option<&dyn Cancels>) -> ExecutionStep {
         self.answers.push(input);
         self.step()
     }
@@ -146,7 +146,7 @@ impl Suspended for Replay {
 struct Programs;
 
 impl CompiledProgramBundle for Programs {
-    fn start(&self, request: StartRequest, _: ExecutionLimits) -> ExecutionStep {
+    fn start(&self, request: StartRequest, _: ExecutionLimits, _: Option<&dyn Cancels>) -> ExecutionStep {
         let Some(&declared) = PROGRAMS.iter().find(|declared| declared.name() == request.name) else {
             return ExecutionStep::Fault { reason: FaultReason::UnknownProgram, detail: text!("no such program") };
         };

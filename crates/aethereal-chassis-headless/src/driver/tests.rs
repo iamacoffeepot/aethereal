@@ -87,10 +87,10 @@ fn a_bundle_is_compiled_once_and_reused_across_runs() {
     let Ok(bundle) = executor.compile(digest, &wasm) else {
         panic!("the guest bundle compiles");
     };
-    let first = bundle.start(request::<Double>(&input), LIMITS);
+    let first = bundle.start(request::<Double>(&input), LIMITS, None);
     assert_eq!(result::<Doubled>(&first), Doubled { value: 8 });
     let shared = bundle.clone();
-    let second = shared.start(request::<Double>(&input), LIMITS);
+    let second = shared.start(request::<Double>(&input), LIMITS, None);
     assert_eq!(result::<Doubled>(&second), Doubled { value: 8 });
     drop(bundle);
 }
@@ -116,7 +116,7 @@ fn a_bundle_kept_compiled_by_one_executor_loads_in_a_fresh_one_and_runs_after_it
     let Ok(bundle) = fresh.compile(digest, &wasm) else {
         panic!("the guest bundle loads");
     };
-    let ran = bundle.start(request::<Double>(&Number { value: 4 }), LIMITS);
+    let ran = bundle.start(request::<Double>(&Number { value: 4 }), LIMITS, None);
 
     assert_eq!(result::<Doubled>(&ran), Doubled { value: 8 });
     assert_eq!(scratch.cached(), 1);
@@ -141,9 +141,9 @@ fn a_suspended_run_resumes_to_its_result_and_one_let_go_frees_its_instance() {
 
     // The pool holds two instances for a driver of one run in flight, and one for the one it holds suspended: all
     // three are taken by these runs, suspended.
-    let first = bundle.start(request::<SumRefs>(&input), LIMITS);
-    let second = bundle.start(request::<SumRefs>(&input), LIMITS);
-    let suspended = bundle.start(request::<SumRefs>(&input), LIMITS);
+    let first = bundle.start(request::<SumRefs>(&input), LIMITS, None);
+    let second = bundle.start(request::<SumRefs>(&input), LIMITS, None);
+    let suspended = bundle.start(request::<SumRefs>(&input), LIMITS, None);
     let (
         ExecutionStep::NeedRead { run: first, targets },
         ExecutionStep::NeedRead { run: second, .. },
@@ -154,14 +154,14 @@ fn a_suspended_run_resumes_to_its_result_and_one_let_go_frees_its_instance() {
     };
     let erased: Vec<ErasedRef> = input.numbers.iter().map(|reference| reference.erase()).collect();
     assert_eq!(targets, erased);
-    let full = bundle.start(request::<SumRefs>(&input), LIMITS);
+    let full = bundle.start(request::<SumRefs>(&input), LIMITS, None);
     assert_eq!(reason(&full), FaultReason::Failed);
 
     drop(second);
-    let third = bundle.start(request::<SumRefs>(&input), LIMITS);
+    let third = bundle.start(request::<SumRefs>(&input), LIMITS, None);
     assert!(matches!(third, ExecutionStep::NeedRead { .. }), "{third:?}");
     let artifacts = ResumeInput::Artifacts(numbers.into_iter().map(|(_, bytes)| Some(bytes)).collect());
-    let report = result::<Report>(&first.resume(artifacts));
+    let report = result::<Report>(&first.resume(artifacts, None));
     let (sum, _) = staged(&Sum { total: 3, parts: input.numbers });
     assert_eq!(report, Report { sum });
 }
@@ -175,7 +175,7 @@ fn a_run_whose_module_starts_larger_than_its_limit_is_out_of_memory() {
         panic!("the guest bundle compiles");
     };
     let limits = ExecutionLimits { memory_limit_bytes: 1 << 16, ..LIMITS };
-    let step = bundle.start(request::<Double>(&Number { value: 1 }), limits);
+    let step = bundle.start(request::<Double>(&Number { value: 1 }), limits, None);
     assert_eq!(reason(&step), FaultReason::OutOfMemory);
 }
 
@@ -228,9 +228,37 @@ fn a_module_that_breaks_the_boundary_is_invalid_and_the_host_reads_nothing_past_
     ];
     for wasm in broken {
         let outcome = match executor.compile(Digest::of(&wasm), &wasm) {
-            Ok(bundle) => bundle.start(request::<Double>(&Number { value: 1 }), LIMITS),
+            Ok(bundle) => bundle.start(request::<Double>(&Number { value: 1 }), LIMITS, None),
             Err(detail) => ExecutionStep::Fault { reason: FaultReason::BundleInvalid, detail },
         };
         assert_eq!(reason(&outcome), FaultReason::BundleInvalid, "{outcome:?}");
     }
+}
+
+/// A cancel hook that fires immediately when registered, verifying `EpochCanceller` stops a program before execution.
+struct AlreadyCancelled;
+
+impl aethereal_actor::Cancels for AlreadyCancelled {
+    fn is_cancelled(&self) -> bool {
+        true
+    }
+
+    fn on_cancel(&self, hook: Box<dyn FnOnce() + Send>) {
+        hook();
+    }
+}
+
+#[test]
+fn a_cancelled_program_run_unwinds_before_executing() {
+    // Catches a `ProgramBundleCode::start` that ignores `cancel` or forgets to arm its store's epoch before running.
+    let executor = executor();
+    let wasm = wasm();
+    let Ok(bundle) = executor.compile(Digest::of(&wasm), &wasm) else {
+        panic!("the program bundle compiles");
+    };
+    let step = bundle.start(request::<Double>(&Number { value: 4 }), LIMITS, Some(&AlreadyCancelled));
+    assert!(
+        matches!(step, ExecutionStep::Fault { reason: FaultReason::Failed, .. }),
+        "expected cancelled fault, got {step:?}"
+    );
 }

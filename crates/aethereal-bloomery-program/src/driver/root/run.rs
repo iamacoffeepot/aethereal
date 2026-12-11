@@ -1,6 +1,7 @@
-//! One program invocation as its own actor (`/driver/<request_seq>`): owns its compiled bundle handle and isolated
-//! Wasmtime store, executes WASM steps directly on its own actor worker thread, fans out reads and effects without
-//! funneling through [`Driver`], and closes once it hands its terminal batch back to [`Driver`].
+//! One program invocation as its own blocking actor (`/driver/<request_seq>`): owns its compiled bundle handle and
+//! isolated Wasmtime store, executes WASM steps off the step barrier on the host's blocking crew (ADR-0072), batches
+//! journal reads into single `ReadArtifacts` asks, delegates `ClockUntil` sleeps to [`Driver`], and closes once it
+//! hands its terminal batch back to [`Driver`].
 
 use super::{Declares, Driver, Outcome, Unput, cut, is_clock, pack, put_detail};
 use crate::driver::executor::{ExecutionLimits, ExecutionStep, InPlaceStep, ProgramBundleCode, SuspendedRun};
@@ -9,13 +10,14 @@ use crate::{
     ClockNow, ClockTime, ClockUntil, EffectCall, EffectResult, FaultReason, Mode, Requested, ResumeInput, StartRequest,
     Transition, unpack, verify_output,
 };
-use aethereal_actor::{Answered, Beginning, Bytes, Fault, Given, Handle, ProtocolRef, Sleep, Slept, Turn, actor, path};
-use aethereal_bloomery_journal::{ArtifactRead, Batch, Cause, ErasedRef, Journal, ReadArtifact, Seq};
+use aethereal_actor::{Answered, Beginning, BlockingTurn, Bytes, Fault, Given, Handle, ProtocolRef, actor, path};
+use aethereal_bloomery_journal::{
+    ArtifactRead, ArtifactsRead, Batch, Cause, ErasedRef, Journal, ReadArtifact, ReadArtifacts, Seq,
+};
 use aethereal_data::{Bound, Kind, KindId, Plain, Str, text, to_bytes};
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::mem;
-use core::time::Duration;
 
 /// Limits carried into a [`ProgramRun`] child actor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -52,17 +54,31 @@ pub struct RunFinished {
 #[kind(name = "bloomery.program.cancel_run")]
 pub struct CancelRun;
 
+/// Asked by a blocking [`ProgramRun`] of its sync parent [`Driver`] to sleep until `deadline_millis`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.program.sleep_until")]
+pub struct SleepUntil {
+    pub deadline_millis: u64,
+}
+
+/// Answered by [`Driver`] once the sleep reaches `wall_millis`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.program.slept_at")]
+pub struct SleptAt {
+    pub wall_millis: u64,
+}
+
 /// Context for artifact reads issued by a [`ProgramRun`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.program.run_fetching")]
 pub enum RunFetching {
     /// Reading the program's initial input artifact.
     Input,
-    /// Reading the `index`th artifact requested by `Step::Read`.
-    Read { index: u32 },
+    /// Reading a batch of artifacts requested by `Step::Read`.
+    ReadBatch,
 }
 
-/// Context for a `ClockUntil` sleep timer issued by a [`ProgramRun`].
+/// Context for a `ClockUntil` sleep ask delegated to [`Driver`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.program.run_sleeping")]
 pub struct RunSleeping;
@@ -72,25 +88,18 @@ pub struct RunSleeping;
 #[kind(name = "bloomery.program.run_relaying")]
 pub struct RunRelaying;
 
-/// Maximum concurrent `Journal::ReadArtifact` asks a single run keeps in flight during one `Step::Read` round.
-const MOST_INFLIGHT_READS: u32 = 64;
-
-/// One slot of an in-flight `Step::Read` fan-out.
-#[derive(Bound)]
-enum ReadSlot {
-    Waiting,
-    Found(Bytes),
-    Missing,
-}
+/// Maximum digests requested in a single `Journal::ReadArtifacts` batch ask so each reply stays well within the
+/// engine's blob budget while collapsing dozens of reads into one journal transaction.
+const MOST_BATCH_READS: usize = 64;
 
 /// Lifecycle state of one [`ProgramRun`] actor.
 #[derive(Bound)]
 enum RunState {
     /// Waiting on `Journal::ReadArtifact` for the invocation's input.
     LoadingInput,
-    /// Waiting on fanned-out `Journal::ReadArtifact` replies from `Step::Read`.
-    Reading { run: Handle<SuspendedRun>, targets: Vec<ErasedRef>, slots: Vec<ReadSlot>, next_ask: u32, remaining: u32 },
-    /// Waiting on `Sleep` (`Runner::Io`) until `deadline_millis`.
+    /// Waiting on batched `Journal::ReadArtifacts` replies from `Step::Read`.
+    Reading { run: Handle<SuspendedRun>, targets: Vec<ErasedRef>, fetched: Vec<Option<Vec<u8>>>, next_offset: u32 },
+    /// Waiting on [`Driver`]'s [`SleepUntil`] until `deadline_millis`.
     Sleeping { run: Handle<SuspendedRun>, deadline_millis: u64 },
     /// Waiting on a direct `EffectHandler` ask.
     Relaying { run: Handle<SuspendedRun> },
@@ -121,7 +130,8 @@ fn classify_effect(call: &EffectCall) -> EffectAsk {
     EffectAsk::Capability { kind_id: call.kind_id }
 }
 
-/// An instanced child actor representing one program invocation, running directly on actor worker threads.
+/// An instanced blocking child actor representing one program invocation, running WebAssembly steps off the step
+/// barrier on the host's blocking crew (ADR-0064, ADR-0072).
 #[derive(Bound)]
 #[kind(name = "bloomery.program.run")]
 pub struct ProgramRun {
@@ -134,10 +144,10 @@ pub struct ProgramRun {
     state: RunState,
 }
 
-#[actor(key = u64, parent = Driver, depends(Journal))]
+#[actor(blocking, key = u64, parent = Driver, depends(Journal))]
 impl ProgramRun {
     /// Keeps the compiled bundle handle and asks the journal for the input artifact: zero WASM work runs in `begin` so
-    /// [`Driver`] can spawn bursts cheaply and the engine distributes execution across worker cores.
+    /// [`Driver`] can spawn bursts cheaply and the blocking crew schedules execution fairly across worker cores.
     fn begin(config: RunConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         let bundle = turn.take(config.bundle)?;
         turn.to(path::<Journal>(()))
@@ -155,7 +165,7 @@ impl ProgramRun {
     }
 
     #[tell]
-    fn cancel(&mut self, _: CancelRun, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn cancel(&mut self, _: CancelRun, turn: &mut BlockingTurn<'_, Self>) -> Result<(), Fault> {
         self.state = RunState::Finished;
         turn.close();
 
@@ -166,29 +176,42 @@ impl ProgramRun {
     fn fetched(
         &mut self,
         (answered, fetching): (Answered<ArtifactRead>, RunFetching),
-        turn: &mut Turn<'_, Self>,
+        turn: &mut BlockingTurn<'_, Self>,
     ) -> Result<(), Fault> {
         match fetching {
             RunFetching::Input => self.input_read(answered, turn),
-            RunFetching::Read { index } => self.artifact_read(index, answered, turn),
+            RunFetching::ReadBatch => Ok(()),
+        }
+    }
+
+    #[answer]
+    fn fetched_batch(
+        &mut self,
+        (answered, fetching): (Answered<ArtifactsRead>, RunFetching),
+        turn: &mut BlockingTurn<'_, Self>,
+    ) -> Result<(), Fault> {
+        match fetching {
+            RunFetching::ReadBatch => self.artifacts_read(answered, turn),
+            RunFetching::Input => Ok(()),
         }
     }
 
     #[answer]
     fn slept(
         &mut self,
-        (answered, RunSleeping): (Answered<Slept>, RunSleeping),
-        turn: &mut Turn<'_, Self>,
+        (answered, RunSleeping): (Answered<SleptAt>, RunSleeping),
+        turn: &mut BlockingTurn<'_, Self>,
     ) -> Result<(), Fault> {
         let RunState::Sleeping { run, deadline_millis } = mem::replace(&mut self.state, RunState::Finished) else {
             return Ok(());
         };
-        if let Answered::No(why) = answered {
-            let detail = text!("the run's sleep did not end: {why:?}");
-            return self.finish_fault(FaultReason::Failed, detail, turn);
-        }
-
-        let wall_millis = turn.wall_time().millis();
+        let wall_millis = match answered {
+            Answered::Yes(SleptAt { wall_millis }) => wall_millis,
+            Answered::No(why) => {
+                let detail = text!("the run's sleep did not end: {why:?}");
+                return self.finish_fault(FaultReason::Failed, detail, turn);
+            }
+        };
         if wall_millis < deadline_millis {
             return self.start_sleep(run, deadline_millis, turn);
         }
@@ -201,7 +224,7 @@ impl ProgramRun {
     fn relayed(
         &mut self,
         (answered, RunRelaying): (Answered<EffectHandled>, RunRelaying),
-        turn: &mut Turn<'_, Self>,
+        turn: &mut BlockingTurn<'_, Self>,
     ) -> Result<(), Fault> {
         let RunState::Relaying { run } = mem::replace(&mut self.state, RunState::Finished) else {
             return Ok(());
@@ -227,7 +250,7 @@ impl ProgramRun {
 }
 
 impl ProgramRun {
-    fn input_read(&mut self, answered: Answered<ArtifactRead>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn input_read(&mut self, answered: Answered<ArtifactRead>, turn: &mut BlockingTurn<'_, Self>) -> Result<(), Fault> {
         if !matches!(self.state, RunState::LoadingInput) {
             return Ok(());
         }
@@ -265,7 +288,8 @@ impl ProgramRun {
             fuel_per_run: self.limits.fuel_per_run,
             memory_limit_bytes: usize::try_from(self.limits.memory_limit_bytes).unwrap_or(usize::MAX),
         };
-        let step = turn.resource(&self.bundle)?.start(request, limits);
+        let cancel = turn.cancel_hook();
+        let step = turn.resource(&self.bundle)?.start(request, limits, cancel);
 
         match step {
             ExecutionStep::NeedRead { run, targets } => {
@@ -284,34 +308,17 @@ impl ProgramRun {
         }
     }
 
-    fn artifact_read(
+    fn artifacts_read(
         &mut self,
-        index: u32,
-        answered: Answered<ArtifactRead>,
-        turn: &mut Turn<'_, Self>,
+        answered: Answered<ArtifactsRead>,
+        turn: &mut BlockingTurn<'_, Self>,
     ) -> Result<(), Fault> {
-        let RunState::Reading { targets, slots, next_ask, remaining, .. } = &mut self.state else {
+        let RunState::Reading { targets, fetched, next_offset, .. } = &mut self.state else {
             return Ok(());
         };
-        let slot_index = usize::try_from(index).unwrap_or(usize::MAX);
-        let Some(target) = targets.get(slot_index).copied() else {
-            return Ok(());
-        };
-        let Some(slot) = slots.get_mut(slot_index) else {
-            return Ok(());
-        };
-
-        let resolved = match answered {
-            Answered::Yes(ArtifactRead::Found { kind_key, kind_id, payload })
-                if kind_key == target.kind_key() && kind_id == target.kind_id() =>
-            {
-                ReadSlot::Found(payload)
-            }
-            Answered::Yes(ArtifactRead::Found { .. } | ArtifactRead::Missing) => ReadSlot::Missing,
-            Answered::Yes(ArtifactRead::Corrupt) => {
-                return self.finish_fault(FaultReason::Failed, text!("an artifact the run reads is corrupt"), turn);
-            }
-            Answered::Yes(ArtifactRead::Failed) => {
+        let items = match answered {
+            Answered::Yes(ArtifactsRead::Read { items }) => items,
+            Answered::Yes(ArtifactsRead::Failed) => {
                 return self.finish_fault(
                     FaultReason::Failed,
                     text!("an artifact the run reads could not be read"),
@@ -323,44 +330,67 @@ impl ProgramRun {
                 return self.finish_fault(FaultReason::Failed, detail, turn);
             }
         };
-        if matches!(slot, ReadSlot::Waiting) {
-            *slot = resolved;
-            *remaining = remaining.saturating_sub(1);
+
+        let start = fetched.len();
+        let offset_usize = usize::try_from(*next_offset).unwrap_or(usize::MAX);
+        let expected = offset_usize.saturating_sub(start);
+        if items.len() != expected {
+            return self.finish_fault(FaultReason::Failed, text!("an artifact the run reads could not be read"), turn);
         }
 
-        if let Some(next_target) = usize::try_from(*next_ask).ok().and_then(|pos| targets.get(pos).copied()) {
-            let ask_index = *next_ask;
-            *next_ask = next_ask.saturating_add(1);
-            turn.to(path::<Journal>(()))
-                .ask(&ReadArtifact { digest: next_target.digest() }, &RunFetching::Read { index: ask_index })?;
+        for (offset, item) in items.into_iter().enumerate() {
+            let Some(&target) = targets.get(start + offset) else {
+                return self.finish_fault(
+                    FaultReason::Failed,
+                    text!("an artifact the run reads could not be read"),
+                    turn,
+                );
+            };
+            let resolved = match item {
+                ArtifactRead::Found { kind_key, kind_id, payload }
+                    if kind_key == target.kind_key() && kind_id == target.kind_id() =>
+                {
+                    Some(turn.read(&payload).to_vec())
+                }
+                ArtifactRead::Found { .. } | ArtifactRead::Missing => None,
+                ArtifactRead::Corrupt => {
+                    return self.finish_fault(FaultReason::Failed, text!("an artifact the run reads is corrupt"), turn);
+                }
+                ArtifactRead::Failed => {
+                    return self.finish_fault(
+                        FaultReason::Failed,
+                        text!("an artifact the run reads could not be read"),
+                        turn,
+                    );
+                }
+            };
+            fetched.push(resolved);
         }
 
-        if *remaining > 0 {
+        if offset_usize < targets.len() {
+            let batch_end = offset_usize.saturating_add(MOST_BATCH_READS).min(targets.len());
+            let digests = targets[offset_usize..batch_end].iter().map(ErasedRef::digest).collect();
+            *next_offset = u32::try_from(batch_end).unwrap_or(u32::MAX);
+            turn.to(path::<Journal>(())).ask(&ReadArtifacts { digests }, &RunFetching::ReadBatch)?;
             return Ok(());
         }
 
-        let RunState::Reading { run, slots, .. } = mem::replace(&mut self.state, RunState::Finished) else {
+        let RunState::Reading { run, fetched, .. } = mem::replace(&mut self.state, RunState::Finished) else {
             return Ok(());
         };
-        let artifacts = slots
-            .into_iter()
-            .map(|slot| match slot {
-                ReadSlot::Found(bytes) => Some(turn.read(&bytes).to_vec()),
-                ReadSlot::Missing | ReadSlot::Waiting => None,
-            })
-            .collect();
 
-        self.resume_and_drive(run, ResumeInput::Artifacts(artifacts), turn)
+        self.resume_and_drive(run, ResumeInput::Artifacts(fetched), turn)
     }
 
     fn resume_and_drive(
         &mut self,
         mut run: Handle<SuspendedRun>,
         mut input: ResumeInput,
-        turn: &mut Turn<'_, Self>,
+        turn: &mut BlockingTurn<'_, Self>,
     ) -> Result<(), Fault> {
         loop {
-            let step = turn.open(&mut run)?.resume_in_place(input);
+            let cancel = turn.cancel_hook();
+            let step = turn.open(&mut run)?.resume_in_place(input, cancel);
             match step {
                 InPlaceStep::NeedRead { targets } => return self.begin_reads(run, targets, turn),
                 InPlaceStep::NeedEffect { call } => match self.try_inline_clock(&call, turn)? {
@@ -377,7 +407,11 @@ impl ProgramRun {
         }
     }
 
-    fn try_inline_clock(&self, call: &EffectCall, turn: &Turn<'_, Self>) -> Result<Option<EffectResult>, Fault> {
+    fn try_inline_clock(
+        &self,
+        call: &EffectCall,
+        turn: &BlockingTurn<'_, Self>,
+    ) -> Result<Option<EffectResult>, Fault> {
         if !self.declared.allows_effect(call.kind_key) {
             return Ok(None);
         }
@@ -395,22 +429,19 @@ impl ProgramRun {
         &mut self,
         run: Handle<SuspendedRun>,
         targets: Vec<ErasedRef>,
-        turn: &mut Turn<'_, Self>,
+        turn: &mut BlockingTurn<'_, Self>,
     ) -> Result<(), Fault> {
         if targets.is_empty() {
             return self.resume_and_drive(run, ResumeInput::Artifacts(Vec::new()), turn);
         }
-        let Ok(total) = u32::try_from(targets.len()) else {
+        let Ok(batch_end_u32) = u32::try_from(targets.len().min(MOST_BATCH_READS)) else {
             return self.finish_fault(FaultReason::Failed, text!("the run asked to read too many artifacts"), turn);
         };
-        let initial = total.min(MOST_INFLIGHT_READS);
-        for index in 0..initial {
-            let target = targets[usize::try_from(index).unwrap_or(usize::MAX)];
-            turn.to(path::<Journal>(()))
-                .ask(&ReadArtifact { digest: target.digest() }, &RunFetching::Read { index })?;
-        }
-        let slots = targets.iter().map(|_| ReadSlot::Waiting).collect();
-        self.state = RunState::Reading { run, targets, slots, next_ask: initial, remaining: total };
+        let batch_end = usize::try_from(batch_end_u32).unwrap_or(usize::MAX);
+        let digests = targets[..batch_end].iter().map(ErasedRef::digest).collect();
+        turn.to(path::<Journal>(())).ask(&ReadArtifacts { digests }, &RunFetching::ReadBatch)?;
+        let fetched = Vec::with_capacity(targets.len());
+        self.state = RunState::Reading { run, targets, fetched, next_offset: batch_end_u32 };
 
         Ok(())
     }
@@ -419,7 +450,7 @@ impl ProgramRun {
         &mut self,
         run: Handle<SuspendedRun>,
         call: &EffectCall,
-        turn: &mut Turn<'_, Self>,
+        turn: &mut BlockingTurn<'_, Self>,
     ) -> Result<(), Fault> {
         if self.declared.mode == Mode::Pure {
             return self.finish_fault(FaultReason::DisallowedEffect, text!("a pure program asked for an effect"), turn);
@@ -467,17 +498,20 @@ impl ProgramRun {
         &mut self,
         run: Handle<SuspendedRun>,
         deadline_millis: u64,
-        turn: &mut Turn<'_, Self>,
+        turn: &mut BlockingTurn<'_, Self>,
     ) -> Result<(), Fault> {
-        let left_millis = deadline_millis.saturating_sub(turn.wall_time().millis());
-        let until = turn.now() + Duration::from_millis(left_millis);
-        turn.run(&Sleep { until }, &RunSleeping)?;
+        turn.to(turn.parent()).ask(&SleepUntil { deadline_millis }, &RunSleeping)?;
         self.state = RunState::Sleeping { run, deadline_millis };
 
         Ok(())
     }
 
-    fn finish_done(&mut self, result: ErasedRef, mut batch: Batch, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn finish_done(
+        &mut self,
+        result: ErasedRef,
+        mut batch: Batch,
+        turn: &mut BlockingTurn<'_, Self>,
+    ) -> Result<(), Fault> {
         if let Err(error) = verify_output(result, &batch, self.declared.kind_key, self.declared.kind_id) {
             return self.finish_fault(error.reason(), text!("{error}"), turn);
         }
@@ -493,7 +527,12 @@ impl ProgramRun {
         self.send_finished(batch, Outcome::Transition { result }, turn)
     }
 
-    fn finish_fault(&mut self, reason: FaultReason, detail: Str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn finish_fault(
+        &mut self,
+        reason: FaultReason,
+        detail: Str,
+        turn: &mut BlockingTurn<'_, Self>,
+    ) -> Result<(), Fault> {
         let detail = cut(detail, self.limits.most_fault_detail_bytes);
         let detail_utf8 = put_detail(&detail, turn)?;
         let fault = crate::Fault { program: self.requested.program, input: self.requested.input, reason, detail };
@@ -503,7 +542,12 @@ impl ProgramRun {
         self.send_finished(batch, Outcome::Fault { reason, detail: detail_utf8 }, turn)
     }
 
-    fn send_finished(&mut self, batch: Bytes, outcome: Outcome, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn send_finished(
+        &mut self,
+        batch: Bytes,
+        outcome: Outcome,
+        turn: &mut BlockingTurn<'_, Self>,
+    ) -> Result<(), Fault> {
         self.state = RunState::Finished;
         turn.to(turn.parent()).send(&RunFinished { request: self.request, batch, outcome })?;
         turn.close();

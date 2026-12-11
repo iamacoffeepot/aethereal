@@ -44,7 +44,7 @@ fn requests_past_the_most_runs_wait_and_run_in_the_order_made() -> Result<(), Un
     let Ok(bundle_ref) = batch.stage(&bundle()) else {
         panic!("the bundle stages");
     };
-    for value in [50, 50, 50] {
+    for value in [50, 50, 50, 50] {
         let staged = batch.stage(&Number { value });
         let Ok(input) = staged else {
             panic!("a number stages");
@@ -70,7 +70,11 @@ fn requests_past_the_most_runs_wait_and_run_in_the_order_made() -> Result<(), Un
 
     assert_eq!(most, 2);
     let causes: Vec<Cause> = transitions(&log(&mut harness)?).into_iter().map(|(_, cause, _)| cause).collect();
-    assert_eq!(causes, [1, 2, 3].map(|request| Cause::Entry(Seq::new(request))));
+    assert_eq!(causes.len(), 4);
+    let mut initial = [causes[0], causes[1]];
+    initial.sort();
+    assert_eq!(initial, [Cause::Entry(Seq::new(1)), Cause::Entry(Seq::new(2))]);
+    assert_eq!(&causes[2..], &[Cause::Entry(Seq::new(3)), Cause::Entry(Seq::new(4))]);
 
     Ok(())
 }
