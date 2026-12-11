@@ -137,7 +137,7 @@ fn listed(name: &str, held: &HeldTool) -> String {
     let (name, description, input) = (quoted(name), quoted(&held.description), &held.input_schema);
     let output = match &held.output {
         HeldOutput::Value { json_schema, .. } => format!(",\"outputSchema\":{json_schema}"),
-        HeldOutput::Image | HeldOutput::ValueOrImage(_) | HeldOutput::Json => String::new(),
+        HeldOutput::Image | HeldOutput::ValueOrImage(_) | HeldOutput::Json | HeldOutput::JsonOrImage => String::new(),
     };
 
     format!("{{\"name\":{name},\"description\":{description},\"inputSchema\":{input}{output}}}")

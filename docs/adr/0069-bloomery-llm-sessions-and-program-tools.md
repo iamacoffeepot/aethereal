@@ -353,15 +353,16 @@ pub struct ToolOffer {
      - For an unbound field, decodes the field from its `llm_args` member via `aethereal-data`'s `from_value_at` at the field's schema node; a missing `Option` reads as `None`, as `from_json` reads it, and any other missing field is refused.
    - Refuses arguments whose bytes hold a link that is no bound slot's (an unbound `Ref<K>` written by the model as hex): the model can never cite an artifact itself.
    - Hands `(manifest.input, payload, citations)` straight to `ReactorEnv::stage_erased`, which independently validates `payload` and mechanically cross-checks `citations` against `SchemaNodes::validate_links` (ADR-0063).
-4. **Tool result decoding (`decode_tool_result(offer, manifest, result_ref, result_bytes, slots, max_tool_result_bytes, budget) -> Result<DecodedToolResult { content, slot_updates }, ToolDecodeError>`):**
+4. **Tool result decoding (`decode_tool_result(offer, manifest, result_ref, result_bytes, slots, max_tool_result_bytes, budget) -> Result<DecodedToolResult { content, attachments, slot_updates }, ToolDecodeError>`):**
    - Refuses a `result_ref` not of `manifest.result`'s `(KindKey, KindId)`, or whose digest is not the framed address of `result_bytes`.
    - Extracts slot updates:
      - `OutputBinding::Root(slot)`: updates `slot` to `result_ref` directly (preserving its `KindKey`, `KindId`, and `Digest`).
      - `OutputBinding::Fields(map)`: extracts each bound field's bytes via `SchemaNodes` named-field extents — pairing a 32-byte `Digest` with the slot's declared `(KindKey, KindId)` (for `Ref<K>`), or decoding the inline 48-byte `ErasedRef` and verifying its `(KindKey, KindId)` matches the slot — producing `BTreeMap<SlotName, ErasedRef>`.
-   - Formats the LLM-facing `ToolResult` content:
+   - Formats the LLM-facing `ToolResult` content and multimodal attachments:
      - Bound output fields are **stripped** from the JSON returned to the LLM (symmetric with `input_bindings`, preventing raw 64-character hex digests from polluting conversation context).
      - If the entire root result was bound (`OutputBinding::Root`) or all struct fields were bound, the LLM receives `"ok"`.
-     - With no output binding, the LLM receives the result's whole JSON.
+     - With no output binding and `manifest.result` equal to `MediaResult` (`bloomery.llm.media_result`), `decode_tool_result` decodes `MediaResult { text, attachments }`, surfacing `text` as `content` and preserving `attachments: Vec<MediaRef>` into `ToolCallSettled.attachments` so direct LLM providers emit multimodal blocks and ACP/MCP hosts read the PNG `Blob` and answer with `Called::Image` (via `Output::JsonOrImage`).
+     - With no output binding otherwise, the LLM receives the result's whole JSON.
      - If the formatted text exceeds `max_tool_result_bytes`, it is deterministically cut to at most `max_tool_result_bytes` bytes on a UTF-8 boundary and a `[truncated: N bytes omitted]` suffix is appended, while the full untruncated `Transition.result` artifact remains intact in `Journal`.
 
 #### Typed authoring in Rust: `SessionBuilder`, `Slot<K>`, `FieldRef`, and `field!`

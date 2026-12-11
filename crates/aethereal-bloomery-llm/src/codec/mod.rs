@@ -19,7 +19,7 @@ mod tests;
 mod validate;
 
 pub use declaration::{tool_declaration, tool_declarations};
-pub use decode::{DecodedToolResult, decode_tool_result};
+pub use decode::{DecodedToolResult, decode_tool_result, is_media_result};
 pub use encode::{EncodedToolInput, encode_tool_input};
 pub use error::{DeclarationError, OfferError, ToolDecodeError, ToolEncodeError};
 pub use validate::validate_offer;

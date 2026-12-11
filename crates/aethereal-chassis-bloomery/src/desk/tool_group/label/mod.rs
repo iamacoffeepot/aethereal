@@ -12,7 +12,7 @@ mod tests;
 
 /// The members of a call's input that name the file or folder it works on, in the order they are looked for.
 const TARGET_FIELDS: &[&str] =
-    &["path", "file_path", "filePath", "relative_path", "prefix", "root", "query", "revision"];
+    &["path", "file_path", "filePath", "relative_path", "prefix", "root", "query", "revision", "actor"];
 
 /// A tool the desk says in its own words, by its name once its server's prefix is cut.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +26,11 @@ enum Known {
     DiffTrees,
     CommitLog,
     ShowCommit,
+    ReadRecent,
+    ActorLogs,
+    CaptureFrame,
+    EngineStats,
+    RenderStats,
     ListResources,
 }
 
@@ -42,6 +47,11 @@ impl Known {
             "diff_trees" => Some(Self::DiffTrees),
             "commit_log" => Some(Self::CommitLog),
             "show_commit" => Some(Self::ShowCommit),
+            "read_recent" => Some(Self::ReadRecent),
+            "actor_logs" => Some(Self::ActorLogs),
+            "capture_frame" => Some(Self::CaptureFrame),
+            "engine_stats" => Some(Self::EngineStats),
+            "render_stats" => Some(Self::RenderStats),
             "list_resources" => Some(Self::ListResources),
             _ => None,
         }
@@ -52,11 +62,18 @@ impl Known {
         match self {
             Self::ListTree | Self::ListResources => ("Listing", "Listed"),
             Self::SearchTree => ("Searching", "Searched"),
-            Self::ReadFile | Self::ReadFileAt | Self::CommitLog => ("Reading", "Read"),
+            Self::ReadFile
+            | Self::ReadFileAt
+            | Self::CommitLog
+            | Self::ReadRecent
+            | Self::ActorLogs
+            | Self::EngineStats
+            | Self::RenderStats => ("Reading", "Read"),
             Self::EditFile => ("Editing", "Edited"),
             Self::WriteFile => ("Writing", "Wrote"),
             Self::DiffTrees => ("Diffing", "Diffed"),
             Self::ShowCommit => ("Inspecting", "Inspected"),
+            Self::CaptureFrame => ("Capturing", "Captured"),
         }
     }
 
@@ -87,6 +104,12 @@ impl Known {
             (Self::CommitLog, false) => text!("{verb} history of {target}"),
             (Self::ShowCommit, true) => text!("{verb} commit"),
             (Self::ShowCommit, false) => text!("{verb} commit {target}"),
+            (Self::ReadRecent, _) => text!("{verb} recent logs"),
+            (Self::ActorLogs, true) => text!("{verb} actor logs"),
+            (Self::ActorLogs, false) => text!("{verb} logs for {target}"),
+            (Self::CaptureFrame, _) => text!("{verb} frame"),
+            (Self::EngineStats, _) => text!("{verb} engine stats"),
+            (Self::RenderStats, _) => text!("{verb} render stats"),
             (Self::ListResources, _) => text!("{verb} resources"),
         }
     }

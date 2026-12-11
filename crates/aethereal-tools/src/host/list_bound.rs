@@ -24,7 +24,7 @@ pub enum ListBoundFault {
 pub fn list_bound(sheet: &ToolSheet) -> Result<(), ListBoundFault> {
     let schema = match &sheet.output {
         // An image, and JSON of no schema, carry no list this can see.
-        Output::Image | Output::Json => return Ok(()),
+        Output::Image | Output::Json | Output::JsonOrImage => return Ok(()),
         Output::Value(schema) | Output::ValueOrImage(schema) => schema,
     };
     if !has_top_level_sequence(schema) {

@@ -169,10 +169,12 @@ dependencies = [
  "aethereal-bloomery-build",
  "aethereal-bloomery-effects",
  "aethereal-bloomery-journal",
+ "aethereal-bloomery-llm",
  "aethereal-bloomery-program",
  "aethereal-bloomery-tree",
  "aethereal-bloomery-views",
  "aethereal-data",
+ "aethereal-render",
  "aethereal-tools",
  "aethereal-ui",
 ]

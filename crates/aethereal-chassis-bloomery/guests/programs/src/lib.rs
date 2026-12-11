@@ -18,6 +18,7 @@ mod board;
 mod branch;
 mod build;
 mod history;
+mod inspect;
 
 pub use board::{BoardScreens, PinScreenProgram, ReorderScreenProgram, UnpinScreenProgram};
 pub use branch::{
@@ -32,6 +33,7 @@ pub use history::{
     CommitLogProgram, HistoryCommitLogInput, HistoryReadFileAtInput, HistoryShowCommitInput, ReadFileAtProgram,
     ShowCommitProgram,
 };
+pub use inspect::{ActorLogsProgram, CaptureFrameProgram, EngineStatsProgram, ReadRecentProgram, RenderStatsProgram};
 
 #[cfg(feature = "bundle")]
 aethereal_bloomery_program::bundle!(
@@ -54,5 +56,10 @@ aethereal_bloomery_program::bundle!(
     MergeBranchProgram,
     CommitLogProgram,
     ShowCommitProgram,
-    ReadFileAtProgram
+    ReadFileAtProgram,
+    ReadRecentProgram,
+    ActorLogsProgram,
+    CaptureFrameProgram,
+    EngineStatsProgram,
+    RenderStatsProgram
 );
