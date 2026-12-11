@@ -142,6 +142,7 @@ impl Relay {
             snapshot,
             cancel,
             me: self.me,
+            kind: self.declared.id(),
             path: self.path.clone(),
             above: self.above,
             sent,

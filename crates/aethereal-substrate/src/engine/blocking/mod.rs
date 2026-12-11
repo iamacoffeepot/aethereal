@@ -6,6 +6,7 @@
 //! there being blocking actors at all.
 
 mod cancel;
+mod fair;
 mod relay;
 mod snapshot;
 #[cfg(test)]
@@ -25,6 +26,7 @@ use aethereal_actor::{
 };
 use aethereal_data::{ActorPath, KindId, Plain};
 use crossbeam_queue::SegQueue;
+use fair::FairQueue;
 use std::any::Any;
 use std::collections::VecDeque;
 use std::mem;
@@ -41,6 +43,20 @@ pub trait BlockingRunner: Send + Sync {
     /// Runs `work`, handed first to a thread of the cache group numbered `near`, where the actor's last turn ran, and
     /// to any other when none of those is free (ADR-0011). It calls [`BlockingWork::run`] once, on whatever thread.
     fn run(&self, work: BlockingWork, near: usize);
+
+    /// Base worker concurrency of this runner, when bounded by a thread crew (ADR-0072).
+    ///
+    /// Returning `None` (the default, for inline or test runners) dispatches every queued turn without engine-side
+    /// concurrency throttling.
+    fn concurrency(&self) -> Option<usize> {
+        None
+    }
+
+    /// Runs `work` on a guarded elastic overflow worker when all base workers are occupied by other actor kinds
+    /// (ADR-0072). Defaults to [`Self::run`].
+    fn run_overflow(&self, work: BlockingWork, near: usize) {
+        self.run(work, near);
+    }
 }
 
 /// Runs each blocking turn inline, as the engine hands it out between steps: for a host with one thread, as a browser's
@@ -120,8 +136,8 @@ pub(super) struct Blocking {
     runner: Runner,
     /// Each turn handed out and not yet brought back, in the order handed out.
     flights: Vec<Flight>,
-    /// Turns that left while every writer of blocking turns was in flight, handed out as one comes back.
-    held: VecDeque<Leaving>,
+    /// Waiting turns ordered by virtual worker time (`vtime`) and guarded elastic overflow eligibility (ADR-0072).
+    fair: FairQueue,
     /// Puts free for the next turn, each its own writer's, kept from turn to turn, so each blob it puts has an id no
     /// other has had.
     spare: Vec<Puts>,
@@ -140,10 +156,13 @@ enum Runner {
 /// A blocking turn handed out, as the engine follows it.
 struct Flight {
     me: Seated,
+    kind: KindId,
     path: ActorPath,
     started_at: Time,
+    dispatched_at: Time,
     deadline: Option<Time>,
     cancel: Arc<CancelToken>,
+    is_overflow: bool,
 }
 
 /// The first writer of blocking turns: past every writer of the steps, which number one more than the workers.
@@ -163,7 +182,7 @@ impl Blocking {
             shard: Arc::new(shard),
             runner: Runner::Pumped(VecDeque::new()),
             flights: Vec::new(),
-            held: VecDeque::new(),
+            fair: FairQueue::default(),
             spare: Vec::new(),
             writers: 0,
         }
@@ -233,40 +252,90 @@ impl Engine {
         }
     }
 
-    /// Hands out each blocking turn that left its seat since the last hand-out, in the order they left, between steps.
+    /// Hands out blocking turns between steps using virtual-time fair scheduling and guarded elastic overflow
+    /// (ADR-0072).
     pub(super) fn dispatch_blocking(&mut self) {
         let ready = self.blocking.shard.leaving.len();
         // Most steps send no blocking turn away.
-        if ready == 0 && self.blocking.held.is_empty() {
+        if ready == 0 && self.blocking.fair.is_empty() {
             return;
         }
+        let now = self.now;
         for _ in 0..ready {
             if let Some(leaving) = self.blocking.shard.leaving.pop() {
-                self.blocking.held.push_back(leaving);
+                self.blocking.fair.push(leaving, &self.blocking.flights);
             }
         }
-        while let Some(leaving) = self.blocking.held.pop_front() {
-            let Some(mut puts) = self.blocking.take_puts(self.number.0) else {
-                self.blocking.held.push_front(leaving);
-                return;
+
+        let base_cap = match &self.blocking.runner {
+            Runner::Pumped(_) => None,
+            Runner::Made(runner) => runner.concurrency(),
+        };
+
+        // 1. Fill base crew slots in lowest-`vtime` order across waiting kinds.
+        while !self.blocking.fair.is_empty() {
+            if let Some(cap) = base_cap {
+                let base_in_flight = self.blocking.flights.iter().filter(|flight| !flight.is_overflow).count();
+                if base_in_flight >= cap {
+                    break;
+                }
+            }
+            let Some(leaving) = self.blocking.fair.pop_base(&self.blocking.flights, now) else {
+                break;
             };
-            puts.give_room(self.blobs.room());
-            self.blocking.flights.push(Flight {
-                me: leaving.me,
-                path: leaving.path.clone(),
-                started_at: leaving.started_at,
-                deadline: leaving.deadline,
-                cancel: Arc::clone(&leaving.cancel),
-            });
-            let near = leaving.near;
-            let shard = Arc::clone(&self.blocking.shard);
-            let work = BlockingWork::new(leaving, puts, (self.number.0, self.most_kept_bytes), shard);
-            match &mut self.blocking.runner {
-                Runner::Pumped(pumped) => pumped.push_back(work),
-                Runner::Made(runner) => runner.run(work, near),
+            if !self.launch_blocking(leaving, false, now) {
+                return;
             }
         }
+
+        // 2. When all base workers are busy, dispatch locked-out kinds (`in_flight == 0`) to guarded overflow slots
+        // once base workers have stalled or the locked-out turn has waited past `STALL_THRESHOLD_NANOS`.
+        if let Some(cap) = base_cap {
+            while !self.blocking.fair.is_empty() {
+                let overflow_in_flight = self.blocking.flights.iter().filter(|flight| flight.is_overflow).count();
+                if overflow_in_flight >= cap {
+                    break;
+                }
+                let Some(leaving) = self.blocking.fair.pop_guarded_overflow(&self.blocking.flights, now) else {
+                    break;
+                };
+                if !self.launch_blocking(leaving, true, now) {
+                    return;
+                }
+            }
+        }
+
         self.arm();
+    }
+
+    /// Hands `leaving` to the blocking runner (base or overflow slot), returning `false` if no `Puts` writer is free.
+    fn launch_blocking(&mut self, leaving: Leaving, is_overflow: bool, now: Time) -> bool {
+        let Some(mut puts) = self.blocking.take_puts(self.number.0) else {
+            self.blocking.fair.push_front(leaving);
+            return false;
+        };
+        puts.give_room(self.blobs.room());
+        self.blocking.fair.mark_dispatched(leaving.kind);
+        self.blocking.flights.push(Flight {
+            me: leaving.me,
+            kind: leaving.kind,
+            path: leaving.path.clone(),
+            started_at: leaving.started_at,
+            dispatched_at: now,
+            deadline: leaving.deadline,
+            cancel: Arc::clone(&leaving.cancel),
+            is_overflow,
+        });
+        let near = leaving.near;
+        let shard = Arc::clone(&self.blocking.shard);
+        let work = BlockingWork::new(leaving, puts, (self.number.0, self.most_kept_bytes), shard);
+        match &mut self.blocking.runner {
+            Runner::Pumped(pumped) => pumped.push_back(work),
+            Runner::Made(runner) if is_overflow => runner.run_overflow(work, near),
+            Runner::Made(runner) => runner.run(work, near),
+        }
+
+        true
     }
 
     /// Brings in each blocking turn that ran before this bring began, between steps: handed to its actor's stand-in,
@@ -285,7 +354,12 @@ impl Engine {
         let shard = Arc::clone(&self.blocking.shard);
         for done in (0..ready).map_while(|_| shard.done.pop()) {
             let me = done.me;
-            self.blocking.flights.retain(|flight| flight.me != me);
+            if let Some(pos) = self.blocking.flights.iter().position(|flight| flight.me == me) {
+                let flight = self.blocking.flights.remove(pos);
+                let elapsed =
+                    done.elapsed_nanos.unwrap_or_else(|| self.now.nanos().saturating_sub(flight.dispatched_at.nanos()));
+                self.blocking.fair.charge(flight.kind, elapsed);
+            }
             let Some(sent) = self.lives.shard(me.seat.number()).life(me).map(|life| life.sent() + 1) else {
                 self.orphan(done);
                 continue;
@@ -350,43 +424,68 @@ impl Engine {
         actor.downcast_ref()
     }
 
-    /// The earliest time a blocking turn in flight runs past its deadline.
+    /// The earliest deadline or guarded overflow wake of a blocking turn, for the engine to arm its wake (ADR-0072).
     pub(super) fn earliest_blocking(&self) -> Option<Time> {
-        self.blocking.flights.iter().filter_map(|flight| flight.deadline).min()
+        let deadline = self.blocking.flights.iter().filter_map(|flight| flight.deadline).min();
+        let overflow = match &self.blocking.runner {
+            Runner::Pumped(_) => None,
+            Runner::Made(runner) => runner
+                .concurrency()
+                .and_then(|cap| self.blocking.fair.earliest_overflow_wake(&self.blocking.flights, cap)),
+        };
+
+        match (deadline, overflow) {
+            (Some(left), Some(right)) => Some(left.min(right)),
+            (Some(at), None) | (None, Some(at)) => Some(at),
+            (None, None) => None,
+        }
     }
 
-    /// Asks each blocking turn in flight whose deadline has come by `now` to stop, and ends its actor, in the next step,
-    /// with [`DeadlinePassed`]: what it pushes after is dropped (ADR-0072).
+    /// Asks each blocking turn in flight whose deadline has come by `now` to stop, ending its actor with
+    /// [`DeadlinePassed`], and dispatches any locked-out waiting kind whose overflow stall threshold has come
+    /// (ADR-0072).
     pub(super) fn expire_blocking(&mut self, now: Time) {
-        let has_come = self.earliest_blocking().is_some_and(|at| at <= now);
-        // Most steps find no blocking turn past its deadline.
-        if !has_come {
-            return;
+        let has_deadline = self.blocking.flights.iter().any(|flight| flight.deadline.is_some_and(|at| at <= now));
+        if has_deadline {
+            let parity = parity(self.step);
+            let mut arena = self.arena(parity, ROOTS, 0);
+            let mut mailed = Vec::new();
+            let (expired, flights) = mem::take(&mut self.blocking.flights)
+                .into_iter()
+                .partition(|flight| flight.deadline.is_some_and(|at| at <= now));
+            self.blocking.flights = flights;
+            let expired: Vec<Flight> = expired;
+            for Flight { me, kind, dispatched_at, cancel, .. } in expired {
+                self.blocking.fair.charge(kind, now.nanos().saturating_sub(dispatched_at.nanos()));
+                cancel.cancel();
+                let Some(sent) = self.lives.shard(me.seat.number()).life(me).map(|life| life.sent() + 1) else {
+                    continue;
+                };
+                let Ok(bytes) = arena.write_mail(&BlockingExpired) else {
+                    unreachable!("the word that a turn ran past its deadline holds nothing, and refers to nothing");
+                };
+                self.lives.fold_records([lives::sent(me, sent)], &[]);
+                let sent_as = self.sent_as(me);
+                let kind = KindId::of::<BlockingExpired>();
+                let (tie, due) = (Tie::TELL, Due::Never);
+                mailed.push(Mailed { by: me, sent_as, to: me, count: sent, kind, bytes, tie, due });
+            }
+            self.arenas[parity][ROOTS] = arena;
+            self.fold_brought(mailed, Vec::new(), parity, |mailed| MailId {
+                sender: mailed.by.id,
+                count: mailed.count,
+            });
         }
-        let parity = parity(self.step);
-        let mut arena = self.arena(parity, ROOTS, 0);
-        let mut mailed = Vec::new();
-        let (expired, flights) = mem::take(&mut self.blocking.flights)
-            .into_iter()
-            .partition(|flight| flight.deadline.is_some_and(|at| at <= now));
-        self.blocking.flights = flights;
-        let expired: Vec<Flight> = expired;
-        for Flight { me, cancel, .. } in expired {
-            cancel.cancel();
-            let Some(sent) = self.lives.shard(me.seat.number()).life(me).map(|life| life.sent() + 1) else {
-                continue;
-            };
-            let Ok(bytes) = arena.write_mail(&BlockingExpired) else {
-                unreachable!("the word that a turn ran past its deadline holds nothing, and refers to nothing");
-            };
-            self.lives.fold_records([lives::sent(me, sent)], &[]);
-            let sent_as = self.sent_as(me);
-            let kind = KindId::of::<BlockingExpired>();
-            let (tie, due) = (Tie::TELL, Due::Never);
-            mailed.push(Mailed { by: me, sent_as, to: me, count: sent, kind, bytes, tie, due });
+
+        if !self.blocking.fair.is_empty() {
+            // Ensure `dispatch_blocking` sees `now` when called from `plan()` before `self.now` is updated.
+            let prev = self.now;
+            if now > self.now {
+                self.now = now;
+            }
+            self.dispatch_blocking();
+            self.now = prev;
         }
-        self.arenas[parity][ROOTS] = arena;
-        self.fold_brought(mailed, Vec::new(), parity, |mailed| MailId { sender: mailed.by.id, count: mailed.count });
     }
 
     /// Each blocking turn in flight, between steps, in the order handed out (ADR-0072).

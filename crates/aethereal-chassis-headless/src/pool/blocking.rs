@@ -10,12 +10,16 @@ use std::hint;
 use std::num::NonZeroUsize;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::thread::{self, JoinHandle, Thread};
+use std::time::Duration;
 
 /// How long a thread that finds every queue empty keeps looking before it parks: about what a wake costs, so work
 /// handed out in a burst is taken by a thread still awake, and a crew left idle sleeps soon after.
 const SPIN_NANOS: u64 = 50_000;
+
+/// How long an idle overflow thread waits for more locked-out work before exiting cleanly.
+const OVERFLOW_IDLE_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// Which of a crew's groups of threads a piece of work ran on, or is handed to: one group for each cache.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -42,10 +46,28 @@ impl GroupHint {
 /// takes from the other groups' queues, nearest first, so no work waits while any thread is idle. A thread that finds
 /// nothing spins for [`SPIN_NANOS`], then parks. Dropping the crew runs every piece of work handed to it, then joins
 /// its threads.
+/// Shared state for temporary guarded overflow threads (untouched on the base hot path).
+struct Overflow<W> {
+    queue: SegQueue<(W, usize)>,
+    pending: AtomicUsize,
+    live: AtomicUsize,
+    parked: AtomicUsize,
+    next_id: AtomicUsize,
+    wait_lock: Mutex<()>,
+    cv: Condvar,
+}
+
 pub struct BlockingCrew<W: Send + 'static> {
     shared: Arc<Shared<W>>,
-    /// Every thread, joined in order as the crew drops.
+    /// Every base thread, joined in order as the crew drops.
     threads: Vec<JoinHandle<()>>,
+    /// Temporary unpinned overflow pool for locked-out kinds when all base threads are stalled.
+    overflow: Arc<Overflow<W>>,
+    overflow_threads: Mutex<Vec<JoinHandle<()>>>,
+    run: Arc<dyn Fn(W, GroupHint) + Send + Sync>,
+    name: String,
+    stack: WorkerStack,
+    max_overflow: usize,
 }
 
 /// What a crew and its threads share. Atomics and lock-free queues, as work crosses from the threads that hand it out
@@ -157,7 +179,7 @@ impl<W: Send + 'static> BlockingCrew<W> {
             next_group: AtomicUsize::new(0),
             spin_nanos,
         });
-        let run = Arc::new(run);
+        let run: Arc<dyn Fn(W, GroupHint) + Send + Sync> = Arc::new(run);
         let threads = layout
             .iter()
             .enumerate()
@@ -184,7 +206,27 @@ impl<W: Send + 'static> BlockingCrew<W> {
             })
             .collect();
 
-        Self { shared, threads }
+        let max_overflow = first.max(1);
+        let overflow = Arc::new(Overflow {
+            queue: SegQueue::new(),
+            pending: AtomicUsize::new(0),
+            live: AtomicUsize::new(0),
+            parked: AtomicUsize::new(0),
+            next_id: AtomicUsize::new(0),
+            wait_lock: Mutex::new(()),
+            cv: Condvar::new(),
+        });
+
+        Self {
+            shared,
+            threads,
+            overflow,
+            overflow_threads: Mutex::new(Vec::new()),
+            run,
+            name: String::from(name),
+            stack,
+            max_overflow,
+        }
     }
 
     /// Hands `work` to the next group in turn, and wakes a parked thread if any is.
@@ -199,10 +241,63 @@ impl<W: Send + 'static> BlockingCrew<W> {
         self.shared.hand(hint.0 % self.shared.groups.len(), work);
     }
 
-    /// How many threads the crew has.
-    #[cfg_attr(not(test), expect(dead_code, reason = "only tests read how the crew is laid out"))]
+    /// Hands `work` to a guarded overflow thread (spawning one up to `base_workers` if none is parked), leaving base
+    /// group queues untouched so heavy base work never steals overflow slots (ADR-0072).
+    pub fn submit_overflow(&self, hint: GroupHint, work: W) {
+        let group = hint.0 % self.shared.groups.len();
+        let need_spawn = {
+            let _guard = self.overflow.wait_lock.lock().unwrap_or_else(PoisonError::into_inner);
+            self.overflow.pending.fetch_add(1, Ordering::SeqCst);
+            self.overflow.queue.push((work, group));
+            let spawn = self.overflow.parked.load(Ordering::SeqCst) == 0
+                && self.overflow.live.load(Ordering::SeqCst) < self.max_overflow;
+            if spawn {
+                self.overflow.live.fetch_add(1, Ordering::SeqCst);
+            }
+            self.overflow.cv.notify_one();
+            spawn
+        };
+        if need_spawn {
+            self.spawn_overflow_worker();
+        }
+    }
+
+    /// Spawns one unpinned temporary overflow thread and reaps any already-finished overflow handles.
+    fn spawn_overflow_worker(&self) {
+        let shared = Arc::clone(&self.shared);
+        let overflow = Arc::clone(&self.overflow);
+        let run = Arc::clone(&self.run);
+        let id = overflow.next_id.fetch_add(1, Ordering::Relaxed);
+        let mut builder = thread::Builder::new().name(format!("{}-ovf-{id}", self.name));
+        if let WorkerStack::Sized(bytes) = self.stack {
+            builder = builder.stack_size(bytes);
+        }
+        #[allow(clippy::disallowed_methods)] // The native host owns the real threads (ADR-0001).
+        let spawned = builder.spawn(move || {
+            overflow_work(&shared, &overflow, &*run);
+        });
+        match spawned {
+            Ok(handle) => {
+                let mut handles = self.overflow_threads.lock().unwrap_or_else(PoisonError::into_inner);
+                handles.retain(|existing| !existing.is_finished());
+                handles.push(handle);
+            }
+            Err(_) => {
+                // If the OS refuses an extra thread, roll back `live` and fall back to base group submission.
+                self.overflow.live.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+    }
+
+    /// How many base threads the crew has.
     pub fn worker_count(&self) -> usize {
         self.shared.slots.len()
+    }
+
+    /// How many temporary overflow threads are currently alive.
+    #[cfg(test)]
+    pub fn overflow_worker_count(&self) -> usize {
+        self.overflow.live.load(Ordering::Acquire)
     }
 
     /// How many groups the crew's threads are in, one for each cache.
@@ -307,6 +402,35 @@ impl<W> Shared<W> {
     }
 }
 
+/// Runs one temporary overflow worker, draining only `overflow.queue` and exiting after [`OVERFLOW_IDLE_TIMEOUT`].
+fn overflow_work<W>(shared: &Shared<W>, overflow: &Overflow<W>, run: &(impl Fn(W, GroupHint) + ?Sized)) {
+    loop {
+        if let Some((item, group)) = overflow.queue.pop() {
+            overflow.pending.fetch_sub(1, Ordering::AcqRel);
+            run(item, GroupHint(group));
+            continue;
+        }
+        let mut guard = overflow.wait_lock.lock().unwrap_or_else(PoisonError::into_inner);
+        if overflow.pending.load(Ordering::SeqCst) > 0 {
+            continue;
+        }
+        if shared.stopping.load(Ordering::SeqCst) {
+            overflow.live.fetch_sub(1, Ordering::SeqCst);
+            return;
+        }
+        overflow.parked.fetch_add(1, Ordering::SeqCst);
+        let (next_guard, waited) =
+            overflow.cv.wait_timeout(guard, OVERFLOW_IDLE_TIMEOUT).unwrap_or_else(PoisonError::into_inner);
+        guard = next_guard;
+        overflow.parked.fetch_sub(1, Ordering::SeqCst);
+        if waited.timed_out() && overflow.pending.load(Ordering::SeqCst) == 0 {
+            overflow.live.fetch_sub(1, Ordering::SeqCst);
+            drop(guard);
+            return;
+        }
+    }
+}
+
 impl<W: Send + 'static> Drop for BlockingCrew<W> {
     fn drop(&mut self) {
         self.shared.stopping.store(true, Ordering::SeqCst);
@@ -316,8 +440,16 @@ impl<W: Send + 'static> Drop for BlockingCrew<W> {
                 thread.unpark();
             }
         }
+        {
+            let _guard = self.overflow.wait_lock.lock().unwrap_or_else(PoisonError::into_inner);
+            self.overflow.cv.notify_all();
+        }
         for thread in self.threads.drain(..) {
             // A thread that panicked has nothing left to do.
+            let _ = thread.join();
+        }
+        let mut overflow_threads = self.overflow_threads.lock().unwrap_or_else(PoisonError::into_inner);
+        for thread in overflow_threads.drain(..) {
             let _ = thread.join();
         }
     }
@@ -475,5 +607,27 @@ mod tests {
         let _ = release.send(());
         assert_eq!(ran, Some(idle));
         assert_eq!((crew.group_count(), crew.worker_count()), (2, 2));
+    }
+
+    #[test]
+    fn guarded_overflow_runs_while_all_base_threads_are_held_and_joins_cleanly_on_drop() {
+        // Catches an overflow submission stuck behind held base threads, or an overflow thread leaked on drop.
+        let crew = crew(1, 2, SPIN_NANOS);
+        let ((_, busy_one), release_one) = hold(&crew);
+        let ((_, busy_two), release_two) = hold(&crew);
+
+        let (answer, answers) = mpsc::channel();
+        crew.submit_overflow(GroupHint(0), Errand::Answer(answer));
+        let Some((group, thread_id)) = answered(&answers) else {
+            panic!("overflow errand ran while every base thread was held");
+        };
+        assert_eq!(group, GroupHint(0));
+        assert_ne!(thread_id, busy_one);
+        assert_ne!(thread_id, busy_two);
+        assert!(crew.overflow_worker_count() >= 1);
+
+        let _ = release_one.send(());
+        let _ = release_two.send(());
+        drop(crew);
     }
 }

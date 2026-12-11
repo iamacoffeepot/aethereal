@@ -1,6 +1,7 @@
 //! Blocking actors on the pumped harness: each turn runs apart when the test pumps it, on the test's thread, and is
 //! folded into the step it lands in (ADR-0072).
 
+mod fair;
 mod resources;
 
 use super::{BlockingRunner, BlockingWork, CancelToken};
