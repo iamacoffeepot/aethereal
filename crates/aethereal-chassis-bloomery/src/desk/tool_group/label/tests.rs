@@ -50,4 +50,24 @@ fn search_and_history_tools_describe_their_target_in_plain_words() {
         describe(&text!("mcp_bloomery_read_file_at"), &text!(""), &text!("src/lib.rs"), ToolStatus::Done),
         text!("Read src/lib.rs")
     );
+    assert_eq!(
+        describe(&text!("mcp_bloomery_read_recent"), &text!(""), &text!(""), ToolStatus::Running),
+        text!("Reading recent logs")
+    );
+    assert_eq!(
+        describe(&text!("mcp_bloomery_actor_logs"), &text!(""), &text!("/desk"), ToolStatus::Done),
+        text!("Read logs for /desk")
+    );
+    assert_eq!(
+        describe(&text!("mcp_bloomery_capture_frame"), &text!(""), &text!(""), ToolStatus::Done),
+        text!("Captured frame")
+    );
+    assert_eq!(
+        describe(&text!("mcp_bloomery_engine_stats"), &text!(""), &text!(""), ToolStatus::Done),
+        text!("Read engine stats")
+    );
+    assert_eq!(
+        describe(&text!("mcp_bloomery_render_stats"), &text!(""), &text!(""), ToolStatus::Done),
+        text!("Read render stats")
+    );
 }

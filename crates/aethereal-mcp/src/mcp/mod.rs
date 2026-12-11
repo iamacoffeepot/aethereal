@@ -206,19 +206,24 @@ impl Mcp {
                     Err(refused) => refused,
                 }
             }
-            (Answered::Yes(Called::Image { png, text }), Output::Image | Output::ValueOrImage(_)) => {
+            (
+                Answered::Yes(Called::Image { png, text }),
+                Output::Image | Output::ValueOrImage(_) | Output::JsonOrImage,
+            ) => {
                 let length = turn.read(&png).len();
                 let buffer = Vec::from(turn.buffer(front::image_room(&id, length, &text)));
                 front::image(&id, turn.read(&png), &text, buffer)
             }
-            (Answered::Yes(Called::Output(bytes)), Output::Json) => match front::json_text(&id, turn.read(&bytes)) {
-                Ok(value) => {
-                    let value = String::from(value);
-                    let buffer = Vec::from(turn.buffer(front::output_room(&id, &value)));
-                    front::output(&id, &value, buffer)
+            (Answered::Yes(Called::Output(bytes)), Output::Json | Output::JsonOrImage) => {
+                match front::json_text(&id, turn.read(&bytes)) {
+                    Ok(value) => {
+                        let value = String::from(value);
+                        let buffer = Vec::from(turn.buffer(front::output_room(&id, &value)));
+                        front::output(&id, &value, buffer)
+                    }
+                    Err(refused) => refused,
                 }
-                Err(refused) => refused,
-            },
+            }
             (Answered::Yes(Called::Output(_)), Output::Image) => {
                 front::refused(&id, "the tool answered a value, and its sheet says an image")
             }

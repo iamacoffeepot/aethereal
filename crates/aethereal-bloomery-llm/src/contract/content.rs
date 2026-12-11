@@ -74,6 +74,21 @@ pub struct MediaRef {
     pub data: Ref<Blob>,
 }
 
+/// A tool result that pairs text for the model with binary media attachments kept as [`Blob`]s in the journal
+/// (ADR-0069, §4).
+///
+/// When an unbound tool program produces `MediaResult`, `decode_tool_result` surfaces `text` as the tool result's
+/// content (truncated to `max_tool_result_bytes`) and preserves `attachments` in `ToolCallSettled`, so direct LLM
+/// providers send the media blocks natively and ACP/MCP sessions answer with image content.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.llm.media_result")]
+pub struct MediaResult {
+    /// Text beside the media, as the model reads it.
+    pub text: Str,
+    /// Media the tool made, each kept once as a [`Blob`] in the journal.
+    pub attachments: Vec<MediaRef>,
+}
+
 /// One block of a message's content.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.llm.content_block")]

@@ -370,7 +370,7 @@ mod booting {
     use aethereal_substrate::harness::{Harness, Steps, Unheard};
     use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Inline, InlineBlocking, Unbuilt};
     use aethereal_tcp::{Tcp, TcpSettings};
-    use aethereal_tools::{LogsTool, Toolbox, Tools};
+    use aethereal_tools::{EngineStatsTool, LogsTool, Toolbox, Tools};
     use aethereal_ui::{BoardReply, CorkBoard, PinName, UnpinScreen};
     use aethereal_window::Windows;
     use core::future;
@@ -529,7 +529,7 @@ mod booting {
             .root::<Mcp>()
             .root::<AcpSessions>()
             .root::<CorkBoard<Board>>()
-            .root::<Toolbox<(LogsTool,), Tools>>()
+            .root::<Toolbox<(LogsTool, EngineStatsTool), Tools>>()
             .root_with::<Boot<Board>>(boot_settings)
             .draws::<(CorkBoard<Board>,)>();
         let built = program.build().map_err(|error| Unheard::Program(error.to_string()))?;
@@ -730,6 +730,90 @@ mod booting {
             assert_eq!(screen.actor.parent(), Some(board_path.clone()), "{screen:?} stands beneath the board");
             assert_eq!(screen.actor.last().kind(), &screen.kind);
         }
+
+        Ok(())
+    }
+
+    #[test]
+    fn the_agent_s_inspect_tools_forward_logs_stats_and_capture_frame() -> Result<(), Unheard> {
+        // Catches `ReadRecentProgram`, `EngineStatsProgram`, and `CaptureFrameProgram` left out of the programs
+        // bundle, mis-wired against `ToolsEffects`, or dropping the PNG blob from `CaptureFrameProgram`'s
+        // `MediaResult`.
+        use aethereal_bloomery_journal::Cause;
+        use aethereal_bloomery_llm::{MediaResult, MediaType};
+        use aethereal_bloomery_program::{Fault, Requested, Transition};
+        use aethereal_bloomery_programs::{CaptureFrameProgram, EngineStatsProgram, ReadRecentProgram};
+        use aethereal_data::{Budget, Schema as _, SchemaNodes, from_bytes, from_json, text};
+        use aethereal_render::Capture;
+        use aethereal_tools::{
+            Call, Called, EngineFigures, Offer, Offered, ReadEngineStats, ReadRecent, RecentLog, ToolSheet, Tooling,
+        };
+
+        let mut harness = launch(Arc::new(Memory::default()), 1_000)?;
+        assert_eq!(booted(&mut harness).last(), Some(&Stage::Done));
+
+        // Offer a stand-in `capture_frame` worker on `Tools` so we verify `CaptureFrameProgram`'s PNG staging and
+        // `MediaResult` output without needing a hardware GPU adapter.
+        let tools_root = harness.root::<Tools>();
+        let worker = harness.protocol::<Tooling>();
+        let offered = harness.ask(tools_root, &Offer { tools: vec![ToolSheet::of_spec::<Capture>()], worker })?;
+        assert_eq!(harness.answer(offered)?, Answered::Yes(Offered::Yes));
+
+        let capture_bytes =
+            from_json(&SchemaNodes::of(&Capture::SHAPE), r#"{"window":"0","longest":256}"#, &mut Budget::new(1024))
+                .unwrap_or_else(|error| panic!("capture input encodes from JSON: {error}"));
+        let capture_input: Capture = from_bytes(&capture_bytes, &mut Budget::new(1024))
+            .unwrap_or_else(|error| panic!("capture input decodes from bytes: {error}"));
+
+        let mut batch = Batch::new();
+        let wasm = super::super::release::bundled_programs_wasm().expect("the programs bundle is built in");
+        let bundle = batch.stage(&Blob(wasm.to_vec()))?;
+        let recent_in = batch.stage(&ReadRecent { since: None, level: None, contains: None, most: Some(5) })?;
+        let stats_in = batch.stage(&ReadEngineStats { most: Some(4) })?;
+        let capture_in = batch.stage(&capture_input)?;
+        batch.event(&Requested::for_program::<ReadRecentProgram>(bundle, recent_in), Cause::Seed)?;
+        batch.event(&Requested::for_program::<EngineStatsProgram>(bundle, stats_in), Cause::Seed)?;
+        batch.event(&Requested::for_program::<CaptureFrameProgram>(bundle, capture_in), Cause::Seed)?;
+        append(&mut harness, &batch)?;
+
+        let png_bytes = b"\x89PNG-test-frame".to_vec();
+        let call = harness.asked::<Call>()?;
+        assert_eq!(call.request.tool, "capture_frame");
+        let png = harness.put(png_bytes.clone())?;
+        harness.reply(call, &Called::Image { png, text: text!("640x480") })?;
+
+        let ran = harness.wait_until(|harness| {
+            run(harness, 1);
+            let entries = log(harness)?;
+            let faulted = entries
+                .iter()
+                .filter(|entry| entry.kind_key == Fault::KEY)
+                .find_map(|entry| decode::<Fault>(&entry.payload).ok());
+            assert_eq!(faulted, None, "every inspect program runs without faulting");
+            let transitions: Vec<Transition> = entries
+                .iter()
+                .filter(|entry| entry.kind_key == Transition::KEY)
+                .filter_map(|entry| decode::<Transition>(&entry.payload).ok())
+                .collect();
+            let recent = transitions.iter().find_map(Transition::result_for::<ReadRecentProgram>);
+            let stats = transitions.iter().find_map(Transition::result_for::<EngineStatsProgram>);
+            let capture = transitions.iter().find_map(Transition::result_for::<CaptureFrameProgram>);
+
+            Ok(recent.zip(stats).zip(capture).map(|((r, s), c)| (r, s, c)))
+        });
+        let Ok((recent_ref, stats_ref, capture_ref)) = ran else {
+            panic!("inspect programs did not settle: {ran:?}");
+        };
+        let recent: RecentLog = read_artifact(&mut harness, recent_ref)?;
+        assert!(recent.next > 0 || recent.entries.is_empty());
+        let stats: EngineFigures = read_artifact(&mut harness, stats_ref)?;
+        assert!(stats.blobs.most > 0);
+        let media: MediaResult = read_artifact(&mut harness, capture_ref)?;
+        assert_eq!(media.text, text!("640x480"));
+        assert_eq!(media.attachments.len(), 1);
+        assert_eq!(media.attachments[0].media_type, MediaType::ImagePng);
+        let stored_png: Blob = read_artifact(&mut harness, media.attachments[0].data)?;
+        assert_eq!(stored_png.0, png_bytes);
 
         Ok(())
     }
