@@ -17,6 +17,7 @@ extern crate std;
 mod board;
 mod branch;
 mod build;
+mod history;
 
 pub use board::{BoardScreens, PinScreenProgram, ReorderScreenProgram, UnpinScreenProgram};
 pub use branch::{
@@ -26,6 +27,10 @@ pub use branch::{
 pub use build::{
     BuildPublished, BuildQueued, BuildStatus, BuildStatusProgram, DeployTarget, PlanCrateGraph, PlanCrateGraphProgram,
     PublishBuild, PublishBuildProgram, RequestBuild, RequestBuildProgram,
+};
+pub use history::{
+    CommitLogProgram, HistoryCommitLogInput, HistoryReadFileAtInput, HistoryShowCommitInput, ReadFileAtProgram,
+    ShowCommitProgram,
 };
 
 #[cfg(feature = "bundle")]
@@ -46,5 +51,8 @@ aethereal_bloomery_program::bundle!(
     ListBranchesProgram,
     CreateBranchProgram,
     CommitWorkspaceProgram,
-    MergeBranchProgram
+    MergeBranchProgram,
+    CommitLogProgram,
+    ShowCommitProgram,
+    ReadFileAtProgram
 );

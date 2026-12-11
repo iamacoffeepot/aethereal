@@ -29,9 +29,10 @@ use aethereal_bloomery_llm::{
 };
 use aethereal_bloomery_program::{FaultError, Program as _};
 use aethereal_bloomery_programs::{
-    BoardScreens, BuildStatusProgram, CommitWorkspace, CommitWorkspaceProgram, CreateBranchProgram,
+    BoardScreens, BuildStatusProgram, CommitLogProgram, CommitWorkspace, CommitWorkspaceProgram, CreateBranchProgram,
     ListBranchesProgram, MergeBranchProgram, PinScreenProgram, PlanCrateGraph, PlanCrateGraphProgram,
-    PublishBuildProgram, ReorderScreenProgram, RequestBuild, RequestBuildProgram, UnpinScreenProgram,
+    PublishBuildProgram, ReadFileAtProgram, ReorderScreenProgram, RequestBuild, RequestBuildProgram, ShowCommitProgram,
+    UnpinScreenProgram,
 };
 use aethereal_bloomery_reactor::{Event, OnReaction, Queries, Reactor, ReactorEnv, ReactorName, dispatch_reaction};
 use aethereal_bloomery_tree::programs::{
@@ -68,7 +69,9 @@ screenshot shows.\n\nSource control works like Git: `engine/main` is the canonic
 source whose code is live, `engine/upstream` the source the release shipped, and your session has its own feature \
 branch. `commit_workspace` commits your workspace onto your feature branch at once (and does nothing when the branch \
 holds it already); every turn that leaves your workspace changed is also committed there as it ends, never to \
-`engine/main`. `list_branches` shows every head with its commit and tree; `create_branch` makes another; \
+`engine/main`. `list_branches` shows every head with its commit and tree; `commit_log`, `show_commit`, and \
+`read_file_at` inspect commit history, past diffs, and historical file contents by branch head or commit digest; \
+`create_branch` makes another; \
 `merge_branch` merges one head into another (`engine/main` or a branch), refusing with every conflicting path when \
 both sides changed one differently: settle those in your workspace and merge again.\n\nBuild and deploy in one turn: \
 edit with `edit_file`; `commit_workspace` onto your feature branch; `plan_crate_graph` of the crate's directory, \
@@ -339,6 +342,15 @@ fn build_desk_session(
     builder
         .offer::<MergeBranchProgram>(tool("merge_branch")?, programs)
         .map_err(|error| FaultError::new(text!("failed to offer merge_branch: {error:?}")))?;
+    builder
+        .offer::<CommitLogProgram>(tool("commit_log")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer commit_log: {error:?}")))?;
+    builder
+        .offer::<ShowCommitProgram>(tool("show_commit")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer show_commit: {error:?}")))?;
+    builder
+        .offer::<ReadFileAtProgram>(tool("read_file_at")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer read_file_at: {error:?}")))?;
 
     Ok(builder.build())
 }

@@ -6,7 +6,7 @@ use super::{BLOB_BATCH_SIZE, EntryKind, fault, text_blob};
 use crate::diff::child;
 use crate::{MemoryError, Node, Tree, TreeChange, TreePath, TreeRead, diff, lookup};
 use aethereal_bloomery_journal::{Blob, Ref};
-use aethereal_bloomery_program::{Env, FaultError, Program, ProgramName, Pure};
+use aethereal_bloomery_program::{Env, FaultError, Program, ProgramMode, ProgramName, Pure};
 use aethereal_data::{Plain, Str};
 use alloc::collections::BTreeMap;
 use alloc::string::String;
@@ -103,29 +103,80 @@ impl Program for DiffTrees {
     type Result = DiffTreesOutput;
 
     async fn run(&self, input: &DiffTreesInput, env: &mut Env) -> Result<DiffTreesOutput, FaultError> {
-        let include_patch = input.include_patch.unwrap_or(true);
-        let context_lines = input.context_lines.unwrap_or(DEFAULT_CONTEXT_LINES).min(MAX_CONTEXT_LINES);
-        let max_patch_bytes =
-            usize::try_from(input.max_patch_bytes.unwrap_or(DEFAULT_MAX_PATCH_BYTES).clamp(1, MAX_ALLOWED_PATCH_BYTES))
-                .unwrap_or(32 * 1024);
-
-        let changes = collect_changes(env, input.base, input.target, input.path.as_ref()).await?;
-        if changes.is_empty() {
-            return Ok(DiffTreesOutput { files: Vec::new(), truncated: false });
-        }
-
-        if !include_patch {
-            let files = changes.iter().map(summary_of).collect();
-            return Ok(DiffTreesOutput { files, truncated: false });
-        }
-
-        build_patched_output(env, &changes, context_lines, max_patch_bytes).await
+        diff_trees_in(
+            env,
+            Some(input.base),
+            input.target,
+            input.path.as_ref(),
+            input.include_patch,
+            input.context_lines,
+            input.max_patch_bytes,
+        )
+        .await
     }
 }
 
+/// Compares `base` (`None` for a root commit with no parent) to `target`, returning changed paths and optional unified
+/// line diffs bounded by `max_patch_bytes`.
+pub async fn diff_trees_in<M: ProgramMode>(
+    env: &mut Env<M>,
+    base: Option<Ref<Tree>>,
+    target: Ref<Tree>,
+    path: Option<&TreePath>,
+    include_patch: Option<bool>,
+    context_lines: Option<u32>,
+    max_patch_bytes: Option<u32>,
+) -> Result<DiffTreesOutput, FaultError> {
+    let include_patch = include_patch.unwrap_or(true);
+    let context_lines = context_lines.unwrap_or(DEFAULT_CONTEXT_LINES).min(MAX_CONTEXT_LINES);
+    let max_patch_bytes =
+        usize::try_from(max_patch_bytes.unwrap_or(DEFAULT_MAX_PATCH_BYTES).clamp(1, MAX_ALLOWED_PATCH_BYTES))
+            .unwrap_or(32 * 1024);
+
+    let changes = match base {
+        Some(base_tree) => collect_changes(env, base_tree, target, path).await?,
+        None => collect_root_changes(env, target, path).await?,
+    };
+    if changes.is_empty() {
+        return Ok(DiffTreesOutput { files: Vec::new(), truncated: false });
+    }
+
+    if !include_patch {
+        let files = changes.iter().map(summary_of).collect();
+        return Ok(DiffTreesOutput { files, truncated: false });
+    }
+
+    build_patched_output(env, &changes, context_lines, max_patch_bytes).await
+}
+
+/// Collects every entry of `target` (or beneath `scope`) as `TreeChange::Added`, for a root commit with no parent.
+async fn collect_root_changes<M: ProgramMode>(
+    env: &mut Env<M>,
+    target: Ref<Tree>,
+    scope: Option<&TreePath>,
+) -> Result<Vec<TreeChange>, FaultError> {
+    let mut fetched = Fetched::new();
+    let mut out = Vec::new();
+    let Some(scope_path) = scope else {
+        walk_whole(env, &mut fetched, None, target, WholeSide::Added, &mut out).await?;
+        return Ok(out);
+    };
+
+    fetched.fetch_path(env, target, scope_path.parent().as_ref()).await?;
+    let Some(node) = lookup(&fetched, target, scope_path).map_err(fault)? else {
+        return Ok(out);
+    };
+    out.push(TreeChange::Added { path: scope_path.clone(), node: node.clone() });
+    if let Node::Directory(dir) = node {
+        walk_whole(env, &mut fetched, Some(scope_path), dir, WholeSide::Added, &mut out).await?;
+    }
+
+    Ok(out)
+}
+
 /// Collects structural [`TreeChange`]s between `base` and `target`, optionally scoped to `scope`.
-async fn collect_changes(
-    env: &mut Env,
+async fn collect_changes<M: ProgramMode>(
+    env: &mut Env<M>,
     base: Ref<Tree>,
     target: Ref<Tree>,
     scope: Option<&TreePath>,
@@ -180,10 +231,10 @@ async fn collect_changes(
                 (None, None) => {}
             }
             if let Some(Node::Directory(dir)) = was {
-                walk_whole(env, &mut fetched, scope_path, dir, WholeSide::Removed, &mut out).await?;
+                walk_whole(env, &mut fetched, Some(scope_path), dir, WholeSide::Removed, &mut out).await?;
             }
             if let Some(Node::Directory(dir)) = is {
-                walk_whole(env, &mut fetched, scope_path, dir, WholeSide::Added, &mut out).await?;
+                walk_whole(env, &mut fetched, Some(scope_path), dir, WholeSide::Added, &mut out).await?;
             }
             Ok(out)
         }
@@ -200,16 +251,16 @@ enum WholeSide {
 }
 
 /// Reports every entry beneath `root_dir` at `prefix` as added or removed, fetching one level at a time.
-async fn walk_whole(
-    env: &mut Env,
+async fn walk_whole<M: ProgramMode>(
+    env: &mut Env<M>,
     fetched: &mut Fetched,
-    prefix: &TreePath,
+    prefix: Option<&TreePath>,
     root_dir: Ref<Tree>,
     side: WholeSide,
     out: &mut Vec<TreeChange>,
 ) -> Result<(), FaultError> {
     fetched.fetch(env, root_dir).await?;
-    let mut level = alloc::vec![(prefix.clone(), root_dir)];
+    let mut level = alloc::vec![(prefix.cloned(), root_dir)];
     let mut collected = Vec::new();
 
     while !level.is_empty() {
@@ -217,9 +268,9 @@ async fn walk_whole(
         for (dir_path, dir_ref) in level {
             let tree = fetched.read_tree(dir_ref).map_err(fault)?;
             for (name, node) in tree.entries {
-                let entry_path = child::<MemoryError>(Some(&dir_path), &name).map_err(fault)?;
+                let entry_path = child::<MemoryError>(dir_path.as_ref(), &name).map_err(fault)?;
                 if let Some(sub) = node.directory() {
-                    next.push((entry_path.clone(), sub));
+                    next.push((Some(entry_path.clone()), sub));
                 }
                 let change = match side {
                     WholeSide::Added => TreeChange::Added { path: entry_path, node },
@@ -308,8 +359,8 @@ const fn blob_pair(change: &TreeChange) -> (Option<Ref<Blob>>, Option<Ref<Blob>>
 }
 
 /// Fetches changed file blobs in bounded batches and attaches unified patches up to `max_patch_bytes`.
-async fn build_patched_output(
-    env: &mut Env,
+async fn build_patched_output<M: ProgramMode>(
+    env: &mut Env<M>,
     changes: &[TreeChange],
     context_lines: u32,
     max_patch_bytes: usize,

@@ -11,16 +11,21 @@ use aethereal_data::{Budget, Json, JsonView, Str, read_json, text};
 mod tests;
 
 /// The members of a call's input that name the file or folder it works on, in the order they are looked for.
-const TARGET_FIELDS: &[&str] = &["path", "file_path", "filePath", "relative_path", "prefix", "root"];
+const TARGET_FIELDS: &[&str] =
+    &["path", "file_path", "filePath", "relative_path", "prefix", "root", "query", "revision"];
 
 /// A tool the desk says in its own words, by its name once its server's prefix is cut.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Known {
     ListTree,
+    SearchTree,
     ReadFile,
+    ReadFileAt,
     EditFile,
     WriteFile,
     DiffTrees,
+    CommitLog,
+    ShowCommit,
     ListResources,
 }
 
@@ -29,10 +34,14 @@ impl Known {
     fn named(bare: &str) -> Option<Self> {
         match bare {
             "list_tree" => Some(Self::ListTree),
+            "search_tree" => Some(Self::SearchTree),
             "read_file" => Some(Self::ReadFile),
+            "read_file_at" => Some(Self::ReadFileAt),
             "edit_file" => Some(Self::EditFile),
             "write_file" => Some(Self::WriteFile),
             "diff_trees" => Some(Self::DiffTrees),
+            "commit_log" => Some(Self::CommitLog),
+            "show_commit" => Some(Self::ShowCommit),
             "list_resources" => Some(Self::ListResources),
             _ => None,
         }
@@ -42,10 +51,12 @@ impl Known {
     const fn verbs(self) -> (&'static str, &'static str) {
         match self {
             Self::ListTree | Self::ListResources => ("Listing", "Listed"),
-            Self::ReadFile => ("Reading", "Read"),
+            Self::SearchTree => ("Searching", "Searched"),
+            Self::ReadFile | Self::ReadFileAt | Self::CommitLog => ("Reading", "Read"),
             Self::EditFile => ("Editing", "Edited"),
             Self::WriteFile => ("Writing", "Wrote"),
             Self::DiffTrees => ("Diffing", "Diffed"),
+            Self::ShowCommit => ("Inspecting", "Inspected"),
         }
     }
 
@@ -60,9 +71,22 @@ impl Known {
         match (self, target.is_empty()) {
             (Self::ListTree, true) => text!("{verb} workspace files"),
             (Self::ListTree, false) => text!("{verb} files in {target}"),
-            (Self::ReadFile | Self::EditFile | Self::WriteFile, true) => text!("{verb} a file"),
-            (Self::ReadFile | Self::EditFile | Self::WriteFile, false) => text!("{verb} {target}"),
-            (Self::DiffTrees, _) => text!("{verb} workspace trees"),
+            (Self::SearchTree, true) => text!("{verb} workspace"),
+            (Self::ReadFile | Self::ReadFileAt | Self::EditFile | Self::WriteFile, true) => text!("{verb} a file"),
+            (Self::DiffTrees, true) => text!("{verb} workspace trees"),
+            (
+                Self::SearchTree
+                | Self::ReadFile
+                | Self::ReadFileAt
+                | Self::EditFile
+                | Self::WriteFile
+                | Self::DiffTrees,
+                false,
+            ) => text!("{verb} {target}"),
+            (Self::CommitLog, true) => text!("{verb} commit history"),
+            (Self::CommitLog, false) => text!("{verb} history of {target}"),
+            (Self::ShowCommit, true) => text!("{verb} commit"),
+            (Self::ShowCommit, false) => text!("{verb} commit {target}"),
             (Self::ListResources, _) => text!("{verb} resources"),
         }
     }
