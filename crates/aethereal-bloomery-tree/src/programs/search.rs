@@ -13,8 +13,8 @@ use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use regex_automata::nfa::thompson::{self, pikevm};
 use regex_automata::util::syntax;
-use regex_automata::{Input, meta};
 
 /// Default maximum matches returned by [`SearchTree`].
 const DEFAULT_MAX_MATCHES: u32 = 50;
@@ -85,8 +85,8 @@ enum Matcher {
     AsciiFold(Vec<u8>),
     /// Unicode case-insensitive literal substring (stored lowercased).
     UnicodeFold(String),
-    /// Prefiltered meta regex engine (`no_std + alloc`, hybrid DFA + `PikeVM` fallback).
-    Regex(Box<(meta::Regex, meta::Cache)>),
+    /// Linear-time `PikeVM` regex engine (`no_std + alloc`).
+    Regex(Box<(pikevm::PikeVM, pikevm::Cache)>),
 }
 
 impl Matcher {
@@ -96,8 +96,8 @@ impl Matcher {
             return Err(FaultError::new(text!("the search query is empty")));
         }
         if is_regex {
-            let regex = meta::Builder::new()
-                .configure(meta::Config::new().nfa_size_limit(Some(MAX_REGEX_NFA_BYTES)))
+            let regex = pikevm::Builder::new()
+                .thompson(thompson::Config::new().nfa_size_limit(Some(MAX_REGEX_NFA_BYTES)))
                 .syntax(syntax::Config::new().case_insensitive(case_insensitive))
                 .build(query)
                 .map_err(|error| fault(format_args!("invalid regex `{query}`: {error}")))?;
@@ -129,7 +129,7 @@ impl Matcher {
             Self::Literal(needle) => line.contains(needle.as_str()),
             Self::AsciiFold(needle) => contains_ascii_fold(line.as_bytes(), needle),
             Self::UnicodeFold(needle) => line.to_lowercase().contains(needle.as_str()),
-            Self::Regex(boxed) => boxed.0.search_half_with(&mut boxed.1, &Input::new(line)).is_some(),
+            Self::Regex(boxed) => boxed.0.is_match(&mut boxed.1, line),
         }
     }
 }

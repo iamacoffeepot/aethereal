@@ -622,7 +622,9 @@ fn a_chunked_stream_over_https_arrives_as_it_is_sent_paced_by_its_reader_and_the
     let authority = Authority::new("Aethereal Test Authority");
     let roots = Roots::of("stream", &authority);
     let (listener, port) = listening();
-    let http = HttpSettings { chunk_bytes: 1024, window: 1, ..HttpSettings::default() };
+    // Half a 16 KiB TLS record and one-eighth of `limits.chunk_bytes`, so records still split across parts while
+    // draining the 16 MiB backpressure body without tens of thousands of debug-mode steps.
+    let http = HttpSettings { chunk_bytes: 8 * 1024, window: 1, ..HttpSettings::default() };
     // Chunks of ciphertext larger than the plaintext `rustls` holds unread, so a chunk is fed in one call however much
     // it opens.
     let limits = TlsSettings { chunk_bytes: 64 * 1024, ..TlsSettings::default() };
@@ -664,7 +666,9 @@ fn a_chunked_stream_over_https_arrives_as_it_is_sent_paced_by_its_reader_and_the
     assert!(sent < body.len(), "the server is held back once the reader's credit is spent: it sent {sent} bytes");
 
     harness.tell(follower, &Order::Release)?;
-    run(&mut harness, &mut server, |harness, server| {
+    waiting::until(BUDGET, || {
+        harness.settle();
+        server.pump();
         server.feed(&body, &mut sent);
 
         harness.state(follower).is_ok_and(|follower| !follower.finished.is_empty())
