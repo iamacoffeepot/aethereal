@@ -36,7 +36,7 @@ impl BlockingTask {
     fn run(self, inline: &Inline, ran_on: GroupHint) {
         match self {
             Self::Job(id, of, job) => inline.start(id, of, job),
-            Self::Actor(work) => work.run(ran_on.group()),
+            Self::Actor(work) => work.run_with_clock(ran_on.group(), &Monotonic::new()),
         }
     }
 }
@@ -49,6 +49,14 @@ struct CrewTurns {
 impl BlockingRunner for CrewTurns {
     fn run(&self, work: BlockingWork, near: usize) {
         self.crew.submit_near(GroupHint::new(near), BlockingTask::Actor(Box::new(work)));
+    }
+
+    fn concurrency(&self) -> Option<usize> {
+        Some(self.crew.worker_count())
+    }
+
+    fn run_overflow(&self, work: BlockingWork, near: usize) {
+        self.crew.submit_overflow(GroupHint::new(near), BlockingTask::Actor(Box::new(work)));
     }
 }
 

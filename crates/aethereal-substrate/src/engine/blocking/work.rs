@@ -3,8 +3,9 @@
 use super::BlockingShard;
 use super::cancel::CancelToken;
 use super::snapshot::Snapshot;
+use crate::Clock;
 use aethereal_actor::{Above, Apart, Arena, Instances, Keeping, Landing, Puts, Relayed, Runs, Seated, Time};
-use aethereal_data::ActorPath;
+use aethereal_data::{ActorPath, KindId};
 use std::sync::Arc;
 
 /// One blocking turn, whole: the actor, its item, and the snapshot of the step its item was handed in, owning all it
@@ -36,6 +37,8 @@ pub(super) struct BlockingDone {
     pub(super) resident: Resident,
     pub(super) landing: Landing,
     pub(super) ran_on_group: usize,
+    /// Actual worker execution time in nanoseconds when measured by the host's clock.
+    pub(super) elapsed_nanos: Option<u64>,
 }
 
 /// A blocking turn as it leaves its seat in a step, for the engine to hand to its host between steps.
@@ -45,6 +48,7 @@ pub(super) struct Leaving {
     pub(super) snapshot: Snapshot,
     pub(super) cancel: Arc<CancelToken>,
     pub(super) me: Seated,
+    pub(super) kind: KindId,
     pub(super) path: ActorPath,
     pub(super) above: Above,
     /// How many pieces of mail the actor had sent as the turn left.
@@ -92,6 +96,18 @@ impl BlockingWork {
     /// turn asked for is pushed onto the engine's feed of blocking turns, and the host woken, as a job's outcome is
     /// (ADR-0018, ADR-0072).
     pub fn run(self, ran_on_group: usize) {
+        self.execute(ran_on_group, || None);
+    }
+
+    /// Runs the turn on this thread and records its actual execution time from `clock` for virtual-time fair
+    /// scheduling (ADR-0072).
+    pub fn run_with_clock(self, ran_on_group: usize, clock: &impl Clock) {
+        let began = clock.nanos();
+        self.execute(ran_on_group, || Some(clock.nanos().saturating_sub(began)));
+    }
+
+    /// Shared execution path for [`Self::run`] and [`Self::run_with_clock`].
+    fn execute(self, ran_on_group: usize, elapsed: impl FnOnce() -> Option<u64>) {
         let Self { leaving, puts, engine, most_kept_bytes, shard } = self;
         let Leaving { relayed, mut resident, snapshot, cancel, me, path, above, sent, .. } = leaving;
         let apart = Apart {
@@ -109,6 +125,7 @@ impl BlockingWork {
             most_kept_bytes,
         };
         let landing = relayed.turn(&mut *resident.actor, apart);
-        shard.finish(BlockingDone { me, resident, landing, ran_on_group });
+        let elapsed_nanos = elapsed();
+        shard.finish(BlockingDone { me, resident, landing, ran_on_group, elapsed_nanos });
     }
 }
