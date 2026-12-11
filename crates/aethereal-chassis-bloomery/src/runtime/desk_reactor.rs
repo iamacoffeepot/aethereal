@@ -6,7 +6,8 @@ use aethereal_bloomery_journal::{Batch, Blob, Cause, Entry, HeadMoved, Journaled
 use aethereal_bloomery_llm::{SessionOpened, SlotName, ToolOffer, TurnCompleted, TurnStopReason};
 use aethereal_bloomery_program::{Program, decode};
 use aethereal_bloomery_programs::{
-    CommitLogProgram, CommitWorkspaceProgram, PinScreenProgram, PlanCrateGraphProgram, ReadFileAtProgram,
+    ActorLogsProgram, CaptureFrameProgram, CommitLogProgram, CommitWorkspaceProgram, EngineStatsProgram,
+    PinScreenProgram, PlanCrateGraphProgram, ReadFileAtProgram, ReadRecentProgram, RenderStatsProgram,
     ReorderScreenProgram, ShowCommitProgram, UnpinScreenProgram,
 };
 use aethereal_bloomery_reactor::{ReactorResume, ReactorRun, ReactorSet, ReactorStep, ViewQueryReply, to_bare};
@@ -19,7 +20,8 @@ use aethereal_bloomery_views::{
 };
 use aethereal_data::{Decode, Encode, FixedStr, Kind, KindId, Plain, Str, text, to_bytes};
 use aethereal_math::Vec2;
-use aethereal_tools::ToolSpec;
+use aethereal_render::{Capture, ReadRenderStats};
+use aethereal_tools::{ReadEngineStats, ReadLog, ReadRecent, ToolSpec};
 use aethereal_ui::{PinScreen, ReorderScreen, UnpinScreen};
 use std::collections::BTreeMap;
 
@@ -148,6 +150,11 @@ fn a_desk_session_offers_the_board_s_placement_and_the_single_turn_build_tools()
         ("commit_log", CommitLogProgram::NAME),
         ("show_commit", ShowCommitProgram::NAME),
         ("read_file_at", ReadFileAtProgram::NAME),
+        ("read_recent", ReadRecentProgram::NAME),
+        ("actor_logs", ActorLogsProgram::NAME),
+        ("capture_frame", CaptureFrameProgram::NAME),
+        ("engine_stats", EngineStatsProgram::NAME),
+        ("render_stats", RenderStatsProgram::NAME),
     ] {
         let placing = offer(opened, name);
         assert_eq!((placing.program.bundle, placing.program.name), (programs, program));
@@ -156,6 +163,11 @@ fn a_desk_session_offers_the_board_s_placement_and_the_single_turn_build_tools()
     assert!(forwards::<PinScreenProgram, PinScreen>());
     assert!(forwards::<UnpinScreenProgram, UnpinScreen>());
     assert!(forwards::<ReorderScreenProgram, ReorderScreen>());
+    assert!(forwards::<ReadRecentProgram, ReadRecent>());
+    assert!(forwards::<ActorLogsProgram, ReadLog>());
+    assert!(forwards::<EngineStatsProgram, ReadEngineStats>());
+    assert!(forwards::<RenderStatsProgram, ReadRenderStats>());
+    assert_eq!(CaptureFrameProgram::DOC, Capture::DOC);
 
     for (name, program) in [
         ("commit_workspace", CommitWorkspaceProgram::NAME),

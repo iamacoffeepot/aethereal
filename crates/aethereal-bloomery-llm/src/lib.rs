@@ -44,7 +44,7 @@ pub mod session;
 mod tool;
 
 pub use builder::{BuilderError, FieldRef, OfferBuilder, SessionBuilder, Slot};
-pub use contract::content::{ContentBlock, MediaRef, MediaType, Message, Role};
+pub use contract::content::{ContentBlock, MediaRef, MediaResult, MediaType, Message, Role};
 pub use contract::settings::{
     CachePolicy, ProviderEndpoint, ReasoningEffort, SamplingConfig, ThinkingConfig, ToolChoice, ToolDeclaration,
 };

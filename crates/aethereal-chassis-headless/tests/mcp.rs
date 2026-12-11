@@ -921,6 +921,44 @@ fn a_tool_of_a_json_schema_takes_its_arguments_as_json_text_and_answers_the_json
 }
 
 #[test]
+fn a_json_or_image_tool_answers_either_json_or_an_image() -> Result<(), Unheard> {
+    // Catches `Output::JsonOrImage` refusing either a JSON payload or a PNG image, or advertising an `outputSchema` it
+    // does not have (ADR-0043, ADR-0069).
+    let (mut harness, mcp, _) = served(McpSettings::default())?;
+    harness.add_root::<Scoper>(&(), OnceConfig)?;
+    let minter = harness.root::<Scoper>();
+    let scope = minted(&mut harness, minter, fixed!("media"))?;
+    let worker = harness.protocol::<Tooling>();
+    let Ok(schema) = Json::parse(RAW_SCHEMA, &mut Budget::new(1024)) else {
+        panic!("the schema is JSON");
+    };
+    let media_sheet = ToolSheet::raw_json(text!("raw"), text!("Answers JSON or an image"), schema, Output::JsonOrImage);
+    let offering = harness.ask(mcp, &OfferScoped { scope, tools: vec![media_sheet], worker })?;
+    assert_eq!(harness.answer(offering)?, Answered::Yes(Offered::Yes));
+    let scoped = scope_port_of(&mut harness);
+    let bearer = token(scope);
+
+    let listed = answered(&mut harness, scoped, &borne(&Post::of(Rpc::List), &bearer));
+    assert!(!listed.body.contains("outputSchema"), "{listed:?}");
+
+    let call = borne(&Post::of(Rpc::CallRaw), &bearer);
+    let json_reply = |harness: &mut Harness<Headless>| Ok(Called::Output(harness.put(br#"{"ok":true}"#.to_vec())?));
+    let read = raw_call(&mut harness, scoped, &call, r#"{"extra":[1,2],"path":"a.txt"}"#, json_reply)?;
+    assert!(read.body.contains(r#""structuredContent":{"ok":true}"#), "{read:?}");
+    assert!(read.body.contains(r#""isError":false"#), "{read:?}");
+
+    let png_reply = |harness: &mut Harness<Headless>| {
+        Ok(Called::Image { png: harness.put(b"foobar".to_vec())?, text: text!("frame 1x1") })
+    };
+    let read = raw_call(&mut harness, scoped, &call, r#"{"extra":[1,2],"path":"a.txt"}"#, png_reply)?;
+    assert!(read.body.contains(r#"{"type":"image","data":"Zm9vYmFy","mimeType":"image/png"}"#), "{read:?}");
+    assert!(read.body.contains(r#"{"type":"text","text":"frame 1x1"}"#), "{read:?}");
+    assert!(read.body.contains(r#""isError":false"#), "{read:?}");
+
+    Ok(())
+}
+
+#[test]
 fn a_scoped_caller_s_handshake_is_refused_as_any_other_s() -> Result<(), Unheard> {
     // Catches a scoped stack answering `initialize`, which this server's one revision has no handshake for.
     let (mut harness, _, scoped, Scopes { one, .. }) = holding_scopes()?;

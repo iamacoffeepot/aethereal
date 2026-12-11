@@ -846,6 +846,7 @@ fn json_sheet(sheet: ToolSheet) -> Result<JsonSheet, JsonError> {
         Output::Value(schema) => schema_json(schema)?,
         Output::Image => image_json()?,
         Output::Json => Json::parse("\"json\"", &mut Budget::new(WALK_BYTES))?,
+        Output::JsonOrImage => Json::parse("\"json_or_image\"", &mut Budget::new(WALK_BYTES))?,
         Output::ValueOrImage(schema) => {
             let budget = &mut Budget::new(WALK_BYTES);
             Json::parse(format!("{{\"value\":{},\"or\":\"image\"}}", json_schema(schema, budget)?), budget)?
@@ -891,10 +892,10 @@ fn output_of(
 ) -> Result<Outcome, Fault> {
     let (bytes, schema) = match (answered, output) {
         (Answered::Yes(Called::Output(bytes)), Output::Value(schema) | Output::ValueOrImage(schema)) => (bytes, schema),
-        (Answered::Yes(Called::Image { png, text }), Output::Image | Output::ValueOrImage(_)) => {
+        (Answered::Yes(Called::Image { png, text }), Output::Image | Output::ValueOrImage(_) | Output::JsonOrImage) => {
             return Ok(Outcome::Image { png: turn.read(&png).to_vec(), text });
         }
-        (Answered::Yes(Called::Output(bytes)), Output::Json) => {
+        (Answered::Yes(Called::Output(bytes)), Output::Json | Output::JsonOrImage) => {
             let text = str::from_utf8(turn.read(&bytes)).map_err(|_| ());
             let parsed = text.and_then(|text| Json::parse(text, &mut Budget::for_json(text)).map_err(|_| ()));
             let Ok(output) = parsed else {

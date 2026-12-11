@@ -29,10 +29,10 @@ use aethereal_bloomery_llm::{
 };
 use aethereal_bloomery_program::{FaultError, Program as _};
 use aethereal_bloomery_programs::{
-    BoardScreens, BuildStatusProgram, CommitLogProgram, CommitWorkspace, CommitWorkspaceProgram, CreateBranchProgram,
-    ListBranchesProgram, MergeBranchProgram, PinScreenProgram, PlanCrateGraph, PlanCrateGraphProgram,
-    PublishBuildProgram, ReadFileAtProgram, ReorderScreenProgram, RequestBuild, RequestBuildProgram, ShowCommitProgram,
-    UnpinScreenProgram,
+    ActorLogsProgram, BoardScreens, BuildStatusProgram, CaptureFrameProgram, CommitLogProgram, CommitWorkspace,
+    CommitWorkspaceProgram, CreateBranchProgram, EngineStatsProgram, ListBranchesProgram, MergeBranchProgram,
+    PinScreenProgram, PlanCrateGraph, PlanCrateGraphProgram, PublishBuildProgram, ReadFileAtProgram, ReadRecentProgram,
+    RenderStatsProgram, ReorderScreenProgram, RequestBuild, RequestBuildProgram, ShowCommitProgram, UnpinScreenProgram,
 };
 use aethereal_bloomery_reactor::{Event, OnReaction, Queries, Reactor, ReactorEnv, ReactorName, dispatch_reaction};
 use aethereal_bloomery_tree::programs::{
@@ -62,7 +62,9 @@ which began as `engine/main`'s tree. Call `list_screens` (read only) to see whic
 board right now: each screen's name, actor kind, draw layer, and the actor path it stands at beneath the board, with \
 the board's own actor path and the window viewport every screen spans; `pin_screen`, `unpin_screen`, and \
 `reorder_screen` place a screen of a kind the library holds on the board, take it away, and move it between or \
-within the layers `back`, `board`, and `top`. Inline `:pin_N:` or `:screen/element:` tokens in the user's prose name \
+within the layers `back`, `board`, and `top`. Use `read_recent` and `actor_logs` to inspect live engine and actor \
+logs, `capture_frame` to capture a fresh PNG of a window after deploying or editing UI, and `engine_stats` / \
+`render_stats` to inspect memory, backlog, and GPU frame telemetry. Inline `:pin_N:` or `:screen/element:` tokens in the user's prose name \
 what the `[Viewport markup]` section describes: spatial pins, inspected UI elements (each with its actor path, \
 screen, key, role, and bounds), and drawn annotations, all in the viewport's logical pixels, which the attached \
 screenshot shows.\n\nSource control works like Git: `engine/main` is the canonical source, `engine/deployed` the \
@@ -351,6 +353,21 @@ fn build_desk_session(
     builder
         .offer::<ReadFileAtProgram>(tool("read_file_at")?, programs)
         .map_err(|error| FaultError::new(text!("failed to offer read_file_at: {error:?}")))?;
+    builder
+        .offer::<ReadRecentProgram>(tool("read_recent")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer read_recent: {error:?}")))?;
+    builder
+        .offer::<ActorLogsProgram>(tool("actor_logs")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer actor_logs: {error:?}")))?;
+    builder
+        .offer::<CaptureFrameProgram>(tool("capture_frame")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer capture_frame: {error:?}")))?;
+    builder
+        .offer::<EngineStatsProgram>(tool("engine_stats")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer engine_stats: {error:?}")))?;
+    builder
+        .offer::<RenderStatsProgram>(tool("render_stats")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer render_stats: {error:?}")))?;
 
     Ok(builder.build())
 }
