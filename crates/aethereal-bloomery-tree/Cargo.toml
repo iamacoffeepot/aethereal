@@ -22,7 +22,7 @@ aethereal-tcp = { path = "../aethereal-tcp", optional = true }
 # The tree programs (ADR-0068, §6): the program vocabulary alone, without the driver, so they build into a guest.
 aethereal-bloomery-program = { path = "../aethereal-bloomery-program", default-features = false, optional = true }
 # Linear-time `no_std` regex matching for `SearchTree` (ADR-0068, §6).
-regex-automata = { version = "0.4", default-features = false, features = ["alloc", "syntax", "meta", "hybrid", "nfa-pikevm", "perf-literal", "unicode-case", "unicode-perl", "unicode-word-boundary"], optional = true }
+regex-automata = { version = "0.4", default-features = false, features = ["alloc", "syntax", "nfa-pikevm", "unicode-case", "unicode-perl", "unicode-word-boundary"], optional = true }
 
 [features]
 # Pure-Bloomery compressed directory tree snapshots (`TreeArchive`), without `std` or Git.

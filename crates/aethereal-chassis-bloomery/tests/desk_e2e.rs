@@ -38,7 +38,7 @@ use aethereal_data::{Budget, Decode, Encode, FixedStr, JsonView, Kind, Str, from
 use aethereal_math::Vec2;
 use aethereal_mcp::Mcp;
 use aethereal_process::{Processes, ProcessesSettings};
-use aethereal_substrate::harness::{Harness, Unheard};
+use aethereal_substrate::harness::{Budget as HarnessBudget, Harness, Unheard};
 use aethereal_substrate::{EngineSettings, Host};
 use aethereal_tcp::Tcp;
 use std::collections::BTreeMap;
@@ -46,6 +46,7 @@ use std::fmt::Write as _;
 use std::io::{self, BufRead, Read as _, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
+use std::time::Duration;
 use std::{env, fs, process};
 
 const MODE_PREFIX: &str = "bloomery-desk-e2e-agent=";
@@ -376,7 +377,9 @@ fn build_harness(dir: &TestDir, mode: FakeMode) -> Result<Harness<Headless>, Unh
     let agy_name = AcpProfileName::parse(Str::from_static("agy")).expect("valid agy profile name");
     let acp_settings = AcpSettings::default().with_profile(agy_name, mode.agy_profile());
 
-    Harness::of(
+    // Compiles the bundled `reactors` and `programs` WASM modules back-to-back inside a single wait while running
+    // alongside other Wasmtime tests on loaded CI runners, so give the harness headroom above the 30s default.
+    Ok(Harness::of(
         Headless::program()
             .with_engine(EngineSettings { read_limit: 1 << 20, blob_bytes: 1 << 28, ..EngineSettings::default() })
             .root_with::<Journal>(dir.journal_settings())
@@ -388,7 +391,8 @@ fn build_harness(dir: &TestDir, mode: FakeMode) -> Result<Harness<Headless>, Unh
             .root::<Mcp>()
             .root_with::<AcpSessions>(AcpSessionsSettings::default())
             .root_with::<AcpStack>(defaults()),
-    )
+    )?
+    .with_budget(HarnessBudget::Real(Duration::from_secs(90))))
 }
 
 fn journal_head(harness: &mut Harness<Headless>) -> Result<Seq, Unheard> {
