@@ -56,11 +56,25 @@ impl AcpStopReason {
     }
 }
 
+/// Token counts reported by an agent in `session/prompt`'s `usage` object.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
+#[kind(name = "aether.acp.usage")]
+pub struct AcpUsage {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub cached_read_tokens: u64,
+    pub cached_write_tokens: u64,
+    pub thought_tokens: u64,
+    pub total_tokens: u64,
+}
+
 /// What `session/prompt` answers once its turn has stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.acp.prompt_outcome")]
 pub struct PromptOutcome {
     pub stop_reason: AcpStopReason,
+    /// Token usage the agent reported for the turn, when present.
+    pub usage: Option<AcpUsage>,
 }
 
 /// What `session/cancel` tells: stop the turn of the session `session_id`.

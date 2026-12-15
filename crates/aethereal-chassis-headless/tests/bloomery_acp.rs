@@ -12,12 +12,12 @@
               the test lays out its directory and reads the bundles it runs"
 )]
 
-use aethereal_acp::protocol::{AgentProfileName as AcpProfileName, SessionUpdate};
+use aethereal_acp::protocol::{AcpUsage, AgentProfileName as AcpProfileName, SessionUpdate};
 use aethereal_acp::{Acp, AcpSettings, AgentProfile};
 use aethereal_actor::Answered;
 use aethereal_bloomery_acp::{
-    AcpSessions, AcpSessionsSettings, AcpStack, AcpStreamEvent, AcpStreamEvents, Refusal, StreamEvent, SubscribeStream,
-    defaults,
+    AcpSessions, AcpSessionsSettings, AcpStack, AcpStreamEvent, AcpStreamEvents, AcpTurnTelemetry, Refusal,
+    StreamEvent, SubscribeStream, defaults,
 };
 use aethereal_bloomery_journal::framing::BYTES_PER_WRITTEN;
 use aethereal_bloomery_journal::{
@@ -532,7 +532,10 @@ fn serve(input: impl BufRead, output: &mut impl Write, agent: Agent) {
             }
             (Some("session/new"), Some(id), Some(params)) => {
                 told = Some(server(params));
-                send(output, &result(&id, &format!(r#"{{"sessionId":"{AGENT_SESSION}"}}"#)));
+                let created = format!(
+                    r#"{{"sessionId":"{AGENT_SESSION}","models":{{"currentModelId":"test-model"}},"modes":{{"currentModeId":"default"}}}}"#
+                );
+                send(output, &result(&id, &created));
             }
             (Some("session/prompt"), Some(id), _) if agent == Agent::Streams => {
                 for chunk in STREAMED {
@@ -541,6 +544,10 @@ fn serve(input: impl BufRead, output: &mut impl Write, agent: Agent) {
                 holding = Some(id);
             }
             (Some("session/prompt"), Some(id), _) if agent == Agent::BuiltIn => {
+                let thought = format!(
+                    r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"{AGENT_SESSION}","update":{{"sessionUpdate":"agent_thought_chunk","content":{{"type":"text","text":"thinking"}}}}}}}}"#
+                );
+                send(output, &thought);
                 send(output, &call_update("tool_call", BUILT_IN_CALL, BUILT_IN, "pending"));
                 send(output, &permission_request());
                 asking = Some(id);
@@ -550,7 +557,13 @@ fn serve(input: impl BufRead, output: &mut impl Write, agent: Agent) {
                     panic!("a permission is answered while the turn that asked it runs");
                 };
                 send(output, &call_update("tool_call_update", BUILT_IN_CALL, BUILT_IN, "failed"));
-                send(output, &result(&prompt, r#"{"stopReason":"end_turn"}"#));
+                send(
+                    output,
+                    &result(
+                        &prompt,
+                        r#"{"stopReason":"end_turn","usage":{"inputTokens":1200,"outputTokens":45,"cachedReadTokens":800,"cachedWriteTokens":100,"thoughtTokens":30,"totalTokens":1245}}"#,
+                    ),
+                );
             }
             (Some("session/prompt"), Some(id), Some(params)) => {
                 let Some(server) = &told else {
@@ -1335,6 +1348,30 @@ fn a_built_in_tool_the_agent_asks_to_run_is_refused_and_its_subscriber_told_why(
     let (.., completed) = only(completions(&entries, "peer"));
     assert!(completed.assistant_text.is_empty(), "the agent said nothing: {:?}", completed.assistant_text);
     assert_eq!(of_session::<SessionFaulted>(&entries, "peer", |faulted| &faulted.session).len(), 0);
+
+    let recorded: Vec<(Seq, Cause, AcpTurnTelemetry)> =
+        of_session(&entries, "peer", |telemetry: &AcpTurnTelemetry| &telemetry.session);
+    let (_, _, telemetry) = only(recorded);
+    assert_eq!(telemetry.agent.as_str(), "built-in");
+    assert_eq!(telemetry.model.as_deref(), Some("test-model"));
+    assert_eq!(telemetry.mode.as_deref(), Some("default"));
+    assert_eq!(telemetry.thought_chunks, 1);
+    assert_eq!(telemetry.thought_bytes, 8);
+    assert_eq!((telemetry.permission_requests, telemetry.permission_denials), (1, 1));
+    assert_eq!(telemetry.observed_tools.len(), 1);
+    assert_eq!(telemetry.observed_tools[0].tool.as_str(), BUILT_IN);
+    assert_eq!(telemetry.observed_tools[0].status.as_str(), "denied");
+    assert_eq!(
+        telemetry.usage,
+        Some(AcpUsage {
+            input_tokens: 1200,
+            output_tokens: 45,
+            cached_read_tokens: 800,
+            cached_write_tokens: 100,
+            thought_tokens: 30,
+            total_tokens: 1245,
+        })
+    );
 
     Ok(())
 }

@@ -3,9 +3,9 @@
 
 use super::{Answer, Pending, ProtocolError, RequestId, SUPPORTED_VERSIONS, malformed};
 use crate::protocol::{
-    AcpStopReason, AgentCapabilities, AuthMethod, AuthMethodKind, Authenticated, EnvVar, InitializeResult, Initialized,
-    PermissionOption, PermissionRequest, PlanEntry, PromptOutcome, Prompted, RequestFailure, RpcError, RpcId,
-    SessionCreated, SessionOpened, SessionUpdate,
+    AcpStopReason, AcpUsage, AgentCapabilities, AuthMethod, AuthMethodKind, Authenticated, EnvVar, InitializeResult,
+    Initialized, PermissionOption, PermissionRequest, PlanEntry, PromptOutcome, Prompted, RequestFailure, RpcError,
+    RpcId, SessionCreated, SessionOpened, SessionUpdate,
 };
 use aethereal_data::{Json, JsonView, Str, text};
 
@@ -178,12 +178,28 @@ fn ids(within: JsonView<'_, '_>, list: &str, id: &str) -> Vec<Str> {
     list.elements().into_iter().flatten().filter_map(|each| text_of(each, id)).collect()
 }
 
-/// What `session/prompt`'s result says: why its turn stopped.
+/// What `session/prompt`'s result says: why its turn stopped, and any token usage reported alongside it.
 fn prompted(result: JsonView<'_, '_>) -> Result<PromptOutcome, Str> {
     let named = result.field("stopReason").and_then(|value| value.text()).ok_or(text!("no stop reason"))?;
     let stop_reason = AcpStopReason::of_wire(named).ok_or_else(|| text!("an unknown stop reason, {named}"))?;
+    let usage = result.field("usage").filter(|value| value.members().is_some()).map(usage_counts);
 
-    Ok(PromptOutcome { stop_reason })
+    Ok(PromptOutcome { stop_reason, usage })
+}
+
+/// Token counts read from an ACP `usage` object (accepting both `camelCase` and `snake_case` keys).
+fn usage_counts(within: JsonView<'_, '_>) -> AcpUsage {
+    let count =
+        |camel: &str, snake: &str| within.field(camel).or_else(|| within.field(snake)).and_then(whole).unwrap_or(0);
+
+    AcpUsage {
+        input_tokens: count("inputTokens", "input_tokens"),
+        output_tokens: count("outputTokens", "output_tokens"),
+        cached_read_tokens: count("cachedReadTokens", "cached_read_tokens"),
+        cached_write_tokens: count("cachedWriteTokens", "cached_write_tokens"),
+        thought_tokens: count("thoughtTokens", "thought_tokens"),
+        total_tokens: count("totalTokens", "total_tokens"),
+    }
 }
 
 /// The update `params` of `session/update` tells. A chunk of content that is not text, and an update of a kind not
