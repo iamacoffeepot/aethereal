@@ -34,6 +34,20 @@ const MOST_CRATES: usize = 256;
 /// The manifest every crate's directory holds.
 const MANIFEST: &str = "Cargo.toml";
 
+/// The most `.rs` source files a crate holds before the planner asks rustc for several codegen units: small guest
+/// crates compile with one codegen unit so Sabi runs one `emit` step instead of sixteen.
+const SMALL_CRATE_SOURCE_FILES: usize = 8;
+
+/// Codegen flag for a small crate: one `emit` step.
+const SMALL_CRATE_CODEGEN_UNITS: &str = "-Ccodegen-units=1";
+
+/// Codegen flag for a larger crate: bounded parallelism that fits inside one wave of concurrent WASI steps while
+/// preserving per-unit memo reuse on incremental edits.
+const LARGE_CRATE_CODEGEN_UNITS: &str = "-Ccodegen-units=4";
+
+/// Omit DWARF debug info on guest builds to cut emit time and output size.
+const NO_DEBUGINFO: &str = "-Cdebuginfo=0";
+
 /// An artifact a plan needs read from the journal before it goes on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 pub enum Unread {
@@ -275,7 +289,8 @@ impl Planner<'_> {
             let Some((activated, deps)) = resolved.remove(dir) else {
                 continue;
             };
-            nodes.push(node(krate, dir, *dir == target, &activated, deps));
+            let is_large = self.is_large_crate(dir.as_ref(), &krate.root_file)?;
+            nodes.push(node(krate, dir, *dir == target, is_large, &activated, deps));
         }
         let graph = BuildGraph { target: crates[&target].name.clone(), crates: nodes };
         graph.validate().map_err(|error| text!("the planned graph cannot be built: {error}"))?;
@@ -440,6 +455,45 @@ impl Planner<'_> {
 
         text.parse::<Table>().map_err(|error| Halt::Refused(text!("`{path}` does not parse: {error}")))
     }
+
+    /// Whether the crate at `dir` holds more than [`SMALL_CRATE_SOURCE_FILES`] `.rs` source files beneath its root
+    /// file's directory; missing directories count as zero.
+    fn is_large_crate(&self, dir: Option<&TreePath>, root_file: &TreePath) -> Result<bool, Halt> {
+        let root_parent = root_file.as_str().rsplit_once('/').map(|(parent, _)| parent);
+        let start = match root_parent {
+            Some(parent) => joined(dir, parent)?,
+            None => dir.cloned(),
+        };
+        let tree_ref = match start {
+            Some(path) => match lookup(self.sources, self.tree, &path) {
+                Ok(Some(Node::Directory(tree))) => tree,
+                Err(TreeError::Store(unread)) => return Err(Halt::Read(unread)),
+                Ok(_) | Err(_) => return Ok(false),
+            },
+            None => self.tree,
+        };
+        let mut stack = vec![tree_ref];
+        let mut count = 0usize;
+        while let Some(current) = stack.pop() {
+            let tree = self.sources.read_tree(current)?;
+            for (name, entry) in &tree.entries {
+                match entry {
+                    Node::File(_) | Node::Executable(_)
+                        if name.as_str().rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("rs")) =>
+                    {
+                        count += 1;
+                        if count > SMALL_CRATE_SOURCE_FILES {
+                            return Ok(true);
+                        }
+                    }
+                    Node::Directory(child) => stack.push(*child),
+                    Node::File(_) | Node::Executable(_) | Node::Symlink(_) => {}
+                }
+            }
+        }
+
+        Ok(false)
+    }
 }
 
 /// What the seeds `seeds` turn on of `krate`: each feature in turn, the features, optional dependencies (`dep:x`, or a
@@ -488,7 +542,14 @@ fn activate(krate: &Crate, seeds: &BTreeSet<Str>) -> Activated {
 }
 
 /// The node of `krate`, standing at `dir`, its features `activated` and its dependencies `deps`.
-fn node(krate: &Crate, dir: &Dir, is_target: bool, activated: &Activated, deps: Vec<CrateDep>) -> CrateNode {
+fn node(
+    krate: &Crate,
+    dir: &Dir,
+    is_target: bool,
+    is_large: bool,
+    activated: &Activated,
+    deps: Vec<CrateDep>,
+) -> CrateNode {
     let crate_type = match (is_target, krate.proc_macro) {
         (true, _) => CrateType::Cdylib,
         (false, true) => CrateType::ProcMacro,
@@ -510,6 +571,12 @@ fn node(krate: &Crate, dir: &Dir, is_target: bool, activated: &Activated, deps: 
         EnvVar { name: text!("CARGO_CRATE_NAME"), value: extern_name(&krate.name) },
         EnvVar { name: text!("CARGO_PKG_VERSION"), value: krate.version.clone() },
     ];
+    let codegen_units = if is_large {
+        LARGE_CRATE_CODEGEN_UNITS
+    } else {
+        SMALL_CRATE_CODEGEN_UNITS
+    };
+    let extra_args = vec![Str::from_static(codegen_units), Str::from_static(NO_DEBUGINFO)];
 
     CrateNode {
         name: krate.name.clone(),
@@ -520,7 +587,7 @@ fn node(krate: &Crate, dir: &Dir, is_target: bool, activated: &Activated, deps: 
         cfgs,
         env,
         deps,
-        extra_args: Vec::new(),
+        extra_args,
     }
 }
 

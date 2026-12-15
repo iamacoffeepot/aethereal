@@ -15,9 +15,11 @@ use crate::wasm::{
 };
 use crate::{Headless, WorkerStack};
 use aethereal_actor::Cancels;
-use aethereal_data::text;
+use aethereal_data::{Digest, Str, text};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Serves, Unbuilt};
-use aethereal_wasi::{Wasi, WasiExecutor, WasiFaultReason, WasiOutcome, WasiRun, WasiSettings, begin_wasi};
+use aethereal_wasi::{
+    SharedBytes, Wasi, WasiExecutor, WasiFaultReason, WasiOutcome, WasiRun, WasiSettings, begin_wasi,
+};
 use run::World;
 use std::num::NonZeroUsize;
 use std::panic::{self, AssertUnwindSafe};
@@ -221,5 +223,18 @@ impl WasiExecutor for WasmWasiExecutor {
             reason: WasiFaultReason::ExecutionFailed,
             detail: text!("the run panicked"),
         })
+    }
+
+    fn warm(&self, module_digest: Digest, module: SharedBytes) -> Result<(), Str> {
+        let warmed = panic::catch_unwind(AssertUnwindSafe(|| {
+            self.shared
+                .modules
+                .compiled(module_digest, &module, |wasm| {
+                    module::compile(&self.shared.engine, &self.shared.linker, self.shared.disk.as_ref(), wasm)
+                })
+                .map(|_| ())
+        }));
+
+        warmed.unwrap_or_else(|_| Err(text!("the warm panicked")))
     }
 }

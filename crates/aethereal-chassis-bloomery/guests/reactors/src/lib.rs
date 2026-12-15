@@ -32,7 +32,7 @@ use aethereal_bloomery_programs::{
     BoardScreens, BuildStatusProgram, CommitLogProgram, CommitWorkspace, CommitWorkspaceProgram, CreateBranchProgram,
     ListBranchesProgram, MergeBranchProgram, PinScreenProgram, PlanCrateGraph, PlanCrateGraphProgram,
     PublishBuildProgram, ReadFileAtProgram, ReorderScreenProgram, RequestBuild, RequestBuildProgram, ShowCommitProgram,
-    UnpinScreenProgram,
+    UnpinScreenProgram, WaitForBuildProgram,
 };
 use aethereal_bloomery_reactor::{Event, OnReaction, Queries, Reactor, ReactorEnv, ReactorName, dispatch_reaction};
 use aethereal_bloomery_tree::programs::{
@@ -77,15 +77,90 @@ both sides changed one differently: settle those in your workspace and merge aga
 edit with `edit_file`; `commit_workspace` onto your feature branch; `plan_crate_graph` of the crate's directory, \
 which answers the crate graph to build it with (`crates/aethereal-chassis-bloomery/guests/backdrop` for the back \
 layer, `VoidBackdrop`; `crates/aethereal-chassis-bloomery` for the desk, `Desk`; a new guest crate's own directory, \
-which a new screen needs); `request_build` with that graph, which compiles your workspace through Sabi; \
-`build_status` until it completed (its diagnostics, or its module's `.wasm`), which also lists the prebuilt crates \
-the base layer offers (`prebuilt_crates`) and what is deployed; then `publish_build` targeting your feature branch \
-with the build, all its modules going live as one, live actors moving onto them, which previews it without touching \
-`engine/main`; and, for a new screen, `pin_screen` its kind. To undo: `unpin_screen` what you pinned, and deploy \
-`engine/main` with its builds to snap back, or `publish_build` targeting `engine/upstream` with no `builds`, which \
-puts the release's own modules live again at once, with nothing built. When the user accepts the change, merge \
-`engine/main` into your branch if it moved, then deploy your branch with `promote` set, or merge your branch into \
-`engine/main` and deploy `engine/main`, so what runs is `engine/main` again.";
+which a new screen needs); `request_build` with that graph, which compiles your workspace through Sabi; `wait_for_build` with the returned \
+`build` seq, which blocks until the build completes or fails and returns its `BuildSnapshot` (diagnostics or `.wasm` \
+ref) with zero polling or sleep timers (`build_status` also reads builds, `prebuilt_crates`, and deployment state); \
+then `publish_build` targeting your feature branch with the build, all its modules going live as one, live actors \
+moving onto them, which previews it without touching `engine/main`; and, for a new screen, `pin_screen` its kind. \
+To undo: `unpin_screen` what you pinned, and deploy `engine/main` with its builds to snap back, or `publish_build` \
+targeting `engine/upstream` with no `builds`, which puts the release's own modules live again at once, with nothing \
+built. When the user accepts the change, merge `engine/main` into your branch if it moved, then deploy your branch \
+with `promote` set, or merge your branch into `engine/main` and deploy `engine/main`, so what runs is `engine/main` \
+again.\n\nNew pinned screen cheat sheet (create under `crates/aethereal-chassis-bloomery/guests/<name>/` — all four \
+dependencies below are prebuilt in the base layer so `plan_crate_graph` builds only your crate):\n\
+`Cargo.toml`:\n\
+```toml\n\
+[package]\n\
+name = \"my-screen\"\n\
+version = \"0.1.0\"\n\
+edition = \"2024\"\n\
+[lib]\n\
+crate-type = [\"cdylib\"]\n\
+[dependencies]\n\
+aethereal-actor = { path = \"../../../aethereal-actor\", features = [\"guest\"] }\n\
+aethereal-data = { path = \"../../../aethereal-data\" }\n\
+aethereal-render = { path = \"../../../aethereal-render\", default-features = false }\n\
+aethereal-ui = { path = \"../../../aethereal-ui\" }\n\
+```\n\
+`src/lib.rs`:\n\
+```rust\n\
+#![forbid(unsafe_code)]\n\
+use aethereal_actor::{Anywhere, Beginning, Fault, Portability, Portable, TakeOverError, Turn, Upgrade, Upgrades, actor};\n\
+use aethereal_data::Bound;\n\
+use aethereal_render::pass::Interface;\n\
+use aethereal_ui::prelude::*;\n\
+#[cfg(aethereal_guest)]\n\
+aethereal_actor::guest!(MyScreen);\n\
+#[derive(Bound, Portability)]\n\
+#[kind(name = \"bloomery.my_screen\")]\n\
+pub struct MyScreen { ui: Screen, count: u32 }\n\
+aethereal_ui::style! {\n\
+    pub root { width: Length::Share(1.0), height: Length::Share(1.0) }\n\
+    pub card {\n\
+        margin: Edges { left: Length::Pixels(100.0), top: Length::Pixels(100.0), right: Length::Pixels(0.0), bottom: Length::Pixels(0.0) },\n\
+        width: Length::Pixels(240.0), height: Length::Pixels(160.0), padding: 12, gap: 8, radius: 10.0,\n\
+        background: rgb(30, 42, 68), border: Border { width: 1.0, colour: rgb(80, 120, 190) },\n\
+    }\n\
+    pub label { font_size: 16, colour: \"#f5f5f5\" }\n\
+}\n\
+aethereal_ui::view! { MyScreen, ui,\n\
+    Column { style: root,\n\
+        Column { style: card,\n\
+            Text { style: label, \"Count: {self.count}\" }\n\
+            Button { click => self.inc(), Text { style: label, \"+1\" } }\n\
+        }\n\
+    }\n\
+}\n\
+impl Controls for MyScreen {}\n\
+#[aethereal_ui::events]\n\
+impl MyScreen {\n\
+    fn inc(&mut self, _: &mut Turn<'_, Self>) -> Result<(), Fault> { self.count += 1; Ok(()) }\n\
+}\n\
+#[actor(parent = Anywhere, key = u64, with(aethereal_ui::screen))]\n\
+impl MyScreen {\n\
+    fn begin(config: PinConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {\n\
+        let ui = Screen::begin(Target::of::<Interface>(config.frame), config.viewport, turn)?;\n\
+        Ok(Self { ui, count: 0 })\n\
+    }\n\
+    #[tell]\n\
+    fn unpin(&mut self, _: Unpin, turn: &mut Turn<'_, Self>) -> Result<(), Fault> { turn.close(); Ok(()) }\n\
+}\n\
+impl Upgrades for MyScreen {\n\
+    fn upgrade(&self) -> Upgrade { Upgrade::Now }\n\
+    fn take_over(old: Portable<Self>) -> Result<Self, TakeOverError> {\n\
+        Ok(Self { ui: old.form.ui?.ok_or_else(|| TakeOverError::missing(\"ui\"))?, count: old.form.count.ok().flatten().unwrap_or(0) })\n\
+    }\n\
+}\n\
+```\n\
+Key `aethereal_ui` notes: a root container with clear background passes clicks through to screens beneath; place \
+widgets at logical pixel coordinates `(x, y)` via `margin: Edges { left: Length::Pixels(x), top: Length::Pixels(y), \
+right: Length::Pixels(0.0), bottom: Length::Pixels(0.0) }` inside a full-viewport `Column`/`Stack` (`Style` has no \
+`position`/`inset`); common `Style` fields are `width`/`height`/`min_width`/`max_width` (`Length::Pixels`/`Share`/`Auto`), \
+`margin` (`Edges<Length>`), `padding` (`Edges<Space>` or integer), `gap` (`Gap` or integer), `grow`, `shrink`, `wrap`, \
+`justify_content` (`Distribute::Start`/`Center`/`End`/`Between`), `align_items` (`Alignment::Start`/`Center`/`End`/`Stretch`), \
+`background` (`rgb`/`rgba`/`Colour`), `border` (`Border { width, colour }`), `radius` (`f32`), `font_size`, `colour`, \
+`text_align` (`Align`); widgets in `prelude` include `Column`, `Row`, `Stack`, `Grid`, `Text`, `Button`, `TextInput`, \
+`Scroll`, `Slider`, `Toggle`, `Tabs`, `Bar`, `Fill`.";
 
 /// Routes [`DeskRequested`] into Bloomery's ACP session and commits edited workspace trees onto the session's feature
 /// branch.
@@ -318,6 +393,9 @@ fn build_desk_session(
         .map_err(|error| FaultError::new(text!("failed to offer request_build: {error:?}")))?
         .bind_input(field!(RequestBuild::tree), &workspace)
         .map_err(|error| FaultError::new(text!("failed to bind request_build input: {error:?}")))?;
+    builder
+        .offer::<WaitForBuildProgram>(tool("wait_for_build")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer wait_for_build: {error:?}")))?;
     builder
         .offer::<BuildStatusProgram>(build_status_name, programs)
         .map_err(|error| FaultError::new(text!("failed to offer build_status: {error:?}")))?;

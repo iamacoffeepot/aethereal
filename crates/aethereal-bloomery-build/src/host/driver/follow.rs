@@ -4,6 +4,7 @@
 use super::base::BaseCache;
 use super::record::{Commit, queue};
 use super::toolchain::ToolchainCache;
+use super::warm::WarmState;
 use super::{Active, Booting, BuildDriver, Following, Page, Paging, Queued};
 use crate::host::{BuildDriverSettings, Unfit};
 use crate::{BuildFailed, BuildMemo, BuildProgress, BuildRequested, unpack};
@@ -47,6 +48,8 @@ impl BuildDriver {
             active: Active::Idle,
             toolchain: ToolchainCache::Unkept,
             base: BaseCache::Unkept,
+            latest_toolchain: None,
+            warming: WarmState::Idle,
         })
     }
 
@@ -110,6 +113,11 @@ impl BuildDriver {
             return Err(Fault::new(&Unfolded { seq: entry.seq })?);
         }
 
+        let toolchain_moved = self.observe_toolchain_head(entry);
+        if self.following == Following::Live && toolchain_moved {
+            self.maybe_warm_toolchain(turn)?;
+        }
+
         // A build is recorded by the position of its request, so the entry requested one when it is recorded there.
         if self.following == Following::Live
             && let Some(record) = self.progress.build(entry.seq)
@@ -143,6 +151,7 @@ impl BuildDriver {
             return Ok(());
         }
         self.following = Following::Live;
+        self.maybe_warm_toolchain(turn)?;
         let unfinished: Vec<(Seq, BuildRequested)> =
             self.progress.unfinished().map(|(build, record)| (build, record.request.clone())).collect();
         for (build, request) in unfinished {

@@ -27,6 +27,7 @@ enum Known {
     CommitLog,
     ShowCommit,
     ListResources,
+    WaitForBuild,
 }
 
 impl Known {
@@ -43,6 +44,7 @@ impl Known {
             "commit_log" => Some(Self::CommitLog),
             "show_commit" => Some(Self::ShowCommit),
             "list_resources" => Some(Self::ListResources),
+            "wait_for_build" => Some(Self::WaitForBuild),
             _ => None,
         }
     }
@@ -57,6 +59,7 @@ impl Known {
             Self::WriteFile => ("Writing", "Wrote"),
             Self::DiffTrees => ("Diffing", "Diffed"),
             Self::ShowCommit => ("Inspecting", "Inspected"),
+            Self::WaitForBuild => ("Waiting for", "Waited for"),
         }
     }
 
@@ -88,6 +91,7 @@ impl Known {
             (Self::ShowCommit, true) => text!("{verb} commit"),
             (Self::ShowCommit, false) => text!("{verb} commit {target}"),
             (Self::ListResources, _) => text!("{verb} resources"),
+            (Self::WaitForBuild, _) => text!("{verb} build"),
         }
     }
 }

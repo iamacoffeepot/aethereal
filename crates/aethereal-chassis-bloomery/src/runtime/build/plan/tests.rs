@@ -8,6 +8,7 @@ use aethereal_bloomery_build::{BuildGraph, CrateNode, CrateType, DepTarget};
 use aethereal_bloomery_journal::{Blob, Ref};
 use aethereal_bloomery_tree::{BlobRead, BlobWrite, MemoryStore, Node, Tree, TreePath, TreeRead, TreeWrite, write};
 use aethereal_data::{Str, text};
+use core::iter;
 use std::fs;
 use std::path::Path;
 
@@ -263,4 +264,21 @@ fn a_dependency_neither_the_base_layer_nor_the_tree_gives_or_one_it_cannot_tell_
     let absent = planned(&store, root, "elsewhere", &[]);
     assert!(absent.as_ref().is_err_and(|why| why.contains("holds no `elsewhere/Cargo.toml`")), "{absent:?}");
     assert!(directory("../outside").is_err(), "a directory out of the tree's root is refused");
+}
+
+#[test]
+fn small_crates_plan_one_codegen_unit_and_large_crates_plan_four_with_debuginfo_disabled() {
+    let manifest = b"[package]\nname = \"widget\"\nedition = \"2024\"\n";
+    let mut store = MemoryStore::new();
+    let small_root = tree_of(&mut store, &[("widget/Cargo.toml", manifest), ("widget/src/lib.rs", b"")]);
+    let small_graph = planned(&store, small_root, "widget", &[]).unwrap_or_else(|why| panic!("small plans: {why}"));
+    assert_eq!(node(&small_graph, "widget").extra_args, [text!("-Ccodegen-units=1"), text!("-Cdebuginfo=0")]);
+
+    let large_files: Vec<(String, &[u8])> = iter::once((String::from("widget/Cargo.toml"), manifest.as_slice()))
+        .chain((0..10).map(|index| (format!("widget/src/mod_{index}.rs"), b"".as_slice())))
+        .collect();
+    let borrowed: Vec<(&str, &[u8])> = large_files.iter().map(|(path, bytes)| (path.as_str(), *bytes)).collect();
+    let large_root = tree_of(&mut store, &borrowed);
+    let large_graph = planned(&store, large_root, "widget", &[]).unwrap_or_else(|why| panic!("large plans: {why}"));
+    assert_eq!(node(&large_graph, "widget").extra_args, [text!("-Ccodegen-units=4"), text!("-Cdebuginfo=0")]);
 }

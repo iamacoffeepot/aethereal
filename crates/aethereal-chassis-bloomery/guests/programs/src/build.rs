@@ -127,6 +127,44 @@ impl Program for PlanCrateGraphProgram {
     }
 }
 
+/// The input of `wait_for_build`: block until `build` completes or fails, or `timeout_millis` elapses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.build_tools.wait_for_build")]
+pub struct WaitForBuild {
+    /// The build to wait on, by the position of its request as `request_build` answered it.
+    pub build: Seq,
+    /// Maximum milliseconds to wait before returning the build's current status (`1..=240_000`; defaults to `120_000`).
+    pub timeout_millis: Option<u32>,
+}
+
+impl ToolSpec for WaitForBuild {
+    const NAME: &'static str = "wait_for_build";
+    const DOC: &'static str = "Waits for a Sabi build requested by `request_build` to complete or fail, returning its \
+                               `BuildSnapshot` as soon as it settles (with its linked module's `.wasm` or failure \
+                               diagnostics) without polling across turns. Returns early with the current `Running` \
+                               snapshot if `timeout_millis` (default `120_000`, max `240_000`) elapses first. Read only.";
+    type Input = Self;
+    type Output = BuildSnapshot;
+}
+
+/// `wait_for_build`, offered to an agent as a program: it calls the engine's tool, which holds the reply until the
+/// build completes, fails, or times out.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WaitForBuildProgram;
+
+impl Program for WaitForBuildProgram {
+    const NAME: ProgramName = ProgramName::new("bloomery.build.wait_for_build");
+    const DOC: &'static str = WaitForBuild::DOC;
+
+    type Mode = Sampled<(CallToolRequest,)>;
+    type Input = WaitForBuild;
+    type Result = BuildSnapshot;
+
+    async fn run(&self, input: &WaitForBuild, env: &mut Env<Self::Mode>) -> Result<BuildSnapshot, FaultError> {
+        Ok(env.call_typed(input).await?)
+    }
+}
+
 /// `build_status`, offered to an agent as a program: it calls the engine's tool, which asks `BuildView`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct BuildStatusProgram;

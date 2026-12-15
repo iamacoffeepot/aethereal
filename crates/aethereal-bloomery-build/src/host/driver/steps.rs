@@ -68,7 +68,7 @@ impl BuildDriver {
         let outcome = building.plan.outcome().clone();
 
         for digest in to_fetch {
-            turn.to(path::<Journal>(())).ask(&ReadArtifact { digest }, &Fetching { build, digest })?;
+            turn.to(path::<Journal>(())).ask(&ReadArtifact { digest }, &Fetching::Build { build, digest })?;
         }
 
         match outcome {
@@ -97,13 +97,15 @@ impl BuildDriver {
                 Ok(Prepared::Cached { fetch }) => {
                     building.waiting.remove(index);
                     if let Some(digest) = fetch {
-                        turn.to(path::<Journal>(())).ask(&ReadArtifact { digest }, &Fetching { build, digest })?;
+                        turn.to(path::<Journal>(()))
+                            .ask(&ReadArtifact { digest }, &Fetching::Build { build, digest })?;
                     }
                 }
                 Ok(Prepared::NeedFetch(digests)) => {
                     index += 1;
                     for digest in digests {
-                        turn.to(path::<Journal>(())).ask(&ReadArtifact { digest }, &Fetching { build, digest })?;
+                        turn.to(path::<Journal>(()))
+                            .ask(&ReadArtifact { digest }, &Fetching::Build { build, digest })?;
                     }
                 }
                 Ok(Prepared::Busy) => index += 1,

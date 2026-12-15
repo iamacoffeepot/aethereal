@@ -26,7 +26,7 @@ mod worker;
 #[cfg(feature = "host")]
 pub use bootstrap::begin_wasi;
 pub use executor::{Exited, Staged, StoreFile, WasiExecutor, WasiHost, WasiOutcome, WasiRun};
-pub use mail::{RunWasi, StagedFile, StoreEntry, Variable, WasiFaultReason, WasiLimits, WasiRan};
+pub use mail::{RunWasi, StagedFile, StoreEntry, Variable, WarmWasi, WasiFaultReason, WasiLimits, WasiRan};
 pub use root::{Wasi, WasiConfig};
 pub use settings::{RunBounds, Unfit, WasiBounds, WasiSettings};
 pub use shared::SharedBytes;

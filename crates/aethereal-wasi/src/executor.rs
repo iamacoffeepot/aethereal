@@ -91,6 +91,11 @@ pub enum WasiOutcome {
 pub trait WasiExecutor: Send + Sync + 'static {
     /// Runs `run` to its end on this thread, or until `cancel` asks it to stop, and answers with what it came to.
     fn run(&self, run: WasiRun, cancel: Option<&dyn Cancels>) -> WasiOutcome;
+
+    /// Compiles or loads `module` (whose hash is `module_digest`) into the executor's cache without running it.
+    fn warm(&self, _module_digest: Digest, _module: SharedBytes) -> Result<(), Str> {
+        Ok(())
+    }
 }
 
 /// The host's [`WasiExecutor`], as a resource the chassis hands the root in its config, and the root shares with each
@@ -119,6 +124,11 @@ impl WasiHost {
     #[must_use]
     pub fn run(&self, run: WasiRun, cancel: Option<&dyn Cancels>) -> WasiOutcome {
         self.executor.run(run, cancel)
+    }
+
+    /// Compiles or loads `module` into the executor's cache without running it, as [`WasiExecutor::warm`] does.
+    pub fn warm(&self, module_digest: Digest, module: SharedBytes) -> Result<(), Str> {
+        self.executor.warm(module_digest, module)
     }
 }
 
