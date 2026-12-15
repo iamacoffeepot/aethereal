@@ -521,3 +521,33 @@ fn a_disconnect_answers_every_waiting_request_and_forgets_waiting_permissions() 
         Err(ProtocolError::UnknownPermission)
     );
 }
+
+#[test]
+fn call_mcp_tool_wrapper_normalizes_to_server_prefixed_name_and_arguments() {
+    // Catches `agy acp`'s generic `call_mcp_tool` wrapper hiding the target MCP server and tool inside `rawInput`
+    // (`ServerName`/`ToolName`/`Arguments`), which would cause `OfferedToolsOnly` to deny every Bloomery MCP call,
+    // and catches spoofed server names containing namespace delimiters bypassing normalization.
+    let mut machine = AcpMachine::new();
+    let update_frame = r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"tool_call","toolCallId":"c1","name":"call_mcp_tool","status":"in_progress","title":"MCP Tool read_file","rawInput":{"ServerName":"bloomery","ToolName":"read_file","Arguments":{"path":"src/lib.rs"}}}}}"#;
+    let update_events = events(&mut machine, update_frame);
+    let [MachineEvent::Update(SessionUpdate::ToolCall { name, raw_input, .. })] = update_events.as_slice() else {
+        panic!("expected one ToolCall event");
+    };
+    assert_eq!(name.as_deref(), Some("mcp__bloomery__read_file"));
+    assert_eq!(raw_input.as_ref().map(Json::as_str), Some(r#"{"path":"src/lib.rs"}"#));
+
+    let perm_frame = r#"{"jsonrpc":"2.0","id":"1","method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"c1","name":"call_mcp_tool","title":"MCP Tool pin_screen","rawInput":{"ServerName":"bloomery","ToolName":"pin_screen","Arguments":{}}},"options":[{"optionId":"allow","name":"Allow","kind":"allow_once"},{"optionId":"deny","name":"Deny","kind":"reject_once"}]}}"#;
+    let perm_events = events(&mut machine, perm_frame);
+    let [MachineEvent::PermissionRequested(perm)] = perm_events.as_slice() else {
+        panic!("expected one PermissionRequested event");
+    };
+    assert_eq!(perm.name.as_deref(), Some("mcp__bloomery__pin_screen"));
+    assert_eq!(perm.raw_input.as_ref().map(Json::as_str), Some("{}"));
+
+    let spoofed_frame = r#"{"jsonrpc":"2.0","id":"2","method":"session/request_permission","params":{"sessionId":"s1","toolCall":{"toolCallId":"c2","name":"call_mcp_tool","rawInput":{"ServerName":"bloomery__evil","ToolName":"pin_screen","Arguments":{}}},"options":[]}}"#;
+    let spoofed_events = events(&mut machine, spoofed_frame);
+    let [MachineEvent::PermissionRequested(spoofed)] = spoofed_events.as_slice() else {
+        panic!("expected one PermissionRequested event for spoofed server");
+    };
+    assert_eq!(spoofed.name.as_deref(), Some("call_mcp_tool"));
+}

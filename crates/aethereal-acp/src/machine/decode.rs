@@ -203,19 +203,22 @@ pub fn update(params: JsonView<'_, '_>) -> Result<SessionUpdate, ProtocolError> 
     let read = match (kind, chunk, tool_call_id) {
         ("agent_message_chunk", Some(text), _) => SessionUpdate::AgentMessageChunk { session_id, text },
         ("agent_thought_chunk", Some(text), _) => SessionUpdate::AgentThoughtChunk { session_id, text },
-        ("tool_call", _, Some(tool_call_id)) => SessionUpdate::ToolCall {
-            session_id,
-            tool_call_id,
-            name: text_of(update, "name"),
-            title: text_of(update, "title").unwrap_or_default(),
-            kind: text_of(update, "kind"),
-            status: text_of(update, "status"),
-            raw_input: json_of(update, "rawInput"),
-        },
+        ("tool_call", _, Some(tool_call_id)) => {
+            let (name, raw_input) = tool_identity(update);
+            SessionUpdate::ToolCall {
+                session_id,
+                tool_call_id,
+                name,
+                title: text_of(update, "title").unwrap_or_default(),
+                kind: text_of(update, "kind"),
+                status: text_of(update, "status"),
+                raw_input,
+            }
+        }
         ("tool_call_update", _, Some(tool_call_id)) => SessionUpdate::ToolCallUpdate {
             session_id,
             tool_call_id,
-            name: text_of(update, "name"),
+            name: tool_identity(update).0,
             title: text_of(update, "title"),
             status: text_of(update, "status"),
             raw_output: json_of(update, "rawOutput"),
@@ -254,6 +257,7 @@ pub fn permission(request_id: RpcId, params: JsonView<'_, '_>) -> Result<Permiss
     let session_id =
         text_of(params, "sessionId").ok_or_else(|| malformed(text!("a permission request with no session")))?;
     let tool_call = params.field("toolCall");
+    let (name, raw_input) = tool_call.map_or((None, None), tool_identity);
     let options =
         params.field("options").map(|options| options.elements().into_iter().flatten().filter_map(option).collect());
 
@@ -261,11 +265,47 @@ pub fn permission(request_id: RpcId, params: JsonView<'_, '_>) -> Result<Permiss
         request_id,
         session_id,
         tool_call_id: tool_call.and_then(|call| text_of(call, "toolCallId")),
-        name: tool_call.and_then(|call| text_of(call, "name")),
+        name,
         title: tool_call.and_then(|call| text_of(call, "title")),
-        raw_input: tool_call.and_then(|call| json_of(call, "rawInput")),
+        raw_input,
         options: options.unwrap_or_default(),
     })
+}
+
+/// The programmatic tool name and input of a `tool_call`, `tool_call_update`, or `session/request_permission`
+/// `toolCall` object.
+///
+/// Agents that dispatch MCP calls through a generic wrapper (`name: "call_mcp_tool"`, with `ServerName`, `ToolName`,
+/// and `Arguments` in `rawInput` or `args`, as `agy acp` sends) are normalized to `mcp__<server>__<tool>` with their
+/// inner `Arguments`, so permission policies and UI labels identify the target MCP server and tool directly. Fails
+/// closed (leaving the raw name untouched) when `ServerName` or `ToolName` is missing, empty, or contains namespace
+/// delimiters (`__`, `/`, or whitespace).
+fn tool_identity(call: JsonView<'_, '_>) -> (Option<Str>, Option<Json>) {
+    let name = text_of(call, "name");
+    let raw_input = json_of(call, "rawInput");
+    if name.as_deref() != Some("call_mcp_tool") {
+        return (name, raw_input);
+    }
+    let Some(envelope) = call.field("rawInput").or_else(|| call.field("args")) else {
+        return (name, raw_input);
+    };
+    let Some(server) = text_of(envelope, "ServerName") else {
+        return (name, raw_input);
+    };
+    let Some(tool) = text_of(envelope, "ToolName") else {
+        return (name, raw_input);
+    };
+    let valid_server = !server.is_empty()
+        && !server.contains("__")
+        && !server.contains('/')
+        && !server.chars().any(char::is_whitespace);
+    let valid_tool = !tool.is_empty() && !tool.chars().any(char::is_whitespace);
+    if !(valid_server && valid_tool) {
+        return (name, raw_input);
+    }
+    let unwrapped_input = json_of(envelope, "Arguments").or(raw_input);
+
+    (Some(text!("mcp__{server}__{tool}")), unwrapped_input)
 }
 
 /// One option of a permission request, when it has an id.
