@@ -2,12 +2,12 @@
 //! kernel answers from its own counts without waiting on a device.
 
 use core::ffi::c_int;
-use core::mem::{self, MaybeUninit};
+use core::mem::MaybeUninit;
 
 /// The bytes of the program resident in memory: none when the kernel does not answer in full.
 pub fn resident_bytes() -> Option<u64> {
     let mut info = MaybeUninit::<libc::proc_taskinfo>::zeroed();
-    let size = c_int::try_from(mem::size_of::<libc::proc_taskinfo>()).ok()?;
+    let size = c_int::try_from(size_of::<libc::proc_taskinfo>()).ok()?;
     // SAFETY: `info` is a zeroed `proc_taskinfo` this frame owns, `size` is its size, and `proc_pidinfo` writes at
     // most that many bytes through the pointer. It is read only once the kernel says it wrote all of it.
     let written =
