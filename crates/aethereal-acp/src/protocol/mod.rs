@@ -17,6 +17,6 @@ pub use handshake::{
 };
 pub use permission::{PermissionDecision, PermissionOption, PermissionRequest, RpcId};
 pub use profile_name::{AgentProfileName, InvalidProfileName, PROFILE_NAME_BYTES};
-pub use prompt::{AcpStopReason, CancelParams, PromptContent, PromptOutcome, PromptParams};
+pub use prompt::{AcpStopReason, AcpUsage, CancelParams, PromptContent, PromptOutcome, PromptParams};
 pub use session::{LoadSessionParams, McpHeader, McpServer, NewSessionParams, SessionCreated};
 pub use update::{PlanEntry, SessionUpdate};

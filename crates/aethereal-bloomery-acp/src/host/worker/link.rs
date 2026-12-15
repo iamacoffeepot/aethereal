@@ -291,7 +291,14 @@ impl AcpSession {
         let (connection, capabilities, methods, fresh) = (*connection, *capabilities, methods.clone(), *fresh);
         let failure = match answered {
             Answered::Yes(AcpSessionOpened::Ready(created)) => {
-                self.link = Link::Ready { connection, external: created.session_id, capabilities, fresh };
+                self.link = Link::Ready {
+                    connection,
+                    external: created.session_id,
+                    capabilities,
+                    fresh,
+                    model: created.current_model,
+                    mode: created.current_mode,
+                };
                 return self.advance(turn);
             }
             Answered::Yes(AcpSessionOpened::Failed(failure)) => failure,

@@ -595,7 +595,7 @@ fn a_session_is_refused_until_its_agent_is_logged_in_and_then_runs_turns_with_pe
     };
     assert_eq!(created.session_id, SESSION);
     assert_eq!(reached, message(text!("mcp http engine http://127.0.0.1:9/mcp Authorization=Bearer secret")));
-    let end_turn = Answered::Yes(Prompted::Done(PromptOutcome { stop_reason: AcpStopReason::EndTurn }));
+    let end_turn = Answered::Yes(Prompted::Done(PromptOutcome { stop_reason: AcpStopReason::EndTurn, usage: None }));
     assert_eq!(allowed, (message(text!("permission=selected:allow")), end_turn.clone()));
     assert_eq!(cancelled, (message(text!("permission=cancelled")), end_turn));
 
@@ -618,7 +618,10 @@ fn a_turn_cancelled_as_it_runs_stops_cancelled() -> Result<(), Unheard> {
     harness.tell(connection, &Cancel(CancelParams { session_id: text!("{SESSION}") }))?;
     let prompted = harness.answer(asked)?;
 
-    assert_eq!(prompted, Answered::Yes(Prompted::Done(PromptOutcome { stop_reason: AcpStopReason::Cancelled })));
+    assert_eq!(
+        prompted,
+        Answered::Yes(Prompted::Done(PromptOutcome { stop_reason: AcpStopReason::Cancelled, usage: None }))
+    );
 
     Ok(())
 }

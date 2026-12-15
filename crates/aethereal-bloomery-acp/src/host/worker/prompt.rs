@@ -6,6 +6,7 @@ use super::{AcpSession, Attachment, Fetching, Link, Linking, Turning};
 use crate::Verdict;
 use crate::mail::RunPrompt;
 use crate::stream::{AcpStreamEvent, StreamEvent};
+use crate::telemetry::{TurnTrace, elapsed_millis};
 use aethereal_acp::protocol::{
     AcpStopReason, CancelParams, PermissionRequest, PromptContent, PromptParams, Prompted, SessionUpdate,
 };
@@ -15,6 +16,7 @@ use aethereal_bloomery_journal::{ArtifactRead, Batch, Blob, Cause, Journal, Read
 use aethereal_bloomery_llm::{MediaType, SessionFaulted, TurnCompleted, TurnStopReason};
 use aethereal_bloomery_program::decode;
 use aethereal_data::{Str, base64, text};
+use core::mem;
 use std::collections::BTreeMap;
 
 impl AcpSession {
@@ -26,9 +28,11 @@ impl AcpSession {
         }
         let RunPrompt { trigger, prompted } = run;
         let mut attachments = Vec::with_capacity(prompted.attachments.len());
+        let started_at = turn.now();
         for media in &prompted.attachments {
             let Some(mime_type) = image_type(media.media_type) else {
-                self.turning = Turning::Starting { trigger, prompted: prompted.clone(), attachments: Vec::new() };
+                self.turning =
+                    Turning::Starting { trigger, prompted: prompted.clone(), attachments: Vec::new(), started_at };
                 let detail = text!("the agent is sent images alone, and an attachment is {:?}", media.media_type);
                 return self.fault(detail, turn);
             };
@@ -39,7 +43,7 @@ impl AcpSession {
             turn.to(path::<Journal>(()))
                 .ask(&ReadArtifact { digest: media.data.digest() }, &Fetching::Attachment { index })?;
         }
-        self.turning = Turning::Starting { trigger, prompted, attachments };
+        self.turning = Turning::Starting { trigger, prompted, attachments, started_at };
         self.read_tools(turn)?;
 
         self.advance(turn)
@@ -79,10 +83,10 @@ impl AcpSession {
     /// Sends the prompt waiting, once the agent's session is open and every attachment is read: the session's system
     /// prompt ahead of the agent's first, the user's text, and each image.
     pub(super) fn send_prompt(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Link::Ready { connection, external, capabilities, fresh } = &mut self.link else {
+        let Link::Ready { connection, external, capabilities, fresh, .. } = &mut self.link else {
             return Ok(());
         };
-        let Turning::Starting { trigger, prompted, attachments } = &self.turning else {
+        let Turning::Starting { trigger, prompted, attachments, started_at } = &self.turning else {
             return Ok(());
         };
         let images: Option<Vec<PromptContent>> = attachments
@@ -108,9 +112,16 @@ impl AcpSession {
         content.push(PromptContent::Text(prompted.content.clone()));
         content.extend(images);
         *fresh = false;
-        let (connection, trigger) = (*connection, *trigger);
+        let (connection, trigger, started_at) = (*connection, *trigger, *started_at);
+        let now = turn.now();
+        let setup_millis = elapsed_millis(now, started_at);
         turn.to(connection).ask(&Prompt(PromptParams { session_id: external.clone(), content }), &Linking)?;
-        self.turning = Turning::Running { trigger, chunks: Vec::new(), tool_names: BTreeMap::new() };
+        self.turning = Turning::Running {
+            trigger,
+            chunks: Vec::new(),
+            tool_names: BTreeMap::new(),
+            trace: TurnTrace::start(now, setup_millis),
+        };
 
         Ok(())
     }
@@ -120,12 +131,34 @@ impl AcpSession {
     pub(super) fn take_event(&mut self, event: AcpEvent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let streamed = match event {
             AcpEvent::Update(update) => {
-                if let Turning::Running { chunks, tool_names, .. } = &mut self.turning {
+                let now = turn.now();
+                if let SessionUpdate::CurrentModeUpdate { mode_id, .. } = &update
+                    && let Link::Ready { mode, .. } = &mut self.link
+                {
+                    *mode = Some(mode_id.clone());
+                }
+                if let Turning::Running { chunks, tool_names, trace, .. } = &mut self.turning {
                     match &update {
-                        SessionUpdate::AgentMessageChunk { text, .. } => chunks.push(text.clone()),
-                        SessionUpdate::ToolCall { tool_call_id, name: Some(name), .. }
-                        | SessionUpdate::ToolCallUpdate { tool_call_id, name: Some(name), .. } => {
-                            tool_names.insert(tool_call_id.clone(), name.clone());
+                        SessionUpdate::AgentMessageChunk { text, .. } => {
+                            chunks.push(text.clone());
+                            trace.record_message(now, text);
+                        }
+                        SessionUpdate::AgentThoughtChunk { text, .. } => {
+                            trace.record_thought(now, text);
+                        }
+                        SessionUpdate::ToolCall { tool_call_id, name, title, status, .. } => {
+                            if let Some(name) = name {
+                                tool_names.insert(tool_call_id.clone(), name.clone());
+                            }
+                            let label = name.clone().unwrap_or_else(|| title.clone());
+                            trace.record_tool_call(now, tool_call_id, label, status.as_ref());
+                        }
+                        SessionUpdate::ToolCallUpdate { tool_call_id, name, title, status, .. } => {
+                            if let Some(name) = name {
+                                tool_names.insert(tool_call_id.clone(), name.clone());
+                            }
+                            let label = name.clone().or_else(|| title.clone());
+                            trace.record_tool_update(now, tool_call_id, label, status.as_ref());
                         }
                         _ => {}
                     }
@@ -153,6 +186,10 @@ impl AcpSession {
         if let Some(connection) = self.link.connection() {
             let decision = verdict.answer(&request);
             turn.to(connection).send(&AnswerPermission { request_id: request.request_id.clone(), decision })?;
+        }
+        let is_denied = matches!(verdict, Verdict::Refused(_));
+        if let Turning::Running { trace, .. } = &mut self.turning {
+            trace.record_permission(turn.now(), request.tool_call_id.as_ref(), is_denied);
         }
         let Verdict::Refused(refusal) = verdict else {
             return Ok(());
@@ -190,12 +227,11 @@ impl AcpSession {
         answered: Answered<Prompted>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Turning::Running { trigger, chunks, .. } = &self.turning else {
+        if !matches!(self.turning, Turning::Running { .. }) {
             return Ok(());
-        };
-        let (trigger, chunks) = (*trigger, chunks.clone());
-        let stop = match answered {
-            Answered::Yes(Prompted::Done(outcome)) => outcome.stop_reason,
+        }
+        let outcome = match answered {
+            Answered::Yes(Prompted::Done(outcome)) => outcome,
             Answered::Yes(Prompted::Failed(failure)) => {
                 return self.fault(text!("the prompt failed: {failure:?}"), turn);
             }
@@ -203,22 +239,38 @@ impl AcpSession {
         };
         // The worker cancels only as its session is cancelled, when it is already ending: a turn the agent says was
         // cancelled otherwise was cancelled by the agent itself, and nothing says what it left done.
-        if stop == AcpStopReason::Cancelled {
+        if outcome.stop_reason == AcpStopReason::Cancelled {
             return self.fault(text!("the agent cancelled the prompt itself"), turn);
         }
-        self.turning = Turning::Finishing { trigger, stop, chunks };
+        let Turning::Running { trigger, chunks, trace, .. } = mem::replace(&mut self.turning, Turning::Idle) else {
+            return Ok(());
+        };
+        let (model, mode) = match &self.link {
+            Link::Ready { model, mode, .. } => (model.clone(), mode.clone()),
+            _ => (None, None),
+        };
+        let telemetry = trace.finish(
+            self.opened.session.clone(),
+            Str::copy_str(self.agent.agent.as_str()),
+            model,
+            mode,
+            turn.now(),
+            outcome.usage,
+        );
+        self.turning = Turning::Finishing { trigger, stop: outcome.stop_reason, chunks, telemetry };
 
         self.finish(turn)
     }
 
-    /// Records the prompt's end once the agent has ended it and every call it made has settled.
+    /// Records the prompt's end and its turn telemetry once the agent has ended it and every call it made has settled.
     pub(super) fn finish(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Turning::Finishing { trigger, stop, chunks } = &self.turning else {
-            return Ok(());
-        };
-        if !self.calls.is_empty() {
+        if !matches!(self.turning, Turning::Finishing { .. }) || !self.calls.is_empty() {
             return Ok(());
         }
+        let Turning::Finishing { trigger, stop, chunks, telemetry } = mem::replace(&mut self.turning, Turning::Idle)
+        else {
+            return Ok(());
+        };
         let stop_reason = match stop {
             AcpStopReason::MaxTokens => TurnStopReason::MaxTokens,
             AcpStopReason::MaxTurnRequests => TurnStopReason::MaxTurns,
@@ -228,9 +280,24 @@ impl AcpSession {
         let assistant_text = Str::from_owned(chunks.iter().map(Str::as_str).collect());
         let slots = self.slots.iter().filter_map(|(name, slot)| Some((name.clone(), slot.erased_ref()?))).collect();
         let completed = TurnCompleted { session: self.opened.session.clone(), stop_reason, assistant_text, slots };
+        turn.log(
+            Level::Info,
+            format_args!(
+                "acp turn finished agent={} model={} setup_millis={} prompt_millis={} first_event_millis={:?}                  thought_bytes={} message_bytes={} observed_tools={} usage={:?}",
+                telemetry.agent,
+                telemetry.model.as_deref().unwrap_or("unknown"),
+                telemetry.setup_millis,
+                telemetry.prompt_millis,
+                telemetry.first_event_millis,
+                telemetry.thought_bytes,
+                telemetry.message_bytes,
+                telemetry.observed_tools.len(),
+                telemetry.usage,
+            ),
+        );
         let mut batch = Batch::new();
-        batch.event(&completed, Cause::Entry(*trigger))?;
-        self.turning = Turning::Idle;
+        batch.event(&completed, Cause::Entry(trigger))?;
+        batch.event(&telemetry, Cause::Entry(trigger))?;
 
         self.record(&batch, Commit::Recorded, turn)
     }

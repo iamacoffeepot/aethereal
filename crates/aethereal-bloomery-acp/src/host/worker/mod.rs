@@ -9,13 +9,14 @@ mod prompt;
 use crate::host::locks::SlotLocks;
 use crate::mail::{Registered, RunEnded, RunOutcome, RunPrompt, StopSession, Undriven};
 use crate::root::Appending;
-use crate::{AcpSessions, AcpSessionsSettings};
+use crate::telemetry::TurnTrace;
+use crate::{AcpSessions, AcpSessionsSettings, AcpTurnTelemetry};
 use aethereal_acp::protocol::{
     AcpStopReason, AgentCapabilities, AuthMethod, Initialized, McpServer, PromptContent, Prompted,
     SessionOpened as AcpSessionOpened,
 };
 use aethereal_acp::{Acp, AcpConnection, AcpEvent, Opened};
-use aethereal_actor::{ActorRef, Answered, Beginning, Drawn, Fault, Held, Level, Reply, Turn, actor, path};
+use aethereal_actor::{ActorRef, Answered, Beginning, Drawn, Fault, Held, Level, Reply, Time, Turn, actor, path};
 use aethereal_bloomery_journal::{Appended, ArtifactRead, Batch, Blob, ErasedRef, Journal, Landed, Lane, Ref, Seq};
 use aethereal_bloomery_llm::{
     AcpDriver, SessionDriver, SessionOpened, SlotDecl, SlotName, ToolDeclaration, ToolName, UserPrompted,
@@ -77,7 +78,14 @@ enum Link {
         fresh: bool,
     },
     /// The agent's session `external` is open; `fresh` while it is a new one that has been sent no prompt yet.
-    Ready { connection: ActorRef<AcpConnection>, external: Str, capabilities: AgentCapabilities, fresh: bool },
+    Ready {
+        connection: ActorRef<AcpConnection>,
+        external: Str,
+        capabilities: AgentCapabilities,
+        fresh: bool,
+        model: Option<Str>,
+        mode: Option<Str>,
+    },
 }
 
 impl Link {
@@ -121,11 +129,11 @@ enum Turning {
     /// No prompt runs.
     Idle,
     /// The prompt of the entry `trigger` waits for the session's tools, its agent, and its attachments.
-    Starting { trigger: Seq, prompted: UserPrompted, attachments: Vec<Attachment> },
-    /// The prompt runs: what the agent has said of it so far, and the programmatic name reported for each `toolCallId`.
-    Running { trigger: Seq, chunks: Vec<Str>, tool_names: BTreeMap<Str, Str> },
+    Starting { trigger: Seq, prompted: UserPrompted, attachments: Vec<Attachment>, started_at: Time },
+    /// The prompt runs: what the agent has said of it so far, each `toolCallId`'s programmatic name, and live trace.
+    Running { trigger: Seq, chunks: Vec<Str>, tool_names: BTreeMap<Str, Str>, trace: TurnTrace },
     /// The agent ended the prompt, as `stop` says, and the calls it made settle before it is recorded.
-    Finishing { trigger: Seq, stop: AcpStopReason, chunks: Vec<Str> },
+    Finishing { trigger: Seq, stop: AcpStopReason, chunks: Vec<Str>, telemetry: AcpTurnTelemetry },
     /// The session ended, cancelled or faulted: the worker ends once what it appends has committed.
     Ending,
 }

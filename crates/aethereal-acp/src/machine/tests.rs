@@ -1,7 +1,8 @@
 use super::*;
 use crate::protocol::{
-    AcpStopReason, AgentCapabilities, AuthMethod, AuthMethodKind, ClientCapabilities, EnvVar, InitializeResult,
-    McpHeader, McpServer, PermissionOption, PlanEntry, PromptContent, PromptOutcome, RequestFailure, SessionCreated,
+    AcpStopReason, AcpUsage, AgentCapabilities, AuthMethod, AuthMethodKind, ClientCapabilities, EnvVar,
+    InitializeResult, McpHeader, McpServer, PermissionOption, PlanEntry, PromptContent, PromptOutcome, RequestFailure,
+    SessionCreated,
 };
 use aethereal_data::{Json, JsonTree};
 
@@ -225,7 +226,10 @@ fn responses_are_correlated_by_id_in_any_order_whether_echoed_as_integers_or_str
     );
     let stray = machine.receive_frame(r#"{"jsonrpc":"2.0","id":99,"result":{}}"#);
 
-    assert_eq!(prompted, Answer::Prompt(Prompted::Done(PromptOutcome { stop_reason: AcpStopReason::MaxTokens })));
+    assert_eq!(
+        prompted,
+        Answer::Prompt(Prompted::Done(PromptOutcome { stop_reason: AcpStopReason::MaxTokens, usage: None }))
+    );
     let Answer::NewSession(SessionOpened::Ready(created)) = opened else {
         panic!("the session opened: {opened:?}");
     };
@@ -367,7 +371,10 @@ fn a_prompt_writes_text_and_an_image_and_its_turns_updates_read_as_they_stream()
             },
         ]
     );
-    assert_eq!(done, Answer::Prompt(Prompted::Done(PromptOutcome { stop_reason: AcpStopReason::EndTurn })));
+    assert_eq!(
+        done,
+        Answer::Prompt(Prompted::Done(PromptOutcome { stop_reason: AcpStopReason::EndTurn, usage: None }))
+    );
 }
 
 /// A permission request of id `id`, written as JSON, for the session `session`.
@@ -476,7 +483,10 @@ fn what_the_client_does_not_take_is_answered_or_passed_over_and_never_ends_the_m
         id,
         &format!(r#"{{"jsonrpc":"2.0","id":{},"result":{{"stopReason":"refusal"}}}}"#, id.get()),
     );
-    assert_eq!(still, Answer::Prompt(Prompted::Done(PromptOutcome { stop_reason: AcpStopReason::Refusal })));
+    assert_eq!(
+        still,
+        Answer::Prompt(Prompted::Done(PromptOutcome { stop_reason: AcpStopReason::Refusal, usage: None }))
+    );
 }
 
 #[test]
@@ -550,4 +560,35 @@ fn call_mcp_tool_wrapper_normalizes_to_server_prefixed_name_and_arguments() {
         panic!("expected one PermissionRequested event for spoofed server");
     };
     assert_eq!(spoofed.name.as_deref(), Some("call_mcp_tool"));
+}
+
+#[test]
+fn prompt_outcome_decodes_optional_usage_counts() {
+    // Catches `session/prompt`'s `usage` object being dropped on decode, hiding input, cached-read, output, and
+    // thought token counts reported by ACP agents.
+    let mut machine = AcpMachine::new();
+    let id = machine.prompt(&PromptParams { session_id: text!("s1"), content: vec![PromptContent::Text(text!("hi"))] });
+    let _ = machine.take_frames();
+    let frame = format!(
+        r#"{{"jsonrpc":"2.0","id":{},"result":{{"stopReason":"end_turn","usage":{{"inputTokens":9151,"outputTokens":24,"cachedReadTokens":8000,"cachedWriteTokens":128,"thoughtTokens":22,"totalTokens":9175}}}}}}"#,
+        id.0
+    );
+    let answered = events(&mut machine, &frame);
+    let [MachineEvent::Answered { answer: Answer::Prompt(Prompted::Done(outcome)), .. }] = answered.as_slice() else {
+        panic!("expected one Prompted::Done answer: {answered:?}");
+    };
+    assert_eq!(
+        *outcome,
+        PromptOutcome {
+            stop_reason: AcpStopReason::EndTurn,
+            usage: Some(AcpUsage {
+                input_tokens: 9151,
+                output_tokens: 24,
+                cached_read_tokens: 8000,
+                cached_write_tokens: 128,
+                thought_tokens: 22,
+                total_tokens: 9175,
+            }),
+        }
+    );
 }

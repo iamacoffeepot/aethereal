@@ -35,6 +35,7 @@ mod permission;
 mod root;
 mod settings;
 mod stream;
+mod telemetry;
 mod token;
 mod tracker;
 
@@ -44,4 +45,5 @@ pub use permission::{PermissionPolicy, Refusal, SERVER_NAME, Verdict};
 pub use root::AcpSessions;
 pub use settings::AcpSessionsSettings;
 pub use stream::{AcpStreamEvent, AcpStreamEvents, StreamEvent, SubscribeStream};
+pub use telemetry::{AcpTurnTelemetry, MOST_OBSERVED_TOOLS, ObservedToolCall};
 pub use token::Token;
