@@ -30,10 +30,10 @@ use aethereal_bloomery_llm::{
 use aethereal_bloomery_program::{FaultError, Program as _};
 use aethereal_bloomery_programs::{
     ActorLogsProgram, BoardScreens, BuildStatusProgram, CaptureFrameProgram, CommitLogProgram, CommitWorkspace,
-    CommitWorkspaceProgram, CreateBranchProgram, EngineStatsProgram, ListBranchesProgram, MergeBranchProgram,
-    PinScreenProgram, PlanCrateGraph, PlanCrateGraphProgram, PublishBuildProgram, ReadFileAtProgram, ReadRecentProgram,
-    RenderStatsProgram, ReorderScreenProgram, RequestBuild, RequestBuildProgram, ShowCommitProgram, UnpinScreenProgram,
-    WaitForBuildProgram,
+    CommitWorkspaceProgram, CreateBranchProgram, DeployCrate, DeployCrateProgram, EngineStatsProgram,
+    ListBranchesProgram, MergeBranchProgram, PinScreenProgram, PlanCrateGraph, PlanCrateGraphProgram,
+    PublishBuildProgram, ReadFileAtProgram, ReadRecentProgram, RenderStatsProgram, ReorderScreenProgram, RequestBuild,
+    RequestBuildProgram, ShowCommitProgram, UnpinScreenProgram, WaitForBuildProgram,
 };
 use aethereal_bloomery_reactor::{Event, OnReaction, Queries, Reactor, ReactorEnv, ReactorName, dispatch_reaction};
 use aethereal_bloomery_tree::programs::{
@@ -76,15 +76,16 @@ holds it already); every turn that leaves your workspace changed is also committ
 `read_file_at` inspect commit history, past diffs, and historical file contents by branch head or commit digest; \
 `create_branch` makes another; \
 `merge_branch` merges one head into another (`engine/main` or a branch), refusing with every conflicting path when \
-both sides changed one differently: settle those in your workspace and merge again.\n\nBuild and deploy in one turn: \
-edit with `edit_file`; `commit_workspace` onto your feature branch; `plan_crate_graph` of the crate's directory, \
-which answers the crate graph to build it with (`crates/aethereal-chassis-bloomery/guests/backdrop` for the back \
-layer, `VoidBackdrop`; `crates/aethereal-chassis-bloomery` for the desk, `Desk`; a new guest crate's own directory, \
-which a new screen needs); `request_build` with that graph, which compiles your workspace through Sabi; `wait_for_build` with the returned \
-`build` seq, which blocks until the build completes or fails and returns its `BuildSnapshot` (diagnostics or `.wasm` \
-ref) with zero polling or sleep timers (`build_status` also reads builds, `prebuilt_crates`, and deployment state); \
-then `publish_build` targeting your feature branch with the build, all its modules going live as one, live actors \
-moving onto them, which previews it without touching `engine/main`; and, for a new screen, `pin_screen` its kind. \
+both sides changed one differently: settle those in your workspace and merge again.\n\nBuild and deploy in one call: \
+edit with `edit_file`, then call `deploy_crate` with `branch` (your feature branch), `crate_dir` \
+(`crates/aethereal-chassis-bloomery/guests/backdrop` for `VoidBackdrop`, `crates/aethereal-chassis-bloomery` for \
+`Desk`, or a new guest crate's directory under `crates/aethereal-chassis-bloomery/guests/<name>`), and optional \
+`pin: { name }` for a screen (`pin.kind` is inferred when the module exports one actor kind, and re-deploys skip \
+`pin_screen` if that screen is already pinned since publish upgrades it in place). `deploy_crate` commits, plans, \
+builds via Sabi, waits, publishes, and pins in one tool call, returning full compiler `diagnostics` in `BuildFailed` \
+if anything fails to compile. The lower-level tools (`commit_workspace`, `plan_crate_graph`, `request_build`, \
+`wait_for_build`, `build_status`, `publish_build`, `pin_screen`) remain available for inspection and multi-crate \
+deploys. \
 To undo: `unpin_screen` what you pinned, and deploy `engine/main` with its builds to snap back, or `publish_build` \
 targeting `engine/upstream` with no `builds`, which puts the release's own modules live again at once, with nothing \
 built. When the user accepts the change, merge `engine/main` into your branch if it moved, then deploy your branch \
@@ -405,6 +406,12 @@ fn build_desk_session(
     builder
         .offer::<PublishBuildProgram>(publish_build_name, programs)
         .map_err(|error| FaultError::new(text!("failed to offer publish_build: {error:?}")))?;
+    builder
+        .offer::<DeployCrateProgram>(tool("deploy_crate")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer deploy_crate: {error:?}")))?
+        .description(text!("{} Your feature branch, which you commit onto, is `{branch}`.", DeployCrateProgram::DOC))
+        .bind_input(field!(DeployCrate::tree), &workspace)
+        .map_err(|error| FaultError::new(text!("failed to bind deploy_crate input: {error:?}")))?;
     builder
         .offer::<ListBranchesProgram>(tool("list_branches")?, programs)
         .map_err(|error| FaultError::new(text!("failed to offer list_branches: {error:?}")))?;
