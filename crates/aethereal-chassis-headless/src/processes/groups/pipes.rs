@@ -75,8 +75,11 @@ fn set_nonblocking(pipe: &OwnedFd) -> io::Result<()> {
 /// Sets `pipe` to fail a write once its reader has closed, with `EPIPE`, rather than raise `SIGPIPE`.
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 fn set_no_sigpipe(pipe: &OwnedFd) -> io::Result<()> {
+    // From Apple's `<sys/fcntl.h>` (`#define F_SETNOSIGPIPE 73`), not yet exported by `libc`.
+    const F_SETNOSIGPIPE: libc::c_int = 73;
+
     // SAFETY: `fcntl` sets a flag of a descriptor `pipe` owns, and touches no memory of this process.
-    let set = unsafe { libc::fcntl(pipe.as_raw_fd(), libc::F_SETNOSIGPIPE, 1) };
+    let set = unsafe { libc::fcntl(pipe.as_raw_fd(), F_SETNOSIGPIPE, 1) };
     if set < 0 {
         return Err(io::Error::last_os_error());
     }

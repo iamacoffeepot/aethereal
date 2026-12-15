@@ -30,9 +30,11 @@ use aethereal_process::{Processes, ProcessesSettings};
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Unbuilt};
 use aethereal_tcp::{Connect, Connected, Framing, Tcp, Transport};
+#[cfg(target_os = "linux")]
+use std::fs;
 use std::io::{self, BufRead, BufReader, Write};
 use std::net::TcpListener;
-use std::{env, fs, mem, process, thread};
+use std::{env, mem, process, thread};
 
 /// How an agent this test starts behaves.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
