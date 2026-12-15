@@ -64,6 +64,14 @@ pub struct RunWasi {
     pub limits: Option<WasiLimits>,
 }
 
+/// Asks the WASI root to pre-compile or load `module` into its executor's cache in the background without running it.
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
+#[kind(name = "aether.wasi.warm")]
+pub struct WarmWasi {
+    /// The module's `.wasm` bytes.
+    pub module: Bytes,
+}
+
 /// A file a run left in `/out/staged`, under its name there.
 #[derive(Debug, Clone, PartialEq, Eq, Bound)]
 #[kind(name = "aether.wasi.staged_file")]

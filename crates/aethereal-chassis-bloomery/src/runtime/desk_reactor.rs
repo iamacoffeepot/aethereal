@@ -7,7 +7,7 @@ use aethereal_bloomery_llm::{SessionOpened, SlotName, ToolOffer, TurnCompleted, 
 use aethereal_bloomery_program::{Program, decode};
 use aethereal_bloomery_programs::{
     CommitLogProgram, CommitWorkspaceProgram, PinScreenProgram, PlanCrateGraphProgram, ReadFileAtProgram,
-    ReorderScreenProgram, ShowCommitProgram, UnpinScreenProgram,
+    ReorderScreenProgram, ShowCommitProgram, UnpinScreenProgram, WaitForBuildProgram,
 };
 use aethereal_bloomery_reactor::{ReactorResume, ReactorRun, ReactorSet, ReactorStep, ViewQueryReply, to_bare};
 use aethereal_bloomery_reactors::DeskReactor;
@@ -148,6 +148,7 @@ fn a_desk_session_offers_the_board_s_placement_and_the_single_turn_build_tools()
         ("commit_log", CommitLogProgram::NAME),
         ("show_commit", ShowCommitProgram::NAME),
         ("read_file_at", ReadFileAtProgram::NAME),
+        ("wait_for_build", WaitForBuildProgram::NAME),
     ] {
         let placing = offer(opened, name);
         assert_eq!((placing.program.bundle, placing.program.name), (programs, program));

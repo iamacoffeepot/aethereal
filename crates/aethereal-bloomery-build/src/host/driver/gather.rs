@@ -5,7 +5,7 @@ use super::toolchain::ToolchainCache;
 use super::{Active, BuildDriver, Building, Fetching, Gathering, Purpose};
 use crate::{Artifact, Gathered, Modules, Plan, Programs, Ready, gather, unpack};
 use aethereal_actor::{Answered, Bytes, Fault, Level, Turn, path};
-use aethereal_bloomery_journal::{ArtifactRead, Blob, Journal, ReadArtifact};
+use aethereal_bloomery_journal::{ArtifactRead, Blob, Journal, ReadArtifact, Seq};
 use aethereal_data::{Digest, KindId, Str, text};
 use std::boxed::Box;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -42,7 +42,8 @@ impl BuildDriver {
             Ok(Gathered::Need(need)) => {
                 for digest in need {
                     if gathering.asked.insert(digest) {
-                        turn.to(path::<Journal>(())).ask(&ReadArtifact { digest }, &Fetching { build, digest })?;
+                        turn.to(path::<Journal>(()))
+                            .ask(&ReadArtifact { digest }, &Fetching::Build { build, digest })?;
                     }
                 }
                 Ok(())
@@ -89,7 +90,7 @@ impl BuildDriver {
     /// Puts the programs `[analyse, emit, link]` of the toolchain `toolchain`, the journal's digest of it, which hash to
     /// `programs`, in the engine, and keeps them for every build over it. A program the toolchain kept already shares
     /// is taken as it was put; the rest of that toolchain is let go of before the new programs are put.
-    fn put_toolchain(
+    pub(super) fn put_toolchain(
         &mut self,
         toolchain: Digest,
         programs: Programs,
@@ -112,7 +113,9 @@ impl BuildDriver {
     /// An artifact a build asked for was read: handed to the gathering, or to what the building asked it for.
     pub(super) fn handle_fetched(
         &mut self,
-        (answered, Fetching { build, digest }): (Answered<ArtifactRead>, Fetching),
+        answered: Answered<ArtifactRead>,
+        build: Seq,
+        digest: Digest,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let found = match answered {

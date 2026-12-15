@@ -23,7 +23,7 @@ use aethereal_bloomery_journal::{
 };
 use aethereal_bloomery_programs::{
     BranchMerged, BuildPublished, BuildQueued, BuildStatus as ReadBuilds, CommitWorkspace, CreateBranch, DeployTarget,
-    ListBranches, MergeBranch, MergeHow, PlanCrateGraph, PublishBuild, RequestBuild, WorkspaceCommitted,
+    ListBranches, MergeBranch, MergeHow, PlanCrateGraph, PublishBuild, RequestBuild, WaitForBuild, WorkspaceCommitted,
 };
 use aethereal_bloomery_reactor::to_bare;
 use aethereal_bloomery_reactor::{
@@ -1113,6 +1113,30 @@ fn a_deploy_naming_no_build_rolls_back_to_the_release_s_own_modules_with_nothing
     assert!(deployed.builds.is_empty() && deployed.is_main, "{deployed:?}");
     let after = overview(&mut harness, |_| true)?;
     assert_eq!((after.ended.len(), after.active, after.queued.len()), (ended, None, 0), "nothing was built");
+
+    Ok(())
+}
+
+#[test]
+#[cfg(feature = "bundled")]
+fn wait_for_build_blocks_until_the_build_completes_without_polling() -> Result<(), Unheard> {
+    let dir = Dir::new("wait-for-build");
+    let mut harness = engine(&dir, dir.seed())?;
+    assert!(matches!(seeding(&mut harness)?, SeedOutcome::Seeded { .. }));
+    let Source { tree, .. } = deploy_and_stage_app(&mut harness)?;
+    overview(&mut harness, |snapshot| snapshot.toolchain.is_some() && snapshot.base.is_some())?;
+
+    let queued = call(&mut harness, &RequestBuild { tree, graph: app_graph() })?
+        .unwrap_or_else(|why| panic!("request_build queues: {why}"));
+    let snapshot = call(&mut harness, &WaitForBuild { build: queued.build, timeout_millis: Some(10_000) })?
+        .unwrap_or_else(|why| panic!("wait_for_build settles: {why}"));
+    assert_eq!(snapshot.ended.len(), 1, "wait_for_build returns the completed build: {snapshot:?}");
+    assert_eq!(snapshot.ended[0].build, queued.build);
+    assert!(
+        matches!(snapshot.ended[0].record.status, BuildStatus::Completed { .. }),
+        "build completed: {:?}",
+        snapshot.ended[0].record.status
+    );
 
     Ok(())
 }

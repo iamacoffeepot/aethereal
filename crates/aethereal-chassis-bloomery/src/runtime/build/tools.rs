@@ -22,20 +22,39 @@
 
 use super::plan::{Planned, Sources, Unread, directory, plan};
 use crate::runtime::asked::Asked;
-use aethereal_actor::{ActorRef, Answered, Anywhere, Bytes, Fault, Held, ProtocolRef, Reply, Turn, actor, path};
-use aethereal_bloomery_build::BuildRequested;
-use aethereal_bloomery_journal::{Append, Appended, ArtifactRead, Batch, Blob, Cause, Journal, ReadArtifact, Ref, Seq};
-use aethereal_bloomery_programs::{BuildQueued, BuildStatus, PlanCrateGraph, RequestBuild};
+use aethereal_actor::{
+    ActorRef, Answered, Anywhere, Beginning, Bytes, Fault, Held, JobId, ProtocolRef, Reply, Sleep, Slept, Turn, actor,
+    path,
+};
+use aethereal_bloomery_build::{BuildCompleted, BuildFailed, BuildRequested};
+use aethereal_bloomery_journal::{
+    Advanced, Append, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Entry, Journal, Listen, ReadArtifact,
+    ReadEntries, Ref, Seq,
+};
+use aethereal_bloomery_programs::{BuildQueued, BuildStatus, PlanCrateGraph, RequestBuild, WaitForBuild};
 use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewQueried, to_bare};
 use aethereal_bloomery_tree::{Tree, TreePath};
 use aethereal_bloomery_views::{BuildQuery, BuildSnapshot, BuildView};
 use aethereal_data::{Bound, Budget, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_tools::{Call, Called, Tool, ToolSheet, ToolSpec, Tooling};
 use core::fmt::Display;
-use std::collections::BTreeMap;
+use core::time::Duration;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The most bytes reading a tool's input may take: a crate graph, its crates' flags and environments among it.
 const INPUT_BYTES: usize = 1 << 20;
+
+/// Default wait duration for `wait_for_build` when `timeout_millis` is omitted (2 minutes).
+const DEFAULT_WAIT_MILLIS: u32 = 120_000;
+
+/// Hard ceiling for `wait_for_build` (4 minutes, safely below MCP's 5-minute call deadline).
+const MAX_WAIT_MILLIS: u32 = 240_000;
+
+/// Short settle delay when the journal already holds a build's terminal entry and `BuildView` is still folding it.
+const VIEW_SETTLE_DELAY_MILLIS: u64 = 25;
+
+/// How many entries each journal scan reads while waiting for a build to end.
+const SCAN_PAGE_ENTRIES: u32 = 64;
 
 /// What the tools keep for an ask of `BuildView`: which call it answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -59,10 +78,43 @@ pub struct Reading {
     wanted: Unread,
 }
 
+/// Ask context for scanning journal entries while one or more `wait_for_build` calls are parked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.build_tools.scanning")]
+pub struct Scanning;
+
+/// Job context for a `wait_for_build` timer: either the call's timeout or a short view-settle recheck.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.build_tools.wait_timer")]
+pub enum WaitTimer {
+    Timeout { call: u64 },
+    Recheck { call: u64 },
+}
+
 /// What the tools are made from: nothing.
 #[derive(Debug, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.build_tools.config")]
 pub struct BuildToolsConfig;
+
+/// Whether a `wait_for_build` view query still has an active timeout or is the final query after timeout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Bound)]
+#[kind(name = "bloomery.build_tools.wait_phase")]
+enum WaitPhase {
+    /// Still within the call's wait budget; `timeout` cancels if the build has settled.
+    Checking { timeout: JobId },
+    /// The wait budget elapsed; return whatever `BuildView` holds now.
+    Finalizing,
+}
+
+/// How a parked `wait_for_build` call is waiting to be woken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Bound)]
+#[kind(name = "bloomery.build_tools.wait_wake")]
+enum WaitWake {
+    /// Waiting for the journal to record the build's terminal event.
+    Journal,
+    /// The journal already recorded the build's end; waiting for a short `BuildView` settle delay.
+    Recheck(JobId),
+}
 
 /// Where a held call stands.
 #[derive(Bound)]
@@ -74,14 +126,18 @@ enum Pending {
     Requesting { held: Held<Called>, batch: Bytes },
     /// `build_status`, asking `BuildView`.
     Reading { held: Held<Called> },
+    /// `wait_for_build`, asking `BuildView` whether `build` has settled (or for its final snapshot on timeout).
+    WaitChecking { held: Held<Called>, build: Seq, phase: WaitPhase },
+    /// `wait_for_build`, parked until the journal records `build` ended or `timeout` fires.
+    Waiting { held: Held<Called>, build: Seq, timeout: JobId, wake: WaitWake },
     /// `plan_crate_graph`, asking `BuildView` for the prebuilt crates.
     Planning { held: Held<Called>, tree: Ref<Tree>, crate_dir: Option<TreePath> },
     /// `plan_crate_graph`, reading the tree as the plan meets it.
     Gathering { held: Held<Called>, tree: Ref<Tree>, crate_dir: Option<TreePath>, prebuilt: Vec<Str>, sources: Sources },
 }
 
-/// The tools `plan_crate_graph`, `request_build`, and `build_status`, each held until `BuildView` or the journal
-/// answers.
+/// The tools `plan_crate_graph`, `request_build`, `wait_for_build`, and `build_status`, each held until `BuildView` or
+/// the journal answers.
 #[derive(Bound)]
 #[kind(name = "bloomery.build_tools")]
 pub struct BuildTools {
@@ -92,12 +148,27 @@ pub struct BuildTools {
     /// The log's head as the journal last told it: an append is made against it, and made again against the head the
     /// journal answers when another writer moved it.
     head: Seq,
+    /// Last journal entry inspected for terminal build events while `wait_for_build` calls are parked.
+    scan_cursor: Seq,
+    /// Whether a `ReadEntries` scan is currently in flight.
+    scanning: bool,
+    /// Builds whose terminal event (`BuildCompleted` / `BuildFailed`) has already been observed in the journal.
+    ended_builds: BTreeSet<Seq>,
 }
 
 #[actor(parent = Anywhere, depends(Journal, Reactors))]
 impl BuildTools {
-    fn begin(_: BuildToolsConfig) -> Result<Self, Fault> {
-        Ok(Self { calls: BTreeMap::new(), next: 0, head: Seq::ZERO })
+    fn begin(_: BuildToolsConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        turn.to(path::<Journal>(())).send(&Listen)?;
+
+        Ok(Self {
+            calls: BTreeMap::new(),
+            next: 0,
+            head: Seq::ZERO,
+            scan_cursor: Seq::ZERO,
+            scanning: false,
+            ended_builds: BTreeSet::new(),
+        })
     }
 
     /// Reads the call's input and asks `BuildView`, holding the call until it is answered.
@@ -130,6 +201,10 @@ impl BuildTools {
                 Ok(BuildStatus { query }) => self.hold(&query, |held| Pending::Reading { held }, turn),
                 Err(why) => Ok(Reply::Now(Called::Refused(why))),
             },
+            WaitForBuild::NAME => match read::<WaitForBuild>(input) {
+                Ok(WaitForBuild { build, timeout_millis }) => self.start_wait(build, timeout_millis, turn),
+                Err(why) => Ok(Reply::Now(Called::Refused(why))),
+            },
             other => Ok(Reply::Now(Called::Refused(text!("Bloomery's build has no tool named `{other}`")))),
         }
     }
@@ -153,6 +228,9 @@ impl BuildTools {
                     Err(why) => Called::Refused(why),
                 };
                 turn.answer(held, &called)?;
+            }
+            Pending::WaitChecking { held, build, phase } => {
+                self.finish_wait_check(call, held, build, phase, snapshot, turn)?;
             }
             Pending::Resolving { held, request } => {
                 let batch = match snapshot.and_then(|snapshot| requested(&snapshot, request)) {
@@ -179,8 +257,8 @@ impl BuildTools {
                 let gathering = Pending::Gathering { held, tree, crate_dir, prebuilt, sources: Sources::default() };
                 self.plan(call, gathering, turn)?;
             }
-            // A call appending its request or reading the tree asked nothing of the view: it is left as it stands.
-            other @ (Pending::Requesting { .. } | Pending::Gathering { .. }) => {
+            // A call appending its request, parked waiting, or reading the tree asked nothing of the view: left as-is.
+            other @ (Pending::Requesting { .. } | Pending::Waiting { .. } | Pending::Gathering { .. }) => {
                 self.calls.insert(call, other);
             }
         }
@@ -246,6 +324,90 @@ impl BuildTools {
 
         Ok(())
     }
+
+    /// The journal advanced: if any `wait_for_build` calls are parked, scan new entries for terminal build events.
+    #[tell]
+    fn advanced(&mut self, Advanced { head }: Advanced, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.head = self.head.max(head);
+        if self.has_waiters() {
+            self.pump_scan(None, turn)?;
+        }
+
+        Ok(())
+    }
+
+    /// One page of journal entries scanned while waiting for builds to complete or fail.
+    #[answer]
+    fn scanned(
+        &mut self,
+        (answered, Scanning): (Answered<EntriesRead>, Scanning),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.scanning = false;
+        let Answered::Yes(EntriesRead::Read { entries, head }) = answered else {
+            return Ok(());
+        };
+        self.head = self.head.max(head);
+        let bytes = turn.read(&entries);
+        let Ok(page) = from_bytes::<Vec<Entry>>(bytes, &mut Budget::new(bytes.len().saturating_mul(4).max(65_536)))
+        else {
+            return Ok(());
+        };
+        let mut newly_ended = BTreeSet::new();
+        for entry in &page {
+            self.scan_cursor = self.scan_cursor.max(entry.seq);
+            if let Some(build) = ended_build(entry) {
+                self.ended_builds.insert(build);
+                newly_ended.insert(build);
+            }
+        }
+        if !newly_ended.is_empty() {
+            let ready: Vec<u64> = self
+                .calls
+                .iter()
+                .filter_map(|(&call, pending)| match pending {
+                    Pending::Waiting { build, .. } if newly_ended.contains(build) => Some(call),
+                    _ => None,
+                })
+                .collect();
+            for call in ready {
+                self.recheck_waiter(call, false, turn)?;
+            }
+        }
+        if !page.is_empty() && self.scan_cursor < self.head && self.has_waiters() {
+            self.pump_scan(None, turn)?;
+        }
+
+        Ok(())
+    }
+
+    /// A `wait_for_build` timer elapsed: either the call's timeout or a short view-settle recheck.
+    #[answer]
+    fn slept(
+        &mut self,
+        (answered, timer): (Answered<Slept>, WaitTimer),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if !matches!(answered, Answered::Yes(_)) {
+            return Ok(());
+        }
+        match timer {
+            WaitTimer::Timeout { call } => match self.calls.get_mut(&call) {
+                Some(Pending::Waiting { .. }) => self.recheck_waiter(call, true, turn),
+                Some(Pending::WaitChecking { phase, .. }) => {
+                    *phase = WaitPhase::Finalizing;
+                    Ok(())
+                }
+                _ => Ok(()),
+            },
+            WaitTimer::Recheck { call } => {
+                if matches!(self.calls.get(&call), Some(Pending::Waiting { .. })) {
+                    self.recheck_waiter(call, false, turn)?;
+                }
+                Ok(())
+            }
+        }
+    }
 }
 
 impl BuildTools {
@@ -301,6 +463,131 @@ impl BuildTools {
 
         Ok(())
     }
+
+    /// Begins a `wait_for_build` call: arms its timeout job and checks `BuildView` immediately so an already-finished
+    /// build returns with zero wait.
+    fn start_wait(
+        &mut self,
+        build: Seq,
+        timeout_millis: Option<u32>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<Called>, Fault> {
+        let wait_millis = timeout_millis.unwrap_or(DEFAULT_WAIT_MILLIS).clamp(1, MAX_WAIT_MILLIS);
+        let Ok(query) = turn.put(to_bare(&BuildQuery::Build(build))?) else {
+            return Ok(Reply::Now(Called::Refused(text!("the engine had no room to hold the query"))));
+        };
+        let call = self.next;
+        self.next += 1;
+        let until = turn.now() + Duration::from_millis(u64::from(wait_millis));
+        let Ok(timeout_job) = turn.run(&Sleep { until }, &WaitTimer::Timeout { call }) else {
+            return Ok(Reply::Now(Called::Refused(text!("the engine could not arm the build wait timeout"))));
+        };
+        turn.to(path::<Reactors>(())).ask(&QueryView { view: BuildView::NAME, query }, &Querying { call })?;
+        let (held, later) = turn.hold();
+        self.calls
+            .insert(call, Pending::WaitChecking { held, build, phase: WaitPhase::Checking { timeout: timeout_job } });
+
+        Ok(Reply::Later(later))
+    }
+
+    /// Processes a `BuildView` snapshot for a `wait_for_build` check: answers immediately once settled or timed out,
+    /// otherwise parks the call until the journal records its end or its deadline fires.
+    fn finish_wait_check(
+        &mut self,
+        call: u64,
+        held: Held<Called>,
+        build: Seq,
+        phase: WaitPhase,
+        snapshot: Result<BuildSnapshot, Str>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let snapshot = match snapshot {
+            Ok(snapshot) => snapshot,
+            Err(why) => {
+                if let WaitPhase::Checking { timeout } = phase {
+                    turn.cancel(timeout);
+                }
+                turn.answer(held, &Called::Refused(why))?;
+                return Ok(());
+            }
+        };
+        let is_settled = !snapshot.ended.is_empty() || (snapshot.active.is_none() && snapshot.queued.is_empty());
+        let timeout = match phase {
+            WaitPhase::Finalizing => {
+                let called = Called::output(turn, to_bytes(&snapshot)?);
+                turn.answer(held, &called)?;
+                return Ok(());
+            }
+            WaitPhase::Checking { timeout } if is_settled => {
+                turn.cancel(timeout);
+                let called = Called::output(turn, to_bytes(&snapshot)?);
+                turn.answer(held, &called)?;
+                return Ok(());
+            }
+            WaitPhase::Checking { timeout } => timeout,
+        };
+        let wake = if self.ended_builds.contains(&build) {
+            let until = turn.now() + Duration::from_millis(VIEW_SETTLE_DELAY_MILLIS);
+            turn.run(&Sleep { until }, &WaitTimer::Recheck { call }).map_or(WaitWake::Journal, WaitWake::Recheck)
+        } else {
+            WaitWake::Journal
+        };
+        self.calls.insert(call, Pending::Waiting { held, build, timeout, wake });
+        if !self.ended_builds.contains(&build) {
+            self.pump_scan(Some(build), turn)?;
+        }
+
+        Ok(())
+    }
+
+    /// Moves a parked `wait_for_build` call back to `WaitChecking` and queries `BuildView` for its latest snapshot.
+    fn recheck_waiter(&mut self, call: u64, final_check: bool, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(Pending::Waiting { held, build, timeout, wake }) = self.calls.remove(&call) else {
+            return Ok(());
+        };
+        if let WaitWake::Recheck(job) = wake {
+            turn.cancel(job);
+        }
+        let Ok(query) = turn.put(to_bare(&BuildQuery::Build(build))?) else {
+            if !final_check {
+                turn.cancel(timeout);
+            }
+            turn.answer(held, &Called::Refused(text!("the engine had no room to hold the query")))?;
+            return Ok(());
+        };
+        turn.to(path::<Reactors>(())).ask(&QueryView { view: BuildView::NAME, query }, &Querying { call })?;
+        let phase = if final_check {
+            WaitPhase::Finalizing
+        } else {
+            WaitPhase::Checking { timeout }
+        };
+        self.calls.insert(call, Pending::WaitChecking { held, build, phase });
+
+        Ok(())
+    }
+
+    /// Whether any `wait_for_build` call is currently parked waiting for a build to end.
+    fn has_waiters(&self) -> bool {
+        self.calls.values().any(|pending| matches!(pending, Pending::Waiting { .. }))
+    }
+
+    /// Starts one journal page scan from `scan_cursor` (rewinding to `min_since` when a waiter joins for an earlier
+    /// build) if no scan is already in flight.
+    fn pump_scan(&mut self, min_since: Option<Seq>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if let Some(since) = min_since
+            && (self.scan_cursor == Seq::ZERO || since < self.scan_cursor)
+        {
+            self.scan_cursor = since;
+        }
+        if self.scanning {
+            return Ok(());
+        }
+        self.scanning = true;
+        turn.to(path::<Journal>(()))
+            .ask(&ReadEntries { since: self.scan_cursor, limit: SCAN_PAGE_ENTRIES }, &Scanning)?;
+
+        Ok(())
+    }
 }
 
 impl Tool for BuildTools {
@@ -308,6 +595,7 @@ impl Tool for BuildTools {
         vec![
             ToolSheet::json_spec::<PlanCrateGraph>(),
             ToolSheet::json_spec::<RequestBuild>(),
+            ToolSheet::json_spec::<WaitForBuild>(),
             ToolSheet::json_spec::<BuildStatus>(),
         ]
     }
@@ -345,4 +633,19 @@ fn unstaged(error: impl Display) -> Str {
 /// Decodes `bytes` as the input of the tool `T`, or a refusal naming it.
 fn read<T: ToolSpec<Input = T> + Plain>(bytes: &[u8]) -> Result<T, Str> {
     from_bytes::<T>(bytes, &mut Budget::new(INPUT_BYTES)).map_err(|fault| text!("the input of `{}`: {fault}", T::NAME))
+}
+
+/// The build whose terminal event (`BuildCompleted` or `BuildFailed`) `entry` records, when it records one.
+fn ended_build(entry: &Entry) -> Option<Seq> {
+    let budget = entry.payload.len().saturating_mul(4).max(4096);
+    if entry.kind_key == <BuildCompleted as aethereal_data::Kind>::KEY {
+        return from_bytes::<BuildCompleted>(&entry.payload, &mut Budget::new(budget))
+            .ok()
+            .map(|completed| completed.build);
+    }
+    if entry.kind_key == <BuildFailed as aethereal_data::Kind>::KEY {
+        return from_bytes::<BuildFailed>(&entry.payload, &mut Budget::new(budget)).ok().map(|failed| failed.build);
+    }
+
+    None
 }

@@ -3,10 +3,10 @@
 //! (ADR-0071, ADR-0072).
 
 use crate::{
-    Exited, RunBounds, SharedBytes, StagedFile, StoreEntry, StoreFile, Variable, Wasi, WasiFaultReason, WasiHost,
-    WasiOutcome, WasiRan, WasiRun,
+    Exited, RunBounds, SharedBytes, StagedFile, StoreEntry, StoreFile, Variable, WarmWasi, Wasi, WasiFaultReason,
+    WasiHost, WasiOutcome, WasiRan, WasiRun,
 };
-use aethereal_actor::{Beginning, BlockingTurn, Bytes, Fault, Given, Handle, actor};
+use aethereal_actor::{Beginning, BlockingTurn, Bytes, Fault, Given, Handle, Level, actor};
 use aethereal_data::{Bound, Plain, Str, text};
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -82,6 +82,18 @@ impl WasiWorker {
         };
 
         Ok(ran)
+    }
+
+    /// Pre-compiles or loads `module` into the host's executor cache on this blocking thread and closes.
+    #[tell]
+    fn warm(&mut self, WarmWasi { module }: WarmWasi, turn: &mut BlockingTurn<'_, Self>) -> Result<(), Fault> {
+        turn.close();
+        let digest = turn.hash(&module);
+        if let Err(detail) = turn.resource(&self.host)?.warm(digest, shared(&module, turn)) {
+            turn.log(Level::Warn, format_args!("WASI module warm for {digest} failed: {detail}"));
+        }
+
+        Ok(())
     }
 }
 

@@ -26,7 +26,7 @@ pub use branch::{
 };
 pub use build::{
     BuildPublished, BuildQueued, BuildStatus, BuildStatusProgram, DeployTarget, PlanCrateGraph, PlanCrateGraphProgram,
-    PublishBuild, PublishBuildProgram, RequestBuild, RequestBuildProgram,
+    PublishBuild, PublishBuildProgram, RequestBuild, RequestBuildProgram, WaitForBuild, WaitForBuildProgram,
 };
 pub use history::{
     CommitLogProgram, HistoryCommitLogInput, HistoryReadFileAtInput, HistoryShowCommitInput, ReadFileAtProgram,
@@ -46,6 +46,7 @@ aethereal_bloomery_program::bundle!(
     ReorderScreenProgram,
     PlanCrateGraphProgram,
     RequestBuildProgram,
+    WaitForBuildProgram,
     BuildStatusProgram,
     PublishBuildProgram,
     ListBranchesProgram,

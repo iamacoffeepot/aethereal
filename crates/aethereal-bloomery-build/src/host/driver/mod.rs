@@ -7,6 +7,7 @@ mod gather;
 mod record;
 mod steps;
 mod toolchain;
+mod warm;
 
 use crate::host::BuildDriverSettings;
 use crate::{Artifact, BuildMemo, BuildProgress, BuildRequested, Plan, SabiBlob, Step};
@@ -21,6 +22,7 @@ use std::boxed::Box;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::vec::Vec;
 use toolchain::ToolchainCache;
+use warm::WarmState;
 
 /// What the driver keeps for its ask of the log's head as it begins: nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -37,12 +39,12 @@ pub struct Paging;
 #[kind(name = "bloomery.build.appending")]
 pub struct Appending;
 
-/// What the driver keeps for a read of an artifact: the build that asked, and the artifact's journal digest.
+/// What the driver keeps for a read of an artifact: either for an active build or for background toolchain pre-warming.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.build.fetching")]
-pub struct Fetching {
-    build: Seq,
-    digest: Digest,
+pub enum Fetching {
+    Build { build: Seq, digest: Digest },
+    Warm { toolchain: Digest, digest: Digest },
 }
 
 /// What the driver keeps for a step's run: the build that asked, and the step.
@@ -187,6 +189,10 @@ pub struct BuildDriver {
     toolchain: ToolchainCache,
     /// The artifacts of the latest build's base layer read so far, handed to each later build over it.
     base: BaseCache,
+    /// Latest `build/toolchain` head seen in the journal, pre-loaded and pre-warmed once the driver is live.
+    latest_toolchain: Option<Digest>,
+    /// Background reads currently pre-warming [`Self::latest_toolchain`].
+    warming: WarmState,
 }
 
 #[actor(parent = Top, depends(Journal, Wasi))]
@@ -213,10 +219,17 @@ impl BuildDriver {
         self.handle_paged(page, turn)
     }
 
-    /// An artifact a build asked for was read.
+    /// An artifact a build or toolchain pre-warm asked for was read.
     #[answer]
-    fn fetched(&mut self, read: (Answered<ArtifactRead>, Fetching), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.handle_fetched(read, turn)
+    fn fetched(
+        &mut self,
+        (read, fetching): (Answered<ArtifactRead>, Fetching),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        match fetching {
+            Fetching::Build { build, digest } => self.handle_fetched(read, build, digest, turn),
+            Fetching::Warm { toolchain, digest } => self.handle_warmed(read, toolchain, digest, turn),
+        }
     }
 
     /// A step's run ended.

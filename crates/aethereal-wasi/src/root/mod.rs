@@ -6,7 +6,8 @@ mod tests;
 
 use crate::invocation;
 use crate::{
-    ExecuteWasi, Executing, RunWasi, WasiBounds, WasiFaultReason, WasiHost, WasiRan, WasiWorker, WasiWorkerConfig,
+    ExecuteWasi, Executing, RunWasi, WarmWasi, WasiBounds, WasiFaultReason, WasiHost, WasiRan, WasiWorker,
+    WasiWorkerConfig,
 };
 use aethereal_actor::{
     ActorRef, Answered, Beginning, Due, Fault, Given, Handle, Held, Level, Reply, Spawn, Turn, Unanswered, actor,
@@ -68,6 +69,24 @@ impl Wasi {
         let host = host.map(|given| turn.take(given)).transpose()?;
 
         Ok(Self { bounds, host, running: BTreeMap::new(), queue: VecDeque::new(), next: 0 })
+    }
+
+    /// Pre-compiles or loads `module` into the host's executor cache on a background blocking worker.
+    #[tell]
+    fn warm_wasi(&mut self, warm: WarmWasi, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(host) = &self.host else {
+            return Ok(());
+        };
+        let number = self.next;
+        self.next += 1;
+        let share = turn.resource(host)?.share();
+        let kept = turn.keep(share)?;
+        let host = turn.give(kept)?;
+        if let Ok(worker) = turn.spawn::<WasiWorker>(&number, WasiWorkerConfig { host }) {
+            turn.to(worker).send(&warm)?;
+        }
+
+        Ok(())
     }
 
     #[request]
