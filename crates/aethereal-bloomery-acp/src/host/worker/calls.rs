@@ -8,11 +8,11 @@ use super::{AcpSession, Fetching, Toolbox, Turning};
 use crate::host::locks::{Admission, Footprint};
 use crate::mail::{RunEnded, RunOutcome};
 use aethereal_actor::{Answered, Fault, Held, Reply, Turn, path};
-use aethereal_bloomery_journal::{ArtifactRead, Batch, Cause, ErasedRef, Journal, ReadArtifact, Seq};
+use aethereal_bloomery_journal::{ArtifactRead, Batch, Blob, Cause, ErasedRef, Journal, ReadArtifact, Seq};
 use aethereal_bloomery_llm::codec::{decode_tool_result, encode_tool_input};
-use aethereal_bloomery_llm::{SlotDecl, SlotName, ToolCallSettled, ToolName};
-use aethereal_bloomery_program::Requested;
-use aethereal_data::{Bound, Budget, Json, Plain, Str, read_json, text, write_json_string};
+use aethereal_bloomery_llm::{MediaRef, MediaType, SlotDecl, SlotName, ToolCallSettled, ToolName};
+use aethereal_bloomery_program::{Requested, decode};
+use aethereal_data::{Bound, Budget, Digest, Json, Plain, Str, read_json, text, write_json_string};
 use aethereal_tools::{Call, Called, Caller};
 use core::str;
 use std::collections::BTreeMap;
@@ -31,8 +31,26 @@ enum Stage {
     Running { request: Seq },
     /// Its result is being read.
     Reading,
-    /// Its settlement is being appended: the agent is answered `text` once it commits.
-    Settling { text: Str, is_error: bool },
+    /// Its settlement is being appended: once it commits, the agent is answered `text`, or with the PNG `image` once
+    /// read from the journal.
+    Settling { text: Str, is_error: bool, image: Option<Digest> },
+    /// Its PNG attachment is being read from the journal before answering `Mcp` with `Called::Image`.
+    ReadingImage { text: Str },
+}
+
+/// What a call settled as, ready to be recorded as [`ToolCallSettled`].
+struct Settlement {
+    content: Str,
+    attachments: Vec<MediaRef>,
+    is_error: bool,
+    slot_updates: BTreeMap<SlotName, ErasedRef>,
+}
+
+impl Settlement {
+    /// A call that failed with `detail`.
+    fn error(detail: Str) -> Self {
+        Self { content: detail, attachments: Vec::new(), is_error: true, slot_updates: BTreeMap::new() }
+    }
 }
 
 /// One call of a tool the agent made, held until it settles.
@@ -104,9 +122,7 @@ impl AcpSession {
             return self.settle(
                 number,
                 Cause::Entry(trigger),
-                text!("the session offers no tool {tool}"),
-                true,
-                BTreeMap::new(),
+                Settlement::error(text!("the session offers no tool {tool}")),
                 turn,
             );
         };
@@ -117,9 +133,7 @@ impl AcpSession {
             return self.settle(
                 number,
                 Cause::Entry(trigger),
-                text!("no manifest of tool {tool}"),
-                true,
-                BTreeMap::new(),
+                Settlement::error(text!("no manifest of tool {tool}")),
                 turn,
             );
         };
@@ -129,7 +143,7 @@ impl AcpSession {
             Ok(encoded) => encoded,
             Err(error) => {
                 let detail = text!("the arguments do not fit tool {tool}: {error}");
-                return self.settle(number, Cause::Entry(trigger), detail, true, BTreeMap::new(), turn);
+                return self.settle(number, Cause::Entry(trigger), Settlement::error(detail), turn);
             }
         };
         let mut batch = Batch::new();
@@ -138,7 +152,7 @@ impl AcpSession {
             Ok(input) => input,
             Err(error) => {
                 let detail = text!("the input of tool {tool} does not stage: {error:?}");
-                return self.settle(number, Cause::Entry(trigger), detail, true, BTreeMap::new(), turn);
+                return self.settle(number, Cause::Entry(trigger), Settlement::error(detail), turn);
             }
         };
         batch.event(&Requested { program, input }, Cause::Entry(trigger))?;
@@ -180,9 +194,7 @@ impl AcpSession {
                 turn.to(path::<Journal>(())).ask(&ReadArtifact { digest: result.digest() }, &fetching)?;
                 Ok(())
             }
-            RunOutcome::Fault { at, detail } => {
-                self.settle(number, Cause::Entry(at), detail, true, BTreeMap::new(), turn)
-            }
+            RunOutcome::Fault { at, detail } => self.settle(number, Cause::Entry(at), Settlement::error(detail), turn),
         }
     }
 
@@ -236,9 +248,15 @@ impl AcpSession {
                         *slot = SlotDecl::Filled(*reference);
                     }
                 }
-                self.settle(number, Cause::Entry(at), decoded.content, false, decoded.slot_updates, turn)
+                let outcome = Settlement {
+                    content: decoded.content,
+                    attachments: decoded.attachments,
+                    is_error: false,
+                    slot_updates: decoded.slot_updates,
+                };
+                self.settle(number, Cause::Entry(at), outcome, turn)
             }
-            Err(detail) => self.settle(number, Cause::Entry(at), detail, true, BTreeMap::new(), turn),
+            Err(detail) => self.settle(number, Cause::Entry(at), Settlement::error(detail), turn),
         }
     }
 
@@ -247,38 +265,86 @@ impl AcpSession {
         &mut self,
         number: u64,
         cause: Cause,
-        content: Str,
-        is_error: bool,
-        slot_updates: BTreeMap<SlotName, ErasedRef>,
+        outcome: Settlement,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let Some(call) = self.calls.get_mut(&number) else {
             return Ok(());
         };
+        let image = outcome
+            .attachments
+            .iter()
+            .find(|media| media.media_type == MediaType::ImagePng)
+            .map(|media| media.data.digest());
         let settled = ToolCallSettled {
             session: self.opened.session.clone(),
             tool_use_id: call.tool_use_id.clone(),
             tool_name: call.tool.clone(),
-            content: content.clone(),
-            attachments: Vec::new(),
-            is_error,
-            slot_updates,
+            content: outcome.content.clone(),
+            attachments: outcome.attachments,
+            is_error: outcome.is_error,
+            slot_updates: outcome.slot_updates,
         };
-        call.stage = Stage::Settling { text: content, is_error };
+        call.stage = Stage::Settling { text: outcome.content, is_error: outcome.is_error, image };
         let mut batch = Batch::new();
         batch.event(&settled, cause)?;
 
         self.record(&batch, Commit::Settled { call: number }, turn)
     }
 
-    /// The call `number`'s settlement committed: the agent is answered, the calls its slots held back run, and the
+    /// The call `number`'s settlement committed: when it carries a PNG attachment, its blob is read before answering
+    /// `Mcp` with an image; otherwise the agent is answered at once, the calls its slots held back run, and the
     /// prompt's end is recorded once it was the last.
     pub(super) fn settled(&mut self, number: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some(Stage::Settling { text, is_error }) = self.calls.get(&number).map(|call| call.stage.clone()) else {
+        let Some(Stage::Settling { text, is_error, image }) = self.calls.get(&number).map(|call| call.stage.clone())
+        else {
             return Ok(());
         };
+        if !is_error
+            && let Some(digest) = image
+            && let Some(call) = self.calls.get_mut(&number)
+        {
+            call.stage = Stage::ReadingImage { text };
+            turn.to(path::<Journal>(())).ask(&ReadArtifact { digest }, &Fetching::ResultImage { call: number })?;
+            return Ok(());
+        }
 
         self.answer_call(number, text, is_error, turn)
+    }
+
+    /// The PNG attachment of settled call `number` was read from the journal: answers `Mcp` with `Called::Image`, or
+    /// refuses the call when the blob cannot be read.
+    pub(super) fn take_result_image(
+        &mut self,
+        number: u64,
+        answered: Answered<ArtifactRead>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(Stage::ReadingImage { text }) = self.calls.get(&number).map(|call| call.stage.clone()) else {
+            return Ok(());
+        };
+        let blob = match answered {
+            Answered::Yes(ArtifactRead::Found { payload, .. }) => decode::<Blob>(turn.read(&payload)).ok(),
+            Answered::Yes(_) | Answered::No(_) => None,
+        };
+        let Some(Blob(png)) = blob else {
+            return self.answer_call(
+                number,
+                text!("the tool's image attachment does not read from the journal"),
+                true,
+                turn,
+            );
+        };
+        let Some(call) = self.calls.remove(&number) else {
+            return Ok(());
+        };
+        let called = Called::image(turn, png, text);
+        turn.answer(call.held, &called)?;
+        for started in self.locks.release(number) {
+            self.run_call(started, turn)?;
+        }
+
+        self.finish(turn)
     }
 
     /// Answers the call `number` with `text`, an error when `is_error`, forgets it, runs each call it held back, and

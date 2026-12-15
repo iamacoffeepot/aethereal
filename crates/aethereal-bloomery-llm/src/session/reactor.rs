@@ -396,7 +396,8 @@ impl Loop<'_> {
 
         match decoded {
             Ok(decoded) => {
-                let outcome = ToolOutcome { content: decoded.content, attachments: Vec::new(), is_error: false };
+                let outcome =
+                    ToolOutcome { content: decoded.content, attachments: decoded.attachments, is_error: false };
                 (outcome, decoded.slot_updates)
             }
             Err(detail) => (ToolOutcome::error(detail), BTreeMap::new()),

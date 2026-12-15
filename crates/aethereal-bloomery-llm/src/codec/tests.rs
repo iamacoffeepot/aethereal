@@ -407,7 +407,11 @@ fn a_result_bound_whole_or_not_at_all_is_shown_as_ok_or_whole() {
     let bound = decode_tool_result(&whole, &manifest, reference, &bytes, &slots, 1024, &mut budget());
     assert_eq!(
         bound,
-        Ok(DecodedToolResult { content: text!("ok"), slot_updates: BTreeMap::from([(slot("result"), reference)]) })
+        Ok(DecodedToolResult {
+            content: text!("ok"),
+            attachments: Vec::new(),
+            slot_updates: BTreeMap::from([(slot("result"), reference)]),
+        })
     );
 
     let unbound = decode_tool_result(&edit_offer(None), &manifest, reference, &bytes, &slots, 1024, &mut budget());
@@ -476,4 +480,60 @@ fn a_long_result_is_cut_for_the_model() {
     };
     let omitted = whole.len() - 10;
     assert_eq!(decode(10), Ok(alloc::format!("{{\"changed\"[truncated: {omitted} bytes omitted]")));
+}
+
+#[test]
+fn a_media_result_decodes_its_text_and_attachments() {
+    // Catches `MediaResult` being serialized as raw JSON instead of surfacing its `text` and `MediaRef` attachments,
+    // or bypassing `max_tool_result_bytes` truncation on its text.
+    let manifest = manifest_of::<EditInput, crate::MediaResult>();
+    let offer = ToolOffer {
+        tool_name: tool("capture"),
+        program: program(),
+        description: None,
+        input_bindings: BTreeMap::new(),
+        output_binding: None,
+    };
+    assert!(is_media_result(&offer, &manifest));
+
+    let png = blob(b"fake-png-bytes");
+    let media = crate::MediaRef { media_type: crate::MediaType::ImagePng, data: png };
+    let result = crate::MediaResult { text: text!("frame 1280x720"), attachments: alloc::vec![media] };
+    let (reference, artifact) = staged(&result);
+
+    let decoded = decode_tool_result(
+        &offer,
+        &manifest,
+        reference.erase(),
+        artifact.payload(),
+        &BTreeMap::new(),
+        1024,
+        &mut budget(),
+    );
+    assert_eq!(
+        decoded,
+        Ok(DecodedToolResult {
+            content: text!("frame 1280x720"),
+            attachments: alloc::vec![media],
+            slot_updates: BTreeMap::new(),
+        })
+    );
+
+    let cut = decode_tool_result(
+        &offer,
+        &manifest,
+        reference.erase(),
+        artifact.payload(),
+        &BTreeMap::new(),
+        5,
+        &mut budget(),
+    );
+    assert_eq!(
+        cut,
+        Ok(DecodedToolResult {
+            content: text!("frame[truncated: 9 bytes omitted]"),
+            attachments: alloc::vec![media],
+            slot_updates: BTreeMap::new(),
+        })
+    );
 }

@@ -169,7 +169,8 @@ pub struct Offering;
 #[kind(name = "bloomery.acp.linking")]
 pub struct Linking;
 
-/// What the worker keeps for a read of an artifact: an attachment of the prompt, or a call's result.
+/// What the worker keeps for a read of an artifact: an attachment of the prompt, a call's result, or an image
+/// attached to a call's result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.acp.fetching")]
 pub enum Fetching {
@@ -177,6 +178,8 @@ pub enum Fetching {
     Attachment { index: u32 },
     /// The result `result` of the call `call`, whose run ended at `at`.
     Result { call: u64, at: Seq, result: ErasedRef },
+    /// The PNG blob attached to the settled call `call`.
+    ResultImage { call: u64 },
 }
 
 /// One session an external agent drives, beneath [`AcpSessions`], keyed by the root's count (ADR-0070).
@@ -360,6 +363,7 @@ impl AcpSession {
         match fetching {
             Fetching::Attachment { index } => self.take_attachment(index, answered, turn),
             Fetching::Result { call, at, result } => self.take_result(call, at, result, answered, turn),
+            Fetching::ResultImage { call } => self.take_result_image(call, answered, turn),
         }
     }
 

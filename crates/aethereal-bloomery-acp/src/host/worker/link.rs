@@ -15,7 +15,7 @@ use aethereal_acp::{Acp, Initialize, LoadSession, NewSession, OpenConnection, Op
 use aethereal_actor::{Answered, Draw, Drawn, Fault, Turn, path};
 use aethereal_bloomery_journal::{Blob, Ref};
 use aethereal_bloomery_llm::ToolDeclaration;
-use aethereal_bloomery_llm::codec::{tool_declarations, validate_offer};
+use aethereal_bloomery_llm::codec::{is_media_result, tool_declarations, validate_offer};
 use aethereal_bloomery_program::{BundleDescribed, BundleManifest, DescribeBundle, Driver, unpack};
 use aethereal_data::{Budget, Str, text};
 use aethereal_mcp::Mcp;
@@ -150,14 +150,24 @@ impl AcpSession {
                 return self.fault(text!("the bearer was not registered: {unanswered:?}"), turn);
             }
         };
-        let Toolbox::Ready { declarations, .. } = &self.toolbox else {
+        let Toolbox::Ready { manifests, declarations } = &self.toolbox else {
             return Ok(());
         };
-        let offer = OfferScoped {
-            scope: self.scope,
-            tools: declarations.iter().map(sheet).collect(),
-            worker: turn.me().protocol::<Tooling>(),
-        };
+        let tools = declarations
+            .iter()
+            .map(|declaration| {
+                let output = self
+                    .opened
+                    .tools
+                    .iter()
+                    .find(|offer| offer.tool_name == declaration.name)
+                    .and_then(|offer| manifests.get(&offer.program).map(|manifest| (offer, manifest)))
+                    .filter(|(offer, manifest)| is_media_result(offer, manifest))
+                    .map_or(Output::Json, |_| Output::JsonOrImage);
+                sheet(declaration, output)
+            })
+            .collect();
+        let offer = OfferScoped { scope: self.scope, tools, worker: turn.me().protocol::<Tooling>() };
         turn.to(path::<Mcp>(())).ask(&offer, &Offering)?;
         self.link = Link::Offering { url, bearer };
 
@@ -330,14 +340,9 @@ impl AcpSession {
 }
 
 /// The sheet `Mcp` lists the session's tool `tool` by: its arguments as the JSON Schema the codec wrote of them, which
-/// the worker checks a call's against itself, and its output as JSON.
-fn sheet(tool: &ToolDeclaration) -> ToolSheet {
-    ToolSheet::raw_json(
-        tool.name.clone().into_text(),
-        tool.description.clone(),
-        tool.input_schema.clone(),
-        Output::Json,
-    )
+/// the worker checks a call's against itself, and `output` as what its calls may answer.
+fn sheet(tool: &ToolDeclaration, output: Output) -> ToolSheet {
+    ToolSheet::raw_json(tool.name.clone().into_text(), tool.description.clone(), tool.input_schema.clone(), output)
 }
 
 /// What a failed request of the agent's came to, for a reader.

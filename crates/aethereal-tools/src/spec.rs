@@ -128,6 +128,9 @@ pub enum Output {
     /// JSON text, as its UTF-8 bytes: the call's output, of a worker whose tools are known only as it runs, so no
     /// schema is listed of it.
     Json,
+    /// Either JSON text as its UTF-8 bytes or a PNG image with text beside it: for a dynamic tool whose result may
+    /// carry media attachments.
+    JsonOrImage,
 }
 
 /// What a tool answers that has nothing to tell but that it was done.

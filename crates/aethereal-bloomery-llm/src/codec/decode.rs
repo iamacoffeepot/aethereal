@@ -2,14 +2,16 @@
 //! (ADR-0069, §4).
 
 use super::{LinkForm, ToolDecodeError, field_named, object_fields, slot_link};
-use crate::{FieldName, OutputBinding, SlotDecl, SlotName, ToolOffer};
+use crate::{FieldName, MediaRef, MediaResult, OutputBinding, SlotDecl, SlotName, ToolOffer};
 use aethereal_bloomery_journal::{ErasedRef, KindSchema, framing};
 use aethereal_bloomery_program::ProgramManifest;
 use aethereal_data::{
-    Budget, Digest, FieldBytes, NamedFields, NamedSchema, Str, from_bytes, text, to_json, write_json_string,
+    Budget, Digest, FieldBytes, Kind as _, KindId, NamedFields, NamedSchema, Str, from_bytes, text, to_json,
+    write_json_string,
 };
 use alloc::collections::BTreeMap;
 use alloc::string::String;
+use alloc::vec::Vec;
 
 /// What the model is shown of a call's result: everything given to no slot.
 const BOUND_WHOLE: &str = "ok";
@@ -19,8 +21,19 @@ const BOUND_WHOLE: &str = "ok";
 pub struct DecodedToolResult {
     /// The text the model is shown.
     pub content: Str,
+    /// Media attachments the tool produced, each kept once as a `Blob` in the journal.
+    pub attachments: Vec<MediaRef>,
     /// The slots the result fills, and with what.
     pub slot_updates: BTreeMap<SlotName, ErasedRef>,
+}
+
+/// Whether `offer` over `manifest` produces a [`MediaResult`] without an output binding, so its decoded result carries
+/// multimodal [`MediaRef`] attachments alongside its text.
+#[must_use]
+pub fn is_media_result(offer: &ToolOffer, manifest: &ProgramManifest) -> bool {
+    offer.output_binding.is_none()
+        && manifest.result.kind_key == MediaResult::KEY
+        && manifest.result.kind_id == KindId::of::<MediaResult>()
 }
 
 /// The result `result_bytes` of `offer`'s program, named `result_ref`, read back for the model and the slots.
@@ -56,10 +69,14 @@ pub fn decode_tool_result(
         return Err(ToolDecodeError::WrongBytes);
     }
 
-    let (text, slot_updates) = match &offer.output_binding {
+    let (text, attachments, slot_updates) = match &offer.output_binding {
+        None if is_media_result(offer, manifest) => {
+            let media = from_bytes::<MediaResult>(result_bytes, budget).map_err(ToolDecodeError::Decode)?;
+            (media.text, media.attachments, BTreeMap::new())
+        }
         None => {
             let json = to_json(&result.schema, result_bytes, budget).map_err(ToolDecodeError::Json)?;
-            (Str::from_owned(json), BTreeMap::new())
+            (Str::from_owned(json), Vec::new(), BTreeMap::new())
         }
         Some(OutputBinding::Root(slot_name)) => {
             let slot = declared(slots, slot_name)?;
@@ -68,12 +85,15 @@ pub fn decode_tool_result(
             if !(same_key && same_id) {
                 return Err(ToolDecodeError::NotSlotKind { slot: slot_name.clone() });
             }
-            (Str::from_static(BOUND_WHOLE), BTreeMap::from([(slot_name.clone(), result_ref)]))
+            (Str::from_static(BOUND_WHOLE), Vec::new(), BTreeMap::from([(slot_name.clone(), result_ref)]))
         }
-        Some(OutputBinding::Fields(bindings)) => bound_fields(bindings, result, result_bytes, slots, budget)?,
+        Some(OutputBinding::Fields(bindings)) => {
+            let (text, updates) = bound_fields(bindings, result, result_bytes, slots, budget)?;
+            (text, Vec::new(), updates)
+        }
     };
 
-    Ok(DecodedToolResult { content: truncated(text, max_tool_result_bytes), slot_updates })
+    Ok(DecodedToolResult { content: truncated(text, max_tool_result_bytes), attachments, slot_updates })
 }
 
 /// The JSON of the result's fields `bindings` leaves to the model, and the references the fields it binds give their

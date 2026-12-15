@@ -198,7 +198,7 @@ impl Console {
                 return printed;
             }
             // JSON of no schema prints as its text.
-            Output::Json => {
+            Output::Json | Output::JsonOrImage => {
                 let printed = String::from_utf8_lossy(bytes).into_owned();
                 if !printed.is_empty() {
                     self.scrollback.print(&printed, Ink::Text);

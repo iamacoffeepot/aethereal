@@ -38,6 +38,8 @@ pub enum HeldOutput {
     ValueOrImage(SchemaNodes),
     /// JSON text, of no schema, so none is listed.
     Json,
+    /// JSON text or an image, of no schema, so none is listed.
+    JsonOrImage,
 }
 
 impl HeldOutput {
@@ -49,6 +51,7 @@ impl HeldOutput {
             Self::Image => Output::Image,
             Self::ValueOrImage(schema) => Output::ValueOrImage(schema.clone()),
             Self::Json => Output::Json,
+            Self::JsonOrImage => Output::JsonOrImage,
         }
     }
 }
@@ -192,6 +195,7 @@ fn written_tool(sheet: ToolSheet, worker: ProtocolRef<Tooling>) -> Option<(Str, 
         Output::Image => HeldOutput::Image,
         Output::ValueOrImage(schema) => HeldOutput::ValueOrImage(schema),
         Output::Json => HeldOutput::Json,
+        Output::JsonOrImage => HeldOutput::JsonOrImage,
     };
 
     Some((name, HeldTool { worker, description, input, flags, output, input_schema }))
