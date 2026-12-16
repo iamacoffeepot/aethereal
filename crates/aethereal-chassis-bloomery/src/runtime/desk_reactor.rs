@@ -565,3 +565,204 @@ fn deploy_crate_returns_timed_out_when_build_is_still_running() {
 
     assert_eq!(outcome, CrateDeployed::TimedOut { commit, tree: ws, changed: false, build: Seq::new(45) });
 }
+
+#[test]
+fn desk_system_prompt_documents_verified_screen_recipe_apis() {
+    // Catches typos or missing essentials in `DESK_SYSTEM_PROMPT` (such as the old `Distribute::Between` typo or
+    // omitted `Str::copy_str` / `#[on]` `Tick` / `Controls::HOTKEYS`) that previously forced 15+ read_file turns.
+    let desk = session();
+    let requested = DeskRequested {
+        session: desk,
+        text: text!("build a game"),
+        viewport: Vec2::new(800.0, 600.0),
+        strokes: Vec::new(),
+        pins: Vec::new(),
+        media: Vec::new(),
+    };
+    let programs = staged(&Blob(b"programs".to_vec()));
+    let main = Commit { tree: tree("main"), parents: Vec::new(), message: text!("genesis"), author: None };
+    let main_ref = staged(&main);
+    let release = Release {
+        version: ReleaseVersion::parse("0.1.0").unwrap_or_else(|error| panic!("a version: {error:?}")),
+        source: main_ref,
+        programs: BTreeMap::from([(
+            FixedStr::try_from(TREE_PROGRAMS_KEY).unwrap_or_else(|_| panic!("a key")),
+            programs,
+        )]),
+        screens: BTreeMap::new(),
+        reactors: staged(&ReactorSet::default()),
+    };
+    let genesis = GenesisSnapshot { release: Some(staged(&release)), main_source: Some(main_ref), desk: None };
+
+    let mut run = ReactorRun::new();
+    let _ = run.start::<DeskReactor>(entry(1, &requested));
+    let _ = run.resume(ReactorResume::Answers(vec![ViewQueryReply::Fault(text!("no such session"))]));
+    let _ = run.resume(ReactorResume::Answers(vec![answer(&genesis)]));
+    let _ = run.resume(ReactorResume::Artifacts(vec![Some(read(&release))]));
+    let step = run.resume(ReactorResume::Artifacts(vec![Some(read(&main))]));
+    let opened = emitted::<SessionOpened>(step);
+    let prompt = opened[0].system.as_str();
+
+    assert!(!prompt.contains("Distribute::Between"), "old typo must not reappear");
+    for required in [
+        "deploy_crate",
+        "Distribute::SpaceBetween",
+        "Str::copy_str",
+        "Font::Mono",
+        "turn.subscribe::<Tick>()",
+        "#[on] fn tick",
+        "HOTKEYS",
+        "show: <bool>",
+        "Track::Fraction",
+        "Placed::Span",
+    ] {
+        assert!(prompt.contains(required), "DESK_SYSTEM_PROMPT missing `{required}`");
+    }
+}
+
+/// Compile-check guard verifying every `aethereal_ui` / `aethereal_actor` API shown in `DESK_SYSTEM_PROMPT`.
+mod recipe_compile_check {
+    use aethereal_actor::{
+        Anywhere, Beginning, Fault, Portability, Portable, TakeOverError, Tick, Turn, Upgrade, Upgrades, actor,
+    };
+    use aethereal_data::Bound;
+    use aethereal_math::{Rect2, Vec2};
+    use aethereal_render::pass::Interface;
+    use aethereal_render::text::{Align, Colour, Font};
+    use aethereal_ui::prelude::*;
+    use aethereal_ui::{Arrange, Draws, Laid, Quad, Sample, Stateless, Widget};
+
+    #[derive(Bound, Portability)]
+    #[kind(name = "bloomery.test.recipe_screen")]
+    pub struct RecipeScreen {
+        ui: Screen,
+        label: Str,
+        x: f32,
+        visible: bool,
+    }
+
+    aethereal_ui::style! {
+        pub root { width: Length::Share(1.0), height: Length::Share(1.0) }
+        pub header {
+            justify_content: Distribute::SpaceBetween,
+            align_items: Alignment::Center,
+            padding: 8,
+            gap: 6,
+            background: rgb(24, 30, 44),
+            border: Border { width: 1.0, colour: rgb(80, 120, 190) },
+            radius: 8.0,
+        }
+        pub keypad { columns: vec![Track::Fraction(1.0); 4], gap: 6 }
+        pub wide_btn { column: Placed::Span(2), padding: 8, background: rgb(40, 56, 84), radius: 6.0 }
+        pub mono { font: Font::Mono, font_size: 18, colour: Colour::WHITE, text_align: Align::Right }
+    }
+
+    fn sprite_style(x: f32) -> Style {
+        Style {
+            margin: Edges {
+                left: Length::Pixels(x),
+                top: Length::Pixels(40.0),
+                right: Length::Pixels(0.0),
+                bottom: Length::Pixels(0.0),
+            },
+            width: Length::Pixels(16.0),
+            height: Length::Pixels(16.0),
+            background: rgb(255, 220, 80),
+            radius: 8.0,
+            ..Style::default()
+        }
+    }
+
+    aethereal_ui::view! { RecipeScreen, ui,
+        Stack { style: root,
+            Column { style: header, show: self.visible,
+                Text { style: mono, text: self.label.clone() }
+                Grid { style: keypad,
+                    Button { style: wide_btn, click => self.press(1), Text { style: mono, "1" } }
+                }
+            }
+            Column { style: sprite_style(self.x) }
+        }
+    }
+
+    impl Controls for RecipeScreen {
+        const HOTKEYS: &'static [&'static str] = &["KeyW", "KeyS", "Space"];
+
+        fn key(&mut self, _: &mut Turn<'_, Self>, key: Key) -> Result<(), Fault> {
+            if key.code.as_str() == "Space" {
+                self.visible = !self.visible;
+            }
+            Ok(())
+        }
+    }
+
+    #[aethereal_ui::events]
+    impl RecipeScreen {
+        #[allow(clippy::unnecessary_wraps, reason = "ui event handler returns Result")]
+        fn press(&mut self, _: &mut Turn<'_, Self>, digit: u32) -> Result<(), Fault> {
+            self.label = Str::copy_str(&format!("{digit}"));
+            Ok(())
+        }
+    }
+
+    #[actor(parent = Anywhere, key = u64, with(aethereal_ui::screen))]
+    impl RecipeScreen {
+        fn begin(config: PinConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+            turn.subscribe::<Tick>();
+            let ui = Screen::begin(Target::of::<Interface>(config.frame), config.viewport, turn)?;
+            Ok(Self { ui, label: Str::from_static("0"), x: 0.0, visible: true })
+        }
+
+        #[on]
+        #[allow(clippy::unnecessary_wraps, reason = "actor handler returns Result")]
+        fn tick(&mut self, tick: Tick, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            self.x += f32::from(u16::try_from(tick.delta_nanos / 1_000_000).unwrap_or(0));
+            Ok(())
+        }
+
+        #[tell]
+        fn unpin(&mut self, _: Unpin, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            turn.close();
+            Ok(())
+        }
+    }
+
+    impl Upgrades for RecipeScreen {
+        fn upgrade(&self) -> Upgrade {
+            Upgrade::Now
+        }
+
+        fn take_over(old: Portable<Self>) -> Result<Self, TakeOverError> {
+            Ok(Self {
+                ui: old.form.ui?.ok_or_else(|| TakeOverError::missing("ui"))?,
+                label: old.form.label.ok().flatten().unwrap_or_else(|| Str::from_static("0")),
+                x: old.form.x.ok().flatten().unwrap_or(0.0),
+                visible: old.form.visible.ok().flatten().unwrap_or(true),
+            })
+        }
+    }
+
+    #[derive(Debug, PartialEq)]
+    #[allow(dead_code, reason = "compile-check guard for custom Widget + Draws::quad recipe")]
+    struct CanvasBox;
+
+    impl Widget for CanvasBox {
+        type State = Stateless;
+
+        fn arrange(&self) -> Arrange {
+            Arrange::Leaf
+        }
+
+        fn draw(&self, _: &Stateless, _: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
+            draws.quad(Quad {
+                rect: Rect2 { min: laid.content.min, max: laid.content.min + Vec2::new(10.0, 10.0) },
+                clip: laid.clip,
+                colour: Colour::WHITE,
+                border_width: 0.0,
+                border_colour: Colour::CLEAR,
+                radius: 0.0,
+                sample: Sample::Solid,
+            });
+        }
+    }
+}
