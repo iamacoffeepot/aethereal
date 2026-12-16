@@ -12,7 +12,7 @@ mod tests;
 
 /// The members of a call's input that name the file or folder it works on, in the order they are looked for.
 const TARGET_FIELDS: &[&str] =
-    &["path", "file_path", "filePath", "relative_path", "prefix", "root", "query", "revision", "actor"];
+    &["path", "file_path", "filePath", "relative_path", "crate_dir", "prefix", "root", "query", "revision", "actor"];
 
 /// A tool the desk says in its own words, by its name once its server's prefix is cut.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +33,7 @@ enum Known {
     RenderStats,
     ListResources,
     WaitForBuild,
+    DeployCrate,
 }
 
 impl Known {
@@ -55,6 +56,7 @@ impl Known {
             "render_stats" => Some(Self::RenderStats),
             "list_resources" => Some(Self::ListResources),
             "wait_for_build" => Some(Self::WaitForBuild),
+            "deploy_crate" => Some(Self::DeployCrate),
             _ => None,
         }
     }
@@ -77,6 +79,7 @@ impl Known {
             Self::ShowCommit => ("Inspecting", "Inspected"),
             Self::WaitForBuild => ("Waiting for", "Waited for"),
             Self::CaptureFrame => ("Capturing", "Captured"),
+            Self::DeployCrate => ("Deploying", "Deployed"),
         }
     }
 
@@ -100,7 +103,8 @@ impl Known {
                 | Self::ReadFileAt
                 | Self::EditFile
                 | Self::WriteFile
-                | Self::DiffTrees,
+                | Self::DiffTrees
+                | Self::DeployCrate,
                 false,
             ) => text!("{verb} {target}"),
             (Self::CommitLog, true) => text!("{verb} commit history"),
@@ -115,6 +119,7 @@ impl Known {
             (Self::RenderStats, _) => text!("{verb} render stats"),
             (Self::ListResources, _) => text!("{verb} resources"),
             (Self::WaitForBuild, _) => text!("{verb} build"),
+            (Self::DeployCrate, true) => text!("{verb} crate"),
         }
     }
 }

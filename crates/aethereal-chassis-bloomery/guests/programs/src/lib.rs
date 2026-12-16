@@ -17,6 +17,7 @@ extern crate std;
 mod board;
 mod branch;
 mod build;
+mod deploy;
 mod history;
 mod inspect;
 
@@ -29,6 +30,7 @@ pub use build::{
     BuildPublished, BuildQueued, BuildStatus, BuildStatusProgram, DeployTarget, PlanCrateGraph, PlanCrateGraphProgram,
     PublishBuild, PublishBuildProgram, RequestBuild, RequestBuildProgram, WaitForBuild, WaitForBuildProgram,
 };
+pub use deploy::{CrateDeployed, DeployCrate, DeployCrateProgram, DeployPin};
 pub use history::{
     CommitLogProgram, HistoryCommitLogInput, HistoryReadFileAtInput, HistoryShowCommitInput, ReadFileAtProgram,
     ShowCommitProgram,
@@ -51,6 +53,7 @@ aethereal_bloomery_program::bundle!(
     WaitForBuildProgram,
     BuildStatusProgram,
     PublishBuildProgram,
+    DeployCrateProgram,
     ListBranchesProgram,
     CreateBranchProgram,
     CommitWorkspaceProgram,
