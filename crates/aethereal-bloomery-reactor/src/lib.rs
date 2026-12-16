@@ -65,18 +65,19 @@ pub use exchange::{from_bare, to_bare};
 pub use fold::{Cursors, FoldError};
 #[cfg(feature = "host")]
 pub use host::{
-    Advance, Appending, Asking, AskingView, CompileReactorBundle, CompileViewBundle, CompiledReactorBundle,
-    CompiledViewBundle, Compiling, CompilingView, Deploy, DescribeReactorBundle, DescribeViewBundle, Fetching,
-    FetchingView, Heading, InPlaceReactionStep, LiveFold, LiveQuery, LiveSnapshot, LiveView, LoadViewSnapshot,
-    LoadingViewSnapshot, OpenedView, Outcome, PagingLog, PagingView, QueryView, Reaction, ReactionConfig,
-    ReactionFinished, ReactionLimits, ReactorBounds, ReactorBundleCode, ReactorBundleCompiled, ReactorBundleCompiler,
-    ReactorBundleCompilerConfig, ReactorBundleDescribed, ReactorCompiler, ReactorConfig, ReactorExecutionStep,
-    ReactorExecutor, ReactorNeed, ReactorSettings, Reactors, ReadingArtifact, Retire, SaveViewSnapshot,
-    SavingViewSnapshot, SnapshotLoading, SnapshotSaving, StartReaction, StoredViewSnapshot, SuspendedReaction,
-    SuspendedReactor, Swap, Unfit, Unfolded, Unheaded, Unput, ViewBundleCode, ViewBundleCompiled, ViewBundleCompiler,
-    ViewBundleCompilerConfig, ViewBundleDescribed, ViewCompiler, ViewConfig, ViewExecutor, ViewFailed, ViewFaulted,
-    ViewInstance, ViewLimits, ViewQueried, ViewReached, ViewRunner, ViewRunnerConfig, ViewSnapshotLoaded,
-    ViewSnapshotSaved, ViewSnapshotStore, ViewSnapshots, ViewSwapped, ViewWarmed, entry_fingerprint,
+    Advance, Appending, Asking, AskingView, CancelReaction, CompileReactorBundle, CompileViewBundle,
+    CompiledReactorBundle, CompiledViewBundle, Compiling, CompilingView, Deploy, DescribeReactorBundle,
+    DescribeViewBundle, Fetching, FetchingView, Heading, InPlaceReactionStep, LiveFold, LiveQuery, LiveSnapshot,
+    LiveView, LoadViewSnapshot, LoadingViewSnapshot, OpenedView, Outcome, PagingLog, PagingView, QueryView, Reaction,
+    ReactionConfig, ReactionFinished, ReactionLimits, ReactorBounds, ReactorBundleCode, ReactorBundleCompiled,
+    ReactorBundleCompiler, ReactorBundleCompilerConfig, ReactorBundleDescribed, ReactorCompiler, ReactorConfig,
+    ReactorExecutionStep, ReactorExecutor, ReactorNeed, ReactorSettings, Reactors, ReadingBatch, Retire,
+    SaveViewSnapshot, SavingViewSnapshot, SnapshotLoading, SnapshotSaving, StartReaction, StoredViewSnapshot,
+    SuspendedReaction, SuspendedReactor, Swap, Unfit, Unfolded, Unheaded, Unput, ViewBundleCode, ViewBundleCompiled,
+    ViewBundleCompiler, ViewBundleCompilerConfig, ViewBundleDescribed, ViewCompiler, ViewConfig, ViewExecutor,
+    ViewFailed, ViewFaulted, ViewInstance, ViewLimits, ViewQueried, ViewReached, ViewRunner, ViewRunnerConfig,
+    ViewSnapshotLoaded, ViewSnapshotSaved, ViewSnapshotStore, ViewSnapshots, ViewSwapped, ViewWarmed,
+    entry_fingerprint,
 };
 pub use manifest::{
     ManifestError, REACTOR_SECTION_NAME, ReactorBundleManifest, ReactorManifest, VIEW_SECTION_NAME, ViewBundleManifest,

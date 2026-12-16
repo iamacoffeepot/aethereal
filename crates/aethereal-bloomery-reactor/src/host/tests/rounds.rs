@@ -172,3 +172,60 @@ fn an_unanswered_compile_preserves_its_reason_in_view_and_reactor_faults() -> Re
 
     Ok(())
 }
+
+#[test]
+fn a_cancelled_blocking_reaction_unwinds_without_committing_on_stop() -> Result<(), Unheard> {
+    // Catches `Reaction` regressing to a sync actor or ignoring `Reactors::stop` (`turn.interrupt` + `CancelReaction`),
+    // which would let a queued blocking reaction execute and commit after shutdown began.
+    use aethereal_actor::Declared;
+    use aethereal_bloomery_journal::Vault;
+    use core::task::{Context, Poll, Waker};
+
+    assert!(Declared::of::<Reaction>().is_blocking());
+
+    let memory = Arc::new(Memory::default());
+    let mut harness = over(&memory, ReactorSettings::default())?;
+    deploy(&mut harness, &Deployment::default().reactor(SumNotes::NAME, &reactors_one()))?;
+    // Warm the compiled reactor bundle with one settled reaction so the second reaction spawns directly.
+    commit(&mut harness, &posting(&[1]))?;
+    settle(&mut harness);
+    assert_eq!(pongs(&mut harness)?.len(), 1);
+    let head_before = log(&mut harness)?.len();
+
+    // Queue a second reaction and step sync turns until its blocking turn is in flight, before pumping it.
+    commit(&mut harness, &posting(&[2]))?;
+    for _ in 0..32 {
+        harness.step();
+        if !Steps::engine(harness.host()).blocking_in_flight().is_empty() {
+            break;
+        }
+    }
+    assert!(
+        !Steps::engine(harness.host()).blocking_in_flight().is_empty(),
+        "the spawned blocking Reaction has a turn in flight"
+    );
+
+    // Quitting broadcasts `Stop`; `Reactors::stop` interrupts the blocking child before its turn executes.
+    Steps::engine(harness.host()).quit();
+    settle(&mut harness);
+    assert!(
+        Steps::engine(harness.host()).blocking_in_flight().is_empty(),
+        "no blocking reaction remains in flight after stop"
+    );
+    drop(harness);
+
+    // Verify from the persisted journal entries that only the `Posted` entry landed after `head_before`:
+    // neither a second `Pong` nor a spurious `ReactorFault` was committed by the cancelled reaction.
+    let mut reading = memory.read_entries(Seq::ZERO, 1_000);
+    let mut cx = Context::from_waker(Waker::noop());
+    let Poll::Ready(Ok(page)) = reading.as_mut().poll(&mut cx) else {
+        panic!("in-memory vault reads synchronously");
+    };
+    assert_eq!(
+        page.entries.len(),
+        head_before + 1,
+        "only the second Posted entry should be in the journal; cancelled reaction must commit nothing"
+    );
+
+    Ok(())
+}

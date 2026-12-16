@@ -30,8 +30,8 @@ pub use mail::{
     ViewBundleDescribed, ViewFaulted, ViewQueried, ViewReached, ViewSwapped, ViewWarmed,
 };
 pub use root::{
-    Appending, Asking, AskingView, Compiling, Fetching, Heading, Outcome, PagingLog, Reaction, ReactionConfig,
-    ReactionFinished, Reactors, ReadingArtifact, StartReaction, Unfolded, Unheaded, Unput, ViewFailed,
+    Appending, Asking, AskingView, CancelReaction, Compiling, Fetching, Heading, Outcome, PagingLog, Reaction,
+    ReactionConfig, ReactionFinished, Reactors, ReadingBatch, StartReaction, Unfolded, Unheaded, Unput, ViewFailed,
 };
 pub use runner::{
     CompilingView, FetchingView, LoadingViewSnapshot, PagingView, SavingViewSnapshot, ViewRunner, ViewRunnerConfig,

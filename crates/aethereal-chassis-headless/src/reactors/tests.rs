@@ -152,7 +152,7 @@ fn view_and_reactor_bundles_kept_compiled_load_in_fresh_executors_and_run_after_
     let Ok(code) = fresh_reactors.compile(Digest::of(&reactors), &reactors) else {
         panic!("the reactor bundle loads");
     };
-    let step = code.start(ping(Echo::NAME, 4), REACTION_LIMITS);
+    let step = code.start(ping(Echo::NAME, 4), REACTION_LIMITS, None);
     assert!(matches!(step, ReactorExecutionStep::Suspended { .. }), "the echo runs to its query, not {step:?}");
     assert_eq!(scratch.cached(), 2);
 }
@@ -236,10 +236,10 @@ fn a_reaction_suspends_at_its_query_and_resumes_to_its_batch_and_an_unknown_reac
     let Ok(code) = executor.compile(digest, &wasm) else {
         panic!("the reactor bundle compiles");
     };
-    let absent = code.start(ping(ReactorName::new("absent"), 1), REACTION_LIMITS);
+    let absent = code.start(ping(ReactorName::new("absent"), 1), REACTION_LIMITS, None);
     assert!(matches!(absent, ReactorExecutionStep::Fault { reason: ReactorFaultReason::UnknownReactor, .. }));
 
-    let step = code.start(ping(Echo::NAME, 4), REACTION_LIMITS);
+    let step = code.start(ping(Echo::NAME, 4), REACTION_LIMITS, None);
     let ReactorExecutionStep::Suspended { need: ReactorNeed::Query(calls), run } = step else {
         panic!("the echo queries the ledger, not {step:?}");
     };
@@ -251,7 +251,7 @@ fn a_reaction_suspends_at_its_query_and_resumes_to_its_batch_and_an_unknown_reac
         kind_id: KindId::of::<Totalled>(),
         payload: bare(&Totalled { total: 5, doubled: 0 }),
     };
-    let step = run.resume(&ReactorResume::Answers(vec![answer]));
+    let step = run.resume(&ReactorResume::Answers(vec![answer]), None);
     let ReactorExecutionStep::Done { batch } = step else {
         panic!("the echo finishes, not {step:?}");
     };
@@ -270,7 +270,7 @@ fn the_pool_holds_the_reactions_the_root_keeps_and_one_let_go_frees_its_instance
     let Ok(code) = executor.compile(digest, &wasm) else {
         panic!("the reactor bundle compiles");
     };
-    let start = || code.start(ping(Echo::NAME, 1), REACTION_LIMITS);
+    let start = || code.start(ping(Echo::NAME, 1), REACTION_LIMITS, None);
 
     // The pool holds two instances for a root of one reaction in flight: both are taken by these, suspended.
     let (first, second) = (start(), start());
@@ -432,4 +432,32 @@ fn futures_lite_block<F: Future>(future: F) -> F::Output {
         }
         thread::park();
     }
+}
+
+/// A cancellation hook already triggered before WebAssembly starts.
+struct AlreadyCancelled;
+
+impl aethereal_actor::Cancels for AlreadyCancelled {
+    fn is_cancelled(&self) -> bool {
+        true
+    }
+
+    fn on_cancel(&self, hook: Box<dyn FnOnce() + Send>) {
+        hook();
+    }
+}
+
+#[test]
+fn a_cancelled_reaction_unwinds_before_executing() {
+    // Catches `WasmReactorBundle::start` ignoring `cancel` or forgetting to arm its store's epoch before running.
+    let executor = reactor_executor(&ReactorSettings::default());
+    let wasm = reactors();
+    let Ok(code) = executor.compile(Digest::of(&wasm), &wasm) else {
+        panic!("the reactor bundle compiles");
+    };
+    let step = code.start(ping(Echo::NAME, 4), REACTION_LIMITS, Some(&AlreadyCancelled));
+    assert!(
+        matches!(step, ReactorExecutionStep::Fault { reason: ReactorFaultReason::Failed, .. }),
+        "expected cancelled fault, got {step:?}"
+    );
 }
