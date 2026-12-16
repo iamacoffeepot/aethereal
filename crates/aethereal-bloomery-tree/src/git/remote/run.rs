@@ -4,7 +4,8 @@ use super::GitRemoteError;
 use crate::{Commit, Tree};
 use aethereal_actor::Fault;
 use aethereal_bloomery_journal::{Blob, Ref};
-use aethereal_data::{EncodeError, Plain};
+use aethereal_data::{Digest, EncodeError, Plain};
+use alloc::vec::Vec;
 
 /// What a run keeps for the connect it asks of `Http`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -34,7 +35,7 @@ pub struct GitHeading;
 #[kind(name = "bloomery.tree.git.appending")]
 pub struct GitAppending;
 
-/// What a push keeps for an artifact it asks the journal to read: which, and as what.
+/// One artifact a push asks the journal to read: which, and as what.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.tree.git.reading")]
 pub enum GitReading {
@@ -44,6 +45,27 @@ pub enum GitReading {
     Tree(Ref<Tree>),
     /// A file of a tree pushed.
     Blob(Ref<Blob>),
+}
+
+impl GitReading {
+    /// The journal digest of the artifact this reading asks for.
+    #[must_use]
+    pub const fn digest(&self) -> Digest {
+        match self {
+            Self::Commit(reference) => reference.digest(),
+            Self::Tree(reference) => reference.digest(),
+            Self::Blob(reference) => reference.digest(),
+        }
+    }
+}
+
+/// What a push keeps for a batched read of artifacts: each requested artifact in the same order as
+/// `ReadArtifacts::digests`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.tree.git.reading_batch")]
+pub struct GitReadingBatch {
+    /// The artifacts requested in this batch, in request order.
+    pub items: Vec<GitReading>,
 }
 
 /// Why a step of a run stopped: the fetch or push failed, answered with why, or the run faulted.

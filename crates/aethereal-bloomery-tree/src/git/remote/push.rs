@@ -1,7 +1,8 @@
-//! `PushRun`: one push, from the journal's commits to the remote's report (ADR-0068, §5).
+//! `PushRun`: one push, from the journal's commits to the remote's report, running on a blocking actor off the step
+//! barrier with batched journal reads (ADR-0068, §5, ADR-0072).
 
 use super::root::{GitRemote, PushFinished};
-use super::run::{GitDialing, GitReading, GitRequesting, Halt};
+use super::run::{GitDialing, GitReading, GitReadingBatch, GitRequesting, Halt};
 use super::target::{check_reply, client_of, reply_of};
 use super::{GitRemoteError, PushGit, PushedGit};
 use crate::git::GitOid;
@@ -11,18 +12,23 @@ use crate::git::wire::{
     parse_receive_pack_response, parse_ref_advertisement,
 };
 use crate::{BlobWrite, Commit, CommitWrite, MemoryStore, Tree, TreeWrite, commit_range};
-use aethereal_actor::{ActorRef, Answered, Beginning, Fault, Turn, actor, path};
+use aethereal_actor::{ActorRef, Answered, Beginning, BlockingTurn, Fault, actor, path};
 use aethereal_bloomery_journal::framing::BYTES_PER_WRITTEN;
-use aethereal_bloomery_journal::{ArtifactRead, Blob, Journal, ReadArtifact, Ref};
+use aethereal_bloomery_journal::{ArtifactRead, ArtifactsRead, Blob, Journal, ReadArtifacts, Ref};
 use aethereal_data::{Bound, Budget, Digest, Kind, KindId, Plain, Str, from_bytes, text};
 use aethereal_http::{Client, Connect, Connected, Fetched, Http};
 use aethereal_tcp::Shut;
-use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::vec::Vec;
 use core::mem;
 
 /// The capability a remote advertises when it reports each ref's status after a push.
 const REPORT_STATUS: &str = "report-status";
+/// Maximum number of artifact digests requested in one batched `Journal::ReadArtifacts` ask.
+const MOST_ARTIFACT_BATCH: usize = 64;
+/// Maximum number of batched `Journal::ReadArtifacts` asks kept in flight at once, staying safely within
+/// `MOST_BLOCKING_INBOX` (ADR-0072).
+const MOST_CONCURRENT_BATCHES: u32 = 4;
 
 /// What a [`PushRun`] is made from: its key beneath the root, and the push.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -34,16 +40,28 @@ pub struct PushRunConfig {
     pub push: PushGit,
 }
 
-/// What a push has read of the journal: each artifact asked for once, and what has come of it.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Plain)]
+/// What a push has read of the journal: each artifact asked for once in bounded batches, and what has come of it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Bound)]
 struct Read {
-    /// The digest of each artifact asked for.
+    /// The digest of each artifact queued or asked for.
     asked: BTreeSet<Digest>,
-    /// How many reads are unanswered.
-    waiting: u32,
+    /// Artifacts queued for the next `ReadArtifacts` batch.
+    pending: VecDeque<GitReading>,
+    /// Number of batched `ReadArtifacts` asks currently unanswered.
+    batches_in_flight: u32,
     commits: BTreeMap<Ref<Commit>, Commit>,
     trees: BTreeMap<Ref<Tree>, Tree>,
     blobs: BTreeMap<Ref<Blob>, Blob>,
+}
+
+impl Read {
+    /// Whether any batched read is still queued or in flight.
+    fn is_busy(&self) -> bool {
+        let in_flight = self.batches_in_flight > 0;
+        let queued = !self.pending.is_empty();
+
+        in_flight || queued
+    }
 }
 
 /// The pack a push sends, and the name Git gives its tip.
@@ -70,9 +88,9 @@ enum Phase {
     Done,
 }
 
-/// One push beneath [`GitRemote`] (ADR-0068, §5): it reads the commits to push, their trees, and their blobs from the
-/// journal, each once, writes them as one pack, reads the remote's advertisement and posts the pack on one
-/// connection, and tells the root what the remote reported.
+/// One push beneath [`GitRemote`] (ADR-0068, §5, ADR-0072): a blocking child that reads the commits to push, their
+/// trees, and their blobs from the journal in bounded batches, encodes them as one pack off the step barrier, reads
+/// the remote's advertisement and posts the pack on one connection, and tells the root what the remote reported.
 #[derive(Bound)]
 #[kind(name = "bloomery.tree.git.push_run")]
 pub struct PushRun {
@@ -81,30 +99,32 @@ pub struct PushRun {
     phase: Phase,
 }
 
-#[actor(key = u64, parent = GitRemote, depends(Http, Journal))]
+#[actor(blocking, key = u64, parent = GitRemote, depends(Http, Journal))]
 impl PushRun {
     /// Asks the journal for the tip.
     fn begin(config: PushRunConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         let PushRunConfig { key, push } = config;
+        let tip = GitReading::Commit(push.tip);
         let mut read = Read::default();
-        read.asked.insert(push.tip.digest());
-        read.waiting = 1;
-        turn.to(path::<Journal>(())).ask(&ReadArtifact { digest: push.tip.digest() }, &GitReading::Commit(push.tip))?;
+        read.asked.insert(tip.digest());
+        read.batches_in_flight = 1;
+        turn.to(path::<Journal>(()))
+            .ask(&ReadArtifacts { digests: Vec::from([tip.digest()]) }, &GitReadingBatch { items: Vec::from([tip]) })?;
 
         Ok(Self { key, push, phase: Phase::History(read) })
     }
 
-    /// The journal answered a read: what it cites is read in turn, and once every read is answered, the trees of
-    /// the commits pushed are read, or the pack written and the remote dialed.
+    /// The journal answered a batched read: what it cites is queued in turn, and once every read is answered, the
+    /// trees of the commits pushed are read, or the pack written and the remote dialed.
     #[answer]
     fn read(
         &mut self,
-        (answered, reading): (Answered<ArtifactRead>, GitReading),
-        turn: &mut Turn<'_, Self>,
+        (answered, batch): (Answered<ArtifactsRead>, GitReadingBatch),
+        turn: &mut BlockingTurn<'_, Self>,
     ) -> Result<(), Fault> {
         let stepped = match mem::replace(&mut self.phase, Phase::Done) {
-            Phase::History(read) => self.history(read, reading, answered, turn),
-            Phase::Contents(read) => self.contents(read, reading, answered, turn),
+            Phase::History(read) => self.history(read, batch, answered, turn),
+            Phase::Contents(read) => self.contents(read, batch, answered, turn),
             phase => Ok(phase),
         };
 
@@ -116,7 +136,7 @@ impl PushRun {
     fn connected(
         &mut self,
         (answered, GitDialing): (Answered<Connected>, GitDialing),
-        turn: &mut Turn<'_, Self>,
+        turn: &mut BlockingTurn<'_, Self>,
     ) -> Result<(), Fault> {
         let Phase::Dialing(exported) = mem::replace(&mut self.phase, Phase::Done) else {
             return Ok(());
@@ -137,7 +157,7 @@ impl PushRun {
     fn fetched(
         &mut self,
         (answered, GitRequesting): (Answered<Fetched>, GitRequesting),
-        turn: &mut Turn<'_, Self>,
+        turn: &mut BlockingTurn<'_, Self>,
     ) -> Result<(), Fault> {
         match mem::replace(&mut self.phase, Phase::Done) {
             Phase::Advertising { client, exported } => {
@@ -166,32 +186,36 @@ impl PushRun {
 }
 
 impl PushRun {
-    /// A commit of the history read: its parents are read in turn, and once every commit is, the trees of those the
-    /// push sends.
+    /// Commits of the history read: their parents are queued in turn, and once every commit is read, the trees of
+    /// those the push sends.
     fn history(
         &self,
         mut read: Read,
-        reading: GitReading,
-        answered: Answered<ArtifactRead>,
-        turn: &mut Turn<'_, Self>,
+        batch: GitReadingBatch,
+        answered: Answered<ArtifactsRead>,
+        turn: &mut BlockingTurn<'_, Self>,
     ) -> Result<Phase, Halt> {
-        read.waiting -= 1;
-        if let GitReading::Commit(reference) = reading {
-            let commit: Commit = artifact(reference.digest(), answered, turn)?;
-            for parent in &commit.parents {
-                ask(&mut read, parent.digest(), GitReading::Commit(*parent), turn)?;
+        read.batches_in_flight = read.batches_in_flight.saturating_sub(1);
+        let pairs = unpack_batch(batch.items, answered)?;
+        for (reading, item) in pairs {
+            if let GitReading::Commit(reference) = reading {
+                let commit: Commit = artifact_item(reference.digest(), item, turn)?;
+                for parent in &commit.parents {
+                    enqueue(&mut read, GitReading::Commit(*parent));
+                }
+                read.commits.insert(reference, commit);
             }
-            read.commits.insert(reference, commit);
         }
+        pump_reads(&mut read, turn)?;
 
-        if read.waiting > 0 {
+        if read.is_busy() {
             return Ok(Phase::History(read));
         }
         self.read_contents(read, turn)
     }
 
     /// Asks for the tree of each commit the push sends: those of the tip's history that the base's does not hold.
-    fn read_contents(&self, mut read: Read, turn: &mut Turn<'_, Self>) -> Result<Phase, Halt> {
+    fn read_contents(&self, mut read: Read, turn: &mut BlockingTurn<'_, Self>) -> Result<Phase, Halt> {
         let mut store = MemoryStore::new();
         for commit in read.commits.values() {
             store.write_commit(commit).map_err(|error| GitRemoteError::Convert { detail: text!("{error}") })?;
@@ -201,52 +225,57 @@ impl PushRun {
         let trees: Vec<Ref<Tree>> =
             range.iter().filter_map(|commit| read.commits.get(commit)).map(|commit| commit.tree).collect();
         for tree in trees {
-            ask(&mut read, tree.digest(), GitReading::Tree(tree), turn)?;
+            enqueue(&mut read, GitReading::Tree(tree));
         }
+        pump_reads(&mut read, turn)?;
 
-        if read.waiting > 0 {
+        if read.is_busy() {
             return Ok(Phase::Contents(read));
         }
         self.export(&read, turn)
     }
 
-    /// A tree or blob read: what a tree holds is read in turn, and once everything is, the pack is written.
+    /// Trees and blobs read: what each tree holds is queued in turn, and once everything is read, the pack is written.
     fn contents(
         &self,
         mut read: Read,
-        reading: GitReading,
-        answered: Answered<ArtifactRead>,
-        turn: &mut Turn<'_, Self>,
+        batch: GitReadingBatch,
+        answered: Answered<ArtifactsRead>,
+        turn: &mut BlockingTurn<'_, Self>,
     ) -> Result<Phase, Halt> {
-        read.waiting -= 1;
-        match reading {
-            GitReading::Tree(reference) => {
-                let tree: Tree = artifact(reference.digest(), answered, turn)?;
-                for node in tree.entries.values() {
-                    if let Some(subtree) = node.directory() {
-                        ask(&mut read, subtree.digest(), GitReading::Tree(subtree), turn)?;
+        read.batches_in_flight = read.batches_in_flight.saturating_sub(1);
+        let pairs = unpack_batch(batch.items, answered)?;
+        for (reading, item) in pairs {
+            match reading {
+                GitReading::Tree(reference) => {
+                    let tree: Tree = artifact_item(reference.digest(), item, turn)?;
+                    for node in tree.entries.values() {
+                        if let Some(subtree) = node.directory() {
+                            enqueue(&mut read, GitReading::Tree(subtree));
+                        }
+                        if let Some(blob) = node.blob() {
+                            enqueue(&mut read, GitReading::Blob(blob));
+                        }
                     }
-                    if let Some(blob) = node.blob() {
-                        ask(&mut read, blob.digest(), GitReading::Blob(blob), turn)?;
-                    }
+                    read.trees.insert(reference, tree);
                 }
-                read.trees.insert(reference, tree);
+                GitReading::Blob(reference) => {
+                    let blob: Blob = artifact_item(reference.digest(), item, turn)?;
+                    read.blobs.insert(reference, blob);
+                }
+                GitReading::Commit(_) => {}
             }
-            GitReading::Blob(reference) => {
-                let blob: Blob = artifact(reference.digest(), answered, turn)?;
-                read.blobs.insert(reference, blob);
-            }
-            GitReading::Commit(_) => {}
         }
+        pump_reads(&mut read, turn)?;
 
-        if read.waiting > 0 {
+        if read.is_busy() {
             return Ok(Phase::Contents(read));
         }
         self.export(&read, turn)
     }
 
     /// Writes the pack of the commits pushed from what was read, and dials the remote.
-    fn export(&self, read: &Read, turn: &mut Turn<'_, Self>) -> Result<Phase, Halt> {
+    fn export(&self, read: &Read, turn: &mut BlockingTurn<'_, Self>) -> Result<Phase, Halt> {
         let convert = |error: crate::MemoryError| GitRemoteError::Convert { detail: text!("{error}") };
         let mut store = MemoryStore::new();
         for commit in read.commits.values() {
@@ -271,7 +300,7 @@ impl PushRun {
         &self,
         client: ActorRef<Client>,
         exported: Exported,
-        turn: &mut Turn<'_, Self>,
+        turn: &mut BlockingTurn<'_, Self>,
     ) -> Result<Phase, Halt> {
         let body = turn.put(Vec::new()).map_err(|_| GitRemoteError::NoRoom)?;
         turn.to(client).ask(&self.push.remote.advertisement(Service::ReceivePack, body), &GitRequesting)?;
@@ -286,7 +315,7 @@ impl PushRun {
         client: ActorRef<Client>,
         exported: Exported,
         answered: Answered<Fetched>,
-        turn: &mut Turn<'_, Self>,
+        turn: &mut BlockingTurn<'_, Self>,
     ) -> Result<Phase, Halt> {
         let reply = reply_of(answered)?;
         check_reply(&reply, Service::ReceivePack.advertisement_content_type())?;
@@ -303,7 +332,8 @@ impl PushRun {
         let expected = self.push.git_base_oid.unwrap_or(GitOid::ZERO);
 
         // Unless forced, the push moves the ref only from the base it was built on, as a fast-forward does.
-        if !self.push.force && old_oid != expected {
+        let non_fast_forward = !self.push.force && old_oid != expected;
+        if non_fast_forward {
             return Err(Halt::Failed(GitRemoteError::NonFastForward {
                 remote_ref: self.push.remote_ref.clone(),
                 expected,
@@ -328,7 +358,12 @@ impl PushRun {
     }
 
     /// Reads the remote's report `answered` holds: the push is done when the pack was unpacked and the ref moved.
-    fn report(&self, side_band: bool, answered: Answered<Fetched>, turn: &mut Turn<'_, Self>) -> Result<(), Halt> {
+    fn report(
+        &self,
+        side_band: bool,
+        answered: Answered<Fetched>,
+        turn: &mut BlockingTurn<'_, Self>,
+    ) -> Result<(), Halt> {
         let reply = reply_of(answered)?;
         check_reply(&reply, Service::ReceivePack.result_content_type())?;
         let ReportStatus { unpack, refs, .. } = parse_receive_pack_response(turn.read(&reply.body), side_band)
@@ -349,7 +384,7 @@ impl PushRun {
     }
 
     /// Goes on to the phase a step came to, or tells the root why the push failed.
-    fn step(&mut self, stepped: Result<Phase, Halt>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn step(&mut self, stepped: Result<Phase, Halt>, turn: &mut BlockingTurn<'_, Self>) -> Result<(), Fault> {
         match stepped {
             Ok(Phase::Done) => Ok(()),
             Ok(phase) => {
@@ -362,7 +397,7 @@ impl PushRun {
     }
 
     /// Tells the root what the push came to, and closes.
-    fn finish(&mut self, outcome: PushedGit, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn finish(&mut self, outcome: PushedGit, turn: &mut BlockingTurn<'_, Self>) -> Result<(), Fault> {
         self.phase = Phase::Done;
         turn.to(turn.parent()).send(&PushFinished { key: self.key, outcome })?;
         turn.close();
@@ -371,29 +406,61 @@ impl PushRun {
     }
 }
 
-/// Asks the journal for the artifact `digest` names, as `reading` says, unless it has been asked for.
-fn ask(read: &mut Read, digest: Digest, reading: GitReading, turn: &mut Turn<'_, PushRun>) -> Result<(), Halt> {
-    if read.asked.insert(digest) {
-        turn.to(path::<Journal>(())).ask(&ReadArtifact { digest }, &reading)?;
-        read.waiting += 1;
+/// Queues `reading` for the next batched read unless its digest has already been queued or asked.
+fn enqueue(read: &mut Read, reading: GitReading) {
+    if read.asked.insert(reading.digest()) {
+        read.pending.push_back(reading);
+    }
+}
+
+/// Sends up to [`MOST_CONCURRENT_BATCHES`] batched `Journal::ReadArtifacts` asks from `read.pending`.
+fn pump_reads(read: &mut Read, turn: &mut BlockingTurn<'_, PushRun>) -> Result<(), Halt> {
+    while read.batches_in_flight < MOST_CONCURRENT_BATCHES {
+        if read.pending.is_empty() {
+            break;
+        }
+        let count = read.pending.len().min(MOST_ARTIFACT_BATCH);
+        let items: Vec<GitReading> = read.pending.drain(..count).collect();
+        let digests: Vec<Digest> = items.iter().map(GitReading::digest).collect();
+        turn.to(path::<Journal>(())).ask(&ReadArtifacts { digests }, &GitReadingBatch { items })?;
+        read.batches_in_flight = read.batches_in_flight.saturating_add(1);
     }
 
     Ok(())
 }
 
-/// The artifact of kind `K` the read of `digest` answered: refused when the journal keeps none, keeps it as another
-/// kind, or in bytes that do not read as one.
-fn artifact<K: Kind + Plain>(
+/// Pairs each requested [`GitReading`] with its corresponding [`ArtifactRead`] from a batched journal answer.
+fn unpack_batch(
+    requested: Vec<GitReading>,
+    answered: Answered<ArtifactsRead>,
+) -> Result<Vec<(GitReading, ArtifactRead)>, GitRemoteError> {
+    let first_digest = requested.first().map_or_else(|| Digest::of(&[]), GitReading::digest);
+    let answers = match answered {
+        Answered::Yes(ArtifactsRead::Read { items }) => items,
+        Answered::Yes(ArtifactsRead::Failed) => {
+            return Err(GitRemoteError::ArtifactUnreadable { digest: first_digest });
+        }
+        Answered::No(_) => return Err(GitRemoteError::JournalUnanswered),
+    };
+    if answers.len() != requested.len() {
+        return Err(GitRemoteError::ArtifactUnreadable { digest: first_digest });
+    }
+
+    Ok(requested.into_iter().zip(answers).collect())
+}
+
+/// The artifact of kind `K` read for `digest`: refused when the journal keeps none, keeps it as another kind, or in
+/// bytes that do not read as one.
+fn artifact_item<K: Kind + Plain>(
     digest: Digest,
-    answered: Answered<ArtifactRead>,
-    turn: &Turn<'_, PushRun>,
+    item: ArtifactRead,
+    turn: &BlockingTurn<'_, PushRun>,
 ) -> Result<K, GitRemoteError> {
     let unreadable = GitRemoteError::ArtifactUnreadable { digest };
-    let (kind_key, kind_id, payload) = match answered {
-        Answered::Yes(ArtifactRead::Found { kind_key, kind_id, payload }) => (kind_key, kind_id, payload),
-        Answered::Yes(ArtifactRead::Missing) => return Err(GitRemoteError::ArtifactMissing { digest }),
-        Answered::Yes(ArtifactRead::Corrupt | ArtifactRead::Failed) => return Err(unreadable),
-        Answered::No(_) => return Err(GitRemoteError::JournalUnanswered),
+    let (kind_key, kind_id, payload) = match item {
+        ArtifactRead::Found { kind_key, kind_id, payload } => (kind_key, kind_id, payload),
+        ArtifactRead::Missing => return Err(GitRemoteError::ArtifactMissing { digest }),
+        ArtifactRead::Corrupt | ArtifactRead::Failed => return Err(unreadable),
     };
 
     let is_key = kind_key == K::KEY;
