@@ -1,5 +1,5 @@
-//! The driver follows the log: its memo and its builds' progress folded from every entry, and each build requested
-//! past the history queued.
+//! Following the journal: reading history up to startup, recording unfinished builds as failed, and queueing live
+//! build requests.
 
 use super::base::BaseCache;
 use super::record::{Commit, queue};
@@ -8,19 +8,19 @@ use super::warm::WarmState;
 use super::{Active, Booting, BuildDriver, Following, Page, Paging, Queued};
 use crate::host::{BuildDriverSettings, Unfit};
 use crate::{BuildFailed, BuildMemo, BuildProgress, BuildRequested, unpack};
-use aethereal_actor::{Answered, Beginning, Fault, Level, Turn, path};
+use aethereal_actor::{Answered, Beginning, BlockingTurn, Fault, Level, path};
 use aethereal_bloomery_journal::{
     Advanced, Batch, Cause, EntriesRead, Entry, GetHead, HeadIs, Journal, Lane, Listen, ReadEntries, Seq,
 };
-use aethereal_data::text;
+use aethereal_data::{Plain, text};
 use std::collections::VecDeque;
 use std::vec::Vec;
 
-/// The most entries the driver asks for in one read of the log.
+/// How many entries a page of the log asks for.
 const PAGE_ENTRIES: u32 = 256;
 
 /// Why the driver stopped: an entry of the log claims a build's kind and does not read as one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, aethereal_data::Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.build.unfolded")]
 pub struct Unfolded {
     /// The entry's position.
@@ -57,7 +57,7 @@ impl BuildDriver {
     pub(super) fn handle_head_is(
         &mut self,
         (answered, Booting): (Answered<HeadIs>, Booting),
-        turn: &mut Turn<'_, Self>,
+        turn: &mut BlockingTurn<'_, Self>,
     ) -> Result<(), Fault> {
         let Answered::Yes(HeadIs { head }) = answered else {
             turn.log(Level::Error, format_args!("the journal did not answer its head: {answered:?}"));
@@ -73,7 +73,7 @@ impl BuildDriver {
     pub(super) fn handle_advanced(
         &mut self,
         Advanced { head }: Advanced,
-        turn: &mut Turn<'_, Self>,
+        turn: &mut BlockingTurn<'_, Self>,
     ) -> Result<(), Fault> {
         self.lane.advanced(head);
 
@@ -84,7 +84,7 @@ impl BuildDriver {
     pub(super) fn handle_paged(
         &mut self,
         (answered, Paging): (Answered<EntriesRead>, Paging),
-        turn: &mut Turn<'_, Self>,
+        turn: &mut BlockingTurn<'_, Self>,
     ) -> Result<(), Fault> {
         self.page = Page::Idle;
         let Answered::Yes(EntriesRead::Read { entries, head }) = answered else {
@@ -106,7 +106,7 @@ impl BuildDriver {
     }
 
     /// Folds `entry` into the memo and the builds' progress, and queues the build it requests once live.
-    fn fold(&mut self, entry: &Entry, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn fold(&mut self, entry: &Entry, turn: &mut BlockingTurn<'_, Self>) -> Result<(), Fault> {
         let folded = self.memo.fold(entry).and_then(|()| self.progress.fold(entry));
         if let Err(error) = folded {
             turn.log(Level::Error, format_args!("the build driver cannot fold entry {:?}: {error}", entry.seq));
@@ -114,14 +114,13 @@ impl BuildDriver {
         }
 
         let toolchain_moved = self.observe_toolchain_head(entry);
-        if self.following == Following::Live && toolchain_moved {
+        let is_live = self.following == Following::Live;
+        if is_live && toolchain_moved {
             self.maybe_warm_toolchain(turn)?;
         }
 
         // A build is recorded by the position of its request, so the entry requested one when it is recorded there.
-        if self.following == Following::Live
-            && let Some(record) = self.progress.build(entry.seq)
-        {
+        if is_live && let Some(record) = self.progress.build(entry.seq) {
             self.queue.push_back(Queued { build: entry.seq, request: record.request.clone() });
             self.start_next(turn)?;
         }
@@ -130,10 +129,11 @@ impl BuildDriver {
     }
 
     /// Asks for the next page of the log when none is out and the log is ahead.
-    pub(super) fn follow(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub(super) fn follow(&mut self, turn: &mut BlockingTurn<'_, Self>) -> Result<(), Fault> {
         let is_started = self.following != Following::Booting;
         let is_behind = self.cursor < self.lane.head();
-        if is_started && is_behind && self.page == Page::Idle {
+        let is_idle = self.page == Page::Idle;
+        if is_started && is_behind && is_idle {
             turn.to(path::<Journal>(())).ask(&ReadEntries { since: self.cursor, limit: PAGE_ENTRIES }, &Paging)?;
             self.page = Page::Asked;
         }
@@ -143,7 +143,7 @@ impl BuildDriver {
 
     /// Once the history is read, records each build it leaves unfinished as failed: the engine stopped as it ran, and
     /// a build is begun only by the driver that saw it requested.
-    fn caught_up(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn caught_up(&mut self, turn: &mut BlockingTurn<'_, Self>) -> Result<(), Fault> {
         let Following::CatchingUp { startup } = self.following else {
             return Ok(());
         };

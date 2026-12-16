@@ -3,14 +3,16 @@
 //! the journal into [`ToolchainCache`](super::toolchain::ToolchainCache) and tells [`Wasi`] to compile or load each
 //! module in the background, so the first build avoids cold journal reads, hashing, and Cranelift compilation.
 
+use super::gather::unpack_batch;
 use super::{BuildDriver, Fetching};
 use crate::{Programs, SabiToolchain, unpack};
-use aethereal_actor::{Answered, Fault, Level, Turn, path};
-use aethereal_bloomery_journal::{ArtifactRead, Blob, Entry, HeadMoved, Journal, ReadArtifact, Symbol};
+use aethereal_actor::{Answered, BlockingTurn, Fault, Level, path};
+use aethereal_bloomery_journal::{ArtifactsRead, Blob, Entry, HeadMoved, Journal, ReadArtifacts, Symbol};
 use aethereal_data::{Budget, Digest, Kind, KindId, Plain, from_bytes};
 use aethereal_wasi::{WarmWasi, Wasi};
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem;
+use std::vec;
 use std::vec::Vec;
 
 /// The journal head naming the active [`SabiToolchain`] (matches `aethereal_bloomery_views::SABI_TOOLCHAIN`).
@@ -26,7 +28,7 @@ pub(super) enum WarmState {
     /// Reading the [`SabiToolchain`] artifact at `toolchain`.
     ReadingToolchain { toolchain: Digest },
     /// Reading the three program `.wasm` blobs named by `named`.
-    ReadingPrograms { toolchain: Digest, named: SabiToolchain, blobs: BTreeMap<Digest, Vec<u8>> },
+    ReadingPrograms { toolchain: Digest, named: SabiToolchain },
 }
 
 impl WarmState {
@@ -66,27 +68,30 @@ impl BuildDriver {
     }
 
     /// Starts pre-loading and pre-warming [`Self::latest_toolchain`] when it is not already cached or in flight.
-    pub(super) fn maybe_warm_toolchain(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub(super) fn maybe_warm_toolchain(&mut self, turn: &mut BlockingTurn<'_, Self>) -> Result<(), Fault> {
         let Some(toolchain) = self.latest_toolchain else {
             return Ok(());
         };
-        if self.toolchain.programs(toolchain).is_some() || self.warming.is_warming(toolchain) {
+        let cached = self.toolchain.programs(toolchain).is_some();
+        let warming = self.warming.is_warming(toolchain);
+        if cached || warming {
             return Ok(());
         }
         self.warming = WarmState::ReadingToolchain { toolchain };
+        let digests = vec![toolchain];
         turn.to(path::<Journal>(()))
-            .ask(&ReadArtifact { digest: toolchain }, &Fetching::Warm { toolchain, digest: toolchain })?;
+            .ask(&ReadArtifacts { digests: digests.clone() }, &Fetching::Warm { toolchain, digests })?;
 
         Ok(())
     }
 
-    /// Handles one artifact read for background toolchain pre-warming.
+    /// Handles one batched artifact read for background toolchain pre-warming.
     pub(super) fn handle_warmed(
         &mut self,
-        answered: Answered<ArtifactRead>,
+        answered: Answered<ArtifactsRead>,
         toolchain: Digest,
-        digest: Digest,
-        turn: &mut Turn<'_, Self>,
+        digests: Vec<Digest>,
+        turn: &mut BlockingTurn<'_, Self>,
     ) -> Result<(), Fault> {
         if !self.warming.is_warming(toolchain) {
             return Ok(());
@@ -95,25 +100,10 @@ impl BuildDriver {
             self.warming = WarmState::Idle;
             return Ok(());
         }
-        let (kind_id, payload) = match answered {
-            Answered::Yes(ArtifactRead::Found { kind_id, payload, .. }) => (kind_id, turn.read(&payload).to_vec()),
-            Answered::Yes(ArtifactRead::Missing) => {
-                turn.log(Level::Warn, format_args!("toolchain pre-warm artifact {digest} is missing"));
-                self.warming = WarmState::Idle;
-                return Ok(());
-            }
-            Answered::Yes(ArtifactRead::Corrupt) => {
-                turn.log(Level::Warn, format_args!("toolchain pre-warm artifact {digest} is corrupt"));
-                self.warming = WarmState::Idle;
-                return Ok(());
-            }
-            Answered::Yes(ArtifactRead::Failed) => {
-                turn.log(Level::Warn, format_args!("toolchain pre-warm read {digest} failed"));
-                self.warming = WarmState::Idle;
-                return Ok(());
-            }
-            Answered::No(unanswered) => {
-                turn.log(Level::Warn, format_args!("toolchain pre-warm read {digest} unanswered: {unanswered:?}"));
+        let found = match unpack_batch(answered, digests, turn) {
+            Ok(found) => found,
+            Err(detail) => {
+                turn.log(Level::Warn, format_args!("toolchain pre-warm read failed: {detail}"));
                 self.warming = WarmState::Idle;
                 return Ok(());
             }
@@ -122,43 +112,44 @@ impl BuildDriver {
         match mem::take(&mut self.warming) {
             WarmState::Idle => Ok(()),
             WarmState::ReadingToolchain { toolchain } => {
-                if digest != toolchain || kind_id != KindId::of::<SabiToolchain>() {
+                let Some((digest, artifact)) = found.into_iter().next() else {
+                    return Ok(());
+                };
+                let wrong_digest = digest != toolchain;
+                let wrong_kind = artifact.kind_id != KindId::of::<SabiToolchain>();
+                if wrong_digest || wrong_kind {
                     turn.log(
                         Level::Warn,
                         format_args!("toolchain pre-warm artifact {toolchain} is not a SabiToolchain"),
                     );
                     return Ok(());
                 }
-                let Ok(named) = unpack::<SabiToolchain>(&payload) else {
+                let Ok(named) = unpack::<SabiToolchain>(&artifact.payload) else {
                     turn.log(Level::Warn, format_args!("toolchain pre-warm artifact {toolchain} did not decode"));
                     return Ok(());
                 };
-                let unique: BTreeSet<Digest> =
-                    [named.analyse.digest(), named.emit.digest(), named.link.digest()].into();
-                self.warming = WarmState::ReadingPrograms { toolchain, named, blobs: BTreeMap::new() };
-                for program_digest in unique {
-                    turn.to(path::<Journal>(())).ask(
-                        &ReadArtifact { digest: program_digest },
-                        &Fetching::Warm { toolchain, digest: program_digest },
-                    )?;
-                }
+                let unique: Vec<Digest> =
+                    BTreeSet::from([named.analyse.digest(), named.emit.digest(), named.link.digest()])
+                        .into_iter()
+                        .collect();
+                self.warming = WarmState::ReadingPrograms { toolchain, named };
+                turn.to(path::<Journal>(()))
+                    .ask(&ReadArtifacts { digests: unique.clone() }, &Fetching::Warm { toolchain, digests: unique })?;
+
                 Ok(())
             }
-            WarmState::ReadingPrograms { toolchain, named, mut blobs } => {
-                if kind_id != KindId::of::<Blob>() {
-                    turn.log(Level::Warn, format_args!("toolchain pre-warm program {digest} is not a Blob"));
-                    return Ok(());
-                }
-                let Ok(Blob(bytes)) = unpack::<Blob>(&payload) else {
-                    turn.log(Level::Warn, format_args!("toolchain pre-warm program {digest} did not decode"));
-                    return Ok(());
-                };
-                blobs.insert(digest, bytes);
-
-                let needed = [named.analyse.digest(), named.emit.digest(), named.link.digest()];
-                if !needed.iter().all(|program_digest| blobs.contains_key(program_digest)) {
-                    self.warming = WarmState::ReadingPrograms { toolchain, named, blobs };
-                    return Ok(());
+            WarmState::ReadingPrograms { toolchain, named } => {
+                let mut blobs = BTreeMap::new();
+                for (digest, artifact) in found {
+                    if artifact.kind_id != KindId::of::<Blob>() {
+                        turn.log(Level::Warn, format_args!("toolchain pre-warm program {digest} is not a Blob"));
+                        return Ok(());
+                    }
+                    let Ok(Blob(bytes)) = unpack::<Blob>(&artifact.payload) else {
+                        turn.log(Level::Warn, format_args!("toolchain pre-warm program {digest} did not decode"));
+                        return Ok(());
+                    };
+                    blobs.insert(digest, bytes);
                 }
 
                 let Some(analyse) = blobs.get(&named.analyse.digest()).cloned() else {

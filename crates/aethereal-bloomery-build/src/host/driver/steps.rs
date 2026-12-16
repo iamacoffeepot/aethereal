@@ -2,12 +2,12 @@
 //! through the WASI root, laid out with exactly its input's closure.
 
 use super::base::BaseCache;
+use super::gather::pump_fetches;
 use super::record::queue;
-use super::{Active, BuildDriver, Building, Fetching, Purpose, Ran, Running};
+use super::{Active, BuildDriver, Building, Purpose, Ran, Running};
 use crate::sabi::{Unready, accept};
 use crate::{BuildMemo, BuildStage, Outcome, StepKey};
-use aethereal_actor::{Answered, Bytes, Fault, Level, Turn, path};
-use aethereal_bloomery_journal::{Journal, ReadArtifact};
+use aethereal_actor::{Answered, BlockingTurn, Bytes, Fault, Level, path};
 use aethereal_data::{Digest, Str, text};
 use aethereal_wasi::{RunWasi, StoreEntry, Wasi, WasiRan};
 use sabi_contracts::{AnalyseResult, EmitResult, Kind, LinkResult, Tag};
@@ -37,9 +37,9 @@ enum Prepared {
 }
 
 impl BuildDriver {
-    /// Goes on with the active build as far as it can: what its plan has taken recorded, what it needs read asked for,
-    /// each step it handed out taken from the memo or run, and its end recorded once it has one.
-    pub(super) fn pump(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    /// Goes on with the active build as far as it can: what its plan has taken recorded, what it needs read asked for
+    /// in bounded batches, each step it handed out taken from the memo or run, and its end recorded once it has one.
+    pub(super) fn pump(&mut self, turn: &mut BlockingTurn<'_, Self>) -> Result<(), Fault> {
         let Active::Building(building) = &mut self.active else {
             return Ok(());
         };
@@ -54,11 +54,10 @@ impl BuildDriver {
             };
             queue(&mut self.lane, &batch, commit, turn)?;
         }
-        let mut to_fetch = Vec::new();
         for blob in advanced.fetch {
             let digest = blob.blob.digest();
             if building.ask(digest, Purpose::Fill { sabi_digest: blob.sabi_digest }) {
-                to_fetch.push(digest);
+                building.fetches.push(digest);
             }
         }
         for step in advanced.ready {
@@ -67,9 +66,7 @@ impl BuildDriver {
         }
         let outcome = building.plan.outcome().clone();
 
-        for digest in to_fetch {
-            turn.to(path::<Journal>(())).ask(&ReadArtifact { digest }, &Fetching::Build { build, digest })?;
-        }
+        pump_fetches(build, &mut building.fetches, turn)?;
 
         match outcome {
             Outcome::Building => {}
@@ -82,7 +79,7 @@ impl BuildDriver {
     }
 
     /// Starts each waiting step it can, in the order handed out.
-    fn start_waiting(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn start_waiting(&mut self, turn: &mut BlockingTurn<'_, Self>) -> Result<(), Fault> {
         let most = usize::try_from(self.settings.most_concurrent_steps).unwrap_or(usize::MAX);
         let limits = self.settings.limits();
         let Active::Building(building) = &mut self.active else {
@@ -97,15 +94,13 @@ impl BuildDriver {
                 Ok(Prepared::Cached { fetch }) => {
                     building.waiting.remove(index);
                     if let Some(digest) = fetch {
-                        turn.to(path::<Journal>(()))
-                            .ask(&ReadArtifact { digest }, &Fetching::Build { build, digest })?;
+                        building.fetches.push(digest);
                     }
                 }
                 Ok(Prepared::NeedFetch(digests)) => {
                     index += 1;
                     for digest in digests {
-                        turn.to(path::<Journal>(()))
-                            .ask(&ReadArtifact { digest }, &Fetching::Build { build, digest })?;
+                        building.fetches.push(digest);
                     }
                 }
                 Ok(Prepared::Busy) => index += 1,
@@ -150,6 +145,7 @@ impl BuildDriver {
                 }
             }
         }
+        pump_fetches(build, &mut building.fetches, turn)?;
 
         Ok(())
     }
@@ -158,12 +154,14 @@ impl BuildDriver {
     pub(super) fn handle_ran(
         &mut self,
         (answered, Running { build, step }): (Answered<WasiRan>, Running),
-        turn: &mut Turn<'_, Self>,
+        turn: &mut BlockingTurn<'_, Self>,
     ) -> Result<(), Fault> {
         let Active::Building(building) = &mut self.active else {
             return Ok(());
         };
-        if building.build != build || !building.running.remove(&step) {
+        let wrong_build = building.build != build;
+        let not_running = !building.running.remove(&step);
+        if wrong_build || not_running {
             turn.log(Level::Info, format_args!("a run of build {} came after it ended", build.value()));
             return Ok(());
         }
@@ -273,7 +271,7 @@ impl Building {
 /// its hash and no run hashes it again (ADR-0018), and kept by `base` when it is the base layer's and by the build
 /// otherwise.
 fn handle(
-    turn: &mut Turn<'_, BuildDriver>,
+    turn: &mut BlockingTurn<'_, BuildDriver>,
     base: &mut BaseCache,
     building: &mut Building,
     digest: Digest,

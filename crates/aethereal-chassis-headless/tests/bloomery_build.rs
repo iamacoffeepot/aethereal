@@ -722,6 +722,30 @@ fn a_restarted_driver_recovers_its_memo_from_the_journal() -> Result<(), Unheard
     Ok(())
 }
 
+#[test]
+fn a_large_source_tree_builds_on_blocking_driver_via_batched_reads() -> Result<(), Unheard> {
+    // Catches `BuildDriver` regressing to per-artifact `ReadArtifact` fan-outs that overflow the blocking inbox
+    // (`MOST_BLOCKING_INBOX = 256`) when a crate has more than 256 source files.
+    let dir = Dir::new("batched");
+    let programs = Programs::new();
+    let mut harness = engine(&dir)?;
+
+    let paths: Vec<String> = (0..300).map(|index| format!("many/src/mod_{index:03}.rs")).collect();
+    let mut files: Vec<(&str, &[u8])> = Vec::with_capacity(paths.len() + 1);
+    files.push(("many/src/lib.rs", b"pub fn entry() {}"));
+    for path in &paths {
+        files.push((path.as_str(), b"pub fn leaf() {}"));
+    }
+    let crates = vec![node("many", CrateType::Cdylib, "src/lib.rs", &[])];
+    let build = Request::of(&programs, "many", crates, files).commit(&mut harness)?;
+    let (completed, _) = completed(&mut harness, build)?;
+    assert!(completed.ran_steps > 0);
+    let wasm = artifact(&mut harness, completed.wasm)?.0;
+    assert!(wasm.starts_with(LINKED));
+
+    Ok(())
+}
+
 /// Sabi's toolchain at `dir`: its `programs` file of `analyse=`, `emit=`, `link=`, and `libraries=` digests, and the
 /// store, `store/<ab>/<digest>`, holding them and every artifact the libraries cite.
 struct Toolchain {

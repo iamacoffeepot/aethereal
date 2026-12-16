@@ -1,11 +1,11 @@
 //! The driver gathers a build's inputs: the toolchain, base layer, graph, and sources its request names, read from the
-//! journal until its plan can be made.
+//! journal in bounded batches until its plan can be made.
 
 use super::toolchain::ToolchainCache;
-use super::{Active, BuildDriver, Building, Fetching, Gathering, Purpose};
+use super::{Active, BuildDriver, Building, FetchQueue, Fetching, Gathering, Purpose};
 use crate::{Artifact, Gathered, Modules, Plan, Programs, Ready, gather, unpack};
-use aethereal_actor::{Answered, Bytes, Fault, Level, Turn, path};
-use aethereal_bloomery_journal::{ArtifactRead, Blob, Journal, ReadArtifact, Seq};
+use aethereal_actor::{Answered, BlockingTurn, Bytes, Fault, Level, path};
+use aethereal_bloomery_journal::{ArtifactRead, ArtifactsRead, Blob, Journal, ReadArtifacts, Seq};
 use aethereal_data::{Digest, KindId, Str, text};
 use std::boxed::Box;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -13,24 +13,80 @@ use std::mem;
 use std::sync::Arc;
 use std::vec::Vec;
 
+/// Sends up to `MOST_CONCURRENT_BATCHES` batched `Journal::ReadArtifacts` asks from `fetches` for `build`.
+pub(super) fn pump_fetches(
+    build: Seq,
+    fetches: &mut FetchQueue,
+    turn: &mut BlockingTurn<'_, BuildDriver>,
+) -> Result<(), Fault> {
+    while let Some(digests) = fetches.next_batch() {
+        turn.to(path::<Journal>(()))
+            .ask(&ReadArtifacts { digests: digests.clone() }, &Fetching::Build { build, digests })?;
+    }
+
+    Ok(())
+}
+
+/// Decodes a batched `Journal::ReadArtifacts` answer into `(digest, Artifact)` pairs in request order.
+pub(super) fn unpack_batch(
+    answered: Answered<ArtifactsRead>,
+    digests: Vec<Digest>,
+    turn: &BlockingTurn<'_, BuildDriver>,
+) -> Result<Vec<(Digest, Artifact)>, Str> {
+    let items = match answered {
+        Answered::Yes(ArtifactsRead::Read { items }) => items,
+        Answered::Yes(ArtifactsRead::Failed) => {
+            return Err(text!("the journal could not read a batch of {} artifacts", digests.len()));
+        }
+        Answered::No(unanswered) => {
+            return Err(text!(
+                "the journal did not answer a batch read of {} artifacts: {unanswered:?}",
+                digests.len()
+            ));
+        }
+    };
+    if items.len() != digests.len() {
+        return Err(text!("the journal answered {} artifacts for a batch of {}", items.len(), digests.len()));
+    }
+
+    let mut found = Vec::with_capacity(digests.len());
+    for (digest, item) in digests.into_iter().zip(items) {
+        let artifact = match item {
+            ArtifactRead::Found { kind_id, payload, .. } => Artifact { kind_id, payload: turn.read(&payload).to_vec() },
+            ArtifactRead::Missing => return Err(text!("the journal keeps no artifact {digest}")),
+            ArtifactRead::Corrupt => return Err(text!("the journal's artifact {digest} is corrupt")),
+            ArtifactRead::Failed => return Err(text!("the journal could not read the artifact {digest}")),
+        };
+        found.push((digest, artifact));
+    }
+
+    Ok(found)
+}
+
 impl BuildDriver {
     /// Starts the next build queued, when none is active.
-    pub(super) fn start_next(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub(super) fn start_next(&mut self, turn: &mut BlockingTurn<'_, Self>) -> Result<(), Fault> {
         if self.active != Active::Idle {
             return Ok(());
         }
         let Some(queued) = self.queue.pop_front() else {
             return Ok(());
         };
-        let gathering =
-            Gathering { build: queued.build, request: queued.request, read: BTreeMap::new(), asked: BTreeSet::new() };
+        let gathering = Gathering {
+            build: queued.build,
+            request: queued.request,
+            read: BTreeMap::new(),
+            asked: BTreeSet::new(),
+            fetches: FetchQueue::default(),
+        };
         self.active = Active::Gathering(Box::new(gathering));
 
         self.gather(turn)
     }
 
-    /// Gathers what the active request names from what is read: asks for what is still needed, or makes the plan.
-    fn gather(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    /// Gathers what the active request names from what is read: queues batched asks for what is still needed, or makes
+    /// the plan.
+    fn gather(&mut self, turn: &mut BlockingTurn<'_, Self>) -> Result<(), Fault> {
         let Active::Gathering(gathering) = &mut self.active else {
             return Ok(());
         };
@@ -42,11 +98,10 @@ impl BuildDriver {
             Ok(Gathered::Need(need)) => {
                 for digest in need {
                     if gathering.asked.insert(digest) {
-                        turn.to(path::<Journal>(()))
-                            .ask(&ReadArtifact { digest }, &Fetching::Build { build, digest })?;
+                        gathering.fetches.push(digest);
                     }
                 }
-                Ok(())
+                pump_fetches(build, &mut gathering.fetches, turn)
             }
             Ok(Gathered::Ready(ready)) => {
                 let Ready { inputs, modules } = *ready;
@@ -77,6 +132,7 @@ impl BuildDriver {
                     running: BTreeSet::new(),
                     ran: BTreeMap::new(),
                     asked: BTreeMap::new(),
+                    fetches: FetchQueue::default(),
                     cached_steps: 0,
                     ran_steps: 0,
                     handles: BTreeMap::new(),
@@ -95,7 +151,7 @@ impl BuildDriver {
         toolchain: Digest,
         programs: Programs,
         [analyse, emit, link]: [Vec<u8>; 3],
-        turn: &mut Turn<'_, Self>,
+        turn: &mut BlockingTurn<'_, Self>,
     ) -> Result<(), Str> {
         let [kept_analyse, kept_emit, kept_link] =
             [programs.analyse, programs.emit, programs.link].map(|digest| self.toolchain.module(digest).cloned());
@@ -110,30 +166,28 @@ impl BuildDriver {
         Ok(())
     }
 
-    /// An artifact a build asked for was read: handed to the gathering, or to what the building asked it for.
+    /// A batch of artifacts a build asked for was read: handed to the gathering, or to what the building asked it for.
     pub(super) fn handle_fetched(
         &mut self,
-        answered: Answered<ArtifactRead>,
+        answered: Answered<ArtifactsRead>,
         build: Seq,
-        digest: Digest,
-        turn: &mut Turn<'_, Self>,
+        digests: Vec<Digest>,
+        turn: &mut BlockingTurn<'_, Self>,
     ) -> Result<(), Fault> {
-        let found = match answered {
-            Answered::Yes(ArtifactRead::Found { kind_id, payload, .. }) => {
-                Ok(Artifact { kind_id, payload: turn.read(&payload).to_vec() })
-            }
-            Answered::Yes(ArtifactRead::Missing) => Err(text!("the journal keeps no artifact {digest}")),
-            Answered::Yes(ArtifactRead::Corrupt) => Err(text!("the journal's artifact {digest} is corrupt")),
-            Answered::Yes(ArtifactRead::Failed) => Err(text!("the journal could not read the artifact {digest}")),
-            Answered::No(unanswered) => Err(text!("the journal did not answer a read of {digest}: {unanswered:?}")),
-        };
+        let digest_keys = digests.clone();
+        let batch = unpack_batch(answered, digests, turn);
 
         match &mut self.active {
             Active::Gathering(gathering) if gathering.build == build => {
-                gathering.asked.remove(&digest);
-                match found {
-                    Ok(artifact) => {
-                        gathering.read.insert(digest, artifact);
+                gathering.fetches.finished_batch();
+                for digest in &digest_keys {
+                    gathering.asked.remove(digest);
+                }
+                match batch {
+                    Ok(found) => {
+                        for (digest, artifact) in found {
+                            gathering.read.insert(digest, artifact);
+                        }
                         self.gather(turn)
                     }
                     Err(detail) => {
@@ -143,43 +197,60 @@ impl BuildDriver {
                 }
             }
             Active::Building(building) if building.build == build => {
-                let purposes = building.asked.remove(&digest).unwrap_or_default();
-                let filled = found.and_then(|artifact| blob_bytes(&artifact, digest));
+                building.fetches.finished_batch();
                 let mut failed = None;
-                match filled {
-                    Ok(bytes) => {
-                        let bytes: Arc<[u8]> = bytes.into();
-                        for purpose in purposes {
-                            let remembered = match purpose {
-                                Purpose::Fill { sabi_digest } => Some(sabi_digest),
-                                Purpose::Cached { .. } => None,
-                            };
-                            // Only what the store checked is kept for the builds over the base layer to come, as the
-                            // store holds it, with what it cites read once.
-                            match building.fill(purpose, Arc::clone(&bytes)) {
-                                Ok(()) => {
-                                    let held = remembered.and_then(|sabi_digest| {
-                                        building.plan.store().framed(sabi_digest).map(|framed| (sabi_digest, framed))
-                                    });
-                                    if let Some((sabi_digest, framed)) = held {
-                                        self.base.remember(sabi_digest, framed);
+                match batch {
+                    Ok(found) => {
+                        for (digest, artifact) in found {
+                            let purposes = building.asked.remove(&digest).unwrap_or_default();
+                            match blob_bytes(&artifact, digest) {
+                                Ok(bytes) => {
+                                    let bytes: Arc<[u8]> = bytes.into();
+                                    for purpose in purposes {
+                                        let remembered = match purpose {
+                                            Purpose::Fill { sabi_digest } => Some(sabi_digest),
+                                            Purpose::Cached { .. } => None,
+                                        };
+                                        // Only what the store checked is kept for the builds over the base layer to
+                                        // come, as the store holds it, with what it cites read once.
+                                        match building.fill(purpose, Arc::clone(&bytes)) {
+                                            Ok(()) => {
+                                                let held = remembered.and_then(|sabi_digest| {
+                                                    building
+                                                        .plan
+                                                        .store()
+                                                        .framed(sabi_digest)
+                                                        .map(|framed| (sabi_digest, framed))
+                                                });
+                                                if let Some((sabi_digest, framed)) = held {
+                                                    self.base.remember(sabi_digest, framed);
+                                                }
+                                            }
+                                            Err(detail) => failed = Some(detail),
+                                        }
                                     }
                                 }
                                 Err(detail) => failed = Some(detail),
                             }
                         }
                     }
-                    Err(detail) => failed = Some(detail),
+                    Err(detail) => {
+                        for digest in &digest_keys {
+                            building.asked.remove(digest);
+                        }
+                        failed = Some(detail);
+                    }
                 }
                 if let Some(detail) = failed {
                     let failure = building.failure(None, detail);
                     return self.fail_building(failure, turn);
                 }
+                pump_fetches(build, &mut building.fetches, turn)?;
 
                 self.pump(turn)
             }
-            Active::Idle | Active::Gathering(_) | Active::Building(_) => {
-                turn.log(Level::Info, format_args!("a read for build {} came after it ended", build.value()));
+            _ => {
+                turn.log(Level::Info, format_args!("a batch read for build {} came after it ended", build.value()));
                 Ok(())
             }
         }
@@ -204,23 +275,24 @@ impl Building {
     }
 }
 
-/// The engine's blob of a program's `wasm`: `kept` when the driver kept it put already, and otherwise put, and hashed
-/// once as it is put, so the engine keeps its hash with it, and no run of it, of all the toolchain's builds, hashes it
-/// again (ADR-0018).
-fn put_program(turn: &mut Turn<'_, BuildDriver>, wasm: Vec<u8>, kept: Option<Bytes>) -> Result<Bytes, Str> {
-    if let Some(bytes) = kept {
-        return Ok(bytes);
+/// The bytes of a `Blob` artifact, or why `artifact` at `digest` is not one.
+fn blob_bytes(artifact: &Artifact, digest: Digest) -> Result<Vec<u8>, Str> {
+    if artifact.kind_id != KindId::of::<Blob>() {
+        return Err(text!("artifact {digest} is not a Blob"));
+    }
+    let Blob(bytes) = unpack::<Blob>(&artifact.payload).map_err(|_| text!("artifact {digest} did not decode"))?;
+
+    Ok(bytes)
+}
+
+/// Puts one program of a toolchain in the engine and hashes it once so no run hashes it again (ADR-0018), reusing
+/// `kept` when it is already there.
+fn put_program(turn: &mut BlockingTurn<'_, BuildDriver>, wasm: Vec<u8>, kept: Option<Bytes>) -> Result<Bytes, Str> {
+    if let Some(kept) = kept {
+        return Ok(kept);
     }
     let bytes = turn.put(wasm).map_err(|_| text!("the engine had no room for a program of the toolchain"))?;
     turn.hash(&bytes);
 
     Ok(bytes)
-}
-
-/// The bytes of the journal's blob `artifact`, read as `digest`.
-fn blob_bytes(artifact: &Artifact, digest: Digest) -> Result<Vec<u8>, Str> {
-    if artifact.kind_id != KindId::of::<Blob>() {
-        return Err(text!("the artifact {digest} is no blob"));
-    }
-    unpack::<Blob>(&artifact.payload).map(|Blob(bytes)| bytes).map_err(|error| text!("the blob {digest}: {error}"))
 }
