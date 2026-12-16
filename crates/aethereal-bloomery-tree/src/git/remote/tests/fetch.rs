@@ -180,6 +180,7 @@ fn raced(rig: &mut Rig) -> Result<(Answered<FetchedGit>, Seq), Unheard> {
     let moved = Head::<Blob>::new(Symbol::new("notes")).move_to(notes).into_event();
     assert_eq!(batch.event(&moved, Cause::Seed), Ok(()));
     let other = rig.append(&batch)?;
+    rig.settle();
     let fetched = rig.harness.answer(asked)?;
     let Answered::Yes(Appended::Committed { head, .. }) = rig.harness.answer(other)? else {
         panic!("the other batch commits");
@@ -243,6 +244,62 @@ fn a_shallow_fetch_asks_for_its_depth() -> Result<(), Unheard> {
         panic!("the shallow fetch lands");
     };
     assert_eq!(git_oid, oid(SECOND));
+
+    Ok(())
+}
+
+#[test]
+fn a_large_pack_fetches_on_blocking_run_with_bounded_staging() -> Result<(), Unheard> {
+    // Catches `FetchRun` regressing to a sync actor or fanning out unbounded `Journal::Stage` asks that overflow
+    // `MOST_BLOCKING_INBOX = 256` when a pack contains more than 256 blobs.
+    use crate::git::pack::export_pack_range;
+    use crate::samples::name;
+    use crate::{BlobWrite, CommitWrite, Node, TreeWrite};
+    use aethereal_actor::Declared;
+
+    assert!(Declared::of::<FetchRun>().is_blocking());
+
+    let mut store = MemoryStore::new();
+    let mut entries = BTreeMap::new();
+    for index in 0..300u32 {
+        let blob = Blob(format!("blob payload {index:03}\n").into_bytes());
+        let reference = store.write_blob(&blob).unwrap_or_else(|error| panic!("blob writes: {error}"));
+        entries.insert(name(&format!("file_{index:03}.txt")), Node::File(reference));
+    }
+    let tree = Tree::new(entries);
+    let tree_ref = store.write_tree(&tree).unwrap_or_else(|error| panic!("tree writes: {error}"));
+    let commit = Commit {
+        tree: tree_ref,
+        parents: Vec::new(),
+        message: Str::from_static("300 files"),
+        author: Some(Str::from_static("Ada Lovelace <ada@example.com>")),
+    };
+    let tip = store.write_commit(&commit).unwrap_or_else(|error| panic!("commit writes: {error}"));
+    let exported = export_pack_range(None, tip, None, 1_700_000_000_000, &store)
+        .unwrap_or_else(|error| panic!("pack exports: {error}"));
+
+    let mut rig = Rig::new(GitRemoteConfig::default())?;
+    let asked = rig.harness.ask(rig.remote, &fetch("HEAD"))?;
+    let mut server = rig.accept()?;
+    let _ = server.request(&mut rig)?;
+    let advertised = advertisement(
+        Service::UploadPack,
+        &[(exported.tip_oid, "HEAD"), (exported.tip_oid, "refs/heads/main")],
+        CAPABILITIES,
+    );
+    server.respond(&mut rig, Service::UploadPack.advertisement_content_type(), &advertised)?;
+    let _ = server.request(&mut rig)?;
+    let mut body = Vec::new();
+    assert_eq!(write_pkt_line(&mut body, b"NAK\n"), Ok(()));
+    body.extend(side_band(&exported.pack));
+    server.respond(&mut rig, Service::UploadPack.result_content_type(), &body)?;
+
+    let Answered::Yes(FetchedGit::Ok { git_oid, tree: landed_tree, .. }) = rig.harness.answer(asked)? else {
+        panic!("the 300-blob fetch lands");
+    };
+    assert_eq!(git_oid, exported.tip_oid);
+    let tree: Tree = rig.artifact(landed_tree)?;
+    assert_eq!(tree.entries.len(), 300);
 
     Ok(())
 }

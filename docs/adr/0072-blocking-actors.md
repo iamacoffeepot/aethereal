@@ -127,6 +127,7 @@ The harness pumps turns rather than running them on threads (`Engine::blocking_q
   - **Frame capture, glyph, and mark generation (ADR-0043, ADR-0052, ADR-0061).** `CaptureTool` spawns keyed `PngEncoder` children, and `Renderer` spawns keyed `GlyphGenerator` and `MarkGenerator` children off the render step thread.
   - **Bloomery startup seeding.** `Boot` and `SabiSeed` spawn `GenesisPreparer` and `SabiSeedPreparer` blocking children to unpack and hash archives and seed toolchains off the step thread.
   - **Bloomery build driver (ADR-0071).** `BuildDriver` runs directly as a `#[actor(blocking)]` root so cold toolchain/base unpacking, planning, and closure blob hashing stay off the step barrier, using bounded chunked `Journal::ReadArtifacts` batches (`64` digests per ask, at most `4` batches in flight) to respect `MOST_BLOCKING_INBOX`.
+  - **Git remote packfile runs (ADR-0068).** `FetchRun` and `PushRun` run as `#[actor(blocking)]` children of `GitRemote` so packfile zlib inflate/deflate, delta reconstruction, and SHA-1 hashing stay off the step barrier, with bounded `Stage` concurrency (`64` in flight) on fetch and bounded chunked `Journal::ReadArtifacts` batches (`64` digests per ask, at most `4` batches in flight) on push.
   - Only `Draw` (trivial OS CSPRNG) and `TlsOpen`/`TlsHandshakeStep` (host `Service<dyn TlsConnector>`) remain on `Runner::Compute`.
 
 ## Consequences

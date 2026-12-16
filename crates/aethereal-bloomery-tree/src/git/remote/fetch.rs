@@ -1,4 +1,5 @@
-//! `FetchRun`: one fetch, from the remote's advertisement to the journal's append (ADR-0068, §5).
+//! `FetchRun`: one fetch, from the remote's advertisement to the journal's append, running on a blocking actor off
+//! the step barrier (ADR-0068, §5, ADR-0072).
 
 use super::root::{FetchFinished, GitRemote, GitRemoteConfig};
 use super::run::{GitAppending, GitDialing, GitHeading, GitRequesting, GitStaging, Halt};
@@ -12,14 +13,14 @@ use crate::git::wire::{
 };
 use crate::landing::{LandedBlob, Landing, land};
 use crate::{Commit, MemoryStore, Tree};
-use aethereal_actor::{ActorRef, Answered, Beginning, Fault, Turn, actor, path};
+use aethereal_actor::{ActorRef, Answered, Beginning, BlockingTurn, Fault, actor, path};
 use aethereal_bloomery_journal::{
     Append, Appended, Blob, GetHead, HeadIs, Journal, Ref, Seq, Stage, StagePayload, Staged,
 };
 use aethereal_data::{Bound, Plain, Str, text, to_bytes};
 use aethereal_http::{Client, Connect, Connected, Fetched, Http};
 use aethereal_tcp::Shut;
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, VecDeque};
 use alloc::vec::Vec;
 use core::mem;
 
@@ -29,6 +30,9 @@ const NO_PROGRESS: &str = "no-progress";
 const SHALLOW: &str = "shallow";
 /// The ref a remote's `HEAD` is advertised as, and named by.
 const HEAD: &str = "HEAD";
+/// Maximum number of `Journal::Stage` asks kept in flight at once, staying safely within `MOST_BLOCKING_INBOX`
+/// (ADR-0072) and bounding in-flight blob memory on large fetches.
+const MOST_CONCURRENT_STAGES: u32 = 64;
 
 /// What a [`FetchRun`] is made from: its key beneath the root, the fetch, and the root's bounds.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -52,6 +56,13 @@ struct Imported {
     batch: Vec<u8>,
 }
 
+/// One imported blob queued for staging in the journal.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+struct PendingBlob {
+    reference: Ref<Blob>,
+    bytes: Vec<u8>,
+}
+
 /// Where a fetch stands.
 #[derive(Bound)]
 enum Phase {
@@ -61,8 +72,8 @@ enum Phase {
     Advertising { client: ActorRef<Client> },
     /// The client fetches the pack of `want`, multiplexed over `side-band-64k` when `side_band`.
     Uploading { client: ActorRef<Client>, want: GitOid, side_band: bool },
-    /// The journal stages the blobs, `waiting` of them unanswered.
-    Staging { imported: Imported, waiting: u32 },
+    /// The journal stages the blobs: `pending` wait for a slot, and `in_flight` are unanswered.
+    Staging { imported: Imported, pending: VecDeque<PendingBlob>, in_flight: u32 },
     /// The journal is asked its head.
     Heading { imported: Imported },
     /// The journal appends the batch, asked again `retries` times so far.
@@ -71,9 +82,9 @@ enum Phase {
     Done,
 }
 
-/// One fetch beneath [`GitRemote`] (ADR-0068, §5): it reads the remote's advertisement and the pack of the ref it
-/// fetches on one connection, imports the pack, stages its blobs, appends its trees, its commits, and the head's move
-/// as one batch, and tells the root what it came to.
+/// One fetch beneath [`GitRemote`] (ADR-0068, §5, ADR-0072): a blocking child that reads the remote's advertisement
+/// and the pack of the ref it fetches on one connection, decodes and imports the pack off the step barrier, stages its
+/// blobs with bounded concurrency, and appends its trees, its commits, and the head's move as one batch.
 #[derive(Bound)]
 #[kind(name = "bloomery.tree.git.fetch_run")]
 pub struct FetchRun {
@@ -83,7 +94,7 @@ pub struct FetchRun {
     phase: Phase,
 }
 
-#[actor(key = u64, parent = GitRemote, depends(Http, Journal))]
+#[actor(blocking, key = u64, parent = GitRemote, depends(Http, Journal))]
 impl FetchRun {
     /// Dials the remote.
     fn begin(config: FetchRunConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
@@ -98,7 +109,7 @@ impl FetchRun {
     fn connected(
         &mut self,
         (answered, GitDialing): (Answered<Connected>, GitDialing),
-        turn: &mut Turn<'_, Self>,
+        turn: &mut BlockingTurn<'_, Self>,
     ) -> Result<(), Fault> {
         if !matches!(self.phase, Phase::Dialing) {
             return Ok(());
@@ -120,7 +131,7 @@ impl FetchRun {
     fn fetched(
         &mut self,
         (answered, GitRequesting): (Answered<Fetched>, GitRequesting),
-        turn: &mut Turn<'_, Self>,
+        turn: &mut BlockingTurn<'_, Self>,
     ) -> Result<(), Fault> {
         let stepped = match mem::replace(&mut self.phase, Phase::Done) {
             Phase::Advertising { client } => {
@@ -140,16 +151,17 @@ impl FetchRun {
         self.step(stepped, turn)
     }
 
-    /// The journal answered a blob's stage: once every blob is kept, the journal's head is asked.
+    /// The journal answered a blob's stage: pumps the next queued blob, and once every blob is kept, asks the
+    /// journal's head.
     #[answer]
     fn staged(
         &mut self,
         (answered, GitStaging { blob }): (Answered<Staged>, GitStaging),
-        turn: &mut Turn<'_, Self>,
+        turn: &mut BlockingTurn<'_, Self>,
     ) -> Result<(), Fault> {
         let stepped = match mem::replace(&mut self.phase, Phase::Done) {
-            Phase::Staging { imported, waiting } => match answered {
-                Answered::Yes(staged) => Self::stage_answered(imported, waiting, blob, staged, turn),
+            Phase::Staging { imported, pending, in_flight } => match answered {
+                Answered::Yes(staged) => Self::stage_answered(imported, pending, in_flight, blob, staged, turn),
                 Answered::No(_) => Err(Halt::Failed(GitRemoteError::JournalUnanswered)),
             },
             phase => Ok(phase),
@@ -163,7 +175,7 @@ impl FetchRun {
     fn headed(
         &mut self,
         (answered, GitHeading): (Answered<HeadIs>, GitHeading),
-        turn: &mut Turn<'_, Self>,
+        turn: &mut BlockingTurn<'_, Self>,
     ) -> Result<(), Fault> {
         let stepped = match mem::replace(&mut self.phase, Phase::Done) {
             Phase::Heading { imported } => match answered {
@@ -182,7 +194,7 @@ impl FetchRun {
     fn appended(
         &mut self,
         (answered, GitAppending): (Answered<Appended>, GitAppending),
-        turn: &mut Turn<'_, Self>,
+        turn: &mut BlockingTurn<'_, Self>,
     ) -> Result<(), Fault> {
         let Phase::Appending { imported, retries } = mem::replace(&mut self.phase, Phase::Done) else {
             return Ok(());
@@ -214,7 +226,7 @@ impl FetchRun {
     }
 
     /// Asks `client` for the remote's advertisement of `git-upload-pack`.
-    fn advertise(&self, client: ActorRef<Client>, turn: &mut Turn<'_, Self>) -> Result<Phase, Halt> {
+    fn advertise(&self, client: ActorRef<Client>, turn: &mut BlockingTurn<'_, Self>) -> Result<Phase, Halt> {
         let body = turn.put(Vec::new()).map_err(|_| GitRemoteError::NoRoom)?;
         turn.to(client).ask(&self.fetch.remote.advertisement(Service::UploadPack, body), &GitRequesting)?;
 
@@ -227,7 +239,7 @@ impl FetchRun {
         &self,
         client: ActorRef<Client>,
         answered: Answered<Fetched>,
-        turn: &mut Turn<'_, Self>,
+        turn: &mut BlockingTurn<'_, Self>,
     ) -> Result<Phase, Halt> {
         let reply = reply_of(answered)?;
         check_reply(&reply, Service::UploadPack.advertisement_content_type())?;
@@ -257,14 +269,14 @@ impl FetchRun {
         Ok(Phase::Uploading { client, want, side_band: capabilities.side_band_64k })
     }
 
-    /// Reads the pack `answered` holds within the root's bounds, imports `want`'s history from it, and asks the
-    /// journal to stage each blob its trees cite: the journal's head is asked at once when they cite none.
+    /// Reads the pack `answered` holds within the root's bounds, imports `want`'s history from it, and stages each
+    /// blob its trees cite with bounded concurrency: the journal's head is asked at once when they cite none.
     fn import(
         &self,
         want: GitOid,
         side_band: bool,
         answered: Answered<Fetched>,
-        turn: &mut Turn<'_, Self>,
+        turn: &mut BlockingTurn<'_, Self>,
     ) -> Result<Phase, Halt> {
         let reply = reply_of(answered)?;
         check_reply(&reply, Service::UploadPack.result_content_type())?;
@@ -278,47 +290,73 @@ impl FetchRun {
             .map_err(|error| GitRemoteError::Convert { detail: text!("{error}") })?;
         let imported = Imported { git_oid: want, commit: history.tip, tree, batch: to_bytes(&batch)? };
 
-        let waiting = u32::try_from(blobs.len()).unwrap_or(u32::MAX);
-        if waiting == 0 {
+        if blobs.is_empty() {
             return Self::head(imported, turn);
         }
 
-        for LandedBlob { reference: blob, bytes } in blobs {
+        let mut pending: VecDeque<PendingBlob> =
+            blobs.into_iter().map(|LandedBlob { reference, bytes }| PendingBlob { reference, bytes }).collect();
+        let mut in_flight = 0;
+        Self::pump_stages(&mut pending, &mut in_flight, turn)?;
+
+        Ok(Phase::Staging { imported, pending, in_flight })
+    }
+
+    /// Sends `Journal::Stage` asks up to [`MOST_CONCURRENT_STAGES`].
+    fn pump_stages(
+        pending: &mut VecDeque<PendingBlob>,
+        in_flight: &mut u32,
+        turn: &mut BlockingTurn<'_, Self>,
+    ) -> Result<(), Halt> {
+        while *in_flight < MOST_CONCURRENT_STAGES {
+            let Some(PendingBlob { reference: blob, bytes }) = pending.pop_front() else {
+                break;
+            };
             let bytes = turn.put(bytes).map_err(|_| GitRemoteError::NoRoom)?;
             turn.to(path::<Journal>(())).ask(&Stage { payload: StagePayload::Bytes(bytes) }, &GitStaging { blob })?;
+            *in_flight = in_flight.saturating_add(1);
         }
-        Ok(Phase::Staging { imported, waiting })
+
+        Ok(())
     }
 
     /// A blob's stage answered: refused unless the journal kept it under the reference the import named it by.
     fn stage_answered(
         imported: Imported,
-        waiting: u32,
+        mut pending: VecDeque<PendingBlob>,
+        in_flight: u32,
         blob: Ref<Blob>,
         staged: Staged,
-        turn: &mut Turn<'_, Self>,
+        turn: &mut BlockingTurn<'_, Self>,
     ) -> Result<Phase, Halt> {
         let is_kept = matches!(staged, Staged::Stored { reference, .. } if reference == blob.erase());
         if !is_kept {
             return Err(Halt::Failed(GitRemoteError::Stage(staged)));
         }
 
-        let waiting = waiting - 1;
-        if waiting > 0 {
-            return Ok(Phase::Staging { imported, waiting });
+        let mut in_flight = in_flight.saturating_sub(1);
+        Self::pump_stages(&mut pending, &mut in_flight, turn)?;
+        let done = in_flight == 0 && pending.is_empty();
+        if !done {
+            return Ok(Phase::Staging { imported, pending, in_flight });
         }
         Self::head(imported, turn)
     }
 
     /// Asks the journal its head, every blob staged.
-    fn head(imported: Imported, turn: &mut Turn<'_, Self>) -> Result<Phase, Halt> {
+    fn head(imported: Imported, turn: &mut BlockingTurn<'_, Self>) -> Result<Phase, Halt> {
         turn.to(path::<Journal>(())).ask(&GetHead, &GitHeading)?;
 
         Ok(Phase::Heading { imported })
     }
 
     /// Asks the journal to append the batch after `expect_head`, asked again `retries` times so far.
-    fn append(imported: Imported, expect_head: Seq, retries: u8, turn: &mut Turn<'_, Self>) -> Result<Phase, Halt> {
+    fn append(
+        imported: Imported,
+        expect_head: Seq,
+        retries: u8,
+        turn: &mut BlockingTurn<'_, Self>,
+    ) -> Result<Phase, Halt> {
         let batch = turn.put(imported.batch.clone()).map_err(|_| GitRemoteError::NoRoom)?;
         turn.to(path::<Journal>(())).ask(&Append { expect_head, batch }, &GitAppending)?;
 
@@ -326,7 +364,7 @@ impl FetchRun {
     }
 
     /// Goes on to the phase a step came to, or tells the root why the fetch failed.
-    fn step(&mut self, stepped: Result<Phase, Halt>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn step(&mut self, stepped: Result<Phase, Halt>, turn: &mut BlockingTurn<'_, Self>) -> Result<(), Fault> {
         match stepped {
             Ok(phase) => {
                 self.phase = phase;
@@ -338,7 +376,7 @@ impl FetchRun {
     }
 
     /// Tells the root what the fetch came to, and closes.
-    fn finish(&mut self, outcome: FetchedGit, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn finish(&mut self, outcome: FetchedGit, turn: &mut BlockingTurn<'_, Self>) -> Result<(), Fault> {
         self.phase = Phase::Done;
         turn.to(turn.parent()).send(&FetchFinished { key: self.key, outcome })?;
         turn.close();

@@ -271,3 +271,46 @@ fn a_push_from_a_base_sends_what_the_base_lacks_and_surfaces_the_remote_refusing
 
     Ok(())
 }
+
+#[test]
+fn a_large_tree_pushes_on_blocking_run_via_batched_reads() -> Result<(), Unheard> {
+    // Catches `PushRun` regressing to a sync actor or fanning out unbounded per-artifact `ReadArtifact` asks that
+    // overflow `MOST_BLOCKING_INBOX = 256` when a pushed commit holds more than 256 blobs.
+    use crate::git::remote::PushRun;
+    use aethereal_actor::Declared;
+
+    assert!(Declared::of::<PushRun>().is_blocking());
+
+    let mut rig = Rig::new(GitRemoteConfig::default())?;
+    let mut seeder = Seeder { store: MemoryStore::new(), batch: Batch::new() };
+    let mut entries = BTreeMap::new();
+    for index in 0..300u32 {
+        let content = format!("pushed payload {index:03}\n");
+        let blob = seeder.blob(content.as_bytes());
+        entries.insert(name(&format!("item_{index:03}.txt")), Node::File(blob));
+    }
+    let tree = Tree::new(entries);
+    let (Ok(kept_tree), Ok(staged_tree)) = (seeder.store.write_tree(&tree), seeder.batch.stage(&tree)) else {
+        panic!("the tree is written");
+    };
+    assert_eq!(kept_tree, staged_tree);
+    let tip = seeder.commit(kept_tree, &[], "300 files\n");
+    let moved = Head::<Commit>::new(Symbol::new("main")).move_to(tip).into_event();
+    assert_eq!(seeder.batch.event(&moved, Cause::Seed), Ok(()));
+    rig.commit(&seeder.batch)?;
+
+    let asked = rig.harness.ask(rig.remote, &push(None, tip, false))?;
+    let mut server = advertise(&mut rig, None)?;
+    let (_, pack, decoded) = received(&mut server, &mut rig)?;
+    let oracle = export_pack_range(None, tip, None, RECORDED_AT_MILLIS, &seeder.store)
+        .unwrap_or_else(|error| panic!("pack exports: {error}"));
+    assert_eq!(pack, oracle.pack);
+    let blobs = decoded.iter().filter(|(_, object)| object.kind == ObjectKind::Blob).count();
+    assert_eq!(blobs, 300);
+
+    server.respond(&mut rig, Service::ReceivePack.result_content_type(), &report(&format!("ok {MAIN}")))?;
+    let pushed = PushedGit::Ok { old_oid: GitOid::ZERO, new_oid: oracle.tip_oid };
+    assert_eq!(rig.harness.answer(asked)?, Answered::Yes(pushed));
+
+    Ok(())
+}

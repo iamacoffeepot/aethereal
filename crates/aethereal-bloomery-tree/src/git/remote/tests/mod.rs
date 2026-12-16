@@ -113,11 +113,11 @@ impl Rig {
         Ok(rig)
     }
 
-    /// Settles the engine until no step hands out a job: so each job run inline, and all that follows from its
-    /// answer, has run.
+    /// Settles the engine until no step hands out a job or blocking turn: so each job and blocking turn run inline,
+    /// and all that follows from their answers, has run.
     fn settle(&mut self) {
         loop {
-            self.harness.settle();
+            self.harness.settle_blocking();
             if !self.jobs_started() {
                 return;
             }
@@ -135,17 +135,21 @@ impl Rig {
     /// Steps until `reached` holds of the rig, failing once the engine settles without it.
     fn step_until(&mut self, what: &str, reached: impl Fn(&mut Self) -> bool) {
         while !reached(self) {
-            self.harness.step();
+            if !self.harness.pump_one_blocking() {
+                self.harness.step();
+            }
             let is_idle = Steps::engine(self.harness.host()).is_idle();
+            let has_blocking = !Steps::engine(self.harness.host()).blocking_in_flight().is_empty();
             let has_jobs = self.jobs_started();
             let is_reached = reached(self);
-            assert!(is_reached || has_jobs || !is_idle, "the engine settled before {what}");
+            assert!(is_reached || has_jobs || has_blocking || !is_idle, "the engine settled before {what}");
         }
     }
 
     /// Answers the dial `Tls` asks of the outside with a wire of its own, finishes the handshake picking HTTP/1.1,
     /// and answers with the server the test plays on it.
     fn accept(&mut self) -> Result<Server, Unheard> {
+        self.settle();
         let dial: Requested<TcpConnect> = self.harness.asked()?;
         assert_eq!((dial.request.host.as_str(), dial.request.port), (HOST, 443), "the remote's server is dialed");
         let key = self.wires;
