@@ -4,8 +4,10 @@
 
 use super::bundle::{REACT_RESUME, REACT_START, REACTOR, Reactors, compile_reactors};
 use crate::wasm::{
-    Allocation, Boundary, DiskCache, Halt, HaltReason, Modules, Unstarted, engine, memory_bound, wasm_stack_bound,
+    Allocation, Boundary, DiskCache, EpochCanceller, Halt, HaltReason, Modules, Unstarted, engine, memory_bound,
+    wasm_stack_bound,
 };
+use aethereal_actor::Cancels;
 use aethereal_bloomery_reactor::{
     CompiledReactorBundle, ReactionLimits, ReactorBundleCode, ReactorExecutionStep, ReactorExecutor,
     ReactorFaultReason, ReactorResume, ReactorSettings, ReactorStart, ReactorStep, SuspendedReaction, SuspendedReactor,
@@ -90,7 +92,12 @@ struct WasmReactorBundle {
 }
 
 impl CompiledReactorBundle for WasmReactorBundle {
-    fn start(&self, request: ReactorStart, limits: ReactionLimits) -> ReactorExecutionStep {
+    fn start(
+        &self,
+        request: ReactorStart,
+        limits: ReactionLimits,
+        cancel: Option<&dyn Cancels>,
+    ) -> ReactorExecutionStep {
         if !self.reactors.declares(&request.name) {
             let detail = text!("the bundle declares no reactor {}", request.name);
             return ReactorExecutionStep::Fault { reason: ReactorFaultReason::UnknownReactor, detail };
@@ -103,10 +110,10 @@ impl CompiledReactorBundle for WasmReactorBundle {
                 .and_then(|mut boundary| {
                     let start = boundary.export(REACT_START)?;
                     let resume = boundary.export(REACT_RESUME)?;
-                    Ok((start, WasmReaction { boundary, resume }))
+                    Ok((start, WasmReaction { engine: self.engine.clone(), boundary, resume }))
                 });
         match made {
-            Ok((start, reaction)) => reaction.advance(&start, &request),
+            Ok((start, reaction)) => reaction.advance(&start, &request, cancel),
             Err(halt) => fault(halt),
         }
     }
@@ -115,15 +122,34 @@ impl CompiledReactorBundle for WasmReactorBundle {
 /// A reaction, suspended between its steps or about to take one: its instance, owned while it waits by its child actor
 /// as a [`SuspendedReaction`] holding no thread, and dropped immediately on completion or cancellation.
 struct WasmReaction {
+    engine: Engine,
     boundary: Boundary,
     resume: TypedFunc<u32, u64>,
 }
 
 impl WasmReaction {
-    /// Takes the reaction's step through `export` on `input`, and answers with what it came to: suspended again when it
-    /// waits, and dropped when it ended.
-    fn advance<T: Plain>(mut self, export: &TypedFunc<u32, u64>, input: &T) -> ReactorExecutionStep {
-        match self.boundary.exchange::<T, ReactorStep>(export, input) {
+    /// Takes the reaction's step through `export` on `input`, wiring `cancel` to Wasmtime's epoch interruption so an
+    /// interrupt stops the WebAssembly call early, and answers with what it came to: suspended again when it waits,
+    /// and dropped when it ended.
+    fn advance<T: Plain>(
+        mut self,
+        export: &TypedFunc<u32, u64>,
+        input: &T,
+        cancel: Option<&dyn Cancels>,
+    ) -> ReactorExecutionStep {
+        if let Some(cancel) = cancel {
+            let canceller = EpochCanceller::new(&self.engine);
+            let stopping = canceller.clone();
+            cancel.on_cancel(Box::new(move || stopping.cancel()));
+            if let Err(halt) = self.boundary.arm_cancel(&canceller) {
+                return fault(halt);
+            }
+        }
+
+        let exchanged = self.boundary.exchange::<T, ReactorStep>(export, input);
+        self.boundary.ride_epochs();
+
+        match exchanged {
             Ok(step) => ReactorExecutionStep::of_guest(step, || SuspendedReaction::new(self)),
             Err(halt) => fault(halt),
         }
@@ -131,10 +157,10 @@ impl WasmReaction {
 }
 
 impl SuspendedReactor for WasmReaction {
-    fn resume(self: Box<Self>, input: &ReactorResume) -> ReactorExecutionStep {
+    fn resume(self: Box<Self>, input: &ReactorResume, cancel: Option<&dyn Cancels>) -> ReactorExecutionStep {
         let resume = self.resume.clone();
 
-        self.advance(&resume, input)
+        self.advance(&resume, input, cancel)
     }
 }
 

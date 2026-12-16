@@ -13,7 +13,7 @@ use crate::{
     ReactorFaultReason, ReactorResume, ReactorStart, ReactorStep, ViewFaultReason, ViewFoldResume, ViewName,
     ViewQueryCall, ViewQueryReply,
 };
-use aethereal_actor::Resource;
+use aethereal_actor::{Cancels, Resource};
 use aethereal_bloomery_journal::{Batch, Entry, ErasedRef, Seq};
 use aethereal_bloomery_program::FaultError;
 use aethereal_data::{Digest, Str, text};
@@ -256,7 +256,7 @@ impl Resource for ViewCompiler {}
 /// yielded, it answers with its next (ADR-0065).
 pub trait SuspendedReactor: Send + 'static {
     /// Resumes the reaction with `input`, the answer to the step it yielded last, and answers with its next step.
-    fn resume(self: Box<Self>, input: &ReactorResume) -> ReactorExecutionStep;
+    fn resume(self: Box<Self>, input: &ReactorResume, cancel: Option<&dyn Cancels>) -> ReactorExecutionStep;
 }
 
 /// What an in-place resumption of a [`SuspendedReaction`] came to.
@@ -300,9 +300,9 @@ impl SuspendedReaction {
 
     /// Resumes the reaction with `input`, the answer to the step it yielded last, and answers with its next step.
     #[must_use]
-    pub fn resume(self, input: &ReactorResume) -> ReactorExecutionStep {
+    pub fn resume(self, input: &ReactorResume, cancel: Option<&dyn Cancels>) -> ReactorExecutionStep {
         match self.0 {
-            Stored::Live(inner) => inner.resume(input),
+            Stored::Live(inner) => inner.resume(input, cancel),
             Stored::Finished => ReactorExecutionStep::Fault {
                 reason: ReactorFaultReason::Failed,
                 detail: text!("the reaction was resumed after it finished"),
@@ -313,14 +313,14 @@ impl SuspendedReaction {
     /// Resumes the reaction in place with `input`: when it yields again, its updated store stays inside `self`; when it
     /// finishes or fails, the inner store is dropped immediately before returning.
     #[must_use]
-    pub fn resume_in_place(&mut self, input: &ReactorResume) -> InPlaceReactionStep {
+    pub fn resume_in_place(&mut self, input: &ReactorResume, cancel: Option<&dyn Cancels>) -> InPlaceReactionStep {
         let Stored::Live(inner) = mem::replace(&mut self.0, Stored::Finished) else {
             return InPlaceReactionStep::Fault {
                 reason: ReactorFaultReason::Failed,
                 detail: text!("the reaction was resumed after it finished"),
             };
         };
-        match inner.resume(input) {
+        match inner.resume(input, cancel) {
             ReactorExecutionStep::Done { batch } => InPlaceReactionStep::Done { batch },
             ReactorExecutionStep::Fault { reason, detail } => InPlaceReactionStep::Fault { reason, detail },
             ReactorExecutionStep::Suspended { need, run } => {
@@ -397,7 +397,12 @@ pub struct ReactionLimits {
 /// A compiled reactor bundle, ready to instantiate isolated reactions directly on actor worker threads (ADR-0065).
 pub trait CompiledReactorBundle: Send + Sync + 'static {
     /// Starts the reaction `request` asks for in an isolated store within `limits`, and answers with its first step.
-    fn start(&self, request: ReactorStart, limits: ReactionLimits) -> ReactorExecutionStep;
+    fn start(
+        &self,
+        request: ReactorStart,
+        limits: ReactionLimits,
+        cancel: Option<&dyn Cancels>,
+    ) -> ReactorExecutionStep;
 }
 
 /// A shareable handle to a compiled reactor bundle, owned as an actor [`Resource`] (ADR-0010, ADR-0065): compiled once
@@ -414,8 +419,13 @@ impl ReactorBundleCode {
 
     /// Starts the reaction `request` asks for in an isolated store within `limits`, and answers with its first step.
     #[must_use]
-    pub fn start(&self, request: ReactorStart, limits: ReactionLimits) -> ReactorExecutionStep {
-        self.0.start(request, limits)
+    pub fn start(
+        &self,
+        request: ReactorStart,
+        limits: ReactionLimits,
+        cancel: Option<&dyn Cancels>,
+    ) -> ReactorExecutionStep {
+        self.0.start(request, limits, cancel)
     }
 }
 

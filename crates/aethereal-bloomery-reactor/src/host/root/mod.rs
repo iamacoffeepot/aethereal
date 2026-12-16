@@ -9,7 +9,7 @@ mod reaction;
 mod reactions;
 
 pub use reaction::{
-    AskingView, Reaction, ReactionConfig, ReactionFinished, ReadingArtifact, StartReaction, ViewFailed,
+    AskingView, CancelReaction, Reaction, ReactionConfig, ReactionFinished, ReadingBatch, StartReaction, ViewFailed,
 };
 
 use super::compiler::{ReactorBundleCompiled, ReactorBundleCompiler};
@@ -644,7 +644,12 @@ impl Reactors {
     #[on]
     fn stop(&mut self, _: Stop, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.phase = Phase::Stopping;
-        self.reactions.clear();
+        for active in mem::take(&mut self.reactions).into_values() {
+            if let ActiveState::Running { child } = active.state {
+                turn.interrupt(child)?;
+                turn.to(child).send(&CancelReaction)?;
+            }
+        }
         for compiled in mem::take(&mut self.compiled).into_values() {
             if let Compiled::Ready(code) = compiled {
                 let _ = turn.give(code)?;

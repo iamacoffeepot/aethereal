@@ -351,7 +351,7 @@ impl ReactionReplay {
 }
 
 impl SuspendedReactor for ReactionReplay {
-    fn resume(mut self: Box<Self>, input: &ReactorResume) -> ReactorExecutionStep {
+    fn resume(mut self: Box<Self>, input: &ReactorResume, _: Option<&dyn Cancels>) -> ReactorExecutionStep {
         self.answers.push(input.clone());
         self.step()
     }
@@ -361,7 +361,7 @@ impl SuspendedReactor for ReactionReplay {
 struct ReactorCode(&'static DeclaredReactor);
 
 impl CompiledReactorBundle for ReactorCode {
-    fn start(&self, request: ReactorStart, _: ReactionLimits) -> ReactorExecutionStep {
+    fn start(&self, request: ReactorStart, _: ReactionLimits, _: Option<&dyn Cancels>) -> ReactorExecutionStep {
         if self.0.name() != request.name {
             return ReactorExecutionStep::Fault {
                 reason: ReactorFaultReason::UnknownReactor,

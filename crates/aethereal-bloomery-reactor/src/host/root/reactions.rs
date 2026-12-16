@@ -213,10 +213,8 @@ impl Reactors {
             reactor: pending.reactor,
             reference: pending.reference,
             seq,
-            entry,
             reads: pending.reads,
             emits: pending.emits,
-            config: pending.config,
             views,
             code,
             fuel_per_reaction: self.config.reactor_fuel_limit,
@@ -232,7 +230,7 @@ impl Reactors {
             }
         };
         turn.watch(child);
-        turn.to(child).send(&StartReaction)?;
+        turn.to(child).send(&StartReaction { entry, config: pending.config })?;
         if let Some(active) = self.reactions.get_mut(&number) {
             active.state = ActiveState::Running { child };
         }

@@ -961,7 +961,11 @@ impl Replay {
 }
 
 impl SuspendedReactor for Replay {
-    fn resume(mut self: Box<Self>, input: &ReactorResume) -> ReactorExecutionStep {
+    fn resume(
+        mut self: Box<Self>,
+        input: &ReactorResume,
+        _: Option<&dyn aethereal_actor::Cancels>,
+    ) -> ReactorExecutionStep {
         self.answers.push(input.clone());
         self.step()
     }
@@ -971,7 +975,7 @@ impl SuspendedReactor for Replay {
 struct Unresumed;
 
 impl SuspendedReactor for Unresumed {
-    fn resume(self: Box<Self>, _: &ReactorResume) -> ReactorExecutionStep {
+    fn resume(self: Box<Self>, _: &ReactorResume, _: Option<&dyn aethereal_actor::Cancels>) -> ReactorExecutionStep {
         ReactorExecutionStep::Fault { reason: ReactorFaultReason::Failed, detail: text!("unexpected resume") }
     }
 }
@@ -981,7 +985,12 @@ struct ReplayingBundle {
 }
 
 impl CompiledReactorBundle for ReplayingBundle {
-    fn start(&self, request: ReactorStart, _: ReactionLimits) -> ReactorExecutionStep {
+    fn start(
+        &self,
+        request: ReactorStart,
+        _: ReactionLimits,
+        _: Option<&dyn aethereal_actor::Cancels>,
+    ) -> ReactorExecutionStep {
         if let Some(reason) = exhausted(request.name) {
             return ReactorExecutionStep::Fault { reason, detail: verbose_detail() };
         }
