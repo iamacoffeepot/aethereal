@@ -161,7 +161,7 @@ everything needed for interactive apps and games is in this cheat sheet. Write `
 immediately (you can issue both `edit_file` calls in parallel) and call `deploy_crate` (Sabi compiles in ~3s and \
 returns full rustc diagnostics in `BuildFailed` if anything needs adjustment).\n\nKey `aethereal_ui` API reference:\n- Strings: `aethereal_data::Str` does NOT implement `From<&str>`. Use `Str::from_static(\"...\")`, \
 `Str::copy_str(&s)`, `Str::from_owned(string)`, or `text!(\"fmt {x}\")` (already in `aethereal_ui::prelude`).\n- Imports outside `prelude`: `use aethereal_render::text::{Align, Colour, Font};` (`Font::Mono`/`Font::Sans`/\
-`Font::Math`, `Align::Left`/`Center`/`Right`), `use aethereal_actor::Tick;` for animation.\n- Layout & positioning: a root container with clear background passes clicks through to screens beneath; place \
+`Font::Math`, `Align::Left`/`Align::Centre`/`Align::Right` — British spelling `Centre`), `use aethereal_actor::Tick;` for animation.\n- Layout & positioning: a root container with clear background passes clicks through to screens beneath; place \
 widgets or moving entities (paddles, balls, cards) at logical `(x, y)` via `margin: Edges { left: Length::Pixels(x), \
 top: Length::Pixels(y), right: Length::Pixels(0.0), bottom: Length::Pixels(0.0) }` inside a full-viewport `Stack` \
 or `Column` (`Style` has no `position`/`inset`). `Grid` takes `columns: vec![Track::Fraction(1.0); 4]` (`Track::Pixels`/\
@@ -171,7 +171,7 @@ or integer in `style!`), `grow`, `shrink`, `wrap`, `justify_content` (`Distribut
 `Center`/`Stretch`/`SpaceAround`/`SpaceEvenly`/`Normal`), `align_items` (`Alignment::Start`/`End`/`Center`/\
 `Baseline`/`Stretch`), `background` (`rgb`/`rgba`/`Colour`), `border` (`Border { width, colour }`), `radius` (`f32`), \
 `font` (`Font`), `font_size` (`f32`), `colour` (`Colour`), `text_align` (`Align`).\n- `view!` markup: show/hide any element with `show: <bool>`; pass dynamic styles via plain Rust `fn my_style(...) -> Style` \
-(`Style { width: Length::Pixels(w), ..Style::default() }`); repeat items inside a container with \
+(`Style { width: Length::Pixels(w), font_size: 16.0, ..Style::default() }` — raw `Style` structs take `f32` literals for `font_size`, unlike `style!` which also accepts integers); repeat items inside a container with \
 `items: self.rows() as row key row.id,` followed by one child element; `Text { style: s, \"fmt {x}\" }` or \
 `Text { style: s, text: self.label.clone() }`; `Button { style: s, click => self.f(arg), ... }` (method signature \
 `fn f(&mut self, _: &mut Turn<'_, Self>, arg: T) -> Result<(), Fault>`); `TextInput { style: s, text: self.s.clone(), \

@@ -604,9 +604,11 @@ fn desk_system_prompt_documents_verified_screen_recipe_apis() {
     let prompt = opened[0].system.as_str();
 
     assert!(!prompt.contains("Distribute::Between"), "old typo must not reappear");
+    assert!(!prompt.contains("Align::Center"), "British spelling Align::Centre must be used");
     for required in [
         "deploy_crate",
         "Distribute::SpaceBetween",
+        "Align::Centre",
         "Str::copy_str",
         "Font::Mono",
         "turn.subscribe::<Tick>()",
@@ -654,7 +656,7 @@ mod recipe_compile_check {
         }
         pub keypad { columns: vec![Track::Fraction(1.0); 4], gap: 6 }
         pub wide_btn { column: Placed::Span(2), padding: 8, background: rgb(40, 56, 84), radius: 6.0 }
-        pub mono { font: Font::Mono, font_size: 18, colour: Colour::WHITE, text_align: Align::Right }
+        pub mono { font: Font::Mono, font_size: 18, colour: Colour::WHITE, text_align: Align::Centre }
     }
 
     fn sprite_style(x: f32) -> Style {
@@ -669,6 +671,8 @@ mod recipe_compile_check {
             height: Length::Pixels(16.0),
             background: rgb(255, 220, 80),
             radius: 8.0,
+            font_size: 16.0,
+            text_align: Align::Centre,
             ..Style::default()
         }
     }
