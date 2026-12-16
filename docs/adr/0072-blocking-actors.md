@@ -126,6 +126,7 @@ The harness pumps turns rather than running them on threads (`Engine::blocking_q
   - **Clip encoding (ADR-0045).** `RecordTool` spawns a keyed `ClipRecorder` child per clip that owns `Handle<ActiveEncoder>` in place across every frame (no `Given<ClipEncoder>` ping-pong per frame, warm L3 cache affinity via `GroupHint`), encodes frames in FIFO order, finishes the MP4 into a blob, and closes.
   - **Frame capture, glyph, and mark generation (ADR-0043, ADR-0052, ADR-0061).** `CaptureTool` spawns keyed `PngEncoder` children, and `Renderer` spawns keyed `GlyphGenerator` and `MarkGenerator` children off the render step thread.
   - **Bloomery startup seeding.** `Boot` and `SabiSeed` spawn `GenesisPreparer` and `SabiSeedPreparer` blocking children to unpack and hash archives and seed toolchains off the step thread.
+  - **Bloomery build driver (ADR-0071).** `BuildDriver` runs directly as a `#[actor(blocking)]` root so cold toolchain/base unpacking, planning, and closure blob hashing stay off the step barrier, using bounded chunked `Journal::ReadArtifacts` batches (`64` digests per ask, at most `4` batches in flight) to respect `MOST_BLOCKING_INBOX`.
   - Only `Draw` (trivial OS CSPRNG) and `TlsOpen`/`TlsHandshakeStep` (host `Service<dyn TlsConnector>`) remain on `Runner::Compute`.
 
 ## Consequences

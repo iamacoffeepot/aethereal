@@ -3,7 +3,7 @@
 
 use super::{Active, Appending, BuildDriver, Building, Ran};
 use crate::{BuildCompleted, BuildFailed, Failure, SabiBlob, StepCompleted, StepFailed};
-use aethereal_actor::{Answered, Fault, Level, Turn, path};
+use aethereal_actor::{Answered, BlockingTurn, Fault, Level, path};
 use aethereal_bloomery_journal::{Appended, Batch, Blob, Cause, Journal, Landed, Lane, Seq};
 use aethereal_data::{Plain, Str, text, to_bytes};
 use std::mem;
@@ -32,7 +32,7 @@ pub(super) fn queue(
     lane: &mut Lane<Commit>,
     batch: &Batch,
     commit: Commit,
-    turn: &mut Turn<'_, BuildDriver>,
+    turn: &mut BlockingTurn<'_, BuildDriver>,
 ) -> Result<(), Fault> {
     match turn.put(to_bytes(batch)?) {
         Ok(batch) => lane.push(batch, commit),
@@ -87,7 +87,7 @@ impl BuildDriver {
         &mut self,
         wasm: Vec<u8>,
         diagnostics: Str,
-        turn: &mut Turn<'_, Self>,
+        turn: &mut BlockingTurn<'_, Self>,
     ) -> Result<(), Fault> {
         let Active::Building(building) = mem::replace(&mut self.active, Active::Idle) else {
             return Ok(());
@@ -110,7 +110,7 @@ impl BuildDriver {
     }
 
     /// Ends the active build as failed: the failing step recorded, when one failed, then the build.
-    pub(super) fn fail_building(&mut self, failure: Failure, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub(super) fn fail_building(&mut self, failure: Failure, turn: &mut BlockingTurn<'_, Self>) -> Result<(), Fault> {
         let Active::Building(building) = mem::replace(&mut self.active, Active::Idle) else {
             return Ok(());
         };
@@ -142,7 +142,7 @@ impl BuildDriver {
         failed_crate: Str,
         detail: Str,
         diagnostics: Str,
-        turn: &mut Turn<'_, Self>,
+        turn: &mut BlockingTurn<'_, Self>,
     ) -> Result<(), Fault> {
         self.active = Active::Idle;
         let failed = BuildFailed { build, target, failed_crate, detail, diagnostics };
@@ -155,7 +155,7 @@ impl BuildDriver {
     }
 
     /// Sends the lane's next append, when one waits and none is out.
-    pub(super) fn pump_lane(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub(super) fn pump_lane(&mut self, turn: &mut BlockingTurn<'_, Self>) -> Result<(), Fault> {
         let Some(append) = self.lane.next_append() else {
             return Ok(());
         };
@@ -169,7 +169,7 @@ impl BuildDriver {
     pub(super) fn handle_appended(
         &mut self,
         (answered, Appending): (Answered<Appended>, Appending),
-        turn: &mut Turn<'_, Self>,
+        turn: &mut BlockingTurn<'_, Self>,
     ) -> Result<(), Fault> {
         let appended = match answered {
             Answered::Yes(appended) => appended,

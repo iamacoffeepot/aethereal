@@ -1,5 +1,6 @@
-//! The build driver's root, [`BuildDriver`]: it follows the journal from its first entry, keeping every step's answer
-//! in its memo, and builds each request recorded after it began, one at a time, in the order requested.
+//! The build driver's root, [`BuildDriver`]: a blocking actor (ADR-0072) that follows the journal from its first
+//! entry, keeping every step's answer in its memo, and builds each request recorded after it began, one at a time, in
+//! the order requested, off the step barrier.
 
 mod base;
 mod follow;
@@ -11,8 +12,8 @@ mod warm;
 
 use crate::host::BuildDriverSettings;
 use crate::{Artifact, BuildMemo, BuildProgress, BuildRequested, Plan, SabiBlob, Step};
-use aethereal_actor::{Answered, Beginning, Bytes, Fault, Top, Turn, actor};
-use aethereal_bloomery_journal::{Advanced, Appended, ArtifactRead, EntriesRead, HeadIs, Journal, Lane, Seq};
+use aethereal_actor::{Answered, Beginning, BlockingTurn, Bytes, Fault, Top, actor};
+use aethereal_bloomery_journal::{Advanced, Appended, ArtifactsRead, EntriesRead, HeadIs, Journal, Lane, Seq};
 use aethereal_data::{Bound, Digest, Plain};
 use aethereal_substrate::Bootstrap;
 use aethereal_wasi::{Wasi, WasiRan};
@@ -23,6 +24,13 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::vec::Vec;
 use toolchain::ToolchainCache;
 use warm::WarmState;
+
+/// Maximum number of artifact digests requested in one batched `Journal::ReadArtifacts` ask.
+pub(super) const MOST_ARTIFACT_BATCH: usize = 64;
+
+/// Maximum number of batched `Journal::ReadArtifacts` asks kept in flight at once, bounding both
+/// the blocking inbox depth (ADR-0072) and concurrent blob memory in flight.
+const MOST_CONCURRENT_BATCHES: u32 = 4;
 
 /// What the driver keeps for its ask of the log's head as it begins: nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -39,12 +47,13 @@ pub struct Paging;
 #[kind(name = "bloomery.build.appending")]
 pub struct Appending;
 
-/// What the driver keeps for a read of an artifact: either for an active build or for background toolchain pre-warming.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+/// What the driver keeps for a batched read of artifacts: either for an active build or for background toolchain
+/// pre-warming.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.build.fetching")]
 pub enum Fetching {
-    Build { build: Seq, digest: Digest },
-    Warm { toolchain: Digest, digest: Digest },
+    Build { build: Seq, digests: Vec<Digest> },
+    Warm { toolchain: Digest, digests: Vec<Digest> },
 }
 
 /// What the driver keeps for a step's run: the build that asked, and the step.
@@ -81,6 +90,39 @@ struct Queued {
     request: BuildRequested,
 }
 
+/// Bounded-concurrency queue of artifact digests awaiting batched `Journal::ReadArtifacts` reads.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Bound)]
+pub(super) struct FetchQueue {
+    pending: VecDeque<Digest>,
+    in_flight: u32,
+}
+
+impl FetchQueue {
+    /// Enqueues `digest` for the next batched read.
+    pub(super) fn push(&mut self, digest: Digest) {
+        self.pending.push_back(digest);
+    }
+
+    /// Pops up to [`MOST_ARTIFACT_BATCH`] digests when fewer than [`MOST_CONCURRENT_BATCHES`] batches are in flight.
+    pub(super) fn next_batch(&mut self) -> Option<Vec<Digest>> {
+        let at_cap = self.in_flight >= MOST_CONCURRENT_BATCHES;
+        let empty = self.pending.is_empty();
+        if at_cap || empty {
+            return None;
+        }
+        let count = self.pending.len().min(MOST_ARTIFACT_BATCH);
+        let digests = self.pending.drain(..count).collect();
+        self.in_flight = self.in_flight.saturating_add(1);
+
+        Some(digests)
+    }
+
+    /// Records that one in-flight batch finished.
+    pub(super) fn finished_batch(&mut self) {
+        self.in_flight = self.in_flight.saturating_sub(1);
+    }
+}
+
 /// The build the driver works on.
 #[derive(Debug, Clone, PartialEq, Eq, Bound)]
 enum Active {
@@ -93,14 +135,16 @@ enum Active {
 }
 
 /// A build whose inputs are read.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
 struct Gathering {
     build: Seq,
     request: BuildRequested,
     /// Every artifact read, by its journal digest.
     read: BTreeMap<Digest, Artifact>,
-    /// The artifacts asked for and not yet answered.
+    /// The artifacts queued or asked for and not yet answered.
     asked: BTreeSet<Digest>,
+    /// Pending and in-flight batched reads.
+    fetches: FetchQueue,
 }
 
 /// What an artifact read while building is for.
@@ -134,15 +178,18 @@ struct Building {
     running: BTreeSet<u32>,
     /// What each step that ran left, until the plan takes it.
     ran: BTreeMap<u32, Ran>,
-    /// The artifacts asked for and not yet answered, each with what it is for.
+    /// The artifacts queued or asked for and not yet answered, by their journal digest, with every purpose waiting on
+    /// each.
     asked: BTreeMap<Digest, Vec<Purpose>>,
-    /// How many steps it took from the memo.
+    /// Pending and in-flight batched reads.
+    fetches: FetchQueue,
+    /// How many steps were answered from the memo.
     cached_steps: u32,
-    /// How many steps it ran.
+    /// How many steps were run through the WASI root.
     ran_steps: u32,
-    /// The engine's blob of each artifact of its own a run was laid out with, by its Sabi digest: put and hashed once,
-    /// as a run first needs it, and laid out as it is for every later run of the build, then let go of with the build.
-    /// The base layer's are the driver's, kept across builds ([`BaseCache`]).
+    /// The engine's blob of each artifact of the build itself a run has been laid out with, by its Sabi digest, put
+    /// and hashed once (ADR-0018): a later step of the build refers to the same blob, and every handle is dropped when
+    /// the build ends.
     handles: BTreeMap<Digest, Bytes>,
 }
 
@@ -159,19 +206,19 @@ impl Building {
     }
 }
 
-/// The Bloomery build driver (ADR-0071): it builds each [`BuildRequested`] the journal records after it began, through
-/// the WASI root, at `path::<BuildDriver>(())`.
+/// The Bloomery build driver (ADR-0071, ADR-0072): a blocking root at `path::<BuildDriver>(())` that builds each
+/// [`BuildRequested`] the journal records after it began, through the WASI root, off the step barrier.
 ///
 /// It follows the journal from its first entry, folding every [`StepCompleted`](crate::StepCompleted) into its
 /// [`BuildMemo`], so a restart forgets no step's answer, and every build's events into its [`BuildProgress`]. The
 /// history up to the head it found as it began is only folded: a build requested there that never ended was stopped
 /// with the engine, and is recorded failed once the history is read, rather than run again, so a build's end is decided
 /// by the driver that began it, or by the restart that found it unfinished, once. A request recorded later is run once
-/// the one before it ends: its toolchain, base layer, graph, and sources are read from the journal, and its plan's steps
-/// handed out as they are ready, each taken from the memo when a run of its module on its input is recorded there and
-/// otherwise run, up to `most_concurrent_steps` at once, laid out with exactly its input's closure. What a build read of
-/// its toolchain and base layer is kept for the next build over the same ones, which reads none of it from the journal
-/// again.
+/// the one before it ends: its toolchain, base layer, graph, and sources are read from the journal in bounded
+/// `ReadArtifacts` batches, and its plan's steps handed out as they are ready, each taken from the memo when a run of
+/// its module on its input is recorded there and otherwise run, up to `most_concurrent_steps` at once, laid out with
+/// exactly its input's closure. What a build read of its toolchain and base layer is kept for the next build over the
+/// same ones, which reads none of it from the journal again.
 #[derive(Bound, Bootstrap)]
 #[kind(name = "bloomery.build")]
 pub struct BuildDriver {
@@ -195,7 +242,7 @@ pub struct BuildDriver {
     warming: WarmState,
 }
 
-#[actor(parent = Top, depends(Journal, Wasi))]
+#[actor(blocking, parent = Top, depends(Journal, Wasi))]
 impl BuildDriver {
     fn begin(settings: BuildDriverSettings, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         Self::handle_begin(settings, turn)
@@ -203,44 +250,85 @@ impl BuildDriver {
 
     /// The log's head as the driver began: every entry up to it is history.
     #[answer]
-    fn head_is(&mut self, head: (Answered<HeadIs>, Booting), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn head_is(&mut self, head: (Answered<HeadIs>, Booting), turn: &mut BlockingTurn<'_, Self>) -> Result<(), Fault> {
         self.handle_head_is(head, turn)
     }
 
     /// The log moved on.
     #[tell]
-    fn advanced(&mut self, advanced: Advanced, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn advanced(&mut self, advanced: Advanced, turn: &mut BlockingTurn<'_, Self>) -> Result<(), Fault> {
         self.handle_advanced(advanced, turn)
     }
 
     /// A page of the log: each entry folded, and each build requested past the history queued.
     #[answer]
-    fn paged(&mut self, page: (Answered<EntriesRead>, Paging), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn paged(&mut self, page: (Answered<EntriesRead>, Paging), turn: &mut BlockingTurn<'_, Self>) -> Result<(), Fault> {
         self.handle_paged(page, turn)
     }
 
-    /// An artifact a build or toolchain pre-warm asked for was read.
+    /// A batch of artifacts a build or toolchain pre-warm asked for was read.
     #[answer]
     fn fetched(
         &mut self,
-        (read, fetching): (Answered<ArtifactRead>, Fetching),
-        turn: &mut Turn<'_, Self>,
+        (read, fetching): (Answered<ArtifactsRead>, Fetching),
+        turn: &mut BlockingTurn<'_, Self>,
     ) -> Result<(), Fault> {
         match fetching {
-            Fetching::Build { build, digest } => self.handle_fetched(read, build, digest, turn),
-            Fetching::Warm { toolchain, digest } => self.handle_warmed(read, toolchain, digest, turn),
+            Fetching::Build { build, digests } => self.handle_fetched(read, build, digests, turn),
+            Fetching::Warm { toolchain, digests } => self.handle_warmed(read, toolchain, digests, turn),
         }
     }
 
     /// A step's run ended.
     #[answer]
-    fn ran(&mut self, ran: (Answered<WasiRan>, Running), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn ran(&mut self, ran: (Answered<WasiRan>, Running), turn: &mut BlockingTurn<'_, Self>) -> Result<(), Fault> {
         self.handle_ran(ran, turn)
     }
 
-    /// The driver's append was answered.
+    /// An append of the driver's landed.
     #[answer]
-    fn appended(&mut self, append: (Answered<Appended>, Appending), turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.handle_appended(append, turn)
+    fn appended(
+        &mut self,
+        appended: (Answered<Appended>, Appending),
+        turn: &mut BlockingTurn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.handle_appended(appended, turn)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aethereal_actor::Declared;
+
+    #[test]
+    fn build_driver_is_declared_blocking_and_fetch_queue_bounds_batches() {
+        // Catches `BuildDriver` slipping back to a sync actor on the step barrier or `FetchQueue` exceeding its
+        // per-batch size or concurrent-batch cap (which would overflow `MOST_BLOCKING_INBOX` on large builds).
+        assert!(Declared::of::<BuildDriver>().is_blocking());
+
+        let total = MOST_ARTIFACT_BATCH * usize::try_from(MOST_CONCURRENT_BATCHES).unwrap_or(1) + 44;
+        let expected: Vec<Digest> = (0..total).map(|index| Digest::of(&index.to_le_bytes())).collect();
+        let mut queue = FetchQueue::default();
+        for &digest in &expected {
+            queue.push(digest);
+        }
+
+        let mut popped = Vec::with_capacity(total);
+        for _ in 0..MOST_CONCURRENT_BATCHES {
+            let batch = queue.next_batch().expect("queue yields a batch while below concurrency cap");
+            assert!(batch.len() <= MOST_ARTIFACT_BATCH);
+            popped.extend(batch);
+        }
+        assert!(queue.next_batch().is_none(), "queue stops once MOST_CONCURRENT_BATCHES are in flight");
+
+        while popped.len() < total {
+            queue.finished_batch();
+            if let Some(batch) = queue.next_batch() {
+                assert!(batch.len() <= MOST_ARTIFACT_BATCH);
+                popped.extend(batch);
+            }
+        }
+        assert_eq!(popped, expected);
     }
 }
