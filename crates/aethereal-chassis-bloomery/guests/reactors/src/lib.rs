@@ -156,15 +156,38 @@ impl Upgrades for MyScreen {\n\
     }\n\
 }\n\
 ```\n\
-Key `aethereal_ui` notes: a root container with clear background passes clicks through to screens beneath; place \
-widgets at logical pixel coordinates `(x, y)` via `margin: Edges { left: Length::Pixels(x), top: Length::Pixels(y), \
-right: Length::Pixels(0.0), bottom: Length::Pixels(0.0) }` inside a full-viewport `Column`/`Stack` (`Style` has no \
-`position`/`inset`); common `Style` fields are `width`/`height`/`min_width`/`max_width` (`Length::Pixels`/`Share`/`Auto`), \
-`margin` (`Edges<Length>`), `padding` (`Edges<Space>` or integer), `gap` (`Gap` or integer), `grow`, `shrink`, `wrap`, \
-`justify_content` (`Distribute::Start`/`Center`/`End`/`Between`), `align_items` (`Alignment::Start`/`Center`/`End`/`Stretch`), \
-`background` (`rgb`/`rgba`/`Colour`), `border` (`Border { width, colour }`), `radius` (`f32`), `font_size`, `colour`, \
-`text_align` (`Align`); widgets in `prelude` include `Column`, `Row`, `Stack`, `Grid`, `Text`, `Button`, `TextInput`, \
-`Scroll`, `Slider`, `Toggle`, `Tabs`, `Bar`, `Fill`.";
+Fast path for new screens: do NOT explore `crates/aethereal-ui/` or `crates/aethereal-actor/` before coding — \
+everything needed for interactive apps and games is in this cheat sheet. Write `Cargo.toml` and `src/lib.rs` \
+immediately (you can issue both `edit_file` calls in parallel) and call `deploy_crate` (Sabi compiles in ~3s and \
+returns full rustc diagnostics in `BuildFailed` if anything needs adjustment).\n\nKey `aethereal_ui` API reference:\n- Strings: `aethereal_data::Str` does NOT implement `From<&str>`. Use `Str::from_static(\"...\")`, \
+`Str::copy_str(&s)`, `Str::from_owned(string)`, or `text!(\"fmt {x}\")` (already in `aethereal_ui::prelude`).\n- Imports outside `prelude`: `use aethereal_render::text::{Align, Colour, Font};` (`Font::Mono`/`Font::Sans`/\
+`Font::Math`, `Align::Left`/`Center`/`Right`), `use aethereal_actor::Tick;` for animation.\n- Layout & positioning: a root container with clear background passes clicks through to screens beneath; place \
+widgets or moving entities (paddles, balls, cards) at logical `(x, y)` via `margin: Edges { left: Length::Pixels(x), \
+top: Length::Pixels(y), right: Length::Pixels(0.0), bottom: Length::Pixels(0.0) }` inside a full-viewport `Stack` \
+or `Column` (`Style` has no `position`/`inset`). `Grid` takes `columns: vec![Track::Fraction(1.0); 4]` (`Track::Pixels`/\
+`Share`/`Fraction`/`Auto`) and children span via `column: Placed::Span(2)` or `Placed::At { line: 1, span: 2 }`.\n- Common `Style` fields: `width`/`height`/`min_width`/`max_width` (`Length::Pixels`/`Share`/`Auto`), `margin` \
+(`Edges<Length>` or `Edges::all(...)`), `padding` (`Edges<Space>` or integer in `style!`), `gap` (`Gap { rows, columns }` \
+or integer in `style!`), `grow`, `shrink`, `wrap`, `justify_content` (`Distribute::SpaceBetween`/`Start`/`End`/\
+`Center`/`Stretch`/`SpaceAround`/`SpaceEvenly`/`Normal`), `align_items` (`Alignment::Start`/`End`/`Center`/\
+`Baseline`/`Stretch`), `background` (`rgb`/`rgba`/`Colour`), `border` (`Border { width, colour }`), `radius` (`f32`), \
+`font` (`Font`), `font_size` (`f32`), `colour` (`Colour`), `text_align` (`Align`).\n- `view!` markup: show/hide any element with `show: <bool>`; pass dynamic styles via plain Rust `fn my_style(...) -> Style` \
+(`Style { width: Length::Pixels(w), ..Style::default() }`); repeat items inside a container with \
+`items: self.rows() as row key row.id,` followed by one child element; `Text { style: s, \"fmt {x}\" }` or \
+`Text { style: s, text: self.label.clone() }`; `Button { style: s, click => self.f(arg), ... }` (method signature \
+`fn f(&mut self, _: &mut Turn<'_, Self>, arg: T) -> Result<(), Fault>`); `TextInput { style: s, text: self.s.clone(), \
+change => self.on_change(), submit => self.on_submit() }` (`on_change` takes `String`); \
+`Slider { style: s, value: self.v, min: 0.0, max: 100.0, step: 1.0, change => self.on_slide() }` (`f32`); \
+`Toggle { style: s, on: self.b, change => self.on_toggle() }` (`bool`); \
+`Bar { style: s, fraction: self.pct, fill: Fill::Right }`.\n- Animation (`Tick`): call `turn.subscribe::<Tick>();` inside `begin`, then add `#[on] fn tick(&mut self, tick: Tick, \
+_: &mut Turn<'_, Self>) -> Result<(), Fault>` inside `#[actor(...)] impl MyScreen` (`let dt = tick.delta_nanos as f32 * 1e-9;`).\n- Keyboard (`Controls`): implement `const HOTKEYS: &'static [&'static str] = &[\"KeyW\", \"KeyS\", \"ArrowUp\", \
+\"ArrowDown\", \"Space\"];` and `fn key(&mut self, _: &mut Turn<'_, Self>, key: Key) -> Result<(), Fault>` \
+(`key.code` is physical key like `\"KeyW\"`/`\"ArrowUp\"`/`\"Enter\"`/`\"Escape\"`, `key.key` is layout text, \
+`key.repeat: bool`, `key.held.{shift, control, alt, meta}`).\n- Custom 2D canvas (optional; prefer `Stack` + dynamic `fn -> Style` for simple games): add \
+`aethereal-math = { path = \"../../../aethereal-math\" }` (prebuilt in base layer), implement `aethereal_ui::Widget` \
+with `type State = Stateless;`, `fn arrange(&self) -> Arrange { Arrange::Leaf }`, and `fn draw(&self, _: &Stateless, \
+_: &Style, laid: &Laid, draws: &mut Draws<'_, '_>)` calling `draws.quad(Quad { rect: Rect2 { min: Vec2::new(x0, y0), \
+max: Vec2::new(x1, y1) }, clip: laid.clip, colour, border_width: 0.0, border_colour: Colour::CLEAR, radius: 0.0, \
+sample: Sample::Solid })` (origin `laid.content.min`).";
 
 /// Routes [`DeskRequested`] into Bloomery's ACP session and commits edited workspace trees onto the session's feature
 /// branch.
