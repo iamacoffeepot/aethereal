@@ -32,7 +32,7 @@ use aethereal_render::program::{
     Binding, BindingKind, Blend, Coverage, CreateProgram, Cull, Depth, Fixed, PerInstance,
 };
 use aethereal_render::shape::Shape;
-use aethereal_render::text::{CreateText, Face, MoveText, PlaceText, ReadMetrics, WriteText};
+use aethereal_render::text::{CreateText, Face, MoveText, PlaceText, ReadMetrics, RewrapText, WriteText};
 use aethereal_render::text::{FontMetrics, TextMade, TextPlaced};
 use aethereal_render::texture::Textured;
 use aethereal_render::texture::{CreateTexture, TextureFormat};
@@ -118,6 +118,7 @@ pub enum Order {
         bytes: Vec<u8>,
     },
     WriteText(WriteText),
+    RewrapText(RewrapText),
     MoveText(MoveText),
     Release(Release),
     List(Vec<Entry>),
@@ -204,6 +205,10 @@ impl Orders {
         self.orders.push(Order::WriteText(write));
     }
 
+    pub(super) fn rewrap_text(&mut self, rewrap: RewrapText) {
+        self.orders.push(Order::RewrapText(rewrap));
+    }
+
     pub(super) fn move_text(&mut self, moved: MoveText) {
         self.orders.push(Order::MoveText(moved));
     }
@@ -238,6 +243,7 @@ impl Orders {
     /// # Errors
     ///
     /// A fault when a send or a job was not written.
+    #[allow(clippy::too_many_lines, reason = "flat dispatch across every screen Order variant")]
     pub fn send<A: Ordering<R, W>, R, W>(self, turn: &mut Turn<'_, A>) -> Result<(), Fault> {
         for order in self.orders {
             let renderer = path::<Renderer>(());
@@ -315,6 +321,9 @@ impl Orders {
                 }
                 Order::WriteText(write) => {
                     turn.to(renderer).send(&write)?;
+                }
+                Order::RewrapText(rewrap) => {
+                    turn.to(renderer).send(&rewrap)?;
                 }
                 Order::MoveText(moved) => {
                     turn.to(renderer).send(&moved)?;

@@ -15,12 +15,7 @@ pub fn check(create: &CreateText, has_font: bool) -> Result<(), TextRefused> {
         return Err(TextRefused::Size);
     }
     check_runs(&create.runs)?;
-    if let Wrap::At { width } = create.wrap {
-        let wraps = width.is_finite() && width > 0.0;
-        if !wraps {
-            return Err(TextRefused::Wrap);
-        }
-    }
+    check_wrap(create.wrap)?;
     if let Outline::Of { width, .. } = create.outline {
         let fits = (0.0..=widest_outline(create.size)).contains(&width);
         if !fits {
@@ -43,6 +38,22 @@ pub fn check_runs(runs: &[Run]) -> Result<(), TextRefused> {
     let bytes: u64 = runs.iter().map(|run| run.text.len() as u64).sum();
     if bytes > MOST_RUN_BYTES {
         return Err(TextRefused::Runs { bytes });
+    }
+
+    Ok(())
+}
+
+/// Checks that `wrap` carries a finite, positive width when wrapping is enabled.
+///
+/// # Errors
+///
+/// [`TextRefused::Wrap`] when the wrap width is non-finite or non-positive.
+pub fn check_wrap(wrap: Wrap) -> Result<(), TextRefused> {
+    if let Wrap::At { width } | Wrap::BreakWord { width } = wrap {
+        let wraps = width.is_finite() && width > 0.0;
+        if !wraps {
+            return Err(TextRefused::Wrap);
+        }
     }
 
     Ok(())

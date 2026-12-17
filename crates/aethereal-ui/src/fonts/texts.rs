@@ -75,7 +75,7 @@ impl Measures {
 
     /// What it measured as at `wrap`, if it was measured at it.
     fn at(&self, wrap: Wrap) -> Option<Measured> {
-        self.wraps.iter().find(|(kept, _)| same_wrap(*kept, wrap)).map(|(_, measured)| *measured)
+        self.wraps.iter().find(|(kept, _)| kept.same(wrap)).map(|(_, measured)| *measured)
     }
 
     /// Keeps that it measured as `measured` at `wrap`, letting the oldest wrap go past [`MOST_WRAPS`].
@@ -215,18 +215,6 @@ impl Relaid for Texts {
 
     fn left(&mut self, path: &[Segment]) {
         self.within(path);
-    }
-}
-
-/// Whether `one` and `other` break lines alike: both only at `\n`, or both at the same width, to the bit.
-fn same_wrap(one: Wrap, other: Wrap) -> bool {
-    match (one, other) {
-        (Wrap::None, Wrap::None) => true,
-        (Wrap::At { width: one }, Wrap::At { width: other })
-        | (Wrap::BreakWord { width: one }, Wrap::BreakWord { width: other }) => one.to_bits() == other.to_bits(),
-        (Wrap::None, Wrap::At { .. } | Wrap::BreakWord { .. })
-        | (Wrap::At { .. }, Wrap::None | Wrap::BreakWord { .. })
-        | (Wrap::BreakWord { .. }, Wrap::None | Wrap::At { .. }) => false,
     }
 }
 

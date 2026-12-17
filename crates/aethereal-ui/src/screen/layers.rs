@@ -20,7 +20,8 @@ use aethereal_render::placement::{
     Bind, Drawn, Filter, Join, Place, Placed as PlaceAnswered, PlacementId, Resource, Sampling, Wrap,
 };
 use aethereal_render::text::{
-    Clip, CreateText, Layer as TextLayer, MoveText, PlaceText, Run, TextId, TextJoin, TextMade, TextPlaced, WriteText,
+    Clip, CreateText, Layer as TextLayer, MoveText, PlaceText, RewrapText, Run, TextId, TextJoin, TextMade, TextPlaced,
+    Wrap as TextWrap, WriteText,
 };
 use core::fmt::Debug;
 use core::mem;
@@ -84,12 +85,12 @@ enum Stage {
     Placing { serial: u64, instances: InstancesId, capacity: u32, written: Vec<u8> },
     /// It is drawn by `placement`.
     Quads { instances: InstancesId, placement: PlacementId, capacity: u32, written: Vec<u8> },
-    /// Its text is asked for, laid out of `written`.
-    Texting { serial: u64, written: Vec<Run> },
+    /// Its text is asked for, laid out of `written` at `wrapped`.
+    Texting { serial: u64, written: Vec<Run>, wrapped: TextWrap },
     /// Its text is made, and its placement asked for at `placed`.
-    TextPlacing { serial: u64, text: TextId, written: Vec<Run>, placed: Placed },
+    TextPlacing { serial: u64, text: TextId, written: Vec<Run>, wrapped: TextWrap, placed: Placed },
     /// It is drawn by `placement`.
-    Text { text: TextId, placement: PlacementId, written: Vec<Run>, placed: Placed },
+    Text { text: TextId, placement: PlacementId, written: Vec<Run>, wrapped: TextWrap, placed: Placed },
 }
 
 impl Layer {
@@ -150,7 +151,12 @@ impl Layer {
                 let fits = records_in(*wanted, records) <= capacity;
                 binding == wanted && fits
             }
-            (Content::Text { shape, .. }, Content::Text { shape: wanted, .. }) => shape == wanted,
+            (Content::Text { shape, .. }, Content::Text { shape: wanted, .. }) => {
+                shape.font == wanted.font
+                    && shape.size.to_bits() == wanted.size.to_bits()
+                    && shape.align == wanted.align
+                    && shape.outline == wanted.outline
+            }
             (Content::Quads { .. }, Content::Text { .. }) | (Content::Text { .. }, Content::Quads { .. }) => false,
         }
     }
@@ -169,7 +175,11 @@ impl Layer {
                     written.clone_from(records);
                 }
             }
-            (Content::Text { runs, placing, .. }, Stage::Text { text, placement, written, placed }) => {
+            (Content::Text { shape, runs, placing }, Stage::Text { text, placement, written, wrapped, placed }) => {
+                if !shape.wrap.same(*wrapped) {
+                    orders.rewrap_text(RewrapText { text: *text, wrap: shape.wrap });
+                    *wrapped = shape.wrap;
+                }
                 if runs != written {
                     orders.write_text(WriteText { text: *text, runs: runs.clone() });
                     written.clone_from(runs);
@@ -276,7 +286,7 @@ impl Screen {
                     outline: shape.outline,
                 };
                 orders.ask_text(text, Texting { key: key.clone(), serial });
-                Stage::Texting { serial, written: runs.clone() }
+                Stage::Texting { serial, written: runs.clone(), wrapped: shape.wrap }
             }
         };
 
@@ -398,11 +408,13 @@ impl Screen {
             orders.release(Release::Text(text));
             return orders;
         };
-        let (Content::Text { placing, .. }, Stage::Texting { written, .. }) = (&layer.content, &layer.stage) else {
+        let (Content::Text { placing, .. }, Stage::Texting { written, wrapped, .. }) = (&layer.content, &layer.stage)
+        else {
             return orders;
         };
         let placed = *placing;
-        layer.stage = Stage::TextPlacing { serial, text, written: written.clone(), placed };
+        let wrapped = *wrapped;
+        layer.stage = Stage::TextPlacing { serial, text, written: written.clone(), wrapped, placed };
         let place = PlaceText {
             text,
             at: placed.at,
@@ -424,10 +436,10 @@ impl Screen {
         let Some(layer) = self.making(&key, serial) else {
             return orders;
         };
-        let Stage::TextPlacing { text, written, placed, .. } = &layer.stage else {
+        let Stage::TextPlacing { text, written, wrapped, placed, .. } = &layer.stage else {
             return orders;
         };
-        let text = *text;
+        let (text, wrapped, placed) = (*text, *wrapped, *placed);
         let placement = match answered {
             Answered::Yes(TextPlaced::Made(placement)) => placement,
             refused => {
@@ -436,7 +448,7 @@ impl Screen {
                 return orders;
             }
         };
-        layer.stage = Stage::Text { text, placement, written: written.clone(), placed: *placed };
+        layer.stage = Stage::Text { text, placement, written: written.clone(), wrapped, placed };
         layer.settle(&mut orders);
         self.settle(&mut orders);
 

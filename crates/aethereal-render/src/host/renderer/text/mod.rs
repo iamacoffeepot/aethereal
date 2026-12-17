@@ -35,7 +35,7 @@ use crate::text::Laid;
 use crate::text::{
     self, Align, CreateFont, CreateGlyphAtlas, CreateText, FontId, FontMade, FontMetrics, FontNotMade, FontSource,
     GlyphAtlas, GlyphAtlasMade, GlyphAtlasRefused, GlyphEntry, GlyphInk, MetricsRefused, MoveText, Outline, PlaceText,
-    ReadMetrics, TextId, TextMade, TextPlaced, Wrap, WriteText, encode_glyph_entries,
+    ReadMetrics, RewrapText, Run, TextId, TextMade, TextPlaced, Wrap, WriteText, encode_glyph_entries,
 };
 use crate::texture::{TextureFormat, TextureId};
 use aethereal_actor::{Answered, Bytes, Fault, Level, Reply, Spawn, Turn};
@@ -148,6 +148,7 @@ pub(super) struct PackedAtlas {
 pub(super) struct Text {
     faces: TextFaces,
     size: f32,
+    runs: Vec<Run>,
     wrap: Wrap,
     align: Align,
     outline: Outline,
@@ -241,7 +242,7 @@ impl Texts {
         let CreateText { size, runs, wrap, align, outline, .. } = create;
         let laid = faces.lay_out(size, &runs, (wrap, align)).map_err(|_| text::TextRefused::Font)?;
         let unlogged = self.unlogged(&laid);
-        let made = Text { faces, size, wrap, align, outline, shown: Shown::Waiting { next: laid }, drawn: 0 };
+        let made = Text { faces, size, runs, wrap, align, outline, shown: Shown::Waiting { next: laid }, drawn: 0 };
 
         Ok((made, unlogged))
     }
@@ -260,10 +261,31 @@ impl Texts {
             let laid =
                 faces.lay_out(text.size, &write.runs, (text.wrap, text.align)).map_err(|_| text::TextRefused::Font)?;
             text.faces = faces;
+            text.runs.clone_from(&write.runs);
             let unlogged = laid.missing.iter().copied().filter(|character| logged.insert(*character)).collect();
             let shown = mem::replace(&mut text.shown, Shown::Waiting { next: Laid::default() });
             text.shown = shown.rewritten(laid);
             Ok(unlogged)
+        })
+    }
+
+    /// Lays the text `rewrap` names out again at `rewrap.wrap`, when `by` made it, keeping its runs, faces, size,
+    /// alignment, and outline.
+    pub fn rewrap(&mut self, rewrap: RewrapText, by: ActorId) -> Owned<Result<(), text::TextRefused>> {
+        let checked = text_check::check_wrap(rewrap.wrap);
+        self.made.owned(rewrap.text.id, by).map(|text| {
+            checked?;
+            if text.wrap.same(rewrap.wrap) {
+                return Ok(());
+            }
+            let laid = text
+                .faces
+                .lay_out(text.size, &text.runs, (rewrap.wrap, text.align))
+                .map_err(|_| text::TextRefused::Font)?;
+            text.wrap = rewrap.wrap;
+            let shown = mem::replace(&mut text.shown, Shown::Waiting { next: Laid::default() });
+            text.shown = shown.rewritten(laid);
+            Ok(())
         })
     }
 
@@ -646,8 +668,9 @@ impl Shown {
             Self::Ready { .. } => false,
         };
         match self {
-            Self::Waiting { next } | Self::Rewriting { next, .. } if ready => {
-                Self::Ready { shown: Built::new(next, faces, atlas, gpu, size) }
+            Self::Waiting { next } if ready => Self::Ready { shown: Built::new(next, faces, atlas, gpu, size) },
+            Self::Rewriting { shown, next } if ready => {
+                Self::Ready { shown: shown.rewrite(next, faces, atlas, gpu, size) }
             }
             Self::Waiting { next } => Self::Waiting { next },
             Self::Rewriting { shown, next } => match shown.current(faces, atlas, gpu, size) {
@@ -680,8 +703,8 @@ enum Current {
 }
 
 impl Built {
-    /// `laid`, laid out in `faces`, laid into `atlas`, its instances on `gpu`, at `size`.
-    fn new(laid: Laid, faces: &TextFaces, atlas: &Atlas, (device, queue): Opened<'_>, size: f32) -> Self {
+    /// Encodes `laid` into packed glyph instance bytes and its drawn glyph count.
+    fn encode(laid: &Laid, faces: &TextFaces, atlas: &Atlas, size: f32) -> (Vec<u8>, u32) {
         let bytes: Vec<u8> = laid
             .glyphs
             .iter()
@@ -689,20 +712,52 @@ impl Built {
             .flatten()
             .collect();
         let count = u32::try_from(bytes.len() / INSTANCE_BYTES).unwrap_or(u32::MAX);
+
+        (bytes, count)
+    }
+
+    /// `laid`, laid out in `faces`, laid into `atlas`, its instances on `gpu`, at `size`.
+    fn new(laid: Laid, faces: &TextFaces, atlas: &Atlas, (device, queue): Opened<'_>, size: f32) -> Self {
+        let (bytes, count) = Self::encode(&laid, faces, atlas, size);
         let instances = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: bytes.len().max(INSTANCE_BYTES) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        queue.write_buffer(&instances, 0, &bytes);
+        if !bytes.is_empty() {
+            queue.write_buffer(&instances, 0, &bytes);
+        }
 
         Self { laid, instances, count, packing: atlas.packings() }
     }
 
+    /// Writes `laid` into this text's existing GPU vertex buffer when its capacity fits, avoiding per-frame
+    /// `wgpu::Buffer` allocations during continuous rewrap or streaming text updates.
+    fn rewrite(mut self, laid: Laid, faces: &TextFaces, atlas: &Atlas, (device, queue): Opened<'_>, size: f32) -> Self {
+        let (bytes, count) = Self::encode(&laid, faces, atlas, size);
+        let needed = bytes.len().max(INSTANCE_BYTES) as u64;
+        if needed > self.instances.size() {
+            self.instances = device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: needed.next_power_of_two(),
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+        }
+        if !bytes.is_empty() {
+            queue.write_buffer(&self.instances, 0, &bytes);
+        }
+        self.laid = laid;
+        self.count = count;
+        self.packing = atlas.packings();
+
+        self
+    }
+
     /// It, laid out in `faces`, as the atlas is now: as it was when the atlas was not packed again since, laid in
     /// again when it holds every glyph, and lost when it does not.
-    fn current(self, faces: &TextFaces, atlas: &Atlas, gpu: Opened<'_>, size: f32) -> Current {
+    fn current(mut self, faces: &TextFaces, atlas: &Atlas, gpu: Opened<'_>, size: f32) -> Current {
         let packed = self.packing != atlas.packings();
         if !packed {
             return Current::Shown(self);
@@ -711,7 +766,8 @@ impl Built {
             return Current::Lost(self.laid);
         }
 
-        Current::Shown(Self::new(self.laid, faces, atlas, gpu, size))
+        let laid = mem::take(&mut self.laid);
+        Current::Shown(self.rewrite(laid, faces, atlas, gpu, size))
     }
 }
 
@@ -931,6 +987,26 @@ impl Renderer {
             Owned::Unknown => turn.log(Level::Warn, format_args!("{:?} was not written: no such thing", write.text)),
         }
         self.generate(turn, wanted)?;
+
+        Ok(())
+    }
+
+    /// Lays the sender's text out again at a new wrap width, keeping its runs, faces, size, alignment, and outline.
+    pub(crate) fn handle_rewrap_text(&mut self, rewrap: RewrapText, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let by = turn.sender().id();
+        let kept = turn.open(&mut self.kept)?;
+        match kept.text.rewrap(rewrap, by) {
+            Owned::Mine(Ok(())) => {}
+            Owned::Mine(Err(why)) => {
+                turn.log(Level::Warn, format_args!("{:?} was not rewrapped: {why:?}", rewrap.text));
+            }
+            Owned::NotOwner => {
+                turn.log(Level::Warn, format_args!("{:?} was not rewrapped: another made it", rewrap.text));
+            }
+            Owned::Unknown => {
+                turn.log(Level::Warn, format_args!("{:?} was not rewrapped: no such thing", rewrap.text));
+            }
+        }
 
         Ok(())
     }

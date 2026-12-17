@@ -700,3 +700,63 @@ fn standalone_glyph_atlas_shares_atlas_packer_and_generates_msdf_and_fallback_co
     });
     assert!(has_lit_interior, "packed MSDF glyph 'A' has lit interior texels");
 }
+
+#[test]
+fn rewrap_text_updates_wrapping_in_place_and_validates_owner_and_width() {
+    // Catches RewrapText ignoring ownership or invalid wrap widths, failing to re-break lines in place, or losing the
+    // updated wrap width on subsequent WriteText updates.
+    use crate::text::{Align, CreateText, Font, Outline, RewrapText, Run, TextId, TextRefused, Wrap, WriteText};
+
+    let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+    let mut kept = kept(&device);
+    let owner = ActorId::new(1);
+    let other = ActorId::new(2);
+    let runs = vec![Run::new(text!("alpha beta gamma delta epsilon zeta"), Colour::WHITE)];
+    let (made, _) = kept
+        .text
+        .text(CreateText {
+            font: Font::Sans,
+            size: 14.0,
+            runs,
+            wrap: Wrap::At { width: 400.0 },
+            align: Align::Left,
+            outline: Outline::None,
+        })
+        .expect("initial text created");
+    kept.text.made.keep(1, owner, made);
+    let text = TextId { id: 1 };
+
+    let initial_lines = match &kept.text.made.get(1).expect("kept text").shown {
+        Shown::Waiting { next } => next.lines,
+        Shown::Ready { shown } | Shown::Rewriting { shown, .. } => shown.laid.lines,
+    };
+    assert_eq!(initial_lines, 1);
+
+    assert!(matches!(kept.text.rewrap(RewrapText { text, wrap: Wrap::At { width: 70.0 } }, other), Owned::NotOwner));
+    assert!(matches!(
+        kept.text.rewrap(RewrapText { text, wrap: Wrap::At { width: 0.0 } }, owner),
+        Owned::Mine(Err(TextRefused::Wrap))
+    ));
+    assert!(matches!(
+        kept.text.rewrap(RewrapText { text, wrap: Wrap::At { width: 70.0 } }, owner),
+        Owned::Mine(Ok(()))
+    ));
+
+    let wrapped_lines = match &kept.text.made.get(1).expect("kept text").shown {
+        Shown::Waiting { next } | Shown::Rewriting { next, .. } => next.lines,
+        Shown::Ready { shown } => shown.laid.lines,
+    };
+    assert!(wrapped_lines > 1, "narrower wrap width must break into multiple lines, got {wrapped_lines}");
+
+    // Subsequent WriteText keeps the updated wrap width.
+    let write = WriteText { text, runs: vec![Run::new(text!("one two three four five six"), Colour::WHITE)] };
+    assert!(matches!(kept.text.write(&write, owner), Owned::Mine(Ok(_))));
+    let after_write_lines = match &kept.text.made.get(1).expect("kept text").shown {
+        Shown::Waiting { next } | Shown::Rewriting { next, .. } => next.lines,
+        Shown::Ready { shown } => shown.laid.lines,
+    };
+    assert!(after_write_lines > 1, "write after rewrap must retain updated wrap width");
+
+    // Refresh with noop gpu exercises Built::new / Built::rewrite cleanly.
+    let _ = kept.ready_texts((&device, &queue));
+}

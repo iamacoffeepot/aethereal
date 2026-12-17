@@ -289,6 +289,21 @@ pub enum Wrap {
     BreakWord { width: f32 },
 }
 
+impl Wrap {
+    /// Whether `self` and `other` break lines identically, comparing wrap widths bit-for-bit.
+    #[must_use]
+    pub const fn same(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::None, Self::None) => true,
+            (Self::At { width: one }, Self::At { width: other })
+            | (Self::BreakWord { width: one }, Self::BreakWord { width: other }) => one.to_bits() == other.to_bits(),
+            (Self::None, Self::At { .. } | Self::BreakWord { .. })
+            | (Self::At { .. }, Self::None | Self::BreakWord { .. })
+            | (Self::BreakWord { .. }, Self::None | Self::At { .. }) => false,
+        }
+    }
+}
+
 /// Where each line of a text is set: within its widest line, or within the wrap width when it wraps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.render.align")]
@@ -350,6 +365,15 @@ pub enum TextRefused {
 pub struct WriteText {
     pub text: TextId,
     pub runs: Vec<Run>,
+}
+
+/// Lays the text `text` out again with line wrapping `wrap`, keeping its runs, font, size, alignment, and outline.
+/// It has no answer: a rewrap refused is logged, and the text keeps what it had.
+#[derive(Debug, Clone, Copy, PartialEq, Plain)]
+#[kind(name = "aether.render.rewrap_text")]
+pub struct RewrapText {
+    pub text: TextId,
+    pub wrap: Wrap,
 }
 
 /// Asks the renderer to draw `text` in every pass `joins` names, where its maker's list holds it (ADR-0055), its first

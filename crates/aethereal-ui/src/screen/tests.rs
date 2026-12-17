@@ -413,3 +413,43 @@ fn set_ui_scale_clamps_bounds_and_ignores_non_finite_values() {
     screen.set_ui_scale(10.0);
     assert_eq!(screen.ui_scale(), MAX_UI_SCALE);
 }
+
+#[test]
+fn resizing_wrapped_text_rewraps_in_place_without_recreating_text_or_stalling_draw_list() {
+    // Catches container resizes destroying and recreating wrapped text layers on every pixel of drag, which stalls
+    // Screen::settle behind async CreateText -> PlaceText round-trips.
+    let mut screen = screen();
+    screen.metrics_read(Face::regular(Font::Sans), mono(), Vec::new());
+    let long =
+        text!("Smooth continuous resizing must rewrap text layers in place without recreating TextId or PlacementId.");
+    let build = |width: f32| {
+        let box_style = Style { width: Length::Pixels(width), ..Style::default() };
+        let text_style = Style { font_size: 14.0, ..Style::default() };
+        stack(vec![Node::new(
+            Segment::Place(0),
+            Column,
+            box_style,
+            vec![Node::new(Segment::Place(0), Text::new(long.clone()), text_style, Vec::new())],
+        )])
+    };
+
+    let first = screen.prepare(build(80.0), &[]);
+    assert_eq!(first.outcome, Outcome::Laid);
+    let _ = answered(&mut screen, &first.orders, false);
+
+    let mut total_rewraps = 0_usize;
+    for step in 1..=20_u16 {
+        let width = f32::from(step).mul_add(4.0, 80.0);
+        let prepared = screen.prepare(build(width), &[]);
+        assert_eq!(prepared.outcome, Outcome::Laid);
+        let orders = prepared.orders.orders();
+        total_rewraps += orders.iter().filter(|order| matches!(order, Order::RewrapText(_))).count();
+        let recreated =
+            orders.iter().any(|order| matches!(order, Order::Text(..) | Order::PlaceText(..) | Order::Release(_)));
+        assert!(!recreated, "step {step} must not recreate or release text layers during live resize: {orders:?}");
+    }
+    assert!(
+        total_rewraps >= 5,
+        "expected multiple in-place RewrapText orders across resize sweep, got {total_rewraps}"
+    );
+}
