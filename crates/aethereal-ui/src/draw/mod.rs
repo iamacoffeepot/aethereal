@@ -408,7 +408,8 @@ pub enum Content {
     Text { shape: Shape, runs: Vec<Run>, placing: Placing },
 }
 
-/// What a text is made with that a write does not change: a change to any of it makes the text anew.
+/// What a text is made with: changes to `wrap` rewrap the text in place via `RewrapText`, while changes to `font`,
+/// `size`, `align`, or `outline` make the text anew.
 #[derive(Debug, Clone, Copy, PartialEq, Plain)]
 pub struct Shape {
     pub font: Font,
