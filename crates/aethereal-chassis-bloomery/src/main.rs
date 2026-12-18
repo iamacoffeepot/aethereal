@@ -30,7 +30,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use aethereal_acp::Acp;
-    use aethereal_actor::{Prepare, Render, Sleep, Tick};
+    use aethereal_actor::{Beginning, Fault, Prepare, Render, Sleep, Tick, Turn, actor, path};
     use aethereal_bloomery_acp::{AcpSessions, AcpStack};
     use aethereal_bloomery_build::BuildDriver;
     use aethereal_bloomery_effects::https::HttpsEffects;
@@ -39,17 +39,20 @@ mod native {
     use aethereal_bloomery_journal::Journal;
     use aethereal_bloomery_program::Driver;
     use aethereal_bloomery_reactor::Reactors;
+    use aethereal_bloomery_stage::{StageFrameUpdate, SubscribeFrameBridge};
     use aethereal_chassis_bloomery::runtime::{
         Boot, BuildTools, MOST_BLOB_BYTES, RuntimeSettings, SabiSeed, SourceTools,
     };
-    use aethereal_chassis_bloomery::{Desk, VoidBackdrop};
+    use aethereal_chassis_bloomery::{Desk, Pong, Sandbox, StageBus, VoidBackdrop};
     use aethereal_chassis_desktop::{Desktop, WindowSettings, WindowsSettings};
     use aethereal_chassis_headless::Exit;
     use aethereal_chassis_headless::native::{Launched, NativeLayers};
+    use aethereal_data::Plain;
     use aethereal_files::Files;
     use aethereal_http::Http;
     use aethereal_library::{Library, LibraryTool};
     use aethereal_link::{Link, LinkSettings};
+    use aethereal_math::{Rect2, Vec2};
     use aethereal_mcp::Mcp;
     use aethereal_pace::{PaceTool, Pacer};
     use aethereal_process::Processes;
@@ -59,7 +62,7 @@ mod native {
     use aethereal_tcp::Tcp;
     use aethereal_tls::Tls;
     use aethereal_tools::{EngineStatsTool, LogsTool, Toolbox, Tools};
-    use aethereal_ui::CorkBoard;
+    use aethereal_ui::{BoardPinFilter, CorkBoard, SetActiveBoardPin, SetBoardViewport};
     use aethereal_wasi::Wasi;
     use aethereal_window::{InputTool, Mode, ReadClipboard, WindowTool, Windows, WriteClipboard};
     use core::error::Error;
@@ -96,6 +99,58 @@ mod native {
         }
     }
 
+    type StudioBoard = CorkBoard<(VoidBackdrop, Pong, Sandbox, Desk)>;
+
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+    #[kind(name = "bloomery.stage_frame_bridge_config")]
+    struct StageFrameBridgeConfig;
+
+    /// Bridges [`StageBus`] viewport and active-stage selection to `CorkBoard`'s `Area::inherit` framing.
+    #[derive(Debug, Plain)]
+    #[kind(name = "bloomery.stage_frame_bridge")]
+    struct StageFrameBridge;
+
+    #[actor(depends(StageBus, StudioBoard))]
+    impl StageFrameBridge {
+        fn begin(_: StageFrameBridgeConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+            turn.to(path::<StageBus>(())).send(&SubscribeFrameBridge)?;
+            Ok(Self)
+        }
+
+        #[tell]
+        #[allow(clippy::unused_self, reason = "actor handler takes &mut self")]
+        fn update(&mut self, msg: StageFrameUpdate, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            match msg {
+                StageFrameUpdate::SetRect(rect) => {
+                    let mapped =
+                        rect.map(|r| Rect2 { min: Vec2::new(r.x, r.y), max: Vec2::new(r.x + r.width, r.y + r.height) });
+                    turn.to(path::<StudioBoard>(())).send(&SetBoardViewport { rect: mapped })?;
+                }
+                StageFrameUpdate::SetActivePin(pin) => {
+                    let filter = pin.map_or(BoardPinFilter::None, BoardPinFilter::Only);
+                    turn.to(path::<StudioBoard>(())).send(&SetActiveBoardPin { filter })?;
+                }
+            }
+            Ok(())
+        }
+    }
+
+    impl<H: Host> aethereal_substrate::Bootstrap<H> for StageFrameBridge {
+        const SECTION: &'static str = "stage_frame_bridge";
+        type Settings = ();
+        type Needs = ();
+        type Provides = ();
+
+        async fn bootstrap(
+            (): (),
+            (): (),
+            cx: &mut aethereal_substrate::Bootstrapping<'_, H, Self>,
+        ) -> Result<(), aethereal_substrate::Unbuilt> {
+            cx.begin(&(), StageFrameBridgeConfig)?;
+            Ok(())
+        }
+    }
+
     /// Launches Bloomery: `CorkBoard<(VoidBackdrop, Desk)>` on the desktop chassis with guest WASM runtime, `Library`,
     /// clipboard and sleep guest jobs, its embedded runtime over TCP, an optional hub link, linked only when given a token,
     /// the standard inspection and control tools, and `Boot` last, which journals `Booted` once all of them stand.
@@ -113,8 +168,10 @@ mod native {
             ..Default::default()
         };
         let window =
-            WindowSettings { title: String::from(TITLE), size: [1280, 720], mode: Mode::Windowed, decorations: true };
-        let runtime = RuntimeSettings::of_this_user();
+            WindowSettings { title: String::from(TITLE), size: [1280, 720], mode: Mode::Windowed, decorations: false };
+        let mut runtime = RuntimeSettings::of_this_user();
+        runtime.acp_sessions.prewarm = true;
+        runtime.boot.prewarm_desk = true;
 
         Ok(Desktop::program()
             .with_cycle::<(Tick, Prepare, Render)>()
@@ -146,7 +203,9 @@ mod native {
             .root_with::<AcpSessions>(runtime.acp_sessions)
             .root_with::<AcpStack>(runtime.acp_stack)
             .root_with::<Link>(link)
-            .root::<CorkBoard<(VoidBackdrop, Desk)>>()
+            .root::<StageBus>()
+            .root::<CorkBoard<(VoidBackdrop, Pong, Sandbox, Desk)>>()
+            .root::<StageFrameBridge>()
             .root::<Toolbox<
                 (
                     (LibraryTool, LogsTool, InputTool, WindowTool, PaceTool),
@@ -155,8 +214,8 @@ mod native {
                 ),
                 Tools,
             >>()
-            .root_with::<Boot<(VoidBackdrop, Desk)>>(runtime.boot)
-            .draws::<(CorkBoard<(VoidBackdrop, Desk)>,)>()
+            .root_with::<Boot<(VoidBackdrop, Pong, Sandbox, Desk)>>(runtime.boot)
+            .draws::<(CorkBoard<(VoidBackdrop, Pong, Sandbox, Desk)>,)>()
             .flags(|flags| {
                 flags
                     .flag("size", 's', WindowsSettings::FIRST_SIZE)

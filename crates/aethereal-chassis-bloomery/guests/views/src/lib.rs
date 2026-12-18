@@ -18,8 +18,8 @@ pub use build::{
     BASE_LAYER, BuildDeployed, BuildEntry, BuildQuery, BuildSnapshot, BuildView, Deployment, SABI_TOOLCHAIN,
 };
 pub use desk::{
-    BASELINE_SLOT, DeskId, DeskLife, DeskRequested, DeskSession, DeskSessions, InspectedElement, PickPin, PinTarget,
-    ScreenOf, Stroke, WORKSPACE_SLOT, format_attachment_badge, format_desk_prompt,
+    BASELINE_SLOT, DeskId, DeskLife, DeskPrewarm, DeskRequested, DeskSession, DeskSessions, InspectedElement, PickPin,
+    PinTarget, ScreenOf, Stroke, WORKSPACE_SLOT, format_attachment_badge, format_desk_prompt,
 };
 pub use release::{
     ACTIVE_REACTORS, BACKDROP_SCREEN, BRANCH_PREFIX, DEFAULT_SHELL_SCREEN, DEPLOYED_SOURCE, MAIN_SOURCE, RELEASE_HEAD,

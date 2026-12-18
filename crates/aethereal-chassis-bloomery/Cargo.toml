@@ -10,7 +10,7 @@ description = "Bloomery: the desktop omni-application, a soft dithered ground wi
 default = ["bundled"]
 # Compiles and embeds Desk, VoidBackdrop (a module of its own, from its crate), and Bloomery's genesis bundles
 # (programs, views, reactors) as hot-reloadable WASM modules (ADR-0054, ADR-0064, ADR-0065, ADR-0071).
-bundled = ["aethereal-bloomery-backdrop/bundled"]
+bundled = ["aethereal-bloomery-backdrop/bundled", "aethereal-bloomery-pong/bundled", "aethereal-bloomery-sandbox/bundled"]
 
 [[bin]]
 name = "bloomery"
@@ -27,6 +27,7 @@ aethereal-acp = { path = "../aethereal-acp", default-features = false }
 aethereal-actor = { path = "../aethereal-actor", features = ["guest"] }
 # The back layer, a guest module of its own, so an edit to it never rebuilds the desk (ADR-0071).
 aethereal-bloomery-backdrop = { path = "guests/backdrop" }
+aethereal-bloomery-stage = { path = "guests/stage" }
 aethereal-bloomery-views = { path = "guests/views", default-features = false }
 aethereal-data = { path = "../aethereal-data" }
 aethereal-lattice = { path = "../aethereal-lattice" }
@@ -45,6 +46,9 @@ aethereal-window = { path = "../aethereal-window", default-features = false }
 # Native-only desktop application chassis dependencies (ADR-0001).
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 aethereal-acp = { path = "../aethereal-acp" }
+aethereal-bloomery-pong = { path = "guests/pong" }
+aethereal-bloomery-sandbox = { path = "guests/sandbox" }
+aethereal-bloomery-stage = { path = "guests/stage", features = ["host"] }
 aethereal-bloomery-acp = { path = "../aethereal-bloomery-acp" }
 # The Sabi build's driver, which follows the journal and runs each step through the WASI root (ADR-0071).
 aethereal-bloomery-build = { path = "../aethereal-bloomery-build" }

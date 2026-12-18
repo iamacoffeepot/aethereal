@@ -85,6 +85,7 @@ name = "aethereal-bloomery-backdrop"
 version = "0.1.0"
 dependencies = [
  "aethereal-actor",
+ "aethereal-bloomery-stage",
  "aethereal-data",
  "aethereal-guest-build",
  "aethereal-lattice",
@@ -153,6 +154,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "aethereal-bloomery-pong"
+version = "0.1.0"
+dependencies = [
+ "aethereal-actor",
+ "aethereal-bloomery-stage",
+ "aethereal-data",
+ "aethereal-guest-build",
+ "aethereal-render",
+ "aethereal-ui",
+]
+
+[[package]]
 name = "aethereal-bloomery-program"
 version = "0.1.0"
 dependencies = [
@@ -213,6 +226,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "aethereal-bloomery-sandbox"
+version = "0.1.0"
+dependencies = [
+ "aethereal-actor",
+ "aethereal-bloomery-stage",
+ "aethereal-data",
+ "aethereal-guest-build",
+ "aethereal-math",
+ "aethereal-render",
+ "aethereal-ui",
+]
+
+[[package]]
+name = "aethereal-bloomery-stage"
+version = "0.1.0"
+dependencies = [
+ "aethereal-actor",
+ "aethereal-data",
+ "aethereal-substrate",
+]
+
+[[package]]
 name = "aethereal-bloomery-tree"
 version = "0.1.0"
 dependencies = [
@@ -256,11 +291,14 @@ dependencies = [
  "aethereal-bloomery-effects",
  "aethereal-bloomery-journal",
  "aethereal-bloomery-llm",
+ "aethereal-bloomery-pong",
  "aethereal-bloomery-program",
  "aethereal-bloomery-programs",
  "aethereal-bloomery-reactor",
  "aethereal-bloomery-reactors",
  "aethereal-bloomery-reload",
+ "aethereal-bloomery-sandbox",
+ "aethereal-bloomery-stage",
  "aethereal-bloomery-tree",
  "aethereal-bloomery-views",
  "aethereal-chassis-desktop",

@@ -2,16 +2,20 @@
 //! plus a real Wasmtime test proving `CorkBoard<(VoidBackdrop, Desk)>` auto-pins both bundled default guests.
 
 use crate::desk::DeskNode;
-use crate::{Desk, VoidBackdrop};
+use crate::{Desk, StageBus, VoidBackdrop};
+use aethereal_actor::Requests;
 use aethereal_actor::{ActorRef, Beginning, Fault, Prepare, Render, Services, Tick, Turn, actor, child, path};
+use aethereal_data::Plain;
 use aethereal_data::{ActorPath, Bound, Kind, PathSegment, text};
 use aethereal_lattice::palette::{Opacity, Palette, Surface, Theme};
 use aethereal_render::draw_list::{Area, DrawList, Entry};
 use aethereal_render::frame::Frame;
+use aethereal_render::mapping::{Mapped, Mapping};
 use aethereal_render::shape::ColourFormat;
 use aethereal_render::stats::FrameBudget;
-use aethereal_render::surface::{Front, WindowFormat};
+use aethereal_render::surface::{Front, Handing, Present, WindowFormat};
 use aethereal_render::{Gpu, Renderer, RendererConfig};
+use aethereal_substrate::Feed;
 use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Inline, InlineBlocking, Unbuilt};
 use aethereal_tools::Unlisted;
@@ -22,7 +26,9 @@ use aethereal_window::{
 };
 use core::any::Any;
 use core::time::Duration;
+use std::env;
 use std::sync::Arc;
+use std::sync::Mutex;
 
 /// The window Bloomery opens unless told otherwise.
 const SURFACE: WindowSurface = WindowSurface { width: 1280, height: 720, scale: 1.0 };
@@ -38,11 +44,30 @@ desk!(
     pub struct Bench(Kept);
 );
 
+/// Headless offscreen GPU frame + buffer mapping pump for real end-to-end GPU tests in [`Bench`].
+struct HeadlessGpu {
+    device: wgpu::Device,
+    handing: Handing,
+    frame: wgpu::Texture,
+    presents: Requests<Present>,
+    mapping_requests: Requests<Mapping>,
+    mapped: Feed<Mapped>,
+}
+
+/// Settings for [`Bench`]'s renderer bootstrap: `Device::noop` by default, or a real headless GPU when `real_gpu` is set.
+#[derive(Plain, Debug, Clone, Default)]
+#[kind(name = "bloomery.test.bench_renderer_settings")]
+#[settings]
+pub struct BenchRendererSettings {
+    pub real_gpu: bool,
+}
+
 /// What the roots' bootstraps kept on the desk, so the chassis's ends of the window and the renderer stay open while the
 /// program runs.
 #[derive(Default)]
 pub struct Kept {
     windows: Vec<WindowFeed>,
+    gpu: Option<Mutex<HeadlessGpu>>,
     ends: Vec<Box<dyn Any>>,
 }
 
@@ -66,38 +91,99 @@ impl Bootstrap<Bench> for Windows {
     }
 }
 
+/// Opens a real wgpu device for headless GPU tests, or returns `None` if no adapter is available.
+async fn request_headless_gpu() -> Option<(wgpu::Device, wgpu::Queue)> {
+    let instance = wgpu::Instance::default();
+    let adapter = instance
+        .request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::None,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+            ..Default::default()
+        })
+        .await
+        .ok()?;
+    adapter
+        .request_device(&wgpu::DeviceDescriptor {
+            label: Some("bloomery-bench-gpu"),
+            required_features: wgpu::Features::empty(),
+            required_limits: adapter.limits(),
+            experimental_features: wgpu::ExperimentalFeatures::disabled(),
+            memory_hints: wgpu::MemoryHints::Performance,
+            trace: wgpu::Trace::Off,
+        })
+        .await
+        .ok()
+}
+
 impl Bootstrap<Bench> for Renderer {
     const SECTION: &'static str = "renderer";
-    type Settings = ();
+    type Settings = BenchRendererSettings;
     type Needs = (InitialWindows,);
     type Provides = ();
 
     async fn bootstrap(
-        (): (),
+        settings: BenchRendererSettings,
         (windows,): (InitialWindows,),
         cx: &mut Bootstrapping<'_, Bench, Self>,
     ) -> Result<(), Unbuilt> {
-        let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
-        let gpu = cx.hand(Gpu::new(device, queue));
+        let real_gpu = if settings.real_gpu {
+            request_headless_gpu().await
+        } else {
+            None
+        };
+        let (gpu_value, headless_device) = if let Some((device, queue)) = real_gpu {
+            let kept_device = device.clone();
+            (Gpu::new(device, queue), Some(kept_device))
+        } else {
+            let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+            (Gpu::new(device, queue), None)
+        };
+        let gpu = cx.hand(gpu_value);
         let (front, fronting) = Front::new(FrameBudget::UNTOLD);
         let front = cx.hand(front);
         let (presenting, presents) = cx.controller();
         let (mapping, mapping_requests) = cx.controller();
         let (mapped, mapped_feed) = cx.source();
         let (surfaced, surfaced_feed) = cx.source();
-        let drawn = vec![WindowFormat { window: windows.first().id(), format: ColourFormat::Bgra8 }];
-        let renderer =
-            RendererConfig { gpu, front, presenting, windows: drawn, mapping, mapped, surfaced, roots: Vec::new() };
+        let window_id = windows.first().id();
+        let drawn = vec![WindowFormat { window: window_id, format: ColourFormat::Bgra8 }];
+        let roots = cx.root_list();
+        let renderer = RendererConfig { gpu, front, presenting, windows: drawn, mapping, mapped, surfaced, roots };
         cx.begin(&(), renderer)?;
 
-        let ends: [Box<dyn Any>; 5] = [
-            Box::new(fronting),
-            Box::new(presents),
-            Box::new(mapping_requests),
-            Box::new(mapped_feed),
-            Box::new(surfaced_feed),
-        ];
-        cx.host().ends.extend(ends);
+        if let Some(device) = headless_device {
+            let frame = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("bloomery-bench-window"),
+                size: wgpu::Extent3d { width: SURFACE.width, height: SURFACE.height, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: ColourFormat::Bgra8.wgpu(),
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            });
+            let handing = fronting.hand(window_id);
+            cx.host().gpu = Some(Mutex::new(HeadlessGpu {
+                device,
+                handing,
+                frame,
+                presents,
+                mapping_requests,
+                mapped: mapped_feed,
+            }));
+            let ends: [Box<dyn Any>; 2] = [Box::new(fronting), Box::new(surfaced_feed)];
+            cx.host().ends.extend(ends);
+        } else {
+            let ends: [Box<dyn Any>; 5] = [
+                Box::new(fronting),
+                Box::new(presents),
+                Box::new(mapping_requests),
+                Box::new(mapped_feed),
+                Box::new(surfaced_feed),
+            ];
+            cx.host().ends.extend(ends);
+        }
 
         Ok(())
     }
@@ -154,7 +240,13 @@ impl Bootstrap<Bench> for aethereal_bloomery_reactor::Reactors {
         cx: &mut Bootstrapping<'_, Bench, Self>,
     ) -> Result<(), Unbuilt> {
         let config = settings.config().map_err(|unfit| Unbuilt::Failed(Box::new(unfit)))?;
-        cx.begin(&(), config)?;
+        let views = aethereal_chassis_headless::WasmViewExecutor::new(&settings)
+            .map_err(|unstarted| Unbuilt::Unopened(Box::new(unstarted)))?;
+        let reactors = aethereal_chassis_headless::WasmReactorExecutor::new(&settings)
+            .map_err(|unstarted| Unbuilt::Unopened(Box::new(unstarted)))?;
+        let views = cx.hand(aethereal_bloomery_reactor::ViewCompiler::new(Arc::new(views)));
+        let reactors = cx.hand(aethereal_bloomery_reactor::ReactorCompiler::new(Arc::new(reactors)));
+        cx.begin(&(), config.with_compilers(views, reactors))?;
 
         Ok(())
     }
@@ -291,22 +383,49 @@ impl TestHost {
 
 /// Boots the native test host with `VoidBackdrop` and `Desk` laid out to `SURFACE`.
 pub fn program() -> Result<Harness<Bench>, Unheard> {
+    boot_bench(false, false)
+}
+
+/// Boots the native test host with a real headless GPU adapter so `Renderer` executes real WGSL shaders and
+/// GPU-picking `InspectPixel` readbacks. Returns `Ok(None)` only when no GPU adapter exists and
+/// `AETHEREAL_REQUIRE_GPU` is unset.
+pub fn program_gpu() -> Result<Option<Harness<Bench>>, Unheard> {
+    let mut harness = boot_bench(false, true)?;
+    if harness.host().kept().gpu.is_none() {
+        assert!(
+            env::var_os("AETHEREAL_REQUIRE_GPU").is_none(),
+            "AETHEREAL_REQUIRE_GPU is set, but no wgpu adapter was available for bloomery GPU bench"
+        );
+        return Ok(None);
+    }
+    Ok(Some(harness))
+}
+
+/// Boots the native test host with a Wasmtime guest runtime so `Reactors` can execute real WASM views.
+pub fn program_with_guests() -> Result<Harness<Bench>, Unheard> {
+    boot_bench(true, false)
+}
+
+fn boot_bench(with_guests: bool, real_gpu: bool) -> Result<Harness<Bench>, Unheard> {
     use aethereal_acp::Acp;
     use aethereal_bloomery_acp::AcpSessions;
     use aethereal_bloomery_journal::memory::Memory;
     use aethereal_bloomery_journal::{Journal, Vault};
     use aethereal_bloomery_program::Driver;
     use aethereal_bloomery_reactor::Reactors;
+    use aethereal_chassis_headless::guest::Runtime;
     use aethereal_mcp::Mcp;
     use aethereal_process::Processes;
     use aethereal_tools::Tools;
 
     let settings = EngineSettings { read_limit: 1 << 24, mail_bytes: 0, blob_bytes: 1 << 28, ..Default::default() };
-    let program = Bench::program()
-        .with_cycle::<(Tick, Prepare, Render)>()
-        .with_engine(settings)
+    let mut builder = Bench::program().with_cycle::<(Tick, Prepare, Render)>().with_engine(settings);
+    if with_guests {
+        builder = builder.with_guests(Arc::new(Runtime::default()));
+    }
+    let program = builder
         .root::<Windows>()
-        .root::<Renderer>()
+        .root_with::<Renderer>(BenchRendererSettings { real_gpu })
         .root::<Tools>()
         .root::<Journal>()
         .root::<Driver>()
@@ -315,6 +434,7 @@ pub fn program() -> Result<Harness<Bench>, Unheard> {
         .root::<Acp>()
         .root::<Mcp>()
         .root::<AcpSessions>()
+        .root::<StageBus>()
         .root::<TestHost>()
         .draws::<(TestHost,)>();
     let built = program.build().map_err(|error| Unheard::Program(error.to_string()))?;
@@ -327,11 +447,30 @@ pub fn program() -> Result<Harness<Bench>, Unheard> {
     Ok(harness)
 }
 
-/// Runs `cycles` cycles of the program, each settled before the next.
+/// Runs `cycles` cycles of the program, each settled before the next (pumping offscreen frames and GPU buffer
+/// mappings when booted via [`program_gpu`]).
 pub fn run(harness: &mut Harness<Bench>, cycles: u32) {
     for _ in 0..cycles {
+        if let Some(headless) = &harness.host().kept().gpu {
+            let gpu = headless.lock().expect("headless GPU lock");
+            gpu.handing.put(gpu.frame.clone());
+        }
         harness.advance(CYCLE);
         harness.settle();
+        if let Some(headless) = &harness.host().kept().gpu {
+            let gpu = headless.lock().expect("headless GPU lock");
+            let _ = gpu.presents.take();
+            let requests = gpu.mapping_requests.take();
+            if !requests.is_empty() {
+                for mapping in requests {
+                    let mapped = gpu.mapped.clone();
+                    mapping.start(move |done| {
+                        let _ = mapped.push(done);
+                    });
+                }
+                let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+            }
+        }
     }
 }
 
@@ -349,6 +488,13 @@ pub fn desk_of(harness: &mut Harness<Bench>) -> Result<ActorRef<Desk>, Unheard> 
     let host = harness.root::<TestHost>();
 
     Ok(harness.state(host)?.desk)
+}
+
+/// The live [`VoidBackdrop`] hosted by `TestHost`.
+pub fn void_of(harness: &mut Harness<Bench>) -> Result<ActorRef<VoidBackdrop>, Unheard> {
+    let host = harness.root::<TestHost>();
+
+    Ok(harness.state(host)?.void)
 }
 
 /// Where the bench stands the [`Desk`]: beneath its host, in the desk's slot, as the engine resolves it.
@@ -392,21 +538,35 @@ fn the_void_fills_the_whole_window_with_bloom_s_sheet_drawn_solid() -> Result<()
 }
 
 #[test]
-fn the_inert_desk_centers_its_line_in_the_window() -> Result<(), Unheard> {
+fn the_studio_v3_dock_frames_full_height_stage_with_zero_top_bar() -> Result<(), Unheard> {
+    use aethereal_bloomery_stage::StageRect;
+
     let mut harness = program()?;
     let desk = desk_of(&mut harness)?;
     let state = harness.state(desk)?;
     let Some(whole) = state.ui.laid(&root()) else {
         return Err(Unheard::Program(String::from("the desk was not laid out")));
     };
+    let Some(sidebar) = state.ui.laid(&DeskNode::Sidebar.path()) else {
+        return Err(Unheard::Program(String::from("the right sidebar was not laid out")));
+    };
     let Some(line) = state.ui.laid(&DeskNode::Prompt.path()) else {
         return Err(Unheard::Program(String::from("the line was not laid out")));
     };
 
     assert_eq!((whole.rect.width(), whole.rect.height()), (1280.0, 720.0));
-    assert!((340.0..940.0).contains(&line.rect.min.x), "horizontally centered: {:?}", line.rect);
-    assert!((340.0..940.0).contains(&line.rect.max.x), "horizontally centered: {:?}", line.rect);
-    assert!((240.0..460.0).contains(&line.rect.min.y), "optically centered vertically: {:?}", line.rect);
+    assert_eq!(
+        state.computed_stage_rect(),
+        Some(StageRect { x: 0.0, y: 68.0, width: 912.0, height: 652.0 }),
+        "embedded stage well sits flush beneath the 36px Studio Titlebar + 32px Manila Folder Lens Strip"
+    );
+    assert_eq!(
+        (sidebar.rect.min.x, sidebar.rect.min.y, sidebar.rect.max.x, sidebar.rect.max.y),
+        (912.0, 36.0, 1280.0, 720.0)
+    );
+    assert!((912.0..1280.0).contains(&line.rect.min.x), "prompt docked in right sidebar: {:?}", line.rect);
+    assert!((912.0..1280.0).contains(&line.rect.max.x), "prompt docked in right sidebar: {:?}", line.rect);
+    assert!((600.0..720.0).contains(&line.rect.max.y), "prompt pinned at foot of sidebar: {:?}", line.rect);
 
     Ok(())
 }

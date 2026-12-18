@@ -320,3 +320,10 @@ fn write_pin(out: &mut String, pin: &PickPin) {
 fn ink_name(ink: u8) -> &'static str {
     INK_NAMES.get(usize::from(ink)).copied().unwrap_or("Ink")
 }
+
+/// Requests that `DeskReactor` open `session` eagerly on boot so its ACP subprocess can pre-warm before the first turn.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk_prewarm")]
+pub struct DeskPrewarm {
+    pub session: DeskSession,
+}

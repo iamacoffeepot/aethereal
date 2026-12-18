@@ -84,6 +84,34 @@ pub const fn bundled_backdrop_wasm() -> Option<&'static [u8]> {
     }
 }
 
+/// Returns the compiled Pong game screen `.wasm` module (`Pong`), when built with `bundled`.
+#[must_use]
+pub const fn bundled_pong_wasm() -> Option<&'static [u8]> {
+    #[cfg(feature = "bundled")]
+    {
+        use aethereal_ui::DefaultPin;
+        Some(aethereal_bloomery_pong::Pong::WASM)
+    }
+    #[cfg(not(feature = "bundled"))]
+    {
+        None
+    }
+}
+
+/// Returns the compiled Sandbox stage `.wasm` module (`Sandbox`), when built with `bundled`.
+#[must_use]
+pub const fn bundled_sandbox_wasm() -> Option<&'static [u8]> {
+    #[cfg(feature = "bundled")]
+    {
+        use aethereal_ui::DefaultPin;
+        Some(aethereal_bloomery_sandbox::Sandbox::WASM)
+    }
+    #[cfg(not(feature = "bundled"))]
+    {
+        None
+    }
+}
+
 /// Returns the compiled genesis tree programs `.wasm` bundle when built with `bundled`.
 #[must_use]
 pub const fn bundled_programs_wasm() -> Option<&'static [u8]> {
@@ -336,6 +364,16 @@ impl GenesisPreparer {
             }
             if let Some(wasm) = bundled_backdrop_wasm()
                 && let Ok(name) = FixedStr::<64>::try_from(BACKDROP_SCREEN)
+            {
+                screens.insert(name, wasm.to_vec());
+            }
+            if let Some(wasm) = bundled_pong_wasm()
+                && let Ok(name) = FixedStr::<64>::try_from("pong")
+            {
+                screens.insert(name, wasm.to_vec());
+            }
+            if let Some(wasm) = bundled_sandbox_wasm()
+                && let Ok(name) = FixedStr::<64>::try_from("sandbox")
             {
                 screens.insert(name, wasm.to_vec());
             }

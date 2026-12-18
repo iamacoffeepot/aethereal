@@ -11,8 +11,8 @@ pub const WORD_BANK_WIDTH: u32 = 128;
 /// Height in texels of the semantic [`word_bank_pixels`] texture (`6` semantic ocean layers).
 pub const WORD_BANK_HEIGHT: u32 = 6;
 
-/// Size in bytes of the `Params` uniform block shared by both stages (`12` × `f32` = `48` bytes).
-pub const PARAMS_BYTES: u32 = 48;
+/// Size in bytes of the `Params` uniform block shared by both stages (`16` × `f32` = `64` bytes).
+pub const PARAMS_BYTES: u32 = 64;
 
 /// Size in bytes of one `GlyphSlot` record in Stage 2's read-only storage buffer (`uv_rect` + `cell_rect` = `32` bytes).
 pub const GLYPH_SLOT_BYTES: u32 = 32;
@@ -32,6 +32,10 @@ struct Params {
     contrast: f32,
     weight_bias: f32,
     range_per_cell: f32,
+    dark_mode: f32,
+    pad0: f32,
+    pad1: f32,
+    pad2: f32,
 }
 
 @group(1) @binding(0) var<uniform> params: Params;
@@ -199,6 +203,10 @@ struct Params {
     contrast: f32,
     weight_bias: f32,
     range_per_cell: f32,
+    dark_mode: f32,
+    pad0: f32,
+    pad1: f32,
+    pad2: f32,
 }
 
 struct GlyphSlot {
@@ -325,17 +333,34 @@ fn shade(between: Between) -> @location(0) vec4<f32> {
     let grain = paper_grain(pos);
 
     let is_soft = params.focus > 0.5;
-    let ground_srgb = select(
+    let is_dark = params.dark_mode > 0.5;
+    let washi_ground = select(
         vec3<f32>(0.945, 0.932, 0.902) + vec3<f32>(grain * 0.018),
         vec3<f32>(0.948, 0.936, 0.908) + vec3<f32>(grain * 0.014),
         is_soft,
     );
-    let ink_srgb = select(
+    let washi_ink = select(
         vec3<f32>(0.135, 0.130, 0.122),
         vec3<f32>(0.340, 0.328, 0.308),
         is_soft,
     );
-    let focus_contrast = select(0.92, 0.68, is_soft);
+    let sumi_ground = select(
+        vec3<f32>(0.086, 0.098, 0.133) + vec3<f32>(grain * 0.010),
+        vec3<f32>(0.090, 0.102, 0.138) + vec3<f32>(grain * 0.008),
+        is_soft,
+    );
+    let sumi_ink = select(
+        vec3<f32>(0.480, 0.540, 0.660),
+        vec3<f32>(0.350, 0.400, 0.500),
+        is_soft,
+    );
+    let ground_srgb = select(washi_ground, sumi_ground, is_dark);
+    let ink_srgb = select(washi_ink, sumi_ink, is_dark);
+    let focus_contrast = select(
+        select(0.92, 0.68, is_soft),
+        select(0.86, 0.64, is_soft),
+        is_dark,
+    );
     let eff_contrast = clamp(focus_contrast * params.contrast, 0.10, 1.0);
 
     let cell_h = max(params.cell_height * params.scale, 6.0);

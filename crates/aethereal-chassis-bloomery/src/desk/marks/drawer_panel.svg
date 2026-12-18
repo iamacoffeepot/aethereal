@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <title>Studio drawer: three stacked layers for Queue, Review, and Files</title>
+  <polygon points="12,3.2 21.2,8.2 12,13.2 2.8,8.2"/>
+  <polygon points="2.8,12.2 4.8,11.1 12,15.0 19.2,11.1 21.2,12.2 12,17.2"/>
+  <polygon points="2.8,16.1 4.8,15.0 12,18.9 19.2,15.0 21.2,16.1 12,21.1"/>
+</svg>

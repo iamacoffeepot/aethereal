@@ -397,6 +397,7 @@ impl Recorded {
 pub(super) struct EntrySource<'a> {
     pub meta: Option<&'a ActorMeta>,
     pub entry: u32,
+    pub actor_origin: Vec2,
 }
 
 impl Picking {
@@ -477,7 +478,7 @@ impl Picking {
                 entry: source.entry,
                 pass: pass.pass,
                 pass_label: pass.pass_label.clone(),
-                origin,
+                origin: source.actor_origin,
                 kind,
                 interactive: reach.is_some(),
             }

@@ -75,7 +75,14 @@ fn the_backdrop_plans_as_one_guest_crate_over_the_prebuilt_sdk() {
     // (`aethereal-math`) taken as the guest's, and an SDK crate the base layer holds compiled from the tree.
     let mut store = MemoryStore::new();
     let (root, dir) = repository(&mut store, "crates/aethereal-chassis-bloomery/guests/backdrop/Cargo.toml");
-    let prebuilt = ["aethereal_actor", "aethereal_data", "aethereal_lattice", "aethereal_render", "aethereal_ui"];
+    let prebuilt = [
+        "aethereal_actor",
+        "aethereal_bloomery_stage",
+        "aethereal_data",
+        "aethereal_lattice",
+        "aethereal_render",
+        "aethereal_ui",
+    ];
 
     let graph = planned(&store, root, dir, &prebuilt).unwrap_or_else(|why| panic!("the backdrop plans: {why}"));
     assert_eq!(graph.target, text!("aethereal-bloomery-backdrop"));
@@ -111,6 +118,7 @@ fn the_desk_plans_with_its_guest_dependencies_and_none_of_its_native_chassis_s()
         "aethereal_bloomery_llm",
         "aethereal_bloomery_program",
         "aethereal_bloomery_reactor",
+        "aethereal_bloomery_stage",
         "aethereal_bloomery_tree",
         "aethereal_bloomery_views",
         "aethereal_data",

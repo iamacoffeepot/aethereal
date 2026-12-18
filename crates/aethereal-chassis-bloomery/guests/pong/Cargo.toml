@@ -1,0 +1,26 @@
+[package]
+name = "aethereal-bloomery-pong"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Playable multi-screen Pong guest actor (Title, Playing, Paused, Game Over) for Bloomery game-dev bake-off"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+bundled = []
+
+[build-dependencies]
+aethereal-guest-build = { path = "../../../aethereal-guest-build" }
+
+[dependencies]
+aethereal-actor = { path = "../../../aethereal-actor", features = ["guest"] }
+aethereal-bloomery-stage = { path = "../stage" }
+aethereal-data = { path = "../../../aethereal-data" }
+aethereal-render = { path = "../../../aethereal-render", default-features = false }
+aethereal-ui = { path = "../../../aethereal-ui" }
+
+[lints]
+workspace = true

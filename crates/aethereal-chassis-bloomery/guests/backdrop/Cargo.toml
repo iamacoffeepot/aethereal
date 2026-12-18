@@ -22,6 +22,7 @@ aethereal-guest-build = { path = "../../../aethereal-guest-build" }
 # GPU, no substrate, and nothing of the desk.
 [dependencies]
 aethereal-actor = { path = "../../../aethereal-actor", features = ["guest"] }
+aethereal-bloomery-stage = { path = "../stage" }
 aethereal-data = { path = "../../../aethereal-data" }
 aethereal-lattice = { path = "../../../aethereal-lattice" }
 aethereal-render = { path = "../../../aethereal-render", default-features = false }

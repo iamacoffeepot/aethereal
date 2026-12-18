@@ -12,6 +12,8 @@ use aethereal_bloomery_program::{Env, FaultError, Program, ProgramName, Sampled}
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_data::{KindName, Plain, Str, text};
 use aethereal_ui::{ListScreens, PinLayer, PinName, PinScreen, PinnedScreen};
+use alloc::format;
+use alloc::string::String;
 use alloc::vec;
 
 /// Optional board pin to place once a deployed crate's module is published.
@@ -120,7 +122,7 @@ impl Program for DeployCrateProgram {
 
         let (cached_steps, ran_steps, diagnostics) = match status {
             Some(BuildStatus::Completed { cached_steps, ran_steps, diagnostics, .. }) => {
-                (cached_steps, ran_steps, diagnostics)
+                (cached_steps, ran_steps, cap_diagnostics(diagnostics))
             }
             Some(BuildStatus::Failed { failed_crate, detail, diagnostics }) => {
                 return Ok(CrateDeployed::BuildFailed {
@@ -130,7 +132,7 @@ impl Program for DeployCrateProgram {
                     build: queued.build,
                     failed_crate,
                     detail,
-                    diagnostics,
+                    diagnostics: cap_diagnostics(diagnostics),
                 });
             }
             Some(BuildStatus::Running) | None => {
@@ -192,4 +194,26 @@ fn resolve_pin_kind(pin: &DeployPin, kinds: &[KindName]) -> Result<KindName, Fau
         kinds.len(),
         kinds
     )))
+}
+
+/// Keeps compiler diagnostics inline within `agy`'s output budget (~7 KiB) while preserving the leading errors.
+const MAX_DIAGNOSTICS_BYTES: usize = 7 * 1024;
+
+fn cap_diagnostics(diagnostics: Str) -> Str {
+    let raw = diagnostics.as_str();
+    if raw.len() <= MAX_DIAGNOSTICS_BYTES {
+        return diagnostics;
+    }
+    let mut cut = MAX_DIAGNOSTICS_BYTES;
+    while cut > 0 && !raw.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    if let Some(nl) = raw[..cut].rfind('\n') {
+        cut = nl;
+    }
+    let omitted = raw.len().saturating_sub(cut);
+    let mut out = String::with_capacity(cut + 64);
+    out.push_str(&raw[..cut]);
+    out.push_str(&format!("\n... ({omitted} bytes of diagnostics omitted; inspect build_status for full output)"));
+    Str::from_owned(out)
 }

@@ -129,6 +129,12 @@ impl DeskState {
         self.visibility = Visibility::Open;
     }
 
+    /// Enters the waiting state for an already-queued request without disturbing the composer's live draft.
+    pub fn begin_waiting(&mut self, request: Str) {
+        self.placement = Placement::Docked;
+        self.activity = Activity::Waiting { request };
+    }
+
     /// Marks the active wait as finished so the desk returns to idle while staying docked.
     pub fn settle(&mut self) {
         self.activity = Activity::Idle;

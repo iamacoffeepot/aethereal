@@ -4,11 +4,12 @@
 use super::styles::HERO_STAMP;
 use super::{Activity, DeskNode, Placement, Visibility};
 use crate::Desk;
-use crate::tests::{Bench, desk_of, pin_desk, program, run, window_of};
+use crate::tests::{Bench, desk_of, pin_desk, program, run, void_of, window_of};
 use aethereal_actor::ActorRef;
 use aethereal_bloomery_llm::SessionId;
 use aethereal_bloomery_views::{DeskId, DeskSession};
 use aethereal_data::{Str, text};
+use aethereal_render::inspect::EntryDescribed;
 use aethereal_substrate::harness::{Harness, Requested, Unheard};
 use aethereal_ui::{Focus, KeyPath, Segment};
 use aethereal_window::{KeyEvent, Keyed};
@@ -111,11 +112,11 @@ fn escape_folds_the_desk_to_the_stamp_and_restores_it() -> Result<(), Unheard> {
     let mut harness = program()?;
     let desk = desk_of(&mut harness)?;
 
-    key(&mut harness, KeyEvent::KeyDown { code: text!("Escape"), key: text!("Escape"), repeat: false })?;
+    key(&mut harness, KeyEvent::KeyDown { code: text!("F1"), key: text!("F1"), repeat: false })?;
     run(&mut harness, 3);
     assert_eq!(harness.state(desk)?.state().visibility(), Visibility::Minimized);
 
-    key(&mut harness, KeyEvent::KeyDown { code: text!("Escape"), key: text!("Escape"), repeat: false })?;
+    key(&mut harness, KeyEvent::KeyDown { code: text!("F1"), key: text!("F1"), repeat: false })?;
     run(&mut harness, 3);
     assert_eq!(harness.state(desk)?.state().visibility(), Visibility::Open);
 
@@ -456,14 +457,14 @@ fn a_tool_group_is_its_own_inspect_target_named_by_its_message() -> Result<(), U
     let Some(laid) = state.ui.laid(&sheet) else {
         return Err(Unheard::Program(String::from("the tool group was not laid out")));
     };
-    let targets = state.inspect_targets();
-    let Some(target) = targets.iter().find(|target| target.kind == "ToolGroup") else {
-        return Err(Unheard::Program(format!("no tool group among the inspect targets: {targets:?}")));
+    let entry = state
+        .find_entry_for_path(&sheet)
+        .ok_or_else(|| Unheard::Program(String::from("no draw-list entry for tool group sheet")))?;
+    let EntryDescribed::Element(described) = state.ui.describe_entry(entry) else {
+        return Err(Unheard::Program(String::from("tool group draw-list entry must describe an element")));
     };
-
-    assert_eq!(target.id, format!("desk/tools_{}", message.id));
-    assert_eq!(target.rect, laid.rect.intersection(laid.clip));
-    assert!(target.detail.contains("Working for"), "its detail says what it does: {}", target.detail);
+    assert_eq!(described.visible, Some(laid.rect.intersection(laid.clip)));
+    assert!(described.text.as_str().contains("Working for"), "its text says what it does: {}", described.text);
 
     Ok(())
 }
@@ -633,6 +634,1334 @@ fn a_call_denied_permission_shows_denied_in_its_group() -> Result<(), Unheard> {
         "header counts the denied call beside its duration: {}",
         group.title(state.now_nanos),
     );
+
+    Ok(())
+}
+
+fn demo_pong_stage_state() -> aethereal_bloomery_stage::StageState {
+    use aethereal_bloomery_stage::{StageAction, StageState};
+
+    StageState {
+        id: Str::from_static("pong"),
+        title: Str::from_static("Pong"),
+        summary: Str::from_static("Title · 0 - 0"),
+        actions: vec![
+            StageAction { id: Str::from_static("title"), label: Str::from_static("Title"), active: true },
+            StageAction { id: Str::from_static("playing"), label: Str::from_static("Playing"), active: false },
+            StageAction { id: Str::from_static("paused"), label: Str::from_static("Paused"), active: false },
+            StageAction { id: Str::from_static("game_over"), label: Str::from_static("Game Over"), active: false },
+        ],
+        paused: false,
+        active: true,
+        tick: 1,
+        is_blank: false,
+    }
+}
+
+fn demo_sandbox_stage_state() -> aethereal_bloomery_stage::StageState {
+    use aethereal_bloomery_stage::{StageAction, StageState};
+
+    StageState {
+        id: Str::from_static("sandbox"),
+        title: Str::from_static("Particle Sandbox"),
+        summary: Str::from_static("18 orbs · Gravity ON"),
+        actions: vec![
+            StageAction { id: Str::from_static("burst"), label: Str::from_static("Burst +12"), active: false },
+            StageAction { id: Str::from_static("gravity"), label: Str::from_static("Gravity: ON"), active: true },
+            StageAction { id: Str::from_static("reset"), label: Str::from_static("Reset"), active: false },
+        ],
+        paused: false,
+        active: false,
+        tick: 1,
+        is_blank: false,
+    }
+}
+
+fn report_demo_stages(harness: &mut Harness<Bench>) -> Result<(), Unheard> {
+    use aethereal_bloomery_stage::StageBus;
+
+    let bus = harness.root::<StageBus>();
+    harness.tell(bus, &demo_pong_stage_state())?;
+    harness.tell(bus, &demo_sandbox_stage_state())?;
+    run(harness, 2);
+
+    Ok(())
+}
+
+#[test]
+fn studio_v5_decluttered_header_single_row_deck_and_flush_composer() -> Result<(), Unheard> {
+    use super::styles::{
+        SIDEBAR_WIDTH_PIXELS, STAGE_LENS_STRIP_HEIGHT_PIXELS, STAGE_WELL_PADDING, TITLEBAR_HEIGHT_PIXELS,
+    };
+    use super::{RailSide, WorkbenchTheme};
+    use aethereal_bloomery_stage::StageRect;
+
+    assert_eq!(STAGE_WELL_PADDING, 0.0, "docked stage well must be flush with zero void bleed");
+
+    let mut harness = program()?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+    let void = void_of(&mut harness)?;
+
+    assert!(harness.state(void)?.is_dark(), "VoidBackdrop defaults to Sumi Dark");
+    let initial = harness.state(desk)?;
+    assert_eq!(initial.state().visibility(), Visibility::Open);
+    assert_eq!(initial.rail_side(), RailSide::Right);
+    assert!(!initial.active_stage_paused());
+    assert_eq!(initial.theme(), WorkbenchTheme::Sumi);
+    assert!(initial.show_stage_lens_strip(), "always-on Manila Folder Lens Strip on project stages");
+    assert_eq!(
+        initial.computed_stage_rect(),
+        Some(StageRect {
+            x: 0.0,
+            y: TITLEBAR_HEIGHT_PIXELS + STAGE_LENS_STRIP_HEIGHT_PIXELS,
+            width: 1280.0 - SIDEBAR_WIDTH_PIXELS,
+            height: 720.0 - TITLEBAR_HEIGHT_PIXELS - STAGE_LENS_STRIP_HEIGHT_PIXELS,
+        }),
+        "embedded stage sits flush beneath the 36px Studio Titlebar and 32px Manila Folder Lens Strip"
+    );
+
+    let titlebar = initial.ui.laid(&DeskNode::StudioTitlebar.path()).expect("Studio Titlebar laid out");
+    assert_eq!(
+        (titlebar.rect.min.x, titlebar.rect.min.y, titlebar.rect.width(), titlebar.rect.height()),
+        (0.0, 0.0, 1280.0, TITLEBAR_HEIGHT_PIXELS)
+    );
+
+    let sidebar = initial.ui.laid(&DeskNode::Sidebar.path()).expect("sidebar laid out");
+    let card = initial.ui.laid(&DeskNode::Card.path()).expect("bottom composer dock laid out");
+    assert_eq!(
+        (sidebar.rect.min.x, sidebar.rect.min.y, sidebar.rect.max.x, sidebar.rect.max.y),
+        (912.0, TITLEBAR_HEIGHT_PIXELS, 1280.0, 720.0)
+    );
+
+    // Unified 36px Studio Titlebar holds HeroStamp, StagePickerBtn, QueueBtn, PrefsBtn, CollapseBtn, and OS window controls.
+    let queue = initial.ui.laid(&DeskNode::QueueBtn.path()).expect("queue_btn laid out");
+    let prefs = initial.ui.laid(&DeskNode::PrefsBtn.path()).expect("prefs_btn laid out");
+    let collapse = initial.ui.laid(&DeskNode::CollapseBtn.path()).expect("collapse_btn laid out");
+    let win_close = initial.ui.laid(&DeskNode::WinCloseBtn.path()).expect("win_close_btn laid out");
+    assert!(queue.rect.max.x <= prefs.rect.min.x, "[Q] precedes Prefs: {queue:?} vs {prefs:?}");
+    assert!(prefs.rect.max.x <= collapse.rect.min.x, "Prefs precedes Collapse: {prefs:?} vs {collapse:?}");
+    assert!(collapse.rect.max.x <= win_close.rect.min.x, "Studio tools precede window controls");
+    for ctrl in [
+        DeskNode::HeroStamp,
+        DeskNode::StagePickerBtn,
+        DeskNode::QueueBtn,
+        DeskNode::PrefsBtn,
+        DeskNode::CollapseBtn,
+        DeskNode::WinMinBtn,
+        DeskNode::WinMaxBtn,
+        DeskNode::WinCloseBtn,
+    ] {
+        let laid = initial.ui.laid(&ctrl.path()).expect("titlebar control laid out");
+        assert!(laid.rect.max.y <= TITLEBAR_HEIGHT_PIXELS, "{ctrl:?} inside 36px Studio Titlebar: {:?}", laid.rect);
+    }
+
+    // Compact simulation transport controls (Play/Pause, Rec dot, +1/+5/+30) sit inside the composer toolbar without covering Submit.
+    let submit = initial.ui.laid(&DeskNode::SubmitBtn.path()).expect("submit button laid out");
+    for deck_ctrl in [
+        DeskNode::PauseBtn,
+        DeskNode::RecBtn,
+        DeskNode::StepBtn,
+        DeskNode::StepFiveBtn,
+        DeskNode::StepThirtyBtn,
+        DeskNode::EffortBtn,
+    ] {
+        let laid = initial.ui.laid(&deck_ctrl.path()).expect("transport control laid out in composer");
+        assert!(laid.rect.min.x >= sidebar.rect.min.x, "{deck_ctrl:?} inside rail: {:?}", laid.rect);
+        assert!(
+            laid.rect.intersection(submit.rect).is_empty(),
+            "{deck_ctrl:?} never overlaps SubmitBtn: {:?} vs {:?}",
+            laid.rect,
+            submit.rect
+        );
+        assert!(
+            laid.rect.min.y >= card.rect.min.y && laid.rect.max.y <= card.rect.max.y + 0.5,
+            "{deck_ctrl:?} inside composer toolbar: {:?} vs {:?}",
+            laid.rect,
+            card.rect
+        );
+    }
+
+    Ok(())
+}
+
+#[test]
+fn studio_v5_flush_composer_md_alignment_and_effort_chip() -> Result<(), Unheard> {
+    use super::EffortLevel;
+
+    let mut harness = program()?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+    let initial = harness.state(desk)?;
+
+    // Flush embedded composer has vertically aligned inline MD inside input_well, icon-only Paint/Pin/X-Ray,
+    // and clickable Model/Effort chip (and no Void GripHandle in Sidebar).
+    assert!(initial.ui.laid(&DeskNode::Grip.path()).is_none(), "Void drag gripper hidden inside docked Sidebar");
+    let input_well = initial.ui.laid(&DeskNode::InputWell.path()).expect("input_well laid out");
+    let md_btn = initial.ui.laid(&DeskNode::MdBtn.path()).expect("inline MD pill laid out");
+    let prompt = initial.ui.laid(&DeskNode::Prompt.path()).expect("prompt laid out");
+    let md_mid_y = 0.5 * (md_btn.rect.min.y + md_btn.rect.max.y);
+    let well_mid_y = 0.5 * (input_well.rect.min.y + input_well.rect.max.y);
+    assert!(
+        md_btn.rect.min.x >= prompt.rect.max.x - 0.5
+            && md_btn.rect.max.x <= input_well.rect.max.x + 0.5
+            && md_btn.rect.min.y >= input_well.rect.min.y - 0.5
+            && md_btn.rect.max.y <= input_well.rect.max.y + 0.5
+            && (md_mid_y - well_mid_y).abs() <= 1.5,
+        "MD toggle sits embedded at the right end of input_well, vertically centered: md={:?} prompt={:?} well={:?}",
+        md_btn.rect,
+        prompt.rect,
+        input_well.rect
+    );
+    assert!(
+        prompt.rect.min.y <= input_well.rect.min.y + 10.0,
+        "typed text stays left/top aligned inside input_well: prompt={:?} well={:?}",
+        prompt.rect,
+        input_well.rect
+    );
+    for icon_ctrl in [DeskNode::PenTrigger, DeskNode::PinBtn, DeskNode::InspectBtn] {
+        let laid = initial.ui.laid(&icon_ctrl.path()).expect("icon-only toolbar button laid out");
+        assert_eq!((laid.rect.width(), laid.rect.height()), (25.0, 25.0), "icon-only square button for {icon_ctrl:?}");
+    }
+
+    // Effort chip starts at High and opens an upward selector popover (Low / Med / High).
+    assert!(initial.ui.laid(&DeskNode::EffortBtn.path()).is_some(), "Effort chip laid out in composer");
+    assert_eq!(harness.state(desk)?.effort(), EffortLevel::High);
+    click(&mut harness, &DeskNode::EffortBtn.path())?;
+    run(&mut harness, 1);
+    let popover_state = harness.state(desk)?;
+    let popover = popover_state.ui.laid(&DeskNode::EffortPopover.path()).expect("Effort selector popover opened");
+    for opt in [DeskNode::EffortOptHigh, DeskNode::EffortOptMed, DeskNode::EffortOptLow] {
+        let btn = popover_state.ui.laid(&opt.path()).expect("Effort option button laid out");
+        assert!(btn.rect.height() >= 24.0, "Effort option {opt:?} should not collapse vertically: {:?}", btn.rect);
+        assert!(
+            btn.rect.min.x >= popover.rect.min.x
+                && btn.rect.max.x <= popover.rect.max.x
+                && btn.rect.min.y >= popover.rect.min.y
+                && btn.rect.max.y <= popover.rect.max.y,
+            "Effort popover {:?} must fully contain option {opt:?} {:?}",
+            popover.rect,
+            btn.rect
+        );
+    }
+    click(&mut harness, &DeskNode::EffortOptLow.path())?;
+    run(&mut harness, 1);
+    assert_eq!(harness.state(desk)?.effort(), EffortLevel::Low);
+    click(&mut harness, &DeskNode::EffortBtn.path())?;
+    run(&mut harness, 1);
+    click(&mut harness, &DeskNode::EffortOptMed.path())?;
+    run(&mut harness, 1);
+    assert_eq!(harness.state(desk)?.effort(), EffortLevel::Med);
+    click(&mut harness, &DeskNode::EffortBtn.path())?;
+    run(&mut harness, 1);
+    click(&mut harness, &DeskNode::EffortOptHigh.path())?;
+    run(&mut harness, 1);
+    assert_eq!(harness.state(desk)?.effort(), EffortLevel::High);
+
+    Ok(())
+}
+
+#[test]
+fn stage_deck_stepping_prefs_popover_themed_void_and_edge_handle() -> Result<(), Unheard> {
+    use super::styles::{EDGE_HANDLE_HEIGHT_PIXELS, EDGE_HANDLE_WIDTH_PIXELS};
+    use super::{RailSide, WorkbenchTheme};
+
+    let mut harness = program()?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+    let void = void_of(&mut harness)?;
+
+    // Multi-tick stepping (+1, +5, +30) pauses simulation and increments stage tick deterministically.
+    assert_eq!(harness.state(desk)?.active_stage_tick(), 1);
+    click(&mut harness, &DeskNode::StepBtn.path())?;
+    run(&mut harness, 2);
+    assert!(harness.state(desk)?.active_stage_paused());
+    assert_eq!(harness.state(desk)?.active_stage_tick(), 2);
+
+    click(&mut harness, &DeskNode::StepFiveBtn.path())?;
+    run(&mut harness, 5);
+    assert_eq!(harness.state(desk)?.active_stage_tick(), 7);
+
+    click(&mut harness, &DeskNode::StepThirtyBtn.path())?;
+    run(&mut harness, 30);
+    assert_eq!(harness.state(desk)?.active_stage_tick(), 37);
+    assert_eq!(harness.state(desk)?.active_stage_tick(), 37);
+
+    // PauseBtn resumes live simulation alongside the docked Studio Dock.
+    click(&mut harness, &DeskNode::PauseBtn.path())?;
+    run(&mut harness, 2);
+    assert!(!harness.state(desk)?.active_stage_paused());
+
+    // Slash command `/state playing` triggers stage action cleanly without starting an LLM turn.
+    type_text(&mut harness, "/state playing")?;
+    enter(&mut harness)?;
+    run(&mut harness, 2);
+    assert!(!harness.state(desk)?.is_waiting(), "local /state command does not open an LLM turn");
+    assert_eq!(harness.state(desk)?.state().draft(), "");
+
+    // Clicking CollapseBtn folds into Play Mode with slim 20x56px edge-latched `<` handle flush on Right edge.
+    click(&mut harness, &DeskNode::CollapseBtn.path())?;
+    run(&mut harness, 2);
+    let minimized = harness.state(desk)?;
+    assert_eq!(minimized.state().visibility(), Visibility::Minimized);
+    assert_eq!(
+        minimized.computed_stage_rect(),
+        Some(aethereal_bloomery_stage::StageRect { x: 0.0, y: 36.0, width: 1280.0, height: 684.0 })
+    );
+    assert!(!minimized.active_stage_paused());
+    let Some(handle) = minimized.ui.laid(&DeskNode::PillBtn.path()) else {
+        return Err(Unheard::Program(String::from("the slim 20x56 edge handle was not laid out")));
+    };
+    assert_eq!(
+        (handle.rect.width(), handle.rect.height()),
+        (EDGE_HANDLE_WIDTH_PIXELS, EDGE_HANDLE_HEIGHT_PIXELS),
+        "slim 20x56px edge handle: {:?}",
+        handle.rect
+    );
+    assert!((handle.rect.max.x - 1274.0).abs() <= 0.5, "floating pill inset 6px from Right edge: {:?}", handle.rect);
+
+    // Clicking PillBtn restores Direct Mode.
+    click(&mut harness, &DeskNode::PillBtn.path())?;
+    run(&mut harness, 2);
+    assert_eq!(harness.state(desk)?.state().visibility(), Visibility::Open);
+    assert!(harness.state(desk)?.active_stage_paused());
+
+    // Prefs popover switches Sumi Dark <-> Washi Light (syncing VoidBackdrop GPU uniform flag!) and Dock Left <-> Right.
+    click(&mut harness, &DeskNode::PrefsBtn.path())?;
+    run(&mut harness, 2);
+    assert!(harness.state(desk)?.prefs_menu_open());
+    assert!(harness.state(desk)?.ui.laid(&DeskNode::PrefsPopover.path()).is_some());
+
+    click(&mut harness, &DeskNode::ThemeWashiBtn.path())?;
+    run(&mut harness, 2);
+    assert_eq!(harness.state(desk)?.theme(), WorkbenchTheme::Washi);
+    assert!(!harness.state(void)?.is_dark(), "VoidBackdrop switches instantaneously to Washi Light");
+
+    click(&mut harness, &DeskNode::ThemeSumiBtn.path())?;
+    run(&mut harness, 2);
+    assert_eq!(harness.state(desk)?.theme(), WorkbenchTheme::Sumi);
+    assert!(harness.state(void)?.is_dark(), "VoidBackdrop switches instantaneously back to Sumi Dark");
+
+    click(&mut harness, &DeskNode::DockLeftBtn.path())?;
+    run(&mut harness, 2);
+    assert_eq!(harness.state(desk)?.rail_side(), RailSide::Left);
+
+    // Click-outside dismisses PrefsPopover cleanly.
+    let dismiss_path = DeskNode::ClickDismiss.path();
+    let dismiss_entry = harness.state(desk)?.ui.hit_entry(&dismiss_path).expect("ClickDismiss mounted");
+    click_at(&mut harness, dismiss_entry, 720.0, 360.0)?;
+    assert!(!harness.state(desk)?.prefs_menu_open());
+
+    // On Dock Left, collapsing latches the 20x56px handle flush against Left edge (`min.x == 0.0`).
+    click(&mut harness, &DeskNode::CollapseBtn.path())?;
+    run(&mut harness, 2);
+    let left_handle = harness.state(desk)?.ui.laid(&DeskNode::PillBtn.path()).expect("left edge handle laid out");
+    assert_eq!(
+        (left_handle.rect.width(), left_handle.rect.height()),
+        (EDGE_HANDLE_WIDTH_PIXELS, EDGE_HANDLE_HEIGHT_PIXELS)
+    );
+    assert!(
+        (left_handle.rect.min.x - 6.0).abs() <= 0.5,
+        "floating pill inset 6px from Left edge: {:?}",
+        left_handle.rect
+    );
+
+    Ok(())
+}
+
+#[test]
+fn outward_rightward_queue_pane_code_review_diff_live_preview_and_ephemeral_demo_lens() -> Result<(), Unheard> {
+    use super::StageLens;
+    use super::styles::{
+        EXPANDED_DOCK_WIDTH_PIXELS, QUEUE_PANE_WIDTH_PIXELS, SIDEBAR_WIDTH_PIXELS, STAGE_LENS_STRIP_HEIGHT_PIXELS,
+    };
+    use aethereal_bloomery_stage::StageRect;
+    use aethereal_ui::ItemKey;
+
+    let mut harness = program()?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+
+    assert_eq!(harness.state(desk)?.dock_width_pixels(), SIDEBAR_WIDTH_PIXELS);
+    assert!(!harness.state(desk)?.show_queue_count_badge());
+
+    // Open Queue Pane outward to the RIGHT of Chat Rail.
+    click(&mut harness, &DeskNode::QueueBtn.path())?;
+    run(&mut harness, 2);
+    let expanded = harness.state(desk)?;
+    assert!(expanded.queue_open());
+    assert_eq!(expanded.dock_width_pixels(), EXPANDED_DOCK_WIDTH_PIXELS);
+    assert_eq!(expanded.computed_stage_rect(), Some(StageRect { x: 0.0, y: 68.0, width: 592.0, height: 652.0 }));
+    let sidebar = expanded.ui.laid(&DeskNode::Sidebar.path()).expect("chat rail laid out");
+    let drawer = expanded.ui.laid(&DeskNode::QueueDrawer.path()).expect("rightward queue pane laid out");
+    assert_eq!((sidebar.rect.min.x, sidebar.rect.width()), (592.0, SIDEBAR_WIDTH_PIXELS));
+    assert_eq!((drawer.rect.min.x, drawer.rect.width()), (960.0, QUEUE_PANE_WIDTH_PIXELS));
+
+    // Seed Demo Queue: 2 workers and 2 patches (with diff hunks, sabi_cost, and sabi_attention).
+    click(&mut harness, &DeskNode::DemoQueueBtn.path())?;
+    run(&mut harness, 3);
+    let seeded = harness.state(desk)?;
+    assert_eq!(seeded.stage_hub().workers.len(), 2);
+    assert_eq!(seeded.stage_hub().patches.len(), 2);
+    assert!(seeded.show_queue_count_badge());
+    assert_eq!(seeded.queue_count_badge_text().as_str(), "4");
+    assert!(!seeded.stage_hub().patches[0].diff_lines.is_empty());
+    assert!(!seeded.stage_hub().patches[0].sabi_cost.is_empty());
+    assert!(!seeded.stage_hub().patches[0].sabi_attention.is_empty());
+
+    let first_worker_id = seeded.stage_hub().workers[0].id;
+    let first_patch_id = seeded.stage_hub().patches[0].id;
+
+    // Expand worker steps and cancel worker #1.
+    let worker_card = DeskNode::WorkersList.path().child(Segment::Item(ItemKey::new(first_worker_id)));
+    let worker_steps_toggle = worker_card.child(Segment::Place(1)).child(Segment::Place(0));
+    click(&mut harness, &worker_steps_toggle)?;
+    run(&mut harness, 2);
+    assert_eq!(harness.state(desk)?.expanded_worker_id, Some(first_worker_id));
+
+    let cancel_worker_btn = worker_card.child(Segment::Place(3)).child(Segment::Place(2));
+    click(&mut harness, &cancel_worker_btn)?;
+    run(&mut harness, 2);
+    assert_eq!(harness.state(desk)?.stage_hub().workers.len(), 1);
+
+    // Click `Review` on patch #1 -> opens generalized Drawer on `Review` tab (560px wide) beside live Stage Well!
+    let patch_card = DeskNode::PatchesList.path().child(Segment::Item(ItemKey::new(first_patch_id)));
+    let review_btn = patch_card.child(Segment::Place(1)).child(Segment::Place(0));
+    click(&mut harness, &review_btn)?;
+    run(&mut harness, 2);
+    let reviewing = harness.state(desk)?;
+    assert!(reviewing.show_stage_lens_strip());
+    assert_eq!(reviewing.active_lens(), StageLens::Game);
+    assert_eq!(reviewing.drawer_tab, super::DrawerTab::Review);
+    assert!(reviewing.drawer_expanded);
+    let strip = reviewing.ui.laid(&DeskNode::StageLensStrip.path()).expect("32px contextual Lens Strip laid out");
+    assert_eq!((strip.rect.min.y, strip.rect.height()), (36.0, STAGE_LENS_STRIP_HEIGHT_PIXELS));
+    assert_eq!(
+        reviewing.computed_stage_rect(),
+        Some(StageRect { x: 0.0, y: 36.0 + STAGE_LENS_STRIP_HEIGHT_PIXELS, width: 352.0, height: 652.0 })
+    );
+
+    // Flip `Live Preview` -> previews patched stage live beside the Drawer Review panel!
+    click(&mut harness, &DeskNode::ReviewLiveBtn.path())?;
+    run(&mut harness, 2);
+    let live_preview = harness.state(desk)?;
+    assert_eq!(live_preview.active_lens(), StageLens::Review { patch_id: first_patch_id, live_preview: true });
+    assert!(live_preview.has_previewing_patch());
+
+    // Flip back to `Diff` in Drawer, then close patch #1 Review!
+    click(&mut harness, &DeskNode::ReviewDiffBtn.path())?;
+    run(&mut harness, 2);
+    assert_eq!(harness.state(desk)?.active_lens(), StageLens::Game);
+
+    click(&mut harness, &DeskNode::LensReviewCloseBtn.path())?;
+    run(&mut harness, 2);
+    let closed_review = harness.state(desk)?;
+    assert!(closed_review.show_stage_lens_strip(), "Manila Folder Lens Strip remains visible on project stages");
+    assert_eq!(closed_review.active_lens(), StageLens::Game);
+    assert_eq!(closed_review.computed_stage_rect(), Some(StageRect { x: 0.0, y: 68.0, width: 352.0, height: 652.0 }));
+
+    Ok(())
+}
+
+#[test]
+fn ephemeral_project_demo_lens_opens_in_lens_strip_tunes_parameters_and_closes_cleanly() -> Result<(), Unheard> {
+    use super::{RailSide, StageLens};
+    use aethereal_bloomery_stage::StageRect;
+    use aethereal_ui::ItemKey;
+
+    let mut harness = program()?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+
+    click(&mut harness, &DeskNode::QueueBtn.path())?;
+    run(&mut harness, 2);
+
+    // Open an Ephemeral Project Demo Lens via `+ Demo Lens` without creating a separate project stage!
+    let stage_count_before = harness.state(desk)?.stage_hub().stages.len();
+    click(&mut harness, &DeskNode::QueueDemoLensBtn.path())?;
+    run(&mut harness, 2);
+    let demo_state = harness.state(desk)?;
+    assert_eq!(demo_state.stage_hub().stages.len(), stage_count_before, "Demo Lens never creates a separate project");
+    assert!(demo_state.show_stage_lens_strip());
+    assert_eq!(demo_state.open_demo_lenses().len(), 1);
+    assert_eq!(demo_state.open_demo_lenses()[0].title.as_str(), "Ball Trail & Bounce Tuner");
+    assert!(demo_state.ui.laid(&DeskNode::DemoLensSurface.path()).is_some());
+    let demo_id = demo_state.open_demo_lenses()[0].id;
+    let initial_a = demo_state.open_demo_lenses()[0].param_a_value;
+
+    // Interactive parameter tuning + `Apply via Main` injects tuned parameters into Main's prompt.
+    click(&mut harness, &DeskNode::DemoParamAInc.path())?;
+    run(&mut harness, 1);
+    assert_eq!(harness.state(desk)?.open_demo_lenses()[0].param_a_value, initial_a + 2);
+    click(&mut harness, &DeskNode::DemoApplyMainBtn.path())?;
+    run(&mut harness, 1);
+    assert!(harness.state(desk)?.state().draft().contains("Ball Trail & Bounce Tuner"));
+
+    // Close Ephemeral Demo Lens via its `×` button in Lens Strip -> returns to pure Game with zero Lens Strip!
+    let close_demo_btn = DeskNode::LensDemoList
+        .path()
+        .child(Segment::Item(ItemKey::new(demo_id)))
+        .child(Segment::Place(0))
+        .child(Segment::Place(1))
+        .child(Segment::Place(1));
+    click(&mut harness, &close_demo_btn)?;
+    run(&mut harness, 2);
+    assert!(harness.state(desk)?.open_demo_lenses().is_empty());
+    assert!(harness.state(desk)?.show_stage_lens_strip());
+    assert_eq!(harness.state(desk)?.active_lens(), StageLens::Game);
+
+    // Flip Dock Side Left via PrefsPopover and collapse Queue Pane -> 912px Stage Well on Left rail.
+    click(&mut harness, &DeskNode::PrefsBtn.path())?;
+    run(&mut harness, 2);
+    click(&mut harness, &DeskNode::DockLeftBtn.path())?;
+    run(&mut harness, 2);
+    assert_eq!(harness.state(desk)?.rail_side(), RailSide::Left);
+    click(&mut harness, &DeskNode::QueueCloseBtn.path())?;
+    run(&mut harness, 2);
+    assert!(!harness.state(desk)?.queue_open());
+    assert_eq!(
+        harness.state(desk)?.computed_stage_rect(),
+        Some(StageRect { x: 368.0, y: 68.0, width: 912.0, height: 652.0 })
+    );
+
+    Ok(())
+}
+
+#[test]
+fn stage_dropdown_left_aligned_and_click_outside_dismissal() -> Result<(), Unheard> {
+    use aethereal_ui::ItemKey;
+
+    let mut harness = program()?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+
+    // Open Stage Dropdown and verify every label (Void, Pong, Particle Sandbox, New Stage, Demo Lens)
+    // shares the exact same left-aligned X axis!
+    click(&mut harness, &DeskNode::StagePickerBtn.path())?;
+    run(&mut harness, 2);
+    let opened = harness.state(desk)?;
+    assert!(opened.stage_menu_open());
+    let dropdown = opened.ui.laid(&DeskNode::StageDropdown.path()).expect("stage dropdown laid out");
+    assert!(dropdown.rect.height() < 280.0, "stage dropdown tightly hugs its rows: {:?}", dropdown.rect);
+
+    let void_label = opened
+        .ui
+        .laid(&DeskNode::StageItemVoid.path().child(Segment::Place(0)).child(Segment::Place(1)))
+        .expect("Void dropdown label laid out");
+    let pong_label = opened
+        .ui
+        .laid(
+            &DeskNode::StageDropdownList
+                .path()
+                .child(Segment::Item(ItemKey::new(0)))
+                .child(Segment::Place(0))
+                .child(Segment::Place(0))
+                .child(Segment::Place(1)),
+        )
+        .expect("Pong dropdown label laid out");
+    let new_stage_label = opened
+        .ui
+        .laid(&DeskNode::NewStageBtn.path().child(Segment::Place(0)).child(Segment::Place(1)))
+        .expect("New Stage label laid out");
+    assert!(
+        (void_label.rect.min.x - pong_label.rect.min.x).abs() <= 0.5
+            && (void_label.rect.min.x - new_stage_label.rect.min.x).abs() <= 0.5,
+        "all Stage Dropdown labels must align along one exact vertical X axis: void={:?}, pong={:?}, new={:?}",
+        void_label.rect,
+        pong_label.rect,
+        new_stage_label.rect
+    );
+
+    // Click-outside dismissal closes dropdown cleanly.
+    let dismiss_path = DeskNode::ClickDismiss.path();
+    let dismiss_entry = opened.ui.hit_entry(&dismiss_path).expect("ClickDismiss mounted");
+    click_at(&mut harness, dismiss_entry, 240.0, 320.0)?;
+    assert!(!harness.state(desk)?.stage_menu_open(), "clicking outside closes dropdown");
+
+    Ok(())
+}
+
+#[test]
+fn void_top_right_capsule_restored_gripper_and_transparent_blank_stage() -> Result<(), Unheard> {
+    use super::DockAnchor;
+    use super::styles::{VOID_CARD_WIDTH_PIXELS, VOID_HERO_STAMP};
+    use aethereal_bloomery_stage::StageRect;
+    use aethereal_window::{Button, Hearer, Over, Pointed, PointerEvent};
+
+    let mut harness = program()?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+
+    // Switch to Void -> pure centered/draggable card with restored GripHandle + unified top-right capsule!
+    click(&mut harness, &DeskNode::StagePickerBtn.path())?;
+    run(&mut harness, 2);
+    click(&mut harness, &DeskNode::StageItemVoid.path())?;
+    run(&mut harness, 2);
+    let void_state = harness.state(desk)?;
+    assert_eq!(void_state.stage_hub().active_stage, None);
+    assert_eq!(void_state.computed_stage_rect(), None);
+    assert!(void_state.ui.laid(&DeskNode::StageTransport.path()).is_none(), "Transport hidden on Void");
+
+    let hero = void_state.ui.laid(&DeskNode::VoidHeroStamp.path()).expect("centered Void hero blossom laid out");
+    assert_eq!((hero.rect.width(), hero.rect.height()), (VOID_HERO_STAMP, VOID_HERO_STAMP));
+    assert!((1280.0 - VOID_HERO_STAMP).mul_add(-0.5, hero.rect.min.x).abs() <= 2.0);
+    let void_card = void_state.ui.laid(&DeskNode::Card.path()).expect("centered Void card laid out");
+    assert!((void_card.rect.width() - VOID_CARD_WIDTH_PIXELS).abs() <= 2.0);
+    assert!(void_state.ui.laid(&DeskNode::Grip.path()).is_some(), "original Void GripHandle restored on card rim");
+
+    // Unified Studio Titlebar stays anchored at top of Void, with nothing dangling below centered Void card.
+    let titlebar = void_state.ui.laid(&DeskNode::StudioTitlebar.path()).expect("StudioTitlebar laid out on Void");
+    assert_eq!((titlebar.rect.min.y, titlebar.rect.height()), (0.0, 36.0));
+    assert!(titlebar.rect.max.y < void_card.rect.min.y, "nothing dangling below centered Void card");
+
+    // Dragging the Void card via GripHandle snaps it cleanly across DockAnchor positions (e.g. BottomLeft).
+    let grip_entry = void_state.ui.hit_entry(&DeskNode::Grip.path()).expect("GripHandle hit entry mounted");
+    let window = window_of(&mut harness)?;
+    let over = Over::Entry { actor: desk.protocol::<Hearer>(), entry: grip_entry, x: 140.0, y: 660.0 };
+    harness.tell(
+        desk,
+        &Pointed {
+            window,
+            entry: grip_entry,
+            event: PointerEvent::PointerDown { x: 640.0, y: 360.0, button: Button::Main },
+        },
+    )?;
+    harness
+        .tell(desk, &Pointed { window, entry: grip_entry, event: PointerEvent::PointerMoved { x: 140.0, y: 660.0 } })?;
+    harness.tell(
+        desk,
+        &Pointed {
+            window,
+            entry: grip_entry,
+            event: PointerEvent::PointerUp { x: 140.0, y: 660.0, button: Button::Main, over },
+        },
+    )?;
+    run(&mut harness, 2);
+    assert_eq!(harness.state(desk)?.anchor(), DockAnchor::BottomLeft, "Void card snapped to BottomLeft via GripHandle");
+
+    // Open Stage Dropdown from unified Studio Titlebar and create blank `Stage 1`.
+    click(&mut harness, &DeskNode::StagePickerBtn.path())?;
+    run(&mut harness, 2);
+    assert!(harness.state(desk)?.stage_menu_open());
+    click(&mut harness, &DeskNode::NewStageBtn.path())?;
+    run(&mut harness, 3);
+
+    let blank_state = harness.state(desk)?;
+    assert_eq!(blank_state.stage_hub().active_stage.as_deref(), Some("stage-1"));
+    assert_eq!(blank_state.active_stage_title(), "Stage 1");
+    assert!(blank_state.active_stage_is_blank());
+    assert!(blank_state.ui.laid(&DeskNode::PauseBtn.path()).is_none(), "no transport pause on blank stage");
+    let canvas =
+        blank_state.ui.laid(&DeskNode::BlankStageCanvas.path()).expect("transparent blank stage well laid out");
+    assert_eq!(
+        (canvas.rect.min.x, canvas.rect.min.y, canvas.rect.width(), canvas.rect.height()),
+        (0.0, 68.0, 912.0, 652.0)
+    );
+    assert_eq!(blank_state.computed_stage_rect(), Some(StageRect { x: 0.0, y: 68.0, width: 912.0, height: 652.0 }));
+
+    // Lightweight `/rename <name>` command renames the active stage cleanly.
+    type_text(&mut harness, "/rename Neon Arena")?;
+    enter(&mut harness)?;
+    run(&mut harness, 2);
+    assert_eq!(harness.state(desk)?.active_stage_title(), "Neon Arena");
+    assert!(!harness.state(desk)?.is_waiting(), "local /rename command does not open an LLM turn");
+
+    Ok(())
+}
+
+#[test]
+fn click_to_play_inside_stage_well_unfocuses_prompt_and_unpauses_stage() -> Result<(), Unheard> {
+    let mut harness = program()?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+
+    click(&mut harness, &DeskNode::PauseBtn.path())?;
+    run(&mut harness, 2);
+    click(&mut harness, &DeskNode::Prompt.path())?;
+    run(&mut harness, 1);
+    assert!(harness.state(desk)?.active_stage_paused());
+    assert_eq!(harness.state(desk)?.ui.table().focus(), &Focus::On(DeskNode::Prompt.path()));
+
+    let canvas_path = KeyPath::of(&[Segment::Place(0), Segment::Place(1)]);
+    let Some(entry) = harness.state(desk)?.ui.hit_entry(&canvas_path) else {
+        return Err(Unheard::Program(String::from("MarkupCanvas did not register a Pointer::Presses hit entry")));
+    };
+    click_at(&mut harness, entry, 220.0, 320.0)?;
+    run(&mut harness, 2);
+
+    let after = harness.state(desk)?;
+    assert_eq!(after.ui.table().focus(), &Focus::Nowhere, "clicking stage must clear prompt focus for game keys");
+    assert!(!after.active_stage_paused(), "clicking stage unpauses paused stage for immediate play");
+
+    Ok(())
+}
+
+#[test]
+fn queued_interrupt_send_and_empty_enter_stop_preserve_queue_cleanly() -> Result<(), Unheard> {
+    use aethereal_actor::Answered;
+    use aethereal_bloomery_journal::{EntriesRead, Entry, Journal, ReadEntries, Seq};
+    use aethereal_bloomery_llm::SessionCancelled;
+    use aethereal_bloomery_program::decode;
+    use aethereal_bloomery_views::DeskRequested;
+    use aethereal_data::{Budget, Kind, from_bytes};
+    use aethereal_ui::ItemKey;
+
+    let mut harness = program()?;
+    let desk = desk_of(&mut harness)?;
+
+    // Send first prompt -> Desk enters waiting state and empty composer morphs circular submit_btn into vector Stop.
+    type_text(&mut harness, "first turn")?;
+    enter(&mut harness)?;
+    let waiting = harness.state(desk)?;
+    assert!(waiting.is_waiting());
+    assert!(waiting.show_stop_button(), "empty draft while waiting shows vector Stop square");
+    assert_eq!(waiting.submit_tooltip(), "Stop active agent turn (Enter)");
+    let stop_icon = waiting.ui.laid(&DeskNode::StopIcon.path()).expect("vector StopIcon laid out inside submit_btn");
+    let submit_btn = waiting.ui.laid(&DeskNode::SubmitBtn.path()).expect("submit_btn laid out");
+    assert_eq!((stop_icon.rect.width(), stop_icon.rect.height()), (10.0, 10.0), "10x10 vector stop square");
+    assert_eq!((submit_btn.rect.width(), submit_btn.rect.height()), (30.0, 30.0), "circular 30x30 submit_btn");
+
+    // Queue two follow-up messages while turn 1 is running.
+    type_text(&mut harness, "second queued turn")?;
+    assert!(!harness.state(desk)?.show_stop_button());
+    enter(&mut harness)?;
+    type_text(&mut harness, "third queued turn")?;
+    enter(&mut harness)?;
+
+    let queued = harness.state(desk)?;
+    assert!(queued.is_waiting(), "queueing keeps active turn running");
+    assert_eq!(queued.queued_messages().len(), 2);
+    let items = queued.queued_message_items();
+    assert_eq!(items[0].ordinal.as_str(), "1.");
+    assert_eq!(items[1].ordinal.as_str(), "2.");
+    let chat_col = queued.ui.laid(&DeskNode::ChatCol.path()).expect("chat scroll laid out");
+    let queue_strip = queued.ui.laid(&DeskNode::QueuedMessagesStrip.path()).expect("queued strip laid out");
+    let card = queued.ui.laid(&DeskNode::Card.path()).expect("composer dock laid out");
+    assert!(queue_strip.rect.min.y >= chat_col.rect.max.y - 1.0, "queued strip sits below chat bubbles");
+    assert!(queue_strip.rect.max.y <= card.rect.min.y + 1.0, "queued strip sits above composer dock");
+
+    // Clicking the Interrupt/Send (->) button on item #2 cancels turn 1 and immediately dispatches item #2!
+    let second_id = queued.queued_messages()[1].id;
+    let interrupt_send_btn = DeskNode::QueuedMessagesList
+        .path()
+        .child(Segment::Item(ItemKey::new(second_id)))
+        .child(Segment::Place(2))
+        .child(Segment::Place(0));
+    click(&mut harness, &interrupt_send_btn)?;
+    run(&mut harness, 4);
+
+    let after_interrupt = harness.state(desk)?;
+    assert!(after_interrupt.is_waiting(), "interrupting immediately starts the dispatched queued turn");
+    assert_eq!(after_interrupt.queued_messages().len(), 1, "only the remaining queued message stays");
+    assert_eq!(after_interrupt.queued_messages()[0].text.as_str(), "second queued turn");
+    assert_eq!(after_interrupt.queued_message_items()[0].ordinal.as_str(), "1.");
+
+    // Pressing empty Enter stops the active turn cleanly while leaving the remaining queued item intact!
+    enter(&mut harness)?;
+    run(&mut harness, 3);
+    let after_stop = harness.state(desk)?;
+    assert!(!after_stop.is_waiting(), "empty Enter settles waiting turn");
+    assert_eq!(after_stop.queued_messages().len(), 1, "manual Stop preserves queued messages intact");
+    let remaining_id = after_stop.queued_messages()[0].id;
+
+    let journal = harness.root::<Journal>();
+    let read = harness.ask(journal, &ReadEntries { since: Seq::ZERO, limit: 32 })?;
+    let Answered::Yes(EntriesRead::Read { entries: page, .. }) = harness.answer(read)? else {
+        return Err(Unheard::Program(String::from("journal did not read entries")));
+    };
+    let page_bytes = harness.read(&page).map(<[u8]>::to_vec).unwrap_or_default();
+    let entries = from_bytes::<Vec<Entry>>(&page_bytes, &mut Budget::new(1 << 20))?;
+    let cancels: Vec<SessionCancelled> = entries
+        .iter()
+        .filter(|entry| entry.kind_key == SessionCancelled::KEY)
+        .filter_map(|entry| decode::<SessionCancelled>(&entry.payload).ok())
+        .collect();
+    assert_eq!(cancels.len(), 2, "expected interrupt cancel + manual stop cancel: {cancels:?}");
+    assert_eq!(cancels[0].session, desk_session("desk", 1)?);
+    assert_eq!(cancels[0].reason.as_str(), "interrupted by user");
+    assert_eq!(cancels[1].session, desk_session("desk", 2)?);
+    assert_eq!(cancels[1].reason.as_str(), "stopped by user");
+
+    let requests: Vec<String> = entries
+        .iter()
+        .filter(|entry| entry.kind_key == DeskRequested::KEY)
+        .filter_map(|entry| decode::<DeskRequested>(&entry.payload).ok())
+        .map(|req| String::from(req.text.as_str()))
+        .collect();
+    assert_eq!(requests, vec![String::from("first turn"), String::from("third queued turn")]);
+
+    let remove_btn = DeskNode::QueuedMessagesList
+        .path()
+        .child(Segment::Item(ItemKey::new(remaining_id)))
+        .child(Segment::Place(3))
+        .child(Segment::Place(0));
+    click(&mut harness, &remove_btn)?;
+    run(&mut harness, 2);
+    assert!(harness.state(desk)?.queued_messages().is_empty());
+
+    Ok(())
+}
+
+#[test]
+fn per_note_markup_chips_hover_preview_and_individual_dismissal() -> Result<(), Unheard> {
+    use aethereal_ui::ItemKey;
+
+    let mut harness = program()?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+    let canvas_path = KeyPath::of(&[Segment::Place(0), Segment::Place(1)]);
+
+    for (x, y) in [(120.0, 200.0), (260.0, 340.0)] {
+        click(&mut harness, &DeskNode::PinBtn.path())?;
+        let entry = harness.state(desk)?.ui.hit_entry(&canvas_path).expect("markup canvas hit entry");
+        click_at(&mut harness, entry, x, y)?;
+    }
+    assert_eq!(harness.state(desk)?.pins.len(), 2);
+
+    let with_chips = harness.state(desk)?;
+    let chips = with_chips.attachment_chips();
+    assert_eq!(chips.len(), 2);
+    assert!(
+        chips[0].detail.as_str().contains("120"),
+        "pin chip hover preview carries exact coordinates: {:?}",
+        chips[0]
+    );
+    let sidebar = with_chips.ui.laid(&DeskNode::Sidebar.path()).expect("sidebar laid out");
+    let chip_row = with_chips.ui.laid(&DeskNode::MarkupChips.path()).expect("markup chips row laid out");
+    assert!(chip_row.rect.max.x <= sidebar.rect.max.x, "chips never bulge past rail edge: {:?}", chip_row.rect);
+
+    let first_chip_id = chips[0].id;
+    let remove_first = DeskNode::MarkupChips
+        .path()
+        .child(Segment::Item(ItemKey::new(first_chip_id)))
+        .child(Segment::Place(0))
+        .child(Segment::Place(2));
+    click(&mut harness, &remove_first)?;
+    run(&mut harness, 2);
+
+    let after = harness.state(desk)?;
+    assert_eq!(after.pins.len(), 1, "removing chip 1 leaves chip 2 intact");
+    assert_eq!(after.pins[0].pin.label.as_str(), ":pin_2:");
+    assert!(!after.state().draft().contains(":pin_1:"), "removed pin token stripped from draft");
+    assert!(after.state().draft().contains(":pin_2:"), "remaining pin token preserved in draft");
+
+    Ok(())
+}
+
+#[test]
+fn interactive_step_recording_accumulates_steps_and_annotations_into_rec_chip() -> Result<(), Unheard> {
+    use aethereal_ui::ItemKey;
+    use aethereal_window::{Button, Hearer, Over, Pointed, PointerEvent};
+
+    let mut harness = program()?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+    let window = window_of(&mut harness)?;
+    let canvas_path = KeyPath::of(&[Segment::Place(0), Segment::Place(1)]);
+
+    click(&mut harness, &DeskNode::RecBtn.path())?;
+    run(&mut harness, 2);
+    assert!(harness.state(desk)?.is_recording());
+    assert_eq!(harness.state(desk)?.recording_frame_count(), 0);
+    assert!(harness.state(desk)?.is_recording());
+    assert_eq!(harness.state(desk)?.recording.frames.len(), 0);
+
+    click(&mut harness, &DeskNode::StepBtn.path())?;
+    run(&mut harness, 2);
+    click(&mut harness, &DeskNode::StepFiveBtn.path())?;
+    run(&mut harness, 2);
+
+    click(&mut harness, &DeskNode::PenTrigger.path())?;
+    run(&mut harness, 1);
+    let entry = harness.state(desk)?.ui.hit_entry(&canvas_path).expect("markup canvas hit entry");
+    let over = Over::Entry { actor: desk.protocol::<Hearer>(), entry, x: 260.0, y: 240.0 };
+    harness.tell(
+        desk,
+        &Pointed { window, entry, event: PointerEvent::PointerDown { x: 180.0, y: 200.0, button: Button::Main } },
+    )?;
+    harness.tell(desk, &Pointed { window, entry, event: PointerEvent::PointerMoved { x: 220.0, y: 220.0 } })?;
+    harness.tell(
+        desk,
+        &Pointed { window, entry, event: PointerEvent::PointerUp { x: 260.0, y: 240.0, button: Button::Main, over } },
+    )?;
+    run(&mut harness, 2);
+
+    click(&mut harness, &DeskNode::PinBtn.path())?;
+    run(&mut harness, 1);
+    let entry = harness.state(desk)?.ui.hit_entry(&canvas_path).expect("markup canvas hit entry");
+    click_at(&mut harness, entry, 310.0, 290.0)?;
+
+    let active_rec = harness.state(desk)?;
+    assert_eq!(active_rec.recording_frame_count(), 4);
+    assert!(active_rec.is_recording());
+    assert_eq!(active_rec.recording.frames.len(), 4);
+
+    click(&mut harness, &DeskNode::RecBtn.path())?;
+    run(&mut harness, 2);
+    let stopped = harness.state(desk)?;
+    assert!(!stopped.is_recording());
+    assert_eq!(stopped.recorded_sequences().len(), 1);
+    assert_eq!(stopped.recorded_sequences()[0].frames.len(), 4);
+    let chips = stopped.attachment_chips();
+    let rec_chip =
+        chips.iter().find(|chip| chip.label.as_str() == "Rec 4f").cloned().expect("Rec 4f chip attached to composer");
+    assert!(rec_chip.detail.as_str().contains("T:2..T:7"), "Rec chip hover preview shows tick span: {rec_chip:?}");
+    let pen_chip = chips.iter().find(|chip| chip.label.as_str() == "Pen 1").expect("Pen 1 chip attached");
+    assert!(
+        pen_chip.title.as_str().contains("Sakura Rose") && pen_chip.detail.as_str().contains("pts"),
+        "Pen chip hover preview shows ink and point count: {pen_chip:?}"
+    );
+
+    type_text(&mut harness, "Inspect this sequence")?;
+    enter(&mut harness)?;
+    let requested = appended_request(&mut harness)?;
+    assert!(requested.text.as_str().contains("Recorded sequence #1 on pong (4 frames):"), "got: {}", requested.text);
+    assert!(requested.text.as_str().contains("Frame 1 (tick 2, step +1)"), "got: {}", requested.text);
+    assert!(requested.text.as_str().contains("Frame 2 (tick 7, animated step)"), "got: {}", requested.text);
+    assert!(requested.text.as_str().contains("Frame 3 (tick 7, markup Pen): 1 strokes"), "got: {}", requested.text);
+    assert!(
+        requested.text.as_str().contains("Frame 4 (tick 7, pin :pin_1:): 1 strokes, pins: :pin_1:"),
+        "got: {}",
+        requested.text
+    );
+    assert!(harness.state(desk)?.recorded_sequences().is_empty(), "recording cleared after send");
+
+    click(&mut harness, &DeskNode::RecBtn.path())?;
+    run(&mut harness, 1);
+    click(&mut harness, &DeskNode::RecBtn.path())?;
+    run(&mut harness, 2);
+    let snap = harness.state(desk)?;
+    assert_eq!(snap.recorded_sequences().len(), 1);
+    let snap_chip = snap.attachment_chips()[0].clone();
+    assert_eq!(snap_chip.label.as_str(), "Rec 1f");
+    assert_ne!(snap_chip.id, rec_chip.id);
+    let remove_snap = DeskNode::MarkupChips
+        .path()
+        .child(Segment::Item(ItemKey::new(snap_chip.id)))
+        .child(Segment::Place(0))
+        .child(Segment::Place(2));
+    click(&mut harness, &remove_snap)?;
+    run(&mut harness, 2);
+    assert!(harness.state(desk)?.recorded_sequences().is_empty());
+
+    Ok(())
+}
+
+#[test]
+fn active_stage_xray_never_reports_void_waves_on_pong_sandbox_or_blank() -> Result<(), Unheard> {
+    use aethereal_ui::ItemKey;
+
+    let mut harness = program()?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+
+    // Universal GPU X-ray activates cleanly across Pong, Sandbox, Blank, and Void stages with zero manual target tables.
+    click(&mut harness, &DeskNode::InspectBtn.path())?;
+    run(&mut harness, 2);
+    assert!(harness.state(desk)?.is_inspect());
+    assert_eq!(harness.state(desk)?.inspect_stage_id().as_str(), "pong");
+    assert!(harness.state(desk)?.ui.hit_entry(&DeskNode::InspectOverlay.path()).is_some());
+
+    click(&mut harness, &DeskNode::InspectBtn.path())?;
+    run(&mut harness, 2);
+    click(&mut harness, &DeskNode::StagePickerBtn.path())?;
+    run(&mut harness, 2);
+    let sandbox_row = DeskNode::StageDropdownList.path().child(Segment::Item(ItemKey::new(1))).child(Segment::Place(0));
+    click(&mut harness, &sandbox_row)?;
+    run(&mut harness, 2);
+    assert_eq!(harness.state(desk)?.inspect_stage_id().as_str(), "sandbox");
+
+    click(&mut harness, &DeskNode::StagePickerBtn.path())?;
+    run(&mut harness, 2);
+    click(&mut harness, &DeskNode::NewStageBtn.path())?;
+    run(&mut harness, 3);
+    assert_eq!(harness.state(desk)?.inspect_stage_id().as_str(), "stage-1");
+
+    click(&mut harness, &DeskNode::StagePickerBtn.path())?;
+    run(&mut harness, 2);
+    click(&mut harness, &DeskNode::StageItemVoid.path())?;
+    run(&mut harness, 2);
+    assert_eq!(harness.state(desk)?.inspect_stage_id().as_str(), "void");
+
+    Ok(())
+}
+
+#[test]
+fn window_resize_recomputes_stage_rect_automatically() -> Result<(), Unheard> {
+    use aethereal_bloomery_stage::StageRect;
+    use aethereal_ui::{Resize, Viewport};
+
+    let mut harness = program()?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+
+    let resized = Viewport::window(1600, 900, 1.0);
+    harness.tell(desk, &Resize { viewport: resized })?;
+    run(&mut harness, 2);
+    assert_eq!(
+        harness.state(desk)?.computed_stage_rect(),
+        Some(StageRect { x: 0.0, y: 68.0, width: 1232.0, height: 832.0 })
+    );
+
+    Ok(())
+}
+
+#[cfg(feature = "bundled")]
+fn mount_genesis_and_session_views(harness: &mut Harness<Bench>) -> Result<(), Unheard> {
+    use crate::runtime::ACTIVE_REACTORS;
+    use crate::runtime::release::bundled_views_wasm;
+    use aethereal_actor::Answered;
+    use aethereal_bloomery_journal::{Append, Appended, Batch, Blob, Cause, GetHead, HeadIs, Journal};
+    use aethereal_bloomery_llm::SessionView;
+    use aethereal_bloomery_reactor::{QueryView, ReactorSet, Reactors, View as _, ViewQueried, ViewRef};
+    use aethereal_bloomery_views::{GenesisQuery, GenesisView};
+    use aethereal_data::to_bytes;
+
+    let journal = harness.root::<Journal>();
+    let reactors_actor = harness.root::<Reactors>();
+    let views_bytes = bundled_views_wasm().expect("bundled genesis views wasm");
+    let mut setup_batch = Batch::new();
+    let bundle = setup_batch.stage(&Blob(views_bytes.to_vec())).expect("stage views wasm blob");
+    let mut reactors = ReactorSet::default();
+    for name in [GenesisView::NAME, SessionView::NAME] {
+        reactors.views.insert(name, ViewRef { bundle, name });
+    }
+    let reactors_ref = setup_batch.stage(&reactors).expect("stage ReactorSet");
+    setup_batch.event(&ACTIVE_REACTORS.move_to(reactors_ref).into_event(), Cause::Seed).expect("stage ACTIVE_REACTORS");
+    let head_ask = harness.ask(journal, &GetHead)?;
+    let Answered::Yes(HeadIs { head }) = harness.answer(head_ask)? else {
+        return Err(Unheard::Program(String::from("journal did not return head")));
+    };
+    let batch_handle = harness.put(to_bytes(&setup_batch).expect("encode batch"))?;
+    let append_ask = harness.ask(journal, &Append { expect_head: head, batch: batch_handle })?;
+    assert!(matches!(harness.answer(append_ask)?, Answered::Yes(Appended::Committed { .. })));
+
+    harness.wait_until(|h| {
+        h.settle_blocking();
+        let query = h.put(to_bytes(&GenesisQuery::ForDesk(DeskId(text!("desk")))).expect("encode query"))?;
+        let ask = h.ask(reactors_actor, &QueryView { view: GenesisView::NAME, query })?;
+        Ok(matches!(h.answer(ask)?, Answered::Yes(ViewQueried::Answer { .. })).then_some(()))
+    })?;
+
+    Ok(())
+}
+
+#[cfg(feature = "bundled")]
+fn append_completed_turn(
+    harness: &mut Harness<Bench>,
+    session: SessionId,
+    prompt: &'static str,
+    reply: &'static str,
+) -> Result<aethereal_bloomery_journal::Seq, Unheard> {
+    use aethereal_actor::Answered;
+    use aethereal_bloomery_journal::{Append, Appended, Batch, Cause, GetHead, HeadIs, Journal};
+    use aethereal_bloomery_llm::{AgentProfileName, SessionBuilder, TurnCompleted, TurnStopReason, UserPrompted};
+    use aethereal_data::to_bytes;
+    use std::collections::BTreeMap;
+
+    let journal = harness.root::<Journal>();
+    let agent = AgentProfileName::parse("agy").expect("valid ACP profile name");
+    let opened = SessionBuilder::acp(session.clone(), agent, Str::empty()).build();
+    let mut turn_batch = Batch::new();
+    turn_batch.event(&opened, Cause::Seed).expect("encode SessionOpened");
+    turn_batch
+        .event(
+            &UserPrompted { session: session.clone(), content: Str::from_static(prompt), attachments: Vec::new() },
+            Cause::Seed,
+        )
+        .expect("encode UserPrompted");
+    turn_batch
+        .event(
+            &TurnCompleted {
+                session,
+                stop_reason: TurnStopReason::EndTurn,
+                assistant_text: Str::from_static(reply),
+                slots: BTreeMap::new(),
+            },
+            Cause::Seed,
+        )
+        .expect("encode TurnCompleted");
+    let head_ask = harness.ask(journal, &GetHead)?;
+    let Answered::Yes(HeadIs { head }) = harness.answer(head_ask)? else {
+        return Err(Unheard::Program(String::from("journal did not return head")));
+    };
+    let batch_handle = harness.put(to_bytes(&turn_batch).expect("encode batch"))?;
+    let append_ask = harness.ask(journal, &Append { expect_head: head, batch: batch_handle })?;
+    let Answered::Yes(Appended::Committed { head: new_head, .. }) = harness.answer(append_ask)? else {
+        return Err(Unheard::Program(String::from("turn batch did not commit")));
+    };
+
+    Ok(new_head)
+}
+
+#[cfg(feature = "bundled")]
+#[test]
+fn queued_message_auto_dispatches_when_active_turn_settles() -> Result<(), Unheard> {
+    use super::ChatRole;
+    use crate::tests::program_with_guests;
+    use aethereal_actor::Answered;
+    use aethereal_bloomery_journal::{Advanced, EntriesRead, Entry, Journal, ReadEntries, Seq};
+    use aethereal_bloomery_llm::{SessionAnswer, SessionQuery, SessionView};
+    use aethereal_bloomery_program::decode;
+    use aethereal_bloomery_reactor::{QueryView, Reactors, View as _, ViewQueried};
+    use aethereal_bloomery_views::DeskRequested;
+    use aethereal_data::{Budget, Kind, from_bytes, to_bytes};
+
+    let mut harness = program_with_guests()?;
+    mount_genesis_and_session_views(&mut harness)?;
+    let journal = harness.root::<Journal>();
+    let reactors_actor = harness.root::<Reactors>();
+    let desk = desk_of(&mut harness)?;
+
+    type_text(&mut harness, "first prompt")?;
+    enter(&mut harness)?;
+    assert!(harness.state(desk)?.is_waiting());
+
+    type_text(&mut harness, "follow-up queued prompt")?;
+    enter(&mut harness)?;
+    assert_eq!(harness.state(desk)?.queued_messages().len(), 1);
+
+    let session = desk_session("desk", 1)?;
+    let new_head = append_completed_turn(&mut harness, session.clone(), "first prompt", "First reply done.")?;
+
+    harness.wait_until(|h| {
+        h.settle_blocking();
+        let query = h.put(to_bytes(&SessionQuery::BySession(session.clone())).expect("encode query"))?;
+        let ask = h.ask(reactors_actor, &QueryView { view: SessionView::NAME, query })?;
+        let Answered::Yes(ViewQueried::Answer { payload, .. }) = h.answer(ask)? else {
+            return Ok(None);
+        };
+        let bytes = h.read(&payload).map(<[u8]>::to_vec).unwrap_or_default();
+        let Ok(SessionAnswer::Session(state)) = from_bytes::<SessionAnswer>(&bytes, &mut Budget::new(1 << 22)) else {
+            return Ok(None);
+        };
+        Ok((state.turns_completed() >= 1).then_some(()))
+    })?;
+
+    harness.tell(desk, &Advanced { head: new_head })?;
+    harness.settle_blocking();
+    run(&mut harness, 4);
+
+    let after = harness.state(desk)?;
+    assert!(after.queued_messages().is_empty(), "front queued message popped on real SessionView settle");
+    let user_turns: Vec<String> = after
+        .thread
+        .messages()
+        .iter()
+        .filter(|msg| msg.role == ChatRole::User)
+        .map(|msg| msg.text.source().chunks().collect())
+        .collect();
+    assert_eq!(user_turns, vec![String::from("first prompt"), String::from("follow-up queued prompt")]);
+
+    let read = harness.ask(journal, &ReadEntries { since: Seq::ZERO, limit: 32 })?;
+    let Answered::Yes(EntriesRead::Read { entries: page, .. }) = harness.answer(read)? else {
+        return Err(Unheard::Program(String::from("journal did not read entries")));
+    };
+    let page_bytes = harness.read(&page).map(<[u8]>::to_vec).unwrap_or_default();
+    let entries = from_bytes::<Vec<Entry>>(&page_bytes, &mut Budget::new(1 << 20))?;
+    let requests: Vec<String> = entries
+        .iter()
+        .filter(|entry| entry.kind_key == DeskRequested::KEY)
+        .filter_map(|entry| decode::<DeskRequested>(&entry.payload).ok())
+        .map(|req| String::from(req.text.as_str()))
+        .collect();
+    assert_eq!(requests, vec![String::from("first prompt"), String::from("follow-up queued prompt")]);
+
+    Ok(())
+}
+
+#[test]
+fn studio_titlebar_drag_strip_and_borderless_perimeter_resize_edges_layout_cleanly() -> Result<(), Unheard> {
+    let mut harness = program()?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+    let initial = harness.state(desk)?;
+
+    let drag = initial.ui.laid(&DeskNode::TitlebarDrag.path()).expect("TitlebarDrag laid out");
+    assert!(
+        drag.rect.width() >= 600.0 && drag.rect.height() >= 34.0,
+        "TitlebarDrag spans full center of Studio Titlebar: {:?}",
+        drag.rect
+    );
+    let north = initial.ui.laid(&DeskNode::WinResizeNorth.path()).expect("WinResizeNorth laid out");
+    let south = initial.ui.laid(&DeskNode::WinResizeSouth.path()).expect("WinResizeSouth laid out");
+    let west = initial.ui.laid(&DeskNode::WinResizeWest.path()).expect("WinResizeWest laid out");
+    let east = initial.ui.laid(&DeskNode::WinResizeEast.path()).expect("WinResizeEast laid out");
+    assert_eq!((north.rect.min.y, north.rect.height()), (0.0, 6.0));
+    assert!(north.rect.width() >= 1200.0, "north edge spans between corners: {:?}", north.rect);
+    assert_eq!((south.rect.max.y, south.rect.height()), (720.0, 6.0));
+    assert!(south.rect.width() >= 1200.0, "south edge spans between corners: {:?}", south.rect);
+    assert_eq!((west.rect.min.x, west.rect.width()), (0.0, 6.0));
+    assert!(west.rect.height() >= 700.0, "west edge spans between top/bottom rows: {:?}", west.rect);
+    assert_eq!((east.rect.max.x, east.rect.width()), (1280.0, 6.0));
+    assert!(east.rect.height() >= 700.0, "east edge spans between top/bottom rows: {:?}", east.rect);
+    Ok(())
+}
+
+#[test]
+fn polish_themes_ui_scale_drawer_resize_collapsible_diff_and_universal_xray() -> Result<(), Unheard> {
+    use super::styles::{QUEUE_PANE_WIDTH_PIXELS, SIDEBAR_WIDTH_PIXELS, WorkbenchTheme};
+    use aethereal_bloomery_stage::StageRect;
+
+    let mut harness = program()?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+
+    // 1. Themes (Sumi / Obsidian / Kuro / Washi) + UI Scale (100% / 115% / 130%)
+    click(&mut harness, &DeskNode::PrefsBtn.path())?;
+    run(&mut harness, 2);
+    click(&mut harness, &DeskNode::ThemeObsidianBtn.path())?;
+    run(&mut harness, 1);
+    assert_eq!(harness.state(desk)?.theme(), WorkbenchTheme::Obsidian);
+    assert!(harness.state(desk)?.theme().is_dark());
+    click(&mut harness, &DeskNode::ThemeKuroBtn.path())?;
+    run(&mut harness, 1);
+    assert_eq!(harness.state(desk)?.theme(), WorkbenchTheme::Kuro);
+    click(&mut harness, &DeskNode::Scale115Btn.path())?;
+    run(&mut harness, 2);
+    assert_eq!(harness.state(desk)?.ui_scale_percent(), 115);
+    assert!((harness.state(desk)?.ui.ui_scale() - 1.15).abs() < 0.001);
+    let scaled_rect = harness.state(desk)?.computed_stage_rect().expect("stage rect at 115%");
+    assert!((scaled_rect.y - 78.2).abs() < 0.5, "stage rect y scales with ui_scale: {scaled_rect:?}");
+    click(&mut harness, &DeskNode::Scale100Btn.path())?;
+    run(&mut harness, 2);
+    click(&mut harness, &DeskNode::PrefsBtn.path())?;
+    run(&mut harness, 1);
+
+    // 2. Open Queue Drawer, seed demo patches, open Review tab, check multi-file collapsible diff & Sabi Cost/Attention
+    click(&mut harness, &DeskNode::QueueBtn.path())?;
+    run(&mut harness, 2);
+    click(&mut harness, &DeskNode::DemoQueueBtn.path())?;
+    run(&mut harness, 3);
+    let first_patch_id = harness.state(desk)?.stage_hub().patches[0].id;
+    let patch_card = DeskNode::PatchesList.path().child(Segment::Item(aethereal_ui::ItemKey::new(first_patch_id)));
+    let review_btn = patch_card.child(Segment::Place(1)).child(Segment::Place(0));
+    click(&mut harness, &review_btn)?;
+    run(&mut harness, 2);
+
+    let reviewing = harness.state(desk)?;
+    let rows_before = reviewing.review_collapsible_rows();
+    assert!(rows_before.iter().filter(|r| r.is_file_header).count() >= 2, "demo patch spans multiple files");
+    assert!(
+        rows_before.iter().any(|r| !r.is_file_header && r.line_number.is_some()),
+        "diff lines carry real line numbers"
+    );
+    assert!(!reviewing.review_sabi_cost_functions().is_empty(), "authentic Sabi Cost function rows populated");
+    assert!(!reviewing.review_sabi_attention_frames().is_empty(), "authentic Sabi Attention salience frames populated");
+
+    // Collapse first file section by clicking its header row
+    let first_header_id = rows_before.iter().find(|r| r.is_file_header).expect("file header").id;
+    let header_btn = DeskNode::DrawerReviewDiffList
+        .path()
+        .child(Segment::Item(aethereal_ui::ItemKey::new(first_header_id)))
+        .child(Segment::Place(0));
+    click(&mut harness, &header_btn)?;
+    run(&mut harness, 2);
+    let rows_after = harness.state(desk)?.review_collapsible_rows();
+    assert!(rows_after.len() < rows_before.len(), "collapsing file hides its diff lines");
+
+    // Resize to 1280x1100 so the PR summary, Sabi Cost, Sabi Attention, AND diff lines are all simultaneously visible in the drawer
+    harness.tell(desk, &aethereal_ui::Resize { viewport: aethereal_ui::Viewport::window(1280, 1100, 1.0) })?;
+    run(&mut harness, 2);
+
+    // 3. Universal GPU X-ray activates its overlay cleanly and `Screen::describe_entry` resolves named drawer controls.
+    click(&mut harness, &DeskNode::InspectBtn.path())?;
+    run(&mut harness, 2);
+    assert!(harness.state(desk)?.is_inspect());
+    let inspect_btn_entry = harness
+        .state(desk)?
+        .ui
+        .hit_entry(&DeskNode::InspectBtn.path())
+        .expect("inspect button has draw-list hit entry");
+    let EntryDescribed::Element(described) = harness.state(desk)?.ui.describe_entry(inspect_btn_entry) else {
+        panic!("inspect button hit entry must describe an element");
+    };
+    assert_eq!(described.name.as_deref(), Some("inspect_btn"));
+
+    // 4. Manila Folder `+` button creates an ephemeral lens directly from the always-on strip
+    click(&mut harness, &DeskNode::InspectBtn.path())?;
+    run(&mut harness, 1);
+    click(&mut harness, &DeskNode::LensNewDemoBtn.path())?;
+    run(&mut harness, 1);
+    click(&mut harness, &DeskNode::AddLensNewBtn.path())?;
+    run(&mut harness, 2);
+    assert_eq!(harness.state(desk)?.open_demo_lenses().len(), 1);
+    assert_eq!(
+        harness.state(desk)?.computed_stage_rect(),
+        Some(StageRect {
+            x: 0.0,
+            y: 68.0,
+            width: 1280.0 - SIDEBAR_WIDTH_PIXELS - harness.state(desk)?.queue_pane_width_pixels(),
+            height: 1100.0 - 68.0,
+        })
+    );
+    assert!(harness.state(desk)?.queue_pane_width_pixels() >= QUEUE_PANE_WIDTH_PIXELS);
+
+    Ok(())
+}
+
+#[test]
+fn review_round2_void_drawer_height_minimize_restore_brand_home_and_syntax() -> Result<(), Unheard> {
+    use super::syntax::{Language, highlight_line};
+    use super::{Visibility, WorkbenchTheme};
+
+    let mut harness = program()?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+
+    // 1. Open Studio Drawer, minimize with CollapseBtn, restore -> drawer stays open!
+    click(&mut harness, &DeskNode::QueueBtn.path())?;
+    run(&mut harness, 2);
+    assert!(harness.state(desk)?.queue_open(), "drawer opened");
+    click(&mut harness, &DeskNode::CollapseBtn.path())?;
+    run(&mut harness, 2);
+    assert_eq!(harness.state(desk)?.state.visibility(), Visibility::Minimized);
+    assert!(!harness.state(desk)?.queue_open(), "drawer hidden while minimized");
+    click(&mut harness, &DeskNode::CollapseBtn.path())?;
+    run(&mut harness, 2);
+    assert_eq!(harness.state(desk)?.state.visibility(), Visibility::Open);
+    assert!(harness.state(desk)?.queue_open(), "drawer preserved across minimize/restore");
+
+    // 2. Close drawer, minimize, then click QueueBtn while minimized -> pops Desk + drawer open!
+    click(&mut harness, &DeskNode::QueueBtn.path())?;
+    run(&mut harness, 2);
+    assert!(!harness.state(desk)?.queue_open());
+    click(&mut harness, &DeskNode::CollapseBtn.path())?;
+    run(&mut harness, 2);
+    click(&mut harness, &DeskNode::QueueBtn.path())?;
+    run(&mut harness, 2);
+    assert_eq!(harness.state(desk)?.state.visibility(), Visibility::Open);
+    assert!(harness.state(desk)?.queue_open(), "clicking QueueBtn while minimized opens Desk + drawer");
+
+    // 3. BrandHomeBtn returns to Void and Void floating drawer has real non-collapsed height (>= 200px)!
+    click(&mut harness, &DeskNode::BrandHomeBtn.path())?;
+    run(&mut harness, 2);
+    assert!(harness.state(desk)?.is_on_void(), "BrandHomeBtn switches to Void/Home");
+    let void_drawer =
+        harness.state(desk)?.ui.laid(&DeskNode::QueueDrawer.path()).expect("Void floating drawer laid out");
+    assert!(void_drawer.rect.height() >= 200.0, "Void drawer must not collapse to a 22px stub: {:?}", void_drawer.rect);
+
+    // 4. Titlebar `+` opens AddProjectDropdown listing closed/non-active projects.
+    click(&mut harness, &DeskNode::TitlebarNewStageBtn.path())?;
+    run(&mut harness, 2);
+    assert!(
+        harness.state(desk)?.ui.laid(&DeskNode::AddProjectDropdown.path()).is_some(),
+        "AddProjectDropdown laid out"
+    );
+
+    // 5. Syntax highlighter tokenizes Rust, TOML, JSON, and Markdown into multiple styled runs.
+    let rs_runs = highlight_line(
+        "pub fn step(x: f32) -> bool { true } // ok",
+        Language::from_path("src/lib.rs"),
+        WorkbenchTheme::Sumi,
+    );
+    assert!(rs_runs.len() >= 5, "Rust line highlighted into multiple coloured runs: {rs_runs:?}");
+    let toml_runs =
+        highlight_line("edition = \"2024\" # rust", Language::from_path("Cargo.toml"), WorkbenchTheme::Washi);
+    assert!(toml_runs.len() >= 3, "TOML line highlighted: {toml_runs:?}");
+    let json_runs =
+        highlight_line("{\"count\": 42, \"ok\": true}", Language::from_path("a.json"), WorkbenchTheme::Kuro);
+    assert!(json_runs.len() >= 4, "JSON line highlighted: {json_runs:?}");
 
     Ok(())
 }

@@ -340,16 +340,19 @@ pub struct Walked<'a> {
 struct Entered<'a> {
     owner: ActorId,
     list: slice::Iter<'a, Listed>,
+    actor_origin: Vec2,
     within: Within,
     shifted: Vec<Within>,
 }
 
-/// One entry the walk reaches, drawn `within` where its list is, owned by `owner`.
+/// One entry the walk reaches, drawn `within` where its list is, owned by `owner`, whose own draw list was entered at
+/// `actor_origin` (excluding shifts opened inside `owner`'s own list).
 #[derive(Debug, Clone, Copy)]
 pub struct Walking<'a> {
     pub owner: ActorId,
     pub entry: &'a Listed,
     pub within: Within,
+    pub actor_origin: Vec2,
 }
 
 impl Walked<'_> {
@@ -361,7 +364,13 @@ impl Walked<'_> {
         };
         let shallow = self.entered.len() < ActorPath::MAX_DEPTH;
         if shallow {
-            self.entered.push(Entered { owner: actor, list: list.iter(), within, shifted: Vec::new() });
+            self.entered.push(Entered {
+                owner: actor,
+                list: list.iter(),
+                actor_origin: within.origin,
+                within,
+                shifted: Vec::new(),
+            });
         }
     }
 }
@@ -373,12 +382,13 @@ impl<'a> Iterator for Walked<'a> {
     /// in where it stands, moving where the entries after it are drawn.
     fn next(&mut self) -> Option<Walking<'a>> {
         loop {
-            let Some(Entered { owner, list, within, shifted }) = self.entered.last_mut() else {
+            let Some(Entered { owner, list, actor_origin, within, shifted }) = self.entered.last_mut() else {
                 let root = self.roots.next()?;
                 self.enter(root, Within::WINDOW);
                 continue;
             };
             let owner = *owner;
+            let actor_origin = *actor_origin;
             let caller = *within;
             match list.next() {
                 Some(Listed::Call { child, area }) => self.enter(*child, caller.called(*area)),
@@ -392,7 +402,7 @@ impl<'a> Iterator for Walked<'a> {
                     }
                 }
                 Some(entry @ (Listed::Draw { .. } | Listed::Run(_) | Listed::Hit { .. } | Listed::Keys { .. })) => {
-                    return Some(Walking { owner, entry, within: caller });
+                    return Some(Walking { owner, entry, within: caller, actor_origin });
                 }
                 None => {
                     self.entered.pop();

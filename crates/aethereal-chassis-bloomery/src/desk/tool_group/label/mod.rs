@@ -184,3 +184,67 @@ pub fn target_of(input: &Json) -> Str {
 
     TARGET_FIELDS.iter().find_map(|field| root.field(field).and_then(|value| value.str())).unwrap_or_default()
 }
+
+/// Shortens a path by dropping leading segments (`…/tail/file.rs`) when it contains `/`, or cuts the end with `…`
+/// for non-path targets, so the result stays within `max_chars` characters.
+fn shorten_target(target: &str, max_chars: usize) -> Str {
+    if target.chars().count() <= max_chars {
+        return Str::copy_str(target);
+    }
+    if max_chars <= 1 {
+        return Str::from_static("…");
+    }
+    if target.contains('/') {
+        let segments: Vec<&str> = target.split('/').filter(|seg| !seg.is_empty()).collect();
+        if !segments.is_empty() {
+            let mut count = 0usize;
+            let mut chars = 1usize; // leading `…`
+            for &seg in segments.iter().rev() {
+                let needed = 1 + seg.chars().count(); // `/` + segment
+                if chars + needed <= max_chars {
+                    chars += needed;
+                    count += 1;
+                } else {
+                    break;
+                }
+            }
+            if count > 0 {
+                let tail = segments[segments.len() - count..].join("/");
+                return text!("…/{tail}");
+            }
+            let last = segments[segments.len() - 1];
+            let keep = max_chars - 1;
+            let total = last.chars().count();
+            if let Some((start, _)) = last.char_indices().nth(total.saturating_sub(keep)) {
+                return text!("…{}", &last[start..]);
+            }
+        }
+    }
+    let keep = max_chars - 1;
+    match target.char_indices().nth(keep) {
+        Some((cut, _)) => text!("{}…", target[..cut].trim_end()),
+        None => Str::copy_str(target),
+    }
+}
+
+/// Fits a single-line tool label into `max_chars` characters, preserving leading verbs and shortening trailing paths
+/// from the start (`Read …/desk/styles.rs`) so the filename stays visible.
+#[must_use]
+pub fn fit_label(label: &Str, max_chars: usize) -> Str {
+    if label.chars().count() <= max_chars {
+        return label.clone();
+    }
+    if max_chars <= 1 {
+        return Str::from_static("…");
+    }
+    if let Some(split_at) = label.rfind(' ') {
+        let prefix = &label[..=split_at];
+        let tail = &label[split_at + 1..];
+        let prefix_chars = prefix.chars().count();
+        if tail.contains('/') && prefix_chars + 6 <= max_chars {
+            let shortened = shorten_target(tail, max_chars - prefix_chars);
+            return text!("{prefix}{shortened}");
+        }
+    }
+    shorten_target(label.as_str(), max_chars)
+}
