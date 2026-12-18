@@ -7,12 +7,14 @@ mod link;
 mod prompt;
 
 use crate::host::locks::SlotLocks;
-use crate::mail::{Registered, RunEnded, RunOutcome, RunPrompt, StopSession, Undriven};
+use crate::mail::{
+    Prewarm, Registered, RunEnded, RunOutcome, RunPrompt, SetSessionThoughtLevel, StopSession, Undriven,
+};
 use crate::root::Appending;
 use crate::telemetry::TurnTrace;
 use crate::{AcpSessions, AcpSessionsSettings, AcpTurnTelemetry};
 use aethereal_acp::protocol::{
-    AcpStopReason, AgentCapabilities, AuthMethod, Initialized, McpServer, PromptContent, Prompted,
+    AcpStopReason, AgentCapabilities, AuthMethod, ConfigOptionSet, Initialized, McpServer, PromptContent, Prompted,
     SessionOpened as AcpSessionOpened,
 };
 use aethereal_acp::{Acp, AcpConnection, AcpEvent, Opened};
@@ -40,6 +42,7 @@ pub struct WorkerConfig {
     pub opened: SessionOpened,
     pub slots: BTreeMap<SlotName, SlotDecl>,
     pub settings: AcpSessionsSettings,
+    pub desired_thought_level: Option<Str>,
 }
 
 /// The session's tools, as their bundles declare them.
@@ -77,6 +80,15 @@ enum Link {
         /// Whether the agent's session is new, not one it loaded, and so has not yet been told the system prompt.
         fresh: bool,
     },
+    /// Applying an explicit user `thought_level` option right after opening a new session.
+    Configuring {
+        connection: ActorRef<AcpConnection>,
+        external: Str,
+        capabilities: AgentCapabilities,
+        fresh: bool,
+        model: Option<Str>,
+        mode: Option<Str>,
+    },
     /// The agent's session `external` is open; `fresh` while it is a new one that has been sent no prompt yet.
     Ready {
         connection: ActorRef<AcpConnection>,
@@ -94,6 +106,7 @@ impl Link {
         match self {
             Self::Initializing { connection, .. }
             | Self::Joining { connection, .. }
+            | Self::Configuring { connection, .. }
             | Self::Ready { connection, .. } => Some(*connection),
             Self::Closed | Self::Drawing | Self::Registering { .. } | Self::Offering { .. } | Self::Opening { .. } => {
                 None
@@ -213,6 +226,9 @@ pub struct AcpSession {
     opened: SessionOpened,
     agent: AcpDriver,
     settings: AcpSessionsSettings,
+    desired_thought_level: Option<Str>,
+    prewarming: bool,
+    tools_offered: bool,
     slots: BTreeMap<SlotName, SlotDecl>,
     toolbox: Toolbox,
     link: Link,
@@ -239,6 +255,9 @@ impl AcpSession {
             opened: config.opened,
             agent,
             settings: config.settings,
+            desired_thought_level: config.desired_thought_level,
+            prewarming: false,
+            tools_offered: false,
             slots: config.slots,
             toolbox: Toolbox::Unread,
             link: Link::Closed,
@@ -249,6 +268,22 @@ impl AcpSession {
             lane: Lane::default(),
             next: 0,
         })
+    }
+
+    /// Eagerly opens and initializes the ACP session ahead of the first prompt.
+    #[tell]
+    fn prewarm(&mut self, _: Prewarm, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.start_prewarm(turn)
+    }
+
+    /// Applies an explicit user `thought_level` change live (or stores it until the session opens).
+    #[tell]
+    fn set_session_thought_level(
+        &mut self,
+        set: SetSessionThoughtLevel,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.apply_thought_level(&set.level, turn)
     }
 
     /// Runs the prompt its session took.
@@ -349,6 +384,16 @@ impl AcpSession {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         self.take_joined(answered, turn)
+    }
+
+    /// Explicit user `thought_level` config option settled.
+    #[answer]
+    fn configured(
+        &mut self,
+        (answered, Linking): (Answered<ConfigOptionSet>, Linking),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.take_configured(&answered, turn)
     }
 
     /// The agent ended the prompt, or the prompt failed.

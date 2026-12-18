@@ -1,7 +1,8 @@
 //! Why an offer, a declaration, a call's arguments, or a call's result is refused (ADR-0069, §4).
 
 use crate::{FieldName, SlotName, ToolName};
-use aethereal_data::{DecodeError, EncodeError, JsonError, KindId, KindKey, Str};
+use aethereal_data::{DecodeError, EncodeError, JsonError, JsonFault, JsonStep, KindId, KindKey, Str};
+use alloc::boxed::Box;
 use core::error::Error;
 use core::fmt;
 
@@ -160,6 +161,8 @@ pub enum ToolEncodeError {
         name: Str,
         /// Why.
         error: JsonError,
+        /// Optional recovery hint (for example valid enum variants and object vs string encoding).
+        hint: Option<Box<str>>,
     },
     /// The arguments hold a reference to an artifact, which only a slot may give a program.
     UncitedLink,
@@ -194,7 +197,17 @@ impl fmt::Display for ToolEncodeError {
             Self::ArgumentsNotObject => f.write_str("the arguments are not a JSON object"),
             Self::UnknownArgument { name } => write!(f, "the tool takes no argument {name:?}"),
             Self::MissingArgument { name } => write!(f, "the argument {name:?} is required"),
-            Self::InvalidArgument { name, error } => write!(f, "the argument {name:?} is invalid: {error}"),
+            Self::InvalidArgument { name, error, hint } => {
+                let oversized_variant = error.fault() == JsonFault::UnknownVariant
+                    && matches!(error.path().steps().last(), Some(JsonStep::Variant(text)) if text.len() > 80);
+                match (oversized_variant, hint) {
+                    (true, Some(hint)) => {
+                        write!(f, "the argument {name:?} is invalid: json: unknown variant ({hint})")
+                    }
+                    (false, Some(hint)) => write!(f, "the argument {name:?} is invalid: {error} ({hint})"),
+                    (_, None) => write!(f, "the argument {name:?} is invalid: {error}"),
+                }
+            }
             Self::UncitedLink => {
                 f.write_str("the arguments hold an artifact reference, which only a session slot gives")
             }

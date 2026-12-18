@@ -60,6 +60,8 @@ impl Tracked {
 pub enum Folded {
     /// Nothing.
     Nothing,
+    /// A new agent-driven session opened.
+    Opened { session: SessionId },
     /// The prompt of the entry `trigger` is to run: its session was idle, and is now running it.
     Prompted { session: SessionId, trigger: Seq, prompted: UserPrompted },
     /// The session, which had not ended, is cancelled.
@@ -99,8 +101,7 @@ impl Tracker {
     /// Folds `entry`, and answers with what it asks of the peer driver.
     pub fn fold(&mut self, entry: &Entry) -> Folded {
         if let Some(opened) = event::<SessionOpened>(entry) {
-            self.opened(opened);
-            return Folded::Nothing;
+            return self.opened(opened);
         }
         if let Some(prompted) = event::<UserPrompted>(entry) {
             return self.prompted(entry.seq, prompted);
@@ -145,15 +146,22 @@ impl Tracker {
     }
 
     /// A session opened: tracked when an agent drives it, and its first opening alone.
-    fn opened(&mut self, opened: SessionOpened) {
+    fn opened(&mut self, opened: SessionOpened) -> Folded {
         if let SessionDriver::Program(_) = opened.driver {
-            return;
+            return Folded::Nothing;
         }
         if self.sessions.contains_key(&opened.session) {
-            return;
+            return Folded::Nothing;
         }
+        let session = opened.session.clone();
         let slots = opened.slots.clone();
-        self.sessions.insert(opened.session.clone(), Tracked { opened, phase: Phase::Idle, slots });
+        self.sessions.insert(session.clone(), Tracked { opened, phase: Phase::Idle, slots });
+        Folded::Opened { session }
+    }
+
+    /// Every agent-driven session that is currently idle and ready for prompts or pre-warming.
+    pub fn idle_sessions(&self) -> impl Iterator<Item = &SessionId> {
+        self.sessions.iter().filter_map(|(session, tracked)| (tracked.phase == Phase::Idle).then_some(session))
     }
 
     /// A prompt at `seq`: taken when its session is idle, as `SessionView` takes it, and passed over otherwise.
@@ -293,7 +301,10 @@ mod tests {
         let mut tracker = Tracker::default();
         let provider = SessionBuilder::new(session("api"), program(), text!("model"), Str::empty()).build();
 
-        assert_eq!(tracker.fold(&entry(1, &agent_session("peer"), Cause::Seed)), Folded::Nothing);
+        assert_eq!(
+            tracker.fold(&entry(1, &agent_session("peer"), Cause::Seed)),
+            Folded::Opened { session: session("peer") }
+        );
         assert_eq!(tracker.fold(&entry(2, &provider, Cause::Seed)), Folded::Nothing);
         assert_eq!(tracker.fold(&entry(3, &prompt("api"), Cause::Seed)), Folded::Nothing);
         let taken = Folded::Prompted { session: session("peer"), trigger: Seq::new(4), prompted: prompt("peer") };

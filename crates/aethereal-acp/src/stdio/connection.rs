@@ -3,8 +3,9 @@
 
 use super::{Acp, AcpEvent, AcpEvents, AcpStartError, DisconnectReason, LaunchOutcome, Launched};
 use crate::protocol::{
-    AuthenticateParams, Authenticated, CancelParams, InitializeParams, Initialized, LoadSessionParams,
+    AuthenticateParams, Authenticated, CancelParams, ConfigOptionSet, InitializeParams, Initialized, LoadSessionParams,
     NewSessionParams, PermissionDecision, PromptParams, Prompted, RequestFailure, RpcId, SessionOpened,
+    SetSessionConfigOptionParams,
 };
 use crate::{AcpMachine, Answer, FrameError, MachineEvent, NdjsonFramer, RequestId};
 use aethereal_actor::{
@@ -47,6 +48,11 @@ pub struct NewSession(pub NewSessionParams);
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.acp.load_session")]
 pub struct LoadSession(pub LoadSessionParams);
+
+/// Asks a connection to set a session config option (`thought_level`, `model`, `mode`).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.acp.set_session_config_option")]
+pub struct SetSessionConfigOption(pub SetSessionConfigOptionParams);
 
 /// Asks a connection for a turn of a session: answered once the turn has stopped, its updates told to the listener
 /// as it runs.
@@ -129,6 +135,7 @@ enum Asking {
     Initialize(Held<Initialized>),
     Authenticate(Held<Authenticated>),
     Session(Held<SessionOpened>),
+    SetConfigOption(Held<ConfigOptionSet>),
     Prompt(Held<Prompted>),
 }
 
@@ -142,6 +149,7 @@ impl Asking {
             (Self::Session(held), Answer::NewSession(answer) | Answer::LoadSession(answer)) => {
                 turn.answer(held, &answer)?;
             }
+            (Self::SetConfigOption(held), Answer::SetConfigOption(answer)) => turn.answer(held, &answer)?,
             (Self::Prompt(held), Answer::Prompt(answer)) => turn.answer(held, &answer)?,
             (asking, _) => {
                 let detail = text!("answered as another request");
@@ -158,6 +166,7 @@ impl Asking {
             Self::Initialize(held) => turn.answer(held, &Initialized::Failed(failure))?,
             Self::Authenticate(held) => turn.answer(held, &Authenticated::Failed(failure))?,
             Self::Session(held) => turn.answer(held, &SessionOpened::Failed(failure))?,
+            Self::SetConfigOption(held) => turn.answer(held, &ConfigOptionSet::Failed(failure))?,
             Self::Prompt(held) => turn.answer(held, &Prompted::Failed(failure))?,
         }
 
@@ -380,6 +389,20 @@ impl AcpConnection {
         let id = self.machine.load_session(&params);
         let (held, later) = turn.hold();
         self.asking.insert(id, Asking::Session(held));
+        self.flush(turn)?;
+
+        Ok(later)
+    }
+
+    #[request]
+    fn set_session_config_option(
+        &mut self,
+        SetSessionConfigOption(params): SetSessionConfigOption,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Later<ConfigOptionSet>, Fault> {
+        let id = self.machine.set_session_config_option(&params);
+        let (held, later) = turn.hold();
+        self.asking.insert(id, Asking::SetConfigOption(held));
         self.flush(turn)?;
 
         Ok(later)

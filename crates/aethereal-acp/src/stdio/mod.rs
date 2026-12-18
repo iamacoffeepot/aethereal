@@ -13,7 +13,7 @@ pub use acp::{
 };
 pub use connection::{
     AcpConnection, AnswerPermission, Authenticate, Cancel, Close, ConnectionConfig, Initialize, Launch, LoadSession,
-    NewSession, Plan, Prompt, Sending, Starting,
+    NewSession, Plan, Prompt, Sending, SetSessionConfigOption, Starting,
 };
 pub use events::{AcpEvent, AcpEvents, DisconnectReason};
 pub use settings::{AcpSettings, AgentProfile, NamedProfile};
