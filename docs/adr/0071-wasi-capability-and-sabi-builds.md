@@ -19,7 +19,7 @@ A WASI module is neither a program nor a guest. It imports preview 1, which a pr
 
 ## Decision
 
-**A new capability crate, `aethereal-wasi`, holds one root, `Wasi` (`aether.wasi`), which runs `wasi_snapshot_preview1` modules over content-addressed blobs. Each `RunWasi` runs on a `WasiWorker`, a blocking child of the root (ADR-0072), on a `WasiExecutor` the chassis hands the root as a resource, `WasiHost`. The crate names no WebAssembly runtime. The native chassis hands it `WasmWasiExecutor`, in `aethereal-chassis-headless`'s `wasi` module, over Wasmtime `=48.0.11` and `sabi-wasi` (commit `9b1f907c94bafd35d9752eee53303ded80732ec7`, its `wasmtime` feature on). A module and everything it reads are immutable blobs named by digest, never code the library publishes.**
+**A new capability crate, `aethereal-wasi`, holds one root, `Wasi` (`aether.wasi`), which runs `wasi_snapshot_preview1` modules over content-addressed blobs. Each `RunWasi` runs on a `WasiWorker`, a blocking child of the root (ADR-0072), on a `WasiExecutor` the chassis hands the root as a resource, `WasiHost`. The crate names no WebAssembly runtime. The native chassis hands it `WasmWasiExecutor`, in `aethereal-chassis-headless`'s `wasi` module, over Wasmtime `=48.0.12` and `sabi-wasi` (commit `9b1f907c94bafd35d9752eee53303ded80732ec7`, its `wasmtime` feature on). A module and everything it reads are immutable blobs named by digest, never code the library publishes.**
 
 ### 1. A capability of its own, not the driver's
 
