@@ -1,4 +1,4 @@
-//! Marks for [`Desk`](super::Desk) (ADR-0061): the hanko seal stacked from three silhouettes tinted apart, plus Studio
+//! Marks for `Desk` (ADR-0061): the hanko seal stacked from three silhouettes tinted apart, plus Studio
 //! transport and rail-collapse SVG glyphs, each a small document of filled shapes beside this module, drawn by an
 //! [`Svg`] at any size.
 

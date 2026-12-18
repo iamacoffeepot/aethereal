@@ -1,0 +1,21 @@
+[package]
+name = "aethereal-bloomery-desk-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Pure, actor-free UI widgets, styles, themes, syntax, diff review, and thread models for Bloomery Desk and UI scratchpads"
+
+[dependencies]
+aethereal-bloomery-llm = { path = "../../../aethereal-bloomery-llm" }
+aethereal-bloomery-stage = { path = "../stage" }
+aethereal-bloomery-views = { path = "../views", default-features = false }
+aethereal-data = { path = "../../../aethereal-data" }
+aethereal-lattice = { path = "../../../aethereal-lattice" }
+aethereal-math = { path = "../../../aethereal-math" }
+aethereal-render = { path = "../../../aethereal-render", default-features = false }
+aethereal-ui = { path = "../../../aethereal-ui" }
+aethereal-window = { path = "../../../aethereal-window", default-features = false }
+
+[lints]
+workspace = true

@@ -4,7 +4,7 @@
 //! anything, and a turn that ends having said and called nothing leaves a muted [`ChatRole::Note`] so it never looks
 //! dropped, as does one that ends without a word after the session denied a call permission, naming the tools denied.
 
-use super::tool_group::{Reported, ToolGroup, ToolStatus};
+use crate::tool_group::{Reported, ToolGroup, ToolStatus};
 use aethereal_bloomery_llm::{ContentBlock, Message, Role};
 use aethereal_data::{Plain, Rope, Str, text};
 use aethereal_ui::markdown::Document;

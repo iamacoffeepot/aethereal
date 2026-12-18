@@ -6,8 +6,9 @@
 //! by post-processing `Does::Effect` passes (motion blur, bloom, tone mapping) or unpicked FX draw passes.
 
 use super::canvas::HoveredInspect;
+use super::items::clamp_chip_label;
 use super::pins::Anchor;
-use super::{Desk, DeskNode, clamp_chip_label};
+use super::{Desk, DeskNode};
 use aethereal_actor::{Answered, Fault, Turn, path};
 use aethereal_data::{ActorPath, Plain, Str, text};
 use aethereal_math::{Rect2, Vec2};

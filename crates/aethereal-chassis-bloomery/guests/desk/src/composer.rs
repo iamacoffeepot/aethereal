@@ -1,0 +1,468 @@
+//! Chat thread view-model, prompt composer, markdown preview, attachment chips, and queued turns for [`Desk`].
+
+use crate::items::{
+    AttachmentChipItem, CHIP_PAYLOAD_MASK, ChatItem, EffortLevel, PIN_CHIP_TAG, QueuedMessage, QueuedMessageItem,
+    REC_CHIP_TAG, STROKE_CHIP_TAG, ThinkingDot, clamp_chip_label, format_exact_utc, format_time_ago, pin_chip_preview,
+    recording_chip_preview, stroke_chip_preview, tool_call_items,
+};
+use crate::{Desk, DeskNode};
+use aethereal_actor::{Fault, Tick, Turn};
+use aethereal_bloomery_desk_ui::canvas::ToolMode;
+use aethereal_bloomery_desk_ui::state::Placement;
+use aethereal_bloomery_desk_ui::styles;
+use aethereal_bloomery_desk_ui::thinking;
+use aethereal_bloomery_desk_ui::thread::{ChatMessage, ChatRole};
+use aethereal_bloomery_stage::StageBusCommand;
+use aethereal_bloomery_views::{DeskRequested, PinTarget, Stroke, format_attachment_badge};
+use aethereal_data::{Str, text};
+use aethereal_lattice::icons::Icon;
+use aethereal_render::text::Colour;
+use aethereal_ui::markdown::{Blocks, Document, Prose};
+use aethereal_ui::prelude::*;
+use core::fmt::Write as _;
+
+impl Desk {
+    pub(crate) const fn effort_menu_open(&self) -> bool {
+        self.effort_menu_open
+    }
+    pub(crate) fn effort_is_high(&self) -> bool {
+        self.effort == EffortLevel::High
+    }
+    pub(crate) fn effort_is_med(&self) -> bool {
+        self.effort == EffortLevel::Med
+    }
+    pub(crate) fn effort_is_low(&self) -> bool {
+        self.effort == EffortLevel::Low
+    }
+    pub(crate) fn show_inline_undo_btn(&self) -> bool {
+        self.can_undo_stroke()
+    }
+    pub(crate) fn show_inline_clear_btn(&self) -> bool {
+        self.has_attachments()
+    }
+    pub(crate) fn show_composer_step_buttons(&self) -> bool {
+        !self.paint_open() || self.sidebar_width_pixels() >= 460.0
+    }
+    pub(crate) fn void_has_chat(&self) -> bool {
+        self.is_on_void() && !self.thread.is_empty()
+    }
+    pub(crate) fn show_void_hero(&self) -> bool {
+        self.is_on_void() && self.thread.is_empty() && self.state.placement() == Placement::Centered
+    }
+    pub(crate) fn queued_send_tooltip(&self) -> &'static str {
+        if self.is_waiting() {
+            "Interrupt active turn and send now"
+        } else {
+            "Send queued message now"
+        }
+    }
+    pub(crate) fn effort_label(&self) -> &'static str {
+        self.effort.chip_label()
+    }
+    pub(crate) fn prompt_placeholder(&self) -> String {
+        if self.is_on_void() {
+            String::from("Begin...")
+        } else {
+            format!("Ask Main (on {})...", self.active_stage_title())
+        }
+    }
+    pub(crate) fn show_docked_empty_state(&self) -> bool {
+        !self.is_on_void() && self.thread.is_empty()
+    }
+    #[must_use]
+    pub fn card_width(&self) -> f32 {
+        if self.is_on_void() {
+            styles::VOID_CARD_WIDTH_PIXELS
+        } else {
+            self.sidebar_width_pixels()
+        }
+    }
+    pub(crate) fn void_chat_max_height(&self) -> f32 {
+        (self.viewport_height_pixels() * 0.50).clamp(180.0, 440.0)
+    }
+    pub(crate) fn ready_to_send(&self) -> bool {
+        self.state.has_draft() || self.has_attachments()
+    }
+    #[must_use]
+    pub fn show_stop_button(&self) -> bool {
+        self.state.waits() && !self.ready_to_send()
+    }
+    pub(crate) fn show_send_icon(&self) -> bool {
+        !self.show_stop_button()
+    }
+    #[must_use]
+    pub fn submit_tooltip(&self) -> &'static str {
+        if self.show_stop_button() {
+            "Stop active agent turn (Enter)"
+        } else if self.is_waiting() {
+            "Queue message for next turn (Enter)"
+        } else {
+            "Send with attached markup (Enter)"
+        }
+    }
+    pub(crate) fn has_queued_messages(&self) -> bool {
+        !self.queued_messages.is_empty()
+    }
+    #[must_use]
+    pub fn queued_message_items(&self) -> Vec<QueuedMessageItem> {
+        self.queued_messages
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                let body = if item.attachments.is_empty() {
+                    item.text.clone()
+                } else {
+                    text!("{} ({})", item.text, item.attachments)
+                };
+                QueuedMessageItem { id: item.id, ordinal: text!("{}.", index + 1), body }
+            })
+            .collect()
+    }
+    pub(crate) fn has_attachments(&self) -> bool {
+        !self.strokes.is_empty() || !self.pins.is_empty() || !self.recordings.is_empty()
+    }
+    pub(crate) fn show_markup_chips_divider(&self) -> bool {
+        self.has_attachments() && !self.is_on_void()
+    }
+    pub(crate) fn can_undo_stroke(&self) -> bool {
+        !self.strokes.is_empty()
+    }
+    #[must_use]
+    pub fn attachment_chips(&self) -> Vec<AttachmentChipItem> {
+        let mut chips = Vec::with_capacity(self.pins.len() + self.strokes.len() + self.recordings.len());
+        for held in &self.pins {
+            let (title, detail) = pin_chip_preview(held);
+            let icon = match &held.pin.target {
+                PinTarget::Element(_) | PinTarget::Backdrop => Icon::Inspect,
+                PinTarget::Spot => Icon::Pin,
+            };
+            let summary = held.pin.label.as_str().trim_matches(':');
+            chips.push(AttachmentChipItem {
+                id: PIN_CHIP_TAG | u64::from(held.pin.id),
+                icon,
+                label: clamp_chip_label(summary, 20),
+                title,
+                detail,
+            });
+        }
+        for (index, stroke) in self.strokes.iter().enumerate() {
+            let (kind, icon) = match stroke {
+                Stroke::Pen { .. } => ("Pen", Icon::Pen),
+                Stroke::Arrow { .. } => ("Arrow", Icon::Arrow),
+                Stroke::Box { .. } => ("Box", Icon::Box),
+            };
+            let (title, detail) = stroke_chip_preview(index, stroke);
+            chips.push(AttachmentChipItem {
+                id: STROKE_CHIP_TAG | (index as u64),
+                icon,
+                label: text!("{kind} {}", index + 1),
+                title,
+                detail,
+            });
+        }
+        for seq in &self.recordings {
+            let (title, detail) = recording_chip_preview(seq);
+            chips.push(AttachmentChipItem {
+                id: REC_CHIP_TAG | (seq.id & CHIP_PAYLOAD_MASK),
+                icon: Icon::Inspect,
+                label: text!("Rec {}f", seq.frames.len()),
+                title,
+                detail,
+            });
+        }
+        chips
+    }
+    pub(crate) fn paint_open(&self) -> bool {
+        self.tool.is_paint()
+    }
+    pub(crate) fn is_pen(&self) -> bool {
+        self.tool == ToolMode::Pen
+    }
+    pub(crate) fn is_arrow(&self) -> bool {
+        self.tool == ToolMode::Arrow
+    }
+    pub(crate) fn is_box(&self) -> bool {
+        self.tool == ToolMode::Box
+    }
+    pub(crate) fn is_pick(&self) -> bool {
+        self.tool == ToolMode::Pick
+    }
+    /// Active tool taking momentary Hold-`Alt` inspection into account (including over open popovers).
+    pub(crate) fn effective_tool(&self) -> ToolMode {
+        if self.ui.held().alt {
+            ToolMode::Inspect
+        } else {
+            self.tool
+        }
+    }
+    #[must_use]
+    pub fn is_inspect(&self) -> bool {
+        self.effective_tool() == ToolMode::Inspect
+    }
+    pub(crate) fn ink_is_0(&self) -> bool {
+        self.ink == 0
+    }
+    pub(crate) fn ink_is_1(&self) -> bool {
+        self.ink == 1
+    }
+    pub(crate) fn ink_is_2(&self) -> bool {
+        self.ink == 2
+    }
+    pub(crate) fn ink_is_3(&self) -> bool {
+        self.ink == 3
+    }
+    pub(crate) fn msg_swirl(&self, active: bool) -> f32 {
+        if active {
+            self.sakura_swirl()
+        } else {
+            0.0
+        }
+    }
+    /// Synchronizes the cached incremental Markdown [`Document`] when the composer's rendered preview is active.
+    pub(crate) fn sync_draft_doc(&mut self) {
+        if !self.markdown_raw {
+            self.draft_doc.set(self.state.draft());
+        }
+    }
+    /// Whether the thinking row shows: a request is worked on and nothing has come back for it yet.
+    #[must_use]
+    pub fn shows_thinking(&self) -> bool {
+        self.state.waits() && self.thread.awaits_reply()
+    }
+    /// The thinking row's pulsing dots.
+    pub(crate) fn thinking_dots(&self) -> Vec<ThinkingDot> {
+        (0..thinking::DOTS)
+            .map(|place| {
+                let colour =
+                    Colour { alpha: thinking::strength(place, self.animation_nanos()), ..styles::THINKING_DOT };
+
+                ThinkingDot { place, colour }
+            })
+            .collect()
+    }
+    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
+    pub(crate) fn fold_chevron(&self, open: bool) -> SvgSource {
+        let chevron = if open {
+            Icon::ChevronDown
+        } else {
+            Icon::ChevronRight
+        };
+        chevron.source()
+    }
+    pub(crate) fn chat_items(&self) -> Vec<ChatItem> {
+        if self.thread.is_empty() || !self.chat_open {
+            return Vec::new();
+        }
+        let reply = self.thread.reply().map(|msg| msg.id);
+        self.thread.messages().iter().map(|msg| self.chat_item(msg, reply)).collect()
+    }
+    pub(crate) fn chat_item(&self, msg: &ChatMessage, reply: Option<u64>) -> ChatItem {
+        let is_user = msg.role == ChatRole::User;
+        let is_partner = msg.role == ChatRole::Partner;
+        let swirling = is_partner && self.state.waits() && Some(msg.id) == reply;
+        let (tools_open, tools_title, calls) = match &msg.role {
+            ChatRole::Tools(group) => {
+                let expanded = group.is_expanded();
+                let calls = if expanded {
+                    tool_call_items(group)
+                } else {
+                    Vec::new()
+                };
+                (expanded, group.title(self.now_nanos), calls)
+            }
+            ChatRole::User | ChatRole::Partner | ChatRole::Note => (false, Str::empty(), Vec::new()),
+        };
+        ChatItem {
+            id: msg.id,
+            is_user,
+            is_partner,
+            swirling,
+            blocks: msg.text.blocks(),
+            text: msg.text.rope(),
+            attachments: msg.attachments.clone(),
+            has_attachments: !msg.attachments.is_empty(),
+            time_ago: format_time_ago(msg.sent_wall_secs, self.wall_now_secs),
+            exact_time: format_exact_utc(msg.sent_wall_secs),
+            is_prose: is_user || is_partner,
+            is_tools: matches!(msg.role, ChatRole::Tools(_)),
+            is_note: msg.role == ChatRole::Note,
+            tools_open,
+            tools_title,
+            calls,
+        }
+    }
+    #[must_use]
+    pub fn is_markdown_raw(&self) -> bool {
+        self.markdown_raw
+    }
+    #[must_use]
+    pub fn is_markdown_rendered(&self) -> bool {
+        !self.markdown_raw
+    }
+    #[must_use]
+    pub fn draft_blocks(&self) -> Blocks {
+        self.draft_doc.blocks()
+    }
+    pub(crate) fn prose_style(&self) -> Prose {
+        styles::bloom_prose(self.theme)
+    }
+    pub(crate) fn undo_stroke(&mut self) {
+        if self.preview.take().is_some() {
+            return;
+        }
+        if let Some(last) = self.strokes.pop() {
+            self.undone_strokes.push(last);
+        }
+    }
+    pub(crate) fn redo_stroke(&mut self) {
+        if let Some(stroke) = self.undone_strokes.pop() {
+            self.strokes.push(stroke);
+        }
+    }
+    pub(crate) fn focus_line(&mut self) {
+        self.ui.focus(&DeskNode::Prompt.path());
+    }
+    /// Clears active markup strokes, pins, recorded sequences, and drag preview once submitted or captured.
+    pub(crate) fn clear_submitted_markup(&mut self) {
+        self.strokes.clear();
+        self.pins.clear();
+        self.recordings.clear();
+        self.undone_strokes.clear();
+        self.preview = None;
+    }
+    /// Formats a concise attachment summary for strokes, pins, and recorded step sequences traveling with a request.
+    pub(crate) fn format_attachments(&self) -> Str {
+        let recorded_frames: usize = self.recordings.iter().map(|seq| seq.frames.len()).sum();
+        format_attachment_badge(self.strokes.len(), self.pins.len(), recorded_frames)
+    }
+    /// Builds final outbound prompt text, expanding clean per-frame tick & annotation metadata for any `Rec Nf` chip.
+    pub(crate) fn compose_outbound_text(&self) -> Str {
+        let base = self.state.draft().trim();
+        let mut out = if !base.is_empty() {
+            String::from(base)
+        } else if !self.recordings.is_empty() {
+            String::from("(attached recording)")
+        } else {
+            String::from("(attached markup)")
+        };
+        for seq in &self.recordings {
+            let _ = write!(
+                out,
+                "\n[Recorded sequence #{} on {} ({} frames):",
+                seq.id,
+                seq.stage.as_str(),
+                seq.frames.len()
+            );
+            for frame in &seq.frames {
+                let pins_label = if frame.pin_labels.is_empty() {
+                    String::from("none")
+                } else {
+                    frame.pin_labels.iter().map(Str::as_str).collect::<Vec<_>>().join(", ")
+                };
+                let _ = write!(
+                    out,
+                    "\n  - Frame {} (tick {}, {}): {} strokes, pins: {}",
+                    frame.frame_index,
+                    frame.tick,
+                    frame.trigger.as_str(),
+                    frame.stroke_count,
+                    pins_label
+                );
+                if !frame.summary.is_empty() {
+                    let _ = write!(out, " · {}", frame.summary.as_str());
+                }
+            }
+            out.push(']');
+        }
+        Str::from_owned(out)
+    }
+    /// Handles lightweight local slash commands (`/rename`, `/state`, `/action`) directly from Main's prompt.
+    pub(crate) fn try_local_slash_command(&mut self, turn: &mut Turn<'_, Self>) -> Result<bool, Fault> {
+        let trimmed = self.state.draft().trim();
+        if let Some(rest) = trimmed.strip_prefix("/rename ") {
+            let new_title = rest.trim();
+            if !new_title.is_empty()
+                && let Some(active_id) = self.stage_hub.active_stage.clone()
+            {
+                let title = Str::copy_str(new_title);
+                if let Some(state) = self.stage_hub.stages.iter_mut().find(|item| item.id == active_id) {
+                    state.title = title.clone();
+                }
+                Self::send_stage_command(&StageBusCommand::RenameStage { id: active_id, title: title.clone() }, turn)?;
+                self.state.type_line(String::new());
+                self.draft_doc = Document::default();
+                let now_secs = turn.wall_time().secs();
+                self.wall_now_secs = now_secs;
+                self.thread.notice(text!("Renamed stage to **{title}**."), now_secs);
+                return Ok(true);
+            }
+        }
+        let action_arg = trimmed.strip_prefix("/state ").or_else(|| trimmed.strip_prefix("/action "));
+        if let Some(rest) = action_arg {
+            let query = rest.trim();
+            if !query.is_empty()
+                && let Some(active_id) = self.stage_hub.active_stage.clone()
+            {
+                let matched = self.active_stage_state().and_then(|state| {
+                    state.actions.iter().find(|item| {
+                        item.id.as_str().eq_ignore_ascii_case(query) || item.label.as_str().eq_ignore_ascii_case(query)
+                    })
+                });
+                let (action_id, display_label) = matched.map_or_else(
+                    || (Str::copy_str(query), Str::copy_str(query)),
+                    |item| (item.id.clone(), item.label.clone()),
+                );
+                Self::send_stage_command(
+                    &StageBusCommand::TriggerAction { stage: active_id, action: action_id },
+                    turn,
+                )?;
+                self.state.type_line(String::new());
+                self.draft_doc = Document::default();
+                let now_secs = turn.wall_time().secs();
+                self.wall_now_secs = now_secs;
+                self.thread.notice(text!("Triggered stage action **{display_label}**."), now_secs);
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+    /// Pops and dispatches the front queued outbound message once an active turn settles naturally.
+    pub(crate) fn dispatch_next_queued(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.queued_messages.is_empty() {
+            return Ok(());
+        }
+        let next = self.queued_messages.remove(0);
+        self.dispatch_queued_message(next, turn)
+    }
+    /// Dispatches one [`QueuedMessage`] immediately as the active turn.
+    pub(crate) fn dispatch_queued_message(
+        &mut self,
+        next: QueuedMessage,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let now_secs = turn.wall_time().secs();
+        self.wall_now_secs = now_secs;
+        self.state.begin_waiting(next.text.clone());
+        let _ = self.thread.asked(next.text.clone(), next.attachments.clone(), now_secs);
+        let session = match self.request_session(turn)? {
+            Ok(session) => session,
+            Err(refused) => {
+                self.thread.notice(text!("**This desk cannot open a session:** {refused}"), now_secs);
+                self.state.settle();
+                return Ok(());
+            }
+        };
+        let requested = DeskRequested {
+            session,
+            text: next.text,
+            viewport: self.ui.logical_size(),
+            strokes: next.strokes,
+            pins: next.pins,
+            media: next.media,
+        };
+        self.chat_open = true;
+        self.sent_attachments = next.attachments;
+        turn.subscribe::<Tick>();
+        self.enqueue_request(requested, turn)
+    }
+}

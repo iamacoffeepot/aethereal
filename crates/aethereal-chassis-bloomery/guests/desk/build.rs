@@ -6,6 +6,7 @@
 fn main() {
     if let Some(wasm) = aethereal_guest_build::build_self_if_bundled(&[
         "../backdrop/src",
+        "../desk-ui/src",
         "../stage/src",
         "../views/src",
         "../../../aethereal-acp/src",
