@@ -4,7 +4,7 @@
 use super::ENGINES;
 use crate::Engine;
 use crate::harness::{Bench, Harness, Steps, Unheard};
-use aethereal_actor::{ActorRef, Answered, Beginning, BlockingTurn, Bytes, Fault, Turn, Utf8, actor};
+use aethereal_actor::{ActorRef, Answered, Beginning, BlockingTurn, Bytes, Fault, Later, Turn, Utf8, actor};
 use aethereal_data::{Bound, Digest, Plain};
 use std::num::NonZeroUsize;
 
@@ -82,6 +82,11 @@ struct ClearHeld;
 #[derive(Plain)]
 #[kind(name = "aether.test.blocking.panic_now")]
 struct PanicNow;
+
+/// Request answered via `turn.hold()` + `turn.answer(held)` inside the same blocking turn.
+#[derive(Plain)]
+#[kind(name = "aether.test.blocking.hold_and_answer_now")]
+struct HoldAndAnswerNow;
 
 /// Empty acknowledgement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -256,6 +261,18 @@ impl Keeper {
         self.put_blob = None;
 
         Ok(Ack)
+    }
+
+    #[request]
+    fn hold_and_answer_now(
+        &mut self,
+        _: HoldAndAnswerNow,
+        turn: &mut BlockingTurn<'_, Self>,
+    ) -> Result<Later<Ack>, Fault> {
+        let (held, later) = turn.hold();
+        turn.answer(held, &Ack)?;
+
+        Ok(later)
     }
 
     #[request]
@@ -450,6 +467,24 @@ fn panicking_blocking_actor_releases_all_held_blobs() -> Result<(), Unheard> {
             (0, 0),
             "{engine:?}: panicked blocking actor releases every held blob"
         );
+    }
+
+    Ok(())
+}
+
+#[test]
+fn a_blocking_handler_that_holds_and_answers_in_the_same_turn_settles_its_debt_once() -> Result<(), Unheard> {
+    // Catches `Turning::land_returned` emitting `Owes::Answers` twice when a blocking handler returning `Later` calls
+    // `turn.hold()` and `turn.answer(held)` in the same turn, which would fault and end the blocking actor.
+    for engine in ENGINES {
+        let (mut harness, _, keeper) = setup(engine, None, None)?;
+        let first = harness.ask(keeper, &HoldAndAnswerNow)?;
+        harness.settle_blocking();
+        assert_eq!(harness.answer(first)?, Answered::Yes(Ack), "{engine:?}: first hold+answer succeeded");
+
+        let second = harness.ask(keeper, &HoldAndAnswerNow)?;
+        harness.settle_blocking();
+        assert_eq!(harness.answer(second)?, Answered::Yes(Ack), "{engine:?}: actor stayed live for follow-up");
     }
 
     Ok(())

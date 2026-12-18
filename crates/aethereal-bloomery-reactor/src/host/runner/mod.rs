@@ -1,11 +1,12 @@
-//! A view's runner: the actor beneath the reactors' root that keeps one view, folds it as the root moves its barrier,
-//! answers its queries directly on its own worker partition, and warms and swaps in each new version of it (ADR-0065,
-//! §6).
+//! A view's runner: the thin sync coordinator beneath the reactors' root that keeps one view, buffers queries and
+//! interleaves catch-up with bounded query batches, manages snapshot I/O jobs, and delegates all WebAssembly execution
+//! to private blocking [`ViewWorker`] children on the host's blocking crew (ADR-0065, §6, ADR-0072).
 
 mod version;
+mod worker;
 
 use super::compiler::{ViewBundleCompiled, ViewBundleCompiler};
-use super::executor::{ViewBundleCode, ViewCompiler, ViewInstance};
+use super::executor::{ViewBundleCode, ViewCompiler};
 use super::mail::{
     Advance, Deploy, QueryView, Retire, Swap, ViewFaulted, ViewQueried, ViewReached, ViewSwapped, ViewWarmed,
 };
@@ -15,13 +16,20 @@ use super::snapshot::{ViewSnapshotLoaded, ViewSnapshotSaved};
 use crate::host::{cut, put_text};
 use crate::{Subscription, ViewFaultReason, ViewName, ViewRef};
 use aethereal_actor::guard::Parent;
-use aethereal_actor::{Answered, Beginning, Bytes, Fault, Given, Handle, Held, Later, Level, Turn, actor};
+use aethereal_actor::{
+    ActorRef, Answered, Beginning, Bytes, Fault, Given, Handle, Held, Later, Level, Stop, Turn, actor,
+};
 use aethereal_bloomery_journal::{ArtifactRead, EntriesRead, ErasedRef, Journal, Seq};
 use aethereal_data::{Bound, Digest, Plain, Str};
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
 use alloc::vec::Vec;
 use core::mem;
+
+pub use worker::{
+    CloseView, FoldEntries, OpenView, QueryBatch, ResumeArtifacts, TakeSnapshot, ViewWorker, ViewWorkerConfig,
+    WorkerFold, WorkerOpened, WorkerQueried, WorkerQueryOutcome, WorkerSnapshot,
+};
 
 /// What a view's runner is made from: its view's name, what it runs its view within, and its share of what compiles
 /// views' bundles, none on a host that compiles none.
@@ -36,22 +44,14 @@ pub struct ViewRunnerConfig {
     pub compiler: Option<Given<ViewCompiler>>,
 }
 
-/// A view's runner, at `/reactors/view/<name>` beneath [`Reactors`] (ADR-0065).
+/// A view's runner, at `/reactors/view/<name>` beneath [`Reactors`] (ADR-0065, ADR-0072).
 ///
-/// Each deployed version compiles once on a [`ViewBundleCompiler`] beneath it, and opens into a [`ViewInstance`]
-/// resource owned by this actor, which
-/// folds batches and answers queries directly in place on its worker thread. Told to [`Advance`] by the root, it reads
-/// the log up to the entry it is told in pages of `catchup_batch_size`, folds the matching entries inline (reading any
-/// cited artifacts directly from the journal), and tells the root it is [`ViewReached`]. It answers each [`QueryView`]
-/// inline from the serving version when idle, queuing queries only while a page or artifact read is in flight or while
-/// a first version opens and warms.
-///
-/// The first version it is told to [`Deploy`] serves once it has folded up to the entry the deployment pinned, however
-/// far the root has moved its target since, so a log that keeps growing does not keep it warming. Told to deploy
-/// another version while one serves, it warms the new one beside it from the log's start, the one serving still folding
-/// and answering, and once the new one has folded as far as the one serving it tells the root it is [`ViewWarmed`].
-/// When the root says to [`Swap`], it pins the cutover, the furthest entry either is already bound to reach, folds both
-/// up to it and no further, and swaps the new one in at it, letting the old go, in one turn.
+/// `ViewRunner` is a thin sync coordinator: it never executes WebAssembly on the step thread. Each deployed version
+/// compiles once on a blocking [`ViewBundleCompiler`] child, loads and verifies any optional host snapshot via
+/// `Runner::Io`, and spawns a private blocking [`ViewWorker`] child that owns its [`ViewInstance`](crate::ViewInstance)
+/// across its lifetime. `ViewRunner` keeps at most one request in flight to each `ViewWorker` at any time, alternating
+/// paged journal folds with bounded query batches so continuous queries never starve catch-up and external bursts never
+/// overflow the worker's blocking inbox.
 #[derive(Bound)]
 #[kind(name = "bloomery.reactor.view_runner")]
 pub struct ViewRunner {
@@ -76,12 +76,23 @@ pub struct ViewRunner {
     swap: Order,
     /// The queries waiting for the version serving, in the order asked.
     queries: VecDeque<Waiting>,
+    /// Alternates query batches and fold pages when both are pending so neither starves the other.
+    next_turn: NextTurn,
     /// Whether the root has told it what to run yet.
     lifecycle: Lifecycle,
     /// Whether the host has a snapshot store service available.
     snapshot_store: SnapshotStoreState,
     /// The generation of the next version.
     next: u64,
+}
+
+/// Which kind of work the serving version runs next when both queued queries and unfaulted catch-up pages wait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+enum NextTurn {
+    /// Run a bounded query batch first, then switch to `Fold`.
+    Query,
+    /// Run a catch-up fold page first, then switch to `Query`.
+    Fold,
 }
 
 /// Whether the host serves a [`ViewSnapshotStore`](crate::ViewSnapshotStore) for this runner.
@@ -142,12 +153,12 @@ struct Waiting {
     query: Bytes,
 }
 
-/// One version of the view: its module, the kinds it folds, and where its instance stands.
+/// One version of the view: its module, the kinds it folds, and where its blocking worker stands.
 #[derive(Bound)]
 struct Version {
     view: ViewRef,
     subscribes: Vec<Subscription>,
-    /// Its own, so what a job or read of a version let go answers is told apart from what one of its successor does.
+    /// Its own, so what a job, read, or worker reply of a version let go answers is told apart from its successor.
     generation: u64,
     /// The furthest entry it has folded.
     at: Seq,
@@ -186,22 +197,26 @@ enum SavingSnapshot {
     InFlight,
 }
 
-/// Where a version's instance stands.
+/// Where a version's worker and instance stand.
 #[derive(Bound)]
 enum Stage {
-    /// Its bundle is compiling on a compiler of its own.
-    Compiling,
+    /// Its bundle is compiling on a blocking [`ViewBundleCompiler`] child.
+    Compiling { compiler: ActorRef<ViewBundleCompiler> },
     /// Its bundle is compiled and a stored snapshot is being looked up on `Runner::Io`.
     LoadingSnapshot { code: Handle<ViewBundleCode> },
     /// A stored snapshot was loaded and its journal entry fingerprint at `at_seq` is being verified.
     VerifyingSnapshot { code: Handle<ViewBundleCode>, at_seq: Seq, entry_digest: Digest, bytes: Bytes },
-    /// It is home, with nothing in flight.
-    Idle { instance: Handle<ViewInstance> },
-    /// It is home while a page of the log is read for it.
-    Paging { instance: Handle<ViewInstance> },
-    /// Its fold of a batch up to `through` waits for its reads of `targets`, each answered into its slot.
+    /// Its private [`ViewWorker`] is instantiating the module (and optionally restoring a snapshot) off the step thread.
+    Opening { worker: ActorRef<ViewWorker>, snapshot_at: Option<Seq> },
+    /// Its [`ViewWorker`] is live with nothing in flight.
+    Idle { worker: ActorRef<ViewWorker> },
+    /// Its [`ViewWorker`] is idle while a page of the log is read from `Journal`.
+    Paging { worker: ActorRef<ViewWorker> },
+    /// Its [`ViewWorker`] is running [`FoldEntries`] or [`ResumeArtifacts`] for a batch up to `through`.
+    Folding { worker: ActorRef<ViewWorker>, through: Seq, through_digest: Option<Digest> },
+    /// Its fold of a batch up to `through` waits for journal artifact reads before resuming its [`ViewWorker`].
     Reading {
-        instance: Handle<ViewInstance>,
+        worker: ActorRef<ViewWorker>,
         through: Seq,
         through_digest: Option<Digest>,
         targets: Vec<ErasedRef>,
@@ -209,6 +224,10 @@ enum Stage {
         next_ask: u32,
         remaining: u32,
     },
+    /// Its [`ViewWorker`] is running a bounded [`QueryBatch`] (live version only).
+    Querying { worker: ActorRef<ViewWorker>, inflight: Vec<Waiting> },
+    /// Its [`ViewWorker`] is capturing a snapshot at `through` before returning to `Idle`.
+    Snapshotting { worker: ActorRef<ViewWorker>, through: Seq, entry_digest: Digest },
     /// It failed, and holds nothing.
     Faulted,
 }
@@ -235,10 +254,24 @@ pub struct CompilingView {
     pub generation: u64,
 }
 
+/// What a runner keeps for opening the blocking [`ViewWorker`] of the version `generation`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.reactor.opening_view")]
+pub struct OpeningView {
+    pub generation: u64,
+}
+
 /// What a runner keeps for a read of the log for the version `generation`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.reactor.paging_view")]
 pub struct PagingView {
+    pub generation: u64,
+}
+
+/// What a runner keeps for an in-flight fold or artifact resumption on the [`ViewWorker`] of `generation`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.reactor.folding_view")]
+pub struct FoldingView {
     pub generation: u64,
 }
 
@@ -248,6 +281,20 @@ pub struct PagingView {
 pub struct FetchingView {
     pub generation: u64,
     pub index: u32,
+}
+
+/// What a runner keeps for a bounded query batch in flight on the [`ViewWorker`] of `generation`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.reactor.querying_view")]
+pub struct QueryingView {
+    pub generation: u64,
+}
+
+/// What a runner keeps for a snapshot capture in flight on the [`ViewWorker`] of `generation`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.reactor.snapshotting_view")]
+pub struct SnapshottingView {
+    pub generation: u64,
 }
 
 /// What a runner keeps while loading a stored snapshot for the version `generation`.
@@ -264,14 +311,15 @@ pub struct SavingViewSnapshot {
     pub generation: u64,
 }
 
-#[actor(parent = Reactors, key = ViewName, depends(Journal), spawns(ViewBundleCompiler))]
+#[actor(parent = Reactors, key = ViewName, depends(Journal), spawns(ViewBundleCompiler, ViewWorker))]
 impl ViewRunner {
-    /// Begins with no view: the root tells it to [`Deploy`] one.
+    /// Begins with no view: the root tells it to [`Deploy`] one, and `Stop` interrupts any running workers.
     fn begin(
         ViewRunnerConfig { name, view, compiler }: ViewRunnerConfig,
         turn: &mut Beginning<'_, Self>,
     ) -> Result<Self, Fault> {
         let compiler = compiler.map(|compiler| turn.take(compiler)).transpose()?;
+        turn.subscribe::<Stop>();
 
         Ok(Self {
             name,
@@ -284,6 +332,7 @@ impl ViewRunner {
             warming: Slot::Empty,
             swap: Order::Unordered,
             queries: VecDeque::new(),
+            next_turn: NextTurn::Query,
             lifecycle: Lifecycle::AwaitingDeploy,
             snapshot_store: SnapshotStoreState::Unknown,
             next: 0,
@@ -326,15 +375,16 @@ impl ViewRunner {
         self.lifecycle = Lifecycle::Deployed;
 
         turn.unguarded(|turn| {
-            self.release(Role::Warming, turn)?;
-            self.release(Role::Live, turn)?;
-            self.swap = Order::Unordered;
-            for Waiting { held, .. } in mem::take(&mut self.queries) {
-                turn.answer(held, &ViewQueried::NotDeployed)?;
-            }
+            self.retire_all(turn)?;
 
             self.pump(turn)
         })
+    }
+
+    #[on]
+    fn stop(&mut self, _: Stop, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.lifecycle = Lifecycle::Deployed;
+        self.retire_all(turn)
     }
 
     #[tell]
@@ -370,6 +420,17 @@ impl ViewRunner {
     }
 
     #[answer]
+    fn opened(
+        &mut self,
+        (answered, OpeningView { generation }): (Answered<WorkerOpened>, OpeningView),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.handle_worker_opened(generation, answered, turn)?;
+
+        self.pump(turn)
+    }
+
+    #[answer]
     fn paged(
         &mut self,
         (answered, PagingView { generation }): (Answered<EntriesRead>, PagingView),
@@ -385,12 +446,45 @@ impl ViewRunner {
     }
 
     #[answer]
+    fn folded(
+        &mut self,
+        (answered, FoldingView { generation }): (Answered<WorkerFold>, FoldingView),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.handle_worker_folded(generation, answered, turn)?;
+
+        self.pump(turn)
+    }
+
+    #[answer]
     fn fetched(
         &mut self,
         (answered, FetchingView { generation, index }): (Answered<ArtifactRead>, FetchingView),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         self.artifact_read(generation, index, answered, turn)?;
+
+        self.pump(turn)
+    }
+
+    #[answer]
+    fn queried(
+        &mut self,
+        (answered, QueryingView { generation }): (Answered<WorkerQueried>, QueryingView),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.handle_worker_queried(generation, answered, turn)?;
+
+        self.pump(turn)
+    }
+
+    #[answer]
+    fn snapshotted(
+        &mut self,
+        (answered, SnapshottingView { generation }): (Answered<WorkerSnapshot>, SnapshottingView),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.handle_worker_snapshotted(generation, answered, turn)?;
 
         self.pump(turn)
     }
@@ -431,13 +525,17 @@ impl Slot {
 
 impl Version {
     /// The furthest entry it is bound to reach before it stops, given the target `target`: the end of the batch it
-    /// reads for, or the target while a page is read for it, which reads on towards it.
+    /// folds, reads, or snapshots for, or the target while a page is read for it.
     fn horizon(&self, target: Seq) -> Seq {
         match self.stage {
-            Stage::Reading { through, .. } => through,
+            Stage::Folding { through, .. } | Stage::Reading { through, .. } | Stage::Snapshotting { through, .. } => {
+                through
+            }
             Stage::Paging { .. } => target,
             Stage::Idle { .. }
-            | Stage::Compiling
+            | Stage::Querying { .. }
+            | Stage::Opening { .. }
+            | Stage::Compiling { .. }
             | Stage::LoadingSnapshot { .. }
             | Stage::VerifyingSnapshot { .. }
             | Stage::Faulted => self.at,
@@ -491,8 +589,8 @@ impl ViewRunner {
         }
     }
 
-    /// Which version is of the generation `generation`: none when it has been let go, so what its job or read answers
-    /// is ignored, and any resource the answer hands dropped with it.
+    /// Which version is of the generation `generation`: none when it has been let go, so what its job, read, or worker
+    /// reply answers is ignored.
     fn role(&self, generation: u64) -> Option<Role> {
         let is = |slot: &Slot| matches!(slot, Slot::Held(version) if version.generation == generation);
         if is(&self.live) {
@@ -503,6 +601,23 @@ impl ViewRunner {
         }
 
         None
+    }
+
+    /// Interrupts and releases every warming and live version, answers all in-flight and queued queries
+    /// `NotDeployed`, and resets `reported`.
+    fn retire_all(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.release(Role::Warming, turn)?;
+        let inflight = self.release(Role::Live, turn)?;
+        self.swap = Order::Unordered;
+        self.reported = Seq::ZERO;
+        for Waiting { held, .. } in inflight {
+            turn.answer(held, &ViewQueried::NotDeployed)?;
+        }
+        for Waiting { held, .. } in mem::take(&mut self.queries) {
+            turn.answer(held, &ViewQueried::NotDeployed)?;
+        }
+
+        Ok(())
     }
 
     /// Swaps in the version warming when it is due, tells the root how far the view serving has folded, and runs the
@@ -527,12 +642,15 @@ impl ViewRunner {
         let reached = match &self.live {
             Slot::Held(live) => match live.stage {
                 Stage::Faulted => true,
-                Stage::Idle { .. } => live.at == self.target,
-                Stage::Compiling
+                Stage::Idle { .. } | Stage::Querying { .. } => live.at == self.target,
+                Stage::Compiling { .. }
                 | Stage::LoadingSnapshot { .. }
                 | Stage::VerifyingSnapshot { .. }
+                | Stage::Opening { .. }
                 | Stage::Paging { .. }
-                | Stage::Reading { .. } => false,
+                | Stage::Folding { .. }
+                | Stage::Reading { .. }
+                | Stage::Snapshotting { .. } => false,
             },
             Slot::Empty => matches!(self.warming, Slot::Empty),
         };
@@ -581,8 +699,8 @@ impl ViewRunner {
             turn.to(parent).send(&ViewWarmed { name, view })?;
         }
 
-        // The one serving swaps out only between its own folds, and at the cutover, so no answer is given from a state
-        // the root did not see both at.
+        // The one serving swaps out only between its own folds and query batches, and at the cutover, so no answer is
+        // given from a state the root did not see both at.
         let Order::Ordered { view: ordered, cutover } = swap else {
             return Ok(());
         };
@@ -598,7 +716,7 @@ impl ViewRunner {
 
     /// Makes the version warming the one serving, letting the one before it go, and tells the root.
     fn swapped(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.release(Role::Live, turn)?;
+        let _ = self.release(Role::Live, turn)?;
         self.live = mem::replace(&mut self.warming, Slot::Empty);
         self.swap = Order::Unordered;
         let Slot::Held(live) = &self.live else {
@@ -611,15 +729,15 @@ impl ViewRunner {
         Ok(())
     }
 
-    /// Lets go of the version `role` names, and of whatever it holds: given and carried by no mail, its instance is
-    /// dropped as the turn ends (ADR-0010).
-    fn release(&mut self, role: Role, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    /// Lets go of the version `role` names, interrupting and closing any blocking child or dropping any compiled code
+    /// handle it owns. Returns any in-flight queries if the version was in `Stage::Querying`.
+    fn release(&mut self, role: Role, turn: &mut Turn<'_, Self>) -> Result<Vec<Waiting>, Fault> {
         let slot = match role {
             Role::Live => &mut self.live,
             Role::Warming => &mut self.warming,
         };
         let Slot::Held(version) = mem::replace(slot, Slot::Empty) else {
-            return Ok(());
+            return Ok(Vec::new());
         };
 
         drop_stage(version.stage, turn)
@@ -644,7 +762,10 @@ impl ViewRunner {
         };
         let view = version.view;
         let stage = mem::replace(&mut version.stage, Stage::Faulted);
-        drop_stage(stage, turn)?;
+        let inflight = drop_stage(stage, turn)?;
+        for waiting in inflight.into_iter().rev() {
+            self.queries.push_front(waiting);
+        }
 
         if role == Role::Warming {
             let failed = mem::replace(&mut self.warming, Slot::Empty);
@@ -671,17 +792,32 @@ impl ViewRunner {
     }
 }
 
-/// Lets go of whatever resource handle `stage` holds.
-fn drop_stage(stage: Stage, turn: &mut Turn<'_, ViewRunner>) -> Result<(), Fault> {
+/// Releases any resource handle or interrupts and closes any blocking child owned by `stage`.
+fn drop_stage(stage: Stage, turn: &mut Turn<'_, ViewRunner>) -> Result<Vec<Waiting>, Fault> {
     match stage {
-        Stage::Idle { instance } | Stage::Paging { instance } | Stage::Reading { instance, .. } => {
-            let _ = turn.give(instance)?;
+        Stage::Compiling { compiler } => {
+            turn.interrupt(compiler)?;
+            Ok(Vec::new())
         }
         Stage::LoadingSnapshot { code } | Stage::VerifyingSnapshot { code, .. } => {
             let _ = turn.give(code)?;
+            Ok(Vec::new())
         }
-        Stage::Compiling | Stage::Faulted => {}
+        Stage::Opening { worker, .. }
+        | Stage::Idle { worker }
+        | Stage::Paging { worker }
+        | Stage::Folding { worker, .. }
+        | Stage::Reading { worker, .. }
+        | Stage::Snapshotting { worker, .. } => {
+            turn.interrupt(worker)?;
+            turn.to(worker).send(&CloseView)?;
+            Ok(Vec::new())
+        }
+        Stage::Querying { worker, inflight } => {
+            turn.interrupt(worker)?;
+            turn.to(worker).send(&CloseView)?;
+            Ok(inflight)
+        }
+        Stage::Faulted => Ok(Vec::new()),
     }
-
-    Ok(())
 }

@@ -75,28 +75,28 @@ pub enum LiveSnapshot {
 /// A view's state as its executor keeps it, in a store of its own (ADR-0065).
 pub trait LiveView: Send + 'static {
     /// Folds the entries `entries`, those of the kinds the view subscribes to, in order.
-    fn fold_batch(&mut self, entries: Vec<Entry>) -> LiveFold;
+    fn fold_batch(&mut self, entries: Vec<Entry>, cancel: Option<&dyn Cancels>) -> LiveFold;
 
     /// Resumes the fold suspended at its read with `input`, the read's answer.
-    fn resume(&mut self, input: ViewFoldResume) -> LiveFold;
+    fn resume(&mut self, input: ViewFoldResume, cancel: Option<&dyn Cancels>) -> LiveFold;
 
     /// Answers the query whose bare bytes are `query`.
-    fn query(&mut self, query: &[u8]) -> LiveQuery;
+    fn query(&mut self, query: &[u8], cancel: Option<&dyn Cancels>) -> LiveQuery;
 
     /// Captures the view's materialized state as bytes it can restore from later, when it keeps snapshots.
-    fn snapshot(&mut self) -> LiveSnapshot;
+    fn snapshot(&mut self, cancel: Option<&dyn Cancels>) -> LiveSnapshot;
 
     /// Restores the view's state from `bytes`, a snapshot it made.
     ///
     /// # Errors
     ///
     /// Why it was not restored.
-    fn restore(&mut self, bytes: &[u8]) -> Result<(), FaultError>;
+    fn restore(&mut self, bytes: &[u8], cancel: Option<&dyn Cancels>) -> Result<(), FaultError>;
 }
 
-/// A view's instance, owned as a resource by its [`ViewRunner`](crate::ViewRunner): it folds batches, resumes reads,
-/// answers queries, and snapshots and restores its state directly on its runner's worker thread (ADR-0010, ADR-0065).
-/// Let go anywhere, it is dropped, and with it its store.
+/// A view's instance, owned as a resource by its private blocking [`ViewWorker`](crate::ViewWorker): it folds batches,
+/// resumes reads, answers queries, and snapshots and restores its state off the step barrier (ADR-0010, ADR-0065,
+/// ADR-0072). Let go anywhere, it is dropped, and with it its store.
 pub struct ViewInstance(Box<dyn LiveView>);
 
 impl ViewInstance {
@@ -108,28 +108,28 @@ impl ViewInstance {
     /// Folds the entries `entries` in place: a [`LiveFold::Fault`] leaves the instance unfit to call again, so its
     /// runner drops it immediately.
     #[must_use]
-    pub fn fold_batch(&mut self, entries: Vec<Entry>) -> LiveFold {
-        self.0.fold_batch(entries)
+    pub fn fold_batch(&mut self, entries: Vec<Entry>, cancel: Option<&dyn Cancels>) -> LiveFold {
+        self.0.fold_batch(entries, cancel)
     }
 
     /// Resumes a fold suspended at a read in place with `input`: a [`LiveFold::Fault`] leaves the instance unfit to
     /// call again, so its runner drops it immediately.
     #[must_use]
-    pub fn resume(&mut self, input: ViewFoldResume) -> LiveFold {
-        self.0.resume(input)
+    pub fn resume(&mut self, input: ViewFoldResume, cancel: Option<&dyn Cancels>) -> LiveFold {
+        self.0.resume(input, cancel)
     }
 
     /// Answers the query whose bare bytes are `query`: a [`LiveQuery::Fault`] leaves the instance unfit to call again,
     /// so its runner drops it immediately.
-    pub fn query(&mut self, query: &[u8]) -> LiveQuery {
-        self.0.query(query)
+    pub fn query(&mut self, query: &[u8], cancel: Option<&dyn Cancels>) -> LiveQuery {
+        self.0.query(query, cancel)
     }
 
     /// Captures the view's materialized state as bytes it can restore from later: a [`LiveSnapshot::Fault`] leaves
     /// the instance unfit to call again, so its runner drops it immediately.
     #[must_use]
-    pub fn snapshot(&mut self) -> LiveSnapshot {
-        self.0.snapshot()
+    pub fn snapshot(&mut self, cancel: Option<&dyn Cancels>) -> LiveSnapshot {
+        self.0.snapshot(cancel)
     }
 
     /// Restores the view's state from `bytes`, a snapshot it made.
@@ -137,8 +137,8 @@ impl ViewInstance {
     /// # Errors
     ///
     /// Why it was not restored.
-    pub fn restore(&mut self, bytes: &[u8]) -> Result<(), FaultError> {
-        self.0.restore(bytes)
+    pub fn restore(&mut self, bytes: &[u8], cancel: Option<&dyn Cancels>) -> Result<(), FaultError> {
+        self.0.restore(bytes, cancel)
     }
 }
 
@@ -177,11 +177,11 @@ pub enum OpenedView {
 /// (ADR-0065).
 pub trait CompiledViewBundle: Send + Sync + 'static {
     /// Opens the view `name` in a store of its own within `limits`.
-    fn open(&self, name: ViewName, limits: ViewLimits) -> OpenedView;
+    fn open(&self, name: ViewName, limits: ViewLimits, cancel: Option<&dyn Cancels>) -> OpenedView;
 }
 
 /// A shareable handle to a compiled view bundle, owned as an actor [`Resource`] (ADR-0010, ADR-0065): compiled once on
-/// a [`ViewBundleCompiler`](crate::ViewBundleCompiler), then opened on the view runner's worker thread into a
+/// a [`ViewBundleCompiler`](crate::ViewBundleCompiler), then opened on the view runner's blocking worker thread into a
 /// [`ViewInstance`].
 #[derive(Clone)]
 pub struct ViewBundleCode(Arc<dyn CompiledViewBundle>);
@@ -194,8 +194,8 @@ impl ViewBundleCode {
 
     /// Opens the view `name` in a store of its own within `limits`.
     #[must_use]
-    pub fn open(&self, name: ViewName, limits: ViewLimits) -> OpenedView {
-        self.0.open(name, limits)
+    pub fn open(&self, name: ViewName, limits: ViewLimits, cancel: Option<&dyn Cancels>) -> OpenedView {
+        self.0.open(name, limits, cancel)
     }
 }
 

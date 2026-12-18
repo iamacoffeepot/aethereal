@@ -45,7 +45,7 @@ fn a_view_behind_folds_between_queries_that_keep_coming() -> Result<(), Unheard>
     commit(&mut harness, &batch)?;
 
     let mut asked = Vec::new();
-    for _ in 0..4 * (BUMPS + 2) {
+    for _ in 0..10 * (BUMPS + 2) {
         asked.push(asking_direct(&mut harness, SUM, &Total)?);
         harness.step();
     }
@@ -225,6 +225,73 @@ fn a_cancelled_blocking_reaction_unwinds_without_committing_on_stop() -> Result<
         page.entries.len(),
         head_before + 1,
         "only the second Posted entry should be in the journal; cancelled reaction must commit nothing"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn a_cancelled_blocking_view_worker_unwinds_without_faulting_on_stop() -> Result<(), Unheard> {
+    // Catches `ViewWorker` regressing to a sync actor or `ViewRunner::stop` failing to interrupt its blocking worker
+    // before shutdown completes, which would leave a fold running or record a spurious `ViewFault`.
+    use crate::ViewWorker;
+    use aethereal_actor::Declared;
+    use aethereal_bloomery_journal::Vault;
+    use core::task::{Context, Poll, Waker};
+
+    assert!(Declared::of::<ViewWorker>().is_blocking());
+
+    let memory = Arc::new(Memory::default());
+    let mut harness = over(&memory, ReactorSettings::default())?;
+    deploy(&mut harness, &Deployment::default().view(SUM, &views_one()))?;
+    seed(&mut harness, &[Bump { by: 1 }])?;
+    settle(&mut harness);
+    let asked = asking_direct(&mut harness, SUM, &Total)?;
+    settle(&mut harness);
+    assert_eq!(total_of(&mut harness, asked)?, Some(1));
+    let head_before = log(&mut harness)?.len();
+
+    // Append another entry without settling and step sync turns until `ViewWorker` has `FoldEntries` in flight.
+    let mut batch = Batch::new();
+    batch.event(&Bump { by: 2 }, Cause::Seed).unwrap_or_else(|e| panic!("bump encodes: {e}"));
+    commit(&mut harness, &batch)?;
+    for _ in 0..32 {
+        harness.step();
+        let has_worker = Steps::engine(harness.host())
+            .blocking_in_flight()
+            .iter()
+            .any(|flight| *flight.actor.last().kind() == ViewWorker::NAME);
+        if has_worker {
+            break;
+        }
+    }
+    assert!(
+        Steps::engine(harness.host())
+            .blocking_in_flight()
+            .iter()
+            .any(|flight| *flight.actor.last().kind() == ViewWorker::NAME),
+        "the blocking ViewWorker has a turn in flight"
+    );
+
+    // Quitting broadcasts `Stop`; `ViewRunner::stop` interrupts the blocking `ViewWorker` before its turn executes.
+    Steps::engine(harness.host()).quit();
+    settle(&mut harness);
+    assert!(
+        Steps::engine(harness.host()).blocking_in_flight().is_empty(),
+        "no blocking ViewWorker remains in flight after stop"
+    );
+    drop(harness);
+
+    // Only the second `Posted` entry should be in the journal: no spurious `ViewFault` on cancellation.
+    let mut reading = memory.read_entries(Seq::ZERO, 1_000);
+    let mut cx = Context::from_waker(Waker::noop());
+    let Poll::Ready(Ok(page)) = reading.as_mut().poll(&mut cx) else {
+        panic!("in-memory vault reads synchronously");
+    };
+    assert_eq!(
+        page.entries.len(),
+        head_before + 1,
+        "only the second Posted entry should be in the journal; cancelled ViewWorker must not record a fault"
     );
 
     Ok(())

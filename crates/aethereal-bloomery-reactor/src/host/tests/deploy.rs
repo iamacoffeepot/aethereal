@@ -46,7 +46,11 @@ fn a_new_view_warms_beside_the_one_serving_and_swaps_in_once_it_has_caught_up() 
 
     assert_eq!(total(&mut harness)?, Some(60));
     let sum = runner(&mut harness, SUM);
-    assert_eq!(harness.resources(sum), 2, "the runner holds the new version's instance and its share of the compiler");
+    assert_eq!(
+        harness.resources(sum),
+        1,
+        "the runner holds its share of the compiler while its ViewWorker holds the instance"
+    );
 
     Ok(())
 }
@@ -94,7 +98,11 @@ fn a_new_view_superseded_as_it_warms_is_let_go_for_the_newest() -> Result<(), Un
     assert_eq!(total(&mut harness)?, Some(100));
     assert_eq!(view_faults(&mut harness)?, []);
     let sum = runner(&mut harness, SUM);
-    assert_eq!(harness.resources(sum), 2, "the runner holds the newest's instance and its share of the compiler");
+    assert_eq!(
+        harness.resources(sum),
+        1,
+        "the runner holds its share of the compiler while its ViewWorker holds the instance"
+    );
 
     Ok(())
 }

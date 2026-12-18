@@ -879,15 +879,15 @@ impl Replayed {
 }
 
 impl LiveView for Replayed {
-    fn fold_batch(&mut self, entries: Vec<Entry>) -> LiveFold {
+    fn fold_batch(&mut self, entries: Vec<Entry>, _: Option<&dyn aethereal_actor::Cancels>) -> LiveFold {
         self.call(Call::Fold(entries))
     }
 
-    fn resume(&mut self, input: ViewFoldResume) -> LiveFold {
+    fn resume(&mut self, input: ViewFoldResume, _: Option<&dyn aethereal_actor::Cancels>) -> LiveFold {
         self.call(Call::Resume(input))
     }
 
-    fn query(&mut self, query: &[u8]) -> LiveQuery {
+    fn query(&mut self, query: &[u8], _: Option<&dyn aethereal_actor::Cancels>) -> LiveQuery {
         let reply = self.rebuilt().query(query);
 
         // The brittle view's refusal stands for a trap in its module: the call halts.
@@ -899,11 +899,11 @@ impl LiveView for Replayed {
         }
     }
 
-    fn snapshot(&mut self) -> LiveSnapshot {
+    fn snapshot(&mut self, _: Option<&dyn aethereal_actor::Cancels>) -> LiveSnapshot {
         self.rebuilt().snapshot().map_or(LiveSnapshot::Unavailable, LiveSnapshot::Snapshot)
     }
 
-    fn restore(&mut self, bytes: &[u8]) -> Result<(), FaultError> {
+    fn restore(&mut self, bytes: &[u8], _: Option<&dyn aethereal_actor::Cancels>) -> Result<(), FaultError> {
         let mut run = self.rebuilt();
         run.restore(bytes)?;
         self.calls.push(Call::Restore(bytes.to_vec()));
@@ -916,7 +916,7 @@ struct ReplayingViews {
 }
 
 impl CompiledViewBundle for ReplayingViews {
-    fn open(&self, name: ViewName, _: ViewLimits) -> OpenedView {
+    fn open(&self, name: ViewName, _: ViewLimits, _: Option<&dyn aethereal_actor::Cancels>) -> OpenedView {
         let Some(&declared) = self.views.iter().find(|view| view.name() == name) else {
             return OpenedView::Fault { reason: ViewFaultReason::UnknownView, detail: text!("no such view") };
         };

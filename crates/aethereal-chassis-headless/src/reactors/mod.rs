@@ -13,12 +13,13 @@ pub use reaction::WasmReactorExecutor;
 pub use snapshot::ViewSnapshotDirectory;
 pub use view::WasmViewExecutor;
 
-use crate::wasm::worker_stack;
+use crate::wasm::{Boundary, EpochCanceller, Halt, worker_stack};
 use crate::{Headless, WorkerStack};
-use aethereal_actor::Service;
+use aethereal_actor::{Cancels, Service};
 use aethereal_bloomery_reactor::{ReactorCompiler, ReactorSettings, Reactors, ViewCompiler, ViewSnapshotStore};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Serves, Unbuilt};
 use std::sync::Arc;
+use wasmtime::Engine;
 
 /// The reactors on the headless host, as [`bootstrap_reactors`] stands them up on every native host (ADR-0065).
 impl Bootstrap<Headless> for Reactors {
@@ -64,4 +65,15 @@ where
     cx.begin(&(), config.with_compilers(views, reactors))?;
 
     Ok(())
+}
+
+/// Wires `cancel` to Wasmtime's epoch interruption on `boundary` before a WebAssembly call runs.
+fn arm_boundary_cancel(engine: &Engine, boundary: &mut Boundary, cancel: Option<&dyn Cancels>) -> Result<(), Halt> {
+    let Some(cancel) = cancel else {
+        return Ok(());
+    };
+    let canceller = EpochCanceller::new(engine);
+    let stopping = canceller.clone();
+    cancel.on_cancel(Box::new(move || stopping.cancel()));
+    boundary.arm_cancel(&canceller)
 }

@@ -1,23 +1,28 @@
-//! A version's way through its runner: one-time compiling on a compiler of its own, paged reads of the log folded
-//! inline on the runner's worker thread (reading cited artifacts from the journal), and inline query answering
+//! A version's way through its runner: one-time compiling on a blocking [`ViewBundleCompiler`], snapshot lookup on
+//! `Runner::Io`, paged reads of the log and cited artifacts on sync [`ViewRunner`], and all WebAssembly execution
+//! (opening, restoring, folding, resuming, batched querying, and snapshotting) on a private blocking [`ViewWorker`]
 //! (ADR-0065, §6, ADR-0072).
 
 use super::{
-    CompilingView, FetchingView, LoadingViewSnapshot, Order, PagingView, Read, Role, SavingSnapshot,
-    SavingViewSnapshot, Slot, SnapshotStoreState, SnapshotSupport, Stage, Told, Version, ViewRunner, Waiting,
+    CompilingView, FetchingView, FoldEntries, FoldingView, LoadingViewSnapshot, NextTurn, OpenView, OpeningView, Order,
+    PagingView, QueryBatch, QueryingView, Read, ResumeArtifacts, Role, SavingSnapshot, SavingViewSnapshot, Slot,
+    SnapshotStoreState, SnapshotSupport, SnapshottingView, Stage, TakeSnapshot, Told, Version, ViewRunner, ViewWorker,
+    ViewWorkerConfig, WorkerFold, WorkerOpened, WorkerQueried, WorkerQueryOutcome, WorkerSnapshot,
 };
 use crate::host::compiler::{CompileViewBundle, ViewBundleCompiled, ViewBundleCompiler, ViewBundleCompilerConfig};
-use crate::host::executor::{LiveFold, LiveQuery, LiveSnapshot, OpenedView, ViewBundleCode, ViewInstance, ViewLimits};
+use crate::host::executor::ViewBundleCode;
 use crate::host::mail::{Deploy, ViewQueried};
 use crate::host::settings::ViewSnapshots;
 use crate::host::snapshot::{
     LoadViewSnapshot, SaveViewSnapshot, ViewSnapshotLoaded, ViewSnapshotSaved, entry_fingerprint,
 };
-use crate::host::{cut, put_text, unpack};
-use crate::{ViewFaultReason, ViewFoldResume, ViewQueryReply, matches_subscriptions};
-use aethereal_actor::{Answered, Bytes, Fault, Handle, Level, Spawn, Turn, path};
-use aethereal_bloomery_journal::{ArtifactRead, EntriesRead, Entry, Journal, ReadArtifact, ReadEntries, Seq};
-use aethereal_data::{Digest, Str, text};
+use crate::host::unpack;
+use crate::{ViewFaultReason, matches_subscriptions};
+use aethereal_actor::{ActorRef, Answered, Bytes, Fault, Handle, Level, Spawn, Turn, path};
+use aethereal_bloomery_journal::{
+    ArtifactRead, EntriesRead, Entry, ErasedRef, Journal, ReadArtifact, ReadEntries, Seq,
+};
+use aethereal_data::{Digest, Str, text, to_bytes};
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -25,6 +30,9 @@ use core::mem;
 
 /// Maximum concurrent `Journal::ReadArtifact` asks a single view keeps in flight during one fold read round.
 const MOST_INFLIGHT_READS: u32 = 64;
+
+/// Maximum number of queued queries dispatched to a [`ViewWorker`] in one [`QueryBatch`] turn.
+const MOST_QUERY_BATCH: usize = 64;
 
 impl ViewRunner {
     /// The root deployed `deploy`: nothing when it is the version warming; the version warming let go when it is the
@@ -39,7 +47,7 @@ impl ViewRunner {
             return Ok(());
         }
 
-        self.release(Role::Warming, turn)?;
+        let _ = self.release(Role::Warming, turn)?;
         self.swap = Order::Unordered;
 
         if let Slot::Held(live) = &self.live
@@ -58,7 +66,7 @@ impl ViewRunner {
             generation,
             at: Seq::ZERO,
             initial_target: self.target,
-            stage: Stage::Compiling,
+            stage: Stage::Faulted,
             warmed: Told::No,
             snapshot_at: Seq::ZERO,
             snapshot_support: SnapshotSupport::Unknown,
@@ -87,91 +95,163 @@ impl ViewRunner {
         let given = turn.give(kept)?;
         let key = self.compilers;
         self.compilers += 1;
-        let config = ViewBundleCompilerConfig { compiler: given };
-        let child = match turn.spawn::<ViewBundleCompiler>(&key, config) {
+        let child = match turn.spawn::<ViewBundleCompiler>(&key, ViewBundleCompilerConfig { compiler: given }) {
             Ok(child) => child,
             Err(refused) => {
                 let detail = text!("the view bundle's compiler was refused: {refused:?}");
                 return self.fault(Role::Warming, ViewFaultReason::Failed, Seq::ZERO, detail, turn);
             }
         };
-        let most_fault_detail_bytes = self.view.most_fault_detail_bytes;
-        let compile = CompileViewBundle { bundle_digest: digest, bundle_wasm: wasm, most_fault_detail_bytes };
+        let compile = CompileViewBundle {
+            bundle_digest: digest,
+            bundle_wasm: wasm,
+            most_fault_detail_bytes: self.view.most_fault_detail_bytes,
+        };
         turn.to(child).ask(&compile, &CompilingView { generation })?;
+        if let Some(version) = self.slot(Role::Warming) {
+            version.stage = Stage::Compiling { compiler: child };
+        }
 
         Ok(())
     }
 
-    /// Runs the work the version `role` names is free for, once it is idle: for the serving version, answers any
-    /// waiting queries inline first, then pages the next batch of the log if behind its reach.
+    /// Runs the work the version `role` names is free for, once its [`ViewWorker`] is idle.
+    ///
+    /// For the serving version, when both queued queries and unfaulted catch-up entries wait, strictly alternates one
+    /// bounded [`QueryBatch`] and one catch-up page so continuous queries never starve catch-up and large catch-ups
+    /// never starve queries.
     pub(super) fn work(&mut self, role: Role, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if role == Role::Live && !self.queries.is_empty() {
-            self.drain_queries(turn)?;
-        }
-
         let target = self.reach();
-        let Some(version) = self.slot(role) else {
+        let Some((is_idle, at)) =
+            self.slot(role).map(|version| (matches!(version.stage, Stage::Idle { .. }), version.at))
+        else {
             return Ok(());
         };
-        let Stage::Idle { .. } = version.stage else {
-            return Ok(());
-        };
-        if version.at >= target {
+        if !is_idle {
             return Ok(());
         }
 
-        self.page(role, turn)
+        let needs_fold = at < target;
+        if role == Role::Live {
+            let has_queries = !self.queries.is_empty();
+            match (has_queries, needs_fold, self.next_turn) {
+                (true, false, _) | (true, true, NextTurn::Query) => {
+                    self.next_turn = NextTurn::Fold;
+                    return self.dispatch_queries(turn);
+                }
+                (true, true, NextTurn::Fold) | (false, true, _) => {
+                    self.next_turn = NextTurn::Query;
+                    return self.page(role, turn);
+                }
+                (false, false, _) => return Ok(()),
+            }
+        }
+
+        if needs_fold {
+            return self.page(role, turn);
+        }
+
+        Ok(())
     }
 
-    /// Answers every queued query directly in place against the idle serving instance. A query that halts the module
-    /// drops the instance, answers that query and all remaining queued queries `Faulted`, and fails the version
-    /// immediately.
-    fn drain_queries(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let most = usize::try_from(self.view.most_fault_detail_bytes).unwrap_or(usize::MAX);
+    /// Dispatches up to [`MOST_QUERY_BATCH`] queued queries to the serving version's idle [`ViewWorker`].
+    fn dispatch_queries(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Slot::Held(version) = &mut self.live else {
             return Ok(());
         };
         let Stage::Idle { .. } = version.stage else {
             return Ok(());
         };
-        let at = version.at;
-        let Stage::Idle { mut instance } = mem::replace(&mut version.stage, Stage::Faulted) else {
+        let Stage::Idle { worker } = mem::replace(&mut version.stage, Stage::Faulted) else {
             return Ok(());
         };
+        let generation = version.generation;
 
-        while let Some(Waiting { held, query }) = self.queries.pop_front() {
-            let query_bytes = turn.read(&query).to_vec();
-            let reply = turn.open(&mut instance)?.query(&query_bytes);
-            match reply {
-                LiveQuery::Reply(ViewQueryReply::Answer { kind_key, kind_id, payload }) => {
-                    let queried = turn.put(payload).map_or(ViewQueried::Faulted, |payload| ViewQueried::Answer {
-                        kind_key,
-                        kind_id,
-                        payload,
-                    });
-                    turn.answer(held, &queried)?;
-                }
-                LiveQuery::Reply(ViewQueryReply::Fault(detail)) => {
-                    let kept = cut(detail, most);
-                    let queried =
-                        put_text(&kept, turn).map_or(ViewQueried::Faulted, |detail| ViewQueried::Fault { detail });
-                    turn.answer(held, &queried)?;
-                }
-                LiveQuery::Fault { reason, detail } => {
-                    let _ = turn.give(instance)?;
-                    turn.answer(held, &ViewQueried::Faulted)?;
-                    return self.fault(Role::Live, reason, at, detail, turn);
-                }
+        let batch_len = self.queries.len().min(MOST_QUERY_BATCH);
+        let mut inflight = Vec::with_capacity(batch_len);
+        let mut queries = Vec::with_capacity(batch_len);
+        for _ in 0..batch_len {
+            if let Some(waiting) = self.queries.pop_front() {
+                queries.push(waiting.query.clone());
+                inflight.push(waiting);
             }
         }
 
+        turn.to(worker).ask(&QueryBatch { queries }, &QueryingView { generation })?;
         if let Slot::Held(version) = &mut self.live {
-            version.stage = Stage::Idle { instance };
-        } else {
-            let _ = turn.give(instance)?;
+            version.stage = Stage::Querying { worker, inflight };
         }
 
         Ok(())
+    }
+
+    /// Handles the completion of a bounded [`QueryBatch`] on a [`ViewWorker`].
+    pub(super) fn handle_worker_queried(
+        &mut self,
+        generation: u64,
+        answered: Answered<WorkerQueried>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(role) = self.role(generation) else {
+            return Ok(());
+        };
+        let Some(version) = self.slot(role) else {
+            return Ok(());
+        };
+        let Stage::Querying { .. } = version.stage else {
+            return Ok(());
+        };
+        let at = version.at;
+        let Stage::Querying { worker, mut inflight } = mem::replace(&mut version.stage, Stage::Faulted) else {
+            return Ok(());
+        };
+
+        let WorkerQueried { replies, outcome } = match answered {
+            Answered::Yes(queried) => queried,
+            Answered::No(why) => {
+                for waiting in inflight.into_iter().rev() {
+                    self.queries.push_front(waiting);
+                }
+                let detail = text!("the view worker ended during queries: {why:?}");
+                return self.fault(role, ViewFaultReason::Failed, at, detail, turn);
+            }
+        };
+
+        let done = replies.len().min(inflight.len());
+        for (waiting, reply) in inflight.drain(..done).zip(replies) {
+            turn.answer(waiting.held, &reply)?;
+        }
+
+        match outcome {
+            WorkerQueryOutcome::Complete => {
+                for waiting in inflight {
+                    turn.answer(waiting.held, &ViewQueried::Faulted)?;
+                }
+                if let Some(version) = self.slot(role) {
+                    version.stage = Stage::Idle { worker };
+                }
+                Ok(())
+            }
+            WorkerQueryOutcome::Fault { reason, detail } => {
+                let detail = Str::copy_str(turn.read_utf8(&detail));
+                // The query at index `done` halted the module: answer it `Faulted`, then re-queue any unrun tail so a
+                // warming version (if present) still answers them or `fault()` answers them `Faulted`.
+                let mut rest = inflight.into_iter();
+                if let Some(halting) = rest.next() {
+                    turn.answer(halting.held, &ViewQueried::Faulted)?;
+                }
+                for waiting in rest.rev() {
+                    self.queries.push_front(waiting);
+                }
+                self.fault(role, reason, at, detail, turn)
+            }
+            WorkerQueryOutcome::Cancelled => {
+                for waiting in inflight {
+                    turn.answer(waiting.held, &ViewQueried::NotDeployed)?;
+                }
+                Ok(())
+            }
+        }
     }
 
     /// Asks the journal for the next page of the log for the version `role` names, idle, from where it has folded to.
@@ -183,47 +263,124 @@ impl ViewRunner {
         let Stage::Idle { .. } = version.stage else {
             return Ok(());
         };
-        let Stage::Idle { instance } = mem::replace(&mut version.stage, Stage::Faulted) else {
+        let Stage::Idle { worker } = mem::replace(&mut version.stage, Stage::Faulted) else {
             return Ok(());
         };
         let since = version.at;
         let generation = version.generation;
-        version.stage = Stage::Paging { instance };
+        version.stage = Stage::Paging { worker };
         turn.to(path::<Journal>(())).ask(&ReadEntries { since, limit }, &PagingView { generation })?;
 
         Ok(())
     }
 
-    /// The limits applied when opening a view instance.
-    fn view_limits(&self) -> ViewLimits {
-        ViewLimits {
+    /// Spawns a private blocking [`ViewWorker`] for `role` and sends [`OpenView`] with optional verified `snapshot`.
+    fn spawn_worker(
+        &mut self,
+        role: Role,
+        code: Handle<ViewBundleCode>,
+        snapshot: Option<(Seq, Bytes)>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(generation) = self.slot(role).map(|version| version.generation) else {
+            let _ = turn.give(code)?;
+            return Ok(());
+        };
+        let given = turn.give(code)?;
+        let config = ViewWorkerConfig {
+            name: self.name,
             fuel_per_call: self.view.fuel_limit,
-            memory_limit_bytes: usize::try_from(self.view.memory_limit_bytes).unwrap_or(usize::MAX),
+            memory_limit_bytes: self.view.memory_limit_bytes,
+            most_fault_detail_bytes: self.view.most_fault_detail_bytes,
+            code: given,
+        };
+        let worker = match turn.spawn::<ViewWorker>(&generation, config) {
+            Ok(worker) => worker,
+            Err(refused) => {
+                let detail = text!("the view worker was refused: {refused:?}");
+                return self.fault(role, ViewFaultReason::Failed, Seq::ZERO, detail, turn);
+            }
+        };
+        let (snapshot_at, snapshot_bytes) = match snapshot {
+            Some((at_seq, bytes)) => (Some(at_seq), Some(bytes)),
+            None => (None, None),
+        };
+        turn.to(worker).ask(&OpenView { snapshot: snapshot_bytes }, &OpeningView { generation })?;
+        if let Some(version) = self.slot(role) {
+            version.stage = Stage::Opening { worker, snapshot_at };
         }
+
+        Ok(())
     }
 
-    /// Opens a fresh view instance at `Seq::ZERO` from `code`, drops `code`, and puts the version into `Stage::Idle`
-    /// (or faults it if opening fails).
-    fn open_fresh(&mut self, role: Role, code: Handle<ViewBundleCode>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let limits = self.view_limits();
-        let opened = turn.resource(&code)?.open(self.name, limits);
-        let _ = turn.give(code)?;
-        match opened {
-            OpenedView::Ready(instance) => {
-                let instance = turn.keep(instance)?;
+    /// Handles the [`WorkerOpened`] reply after [`ViewWorker`] instantiates the module (and optionally restores a
+    /// snapshot) on the blocking crew.
+    pub(super) fn handle_worker_opened(
+        &mut self,
+        generation: u64,
+        answered: Answered<WorkerOpened>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(role) = self.role(generation) else {
+            return Ok(());
+        };
+        let name = self.name;
+        let Some(version) = self.slot(role) else {
+            return Ok(());
+        };
+        let Stage::Opening { .. } = version.stage else {
+            return Ok(());
+        };
+        let Stage::Opening { worker, snapshot_at } = mem::replace(&mut version.stage, Stage::Faulted) else {
+            return Ok(());
+        };
+
+        match answered {
+            Answered::Yes(WorkerOpened::Ready) => {
                 if let Some(version) = self.slot(role) {
-                    version.stage = Stage::Idle { instance };
-                } else {
-                    let _ = turn.give(instance)?;
+                    version.stage = Stage::Idle { worker };
                 }
                 Ok(())
             }
-            OpenedView::Fault { reason, detail } => self.fault(role, reason, Seq::ZERO, detail, turn),
+            Answered::Yes(WorkerOpened::Restored) => {
+                let restored_at = snapshot_at.unwrap_or(Seq::ZERO);
+                if let Some(version) = self.slot(role) {
+                    version.at = restored_at;
+                    version.snapshot_at = restored_at;
+                    version.snapshot_support = SnapshotSupport::Supported;
+                    version.stage = Stage::Idle { worker };
+                }
+                Ok(())
+            }
+            Answered::Yes(WorkerOpened::FreshAfterRestoreFailed { detail }) => {
+                let detail = Str::copy_str(turn.read_utf8(&detail));
+                let seq = snapshot_at.unwrap_or(Seq::ZERO);
+                turn.log(
+                    Level::Warn,
+                    format_args!(
+                        "view {name} snapshot restore at seq {} failed ({detail}); replaying from start",
+                        seq.value()
+                    ),
+                );
+                if let Some(version) = self.slot(role) {
+                    version.stage = Stage::Idle { worker };
+                }
+                Ok(())
+            }
+            Answered::Yes(WorkerOpened::Fault { reason, detail }) => {
+                let detail = Str::copy_str(turn.read_utf8(&detail));
+                self.fault(role, reason, Seq::ZERO, detail, turn)
+            }
+            Answered::Yes(WorkerOpened::Cancelled) => Ok(()),
+            Answered::No(why) => {
+                let detail = text!("the view worker did not open: {why:?}");
+                self.fault(role, ViewFaultReason::Failed, Seq::ZERO, detail, turn)
+            }
         }
     }
 
     /// The version `generation`'s one-time bundle compilation on its compiler was answered: probes the host
-    /// snapshot store when snapshots are enabled and entries exist, or opens the view directly at `Seq::ZERO`.
+    /// snapshot store when snapshots are enabled and entries exist, or spawns its [`ViewWorker`] directly at `Seq::ZERO`.
     pub(super) fn compiled_view(
         &mut self,
         generation: u64,
@@ -238,10 +395,10 @@ impl ViewRunner {
                 let code = turn.take(code)?;
                 let reach = self.reach();
                 let ViewSnapshots::Enabled { most_bytes, .. } = self.view.snapshots else {
-                    return self.open_fresh(role, code, turn);
+                    return self.spawn_worker(role, code, None, turn);
                 };
                 if self.snapshot_store == SnapshotStoreState::Absent || reach == Seq::ZERO {
-                    return self.open_fresh(role, code, turn);
+                    return self.spawn_worker(role, code, None, turn);
                 }
                 let Some(view) = self.slot(role).map(|version| version.view) else {
                     let _ = turn.give(code)?;
@@ -291,7 +448,7 @@ impl ViewRunner {
         let Stage::LoadingSnapshot { .. } = version.stage else {
             return Ok(());
         };
-        let Stage::LoadingSnapshot { code } = mem::replace(&mut version.stage, Stage::Compiling) else {
+        let Stage::LoadingSnapshot { code } = mem::replace(&mut version.stage, Stage::Faulted) else {
             return Ok(());
         };
 
@@ -302,11 +459,11 @@ impl ViewRunner {
             }
             Answered::Yes(ViewSnapshotLoaded::NotFound) => {
                 self.snapshot_store = SnapshotStoreState::Available;
-                return self.open_fresh(role, code, turn);
+                return self.spawn_worker(role, code, None, turn);
             }
             Answered::Yes(ViewSnapshotLoaded::NoStore) => {
                 self.snapshot_store = SnapshotStoreState::Absent;
-                return self.open_fresh(role, code, turn);
+                return self.spawn_worker(role, code, None, turn);
             }
             Answered::Yes(ViewSnapshotLoaded::Failed { detail }) => {
                 let detail = Str::copy_str(&String::from_utf8_lossy(turn.read(&detail)));
@@ -314,22 +471,22 @@ impl ViewRunner {
                     Level::Warn,
                     format_args!("view {name} snapshot load failed ({detail}); replaying from start"),
                 );
-                return self.open_fresh(role, code, turn);
+                return self.spawn_worker(role, code, None, turn);
             }
             Answered::No(why) => {
                 turn.log(
                     Level::Warn,
                     format_args!("view {name} snapshot load unanswered ({why:?}); replaying from start"),
                 );
-                return self.open_fresh(role, code, turn);
+                return self.spawn_worker(role, code, None, turn);
             }
         };
 
         let Some(since) = at_seq.value().checked_sub(1).map(Seq::new) else {
-            return self.open_fresh(role, code, turn);
+            return self.spawn_worker(role, code, None, turn);
         };
         if at_seq > reach {
-            return self.open_fresh(role, code, turn);
+            return self.spawn_worker(role, code, None, turn);
         }
 
         turn.to(path::<Journal>(())).ask(&ReadEntries { since, limit: 1 }, &PagingView { generation })?;
@@ -354,9 +511,8 @@ impl ViewRunner {
         matches!(slot, Slot::Held(version) if matches!(version.stage, Stage::VerifyingSnapshot { .. }))
     }
 
-    /// The journal read verifying a loaded snapshot's entry at `at_seq` returned: restores the view into a freshly
-    /// opened instance if the entry fingerprint matches and `restore` succeeds, otherwise drops any tainted instance
-    /// and opens a clean instance at `Seq::ZERO`.
+    /// The journal read verifying a loaded snapshot's entry at `at_seq` returned: spawns [`ViewWorker`] with the
+    /// verified snapshot if the entry fingerprint matches, or falls back to opening fresh at `Seq::ZERO`.
     pub(super) fn handle_snapshot_verified(
         &mut self,
         generation: u64,
@@ -375,83 +531,50 @@ impl ViewRunner {
             return Ok(());
         };
         let Stage::VerifyingSnapshot { code, at_seq, entry_digest, bytes } =
-            mem::replace(&mut version.stage, Stage::Compiling)
+            mem::replace(&mut version.stage, Stage::Faulted)
         else {
             return Ok(());
         };
 
         let verified = match answered {
-            Answered::Yes(EntriesRead::Read { entries, .. }) => unpack::<Vec<Entry>>(turn.read(&entries))
-                .ok()
-                .and_then(|list| list.into_iter().next())
-                .is_some_and(|entry| entry.seq == at_seq && entry_fingerprint(&entry) == Some(entry_digest)),
+            Answered::Yes(EntriesRead::Read { entries, .. }) => {
+                unpack::<Vec<Entry>>(turn.read(&entries)).is_ok_and(|entries| {
+                    entries
+                        .first()
+                        .is_some_and(|entry| entry.seq == at_seq && entry_fingerprint(entry) == Some(entry_digest))
+                })
+            }
             Answered::Yes(EntriesRead::Failed) | Answered::No(_) => false,
         };
         if !verified || at_seq > reach {
             turn.log(
                 Level::Warn,
                 format_args!(
-                    "view {name} snapshot at seq {} did not match journal entry; replaying from start",
+                    "view {name} snapshot at seq {} failed journal verification; replaying from start",
                     at_seq.value()
                 ),
             );
-            return self.open_fresh(role, code, turn);
+            return self.spawn_worker(role, code, None, turn);
         }
 
-        let limits = self.view_limits();
-        let opened = turn.resource(&code)?.open(name, limits);
-        let mut instance = match opened {
-            OpenedView::Ready(instance) => instance,
-            OpenedView::Fault { reason, detail } => {
-                let _ = turn.give(code)?;
-                return self.fault(role, reason, Seq::ZERO, detail, turn);
-            }
-        };
-        let restore_result = instance.restore(turn.read(&bytes));
-        if let Err(error) = restore_result {
-            drop(instance);
-            turn.log(
-                Level::Warn,
-                format_args!(
-                    "view {name} snapshot restore failed at seq {} ({}); replaying from start",
-                    at_seq.value(),
-                    error.detail()
-                ),
-            );
-            return self.open_fresh(role, code, turn);
-        }
-
-        let _ = turn.give(code)?;
-        let instance = turn.keep(instance)?;
-        if let Some(version) = self.slot(role) {
-            version.at = at_seq;
-            version.snapshot_at = at_seq;
-            version.snapshot_support = SnapshotSupport::Supported;
-            version.stage = Stage::Idle { instance };
-        } else {
-            let _ = turn.give(instance)?;
-        }
-
-        Ok(())
+        self.spawn_worker(role, code, Some((at_seq, bytes)), turn)
     }
 
-    /// The background snapshot save job for `generation` finished.
+    /// A background snapshot persistence job finished.
     pub(super) fn handle_snapshot_saved(
         &mut self,
         generation: u64,
         answered: Answered<ViewSnapshotSaved>,
         turn: &mut Turn<'_, Self>,
     ) {
+        let name = self.name;
         if let Some(role) = self.role(generation)
             && let Some(version) = self.slot(role)
         {
             version.saving_snapshot = SavingSnapshot::Idle;
         }
-        let name = self.name;
         match answered {
-            Answered::Yes(ViewSnapshotSaved::Saved) => {
-                self.snapshot_store = SnapshotStoreState::Available;
-            }
+            Answered::Yes(ViewSnapshotSaved::Saved) => {}
             Answered::Yes(ViewSnapshotSaved::NoStore) => {
                 self.snapshot_store = SnapshotStoreState::Absent;
             }
@@ -465,36 +588,57 @@ impl ViewRunner {
         }
     }
 
-    /// A page of the log was read for the version `generation`: the entries up to its reach of the kinds it subscribes
-    /// to are folded directly in place on this worker thread.
+    /// The page of the log read for the version `generation` came back: sends subscribed entries to its [`ViewWorker`]
+    /// to fold off the step barrier, or advances directly when none of the page's entries match `SUBSCRIBES`.
     pub(super) fn page_read(
         &mut self,
         generation: u64,
         answered: Answered<EntriesRead>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let target = self.reach();
         let Some(role) = self.role(generation) else {
             return Ok(());
         };
-        let page = match answered {
-            Answered::Yes(EntriesRead::Read { entries, .. }) => {
-                unpack::<Vec<Entry>>(turn.read(&entries)).map_err(|_| text!("the log page could not be decoded"))
-            }
-            Answered::Yes(EntriesRead::Failed) => Err(text!("the log could not be read")),
-            Answered::No(why) => Err(text!("the log could not be read: {why:?}")),
-        };
+        let target = self.reach();
         let Some(version) = self.slot(role) else {
             return Ok(());
         };
         let Stage::Paging { .. } = version.stage else {
             return Ok(());
         };
-        let page = match page {
-            Ok(page) => page,
-            Err(detail) => {
+        let page = match answered {
+            Answered::Yes(EntriesRead::Read { entries, .. }) => {
+                let Ok(page) = unpack::<Vec<Entry>>(turn.read(&entries)) else {
+                    let at = version.at;
+                    return self.fault(
+                        role,
+                        ViewFaultReason::Failed,
+                        at,
+                        text!("a page of the log could not be read"),
+                        turn,
+                    );
+                };
+                page
+            }
+            Answered::Yes(EntriesRead::Failed) => {
                 let at = version.at;
-                return self.fault(role, ViewFaultReason::Failed, at, detail, turn);
+                return self.fault(
+                    role,
+                    ViewFaultReason::Failed,
+                    at,
+                    text!("the journal could not read a page of the log"),
+                    turn,
+                );
+            }
+            Answered::No(why) => {
+                let at = version.at;
+                return self.fault(
+                    role,
+                    ViewFaultReason::Failed,
+                    at,
+                    text!("the journal did not answer a page read: {why:?}"),
+                    turn,
+                );
             }
         };
 
@@ -509,44 +653,143 @@ impl ViewRunner {
                 turn,
             );
         };
-        let Stage::Paging { mut instance } = mem::replace(&mut version.stage, Stage::Faulted) else {
+        let Stage::Paging { worker } = mem::replace(&mut version.stage, Stage::Faulted) else {
             return Ok(());
         };
 
-        // Entries of kinds the view does not fold never cross into its module.
+        // Entries of kinds the view does not fold never cross into its worker or module.
         let matching: Vec<Entry> =
             within.into_iter().filter(|entry| matches_subscriptions(entry, &version.subscribes)).collect();
         if matching.is_empty() {
-            return self.finish_fold(role, instance, through, through_digest, turn);
+            return self.finish_fold(role, worker, through, through_digest, turn);
         }
 
-        let folded = turn.open(&mut instance)?.fold_batch(matching);
-        self.apply_fold(role, instance, through, through_digest, folded, turn)
+        let Ok(encoded) = to_bytes(&matching) else {
+            return self.fault(
+                role,
+                ViewFaultReason::Failed,
+                through,
+                text!("the matched log page could not be encoded"),
+                turn,
+            );
+        };
+        let Ok(entries) = turn.put(encoded) else {
+            return self.fault(
+                role,
+                ViewFaultReason::Failed,
+                through,
+                text!("the matched log page could not be buffered"),
+                turn,
+            );
+        };
+        turn.to(worker).ask(&FoldEntries { entries }, &FoldingView { generation })?;
+        if let Some(version) = self.slot(role) {
+            version.stage = Stage::Folding { worker, through, through_digest };
+        }
+
+        Ok(())
     }
 
-    /// Advances `role` to `through`, optionally captures a periodic snapshot in the background, and returns the
-    /// instance to `Stage::Idle`.
+    /// Handles a [`WorkerFold`] reply from [`ViewWorker`] after [`FoldEntries`] or [`ResumeArtifacts`].
+    pub(super) fn handle_worker_folded(
+        &mut self,
+        generation: u64,
+        answered: Answered<WorkerFold>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(role) = self.role(generation) else {
+            return Ok(());
+        };
+        let Some(version) = self.slot(role) else {
+            return Ok(());
+        };
+        let Stage::Folding { .. } = version.stage else {
+            return Ok(());
+        };
+        let at = version.at;
+        let Stage::Folding { worker, through, through_digest } = mem::replace(&mut version.stage, Stage::Faulted)
+        else {
+            return Ok(());
+        };
+
+        let folded = match answered {
+            Answered::Yes(folded) => folded,
+            Answered::No(why) => {
+                let detail = text!("the view worker ended while folding: {why:?}");
+                return self.fault(role, ViewFaultReason::Failed, at, detail, turn);
+            }
+        };
+
+        match folded {
+            WorkerFold::Done => self.finish_fold(role, worker, through, through_digest, turn),
+            WorkerFold::Read(targets) => {
+                self.start_artifact_reads(role, worker, through, through_digest, targets, turn)
+            }
+            WorkerFold::Fault { reason, entry, detail } => {
+                let detail = Str::copy_str(turn.read_utf8(&detail));
+                self.fault(role, reason, entry, detail, turn)
+            }
+            WorkerFold::Cancelled => Ok(()),
+        }
+    }
+
+    /// Fans out cited artifact reads to [`Journal`] before resuming the [`ViewWorker`].
+    fn start_artifact_reads(
+        &mut self,
+        role: Role,
+        worker: ActorRef<ViewWorker>,
+        through: Seq,
+        through_digest: Option<Digest>,
+        targets: Vec<ErasedRef>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some((generation, at)) = self.slot(role).map(|version| (version.generation, version.at)) else {
+            return Ok(());
+        };
+        let Ok(total) = u32::try_from(targets.len()) else {
+            return self.fault(
+                role,
+                ViewFaultReason::Failed,
+                at,
+                text!("the view asked to read too many artifacts"),
+                turn,
+            );
+        };
+        let initial = total.min(MOST_INFLIGHT_READS);
+        for index in 0..initial {
+            let target = targets[usize::try_from(index).unwrap_or(usize::MAX)];
+            turn.to(path::<Journal>(()))
+                .ask(&ReadArtifact { digest: target.digest() }, &FetchingView { generation, index })?;
+        }
+        let slots = targets.iter().map(|_| Read::Waiting).collect();
+        if let Some(version) = self.slot(role) {
+            version.stage =
+                Stage::Reading { worker, through, through_digest, targets, slots, next_ask: initial, remaining: total };
+        }
+
+        Ok(())
+    }
+
+    /// Advances `role` to `through`, triggers a [`TakeSnapshot`] turn on [`ViewWorker`] when due, or returns the
+    /// version to `Stage::Idle`.
     fn finish_fold(
         &mut self,
         role: Role,
-        mut instance: Handle<ViewInstance>,
+        worker: ActorRef<ViewWorker>,
         through: Seq,
         through_digest: Option<Digest>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let snapshots = self.view.snapshots;
         let store_absent = self.snapshot_store == SnapshotStoreState::Absent;
-        let most_detail = self.view.most_fault_detail_bytes;
-        let name = self.name;
 
         let Some(version) = self.slot(role) else {
-            let _ = turn.give(instance)?;
             return Ok(());
         };
         version.at = through;
 
         let ViewSnapshots::Enabled { every_entries, most_bytes } = snapshots else {
-            version.stage = Stage::Idle { instance };
+            version.stage = Stage::Idle { worker };
             return Ok(());
         };
         let should_capture = !store_absent
@@ -554,135 +797,108 @@ impl ViewRunner {
             && version.saving_snapshot == SavingSnapshot::Idle
             && through.value().saturating_sub(version.snapshot_at.value()) >= u64::from(every_entries);
         let Some(entry_digest) = through_digest.filter(|_| should_capture) else {
-            version.stage = Stage::Idle { instance };
+            version.stage = Stage::Idle { worker };
             return Ok(());
         };
 
-        let view = version.view;
         let generation = version.generation;
-        match turn.open(&mut instance)?.snapshot() {
-            LiveSnapshot::Snapshot(bytes) => {
+        version.stage = Stage::Snapshotting { worker, through, entry_digest };
+        turn.to(worker).ask(&TakeSnapshot { most_bytes }, &SnapshottingView { generation })?;
+
+        Ok(())
+    }
+
+    /// Handles the [`WorkerSnapshot`] reply from [`ViewWorker`], launching `SaveViewSnapshot` on `Runner::Io` when a
+    /// snapshot was captured within `most_bytes`.
+    pub(super) fn handle_worker_snapshotted(
+        &mut self,
+        generation: u64,
+        answered: Answered<WorkerSnapshot>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(role) = self.role(generation) else {
+            return Ok(());
+        };
+        let name = self.name;
+        let most_detail = self.view.most_fault_detail_bytes;
+        let most_bytes = match self.view.snapshots {
+            ViewSnapshots::Enabled { most_bytes, .. } => most_bytes,
+            ViewSnapshots::Disabled => 0,
+        };
+        let Some(version) = self.slot(role) else {
+            return Ok(());
+        };
+        let Stage::Snapshotting { .. } = version.stage else {
+            return Ok(());
+        };
+        let view = version.view;
+        let Stage::Snapshotting { worker, through, entry_digest } = mem::replace(&mut version.stage, Stage::Faulted)
+        else {
+            return Ok(());
+        };
+
+        let captured = match answered {
+            Answered::Yes(captured) => captured,
+            Answered::No(why) => {
+                let detail = text!("the view worker ended while snapshotting: {why:?}");
+                return self.fault(role, ViewFaultReason::Failed, through, detail, turn);
+            }
+        };
+
+        match captured {
+            WorkerSnapshot::Snapshot { bytes } => {
+                let save = SaveViewSnapshot {
+                    view,
+                    at_seq: through,
+                    entry_digest,
+                    bytes,
+                    most_fault_detail_bytes: most_detail,
+                };
+                turn.run(&save, &SavingViewSnapshot { generation })?;
                 if let Some(version) = self.slot(role) {
                     version.snapshot_support = SnapshotSupport::Supported;
                     version.snapshot_at = through;
-                }
-                let within_limit = u64::try_from(bytes.len()).is_ok_and(|len| len <= most_bytes);
-                if within_limit {
-                    match turn.put(bytes) {
-                        Ok(payload) => {
-                            let save = SaveViewSnapshot {
-                                view,
-                                at_seq: through,
-                                entry_digest,
-                                bytes: payload,
-                                most_fault_detail_bytes: most_detail,
-                            };
-                            turn.run(&save, &SavingViewSnapshot { generation })?;
-                            if let Some(version) = self.slot(role) {
-                                version.saving_snapshot = SavingSnapshot::InFlight;
-                            }
-                        }
-                        Err(why) => {
-                            turn.log(
-                                Level::Warn,
-                                format_args!("view {name} snapshot could not be buffered ({why:?}); skipped"),
-                            );
-                        }
-                    }
-                } else {
-                    turn.log(
-                        Level::Warn,
-                        format_args!(
-                            "view {name} snapshot at seq {} ({} bytes) exceeded most_view_snapshot_bytes ({most_bytes}); skipped",
-                            through.value(),
-                            bytes.len()
-                        ),
-                    );
-                }
-                if let Some(version) = self.slot(role) {
-                    version.stage = Stage::Idle { instance };
-                } else {
-                    let _ = turn.give(instance)?;
+                    version.saving_snapshot = SavingSnapshot::InFlight;
+                    version.stage = Stage::Idle { worker };
                 }
                 Ok(())
             }
-            LiveSnapshot::Unavailable => {
+            WorkerSnapshot::Oversized { size_bytes } => {
+                turn.log(
+                    Level::Warn,
+                    format_args!(
+                        "view {name} snapshot at seq {} ({size_bytes} bytes) exceeded most_view_snapshot_bytes ({most_bytes}); skipped",
+                        through.value()
+                    ),
+                );
+                if let Some(version) = self.slot(role) {
+                    version.snapshot_support = SnapshotSupport::Supported;
+                    version.snapshot_at = through;
+                    version.stage = Stage::Idle { worker };
+                }
+                Ok(())
+            }
+            WorkerSnapshot::Unbuffered => {
+                turn.log(Level::Warn, format_args!("view {name} snapshot could not be buffered; skipped"));
+                if let Some(version) = self.slot(role) {
+                    version.snapshot_support = SnapshotSupport::Supported;
+                    version.snapshot_at = through;
+                    version.stage = Stage::Idle { worker };
+                }
+                Ok(())
+            }
+            WorkerSnapshot::Unavailable => {
                 if let Some(version) = self.slot(role) {
                     version.snapshot_support = SnapshotSupport::Unavailable;
-                    version.stage = Stage::Idle { instance };
-                } else {
-                    let _ = turn.give(instance)?;
+                    version.stage = Stage::Idle { worker };
                 }
                 Ok(())
             }
-            LiveSnapshot::Fault { reason, detail } => {
-                let _ = turn.give(instance)?;
+            WorkerSnapshot::Fault { reason, detail } => {
+                let detail = Str::copy_str(turn.read_utf8(&detail));
                 self.fault(role, reason, through, detail, turn)
             }
-        }
-    }
-
-    /// Applies the outcome of an in-place fold or resumption, fanning out artifact reads directly to [`Journal`] when
-    /// needed and resuming inline if a read round is empty.
-    fn apply_fold(
-        &mut self,
-        role: Role,
-        mut instance: Handle<ViewInstance>,
-        through: Seq,
-        through_digest: Option<Digest>,
-        mut folded: LiveFold,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        loop {
-            match folded {
-                LiveFold::Done => {
-                    return self.finish_fold(role, instance, through, through_digest, turn);
-                }
-                LiveFold::Read(targets) if targets.is_empty() => {
-                    folded = turn.open(&mut instance)?.resume(ViewFoldResume::Artifacts(Vec::new()));
-                }
-                LiveFold::Read(targets) => {
-                    let Some((generation, at)) = self.slot(role).map(|version| (version.generation, version.at)) else {
-                        let _ = turn.give(instance)?;
-                        return Ok(());
-                    };
-                    let Ok(total) = u32::try_from(targets.len()) else {
-                        let _ = turn.give(instance)?;
-                        return self.fault(
-                            role,
-                            ViewFaultReason::Failed,
-                            at,
-                            text!("the view asked to read too many artifacts"),
-                            turn,
-                        );
-                    };
-                    let initial = total.min(MOST_INFLIGHT_READS);
-                    for index in 0..initial {
-                        let target = targets[usize::try_from(index).unwrap_or(usize::MAX)];
-                        turn.to(path::<Journal>(()))
-                            .ask(&ReadArtifact { digest: target.digest() }, &FetchingView { generation, index })?;
-                    }
-                    let slots = targets.iter().map(|_| Read::Waiting).collect();
-                    if let Some(version) = self.slot(role) {
-                        version.stage = Stage::Reading {
-                            instance,
-                            through,
-                            through_digest,
-                            targets,
-                            slots,
-                            next_ask: initial,
-                            remaining: total,
-                        };
-                    } else {
-                        let _ = turn.give(instance)?;
-                    }
-                    return Ok(());
-                }
-                LiveFold::Fault { reason, entry, detail } => {
-                    let _ = turn.give(instance)?;
-                    return self.fault(role, reason, entry, detail, turn);
-                }
-            }
+            WorkerSnapshot::Cancelled => Ok(()),
         }
     }
 
@@ -705,8 +921,10 @@ impl ViewRunner {
         let Stage::Reading { targets, slots, next_ask, remaining, .. } = &mut version.stage else {
             return Ok(());
         };
-        let index = usize::try_from(index).unwrap_or(usize::MAX);
-        let (Some(target), Some(slot)) = (targets.get(index).copied(), slots.get_mut(index)) else {
+        let Some(pos) = usize::try_from(index).ok() else {
+            return Ok(());
+        };
+        let (Some(&target), Some(slot)) = (targets.get(pos), slots.get_mut(pos)) else {
             return Ok(());
         };
         let resolved = match answered {
@@ -716,8 +934,8 @@ impl ViewRunner {
                 Read::Found(payload)
             }
             Answered::Yes(ArtifactRead::Found { .. } | ArtifactRead::Missing) => Read::Missing,
-            // What the journal failed to read is not what it lacks: the fold is not handed an answer it would not get
-            // again.
+            // What the journal failed to read is not what it lacks: the fold is not handed an answer it would not
+            // get again.
             Answered::Yes(ArtifactRead::Corrupt) => {
                 return self.fault(
                     role,
@@ -737,8 +955,13 @@ impl ViewRunner {
                 );
             }
             Answered::No(why) => {
-                let detail = text!("an artifact the view read could not be read: {why:?}");
-                return self.fault(role, ViewFaultReason::Failed, at, detail, turn);
+                return self.fault(
+                    role,
+                    ViewFaultReason::Failed,
+                    at,
+                    text!("the journal did not answer an artifact read: {why:?}"),
+                    turn,
+                );
             }
         };
         if matches!(slot, Read::Waiting) {
@@ -755,7 +978,7 @@ impl ViewRunner {
         self.resume_when_read(role, turn)
     }
 
-    /// Resumes the fold of the version `role` names in place once every read of its round is answered.
+    /// Resumes the fold on the version's [`ViewWorker`] once every artifact read of its round is answered.
     fn resume_when_read(&mut self, role: Role, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Some(version) = self.slot(role) else {
             return Ok(());
@@ -767,7 +990,8 @@ impl ViewRunner {
             return Ok(());
         }
 
-        let Stage::Reading { mut instance, through, through_digest, slots, .. } =
+        let generation = version.generation;
+        let Stage::Reading { worker, through, through_digest, slots, .. } =
             mem::replace(&mut version.stage, Stage::Faulted)
         else {
             return Ok(());
@@ -775,12 +999,15 @@ impl ViewRunner {
         let artifacts = slots
             .into_iter()
             .map(|slot| match slot {
-                Read::Found(payload) => Some(turn.read(&payload).to_vec()),
+                Read::Found(payload) => Some(payload),
                 Read::Missing | Read::Waiting => None,
             })
             .collect();
-        let folded = turn.open(&mut instance)?.resume(ViewFoldResume::Artifacts(artifacts));
+        turn.to(worker).ask(&ResumeArtifacts { artifacts }, &FoldingView { generation })?;
+        if let Some(version) = self.slot(role) {
+            version.stage = Stage::Folding { worker, through, through_digest };
+        }
 
-        self.apply_fold(role, instance, through, through_digest, folded, turn)
+        Ok(())
     }
 }

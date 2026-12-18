@@ -290,23 +290,23 @@ impl ViewReplay {
 }
 
 impl LiveView for ViewReplay {
-    fn fold_batch(&mut self, entries: Vec<Entry>) -> LiveFold {
+    fn fold_batch(&mut self, entries: Vec<Entry>, _: Option<&dyn Cancels>) -> LiveFold {
         self.call(ViewCall::Fold(entries))
     }
 
-    fn resume(&mut self, input: ViewFoldResume) -> LiveFold {
+    fn resume(&mut self, input: ViewFoldResume, _: Option<&dyn Cancels>) -> LiveFold {
         self.call(ViewCall::Resume(input))
     }
 
-    fn query(&mut self, query: &[u8]) -> LiveQuery {
+    fn query(&mut self, query: &[u8], _: Option<&dyn Cancels>) -> LiveQuery {
         LiveQuery::Reply(self.rebuilt().query(query))
     }
 
-    fn snapshot(&mut self) -> LiveSnapshot {
+    fn snapshot(&mut self, _: Option<&dyn Cancels>) -> LiveSnapshot {
         self.rebuilt().snapshot().map_or(LiveSnapshot::Unavailable, LiveSnapshot::Snapshot)
     }
 
-    fn restore(&mut self, bytes: &[u8]) -> Result<(), aethereal_bloomery_program::FaultError> {
+    fn restore(&mut self, bytes: &[u8], _: Option<&dyn Cancels>) -> Result<(), aethereal_bloomery_program::FaultError> {
         self.rebuilt().restore(bytes)
     }
 }
@@ -315,7 +315,7 @@ impl LiveView for ViewReplay {
 struct ViewCode(&'static DeclaredView);
 
 impl CompiledViewBundle for ViewCode {
-    fn open(&self, name: ViewName, _: ViewLimits) -> OpenedView {
+    fn open(&self, name: ViewName, _: ViewLimits, _: Option<&dyn Cancels>) -> OpenedView {
         if self.0.name() != name {
             return OpenedView::Fault { reason: ViewFaultReason::UnknownView, detail: text!("no such view") };
         }
@@ -585,6 +585,7 @@ impl Engine {
         let reactors = self.harness.root::<Reactors>();
         let query = self.harness.put(bare(query))?;
         let asked = self.harness.ask(reactors, &QueryView { view: SessionView::NAME, query })?;
+        self.settle();
         let Answered::Yes(ViewQueried::Answer { kind_key, kind_id, payload }) = self.harness.answer(asked)? else {
             panic!("the session view answers every query");
         };

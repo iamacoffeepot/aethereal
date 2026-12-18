@@ -2,10 +2,10 @@
 //! and each reaction instantiated directly on actor worker threads in an isolated store owned between reads and queries
 //! as a [`SuspendedReaction`] (ADR-0065, §6).
 
+use super::arm_boundary_cancel;
 use super::bundle::{REACT_RESUME, REACT_START, REACTOR, Reactors, compile_reactors};
 use crate::wasm::{
-    Allocation, Boundary, DiskCache, EpochCanceller, Halt, HaltReason, Modules, Unstarted, engine, memory_bound,
-    wasm_stack_bound,
+    Allocation, Boundary, DiskCache, Halt, HaltReason, Modules, Unstarted, engine, memory_bound, wasm_stack_bound,
 };
 use aethereal_actor::Cancels;
 use aethereal_bloomery_reactor::{
@@ -137,13 +137,8 @@ impl WasmReaction {
         input: &T,
         cancel: Option<&dyn Cancels>,
     ) -> ReactorExecutionStep {
-        if let Some(cancel) = cancel {
-            let canceller = EpochCanceller::new(&self.engine);
-            let stopping = canceller.clone();
-            cancel.on_cancel(Box::new(move || stopping.cancel()));
-            if let Err(halt) = self.boundary.arm_cancel(&canceller) {
-                return fault(halt);
-            }
+        if let Err(halt) = arm_boundary_cancel(&self.engine, &mut self.boundary, cancel) {
+            return fault(halt);
         }
 
         let exchanged = self.boundary.exchange::<T, ReactorStep>(export, input);

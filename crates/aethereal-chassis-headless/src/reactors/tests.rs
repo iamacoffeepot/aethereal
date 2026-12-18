@@ -91,7 +91,7 @@ fn from_bare<T: Decode<Bare>>(bytes: &[u8]) -> T {
 /// The view `name` of `wasm`, opened by `executor` within `limits`, which opens.
 fn open(executor: &WasmViewExecutor, wasm: &[u8], name: ViewName, limits: ViewLimits) -> ViewInstance {
     let code = executor.compile(Digest::of(wasm), wasm).expect("the view bundle compiles");
-    let opened = code.open(name, limits);
+    let opened = code.open(name, limits, None);
     let OpenedView::Ready(view) = opened else {
         panic!("the view {name} opens, not {opened:?}");
     };
@@ -100,7 +100,8 @@ fn open(executor: &WasmViewExecutor, wasm: &[u8], name: ViewName, limits: ViewLi
 
 /// What the ledger `view` answers its query.
 fn totalled(view: &mut ViewInstance) -> Totalled {
-    let LiveQuery::Reply(ViewQueryReply::Answer { kind_key, kind_id, payload }) = view.query(&bare(&Total)) else {
+    let LiveQuery::Reply(ViewQueryReply::Answer { kind_key, kind_id, payload }) = view.query(&bare(&Total), None)
+    else {
         panic!("the ledger answers");
     };
     assert_eq!((kind_key, kind_id), (Totalled::KEY, KindId::of::<Totalled>()));
@@ -114,14 +115,14 @@ fn a_view_opens_by_its_name_folds_and_answers_and_one_its_bundle_lacks_is_unknow
     let executor = view_executor();
     let wasm = views();
     let code = executor.compile(Digest::of(&wasm), &wasm).expect("the view bundle compiles");
-    let absent = code.open(ViewName::new("absent"), VIEW_LIMITS);
+    let absent = code.open(ViewName::new("absent"), VIEW_LIMITS, None);
     assert!(matches!(absent, OpenedView::Fault { reason: ViewFaultReason::UnknownView, .. }), "{absent:?}");
 
     let mut ledger = open(&executor, &wasm, LEDGER, VIEW_LIMITS);
     assert_eq!(totalled(&mut ledger), Totalled { total: 0, doubled: 0 });
-    assert_eq!(ledger.fold_batch(entries(1, &[Bump { by: 3 }, Bump { by: 4 }])), LiveFold::Done);
+    assert_eq!(ledger.fold_batch(entries(1, &[Bump { by: 3 }, Bump { by: 4 }]), None), LiveFold::Done);
     assert_eq!(totalled(&mut ledger), Totalled { total: 7, doubled: 0 });
-    assert!(matches!(ledger.snapshot(), LiveSnapshot::Snapshot(_)));
+    assert!(matches!(ledger.snapshot(None), LiveSnapshot::Snapshot(_)));
 }
 
 #[test]
@@ -147,7 +148,7 @@ fn view_and_reactor_bundles_kept_compiled_load_in_fresh_executors_and_run_after_
     reactor_engine.increment_epoch();
 
     let mut ledger = open(&fresh_views, &views, LEDGER, VIEW_LIMITS);
-    assert_eq!(ledger.fold_batch(entries(1, &[Bump { by: 3 }])), LiveFold::Done);
+    assert_eq!(ledger.fold_batch(entries(1, &[Bump { by: 3 }]), None), LiveFold::Done);
     assert_eq!(totalled(&mut ledger), Totalled { total: 3, doubled: 0 });
     let Ok(code) = fresh_reactors.compile(Digest::of(&reactors), &reactors) else {
         panic!("the reactor bundle loads");
@@ -163,11 +164,11 @@ fn folds_within(executor: &WasmViewExecutor, wasm: &[u8], batch: &[Entry], fuel:
     let Ok(code) = executor.compile(Digest::of(wasm), wasm) else {
         return false;
     };
-    let OpenedView::Ready(mut view) = code.open(LEDGER, limits) else {
+    let OpenedView::Ready(mut view) = code.open(LEDGER, limits, None) else {
         return false;
     };
 
-    view.fold_batch(batch.to_vec()) == LiveFold::Done
+    view.fold_batch(batch.to_vec(), None) == LiveFold::Done
 }
 
 #[test]
@@ -192,7 +193,7 @@ fn each_call_of_a_view_is_given_its_fuel_afresh() {
 
     let mut ledger = open(&executor, &wasm, LEDGER, ViewLimits { fuel_per_call: enough, ..VIEW_LIMITS });
     for _ in 0..8 {
-        assert_eq!(ledger.fold_batch(batch.clone()), LiveFold::Done);
+        assert_eq!(ledger.fold_batch(batch.clone(), None), LiveFold::Done);
     }
     assert_eq!(totalled(&mut ledger), Totalled { total: 48, doubled: 0 });
 }
@@ -210,7 +211,7 @@ fn a_view_that_burns_its_fuel_outgrows_its_memory_or_traps_is_told_apart() {
         (Panicking::NAME, ViewFaultReason::Trapped),
     ] {
         let mut view = open(&executor, &wasm, name, limits);
-        let folded = view.fold_batch(entries(5, &[Poke]));
+        let folded = view.fold_batch(entries(5, &[Poke]), None);
         let LiveFold::Fault { reason, entry, .. } = folded else {
             panic!("the view {name} fails, not {folded:?}");
         };
@@ -316,7 +317,7 @@ fn a_module_that_breaks_its_boundary_is_invalid_and_its_host_reads_nothing_past_
     assert!(executor.compile(Digest::of(&missing_export), &missing_export).is_err());
     let out_of_bounds = handmade::module(&all, custom);
     let code = executor.compile(Digest::of(&out_of_bounds), &out_of_bounds).expect("the exports are present");
-    let opened = code.open(LEDGER, VIEW_LIMITS);
+    let opened = code.open(LEDGER, VIEW_LIMITS, None);
     assert!(matches!(opened, OpenedView::Fault { reason: ViewFaultReason::BundleInvalid, .. }), "{opened:?}");
 
     let executor = reactor_executor(&ReactorSettings::default());
@@ -335,28 +336,28 @@ fn wasm_view_snapshots_and_restores_across_fresh_instances() {
     // Ledger implements snapshot/restore: fold into instance A, capture snapshot, restore into fresh instance B.
     let mut a = open(&executor, &wasm, LEDGER, VIEW_LIMITS);
     let batch = entries(1, &[Bump { by: 13 }, Bump { by: 29 }]);
-    assert_eq!(a.fold_batch(batch), LiveFold::Done);
+    assert_eq!(a.fold_batch(batch, None), LiveFold::Done);
     assert_eq!(totalled(&mut a), Totalled { total: 42, doubled: 0 });
 
-    let LiveSnapshot::Snapshot(bytes) = a.snapshot() else {
+    let LiveSnapshot::Snapshot(bytes) = a.snapshot(None) else {
         panic!("ledger should produce a snapshot across WASM");
     };
 
     let mut b = open(&executor, &wasm, LEDGER, VIEW_LIMITS);
-    assert_eq!(b.restore(&bytes), Ok(()));
+    assert_eq!(b.restore(&bytes, None), Ok(()));
     assert_eq!(totalled(&mut b), Totalled { total: 42, doubled: 0 });
 
     // Folding more entries after restore continues from the restored state.
-    assert_eq!(b.fold_batch(entries(3, &[Bump { by: 8 }])), LiveFold::Done);
+    assert_eq!(b.fold_batch(entries(3, &[Bump { by: 8 }]), None), LiveFold::Done);
     assert_eq!(totalled(&mut b), Totalled { total: 50, doubled: 0 });
 
     // Corrupt snapshot bytes are rejected cleanly.
     let mut c = open(&executor, &wasm, LEDGER, VIEW_LIMITS);
-    assert!(c.restore(&[0xff, 0x00, 0x01]).is_err());
+    assert!(c.restore(&[0xff, 0x00, 0x01], None).is_err());
 
     // ScaledSum does not override View::snapshot -> LiveSnapshot::Unavailable.
     let mut scaled = open(&executor, &wasm, ScaledSum::NAME, VIEW_LIMITS);
-    assert_eq!(scaled.snapshot(), LiveSnapshot::Unavailable);
+    assert_eq!(scaled.snapshot(None), LiveSnapshot::Unavailable);
 }
 
 #[test]
@@ -459,5 +460,42 @@ fn a_cancelled_reaction_unwinds_before_executing() {
     assert!(
         matches!(step, ReactorExecutionStep::Fault { reason: ReactorFaultReason::Failed, .. }),
         "expected cancelled fault, got {step:?}"
+    );
+}
+
+#[test]
+fn a_cancelled_view_unwinds_before_executing() {
+    // Catches `WasmViewBundle::open` or `WasmView::{fold_batch, query, snapshot, restore}` ignoring `cancel` or
+    // forgetting to arm the store's epoch before running WebAssembly.
+    let executor = view_executor();
+    let wasm = views();
+    let Ok(code) = executor.compile(Digest::of(&wasm), &wasm) else {
+        panic!("the view bundle compiles");
+    };
+    let opened = code.open(LEDGER, VIEW_LIMITS, Some(&AlreadyCancelled));
+    assert!(
+        matches!(opened, OpenedView::Fault { reason: ViewFaultReason::Failed, .. }),
+        "expected cancelled fault on open, got {opened:?}"
+    );
+
+    let mut view = open(&executor, &wasm, LEDGER, VIEW_LIMITS);
+    let folded = view.fold_batch(entries(1, &[Bump { by: 3 }]), Some(&AlreadyCancelled));
+    assert!(
+        matches!(folded, LiveFold::Fault { reason: ViewFaultReason::Failed, .. }),
+        "expected cancelled fault on fold_batch, got {folded:?}"
+    );
+
+    let mut view = open(&executor, &wasm, LEDGER, VIEW_LIMITS);
+    let queried = view.query(&bare(&Total), Some(&AlreadyCancelled));
+    assert!(
+        matches!(queried, LiveQuery::Fault { reason: ViewFaultReason::Failed, .. }),
+        "expected cancelled fault on query, got {queried:?}"
+    );
+
+    let mut view = open(&executor, &wasm, LEDGER, VIEW_LIMITS);
+    let snap = view.snapshot(Some(&AlreadyCancelled));
+    assert!(
+        matches!(snap, LiveSnapshot::Fault { reason: ViewFaultReason::Failed, .. }),
+        "expected cancelled fault on snapshot, got {snap:?}"
     );
 }

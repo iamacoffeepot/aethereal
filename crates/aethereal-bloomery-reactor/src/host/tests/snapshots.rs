@@ -127,33 +127,33 @@ struct CountingView {
 const SNAP_SUM_DECLARED: &DeclaredView = &DeclaredView::of::<SnapSum>();
 
 impl LiveView for CountingView {
-    fn fold_batch(&mut self, entries: Vec<Entry>) -> LiveFold {
+    fn fold_batch(&mut self, entries: Vec<Entry>, cancel: Option<&dyn aethereal_actor::Cancels>) -> LiveFold {
         self.folded_entries.fetch_add(entries.len(), Ordering::SeqCst);
-        self.inner.fold_batch(entries)
+        self.inner.fold_batch(entries, cancel)
     }
 
-    fn resume(&mut self, input: ViewFoldResume) -> LiveFold {
-        self.inner.resume(input)
+    fn resume(&mut self, input: ViewFoldResume, cancel: Option<&dyn aethereal_actor::Cancels>) -> LiveFold {
+        self.inner.resume(input, cancel)
     }
 
-    fn query(&mut self, query: &[u8]) -> LiveQuery {
-        self.inner.query(query)
+    fn query(&mut self, query: &[u8], cancel: Option<&dyn aethereal_actor::Cancels>) -> LiveQuery {
+        self.inner.query(query, cancel)
     }
 
-    fn snapshot(&mut self) -> LiveSnapshot {
+    fn snapshot(&mut self, cancel: Option<&dyn aethereal_actor::Cancels>) -> LiveSnapshot {
         if self.trap_on_snapshot.load(Ordering::SeqCst) {
             return LiveSnapshot::Fault { reason: ViewFaultReason::Trapped, detail: text!("snapshot trapped") };
         }
-        self.inner.snapshot()
+        self.inner.snapshot(cancel)
     }
 
-    fn restore(&mut self, bytes: &[u8]) -> Result<(), FaultError> {
-        self.inner.restore(bytes)
+    fn restore(&mut self, bytes: &[u8], cancel: Option<&dyn aethereal_actor::Cancels>) -> Result<(), FaultError> {
+        self.inner.restore(bytes, cancel)
     }
 }
 
 impl CompiledViewBundle for CountingBundle {
-    fn open(&self, name: ViewName, _: ViewLimits) -> OpenedView {
+    fn open(&self, name: ViewName, _: ViewLimits, _: Option<&dyn aethereal_actor::Cancels>) -> OpenedView {
         if name != SNAP_SUM {
             return OpenedView::Fault { reason: ViewFaultReason::UnknownView, detail: text!("unknown view") };
         }

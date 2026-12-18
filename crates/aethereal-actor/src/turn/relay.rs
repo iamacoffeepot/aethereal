@@ -316,13 +316,17 @@ impl Request {
     /// What the turn of `me`, which asked for what `apart` holds, did with the request `request` of `source`.
     fn of(apart: &Asked, me: Seated, source: Seated, request: u64) -> Self {
         let owed = Owed { holder: me, asker: source, request };
+        // A handler returning `Later` that calls `turn.hold()` and `turn.answer(held, ..)` in the same turn already
+        // emits `Owes::Answers` in `apart.owes`; avoid settling the stand-in's debt a second time.
+        let answered_held =
+            apart.owes.iter().any(|owes| matches!(owes, Owes::Answers { owed: ans, .. } if *ans == owed));
         let replied =
             apart.buffers.mailed.iter().any(|mailed| mailed.by.id == me.id && mailed.answers(source, request));
         let held = apart.owes.iter().any(|owes| matches!(owes, Owes::Holds { owed: held, .. } if *held == owed));
-        if replied {
-            Self::Answered(request)
-        } else if held {
+        if answered_held || held {
             Self::Held
+        } else if replied {
+            Self::Answered(request)
         } else if apart.was_unread(me) {
             Self::Unanswered(request, Unanswered::Unreadable)
         } else {
