@@ -351,6 +351,23 @@ impl Runs for Guest {
     fn moving(&mut self) -> Option<&mut dyn Moving> {
         Some(self)
     }
+
+    fn state_pins(&self, instances: &mut Instances, visit: &mut dyn FnMut(BlobId)) {
+        match &self.lives {
+            Lives::Out { carried, .. } => {
+                for pin in carried {
+                    visit(pin.id());
+                }
+            }
+            Lives::In { .. } => {
+                if let Some(held) = instances.get::<Instance>(self.running.code.key) {
+                    for &id in held.holdings.blobs.keys() {
+                        visit(id);
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// What a guest's move keeps of its new code once it is staged: the code and the head's blob, and the handle the new

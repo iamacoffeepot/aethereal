@@ -121,7 +121,7 @@ impl Blobs {
     pub fn take_in(&mut self, puts: &mut Puts) {
         for (id, stored, maker) in puts.take() {
             self.in_use += stored.capacity();
-            let held = Held { stored: Arc::new(stored), maker, pins: 0, content: Content::Unhashed };
+            let held = Held { stored, maker, pins: 0, content: Content::Unhashed };
             let was_held = self.held.insert(id.bits(), held).is_some();
             assert!(!was_held, "blob store: a blob was put under the id {id:?}, which is already held");
             self.touched.push(id.bits());

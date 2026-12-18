@@ -5,7 +5,10 @@ mod moving;
 mod peer;
 mod scribe;
 
-pub use blocking::{Allegiance, Grind, Grinder, GrinderConfig, Ground, Hasty, Spin, Spun, Turncoat, Version};
+pub use blocking::{
+    Allegiance, Grind, Grinder, GrinderConfig, Ground, Hasty, Spin, Spun, Turncoat, Vault, VaultClear, VaultConfig,
+    VaultContents, VaultRead, VaultStash, Version,
+};
 pub use moving::{
     AskKeeper, Asker, Breaker, Dropper, Hold, Keep, Keeper, Lantern, Lanterns, LetGo, Lit, Look, Mark, Marker, Marks,
     Mover, MoverConfig, Nagger, Onlooker, Pinner, Probe, Probes, Probing, ProbingSince, Rallied, Rallier, Rally,
@@ -2405,7 +2408,8 @@ aethereal_actor::guest!(
     Scribe,
     Grinder,
     Hasty,
-    Turncoat
+    Turncoat,
+    Vault
 );
 
 #[cfg(echo_peer)]

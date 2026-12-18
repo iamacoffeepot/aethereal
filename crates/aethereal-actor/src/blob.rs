@@ -4,6 +4,7 @@ use crate::{Refused, Seated, Spares};
 use aethereal_data::Digest;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::mem;
 use core::str;
@@ -171,7 +172,7 @@ pub fn text_prefix(bytes: &[u8]) -> &str {
 /// One blob a writer has put in a step: what it holds, in the buffer it was put in, and who put it.
 #[derive(Debug)]
 struct Put {
-    stored: Stored,
+    stored: Arc<Stored>,
     maker: Maker,
 }
 
@@ -273,7 +274,18 @@ impl Puts {
     /// What the blob `id` names holds, when this writer put it in this step.
     #[must_use]
     pub fn stored(&self, id: BlobId) -> Option<&Stored> {
-        self.held.get(&id.bits()).map(|put| &put.stored)
+        self.held.get(&id.bits()).map(|put| &*put.stored)
+    }
+
+    /// A shared handle to the blob `id` names and any hash recorded for it, when this writer put it in this step
+    /// (ADR-0014, ADR-0072).
+    #[cfg(feature = "std")]
+    #[must_use]
+    pub fn shared(&self, id: BlobId) -> Option<(Arc<Stored>, Option<Digest>)> {
+        let put = self.held.get(&id.bits())?;
+        let hash = self.hashed.iter().rev().find(|(hashed, _)| *hashed == id).map(|(_, hash)| *hash);
+
+        Some((Arc::clone(&put.stored), hash))
     }
 
     /// Notes that the blob `id` names has the hash `hash`, for the store to keep.
@@ -298,7 +310,7 @@ impl Puts {
     }
 
     /// Takes the blobs put in this step, each with its id and who put it, for the store to take in, leaving none held.
-    pub fn take(&mut self) -> impl Iterator<Item = (BlobId, Stored, Maker)> + '_ {
+    pub fn take(&mut self) -> impl Iterator<Item = (BlobId, Arc<Stored>, Maker)> + '_ {
         let held = mem::take(&mut self.held);
 
         let engine = self.engine;
@@ -334,7 +346,7 @@ impl Puts {
         self.room -= size;
         let id = BlobId::new(self.engine, self.writer << PUT_BITS | self.made);
         self.made += 1;
-        self.held.insert(id.bits(), Put { stored, maker });
+        self.held.insert(id.bits(), Put { stored: Arc::new(stored), maker });
 
         Ok(id)
     }

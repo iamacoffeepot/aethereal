@@ -7,12 +7,12 @@ use super::work::{BlockingDone, Leaving, Resident};
 use super::{BlockingExpired, BlockingLanded, BlockingShard, MOST_BLOCKING_INBOX};
 use aethereal_actor::{
     Above, BlobId, Broken, Bytes, Check, Closing, Declared, Fault, Instances, Interrupt, Item, Keeping, Landed, Level,
-    Moving, Preparing, Relayed, Runs, Seated, Staged, Table, Time, Turning, Unstaged, Upgrade,
+    Moving, Preparing, Relayed, Runs, Seated, Staged, Stored, Table, Time, Turning, Unstaged, Upgrade, pins,
 };
-use aethereal_data::{ActorPath, KindId, Plain};
+use aethereal_data::{ActorPath, Digest, KindId, Plain};
 #[cfg(any(test, feature = "harness"))]
 use std::any::Any;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::mem;
 use std::sync::Arc;
 
@@ -41,8 +41,26 @@ pub(in crate::engine) struct Relay {
     state: State,
     /// What arrived while a turn was in flight, in the order it arrived: at most [`MOST_BLOCKING_INBOX`].
     inbox: VecDeque<Relayed>,
+    /// Blobs currently pinned in the actor's own state, so every snapshot built for its turns can read them without
+    /// rescanning its state or copying their bytes (ADR-0014, ADR-0072).
+    held_blobs: BTreeMap<BlobId, HeldBlob>,
     /// The cache group of the crew's thread its last turn ran on, which the next is handed to first (ADR-0011).
     near: usize,
+}
+
+/// One blob currently pinned by the blocking actor's state, with its reference count inside that state and where its
+/// bytes currently live.
+struct HeldBlob {
+    count: usize,
+    source: HeldSource,
+}
+
+/// Where a held blob's bytes currently live.
+enum HeldSource {
+    /// Folded into the engine's blob store.
+    InStore,
+    /// Put by a just-landed blocking turn before the step folds it into the store.
+    Pending { stored: Arc<Stored>, hash: Option<Digest> },
 }
 
 /// Where a blocking actor is.
@@ -68,7 +86,12 @@ impl Relay {
     ) -> Self {
         let declared = actor.declared();
         let moves = actor.moving().is_some();
-        let resident = Resident { actor, keeping, instances: shard.instances() };
+        let mut instances = shard.instances();
+        let mut held_blobs = BTreeMap::new();
+        actor.state_pins(&mut instances, &mut |id| {
+            held_blobs.entry(id).or_insert(HeldBlob { count: 0, source: HeldSource::InStore }).count += 1;
+        });
+        let resident = Resident { actor, keeping, instances };
 
         Self {
             declared,
@@ -79,6 +102,7 @@ impl Relay {
             shard: Arc::clone(shard),
             state: State::Home(Box::new(resident)),
             inbox: VecDeque::new(),
+            held_blobs,
             near: 0,
         }
     }
@@ -121,11 +145,55 @@ impl Relay {
         }
     }
 
-    /// The snapshot of `table` the turn of `relayed` reads.
-    fn snapshot(&self, table: &dyn Table, relayed: &Relayed) -> Snapshot {
-        let me = (self.me, &self.path, self.above, self.declared);
+    /// Applies `state_pins` and `held_puts` from a landed blocking turn to [`Self::held_blobs`].
+    fn apply_state_pins(
+        &mut self,
+        state_pins: Vec<pins::Change>,
+        held_puts: Vec<(BlobId, Arc<Stored>, Option<Digest>)>,
+    ) {
+        for (id, by) in state_pins {
+            if by > 0 {
+                let add = usize::try_from(by).unwrap_or(usize::MAX);
+                let entry = self.held_blobs.entry(id).or_insert(HeldBlob { count: 0, source: HeldSource::InStore });
+                entry.count = entry.count.saturating_add(add);
+            } else if by < 0 {
+                let sub = usize::try_from(by.unsigned_abs()).unwrap_or(usize::MAX);
+                if let Some(entry) = self.held_blobs.get_mut(&id) {
+                    debug_assert!(entry.count >= sub, "blocking relay held-blob count underflow for {id:?}");
+                    entry.count = entry.count.saturating_sub(sub);
+                    if entry.count == 0 {
+                        self.held_blobs.remove(&id);
+                    }
+                }
+            }
+        }
+        for (id, stored, hash) in held_puts {
+            if let Some(entry) = self.held_blobs.get_mut(&id) {
+                entry.source = HeldSource::Pending { stored, hash };
+            }
+        }
+    }
 
-        Snapshot::of(table, me, relayed.source(), |visit| relayed.each_pin(visit))
+    /// Adds every blob currently pinned in the actor's state into `snapshot`, dropping any pending handle once the
+    /// store holds the blob so buffer recycling on sweep stays intact (ADR-0014, ADR-0042, ADR-0072).
+    fn share_held(&mut self, table: &dyn Table, snapshot: &mut Snapshot) {
+        for (&id, held) in &mut self.held_blobs {
+            if let Some((stored, hash)) = table.shared(id) {
+                held.source = HeldSource::InStore;
+                snapshot.share_direct(id, stored, hash);
+            } else if let HeldSource::Pending { stored, hash } = &held.source {
+                snapshot.share_direct(id, Arc::clone(stored), *hash);
+            }
+        }
+    }
+
+    /// The snapshot of `table` the turn of `relayed` reads.
+    fn snapshot(&mut self, table: &dyn Table, relayed: &Relayed) -> Snapshot {
+        let me = (self.me, &self.path, self.above, self.declared);
+        let mut snapshot = Snapshot::of(table, me, relayed.source(), |visit| relayed.each_pin(visit));
+        self.share_held(table, &mut snapshot);
+
+        snapshot
     }
 
     /// Sends the actor, `resident`, away with its turn of `relayed`, which reads `snapshot`, the actor having sent
@@ -159,10 +227,10 @@ impl Relay {
         match mem::replace(&mut self.state, State::Gone) {
             State::Home(resident) => {
                 let sent = turning.sent();
+                let table = turning.table();
                 let me = (self.me, &self.path, self.above, self.declared);
-                let pinned = item.pinned();
-                let snapshot =
-                    Snapshot::of(turning.table(), me, turning.source(), |visit| pinned.each(|_, pin| visit(pin)));
+                let mut snapshot = Snapshot::of(table, me, turning.source(), |visit| item.each_pin(visit));
+                self.share_held(table, &mut snapshot);
                 let relayed = turning.relay(item);
                 self.leave(*resident, relayed, snapshot, sent);
             }
@@ -186,27 +254,28 @@ impl Relay {
     fn land(&mut self, done: BlockingDone, turning: Turning<'_>) -> Result<(), Fault> {
         let BlockingDone { resident, landing, .. } = done;
         let panicked = landing.panicked();
-        // The next item's snapshot is of the step its turn leaves in: this one's.
-        let next = self.inbox.pop_front().map(|relayed| {
-            let snapshot = self.snapshot(turning.table(), &relayed);
-
-            (relayed, snapshot)
-        });
-        let Landed { outcome, puts, sent, closes } = turning.land(landing);
+        let table = turning.table();
+        let Landed { outcome, puts, sent, closes, state_pins, held_puts } = turning.land(landing);
         self.shard.give_back(puts);
         // A turn that panicked may have left its state torn, so it is dropped unread; one that failed, or closed its
         // actor, leaves it whole for its closing turn.
         if panicked {
+            self.held_blobs.clear();
             self.state = State::Gone;
             return outcome;
         }
-        match (next, outcome.is_ok() && !closes) {
-            (Some((relayed, snapshot)), true) => self.leave(resident, relayed, snapshot, sent),
-            (next, _) => {
-                self.state = State::Home(Box::new(resident));
-                // What waited behind a turn that ended its actor is dropped, its request answered once it has ended.
-                drop(next);
-            }
+        if outcome.is_err() || closes {
+            self.held_blobs.clear();
+            self.state = State::Home(Box::new(resident));
+            return outcome;
+        }
+        self.apply_state_pins(state_pins, held_puts);
+        // The next item's snapshot is of the step its turn leaves in: this one's, with updated held blobs.
+        if let Some(relayed) = self.inbox.pop_front() {
+            let snapshot = self.snapshot(table, &relayed);
+            self.leave(resident, relayed, snapshot, sent);
+        } else {
+            self.state = State::Home(Box::new(resident));
         }
 
         outcome
@@ -243,6 +312,7 @@ impl Runs for Relay {
             },
             Own::Expired => match mem::replace(&mut self.state, State::Gone) {
                 State::Away(cancel) => {
+                    self.held_blobs.clear();
                     cancel.cancel();
                     Err(Fault::of_parts(KindId::of::<DeadlinePassed>(), Vec::new()))
                 }
@@ -266,7 +336,8 @@ impl Runs for Relay {
     }
 
     fn end(self: Box<Self>, closing: Closing<'_>) -> Result<(), Fault> {
-        let Self { state, .. } = *self;
+        let Self { state, held_blobs, .. } = *self;
+        drop(held_blobs);
         match state {
             // Its closing turn runs in its own instances, and reaches its own resources, as its turns did: both go with
             // it.
@@ -333,6 +404,10 @@ impl Moving for Relay {
         };
         resident.moving(|moving, instances| moving.commit(staged, instances), ());
         self.declared = resident.actor.declared();
+        self.held_blobs.clear();
+        resident.actor.state_pins(&mut resident.instances, &mut |id| {
+            self.held_blobs.entry(id).or_insert(HeldBlob { count: 0, source: HeldSource::InStore }).count += 1;
+        });
     }
 
     fn unstage(&mut self, staged: Staged, _: &mut Instances) {

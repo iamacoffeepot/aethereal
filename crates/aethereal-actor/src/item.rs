@@ -33,4 +33,22 @@ impl<'a> Item<'a> {
             Self::Ended(_) => crate::Pinned::nothing(),
         }
     }
+
+    /// Visits every blob pin carried by the item: the mail's own pins and, for an answer or unanswered reply, the pins
+    /// held by the request's context and lent blobs (ADR-0014, ADR-0072).
+    pub fn each_pin(&self, mut visit: impl FnMut(&crate::Bytes)) {
+        match self {
+            Self::Mail(mail) => mail.pinned().each(|_, pin| visit(pin)),
+            Self::Answer { mail, asking } | Self::Unanswered { mail, asking } => {
+                mail.pinned().each(|_, pin| visit(pin));
+                for pin in asking.context.pins() {
+                    visit(pin);
+                }
+                for pin in &asking.lent {
+                    visit(pin);
+                }
+            }
+            Self::Ended(_) => {}
+        }
+    }
 }
