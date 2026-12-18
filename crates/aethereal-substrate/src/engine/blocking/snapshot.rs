@@ -7,7 +7,7 @@ use aethereal_data::{ActorId, ActorPath, Digest, KindId, KindName, PathSegment};
 use std::sync::Arc;
 
 /// What a blocking turn reads of the engine: the step's time, the actors it reaches without a lookup of its own, and
-/// the blobs its item refers to (ADR-0072).
+/// the blobs its item or its own state pins (ADR-0072).
 ///
 /// It knows the actor itself, its parent, the item's sender, and, for each type the actor's type depends on, every
 /// singleton on the typed path to it: what a declared typed path reaches without a key, whose root and chain the type
@@ -101,13 +101,25 @@ impl Snapshot {
     /// Holds the blob `pin` refers to, shared with the store as `table` holds it.
     fn share(&mut self, table: &dyn Table, pin: &Bytes) {
         let id = pin.id();
-        let is_held = self.blobs.iter().any(|shared| shared.id == id);
-        if is_held {
+        if self.has_blob(id) {
             return;
         }
         if let Some((stored, hash)) = table.shared(id) {
             self.blobs.push(Shared { id, stored, hash });
         }
+    }
+
+    /// Holds `stored` (and optional `hash`) under `id`, once: used for blobs pinned in the blocking actor's own state,
+    /// including blobs put by a just-landed turn before the step folds them into the store (ADR-0014, ADR-0072).
+    pub(super) fn share_direct(&mut self, id: BlobId, stored: Arc<Stored>, hash: Option<Digest>) {
+        if !self.has_blob(id) {
+            self.blobs.push(Shared { id, stored, hash });
+        }
+    }
+
+    /// Whether `id` is already held in this snapshot.
+    fn has_blob(&self, id: BlobId) -> bool {
+        self.blobs.iter().any(|shared| shared.id == id)
     }
 
     /// The actor known by `id`.

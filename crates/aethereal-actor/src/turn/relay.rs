@@ -13,11 +13,13 @@
 
 use super::{Chain, Logger, Turning};
 use crate::{
-    Above, Arena, Asked, Asking, Batch, Cancels, Due, Ended, Fault, Gift, Holds, Instances, Item, Keeping, Keeps, Kept,
-    Mail, MailId, Mailed, Owed, Owes, Peeked, PinSource, Pinning, Preparing, Puts, Reads, Runs, Seated, Seats,
-    SenderType, Table, Tie, Tied, Unanswered, What, holders, pins,
+    Above, Arena, Asked, Asking, Batch, BlobId, Cancels, Due, Ended, Fault, Gift, Holds, Instances, Item, Keeping,
+    Keeps, Kept, Mail, MailId, Mailed, Owed, Owes, Peeked, PinSource, Pinning, Preparing, Puts, Reads, Runs, Seated,
+    Seats, SenderType, Stored, Table, Tie, Tied, Unanswered, What, holders, pins,
 };
-use aethereal_data::{ActorPath, KindId, Plain};
+use aethereal_data::{ActorPath, Digest, KindId, Plain};
+use alloc::collections::BTreeMap;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::mem;
 use std::panic::{self, AssertUnwindSafe};
@@ -115,17 +117,23 @@ pub struct Landing {
     /// The changes to blobs' pins, and to how many values hold each debt, the turn made where it ran, for the step it
     /// lands in to note as its own (ADR-0014, ADR-0017).
     pins: Vec<pins::Change>,
+    /// Net pin deltas retained inside the blocking actor's own state across the turn, excluding pins that arrived on
+    /// the relayed item or left in outgoing mail, asks, or effects (ADR-0014, ADR-0072).
+    state_pins: Vec<pins::Change>,
     holders: Vec<holders::Change>,
 }
 
 /// What folding a blocking turn into the turn it lands in came to: how that turn ends, the actor's own puts, emptied
-/// into it, to keep for its next blocking turn, how many pieces of mail the actor has sent once it is folded, and
-/// whether the blocking turn closed its actor (ADR-0072).
+/// into it, to keep for its next blocking turn, how many pieces of mail the actor has sent once it is folded, whether
+/// the blocking turn closed its actor, the net blob-pin changes retained in its state, and shared handles to any blobs
+/// the turn itself put and kept in its state before the step folds them into the store (ADR-0014, ADR-0072).
 pub struct Landed {
     pub outcome: Result<(), Fault>,
     pub puts: Puts,
     pub sent: u64,
     pub closes: bool,
+    pub state_pins: Vec<pins::Change>,
+    pub held_puts: Vec<(BlobId, Arc<Stored>, Option<Digest>)>,
 }
 
 /// How a blocking turn ended.
@@ -136,7 +144,7 @@ enum Exit {
     Panicked,
 }
 
-impl Turning<'_> {
+impl<'a> Turning<'a> {
     /// A logger of the actor whose turn it is: for the stand-in in a blocking actor's seat, which logs what it does with
     /// an item it does not relay (ADR-0072).
     pub const fn logger(&mut self) -> Logger<'_> {
@@ -145,7 +153,7 @@ impl Turning<'_> {
 
     /// The table the turn reads: what a blocking turn's snapshot is taken from (ADR-0072).
     #[must_use]
-    pub const fn table(&self) -> &dyn Table {
+    pub const fn table(&self) -> &'a dyn Table {
         self.table
     }
 
@@ -232,13 +240,13 @@ impl Turning<'_> {
         }
         let puts = hand_back_puts(asked, apart);
 
-        Landed { outcome: Err(fault), puts, sent, closes: false }
+        Landed { outcome: Err(fault), puts, sent, closes: false, state_pins: Vec::new(), held_puts: Vec::new() }
     }
 
     /// Folds `landing`, a turn that returned `Ok`, into this one.
     fn land_returned(self, landing: Landing) -> Landed {
         let Self { me, asked, sent, .. } = self;
-        let Landing { asked: mut apart, sent_before, source, tie, pins, holders, .. } = landing;
+        let Landing { asked: mut apart, sent_before, source, tie, pins, state_pins, holders, .. } = landing;
         note_changes(pins, holders);
         // Each count the turn took goes on from what the actor has sent since it left: what the engine sent as it, to
         // bring the turn in, among it.
@@ -279,10 +287,18 @@ impl Turning<'_> {
         if let Some(request) = request {
             request.settle(asked, me, source);
         }
+        let mut held_puts = Vec::new();
+        for &(id, by) in &state_pins {
+            if by > 0
+                && let Some((stored, hash)) = apart.puts.shared(id)
+            {
+                held_puts.push((id, stored, hash));
+            }
+        }
         let puts = hand_back_puts(asked, apart);
         let sent = asked.last_sent(me).unwrap_or(sent);
 
-        Landed { outcome: Ok(()), puts, sent, closes }
+        Landed { outcome: Ok(()), puts, sent, closes, state_pins, held_puts }
     }
 }
 
@@ -384,12 +400,21 @@ impl Relayed {
         matches!(self.tie.read(), Tied::Asks(_))
     }
 
-    /// The pins the item holds on blobs, each blob's bytes for the turn to read, as `shared` finds them: what a blocking
-    /// turn's table answers for the blobs it was handed (ADR-0014).
+    /// The pins the item holds on blobs, each blob's bytes for the turn to read, as `shared` finds them: both the
+    /// mail's own pins and, for an answer or unanswered reply, the pins held by the request's context and lent blobs
+    /// (ADR-0014, ADR-0072).
     pub fn each_pin(&self, mut visit: impl FnMut(&crate::Bytes)) {
-        if let Carried::Mail { mail, .. } = &self.carried {
+        if let Carried::Mail { mail, answering } = &self.carried {
             for (_, pin) in &mail.pins {
                 visit(pin);
+            }
+            if let Answering::Answer(asking) | Answering::Unanswered(asking) = answering {
+                for pin in asking.context.pins() {
+                    visit(pin);
+                }
+                for pin in &asking.lent {
+                    visit(pin);
+                }
             }
         }
     }
@@ -403,6 +428,11 @@ impl Relayed {
             apart;
         let Self { source, tie, .. } = self;
         let arrived = mem::take(&mut self.arrived);
+        let mut state_deltas: BTreeMap<BlobId, i64> = BTreeMap::new();
+        self.each_pin(|pin| {
+            let delta = state_deltas.entry(pin.id()).or_default();
+            *delta += 1;
+        });
         let mut asked = Asked::writing(arena, Seats::default(), puts, most_kept_bytes);
         let ((ended, pins), holders) = holders::apart(|| {
             pins::apart(engine, || {
@@ -413,8 +443,19 @@ impl Relayed {
                 ran
             })
         });
+        debug_assert!(asked.stood.is_empty(), "a blocking turn spawns no children");
+        debug_assert!(asked.buffers.jobs.is_empty(), "a blocking turn runs no jobs");
+        for &(id, by) in &pins {
+            let delta = state_deltas.entry(id).or_default();
+            *delta += by;
+        }
+        asked.each_pin(|pin| {
+            let delta = state_deltas.entry(pin.id()).or_default();
+            *delta -= 1;
+        });
+        let state_pins: Vec<pins::Change> = state_deltas.into_iter().filter(|&(_, by)| by != 0).collect();
 
-        Landing { asked, ended, sent_before: sent, source, tie, pins, holders }
+        Landing { asked, ended, sent_before: sent, source, tie, pins, state_pins, holders }
     }
 
     /// Runs the turn of the item by `actor`, adding what it asks for to `asked`: shown it first as a batch of one when
@@ -526,6 +567,28 @@ impl Landing {
 }
 
 impl Asked {
+    /// Visits every blob pin held by what this turn asked for: outgoing mail, ask contexts and lent blobs, and
+    /// published heads (ADR-0014, ADR-0072).
+    fn each_pin(&self, mut visit: impl FnMut(&crate::Bytes)) {
+        self.arena.each_pin(&mut visit);
+        for (_, awaited) in &self.asks {
+            let asking = awaited.asking();
+            for pin in asking.context.pins() {
+                visit(pin);
+            }
+            for pin in &asking.lent {
+                visit(pin);
+            }
+        }
+        for effect in &self.buffers.effects {
+            if let What::Publish { heads, .. } = effect.what() {
+                for (_, blob) in heads {
+                    visit(blob);
+                }
+            }
+        }
+    }
+
     /// Copies the lines `by` logged in `other` into this arena, after this turn's own.
     fn take_lines_by(&mut self, other: &Self, by: Seated) {
         for line in other.buffers.lines.iter().filter(|line| line.by.id == by.id) {

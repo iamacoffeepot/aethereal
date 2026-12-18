@@ -120,6 +120,11 @@ pub trait Runs: Any + Send {
     fn moving(&mut self) -> Option<&mut dyn crate::Moving> {
         None
     }
+
+    /// Visits each blob pin currently held in this actor's own state, with multiplicity, so a blocking actor's
+    /// stand-in knows which blobs its state already pins at birth or after a code upgrade (ADR-0014, ADR-0072).
+    #[cfg(feature = "std")]
+    fn state_pins(&self, _instances: &mut Instances, _visit: &mut dyn FnMut(crate::BlobId)) {}
 }
 
 /// The items of a batch, as [`Runs::prepare`] is shown them: as many as the engine takes turns of between two looks at
@@ -230,5 +235,14 @@ impl<A: Actor> Runs for A {
 
     fn end(self: Box<Self>, closing: Closing<'_>) -> Result<(), Fault> {
         Actor::end(*self, &mut closing.declaring::<A>())
+    }
+
+    #[cfg(feature = "std")]
+    fn state_pins(&self, _: &mut Instances, visit: &mut dyn FnMut(crate::BlobId)) {
+        if let Ok(written) = crate::Written::of(self) {
+            for pin in written.pins() {
+                visit(pin.id());
+            }
+        }
     }
 }

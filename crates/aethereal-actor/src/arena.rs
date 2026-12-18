@@ -314,6 +314,17 @@ impl Arena {
         self.held_spilled.clear();
     }
 
+    /// Visits every blob pin currently held by mail written to this arena (slab and spilled pieces) (ADR-0014,
+    /// ADR-0072).
+    pub(crate) fn each_pin(&self, mut visit: impl FnMut(&crate::Bytes)) {
+        for (_, pin) in &self.held {
+            visit(pin);
+        }
+        for (_, (_, pin)) in &self.held_spilled {
+            visit(pin);
+        }
+    }
+
     /// Where the references in the bytes of `payload` lie, and the pins on their blobs, when they are in this arena:
     /// for a host, which hands the bytes to code that takes pins of its own (ADR-0014).
     #[must_use]

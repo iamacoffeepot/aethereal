@@ -381,3 +381,85 @@ fn a_guest_whose_new_code_changes_its_color_is_parked_on_its_old_code() -> Resul
     assert_eq!(still, Answered::Yes(echo::Version { version: 1 }), "it runs its old code");
     Ok(())
 }
+
+#[test]
+fn a_blocking_guest_reads_blobs_held_in_state_across_turns_and_across_a_code_upgrade() -> Result<(), Unheard> {
+    // Catches a blocking guest whose state blobs from begin, mail, or turn.put are missing from later snapshots,
+    // dropped across a live upgrade commit, or leaked after being cleared.
+    let (mut engine, code) = engine_with_echo()?;
+    let Ok(second) = engine.put_code(ECHO_V2.to_vec()) else {
+        panic!("the echo guest second build is fit to run");
+    };
+    let begin_bytes = b"guest begin blob";
+    let mail_bytes = b"guest mail blob";
+    let put_bytes = vec![0x5a; 48];
+    let Ok(initial) = engine.put_blob(begin_bytes.to_vec()) else {
+        panic!("begin blob fits in budget");
+    };
+    engine.add_root_from::<echo::Vault>(&code, &(), &echo::VaultConfig { initial })?;
+    let Ok(publisher) = engine.publisher() else {
+        panic!("the engine hands out its publisher once");
+    };
+    engine.add_root::<Library>(&(), Shelves { publisher })?;
+    let mut harness = Harness::bare(engine)?;
+    let (vault, library) = (harness.root::<echo::Vault>(), harness.root::<Library>());
+
+    // Turn 1: read blob stored during begin() (Lives::Out::carried -> state_pins at seat).
+    let read_one = harness.ask(vault, &echo::VaultRead)?;
+    harness.settle_blocking();
+    assert_eq!(
+        harness.answer(read_one)?,
+        Answered::Yes(echo::VaultContents {
+            version: 1,
+            initial: Some(aethereal_data::Digest::of(begin_bytes)),
+            incoming: None,
+            put_blob: None,
+        }),
+        "blocking guest reads blob pinned at begin()"
+    );
+
+    // Turn 2: stash blob from mail + turn.put a new blob; queue Turn 3 behind it so pending put path runs too.
+    let incoming = harness.put(mail_bytes.to_vec())?;
+    let stash = harness.ask(vault, &echo::VaultStash { incoming, put_byte: 0x5a, put_len: 48 })?;
+    harness.settle();
+    let read_queued = harness.ask(vault, &echo::VaultRead)?;
+    harness.settle_blocking();
+    let expected_v1 = Answered::Yes(echo::VaultContents {
+        version: 1,
+        initial: Some(aethereal_data::Digest::of(begin_bytes)),
+        incoming: Some(aethereal_data::Digest::of(mail_bytes)),
+        put_blob: Some(aethereal_data::Digest::of(&put_bytes)),
+    });
+    assert_eq!(harness.answer(stash)?, expected_v1, "stash turn reads all three blobs");
+    assert_eq!(harness.answer(read_queued)?, expected_v1, "queued turn reads all three held blobs");
+
+    // Upgrade guest from v1 -> v2 while holding all three blobs, then read them again.
+    harness.tell(library, &Publish { blob: second })?;
+    harness.settle();
+    let read_v2 = harness.ask(vault, &echo::VaultRead)?;
+    harness.settle_blocking();
+    assert_eq!(
+        harness.answer(read_v2)?,
+        Answered::Yes(echo::VaultContents {
+            version: 2,
+            initial: Some(aethereal_data::Digest::of(begin_bytes)),
+            incoming: Some(aethereal_data::Digest::of(mail_bytes)),
+            put_blob: Some(aethereal_data::Digest::of(&put_bytes)),
+        }),
+        "upgraded blocking guest still reads all three held blobs"
+    );
+
+    // Clear all held blobs and verify blob count drops by all three.
+    let (held_before, _) = harness.host().engine().blobs_held();
+    let clear = harness.ask(vault, &echo::VaultClear)?;
+    harness.settle_blocking();
+    assert_eq!(
+        harness.answer(clear)?,
+        Answered::Yes(echo::VaultContents { version: 2, initial: None, incoming: None, put_blob: None })
+    );
+    harness.settle();
+    let (held_after, _) = harness.host().engine().blobs_held();
+    assert_eq!(held_before.saturating_sub(held_after), 3, "clearing releases all three blobs held by the guest");
+
+    Ok(())
+}

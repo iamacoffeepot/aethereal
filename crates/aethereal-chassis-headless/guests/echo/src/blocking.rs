@@ -3,8 +3,8 @@
 //! whether it was asked to stop, so only its host can stop it; a hasty grinder spins past the deadline its type sets.
 //! A turncoat is sync in the first build and blocking in the second, a move its host refuses (ADR-0054).
 
-use aethereal_actor::{Anywhere, BlockingTurn, Fault, Portability, Upgrade, Upgrades, actor};
-use aethereal_data::{Bound, Plain};
+use aethereal_actor::{Anywhere, BlockingTurn, Bytes, Fault, Portability, Upgrade, Upgrades, actor};
+use aethereal_data::{Bound, Digest, Plain};
 use core::hint;
 
 /// The version of the code this build is: two when built with the `echo_v2` cfg.
@@ -166,4 +166,97 @@ macro_rules! moves_when_asked {
     };
 }
 
-moves_when_asked!(Grinder, Hasty, Turncoat);
+/// Fault returned when [`Vault`]'s `turn.put` is refused.
+#[derive(Plain)]
+#[kind(name = "aether.guest.vault_put_refused")]
+pub struct VaultPutRefused;
+
+/// Configuration for [`Vault`], carrying an initial blob stored during `begin`.
+#[derive(Bound)]
+#[kind(name = "aether.guest.vault_config")]
+pub struct VaultConfig {
+    pub initial: Bytes,
+}
+
+/// Stashes a blob from mail and puts a new blob from a deterministic byte pattern inside [`Vault`].
+#[derive(Bound)]
+#[kind(name = "aether.guest.vault_stash")]
+pub struct VaultStash {
+    pub incoming: Bytes,
+    pub put_byte: u8,
+    pub put_len: u16,
+}
+
+/// Reads every blob currently stored in [`Vault`].
+#[derive(Plain)]
+#[kind(name = "aether.guest.vault_read")]
+pub struct VaultRead;
+
+/// Drops every blob stored in [`Vault`].
+#[derive(Plain)]
+#[kind(name = "aether.guest.vault_clear")]
+pub struct VaultClear;
+
+/// Digests of every blob [`Vault`] read out of its stored state, with the running guest version.
+#[derive(Debug, PartialEq, Eq, Plain)]
+#[kind(name = "aether.guest.vault_contents")]
+pub struct VaultContents {
+    pub version: u64,
+    pub initial: Option<Digest>,
+    pub incoming: Option<Digest>,
+    pub put_blob: Option<Digest>,
+}
+
+/// A blocking guest actor that retains blobs across turns and across live code upgrades.
+#[derive(Bound, Portability)]
+#[kind(name = "aether.guest.vault")]
+pub struct Vault {
+    initial: Option<Bytes>,
+    incoming: Option<Bytes>,
+    put_blob: Option<Bytes>,
+}
+
+#[actor(blocking, parent = Anywhere)]
+impl Vault {
+    fn begin(config: VaultConfig) -> Result<Self, Fault> {
+        Ok(Self { initial: Some(config.initial), incoming: None, put_blob: None })
+    }
+
+    #[request]
+    fn stash(&mut self, msg: VaultStash, turn: &mut BlockingTurn<'_, Self>) -> Result<VaultContents, Fault> {
+        let put_blob = turn
+            .put(vec![msg.put_byte; usize::from(msg.put_len)])
+            .map_err(|_| Fault::of_parts(aethereal_data::KindId::of::<VaultPutRefused>(), Vec::new()))?;
+        self.incoming = Some(msg.incoming);
+        self.put_blob = Some(put_blob);
+
+        Ok(self.snapshot_contents(turn))
+    }
+
+    #[request]
+    fn read(&mut self, _: VaultRead, turn: &mut BlockingTurn<'_, Self>) -> Result<VaultContents, Fault> {
+        Ok(self.snapshot_contents(turn))
+    }
+
+    #[request]
+    fn clear(&mut self, _: VaultClear) -> Result<VaultContents, Fault> {
+        self.initial = None;
+        self.incoming = None;
+        self.put_blob = None;
+
+        Ok(VaultContents { version: VERSION, initial: None, incoming: None, put_blob: None })
+    }
+}
+
+impl Vault {
+    fn snapshot_contents(&self, turn: &BlockingTurn<'_, Self>) -> VaultContents {
+        VaultContents {
+            version: VERSION,
+            initial: self.initial.as_ref().map(|blob| Digest::of(turn.read(blob))),
+            incoming: self.incoming.as_ref().map(|blob| Digest::of(turn.read(blob))),
+            put_blob: self.put_blob.as_ref().map(|blob| Digest::of(turn.read(blob))),
+        }
+    }
+}
+
+moves_when_asked!(Grinder, Hasty, Turncoat, Vault);
