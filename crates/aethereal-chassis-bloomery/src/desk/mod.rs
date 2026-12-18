@@ -1057,7 +1057,7 @@ impl Desk {
     fn begin(config: PinConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         let window = match config.frame {
             Frame::Main(window) => Some(window),
-            Frame::Texture(_) => None,
+            Frame::Texture(_) | Frame::Compute(_) => None,
         };
         let target = Target::of::<Interface>(config.frame);
         let ui = Screen::begin(target, config.viewport, turn)?;

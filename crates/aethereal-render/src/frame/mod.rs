@@ -17,13 +17,25 @@ use crate::texture::{TextureFormat, TextureId};
 use aethereal_data::{ActorId, Plain, Str};
 use aethereal_window::WindowId;
 
-/// A frame, as a placement joins its passes: a window's main frame, whichever frame it is at each `Render`, or a frame
-/// that ends on a texture, by its id.
+/// A frame, as a placement or dispatch joins its passes: a window's main frame, whichever frame it is at each
+/// `Render`, a frame that ends on a texture, or a compute-only frame, by its id.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Plain)]
 #[kind(name = "aether.render.frame")]
 pub enum Frame {
     Main(WindowId),
     Texture(FrameId),
+    Compute(FrameId),
+}
+
+impl Frame {
+    /// The id of an offscreen frame (`Texture` or `Compute`), or `None` for a window's main frame.
+    #[must_use]
+    pub const fn offscreen_id(self) -> Option<u64> {
+        match self {
+            Self::Main(_) => None,
+            Self::Texture(id) | Self::Compute(id) => Some(id.id),
+        }
+    }
 }
 
 /// Asks the renderer for a frame: its passes in the order they run, over its end and `targets`, each the size of its
@@ -37,16 +49,16 @@ pub struct CreateFrame {
     pub passes: Vec<PassSpec>,
 }
 
-/// Where a frame ends: shown on a window, as its main frame, or drawn into a texture of a size and a format, which any
-/// actor handed its id binds or reads back. A texture that follows a window is the window's size, each side divided by
-/// its scale, and is made again at each size the window is drawn at, under the same id: a view of a window, which its
-/// main frame lays out (ADR-0049).
+/// Where a frame ends: shown on a window as its main frame, drawn into a texture of a size and format which any actor
+/// handed its id binds or reads back, following a window's size (ADR-0049), or running compute passes alone with no
+/// render target or window (ADR-0026).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.render.ends")]
 pub enum Ends {
     Window(WindowId),
     Texture { size: Size, format: TextureFormat },
     Follows { window: WindowId, width: Scale, height: Scale, format: TextureFormat },
+    Compute,
 }
 
 /// The size of a texture a frame ends on, in its pixels.
@@ -159,8 +171,8 @@ pub enum Does {
     /// pass wrote it, and from black when none did.
     Effect { program: ProgramId, reads: Vec<Target>, into: Target, bindings: Vec<Bind> },
     /// The dispatches that join it run, and it draws into nothing: what they write is read by the passes after it in
-    /// the same `Render`, and by those before it as written at the last (ADR-0026). It is never a frame's last pass,
-    /// as the last writes the frame's end.
+    /// the same `Render`, and by those before it as written at the last (ADR-0026). In a frame that ends on a window
+    /// or texture it is never the last pass; in an [`Ends::Compute`] frame every pass is `Compute`.
     Compute,
 }
 
@@ -210,7 +222,7 @@ impl FrameId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.render.framed")]
 pub enum Framed {
-    /// A window's main frame.
+    /// A window's main frame or a compute-only frame (`Ends::Compute`).
     Made(FrameId),
     /// A frame that ends on a texture, and the texture: an ordinary one, which a placement or an effect binds and
     /// which is read back.
@@ -238,6 +250,8 @@ pub enum FrameRefused {
     Repeated { pass: u32 },
     /// Its last pass does not write its end.
     Unended,
+    /// A compute-only frame (`Ends::Compute`) declared render targets, which have no end size to scale from.
+    Targets,
     /// The pass at `pass` was refused.
     Pass { pass: u32, why: PassRefused },
 }
@@ -274,6 +288,8 @@ pub enum PassRefused {
     Shape,
     /// What it binds besides is not what the effect binds.
     Bindings { why: JoinRefused },
+    /// A compute-only frame (`Ends::Compute`) included a draw or effect pass.
+    ComputeOnly,
 }
 
 impl TargetSpec {

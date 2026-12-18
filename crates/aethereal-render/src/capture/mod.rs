@@ -288,7 +288,8 @@ pub const fn unread(why: ReadRefused) -> &'static str {
         | ReadRefused::Frame
         | ReadRefused::Target
         | ReadRefused::Multisampled
-        | ReadRefused::Outside => "the renderer read back something other than a frame",
+        | ReadRefused::Outside
+        | ReadRefused::Range => "the renderer read back something other than a frame",
     }
 }
 

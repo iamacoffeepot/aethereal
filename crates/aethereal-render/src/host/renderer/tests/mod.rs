@@ -2,6 +2,7 @@
 //! does.
 
 mod areas;
+mod compute_headless;
 mod keys;
 pub(super) mod lists;
 mod once;
@@ -116,7 +117,7 @@ fn kept_for(device: &wgpu::Device, windows: &[WindowId]) -> Kept {
     let windowed = windows
         .iter()
         .map(|window| {
-            let ends = (End::Window(*window), format);
+            let ends = (End::Window(*window), Some(format));
             let Ok(own) = Walk::new(device, CreateFrame::own(*window), ends, Size::PIXEL, effectless) else {
                 panic!("the renderer's own frame is made");
             };

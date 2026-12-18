@@ -132,7 +132,7 @@ impl Dispatches for Kept {
         let passes = match frame {
             Frame::Main(window) if window == self::window(0) => [PassName::of::<Compute>(), PassName::of::<Settle>()],
             Frame::Texture(MAP | INSET) => [PassName::of::<Compute>(); 2],
-            Frame::Main(_) | Frame::Texture(_) => return Err(DispatchRefused::Frame),
+            Frame::Main(_) | Frame::Texture(_) | Frame::Compute(_) => return Err(DispatchRefused::Frame),
         };
         if !passes.contains(&pass) {
             return Err(DispatchRefused::Pass);

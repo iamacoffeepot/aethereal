@@ -474,7 +474,7 @@ impl VoidBackdrop {
                 height: Scale::Quarter,
                 format: TextureFormat::Rgba16Float,
             },
-            Frame::Texture(_) => Ends::Texture {
+            Frame::Texture(_) | Frame::Compute(_) => Ends::Texture {
                 size: Size {
                     width: (self.viewport.frame_width / 4).max(1),
                     height: (self.viewport.frame_height / 4).max(1),

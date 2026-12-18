@@ -102,8 +102,9 @@ impl Windowed {
     /// Why the renderer's own main frame of it was refused.
     pub(super) fn new(device: &wgpu::Device, window: WindowId, format: ColourFormat) -> Result<Self, FrameRefused> {
         // Made again at the first frame's size, as for each frame of a new size.
-        let own = Walk::new(device, CreateFrame::own(window), (End::Window(window), format), Size::PIXEL, effectless)
-            .map_err(|(pass, why)| FrameRefused::Pass { pass, why })?;
+        let own =
+            Walk::new(device, CreateFrame::own(window), (End::Window(window), Some(format)), Size::PIXEL, effectless)
+                .map_err(|(pass, why)| FrameRefused::Pass { pass, why })?;
 
         Ok(Self {
             window,
@@ -428,7 +429,7 @@ impl Kept {
     pub(super) fn may_make(&self, ends: Ends, by: ActorId) -> Result<(), FrameRefused> {
         match ends {
             Ends::Window(window) => frame::may_replace(self.owner(window), by),
-            Ends::Texture { .. } | Ends::Follows { .. } => Ok(()),
+            Ends::Texture { .. } | Ends::Follows { .. } | Ends::Compute => Ok(()),
         }
     }
 
@@ -444,16 +445,19 @@ impl Kept {
         let (end, format, size) = match create.ends {
             Ends::Window(window) => {
                 let format = self.windowed(window).ok_or(FrameRefused::Window)?.format;
-                (End::Window(window), format, Size::PIXEL)
+                (End::Window(window), Some(format), Size::PIXEL)
             }
-            Ends::Texture { size, format } => (self.end_of(device, id, size, format, maker), format.colour(), size),
+            Ends::Texture { size, format } => {
+                (self.end_of(device, id, size, format, maker), Some(format.colour()), size)
+            }
             // Made at one pixel and fitted at the first `Render` that draws its window, as a main frame is.
             Ends::Follows { format, .. } => {
-                (self.end_of(device, id, Size::PIXEL, format, maker), format.colour(), Size::PIXEL)
+                (self.end_of(device, id, Size::PIXEL, format, maker), Some(format.colour()), Size::PIXEL)
             }
+            Ends::Compute => (End::Compute, None, Size::PIXEL),
         };
         let texture = match end {
-            End::Window(_) => None,
+            End::Window(_) | End::Compute => None,
             End::Texture { texture, .. } => Some(texture),
         };
         self.sampled(device, create.passes.iter().flat_map(|pass| pass.does.bindings()));
@@ -488,10 +492,9 @@ impl Kept {
         Ok(framed)
     }
 
-    /// Orders the frames that end on textures to run each after the frames it reads.
+    /// Orders offscreen frames (`Texture` and `Compute`) to run each after the frames it reads.
     pub(super) fn reorder(&mut self) {
-        let frames: Vec<u64> =
-            self.frames.iter().filter(|(_, walk)| walk.texture().is_some()).map(|(id, _)| id).collect();
+        let frames: Vec<u64> = self.frames.iter().filter(|(_, walk)| walk.is_offscreen()).map(|(id, _)| id).collect();
         let reads = self.reads();
         self.order = frame::ordered(&frames, &reads);
         let writers: Vec<(u64, Frame, u64)> = self
@@ -633,6 +636,7 @@ pub(super) fn main_of<'a>(windowed: &'a Windowed, frames: &'a Weighed<Walk>) -> 
 pub(super) fn walk_in<'a>(windows: &'a [Windowed], frames: &'a Weighed<Walk>, frame: Frame) -> Option<&'a Walk> {
     match frame {
         Frame::Main(window) => windows.iter().find(|windowed| windowed.window == window).map(|w| main_of(w, frames)),
-        Frame::Texture(id) => frames.get(id.id),
+        Frame::Texture(id) => frames.get(id.id).filter(|walk| walk.texture().is_some()),
+        Frame::Compute(id) => frames.get(id.id).filter(|walk| walk.is_compute()),
     }
 }

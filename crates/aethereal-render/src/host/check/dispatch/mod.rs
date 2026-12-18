@@ -54,11 +54,11 @@ impl Use {
             (Access::Write, Access::Read) => (other, self),
             (Access::Read, Access::Read) | (Access::Write, Access::Write) => return None,
         };
-        let (Frame::Texture(reader), Frame::Texture(writer)) = (reader.frame, writer.frame) else {
+        let (Some(reader), Some(writer)) = (reader.frame.offscreen_id(), writer.frame.offscreen_id()) else {
             return None;
         };
 
-        (reader != writer).then_some((reader.id, writer.id))
+        (reader != writer).then_some((reader, writer))
     }
 
     /// Whether the two run in one pass of one frame.
@@ -185,7 +185,7 @@ fn grid(
 /// it is in no order with writes.
 fn check_order(join: &Dispatch, accessed: &[(StorageId, Access)], kept: &impl Finds) -> Result<(), DispatchRefused> {
     let mut reads = kept.reads();
-    if let Frame::Texture(reader) = join.frame {
+    if let Some(reader) = join.frame.offscreen_id() {
         for bind in &join.bindings {
             let Resource::Texture(texture) = bind.to else {
                 continue;
@@ -193,10 +193,10 @@ fn check_order(join: &Dispatch, accessed: &[(StorageId, Access)], kept: &impl Fi
             let Some(read) = kept.drawn_by(texture) else {
                 continue;
             };
-            if frame::reaches(&reads, read, reader.id) {
+            if frame::reaches(&reads, read, reader) {
                 return Err(DispatchRefused::Round);
             }
-            reads.push((reader.id, read));
+            reads.push((reader, read));
         }
     }
     let uses: Vec<(Use, Use)> = accessed
@@ -254,11 +254,9 @@ pub fn unordered(writers: &[(u64, Frame, u64)], reads: &[(u64, u64)]) -> Vec<u64
 /// frame, which runs after every such frame, or two that end on textures one of which reads the other, through
 /// frames between or at once, as `reads` holds.
 fn ordered(one: Frame, other: Frame, reads: &[(u64, u64)]) -> bool {
-    match (one, other) {
-        (Frame::Texture(one), Frame::Texture(other)) => {
-            frame::reaches(reads, one.id, other.id) || frame::reaches(reads, other.id, one.id)
-        }
-        (Frame::Main(one), Frame::Main(other)) => one == other,
-        (Frame::Main(_), Frame::Texture(_)) | (Frame::Texture(_), Frame::Main(_)) => true,
+    match (one.offscreen_id(), other.offscreen_id()) {
+        (Some(one), Some(other)) => frame::reaches(reads, one, other) || frame::reaches(reads, other, one),
+        (None, None) => one == other,
+        (None, Some(_)) | (Some(_), None) => true,
     }
 }

@@ -641,6 +641,13 @@ impl FrameBuilder {
         Self { ends, targets: Vec::new(), passes: Vec::new() }
     }
 
+    /// A compute-only frame (`Ends::Compute`) with no render target or window, finished with
+    /// [`finish_compute`](Self::finish_compute).
+    #[must_use]
+    pub const fn compute_only() -> Self {
+        Self::on(Ends::Compute)
+    }
+
     /// A pass, `P`, the placements that join it drawing into a new target of `K` at the scale `S` holding `N` samples
     /// of each pixel, cleared, using depth as `depth` says, and reading `reads`, targets earlier passes returned, in
     /// order. Answers the target, and with [`depth::Write`] the depth it wrote, of the same scale and samples.
@@ -678,8 +685,8 @@ impl FrameBuilder {
     }
 
     /// A compute pass, `P`, which runs every dispatch that joins it and draws into nothing: what they write is read by
-    /// the passes after it in the same `Render` (ADR-0026). It is never the frame's last, as [`finish`](Self::finish)
-    /// takes the pass that writes the end.
+    /// the passes after it in the same `Render` (ADR-0026). Finish a compute-only frame with
+    /// [`finish_compute`](Self::finish_compute) and a drawn frame with [`finish`](Self::finish).
     pub fn compute<P: Pass>(&mut self, _: P) {
         self.add::<P>(Does::Compute);
     }
@@ -712,6 +719,35 @@ impl FrameBuilder {
             let repeated = self.passes[..at as usize].iter().any(|before| before.repeats(pass));
             if repeated {
                 return Err(FrameRefused::Repeated { pass: at });
+            }
+        }
+
+        Ok(CreateFrame { ends: self.ends, targets: self.targets, passes: self.passes })
+    }
+
+    /// Finishes a compute-only frame (`Ends::Compute`), refusing empty frames, targets, non-compute passes, or
+    /// repeated pass types at once before sending.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FrameRefused::Empty`], [`FrameRefused::Targets`], [`FrameRefused::Unended`],
+    /// [`FrameRefused::Repeated`], or [`FrameRefused::Pass`] with [`super::PassRefused::ComputeOnly`].
+    pub fn finish_compute(self) -> Result<CreateFrame, FrameRefused> {
+        if self.ends != Ends::Compute {
+            return Err(FrameRefused::Unended);
+        }
+        if self.passes.is_empty() {
+            return Err(FrameRefused::Empty);
+        }
+        if !self.targets.is_empty() {
+            return Err(FrameRefused::Targets);
+        }
+        for (pass, at) in self.passes.iter().zip(0..) {
+            if self.passes[..at as usize].iter().any(|before| before.repeats(pass)) {
+                return Err(FrameRefused::Repeated { pass: at });
+            }
+            if !matches!(pass.does, Does::Compute) {
+                return Err(FrameRefused::Pass { pass: at, why: super::PassRefused::ComputeOnly });
             }
         }
 

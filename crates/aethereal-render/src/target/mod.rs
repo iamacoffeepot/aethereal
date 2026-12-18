@@ -164,6 +164,7 @@ const fn unread(why: ReadRefused) -> &'static str {
         | ReadRefused::Unshown
         | ReadRefused::Window
         | ReadRefused::Format
-        | ReadRefused::Uncopied => "the renderer read back something other than a target",
+        | ReadRefused::Uncopied
+        | ReadRefused::Range => "the renderer read back something other than a target",
     }
 }

@@ -275,7 +275,7 @@ impl Recorded {
     pub fn group(&self, frame: Frame) -> &wgpu::BindGroup {
         let probed = match frame {
             Frame::Main(window) => self.frames.iter().find(|(framed, _)| framed.probes.window == window),
-            Frame::Texture(_) => None,
+            Frame::Texture(_) | Frame::Compute(_) => None,
         };
 
         probed.map_or(&self.unprobed, |(_, group)| group)
@@ -297,7 +297,7 @@ impl Picking {
     pub fn enter(&mut self, frame: Frame) {
         let probed = match frame {
             Frame::Main(window) => self.frames.iter().position(|framed| framed.probes.window == window),
-            Frame::Texture(_) => None,
+            Frame::Texture(_) | Frame::Compute(_) => None,
         };
         self.at = probed.map_or(At::Unprobed, At::Probed);
     }

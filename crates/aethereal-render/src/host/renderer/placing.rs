@@ -367,7 +367,7 @@ impl Kept {
     pub(super) fn roots(&self, frame: Frame) -> Vec<ActorId> {
         match frame {
             Frame::Main(_) => self.lists.roots().to_vec(),
-            Frame::Texture(texture) => self.frames.maker(texture.id).into_iter().collect(),
+            Frame::Texture(id) | Frame::Compute(id) => self.frames.maker(id.id).into_iter().collect(),
         }
     }
 
@@ -470,6 +470,7 @@ impl Finds for Kept {
             Frame::Texture(id) => {
                 self.frames.get(id.id).filter(|walk| walk.texture().is_some()).ok_or(JoinRefused::Frame)?
             }
+            Frame::Compute(id) => self.frames.get(id.id).filter(|walk| walk.is_compute()).ok_or(JoinRefused::Frame)?,
         };
 
         walk.fits(pass).ok_or(JoinRefused::Pass)
@@ -498,17 +499,14 @@ impl Finds for Kept {
         let textures = joined
             .chain(dispatched)
             .chain(bound)
-            .filter_map(|(frame, textures)| match frame {
-                Frame::Texture(frame) => Some((frame.id, textures)),
-                Frame::Main(_) => None,
-            })
+            .filter_map(|(frame, textures)| frame.offscreen_id().map(|id| (id, textures)))
             .flat_map(|(frame, textures)| textures.iter().map(move |texture| (frame, *texture)))
             .filter_map(|(frame, texture)| Some((frame, self.drawn_by(TextureId { id: texture })?)));
-        // Only a use in a frame that ends on a texture makes a pair, and only a read with a write: each storage's
-        // readers and writers there are paired, not every use with every other, which a storage bound by every
-        // placement of a window's frame would make millions of.
+        // Only a use in an offscreen frame makes a pair, and only a read with a write: each storage's readers and
+        // writers there are paired, not every use with every other, which a storage bound by every placement of a
+        // window's frame would make millions of.
         let mut uses: HashMap<u64, (Vec<Use>, Vec<Use>)> = HashMap::new();
-        for (storage, used) in self.storage_uses().filter(|(_, used)| matches!(used.frame, Frame::Texture(_))) {
+        for (storage, used) in self.storage_uses().filter(|(_, used)| used.frame.offscreen_id().is_some()) {
             let (readers, writers) = uses.entry(storage).or_default();
             match used.access {
                 Access::Read => readers.push(used),
@@ -593,6 +591,9 @@ impl Dispatches for Kept {
             Frame::Main(window) => self.main(window).ok_or(DispatchRefused::Frame)?,
             Frame::Texture(id) => {
                 self.frames.get(id.id).filter(|walk| walk.texture().is_some()).ok_or(DispatchRefused::Frame)?
+            }
+            Frame::Compute(id) => {
+                self.frames.get(id.id).filter(|walk| walk.is_compute()).ok_or(DispatchRefused::Frame)?
             }
         };
         if !walk.computes(pass) {
