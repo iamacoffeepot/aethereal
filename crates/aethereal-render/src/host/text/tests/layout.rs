@@ -178,3 +178,79 @@ fn break_word_wraps_at_spaces_and_breaks_unbroken_tokens_within_width() {
     let whole = lay_out(&sans, NO_FALLBACKS, size, &runs, (Wrap::At { width }, Align::Left));
     assert!(whole.width > width, "Wrap::At keeps the unbroken token whole");
 }
+
+#[test]
+fn ellipsis_truncates_overflow_and_multiline_to_one_bounded_line() {
+    let (sans, _) = faces();
+    let size = 16.0;
+    let width = 120.0;
+    let runs = white("workspace/example/src/panels/inspector/mod.rs");
+
+    let laid = lay_out(&sans, NO_FALLBACKS, size, &runs, (Wrap::Ellipsis { width }, Align::Left));
+    let ellipsis_glyph = sans.glyph('\u{2026}').expect("sans carries horizontal ellipsis");
+    assert_eq!(laid.lines, 1);
+    assert!(laid.width <= width, "ellipsized line must fit within {width}: got {}", laid.width);
+    assert_eq!(laid.glyphs.last().map(|g| g.glyph), Some(ellipsis_glyph), "trailing glyph must be ellipsis");
+
+    // Fits unbroken when container is wide enough.
+    let wide = lay_out(&sans, NO_FALLBACKS, size, &runs, (Wrap::Ellipsis { width: 1000.0 }, Align::Left));
+    assert_eq!(wide.lines, 1);
+    assert_ne!(wide.glyphs.last().map(|g| g.glyph), Some(ellipsis_glyph), "fitting text needs no ellipsis");
+
+    // Multiline text clamps to a single line with an ellipsis even when line 1 fits.
+    let multi = lay_out(
+        &sans,
+        NO_FALLBACKS,
+        size,
+        &white("line one\nline two"),
+        (Wrap::Ellipsis { width: 400.0 }, Align::Left),
+    );
+    assert_eq!(multi.lines, 1);
+    assert_eq!(multi.glyphs.last().map(|g| g.glyph), Some(ellipsis_glyph));
+
+    // Tiny width smaller than the ellipsis emits nothing and never overflows.
+    let tiny = lay_out(&sans, NO_FALLBACKS, size, &runs, (Wrap::Ellipsis { width: 1.0 }, Align::Left));
+    assert_eq!(tiny.lines, 1);
+    assert!(tiny.glyphs.is_empty());
+    assert_eq!(tiny.width, 0.0);
+}
+
+#[test]
+fn middle_ellipsis_preserves_prefix_and_suffix_within_width() {
+    use crate::text::{Font as TextFont, shape};
+    let (sans, _) = faces();
+    let size = 16.0;
+    let width = 180.0;
+    let runs = white("Read workspace/example/src/panels/inspector/mod.rs");
+
+    let laid = lay_out(&sans, NO_FALLBACKS, size, &runs, (Wrap::MiddleEllipsis { width }, Align::Left));
+    let ellipsis_glyph = sans.glyph('\u{2026}').expect("sans carries horizontal ellipsis");
+    let first_glyph = sans.glyph('R').expect("R glyph");
+    let last_glyph = sans.glyph('s').expect("s glyph");
+
+    assert_eq!(laid.lines, 1);
+    assert!(laid.width <= width, "middle-ellipsized line must fit within {width}: got {}", laid.width);
+    assert_eq!(laid.glyphs.first().map(|g| g.glyph), Some(first_glyph), "prefix start preserved");
+    assert_eq!(laid.glyphs.last().map(|g| g.glyph), Some(last_glyph), "suffix end preserved");
+    let ellipsis_pos = laid.glyphs.iter().position(|g| g.glyph == ellipsis_glyph).expect("ellipsis present in middle");
+    assert!(ellipsis_pos > 0 && ellipsis_pos + 1 < laid.glyphs.len(), "ellipsis sits between prefix and suffix");
+
+    // Shaped::measure matches lay_out width/lines identically across every Wrap variant.
+    let shaped = shape(&super::alone(&sans, NO_FALLBACKS), TextFont::Sans, size, &runs).expect("shaped");
+    for wrap in [
+        Wrap::None,
+        Wrap::At { width },
+        Wrap::BreakWord { width },
+        Wrap::Ellipsis { width },
+        Wrap::MiddleEllipsis { width },
+    ] {
+        let measured = shaped.measure(wrap);
+        let laid = shaped.lay_out(&runs, wrap, Align::Left);
+        assert_eq!(measured.lines, laid.lines, "line count mismatch for {wrap:?}");
+        assert!(
+            (measured.width - laid.width).abs() < 0.01,
+            "width mismatch for {wrap:?}: {measured:?} vs {}",
+            laid.width
+        );
+    }
+}

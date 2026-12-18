@@ -56,6 +56,10 @@ pub enum Flow {
     BreakWord,
     /// Only where it breaks them: as wide as its widest line, as code is.
     Unbroken,
+    /// Keeps text on a single line within its box, truncating the trailing end with `…` when it overflows.
+    Ellipsis,
+    /// Keeps text on a single line within its box, truncating the middle with `…` (`prefix…suffix`) when it overflows.
+    MiddleEllipsis,
 }
 
 /// Where the pointer stands with a text's links: which it is over, and which a press held began on.
@@ -153,10 +157,7 @@ fn numbered_of(colour: Colour) -> u32 {
 /// How far a text's lines are set in from its box's left: its widest line, `set` wide or its wrap's width, aligned in
 /// `width` as `style` says.
 fn shift(style: &Style, width: f32, set: f32, wrap: Wrap) -> f32 {
-    let set = match wrap {
-        Wrap::None => set,
-        Wrap::At { width } | Wrap::BreakWord { width } => width,
-    };
+    let set = wrap.width().unwrap_or(set);
     match style.text_align {
         Align::Left => 0.0,
         Align::Centre => (width - set) / 2.0,

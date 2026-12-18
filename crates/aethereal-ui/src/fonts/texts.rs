@@ -13,7 +13,7 @@
 use super::Asked;
 use super::Fonts;
 use crate::tree::{KeyPath, Relaid, Segment};
-use aethereal_render::text::{Font, Measured, Run, Unheld, Wrap, measure};
+use aethereal_render::text::{Font, Measured, Run, Shaped, Unheld, Wrap, measure, same_shaping, shape};
 use core::ops::Bound;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -50,6 +50,7 @@ struct Measures {
     font: Font,
     size: f32,
     runs: Vec<Run>,
+    shaped: Shaped,
     wraps: Vec<(Wrap, Measured)>,
     held: Held,
 }
@@ -64,11 +65,11 @@ enum Held {
 }
 
 impl Measures {
-    /// Whether it is `runs` in `font` at `size`.
+    /// Whether it shapes identically to `runs` in `font` at `size`, ignoring run colours.
     fn is(&self, font: Font, size: f32, runs: &[Run]) -> bool {
         let font = self.font == font;
         let size = self.size.to_bits() == size.to_bits();
-        let runs = self.runs == runs;
+        let runs = same_shaping(&self.runs, runs);
 
         font && size && runs
     }
@@ -146,11 +147,13 @@ impl Texts {
         let Some(kept) = self.by.get_mut(path) else {
             return measure(fonts, font, size, runs, wrap);
         };
-        let found = kept.iter().position(|entry| entry.is(font, size, runs));
-        let at = found.unwrap_or_else(|| {
-            kept.push(Measures { font, size, runs: runs.to_vec(), wraps: Vec::new(), held });
+        let at = if let Some(found) = kept.iter().position(|entry| entry.is(font, size, runs)) {
+            found
+        } else {
+            let shaped = shape(fonts, font, size, runs)?;
+            kept.push(Measures { font, size, runs: runs.to_vec(), shaped, wraps: Vec::new(), held });
             kept.len() - 1
-        });
+        };
         let entry = &mut kept[at];
         let laid = entry.held == Held::Laid;
         if !laid {
@@ -163,7 +166,7 @@ impl Texts {
         if let Some(measured) = entry.at(wrap) {
             return Ok(measured);
         }
-        let measured = measure(fonts, font, size, runs, wrap)?;
+        let measured = entry.shaped.measure(wrap);
         entry.keep(wrap, measured);
 
         Ok(measured)
@@ -235,6 +238,7 @@ mod tests {
             font: Font::Sans,
             size: 14.0,
             runs: vec![Run::new(text!("hi"), Colour::WHITE)],
+            shaped: Shaped::default(),
             wraps: Vec::new(),
             held,
         });
@@ -332,5 +336,21 @@ mod tests {
         texts.begin(2.0);
         assert!(texts.by.is_empty());
         assert!(texts.drawn.is_empty());
+    }
+
+    #[test]
+    fn measures_entry_matches_runs_regardless_of_colour() {
+        let entry = Measures {
+            font: Font::Sans,
+            size: 14.0,
+            runs: vec![Run::new(text!("hover me"), Colour::WHITE)],
+            shaped: Shaped::default(),
+            wraps: Vec::new(),
+            held: Held::Laid,
+        };
+        let recoloured = [Run::new(text!("hover me"), Colour::opaque(0.9, 0.2, 0.3))];
+        let bolded = [Run::new(text!("hover me"), Colour::WHITE).bold()];
+        assert!(entry.is(Font::Sans, 14.0, &recoloured), "colour-only changes must reuse cached shaping");
+        assert!(!entry.is(Font::Sans, 14.0, &bolded), "weight changes must not match cached shaping");
     }
 }

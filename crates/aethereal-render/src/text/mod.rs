@@ -25,7 +25,7 @@ pub use atlas::{
 };
 pub use carets::{CaretLine, Carets, Ends, Stop, carets};
 pub use faces::{Face, Faces, Unheld};
-pub use layout::{Laid, LaidGlyph, Which, lay_out};
+pub use layout::{Laid, LaidGlyph, Shaped, Which, lay_out, shape};
 pub use measure::{Measured, measure};
 
 /// Asks the renderer for a font made from `source`, a character it lacks looked for in each of `fallbacks` in turn,
@@ -242,6 +242,19 @@ impl Run {
 
         Face { font, weight: self.weight, slant: self.slant }.resolved()
     }
+
+    /// Whether `self` and `other` shape identically (same text, font, weight, and slant), ignoring colour.
+    #[must_use]
+    pub fn same_shaping(&self, other: &Self) -> bool {
+        self.text == other.text && self.font == other.font && self.weight == other.weight && self.slant == other.slant
+    }
+}
+
+/// Whether two slices of [`Run`] shape identically (same text, font, weight, and slant for every run), ignoring
+/// colour.
+#[must_use]
+pub fn same_shaping(one: &[Run], other: &[Run]) -> bool {
+    one.len() == other.len() && one.iter().zip(other).all(|(left, right)| left.same_shaping(right))
 }
 
 /// A colour in linear light, as the renderer's colours are, with its alpha: each from 0 to 1.
@@ -277,7 +290,7 @@ impl Colour {
     }
 }
 
-/// How a text's lines are broken.
+/// How a text's lines are broken or truncated.
 #[derive(Debug, Clone, Copy, PartialEq, Plain)]
 #[kind(name = "aether.render.wrap_text")]
 pub enum Wrap {
@@ -287,19 +300,57 @@ pub enum Wrap {
     At { width: f32 },
     /// Like [`At`](Self::At), and breaks inside a word wider than `width` so no line overflows it.
     BreakWord { width: f32 },
+    /// Keeps text on a single line within `width` pixels, truncating the trailing end with `…` when it overflows.
+    Ellipsis { width: f32 },
+    /// Keeps text on a single line within `width` pixels, truncating the middle with `…` (`prefix…suffix`) when it
+    /// overflows so both start and end remain readable.
+    MiddleEllipsis { width: f32 },
 }
 
 impl Wrap {
-    /// Whether `self` and `other` break lines identically, comparing wrap widths bit-for-bit.
+    /// The constraining width in pixels, when wrapping or truncating to a width.
+    #[must_use]
+    pub const fn width(self) -> Option<f32> {
+        match self {
+            Self::None => None,
+            Self::At { width }
+            | Self::BreakWord { width }
+            | Self::Ellipsis { width }
+            | Self::MiddleEllipsis { width } => Some(width),
+        }
+    }
+
+    /// Whether `self` and `other` are the same wrapping mode with bit-identical width.
     #[must_use]
     pub const fn same(self, other: Self) -> bool {
         match (self, other) {
             (Self::None, Self::None) => true,
             (Self::At { width: one }, Self::At { width: other })
-            | (Self::BreakWord { width: one }, Self::BreakWord { width: other }) => one.to_bits() == other.to_bits(),
-            (Self::None, Self::At { .. } | Self::BreakWord { .. })
-            | (Self::At { .. }, Self::None | Self::BreakWord { .. })
-            | (Self::BreakWord { .. }, Self::None | Self::At { .. }) => false,
+            | (Self::BreakWord { width: one }, Self::BreakWord { width: other })
+            | (Self::Ellipsis { width: one }, Self::Ellipsis { width: other })
+            | (Self::MiddleEllipsis { width: one }, Self::MiddleEllipsis { width: other }) => {
+                one.to_bits() == other.to_bits()
+            }
+            (
+                Self::None,
+                Self::At { .. } | Self::BreakWord { .. } | Self::Ellipsis { .. } | Self::MiddleEllipsis { .. },
+            )
+            | (
+                Self::At { .. },
+                Self::None | Self::BreakWord { .. } | Self::Ellipsis { .. } | Self::MiddleEllipsis { .. },
+            )
+            | (
+                Self::BreakWord { .. },
+                Self::None | Self::At { .. } | Self::Ellipsis { .. } | Self::MiddleEllipsis { .. },
+            )
+            | (
+                Self::Ellipsis { .. },
+                Self::None | Self::At { .. } | Self::BreakWord { .. } | Self::MiddleEllipsis { .. },
+            )
+            | (
+                Self::MiddleEllipsis { .. },
+                Self::None | Self::At { .. } | Self::BreakWord { .. } | Self::Ellipsis { .. },
+            ) => false,
         }
     }
 }

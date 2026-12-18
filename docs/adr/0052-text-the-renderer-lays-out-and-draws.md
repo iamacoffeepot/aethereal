@@ -32,7 +32,8 @@ A program that lays out around its text, as a widget library lays out a screen i
 ```
 program ── CreateFont { source, fallbacks } ──────────────────────> render root ── Made<FontId>
 program ── ReadMetrics { face } ───────────────────────────────────> render root ── FontMetrics { own, fallbacks }: blobs
-program: text::measure(faces, font, size, runs, wrap) ───────────> Measured { width, height, lines }, in its own turn
+program: text::shape(faces, font, size, runs) ───────────────────> Shaped (cached across widths & colour-only writes)
+program: shaped.measure(wrap) / text::measure(…) ────────────────> Measured { width, height, lines }, zero glyph alloc
 program ── CreateText { font, size, runs, wrap, align, outline } ──> render root ── Made<TextId>
 program ── PlaceText { text, at, layer, opacity, joins } ─────────> render root ── Made<PlacementId>
 program ── DrawList { frame, pass, [panel, line_1, line_2, cursor] } ─> drawn in that order
@@ -46,7 +47,7 @@ CreateText {
     font: Font,          // Font::Sans, Font::Mono, or Font::Math, the renderer's own, or Font::Made(FontId)
     size: f32,           // the em size, in the pixels of the frames it is drawn in
     runs: Vec<Run>,      // the text, a colour and a face for each part
-    wrap: Wrap,          // Wrap::None, or Wrap::At { width }: lines broken at spaces to fit width pixels
+    wrap: Wrap,          // Wrap::None, At { width }, BreakWord { width }, Ellipsis { width }, or MiddleEllipsis { width }
     align: Align,        // Left, Centre, Right: each line within the widest line, or within the wrap width
     outline: Outline,    // Outline::None, or Outline::Of { width, colour }: a rim around each glyph, width in pixels
 } -> Made<TextId> | Refused

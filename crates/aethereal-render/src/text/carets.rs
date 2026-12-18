@@ -4,7 +4,7 @@
 //! caret, its selection, and a press stand in its own turn, to the pixel the text is drawn at.
 
 use super::faces::{Faces, Unheld};
-use super::layout::{Setting, broken, setting};
+use super::layout::{Shaped, TruncatedLine, broken, setting};
 use super::{Font, Run, Wrap};
 
 /// A text laid out for its carets: each line as it is drawn, top to bottom, of which there is always at least one, and
@@ -56,8 +56,54 @@ pub struct Stop {
 ///
 /// [`Unheld`], naming the first face, the text's own or a run's, whose metrics `faces` does not hold.
 pub fn carets<F: Faces>(faces: &F, font: Font, size: f32, runs: &[Run], wrap: Wrap) -> Result<Carets, Unheld> {
-    let Setting { sets, lines: hard_lines, starts, line_height, .. } = setting(faces, font, size, runs)?;
+    let shaped = setting(faces, font, size, runs)?;
     let text: String = runs.iter().map(|run| run.text.as_str()).collect();
+    if let Wrap::Ellipsis { width } | Wrap::MiddleEllipsis { width } = wrap {
+        let middle = matches!(wrap, Wrap::MiddleEllipsis { .. });
+        let truncated = shaped.truncate_line(width, middle);
+        let line_height = shaped.line_height;
+        let line = match truncated {
+            TruncatedLine::Whole { glyphs, offset, width } => {
+                let mut stops: Vec<Stop> = glyphs
+                    .clone()
+                    .map(|glyph| Stop { at: shaped.sets[glyph].source, x: shaped.starts[glyph] - offset })
+                    .collect();
+                let reach =
+                    glyphs.last().map_or(0.0, |glyph| shaped.starts[glyph] + shaped.sets[glyph].advance - offset);
+                stops.push(Stop { at: text.len(), x: reach });
+                CaretLine { start: 0, end: text.len(), ends: Ends::Hard, width, stops }
+            }
+            TruncatedLine::Ellipsized {
+                prefix,
+                prefix_offset,
+                prefix_width,
+                suffix,
+                suffix_offset,
+                show_ellipsis,
+                width,
+            } => {
+                let mut stops: Vec<Stop> = prefix
+                    .map(|glyph| Stop { at: shaped.sets[glyph].source, x: shaped.starts[glyph] - prefix_offset })
+                    .collect();
+                let suffix_base = prefix_width
+                    + if show_ellipsis {
+                        shaped.ellipsis.advance
+                    } else {
+                        0.0
+                    };
+                for glyph in suffix {
+                    stops.push(Stop {
+                        at: shaped.sets[glyph].source,
+                        x: suffix_base + shaped.starts[glyph] - suffix_offset,
+                    });
+                }
+                stops.push(Stop { at: text.len(), x: width });
+                CaretLine { start: 0, end: text.len(), ends: Ends::Hard, width, stops }
+            }
+        };
+        return Ok(Carets { lines: vec![line], line_height });
+    }
+    let Shaped { sets, lines: hard_lines, starts, line_height, .. } = shaped;
 
     let mut lines = Vec::new();
     let mut hard_start = 0;

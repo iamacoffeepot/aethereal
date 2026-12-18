@@ -88,8 +88,11 @@ pub fn fitted(
     let wrap_for = |width| match flow {
         Flow::Wraps => Wrap::At { width },
         Flow::BreakWord => Wrap::BreakWord { width },
+        Flow::Ellipsis => Wrap::Ellipsis { width },
+        Flow::MiddleEllipsis => Wrap::MiddleEllipsis { width },
         Flow::Unbroken => Wrap::None,
     };
+    let ellipsized = matches!(flow, Flow::Ellipsis | Flow::MiddleEllipsis);
     let most = match width {
         Width::Unbounded => return measured(Wrap::None).map(|unbroken| (unbroken, Wrap::None)),
         Width::Narrowest => {
@@ -99,14 +102,13 @@ pub fn fitted(
         Width::Within(most) => most.max(0.0),
     };
     let unbroken = measured(Wrap::None)?;
-    let fits = unbroken.width <= most;
+    let fits = unbroken.width <= most && (!ellipsized || unbroken.lines == 1);
     if fits {
         return Ok((unbroken, Wrap::None));
     }
     let offered = most.max(f32::MIN_POSITIVE);
     let wrapped = measured(wrap_for(offered))?;
-    let unbreakable = wrapped.width > offered;
-    let wrap = if unbreakable {
+    let wrap = if ellipsized || wrapped.width > offered {
         offered
     } else {
         wrapped.width.max(f32::MIN_POSITIVE)
@@ -175,10 +177,7 @@ impl Widget for Text {
         let Ok((measured, wrap)) = self.fitted(style, draws.measuring(), Width::Within(width)) else {
             return;
         };
-        let set = match wrap {
-            Wrap::None => measured.width,
-            Wrap::At { width } | Wrap::BreakWord { width } => width,
-        };
+        let set = wrap.width().unwrap_or(measured.width);
         let shift = match style.text_align {
             Align::Left => 0.0,
             Align::Centre => (width - set) / 2.0,
@@ -281,10 +280,7 @@ impl Widget for RopeText {
         else {
             return;
         };
-        let set = match wrap {
-            Wrap::None => measured.width,
-            Wrap::At { width } | Wrap::BreakWord { width } => width,
-        };
+        let set = wrap.width().unwrap_or(measured.width);
         let shift = match style.text_align {
             Align::Left => 0.0,
             Align::Centre => (width - set) / 2.0,
