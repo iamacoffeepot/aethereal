@@ -2,7 +2,7 @@
 //! crates, and its procedural macros) as a `WRB1` bundle Bloomery's seed lays over Sabi's sysroot
 //! (`--sabi.libraries-bundle`, ADR-0071).
 //!
-//! The crates are those reachable from `aethereal-chassis-bloomery`'s library for `wasm32-unknown-unknown`, the crate
+//! The crates are those reachable from `aethereal-bloomery-desk`'s library for `wasm32-unknown-unknown`, the crate
 //! itself left out. From a Sabi checkout it runs Sabi's `cargo xtask graph` for the graph of them, patches it to build
 //! the libraries alone, builds it with `sabi-pipe graph`, and packs what that left in the store. From a graph already
 //! built it packs alone, reading the graph, the pipe's log, and the store, so packing runs nothing.
@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 /// The manifest whose library's graph is packed, from the workspace's root.
-const MANIFEST: &str = "crates/aethereal-chassis-bloomery/Cargo.toml";
+const MANIFEST: &str = "crates/aethereal-chassis-bloomery/guests/desk/Cargo.toml";
 
 /// The target the libraries are compiled for: the one Bloomery's builds link for.
 const TARGET: &str = "wasm32-unknown-unknown";

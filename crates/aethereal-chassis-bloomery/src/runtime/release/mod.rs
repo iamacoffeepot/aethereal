@@ -62,7 +62,8 @@ pub const fn embedded_source_pack() -> Option<&'static [u8]> {
 pub const fn bundled_shell_wasm() -> Option<&'static [u8]> {
     #[cfg(feature = "bundled")]
     {
-        Some(include_bytes!(env!("AETHEREAL_BLOOMERY_WASM")))
+        use aethereal_ui::DefaultPin;
+        Some(aethereal_bloomery_desk::Desk::WASM)
     }
     #[cfg(not(feature = "bundled"))]
     {

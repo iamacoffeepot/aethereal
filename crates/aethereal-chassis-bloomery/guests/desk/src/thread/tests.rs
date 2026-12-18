@@ -1,5 +1,5 @@
 use super::{ChatMessage, ChatRole, Moment, Thread};
-use crate::desk::tool_group::{Reported, ToolGroup, ToolStatus};
+use crate::tool_group::{Reported, ToolGroup, ToolStatus};
 use aethereal_data::{Str, text};
 
 /// The wall-clock second every message in these tests is recorded at.

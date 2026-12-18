@@ -1,11 +1,16 @@
 //! The desk driven as a person drives it from the keyboard: its line typed into and entered, each key delivered
 //! through the first keys its screen declares, its own, as the window delivers a key that reaches them.
 
-use super::styles::HERO_STAMP;
-use super::{Activity, DeskNode, Placement, Visibility};
+mod marks;
+mod pins;
+mod stress;
+
 use crate::Desk;
 use crate::tests::{Bench, desk_of, pin_desk, program, run, void_of, window_of};
 use aethereal_actor::ActorRef;
+use aethereal_bloomery_desk::styles::HERO_STAMP;
+use aethereal_bloomery_desk::tool_group::ToolCall;
+use aethereal_bloomery_desk::{Activity, DeskNode, Placement, Visibility};
 use aethereal_bloomery_llm::SessionId;
 use aethereal_bloomery_views::{DeskId, DeskSession};
 use aethereal_data::{Str, text};
@@ -328,9 +333,9 @@ fn a_capture_whose_frame_comes_late_still_attaches_its_screenshot() -> Result<()
 fn the_thinking_row_shows_compact_while_nothing_has_come_back_and_gives_way_to_the_reply() -> Result<(), Unheard> {
     // Catches the thinking indicator laid out too small to read or as oversized as the loud pill it replaced, an empty
     // reply bubble opened at submit, and the thinking row left up under the reply once the agent speaks.
-    use super::styles::{THINKING_BUBBLE, THINKING_STAMP};
     use aethereal_acp::protocol::SessionUpdate;
     use aethereal_bloomery_acp::{AcpStreamEvent, StreamEvent};
+    use aethereal_bloomery_desk::styles::{THINKING_BUBBLE, THINKING_STAMP};
 
     let mut harness = program()?;
     let desk = desk_of(&mut harness)?;
@@ -367,9 +372,9 @@ fn the_thinking_row_shows_compact_while_nothing_has_come_back_and_gives_way_to_t
 #[test]
 fn pressing_a_tool_group_s_header_folds_and_opens_it_while_its_turn_runs() -> Result<(), Unheard> {
     // Catches the header's press not reaching the group it heads, as when the view raises another message's id.
-    use super::ChatRole;
     use aethereal_acp::protocol::SessionUpdate;
     use aethereal_bloomery_acp::{AcpStreamEvent, StreamEvent};
+    use aethereal_bloomery_desk::ChatRole;
     use aethereal_ui::ItemKey;
 
     let mut harness = program()?;
@@ -422,9 +427,9 @@ fn pressing_a_tool_group_s_header_folds_and_opens_it_while_its_turn_runs() -> Re
 fn a_tool_group_is_its_own_inspect_target_named_by_its_message() -> Result<(), Unheard> {
     // Catches the inspector falling through a tool group to the chat column around it, so a person can neither inspect
     // nor pin the group itself, and a target named apart from the `desk/msg_<id>` the bubbles beside it follow.
-    use super::ChatRole;
     use aethereal_acp::protocol::SessionUpdate;
     use aethereal_bloomery_acp::StreamEvent;
+    use aethereal_bloomery_desk::ChatRole;
     use aethereal_ui::ItemKey;
 
     let mut harness = program()?;
@@ -533,9 +538,9 @@ fn a_desk_hears_each_chunk_of_the_session_it_asked_for_before_that_session_opens
 fn two_desks_side_by_side_each_ask_a_session_of_their_own_and_hear_only_it() -> Result<(), Unheard> {
     // Catches desks that share a session, or hear each other's: one's chunks written into the other's reply, one's
     // tool calls grouped in the other's thread, or a permission the agent of one was refused shown as the other's.
-    use super::{ChatRole, ToolStatus};
     use aethereal_acp::protocol::SessionUpdate;
     use aethereal_bloomery_acp::{Refusal, StreamEvent};
+    use aethereal_bloomery_desk::{ChatRole, ToolStatus};
     use aethereal_ui::PinName;
 
     let mut harness = program()?;
@@ -569,9 +574,7 @@ fn two_desks_side_by_side_each_ask_a_session_of_their_own_and_hear_only_it() -> 
     let tool_statuses = |harness: &mut Harness<Bench>, desk: ActorRef<Desk>| -> Result<Vec<ToolStatus>, Unheard> {
         let state = harness.state(desk)?;
         let groups = state.thread.messages().iter().filter_map(|message| match &message.role {
-            ChatRole::Tools(group) => {
-                Some(group.calls().iter().map(super::tool_group::ToolCall::status).collect::<Vec<_>>())
-            }
+            ChatRole::Tools(group) => Some(group.calls().iter().map(ToolCall::status).collect::<Vec<_>>()),
             _ => None,
         });
 
@@ -596,9 +599,9 @@ fn two_desks_side_by_side_each_ask_a_session_of_their_own_and_hear_only_it() -> 
 fn a_call_denied_permission_shows_denied_in_its_group() -> Result<(), Unheard> {
     // Catches a refusal the stream tells of left showing the call running, or failed as the agent then reports it,
     // and a header that does not count it.
-    use super::ChatRole;
     use aethereal_acp::protocol::SessionUpdate;
     use aethereal_bloomery_acp::{Refusal, StreamEvent};
+    use aethereal_bloomery_desk::ChatRole;
 
     let mut harness = program()?;
     let desk = desk_of(&mut harness)?;
@@ -628,7 +631,7 @@ fn a_call_denied_permission_shows_denied_in_its_group() -> Result<(), Unheard> {
         return Err(Unheard::Program(String::from("the latest message is no tool group")));
     };
     let calls: Vec<_> = group.calls().iter().map(|call| (call.raw(), call.status())).collect();
-    assert_eq!(calls, [(text!("run_command"), super::ToolStatus::Denied)]);
+    assert_eq!(calls, [(text!("run_command"), aethereal_bloomery_desk::ToolStatus::Denied)]);
     assert!(
         group.title(state.now_nanos).ends_with(" · 1 tool call, 1 denied"),
         "header counts the denied call beside its duration: {}",
@@ -690,10 +693,10 @@ fn report_demo_stages(harness: &mut Harness<Bench>) -> Result<(), Unheard> {
 
 #[test]
 fn studio_v5_decluttered_header_single_row_deck_and_flush_composer() -> Result<(), Unheard> {
-    use super::styles::{
+    use aethereal_bloomery_desk::styles::{
         SIDEBAR_WIDTH_PIXELS, STAGE_LENS_STRIP_HEIGHT_PIXELS, STAGE_WELL_PADDING, TITLEBAR_HEIGHT_PIXELS,
     };
-    use super::{RailSide, WorkbenchTheme};
+    use aethereal_bloomery_desk::{RailSide, WorkbenchTheme};
     use aethereal_bloomery_stage::StageRect;
 
     assert_eq!(STAGE_WELL_PADDING, 0.0, "docked stage well must be flush with zero void bleed");
@@ -787,7 +790,7 @@ fn studio_v5_decluttered_header_single_row_deck_and_flush_composer() -> Result<(
 
 #[test]
 fn studio_v5_flush_composer_md_alignment_and_effort_chip() -> Result<(), Unheard> {
-    use super::EffortLevel;
+    use aethereal_bloomery_desk::EffortLevel;
 
     let mut harness = program()?;
     report_demo_stages(&mut harness)?;
@@ -863,8 +866,8 @@ fn studio_v5_flush_composer_md_alignment_and_effort_chip() -> Result<(), Unheard
 
 #[test]
 fn stage_deck_stepping_prefs_popover_themed_void_and_edge_handle() -> Result<(), Unheard> {
-    use super::styles::{EDGE_HANDLE_HEIGHT_PIXELS, EDGE_HANDLE_WIDTH_PIXELS};
-    use super::{RailSide, WorkbenchTheme};
+    use aethereal_bloomery_desk::styles::{EDGE_HANDLE_HEIGHT_PIXELS, EDGE_HANDLE_WIDTH_PIXELS};
+    use aethereal_bloomery_desk::{RailSide, WorkbenchTheme};
 
     let mut harness = program()?;
     report_demo_stages(&mut harness)?;
@@ -971,8 +974,8 @@ fn stage_deck_stepping_prefs_popover_themed_void_and_edge_handle() -> Result<(),
 
 #[test]
 fn outward_rightward_queue_pane_code_review_diff_live_preview_and_ephemeral_demo_lens() -> Result<(), Unheard> {
-    use super::StageLens;
-    use super::styles::{
+    use aethereal_bloomery_desk::StageLens;
+    use aethereal_bloomery_desk::styles::{
         EXPANDED_DOCK_WIDTH_PIXELS, QUEUE_PANE_WIDTH_PIXELS, SIDEBAR_WIDTH_PIXELS, STAGE_LENS_STRIP_HEIGHT_PIXELS,
     };
     use aethereal_bloomery_stage::StageRect;
@@ -1032,7 +1035,7 @@ fn outward_rightward_queue_pane_code_review_diff_live_preview_and_ephemeral_demo
     let reviewing = harness.state(desk)?;
     assert!(reviewing.show_stage_lens_strip());
     assert_eq!(reviewing.active_lens(), StageLens::Game);
-    assert_eq!(reviewing.drawer_tab, super::DrawerTab::Review);
+    assert_eq!(reviewing.drawer_tab, aethereal_bloomery_desk::DrawerTab::Review);
     assert!(reviewing.drawer_expanded);
     let strip = reviewing.ui.laid(&DeskNode::StageLensStrip.path()).expect("32px contextual Lens Strip laid out");
     assert_eq!((strip.rect.min.y, strip.rect.height()), (36.0, STAGE_LENS_STRIP_HEIGHT_PIXELS));
@@ -1065,7 +1068,7 @@ fn outward_rightward_queue_pane_code_review_diff_live_preview_and_ephemeral_demo
 
 #[test]
 fn ephemeral_project_demo_lens_opens_in_lens_strip_tunes_parameters_and_closes_cleanly() -> Result<(), Unheard> {
-    use super::{RailSide, StageLens};
+    use aethereal_bloomery_desk::{RailSide, StageLens};
     use aethereal_bloomery_stage::StageRect;
     use aethereal_ui::ItemKey;
 
@@ -1183,8 +1186,8 @@ fn stage_dropdown_left_aligned_and_click_outside_dismissal() -> Result<(), Unhea
 
 #[test]
 fn void_top_right_capsule_restored_gripper_and_transparent_blank_stage() -> Result<(), Unheard> {
-    use super::DockAnchor;
-    use super::styles::{VOID_CARD_WIDTH_PIXELS, VOID_HERO_STAMP};
+    use aethereal_bloomery_desk::DockAnchor;
+    use aethereal_bloomery_desk::styles::{VOID_CARD_WIDTH_PIXELS, VOID_HERO_STAMP};
     use aethereal_bloomery_stage::StageRect;
     use aethereal_window::{Button, Hearer, Over, Pointed, PointerEvent};
 
@@ -1697,9 +1700,9 @@ fn append_completed_turn(
 #[cfg(feature = "bundled")]
 #[test]
 fn queued_message_auto_dispatches_when_active_turn_settles() -> Result<(), Unheard> {
-    use super::ChatRole;
     use crate::tests::program_with_guests;
     use aethereal_actor::Answered;
+    use aethereal_bloomery_desk::ChatRole;
     use aethereal_bloomery_journal::{Advanced, EntriesRead, Entry, Journal, ReadEntries, Seq};
     use aethereal_bloomery_llm::{SessionAnswer, SessionQuery, SessionView};
     use aethereal_bloomery_program::decode;
@@ -1800,7 +1803,7 @@ fn studio_titlebar_drag_strip_and_borderless_perimeter_resize_edges_layout_clean
 
 #[test]
 fn polish_themes_ui_scale_drawer_resize_collapsible_diff_and_universal_xray() -> Result<(), Unheard> {
-    use super::styles::{QUEUE_PANE_WIDTH_PIXELS, SIDEBAR_WIDTH_PIXELS, WorkbenchTheme};
+    use aethereal_bloomery_desk::styles::{QUEUE_PANE_WIDTH_PIXELS, SIDEBAR_WIDTH_PIXELS, WorkbenchTheme};
     use aethereal_bloomery_stage::StageRect;
 
     let mut harness = program()?;
@@ -1902,8 +1905,8 @@ fn polish_themes_ui_scale_drawer_resize_collapsible_diff_and_universal_xray() ->
 
 #[test]
 fn review_round2_void_drawer_height_minimize_restore_brand_home_and_syntax() -> Result<(), Unheard> {
-    use super::syntax::{Language, highlight_line};
-    use super::{Visibility, WorkbenchTheme};
+    use aethereal_bloomery_desk::syntax::{Language, highlight_line};
+    use aethereal_bloomery_desk::{Visibility, WorkbenchTheme};
 
     let mut harness = program()?;
     report_demo_stages(&mut harness)?;

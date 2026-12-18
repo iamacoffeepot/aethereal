@@ -1,10 +1,10 @@
 //! The reactors' settings (ADR-0028, ADR-0065).
 
 use super::executor::{ReactorCompiler, ViewCompiler};
-use crate::ReactorSet;
+pub use crate::reactors::{ReactorBounds, ReactorConfig, ViewConfig, ViewSnapshots};
 use aethereal_actor::Given;
-use aethereal_bloomery_journal::{Head, Symbol};
-use aethereal_data::{Bound, Plain};
+use aethereal_bloomery_journal::Symbol;
+use aethereal_data::Plain;
 use alloc::string::String;
 use core::error::Error;
 use core::fmt;
@@ -166,89 +166,12 @@ impl ReactorSettings {
     }
 }
 
-/// What the reactors' root is made from: its bounds, and the compilers its host hands it, none on a host that compiles
-/// no bundle, where every view and every reaction faults that it serves no executor (ADR-0010, ADR-0065).
-#[derive(Bound)]
-#[kind(name = "bloomery.reactor.reactor_config")]
-pub struct ReactorConfig {
-    pub bounds: ReactorBounds,
-    /// What compiles views' bundles, a share of which each view's runner keeps.
-    pub views: Option<Given<ViewCompiler>>,
-    /// What compiles reactors' bundles.
-    pub reactors: Option<Given<ReactorCompiler>>,
-}
-
 impl ReactorConfig {
     /// The same config, with `views` to compile views' bundles with and `reactors` to compile reactors' bundles with.
     #[must_use]
     pub fn with_compilers(self, views: Given<ViewCompiler>, reactors: Given<ReactorCompiler>) -> Self {
         Self { views: Some(views), reactors: Some(reactors), ..self }
     }
-}
-
-/// The reactors' root's bounds: the head it deploys from, its bounds, and those it runs each reaction and view within.
-/// How many bundles its executors keep compiled is its host's.
-#[derive(Plain, Debug, Clone, Copy, PartialEq, Eq)]
-#[kind(name = "bloomery.reactor.reactor_bounds")]
-pub struct ReactorBounds {
-    /// The symbol of the head whose moves deploy views and reactors.
-    pub reactor_set_symbol: Symbol,
-    /// The most reactions in flight at once, for one entry.
-    pub most_concurrent_reactions: u32,
-    /// The most events one reaction emits.
-    pub most_intents_per_reaction: u32,
-    /// The most times one reactor may already appear on an entry's causal chain.
-    pub most_loop_iterations: u32,
-    /// The most causes an entry a reactor reacts to stands behind (acyclic causal DAG ceiling).
-    pub most_causal_depth: u32,
-    /// What each view's runner is made from.
-    pub view: ViewConfig,
-    /// The fuel each reaction is given.
-    pub reactor_fuel_limit: u64,
-    /// The most bytes a reaction's linear memory grows to.
-    pub reactor_memory_limit_bytes: u64,
-    /// The most bytes a fault's detail keeps.
-    pub most_fault_detail_bytes: u32,
-}
-
-impl ReactorBounds {
-    /// The head whose moves deploy views and reactors.
-    #[must_use]
-    pub const fn reactor_set(&self) -> Head<ReactorSet> {
-        Head::new(self.reactor_set_symbol)
-    }
-}
-
-/// Whether and how a view's runner captures and restores materialized snapshots (ADR-0065).
-#[derive(Plain, Debug, Clone, Copy, PartialEq, Eq)]
-#[kind(name = "bloomery.reactor.view_snapshots")]
-pub enum ViewSnapshots {
-    /// Snapshots are disabled; views always fold from `Seq::ZERO`.
-    Disabled,
-    /// Restores from the latest verified snapshot on open and captures a new snapshot after folding at least
-    /// `every_entries` entries (bounded to `most_bytes`).
-    Enabled {
-        /// Non-zero entry interval between snapshots.
-        every_entries: u32,
-        /// Non-zero maximum snapshot payload bytes accepted for saving or loading.
-        most_bytes: u64,
-    },
-}
-
-/// What a view's runner runs its view within: its batches, its fuel and memory, its snapshots, and its faults' details.
-#[derive(Plain, Debug, Clone, Copy, PartialEq, Eq)]
-#[kind(name = "bloomery.reactor.view_config")]
-pub struct ViewConfig {
-    /// The most entries it reads, and folds, in one call.
-    pub catchup_batch_size: u32,
-    /// The fuel its view is given for each call.
-    pub fuel_limit: u64,
-    /// The most bytes its view's linear memory grows to.
-    pub memory_limit_bytes: u64,
-    /// The most bytes a fault's detail keeps.
-    pub most_fault_detail_bytes: u32,
-    /// Snapshot capture and restore policy.
-    pub snapshots: ViewSnapshots,
 }
 
 /// Settings no reactors' root runs within (ADR-0065).

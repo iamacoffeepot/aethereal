@@ -3,236 +3,34 @@
 
 mod appends;
 mod deploy;
-mod depths;
 mod follow;
 mod reaction;
 mod reactions;
 
 pub use reaction::{AskingView, Reaction, ReactionConfig, ReactionFinished, ReadingBatch, StartReaction, ViewFailed};
 
-use super::compiler::{ReactorBundleCompiled, ReactorBundleCompiler};
-use super::executor::{ReactorBundleCode, ReactorCompiler, ViewCompiler};
+use super::compiler::ReactorBundleCompiled;
 use super::mail::{
     DescribeReactorBundle, DescribeViewBundle, QueryView, ReactorBundleDescribed, ViewBundleDescribed, ViewFaulted,
     ViewQueried, ViewReached, ViewSwapped, ViewWarmed,
 };
 use super::runner::ViewRunner;
-use super::settings::{ReactorBounds, ReactorConfig};
-use crate::{
-    Cursors, Emission, ReactorBundleManifest, ReactorManifest, ReactorName, ReactorRef, ViewBundleManifest, ViewName,
-    ViewRef,
+use super::settings::ReactorConfig;
+use crate::depths::Depths;
+use crate::reactors::{
+    ActiveReaction, ActiveState, Bundle, Commit, Compiled, ConfigArtifact, Cutover, Deployed, Deploying, Deployment,
+    Form, HeldQuery, Outcome, Paging, PendingSpawn, Phase, Reactors, ReactorsDeclared, Serving, Startup, Step, Trouble,
+    Version, ViewSlot, ViewsDeclared, Waiter, Warm,
 };
+use crate::{Cursors, ViewName, ViewRef};
 use aethereal_actor::guard::Child;
-use aethereal_actor::{
-    ActorRef, Answered, Beginning, Bytes, Ended, Fault, Handle, Held, Later, Stop, Turn, actor, path,
-};
+use aethereal_actor::{ActorRef, Answered, Beginning, Ended, Fault, Held, Later, Stop, Turn, path};
 use aethereal_bloomery_journal::{
-    Advanced, Appended, ArtifactRead, EntriesRead, Entry, GetHead, HeadIs, Journal, Lane, Listen, Seq,
+    Advanced, Appended, ArtifactRead, EntriesRead, GetHead, HeadIs, Journal, Lane, Listen, Seq,
 };
-use aethereal_data::{Bound, Digest, KindId, KindKey, Plain, Str};
-use alloc::boxed::Box;
-use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
-use alloc::vec::Vec;
+use aethereal_data::{Digest, Plain};
+use alloc::collections::{BTreeMap, VecDeque};
 use core::mem;
-use depths::Depths;
-
-/// The reactors' root: the singleton that deploys views and reactors and runs them over the journal, at
-/// `path::<Reactors>(())` (ADR-0065).
-///
-/// It follows the [`Journal`]: as it begins it listens for the log's advances, reads the log from its start up to its
-/// head, folding each reactor's [`Cursors`] and each entry's depth of causes, then reads it again from the start, so
-/// every deployment and every view is rebuilt as the log made it while no reaction a reactor committed is run again.
-///
-/// Each move of the `Head<ReactorSet>` its config names deploys the [`ReactorSet`](crate::ReactorSet) it points at, at
-/// that entry: each view's runner, a [`ViewRunner`] at `/reactors/view/<name>`, is spawned or told to warm a new
-/// version or let its view go, and each reactor is added, upgraded, or removed. A set one of whose reactors reads a
-/// view the set does not name is refused whole, the deployment before it standing, with a
-/// [`ReactorFault`](crate::ReactorFault) for each such reactor. A reactor added reacts only to entries after the one
-/// that added it, never to the log before it; one upgraded keeps its cursor. A reactor upgraded with a view it reads,
-/// in the same move or while that view still warms, keeps its old version until the view's new version swaps in, and
-/// both change over at the same entry; a view the set removes that such an old version reads runs on until no version
-/// reacting reads it.
-///
-/// It moves through the log by a barrier, in two phases. It finds the next entry that moves the deployment's head or
-/// that a reactor subscribes to and has not yet reacted to, tells every view's runner to [`Advance`](super::Advance)
-/// to it, and waits until every view the reactors that react to it read has reached it; then, every view pinned there,
-/// it spawns each reaction as an isolated [`Reaction`] child actor (at most `most_concurrent_reactions` at once),
-/// sharing a bundle compiled once on a [`ReactorBundleCompiler`] through the host's
-/// [`ReactorExecutor`](crate::ReactorExecutor).
-/// Each [`Reaction`] executes directly on the engine's worker threads, fanning out its reads directly to the journal
-/// and its queries directly to the views' runners, which answer from the state at that entry and no later. A reaction
-/// to an entry whose causal chain re-enters the reactor more than `most_loop_iterations` times or runs deeper than
-/// `most_causal_depth` is refused as a loop, a query of a view its manifest does not
-/// read as undeclared, and one of a view that does not answer as unavailable. What a reaction emitted is checked with
-/// [`verify_reaction_output`](crate::verify_reaction_output) and committed in one batch with the reactor's
-/// [`ReactorAdvanced`](crate::ReactorAdvanced) through the entry; a reaction that fails commits its
-/// [`ReactorFault`](crate::ReactorFault) with that advance, so the entry is not reacted to again. Only once every
-/// reaction to the entry is committed does it move on. Entries no reactor reacts to move every view on at once.
-///
-/// An actor asks it to [`QueryView`], forwarded to the view's runner, and to [`DescribeViewBundle`] and
-/// [`DescribeReactorBundle`], answered from the bundle's section without running it. A query that comes while the root
-/// replays the log it began with is held until its barrier has passed that log's head and every view deployed has
-/// reached it, so a view is not answered missing, or from part of the log, only because the root has yet to deploy it
-/// again or move it on.
-#[derive(Bound)]
-#[kind(name = "bloomery.reactor.reactors")]
-pub struct Reactors {
-    config: ReactorBounds,
-    /// What compiles views' bundles, a share of which each view's runner keeps: none on a host that compiles none.
-    view_compiler: Option<Handle<ViewCompiler>>,
-    /// What compiles reactors' bundles, a share of which each of its compilers keeps: none on a host that compiles
-    /// none.
-    reactor_compiler: Option<Handle<ReactorCompiler>>,
-    /// The key of the next reactor bundle's compiler it stands up.
-    compilers: u64,
-    phase: Phase,
-    /// The log's head as the root began, once the journal has answered it: what it folds up to before it runs.
-    startup: Startup,
-    /// Its read of the log.
-    paging: Paging,
-    /// How far each reactor has reacted, read from the whole log.
-    cursors: Cursors,
-    /// How deep in causes each entry is.
-    depths: Depths,
-    /// The furthest entry read into `pending`, as it reads the log again from its start.
-    read: Seq,
-    /// The entries read past the barrier, in order.
-    pending: VecDeque<Entry>,
-    /// The furthest entry every reaction to which is committed and every deployment by which is made.
-    barrier: Seq,
-    /// Where the root stands at the entry after its barrier.
-    step: Step,
-    /// Each view deployed, or once deployed, by its name: its runner, and what the root knows of it.
-    views: BTreeMap<ViewName, ViewSlot>,
-    /// Each reactor deployed, by its name.
-    deployed: BTreeMap<ReactorName, Deployed>,
-    /// What it knows of each bundle it has read, by its digest, while it is deployed or read.
-    bundles: BTreeMap<Digest, Bundle>,
-    /// Pre-fetched static reactor configuration artifacts cached by digest, pruned alongside `bundles`.
-    configs: BTreeMap<Digest, ConfigArtifact>,
-    /// Compiled reactor bundles cached by digest, pruned alongside `bundles`.
-    compiled: BTreeMap<Digest, Compiled>,
-    /// The reactions under way, each by its number.
-    reactions: BTreeMap<u64, ActiveReaction>,
-    /// The queries forwarded to a view's runner, each by its number, waiting for its answer.
-    forwards: BTreeMap<u64, Held<ViewQueried>>,
-    /// The queries that came while it replays the log it began with, in the order asked.
-    held: VecDeque<HeldQuery>,
-    /// The root's appends, in the order made, each for what it commits; its head is the log's as the root last heard
-    /// it.
-    lane: Lane<Commit>,
-    /// The number of the next reaction or forward.
-    next: u64,
-}
-
-/// A query held until the root has replayed the log it began with.
-#[derive(Bound)]
-struct HeldQuery {
-    query: QueryView,
-    held: Held<ViewQueried>,
-}
-
-/// Where the root is in its life.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-enum Phase {
-    /// It folds the log up to the head it began at, running nothing.
-    Folding,
-    /// It reads the log again from its start, and runs what it reads.
-    Feeding,
-    /// The program is stopping: it starts nothing more.
-    Stopping,
-}
-
-/// The log's head as the root began.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-enum Startup {
-    /// The journal has yet to answer it.
-    Asking,
-    /// It is this.
-    At(Seq),
-}
-
-/// The root's read of the log.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-enum Paging {
-    Idle,
-    Asked,
-}
-
-/// Where the root stands at the entry after its barrier.
-#[derive(Bound)]
-enum Step {
-    /// Nothing is under way.
-    Idle,
-    /// The views move to `entry`, and the root waits for those the reactions to it read.
-    Advancing { entry: Entry },
-    /// The reactions to `entry` run, the views pinned at it: `queue` waiting, `running` under way.
-    Reacting { entry: Entry, queue: VecDeque<ReactorName>, running: u32 },
-    /// The deployment the entry at `seq` moved the head to is being read and made.
-    Deploying { seq: Seq, stage: Deploying },
-}
-
-/// How far a deployment has been read.
-#[derive(Bound)]
-enum Deploying {
-    /// The set is being read.
-    Set,
-    /// The bundles and static config artifacts the set names are being read, those that could not be noted in
-    /// `troubles` / `config_troubles`.
-    Bundles { set: crate::ReactorSet, troubles: BTreeMap<Digest, Trouble>, config_troubles: BTreeMap<Digest, Trouble> },
-}
-
-/// Why a bundle could not be read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-enum Trouble {
-    /// The journal keeps no blob of it.
-    Missing,
-    /// The journal could not read it.
-    Failed,
-}
-
-/// A view as the root knows it: its runner, the version deployed, the one serving, the one warming, and how far the
-/// one serving has folded.
-#[derive(Bound)]
-struct ViewSlot {
-    runner: ActorRef<ViewRunner>,
-    deployed: Deployment,
-    live: Serving,
-    warm: Warm,
-    reached: Seq,
-}
-
-/// Whether a view is deployed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-enum Deployment {
-    /// The set the head points at deploys this version.
-    Active(ViewRef),
-    /// The set the head points at no longer names the view, but a reactor's version reacting still reads it, so this
-    /// version runs on, folding and serving, until none does: a reactor upgraded off it waits for a view its new
-    /// version reads to swap in, and keeps its old version, which reads this one, if that view fails as it warms.
-    Retiring(ViewRef),
-    Retired,
-}
-
-/// The version of a view serving.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-enum Serving {
-    Nothing,
-    View(ViewRef),
-}
-
-/// Where the version of a view warming stands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-enum Warm {
-    /// None warms.
-    Settled,
-    /// This version warms.
-    Warming(ViewRef),
-    /// This version has folded up to the one serving, and waits for the root to say to swap.
-    Warmed(ViewRef),
-    /// The root has said to swap this version in, and waits for its runner to say it has.
-    Swapping(ViewRef),
-}
 
 impl ViewSlot {
     /// Whether a version of the view warms, to swap in for the one serving.
@@ -264,32 +62,6 @@ impl ViewSlot {
     }
 }
 
-/// A reactor deployed: the version reacting, any version waiting to take over, and the entry it was added at.
-#[derive(Bound)]
-struct Deployed {
-    live: Version,
-    cutover: Cutover,
-    /// The entry whose move added it: it reacts only to entries after it.
-    activated: Seq,
-}
-
-/// One version of a reactor.
-#[derive(Bound)]
-struct Version {
-    reference: ReactorRef,
-    loop_budget: u32,
-    form: Form,
-}
-
-/// What a version of a reactor is, as its bundle declares it.
-#[derive(Bound)]
-enum Form {
-    /// It reacts as its manifest declares, with its pre-fetched static config artifact bytes (when configured).
-    Ready { manifest: Box<ReactorManifest>, config: Option<Bytes> },
-    /// Its bundle or static config could not be read, or does not match its manifest: it reacts to nothing.
-    Broken,
-}
-
 impl Version {
     /// The views it reads.
     fn reads(&self) -> &[ViewName] {
@@ -298,118 +70,6 @@ impl Version {
             Form::Broken => &[],
         }
     }
-}
-
-/// Whether a reactor's next version waits to take over.
-#[derive(Bound)]
-enum Cutover {
-    Settled,
-    /// `next` takes over once each of `views` has swapped in its new version.
-    Waiting {
-        next: Box<Version>,
-        views: BTreeSet<ViewName>,
-    },
-}
-
-/// What the root knows of a bundle.
-#[derive(Bound)]
-enum Bundle {
-    /// Its blob is being read, for these.
-    Loading { waiters: Vec<Waiter> },
-    /// Its bytes, and what they declare.
-    Known { wasm: Bytes, views: ViewsDeclared, reactors: ReactorsDeclared },
-}
-
-/// What the root knows of a static reactor configuration artifact.
-#[derive(Bound)]
-enum ConfigArtifact {
-    /// Its artifact is being read from the journal.
-    Loading,
-    /// Its kind and plain bytes, cached for every reaction of reactors binding this digest.
-    Known { kind_key: KindKey, kind_id: KindId, payload: Bytes },
-}
-
-/// Compilation state of a reactor bundle cached by digest.
-#[derive(Bound)]
-enum Compiled {
-    /// One compile is in flight on a compiler; these reactions spawn once it lands.
-    Compiling { waiting: Vec<PendingSpawn> },
-    /// Compiled once and shareable into every [`Reaction`] child actor.
-    Ready(Handle<ReactorBundleCode>),
-}
-
-/// A reaction waiting for its bundle's one-time compilation to finish before spawning its [`Reaction`] child.
-#[derive(Bound)]
-struct PendingSpawn {
-    number: u64,
-    reactor: ReactorName,
-    reference: ReactorRef,
-    entry: Entry,
-    reads: Vec<ViewName>,
-    emits: Vec<Emission>,
-    config: Option<Bytes>,
-}
-
-/// What a bundle declares of views.
-#[derive(Bound)]
-enum ViewsDeclared {
-    Read(ViewBundleManifest),
-    Invalid(Str),
-}
-
-/// What a bundle declares of reactors.
-#[derive(Bound)]
-enum ReactorsDeclared {
-    Read(ReactorBundleManifest),
-    Invalid(Str),
-}
-
-/// What waits for a bundle.
-#[derive(Bound)]
-enum Waiter {
-    /// The deployment being made.
-    Deploy,
-    /// A description of its views asked.
-    DescribeViews(Held<ViewBundleDescribed>),
-    /// A description of its reactors asked.
-    DescribeReactors(Held<ReactorBundleDescribed>),
-}
-
-/// A reaction under way: its reactor, the entry it reacts to, the views its manifest reads, and where it stands.
-#[derive(Bound)]
-struct ActiveReaction {
-    reactor: ReactorName,
-    seq: Seq,
-    reads: Vec<ViewName>,
-    state: ActiveState,
-}
-
-/// Where an active reaction stands in [`Reactors`].
-#[derive(Bound)]
-enum ActiveState {
-    /// Waiting for its reactor bundle's one-time compilation.
-    Compiling,
-    /// Running as its own [`Reaction`] child actor.
-    Running { child: ActorRef<Reaction> },
-    /// Its terminal batch is queued or appending to the journal.
-    Committing,
-}
-
-/// What an append the root makes commits.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-enum Commit {
-    /// What the reaction of this number came to.
-    Reaction { number: u64, outcome: Outcome },
-    /// A fault the root records.
-    Record,
-}
-
-/// Whether a reaction's commit holds what it emitted, or its fault.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.reactor.reaction_outcome")]
-pub enum Outcome {
-    Output,
-    Fault,
 }
 
 /// Why the root stopped: the journal did not answer it the log's head.
@@ -474,10 +134,9 @@ pub enum Fetching {
     Config { digest: Digest },
 }
 
-#[actor(depends(Journal), spawns(ViewRunner, Reaction, ReactorBundleCompiler))]
 impl Reactors {
     /// Listens for the log's advances, asks its head, and subscribes to `Stop`.
-    fn begin(
+    pub(crate) fn handle_begin(
         ReactorConfig { bounds, views, reactors }: ReactorConfig,
         turn: &mut Beginning<'_, Self>,
     ) -> Result<Self, Fault> {
@@ -516,8 +175,11 @@ impl Reactors {
 
     /// Forwards the query to the view's runner, which answers it, once the root has replayed the log it began with:
     /// not deployed at once when no such view is.
-    #[request]
-    fn query_view(&mut self, query: QueryView, turn: &mut Turn<'_, Self>) -> Result<Later<ViewQueried>, Fault> {
+    pub(crate) fn handle_query_view(
+        &mut self,
+        query: QueryView,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Later<ViewQueried>, Fault> {
         let (held, later) = turn.hold();
         if self.is_replaying() {
             self.held.push_back(HeldQuery { query, held });
@@ -528,8 +190,7 @@ impl Reactors {
         Ok(later)
     }
 
-    #[request]
-    fn describe_view_bundle(
+    pub(crate) fn handle_describe_view_bundle(
         &mut self,
         DescribeViewBundle { bundle }: DescribeViewBundle,
         turn: &mut Turn<'_, Self>,
@@ -540,8 +201,7 @@ impl Reactors {
         Ok(later)
     }
 
-    #[request]
-    fn describe_reactor_bundle(
+    pub(crate) fn handle_describe_reactor_bundle(
         &mut self,
         DescribeReactorBundle { bundle }: DescribeReactorBundle,
         turn: &mut Turn<'_, Self>,
@@ -553,15 +213,17 @@ impl Reactors {
     }
 
     /// The log moved on: it is read up to its new head.
-    #[tell]
-    fn advanced(&mut self, Advanced { head }: Advanced, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub(crate) fn handle_advanced(
+        &mut self,
+        Advanced { head }: Advanced,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
         self.lane.advanced(head);
 
         self.pump(turn)
     }
 
-    #[tell]
-    fn view_reached(
+    pub(crate) fn handle_view_reached(
         &mut self,
         ViewReached { name, seq }: ViewReached,
         turn: &mut Turn<'_, Self, Child<ViewRunner>>,
@@ -573,8 +235,7 @@ impl Reactors {
         turn.unguarded(|turn| self.pump(turn))
     }
 
-    #[tell]
-    fn view_warmed(
+    pub(crate) fn handle_view_warmed(
         &mut self,
         ViewWarmed { name, view }: ViewWarmed,
         turn: &mut Turn<'_, Self, Child<ViewRunner>>,
@@ -588,8 +249,7 @@ impl Reactors {
         turn.unguarded(|turn| self.pump(turn))
     }
 
-    #[tell]
-    fn view_swapped(
+    pub(crate) fn handle_view_swapped(
         &mut self,
         swapped: ViewSwapped,
         turn: &mut Turn<'_, Self, Child<ViewRunner>>,
@@ -601,22 +261,20 @@ impl Reactors {
         })
     }
 
-    #[tell]
-    fn view_faulted(
+    pub(crate) fn handle_view_faulted(
         &mut self,
-        faulted: ViewFaulted,
+        faulted: &ViewFaulted,
         turn: &mut Turn<'_, Self, Child<ViewRunner>>,
     ) -> Result<(), Fault> {
         turn.unguarded(|turn| {
-            self.view_failed(&faulted, turn)?;
+            self.view_failed(faulted, turn)?;
 
             self.pump(turn)
         })
     }
 
     /// A [`Reaction`] child finished and handed back its terminal batch for the append lane.
-    #[tell]
-    fn reaction_finished(
+    pub(crate) fn handle_reaction_finished(
         &mut self,
         finished: ReactionFinished,
         turn: &mut Turn<'_, Self, Child<Reaction>>,
@@ -630,17 +288,15 @@ impl Reactors {
 
     /// A watched [`Reaction`] child ended before reporting [`ReactionFinished`]: commit a fault so the barrier does
     /// not stall.
-    #[ended]
-    fn child_ended(&mut self, ended: Ended, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.on_child_ended(&ended, turn)?;
+    pub(crate) fn handle_child_ended(&mut self, ended: &Ended, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.on_child_ended(ended, turn)?;
 
         self.pump(turn)
     }
 
     /// The program is stopping: every cached compiled bundle handle is released, every query held is answered that its
     /// view is not deployed, and nothing more starts.
-    #[on]
-    fn stop(&mut self, _: Stop, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub(crate) fn handle_stop(&mut self, _: Stop, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.phase = Phase::Stopping;
         for active in mem::take(&mut self.reactions).into_values() {
             if let ActiveState::Running { child } = active.state {
@@ -659,8 +315,7 @@ impl Reactors {
         Ok(())
     }
 
-    #[answer]
-    fn headed(
+    pub(crate) fn handle_headed(
         &mut self,
         (answered, Heading): (Answered<HeadIs>, Heading),
         turn: &mut Turn<'_, Self>,
@@ -675,8 +330,7 @@ impl Reactors {
         self.pump(turn)
     }
 
-    #[answer]
-    fn paged(
+    pub(crate) fn handle_paged(
         &mut self,
         (answered, PagingLog): (Answered<EntriesRead>, PagingLog),
         turn: &mut Turn<'_, Self>,
@@ -686,8 +340,7 @@ impl Reactors {
         self.pump(turn)
     }
 
-    #[answer]
-    fn appended(
+    pub(crate) fn handle_appended(
         &mut self,
         (answered, Appending): (Answered<Appended>, Appending),
         turn: &mut Turn<'_, Self>,
@@ -701,8 +354,7 @@ impl Reactors {
         self.pump(turn)
     }
 
-    #[answer]
-    fn fetched(
+    pub(crate) fn handle_fetched(
         &mut self,
         (answered, fetching): (Answered<ArtifactRead>, Fetching),
         turn: &mut Turn<'_, Self>,
@@ -720,8 +372,7 @@ impl Reactors {
         self.pump(turn)
     }
 
-    #[answer]
-    fn compiled(
+    pub(crate) fn handle_compiled(
         &mut self,
         (answered, Compiling { digest }): (Answered<ReactorBundleCompiled>, Compiling),
         turn: &mut Turn<'_, Self>,
@@ -731,8 +382,7 @@ impl Reactors {
         self.pump(turn)
     }
 
-    #[answer]
-    fn asked(
+    pub(crate) fn handle_asked(
         &mut self,
         (answered, Asking::Forward { number }): (Answered<ViewQueried>, Asking),
         turn: &mut Turn<'_, Self>,

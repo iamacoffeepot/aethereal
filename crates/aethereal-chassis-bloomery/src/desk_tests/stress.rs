@@ -1,10 +1,10 @@
 //! Stress tests for Bloomery's `Desk` input, virtualized chat `Scroll`, incremental Markdown streaming, and renderer
 //! layout under long replies, large code blocks/tables, heavy composer input, and deep conversation history.
 
-use super::{ChatMessage, ChatRole, DeskNode};
 use crate::tests::{Bench, desk_of, program, run, window_of};
 use aethereal_acp::protocol::SessionUpdate;
 use aethereal_bloomery_acp::{AcpStreamEvent, StreamEvent};
+use aethereal_bloomery_desk::{ChatMessage, ChatRole, DeskNode};
 use aethereal_bloomery_views::{DeskId, DeskSession};
 use aethereal_data::{Str, text};
 use aethereal_substrate::harness::{Harness, Unheard};

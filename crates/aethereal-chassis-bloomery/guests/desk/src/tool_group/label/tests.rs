@@ -47,8 +47,8 @@ fn search_and_history_tools_describe_their_target_in_plain_words() {
         text!("Inspected commit engine/main")
     );
     assert_eq!(
-        describe(&text!("mcp_bloomery_read_file_at"), &text!(""), &text!("src/lib.rs"), ToolStatus::Done),
-        text!("Read src/lib.rs")
+        describe(&text!("mcp_bloomery_read_file_at"), &text!(""), &text!("src/example.rs"), ToolStatus::Done),
+        text!("Read src/example.rs")
     );
     assert_eq!(
         describe(&text!("mcp_bloomery_read_recent"), &text!(""), &text!(""), ToolStatus::Running),

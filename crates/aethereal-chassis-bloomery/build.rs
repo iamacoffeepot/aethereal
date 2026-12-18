@@ -1,7 +1,9 @@
-//! Compiles the bundled Bloomery WASM guest (`Desk`; `VoidBackdrop` is its own crate's, built by its build script) and Bloomery's genesis `.wasm`
-//! bundles (`programs`, `views`, `reactors`) when `features = ["bundled"]` is active on a native target (ADR-0054,
-//! ADR-0064, ADR-0065), with the two versions of the guest its build tests hot-reload (ADR-0071), and optionally forwards an embedded genesis source pack when `AETHEREAL_BLOOMERY_SOURCE_PACK`
-//! is set.
+//! Compiles Bloomery's genesis `.wasm` bundles (`programs`, `views`, `reactors`) and hot-reload test guests when
+//! `features = ["bundled"]` is active on a native target (ADR-0054, ADR-0064, ADR-0065, ADR-0071), and optionally
+//! forwards an embedded genesis source pack when `AETHEREAL_BLOOMERY_SOURCE_PACK` is set.
+//!
+//! `Desk`, `VoidBackdrop`, `Pong`, and `Sandbox` each live in their own guest crate under `guests/` and build their
+//! own WASM modules independently so editing native runtime code never rebuilds UI guests.
 
 #![allow(clippy::print_stdout, reason = "build scripts emit cargo:: directives to stdout")]
 
@@ -17,32 +19,6 @@ fn main() {
         println!("cargo::rerun-if-changed={pack_path}");
         println!("cargo::rustc-cfg=bloomery_embedded_source");
         println!("cargo::rustc-env=AETHEREAL_BLOOMERY_SOURCE_PACK={pack_path}");
-    }
-
-    if let Some(wasm) = aethereal_guest_build::build_self_if_bundled(&[
-        "guests/backdrop/src",
-        "guests/pong/src",
-        "guests/sandbox/src",
-        "guests/stage/src",
-        "guests/views/src",
-        "../aethereal-acp/src",
-        "../aethereal-actor/src",
-        "../aethereal-bloomery-build/src",
-        "../aethereal-data/src",
-        "../aethereal-lattice/src",
-        "../aethereal-math/src",
-        "../aethereal-bloomery-acp/src",
-        "../aethereal-bloomery-journal/src",
-        "../aethereal-bloomery-llm/src",
-        "../aethereal-bloomery-program/src",
-        "../aethereal-bloomery-reactor/src",
-        "../aethereal-bloomery-tree/src",
-        "../aethereal-render/src",
-        "../aethereal-tools/src",
-        "../aethereal-ui/src",
-        "../aethereal-window/src",
-    ]) {
-        println!("cargo::rustc-env=AETHEREAL_BLOOMERY_WASM={}", wasm.display());
     }
 
     build_genesis_guests();

@@ -2,7 +2,7 @@
 //! transport and rail-collapse SVG glyphs, each a small document of filled shapes beside this module, drawn by an
 //! [`Svg`] at any size.
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests;
 
 use aethereal_ui::prelude::*;
@@ -11,7 +11,7 @@ use std::sync::LazyLock;
 
 /// A document of the seal or Studio transport glyph, each a layer or icon the desk draws.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Document {
+pub enum Document {
     SealHero,
     Seal,
     Blossom,
@@ -36,8 +36,7 @@ static DRAWER_PANEL: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Docum
 static RELOAD: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::Reload.text()));
 
 impl Document {
-    #[cfg(test)]
-    const ALL: [Self; 10] = [
+    pub const ALL: [Self; 10] = [
         Self::SealHero,
         Self::Seal,
         Self::Blossom,
@@ -50,8 +49,8 @@ impl Document {
         Self::Reload,
     ];
 
-    #[cfg(test)]
-    const fn name(self) -> &'static str {
+    #[must_use]
+    pub const fn name(self) -> &'static str {
         match self {
             Self::SealHero => "seal_hero",
             Self::Seal => "seal",
@@ -66,7 +65,8 @@ impl Document {
         }
     }
 
-    const fn text(self) -> &'static str {
+    #[must_use]
+    pub const fn text(self) -> &'static str {
         match self {
             Self::SealHero => include_str!("seal_hero.svg"),
             Self::Seal => include_str!("seal.svg"),

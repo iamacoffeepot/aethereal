@@ -3,8 +3,6 @@
 //! ([`format_desk_prompt`](aethereal_bloomery_views::format_desk_prompt)).
 
 mod highlight;
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod tests;
 
 pub use highlight::TargetHighlight;
 
@@ -35,7 +33,8 @@ pub struct HeldPin {
 }
 
 /// The part of `laid` the screen shows: its border box cut to what clips it, none when nothing of it shows.
-pub(super) fn shown(laid: Laid) -> Option<Rect2> {
+#[must_use]
+pub fn shown(laid: Laid) -> Option<Rect2> {
     let visible = laid.rect.intersection(laid.clip);
 
     (!visible.is_empty()).then_some(visible)
@@ -53,7 +52,8 @@ impl Desk {
 
     /// The live bounds of every inspected element whose pin's token stands in the draft, in the screen's pixels, for
     /// [`TargetHighlight`]: one that shows nowhere now is left out, and drawn again once it shows.
-    pub(super) fn pin_highlights(&self) -> Vec<Rect2> {
+    #[must_use]
+    pub fn pin_highlights(&self) -> Vec<Rect2> {
         let draft = self.state.draft();
 
         self.pins

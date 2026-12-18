@@ -4,7 +4,7 @@
 //!
 //! Both [`VoidBackdrop`] (`PinLayer::Back`) and [`Desk`] (`PinLayer::Top`) are bundled as hot-reloadable default WASM
 //! guests on `CorkBoard<(VoidBackdrop, Desk)>` (ADR-0054), so the shell itself can be refined live in place without
-//! restarting the window. Each is a module of its own: the backdrop is its own crate, `aethereal-bloomery-backdrop`,
+//! restarting the window. Each is a module of its own: the backdrop (`aethereal-bloomery-backdrop`) and desk (`aethereal-bloomery-desk`) are crates of their own,
 //! re-exported here, so editing one rebuilds and reloads it alone (ADR-0071):
 //!
 //! ```text
@@ -17,13 +17,17 @@
 
 #![forbid(unsafe_code)]
 
-mod desk;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod desk_tests;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod runtime;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
 pub use aethereal_bloomery_backdrop::{BackdropFocus, BackdropStyle, MapperStyle, SetBackdropStyle, VoidBackdrop};
+pub use aethereal_bloomery_desk::{
+    Activity, Desk, DeskRequested, DeskState, PickPin, Placement, RailSide, Stroke, Submission, Visibility,
+};
 #[cfg(not(target_arch = "wasm32"))]
 pub use aethereal_bloomery_pong::Pong;
 #[cfg(not(target_arch = "wasm32"))]
@@ -32,9 +36,3 @@ pub use aethereal_bloomery_stage::{
     MergeStatus, QueuedPatch, StageAction, StageBus, StageBusCommand, StageControl, StageFrameUpdate, StageHubSnapshot,
     StageRect, StageState, WorkerJob, WorkerPhase,
 };
-pub use desk::{
-    Activity, Desk, DeskRequested, DeskState, PickPin, Placement, RailSide, Stroke, Submission, Visibility,
-};
-
-#[cfg(aethereal_guest)]
-aethereal_actor::guest!(Desk);

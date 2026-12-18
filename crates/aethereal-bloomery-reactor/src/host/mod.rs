@@ -4,11 +4,17 @@
 
 mod compiler;
 mod executor;
-mod mail;
+use crate::mail;
 mod root;
 mod runner;
 mod settings;
 mod snapshot;
+#[cfg(test)]
+use crate::mail::{
+    DescribeReactorBundle, DescribeViewBundle, QueryView, ReactorBundleDescribed, ViewBundleDescribed, ViewQueried,
+};
+#[cfg(test)]
+use crate::reactors::Reactors;
 #[cfg(test)]
 mod tests;
 
@@ -25,13 +31,10 @@ pub use executor::{
     OpenedView, ReactionLimits, ReactorBundleCode, ReactorCompiler, ReactorExecutionStep, ReactorExecutor, ReactorNeed,
     SuspendedReaction, SuspendedReactor, ViewBundleCode, ViewCompiler, ViewExecutor, ViewInstance, ViewLimits,
 };
-pub use mail::{
-    Advance, Deploy, DescribeReactorBundle, DescribeViewBundle, QueryView, ReactorBundleDescribed, Retire, Swap,
-    ViewBundleDescribed, ViewFaulted, ViewQueried, ViewReached, ViewSwapped, ViewWarmed,
-};
+pub use mail::{Advance, Deploy, Retire, Swap, ViewFaulted, ViewReached, ViewSwapped, ViewWarmed};
 pub use root::{
-    Appending, Asking, AskingView, Compiling, Fetching, Heading, Outcome, PagingLog, Reaction, ReactionConfig,
-    ReactionFinished, Reactors, ReadingBatch, StartReaction, Unfolded, Unheaded, Unput, ViewFailed,
+    Appending, Asking, AskingView, Compiling, Fetching, Heading, PagingLog, Reaction, ReactionConfig, ReactionFinished,
+    ReadingBatch, StartReaction, Unfolded, Unheaded, Unput, ViewFailed,
 };
 pub use runner::{
     CompilingView, FetchingView, FoldEntries, FoldingView, LoadingViewSnapshot, OpenView, OpeningView, PagingView,
@@ -39,7 +42,7 @@ pub use runner::{
     ViewRunnerConfig, ViewWorker, ViewWorkerConfig, WorkerFold, WorkerOpened, WorkerQueried, WorkerQueryOutcome,
     WorkerSnapshot,
 };
-pub use settings::{ReactorBounds, ReactorConfig, ReactorSettings, Unfit, ViewConfig, ViewSnapshots};
+pub use settings::{ReactorSettings, Unfit};
 pub use snapshot::{
     LoadViewSnapshot, SaveViewSnapshot, SnapshotLoading, SnapshotSaving, StoredViewSnapshot, ViewSnapshotLoaded,
     ViewSnapshotSaved, ViewSnapshotStore, entry_fingerprint,

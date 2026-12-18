@@ -62,6 +62,10 @@ const ECHO_MANIFEST: &str = "crates/aethereal-chassis-headless/guests/echo/Cargo
 const ADDRESSED_WITHOUT_HOST: [&str; 4] =
     ["aethereal-bloomery-acp", "aethereal-bloomery-build", "aethereal-render", "aethereal-wasi"];
 
+/// Capability crate whose guest-addressable actor marker lives behind `mail` so view/reactor bundles can still depend
+/// on its bare vocabulary without the actor runtime (ADR-0006, ADR-0065).
+const REACTOR_MAIL_PACKAGE: &str = "aethereal-bloomery-reactor";
+
 impl Job {
     /// Every job, in the order a bare `check` runs them: the lints first, as they fail soonest.
     pub const ALL: [Self; 5] = [Self::Fmt, Self::Deny, Self::Clippy, Self::Browser, Self::Test];
@@ -151,6 +155,23 @@ impl Job {
                     ],
                     env: NO_ENV,
                 },
+                // Reactor mail interface an actor guest addresses without the host runtime (ADR-0006, ADR-0065).
+                LintStep {
+                    args: &[
+                        "clippy",
+                        "-p",
+                        REACTOR_MAIL_PACKAGE,
+                        "--no-default-features",
+                        "--features",
+                        "mail",
+                        "--target",
+                        "wasm32-unknown-unknown",
+                        "--",
+                        "-D",
+                        "warnings",
+                    ],
+                    env: NO_ENV,
+                },
                 // Excluded from the workspace: lint the headless chassis's wasm32 echo guest explicitly.
                 LintStep {
                     args: &[
@@ -218,6 +239,17 @@ fn test_commands(tests: &Tests, libraries: &BTreeSet<String>) -> Vec<Vec<String>
     }
     if !guests.is_empty() {
         commands.push(command(&["nextest", "run"], guests, &["--no-default-features", "--lib"]));
+    }
+    let test_reactor_mail = match tests {
+        Tests::Workspace => true,
+        Tests::Packages(packages) => packages.contains(REACTOR_MAIL_PACKAGE),
+    };
+    if test_reactor_mail {
+        commands.push(command(
+            &["nextest", "run"],
+            vec![String::from("-p"), String::from(REACTOR_MAIL_PACKAGE)],
+            &["--no-default-features", "--features", "mail", "--lib"],
+        ));
     }
 
     commands
@@ -290,6 +322,27 @@ mod tests {
 
         let unselected = test_commands(&Tests::Packages(names(&["aethereal-ui"])), &libraries);
         assert!(unselected.iter().all(|args| !args.iter().any(|arg| arg == "--no-default-features")));
+
+        let reactor = test_commands(
+            &Tests::Packages(names(&["aethereal-bloomery-reactor"])),
+            &names(&["aethereal-bloomery-reactor"]),
+        );
+        let Some(reactor_mail) = reactor.last() else {
+            panic!("the reactor selection's commands");
+        };
+        assert_eq!(
+            reactor_mail,
+            &[
+                "nextest",
+                "run",
+                "-p",
+                "aethereal-bloomery-reactor",
+                "--no-default-features",
+                "--features",
+                "mail",
+                "--lib"
+            ],
+        );
     }
 
     #[test]

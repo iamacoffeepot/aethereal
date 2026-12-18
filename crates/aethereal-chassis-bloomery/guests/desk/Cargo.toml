@@ -1,0 +1,44 @@
+[package]
+name = "aethereal-bloomery-desk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Bloomery's Studio v5 Desk: the hot-reloadable top-layer WASM guest UI (ADR-0054, ADR-0071)"
+
+[lib]
+# A cdylib for the module it bundles and Bloomery's live build links, and an rlib so Bloomery names its types.
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# Compiles and embeds Desk as a WASM guest module of its own (`DefaultPin` for `Desk`), apart from the native
+# chassis and the backdrop, so editing one never rebuilds the others (ADR-0054, ADR-0071).
+bundled = []
+
+[build-dependencies]
+aethereal-guest-build = { path = "../../../aethereal-guest-build" }
+
+# Guest-compatible dependencies alone: each capability without its host side, so the guest links no GPU,
+# no process, no network, and no substrate.
+[dependencies]
+aethereal-acp = { path = "../../../aethereal-acp", default-features = false }
+aethereal-actor = { path = "../../../aethereal-actor", features = ["guest"] }
+aethereal-bloomery-acp = { path = "../../../aethereal-bloomery-acp", default-features = false }
+aethereal-bloomery-backdrop = { path = "../backdrop" }
+aethereal-bloomery-journal = { path = "../../../aethereal-bloomery-journal" }
+aethereal-bloomery-llm = { path = "../../../aethereal-bloomery-llm" }
+aethereal-bloomery-program = { path = "../../../aethereal-bloomery-program", default-features = false }
+aethereal-bloomery-reactor = { path = "../../../aethereal-bloomery-reactor", default-features = false, features = ["mail"] }
+aethereal-bloomery-stage = { path = "../stage" }
+aethereal-bloomery-tree = { path = "../../../aethereal-bloomery-tree", default-features = false, features = ["programs"] }
+aethereal-bloomery-views = { path = "../views", default-features = false }
+aethereal-data = { path = "../../../aethereal-data" }
+aethereal-lattice = { path = "../../../aethereal-lattice" }
+aethereal-math = { path = "../../../aethereal-math" }
+aethereal-render = { path = "../../../aethereal-render", default-features = false }
+aethereal-tools = { path = "../../../aethereal-tools", default-features = false, features = ["mail"] }
+aethereal-ui = { path = "../../../aethereal-ui" }
+aethereal-window = { path = "../../../aethereal-window", default-features = false }
+
+[lints]
+workspace = true

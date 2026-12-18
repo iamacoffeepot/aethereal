@@ -106,7 +106,7 @@ fn the_desk_plans_with_its_guest_dependencies_and_none_of_its_native_chassis_s()
     // substrate, the desktop chassis, and the build driver in the desk's graph; and the target compiled without the
     // default features its own build script builds it with.
     let mut store = MemoryStore::new();
-    let (root, dir) = repository(&mut store, "crates/aethereal-chassis-bloomery/Cargo.toml");
+    let (root, dir) = repository(&mut store, "crates/aethereal-chassis-bloomery/guests/desk/Cargo.toml");
     // The guest SDK the base layer packs, and the native crates a chassis alone builds with, which it holds none of
     // but which a guest's plan must not reach for either way.
     let prebuilt = [
@@ -137,9 +137,9 @@ fn the_desk_plans_with_its_guest_dependencies_and_none_of_its_native_chassis_s()
 
     let graph = planned(&store, root, dir, &prebuilt).unwrap_or_else(|why| panic!("the desk plans: {why}"));
     assert_eq!(graph.crates.len(), 1, "{graph:?}");
-    let desk = node(&graph, "aethereal-chassis-bloomery");
+    let desk = node(&graph, "aethereal-bloomery-desk");
     assert_eq!(desk.crate_type, CrateType::Cdylib);
-    assert_eq!(desk.cfgs, [text!("aethereal_guest"), text!("feature=\"bundled\""), text!("feature=\"default\"")]);
+    assert_eq!(desk.cfgs, [Str::from_static(GUEST_CFG)], "no default feature, and bundled stays off");
     let names: Vec<&str> = desk.deps.iter().map(|dep| dep.extern_name.as_str()).collect();
     for guest in ["aethereal_actor", "aethereal_ui", "aethereal_bloomery_backdrop", "aethereal_bloomery_views"] {
         assert!(names.contains(&guest), "{guest} is the desk's: {names:?}");
