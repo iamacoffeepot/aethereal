@@ -145,6 +145,16 @@ impl Relay {
         }
     }
 
+    /// Rebuilds [`Self::held_blobs`] from the resident actor's current state pins while home.
+    fn refresh_held_blobs(&mut self) {
+        self.held_blobs.clear();
+        if let State::Home(resident) = &mut self.state {
+            resident.actor.state_pins(&mut resident.instances, &mut |id| {
+                self.held_blobs.entry(id).or_insert(HeldBlob { count: 0, source: HeldSource::InStore }).count += 1;
+            });
+        }
+    }
+
     /// Applies `state_pins` and `held_puts` from a landed blocking turn to [`Self::held_blobs`].
     fn apply_state_pins(
         &mut self,
@@ -393,8 +403,11 @@ impl Moving for Relay {
         let State::Home(resident) = &mut self.state else {
             return away;
         };
+        let staged = resident.moving(|moving, instances| moving.stage(head, instances, check), away);
+        // Staging moves a guest out of its instance into `Lives::Out`, which may carry multiple host pins per blob.
+        self.refresh_held_blobs();
 
-        resident.moving(|moving, instances| moving.stage(head, instances, check), away)
+        staged
     }
 
     /// Its code, and what its type declares, are its new code's from now on.
@@ -404,10 +417,7 @@ impl Moving for Relay {
         };
         resident.moving(|moving, instances| moving.commit(staged, instances), ());
         self.declared = resident.actor.declared();
-        self.held_blobs.clear();
-        resident.actor.state_pins(&mut resident.instances, &mut |id| {
-            self.held_blobs.entry(id).or_insert(HeldBlob { count: 0, source: HeldSource::InStore }).count += 1;
-        });
+        self.refresh_held_blobs();
     }
 
     fn unstage(&mut self, staged: Staged, _: &mut Instances) {
