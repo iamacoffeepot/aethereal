@@ -9,21 +9,41 @@ use crate::text::{CreateText, MOST_RUN_BYTES, Outline, Run, SIZES, TextRefused, 
 ///
 /// Why it would not be made as asked.
 pub fn check(create: &CreateText, has_font: bool) -> Result<(), TextRefused> {
-    let (smallest, largest) = SIZES;
-    let sized = (smallest..=largest).contains(&create.size);
-    if !sized {
-        return Err(TextRefused::Size);
-    }
+    check_size(create.size)?;
     check_runs(&create.runs)?;
     check_wrap(create.wrap)?;
-    if let Outline::Of { width, .. } = create.outline {
-        let fits = (0.0..=widest_outline(create.size)).contains(&width);
-        if !fits {
-            return Err(TextRefused::Outline);
-        }
-    }
+    check_outline(create.outline, create.size)?;
     if !has_font {
         return Err(TextRefused::Font);
+    }
+
+    Ok(())
+}
+
+/// Checks that `size` falls within [`SIZES`].
+///
+/// # Errors
+///
+/// [`TextRefused::Size`] when `size` is out of range or NaN.
+pub fn check_size(size: f32) -> Result<(), TextRefused> {
+    let (smallest, largest) = SIZES;
+    if !(smallest..=largest).contains(&size) {
+        return Err(TextRefused::Size);
+    }
+
+    Ok(())
+}
+
+/// Checks that `outline`'s width is within `0.0..=widest_outline(size)`.
+///
+/// # Errors
+///
+/// [`TextRefused::Outline`] when the outline width is negative, NaN, or wider than `size` allows.
+pub fn check_outline(outline: Outline, size: f32) -> Result<(), TextRefused> {
+    if let Outline::Of { width, .. } = outline
+        && !(0.0..=widest_outline(size)).contains(&width)
+    {
+        return Err(TextRefused::Outline);
     }
 
     Ok(())

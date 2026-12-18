@@ -37,7 +37,7 @@ program: shaped.measure(wrap) / text::measure(…) ─────────�
 program ── CreateText { font, size, runs, wrap, align, outline } ──> render root ── Made<TextId>
 program ── PlaceText { text, at, layer, opacity, joins } ─────────> render root ── Made<PlacementId>
 program ── DrawList { frame, pass, [panel, line_1, line_2, cursor] } ─> drawn in that order
-program ── WriteText { text, runs } / RewrapText { text, wrap } ──> laid out again    program ── MoveText { placement, at, opacity } ──> moved, not laid out
+program ── WriteText / RewrapText / UpdateText ──────────────────> updated in place  program ── MoveText { placement, at, opacity } ──> moved, not laid out
 ```
 
 ### A text
@@ -65,6 +65,7 @@ struct Face { font: Font, weight: Weight, slant: Slant }   // what a run is set 
 
 WriteText { text: TextId, runs: Vec<Run> }     // no answer, as a write is not (ADR-0023)
 RewrapText { text: TextId, wrap: Wrap }        // no answer: rewraps existing runs in place without reallocating text or placements
+UpdateText { text, size?, runs?, wrap?, align?, outline? } // no answer: coalesced in-place update without releasing text or placements
 ```
 
 - **A text is what is laid out, not where it is drawn.** It keeps its glyphs, their positions, and its lines, as a mesh keeps its vertices. Where it is drawn is its placement's. One text may be placed more than once.

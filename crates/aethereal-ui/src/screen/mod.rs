@@ -316,6 +316,46 @@ enum Fresh {
 /// What a screen works out again rather than keep: the tree it last built, the fonts it knows and what it measured of
 /// its texts, what its layouts keep for the next, what each widget last listed, where its last layout put each widget,
 /// by key path, in tree order, and what it found of each scroll, in tree order.
+/// Cumulative text-layer lifecycle and measurement telemetry recorded by a [`Screen`] for catching text churn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TextStats {
+    pub created: u64,
+    pub released: u64,
+    pub rewritten: u64,
+    pub rewrapped: u64,
+    pub updated: u64,
+    pub moved: u64,
+    pub measure_hits: u64,
+    pub measure_shaped_hits: u64,
+    pub measure_misses: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct TextOrderStats {
+    created: u64,
+    released: u64,
+    rewritten: u64,
+    rewrapped: u64,
+    updated: u64,
+    moved: u64,
+}
+
+impl TextOrderStats {
+    fn record(&mut self, orders: &Orders) {
+        for order in orders.orders() {
+            match order {
+                orders::Order::Text(..) => self.created += 1,
+                orders::Order::Release(Release::Text(_)) => self.released += 1,
+                orders::Order::WriteText(_) => self.rewritten += 1,
+                orders::Order::RewrapText(_) => self.rewrapped += 1,
+                orders::Order::UpdateText(_) => self.updated += 1,
+                orders::Order::MoveText(_) => self.moved += 1,
+                _ => {}
+            }
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 struct Worked {
     last: Last,
@@ -331,6 +371,7 @@ struct Worked {
     shape: Shape,
     fonts: Fonts,
     texts: Texts,
+    text_orders: TextOrderStats,
     layouts: Layouts,
     listings: Listings,
     /// What one widget draws is gathered in, empty between widgets: kept from one layout to the next, so a widget that
@@ -512,6 +553,35 @@ impl Screen {
     /// The screen's size in its own logical pixels (`viewport.size / scale()`).
     pub fn logical_size(&self) -> Vec2 {
         self.viewport.size / self.scale().max(f32::MIN_POSITIVE)
+    }
+
+    /// Cumulative text lifecycle and measurement cache telemetry recorded since construction or the last
+    /// [`reset_text_stats`](Self::reset_text_stats).
+    #[must_use]
+    pub fn text_stats(&self) -> TextStats {
+        let (measure_hits, measure_shaped_hits, measure_misses) = self.unkept.texts.counts();
+        let o = self.unkept.text_orders;
+        TextStats {
+            created: o.created,
+            released: o.released,
+            rewritten: o.rewritten,
+            rewrapped: o.rewrapped,
+            updated: o.updated,
+            moved: o.moved,
+            measure_hits,
+            measure_shaped_hits,
+            measure_misses,
+        }
+    }
+
+    /// Resets cumulative text lifecycle and measurement cache telemetry counters to zero.
+    pub fn reset_text_stats(&mut self) {
+        self.unkept.text_orders = TextOrderStats::default();
+        self.unkept.texts.reset_counts();
+    }
+
+    pub(super) fn record_text_orders(&mut self, orders: &Orders) {
+        self.unkept.text_orders.record(orders);
     }
 
     /// Sets this screen's UI scale multiplier, clamped to `[0.25, 4.0]` (non-finite values are ignored): a change

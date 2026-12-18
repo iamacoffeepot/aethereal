@@ -808,3 +808,76 @@ fn colour_only_write_and_ellipsis_rewrap_update_in_place() {
 
     let _ = kept.ready_texts((&device, &queue));
 }
+
+#[test]
+fn update_text_restyles_and_coalesces_in_place_with_atomic_validation() {
+    use crate::text::{Align, CreateText, Font, Outline, Run, TextId, TextRefused, UpdateText, Wrap};
+
+    let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+    let mut kept = kept(&device);
+    let owner = ActorId::new(1);
+    let other = ActorId::new(2);
+    let runs = vec![Run::new(text!("alpha beta gamma delta epsilon"), Colour::WHITE)];
+    let (made, _) = kept
+        .text
+        .text(CreateText {
+            font: Font::Sans,
+            size: 14.0,
+            runs,
+            wrap: Wrap::None,
+            align: Align::Left,
+            outline: Outline::None,
+        })
+        .expect("initial text created");
+    kept.text.made.keep(1, owner, made);
+    let text = TextId { id: 1 };
+
+    // Non-owner is refused.
+    let bad_owner = UpdateText { text, size: Some(18.0), runs: None, wrap: None, align: None, outline: None };
+    assert!(matches!(kept.text.update(&bad_owner, other), Owned::NotOwner));
+
+    // Atomic validation: invalid outline against the new size refuses and leaves size/wrap untouched.
+    let bad_outline = UpdateText {
+        text,
+        size: Some(20.0),
+        runs: None,
+        wrap: Some(Wrap::At { width: 80.0 }),
+        align: Some(Align::Centre),
+        outline: Some(Outline::Of { width: 99.0, colour: Colour::BLACK }),
+    };
+    assert!(matches!(kept.text.update(&bad_outline, owner), Owned::Mine(Err(TextRefused::Outline))));
+    let still = kept.text.made.get(1).expect("kept text");
+    assert_eq!(still.size, 14.0);
+    assert_eq!(still.wrap, Wrap::None);
+    assert_eq!(still.align, Align::Left);
+    assert_eq!(still.outline, Outline::None);
+
+    // Coalesced size + wrap + align + outline + runs update succeeds in one pass.
+    let green = Colour::opaque(0.1, 0.8, 0.3);
+    let coalesced = UpdateText {
+        text,
+        size: Some(18.0),
+        runs: Some(vec![Run::new(text!("one two three four five six"), green)]),
+        wrap: Some(Wrap::At { width: 80.0 }),
+        align: Some(Align::Right),
+        outline: Some(Outline::Of { width: 1.0, colour: Colour::BLACK }),
+    };
+    assert!(matches!(kept.text.update(&coalesced, owner), Owned::Mine(Ok(_))));
+    let updated = kept.text.made.get(1).expect("kept text");
+    assert_eq!(updated.size, 18.0);
+    assert_eq!(updated.align, Align::Right);
+    assert_eq!(updated.outline, Outline::Of { width: 1.0, colour: Colour::BLACK });
+    let lines = match &updated.shown {
+        Shown::Waiting { next } | Shown::Rewriting { next, .. } => next.lines,
+        Shown::Ready { shown } => shown.laid.lines,
+    };
+    assert!(lines > 1, "coalesced wrap must break into multiple lines, got {lines}");
+
+    // Outline-only update succeeds cleanly and leaves layout intact.
+    let outline_only =
+        UpdateText { text, size: None, runs: None, wrap: None, align: None, outline: Some(Outline::None) };
+    assert!(matches!(kept.text.update(&outline_only, owner), Owned::Mine(Ok(ref missing)) if missing.is_empty()));
+    assert_eq!(kept.text.made.get(1).expect("kept text").outline, Outline::None);
+
+    let _ = kept.ready_texts((&device, &queue));
+}

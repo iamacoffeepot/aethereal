@@ -80,6 +80,82 @@ pub struct Style {
     pub outline: Outline,
 }
 
+impl Style {
+    /// Whether `self` and `other` lay out identically (ignoring paint-only properties: `background`, `border.colour`,
+    /// `radius`, `colour`, `text_align`, and `outline` colour).
+    #[must_use]
+    pub fn same_layout(&self, other: &Self) -> bool {
+        let Self {
+            width,
+            height,
+            min_width,
+            min_height,
+            max_width,
+            max_height,
+            margin,
+            padding,
+            gap,
+            grow,
+            shrink,
+            basis,
+            wrap,
+            justify_content,
+            align_content,
+            align_items,
+            justify_items,
+            align_self,
+            justify_self,
+            columns,
+            rows,
+            column,
+            row,
+            background: _,
+            border,
+            radius: _,
+            font,
+            font_size,
+            colour: _,
+            text_align: _,
+            text_flow,
+            outline,
+        } = self;
+
+        let outline_width = |rim: Outline| match rim {
+            Outline::None => 0.0_f32,
+            Outline::Of { width, .. } => width,
+        };
+
+        width == &other.width
+            && height == &other.height
+            && min_width == &other.min_width
+            && min_height == &other.min_height
+            && max_width == &other.max_width
+            && max_height == &other.max_height
+            && margin == &other.margin
+            && padding == &other.padding
+            && gap == &other.gap
+            && grow.to_bits() == other.grow.to_bits()
+            && shrink.to_bits() == other.shrink.to_bits()
+            && basis == &other.basis
+            && wrap == &other.wrap
+            && justify_content == &other.justify_content
+            && align_content == &other.align_content
+            && align_items == &other.align_items
+            && justify_items == &other.justify_items
+            && align_self == &other.align_self
+            && justify_self == &other.justify_self
+            && columns == &other.columns
+            && rows == &other.rows
+            && column == &other.column
+            && row == &other.row
+            && border.width.to_bits() == other.border.width.to_bits()
+            && font == &other.font
+            && font_size.to_bits() == other.font_size.to_bits()
+            && text_flow == &other.text_flow
+            && outline_width(*outline).to_bits() == outline_width(other.outline).to_bits()
+    }
+}
+
 impl Default for Style {
     /// The initial value of every property, as CSS gives it where CSS has one: a box sized by its content, no space
     /// around it, a child that shrinks but does not grow, nothing drawn behind it, and white text in the renderer's

@@ -170,8 +170,8 @@ pub use part::{Part, PartMethod, PartResult, part_handed, part_plain};
 pub use pin::{DefaultPin, PinConfig, PinLayer, PinName, Pinned, Unpin};
 pub use screen::{
     Clipping, Copying, DrawKey, Heard, ImeAsked, Instancing, Landing, Marking, Meshing, MetricsAsked, Ordering, Orders,
-    Outcome, Pasting, Picturing, Placing, Prepared, Programming, Rows, Screen, Shaping, Target, TextPlacing, Texting,
-    Texturing, Tipping, Uniforming, Viewport, Whitening,
+    Outcome, Pasting, Picturing, Placing, Prepared, Programming, Rows, Screen, Shaping, Target, TextPlacing, TextStats,
+    Texting, Texturing, Tipping, Uniforming, Viewport, Whitening,
 };
 pub use style::{Alignment, Border, Distribute, Edges, Gap, Length, Placed, SelfAlign, Space, Style, Track, rgb, rgba};
 pub use svg::{SvgId, SvgSource};
