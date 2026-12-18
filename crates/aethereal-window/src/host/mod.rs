@@ -220,7 +220,10 @@ impl Hosting {
             Windowing::Resize { window, .. } => self.unresized(window, Unplaced::NoHost),
             Windowing::Move { window, .. } => self.unmoved(window, Unplaced::NoHost),
             Windowing::AllowIme { window, .. } => self.ime_unallowed(window, Unset::NoHost),
-            Windowing::SetCursor { .. } => Ok(()),
+            Windowing::SetCursor { .. }
+            | Windowing::DragWindow { .. }
+            | Windowing::DragResize { .. }
+            | Windowing::Minimize { .. } => Ok(()),
         }
     }
 }

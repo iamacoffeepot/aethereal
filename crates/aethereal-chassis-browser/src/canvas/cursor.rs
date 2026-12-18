@@ -53,6 +53,10 @@ impl Cursors {
             Cursor::Grab => "grab",
             Cursor::Grabbing => "grabbing",
             Cursor::NotAllowed => "not-allowed",
+            Cursor::EwResize => "ew-resize",
+            Cursor::NsResize => "ns-resize",
+            Cursor::NeswResize => "nesw-resize",
+            Cursor::NwseResize => "nwse-resize",
             Cursor::Image(image) => {
                 let made = self.made.of(engine, image, |image, pixels| image_css(canvas, image, pixels));
                 made.map_or("default", String::as_str)

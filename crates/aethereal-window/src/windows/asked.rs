@@ -218,3 +218,41 @@ pub enum ImeAllowed {
     /// It was not, for this reason.
     Refused(Unset),
 }
+
+/// Which edge or corner of a borderless window the person is dragging to resize it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.window.resize_direction")]
+pub enum ResizeDirection {
+    North,
+    South,
+    East,
+    West,
+    NorthEast,
+    NorthWest,
+    SouthEast,
+    SouthWest,
+}
+
+/// Asks the window root to hand an active pointer press on `window` to the host's native window drag gesture
+/// (for client-side titlebars). Fire-and-forget: ignored on hosts without native window drags or for closed windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.windows.drag_window")]
+pub struct DragWindow {
+    pub window: WindowId,
+}
+
+/// Asks the window root to hand an active pointer press on `window` to the host's native edge/corner resize gesture
+/// (for borderless client-side decorations). Fire-and-forget: ignored on hosts without native resize drags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.windows.drag_resize")]
+pub struct DragResize {
+    pub window: WindowId,
+    pub direction: ResizeDirection,
+}
+
+/// Asks the window root to minimize `window`. Fire-and-forget: ignored on hosts without minimize or for closed windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.windows.minimize_window")]
+pub struct MinimizeWindow {
+    pub window: WindowId,
+}

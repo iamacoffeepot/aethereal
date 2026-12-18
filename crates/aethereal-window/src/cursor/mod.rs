@@ -29,6 +29,14 @@ pub enum Cursor {
     Grabbing,
     /// A circle struck through: what is pointed at cannot be pressed, or a drop there is refused.
     NotAllowed,
+    /// A horizontal double-ended arrow: dragging an east or west border to resize.
+    EwResize,
+    /// A vertical double-ended arrow: dragging a north or south border to resize.
+    NsResize,
+    /// A northeast-to-southwest double-ended arrow: dragging that corner to resize.
+    NeswResize,
+    /// A northwest-to-southeast double-ended arrow: dragging that corner to resize.
+    NwseResize,
     /// An image, as an item being dragged shows itself.
     Image(CursorImage),
 }

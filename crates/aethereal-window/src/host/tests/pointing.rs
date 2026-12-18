@@ -657,3 +657,29 @@ fn pointed_holds_a_reference_to_its_own_protocol_and_has_a_constant_id_a_host_co
     assert_eq!(KindId::from_description(&Pointed::NAME, &SchemaNodes::of(&Pointed::SHAPE)), POINTED);
     assert_eq!(KindId::from_description(&Reach::NAME, &SchemaNodes::of(&Reach::SHAPE)), REACH);
 }
+
+#[test]
+fn focus_loss_and_duplicate_press_never_wedge_pointer_capture() {
+    let (titlebar, button) = (actor(1), actor(2));
+    let mut cascade = heard(&[PRESSED, PRESSED]);
+    cascade.picked(WINDOW, under(2, &[blocks(titlebar, 1)]));
+
+    // One release frees the capture even if the same button was pressed twice without an intervening release.
+    let _ = cascade.heard(WINDOW, &RELEASED);
+    let _ = cascade.heard(WINDOW, &PRESSED);
+    let sent = cascade.picked(WINDOW, under(4, &[blocks(button, 5)]));
+    assert!(
+        sent.iter().any(|(to, p)| *to == button && p.entry == 5 && matches!(p.event, PointerEvent::PointerDown { .. })),
+        "after one release, the next press reaches the newly hovered button: {sent:?}",
+    );
+
+    // Losing focus frees a held capture so a compositor grab (e.g. Wayland xdg_toplevel move/resize) never wedges input.
+    let _ = cascade.heard(WINDOW, &Event::FocusLost);
+    let _ = cascade.heard(WINDOW, &PRESSED);
+    let sent = cascade.picked(WINDOW, under(5, &[blocks(titlebar, 1)]));
+    assert!(
+        sent.iter()
+            .any(|(to, p)| *to == titlebar && p.entry == 1 && matches!(p.event, PointerEvent::PointerDown { .. })),
+        "after FocusLost, a new press routes cleanly to the current stack: {sent:?}",
+    );
+}
