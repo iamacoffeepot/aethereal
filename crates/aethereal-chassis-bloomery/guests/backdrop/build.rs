@@ -5,6 +5,7 @@
 
 fn main() {
     if let Some(wasm) = aethereal_guest_build::build_self_if_bundled(&[
+        "../stage/src",
         "../../../aethereal-actor/src",
         "../../../aethereal-data/src",
         "../../../aethereal-lattice/src",

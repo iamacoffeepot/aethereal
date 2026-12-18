@@ -25,6 +25,7 @@ use aethereal_bloomery_journal::{
 };
 use aethereal_bloomery_program::Driver;
 use aethereal_bloomery_reactor::Reactors;
+use aethereal_bloomery_views::{DeskId, DeskPrewarm, DeskSession};
 use aethereal_data::{
     Boundary, Budget, Decode, DecodeError, Encode, EncodeError, Field, Kind, KindName, Plain, Reader, Schema, Shape,
     Str, Writer, from_bytes, to_bytes,
@@ -55,6 +56,8 @@ pub struct BootSettings {
     /// When true, seeds a fresh journal with an empty workspace tree plus Bloomery's bundled genesis `.wasm` modules
     /// even when no `source_pack`, `source_dir`, or embedded source pack is configured.
     pub seed_empty_genesis: bool,
+    /// When true, emits [`DeskPrewarm`] after boot so the default desk ACP session initializes in the background.
+    pub prewarm_desk: bool,
 }
 
 impl BootSettings {
@@ -82,6 +85,7 @@ impl BootSettings {
 pub struct BootConfig {
     /// Where to load the genesis source ball from when the journal has no [`RELEASE_HEAD`] yet.
     pub genesis: Option<GenesisSource>,
+    pub prewarm_desk: bool,
 }
 
 /// Context kept for [`Boot`]'s ask of the engine's tools.
@@ -132,6 +136,8 @@ pub enum Stage {
     AppendingGenesis { started_millis: u64 },
     /// Appending [`Booted`] of `started_millis` alone.
     Appending { started_millis: u64 },
+    /// Appending [`DeskPrewarm`] so the default desk ACP session warms in the background.
+    Prewarming,
     /// Appended, or given up on, saying why: nothing more is done this launch.
     Done,
 }
@@ -143,6 +149,7 @@ pub enum Stage {
 pub struct Boot<D = ()> {
     stage: Stage,
     genesis: Option<GenesisSource>,
+    prewarm_desk: bool,
     pending_blobs: Vec<Bytes>,
     genesis_batch: Option<Bytes>,
     board: PhantomData<fn() -> D>,
@@ -162,6 +169,7 @@ impl<D> Schema for Boot<D> {
         fields: &[
             Field { name: "stage", shape: Stage::SHAPE },
             Field { name: "genesis", shape: Option::<GenesisSource>::SHAPE },
+            Field { name: "prewarm_desk", shape: bool::SHAPE },
             Field { name: "pending_blobs", shape: Vec::<Bytes>::SHAPE },
             Field { name: "genesis_batch", shape: Option::<Bytes>::SHAPE },
         ],
@@ -183,6 +191,7 @@ where
     fn encode(&self, out: &mut Writer<'_, B>) -> Result<(), EncodeError> {
         self.stage.encode(out)?;
         self.genesis.encode(out)?;
+        self.prewarm_desk.encode(out)?;
         self.pending_blobs.encode(out)?;
         self.genesis_batch.encode(out)
     }
@@ -199,6 +208,7 @@ where
         Ok(Self {
             stage: Stage::decode(input)?,
             genesis: Option::<GenesisSource>::decode(input)?,
+            prewarm_desk: bool::decode(input)?,
             pending_blobs: Vec::<Bytes>::decode(input)?,
             genesis_batch: Option::<Bytes>::decode(input)?,
             board: PhantomData,
@@ -214,7 +224,7 @@ impl<H: Host, D: DefaultPins> Bootstrap<H> for Boot<D> {
     type Provides = ();
 
     async fn bootstrap(settings: BootSettings, (): (), cx: &mut Bootstrapping<'_, H, Self>) -> Result<(), Unbuilt> {
-        cx.begin(&(), BootConfig { genesis: settings.genesis_source() })?;
+        cx.begin(&(), BootConfig { genesis: settings.genesis_source(), prewarm_desk: settings.prewarm_desk })?;
 
         Ok(())
     }
@@ -242,6 +252,7 @@ impl<D: DefaultPins> Boot<D> {
         Ok(Self {
             stage: Stage::WaitingBoard,
             genesis: config.genesis,
+            prewarm_desk: config.prewarm_desk,
             pending_blobs: Vec::new(),
             genesis_batch: None,
             board: PhantomData,
@@ -416,9 +427,13 @@ impl<D: DefaultPins> Boot<D> {
     ) -> Result<(), Fault> {
         match self.stage {
             Stage::Appending { started_millis } => match answered {
-                Answered::Yes(Appended::Committed { first, .. }) => {
+                Answered::Yes(Appended::Committed { first, head }) => {
                     turn.log(Level::Info, format_args!("booted appended seq={first:?}"));
-                    self.stage = Stage::Done;
+                    if self.prewarm_desk {
+                        self.append_prewarm(head, turn)?;
+                    } else {
+                        self.stage = Stage::Done;
+                    }
                 }
                 Answered::Yes(Appended::HeadMoved { actual }) => self.append_booted(started_millis, actual, turn)?,
                 refused => {
@@ -433,7 +448,11 @@ impl<D: DefaultPins> Boot<D> {
                         format_args!("genesis release and booted committed seq={first:?}..={head:?}"),
                     );
                     self.genesis_batch = None;
-                    self.stage = Stage::Done;
+                    if self.prewarm_desk {
+                        self.append_prewarm(head, turn)?;
+                    } else {
+                        self.stage = Stage::Done;
+                    }
                 }
                 Answered::Yes(Appended::HeadMoved { .. }) => {
                     // Re-scan to make sure no concurrent boot seeded `RELEASE_HEAD` while we staged.
@@ -446,6 +465,17 @@ impl<D: DefaultPins> Boot<D> {
                     );
                     self.genesis_batch = None;
                     self.append_booted(started_millis, Seq::ZERO, turn)?;
+                }
+            },
+            Stage::Prewarming => match answered {
+                Answered::Yes(Appended::Committed { first, .. }) => {
+                    turn.log(Level::Info, format_args!("desk prewarm appended seq={first:?}"));
+                    self.stage = Stage::Done;
+                }
+                Answered::Yes(Appended::HeadMoved { actual }) => self.append_prewarm(actual, turn)?,
+                refused => {
+                    turn.log(Level::Warn, format_args!("desk prewarm was not appended: {refused:?}"));
+                    self.stage = Stage::Done;
                 }
             },
             _ => {}
@@ -517,6 +547,21 @@ impl<D: DefaultPins> Boot<D> {
         };
         turn.to(path::<Journal>(())).ask(&Append { expect_head, batch }, &Appending)?;
         self.stage = Stage::Appending { started_millis };
+
+        Ok(())
+    }
+
+    /// Appends [`DeskPrewarm`] for the default `desk` session so its ACP agent initializes in the background.
+    fn append_prewarm(&mut self, expect_head: Seq, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let mut batch = Batch::new();
+        let prewarm = DeskPrewarm { session: DeskSession::first(DeskId(Str::from_static("desk"))) };
+        batch.event(&prewarm, Cause::Seed)?;
+        let Ok(batch) = turn.put(to_bytes(&batch)?) else {
+            self.stage = Stage::Done;
+            return Ok(());
+        };
+        turn.to(path::<Journal>(())).ask(&Append { expect_head, batch }, &Appending)?;
+        self.stage = Stage::Prewarming;
 
         Ok(())
     }

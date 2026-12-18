@@ -528,6 +528,7 @@ mod booting {
             .root::<Acp>()
             .root::<Mcp>()
             .root::<AcpSessions>()
+            .root::<crate::StageBus>()
             .root::<CorkBoard<Board>>()
             .root::<Toolbox<(LogsTool, EngineStatsTool), Tools>>()
             .root_with::<Boot<Board>>(boot_settings)

@@ -1,7 +1,8 @@
-//! The desk's marks: every document of the seal one the renderer makes rather than refuses, each layer handing out its
-//! own document and none the document of a toolbar's icon, and the blossom's turn resting where it began.
+//! Verification that every desk SVG mark is accepted by `Renderer::CreateMark` and unique.
 
-use super::{Document, PETAL_TURN, bloom_turn, blossom, seal, stamens};
+use super::{
+    Document, PETAL_TURN, bloom_turn, blossom, drawer_panel, panel_collapse, pause, play, reload, seal, stamens,
+};
 use crate::tests::program;
 use aethereal_actor::Answered;
 use aethereal_lattice::icons::Icon;
@@ -10,17 +11,13 @@ use aethereal_render::mark::{CreateMark, Marked};
 use aethereal_substrate::harness::Unheard;
 use aethereal_ui::prelude::SvgSource;
 
-/// The icons the composer's toolbar draws: paint's pen, arrow, and box, the pin's reticle, inspect, clear, and send.
 const TOOLBAR: [Icon; 7] = [Icon::Pen, Icon::Arrow, Icon::Box, Icon::Pick, Icon::Inspect, Icon::Clear, Icon::Send];
 
 #[test]
 fn every_document_the_desk_draws_is_made_by_the_renderer_never_refused() -> Result<(), Unheard> {
-    // Catches a document reaching for what a mark does not draw (a stroke, `evenodd`, an opacity, a `<use>`), a
-    // malformed path, or a hollow shape wound so it fills nothing: each is refused, and its widget draws nothing.
     let mut harness = program()?;
     let renderer = harness.root::<Renderer>();
     let toolbar = TOOLBAR.map(|icon| (icon.name(), icon.text()));
-
     let documents = Document::ALL.map(|document| (document.name(), document.text()));
 
     for (name, text) in documents.into_iter().chain(toolbar) {
@@ -36,13 +33,17 @@ fn every_document_the_desk_draws_is_made_by_the_renderer_never_refused() -> Resu
 
 #[test]
 fn each_mark_hands_out_its_own_document_and_no_two_share_one() {
-    // Catches a seal layer handing out another's document, the blossom drawn as the frame, and two documents of one
-    // digest among the seal's and the toolbar's, which the screen would draw from one mark.
     let handed = [
         (Document::SealHero, seal(true)),
         (Document::Seal, seal(false)),
         (Document::Blossom, blossom()),
         (Document::Stamens, stamens()),
+        (Document::Play, play()),
+        (Document::Pause, pause()),
+        (Document::PanelRightClose, panel_collapse(false)),
+        (Document::PanelLeftClose, panel_collapse(true)),
+        (Document::DrawerPanel, drawer_panel()),
+        (Document::Reload, reload()),
     ];
 
     for (document, source) in &handed {
@@ -58,8 +59,6 @@ fn each_mark_hands_out_its_own_document_and_no_two_share_one() {
 
 #[test]
 fn the_blossom_turns_one_petal_a_cycle_leaving_and_resting_gently() {
-    // Catches a turn that jumps as the cycle wraps, which a turn of other than a whole petal would, and one that starts
-    // or stops with a jolt rather than easing.
     let step = 1.0e-3;
 
     assert!(bloom_turn(0.0).abs() < 1.0e-6);

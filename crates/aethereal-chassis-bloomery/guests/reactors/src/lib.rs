@@ -42,8 +42,8 @@ use aethereal_bloomery_tree::programs::{
 };
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{
-    BASELINE_SLOT, BranchHead, BranchQuery, BranchView, DeskRequested, GenesisQuery, GenesisView, TREE_PROGRAMS_KEY,
-    WORKSPACE_SLOT, desk_branch, format_desk_prompt,
+    BASELINE_SLOT, BranchHead, BranchQuery, BranchView, DeskPrewarm, DeskRequested, GenesisQuery, GenesisView,
+    TREE_PROGRAMS_KEY, WORKSPACE_SLOT, desk_branch, format_desk_prompt,
 };
 use aethereal_data::{FixedStr, Str, text};
 use alloc::vec;
@@ -53,7 +53,19 @@ const DEFAULT_ACP_PROFILE: &str = "agy";
 
 /// System prompt steering the coding agent inside Bloomery's desk session; the session's feature branch is named after
 /// it.
-const DESK_SYSTEM_PROMPT: &str = "You are running inside Bloomery, the Aethereal omni-application. Use your bloomery \
+const DESK_SYSTEM_PROMPT: &str = "You are running inside Bloomery, the Aethereal omni-application. \
+Fast editing workflow: for edits to an existing built-in screen, skip `list_tree`, `list_screens`, `Cargo.toml`, and \
+pre-edit `capture_frame` — go straight to `search_tree` (passing `path` and `context_lines: 6`) or a targeted \
+`read_file` window (`start_line`/`end_line`, <= 160 lines) on the known file: \
+Pong is `crates/aethereal-chassis-bloomery/guests/pong/src/lib.rs`, \
+Sandbox is `crates/aethereal-chassis-bloomery/guests/sandbox/src/lib.rs`, \
+Backdrop is `crates/aethereal-chassis-bloomery/guests/backdrop/src/lib.rs`, \
+StageBus is `crates/aethereal-chassis-bloomery/guests/stage/src/lib.rs`, \
+and Desk is under `crates/aethereal-chassis-bloomery/src/desk/`. \
+Batch multiple edits to a file into ONE `edit_file` (`Batch`) call, deploy in ONE `deploy_crate` call, verify once \
+with `capture_frame` (skip `actor_logs` unless `capture_frame` looks wrong), and reply concisely in 2-4 sentences. \
+When the user is leaving review notes, asking questions, or explicitly asks you not to edit yet, respond concisely \
+and record their notes without modifying files until they ask you to make changes. Use your bloomery \
 MCP tools (`list_tree`, `search_tree`, `read_file`, `edit_file`, `diff_trees`) to inspect and modify your workspace \
 Merkle tree (`read_file` returns 1-indexed `line | text` slices with optional `start_line`/`end_line`, `edit_file` \
 supports `Write`/`Replace`/`ReplaceLines`/`Batch`/`Move`/`Delete`, `search_tree` searches literals or regexes with \
@@ -78,7 +90,9 @@ holds it already); every turn that leaves your workspace changed is also committ
 `merge_branch` merges one head into another (`engine/main` or a branch), refusing with every conflicting path when \
 both sides changed one differently: settle those in your workspace and merge again.\n\nBuild and deploy in one call: \
 edit with `edit_file`, then call `deploy_crate` with `branch` (your feature branch), `crate_dir` \
-(`crates/aethereal-chassis-bloomery/guests/backdrop` for `VoidBackdrop`, `crates/aethereal-chassis-bloomery` for \
+(`crates/aethereal-chassis-bloomery/guests/pong` for `Pong` pinned as `pong`, \
+`crates/aethereal-chassis-bloomery/guests/sandbox` for `Sandbox` pinned as `sandbox`, \
+`crates/aethereal-chassis-bloomery/guests/backdrop` for `VoidBackdrop`, `crates/aethereal-chassis-bloomery` for \
 `Desk`, or a new guest crate's directory under `crates/aethereal-chassis-bloomery/guests/<name>`), and optional \
 `pin: { name }` for a screen (`pin.kind` is inferred when the module exports one actor kind, and re-deploys skip \
 `pin_screen` if that screen is already pinned since publish upgrades it in place). `deploy_crate` commits, plans, \
@@ -199,7 +213,7 @@ impl Reactor for DeskReactor {
     const DOC: &'static str =
         "Opens and prompts Bloomery's ACP desk session and commits workspace edits to its feature branch.";
 
-    type Subscribes = (Event<DeskRequested>, Event<TurnCompleted>);
+    type Subscribes = (Event<DeskRequested>, Event<TurnCompleted>, Event<DeskPrewarm>);
     type Reads = (SessionView, GenesisView, BranchView);
     type Emits = (Event<SessionOpened>, Event<UserPrompted>, Event<HeadMoved>);
     type Config = ();
@@ -207,6 +221,44 @@ impl Reactor for DeskReactor {
     async fn react(&self, entry: &Entry, env: &mut ReactorEnv<Self::Reads, Self::Emits>) -> Result<(), FaultError> {
         dispatch_reaction(self, entry, env).await
     }
+}
+
+async fn ensure_desk_session_open(session: &SessionId, env: &mut ReactorEnv<Reads, Emits>) -> Result<bool, FaultError> {
+    let known = env.query::<SessionView>(&SessionQuery::BySession(session.clone())).await;
+    match known {
+        Ok(SessionAnswer::Session(state)) if state.is_ended() => return Ok(false),
+        Ok(SessionAnswer::Session(_)) => return Ok(true),
+        _ => {}
+    }
+    let genesis = env
+        .query::<GenesisView>(&GenesisQuery::Current)
+        .await
+        .map_err(|error| FaultError::new(text!("genesis view query failed: {error:?}")))?;
+    let release_ref =
+        genesis.release.ok_or_else(|| FaultError::new(Str::from_static("genesis release head is not set")))?;
+    let main_ref =
+        genesis.main_source.ok_or_else(|| FaultError::new(Str::from_static("engine/main head is not set")))?;
+    let release = env
+        .read(release_ref)
+        .await
+        .map_err(|error| FaultError::new(text!("failed to read release artifact: {error:?}")))?;
+    let main_commit = env
+        .read(main_ref)
+        .await
+        .map_err(|error| FaultError::new(text!("failed to read engine/main commit: {error:?}")))?;
+    let key = FixedStr::<64>::try_from(TREE_PROGRAMS_KEY)
+        .map_err(|_| FaultError::new(Str::from_static("invalid tree programs key")))?;
+    let programs = release
+        .programs
+        .get(&key)
+        .copied()
+        .ok_or_else(|| FaultError::new(Str::from_static("release has no `tree` programs bundle")))?;
+    let branch =
+        desk_branch(session).map_err(|error| FaultError::new(text!("the session's feature branch: {error}")))?;
+    let opened = build_desk_session(session.clone(), programs, main_commit.tree, branch.symbol())?;
+    env.emit(&opened)?;
+    env.emit(&branch.move_to(main_ref).into_event())?;
+    Ok(true)
 }
 
 impl OnReaction<Event<DeskRequested>> for DeskReactor {
@@ -218,48 +270,21 @@ impl OnReaction<Event<DeskRequested>> for DeskReactor {
     ) -> Result<(), FaultError> {
         let session =
             requested.session.id().map_err(|error| FaultError::new(text!("invalid desk session id: {error:?}")))?;
-        let known = env.query::<SessionView>(&SessionQuery::BySession(session.clone())).await;
-
-        match known {
-            Ok(SessionAnswer::Session(state)) if state.is_ended() => return Ok(()),
-            Ok(SessionAnswer::Session(_)) => {}
-            _ => {
-                let genesis = env
-                    .query::<GenesisView>(&GenesisQuery::Current)
-                    .await
-                    .map_err(|error| FaultError::new(text!("genesis view query failed: {error:?}")))?;
-                let release_ref = genesis
-                    .release
-                    .ok_or_else(|| FaultError::new(Str::from_static("genesis release head is not set")))?;
-                let main_ref = genesis
-                    .main_source
-                    .ok_or_else(|| FaultError::new(Str::from_static("engine/main head is not set")))?;
-                let release = env
-                    .read(release_ref)
-                    .await
-                    .map_err(|error| FaultError::new(text!("failed to read release artifact: {error:?}")))?;
-                let main_commit = env
-                    .read(main_ref)
-                    .await
-                    .map_err(|error| FaultError::new(text!("failed to read engine/main commit: {error:?}")))?;
-                let key = FixedStr::<64>::try_from(TREE_PROGRAMS_KEY)
-                    .map_err(|_| FaultError::new(Str::from_static("invalid tree programs key")))?;
-                let programs = release
-                    .programs
-                    .get(&key)
-                    .copied()
-                    .ok_or_else(|| FaultError::new(Str::from_static("release has no `tree` programs bundle")))?;
-                let branch = desk_branch(&session)
-                    .map_err(|error| FaultError::new(text!("the session's feature branch: {error}")))?;
-                let opened = build_desk_session(session.clone(), programs, main_commit.tree, branch.symbol())?;
-                env.emit(&opened)?;
-                env.emit(&branch.move_to(main_ref).into_event())?;
-            }
+        if !ensure_desk_session_open(&session, env).await? {
+            return Ok(());
         }
-
         let content = format_desk_prompt(&requested);
         env.emit(&UserPrompted { session, content, attachments: requested.media })?;
 
+        Ok(())
+    }
+}
+
+impl OnReaction<Event<DeskPrewarm>> for DeskReactor {
+    async fn on(&self, _: &Entry, prewarm: DeskPrewarm, env: &mut ReactorEnv<Reads, Emits>) -> Result<(), FaultError> {
+        let session =
+            prewarm.session.id().map_err(|error| FaultError::new(text!("invalid desk session id: {error:?}")))?;
+        let _ = ensure_desk_session_open(&session, env).await?;
         Ok(())
     }
 }

@@ -83,3 +83,17 @@ fn search_and_history_tools_describe_their_target_in_plain_words() {
         text!("Deployed guests/calc")
     );
 }
+
+#[test]
+fn fit_label_shortens_long_paths_from_the_start_preserving_verb_and_filename() {
+    use super::fit_label;
+
+    let label = text!("Read crates/aethereal-chassis-bloomery/src/desk/styles.rs");
+    assert_eq!(fit_label(&label, 29), text!("Read …/src/desk/styles.rs"));
+
+    let pong = text!("Read crates/aethereal-chassis-bloomery/guests/pong/src/lib.rs");
+    assert_eq!(fit_label(&pong, 29), text!("Read …/guests/pong/src/lib.rs"));
+
+    let short = text!("Read crates/desk/view.rs");
+    assert_eq!(fit_label(&short, 29), short);
+}

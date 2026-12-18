@@ -1,0 +1,468 @@
+//! Lightweight, zero-dependency syntax tokenizer for the Studio Files viewer.
+//!
+//! Recognizes language by file extension (Rust, TOML, JSON, Markdown, WGSL, Shell/YAML) and splits each source line
+//! into coloured [`Run`] spans using the active [`WorkbenchTheme`] palette so code files render with crisp syntax
+//! highlighting while preserving per-line X-ray citations.
+
+use super::WorkbenchTheme;
+use super::styles;
+use aethereal_data::Str;
+use aethereal_render::text::{Colour, Run, RunFont, Slant, Weight};
+use std::path::Path;
+
+/// Source language recognized for file-viewer syntax highlighting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Language {
+    Rust,
+    Toml,
+    Json,
+    Markdown,
+    Wgsl,
+    Shell,
+    Plain,
+}
+
+impl Language {
+    /// Infers the syntax language from a workspace file path's extension.
+    #[must_use]
+    pub fn from_path(path: &str) -> Self {
+        let Some(ext) = Path::new(path).extension().and_then(|e| e.to_str()) else {
+            return Self::Plain;
+        };
+        if ext.eq_ignore_ascii_case("rs") {
+            Self::Rust
+        } else if ext.eq_ignore_ascii_case("toml") {
+            Self::Toml
+        } else if ext.eq_ignore_ascii_case("json") || ext.eq_ignore_ascii_case("jsonl") {
+            Self::Json
+        } else if ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown") {
+            Self::Markdown
+        } else if ext.eq_ignore_ascii_case("wgsl") {
+            Self::Wgsl
+        } else if ext.eq_ignore_ascii_case("sh")
+            || ext.eq_ignore_ascii_case("zsh")
+            || ext.eq_ignore_ascii_case("bash")
+            || ext.eq_ignore_ascii_case("yml")
+            || ext.eq_ignore_ascii_case("yaml")
+        {
+            Self::Shell
+        } else {
+            Self::Plain
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Palette {
+    plain: Colour,
+    keyword: Colour,
+    ty: Colour,
+    string: Colour,
+    number: Colour,
+    comment: Colour,
+    attr: Colour,
+    punct: Colour,
+}
+
+fn palette(theme: WorkbenchTheme) -> Palette {
+    let ch = styles::chrome(theme);
+    match theme {
+        WorkbenchTheme::Washi => Palette {
+            plain: ch.ink_primary,
+            keyword: Colour::opaque(0.58, 0.16, 0.44),
+            ty: Colour::opaque(0.08, 0.42, 0.56),
+            string: Colour::opaque(0.16, 0.48, 0.22),
+            number: Colour::opaque(0.68, 0.34, 0.06),
+            comment: ch.ink_muted,
+            attr: Colour::opaque(0.52, 0.32, 0.08),
+            punct: ch.ink_secondary,
+        },
+        WorkbenchTheme::Kuro => Palette {
+            plain: ch.ink_primary,
+            keyword: Colour::opaque(0.92, 0.56, 0.64),
+            ty: Colour::opaque(0.62, 0.84, 0.90),
+            string: Colour::opaque(0.68, 0.86, 0.58),
+            number: Colour::opaque(0.94, 0.74, 0.48),
+            comment: ch.ink_muted,
+            attr: Colour::opaque(0.88, 0.72, 0.46),
+            punct: ch.ink_secondary,
+        },
+        WorkbenchTheme::Sumi | WorkbenchTheme::Obsidian => Palette {
+            plain: ch.ink_primary,
+            keyword: Colour::opaque(0.82, 0.58, 0.96),
+            ty: Colour::opaque(0.44, 0.84, 0.96),
+            string: Colour::opaque(0.58, 0.88, 0.56),
+            number: Colour::opaque(0.96, 0.72, 0.42),
+            comment: ch.ink_muted,
+            attr: Colour::opaque(0.94, 0.80, 0.48),
+            punct: ch.ink_secondary,
+        },
+    }
+}
+
+fn run(text: &str, colour: Colour, weight: Weight, slant: Slant) -> Run {
+    Run { text: Str::copy_str(text), colour, font: RunFont::Inherit, weight, slant }
+}
+
+/// Tokenizes a single line of source code into styled [`Run`] spans for `Rich<()>`.
+#[must_use]
+pub fn highlight_line(line: &str, lang: Language, theme: WorkbenchTheme) -> Vec<Run> {
+    let pal = palette(theme);
+    if line.is_empty() {
+        return vec![run(" ", pal.plain, Weight::Regular, Slant::Upright)];
+    }
+    match lang {
+        Language::Plain => vec![run(line, pal.plain, Weight::Regular, Slant::Upright)],
+        Language::Markdown => highlight_markdown_line(line, pal),
+        Language::Toml => highlight_toml_line(line, pal),
+        Language::Json => highlight_json_line(line, pal),
+        Language::Shell => highlight_shell_line(line, pal),
+        Language::Rust | Language::Wgsl => highlight_code_line(line, lang, pal),
+    }
+}
+
+fn highlight_markdown_line(line: &str, pal: Palette) -> Vec<Run> {
+    let trimmed = line.trim_start();
+    if trimmed.starts_with('#') {
+        return vec![run(line, pal.keyword, Weight::Bold, Slant::Upright)];
+    }
+    if trimmed.starts_with("```") {
+        return vec![run(line, pal.attr, Weight::Regular, Slant::Upright)];
+    }
+    if trimmed.starts_with('>') {
+        return vec![run(line, pal.comment, Weight::Regular, Slant::Italic)];
+    }
+    if trimmed.starts_with("- ") || trimmed.starts_with("* ") {
+        let indent_len = line.len() - trimmed.len();
+        let split = indent_len + 2;
+        return vec![
+            run(&line[..split], pal.attr, Weight::Bold, Slant::Upright),
+            run(&line[split..], pal.plain, Weight::Regular, Slant::Upright),
+        ];
+    }
+    vec![run(line, pal.plain, Weight::Regular, Slant::Upright)]
+}
+
+fn highlight_toml_line(line: &str, pal: Palette) -> Vec<Run> {
+    let trimmed = line.trim_start();
+    if trimmed.starts_with('#') {
+        return vec![run(line, pal.comment, Weight::Regular, Slant::Italic)];
+    }
+    if trimmed.starts_with('[') && trimmed.ends_with(']') {
+        return vec![run(line, pal.keyword, Weight::Bold, Slant::Upright)];
+    }
+    if let Some(eq) = line.find('=') {
+        let mut runs = vec![
+            run(&line[..eq], pal.ty, Weight::Regular, Slant::Upright),
+            run("=", pal.punct, Weight::Regular, Slant::Upright),
+        ];
+        runs.extend(highlight_value_tokens(&line[eq + 1..], '#', pal));
+        return runs;
+    }
+    highlight_value_tokens(line, '#', pal)
+}
+
+fn highlight_shell_line(line: &str, pal: Palette) -> Vec<Run> {
+    let trimmed = line.trim_start();
+    if trimmed.starts_with('#') {
+        return vec![run(line, pal.comment, Weight::Regular, Slant::Italic)];
+    }
+    highlight_value_tokens(line, '#', pal)
+}
+
+fn highlight_json_line(line: &str, pal: Palette) -> Vec<Run> {
+    let bytes = line.as_bytes();
+    let mut runs = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        let start = i;
+        if b == b'"' {
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                } else if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+            let after = line[i..].trim_start();
+            let col = if after.starts_with(':') {
+                pal.ty
+            } else {
+                pal.string
+            };
+            runs.push(run(&line[start..i], col, Weight::Regular, Slant::Upright));
+        } else if b.is_ascii_digit() || (b == b'-' && bytes.get(i + 1).is_some_and(u8::is_ascii_digit)) {
+            i += 1;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'.' | b'+' | b'-')) {
+                i += 1;
+            }
+            runs.push(run(&line[start..i], pal.number, Weight::Regular, Slant::Upright));
+        } else if b.is_ascii_alphabetic() {
+            while i < bytes.len() && bytes[i].is_ascii_alphabetic() {
+                i += 1;
+            }
+            let word = &line[start..i];
+            let col = if matches!(word, "true" | "false" | "null") {
+                pal.keyword
+            } else {
+                pal.plain
+            };
+            runs.push(run(word, col, Weight::Regular, Slant::Upright));
+        } else {
+            let ch = line[i..].chars().next().map_or(1, char::len_utf8);
+            i += ch;
+            runs.push(run(&line[start..i], pal.punct, Weight::Regular, Slant::Upright));
+        }
+    }
+    coalesce(runs)
+}
+
+fn highlight_value_tokens(line: &str, comment_char: char, pal: Palette) -> Vec<Run> {
+    let bytes = line.as_bytes();
+    let mut runs = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let ch = line[i..].chars().next().unwrap_or(' ');
+        if ch == comment_char {
+            runs.push(run(&line[i..], pal.comment, Weight::Regular, Slant::Italic));
+            break;
+        }
+        if ch == '"' || ch == '\'' {
+            let quote = ch as u8;
+            let start = i;
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' && quote == b'"' && i + 1 < bytes.len() {
+                    i += 2;
+                } else if bytes[i] == quote {
+                    i += 1;
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+            runs.push(run(&line[start..i], pal.string, Weight::Regular, Slant::Upright));
+        } else if ch.is_ascii_digit() {
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'.' | b'_')) {
+                i += 1;
+            }
+            runs.push(run(&line[start..i], pal.number, Weight::Regular, Slant::Upright));
+        } else if ch.is_ascii_alphabetic() || ch == '_' {
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let word = &line[start..i];
+            let col = if matches!(
+                word,
+                "true" | "false" | "if" | "then" | "else" | "fi" | "for" | "do" | "done" | "export"
+            ) {
+                pal.keyword
+            } else {
+                pal.plain
+            };
+            runs.push(run(word, col, Weight::Regular, Slant::Upright));
+        } else {
+            let start = i;
+            i += ch.len_utf8();
+            runs.push(run(&line[start..i], pal.plain, Weight::Regular, Slant::Upright));
+        }
+    }
+    coalesce(runs)
+}
+
+fn highlight_code_line(line: &str, lang: Language, pal: Palette) -> Vec<Run> {
+    let trimmed = line.trim_start();
+    if trimmed.starts_with("//") {
+        return vec![run(line, pal.comment, Weight::Regular, Slant::Italic)];
+    }
+    if trimmed.starts_with("#[") || trimmed.starts_with("#![") || trimmed.starts_with('@') {
+        return vec![run(line, pal.attr, Weight::Regular, Slant::Upright)];
+    }
+
+    let bytes = line.as_bytes();
+    let mut runs = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            runs.push(run(&line[i..], pal.comment, Weight::Regular, Slant::Italic));
+            break;
+        }
+        if bytes[i] == b'"' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' && i + 1 < bytes.len() {
+                    i += 2;
+                } else if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+            runs.push(run(&line[start..i], pal.string, Weight::Regular, Slant::Upright));
+            continue;
+        }
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'.' | b'_')) {
+                i += 1;
+            }
+            runs.push(run(&line[start..i], pal.number, Weight::Regular, Slant::Upright));
+            continue;
+        }
+        if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            let word = &line[start..i];
+            let is_macro = bytes.get(i) == Some(&b'!');
+            if is_macro {
+                i += 1;
+                runs.push(run(&line[start..i], pal.attr, Weight::Regular, Slant::Upright));
+            } else if is_keyword(word, lang) {
+                runs.push(run(word, pal.keyword, Weight::Bold, Slant::Upright));
+            } else if is_type_name(word, lang) {
+                runs.push(run(word, pal.ty, Weight::Regular, Slant::Upright));
+            } else {
+                runs.push(run(word, pal.plain, Weight::Regular, Slant::Upright));
+            }
+            continue;
+        }
+        let ch = line[i..].chars().next().map_or(1, char::len_utf8);
+        let start = i;
+        i += ch;
+        let col = if matches!(bytes[start], b'(' | b')' | b'{' | b'}' | b'[' | b']' | b';' | b',' | b':') {
+            pal.punct
+        } else {
+            pal.plain
+        };
+        runs.push(run(&line[start..i], col, Weight::Regular, Slant::Upright));
+    }
+    coalesce(runs)
+}
+
+fn is_keyword(word: &str, lang: Language) -> bool {
+    match lang {
+        Language::Wgsl => matches!(
+            word,
+            "fn" | "let"
+                | "var"
+                | "const"
+                | "struct"
+                | "return"
+                | "if"
+                | "else"
+                | "for"
+                | "while"
+                | "loop"
+                | "break"
+                | "continue"
+                | "switch"
+                | "case"
+                | "default"
+                | "true"
+                | "false"
+                | "uniform"
+                | "storage"
+        ),
+        _ => matches!(
+            word,
+            "pub"
+                | "fn"
+                | "let"
+                | "mut"
+                | "const"
+                | "static"
+                | "struct"
+                | "enum"
+                | "impl"
+                | "trait"
+                | "type"
+                | "use"
+                | "mod"
+                | "crate"
+                | "super"
+                | "self"
+                | "Self"
+                | "match"
+                | "if"
+                | "else"
+                | "for"
+                | "in"
+                | "while"
+                | "loop"
+                | "break"
+                | "continue"
+                | "return"
+                | "async"
+                | "await"
+                | "where"
+                | "as"
+                | "ref"
+                | "move"
+                | "unsafe"
+                | "extern"
+                | "true"
+                | "false"
+        ),
+    }
+}
+
+fn is_type_name(word: &str, lang: Language) -> bool {
+    if matches!(
+        word,
+        "u8" | "u16"
+            | "u32"
+            | "u64"
+            | "u128"
+            | "usize"
+            | "i8"
+            | "i16"
+            | "i32"
+            | "i64"
+            | "i128"
+            | "isize"
+            | "f32"
+            | "f64"
+            | "bool"
+            | "str"
+            | "char"
+    ) {
+        return true;
+    }
+    if lang == Language::Wgsl
+        && matches!(word, "vec2" | "vec3" | "vec4" | "mat4x4" | "f32" | "u32" | "i32" | "texture_2d" | "sampler")
+    {
+        return true;
+    }
+    word.as_bytes().first().is_some_and(u8::is_ascii_uppercase) && word.len() >= 2
+}
+
+fn coalesce(runs: Vec<Run>) -> Vec<Run> {
+    let mut merged: Vec<Run> = Vec::with_capacity(runs.len());
+    for r in runs {
+        if let Some(last) = merged.last_mut()
+            && last.colour == r.colour
+            && last.weight == r.weight
+            && last.slant == r.slant
+            && last.font == r.font
+        {
+            let mut joined = String::with_capacity(last.text.len() + r.text.len());
+            joined.push_str(last.text.as_str());
+            joined.push_str(r.text.as_str());
+            last.text = Str::from_owned(joined);
+            continue;
+        }
+        merged.push(r);
+    }
+    merged
+}

@@ -1,17 +1,6 @@
-//! Pins on [`Desk`]'s composer (ADR-0056): each a short token in the prompt (`:pin_1:`, `:desk/msg_43:`) and, beside
-//! it, what the token was dropped on, read as it was dropped, which the submitted prompt expands
+//! Pins on [`Desk`]'s composer (ADR-0056): each a short token in the prompt (`:pin_1:`, `:send_btn:`, `:pong#3:`)
+//! and, beside it, the structured GPU-picked actor & draw-list metadata expanded on submit
 //! ([`format_desk_prompt`](aethereal_bloomery_views::format_desk_prompt)).
-//!
-//! ```text
-//! Pick  click ──> PickPin { target: Spot }                  ──> `:pin_N:` marker on the canvas
-//! Inspect click ─> PickPin { target: Element { screen, key, role, detail, bounds } } + Anchor
-//!                                                             ──> TargetHighlight over the anchor's live bounds
-//! ```
-//!
-//! An inspected element's pin keeps an [`Anchor`]: where the desk lays the element out, found again each time the view
-//! is built, so its highlight follows the element as the conversation scrolls or the window resizes, and is not drawn
-//! while the element shows nowhere (scrolled away, folded, or gone). A pin is held while its token stands in the
-//! composer's draft: deleting the token lets the pin go, and sending the draft takes its highlight down at once.
 
 mod highlight;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -19,27 +8,22 @@ mod tests;
 
 pub use highlight::TargetHighlight;
 
-use super::{ChatRole, Desk, DeskNode, InspectTarget};
-use aethereal_actor::Turn;
+use super::Desk;
+use super::canvas::HoveredInspect;
+use super::xray::short_actor_segment;
 use aethereal_bloomery_views::{InspectedElement, PickPin, PinTarget, ScreenOf};
 use aethereal_data::{Kind, Plain, Str, text};
 use aethereal_math::{Rect2, Vec2};
-use aethereal_ui::{ItemKey, KeyPath, Laid, Segment};
+use aethereal_ui::{KeyPath, Laid};
 
-/// Where an inspected element's pin finds the element again: what the desk lays it out at, while it shows.
+/// Where an inspected element's pin finds the element again on subsequent frames while it remains in the draft.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.desk.anchor")]
 pub enum Anchor {
-    /// Nothing laid out to follow: a spatial pin, or the backdrop beyond every element.
+    /// Spatial pin or external/3D actor not laid out inside `Desk`'s own UI tree.
     Loose,
-    /// One of the desk's own controls, at its key path.
+    /// One of `Desk`'s own laid-out widgets, tracked live by its `KeyPath` across scrolls and resizes.
     Node(KeyPath),
-    /// A message's bubble, in whichever conversation column shows it.
-    Bubble { message: u64 },
-    /// A partner message's emblem beside its bubble.
-    Emblem { message: u64 },
-    /// A tool-call group's sheet in its chat row.
-    ToolGroup { message: u64 },
 }
 
 /// A pin the composer holds: what goes with the request, and where its element is found again.
@@ -58,28 +42,13 @@ pub(super) fn shown(laid: Laid) -> Option<Rect2> {
 }
 
 impl Desk {
-    /// The key path `anchor` names in the view as it stands: none for a loose pin.
-    fn anchor_path(&self, anchor: &Anchor) -> Option<KeyPath> {
-        let column = if self.anchor.chat_below() {
-            DeskNode::ChatColBelow.path()
-        } else {
-            DeskNode::ChatCol.path()
-        };
-        let row = |message: u64| column.child(Segment::Item(ItemKey::new(message)));
-
-        match anchor {
-            Anchor::Loose => None,
-            Anchor::Node(path) => Some(path.clone()),
-            Anchor::Bubble { message } => Some(row(*message).child(Segment::Place(1))),
-            Anchor::Emblem { message } => Some(row(*message).child(Segment::Place(0))),
-            Anchor::ToolGroup { message } => Some(row(*message).child(Segment::Place(2)).child(Segment::Place(0))),
-        }
-    }
-
     /// The part of the element `anchor` names that the screen showed as it was last laid out, in the screen's pixels:
     /// none when it is loose, or laid out nowhere or wholly cut away.
     pub(super) fn anchor_bounds(&self, anchor: &Anchor) -> Option<Rect2> {
-        self.anchor_path(anchor).and_then(|path| self.ui.laid(&path)).and_then(shown)
+        let Anchor::Node(path) = anchor else {
+            return None;
+        };
+        self.ui.laid(path).and_then(shown)
     }
 
     /// The live bounds of every inspected element whose pin's token stands in the draft, in the screen's pixels, for
@@ -112,39 +81,36 @@ impl Desk {
         self.hold(HeldPin { pin, anchor: Anchor::Loose });
     }
 
-    /// Drops an X-ray reference to `key` picked at `at`, in logical pixels: the inspected element the desk laid out
-    /// under the pointer by that key, read as it stands now, or the backdrop when none of the desk's is under it.
-    pub(super) fn drop_reference(&mut self, at: Vec2, key: &str, turn: &Turn<'_, Self>) {
+    /// Pins a GPU-picked [`HoveredInspect`] target into the composer as a compact chip token with full structured
+    /// `ActorPath` + draw-list entry metadata.
+    pub(super) fn pin_hovered_inspect(&mut self, at: Vec2, hovered: &HoveredInspect, anchor: Anchor) {
         let scale = self.ui.scale().max(f32::EPSILON);
-        let pointed = at * scale;
-        let picked =
-            self.inspect_targets().into_iter().find(|target| target.id == key && target.rect.contains_point(pointed));
         let id = self.take_pin_id();
-        let label = text!(":{key}:");
-        let held = match picked {
-            Some(target) => {
-                let element = self.inspected(&target, scale, turn);
-                let pin = PickPin { id, label, at, target: PinTarget::Element(element) };
-                HeldPin { pin, anchor: target.anchor }
-            }
-            None => HeldPin { pin: PickPin { id, label, at, target: PinTarget::Backdrop }, anchor: Anchor::Loose },
+        let label = text!(":{}:", hovered.chip);
+        let bounds =
+            hovered.rect.map_or(Rect2 { min: at, max: at }, |r| Rect2 { min: r.min / scale, max: r.max / scale });
+        let screen = ScreenOf {
+            name: Some(Str::copy_str(short_actor_segment(&hovered.actor))),
+            kind: <Self as Kind>::NAME,
+            actor: hovered.actor.clone(),
         };
-        self.hold(held);
+        let element = InspectedElement {
+            screen,
+            key: hovered.chip.clone(),
+            role: text!("{} · {}", hovered.glyph, hovered.pass_label),
+            detail: hovered.detail.clone(),
+            bounds,
+        };
+        let pin = PickPin { id, label, at, target: PinTarget::Element(element) };
+        self.hold(HeldPin { pin, anchor });
     }
 
-    /// What the inspector read of `target`, in logical pixels: the screen it is in, this desk, named as the board and
-    /// the engine name it.
-    fn inspected(&self, target: &InspectTarget, scale: f32, turn: &Turn<'_, Self>) -> InspectedElement {
-        let screen = ScreenOf { name: self.pinned_as.clone(), kind: <Self as Kind>::NAME, actor: turn.path().clone() };
-        let bounds = Rect2 { min: target.rect.min / scale, max: target.rect.max / scale };
-
-        InspectedElement {
-            screen,
-            key: Str::copy_str(&target.id),
-            role: Str::copy_str(&target.kind),
-            detail: Str::copy_str(&target.detail),
-            bounds,
-        }
+    /// Fallback when GPU picking finds nothing under the clicked pixel.
+    pub(super) fn pin_backdrop_fallback(&mut self, at: Vec2) {
+        let id = self.take_pin_id();
+        let label = text!(":backdrop_{id}:");
+        let pin = PickPin { id, label, at, target: PinTarget::Backdrop };
+        self.hold(HeldPin { pin, anchor: Anchor::Loose });
     }
 
     /// The next pin's number, counted on from the last.
@@ -168,15 +134,5 @@ impl Desk {
         self.tool = super::ToolMode::None;
         self.markdown_raw = true;
         self.focus_line();
-    }
-}
-
-/// The role a message's bubble plays to the inspector, and the word its detail names its author by: none for a row
-/// that is not a bubble.
-pub(super) const fn bubble_role(role: &ChatRole) -> Option<(&'static str, &'static str)> {
-    match role {
-        ChatRole::User => Some(("UserBubble", "User")),
-        ChatRole::Partner => Some(("PartnerBubble", "Partner")),
-        ChatRole::Tools(_) | ChatRole::Note => None,
     }
 }

@@ -21,6 +21,9 @@ fn main() {
 
     if let Some(wasm) = aethereal_guest_build::build_self_if_bundled(&[
         "guests/backdrop/src",
+        "guests/pong/src",
+        "guests/sandbox/src",
+        "guests/stage/src",
         "guests/views/src",
         "../aethereal-acp/src",
         "../aethereal-actor/src",
@@ -42,6 +45,12 @@ fn main() {
         println!("cargo::rustc-env=AETHEREAL_BLOOMERY_WASM={}", wasm.display());
     }
 
+    build_genesis_guests();
+    build_reload_guests();
+}
+
+/// Builds the bundled genesis program, view, and reactor WASM guests.
+fn build_genesis_guests() {
     if let Some(wasm) = aethereal_guest_build::build_crate_if_bundled(
         "guests/programs/Cargo.toml",
         "aethereal_bloomery_programs",
@@ -110,8 +119,6 @@ fn main() {
     ) {
         println!("cargo::rustc-env=AETHEREAL_BLOOMERY_REACTORS_WASM={}", wasm.display());
     }
-
-    build_reload_guests();
 }
 
 /// Builds the guest the build's tests publish from a build's module, then move onto its second version and back

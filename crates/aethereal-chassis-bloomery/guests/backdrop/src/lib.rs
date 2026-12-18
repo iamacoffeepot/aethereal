@@ -21,6 +21,7 @@ mod tests;
 use aethereal_actor::{
     Answered, Beginning, Fault, Level, Portability, Portable, TakeOverError, Tick, Turn, Upgrade, Upgrades, actor, path,
 };
+use aethereal_bloomery_stage::{StageBus, StageControl, SubscribeStage};
 use aethereal_data::{Bound, Fnv, Plain, Str};
 use aethereal_lattice::palette::{Opacity, Palette, Surface, Theme};
 use aethereal_render::draw_list::{DrawList, Entry, Pointer};
@@ -264,6 +265,7 @@ pub struct VoidBackdrop {
     viewport: Viewport,
     palette: Palette,
     style: BackdropStyle,
+    dark_mode: bool,
     range_per_cell: f32,
     elapsed_nanos: u64,
     pipeline: Pipeline,
@@ -300,9 +302,15 @@ impl VoidBackdrop {
         self.style
     }
 
-    /// Encodes the 48-byte `Params` uniform block shared by Stage 1 and Stage 2.
+    /// Whether the backdrop is rendering the Sumi Dark (`true`) or Washi Light (`false`) themed void.
+    #[must_use]
+    pub const fn is_dark(&self) -> bool {
+        self.dark_mode
+    }
+
+    /// Encodes the 64-byte `Params` uniform block shared by Stage 1 and Stage 2.
     fn uniform_bytes(&self) -> Vec<u8> {
-        encode_params(self.viewport, self.elapsed_nanos, self.style, self.range_per_cell)
+        encode_params(self.viewport, self.elapsed_nanos, self.style, self.range_per_cell, self.dark_mode)
     }
 
     /// Writes current uniforms to the renderer once the pipeline is ready.
@@ -355,11 +363,13 @@ impl aethereal_ui::DefaultPin for VoidBackdrop {
     const WASM: &'static [u8] = include_bytes!(env!("AETHEREAL_BLOOMERY_BACKDROP_WASM"));
 }
 
-#[actor(parent = aethereal_actor::Anywhere, key = u64, depends(Renderer))]
+#[actor(parent = aethereal_actor::Anywhere, key = u64, depends(Renderer, StageBus))]
 impl VoidBackdrop {
-    /// Starts the two-stage GPU setup against `config.frame`'s `Interface` pass and subscribes to `Tick`.
+    /// Starts the two-stage GPU setup against `config.frame`'s `Interface` pass, subscribes to `Tick`, and registers
+    /// with [`StageBus`] so `Sumi` / `Washi` theme switches update the void instantaneously.
     fn begin(config: PinConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         turn.subscribe::<Tick>();
+        turn.to(path::<StageBus>(())).send(&SubscribeStage)?;
         turn.to(path::<Renderer>(())).ask(&ShapeOf::pass::<Interface>(config.frame), &Nothing)?;
 
         Ok(Self {
@@ -367,6 +377,7 @@ impl VoidBackdrop {
             viewport: config.viewport,
             palette: Palette::of(Theme::Bloom, Opacity::Solid),
             style: BackdropStyle::default(),
+            dark_mode: true,
             range_per_cell: 0.14,
             elapsed_nanos: 0,
             pipeline: Pipeline::Making { recipe: RECIPE },
@@ -398,6 +409,19 @@ impl VoidBackdrop {
     fn set_style(&mut self, update: SetBackdropStyle, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.style = update.style;
         self.write_uniforms(turn)
+    }
+
+    /// Synchronizes Sumi Dark / Washi Light void palette updates broadcast from [`StageBus`].
+    #[tell]
+    fn stage_control(&mut self, control: StageControl, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if let StageControl::SetThemeDark(dark) = control
+            && self.dark_mode != dark
+        {
+            self.dark_mode = dark;
+            self.write_uniforms(turn)?;
+        }
+
+        Ok(())
     }
 
     /// Closes the backdrop actor when unpinned from `CorkBoard`.
@@ -721,6 +745,7 @@ impl Upgrades for VoidBackdrop {
             viewport,
             palette: Palette::of(Theme::Bloom, Opacity::Solid),
             style: old.form.style.ok().flatten().unwrap_or_default(),
+            dark_mode: old.form.dark_mode.ok().flatten().unwrap_or(true),
             range_per_cell: old.form.range_per_cell.ok().flatten().unwrap_or(0.14),
             elapsed_nanos: old.form.elapsed_nanos.ok().flatten().unwrap_or(0),
             pipeline: old.form.pipeline.ok().flatten().unwrap_or(Pipeline::Unread),
@@ -728,8 +753,14 @@ impl Upgrades for VoidBackdrop {
     }
 }
 
-/// Encodes the 48-byte `Params` uniform block matching both WGSL stages.
-fn encode_params(viewport: Viewport, elapsed_nanos: u64, style: BackdropStyle, range_per_cell: f32) -> Vec<u8> {
+/// Encodes the 64-byte `Params` uniform block matching both WGSL stages.
+fn encode_params(
+    viewport: Viewport,
+    elapsed_nanos: u64,
+    style: BackdropStyle,
+    range_per_cell: f32,
+    dark_mode: bool,
+) -> Vec<u8> {
     #[allow(clippy::cast_precision_loss)]
     let elapsed_seconds = (elapsed_nanos % 3_600_000_000_000) as f32 / 1e9;
     #[allow(clippy::cast_precision_loss)]
@@ -755,6 +786,11 @@ fn encode_params(viewport: Viewport, elapsed_nanos: u64, style: BackdropStyle, r
     } else {
         0.0_f32
     };
+    let dark = if dark_mode {
+        1.0_f32
+    } else {
+        0.0_f32
+    };
     let words = [
         width,
         height,
@@ -768,6 +804,10 @@ fn encode_params(viewport: Viewport, elapsed_nanos: u64, style: BackdropStyle, r
         style.contrast,
         style.weight_bias,
         range_per_cell,
+        dark,
+        0.0_f32,
+        0.0_f32,
+        0.0_f32,
     ];
     let mut bytes = Vec::with_capacity(PARAMS_BYTES as usize);
     for word in words {

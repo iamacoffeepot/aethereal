@@ -4,6 +4,7 @@
 //! `Arrow`, outline `Box`, spatial `Pick` pins (`:pin_N:`), and `Inspect` X-ray element/actor introspection (`Alt` or
 //! toolbar button) showing live metadata tags and inserting structured `:actor/element:` references into the prompt.
 
+use aethereal_data::ActorPath;
 use aethereal_data::{Plain, text};
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::draw_list::Pointer;
@@ -13,7 +14,7 @@ use aethereal_ui::pixels::Pixels;
 use aethereal_ui::{
     Arrange, Draws, Event, Input, Laid, Pointing, Quad, Raised, Raising, Sample, Slices, Style, TextDraw, Widget,
 };
-use aethereal_window::{Button as MouseButton, Cursor};
+use aethereal_window::{Button as MouseButton, Cursor, ResizeDirection};
 use std::sync::OnceLock;
 
 /// Four tactile Bloomery annotation ink colours (linear light): Sakura Rose, Hanko Plum, Garden Lichen, Forge Amber.
@@ -95,8 +96,6 @@ impl ToolMode {
 }
 
 pub use aethereal_bloomery_views::{PickPin, PinTarget, Stroke};
-
-use super::pins::Anchor;
 
 /// Per-widget pointer tracking state for [`MarkupCanvas`].
 #[derive(Debug, Clone, Copy, PartialEq, Default, Plain)]
@@ -220,234 +219,37 @@ pub fn dock_gutters(vw: f32, vh: f32) -> (f32, f32, f32) {
     (gx, gt, gb)
 }
 
-/// Interactive hover/drag state for [`GripHandle`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
-#[kind(name = "bloomery.grip_state")]
-pub enum GripState {
-    #[default]
-    Idle,
-    Hovered,
-    Dragging,
-}
-
-/// Tactile 3-dot drag handle along the top rim of the composer card: drag to magnetically snap across the six
-/// flex-grid anchors, double-click to reset to Bottom Center.
+/// Live GPU-picked X-ray target under the cursor, resolved via `Renderer::InspectPixel` and optional
+/// `EntryDescriber` across UI screens, WASM guest screens, and 2D/3D game/scene actors.
 #[derive(Debug, Clone, PartialEq)]
-pub struct GripHandle<E> {
-    pub colour: Colour,
-    pub hover_colour: Colour,
-    pub action: E,
+pub struct HoveredInspect {
+    /// Short domain badge (`"UI"` or `"3D"`).
+    pub glyph: Str,
+    /// Compact chip summary label (e.g. `send_btn`, `pong#3`).
+    pub chip: Str,
+    /// Full owning actor path from GPU picking.
+    pub actor: ActorPath,
+    /// Zero-based index into `actor`'s draw list.
+    pub entry: u32,
+    /// Pass label that drew this entry (e.g. `"aether.render.interface"`, `"aether.render.main"`).
+    pub pass_label: Str,
+    /// Optional structural element path within the actor (e.g. UI `KeyPath`).
+    pub element_path: Option<Str>,
+    /// Detailed metadata summary for tooltips and prompt attachments.
+    pub detail: Str,
+    /// Highlight bounding box in window surface pixels, when reported by `EntryDescriber`.
+    pub rect: Option<Rect2>,
+    /// Number of GPU-picked layers underneath the cursor.
+    pub layer_count: u32,
 }
 
-impl<E: Event> Raising for GripHandle<E> {
-    type Event = E;
-}
-
-impl<E: Event> Widget for GripHandle<E> {
-    type State = GripState;
-
-    fn arrange(&self) -> Arrange {
-        Arrange::Leaf
-    }
-
-    fn draw(&self, state: &GripState, _: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
-        let scale = laid.scale.max(0.001);
-        let clip = laid.clip;
-        let col = match state {
-            GripState::Idle => self.colour,
-            GripState::Hovered | GripState::Dragging => self.hover_colour,
-        };
-        let cx = (laid.rect.min.x + laid.rect.max.x) * 0.5;
-        let cy = (laid.rect.min.y + laid.rect.max.y) * 0.5;
-        let dot = 1.25 * scale;
-        let step_x = 6.5 * scale;
-        // Clean 3-dot grip handle centered along the top rim of the card
-        for idx in [-1.0_f32, 0.0, 1.0] {
-            let x = cx + idx * step_x;
-            draws.quad(Quad {
-                rect: Rect2 { min: Vec2::new(x - dot, cy - dot), max: Vec2::new(x + dot, cy + dot) },
-                clip,
-                colour: col,
-                border_width: 0.0,
-                border_colour: col,
-                radius: dot,
-                sample: Sample::Solid,
-            });
-        }
-    }
-
-    fn pointer(&self, state: &GripState) -> Pointer {
-        match state {
-            GripState::Dragging => Pointer::Blocks(Cursor::Grabbing),
-            GripState::Idle | GripState::Hovered => Pointer::Blocks(Cursor::Grab),
-        }
-    }
-
-    fn pointed(&self, state: &mut GripState, pointing: Pointing, input: &mut Input<'_, '_>) {
-        match pointing {
-            Pointing::Entered => {
-                if *state != GripState::Dragging {
-                    *state = GripState::Hovered;
-                }
-            }
-            Pointing::Left => {
-                if *state != GripState::Dragging {
-                    *state = GripState::Idle;
-                }
-            }
-            Pointing::Down { at, button: MouseButton::Main, presses } => {
-                if presses >= 2 {
-                    *state = GripState::Hovered;
-                    input.raise(Raised::Text(self.action, String::from("g:reset")));
-                    return;
-                }
-                let pt = input.screen_logical(at);
-                *state = GripState::Dragging;
-                input.raise(Raised::Text(self.action, format!("g:d:{:.1},{:.1}", pt.x, pt.y)));
-            }
-            Pointing::Moved { at } => {
-                if *state == GripState::Dragging {
-                    let pt = input.screen_logical(at);
-                    input.raise(Raised::Text(self.action, format!("g:m:{:.1},{:.1}", pt.x, pt.y)));
-                }
-            }
-            Pointing::Up { at, button: MouseButton::Main, over } if *state == GripState::Dragging => {
-                let pt = input.screen_logical(at);
-                *state = if over {
-                    GripState::Hovered
-                } else {
-                    GripState::Idle
-                };
-                input.raise(Raised::Text(self.action, format!("g:u:{:.1},{:.1}", pt.x, pt.y)));
-            }
-            _ => {}
-        }
-    }
-}
-
-/// Pointer interaction state for [`PillDrag`] (click restores the full bar; dragging >= 6px moves the minimized stamp).
-#[derive(Debug, Clone, Copy, PartialEq, Default, Plain)]
-#[kind(name = "bloomery.pill_drag_state")]
-pub enum PillDragState {
-    #[default]
-    Idle,
-    Hovered,
-    Pressing {
-        start: Vec2,
-    },
-    Dragging,
-}
-
-/// Interactive wrapper around the collapsed 42x42 Hanko stamp pill: a click restores the full composer bar, while
-/// pressing and dragging moves the minimized stamp cleanly onto any of the six flex-grid anchors.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PillDrag<E> {
-    pub action: E,
-}
-
-impl<E: Event> Raising for PillDrag<E> {
-    type Event = E;
-}
-
-impl<E: Event> Widget for PillDrag<E> {
-    type State = PillDragState;
-
-    fn arrange(&self) -> Arrange {
-        Arrange::Stack
-    }
-
-    fn draw(&self, state: &PillDragState, style: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
-        let tint = match state {
-            PillDragState::Hovered => Colour { red: 0.0, green: 0.0, blue: 0.0, alpha: 0.055 },
-            PillDragState::Pressing { .. } | PillDragState::Dragging => {
-                Colour { red: 0.0, green: 0.0, blue: 0.0, alpha: 0.12 }
-            }
-            PillDragState::Idle => Colour::CLEAR,
-        };
-        if tint.alpha > 0.0 {
-            draws.quad(Quad {
-                rect: laid.rect,
-                clip: laid.clip,
-                colour: tint,
-                border_width: 0.0,
-                border_colour: tint,
-                radius: style.radius * laid.scale,
-                sample: Sample::Solid,
-            });
-        }
-    }
-
-    fn pointer(&self, state: &PillDragState) -> Pointer {
-        match state {
-            PillDragState::Dragging => Pointer::Blocks(Cursor::Grabbing),
-            PillDragState::Idle | PillDragState::Hovered | PillDragState::Pressing { .. } => {
-                Pointer::Blocks(Cursor::Grab)
-            }
-        }
-    }
-
-    fn pointed(&self, state: &mut PillDragState, pointing: Pointing, input: &mut Input<'_, '_>) {
-        match (pointing, *state) {
-            (Pointing::Entered, PillDragState::Idle) => *state = PillDragState::Hovered,
-            (Pointing::Left, PillDragState::Hovered) => *state = PillDragState::Idle,
-            (Pointing::Down { at, button: MouseButton::Main, .. }, _) => {
-                *state = PillDragState::Pressing { start: input.screen_logical(at) };
-            }
-            (Pointing::Moved { at }, PillDragState::Pressing { start }) => {
-                let pt = input.screen_logical(at);
-                let d = pt - start;
-                if d.x.hypot(d.y) >= 6.0 {
-                    *state = PillDragState::Dragging;
-                    input.raise(Raised::Text(self.action, format!("gp:d:{:.1},{:.1}", start.x, start.y)));
-                    input.raise(Raised::Text(self.action, format!("gp:m:{:.1},{:.1}", pt.x, pt.y)));
-                }
-            }
-            (Pointing::Moved { at }, PillDragState::Dragging) => {
-                let pt = input.screen_logical(at);
-                input.raise(Raised::Text(self.action, format!("gp:m:{:.1},{:.1}", pt.x, pt.y)));
-            }
-            (Pointing::Up { button: MouseButton::Main, over, .. }, PillDragState::Pressing { .. }) => {
-                *state = if over {
-                    PillDragState::Hovered
-                } else {
-                    PillDragState::Idle
-                };
-                if over {
-                    input.raise(Raised::Text(self.action, String::from("gp:click")));
-                }
-            }
-            (Pointing::Up { at, button: MouseButton::Main, over }, PillDragState::Dragging) => {
-                let pt = input.screen_logical(at);
-                *state = if over {
-                    PillDragState::Hovered
-                } else {
-                    PillDragState::Idle
-                };
-                input.raise(Raised::Text(self.action, format!("gp:u:{:.1},{:.1}", pt.x, pt.y)));
-            }
-            _ => {}
-        }
-    }
-}
-
-/// One live laid-out UI widget exposed to [`InspectOverlay`] for real pixel-exact X-ray highlighting & `:ref:` picking.
-#[derive(Debug, Clone, PartialEq)]
-pub struct InspectTarget {
-    pub rect: Rect2,
-    pub id: String,
-    pub kind: String,
-    pub detail: String,
-    /// Where the widget is found again once a pin names it, so its highlight follows it.
-    pub anchor: Anchor,
-}
-
-/// Topmost X-ray introspection overlay sitting ABOVE the composer chrome: completely transparent & click-through when
-/// inactive, and captures pointer over BOTH the Desk bar widgets (including the inspect button itself!) and the board
-/// behind it whenever `active` is true (Hold-`Alt` or toggled `<>`).
+/// Topmost universal GPU-picking X-ray overlay: transparent and click-through when inactive, and streams cursor
+/// coordinates to `Desk` for `Renderer::InspectPixel` probing whenever `active` is true.
 #[derive(Debug, Clone, PartialEq)]
 pub struct InspectOverlay<E> {
     pub active: bool,
-    pub targets: Vec<InspectTarget>,
+    pub stage_id: Str,
+    pub hovered: Option<HoveredInspect>,
     pub drag_pos: Option<Vec2>,
     pub drag_target: Option<DockAnchor>,
     pub action: E,
@@ -455,27 +257,6 @@ pub struct InspectOverlay<E> {
 
 impl<E: Event> Raising for InspectOverlay<E> {
     type Event = E;
-}
-
-impl<E: Event> InspectOverlay<E> {
-    /// Picks the most specific (smallest-area) live widget target under screen-pixel coordinate `at`.
-    fn hit_target(&self, at: Vec2) -> Option<&InspectTarget> {
-        self.targets
-            .iter()
-            .filter(|t| {
-                t.rect.width() > 0.5
-                    && t.rect.height() > 0.5
-                    && at.x >= t.rect.min.x
-                    && at.x <= t.rect.max.x
-                    && at.y >= t.rect.min.y
-                    && at.y <= t.rect.max.y
-            })
-            .min_by(|a, b| {
-                let area_a = a.rect.width() * a.rect.height();
-                let area_b = b.rect.width() * b.rect.height();
-                area_a.total_cmp(&area_b)
-            })
-    }
 }
 
 impl<E: Event> Widget for InspectOverlay<E> {
@@ -611,7 +392,8 @@ impl<E: Event> Widget for InspectOverlay<E> {
         let w_log = (laid.content.width() / scale).round();
         let h_log = (laid.content.height() / scale).round();
         let hud = text!(
-            "INSPECT (click any element or bar control to insert :ref:, release Alt or Esc to exit)  |  Back: void ({w_log:.0}x{h_log:.0})  |  Top: desk"
+            "X-RAY GPU PICK (click any actor or UI element to attach chip, release Alt or Esc to exit)  |  Stage: {} ({w_log:.0}x{h_log:.0})",
+            self.stage_id
         );
         #[allow(clippy::cast_precision_loss)]
         let hud_w = (hud.len() as f32).mul_add(6.7, 16.0) * scale;
@@ -640,31 +422,55 @@ impl<E: Event> Widget for InspectOverlay<E> {
 
         if let CanvasState::Hovering { at } = *state {
             let p = at * scale;
-            #[allow(clippy::option_if_let_else)]
-            let (hl_rect, tip, anchor_above) = if let Some(target) = self.hit_target(p) {
-                let target_w = (target.rect.width() / scale).round();
-                let target_h = (target.rect.height() / scale).round();
-                let pad = 2.0 * scale;
-                let expanded = Rect2 {
-                    min: Vec2::new(target.rect.min.x - pad, target.rect.min.y - pad),
-                    max: Vec2::new(target.rect.max.x + pad, target.rect.max.y + pad),
-                };
-                let label =
-                    text!(":{}:  {}  {:.0}x{:.0}  ({})", target.id, target.kind, target_w, target_h, target.detail);
-                (expanded, label, true)
-            } else {
-                let norm_y = (p.y / laid.content.height().max(1.0)).clamp(0.0, 1.0);
-                let region = if norm_y < 0.36 {
-                    "sky"
-                } else {
-                    "waves"
-                };
-                let r = 18.0 * scale;
-                let box_rect = Rect2 { min: Vec2::new(p.x - r, p.y - r), max: Vec2::new(p.x + r, p.y + r) };
-                let label =
-                    text!(":void/{region}:  VoidBackdrop  actor=bloomery.void_backdrop  pos=({:.0},{:.0})", at.x, at.y);
-                (box_rect, label, false)
-            };
+            let (hl_rect, tip, anchor_above) = self.hovered.as_ref().map_or_else(
+                || {
+                    let r = 14.0 * scale;
+                    let box_rect = Rect2 { min: Vec2::new(p.x - r, p.y - r), max: Vec2::new(p.x + r, p.y + r) };
+                    let label = text!("probing ({:.0}, {:.0})...", at.x, at.y);
+                    (box_rect, label, false)
+                },
+                |target| {
+                    let layers_suffix = if target.layer_count > 1 {
+                        format!(" · {} layers", target.layer_count)
+                    } else {
+                        String::new()
+                    };
+                    target.rect.map_or_else(
+                        || {
+                            let r = 16.0 * scale;
+                            let box_rect = Rect2 { min: Vec2::new(p.x - r, p.y - r), max: Vec2::new(p.x + r, p.y + r) };
+                            let label = text!(
+                                "[{}] {}  ·  {}#{}  ({}){layers_suffix}",
+                                target.glyph,
+                                target.chip,
+                                target.actor,
+                                target.entry,
+                                target.pass_label
+                            );
+                            (box_rect, label, false)
+                        },
+                        |rect| {
+                            let target_w = (rect.width() / scale).round();
+                            let target_h = (rect.height() / scale).round();
+                            let pad = 2.0 * scale;
+                            let expanded = Rect2 {
+                                min: Vec2::new(rect.min.x - pad, rect.min.y - pad),
+                                max: Vec2::new(rect.max.x + pad, rect.max.y + pad),
+                            };
+                            let label = text!(
+                                "[{}] {}  ·  {}#{}  {:.0}x{:.0}{layers_suffix}",
+                                target.glyph,
+                                target.chip,
+                                target.actor,
+                                target.entry,
+                                target_w,
+                                target_h
+                            );
+                            (expanded, label, true)
+                        },
+                    )
+                },
+            );
 
             draws.quad(Quad {
                 rect: hl_rect,
@@ -733,27 +539,18 @@ impl<E: Event> Widget for InspectOverlay<E> {
         let scale = laid.scale.max(0.001);
         match pointing {
             Pointing::Moved { at } => {
-                *state = CanvasState::Hovering { at: Vec2::new(at.x / scale, at.y / scale) };
+                let pt = Vec2::new(at.x / scale, at.y / scale);
+                *state = CanvasState::Hovering { at: pt };
+                input.raise(Raised::Text(self.action, format!("ih:{:.1},{:.1}", pt.x, pt.y)));
             }
             Pointing::Left => {
                 *state = CanvasState::Idle;
+                input.raise(Raised::Text(self.action, String::from("ix:0")));
             }
             Pointing::Down { at, button: MouseButton::Main, .. } => {
                 let pt = Vec2::new(at.x / scale, at.y / scale);
                 *state = CanvasState::Idle;
-                #[allow(clippy::option_if_let_else)]
-                let target_id = if let Some(target) = self.hit_target(at) {
-                    target.id.clone()
-                } else {
-                    let norm_y = (at.y / laid.content.height().max(1.0)).clamp(0.0, 1.0);
-                    let region = if norm_y < 0.36 {
-                        "sky"
-                    } else {
-                        "waves"
-                    };
-                    format!("void/{region}")
-                };
-                input.raise(Raised::Text(self.action, format!("i:{:.1},{:.1}:{target_id}", pt.x, pt.y)));
+                input.raise(Raised::Text(self.action, format!("ip:{:.1},{:.1}", pt.x, pt.y)));
             }
             _ => {}
         }
@@ -764,6 +561,7 @@ impl<E: Event> Widget for InspectOverlay<E> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct MarkupCanvas<E> {
     pub mode: ToolMode,
+    pub listen_stage_click: bool,
     pub strokes: Vec<Stroke>,
     pub preview: Option<Stroke>,
     pub pins: Vec<PickPin>,
@@ -866,6 +664,8 @@ impl<E: Event> Widget for MarkupCanvas<E> {
     fn pointer(&self, _: &CanvasState) -> Pointer {
         if self.mode.captures() && self.mode != ToolMode::Inspect {
             Pointer::Blocks(Cursor::Default)
+        } else if self.mode == ToolMode::None && self.listen_stage_click {
+            Pointer::Presses
         } else {
             Pointer::Ignores
         }
@@ -874,12 +674,15 @@ impl<E: Event> Widget for MarkupCanvas<E> {
     fn pointed(&self, state: &mut CanvasState, pointing: Pointing, input: &mut Input<'_, '_>) {
         if !self.mode.captures() {
             *state = CanvasState::Idle;
+            if self.listen_stage_click && matches!(pointing, Pointing::Down { button: MouseButton::Main, .. }) {
+                input.raise(Raised::Text(self.action, String::from("stage_click")));
+            }
             return;
         }
         let laid = input.laid();
         let scale = laid.scale.max(0.001);
 
-        if matches!(self.mode, ToolMode::Pick | ToolMode::Inspect) {
+        if self.mode == ToolMode::Pick {
             match pointing {
                 Pointing::Moved { at } => {
                     *state = CanvasState::Hovering { at: Vec2::new(at.x / scale, at.y / scale) };
@@ -887,17 +690,7 @@ impl<E: Event> Widget for MarkupCanvas<E> {
                 Pointing::Down { at, button: MouseButton::Main, .. } => {
                     let pt = Vec2::new(at.x / scale, at.y / scale);
                     *state = CanvasState::Idle;
-                    if self.mode == ToolMode::Inspect {
-                        let norm_y = (at.y / laid.content.height().max(1.0)).clamp(0.0, 1.0);
-                        let region = if norm_y < 0.36 {
-                            "sky"
-                        } else {
-                            "waves"
-                        };
-                        input.raise(Raised::Text(self.action, format!("i:{:.1},{:.1}:void/{region}", pt.x, pt.y)));
-                    } else {
-                        input.raise(Raised::Text(self.action, format!("p:{:.1},{:.1}", pt.x, pt.y)));
-                    }
+                    input.raise(Raised::Text(self.action, format!("p:{:.1},{:.1}", pt.x, pt.y)));
                 }
                 _ => {}
             }
@@ -1047,4 +840,524 @@ fn dab(draws: &mut Draws<'_, '_>, center: Vec2, half: f32, colour: Colour, clip:
             slices: Slices::NONE,
         },
     });
+}
+
+/// Invisible full-viewport click-outside catcher mounted beneath open floating popovers (such as the Stage Dropdown).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClickDismiss<E> {
+    pub dismiss: E,
+}
+
+impl<E: Event> Raising for ClickDismiss<E> {
+    type Event = E;
+}
+
+impl<E: Event> Widget for ClickDismiss<E> {
+    type State = aethereal_ui::Stateless;
+
+    fn arrange(&self) -> Arrange {
+        Arrange::Leaf
+    }
+
+    fn draw(&self, _: &aethereal_ui::Stateless, _: &Style, _: &Laid, _: &mut Draws<'_, '_>) {}
+
+    fn pointer(&self, _: &aethereal_ui::Stateless) -> Pointer {
+        Pointer::Blocks(Cursor::Default)
+    }
+
+    fn pointed(&self, _: &mut aethereal_ui::Stateless, pointing: Pointing, input: &mut Input<'_, '_>) {
+        if matches!(pointing, Pointing::Down { button: MouseButton::Main, .. }) {
+            input.raise(Raised::Event(self.dismiss));
+        }
+    }
+}
+
+/// Interactive hover/drag state for [`GripHandle`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
+#[kind(name = "bloomery.grip_state")]
+pub enum GripState {
+    #[default]
+    Idle,
+    Hovered,
+    Dragging,
+}
+
+/// Tactile 3-dot drag handle along the rim of the floating Void card: drag to magnetically snap across the six
+/// flex-grid anchors, double-click to reset to the centered/default anchor.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GripHandle<E> {
+    pub colour: Colour,
+    pub hover_colour: Colour,
+    pub action: E,
+}
+
+impl<E: Event> Raising for GripHandle<E> {
+    type Event = E;
+}
+
+impl<E: Event> Widget for GripHandle<E> {
+    type State = GripState;
+
+    fn arrange(&self) -> Arrange {
+        Arrange::Leaf
+    }
+
+    fn draw(&self, state: &GripState, _: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
+        let scale = laid.scale.max(0.001);
+        let clip = laid.clip;
+        let col = match state {
+            GripState::Idle => self.colour,
+            GripState::Hovered | GripState::Dragging => self.hover_colour,
+        };
+        let cx = (laid.rect.min.x + laid.rect.max.x) * 0.5;
+        let cy = (laid.rect.min.y + laid.rect.max.y) * 0.5;
+        let dot = 1.25 * scale;
+        let step_x = 6.5 * scale;
+        for idx in [-1.0_f32, 0.0, 1.0] {
+            let x = cx + idx * step_x;
+            draws.quad(Quad {
+                rect: Rect2 { min: Vec2::new(x - dot, cy - dot), max: Vec2::new(x + dot, cy + dot) },
+                clip,
+                colour: col,
+                border_width: 0.0,
+                border_colour: col,
+                radius: dot,
+                sample: Sample::Solid,
+            });
+        }
+    }
+
+    fn pointer(&self, _state: &GripState) -> Pointer {
+        Pointer::Blocks(Cursor::EwResize)
+    }
+
+    fn pointed(&self, state: &mut GripState, pointing: Pointing, input: &mut Input<'_, '_>) {
+        match pointing {
+            Pointing::Entered => {
+                if *state != GripState::Dragging {
+                    *state = GripState::Hovered;
+                }
+            }
+            Pointing::Left => {
+                if *state != GripState::Dragging {
+                    *state = GripState::Idle;
+                }
+            }
+            Pointing::Down { at, button: MouseButton::Main, presses } => {
+                if presses >= 2 {
+                    *state = GripState::Hovered;
+                    input.raise(Raised::Text(self.action, String::from("g:reset")));
+                    return;
+                }
+                let pt = input.screen_logical(at);
+                *state = GripState::Dragging;
+                input.raise(Raised::Text(self.action, format!("g:d:{:.1},{:.1}", pt.x, pt.y)));
+            }
+            Pointing::Moved { at } => {
+                if *state == GripState::Dragging {
+                    let pt = input.screen_logical(at);
+                    input.raise(Raised::Text(self.action, format!("g:m:{:.1},{:.1}", pt.x, pt.y)));
+                }
+            }
+            Pointing::Up { at, button: MouseButton::Main, over } if *state == GripState::Dragging => {
+                let pt = input.screen_logical(at);
+                *state = if over {
+                    GripState::Hovered
+                } else {
+                    GripState::Idle
+                };
+                input.raise(Raised::Text(self.action, format!("g:u:{:.1},{:.1}", pt.x, pt.y)));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Interactive vertical edge resize handle for the docked Studio rail: drag left/right to widen or narrow the rail
+/// (clamped to a minimum of `SIDEBAR_WIDTH_PIXELS`), or double-click to reset to default width.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResizeHandle<E> {
+    pub tag: char,
+    pub colour: Colour,
+    pub hover_colour: Colour,
+    pub action: E,
+}
+
+impl<E: Event> Raising for ResizeHandle<E> {
+    type Event = E;
+}
+
+impl<E: Event> Widget for ResizeHandle<E> {
+    type State = GripState;
+
+    fn arrange(&self) -> Arrange {
+        Arrange::Leaf
+    }
+
+    fn draw(&self, state: &GripState, _: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
+        let scale = laid.scale.max(0.001);
+        let clip = laid.clip;
+        let active = matches!(state, GripState::Hovered | GripState::Dragging);
+        let col = if active {
+            self.hover_colour
+        } else {
+            self.colour
+        };
+        let cx = (laid.rect.min.x + laid.rect.max.x) * 0.5;
+        let half_w = if active {
+            1.25 * scale
+        } else {
+            0.5 * scale
+        };
+        draws.quad(Quad {
+            rect: Rect2 { min: Vec2::new(cx - half_w, laid.rect.min.y), max: Vec2::new(cx + half_w, laid.rect.max.y) },
+            clip,
+            colour: col,
+            border_width: 0.0,
+            border_colour: col,
+            radius: 0.0,
+            sample: Sample::Solid,
+        });
+    }
+
+    fn pointer(&self, _state: &GripState) -> Pointer {
+        Pointer::Blocks(Cursor::EwResize)
+    }
+
+    fn pointed(&self, state: &mut GripState, pointing: Pointing, input: &mut Input<'_, '_>) {
+        match pointing {
+            Pointing::Entered => {
+                if *state != GripState::Dragging {
+                    *state = GripState::Hovered;
+                }
+            }
+            Pointing::Left => {
+                if *state != GripState::Dragging {
+                    *state = GripState::Idle;
+                }
+            }
+            Pointing::Down { at, button: MouseButton::Main, presses } => {
+                if presses >= 2 {
+                    *state = GripState::Hovered;
+                    input.raise(Raised::Text(self.action, format!("{}:reset", self.tag)));
+                    return;
+                }
+                let pt = input.screen_logical(at);
+                *state = GripState::Dragging;
+                input.raise(Raised::Text(self.action, format!("{}:d:{:.1}", self.tag, pt.x)));
+            }
+            Pointing::Moved { at } => {
+                if *state == GripState::Dragging {
+                    let pt = input.screen_logical(at);
+                    input.raise(Raised::Text(self.action, format!("{}:m:{:.1}", self.tag, pt.x)));
+                }
+            }
+            Pointing::Up { at, button: MouseButton::Main, over } if *state == GripState::Dragging => {
+                let pt = input.screen_logical(at);
+                *state = if over {
+                    GripState::Hovered
+                } else {
+                    GripState::Idle
+                };
+                input.raise(Raised::Text(self.action, format!("{}:u:{:.1}", self.tag, pt.x)));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Empty widget state for stateless window chrome hit strips.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.no_state")]
+pub struct NoState;
+
+/// Transparent interactive drag strip for the custom Studio titlebar: single-press hands off to native window drag,
+/// double-click toggles maximized/windowed mode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TitlebarDrag<E> {
+    pub action: E,
+}
+
+impl<E: Event> Raising for TitlebarDrag<E> {
+    type Event = E;
+}
+
+impl<E: Event> Widget for TitlebarDrag<E> {
+    type State = NoState;
+
+    fn arrange(&self) -> Arrange {
+        Arrange::Leaf
+    }
+
+    fn draw(&self, _: &NoState, _: &Style, _: &Laid, _: &mut Draws<'_, '_>) {}
+
+    fn pointer(&self, _: &NoState) -> Pointer {
+        Pointer::Blocks(Cursor::Default)
+    }
+
+    fn pointed(&self, _: &mut NoState, pointing: Pointing, input: &mut Input<'_, '_>) {
+        if let Pointing::Down { button: MouseButton::Main, presses, .. } = pointing {
+            if presses >= 2 {
+                input.raise(Raised::Text(self.action, String::from("w:max")));
+            } else {
+                input.raise(Raised::Text(self.action, String::from("w:drag")));
+            }
+        }
+    }
+}
+
+/// Perimeter hit zone for native border/corner resizing of the borderless Studio window, also painting its crisp
+/// 1px architectural outer rim without placing a solid overlay across the window interior.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WindowResizeEdge<E> {
+    pub direction: ResizeDirection,
+    pub rim_colour: Colour,
+    pub action: E,
+}
+
+impl<E: Event> Raising for WindowResizeEdge<E> {
+    type Event = E;
+}
+
+impl<E: Event> Widget for WindowResizeEdge<E> {
+    type State = NoState;
+
+    fn arrange(&self) -> Arrange {
+        Arrange::Leaf
+    }
+
+    fn draw(&self, _: &NoState, _: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
+        let rim = laid.scale.max(1.0);
+        let r = laid.rect;
+        let mut paint = |rect: Rect2| {
+            draws.quad(Quad {
+                rect,
+                clip: laid.clip,
+                colour: self.rim_colour,
+                border_width: 0.0,
+                border_colour: self.rim_colour,
+                radius: 0.0,
+                sample: Sample::Solid,
+            });
+        };
+        match self.direction {
+            ResizeDirection::North => paint(Rect2 { min: r.min, max: Vec2::new(r.max.x, r.min.y + rim) }),
+            ResizeDirection::South => paint(Rect2 { min: Vec2::new(r.min.x, r.max.y - rim), max: r.max }),
+            ResizeDirection::West => paint(Rect2 { min: r.min, max: Vec2::new(r.min.x + rim, r.max.y) }),
+            ResizeDirection::East => paint(Rect2 { min: Vec2::new(r.max.x - rim, r.min.y), max: r.max }),
+            ResizeDirection::NorthWest => {
+                paint(Rect2 { min: r.min, max: Vec2::new(r.max.x, r.min.y + rim) });
+                paint(Rect2 { min: r.min, max: Vec2::new(r.min.x + rim, r.max.y) });
+            }
+            ResizeDirection::NorthEast => {
+                paint(Rect2 { min: r.min, max: Vec2::new(r.max.x, r.min.y + rim) });
+                paint(Rect2 { min: Vec2::new(r.max.x - rim, r.min.y), max: r.max });
+            }
+            ResizeDirection::SouthWest => {
+                paint(Rect2 { min: Vec2::new(r.min.x, r.max.y - rim), max: r.max });
+                paint(Rect2 { min: r.min, max: Vec2::new(r.min.x + rim, r.max.y) });
+            }
+            ResizeDirection::SouthEast => {
+                paint(Rect2 { min: Vec2::new(r.min.x, r.max.y - rim), max: r.max });
+                paint(Rect2 { min: Vec2::new(r.max.x - rim, r.min.y), max: r.max });
+            }
+        }
+    }
+
+    fn pointer(&self, _: &NoState) -> Pointer {
+        let cursor = match self.direction {
+            ResizeDirection::North | ResizeDirection::South => Cursor::NsResize,
+            ResizeDirection::East | ResizeDirection::West => Cursor::EwResize,
+            ResizeDirection::NorthWest | ResizeDirection::SouthEast => Cursor::NwseResize,
+            ResizeDirection::NorthEast | ResizeDirection::SouthWest => Cursor::NeswResize,
+        };
+        Pointer::Blocks(cursor)
+    }
+
+    fn pointed(&self, _: &mut NoState, pointing: Pointing, input: &mut Input<'_, '_>) {
+        if let Pointing::Down { button: MouseButton::Main, .. } = pointing {
+            let code = match self.direction {
+                ResizeDirection::North => "w:rs:n",
+                ResizeDirection::South => "w:rs:s",
+                ResizeDirection::East => "w:rs:e",
+                ResizeDirection::West => "w:rs:w",
+                ResizeDirection::NorthEast => "w:rs:ne",
+                ResizeDirection::NorthWest => "w:rs:nw",
+                ResizeDirection::SouthEast => "w:rs:se",
+                ResizeDirection::SouthWest => "w:rs:sw",
+            };
+            input.raise(Raised::Text(self.action, String::from(code)));
+        }
+    }
+}
+
+/// Hover-aware button widget whose background shifts to a bespoke `hover_bg` / `press_bg` colour on interaction
+/// (used for the window close button: neutral when idle, red fill with white glyph on hover).
+#[derive(Debug, Clone, PartialEq)]
+pub struct HoverButton<E> {
+    pub hover_bg: Colour,
+    pub press_bg: Colour,
+    pub click: E,
+}
+
+impl<E: Event> Raising for HoverButton<E> {
+    type Event = E;
+}
+
+impl<E: Event> Widget for HoverButton<E> {
+    type State = GripState;
+
+    fn arrange(&self) -> Arrange {
+        Arrange::Stack
+    }
+
+    fn draw(&self, state: &GripState, style: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
+        let bg = match state {
+            GripState::Idle => style.background,
+            GripState::Hovered => self.hover_bg,
+            GripState::Dragging => self.press_bg,
+        };
+        if bg.alpha > 0.0 {
+            draws.quad(Quad {
+                rect: laid.rect,
+                clip: laid.clip,
+                colour: bg,
+                border_width: 0.0,
+                border_colour: Colour::CLEAR,
+                radius: style.radius * laid.scale.max(0.001),
+                sample: Sample::Solid,
+            });
+        }
+    }
+
+    fn pointer(&self, _: &GripState) -> Pointer {
+        Pointer::Blocks(Cursor::Hand)
+    }
+
+    fn focusable(&self) -> bool {
+        true
+    }
+
+    fn presses_within(&self) -> bool {
+        true
+    }
+
+    fn pointed(&self, state: &mut GripState, pointing: Pointing, input: &mut Input<'_, '_>) {
+        match pointing {
+            Pointing::Entered => {
+                if *state != GripState::Dragging {
+                    *state = GripState::Hovered;
+                }
+            }
+            Pointing::Left => {
+                if *state != GripState::Dragging {
+                    *state = GripState::Idle;
+                }
+            }
+            Pointing::Down { button: MouseButton::Main, .. } => {
+                *state = GripState::Dragging;
+            }
+            Pointing::Up { button: MouseButton::Main, over, .. } if *state == GripState::Dragging => {
+                *state = if over {
+                    GripState::Hovered
+                } else {
+                    GripState::Idle
+                };
+                if over {
+                    input.raise(Raised::Event(self.click));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Interactive drag-strip handle for repositioning the floating Void-mode Studio Drawer anywhere on screen.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DrawerDragHandle<E> {
+    pub colour: Colour,
+    pub hover_colour: Colour,
+    pub action: E,
+}
+
+impl<E: Event> Raising for DrawerDragHandle<E> {
+    type Event = E;
+}
+
+impl<E: Event> Widget for DrawerDragHandle<E> {
+    type State = GripState;
+
+    fn arrange(&self) -> Arrange {
+        Arrange::Leaf
+    }
+
+    fn draw(&self, state: &GripState, _: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
+        let scale = laid.scale.max(0.001);
+        let clip = laid.clip;
+        let col = match state {
+            GripState::Idle => self.colour,
+            GripState::Hovered | GripState::Dragging => self.hover_colour,
+        };
+        let cx = (laid.rect.min.x + laid.rect.max.x) * 0.5;
+        let cy = (laid.rect.min.y + laid.rect.max.y) * 0.5;
+        let dot = 1.2 * scale;
+        let step_x = 5.5 * scale;
+        for idx in [-1.0_f32, 0.0, 1.0] {
+            let x = cx + idx * step_x;
+            draws.quad(Quad {
+                rect: Rect2 { min: Vec2::new(x - dot, cy - dot), max: Vec2::new(x + dot, cy + dot) },
+                clip,
+                colour: col,
+                border_width: 0.0,
+                border_colour: col,
+                radius: dot,
+                sample: Sample::Solid,
+            });
+        }
+    }
+
+    fn pointer(&self, _: &GripState) -> Pointer {
+        Pointer::Blocks(Cursor::Hand)
+    }
+
+    fn pointed(&self, state: &mut GripState, pointing: Pointing, input: &mut Input<'_, '_>) {
+        match pointing {
+            Pointing::Entered => {
+                if *state != GripState::Dragging {
+                    *state = GripState::Hovered;
+                }
+            }
+            Pointing::Left => {
+                if *state != GripState::Dragging {
+                    *state = GripState::Idle;
+                }
+            }
+            Pointing::Down { at, button: MouseButton::Main, presses } => {
+                if presses >= 2 {
+                    *state = GripState::Hovered;
+                    input.raise(Raised::Text(self.action, String::from("v:reset")));
+                    return;
+                }
+                let pt = input.screen_logical(at);
+                *state = GripState::Dragging;
+                input.raise(Raised::Text(self.action, format!("v:d:{:.1},{:.1}", pt.x, pt.y)));
+            }
+            Pointing::Moved { at } => {
+                if *state == GripState::Dragging {
+                    let pt = input.screen_logical(at);
+                    input.raise(Raised::Text(self.action, format!("v:m:{:.1},{:.1}", pt.x, pt.y)));
+                }
+            }
+            Pointing::Up { at, button: MouseButton::Main, over } if *state == GripState::Dragging => {
+                let pt = input.screen_logical(at);
+                *state = if over {
+                    GripState::Hovered
+                } else {
+                    GripState::Idle
+                };
+                input.raise(Raised::Text(self.action, format!("v:u:{:.1},{:.1}", pt.x, pt.y)));
+            }
+            _ => {}
+        }
+    }
 }

@@ -8,6 +8,7 @@
 mod label;
 
 use aethereal_data::{Json, Plain, Str, text};
+pub use label::fit_label;
 
 #[cfg(test)]
 mod tests;
@@ -102,7 +103,7 @@ impl ToolCall {
             self.title = one_line(title, TOOL_CHARS);
         }
         if let Some(input) = &reported.input {
-            self.target = one_line(&label::target_of(input), TOOL_CHARS);
+            self.target = one_line(&label::target_of(input), INPUT_CHARS);
             self.input = one_line(input.as_shared(), INPUT_CHARS);
         }
     }
@@ -119,6 +120,12 @@ impl ToolCall {
     #[must_use]
     pub fn label(&self) -> Str {
         label::describe(&self.name, &self.title, &self.target, self.status)
+    }
+
+    /// What its row says of it, shortened to fit within `max_chars` characters on a single line.
+    #[must_use]
+    pub fn label_within(&self, max_chars: usize) -> Str {
+        fit_label(&self.label(), max_chars)
     }
 
     /// The tool as the agent named it, for its tooltip: its programmatic name, or its title when it named none.

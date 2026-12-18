@@ -600,10 +600,12 @@ impl Kept {
     ) -> Vec<IssuedDraw<'_>> {
         let mut draws = Vec::new();
         for issued in self.drawn((frame, pass), fits) {
-            let (owner, entry, drawable, picks, within) = match issued {
-                Issued::Draw { owner, entry, drawable, picks, within } => (owner, entry, drawable, picks, within),
-                Issued::Hit { owner, entry, rect, picks, origin } => {
-                    let source = EntrySource { meta: self.lists.meta(owner), entry };
+            let (owner, entry, drawable, picks, within, actor_origin) = match issued {
+                Issued::Draw { owner, entry, drawable, picks, within, actor_origin } => {
+                    (owner, entry, drawable, picks, within, actor_origin)
+                }
+                Issued::Hit { owner, entry, rect, picks, origin, actor_origin } => {
+                    let source = EntrySource { meta: self.lists.meta(owner), entry, actor_origin };
                     picking.hit(rect, picks, source, origin, in_pass);
                     continue;
                 }
@@ -611,7 +613,7 @@ impl Kept {
             let Cut::Pixels { x, y, width, height } = within.clip.pixels(in_pass.scale, in_pass.size) else {
                 continue;
             };
-            let source = EntrySource { meta: self.lists.meta(owner), entry };
+            let source = EntrySource { meta: self.lists.meta(owner), entry, actor_origin };
             let Ok(offset) = picking.call(picks, source, within.origin, in_pass) else {
                 continue;
             };
@@ -706,11 +708,11 @@ impl Kept {
         (frame, pass): (Frame, PassName),
         fits: &Fits,
     ) -> Option<Issued<'a>> {
-        let Walking { owner, entry, within } = walking;
+        let Walking { owner, entry, within, actor_origin } = walking;
         match entry {
             Listed::Draw { placement, entry, picks } => {
                 let drawable = self.listed_in(*placement, (frame, pass), fits)?;
-                Some(Issued::Draw { owner, entry: *entry, drawable, picks, within })
+                Some(Issued::Draw { owner, entry: *entry, drawable, picks, within, actor_origin })
             }
             Listed::Hit { frame: hit, pass: hit_pass, rect, entry, picks } => {
                 let is_here = *hit == frame && *hit_pass == pass;
@@ -720,6 +722,7 @@ impl Kept {
                     rect: within.cut(*rect),
                     picks,
                     origin: within.origin,
+                    actor_origin,
                 })
             }
             Listed::Run(_) | Listed::Call { .. } | Listed::Shift { .. } | Listed::Unshift | Listed::Keys { .. } => None,
@@ -749,8 +752,8 @@ impl Kept {
 /// What a pass issues in its order, each as the pointer reaches it: a placement's join drawn where its list is, or a
 /// hit, which draws nothing, over its rect in the window's pixels, its list's origin at `origin` (ADR-0055).
 pub(super) enum Issued<'a> {
-    Draw { owner: ActorId, entry: u32, drawable: Drawable<'a>, picks: &'a Picks, within: Within },
-    Hit { owner: ActorId, entry: u32, rect: Rect2, picks: &'a Picks, origin: Vec2 },
+    Draw { owner: ActorId, entry: u32, drawable: Drawable<'a>, picks: &'a Picks, within: Within, actor_origin: Vec2 },
+    Hit { owner: ActorId, entry: u32, rect: Rect2, picks: &'a Picks, origin: Vec2, actor_origin: Vec2 },
 }
 
 /// One draw of a pass as the walk issued it, before it is recorded: what it draws, the pixels of its pass's target it is

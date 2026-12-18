@@ -19,8 +19,8 @@ use super::{
 };
 
 #[test]
-fn params_uniform_packs_all_twelve_f32_fields_in_wgsl_order() {
-    // Tripwire: catches drift between Rust uniform packing and the 48-byte WGSL Params struct.
+fn params_uniform_packs_all_sixteen_f32_fields_in_wgsl_order() {
+    // Tripwire: catches drift between Rust uniform packing and the 64-byte WGSL Params struct.
     let viewport = Viewport { size: Vec2::new(1280.0, 720.0), frame_width: 1920, frame_height: 1080, scale: 1.5 };
     let style = BackdropStyle {
         focus: BackdropFocus::Soft,
@@ -32,12 +32,23 @@ fn params_uniform_packs_all_twelve_f32_fields_in_wgsl_order() {
         weight_bias: 0.04,
     };
 
-    let bytes = encode_params(viewport, 2_500_000_000, style, 0.125);
-    assert_eq!(bytes.len(), PARAMS_BYTES as usize);
+    let dark_bytes = encode_params(viewport, 2_500_000_000, style, 0.125, true);
+    assert_eq!(dark_bytes.len(), PARAMS_BYTES as usize);
+    let dark_words: Vec<f32> =
+        dark_bytes.chunks_exact(4).map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]])).collect();
+    assert_eq!(
+        dark_words,
+        vec![1920.0, 1080.0, 2.5, 1.5, 12.0, 2.0, 1.0, 0.0, 1.0, 0.85, 0.04, 0.125, 1.0, 0.0, 0.0, 0.0]
+    );
 
-    let words: Vec<f32> =
-        bytes.chunks_exact(4).map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]])).collect();
-    assert_eq!(words, vec![1920.0, 1080.0, 2.5, 1.5, 12.0, 2.0, 1.0, 0.0, 1.0, 0.85, 0.04, 0.125]);
+    let light_bytes = encode_params(viewport, 2_500_000_000, style, 0.125, false);
+    assert_eq!(light_bytes.len(), PARAMS_BYTES as usize);
+    let light_words: Vec<f32> =
+        light_bytes.chunks_exact(4).map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]])).collect();
+    assert_eq!(
+        light_words,
+        vec![1920.0, 1080.0, 2.5, 1.5, 12.0, 2.0, 1.0, 0.0, 1.0, 0.85, 0.04, 0.125, 0.0, 0.0, 0.0, 0.0]
+    );
 }
 
 #[test]

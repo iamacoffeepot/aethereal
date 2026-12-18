@@ -98,7 +98,8 @@ impl Fronting {
     /// The chassis's end of the slot of `window`, added here, in place of one it had. Each slot is shared by the
     /// chassis's thread, which puts a frame between cycles, and the worker that runs the render root's `Render`, so it
     /// is a lock-free queue that holds one: what one mail at a time orders is the render root's turns, not the host's.
-    pub(crate) fn hand(&self, window: WindowId) -> Handing {
+    #[must_use]
+    pub fn hand(&self, window: WindowId) -> Handing {
         let slot = Arc::new(ArrayQueue::new(1));
         self.changes.push(Change::Added(window, Arc::clone(&slot)));
 

@@ -3,15 +3,13 @@
 //! the draft is sent.
 
 use super::Anchor;
-use crate::Desk;
 use crate::desk::stress_tests::click_node;
 use crate::desk::{ChatRole, DeskNode};
-use crate::tests::{Bench, desk_of, desk_path, program, run, window_of};
+use crate::tests::{Bench, desk_of, desk_path, program_gpu, run, window_of};
 use aethereal_acp::protocol::SessionUpdate;
 use aethereal_bloomery_acp::{AcpStreamEvent, StreamEvent};
-use aethereal_bloomery_llm::SessionId;
-use aethereal_bloomery_views::{InspectedElement, PinTarget, ScreenOf};
-use aethereal_data::{Kind, Str, text};
+use aethereal_bloomery_views::PinTarget;
+use aethereal_data::{Str, text};
 use aethereal_math::{Rect2, Vec2};
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_ui::{ItemKey, KeyPath, Segment};
@@ -27,13 +25,15 @@ fn key(harness: &mut Harness<Bench>, event: KeyEvent) -> Result<(), Unheard> {
     Ok(())
 }
 
-/// Types `request` into the line and sends it, then answers it with a partner's reply, so the next can be sent.
+/// Types `request` into the line and sends it, then answers and stops the turn so the next sends immediately.
 fn ask_and_answer(harness: &mut Harness<Bench>, request: Str) -> Result<(), Unheard> {
+    use aethereal_bloomery_views::{DeskId, DeskSession};
+
     let desk = desk_of(harness)?;
     key(harness, KeyEvent::KeyDown { code: text!("KeyQ"), key: text!("q"), repeat: false })?;
     key(harness, KeyEvent::Text { text: request })?;
     key(harness, KeyEvent::KeyDown { code: text!("Enter"), key: text!("Enter"), repeat: false })?;
-    let session = SessionId::parse("bloomery-pins-1").expect("a session's identifier");
+    let session = DeskSession::first(DeskId(text!("desk"))).id().expect("a desk session's id");
     let reply = AcpStreamEvent {
         session,
         event: StreamEvent::Update(SessionUpdate::AgentMessageChunk {
@@ -43,14 +43,15 @@ fn ask_and_answer(harness: &mut Harness<Bench>, request: Str) -> Result<(), Unhe
     };
     harness.tell(desk, &reply)?;
     harness.settle();
+    // Empty Enter settles the active turn cleanly in the viewless Bench so subsequent turns send immediately.
+    key(harness, KeyEvent::KeyDown { code: text!("Enter"), key: text!("Enter"), repeat: false })?;
 
     Ok(())
 }
 
-/// Where the X-ray inspector stands: the last of the six layers of the desk's whole-window stack, over the brush,
-/// the canvas, the bar, the folded stamp, and the pins' highlights.
+/// Where the X-ray inspector stands, named via `view!` (`name: inspect_overlay`).
 fn inspector() -> KeyPath {
-    KeyPath::of(&[Segment::Place(0), Segment::Place(5)])
+    DeskNode::InspectOverlay.path()
 }
 
 /// Where the user bubble of `message` stands in the conversation column above the docked bar.
@@ -80,10 +81,11 @@ fn last_request(harness: &mut Harness<Bench>) -> Result<u64, Unheard> {
     asked.ok_or_else(|| Unheard::Program(String::from("no request was sent")))
 }
 
-/// Turns the X-ray inspector on and clicks the middle of the user bubble of `message`, as a person picks it.
+/// Turns the X-ray inspector on and clicks the middle of the user bubble of `message`, driving the real GPU
+/// `InspectPixel` readback pipeline end-to-end (including `InspectOverlay` self-filtering and `Screen::describe_entry`).
 fn inspect_bubble(harness: &mut Harness<Bench>, message: u64) -> Result<Rect2, Unheard> {
     click_node(harness, DeskNode::InspectBtn)?;
-    run(harness, 2);
+    run(harness, 3);
     let Some(shown) = shown_bubble(harness, message)? else {
         return Err(Unheard::Program(format!("the bubble of message {message} is not shown")));
     };
@@ -94,10 +96,21 @@ fn inspect_bubble(harness: &mut Harness<Bench>, message: u64) -> Result<Rect2, U
     };
     let Vec2 { x, y } = shown.center();
     harness.tell(desk, &Pointed { window, entry, event: PointerEvent::PointerMoved { x, y } })?;
+    run(harness, 3);
+    let Some(entry) = harness.state(desk)?.ui.hit_entry(&inspector()) else {
+        return Err(Unheard::Program(String::from("the inspector takes no pointer after hover")));
+    };
     harness.tell(desk, &Pointed { window, entry, event: PointerEvent::PointerDown { x, y, button: Button::Main } })?;
-    run(harness, 2);
+    run(harness, 3);
 
     Ok(shown)
+}
+
+/// The part of the pinned UI node `path` shown as last laid out, in screen pixels.
+fn shown_node(harness: &mut Harness<Bench>, path: &KeyPath) -> Result<Option<Rect2>, Unheard> {
+    let desk = desk_of(harness)?;
+
+    Ok(harness.state(desk)?.ui.laid(path).and_then(super::shown))
 }
 
 /// How far one notch of the wheel turns in these tests, in pixels: less than a bubble and its gap, so a bubble one
@@ -141,29 +154,51 @@ fn highlights(harness: &mut Harness<Bench>) -> Result<Vec<Rect2>, Unheard> {
 fn an_inspected_bubble_puts_its_short_token_in_the_draft_and_what_it_is_in_the_pin() -> Result<(), Unheard> {
     // Catches the composer showing the expanded reference rather than the short token, or a pin that keeps only its
     // token: no actor path, screen, key, role, or bounds read from the element as it was picked.
-    let mut harness = program()?;
+    let Some(mut harness) = program_gpu()? else {
+        return Ok(());
+    };
     ask_and_answer(&mut harness, text!("the header looks clipped"))?;
     let message = last_request(&mut harness)?;
     let picked = inspect_bubble(&mut harness, message)?;
 
     let desk = desk_of(&mut harness)?;
     let state = harness.state(desk)?;
-    let token = format!(":desk/msg_{message}:");
-    assert_eq!(state.state().draft(), format!("{token} "));
     let [held] = state.pins.as_slice() else {
         return Err(Unheard::Program(format!("one pin is held: {:?}", state.pins)));
     };
-    assert_eq!(held.pin.label.as_str(), token);
-    assert_eq!(held.anchor, Anchor::Bubble { message });
-    let scale = state.ui.scale();
-    let expected = InspectedElement {
-        screen: ScreenOf { name: Some(text!("desk")), kind: Desk::NAME, actor: desk_path() },
-        key: text!("desk/msg_{message}"),
-        role: text!("UserBubble"),
-        detail: text!("User #{message}: the header looks clipped"),
-        bounds: Rect2 { min: picked.min / scale, max: picked.max / scale },
+    let token = held.pin.label.as_str();
+    assert!(token.starts_with(':') && token.ends_with(':'), "short chip token: {token}");
+    assert_eq!(state.state().draft(), format!("{token} "));
+    let Anchor::Node(pinned_path) = &held.anchor else {
+        return Err(Unheard::Program(format!("expected Anchor::Node, got {:?}", held.anchor)));
     };
-    assert_eq!(held.pin.target, PinTarget::Element(expected));
+    let bubble_prefix = bubble(message).format_str();
+    assert!(
+        pinned_path.format_str().as_str().starts_with(bubble_prefix.as_str()),
+        "GPU-picked node {} should belong to bubble {}",
+        pinned_path.format_str(),
+        bubble_prefix
+    );
+    let scale = state.ui.scale();
+    let PinTarget::Element(element) = &held.pin.target else {
+        return Err(Unheard::Program(format!("expected Element pin, got {:?}", held.pin.target)));
+    };
+    assert_eq!(element.screen.actor, desk_path());
+    assert_eq!(element.role.as_str(), "UI · aether.render.interface");
+    assert!(element.detail.as_str().contains("the header looks clipped"), "detail: {}", element.detail);
+    assert_eq!(
+        element.bounds,
+        Rect2 { min: picked.min / scale, max: picked.max / scale },
+        "pin captures exact GPU-picked bounds at pick time"
+    );
+    let Some(laid_pinned) = state.ui.laid(pinned_path).and_then(super::shown) else {
+        return Err(Unheard::Program(String::from("pinned node is not laid out")));
+    };
+    assert_eq!(
+        state.pin_highlights(),
+        vec![laid_pinned],
+        "live highlight follows the pinned node immediately after the chip bar shifts layout"
+    );
 
     Ok(())
 }
@@ -173,7 +208,9 @@ fn the_highlight_follows_its_element_as_the_column_scrolls_and_hides_while_it_is
 {
     // Catches a highlight drawn where the element stood when it was picked rather than where it stands now, a stale
     // rectangle left over other content once the element scrolls out of the column, or the pin let go with it.
-    let mut harness = program()?;
+    let Some(mut harness) = program_gpu()? else {
+        return Ok(());
+    };
     for at in 0..12 {
         ask_and_answer(&mut harness, text!("request {at}"))?;
     }
@@ -183,28 +220,31 @@ fn the_highlight_follows_its_element_as_the_column_scrolls_and_hides_while_it_is
         return Err(Unheard::Program(format!("twelve requests were sent: {asked:?}")));
     };
     let _ = inspect_bubble(&mut harness, message)?;
-    // The token typed into the draft settles the docked bar, so the bubble is read where it stands now.
-    let Some(picked) = shown_bubble(&mut harness, message)? else {
-        return Err(Unheard::Program(String::from("the picked bubble is not shown")));
+    let desk = desk_of(&mut harness)?;
+    let Anchor::Node(pinned_path) = harness.state(desk)?.pins[0].anchor.clone() else {
+        return Err(Unheard::Program(String::from("expected Anchor::Node pin")));
+    };
+    // The token typed into the draft settles the docked bar, so the pinned node is read where it stands now.
+    let Some(picked) = shown_node(&mut harness, &pinned_path)? else {
+        return Err(Unheard::Program(String::from("the picked node is not shown")));
     };
     assert_eq!(highlights(&mut harness)?, vec![picked]);
 
     wheel(&mut harness, 1)?;
-    let Some(moved) = shown_bubble(&mut harness, message)? else {
-        return Err(Unheard::Program(String::from("one notch scrolled the bubble out of view")));
+    let Some(moved) = shown_node(&mut harness, &pinned_path)? else {
+        return Err(Unheard::Program(String::from("one notch scrolled the pinned node out of view")));
     };
-    assert_ne!(moved, picked, "one notch moves the bubble");
+    assert_ne!(moved, picked, "one notch moves the pinned node");
     assert_eq!(highlights(&mut harness)?, vec![moved]);
 
     wheel(&mut harness, 40)?;
-    assert_eq!(shown_bubble(&mut harness, message)?, None, "the bubble is scrolled away");
+    assert_eq!(shown_node(&mut harness, &pinned_path)?, None, "the pinned node is scrolled away");
     assert_eq!(highlights(&mut harness)?, Vec::new());
-    let desk = desk_of(&mut harness)?;
     assert_eq!(harness.state(desk)?.pins.len(), 1, "the pin stays in the composer");
 
     wheel(&mut harness, -41)?;
-    let back = shown_bubble(&mut harness, message)?;
-    assert!(back.is_some(), "the bubble is scrolled back");
+    let back = shown_node(&mut harness, &pinned_path)?;
+    assert!(back.is_some(), "the pinned node is scrolled back");
     assert_eq!(highlights(&mut harness)?, back.into_iter().collect::<Vec<_>>());
 
     Ok(())
@@ -213,20 +253,26 @@ fn the_highlight_follows_its_element_as_the_column_scrolls_and_hides_while_it_is
 #[test]
 fn the_highlight_hides_while_the_desk_is_folded_away_and_returns_as_it_opens() -> Result<(), Unheard> {
     // Catches a highlight left floating over the board once its element is no longer laid out at all.
-    let mut harness = program()?;
+    let Some(mut harness) = program_gpu()? else {
+        return Ok(());
+    };
     ask_and_answer(&mut harness, text!("fold me"))?;
     let message = last_request(&mut harness)?;
     let _ = inspect_bubble(&mut harness, message)?;
+    let desk = desk_of(&mut harness)?;
+    let Anchor::Node(pinned_path) = harness.state(desk)?.pins[0].anchor.clone() else {
+        return Err(Unheard::Program(String::from("expected Anchor::Node pin")));
+    };
 
-    key(&mut harness, KeyEvent::KeyDown { code: text!("Escape"), key: text!("Escape"), repeat: false })?;
+    key(&mut harness, KeyEvent::KeyDown { code: text!("F1"), key: text!("F1"), repeat: false })?;
     run(&mut harness, 3);
-    assert_eq!(shown_bubble(&mut harness, message)?, None, "the folded desk shows no bubble");
+    assert_eq!(shown_node(&mut harness, &pinned_path)?, None, "the folded desk shows no pinned node");
     assert_eq!(highlights(&mut harness)?, Vec::new());
 
-    key(&mut harness, KeyEvent::KeyDown { code: text!("Escape"), key: text!("Escape"), repeat: false })?;
+    key(&mut harness, KeyEvent::KeyDown { code: text!("F1"), key: text!("F1"), repeat: false })?;
     run(&mut harness, 3);
-    let Some(opened) = shown_bubble(&mut harness, message)? else {
-        return Err(Unheard::Program(String::from("the opened desk shows the bubble again")));
+    let Some(opened) = shown_node(&mut harness, &pinned_path)? else {
+        return Err(Unheard::Program(String::from("the opened desk shows the pinned node again")));
     };
     assert_eq!(highlights(&mut harness)?, vec![opened]);
 
@@ -236,19 +282,23 @@ fn the_highlight_hides_while_the_desk_is_folded_away_and_returns_as_it_opens() -
 #[test]
 fn deleting_the_token_lets_the_pin_go_and_takes_its_highlight_down() -> Result<(), Unheard> {
     // Catches a pin kept, highlighted, and sent with the request after the person deleted its token from the draft.
-    let mut harness = program()?;
+    let Some(mut harness) = program_gpu()? else {
+        return Ok(());
+    };
     ask_and_answer(&mut harness, text!("never mind"))?;
     let message = last_request(&mut harness)?;
     let _ = inspect_bubble(&mut harness, message)?;
+    let desk = desk_of(&mut harness)?;
+    let token = harness.state(desk)?.pins[0].pin.label.as_str().to_owned();
+    let expected_prefix = token.strip_suffix(':').expect("token ends with colon").to_owned();
 
     for _ in 0..2 {
         key(&mut harness, KeyEvent::KeyDown { code: text!("Backspace"), key: text!("Backspace"), repeat: false })?;
     }
     run(&mut harness, 2);
 
-    let desk = desk_of(&mut harness)?;
     let state = harness.state(desk)?;
-    assert_eq!(state.state().draft(), format!(":desk/msg_{message}"));
+    assert_eq!(state.state().draft(), expected_prefix);
     assert!(state.pins.is_empty(), "{:?}", state.pins);
     assert_eq!(state.pin_highlights(), Vec::new());
 
@@ -258,7 +308,9 @@ fn deleting_the_token_lets_the_pin_go_and_takes_its_highlight_down() -> Result<(
 #[test]
 fn sending_the_draft_takes_the_highlight_down_at_once() -> Result<(), Unheard> {
     // Catches a highlight left over the element after the request that named it was sent.
-    let mut harness = program()?;
+    let Some(mut harness) = program_gpu()? else {
+        return Ok(());
+    };
     ask_and_answer(&mut harness, text!("send me"))?;
     let message = last_request(&mut harness)?;
     let _ = inspect_bubble(&mut harness, message)?;

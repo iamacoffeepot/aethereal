@@ -1,32 +1,31 @@
-//! Live runtime wiring for [`Desk`]: appends [`DeskRequested`] into `Journal`, listens for journal advances, queries
-//! [`GenesisView`] and [`SessionView`] through `Reactors`, and subscribes to live [`AcpStreamEvent`]s from
-//! `AcpSessions`.
-//!
-//! Each desk keeps sessions of its own, under its [`DeskId`], so desks pinned side by side never hear each other. The
-//! desk chooses the session a request goes to itself, its latest while that runs or the one after, and subscribes to
-//! that session's stream before it appends the request that opens it: `AcpSessions` keeps a subscription to a session
-//! not yet opened, so the desk hears the agent from its first chunk, however far behind the views that name the session
-//! are. On startup it asks [`GenesisView`] for its sessions, and picks up its latest.
+//! Live runtime wiring for [`Desk`]: appends [`DeskRequested`] and [`SessionCancelled`] into `Journal`, listens for
+//! journal advances, queries [`GenesisView`] and [`SessionView`] through `Reactors`, subscribes to live
+//! [`AcpStreamEvent`]s from `AcpSessions`, and captures viewport/stage snapshots for annotated prompts and interactive
+//! step-recording frames.
 //!
 //! When `Desk` runs inside a standalone UI test bench without `Journal`, `Reactors`, or `AcpSessions` mounted, every
 //! unanswered ask degrades gracefully without faulting so pure UI tests keep working unchanged.
 
-use super::{Desk, Moment, Reported, ToolStatus};
+use super::{Desk, FileEntry, Moment, Reported, ToolStatus};
 use aethereal_acp::protocol::{AuthMethod, SessionUpdate};
 use aethereal_actor::{Answered, Beginning, Fault, Level, Turn, path};
-use aethereal_bloomery_acp::{AcpSessions, AcpStreamEvent, AcpStreamEvents, StreamEvent, SubscribeStream};
+use aethereal_bloomery_acp::{
+    AcpSessions, AcpStreamEvent, AcpStreamEvents, SetThoughtLevel, StreamEvent, SubscribeStream,
+};
 use aethereal_bloomery_journal::{
-    Append, Appended, Batch, Blob, Cause, GetHead, HeadIs, Journal, Listen, Seq, Stage as StageArtifact, StagePayload,
-    Staged,
+    Append, Appended, ArtifactRead, Batch, Blob, Cause, GetHead, HeadIs, Journal, Listen, ReadArtifact, Ref, Seq,
+    Stage as StageArtifact, StagePayload, Staged,
 };
 use aethereal_bloomery_llm::{
-    IdError, MediaRef, MediaType, Role, SessionAnswer, SessionId, SessionQuery, SessionState, SessionStatus,
-    SessionView,
+    IdError, MediaRef, MediaType, Role, SessionAnswer, SessionCancelled, SessionId, SessionQuery, SessionState,
+    SessionStatus, SessionView,
 };
 use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewQueried};
+use aethereal_bloomery_stage::{StageBus, StageBusCommand, StageRect, SubscribeObserver};
+use aethereal_bloomery_tree::{Node, Tree};
 use aethereal_bloomery_views::{
-    DeskId, DeskLife, DeskRequested, DeskSession, DeskSessions, GenesisQuery, GenesisSnapshot, GenesisView,
-    format_attachment_badge,
+    BranchQuery, BranchSnapshot, BranchView, DEPLOYED_SOURCE, DeskId, DeskLife, DeskRequested, DeskSession,
+    DeskSessions, GenesisQuery, GenesisSnapshot, GenesisView, MAIN_SOURCE, format_attachment_badge,
 };
 use aethereal_data::{Budget, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_render::{CAPTURE_WAIT_NANOS, Capture};
@@ -34,42 +33,48 @@ use aethereal_tools::{CallTool, Called, Caller, Sheets, Subscribe as SubscribeTo
 use aethereal_window::WindowId;
 use core::fmt::Write as _;
 use core::mem;
+use core::str;
 
 /// Maximum longer-side pixels requested when capturing an annotated viewport frame for the agent.
 const CAPTURE_LONGEST_PIXELS: u32 = 1280;
 
-/// Time `capture_frame` is given past its wait for a drawn frame, to read the frame back and cut, shrink, and write it
-/// as a PNG. The frame wait alone may take all of [`CAPTURE_WAIT_NANOS`], so a deadline that budgets only that lets a
-/// capture whose frame came late expire mid-encoding and sends the prompt without its screenshot; an unoptimized build
-/// writes a 5K frame in well under a second, and this leaves room for a busy machine several times over.
+/// Time `capture_frame` is given past its wait for a drawn frame to read back and encode PNG bytes.
 const CAPTURE_ENCODE_NANOS: u64 = 4_000_000_000;
 
-/// ADR-0041 deadline on `Desk`'s `capture_frame` tool ask: the tool's own wait for a frame, after which it refuses
-/// with a reason, then its readback and encoding, so only a stalled tool runs it out and no submitted prompt is
-/// stranded.
+/// ADR-0041 deadline on `Desk`'s `capture_frame` tool ask.
 const CAPTURE_TIMEOUT_NANOS: u64 = CAPTURE_WAIT_NANOS + CAPTURE_ENCODE_NANOS;
 
-/// Context kept while asking `Tools` to run `capture_frame` for an annotated [`DeskRequested`].
+/// Context kept while asking `Tools` to run `capture_frame`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.desk.capture_tool")]
-pub struct DeskCaptureTool;
+#[kind(name = "bloomery.desk.tool_call")]
+pub enum DeskToolCall {
+    /// Annotated viewport PNG capture for a submitted prompt.
+    Capture,
+    /// Snapshot PNG capture for one interactive step-recording frame.
+    RecordFrame { session_id: u64, frame_index: u32 },
+}
 
-/// Context kept while staging a captured viewport PNG blob into `Journal`.
+/// Context kept while staging a captured PNG blob into `Journal`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.desk.stage_media")]
-pub struct DeskStageMedia;
+pub enum DeskStageMedia {
+    /// Staging an annotated viewport PNG for an in-flight prompt submission.
+    Prompt,
+    /// Staging a captured PNG for one interactive step-recording frame.
+    RecordFrame { session_id: u64, frame_index: u32 },
+}
 
-/// Context kept while asking `Journal` for its current head ahead of appending a [`DeskRequested`].
+/// Context kept while asking `Journal` for its current head ahead of appending an event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.desk.head")]
 pub struct DeskHead;
 
-/// Context kept while appending a [`DeskRequested`] batch into `Journal`.
+/// Context kept while asking `Journal` to append a batch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.desk.append")]
 pub struct DeskAppend;
 
-/// Context kept while querying a view through `Reactors`.
+/// Context kept while asking `Reactors` for a view answer.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.desk.query")]
 pub enum DeskQuery {
@@ -77,7 +82,29 @@ pub enum DeskQuery {
     Genesis,
     /// Querying [`SessionView`] for `session`'s folded state and conversation turns.
     Session { session: SessionId },
+    /// Querying [`BranchView`] to populate the generalized Drawer File Viewer.
+    Branches,
 }
+
+/// Context kept while asking `Journal` to read a Merkle tree directory or file blob for the Drawer File Viewer.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.artifact_read")]
+pub enum DeskArtifactRead {
+    /// Reading a directory [`Tree`] artifact.
+    Tree { label: Str, tree: Ref<Tree>, push_stack: bool },
+    /// Reading a file [`Blob`] artifact.
+    File { path: Str },
+}
+
+/// Context kept while asking `Windows` to toggle the Studio window's mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.window_mode")]
+pub struct DeskWindowMode;
+
+/// Context kept while asking `Windows` to close the Studio window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.window_close")]
+pub struct DeskWindowClose;
 
 /// Where [`DeskLink`]'s sequential journal-append lane stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
@@ -124,9 +151,7 @@ impl SessionLink {
         matches!(self, Self::Following { id, .. } if id == session)
     }
 
-    /// The session the desk's next request goes to: its latest while that runs, else the one after, else its first. A
-    /// desk asked before [`GenesisView`] answers asks its first; should that one have ended, `DeskReactor` drops the
-    /// request, the desk sees the session ended, and asks the one after next time.
+    /// The session the desk's next request goes to: its latest while that runs, else the one after, else its first.
     fn next_request(&self, desk: &DeskId) -> DeskSession {
         match self {
             Self::Asking | Self::Unopened => DeskSession::first(desk.clone()),
@@ -153,28 +178,43 @@ impl SessionLink {
     }
 }
 
+/// One outbound journal event queued on [`Desk`]'s sequential CAS append lane.
+#[derive(Debug, Clone, PartialEq, Plain)]
+#[kind(name = "bloomery.desk.pending_event")]
+enum PendingJournalEvent {
+    Requested(DeskRequested),
+    Cancelled(SessionCancelled),
+}
+
 /// Live runtime connection state kept inside [`Desk`] (preserved across hot-reloads).
 #[derive(Debug, Clone, PartialEq, Default, Plain)]
 #[kind(name = "bloomery.desk.link")]
+#[allow(clippy::struct_excessive_bools, reason = "independent capability and status flags on DeskLink")]
 pub struct DeskLink {
     append_phase: AppendPhase,
     capture_phase: CapturePhase,
     tools_revision: u64,
     has_capture_tool: bool,
-    pending: Vec<DeskRequested>,
+    pending: Vec<PendingJournalEvent>,
     session: SessionLink,
-    /// The session's turns already settled into the chat: every turn counts, a silent one too, so a turn that ends
-    /// without a word still settles.
     settled_turns: u32,
     auth_notice_shown: bool,
 }
 
 impl Desk {
-    /// Subscribes to `Journal` advances, and asks [`GenesisView`] for `desk`'s sessions on startup to pick up its
-    /// latest.
-    pub(super) fn connect_runtime(desk: &DeskId, turn: &mut Beginning<'_, Self>) -> Result<(), Fault> {
+    /// Subscribes to `Journal` advances, `Tools`, and `StageBus`, and asks [`GenesisView`] for `desk`'s sessions.
+    pub(super) fn connect_runtime(
+        desk: &DeskId,
+        initial_stage_rect: Option<StageRect>,
+        theme_dark: bool,
+        turn: &mut Beginning<'_, Self>,
+    ) -> Result<(), Fault> {
         turn.to(path::<Journal>(())).send(&Listen)?;
         turn.to(path::<Tools>(())).send(&SubscribeTools)?;
+        turn.to(path::<StageBus>(())).send(&SubscribeObserver)?;
+        turn.to(path::<StageBus>(())).send(&StageBusCommand::SetStageRect(initial_stage_rect))?;
+        turn.to(path::<StageBus>(())).send(&StageBusCommand::SetPaused(false))?;
+        turn.to(path::<StageBus>(())).send(&StageBusCommand::SetThemeDark(theme_dark))?;
         if let Ok(query_bytes) = to_bytes(&GenesisQuery::ForDesk(desk.clone()))
             && let Ok(query) = turn.put(query_bytes)
         {
@@ -188,6 +228,63 @@ impl Desk {
     pub(super) fn on_tools_sheets(&mut self, sheets: &Sheets) {
         self.link.tools_revision = sheets.revision;
         self.link.has_capture_tool = sheets.tools.iter().any(|sheet| sheet.name.as_str() == Capture::NAME);
+    }
+
+    /// Requests an asynchronous viewport PNG snapshot for one interactive step-recording frame when `capture_frame` is
+    /// offered.
+    pub(super) fn capture_recording_frame(
+        &mut self,
+        session_id: u64,
+        frame_index: u32,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if let Some(window) = self.window
+            && self.link.has_capture_tool
+            && let Ok(encoded) = to_bytes(&Capture { window, crop: None, longest: Some(CAPTURE_LONGEST_PIXELS) })
+            && let Ok(input) = turn.put(encoded)
+        {
+            let call = CallTool {
+                tool: Str::from_static(Capture::NAME),
+                revision: self.link.tools_revision,
+                input,
+                caller: Caller::Owner,
+            };
+            let due = aethereal_actor::Time::from_nanos(turn.now().nanos().saturating_add(CAPTURE_TIMEOUT_NANOS));
+            turn.to(path::<Tools>(()))
+                .within(due)
+                .ask(&call, &DeskToolCall::RecordFrame { session_id, frame_index })?;
+        }
+        Ok(())
+    }
+
+    /// Handles `Tools::CallTool` reply for an interactive step-recording frame snapshot.
+    pub(super) fn on_record_frame_called(
+        session_id: u64,
+        frame_index: u32,
+        answered: Answered<Called>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if let Answered::Yes(Called::Image { png, .. }) = answered {
+            turn.to(path::<Journal>(())).ask(
+                &StageArtifact { payload: StagePayload::Bytes(png) },
+                &DeskStageMedia::RecordFrame { session_id, frame_index },
+            )?;
+        } else if let Answered::Yes(Called::Refused(why)) = answered {
+            turn.log(Level::Warn, format_args!("step-recording frame capture refused: {why}"));
+        }
+        Ok(())
+    }
+
+    /// Handles `Journal::Stage` reply for a recorded step frame PNG and stores the [`MediaRef`] on that frame.
+    pub(super) fn on_record_frame_staged(&mut self, session_id: u64, frame_index: u32, answered: &Answered<Staged>) {
+        let Answered::Yes(Staged::Stored { reference, .. }) = answered else {
+            return;
+        };
+        let Some(data) = reference.typed::<Blob>() else {
+            return;
+        };
+        let media = MediaRef { data, media_type: MediaType::ImagePng };
+        self.attach_media_to_recorded_frame(session_id, frame_index, media);
     }
 
     /// Starts an annotated-viewport `capture_frame` when markup is present and `capture_frame` is offered; otherwise
@@ -206,7 +303,6 @@ impl Desk {
             && let Ok(encoded) = to_bytes(&Capture { window, crop: None, longest: Some(CAPTURE_LONGEST_PIXELS) })
             && let Ok(input) = turn.put(encoded)
         {
-            // Flush any older in-flight capture without media so no prior submission is dropped.
             self.flush_in_flight_capture(turn)?;
             self.link.capture_phase = CapturePhase::Capturing { user_message_id, requested };
             let call = CallTool {
@@ -216,7 +312,7 @@ impl Desk {
                 caller: Caller::Owner,
             };
             let due = aethereal_actor::Time::from_nanos(turn.now().nanos().saturating_add(CAPTURE_TIMEOUT_NANOS));
-            turn.to(path::<Tools>(())).within(due).ask(&call, &DeskCaptureTool)?;
+            turn.to(path::<Tools>(())).within(due).ask(&call, &DeskToolCall::Capture)?;
             return Ok(());
         }
 
@@ -237,7 +333,8 @@ impl Desk {
         self.clear_submitted_markup();
         if let Answered::Yes(Called::Image { png, .. }) = answered {
             self.link.capture_phase = CapturePhase::Staging { user_message_id, requested };
-            turn.to(path::<Journal>(())).ask(&StageArtifact { payload: StagePayload::Bytes(png) }, &DeskStageMedia)?;
+            turn.to(path::<Journal>(()))
+                .ask(&StageArtifact { payload: StagePayload::Bytes(png) }, &DeskStageMedia::Prompt)?;
             return Ok(());
         }
         match answered {
@@ -290,7 +387,17 @@ impl Desk {
     /// Enqueues `requested` onto [`Desk`]'s journal append lane and kicks off `GetHead` when idle.
     pub(super) fn enqueue_request(&mut self, requested: DeskRequested, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.link.auth_notice_shown = false;
-        self.link.pending.push(requested);
+        self.enqueue_journal_event(PendingJournalEvent::Requested(requested), turn)
+    }
+
+    /// Enqueues a [`SessionCancelled`] event onto [`Desk`]'s journal append lane.
+    fn enqueue_cancel(&mut self, cancelled: SessionCancelled, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.enqueue_journal_event(PendingJournalEvent::Cancelled(cancelled), turn)
+    }
+
+    /// Pushes `event` onto the sequential journal append lane and kicks off `GetHead` when idle.
+    fn enqueue_journal_event(&mut self, event: PendingJournalEvent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.link.pending.push(event);
         if self.link.append_phase == AppendPhase::Idle {
             self.link.append_phase = AppendPhase::ReadingHead;
             turn.to(path::<Journal>(())).ask(&GetHead, &DeskHead)?;
@@ -299,7 +406,52 @@ impl Desk {
         Ok(())
     }
 
-    /// Handles `Journal::GetHead` reply: stages and appends the front queued [`DeskRequested`].
+    /// Cancels the active agent turn by appending [`SessionCancelled`] for the followed session and settling cleanly
+    /// while keeping queued outbound messages intact.
+    pub(super) fn stop_active_turn(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.cancel_active_turn_with_reason("stopped by user", true, turn)
+    }
+
+    /// Interrupts the active agent turn so a queued message can be dispatched immediately on a fresh session.
+    pub(super) fn interrupt_active_turn(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.cancel_active_turn_with_reason("interrupted by user", false, turn)
+    }
+
+    fn cancel_active_turn_with_reason(
+        &mut self,
+        reason: &'static str,
+        post_notice: bool,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let now_seconds = turn.wall_time().secs();
+        self.wall_now_secs = now_seconds;
+        if !matches!(self.link.capture_phase, CapturePhase::Idle) {
+            self.link.capture_phase = CapturePhase::Idle;
+            self.clear_submitted_markup();
+        }
+        self.link.pending.retain(|event| matches!(event, PendingJournalEvent::Cancelled(_)));
+
+        let session_to_cancel = if let SessionLink::Following { sessions, id } = &mut self.link.session {
+            sessions.life = DeskLife::Ended;
+            Some(id.clone())
+        } else {
+            None
+        };
+        if let Some(session) = session_to_cancel {
+            self.enqueue_cancel(SessionCancelled { session, reason: Str::from_static(reason) }, turn)?;
+        }
+
+        if self.state.waits() {
+            if post_notice {
+                self.thread.notice(Str::from_static("*Stopped by user.*"), now_seconds);
+            }
+            self.end_turn(Str::empty(), now_seconds);
+        }
+
+        Ok(())
+    }
+
+    /// Handles `Journal::GetHead` reply: stages and appends the front queued journal event.
     pub(super) fn on_head_is(&mut self, answered: &Answered<HeadIs>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Answered::Yes(HeadIs { head }) = answered else {
             self.link.append_phase = AppendPhase::Idle;
@@ -344,15 +496,19 @@ impl Desk {
         Ok(())
     }
 
-    /// Encodes the front queued [`DeskRequested`] into a `Batch` and asks `Journal` to append it at `expect_head`.
+    /// Encodes the front queued journal event into a `Batch` and asks `Journal` to append it at `expect_head`.
     fn send_front_append(&mut self, expect_head: Seq, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some(requested) = self.link.pending.first() else {
+        let Some(pending) = self.link.pending.first() else {
             self.link.append_phase = AppendPhase::Idle;
             return Ok(());
         };
         let mut batch = Batch::new();
-        if let Err(error) = batch.event(requested, Cause::Seed) {
-            turn.log(Level::Error, format_args!("desk request encode failed: {error}"));
+        let encoded_event = match pending {
+            PendingJournalEvent::Requested(requested) => batch.event(requested, Cause::Seed),
+            PendingJournalEvent::Cancelled(cancelled) => batch.event(cancelled, Cause::Seed),
+        };
+        if let Err(error) = encoded_event {
+            turn.log(Level::Error, format_args!("desk journal event encode failed: {error}"));
             self.link.append_phase = AppendPhase::Idle;
             self.link.pending.clear();
             return Ok(());
@@ -375,10 +531,6 @@ impl Desk {
 
     /// The session the desk's next request goes to, followed from now on: its stream subscribed to before the request
     /// that opens it is appended.
-    ///
-    /// # Errors
-    ///
-    /// [`IdError`] when the desk's name is too long for the session's identifier.
     pub(super) fn request_session(&mut self, turn: &mut Turn<'_, Self>) -> Result<Result<DeskSession, IdError>, Fault> {
         let session = self.link.session.next_request(&self.id);
         let id = match session.id() {
@@ -390,8 +542,23 @@ impl Desk {
         Ok(Ok(session))
     }
 
-    /// Follows `sessions`' latest, `id`, subscribing to its stream, unless the desk follows it already. A session
-    /// followed anew has settled none of its turns.
+    /// Pushes an explicit user-selected effort level to `AcpSessions` for the desk's session.
+    pub(super) fn push_effort_level(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let session = match &self.link.session {
+            SessionLink::Following { id, .. } => id.clone(),
+            SessionLink::Asking | SessionLink::Unopened => {
+                let Ok(id) = self.link.session.next_request(&self.id).id() else {
+                    return Ok(());
+                };
+                id
+            }
+        };
+        let level = Str::from_static(self.effort.thought_level_value());
+        turn.to(path::<AcpSessions>(())).send(&SetThoughtLevel { session, level })?;
+        Ok(())
+    }
+
+    /// Follows `sessions`' latest, `id`, subscribing to its stream, unless the desk follows it already.
     fn follow(&mut self, sessions: DeskSessions, id: SessionId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.link.session.follows(&id) {
             return Ok(());
@@ -404,16 +571,22 @@ impl Desk {
         Ok(())
     }
 
-    /// Handles `Journal`'s `Advanced` notification by refreshing [`GenesisView`].
-    pub(super) fn on_journal_advanced(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    /// Handles `Journal`'s `Advanced` notification by refreshing [`GenesisView`], coalescing bursts while one query
+    /// is already in flight.
+    pub(super) fn on_journal_advanced(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.query_genesis(turn)
     }
 
-    /// Asks `Reactors` for the desk's latest [`GenesisSnapshot`].
-    fn query_genesis(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    /// Asks `Reactors` for the desk's latest [`GenesisSnapshot`], coalescing overlapping requests.
+    fn query_genesis(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.runtime_sync.genesis_in_flight {
+            self.runtime_sync.genesis_dirty = true;
+            return Ok(());
+        }
         if let Ok(encoded) = to_bytes(&GenesisQuery::ForDesk(self.id.clone()))
             && let Ok(query) = turn.put(encoded)
         {
+            self.runtime_sync.genesis_in_flight = true;
             turn.to(path::<Reactors>(())).ask(&QueryView { view: GenesisView::NAME, query }, &DeskQuery::Genesis)?;
         }
 
@@ -427,10 +600,18 @@ impl Desk {
         querying: DeskQuery,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
+        if querying == DeskQuery::Genesis {
+            self.runtime_sync.genesis_in_flight = false;
+        }
         let Answered::Yes(ViewQueried::Answer { payload, .. }) = answered else {
-            // With no view to say what sessions the desk has, as in a bench with no views deployed, it has none.
-            if querying == DeskQuery::Genesis && self.link.session == SessionLink::Asking {
-                self.link.session = SessionLink::Unopened;
+            if querying == DeskQuery::Genesis {
+                if self.link.session == SessionLink::Asking {
+                    self.link.session = SessionLink::Unopened;
+                }
+                if self.runtime_sync.genesis_dirty {
+                    self.runtime_sync.genesis_dirty = false;
+                    self.query_genesis(turn)?;
+                }
             }
             return Ok(());
         };
@@ -438,10 +619,13 @@ impl Desk {
 
         match querying {
             DeskQuery::Genesis => {
-                let Ok(snapshot) = from_bytes::<GenesisSnapshot>(bytes, &mut Budget::new(1 << 20)) else {
-                    return Ok(());
-                };
-                self.apply_genesis_snapshot(snapshot, turn)?;
+                if let Ok(snapshot) = from_bytes::<GenesisSnapshot>(bytes, &mut Budget::new(1 << 20)) {
+                    self.apply_genesis_snapshot(snapshot, turn)?;
+                }
+                if self.runtime_sync.genesis_dirty {
+                    self.runtime_sync.genesis_dirty = false;
+                    self.query_genesis(turn)?;
+                }
             }
             DeskQuery::Session { session } => {
                 let Ok(answer) = from_bytes::<SessionAnswer>(bytes, &mut Budget::new(1 << 22)) else {
@@ -450,12 +634,158 @@ impl Desk {
                 if self.link.session.follows(&session)
                     && let SessionAnswer::Session(state) = answer
                 {
-                    self.apply_session_state(&state, turn.wall_time().secs());
+                    self.apply_session_state(&state, turn)?;
                 }
+            }
+            DeskQuery::Branches => {
+                let Ok(snapshot) = from_bytes::<BranchSnapshot>(bytes, &mut Budget::new(1 << 20)) else {
+                    self.file_status = Str::from_static("Could not decode branches");
+                    return Ok(());
+                };
+                let head = snapshot
+                    .get(DEPLOYED_SOURCE.symbol())
+                    .or_else(|| snapshot.get(MAIN_SOURCE.symbol()))
+                    .or_else(|| snapshot.heads.first());
+                let Some(head) = head else {
+                    self.file_status = Str::from_static("No source branches found");
+                    return Ok(());
+                };
+                self.file_branch = Str::copy_str(head.head.as_str());
+                self.file_dir_stack.clear();
+                self.file_open_path = None;
+                self.file_open_lines.clear();
+                self.refresh_file_view_cache();
+                self.request_tree_artifact(Str::from_static("root"), head.tree, true, turn)?;
             }
         }
 
         Ok(())
+    }
+
+    /// Queries [`BranchView`] to load the root workspace tree into the Drawer File Viewer.
+    pub(super) fn request_file_browser_root(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.file_status = Str::from_static("Loading workspace tree…");
+        if let Ok(encoded) = to_bytes(&BranchQuery::All)
+            && let Ok(query) = turn.put(encoded)
+        {
+            turn.to(path::<Reactors>(())).ask(&QueryView { view: BranchView::NAME, query }, &DeskQuery::Branches)?;
+        }
+        Ok(())
+    }
+
+    /// Reads one directory [`Tree`] artifact from `Journal` for the Drawer File Viewer.
+    pub(super) fn request_tree_artifact(
+        &mut self,
+        label: Str,
+        tree: Ref<Tree>,
+        push_stack: bool,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.file_status = text!("Reading {label}…");
+        turn.to(path::<Journal>(()))
+            .ask(&ReadArtifact { digest: tree.digest() }, &DeskArtifactRead::Tree { label, tree, push_stack })?;
+        Ok(())
+    }
+
+    /// Reads one file [`Blob`] artifact from `Journal` for the Drawer File Viewer.
+    pub(super) fn request_file_artifact(
+        &mut self,
+        file_path: Str,
+        blob: Ref<Blob>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.file_status = text!("Opening {file_path}…");
+        turn.to(path::<Journal>(()))
+            .ask(&ReadArtifact { digest: blob.digest() }, &DeskArtifactRead::File { path: file_path })?;
+        Ok(())
+    }
+
+    /// Handles `Journal::ReadArtifact` responses for the Drawer File Viewer.
+    pub(super) fn on_artifact_read(
+        &mut self,
+        answered: Answered<ArtifactRead>,
+        reading: DeskArtifactRead,
+        turn: &mut Turn<'_, Self>,
+    ) {
+        let Answered::Yes(ArtifactRead::Found { payload, .. }) = answered else {
+            self.file_status = Str::from_static("Artifact unavailable");
+            return;
+        };
+        let bytes = turn.read(&payload);
+        match reading {
+            DeskArtifactRead::Tree { label, tree, push_stack } => {
+                let Ok(dir) = from_bytes::<Tree>(bytes, &mut Budget::new(1 << 21)) else {
+                    self.file_status = Str::from_static("Could not decode directory");
+                    return;
+                };
+                if push_stack {
+                    self.file_dir_stack.push((label, tree));
+                }
+                self.file_open_path = None;
+                self.file_open_lines.clear();
+                self.refresh_file_view_cache();
+                let mut dirs = Vec::new();
+                let mut files = Vec::new();
+                for (name, node) in dir.entries {
+                    let name_str = Str::copy_str(name.as_str());
+                    match node {
+                        Node::Directory(sub) => dirs.push((name_str, sub)),
+                        Node::File(blob) | Node::Executable(blob) => files.push((name_str, blob)),
+                        Node::Symlink(_) => {}
+                    }
+                }
+                let mut entries = Vec::with_capacity(dirs.len() + files.len());
+                let mut idx = 0_u64;
+                for (name, sub) in dirs {
+                    entries.push(FileEntry {
+                        index: idx,
+                        name,
+                        kind_label: Str::from_static("DIR"),
+                        is_dir: true,
+                        tree: Some(sub),
+                        blob: None,
+                    });
+                    idx += 1;
+                }
+                for (name, blob) in files {
+                    let ext = file_kind_badge_label(name.as_str());
+                    entries.push(FileEntry {
+                        index: idx,
+                        name,
+                        kind_label: Str::from_static(ext),
+                        is_dir: false,
+                        tree: None,
+                        blob: Some(blob),
+                    });
+                    idx += 1;
+                }
+                self.file_status = text!("{} items", entries.len());
+                self.file_entries = entries;
+            }
+            DeskArtifactRead::File { path: file_path } => {
+                let Ok(blob) = from_bytes::<Blob>(bytes, &mut Budget::new(1 << 22)) else {
+                    self.file_status = Str::from_static("Could not decode file blob");
+                    return;
+                };
+                if let Ok(text_body) = str::from_utf8(&blob.0) {
+                    let max_lines = 400_usize;
+                    let total_lines = text_body.lines().count();
+                    let mut lines: Vec<Str> = text_body.lines().take(max_lines).map(Str::copy_str).collect();
+                    if total_lines > max_lines {
+                        lines.push(text!("… ({} more lines truncated)", total_lines - max_lines));
+                    }
+                    self.file_open_path = Some(file_path);
+                    self.file_open_lines = lines;
+                    self.refresh_file_view_cache();
+                    self.file_status = text!("{total_lines} lines · {} B", blob.0.len());
+                } else {
+                    self.file_open_path = Some(file_path);
+                    self.file_open_lines = vec![text!("<binary file · {} bytes>", blob.0.len())];
+                    self.refresh_file_view_cache();
+                    self.file_status = text!("Binary · {} B", blob.0.len());
+                }
+            }
+        }
     }
 
     /// Follows the desk's latest session as the snapshot tells of it, unless the desk follows a later one already,
@@ -487,7 +817,8 @@ impl Desk {
     }
 
     /// Synchronizes folded [`SessionState`] into [`Desk`]'s visible chat turns and waiting state.
-    fn apply_session_state(&mut self, state: &SessionState, now_seconds: u64) {
+    fn apply_session_state(&mut self, state: &SessionState, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let now_seconds = turn.wall_time().secs();
         let history = state.messages();
         let status = state.status();
         let turns = state.turns_completed();
@@ -506,14 +837,13 @@ impl Desk {
             if matches!(status, SessionStatus::Idle | SessionStatus::Cancelled { .. } | SessionStatus::Faulted { .. }) {
                 self.state.dock_idle();
             }
-            return;
+            return Ok(());
         }
 
         if self.state.waits() {
+            let mut auto_drain = false;
             match status {
                 SessionStatus::Idle if turns > self.link.settled_turns => {
-                    // A turn that wrote nothing adds no message, so the last is the person's own and the text before
-                    // it is an earlier turn's.
                     let replied = history.last().is_some_and(|message| message.role == Role::Assistant);
                     let committed = if replied {
                         state.last_text()
@@ -522,6 +852,7 @@ impl Desk {
                     };
                     self.link.settled_turns = turns;
                     self.end_turn(committed, now_seconds);
+                    auto_drain = true;
                 }
                 SessionStatus::Faulted { detail } => {
                     if !self.link.auth_notice_shown {
@@ -535,11 +866,15 @@ impl Desk {
                 }
                 _ => {}
             }
+            if auto_drain {
+                self.dispatch_next_queued(turn)?;
+            }
         }
+
+        Ok(())
     }
 
-    /// Ends the turn being worked on, the agent's whole reply `committed`: its tool groups fold closed, a turn left
-    /// with nothing to show gets its note, and the desk settles.
+    /// Ends the turn being worked on, the agent's whole reply `committed`.
     fn end_turn(&mut self, committed: Str, now_seconds: u64) {
         self.thread.end_turn(committed, self.moment(now_seconds));
         self.state.settle();
@@ -550,8 +885,7 @@ impl Desk {
         Moment { wall_seconds: now_seconds, nanos: self.now_nanos }
     }
 
-    /// Handles a live [`AcpStreamEvent`] streamed from `AcpSessions` outside the journal: kept when it is of the
-    /// session the desk follows, and not of one it followed before.
+    /// Handles a live [`AcpStreamEvent`] streamed from `AcpSessions` outside the journal.
     pub(super) fn on_stream_event(&mut self, event: AcpStreamEvent, turn: &mut Turn<'_, Self>) {
         if !self.link.session.follows(&event.session) {
             return;
@@ -603,4 +937,54 @@ fn format_auth_notice(methods: &[AuthMethod], detail: &str) -> Str {
     }
 
     Str::from_owned(out)
+}
+
+impl Desk {
+    /// Sends a [`StageBusCommand`] to [`StageBus`].
+    pub(super) fn send_stage_command(command: &StageBusCommand, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.to(path::<StageBus>(())).send(command)?;
+        Ok(())
+    }
+
+    /// Broadcasts the active Sumi Dark / Washi Light theme flag to [`StageBus`] so `VoidBackdrop` switches immediately.
+    pub(super) fn sync_theme_to_stage_bus(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        Self::send_stage_command(&StageBusCommand::SetThemeDark(self.theme.is_dark()), turn)
+    }
+
+    /// Sets the active stage's pause/input-gate state via [`StageBus`].
+    pub(super) fn set_stage_paused(&mut self, paused: bool, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if let Some(active) = self.stage_hub.active_stage.clone()
+            && let Some(state) = self.stage_hub.stages.iter_mut().find(|item| item.id == active)
+        {
+            state.paused = paused;
+        }
+        Self::send_stage_command(&StageBusCommand::SetPaused(paused), turn)
+    }
+
+    /// Synchronizes the logical-pixel [`StageRect`] with [`StageBus`] whenever framing state or viewport size changes.
+    pub(super) fn sync_stage_rect(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let next = self.computed_stage_rect();
+        if self.stage_rect_synced && self.last_stage_rect == next {
+            return Ok(());
+        }
+        self.stage_rect_synced = true;
+        self.last_stage_rect = next;
+        Self::send_stage_command(&StageBusCommand::SetStageRect(next), turn)
+    }
+}
+
+/// Short monospace file-kind badge shown beside each entry in the Drawer File Viewer.
+fn file_kind_badge_label(name: &str) -> &'static str {
+    let ext = name.rsplit_once('.').map_or("", |(_, ext)| ext);
+    match ext {
+        "rs" => "RS",
+        "toml" => "TOML",
+        "md" => "MD",
+        "json" => "JSON",
+        "svg" => "SVG",
+        "wgsl" => "WGSL",
+        "sh" => "SH",
+        "txt" => "TXT",
+        _ => "FILE",
+    }
 }

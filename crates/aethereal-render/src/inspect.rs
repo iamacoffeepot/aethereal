@@ -53,7 +53,8 @@ pub struct InspectHit {
     pub pass: PassName,
     /// Human-readable kind label of `pass` (e.g. `"aether.render.main"`, `"aether.render.interface"`).
     pub pass_label: Str,
-    /// Screen-space origin of `actor`'s draw list (or open `Shift`) where this entry was drawn, in window pixels.
+    /// Screen-space origin where `actor`'s own draw list was entered by its caller (excluding internal `Shift`s
+    /// opened inside `actor`'s list), in window pixels.
     pub origin: Vec2,
     /// Whether this entry was a `Draw` placement or a `Hit` rectangle.
     pub kind: InspectHitKind,

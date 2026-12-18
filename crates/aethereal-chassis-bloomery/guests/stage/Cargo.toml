@@ -1,0 +1,19 @@
+[package]
+name = "aethereal-bloomery-stage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Shared stage control bus connecting hosted multi-screen game actors and Bloomery's Desk workbench"
+
+[features]
+default = []
+host = ["dep:aethereal-substrate"]
+
+[dependencies]
+aethereal-actor = { path = "../../../aethereal-actor", features = ["guest"] }
+aethereal-data = { path = "../../../aethereal-data" }
+aethereal-substrate = { path = "../../../aethereal-substrate", optional = true }
+
+[lints]
+workspace = true

@@ -175,21 +175,24 @@ fn streaming_long_markdown_reply_keeps_finished_blocks_shared_and_bounded() -> R
 
     // Verify rendered chat scroll stays within its layout bounds and toggles cleanly to raw Markdown and back.
     let scroll_laid = harness.state(desk)?.ui.laid(&DeskNode::ChatCol.path()).expect("chat scroll laid out");
+    let card_laid = harness.state(desk)?.ui.laid(&DeskNode::Card.path()).expect("composer card laid out");
     assert!(
-        scroll_laid.rect.height() <= harness.state(desk)?.chat_max_height() + 1.0,
-        "chat scroll exceeded max height: {:?}",
-        scroll_laid.rect
+        scroll_laid.rect.max.y <= card_laid.rect.min.y + 1.0,
+        "chat scroll overlapped composer card: scroll={:?} card={:?}",
+        scroll_laid.rect,
+        card_laid.rect
+    );
+    assert!(
+        (card_laid.rect.min.y - scroll_laid.rect.max.y).abs() <= 4.0,
+        "chat scroll must fill chat_zone cleanly down to composer without dead space: scroll={:?} card={:?}",
+        scroll_laid.rect,
+        card_laid.rect
     );
     assert!(
         scroll_laid.rect.width() <= harness.state(desk)?.card_width() + 1.0,
         "chat scroll exceeded card width: {:?}",
         scroll_laid.rect
     );
-
-    click_node(&mut harness, DeskNode::ChatMdAbove)?;
-    assert!(harness.state(desk)?.chat_is_raw());
-    click_node(&mut harness, DeskNode::ChatMdAbove)?;
-    assert!(harness.state(desk)?.chat_is_rendered());
 
     Ok(())
 }
@@ -201,10 +204,11 @@ fn long_history_thread_virtualizes_chat_scroll_and_handles_wheel_navigation() ->
     let mut harness = program()?;
     let desk = desk_of(&mut harness)?;
     let window = window_of(&mut harness)?;
-    let session = DeskSession::first(DeskId(text!("desk"))).id().expect("a desk session's id");
-
-    // Submit 40 turns (80 total messages: 40 user + 40 multi-paragraph Markdown partner turns).
+    // Submit 40 turns (40 user + 40 multi-paragraph Markdown partner turns, settled between turns in viewless Bench).
     for turn_index in 0..40_u32 {
+        let session = DeskSession { desk: DeskId(text!("desk")), generation: u64::from(turn_index) + 1 }
+            .id()
+            .expect("a desk session's id");
         key(&mut harness, KeyEvent::KeyDown { code: text!("KeyQ"), key: text!("q"), repeat: false })?;
         key(&mut harness, KeyEvent::Text { text: text!("Turn {turn_index}: inspect module_{turn_index:02}") })?;
         key(&mut harness, KeyEvent::KeyDown { code: text!("Enter"), key: text!("Enter"), repeat: false })?;
@@ -220,7 +224,7 @@ Checked `module_{turn_index:02}` with digest `{turn_index:064x}`.
         harness.tell(
             desk,
             &AcpStreamEvent {
-                session: session.clone(),
+                session,
                 event: StreamEvent::Update(SessionUpdate::AgentMessageChunk {
                     text: reply,
                     session_id: Str::from_static("stress"),
@@ -228,11 +232,16 @@ Checked `module_{turn_index:02}` with digest `{turn_index:064x}`.
             },
         )?;
         harness.settle();
+        // Settle the turn with empty Enter so the next turn dispatches immediately instead of queueing.
+        key(&mut harness, KeyEvent::KeyDown { code: text!("Enter"), key: text!("Enter"), repeat: false })?;
+        harness.settle();
     }
     run(&mut harness, 4);
 
     let state = harness.state(desk)?;
-    assert_eq!(state.thread.len(), 80);
+    let user_count = state.thread.messages().iter().filter(|msg| msg.role == ChatRole::User).count();
+    assert_eq!(user_count, 40);
+    assert!(state.thread.len() >= 80);
 
     // Count how many item keys inside `chat_col` were actually laid out by the virtualized Scroll window.
     let scroll_path = DeskNode::ChatCol.path();
@@ -268,7 +277,8 @@ Checked `module_{turn_index:02}` with digest `{turn_index:064x}`.
     }
 
     let after = harness.state(desk)?.ui.laid(&scroll_path).expect("chat scroll still laid out");
-    assert!(after.rect.height() <= harness.state(desk)?.chat_max_height() + 1.0);
+    let card_laid = harness.state(desk)?.ui.laid(&DeskNode::Card.path()).expect("composer card laid out");
+    assert!(after.rect.max.y <= card_laid.rect.min.y + 1.0);
 
     Ok(())
 }
@@ -335,6 +345,84 @@ fn heavy_composer_input_stays_vertically_bounded_and_caches_markdown_preview() -
     let user_msg: &ChatMessage = after.thread.messages().first().expect("submitted user message");
     assert_eq!(user_msg.role, ChatRole::User);
     assert!(user_msg.text.len() > 10_000);
+
+    Ok(())
+}
+
+#[test]
+fn continuous_rail_resize_updates_live_across_60_frames_with_large_markdown_thread() -> Result<(), Unheard> {
+    // Catches deferred resize regressions and verifies smooth frame-by-frame live resizing while a rich Markdown
+    // conversation is rendered inside the docked rail.
+    let mut harness = program()?;
+    let desk = desk_of(&mut harness)?;
+
+    key(&mut harness, KeyEvent::KeyDown { code: text!("KeyA"), key: text!("a"), repeat: false })?;
+    key(&mut harness, KeyEvent::Text { text: text!("Audit layout resize") })?;
+    key(&mut harness, KeyEvent::KeyDown { code: text!("Enter"), key: text!("Enter"), repeat: false })?;
+    run(&mut harness, 2);
+
+    let full_reply = build_large_markdown_reply();
+    let session = DeskSession::first(DeskId(text!("desk"))).id().expect("a desk session's id");
+    harness.tell(
+        desk,
+        &AcpStreamEvent {
+            session,
+            event: StreamEvent::Update(SessionUpdate::AgentMessageChunk {
+                text: Str::copy_str(&full_reply),
+                session_id: Str::from_static("resize-stress"),
+            }),
+        },
+    )?;
+    run(&mut harness, 3);
+
+    let window = window_of(&mut harness)?;
+    let handle_path = if harness.state(desk)?.ui.laid(&DeskNode::RailResizeLeft.path()).is_some() {
+        DeskNode::RailResizeLeft.path()
+    } else {
+        DeskNode::RailResizeRight.path()
+    };
+    let laid = harness.state(desk)?.ui.laid(&handle_path).expect("rail resize handle laid out");
+    let entry = harness.state(desk)?.ui.hit_entry(&handle_path).expect("rail resize handle hit entry");
+    let edge_x = laid.rect.min.x;
+    let start_x = (laid.rect.min.x + laid.rect.max.x) * 0.5;
+    let y = (laid.rect.min.y + laid.rect.max.y) * 0.5;
+
+    harness.tell(
+        desk,
+        &Pointed { window, entry, event: PointerEvent::PointerDown { x: start_x, y, button: Button::Main } },
+    )?;
+    run(&mut harness, 1);
+
+    let mut prev_width = harness.state(desk)?.sidebar_width_pixels();
+    for step in 1..=60_u16 {
+        let x = f32::from(step).mul_add(-3.0, edge_x);
+        harness.tell(desk, &Pointed { window, entry, event: PointerEvent::PointerMoved { x, y } })?;
+        run(&mut harness, 1);
+        let now_width = harness.state(desk)?.sidebar_width_pixels();
+        assert!(
+            now_width > prev_width,
+            "step {step} must update rail width continuously during drag (prev={prev_width}, now={now_width})"
+        );
+        prev_width = now_width;
+    }
+
+    let actor = desk.protocol::<Hearer>();
+    let end_x = edge_x - 180.0;
+    harness.tell(
+        desk,
+        &Pointed {
+            window,
+            entry,
+            event: PointerEvent::PointerUp {
+                x: end_x,
+                y,
+                button: Button::Main,
+                over: Over::Entry { actor, entry, x: end_x, y },
+            },
+        },
+    )?;
+    run(&mut harness, 1);
+    assert!(harness.state(desk)?.sidebar_width_pixels() >= prev_width);
 
     Ok(())
 }

@@ -24,7 +24,17 @@ pub mod runtime;
 mod tests;
 
 pub use aethereal_bloomery_backdrop::{BackdropFocus, BackdropStyle, MapperStyle, SetBackdropStyle, VoidBackdrop};
-pub use desk::{Activity, Desk, DeskRequested, DeskState, PickPin, Placement, Stroke, Submission, Visibility};
+#[cfg(not(target_arch = "wasm32"))]
+pub use aethereal_bloomery_pong::Pong;
+#[cfg(not(target_arch = "wasm32"))]
+pub use aethereal_bloomery_sandbox::Sandbox;
+pub use aethereal_bloomery_stage::{
+    MergeStatus, QueuedPatch, StageAction, StageBus, StageBusCommand, StageControl, StageFrameUpdate, StageHubSnapshot,
+    StageRect, StageState, WorkerJob, WorkerPhase,
+};
+pub use desk::{
+    Activity, Desk, DeskRequested, DeskState, PickPin, Placement, RailSide, Stroke, Submission, Visibility,
+};
 
 #[cfg(aethereal_guest)]
 aethereal_actor::guest!(Desk);

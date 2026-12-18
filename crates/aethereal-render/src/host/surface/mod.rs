@@ -18,14 +18,13 @@ mod front;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
-pub use front::{Front, Fronting, Present};
+pub use front::{Front, Fronting, Handing, Present};
 
 use crate::Gpu;
 use crate::shape::ColourFormat;
 pub use crate::state::Surfaced;
 use aethereal_data::Plain;
 use aethereal_window::WindowId;
-pub(crate) use front::Handing;
 use std::mem;
 
 /// A window the render root draws to, and the format of its surface: what its config names of each window, as its

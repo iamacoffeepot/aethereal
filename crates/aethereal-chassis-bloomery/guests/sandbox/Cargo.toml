@@ -1,0 +1,27 @@
+[package]
+name = "aethereal-bloomery-sandbox"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Interactive non-FSM physics particle sandbox stage for Bloomery studio workbench iteration"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+bundled = []
+
+[dependencies]
+aethereal-actor = { path = "../../../aethereal-actor" }
+aethereal-bloomery-stage = { path = "../stage" }
+aethereal-data = { path = "../../../aethereal-data" }
+aethereal-math = { path = "../../../aethereal-math" }
+aethereal-render = { path = "../../../aethereal-render", default-features = false }
+aethereal-ui = { path = "../../../aethereal-ui" }
+
+[build-dependencies]
+aethereal-guest-build = { path = "../../../aethereal-guest-build" }
+
+[lints]
+workspace = true
