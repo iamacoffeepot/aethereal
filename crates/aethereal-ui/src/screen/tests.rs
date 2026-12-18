@@ -489,3 +489,111 @@ fn resizing_middle_ellipsis_text_only_emits_rewrap_text_without_write_or_recreat
     }
     assert!(rewraps >= 10, "expected RewrapText across resize sweep, got {rewraps}");
 }
+
+#[test]
+fn ui_scale_align_outline_and_combined_updates_use_update_text_without_recreating_text() {
+    use aethereal_render::text::{Align, Colour, Outline};
+
+    let mut screen = screen();
+    screen.metrics_read(Face::regular(Font::Sans), mono(), Vec::new());
+    let build = |width: f32, content: &str, align: Align, outline: Outline| {
+        let box_style = Style { width: Length::Pixels(width), ..Style::default() };
+        let text_style = Style { font_size: 14.0, text_align: align, outline, ..Style::default() };
+        stack(vec![Node::new(
+            Segment::Place(0),
+            Column,
+            box_style,
+            vec![Node::new(Segment::Place(0), Text::new(Str::copy_str(content)), text_style, Vec::new())],
+        )])
+    };
+
+    let initial = "Initial paragraph wide enough to wrap cleanly inside narrow columns.";
+    let first = screen.prepare(build(120.0, initial, Align::Left, Outline::None), &[]);
+    assert_eq!(first.outcome, Outcome::Laid);
+    let _ = answered(&mut screen, &first.orders, false);
+    screen.reset_text_stats();
+
+    // 1. UI scale (zoom) updates text size in place via UpdateText — zero CreateText/Release.
+    screen.set_ui_scale(1.25);
+    let zoomed = screen.prepare(build(120.0, initial, Align::Left, Outline::None), &[]);
+    assert_eq!(zoomed.outcome, Outcome::Laid);
+    assert!(zoomed.orders.orders().iter().any(|order| matches!(order, Order::UpdateText(_))));
+    assert!(
+        !zoomed
+            .orders
+            .orders()
+            .iter()
+            .any(|order| matches!(order, Order::Text(..) | Order::PlaceText(..) | Order::Release(_))),
+        "UI zoom must not recreate text layers: {:?}",
+        zoomed.orders.orders()
+    );
+
+    // 2. Alignment + outline change updates in place via UpdateText.
+    let restyled =
+        screen.prepare(build(120.0, initial, Align::Right, Outline::Of { width: 1.0, colour: Colour::BLACK }), &[]);
+    assert_eq!(restyled.outcome, Outcome::Laid);
+    assert!(restyled.orders.orders().iter().any(|order| matches!(order, Order::UpdateText(_))));
+
+    // 3. Simultaneous width + text change coalesces into a single UpdateText (no separate RewrapText + WriteText).
+    let combined = screen.prepare(
+        build(
+            220.0,
+            "Updated content at a new container width.",
+            Align::Right,
+            Outline::Of { width: 1.0, colour: Colour::BLACK },
+        ),
+        &[],
+    );
+    assert_eq!(combined.outcome, Outcome::Laid);
+    let combined_orders = combined.orders.orders();
+    assert_eq!(combined_orders.iter().filter(|o| matches!(o, Order::UpdateText(_))).count(), 1);
+    assert!(!combined_orders.iter().any(|o| matches!(o, Order::RewrapText(_) | Order::WriteText(_))));
+
+    let stats = screen.text_stats();
+    assert_eq!(stats.created, 0, "no text recreations during zoom/restyle/combined updates: {stats:?}");
+    assert_eq!(stats.released, 0, "no text releases during zoom/restyle/combined updates: {stats:?}");
+    assert_eq!(stats.updated, 3, "expected 3 coalesced UpdateText orders: {stats:?}");
+}
+
+#[test]
+fn text_stats_tracks_measure_hits_shaped_hits_and_hover_recolor() {
+    use aethereal_render::text::Colour;
+
+    let mut screen = screen();
+    screen.metrics_read(Face::regular(Font::Sans), mono(), Vec::new());
+    let label = text!("Hover and resize telemetry sample text that wraps across widths.");
+    let build = |width: f32, colour: Colour| {
+        let box_style = Style { width: Length::Pixels(width), ..Style::default() };
+        let text_style = Style { font_size: 14.0, colour, ..Style::default() };
+        stack(vec![Node::new(
+            Segment::Place(0),
+            Column,
+            box_style,
+            vec![Node::new(Segment::Place(0), Text::new(label.clone()), text_style, Vec::new())],
+        )])
+    };
+
+    let first = screen.prepare(build(120.0, Colour::WHITE), &[]);
+    let _ = answered(&mut screen, &first.orders, false);
+    assert!(screen.text_stats().measure_misses >= 1);
+
+    // Reset counters, then recolour (hover): must hit measure cache with zero misses and emit WriteText only.
+    screen.reset_text_stats();
+    let hovered = screen.prepare(build(120.0, Colour::opaque(0.2, 0.7, 1.0)), &[]);
+    assert_eq!(hovered.outcome, Outcome::Laid);
+    let hover_stats = screen.text_stats();
+    assert_eq!(hover_stats.measure_misses, 0, "hover recolor must not re-shape: {hover_stats:?}");
+    assert!(hover_stats.measure_hits >= 1, "hover recolor must hit measure cache: {hover_stats:?}");
+    assert_eq!(hover_stats.rewritten, 1);
+    assert_eq!(hover_stats.created, 0);
+
+    // Resize to a new width: must reuse cached Shaped (shaped_hits >= 1, measure_misses == 0) and emit RewrapText.
+    screen.reset_text_stats();
+    let resized = screen.prepare(build(180.0, Colour::opaque(0.2, 0.7, 1.0)), &[]);
+    assert_eq!(resized.outcome, Outcome::Laid);
+    let resize_stats = screen.text_stats();
+    assert_eq!(resize_stats.measure_misses, 0, "resize must reuse cached Shaped: {resize_stats:?}");
+    assert!(resize_stats.measure_shaped_hits >= 1, "resize must record shaped cache reuse: {resize_stats:?}");
+    assert_eq!(resize_stats.rewrapped, 1);
+    assert_eq!(resize_stats.created, 0);
+}

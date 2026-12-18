@@ -173,13 +173,14 @@ enum Differs {
 /// or takes dropped, changed. Beside it, whether their children stand at the same keys in the same order.
 fn difference_of(old: &Node, new: &Node) -> (Differs, bool) {
     let styled = old.style == new.style;
+    let laid_style = styled || old.style.same_layout(&new.style);
     let drawn = old.widget.same(&*new.widget);
     let laid = drawn || old.widget.same_layout(&*new.widget);
     let kept = same_keys(&old.children, &new.children);
-    let lays_alike = styled && laid && kept;
+    let lays_alike = laid_style && laid && kept;
     let dragged = old.drag == new.drag;
     let dropped = old.drop == new.drop;
-    let draws_alike = drawn && dragged && dropped;
+    let draws_alike = styled && drawn && dragged && dropped;
     let differs = match (lays_alike, draws_alike) {
         (false, _) => Differs::Layout,
         (true, false) => Differs::Drawing,

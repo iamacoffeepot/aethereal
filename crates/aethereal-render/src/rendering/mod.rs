@@ -25,7 +25,7 @@ use crate::stats::{
 use crate::storage::{CreateStorage, CreateZeroedStorage, StorageId, Stored, WriteStorage};
 use crate::text::{
     CreateFont, CreateGlyphAtlas, CreateText, FontId, FontMade, FontMetrics, GlyphAtlasMade, MoveText, PlaceText,
-    ReadMetrics, RewrapText, TextId, TextMade, TextPlaced, WriteText,
+    ReadMetrics, RewrapText, TextId, TextMade, TextPlaced, UpdateText, WriteText,
 };
 use crate::texture::{CreateTexture, TextureId, Textured};
 use crate::timing::{TimeFrame, Timed};
@@ -106,6 +106,7 @@ pub struct Renderer {
     CreateText(answers = TextMade),
     WriteText,
     RewrapText,
+    UpdateText,
     PlaceText(answers = TextPlaced),
     MoveText,
     CreateMark(answers = Marked),
@@ -316,6 +317,11 @@ impl Renderer {
     #[tell]
     fn rewrap_text(&mut self, rewrap: RewrapText, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.handle_rewrap_text(rewrap, turn)
+    }
+
+    #[tell]
+    fn update_text(&mut self, update: UpdateText, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_update_text(&update, turn)
     }
 
     #[request]

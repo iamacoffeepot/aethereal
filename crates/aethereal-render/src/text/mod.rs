@@ -427,6 +427,20 @@ pub struct RewrapText {
     pub wrap: Wrap,
 }
 
+/// Updates an existing text's properties (`size`, `runs`, `wrap`, `align`, `outline`) in place in one pass without
+/// releasing its [`TextId`] or placements (ADR-0052). Any `None` field keeps its current value. It has no answer: a
+/// refused update is logged, and the text keeps what it had.
+#[derive(Debug, Clone, PartialEq, Plain)]
+#[kind(name = "aether.render.update_text")]
+pub struct UpdateText {
+    pub text: TextId,
+    pub size: Option<f32>,
+    pub runs: Option<Vec<Run>>,
+    pub wrap: Option<Wrap>,
+    pub align: Option<Align>,
+    pub outline: Option<Outline>,
+}
+
 /// Asks the renderer to draw `text` in every pass `joins` names, where its maker's list holds it (ADR-0055), its first
 /// line's top left at `at` in the pixels of
 /// the frame it is drawn in, as `layer` says, each run's alpha multiplied by `opacity`, nothing drawn outside the box

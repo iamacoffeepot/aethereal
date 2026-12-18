@@ -32,6 +32,12 @@ pub struct Texts {
     scale: f32,
     /// The number of the screen's pass now measuring, counted from its first.
     pass: u64,
+    /// Cumulative exact `(font, size, shaping, wrap)` measure cache hits.
+    measure_hits: u64,
+    /// Cumulative `Shaped` reuse hits at a new wrap width (zero cmap/kerning lookups).
+    measure_shaped_hits: u64,
+    /// Cumulative full `text::shape()` cache misses.
+    measure_misses: u64,
 }
 
 /// What asks a text's box.
@@ -90,6 +96,19 @@ impl Measures {
 }
 
 impl Texts {
+    /// Returns cumulative `(exact_hits, shaped_hits, misses)` for text measurement telemetry.
+    #[must_use]
+    pub const fn counts(&self) -> (u64, u64, u64) {
+        (self.measure_hits, self.measure_shaped_hits, self.measure_misses)
+    }
+
+    /// Resets cumulative text measurement telemetry counters to zero.
+    pub const fn reset_counts(&mut self) {
+        self.measure_hits = 0;
+        self.measure_shaped_hits = 0;
+        self.measure_misses = 0;
+    }
+
     /// Begins the screen's next pass, at `scale` pixels to the logical pixel: every text kept is let go at another.
     pub fn begin(&mut self, scale: f32) {
         self.pass += 1;
@@ -147,10 +166,13 @@ impl Texts {
         let Some(kept) = self.by.get_mut(path) else {
             return measure(fonts, font, size, runs, wrap);
         };
+        let mut shaped_miss = false;
         let at = if let Some(found) = kept.iter().position(|entry| entry.is(font, size, runs)) {
             found
         } else {
             let shaped = shape(fonts, font, size, runs)?;
+            shaped_miss = true;
+            self.measure_misses += 1;
             kept.push(Measures { font, size, runs: runs.to_vec(), shaped, wraps: Vec::new(), held });
             kept.len() - 1
         };
@@ -164,7 +186,11 @@ impl Texts {
             self.drawn.insert(path.clone());
         }
         if let Some(measured) = entry.at(wrap) {
+            self.measure_hits += 1;
             return Ok(measured);
+        }
+        if !shaped_miss {
+            self.measure_shaped_hits += 1;
         }
         let measured = entry.shaped.measure(wrap);
         entry.keep(wrap, measured);

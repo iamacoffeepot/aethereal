@@ -32,7 +32,7 @@ use aethereal_render::program::{
     Binding, BindingKind, Blend, Coverage, CreateProgram, Cull, Depth, Fixed, PerInstance,
 };
 use aethereal_render::shape::Shape;
-use aethereal_render::text::{CreateText, Face, MoveText, PlaceText, ReadMetrics, RewrapText, WriteText};
+use aethereal_render::text::{CreateText, Face, MoveText, PlaceText, ReadMetrics, RewrapText, UpdateText, WriteText};
 use aethereal_render::text::{FontMetrics, TextMade, TextPlaced};
 use aethereal_render::texture::Textured;
 use aethereal_render::texture::{CreateTexture, TextureFormat};
@@ -119,6 +119,7 @@ pub enum Order {
     },
     WriteText(WriteText),
     RewrapText(RewrapText),
+    UpdateText(UpdateText),
     MoveText(MoveText),
     Release(Release),
     List(Vec<Entry>),
@@ -138,7 +139,6 @@ pub enum Order {
 
 impl Orders {
     /// What was decided, in order.
-    #[cfg(test)]
     pub(crate) fn orders(&self) -> &[Order] {
         &self.orders
     }
@@ -207,6 +207,10 @@ impl Orders {
 
     pub(super) fn rewrap_text(&mut self, rewrap: RewrapText) {
         self.orders.push(Order::RewrapText(rewrap));
+    }
+
+    pub(super) fn update_text(&mut self, update: UpdateText) {
+        self.orders.push(Order::UpdateText(update));
     }
 
     pub(super) fn move_text(&mut self, moved: MoveText) {
@@ -324,6 +328,9 @@ impl Orders {
                 }
                 Order::RewrapText(rewrap) => {
                     turn.to(renderer).send(&rewrap)?;
+                }
+                Order::UpdateText(update) => {
+                    turn.to(renderer).send(&update)?;
                 }
                 Order::MoveText(moved) => {
                     turn.to(renderer).send(&moved)?;

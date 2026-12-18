@@ -35,8 +35,8 @@ use crate::text::Laid;
 use crate::text::{
     self, Align, CreateFont, CreateGlyphAtlas, CreateText, FontId, FontMade, FontMetrics, FontNotMade, FontSource,
     GlyphAtlas, GlyphAtlasMade, GlyphAtlasRefused, GlyphEntry, GlyphInk, MetricsRefused, MoveText, Outline, PlaceText,
-    ReadMetrics, RewrapText, Run, Shaped, TextId, TextMade, TextPlaced, Wrap, WriteText, encode_glyph_entries,
-    same_shaping,
+    ReadMetrics, RewrapText, Run, Shaped, TextId, TextMade, TextPlaced, UpdateText, Wrap, WriteText,
+    encode_glyph_entries, same_shaping,
 };
 use crate::texture::{TextureFormat, TextureId};
 use aethereal_actor::{Answered, Bytes, Fault, Level, Reply, Spawn, Turn};
@@ -201,8 +201,8 @@ pub(super) struct TextJoined {
 enum Written {
     /// Nothing has been written since the join was made.
     Unwritten,
-    /// Written for this frame size and placing.
-    For { size: Size, placing: Placing },
+    /// Written for this frame size, placing, and outline.
+    For { size: Size, placing: Placing, outline: Outline },
 }
 
 impl Texts {
@@ -298,6 +298,76 @@ impl Texts {
             let shown = mem::replace(&mut text.shown, Shown::Waiting { next: Laid::default() });
             text.shown = shown.rewritten(laid);
             Ok(())
+        })
+    }
+
+    /// Updates any combination of `size`, `runs`, `wrap`, `align`, and `outline` on an existing text in one pass,
+    /// preserving its [`TextId`] and placements and reusing cached shaping whenever `size` and run metrics are
+    /// unchanged. Validation is atomic: a refused update leaves the text untouched.
+    pub fn update(&mut self, update: &UpdateText, by: ActorId) -> Owned<Result<Vec<char>, text::TextRefused>> {
+        let logged = &mut self.logged;
+        let kept = &self.faces;
+
+        self.made.owned(update.text.id, by).map(|text| {
+            let new_size = update.size.unwrap_or(text.size);
+            let new_wrap = update.wrap.unwrap_or(text.wrap);
+            let new_align = update.align.unwrap_or(text.align);
+            let new_outline = update.outline.unwrap_or(text.outline);
+            let new_runs = update.runs.as_deref().unwrap_or(&text.runs);
+
+            text_check::check_size(new_size)?;
+            if let Some(runs) = &update.runs {
+                text_check::check_runs(runs)?;
+            }
+            text_check::check_wrap(new_wrap)?;
+            text_check::check_outline(new_outline, new_size)?;
+
+            let size_changed = new_size.to_bits() != text.size.to_bits();
+            let runs_changed = update.runs.as_deref().is_some_and(|runs| runs != text.runs.as_slice());
+            let wrap_changed = !text.wrap.same(new_wrap);
+            let align_changed = new_align != text.align;
+            let outline_changed = new_outline != text.outline;
+
+            if !size_changed && !runs_changed && !wrap_changed && !align_changed && !outline_changed {
+                return Ok(Vec::new());
+            }
+
+            let shaping_changed = size_changed || (runs_changed && !same_shaping(&text.runs, new_runs));
+            if !shaping_changed && !runs_changed && !wrap_changed && !align_changed {
+                text.outline = new_outline;
+                return Ok(Vec::new());
+            }
+
+            let unlogged = if shaping_changed {
+                let faces = if runs_changed {
+                    text.faces.rewritten(kept, new_runs)?
+                } else {
+                    text.faces.clone()
+                };
+                let shaped = faces.shape(new_size, new_runs).map_err(|_| text::TextRefused::Font)?;
+                let laid = shaped.lay_out(new_runs, new_wrap, new_align);
+                let unlogged = laid.missing.iter().copied().filter(|character| logged.insert(*character)).collect();
+                text.faces = faces;
+                text.shaped = shaped;
+                let shown = mem::replace(&mut text.shown, Shown::Waiting { next: Laid::default() });
+                text.shown = shown.rewritten(laid);
+                unlogged
+            } else {
+                let laid = text.shaped.lay_out(new_runs, new_wrap, new_align);
+                let shown = mem::replace(&mut text.shown, Shown::Waiting { next: Laid::default() });
+                text.shown = shown.rewritten(laid);
+                Vec::new()
+            };
+
+            text.size = new_size;
+            text.wrap = new_wrap;
+            text.align = new_align;
+            text.outline = new_outline;
+            if let Some(runs) = &update.runs {
+                text.runs.clone_from(runs);
+            }
+
+            Ok(unlogged)
         })
     }
 
@@ -507,7 +577,7 @@ impl Texts {
                 let Some(size) = size(join.frame) else {
                     continue;
                 };
-                let target = Written::For { size, placing };
+                let target = Written::For { size, placing, outline: text.outline };
                 if join.written == target {
                     continue;
                 }
@@ -1007,7 +1077,9 @@ impl Renderer {
     pub(crate) fn handle_rewrap_text(&mut self, rewrap: RewrapText, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let by = turn.sender().id();
         let kept = turn.open(&mut self.kept)?;
-        match kept.text.rewrap(rewrap, by) {
+        let rewrapped = kept.text.rewrap(rewrap, by);
+        let wanted = kept.text.wanted();
+        match rewrapped {
             Owned::Mine(Ok(())) => {}
             Owned::Mine(Err(why)) => {
                 turn.log(Level::Warn, format_args!("{:?} was not rewrapped: {why:?}", rewrap.text));
@@ -1019,6 +1091,30 @@ impl Renderer {
                 turn.log(Level::Warn, format_args!("{:?} was not rewrapped: no such thing", rewrap.text));
             }
         }
+        self.generate(turn, wanted)?;
+
+        Ok(())
+    }
+
+    /// Updates any subset of a text's `size`, `runs`, `wrap`, `align`, and `outline` in place in one pass.
+    pub(crate) fn handle_update_text(&mut self, update: &UpdateText, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let by = turn.sender().id();
+        let kept = turn.open(&mut self.kept)?;
+        let updated = kept.text.update(update, by);
+        let wanted = kept.text.wanted();
+        match updated {
+            Owned::Mine(Ok(unlogged)) => log_missing(turn, &unlogged),
+            Owned::Mine(Err(why)) => {
+                turn.log(Level::Warn, format_args!("{:?} was not updated: {why:?}", update.text));
+            }
+            Owned::NotOwner => {
+                turn.log(Level::Warn, format_args!("{:?} was not updated: another made it", update.text));
+            }
+            Owned::Unknown => {
+                turn.log(Level::Warn, format_args!("{:?} was not updated: no such thing", update.text));
+            }
+        }
+        self.generate(turn, wanted)?;
 
         Ok(())
     }
