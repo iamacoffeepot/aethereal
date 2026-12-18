@@ -3,8 +3,8 @@
 //! actor that holds the metrics measures in its own turn, with no mail.
 
 use super::faces::{Faces, Unheld};
-use super::layout::{lay_out, spacing};
-use super::{Align, Font, Run, Wrap};
+use super::layout::shape;
+use super::{Font, Run, Wrap};
 
 /// The box a text is laid out in, in the pixels of the frames it is drawn in, from the first line's top left.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -34,11 +34,5 @@ pub struct Measured {
 ///
 /// [`Unheld`], naming the first face, the text's own or a run's, whose metrics `faces` does not hold.
 pub fn measure<F: Faces>(faces: &F, font: Font, size: f32, runs: &[Run], wrap: Wrap) -> Result<Measured, Unheld> {
-    let laid = lay_out(faces, font, size, runs, (wrap, Align::Left))?;
-    let (_, line_height) = spacing(faces, font, size)?;
-    // A text's lines are at most some tens of thousands, which an f32 holds exactly.
-    #[allow(clippy::cast_precision_loss)]
-    let height = line_height * laid.lines as f32;
-
-    Ok(Measured { width: laid.width, height, lines: laid.lines })
+    Ok(shape(faces, font, size, runs)?.measure(wrap))
 }

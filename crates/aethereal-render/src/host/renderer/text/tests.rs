@@ -760,3 +760,51 @@ fn rewrap_text_updates_wrapping_in_place_and_validates_owner_and_width() {
     // Refresh with noop gpu exercises Built::new / Built::rewrite cleanly.
     let _ = kept.ready_texts((&device, &queue));
 }
+
+#[test]
+fn colour_only_write_and_ellipsis_rewrap_update_in_place() {
+    use crate::text::{Align, CreateText, Font, Outline, RewrapText, Run, TextId, TextRefused, Wrap, WriteText};
+
+    let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+    let mut kept = kept(&device);
+    let owner = ActorId::new(1);
+    let label = text!("Read workspace/example/src/panels/inspector/mod.rs");
+    let (made, _) = kept
+        .text
+        .text(CreateText {
+            font: Font::Sans,
+            size: 14.0,
+            runs: vec![Run::new(label.clone(), Colour::WHITE)],
+            wrap: Wrap::MiddleEllipsis { width: 140.0 },
+            align: Align::Left,
+            outline: Outline::None,
+        })
+        .expect("middle-ellipsis text created");
+    kept.text.made.keep(1, owner, made);
+    let text = TextId { id: 1 };
+
+    let blue = Colour::opaque(0.2, 0.5, 1.0);
+    let write = WriteText { text, runs: vec![Run::new(label, blue)] };
+    assert!(matches!(kept.text.write(&write, owner), Owned::Mine(Ok(ref missing)) if missing.is_empty()));
+    let all_blue = match &kept.text.made.get(1).expect("kept text").shown {
+        Shown::Waiting { next } | Shown::Rewriting { next, .. } => next.glyphs.iter().all(|g| g.colour == blue),
+        Shown::Ready { shown } => shown.laid.glyphs.iter().all(|g| g.colour == blue),
+    };
+    assert!(all_blue, "colour-only write must recolour every glyph in place");
+
+    assert!(matches!(
+        kept.text.rewrap(RewrapText { text, wrap: Wrap::Ellipsis { width: -5.0 } }, owner),
+        Owned::Mine(Err(TextRefused::Wrap))
+    ));
+    assert!(matches!(
+        kept.text.rewrap(RewrapText { text, wrap: Wrap::Ellipsis { width: 100.0 } }, owner),
+        Owned::Mine(Ok(()))
+    ));
+    let width_after = match &kept.text.made.get(1).expect("kept text").shown {
+        Shown::Waiting { next } | Shown::Rewriting { next, .. } => next.width,
+        Shown::Ready { shown } => shown.laid.width,
+    };
+    assert!(width_after <= 100.0, "rewrapped ellipsis text must fit within 100px: got {width_after}");
+
+    let _ = kept.ready_texts((&device, &queue));
+}

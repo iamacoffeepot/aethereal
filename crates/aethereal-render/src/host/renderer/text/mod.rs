@@ -35,7 +35,8 @@ use crate::text::Laid;
 use crate::text::{
     self, Align, CreateFont, CreateGlyphAtlas, CreateText, FontId, FontMade, FontMetrics, FontNotMade, FontSource,
     GlyphAtlas, GlyphAtlasMade, GlyphAtlasRefused, GlyphEntry, GlyphInk, MetricsRefused, MoveText, Outline, PlaceText,
-    ReadMetrics, RewrapText, Run, TextId, TextMade, TextPlaced, Wrap, WriteText, encode_glyph_entries,
+    ReadMetrics, RewrapText, Run, Shaped, TextId, TextMade, TextPlaced, Wrap, WriteText, encode_glyph_entries,
+    same_shaping,
 };
 use crate::texture::{TextureFormat, TextureId};
 use aethereal_actor::{Answered, Bytes, Fault, Level, Reply, Spawn, Turn};
@@ -149,6 +150,7 @@ pub(super) struct Text {
     faces: TextFaces,
     size: f32,
     runs: Vec<Run>,
+    shaped: Shaped,
     wrap: Wrap,
     align: Align,
     outline: Outline,
@@ -240,9 +242,11 @@ impl Texts {
         text_check::check(&create, faces.is_ok())?;
         let faces = faces?;
         let CreateText { size, runs, wrap, align, outline, .. } = create;
-        let laid = faces.lay_out(size, &runs, (wrap, align)).map_err(|_| text::TextRefused::Font)?;
+        let shaped = faces.shape(size, &runs).map_err(|_| text::TextRefused::Font)?;
+        let laid = shaped.lay_out(&runs, wrap, align);
         let unlogged = self.unlogged(&laid);
-        let made = Text { faces, size, runs, wrap, align, outline, shown: Shown::Waiting { next: laid }, drawn: 0 };
+        let made =
+            Text { faces, size, runs, shaped, wrap, align, outline, shown: Shown::Waiting { next: laid }, drawn: 0 };
 
         Ok((made, unlogged))
     }
@@ -257,10 +261,21 @@ impl Texts {
 
         self.made.owned(write.text.id, by).map(|text| {
             checked?;
+            if text.runs == write.runs {
+                return Ok(Vec::new());
+            }
+            if same_shaping(&text.runs, &write.runs) {
+                text.runs.clone_from(&write.runs);
+                let laid = text.shaped.lay_out(&text.runs, text.wrap, text.align);
+                let shown = mem::replace(&mut text.shown, Shown::Waiting { next: Laid::default() });
+                text.shown = shown.rewritten(laid);
+                return Ok(Vec::new());
+            }
             let faces = text.faces.rewritten(kept, &write.runs)?;
-            let laid =
-                faces.lay_out(text.size, &write.runs, (text.wrap, text.align)).map_err(|_| text::TextRefused::Font)?;
+            let shaped = faces.shape(text.size, &write.runs).map_err(|_| text::TextRefused::Font)?;
+            let laid = shaped.lay_out(&write.runs, text.wrap, text.align);
             text.faces = faces;
+            text.shaped = shaped;
             text.runs.clone_from(&write.runs);
             let unlogged = laid.missing.iter().copied().filter(|character| logged.insert(*character)).collect();
             let shown = mem::replace(&mut text.shown, Shown::Waiting { next: Laid::default() });
@@ -278,10 +293,7 @@ impl Texts {
             if text.wrap.same(rewrap.wrap) {
                 return Ok(());
             }
-            let laid = text
-                .faces
-                .lay_out(text.size, &text.runs, (rewrap.wrap, text.align))
-                .map_err(|_| text::TextRefused::Font)?;
+            let laid = text.shaped.lay_out(&text.runs, rewrap.wrap, text.align);
             text.wrap = rewrap.wrap;
             let shown = mem::replace(&mut text.shown, Shown::Waiting { next: Laid::default() });
             text.shown = shown.rewritten(laid);

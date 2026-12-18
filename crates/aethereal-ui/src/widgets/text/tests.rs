@@ -152,3 +152,24 @@ fn break_word_text_breaks_long_unbroken_token_inside_its_column() {
     assert!(rect.width() <= 140.0, "text box must stay inside offered column: {rect:?}");
     assert!(laid.width <= 140.0, "laid glyphs must stay inside offered column: {laid:?}");
 }
+
+#[test]
+fn ellipsis_and_middle_ellipsis_text_stay_single_line_within_narrow_column() {
+    let path = "Read workspace/example/src/panels/inspector/mod.rs";
+    for (flow, expect_middle) in [(Flow::Ellipsis, false), (Flow::MiddleEllipsis, true)] {
+        let style = Style { text_flow: flow, ..Style::default() };
+        let (rect, narrow) = drawn(column(140.0), path, &style);
+        let laid = laid_out(&narrow);
+        assert_eq!(laid.lines, 1, "{flow:?} must stay single-line");
+        assert!(rect.width() <= 140.0, "{flow:?} box must stay within 140px: {rect:?}");
+        assert!(laid.width <= 140.0, "{flow:?} glyphs must stay within 140px: {}", laid.width);
+        if expect_middle {
+            assert!(matches!(narrow.wrap, Wrap::MiddleEllipsis { width } if width <= 140.0), "{:?}", narrow.wrap);
+        } else {
+            assert!(matches!(narrow.wrap, Wrap::Ellipsis { width } if width <= 140.0), "{:?}", narrow.wrap);
+        }
+
+        let (_, wide_drawn) = drawn(column(1000.0), path, &style);
+        assert_eq!(wide_drawn.wrap, Wrap::None, "{flow:?} uses Wrap::None when text already fits");
+    }
+}

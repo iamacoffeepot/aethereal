@@ -12,8 +12,10 @@ pub mod tests;
 use crate::font::{self, Metrics};
 use crate::host::made::Made;
 use crate::host::text::atlas::GlyphKey;
-use crate::text::{self, Align, Font, FontId, FontMetrics, FontNotMade, Run, Slant, TextRefused, Unheld, Weight, Wrap};
-use crate::text::{Laid, LaidGlyph, Which, lay_out};
+use crate::text::{self, Font, FontId, FontMetrics, FontNotMade, Run, Slant, TextRefused, Unheld, Weight};
+#[cfg(test)]
+use crate::text::{Align, Wrap, lay_out};
+use crate::text::{Laid, LaidGlyph, Shaped, Which, shape};
 use aethereal_actor::{Bytes, Refused};
 use std::sync::Arc;
 
@@ -212,6 +214,16 @@ impl TextFaces {
     /// # Errors
     ///
     /// [`Unheld`] for a run in a face it does not hold: the runs it was gathered for, or rewritten for, never are.
+    /// Shapes `runs` in it at `size` pixels to the em, independent of wrap width, alignment, and run colours.
+    ///
+    /// # Errors
+    ///
+    /// [`Unheld`] for a run in a face it does not hold: the runs it was gathered for, or rewritten for, never are.
+    pub fn shape(&self, size: f32, runs: &[Run]) -> Result<Shaped, Unheld> {
+        shape(self, self.font, size, runs)
+    }
+
+    #[cfg(test)]
     pub fn lay_out(&self, size: f32, runs: &[Run], shaping: (Wrap, Align)) -> Result<Laid, Unheld> {
         lay_out(self, self.font, size, runs, shaping)
     }

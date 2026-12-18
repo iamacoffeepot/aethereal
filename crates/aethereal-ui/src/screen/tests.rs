@@ -453,3 +453,39 @@ fn resizing_wrapped_text_rewraps_in_place_without_recreating_text_or_stalling_dr
         "expected multiple in-place RewrapText orders across resize sweep, got {total_rewraps}"
     );
 }
+
+#[test]
+fn resizing_middle_ellipsis_text_only_emits_rewrap_text_without_write_or_recreate() {
+    use crate::widgets::Flow;
+    let mut screen = screen();
+    screen.metrics_read(Face::regular(Font::Sans), mono(), Vec::new());
+    let path = text!("Read workspace/example/src/panels/inspector/tool_group/mod.rs");
+    let build = |width: f32| {
+        let box_style = Style { width: Length::Pixels(width), ..Style::default() };
+        let text_style = Style { font_size: 14.0, text_flow: Flow::MiddleEllipsis, ..Style::default() };
+        stack(vec![Node::new(
+            Segment::Place(0),
+            Column,
+            box_style,
+            vec![Node::new(Segment::Place(0), Text::new(path.clone()), text_style, Vec::new())],
+        )])
+    };
+
+    let first = screen.prepare(build(100.0), &[]);
+    assert_eq!(first.outcome, Outcome::Laid);
+    let _ = answered(&mut screen, &first.orders, false);
+
+    let mut rewraps = 0_usize;
+    for step in 1..=15_u16 {
+        let width = f32::from(step).mul_add(12.0, 100.0);
+        let prepared = screen.prepare(build(width), &[]);
+        assert_eq!(prepared.outcome, Outcome::Laid);
+        let orders = prepared.orders.orders();
+        rewraps += orders.iter().filter(|order| matches!(order, Order::RewrapText(_))).count();
+        let mutated_or_recreated = orders.iter().any(|order| {
+            matches!(order, Order::WriteText(_) | Order::Text(..) | Order::PlaceText(..) | Order::Release(_))
+        });
+        assert!(!mutated_or_recreated, "step {step} must only rewrap in place: {orders:?}");
+    }
+    assert!(rewraps >= 10, "expected RewrapText across resize sweep, got {rewraps}");
+}

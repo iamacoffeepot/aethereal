@@ -9,7 +9,7 @@ use crate::fonts::{Measuring, Unmeasured};
 use crate::style::Style;
 use crate::widget::{Draws, Laid, Quad, Sample, Selected};
 use aethereal_math::{Rect2, Vec2};
-use aethereal_render::text::{Align, CaretLine, Carets, Colour, Run, Wrap};
+use aethereal_render::text::{Align, CaretLine, Carets, Colour, Run};
 
 /// `runs`' text, joined: what a selection's offsets count and a copy writes.
 pub fn joined(runs: &[Run]) -> String {
@@ -37,10 +37,7 @@ impl Shown {
         let pad = rim(style, laid.scale);
         let width = pad.mul_add(-2.0, laid.content.width());
         let (measured, wrap) = fitted(runs, style, measuring, Width::Within(width), flow)?;
-        let within = match wrap {
-            Wrap::None => measured.width,
-            Wrap::At { width } | Wrap::BreakWord { width } => width,
-        };
+        let within = wrap.width().unwrap_or(measured.width);
         let shift = match style.text_align {
             Align::Left => 0.0,
             Align::Centre => (width - within) / 2.0,

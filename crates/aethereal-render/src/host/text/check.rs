@@ -49,7 +49,7 @@ pub fn check_runs(runs: &[Run]) -> Result<(), TextRefused> {
 ///
 /// [`TextRefused::Wrap`] when the wrap width is non-finite or non-positive.
 pub fn check_wrap(wrap: Wrap) -> Result<(), TextRefused> {
-    if let Wrap::At { width } | Wrap::BreakWord { width } = wrap {
+    if let Some(width) = wrap.width() {
         let wraps = width.is_finite() && width > 0.0;
         if !wraps {
             return Err(TextRefused::Wrap);
