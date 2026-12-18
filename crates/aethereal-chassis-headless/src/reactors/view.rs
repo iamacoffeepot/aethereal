@@ -1,7 +1,6 @@
 //! The view executor: view modules compiled once and kept, and each view opened in an instance of its own, which its
 //! runner owns as a [`ViewInstance`] between its folds and queries (ADR-0065, §6).
 
-use super::arm_boundary_cancel;
 use super::bundle::{
     VIEW, VIEW_FOLD, VIEW_INIT, VIEW_QUERY, VIEW_RESTORE, VIEW_RESUME, VIEW_SNAPSHOT, Views, compile_views,
 };
@@ -109,7 +108,6 @@ enum SnapshotExports {
 
 /// A view in its instance: kept by its runner between its calls, each given the fuel a call is.
 struct WasmView {
-    engine: Engine,
     boundary: Boundary,
     fold: TypedFunc<u32, u64>,
     resume: TypedFunc<u32, u64>,
@@ -135,24 +133,13 @@ impl WasmView {
         let opened =
             Boundary::new(engine, views.module(), VIEW, most_memory_bytes, fuel_per_call).and_then(|mut boundary| {
                 let init = boundary.export(VIEW_INIT)?;
-                arm_boundary_cancel(engine, &mut boundary, cancel)?;
-                let opened = boundary.exchange::<ViewName, ViewOpened>(&init, &name);
-                boundary.ride_epochs();
-                let opened = opened?;
+                let opened =
+                    boundary.with_cancel(cancel, |boundary| boundary.exchange::<ViewName, ViewOpened>(&init, &name))?;
                 let fold = boundary.export(VIEW_FOLD)?;
                 let resume = boundary.export(VIEW_RESUME)?;
                 let query = boundary.export(VIEW_QUERY)?;
                 let snapshots = lookup_snapshots(&mut boundary);
-                let view = Self {
-                    engine: engine.clone(),
-                    boundary,
-                    fold,
-                    resume,
-                    query,
-                    snapshots,
-                    fuel_per_call,
-                    folding: Seq::ZERO,
-                };
+                let view = Self { boundary, fold, resume, query, snapshots, fuel_per_call, folding: Seq::ZERO };
                 Ok((opened, view))
             });
 
@@ -162,19 +149,6 @@ impl WasmView {
             Ok((ViewOpened::Fault(detail), _)) => Err((ViewFaultReason::Failed, detail)),
             Err(halt) => Err(reason(halt)),
         }
-    }
-
-    /// Runs `call` with `cancel` wired to Wasmtime's epoch interruption, disarming epochs once the call returns.
-    fn run_cancellable<T>(
-        &mut self,
-        cancel: Option<&dyn Cancels>,
-        call: impl FnOnce(&mut Boundary) -> Result<T, Halt>,
-    ) -> Result<T, Halt> {
-        arm_boundary_cancel(&self.engine, &mut self.boundary, cancel)?;
-        let out = call(&mut self.boundary);
-        self.boundary.ride_epochs();
-
-        out
     }
 
     /// What the step the module answered, or its halt, makes of the fold of the batch from `self.folding`.
@@ -200,7 +174,7 @@ impl LiveView for WasmView {
 
         let fold = self.fold.clone();
         let fuel_per_call = self.fuel_per_call;
-        let step = self.run_cancellable(cancel, |boundary| {
+        let step = self.boundary.with_cancel(cancel, |boundary| {
             boundary.refuel(fuel_per_call)?;
             boundary.exchange(&fold, &entries)
         });
@@ -211,7 +185,7 @@ impl LiveView for WasmView {
     fn resume(&mut self, input: ViewFoldResume, cancel: Option<&dyn Cancels>) -> LiveFold {
         // A fold's resumptions burn what is left of the fuel its batch was given.
         let resume = self.resume.clone();
-        let step = self.run_cancellable(cancel, |boundary| boundary.exchange(&resume, &input));
+        let step = self.boundary.with_cancel(cancel, |boundary| boundary.exchange(&resume, &input));
 
         self.folded(step)
     }
@@ -219,7 +193,7 @@ impl LiveView for WasmView {
     fn query(&mut self, query: &[u8], cancel: Option<&dyn Cancels>) -> LiveQuery {
         let export = self.query.clone();
         let fuel_per_call = self.fuel_per_call;
-        let reply = self.run_cancellable(cancel, |boundary| {
+        let reply = self.boundary.with_cancel(cancel, |boundary| {
             boundary.refuel(fuel_per_call)?;
             boundary.exchange_bytes(&export, query)
         });
@@ -240,7 +214,7 @@ impl LiveView for WasmView {
         };
         let export = snapshot.clone();
         let fuel_per_call = self.fuel_per_call;
-        let reply = self.run_cancellable(cancel, |boundary| {
+        let reply = self.boundary.with_cancel(cancel, |boundary| {
             boundary.refuel(fuel_per_call)?;
             boundary.call_unit::<ViewSnapshotReply>(&export)
         });
@@ -261,7 +235,7 @@ impl LiveView for WasmView {
         };
         let export = restore.clone();
         let fuel_per_call = self.fuel_per_call;
-        let reply = self.run_cancellable(cancel, |boundary| {
+        let reply = self.boundary.with_cancel(cancel, |boundary| {
             boundary.refuel(fuel_per_call)?;
             boundary.exchange_bytes::<ViewRestoreReply>(&export, bytes)
         });

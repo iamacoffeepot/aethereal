@@ -50,8 +50,6 @@ pub enum WorkerOpened {
     FreshAfterRestoreFailed { detail: Utf8 },
     /// Opening failed; the worker closed itself.
     Fault { reason: ViewFaultReason, detail: Utf8 },
-    /// Interrupted by [`ViewRunner`] before completing; the worker closed itself.
-    Cancelled,
 }
 
 /// Folds a page of subscribed entries on the blocking crew.
@@ -80,8 +78,6 @@ pub enum WorkerFold {
     Read(Vec<ErasedRef>),
     /// The view halted or faulted; the instance was dropped and the worker closed itself.
     Fault { reason: ViewFaultReason, entry: Seq, detail: Utf8 },
-    /// Interrupted by [`ViewRunner`] before completing; the instance was dropped and the worker closed itself.
-    Cancelled,
 }
 
 /// Runs a bounded batch of queued queries against the live view instance in one blocking turn.
@@ -100,8 +96,6 @@ pub enum WorkerQueryOutcome {
     Complete,
     /// The query at index `replies.len()` halted the module; the instance was dropped and the worker closed itself.
     Fault { reason: ViewFaultReason, detail: Utf8 },
-    /// Interrupted by [`ViewRunner`] mid-batch; the instance was dropped and the worker closed itself.
-    Cancelled,
 }
 
 /// Outcome of [`QueryBatch`] on a [`ViewWorker`].
@@ -136,8 +130,6 @@ pub enum WorkerSnapshot {
     Unavailable,
     /// Snapshotting halted the module; the instance was dropped and the worker closed itself.
     Fault { reason: ViewFaultReason, detail: Utf8 },
-    /// Interrupted by [`ViewRunner`] mid-snapshot; the instance was dropped and the worker closed itself.
-    Cancelled,
 }
 
 /// Tells a [`ViewWorker`] to drop its resource handles and close cleanly.
@@ -204,13 +196,6 @@ impl ViewWorker {
 
         let cancel = turn.cancel_hook();
         let opened = turn.resource(&code)?.open(self.name, self.limits(), cancel);
-        if turn.is_cancelled() {
-            drop_opened(opened, turn)?;
-            let _ = turn.give(code)?;
-            turn.close();
-            return Ok(WorkerOpened::Cancelled);
-        }
-
         let mut instance = match opened {
             OpenedView::Ready(instance) => turn.keep(instance)?,
             OpenedView::Fault { reason, detail } => {
@@ -226,12 +211,6 @@ impl ViewWorker {
             let cancel = turn.cancel_hook();
             turn.open(&mut instance)?.restore(&bytes, cancel)
         };
-        if turn.is_cancelled() {
-            let _ = turn.give(instance)?;
-            let _ = turn.give(code)?;
-            turn.close();
-            return Ok(WorkerOpened::Cancelled);
-        }
 
         match restored {
             Ok(()) => {
@@ -245,11 +224,6 @@ impl ViewWorker {
                 let cancel = turn.cancel_hook();
                 let fresh = turn.resource(&code)?.open(self.name, self.limits(), cancel);
                 let _ = turn.give(code)?;
-                if turn.is_cancelled() {
-                    drop_opened(fresh, turn)?;
-                    turn.close();
-                    return Ok(WorkerOpened::Cancelled);
-                }
                 match fresh {
                     OpenedView::Ready(clean) => {
                         let clean = turn.keep(clean)?;
@@ -329,11 +303,6 @@ impl ViewWorker {
             let query_bytes = turn.read(&query).to_vec();
             let cancel = turn.cancel_hook();
             let reply = turn.open(&mut instance)?.query(&query_bytes, cancel);
-            if turn.is_cancelled() {
-                let _ = turn.give(instance)?;
-                turn.close();
-                return Ok(WorkerQueried { replies, outcome: WorkerQueryOutcome::Cancelled });
-            }
             match reply {
                 LiveQuery::Reply(ViewQueryReply::Answer { kind_key, kind_id, payload }) => {
                     let queried = turn.put(payload).map_or(ViewQueried::Faulted, |payload| ViewQueried::Answer {
@@ -376,11 +345,6 @@ impl ViewWorker {
 
         let cancel = turn.cancel_hook();
         let captured = turn.open(&mut instance)?.snapshot(cancel);
-        if turn.is_cancelled() {
-            let _ = turn.give(instance)?;
-            turn.close();
-            return Ok(WorkerSnapshot::Cancelled);
-        }
 
         match captured {
             LiveSnapshot::Snapshot(bytes) => {
@@ -441,11 +405,6 @@ impl ViewWorker {
         let cancel = turn.cancel_hook();
         let opened = turn.resource(&code)?.open(self.name, self.limits(), cancel);
         let _ = turn.give(code)?;
-        if turn.is_cancelled() {
-            drop_opened(opened, turn)?;
-            turn.close();
-            return Ok(WorkerOpened::Cancelled);
-        }
 
         match opened {
             OpenedView::Ready(instance) => {
@@ -469,11 +428,6 @@ impl ViewWorker {
         turn: &mut BlockingTurn<'_, Self, Parent>,
     ) -> Result<WorkerFold, Fault> {
         loop {
-            if turn.is_cancelled() {
-                let _ = turn.give(instance)?;
-                turn.close();
-                return Ok(WorkerFold::Cancelled);
-            }
             match folded {
                 LiveFold::Done => {
                     self.state = WorkerState::Live { instance };
@@ -496,16 +450,6 @@ impl ViewWorker {
             }
         }
     }
-}
-
-/// Drops a freshly opened `ViewInstance` when a turn is cancelled before storing it.
-fn drop_opened(opened: OpenedView, turn: &mut BlockingTurn<'_, ViewWorker, Parent>) -> Result<(), Fault> {
-    if let OpenedView::Ready(instance) = opened {
-        let kept = turn.keep(instance)?;
-        let _ = turn.give(kept)?;
-    }
-
-    Ok(())
 }
 
 /// Truncates `detail` to `most_fault_detail_bytes` and stores it in a [`Utf8`] blob.

@@ -245,12 +245,6 @@ impl ViewRunner {
                 }
                 self.fault(role, reason, at, detail, turn)
             }
-            WorkerQueryOutcome::Cancelled => {
-                for waiting in inflight {
-                    turn.answer(waiting.held, &ViewQueried::NotDeployed)?;
-                }
-                Ok(())
-            }
         }
     }
 
@@ -371,7 +365,6 @@ impl ViewRunner {
                 let detail = Str::copy_str(turn.read_utf8(&detail));
                 self.fault(role, reason, Seq::ZERO, detail, turn)
             }
-            Answered::Yes(WorkerOpened::Cancelled) => Ok(()),
             Answered::No(why) => {
                 let detail = text!("the view worker did not open: {why:?}");
                 self.fault(role, ViewFaultReason::Failed, Seq::ZERO, detail, turn)
@@ -729,7 +722,6 @@ impl ViewRunner {
                 let detail = Str::copy_str(turn.read_utf8(&detail));
                 self.fault(role, reason, entry, detail, turn)
             }
-            WorkerFold::Cancelled => Ok(()),
         }
     }
 
@@ -898,7 +890,6 @@ impl ViewRunner {
                 let detail = Str::copy_str(turn.read_utf8(&detail));
                 self.fault(role, reason, through, detail, turn)
             }
-            WorkerSnapshot::Cancelled => Ok(()),
         }
     }
 

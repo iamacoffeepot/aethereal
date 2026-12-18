@@ -2,7 +2,6 @@
 //! and each reaction instantiated directly on actor worker threads in an isolated store owned between reads and queries
 //! as a [`SuspendedReaction`] (ADR-0065, §6).
 
-use super::arm_boundary_cancel;
 use super::bundle::{REACT_RESUME, REACT_START, REACTOR, Reactors, compile_reactors};
 use crate::wasm::{
     Allocation, Boundary, DiskCache, Halt, HaltReason, Modules, Unstarted, engine, memory_bound, wasm_stack_bound,
@@ -110,7 +109,7 @@ impl CompiledReactorBundle for WasmReactorBundle {
                 .and_then(|mut boundary| {
                     let start = boundary.export(REACT_START)?;
                     let resume = boundary.export(REACT_RESUME)?;
-                    Ok((start, WasmReaction { engine: self.engine.clone(), boundary, resume }))
+                    Ok((start, WasmReaction { boundary, resume }))
                 });
         match made {
             Ok((start, reaction)) => reaction.advance(&start, &request, cancel),
@@ -122,7 +121,6 @@ impl CompiledReactorBundle for WasmReactorBundle {
 /// A reaction, suspended between its steps or about to take one: its instance, owned while it waits by its child actor
 /// as a [`SuspendedReaction`] holding no thread, and dropped immediately on completion or cancellation.
 struct WasmReaction {
-    engine: Engine,
     boundary: Boundary,
     resume: TypedFunc<u32, u64>,
 }
@@ -137,12 +135,8 @@ impl WasmReaction {
         input: &T,
         cancel: Option<&dyn Cancels>,
     ) -> ReactorExecutionStep {
-        if let Err(halt) = arm_boundary_cancel(&self.engine, &mut self.boundary, cancel) {
-            return fault(halt);
-        }
-
-        let exchanged = self.boundary.exchange::<T, ReactorStep>(export, input);
-        self.boundary.ride_epochs();
+        let exchanged =
+            self.boundary.with_cancel(cancel, |boundary| boundary.exchange::<T, ReactorStep>(export, input));
 
         match exchanged {
             Ok(step) => ReactorExecutionStep::of_guest(step, || SuspendedReaction::new(self)),
