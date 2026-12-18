@@ -68,3 +68,11 @@ pub enum Prompted {
     Done(PromptOutcome),
     Failed(RequestFailure),
 }
+
+/// What `session/set_config_option` came to.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.acp.config_option_set")]
+pub enum ConfigOptionSet {
+    Done,
+    Failed(RequestFailure),
+}

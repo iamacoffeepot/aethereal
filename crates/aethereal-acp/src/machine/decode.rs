@@ -3,9 +3,9 @@
 
 use super::{Answer, Pending, ProtocolError, RequestId, SUPPORTED_VERSIONS, malformed};
 use crate::protocol::{
-    AcpStopReason, AcpUsage, AgentCapabilities, AuthMethod, AuthMethodKind, Authenticated, EnvVar, InitializeResult,
-    Initialized, PermissionOption, PermissionRequest, PlanEntry, PromptOutcome, Prompted, RequestFailure, RpcError,
-    RpcId, SessionCreated, SessionOpened, SessionUpdate,
+    AcpStopReason, AcpUsage, AgentCapabilities, AuthMethod, AuthMethodKind, Authenticated, ConfigOptionSet, EnvVar,
+    InitializeResult, Initialized, PermissionOption, PermissionRequest, PlanEntry, PromptOutcome, Prompted,
+    RequestFailure, RpcError, RpcId, SessionCreated, SessionOpened, SessionUpdate,
 };
 use aethereal_data::{Json, JsonView, Str, text};
 
@@ -42,6 +42,7 @@ pub fn answer(pending: &Pending, message: JsonView<'_, '_>) -> Answer {
         Pending::LoadSession { session_id } => {
             session(result, Some(session_id)).map(|created| Answer::LoadSession(SessionOpened::Ready(created)))
         }
+        Pending::SetConfigOption => Ok(Answer::SetConfigOption(ConfigOptionSet::Done)),
         Pending::Prompt => prompted(result).map(|outcome| Answer::Prompt(Prompted::Done(outcome))),
     };
 
@@ -55,6 +56,7 @@ fn failed(pending: &Pending, failure: RequestFailure) -> Answer {
         Pending::Authenticate => Answer::Authenticate(Authenticated::Failed(failure)),
         Pending::NewSession => Answer::NewSession(SessionOpened::Failed(failure)),
         Pending::LoadSession { .. } => Answer::LoadSession(SessionOpened::Failed(failure)),
+        Pending::SetConfigOption => Answer::SetConfigOption(ConfigOptionSet::Failed(failure)),
         Pending::Prompt => Answer::Prompt(Prompted::Failed(failure)),
     }
 }

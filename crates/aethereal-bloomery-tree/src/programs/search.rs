@@ -23,7 +23,7 @@ const MAX_ALLOWED_MATCHES: u32 = 200;
 /// Hard ceiling on context lines before/after each match.
 const MAX_CONTEXT_LINES: u32 = 5;
 /// Soft output byte budget so search results never trigger mid-JSON truncation.
-const MAX_OUTPUT_BYTES: usize = 32 * 1024;
+const MAX_OUTPUT_BYTES: usize = 7 * 1024;
 /// Maximum compiled NFA bytes for a regex query, bounding work inside WASM.
 const MAX_REGEX_NFA_BYTES: usize = 1024 * 1024;
 

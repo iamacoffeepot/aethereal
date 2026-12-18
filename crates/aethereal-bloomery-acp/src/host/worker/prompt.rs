@@ -321,6 +321,11 @@ impl AcpSession {
         if self.turning == Turning::Ending {
             return Ok(());
         }
+        if self.turning == Turning::Idle {
+            turn.log(Level::Warn, format_args!("prewarm for session {} did not finish: {detail}", self.opened.session));
+            self.prewarming = false;
+            return self.close_link(turn);
+        }
         turn.log(Level::Warn, format_args!("the session {} faults: {detail}", self.opened.session));
         let cause = self.turning.trigger().map_or(Cause::Seed, Cause::Entry);
         self.close_link(turn)?;

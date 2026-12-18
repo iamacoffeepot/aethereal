@@ -10,7 +10,9 @@ mod prompt;
 mod session;
 mod update;
 
-pub use answers::{AUTH_REQUIRED, Authenticated, Initialized, Prompted, RequestFailure, RpcError, SessionOpened};
+pub use answers::{
+    AUTH_REQUIRED, Authenticated, ConfigOptionSet, Initialized, Prompted, RequestFailure, RpcError, SessionOpened,
+};
 pub use handshake::{
     AgentCapabilities, AuthMethod, AuthMethodKind, AuthenticateParams, ClientCapabilities, ClientInfo, EnvVar,
     InitializeParams, InitializeResult,
@@ -18,5 +20,7 @@ pub use handshake::{
 pub use permission::{PermissionDecision, PermissionOption, PermissionRequest, RpcId};
 pub use profile_name::{AgentProfileName, InvalidProfileName, PROFILE_NAME_BYTES};
 pub use prompt::{AcpStopReason, AcpUsage, CancelParams, PromptContent, PromptOutcome, PromptParams};
-pub use session::{LoadSessionParams, McpHeader, McpServer, NewSessionParams, SessionCreated};
+pub use session::{
+    LoadSessionParams, McpHeader, McpServer, NewSessionParams, SessionCreated, SetSessionConfigOptionParams,
+};
 pub use update::{PlanEntry, SessionUpdate};

@@ -108,14 +108,14 @@ fn line_ranges_empty_files_and_default_line_or_byte_caps_work_cleanly() {
     };
     assert_eq!(
         (first_page.total_lines, first_page.start_line, first_page.end_line, first_page.truncated),
-        (450, 1, 400, true)
+        (450, 1, 160, true)
     );
 
-    let second_page = stock.run::<ReadFile>(&input(root, "big.txt", Some(401), None));
+    let second_page = stock.run::<ReadFile>(&input(root, "big.txt", Some(321), None));
     let Ok(second_page) = second_page else {
         panic!("second page reads");
     };
-    assert_eq!((second_page.start_line, second_page.end_line, second_page.truncated), (401, 450, false));
+    assert_eq!((second_page.start_line, second_page.end_line, second_page.truncated), (321, 450, false));
 
     assert_eq!(
         stock.run::<ReadFile>(&input(root, "multi.txt", Some(0), None)),

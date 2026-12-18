@@ -121,7 +121,10 @@ impl Program for EditFile {
                                delete lines); `Batch` applies multiple `ReplaceLines`/`Replace` edits in one call \
                                (non-overlapping `ReplaceLines` use original line numbers); `Move` renames a file or \
                                symlink to `to` without reading its contents; `Delete` removes it and prunes empty \
-                               directories.";
+                               directories. Pass `edit` as a JSON object (never a JSON-encoded string), e.g. \
+                               `{\"Replace\":{\"old\":\"...\",\"new\":\"...\",\"replace_all\":false}}` or \
+                               `{\"Batch\":{\"edits\":[{\"Replace\":{\"old\":\"...\",\"new\":\"...\",\"replace_all\":false}}]}}`, \
+                               or the bare string `\"Delete\"`.";
 
     type Mode = Pure;
     type Input = EditFileInput;

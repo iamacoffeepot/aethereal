@@ -26,5 +26,5 @@ pub use stdio::{
     Acp, AcpConnection, AcpEvent, AcpEvents, AcpSettings, AcpStartError, AgentProfile, AnswerPermission,
     AttachTransport, Authenticate, Cancel, Close, ConnectionConfig, DisconnectReason, Initialize, Launch,
     LaunchOutcome, Launched, LoadSession, NamedProfile, NewSession, OpenConnection, Opened, Plan, ProbeAgent,
-    ProbeResult, Probing, Prompt, Sending, Starting,
+    ProbeResult, Probing, Prompt, Sending, SetSessionConfigOption, Starting,
 };

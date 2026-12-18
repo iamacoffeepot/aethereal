@@ -13,10 +13,12 @@ pub struct AcpSessionsSettings {
     pub working_dir: Str,
     /// How an agent's permission requests are answered.
     pub permission_policy: PermissionPolicy,
+    /// When true, eagerly starts and initializes each open agent session before its first user prompt.
+    pub prewarm: bool,
 }
 
 impl Default for AcpSessionsSettings {
     fn default() -> Self {
-        Self { working_dir: text!("/"), permission_policy: PermissionPolicy::default() }
+        Self { working_dir: text!("/"), permission_policy: PermissionPolicy::default(), prewarm: false }
     }
 }

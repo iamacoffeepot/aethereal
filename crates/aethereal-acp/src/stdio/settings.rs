@@ -29,7 +29,7 @@ impl AgentProfile {
     pub fn agy(working_dir: Option<Str>) -> Self {
         Self {
             program: text!("agy"),
-            args: vec![text!("acp")],
+            args: vec![text!("acp"), text!("--disable-telemetry"), text!("--include-default-customizations=false")],
             working_dir,
             env_set: Vec::new(),
             env_remove: Vec::new(),

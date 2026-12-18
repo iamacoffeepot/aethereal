@@ -3,7 +3,7 @@
 use super::RequestId;
 use crate::protocol::{
     EnvVar, InitializeParams, LoadSessionParams, McpServer, NewSessionParams, PermissionDecision, PromptContent,
-    PromptParams, RpcId,
+    PromptParams, RpcId, SetSessionConfigOptionParams,
 };
 use aethereal_data::{JsonObject, Str};
 
@@ -96,6 +96,11 @@ pub fn new_session(object: &mut JsonObject<'_>, params: &NewSessionParams) {
 pub fn load_session(object: &mut JsonObject<'_>, params: &LoadSessionParams) {
     object.text("sessionId", &params.session_id).text("cwd", &params.cwd);
     mcp_servers(object, &params.mcp_servers);
+}
+
+/// The params of `session/set_config_option`.
+pub fn set_session_config_option(object: &mut JsonObject<'_>, params: &SetSessionConfigOptionParams) {
+    object.text("sessionId", &params.session_id).text("configId", &params.config_id).text("value", &params.value);
 }
 
 /// The member `mcpServers`: a server over HTTP typed `http`, and one over stdio untyped, as ACP writes it.

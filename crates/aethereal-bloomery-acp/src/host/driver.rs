@@ -5,7 +5,8 @@
 use super::worker::{AcpSession, WorkerConfig};
 use crate::AcpSessionsSettings;
 use crate::mail::{
-    McpListening, Register, Registered, RunEnded, RunPrompt, StopSession, Unscoped, Unspawned, Untracked,
+    McpListening, Prewarm, Register, Registered, RunEnded, RunPrompt, SetSessionThoughtLevel, SetThoughtLevel,
+    StopSession, Unscoped, Unspawned, Untracked,
 };
 use crate::root::{
     AcpSessions, Appending, Bearer, Booting, Following, Page, Paging, Port, Subscriber, Waiting, Worker,
@@ -44,6 +45,7 @@ impl AcpSessions {
             workers: BTreeMap::new(),
             waiting: Vec::new(),
             subscribers: Vec::new(),
+            desired_thought_levels: BTreeMap::new(),
             next: 0,
         })
     }
@@ -175,6 +177,15 @@ impl AcpSessions {
             turn.log(Level::Error, format_args!("the journal refused the peer driver's fault: {appended:?}"));
         }
 
+        if self.settings.prewarm {
+            let idle: Vec<SessionId> = self.tracker.idle_sessions().cloned().collect();
+            for session in idle {
+                if let Ok(worker) = self.worker(&session, turn) {
+                    let _ = turn.to(worker).send(&Prewarm);
+                }
+            }
+        }
+
         self.pump(turn)
     }
 }
@@ -237,6 +248,13 @@ impl AcpSessions {
     fn act(&mut self, folded: Folded, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         match folded {
             Folded::Nothing => Ok(()),
+            Folded::Opened { session } => {
+                if self.settings.prewarm {
+                    let worker = self.worker(&session, turn)?;
+                    turn.to(worker).send(&Prewarm)?;
+                }
+                Ok(())
+            }
             Folded::Prompted { session, trigger, prompted } => {
                 let worker = self.worker(&session, turn)?;
                 turn.to(worker).send(&RunPrompt { trigger, prompted })?;
@@ -260,6 +278,19 @@ impl AcpSessions {
         }
     }
 
+    /// Records and forwards an explicit user `thought_level` change to the session's worker.
+    pub(crate) fn handle_set_thought_level(
+        &mut self,
+        set: SetThoughtLevel,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.desired_thought_levels.insert(set.session.clone(), set.level.clone());
+        if let Some(worker) = self.workers.values().find(|worker| worker.session == set.session) {
+            turn.to(worker.actor).send(&SetSessionThoughtLevel { level: set.level })?;
+        }
+        Ok(())
+    }
+
     /// The worker of `session`, spawned for it when it has none.
     fn worker(&mut self, session: &SessionId, turn: &mut Turn<'_, Self>) -> Result<ActorRef<AcpSession>, Fault> {
         if let Some(worker) = self.workers.values().find(|worker| worker.session == *session) {
@@ -281,6 +312,7 @@ impl AcpSessions {
             opened: tracked.opened().clone(),
             slots: tracked.slots().clone(),
             settings: self.settings.clone(),
+            desired_thought_level: self.desired_thought_levels.get(session).cloned(),
         };
         let actor = match turn.spawn::<AcpSession>(&key, config) {
             Ok(actor) => actor,

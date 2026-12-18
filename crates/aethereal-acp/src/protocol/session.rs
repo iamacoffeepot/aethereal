@@ -50,3 +50,12 @@ pub struct SessionCreated {
     pub current_model: Option<Str>,
     pub available_models: Vec<Str>,
 }
+
+/// What `session/set_config_option` asks: sets one config option (`thought_level`, `model`, `mode`) on an open session.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.acp.set_session_config_option_params")]
+pub struct SetSessionConfigOptionParams {
+    pub session_id: Str,
+    pub config_id: Str,
+    pub value: Str,
+}

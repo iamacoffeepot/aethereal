@@ -97,3 +97,23 @@ pub struct Undriven {
     /// The session.
     pub session: SessionId,
 }
+
+/// Eagerly initializes the worker's ACP subprocess and session ahead of the first prompt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.prewarm")]
+pub struct Prewarm;
+
+/// Explicitly sets a session's ACP `thought_level` (`"low"`, `"medium"`, or `"high"`).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.set_thought_level")]
+pub struct SetThoughtLevel {
+    pub session: SessionId,
+    pub level: Str,
+}
+
+/// Applies an explicit `thought_level` to one session worker.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.set_session_thought_level")]
+pub struct SetSessionThoughtLevel {
+    pub level: Str,
+}

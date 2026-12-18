@@ -8,10 +8,10 @@ use crate::mail::{Register, Registered};
 use crate::permission::SERVER_NAME;
 use crate::stream::{AcpStreamEvent, StreamEvent};
 use aethereal_acp::protocol::{
-    AgentProfileName, ClientCapabilities, InitializeParams, Initialized, LoadSessionParams, McpHeader, McpServer,
-    NewSessionParams, RequestFailure, SessionOpened as AcpSessionOpened,
+    AgentProfileName, ClientCapabilities, ConfigOptionSet, InitializeParams, Initialized, LoadSessionParams, McpHeader,
+    McpServer, NewSessionParams, RequestFailure, SessionOpened as AcpSessionOpened, SetSessionConfigOptionParams,
 };
-use aethereal_acp::{Acp, Initialize, LoadSession, NewSession, OpenConnection, Opened};
+use aethereal_acp::{Acp, Initialize, LoadSession, NewSession, OpenConnection, Opened, SetSessionConfigOption};
 use aethereal_actor::{Answered, Draw, Drawn, Fault, Turn, path};
 use aethereal_bloomery_journal::{Blob, Ref};
 use aethereal_bloomery_llm::ToolDeclaration;
@@ -150,6 +150,14 @@ impl AcpSession {
                 return self.fault(text!("the bearer was not registered: {unanswered:?}"), turn);
             }
         };
+        if self.tools_offered {
+            let server = McpServer::Http {
+                name: text!("{SERVER_NAME}"),
+                url,
+                headers: vec![McpHeader { name: text!("Authorization"), value: text!("Bearer {bearer}") }],
+            };
+            return self.open(vec![server], turn);
+        }
         let Toolbox::Ready { manifests, declarations } = &self.toolbox else {
             return Ok(());
         };
@@ -185,7 +193,7 @@ impl AcpSession {
             return Ok(());
         };
         match answered {
-            Answered::Yes(Offered::Yes) => {}
+            Answered::Yes(Offered::Yes) => self.tools_offered = true,
             Answered::Yes(refused) => {
                 return self.fault(text!("the MCP root refused the session's tools: {refused:?}"), turn);
             }
@@ -291,6 +299,23 @@ impl AcpSession {
         let (connection, capabilities, methods, fresh) = (*connection, *capabilities, methods.clone(), *fresh);
         let failure = match answered {
             Answered::Yes(AcpSessionOpened::Ready(created)) => {
+                if let Some(level) = self.desired_thought_level.clone() {
+                    let params = SetSessionConfigOptionParams {
+                        session_id: created.session_id.clone(),
+                        config_id: Str::from_static("thought_level"),
+                        value: level,
+                    };
+                    turn.to(connection).ask(&SetSessionConfigOption(params), &Linking)?;
+                    self.link = Link::Configuring {
+                        connection,
+                        external: created.session_id,
+                        capabilities,
+                        fresh,
+                        model: created.current_model,
+                        mode: created.current_mode,
+                    };
+                    return Ok(());
+                }
                 self.link = Link::Ready {
                     connection,
                     external: created.session_id,
@@ -319,20 +344,84 @@ impl AcpSession {
         self.fault(text!("the agent did not open its session: {}", failed(&failure)), turn)
     }
 
-    /// Moves the prompt waiting on: once the tools are declared it draws the bearer; once the agent's session is open
-    /// and the prompt's attachments are read, it sends the prompt.
-    pub(super) fn advance(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Turning::Starting { .. } = self.turning else {
+    /// Moves into `Ready` once an explicit user `thought_level` config request answers (whether accepted or not).
+    pub(super) fn take_configured(
+        &mut self,
+        answered: &Answered<ConfigOptionSet>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Link::Configuring { connection, external, capabilities, fresh, model, mode } = &self.link else {
             return Ok(());
         };
+        let (connection, external, capabilities, fresh, mut model, mode) =
+            (*connection, external.clone(), *capabilities, *fresh, model.clone(), mode.clone());
+        if matches!(answered, Answered::Yes(ConfigOptionSet::Done))
+            && let Some(level) = self.desired_thought_level.as_deref()
+            && let Some(current) = model.as_deref()
+            && let Some(base) = current
+                .strip_suffix("-high")
+                .or_else(|| current.strip_suffix("-xhigh"))
+                .or_else(|| current.strip_suffix("-medium"))
+                .or_else(|| current.strip_suffix("-low"))
+        {
+            model = Some(text!("{base}-{level}"));
+        }
+        self.link = Link::Ready { connection, external, capabilities, fresh, model, mode };
+        self.advance(turn)
+    }
+
+    /// Starts reading tools and opening the ACP subprocess ahead of the first prompt.
+    pub(super) fn start_prewarm(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if !matches!(self.link, Link::Closed) {
+            return Ok(());
+        }
+        self.prewarming = true;
+        self.read_tools(turn)?;
+        self.advance(turn)
+    }
+
+    /// Stores and (if already connected) applies an explicit user `thought_level` live via `session/set_config_option`.
+    pub(super) fn apply_thought_level(&mut self, level: &Str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.desired_thought_level = Some(level.clone());
+        if let Link::Ready { connection, external, model, .. } = &mut self.link {
+            let params = SetSessionConfigOptionParams {
+                session_id: external.clone(),
+                config_id: Str::from_static("thought_level"),
+                value: level.clone(),
+            };
+            turn.to(*connection).ask(&SetSessionConfigOption(params), &Linking)?;
+            if let Some(current) = model.as_deref()
+                && let Some(base) = current
+                    .strip_suffix("-high")
+                    .or_else(|| current.strip_suffix("-xhigh"))
+                    .or_else(|| current.strip_suffix("-medium"))
+                    .or_else(|| current.strip_suffix("-low"))
+            {
+                *model = Some(text!("{base}-{level}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Moves prewarm or the prompt waiting on: once the tools are declared it draws the bearer; once the agent's
+    /// session is open and the prompt's attachments are read, it sends the prompt.
+    pub(super) fn advance(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let starting = matches!(self.turning, Turning::Starting { .. });
+        if !starting && !self.prewarming {
+            return Ok(());
+        }
         let Toolbox::Ready { .. } = self.toolbox else {
             return Ok(());
         };
         if self.link == Link::Closed {
+            self.prewarming = false;
             return self.connect(turn);
         }
+        if starting {
+            return self.send_prompt(turn);
+        }
 
-        self.send_prompt(turn)
+        Ok(())
     }
 
     /// Closes the agent's connection, when there is one: its program is stopped, and none is left behind.

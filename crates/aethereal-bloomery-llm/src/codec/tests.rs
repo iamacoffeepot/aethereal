@@ -537,3 +537,70 @@ fn a_media_result_decodes_its_text_and_attachments() {
         })
     );
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "test.codec.inner_edit")]
+enum InnerEdit {
+    Replace { old: Str, new: Str },
+    ReplaceLines { start_line: u32, end_line: u32 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "test.codec.outer_edit")]
+enum OuterEdit {
+    Replace { old: Str, new: Str },
+    Batch { edits: Vec<InnerEdit> },
+    Delete,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "test.codec.enum_edit_input")]
+struct EnumEditInput {
+    path: Str,
+    edit: OuterEdit,
+}
+
+#[test]
+fn enum_argument_errors_nudge_stringified_objects_and_nested_variants() {
+    // Catches opaque `unknown variant` / `expected variant` errors that omit valid variants or echo a giant
+    // stringified JSON blob back verbatim when a model passes an enum object as a JSON string.
+    let manifest = manifest_of::<EnumEditInput, EditInput>();
+    let offer = ToolOffer {
+        tool_name: tool("edit_file"),
+        program: program(),
+        description: None,
+        input_bindings: BTreeMap::new(),
+        output_binding: None,
+    };
+
+    // 1. Giant stringified JSON object passed for `edit`.
+    let big_stringified = r#"{"path":"src/lib.rs","edit":"{\"Batch\":{\"edits\":[{\"Replace\":{\"old\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"new\":\"b\"}}]}}"}"#;
+    let args = Json::parse(big_stringified, &mut budget()).expect("valid JSON");
+    let err = encode_tool_input(&offer, &manifest, &args, &BTreeMap::new(), &mut budget())
+        .expect_err("stringified object must fail");
+    let msg = alloc::format!("{err}");
+    assert!(msg.contains("received a JSON string; pass an unquoted JSON object"), "unexpected message: {msg}");
+    assert!(msg.contains("{\"Batch\": {...}}"), "missing Batch hint: {msg}");
+    assert!(msg.contains("\"Delete\""), "missing Delete hint: {msg}");
+    assert!(!msg.contains("aaaaaaaaaaaaaaaaaaaaaaaa"), "must not echo huge stringified blob: {msg}");
+
+    // 2. Empty object `{}` triggers `expected variant` with valid variants listed.
+    let args = Json::parse(r#"{"path":"src/lib.rs","edit":{}}"#, &mut budget()).expect("valid JSON");
+    let err = encode_tool_input(&offer, &manifest, &args, &BTreeMap::new(), &mut budget())
+        .expect_err("empty object must fail");
+    let msg = alloc::format!("{err}");
+    assert!(msg.contains("expected one of:"), "missing expected-one-of hint: {msg}");
+    assert!(msg.contains("{\"Replace\": {...}}"), "missing Replace hint: {msg}");
+
+    // 3. Nested inner enum (`Batch.edits[0]`) stringified also surfaces inner enum's variants.
+    let args = Json::parse(
+        r#"{"path":"src/lib.rs","edit":{"Batch":{"edits":["{\"Replace\":{\"old\":\"a\",\"new\":\"b\"}}"]}}}"#,
+        &mut budget(),
+    )
+    .expect("valid JSON");
+    let err = encode_tool_input(&offer, &manifest, &args, &BTreeMap::new(), &mut budget())
+        .expect_err("stringified inner enum must fail");
+    let msg = alloc::format!("{err}");
+    assert!(msg.contains("received a JSON string"), "missing inner string hint: {msg}");
+    assert!(msg.contains("{\"ReplaceLines\": {...}}"), "missing inner ReplaceLines hint: {msg}");
+}

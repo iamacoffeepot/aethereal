@@ -9,9 +9,9 @@ mod encode;
 mod tests;
 
 use crate::protocol::{
-    AuthenticateParams, Authenticated, CancelParams, InitializeParams, Initialized, LoadSessionParams,
+    AuthenticateParams, Authenticated, CancelParams, ConfigOptionSet, InitializeParams, Initialized, LoadSessionParams,
     NewSessionParams, PermissionDecision, PermissionRequest, PromptParams, Prompted, RpcId, SessionOpened,
-    SessionUpdate,
+    SessionUpdate, SetSessionConfigOptionParams,
 };
 use aethereal_data::{Budget, JsonObject, JsonView, Key, Plain, Str, read_json, text};
 use core::{fmt, mem};
@@ -51,6 +51,7 @@ enum Pending {
     LoadSession {
         session_id: Str,
     },
+    SetConfigOption,
     Prompt,
 }
 
@@ -61,6 +62,7 @@ pub enum Answer {
     Authenticate(Authenticated),
     NewSession(SessionOpened),
     LoadSession(SessionOpened),
+    SetConfigOption(ConfigOptionSet),
     Prompt(Prompted),
 }
 
@@ -156,6 +158,13 @@ impl AcpMachine {
         let pending = Pending::LoadSession { session_id: params.session_id.clone() };
 
         self.request(pending, "session/load", |object| encode::load_session(object, params))
+    }
+
+    /// Asks `session/set_config_option`.
+    pub fn set_session_config_option(&mut self, params: &SetSessionConfigOptionParams) -> RequestId {
+        self.request(Pending::SetConfigOption, "session/set_config_option", |object| {
+            encode::set_session_config_option(object, params);
+        })
     }
 
     /// Asks `session/prompt`.

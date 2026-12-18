@@ -10,7 +10,7 @@
 #[cfg(test)]
 mod tests;
 
-use crate::mail::{McpListening, Register, Registered};
+use crate::mail::{McpListening, Register, Registered, SetThoughtLevel};
 use crate::stream::{AcpStreamEvent, AcpStreamEvents, SubscribeStream};
 use crate::tracker::Tracker;
 use crate::{AcpSessionsSettings, Token};
@@ -140,6 +140,7 @@ pub struct AcpSessions {
     pub(crate) workers: BTreeMap<u64, Worker>,
     pub(crate) waiting: Vec<Waiting>,
     pub(crate) subscribers: Vec<Subscriber>,
+    pub(crate) desired_thought_levels: BTreeMap<SessionId, Str>,
     pub(crate) next: u64,
 }
 
@@ -188,6 +189,12 @@ impl AcpSessions {
         self.handle_subscribe_stream(subscribe, turn);
 
         Ok(())
+    }
+
+    /// Explicitly sets a session's ACP `thought_level` (`"low"`, `"medium"`, or `"high"`).
+    #[tell]
+    fn set_thought_level(&mut self, set: SetThoughtLevel, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_set_thought_level(set, turn)
     }
 
     /// What a session's agent said, from its worker: told to each of the session's subscribers.
