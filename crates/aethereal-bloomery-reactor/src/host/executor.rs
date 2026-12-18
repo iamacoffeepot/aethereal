@@ -75,23 +75,23 @@ pub enum LiveSnapshot {
 /// A view's state as its executor keeps it, in a store of its own (ADR-0065).
 pub trait LiveView: Send + 'static {
     /// Folds the entries `entries`, those of the kinds the view subscribes to, in order.
-    fn fold_batch(&mut self, entries: Vec<Entry>, cancel: Option<&dyn Cancels>) -> LiveFold;
+    fn fold_batch(&mut self, entries: Vec<Entry>, cancel: &dyn Cancels) -> LiveFold;
 
     /// Resumes the fold suspended at its read with `input`, the read's answer.
-    fn resume(&mut self, input: ViewFoldResume, cancel: Option<&dyn Cancels>) -> LiveFold;
+    fn resume(&mut self, input: ViewFoldResume, cancel: &dyn Cancels) -> LiveFold;
 
     /// Answers the query whose bare bytes are `query`.
-    fn query(&mut self, query: &[u8], cancel: Option<&dyn Cancels>) -> LiveQuery;
+    fn query(&mut self, query: &[u8], cancel: &dyn Cancels) -> LiveQuery;
 
     /// Captures the view's materialized state as bytes it can restore from later, when it keeps snapshots.
-    fn snapshot(&mut self, cancel: Option<&dyn Cancels>) -> LiveSnapshot;
+    fn snapshot(&mut self, cancel: &dyn Cancels) -> LiveSnapshot;
 
     /// Restores the view's state from `bytes`, a snapshot it made.
     ///
     /// # Errors
     ///
     /// Why it was not restored.
-    fn restore(&mut self, bytes: &[u8], cancel: Option<&dyn Cancels>) -> Result<(), FaultError>;
+    fn restore(&mut self, bytes: &[u8], cancel: &dyn Cancels) -> Result<(), FaultError>;
 }
 
 /// A view's instance, owned as a resource by its private blocking [`ViewWorker`](crate::ViewWorker): it folds batches,
@@ -108,27 +108,27 @@ impl ViewInstance {
     /// Folds the entries `entries` in place: a [`LiveFold::Fault`] leaves the instance unfit to call again, so its
     /// runner drops it immediately.
     #[must_use]
-    pub fn fold_batch(&mut self, entries: Vec<Entry>, cancel: Option<&dyn Cancels>) -> LiveFold {
+    pub fn fold_batch(&mut self, entries: Vec<Entry>, cancel: &dyn Cancels) -> LiveFold {
         self.0.fold_batch(entries, cancel)
     }
 
     /// Resumes a fold suspended at a read in place with `input`: a [`LiveFold::Fault`] leaves the instance unfit to
     /// call again, so its runner drops it immediately.
     #[must_use]
-    pub fn resume(&mut self, input: ViewFoldResume, cancel: Option<&dyn Cancels>) -> LiveFold {
+    pub fn resume(&mut self, input: ViewFoldResume, cancel: &dyn Cancels) -> LiveFold {
         self.0.resume(input, cancel)
     }
 
     /// Answers the query whose bare bytes are `query`: a [`LiveQuery::Fault`] leaves the instance unfit to call again,
     /// so its runner drops it immediately.
-    pub fn query(&mut self, query: &[u8], cancel: Option<&dyn Cancels>) -> LiveQuery {
+    pub fn query(&mut self, query: &[u8], cancel: &dyn Cancels) -> LiveQuery {
         self.0.query(query, cancel)
     }
 
     /// Captures the view's materialized state as bytes it can restore from later: a [`LiveSnapshot::Fault`] leaves
     /// the instance unfit to call again, so its runner drops it immediately.
     #[must_use]
-    pub fn snapshot(&mut self, cancel: Option<&dyn Cancels>) -> LiveSnapshot {
+    pub fn snapshot(&mut self, cancel: &dyn Cancels) -> LiveSnapshot {
         self.0.snapshot(cancel)
     }
 
@@ -137,7 +137,7 @@ impl ViewInstance {
     /// # Errors
     ///
     /// Why it was not restored.
-    pub fn restore(&mut self, bytes: &[u8], cancel: Option<&dyn Cancels>) -> Result<(), FaultError> {
+    pub fn restore(&mut self, bytes: &[u8], cancel: &dyn Cancels) -> Result<(), FaultError> {
         self.0.restore(bytes, cancel)
     }
 }
@@ -177,7 +177,7 @@ pub enum OpenedView {
 /// (ADR-0065).
 pub trait CompiledViewBundle: Send + Sync + 'static {
     /// Opens the view `name` in a store of its own within `limits`.
-    fn open(&self, name: ViewName, limits: ViewLimits, cancel: Option<&dyn Cancels>) -> OpenedView;
+    fn open(&self, name: ViewName, limits: ViewLimits, cancel: &dyn Cancels) -> OpenedView;
 }
 
 /// A shareable handle to a compiled view bundle, owned as an actor [`Resource`] (ADR-0010, ADR-0065): compiled once on
@@ -194,7 +194,7 @@ impl ViewBundleCode {
 
     /// Opens the view `name` in a store of its own within `limits`.
     #[must_use]
-    pub fn open(&self, name: ViewName, limits: ViewLimits, cancel: Option<&dyn Cancels>) -> OpenedView {
+    pub fn open(&self, name: ViewName, limits: ViewLimits, cancel: &dyn Cancels) -> OpenedView {
         self.0.open(name, limits, cancel)
     }
 }
@@ -256,7 +256,7 @@ impl Resource for ViewCompiler {}
 /// yielded, it answers with its next (ADR-0065).
 pub trait SuspendedReactor: Send + 'static {
     /// Resumes the reaction with `input`, the answer to the step it yielded last, and answers with its next step.
-    fn resume(self: Box<Self>, input: &ReactorResume, cancel: Option<&dyn Cancels>) -> ReactorExecutionStep;
+    fn resume(self: Box<Self>, input: &ReactorResume, cancel: &dyn Cancels) -> ReactorExecutionStep;
 }
 
 /// What an in-place resumption of a [`SuspendedReaction`] came to.
@@ -300,7 +300,7 @@ impl SuspendedReaction {
 
     /// Resumes the reaction with `input`, the answer to the step it yielded last, and answers with its next step.
     #[must_use]
-    pub fn resume(self, input: &ReactorResume, cancel: Option<&dyn Cancels>) -> ReactorExecutionStep {
+    pub fn resume(self, input: &ReactorResume, cancel: &dyn Cancels) -> ReactorExecutionStep {
         match self.0 {
             Stored::Live(inner) => inner.resume(input, cancel),
             Stored::Finished => ReactorExecutionStep::Fault {
@@ -313,7 +313,7 @@ impl SuspendedReaction {
     /// Resumes the reaction in place with `input`: when it yields again, its updated store stays inside `self`; when it
     /// finishes or fails, the inner store is dropped immediately before returning.
     #[must_use]
-    pub fn resume_in_place(&mut self, input: &ReactorResume, cancel: Option<&dyn Cancels>) -> InPlaceReactionStep {
+    pub fn resume_in_place(&mut self, input: &ReactorResume, cancel: &dyn Cancels) -> InPlaceReactionStep {
         let Stored::Live(inner) = mem::replace(&mut self.0, Stored::Finished) else {
             return InPlaceReactionStep::Fault {
                 reason: ReactorFaultReason::Failed,
@@ -397,12 +397,7 @@ pub struct ReactionLimits {
 /// A compiled reactor bundle, ready to instantiate isolated reactions directly on actor worker threads (ADR-0065).
 pub trait CompiledReactorBundle: Send + Sync + 'static {
     /// Starts the reaction `request` asks for in an isolated store within `limits`, and answers with its first step.
-    fn start(
-        &self,
-        request: ReactorStart,
-        limits: ReactionLimits,
-        cancel: Option<&dyn Cancels>,
-    ) -> ReactorExecutionStep;
+    fn start(&self, request: ReactorStart, limits: ReactionLimits, cancel: &dyn Cancels) -> ReactorExecutionStep;
 }
 
 /// A shareable handle to a compiled reactor bundle, owned as an actor [`Resource`] (ADR-0010, ADR-0065): compiled once
@@ -419,12 +414,7 @@ impl ReactorBundleCode {
 
     /// Starts the reaction `request` asks for in an isolated store within `limits`, and answers with its first step.
     #[must_use]
-    pub fn start(
-        &self,
-        request: ReactorStart,
-        limits: ReactionLimits,
-        cancel: Option<&dyn Cancels>,
-    ) -> ReactorExecutionStep {
+    pub fn start(&self, request: ReactorStart, limits: ReactionLimits, cancel: &dyn Cancels) -> ReactorExecutionStep {
         self.0.start(request, limits, cancel)
     }
 }

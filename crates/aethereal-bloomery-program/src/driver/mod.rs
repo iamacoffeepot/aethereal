@@ -20,7 +20,7 @@ pub use mail::{
     BundleDescribed, Call, Called, DescribeBundle, EffectHandled, EffectHandler, HandleEffect, RegisterCapability,
 };
 pub use root::{
-    Appending, CancelRun, Driver, Fetching, Heading, PagingLog, ProgramRun, RunConfig, RunFetching, RunFinished,
-    RunRelaying, RunSleeping, Unfolded, Unheaded, Unput,
+    Appending, Driver, Fetching, Heading, PagingLog, ProgramRun, RunConfig, RunFetching, RunFinished, RunRelaying,
+    RunSleeping, Unfolded, Unheaded, Unput,
 };
 pub use settings::{DriverBounds, DriverConfig, DriverSettings, Unfit};

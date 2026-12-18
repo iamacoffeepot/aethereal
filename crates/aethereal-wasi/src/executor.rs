@@ -90,7 +90,7 @@ pub enum WasiOutcome {
 /// a write past it is refused.
 pub trait WasiExecutor: Send + Sync + 'static {
     /// Runs `run` to its end on this thread, or until `cancel` asks it to stop, and answers with what it came to.
-    fn run(&self, run: WasiRun, cancel: Option<&dyn Cancels>) -> WasiOutcome;
+    fn run(&self, run: WasiRun, cancel: &dyn Cancels) -> WasiOutcome;
 
     /// Compiles or loads `module` (whose hash is `module_digest`) into the executor's cache without running it.
     fn warm(&self, _module_digest: Digest, _module: SharedBytes) -> Result<(), Str> {
@@ -122,7 +122,7 @@ impl WasiHost {
 
     /// Runs `run` on the executor, as [`WasiExecutor::run`] does.
     #[must_use]
-    pub fn run(&self, run: WasiRun, cancel: Option<&dyn Cancels>) -> WasiOutcome {
+    pub fn run(&self, run: WasiRun, cancel: &dyn Cancels) -> WasiOutcome {
         self.executor.run(run, cancel)
     }
 

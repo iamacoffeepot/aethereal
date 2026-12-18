@@ -184,7 +184,6 @@ impl Library {
                 return Self::answer_group(answering, grouped, turn);
             }
             Answered::Yes(CodeCompiled::Unfit { why }) => format!("is no module this engine runs: {why:?}"),
-            Answered::Yes(CodeCompiled::Stopped) => String::from("was not compiled, its compiler stopped"),
             Answered::No(why) => format!("could not be compiled: {why:?}"),
         };
         let Some(Publishing { answering, phase: PublishPhase::Compiling { compilers, compiled, .. } }) =

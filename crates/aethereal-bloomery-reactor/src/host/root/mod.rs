@@ -8,9 +8,7 @@ mod follow;
 mod reaction;
 mod reactions;
 
-pub use reaction::{
-    AskingView, CancelReaction, Reaction, ReactionConfig, ReactionFinished, ReadingBatch, StartReaction, ViewFailed,
-};
+pub use reaction::{AskingView, Reaction, ReactionConfig, ReactionFinished, ReadingBatch, StartReaction, ViewFailed};
 
 use super::compiler::{ReactorBundleCompiled, ReactorBundleCompiler};
 use super::executor::{ReactorBundleCode, ReactorCompiler, ViewCompiler};
@@ -647,7 +645,6 @@ impl Reactors {
         for active in mem::take(&mut self.reactions).into_values() {
             if let ActiveState::Running { child } = active.state {
                 turn.interrupt(child)?;
-                turn.to(child).send(&CancelReaction)?;
             }
         }
         for compiled in mem::take(&mut self.compiled).into_values() {

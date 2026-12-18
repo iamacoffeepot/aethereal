@@ -13,9 +13,9 @@
 
 use super::{Chain, Logger, Turning};
 use crate::{
-    Above, Arena, Asked, Asking, Batch, BlobId, Cancels, Due, Ended, Fault, Gift, Holds, Instances, Item, Keeping,
-    Keeps, Kept, Mail, MailId, Mailed, Owed, Owes, Peeked, PinSource, Pinning, Preparing, Puts, Reads, Runs, Seated,
-    Seats, SenderType, Stored, Table, Tie, Tied, Unanswered, What, holders, pins,
+    Above, Arena, Asked, Asking, Batch, BlobId, Cancelled, Cancels, Due, Ended, Fault, Gift, Holds, Instances, Item,
+    Keeping, Keeps, Kept, Mail, MailId, Mailed, Owed, Owes, Peeked, PinSource, Pinning, Preparing, Puts, Reads, Runs,
+    Seated, Seats, SenderType, Stored, Table, Tie, Tied, Unanswered, What, holders, pins,
 };
 use aethereal_data::{ActorPath, Digest, KindId, Plain};
 use alloc::collections::BTreeMap;
@@ -210,6 +210,19 @@ impl<'a> Turning<'a> {
     /// only its lines, and this turn fails with its fault, which ends the actor.
     ///
     /// Its outcome is the blocking turn's fault, or [`TurnPanicked`], when it failed.
+    /// Discards `landing` without committing any of its mail, puts, asks, gifts, or effects, recording its blob-pin
+    /// and debt-holder deltas into this step and returning its emptied [`Puts`] writer for reuse (ADR-0072).
+    #[must_use]
+    pub fn discard(self, landing: Landing) -> Puts {
+        let Landing { asked, pins, holders, .. } = landing;
+        note_changes(pins, holders);
+        let (_, _, _, _, mut puts) = asked.into_parts();
+        // Its blobs were put for a turn that is discarded, so the store never takes them in.
+        puts.take().for_each(drop);
+
+        puts
+    }
+
     #[must_use]
     pub fn land(self, landing: Landing) -> Landed {
         let Landing { ended, .. } = &landing;
@@ -474,6 +487,10 @@ impl Relayed {
         arrived: Vec<(Seated, Kept)>,
         asked: &mut Asked,
     ) -> Exit {
+        if cancel.is_cancelled() {
+            drop(arrived);
+            return Exit::Returned(Err(Cancelled.into()));
+        }
         let Self { carried, source, chain, tie, due, mail, .. } = self;
         if let Some(mail) = *mail {
             for (by, kept) in arrived {

@@ -24,7 +24,7 @@ struct WasmBundle {
 }
 
 impl CompiledProgramBundle for WasmBundle {
-    fn start(&self, request: StartRequest, limits: ExecutionLimits, cancel: Option<&dyn Cancels>) -> ExecutionStep {
+    fn start(&self, request: StartRequest, limits: ExecutionLimits, cancel: &dyn Cancels) -> ExecutionStep {
         let run = match WasmRun::new(&self.engine, &self.module, limits, self.most_memory_bytes) {
             Ok(run) => run,
             Err((reason, detail)) => return ExecutionStep::Fault { reason, detail },

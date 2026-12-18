@@ -16,6 +16,7 @@ use aethereal_data::{Bound, Budget, DecodeError, Fnv, KeyName, Plain};
 use alloc::boxed::Box;
 use alloc::string::ToString;
 use alloc::vec;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 /// A table that holds the actors listed, and computes a child's id as some fold of its parent's and its segment.
 #[derive(Default)]
@@ -1099,4 +1100,76 @@ fn a_fallback_reads_mail_with_each_protocol_reference_proven_as_its_actor_reads_
 
     assert!(matches!(kept, Ok(Some(Shuts { to })) if to.seated() == target));
     assert!(matches!(unkept, Err(DecodeError::Refused { .. })));
+}
+
+/// Flip-switch [`Cancels`] implementation for testing mid-turn cancellation fail-fast behavior.
+struct SwitchCancel(AtomicBool);
+
+impl Cancels for SwitchCancel {
+    fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+
+    fn on_cancel(&self, _wake: Box<dyn FnOnce() + Send>) {}
+}
+
+/// Resource held inside the mid-turn cancellation test.
+struct Token;
+
+impl Resource for Token {}
+
+/// Blocking actor type used to construct a [`BlockingTurn`] in unit tests.
+#[derive(Plain)]
+#[kind(name = "aether.test.blocking_cancel_probe")]
+struct CancelProbe;
+
+#[actor(blocking)]
+impl CancelProbe {
+    fn begin(_: Tick) -> Result<Self, Fault> {
+        Ok(Self)
+    }
+}
+
+#[test]
+fn cancelled_blocking_turn_fails_resource_operations_with_cancelled_fault() {
+    // Catches `BlockingTurn::{keep, open}` silently succeeding after the parent interrupts the turn instead of failing
+    // fast with `Cancelled` via `?`.
+    let table = Listed::default();
+    let (mut asked, mut keeping, mut instances) = (Asked::new(), Keeping::default(), Instances::default());
+    let keeps = keeping.keeps();
+    let cancel = SwitchCancel(AtomicBool::new(false));
+    let source = seated(2, 1);
+    let turning = Turning::new(
+        ME,
+        &ROOT,
+        Above::Chassis,
+        &table,
+        &(),
+        &mut asked,
+        &mut instances,
+        keeps,
+        0,
+        source,
+        CHAIN,
+        Tie::TELL,
+        Due::Never,
+    )
+    .cancelled_by(&cancel);
+    let mut turn = turning.declaring::<CancelProbe, Anyone>(Declared::of::<CancelProbe>(), ErasedActorRef::new(source));
+
+    let Ok(mut handle) = turn.keep(Token) else {
+        panic!("keep succeeds while running");
+    };
+    assert!(turn.open(&mut handle).is_ok(), "open succeeds while running");
+
+    cancel.0.store(true, Ordering::Release);
+
+    let Err(keep_err) = turn.keep(Token) else {
+        panic!("keep fails fast after cancel");
+    };
+    let Err(open_err) = turn.open(&mut handle) else {
+        panic!("open fails fast after cancel");
+    };
+    assert_eq!(keep_err.kind(), KindId::of::<Cancelled>());
+    assert_eq!(open_err.kind(), KindId::of::<Cancelled>());
 }

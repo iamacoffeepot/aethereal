@@ -66,11 +66,6 @@ pub struct StartReaction {
     pub config: Option<Bytes>,
 }
 
-/// Tells a running [`Reaction`] that [`Reactors`] is stopping so it closes at once without committing output.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.reactor.cancel_reaction")]
-pub struct CancelReaction;
-
 /// Tells a running [`Reaction`] that the serving version of `view` failed, so any query waiting on it faults as
 /// unavailable rather than waiting for a replacement that swaps in only between reactions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -183,11 +178,6 @@ impl Reaction {
         StartReaction { entry, config }: StartReaction,
         turn: &mut BlockingTurn<'_, Self, Parent>,
     ) -> Result<(), Fault> {
-        if turn.is_cancelled() {
-            self.stage = Stage::Done;
-            turn.close();
-            return Ok(());
-        }
         let Stage::Ready = mem::replace(&mut self.stage, Stage::Done) else {
             return Ok(());
         };
@@ -204,11 +194,6 @@ impl Reaction {
         let cancel = turn.cancel_hook();
         let step =
             turn.resource(&self.code)?.start(ReactorStart { name: self.reference.name, entry, config }, limits, cancel);
-        if turn.is_cancelled() {
-            self.stage = Stage::Done;
-            turn.close();
-            return Ok(());
-        }
 
         turn.unguarded(|turn| match step {
             ReactorExecutionStep::Done { batch } => self.finish_done(batch, turn),
@@ -241,15 +226,6 @@ impl Reaction {
         })
     }
 
-    /// [`Reactors`] is stopping: close at once, dropping what it holds.
-    #[tell]
-    fn cancel(&mut self, _: CancelReaction, turn: &mut BlockingTurn<'_, Self, Parent>) -> Result<(), Fault> {
-        self.stage = Stage::Done;
-        turn.close();
-
-        Ok(())
-    }
-
     /// A batched artifact read of the current round was answered by the journal.
     #[answer]
     fn artifacts_read(
@@ -257,11 +233,6 @@ impl Reaction {
         (answered, ReadingBatch { offset }): (Answered<ArtifactsRead>, ReadingBatch),
         turn: &mut BlockingTurn<'_, Self>,
     ) -> Result<(), Fault> {
-        if turn.is_cancelled() {
-            self.stage = Stage::Done;
-            turn.close();
-            return Ok(());
-        }
         let Stage::Reading { targets, fetched, next_offset, .. } = &mut self.stage else {
             return Ok(());
         };
@@ -332,11 +303,6 @@ impl Reaction {
         (answered, AskingView { index }): (Answered<ViewQueried>, AskingView),
         turn: &mut BlockingTurn<'_, Self>,
     ) -> Result<(), Fault> {
-        if turn.is_cancelled() {
-            self.stage = Stage::Done;
-            turn.close();
-            return Ok(());
-        }
         if !matches!(self.stage, Stage::Querying { .. }) {
             return Ok(());
         }
@@ -394,18 +360,8 @@ impl Reaction {
         input: &ReactorResume,
         turn: &mut BlockingTurn<'_, Self>,
     ) -> Result<(), Fault> {
-        if turn.is_cancelled() {
-            self.stage = Stage::Done;
-            turn.close();
-            return Ok(());
-        }
         let cancel = turn.cancel_hook();
         let step = turn.open(&mut run)?.resume_in_place(input, cancel);
-        if turn.is_cancelled() {
-            self.stage = Stage::Done;
-            turn.close();
-            return Ok(());
-        }
         match step {
             InPlaceReactionStep::Done { batch } => self.finish_done(batch, turn),
             InPlaceReactionStep::Fault { reason, detail } => self.finish_fault(reason, detail, turn),
@@ -422,11 +378,6 @@ impl Reaction {
         turn: &mut BlockingTurn<'_, Self>,
     ) -> Result<(), Fault> {
         loop {
-            if turn.is_cancelled() {
-                self.stage = Stage::Done;
-                turn.close();
-                return Ok(());
-            }
             let empty_input = match &need {
                 ReactorNeed::Read(targets) if targets.is_empty() => Some(ReactorResume::Artifacts(Vec::new())),
                 ReactorNeed::Query(calls) if calls.is_empty() => Some(ReactorResume::Answers(Vec::new())),
@@ -435,11 +386,6 @@ impl Reaction {
             if let Some(input) = empty_input {
                 let cancel = turn.cancel_hook();
                 let step = turn.open(&mut run)?.resume_in_place(&input, cancel);
-                if turn.is_cancelled() {
-                    self.stage = Stage::Done;
-                    turn.close();
-                    return Ok(());
-                }
                 match step {
                     InPlaceReactionStep::Done { batch } => return self.finish_done(batch, turn),
                     InPlaceReactionStep::Fault { reason, detail } => return self.finish_fault(reason, detail, turn),

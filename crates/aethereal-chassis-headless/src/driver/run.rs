@@ -51,7 +51,7 @@ impl WasmRun {
     /// Takes the run's step through `entry` on `input`, wiring `cancel` to Wasmtime's epoch interruption so an
     /// interrupt stops the WebAssembly call early, and answers with what it came to: suspended again when it waits,
     /// and dropped when it ended.
-    pub fn advance<T: Plain>(mut self, entry: Entry, input: &T, cancel: Option<&dyn Cancels>) -> ExecutionStep {
+    pub fn advance<T: Plain>(mut self, entry: Entry, input: &T, cancel: &dyn Cancels) -> ExecutionStep {
         let export = match entry {
             Entry::Start => self.start.clone(),
             Entry::Resume => self.resume.clone(),
@@ -73,7 +73,7 @@ impl WasmRun {
 }
 
 impl Suspended for WasmRun {
-    fn resume(self: Box<Self>, input: ResumeInput, cancel: Option<&dyn Cancels>) -> ExecutionStep {
+    fn resume(self: Box<Self>, input: ResumeInput, cancel: &dyn Cancels) -> ExecutionStep {
         self.advance(Entry::Resume, &input, cancel)
     }
 }

@@ -5,7 +5,7 @@ use super::ENGINES;
 use crate::Engine;
 use crate::harness::{Bench, Harness, Steps, Unheard};
 use aethereal_actor::{ActorRef, Answered, Beginning, BlockingTurn, Bytes, Fault, Later, Turn, Utf8, actor};
-use aethereal_data::{Bound, Digest, Plain};
+use aethereal_data::{Bound, Digest, KindId, Plain};
 use std::num::NonZeroUsize;
 
 /// Deterministic payload bytes built from `(byte, len)` so messages cross `Actors` without raw `Vec<u8>`.
@@ -164,8 +164,7 @@ impl Keeper {
     fn begin(config: KeeperConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         let from_begin_put = match config.put_in_begin {
             Some((byte, len)) => Some(
-                turn.put(pattern(byte, len))
-                    .map_err(|_| Fault::of_parts(aethereal_data::KindId::of::<PutRefused>(), Vec::new()))?,
+                turn.put(pattern(byte, len)).map_err(|_| Fault::of_parts(KindId::of::<PutRefused>(), Vec::new()))?,
             ),
             None => None,
         };
@@ -193,7 +192,7 @@ impl Keeper {
     fn put_and_keep(&mut self, msg: PutAndKeep, turn: &mut BlockingTurn<'_, Self>) -> Result<Ack, Fault> {
         let blob = turn
             .put(pattern(msg.byte, msg.len))
-            .map_err(|_| Fault::of_parts(aethereal_data::KindId::of::<PutRefused>(), Vec::new()))?;
+            .map_err(|_| Fault::of_parts(KindId::of::<PutRefused>(), Vec::new()))?;
         if msg.hash_now {
             let _ = turn.hash(&blob);
         }
@@ -228,7 +227,7 @@ impl Keeper {
     fn forward_and_ask(&mut self, msg: ForwardAndAsk, turn: &mut BlockingTurn<'_, Self>) -> Result<Ack, Fault> {
         let ephemeral = turn
             .put(pattern(msg.ephemeral_byte, msg.ephemeral_len))
-            .map_err(|_| Fault::of_parts(aethereal_data::KindId::of::<PutRefused>(), Vec::new()))?;
+            .map_err(|_| Fault::of_parts(KindId::of::<PutRefused>(), Vec::new()))?;
         let ctx_blob = msg.incoming.clone();
         turn.to(self.peer).send(&Forwarded { kept: msg.incoming.clone(), ephemeral })?;
         turn.to(self.peer).ask(&PingPeer, &AskBlobCtx { ctx_blob })?;
@@ -485,6 +484,125 @@ fn a_blocking_handler_that_holds_and_answers_in_the_same_turn_settles_its_debt_o
         let second = harness.ask(keeper, &HoldAndAnswerNow)?;
         harness.settle_blocking();
         assert_eq!(harness.answer(second)?, Answered::Yes(Ack), "{engine:?}: actor stayed live for follow-up");
+    }
+
+    Ok(())
+}
+
+/// Configuration for [`BlobChild`]: a blob handed in at birth.
+#[derive(Bound)]
+#[kind(name = "aether.test.blocking.blob_child_config")]
+struct BlobChildConfig {
+    born_with: Bytes,
+}
+
+/// Asks [`BlobChild`] to put another blob in state while carrying an incoming blob.
+#[derive(Bound)]
+#[kind(name = "aether.test.blocking.work_with_blob")]
+struct WorkWithBlob {
+    incoming: Bytes,
+}
+
+/// Order telling [`BlobSupervisor`] to interrupt its blocking child.
+#[derive(Plain)]
+#[kind(name = "aether.test.blocking.interrupt_child")]
+struct InterruptChild;
+
+/// Sync parent owning a blocking [`BlobChild`] so tests can issue `turn.interrupt` on it.
+#[derive(Bound)]
+#[kind(name = "aether.test.blocking.blob_supervisor")]
+struct BlobSupervisor {
+    child: ActorRef<BlobChild>,
+}
+
+#[actor(spawns(BlobChild))]
+impl BlobSupervisor {
+    fn begin(config: BlobChildConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        let child =
+            turn.spawn::<BlobChild>(&0, config).map_err(|_| Fault::of_parts(KindId::of::<PutRefused>(), Vec::new()))?;
+
+        Ok(Self { child })
+    }
+
+    #[tell]
+    fn interrupt_child(&mut self, _: InterruptChild, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.interrupt(self.child)?;
+
+        Ok(())
+    }
+}
+
+/// Blocking child holding blobs from birth, `turn.put`, and incoming mail.
+#[derive(Bound)]
+#[kind(name = "aether.test.blocking.blob_child")]
+struct BlobChild {
+    born_with: Bytes,
+    put_in_begin: Bytes,
+    stashed: Option<Bytes>,
+}
+
+#[actor(blocking, key = u64, parent = BlobSupervisor)]
+impl BlobChild {
+    fn begin(config: BlobChildConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        let put_in_begin =
+            turn.put(pattern(0x55, 32)).map_err(|_| Fault::of_parts(KindId::of::<PutRefused>(), Vec::new()))?;
+
+        Ok(Self { born_with: config.born_with, put_in_begin, stashed: None })
+    }
+
+    #[request]
+    fn work(&mut self, msg: WorkWithBlob, turn: &mut BlockingTurn<'_, Self>) -> Result<Ack, Fault> {
+        let _ = turn.read(&self.born_with);
+        let _ = turn.read(&self.put_in_begin);
+        let _ = turn.read(&msg.incoming);
+        self.stashed = Some(msg.incoming);
+
+        Ok(Ack)
+    }
+}
+
+#[test]
+fn interrupting_idle_or_in_flight_blocking_child_releases_all_held_blobs() -> Result<(), Unheard> {
+    // Catches leaked blob pins when a parent interrupts a blocking child while idle (`State::Home`) or while a turn
+    // carrying blobs is in flight (`State::Away`).
+    for in_flight_turn in [false, true] {
+        for engine in ENGINES {
+            let Some(parts) = NonZeroUsize::new(engine.0) else {
+                panic!("no engine has no parts");
+            };
+            let mut harness = Harness::bare(Engine::new(parts, 1024, 1 << 20, 1 << 20, engine.1).ready())?;
+            let born_with = harness.put(b"born with blob".to_vec())?;
+            harness.add_root::<BlobSupervisor>(&(), BlobChildConfig { born_with })?;
+            harness.settle();
+            let supervisor = harness.root::<BlobSupervisor>();
+            let child = harness.state(supervisor)?.child;
+
+            let asked = if in_flight_turn {
+                let incoming = harness.put(b"in flight blob".to_vec())?;
+                let asked = harness.ask(child, &WorkWithBlob { incoming })?;
+                harness.settle();
+                Some(asked)
+            } else {
+                None
+            };
+
+            harness.tell(supervisor, &InterruptChild)?;
+            harness.settle();
+            harness.settle_blocking();
+
+            if let Some(asked) = asked {
+                assert!(
+                    matches!(harness.answer(asked)?, Answered::No(_)),
+                    "{engine:?} in_flight={in_flight_turn}: interrupted ask answered ended"
+                );
+            }
+            assert!(harness.state(child).is_err(), "{engine:?} in_flight={in_flight_turn}: interrupted child ended");
+            assert_eq!(
+                harness.host().engine().blobs_held(),
+                (0, 0),
+                "{engine:?} in_flight={in_flight_turn}: zero leaked blob pins after interrupt"
+            );
+        }
     }
 
     Ok(())

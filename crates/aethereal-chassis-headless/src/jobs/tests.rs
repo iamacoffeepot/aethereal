@@ -331,6 +331,11 @@ struct Spun {
 #[kind(name = "aether.test.blocking.spinner")]
 struct Spinner;
 
+/// Asks a spinner whether it runs on the host's job crew thread.
+#[derive(Plain)]
+#[kind(name = "aether.test.blocking.probe")]
+struct Probe;
+
 #[actor(parent = Foreman, blocking)]
 impl Spinner {
     fn begin(_: Spinner) -> Result<Self, Fault> {
@@ -338,13 +343,19 @@ impl Spinner {
     }
 
     #[request]
+    fn probe(&mut self, _: Probe) -> Result<Spun, Fault> {
+        let on_the_crew = thread::current().name().is_some_and(|name| name.starts_with("aethereal-job-"));
+
+        Ok(Spun { cancelled: false, on_the_crew })
+    }
+
+    #[request]
     fn spin(&mut self, _: Spin, turn: &mut BlockingTurn<'_, Self>) -> Result<Spun, Fault> {
         while !turn.is_cancelled() {
             hint::spin_loop();
         }
-        let on_the_crew = thread::current().name().is_some_and(|name| name.starts_with("aethereal-job-"));
 
-        Ok(Spun { cancelled: true, on_the_crew })
+        Ok(Spun { cancelled: true, on_the_crew: true })
     }
 }
 
@@ -408,6 +419,9 @@ fn a_blocking_turn_runs_on_the_job_crew_beside_the_steps_until_its_parent_stops_
     harness.add_root::<Foreman>(&(), Spin)?;
     let foreman = harness.root::<Foreman>();
     let spinner = harness.state(foreman)?.spinner;
+    let probed = harness.ask(spinner, &Probe)?;
+    assert_eq!(harness.answer(probed)?, Answered::Yes(Spun { cancelled: false, on_the_crew: true }));
+
     let spun = harness.ask(spinner, &Spin)?;
     harness.wait_until(|harness| Ok(Steps::engine(harness.host()).blocking_in_flight().first().map(|_| ())))?;
 
@@ -417,11 +431,7 @@ fn a_blocking_turn_runs_on_the_job_crew_beside_the_steps_until_its_parent_stops_
     let stopped = harness.answer(spun)?;
 
     assert_eq!(while_spinning, Answered::Yes(Tallied { stops: 0 }), "the steps go on while it spins");
-    assert_eq!(
-        stopped,
-        Answered::Yes(Spun { cancelled: true, on_the_crew: true }),
-        "its parent stopped it, on the crew"
-    );
+    assert!(matches!(stopped, Answered::No(Unanswered::Ended)), "its parent's interrupt ended the spinner cleanly");
 
     Ok(())
 }

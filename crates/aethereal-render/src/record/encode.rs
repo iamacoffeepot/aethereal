@@ -65,11 +65,6 @@ pub enum ClipFinished {
     Refused(Unencodable),
 }
 
-/// Closes a [`ClipRecorder`] early when its clip fails or is abandoned.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "aether.render.cancel_clip")]
-pub struct CancelClip;
-
 /// Keyed blocking child of [`RecordTool`] that keeps the clip's [`ClipEncoder`] warm on one crew cache group across
 /// every frame of the clip (ADR-0045, ADR-0072).
 #[derive(Bound)]
@@ -119,12 +114,5 @@ impl ClipRecorder {
         turn.close();
 
         Ok(finished)
-    }
-
-    #[tell]
-    fn cancel(&mut self, _: CancelClip, turn: &mut BlockingTurn<'_, Self>) -> Result<(), Fault> {
-        turn.close();
-
-        Ok(())
     }
 }

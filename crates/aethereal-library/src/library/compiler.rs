@@ -24,8 +24,6 @@ pub enum CodeCompiled {
     Compiled { compiled: Given<CompiledCode> },
     /// The guests' host refused the module for `why`.
     Unfit { why: Unfit },
-    /// The library asked the compiler to stop, as another module of its batch failed: nothing is handed back.
-    Stopped,
 }
 
 /// A compiler of one module: a blocking child of the library, keyed by the number the library gave it, that closes
@@ -50,16 +48,10 @@ impl CodeCompiler {
         turn: &mut BlockingTurn<'_, Self>,
     ) -> Result<CodeCompiled, Fault> {
         turn.close();
-        if turn.is_cancelled() {
-            return Ok(CodeCompiled::Stopped);
-        }
         let compiled = match turn.compile_code(&code) {
             Ok(compiled) => compiled,
             Err(why) => return Ok(CodeCompiled::Unfit { why }),
         };
-        if turn.is_cancelled() {
-            return Ok(CodeCompiled::Stopped);
-        }
         let kept = turn.keep(compiled)?;
 
         Ok(CodeCompiled::Compiled { compiled: turn.give(kept)? })

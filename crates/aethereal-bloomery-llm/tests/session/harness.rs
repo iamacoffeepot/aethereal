@@ -220,7 +220,7 @@ impl ProgramReplay {
 }
 
 impl Suspended for ProgramReplay {
-    fn resume(mut self: Box<Self>, input: ResumeInput, _: Option<&dyn Cancels>) -> ExecutionStep {
+    fn resume(mut self: Box<Self>, input: ResumeInput, _: &dyn Cancels) -> ExecutionStep {
         self.answers.push(input);
         self.step()
     }
@@ -230,7 +230,7 @@ impl Suspended for ProgramReplay {
 struct ProgramCode(&'static [&'static Declared]);
 
 impl CompiledProgramBundle for ProgramCode {
-    fn start(&self, request: StartRequest, _: ExecutionLimits, _: Option<&dyn Cancels>) -> ExecutionStep {
+    fn start(&self, request: StartRequest, _: ExecutionLimits, _: &dyn Cancels) -> ExecutionStep {
         let Some(&declared) = self.0.iter().find(|declared| declared.name() == request.name) else {
             return ExecutionStep::Fault { reason: FaultReason::UnknownProgram, detail: text!("no such program") };
         };
@@ -290,23 +290,23 @@ impl ViewReplay {
 }
 
 impl LiveView for ViewReplay {
-    fn fold_batch(&mut self, entries: Vec<Entry>, _: Option<&dyn Cancels>) -> LiveFold {
+    fn fold_batch(&mut self, entries: Vec<Entry>, _: &dyn Cancels) -> LiveFold {
         self.call(ViewCall::Fold(entries))
     }
 
-    fn resume(&mut self, input: ViewFoldResume, _: Option<&dyn Cancels>) -> LiveFold {
+    fn resume(&mut self, input: ViewFoldResume, _: &dyn Cancels) -> LiveFold {
         self.call(ViewCall::Resume(input))
     }
 
-    fn query(&mut self, query: &[u8], _: Option<&dyn Cancels>) -> LiveQuery {
+    fn query(&mut self, query: &[u8], _: &dyn Cancels) -> LiveQuery {
         LiveQuery::Reply(self.rebuilt().query(query))
     }
 
-    fn snapshot(&mut self, _: Option<&dyn Cancels>) -> LiveSnapshot {
+    fn snapshot(&mut self, _: &dyn Cancels) -> LiveSnapshot {
         self.rebuilt().snapshot().map_or(LiveSnapshot::Unavailable, LiveSnapshot::Snapshot)
     }
 
-    fn restore(&mut self, bytes: &[u8], _: Option<&dyn Cancels>) -> Result<(), aethereal_bloomery_program::FaultError> {
+    fn restore(&mut self, bytes: &[u8], _: &dyn Cancels) -> Result<(), aethereal_bloomery_program::FaultError> {
         self.rebuilt().restore(bytes)
     }
 }
@@ -315,7 +315,7 @@ impl LiveView for ViewReplay {
 struct ViewCode(&'static DeclaredView);
 
 impl CompiledViewBundle for ViewCode {
-    fn open(&self, name: ViewName, _: ViewLimits, _: Option<&dyn Cancels>) -> OpenedView {
+    fn open(&self, name: ViewName, _: ViewLimits, _: &dyn Cancels) -> OpenedView {
         if self.0.name() != name {
             return OpenedView::Fault { reason: ViewFaultReason::UnknownView, detail: text!("no such view") };
         }
@@ -351,7 +351,7 @@ impl ReactionReplay {
 }
 
 impl SuspendedReactor for ReactionReplay {
-    fn resume(mut self: Box<Self>, input: &ReactorResume, _: Option<&dyn Cancels>) -> ReactorExecutionStep {
+    fn resume(mut self: Box<Self>, input: &ReactorResume, _: &dyn Cancels) -> ReactorExecutionStep {
         self.answers.push(input.clone());
         self.step()
     }
@@ -361,7 +361,7 @@ impl SuspendedReactor for ReactionReplay {
 struct ReactorCode(&'static DeclaredReactor);
 
 impl CompiledReactorBundle for ReactorCode {
-    fn start(&self, request: ReactorStart, _: ReactionLimits, _: Option<&dyn Cancels>) -> ReactorExecutionStep {
+    fn start(&self, request: ReactorStart, _: ReactionLimits, _: &dyn Cancels) -> ReactorExecutionStep {
         if self.0.name() != request.name {
             return ReactorExecutionStep::Fault {
                 reason: ReactorFaultReason::UnknownReactor,

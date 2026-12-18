@@ -41,7 +41,7 @@ use crate::{
     ParentOf, Parented, Path, PathTo, ProtocolRef, Reachable, Receives, Recent, Resource, Seated, Stage, Table, Tie,
     Time, Unreadable, Untaken, Watchable, What, Within,
 };
-use crate::{Answer, Cancels, Job, JobId, Unrun};
+use crate::{Answer, Cancels, Job, JobId, Uncancellable, Unrun};
 #[cfg(feature = "std")]
 use crate::{Buffer, Pool, Stored};
 use crate::{Bytes, CompiledCode, Publisher, Unfit};
@@ -384,9 +384,9 @@ impl<'a, Me, F: Guard<Me>, M> Turn<'a, Me, F, M> {
     }
 
     /// Whether this turn's actor has been asked to stop: by its parent, through [`Doing::interrupt`], or by its
-    /// deadline, as the engine reads it (ADR-0072). A blocking turn reads it between pieces of its work and returns
-    /// early when it is set. Returning `Ok` keeps the actor for its next item, while past its deadline it ends whatever
-    /// it returns. Never set for a sync turn, which nothing interrupts.
+    /// deadline, as the engine reads it (ADR-0072). Both end the blocking actor and discard any late landing, while
+    /// fallible `BlockingTurn` resource operations fail fast with [`Cancelled`]; a tight CPU loop may also poll
+    /// `is_cancelled()` to free its crew thread sooner. Never set for a sync turn, which nothing interrupts.
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
         self.doing.cancel.is_some_and(Cancels::is_cancelled)
@@ -617,6 +617,7 @@ impl<Me, F: Guard<Me>, M> Doing<'_, Me, F, M> {
     ///
     /// [`KeepsNothing`](crate::KeepsNothing) in a guest's code, which keeps nothing it makes.
     pub fn keep<R: Resource>(&mut self, value: R) -> Result<Handle<R>, Fault> {
+        self.ensure_running()?;
         self.seat.keep(value)
     }
 
@@ -626,9 +627,10 @@ impl<Me, F: Guard<Me>, M> Doing<'_, Me, F, M> {
     ///
     /// # Errors
     ///
-    /// [`NotHeld`](crate::NotHeld) when this actor holds no resource of type `R` under the handle's ticket, and
-    /// [`KeepsNothing`](crate::KeepsNothing) in a guest's code.
+    /// [`Cancelled`] when this blocking turn has been interrupted, [`NotHeld`](crate::NotHeld) when this actor holds
+    /// no resource of type `R` under the handle's ticket, and [`KeepsNothing`](crate::KeepsNothing) in a guest's code.
     pub fn open<R: Resource>(&mut self, handle: &mut Handle<R>) -> Result<&mut R, Fault> {
+        self.ensure_running()?;
         self.seat.open(handle)
     }
 
@@ -641,6 +643,7 @@ impl<Me, F: Guard<Me>, M> Doing<'_, Me, F, M> {
     ///
     /// As [`Self::open`].
     pub fn resource<R: Resource>(&self, handle: &Handle<R>) -> Result<&R, Fault> {
+        self.ensure_running()?;
         self.seat.resource(handle)
     }
 
@@ -651,10 +654,12 @@ impl<Me, F: Guard<Me>, M> Doing<'_, Me, F, M> {
     ///
     /// # Errors
     ///
-    /// [`NotHeld`](crate::NotHeld) when this actor holds no resource of type `R` under the handle's ticket. A guest's
-    /// code holds no values, so its give is a claim its host holds it to when it hands the turn back, and a false one
-    /// fails the turn there with the same fault (ADR-0015).
+    /// [`Cancelled`] when this blocking turn has been interrupted, or [`NotHeld`](crate::NotHeld) when this actor
+    /// holds no resource of type `R` under the handle's ticket. A guest's code holds no values, so its give is a claim
+    /// its host holds it to when it hands the turn back, and a false one fails the turn there with the same fault
+    /// (ADR-0015).
     pub fn give<R: Resource>(&mut self, handle: Handle<R>) -> Result<Given<R>, Fault> {
+        self.ensure_running()?;
         self.seat.give(handle)
     }
 
@@ -663,10 +668,21 @@ impl<Me, F: Guard<Me>, M> Doing<'_, Me, F, M> {
     ///
     /// # Errors
     ///
-    /// [`NotHeld`](crate::NotHeld) when no resource of type `R` came under that ticket with the mail being handled,
-    /// or it was taken already. In a guest's code the take is a claim its host holds it to, as a give is.
+    /// [`Cancelled`] when this blocking turn has been interrupted, or [`NotHeld`](crate::NotHeld) when no resource of
+    /// type `R` came under that ticket with the mail being handled, or it was taken already. In a guest's code the
+    /// take is a claim its host holds it to, as a give is.
     pub fn take<R: Resource>(&mut self, given: Given<R>) -> Result<Handle<R>, Fault> {
+        self.ensure_running()?;
         self.seat.take_arrived(given, self.source)
+    }
+
+    /// Fails fast with [`Cancelled`] once this blocking turn's parent or deadline has asked it to stop (ADR-0072).
+    fn ensure_running(&self) -> Result<(), Fault> {
+        if self.cancel.is_some_and(Cancels::is_cancelled) {
+            return Err(Cancelled.into());
+        }
+
+        Ok(())
     }
 
     /// Closes this actor. Its closing turn runs in the next step.
@@ -1038,13 +1054,12 @@ impl<'a, Me, F: Guard<Me>> Doing<'a, Me, F, Blocking> {
         self.instances.guests().compile(self.seat.read(code))
     }
 
-    /// What asks this turn to stop, for code that runs where the turn's own reads of
-    /// [`is_cancelled`](Turn::is_cancelled) cannot reach, as a runtime of a host's own does: it registers the stop it
-    /// can make with [`Cancels::on_cancel`], which runs it once as the turn's parent or its deadline asks, at once when
-    /// either has already (ADR-0072). None where nothing stops the turn.
+    /// What asks this turn to stop, for runtimes that execute code apart from `Turn` (such as Wasmtime or WASI):
+    /// registers a one-shot stop hook via [`Cancels::on_cancel`], which fires as soon as the parent interrupts this
+    /// actor or its deadline expires, or immediately if already cancelled (ADR-0072).
     #[must_use]
-    pub const fn cancel_hook(&self) -> Option<&'a dyn Cancels> {
-        self.cancel
+    pub fn cancel_hook(&self) -> &'a dyn Cancels {
+        self.cancel.unwrap_or(&Uncancellable)
     }
 
     /// The engine's own buffer of the blob `blob` refers to, shared rather than borrowed, for code that hands the bytes

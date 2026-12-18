@@ -136,7 +136,7 @@ impl Replay {
 }
 
 impl Suspended for Replay {
-    fn resume(mut self: Box<Self>, input: ResumeInput, _: Option<&dyn Cancels>) -> ExecutionStep {
+    fn resume(mut self: Box<Self>, input: ResumeInput, _: &dyn Cancels) -> ExecutionStep {
         self.answers.push(input);
         self.step()
     }
@@ -146,7 +146,7 @@ impl Suspended for Replay {
 struct Programs;
 
 impl CompiledProgramBundle for Programs {
-    fn start(&self, request: StartRequest, _: ExecutionLimits, _: Option<&dyn Cancels>) -> ExecutionStep {
+    fn start(&self, request: StartRequest, _: ExecutionLimits, _: &dyn Cancels) -> ExecutionStep {
         let Some(&declared) = PROGRAMS.iter().find(|declared| declared.name() == request.name) else {
             return ExecutionStep::Fault { reason: FaultReason::UnknownProgram, detail: text!("no such program") };
         };

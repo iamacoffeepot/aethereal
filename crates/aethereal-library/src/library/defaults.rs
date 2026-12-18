@@ -108,7 +108,6 @@ impl Library {
                 return self.enqueue_defaults(queued, turn);
             }
             Answered::Yes(CodeCompiled::Unfit { why }) => format!("is no module this engine runs: {why:?}"),
-            Answered::Yes(CodeCompiled::Stopped) => String::from("was not compiled, its compiler stopped"),
             Answered::No(why) => format!("could not be compiled: {why:?}"),
         };
         let Defaulting::Compiling { active, queued } = mem::replace(&mut self.defaulting, Defaulting::Idle) else {
