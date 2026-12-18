@@ -34,15 +34,21 @@ extern crate alloc;
 extern crate std;
 
 mod contract;
+#[cfg(feature = "mail")]
+mod depths;
 mod event;
 mod exchange;
 mod fold;
 pub mod guest;
 #[cfg(feature = "host")]
 mod host;
+#[cfg(feature = "mail")]
+mod mail;
 mod manifest;
 mod name;
 mod reactor;
+#[cfg(feature = "mail")]
+mod reactors;
 #[cfg(test)]
 mod samples;
 pub mod section;
@@ -66,19 +72,21 @@ pub use fold::{Cursors, FoldError};
 #[cfg(feature = "host")]
 pub use host::{
     Advance, Appending, Asking, AskingView, CompileReactorBundle, CompileViewBundle, CompiledReactorBundle,
-    CompiledViewBundle, Compiling, CompilingView, Deploy, DescribeReactorBundle, DescribeViewBundle, Fetching,
-    FetchingView, FoldEntries, FoldingView, Heading, InPlaceReactionStep, LiveFold, LiveQuery, LiveSnapshot, LiveView,
-    LoadViewSnapshot, LoadingViewSnapshot, OpenView, OpenedView, OpeningView, Outcome, PagingLog, PagingView,
-    QueryBatch, QueryView, QueryingView, Reaction, ReactionConfig, ReactionFinished, ReactionLimits, ReactorBounds,
-    ReactorBundleCode, ReactorBundleCompiled, ReactorBundleCompiler, ReactorBundleCompilerConfig,
-    ReactorBundleDescribed, ReactorCompiler, ReactorConfig, ReactorExecutionStep, ReactorExecutor, ReactorNeed,
-    ReactorSettings, Reactors, ReadingBatch, ResumeArtifacts, Retire, SaveViewSnapshot, SavingViewSnapshot,
-    SnapshotLoading, SnapshotSaving, SnapshottingView, StartReaction, StoredViewSnapshot, SuspendedReaction,
-    SuspendedReactor, Swap, TakeSnapshot, Unfit, Unfolded, Unheaded, Unput, ViewBundleCode, ViewBundleCompiled,
-    ViewBundleCompiler, ViewBundleCompilerConfig, ViewBundleDescribed, ViewCompiler, ViewConfig, ViewExecutor,
-    ViewFailed, ViewFaulted, ViewInstance, ViewLimits, ViewQueried, ViewReached, ViewRunner, ViewRunnerConfig,
-    ViewSnapshotLoaded, ViewSnapshotSaved, ViewSnapshotStore, ViewSnapshots, ViewSwapped, ViewWarmed, ViewWorker,
+    CompiledViewBundle, Compiling, CompilingView, Deploy, Fetching, FetchingView, FoldEntries, FoldingView, Heading,
+    InPlaceReactionStep, LiveFold, LiveQuery, LiveSnapshot, LiveView, LoadViewSnapshot, LoadingViewSnapshot, OpenView,
+    OpenedView, OpeningView, PagingLog, PagingView, QueryBatch, QueryingView, Reaction, ReactionConfig,
+    ReactionFinished, ReactionLimits, ReactorBundleCode, ReactorBundleCompiled, ReactorBundleCompiler,
+    ReactorBundleCompilerConfig, ReactorCompiler, ReactorExecutionStep, ReactorExecutor, ReactorNeed, ReactorSettings,
+    ReadingBatch, ResumeArtifacts, Retire, SaveViewSnapshot, SavingViewSnapshot, SnapshotLoading, SnapshotSaving,
+    SnapshottingView, StartReaction, StoredViewSnapshot, SuspendedReaction, SuspendedReactor, Swap, TakeSnapshot,
+    Unfit, Unfolded, Unheaded, Unput, ViewBundleCode, ViewBundleCompiled, ViewBundleCompiler, ViewBundleCompilerConfig,
+    ViewCompiler, ViewExecutor, ViewFailed, ViewFaulted, ViewInstance, ViewLimits, ViewReached, ViewRunner,
+    ViewRunnerConfig, ViewSnapshotLoaded, ViewSnapshotSaved, ViewSnapshotStore, ViewSwapped, ViewWarmed, ViewWorker,
     ViewWorkerConfig, WorkerFold, WorkerOpened, WorkerQueried, WorkerQueryOutcome, WorkerSnapshot, entry_fingerprint,
+};
+#[cfg(feature = "mail")]
+pub use mail::{
+    DescribeReactorBundle, DescribeViewBundle, QueryView, ReactorBundleDescribed, ViewBundleDescribed, ViewQueried,
 };
 pub use manifest::{
     ManifestError, REACTOR_SECTION_NAME, ReactorBundleManifest, ReactorManifest, VIEW_SECTION_NAME, ViewBundleManifest,
@@ -86,6 +94,8 @@ pub use manifest::{
 };
 pub use name::{NameError, ReactorName, ViewName};
 pub use reactor::{Queries, QueryError, Reactor, ReactorEnv, ReactorRun, Requests};
+#[cfg(feature = "mail")]
+pub use reactors::{Outcome, ReactorBounds, ReactorConfig, Reactors, ViewConfig, ViewSnapshots};
 pub use section::reactor::DeclaredReactor;
 pub use section::view::DeclaredView;
 pub use set::{

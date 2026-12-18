@@ -21,7 +21,6 @@ pub const SIDEBAR_WIDTH_PIXELS: f32 = 368.0;
 pub const QUEUE_PANE_WIDTH_PIXELS: f32 = 320.0;
 /// Logical pixel width of the expanded Studio Drawer when reviewing patches or inspecting files.
 pub const QUEUE_PANE_EXPANDED_WIDTH_PIXELS: f32 = 560.0;
-#[cfg(test)]
 pub const EXPANDED_DOCK_WIDTH_PIXELS: f32 = SIDEBAR_WIDTH_PIXELS + QUEUE_PANE_WIDTH_PIXELS;
 /// Logical pixel width of the iconic floating Bloomery composer card and chat column on Void.
 pub const VOID_CARD_WIDTH_PIXELS: f32 = 580.0;
@@ -850,7 +849,7 @@ aethereal_ui::style! {
     }
 
     /// Primary shell: full-height resizable docked Studio Rail on project stages, or full-viewport floating Void canvas
-    /// supporting centered opening and 6-anchor drag snapping via [`GripHandle`](super::canvas::GripHandle).
+    /// supporting centered opening and 6-anchor drag snapping via `GripHandle`.
     pub rail_or_void_shell(
         theme: WorkbenchTheme,
         left_pixels: f32,
@@ -2338,7 +2337,7 @@ aethereal_ui::style! {
         shrink: 0.0,
     }
 
-    /// Top rim row inside the floating Void card holding the restored 3-dot [`GripHandle`](super::canvas::GripHandle).
+    /// Top rim row inside the floating Void card holding the restored 3-dot `GripHandle`.
     pub card_rim {
         width: Length::Share(1.0),
         height: Length::Pixels(14.0),

@@ -10,10 +10,10 @@ use super::executor::{ViewBundleCode, ViewCompiler};
 use super::mail::{
     Advance, Deploy, QueryView, Retire, Swap, ViewFaulted, ViewQueried, ViewReached, ViewSwapped, ViewWarmed,
 };
-use super::root::Reactors;
 use super::settings::ViewConfig;
 use super::snapshot::{ViewSnapshotLoaded, ViewSnapshotSaved};
 use crate::host::{cut, put_text};
+use crate::reactors::Reactors;
 use crate::{Subscription, ViewFaultReason, ViewName, ViewRef};
 use aethereal_actor::guard::Parent;
 use aethereal_actor::{

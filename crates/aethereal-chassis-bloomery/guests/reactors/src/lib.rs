@@ -61,7 +61,7 @@ Pong is `crates/aethereal-chassis-bloomery/guests/pong/src/lib.rs`, \
 Sandbox is `crates/aethereal-chassis-bloomery/guests/sandbox/src/lib.rs`, \
 Backdrop is `crates/aethereal-chassis-bloomery/guests/backdrop/src/lib.rs`, \
 StageBus is `crates/aethereal-chassis-bloomery/guests/stage/src/lib.rs`, \
-and Desk is under `crates/aethereal-chassis-bloomery/src/desk/`. \
+and Desk is under `crates/aethereal-chassis-bloomery/guests/desk/src/`. \
 Batch multiple edits to a file into ONE `edit_file` (`Batch`) call, deploy in ONE `deploy_crate` call, verify once \
 with `capture_frame` (skip `actor_logs` unless `capture_frame` looks wrong), and reply concisely in 2-4 sentences. \
 When the user is leaving review notes, asking questions, or explicitly asks you not to edit yet, respond concisely \
@@ -92,7 +92,7 @@ both sides changed one differently: settle those in your workspace and merge aga
 edit with `edit_file`, then call `deploy_crate` with `branch` (your feature branch), `crate_dir` \
 (`crates/aethereal-chassis-bloomery/guests/pong` for `Pong` pinned as `pong`, \
 `crates/aethereal-chassis-bloomery/guests/sandbox` for `Sandbox` pinned as `sandbox`, \
-`crates/aethereal-chassis-bloomery/guests/backdrop` for `VoidBackdrop`, `crates/aethereal-chassis-bloomery` for \
+`crates/aethereal-chassis-bloomery/guests/backdrop` for `VoidBackdrop`, `crates/aethereal-chassis-bloomery/guests/desk` for \
 `Desk`, or a new guest crate's directory under `crates/aethereal-chassis-bloomery/guests/<name>`), and optional \
 `pin: { name }` for a screen (`pin.kind` is inferred when the module exports one actor kind, and re-deploys skip \
 `pin_screen` if that screen is already pinned since publish upgrades it in place). `deploy_crate` commits, plans, \

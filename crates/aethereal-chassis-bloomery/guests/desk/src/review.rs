@@ -319,7 +319,7 @@ pub fn build_sabi_attention_report(patch: &QueuedPatch) -> SabiAttentionReport {
     let mut next_idx: u64 = 1;
 
     if patch.merge_status == MergeStatus::Overlaps {
-        let region = files.first().map_or_else(|| Str::from_static("guests/pong/src/lib.rs"), |f| f.path.clone());
+        let region = files.first().map_or_else(|| Str::from_static("workspace"), |f| f.path.clone());
         frames.push(SabiAttentionFrameRow {
             index: next_idx,
             salience: 86,
@@ -464,7 +464,7 @@ fn fallback_file_path(patch: &QueuedPatch) -> Str {
     {
         Str::copy_str(first_token)
     } else {
-        Str::from_static("guests/pong/src/lib.rs")
+        Str::from_static("patch.rs")
     }
 }
 

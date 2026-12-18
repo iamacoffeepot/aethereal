@@ -8,9 +8,12 @@ description = "Views and reactors: shared projections folded from the journal an
 
 [features]
 default = ["host"]
+# What an actor guest needs to address `Reactors` (`QueryView`, `DescribeViewBundle`, `DescribeReactorBundle`) as a
+# marker without linking the host-side view/reactor runtime (ADR-0006, ADR-0065).
+mail = ["dep:aethereal-actor", "aethereal-bloomery-journal/actor"]
 # The host's side: the executors its host serves, the root that deploys views and reactors and runs them over the
 # journal, and the actor beneath it that keeps each view (ADR-0065, §6).
-host = ["dep:aethereal-actor", "aethereal-bloomery-journal/actor"]
+host = ["mail"]
 # What a view's or a reactor's module runs on inside its instance: the view or reaction its exports drive, kept between
 # their calls. A view or reactor crate built for WebAssembly turns it on (ADR-0065).
 guest = []

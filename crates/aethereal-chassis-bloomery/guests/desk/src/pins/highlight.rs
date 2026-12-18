@@ -1,7 +1,7 @@
 //! [`TargetHighlight`]: what marks the elements the composer's pins name, as a browser's inspector marks the target of
 //! an anchor: a faint tint over each, inside a crisp outline.
 
-use crate::desk::canvas::INKS;
+use crate::canvas::INKS;
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::text::Colour;
 use aethereal_ui::{Arrange, Draws, Laid, Quad, Raising, Sample, Stateless, Style, Widget};

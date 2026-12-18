@@ -109,6 +109,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "aethereal-bloomery-desk"
+version = "0.1.0"
+dependencies = [
+ "aethereal-acp",
+ "aethereal-actor",
+ "aethereal-bloomery-acp",
+ "aethereal-bloomery-backdrop",
+ "aethereal-bloomery-journal",
+ "aethereal-bloomery-llm",
+ "aethereal-bloomery-program",
+ "aethereal-bloomery-reactor",
+ "aethereal-bloomery-stage",
+ "aethereal-bloomery-tree",
+ "aethereal-bloomery-views",
+ "aethereal-data",
+ "aethereal-guest-build",
+ "aethereal-lattice",
+ "aethereal-math",
+ "aethereal-render",
+ "aethereal-tools",
+ "aethereal-ui",
+ "aethereal-window",
+]
+
+[[package]]
 name = "aethereal-bloomery-effects"
 version = "0.1.0"
 dependencies = [
@@ -288,6 +313,7 @@ dependencies = [
  "aethereal-bloomery-acp",
  "aethereal-bloomery-backdrop",
  "aethereal-bloomery-build",
+ "aethereal-bloomery-desk",
  "aethereal-bloomery-effects",
  "aethereal-bloomery-journal",
  "aethereal-bloomery-llm",

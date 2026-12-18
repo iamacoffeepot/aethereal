@@ -1,10 +1,10 @@
 //! Bloomery's void and desk run in a stepped test harness (ADR-0036): native state/layout tests via a small test host,
 //! plus a real Wasmtime test proving `CorkBoard<(VoidBackdrop, Desk)>` auto-pins both bundled default guests.
 
-use crate::desk::DeskNode;
 use crate::{Desk, StageBus, VoidBackdrop};
 use aethereal_actor::Requests;
 use aethereal_actor::{ActorRef, Beginning, Fault, Prepare, Render, Services, Tick, Turn, actor, child, path};
+use aethereal_bloomery_desk::DeskNode;
 use aethereal_data::Plain;
 use aethereal_data::{ActorPath, Bound, Kind, PathSegment, text};
 use aethereal_lattice::palette::{Opacity, Palette, Surface, Theme};

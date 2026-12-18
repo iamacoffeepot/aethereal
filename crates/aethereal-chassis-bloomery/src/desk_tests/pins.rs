@@ -2,12 +2,12 @@
 //! composer, its highlight following the element as the conversation scrolls, and let go as the token is deleted or
 //! the draft is sent.
 
-use super::Anchor;
-use crate::desk::stress_tests::click_node;
-use crate::desk::{ChatRole, DeskNode};
+use super::stress::click_node;
 use crate::tests::{Bench, desk_of, desk_path, program_gpu, run, window_of};
 use aethereal_acp::protocol::SessionUpdate;
 use aethereal_bloomery_acp::{AcpStreamEvent, StreamEvent};
+use aethereal_bloomery_desk::pins::{Anchor, shown};
+use aethereal_bloomery_desk::{ChatRole, DeskNode};
 use aethereal_bloomery_views::PinTarget;
 use aethereal_data::{Str, text};
 use aethereal_math::{Rect2, Vec2};
@@ -63,7 +63,7 @@ fn bubble(message: u64) -> KeyPath {
 fn shown_bubble(harness: &mut Harness<Bench>, message: u64) -> Result<Option<Rect2>, Unheard> {
     let desk = desk_of(harness)?;
 
-    Ok(harness.state(desk)?.ui.laid(&bubble(message)).and_then(super::shown))
+    Ok(harness.state(desk)?.ui.laid(&bubble(message)).and_then(shown))
 }
 
 /// The user messages' numbers, oldest first.
@@ -110,7 +110,7 @@ fn inspect_bubble(harness: &mut Harness<Bench>, message: u64) -> Result<Rect2, U
 fn shown_node(harness: &mut Harness<Bench>, path: &KeyPath) -> Result<Option<Rect2>, Unheard> {
     let desk = desk_of(harness)?;
 
-    Ok(harness.state(desk)?.ui.laid(path).and_then(super::shown))
+    Ok(harness.state(desk)?.ui.laid(path).and_then(shown))
 }
 
 /// How far one notch of the wheel turns in these tests, in pixels: less than a bubble and its gap, so a bubble one
@@ -191,7 +191,7 @@ fn an_inspected_bubble_puts_its_short_token_in_the_draft_and_what_it_is_in_the_p
         Rect2 { min: picked.min / scale, max: picked.max / scale },
         "pin captures exact GPU-picked bounds at pick time"
     );
-    let Some(laid_pinned) = state.ui.laid(pinned_path).and_then(super::shown) else {
+    let Some(laid_pinned) = state.ui.laid(pinned_path).and_then(shown) else {
         return Err(Unheard::Program(String::from("pinned node is not laid out")));
     };
     assert_eq!(

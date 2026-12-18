@@ -42,18 +42,19 @@ pub struct DeskDescribeEntry {
 
 /// Ephemeral runtime state for universal GPU-picking X-ray on [`Desk`].
 #[derive(Debug, Default)]
-pub(super) struct XrayRuntime {
-    pub(super) in_flight: bool,
-    pub(super) pending_cursor: Option<Vec2>,
-    pub(super) pending_pick: Option<Vec2>,
-    pub(super) hovered: Option<HoveredInspect>,
-    pub(super) hovered_at: Option<Vec2>,
-    pub(super) generation: u64,
+pub struct XrayRuntime {
+    pub in_flight: bool,
+    pub pending_cursor: Option<Vec2>,
+    pub pending_pick: Option<Vec2>,
+    pub hovered: Option<HoveredInspect>,
+    pub hovered_at: Option<Vec2>,
+    pub generation: u64,
 }
 
 impl Desk {
-    /// Current GPU-picked hover target for [`InspectOverlay`](super::canvas::InspectOverlay).
-    pub(super) fn hovered_inspect(&self) -> Option<HoveredInspect> {
+    /// Current GPU-picked hover target for `InspectOverlay`.
+    #[must_use]
+    pub fn hovered_inspect(&self) -> Option<HoveredInspect> {
         if !self.is_inspect() {
             return None;
         }
@@ -61,7 +62,7 @@ impl Desk {
     }
 
     /// Clears live X-ray hover and pending pick state (called on pointer leave or exiting inspect mode).
-    pub(super) fn xray_leave(&mut self) {
+    pub fn xray_leave(&mut self) {
         self.xray.generation = self.xray.generation.wrapping_add(1);
         self.xray.hovered = None;
         self.xray.hovered_at = None;
@@ -70,7 +71,7 @@ impl Desk {
     }
 
     /// Schedules a rate-limited GPU `InspectPixel` probe at logical coordinate `at`.
-    pub(super) fn xray_hover(&mut self, at: Vec2, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn xray_hover(&mut self, at: Vec2, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if !self.is_inspect() {
             return Ok(());
         }
@@ -82,7 +83,7 @@ impl Desk {
     }
 
     /// Pins the GPU-picked actor/element under logical coordinate `at`.
-    pub(super) fn xray_pick(&mut self, at: Vec2, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn xray_pick(&mut self, at: Vec2, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let reusable = self.xray.hovered_at.is_some_and(|prev| (prev - at).length() <= 3.0);
         if reusable && let Some(hovered) = self.xray.hovered.clone() {
             self.commit_xray_pick(at, &hovered, turn)?;
@@ -116,7 +117,7 @@ impl Desk {
     }
 
     /// Handles the GPU picking stack returned by `Renderer::InspectPixel`.
-    pub(super) fn handle_inspected_pixel(
+    pub fn handle_inspected_pixel(
         &mut self,
         answered: &Answered<Inspected>,
         ctx: DeskInspectPixel,
@@ -178,7 +179,7 @@ impl Desk {
     }
 
     /// Refines a remote `Screen` or scene actor hover target once its `EntryDescriber::DescribeEntry` answers.
-    pub(super) fn handle_described_entry(
+    pub fn handle_described_entry(
         &mut self,
         answered: &Answered<EntryDescribed>,
         ctx: &DeskDescribeEntry,
@@ -256,7 +257,7 @@ impl Desk {
 }
 
 /// Builds a [`HoveredInspect`] from a bare GPU [`InspectHit`] (works for any 2D/3D game, world, or backdrop actor).
-pub(super) fn build_actor_hover(hit: &InspectHit, layer_count: u32) -> HoveredInspect {
+pub fn build_actor_hover(hit: &InspectHit, layer_count: u32) -> HoveredInspect {
     let short = short_actor_segment(&hit.actor);
     let glyph = Str::from_static(pass_badge(hit.pass_label.as_str()));
     let chip = clamp_chip_label(&format!("{short}#{}", hit.entry), 24);
@@ -276,7 +277,7 @@ pub(super) fn build_actor_hover(hit: &InspectHit, layer_count: u32) -> HoveredIn
 }
 
 /// Builds a [`HoveredInspect`] by combining a GPU [`InspectHit`] with an actor's [`EntryDescribed`] answer.
-pub(super) fn build_described_hover(hit: &InspectHit, described: &EntryDescribed, layer_count: u32) -> HoveredInspect {
+pub fn build_described_hover(hit: &InspectHit, described: &EntryDescribed, layer_count: u32) -> HoveredInspect {
     match described {
         EntryDescribed::Element(el) => build_element_hover(hit, el, layer_count),
         EntryDescribed::Child { path, rect } => {
@@ -341,7 +342,7 @@ fn shift_rect(rect: Rect2, origin: Vec2) -> Rect2 {
 }
 
 /// Parses a `KeyPath::format_str()` string (e.g. `"0/2/#7/1"`) back into a [`KeyPath`].
-pub(super) fn parse_key_path(raw: &str) -> Option<KeyPath> {
+pub fn parse_key_path(raw: &str) -> Option<KeyPath> {
     if raw.is_empty() {
         return None;
     }
@@ -359,7 +360,7 @@ pub(super) fn parse_key_path(raw: &str) -> Option<KeyPath> {
 }
 
 /// Extracts the final short identifier segment of an [`ActorPath`] (e.g. `aether.ui.cork_board/bloomery.pong` -> `pong`).
-pub(super) fn short_actor_segment(actor: &ActorPath) -> &str {
+pub fn short_actor_segment(actor: &ActorPath) -> &str {
     let tail = actor.as_str().rsplit('/').next().unwrap_or(actor.as_str());
     tail.rsplit('.').next().unwrap_or(tail)
 }
@@ -404,10 +405,10 @@ fn sanitize_slug(raw: &str) -> String {
     }
 }
 
-#[cfg(test)]
 impl Desk {
     /// Finds the first draw-list entry in `self.ui` whose `describe_entry` matches `target_path`.
-    pub(super) fn find_entry_for_path(&self, target_path: &KeyPath) -> Option<u32> {
+    #[must_use]
+    pub fn find_entry_for_path(&self, target_path: &KeyPath) -> Option<u32> {
         let formatted = target_path.format_str();
         for entry in 0_u32..4096 {
             match self.ui.describe_entry(entry) {

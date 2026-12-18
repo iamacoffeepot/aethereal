@@ -3,7 +3,7 @@
 //! group's calls still run is its [`Burst`], which keeps when it settled so its header says how long it worked; whether
 //! its list shows is its [`Fold`]: following the burst (open while it runs, closed once it settles) until the person
 //! toggles it, and following again each time the group settles. Each call keeps what the agent reported of it, which
-//! its row says in a person's words ([`label`]) and its tooltip as the agent sent it.
+//! its row says in a person's words (`label`) and its tooltip as the agent sent it.
 
 mod label;
 
@@ -116,7 +116,7 @@ impl ToolCall {
         }
     }
 
-    /// What its row says of it, in a person's words ([`label::describe`]).
+    /// What its row says of it, in a person's words (`label::describe`).
     #[must_use]
     pub fn label(&self) -> Str {
         label::describe(&self.name, &self.title, &self.target, self.status)

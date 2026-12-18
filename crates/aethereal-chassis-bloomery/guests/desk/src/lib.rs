@@ -5,19 +5,19 @@
 //! Well Code Review (`Diff | Live Preview`) & Ephemeral Project Demo Lenses, while Void renders a pure draggable
 //! floating card over the live themed GPU Sumi/Washi Void with a quiet top-right Studio capsule.
 
+#![forbid(unsafe_code)]
+
 mod canvas;
 mod live;
-mod marks;
-mod pins;
+pub mod marks;
+pub mod pins;
 mod review;
 mod state;
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod stress_tests;
-mod styles;
-mod syntax;
+pub mod styles;
+pub mod syntax;
 mod thinking;
 mod thread;
-mod tool_group;
+pub mod tool_group;
 mod view;
 mod xray;
 
@@ -68,9 +68,6 @@ use aethereal_window::{
 use core::fmt::Write as _;
 use core::mem;
 use core::time::Duration;
-
-#[cfg(all(test, not(target_arch = "wasm32")))]
-mod tests;
 
 /// Bit tag encoding a pin chip id inside [`AttachmentChipItem::id`].
 const PIN_CHIP_TAG: u64 = 1 << 48;
@@ -726,20 +723,20 @@ struct RuntimeSync {
 #[kind(name = "bloomery.desk")]
 #[allow(clippy::struct_excessive_bools, reason = "independent workspace toggle flags on the Desk actor")]
 pub struct Desk {
-    pub(crate) ui: Screen,
-    theme: WorkbenchTheme,
-    rail_side: RailSide,
-    stage_menu_open: bool,
-    prefs_menu_open: bool,
+    pub ui: Screen,
+    pub theme: WorkbenchTheme,
+    pub rail_side: RailSide,
+    pub stage_menu_open: bool,
+    pub prefs_menu_open: bool,
     effort_menu_open: bool,
     add_project_menu_open: bool,
     add_lens_menu_open: bool,
-    queue_open: bool,
-    drawer_tab: DrawerTab,
-    drawer_expanded: bool,
+    pub queue_open: bool,
+    pub drawer_tab: DrawerTab,
+    pub drawer_expanded: bool,
     drawer_width: f32,
     sidebar_width: f32,
-    ui_scale_percent: u16,
+    pub ui_scale_percent: u16,
     collapsed_review_files: Vec<Str>,
     pending_step_frames: u32,
     pending_step_stage: Option<Str>,
@@ -750,34 +747,34 @@ pub struct Desk {
     file_open_lines: Vec<Str>,
     file_markdown_rendered: bool,
     file_status: Str,
-    effort: EffortLevel,
-    anchor: DockAnchor,
+    pub effort: EffortLevel,
+    pub anchor: DockAnchor,
     open_review_patch_id: Option<u64>,
-    open_demo_lenses: Vec<EphemeralDemoLens>,
+    pub open_demo_lenses: Vec<EphemeralDemoLens>,
     closed_demo_lenses: Vec<EphemeralDemoLens>,
     next_demo_lens_id: u64,
-    active_lens: StageLens,
-    expanded_worker_id: Option<u64>,
+    pub active_lens: StageLens,
+    pub expanded_worker_id: Option<u64>,
     expanded_patch_id: Option<u64>,
     stage_rect_synced: bool,
     last_stage_rect: Option<StageRect>,
-    state: DeskState,
-    now_nanos: u64,
+    pub state: DeskState,
+    pub now_nanos: u64,
     wall_now_secs: u64,
-    tool: ToolMode,
+    pub tool: ToolMode,
     ink: u8,
     strokes: Vec<Stroke>,
     undone_strokes: Vec<Stroke>,
     preview: Option<Stroke>,
-    pins: Vec<HeldPin>,
-    recording: RecordingSession,
+    pub pins: Vec<HeldPin>,
+    pub recording: RecordingSession,
     recordings: Vec<RecordedSequence>,
     next_recording_id: u64,
     pinned_as: Option<Str>,
     next_pin: u32,
-    sent_attachments: Str,
+    pub sent_attachments: Str,
     markdown_raw: bool,
-    thread: Thread,
+    pub thread: Thread,
     draft_doc: Document,
     chat_open: bool,
     drag_pos: Option<Vec2>,
@@ -787,13 +784,13 @@ pub struct Desk {
     xray: Ephemeral<XrayRuntime>,
     void_drawer_pos: Option<Vec2>,
     void_drawer_drag_offset: Option<Vec2>,
-    window: Option<WindowId>,
+    pub window: Option<WindowId>,
     window_mode: Mode,
     window_focused: bool,
-    id: DeskId,
+    pub id: DeskId,
     link: DeskLink,
-    stage_hub: StageHubSnapshot,
-    queued_messages: Vec<QueuedMessage>,
+    pub stage_hub: StageHubSnapshot,
+    pub queued_messages: Vec<QueuedMessage>,
     next_queued_message_id: u64,
 }
 
@@ -1255,7 +1252,7 @@ impl Desk {
     }
 
     /// Recomputes cached Files-tab syntax-highlighted lines and Markdown blocks whenever the open file or theme changes.
-    pub(super) fn refresh_file_view_cache(&mut self) {
+    pub(crate) fn refresh_file_view_cache(&mut self) {
         let lang = self.file_open_path.as_deref().map_or(syntax::Language::Plain, syntax::Language::from_path);
         self.drawer_cache.file_line_items = self
             .file_open_lines
@@ -1278,7 +1275,7 @@ impl Desk {
 
     /// Recomputes cached Review-tab summary Markdown blocks and collapsible diff rows whenever the active patch,
     /// collapsed file set, or stage hub snapshot changes.
-    pub(super) fn refresh_review_view_cache(&mut self) {
+    pub(crate) fn refresh_review_view_cache(&mut self) {
         let md = self.open_review_patch().map_or_else(Str::empty, review::build_review_markdown_summary);
         self.drawer_cache.review_markdown_blocks = if md.is_empty() {
             Blocks::default()
@@ -1711,7 +1708,7 @@ impl Desk {
         }
     }
 
-    pub(super) fn active_stage_id(&self) -> Option<&str> {
+    pub(crate) fn active_stage_id(&self) -> Option<&str> {
         self.stage_hub.active_stage.as_deref()
     }
 
@@ -1720,7 +1717,8 @@ impl Desk {
         self.stage_hub.stages.iter().find(|item| item.id.as_str() == active)
     }
 
-    pub(super) fn active_stage_tick(&self) -> u64 {
+    #[must_use]
+    pub fn active_stage_tick(&self) -> u64 {
         self.active_stage_state().map_or(0, |state| state.tick)
     }
 
@@ -1728,7 +1726,8 @@ impl Desk {
         self.active_stage_state().map_or("", |state| state.summary.as_str())
     }
 
-    fn active_stage_is_blank(&self) -> bool {
+    #[must_use]
+    pub fn active_stage_is_blank(&self) -> bool {
         self.active_stage_state().is_some_and(|state| state.is_blank)
     }
 
@@ -1744,7 +1743,8 @@ impl Desk {
         self.stage_hub.active_stage.is_some() && !self.active_stage_is_blank()
     }
 
-    fn is_on_void(&self) -> bool {
+    #[must_use]
+    pub fn is_on_void(&self) -> bool {
         self.stage_hub.active_stage.is_none()
     }
 
@@ -1773,11 +1773,13 @@ impl Desk {
         self.blank_stage_rect().height
     }
 
-    fn inspect_stage_id(&self) -> Str {
+    #[must_use]
+    pub fn inspect_stage_id(&self) -> Str {
         self.stage_hub.active_stage.clone().unwrap_or_else(|| Str::from_static("void"))
     }
 
-    fn active_stage_paused(&self) -> bool {
+    #[must_use]
+    pub fn active_stage_paused(&self) -> bool {
         self.active_stage_state().is_some_and(|state| state.paused)
     }
 
@@ -1883,7 +1885,8 @@ impl Desk {
         styles::chrome(self.theme).accent_border
     }
 
-    fn active_stage_title(&self) -> String {
+    #[must_use]
+    pub fn active_stage_title(&self) -> String {
         self.active_stage_id().map_or_else(|| String::from("Void"), |id| stage_display_name(id, &self.stage_hub.stages))
     }
 
@@ -2164,11 +2167,13 @@ impl Desk {
         marks::drawer_panel()
     }
 
-    fn show_queue_count_badge(&self) -> bool {
+    #[must_use]
+    pub fn show_queue_count_badge(&self) -> bool {
         !self.stage_hub.workers.is_empty() || !self.stage_hub.patches.is_empty()
     }
 
-    fn queue_count_badge_text(&self) -> Str {
+    #[must_use]
+    pub fn queue_count_badge_text(&self) -> Str {
         let total = self.stage_hub.workers.len() + self.stage_hub.patches.len();
         text!("{total}")
     }
@@ -2177,7 +2182,8 @@ impl Desk {
         self.drawer_cache.review_markdown_blocks.clone()
     }
 
-    fn review_collapsible_rows(&self) -> Vec<review::ReviewDiffRow> {
+    #[must_use]
+    pub fn review_collapsible_rows(&self) -> Vec<review::ReviewDiffRow> {
         self.drawer_cache.review_collapsible_rows.clone()
     }
 
@@ -2189,7 +2195,8 @@ impl Desk {
         self.review_sabi_cost_report().map_or_else(Str::empty, |r| r.headline)
     }
 
-    fn review_sabi_cost_functions(&self) -> Vec<review::SabiCostFnRow> {
+    #[must_use]
+    pub fn review_sabi_cost_functions(&self) -> Vec<review::SabiCostFnRow> {
         self.review_sabi_cost_report().map_or_else(Vec::new, |r| r.functions)
     }
 
@@ -2201,7 +2208,8 @@ impl Desk {
         self.review_sabi_attention_report().map_or_else(Str::empty, |r| r.headline)
     }
 
-    fn review_sabi_attention_frames(&self) -> Vec<review::SabiAttentionFrameRow> {
+    #[must_use]
+    pub fn review_sabi_attention_frames(&self) -> Vec<review::SabiAttentionFrameRow> {
         self.review_sabi_attention_report().map_or_else(Vec::new, |r| r.frames)
     }
 
@@ -2235,7 +2243,8 @@ impl Desk {
         self.stage_hub.patches.iter().find(|patch| patch.previewing)
     }
 
-    fn has_previewing_patch(&self) -> bool {
+    #[must_use]
+    pub fn has_previewing_patch(&self) -> bool {
         self.previewing_patch().is_some()
     }
 
@@ -2325,7 +2334,8 @@ impl Desk {
         format_activity_counts(workers, patches)
     }
 
-    fn card_width(&self) -> f32 {
+    #[must_use]
+    pub fn card_width(&self) -> f32 {
         if self.is_on_void() {
             styles::VOID_CARD_WIDTH_PIXELS
         } else {
@@ -2341,7 +2351,8 @@ impl Desk {
         self.state.has_draft() || self.has_attachments()
     }
 
-    fn show_stop_button(&self) -> bool {
+    #[must_use]
+    pub fn show_stop_button(&self) -> bool {
         self.state.waits() && !self.ready_to_send()
     }
 
@@ -2349,7 +2360,8 @@ impl Desk {
         !self.show_stop_button()
     }
 
-    fn submit_tooltip(&self) -> &'static str {
+    #[must_use]
+    pub fn submit_tooltip(&self) -> &'static str {
         if self.show_stop_button() {
             "Stop active agent turn (Enter)"
         } else if self.is_waiting() {
@@ -2363,7 +2375,8 @@ impl Desk {
         !self.queued_messages.is_empty()
     }
 
-    fn queued_message_items(&self) -> Vec<QueuedMessageItem> {
+    #[must_use]
+    pub fn queued_message_items(&self) -> Vec<QueuedMessageItem> {
         self.queued_messages
             .iter()
             .enumerate()
@@ -2390,7 +2403,8 @@ impl Desk {
         !self.strokes.is_empty()
     }
 
-    fn attachment_chips(&self) -> Vec<AttachmentChipItem> {
+    #[must_use]
+    pub fn attachment_chips(&self) -> Vec<AttachmentChipItem> {
         let mut chips = Vec::with_capacity(self.pins.len() + self.strokes.len() + self.recordings.len());
         for held in &self.pins {
             let (title, detail) = pin_chip_preview(held);
@@ -2435,7 +2449,7 @@ impl Desk {
         chips
     }
 
-    pub(super) fn attach_media_to_recorded_frame(&mut self, session_id: u64, frame_index: u32, media: MediaRef) {
+    pub(crate) fn attach_media_to_recorded_frame(&mut self, session_id: u64, frame_index: u32, media: MediaRef) {
         if self.recording.id == session_id
             && let Some(frame) = self.recording.frames.iter_mut().find(|item| item.frame_index == frame_index)
         {
@@ -2507,7 +2521,8 @@ impl Desk {
         }
     }
 
-    fn is_inspect(&self) -> bool {
+    #[must_use]
+    pub fn is_inspect(&self) -> bool {
         self.effective_tool() == ToolMode::Inspect
     }
 
@@ -2543,7 +2558,8 @@ impl Desk {
     }
 
     /// Whether the thinking row shows: a request is worked on and nothing has come back for it yet.
-    fn shows_thinking(&self) -> bool {
+    #[must_use]
+    pub fn shows_thinking(&self) -> bool {
         self.state.waits() && self.thread.awaits_reply()
     }
 
@@ -2613,15 +2629,18 @@ impl Desk {
         }
     }
 
-    fn is_markdown_raw(&self) -> bool {
+    #[must_use]
+    pub fn is_markdown_raw(&self) -> bool {
         self.markdown_raw
     }
 
-    fn is_markdown_rendered(&self) -> bool {
+    #[must_use]
+    pub fn is_markdown_rendered(&self) -> bool {
         !self.markdown_raw
     }
 
-    fn draft_blocks(&self) -> Blocks {
+    #[must_use]
+    pub fn draft_blocks(&self) -> Blocks {
         self.draft_doc.blocks()
     }
 
@@ -2629,11 +2648,13 @@ impl Desk {
         styles::bloom_prose(self.theme)
     }
 
-    fn bloom_angle(&self) -> f32 {
+    #[must_use]
+    pub fn bloom_angle(&self) -> f32 {
         marks::bloom_turn(self.sakura_swirl())
     }
 
-    fn heart_angle(&self) -> f32 {
+    #[must_use]
+    pub fn heart_angle(&self) -> f32 {
         -self.bloom_angle()
     }
 
@@ -2756,7 +2777,7 @@ impl Desk {
     }
 
     /// Clears active markup strokes, pins, recorded sequences, and drag preview once submitted or captured.
-    pub(super) fn clear_submitted_markup(&mut self) {
+    pub(crate) fn clear_submitted_markup(&mut self) {
         self.strokes.clear();
         self.pins.clear();
         self.recordings.clear();
@@ -2864,7 +2885,7 @@ impl Desk {
     }
 
     /// Pops and dispatches the front queued outbound message once an active turn settles naturally.
-    pub(super) fn dispatch_next_queued(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub(crate) fn dispatch_next_queued(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.queued_messages.is_empty() {
             return Ok(());
         }
@@ -3084,7 +3105,7 @@ impl Desk {
 impl aethereal_ui::DefaultPin for Desk {
     const PIN: PinName = PinName::new("desk");
     const LAYER: aethereal_ui::PinLayer = aethereal_ui::PinLayer::Top;
-    const WASM: &'static [u8] = include_bytes!(env!("AETHEREAL_BLOOMERY_WASM"));
+    const WASM: &'static [u8] = include_bytes!(env!("AETHEREAL_BLOOMERY_DESK_WASM"));
 }
 
 impl Controls for Desk {
@@ -4512,3 +4533,6 @@ impl Upgrades for Desk {
         Ok(desk)
     }
 }
+
+#[cfg(aethereal_guest)]
+aethereal_actor::guest!(Desk);

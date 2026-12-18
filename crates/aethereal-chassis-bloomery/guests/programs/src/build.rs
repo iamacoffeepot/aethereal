@@ -25,7 +25,7 @@ pub struct PlanCrateGraph {
     /// The tree the crate's manifests and sources are read from.
     pub tree: Ref<Tree>,
     /// The crate's directory in the tree, holding its `Cargo.toml`: `crates/aethereal-chassis-bloomery/guests/backdrop`
-    /// for `VoidBackdrop`, `crates/aethereal-chassis-bloomery` for `Desk`.
+    /// for `VoidBackdrop`, `crates/aethereal-chassis-bloomery/guests/desk` for `Desk`.
     pub crate_dir: Str,
 }
 
