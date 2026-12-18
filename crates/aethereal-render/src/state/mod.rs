@@ -9,6 +9,7 @@ mod told;
 pub use told::{Mapped, Surfaced};
 
 use crate::dispatch::DispatchRan;
+use crate::inspect::Inspected;
 use crate::mark::Marked;
 use crate::readback::{Pixels, StorageContents, TargetPixels};
 use crate::stats::FrameStats;
@@ -36,6 +37,7 @@ pub struct Owed {
     pub(crate) storing: Vec<(u64, Held<StorageContents>)>,
     pub(crate) timing: Vec<(u64, Held<Timed>)>,
     pub(crate) dispatches: Vec<(u64, ProtocolRef<(DispatchRan,)>)>,
+    pub(crate) inspects: Vec<(WindowId, u64, Held<Inspected>)>,
 }
 
 /// A frame readback held by the renderer until a window draws or is refused.

@@ -1210,3 +1210,35 @@ fn a_screen_hands_each_part_its_own_events_and_takes_what_it_hands_up() -> Resul
 
     Ok(())
 }
+
+#[test]
+fn screen_actor_automatically_implements_entry_describer_and_preserves_markup_names() -> Result<(), Unheard> {
+    use aethereal_actor::{Answered, ProtocolRef};
+    use aethereal_render::inspect::{DescribeEntry, EntryDescribed, EntryDescriber};
+
+    // Every `view!` screen automatically implements `EntryDescriber` via `screen!`, with zero per-screen boilerplate.
+    let (mut harness, board) = poked(Vec::new())?;
+    let describer: ProtocolRef<EntryDescriber> = board.protocol();
+    let asked = harness.ask(describer, &DescribeEntry { entry: 9999 })?;
+    let answer = harness.answer(asked)?;
+    assert_eq!(answer, Answered::Yes(EntryDescribed::Unknown));
+
+    // Every `name: ident` element in `view!` automatically stamps its declared markup name onto its `Node`.
+    let shop = Shop {
+        wares: vec![Ware { id: WareId(7), name: String::from("Sword"), slot: 0 }],
+        chosen: WareId(7),
+        open: true,
+        query: String::new(),
+        muted: false,
+        volume: 0.5,
+        tab: 1,
+        ui: unlaid(),
+    };
+    let built = View::view(&shop);
+    let query = built.find(&ShopNode::Query.path()).expect("query node exists in built tree");
+    assert_eq!(query.name(), Some("query"));
+    let row = built.find(&ShopNode::Row(WareId(7).into()).path()).expect("keyed row node exists in built tree");
+    assert_eq!(row.name(), Some("row"));
+
+    Ok(())
+}

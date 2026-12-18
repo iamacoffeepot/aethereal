@@ -11,6 +11,7 @@ use crate::dispatch::{CreateDispatch, DispatchId, Dispatched};
 use crate::draw_list::DrawList;
 use crate::effect::{CreateEffect, Effected};
 use crate::frame::{CreateFrame, FrameId, Framed, ShapeOf, Shaped};
+use crate::inspect::{InspectPixel, Inspected};
 use crate::instances::{CreateInstances, Instanced, InstancesId, WriteInstances};
 use crate::mark::{CreateMark, Marked};
 use crate::mesh::{CreateMesh, MeshId, Meshed};
@@ -99,6 +100,7 @@ pub struct Renderer {
     ReadBack(answers = Pixels),
     ReadStorage(answers = StorageContents),
     TimeFrame(answers = Timed),
+    InspectPixel(answers = Inspected),
 
     CreateFont(answers = FontMade),
     ReadMetrics(answers = FontMetrics),
@@ -268,6 +270,11 @@ impl Renderer {
     #[request]
     fn time_frame(&mut self, time: TimeFrame, turn: &mut Turn<'_, Self>) -> Result<Reply<Timed>, Fault> {
         self.handle_time_frame(time, turn)
+    }
+
+    #[request]
+    fn inspect_pixel(&mut self, inspect: InspectPixel, turn: &mut Turn<'_, Self>) -> Result<Reply<Inspected>, Fault> {
+        self.handle_inspect_pixel(inspect, turn)
     }
 
     #[tell]

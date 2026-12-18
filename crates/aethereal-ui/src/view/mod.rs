@@ -56,6 +56,17 @@ pub trait Controls: Actor {
 
         Ok(())
     }
+
+    /// Called after the screen's viewport has been resized.
+    ///
+    /// # Errors
+    ///
+    /// A fault when a send was not written.
+    fn resized(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let _ = turn;
+
+        Ok(())
+    }
 }
 
 /// What a screen's markup compiles into: the enum of its events, its view, and the call of the method each event

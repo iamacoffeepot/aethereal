@@ -120,7 +120,7 @@ pub(in crate::host::renderer) fn main_list(placements: &[PlacementId]) -> Vec<Li
 
 /// An entry drawing `placement`, which the pointer reaches as `picks` says.
 pub(in crate::host::renderer) const fn drawn(placement: PlacementId, picks: Picks) -> Listed {
-    Listed::Draw { placement: placement.id, picks }
+    Listed::Draw { placement: placement.id, entry: 0, picks }
 }
 
 /// An entry calling `child`, placed in `area`.
@@ -377,4 +377,87 @@ fn on_a_gpu_two_overlapping_blended_placements_draw_in_their_list_s_order_whatev
     let [red, _, blue, _] = red_on_top[0];
     assert!(red > blue, "red, drawn last, is on top: {:?} on {adapter}", red_on_top[0]);
     assert!(red_on_top.iter().all(|pixel| *pixel == red_on_top[0]), "{red_on_top:?} on {adapter}");
+}
+
+/// A flat tinted quad program compiled for the window's `Interface` pass (no depth).
+pub(in crate::host::renderer) fn interface_tinted(gpu: &Gpu, kept: &mut Kept) -> ProgramId {
+    quads_with_shape(gpu, kept, TINTED, Shape::flat(ColourFormat::Bgra8), Depth::Off)
+}
+
+/// A quad program compiled for an arbitrary `shape` and `depth`.
+pub(in crate::host::renderer) fn quads_with_shape(
+    gpu: &Gpu,
+    kept: &mut Kept,
+    wgsl: &str,
+    shape: Shape,
+    depth: Depth,
+) -> ProgramId {
+    let create = CreateProgram {
+        wgsl: blob(),
+        vertex: text!("place"),
+        fragment: text!("shade"),
+        layout: corners(),
+        instances: PerInstance::None,
+        bindings: vec![Binding { group: 0, binding: 0, kind: BindingKind::Uniform { bytes: 16 } }],
+        reads: Vec::new(),
+        state: Fixed { blend: Blend::Alpha, depth, cull: Cull::None, coverage: Coverage::Off },
+        shape,
+    };
+    let Ok(wgsl) = program::check(&create, wgsl, &gpu.device().limits()) else {
+        panic!("quad program compiles");
+    };
+    let program = kept.ids.next();
+    kept.programs.keep(program, MAKER, pipeline(gpu, &create, &wgsl, kept.picker.layout()));
+
+    ProgramId { id: program }
+}
+
+/// Places a full-window quad owned by `owner` into `Interface`.
+pub(in crate::host::renderer) fn placed_in_interface(
+    gpu: &Gpu,
+    kept: &mut Kept,
+    (owner, program): (ActorId, ProgramId),
+    span: (f32, f32),
+) -> PlacementId {
+    placed_in_pass(gpu, kept, (owner, program, PassName::of::<Interface>()), span, [0.2, 0.8, 0.4, 1.0])
+}
+
+/// Places a quad owned by `owner` into `pass` of the test window's main frame.
+pub(in crate::host::renderer) fn placed_in_pass(
+    gpu: &Gpu,
+    kept: &mut Kept,
+    (owner, program, pass): (ActorId, ProgramId, PassName),
+    (left, right): (f32, f32),
+    tint: [f32; 4],
+) -> PlacementId {
+    let vertices: Vec<u8> =
+        [left, -1.0, right, -1.0, right, 1.0, left, 1.0].iter().flat_map(|value| value.to_ne_bytes()).collect();
+    let indices: Vec<u8> = [0_u32, 1, 2, 0, 2, 3].iter().flat_map(|value| value.to_ne_bytes()).collect();
+    let mesh = Mesh {
+        vertices: upload(gpu, &vertices, wgpu::BufferUsages::VERTEX),
+        indices: upload(gpu, &indices, wgpu::BufferUsages::INDEX),
+        counted: Counted { vertices: 4, indices: 6 },
+        layout: corners(),
+    };
+    let mesh_id = kept.ids.next();
+    kept.meshes.keep(mesh_id, owner, mesh);
+    let bytes: Vec<u8> = tint.iter().flat_map(|value| value.to_ne_bytes()).collect();
+    let uniforms = kept.ids.next();
+    kept.uniforms.keep(
+        uniforms,
+        owner,
+        Uniforms { buffer: upload(gpu, &bytes, wgpu::BufferUsages::UNIFORM), size: 16 },
+    );
+    let bindings = vec![Bind { group: 0, binding: 0, to: Resource::Uniforms(UniformsId { id: uniforms }) }];
+    let join = Join { frame: Frame::Main(window()), pass, program, bindings };
+    let place = Place { mesh: MeshId { id: mesh_id }, instances: Drawn::Count(1), joins: vec![join] };
+    assert_eq!(placement::check(&place, &*kept), Ok(()));
+    let made = kept.placement(gpu.device(), &place);
+    let Ok(made) = made else {
+        panic!("the placement is refused: {:?}", made.err());
+    };
+    let id = kept.ids.next();
+    kept.placements.keep(id, owner, made);
+
+    PlacementId { id }
 }

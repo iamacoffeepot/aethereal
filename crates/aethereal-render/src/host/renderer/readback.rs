@@ -5,6 +5,7 @@ use super::picking::Stacks;
 use super::{Kept, Renderer};
 use crate::frame::TargetKind;
 use crate::host::check::readback::{self, Copied, Order};
+use crate::inspect::{InspectPixel, Inspected};
 use crate::mapping::{Mapped, Mapping};
 use crate::readback::{
     Pixels, ReadBack, ReadFrameTarget, ReadRefused, ReadStorage, Readable, Region, StorageContents, TargetPixels,
@@ -96,6 +97,28 @@ impl FrameTiming {
 }
 
 impl Renderer {
+    /// Queues a universal GPU pixel inspection probe for `inspect` on `inspect.window`, answered once the next
+    /// rendered frame's picking stacks map back (ADR-0055).
+    pub(crate) fn handle_inspect_pixel(
+        &mut self,
+        inspect: InspectPixel,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<Inspected>, Fault> {
+        let kept = turn.open(&mut self.kept)?;
+        let serial = kept.ids.next();
+        let Some(windowed) = kept.windowed_mut(inspect.window) else {
+            return Ok(Reply::Now(Inspected::Unshown));
+        };
+        if windowed.shown == Shown::Hidden {
+            return Ok(Reply::Now(Inspected::Unshown));
+        }
+        windowed.probing.inspect(serial, [inspect.x, inspect.y]);
+        let (held, later) = turn.hold();
+        self.owed.inspects.push((inspect.window, serial, held));
+
+        Ok(Reply::Later(later))
+    }
+
     pub(crate) fn handle_read_back(
         &mut self,
         read: ReadBack,
@@ -298,11 +321,25 @@ impl Renderer {
                     turn.answer(held, &answer)?;
                 }
             }
-            // A frame's stacks that fail to map are not sent: the next frame's carry the events they would have.
+            // A frame's stacks that fail to map skip pointer delivery (the next frame carries events) and settle
+            // any inspection requests waiting on that readback as `Unshown`.
             Reading::Picks(stacks) => {
-                let picked = ready.then(|| mapped_bytes(&stacks.buffer, |bytes| stacks.picked(bytes))).flatten();
-                if let Some((window, picked)) = picked {
-                    turn.to(path::<Window>(window)).send(&picked)?;
+                let resolved = ready.then(|| mapped_bytes(&stacks.buffer, |bytes| stacks.resolve(bytes))).flatten();
+                if let Some(resolved) = resolved {
+                    if let Some((window, picked)) = resolved.pointer {
+                        turn.to(path::<Window>(window)).send(&picked)?;
+                    }
+                    for (serial, hits) in resolved.inspects {
+                        for held in take_inspect_by_serial(&mut self.owed.inspects, serial) {
+                            turn.answer(held, &Inspected::Hits(hits.clone()))?;
+                        }
+                    }
+                } else {
+                    for serial in stacks.inspect_serials() {
+                        for held in take_inspect_by_serial(&mut self.owed.inspects, serial) {
+                            turn.answer(held, &Inspected::Unshown)?;
+                        }
+                    }
                 }
             }
         }
@@ -314,6 +351,22 @@ impl Renderer {
 /// What `read`, a read, a window, or a dispatch, owes of `owed`, taken from it.
 pub(super) fn owed_by<K: Copy + PartialEq, T>(owed: &mut Vec<(K, T)>, read: K) -> Vec<T> {
     owed.extract_if(.., |(owing, _)| *owing == read).map(|(_, owing)| owing).collect()
+}
+
+/// Takes every held [`Inspected`] matching `serial` out of `owed`.
+pub(super) fn take_inspect_by_serial(
+    owed: &mut Vec<(WindowId, u64, Held<Inspected>)>,
+    serial: u64,
+) -> Vec<Held<Inspected>> {
+    owed.extract_if(.., |(_, owed_serial, _)| *owed_serial == serial).map(|(_, _, held)| held).collect()
+}
+
+/// Takes every held [`Inspected`] waiting on `window` out of `owed`.
+pub(super) fn take_inspects_by_window(
+    owed: &mut Vec<(WindowId, u64, Held<Inspected>)>,
+    window: WindowId,
+) -> Vec<Held<Inspected>> {
+    owed.extract_if(.., |(owed_window, _, _)| *owed_window == window).map(|(_, _, held)| held).collect()
 }
 
 /// What `read` makes of the bytes of `buffer`, which the chassis has mapped, before it is unmapped: none when the GPU

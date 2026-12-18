@@ -35,6 +35,7 @@ use aethereal_data::{
     Reader, Schema, Shape, Str, Writer, text,
 };
 use aethereal_library::{Defaulted, Library};
+use aethereal_math::{Rect2, Vec2};
 use aethereal_render::Renderer;
 use aethereal_render::draw_list::{Area, DrawList, Entry};
 use aethereal_render::frame::Frame;
@@ -55,6 +56,34 @@ pub struct CorkBoardConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.ui.cork_board_offering")]
 pub struct Offering;
+
+/// Constrains [`PinLayer::Board`] pins to `rect` in logical window pixels (`Area::inherit`), or restores full window
+/// framing when `None`.
+#[derive(Debug, Clone, Copy, PartialEq, Plain)]
+#[kind(name = "aether.ui.set_board_viewport")]
+pub struct SetBoardViewport {
+    pub rect: Option<Rect2>,
+}
+
+/// Selects which [`PinLayer::Board`] pins are drawn on the board.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[kind(name = "aether.ui.board_pin_filter")]
+pub enum BoardPinFilter {
+    /// Draw every `Board` pin (legacy default).
+    #[default]
+    All,
+    /// Draw no `Board` pins (empty Void canvas).
+    None,
+    /// Draw only the named `Board` pin while keeping others parked in memory.
+    Only(Str),
+}
+
+/// Updates [`CorkBoard`] active `Board` pin filter.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.ui.set_active_board_pin")]
+pub struct SetActiveBoardPin {
+    pub filter: BoardPinFilter,
+}
 
 /// What [`CorkBoard`] tells each subscriber.
 type Hearing = (BoardEvent,);
@@ -111,6 +140,8 @@ impl<H: Host, D: DefaultPins> Bootstrap<H> for CorkBoard<D> {
 pub struct CorkBoard<D = ()> {
     frame: Frame,
     viewport: Viewport,
+    board_rect: Option<Rect2>,
+    active_board_pin: BoardPinFilter,
     pins: Vec<Pin>,
     next: u64,
     defaults: DefaultsState,
@@ -124,6 +155,8 @@ impl<D> Schema for CorkBoard<D> {
         fields: &[
             Field { name: "frame", shape: Frame::SHAPE },
             Field { name: "viewport", shape: Viewport::SHAPE },
+            Field { name: "board_rect", shape: Option::<Rect2>::SHAPE },
+            Field { name: "active_board_pin", shape: BoardPinFilter::SHAPE },
             Field { name: "pins", shape: Vec::<Pin>::SHAPE },
             Field { name: "next", shape: u64::SHAPE },
             Field { name: "defaults", shape: DefaultsState::SHAPE },
@@ -141,6 +174,8 @@ impl<D, B: Boundary> Encode<B> for CorkBoard<D>
 where
     Frame: Encode<B>,
     Viewport: Encode<B>,
+    Option<Rect2>: Encode<B>,
+    BoardPinFilter: Encode<B>,
     Vec<Pin>: Encode<B>,
     u64: Encode<B>,
     DefaultsState: Encode<B>,
@@ -149,6 +184,8 @@ where
     fn encode(&self, out: &mut Writer<'_, B>) -> Result<(), EncodeError> {
         self.frame.encode(out)?;
         self.viewport.encode(out)?;
+        self.board_rect.encode(out)?;
+        self.active_board_pin.encode(out)?;
         self.pins.encode(out)?;
         self.next.encode(out)?;
         self.defaults.encode(out)?;
@@ -160,6 +197,8 @@ impl<D, B: Boundary> Decode<B> for CorkBoard<D>
 where
     Frame: Decode<B>,
     Viewport: Decode<B>,
+    Option<Rect2>: Decode<B>,
+    BoardPinFilter: Decode<B>,
     Vec<Pin>: Decode<B>,
     u64: Decode<B>,
     DefaultsState: Decode<B>,
@@ -169,6 +208,8 @@ where
         Ok(Self {
             frame: Frame::decode(input)?,
             viewport: Viewport::decode(input)?,
+            board_rect: Option::<Rect2>::decode(input)?,
+            active_board_pin: BoardPinFilter::decode(input)?,
             pins: Vec::decode(input)?,
             next: u64::decode(input)?,
             defaults: DefaultsState::decode(input)?,
@@ -207,6 +248,46 @@ impl<D> CorkBoard<D> {
         self.viewport
     }
 
+    /// Viewport passed to [`PinLayer::Board`] pins (sub-rect when framed, full window otherwise).
+    fn board_viewport(&self) -> Viewport {
+        let Some(logical) = self.board_rect else {
+            return self.viewport;
+        };
+        let scale = self.viewport.scale.max(0.01);
+        let width_pixels = ((logical.max.x - logical.min.x) * scale).max(1.0);
+        let height_pixels = ((logical.max.y - logical.min.y) * scale).max(1.0);
+
+        Viewport {
+            size: Vec2::new(width_pixels, height_pixels),
+            frame_width: self.viewport.frame_width,
+            frame_height: self.viewport.frame_height,
+            scale: self.viewport.scale,
+        }
+    }
+
+    /// Draw-list [`Area`] used for [`PinLayer::Board`] pins.
+    fn board_area(&self) -> Area {
+        let Some(logical) = self.board_rect else {
+            return Area::WINDOW;
+        };
+        let scale = self.viewport.scale.max(0.01);
+        let min = Vec2::new(logical.min.x * scale, logical.min.y * scale);
+        let max = Vec2::new(logical.max.x * scale, logical.max.y * scale);
+        Area::inherit(Rect2 { min, max })
+    }
+
+    /// Whether `pin` should be drawn in the current frame.
+    fn draws_pin(&self, pin: &Pin) -> bool {
+        if pin.layer != PinLayer::Board {
+            return true;
+        }
+        match &self.active_board_pin {
+            BoardPinFilter::All => true,
+            BoardPinFilter::None => false,
+            BoardPinFilter::Only(active) => pin.name.key().as_str() == active.as_str(),
+        }
+    }
+
     /// The half-open index range in `self.pins` belonging to `layer` (empty at its insertion point when the layer has
     /// no pins).
     fn layer_range(&self, layer: PinLayer) -> Range<usize> {
@@ -242,6 +323,8 @@ impl<D: DefaultPins> CorkBoard<D> {
         Ok(Self {
             frame: Frame::Main(config.window.id()),
             viewport: Viewport::window(1, 1, 1.0),
+            board_rect: None,
+            active_board_pin: BoardPinFilter::All,
             pins: Vec::new(),
             next: 0,
             defaults,
@@ -260,12 +343,44 @@ impl<D: DefaultPins> CorkBoard<D> {
         #[allow(clippy::cast_possible_truncation)]
         let viewport = Viewport::window(surface.width, surface.height, surface.scale as f32);
         self.viewport = viewport;
-        let resize = Resize { viewport };
+        let full_resize = Resize { viewport };
+        let board_resize = Resize { viewport: self.board_viewport() };
         for pin in &self.pins {
-            turn.to(pin.actor).send(&resize)?;
+            let resize = if pin.layer == PinLayer::Board {
+                &board_resize
+            } else {
+                &full_resize
+            };
+            turn.to(pin.actor).send(resize)?;
         }
 
         Ok(())
+    }
+
+    /// Updates the logical-pixel viewport rect assigned to [`PinLayer::Board`] pins.
+    #[tell]
+    fn set_board_viewport(&mut self, msg: SetBoardViewport, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.board_rect == msg.rect {
+            return Ok(());
+        }
+        self.board_rect = msg.rect;
+        let board_resize = Resize { viewport: self.board_viewport() };
+        for pin in &self.pins {
+            if pin.layer == PinLayer::Board {
+                turn.to(pin.actor).send(&board_resize)?;
+            }
+        }
+        self.send_draw_list(turn)
+    }
+
+    /// Selects which [`PinLayer::Board`] pin is foreground on the window draw list.
+    #[tell]
+    fn set_active_board_pin(&mut self, msg: SetActiveBoardPin, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.active_board_pin == msg.filter {
+            return Ok(());
+        }
+        self.active_board_pin = msg.filter;
+        self.send_draw_list(turn)
     }
 
     /// Logs if `Tools` refused the offer of [`CorkBoardTools`].
@@ -434,7 +549,12 @@ impl<D: DefaultPins> CorkBoard<D> {
         turn: &mut Turn<'_, Self>,
     ) -> Result<PinnedScreen, Str> {
         let slot = self.next;
-        let config = PinConfig { frame: self.frame, viewport: self.viewport, name: name.clone() };
+        let viewport = if layer == PinLayer::Board {
+            self.board_viewport()
+        } else {
+            self.viewport
+        };
+        let config = PinConfig { frame: self.frame, viewport, name: name.clone() };
         // Where the spawn stands the screen: a path too deep for it is refused as the spawn would refuse it.
         let path = turn
             .path()
@@ -456,7 +576,20 @@ impl<D: DefaultPins> CorkBoard<D> {
     /// The draw list the board sends to `Renderer`: one `Entry::call_named` with `Area::WINDOW` per pinned screen in
     /// draw order.
     fn draw_list(&self) -> DrawList {
-        let entries = self.pins.iter().map(|pin| Entry::call_named(&pin.kind, &pin.slot, Area::WINDOW)).collect();
+        let board_area = self.board_area();
+        let entries = self
+            .pins
+            .iter()
+            .filter(|pin| self.draws_pin(pin))
+            .map(|pin| {
+                let area = if pin.layer == PinLayer::Board {
+                    board_area
+                } else {
+                    Area::WINDOW
+                };
+                Entry::call_named(&pin.kind, &pin.slot, area)
+            })
+            .collect();
 
         DrawList { entries }
     }

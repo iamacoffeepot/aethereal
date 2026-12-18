@@ -503,6 +503,31 @@ fn a_slider_held_while_a_widget_before_it_starts_drawing_still_hears_its_moves_a
 }
 
 #[test]
+fn a_hovered_button_whose_entry_renumbers_still_hears_pointer_left() {
+    // Catches `PointerLeft` looked up only in the newest draw list after the button's own hover tint (or a sibling
+    // redraw) renumbers its hit entry, which dropped `PointerLeft` and left buttons stuck highlighted after clicking off.
+    let mut screen = screen();
+    let tree = || {
+        column(vec![
+            Node::new(Segment::Place(0), Button::new(Ev::Click(1)), sized(40.0, 20.0), vec![]),
+            Node::new(Segment::Place(1), Button::new(Ev::Click(2)), sized(40.0, 20.0), vec![]),
+        ])
+    };
+    laid(&mut screen, tree(), &[]);
+    let first = hit(&screen, &child(0));
+    let second = hit(&screen, &child(1));
+
+    point(&mut screen, first, PointerEvent::PointerEntered);
+    point(&mut screen, second, PointerEvent::PointerEntered);
+    laid(&mut screen, tree(), &[]);
+    let renumbered = hit(&screen, &child(1));
+    assert_ne!(renumbered, second, "hover tints renumber the trailing button's hit");
+
+    point(&mut screen, second, PointerEvent::PointerLeft);
+    assert_eq!(screen.table().state::<Button<Ev>>(&child(1)), Some(Press { hovered: false, pressed: false }));
+}
+
+#[test]
 fn a_press_through_a_hit_within_a_slid_scroll_reaches_its_widget_where_it_stands() {
     // Catches a press through an entry within the shift of what a scroll holds taken at the place the window tells, which
     // is from the shift's origin, so a slider within a scroll slid across sets the value at a place its slide away.

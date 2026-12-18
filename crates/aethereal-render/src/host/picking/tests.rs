@@ -161,7 +161,7 @@ fn a_call_s_bytes_lie_where_the_step_reads_them() {
     };
     assert!(span as usize <= CALL_BYTES, "the call's {span} bytes fit its binding");
 
-    let bytes = call_bytes(7, true, [0.5, 0.25], [-1.5, 2.0]);
+    let bytes = call_bytes(7, true, true, [0.5, 0.25], [-1.5, 2.0]);
     let word = |at: u32| {
         let at = at as usize;
         [bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]
@@ -174,7 +174,7 @@ fn a_call_s_bytes_lie_where_the_step_reads_them() {
     };
     let float = |at: u32| f32::from_le_bytes(word(at));
     assert_eq!(u32::from_le_bytes(word(offset("key"))), 7);
-    assert_eq!(u32::from_le_bytes(word(offset("depth"))), 1);
+    assert_eq!(u32::from_le_bytes(word(offset("flags"))), 3);
     assert_eq!([float(offset("scale")), float(offset("scale") + 4)], [0.5, 0.25]);
     assert_eq!([float(offset("shift")), float(offset("shift") + 4)], [-1.5, 2.0]);
 }
@@ -208,8 +208,8 @@ fn a_stack_keeps_the_highest_calls_once_each_with_the_hits_merged_and_never_more
     // in, or one that grows a stack past its slots.
     let nearer = |call: u32| (1 << 16) | call;
     let mut written = vec![0_u32; MOST_PROBES * STACK];
-    written[..STACK].copy_from_slice(&[7, 9, 9, 2]);
-    written[STACK..2 * STACK].copy_from_slice(&[nearer(3), 6, 3, 0]);
+    written[..4].copy_from_slice(&[7, 9, 9, 2]);
+    written[STACK..STACK + 4].copy_from_slice(&[nearer(3), 6, 3, 0]);
     let bytes: Vec<u8> = written.iter().flat_map(|word| word.to_le_bytes()).collect();
     let hits = |probe| {
         if probe == 1 {
@@ -221,18 +221,41 @@ fn a_stack_keeps_the_highest_calls_once_each_with_the_hits_merged_and_never_more
 
     let stacks = stacks(&bytes, 2, hits);
 
-    assert_eq!(stacks, vec![vec![9, 8, 7, 2], vec![3, 6, 5, 1]]);
+    assert_eq!(stacks, vec![vec![9, 8, 7, 2, 1], vec![3, 6, 5, 1]]);
 }
 
 #[test]
 fn the_probes_bytes_hold_empty_stacks_the_count_and_each_pixel_where_the_step_reads_them() {
-    // Tripwire: the layout of `AetherealPickProbes` in the step's WGSL, as WGSL lays a struct out: the stacks first,
-    // a word each, the count after them, and each pixel two words at the next eight bytes. A layout written otherwise
-    // probes the wrong pixels, or none.
-    let bytes = probes_bytes(&[[3, 4], [5, 6]]);
+    // Tripwire: the layout of `AetherealPickProbes` in the step's WGSL, as naga lays a struct out: the stacks first,
+    // the count, each pixel two words, and each probe's mode after them.
+    let Ok((module, _)) = program::parsed(&format!("{AN_ARGUMENT}\n{}", step(0))) else {
+        panic!("the step is valid WGSL");
+    };
+    let members = module.types.iter().find_map(|(_, ty)| match &ty.inner {
+        TypeInner::Struct { members, span } if ty.name.as_deref() == Some("AetherealPickProbes") => {
+            Some((members, *span))
+        }
+        _ => None,
+    });
+    let Some((members, span)) = members else {
+        panic!("the step reads an `AetherealPickProbes`");
+    };
+    assert_eq!(span as usize, PROBES_BYTES);
+    let offset = |name: &str| {
+        let Some(member) = members.iter().find(|member| member.name.as_deref() == Some(name)) else {
+            panic!("`AetherealPickProbes` has `{name}`");
+        };
+        member.offset as usize
+    };
+
+    let bytes = probes_bytes(&[([3, 4], ProbeMode::Pointer), ([5, 6], ProbeMode::Inspect)]);
 
     assert_eq!(bytes.len(), PROBES_BYTES);
     assert!(bytes[..STACKS_BYTES].iter().all(|byte| *byte == 0));
     let word = |at: usize| u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
-    assert_eq!([word(256), word(264), word(268), word(272), word(276)], [2, 3, 4, 5, 6]);
+    let points_off = offset("points");
+    let modes_off = offset("modes");
+    assert_eq!(word(offset("count")), 2);
+    assert_eq!([word(points_off), word(points_off + 4), word(points_off + 8), word(points_off + 12)], [3, 4, 5, 6]);
+    assert_eq!([word(modes_off), word(modes_off + 4)], [0, 1]);
 }

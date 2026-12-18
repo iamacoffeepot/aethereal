@@ -10,8 +10,8 @@ mod kinds;
 
 #[cfg(feature = "board")]
 pub use cork_board::{
-    Answering, CorkBoard, CorkBoardConfig, CorkBoardTools, CorkBoardToolsConfig, DefaultPins, DefaultSpec, Defaulting,
-    Offering,
+    Answering, BoardPinFilter, CorkBoard, CorkBoardConfig, CorkBoardTools, CorkBoardToolsConfig, DefaultPins,
+    DefaultSpec, Defaulting, Offering, SetActiveBoardPin, SetBoardViewport,
 };
 pub use kinds::{
     BoardControl, BoardEvent, BoardReply, BoardSubscribe, ListScreens, PinScreen, PinnedScreen, ReorderScreen,

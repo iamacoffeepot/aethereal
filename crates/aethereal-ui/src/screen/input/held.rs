@@ -7,6 +7,7 @@
 
 use super::super::{Listed, Screen};
 use super::place;
+use crate::tree::KeyPath;
 use aethereal_data::Plain;
 use aethereal_math::Vec2;
 use aethereal_window::{Button, PointerEvent};
@@ -40,7 +41,13 @@ impl Screen {
             PointerEvent::PointerDown { .. } | PointerEvent::PointerMoved { .. } | PointerEvent::PointerUp { .. } => {
                 held
             }
-            PointerEvent::PointerEntered | PointerEvent::PointerLeft | PointerEvent::Wheel { .. } => None,
+            PointerEvent::PointerLeft => self
+                .unkept
+                .hovered
+                .iter()
+                .find(|(hovered_entry, _, _)| *hovered_entry == entry)
+                .map(|(_, listed, moved)| (listed, *moved)),
+            PointerEvent::PointerEntered | PointerEvent::Wheel { .. } => None,
         };
         let listed = || {
             let at = place(entry);
@@ -49,6 +56,38 @@ impl Screen {
         };
 
         captured.or_else(listed).map(|(listed, moved)| (listed.clone(), moved))
+    }
+
+    /// Records that `entry` was entered as `(listed, moved)`, returning any prior hit path that occupied `entry`
+    /// and is no longer hovered under any other entry so it can receive a clearing `Pointing::Left`.
+    pub(super) fn enter_hover(&mut self, entry: u32, listed: &Listed, moved: Vec2) -> Option<KeyPath> {
+        let mut replaced = None;
+        if let Some(pos) = self.unkept.hovered.iter().position(|(hovered_entry, _, _)| *hovered_entry == entry) {
+            let (_, old_listed, _) = self.unkept.hovered.remove(pos);
+            if old_listed != *listed
+                && let Listed::Hit(old_path) = old_listed
+            {
+                replaced = Some(old_path);
+            }
+        }
+        self.unkept.hovered.push((entry, listed.clone(), moved));
+        replaced.filter(|old_path| !self.is_entry_hovered(old_path))
+    }
+
+    /// Removes `entry` from the hovered entry map and answers whether `path` is still hovered under another entry.
+    pub(super) fn leave_hover(&mut self, entry: u32, path: &KeyPath) -> bool {
+        let before = self.unkept.hovered.len();
+        self.unkept.hovered.retain(|(hovered_entry, _, _)| *hovered_entry != entry);
+        if self.unkept.hovered.len() == before {
+            self.unkept.hovered.retain(|(_, listed, _)| !matches!(listed, Listed::Hit(hit) if hit == path));
+            return false;
+        }
+        self.is_entry_hovered(path)
+    }
+
+    /// Whether `path` is currently tracked as hovered under any draw-list entry.
+    fn is_entry_hovered(&self, path: &KeyPath) -> bool {
+        self.unkept.hovered.iter().any(|(_, listed, _)| matches!(listed, Listed::Hit(hit) if hit == path))
     }
 
     /// Takes in `event` through the entry numbered `entry`, which it reached as `listed`, drawn `moved` from the

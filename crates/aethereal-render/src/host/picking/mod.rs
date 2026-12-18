@@ -37,13 +37,37 @@ use std::mem;
 pub const MOST_PROBES: usize = 16;
 
 /// The slots of a probe's stack: the most calls one probe keeps, the highest.
-pub const STACK: usize = 4;
+pub const STACK: usize = 16;
 
 /// The bytes of the stacks at the start of the probes' buffer, which are read back: [`STACK`] words for each probe.
 pub const STACKS_BYTES: usize = MOST_PROBES * STACK * 4;
 
-/// The bytes of the probes' buffer: the stacks, how many probes there are, and each probe's pixel, two words.
-pub const PROBES_BYTES: usize = STACKS_BYTES + 8 + MOST_PROBES * 8;
+/// The bytes of the probes' buffer: the stacks, the probe count (padded to 8 bytes), each probe's pixel (`vec2<u32>`),
+/// and each probe's mode (`u32`: `0` pointer-only, `1` inspect-all).
+pub const PROBES_BYTES: usize = STACKS_BYTES + 8 + MOST_PROBES * 8 + MOST_PROBES * 4;
+
+/// Bit in [`AetherealPickCall::flags`] marking a depth-tested pass.
+const FLAG_DEPTH: u32 = 1;
+
+/// Bit in [`AetherealPickCall::flags`] marking a draw that ignores pointer events (`Pointer::Ignores`), so only
+/// inspection probes record it and pointer probes never see it.
+const FLAG_IGNORES_POINTER: u32 = 2;
+
+/// Whether a GPU probe records only pointer-interactive draws or every picked draw for universal X-ray inspection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProbeMode {
+    Pointer,
+    Inspect,
+}
+
+impl ProbeMode {
+    const fn word(self) -> u32 {
+        match self {
+            Self::Pointer => 0,
+            Self::Inspect => 1,
+        }
+    }
+}
 
 /// The bytes a draw's call is bound as: its key, whether its pass tests depth, the scale of the pass's target to the
 /// window, two floats, and the shift that moves it, two floats more, with room to the next sixteen.
@@ -96,11 +120,12 @@ struct AetherealPickProbes {{
     stacks: array<array<atomic<u32>, {STACK}>, {MOST_PROBES}>,
     count: u32,
     points: array<vec2<u32>, {MOST_PROBES}>,
+    modes: array<u32, {MOST_PROBES}>,
 }}
 
 struct AetherealPickCall {{
     key: u32,
-    depth: u32,
+    flags: u32,
     scale: vec2<f32>,
     shift: vec2<f32>,
 }}
@@ -121,7 +146,8 @@ fn {PICK_AT}(position: vec4<f32>, depth: f32) {{
     if key == 0u {{
         return;
     }}
-    if aethereal_pick_call.depth != 0u {{
+    let ignores_pointer = (aethereal_pick_call.flags & {FLAG_IGNORES_POINTER}u) != 0u;
+    if (aethereal_pick_call.flags & {FLAG_DEPTH}u) != 0u {{
         let far = bitcast<u32>(1.0 - clamp(depth, 0.0, 1.0));
         let near = (clamp(far, {NEAREST_FLOOR}u, {NEAREST_TOP}u) - {NEAREST_FLOOR}u) >> {NEAR_SHIFT}u;
         key |= near << {CALL_BITS}u;
@@ -129,6 +155,9 @@ fn {PICK_AT}(position: vec4<f32>, depth: f32) {{
     let pixel = vec2<u32>(position.xy);
     let count = min(aethereal_pick_probes.count, {MOST_PROBES}u);
     for (var probe = 0u; probe < count; probe += 1u) {{
+        if ignores_pointer && aethereal_pick_probes.modes[probe] == 0u {{
+            continue;
+        }}
         let point = (vec2<f32>(aethereal_pick_probes.points[probe]) + vec2(0.5)) * aethereal_pick_call.scale;
         if all(vec2<u32>(point) == pixel) {{
             var carried = key;
@@ -435,19 +464,23 @@ pub fn reserved(limits: &wgpu::Limits) -> wgpu::Limits {
     }
 }
 
-/// The bytes of the probes' buffer for `points`, each a pixel of the window, the first [`MOST_PROBES`] of them: every
-/// stack empty, how many, and each pixel.
+/// The bytes of the probes' buffer for `points`, each a pixel of the window and its [`ProbeMode`], the first
+/// [`MOST_PROBES`] of them: every stack empty, how many, each pixel, and each mode.
 #[must_use]
-pub fn probes_bytes(points: &[[u32; 2]]) -> Vec<u8> {
+pub fn probes_bytes(points: &[([u32; 2], ProbeMode)]) -> Vec<u8> {
     let points = &points[..points.len().min(MOST_PROBES)];
     // At most `MOST_PROBES`.
     let count = u32::try_from(points.len()).unwrap_or(0);
     let mut bytes = vec![0; STACKS_BYTES];
     bytes.extend(count.to_le_bytes());
     bytes.extend([0; 4]);
-    for [x, y] in points {
+    for ([x, y], _) in points {
         bytes.extend(x.to_le_bytes());
         bytes.extend(y.to_le_bytes());
+    }
+    bytes.resize(STACKS_BYTES + 8 + MOST_PROBES * 8, 0);
+    for (_, mode) in points {
+        bytes.extend(mode.word().to_le_bytes());
     }
     bytes.resize(PROBES_BYTES, 0);
 
@@ -461,13 +494,21 @@ pub fn key(pass: u32, call: u32) -> u32 {
     (pass.min(LAST_PASS) << (CALL_BITS + NEAR_BITS)) | call
 }
 
-/// The bytes of a draw's call: its key, `key`, whether its pass tests depth, `depth`, the scale of its pass's target
-/// to the window, `scale`, and the shift in clip space that moves it, `shift`.
+/// The bytes of a draw's call: its key, `key`, whether its pass tests depth, `depth`, whether it ignores pointer
+/// input (`ignores_pointer`), the scale of its pass's target to the window, `scale`, and the shift in clip space that
+/// moves it, `shift`.
 #[must_use]
-pub fn call_bytes(key: u32, depth: bool, scale: [f32; 2], shift: [f32; 2]) -> [u8; CALL_BYTES] {
+pub fn call_bytes(key: u32, depth: bool, ignores_pointer: bool, scale: [f32; 2], shift: [f32; 2]) -> [u8; CALL_BYTES] {
+    let mut flags = 0_u32;
+    if depth {
+        flags |= FLAG_DEPTH;
+    }
+    if ignores_pointer {
+        flags |= FLAG_IGNORES_POINTER;
+    }
     let mut bytes = [0; CALL_BYTES];
     bytes[..4].copy_from_slice(&key.to_le_bytes());
-    bytes[4..8].copy_from_slice(&u32::from(depth).to_le_bytes());
+    bytes[4..8].copy_from_slice(&flags.to_le_bytes());
     bytes[8..12].copy_from_slice(&scale[0].to_le_bytes());
     bytes[12..16].copy_from_slice(&scale[1].to_le_bytes());
     bytes[16..20].copy_from_slice(&shift[0].to_le_bytes());

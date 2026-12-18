@@ -157,6 +157,7 @@ impl Renderer {
             storing: Vec::new(),
             timing: Vec::new(),
             dispatches: Vec::new(),
+            inspects: Vec::new(),
         };
 
         Ok(Self {

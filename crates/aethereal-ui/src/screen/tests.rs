@@ -415,6 +415,65 @@ fn set_ui_scale_clamps_bounds_and_ignores_non_finite_values() {
 }
 
 #[test]
+fn describe_entry_maps_draw_and_hit_entries_to_path_markup_name_bounds_and_str_text() {
+    use crate::widgets::Button;
+    use aethereal_render::inspect::EntryDescribed;
+
+    let mut screen = screen();
+    screen.metrics_read(Face::regular(Font::Sans), mono(), Vec::new());
+    let mut btn_style = filled(Colour::opaque(0.2, 0.3, 0.4));
+    btn_style.width = Length::Pixels(80.0);
+    btn_style.height = Length::Pixels(28.0);
+    let label = Node::new(Segment::Place(0), Text::new(Str::copy_str("Inspect Me")), Style::default(), Vec::new());
+    let btn = Node::new(Segment::Place(0), Button::new(1_u32), btn_style, vec![label]).with_name("SendBtn");
+    let tree = stack(vec![btn]);
+    let built = screen.prepare(tree, &[]);
+    answered(&mut screen, &built.orders, false);
+
+    let btn_path = KeyPath::of(&[Segment::Place(0), Segment::Place(0)]);
+    let hit_entry = screen.hit_entry(&btn_path).expect("Button must have a draw-list hit entry");
+    let EntryDescribed::Element(described) = screen.describe_entry(hit_entry) else {
+        panic!("Button hit entry must describe an element");
+    };
+    assert_eq!(described.path.as_str(), "0/0");
+    assert_eq!(described.name.as_deref(), Some("SendBtn"));
+    assert_eq!(described.text.as_str(), "Inspect Me");
+    assert!(described.interactive);
+    let visible = described.visible.expect("Button must report visible rect");
+    assert!((visible.width() - 80.0).abs() < 0.5);
+    assert!((visible.height() - 28.0).abs() < 0.5);
+
+    // Out-of-range entry cleanly returns Unknown.
+    assert_eq!(screen.describe_entry(9999), EntryDescribed::Unknown);
+}
+
+#[test]
+fn collect_descendant_text_bounds_by_unicode_chars_into_str() {
+    use crate::widgets::Button;
+    use aethereal_render::inspect::EntryDescribed;
+
+    let mut screen = screen();
+    screen.metrics_read(Face::regular(Font::Sans), mono(), Vec::new());
+    let mut btn_style = filled(Colour::opaque(0.2, 0.3, 0.4));
+    btn_style.width = Length::Pixels(120.0);
+    btn_style.height = Length::Pixels(28.0);
+    let long_utf8: String = "日本語テスト".repeat(25);
+    let label = Node::new(Segment::Place(0), Text::new(Str::from_owned(long_utf8)), Style::default(), Vec::new());
+    let btn = Node::new(Segment::Place(0), Button::new(1_u32), btn_style, vec![label]);
+    let tree = stack(vec![btn]);
+    let built = screen.prepare(tree, &[]);
+    answered(&mut screen, &built.orders, false);
+
+    let btn_path = KeyPath::of(&[Segment::Place(0), Segment::Place(0)]);
+    let hit_entry = screen.hit_entry(&btn_path).expect("Button hit entry");
+    let EntryDescribed::Element(described) = screen.describe_entry(hit_entry) else {
+        panic!("Button hit entry must describe an element");
+    };
+    assert!(described.text.ends_with('…'));
+    assert_eq!(described.text.chars().count(), 97);
+}
+
+#[test]
 fn resizing_wrapped_text_rewraps_in_place_without_recreating_text_or_stalling_draw_list() {
     // Catches container resizes destroying and recreating wrapped text layers on every pixel of drag, which stalls
     // Screen::settle behind async CreateText -> PlaceText round-trips.

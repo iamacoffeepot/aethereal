@@ -148,8 +148,8 @@ pub use aethereal_data::{Rope, Str, text};
 pub use aethereal_ui_macros::{events, part, style, view, widget};
 #[cfg(feature = "board")]
 pub use board::{
-    Answering, CorkBoard, CorkBoardConfig, CorkBoardTools, CorkBoardToolsConfig, DefaultPins, DefaultSpec, Defaulting,
-    Offering,
+    Answering, BoardPinFilter, CorkBoard, CorkBoardConfig, CorkBoardTools, CorkBoardToolsConfig, DefaultPins,
+    DefaultSpec, Defaulting, Offering, SetActiveBoardPin, SetBoardViewport,
 };
 pub use board::{
     BoardControl, BoardEvent, BoardReply, BoardSubscribe, ListScreens, PinScreen, PinnedScreen, ReorderScreen,
@@ -210,6 +210,7 @@ pub mod __private {
     };
     pub use aethereal_render::Renderer;
     pub use aethereal_render::frame::Shaped;
+    pub use aethereal_render::inspect::{DescribeEntry, EntryDescribed};
     pub use aethereal_render::instances::Instanced;
     pub use aethereal_render::mark::Marked;
     pub use aethereal_render::mesh::Meshed;
@@ -254,6 +255,7 @@ macro_rules! handles {
             $crate::Unfocus,
             $crate::Dropped,
             $crate::DropAnswered,
+            $crate::__private::DescribeEntry,
             $($own,)*
         )
     };
@@ -409,7 +411,28 @@ macro_rules! screen {
                 resize: $crate::Resize,
                 turn: &mut $crate::__private::Turn<'_, Self>,
             ) -> ::core::result::Result<(), $crate::__private::Fault> {
-                self.$field.resize(resize.viewport).send(turn)
+                self.$field.resize(resize.viewport).send(turn)?;
+                <Self as $crate::Controls>::resized(self, turn)
+            }
+        }
+
+        impl $crate::__private::Takes<$crate::__private::DescribeEntry> for $screen {
+            type From = $crate::__private::Anyone;
+        }
+
+        impl $crate::__private::Carries<$crate::__private::DescribeEntry> for $screen {
+            type Answers = ($crate::__private::EntryDescribed,);
+        }
+
+        impl $crate::__private::Handles<$crate::__private::DescribeEntry> for $screen {
+            type Returns = $crate::__private::EntryDescribed;
+
+            fn handle(
+                &mut self,
+                describe: $crate::__private::DescribeEntry,
+                _turn: &mut $crate::__private::Turn<'_, Self>,
+            ) -> ::core::result::Result<$crate::__private::EntryDescribed, $crate::__private::Fault> {
+                ::core::result::Result::Ok(self.$field.describe_entry(describe.entry))
             }
         }
 

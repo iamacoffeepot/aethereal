@@ -8,5 +8,5 @@ fn the_renderer_s_kind_is_the_same_with_and_without_host() {
     // in its `depends` would name a kind its host has none of, and every actor of it be refused where it is made.
     // Tripwire: the id of the renderer's name and its state's layout, the same with and without `host`, which
     // `cargo xtask check` builds and tests both ways.
-    assert_eq!(u64::from_le_bytes(KindId::of::<Renderer>().plain_bytes()), 0x3261_0c4d_853d_c345);
+    assert_eq!(u64::from_le_bytes(KindId::of::<Renderer>().plain_bytes()), 0x3e3a_bee6_b7eb_45ab);
 }

@@ -1,14 +1,17 @@
-//! The renderer's side of picking (ADR-0055): each window's probes as its actor sends them, written for the GPU as a
-//! frame is drawn; each draw's call, numbered in the order the frame issues them, keyed by its pass, and holding the
-//! shift that moves it to its list's origin; and what the GPU wrote at the probes, read back and answered to the
-//! window as the stacks of the entries drawn there, each with the origin it was drawn at.
+//! The renderer's side of picking and GPU pixel inspection (ADR-0055): each window's pointer probes and pending
+//! [`InspectPixel`](crate::inspect::InspectPixel) requests written for the GPU as a frame is drawn; each draw's call
+//! numbered in the order the frame issues them, keyed by its pass, and holding the shift that moves it to its list's
+//! origin; and what the GPU wrote at the probes, read back and delivered as pointer [`Picked`] stacks and universal
+//! [`InspectHit`] stacks.
 
 use crate::frame::Frame;
-use crate::host::check::draw_list::{self, Picks, Reaching};
-use crate::host::picking::{self, CALL_BYTES, MOST_CALLS, MOST_PROBES, PROBES_BYTES, STACKS_BYTES};
+use crate::host::check::draw_list::{self, ActorMeta, Picks};
+use crate::host::picking::{self, CALL_BYTES, MOST_CALLS, MOST_PROBES, PROBES_BYTES, ProbeMode, STACKS_BYTES};
+use crate::inspect::{InspectHit, InspectHitKind};
+use crate::pass::PassName;
+use aethereal_data::{ActorPath, Str};
 use aethereal_math::{Rect2, Vec2};
 use aethereal_window::{Picked, Pinned, Probed, Reach, WindowId};
-use std::iter;
 
 /// What every frame's picking draws with: the layout of the step's group, the buffer each draw's call is bound from,
 /// at its own offset, `stride` bytes after the last, with its room, at most `most` calls, and a buffer of no probes,
@@ -138,44 +141,95 @@ fn probes_buffer(device: &wgpu::Device) -> wgpu::Buffer {
     })
 }
 
+/// A pending pixel inspection request queued on a window until the next rendered frame probes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct QueuedInspect {
+    serial: u64,
+    pixel: [u32; 2],
+}
+
+/// One deduplicated GPU inspection probe carrying every request serial sharing that pixel in this frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct InspectProbe {
+    pub serials: Vec<u64>,
+    pub pixel: [u32; 2],
+}
+
 /// A window's probes, as the renderer keeps them: the buffer the step reads them from and writes their stacks into,
-/// where the pointer was last, the places pinned since the last frame drawn, those of presses and releases, and the
-/// number of the last pointer event heard.
+/// where the pointer was last, the places pinned since the last frame drawn, pending pixel inspection requests, and
+/// the number of the last pointer event heard.
 pub(super) struct Probing {
     buffer: wgpu::Buffer,
     pointer: Pointer,
     pinned: Vec<Probe>,
+    inspects: Vec<QueuedInspect>,
     through: u64,
 }
 
 /// Where a window's pointer is, as its probes say.
 #[derive(Clone, Copy)]
 enum Pointer {
-    /// No pointer event has been heard: nothing is probed.
+    /// No pointer event has been heard: nothing is probed for pointer delivery.
     Unheard,
     At(Probe),
 }
 
-/// One probe: the pointer event it is, by its number, and its pixel of the window.
+/// One pointer probe: the pointer event it is, by its number, and its pixel of the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Probe {
     pub at: u64,
     pub pixel: [u32; 2],
 }
 
-/// The probes of a window as one frame draws them: the pointer's first, then each place pinned, and the number of the
-/// last pointer event heard before it.
+/// The probes of a window as one frame draws them: the pointer probe (if heard), each pinned press/release probe, and
+/// each deduplicated inspection probe, together with the last pointer event number heard before it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Probes {
     pub window: WindowId,
-    pub points: Vec<Probe>,
+    pub pointer: Option<Probe>,
+    pub pinned: Vec<Probe>,
+    pub inspects: Vec<InspectProbe>,
     pub through: u64,
+}
+
+impl Probes {
+    /// Whether this frame has any pixel inspection probes active.
+    pub fn has_inspects(&self) -> bool {
+        !self.inspects.is_empty()
+    }
+
+    /// Number of GPU probe slots written for this frame.
+    fn count(&self) -> usize {
+        usize::from(self.pointer.is_some()) + self.pinned.len() + self.inspects.len()
+    }
+
+    /// Returns `(pixel, mode)` for probe index `probe`.
+    fn slot(&self, probe: usize) -> Option<([u32; 2], ProbeMode)> {
+        let mut cursor = probe;
+        if let Some(pointer) = self.pointer {
+            if cursor == 0 {
+                return Some((pointer.pixel, ProbeMode::Pointer));
+            }
+            cursor -= 1;
+        }
+        if let Some(pin) = self.pinned.get(cursor) {
+            return Some((pin.pixel, ProbeMode::Pointer));
+        }
+        cursor -= self.pinned.len();
+        self.inspects.get(cursor).map(|inspect| (inspect.pixel, ProbeMode::Inspect))
+    }
 }
 
 impl Probing {
     /// No probe heard, on `device`.
     pub fn new(device: &wgpu::Device) -> Self {
-        Self { buffer: probes_buffer(device), pointer: Pointer::Unheard, pinned: Vec::new(), through: 0 }
+        Self {
+            buffer: probes_buffer(device),
+            pointer: Pointer::Unheard,
+            pinned: Vec::new(),
+            inspects: Vec::new(),
+            through: 0,
+        }
     }
 
     /// Takes in a pointer event the window heard: the pointer is there now, and a place pinned, a press's or a
@@ -193,17 +247,59 @@ impl Probing {
         }
     }
 
-    /// The probes of `window` the next frame draws, written for the GPU on `queue`, with the buffer they are written
-    /// in, and the places pinned taken: none while no pointer event has been heard.
-    pub fn take(&mut self, queue: &wgpu::Queue, window: WindowId) -> Option<(Probes, &wgpu::Buffer)> {
-        let Pointer::At(pointer) = self.pointer else {
-            return None;
-        };
-        let points: Vec<Probe> = iter::once(pointer).chain(self.pinned.drain(..)).collect();
-        let pixels: Vec<[u32; 2]> = points.iter().map(|probe| probe.pixel).collect();
-        queue.write_buffer(&self.buffer, 0, &picking::probes_bytes(&pixels));
+    /// Queues one universal pixel inspection probe (`serial`, `pixel`) for the next rendered frame.
+    pub fn inspect(&mut self, serial: u64, pixel: [u32; 2]) {
+        self.inspects.push(QueuedInspect { serial, pixel });
+    }
 
-        Some((Probes { window, points, through: self.through }, &self.buffer))
+    /// Clears queued pixel inspection requests (for example when a window hides or closes).
+    pub fn clear_inspects(&mut self) {
+        self.inspects.clear();
+    }
+
+    /// The probes of `window` the next frame draws, written for the GPU on `queue`, with the places pinned and
+    /// fitting inspection pixels taken: none while neither pointer nor inspection probe is pending.
+    pub fn take(&mut self, queue: &wgpu::Queue, window: WindowId) -> Option<(Probes, &wgpu::Buffer)> {
+        let pointer = match self.pointer {
+            Pointer::Unheard => None,
+            Pointer::At(probe) => Some(probe),
+        };
+        if pointer.is_none() && self.inspects.is_empty() {
+            return None;
+        }
+        let mut gpu_points: Vec<([u32; 2], ProbeMode)> = Vec::new();
+        if let Some(pointer) = pointer {
+            gpu_points.push((pointer.pixel, ProbeMode::Pointer));
+        }
+        // Leave at least one slot for inspection probes when any are pending and pinned fills the buffer.
+        let pinned_budget = if self.inspects.is_empty() {
+            MOST_PROBES.saturating_sub(gpu_points.len())
+        } else {
+            MOST_PROBES.saturating_sub(gpu_points.len() + 1)
+        };
+        let take_pinned = self.pinned.len().min(pinned_budget);
+        let pinned: Vec<Probe> = self.pinned.drain(..take_pinned).collect();
+        for pin in &pinned {
+            gpu_points.push((pin.pixel, ProbeMode::Pointer));
+        }
+
+        let mut inspects: Vec<InspectProbe> = Vec::new();
+        let mut remaining: Vec<QueuedInspect> = Vec::new();
+        for queued in self.inspects.drain(..) {
+            if let Some(existing) = inspects.iter_mut().find(|probe| probe.pixel == queued.pixel) {
+                existing.serials.push(queued.serial);
+            } else if gpu_points.len() < MOST_PROBES {
+                gpu_points.push((queued.pixel, ProbeMode::Inspect));
+                inspects.push(InspectProbe { serials: vec![queued.serial], pixel: queued.pixel });
+            } else {
+                remaining.push(queued);
+            }
+        }
+        self.inspects = remaining;
+
+        queue.write_buffer(&self.buffer, 0, &picking::probes_bytes(&gpu_points));
+
+        Some((Probes { window, pointer, pinned, inspects, through: self.through }, &self.buffer))
     }
 }
 
@@ -231,13 +327,13 @@ enum At {
     Probed(usize),
 }
 
-/// A draw pass of a frame as picking keys what it draws and its calls place it: its place among the frame's draw
-/// passes, from the first, whether it tests depth, so what it draws ranks nearest first, the scale of its target to
-/// the window, the size of its target in its pixels, across and down, and how far one of the window's pixels moves a
-/// draw in clip space, across and down: `2 / width` and `-2 / height` of the frame's end.
-#[derive(Clone, Copy)]
+/// A draw pass of a frame as picking keys what it draws and its calls place it.
+#[derive(Clone)]
 pub(super) struct InPass {
     pub at: u32,
+    pub pass: PassName,
+    pub pass_label: Str,
+    pub picked: bool,
     pub tests_depth: bool,
     pub scale: [f32; 2],
     pub size: [u32; 2],
@@ -246,23 +342,27 @@ pub(super) struct InPass {
 
 impl InPass {
     /// The shift in clip space that moves a draw of the pass to `origin`, in the window's pixels.
-    fn shift(self, origin: Vec2) -> [f32; 2] {
+    fn shift(&self, origin: Vec2) -> [f32; 2] {
         [origin.x * self.per_pixel[0], origin.y * self.per_pixel[1]]
     }
 }
 
-/// A window's main frame as a `Render` picks it: its probes and their buffer, the entry each call reaches, by its
-/// number less one, and each hit, by its key, over its rect in the window's pixels.
+/// Metadata recorded for each numbered call in a probed window frame.
+pub(super) struct PickedCall {
+    reach: Option<Reach>,
+    inspect: Option<InspectHit>,
+}
+
+/// A window's main frame as a `Render` picks it: its probes and their buffer, each numbered call's reach and optional
+/// inspection hit, and each CPU hit rect alongside its key and interactivity.
 pub(super) struct Framed {
     probes: Probes,
     buffer: wgpu::Buffer,
-    calls: Vec<Reach>,
-    hits: Vec<(u32, Rect2)>,
+    calls: Vec<PickedCall>,
+    hits: Vec<(u32, Rect2, bool)>,
 }
 
-/// What a `Render`'s walk recorded for picking, bound for its draws: the calls' buffer, fitted to every record and
-/// written, the step's group of a frame probed nowhere, each frame probed beside its group, and how many draws were
-/// refused, past the most calls a buffer holds.
+/// What a `Render`'s walk recorded for picking, bound for its draws.
 pub(super) struct Recorded {
     calls: Calls,
     unprobed: wgpu::BindGroup,
@@ -292,6 +392,13 @@ impl Recorded {
     }
 }
 
+/// Identity of the draw-list entry being issued, used only when universal pixel inspection is active on the frame.
+#[derive(Clone, Copy)]
+pub(super) struct EntrySource<'a> {
+    pub meta: Option<&'a ActorMeta>,
+    pub entry: u32,
+}
+
 impl Picking {
     /// Records the calls from now as `frame`'s: a window's main frame it probes, or one probed nowhere.
     pub fn enter(&mut self, frame: Frame) {
@@ -303,11 +410,16 @@ impl Picking {
     }
 
     /// The offset of the next draw's call, which reaches what `picks` says, drawn in `pass` with its list's origin at
-    /// `origin`, in the window's pixels: the first, no call and no shift, for a draw at the window's origin the pointer
-    /// does not reach. A draw the pointer does not reach, in a frame probed nowhere, or past the calls a frame numbers,
-    /// is keyed no call, and still moved to its origin. Refused past the most calls a buffer holds, counted.
-    pub fn call(&mut self, picks: &Picks, origin: Vec2, pass: InPass) -> Result<u32, PastRoom> {
-        let key = self.number(picks, origin, pass);
+    /// `origin`, in the window's pixels. When `pass.picked` is false (e.g. an auxiliary FX pass marked
+    /// `PassPicking::Skipped`), the call gets key `0` (skipped by picking) while still receiving its vertex `shift`.
+    pub fn call(
+        &mut self,
+        picks: &Picks,
+        source: EntrySource<'_>,
+        origin: Vec2,
+        pass: &InPass,
+    ) -> Result<u32, PastRoom> {
+        let key = self.number(picks, source, origin, pass, InspectHitKind::Draw);
         let shift = pass.shift(origin);
         let unmoved = shift == [0.0, 0.0];
         let plain = key == 0 && unmoved;
@@ -322,45 +434,82 @@ impl Picking {
             self.past += 1;
             return Err(PastRoom);
         };
-        let mut record = picking::call_bytes(key, pass.tests_depth, pass.scale, shift).to_vec();
+        let ignores_pointer = matches!(picks, Picks::Ignores);
+        let mut record = picking::call_bytes(key, pass.tests_depth, ignores_pointer, pass.scale, shift).to_vec();
         record.resize(self.stride, 0);
         self.records.extend(record);
 
         Ok(offset)
     }
 
-    /// The key of the next call, which reaches what `picks` says, drawn in `pass` with its list's origin at `origin`,
-    /// its entry numbered: 0 for one the pointer does not reach, in a frame probed nowhere, or past the calls a frame
-    /// numbers.
-    fn number(&mut self, picks: &Picks, origin: Vec2, pass: InPass) -> u32 {
-        let (At::Probed(at), Picks::Reaches(reaching)) = (self.at, picks) else {
+    /// The key of the next call: `0` when the frame is unprobed, the pass is unpicked, the call is past `MOST_CALLS`,
+    /// or the draw ignores the pointer while no inspection probes are active on this frame.
+    fn number(
+        &mut self,
+        picks: &Picks,
+        source: EntrySource<'_>,
+        origin: Vec2,
+        pass: &InPass,
+        kind: InspectHitKind,
+    ) -> u32 {
+        if !pass.picked {
+            return 0;
+        }
+        let At::Probed(at) = self.at else {
             return 0;
         };
         let framed = &mut self.frames[at];
-        framed.numbered(reaching, origin).map_or(0, |call| picking::key(pass.at, call))
+        let inspecting = framed.probes.has_inspects();
+        let reach = match picks {
+            Picks::Reaches(reaching) => Some(reaching.at(origin)),
+            Picks::Ignores => None,
+        };
+        if reach.is_none() && !inspecting {
+            return 0;
+        }
+        let inspect = inspecting.then(|| {
+            let (actor, describer) = source
+                .meta
+                .map_or_else(|| (ActorPath::new("aether.unknown"), None), |meta| (meta.path.clone(), meta.describer));
+            InspectHit {
+                actor,
+                describer,
+                entry: source.entry,
+                pass: pass.pass,
+                pass_label: pass.pass_label.clone(),
+                origin,
+                kind,
+                interactive: reach.is_some(),
+            }
+        });
+        framed.numbered(PickedCall { reach, inspect }).map_or(0, |call| picking::key(pass.at, call))
     }
 
     /// Takes in a hit, which reaches what `picks` says within `rect`, in the window's pixels, its list's origin at
     /// `origin`, numbered as the next call, in `pass`: keyed at the farthest, as it has no depth.
-    pub fn hit(&mut self, rect: Rect2, (picks, origin): (&Picks, Vec2), pass: InPass) {
-        let (At::Probed(at), Picks::Reaches(reaching)) = (self.at, picks) else {
+    pub fn hit(&mut self, rect: Rect2, picks: &Picks, source: EntrySource<'_>, origin: Vec2, pass: &InPass) {
+        if !pass.picked {
+            return;
+        }
+        let key = self.number(picks, source, origin, pass, InspectHitKind::Hit);
+        if key == 0 {
+            return;
+        }
+        let At::Probed(at) = self.at else {
             return;
         };
-        let framed = &mut self.frames[at];
-        if let Some(call) = framed.numbered(reaching, origin) {
-            framed.hits.push((picking::key(pass.at, call), rect));
-        }
+        let interactive = matches!(picks, Picks::Reaches(_));
+        self.frames[at].hits.push((key, rect, interactive));
     }
 }
 
 impl Framed {
-    /// Numbers the next call, which reaches `reaching`, drawn with its list's origin at `origin`: none past the calls a
-    /// frame numbers.
-    fn numbered(&mut self, reaching: &Reaching, origin: Vec2) -> Option<u32> {
+    /// Numbers the next call: none past the calls a frame numbers.
+    fn numbered(&mut self, call: PickedCall) -> Option<u32> {
         if self.calls.len() >= MOST_CALLS {
             return None;
         }
-        self.calls.push(reaching.at(origin));
+        self.calls.push(call);
 
         // At most `MOST_CALLS`.
         u32::try_from(self.calls.len()).ok()
@@ -380,31 +529,81 @@ impl Framed {
     }
 }
 
-/// A frame's stacks, copied into `buffer` to read back, with its probes, the entry each call reaches, by its number
-/// less one, and each hit, by its key.
+/// Decoded results of a probed frame: pointer cascade stacks (when pointer was probed) and per-request inspection hits.
+pub(super) struct ResolvedPicks {
+    pub pointer: Option<(WindowId, Picked)>,
+    pub inspects: Vec<(u64, Vec<InspectHit>)>,
+}
+
+/// A frame's stacks, copied into `buffer` to read back, with its probes, each call's data, and each hit rect.
 pub(super) struct Stacks {
     pub buffer: wgpu::Buffer,
     probes: Probes,
-    calls: Vec<Reach>,
-    hits: Vec<(u32, Rect2)>,
+    calls: Vec<PickedCall>,
+    hits: Vec<(u32, Rect2, bool)>,
 }
 
 impl Stacks {
-    /// The window whose probes they are, and what was drawn at them, of `bytes`, the stacks as the GPU left them: each
-    /// probe's calls with the hits that hold its pixel, the highest first, each as the entry it reaches.
-    pub fn picked(&self, bytes: &[u8]) -> (WindowId, Picked) {
-        let Probes { window, points, through } = &self.probes;
-        let hits = |probe: usize| {
-            let pixel = points[probe].pixel;
-            self.hits.iter().filter(|(_, rect)| draw_list::holds(*rect, pixel)).map(|(key, _)| *key).collect()
-        };
-        let reaches = |calls: Vec<u32>| -> Vec<Reach> {
-            calls.into_iter().filter_map(|call| self.calls.get(call.checked_sub(1)? as usize).cloned()).collect()
-        };
-        let mut stacks = picking::stacks(bytes, points.len(), hits).into_iter().map(reaches);
-        let pointer = stacks.next().unwrap_or_default();
-        let pinned = points.iter().skip(1).zip(stacks).map(|(place, stack)| Pinned { at: place.at, stack }).collect();
+    /// Every inspection request serial carried in this readback (used to answer `Unshown` if mapping fails).
+    pub fn inspect_serials(&self) -> impl Iterator<Item = u64> + '_ {
+        self.probes.inspects.iter().flat_map(|probe| probe.serials.iter().copied())
+    }
 
-        (*window, Picked { through: *through, pointer, pinned })
+    /// Decodes pointer cascade stacks (compatible with existing tests) when a pointer probe was present.
+    #[cfg(test)]
+    pub fn picked(&self, bytes: &[u8]) -> (WindowId, Picked) {
+        let resolved = self.resolve(bytes);
+        resolved.pointer.unwrap_or_else(|| {
+            (self.probes.window, Picked { through: self.probes.through, pointer: Vec::new(), pinned: Vec::new() })
+        })
+    }
+
+    /// Decodes both pointer cascade stacks and universal pixel inspection stacks from the GPU readback `bytes`.
+    pub fn resolve(&self, bytes: &[u8]) -> ResolvedPicks {
+        let hits = |probe: usize| {
+            let Some((pixel, mode)) = self.probes.slot(probe) else {
+                return Vec::new();
+            };
+            self.hits
+                .iter()
+                .filter(|(_, rect, interactive)| {
+                    (mode == ProbeMode::Inspect || *interactive) && draw_list::holds(*rect, pixel)
+                })
+                .map(|(key, _, _)| *key)
+                .collect()
+        };
+        let mut stacks = picking::stacks(bytes, self.probes.count(), hits).into_iter();
+
+        let reaches = |calls: Vec<u32>| -> Vec<Reach> {
+            calls.into_iter().filter_map(|call| self.calls.get(call.checked_sub(1)? as usize)?.reach.clone()).collect()
+        };
+        let pointer = if self.probes.pointer.is_some() {
+            let ptr_stack = stacks.next().map(reaches).unwrap_or_default();
+            let mut pinned = Vec::with_capacity(self.probes.pinned.len());
+            for place in &self.probes.pinned {
+                let stack = stacks.next().map(reaches).unwrap_or_default();
+                pinned.push(Pinned { at: place.at, stack });
+            }
+            Some((self.probes.window, Picked { through: self.probes.through, pointer: ptr_stack, pinned }))
+        } else {
+            for _ in &self.probes.pinned {
+                let _ = stacks.next();
+            }
+            None
+        };
+
+        let mut inspects = Vec::new();
+        for probe in &self.probes.inspects {
+            let call_ids = stacks.next().unwrap_or_default();
+            let resolved_hits: Vec<InspectHit> = call_ids
+                .into_iter()
+                .filter_map(|call| self.calls.get(call.checked_sub(1)? as usize)?.inspect.clone())
+                .collect();
+            for serial in &probe.serials {
+                inspects.push((*serial, resolved_hits.clone()));
+            }
+        }
+
+        ResolvedPicks { pointer, inspects }
     }
 }

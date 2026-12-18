@@ -12,6 +12,7 @@ pub mod font;
 pub mod frame;
 #[cfg(feature = "host")]
 mod host;
+pub mod inspect;
 pub mod instances;
 mod kerning;
 pub mod mark;
