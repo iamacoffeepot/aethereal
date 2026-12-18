@@ -4,6 +4,7 @@
 
 use super::epoch::{Cancelled, EpochCanceller, arm_epoch, ride_epochs};
 use super::module::{ALLOC, MEMORY};
+use aethereal_actor::Cancels;
 use aethereal_bloomery_journal::framing::BYTES_PER_WRITTEN;
 use aethereal_data::{Budget, Plain, Str, from_bytes, text, to_bytes};
 use wasmtime::{Engine, Instance, Memory, Module, ResourceLimiter, Store, Trap, TypedFunc, WasmResults};
@@ -119,6 +120,24 @@ impl Boundary {
     /// Resets this boundary's store to ride unrelated engine epoch ticks while suspended between steps.
     pub fn ride_epochs(&mut self) {
         ride_epochs(&mut self.store);
+    }
+
+    /// Runs `call` with `cancel` wired to Wasmtime's epoch interruption, disarming epochs once the call returns.
+    pub fn with_cancel<T>(
+        &mut self,
+        cancel: Option<&dyn Cancels>,
+        call: impl FnOnce(&mut Self) -> Result<T, Halt>,
+    ) -> Result<T, Halt> {
+        if let Some(cancel) = cancel {
+            let canceller = EpochCanceller::new(self.store.engine());
+            let stopping = canceller.clone();
+            cancel.on_cancel(Box::new(move || stopping.cancel()));
+            self.arm_cancel(&canceller)?;
+        }
+        let out = call(self);
+        self.ride_epochs();
+
+        out
     }
 
     /// The export `name`, which answers where its reply lies: the module was checked to export it of its shape as it

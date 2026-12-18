@@ -1,6 +1,6 @@
 //! The host's side of views and reactors: the executors its host hands in, the root that deploys and runs them over the
-//! journal, the runner beneath it that keeps each view, the compilers beneath them, and their mail (ADR-0065, §1, §6,
-//! ADR-0072).
+//! journal, the runner beneath it that keeps each view, the private blocking view workers and compilers beneath them,
+//! and their mail (ADR-0065, §1, §6, ADR-0072).
 
 mod compiler;
 mod executor;
@@ -12,7 +12,7 @@ mod snapshot;
 #[cfg(test)]
 mod tests;
 
-use aethereal_actor::{Actor, Refused, Turn, Utf8};
+use aethereal_actor::{Actor, Guard, Refused, Turn, TurnMode, Utf8};
 use aethereal_bloomery_journal::framing::BYTES_PER_WRITTEN;
 use aethereal_data::{Budget, DecodeError, Plain, Str, from_bytes};
 
@@ -34,7 +34,10 @@ pub use root::{
     ReactionConfig, ReactionFinished, Reactors, ReadingBatch, StartReaction, Unfolded, Unheaded, Unput, ViewFailed,
 };
 pub use runner::{
-    CompilingView, FetchingView, LoadingViewSnapshot, PagingView, SavingViewSnapshot, ViewRunner, ViewRunnerConfig,
+    CloseView, CompilingView, FetchingView, FoldEntries, FoldingView, LoadingViewSnapshot, OpenView, OpeningView,
+    PagingView, QueryBatch, QueryingView, ResumeArtifacts, SavingViewSnapshot, SnapshottingView, TakeSnapshot,
+    ViewRunner, ViewRunnerConfig, ViewWorker, ViewWorkerConfig, WorkerFold, WorkerOpened, WorkerQueried,
+    WorkerQueryOutcome, WorkerSnapshot,
 };
 pub use settings::{ReactorBounds, ReactorConfig, ReactorSettings, Unfit, ViewConfig, ViewSnapshots};
 pub use snapshot::{
@@ -57,7 +60,7 @@ fn unpack<T: Plain>(bytes: &[u8]) -> Result<T, DecodeError> {
 }
 
 /// `text` put as a [`Utf8`] blob, written once into a buffer of the actor's pool.
-fn put_text<A: Actor>(text: &str, turn: &mut Turn<'_, A>) -> Result<Utf8, Refused> {
+fn put_text<A: Actor, G: Guard<A>, M: TurnMode>(text: &str, turn: &mut Turn<'_, A, G, M>) -> Result<Utf8, Refused> {
     let (doing, pool) = turn.split();
     let mut buffer = pool.utf8(text.len());
     buffer.push_str(text);

@@ -4,8 +4,7 @@
 
 use super::bundle::{REACT_RESUME, REACT_START, REACTOR, Reactors, compile_reactors};
 use crate::wasm::{
-    Allocation, Boundary, DiskCache, EpochCanceller, Halt, HaltReason, Modules, Unstarted, engine, memory_bound,
-    wasm_stack_bound,
+    Allocation, Boundary, DiskCache, Halt, HaltReason, Modules, Unstarted, engine, memory_bound, wasm_stack_bound,
 };
 use aethereal_actor::Cancels;
 use aethereal_bloomery_reactor::{
@@ -110,7 +109,7 @@ impl CompiledReactorBundle for WasmReactorBundle {
                 .and_then(|mut boundary| {
                     let start = boundary.export(REACT_START)?;
                     let resume = boundary.export(REACT_RESUME)?;
-                    Ok((start, WasmReaction { engine: self.engine.clone(), boundary, resume }))
+                    Ok((start, WasmReaction { boundary, resume }))
                 });
         match made {
             Ok((start, reaction)) => reaction.advance(&start, &request, cancel),
@@ -122,7 +121,6 @@ impl CompiledReactorBundle for WasmReactorBundle {
 /// A reaction, suspended between its steps or about to take one: its instance, owned while it waits by its child actor
 /// as a [`SuspendedReaction`] holding no thread, and dropped immediately on completion or cancellation.
 struct WasmReaction {
-    engine: Engine,
     boundary: Boundary,
     resume: TypedFunc<u32, u64>,
 }
@@ -137,17 +135,8 @@ impl WasmReaction {
         input: &T,
         cancel: Option<&dyn Cancels>,
     ) -> ReactorExecutionStep {
-        if let Some(cancel) = cancel {
-            let canceller = EpochCanceller::new(&self.engine);
-            let stopping = canceller.clone();
-            cancel.on_cancel(Box::new(move || stopping.cancel()));
-            if let Err(halt) = self.boundary.arm_cancel(&canceller) {
-                return fault(halt);
-            }
-        }
-
-        let exchanged = self.boundary.exchange::<T, ReactorStep>(export, input);
-        self.boundary.ride_epochs();
+        let exchanged =
+            self.boundary.with_cancel(cancel, |boundary| boundary.exchange::<T, ReactorStep>(export, input));
 
         match exchanged {
             Ok(step) => ReactorExecutionStep::of_guest(step, || SuspendedReaction::new(self)),
