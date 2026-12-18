@@ -21,6 +21,18 @@ pub trait Cancels {
     fn on_cancel(&self, hook: Box<dyn FnOnce() + Send>);
 }
 
+/// A [`Cancels`] that never asks a run to stop: used by standalone callers and unit tests outside a blocking turn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Uncancellable;
+
+impl Cancels for Uncancellable {
+    fn is_cancelled(&self) -> bool {
+        false
+    }
+
+    fn on_cancel(&self, _hook: Box<dyn FnOnce() + Send>) {}
+}
+
 /// A blocking actor's turn in flight, as the engine sees it between steps (ADR-0072).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InFlightBlocking {

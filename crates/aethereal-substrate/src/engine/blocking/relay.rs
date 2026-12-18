@@ -6,8 +6,9 @@ use super::snapshot::Snapshot;
 use super::work::{BlockingDone, Leaving, Resident};
 use super::{BlockingExpired, BlockingLanded, BlockingShard, MOST_BLOCKING_INBOX};
 use aethereal_actor::{
-    Above, BlobId, Broken, Bytes, Check, Closing, Declared, Fault, Instances, Interrupt, Item, Keeping, Landed, Level,
-    Moving, Preparing, Relayed, Runs, Seated, Staged, Stored, Table, Time, Turning, Unstaged, Upgrade, pins,
+    Above, BlobId, Broken, Bytes, Cancelled, Check, Closing, Declared, Fault, Instances, Interrupt, Item, Keeping,
+    Landed, Level, Moving, Preparing, Relayed, Runs, Seated, Staged, Stored, Table, Time, Turning, Unstaged, Upgrade,
+    pins,
 };
 use aethereal_data::{ActorPath, Digest, KindId, Plain};
 #[cfg(any(test, feature = "harness"))]
@@ -333,12 +334,27 @@ impl Runs for Relay {
                     Ok(())
                 }
             },
-            Own::Interrupt => {
-                if let State::Away(cancel) = &self.state {
+            Own::Interrupt => match mem::replace(&mut self.state, State::Gone) {
+                State::Away(cancel) => {
+                    self.held_blobs.clear();
                     cancel.cancel();
+                    Err(Fault::of_parts(KindId::of::<Cancelled>(), Vec::new()))
                 }
-                Ok(())
-            }
+                State::Home(resident) => {
+                    self.held_blobs.clear();
+                    self.state = State::Home(resident);
+                    Err(Fault::of_parts(KindId::of::<Cancelled>(), Vec::new()))
+                }
+                State::Back(done) => {
+                    self.held_blobs.clear();
+                    let BlockingDone { resident, landing, .. } = *done;
+                    let puts = turning.discard(landing);
+                    self.shard.give_back(puts);
+                    drop(resident);
+                    Err(Fault::of_parts(KindId::of::<Cancelled>(), Vec::new()))
+                }
+                State::Gone => Ok(()),
+            },
             Own::Unasked => {
                 let mut turning = turning;
                 turning.logger().log(Level::Warn, format_args!("interrupt from an actor not its parent: dropped"));

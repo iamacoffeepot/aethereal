@@ -70,7 +70,7 @@ enum Script {
 struct Scripted(BTreeMap<Digest, Script>);
 
 impl WasiExecutor for Scripted {
-    fn run(&self, run: WasiRun, _: Option<&dyn Cancels>) -> WasiOutcome {
+    fn run(&self, run: WasiRun, _: &dyn Cancels) -> WasiOutcome {
         self.outcome(&run)
     }
 }

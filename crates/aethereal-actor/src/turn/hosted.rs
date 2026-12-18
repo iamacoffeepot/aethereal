@@ -116,12 +116,18 @@ pub struct FalseStage;
 #[kind(name = "aether.actor.trapped")]
 pub struct Trapped;
 
-/// The reason of a guest's blocking turn whose host stopped its code as it was asked to stop, by its actor's parent,
-/// its deadline, or its engine going: the instance it ran in is dropped, as one that trapped is, so the memory the
-/// code was stopped in the middle of is never run again (ADR-0015, ADR-0072).
-#[derive(Debug, PartialEq, Eq, Plain)]
+/// The reason of a blocking turn stopped by its parent (`turn.interrupt`), its deadline, or its engine going:
+/// native and guest blocking turns alike end cleanly with this fault, dropping any in-flight instance or resources so
+/// half-mutated state never survives (ADR-0015, ADR-0072).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.actor.cancelled")]
 pub struct Cancelled;
+
+impl From<Cancelled> for Fault {
+    fn from(_: Cancelled) -> Self {
+        Self::bare::<Cancelled>()
+    }
+}
 
 /// The reason of a guest's call that wrote what does not read back: every actor of its instance ends with it
 /// (ADR-0015).

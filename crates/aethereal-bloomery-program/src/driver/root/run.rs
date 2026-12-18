@@ -49,11 +49,6 @@ pub struct RunFinished {
     pub outcome: Outcome,
 }
 
-/// Sent by [`Driver`] on shutdown to cancel an active [`ProgramRun`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.program.cancel_run")]
-pub struct CancelRun;
-
 /// Asked by a blocking [`ProgramRun`] of its sync parent [`Driver`] to sleep until `deadline_millis`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.program.sleep_until")]
@@ -162,14 +157,6 @@ impl ProgramRun {
             bundle,
             state: RunState::LoadingInput,
         })
-    }
-
-    #[tell]
-    fn cancel(&mut self, _: CancelRun, turn: &mut BlockingTurn<'_, Self>) -> Result<(), Fault> {
-        self.state = RunState::Finished;
-        turn.close();
-
-        Ok(())
     }
 
     #[answer]

@@ -18,9 +18,7 @@ use aethereal_files::{FileWritten, Files, Namespace, WriteFile, Writes};
 use aethereal_pace::{Advance, Advanced, Pace, PaceSet, Pacer, SetPace, Unadvanced};
 use aethereal_tools::{Call, Called, Tool, ToolSheet, Tooling};
 use core::mem;
-use encode::{
-    ActiveEncoder, CancelClip, ClipFinished, ClipRecorder, ClipRecorderConfig, EncodeFrame, FinishClip, FrameEncoded,
-};
+use encode::{ActiveEncoder, ClipFinished, ClipRecorder, ClipRecorderConfig, EncodeFrame, FinishClip, FrameEncoded};
 use video::{ClipEncoder, Unencodable, said};
 
 /// The most bytes reading an input may take: a window, counts, a crop, a size, and a name.
@@ -527,7 +525,6 @@ fn release(left: &Stage, turn: &mut Turn<'_, RecordTool>) -> Result<(), Fault> {
         return Ok(());
     };
     turn.interrupt(recorder)?;
-    turn.to(recorder).send(&CancelClip)?;
 
     Ok(())
 }

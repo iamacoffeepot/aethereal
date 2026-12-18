@@ -175,7 +175,7 @@ fn an_unanswered_compile_preserves_its_reason_in_view_and_reactor_faults() -> Re
 
 #[test]
 fn a_cancelled_blocking_reaction_unwinds_without_committing_on_stop() -> Result<(), Unheard> {
-    // Catches `Reaction` regressing to a sync actor or ignoring `Reactors::stop` (`turn.interrupt` + `CancelReaction`),
+    // Catches `Reaction` regressing to a sync actor or ignoring `Reactors::stop` (`turn.interrupt`),
     // which would let a queued blocking reaction execute and commit after shutdown began.
     use aethereal_actor::Declared;
     use aethereal_bloomery_journal::Vault;

@@ -354,13 +354,17 @@ fn mail_a_blocking_turn_sends_reaches_a_live_actor_and_never_one_seated_where_it
 
 #[test]
 fn only_its_parent_asking_it_to_stop_cancels_a_blocking_turn_in_flight() -> Result<(), Unheard> {
-    // Catches an interrupt any actor may send, an interrupt lost on its way to the turn, and one never seen by it.
+    // Catches an interrupt any actor may send, a parent's interrupt failing to poison-pill the blocking child,
+    // an interrupted turn still committing outgoing mail, or queued asks left unanswered.
     for engine in ENGINES {
         let (mut harness, boss, cruncher) = bossing(engine)?;
+        let sink = harness.state(boss)?.sink;
         harness.add_root::<Stranger>(&(), Stranger { cruncher })?;
         harness.settle();
         let stranger = harness.root::<Stranger>();
-        let asked = crunch(&mut harness, cruncher, Then::Answers)?;
+        let asked = crunch(&mut harness, cruncher, Then::Tells)?;
+        harness.settle();
+        let queued = crunch(&mut harness, cruncher, Then::Answers)?;
         harness.settle();
 
         harness.tell(stranger, &Meddle)?;
@@ -368,16 +372,40 @@ fn only_its_parent_asking_it_to_stop_cancels_a_blocking_turn_in_flight() -> Resu
         let meddled: Vec<bool> = in_flight(&mut harness).iter().map(|flight| flight.cancelled).collect();
         harness.tell(boss, &Order::Interrupt)?;
         harness.settle();
-        let interrupted: Vec<bool> = in_flight(&mut harness).iter().map(|flight| flight.cancelled).collect();
-        let heard = heard(&mut harness, asked)?;
+        let unwinding: Vec<bool> = in_flight(&mut harness).iter().map(|flight| flight.cancelled).collect();
+        let ended_before_unwind = harness.state(cruncher).is_err();
+        let first = harness.answer(asked).map(|answered| Heard::of(&answered))?;
+        let second = harness.answer(queued).map(|answered| Heard::of(&answered))?;
+        harness.settle_blocking();
+        let drained = in_flight(&mut harness);
 
         assert_eq!(meddled, [false], "{engine:?}: a stranger's interrupt is dropped");
-        assert_eq!(interrupted, [true], "{engine:?}: its parent's stops it");
+        assert_eq!(unwinding, [true], "{engine:?}: its parent's interrupt marks the unwinding flight cancelled");
+        assert!(ended_before_unwind, "{engine:?}: its parent's interrupt ends the child immediately");
+        let ended = Heard::No(Unanswered::Ended);
+        assert_eq!((first, second), (ended, ended), "{engine:?}: in-flight and queued asks are answered ended");
+        assert_eq!(drained, [], "{engine:?}: the orphaned flight clears once its worker unwinds");
         assert_eq!(
-            heard,
-            Heard::Crunched(Crunched { sum: 10, at: Time::ZERO, cancelled: true }),
-            "{engine:?}: its turn read that it was asked to stop, and answered as it chose"
+            harness.state(sink)?.heard,
+            Vec::<u64>::new(),
+            "{engine:?}: an interrupted turn commits no outgoing mail"
         );
+    }
+
+    Ok(())
+}
+
+#[test]
+fn interrupting_an_idle_blocking_child_ends_it_immediately() -> Result<(), Unheard> {
+    // Catches `Own::Interrupt` ignoring an idle (`State::Home`) blocking child instead of ending it cleanly.
+    for engine in ENGINES {
+        let (mut harness, boss, cruncher) = bossing(engine)?;
+        assert!(harness.state(cruncher).is_ok(), "{engine:?}: child begins live and idle");
+
+        harness.tell(boss, &Order::Interrupt)?;
+        harness.settle();
+
+        assert!(harness.state(cruncher).is_err(), "{engine:?}: idle child ended on parent interrupt");
     }
 
     Ok(())

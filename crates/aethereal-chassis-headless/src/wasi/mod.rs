@@ -205,12 +205,10 @@ impl WasmWasiExecutor {
 
 impl WasiExecutor for WasmWasiExecutor {
     /// Runs `run` to its end on this thread, or until `cancel` asks it to stop, and answers what it came to.
-    fn run(&self, run: WasiRun, cancel: Option<&dyn Cancels>) -> WasiOutcome {
+    fn run(&self, run: WasiRun, cancel: &dyn Cancels) -> WasiOutcome {
         let canceller = EpochCanceller::new(&self.shared.engine);
-        if let Some(cancel) = cancel {
-            let stopping = canceller.clone();
-            cancel.on_cancel(Box::new(move || stopping.cancel()));
-        }
+        let stopping = canceller.clone();
+        cancel.on_cancel(Box::new(move || stopping.cancel()));
 
         // A run asked to stop before it began is never begun: the hook ran as it was registered.
         if canceller.is_cancelled() {

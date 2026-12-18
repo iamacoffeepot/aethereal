@@ -27,8 +27,8 @@ use alloc::vec::Vec;
 use core::mem;
 
 pub use worker::{
-    CloseView, FoldEntries, OpenView, QueryBatch, ResumeArtifacts, TakeSnapshot, ViewWorker, ViewWorkerConfig,
-    WorkerFold, WorkerOpened, WorkerQueried, WorkerQueryOutcome, WorkerSnapshot,
+    FoldEntries, OpenView, QueryBatch, ResumeArtifacts, TakeSnapshot, ViewWorker, ViewWorkerConfig, WorkerFold,
+    WorkerOpened, WorkerQueried, WorkerQueryOutcome, WorkerSnapshot,
 };
 
 /// What a view's runner is made from: its view's name, what it runs its view within, and its share of what compiles
@@ -810,12 +810,10 @@ fn drop_stage(stage: Stage, turn: &mut Turn<'_, ViewRunner>) -> Result<Vec<Waiti
         | Stage::Reading { worker, .. }
         | Stage::Snapshotting { worker, .. } => {
             turn.interrupt(worker)?;
-            turn.to(worker).send(&CloseView)?;
             Ok(Vec::new())
         }
         Stage::Querying { worker, inflight } => {
             turn.interrupt(worker)?;
-            turn.to(worker).send(&CloseView)?;
             Ok(inflight)
         }
         Stage::Faulted => Ok(Vec::new()),

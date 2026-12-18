@@ -14,7 +14,7 @@ use core::{fmt, mem};
 /// it answers with its next (ADR-0064).
 pub trait Suspended: Send + 'static {
     /// Resumes the run with `input`, the answer to the step it yielded last, and answers with its next step.
-    fn resume(self: Box<Self>, input: ResumeInput, cancel: Option<&dyn Cancels>) -> ExecutionStep;
+    fn resume(self: Box<Self>, input: ResumeInput, cancel: &dyn Cancels) -> ExecutionStep;
 }
 
 /// Whether a [`SuspendedRun`] still holds a live suspended store or has already ended.
@@ -36,7 +36,7 @@ impl SuspendedRun {
 
     /// Resumes the run by value with `input`, returning its next [`ExecutionStep`].
     #[must_use]
-    pub fn resume(mut self, input: ResumeInput, cancel: Option<&dyn Cancels>) -> ExecutionStep {
+    pub fn resume(mut self, input: ResumeInput, cancel: &dyn Cancels) -> ExecutionStep {
         let Stored::Live(inner) = mem::replace(&mut self.0, Stored::Finished) else {
             return ExecutionStep::Fault {
                 reason: FaultReason::Failed,
@@ -50,7 +50,7 @@ impl SuspendedRun {
     /// Resumes the run in place with `input`: if it yields again, its suspended store stays inside `self`; if it
     /// finishes or faults, its inner store is dropped immediately so its allocator slot is freed right away.
     #[must_use]
-    pub fn resume_in_place(&mut self, input: ResumeInput, cancel: Option<&dyn Cancels>) -> InPlaceStep {
+    pub fn resume_in_place(&mut self, input: ResumeInput, cancel: &dyn Cancels) -> InPlaceStep {
         let Stored::Live(inner) = mem::replace(&mut self.0, Stored::Finished) else {
             return InPlaceStep::Fault {
                 reason: FaultReason::Failed,
@@ -161,7 +161,7 @@ pub enum InPlaceStep {
 /// A compiled bundle of programs, safe to share across actor worker threads and instantiate on demand.
 pub trait CompiledProgramBundle: Send + Sync + 'static {
     /// Instantiates a fresh isolated run of the program named by `request` within `limits`, and executes its first step.
-    fn start(&self, request: StartRequest, limits: ExecutionLimits, cancel: Option<&dyn Cancels>) -> ExecutionStep;
+    fn start(&self, request: StartRequest, limits: ExecutionLimits, cancel: &dyn Cancels) -> ExecutionStep;
 }
 
 /// Shared handle to a compiled program bundle, carried as an actor [`Resource`] into each
@@ -177,7 +177,7 @@ impl ProgramBundleCode {
 
     /// Instantiates a fresh isolated run and executes its first step on the caller's thread.
     #[must_use]
-    pub fn start(&self, request: StartRequest, limits: ExecutionLimits, cancel: Option<&dyn Cancels>) -> ExecutionStep {
+    pub fn start(&self, request: StartRequest, limits: ExecutionLimits, cancel: &dyn Cancels) -> ExecutionStep {
         self.0.start(request, limits, cancel)
     }
 }

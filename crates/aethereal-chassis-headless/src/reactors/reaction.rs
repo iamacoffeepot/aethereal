@@ -91,12 +91,7 @@ struct WasmReactorBundle {
 }
 
 impl CompiledReactorBundle for WasmReactorBundle {
-    fn start(
-        &self,
-        request: ReactorStart,
-        limits: ReactionLimits,
-        cancel: Option<&dyn Cancels>,
-    ) -> ReactorExecutionStep {
+    fn start(&self, request: ReactorStart, limits: ReactionLimits, cancel: &dyn Cancels) -> ReactorExecutionStep {
         if !self.reactors.declares(&request.name) {
             let detail = text!("the bundle declares no reactor {}", request.name);
             return ReactorExecutionStep::Fault { reason: ReactorFaultReason::UnknownReactor, detail };
@@ -133,7 +128,7 @@ impl WasmReaction {
         mut self,
         export: &TypedFunc<u32, u64>,
         input: &T,
-        cancel: Option<&dyn Cancels>,
+        cancel: &dyn Cancels,
     ) -> ReactorExecutionStep {
         let exchanged =
             self.boundary.with_cancel(cancel, |boundary| boundary.exchange::<T, ReactorStep>(export, input));
@@ -146,7 +141,7 @@ impl WasmReaction {
 }
 
 impl SuspendedReactor for WasmReaction {
-    fn resume(self: Box<Self>, input: &ReactorResume, cancel: Option<&dyn Cancels>) -> ReactorExecutionStep {
+    fn resume(self: Box<Self>, input: &ReactorResume, cancel: &dyn Cancels) -> ReactorExecutionStep {
         let resume = self.resume.clone();
 
         self.advance(&resume, input, cancel)

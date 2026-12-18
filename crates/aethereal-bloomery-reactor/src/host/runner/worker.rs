@@ -132,11 +132,6 @@ pub enum WorkerSnapshot {
     Fault { reason: ViewFaultReason, detail: Utf8 },
 }
 
-/// Tells a [`ViewWorker`] to drop its resource handles and close cleanly.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.reactor.close_view")]
-pub struct CloseView;
-
 /// Resource lifecycle state owned by [`ViewWorker`].
 #[derive(Bound)]
 enum WorkerState {
@@ -144,7 +139,7 @@ enum WorkerState {
     Opening { code: Handle<ViewBundleCode> },
     /// Holding the instantiated view across steady-state folds, queries, and snapshots.
     Live { instance: Handle<ViewInstance> },
-    /// Released after halt, cancellation, or [`CloseView`].
+    /// Released after halt or cancellation.
     Closed,
 }
 
@@ -368,22 +363,6 @@ impl ViewWorker {
                 Ok(WorkerSnapshot::Fault { reason, detail })
             }
         }
-    }
-
-    #[tell]
-    fn close_view(&mut self, CloseView: CloseView, turn: &mut BlockingTurn<'_, Self, Parent>) -> Result<(), Fault> {
-        match mem::replace(&mut self.state, WorkerState::Closed) {
-            WorkerState::Opening { code } => {
-                let _ = turn.give(code)?;
-            }
-            WorkerState::Live { instance } => {
-                let _ = turn.give(instance)?;
-            }
-            WorkerState::Closed => {}
-        }
-        turn.close();
-
-        Ok(())
     }
 }
 

@@ -82,7 +82,7 @@ pub use ask::{Answer, Answered, AnswersByType, Askable, AskedByType, Asking, Awa
 pub use blob::{BlobId, HostPuts, Maker, Puts, Stored};
 #[cfg(feature = "std")]
 pub use blob::{Bytes, Pinning, Utf8, pins, within};
-pub use blocking::{Cancels, InFlightBlocking, WaitingAsk};
+pub use blocking::{Cancels, InFlightBlocking, Uncancellable, WaitingAsk};
 pub use boundary::{
     Actors, ActorsReader, ActorsWriter, Children, Proves, Refers, Table, Within, WithinReader, WithinWriter,
 };

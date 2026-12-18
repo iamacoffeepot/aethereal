@@ -72,7 +72,7 @@ struct CompiledViews {
 }
 
 impl CompiledViewBundle for CompiledViews {
-    fn open(&self, name: ViewName, limits: ViewLimits, cancel: Option<&dyn Cancels>) -> OpenedView {
+    fn open(&self, name: ViewName, limits: ViewLimits, cancel: &dyn Cancels) -> OpenedView {
         if !self.views.declares(&name) {
             let detail = text!("the bundle declares no view {name}");
             return OpenedView::Fault { reason: ViewFaultReason::UnknownView, detail };
@@ -128,7 +128,7 @@ impl WasmView {
         name: ViewName,
         fuel_per_call: u64,
         most_memory_bytes: usize,
-        cancel: Option<&dyn Cancels>,
+        cancel: &dyn Cancels,
     ) -> Result<Self, (ViewFaultReason, Str)> {
         let opened =
             Boundary::new(engine, views.module(), VIEW, most_memory_bytes, fuel_per_call).and_then(|mut boundary| {
@@ -169,7 +169,7 @@ impl WasmView {
 }
 
 impl LiveView for WasmView {
-    fn fold_batch(&mut self, entries: Vec<Entry>, cancel: Option<&dyn Cancels>) -> LiveFold {
+    fn fold_batch(&mut self, entries: Vec<Entry>, cancel: &dyn Cancels) -> LiveFold {
         self.folding = entries.first().map_or(Seq::ZERO, |entry| entry.seq);
 
         let fold = self.fold.clone();
@@ -182,7 +182,7 @@ impl LiveView for WasmView {
         self.folded(step)
     }
 
-    fn resume(&mut self, input: ViewFoldResume, cancel: Option<&dyn Cancels>) -> LiveFold {
+    fn resume(&mut self, input: ViewFoldResume, cancel: &dyn Cancels) -> LiveFold {
         // A fold's resumptions burn what is left of the fuel its batch was given.
         let resume = self.resume.clone();
         let step = self.boundary.with_cancel(cancel, |boundary| boundary.exchange(&resume, &input));
@@ -190,7 +190,7 @@ impl LiveView for WasmView {
         self.folded(step)
     }
 
-    fn query(&mut self, query: &[u8], cancel: Option<&dyn Cancels>) -> LiveQuery {
+    fn query(&mut self, query: &[u8], cancel: &dyn Cancels) -> LiveQuery {
         let export = self.query.clone();
         let fuel_per_call = self.fuel_per_call;
         let reply = self.boundary.with_cancel(cancel, |boundary| {
@@ -208,7 +208,7 @@ impl LiveView for WasmView {
         }
     }
 
-    fn snapshot(&mut self, cancel: Option<&dyn Cancels>) -> LiveSnapshot {
+    fn snapshot(&mut self, cancel: &dyn Cancels) -> LiveSnapshot {
         let SnapshotExports::Present { snapshot, .. } = &self.snapshots else {
             return LiveSnapshot::Unavailable;
         };
@@ -229,7 +229,7 @@ impl LiveView for WasmView {
         }
     }
 
-    fn restore(&mut self, bytes: &[u8], cancel: Option<&dyn Cancels>) -> Result<(), FaultError> {
+    fn restore(&mut self, bytes: &[u8], cancel: &dyn Cancels) -> Result<(), FaultError> {
         let SnapshotExports::Present { restore, .. } = &self.snapshots else {
             return Err(FaultError::new(text!("the view module exports no snapshot restore entry point")));
         };

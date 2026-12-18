@@ -30,14 +30,14 @@ pub use mail::{
     ViewBundleDescribed, ViewFaulted, ViewQueried, ViewReached, ViewSwapped, ViewWarmed,
 };
 pub use root::{
-    Appending, Asking, AskingView, CancelReaction, Compiling, Fetching, Heading, Outcome, PagingLog, Reaction,
-    ReactionConfig, ReactionFinished, Reactors, ReadingBatch, StartReaction, Unfolded, Unheaded, Unput, ViewFailed,
+    Appending, Asking, AskingView, Compiling, Fetching, Heading, Outcome, PagingLog, Reaction, ReactionConfig,
+    ReactionFinished, Reactors, ReadingBatch, StartReaction, Unfolded, Unheaded, Unput, ViewFailed,
 };
 pub use runner::{
-    CloseView, CompilingView, FetchingView, FoldEntries, FoldingView, LoadingViewSnapshot, OpenView, OpeningView,
-    PagingView, QueryBatch, QueryingView, ResumeArtifacts, SavingViewSnapshot, SnapshottingView, TakeSnapshot,
-    ViewRunner, ViewRunnerConfig, ViewWorker, ViewWorkerConfig, WorkerFold, WorkerOpened, WorkerQueried,
-    WorkerQueryOutcome, WorkerSnapshot,
+    CompilingView, FetchingView, FoldEntries, FoldingView, LoadingViewSnapshot, OpenView, OpeningView, PagingView,
+    QueryBatch, QueryingView, ResumeArtifacts, SavingViewSnapshot, SnapshottingView, TakeSnapshot, ViewRunner,
+    ViewRunnerConfig, ViewWorker, ViewWorkerConfig, WorkerFold, WorkerOpened, WorkerQueried, WorkerQueryOutcome,
+    WorkerSnapshot,
 };
 pub use settings::{ReactorBounds, ReactorConfig, ReactorSettings, Unfit, ViewConfig, ViewSnapshots};
 pub use snapshot::{

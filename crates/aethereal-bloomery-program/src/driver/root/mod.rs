@@ -6,8 +6,7 @@ mod journal;
 mod run;
 
 pub use run::{
-    CancelRun, ProgramRun, RunConfig, RunFetching, RunFinished, RunLimits, RunRelaying, RunSleeping, SleepUntil,
-    SleptAt,
+    ProgramRun, RunConfig, RunFetching, RunFinished, RunLimits, RunRelaying, RunSleeping, SleepUntil, SleptAt,
 };
 
 use super::compiler::{Compiling, ProgramBundleCompiled, ProgramBundleCompiler};
@@ -406,7 +405,6 @@ impl Driver {
         for run in mem::take(&mut self.active).into_values() {
             if let ActiveRun::Spawned { child, .. } = run {
                 turn.interrupt(child)?;
-                turn.to(child).send(&CancelRun)?;
             }
         }
         self.queue.clear();

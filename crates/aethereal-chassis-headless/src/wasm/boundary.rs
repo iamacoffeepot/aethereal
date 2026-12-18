@@ -125,15 +125,13 @@ impl Boundary {
     /// Runs `call` with `cancel` wired to Wasmtime's epoch interruption, disarming epochs once the call returns.
     pub fn with_cancel<T>(
         &mut self,
-        cancel: Option<&dyn Cancels>,
+        cancel: &dyn Cancels,
         call: impl FnOnce(&mut Self) -> Result<T, Halt>,
     ) -> Result<T, Halt> {
-        if let Some(cancel) = cancel {
-            let canceller = EpochCanceller::new(self.store.engine());
-            let stopping = canceller.clone();
-            cancel.on_cancel(Box::new(move || stopping.cancel()));
-            self.arm_cancel(&canceller)?;
-        }
+        let canceller = EpochCanceller::new(self.store.engine());
+        let stopping = canceller.clone();
+        cancel.on_cancel(Box::new(move || stopping.cancel()));
+        self.arm_cancel(&canceller)?;
         let out = call(self);
         self.ride_epochs();
 

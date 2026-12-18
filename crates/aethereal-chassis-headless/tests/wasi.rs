@@ -2,7 +2,7 @@
 //! modules written here as text, each reaching its world through `wasi_snapshot_preview1` alone.
 #![cfg(not(target_arch = "wasm32"))]
 
-use aethereal_actor::{Answered, Bytes};
+use aethereal_actor::{Answered, Bytes, Uncancellable};
 use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_chassis_headless::{Headless, WasmWasiExecutor};
 use aethereal_data::{Digest, Str, text};
@@ -565,7 +565,7 @@ fn ran_cached(dir: &Path, wasm: &[u8]) -> WasiOutcome {
         Err(unstarted) => panic!("{unstarted}"),
     };
 
-    executor.run(run_of(&settings, wasm, b""), None)
+    executor.run(run_of(&settings, wasm, b""), &Uncancellable)
 }
 
 /// The paths of the `.cwasm` files in `dir`.
@@ -693,7 +693,7 @@ fn run_with_store(settings: &WasiSettings, wasm: &[u8], store: &[&[u8]]) -> Wasi
 
 /// The chunks the run of `wasm` with `store` left as its result, on `executor`, which runs within `settings`.
 fn macro_chunks(executor: &WasmWasiExecutor, settings: &WasiSettings, wasm: &[u8], store: &[&[u8]]) -> Vec<Chunk> {
-    match executor.run(run_with_store(settings, wasm, store), None) {
+    match executor.run(run_with_store(settings, wasm, store), &Uncancellable) {
         WasiOutcome::Exited(Exited { exit_code: 0, result: Some(result), .. }) => chunks(&result),
         other => panic!("the run exits with a result: {other:?}"),
     }
@@ -823,8 +823,8 @@ fn a_run_asked_to_stop_unwinds_and_hands_its_thread_to_the_next() {
     let token = CancelToken::new();
     thread::scope(|scope| {
         let running = scope.spawn(|| {
-            let forever = executor.run(run_of(&settings, &looping(), b""), Some(&token));
-            let next = executor.run(run_of(&settings, &counting(1_000), b""), None);
+            let forever = executor.run(run_of(&settings, &looping(), b""), &token);
+            let next = executor.run(run_of(&settings, &counting(1_000), b""), &Uncancellable);
             (forever, next)
         });
         token.cancel();
@@ -845,7 +845,7 @@ fn a_run_asked_to_stop_before_it_begins_is_never_begun() {
     let token = CancelToken::new();
     token.cancel();
 
-    let outcome = executor.run(run_of(&settings, &looping(), b""), Some(&token));
+    let outcome = executor.run(run_of(&settings, &looping(), b""), &token);
 
     assert!(matches!(outcome, WasiOutcome::Fault { reason: WasiFaultReason::ExecutionFailed, .. }), "{outcome:?}");
 }
@@ -857,8 +857,8 @@ fn cancelling_one_run_leaves_its_sibling_running_to_its_answer() {
     let (settings, executor) = unmetered();
     let token = CancelToken::new();
     thread::scope(|scope| {
-        let forever = scope.spawn(|| executor.run(run_of(&settings, &looping(), b""), Some(&token)));
-        let sibling = scope.spawn(|| executor.run(run_of(&settings, &counting(50_000_000), b""), None));
+        let forever = scope.spawn(|| executor.run(run_of(&settings, &looping(), b""), &token));
+        let sibling = scope.spawn(|| executor.run(run_of(&settings, &counting(50_000_000), b""), &Uncancellable));
         token.cancel();
 
         assert!(ended(forever).is_some(), "the looping run unwinds as it is asked to stop");
@@ -874,11 +874,11 @@ fn runs_after_a_cancel_run_to_their_end_and_their_macro_hosts_with_them() {
     let (settings, executor) = unmetered();
     let token = CancelToken::new();
     token.cancel();
-    executor.run(run_of(&settings, &looping(), b""), Some(&token));
+    executor.run(run_of(&settings, &looping(), b""), &token);
     let program = framed_module(echoing_macro());
     let wasm = invoking_macro(Digest::of(&program), b"tokens", 1);
 
-    let after = executor.run(run_of(&settings, &counting(1_000), b""), None);
+    let after = executor.run(run_of(&settings, &counting(1_000), b""), &Uncancellable);
     assert_eq!(result_text(Some(after)).as_deref(), Some("1000"));
     let invoked = macro_chunks(&executor, &settings, &wasm, &[&program]);
 
