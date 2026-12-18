@@ -1,6 +1,6 @@
 #![allow(clippy::suboptimal_flops, reason = "procedural canvas rendering prioritizes readability over FMA")]
 
-//! Full-viewport transparent markup & introspection canvas for [`Desk`](super::Desk): supports freehand `Pen`, crisp
+//! Full-viewport transparent markup & introspection canvas for `Desk`: supports freehand `Pen`, crisp
 //! `Arrow`, outline `Box`, spatial `Pick` pins (`:pin_N:`), and `Inspect` X-ray element/actor introspection (`Alt` or
 //! toolbar button) showing live metadata tags and inserting structured `:actor/element:` references into the prompt.
 
@@ -35,6 +35,9 @@ const BRUSH_TEX_AA: f32 = 2.2;
 /// Cached 64x64 pure-white RGBA soft anti-aliased brush disc, uploaded once by `Screen` via a hidden `Picture` node
 /// and sampled with hardware bilinear filtering + sub-pixel UV offsets for silky non-pixelated strokes.
 #[must_use]
+/// # Panics
+///
+/// Panics only if the static 64x64 RGBA buffer length ever disagrees with its dimensions.
 pub fn brush_disc() -> Pixels {
     static DISC: OnceLock<Pixels> = OnceLock::new();
     DISC.get_or_init(|| {

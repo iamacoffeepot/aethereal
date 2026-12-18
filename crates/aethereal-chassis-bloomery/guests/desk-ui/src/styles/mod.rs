@@ -1,0 +1,22 @@
+//! Studio v5 layout styles, theme palettes, and Markdown prose tokens for Bloomery's Desk and UI scratchpads.
+
+mod chat;
+mod chrome;
+mod composer;
+mod drawer;
+mod stage;
+mod theme;
+
+pub use chat::*;
+pub use chrome::*;
+pub use composer::*;
+pub use drawer::*;
+pub use stage::*;
+pub use theme::{
+    CHEVRON_SIDE, ChromePalette, EDGE_HANDLE_HEIGHT_PIXELS, EDGE_HANDLE_WIDTH_PIXELS, EXPANDED_DOCK_WIDTH_PIXELS,
+    HANKO_VERMILION, HERO_STAMP, MINI_STAMP, PREFS_POPOVER_WIDTH_PIXELS, QUEUE_PANE_EXPANDED_WIDTH_PIXELS,
+    QUEUE_PANE_WIDTH_PIXELS, SAKURA_ROSE, SIDEBAR_WIDTH_PIXELS, STAGE_DROPDOWN_WIDTH_PIXELS,
+    STAGE_LENS_STRIP_HEIGHT_PIXELS, STAGE_WELL_PADDING, STAMP_PLUM, THINKING_BUBBLE, THINKING_DOT, THINKING_STAMP,
+    TITLEBAR_HEIGHT_PIXELS, VOID_CARD_WIDTH_PIXELS, VOID_HERO_STAMP, WINDOW_RESIZE_CORNER_PIXELS,
+    WINDOW_RESIZE_EDGE_PIXELS, WorkbenchTheme, bloom_prose, chrome,
+};

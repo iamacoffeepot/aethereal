@@ -114,6 +114,7 @@ fn the_desk_plans_with_its_guest_dependencies_and_none_of_its_native_chassis_s()
         "aethereal_actor",
         "aethereal_bloomery_acp",
         "aethereal_bloomery_backdrop",
+        "aethereal_bloomery_desk_ui",
         "aethereal_bloomery_journal",
         "aethereal_bloomery_llm",
         "aethereal_bloomery_program",
@@ -141,7 +142,13 @@ fn the_desk_plans_with_its_guest_dependencies_and_none_of_its_native_chassis_s()
     assert_eq!(desk.crate_type, CrateType::Cdylib);
     assert_eq!(desk.cfgs, [Str::from_static(GUEST_CFG)], "no default feature, and bundled stays off");
     let names: Vec<&str> = desk.deps.iter().map(|dep| dep.extern_name.as_str()).collect();
-    for guest in ["aethereal_actor", "aethereal_ui", "aethereal_bloomery_backdrop", "aethereal_bloomery_views"] {
+    for guest in [
+        "aethereal_actor",
+        "aethereal_ui",
+        "aethereal_bloomery_backdrop",
+        "aethereal_bloomery_desk_ui",
+        "aethereal_bloomery_views",
+    ] {
         assert!(names.contains(&guest), "{guest} is the desk's: {names:?}");
     }
     for native in ["aethereal_substrate", "aethereal_chassis_desktop", "aethereal_bloomery_build", "toml", "flate2"] {

@@ -1,12 +1,34 @@
-//! Structured Code Review view models for [`Desk`](super::Desk): GitHub-PR-style multi-file collapsible unified diffs
+//! Structured Code Review view models for `Desk`: GitHub-PR-style multi-file collapsible unified diffs
 //! with exact line numbers for Alt-click `:review/<file>:L<num>:` references, plus authentic Sabi Cost (`sabi-cost`)
 //! asymptotic complexity & proof summaries and Sabi Attention (`sabi-attention`) salience-ranked reviewer triage frames.
 
-use super::DiffLineKind;
 use aethereal_bloomery_stage::{MergeStatus, QueuedPatch};
 use aethereal_data::{Str, text};
 use core::cmp::Reverse;
 use std::path::Path;
+
+/// Semantic kind of one unified diff line inside the full-width Stage Well Code Review surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffLineKind {
+    Context,
+    Added,
+    Removed,
+    Hunk,
+}
+
+/// Classifies one unified diff line for restrained syntax tinting.
+#[must_use]
+pub fn classify_diff_line(line: &str) -> DiffLineKind {
+    if line.starts_with("@@") || line.starts_with("--- ") || line.starts_with("+++ ") {
+        DiffLineKind::Hunk
+    } else if line.starts_with('+') {
+        DiffLineKind::Added
+    } else if line.starts_with('-') {
+        DiffLineKind::Removed
+    } else {
+        DiffLineKind::Context
+    }
+}
 
 /// One flattened row rendered in the collapsible per-file unified diff list.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,6 +130,9 @@ pub struct SabiAttentionReport {
 
 /// Splits unified diff lines into per-file sections with real line numbers parsed from `@@ -old,n +new,m @@` hunks.
 #[must_use]
+/// # Panics
+///
+/// Panics only if an internal invariant on the non-empty parsed file list is broken.
 pub fn parse_patch_files(patch: &QueuedPatch) -> Vec<ParsedDiffFile> {
     let mut files: Vec<ParsedDiffFile> = Vec::new();
     let mut current_path: Option<Str> = None;

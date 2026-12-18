@@ -61,7 +61,7 @@ Pong is `crates/aethereal-chassis-bloomery/guests/pong/src/lib.rs`, \
 Sandbox is `crates/aethereal-chassis-bloomery/guests/sandbox/src/lib.rs`, \
 Backdrop is `crates/aethereal-chassis-bloomery/guests/backdrop/src/lib.rs`, \
 StageBus is `crates/aethereal-chassis-bloomery/guests/stage/src/lib.rs`, \
-and Desk is under `crates/aethereal-chassis-bloomery/guests/desk/src/`. \
+Desk is under `crates/aethereal-chassis-bloomery/guests/desk/src/` (and its shared pure UI/styles/widgets under `crates/aethereal-chassis-bloomery/guests/desk-ui/src/`). \
 Batch multiple edits to a file into ONE `edit_file` (`Batch`) call, deploy in ONE `deploy_crate` call, verify once \
 with `capture_frame` (skip `actor_logs` unless `capture_frame` looks wrong), and reply concisely in 2-4 sentences. \
 When the user is leaving review notes, asking questions, or explicitly asks you not to edit yet, respond concisely \

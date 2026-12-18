@@ -4,8 +4,7 @@
 //! into coloured [`Run`] spans using the active [`WorkbenchTheme`] palette so code files render with crisp syntax
 //! highlighting while preserving per-line X-ray citations.
 
-use super::WorkbenchTheme;
-use super::styles;
+use crate::styles::{self, WorkbenchTheme};
 use aethereal_data::Str;
 use aethereal_render::text::{Colour, Run, RunFont, Slant, Weight};
 use std::path::Path;

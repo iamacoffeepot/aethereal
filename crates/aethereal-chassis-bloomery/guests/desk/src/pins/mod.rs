@@ -2,9 +2,7 @@
 //! and, beside it, the structured GPU-picked actor & draw-list metadata expanded on submit
 //! ([`format_desk_prompt`](aethereal_bloomery_views::format_desk_prompt)).
 
-mod highlight;
-
-pub use highlight::TargetHighlight;
+pub use aethereal_bloomery_desk_ui::highlight::TargetHighlight;
 
 use super::Desk;
 use super::canvas::HoveredInspect;
