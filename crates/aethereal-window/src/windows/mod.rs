@@ -7,8 +7,9 @@
 mod asked;
 
 pub use asked::{
-    AllowIme, CloseWindow, Closed, ImeAllowed, ListWindows, Listed, Logical, ModeSet, MoveWindow, Moved, OpenWindow,
-    Opened, Place, ResizeWindow, Resized, SetMode, Unclosed, Unopened, Unplaced, Unset, WindowList,
+    AllowIme, CloseWindow, Closed, DragResize, DragWindow, ImeAllowed, ListWindows, Listed, Logical, MinimizeWindow,
+    ModeSet, MoveWindow, Moved, OpenWindow, Opened, Place, ResizeDirection, ResizeWindow, Resized, SetMode, Unclosed,
+    Unopened, Unplaced, Unset, WindowList,
 };
 
 use crate::cursor::{Cursor, ShowCursor};
@@ -71,6 +72,9 @@ pub enum Windowing {
     Move { window: WindowId, at: Place },
     AllowIme { window: WindowId, allowed: bool },
     SetCursor { window: WindowId, cursor: Cursor },
+    DragWindow { window: WindowId },
+    DragResize { window: WindowId, direction: ResizeDirection },
+    Minimize { window: WindowId },
 }
 
 /// What the close button of a window does.
@@ -390,6 +394,39 @@ impl Windows {
             return Ok(());
         }
         turn.open(&mut self.control)?.push(Windowing::SetCursor { window, cursor });
+
+        Ok(())
+    }
+
+    /// Asks the host to start an interactive window drag for `window`, if open.
+    #[tell]
+    fn drag_window(&mut self, drag: DragWindow, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let DragWindow { window } = drag;
+        if matches!(self.standing.get(&window), Some(Standing::Open(_))) {
+            turn.open(&mut self.control)?.push(Windowing::DragWindow { window });
+        }
+
+        Ok(())
+    }
+
+    /// Asks the host to start an interactive border/corner resize drag for `window`, if open.
+    #[tell]
+    fn drag_resize(&mut self, resize: DragResize, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let DragResize { window, direction } = resize;
+        if matches!(self.standing.get(&window), Some(Standing::Open(_))) {
+            turn.open(&mut self.control)?.push(Windowing::DragResize { window, direction });
+        }
+
+        Ok(())
+    }
+
+    /// Asks the host to minimize `window`, if open.
+    #[tell]
+    fn minimize_window(&mut self, minimize: MinimizeWindow, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let MinimizeWindow { window } = minimize;
+        if matches!(self.standing.get(&window), Some(Standing::Open(_))) {
+            turn.open(&mut self.control)?.push(Windowing::Minimize { window });
+        }
 
         Ok(())
     }

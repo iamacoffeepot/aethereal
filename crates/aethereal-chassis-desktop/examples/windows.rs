@@ -98,7 +98,12 @@ fn run() -> Result<Launched<Exit>, Box<dyn Error>> {
     let workers = NonZeroU32::try_from(
         thread::available_parallelism().map_or(NonZeroUsize::MIN, |cores| cores.min(MOST_WORKERS)),
     )?;
-    let first = WindowSettings { title: String::from("aethereal: first"), size: [640, 480], mode: Mode::Windowed };
+    let first = WindowSettings {
+        title: String::from("aethereal: first"),
+        size: [640, 480],
+        mode: Mode::Windowed,
+        decorations: true,
+    };
 
     Ok(Desktop::program()
         .with_cycle::<(Tick, Render)>()

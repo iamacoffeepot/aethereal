@@ -5,10 +5,14 @@
 use super::Running;
 use crate::input::Composition;
 use crate::{gpu, moding, sizing};
-use aethereal_window::{Cursor, Logical, Mode, Place, Unplaced, Unset, WindowId, Windowing};
+use aethereal_window::{
+    Button, Cursor, Event, Logical, Mode, Place, ResizeDirection, Unplaced, Unset, WindowId, Windowing,
+};
 use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event_loop::ActiveEventLoop;
-use winit::window::{BadImage, Cursor as WinitCursor, CursorIcon, CustomCursor};
+use winit::window::{
+    BadImage, Cursor as WinitCursor, CursorIcon, CustomCursor, ResizeDirection as WinitResizeDirection,
+};
 
 impl Running {
     /// Takes what the window root asked since the last take, and opens, closes, sets the mode of, resizes, moves,
@@ -25,6 +29,9 @@ impl Running {
                 Windowing::Move { window, at } => self.move_to(window, at),
                 Windowing::AllowIme { window, allowed } => self.allow_ime(window, allowed),
                 Windowing::SetCursor { window, cursor } => self.show_cursor(event_loop, window, &cursor),
+                Windowing::DragWindow { window } => self.drag_window(window),
+                Windowing::DragResize { window, direction } => self.drag_resize(window, direction),
+                Windowing::Minimize { window } => self.minimize(window),
             }
         }
     }
@@ -127,6 +134,10 @@ impl Running {
             Cursor::Grab => CursorIcon::Grab.into(),
             Cursor::Grabbing => CursorIcon::Grabbing.into(),
             Cursor::NotAllowed => CursorIcon::NotAllowed.into(),
+            Cursor::EwResize => CursorIcon::EwResize.into(),
+            Cursor::NsResize => CursorIcon::NsResize.into(),
+            Cursor::NeswResize => CursorIcon::NeswResize.into(),
+            Cursor::NwseResize => CursorIcon::NwseResize.into(),
             Cursor::Image(image) => {
                 let made = self.cursors.of(self.headless.engine_mut(), image, |image, pixels| {
                     let (width, height) = (image.width, image.height);
@@ -138,6 +149,46 @@ impl Running {
         };
         opened.native.set_cursor_visible(true);
         opened.native.set_cursor(shown);
+    }
+
+    /// Hands the active pointer press on `window` to the native compositor's interactive window move, releasing the
+    /// engine's pointer capture since Wayland compositors consume the matching button release during `xdg_toplevel::move`.
+    fn drag_window(&mut self, window: WindowId) {
+        if let Some(opened) = self.drawing.window_mut(window)
+            && opened.native.drag_window().is_ok()
+        {
+            let (x, y) = opened.pointer;
+            let _ = opened.feed.push(Event::PointerUp { x, y, button: Button::Main });
+        }
+    }
+
+    /// Hands the active pointer press on `window` to the native compositor's interactive border/corner resize,
+    /// releasing the engine's pointer capture since Wayland compositors consume the matching button release.
+    fn drag_resize(&mut self, window: WindowId, direction: ResizeDirection) {
+        let Some(opened) = self.drawing.window_mut(window) else {
+            return;
+        };
+        let winit_dir = match direction {
+            ResizeDirection::North => WinitResizeDirection::North,
+            ResizeDirection::South => WinitResizeDirection::South,
+            ResizeDirection::East => WinitResizeDirection::East,
+            ResizeDirection::West => WinitResizeDirection::West,
+            ResizeDirection::NorthEast => WinitResizeDirection::NorthEast,
+            ResizeDirection::NorthWest => WinitResizeDirection::NorthWest,
+            ResizeDirection::SouthEast => WinitResizeDirection::SouthEast,
+            ResizeDirection::SouthWest => WinitResizeDirection::SouthWest,
+        };
+        if opened.native.drag_resize_window(winit_dir).is_ok() {
+            let (x, y) = opened.pointer;
+            let _ = opened.feed.push(Event::PointerUp { x, y, button: Button::Main });
+        }
+    }
+
+    /// Minimizes `window`.
+    fn minimize(&mut self, window: WindowId) {
+        if let Some(opened) = self.drawing.window_mut(window) {
+            opened.native.set_minimized(true);
+        }
     }
 
     /// Closes `window`, and asks the program to stop once its last window has closed, as `quit` does.

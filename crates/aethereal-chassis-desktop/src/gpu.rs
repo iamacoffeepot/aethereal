@@ -136,8 +136,10 @@ impl<'a> Screen<'a> {
         title: &str,
         (width, height): (u32, u32),
         mode: Mode,
+        decorations: bool,
     ) -> Result<WindowId, Unopened> {
-        let native = native(self.event_loop, title, LogicalSize::new(f64::from(width), f64::from(height)), mode)?;
+        let native =
+            native(self.event_loop, title, LogicalSize::new(f64::from(width), f64::from(height)), mode, decorations)?;
         let feed = opening.open(Str::copy_str(title), standing(&native), mode, native.has_focus());
         let window = feed.window();
         self.windows.push(OnScreen { native, feed, mode });
@@ -217,8 +219,12 @@ pub fn native(
     title: &str,
     size: LogicalSize<f64>,
     mode: Mode,
+    decorations: bool,
 ) -> Result<Arc<Window>, Unopened> {
-    let attributes = moding::opened_in(Window::default_attributes().with_title(title).with_inner_size(size), mode);
+    let attributes = moding::opened_in(
+        Window::default_attributes().with_title(title).with_inner_size(size).with_decorations(decorations),
+        mode,
+    );
 
     Ok(Arc::new(event_loop.create_window(attributes).map_err(Unopened::Window)?))
 }

@@ -206,9 +206,12 @@ impl Cascade {
             | Event::Resized(_)
             | Event::Moded(_)
             | Event::FocusGained
-            | Event::FocusLost
             | Event::CloseRequested
             | Event::Closed => return None,
+            Event::FocusLost => {
+                self.capture = Capture::Free;
+                return None;
+            }
         };
         self.numbered += 1;
         let at = self.numbered;
@@ -387,7 +390,9 @@ impl Capture {
                 sent
             }
             Self::Held { reached, buttons, .. } => {
-                buttons.push(button);
+                if !buttons.contains(&button) {
+                    buttons.push(button);
+                }
                 reached.clone()
             }
         }

@@ -318,6 +318,9 @@ enum Took {
     Move(WindowId),
     AllowIme(WindowId, bool),
     SetCursor(WindowId),
+    DragWindow(WindowId),
+    DragResize(WindowId),
+    Minimize(WindowId),
 }
 
 /// What each request taken asks of its window.
@@ -332,6 +335,9 @@ fn windows_of(requests: &[Windowing]) -> Vec<Took> {
             Windowing::Move { window, .. } => Took::Move(*window),
             Windowing::AllowIme { window, allowed } => Took::AllowIme(*window, *allowed),
             Windowing::SetCursor { window, .. } => Took::SetCursor(*window),
+            Windowing::DragWindow { window } => Took::DragWindow(*window),
+            Windowing::DragResize { window, .. } => Took::DragResize(*window),
+            Windowing::Minimize { window } => Took::Minimize(*window),
         })
         .collect()
 }

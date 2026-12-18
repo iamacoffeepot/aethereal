@@ -411,7 +411,7 @@ impl Drawing {
         title: &str,
         size: Logical,
     ) -> Result<(Arc<Window>, WindowSurface), Unopened> {
-        let native = gpu::native(event_loop, title, LogicalSize::new(size.width, size.height), Mode::Windowed)?;
+        let native = gpu::native(event_loop, title, LogicalSize::new(size.width, size.height), Mode::Windowed, true)?;
         let surface = self.instance.create_surface(Arc::clone(&native)).map_err(Unopened::Surface)?;
         let config = gpu::configured(&self.adapter, &surface, &native, self.present)?;
         let surface =

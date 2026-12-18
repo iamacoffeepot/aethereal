@@ -1026,7 +1026,8 @@ fn run() -> Result<Launched<Exit>, Box<dyn Error>> {
         mail_bytes: 1 << 24,
         ..Default::default()
     };
-    let window = WindowSettings { title: String::from(TITLE), size: [1280, 860], mode: Mode::Windowed };
+    let window =
+        WindowSettings { title: String::from(TITLE), size: [1280, 860], mode: Mode::Windowed, decorations: true };
 
     Ok(Desktop::program()
         .with_cycle::<(Tick, Prepare, Render)>()

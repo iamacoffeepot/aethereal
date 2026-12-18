@@ -275,7 +275,8 @@ fn run() -> Result<Launched<Exit>, Box<dyn Error>> {
     )?;
     let engine =
         EngineSettings { workers, parts: workers, read_limit: 1 << 24, mail_bytes: 1 << 24, ..Default::default() };
-    let window = WindowSettings { title: String::from(TITLE), size: [900, 1000], mode: Mode::Windowed };
+    let window =
+        WindowSettings { title: String::from(TITLE), size: [900, 1000], mode: Mode::Windowed, decorations: true };
 
     Ok(Desktop::program()
         .with_cycle::<(Tick, Prepare, Render)>()

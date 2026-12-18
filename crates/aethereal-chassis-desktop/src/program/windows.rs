@@ -43,11 +43,18 @@ pub struct WindowSettings {
     /// How the window is shown as it opens: `windowed`, at its size; `maximized`, filling the screen's work area; or
     /// `fullscreen`, borderless over the monitor it opens on.
     pub mode: Mode,
+    /// Whether the operating system draws its native titlebar and window frame; set `false` for client-side decorations.
+    pub decorations: bool,
 }
 
 impl Default for WindowsSettings {
     fn default() -> Self {
-        Self(vec![WindowSettings { title: String::from("aethereal"), size: [800, 600], mode: Mode::Windowed }])
+        Self(vec![WindowSettings {
+            title: String::from("aethereal"),
+            size: [800, 600],
+            mode: Mode::Windowed,
+            decorations: true,
+        }])
     }
 }
 
@@ -70,7 +77,13 @@ impl Bootstrap<Desktop> for Windows {
         let mut opening = Opening::new(cx.source(), cx.controller());
         let mut opened = Vec::with_capacity(settings.0.len());
         for window in &settings.0 {
-            opened.push(cx.host().open_window(&mut opening, &window.title, window.size.into(), window.mode)?);
+            opened.push(cx.host().open_window(
+                &mut opening,
+                &window.title,
+                window.size.into(),
+                window.mode,
+                window.decorations,
+            )?);
         }
         let Some((&first, others)) = opened.split_first() else {
             return Err(Unbuilt::Failed("the window root's settings list no window to open".into()));

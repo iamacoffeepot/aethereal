@@ -70,7 +70,8 @@ fn run() -> Result<Launched<Exit>, Box<dyn Error>> {
         blob_bytes: 1 << 28,
         ..Default::default()
     };
-    let window = WindowSettings { title: String::from(TITLE), size: [1280, 720], mode: Mode::Windowed };
+    let window =
+        WindowSettings { title: String::from(TITLE), size: [1280, 720], mode: Mode::Windowed, decorations: true };
 
     Ok(Desktop::program()
         .with_cycle::<(Tick, Prepare, Render)>()

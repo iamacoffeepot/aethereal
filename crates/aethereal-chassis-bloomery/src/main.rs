@@ -112,7 +112,8 @@ mod native {
             blob_bytes: MOST_BLOB_BYTES,
             ..Default::default()
         };
-        let window = WindowSettings { title: String::from(TITLE), size: [1280, 720], mode: Mode::Windowed };
+        let window =
+            WindowSettings { title: String::from(TITLE), size: [1280, 720], mode: Mode::Windowed, decorations: true };
         let runtime = RuntimeSettings::of_this_user();
 
         Ok(Desktop::program()
