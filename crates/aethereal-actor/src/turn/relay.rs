@@ -430,7 +430,8 @@ impl Relayed {
         let arrived = mem::take(&mut self.arrived);
         let mut state_deltas: BTreeMap<BlobId, i64> = BTreeMap::new();
         self.each_pin(|pin| {
-            *state_deltas.entry(pin.id()).or_default() += 1;
+            let delta = state_deltas.entry(pin.id()).or_default();
+            *delta += 1;
         });
         let mut asked = Asked::writing(arena, Seats::default(), puts, most_kept_bytes);
         let ((ended, pins), holders) = holders::apart(|| {
@@ -445,10 +446,12 @@ impl Relayed {
         debug_assert!(asked.stood.is_empty(), "a blocking turn spawns no children");
         debug_assert!(asked.buffers.jobs.is_empty(), "a blocking turn runs no jobs");
         for &(id, by) in &pins {
-            *state_deltas.entry(id).or_default() += by;
+            let delta = state_deltas.entry(id).or_default();
+            *delta += by;
         }
         asked.each_pin(|pin| {
-            *state_deltas.entry(pin.id()).or_default() -= 1;
+            let delta = state_deltas.entry(pin.id()).or_default();
+            *delta -= 1;
         });
         let state_pins: Vec<pins::Change> = state_deltas.into_iter().filter(|&(_, by)| by != 0).collect();
 

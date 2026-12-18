@@ -89,7 +89,8 @@ impl Relay {
         let mut instances = shard.instances();
         let mut held_blobs = BTreeMap::new();
         actor.state_pins(&mut instances, &mut |id| {
-            held_blobs.entry(id).or_insert(HeldBlob { count: 0, source: HeldSource::InStore }).count += 1;
+            let entry = held_blobs.entry(id).or_insert(HeldBlob { count: 0, source: HeldSource::InStore });
+            entry.count += 1;
         });
         let resident = Resident { actor, keeping, instances };
 
@@ -150,7 +151,8 @@ impl Relay {
         self.held_blobs.clear();
         if let State::Home(resident) = &mut self.state {
             resident.actor.state_pins(&mut resident.instances, &mut |id| {
-                self.held_blobs.entry(id).or_insert(HeldBlob { count: 0, source: HeldSource::InStore }).count += 1;
+                let entry = self.held_blobs.entry(id).or_insert(HeldBlob { count: 0, source: HeldSource::InStore });
+                entry.count += 1;
             });
         }
     }
