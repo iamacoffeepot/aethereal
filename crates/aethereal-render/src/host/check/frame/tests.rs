@@ -10,6 +10,7 @@ use crate::host::check::dispatch::Use;
 use crate::host::check::placement::{Fits, Reads};
 use crate::instances::InstancesId;
 use crate::mesh::{MeshId, VertexLayout};
+use crate::pass::Compute;
 use crate::pass::{Pass, PassName};
 use crate::placement::{Bind, JoinRefused, Resource};
 use crate::program::BindingKind;
@@ -704,4 +705,49 @@ fn a_draw_reading_its_own_targets_the_end_or_what_no_earlier_pass_wrote_is_refus
         *reads = vec![Target::Texture(2)];
     });
     assert_eq!(check(&early, &kept), refused(0, PassRefused::Unwritten));
+}
+
+#[test]
+fn compute_only_frame_accepts_compute_passes_and_refuses_targets_or_draw_passes() {
+    // Catches `Ends::Compute` requiring a trailing draw pass, accepting targets with no end size, or allowing draw
+    // passes inside a compute-only frame.
+    let kept = Kept::new();
+
+    let mut builder = FrameBuilder::compute_only();
+    builder.compute(Compute);
+    builder.compute(Splats);
+    let valid = builder.finish_compute();
+    let Ok(create) = valid else {
+        panic!("two compute passes finish cleanly: {valid:?}");
+    };
+    assert_eq!(check(&create, &kept), Ok(()));
+
+    assert_eq!(FrameBuilder::compute_only().finish_compute(), Err(FrameRefused::Empty));
+
+    let mut repeated = FrameBuilder::compute_only();
+    repeated.compute(Compute);
+    repeated.compute(Compute);
+    assert_eq!(repeated.finish_compute(), Err(FrameRefused::Repeated { pass: 1 }));
+
+    let with_targets = CreateFrame {
+        ends: Ends::Compute,
+        targets: vec![TargetSpec { kind: TargetKind::Float, scale: Scale::Full, samples: Samples::One }],
+        passes: vec![PassSpec::of::<Compute>(Does::Compute)],
+    };
+    assert_eq!(check(&with_targets, &kept), Err(FrameRefused::Targets));
+
+    let with_draw = CreateFrame {
+        ends: Ends::Compute,
+        targets: Vec::new(),
+        passes: vec![
+            PassSpec::of::<Compute>(Does::Compute),
+            PassSpec::of::<Splats>(Does::Draw {
+                into: Target::End,
+                depth: DepthUse::Off,
+                load: Load::Clear,
+                reads: Vec::new(),
+            }),
+        ],
+    };
+    assert_eq!(check(&with_draw, &kept), Err(FrameRefused::Pass { pass: 1, why: PassRefused::ComputeOnly }));
 }

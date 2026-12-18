@@ -200,9 +200,12 @@ impl Renderer {
         else {
             return Ok(Reply::Now(StorageContents::Refused(ReadRefused::Storage)));
         };
+        let Some((first, bytes)) = read.range.resolve(size) else {
+            return Ok(Reply::Now(StorageContents::Refused(ReadRefused::Range)));
+        };
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        let reading = copy_storage(&device, &mut encoder, &stored, size);
+        let reading = copy_storage(&device, &mut encoder, &stored, first, bytes);
         queue.submit([encoder.finish()]);
         let (read, mapping) = kept.reading(reading);
         let (held, later) = turn.hold();
@@ -433,20 +436,22 @@ pub(super) fn copy_region(
     Reading::Target { buffer, copied, within, region, kind }
 }
 
-/// The copy of `storage`, of `size` bytes, into a buffer the chassis can map, recorded on `encoder`.
+/// The copy of `bytes` bytes of `storage` starting at byte `first` into a buffer the chassis can map, recorded on
+/// `encoder`.
 pub(super) fn copy_storage(
     device: &wgpu::Device,
     encoder: &mut wgpu::CommandEncoder,
     storage: &wgpu::Buffer,
-    size: u64,
+    first: u64,
+    bytes: u64,
 ) -> Reading {
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
         label: None,
-        size,
+        size: bytes,
         usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     });
-    encoder.copy_buffer_to_buffer(storage, 0, &buffer, 0, size);
+    encoder.copy_buffer_to_buffer(storage, first, &buffer, 0, bytes);
 
     Reading::Bytes { buffer }
 }

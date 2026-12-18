@@ -218,14 +218,14 @@ impl Simulator {
                 *self = Self::Running { storage, drawn: drawn + 1 };
             }
             Self::Running { storage, .. } => {
-                turn.to(path::<Renderer>(())).ask(&ReadStorage { storage }, &Nothing)?;
+                turn.to(path::<Renderer>(())).ask(&ReadStorage::whole(storage), &Nothing)?;
                 *self = Self::Reading { storage };
             }
             Self::Read { storage, first, drawn } if drawn < SETTLED => {
                 *self = Self::Read { storage, first, drawn: drawn + 1 };
             }
             Self::Read { storage, first, .. } => {
-                turn.to(path::<Renderer>(())).ask(&ReadStorage { storage }, &Nothing)?.ask(&TimeFrame, &Nothing)?;
+                turn.to(path::<Renderer>(())).ask(&ReadStorage::whole(storage), &Nothing)?.ask(&TimeFrame, &Nothing)?;
                 *self = Self::Asked { first };
             }
             Self::Making { .. } | Self::Reading { .. } | Self::Asked { .. } => {}

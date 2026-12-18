@@ -308,8 +308,8 @@ impl Culler {
             return Ok(());
         }
         turn.to(path::<Renderer>(()))
-            .ask(&ReadStorage { storage: arguments }, &Read::Arguments)?
-            .ask(&ReadStorage { storage: visible }, &Read::Visible)?
+            .ask(&ReadStorage::whole(arguments), &Read::Arguments)?
+            .ask(&ReadStorage::whole(visible), &Read::Visible)?
             .ask(&TimeFrame, &Nothing)?;
         *self = Self::Reading;
 

@@ -28,9 +28,9 @@ let (scene, depth) = frame.draw(Surfaces, Float, scale::Full, depth::Write);
 let create = frame.finish(Glaze, Effect::new(&glaze, (scene,)))?;
 ```
 
-- `Does` gains `Compute`: a pass that runs every dispatch that joins it, and draws into nothing. A frame's last pass still writes its end, so a compute pass is never last.
+- `Does` gains `Compute`: a pass that runs every dispatch that joins it, and draws into nothing. A frame that ends on a window or texture still ends with a pass writing its end; a compute-only frame (`Ends::Compute`, joined via `Frame::Compute(FrameId)`, built with `FrameBuilder::compute_only()` + `finish_compute()`) holds only `Does::Compute` passes and allocates no render targets or textures.
 - **Order is the frame's pass order.** A draw in a pass after a compute pass reads what it wrote this cycle; one in a pass before it reads what it wrote in the last cycle that drew the frame.
-- **A compute pass runs its dispatches in each cycle that draws its frame, and in no other.** A cycle that draws nothing runs no pass, as the desktop chassis runs cycles undrawn while every window waits on the compositor (ADR-0045), and a window's main frame not drawn in a cycle, its window handed no frame, runs none of its dispatches; a frame that ends on a texture is drawn in every cycle that draws a window. **A dispatch does not run at every `Render`**: a covered window is drawn by no cycle, and compute run for a frame no one draws is GPU work nobody sees. An actor that needs work done once, whatever the cycles draw, makes a dispatch that runs once and is told when it has (**A dispatch run once**, below).
+- **A compute pass runs its dispatches in each cycle that draws its frame, and in no other.** When windows are open, a cycle handed no window frame runs no pass (ADR-0045), and a window's main frame not drawn in a cycle runs none of its dispatches; offscreen frames (`Ends::Texture` and `Ends::Compute`) run in every cycle that draws a window. When no windows are open at all (headless), every `Render` cycle runs the offscreen frames in topological order so headless compute and offscreen texture pipelines submit and resolve `DispatchRan` without a window.
 - **The render root's own main frame is two passes:** `Compute`, then `Main`, each a pass the render root names (ADR-0025: `Main`). An actor that simulates joins `Compute` and draws what it wrote in `Main`, without the main frame's owner doing anything for it.
 
 **A compute program is made by asking for its WGSL, its entry point, and what it binds,** as a program is (ADR-0021):
@@ -108,10 +108,11 @@ enum Unrun {
 **Storage can be read back,** as a texture is (ADR-0023: `ReadBack`), by an ask of its own:
 
 ```rust
-ReadStorage { storage: StorageId }  -> Bytes::Read { bytes: Bytes } | Bytes::Refused(ReadRefused)
+enum StorageRange { Whole, Slice { first: u64, bytes: u64 } }
+ReadStorage { storage: StorageId, range: StorageRange }  -> StorageContents::Read { bytes: Bytes } | StorageContents::Refused(ReadRefused)
 ```
 
-- It is read as it is when the ask is handled, after every `Render` before it, and answered with its bytes, held and answered as a texture's pixels are. Any actor handed the storage may read it. Storage not kept is refused (`Storage`), and storage larger than the store lets one worker put (`Unstored`).
+- It is read as it is when the ask is handled, after every `Render` before it, and answered with the requested bytes (either `ReadStorage::whole(storage)` or a four-byte-aligned `ReadStorage::range(storage, first, bytes)`), held and answered as a texture's pixels are. Any actor handed the storage may read it. Storage not kept is refused (`Storage`), an empty, misaligned, or out-of-bounds slice is refused (`Range`), and a copy larger than the store lets one worker put is refused (`Unstored`).
 - **It is an ask of its own, not a `Readable::Storage` of `ReadBack`.** An ask is answered with one kind (ADR-0017: `Carries`, `Answers = (A,)`), so a `ReadBack` answered with pixels or bytes could not be asked, and every actor that reads a frame back would handle bytes.
 
 **Counts a storage holds.** A draw's counts or a dispatch's workgroups may be read from storage at each frame, written by compute or by the storage's maker, so what the GPU culled or spawned is drawn without the CPU learning how many. It is decided here, with the storage compute writes, rather than in a record of its own:

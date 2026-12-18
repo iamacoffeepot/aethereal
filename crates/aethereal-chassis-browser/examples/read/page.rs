@@ -220,7 +220,7 @@ impl Reader {
         turn.to(path::<Renderer>(()))
             .ask(&ReadBack { of: Readable::Frame(window) }, &Of::Frame)?
             .ask(&ReadBack { of: Readable::Texture(texture) }, &Of::Texture)?
-            .ask(&ReadStorage { storage }, &Nothing)?
+            .ask(&ReadStorage::whole(storage), &Nothing)?
             .ask(&TimeFrame, &Nothing)?;
         *self = Self::Asked;
 

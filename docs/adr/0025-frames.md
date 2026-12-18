@@ -27,7 +27,7 @@ What engines have learned about such frames:
 
 ```rust
 CreateFrame { ends: Ends, targets: Vec<TargetSpec>, passes: Vec<PassSpec> }   -> Made<FrameId> | Refused
-enum Ends { Window(WindowId), Texture { size: Size, format: TextureFormat } }   // shown on a window (ADR-0024), or drawn into a texture
+enum Ends { Window(WindowId), Texture { size: Size, format: TextureFormat }, Follows { .. }, Compute }   // window, texture, window-following texture, or compute-only (ADR-0026)
 struct Size { width: u32, height: u32 }         // the texture's, each side at most the GPU's longest
 enum TextureFormat { Rgba8, Rgba8Srgb, R8, Rgba16Float }   // ADR-0021's, each one a pass draws into and a program filters
 struct TargetSpec { kind: TargetKind, scale: Scale, samples: Samples }

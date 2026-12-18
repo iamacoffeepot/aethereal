@@ -109,17 +109,15 @@ fn check_round(place: &Place, kept: &impl Finds) -> Result<(), PlacementRefused>
         // Counts read from storage are a read of it in each pass the placement joins, as storage it binds is.
         let counted = place.instances.arguments().map(Resource::Storage);
         for to in bound.chain(counted) {
-            let read: Vec<(u64, u64)> = match (join.frame, to) {
-                (Frame::Texture(reader), Resource::Texture(texture)) => {
-                    kept.drawn_by(texture).map(|read| (reader.id, read)).into_iter().collect()
+            let read: Vec<(u64, u64)> = match (join.frame.offscreen_id(), to) {
+                (Some(reader), Resource::Texture(texture)) => {
+                    kept.drawn_by(texture).map(|read| (reader, read)).into_iter().collect()
                 }
                 (_, Resource::Storage(storage)) => {
                     let mine = Use { frame: join.frame, pass: join.pass, access: Access::Read };
                     kept.uses(storage).into_iter().filter_map(|theirs| mine.reads_from(theirs)).collect()
                 }
-                (Frame::Main(_), Resource::Texture(_)) | (_, Resource::Uniforms(_) | Resource::Sampler(_)) => {
-                    Vec::new()
-                }
+                (None, Resource::Texture(_)) | (_, Resource::Uniforms(_) | Resource::Sampler(_)) => Vec::new(),
             };
             for (reader, read) in read {
                 if frame::reaches(&reads, read, reader) {

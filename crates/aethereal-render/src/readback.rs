@@ -49,19 +49,69 @@ pub enum Pixels {
     Refused(ReadRefused),
 }
 
-/// Asks the renderer for the bytes `storage` holds, as it is when the ask is handled. Any actor handed it may read it.
+/// Which bytes of a storage buffer [`ReadStorage`] copies back off the GPU (ADR-0026).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.render.storage_range")]
+pub enum StorageRange {
+    /// Every byte of the storage buffer.
+    Whole,
+    /// `bytes` bytes starting at byte `first`: both must be multiples of four (WebGPU's buffer copy alignment),
+    /// non-empty, and fit within the storage buffer.
+    Slice { first: u64, bytes: u64 },
+}
+
+impl StorageRange {
+    /// Resolves this range against a storage buffer of `storage_bytes` bytes into `(first, bytes)` aligned to WebGPU's
+    /// four-byte copy boundary, or `None` when empty, misaligned, or past the buffer's end.
+    #[must_use]
+    pub const fn resolve(self, storage_bytes: u64) -> Option<(u64, u64)> {
+        match self {
+            Self::Whole => Some((0, storage_bytes)),
+            Self::Slice { first, bytes } => {
+                let aligned = first.is_multiple_of(4) && bytes.is_multiple_of(4);
+                let non_empty = bytes > 0;
+                let within = match first.checked_add(bytes) {
+                    Some(end) => end <= storage_bytes,
+                    None => false,
+                };
+                if aligned && non_empty && within {
+                    Some((first, bytes))
+                } else {
+                    None
+                }
+            }
+        }
+    }
+}
+
+/// Asks the renderer for bytes `storage` holds, as it is when the ask is handled. Any actor handed it may read it.
 /// Answered with [`StorageContents`] once the GPU has copied it and the host has mapped the copy, a frame or more later.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.render.read_storage")]
 pub struct ReadStorage {
     pub storage: StorageId,
+    pub range: StorageRange,
+}
+
+impl ReadStorage {
+    /// Reads every byte of `storage`.
+    #[must_use]
+    pub const fn whole(storage: StorageId) -> Self {
+        Self { storage, range: StorageRange::Whole }
+    }
+
+    /// Reads `bytes` bytes of `storage` starting at byte `first`.
+    #[must_use]
+    pub const fn range(storage: StorageId, first: u64, bytes: u64) -> Self {
+        Self { storage, range: StorageRange::Slice { first, bytes } }
+    }
 }
 
 /// What the renderer answers [`ReadStorage`] with.
 #[derive(Debug, Bound)]
 #[kind(name = "aether.render.storage_contents")]
 pub enum StorageContents {
-    /// The storage's bytes, all of them, as the GPU holds them.
+    /// The requested storage bytes, as the GPU holds them.
     Read {
         bytes: Bytes,
     },
@@ -179,4 +229,24 @@ pub enum ReadRefused {
     Multisampled,
     /// None of the region is within the frame's end.
     Outside,
+    /// The requested storage slice is empty, not aligned to four bytes, or extends past the storage buffer's end.
+    Range,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::StorageRange;
+
+    #[test]
+    fn storage_range_resolve_validates_alignment_non_empty_and_bounds() {
+        assert_eq!(StorageRange::Whole.resolve(256), Some((0, 256)));
+        assert_eq!(StorageRange::Slice { first: 0, bytes: 16 }.resolve(256), Some((0, 16)));
+        assert_eq!(StorageRange::Slice { first: 240, bytes: 16 }.resolve(256), Some((240, 16)));
+
+        assert_eq!(StorageRange::Slice { first: 0, bytes: 0 }.resolve(256), None);
+        assert_eq!(StorageRange::Slice { first: 2, bytes: 4 }.resolve(256), None);
+        assert_eq!(StorageRange::Slice { first: 4, bytes: 6 }.resolve(256), None);
+        assert_eq!(StorageRange::Slice { first: 252, bytes: 8 }.resolve(256), None);
+        assert_eq!(StorageRange::Slice { first: u64::MAX - 3, bytes: 4 }.resolve(u64::MAX), None);
+    }
 }

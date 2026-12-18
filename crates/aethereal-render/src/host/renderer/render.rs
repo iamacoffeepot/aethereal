@@ -4,11 +4,11 @@ use super::picking::{InPass, Picking, Stacks};
 use super::placing::{Dispatching, Drawing, Joined, Length, Placement, Running};
 use super::readback::{FrameTiming, Named, Reading, copy_frame, owed_by, settle_undrawn_frames, take_live_frames};
 use super::text::{PlacedText, TextJoined};
-use super::walk::{ReadGroup, Step, Walk};
+use super::walk::{ReadGroup, Step, TargetEnd, Walk};
 use super::watching::Watch;
 use super::{Kept, Renderer};
 use crate::dispatch::{DispatchId, DispatchRan, Runs, Unrun};
-use crate::frame::{DepthUse, Frame, FrameId, Load, Size, Target};
+use crate::frame::{DepthUse, Frame, Load, Size, Target};
 use crate::host::check::draw_list::{Cut, Listed, Picks, Walking, Within};
 use crate::host::check::placement::Fits;
 use crate::pass::PassName;
@@ -59,12 +59,12 @@ impl Renderer {
         // Held past the opening of what is kept, as a turn opens one resource at a time.
         let (device, queue) = (gpu.device().clone(), gpu.queue().clone());
         let kept = turn.open(&mut self.kept)?;
-        // A window the chassis handed no frame for is not drawn this cycle, nor asked to be presented. A cycle it handed
-        // none for at all is skipped: nothing is drawn, the next frame drawn is the one read and timed, and the
-        // subscribers hear that this one drew nothing, so a read of the statistics is answered while no window is. A
-        // frame owed this cycle is refused, as none is drawn: under a held clock no cycle follows to draw it in.
+        // A window the chassis handed no frame for is not drawn this cycle, nor asked to be presented. When windows
+        // exist and none was handed a frame, the cycle is skipped (ADR-0026, ADR-0045). When no windows are open at all
+        // (headless), offscreen texture and compute-only frames still run on `Render`.
         let frames = kept.ordered(handed);
-        if frames.is_empty() {
+        let has_headless_work = kept.windows.is_empty() && !kept.order.is_empty();
+        if frames.is_empty() && !has_headless_work {
             return self.handle_undrawn_cycle(render.elapsed_nanos, budget, now, turn);
         }
         let views: Vec<(WindowId, wgpu::TextureView)> = frames
@@ -291,9 +291,10 @@ impl Kept {
             };
             // A target of four samples is drawn into as its four, kept for a later pass that draws over them, and
             // resolved as the pass ends into the one a later pass reads.
-            let (view, resolve_target) = match into {
-                Target::End => (end, None),
-                Target::Texture(target) => (walk.target(target).drawn(), walk.target(target).resolved()),
+            let (view, resolve_target) = match (into, end) {
+                (Target::End, TargetEnd::View(view)) => (view, None),
+                (Target::End, TargetEnd::Compute) => continue,
+                (Target::Texture(target), _) => (walk.target(target).drawn(), walk.target(target).resolved()),
             };
             let load = match load {
                 Load::Clear => wgpu::LoadOp::Clear(wgpu::Color::BLACK),
@@ -361,11 +362,13 @@ impl Kept {
         &'a self,
         windows: &'a [(WindowId, wgpu::TextureView)],
     ) -> impl Iterator<Item = (Frame, &'a Walk)> + 'a {
-        let textures =
-            self.order.iter().filter_map(|id| Some((Frame::Texture(FrameId { id: *id }), self.frames.get(*id)?)));
+        let offscreen = self.order.iter().filter_map(|id| {
+            let walk = self.frames.get(*id)?;
+            Some((walk.frame(*id), walk))
+        });
         let mains = self.shown(windows).map(|(window, main)| (Frame::Main(window), main));
 
-        textures.chain(mains)
+        offscreen.chain(mains)
     }
 
     /// The picking of a `Render` that draws into `windows`: each window among them probed where its actor last said
@@ -453,9 +456,13 @@ impl Kept {
                     steps.push(Vec::new());
                     continue;
                 };
-                let attachment = match into {
-                    Target::End => end.texture(),
-                    Target::Texture(target) => walk.target(*target).drawn().texture(),
+                let attachment = match (into, end) {
+                    (Target::End, TargetEnd::View(view)) => view.texture(),
+                    (Target::End, TargetEnd::Compute) => {
+                        steps.push(Vec::new());
+                        continue;
+                    }
+                    (Target::Texture(target), _) => walk.target(*target).drawn().texture(),
                 };
                 let in_pass = InPass {
                     at: drawn,
@@ -551,7 +558,9 @@ impl Kept {
             .filter_map(|(id, dispatch)| {
                 let why = match dispatch.frame {
                     Frame::Main(window) => self.windowed(window).is_none().then_some(Unrun::Closed),
-                    Frame::Texture(frame) => self.frames.get(frame.id).is_none().then_some(Unrun::Released),
+                    Frame::Texture(frame) | Frame::Compute(frame) => {
+                        self.frames.get(frame.id).is_none().then_some(Unrun::Released)
+                    }
                 };
                 why.map(|why| (id, why))
             })
@@ -739,7 +748,7 @@ pub(super) struct IssuedDraw<'a> {
 pub(super) struct FrameIssued<'a> {
     frame: Frame,
     walk: &'a Walk,
-    end: &'a wgpu::TextureView,
+    end: TargetEnd<'a>,
     first: u32,
     steps: Vec<Vec<IssuedDraw<'a>>>,
 }

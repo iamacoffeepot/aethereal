@@ -72,11 +72,19 @@ impl Image {
     }
 }
 
-/// Where a frame ends: on its window, into the frame of the window's surface the chassis hands each `Render`, or on a
-/// texture of its own, kept under the id `texture`.
+/// Where a frame ends: on its window, into the frame of the window's surface the chassis hands each `Render`, on a
+/// texture of its own kept under the id `texture`, or on compute alone with no render target.
 pub(super) enum End {
     Window(WindowId),
     Texture { texture: u64, view: wgpu::TextureView },
+    Compute,
+}
+
+/// The resolved target view of a frame being issued in a `Render` cycle, or `Compute` when the frame has no end view.
+#[derive(Clone, Copy)]
+pub(super) enum TargetEnd<'a> {
+    View(&'a wgpu::TextureView),
+    Compute,
 }
 
 /// What one pass does, made, with the shape of a pass that draws.
@@ -133,13 +141,13 @@ impl Walk {
     pub fn new(
         device: &wgpu::Device,
         create: CreateFrame,
-        (end, format): (End, ColourFormat),
+        (end, format): (End, Option<ColourFormat>),
         size: Size,
         mut effect: impl FnMut(Making<'_>) -> Result<Effected, PassRefused>,
     ) -> Result<Self, (u32, PassRefused)> {
         let create = match end {
             End::Window(_) => create.interfaced(),
-            End::Texture { .. } => create,
+            End::Texture { .. } | End::Compute => create,
         };
         let targets = made(device, &create.targets, size);
         let mut written: Vec<Target> = Vec::new();
@@ -147,6 +155,7 @@ impl Walk {
         for (pass, at) in create.passes.iter().zip(0..) {
             let step = match &pass.does {
                 Does::Draw { into, depth, load, reads } => {
+                    let format = format.ok_or((at, PassRefused::ComputeOnly))?;
                     // The check found each target it reads among the frame's, and none the end.
                     let at: Vec<u32> = reads.iter().filter_map(|read| texture_of(*read)).collect();
                     let kinds: Vec<Read> = at.iter().map(|at| create.targets[*at as usize].read()).collect();
@@ -155,6 +164,7 @@ impl Walk {
                     Step::Draw { into: *into, depth: *depth, load: *load, fits, read }
                 }
                 Does::Effect { into, .. } => {
+                    let format = format.ok_or((at, PassRefused::ComputeOnly))?;
                     let making = Making { does: &pass.does, written: written.contains(into), targets: &targets };
                     let made = effect(making).map_err(|why| (at, why))?;
                     Step::Effect { effect: made, shape: create.shape(*into, DepthUse::Off, format) }
@@ -192,29 +202,43 @@ impl Walk {
         Ok(Self { create, end, steps, binds, stored, targets, targets_bytes, size })
     }
 
-    /// The texture it ends on, by its id: none for a frame that ends on a window.
+    /// The texture it ends on, by its id: none for a window's main frame or a compute-only frame.
     pub const fn texture(&self) -> Option<u64> {
         match self.end {
-            End::Window(_) => None,
+            End::Window(_) | End::Compute => None,
             End::Texture { texture, .. } => Some(texture),
         }
     }
 
-    /// The frame it is, kept under `id`: the main frame of the window it ends on, or the frame of that id.
+    /// Whether this frame is an offscreen frame (`End::Texture` or `End::Compute`) ordered before window main frames.
+    pub const fn is_offscreen(&self) -> bool {
+        matches!(self.end, End::Texture { .. } | End::Compute)
+    }
+
+    /// Whether this frame is a compute-only frame (`End::Compute`).
+    pub const fn is_compute(&self) -> bool {
+        matches!(self.end, End::Compute)
+    }
+
+    /// The frame it is, kept under `id`: the main frame of the window it ends on, or the offscreen frame of that id.
     pub const fn frame(&self, id: u64) -> Frame {
         match self.end {
             End::Window(window) => Frame::Main(window),
             End::Texture { .. } => Frame::Texture(FrameId { id }),
+            End::Compute => Frame::Compute(FrameId { id }),
         }
     }
 
-    /// What it draws its end into: its own texture, or for a frame that ends on a window, the frame of the window's
-    /// surface among `windows`, those handed this `Render`, each beside its window. None when its window was handed
-    /// none.
-    pub fn end<'a>(&'a self, windows: &'a [(WindowId, wgpu::TextureView)]) -> Option<&'a wgpu::TextureView> {
+    /// What it draws its end into: its own texture, `TargetEnd::Compute` for a compute-only frame, or for a frame that
+    /// ends on a window, the frame of the window's surface among `windows`, those handed this `Render`, each beside its
+    /// window. None when its window was handed none.
+    pub fn end<'a>(&'a self, windows: &'a [(WindowId, wgpu::TextureView)]) -> Option<TargetEnd<'a>> {
         match &self.end {
-            End::Window(shown) => windows.iter().find(|(window, _)| window == shown).map(|(_, view)| view),
-            End::Texture { view, .. } => Some(view),
+            End::Window(shown) => {
+                windows.iter().find(|(window, _)| window == shown).map(|(_, view)| TargetEnd::View(view))
+            }
+            End::Texture { view, .. } => Some(TargetEnd::View(view)),
+            End::Compute => Some(TargetEnd::Compute),
         }
     }
 
@@ -321,7 +345,7 @@ impl Walk {
     pub fn follows(&self, window: WindowId) -> Option<(Scale, Scale)> {
         match self.create.ends {
             Ends::Follows { window: followed, width, height, .. } if followed == window => Some((width, height)),
-            Ends::Follows { .. } | Ends::Window(_) | Ends::Texture { .. } => None,
+            Ends::Follows { .. } | Ends::Window(_) | Ends::Texture { .. } | Ends::Compute => None,
         }
     }
 

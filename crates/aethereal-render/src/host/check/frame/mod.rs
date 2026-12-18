@@ -63,28 +63,32 @@ pub fn may_replace(owner: Option<ActorId>, by: ActorId) -> Result<(), FrameRefus
 /// samples, and that its last pass writes its end.
 pub fn check(create: &CreateFrame, kept: &impl Holds) -> Result<(), FrameRefused> {
     let end = match create.ends {
-        Ends::Window(window) => kept.window(window).ok_or(FrameRefused::Window)?,
+        Ends::Window(window) => Some(kept.window(window).ok_or(FrameRefused::Window)?),
         Ends::Texture { size: Size { width, height }, format } => {
             let most = kept.longest();
             let fits = (1..=most).contains(&width) && (1..=most).contains(&height);
             if !fits {
                 return Err(FrameRefused::Size { width, height, most });
             }
-            format.colour()
+            Some(format.colour())
         }
         Ends::Follows { window, format, .. } => {
             kept.window(window).ok_or(FrameRefused::Window)?;
-            format.colour()
+            Some(format.colour())
         }
+        Ends::Compute => None,
     };
     if create.passes.is_empty() {
         return Err(FrameRefused::Empty);
+    }
+    if end.is_none() && !create.targets.is_empty() {
+        return Err(FrameRefused::Targets);
     }
 
     // The pass the renderer adds after the last of a frame on a window, which no pass of the frame may repeat.
     let added = match create.ends {
         Ends::Window(_) => vec![interface()],
-        Ends::Texture { .. } | Ends::Follows { .. } => Vec::new(),
+        Ends::Texture { .. } | Ends::Follows { .. } | Ends::Compute => Vec::new(),
     };
     let mut written = Written { end: false, targets: vec![false; create.targets.len()] };
     for (pass, at) in create.passes.iter().zip(0..) {
@@ -92,7 +96,20 @@ pub fn check(create: &CreateFrame, kept: &impl Holds) -> Result<(), FrameRefused
         if repeated {
             return Err(FrameRefused::Repeated { pass: at });
         }
-        check_pass(create, &pass.does, end, &mut written, kept).map_err(|why| FrameRefused::Pass { pass: at, why })?;
+        match end {
+            Some(end) => {
+                check_pass(create, &pass.does, end, &mut written, kept)
+                    .map_err(|why| FrameRefused::Pass { pass: at, why })?;
+            }
+            None => {
+                if !matches!(pass.does, Does::Compute) {
+                    return Err(FrameRefused::Pass { pass: at, why: PassRefused::ComputeOnly });
+                }
+            }
+        }
+    }
+    if end.is_none() {
+        return Ok(());
     }
     // One no pass named, as each pass that names one was refused it.
     let unsampled = create.targets.iter().any(|spec| spec.kind == TargetKind::Uint && spec.samples != Samples::One);
