@@ -995,6 +995,13 @@ impl<Me, F: Guard<Me>> Doing<'_, Me, F, SyncTurn> {
         self.seat.table.child(parent.id(), segment)
     }
 
+    /// The path of the live actor `actor` names, as of the step's start: none when the actor has ended or the table
+    /// carries no paths (such as inside a WASM guest).
+    #[must_use]
+    pub fn path_of(&self, actor: ErasedActorRef) -> Option<ActorPath> {
+        self.seat.table.path_of(actor.id())
+    }
+
     /// A reference to the live actor the typed path `path` names, as of the step's start, proven of its type: none
     /// when nothing live stands there, or an actor of another type does. A tool reaches a root it lists by its type
     /// so (ADR-0050).

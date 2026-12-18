@@ -754,6 +754,15 @@ impl FrameBuilder {
         Ok(CreateFrame { ends: self.ends, targets: self.targets, passes: self.passes })
     }
 
+    /// Marks the most recently added pass [`PassPicking::Skipped`](super::PassPicking::Skipped) so purely visual FX
+    /// draw passes (such as additive bloom sprites or motion-blur trails) do not interfere with picking or inspection.
+    pub fn unpicked(&mut self) -> &mut Self {
+        if let Some(last) = self.passes.last_mut() {
+            last.picking = super::PassPicking::Skipped;
+        }
+        self
+    }
+
     /// Adds the pass `P`, doing as `does` says.
     fn add<P: Pass>(&mut self, does: Does) {
         self.passes.push(PassSpec::of::<P>(does));

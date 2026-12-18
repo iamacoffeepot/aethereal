@@ -5,6 +5,7 @@ mod tests;
 
 use crate::draw_list::{Area, Clip, Entry, Pointer};
 use crate::frame::Frame;
+use crate::inspect::EntryDescriber;
 use crate::pass::PassName;
 use aethereal_actor::{Bytes, ProtocolRef};
 use aethereal_data::{ActorId, ActorPath, PathSegment};
@@ -95,10 +96,10 @@ impl Clip {
 /// unshift that closes one; or the keys its sender hears in a window's main frame, as the window is sent them.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Listed {
-    Draw { placement: u64, picks: Picks },
+    Draw { placement: u64, entry: u32, picks: Picks },
     Run(u64),
     Call { child: ActorId, area: Area },
-    Hit { frame: Frame, pass: PassName, rect: Rect2, picks: Picks },
+    Hit { frame: Frame, pass: PassName, rect: Rect2, entry: u32, picks: Picks },
     Shift { origin: Vec2, clip: Clip },
     Unshift,
     Keys { frame: Frame, entry: KeysEntry },
@@ -197,17 +198,36 @@ enum Named {
 
 /// The lists the renderer keeps: one for each actor, its last that was let through, with the program's root list, the
 /// roots a window's main frame is walked from.
+/// Identity metadata cached for an actor that submitted a draw list, used by GPU pixel inspection (ADR-0055).
+#[derive(Debug, Clone)]
+pub struct ActorMeta {
+    pub path: ActorPath,
+    pub describer: Option<ProtocolRef<EntryDescriber>>,
+}
+
 #[derive(Debug)]
 pub struct Lists {
     roots: Vec<ActorId>,
     kept: HashMap<ActorId, Vec<Listed>>,
+    meta: HashMap<ActorId, ActorMeta>,
     generation: u64,
 }
 
 impl Lists {
     /// No list kept, with the program's root list `roots`, fixed for the program's life (ADR-0055).
     pub fn new(roots: Vec<ActorId>) -> Self {
-        Self { roots, kept: HashMap::new(), generation: 0 }
+        Self { roots, kept: HashMap::new(), meta: HashMap::new(), generation: 0 }
+    }
+
+    /// Records `actor`'s path and optional [`EntryDescriber`] capability for GPU pixel inspection.
+    pub fn set_meta(&mut self, actor: ActorId, path: ActorPath, describer: Option<ProtocolRef<EntryDescriber>>) {
+        self.meta.insert(actor, ActorMeta { path, describer });
+    }
+
+    /// Returns the cached inspection metadata for `actor`, when known.
+    #[must_use]
+    pub fn meta(&self, actor: ActorId) -> Option<&ActorMeta> {
+        self.meta.get(&actor)
     }
 
     /// Monotonic counter incremented whenever any actor's list is replaced, edited, or dropped.
@@ -279,6 +299,7 @@ impl Lists {
     /// Drops the list of `actor`, which ended. A list that calls it keeps the call: an actor made again where it stood
     /// is drawn there once it sends a list.
     pub fn ended(&mut self, actor: ActorId) {
+        self.meta.remove(&actor);
         if self.kept.remove(&actor).is_some() {
             self.generation += 1;
         }
@@ -317,14 +338,16 @@ pub struct Walked<'a> {
 /// A list being drawn: what is left of it, where its entries are drawn now, and where they were drawn before each
 /// shift still open, the last opened on top.
 struct Entered<'a> {
+    owner: ActorId,
     list: slice::Iter<'a, Listed>,
     within: Within,
     shifted: Vec<Within>,
 }
 
-/// One entry the walk reaches, drawn `within` where its list is.
+/// One entry the walk reaches, drawn `within` where its list is, owned by `owner`.
 #[derive(Debug, Clone, Copy)]
 pub struct Walking<'a> {
+    pub owner: ActorId,
     pub entry: &'a Listed,
     pub within: Within,
 }
@@ -338,7 +361,7 @@ impl Walked<'_> {
         };
         let shallow = self.entered.len() < ActorPath::MAX_DEPTH;
         if shallow {
-            self.entered.push(Entered { list: list.iter(), within, shifted: Vec::new() });
+            self.entered.push(Entered { owner: actor, list: list.iter(), within, shifted: Vec::new() });
         }
     }
 }
@@ -350,11 +373,12 @@ impl<'a> Iterator for Walked<'a> {
     /// in where it stands, moving where the entries after it are drawn.
     fn next(&mut self) -> Option<Walking<'a>> {
         loop {
-            let Some(Entered { list, within, shifted }) = self.entered.last_mut() else {
+            let Some(Entered { owner, list, within, shifted }) = self.entered.last_mut() else {
                 let root = self.roots.next()?;
                 self.enter(root, Within::WINDOW);
                 continue;
             };
+            let owner = *owner;
             let caller = *within;
             match list.next() {
                 Some(Listed::Call { child, area }) => self.enter(*child, caller.called(*area)),
@@ -368,7 +392,7 @@ impl<'a> Iterator for Walked<'a> {
                     }
                 }
                 Some(entry @ (Listed::Draw { .. } | Listed::Run(_) | Listed::Hit { .. } | Listed::Keys { .. })) => {
-                    return Some(Walking { entry, within: caller });
+                    return Some(Walking { owner, entry, within: caller });
                 }
                 None => {
                     self.entered.pop();
@@ -447,11 +471,13 @@ impl Entry {
             Ok(Picks::Reaches(Reaching { actor, entry: at, hearing }))
         };
         let listed = match self {
-            Self::Draw { placement, pointer } => Listed::Draw { placement: placement.id, picks: picks(pointer)? },
+            Self::Draw { placement, pointer } => {
+                Listed::Draw { placement: placement.id, entry: at, picks: picks(pointer)? }
+            }
             Self::Run(dispatch) => Listed::Run(dispatch.id),
             Self::Call { child, area } => Listed::Call { child: child_id(&child.child.segment()), area: *area },
             Self::Hit { frame, pass, rect, pointer } => {
-                Listed::Hit { frame: *frame, pass: *pass, rect: *rect, picks: picks(pointer)? }
+                Listed::Hit { frame: *frame, pass: *pass, rect: *rect, entry: at, picks: picks(pointer)? }
             }
             Self::Shift { origin, clip } => Listed::Shift { origin: *origin, clip: *clip },
             Self::Unshift => Listed::Unshift,

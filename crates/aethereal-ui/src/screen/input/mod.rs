@@ -191,38 +191,17 @@ impl Screen {
             self.lost(&path);
             return heard;
         }
-        let ended = match event {
-            PointerEvent::PointerEntered | PointerEvent::PointerLeft => {
-                let entered = event == PointerEvent::PointerEntered;
-                self.reach(&path, entered);
-                self.passed();
-                Ended::Press
-            }
-            PointerEvent::PointerDown { x, y, button } => {
-                self.pressed_in(&Pressing::At(path.clone()));
-                if button == Button::Main {
-                    self.grip(&path, Vec2::new(x, y));
-                    heard.unfocused.extend(self.shown_children().into_iter().map(|(_, child)| child));
-                }
-                Ended::Press
-            }
-            PointerEvent::PointerMoved { x, y } => {
-                self.drag_to(&path, Vec2::new(x, y));
-                self.drag_select(Vec2::new(x, y));
-                Ended::Press
-            }
-            PointerEvent::PointerUp { button: Button::Main, .. } => {
-                self.let_select();
-                self.let_go(&path)
-            }
-            PointerEvent::PointerUp { .. } | PointerEvent::Wheel { .. } => Ended::Press,
+        let Some(ended) = self.pointer_phase(entry, &path, moved, event, &mut heard) else {
+            return heard;
         };
         let dragged = matches!(ended, Ended::Drag(_));
         if let (Ended::Drag(payload), PointerEvent::PointerUp { over, .. }) = (ended, event) {
             self.land(&path, payload, over, me, &mut heard);
         }
-        let Some(origin) = self.origin(&path) else {
-            return heard;
+        let origin = match self.origin(&path) {
+            Some(origin) => origin,
+            None if event == PointerEvent::PointerLeft => Vec2::ZERO,
+            None => return heard,
         };
         let at = |x: f32, y: f32| Vec2::new(x, y) - origin;
         let pointing = match event {
@@ -313,6 +292,69 @@ impl Screen {
     /// that key, when it is dropped, so a key the screen takes never types into a text input it focused. What the input
     /// method composes goes to the focused widget, as it follows no key of its own. The modifiers are watched as they go
     /// down and come up, whichever declaration they come through.
+    /// Advances screen-level hover, press, drag, and selection state for a pointer event on `path`.
+    /// Returns `None` when a `PointerLeft` does not clear hover because `path` remains hovered under another entry.
+    fn pointer_phase(
+        &mut self,
+        entry: u32,
+        path: &KeyPath,
+        moved: Vec2,
+        event: PointerEvent,
+        heard: &mut Heard,
+    ) -> Option<Ended> {
+        let ended = match event {
+            PointerEvent::PointerEntered => {
+                self.hover_entered(entry, path, moved, heard);
+                Ended::Press
+            }
+            PointerEvent::PointerLeft => {
+                if !self.hover_left(entry, path) {
+                    return None;
+                }
+                Ended::Press
+            }
+            PointerEvent::PointerDown { x, y, button } => {
+                self.pressed_in(&Pressing::At(path.clone()));
+                if button == Button::Main {
+                    self.grip(path, Vec2::new(x, y));
+                    heard.unfocused.extend(self.shown_children().into_iter().map(|(_, child)| child));
+                }
+                Ended::Press
+            }
+            PointerEvent::PointerMoved { x, y } => {
+                self.drag_to(path, Vec2::new(x, y));
+                self.drag_select(Vec2::new(x, y));
+                Ended::Press
+            }
+            PointerEvent::PointerUp { button: Button::Main, .. } => {
+                self.let_select();
+                self.let_go(path)
+            }
+            PointerEvent::PointerUp { .. } | PointerEvent::Wheel { .. } => Ended::Press,
+        };
+        Some(ended)
+    }
+
+    /// Records that `entry` was entered at `path`, delivering `Pointing::Left` to any stale occupant of `entry`.
+    fn hover_entered(&mut self, entry: u32, path: &KeyPath, moved: Vec2, heard: &mut Heard) {
+        if let Some(stale) = self.enter_hover(entry, &Listed::Hit(path.clone()), moved) {
+            self.reach(&stale, false);
+            self.input(&stale, heard, |widget, state, input| widget.pointed(state, Pointing::Left, input));
+        }
+        self.reach(path, true);
+        self.passed();
+    }
+
+    /// Removes `entry` from hovered tracking; answers whether `path` is no longer hovered anywhere and should hear `Left`.
+    fn hover_left(&mut self, entry: u32, path: &KeyPath) -> bool {
+        if self.leave_hover(entry, path) {
+            return false;
+        }
+        self.reach(path, false);
+        self.passed();
+        true
+    }
+
     pub fn keyed(&mut self, keyed: Keyed, first: &[First]) -> Heard {
         let mut heard = Heard::default();
         let Some(Listed::Keys(role)) = self.listing.get(place(keyed.entry)) else {
@@ -574,7 +616,7 @@ impl Screen {
         take: impl FnOnce(&dyn Built, &mut Vec<u8>, &mut Input<'_, '_>) -> T,
     ) -> Option<T> {
         let scale = self.scale();
-        let Worked { last: Last::Built(tree), fonts, texts, placed, .. } = &mut *self.unkept else {
+        let Worked { last: Last::Built(tree), fonts, texts, placed, local_clipboard, .. } = &mut *self.unkept else {
             return None;
         };
         let node = tree.find(path)?;
@@ -588,7 +630,12 @@ impl Screen {
         let mut input =
             Input::new(node.style(), *laid, &mut measuring, (&mut heard.raised, &mut clips, &mut selecting));
         let took = take(widget, &mut state, &mut input);
-        heard.clips.extend(clipboard::clippings(clips, path));
+        for clip in clipboard::clippings(clips, path) {
+            if let Clipping::Copy(text) | Clipping::Cut(text, _) = &clip {
+                *local_clipboard = Some(aethereal_data::Str::copy_str(text));
+            }
+            heard.clips.push(clip);
+        }
         if state != before {
             self.table.write(path, widget.state_kind(), state);
             self.fresh = Fresh::Stale;

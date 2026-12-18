@@ -25,7 +25,7 @@ use crate::drag::{DragSource, DropTarget};
 use crate::style::Style;
 use crate::widget::{Built, Widget};
 use crate::widgets::Stack;
-use aethereal_data::{Bare, Boundary, Decode, DecodeError, Encode, EncodeError, Plain, Reader, Schema, Writer};
+use aethereal_data::{Bare, Boundary, Decode, DecodeError, Encode, EncodeError, Plain, Reader, Schema, Str, Writer};
 use core::borrow::Borrow;
 use core::fmt;
 use core::ops::Deref;
@@ -142,6 +142,27 @@ where
 }
 
 impl KeyPath {
+    /// Formats this key path as a compact slash-separated structural address (e.g. `0/2/#7/1`) using [`Str`].
+    #[must_use]
+    pub fn format_str(&self) -> Str {
+        use core::fmt::Write as _;
+        let mut out = String::new();
+        for (idx, seg) in self.segments.iter().enumerate() {
+            if idx > 0 {
+                out.push('/');
+            }
+            match seg {
+                Segment::Place(place) => {
+                    let _ = write!(out, "{place}");
+                }
+                Segment::Item(item) => {
+                    let _ = write!(out, "#{}", item.key);
+                }
+            }
+        }
+        Str::from_owned(out)
+    }
+
     /// The path of `segments`, the root's first.
     #[must_use]
     pub fn of(segments: &[Segment]) -> Self {
@@ -204,6 +225,8 @@ pub struct Node {
     widget: Box<dyn Built>,
     style: Style,
     children: Vec<Self>,
+    /// Optional author-declared markup name (`as Foo` in `view!`), used for universal draw-list inspection.
+    name: Option<&'static str>,
     /// What a press and a move drag from it, fixed when the view builds it: none for a widget the markup gives no
     /// `drag`.
     drag: Option<DragSource>,
@@ -252,7 +275,17 @@ impl Node {
     pub fn new<W: Widget>(segment: Segment, widget: W, style: Style, children: Vec<Self>) -> Self {
         let stamps = Stamps::UNMERGED;
 
-        Self { segment, widget: Box::new(widget), style, children, drag: None, drop: None, memo: Memo::Plain, stamps }
+        Self {
+            segment,
+            widget: Box::new(widget),
+            style,
+            children,
+            name: None,
+            drag: None,
+            drop: None,
+            memo: Memo::Plain,
+            stamps,
+        }
     }
 
     /// It, styled `style` in place of its own: a composite's root styled where it is placed.
@@ -303,6 +336,23 @@ impl Node {
     /// What it takes dropped on it, if it is a target.
     pub(crate) const fn drop_target(&self) -> Option<&DropTarget> {
         self.drop.as_ref()
+    }
+
+    /// Tags this node with its author-declared markup name (`as Name` in `view!`).
+    #[must_use]
+    pub const fn with_name(mut self, name: &'static str) -> Self {
+        self.name = Some(name);
+        self
+    }
+
+    /// Its author-declared markup name (`as Name` in `view!`), when named.
+    pub(crate) const fn name(&self) -> Option<&'static str> {
+        self.name
+    }
+
+    /// Its children, in layout and draw order.
+    pub(crate) fn children(&self) -> &[Self] {
+        &self.children
     }
 
     /// The widget, as built.

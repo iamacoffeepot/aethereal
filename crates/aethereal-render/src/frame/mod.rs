@@ -134,21 +134,44 @@ impl Scale {
     }
 }
 
+/// Whether a draw pass contributes to GPU picking and pixel inspection (ADR-0055).
+///
+/// Post-processing [`Does::Effect`] passes (motion blur, bloom, tone mapping) and [`Does::Compute`] passes never
+/// participate in picking. Marking an auxiliary or visual-FX [`Does::Draw`] pass [`Self::Skipped`] keeps it from
+/// shadowing or polluting pointer picking and X-ray inspection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
+#[kind(name = "aether.render.pass_picking")]
+pub enum PassPicking {
+    /// Fragments drawn in this pass participate in picking and inspection (default).
+    #[default]
+    Picked,
+    /// Fragments drawn in this pass are skipped by picking and inspection.
+    Skipped,
+}
+
 /// One pass of a frame: its name, which placements join it by; its label, the name of its type's kind, which its GPU
-/// time is told under (ADR-0053); and what it does.
+/// time is told under (ADR-0053); what it does; and whether its draws participate in picking.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.render.pass_spec")]
 pub struct PassSpec {
     pub name: PassName,
     pub label: Str,
     pub does: Does,
+    pub picking: PassPicking,
 }
 
 impl PassSpec {
     /// The pass `P`, named and labelled by its type, doing as `does` says.
     #[must_use]
     pub fn of<P: Pass>(does: Does) -> Self {
-        Self { name: PassName::of::<P>(), label: Str::copy_str(P::NAME.as_str()), does }
+        Self { name: PassName::of::<P>(), label: Str::copy_str(P::NAME.as_str()), does, picking: PassPicking::Picked }
+    }
+
+    /// Marks this pass [`PassPicking::Skipped`] so its draws do not participate in pointer picking or X-ray inspection.
+    #[must_use]
+    pub const fn unpicked(mut self) -> Self {
+        self.picking = PassPicking::Skipped;
+        self
     }
 
     /// Whether `other` has its name or its label: a placement could not tell them apart, nor a person their times.

@@ -1,7 +1,7 @@
 //! Windows, render frames, target resizing, surface changes, and pass graph ordering.
 
 use super::picking::Probing;
-use super::readback::owed_by;
+use super::readback::{owed_by, take_inspects_by_window};
 use super::render::log_held;
 use super::resources::{Origin, Stages, Texture};
 use super::walk;
@@ -19,6 +19,7 @@ use crate::host::check::placement::Finds;
 use crate::host::made::{Weighed, Weighs, reweighed};
 use crate::pass::PassName;
 
+use crate::inspect::Inspected;
 use crate::program::{Access, ProgramId};
 use crate::readback::{Pixels, ReadRefused, Region};
 use crate::shape::{ColourFormat, Samples};
@@ -215,6 +216,9 @@ impl Renderer {
                 for read in owed_by(&mut self.owed.frames, window) {
                     turn.answer(read.held, &Pixels::Refused(ReadRefused::Window))?;
                 }
+                for held in take_inspects_by_window(&mut self.owed.inspects, window) {
+                    turn.answer(held, &Inspected::Unshown)?;
+                }
                 self.tell_unjoined(turn)?;
             }
             Surfaced::Shown { window } => {
@@ -225,9 +229,13 @@ impl Renderer {
             Surfaced::Hidden { window } => {
                 if let Some(windowed) = kept.windowed_mut(window) {
                     windowed.shown = Shown::Hidden;
+                    windowed.probing.clear_inspects();
                 }
                 for read in owed_by(&mut self.owed.frames, window) {
                     turn.answer(read.held, &Pixels::Refused(ReadRefused::Unshown))?;
+                }
+                for held in take_inspects_by_window(&mut self.owed.inspects, window) {
+                    turn.answer(held, &Inspected::Unshown)?;
                 }
             }
         }

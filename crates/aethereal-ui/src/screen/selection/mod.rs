@@ -324,6 +324,7 @@ impl Screen {
             return;
         };
         let text = copied(&flattened.nodes, made);
+        self.unkept.local_clipboard = Some(aethereal_data::Str::copy_str(&text));
         heard.copy(text);
     }
 

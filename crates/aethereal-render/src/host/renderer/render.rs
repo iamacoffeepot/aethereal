@@ -1,6 +1,6 @@
 //! The `Render` stage handler, pass execution, draw/compute issuing, and GPU timestamp queries.
 
-use super::picking::{InPass, Picking, Stacks};
+use super::picking::{EntrySource, InPass, Picking, Stacks};
 use super::placing::{Dispatching, Drawing, Joined, Length, Placement, Running};
 use super::readback::{FrameTiming, Named, Reading, copy_frame, owed_by, settle_undrawn_frames, take_live_frames};
 use super::text::{PlacedText, TextJoined};
@@ -8,7 +8,7 @@ use super::walk::{ReadGroup, Step, TargetEnd, Walk};
 use super::watching::Watch;
 use super::{Kept, Renderer};
 use crate::dispatch::{DispatchId, DispatchRan, Runs, Unrun};
-use crate::frame::{DepthUse, Frame, Load, Size, Target};
+use crate::frame::{DepthUse, Frame, Load, PassPicking, Size, Target};
 use crate::host::check::draw_list::{Cut, Listed, Picks, Walking, Within};
 use crate::host::check::placement::Fits;
 use crate::pass::PassName;
@@ -20,6 +20,7 @@ use crate::stats::{FrameBudget, FrameDrawing, GpuTimes};
 use crate::surface::Present;
 use crate::timing::Timed;
 use aethereal_actor::{Fault, Level, ProtocolRef, Render, Time, Turn};
+use aethereal_data::ActorId;
 use aethereal_math::{Rect2, Vec2};
 use aethereal_window::WindowId;
 use std::mem;
@@ -452,7 +453,7 @@ impl Kept {
             let mut drawn = 0;
             let mut steps = Vec::new();
             for (pass, step) in walk.steps() {
-                let Step::Draw { into, depth, fits, .. } = step else {
+                let Step::Draw { into, depth, fits, picking: pass_picking, label, .. } = step else {
                     steps.push(Vec::new());
                     continue;
                 };
@@ -464,15 +465,25 @@ impl Kept {
                     }
                     (Target::Texture(target), _) => walk.target(*target).drawn().texture(),
                 };
+                let picked = *pass_picking == PassPicking::Picked;
+                let pass_index = if picked {
+                    let index = drawn;
+                    drawn += 1;
+                    index
+                } else {
+                    0
+                };
                 let in_pass = InPass {
-                    at: drawn,
+                    at: pass_index,
+                    pass,
+                    pass_label: label.clone(),
+                    picked,
                     tests_depth: *depth != DepthUse::Off,
                     scale: walk.scale_of(*into),
                     size: [attachment.width(), attachment.height()],
                     per_pixel: walk.per_pixel(),
                 };
-                drawn += 1;
-                steps.push(self.issue((frame, pass), fits, (picking, in_pass)));
+                steps.push(self.issue((frame, pass), fits, (picking, &in_pass)));
             }
             issued.push(FrameIssued { frame, walk, end, first: at, steps });
         }
@@ -585,21 +596,23 @@ impl Kept {
         &self,
         (frame, pass): (Frame, PassName),
         fits: &Fits,
-        (picking, in_pass): (&mut Picking, InPass),
+        (picking, in_pass): (&mut Picking, &InPass),
     ) -> Vec<IssuedDraw<'_>> {
         let mut draws = Vec::new();
         for issued in self.drawn((frame, pass), fits) {
-            let (drawable, picks, within) = match issued {
-                Issued::Draw { drawable, picks, within } => (drawable, picks, within),
-                Issued::Hit { rect, picks, origin } => {
-                    picking.hit(rect, (picks, origin), in_pass);
+            let (owner, entry, drawable, picks, within) = match issued {
+                Issued::Draw { owner, entry, drawable, picks, within } => (owner, entry, drawable, picks, within),
+                Issued::Hit { owner, entry, rect, picks, origin } => {
+                    let source = EntrySource { meta: self.lists.meta(owner), entry };
+                    picking.hit(rect, picks, source, origin, in_pass);
                     continue;
                 }
             };
             let Cut::Pixels { x, y, width, height } = within.clip.pixels(in_pass.scale, in_pass.size) else {
                 continue;
             };
-            let Ok(offset) = picking.call(picks, within.origin, in_pass) else {
+            let source = EntrySource { meta: self.lists.meta(owner), entry };
+            let Ok(offset) = picking.call(picks, source, within.origin, in_pass) else {
                 continue;
             };
             draws.push(IssuedDraw { drawable, scissor: [x, y, width, height], offset });
@@ -693,15 +706,21 @@ impl Kept {
         (frame, pass): (Frame, PassName),
         fits: &Fits,
     ) -> Option<Issued<'a>> {
-        let Walking { entry, within } = walking;
+        let Walking { owner, entry, within } = walking;
         match entry {
-            Listed::Draw { placement, picks } => {
+            Listed::Draw { placement, entry, picks } => {
                 let drawable = self.listed_in(*placement, (frame, pass), fits)?;
-                Some(Issued::Draw { drawable, picks, within })
+                Some(Issued::Draw { owner, entry: *entry, drawable, picks, within })
             }
-            Listed::Hit { frame: hit, pass: hit_pass, rect, picks } => {
+            Listed::Hit { frame: hit, pass: hit_pass, rect, entry, picks } => {
                 let is_here = *hit == frame && *hit_pass == pass;
-                is_here.then_some(Issued::Hit { rect: within.cut(*rect), picks, origin: within.origin })
+                is_here.then_some(Issued::Hit {
+                    owner,
+                    entry: *entry,
+                    rect: within.cut(*rect),
+                    picks,
+                    origin: within.origin,
+                })
             }
             Listed::Run(_) | Listed::Call { .. } | Listed::Shift { .. } | Listed::Unshift | Listed::Keys { .. } => None,
         }
@@ -730,8 +749,8 @@ impl Kept {
 /// What a pass issues in its order, each as the pointer reaches it: a placement's join drawn where its list is, or a
 /// hit, which draws nothing, over its rect in the window's pixels, its list's origin at `origin` (ADR-0055).
 pub(super) enum Issued<'a> {
-    Draw { drawable: Drawable<'a>, picks: &'a Picks, within: Within },
-    Hit { rect: Rect2, picks: &'a Picks, origin: Vec2 },
+    Draw { owner: ActorId, entry: u32, drawable: Drawable<'a>, picks: &'a Picks, within: Within },
+    Hit { owner: ActorId, entry: u32, rect: Rect2, picks: &'a Picks, origin: Vec2 },
 }
 
 /// One draw of a pass as the walk issued it, before it is recorded: what it draws, the pixels of its pass's target it is

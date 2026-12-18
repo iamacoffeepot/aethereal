@@ -15,6 +15,7 @@ use crate::frame::{Frame, FrameId};
 use crate::host::check::draw_list::{ListRefused, Listables, Listed};
 use crate::host::check::placement::{self, Finds, Fits, Reads};
 use crate::host::made::Made;
+use crate::inspect::EntryDescriber;
 use crate::instances::InstancesId;
 use crate::mesh::{MeshId, VertexLayout};
 use crate::pass::PassName;
@@ -164,6 +165,8 @@ impl Renderer {
     pub(crate) fn handle_draw_list(&mut self, list: &DrawList, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let sender = turn.sender();
         let hearers = (turn.cast::<Hearer>(sender), turn.cast::<KeyHearer>(sender));
+        let sender_path = turn.path_of(sender);
+        let describer = turn.cast::<EntryDescriber>(sender);
         let entries: Result<Vec<Listed>, ListRefused> = list
             .entries
             .iter()
@@ -176,7 +179,12 @@ impl Renderer {
             })
             .collect();
         let listed = match entries {
-            Ok(entries) => self.kept_for(turn, |kept, by| kept.listed(entries, by))?,
+            Ok(entries) => self.kept_for(turn, |kept, by| {
+                if let Some(path) = sender_path.clone() {
+                    kept.lists.set_meta(by, path, describer);
+                }
+                kept.listed(entries, by)
+            })?,
             Err(why) => Err(why),
         };
         if let Err(why) = listed {

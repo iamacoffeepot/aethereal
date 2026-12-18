@@ -81,6 +81,16 @@ impl Screen {
         match answered {
             Answered::Yes(Pasted::Text { text }) => self.paste(&path, &String::from_utf8_lossy(read(&text))),
             Answered::Yes(Pasted::Empty) => Heard::default(),
+            Answered::Yes(Pasted::Unavailable) => self.unkept.local_clipboard.clone().map_or_else(
+                || {
+                    let mut heard = Heard::default();
+                    heard
+                        .lines
+                        .push((Level::Warn, String::from("the clipboard was not read for a paste: Yes(Unavailable)")));
+                    heard
+                },
+                |fallback| self.paste(&path, &fallback),
+            ),
             unread => {
                 let mut heard = Heard::default();
                 heard.lines.push((Level::Warn, format!("the clipboard was not read for a paste: {unread:?}")));
@@ -108,12 +118,16 @@ impl Screen {
     /// a cut's text stays.
     pub fn copied(&mut self, answered: Answered<Copied>, copying: Copying) -> Heard {
         let mut heard = Heard::default();
-        match answered {
-            Answered::Yes(Copied::Copied) => {}
+        let stored = match answered {
+            Answered::Yes(Copied::Copied) => true,
+            Answered::Yes(Copied::Unavailable) if self.unkept.local_clipboard.is_some() => true,
             unwritten => {
                 heard.lines.push((Level::Warn, format!("the clipboard was not written: {unwritten:?}")));
-                return heard;
+                false
             }
+        };
+        if !stored {
+            return heard;
         }
         let Copying::Cut { path } = copying else {
             return heard;

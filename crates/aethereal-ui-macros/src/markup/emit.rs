@@ -242,13 +242,17 @@ impl<'markup> Emitter<'markup> {
         styling: &Styling,
         appended: &Appended,
     ) -> TokenStream {
-        if let Naming::Named(name) = &element.naming {
-            self.name(name, place);
-        }
-        match &element.kind {
+        let built = match &element.kind {
             Kind::Child(keyword) => Self::slot(element, keyword, place, scope),
             Kind::Part(embed) => self.embed(element, embed, place, scope),
             Kind::Widget(path) => self.widget(element, path, place, scope, styling, appended),
+        };
+        if let Naming::Named(name) = &element.naming {
+            self.name(name, place);
+            let label = name.to_string();
+            quote!((#built).with_name(#label))
+        } else {
+            built
         }
     }
 

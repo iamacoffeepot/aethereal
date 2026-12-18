@@ -84,7 +84,7 @@ use crate::tree::{
 };
 use crate::widget::{Arrange, Draws, Focused, Laid, Lit, Piece, Quad, Sample, Selected, anchor};
 use aethereal_actor::{Answer, Beginning, DependsOn, Fault, Level, On, Prepare, Receives, path};
-use aethereal_data::{Bound, Ephemeral, Plain};
+use aethereal_data::{Bound, Ephemeral, Plain, Str};
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::Release;
 use aethereal_render::Renderer;
@@ -92,6 +92,7 @@ use aethereal_render::draw_list::{Area, Callee, Clip, Entry, Pointer};
 use aethereal_render::font::Metrics;
 use aethereal_render::frame::Shaped;
 use aethereal_render::frame::{Frame, ShapeOf};
+use aethereal_render::inspect::{DescribedElement, EntryDescribed};
 use aethereal_render::pass::{Pass, PassName};
 use aethereal_render::text::Face;
 use aethereal_window::Cursor;
@@ -382,6 +383,12 @@ struct Worked {
     /// The culling window in content coordinates kept for each scroll, so scrolling within its half-view margin keeps
     /// the listed entries unchanged and updates only the scroll's `Shift`.
     culls: HashMap<KeyPath, Rect2>,
+    /// In-screen fallback clipboard used when the host OS clipboard reports `Unavailable`, keeping copy/cut/paste
+    /// working between selectable text and inputs within the same screen.
+    local_clipboard: Option<Str>,
+    /// Entries currently hovered by the window, keeping what each entry number named when `PointerEntered` arrived so a
+    /// later `PointerLeft` still reaches the same widget after intermediate redraws renumber the draw list.
+    hovered: Vec<(u32, Listed, Vec2)>,
 }
 
 impl Worked {
@@ -606,6 +613,52 @@ impl Screen {
     #[must_use]
     pub fn laid(&self, path: &KeyPath) -> Option<Laid> {
         self.unkept.placed.iter().find(|(placed, _)| placed == path).map(|(_, laid)| *laid)
+    }
+
+    /// Describes the widget or child slot that emitted draw-list entry `entry` (as returned by GPU
+    /// [`InspectPixel`](aethereal_render::inspect::InspectPixel) picking), in O(1) listing lookup + O(depth) tree
+    /// lookup, with zero full-tree walks and zero `type_name` reflection.
+    #[must_use]
+    pub fn describe_entry(&self, entry: u32) -> EntryDescribed {
+        let Some(listed) = self.listing.get(entry as usize) else {
+            return EntryDescribed::Unknown;
+        };
+        let path = match listed {
+            Listed::Draw(draw) => &draw.path,
+            Listed::Hit(path) | Listed::Backdrop(path) => path,
+            Listed::Call(path) | Listed::Child(path) => {
+                let rect = self.laid(path).map_or(Rect2 { min: Vec2::ZERO, max: Vec2::ZERO }, |laid| laid.rect);
+                return EntryDescribed::Child { path: path.format_str(), rect };
+            }
+            Listed::Keys(_) | Listed::Shift | Listed::Unshift => return EntryDescribed::Unknown,
+        };
+        let Last::Built(tree) = &self.unkept.last else {
+            return EntryDescribed::Unknown;
+        };
+        let Some(node) = tree.find(path) else {
+            return EntryDescribed::Unknown;
+        };
+        let laid = self.laid(path);
+        let state = self.table.held(path, node.widget().state_kind()).unwrap_or_default();
+        let interactive = node.widget().pointer(state) != Pointer::Ignores;
+        let raw = node.widget().read();
+        let trimmed = raw.trim();
+        let text = if !trimmed.is_empty() {
+            Str::copy_str(trimmed)
+        } else if !node.children().is_empty() {
+            collect_descendant_text(node, 96)
+        } else {
+            Str::empty()
+        };
+
+        EntryDescribed::Element(DescribedElement {
+            path: path.format_str(),
+            name: node.name().map(Str::from_static),
+            text,
+            rect: laid.map(|laid| laid.rect),
+            visible: laid.map(|laid| laid.rect.intersection(laid.clip)),
+            interactive,
+        })
     }
 
     /// The number of the entry in the draw list last sent that is the hit over the widget at `path`, if any.
@@ -1248,4 +1301,47 @@ fn list_node<'a>(
 /// and hits are omitted outside the margin, while child actor `Call`s, modal `Backdrop`s, and `Shift`/`Unshift` stay.
 const fn keep_slot(slot: &Slot, in_margin: bool) -> bool {
     in_margin || !matches!(slot, Slot::Draw(_) | Slot::Hit { .. } | Slot::Child { .. })
+}
+
+/// Aggregates readable text from `node`'s descendants up to `max_chars` Unicode scalar values into a [`Str`].
+fn collect_descendant_text(node: &Node, max_chars: usize) -> Str {
+    let mut out = String::new();
+    let mut count = 0_usize;
+    let mut truncated = false;
+    let mut stack: Vec<&Node> = node.children().iter().rev().collect();
+    while let Some(cur) = stack.pop() {
+        let piece = cur.widget().read();
+        let trimmed = piece.trim();
+        if !trimmed.is_empty() {
+            if !out.is_empty() {
+                if count >= max_chars {
+                    truncated = true;
+                    break;
+                }
+                out.push(' ');
+                count += 1;
+            }
+            for ch in trimmed.chars() {
+                if count >= max_chars {
+                    truncated = true;
+                    break;
+                }
+                out.push(ch);
+                count += 1;
+            }
+            if truncated {
+                break;
+            }
+        }
+        for child in cur.children().iter().rev() {
+            stack.push(child);
+        }
+    }
+    if out.is_empty() {
+        return Str::empty();
+    }
+    if truncated {
+        out.push('…');
+    }
+    Str::from_owned(out)
 }

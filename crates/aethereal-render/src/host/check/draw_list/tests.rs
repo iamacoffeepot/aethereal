@@ -48,7 +48,7 @@ impl Listables for Kept {
 
 /// An entry drawing the placement `id`, which the pointer does not reach.
 const fn draw(id: u64) -> Listed {
-    Listed::Draw { placement: id, picks: Picks::Ignores }
+    Listed::Draw { placement: id, entry: 0, picks: Picks::Ignores }
 }
 
 /// A call of `child`, placed where its caller is.
@@ -267,6 +267,7 @@ fn a_shift_places_its_sender_s_own_entries_as_a_call_places_a_child_until_its_un
         frame: Frame::Main(window),
         pass: PassName::of::<Interface>(),
         rect: rect([0.0, 10.0], [50.0, 30.0]),
+        entry: 3,
         picks: Picks::Ignores,
     };
     let list = vec![
@@ -410,9 +411,12 @@ fn an_entry_the_pointer_reaches_names_its_place_and_cursor_and_is_refused_from_a
     let hearing = Hearing::Everything { blocks: true, cursor: Cursor::Hand };
     let reached = Picks::Reaches(Reaching { actor: hearer, entry: 2, hearing });
     let listed = blocks.listed(2, (Some(hearer), None), (child, empty));
-    assert_eq!(listed, Ok(Listed::Draw { placement: 3, picks: reached }));
+    assert_eq!(listed, Ok(Listed::Draw { placement: 3, entry: 2, picks: reached }));
     assert_eq!(blocks.listed(2, (None, None), (child, empty)), Err(EntryRefused::Unheard));
-    assert_eq!(ignores.listed(2, (None, None), (child, empty)), Ok(draw(3)));
+    assert_eq!(
+        ignores.listed(2, (None, None), (child, empty)),
+        Ok(Listed::Draw { placement: 3, entry: 2, picks: Picks::Ignores })
+    );
 }
 
 #[test]

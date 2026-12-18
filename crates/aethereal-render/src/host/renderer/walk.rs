@@ -5,11 +5,13 @@ use super::groups::Groups;
 use super::read_layout;
 use crate::effect::Read;
 use crate::frame::{
-    CreateFrame, DepthUse, Does, Ends, Frame, FrameId, Load, PassRefused, PassSpec, Scale, Size, Target, TargetSpec,
+    CreateFrame, DepthUse, Does, Ends, Frame, FrameId, Load, PassPicking, PassRefused, PassSpec, Scale, Size, Target,
+    TargetKind, TargetSpec,
 };
 use crate::host::check::placement::Fits;
 use crate::pass::PassName;
 use crate::placement::Resource;
+use aethereal_data::Str;
 
 use crate::host::check::stats;
 use crate::shape::{ColourFormat, Samples, Shape};
@@ -91,7 +93,7 @@ pub(super) enum TargetEnd<'a> {
 pub(super) enum Step {
     /// The placements that join it draw into `into`, using depth as `depth` says, beginning from what `load` says, each
     /// with a program made against `fits`, binding the targets it reads in `read`, bound at group 0 when it reads any.
-    Draw { into: Target, depth: DepthUse, load: Load, fits: Fits, read: ReadGroup },
+    Draw { into: Target, depth: DepthUse, load: Load, fits: Fits, read: ReadGroup, picking: PassPicking, label: Str },
     /// An effect drawn over the whole of its target.
     Effect { effect: Effected, shape: Shape },
     /// The dispatches that join it run, and it draws into nothing.
@@ -161,7 +163,22 @@ impl Walk {
                     let kinds: Vec<Read> = at.iter().map(|at| create.targets[*at as usize].read()).collect();
                     let read = ReadGroup::new(device, read_layout(device, &kinds), at, &targets);
                     let fits = Fits { shape: create.shape(*into, *depth, format), reads: kinds };
-                    Step::Draw { into: *into, depth: *depth, load: *load, fits, read }
+                    let uint_target =
+                        matches!(into, Target::Texture(idx) if create.targets[*idx as usize].kind == TargetKind::Uint);
+                    let picking = if uint_target {
+                        PassPicking::Skipped
+                    } else {
+                        pass.picking
+                    };
+                    Step::Draw {
+                        into: *into,
+                        depth: *depth,
+                        load: *load,
+                        fits,
+                        read,
+                        picking,
+                        label: pass.label.clone(),
+                    }
                 }
                 Does::Effect { into, .. } => {
                     let format = format.ok_or((at, PassRefused::ComputeOnly))?;
