@@ -26,11 +26,6 @@ aethereal_ui::style! {
         width: Length::Share(1.0),
         height: Length::Share(1.0),
     }
-    /// Hidden 1x1 preload image keeping the cached soft anti-aliased brush disc resident.
-    pub brush_preload {
-        width: Length::Pixels(1.0),
-        height: Length::Pixels(1.0),
-    }
     /// Full-viewport stack hosting the Studio Dock, optional Expanded Queue Pane, Void Floating Desk, and Popovers.
     pub workspace_frame {
         width: Length::Share(1.0),

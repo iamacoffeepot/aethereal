@@ -4,7 +4,7 @@ use crate::items::RailSide;
 use crate::live::{DeskWindowClose, DeskWindowMode};
 use crate::{Desk, DeskNode, TIP_DELAY_MILLIS};
 use aethereal_actor::{Fault, Turn, path};
-use aethereal_bloomery_desk_ui::canvas::{self, DockAnchor, ToolMode};
+use aethereal_bloomery_desk_ui::canvas::{DockAnchor, ToolMode};
 use aethereal_bloomery_desk_ui::marks;
 use aethereal_bloomery_desk_ui::state::{Placement, Visibility};
 use aethereal_bloomery_desk_ui::styles::{self, WorkbenchTheme};
@@ -14,7 +14,6 @@ use aethereal_lattice::icons::Icon;
 use aethereal_math::Vec2;
 use aethereal_render::text::Colour;
 use aethereal_ui::markdown::Images;
-use aethereal_ui::pixels::Pixels;
 use aethereal_ui::prelude::*;
 use aethereal_window::{CloseWindow, DragResize, DragWindow, MinimizeWindow, Mode, ResizeDirection, SetMode, Windows};
 use core::time::Duration;
@@ -642,10 +641,6 @@ impl Desk {
     #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
     pub(crate) fn empty_images(&self) -> Images {
         Images::default()
-    }
-    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
-    pub(crate) fn brush_pixels(&self) -> Pixels {
-        canvas::brush_disc()
     }
     pub(crate) fn close_popovers(&mut self) {
         self.prefs_menu_open = false;

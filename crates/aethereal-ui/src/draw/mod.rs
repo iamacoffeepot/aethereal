@@ -32,7 +32,7 @@ mod tests;
 
 use crate::pixels::PictureId;
 use crate::svg::SvgId;
-use crate::widget::{MarkDraw, Piece, Quad, Sample, TextDraw};
+use crate::widget::{Capsule, MarkDraw, Piece, Quad, Sample, TextDraw};
 use aethereal_data::Plain;
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::mesh::{Attribute, VertexFormat, VertexLayout};
@@ -74,10 +74,26 @@ fn place(
     @location(7) inset: vec4<f32>,
     @location(8) slice_uv: vec4<f32>,
 ) -> Between {
-    let snapped = floor(rect + 0.5);
-    let pixel = mix(snapped.xy, snapped.zw, corner);
+    var box_rect: vec4<f32>;
+    var pixel: vec2<f32>;
+    if shape.z > 0.0 {
+        let a = uv.xy;
+        let b = uv.zw;
+        let delta = b - a;
+        let seg_len = length(delta);
+        let dir = select(vec2(1.0, 0.0), delta / seg_len, seg_len > 1e-5);
+        let perp = vec2(-dir.y, dir.x);
+        let pad = shape.y + 1.5;
+        let along_seg = mix(-pad, seg_len + pad, corner.x);
+        let across_seg = mix(-pad, pad, corner.y);
+        pixel = a + dir * along_seg + perp * across_seg;
+        box_rect = rect;
+    } else {
+        box_rect = floor(rect + 0.5);
+        pixel = mix(box_rect.xy, box_rect.zw, corner);
+    }
     let placed = vec2(pixel.x / frame.x * 2.0 - 1.0, 1.0 - pixel.y / frame.y * 2.0);
-    return Between(vec4(placed, 0.0, 1.0), pixel, snapped, clip, colour, border_colour, shape, uv, inset, slice_uv);
+    return Between(vec4(placed, 0.0, 1.0), pixel, box_rect, clip, colour, border_colour, shape, uv, inset, slice_uv);
 }
 
 // Where a point `along` pixels into a quad `size` pixels long samples, from `low` to `high` of the texture: within
@@ -101,6 +117,15 @@ fn outside(point: vec2<f32>, half: vec2<f32>, radius: f32) -> f32 {
     return length(max(corner, vec2(0.0))) + min(max(corner.x, corner.y), 0.0) - rounded;
 }
 
+// How far `point` lies outside the rounded line segment from `a` to `b` of half-width `radius`: negative inside.
+fn capsule_outside(point: vec2<f32>, a: vec2<f32>, b: vec2<f32>, radius: f32) -> f32 {
+    let pa = point - a;
+    let ba = b - a;
+    let denom = dot(ba, ba);
+    let h = select(0.0, clamp(dot(pa, ba) / denom, 0.0, 1.0), denom > 1e-6);
+    return length(pa - ba * h) - radius;
+}
+
 @fragment
 fn shade(between: Between) -> @location(0) vec4<f32> {
     let along = between.local - between.rect.xy;
@@ -109,14 +134,19 @@ fn shade(between: Between) -> @location(0) vec4<f32> {
     let v = sliced(along.y, size.y, between.inset.y, between.inset.w, between.uv.y, between.uv.w, between.slice_uv.y, between.slice_uv.w);
     let fill = textureSample(picture, sampling, vec2(u, v)) * between.colour;
 
-    let half = size * 0.5;
-    let distance = outside(along - half, half, between.shape.y);
-    let covered = clamp(0.5 - distance, 0.0, 1.0);
-    let inner = clamp(0.5 - (distance + between.shape.x), 0.0, 1.0);
+    var distance: f32;
     var shaded = fill;
-    if between.shape.x > 0.0 {
-        shaded = mix(between.border_colour, fill, inner);
+    if between.shape.z > 0.0 {
+        distance = capsule_outside(between.local, between.uv.xy, between.uv.zw, between.shape.y);
+    } else {
+        let half = size * 0.5;
+        distance = outside(along - half, half, between.shape.y);
+        let inner = clamp(0.5 - (distance + between.shape.x), 0.0, 1.0);
+        if between.shape.x > 0.0 {
+            shaded = mix(between.border_colour, fill, inner);
+        }
     }
+    let covered = clamp(0.5 - distance, 0.0, 1.0);
 
     let clip = between.clip;
     let cut = between.local.x < clip.x || between.local.y < clip.y || between.local.x >= clip.z || between.local.y >= clip.w;
@@ -325,6 +355,31 @@ pub fn record(quad: &Quad, records: &mut Vec<u8>) {
     write::<{ RECORD_BYTES as usize }>(records, vectors.as_flattened());
 }
 
+/// Writes the record of `capsule`, as the program reads it (capsule mode `shape.z = 1.0`, endpoints in `uv`,
+/// radius in `shape.y`), after what `records` holds.
+pub fn capsule(capsule: &Capsule, records: &mut Vec<u8>) {
+    let Capsule { start, end, radius, colour, clip } = *capsule;
+    let radius = radius.max(0.0);
+    let pad = radius + 1.5;
+    let bounds = Rect2 {
+        min: Vec2::new(start.x.min(end.x) - pad, start.y.min(end.y) - pad),
+        max: Vec2::new(start.x.max(end.x) + pad, start.y.max(end.y) + pad),
+    };
+    let corners = |rect: Rect2| [rect.min.x, rect.min.y, rect.max.x, rect.max.y];
+    let vectors = [
+        corners(bounds),
+        corners(clip),
+        colour.channels(),
+        colour.channels(),
+        [0.0, radius, 1.0, 0.0],
+        [start.x, start.y, end.x, end.y],
+        [0.0; 4],
+        [0.0; 4],
+    ];
+
+    write::<{ RECORD_BYTES as usize }>(records, vectors.as_flattened());
+}
+
 /// Writes the record of `mark`, as the mark program reads it, after what `records` holds.
 pub fn mark(mark: &MarkDraw, records: &mut Vec<u8>) {
     let MarkDraw { rect, view_box, pivot, angle, span, clip, colour, .. } = *mark;
@@ -431,8 +486,14 @@ pub struct Placing {
 /// its own, in the order they were drawn. A
 /// run of solid quads that are all plain fills is drawn by the fill program. Each layer's records are written into one
 /// buffer of the size they take, so a widget that draws hundreds of quads makes no buffer for each.
+/// One item in a quad layer: either a regular quad or an analytical capsule segment.
+enum QuadItem {
+    Quad(Quad),
+    Capsule(Capsule),
+}
+
 pub fn layered(pieces: &mut Vec<Piece>) -> Vec<Content> {
-    let mut quads: Vec<Quad> = Vec::with_capacity(pieces.len());
+    let mut quads: Vec<QuadItem> = Vec::with_capacity(pieces.len());
     let mut marks: Vec<MarkDraw> = Vec::new();
     let mut runs: Vec<Gathered> = Vec::new();
     for piece in pieces.drain(..) {
@@ -444,11 +505,21 @@ pub fn layered(pieces: &mut Vec<Piece>) -> Vec<Content> {
                     Sample::Picture { picture, .. } => Binding::Picture(picture),
                 };
                 let at = quads.len();
-                quads.push(quad);
+                quads.push(QuadItem::Quad(quad));
                 match runs.last_mut() {
                     Some(Gathered::Quads { binding: last, span }) if *last == binding => span.end = at + 1,
                     Some(Gathered::Quads { .. } | Gathered::Marks { .. } | Gathered::Text(_)) | None => {
                         runs.push(Gathered::Quads { binding, span: at..at + 1 });
+                    }
+                }
+            }
+            Piece::Capsule(cap) => {
+                let at = quads.len();
+                quads.push(QuadItem::Capsule(cap));
+                match runs.last_mut() {
+                    Some(Gathered::Quads { binding: Binding::White, span }) => span.end = at + 1,
+                    Some(Gathered::Quads { .. } | Gathered::Marks { .. } | Gathered::Text(_)) | None => {
+                        runs.push(Gathered::Quads { binding: Binding::White, span: at..at + 1 });
                     }
                 }
             }
@@ -469,8 +540,8 @@ pub fn layered(pieces: &mut Vec<Piece>) -> Vec<Content> {
     runs.into_iter().map(|run| run.content(&quads, &marks)).collect()
 }
 
-/// A run of a widget's draws that one layer draws: quads of one binding, the span of them among the widget's quads;
-/// marks of one SVG, the span of them among its marks; or a text.
+/// A run of a widget's draws that one layer draws: quads/capsules of one binding, the span of them among the widget's
+/// quads; marks of one SVG, the span of them among its marks; or a text.
 enum Gathered {
     Quads { binding: Binding, span: Range<usize> },
     Marks { svg: SvgId, span: Range<usize> },
@@ -480,22 +551,22 @@ enum Gathered {
 impl Gathered {
     /// The layer that draws it, its quads among `quads` and its marks among `marks`: their records, quads' as fills
     /// when they are all plain fills; or its text.
-    fn content(self, quads: &[Quad], marks: &[MarkDraw]) -> Content {
+    fn content(self, quads: &[QuadItem], marks: &[MarkDraw]) -> Content {
         match self {
             Self::Quads { binding, span } => {
-                let quads = &quads[span];
-                let plain = quads.iter().all(is_plain);
+                let items = &quads[span];
+                let plain = items.iter().all(|item| matches!(item, QuadItem::Quad(quad) if is_plain(quad)));
                 let binding = if plain {
                     Binding::Fill
                 } else {
                     binding
                 };
-                let mut records = Vec::with_capacity(quads.len() * binding.record_bytes() as usize);
-                for quad in quads {
-                    if plain {
-                        fill(quad, &mut records);
-                    } else {
-                        record(quad, &mut records);
+                let mut records = Vec::with_capacity(items.len() * binding.record_bytes() as usize);
+                for item in items {
+                    match item {
+                        QuadItem::Quad(quad) if plain => fill(quad, &mut records),
+                        QuadItem::Quad(quad) => record(quad, &mut records),
+                        QuadItem::Capsule(cap) => capsule(cap, &mut records),
                     }
                 }
 

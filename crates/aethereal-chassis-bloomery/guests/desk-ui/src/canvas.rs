@@ -10,12 +10,10 @@ use aethereal_math::{Rect2, Vec2};
 use aethereal_render::draw_list::Pointer;
 use aethereal_render::text::{Align, Colour, Font, Outline, Run, Wrap};
 use aethereal_ui::Str;
-use aethereal_ui::pixels::Pixels;
 use aethereal_ui::{
-    Arrange, Draws, Event, Input, Laid, Pointing, Quad, Raised, Raising, Sample, Slices, Style, TextDraw, Widget,
+    Arrange, Capsule, Draws, Event, Input, Laid, Pointing, Quad, Raised, Raising, Sample, Style, TextDraw, Widget,
 };
 use aethereal_window::{Button as MouseButton, Cursor, ResizeDirection};
-use std::sync::OnceLock;
 
 /// Four luminous Bloomery annotation ink colours (linear light): Sakura Rose, Iris Violet, Jade Mint, Warm Gold.
 pub const INKS: [Colour; 4] = [
@@ -24,45 +22,6 @@ pub const INKS: [Colour; 4] = [
     Colour::opaque(0.034, 0.651, 0.328), // Jade Mint (#34d399)
     Colour::opaque(0.955, 0.521, 0.019), // Warm Gold (#fbbf24)
 ];
-
-/// Side length of the cached soft anti-aliased brush disc texture in texels.
-const BRUSH_TEX_SIDE: u32 = 64;
-/// Radius of the solid-to-half-alpha disc in texels (leaving generous transparent padding for sub-pixel UV shifts).
-const BRUSH_TEX_RADIUS: f32 = 8.0;
-/// Half-width of the smoothstep anti-aliasing ramp in texels.
-const BRUSH_TEX_AA: f32 = 2.2;
-
-/// Cached 64x64 pure-white RGBA soft anti-aliased brush disc, uploaded once by `Screen` via a hidden `Picture` node
-/// and sampled with hardware bilinear filtering + sub-pixel UV offsets for silky non-pixelated strokes.
-#[must_use]
-/// # Panics
-///
-/// Panics only if the static 64x64 RGBA buffer length ever disagrees with its dimensions.
-pub fn brush_disc() -> Pixels {
-    static DISC: OnceLock<Pixels> = OnceLock::new();
-    DISC.get_or_init(|| {
-        let side = BRUSH_TEX_SIDE as usize;
-        #[allow(clippy::cast_precision_loss)]
-        let center = (BRUSH_TEX_SIDE as f32) * 0.5;
-        let mut rgba = vec![255_u8; side * side * 4];
-        for y in 0..side {
-            for x in 0..side {
-                #[allow(clippy::cast_precision_loss)]
-                let dx = (x as f32 + 0.5) - center;
-                #[allow(clippy::cast_precision_loss)]
-                let dy = (y as f32 + 0.5) - center;
-                let dist = dx.hypot(dy);
-                let t = ((BRUSH_TEX_RADIUS + BRUSH_TEX_AA - dist) / (2.0 * BRUSH_TEX_AA)).clamp(0.0, 1.0);
-                let alpha = t * t * (3.0 - 2.0 * t);
-                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-                let a = (alpha * 255.0).round().clamp(0.0, 255.0) as u8;
-                rgba[(y * side + x) * 4 + 3] = a;
-            }
-        }
-        Pixels::new(BRUSH_TEX_SIDE, BRUSH_TEX_SIDE, rgba).expect("64x64 brush disc is valid")
-    })
-    .clone()
-}
 
 /// Active interaction mode on the desk's markup & introspection canvas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
@@ -734,28 +693,40 @@ fn ink_colour(idx: u8) -> Colour {
     INKS[usize::from(idx).min(INKS.len() - 1)]
 }
 
+/// Maximum midpoint sagitta error (in screen pixels) allowed when subdividing a quadratic Bezier span into
+/// analytical GPU capsule segments.
+const MAX_BEZIER_ERROR_PIXELS: f32 = 0.35;
+
+/// Maximum capsule subdivisions emitted for any single quadratic Bezier span.
+const MAX_BEZIER_SUBDIVISIONS: f32 = 16.0;
+
 fn draw_stroke(draws: &mut Draws<'_, '_>, stroke: &Stroke, scale: f32, half: f32, clip: Rect2) {
     match stroke {
         Stroke::Pen { ink, points } => {
             let col = ink_colour(*ink);
             match points.as_slice() {
                 [] => {}
-                [only] => dab(draws, *only * scale, half, col, clip),
-                [a, b] => line_dabs(draws, *a * scale, *b * scale, half, col, clip),
+                [only] => {
+                    let pt = *only * scale;
+                    draws.capsule(Capsule { start: pt, end: pt, radius: half, colour: col, clip });
+                }
+                [a, b] => {
+                    draws.capsule(Capsule { start: *a * scale, end: *b * scale, radius: half, colour: col, clip });
+                }
                 pts => {
-                    // Quadratic midpoint Bezier smoothing: silky calligraphy curves with zero polygonal kinks.
+                    // Quadratic midpoint Bezier smoothing tessellated adaptively into analytical GPU capsules.
                     let p0 = pts[0] * scale;
                     let p1 = pts[1] * scale;
-                    line_dabs(draws, p0, (p0 + p1) * 0.5, half, col, clip);
+                    draws.capsule(Capsule { start: p0, end: (p0 + p1) * 0.5, radius: half, colour: col, clip });
                     for i in 1..(pts.len() - 1) {
                         let prev = pts[i - 1] * scale;
                         let ctrl = pts[i] * scale;
                         let next = pts[i + 1] * scale;
-                        quad_bezier_dabs(draws, (prev + ctrl) * 0.5, ctrl, (ctrl + next) * 0.5, half, col, clip);
+                        quad_bezier_capsules(draws, (prev + ctrl) * 0.5, ctrl, (ctrl + next) * 0.5, half, col, clip);
                     }
                     let pn_2 = pts[pts.len() - 2] * scale;
                     let pn_1 = pts[pts.len() - 1] * scale;
-                    line_dabs(draws, (pn_2 + pn_1) * 0.5, pn_1, half, col, clip);
+                    draws.capsule(Capsule { start: (pn_2 + pn_1) * 0.5, end: pn_1, radius: half, colour: col, clip });
                 }
             }
         }
@@ -778,7 +749,7 @@ fn draw_stroke(draws: &mut Draws<'_, '_>, stroke: &Stroke, scale: f32, half: f32
             let col = ink_colour(*ink);
             let a = *start * scale;
             let b = *end * scale;
-            line_dabs(draws, a, b, half, col, clip);
+            draws.capsule(Capsule { start: a, end: b, radius: half, colour: col, clip });
             let delta = b - a;
             let len = delta.x.hypot(delta.y);
             if len > 4.0 * scale {
@@ -789,65 +760,41 @@ fn draw_stroke(draws: &mut Draws<'_, '_>, stroke: &Stroke, scale: f32, half: f32
                 let base = Vec2::new(ux.mul_add(-head, b.x), uy.mul_add(-head, b.y));
                 let left = Vec2::new(uy.mul_add(-wing, base.x), ux.mul_add(wing, base.y));
                 let right = Vec2::new(uy.mul_add(wing, base.x), ux.mul_add(-wing, base.y));
-                line_dabs(draws, b, left, half, col, clip);
-                line_dabs(draws, b, right, half, col, clip);
+                draws.capsule(Capsule { start: b, end: left, radius: half, colour: col, clip });
+                draws.capsule(Capsule { start: b, end: right, radius: half, colour: col, clip });
             }
         }
     }
 }
 
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)]
-fn quad_bezier_dabs(draws: &mut Draws<'_, '_>, p0: Vec2, ctrl: Vec2, p2: Vec2, half: f32, colour: Colour, clip: Rect2) {
-    let chord = (ctrl - p0).x.hypot((ctrl - p0).y) + (p2 - ctrl).x.hypot((p2 - ctrl).y);
-    let step = (half * 0.38).max(0.8);
-    let count = (chord / step).ceil().clamp(1.0, 256.0) as u32;
-    for i in 0..=count {
+/// Computes how many capsule segments a quadratic Bezier span `(p0, ctrl, p2)` needs to stay within
+/// [`MAX_BEZIER_ERROR_PIXELS`] of the true curve.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn bezier_subdivisions(p0: Vec2, ctrl: Vec2, p2: Vec2) -> u32 {
+    let mid = (p0 + p2) * 0.5;
+    let flatness = 0.5 * (ctrl - mid).x.hypot((ctrl - mid).y);
+    (flatness / MAX_BEZIER_ERROR_PIXELS).sqrt().ceil().clamp(1.0, MAX_BEZIER_SUBDIVISIONS) as u32
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn quad_bezier_capsules(
+    draws: &mut Draws<'_, '_>,
+    p0: Vec2,
+    ctrl: Vec2,
+    p2: Vec2,
+    half: f32,
+    colour: Colour,
+    clip: Rect2,
+) {
+    let count = bezier_subdivisions(p0, ctrl, p2);
+    let mut prev = p0;
+    for i in 1..=count {
         let t = i as f32 / count as f32;
         let inv = 1.0 - t;
         let pt = p0 * (inv * inv) + ctrl * (2.0 * inv * t) + p2 * (t * t);
-        dab(draws, pt, half, colour, clip);
+        draws.capsule(Capsule { start: prev, end: pt, radius: half, colour, clip });
+        prev = pt;
     }
-}
-
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)]
-fn line_dabs(draws: &mut Draws<'_, '_>, a: Vec2, b: Vec2, half: f32, colour: Colour, clip: Rect2) {
-    let step = (half * 0.38).max(0.8);
-    let delta = b - a;
-    let dist = delta.x.hypot(delta.y);
-    let count = (dist / step).ceil().clamp(1.0, 2000.0) as u32;
-    for i in 0..=count {
-        let t = i as f32 / count as f32;
-        dab(draws, Vec2::new(delta.x.mul_add(t, a.x), delta.y.mul_add(t, a.y)), half, colour, clip);
-    }
-}
-
-/// Draws one sub-pixel anti-aliased brush dab: integer-aligned quad box paired with an exact floating-point UV window
-/// into the bilinear-filtered `brush_disc()` texture, eliminating vertex-snapping stair-steps completely.
-fn dab(draws: &mut Draws<'_, '_>, center: Vec2, half: f32, colour: Colour, clip: Rect2) {
-    let ix = center.x.round();
-    let iy = center.y.round();
-    let fx = center.x - ix;
-    let fy = center.y - iy;
-    let pad = (half * 1.45 + 1.5).ceil();
-    #[allow(clippy::cast_precision_loss)]
-    let uv_per_px = (BRUSH_TEX_RADIUS / half.max(0.5)) / (BRUSH_TEX_SIDE as f32);
-    let u0 = 0.5 + (-pad - fx) * uv_per_px;
-    let v0 = 0.5 + (-pad - fy) * uv_per_px;
-    let u1 = 0.5 + (pad - fx) * uv_per_px;
-    let v1 = 0.5 + (pad - fy) * uv_per_px;
-    draws.quad(Quad {
-        rect: Rect2 { min: Vec2::new(ix - pad, iy - pad), max: Vec2::new(ix + pad, iy + pad) },
-        clip,
-        colour,
-        border_width: 0.0,
-        border_colour: colour,
-        radius: 0.0,
-        sample: Sample::Picture {
-            picture: brush_disc().id(),
-            uv: Rect2 { min: Vec2::new(u0, v0), max: Vec2::new(u1, v1) },
-            slices: Slices::NONE,
-        },
-    });
 }
 
 /// Invisible full-viewport click-outside catcher mounted beneath open floating popovers (such as the Stage Dropdown).
@@ -1367,5 +1314,27 @@ impl<E: Event> Widget for DrawerDragHandle<E> {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_BEZIER_SUBDIVISIONS, bezier_subdivisions};
+    use aethereal_math::Vec2;
+
+    #[test]
+    fn bezier_subdivision_is_one_for_nearly_linear_spans_and_bounded_on_sharp_curves() {
+        // Catches regressions back to dense sub-pixel dab storms on straight or gently curved pen segments, or
+        // unbounded subdivision counts on sharp hairpins.
+        let straight = bezier_subdivisions(Vec2::new(0.0, 0.0), Vec2::new(50.0, 0.2), Vec2::new(100.0, 0.0));
+        assert_eq!(straight, 1, "nearly straight span should emit a single capsule segment");
+
+        let gentle = bezier_subdivisions(Vec2::new(0.0, 0.0), Vec2::new(10.0, 3.0), Vec2::new(20.0, 0.0));
+        assert!(gentle <= 4, "gentle curve should emit only a few capsule segments, got {gentle}");
+
+        let hairpin = bezier_subdivisions(Vec2::new(0.0, 0.0), Vec2::new(0.0, 500.0), Vec2::new(1.0, 0.0));
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let cap = MAX_BEZIER_SUBDIVISIONS as u32;
+        assert_eq!(hairpin, cap, "extreme hairpin must clamp to MAX_BEZIER_SUBDIVISIONS");
     }
 }

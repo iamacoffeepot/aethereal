@@ -10,11 +10,11 @@
 mod marks;
 
 use super::{
-    Binding, Content, FILL_BYTES, FILL_PROGRAM, FRAME_BYTES, PLACE, PROGRAM, RECORD_BYTES, SHADE, corner_layout,
-    corners, fill, fill_layout, frame_bytes, layered, record, record_layout, triangles,
+    Binding, Content, FILL_BYTES, FILL_PROGRAM, FRAME_BYTES, PLACE, PROGRAM, RECORD_BYTES, SHADE, capsule,
+    corner_layout, corners, fill, fill_layout, frame_bytes, layered, record, record_layout, triangles,
 };
 use crate::style::Edges;
-use crate::widget::{Piece, Quad, Sample, Slices};
+use crate::widget::{Capsule, Piece, Quad, Sample, Slices};
 use aethereal_data::{Budget, from_bytes};
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::mesh::VertexLayout;
@@ -271,6 +271,49 @@ fn drawn(device: &wgpu::Device, queue: &wgpu::Queue, drawing: &Drawing) -> Vec<V
     let count = u32::try_from(drawing.quads.len()).unwrap_or(0);
 
     rendered(device, queue, drawing.frame, &records, count, |pass| {
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &own_group, &[]);
+        pass.set_bind_group(1, &shift_group, &[]);
+    })
+}
+
+/// Each pixel of a frame `width` by `height`, row by row, once `capsules` are drawn into it with the library's program,
+/// cleared to nothing, on `device`.
+fn drawn_capsules(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    frame_size: (u32, u32),
+    capsules: &[Capsule],
+) -> Vec<Vec<[u8; 4]>> {
+    let (width, height) = frame_size;
+    let (pipeline, own, shifting) = pipeline(device);
+    let picture = texture(device, queue, (1, 1), &[[255; 4]]);
+    let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
+    let frame = buffer(device, &frame_bytes(width, height), wgpu::BufferUsages::UNIFORM);
+    let shift_bytes = [0.0f32; 4].iter().flat_map(|value| value.to_le_bytes()).collect::<Vec<_>>();
+    let shift = buffer(device, &shift_bytes, wgpu::BufferUsages::UNIFORM);
+    let view = picture.create_view(&wgpu::TextureViewDescriptor::default());
+    let own_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &own,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: frame.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
+            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&sampler) },
+        ],
+    });
+    let shift_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &shifting,
+        entries: &[wgpu::BindGroupEntry { binding: 0, resource: shift.as_entire_binding() }],
+    });
+    let mut records: Vec<u8> = Vec::new();
+    for item in capsules {
+        capsule(item, &mut records);
+    }
+    let count = u32::try_from(capsules.len()).unwrap_or(0);
+
+    rendered(device, queue, frame_size, &records, count, |pass| {
         pass.set_pipeline(&pipeline);
         pass.set_bind_group(0, &own_group, &[]);
         pass.set_bind_group(1, &shift_group, &[]);
@@ -621,4 +664,60 @@ fn on_a_gpu_a_box_draws_whole_pixels_wherever_it_falls_within_one() {
         assert_eq!(&library, expected, "the library's program at {offset}, on {adapter}");
         assert_eq!(&fills, expected, "the fill program at {offset}, on {adapter}");
     }
+}
+
+#[test]
+fn capsules_batch_in_white_layer_and_stay_distinct_from_plain_fills() {
+    // Catches capsules being misclassified as plain fills (losing segment endpoints and radius) or splitting into
+    // separate layers instead of batching together into one Binding::White layer.
+    let clip = Rect2 { min: Vec2::ZERO, max: Vec2::new(100.0, 100.0) };
+    let cap_a =
+        Capsule { start: Vec2::new(10.0, 10.0), end: Vec2::new(90.0, 50.0), radius: 3.0, colour: Colour::WHITE, clip };
+    let cap_b =
+        Capsule { start: Vec2::new(90.0, 50.0), end: Vec2::new(40.0, 90.0), radius: 3.0, colour: Colour::WHITE, clip };
+    let mut pieces = vec![Piece::Capsule(cap_a), Piece::Capsule(cap_b)];
+    let layers = layered(&mut pieces);
+
+    assert_eq!(layers.len(), 1, "consecutive capsules must batch into one layer");
+    match &layers[0] {
+        Content::Quads { binding, records } => {
+            assert_eq!(*binding, Binding::White, "capsules must use Binding::White (PROGRAM), not Binding::Fill");
+            assert_eq!(records.len(), 2 * RECORD_BYTES as usize, "two capsules emit exactly two 128-byte records");
+        }
+        Content::Text { .. } => panic!("expected quad layer"),
+    }
+}
+
+#[test]
+fn on_a_gpu_a_diagonal_capsule_covers_its_segment_and_respects_clip() {
+    // Catches inverted vertex winding, broken oriented-box expansion, wrong SDF sign, or missing clip enforcement for
+    // analytical capsules in PROGRAM.
+    let Some((device, queue, adapter)) = adapter_device("to draw capsules on") else {
+        return;
+    };
+    let clipped = Capsule {
+        start: Vec2::new(4.5, 4.5),
+        end: Vec2::new(12.5, 12.5),
+        radius: 2.0,
+        colour: Colour::WHITE,
+        clip: rect([0.0, 0.0], [11.0, 16.0]),
+    };
+    let dot = Capsule {
+        start: Vec2::new(2.5, 13.5),
+        end: Vec2::new(2.5, 13.5),
+        radius: 1.5,
+        colour: Colour::WHITE,
+        clip: rect([0.0, 0.0], [16.0, 16.0]),
+    };
+
+    let pixels = drawn_capsules(&device, &queue, (16, 16), &[clipped, dot]);
+
+    assert_eq!(pixels[4][4][3], 255, "start cap center must be opaque on {adapter}");
+    assert_eq!(pixels[8][8][3], 255, "diagonal centerline must be opaque on {adapter}");
+    assert_eq!(pixels[10][10][3], 255, "in-clip segment pixel must be opaque on {adapter}");
+    assert_eq!(pixels[4][12][3], 0, "off-diagonal pixel must stay transparent on {adapter}");
+    assert_eq!(pixels[12][4][3], 0, "opposite off-diagonal pixel must stay transparent on {adapter}");
+    assert_eq!(pixels[12][12][3], 0, "segment past clip max x must be discarded on {adapter}");
+    assert_eq!(pixels[13][2][3], 255, "zero-length capsule dot center must be opaque on {adapter}");
+    assert_eq!(pixels[13][7][3], 0, "pixel outside dot radius must stay transparent on {adapter}");
 }
