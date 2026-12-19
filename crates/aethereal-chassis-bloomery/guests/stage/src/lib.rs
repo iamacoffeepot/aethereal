@@ -121,12 +121,22 @@ pub enum StageControl {
 #[kind(name = "bloomery.stage.bus_command")]
 pub enum StageBusCommand {
     SelectStage(Option<Str>),
-    CreateBlankStage { title: Str },
-    RenameStage { id: Str, title: Str },
+    /// Overrides the active `Board` pin without changing the selected project (for example, `"scratchpad"`).
+    SetLensPin(Option<Str>),
+    CreateBlankStage {
+        title: Str,
+    },
+    RenameStage {
+        id: Str,
+        title: Str,
+    },
     SetStageRect(Option<StageRect>),
     SetPaused(bool),
     StepFrames(u32),
-    TriggerAction { stage: Str, action: Str },
+    TriggerAction {
+        stage: Str,
+        action: Str,
+    },
     CancelWorker(u64),
     TogglePreviewPatch(u64),
     DiscardPatch(u64),
@@ -174,6 +184,7 @@ pub struct StageBus {
     observers: Subscribers<ObserverHearing>,
     frame_bridges: Subscribers<FrameBridgeHearing>,
     active_stage: Option<Str>,
+    lens_pin: Option<Str>,
     stage_rect: Option<StageRect>,
     stage_states: Vec<StageState>,
     workers: Vec<WorkerJob>,
@@ -185,6 +196,9 @@ pub struct StageBus {
 
 impl StageBus {
     fn active_board_pin(&self) -> Option<Str> {
+        if let Some(pin) = &self.lens_pin {
+            return Some(pin.clone());
+        }
         let active = self.active_stage.as_ref()?;
         let is_blank = self.stage_states.iter().any(|item| &item.id == active && item.is_blank);
         if is_blank {
@@ -192,6 +206,10 @@ impl StageBus {
         } else {
             Some(active.clone())
         }
+    }
+
+    fn effective_stage_target(&self) -> Option<Str> {
+        self.lens_pin.clone().or_else(|| self.active_stage.clone())
     }
 
     fn snapshot(&self) -> StageHubSnapshot {
@@ -232,6 +250,7 @@ impl StageBus {
             is_blank: true,
         });
         self.active_stage = Some(id.clone());
+        self.lens_pin = None;
         turn.to(&self.frame_bridges).send(&StageFrameUpdate::SetActivePin(None))?;
         turn.to(&self.stages).send(&StageControl::SetActiveStage(Some(id)))?;
         self.broadcast_snapshot(turn)
@@ -264,6 +283,7 @@ impl StageBus {
             observers: Subscribers::new(),
             frame_bridges: Subscribers::new(),
             active_stage: Some(Str::from_static("pong")),
+            lens_pin: None,
             stage_rect: None,
             stage_states: Vec::new(),
             workers: Vec::new(),
@@ -282,7 +302,7 @@ impl StageBus {
     ) -> Result<(), Fault> {
         let who = *turn.from();
         if self.stages.subscribe(turn, who) {
-            turn.to(who).send(&StageControl::SetActiveStage(self.active_stage.clone()))?;
+            turn.to(who).send(&StageControl::SetActiveStage(self.effective_stage_target()))?;
             turn.to(who).send(&StageControl::SetThemeDark(self.theme_dark))?;
         }
         Ok(())
@@ -334,6 +354,7 @@ impl StageBus {
         match command {
             StageBusCommand::SelectStage(target) => {
                 self.active_stage.clone_from(&target);
+                self.lens_pin = None;
                 for state in &mut self.stage_states {
                     state.active = target.as_ref().is_some_and(|id| id == &state.id);
                 }
@@ -341,6 +362,15 @@ impl StageBus {
                 turn.to(&self.frame_bridges).send(&StageFrameUpdate::SetActivePin(board_pin))?;
                 turn.to(&self.stages).send(&StageControl::SetActiveStage(target))?;
                 self.broadcast_snapshot(turn)?;
+            }
+            StageBusCommand::SetLensPin(pin) => {
+                if self.lens_pin != pin {
+                    self.lens_pin = pin;
+                    let board_pin = self.active_board_pin();
+                    let target = self.effective_stage_target();
+                    turn.to(&self.frame_bridges).send(&StageFrameUpdate::SetActivePin(board_pin))?;
+                    turn.to(&self.stages).send(&StageControl::SetActiveStage(target))?;
+                }
             }
             StageBusCommand::CreateBlankStage { title } => {
                 self.create_blank_stage(&title, turn)?;

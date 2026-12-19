@@ -280,6 +280,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "aethereal-bloomery-scratchpad"
+version = "0.1.0"
+dependencies = [
+ "aethereal-actor",
+ "aethereal-bloomery-desk-ui",
+ "aethereal-bloomery-stage",
+ "aethereal-data",
+ "aethereal-guest-build",
+ "aethereal-render",
+ "aethereal-ui",
+]
+
+[[package]]
 name = "aethereal-bloomery-stage"
 version = "0.1.0"
 dependencies = [
@@ -340,6 +353,7 @@ dependencies = [
  "aethereal-bloomery-reactors",
  "aethereal-bloomery-reload",
  "aethereal-bloomery-sandbox",
+ "aethereal-bloomery-scratchpad",
  "aethereal-bloomery-stage",
  "aethereal-bloomery-tree",
  "aethereal-bloomery-views",

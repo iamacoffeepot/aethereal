@@ -1,0 +1,27 @@
+[package]
+name = "aethereal-bloomery-scratchpad"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Isolated UI Scratchpad / Corkboard Pinned guest crate for rapid side-by-side Bloomery prototyping"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+bundled = []
+
+[dependencies]
+aethereal-actor = { path = "../../../aethereal-actor" }
+aethereal-bloomery-desk-ui = { path = "../desk-ui" }
+aethereal-bloomery-stage = { path = "../stage" }
+aethereal-data = { path = "../../../aethereal-data" }
+aethereal-render = { path = "../../../aethereal-render", default-features = false }
+aethereal-ui = { path = "../../../aethereal-ui" }
+
+[build-dependencies]
+aethereal-guest-build = { path = "../../../aethereal-guest-build" }
+
+[lints]
+workspace = true

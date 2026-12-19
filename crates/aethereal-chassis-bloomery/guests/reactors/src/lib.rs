@@ -60,6 +60,7 @@ pre-edit `capture_frame` — go straight to `search_tree` (passing `path` and `c
 `read_file` window (`start_line`/`end_line`, <= 160 lines) on the known file: \
 Pong is `crates/aethereal-chassis-bloomery/guests/pong/src/lib.rs`, \
 Sandbox is `crates/aethereal-chassis-bloomery/guests/sandbox/src/lib.rs`, \
+Scratchpad is `crates/aethereal-chassis-bloomery/guests/scratchpad/src/lib.rs` (isolated UI corkboard sharing `aethereal-bloomery-desk-ui` tokens — when the prompt indicates the active lens is Scratchpad, iterate ONLY in `guests/scratchpad` and do not touch `guests/desk` unless asked to promote), \
 Backdrop is `crates/aethereal-chassis-bloomery/guests/backdrop/src/lib.rs`, \
 StageBus is `crates/aethereal-chassis-bloomery/guests/stage/src/lib.rs`, \
 Desk is under `crates/aethereal-chassis-bloomery/guests/desk/src/` (and its shared pure UI/styles/widgets under `crates/aethereal-chassis-bloomery/guests/desk-ui/src/`). \
@@ -93,6 +94,7 @@ both sides changed one differently: settle those in your workspace and merge aga
 edit with `edit_file`, then call `deploy_crate` with `branch` (your feature branch), `crate_dir` \
 (`crates/aethereal-chassis-bloomery/guests/pong` for `Pong` pinned as `pong`, \
 `crates/aethereal-chassis-bloomery/guests/sandbox` for `Sandbox` pinned as `sandbox`, \
+`crates/aethereal-chassis-bloomery/guests/scratchpad` for `Scratchpad` pinned as `scratchpad`, \
 `crates/aethereal-chassis-bloomery/guests/backdrop` for `VoidBackdrop`, `crates/aethereal-chassis-bloomery/guests/desk` for \
 `Desk`, or a new guest crate's directory under `crates/aethereal-chassis-bloomery/guests/<name>`), and optional \
 `pin: { name }` for a screen (`pin.kind` is inferred when the module exports one actor kind, and re-deploys skip \

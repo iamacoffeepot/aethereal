@@ -43,7 +43,7 @@ mod native {
     use aethereal_chassis_bloomery::runtime::{
         Boot, BuildTools, MOST_BLOB_BYTES, RuntimeSettings, SabiSeed, SourceTools,
     };
-    use aethereal_chassis_bloomery::{Desk, Pong, Sandbox, StageBus, VoidBackdrop};
+    use aethereal_chassis_bloomery::{Desk, Pong, Sandbox, Scratchpad, StageBus, VoidBackdrop};
     use aethereal_chassis_desktop::{Desktop, WindowSettings, WindowsSettings};
     use aethereal_chassis_headless::Exit;
     use aethereal_chassis_headless::native::{Launched, NativeLayers};
@@ -99,7 +99,7 @@ mod native {
         }
     }
 
-    type StudioBoard = CorkBoard<(VoidBackdrop, Pong, Sandbox, Desk)>;
+    type StudioBoard = CorkBoard<(VoidBackdrop, Pong, Sandbox, Scratchpad, Desk)>;
 
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
     #[kind(name = "bloomery.stage_frame_bridge_config")]
@@ -204,7 +204,7 @@ mod native {
             .root_with::<AcpStack>(runtime.acp_stack)
             .root_with::<Link>(link)
             .root::<StageBus>()
-            .root::<CorkBoard<(VoidBackdrop, Pong, Sandbox, Desk)>>()
+            .root::<CorkBoard<(VoidBackdrop, Pong, Sandbox, Scratchpad, Desk)>>()
             .root::<StageFrameBridge>()
             .root::<Toolbox<
                 (
@@ -214,8 +214,8 @@ mod native {
                 ),
                 Tools,
             >>()
-            .root_with::<Boot<(VoidBackdrop, Pong, Sandbox, Desk)>>(runtime.boot)
-            .draws::<(CorkBoard<(VoidBackdrop, Pong, Sandbox, Desk)>,)>()
+            .root_with::<Boot<(VoidBackdrop, Pong, Sandbox, Scratchpad, Desk)>>(runtime.boot)
+            .draws::<(CorkBoard<(VoidBackdrop, Pong, Sandbox, Scratchpad, Desk)>,)>()
             .flags(|flags| {
                 flags
                     .flag("size", 's', WindowsSettings::FIRST_SIZE)

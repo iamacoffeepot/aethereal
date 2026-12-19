@@ -288,6 +288,20 @@ aethereal_ui::view! { Desk, ui,
                         }
                     }
                     Column { style: lens_tab_divider(self.theme) }
+                    Column { style: lens_tab_shell(self.theme, self.is_scratchpad_lens_active()),
+                        Column { style: lens_tab_top_bar(self.theme, self.is_scratchpad_lens_active()) }
+                        Row { style: lens_tab_body,
+                            HoverButton {
+                                name: lens_scratchpad_tab,
+                                style: lens_tab_btn,
+                                hover_bg: Colour::CLEAR,
+                                press_bg: Colour::CLEAR,
+                                click => self.select_scratchpad_lens(),
+                                Text { style: lens_tab_text(self.theme, self.is_scratchpad_lens_active()), "{self.scratchpad_lens_tab_label()}" }
+                            }
+                        }
+                    }
+                    Column { style: lens_tab_divider(self.theme) }
                     Column { show: self.has_open_review_tab(), style: lens_tab_shell(self.theme, self.is_review_lens_active()),
                         Column { style: lens_tab_top_bar(self.theme, self.is_review_lens_active()) }
                         Row { style: lens_tab_body,

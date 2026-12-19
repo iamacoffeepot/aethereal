@@ -62,8 +62,21 @@ impl Desk {
     pub(crate) fn prompt_placeholder(&self) -> String {
         if self.is_on_void() {
             String::from("Begin...")
+        } else if self.is_scratchpad_lens_active() {
+            String::from("Ask Main (on Scratchpad)...")
         } else {
             format!("Ask Main (on {})...", self.active_stage_title())
+        }
+    }
+    /// Formats outbound request prose for the agent without cluttering the user's visible chat bubble.
+    pub(crate) fn outbound_request_text(&self, prompt: &Str) -> Str {
+        if self.is_scratchpad_lens_active() {
+            text!(
+                "[Active lens: Scratchpad (`crates/aethereal-chassis-bloomery/guests/scratchpad/src/lib.rs`, pinned as `scratchpad`). Iterate ONLY in `guests/scratchpad` and hot-reload via `deploy_crate` on `crates/aethereal-chassis-bloomery/guests/scratchpad`; do not touch `guests/desk` unless explicitly asked to promote.]\n\n{}",
+                prompt.as_str()
+            )
+        } else {
+            prompt.clone()
         }
     }
     pub(crate) fn show_docked_empty_state(&self) -> bool {
@@ -464,7 +477,7 @@ impl Desk {
         };
         let requested = DeskRequested {
             session,
-            text: next.text,
+            text: self.outbound_request_text(&next.text),
             viewport: self.ui.logical_size(),
             strokes: next.strokes,
             pins: next.pins,
