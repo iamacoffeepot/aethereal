@@ -5,13 +5,16 @@
 //! by `SubmitPatchProgram` to compute real merge cleanliness against `engine/main` and push verified diffs into
 //! `Ready to Review`, and listens to [`StageQueueAction`] commands forwarded from `Desk` through `StageBus`.
 
+mod actions;
 #[cfg(test)]
 mod tests;
+
+use actions::{ActionState, ActionStep, ListingTools, PreviewState};
 
 use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, ProtocolRef, Reply, Turn, actor, path};
 use aethereal_bloomery_build::{BuildCompleted, BuildFailed, BuildRequested, StepCompleted, StepFailed};
 use aethereal_bloomery_journal::{
-    Advanced, ArtifactRead, EntriesRead, Entry, Journal, Listen, ReadArtifact, ReadEntries, Ref, Seq,
+    Advanced, ArtifactRead, EntriesRead, Entry, HeadMoved, Journal, Listen, ReadArtifact, ReadEntries, Ref, Seq,
 };
 use aethereal_bloomery_llm::{SessionId, ToolCallSettled, ToolWaveDispatched, TurnCompleted, UserPrompted};
 use aethereal_bloomery_programs::{DeployPin, EnqueuePatch, PatchEnqueued};
@@ -22,11 +25,11 @@ use aethereal_bloomery_stage::{
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{BranchQuery, BranchSnapshot, BranchView, MAIN_SOURCE};
 use aethereal_data::{Bound, Budget, Kind, Plain, Str, from_bytes, text, to_bytes};
-use aethereal_tools::{Call, Called, Tool, ToolSheet, ToolSpec, Tooling};
-use std::collections::BTreeMap;
+use aethereal_tools::{Call, Called, Sheets, Tool, ToolSheet, ToolSpec, Tooling, Tools};
+use std::collections::{BTreeMap, VecDeque};
 
 /// Maximum input payload bytes accepted for `enqueue_patch`.
-const INPUT_BYTES: usize = 1 << 20;
+pub(super) const INPUT_BYTES: usize = 1 << 20;
 
 /// Maximum journal entries scanned per page when following live worker/build events.
 const SCAN_PAGE_ENTRIES: u32 = 64;
@@ -44,11 +47,14 @@ pub struct QueueBridgeConfig;
 #[kind(name = "bloomery.queue_bridge.scanning")]
 pub struct Scanning;
 
-/// Ask context for querying `BranchView` while checking merge cleanliness of an enqueued patch.
+/// Ask context for `Reactors::QueryView` calls made by [`QueueBridge`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.queue_bridge.checking_branches")]
-pub struct CheckingBranches {
-    call: u64,
+#[kind(name = "bloomery.queue_bridge.view_check")]
+pub enum ViewCheck {
+    /// Checking `BranchView` for `engine/main` during `enqueue_patch`.
+    Branches { call: u64 },
+    /// Reading `BuildView` deployment baseline before entering Live Preview.
+    Baseline,
 }
 
 /// Ask context for reading the submitted patch commit from `Journal` to check whether `engine/main` is its parent.
@@ -84,6 +90,7 @@ pub struct PatchRecord {
     pub patch: QueuedPatch,
     pub crate_dir: Str,
     pub commit: Ref<Commit>,
+    pub parents: Vec<Ref<Commit>>,
     pub tree: Ref<Tree>,
     pub build: Seq,
     pub pin: Option<DeployPin>,
@@ -102,9 +109,12 @@ pub struct QueueBridge {
     calls: BTreeMap<u64, PendingEnqueue>,
     workers: Vec<WorkerRecord>,
     patches: Vec<PatchRecord>,
+    preview_state: PreviewState,
+    action_state: ActionState,
+    pending_actions: VecDeque<StageQueueAction>,
 }
 
-#[actor(parent = Anywhere, depends(Journal, Reactors, StageBus))]
+#[actor(parent = Anywhere, depends(Journal, Reactors, StageBus, Tools))]
 impl QueueBridge {
     fn begin(_: QueueBridgeConfig, turn: &mut aethereal_actor::Beginning<'_, Self>) -> Result<Self, Fault> {
         turn.to(path::<Journal>(())).send(&Listen)?;
@@ -119,6 +129,9 @@ impl QueueBridge {
             calls: BTreeMap::new(),
             workers: Vec::new(),
             patches: Vec::new(),
+            preview_state: PreviewState::Inactive,
+            action_state: ActionState::Idle,
+            pending_actions: VecDeque::new(),
         })
     }
 
@@ -138,7 +151,7 @@ impl QueueBridge {
         let id = self.next_call;
         self.next_call = self.next_call.saturating_add(1);
         turn.to(path::<Reactors>(()))
-            .ask(&QueryView { view: BranchView::NAME, query }, &CheckingBranches { call: id })?;
+            .ask(&QueryView { view: BranchView::NAME, query }, &ViewCheck::Branches { call: id })?;
         let (held, later) = turn.hold();
         self.calls.insert(id, PendingEnqueue::CheckingBranches { held, request });
         Ok(Reply::Later(later))
@@ -151,35 +164,25 @@ impl QueueBridge {
 
     #[tell]
     fn queue_action(&mut self, action: StageQueueAction, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let mut changed = false;
-        match action {
-            StageQueueAction::CancelWorker(id) => {
-                let before = self.workers.len();
-                self.workers.retain(|record| record.id != id);
-                changed = self.workers.len() != before;
-            }
-            StageQueueAction::TogglePreviewPatch(id) => {
-                if self.patches.iter().any(|record| record.patch.id == id) {
-                    for record in &mut self.patches {
-                        if record.patch.id == id {
-                            record.patch.previewing = !record.patch.previewing;
-                        } else {
-                            record.patch.previewing = false;
-                        }
-                    }
-                    changed = true;
-                }
-            }
-            StageQueueAction::DiscardPatch(id) | StageQueueAction::CompletePatch(id) => {
-                let before = self.patches.len();
-                self.patches.retain(|record| record.patch.id != id);
-                changed = self.patches.len() != before;
-            }
-        }
-        if changed {
-            self.sync_stage_bus(turn)?;
-        }
-        Ok(())
+        self.handle_queue_action(action, turn)
+    }
+
+    #[answer]
+    fn tools_listed(
+        &mut self,
+        (answered, _): (Answered<Sheets>, ListingTools),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.on_tools_listed(&answered, turn)
+    }
+
+    #[answer]
+    fn action_tool_answered(
+        &mut self,
+        (answered, step): (Answered<Called>, ActionStep),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.on_action_tool_answered(answered, step, turn)
     }
 
     #[answer]
@@ -215,29 +218,34 @@ impl QueueBridge {
     }
 
     #[answer]
-    fn branches_checked(
+    fn view_queried(
         &mut self,
-        (answered, context): (Answered<ViewQueried>, CheckingBranches),
+        (answered, context): (Answered<ViewQueried>, ViewCheck),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Some(PendingEnqueue::CheckingBranches { held, request }) = self.calls.remove(&context.call) else {
-            return Ok(());
-        };
-        let main_commit = match answered {
-            Answered::Yes(ViewQueried::Answer { payload, .. }) => {
-                let bytes = turn.read(&payload);
-                from_bytes::<BranchSnapshot>(bytes, &mut Budget::new(INPUT_BYTES))
-                    .ok()
-                    .and_then(|snap| snap.heads.into_iter().find(|head| head.head == MAIN_SOURCE.symbol()))
-                    .map(|head| head.commit)
+        match context {
+            ViewCheck::Baseline => self.on_baseline_read(answered, turn),
+            ViewCheck::Branches { call } => {
+                let Some(PendingEnqueue::CheckingBranches { held, request }) = self.calls.remove(&call) else {
+                    return Ok(());
+                };
+                let main_commit = match answered {
+                    Answered::Yes(ViewQueried::Answer { payload, .. }) => {
+                        let bytes = turn.read(&payload);
+                        from_bytes::<BranchSnapshot>(bytes, &mut Budget::new(INPUT_BYTES))
+                            .ok()
+                            .and_then(|snap| snap.heads.into_iter().find(|head| head.head == MAIN_SOURCE.symbol()))
+                            .map(|head| head.commit)
+                    }
+                    _ => None,
+                };
+                let commit_ref = request.commit;
+                turn.to(path::<Journal>(()))
+                    .ask(&ReadArtifact { digest: commit_ref.digest() }, &ReadingCommit { call })?;
+                self.calls.insert(call, PendingEnqueue::ReadingCommit { held, request, main_commit });
+                Ok(())
             }
-            _ => None,
-        };
-        let commit_ref = request.commit;
-        turn.to(path::<Journal>(()))
-            .ask(&ReadArtifact { digest: commit_ref.digest() }, &ReadingCommit { call: context.call })?;
-        self.calls.insert(context.call, PendingEnqueue::ReadingCommit { held, request, main_commit });
-        Ok(())
+        }
     }
 
     #[answer]
@@ -250,16 +258,19 @@ impl QueueBridge {
         else {
             return Ok(());
         };
-        let clean = match (main_commit, answered) {
-            (None, _) => true,
-            (Some(main), _) if main == request.commit => true,
-            (Some(main), Answered::Yes(ArtifactRead::Found { payload, .. })) => {
+        let parents = match answered {
+            Answered::Yes(ArtifactRead::Found { payload, .. }) => {
                 let bytes = turn.read(&payload);
                 from_bytes::<Commit>(bytes, &mut Budget::new(INPUT_BYTES))
                     .ok()
-                    .is_some_and(|commit| commit.parents.contains(&main))
+                    .map(|commit| commit.parents)
+                    .unwrap_or_default()
             }
-            (Some(_), _) => false,
+            _ => Vec::new(),
+        };
+        let clean = match main_commit {
+            None => true,
+            Some(main) => main == request.commit || parents.contains(&main),
         };
         let merge_status = if clean {
             MergeStatus::Clean
@@ -290,6 +301,7 @@ impl QueueBridge {
             patch,
             crate_dir: request.crate_dir,
             commit: request.commit,
+            parents,
             tree: request.tree,
             build: request.build,
             pin: request.pin,
@@ -314,7 +326,7 @@ impl QueueBridge {
         Ok(())
     }
 
-    fn sync_stage_bus(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub(super) fn sync_stage_bus(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let sync = StageQueueSync {
             workers: self.workers.iter().map(|record| record.job.clone()).collect(),
             patches: self.patches.iter().map(|record| record.patch.clone()).collect(),
@@ -357,6 +369,9 @@ impl QueueBridge {
             }
             key if key == BuildFailed::KEY => {
                 decode_entry::<BuildFailed>(entry).is_some_and(|event| self.on_build_failed(entry, &event))
+            }
+            key if key == HeadMoved::KEY => {
+                decode_entry::<HeadMoved>(entry).is_some_and(|event| self.on_head_moved(&event))
             }
             _ => false,
         }
@@ -507,6 +522,32 @@ impl QueueBridge {
         record.job.stream_preview = first_line_preview(snippet);
         record.job.elapsed_seconds = elapsed_seconds(record.started_at_millis, entry.recorded_at_millis);
         true
+    }
+
+    fn on_head_moved(&mut self, moved: &HeadMoved) -> bool {
+        if moved.symbol != MAIN_SOURCE.symbol() {
+            return false;
+        }
+        let Some(new_main) = moved.to.typed::<Commit>() else {
+            return false;
+        };
+        self.recheck_patches_against_main(new_main)
+    }
+
+    pub(super) fn recheck_patches_against_main(&mut self, main_commit: Ref<Commit>) -> bool {
+        let mut changed = false;
+        for record in &mut self.patches {
+            let next = if record.commit == main_commit || record.parents.contains(&main_commit) {
+                MergeStatus::Clean
+            } else {
+                MergeStatus::Overlaps
+            };
+            if record.patch.merge_status != next {
+                record.patch.merge_status = next;
+                changed = true;
+            }
+        }
+        changed
     }
 }
 

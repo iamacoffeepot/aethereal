@@ -451,12 +451,16 @@ impl Desk {
         {
             self.expanded_worker_id = None;
         }
-        if let Some(review_id) = self.open_review_patch_id
-            && !snapshot.patches.iter().any(|patch| patch.id == review_id)
-        {
-            self.open_review_patch_id = None;
-            if matches!(self.active_lens, StageLens::Review { .. }) {
-                self.active_lens = StageLens::Game;
+        if let Some(review_id) = self.open_review_patch_id {
+            if let Some(patch) = snapshot.patches.iter().find(|patch| patch.id == review_id) {
+                if matches!(self.active_lens, StageLens::Review { patch_id, .. } if patch_id == review_id) {
+                    self.active_lens = StageLens::Review { patch_id: review_id, live_preview: patch.previewing };
+                }
+            } else {
+                self.open_review_patch_id = None;
+                if matches!(self.active_lens, StageLens::Review { .. }) {
+                    self.active_lens = StageLens::Game;
+                }
             }
         }
         self.stage_hub = snapshot;

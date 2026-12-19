@@ -360,7 +360,7 @@ impl Desk {
             return Ok(());
         };
         if self.stage_hub.patches.iter().any(|item| item.id == patch_id && item.previewing) {
-            Self::send_stage_command(&StageBusCommand::TogglePreviewPatch(patch_id), turn)?;
+            return Self::send_stage_command(&StageBusCommand::TogglePreviewPatch(patch_id), turn);
         }
         self.set_active_lens(StageLens::Review { patch_id, live_preview: false }, turn)?;
         self.sync_stage_rect(turn)
@@ -370,13 +370,14 @@ impl Desk {
         let Some(patch_id) = self.open_review_patch_id else {
             return Ok(());
         };
-        self.set_active_lens(StageLens::Review { patch_id, live_preview: true }, turn)?;
-        if let Some(patch) = self.stage_hub.patches.iter().find(|item| item.id == patch_id)
-            && !patch.previewing
-        {
+        if let Some(patch) = self.stage_hub.patches.iter().find(|item| item.id == patch_id) {
+            if patch.previewing {
+                self.set_active_lens(StageLens::Review { patch_id, live_preview: true }, turn)?;
+                return self.sync_stage_rect(turn);
+            }
             Self::send_stage_command(&StageBusCommand::TogglePreviewPatch(patch_id), turn)?;
         }
-        self.sync_stage_rect(turn)
+        Ok(())
     }
 
     pub(crate) fn select_drawer_queue(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -486,11 +487,7 @@ impl Desk {
             return Ok(());
         };
         if self.review_patch_clean() {
-            self.open_review_patch_id = None;
-            self.refresh_review_view_cache();
-            self.set_active_lens(StageLens::Game, turn)?;
-            Self::send_stage_command(&StageBusCommand::CompletePatch(patch_id), turn)?;
-            return self.sync_stage_rect(turn);
+            return Self::send_stage_command(&StageBusCommand::CompletePatch(patch_id), turn);
         }
         self.ask_main_to_resolve_patch(patch_id);
         Ok(())
