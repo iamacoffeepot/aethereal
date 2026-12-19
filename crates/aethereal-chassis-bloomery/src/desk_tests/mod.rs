@@ -1045,9 +1045,13 @@ fn outward_rightward_queue_pane_and_code_review_diff_live_preview() -> Result<()
     assert_eq!((sidebar.rect.min.x, sidebar.rect.width()), (592.0, SIDEBAR_WIDTH_PIXELS));
     assert_eq!((drawer.rect.min.x, drawer.rect.width()), (960.0, QUEUE_PANE_WIDTH_PIXELS));
 
-    // Deliver a StageHubSnapshot holding 1 worker and 1 patch directly to Desk (no demo seeding in production code).
+    // Sync 1 worker and 1 patch through StageBus so Desk exercises authoritative StageBus -> Desk review transitions.
     let snapshot = sample_review_snapshot(expanded.stage_hub());
-    harness.tell(desk, &snapshot)?;
+    let bus = harness.root::<aethereal_bloomery_stage::StageBus>();
+    harness.tell(
+        bus,
+        &aethereal_bloomery_stage::StageQueueSync { workers: snapshot.workers, patches: snapshot.patches },
+    )?;
     run(&mut harness, 2);
     let populated = harness.state(desk)?;
     assert_eq!(populated.stage_hub().workers.len(), 1);
@@ -1104,22 +1108,23 @@ fn outward_rightward_queue_pane_and_code_review_diff_live_preview() -> Result<()
     run(&mut harness, 2);
     assert!(harness.state(desk)?.workers_section_expanded());
 
-    // Direct `Merge` on a Clean patch completes it and returns to Game without mutating the composer.
+    // Explicit Review tab close returns to Game cleanly while keeping the patch in Queue.
+    click(&mut harness, &DeskNode::LensReviewCloseBtn.path())?;
+    run(&mut harness, 2);
+    assert_eq!(harness.state(desk)?.active_lens(), StageLens::Game);
+
+    // Re-open the patch and run direct `Merge` on a Clean patch: removes it from Queue and returns to Game.
+    click(&mut harness, &patch_trigger)?;
+    run(&mut harness, 2);
+    assert_eq!(harness.state(desk)?.active_lens(), StageLens::Review { patch_id: first_patch_id, live_preview: false });
     click(&mut harness, &DeskNode::ReviewMergeBtn.path())?;
     run(&mut harness, 2);
     let after_merge = harness.state(desk)?;
     assert!(after_merge.show_stage_lens_strip(), "Stage Lens Strip remains visible on project stages");
     assert_eq!(after_merge.active_lens(), StageLens::Game);
+    assert!(after_merge.stage_hub().patches.is_empty(), "completed patch removed from Queue");
     assert!(after_merge.state().draft().is_empty(), "direct clean Merge must not prefill composer");
     assert_eq!(after_merge.computed_stage_rect(), Some(StageRect { x: 0.0, y: 68.0, width: 592.0, height: 652.0 }));
-
-    // Re-open the patch and verify explicit Review tab close still returns to Game cleanly.
-    click(&mut harness, &patch_trigger)?;
-    run(&mut harness, 2);
-    assert_eq!(harness.state(desk)?.active_lens(), StageLens::Review { patch_id: first_patch_id, live_preview: false });
-    click(&mut harness, &DeskNode::LensReviewCloseBtn.path())?;
-    run(&mut harness, 2);
-    assert_eq!(harness.state(desk)?.active_lens(), StageLens::Game);
 
     Ok(())
 }

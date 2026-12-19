@@ -2,21 +2,26 @@
 //! cleanliness checking against `engine/main`, and `StageBus` queue action synchronization.
 
 use super::QueueBridge;
+use aethereal_actor::Reply;
 use aethereal_actor::{Answered, Anywhere, Beginning, Fault, Turn, actor, path};
 use aethereal_bloomery_build::{BaseLayer, BuildCompleted, BuildFailed, BuildGraph, BuildRequested, SabiToolchain};
 use aethereal_bloomery_journal::{Append, Appended, Batch, Blob, Cause, HeadMoved, Journal, JournalSettings, Ref, Seq};
-use aethereal_bloomery_programs::{EnqueuePatch, PatchEnqueued};
+use aethereal_bloomery_programs::{
+    BranchMerged, BuildPublished, DeployTarget, EnqueuePatch, MergeBranch, MergeHow, PatchEnqueued, PublishBuild,
+};
 use aethereal_bloomery_reactor::{ReactorSettings, Reactors};
 use aethereal_bloomery_stage::{
     MergeStatus, StageBus, StageBusCommand, StageHubSnapshot, SubscribeObserver, WorkerPhase,
 };
 use aethereal_bloomery_tree::{Commit, Tree};
-use aethereal_bloomery_views::MAIN_SOURCE;
+use aethereal_bloomery_views::{BranchHead, MAIN_SOURCE, UPSTREAM_SOURCE};
 use aethereal_chassis_headless::Headless;
 use aethereal_data::{Bound, Budget, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
-use aethereal_tools::{CallTool, Called, Caller, ListTools, Sheets, ToolSpec, Toolbox, Tools};
+use aethereal_tools::{
+    Call, CallTool, Called, Caller, ListTools, Offer, Offered, Sheets, ToolSheet, ToolSpec, Toolbox, Tools,
+};
 use std::collections::BTreeMap;
 use std::env::temp_dir;
 use std::fs;
@@ -262,5 +267,317 @@ fn queue_bridge_surfaces_failed_build_until_cancelled() -> Result<(), Unheard> {
     harness.tell(bus, &StageBusCommand::CancelWorker(worker_id))?;
     harness.settle();
     assert!(harness.state(observer)?.latest.workers.is_empty());
+    Ok(())
+}
+
+#[derive(Debug, Default, Plain)]
+#[kind(name = "bloomery.queue_test.review_host_config")]
+struct ReviewToolHostConfig;
+
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.queue_test.recorded_call")]
+enum RecordedCall {
+    Merge { from: Str, into: Str },
+    Publish { target: DeployTarget, builds: Vec<Seq>, promote: bool },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.queue_test.set_merge_outcome")]
+struct SetMergeOutcome {
+    refuse: bool,
+    commit: Ref<Commit>,
+    tree: Ref<Tree>,
+}
+
+/// Typed fake host tool worker recording `merge_branch` and `publish_build` calls sent by [`QueueBridge`].
+#[derive(Bound)]
+#[kind(name = "bloomery.queue_test.review_host")]
+struct ReviewToolHost {
+    calls: Vec<RecordedCall>,
+    refuse_merge: bool,
+    merge_commit: Option<Ref<Commit>>,
+    merge_tree: Option<Ref<Tree>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.queue_test.offering")]
+struct OfferingTools;
+
+#[actor(parent = Anywhere, depends(Tools))]
+impl ReviewToolHost {
+    fn begin(_: ReviewToolHostConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        let worker = turn.me().protocol();
+        turn.to(path::<Tools>(())).ask(
+            &Offer {
+                tools: vec![ToolSheet::json_spec::<MergeBranch>(), ToolSheet::json_spec::<PublishBuild>()],
+                worker,
+            },
+            &OfferingTools,
+        )?;
+        Ok(Self { calls: Vec::new(), refuse_merge: false, merge_commit: None, merge_tree: None })
+    }
+
+    #[answer]
+    fn offered(
+        &mut self,
+        (_answered, _): (Answered<Offered>, OfferingTools),
+        _: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        Ok(())
+    }
+
+    #[tell]
+    fn configure(&mut self, cfg: SetMergeOutcome, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.refuse_merge = cfg.refuse;
+        self.merge_commit = Some(cfg.commit);
+        self.merge_tree = Some(cfg.tree);
+        Ok(())
+    }
+
+    #[request]
+    fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
+        let bytes = turn.read(&call.input);
+        match call.tool.as_str() {
+            name if name == <MergeBranch as ToolSpec>::NAME => {
+                let req = from_bytes::<MergeBranch>(bytes, &mut Budget::new(1 << 16))?;
+                self.calls.push(RecordedCall::Merge { from: req.from, into: req.into });
+                if self.refuse_merge {
+                    return Ok(Reply::Now(Called::Refused(Str::from_static("conflict in lib.rs"))));
+                }
+                let commit = self.merge_commit.expect("merge_commit configured");
+                let tree = self.merge_tree.expect("merge_tree configured");
+                let out = BranchMerged {
+                    into: BranchHead { head: MAIN_SOURCE.symbol(), commit, tree },
+                    how: MergeHow::FastForward,
+                    from: commit,
+                };
+                let encoded = to_bytes(&out)?;
+                Ok(Reply::Now(Called::output(turn, encoded)))
+            }
+            name if name == <PublishBuild as ToolSpec>::NAME => {
+                let req = from_bytes::<PublishBuild>(bytes, &mut Budget::new(1 << 16))?;
+                let target_commit = match req.target {
+                    DeployTarget::Commit(c) => c,
+                    DeployTarget::Head(_) => self.merge_commit.expect("commit configured"),
+                };
+                self.calls.push(RecordedCall::Publish {
+                    target: req.target,
+                    builds: req.builds.clone(),
+                    promote: req.promote,
+                });
+                let out = BuildPublished {
+                    commit: target_commit,
+                    tree: self.merge_tree.expect("tree configured"),
+                    builds: req.builds,
+                    modules: Vec::new(),
+                    publish: 1,
+                    kinds: Vec::new(),
+                    promoted: req.promote,
+                };
+                let encoded = to_bytes(&out)?;
+                Ok(Reply::Now(Called::output(turn, encoded)))
+            }
+            other => Ok(Reply::Now(Called::Refused(text!("unknown fake tool `{other}`")))),
+        }
+    }
+}
+
+impl<H: Host> Bootstrap<H> for ReviewToolHost {
+    const SECTION: &'static str = "queue_test_review_host";
+    type Settings = ();
+    type Needs = ();
+    type Provides = ();
+
+    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, H, Self>) -> Result<(), Unbuilt> {
+        cx.begin(&(), ReviewToolHostConfig)?;
+        Ok(())
+    }
+}
+
+fn harness_with_review_tools(name: &str) -> Result<(Harness<Headless>, TempJournalDir), Unheard> {
+    let dir = TempJournalDir::new(name);
+    let journal = JournalSettings { root: dir.0.join("journal").display().to_string(), ..JournalSettings::default() };
+    let mut harness = Harness::of(
+        Headless::program()
+            .root::<Tools>()
+            .root_with::<Journal>(journal)
+            .root_with::<Reactors>(ReactorSettings::default())
+            .root::<StageBus>()
+            .root::<ReviewToolHost>()
+            .root::<Toolbox<(QueueBridge,), Tools>>()
+            .root::<Observer>(),
+    )?;
+    harness.settle();
+    Ok((harness, dir))
+}
+
+fn enqueue_sample_patch(
+    harness: &mut Harness<Headless>,
+    branch: &'static str,
+    title: &'static str,
+    commit: Ref<Commit>,
+    tree: Ref<Tree>,
+    build: Seq,
+) -> Result<PatchEnqueued, Unheard> {
+    let tools = harness.root::<Tools>();
+    let req = EnqueuePatch {
+        stage: Str::from_static("pong"),
+        title: Str::from_static(title),
+        summary: Str::from_static("Summary"),
+        branch: Str::from_static(branch),
+        crate_dir: Str::from_static("crates/aethereal-chassis-bloomery/guests/calc"),
+        commit,
+        tree,
+        build,
+        pin: None,
+        files_touched: Str::from_static("1 file"),
+        diff_lines: vec![Str::from_static("diff --git a/lib.rs b/lib.rs"), Str::from_static("+x")],
+    };
+    let input_blob = harness.put(to_bytes(&req).map_err(|why| Unheard::Program(format!("{why}")))?)?;
+    let listed = harness.ask(tools, &ListTools)?;
+    harness.settle();
+    let Answered::Yes(Sheets { revision, .. }) = harness.answer(listed)? else {
+        panic!("ListTools must answer Sheets");
+    };
+    let asked = harness.ask(
+        tools,
+        &CallTool {
+            tool: Str::from_static(<EnqueuePatch as ToolSpec>::NAME),
+            revision,
+            input: input_blob,
+            caller: Caller::Owner,
+        },
+    )?;
+    harness.settle();
+    let Answered::Yes(Called::Output(out_blob)) = harness.answer(asked)? else {
+        panic!("enqueue_patch must succeed");
+    };
+    let out_bytes = harness.read(&out_blob).map(<[u8]>::to_vec).unwrap_or_default();
+    Ok(from_bytes::<PatchEnqueued>(&out_bytes, &mut Budget::new(4096))?)
+}
+
+#[test]
+fn queue_bridge_live_preview_deploys_rolls_back_and_discard_rolls_back() -> Result<(), Unheard> {
+    // Catches `TogglePreviewPatch` failing to call `publish_build` with `promote: false`, failing to roll back to
+    // baseline on exit, or `DiscardPatch` removing a previewing patch without rolling back first.
+    let (mut harness, _dir) = harness_with_review_tools("live_preview")?;
+    let observer = harness.root::<Observer>();
+    let bus = harness.root::<StageBus>();
+    let host = harness.root::<ReviewToolHost>();
+
+    let mut seed = Batch::new();
+    let (_, tree_ref) = dummy_build_request(&mut seed, "aethereal-bloomery-pong")?;
+    let main_commit = seed
+        .stage(&Commit { tree: tree_ref, parents: Vec::new(), message: text!("main"), author: None })
+        .map_err(|why| Unheard::Program(format!("{why}")))?;
+    let patch_commit = seed
+        .stage(&Commit { tree: tree_ref, parents: vec![main_commit], message: text!("p1"), author: None })
+        .map_err(|why| Unheard::Program(format!("{why}")))?;
+    seed.event(&HeadMoved { symbol: MAIN_SOURCE.symbol(), to: main_commit.erase() }, Cause::Seed)
+        .map_err(|why| Unheard::Program(format!("{why}")))?;
+    let _ = append_batch(&mut harness, Seq::ZERO, &seed)?;
+    harness.tell(host, &SetMergeOutcome { refuse: false, commit: patch_commit, tree: tree_ref })?;
+    harness.settle();
+
+    let enqueued =
+        enqueue_sample_patch(&mut harness, "branch/desk-1", "Preview me", patch_commit, tree_ref, Seq::new(7))?;
+
+    // Enter Live Preview -> publishes candidate commit/build with promote: false.
+    harness.tell(bus, &StageBusCommand::TogglePreviewPatch(enqueued.patch_id))?;
+    harness.settle();
+    assert!(harness.state(observer)?.latest.patches[0].previewing);
+    assert_eq!(
+        harness.state(host)?.calls,
+        vec![RecordedCall::Publish {
+            target: DeployTarget::Commit(patch_commit),
+            builds: vec![Seq::new(7)],
+            promote: false,
+        }]
+    );
+
+    // Exit Live Preview -> rolls back to upstream release baseline (no custom builds were deployed prior).
+    harness.tell(bus, &StageBusCommand::TogglePreviewPatch(enqueued.patch_id))?;
+    harness.settle();
+    assert!(!harness.state(observer)?.latest.patches[0].previewing);
+    assert_eq!(
+        harness.state(host)?.calls.last(),
+        Some(&RecordedCall::Publish {
+            target: DeployTarget::Head(Str::copy_str(UPSTREAM_SOURCE.symbol().as_str())),
+            builds: Vec::new(),
+            promote: false,
+        })
+    );
+
+    // Re-enter Live Preview then Discard -> rolls back AND removes patch.
+    harness.tell(bus, &StageBusCommand::TogglePreviewPatch(enqueued.patch_id))?;
+    harness.settle();
+    assert!(harness.state(observer)?.latest.patches[0].previewing);
+    harness.tell(bus, &StageBusCommand::DiscardPatch(enqueued.patch_id))?;
+    harness.settle();
+    assert!(harness.state(observer)?.latest.patches.is_empty());
+    assert_eq!(harness.state(host)?.calls.len(), 4, "enter + exit + re-enter + discard-rollback");
+    Ok(())
+}
+
+#[test]
+fn queue_bridge_deterministic_merge_deploys_and_flips_diverged_patches_to_overlaps() -> Result<(), Unheard> {
+    // Catches `CompletePatch` skipping `merge_branch` or `publish_build`, failing to re-check remaining queued patches
+    // when `engine/main` moves, or dropping a conflicted patch instead of marking it `Overlaps`.
+    let (mut harness, _dir) = harness_with_review_tools("deterministic_merge")?;
+    let observer = harness.root::<Observer>();
+    let bus = harness.root::<StageBus>();
+    let host = harness.root::<ReviewToolHost>();
+
+    let mut seed = Batch::new();
+    let (_, tree_ref) = dummy_build_request(&mut seed, "aethereal-bloomery-pong")?;
+    let main_commit = seed
+        .stage(&Commit { tree: tree_ref, parents: Vec::new(), message: text!("main"), author: None })
+        .map_err(|why| Unheard::Program(format!("{why}")))?;
+    let commit_1 = seed
+        .stage(&Commit { tree: tree_ref, parents: vec![main_commit], message: text!("p1"), author: None })
+        .map_err(|why| Unheard::Program(format!("{why}")))?;
+    let commit_2 = seed
+        .stage(&Commit { tree: tree_ref, parents: vec![main_commit], message: text!("p2"), author: None })
+        .map_err(|why| Unheard::Program(format!("{why}")))?;
+    seed.event(&HeadMoved { symbol: MAIN_SOURCE.symbol(), to: main_commit.erase() }, Cause::Seed)
+        .map_err(|why| Unheard::Program(format!("{why}")))?;
+    let _ = append_batch(&mut harness, Seq::ZERO, &seed)?;
+    harness.tell(host, &SetMergeOutcome { refuse: false, commit: commit_1, tree: tree_ref })?;
+    harness.settle();
+
+    let p1 = enqueue_sample_patch(&mut harness, "branch/desk-1", "Patch 1", commit_1, tree_ref, Seq::new(11))?;
+    let p2 = enqueue_sample_patch(&mut harness, "branch/desk-2", "Patch 2", commit_2, tree_ref, Seq::new(12))?;
+    assert!(p1.clean && p2.clean);
+
+    // Merge patch 1 -> calls merge_branch + publish_build, removes p1, and flips p2 to Overlaps!
+    harness.tell(bus, &StageBusCommand::CompletePatch(p1.patch_id))?;
+    harness.settle();
+    let snap = &harness.state(observer)?.latest;
+    assert_eq!(snap.patches.len(), 1);
+    assert_eq!(snap.patches[0].id, p2.patch_id);
+    assert_eq!(snap.patches[0].merge_status, MergeStatus::Overlaps);
+    assert_eq!(
+        harness.state(host)?.calls,
+        vec![
+            RecordedCall::Merge {
+                from: Str::from_static("branch/desk-1"),
+                into: Str::copy_str(MAIN_SOURCE.symbol().as_str()),
+            },
+            RecordedCall::Publish {
+                target: DeployTarget::Commit(commit_1),
+                builds: vec![Seq::new(11)],
+                promote: false,
+            },
+        ]
+    );
+
+    // If merge_branch refuses p2 due to conflicts, p2 stays in the queue as Overlaps without publishing.
+    harness.tell(host, &SetMergeOutcome { refuse: true, commit: commit_2, tree: tree_ref })?;
+    harness.settle();
+    harness.tell(bus, &StageBusCommand::CompletePatch(p2.patch_id))?;
+    harness.settle();
+    assert_eq!(harness.state(observer)?.latest.patches.len(), 1);
+    assert_eq!(harness.state(observer)?.latest.patches[0].merge_status, MergeStatus::Overlaps);
+    assert_eq!(harness.state(host)?.calls.len(), 3, "only the refused merge_branch was attempted, no publish");
     Ok(())
 }

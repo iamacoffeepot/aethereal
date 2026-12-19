@@ -246,6 +246,38 @@ impl StageBus {
         }
     }
 
+    fn dispatch_queue_action(&mut self, action: StageQueueAction, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if !self.queue_bridges.references().is_empty() {
+            turn.to(&self.queue_bridges).send(&action)?;
+            return Ok(());
+        }
+        let changed = match action {
+            StageQueueAction::CancelWorker(id) => {
+                let before = self.workers.len();
+                self.workers.retain(|job| job.id != id);
+                self.workers.len() != before
+            }
+            StageQueueAction::TogglePreviewPatch(id) => {
+                let found = self.patches.iter().any(|patch| patch.id == id);
+                if found {
+                    for patch in &mut self.patches {
+                        patch.previewing = patch.id == id && !patch.previewing;
+                    }
+                }
+                found
+            }
+            StageQueueAction::DiscardPatch(id) | StageQueueAction::CompletePatch(id) => {
+                let before = self.patches.len();
+                self.patches.retain(|patch| patch.id != id);
+                self.patches.len() != before
+            }
+        };
+        if changed {
+            self.broadcast_snapshot(turn)?;
+        }
+        Ok(())
+    }
+
     fn broadcast_snapshot(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         turn.to(&self.observers).send(&self.snapshot())?;
         Ok(())
@@ -449,41 +481,16 @@ impl StageBus {
                 turn.to(&self.stages).send(&StageControl::TriggerAction { stage, action })?;
             }
             StageBusCommand::CancelWorker(id) => {
-                let before = self.workers.len();
-                self.workers.retain(|job| job.id != id);
-                turn.to(&self.queue_bridges).send(&StageQueueAction::CancelWorker(id))?;
-                if self.workers.len() != before {
-                    self.broadcast_snapshot(turn)?;
-                }
+                self.dispatch_queue_action(StageQueueAction::CancelWorker(id), turn)?;
             }
             StageBusCommand::TogglePreviewPatch(id) => {
-                if self.patches.iter().any(|patch| patch.id == id) {
-                    for patch in &mut self.patches {
-                        if patch.id == id {
-                            patch.previewing = !patch.previewing;
-                        } else {
-                            patch.previewing = false;
-                        }
-                    }
-                    turn.to(&self.queue_bridges).send(&StageQueueAction::TogglePreviewPatch(id))?;
-                    self.broadcast_snapshot(turn)?;
-                }
+                self.dispatch_queue_action(StageQueueAction::TogglePreviewPatch(id), turn)?;
             }
             StageBusCommand::DiscardPatch(id) => {
-                let before = self.patches.len();
-                self.patches.retain(|patch| patch.id != id);
-                turn.to(&self.queue_bridges).send(&StageQueueAction::DiscardPatch(id))?;
-                if self.patches.len() != before {
-                    self.broadcast_snapshot(turn)?;
-                }
+                self.dispatch_queue_action(StageQueueAction::DiscardPatch(id), turn)?;
             }
             StageBusCommand::CompletePatch(id) => {
-                let before = self.patches.len();
-                self.patches.retain(|patch| patch.id != id);
-                turn.to(&self.queue_bridges).send(&StageQueueAction::CompletePatch(id))?;
-                if self.patches.len() != before {
-                    self.broadcast_snapshot(turn)?;
-                }
+                self.dispatch_queue_action(StageQueueAction::CompletePatch(id), turn)?;
             }
             StageBusCommand::SetThemeDark(dark) => {
                 self.theme_dark = dark;
