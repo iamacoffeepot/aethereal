@@ -23,7 +23,7 @@ use crate::stats::AtlasFill;
 
 use crate::font::{BASE_PIXELS_PER_EM, DEFAULT_PADDING, GlyphId};
 use crate::host::text::atlas::texture::AtlasTexture;
-use crate::host::text::atlas::{Atlas, Field, GlyphKey};
+use crate::host::text::atlas::{Arranged, Atlas, Field, GlyphKey};
 use crate::host::text::faces::{Face as KeptFace, Faces, Own, TextFaces, Typeface};
 use crate::host::text::generate::{
     GenerateGlyphs, Generating, GlyphBitmap, GlyphGenerator, GlyphGeneratorConfig, GlyphOutline, GlyphSource,
@@ -55,7 +55,7 @@ use std::sync::Arc;
 /// was drawn.
 pub(super) struct Texts {
     pub faces: Faces,
-    pub made: Made<Text>,
+    made: Made<Text>,
     pub placed: Made<PlacedText>,
     atlas: Atlas,
     texture: AtlasTexture,
@@ -64,6 +64,8 @@ pub(super) struct Texts {
     batches: Vec<Batch>,
     /// Standalone glyph atlases waiting on their off-turn glyph generation job, keyed by serial.
     pending_atlases: HashMap<u64, PendingAtlas>,
+    /// Which texts `wanted()` needs to inspect for uncached glyphs since its last drain.
+    pending_wanted: PendingWanted,
     batched: u64,
     unfit: Unfit,
     logged: HashSet<char>,
@@ -72,6 +74,73 @@ pub(super) struct Texts {
     /// placed text in `mark_drawn`.
     listed: HashSet<u64>,
     listed_generation: u64,
+}
+
+/// Which texts [`Texts::wanted`] needs to inspect for uncached glyphs since its last drain.
+#[derive(Debug, Default, PartialEq, Eq)]
+enum PendingWanted {
+    /// Nothing has become dirty since the last `wanted()` call.
+    #[default]
+    Clean,
+    /// Only these text ids were created, rewritten, or lost an atlas glyph since the last `wanted()` call.
+    Texts(Vec<u64>),
+    /// Every waiting or rewriting text must be inspected (after a failed glyph batch, an atlas repack, or clearing
+    /// crowded glyphs).
+    All,
+}
+
+impl PendingWanted {
+    /// Marks `id` to be inspected on the next `wanted()` call, unless a full rescan is already scheduled.
+    fn mark(&mut self, id: u64) {
+        match self {
+            Self::Clean => *self = Self::Texts(vec![id]),
+            Self::Texts(ids) => ids.push(id),
+            Self::All => {}
+        }
+    }
+
+    /// Schedules a full scan of every waiting or rewriting text on the next `wanted()` call.
+    fn mark_all(&mut self) {
+        *self = Self::All;
+    }
+
+    /// Takes what is pending and resets to [`Self::Clean`].
+    fn drain(&mut self) -> Self {
+        mem::replace(self, Self::Clean)
+    }
+}
+
+/// Lazy lookup table over the glyph keys currently generating in [`Texts::batches`].
+enum InFlight {
+    /// No glyph generation batches are currently in flight.
+    Empty,
+    /// Batches are in flight, not yet indexed into a hash set because no glyph has missed the atlas yet.
+    Unindexed,
+    /// Indexed set of every glyph key across all in-flight batches.
+    Indexed(HashSet<GlyphKey>),
+}
+
+impl InFlight {
+    fn new(batches: &[Batch]) -> Self {
+        if batches.is_empty() {
+            Self::Empty
+        } else {
+            Self::Unindexed
+        }
+    }
+
+    fn contains(&mut self, batches: &[Batch], key: &GlyphKey) -> bool {
+        match self {
+            Self::Empty => false,
+            Self::Unindexed => {
+                let keys: HashSet<GlyphKey> = batches.iter().flat_map(|batch| batch.keys.iter().copied()).collect();
+                let present = keys.contains(key);
+                *self = Self::Indexed(keys);
+                present
+            }
+            Self::Indexed(keys) => keys.contains(key),
+        }
+    }
 }
 
 /// Glyphs that did not fit in the atlas, kept apart by whether releasing texts can ever make room for them.
@@ -223,6 +292,7 @@ impl Texts {
             pipelines: HashMap::new(),
             batches: Vec::new(),
             pending_atlases: HashMap::new(),
+            pending_wanted: PendingWanted::Clean,
             batched: 0,
             unfit: Unfit::default(),
             logged: HashSet::new(),
@@ -230,6 +300,19 @@ impl Texts {
             listed: HashSet::new(),
             listed_generation: 0,
         }
+    }
+
+    /// The texts kept so far, read-only; mutations go through [`Self::keep_text`], [`Self::write`],
+    /// [`Self::rewrap`], [`Self::update`], [`Self::release_text`], and [`Self::ended`] so `pending_wanted` stays
+    /// exact.
+    pub const fn made(&self) -> &Made<Text> {
+        &self.made
+    }
+
+    /// Keeps `text` under `id`, made by `maker`, and marks it pending for [`Self::wanted`].
+    pub fn keep_text(&mut self, id: u64, maker: ActorId, text: Text) {
+        self.made.keep(id, maker, text);
+        self.pending_wanted.mark(id);
     }
 
     /// The text `create` asks for, laid out, with each character no font had that is not logged yet, to log.
@@ -256,10 +339,9 @@ impl Texts {
     /// logged yet, to log, or why the write was refused, the text left as it was.
     pub fn write(&mut self, write: &WriteText, by: ActorId) -> Owned<Result<Vec<char>, text::TextRefused>> {
         let checked = text_check::check_runs(&write.runs);
-        let logged = &mut self.logged;
-        let kept = &self.faces;
+        let Self { made, faces: kept, logged, pending_wanted, .. } = self;
 
-        self.made.owned(write.text.id, by).map(|text| {
+        made.owned(write.text.id, by).map(|text| {
             checked?;
             if text.runs == write.runs {
                 return Ok(Vec::new());
@@ -269,6 +351,7 @@ impl Texts {
                 let laid = text.shaped.lay_out(&text.runs, text.wrap, text.align);
                 let shown = mem::replace(&mut text.shown, Shown::Waiting { next: Laid::default() });
                 text.shown = shown.rewritten(laid);
+                pending_wanted.mark(write.text.id);
                 return Ok(Vec::new());
             }
             let faces = text.faces.rewritten(kept, &write.runs)?;
@@ -280,6 +363,7 @@ impl Texts {
             let unlogged = laid.missing.iter().copied().filter(|character| logged.insert(*character)).collect();
             let shown = mem::replace(&mut text.shown, Shown::Waiting { next: Laid::default() });
             text.shown = shown.rewritten(laid);
+            pending_wanted.mark(write.text.id);
             Ok(unlogged)
         })
     }
@@ -288,7 +372,9 @@ impl Texts {
     /// alignment, and outline.
     pub fn rewrap(&mut self, rewrap: RewrapText, by: ActorId) -> Owned<Result<(), text::TextRefused>> {
         let checked = text_check::check_wrap(rewrap.wrap);
-        self.made.owned(rewrap.text.id, by).map(|text| {
+        let Self { made, pending_wanted, .. } = self;
+
+        made.owned(rewrap.text.id, by).map(|text| {
             checked?;
             if text.wrap.same(rewrap.wrap) {
                 return Ok(());
@@ -297,6 +383,7 @@ impl Texts {
             text.wrap = rewrap.wrap;
             let shown = mem::replace(&mut text.shown, Shown::Waiting { next: Laid::default() });
             text.shown = shown.rewritten(laid);
+            pending_wanted.mark(rewrap.text.id);
             Ok(())
         })
     }
@@ -305,10 +392,9 @@ impl Texts {
     /// preserving its [`TextId`] and placements and reusing cached shaping whenever `size` and run metrics are
     /// unchanged. Validation is atomic: a refused update leaves the text untouched.
     pub fn update(&mut self, update: &UpdateText, by: ActorId) -> Owned<Result<Vec<char>, text::TextRefused>> {
-        let logged = &mut self.logged;
-        let kept = &self.faces;
+        let Self { made, faces: kept, logged, pending_wanted, .. } = self;
 
-        self.made.owned(update.text.id, by).map(|text| {
+        made.owned(update.text.id, by).map(|text| {
             let new_size = update.size.unwrap_or(text.size);
             let new_wrap = update.wrap.unwrap_or(text.wrap);
             let new_align = update.align.unwrap_or(text.align);
@@ -359,6 +445,7 @@ impl Texts {
                 Vec::new()
             };
 
+            pending_wanted.mark(update.text.id);
             text.size = new_size;
             text.wrap = new_wrap;
             text.align = new_align;
@@ -414,37 +501,62 @@ impl Texts {
         self.faces.typeface(face).map_or(FontMetrics::Refused(MetricsRefused::Font), Typeface::metrics)
     }
 
-    /// The glyphs texts wait on that are not in the atlas, not being generated, and fitted somewhere, as what the job
-    /// that generates them is made of, kept as a batch, and what the render root keeps for it: none when there are
-    /// none.
+    /// The glyphs dirty texts wait on that are not in the atlas, not being generated, and fitted somewhere, as what
+    /// the job that generates them is made of, kept as a batch, and what the render root keeps for it: none when there
+    /// are none. Inspects only texts marked dirty since the last call, or all texts after a failed batch, atlas
+    /// repack, or crowded-glyph retry, so creating a burst of texts stays O(dirty) rather than rescanning every
+    /// waiting text.
     fn wanted(&mut self) -> Option<(Wanted, Generating)> {
-        let generating: HashSet<GlyphKey> = self.batches.iter().flat_map(|batch| batch.keys.iter().copied()).collect();
+        let pending = self.pending_wanted.drain();
+        if matches!(pending, PendingWanted::Clean) {
+            return None;
+        }
+        let Self { made, atlas, unfit, batches, .. } = self;
+        let mut in_flight = InFlight::new(batches);
+        let mut seen = HashSet::new();
         let mut keys = Vec::new();
         let mut glyphs = Vec::new();
         let mut images = Vec::new();
-        for text in self.made.values() {
+        let mut inspect = |text: &Text| {
             let next = match &text.shown {
                 Shown::Waiting { next } | Shown::Rewriting { next, .. } => next,
-                Shown::Ready { .. } => continue,
+                Shown::Ready { .. } => return,
             };
             for glyph in &next.glyphs {
                 let Some(face) = text.faces.face(glyph) else {
                     continue;
                 };
                 let key = GlyphKey { font: face.key, glyph: glyph.glyph };
-                let held = self.atlas.slot(key).is_some();
-                let coming = generating.contains(&key);
-                let unfit = self.unfit.contains(&key);
-                let asked = keys.contains(&key);
-                let known = held || coming || unfit || asked;
-                if known {
+                let held = atlas.slot(key).is_some();
+                let unfit_glyph = unfit.contains(&key);
+                let asked = seen.contains(&key);
+                if held || unfit_glyph || asked {
+                    continue;
+                }
+                if in_flight.contains(batches, &key) {
                     continue;
                 }
                 let Some(source) = glyph_source(&face.font, glyph.glyph, &mut images) else {
                     continue;
                 };
+                seen.insert(key);
                 keys.push(key);
                 glyphs.push(source);
+            }
+        };
+        match pending {
+            PendingWanted::Clean => return None,
+            PendingWanted::Texts(ids) => {
+                for id in ids {
+                    if let Some(text) = made.get(id) {
+                        inspect(text);
+                    }
+                }
+            }
+            PendingWanted::All => {
+                for text in made.values() {
+                    inspect(text);
+                }
             }
         }
         if keys.is_empty() {
@@ -475,6 +587,9 @@ impl Texts {
 
         let drawn = self.recency();
         let added = self.atlas.add(&incoming, &drawn, self.renders);
+        if matches!(added.arranged, Arranged::Packed { .. }) {
+            self.pending_wanted.mark_all();
+        }
         let (device, queue) = gpu;
         self.texture.arrange(device, queue, &added.arranged);
         for (key, slot) in &added.placed {
@@ -498,6 +613,7 @@ impl Texts {
     /// `Render`.
     fn ungenerated(&mut self, batch: u64) {
         self.batches.retain(|batched| batched.batch != batch);
+        self.pending_wanted.mark_all();
     }
 
     /// The last `Render` the text `id` was drawn at: the current `renders` while it remains in `listed`, or the
@@ -532,9 +648,15 @@ impl Texts {
     /// a text written shows its new one, and a text the atlas was packed again under is laid into it again, or waits
     /// once more when a glyph it shows was dropped.
     fn refresh(&mut self, gpu: Opened<'_>) {
-        for text in self.made.values_mut() {
+        let Self { made, atlas, pending_wanted, .. } = self;
+        for (id, text) in made.iter_mut() {
+            let was_waiting = matches!(text.shown, Shown::Waiting { .. });
             let shown = mem::replace(&mut text.shown, Shown::Waiting { next: Laid::default() });
-            text.shown = shown.refreshed(&text.faces, &self.atlas, gpu, text.size);
+            text.shown = shown.refreshed(&text.faces, atlas, gpu, text.size);
+            let became_waiting = !was_waiting && matches!(text.shown, Shown::Waiting { .. });
+            if became_waiting {
+                pending_wanted.mark(id);
+            }
         }
     }
 
@@ -660,6 +782,7 @@ impl Texts {
         });
         if freed {
             self.unfit.clear_crowded();
+            self.pending_wanted.mark_all();
         }
     }
 
@@ -1040,7 +1163,7 @@ impl Renderer {
             Ok(made) => made,
             Err(why) => return Ok(Reply::Now(TextMade::Refused(why))),
         };
-        let id = self.made(turn, |kept, id, maker| kept.text.made.keep(id, maker, made))?;
+        let id = self.made(turn, |kept, id, maker| kept.text.keep_text(id, maker, made))?;
         log_missing(turn, &unlogged);
         let kept = turn.open(&mut self.kept)?;
         let wanted = kept.text.wanted();
