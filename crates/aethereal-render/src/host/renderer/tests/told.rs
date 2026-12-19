@@ -104,7 +104,7 @@ fn walked(kept: &Kept) -> (GpuMemory, Alive) {
         textures: count(kept.textures.values().count()),
         programs: count(kept.programs.values().count()),
         placements: count(kept.placements.values().count() + kept.text.placed.values().count()),
-        texts: count(kept.text.made.values().count()),
+        texts: count(kept.text.made().values().count()),
     };
 
     (memory, alive)

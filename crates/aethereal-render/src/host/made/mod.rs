@@ -115,6 +115,11 @@ impl<T> Made<T> {
         self.kept.iter().map(|(id, (_, value))| (*id, value))
     }
 
+    /// Everything kept, each under its id, in no order, to change.
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = (u64, &mut T)> {
+        self.kept.iter_mut().map(|(id, (_, value))| (*id, value))
+    }
+
     /// Everything kept, in no order.
     pub fn values(&self) -> impl Iterator<Item = &T> {
         self.kept.values().map(|(_, value)| value)

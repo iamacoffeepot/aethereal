@@ -53,7 +53,7 @@ fn outlined(kept: &mut Kept, maker: ActorId, (text, size): (&str, f32), outline:
         panic!("the text is made");
     };
     let id = kept.ids.next();
-    kept.text.made.keep(id, maker, made);
+    kept.text.keep_text(id, maker, made);
 
     TextId { id }
 }
@@ -880,4 +880,122 @@ fn update_text_restyles_and_coalesces_in_place_with_atomic_validation() {
     assert_eq!(kept.text.made.get(1).expect("kept text").outline, Outline::None);
 
     let _ = kept.ready_texts((&device, &queue));
+}
+
+#[test]
+fn wanted_tracks_only_dirty_texts_and_recovers_after_failed_batch_or_atlas_repack() {
+    // Catches `wanted()` rescanning every live waiting text on each CreateText / WriteText / RewrapText / UpdateText /
+    // Render (O(N^2) during text bursts), marking dirty on no-op or refused edits, or failing to re-request glyphs
+    // after an ungenerated batch or an atlas repack eviction.
+    let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+    let gpu = (&device, &queue);
+    let mut state = kept(&device);
+
+    assert_eq!(state.text.pending_wanted, PendingWanted::Clean);
+
+    let first = made(&mut state, MAKER, "ab", 20.0);
+    assert_eq!(state.text.pending_wanted, PendingWanted::Texts(vec![first.id]));
+
+    let Some((_, Generating::Text { batch })) = state.text.wanted() else {
+        panic!("a and b are wanted");
+    };
+    assert_eq!(state.text.pending_wanted, PendingWanted::Clean);
+    assert!(state.text.wanted().is_none(), "draining leaves no clean waiting text to rescan");
+
+    // A failed glyph batch schedules a full rescan so waiting texts re-request their glyphs.
+    state.text.ungenerated(batch);
+    assert_eq!(state.text.pending_wanted, PendingWanted::All);
+    generated(&mut state, gpu);
+    assert_eq!(state.text.pending_wanted, PendingWanted::Clean);
+
+    // Bursting many texts whose glyphs are already in the atlas marks only each new text and drains to Clean.
+    for _ in 0..200 {
+        let id = made(&mut state, MAKER, "ab", 20.0);
+        assert_eq!(state.text.pending_wanted, PendingWanted::Texts(vec![id.id]));
+        assert!(state.text.wanted().is_none());
+        assert_eq!(state.text.pending_wanted, PendingWanted::Clean);
+    }
+
+    // Refused and no-op writes leave pending_wanted Clean; an accepted write marks only the written text.
+    let refused = WriteText { text: first, runs: vec![Run::new(text!("cd"), Colour::WHITE)] };
+    assert!(matches!(state.text.write(&refused, OTHER), Owned::NotOwner));
+    assert_eq!(state.text.pending_wanted, PendingWanted::Clean);
+
+    let noop = WriteText { text: first, runs: vec![Run::new(text!("ab"), Colour::WHITE)] };
+    assert!(matches!(state.text.write(&noop, MAKER), Owned::Mine(Ok(_))));
+    assert_eq!(state.text.pending_wanted, PendingWanted::Clean);
+
+    let accepted = WriteText { text: first, runs: vec![Run::new(text!("cd"), Colour::WHITE)] };
+    assert!(matches!(state.text.write(&accepted, MAKER), Owned::Mine(Ok(_))));
+    assert_eq!(state.text.pending_wanted, PendingWanted::Texts(vec![first.id]));
+    generated(&mut state, gpu);
+    assert_eq!(state.text.pending_wanted, PendingWanted::Clean);
+
+    // Rewrap and UpdateText mark dirty only when layout actually changes.
+    let same_wrap = RewrapText { text: first, wrap: Wrap::None };
+    assert!(matches!(state.text.rewrap(same_wrap, MAKER), Owned::Mine(Ok(()))));
+    assert_eq!(state.text.pending_wanted, PendingWanted::Clean);
+
+    let changed_wrap = RewrapText { text: first, wrap: Wrap::At { width: 120.0 } };
+    assert!(matches!(state.text.rewrap(changed_wrap, MAKER), Owned::Mine(Ok(()))));
+    assert_eq!(state.text.pending_wanted, PendingWanted::Texts(vec![first.id]));
+    assert!(state.text.wanted().is_none());
+    assert_eq!(state.text.pending_wanted, PendingWanted::Clean);
+
+    let outline_only = UpdateText {
+        text: first,
+        size: None,
+        runs: None,
+        wrap: None,
+        align: None,
+        outline: Some(Outline::Of { width: 1.0, colour: Colour::BLACK }),
+    };
+    assert!(matches!(state.text.update(&outline_only, MAKER), Owned::Mine(Ok(_))));
+    assert_eq!(state.text.pending_wanted, PendingWanted::Clean);
+
+    let changed_runs = UpdateText {
+        text: first,
+        size: None,
+        runs: Some(vec![Run::new(text!("ef"), Colour::WHITE)]),
+        wrap: None,
+        align: None,
+        outline: None,
+    };
+    assert!(matches!(state.text.update(&changed_runs, MAKER), Owned::Mine(Ok(_))));
+    assert_eq!(state.text.pending_wanted, PendingWanted::Texts(vec![first.id]));
+    generated(&mut state, gpu);
+    assert_eq!(state.text.pending_wanted, PendingWanted::Clean);
+
+    // An atlas repack that evicts an older glyph schedules a rescan so the lost text requests it again.
+    let mut small = kept(&device);
+    small.text = Texts::new(&device, 64, small.picker.layout(), faces());
+    let field_of = |side| Field { width: side, height: side, left: 0, top: 0, ink: Ink::Field };
+    let filled = vec![0u8; 40 * 40 * 4];
+
+    let old = made(&mut small, MAKER, "a", 20.0);
+    let old_placed = placed_text(&mut small, &device, (MAKER, old), Vec2::ZERO);
+    assert_eq!(small.listed(main_list(&[old_placed]), MAKER), Ok(()));
+    let Some((_, Generating::Text { batch })) = small.text.wanted() else {
+        panic!("a is wanted");
+    };
+    assert_eq!(small.text.generated(gpu, batch, &[field_of(40)], &filled), Vec::new());
+    small.text.refresh(gpu);
+    small.text.mark_drawn(&small.lists);
+
+    // Stop drawing `old` and draw `newer` on a later render so repacking drops `a` to make room for `b`.
+    let newer = made(&mut small, MAKER, "b", 20.0);
+    let newer_placed = placed_text(&mut small, &device, (MAKER, newer), Vec2::ZERO);
+    assert_eq!(small.listed(main_list(&[newer_placed]), MAKER), Ok(()));
+    small.text.mark_drawn(&small.lists);
+    let Some((_, Generating::Text { batch })) = small.text.wanted() else {
+        panic!("b is wanted");
+    };
+    assert_eq!(small.text.generated(gpu, batch, &[field_of(40)], &filled), Vec::new());
+    assert_eq!(small.text.pending_wanted, PendingWanted::All);
+    small.text.refresh(gpu);
+    let Some((wanted, Generating::Text { .. })) = small.text.wanted() else {
+        panic!("evicted glyph a on live text is re-requested after repack");
+    };
+    assert_eq!(wanted.glyphs.len(), 1);
+    assert_eq!(small.text.batches.last().map(|batched| batched.keys.as_slice()), Some(keys_of(&small, "a").as_slice()));
 }

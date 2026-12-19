@@ -92,7 +92,7 @@ impl Kept {
             textures: self.textures.alive(),
             programs: self.programs.alive(),
             placements: self.placements.alive().saturating_add(self.text.placed.alive()),
-            texts: self.text.made.alive(),
+            texts: self.text.made().alive(),
         };
 
         FrameStats { elapsed_nanos, budget, drawn, memory, alive, atlas }
