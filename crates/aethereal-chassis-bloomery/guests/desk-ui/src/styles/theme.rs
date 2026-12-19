@@ -12,6 +12,8 @@ use aethereal_render::text::{Colour, Font};
 use aethereal_ui::markdown::{Inks, Prose};
 use aethereal_ui::prelude::*;
 
+/// Logical pixel width of the docked collapsible left Projects Sidebar (`Push Stage` mode).
+pub const PROJECTS_SIDEBAR_WIDTH_PIXELS: f32 = 196.0;
 /// Logical pixel width of the Chat Rail inside the Studio Dock (also its minimum resize width).
 pub const SIDEBAR_WIDTH_PIXELS: f32 = 368.0;
 /// Logical pixel width of the compact outward-expanding right-side Studio Drawer.
@@ -21,8 +23,6 @@ pub const QUEUE_PANE_EXPANDED_WIDTH_PIXELS: f32 = 560.0;
 pub const EXPANDED_DOCK_WIDTH_PIXELS: f32 = SIDEBAR_WIDTH_PIXELS + QUEUE_PANE_WIDTH_PIXELS;
 /// Logical pixel width of the iconic floating Bloomery composer card and chat column on Void.
 pub const VOID_CARD_WIDTH_PIXELS: f32 = 580.0;
-/// Logical pixel width of the compact anchored Stage Selector dropdown panel.
-pub const STAGE_DROPDOWN_WIDTH_PIXELS: f32 = 252.0;
 /// Logical pixel width of the compact anchored Workspace Preferences popover panel.
 pub const PREFS_POPOVER_WIDTH_PIXELS: f32 = 248.0;
 /// Logical pixel height of the unified custom Studio window titlebar.

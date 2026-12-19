@@ -323,6 +323,35 @@ aethereal_ui::style! {
         colour: if active { chrome(theme).accent_ink } else { chrome(theme).ink_secondary },
         text_flow: Flow::Unbroken,
     }
+    /// Full-height vertical column inside the Files drawer tab keeping the navigation header pinned above scrolling code.
+    pub files_drawer_pane(width_pixels: f32) {
+        width: Length::Pixels((width_pixels - 2.0).max(120.0)),
+        grow: 1.0,
+        shrink: 1.0,
+        basis: Length::Pixels(0.0),
+        min_height: Length::Pixels(0.0),
+        align_items: Alignment::Stretch,
+    }
+    /// Sticky top bar holding breadcrumb navigation and file status above the scrollable Files body.
+    pub files_sticky_header {
+        width: Length::Share(1.0),
+        padding: pad(10.0, 10.0, 10.0, 6.0),
+        gap: gap(0.0, 6.0),
+        align_items: Alignment::Stretch,
+        shrink: 0.0,
+    }
+    /// Scrollable file listing or source viewer below `files_sticky_header`.
+    pub files_body_scroll(theme: WorkbenchTheme, width_pixels: f32) {
+        width: Length::Pixels((width_pixels - 2.0).max(120.0)),
+        grow: 1.0,
+        shrink: 1.0,
+        basis: Length::Pixels(0.0),
+        min_height: Length::Pixels(0.0),
+        padding: pad(10.0, 10.0, 6.0, 12.0),
+        gap: gap(0.0, 8.0),
+        align_items: Alignment::Stretch,
+        colour: chrome(theme).scroll_thumb,
+    }
     /// Breadcrumb bar inside the generalized Drawer File Viewer.
     pub file_breadcrumb_row(theme: WorkbenchTheme) {
         width: Length::Share(1.0),

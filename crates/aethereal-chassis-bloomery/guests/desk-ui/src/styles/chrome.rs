@@ -2,14 +2,23 @@
 
 use super::theme::{
     EDGE_HANDLE_HEIGHT_PIXELS, EDGE_HANDLE_WIDTH_PIXELS, HANKO_VERMILION, HERO_STAMP, PREFS_POPOVER_WIDTH_PIXELS,
-    STAGE_DROPDOWN_WIDTH_PIXELS, TITLEBAR_HEIGHT_PIXELS, VOID_CARD_WIDTH_PIXELS, VOID_HERO_STAMP,
-    WINDOW_RESIZE_CORNER_PIXELS, WINDOW_RESIZE_EDGE_PIXELS, WorkbenchTheme, chrome, void_row_alignment,
+    PROJECTS_SIDEBAR_WIDTH_PIXELS, STAGE_LENS_STRIP_HEIGHT_PIXELS, TITLEBAR_HEIGHT_PIXELS, VOID_CARD_WIDTH_PIXELS,
+    VOID_HERO_STAMP, WINDOW_RESIZE_CORNER_PIXELS, WINDOW_RESIZE_EDGE_PIXELS, WorkbenchTheme, chrome,
+    void_row_alignment,
 };
 use crate::canvas::DockAnchor;
 use crate::state::Placement;
 use aethereal_lattice::styles::{gap, pad};
 use aethereal_render::text::{Colour, Font};
 use aethereal_ui::prelude::*;
+
+const fn is_light_theme(theme: WorkbenchTheme) -> bool {
+    matches!(theme, WorkbenchTheme::Washi)
+}
+
+fn quiet_dark_rim(theme: WorkbenchTheme) -> Colour {
+    Colour { alpha: 0.45, ..chrome(theme).sidebar_rim }
+}
 
 aethereal_ui::style! {
     /// Full-viewport transparent container.
@@ -198,10 +207,10 @@ aethereal_ui::style! {
         anchor: DockAnchor,
         void_has_chat: bool,
     ) {
-        width: if is_void { Length::Share(1.0) } else { Length::Pixels(width_pixels) },
+        width: Length::Pixels(width_pixels),
         height: Length::Share(1.0),
         margin: Edges {
-            left: if is_void { Length::Pixels(0.0) } else { Length::Pixels(left_pixels) },
+            left: Length::Pixels(left_pixels),
             right: Length::Pixels(0.0),
             top: Length::Pixels(0.0),
             bottom: Length::Pixels(0.0),
@@ -262,31 +271,10 @@ aethereal_ui::style! {
         height: Length::Pixels(HERO_STAMP),
         shrink: 0.0,
     }
-    /// Stage Selector dropdown trigger button (`Pong [ChevronDown]`).
-    pub stage_picker_btn(theme: WorkbenchTheme, open: bool) {
-        height: Length::Pixels(26.0),
-        radius: 7.0,
-        padding: pad(8.0, 7.0, 0.0, 0.0),
-        background: if open { chrome(theme).accent_bg } else { chrome(theme).btn_bg },
-        border: Border {
-            width: 1.0,
-            colour: if open { chrome(theme).accent_border } else { chrome(theme).btn_border },
-        },
-        align_items: Alignment::Center,
-        justify_content: Distribute::Center,
-        shrink: 0.0,
-    }
-    /// Row inside `stage_picker_btn`: title + `ChevronDown` SVG + optional 6px cross-stage activity dot.
+    /// Compact horizontal row inside titlebar chip buttons (`[🌸]`, `[◧]`, `[◫]`).
     pub stage_picker_row {
         gap: gap(5.0, 0.0),
         align_items: Alignment::Center,
-    }
-    /// Active stage title inside `stage_picker_btn`.
-    pub stage_picker_text(theme: WorkbenchTheme, open: bool) {
-        font: Font::Sans,
-        font_size: 12.0,
-        colour: if open { chrome(theme).accent_ink } else { chrome(theme).ink_primary },
-        text_flow: Flow::Unbroken,
     }
     /// Subtle 6px circular semantic status dot.
     pub status_dot(colour: Colour) {
@@ -345,26 +333,6 @@ aethereal_ui::style! {
         colour: if active { chrome(theme).accent_ink } else { chrome(theme).ink_secondary },
         text_flow: Flow::Unbroken,
     }
-    /// Tight auto-sized Stage Selector dropdown menu (`height: Auto`, `align_self: Start`) hugging its rows.
-    pub stage_dropdown_panel(theme: WorkbenchTheme, left_pixels: f32, top_pixels: f32) {
-        width: Length::Pixels(STAGE_DROPDOWN_WIDTH_PIXELS),
-        height: Length::Auto,
-        align_self: SelfAlign::Own(Alignment::Start),
-        justify_self: SelfAlign::Own(Alignment::Start),
-        margin: Edges {
-            left: Length::Pixels(left_pixels),
-            right: Length::Pixels(0.0),
-            top: Length::Pixels(top_pixels),
-            bottom: Length::Pixels(0.0),
-        },
-        padding: pad(7.0, 7.0, 7.0, 7.0),
-        gap: gap(0.0, 4.0),
-        radius: 10.0,
-        background: chrome(theme).drawer_bg,
-        border: Border { width: 1.0, colour: chrome(theme).input_border },
-        align_items: Alignment::Stretch,
-        shrink: 0.0,
-    }
     /// Tight auto-sized Workspace Preferences popover holding Theme (`Sumi Dark`/`Washi Light`) and Dock Side.
     pub prefs_popover_panel(theme: WorkbenchTheme, left_pixels: f32, top_pixels: f32) {
         width: Length::Pixels(PREFS_POPOVER_WIDTH_PIXELS),
@@ -422,71 +390,325 @@ aethereal_ui::style! {
         padding: pad(4.0, 4.0, 0.0, 1.0),
         text_flow: Flow::Unbroken,
     }
-    /// Vertical list of stages or queued rows.
+    /// Vertical list of compact queued rows.
     pub dropdown_list {
         width: Length::Share(1.0),
         gap: gap(0.0, 3.0),
         align_items: Alignment::Stretch,
     }
-    /// One row in the Stage Selector dropdown.
-    pub dropdown_item_row {
-        width: Length::Share(1.0),
-        align_items: Alignment::Center,
+    /// Docked collapsible left Projects Sidebar (`196px`, Push Stage mode) sitting flush along the left window edge.
+    pub projects_sidebar_shell(theme: WorkbenchTheme) {
+        width: Length::Pixels(PROJECTS_SIDEBAR_WIDTH_PIXELS),
+        height: Length::Share(1.0),
+        align_self: SelfAlign::Own(Alignment::Start),
+        justify_self: SelfAlign::Own(Alignment::Start),
+        background: chrome(theme).sidebar_bg,
+        align_items: Alignment::Stretch,
+        shrink: 0.0,
     }
-    /// Strictly left-aligned stage row button inside the Stage Selector dropdown.
-    pub dropdown_stage_btn(theme: WorkbenchTheme, active: bool) {
-        height: Length::Pixels(28.0),
-        width: Length::Share(1.0),
+    /// Inner vertical column inside `projects_sidebar_shell`.
+    pub projects_sidebar_body {
+        grow: 1.0,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        height: Length::Share(1.0),
+        align_items: Alignment::Stretch,
+    }
+    /// Titlebar toggle button for the left Projects Sidebar (calm neutral active fill on dark, accent on Washi Light).
+    pub projects_sidebar_toggle_btn(theme: WorkbenchTheme, active: bool) {
+        height: Length::Pixels(24.0),
         radius: 6.0,
-        padding: pad(7.0, 8.0, 0.0, 0.0),
-        background: if active { chrome(theme).accent_bg } else { chrome(theme).sidebar_bg },
+        padding: pad(7.0, 7.0, 0.0, 0.0),
+        background: if is_light_theme(theme) {
+            if active { chrome(theme).accent_bg } else { chrome(theme).btn_bg }
+        } else if active {
+            chrome(theme).btn_bg
+        } else {
+            chrome(theme).header_bg
+        },
         border: Border {
             width: 1.0,
-            colour: if active { chrome(theme).accent_border } else { chrome(theme).drawer_card_border },
+            colour: if is_light_theme(theme) {
+                if active { chrome(theme).accent_border } else { chrome(theme).btn_border }
+            } else if active {
+                chrome(theme).sidebar_rim
+            } else {
+                quiet_dark_rim(theme)
+            },
         },
-        align_items: Alignment::Center,
-        justify_content: Distribute::Start,
-    }
-    /// Strictly left-aligned inner row: fixed 14px leading slot + title + spacer + optional right-side meta.
-    pub dropdown_stage_inner {
-        width: Length::Share(1.0),
-        grow: 1.0,
-        gap: gap(6.0, 0.0),
-        justify_content: Distribute::Start,
-        align_items: Alignment::Center,
-    }
-    /// Fixed-width 14px leading slot ensuring every Stage Dropdown label aligns on one exact vertical X axis.
-    pub dropdown_leading_slot {
-        width: Length::Pixels(14.0),
-        height: Length::Pixels(14.0),
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
         shrink: 0.0,
     }
-    /// Stage title inside the Stage Selector dropdown.
-    pub dropdown_stage_title(theme: WorkbenchTheme, active: bool) {
-        font: Font::Sans,
-        font_size: 11.5,
-        colour: if active { chrome(theme).accent_ink } else { chrome(theme).ink_primary },
+    /// Top header bar inside the left Projects Sidebar aligned to `STAGE_LENS_STRIP_HEIGHT_PIXELS`.
+    pub projects_sidebar_header {
+        width: Length::Share(1.0),
+        height: Length::Pixels(STAGE_LENS_STRIP_HEIGHT_PIXELS - 1.0),
+        padding: pad(6.0, 6.0, 0.0, 0.0),
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+    /// Full-width borderless left-aligned `+ New Project` button inside `projects_sidebar_header` (solid fill on hover).
+    pub projects_new_btn {
+        width: Length::Pixels(PROJECTS_SIDEBAR_WIDTH_PIXELS - 13.0),
+        height: Length::Pixels(22.0),
+        radius: 5.0,
+        padding: pad(6.0, 6.0, 0.0, 0.0),
+        background: Colour::CLEAR,
+        border: Border { width: 0.0, colour: Colour::CLEAR },
+        align_items: Alignment::Center,
+        justify_content: Distribute::Start,
+        shrink: 0.0,
+    }
+    /// Label inside `projects_new_btn`.
+    pub projects_new_text(theme: WorkbenchTheme) {
+        font: Font::Mono,
+        font_size: 11.0,
+        colour: chrome(theme).ink_secondary,
         text_flow: Flow::Unbroken,
     }
-    /// Subtle right-side tag (`Home`, `Blank`, or activity count) inside a dropdown stage row.
-    pub dropdown_stage_meta(theme: WorkbenchTheme) {
+    /// Scrollable list region holding active projects and their nested workspaces.
+    pub projects_sidebar_scroll(theme: WorkbenchTheme) {
+        width: Length::Share(1.0),
+        grow: 1.0,
+        shrink: 1.0,
+        basis: Length::Pixels(0.0),
+        min_height: Length::Pixels(0.0),
+        colour: chrome(theme).scroll_thumb,
+    }
+    /// Padded vertical stack of active project entries inside `projects_sidebar_scroll`.
+    pub projects_sidebar_list {
+        width: Length::Share(1.0),
+        padding: pad(6.0, 6.0, 6.0, 6.0),
+        gap: gap(0.0, 3.0),
+        align_items: Alignment::Stretch,
+    }
+    /// Container holding one project row and its optional nested workspaces subtree.
+    pub project_group {
+        width: Length::Share(1.0),
+        gap: gap(0.0, 2.0),
+        align_items: Alignment::Stretch,
+        shrink: 0.0,
+    }
+    /// One active project row (`[▾] [● Name] [Archive]`); calm borderless fill on dark, soft accent on Washi Light.
+    pub project_row_shell(theme: WorkbenchTheme, active: bool) {
+        width: Length::Share(1.0),
+        height: Length::Pixels(28.0),
+        radius: 6.0,
+        padding: pad(3.0, 4.0, 0.0, 0.0),
+        gap: gap(2.0, 0.0),
+        background: if !active {
+            Colour::CLEAR
+        } else if is_light_theme(theme) {
+            chrome(theme).accent_bg
+        } else {
+            chrome(theme).btn_bg
+        },
+        border: Border {
+            width: if active && is_light_theme(theme) { 1.0 } else { 0.0 },
+            colour: if active && is_light_theme(theme) { chrome(theme).accent_border } else { Colour::CLEAR },
+        },
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+    /// Expand/collapse chevron toggle button on a project row.
+    pub project_chevron_btn {
+        width: Length::Pixels(18.0),
+        height: Length::Pixels(20.0),
+        radius: 4.0,
+        background: Colour::CLEAR,
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        shrink: 0.0,
+    }
+    /// Main clickable project label area filling the middle of `project_row_shell`.
+    pub project_select_btn {
+        grow: 1.0,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        height: Length::Pixels(24.0),
+        radius: 4.0,
+        padding: pad(4.0, 4.0, 0.0, 0.0),
+        background: Colour::CLEAR,
+        align_items: Alignment::Center,
+        justify_content: Distribute::Start,
+    }
+    /// Horizontal inner row inside sidebar buttons (`project_select_btn`, `projects_archived_toggle`).
+    pub project_row_inner {
+        width: Length::Share(1.0),
+        gap: gap(6.0, 0.0),
+        align_items: Alignment::Center,
+        justify_content: Distribute::Start,
+    }
+    /// Full readable project name inside `project_select_btn`.
+    pub project_title_text(theme: WorkbenchTheme, active: bool) {
+        font: Font::Sans,
+        font_size: 12.0,
+        colour: if !active {
+            if is_light_theme(theme) { chrome(theme).ink_primary } else { chrome(theme).ink_secondary }
+        } else if is_light_theme(theme) {
+            chrome(theme).accent_ink
+        } else {
+            chrome(theme).ink_primary
+        },
+        text_flow: Flow::Unbroken,
+    }
+    /// Subtle status/activity counter on a project row (`Blank`, `1w`, `2p`).
+    pub project_meta_text(theme: WorkbenchTheme) {
         font: Font::Mono,
+        font_size: 10.5,
+        colour: chrome(theme).ink_muted,
+        text_flow: Flow::Unbroken,
+    }
+    /// Subtle square action button (Archive) on the trailing edge of a project row.
+    pub project_action_btn {
+        width: Length::Pixels(20.0),
+        height: Length::Pixels(20.0),
+        radius: 4.0,
+        background: Colour::CLEAR,
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        shrink: 0.0,
+    }
+    /// Indented subtree wrapper under an expanded project holding a 1px vertical guide and its workspace subtabs.
+    pub project_subtabs_wrap {
+        width: Length::Share(1.0),
+        padding: pad(13.0, 4.0, 1.0, 3.0),
+        gap: gap(7.0, 0.0),
+        align_items: Alignment::Stretch,
+        shrink: 0.0,
+    }
+    /// Vertical 1px guide line alongside nested project workspace rows.
+    pub project_subtab_guide(theme: WorkbenchTheme) {
+        width: Length::Pixels(1.0),
+        height: Length::Share(1.0),
+        background: if is_light_theme(theme) { chrome(theme).header_rim } else { quiet_dark_rim(theme) },
+        shrink: 0.0,
+    }
+    /// Vertical list of nested workspace rows (`Game`, open `Review` tab, etc.) beneath a project.
+    pub project_subtabs_col {
+        grow: 1.0,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        gap: gap(0.0, 2.0),
+        align_items: Alignment::Stretch,
+    }
+    /// Clickable nested workspace row beneath an expanded project.
+    pub project_subtab_btn(theme: WorkbenchTheme, active: bool) {
+        width: Length::Share(1.0),
+        height: Length::Pixels(23.0),
+        radius: 5.0,
+        padding: pad(7.0, 6.0, 0.0, 0.0),
+        gap: gap(5.0, 0.0),
+        background: if !active {
+            Colour::CLEAR
+        } else if is_light_theme(theme) {
+            chrome(theme).btn_bg
+        } else {
+            Colour { alpha: 0.55, ..chrome(theme).btn_bg }
+        },
+        border: Border {
+            width: if active && is_light_theme(theme) { 1.0 } else { 0.0 },
+            colour: if active && is_light_theme(theme) { chrome(theme).btn_border } else { Colour::CLEAR },
+        },
+        align_items: Alignment::Center,
+        justify_content: Distribute::Start,
+        shrink: 0.0,
+    }
+    /// Label inside `project_subtab_btn`.
+    pub project_subtab_text(theme: WorkbenchTheme, active: bool) {
+        font: Font::Mono,
+        font_size: 11.5,
+        colour: if active { chrome(theme).ink_primary } else { chrome(theme).ink_muted },
+        text_flow: Flow::Unbroken,
+    }
+    /// Collapsible bottom `Archived (N)` section inside the left Projects Sidebar.
+    pub projects_archived_footer {
+        width: Length::Share(1.0),
+        padding: pad(6.0, 6.0, 6.0, 6.0),
+        gap: gap(0.0, 4.0),
+        align_items: Alignment::Stretch,
+        shrink: 0.0,
+    }
+    /// Header toggle row for the collapsible `Archived (N)` section.
+    pub projects_archived_toggle {
+        width: Length::Share(1.0),
+        height: Length::Pixels(24.0),
+        radius: 5.0,
+        padding: pad(4.0, 4.0, 0.0, 0.0),
+        gap: gap(5.0, 0.0),
+        background: Colour::CLEAR,
+        align_items: Alignment::Center,
+        justify_content: Distribute::Start,
+        shrink: 0.0,
+    }
+    /// Label inside `projects_archived_toggle` (`Archived (N)`), dimmed when disabled at zero count.
+    pub projects_archived_label(theme: WorkbenchTheme, enabled: bool) {
+        font: Font::Mono,
+        font_size: 11.0,
+        colour: if enabled {
+            chrome(theme).ink_muted
+        } else {
+            Colour { alpha: 0.45, ..chrome(theme).ink_muted }
+        },
+        text_flow: Flow::Unbroken,
+    }
+    /// Bounded list of archived projects with one-click restore controls.
+    pub projects_archived_list {
+        width: Length::Share(1.0),
+        max_height: Length::Pixels(120.0),
+        gap: gap(0.0, 3.0),
+        align_items: Alignment::Stretch,
+    }
+    /// Single archived project row with muted title and `Restore` pill.
+    pub archived_project_row(theme: WorkbenchTheme) {
+        width: Length::Share(1.0),
+        height: Length::Pixels(25.0),
+        radius: 5.0,
+        padding: pad(6.0, 4.0, 0.0, 0.0),
+        gap: gap(4.0, 0.0),
+        background: if is_light_theme(theme) {
+            chrome(theme).btn_bg
+        } else {
+            Colour { alpha: 0.65, ..chrome(theme).btn_bg }
+        },
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+    /// Muted project title inside `archived_project_row`.
+    pub archived_project_title(theme: WorkbenchTheme) {
+        font: Font::Sans,
         font_size: 11.5,
         colour: chrome(theme).ink_muted,
         text_flow: Flow::Unbroken,
     }
-    /// Clean action row button (`+ New Stage`, `+ Demo Lens`) aligned to the exact same vertical axis as stage names.
-    pub dropdown_action_btn(theme: WorkbenchTheme) {
-        height: Length::Pixels(28.0),
-        width: Length::Share(1.0),
-        radius: 6.0,
-        padding: pad(7.0, 8.0, 0.0, 0.0),
-        background: chrome(theme).btn_bg,
-        border: Border { width: 1.0, colour: chrome(theme).btn_border },
+    /// Compact `Restore` button inside `archived_project_row`.
+    pub archived_restore_btn(theme: WorkbenchTheme) {
+        height: Length::Pixels(19.0),
+        radius: 4.0,
+        padding: pad(5.0, 5.0, 0.0, 0.0),
+        background: if is_light_theme(theme) { chrome(theme).sidebar_bg } else { chrome(theme).header_bg },
+        border: Border {
+            width: 1.0,
+            colour: if is_light_theme(theme) { chrome(theme).btn_border } else { quiet_dark_rim(theme) },
+        },
         align_items: Alignment::Center,
-        justify_content: Distribute::Start,
+        justify_content: Distribute::Center,
+        shrink: 0.0,
+    }
+    /// Label inside `archived_restore_btn`.
+    pub archived_restore_text(theme: WorkbenchTheme) {
+        font: Font::Mono,
+        font_size: 10.5,
+        colour: chrome(theme).ink_secondary,
+        text_flow: Flow::Unbroken,
+    }
+    /// Compact 11x11 glyph slot for sidebar chevron and archive icons.
+    pub tiny_glyph_slot(colour: Colour) {
+        width: Length::Pixels(11.0),
+        height: Length::Pixels(11.0),
+        colour: colour,
+        shrink: 0.0,
     }
     /// Subtle banner displayed at the top of the rail while a queued patch is being previewed.
     pub preview_banner(theme: WorkbenchTheme) {
@@ -649,13 +871,6 @@ aethereal_ui::style! {
         },
         align_items: Alignment::Center,
         justify_content: Distribute::Start,
-    }
-    /// Bounded scrollable list inside `+` Project and `+` Lens dropdowns.
-    pub dropdown_scroll_list {
-        width: Length::Share(1.0),
-        max_height: Length::Pixels(220.0),
-        gap: gap(0.0, 4.0),
-        align_items: Alignment::Stretch,
     }
     /// Drag-grip handle inside the floating Void-mode Studio Drawer header.
     pub void_drawer_grip {

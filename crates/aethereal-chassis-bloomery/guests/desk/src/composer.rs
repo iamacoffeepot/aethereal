@@ -7,7 +7,7 @@ use crate::items::{
 };
 use crate::{Desk, DeskNode};
 use aethereal_actor::{Fault, Tick, Turn};
-use aethereal_bloomery_desk_ui::canvas::ToolMode;
+use aethereal_bloomery_desk_ui::canvas::{self, ToolMode};
 use aethereal_bloomery_desk_ui::state::Placement;
 use aethereal_bloomery_desk_ui::styles;
 use aethereal_bloomery_desk_ui::thinking;
@@ -140,21 +140,28 @@ impl Desk {
             chips.push(AttachmentChipItem {
                 id: PIN_CHIP_TAG | u64::from(held.pin.id),
                 icon,
+                show_icon: true,
+                has_dot: false,
+                dot_colour: Colour::CLEAR,
                 label: clamp_chip_label(summary, 20),
                 title,
                 detail,
             });
         }
         for (index, stroke) in self.strokes.iter().enumerate() {
-            let (kind, icon) = match stroke {
-                Stroke::Pen { .. } => ("Pen", Icon::Pen),
-                Stroke::Arrow { .. } => ("Arrow", Icon::Arrow),
-                Stroke::Box { .. } => ("Box", Icon::Box),
+            let (kind, icon, ink) = match stroke {
+                Stroke::Pen { ink, .. } => ("Pen", Icon::Pen, *ink),
+                Stroke::Arrow { ink, .. } => ("Arrow", Icon::Arrow, *ink),
+                Stroke::Box { ink, .. } => ("Box", Icon::Box, *ink),
             };
+            let dot_colour = canvas::INKS[usize::from(ink).min(canvas::INKS.len() - 1)];
             let (title, detail) = stroke_chip_preview(index, stroke);
             chips.push(AttachmentChipItem {
                 id: STROKE_CHIP_TAG | (index as u64),
                 icon,
+                show_icon: true,
+                has_dot: true,
+                dot_colour,
                 label: text!("{kind} {}", index + 1),
                 title,
                 detail,
@@ -165,6 +172,9 @@ impl Desk {
             chips.push(AttachmentChipItem {
                 id: REC_CHIP_TAG | (seq.id & CHIP_PAYLOAD_MASK),
                 icon: Icon::Inspect,
+                show_icon: false,
+                has_dot: true,
+                dot_colour: styles::HANKO_VERMILION,
                 label: text!("Rec {}f", seq.frames.len()),
                 title,
                 detail,

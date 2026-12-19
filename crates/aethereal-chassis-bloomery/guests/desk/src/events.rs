@@ -72,17 +72,95 @@ impl Desk {
         Ok(())
     }
 
-    pub(crate) fn toggle_stage_menu(&mut self) {
-        if self.stage_menu_open {
-            self.close_popovers();
-            self.settle_focus();
+    pub(crate) fn toggle_projects_sidebar(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.close_popovers();
+        if self.state.visibility() == Visibility::Minimized {
+            self.restore();
+            self.projects_sidebar_open = true;
         } else {
-            self.prefs_menu_open = false;
-            self.stage_menu_open = true;
-            self.tool = ToolMode::None;
-            self.preview = None;
-            let _ = self.ui.clear_focus();
+            self.projects_sidebar_open = !self.projects_sidebar_open;
         }
+        if self.projects_sidebar_open
+            && let Some(active_id) = self.stage_hub.active_stage.clone()
+        {
+            self.ensure_project_expanded(&active_id);
+        }
+        self.sync_stage_rect(turn)?;
+        self.settle_focus();
+        Ok(())
+    }
+
+    pub(crate) fn toggle_project_expanded(&mut self, index: u64) {
+        let Some((stage_id, _, _)) =
+            self.all_project_entries().into_iter().nth(usize::try_from(index).unwrap_or(usize::MAX))
+        else {
+            return;
+        };
+        if let Some(pos) = self.expanded_projects.iter().position(|item| item == &stage_id) {
+            self.expanded_projects.remove(pos);
+        } else {
+            self.expanded_projects.push(stage_id);
+        }
+    }
+
+    pub(crate) fn toggle_archived_section(&mut self) {
+        if self.has_archived_projects() {
+            self.archived_section_open = !self.archived_section_open;
+        } else {
+            self.archived_section_open = false;
+        }
+    }
+
+    pub(crate) fn archive_project(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
+        let entries = self.all_project_entries();
+        let Some((stage_id, _, _)) = entries.get(usize::try_from(index).unwrap_or(usize::MAX)).cloned() else {
+            return Ok(());
+        };
+        if !self.is_stage_archived(stage_id.as_str()) {
+            self.archived_stages.push(stage_id.clone());
+        }
+        if self.active_stage_id() == Some(stage_id.as_str()) {
+            let next_active = entries.into_iter().map(|(id, _, _)| id).find(|id| !self.is_stage_archived(id.as_str()));
+            self.select_stage(next_active, turn)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn restore_archived_project(&mut self, index: u64) {
+        let Some((stage_id, _, _)) =
+            self.all_project_entries().into_iter().nth(usize::try_from(index).unwrap_or(usize::MAX))
+        else {
+            return;
+        };
+        self.archived_stages.retain(|archived| archived != &stage_id);
+        self.ensure_project_expanded(&stage_id);
+        if !self.has_archived_projects() {
+            self.archived_section_open = false;
+        }
+    }
+
+    pub(crate) fn select_project_subtab(&mut self, turn: &mut Turn<'_, Self>, key: u64) -> Result<(), Fault> {
+        let stage_index = key >> 32;
+        let patch_id = key & 0xffff_ffff;
+        let Some((stage_id, _, _)) =
+            self.all_project_entries().into_iter().nth(usize::try_from(stage_index).unwrap_or(usize::MAX))
+        else {
+            return Ok(());
+        };
+        if patch_id == 0 {
+            self.select_stage(Some(stage_id), turn)?;
+            self.active_lens = StageLens::Game;
+            self.sync_stage_rect(turn)?;
+            self.settle_focus();
+            return Ok(());
+        }
+        self.select_stage(Some(stage_id), turn)?;
+        self.open_review_patch_id = Some(patch_id);
+        self.active_lens = StageLens::Review { patch_id, live_preview: false };
+        self.refresh_review_view_cache();
+        self.sync_stage_rect(turn)?;
+        self.settle_focus();
+        Ok(())
     }
 
     pub(crate) fn toggle_prefs_menu(&mut self) {
@@ -90,7 +168,7 @@ impl Desk {
             self.close_popovers();
             self.settle_focus();
         } else {
-            self.stage_menu_open = false;
+            self.effort_menu_open = false;
             self.prefs_menu_open = true;
             self.tool = ToolMode::None;
             self.preview = None;
@@ -202,13 +280,6 @@ impl Desk {
         Ok(())
     }
 
-    pub(crate) fn toggle_add_project_menu(&mut self) {
-        let next = !self.add_project_menu_open;
-        self.close_popovers();
-        self.add_project_menu_open = next;
-        self.settle_focus();
-    }
-
     pub(crate) fn toggle_file_markdown_mode(&mut self) {
         self.file_markdown_rendered = !self.file_markdown_rendered;
     }
@@ -218,7 +289,8 @@ impl Desk {
     }
 
     pub(crate) fn select_stage_by_index(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
-        let Some(stage_id) = self.stage_menu_items().into_iter().find(|item| item.index == index).map(|item| item.id)
+        let Some((stage_id, _, _)) =
+            self.all_project_entries().into_iter().nth(usize::try_from(index).unwrap_or(usize::MAX))
         else {
             return Ok(());
         };
@@ -309,15 +381,11 @@ impl Desk {
             self.open_review_patch_id = Some(first.id);
             self.refresh_review_view_cache();
         }
-        self.drawer_expanded = true;
-        self.drawer_width = self.drawer_width.max(styles::QUEUE_PANE_EXPANDED_WIDTH_PIXELS);
         self.sync_stage_rect(turn)
     }
 
     pub(crate) fn select_drawer_files(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.drawer_tab = DrawerTab::Files;
-        self.drawer_expanded = true;
-        self.drawer_width = self.drawer_width.max(styles::QUEUE_PANE_EXPANDED_WIDTH_PIXELS);
         if self.file_dir_stack.is_empty() {
             self.request_file_browser_root(turn)?;
         }

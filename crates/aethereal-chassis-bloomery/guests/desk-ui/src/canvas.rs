@@ -17,12 +17,12 @@ use aethereal_ui::{
 use aethereal_window::{Button as MouseButton, Cursor, ResizeDirection};
 use std::sync::OnceLock;
 
-/// Four tactile Bloomery annotation ink colours (linear light): Sakura Rose, Hanko Plum, Garden Lichen, Forge Amber.
+/// Four luminous Bloomery annotation ink colours (linear light): Sakura Rose, Iris Violet, Jade Mint, Warm Gold.
 pub const INKS: [Colour; 4] = [
     Colour::opaque(0.672, 0.102, 0.274), // Sakura Rose (#d65a8f)
-    Colour::opaque(0.155, 0.049, 0.102), // Hanko Plum (#6e3f5a)
-    Colour::opaque(0.019, 0.165, 0.098), // Garden Lichen (#257158)
-    Colour::opaque(0.478, 0.145, 0.010), // Forge Amber (#b86a19)
+    Colour::opaque(0.386, 0.258, 0.955), // Iris Violet (#a78bfa)
+    Colour::opaque(0.034, 0.651, 0.328), // Jade Mint (#34d399)
+    Colour::opaque(0.955, 0.521, 0.019), // Warm Gold (#fbbf24)
 ];
 
 /// Side length of the cached soft anti-aliased brush disc texture in texels.
@@ -182,7 +182,9 @@ impl DockAnchor {
         let pad_x = gx * scale;
         let pad_top = gt * scale;
         let pad_bottom = gb * scale;
-        let card_w = (580.0 * scale).min((viewport.width() - pad_x * 2.0).max(200.0));
+        let usable_w = (viewport.width() - pad_x * 2.0).max(200.0);
+        let slot_max_w = ((usable_w - 24.0 * scale) / 3.0).max(160.0 * scale);
+        let card_w = (580.0 * scale).min(slot_max_w).min(usable_w);
         let card_h = 96.0 * scale;
         let cx = viewport.min.x + (viewport.width() - card_w) * 0.5;
         let cy = viewport.min.y + (viewport.height() - card_h) * 0.5;
@@ -252,6 +254,8 @@ pub struct HoveredInspect {
 pub struct InspectOverlay<E> {
     pub active: bool,
     pub stage_id: Str,
+    pub left_inset: f32,
+    pub top_inset: f32,
     pub hovered: Option<HoveredInspect>,
     pub drag_pos: Option<Vec2>,
     pub drag_target: Option<DockAnchor>,
@@ -273,23 +277,24 @@ impl<E: Event> Widget for InspectOverlay<E> {
     fn draw(&self, state: &CanvasState, _: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
         let scale = laid.scale.max(0.001);
         let clip = laid.clip;
-        let plum = INKS[1];
+        let accent = INKS[1];
         let rose = INKS[0];
+        let badge_bg = Colour::opaque(0.018, 0.022, 0.036);
         let ivory = Colour::opaque(0.955, 0.900, 0.840);
+        let void_rect = Rect2 {
+            min: Vec2::new(laid.content.min.x + self.left_inset * scale, laid.content.min.y + self.top_inset * scale),
+            max: laid.content.max,
+        };
 
         // Weighted magnetic flex-grid snap preview while dragging the composer's grip dimples.
         if let (Some(pt_log), Some(snapped)) = (self.drag_pos, self.drag_target) {
             let p = pt_log * scale;
-            // Draw all 6 subtle snap-grid slots around the viewport edges
-            let (gx, _, _) =
-                dock_gutters(laid.content.width() / scale.max(0.001), laid.content.height() / scale.max(0.001));
-            let rail = Colour { alpha: 0.14, ..plum };
-            for rx in [laid.content.min.x + gx * scale, laid.content.max.x - gx * scale] {
+            // Draw all 6 subtle snap-grid slots inside the unobstructed Void area (clear of Projects Sidebar & Titlebar).
+            let (gx, _, _) = dock_gutters(void_rect.width() / scale, void_rect.height() / scale);
+            let rail = Colour { alpha: 0.16, ..accent };
+            for rx in [void_rect.min.x + gx * scale, void_rect.max.x - gx * scale] {
                 draws.quad(Quad {
-                    rect: Rect2 {
-                        min: Vec2::new(rx, laid.content.min.y),
-                        max: Vec2::new(rx + scale, laid.content.max.y),
-                    },
+                    rect: Rect2 { min: Vec2::new(rx, void_rect.min.y), max: Vec2::new(rx + scale, void_rect.max.y) },
                     clip,
                     colour: rail,
                     border_width: 0.0,
@@ -299,15 +304,15 @@ impl<E: Event> Widget for InspectOverlay<E> {
                 });
             }
             for slot in DockAnchor::ALL {
-                let rect = slot.preview_rect(laid.content, scale);
+                let rect = slot.preview_rect(void_rect, scale);
                 let is_target = slot == snapped;
                 draws.quad(Quad {
                     rect,
                     clip,
                     colour: if is_target {
-                        Colour { alpha: 0.14, ..rose }
+                        Colour { alpha: 0.16, ..rose }
                     } else {
-                        Colour { alpha: 0.04, ..plum }
+                        Colour { alpha: 0.05, ..accent }
                     },
                     border_width: if is_target {
                         2.0 * scale
@@ -315,31 +320,31 @@ impl<E: Event> Widget for InspectOverlay<E> {
                         1.0 * scale
                     },
                     border_colour: if is_target {
-                        plum
+                        rose
                     } else {
-                        Colour { alpha: 0.30, ..plum }
+                        Colour { alpha: 0.35, ..accent }
                     },
-                    radius: 17.0 * scale,
+                    radius: 14.0 * scale,
                     sample: Sample::Solid,
                 });
                 let label = slot.label();
                 #[allow(clippy::cast_precision_loss)]
-                let lw = (label.len() as f32).mul_add(6.6, 14.0) * scale;
-                let lh = 20.0 * scale;
+                let lw = (label.len() as f32).mul_add(6.6, 16.0) * scale;
+                let lh = 22.0 * scale;
                 let lx = rect.min.x + (rect.width() - lw) * 0.5;
                 let ly = rect.min.y + (rect.height() - lh) * 0.5;
                 if is_target {
                     draws.quad(Quad {
                         rect: Rect2 { min: Vec2::new(lx, ly), max: Vec2::new(lx + lw, ly + lh) },
                         clip,
-                        colour: Colour { alpha: 0.92, ..plum },
+                        colour: Colour { alpha: 0.96, ..badge_bg },
                         border_width: 1.0 * scale,
                         border_colour: rose,
-                        radius: 10.0 * scale,
+                        radius: 6.0 * scale,
                         sample: Sample::Solid,
                     });
                     draws.text(TextDraw {
-                        at: Vec2::new(lx + 7.0 * scale, ly + 3.0 * scale),
+                        at: Vec2::new(lx + 8.0 * scale, ly + 4.0 * scale),
                         clip,
                         font: Font::Mono,
                         size: 11.0 * scale,
@@ -350,8 +355,8 @@ impl<E: Event> Widget for InspectOverlay<E> {
                     });
                 }
             }
-            // Grounded ghost card following the pointer 1:1 with gentle magnetic pull only near a slot's well
-            let slot_rect = snapped.preview_rect(laid.content, scale);
+            // Grounded ghost card following the pointer 1:1 with gentle magnetic pull only near a slot's well.
+            let slot_rect = snapped.preview_rect(void_rect, scale);
             let card_w = slot_rect.width();
             let card_h = slot_rect.height();
             let raw_min = Vec2::new(p.x - card_w * 0.5, p.y - 12.0 * scale);
@@ -363,10 +368,10 @@ impl<E: Event> Widget for InspectOverlay<E> {
             draws.quad(Quad {
                 rect: Rect2 { min: ghost_min, max: Vec2::new(ghost_min.x + card_w, ghost_min.y + card_h) },
                 clip,
-                colour: Colour { alpha: 0.45, ..ivory },
+                colour: Colour { alpha: 0.25, ..ivory },
                 border_width: 1.5 * scale,
                 border_colour: rose,
-                radius: 17.0 * scale,
+                radius: 14.0 * scale,
                 sample: Sample::Solid,
             });
             return;
@@ -375,9 +380,9 @@ impl<E: Event> Widget for InspectOverlay<E> {
         if !self.active {
             return;
         }
-        let lichen = INKS[2];
+        let mint = INKS[2];
 
-        let inset = 8.0 * scale;
+        let inset = 6.0 * scale;
         let frame_rect = Rect2 {
             min: Vec2::new(laid.content.min.x + inset, laid.content.min.y + inset),
             max: Vec2::new(laid.content.max.x - inset, laid.content.max.y - inset),
@@ -385,31 +390,31 @@ impl<E: Event> Widget for InspectOverlay<E> {
         draws.quad(Quad {
             rect: frame_rect,
             clip,
-            colour: Colour { alpha: 0.025, ..lichen },
+            colour: Colour { alpha: 0.02, ..mint },
             border_width: 1.5 * scale,
-            border_colour: Colour { alpha: 0.55, ..lichen },
-            radius: 8.0 * scale,
+            border_colour: Colour { alpha: 0.55, ..mint },
+            radius: 4.0 * scale,
             sample: Sample::Solid,
         });
 
         let w_log = (laid.content.width() / scale).round();
         let h_log = (laid.content.height() / scale).round();
         let hud = text!(
-            "X-RAY GPU PICK (click any actor or UI element to attach chip, release Alt or Esc to exit)  |  Stage: {} ({w_log:.0}x{h_log:.0})",
+            "X-RAY  Click any element or actor to attach · Esc exits  |  Stage: {} ({w_log:.0}x{h_log:.0})",
             self.stage_id
         );
         #[allow(clippy::cast_precision_loss)]
-        let hud_w = (hud.len() as f32).mul_add(6.7, 16.0) * scale;
+        let hud_w = (hud.len() as f32).mul_add(6.6, 16.0) * scale;
         let hud_h = 22.0 * scale;
-        let hx = frame_rect.min.x + 10.0 * scale;
-        let hy = frame_rect.min.y + 10.0 * scale;
+        let hx = laid.content.min.x + (self.left_inset + 12.0) * scale;
+        let hy = laid.content.min.y + (self.top_inset + 38.0) * scale;
         draws.quad(Quad {
             rect: Rect2 { min: Vec2::new(hx, hy), max: Vec2::new(hx + hud_w, hy + hud_h) },
             clip,
-            colour: Colour { alpha: 0.92, ..plum },
+            colour: Colour { alpha: 0.94, ..badge_bg },
             border_width: 1.0 * scale,
-            border_colour: rose,
-            radius: 6.0 * scale,
+            border_colour: Colour { alpha: 0.78, ..mint },
+            radius: 4.0 * scale,
             sample: Sample::Solid,
         });
         draws.text(TextDraw {
@@ -478,9 +483,9 @@ impl<E: Event> Widget for InspectOverlay<E> {
             draws.quad(Quad {
                 rect: hl_rect,
                 clip,
-                colour: Colour { alpha: 0.16, ..lichen },
+                colour: Colour { alpha: 0.16, ..mint },
                 border_width: 2.0 * scale,
-                border_colour: lichen,
+                border_colour: mint,
                 radius: 5.0 * scale,
                 sample: Sample::Solid,
             });
@@ -506,9 +511,9 @@ impl<E: Event> Widget for InspectOverlay<E> {
             draws.quad(Quad {
                 rect: Rect2 { min: Vec2::new(tx, ty), max: Vec2::new(tx + tw, ty + th) },
                 clip,
-                colour: Colour { alpha: 0.95, ..plum },
+                colour: Colour { alpha: 0.95, ..badge_bg },
                 border_width: 1.0 * scale,
-                border_colour: lichen,
+                border_colour: mint,
                 radius: 6.0 * scale,
                 sample: Sample::Solid,
             });

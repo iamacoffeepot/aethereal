@@ -12,43 +12,48 @@ use super::canvas::{
 };
 use super::pins::TargetHighlight;
 use super::styles::{
-    HANKO_VERMILION, HERO_STAMP, MINI_STAMP, SAKURA_ROSE, THINKING_STAMP, VOID_HERO_STAMP, aside_slot, attach_badge,
-    attach_text, blank_stage_canvas, blank_stage_hint_pill, blank_stage_hint_text, brush_preload, bubble_meta,
-    card_halo, card_rim, chat_row, chat_scroll, chat_zone, chip_glyph_slot, compact_glyph_slot, composer_bar,
-    composer_card, composer_config_cluster, composer_dock, composer_dock_inner, composer_markup_row,
-    composer_rec_dot_btn, composer_step_btn, composer_transport_row, composer_utility_bar, drawer_sep, drawer_tab_btn,
-    drawer_tab_strip, drawer_tab_text, drawer_tool_style, dropdown_action_btn, dropdown_caption, dropdown_item_row,
-    dropdown_leading_slot, dropdown_list, dropdown_scroll_list, dropdown_stage_btn, dropdown_stage_inner,
-    dropdown_stage_meta, dropdown_stage_title, edge_handle_btn, edge_handle_content, edge_handle_dock, effort_chip_btn,
-    effort_chip_text, effort_option_btn, effort_popover_panel, empty_state_body, empty_state_card, empty_state_hint,
-    empty_state_title, empty_state_wrap, field, file_breadcrumb_row, file_breadcrumb_text, file_code_card,
-    file_code_gutter, file_code_line, file_code_text, file_entry_btn, file_entry_name, file_entry_row, file_kind_badge,
-    file_markdown_card, file_nav_btn, file_reload_btn, glyph_slot, grip_slot, header_chip_btn, header_icon_btn,
+    HANKO_VERMILION, HERO_STAMP, MINI_STAMP, SAKURA_ROSE, THINKING_STAMP, VOID_HERO_STAMP, archived_project_row,
+    archived_project_title, archived_restore_btn, archived_restore_text, aside_slot, attach_badge, attach_text,
+    blank_stage_canvas, blank_stage_hint_pill, blank_stage_hint_text, brush_preload, bubble_meta, card_halo, card_rim,
+    chat_row, chat_scroll, chat_zone, chip_glyph_slot, compact_glyph_slot, composer_bar, composer_card,
+    composer_config_cluster, composer_dock, composer_dock_inner, composer_markup_row, composer_rec_dot_btn,
+    composer_step_btn, composer_transport_row, composer_utility_bar, drawer_sep, drawer_tab_btn, drawer_tab_strip,
+    drawer_tab_text, drawer_tool_style, dropdown_caption, dropdown_list, edge_handle_btn, edge_handle_content,
+    edge_handle_dock, effort_chip_btn, effort_chip_text, effort_option_btn, effort_popover_panel, empty_state_body,
+    empty_state_card, empty_state_hint, empty_state_title, empty_state_wrap, field, file_breadcrumb_row,
+    file_breadcrumb_text, file_code_card, file_code_gutter, file_code_line, file_code_text, file_entry_btn,
+    file_entry_name, file_entry_row, file_kind_badge, file_markdown_card, file_nav_btn, file_reload_btn,
+    files_body_scroll, files_drawer_pane, files_sticky_header, glyph_slot, grip_slot, header_chip_btn, header_icon_btn,
     hero_blossom, horizontal_rim, input_well, lens_mode_btn, lens_mode_cluster, lens_mode_text, lens_tab_body,
     lens_tab_btn, lens_tab_close_btn, lens_tab_divider, lens_tab_shell, lens_tab_text, lens_tab_top_bar, markup_chip,
     markup_chip_label, markup_chip_remove_btn, markup_chips_row, md_body, md_bubble_body, md_label, md_preview,
     md_preview_scroll, md_style, merge_status_dot, mini_blossom, msg_bubble, note_text, paint_drawer, placeholder,
     prefs_option_btn, prefs_option_row, prefs_option_text, prefs_popover_panel, preview_banner, preview_banner_text,
-    preview_stop_btn, preview_stop_text, prompt_input, queue_action_btn, queue_action_text, queue_badge_text,
-    queue_card, queue_card_actions_row, queue_card_title, queue_card_top_row, queue_danger_btn, queue_danger_text,
-    queue_empty_text, queue_expand_btn, queue_list, queue_pane_body, queue_pane_header, queue_pane_scroll,
-    queue_pane_shell, queue_section_label, queue_section_row, queue_status_label, queued_message_body,
-    queued_message_index, queued_message_remove_btn, queued_message_row, queued_messages_caption,
+    preview_stop_btn, preview_stop_text, project_action_btn, project_chevron_btn, project_group, project_meta_text,
+    project_row_inner, project_row_shell, project_select_btn, project_subtab_btn, project_subtab_guide,
+    project_subtab_text, project_subtabs_col, project_subtabs_wrap, project_title_text, projects_archived_footer,
+    projects_archived_label, projects_archived_list, projects_archived_toggle, projects_new_btn, projects_new_text,
+    projects_sidebar_body, projects_sidebar_header, projects_sidebar_list, projects_sidebar_scroll,
+    projects_sidebar_shell, projects_sidebar_toggle_btn, prompt_input, queue_action_btn, queue_action_text,
+    queue_badge_text, queue_card, queue_card_actions_row, queue_card_title, queue_card_top_row, queue_danger_btn,
+    queue_danger_text, queue_empty_text, queue_expand_btn, queue_list, queue_pane_body, queue_pane_header,
+    queue_pane_scroll, queue_pane_shell, queue_section_label, queue_section_row, queue_status_label,
+    queued_message_body, queued_message_index, queued_message_remove_btn, queued_message_row, queued_messages_caption,
     queued_messages_thread, queued_send_btn, rail_chrome_cluster, rail_or_void_body, rail_or_void_shell,
     rail_resize_handle, remove_x_text, review_badge, review_badge_text, review_body_wrap, review_diff_card,
     review_diff_gutter, review_diff_header, review_diff_line, review_diff_scroll, review_diff_text,
     review_file_header_btn, review_file_header_text, review_footer, review_header, review_md_card,
-    review_section_label, review_title, review_top_bar, spacer, stage_dropdown_panel, stage_lens_strip,
-    stage_lens_strip_row, stage_picker_btn, stage_picker_row, stage_picker_text, stage_tag, stage_tag_text,
-    stage_well_overlay, stamp_layer, stamp_slot, status_dot, stop_square_icon, studio_titlebar_row,
-    studio_titlebar_shell, submit_style, swatch_btn, thinking_blossom, thinking_bubble, thinking_dot, thinking_dots,
-    thinking_row, thinking_text, time_label, tip_box, tip_detail, tip_text, titlebar_brand_btn, titlebar_drag_slot,
-    titlebar_left_cluster, titlebar_sep, titlebar_status_pill, titlebar_status_text, titlebar_win_cluster,
-    tool_chevron, tool_dot, tool_group, tool_header, tool_header_row, tool_header_text, tool_list, tool_name, tool_row,
-    tool_row_slot, tool_style, tool_tip, tool_word, transport_icon_btn, transport_text, void_drawer_grip,
-    void_hero_blossom, well_body, whole, win_corner_cap, win_ctrl_btn, win_edge_horiz, win_edge_vert,
-    win_perimeter_cap_row, win_perimeter_mid_row, worker_elapsed_text, worker_phase_dot, worker_stream_box,
-    worker_stream_text, workspace_body, workspace_frame, xray_body, xray_box, xray_headline, xray_mono,
+    review_section_label, review_title, review_top_bar, spacer, stage_lens_strip, stage_lens_strip_row,
+    stage_picker_row, stage_tag, stage_tag_text, stage_well_overlay, stamp_layer, stamp_slot, status_dot,
+    stop_square_icon, studio_titlebar_row, studio_titlebar_shell, submit_style, swatch_btn, thinking_blossom,
+    thinking_bubble, thinking_dot, thinking_dots, thinking_row, thinking_text, time_label, tiny_glyph_slot, tip_box,
+    tip_detail, tip_text, titlebar_brand_btn, titlebar_drag_slot, titlebar_left_cluster, titlebar_sep,
+    titlebar_status_pill, titlebar_status_text, titlebar_win_cluster, tool_chevron, tool_dot, tool_group, tool_header,
+    tool_header_row, tool_header_text, tool_list, tool_name, tool_row, tool_row_slot, tool_style, tool_tip, tool_word,
+    transport_icon_btn, transport_text, vertical_rim, void_drawer_grip, void_hero_blossom, well_body, whole,
+    win_corner_cap, win_ctrl_btn, win_edge_horiz, win_edge_vert, win_perimeter_cap_row, win_perimeter_mid_row,
+    worker_elapsed_text, worker_phase_dot, worker_stream_box, worker_stream_text, workspace_body, workspace_frame,
+    xray_body, xray_box, xray_headline, xray_mono,
 };
 use super::{__DeskEventArgs, Desk, Visibility};
 use aethereal_lattice::icons::Icon;
@@ -113,17 +118,13 @@ aethereal_ui::view! { Desk, ui,
                         Column { style: titlebar_sep(self.theme) }
                         Tooltip { side: Side::Below, delay: self.tip_delay(),
                             Button {
-                                name: stage_picker_btn,
-                                style: stage_picker_btn(self.theme, self.stage_menu_open()),
-                                click => self.toggle_stage_menu(),
+                                name: projects_sidebar_btn,
+                                style: projects_sidebar_toggle_btn(self.theme, self.projects_sidebar_open()),
+                                click => self.toggle_projects_sidebar(),
                                 Row { style: stage_picker_row,
-                                    Text {
-                                        style: stage_picker_text(self.theme, self.stage_menu_open()),
-                                        "{self.active_stage_title()}"
-                                    }
                                     Svg { ..,
-                                        style: tool_chevron(self.chevron_colour()),
-                                        source: self.icon(Icon::ChevronDown),
+                                        style: compact_glyph_slot(self.chevron_colour()),
+                                        source: self.projects_sidebar_icon(),
                                         fit: PictureFit::Contain,
                                     }
                                     Column {
@@ -133,22 +134,7 @@ aethereal_ui::view! { Desk, ui,
                                 }
                             }
                             Column { style: tip_box(self.theme),
-                                Text { style: tip_text(self.theme), "Switch stage, create blank stage, or open Demo Lens" }
-                            }
-                        }
-                        Tooltip { side: Side::Below, delay: self.tip_delay(),
-                            Button {
-                                name: titlebar_new_stage_btn,
-                                style: header_icon_btn(self.theme, self.add_project_menu_open()),
-                                click => self.toggle_add_project_menu(),
-                                Svg { ..,
-                                    style: compact_glyph_slot(self.chevron_colour()),
-                                    source: self.icon(Icon::Plus),
-                                    fit: PictureFit::Contain,
-                                }
-                            }
-                            Column { style: tip_box(self.theme),
-                                Text { style: tip_text(self.theme), "Create new blank stage" }
+                                Text { style: tip_text(self.theme), "{self.projects_sidebar_tooltip()}" }
                             }
                         }
                     }
@@ -401,7 +387,7 @@ aethereal_ui::view! { Desk, ui,
                 style: rail_or_void_shell(
                     self.theme,
                     self.rail_left_pixels(),
-                    self.sidebar_width_pixels(),
+                    self.rail_or_void_width_pixels(),
                     self.is_on_void(),
                     self.state.placement(),
                     self.anchor,
@@ -446,11 +432,11 @@ aethereal_ui::view! { Desk, ui,
                                 }
                                 Text {
                                     style: empty_state_body(self.theme),
-                                    "Click inside the stage to play directly, step & record frames in the Stage Deck, or ask Main to edit across stages."
+                                    "Click the stage to play directly, sketch or pin elements on screen, or ask Main to edit across projects."
                                 }
                                 Text {
                                     style: empty_state_hint(self.theme),
-                                    "F1 Play Mode · Alt X-Ray · /state <name> · Click Stage to Play"
+                                    "F1 Play Mode · Alt X-Ray · /state <name>"
                                 }
                             }
                         }
@@ -583,7 +569,8 @@ aethereal_ui::view! { Desk, ui,
                                 items: self.attachment_chips() as chip key chip.id,
                                 Tooltip { side: Side::Above, delay: self.tip_delay(),
                                     Row { style: markup_chip(self.theme),
-                                        Svg { .., style: chip_glyph_slot(self.theme), source: self.icon(chip.icon), fit: PictureFit::Contain }
+                                        Column { show: chip.has_dot, style: status_dot(chip.dot_colour) }
+                                        Svg { .., show: chip.show_icon, style: chip_glyph_slot(self.theme), source: self.icon(chip.icon), fit: PictureFit::Contain }
                                         Text { style: markup_chip_label(self.theme), text: chip.label }
                                         Button {
                                             style: markup_chip_remove_btn(self.theme),
@@ -868,6 +855,131 @@ aethereal_ui::view! { Desk, ui,
                 }
             }
             Row {
+                name: projects_sidebar,
+                show: self.projects_sidebar_open(),
+                style: projects_sidebar_shell(self.theme),
+                Column { style: projects_sidebar_body,
+                    Row { style: projects_sidebar_header,
+                        Tooltip { side: Side::Below, delay: self.tip_delay(),
+                            HoverButton {
+                                name: projects_new_btn,
+                                style: projects_new_btn,
+                                hover_bg: self.projects_new_hover_bg(),
+                                press_bg: self.projects_new_press_bg(),
+                                click => self.create_blank_stage(),
+                                Text { style: projects_new_text(self.theme), "+ New Project" }
+                            }
+                            Column { style: tip_box(self.theme),
+                                Text { style: tip_text(self.theme), "Create a new blank project stage" }
+                            }
+                        }
+                    }
+                    Column { style: horizontal_rim(self.header_rim()) }
+                    Scroll { ..,
+                        style: projects_sidebar_scroll(self.theme),
+                        Column {
+                            name: projects_sidebar_list,
+                            style: projects_sidebar_list,
+                            items: self.active_project_items() as project key project.index,
+                            Column { style: project_group,
+                                Row { style: project_row_shell(self.theme, project.active),
+                                    HoverButton {
+                                        style: project_chevron_btn,
+                                        hover_bg: self.sidebar_hover_bg(),
+                                        press_bg: self.sidebar_press_bg(),
+                                        click => self.toggle_project_expanded(project.index),
+                                        Svg { ..,
+                                            style: tiny_glyph_slot(self.chevron_colour()),
+                                            source: self.fold_chevron(project.expanded),
+                                            fit: PictureFit::Contain,
+                                        }
+                                    }
+                                    HoverButton {
+                                        style: project_select_btn,
+                                        hover_bg: self.sidebar_hover_bg(),
+                                        press_bg: self.sidebar_press_bg(),
+                                        click => self.select_stage_by_index(project.index),
+                                        Row { style: project_row_inner,
+                                            Column { style: status_dot(project.dot_colour) }
+                                            Text { style: project_title_text(self.theme, project.active), text: project.title }
+                                            Column { style: spacer }
+                                            Text { show: project.has_meta, style: project_meta_text(self.theme), text: project.meta }
+                                        }
+                                    }
+                                    Tooltip { side: Side::Above, delay: self.tip_delay(),
+                                        HoverButton {
+                                            style: project_action_btn,
+                                            hover_bg: self.sidebar_hover_bg(),
+                                            press_bg: self.sidebar_press_bg(),
+                                            click => self.archive_project(project.index),
+                                            Svg { ..,
+                                                style: tiny_glyph_slot(self.muted_chevron_colour()),
+                                                source: self.archive_icon(),
+                                                fit: PictureFit::Contain,
+                                            }
+                                        }
+                                        Column { style: tip_box(self.theme),
+                                            Text { style: tip_text(self.theme), "Archive project" }
+                                        }
+                                    }
+                                }
+                                Row { show: project.expanded, style: project_subtabs_wrap,
+                                    Column { style: project_subtab_guide(self.theme) }
+                                    Column {
+                                        style: project_subtabs_col,
+                                        items: project.subtabs as sub key sub.key,
+                                        HoverButton {
+                                            style: project_subtab_btn(self.theme, sub.active),
+                                            hover_bg: self.sidebar_hover_bg(),
+                                            press_bg: self.sidebar_press_bg(),
+                                            click => self.select_project_subtab(sub.key),
+                                            Text { style: project_subtab_text(self.theme, sub.active), text: sub.label }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Column { style: horizontal_rim(self.header_rim()) }
+                    Column { style: projects_archived_footer,
+                        HoverButton {
+                            name: projects_archived_toggle,
+                            style: projects_archived_toggle,
+                            hover_bg: self.archived_toggle_hover_bg(),
+                            press_bg: self.archived_toggle_press_bg(),
+                            click => self.toggle_archived_section(),
+                            Row { style: project_row_inner,
+                                Svg { ..,
+                                    style: tiny_glyph_slot(self.archived_toggle_icon_colour()),
+                                    source: self.archived_toggle_icon(),
+                                    fit: PictureFit::Contain,
+                                }
+                                Text {
+                                    style: projects_archived_label(self.theme, self.has_archived_projects()),
+                                    "{self.archived_toggle_label()}"
+                                }
+                            }
+                        }
+                        Column {
+                            name: projects_archived_list,
+                            show: self.show_archived_projects(),
+                            style: projects_archived_list,
+                            items: self.archived_project_items() as archived key archived.index,
+                            Row { style: archived_project_row(self.theme),
+                                Text { style: archived_project_title(self.theme), text: archived.title }
+                                Column { style: spacer }
+                                Button {
+                                    style: archived_restore_btn(self.theme),
+                                    click => self.restore_archived_project(archived.index),
+                                    Text { style: archived_restore_text(self.theme), "Restore" }
+                                }
+                            }
+                        }
+                    }
+                }
+                Column { style: vertical_rim(self.sidebar_rim()) }
+            }
+            Row {
                 name: queue_drawer,
                 show: self.queue_open(),
                 style: queue_pane_shell(
@@ -1148,78 +1260,84 @@ aethereal_ui::view! { Desk, ui,
                             }
                         }
                     }
-                    Scroll { ..,
+                    Column {
                         show: self.is_drawer_files(),
-                        style: queue_pane_scroll(self.theme, self.queue_pane_width_pixels()),
-                        Row { style: file_breadcrumb_row(self.theme),
-                            Button {
-                                show: self.file_has_open_file(),
-                                style: file_nav_btn(self.theme),
-                                click => self.file_browser_back(),
-                                Text { style: queue_action_text(self.theme, false), "Back" }
-                            }
-                            Button {
-                                show: self.file_can_go_up(),
-                                style: file_nav_btn(self.theme),
-                                click => self.file_browser_up(),
-                                Text { style: queue_action_text(self.theme, false), "Up" }
-                            }
-                            Text { style: file_breadcrumb_text(self.theme), "{self.file_breadcrumb_label()}" }
-                            Button {
-                                show: self.show_file_markdown_toggle(),
-                                style: queue_action_btn(self.theme, self.file_markdown_rendered),
-                                click => self.toggle_file_markdown_mode(),
-                                Text { style: queue_action_text(self.theme, self.file_markdown_rendered), "{self.file_markdown_toggle_label()}" }
-                            }
-                            Tooltip { show: !self.file_has_open_file(), side: Side::Below, delay: self.tip_delay(),
+                        style: files_drawer_pane(self.queue_pane_width_pixels()),
+                        Column { style: files_sticky_header,
+                            Row { style: file_breadcrumb_row(self.theme),
                                 Button {
-                                    style: file_reload_btn(self.theme),
-                                    click => self.file_browser_refresh(),
-                                    Svg { ..,
-                                        style: compact_glyph_slot(self.chevron_colour()),
-                                        source: self.reload_icon(),
-                                        fit: PictureFit::Contain,
+                                    show: self.file_has_open_file(),
+                                    style: file_nav_btn(self.theme),
+                                    click => self.file_browser_back(),
+                                    Text { style: queue_action_text(self.theme, false), "Back" }
+                                }
+                                Button {
+                                    show: self.file_can_go_up(),
+                                    style: file_nav_btn(self.theme),
+                                    click => self.file_browser_up(),
+                                    Text { style: queue_action_text(self.theme, false), "Up" }
+                                }
+                                Text { style: file_breadcrumb_text(self.theme), "{self.file_breadcrumb_label()}" }
+                                Button {
+                                    show: self.show_file_markdown_toggle(),
+                                    style: queue_action_btn(self.theme, self.file_markdown_rendered),
+                                    click => self.toggle_file_markdown_mode(),
+                                    Text { style: queue_action_text(self.theme, self.file_markdown_rendered), "{self.file_markdown_toggle_label()}" }
+                                }
+                                Tooltip { show: !self.file_has_open_file(), side: Side::Below, delay: self.tip_delay(),
+                                    Button {
+                                        style: file_reload_btn(self.theme),
+                                        click => self.file_browser_refresh(),
+                                        Svg { ..,
+                                            style: compact_glyph_slot(self.chevron_colour()),
+                                            source: self.reload_icon(),
+                                            fit: PictureFit::Contain,
+                                        }
+                                    }
+                                    Column { style: tip_box(self.theme),
+                                        Text { style: tip_text(self.theme), "Reload file tree" }
                                     }
                                 }
-                                Column { style: tip_box(self.theme),
-                                    Text { style: tip_text(self.theme), "Reload file tree" }
+                            }
+                            Text { style: queue_section_label(self.theme), "{self.file_status_label()}" }
+                        }
+                        Column { style: horizontal_rim(self.deck_rim()) }
+                        Scroll { ..,
+                            style: files_body_scroll(self.theme, self.queue_pane_width_pixels()),
+                            Column {
+                                show: !self.file_has_open_file(),
+                                style: queue_list,
+                                items: self.file_entries_view() as entry key entry.index,
+                                Button {
+                                    style: file_entry_btn(self.theme, entry.is_dir),
+                                    click => self.file_browser_open(entry.index),
+                                    Row { style: file_entry_row,
+                                        Text { style: file_kind_badge(self.theme, entry.is_dir), text: entry.kind_label }
+                                        Text { style: file_entry_name(self.theme, entry.is_dir), text: entry.name }
+                                    }
                                 }
                             }
-                        }
-                        Text { style: queue_section_label(self.theme), "{self.file_status_label()}" }
-                        Column {
-                            show: !self.file_has_open_file(),
-                            style: queue_list,
-                            items: self.file_entries_view() as entry key entry.index,
-                            Button {
-                                style: file_entry_btn(self.theme, entry.is_dir),
-                                click => self.file_browser_open(entry.index),
-                                Row { style: file_entry_row,
-                                    Text { style: file_kind_badge(self.theme, entry.is_dir), text: entry.kind_label }
-                                    Text { style: file_entry_name(self.theme, entry.is_dir), text: entry.name }
+                            Column {
+                                show: self.show_file_markdown_rendered(),
+                                style: file_markdown_card(self.theme),
+                                Column { style: md_bubble_body,
+                                    Markdown {
+                                        blocks: self.file_markdown_blocks(),
+                                        prose: self.prose_style(),
+                                        images: self.empty_images(),
+                                        link => self.link_clicked(),
+                                    }
                                 }
                             }
-                        }
-                        Column {
-                            show: self.show_file_markdown_rendered(),
-                            style: file_markdown_card(self.theme),
-                            Column { style: md_bubble_body,
-                                Markdown {
-                                    blocks: self.file_markdown_blocks(),
-                                    prose: self.prose_style(),
-                                    images: self.empty_images(),
-                                    link => self.link_clicked(),
+                            Column {
+                                name: drawer_file_lines_list,
+                                show: self.show_file_plain_lines(),
+                                style: file_code_card(self.theme),
+                                items: self.file_line_items() as fline key fline.number,
+                                Row { style: file_code_line,
+                                    Text { style: file_code_gutter(self.theme), text: fline.gutter }
+                                    Rich { .., style: file_code_text(self.theme), runs: fline.runs, flow: RichFlow::Wraps }
                                 }
-                            }
-                        }
-                        Column {
-                            name: drawer_file_lines_list,
-                            show: self.show_file_plain_lines(),
-                            style: file_code_card(self.theme),
-                            items: self.file_line_items() as fline key fline.number,
-                            Row { style: file_code_line,
-                                Text { style: file_code_gutter(self.theme), text: fline.gutter }
-                                Rich { .., style: file_code_text(self.theme), runs: fline.runs, flow: RichFlow::Unbroken }
                             }
                         }
                     }
@@ -1262,66 +1380,6 @@ aethereal_ui::view! { Desk, ui,
                 show: self.any_popover_open(),
                 style: whole,
                 dismiss => self.dismiss_popovers(),
-            }
-            Column {
-                name: stage_dropdown,
-                show: self.stage_menu_open(),
-                style: stage_dropdown_panel(
-                    self.theme,
-                    self.stage_dropdown_left_pixels(),
-                    self.stage_dropdown_top_pixels(),
-                ),
-                Text { style: dropdown_caption(self.theme), "STAGES" }
-                Row { style: dropdown_item_row,
-                    Button {
-                        name: stage_item_void,
-                        style: dropdown_stage_btn(self.theme, self.is_on_void()),
-                        click => self.switch_to_void(),
-                        Row { style: dropdown_stage_inner,
-                            Column { style: dropdown_leading_slot,
-                                Column { style: status_dot(self.void_dot_colour()) }
-                            }
-                            Text { style: dropdown_stage_title(self.theme, self.is_on_void()), "Void" }
-                            Column { style: spacer }
-                            Text { style: dropdown_stage_meta(self.theme), "Home" }
-                        }
-                    }
-                }
-                Column {
-                    name: stage_dropdown_list,
-                    style: dropdown_list,
-                    items: self.stage_menu_items() as item key item.index,
-                    Row { style: dropdown_item_row,
-                        Button {
-                            style: dropdown_stage_btn(self.theme, item.active),
-                            click => self.select_stage_by_index(item.index),
-                            Row { style: dropdown_stage_inner,
-                                Column { style: dropdown_leading_slot,
-                                    Column { style: status_dot(self.stage_item_dot_colour(item.active, item.has_activity)) }
-                                }
-                                Text { style: dropdown_stage_title(self.theme, item.active), text: item.title }
-                                Column { style: spacer }
-                                Text { show: item.has_meta, style: dropdown_stage_meta(self.theme), text: item.meta }
-                            }
-                        }
-                    }
-                }
-                Column { style: horizontal_rim(self.header_rim()) }
-                Button {
-                    name: new_stage_btn,
-                    style: dropdown_action_btn(self.theme),
-                    click => self.create_blank_stage(),
-                    Row { style: dropdown_stage_inner,
-                        Column { style: dropdown_leading_slot,
-                            Svg { ..,
-                                style: compact_glyph_slot(self.chevron_colour()),
-                                source: self.icon(Icon::Plus),
-                                fit: PictureFit::Contain,
-                            }
-                        }
-                        Text { style: dropdown_stage_title(self.theme, false), "New Stage" }
-                    }
-                }
             }
             Column {
                 name: prefs_popover,
@@ -1427,47 +1485,14 @@ aethereal_ui::view! { Desk, ui,
                     Text { style: prefs_option_text(self.theme, self.effort_is_low()), "Low · Fast replies" }
                 }
             }
-            Column {
-                name: add_project_dropdown,
-                show: self.add_project_menu_open(),
-                style: stage_dropdown_panel(
-                    self.theme,
-                    self.add_project_dropdown_left_pixels(),
-                    self.stage_dropdown_top_pixels(),
-                ),
-                Text { style: dropdown_caption(self.theme), "OPEN PROJECT" }
-                Scroll { ..,
-                    show: self.has_closed_project_menu_items(),
-                    style: dropdown_scroll_list,
-                    Column {
-                        style: dropdown_list,
-                        items: self.closed_project_menu_items() as item key item.index,
-                        Button {
-                            style: dropdown_stage_btn(self.theme, false),
-                            click => self.select_stage_by_index(item.index),
-                            Row { style: dropdown_stage_inner,
-                                Text { style: dropdown_stage_title(self.theme, false), text: item.title }
-                                Column { style: spacer }
-                                Text { style: dropdown_stage_meta(self.theme), text: item.meta }
-                            }
-                        }
-                    }
-                }
-                Column { show: self.has_closed_project_menu_items(), style: horizontal_rim(self.header_rim()) }
-                Button {
-                    style: dropdown_stage_btn(self.theme, false),
-                    click => self.create_blank_stage(),
-                    Row { style: dropdown_stage_inner,
-                        Text { style: dropdown_stage_title(self.theme, false), "+ New Blank Stage" }
-                    }
-                }
-            }
         TargetHighlight { name: target_highlight, style: whole, targets: self.pin_highlights() }
         InspectOverlay {
             name: inspect_overlay,
             style: whole,
             active: self.is_inspect(),
             stage_id: self.inspect_stage_id(),
+            left_inset: self.projects_sidebar_width_pixels(),
+            top_inset: self.titlebar_height_pixels(),
             hovered: self.hovered_inspect(),
             drag_pos: self.drag_pos,
             drag_target: self.drag_target,

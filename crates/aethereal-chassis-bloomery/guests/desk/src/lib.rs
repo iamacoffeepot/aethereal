@@ -24,9 +24,9 @@ pub use aethereal_bloomery_views::{DeskId, DeskRequested, PickPin, Stroke, forma
 pub use canvas::{DockAnchor, ToolMode};
 use events::__DeskEventArgs;
 pub use items::{
-    AttachmentChipItem, ChatItem, DiffLineItem, DrawerTab, EffortLevel, FileEntry, FileLineItem, PatchItem,
-    QueuedMessage, QueuedMessageItem, RailSide, RecordedFrame, RecordedSequence, RecordingSession, StageLens,
-    StageMenuItem, ThinkingDot, ToolCallItem, WorkerItem, WorkerStepItem,
+    ArchivedProjectItem, AttachmentChipItem, ChatItem, DiffLineItem, DrawerTab, EffortLevel, FileEntry, FileLineItem,
+    PatchItem, ProjectSidebarItem, ProjectSubtabItem, QueuedMessage, QueuedMessageItem, RailSide, RecordedFrame,
+    RecordedSequence, RecordingSession, StageLens, ThinkingDot, ToolCallItem, WorkerItem, WorkerStepItem,
 };
 pub use live::{
     DeskAppend, DeskArtifactRead, DeskHead, DeskLink, DeskQuery, DeskStageMedia, DeskToolCall, DeskWindowClose,
@@ -90,10 +90,12 @@ pub struct Desk {
     pub ui: Screen,
     pub theme: WorkbenchTheme,
     pub rail_side: RailSide,
-    pub stage_menu_open: bool,
+    pub projects_sidebar_open: bool,
+    pub(crate) expanded_projects: Vec<Str>,
+    pub archived_stages: Vec<Str>,
+    pub(crate) archived_section_open: bool,
     pub prefs_menu_open: bool,
     pub(crate) effort_menu_open: bool,
-    pub(crate) add_project_menu_open: bool,
     pub queue_open: bool,
     pub drawer_tab: DrawerTab,
     pub drawer_expanded: bool,
@@ -185,10 +187,15 @@ impl Desk {
     pub const fn active_lens(&self) -> StageLens {
         self.active_lens
     }
-    /// Whether the anchored Stage Selector dropdown is open.
+    /// Whether the docked left Projects Sidebar is open.
     #[must_use]
-    pub const fn stage_menu_open(&self) -> bool {
-        self.stage_menu_open
+    pub fn projects_sidebar_open(&self) -> bool {
+        self.projects_sidebar_open && self.state.visibility() == Visibility::Open
+    }
+    /// Stage ids currently archived in the left Projects Sidebar.
+    #[must_use]
+    pub fn archived_stages(&self) -> &[Str] {
+        &self.archived_stages
     }
     /// Whether the Workspace Preferences popover (`Theme` + `Dock Side`) is open.
     #[must_use]
@@ -198,7 +205,7 @@ impl Desk {
     /// Whether any click-outside-dismissable popover is open.
     #[must_use]
     pub const fn any_popover_open(&self) -> bool {
-        self.stage_menu_open || self.prefs_menu_open || self.effort_menu_open || self.add_project_menu_open
+        self.prefs_menu_open || self.effort_menu_open
     }
     /// Whether the horizontally expanded Worker & Patch Queue side pane is open.
     #[must_use]
@@ -317,10 +324,12 @@ impl Desk {
             ui,
             theme,
             rail_side: RailSide::default(),
-            stage_menu_open: false,
+            projects_sidebar_open: false,
+            expanded_projects: vec![Str::from_static("pong")],
+            archived_stages: Vec::new(),
+            archived_section_open: false,
             prefs_menu_open: false,
             effort_menu_open: false,
-            add_project_menu_open: false,
             queue_open: false,
             drawer_tab: DrawerTab::Queue,
             drawer_expanded: false,
@@ -616,10 +625,17 @@ impl Upgrades for Desk {
             ui: old.form.ui?.ok_or_else(|| TakeOverError::missing("ui"))?,
             theme: old.form.theme.ok().flatten().unwrap_or_default(),
             rail_side: old.form.rail_side.ok().flatten().unwrap_or_default(),
-            stage_menu_open: old.form.stage_menu_open.ok().flatten().unwrap_or(false),
+            projects_sidebar_open: old.form.projects_sidebar_open.ok().flatten().unwrap_or(false),
+            expanded_projects: old
+                .form
+                .expanded_projects
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| vec![Str::from_static("pong")]),
+            archived_stages: old.form.archived_stages.ok().flatten().unwrap_or_default(),
+            archived_section_open: old.form.archived_section_open.ok().flatten().unwrap_or(false),
             prefs_menu_open: old.form.prefs_menu_open.ok().flatten().unwrap_or(false),
             effort_menu_open: false,
-            add_project_menu_open: false,
             queue_open: old.form.queue_open.ok().flatten().unwrap_or(false),
             drawer_tab: old.form.drawer_tab.ok().flatten().unwrap_or_default(),
             drawer_expanded: old.form.drawer_expanded.ok().flatten().unwrap_or(false),

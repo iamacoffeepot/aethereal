@@ -737,7 +737,7 @@ fn studio_v5_decluttered_header_single_row_deck_and_flush_composer() -> Result<(
         (912.0, TITLEBAR_HEIGHT_PIXELS, 1280.0, 720.0)
     );
 
-    // Unified 36px Studio Titlebar holds HeroStamp, StagePickerBtn, QueueBtn, PrefsBtn, CollapseBtn, and OS window controls.
+    // Unified 36px Studio Titlebar holds HeroStamp, ProjectsSidebarBtn, QueueBtn, PrefsBtn, CollapseBtn, and OS window controls.
     let queue = initial.ui.laid(&DeskNode::QueueBtn.path()).expect("queue_btn laid out");
     let prefs = initial.ui.laid(&DeskNode::PrefsBtn.path()).expect("prefs_btn laid out");
     let collapse = initial.ui.laid(&DeskNode::CollapseBtn.path()).expect("collapse_btn laid out");
@@ -747,7 +747,7 @@ fn studio_v5_decluttered_header_single_row_deck_and_flush_composer() -> Result<(
     assert!(collapse.rect.max.x <= win_close.rect.min.x, "Studio tools precede window controls");
     for ctrl in [
         DeskNode::HeroStamp,
-        DeskNode::StagePickerBtn,
+        DeskNode::ProjectsSidebarBtn,
         DeskNode::QueueBtn,
         DeskNode::PrefsBtn,
         DeskNode::CollapseBtn,
@@ -1133,55 +1133,69 @@ fn dock_side_left_flip_and_queue_collapse_updates_stage_well_rect() -> Result<()
 }
 
 #[test]
-fn stage_dropdown_left_aligned_and_click_outside_dismissal() -> Result<(), Unheard> {
+fn projects_sidebar_pushes_stage_and_supports_archiving() -> Result<(), Unheard> {
+    use aethereal_bloomery_desk::styles::PROJECTS_SIDEBAR_WIDTH_PIXELS;
+    use aethereal_bloomery_stage::StageRect;
     use aethereal_ui::ItemKey;
 
     let mut harness = program()?;
     report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
 
-    // Open Stage Dropdown and verify every label (Void, Pong, Particle Sandbox, New Stage)
-    // shares the exact same left-aligned X axis!
-    click(&mut harness, &DeskNode::StagePickerBtn.path())?;
+    // Collapsed by default: zero left offset and full stage well width.
+    let closed = harness.state(desk)?;
+    assert!(!closed.projects_sidebar_open());
+    assert_eq!(closed.projects_sidebar_width_pixels(), 0.0);
+    assert_eq!(closed.computed_stage_rect(), Some(StageRect { x: 0.0, y: 68.0, width: 912.0, height: 652.0 }));
+
+    // Opening the left Projects Sidebar pushes BOTH the workspace tab strip and the Stage Well right by 196px.
+    click(&mut harness, &DeskNode::ProjectsSidebarBtn.path())?;
     run(&mut harness, 2);
     let opened = harness.state(desk)?;
-    assert!(opened.stage_menu_open());
-    let dropdown = opened.ui.laid(&DeskNode::StageDropdown.path()).expect("stage dropdown laid out");
-    assert!(dropdown.rect.height() < 280.0, "stage dropdown tightly hugs its rows: {:?}", dropdown.rect);
-
-    let void_label = opened
-        .ui
-        .laid(&DeskNode::StageItemVoid.path().child(Segment::Place(0)).child(Segment::Place(1)))
-        .expect("Void dropdown label laid out");
-    let pong_label = opened
-        .ui
-        .laid(
-            &DeskNode::StageDropdownList
-                .path()
-                .child(Segment::Item(ItemKey::new(0)))
-                .child(Segment::Place(0))
-                .child(Segment::Place(0))
-                .child(Segment::Place(1)),
-        )
-        .expect("Pong dropdown label laid out");
-    let new_stage_label = opened
-        .ui
-        .laid(&DeskNode::NewStageBtn.path().child(Segment::Place(0)).child(Segment::Place(1)))
-        .expect("New Stage label laid out");
-    assert!(
-        (void_label.rect.min.x - pong_label.rect.min.x).abs() <= 0.5
-            && (void_label.rect.min.x - new_stage_label.rect.min.x).abs() <= 0.5,
-        "all Stage Dropdown labels must align along one exact vertical X axis: void={:?}, pong={:?}, new={:?}",
-        void_label.rect,
-        pong_label.rect,
-        new_stage_label.rect
+    assert!(opened.projects_sidebar_open());
+    let sidebar = opened.ui.laid(&DeskNode::ProjectsSidebar.path()).expect("ProjectsSidebar laid out");
+    assert_eq!(sidebar.rect.min.x, 0.0);
+    assert_eq!(sidebar.rect.width(), PROJECTS_SIDEBAR_WIDTH_PIXELS);
+    let lens_strip = opened.ui.laid(&DeskNode::StageLensStrip.path()).expect("StageLensStrip laid out");
+    assert_eq!(lens_strip.rect.min.x, PROJECTS_SIDEBAR_WIDTH_PIXELS);
+    assert_eq!(
+        opened.computed_stage_rect(),
+        Some(StageRect {
+            x: PROJECTS_SIDEBAR_WIDTH_PIXELS,
+            y: 68.0,
+            width: 912.0 - PROJECTS_SIDEBAR_WIDTH_PIXELS,
+            height: 652.0,
+        })
     );
 
-    // Click-outside dismissal closes dropdown cleanly.
-    let dismiss_path = DeskNode::ClickDismiss.path();
-    let dismiss_entry = opened.ui.hit_entry(&dismiss_path).expect("ClickDismiss mounted");
-    click_at(&mut harness, dismiss_entry, 240.0, 320.0)?;
-    assert!(!harness.state(desk)?.stage_menu_open(), "clicking outside closes dropdown");
+    // Archive Particle Sandbox (index 1), expand Archived (1), and restore it cleanly.
+    let archive_sandbox = DeskNode::ProjectsSidebarList
+        .path()
+        .child(Segment::Item(ItemKey::new(1)))
+        .child(Segment::Place(0))
+        .child(Segment::Place(2))
+        .child(Segment::Place(0));
+    click(&mut harness, &archive_sandbox)?;
+    run(&mut harness, 2);
+    assert_eq!(harness.state(desk)?.archived_stages().len(), 1);
+    assert_eq!(harness.state(desk)?.archived_stages()[0].as_str(), "sandbox");
+
+    click(&mut harness, &DeskNode::ProjectsArchivedToggle.path())?;
+    run(&mut harness, 2);
+    let restore_sandbox =
+        DeskNode::ProjectsArchivedList.path().child(Segment::Item(ItemKey::new(1))).child(Segment::Place(2));
+    click(&mut harness, &restore_sandbox)?;
+    run(&mut harness, 2);
+    assert!(harness.state(desk)?.archived_stages().is_empty(), "restored sandbox from archived list");
+
+    // Closing Projects Sidebar restores the Stage Well to x = 0.
+    click(&mut harness, &DeskNode::ProjectsSidebarBtn.path())?;
+    run(&mut harness, 2);
+    assert!(!harness.state(desk)?.projects_sidebar_open());
+    assert_eq!(
+        harness.state(desk)?.computed_stage_rect(),
+        Some(StageRect { x: 0.0, y: 68.0, width: 912.0, height: 652.0 })
+    );
 
     Ok(())
 }
@@ -1197,10 +1211,8 @@ fn void_top_right_capsule_restored_gripper_and_transparent_blank_stage() -> Resu
     report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
 
-    // Switch to Void -> pure centered/draggable card with restored GripHandle + unified top-right capsule!
-    click(&mut harness, &DeskNode::StagePickerBtn.path())?;
-    run(&mut harness, 2);
-    click(&mut harness, &DeskNode::StageItemVoid.path())?;
+    // Switch to Void via the titlebar Blossom Home button -> pure centered/draggable card with GripHandle!
+    click(&mut harness, &DeskNode::BrandHomeBtn.path())?;
     run(&mut harness, 2);
     let void_state = harness.state(desk)?;
     assert_eq!(void_state.stage_hub().active_stage, None);
@@ -1244,11 +1256,21 @@ fn void_top_right_capsule_restored_gripper_and_transparent_blank_stage() -> Resu
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.anchor(), DockAnchor::BottomLeft, "Void card snapped to BottomLeft via GripHandle");
 
-    // Open Stage Dropdown from unified Studio Titlebar and create blank `Stage 1`.
-    click(&mut harness, &DeskNode::StagePickerBtn.path())?;
+    // Open left Projects Sidebar on Void: BottomLeft Void card shifts clear of the 196px sidebar with zero slicing!
+    click(&mut harness, &DeskNode::ProjectsSidebarBtn.path())?;
     run(&mut harness, 2);
-    assert!(harness.state(desk)?.stage_menu_open());
-    click(&mut harness, &DeskNode::NewStageBtn.path())?;
+    let void_with_sidebar = harness.state(desk)?;
+    assert!(void_with_sidebar.projects_sidebar_open());
+    let sidebar =
+        void_with_sidebar.ui.laid(&DeskNode::ProjectsSidebar.path()).expect("ProjectsSidebar laid out on Void");
+    let shifted_card = void_with_sidebar.ui.laid(&DeskNode::Card.path()).expect("Void card laid out beside sidebar");
+    assert!(
+        shifted_card.rect.min.x >= sidebar.rect.max.x,
+        "BottomLeft Void card must clear open ProjectsSidebar: card={:?} sidebar={:?}",
+        shifted_card.rect,
+        sidebar.rect,
+    );
+    click(&mut harness, &DeskNode::ProjectsNewBtn.path())?;
     run(&mut harness, 3);
 
     let blank_state = harness.state(desk)?;
@@ -1256,13 +1278,27 @@ fn void_top_right_capsule_restored_gripper_and_transparent_blank_stage() -> Resu
     assert_eq!(blank_state.active_stage_title(), "Stage 1");
     assert!(blank_state.active_stage_is_blank());
     assert!(blank_state.ui.laid(&DeskNode::PauseBtn.path()).is_none(), "no transport pause on blank stage");
-    let canvas =
+    // While Projects Sidebar is open, blank stage canvas is pushed cleanly right by 196px.
+    let pushed_canvas =
         blank_state.ui.laid(&DeskNode::BlankStageCanvas.path()).expect("transparent blank stage well laid out");
+    assert_eq!(
+        (pushed_canvas.rect.min.x, pushed_canvas.rect.min.y, pushed_canvas.rect.width(), pushed_canvas.rect.height()),
+        (196.0, 68.0, 716.0, 652.0)
+    );
+    // Closing Projects Sidebar expands blank stage well back to x = 0.
+    click(&mut harness, &DeskNode::ProjectsSidebarBtn.path())?;
+    run(&mut harness, 2);
+    let full_blank_state = harness.state(desk)?;
+    let canvas =
+        full_blank_state.ui.laid(&DeskNode::BlankStageCanvas.path()).expect("transparent blank stage well laid out");
     assert_eq!(
         (canvas.rect.min.x, canvas.rect.min.y, canvas.rect.width(), canvas.rect.height()),
         (0.0, 68.0, 912.0, 652.0)
     );
-    assert_eq!(blank_state.computed_stage_rect(), Some(StageRect { x: 0.0, y: 68.0, width: 912.0, height: 652.0 }));
+    assert_eq!(
+        full_blank_state.computed_stage_rect(),
+        Some(StageRect { x: 0.0, y: 68.0, width: 912.0, height: 652.0 })
+    );
 
     // Lightweight `/rename <name>` command renames the active stage cleanly.
     type_text(&mut harness, "/rename Neon Arena")?;
@@ -1440,7 +1476,7 @@ fn per_note_markup_chips_hover_preview_and_individual_dismissal() -> Result<(), 
         .path()
         .child(Segment::Item(ItemKey::new(first_chip_id)))
         .child(Segment::Place(0))
-        .child(Segment::Place(2));
+        .child(Segment::Place(3));
     click(&mut harness, &remove_first)?;
     run(&mut harness, 2);
 
@@ -1510,8 +1546,10 @@ fn interactive_step_recording_accumulates_steps_and_annotations_into_rec_chip() 
     let chips = stopped.attachment_chips();
     let rec_chip =
         chips.iter().find(|chip| chip.label.as_str() == "Rec 4f").cloned().expect("Rec 4f chip attached to composer");
+    assert!(rec_chip.has_dot && !rec_chip.show_icon, "Rec chip uses crimson dot instead of X-ray icon: {rec_chip:?}");
     assert!(rec_chip.detail.as_str().contains("T:2..T:7"), "Rec chip hover preview shows tick span: {rec_chip:?}");
     let pen_chip = chips.iter().find(|chip| chip.label.as_str() == "Pen 1").expect("Pen 1 chip attached");
+    assert!(pen_chip.has_dot && pen_chip.show_icon, "Pen chip carries ink colour dot and pen icon: {pen_chip:?}");
     assert!(
         pen_chip.title.as_str().contains("Sakura Rose") && pen_chip.detail.as_str().contains("pts"),
         "Pen chip hover preview shows ink and point count: {pen_chip:?}"
@@ -1539,12 +1577,13 @@ fn interactive_step_recording_accumulates_steps_and_annotations_into_rec_chip() 
     assert_eq!(snap.recorded_sequences().len(), 1);
     let snap_chip = snap.attachment_chips()[0].clone();
     assert_eq!(snap_chip.label.as_str(), "Rec 1f");
+    assert!(snap_chip.detail.as_str().contains("1 frame ·"), "Rec 1f uses singular grammar: {snap_chip:?}");
     assert_ne!(snap_chip.id, rec_chip.id);
     let remove_snap = DeskNode::MarkupChips
         .path()
         .child(Segment::Item(ItemKey::new(snap_chip.id)))
         .child(Segment::Place(0))
-        .child(Segment::Place(2));
+        .child(Segment::Place(3));
     click(&mut harness, &remove_snap)?;
     run(&mut harness, 2);
     assert!(harness.state(desk)?.recorded_sequences().is_empty());
@@ -1569,22 +1608,22 @@ fn active_stage_xray_never_reports_void_waves_on_pong_sandbox_or_blank() -> Resu
 
     click(&mut harness, &DeskNode::InspectBtn.path())?;
     run(&mut harness, 2);
-    click(&mut harness, &DeskNode::StagePickerBtn.path())?;
+    click(&mut harness, &DeskNode::ProjectsSidebarBtn.path())?;
     run(&mut harness, 2);
-    let sandbox_row = DeskNode::StageDropdownList.path().child(Segment::Item(ItemKey::new(1))).child(Segment::Place(0));
+    let sandbox_row = DeskNode::ProjectsSidebarList
+        .path()
+        .child(Segment::Item(ItemKey::new(1)))
+        .child(Segment::Place(0))
+        .child(Segment::Place(1));
     click(&mut harness, &sandbox_row)?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.inspect_stage_id().as_str(), "sandbox");
 
-    click(&mut harness, &DeskNode::StagePickerBtn.path())?;
-    run(&mut harness, 2);
-    click(&mut harness, &DeskNode::NewStageBtn.path())?;
+    click(&mut harness, &DeskNode::ProjectsNewBtn.path())?;
     run(&mut harness, 3);
     assert_eq!(harness.state(desk)?.inspect_stage_id().as_str(), "stage-1");
 
-    click(&mut harness, &DeskNode::StagePickerBtn.path())?;
-    run(&mut harness, 2);
-    click(&mut harness, &DeskNode::StageItemVoid.path())?;
+    click(&mut harness, &DeskNode::BrandHomeBtn.path())?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.inspect_stage_id().as_str(), "void");
 
@@ -1939,12 +1978,16 @@ fn review_round2_void_drawer_height_minimize_restore_brand_home_and_syntax() -> 
         harness.state(desk)?.ui.laid(&DeskNode::QueueDrawer.path()).expect("Void floating drawer laid out");
     assert!(void_drawer.rect.height() >= 200.0, "Void drawer must not collapse to a 22px stub: {:?}", void_drawer.rect);
 
-    // 4. Titlebar `+` opens AddProjectDropdown listing closed/non-active projects.
-    click(&mut harness, &DeskNode::TitlebarNewStageBtn.path())?;
+    // 4. Titlebar sidebar button opens left ProjectsSidebar on Void with `+ New` project trigger.
+    click(&mut harness, &DeskNode::ProjectsSidebarBtn.path())?;
     run(&mut harness, 2);
     assert!(
-        harness.state(desk)?.ui.laid(&DeskNode::AddProjectDropdown.path()).is_some(),
-        "AddProjectDropdown laid out"
+        harness.state(desk)?.ui.laid(&DeskNode::ProjectsSidebar.path()).is_some(),
+        "ProjectsSidebar laid out on Void"
+    );
+    assert!(
+        harness.state(desk)?.ui.laid(&DeskNode::ProjectsNewBtn.path()).is_some(),
+        "ProjectsNewBtn laid out inside ProjectsSidebar"
     );
 
     // 5. Syntax highlighter tokenizes Rust, TOML, JSON, and Markdown into multiple styled runs.

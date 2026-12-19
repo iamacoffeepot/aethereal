@@ -140,16 +140,34 @@ pub struct DiffLineItem {
     pub kind: DiffLineKind,
 }
 
-/// View projection for one selectable stage row inside the compact auto-sized Stage Selector dropdown.
+/// View projection for one nested workspace row underneath an expanded project in the left Projects Sidebar.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StageMenuItem {
+pub struct ProjectSubtabItem {
+    pub key: u64,
+    pub label: Str,
+    pub active: bool,
+}
+
+/// View projection for one active project row inside the left Projects Sidebar.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProjectSidebarItem {
     pub index: u64,
     pub id: Str,
     pub title: Str,
     pub active: bool,
-    pub has_activity: bool,
+    pub expanded: bool,
+    pub dot_colour: Colour,
     pub meta: Str,
     pub has_meta: bool,
+    pub subtabs: Vec<ProjectSubtabItem>,
+}
+
+/// View projection for one archived project row inside the collapsible Archived footer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchivedProjectItem {
+    pub index: u64,
+    pub id: Str,
+    pub title: Str,
 }
 
 /// View projection for one stacked tool-call step row inside a Queue Pane worker card.
@@ -226,10 +244,13 @@ pub struct RecordedSequence {
 }
 
 /// One individual dismissible attachment chip displayed above the composer with rich hover preview details.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AttachmentChipItem {
     pub id: u64,
     pub icon: Icon,
+    pub show_icon: bool,
+    pub has_dot: bool,
+    pub dot_colour: Colour,
     pub label: Str,
     pub title: Str,
     pub detail: Str,
@@ -399,9 +420,9 @@ pub fn strip_token_from_draft(draft: &str, token: &str) -> String {
 pub const fn ink_name(ink: u8) -> &'static str {
     match ink {
         0 => "Sakura Rose",
-        1 => "Hanko Plum",
-        2 => "Garden Lichen",
-        _ => "Forge Amber",
+        1 => "Iris Violet",
+        2 => "Jade Mint",
+        _ => "Warm Gold",
     }
 }
 
@@ -409,7 +430,8 @@ pub const fn ink_name(ink: u8) -> &'static str {
 pub fn pin_chip_preview(held: &HeldPin) -> (Str, Str) {
     match &held.pin.target {
         PinTarget::Element(element) => {
-            let title = text!("{} · {}", element.key, element.screen.actor);
+            let raw_title = text!("{} · {}", element.key, element.screen.actor);
+            let title = clamp_chip_label(raw_title.as_str(), 44);
             let detail = element.detail.clone();
             (title, detail)
         }
@@ -465,8 +487,25 @@ pub fn recording_chip_preview(seq: &RecordedSequence) -> (Str, Str) {
     let last_tick = seq.frames.last().map_or(first_tick, |frame| frame.tick);
     let max_strokes = seq.frames.iter().map(|frame| frame.stroke_count).max().unwrap_or(0);
     let max_pins = seq.frames.iter().map(|frame| frame.pin_labels.len()).max().unwrap_or(0);
+    let frames_word = if count == 1 {
+        "frame"
+    } else {
+        "frames"
+    };
+    let strokes_word = if max_strokes == 1 {
+        "stroke"
+    } else {
+        "strokes"
+    };
+    let pins_word = if max_pins == 1 {
+        "pin"
+    } else {
+        "pins"
+    };
     let title = text!("Recording #{} · {}", seq.id, seq.stage);
-    let detail = text!("{count} frames · T:{first_tick}..T:{last_tick} · {max_strokes} strokes, {max_pins} pins");
+    let detail = text!(
+        "{count} {frames_word} · T:{first_tick}..T:{last_tick} · {max_strokes} {strokes_word}, {max_pins} {pins_word}"
+    );
     (title, detail)
 }
 
