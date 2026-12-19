@@ -152,8 +152,8 @@ pub use stage::{
     StandsAfter, Start, Stop, Tick, Unshared,
 };
 pub use stalls::{
-    DEFAULT_STALL_THRESHOLD_NANOS, MOST_STALL_CHAIN, MOST_STALL_OTHER, MOST_STALLS, RecentStalls, StallHop,
-    StallReport, StallSnapshot, StallTurn,
+    DEFAULT_STALL_COOLDOWN_NANOS, DEFAULT_STALL_THRESHOLD_NANOS, MOST_STALL_CHAIN, MOST_STALL_OTHER, MOST_STALLS,
+    RecentStalls, StallHop, StallReport, StallSnapshot, StallTurn,
 };
 pub use stats::{Against, Backlog, EngineStats, Figures, GuestMemory, LARGEST, Process};
 pub use stream::{

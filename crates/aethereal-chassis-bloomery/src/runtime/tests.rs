@@ -774,7 +774,8 @@ mod booting {
         let bundle = batch.stage(&Blob(wasm.to_vec()))?;
         let recent_in = batch.stage(&ReadRecent { since: None, level: None, contains: None, most: Some(5) })?;
         let stats_in = batch.stage(&ReadEngineStats { most: Some(4) })?;
-        let stalls_in = batch.stage(&ReadRecentStalls { most: Some(4), min_millis: None })?;
+        let stalls_in =
+            batch.stage(&ReadRecentStalls { order: None, detail: None, most: Some(4), min_millis: None })?;
         let capture_in = batch.stage(&capture_input)?;
         batch.event(&Requested::for_program::<ReadRecentProgram>(bundle, recent_in), Cause::Seed)?;
         batch.event(&Requested::for_program::<EngineStatsProgram>(bundle, stats_in), Cause::Seed)?;

@@ -16,6 +16,9 @@ pub const MOST_STALL_OTHER: usize = 4;
 /// Default threshold above which a turn or step freezes a causal stall snapshot: 50 milliseconds.
 pub const DEFAULT_STALL_THRESHOLD_NANOS: u64 = 50_000_000;
 
+/// Default cooldown between frozen stall snapshots unless a strictly worse stall occurs: 1 second.
+pub const DEFAULT_STALL_COOLDOWN_NANOS: u64 = 1_000_000_000;
+
 /// What a turn reads of the engine's recent stalls, as they stood when the step began.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.actor.recent_stalls")]
@@ -26,18 +29,25 @@ pub enum RecentStalls {
     Read(StallReport),
 }
 
-/// Summary of the engine's causal flight recorder and its recently frozen stall snapshots.
+/// Summary of the engine's causal flight recorder and its frozen recent and lifetime-worst stall snapshots.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.actor.stall_report")]
 pub struct StallReport {
     /// Stall trigger threshold in nanoseconds.
     pub threshold_nanos: u64,
+    /// Cooldown between frozen snapshots in nanoseconds unless a strictly worse stall occurs.
+    pub cooldown_nanos: u64,
     /// Total turns recorded into the flight ring since engine boot.
     pub recorded_turns: u64,
-    /// Total stalled steps observed since boot, including older ones evicted past [`MOST_STALLS`].
+    /// Total stalled steps observed since boot, including those skipped by cooldown or evicted past [`MOST_STALLS`].
     pub total_stalls: u64,
+    /// Total stalled steps that actually froze a snapshot since boot.
+    pub frozen_stalls: u64,
     /// Frozen snapshots of the most recent stalled steps, newest first, at most [`MOST_STALLS`].
     pub stalls: Vec<StallSnapshot>,
+    /// Frozen snapshots of the slowest stalled steps over the engine's lifetime, slowest first, at most
+    /// [`MOST_STALLS`].
+    pub worst_stalls: Vec<StallSnapshot>,
 }
 
 /// Frozen diagnostic snapshot of one stalled step, with the grouped causal chain that led into its slowest turn.

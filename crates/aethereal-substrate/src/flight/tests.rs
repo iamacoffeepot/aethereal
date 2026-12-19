@@ -186,6 +186,7 @@ fn long_causal_chain_keeps_head_and_tail_and_counts_omitted() {
 fn stalls_ring_keeps_newest_most_stalls_and_counts_total() {
     let mut recorder = FlightRecorder::new();
     recorder.set_threshold_nanos(1_000_000);
+    recorder.set_cooldown_nanos(0);
     let table = table();
 
     let total = MOST_STALLS + 3;
@@ -198,7 +199,84 @@ fn stalls_ring_keeps_newest_most_stalls_and_counts_total() {
 
     let report = recorder.report();
     assert_eq!(report.total_stalls, total as u64);
+    assert_eq!(report.frozen_stalls, total as u64);
     assert_eq!(report.stalls.len(), MOST_STALLS);
     assert_eq!(report.stalls[0].step, total as u64);
     assert_eq!(report.stalls[MOST_STALLS - 1].step, 4);
+}
+
+#[test]
+fn worst_stalls_retains_large_spike_after_many_small_stalls() {
+    let mut recorder = FlightRecorder::new();
+    recorder.set_threshold_nanos(50_000_000);
+    recorder.set_cooldown_nanos(0);
+    let table = table();
+
+    let mut batch = vec![record(2, 1, 1, 1, 0, 2_400_000_000)];
+    recorder.stage(&mut batch, 1);
+    recorder.finish_step(1, Time::from_nanos(1_000_000_000), &table);
+
+    for step in 2..=(MOST_STALLS as u64 + 6) {
+        batch.push(record(2, 1, 1, step, 0, 60_000_000 + step * 100_000));
+        recorder.stage(&mut batch, step);
+        recorder.finish_step(step, Time::from_nanos(step * 1_000_000_000), &table);
+    }
+
+    let report = recorder.report();
+    assert!(report.stalls.iter().all(|stall| stall.step != 1), "small stalls evicted step 1 from recent");
+    assert_eq!(report.worst_stalls.len(), MOST_STALLS);
+    assert_eq!(report.worst_stalls[0].step, 1);
+    assert_eq!(report.worst_stalls[0].hot_turn.duration_nanos, 2_400_000_000);
+}
+
+#[test]
+fn cooldown_suppresses_equal_stalls_but_freezes_strictly_worse_spike() {
+    let mut recorder = FlightRecorder::new();
+    recorder.set_threshold_nanos(50_000_000);
+    recorder.set_cooldown_nanos(1_000_000_000);
+    let table = table();
+
+    let mut batch = vec![record(2, 1, 1, 1, 0, 60_000_000)];
+    recorder.stage(&mut batch, 1);
+    recorder.finish_step(1, Time::from_nanos(100_000_000), &table);
+
+    batch.push(record(2, 1, 1, 2, 0, 60_000_000));
+    recorder.stage(&mut batch, 2);
+    recorder.finish_step(2, Time::from_nanos(200_000_000), &table);
+
+    batch.push(record(2, 1, 1, 3, 0, 250_000_000));
+    recorder.stage(&mut batch, 3);
+    recorder.finish_step(3, Time::from_nanos(300_000_000), &table);
+
+    batch.push(record(2, 1, 1, 4, 0, 65_000_000));
+    recorder.stage(&mut batch, 4);
+    recorder.finish_step(4, Time::from_nanos(1_400_000_000), &table);
+
+    let report = recorder.report();
+    assert_eq!(report.total_stalls, 4);
+    assert_eq!(report.frozen_stalls, 3);
+    let steps: Vec<u64> = report.stalls.iter().map(|stall| stall.step).collect();
+    assert_eq!(steps, vec![4, 3, 1]);
+}
+
+#[test]
+fn freeze_limit_caps_total_frozen_stalls_over_lifetime() {
+    let mut recorder = FlightRecorder::new();
+    recorder.set_threshold_nanos(50_000_000);
+    recorder.set_cooldown_nanos(0);
+    recorder.set_freeze_limit(Some(2));
+    let table = table();
+
+    let mut batch = Vec::new();
+    for step in 1..=5_u64 {
+        batch.push(record(2, 1, 1, step, 0, 80_000_000 + step * 1_000_000));
+        recorder.stage(&mut batch, step);
+        recorder.finish_step(step, Time::from_nanos(step * 1_000_000_000), &table);
+    }
+
+    let report = recorder.report();
+    assert_eq!(report.total_stalls, 5);
+    assert_eq!(report.frozen_stalls, 2);
+    assert_eq!(report.stalls.len(), 2);
+    assert_eq!(report.worst_stalls.len(), 2);
 }

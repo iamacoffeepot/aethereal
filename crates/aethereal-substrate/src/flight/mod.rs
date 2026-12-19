@@ -11,8 +11,8 @@ mod tests;
 
 use crate::ActorTable;
 use aethereal_actor::{
-    ActorName, DEFAULT_STALL_THRESHOLD_NANOS, MOST_STALL_CHAIN, MOST_STALL_OTHER, MOST_STALLS, MailId, StallHop,
-    StallReport, StallSnapshot, StallTurn, Table, Time,
+    ActorName, DEFAULT_STALL_COOLDOWN_NANOS, DEFAULT_STALL_THRESHOLD_NANOS, MOST_STALL_CHAIN, MOST_STALL_OTHER,
+    MOST_STALLS, MailId, StallHop, StallReport, StallSnapshot, StallTurn, Table, Time,
 };
 use aethereal_data::{ActorId, KindId, Str, text};
 use std::collections::VecDeque;
@@ -62,15 +62,28 @@ pub struct TurnRecord {
     pub fused: bool,
 }
 
-/// Engine-owned flight recorder: fixed circular ring of recent turns plus frozen snapshots of stalled steps.
+/// Timestamp and severity of the most recently frozen stall, used to apply freeze cooldown.
+#[derive(Clone, Copy)]
+struct LastFreeze {
+    time_nanos: u64,
+    severity_nanos: u64,
+}
+
+/// Engine-owned flight recorder: fixed circular ring of recent turns plus fixed recent and lifetime-worst stall
+/// buckets.
 pub struct FlightRecorder {
     ring: Vec<TurnRecord>,
     cursor: usize,
     recorded_turns: u64,
     pending: Vec<TurnRecord>,
     threshold_nanos: u64,
+    cooldown_nanos: u64,
+    freeze_limit: Option<u64>,
+    last_freeze: Option<LastFreeze>,
     total_stalls: u64,
+    frozen_stalls: u64,
     stalls: VecDeque<StallSnapshot>,
+    worst_stalls: Vec<StallSnapshot>,
 }
 
 /// Intermediate numeric accumulator while collapsing same-step burst turns into a [`StallHop`].
@@ -90,7 +103,7 @@ struct GroupedHop {
 }
 
 impl FlightRecorder {
-    /// Empty flight recorder using [`DEFAULT_STALL_THRESHOLD_NANOS`].
+    /// Empty flight recorder using [`DEFAULT_STALL_THRESHOLD_NANOS`] and [`DEFAULT_STALL_COOLDOWN_NANOS`].
     pub fn new() -> Self {
         Self {
             ring: Vec::with_capacity(FLIGHT_RING_CAPACITY),
@@ -98,14 +111,29 @@ impl FlightRecorder {
             recorded_turns: 0,
             pending: Vec::new(),
             threshold_nanos: DEFAULT_STALL_THRESHOLD_NANOS,
+            cooldown_nanos: DEFAULT_STALL_COOLDOWN_NANOS,
+            freeze_limit: None,
+            last_freeze: None,
             total_stalls: 0,
+            frozen_stalls: 0,
             stalls: VecDeque::with_capacity(MOST_STALLS),
+            worst_stalls: Vec::with_capacity(MOST_STALLS),
         }
     }
 
     /// Sets the stall trigger threshold in nanoseconds.
     pub const fn set_threshold_nanos(&mut self, threshold_nanos: u64) {
         self.threshold_nanos = threshold_nanos;
+    }
+
+    /// Sets the freeze cooldown in nanoseconds; within cooldown, only a strictly worse stall freezes a snapshot.
+    pub const fn set_cooldown_nanos(&mut self, cooldown_nanos: u64) {
+        self.cooldown_nanos = cooldown_nanos;
+    }
+
+    /// Sets an optional lifetime cap on the total number of stall snapshots frozen (`None` for unlimited).
+    pub const fn set_freeze_limit(&mut self, limit: Option<u64>) {
+        self.freeze_limit = limit;
     }
 
     /// Stages one worker's recorded turns from `step`, emptying `batch` while keeping its capacity for reuse.
@@ -140,23 +168,63 @@ impl FlightRecorder {
         let stalled = hot_nanos >= self.threshold_nanos || step_nanos >= self.threshold_nanos;
         if stalled {
             self.total_stalls += 1;
-            let snapshot = self.freeze(step, now, step_nanos, hot_index, table);
-            if self.stalls.len() == MOST_STALLS {
-                self.stalls.pop_back();
+            let severity_nanos = step_nanos.max(hot_nanos);
+            if self.should_freeze(now, severity_nanos) {
+                self.frozen_stalls += 1;
+                self.last_freeze = Some(LastFreeze { time_nanos: now.nanos(), severity_nanos });
+                let snapshot = self.freeze(step, now, step_nanos, hot_index, table);
+                self.record_worst(&snapshot);
+                if self.stalls.len() == MOST_STALLS {
+                    self.stalls.pop_back();
+                }
+                self.stalls.push_front(snapshot);
             }
-            self.stalls.push_front(snapshot);
         }
         self.pending.clear();
     }
 
-    /// Returns a snapshot report of the flight recorder state and recently frozen stalls (newest first).
+    /// Returns whether a stalled step at `now` with `severity_nanos` should freeze a snapshot under the lifetime cap
+    /// and freeze cooldown.
+    fn should_freeze(&self, now: Time, severity_nanos: u64) -> bool {
+        if self.freeze_limit.is_some_and(|limit| self.frozen_stalls >= limit) {
+            return false;
+        }
+        let Some(last) = self.last_freeze else {
+            return true;
+        };
+        if self.cooldown_nanos == 0 {
+            return true;
+        }
+        let elapsed = now.nanos().saturating_sub(last.time_nanos);
+
+        elapsed >= self.cooldown_nanos || severity_nanos > last.severity_nanos
+    }
+
+    /// Keeps `snapshot` in the fixed lifetime-worst bucket when it beats the smallest kept worst stall.
+    fn record_worst(&mut self, snapshot: &StallSnapshot) {
+        let severity = snapshot_severity(snapshot);
+        let fits = self.worst_stalls.len() < MOST_STALLS
+            || self.worst_stalls.last().is_some_and(|tail| severity > snapshot_severity(tail));
+        if !fits {
+            return;
+        }
+        self.worst_stalls.push(snapshot.clone());
+        self.worst_stalls
+            .sort_by(|a, b| snapshot_severity(b).cmp(&snapshot_severity(a)).then_with(|| b.step.cmp(&a.step)));
+        self.worst_stalls.truncate(MOST_STALLS);
+    }
+
+    /// Returns a snapshot report of the flight recorder state, recent stalls, and lifetime-worst stalls.
     #[must_use]
     pub fn report(&self) -> StallReport {
         StallReport {
             threshold_nanos: self.threshold_nanos,
+            cooldown_nanos: self.cooldown_nanos,
             recorded_turns: self.recorded_turns,
             total_stalls: self.total_stalls,
+            frozen_stalls: self.frozen_stalls,
             stalls: self.stalls.iter().cloned().collect(),
+            worst_stalls: self.worst_stalls.clone(),
         }
     }
 
@@ -336,6 +404,15 @@ fn resolve_hop(hop: &GroupedHop, table: &ActorTable) -> StallHop {
         payload_bytes: hop.payload_bytes,
         sent_count: hop.sent_count,
         fused: hop.fused,
+    }
+}
+
+/// Ranking duration of a frozen stall snapshot: the larger of its total step time and slowest single turn.
+const fn snapshot_severity(snapshot: &StallSnapshot) -> u64 {
+    if snapshot.step_nanos >= snapshot.hot_turn.duration_nanos {
+        snapshot.step_nanos
+    } else {
+        snapshot.hot_turn.duration_nanos
     }
 }
 

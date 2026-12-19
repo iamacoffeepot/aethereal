@@ -2,14 +2,17 @@
 
 use super::logs::spoken_name;
 use crate::{Call, Called, Tool, ToolSheet, ToolSpec, Tooling};
-use crate::{DEFAULT_STALLS, ReadRecentStalls, RecentStallsReport, StallEntry, StallHopEntry, StallTurnEntry};
+use crate::{
+    DEFAULT_STALLS, ReadRecentStalls, RecentStallsReport, StallDetail, StallEntry, StallHopEntry, StallOrder,
+    StallTurnEntry,
+};
 use aethereal_actor::{
     ActorRef, Anywhere, Fault, MOST_STALLS, ProtocolRef, RecentStalls, StallHop, StallReport, StallSnapshot, StallTurn,
     Turn, actor,
 };
 use aethereal_data::{Budget, Plain, from_bytes, text, to_bytes};
 
-/// The most bytes reading an input may take. It holds two optional numbers.
+/// The most bytes reading an input may take. It holds optional filter/order/detail flags.
 const INPUT_BYTES: usize = 1024;
 
 /// Nanoseconds per millisecond for converting between wire units.
@@ -52,8 +55,20 @@ impl StallHopEntry {
 }
 
 impl StallEntry {
-    /// `snapshot` as the agent reads it.
-    fn of(snapshot: StallSnapshot) -> Self {
+    /// `snapshot` as the agent reads it at `detail`.
+    fn of(snapshot: StallSnapshot, detail: StallDetail) -> Self {
+        let (causal_chain, chain_omitted, other_hot_turns) = match detail {
+            StallDetail::Summary => {
+                let hidden_hops = u32::try_from(snapshot.causal_chain.len()).unwrap_or(u32::MAX);
+                (Vec::new(), snapshot.chain_omitted.saturating_add(hidden_hops), Vec::new())
+            }
+            StallDetail::Full => (
+                snapshot.causal_chain.into_iter().map(StallHopEntry::of).collect(),
+                snapshot.chain_omitted,
+                snapshot.other_hot_turns.into_iter().map(StallTurnEntry::of).collect(),
+            ),
+        };
+
         Self {
             step: snapshot.step,
             time_millis: snapshot.time_nanos / NANOS_PER_MILLIS,
@@ -62,9 +77,9 @@ impl StallEntry {
             root_sender: spoken_name(&snapshot.root_sender),
             root_count: snapshot.root_count,
             hot_turn: StallTurnEntry::of(snapshot.hot_turn),
-            causal_chain: snapshot.causal_chain.into_iter().map(StallHopEntry::of).collect(),
-            chain_omitted: snapshot.chain_omitted,
-            other_hot_turns: snapshot.other_hot_turns.into_iter().map(StallTurnEntry::of).collect(),
+            causal_chain,
+            chain_omitted,
+            other_hot_turns,
             background_turns: snapshot.background_turns,
             background_nanos: snapshot.background_nanos,
         }
@@ -72,21 +87,25 @@ impl StallEntry {
 }
 
 impl RecentStallsReport {
-    /// `report` as the agent reads it, filtered by `min_nanos` and bounded to at most `most` entries.
-    fn of(report: StallReport, most: usize, min_nanos: u64) -> Self {
-        let matching: Vec<StallSnapshot> = report
-            .stalls
+    /// `report` as the agent reads it from `order` at `detail`, filtered by `min_nanos` and bounded to `most`.
+    fn of(report: StallReport, order: StallOrder, detail: StallDetail, most: usize, min_nanos: u64) -> Self {
+        let source = match order {
+            StallOrder::Recent => report.stalls,
+            StallOrder::Slowest => report.worst_stalls,
+        };
+        let matching: Vec<StallSnapshot> = source
             .into_iter()
             .filter(|stall| stall.hot_turn.duration_nanos >= min_nanos || stall.step_nanos >= min_nanos)
             .collect();
         let kept = matching.len().min(most);
         let omitted = u32::try_from(matching.len() - kept).unwrap_or(u32::MAX);
-        let stalls = matching.into_iter().take(kept).map(StallEntry::of).collect();
+        let stalls = matching.into_iter().take(kept).map(|stall| StallEntry::of(stall, detail)).collect();
 
         Self {
             threshold_millis: report.threshold_nanos / NANOS_PER_MILLIS,
             recorded_turns: report.recorded_turns,
             total_stalls: report.total_stalls,
+            frozen_stalls: report.frozen_stalls,
             stalls,
             omitted,
         }
@@ -120,10 +139,12 @@ impl RecentStallsTool {
         let RecentStalls::Read(report) = turn.recent_stalls() else {
             return Ok(Called::Refused(text!("`{}` runs where no engine's stalls are read", ReadRecentStalls::NAME)));
         };
+        let order = read.order.unwrap_or(StallOrder::Recent);
+        let detail = read.detail.unwrap_or(StallDetail::Summary);
         let most =
             read.most.map_or(DEFAULT_STALLS, |most| usize::try_from(most).unwrap_or(MOST_STALLS).min(MOST_STALLS));
         let min_nanos = u64::from(read.min_millis.unwrap_or(0)).saturating_mul(NANOS_PER_MILLIS);
-        let answer = RecentStallsReport::of(report, most, min_nanos);
+        let answer = RecentStallsReport::of(report, order, detail, most, min_nanos);
 
         Ok(Called::output(turn, to_bytes(&answer)?))
     }
