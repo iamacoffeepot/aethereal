@@ -4,7 +4,7 @@
 
 use super::super::input::tests::{Ev, laid};
 use super::super::orders::Order;
-use super::super::tests::{mono, screen};
+use super::super::tests::{answered, mono, screen};
 use super::super::{DrawKey, Fresh, Outcome, Screen, Slot, Viewport};
 use crate::draw::Content;
 use crate::style::{Edges, Gap, Length, Space, Style};
@@ -143,7 +143,12 @@ struct Drawing {
 
 /// What `screen` draws.
 fn drawing(screen: &Screen) -> Drawing {
-    let layers = screen.layers.iter().map(|layer| (layer.key().clone(), layer.content().clone())).collect();
+    let layers = screen
+        .layers
+        .iter()
+        .filter(|layer| layer.is_active())
+        .map(|layer| (layer.key().clone(), layer.content().clone()))
+        .collect();
 
     Drawing { order: screen.order.clone(), layers }
 }
@@ -378,9 +383,9 @@ fn sans() -> Metrics {
 const SANS: &[u8] = include_bytes!("../../../../aethereal-render/fonts/IBMPlexSans-Regular.ttf");
 
 #[test]
-fn off_screen_widgets_outside_clip_and_margin_list_no_draw_or_hit_while_layers_stay_made() {
-    // Catches off-screen rows in a non-windowed scroll still emitting Draw/Hit slots when their rects miss the scroll
-    // clip grown by its half-view margin, or retiring their made layers when culled.
+fn off_screen_widgets_outside_clip_and_margin_stay_unallocated_until_scrolled_in() {
+    // Catches off-screen rows in a non-windowed scroll eagerly allocating GPU layers or emitting Draw/Hit slots on
+    // first layout before they ever enter the scroll clip plus its half-view prefetch margin.
     let mono = Style { font: Font::Mono, ..Style::default() };
     let row_style = Style { height: Length::Pixels(20.0), ..Style::default() };
     let rows: Vec<Node> = (0..30u32)
@@ -406,7 +411,7 @@ fn off_screen_widgets_outside_clip_and_margin_list_no_draw_or_hit_while_layers_s
     };
 
     // Viewport is 60px tall (half-view margin = 30px), so rows 0..=4 (0..100px) overlap 0..90px, while rows 10..30
-    // (200..600px) are well outside the clip plus margin.
+    // (200..600px) are well outside the clip plus margin and must remain Unallocated.
     for i in 0..3u32 {
         assert!(has_draw(&screen, i), "visible row {i} should list its draw");
         assert!(has_hit(&screen, i), "visible row {i} should list its hit");
@@ -415,57 +420,156 @@ fn off_screen_widgets_outside_clip_and_margin_list_no_draw_or_hit_while_layers_s
         assert!(!has_draw(&screen, i), "off-screen row {i} should omit its draw");
         assert!(!has_hit(&screen, i), "off-screen row {i} should omit its hit");
         let target = label_path(i);
-        let kept = screen.layers.iter().any(|layer| *layer.key() == DrawKey { path: target.clone(), layer: 0 });
-        assert!(kept, "off-screen row {i} should keep its layer made");
+        let allocated = screen.layers.iter().any(|layer| *layer.key() == DrawKey { path: target.clone(), layer: 0 });
+        assert!(!allocated, "never-visible off-screen row {i} must stay unallocated");
     }
 }
 
+/// A non-windowed scroll of `count` 20px rows in a 60px viewport (30px half-view margin) for residency FSM tests.
+fn scroll_rows(count: u32) -> Tree {
+    let mono = Style { font: Font::Mono, ..Style::default() };
+    let row_style = Style { height: Length::Pixels(20.0), ..Style::default() };
+    let rows: Vec<Node> = (0..count)
+        .map(|i| {
+            let label = Node::new(Segment::Place(0), Text::new(text!("row {i}")), mono.clone(), Vec::new());
+            Node::new(Segment::Item(i.into()), Button::new(Ev::Click(i)), row_style.clone(), vec![label])
+        })
+        .collect();
+    let scrolled = Style { width: Length::Pixels(160.0), height: Length::Pixels(60.0), ..Style::default() };
+    Tree::new(Node::new(Segment::Place(0), Scroll::down(), scrolled, rows))
+}
+
+/// Answers every GPU order in `orders` on `screen` and returns any dormant-layer sweep contexts armed along the way.
+fn answer_sweeps(screen: &mut Screen, orders: &crate::Orders) -> Vec<crate::Tipping> {
+    answered(screen, orders, false)
+        .into_iter()
+        .filter_map(|order| match order {
+            Order::Sleep { context: context @ crate::Tipping::DormantLayers { .. }, .. } => Some(context),
+            _ => None,
+        })
+        .collect()
+}
+
 #[test]
-fn scrolling_within_margin_relists_only_shift_and_scrolling_past_margin_relists_from_kept_layers() {
-    // Catches a small scroll inside the half-view margin changing listed Draw/Hit entries instead of moving only Shift,
-    // or a larger scroll past the margin failing to list newly visible rows immediately from already-made layers.
-    let build = || {
-        let mono = Style { font: Font::Mono, ..Style::default() };
-        let row_style = Style { height: Length::Pixels(20.0), ..Style::default() };
-        let rows: Vec<Node> = (0..30u32)
-            .map(|i| {
-                let label = Node::new(Segment::Place(0), Text::new(text!("row {i}")), mono.clone(), Vec::new());
-                Node::new(Segment::Item(i.into()), Button::new(Ev::Click(i)), row_style.clone(), vec![label])
-            })
-            .collect();
-        let scrolled = Style { width: Length::Pixels(160.0), height: Length::Pixels(60.0), ..Style::default() };
-        Tree::new(Node::new(Segment::Place(0), Scroll::down(), scrolled, rows))
-    };
+fn layer_residency_fsm_allocates_lazily_keeps_dormant_warm_and_evicts_on_timer() {
+    // Catches regressions in the GPU layer residency FSM:
+    // - within-margin scroll emitting anything other than Shift;
+    // - first scroll past margin failing to allocate newly visible rows lazily or dropping scrolled-off rows instead
+    //   of keeping them Dormant;
+    // - scrolling back before DORMANT_TTL failing to reuse warm Dormant layers with zero GPU RPCs;
+    // - dormancy timer failing to release expired Dormant layers, or stale Listings cache skipping re-allocation when
+    //   a retired row scrolls back in;
+    // - removing a widget from the tree leaving its Dormant layer unreleased until the timer fires.
+    use crate::screen::layers::{DORMANT_TTL, Layer, Residency};
+    use aethereal_actor::{Slept, Time};
+    use core::time::Duration;
+
     let scroll_path = KeyPath::of(&[Segment::Place(0)]);
     let label_path = |i: u32| KeyPath::of(&[Segment::Place(0), Segment::Item(i.into()), Segment::Place(0)]);
+    let layer_of = |s: &Screen, i: u32| {
+        let key = DrawKey { path: label_path(i), layer: 0 };
+        s.layers.iter().find(|layer| *layer.key() == key).map(Layer::residency)
+    };
+    let has_draw = |s: &Screen, i: u32| {
+        let target = label_path(i);
+        s.order.iter().any(|slot| matches!(slot, Slot::Draw(key) if key.path == target))
+    };
+
+    let t0 = Time::from_nanos(1_000_000_000);
     let mut screen = ready();
-    laid(&mut screen, build(), &[]);
+    let p0 = screen.prepare_at(scroll_rows(30), &[], t0);
+    let _ = answer_sweeps(&mut screen, &p0.orders);
+    assert_eq!(layer_of(&screen, 0), Some(Residency::Active));
+    assert_eq!(layer_of(&screen, 11), None, "never-visible row 11 starts Unallocated");
     let before = screen.order.clone();
 
-    // Slide by 10px: strictly inside the 30px half-view margin.
     let _ = screen.wheel(&scroll_path, Vec2::new(0.0, 10.0));
-    let prepared = screen.prepare(build(), &[]);
-    let reordered_slots: Vec<usize> =
+    let p1 = screen.prepare_at(scroll_rows(30), &[], t0);
+    let reordered: Vec<usize> =
         before.iter().zip(&screen.order).enumerate().filter_map(|(i, (a, b))| (a != b).then_some(i)).collect();
-    assert_eq!(before.len(), screen.order.len(), "within-margin scroll must keep identical entry count");
-    assert_eq!(reordered_slots.len(), 1, "within-margin scroll must change only the Shift slot");
-    assert!(matches!(screen.order[reordered_slots[0]], Slot::Shift { .. }), "changed slot must be Shift");
-    let made_or_released = prepared.orders.orders().iter().any(|order| {
+    assert_eq!(before.len(), screen.order.len());
+    assert_eq!(reordered.len(), 1);
+    assert!(matches!(screen.order[reordered[0]], Slot::Shift { .. }));
+    let any_alloc = p1.orders.orders().iter().any(|order| {
         matches!(order, Order::Instances { .. } | Order::Text { .. } | Order::Place { .. } | Order::Release(_))
     });
-    assert!(!made_or_released, "within-margin scroll must not make or release any layer");
+    assert!(!any_alloc, "within-margin scroll must not allocate or release any layer");
 
-    // Slide by another 200px (total 210px): leaves the margin and re-centers around rows 10..13.
+    let t1 = t0 + Duration::from_secs(1);
     let _ = screen.wheel(&scroll_path, Vec2::new(0.0, 200.0));
-    let prepared = screen.prepare(build(), &[]);
-    let made_or_released = prepared.orders.orders().iter().any(|order| {
+    let p2 = screen.prepare_at(scroll_rows(30), &[], t1);
+    assert!(p2.orders.orders().iter().any(|order| matches!(order, Order::Text(..))), "newly visible rows allocate");
+    assert!(
+        !p2.orders.orders().iter().any(|order| matches!(order, Order::Release(_))),
+        "scrolled-off rows stay Dormant and are not released immediately"
+    );
+    let sweeps = answer_sweeps(&mut screen, &p2.orders);
+    assert_eq!(sweeps.len(), 1, "entering Dormant arms a sweep timer");
+    assert!(has_draw(&screen, 11));
+    assert!(!has_draw(&screen, 0));
+    assert_eq!(layer_of(&screen, 11), Some(Residency::Active));
+    assert_eq!(layer_of(&screen, 0), Some(Residency::Dormant { since: t1 }));
+
+    let t2 = t1 + Duration::from_secs(1);
+    let _ = screen.wheel(&scroll_path, Vec2::new(0.0, -200.0));
+    let p3 = screen.prepare_at(scroll_rows(30), &[], t2);
+    let rpc_on_return = p3.orders.orders().iter().any(|order| {
         matches!(order, Order::Instances { .. } | Order::Text { .. } | Order::Place { .. } | Order::Release(_))
     });
-    assert!(!made_or_released, "scrolling culled rows back in must reuse made layers without waiting");
-    let has_draw = |i: u32| {
-        let target = label_path(i);
-        screen.order.iter().any(|slot| matches!(slot, Slot::Draw(key) if key.path == target))
-    };
-    assert!(has_draw(11), "newly visible row 11 must now be listed");
-    assert!(!has_draw(0), "row 0 far above the re-centered margin must now be omitted");
+    assert!(!rpc_on_return, "scrolling back to warm Dormant rows must issue zero GPU allocation or release RPCs");
+    assert_eq!(layer_of(&screen, 0), Some(Residency::Active));
+    assert_eq!(layer_of(&screen, 11), Some(Residency::Dormant { since: t2 }));
+
+    let t3 = t2 + DORMANT_TTL;
+    let swept_orders = screen.slept_at(Answered::Yes(Slept), sweeps[0].clone(), t3);
+    assert!(
+        swept_orders.orders().iter().any(|order| matches!(order, Order::Release(_))),
+        "sweep past DORMANT_TTL must release expired dormant layers"
+    );
+    assert_eq!(layer_of(&screen, 11), None, "expired dormant row 11 returns to Unallocated");
+    assert_eq!(layer_of(&screen, 0), Some(Residency::Active), "active row 0 stays allocated");
+
+    let _ = screen.wheel(&scroll_path, Vec2::new(0.0, 200.0));
+    let p4 = screen.prepare_at(scroll_rows(30), &[], t3);
+    assert!(
+        p4.orders.orders().iter().any(|order| matches!(order, Order::Text(..))),
+        "evicted row scrolling back in must re-allocate cleanly"
+    );
+    let _ = answer_sweeps(&mut screen, &p4.orders);
+    assert_eq!(layer_of(&screen, 11), Some(Residency::Active));
+
+    let p5 = screen.prepare_at(scroll_rows(1), &[], t3);
+    assert!(
+        p5.orders.orders().iter().any(|order| matches!(order, Order::Release(_))),
+        "removed widgets must release their layers immediately"
+    );
+}
+
+#[test]
+fn rapid_scroll_enforces_max_dormant_layers_lru_cap() {
+    // Catches fast scrolling through hundreds of rows within DORMANT_TTL allowing dormant GPU layers to grow past
+    // MAX_DORMANT_LAYERS without LRU eviction.
+    use crate::screen::layers::MAX_DORMANT_LAYERS;
+    use aethereal_actor::Time;
+    use core::time::Duration;
+
+    let scroll_path = KeyPath::of(&[Segment::Place(0)]);
+    let mut big = ready();
+    let total_rows = u32::try_from(MAX_DORMANT_LAYERS + 80).unwrap_or(u32::MAX);
+    let mut now = Time::from_nanos(1_000_000_000);
+    let init = big.prepare_at(scroll_rows(total_rows), &[], now);
+    let _ = answer_sweeps(&mut big, &init.orders);
+    for step in 0..80_u32 {
+        now = now + Duration::from_millis(10);
+        let _ = big.wheel(&scroll_path, Vec2::new(0.0, 100.0));
+        let next = big.prepare_at(scroll_rows(total_rows), &[], now);
+        let _ = answer_sweeps(&mut big, &next.orders);
+        let dormant_count = big.layers.iter().filter(|layer| !layer.is_active()).count();
+        assert!(
+            dormant_count <= MAX_DORMANT_LAYERS,
+            "step {step}: dormant layer count {dormant_count} exceeded MAX_DORMANT_LAYERS ({MAX_DORMANT_LAYERS})"
+        );
+    }
+    let dormant_count = big.layers.iter().filter(|layer| !layer.is_active()).count();
+    assert_eq!(dormant_count, MAX_DORMANT_LAYERS, "rapid scroll should fill up to and cap at MAX_DORMANT_LAYERS");
 }

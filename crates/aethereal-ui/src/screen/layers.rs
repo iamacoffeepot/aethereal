@@ -6,12 +6,13 @@
 
 use super::orders::Orders;
 use super::pictures::Pictures;
+use super::popups::Tipping;
 use super::program::Made;
 use super::{Screen, Sent, Slot, Target};
 use crate::draw::{Binding, Content, Placing as Placed, Shape as TextShape};
 use crate::marks::Marks;
 use crate::tree::KeyPath;
-use aethereal_actor::{Answered, Level};
+use aethereal_actor::{Answered, Level, Slept, Time};
 use aethereal_data::Plain;
 use aethereal_render::Release;
 use aethereal_render::draw_list::{Entry, Pointer};
@@ -25,6 +26,35 @@ use aethereal_render::text::{
 };
 use core::fmt::Debug;
 use core::mem;
+use core::time::Duration;
+
+/// How long an off-screen layer stays warm on the GPU in dormant state before being retired.
+pub const DORMANT_TTL: Duration = Duration::from_secs(5);
+
+/// Maximum number of off-screen dormant state layers kept warm on the GPU per screen; older dormant layers
+/// are evicted first when exceeded.
+pub const MAX_DORMANT_LAYERS: usize = 256;
+
+/// Whether a dormancy sweep timer is currently armed on a [`Screen`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+pub(super) enum DormantSweep {
+    /// No sweep timer is in flight.
+    Idle,
+    /// A sweep timer for `epoch` is scheduled to fire at or after `until`.
+    Armed { epoch: u64, until: Time },
+}
+
+/// Where an allocated layer stands in the viewport residency FSM:
+/// absent from `Screen::layers` (`Unallocated`) -> `Active` <-> `Dormant` -> retired (`Unallocated`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+pub(super) enum Residency {
+    /// Inside its culling window (`in_margin`) and listed in `Screen::order`.
+    Active,
+    /// Outside its culling window (`!in_margin`) while its widget stays in the tree: omitted from `Screen::order`
+    /// while its GPU resources remain warm since `since` for instant scroll-back until [`DORMANT_TTL`] or
+    /// [`MAX_DORMANT_LAYERS`] evicts it.
+    Dormant { since: Time },
+}
 
 /// Where a draw is kept: its widget's key path, and its place among the widget's layers.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Plain)]
@@ -72,6 +102,7 @@ pub(super) struct Layer {
     key: DrawKey,
     content: Content,
     stage: Stage,
+    residency: Residency,
 }
 
 /// What the renderer made of a layer, and what it holds of it: a layer of quads, its instances and its placement,
@@ -103,6 +134,17 @@ impl Layer {
     #[cfg(test)]
     pub(super) const fn content(&self) -> &Content {
         &self.content
+    }
+
+    /// Whether this layer is currently active (listed in `Screen::order`).
+    pub(super) const fn is_active(&self) -> bool {
+        matches!(self.residency, Residency::Active)
+    }
+
+    /// Its current viewport residency state.
+    #[cfg(test)]
+    pub(super) const fn residency(&self) -> Residency {
+        self.residency
     }
 
     /// Whether something of it is still being made, so no list may name it yet.
@@ -224,40 +266,49 @@ const fn moved(placement: PlacementId, placing: Placed) -> MoveText {
 }
 
 impl Screen {
-    /// Draws `drawn`, each layer of each widget drawn anew in tree order, beside its key, listed as `order` says while
-    /// keeping every layer in `kept_draws` alive even when culled from `order`: each kept layer no longer in
-    /// `kept_draws` is retired, each new one made, each changed one written or made anew, the one it replaces retired,
-    /// and each a widget listed again as it was stands as it is; and the list is sent once nothing in it is still being
-    /// made, and only then is what was retired released, so the list the renderer draws by until then never names what
-    /// it has let go.
+    /// Drives the GPU layer residency FSM for this layout at `now`:
+    /// - Layers whose keys are in `active_draws` transition to (or remain) [`Residency::Active`].
+    /// - Existing layers outside `active_draws` whose widget path is still in `dormant_paths` transition to
+    ///   [`Residency::Dormant`] (keeping GPU resources warm for instant scroll-back).
+    /// - Layers whose widget left the tree (or dropped a layer index while active) are retired immediately.
+    /// - Newly drawn or changed active layers in `drawn` are allocated or updated in place.
+    /// - Dormant layers past [`DORMANT_TTL`] or exceeding [`MAX_DORMANT_LAYERS`] (oldest first) are retired, and a
+    ///   sweep timer is armed if any dormant layers remain.
     pub(super) fn draw(
         &mut self,
         drawn: Vec<(DrawKey, Content)>,
         order: Vec<Slot>,
-        mut kept_draws: Vec<DrawKey>,
+        mut active_draws: Vec<DrawKey>,
+        mut dormant_paths: Vec<KeyPath>,
+        now: Time,
         orders: &mut Orders,
     ) {
-        let reordered = order != self.order;
-        if reordered {
+        if order != self.order {
             self.order = order;
             self.sent = Sent::Stale;
         }
-        kept_draws.sort_unstable();
-        let same_kept = kept_draws.len() == self.layers.len()
-            && kept_draws.iter().zip(&self.layers).all(|(key, layer)| *key == layer.key);
-        if !same_kept {
-            let mut wanted = kept_draws.iter().peekable();
-            let (kept, retired): (Vec<Layer>, Vec<Layer>) = self.layers.drain(..).partition(|layer| {
-                while wanted.next_if(|key| **key < layer.key).is_some() {}
-                wanted.next_if(|key| **key == layer.key).is_some()
-            });
-            self.layers = kept;
-            self.retired.extend(retired);
+        active_draws.sort_unstable();
+        dormant_paths.sort_unstable();
+        let mut kept = Vec::with_capacity(self.layers.len());
+        for mut layer in self.layers.drain(..) {
+            if active_draws.binary_search(&layer.key).is_ok() {
+                layer.residency = Residency::Active;
+                kept.push(layer);
+            } else if dormant_paths.binary_search(&layer.key.path).is_ok() {
+                if matches!(layer.residency, Residency::Active) {
+                    layer.residency = Residency::Dormant { since: now };
+                }
+                kept.push(layer);
+            } else {
+                self.retired.push(layer);
+            }
         }
+        self.layers = kept;
         for (key, content) in drawn {
             match self.layers.binary_search_by(|layer| layer.key.cmp(&key)) {
                 Ok(at) if self.layers[at].holds(&content) => {
                     let layer = &mut self.layers[at];
+                    layer.residency = Residency::Active;
                     layer.content = content;
                     layer.settle(orders);
                 }
@@ -274,8 +325,102 @@ impl Screen {
                 }
             }
         }
+        self.evict_dormant(now);
         self.settle(orders);
+        self.arm_dormant_sweep(now, orders);
         self.record_text_orders(orders);
+    }
+
+    /// Retires dormant layers that have aged past [`DORMANT_TTL`] at `now`, then evicts the oldest remaining dormant
+    /// layers if their count exceeds [`MAX_DORMANT_LAYERS`].
+    fn evict_dormant(&mut self, now: Time) {
+        let mut kept = Vec::with_capacity(self.layers.len());
+        for layer in self.layers.drain(..) {
+            let expired = match layer.residency {
+                Residency::Active => false,
+                Residency::Dormant { since } => now.saturating_duration_since(since) >= DORMANT_TTL,
+            };
+            if expired {
+                self.retired.push(layer);
+            } else {
+                kept.push(layer);
+            }
+        }
+        self.layers = kept;
+
+        let mut dormant: Vec<(Time, usize)> = self
+            .layers
+            .iter()
+            .enumerate()
+            .filter_map(|(index, layer)| match layer.residency {
+                Residency::Active => None,
+                Residency::Dormant { since } => Some((since, index)),
+            })
+            .collect();
+        if dormant.len() <= MAX_DORMANT_LAYERS {
+            return;
+        }
+        let excess = dormant.len() - MAX_DORMANT_LAYERS;
+        dormant.sort_unstable();
+        let mut evict = vec![false; self.layers.len()];
+        for &(_, index) in &dormant[..excess] {
+            evict[index] = true;
+        }
+        let mut retained = Vec::with_capacity(self.layers.len() - excess);
+        for (index, layer) in self.layers.drain(..).enumerate() {
+            if evict[index] {
+                self.retired.push(layer);
+            } else {
+                retained.push(layer);
+            }
+        }
+        self.layers = retained;
+    }
+
+    /// Arms a single sleep job for the earliest dormant layer's expiry when dormant layers exist and no sweep is
+    /// already armed.
+    fn arm_dormant_sweep(&mut self, now: Time, orders: &mut Orders) {
+        let earliest = self
+            .layers
+            .iter()
+            .filter_map(|layer| match layer.residency {
+                Residency::Active => None,
+                Residency::Dormant { since } => Some(since),
+            })
+            .min();
+        let Some(earliest) = earliest else {
+            self.dormant_sweep = DormantSweep::Idle;
+            return;
+        };
+        if matches!(self.dormant_sweep, DormantSweep::Armed { .. }) {
+            return;
+        }
+        let deadline = earliest + DORMANT_TTL;
+        let delay = deadline.saturating_duration_since(now);
+        let epoch = self.serial;
+        self.serial += 1;
+        self.dormant_sweep = DormantSweep::Armed { epoch, until: deadline };
+        orders.sleep(delay, Tipping::DormantLayers { epoch });
+    }
+
+    /// Handles the sleep job that sweeps expired dormant GPU layers at `now`, retiring any past [`DORMANT_TTL`] and
+    /// re-arming if younger dormant layers remain.
+    pub(super) fn sweep_dormant(&mut self, answered: &Answered<Slept>, target_epoch: u64, now: Time) -> Orders {
+        let mut orders = Orders::default();
+        let armed = matches!(self.dormant_sweep, DormantSweep::Armed { epoch, .. } if epoch == target_epoch);
+        if !armed {
+            return orders;
+        }
+        self.dormant_sweep = DormantSweep::Idle;
+        if matches!(answered, Answered::No(_)) {
+            return orders;
+        }
+        self.evict_dormant(now);
+        self.settle(&mut orders);
+        self.arm_dormant_sweep(now, &mut orders);
+        self.record_text_orders(&orders);
+
+        orders
     }
 
     /// Asks for what draws `content`, kept under `key`.
@@ -303,7 +448,7 @@ impl Screen {
             }
         };
 
-        Layer { key, content, stage }
+        Layer { key, content, stage, residency: Residency::Active }
     }
 
     /// The layer kept under `key`, made by the making numbered `serial`, to write.

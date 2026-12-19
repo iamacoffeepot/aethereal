@@ -183,13 +183,14 @@ impl Listings {
         (at, was, stamps): (usize, Was, Stamps),
         reading: Reading<'_>,
         built: u64,
+        has_layers: impl FnOnce(Listing<'_>) -> bool,
         list: impl FnOnce() -> Listed,
     ) -> Listing<'_> {
         let kept = match was {
             Was::At(old) if old < self.by.len() => mem::take(&mut self.by[old]),
             Was::At(_) | Was::New => Kept::Unlisted,
         };
-        let holds = kept.holds(stamps, reading);
+        let holds = kept.holds(stamps, reading) && has_layers(kept.listing());
         let kept = match kept {
             Kept::Listed { read, listed, .. } if holds => Kept::Listed { read, listed, built },
             Kept::Listed { .. } | Kept::Unlisted => Kept::Listed { read: Read::of(reading), listed: list(), built },
@@ -197,6 +198,16 @@ impl Listings {
         self.next[at] = kept;
 
         self.next[at].listing()
+    }
+
+    /// Carries any prior listing from `was` into `at` without redrawing, so an off-screen widget whose GPU layer stays
+    /// dormant can reuse its cached listing immediately if it re-enters the culling margin before eviction.
+    pub(super) fn carry(&mut self, at: usize, was: Was) {
+        if let Was::At(old) = was
+            && old < self.by.len()
+        {
+            self.next[at] = mem::take(&mut self.by[old]);
+        }
     }
 
     /// Ends the layout's pass: what a widget it did not list kept is let go, and, when it `waited` for a font's metrics

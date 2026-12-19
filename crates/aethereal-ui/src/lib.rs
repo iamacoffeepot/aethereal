@@ -297,7 +297,7 @@ macro_rules! screen {
                 self.$field.take_keys(every);
                 let tree = <Self as $crate::View>::view(self);
                 let hotkeys = <Self as $crate::Controls>::HOTKEYS;
-                self.$field.prepare(tree, hotkeys).orders.send(turn)
+                self.$field.prepare_at(tree, hotkeys, turn.now()).orders.send(turn)
             }
         }
 
@@ -367,7 +367,17 @@ macro_rules! screen {
         $crate::screen!(@answer $screen, $field, TextMade, Texting, text_made);
         $crate::screen!(@answer $screen, $field, TextPlaced, TextPlacing, text_placed);
         $crate::screen!(@answer $screen, $field, ImeAllowed, ImeAsked, ime_answered);
-        $crate::screen!(@answer $screen, $field, Slept, Tipping, slept);
+        impl $crate::__private::Receives<$crate::__private::Answer<$crate::__private::Slept, $crate::Tipping>>
+            for $screen
+        {
+            fn handle(
+                &mut self,
+                (answered, tipping): ($crate::__private::Answered<$crate::__private::Slept>, $crate::Tipping),
+                turn: &mut $crate::__private::Turn<'_, Self>,
+            ) -> ::core::result::Result<(), $crate::__private::Fault> {
+                self.$field.slept_at(answered, tipping, turn.now()).send(turn)
+            }
+        }
 
         impl $crate::__private::Receives<$crate::__private::Answer<$crate::__private::Pasted, $crate::Pasting>>
             for $screen

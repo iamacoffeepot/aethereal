@@ -34,12 +34,14 @@ use crate::widget::{Arrange, Built, Inside, Layer, Opens, Side, Tip, anchor, anc
 use aethereal_actor::{Answered, Level, Slept};
 use aethereal_data::Plain;
 
-/// What a tooltip's sleep is run for: the tooltip's path, and the number of the hover it waits on.
+/// What a screen's sleep job is run for: a tooltip's hover delay, or sweeping expired dormant GPU layers.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.ui.tipping")]
-pub struct Tipping {
-    pub path: KeyPath,
-    pub hover: u64,
+pub enum Tipping {
+    /// A tooltip's hover delay: the tooltip's path, and the number of the hover it waits on.
+    Tooltip { path: KeyPath, hover: u64 },
+    /// A dormancy sweep for off-screen GPU layers armed at `epoch`.
+    DormantLayers { epoch: u64 },
 }
 
 /// Where a node of a screen's tree stands as it draws, and whether the pointer and Tab reach what it lists.
@@ -430,7 +432,7 @@ impl Screen {
             let next = match (tip, on) {
                 (Tip::Away, true) => {
                     self.hovers += 1;
-                    orders.sleep(delay, Tipping { path: node.path.clone(), hover: self.hovers });
+                    orders.sleep(delay, Tipping::Tooltip { path: node.path.clone(), hover: self.hovers });
                     Tip::Waiting { hover: self.hovers }
                 }
                 (Tip::Waiting { .. } | Tip::Open | Tip::Dismissed, false) => Tip::Away,
@@ -443,10 +445,17 @@ impl Screen {
         }
     }
 
-    /// A tooltip's sleep ended: the tooltip it was run for, in the last tree built, opens if it is still waiting for that
-    /// hover. One for a hover that has ended, or that a later one followed, opens nothing; one that did not end in its
-    /// time is logged.
+    /// A screen sleep ended at `Time::ZERO` (for tests that do not advance dormancy timestamps).
     pub fn slept(&mut self, answered: Answered<Slept>, tipping: Tipping) -> Orders {
+        self.slept_at(answered, tipping, aethereal_actor::Time::ZERO)
+    }
+
+    /// A screen sleep ended at chassis timestamp `now`: opens a waiting tooltip or sweeps expired dormant GPU layers.
+    pub fn slept_at(&mut self, answered: Answered<Slept>, tipping: Tipping, now: aethereal_actor::Time) -> Orders {
+        let (path, hover) = match tipping {
+            Tipping::Tooltip { path, hover } => (path, hover),
+            Tipping::DormantLayers { epoch } => return self.sweep_dormant(&answered, epoch, now),
+        };
         let mut orders = Orders::default();
         let Slept = match answered {
             Answered::Yes(slept) => slept,
@@ -455,7 +464,6 @@ impl Screen {
                 return orders;
             }
         };
-        let Tipping { path, hover } = tipping;
         let Last::Built(tree) = &self.unkept.last else {
             return orders;
         };
