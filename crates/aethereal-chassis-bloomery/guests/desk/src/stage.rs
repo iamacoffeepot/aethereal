@@ -1,29 +1,25 @@
 //! Active stage switcher, blank stage canvas, lens tabs, transport controls, and step recording for [`Desk`].
 
 use crate::Desk;
-use crate::items::{RailSide, RecordedFrame, StageLens, StageMenuItem, format_activity_counts, stage_display_name};
+use crate::items::{
+    ArchivedProjectItem, ProjectSidebarItem, ProjectSubtabItem, RailSide, RecordedFrame, StageLens,
+    format_activity_counts, stage_display_name,
+};
 use aethereal_actor::{Fault, Tick, Turn};
 use aethereal_bloomery_desk_ui::state::Visibility;
 use aethereal_bloomery_desk_ui::styles;
 use aethereal_bloomery_llm::MediaRef;
 use aethereal_bloomery_stage::{StageBusCommand, StageRect, StageState};
 use aethereal_data::{Str, text};
+use aethereal_lattice::icons::Icon;
+use aethereal_render::text::Colour;
+use aethereal_ui::prelude::SvgSource;
 
 impl Desk {
     /// Always-on 32px Manila Folder Stage Lens Strip on every project stage (hidden only on Void).
     #[must_use]
     pub fn show_stage_lens_strip(&self) -> bool {
         !self.is_on_void()
-    }
-    pub(crate) const fn add_project_menu_open(&self) -> bool {
-        self.add_project_menu_open
-    }
-    pub(crate) fn closed_project_menu_items(&self) -> Vec<StageMenuItem> {
-        let active = self.active_stage_id();
-        self.stage_menu_items().into_iter().filter(|item| active != Some(item.id.as_str())).collect()
-    }
-    pub(crate) fn has_closed_project_menu_items(&self) -> bool {
-        !self.closed_project_menu_items().is_empty()
     }
     pub(crate) fn has_stage_well_overlay(&self) -> bool {
         self.show_review_diff_surface()
@@ -32,13 +28,14 @@ impl Desk {
         self.state.visibility() == Visibility::Open && !self.is_on_void() && !self.has_stage_well_overlay()
     }
     pub(crate) fn stage_well_left_pixels(&self) -> f32 {
+        let left_sidebar_w = self.projects_sidebar_width_pixels();
         match self.rail_side {
-            RailSide::Right => 0.0,
-            RailSide::Left => self.dock_width_pixels(),
+            RailSide::Right => left_sidebar_w,
+            RailSide::Left => left_sidebar_w + self.dock_width_pixels(),
         }
     }
     pub(crate) fn stage_well_width_pixels(&self) -> f32 {
-        (self.viewport_width_pixels() - self.dock_width_pixels()).max(200.0)
+        (self.viewport_width_pixels() - self.projects_sidebar_width_pixels() - self.dock_width_pixels()).max(200.0)
     }
     pub(crate) fn stage_well_overlay_height_pixels(&self) -> f32 {
         (self.viewport_height_pixels() - self.titlebar_height_pixels() - styles::STAGE_LENS_STRIP_HEIGHT_PIXELS)
@@ -121,8 +118,9 @@ impl Desk {
     pub fn active_stage_title(&self) -> String {
         self.active_stage_id().map_or_else(|| String::from("Void"), |id| stage_display_name(id, &self.stage_hub.stages))
     }
-    pub(crate) fn game_lens_tab_label(&self) -> String {
-        format!("Game: {}", self.active_stage_title())
+    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
+    pub(crate) const fn game_lens_tab_label(&self) -> &'static str {
+        "Game"
     }
     pub(crate) fn is_game_lens_active(&self) -> bool {
         self.active_lens == StageLens::Game
@@ -132,10 +130,8 @@ impl Desk {
         self.stage_hub.workers.iter().any(|job| Some(job.stage.as_str()) != current)
             || self.stage_hub.patches.iter().any(|patch| Some(patch.stage.as_str()) != current)
     }
-    pub(crate) fn stage_menu_items(&self) -> Vec<StageMenuItem> {
-        let active_id = self.active_stage_id();
+    pub(crate) fn all_project_entries(&self) -> Vec<(Str, Str, bool)> {
         let mut entries: Vec<(Str, Str, bool)> = Vec::new();
-
         for (builtin_id, fallback_title) in [("pong", "Pong"), ("sandbox", "Particle Sandbox")] {
             if let Some(found) = self.stage_hub.stages.iter().find(|item| item.id.as_str() == builtin_id) {
                 let title = if found.title.is_empty() {
@@ -148,19 +144,36 @@ impl Desk {
                 entries.push((Str::from_static(builtin_id), Str::from_static(fallback_title), false));
             }
         }
-
         for state in &self.stage_hub.stages {
             if state.id.as_str() == "pong" || state.id.as_str() == "sandbox" {
                 continue;
             }
             entries.push((state.id.clone(), state.title.clone(), state.is_blank));
         }
-
         entries
+    }
+    pub(crate) fn is_stage_archived(&self, stage_id: &str) -> bool {
+        self.archived_stages.iter().any(|archived| archived.as_str() == stage_id)
+    }
+    pub(crate) fn is_project_expanded(&self, stage_id: &str) -> bool {
+        self.expanded_projects.iter().any(|expanded| expanded.as_str() == stage_id)
+    }
+    pub(crate) fn ensure_project_expanded(&mut self, stage_id: &Str) {
+        if !self.is_project_expanded(stage_id.as_str()) {
+            self.expanded_projects.push(stage_id.clone());
+        }
+    }
+    pub(crate) fn active_project_items(&self) -> Vec<ProjectSidebarItem> {
+        let active_id = self.active_stage_id();
+        let review_patch = self.open_review_patch();
+        self.all_project_entries()
             .into_iter()
             .enumerate()
+            .filter(|(_, (id, _, _))| !self.is_stage_archived(id.as_str()))
             .map(|(index, (id, title, is_blank))| {
+                let stage_index = index as u64;
                 let active = active_id == Some(id.as_str());
+                let expanded = self.is_project_expanded(id.as_str());
                 let badge = self.stage_activity_badge(id.as_str());
                 let has_activity = !badge.is_empty();
                 let meta = if has_activity {
@@ -171,9 +184,83 @@ impl Desk {
                     Str::empty()
                 };
                 let has_meta = !meta.is_empty();
-                StageMenuItem { index: index as u64, id, title, active, has_activity, meta, has_meta }
+                let mut subtabs = Vec::new();
+                if expanded {
+                    subtabs.push(ProjectSubtabItem {
+                        key: stage_index << 32,
+                        label: Str::from_static("Game"),
+                        active: active && self.is_game_lens_active(),
+                    });
+                    if let Some(patch) = review_patch
+                        && patch.stage == id
+                    {
+                        let review_key = (stage_index << 32) | (patch.id & 0xffff_ffff);
+                        subtabs.push(ProjectSubtabItem {
+                            key: review_key,
+                            label: text!("Review: {}", patch.title.as_str()),
+                            active: active && self.is_review_lens_active(),
+                        });
+                    }
+                }
+                let dot_colour = self.project_dot_colour(active, has_activity);
+                ProjectSidebarItem {
+                    index: stage_index,
+                    id,
+                    title,
+                    active,
+                    expanded,
+                    dot_colour,
+                    meta,
+                    has_meta,
+                    subtabs,
+                }
             })
             .collect()
+    }
+    pub(crate) fn archived_project_items(&self) -> Vec<ArchivedProjectItem> {
+        self.all_project_entries()
+            .into_iter()
+            .enumerate()
+            .filter(|(_, (id, _, _))| self.is_stage_archived(id.as_str()))
+            .map(|(index, (id, title, _))| ArchivedProjectItem { index: index as u64, id, title })
+            .collect()
+    }
+    pub(crate) fn archived_project_count(&self) -> usize {
+        self.archived_project_items().len()
+    }
+    pub(crate) fn has_archived_projects(&self) -> bool {
+        self.archived_project_count() > 0
+    }
+    pub(crate) fn show_archived_projects(&self) -> bool {
+        self.archived_section_open && self.has_archived_projects()
+    }
+    pub(crate) fn archived_toggle_label(&self) -> String {
+        format!("Archived ({})", self.archived_project_count())
+    }
+    pub(crate) fn archived_toggle_icon(&self) -> SvgSource {
+        if self.show_archived_projects() {
+            Icon::Minus.source()
+        } else {
+            Icon::Plus.source()
+        }
+    }
+    pub(crate) fn archived_toggle_icon_colour(&self) -> Colour {
+        let base = styles::chrome(self.theme).ink_muted;
+        if self.has_archived_projects() {
+            base
+        } else {
+            Colour { alpha: 0.42, ..base }
+        }
+    }
+    pub(crate) fn project_dot_colour(&self, active: bool, has_activity: bool) -> Colour {
+        let palette = styles::chrome(self.theme);
+        if active {
+            palette.dot_active
+        } else if has_activity {
+            palette.dot_working
+        } else {
+            palette.sidebar_rim
+        }
     }
     pub(crate) fn stage_activity_badge(&self, stage_id: &str) -> Str {
         let workers = self.stage_hub.workers.iter().filter(|job| job.stage.as_str() == stage_id).count();
@@ -222,6 +309,10 @@ impl Desk {
     }
     pub(crate) fn select_stage(&mut self, target: Option<Str>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.close_popovers();
+        if let Some(ref stage_id) = target {
+            self.archived_stages.retain(|archived| archived != stage_id);
+            self.ensure_project_expanded(stage_id);
+        }
         let target_changed = self.stage_hub.active_stage != target;
         self.stage_hub.active_stage.clone_from(&target);
         for state in &mut self.stage_hub.stages {

@@ -22,6 +22,7 @@ pub enum Document {
     PanelLeftClose,
     DrawerPanel,
     Reload,
+    Archive,
 }
 
 static SEAL_HERO: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::SealHero.text()));
@@ -34,9 +35,10 @@ static PANEL_RIGHT_CLOSE: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(
 static PANEL_LEFT_CLOSE: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::PanelLeftClose.text()));
 static DRAWER_PANEL: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::DrawerPanel.text()));
 static RELOAD: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::Reload.text()));
+static ARCHIVE: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::Archive.text()));
 
 impl Document {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::SealHero,
         Self::Seal,
         Self::Blossom,
@@ -47,6 +49,7 @@ impl Document {
         Self::PanelLeftClose,
         Self::DrawerPanel,
         Self::Reload,
+        Self::Archive,
     ];
 
     #[must_use]
@@ -62,6 +65,7 @@ impl Document {
             Self::PanelLeftClose => "panel_left_close",
             Self::DrawerPanel => "drawer_panel",
             Self::Reload => "reload",
+            Self::Archive => "archive",
         }
     }
 
@@ -78,6 +82,7 @@ impl Document {
             Self::PanelLeftClose => include_str!("panel_left_close.svg"),
             Self::DrawerPanel => include_str!("drawer_panel.svg"),
             Self::Reload => include_str!("reload.svg"),
+            Self::Archive => include_str!("archive.svg"),
         }
     }
 
@@ -93,6 +98,7 @@ impl Document {
             Self::PanelLeftClose => &PANEL_LEFT_CLOSE,
             Self::DrawerPanel => &DRAWER_PANEL,
             Self::Reload => &RELOAD,
+            Self::Archive => &ARCHIVE,
         };
 
         SvgSource::clone(source)
@@ -164,4 +170,10 @@ pub fn bloom_turn(phase: f32) -> f32 {
 #[must_use]
 pub fn reload() -> SvgSource {
     Document::Reload.source()
+}
+
+/// Lidded archive storage box glyph for archiving a project in the left Projects Sidebar.
+#[must_use]
+pub fn archive() -> SvgSource {
+    Document::Archive.source()
 }

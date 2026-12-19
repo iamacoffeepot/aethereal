@@ -20,15 +20,26 @@ use aethereal_window::{CloseWindow, DragResize, DragWindow, MinimizeWindow, Mode
 use core::time::Duration;
 
 impl Desk {
+    /// Active logical pixel width of the collapsible left Projects Sidebar (`196px` open, `0px` collapsed).
+    #[must_use]
+    pub fn projects_sidebar_width_pixels(&self) -> f32 {
+        if self.projects_sidebar_open() {
+            styles::PROJECTS_SIDEBAR_WIDTH_PIXELS
+        } else {
+            0.0
+        }
+    }
     /// Active horizontal width of the docked Studio Chat Rail (minimum `SIDEBAR_WIDTH_PIXELS`).
     #[must_use]
     pub fn sidebar_width_pixels(&self) -> f32 {
+        let left_sidebar_w = self.projects_sidebar_width_pixels();
         let drawer_w = if self.queue_open() {
             self.desired_drawer_width_pixels()
         } else {
             0.0
         };
-        let max_rail = (self.viewport_width_pixels() - drawer_w - 240.0).max(styles::SIDEBAR_WIDTH_PIXELS);
+        let max_rail =
+            (self.viewport_width_pixels() - left_sidebar_w - drawer_w - 240.0).max(styles::SIDEBAR_WIDTH_PIXELS);
         self.sidebar_width.clamp(styles::SIDEBAR_WIDTH_PIXELS, max_rail)
     }
     pub(crate) fn desired_drawer_width_pixels(&self) -> f32 {
@@ -38,8 +49,10 @@ impl Desk {
     #[must_use]
     pub fn dock_width_pixels(&self) -> f32 {
         let rail = self.sidebar_width_pixels();
+        let left_sidebar_w = self.projects_sidebar_width_pixels();
         if self.queue_open() {
-            let max_allowed = (self.viewport_width_pixels() - 240.0).max(rail);
+            let min_drawer_total = (rail + 260.0).min((self.viewport_width_pixels() - left_sidebar_w).max(rail));
+            let max_allowed = (self.viewport_width_pixels() - left_sidebar_w - 160.0).max(min_drawer_total);
             (rail + self.desired_drawer_width_pixels()).min(max_allowed)
         } else {
             rail
@@ -102,12 +115,13 @@ impl Desk {
             } else {
                 pad
             };
+        let left_sidebar_w = self.projects_sidebar_width_pixels();
         let dock_width = self.dock_width_pixels();
-        let stage_width = pad.mul_add(-2.0, viewport_width - dock_width).max(200.0);
+        let stage_width = pad.mul_add(-2.0, viewport_width - left_sidebar_w - dock_width).max(200.0);
         let stage_height = (viewport_height - top - pad).max(200.0);
         let x = match self.rail_side {
-            RailSide::Right => pad,
-            RailSide::Left => dock_width + pad,
+            RailSide::Right => left_sidebar_w + pad,
+            RailSide::Left => left_sidebar_w + dock_width + pad,
         };
         Some(StageRect { x, y: top, width: stage_width, height: stage_height })
     }
@@ -224,12 +238,6 @@ impl Desk {
             |laid| ((laid.rect.min.y / laid.scale.max(0.001)) - popover_height - 6.0).max(42.0),
         )
     }
-    pub(crate) fn add_project_dropdown_left_pixels(&self) -> f32 {
-        self.ui.laid(&DeskNode::TitlebarNewStageBtn.path()).map_or(160.0, |laid| {
-            let max_left = (self.viewport_width_pixels() - 250.0).max(10.0);
-            (laid.rect.min.x / laid.scale.max(0.001)).clamp(10.0, max_left)
-        })
-    }
     pub(crate) fn handle_void_drawer_drag(&mut self, rest: &str) {
         if rest == "reset" {
             self.void_drawer_pos = None;
@@ -272,20 +280,29 @@ impl Desk {
         !self.is_on_void() && self.rail_side == RailSide::Left
     }
     /// Logical left edge of the 368px Chat Rail: stays flush next to the Stage Well even when Queue Pane expands
-    /// outward (`[Stage] | [Chat 368] | [Queue 320]` on Right; `[Queue 320] | [Chat 368] | [Stage]` on Left).
+    /// outward (`[Projects?] | [Stage] | [Chat 368] | [Queue 320]` on Right;
+    /// `[Projects?] | [Queue 320] | [Chat 368] | [Stage]` on Left).
     pub(crate) fn rail_left_pixels(&self) -> f32 {
+        let left_sidebar_w = self.projects_sidebar_width_pixels();
         if self.is_on_void() {
-            return 0.0;
+            return left_sidebar_w;
         }
         match self.rail_side {
-            RailSide::Right => (self.viewport_width_pixels() - self.dock_width_pixels()).max(0.0),
+            RailSide::Right => (self.viewport_width_pixels() - self.dock_width_pixels()).max(left_sidebar_w),
             RailSide::Left => {
                 if self.queue_open {
-                    self.queue_pane_width_pixels()
+                    left_sidebar_w + self.queue_pane_width_pixels()
                 } else {
-                    0.0
+                    left_sidebar_w
                 }
             }
+        }
+    }
+    pub(crate) fn rail_or_void_width_pixels(&self) -> f32 {
+        if self.is_on_void() {
+            (self.viewport_width_pixels() - self.projects_sidebar_width_pixels()).max(200.0)
+        } else {
+            self.sidebar_width_pixels()
         }
     }
     /// Logical left edge of the outward-expanding generalized Studio Drawer.
@@ -295,44 +312,16 @@ impl Desk {
             let max_left = (viewport_width - self.queue_pane_width_pixels() - 14.0).max(14.0);
             return self.void_drawer_pos.map_or(max_left, |pos| pos.x.clamp(12.0, max_left));
         }
+        let left_sidebar_w = self.projects_sidebar_width_pixels();
         match self.rail_side {
             RailSide::Right => self.rail_left_pixels() + self.sidebar_width_pixels(),
-            RailSide::Left => 0.0,
+            RailSide::Left => left_sidebar_w,
         }
     }
     pub(crate) fn node_anchor_rect(&self, node: DeskNode) -> Option<(f32, f32, f32, f32)> {
         let laid = self.ui.laid(&node.path())?;
         let scale = laid.scale.max(0.001);
         Some((laid.rect.min.x / scale, laid.rect.max.x / scale, laid.rect.min.y / scale, laid.rect.max.y / scale))
-    }
-    pub(crate) fn estimated_dropdown_height_pixels(&self) -> f32 {
-        #[allow(clippy::cast_precision_loss)]
-        let stage_rows = (self.stage_menu_items().len() + 1) as f32;
-        let action_rows = if self.is_on_void() {
-            1.0
-        } else {
-            2.0
-        };
-        (stage_rows + action_rows).mul_add(31.0, 48.0)
-    }
-    pub(crate) fn stage_dropdown_left_pixels(&self) -> f32 {
-        let viewport_width = self.viewport_width_pixels();
-        let max_left = (viewport_width - styles::STAGE_DROPDOWN_WIDTH_PIXELS - 12.0).max(8.0);
-        if let Some((min_x, _, _, _)) = self.node_anchor_rect(DeskNode::StagePickerBtn) {
-            return min_x.clamp(8.0, max_left);
-        }
-        40.0_f32.clamp(8.0, max_left)
-    }
-    pub(crate) fn stage_dropdown_top_pixels(&self) -> f32 {
-        let viewport_height = self.viewport_height_pixels();
-        let est_height = self.estimated_dropdown_height_pixels();
-        if let Some((_, _, top_y, bottom_y)) = self.node_anchor_rect(DeskNode::StagePickerBtn) {
-            if bottom_y + 6.0 + est_height <= viewport_height - 8.0 {
-                return (bottom_y + 6.0).max(8.0);
-            }
-            return (top_y - est_height - 6.0).max(8.0);
-        }
-        self.titlebar_height_pixels() + 4.0
     }
     pub(crate) fn prefs_popover_left_pixels(&self) -> f32 {
         let viewport_width = self.viewport_width_pixels();
@@ -356,9 +345,70 @@ impl Desk {
             return format!("Working · {}", self.active_stage_title());
         }
         if self.is_on_void() {
-            format!("Void · {}", self.file_branch.as_str())
+            String::from("Void")
         } else {
-            format!("{} · {}", self.active_stage_title(), self.file_branch.as_str())
+            self.active_stage_title()
+        }
+    }
+    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
+    pub(crate) fn projects_sidebar_icon(&self) -> SvgSource {
+        marks::panel_collapse(true)
+    }
+    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
+    pub(crate) fn archive_icon(&self) -> SvgSource {
+        marks::archive()
+    }
+    pub(crate) fn projects_new_hover_bg(&self) -> Colour {
+        let palette = styles::chrome(self.theme);
+        if matches!(self.theme, WorkbenchTheme::Washi) {
+            palette.accent_bg
+        } else {
+            palette.btn_bg
+        }
+    }
+    pub(crate) fn sidebar_hover_bg(&self) -> Colour {
+        let ink = styles::chrome(self.theme).ink_primary;
+        if matches!(self.theme, WorkbenchTheme::Washi) {
+            Colour { alpha: 0.06, ..ink }
+        } else {
+            Colour { alpha: 0.07, ..ink }
+        }
+    }
+    pub(crate) fn sidebar_press_bg(&self) -> Colour {
+        let ink = styles::chrome(self.theme).ink_primary;
+        if matches!(self.theme, WorkbenchTheme::Washi) {
+            Colour { alpha: 0.11, ..ink }
+        } else {
+            Colour { alpha: 0.12, ..ink }
+        }
+    }
+    pub(crate) fn archived_toggle_hover_bg(&self) -> Colour {
+        if self.has_archived_projects() {
+            self.sidebar_hover_bg()
+        } else {
+            Colour::CLEAR
+        }
+    }
+    pub(crate) fn archived_toggle_press_bg(&self) -> Colour {
+        if self.has_archived_projects() {
+            self.sidebar_press_bg()
+        } else {
+            Colour::CLEAR
+        }
+    }
+    pub(crate) fn projects_new_press_bg(&self) -> Colour {
+        let palette = styles::chrome(self.theme);
+        if matches!(self.theme, WorkbenchTheme::Washi) {
+            palette.btn_bg
+        } else {
+            palette.header_bg
+        }
+    }
+    pub(crate) fn projects_sidebar_tooltip(&self) -> &'static str {
+        if self.projects_sidebar_open() {
+            "Hide Projects sidebar"
+        } else {
+            "Show Projects sidebar"
         }
     }
     pub(crate) fn titlebar_status_dot_visible(&self) -> bool {
@@ -483,24 +533,6 @@ impl Desk {
             palette.dot_ready
         }
     }
-    pub(crate) fn void_dot_colour(&self) -> Colour {
-        let palette = styles::chrome(self.theme);
-        if self.is_on_void() {
-            palette.dot_active
-        } else {
-            palette.sidebar_rim
-        }
-    }
-    pub(crate) fn stage_item_dot_colour(&self, active: bool, has_activity: bool) -> Colour {
-        let palette = styles::chrome(self.theme);
-        if active {
-            palette.dot_active
-        } else if has_activity {
-            palette.dot_working
-        } else {
-            palette.sidebar_rim
-        }
-    }
     pub(crate) fn submit_colour(&self) -> Colour {
         let palette = styles::chrome(self.theme);
         if self.ready_to_send() {
@@ -556,8 +588,9 @@ impl Desk {
             palette.ink_primary
         }
     }
+    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
     pub(crate) fn collapse_rail_icon(&self) -> SvgSource {
-        marks::panel_collapse(self.is_left_rail())
+        marks::panel_collapse(false)
     }
     pub(crate) fn edge_handle_chevron(&self) -> SvgSource {
         if self.is_left_rail() {
@@ -615,16 +648,17 @@ impl Desk {
         canvas::brush_disc()
     }
     pub(crate) fn close_popovers(&mut self) {
-        self.stage_menu_open = false;
         self.prefs_menu_open = false;
         self.effort_menu_open = false;
-        self.add_project_menu_open = false;
     }
     pub(crate) fn handle_grip_event(&mut self, rest: &str) {
         if rest == "reset" {
             self.anchor = DockAnchor::BottomCenter;
             self.drag_pos = None;
             self.drag_target = None;
+            if self.thread.is_empty() {
+                self.state.recenter();
+            }
             return;
         }
         let Some((phase, coords)) = rest.split_once(':') else {
@@ -637,8 +671,12 @@ impl Desk {
             return;
         };
         let pt = Vec2::new(x, y);
-        let size = self.ui.logical_size();
-        let nearest = DockAnchor::nearest(pt, size.x.max(100.0), size.y.max(100.0));
+        let left_inset = self.projects_sidebar_width_pixels();
+        let top_inset = self.titlebar_height_pixels();
+        let void_w = (self.viewport_width_pixels() - left_inset).max(100.0);
+        let void_h = (self.viewport_height_pixels() - top_inset).max(100.0);
+        let rel = Vec2::new((pt.x - left_inset).max(0.0), (pt.y - top_inset).max(0.0));
+        let nearest = DockAnchor::nearest(rel, void_w, void_h);
         match phase {
             "d" | "m" => {
                 self.drag_pos = Some(pt);
@@ -670,6 +708,7 @@ impl Desk {
             return Ok(());
         };
         let vw = self.viewport_width_pixels();
+        let left_sidebar_w = self.projects_sidebar_width_pixels();
         let drawer_w = if self.queue_open() {
             self.desired_drawer_width_pixels()
         } else {
@@ -677,9 +716,9 @@ impl Desk {
         };
         let raw_width = match self.rail_side {
             RailSide::Right => (vw - drawer_w) - x,
-            RailSide::Left => x - drawer_w,
+            RailSide::Left => x - left_sidebar_w - drawer_w,
         };
-        let max_rail = (vw - drawer_w - 240.0).max(styles::SIDEBAR_WIDTH_PIXELS);
+        let max_rail = (vw - left_sidebar_w - drawer_w - 240.0).max(styles::SIDEBAR_WIDTH_PIXELS);
         let clamped_w = raw_width.clamp(styles::SIDEBAR_WIDTH_PIXELS, max_rail).round();
         if (self.sidebar_width - clamped_w).abs() < 0.5 {
             return Ok(());
@@ -703,6 +742,7 @@ impl Desk {
             return Ok(());
         };
         let vw = self.viewport_width_pixels();
+        let left_sidebar_w = self.projects_sidebar_width_pixels();
         let rail = self.sidebar_width_pixels();
         let raw_width = if self.is_on_void() {
             let right_edge = self.queue_pane_left_pixels() + self.queue_pane_width_pixels();
@@ -710,13 +750,13 @@ impl Desk {
         } else {
             match self.rail_side {
                 RailSide::Right => vw - x,
-                RailSide::Left => x,
+                RailSide::Left => x - left_sidebar_w,
             }
         };
         let max_drawer = if self.is_on_void() {
             (vw - 28.0).max(styles::QUEUE_PANE_WIDTH_PIXELS)
         } else {
-            (vw - rail - 240.0).max(styles::QUEUE_PANE_WIDTH_PIXELS)
+            (vw - left_sidebar_w - rail - 240.0).max(styles::QUEUE_PANE_WIDTH_PIXELS)
         };
         let clamped_w = raw_width.clamp(260.0, max_drawer).round();
         if (self.drawer_width - clamped_w).abs() < 0.5 {

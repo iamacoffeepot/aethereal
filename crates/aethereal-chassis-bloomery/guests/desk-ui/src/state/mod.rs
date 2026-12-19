@@ -140,6 +140,13 @@ impl DeskState {
         self.activity = Activity::Idle;
     }
 
+    /// Returns an idle docked desk back to its centered opening hero placement.
+    pub const fn recenter(&mut self) {
+        if matches!(self.activity, Activity::Idle) {
+            self.placement = Placement::Centered;
+        }
+    }
+
     /// Docks the desk in the idle state (used when rehydrating an existing conversation on startup).
     pub fn dock_idle(&mut self) {
         self.placement = Placement::Docked;
