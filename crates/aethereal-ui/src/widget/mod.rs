@@ -101,6 +101,11 @@ pub trait Widget: Debug + PartialEq + Send + 'static {
     /// builds every item.
     const WINDOWS: bool = false;
 
+    /// The axis along which this flex container's `items:` can be lazily sliced with spacers when placed inside a
+    /// matching-axis ancestor `Scroll`: `Some(Axis::Column)` for `Column`, `Some(Axis::Row)` for `Row`, `None`
+    /// otherwise.
+    const SECTION_AXIS: Option<Axis> = None;
+
     /// It, its children the items of a list at `lines`, as its screen answered the window: what markup's `items` gives a
     /// widget that [windows](Self::WINDOWS) them, which [`Self::lines`] then answers.
     #[must_use]

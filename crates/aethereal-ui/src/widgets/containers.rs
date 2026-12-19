@@ -22,6 +22,8 @@ pub struct Stack;
 impl Widget for Row {
     type State = Stateless;
 
+    const SECTION_AXIS: Option<Axis> = Some(Axis::Row);
+
     fn arrange(&self) -> Arrange {
         Arrange::Flex(Axis::Row)
     }
@@ -31,6 +33,8 @@ impl Widget for Row {
 
 impl Widget for Column {
     type State = Stateless;
+
+    const SECTION_AXIS: Option<Axis> = Some(Axis::Column);
 
     fn arrange(&self) -> Arrange {
         Arrange::Flex(Axis::Column)

@@ -77,6 +77,9 @@ pub fn windows<'flat>(
 /// list's items.
 fn wraps(node: &Flat<'_>, flat: &[Flat<'_>]) -> Windowing {
     let holds_list = node.children.iter().any(|child| {
+        if !matches!(flat[*child].node.lines(), Lines::Whole) {
+            return false;
+        }
         let grandchildren = flat[*child].children;
         grandchildren
             .iter()
@@ -87,6 +90,17 @@ fn wraps(node: &Flat<'_>, flat: &[Flat<'_>]) -> Windowing {
     }
 
     Windowing::Whole
+}
+
+/// Whether the node at `at` in `flat` has its cross-axis length constrained by styles alone (not by its children),
+/// walking up through `parents` to the screen root.
+pub(super) fn set_across_node(flat: &[Flat<'_>], parents: &[usize], at: usize, axis: Axis) -> bool {
+    Checking { flat, ends: &[], parents, scale: 1.0 }.set_across(at, axis)
+}
+
+/// The gap a container styled `style` leaves between its children along `axis`, in physical pixels at `scale`.
+pub(super) fn gap_pixels(style: &Style, axis: Axis, view: f32, scale: f32) -> f32 {
+    gap(style, axis, view, scale)
 }
 
 /// What a scroll's conditions are checked against: the tree's nodes, where each one's subtree ends and its parent, and

@@ -409,9 +409,9 @@ impl<'markup> Emitter<'markup> {
         if let (Memo::Kept(_), Some(screen)) = (&element.memo, self.owner.screen()) {
             return self.memo(element, path, place, scope, &screen, &widget);
         }
-        let Listing { widget, children, built } = listing(widget, children, listed, span);
+        let Listing { widget, children, built, lines } = listing(widget, children, listed, span);
         let segment = &place.segment;
-        let node = match (styling, &element.look) {
+        let base_node = match (styling, &element.look) {
             (Styling::Own, Look::Unstyled) => {
                 quote_spanned!(span=> ::aethereal_ui::Element::node(#widget, #segment, #children))
             }
@@ -422,6 +422,10 @@ impl<'markup> Emitter<'markup> {
             (Styling::Given(style), _) => {
                 quote_spanned!(span=> ::aethereal_ui::Element::styled(#widget, #segment, #style, #children))
             }
+        };
+        let node = match lines {
+            Some(lines) => quote_spanned!(span=> (#base_node).with_lines(#lines)),
+            None => base_node,
         };
         let drag = self.drag(element);
         let drop = self.drop(element);
@@ -859,32 +863,39 @@ struct Listing {
     widget: TokenStream,
     children: TokenStream,
     built: TokenStream,
+    lines: Option<TokenStream>,
 }
 
 /// `widget` and `children` finished as `listed` says, written at `span`: a screen's list asks the widget's type
-/// whether it windows, and both ways are written, the compiler folding the one its constant leaves out.
+/// whether it windows directly (`Scroll`) or slices as a flex section (`Column` / `Row`), and the compiler folds the
+/// unused branch away at compile time.
 fn listing(widget: TokenStream, children: TokenStream, listed: Listed, span: proc_macro2::Span) -> Listing {
     match listed {
-        Listed::Fixed => Listing { widget, children, built: TokenStream::new() },
+        Listed::Fixed => Listing { widget, children, built: TokenStream::new(), lines: None },
         Listed::Whole => {
             let widget = quote_spanned!(span=> ::aethereal_ui::whole(#widget));
-            Listing { widget, children, built: TokenStream::new() }
+            Listing { widget, children, built: TokenStream::new(), lines: None }
         }
         Listed::Windowed(rows) => {
-            let [windowed, items, lines, shown] =
-                ["windowed", "items", "lines", "shown"].map(|name| format_ident!("{name}", span = spans::hidden()));
+            let [windowed, items, lines, shown, section_lines] =
+                ["windowed", "items", "lines", "shown", "section_lines"]
+                    .map(|name| format_ident!("{name}", span = spans::hidden()));
             let built = quote_spanned!(span=>
-                let (#windowed, #items) = {
+                let (#windowed, #items, #section_lines) = {
                     let #windowed = #widget;
-                    if ::aethereal_ui::windows(&#windowed) {
+                    if ::aethereal_ui::windows(&#windowed) || ::aethereal_ui::section_axis(&#windowed).is_some() {
                         let (#lines, #shown) = #rows;
-                        (::aethereal_ui::Element::window(#windowed, #lines), #shown)
+                        if ::aethereal_ui::windows(&#windowed) {
+                            (::aethereal_ui::Element::window(#windowed, #lines), #shown, ::aethereal_ui::Lines::Whole)
+                        } else {
+                            (#windowed, #shown, #lines)
+                        }
                     } else {
-                        (#windowed, #children)
+                        (#windowed, #children, ::aethereal_ui::Lines::Whole)
                     }
                 };
             );
-            Listing { widget: quote!(#windowed), children: quote!(#items), built }
+            Listing { widget: quote!(#windowed), children: quote!(#items), built, lines: Some(quote!(#section_lines)) }
         }
     }
 }

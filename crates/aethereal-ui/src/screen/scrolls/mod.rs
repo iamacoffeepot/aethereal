@@ -30,11 +30,14 @@
 
 mod found;
 mod measures;
+mod sections;
 #[cfg(test)]
 mod tests;
 mod window;
 
 pub(super) use found::windows;
+use sections::{COLD_PROBE, RowSpacers, Section, spacer_node};
+pub(super) use sections::{Sections, compensate_anchors, update_sections};
 pub(super) use window::{Window, Windowing};
 
 use super::selection::Building;
@@ -58,6 +61,7 @@ pub struct Rows {
     places: Vec<u32>,
     at: Vec<u32>,
     built: Vec<Node>,
+    spacers: RowSpacers,
 }
 
 impl Rows {
@@ -73,10 +77,63 @@ impl Rows {
         self.built.push(row);
     }
 
-    /// The scroll's lines, the list's count and each built item's place, and the rows built, in order.
+    /// The scroll or flex section's lines, the list's count and each built item's place, and the children built (with
+    /// any leading/trailing spacers for lazy flex sections), in order.
     #[must_use]
     pub fn finish(self) -> (Lines, Vec<Node>) {
-        (Lines::Window { count: self.count, at: self.at }, self.built)
+        match self.spacers {
+            RowSpacers::None => (Lines::Window { count: self.count, at: self.at }, self.built),
+            RowSpacers::Section {
+                axis,
+                window_start,
+                window_end,
+                lead_logical_pixels,
+                tail_logical_pixels,
+                whole_logical_pixels,
+            } => {
+                if self.built.is_empty() {
+                    let children = if whole_logical_pixels > 0.0 {
+                        vec![spacer_node(axis, Segment::Place(0), whole_logical_pixels)]
+                    } else {
+                        Vec::new()
+                    };
+                    return (Lines::Window { count: self.count, at: Vec::new() }, children);
+                }
+                let mut before = Vec::new();
+                let mut inside = Vec::new();
+                let mut after = Vec::new();
+                for (item_at, node) in self.at.into_iter().zip(self.built) {
+                    if item_at < window_start {
+                        before.push((item_at, node));
+                    } else if item_at < window_end {
+                        inside.push((item_at, node));
+                    } else {
+                        after.push((item_at, node));
+                    }
+                }
+                let mut ordered_at = Vec::with_capacity(before.len() + inside.len() + after.len());
+                let mut children = Vec::with_capacity(ordered_at.capacity() + 2);
+                for (item_at, node) in before {
+                    ordered_at.push(item_at);
+                    children.push(node);
+                }
+                if lead_logical_pixels > 0.0 {
+                    children.push(spacer_node(axis, Segment::Place(0), lead_logical_pixels));
+                }
+                for (item_at, node) in inside {
+                    ordered_at.push(item_at);
+                    children.push(node);
+                }
+                if tail_logical_pixels > 0.0 {
+                    children.push(spacer_node(axis, Segment::Place(1), tail_logical_pixels));
+                }
+                for (item_at, node) in after {
+                    ordered_at.push(item_at);
+                    children.push(node);
+                }
+                (Lines::Window { count: self.count, at: ordered_at }, children)
+            }
+        }
     }
 }
 
@@ -142,6 +199,11 @@ impl Screen {
     /// ends stand in; and, as the view is built to copy the selection, every item between its ends.
     #[must_use]
     pub fn rows<E: Element>(&self, list: &KeyPath, scroll: &E, count: usize, key: impl Fn(usize) -> ItemKey) -> Rows {
+        if !E::WINDOWS
+            && let Some(axis) = E::SECTION_AXIS
+        {
+            return self.section_rows(list, axis, count, key);
+        }
         let count = place(count);
         let keyed = |at: u32| Segment::Item(key(usize::try_from(at).unwrap_or(usize::MAX)));
         let found = self.found(list);
@@ -199,7 +261,97 @@ impl Screen {
             places.dedup();
         }
 
-        Rows { count, places, at: Vec::new(), built: Vec::new() }
+        Rows { count, places, at: Vec::new(), built: Vec::new(), spacers: RowSpacers::None }
+    }
+
+    /// What a flex list section (`Column` / `Row` with `items:`) builds in this view: all items if unscrolled or
+    /// short, a cold probe of [`COLD_PROBE`] items on first layout of a long list, or only the visible+margin slice
+    /// with leading/trailing spacers once bound to a matching-axis ancestor `Scroll`.
+    fn section_rows(&self, list: &KeyPath, axis: Axis, count: usize, key: impl Fn(usize) -> ItemKey) -> Rows {
+        let count = place(count);
+        if count == 0 {
+            return Rows { count: 0, places: Vec::new(), at: Vec::new(), built: Vec::new(), spacers: RowSpacers::None };
+        }
+        let keyed = |at: u32| Segment::Item(key(usize::try_from(at).unwrap_or(usize::MAX)));
+        let (window_start, window_end, mut lead_px, mut tail_px, whole_px, scale, spacers_active, section_win) =
+            match self.unkept.sections.get(list) {
+                Some(Section::Whole) => (0, count, 0.0, 0.0, 0.0, 1.0, false, None),
+                None => (0, count.min(COLD_PROBE), 0.0, 0.0, 0.0, 1.0, false, None),
+                Some(Section::Windowed(sec)) => {
+                    let scroll_win = self.found(&sec.scroll);
+                    let stand = self.stood(&sec.scroll);
+                    let keeps = self.scroll_keeps(&sec.scroll);
+                    let slice = sec.slice(count, scroll_win, stand, keeps);
+                    (
+                        slice.window_start,
+                        slice.window_end,
+                        slice.lead_pixels,
+                        slice.tail_pixels,
+                        slice.whole_pixels,
+                        slice.scale,
+                        slice.spacers_active,
+                        Some(sec),
+                    )
+                }
+            };
+
+        let mut places: Vec<u32> = (window_start..window_end).collect();
+        let focused = match self.table.focus() {
+            Focus::On(path) => path.item_of(list),
+            Focus::Nowhere => None,
+        };
+        let marked: Vec<ItemKey> = match self.table.selection() {
+            Selection::Made(made) => made.marked().filter_map(|path| path.item_of(list)).collect(),
+            Selection::Nothing => Vec::new(),
+        };
+        for item_key in focused.into_iter().chain(marked) {
+            if let Some(at) = held_in_section(item_key, section_win, count, &keyed) {
+                let before = places.partition_point(|p| *p < at);
+                if places.get(before) != Some(&at) {
+                    places.insert(before, at);
+                    if spacers_active && let Some(sec) = section_win {
+                        let pitch = sec.item_pitch(at, count);
+                        if at < window_start {
+                            lead_px = (lead_px - pitch).max(0.0);
+                        } else if at >= window_end {
+                            tail_px = (tail_px - pitch).max(0.0);
+                        }
+                    }
+                }
+            }
+        }
+        if let (Building::Selection, Selection::Made(made)) = (self.building, self.table.selection()) {
+            let sel_places = between_in_section(made, list, (section_win, count), &keyed);
+            if !sel_places.is_empty() {
+                places.extend(sel_places);
+                places.sort_unstable();
+                places.dedup();
+            }
+        }
+
+        let spacers = if spacers_active {
+            let inv_scale = 1.0 / scale.max(f32::MIN_POSITIVE);
+            RowSpacers::Section {
+                axis,
+                window_start,
+                window_end,
+                lead_logical_pixels: lead_px * inv_scale,
+                tail_logical_pixels: tail_px * inv_scale,
+                whole_logical_pixels: whole_px * inv_scale,
+            }
+        } else {
+            RowSpacers::None
+        };
+
+        Rows { count, places, at: Vec::new(), built: Vec::new(), spacers }
+    }
+
+    /// How the scroll at `path` in the last tree built keeps its stand, defaulting to `Keeps::Offset`.
+    fn scroll_keeps(&self, path: &KeyPath) -> Keeps {
+        let Last::Built(tree) = &self.unkept.last else {
+            return Keeps::Offset;
+        };
+        tree.find(path).map_or(Keeps::Offset, |node| node.widget().keeps())
     }
 
     /// What the last layout found of the scroll at `list`, if it laid one out there.
@@ -345,6 +497,44 @@ fn between(
 
 /// The place in a list of `count`, each keyed as `keyed` says, of the item keyed `key`, looked for outward from where the
 /// last layout found it, as `found` says, or the list's start: none when no item is keyed so.
+/// Locates `key` in a flex section of `count` items, starting near its last built place if known.
+fn held_in_section(
+    key: ItemKey,
+    section: Option<&sections::SectionWindow>,
+    count: u32,
+    keyed: &impl Fn(u32) -> Segment,
+) -> Option<u32> {
+    if count == 0 {
+        return None;
+    }
+    let near = section
+        .and_then(|sec| sec.built.iter().find(|item| item.key == Segment::Item(key)).map(|item| item.place))
+        .unwrap_or(0);
+    let at = locate(Segment::Item(key), near, count, keyed);
+    (keyed(at) == Segment::Item(key)).then_some(at)
+}
+
+/// Every item index of a flex section at `list` between the endpoints of `made` when copying a selection.
+fn between_in_section(
+    made: &Made,
+    list: &KeyPath,
+    (section, count): (Option<&sections::SectionWindow>, u32),
+    keyed: &impl Fn(u32) -> Segment,
+) -> Vec<u32> {
+    if count == 0 || (made.scope != *list && !made.scope.holds(list)) {
+        return Vec::new();
+    }
+    let place = |mark: &Mark, missing: u32| match mark {
+        Mark::Start => 0,
+        Mark::End => count - 1,
+        Mark::At { path, .. } => {
+            path.item_of(list).and_then(|key| held_in_section(key, section, count, keyed)).unwrap_or(missing)
+        }
+    };
+    let (anchor, caret) = (place(&made.anchor, 0), place(&made.caret, count - 1));
+    (anchor.min(caret)..=anchor.max(caret)).collect()
+}
+
 fn held(key: ItemKey, found: Option<&Window>, count: u32, keyed: &impl Fn(u32) -> Segment) -> Option<u32> {
     if count == 0 {
         return None;

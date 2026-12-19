@@ -98,7 +98,7 @@ use aethereal_render::text::Face;
 use aethereal_window::Cursor;
 use around::{Around, Holding, Slid, Stood};
 use children::Told;
-use core::mem::discriminant;
+use core::mem::{self, discriminant};
 use drags::Grip;
 use input::{Hold, PendingFocus, Presses, Typed};
 use keys::{Declared, Ime, Modifiers, Role, Taking};
@@ -107,7 +107,7 @@ use listings::{Listed as Listing, Listings, Reading};
 use pictures::Pictures;
 use popups::{Hover, Layers, Pending, Popper, Stands, Touch, lift, past_anchor, popper, spans};
 use program::Program;
-use scrolls::{Window, Windowing};
+use scrolls::{Sections, Window, Windowing};
 use selection::Building;
 use shown::Shown;
 use std::collections::HashMap;
@@ -382,6 +382,10 @@ struct Worked {
     pieces: Vec<Piece>,
     placed: Vec<(KeyPath, Laid)>,
     windows: Vec<Window>,
+    /// Spacer-windowed flex list sections (`Column` / `Row` with `items:`) nested inside scrolls.
+    sections: Sections,
+    /// Set during `lay_out` when a cold-probed flex section needs one follow-up `Prepare` to emit spacers or build whole.
+    sections_stale: bool,
     /// The culling window in content coordinates kept for each scroll, so scrolling within its half-view margin keeps
     /// the listed entries unchanged and updates only the scroll's `Shift`.
     culls: HashMap<KeyPath, Rect2>,
@@ -716,7 +720,9 @@ impl Screen {
             return Prepared { outcome: Outcome::Unchanged, orders };
         }
         let outcome = self.lay_out(&mut orders, hotkeys, now);
+        let sections_stale = mem::take(&mut self.unkept.sections_stale);
         self.fresh = match outcome {
+            Outcome::Laid if sections_stale => Fresh::Stale,
             Outcome::Laid | Outcome::Refused | Outcome::Unchanged => Fresh::Current,
             Outcome::Waiting => Fresh::Waiting,
         };
@@ -754,6 +760,8 @@ impl Screen {
             pieces,
             placed,
             windows,
+            sections,
+            sections_stale,
             culls,
             ..
         } = &mut *self.unkept
@@ -773,18 +781,15 @@ impl Screen {
         let mut measuring = fonts.measuring_with_marks(texts, &self.marks, viewport.scale);
         let Laidout { boxes, placements } =
             layouts.lay_out(&flattened, &tops, &mut measuring, (viewport.size, viewport.scale), builds);
-        let ends = spans(flat);
-        let parents = parents(flat);
+        let (ends, parents) = (spans(flat), parents(flat));
         let found = scrolls::windows(flat, boxes, (&ends, &parents), &mut measuring, viewport.scale);
+        scrolls::compensate_anchors(&mut self.table, flat, &parents, boxes, sections);
         let (boxes, slids) = scrolled(&mut self.table, (flat, placements), found, (boxes.clone(), windows), orders);
-        let boxes = boxes.as_slice();
 
-        let mut out = ListedOut::default();
-        let mut next_culls: HashMap<KeyPath, Rect2> = HashMap::with_capacity(culls.len());
-        let mut around = Around::new(flat.len(), viewport.rect());
-        let mut laid_out = Vec::with_capacity(flat.len());
+        let (mut out, mut around) = (ListedOut::default(), Around::new(flat.len(), viewport.rect()));
+        let (mut next_culls, mut laid_out) = (HashMap::with_capacity(culls.len()), Vec::with_capacity(flat.len()));
         listings.begin(&flattened);
-        for (at, (node, boxed)) in flat.iter().zip(boxes).enumerate() {
+        for (at, (node, boxed)) in flat.iter().zip(&boxes).enumerate() {
             out.layers.settle(&mut out.pending, at);
             let surface = surfaces[at];
             let Stood { laid, drawing, holding } =
@@ -796,7 +801,7 @@ impl Screen {
             let opens = popper(node.node.widget()).filter(|popper| popper.open(&self.table, node.path));
             if let Some(popper) = opens {
                 let placing = (at, popper, &laid, viewport.rect());
-                lift((&mut out.layers, &mut surfaces, &mut around), (flat, boxes, &ends), placing);
+                lift((&mut out.layers, &mut surfaces, &mut around), (flat, &boxes, &ends), placing);
             }
 
             let standing =
@@ -815,9 +820,8 @@ impl Screen {
         }
         out.layers.settle(&mut out.pending, usize::MAX);
         *placed = laid_out;
-        let open = popups::open(flat, &surfaces, &self.table);
+        let (open, typing) = (popups::open(flat, &surfaces, &self.table), keys::typing(flat, &focus));
         declare(&mut self.keys, &mut self.sent, keys::declared(flat, &focus, hotkeys, open, self.taking));
-        let typing = keys::typing(flat, &focus);
 
         let waited = measuring.waited() || shown.waits();
         for face in measuring.into_unmet() {
@@ -828,6 +832,7 @@ impl Screen {
         listings.end(waited);
         if !waited {
             *culls = next_culls;
+            *sections_stale = scrolls::update_sections(flat, &parents, &boxes, culls, viewport.scale, sections);
         }
         for allow in self.typing(typing) {
             orders.allow_ime(allow);

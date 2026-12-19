@@ -14,13 +14,17 @@
 
 use super::{Node, Segment};
 use crate::style::Style;
-use crate::widget::{Keeps, Lines, Widget};
+use crate::widget::{Axis, Keeps, Lines, Widget};
 
 /// An element of a view's markup: a widget, or a composite that builds its own tree.
 pub trait Element {
     /// Whether it windows the items markup's `items` gives it, building only those its screen says it shows: a
     /// primitive's [`Widget::WINDOWS`]. A composite never does, as it builds every item it is given.
     const WINDOWS: bool = false;
+
+    /// The axis along which this element's `items:` can be lazily sliced with spacers inside a matching-axis ancestor
+    /// `Scroll`: a primitive's [`Widget::SECTION_AXIS`]. A composite never does.
+    const SECTION_AXIS: Option<Axis> = None;
 
     /// Its node at `segment`, styled as its own markup styles it, the default style for a primitive, over `children`.
     fn node(self, segment: Segment, children: Vec<Node>) -> Node;
@@ -50,6 +54,7 @@ pub trait Element {
 /// A primitive is its own node, and windows its items as it declares.
 impl<W: Widget> Element for W {
     const WINDOWS: bool = <W as Widget>::WINDOWS;
+    const SECTION_AXIS: Option<Axis> = <W as Widget>::SECTION_AXIS;
 
     fn node(self, segment: Segment, children: Vec<Node>) -> Node {
         Node::new(segment, self, Style::default(), children)
@@ -74,6 +79,13 @@ impl<W: Widget> Element for W {
 #[must_use]
 pub const fn windows<T: Element>(_: &T) -> bool {
     T::WINDOWS
+}
+
+/// The flex axis along which `element`'s `items:` can be lazily sliced with spacers when inside a matching-axis
+/// ancestor `Scroll`, folded at compile time from [`Element::SECTION_AXIS`].
+#[must_use]
+pub const fn section_axis<T: Element>(_: &T) -> Option<Axis> {
+    T::SECTION_AXIS
 }
 
 /// `element`, whose items a composite's markup builds whole: refused as the composite is built for a screen when its
