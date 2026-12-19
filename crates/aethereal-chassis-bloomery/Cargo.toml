@@ -15,6 +15,7 @@ bundled = [
     "aethereal-bloomery-desk/bundled",
     "aethereal-bloomery-pong/bundled",
     "aethereal-bloomery-sandbox/bundled",
+    "aethereal-bloomery-scratchpad/bundled",
 ]
 
 [[bin]]
@@ -46,6 +47,7 @@ aethereal-bloomery-programs = { path = "guests/programs", default-features = fal
 aethereal-bloomery-reactor = { path = "../aethereal-bloomery-reactor" }
 aethereal-bloomery-reactors = { path = "guests/reactors", default-features = false }
 aethereal-bloomery-sandbox = { path = "guests/sandbox" }
+aethereal-bloomery-scratchpad = { path = "guests/scratchpad" }
 aethereal-bloomery-stage = { path = "guests/stage", features = ["host"] }
 aethereal-bloomery-tree = { path = "../aethereal-bloomery-tree", features = ["archive-fs", "programs"] }
 aethereal-bloomery-views = { path = "guests/views", default-features = false }

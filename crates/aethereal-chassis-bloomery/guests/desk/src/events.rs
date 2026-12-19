@@ -3,7 +3,8 @@
 use crate::Desk;
 use crate::items::{
     CHIP_PAYLOAD_MASK, DrawerTab, EffortLevel, PIN_CHIP_TAG, QueuedMessage, REC_CHIP_TAG, RailSide, RecordedSequence,
-    RecordingSession, STROKE_CHIP_TAG, StageLens, stage_display_name, strip_token_from_draft,
+    RecordingSession, SCRATCHPAD_SUBTAB_SENTINEL, STROKE_CHIP_TAG, StageLens, stage_display_name,
+    strip_token_from_draft,
 };
 use aethereal_actor::{Fault, Tick, Turn};
 use aethereal_bloomery_desk_ui::canvas::ToolMode;
@@ -149,14 +150,21 @@ impl Desk {
         };
         if patch_id == 0 {
             self.select_stage(Some(stage_id), turn)?;
-            self.active_lens = StageLens::Game;
+            self.set_active_lens(StageLens::Game, turn)?;
+            self.sync_stage_rect(turn)?;
+            self.settle_focus();
+            return Ok(());
+        }
+        if patch_id == SCRATCHPAD_SUBTAB_SENTINEL {
+            self.select_stage(Some(stage_id), turn)?;
+            self.set_active_lens(StageLens::Scratchpad, turn)?;
             self.sync_stage_rect(turn)?;
             self.settle_focus();
             return Ok(());
         }
         self.select_stage(Some(stage_id), turn)?;
         self.open_review_patch_id = Some(patch_id);
-        self.active_lens = StageLens::Review { patch_id, live_preview: false };
+        self.set_active_lens(StageLens::Review { patch_id, live_preview: false }, turn)?;
         self.refresh_review_view_cache();
         self.sync_stage_rect(turn)?;
         self.settle_focus();
@@ -299,7 +307,7 @@ impl Desk {
 
     pub(crate) fn create_blank_stage(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.close_popovers();
-        self.active_lens = StageLens::Game;
+        self.set_active_lens(StageLens::Game, turn)?;
         self.open_review_patch_id = None;
         self.refresh_review_view_cache();
         Self::send_stage_command(&StageBusCommand::CreateBlankStage { title: Str::empty() }, turn)?;
@@ -308,7 +316,14 @@ impl Desk {
     }
 
     pub(crate) fn select_game_lens(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.active_lens = StageLens::Game;
+        self.set_active_lens(StageLens::Game, turn)?;
+        self.sync_stage_rect(turn)?;
+        self.settle_focus();
+        Ok(())
+    }
+
+    pub(crate) fn select_scratchpad_lens(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.set_active_lens(StageLens::Scratchpad, turn)?;
         self.sync_stage_rect(turn)?;
         self.settle_focus();
         Ok(())
@@ -319,7 +334,7 @@ impl Desk {
             return Ok(());
         };
         let live_preview = matches!(self.active_lens, StageLens::Review { patch_id: current, live_preview: true } if current == patch_id);
-        self.active_lens = StageLens::Review { patch_id, live_preview };
+        self.set_active_lens(StageLens::Review { patch_id, live_preview }, turn)?;
         self.sync_stage_rect(turn)?;
         self.settle_focus();
         Ok(())
@@ -338,7 +353,7 @@ impl Desk {
         self.drawer_tab = DrawerTab::Review;
         self.drawer_expanded = true;
         self.drawer_width = self.drawer_width.max(styles::QUEUE_PANE_EXPANDED_WIDTH_PIXELS);
-        self.active_lens = StageLens::Game;
+        self.set_active_lens(StageLens::Game, turn)?;
         self.sync_stage_rect(turn)
     }
 
@@ -351,7 +366,7 @@ impl Desk {
         }
         self.queue_open = true;
         self.drawer_tab = DrawerTab::Review;
-        self.active_lens = StageLens::Game;
+        self.set_active_lens(StageLens::Game, turn)?;
         self.sync_stage_rect(turn)
     }
 
@@ -359,7 +374,7 @@ impl Desk {
         let Some(patch_id) = self.open_review_patch_id else {
             return Ok(());
         };
-        self.active_lens = StageLens::Review { patch_id, live_preview: true };
+        self.set_active_lens(StageLens::Review { patch_id, live_preview: true }, turn)?;
         if let Some(patch) = self.stage_hub.patches.iter().find(|item| item.id == patch_id)
             && !patch.previewing
         {
@@ -651,7 +666,7 @@ impl Desk {
             };
             let requested = DeskRequested {
                 session,
-                text: sent_text,
+                text: self.outbound_request_text(&sent_text),
                 viewport: self.ui.logical_size(),
                 strokes: self.strokes.clone(),
                 pins: self.picked_pins(),

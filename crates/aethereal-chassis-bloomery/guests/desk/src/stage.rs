@@ -2,8 +2,8 @@
 
 use crate::Desk;
 use crate::items::{
-    ArchivedProjectItem, ProjectSidebarItem, ProjectSubtabItem, RailSide, RecordedFrame, StageLens,
-    format_activity_counts, stage_display_name,
+    ArchivedProjectItem, ProjectSidebarItem, ProjectSubtabItem, RailSide, RecordedFrame, SCRATCHPAD_SUBTAB_SENTINEL,
+    StageLens, format_activity_counts, stage_display_name,
 };
 use aethereal_actor::{Fault, Tick, Turn};
 use aethereal_bloomery_desk_ui::state::Visibility;
@@ -60,7 +60,7 @@ impl Desk {
         self.active_stage_state().is_some_and(|state| state.is_blank)
     }
     pub(crate) fn show_blank_stage_hint(&self) -> bool {
-        self.active_stage_is_blank() && !self.has_stage_well_overlay()
+        self.active_stage_is_blank() && !self.has_stage_well_overlay() && !self.is_scratchpad_lens_active()
     }
     pub(crate) fn blank_stage_hint_text(&self) -> String {
         format!("{} · Empty stage — ask Main to build here", self.active_stage_title())
@@ -94,6 +94,9 @@ impl Desk {
     }
     #[must_use]
     pub fn inspect_stage_id(&self) -> Str {
+        if self.is_scratchpad_lens_active() {
+            return Str::from_static("scratchpad");
+        }
         self.stage_hub.active_stage.clone().unwrap_or_else(|| Str::from_static("void"))
     }
     #[must_use]
@@ -122,8 +125,26 @@ impl Desk {
     pub(crate) const fn game_lens_tab_label(&self) -> &'static str {
         "Game"
     }
+    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
+    pub(crate) const fn scratchpad_lens_tab_label(&self) -> &'static str {
+        "Scratchpad"
+    }
     pub(crate) fn is_game_lens_active(&self) -> bool {
         self.active_lens == StageLens::Game
+    }
+    pub(crate) fn is_scratchpad_lens_active(&self) -> bool {
+        self.active_lens == StageLens::Scratchpad
+    }
+    /// Switches [`Desk::active_lens`] and keeps [`StageBus`]'s board-pin override synchronized.
+    pub(crate) fn set_active_lens(&mut self, next: StageLens, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let was_scratchpad = self.active_lens == StageLens::Scratchpad;
+        let now_scratchpad = next == StageLens::Scratchpad;
+        self.active_lens = next;
+        if was_scratchpad != now_scratchpad {
+            let pin = now_scratchpad.then_some(Str::from_static("scratchpad"));
+            Self::send_stage_command(&StageBusCommand::SetLensPin(pin), turn)?;
+        }
+        Ok(())
     }
     pub(crate) fn other_stage_has_activity(&self) -> bool {
         let current = self.active_stage_id();
@@ -190,6 +211,11 @@ impl Desk {
                         key: stage_index << 32,
                         label: Str::from_static("Game"),
                         active: active && self.is_game_lens_active(),
+                    });
+                    subtabs.push(ProjectSubtabItem {
+                        key: (stage_index << 32) | SCRATCHPAD_SUBTAB_SENTINEL,
+                        label: Str::from_static("Scratchpad"),
+                        active: active && self.is_scratchpad_lens_active(),
                     });
                     if let Some(patch) = review_patch
                         && patch.stage == id

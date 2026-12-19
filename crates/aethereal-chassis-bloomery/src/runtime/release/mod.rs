@@ -113,6 +113,20 @@ pub const fn bundled_sandbox_wasm() -> Option<&'static [u8]> {
     }
 }
 
+/// Returns the compiled Scratchpad corkboard `.wasm` module (`Scratchpad`), when built with `bundled`.
+#[must_use]
+pub const fn bundled_scratchpad_wasm() -> Option<&'static [u8]> {
+    #[cfg(feature = "bundled")]
+    {
+        use aethereal_ui::DefaultPin;
+        Some(aethereal_bloomery_scratchpad::Scratchpad::WASM)
+    }
+    #[cfg(not(feature = "bundled"))]
+    {
+        None
+    }
+}
+
 /// Returns the compiled genesis tree programs `.wasm` bundle when built with `bundled`.
 #[must_use]
 pub const fn bundled_programs_wasm() -> Option<&'static [u8]> {
@@ -375,6 +389,11 @@ impl GenesisPreparer {
             }
             if let Some(wasm) = bundled_sandbox_wasm()
                 && let Ok(name) = FixedStr::<64>::try_from("sandbox")
+            {
+                screens.insert(name, wasm.to_vec());
+            }
+            if let Some(wasm) = bundled_scratchpad_wasm()
+                && let Ok(name) = FixedStr::<64>::try_from("scratchpad")
             {
                 screens.insert(name, wasm.to_vec());
             }

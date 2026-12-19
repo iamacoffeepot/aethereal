@@ -32,6 +32,8 @@ pub use aethereal_bloomery_desk::{
 pub use aethereal_bloomery_pong::Pong;
 #[cfg(not(target_arch = "wasm32"))]
 pub use aethereal_bloomery_sandbox::Sandbox;
+#[cfg(not(target_arch = "wasm32"))]
+pub use aethereal_bloomery_scratchpad::Scratchpad;
 pub use aethereal_bloomery_stage::{
     MergeStatus, QueuedPatch, StageAction, StageBus, StageBusCommand, StageControl, StageFrameUpdate, StageHubSnapshot,
     StageRect, StageState, WorkerJob, WorkerPhase,

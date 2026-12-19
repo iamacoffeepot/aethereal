@@ -87,12 +87,17 @@ impl EffortLevel {
 }
 
 /// Active Stage Well lens: the live game (default) or a full-width patch Code Review (`Diff | Live Preview`).
+/// Low-32-bit sentinel in [`ProjectSubtabItem::key`] identifying the isolated UI Scratchpad lens subtab.
+pub const SCRATCHPAD_SUBTAB_SENTINEL: u64 = 0xffff_ffff;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
 #[kind(name = "bloomery.desk.stage_lens")]
 pub enum StageLens {
     /// Live game / stage fills 100% of the Stage Well.
     #[default]
     Game,
+    /// Isolated UI Scratchpad / Corkboard `Pinned` guest crate (`guests/scratchpad`) fills the Stage Well.
+    Scratchpad,
     /// Full-width Stage Well Code Review for `patch_id`, toggled between `Diff` (`false`) and `Live Preview` (`true`).
     Review { patch_id: u64, live_preview: bool },
 }

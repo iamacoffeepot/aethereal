@@ -2006,3 +2006,46 @@ fn review_round2_void_drawer_height_minimize_restore_brand_home_and_syntax() -> 
 
     Ok(())
 }
+
+#[test]
+fn scratchpad_lens_tab_and_prompt_context_isolate_edits_to_scratchpad_crate() -> Result<(), Unheard> {
+    // Catches broken Scratchpad lens tab switching, missing StageBus pin override, leaked isolation preamble in the
+    // visible chat bubble, or missing Scratchpad context in outbound DeskRequested prompts.
+    use aethereal_bloomery_desk::StageLens;
+
+    let mut harness = program()?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+    assert_eq!(harness.state(desk)?.active_lens(), StageLens::Game);
+
+    // 1. Click Scratchpad lens tab in the Stage Lens Strip.
+    click(&mut harness, &DeskNode::LensScratchpadTab.path())?;
+    run(&mut harness, 2);
+    assert_eq!(harness.state(desk)?.active_lens(), StageLens::Scratchpad);
+    assert_eq!(harness.state(desk)?.inspect_stage_id().as_str(), "scratchpad");
+
+    // 2. Submit a prompt while Scratchpad is active: DeskRequested gets the Scratchpad isolation context while the
+    //    visible user bubble keeps only what the user typed.
+    type_text(&mut harness, "prototype two card variants")?;
+    enter(&mut harness)?;
+    run(&mut harness, 2);
+
+    let requested = appended_request(&mut harness)?;
+    assert!(
+        requested.text.as_str().contains("[Active lens: Scratchpad")
+            && requested.text.as_str().contains("pinned as `scratchpad`")
+            && requested.text.as_str().contains("prototype two card variants"),
+        "expected Scratchpad isolation context in DeskRequested, got: {}",
+        requested.text.as_str(),
+    );
+    let user_msg =
+        harness.state(desk)?.thread.messages().iter().find(|msg| msg.text.rope() == "prototype two card variants");
+    assert!(user_msg.is_some(), "visible user chat bubble must stay clean without the agent context preamble");
+
+    // 3. Return to Game lens cleanly via LensGameTab.
+    click(&mut harness, &DeskNode::LensGameTab.path())?;
+    run(&mut harness, 2);
+    assert_eq!(harness.state(desk)?.active_lens(), StageLens::Game);
+
+    Ok(())
+}
