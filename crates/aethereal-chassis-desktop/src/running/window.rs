@@ -16,6 +16,8 @@ impl Running {
     ///
     /// A resize is pushed, then the mode winit shows the window in, when it differs from the mode last pushed: a mode
     /// changed by the person at the window, through the platform's own control, resizes it as one the program set does.
+    /// When a frame is currently in flight on the engine thread, surface-touching resize and destroy notifications are
+    /// deferred until the frame finishes so an in-flight swapchain texture is never released mid-draw.
     ///
     /// A pressed key is pushed as `KeyDown`, then as `Text` of what it typed, when it typed any while no chord is held
     /// and no composition is open; an input method's commit is pushed as `Text`, and what it composes before that is not
@@ -24,13 +26,19 @@ impl Running {
     /// The close button is pushed as it is heard, and the window root closes the window or not, as its config says. A
     /// window the platform destroyed is closed, as one the root asked to close is.
     pub(super) fn heard(&mut self, window: WindowId, event: WindowEvent) {
+        let holds_surface = self.flight.holds_surface();
         let Some(opened) = self.drawing.window_mut(window) else {
             return;
         };
         let native = &opened.native;
         let pushed = match event {
             WindowEvent::Resized(size) => {
-                self.drawing.resized(window, size.width, size.height);
+                if holds_surface {
+                    self.deferred.resize(window, size.width, size.height);
+                } else {
+                    self.drawing.resized(window, size.width, size.height);
+                }
+                self.mark_needs_settle();
                 return;
             }
             WindowEvent::ScaleFactorChanged { scale_factor, .. } => {
@@ -57,8 +65,9 @@ impl Running {
                 match event.state {
                     ElementState::Pressed => {
                         opened.feed.push(Event::KeyDown { code, key, repeat: event.repeat }).ok();
-                        let Some(text) = input::typed(event.text.as_deref(), opened.modifiers, opened.composition)
-                        else {
+                        let typed = input::typed(event.text.as_deref(), opened.modifiers, opened.composition);
+                        let Some(text) = typed else {
+                            self.mark_needs_settle();
                             return;
                         };
                         Event::Text { text }
@@ -73,8 +82,12 @@ impl Running {
             WindowEvent::Ime(ime) => {
                 let (composition, sent) = input::composed(opened.composition, ime);
                 opened.composition = composition;
+                let has_events = !sent.is_empty();
                 for event in sent {
                     opened.feed.push(event).ok();
+                }
+                if has_events {
+                    self.mark_needs_settle();
                 }
                 return;
             }
@@ -89,15 +102,25 @@ impl Running {
             }
             WindowEvent::Occluded(occluded) => {
                 self.drawing.occluded(window, occluded);
+                self.mark_needs_settle();
                 return;
             }
             WindowEvent::CloseRequested => Event::CloseRequested,
             WindowEvent::Destroyed => {
-                self.close(window);
+                if holds_surface {
+                    self.deferred.destroy(window);
+                    if self.drawing.windows.len() <= 1 {
+                        self.engine.request_quit();
+                    }
+                } else {
+                    self.close(window);
+                }
+                self.mark_needs_settle();
                 return;
             }
             _ => return,
         };
         opened.feed.push(pushed).ok();
+        self.mark_needs_settle();
     }
 }

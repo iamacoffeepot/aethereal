@@ -3,11 +3,10 @@
 //! where a native window is made, and a custom cursor (ADR-0027, ADR-0047, ADR-0051, ADR-0055).
 
 use super::Running;
+use super::engine::{ResolvedCursor, ResolvedWindowing};
 use crate::input::Composition;
 use crate::{gpu, moding, sizing};
-use aethereal_window::{
-    Button, Cursor, Event, Logical, Mode, Place, ResizeDirection, Unplaced, Unset, WindowId, Windowing,
-};
+use aethereal_window::{Button, Cursor, Event, Logical, Mode, Place, ResizeDirection, Unplaced, Unset, WindowId};
 use winit::dpi::{LogicalPosition, LogicalSize};
 use winit::event_loop::ActiveEventLoop;
 use winit::window::{
@@ -15,25 +14,31 @@ use winit::window::{
 };
 
 impl Running {
-    /// Takes what the window root asked since the last take, and opens, closes, sets the mode of, resizes, moves,
-    /// allows or stops the input method of, or sets the cursor of each window, in the order asked, on `event_loop`.
-    pub(super) fn windowing(&mut self, event_loop: &ActiveEventLoop) {
-        for request in self.windowing.take() {
+    /// Applies `requests` taken from the window root between steps on `event_loop`. Returns whether closing a window
+    /// left zero open windows, asking the engine thread to call `engine.quit()`.
+    pub(super) fn apply_windowing(&mut self, event_loop: &ActiveEventLoop, requests: Vec<ResolvedWindowing>) -> bool {
+        let mut quit = false;
+        for request in requests {
             match request {
-                Windowing::Open { window, title, size } => {
+                ResolvedWindowing::Open { window, title, size } => {
                     self.drawing.open(event_loop, &self.windowing, window, &title, size);
                 }
-                Windowing::Close { window } => self.close(window),
-                Windowing::SetMode { window, mode } => self.set_mode(window, mode),
-                Windowing::Resize { window, size } => self.resize(window, size),
-                Windowing::Move { window, at } => self.move_to(window, at),
-                Windowing::AllowIme { window, allowed } => self.allow_ime(window, allowed),
-                Windowing::SetCursor { window, cursor } => self.show_cursor(event_loop, window, &cursor),
-                Windowing::DragWindow { window } => self.drag_window(window),
-                Windowing::DragResize { window, direction } => self.drag_resize(window, direction),
-                Windowing::Minimize { window } => self.minimize(window),
+                ResolvedWindowing::Close { window } => {
+                    if self.close_window_only(window) {
+                        quit = true;
+                    }
+                }
+                ResolvedWindowing::SetMode { window, mode } => self.set_mode(window, mode),
+                ResolvedWindowing::Resize { window, size } => self.resize(window, size),
+                ResolvedWindowing::Move { window, at } => self.move_to(window, at),
+                ResolvedWindowing::AllowIme { window, allowed } => self.allow_ime(window, allowed),
+                ResolvedWindowing::SetCursor { window, cursor } => self.show_cursor(event_loop, window, &cursor),
+                ResolvedWindowing::DragWindow { window } => self.drag_window(window),
+                ResolvedWindowing::DragResize { window, direction } => self.drag_resize(window, direction),
+                ResolvedWindowing::Minimize { window } => self.minimize(window),
             }
         }
+        quit
     }
 
     /// Shows `window` in `mode`, as the window root asked, then tells the root so, with its surface as winit has it
@@ -119,29 +124,34 @@ impl Running {
     /// Shows `cursor` at the pointer over `window`, as the window root asked: none, an icon of the platform's, or an
     /// image, made into a custom cursor on `event_loop` the first time it is shown, and the one made then each time
     /// after. An image winit would not make shows the default. Nothing answers it, and a window not open shows nothing.
-    fn show_cursor(&mut self, event_loop: &ActiveEventLoop, window: WindowId, cursor: &Cursor) {
+    fn show_cursor(&mut self, event_loop: &ActiveEventLoop, window: WindowId, cursor: &ResolvedCursor) {
         let Some(opened) = self.drawing.window_mut(window) else {
             return;
         };
         let shown: WinitCursor = match cursor {
-            Cursor::Hidden => {
+            ResolvedCursor::Standard(Cursor::Hidden) => {
                 opened.native.set_cursor_visible(false);
                 return;
             }
-            Cursor::Default => CursorIcon::Default.into(),
-            Cursor::Text => CursorIcon::Text.into(),
-            Cursor::Hand => CursorIcon::Pointer.into(),
-            Cursor::Grab => CursorIcon::Grab.into(),
-            Cursor::Grabbing => CursorIcon::Grabbing.into(),
-            Cursor::NotAllowed => CursorIcon::NotAllowed.into(),
-            Cursor::EwResize => CursorIcon::EwResize.into(),
-            Cursor::NsResize => CursorIcon::NsResize.into(),
-            Cursor::NeswResize => CursorIcon::NeswResize.into(),
-            Cursor::NwseResize => CursorIcon::NwseResize.into(),
-            Cursor::Image(image) => {
-                let made = self.cursors.of(self.headless.engine_mut(), image, |image, pixels| {
+            ResolvedCursor::Standard(Cursor::Default | Cursor::Image(_)) | ResolvedCursor::Unheld => {
+                CursorIcon::Default.into()
+            }
+            ResolvedCursor::Standard(Cursor::Text) => CursorIcon::Text.into(),
+            ResolvedCursor::Standard(Cursor::Hand) => CursorIcon::Pointer.into(),
+            ResolvedCursor::Standard(Cursor::Grab) => CursorIcon::Grab.into(),
+            ResolvedCursor::Standard(Cursor::Grabbing) => CursorIcon::Grabbing.into(),
+            ResolvedCursor::Standard(Cursor::NotAllowed) => CursorIcon::NotAllowed.into(),
+            ResolvedCursor::Standard(Cursor::EwResize) => CursorIcon::EwResize.into(),
+            ResolvedCursor::Standard(Cursor::NsResize) => CursorIcon::NsResize.into(),
+            ResolvedCursor::Standard(Cursor::NeswResize) => CursorIcon::NeswResize.into(),
+            ResolvedCursor::Standard(Cursor::NwseResize) => CursorIcon::NwseResize.into(),
+            ResolvedCursor::Cached { pixels, image } => {
+                self.cursors.get(*pixels, image).map_or_else(|| CursorIcon::Default.into(), |made| made.clone().into())
+            }
+            ResolvedCursor::Image { pixels, image, bytes } => {
+                let made = self.cursors.of_bytes(*pixels, image, bytes, |image, raw| {
                     let (width, height) = (image.width, image.height);
-                    let source = CustomCursor::from_rgba(pixels, width, height, image.hotspot_x, image.hotspot_y)?;
+                    let source = CustomCursor::from_rgba(raw, width, height, image.hotspot_x, image.hotspot_y)?;
                     Ok::<_, BadImage>(event_loop.create_custom_cursor(source))
                 });
                 made.map_or_else(|_| CursorIcon::Default.into(), |made| made.clone().into())
@@ -191,12 +201,16 @@ impl Running {
         }
     }
 
-    /// Closes `window`, and asks the program to stop once its last window has closed, as `quit` does.
-    pub(super) fn close(&mut self, window: WindowId) {
+    /// Closes `window` on `Drawing` and returns whether it was the last open window.
+    pub(super) fn close_window_only(&mut self, window: WindowId) -> bool {
         self.drawing.close(&self.windowing, window);
-        let last = self.drawing.windows.is_empty();
-        if last {
-            self.headless.engine_mut().quit();
+        self.drawing.windows.is_empty()
+    }
+
+    /// Closes `window`, and asks the engine thread to quit once its last window has closed.
+    pub(super) fn close(&mut self, window: WindowId) {
+        if self.close_window_only(window) {
+            self.engine.request_quit();
         }
     }
 }
