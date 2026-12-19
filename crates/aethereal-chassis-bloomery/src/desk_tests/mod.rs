@@ -1058,46 +1058,68 @@ fn outward_rightward_queue_pane_and_code_review_diff_live_preview() -> Result<()
     let first_worker_id = populated.stage_hub().workers[0].id;
     let first_patch_id = populated.stage_hub().patches[0].id;
 
-    // Expand worker steps cleanly.
+    // Click compact worker row -> expands step log cleanly (zero Ask Main crutch buttons).
     let worker_card = DeskNode::WorkersList.path().child(Segment::Item(ItemKey::new(first_worker_id)));
-    let worker_steps_toggle = worker_card.child(Segment::Place(1)).child(Segment::Place(0));
-    click(&mut harness, &worker_steps_toggle)?;
+    let worker_trigger = worker_card.child(Segment::Place(0)).child(Segment::Place(0));
+    click(&mut harness, &worker_trigger)?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.expanded_worker_id, Some(first_worker_id));
 
-    // Click `Review` on patch -> opens generalized Drawer on `Review` tab (560px wide) beside live Stage Well!
+    // Click patch row -> opens Full-Stage Review Tab (`StageLens::Review { live_preview: false }`) while Queue stays calm.
     let patch_card = DeskNode::PatchesList.path().child(Segment::Item(ItemKey::new(first_patch_id)));
-    let review_btn = patch_card.child(Segment::Place(1)).child(Segment::Place(0));
-    click(&mut harness, &review_btn)?;
+    let patch_trigger = patch_card.child(Segment::Place(0)).child(Segment::Place(0));
+    click(&mut harness, &patch_trigger)?;
     run(&mut harness, 2);
     let reviewing = harness.state(desk)?;
     assert!(reviewing.show_stage_lens_strip());
-    assert_eq!(reviewing.active_lens(), StageLens::Game);
-    assert_eq!(reviewing.drawer_tab, aethereal_bloomery_desk::DrawerTab::Review);
-    assert!(reviewing.drawer_expanded);
+    assert_eq!(reviewing.active_lens(), StageLens::Review { patch_id: first_patch_id, live_preview: false });
+    assert_eq!(reviewing.drawer_tab, aethereal_bloomery_desk::DrawerTab::Queue);
+    assert!(reviewing.ui.laid(&DeskNode::ReviewSurface.path()).is_some(), "full-stage Review surface laid out");
+    assert!(reviewing.ui.laid(&DeskNode::ReviewSabiBar.path()).is_some(), "disabled Cost · Attention strip laid out");
     let strip = reviewing.ui.laid(&DeskNode::StageLensStrip.path()).expect("32px contextual Lens Strip laid out");
     assert_eq!((strip.rect.min.y, strip.rect.height()), (36.0, STAGE_LENS_STRIP_HEIGHT_PIXELS));
-    assert_eq!(
-        reviewing.computed_stage_rect(),
-        Some(StageRect { x: 0.0, y: 36.0 + STAGE_LENS_STRIP_HEIGHT_PIXELS, width: 352.0, height: 652.0 })
-    );
 
-    // Flip `Live Preview` -> switches lens into Live Preview mode!
-    click(&mut harness, &DeskNode::ReviewLiveBtn.path())?;
+    // Flip `Live Preview` -> switches lens into Live Preview mode (hiding diff overlay so live stage shows)!
+    click(&mut harness, &DeskNode::LensLiveBtn.path())?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.active_lens(), StageLens::Review { patch_id: first_patch_id, live_preview: true });
+    assert!(harness.state(desk)?.ui.laid(&DeskNode::ReviewSurface.path()).is_none());
 
-    // Flip back to `Diff` in Drawer, then close patch Review!
-    click(&mut harness, &DeskNode::ReviewDiffBtn.path())?;
+    // Flip back to `Diff`, then close patch Review!
+    click(&mut harness, &DeskNode::LensDiffBtn.path())?;
     run(&mut harness, 2);
-    assert_eq!(harness.state(desk)?.active_lens(), StageLens::Game);
+    assert_eq!(harness.state(desk)?.active_lens(), StageLens::Review { patch_id: first_patch_id, live_preview: false });
 
+    // Toggle project filter in Queue drawer (`Pong only` vs `All Projects`) and anchored section fold.
+    click(&mut harness, &DeskNode::QueueFilterCurrentBtn.path())?;
+    run(&mut harness, 2);
+    assert!(harness.state(desk)?.is_queue_filter_current());
+    click(&mut harness, &DeskNode::QueueFilterAllBtn.path())?;
+    run(&mut harness, 2);
+    assert!(harness.state(desk)?.is_queue_filter_all());
+    click(&mut harness, &DeskNode::QueueWorkersToggle.path())?;
+    run(&mut harness, 2);
+    assert!(!harness.state(desk)?.workers_section_expanded());
+    click(&mut harness, &DeskNode::QueueWorkersToggle.path())?;
+    run(&mut harness, 2);
+    assert!(harness.state(desk)?.workers_section_expanded());
+
+    // Direct `Merge` on a Clean patch completes it and returns to Game without mutating the composer.
+    click(&mut harness, &DeskNode::ReviewMergeBtn.path())?;
+    run(&mut harness, 2);
+    let after_merge = harness.state(desk)?;
+    assert!(after_merge.show_stage_lens_strip(), "Stage Lens Strip remains visible on project stages");
+    assert_eq!(after_merge.active_lens(), StageLens::Game);
+    assert!(after_merge.state().draft().is_empty(), "direct clean Merge must not prefill composer");
+    assert_eq!(after_merge.computed_stage_rect(), Some(StageRect { x: 0.0, y: 68.0, width: 592.0, height: 652.0 }));
+
+    // Re-open the patch and verify explicit Review tab close still returns to Game cleanly.
+    click(&mut harness, &patch_trigger)?;
+    run(&mut harness, 2);
+    assert_eq!(harness.state(desk)?.active_lens(), StageLens::Review { patch_id: first_patch_id, live_preview: false });
     click(&mut harness, &DeskNode::LensReviewCloseBtn.path())?;
     run(&mut harness, 2);
-    let closed_review = harness.state(desk)?;
-    assert!(closed_review.show_stage_lens_strip(), "Stage Lens Strip remains visible on project stages");
-    assert_eq!(closed_review.active_lens(), StageLens::Game);
-    assert_eq!(closed_review.computed_stage_rect(), Some(StageRect { x: 0.0, y: 68.0, width: 352.0, height: 652.0 }));
+    assert_eq!(harness.state(desk)?.active_lens(), StageLens::Game);
 
     Ok(())
 }
@@ -1880,21 +1902,33 @@ fn polish_themes_ui_scale_drawer_resize_collapsible_diff_and_universal_xray() ->
     run(&mut harness, 2);
     let first_patch_id = harness.state(desk)?.stage_hub().patches[0].id;
     let patch_card = DeskNode::PatchesList.path().child(Segment::Item(aethereal_ui::ItemKey::new(first_patch_id)));
-    let review_btn = patch_card.child(Segment::Place(1)).child(Segment::Place(0));
-    click(&mut harness, &review_btn)?;
+    let patch_trigger = patch_card.child(Segment::Place(0)).child(Segment::Place(0));
+    click(&mut harness, &patch_trigger)?;
     run(&mut harness, 2);
 
     let reviewing = harness.state(desk)?;
     let rows_before = reviewing.review_collapsible_rows();
     assert!(rows_before.iter().filter(|r| r.is_file_header).count() >= 2, "patch spans multiple files");
+    let first_code_row =
+        rows_before.iter().find(|r| !r.is_file_header && r.line_number.is_some()).expect("numbered diff line").clone();
+
+    // Pin a diff line via its `+` button -> inserts `:review/<file>:L<num>:` into the composer!
+    let pin_btn = DeskNode::ReviewDiffList
+        .path()
+        .child(Segment::Item(aethereal_ui::ItemKey::new(first_code_row.id)))
+        .child(Segment::Place(1))
+        .child(Segment::Place(0));
+    click(&mut harness, &pin_btn)?;
+    run(&mut harness, 2);
     assert!(
-        rows_before.iter().any(|r| !r.is_file_header && r.line_number.is_some()),
-        "diff lines carry real line numbers"
+        harness.state(desk)?.state().draft().contains(":review/"),
+        "clicking + on a diff line pins :review/<file>:L<num>: into composer: {}",
+        harness.state(desk)?.state().draft(),
     );
 
     // Collapse first file section by clicking its header row
     let first_header_id = rows_before.iter().find(|r| r.is_file_header).expect("file header").id;
-    let header_btn = DeskNode::DrawerReviewDiffList
+    let header_btn = DeskNode::ReviewDiffList
         .path()
         .child(Segment::Item(aethereal_ui::ItemKey::new(first_header_id)))
         .child(Segment::Place(0));

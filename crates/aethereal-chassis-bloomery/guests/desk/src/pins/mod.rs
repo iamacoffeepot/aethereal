@@ -103,6 +103,27 @@ impl Desk {
         self.hold(HeldPin { pin, anchor });
     }
 
+    /// Pins one diff line from the open Full-Stage Review (`:review/<file>:L<num>:`) directly into the composer.
+    pub(crate) fn pin_review_diff_row(&mut self, row_id: u64) {
+        let Some(row) = self
+            .drawer_cache
+            .review_collapsible_rows
+            .iter()
+            .find(|item| item.id == row_id && !item.is_file_header)
+            .cloned()
+        else {
+            return;
+        };
+        let Some(line_number) = row.line_number else {
+            return;
+        };
+        let short_path = short_review_path(row.file_path.as_str());
+        let id = self.take_pin_id();
+        let label = text!(":review/{short_path}:L{line_number}:");
+        let pin = PickPin { id, label, at: Vec2::ZERO, target: PinTarget::Spot };
+        self.hold(HeldPin { pin, anchor: Anchor::Loose });
+    }
+
     /// Fallback when GPU picking finds nothing under the clicked pixel.
     pub(super) fn pin_backdrop_fallback(&mut self, at: Vec2) {
         let id = self.take_pin_id();
@@ -132,5 +153,16 @@ impl Desk {
         self.tool = super::ToolMode::None;
         self.markdown_raw = true;
         self.focus_line();
+    }
+}
+
+/// Shortens a repo-relative file path to its last three path segments for compact `:review/<path>:L<num>:` pins.
+fn short_review_path(path: &str) -> &str {
+    let mut slashes = path.rmatch_indices('/');
+    let _ = slashes.next();
+    let _ = slashes.next();
+    match slashes.next() {
+        Some((index, _)) => &path[index + 1..],
+        None => path,
     }
 }

@@ -46,6 +46,12 @@ pub struct ReviewDiffRow {
     pub added_count: u32,
     /// Removed line count for file header badges.
     pub removed_count: u32,
+    /// Formatted `+N` badge label for file headers.
+    pub added_label: Str,
+    /// Formatted `-N` badge label for file headers.
+    pub removed_label: Str,
+    /// True when this diff row targets a pin-able source line (`:review/<file>:L<num>:`).
+    pub can_pin: bool,
     /// Target line number in the post-patch (or pre-patch for deletions) file, used for `:review/<file>:L<num>:`.
     pub line_number: Option<u32>,
     /// Left-hand line number / hunk gutter string.
@@ -140,6 +146,19 @@ pub fn parse_patch_files(patch: &QueuedPatch) -> Vec<ParsedDiffFile> {
 
     for raw in &patch.diff_lines {
         let s = raw.as_str();
+        if let Some(rest) = s.strip_prefix("diff --git ") {
+            let target = rest.rsplit_once(' ').map_or(rest, |(_, right)| right);
+            if let Some(clean) = clean_diff_path(target) {
+                current_path = Some(clean.clone());
+                if files.last().is_none_or(|f| f.path != clean) {
+                    files.push(ParsedDiffFile { path: clean, added: 0, removed: 0, lines: Vec::new() });
+                }
+            }
+            continue;
+        }
+        if s.starts_with("index ") || s.starts_with("new file mode ") || s.starts_with("deleted file mode ") {
+            continue;
+        }
         if let Some(rest) = s.strip_prefix("--- ") {
             if let Some(clean) = clean_diff_path(rest) {
                 current_path = Some(clean);
@@ -171,7 +190,7 @@ pub fn parse_patch_files(patch: &QueuedPatch) -> Vec<ParsedDiffFile> {
                 gutter: Str::from_static("@@"),
                 text: raw.clone(),
             });
-        } else if s.starts_with('+') {
+        } else if let Some(body) = s.strip_prefix('+') {
             let ln = new_line;
             new_line = new_line.saturating_add(1);
             file.added = file.added.saturating_add(1);
@@ -179,9 +198,9 @@ pub fn parse_patch_files(patch: &QueuedPatch) -> Vec<ParsedDiffFile> {
                 kind: DiffLineKind::Added,
                 line_number: Some(ln),
                 gutter: text!("{ln:>4} +"),
-                text: raw.clone(),
+                text: Str::copy_str(body),
             });
-        } else if s.starts_with('-') {
+        } else if let Some(body) = s.strip_prefix('-') {
             let ln = old_line;
             old_line = old_line.saturating_add(1);
             file.removed = file.removed.saturating_add(1);
@@ -189,17 +208,18 @@ pub fn parse_patch_files(patch: &QueuedPatch) -> Vec<ParsedDiffFile> {
                 kind: DiffLineKind::Removed,
                 line_number: Some(ln),
                 gutter: text!("{ln:>4} -"),
-                text: raw.clone(),
+                text: Str::copy_str(body),
             });
         } else {
             let ln = new_line;
             old_line = old_line.saturating_add(1);
             new_line = new_line.saturating_add(1);
+            let body = s.strip_prefix(' ').unwrap_or(s);
             file.lines.push(ParsedDiffLine {
                 kind: DiffLineKind::Context,
                 line_number: Some(ln),
                 gutter: text!("{ln:>4}  "),
-                text: raw.clone(),
+                text: Str::copy_str(body),
             });
         }
     }
@@ -230,6 +250,9 @@ pub fn build_collapsible_diff_rows(patch: &QueuedPatch, collapsed_files: &[Str])
             file_path: file.path.clone(),
             added_count: file.added,
             removed_count: file.removed,
+            added_label: text!("+{}", file.added),
+            removed_label: text!("-{}", file.removed),
+            can_pin: false,
             line_number: None,
             gutter: Str::from_static(chevron),
             text: text!("{}  (+{} -{})", file.path, file.added, file.removed),
@@ -247,6 +270,9 @@ pub fn build_collapsible_diff_rows(patch: &QueuedPatch, collapsed_files: &[Str])
                     file_path: file.path.clone(),
                     added_count: 0,
                     removed_count: 0,
+                    added_label: Str::empty(),
+                    removed_label: Str::empty(),
+                    can_pin: line.line_number.is_some(),
                     line_number: line.line_number,
                     gutter: line.gutter,
                     text: line.text,

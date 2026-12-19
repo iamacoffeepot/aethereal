@@ -24,8 +24,8 @@ pub use aethereal_bloomery_views::{DeskId, DeskRequested, PickPin, Stroke, forma
 pub use canvas::{DockAnchor, ToolMode};
 use events::__DeskEventArgs;
 pub use items::{
-    ArchivedProjectItem, AttachmentChipItem, ChatItem, DiffLineItem, DrawerTab, EffortLevel, FileEntry, FileLineItem,
-    PatchItem, ProjectSidebarItem, ProjectSubtabItem, QueuedMessage, QueuedMessageItem, RailSide, RecordedFrame,
+    ArchivedProjectItem, AttachmentChipItem, ChatItem, DrawerTab, EffortLevel, FileEntry, FileLineItem, PatchItem,
+    ProjectSidebarItem, ProjectSubtabItem, QueueFilter, QueuedMessage, QueuedMessageItem, RailSide, RecordedFrame,
     RecordedSequence, RecordingSession, StageLens, ThinkingDot, ToolCallItem, WorkerItem, WorkerStepItem,
 };
 pub use live::{
@@ -98,6 +98,9 @@ pub struct Desk {
     pub(crate) effort_menu_open: bool,
     pub queue_open: bool,
     pub drawer_tab: DrawerTab,
+    pub queue_filter: QueueFilter,
+    pub(crate) workers_section_open: bool,
+    pub(crate) patches_section_open: bool,
     pub drawer_expanded: bool,
     pub(crate) drawer_width: f32,
     pub(crate) sidebar_width: f32,
@@ -117,7 +120,6 @@ pub struct Desk {
     pub(crate) open_review_patch_id: Option<u64>,
     pub active_lens: StageLens,
     pub expanded_worker_id: Option<u64>,
-    pub(crate) expanded_patch_id: Option<u64>,
     pub(crate) stage_rect_synced: bool,
     pub(crate) last_stage_rect: Option<StageRect>,
     pub state: DeskState,
@@ -332,6 +334,9 @@ impl Desk {
             effort_menu_open: false,
             queue_open: false,
             drawer_tab: DrawerTab::Queue,
+            queue_filter: QueueFilter::All,
+            workers_section_open: true,
+            patches_section_open: true,
             drawer_expanded: false,
             drawer_width: styles::QUEUE_PANE_WIDTH_PIXELS,
             sidebar_width: styles::SIDEBAR_WIDTH_PIXELS,
@@ -351,7 +356,6 @@ impl Desk {
             open_review_patch_id: None,
             active_lens: StageLens::Game,
             expanded_worker_id: None,
-            expanded_patch_id: None,
             stage_rect_synced: false,
             last_stage_rect: None,
             state: DeskState::default(),
@@ -446,11 +450,6 @@ impl Desk {
             && !snapshot.workers.iter().any(|job| job.id == worker_id)
         {
             self.expanded_worker_id = None;
-        }
-        if let Some(patch_id) = self.expanded_patch_id
-            && !snapshot.patches.iter().any(|patch| patch.id == patch_id)
-        {
-            self.expanded_patch_id = None;
         }
         if let Some(review_id) = self.open_review_patch_id
             && !snapshot.patches.iter().any(|patch| patch.id == review_id)
@@ -638,6 +637,9 @@ impl Upgrades for Desk {
             effort_menu_open: false,
             queue_open: old.form.queue_open.ok().flatten().unwrap_or(false),
             drawer_tab: old.form.drawer_tab.ok().flatten().unwrap_or_default(),
+            queue_filter: old.form.queue_filter.ok().flatten().unwrap_or_default(),
+            workers_section_open: old.form.workers_section_open.ok().flatten().unwrap_or(true),
+            patches_section_open: old.form.patches_section_open.ok().flatten().unwrap_or(true),
             drawer_expanded: old.form.drawer_expanded.ok().flatten().unwrap_or(false),
             drawer_width: old.form.drawer_width.ok().flatten().unwrap_or(styles::QUEUE_PANE_WIDTH_PIXELS).max(260.0),
             sidebar_width: old
@@ -663,7 +665,6 @@ impl Upgrades for Desk {
             open_review_patch_id: old.form.open_review_patch_id.ok().flatten().flatten(),
             active_lens: old.form.active_lens.ok().flatten().unwrap_or_default(),
             expanded_worker_id: old.form.expanded_worker_id.ok().flatten().flatten(),
-            expanded_patch_id: old.form.expanded_patch_id.ok().flatten().flatten(),
             stage_rect_synced: false,
             last_stage_rect: None,
             state,

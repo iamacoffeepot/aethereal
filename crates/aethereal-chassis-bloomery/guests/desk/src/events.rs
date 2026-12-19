@@ -2,16 +2,16 @@
 
 use crate::Desk;
 use crate::items::{
-    CHIP_PAYLOAD_MASK, DrawerTab, EffortLevel, PIN_CHIP_TAG, QueuedMessage, REC_CHIP_TAG, RailSide, RecordedSequence,
-    RecordingSession, SCRATCHPAD_SUBTAB_SENTINEL, STROKE_CHIP_TAG, StageLens, stage_display_name,
+    CHIP_PAYLOAD_MASK, DrawerTab, EffortLevel, PIN_CHIP_TAG, QueueFilter, QueuedMessage, REC_CHIP_TAG, RailSide,
+    RecordedSequence, RecordingSession, SCRATCHPAD_SUBTAB_SENTINEL, STROKE_CHIP_TAG, StageLens, stage_display_name,
     strip_token_from_draft,
 };
 use aethereal_actor::{Fault, Tick, Turn};
 use aethereal_bloomery_desk_ui::canvas::ToolMode;
 use aethereal_bloomery_desk_ui::review;
 use aethereal_bloomery_desk_ui::state::{Submission, Visibility};
-use aethereal_bloomery_desk_ui::styles::{self, WorkbenchTheme};
-use aethereal_bloomery_stage::{MergeStatus, StageBusCommand};
+use aethereal_bloomery_desk_ui::styles::WorkbenchTheme;
+use aethereal_bloomery_stage::StageBusCommand;
 use aethereal_bloomery_views::{DeskRequested, Stroke};
 use aethereal_data::{Str, text};
 use aethereal_math::Vec2;
@@ -349,12 +349,10 @@ impl Desk {
         }
         self.open_review_patch_id = Some(id);
         self.refresh_review_view_cache();
-        self.queue_open = true;
-        self.drawer_tab = DrawerTab::Review;
-        self.drawer_expanded = true;
-        self.drawer_width = self.drawer_width.max(styles::QUEUE_PANE_EXPANDED_WIDTH_PIXELS);
-        self.set_active_lens(StageLens::Game, turn)?;
-        self.sync_stage_rect(turn)
+        self.set_active_lens(StageLens::Review { patch_id: id, live_preview: false }, turn)?;
+        self.sync_stage_rect(turn)?;
+        self.settle_focus();
+        Ok(())
     }
 
     pub(crate) fn set_review_mode_diff(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -364,9 +362,7 @@ impl Desk {
         if self.stage_hub.patches.iter().any(|item| item.id == patch_id && item.previewing) {
             Self::send_stage_command(&StageBusCommand::TogglePreviewPatch(patch_id), turn)?;
         }
-        self.queue_open = true;
-        self.drawer_tab = DrawerTab::Review;
-        self.set_active_lens(StageLens::Game, turn)?;
+        self.set_active_lens(StageLens::Review { patch_id, live_preview: false }, turn)?;
         self.sync_stage_rect(turn)
     }
 
@@ -388,15 +384,30 @@ impl Desk {
         self.sync_stage_rect(turn)
     }
 
-    pub(crate) fn select_drawer_review(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.drawer_tab = DrawerTab::Review;
-        if self.open_review_patch_id.is_none()
-            && let Some(first) = self.stage_hub.patches.first()
-        {
-            self.open_review_patch_id = Some(first.id);
-            self.refresh_review_view_cache();
+    pub(crate) fn set_queue_filter_all(&mut self) {
+        self.queue_filter = QueueFilter::All;
+    }
+
+    pub(crate) fn set_queue_filter_current(&mut self) {
+        if !self.is_on_void() {
+            self.queue_filter = QueueFilter::CurrentProject;
         }
-        self.sync_stage_rect(turn)
+    }
+
+    pub(crate) fn toggle_workers_section(&mut self) {
+        if self.has_filtered_workers() {
+            self.workers_section_open = !self.workers_section_open;
+        }
+    }
+
+    pub(crate) fn toggle_patches_section(&mut self) {
+        if self.has_filtered_patches() {
+            self.patches_section_open = !self.patches_section_open;
+        }
+    }
+
+    pub(crate) fn pin_review_line(&mut self, row_id: u64) {
+        self.pin_review_diff_row(row_id);
     }
 
     pub(crate) fn select_drawer_files(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -470,10 +481,19 @@ impl Desk {
         self.sync_stage_rect(turn)
     }
 
-    pub(crate) fn merge_open_review_patch(&mut self) {
-        if let Some(patch_id) = self.open_review_patch_id {
-            self.ask_main_to_merge_patch(patch_id);
+    pub(crate) fn merge_open_review_patch(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(patch_id) = self.open_review_patch_id else {
+            return Ok(());
+        };
+        if self.review_patch_clean() {
+            self.open_review_patch_id = None;
+            self.refresh_review_view_cache();
+            self.set_active_lens(StageLens::Game, turn)?;
+            Self::send_stage_command(&StageBusCommand::CompletePatch(patch_id), turn)?;
+            return self.sync_stage_rect(turn);
         }
+        self.ask_main_to_resolve_patch(patch_id);
+        Ok(())
     }
 
     pub(crate) fn discard_open_review_patch(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -543,14 +563,6 @@ impl Desk {
         };
     }
 
-    pub(crate) fn toggle_patch_expand(&mut self, id: u64) {
-        self.expanded_patch_id = if self.expanded_patch_id == Some(id) {
-            None
-        } else {
-            Some(id)
-        };
-    }
-
     pub(crate) fn cancel_worker(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
         if self.expanded_worker_id == Some(id) {
             self.expanded_worker_id = None;
@@ -558,51 +570,22 @@ impl Desk {
         Self::send_stage_command(&StageBusCommand::CancelWorker(id), turn)
     }
 
-    pub(crate) fn ask_main_about_worker(&mut self, id: u64) {
-        let Some(job) = self.stage_hub.workers.iter().find(|item| item.id == id) else {
-            return;
-        };
-        let stage = stage_display_name(job.stage.as_str(), &self.stage_hub.stages);
-        self.state.type_line(format!("Adjust worker #{} on {} ({}): ", job.id, stage, job.intent.as_str()));
-        self.sync_draft_doc();
-        self.focus_line();
-    }
-
-    pub(crate) fn stop_preview_patch(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some(id) = self.previewing_patch().map(|patch| patch.id) else {
-            return Ok(());
-        };
-        if matches!(self.active_lens, StageLens::Review { patch_id, live_preview: true } if patch_id == id) {
-            self.active_lens = StageLens::Review { patch_id: id, live_preview: false };
-        }
-        Self::send_stage_command(&StageBusCommand::TogglePreviewPatch(id), turn)?;
-        self.sync_stage_rect(turn)
-    }
-
-    pub(crate) fn ask_main_to_merge_patch(&mut self, id: u64) {
+    fn ask_main_to_resolve_patch(&mut self, id: u64) {
         let Some(patch) = self.stage_hub.patches.iter().find(|item| item.id == id) else {
             return;
         };
         let stage = stage_display_name(patch.stage.as_str(), &self.stage_hub.stages);
-        let note = match patch.merge_status {
-            MergeStatus::Clean => "it is marked clean",
-            MergeStatus::Overlaps => "resolve any overlapping hunks carefully before applying",
-        };
         self.state.type_line(format!(
-            "Review, merge, and apply queued patch '{}' from {} onto {} ({}).",
+            "Resolve the overlapping hunks in queued patch '{}' from {} onto {} and prepare it for merge.",
             patch.title.as_str(),
             patch.branch.as_str(),
             stage,
-            note,
         ));
         self.sync_draft_doc();
         self.focus_line();
     }
 
     pub(crate) fn discard_patch(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
-        if self.expanded_patch_id == Some(id) {
-            self.expanded_patch_id = None;
-        }
         if self.open_review_patch_id == Some(id) {
             self.open_review_patch_id = None;
             if matches!(self.active_lens, StageLens::Review { .. }) {

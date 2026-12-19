@@ -27,23 +27,27 @@ use super::styles::{
     input_well, lens_mode_btn, lens_mode_cluster, lens_mode_text, lens_tab_body, lens_tab_btn, lens_tab_close_btn,
     lens_tab_divider, lens_tab_shell, lens_tab_text, lens_tab_top_bar, markup_chip, markup_chip_label,
     markup_chip_remove_btn, markup_chips_row, md_body, md_bubble_body, md_label, md_preview, md_preview_scroll,
-    md_style, merge_status_dot, mini_blossom, msg_bubble, note_text, paint_drawer, placeholder, prefs_option_btn,
-    prefs_option_row, prefs_option_text, prefs_popover_panel, preview_banner, preview_banner_text, preview_stop_btn,
-    preview_stop_text, project_action_btn, project_chevron_btn, project_group, project_meta_text, project_row_inner,
-    project_row_shell, project_select_btn, project_subtab_btn, project_subtab_guide, project_subtab_text,
-    project_subtabs_col, project_subtabs_wrap, project_title_text, projects_archived_footer, projects_archived_label,
-    projects_archived_list, projects_archived_toggle, projects_new_btn, projects_new_text, projects_sidebar_body,
-    projects_sidebar_header, projects_sidebar_list, projects_sidebar_scroll, projects_sidebar_shell,
-    projects_sidebar_toggle_btn, prompt_input, queue_action_btn, queue_action_text, queue_badge_text, queue_card,
-    queue_card_actions_row, queue_card_title, queue_card_top_row, queue_danger_btn, queue_danger_text,
-    queue_empty_text, queue_expand_btn, queue_list, queue_pane_body, queue_pane_header, queue_pane_scroll,
-    queue_pane_shell, queue_section_label, queue_section_row, queue_status_label, queued_message_body,
-    queued_message_index, queued_message_remove_btn, queued_message_row, queued_messages_caption,
-    queued_messages_thread, queued_send_btn, rail_chrome_cluster, rail_or_void_body, rail_or_void_shell,
-    rail_resize_handle, remove_x_text, review_badge, review_badge_text, review_body_wrap, review_diff_card,
-    review_diff_gutter, review_diff_header, review_diff_line, review_diff_scroll, review_diff_text,
-    review_file_header_btn, review_file_header_text, review_footer, review_header, review_md_card,
-    review_section_label, review_title, review_top_bar, spacer, stage_lens_strip, stage_lens_strip_row,
+    md_style, merge_status_dot, mini_blossom, msg_bubble, note_text, paint_drawer, patch_diff_add_text,
+    patch_diff_del_text, patch_previewing_style, patch_row_card_style, patch_status_pill, patch_status_pill_text,
+    placeholder, prefs_option_btn, prefs_option_row, prefs_option_text, prefs_popover_panel, preview_banner,
+    preview_banner_text, preview_stop_btn, preview_stop_text, project_action_btn, project_chevron_btn, project_group,
+    project_meta_text, project_row_inner, project_row_shell, project_select_btn, project_subtab_btn,
+    project_subtab_guide, project_subtab_text, project_subtabs_col, project_subtabs_wrap, project_title_text,
+    projects_archived_footer, projects_archived_label, projects_archived_list, projects_archived_toggle,
+    projects_new_btn, projects_new_text, projects_sidebar_body, projects_sidebar_header, projects_sidebar_list,
+    projects_sidebar_scroll, projects_sidebar_shell, projects_sidebar_toggle_btn, prompt_input, queue_action_btn,
+    queue_action_text, queue_badge_text, queue_card_title, queue_card_top_row, queue_drawer_tab_badge,
+    queue_drawer_tab_badge_text, queue_filter_bar, queue_filter_btn, queue_filter_meta, queue_filter_text,
+    queue_inline_x_btn, queue_list, queue_pane_body, queue_pane_header, queue_pane_scroll, queue_pane_shell,
+    queue_row_card, queue_row_meta, queue_row_stack, queue_row_trigger, queue_section_label, queue_section_toggle,
+    queue_section_toggle_row, queue_section_toggle_text, queued_message_body, queued_message_index,
+    queued_message_remove_btn, queued_message_row, queued_messages_caption, queued_messages_thread, queued_send_btn,
+    rail_chrome_cluster, rail_or_void_body, rail_or_void_shell, rail_resize_handle, remove_x_text, review_badge,
+    review_badge_text, review_diff_card, review_diff_gutter, review_diff_header, review_diff_line, review_diff_pin_btn,
+    review_diff_pin_spacer, review_diff_pin_text, review_diff_text, review_discard_btn, review_discard_text,
+    review_file_header_btn, review_file_header_text, review_header, review_header_stack, review_header_title_row,
+    review_md_card, review_merge_btn, review_merge_text, review_sabi_bar, review_sabi_note, review_sabi_title,
+    review_scroll_body, review_section_label, review_title, spacer, stage_lens_strip, stage_lens_strip_row,
     stage_picker_row, stage_tag, stage_tag_text, stage_well_overlay, stamp_layer, stamp_slot, status_dot,
     stop_square_icon, studio_titlebar_row, studio_titlebar_shell, submit_style, swatch_btn, thinking_blossom,
     thinking_bubble, thinking_dot, thinking_dots, thinking_row, thinking_text, time_label, tiny_glyph_slot, tip_box,
@@ -52,8 +56,9 @@ use super::styles::{
     tool_header_row, tool_header_text, tool_list, tool_name, tool_row, tool_row_slot, tool_style, tool_tip, tool_word,
     transport_icon_btn, transport_text, vertical_rim, void_drawer_grip, void_hero_blossom, well_body, whole,
     win_corner_cap, win_ctrl_btn, win_edge_horiz, win_edge_vert, win_perimeter_cap_row, win_perimeter_mid_row,
-    worker_elapsed_text, worker_phase_dot, worker_stream_box, worker_stream_text, workspace_body, workspace_frame,
-    xray_body, xray_box, xray_headline, xray_mono,
+    worker_build_style, worker_detail_box, worker_edit_style, worker_elapsed_text, worker_failed_style,
+    worker_phase_dot, worker_phase_sep, worker_stream_box, worker_stream_text, worker_verify_style, workspace_body,
+    workspace_frame, xray_headline, xray_mono,
 };
 use super::{__DeskEventArgs, Desk, Visibility};
 use aethereal_lattice::icons::Icon;
@@ -350,48 +355,104 @@ aethereal_ui::view! { Desk, ui,
                     self.stage_well_overlay_height_pixels(),
                 ),
                 Row { style: review_header(self.theme),
-                    Column { style: merge_status_dot(self.review_patch_clean(), self.theme) }
-                    Column { style: stage_tag(self.theme),
-                        Text { style: stage_tag_text(self.theme), "{self.review_patch_stage()}" }
+                    Column { style: review_header_stack,
+                        Row { style: review_header_title_row,
+                            Column { style: merge_status_dot(self.review_patch_clean(), self.theme) }
+                            Text { style: review_title(self.theme), "{self.review_patch_title()}" }
+                            Column { style: review_badge(self.review_merge_badge_colour()),
+                                Text { style: review_badge_text(self.review_merge_badge_colour()), "{self.review_merge_badge_label()}" }
+                            }
+                        }
+                        Text { style: xray_mono(self.theme), "{self.review_branch_and_files()}" }
                     }
-                    Text { style: review_title(self.theme), "{self.review_patch_title()}" }
-                    Text { style: queue_status_label(self.theme), "{self.review_patch_merge_label()}" }
-                    Column { style: spacer }
+                    HoverButton {
+                        name: review_discard_btn,
+                        style: review_discard_btn,
+                        hover_bg: self.sidebar_hover_bg(),
+                        press_bg: self.sidebar_press_bg(),
+                        click => self.discard_open_review_patch(),
+                        Text { style: review_discard_text(self.theme), "Discard" }
+                    }
+                    Button {
+                        name: review_merge_btn,
+                        style: review_merge_btn(self.theme, self.review_patch_clean()),
+                        click => self.merge_open_review_patch(),
+                        Text { style: review_merge_text(self.theme, self.review_patch_clean()), "{self.review_merge_action_label()}" }
+                    }
                 }
                 Column { style: horizontal_rim(self.header_rim()) }
-                Column { style: review_body_wrap,
-                    Column { style: review_diff_card(self.theme),
-                        Row { style: review_diff_header(self.theme),
-                            Text { style: xray_headline(self.theme), "{self.review_patch_files()}" }
-                            Column { style: spacer }
-                            Text { style: xray_mono(self.theme), "{self.review_patch_branch()}" }
-                        }
-                        Column { style: horizontal_rim(self.deck_rim()) }
-                        Scroll { ..,
-                            name: review_diff_scroll,
-                            style: review_diff_scroll(self.theme, self.stage_well_width_pixels()),
-                            items: self.review_diff_lines() as line key line.number,
-                            Row { style: review_diff_line(self.theme, line.kind),
-                                Text { style: review_diff_gutter(self.theme), text: line.gutter }
-                                Text { style: review_diff_text(self.theme, line.kind), text: line.text }
+                Row { name: review_sabi_bar, style: review_sabi_bar(self.theme),
+                    Text { style: review_sabi_title(self.theme), "Cost · Attention" }
+                    Column { style: spacer }
+                    Text { style: review_sabi_note(self.theme), "Pending integration" }
+                }
+                Column { style: horizontal_rim(self.header_rim()) }
+                Scroll { ..,
+                    name: review_diff_scroll,
+                    style: review_scroll_body(self.theme, self.stage_well_width_pixels()),
+                    Column { style: review_md_card(self.theme),
+                        Text { style: review_section_label(self.theme), "SUMMARY" }
+                        Column { style: md_bubble_body,
+                            Markdown {
+                                blocks: self.review_markdown_blocks(),
+                                prose: self.prose_style(),
+                                images: self.empty_images(),
+                                link => self.link_clicked(),
                             }
                         }
                     }
-                }
-                Column { style: horizontal_rim(self.header_rim()) }
-                Row { style: review_footer(self.theme),
-                    Text { style: queue_card_title(self.theme), "{self.review_patch_summary()}" }
-                    Button {
-                        name: review_merge_btn,
-                        style: queue_action_btn(self.theme, true),
-                        click => self.merge_open_review_patch(),
-                        Text { style: queue_action_text(self.theme, true), "Ask Main to Merge" }
-                    }
-                    Button {
-                        name: review_discard_btn,
-                        style: queue_danger_btn(self.theme),
-                        click => self.discard_open_review_patch(),
-                        Text { style: queue_danger_text(self.theme), "Discard" }
+                    Column { style: review_diff_card(self.theme),
+                        Row { style: review_diff_header(self.theme),
+                            Text { style: xray_headline(self.theme), "FILES CHANGED · {self.review_patch_files()}" }
+                            Column { style: spacer }
+                            Text { style: queue_filter_meta(self.theme), "Click file to fold · + to pin line to chat" }
+                        }
+                        Column { style: horizontal_rim(self.deck_rim()) }
+                        Column {
+                            name: review_diff_list,
+                            style: queue_list,
+                            items: self.review_collapsible_rows() as row key row.id,
+                            Column { style: queue_list,
+                                Button {
+                                    show: row.is_file_header,
+                                    style: review_file_header_btn(self.theme),
+                                    click => self.toggle_review_file_section(row.file_index),
+                                    Row { style: queue_card_top_row,
+                                        Svg { ..,
+                                            show: row.collapsed,
+                                            style: tool_chevron(self.chevron_colour()),
+                                            source: self.icon(Icon::ChevronRight),
+                                            fit: PictureFit::Contain,
+                                        }
+                                        Svg { ..,
+                                            show: !row.collapsed,
+                                            style: tool_chevron(self.chevron_colour()),
+                                            source: self.icon(Icon::ChevronDown),
+                                            fit: PictureFit::Contain,
+                                        }
+                                        Text { style: review_file_header_text(self.theme), text: row.file_path }
+                                        Column { style: spacer }
+                                        Text { style: patch_diff_add_text(self.theme), text: row.added_label }
+                                        Text { style: patch_diff_del_text(self.theme), text: row.removed_label }
+                                    }
+                                }
+                                Row {
+                                    show: !row.is_file_header,
+                                    style: review_diff_line(self.theme, row.kind),
+                                    HoverButton {
+                                        show: row.can_pin,
+                                        style: review_diff_pin_btn,
+                                        hover_bg: self.sidebar_hover_bg(),
+                                        press_bg: self.sidebar_press_bg(),
+                                        click => self.pin_review_line(row.id),
+                                        Text { style: review_diff_pin_text(self.theme), "+" }
+                                    }
+                                    Column { show: !row.can_pin, style: review_diff_pin_spacer }
+                                    Text { style: review_diff_gutter(self.theme), text: row.gutter }
+                                    Text { style: review_diff_text(self.theme, row.kind), text: row.text }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -430,8 +491,14 @@ aethereal_ui::view! { Desk, ui,
                             Button {
                                 name: stop_preview_btn,
                                 style: preview_stop_btn(self.theme),
-                                click => self.stop_preview_patch(),
-                                Text { style: preview_stop_text(self.theme), "Stop" }
+                                click => self.set_review_mode_diff(),
+                                Text { style: preview_stop_text(self.theme), "Back to Diff" }
+                            }
+                            Button {
+                                show: self.has_open_review_tab(),
+                                style: review_merge_btn(self.theme, self.review_patch_clean()),
+                                click => self.merge_open_review_patch(),
+                                Text { style: review_merge_text(self.theme, self.review_patch_clean()), "{self.review_merge_action_label()}" }
                             }
                         }
                         Column { style: horizontal_rim(self.banner_rim()) }
@@ -1024,12 +1091,12 @@ aethereal_ui::view! { Desk, ui,
                             Button {
                                 style: drawer_tab_btn(self.theme, self.is_drawer_queue()),
                                 click => self.select_drawer_queue(),
-                                Text { style: drawer_tab_text(self.theme, self.is_drawer_queue()), "Queue" }
-                            }
-                            Button {
-                                style: drawer_tab_btn(self.theme, self.is_drawer_review()),
-                                click => self.select_drawer_review(),
-                                Text { style: drawer_tab_text(self.theme, self.is_drawer_review()), "Review" }
+                                Row { style: queue_card_top_row,
+                                    Text { style: drawer_tab_text(self.theme, self.is_drawer_queue()), "Queue" }
+                                    Column { show: self.show_queue_count_badge(), style: queue_drawer_tab_badge(self.theme),
+                                        Text { style: queue_drawer_tab_badge_text(self.theme), "{self.queue_count_badge_text()}" }
+                                    }
+                                }
                             }
                             Button {
                                 style: drawer_tab_btn(self.theme, self.is_drawer_files()),
@@ -1038,235 +1105,174 @@ aethereal_ui::view! { Desk, ui,
                             }
                         }
                         Column { style: spacer }
-
-                        Button {
+                        HoverButton {
                             name: queue_close_btn,
-                            style: queue_action_btn(self.theme, false),
+                            style: queue_inline_x_btn,
+                            hover_bg: self.sidebar_hover_bg(),
+                            press_bg: self.sidebar_press_bg(),
                             click => self.toggle_queue_drawer(),
-                            Text { style: queue_action_text(self.theme, false), "x" }
+                            Text { style: remove_x_text(self.theme), "×" }
                         }
                     }
                     Column { style: horizontal_rim(self.header_rim()) }
-                    Scroll { ..,
+                    Column {
                         show: self.is_drawer_queue(),
-                        style: queue_pane_scroll(self.theme, self.queue_pane_width_pixels()),
-                        Row { style: queue_section_row,
-                            Text { style: queue_section_label(self.theme), "{self.worker_section_title()}" }
+                        style: files_drawer_pane(self.queue_pane_width_pixels()),
+                        Row { style: queue_filter_bar(self.theme),
+                            HoverButton {
+                                name: queue_filter_all_btn,
+                                style: queue_filter_btn(self.theme, self.is_queue_filter_all()),
+                                hover_bg: self.sidebar_hover_bg(),
+                                press_bg: self.sidebar_press_bg(),
+                                click => self.set_queue_filter_all(),
+                                Text { style: queue_filter_text(self.theme, self.is_queue_filter_all()), "All Projects" }
+                            }
+                            HoverButton {
+                                name: queue_filter_current_btn,
+                                show: !self.is_on_void(),
+                                style: queue_filter_btn(self.theme, self.is_queue_filter_current()),
+                                hover_bg: self.sidebar_hover_bg(),
+                                press_bg: self.sidebar_press_bg(),
+                                click => self.set_queue_filter_current(),
+                                Text { style: queue_filter_text(self.theme, self.is_queue_filter_current()), "{self.queue_current_project_label()}" }
+                            }
+                            Column { style: spacer }
+                            Text { style: queue_filter_meta(self.theme), "{self.queue_filter_meta_text()}" }
                         }
-                        Text {
-                            show: !self.has_active_workers(),
-                            style: queue_empty_text(self.theme),
-                            "No background workers running."
-                        }
-                        Column {
-                            name: workers_list,
-                            show: self.has_active_workers(),
-                            style: queue_list,
-                            items: self.worker_items() as worker key worker.id,
-                            Column { style: queue_card(self.theme, false),
-                                Row { style: queue_card_top_row,
-                                    Column { style: worker_phase_dot(worker.phase, self.theme) }
-                                    Column { style: stage_tag(self.theme),
-                                        Text { style: stage_tag_text(self.theme), text: worker.stage }
+                        Column { style: horizontal_rim(self.header_rim()) }
+                        Scroll { ..,
+                            style: queue_pane_scroll(self.theme, self.queue_pane_width_pixels()),
+                            HoverButton {
+                                name: queue_workers_toggle,
+                                style: queue_section_toggle,
+                                hover_bg: self.queue_workers_hover_bg(),
+                                press_bg: self.queue_workers_press_bg(),
+                                click => self.toggle_workers_section(),
+                                Row { style: queue_section_toggle_row,
+                                    Svg { ..,
+                                        style: tiny_glyph_slot(self.muted_chevron_colour()),
+                                        source: self.workers_fold_chevron(),
+                                        fit: PictureFit::Contain,
                                     }
-                                    Text { style: queue_card_title(self.theme), text: worker.intent }
-                                    Text { style: worker_elapsed_text(self.theme), text: worker.elapsed_label }
-                                }
-                                Column { style: tool_group(self.theme),
-                                    Button { style: tool_header, click => self.toggle_worker_expand(worker.id),
-                                        Row { style: tool_header_row,
-                                            Svg { ..,
-                                                style: tool_chevron(self.chevron_colour()),
-                                                source: self.fold_chevron(worker.expanded),
-                                                fit: PictureFit::Contain,
-                                            }
-                                            Text { style: tool_header_text(self.theme), text: worker.steps_title }
-                                        }
-                                    }
-                                    Column { show: worker.expanded, style: tool_list, items: worker.steps.clone() as step key step.place,
-                                        Row { style: tool_row,
-                                            Column { style: tool_dot(step.status, self.theme) }
-                                            Text { style: tool_name(self.theme), text: step.label }
-                                            Text { style: tool_word(step.status, self.theme), text: step.word }
-                                        }
-                                    }
-                                }
-                                Column { show: worker.has_stream_preview, style: worker_stream_box(self.theme),
-                                    Text { style: worker_stream_text(self.theme), text: worker.stream_preview }
-                                }
-                                Row { style: queue_card_actions_row,
-                                    Button {
-                                        style: queue_action_btn(self.theme, true),
-                                        click => self.ask_main_about_worker(worker.id),
-                                        Text { style: queue_action_text(self.theme, true), "Ask Main" }
-                                    }
-                                    Column { style: spacer }
-                                    Button {
-                                        style: queue_danger_btn(self.theme),
-                                        click => self.cancel_worker(worker.id),
-                                        Text { style: queue_danger_text(self.theme), "Cancel" }
-                                    }
+                                    Text { style: queue_section_toggle_text(self.theme, self.has_filtered_workers()), "{self.worker_section_title()}" }
                                 }
                             }
-                        }
-                        Row { style: queue_section_row,
-                            Text { style: queue_section_label(self.theme), "{self.patch_section_title()}" }
-                        }
-                        Text {
-                            show: !self.has_ready_patches(),
-                            style: queue_empty_text(self.theme),
-                            "No patches waiting for Main."
-                        }
-                        Column {
-                            name: patches_list,
-                            show: self.has_ready_patches(),
-                            style: queue_list,
-                            items: self.patch_items() as patch key patch.id,
-                            Column { style: queue_card(self.theme, patch.reviewing),
-                                Row { style: queue_card_top_row,
-                                    Column { style: merge_status_dot(patch.clean, self.theme) }
-                                    Column { style: stage_tag(self.theme),
-                                        Text { style: stage_tag_text(self.theme), text: patch.stage }
-                                    }
-                                    Text { style: queue_card_title(self.theme), text: patch.title }
-                                    Text { style: queue_status_label(self.theme), text: patch.merge_label }
-                                    Button {
-                                        style: queue_expand_btn(self.theme, patch.expanded),
-                                        click => self.toggle_patch_expand(patch.id),
-                                        Svg { ..,
-                                            style: tool_chevron(self.muted_chevron_colour()),
-                                            source: self.fold_chevron(patch.expanded),
-                                            fit: PictureFit::Contain,
-                                        }
-                                    }
-                                }
-                                Row { style: queue_card_actions_row,
-                                    Button {
-                                        style: queue_action_btn(self.theme, true),
-                                        click => self.open_patch_review(patch.id),
-                                        Text { style: queue_action_text(self.theme, true), text: patch.review_label }
-                                    }
-                                    Tooltip { side: Side::Above, delay: self.tip_delay(),
-                                        Button {
-                                            style: queue_action_btn(self.theme, false),
-                                            click => self.ask_main_to_merge_patch(patch.id),
-                                            Text { style: queue_action_text(self.theme, false), "Ask Main" }
-                                        }
-                                        Column { style: tip_box(self.theme),
-                                            Text { style: tip_text(self.theme), "Ask Main to review, merge, and apply patch" }
-                                        }
-                                    }
-                                    Column { style: spacer }
-                                    Button {
-                                        style: queue_danger_btn(self.theme),
-                                        click => self.discard_patch(patch.id),
-                                        Text { style: queue_danger_text(self.theme), "Discard" }
-                                    }
-                                }
-                                Column { show: patch.expanded, style: xray_box(self.theme),
-                                    Text { style: xray_headline(self.theme), "Patch Diff Summary" }
-                                    Text { style: xray_body(self.theme), text: patch.summary }
-                                    Text { style: xray_mono(self.theme), text: patch.branch }
-                                    Text { style: xray_mono(self.theme), text: patch.files_touched }
-                                }
-                            }
-                        }
-                    }
-                    Scroll { ..,
-                        show: self.is_drawer_review(),
-                        style: queue_pane_scroll(self.theme, self.queue_pane_width_pixels()),
-                        Text {
-                            show: !self.has_open_review_tab(),
-                            style: queue_empty_text(self.theme),
-                            "Select Review on a queued patch to inspect its summary and unified diff here while keeping the live stage visible."
-                        }
-                        Column { show: self.has_open_review_tab(), style: queue_list,
-                            Column { style: review_top_bar(self.theme),
-                                Row { style: queue_card_top_row,
-                                    Column { style: merge_status_dot(self.review_patch_clean(), self.theme) }
-                                    Text { style: queue_card_title(self.theme), "{self.review_patch_title()}" }
-                                    Column { style: spacer }
-                                    Column { style: review_badge(self.review_merge_badge_colour()),
-                                        Text { style: review_badge_text(self.review_merge_badge_colour()), "{self.review_merge_badge_label()}" }
-                                    }
-                                }
-                                Text { style: xray_mono(self.theme), "{self.review_patch_branch()}" }
-                                Row { style: queue_card_actions_row,
-                                    Row { style: lens_mode_cluster(self.theme),
-                                        Button {
-                                            name: review_diff_btn,
-                                            style: lens_mode_btn(self.theme, self.review_is_diff_mode()),
-                                            click => self.set_review_mode_diff(),
-                                            Text { style: lens_mode_text(self.theme, self.review_is_diff_mode()), "Diff" }
-                                        }
-                                        Button {
-                                            name: review_live_btn,
-                                            style: lens_mode_btn(self.theme, self.review_is_previewing()),
-                                            click => self.set_review_mode_live(),
-                                            Text { style: lens_mode_text(self.theme, self.review_is_previewing()), "Live Preview" }
-                                        }
-                                    }
-                                    Column { style: spacer }
-                                    Button {
-                                        style: queue_action_btn(self.theme, true),
-                                        click => self.merge_open_review_patch(),
-                                        Text { style: queue_action_text(self.theme, true), "Ask Main to Merge" }
-                                    }
-                                    Button {
-                                        style: queue_danger_btn(self.theme),
-                                        click => self.discard_open_review_patch(),
-                                        Text { style: queue_danger_text(self.theme), "Discard" }
-                                    }
-                                }
-                            }
-                            Column { style: review_md_card(self.theme),
-                                Text { style: review_section_label(self.theme), "SUMMARY" }
-                                Column { style: md_bubble_body,
-                                    Markdown {
-                                        blocks: self.review_markdown_blocks(),
-                                        prose: self.prose_style(),
-                                        images: self.empty_images(),
-                                        link => self.link_clicked(),
-                                    }
-                                }
-                            }
-                            Column { style: review_diff_card(self.theme),
-                                Row { style: review_diff_header(self.theme),
-                                    Text { style: xray_headline(self.theme), "FILES CHANGED · {self.review_patch_files()}" }
-                                    Column { style: spacer }
-                                    Text { style: queue_status_label(self.theme), "Click file to fold · Alt-click any line to ask" }
-                                }
-                                Column { style: horizontal_rim(self.deck_rim()) }
-                                Column {
-                                    name: drawer_review_diff_list,
-                                    style: queue_list,
-                                    items: self.review_collapsible_rows() as row key row.id,
-                                    Column { style: queue_list,
-                                        Button {
-                                            show: row.is_file_header,
-                                            style: review_file_header_btn(self.theme),
-                                            click => self.toggle_review_file_section(row.file_index),
-                                            Row { style: queue_card_top_row,
-                                                Svg { ..,
-                                                    show: row.collapsed,
-                                                    style: tool_chevron(self.chevron_colour()),
-                                                    source: self.icon(Icon::ChevronRight),
-                                                    fit: PictureFit::Contain,
+                            Column {
+                                name: workers_list,
+                                show: self.workers_section_expanded(),
+                                style: queue_list,
+                                items: self.worker_items() as worker key worker.id,
+                                Column { style: queue_row_card(self.theme, false),
+                                    Row { style: queue_card_top_row,
+                                        HoverButton {
+                                            style: queue_row_trigger,
+                                            hover_bg: self.sidebar_hover_bg(),
+                                            press_bg: self.sidebar_press_bg(),
+                                            click => self.toggle_worker_expand(worker.id),
+                                            Column { style: queue_row_stack,
+                                                Row { style: queue_card_top_row,
+                                                    Column { style: worker_phase_dot(worker.phase, self.theme) }
+                                                    Text { style: queue_card_title(self.theme), text: worker.intent }
+                                                    Text { style: worker_elapsed_text(self.theme), text: worker.elapsed_label }
                                                 }
-                                                Svg { ..,
-                                                    show: !row.collapsed,
-                                                    style: tool_chevron(self.chevron_colour()),
-                                                    source: self.icon(Icon::ChevronDown),
-                                                    fit: PictureFit::Contain,
+                                                Row { style: queue_row_meta,
+                                                    Column { show: self.show_queue_stage_pills(), style: stage_tag(self.theme),
+                                                        Text { style: stage_tag_text(self.theme), text: worker.stage }
+                                                    }
+                                                    Text { style: worker_edit_style(self.theme, worker.phase), "Edit" }
+                                                    Text { style: worker_phase_sep(self.theme), "›" }
+                                                    Text { show: !worker.failed, style: worker_build_style(self.theme, worker.phase), "Build" }
+                                                    Text { show: !worker.failed, style: worker_phase_sep(self.theme), "›" }
+                                                    Text { show: !worker.failed, style: worker_verify_style(self.theme, worker.phase), "Verify" }
+                                                    Text { show: worker.failed, style: worker_failed_style(self.theme), "Build failed" }
                                                 }
-                                                Text { style: review_file_header_text(self.theme), text: row.text }
                                             }
                                         }
-                                        Row {
-                                            show: !row.is_file_header,
-                                            style: review_diff_line(self.theme, row.kind),
-                                            Text { style: review_diff_gutter(self.theme), text: row.gutter }
-                                            Text { style: review_diff_text(self.theme, row.kind), text: row.text }
+                                        Tooltip { side: Side::Above, delay: self.tip_delay(),
+                                            HoverButton {
+                                                style: queue_inline_x_btn,
+                                                hover_bg: self.sidebar_hover_bg(),
+                                                press_bg: self.sidebar_press_bg(),
+                                                click => self.cancel_worker(worker.id),
+                                                Text { style: remove_x_text(self.theme), "×" }
+                                            }
+                                            Column { style: tip_box(self.theme),
+                                                Text { style: tip_text(self.theme), "Cancel worker" }
+                                            }
+                                        }
+                                    }
+                                    Column { show: worker.expanded, style: horizontal_rim(self.deck_rim()) }
+                                    Column { show: worker.expanded, style: worker_detail_box(self.theme),
+                                        Column { style: tool_list, items: worker.steps.clone() as step key step.place,
+                                            Row { style: tool_row,
+                                                Column { style: tool_dot(step.status, self.theme) }
+                                                Text { style: tool_name(self.theme), text: step.label }
+                                                Text { style: tool_word(step.status, self.theme), text: step.word }
+                                            }
+                                        }
+                                        Column { show: worker.has_stream_preview, style: worker_stream_box(self.theme),
+                                            Text { style: worker_stream_text(self.theme), text: worker.stream_preview }
+                                        }
+                                    }
+                                }
+                            }
+                            HoverButton {
+                                name: queue_patches_toggle,
+                                style: queue_section_toggle,
+                                hover_bg: self.queue_patches_hover_bg(),
+                                press_bg: self.queue_patches_press_bg(),
+                                click => self.toggle_patches_section(),
+                                Row { style: queue_section_toggle_row,
+                                    Svg { ..,
+                                        style: tiny_glyph_slot(self.muted_chevron_colour()),
+                                        source: self.patches_fold_chevron(),
+                                        fit: PictureFit::Contain,
+                                    }
+                                    Text { style: queue_section_toggle_text(self.theme, self.has_filtered_patches()), "{self.patch_section_title()}" }
+                                }
+                            }
+                            Column {
+                                name: patches_list,
+                                show: self.patches_section_expanded(),
+                                style: queue_list,
+                                items: self.patch_items() as patch key patch.id,
+                                Column { style: patch_row_card_style(self.theme, patch.reviewing, patch.previewing),
+                                    Row { style: queue_card_top_row,
+                                        HoverButton {
+                                            style: queue_row_trigger,
+                                            hover_bg: self.sidebar_hover_bg(),
+                                            press_bg: self.sidebar_press_bg(),
+                                            click => self.open_patch_review(patch.id),
+                                            Column { style: queue_row_stack,
+                                                Row { style: queue_card_top_row,
+                                                    Column { style: merge_status_dot(patch.clean, self.theme) }
+                                                    Text { style: queue_card_title(self.theme), text: patch.title }
+                                                    Column { style: patch_status_pill(self.theme, patch.clean),
+                                                        Text { style: patch_status_pill_text(self.theme, patch.clean), text: patch.merge_label }
+                                                    }
+                                                }
+                                                Row { style: queue_row_meta,
+                                                    Column { show: self.show_queue_stage_pills(), style: stage_tag(self.theme),
+                                                        Text { style: stage_tag_text(self.theme), text: patch.stage }
+                                                    }
+                                                    Text { style: queue_filter_meta(self.theme), text: patch.files_touched }
+                                                    Text { show: patch.has_diff_stats, style: patch_diff_add_text(self.theme), text: patch.added_label }
+                                                    Text { show: patch.has_diff_stats, style: patch_diff_del_text(self.theme), text: patch.removed_label }
+                                                    Text { show: patch.previewing, style: patch_previewing_style(self.theme), "· Previewing" }
+                                                }
+                                            }
+                                        }
+                                        Tooltip { side: Side::Above, delay: self.tip_delay(),
+                                            HoverButton {
+                                                style: queue_inline_x_btn,
+                                                hover_bg: self.sidebar_hover_bg(),
+                                                press_bg: self.sidebar_press_bg(),
+                                                click => self.discard_patch(patch.id),
+                                                Text { style: remove_x_text(self.theme), "×" }
+                                            }
+                                            Column { style: tip_box(self.theme),
+                                                Text { style: tip_text(self.theme), "Discard patch" }
+                                            }
                                         }
                                     }
                                 }

@@ -182,6 +182,20 @@ aethereal_ui::style! {
         align_items: Alignment::Center,
         shrink: 0.0,
     }
+    /// Two-line title and branch stack on the left of `review_header`.
+    pub review_header_stack {
+        grow: 1.0,
+        shrink: 1.0,
+        basis: Length::Pixels(0.0),
+        min_width: Length::Pixels(0.0),
+        gap: gap(0.0, 3.0),
+        align_items: Alignment::Start,
+    }
+    /// Top row inside `review_header_stack` holding status dot, title, and merge badge.
+    pub review_header_title_row {
+        gap: gap(8.0, 0.0),
+        align_items: Alignment::Center,
+    }
     /// Patch title inside `review_header`.
     pub review_title(theme: WorkbenchTheme) {
         font: Font::Sans,
@@ -255,7 +269,7 @@ aethereal_ui::style! {
     }
     /// Line number gutter inside `review_diff_line`.
     pub review_diff_gutter(theme: WorkbenchTheme) {
-        width: Length::Pixels(28.0),
+        width: Length::Pixels(54.0),
         font: Font::Mono,
         font_size: 12.0,
         colour: chrome(theme).ink_muted,
@@ -284,6 +298,110 @@ aethereal_ui::style! {
         gap: gap(8.0, 0.0),
         background: chrome(theme).header_bg,
         align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+    /// Disabled verification strip (`Cost · Attention`) directly below the Full-Stage Review header.
+    pub review_sabi_bar(theme: WorkbenchTheme) {
+        width: Length::Share(1.0),
+        padding: pad(16.0, 16.0, 7.0, 7.0),
+        gap: gap(10.0, 0.0),
+        background: chrome(theme).drawer_bg,
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+    /// Muted title label (`Cost · Attention`) inside the disabled verification strip.
+    pub review_sabi_title(theme: WorkbenchTheme) {
+        font: Font::Mono,
+        font_size: 11.5,
+        colour: chrome(theme).ink_muted,
+        text_flow: Flow::Unbroken,
+    }
+    /// Muted status caption (`pending integration`) inside the disabled verification strip.
+    pub review_sabi_note(theme: WorkbenchTheme) {
+        font: Font::Sans,
+        font_size: 11.0,
+        colour: chrome(theme).ink_muted,
+        text_flow: Flow::Unbroken,
+    }
+    /// Quiet borderless `Discard` action inside the Full-Stage Review header.
+    pub review_discard_btn {
+        height: Length::Pixels(26.0),
+        radius: 6.0,
+        padding: pad(10.0, 10.0, 0.0, 0.0),
+        background: Colour::CLEAR,
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        shrink: 0.0,
+    }
+    /// Text inside `review_discard_btn`.
+    pub review_discard_text(theme: WorkbenchTheme) {
+        font: Font::Sans,
+        font_size: 12.0,
+        colour: chrome(theme).ink_secondary,
+        text_flow: Flow::Unbroken,
+    }
+    /// Primary `Merge` (clean) or `Resolve Overlaps` (conflict) CTA inside the Full-Stage Review header.
+    pub review_merge_btn(theme: WorkbenchTheme, clean: bool) {
+        height: Length::Pixels(26.0),
+        radius: 6.0,
+        padding: pad(12.0, 12.0, 0.0, 0.0),
+        background: if clean {
+            chrome(theme).accent_bg
+        } else {
+            Colour { alpha: 0.22, ..chrome(theme).dot_working }
+        },
+        border: Border {
+            width: 1.0,
+            colour: if clean {
+                chrome(theme).accent_border
+            } else {
+                Colour { alpha: 0.65, ..chrome(theme).dot_working }
+            },
+        },
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        shrink: 0.0,
+    }
+    /// Text inside `review_merge_btn`.
+    pub review_merge_text(theme: WorkbenchTheme, clean: bool) {
+        font: Font::Sans,
+        font_size: 12.0,
+        colour: if clean { chrome(theme).accent_ink } else { chrome(theme).dot_working },
+        text_flow: Flow::Unbroken,
+    }
+    /// Spacious vertical scroll body holding Summary + collapsible multi-file diffs inside `review_surface`.
+    pub review_scroll_body(theme: WorkbenchTheme, width_pixels: f32) {
+        width: Length::Pixels(width_pixels.max(200.0)),
+        grow: 1.0,
+        shrink: 1.0,
+        basis: Length::Pixels(0.0),
+        min_height: Length::Pixels(0.0),
+        padding: pad(16.0, 16.0, 12.0, 16.0),
+        gap: gap(0.0, 12.0),
+        align_items: Alignment::Stretch,
+        colour: chrome(theme).scroll_thumb,
+    }
+    /// Quiet `+` button beside each non-hunk diff line that pins `:review/<file>:L<num>:` into the composer.
+    pub review_diff_pin_btn {
+        width: Length::Pixels(18.0),
+        height: Length::Pixels(18.0),
+        radius: 4.0,
+        background: Colour::CLEAR,
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        shrink: 0.0,
+    }
+    /// `+` glyph inside `review_diff_pin_btn`.
+    pub review_diff_pin_text(theme: WorkbenchTheme) {
+        font: Font::Mono,
+        font_size: 11.5,
+        colour: chrome(theme).ink_muted,
+        text_flow: Flow::Unbroken,
+    }
+    /// Non-interactive 18px spacer keeping hunk lines aligned with pinned diff lines.
+    pub review_diff_pin_spacer {
+        width: Length::Pixels(18.0),
+        height: Length::Pixels(18.0),
         shrink: 0.0,
     }
 }
