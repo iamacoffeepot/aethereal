@@ -198,7 +198,12 @@ fn seen(screen: &Screen) -> Seen {
     let Worked { last: Last::Built(tree), placed, .. } = &*screen.unkept else {
         panic!("the screen built a tree");
     };
-    let layers = screen.layers.iter().map(|layer| (layer.key().clone(), layer.content().clone())).collect();
+    let layers = screen
+        .layers
+        .iter()
+        .filter(|layer| layer.is_active())
+        .map(|layer| (layer.key().clone(), layer.content().clone()))
+        .collect();
     let sent = screen
         .listing
         .iter()

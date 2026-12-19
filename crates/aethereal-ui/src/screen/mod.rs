@@ -65,7 +65,7 @@ pub use crate::{depends, handles};
 pub use clipboard::{Clipping, Copying, Pasting};
 pub use drags::Landing;
 pub use input::{Heard, ImeAsked};
-pub use layers::{DrawKey, Instancing, Placing, TextPlacing, Texting};
+pub use layers::{DORMANT_TTL, DrawKey, Instancing, MAX_DORMANT_LAYERS, Placing, TextPlacing, Texting};
 pub use orders::{Ordering, Orders};
 pub use pictures::{Picturing, Texturing};
 pub use popups::Tipping;
@@ -102,7 +102,7 @@ use core::mem::discriminant;
 use drags::Grip;
 use input::{Hold, PendingFocus, Presses, Typed};
 use keys::{Declared, Ime, Modifiers, Role, Taking};
-use layers::Layer;
+use layers::{DormantSweep, Layer};
 use listings::{Listed as Listing, Listings, Reading};
 use pictures::Pictures;
 use popups::{Hover, Layers, Pending, Popper, Stands, Touch, lift, past_anchor, popper, spans};
@@ -179,6 +179,8 @@ pub struct Screen {
     table: Table,
     /// What each draw is, and what the renderer made of it, by key.
     layers: Vec<Layer>,
+    /// Whether a timer is currently armed to sweep expired dormant layers from `layers`.
+    dormant_sweep: DormantSweep,
     /// The draws no longer drawn, or made anew, that the list last sent may still name: released as the next list is
     /// sent.
     retired: Vec<Layer>,
@@ -484,6 +486,7 @@ impl Screen {
             program: Program::Making,
             table: Table::default(),
             layers: Vec::new(),
+            dormant_sweep: DormantSweep::Idle,
             retired: Vec::new(),
             order: Vec::new(),
             keys: Vec::new(),
@@ -692,6 +695,12 @@ impl Screen {
     /// tree changed or the pointer moved onto or off a hit, its tooltips are looked at first: one newly hovered sleeps
     /// for its delay, and one left shuts. Focus the screen waits to give a widget it did not hold is given in it now.
     pub fn prepare(&mut self, tree: Tree, hotkeys: &[&'static str]) -> Prepared {
+        self.prepare_at(tree, hotkeys, aethereal_actor::Time::ZERO)
+    }
+
+    /// Prepares what the screen draws from `tree` at chassis timestamp `now` (used to age dormant off-screen GPU
+    /// layers toward eviction).
+    pub fn prepare_at(&mut self, tree: Tree, hotkeys: &[&'static str], now: aethereal_actor::Time) -> Prepared {
         let mut orders = Orders::default();
         let same = self.unkept.built(tree) == Difference::Same;
         self.settle_focus();
@@ -706,7 +715,7 @@ impl Screen {
         if unchanged {
             return Prepared { outcome: Outcome::Unchanged, orders };
         }
-        let outcome = self.lay_out(&mut orders, hotkeys);
+        let outcome = self.lay_out(&mut orders, hotkeys, now);
         self.fresh = match outcome {
             Outcome::Laid | Outcome::Refused | Outcome::Unchanged => Fresh::Current,
             Outcome::Waiting => Fresh::Waiting,
@@ -727,7 +736,7 @@ impl Screen {
     /// view; and a popup's own draws and hit are listed over its anchor's. A child placed in a slot shown is called
     /// there, and told its size when it changed. The source of a drag under way lists its hit with the drag's cursor,
     /// and the target the drag is over draws lit.
-    fn lay_out(&mut self, orders: &mut Orders, hotkeys: &[&'static str]) -> Outcome {
+    fn lay_out(&mut self, orders: &mut Orders, hotkeys: &[&'static str], now: aethereal_actor::Time) -> Outcome {
         let unmade = self.program.made().is_none();
         if unmade {
             return Outcome::Waiting;
@@ -798,7 +807,7 @@ impl Screen {
             let blocks = list_node(
                 (at, node, &flattened, &ends),
                 (reading, &laid, viewport, builds.0, surface.stands, holding),
-                (&around, &mut measuring, pieces, listings),
+                (&around, &mut measuring, pieces, listings, &self.layers),
                 &mut out,
             );
             around.cover((node, at), flat, blocks, opens.is_some());
@@ -827,7 +836,7 @@ impl Screen {
             return Outcome::Waiting;
         }
         shown.unshow(&mut self.pictures, &mut self.marks);
-        self.draw(out.drawn, out.layers.order(), out.kept_draws, orders);
+        self.draw(out.drawn, out.layers.order(), out.active_draws, out.dormant_paths, now, orders);
         self.tell(out.told, orders);
 
         Outcome::Laid
@@ -851,7 +860,7 @@ impl Screen {
     /// the renderer made and each hit, in tree order, sent when it is not the list last sent; and then what was retired
     /// is released, as the list the renderer draws by no longer names it.
     fn settle(&mut self, orders: &mut Orders) {
-        let making = self.layers.iter().any(Layer::is_making);
+        let making = self.layers.iter().any(|layer| layer.is_active() && layer.is_making());
         if making {
             return;
         }
@@ -1256,51 +1265,80 @@ fn reach(node: &Node, state: &[u8], standing: Standing) -> Pointer {
 #[derive(Default)]
 struct ListedOut {
     drawn: Vec<(DrawKey, Content)>,
-    kept_draws: Vec<DrawKey>,
+    active_draws: Vec<DrawKey>,
+    dormant_paths: Vec<KeyPath>,
     layers: Layers,
     pending: Vec<Pending>,
     told: Vec<Told>,
 }
 
-/// Lists one visible node, keeps all of its layer keys in `out.kept_draws`, emits its non-culled slots (and any scroll
-/// `Shift`/`Unshift` or deferred popup slots), and returns whether it blocks pointer reach beneath it.
+/// Whether `layers` (kept sorted by [`DrawKey`]) currently holds `key`.
+fn has_layer(layers: &[Layer], key: &DrawKey) -> bool {
+    layers.binary_search_by(|layer| layer.key().cmp(key)).is_ok()
+}
+
+/// Lists one node inside its culling margin, or skips drawing and GPU resource creation for off-screen nodes while
+/// recording their paths in `out.dormant_paths` (so already-allocated layers transition to dormant rather than being
+/// immediately freed, and never-seen off-screen nodes stay unallocated). Always keeps child actor `Slot::Call` and
+/// scroll `Shift`/`Unshift` intact, and returns whether the node blocks pointer reach beneath it.
 fn list_node<'a>(
     (at, node, flattened, ends): (usize, &'a Flat<'a>, &Flattened<'_>, &[usize]),
     (reading, laid, viewport, build, stands, holding): (Reading<'_>, &Laid, Viewport, u64, Stands, Holding),
-    (around, measuring, pieces, listings): (&Around, &mut Measuring<'a>, &mut Vec<Piece>, &mut Listings),
+    (around, measuring, pieces, listings, layers): (
+        &Around,
+        &mut Measuring<'a>,
+        &mut Vec<Piece>,
+        &mut Listings,
+        &[Layer],
+    ),
     out: &mut ListedOut,
 ) -> bool {
-    let mut anew = || listed(node, reading, laid, (&mut *measuring, &mut *pieces), &mut out.drawn);
-    let called;
-    let listing = match calling(node.node.widget()) {
-        Some(slot) => {
-            out.told.push(Told::of(slot, laid, viewport));
-            called = anew();
-            called.listing()
-        }
-        None => listings.list((at, flattened.was[at], node.node.stamps()), reading, build, anew),
-    };
-    out.kept_draws.extend(listing.now.iter().filter_map(Slot::draws).cloned());
-    out.kept_draws.extend(listing.later.iter().filter_map(Slot::draws).cloned());
     let in_margin = around.lists_in(at, reading.laid.rect);
-    out.layers.list(stands, listing.now.iter().filter(|slot| keep_slot(slot, in_margin)).cloned());
+    let blocks = if let Some(slot) = calling(node.node.widget()) {
+        out.told.push(Told::of(slot, laid, viewport));
+        if in_margin {
+            let called = listed(node, reading, laid, (&mut *measuring, &mut *pieces), &mut out.drawn);
+            let listing = called.listing();
+            out.active_draws.extend(listing.now.iter().filter_map(Slot::draws).cloned());
+            out.active_draws.extend(listing.later.iter().filter_map(Slot::draws).cloned());
+            out.layers.list(stands, listing.now.iter().cloned());
+            if !listing.later.is_empty() {
+                let until = past_anchor(node, flattened.nodes.as_slice(), ends, at);
+                out.pending.push(Pending { until, stands, slots: listing.later.to_vec() });
+            }
+            listing.blocks
+        } else {
+            let area = slot.area(&reading.laid, laid);
+            out.layers.list(stands, [Slot::Call { path: node.path.clone(), callee: slot.callee().clone(), area }]);
+            out.dormant_paths.push(node.path.clone());
+            matches!(reach(node.node, reading.state, reading.standing), Pointer::Blocks(_))
+        }
+    } else if in_margin {
+        let anew = || listed(node, reading, laid, (&mut *measuring, &mut *pieces), &mut out.drawn);
+        let has_layers = |listing: listings::Listing<'_>| {
+            listing.now.iter().chain(listing.later).filter_map(Slot::draws).all(|key| has_layer(layers, key))
+        };
+        let listing = listings.list((at, flattened.was[at], node.node.stamps()), reading, build, has_layers, anew);
+        out.active_draws.extend(listing.now.iter().filter_map(Slot::draws).cloned());
+        out.active_draws.extend(listing.later.iter().filter_map(Slot::draws).cloned());
+        out.layers.list(stands, listing.now.iter().cloned());
+        if !listing.later.is_empty() {
+            let until = past_anchor(node, flattened.nodes.as_slice(), ends, at);
+            out.pending.push(Pending { until, stands, slots: listing.later.to_vec() });
+        }
+        listing.blocks
+    } else {
+        listings.carry(at, flattened.was[at]);
+        out.dormant_paths.push(node.path.clone());
+        matches!(reach(node.node, reading.state, reading.standing), Pointer::Blocks(_))
+    };
+
     if let Holding::Slides { slide, cut } = holding {
         out.layers.list(stands, [around.shift(at, slide, cut)]);
         out.pending.push(Pending { until: ends[at], stands, slots: vec![Slot::Unshift] });
     }
-    let later: Vec<Slot> = listing.later.iter().filter(|slot| keep_slot(slot, in_margin)).cloned().collect();
-    if !later.is_empty() {
-        let until = past_anchor(node, flattened.nodes.as_slice(), ends, at);
-        out.pending.push(Pending { until, stands, slots: later });
-    }
 
-    listing.blocks
-}
-
-/// Whether `slot` is listed when its widget stands `in_margin` (inside its clip grown by the culling margin): draws
-/// and hits are omitted outside the margin, while child actor `Call`s, modal `Backdrop`s, and `Shift`/`Unshift` stay.
-const fn keep_slot(slot: &Slot, in_margin: bool) -> bool {
-    in_margin || !matches!(slot, Slot::Draw(_) | Slot::Hit { .. } | Slot::Child { .. })
+    blocks
 }
 
 /// Aggregates readable text from `node`'s descendants up to `max_chars` Unicode scalar values into a [`Str`].

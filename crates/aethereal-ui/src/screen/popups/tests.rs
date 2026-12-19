@@ -449,11 +449,11 @@ fn a_tooltip_opens_only_once_the_sleep_of_the_hover_now_ends() {
     laid(&mut screen, tipped(), &[]);
     let shown = draws(&screen, &tooltip.child(Segment::Place(1)));
 
-    assert_eq!(first, vec![Tipping { path: tooltip.clone(), hover: 1 }]);
+    assert_eq!(first, vec![Tipping::Tooltip { path: tooltip.clone(), hover: 1 }]);
     assert_eq!(waiting, Tip::Waiting { hover: 1 });
     assert_eq!(sleeps(&still), vec![], "a hover waits on one sleep");
     assert_eq!(ended_first, Tip::Away, "the hover ended before its sleep did");
-    assert_eq!(second, vec![Tipping { path: tooltip, hover: 2 }]);
+    assert_eq!(second, vec![Tipping::Tooltip { path: tooltip, hover: 2 }]);
     assert_eq!(stale, Tip::Waiting { hover: 2 }, "the first hover's sleep opens nothing for the second");
     assert_eq!(woke, Tip::Open);
     assert!(!shown.is_empty(), "its content draws once it is open: {:?}", screen.listing);
