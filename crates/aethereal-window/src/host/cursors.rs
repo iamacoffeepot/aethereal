@@ -65,4 +65,35 @@ impl<C> MadeCursors<C> {
 
         Ok(vacant.insert(cursor))
     }
+
+    /// Looks up a cursor already made for pixel digest `pixels` and `image`'s size and hotspot.
+    #[must_use]
+    pub fn get(&self, pixels: Digest, image: &CursorImage) -> Option<&C> {
+        let key = Made { pixels, size: [image.width, image.height], hotspot: [image.hotspot_x, image.hotspot_y] };
+        self.made.get(&key)
+    }
+
+    /// The cursor made of `image` whose pixel bytes `bytes` have digest `pixels`: made by `make` the first time an
+    /// image of the same digest, size, and hotspot is asked for, and kept for later asks. One `make` refused is not
+    /// kept, so the next ask makes it again.
+    ///
+    /// # Errors
+    ///
+    /// [`CursorUnmade::Refused`] with why `make` would not make it.
+    pub fn of_bytes<E>(
+        &mut self,
+        pixels: Digest,
+        image: &CursorImage,
+        bytes: &[u8],
+        make: impl FnOnce(&CursorImage, &[u8]) -> Result<C, E>,
+    ) -> Result<&C, CursorUnmade<E>> {
+        let key = Made { pixels, size: [image.width, image.height], hotspot: [image.hotspot_x, image.hotspot_y] };
+        let vacant = match self.made.entry(key) {
+            Entry::Occupied(kept) => return Ok(kept.into_mut()),
+            Entry::Vacant(vacant) => vacant,
+        };
+        let cursor = make(image, bytes).map_err(CursorUnmade::Refused)?;
+
+        Ok(vacant.insert(cursor))
+    }
 }

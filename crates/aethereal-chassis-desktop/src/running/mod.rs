@@ -2,7 +2,13 @@
 //! frame, as the display frees one, as fast as they are made, or at a rate, its windows opened and closed between
 //! steps as the window root asks, and stopped when its last window has closed or it quits (ADR-0020, ADR-0021,
 //! ADR-0024, ADR-0027).
+//!
+//! To keep Wayland, `AppKit`, and Win32 event queues draining continuously even during slow guest turns or heavy GPU
+//! uploads, [`Headless`](aethereal_chassis_headless::Headless) and [`Clockwork`](aethereal_pace::Clockwork) run on a dedicated engine thread ([`engine::EngineRunner`]). `winit`'s main
+//! thread owns the native windows and swapchain surfaces (`acquire` and `present`) and never blocks inside engine
+//! steps, preserving exact lockstep frame ordering with at most one frame in flight at a time.
 
+mod engine;
 mod pacing;
 mod window;
 mod windowing;
@@ -10,18 +16,17 @@ mod windowing;
 use crate::gpu::Screen;
 use crate::redrawing::Hold;
 use crate::serving::{Acquired, Drawing};
-use aethereal_actor::Time;
-use aethereal_chassis_headless::{Exit, Headless, Monotonic};
-use aethereal_pace::Clockwork;
+use aethereal_chassis_headless::{Exit, Monotonic};
 use aethereal_substrate::{Clock, Lifecycle, ProgramError, Settled};
-use aethereal_window::{Hosting, MadeCursors};
+use aethereal_window::{Hosting, MadeCursors, WindowId as AetherealWindowId};
 use core::error::Error;
 use core::fmt;
 use core::mem;
-use core::num::NonZeroUsize;
 use core::time::Duration;
+use engine::{Done, EngineRunner, EngineSnapshot, Order, ResolvedWindowing, WindowingAck};
 use pacing::{Due, Pacing, Undrawing, Undrawn};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::num::NonZeroUsize;
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::task::{Wake, Waker};
 use std::time::Instant;
 use winit::application::ApplicationHandler;
@@ -30,13 +35,19 @@ use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::{CustomCursor, WindowId};
 
-/// What the engine sends the event loop when a source is pushed or a job finishes, to wake it (ADR-0010, ADR-0018):
-/// it carries nothing, and the loop steps what came in as it next settles.
-struct Woken;
+/// User event sent to `winit`'s event loop by background engine wakes or the dedicated engine thread.
+enum Woken {
+    /// A source, timer, or job pushed work into the engine while the loop waited.
+    Engine,
+    /// The engine thread paused between steps so `winit` can apply windowing requests and send [`WindowingAck`].
+    Windowing { requests: Vec<ResolvedWindowing>, ack: mpsc::SyncSender<WindowingAck> },
+    /// The engine thread completed its current [`Order`].
+    Done(Done),
+}
 
-/// What the engine wakes the event loop by: its proxy, through which any thread sends it [`Woken`]. A proxy is not
-/// shared between threads on every platform, so it is behind a lock, held only to send.
-struct Proxy(Mutex<EventLoopProxy<Woken>>);
+/// What the engine wakes the event loop by: its proxy, through which any thread sends it [`Woken::Engine`]. A proxy is
+/// not `Sync`, so the mutex holds it for the threads that share the waker.
+struct Proxy(Arc<Mutex<EventLoopProxy<Woken>>>);
 
 impl Wake for Proxy {
     fn wake(self: Arc<Self>) {
@@ -44,15 +55,12 @@ impl Wake for Proxy {
     }
 
     fn wake_by_ref(self: &Arc<Self>) {
-        // A loop that has ended has nothing left to wake.
-        let _ = self.0.lock().unwrap_or_else(PoisonError::into_inner).send_event(Woken);
+        // Refused only once the loop has ended, when nothing waits to be woken.
+        let _ = self.0.lock().unwrap_or_else(PoisonError::into_inner).send_event(Woken::Engine);
     }
 }
 
-/// The desktop host: a program's host by its type alone (ADR-0029). Its program is written
-/// `Desktop::program().root::<Windows>().root::<Renderer>()…`, and run with
-/// [`run`](aethereal_substrate::Program::run). The engine runs on as many workers as the engine's section says, the
-/// time `Stop` has to finish is its own section's, and the windows it opens are the window root's settings'.
+/// The desktop host: runs a program on `winit`'s native event loop with GPU windows (ADR-0001, ADR-0024).
 #[derive(Debug)]
 pub enum Desktop {}
 
@@ -95,16 +103,48 @@ impl Desktop {
         let workers = settled.engine().worker_threads();
         let stop_within = Duration::from_millis(settled.running().stop_within_millis);
         let event_loop = EventLoop::<Woken>::with_user_event().build().map_err(Failed::EventLoop)?;
-        let proxy = event_loop.create_proxy();
-        let mut app =
-            App { workers, stop_within, clock: Monotonic::new(), proxy, stage: Stage::Settled(Box::new(settled)) };
-        event_loop.run_app(&mut app).map_err(Failed::EventLoop)?;
-
-        match app.stage {
+        let proxy = Arc::new(Mutex::new(event_loop.create_proxy()));
+        let mut app = App {
+            workers,
+            stop_within,
+            clock: Monotonic::new(),
+            proxy,
+            stage: Stage::Settled(Box::new(settled)),
+            finished_engine: FinishedEngine::None,
+        };
+        let run_result = event_loop.run_app(&mut app).map_err(Failed::EventLoop);
+        // Drop the event loop first so any unconsumed Woken::Windowing ack senders disconnect immediately before we
+        // join the engine thread.
+        let ended = match app.stage {
             Stage::Ended(ended) => ended,
-            Stage::Settled(_) | Stage::Opening | Stage::Running(_) => Err(Failed::Unended),
+            Stage::Running(mut running) => {
+                running.engine.shutdown();
+                let should_join = run_result.is_ok();
+                if should_join {
+                    running.engine.join();
+                }
+                Err(Failed::Unended)
+            }
+            Stage::Settled(_) | Stage::Opening => Err(Failed::Unended),
+        };
+        match app.finished_engine {
+            FinishedEngine::Join(engine) => engine.join(),
+            FinishedEngine::Detach(mut engine) => engine.shutdown(),
+            FinishedEngine::None => {}
         }
+        run_result?;
+
+        ended
     }
+}
+
+/// How the engine thread is finalized once `event_loop` has been dropped.
+enum FinishedEngine {
+    None,
+    /// Clean exit: join the engine thread after `event_loop` drops.
+    Join(EngineRunner),
+    /// Timed-out stop: signal shutdown without blocking exit if a guest turn is wedged.
+    Detach(EngineRunner),
 }
 
 /// The host, as winit's event loop calls it.
@@ -112,9 +152,11 @@ struct App {
     workers: NonZeroUsize,
     stop_within: Duration,
     clock: Monotonic,
-    /// What the engine wakes the loop by once the program runs.
-    proxy: EventLoopProxy<Woken>,
+    /// Shared winit event-loop proxy used by the engine waker and the engine thread (`EventLoopProxy` is `Send` but
+    /// not `Sync`).
+    proxy: Arc<Mutex<EventLoopProxy<Woken>>>,
     stage: Stage,
+    finished_engine: FinishedEngine,
 }
 
 /// Where the program stands in the event loop.
@@ -129,21 +171,102 @@ enum Stage {
     Ended(Result<Exit, Failed>),
 }
 
-/// A program running in its windows, and what paces its frames: the display or a timer while its clock runs, and the
-/// pacer's advances while the pacer holds it (ADR-0045); whether a window's redraw has come since the loop last
-/// settled; and the cycles run undrawn while the compositor asks for no window's frame.
+/// Whether the dedicated engine thread is currently idle or executing an [`Order`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Flight {
+    /// Ready to accept the next [`Order`].
+    Idle,
+    /// Running a frame cycle (or drawn held cycle) that holds acquired swapchain textures.
+    Frame { started_nanos: u64 },
+    /// Running a non-surface order (`Settle`, `UndrawnCycle`, or undrawn `Held`).
+    Settling { started_nanos: u64 },
+}
+
+impl Flight {
+    /// Whether an in-flight order currently owns acquired swapchain textures on `Drawing`.
+    pub(super) const fn holds_surface(self) -> bool {
+        matches!(self, Self::Frame { .. })
+    }
+
+    const fn is_idle(self) -> bool {
+        matches!(self, Self::Idle)
+    }
+}
+
+/// Surface-touching window events that arrived from the OS while [`Flight::Frame`] owned the swapchain textures, kept
+/// in order and flushed the instant the frame finishes.
+#[derive(Debug)]
+struct DeferredEvents<K = AetherealWindowId> {
+    resizes: Vec<(K, u32, u32)>,
+    redraws: Vec<(K, u64)>,
+    destroyed: Vec<K>,
+}
+
+impl<K> Default for DeferredEvents<K> {
+    fn default() -> Self {
+        Self { resizes: Vec::new(), redraws: Vec::new(), destroyed: Vec::new() }
+    }
+}
+
+impl<K: Copy + PartialEq> DeferredEvents<K> {
+    /// Records the latest resize for `window` while a frame is in flight, coalescing multiple resizes for the same
+    /// window so only its newest size is applied once the frame finishes.
+    pub(super) fn resize(&mut self, window: K, width: u32, height: u32) {
+        if let Some(slot) = self.resizes.iter_mut().find(|(id, _, _)| *id == window) {
+            slot.1 = width;
+            slot.2 = height;
+        } else {
+            self.resizes.push((window, width, height));
+        }
+    }
+
+    pub(super) fn redraw(&mut self, window: K, now: u64) {
+        if let Some(slot) = self.redraws.iter_mut().find(|(id, _)| *id == window) {
+            slot.1 = now;
+        } else {
+            self.redraws.push((window, now));
+        }
+    }
+
+    pub(super) fn destroy(&mut self, window: K) {
+        if !self.destroyed.contains(&window) {
+            self.destroyed.push(window);
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.resizes.is_empty() && self.redraws.is_empty() && self.destroyed.is_empty()
+    }
+}
+
+/// Whether the loop owes the engine thread a settle pass for recent input, wakes, or completed frames.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SettleNeed {
+    /// Up to date; nothing arrived since the last settled pass.
+    Clean,
+    /// Pending input, engine wake, or frame completion needs a settle pass once idle.
+    Due,
+}
+
+/// A program running in its windows on `winit`'s thread while [`EngineRunner`] steps the engine off-thread.
 struct Running {
-    headless: Headless,
+    engine: EngineRunner,
     drawing: Box<Drawing>,
-    windowing: Hosting,
+    windowing: Arc<Hosting>,
     /// The cursors made of the images the windows showed, each made once (ADR-0055).
     cursors: MadeCursors<CustomCursor>,
-    clockwork: Clockwork,
     clock: Monotonic,
     stopping: Stopping,
     pacing: Pacing,
     redraws: Redraws,
     undrawn: Undrawn,
+    flight: Flight,
+    snapshot: EngineSnapshot,
+    deferred: DeferredEvents,
+    settle_need: SettleNeed,
+    woken_while_busy: bool,
+    last_settled: bool,
+    lookahead_due: bool,
 }
 
 /// Whether a window's redraw has come since the loop last settled: the redraws winit sends together, one for each
@@ -165,9 +288,9 @@ enum Stopping {
     By(u64),
 }
 
-/// What the loop does once the engine has stepped.
+/// What the loop does once it has evaluated the current state.
 enum Next {
-    /// Waits on the windows' events, and the frame it asked for.
+    /// Waits on the windows' events, engine wakes, and in-flight orders.
     Wait,
     /// Waits on the windows' events until this time on the host's clock, in nanoseconds, then looks again: when a
     /// capped frame is next due, or when the time a program asked to stop gives `Stop` has passed.
@@ -224,16 +347,28 @@ impl ApplicationHandler<Woken> for App {
         }
     }
 
-    /// The engine was sent something while the loop waited: the loop steps it as it next settles, which follows.
-    fn user_event(&mut self, _: &ActiveEventLoop, _: Woken) {}
+    /// Handles wakes from background sources, synchronous between-step windowing batches, and completed orders from
+    /// the dedicated engine thread.
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: Woken) {
+        let Stage::Running(running) = &mut self.stage else {
+            return;
+        };
+        match event {
+            Woken::Engine => running.mark_needs_settle(),
+            Woken::Windowing { requests, ack } => {
+                let quit = running.apply_windowing(event_loop, requests);
+                let _ = ack.send(WindowingAck { quit });
+            }
+            Woken::Done(done) => running.on_done(done),
+        }
+    }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let Stage::Running(running) = &mut self.stage else {
             return;
         };
-        running.draw_redrawn(event_loop, self.clock);
         let now = self.clock.nanos();
-        match running.settle(event_loop, now, self.stop_within) {
+        match running.tick(now, self.stop_within) {
             Next::Wait => event_loop.set_control_flow(ControlFlow::Wait),
             Next::Continue => event_loop.set_control_flow(ControlFlow::Poll),
             Next::LookAt(at) => {
@@ -243,7 +378,16 @@ impl ApplicationHandler<Woken> for App {
                 event_loop.set_control_flow(ControlFlow::WaitUntil(wake));
             }
             Next::End(ended) => {
-                self.stage = Stage::Ended(ended);
+                let timed_out = matches!(ended, Ok(Exit::OutOfTime(_)));
+                let prev = mem::replace(&mut self.stage, Stage::Ended(ended));
+                if let Stage::Running(mut running) = prev {
+                    running.engine.shutdown();
+                    self.finished_engine = if timed_out {
+                        FinishedEngine::Detach(running.engine)
+                    } else {
+                        FinishedEngine::Join(running.engine)
+                    };
+                }
                 event_loop.exit();
             }
         }
@@ -251,236 +395,297 @@ impl ApplicationHandler<Woken> for App {
 }
 
 impl App {
-    /// Bootstraps `settled` on the screen of `event_loop`, blocking this thread on each root's bootstrap, which opens
-    /// its windows and the GPU on them, makes its runners with what its roots served, on the cores its workers leave
-    /// free (ADR-0029), puts its engine on its workers, this thread the first, each with the stack its roots asked for, and starts it, asking for the first
-    /// frame. Its frames are paced as the renderer's settings present them, a capped grid starting now.
+    /// Bootstraps `settled` on the screen of `event_loop`, opens its windows and GPU, hands `Engine` and `Clockwork`
+    /// to the dedicated engine thread, and asks for the first frame.
     fn open(&self, event_loop: &ActiveEventLoop, settled: Settled<Desktop>) -> Result<Running, Failed> {
         let (mut engine, screen) = pollster::block_on(settled.bootstrap(Screen::new(event_loop)))?;
         let (drawing, windowing, runners, clockwork) = screen.into_served().map_err(Failed::Unserved)?;
         let worker_stack = runners.worker_stack();
         runners.runners(self.workers).run_for(&mut engine);
-        engine.set_wake(Waker::from(Arc::new(Proxy(Mutex::new(self.proxy.clone())))));
-        let mut headless = Headless::with_worker_stack(engine, self.workers, worker_stack);
-        headless.engine_mut().start();
+        engine.set_wake(Waker::from(Arc::new(Proxy(Arc::clone(&self.proxy)))));
+        let windowing = Arc::new(windowing);
+        let snapshot = EngineSnapshot {
+            lifecycle: Lifecycle::Booting,
+            clock_runs: clockwork.runs(),
+            clock_owed: clockwork.is_owed(),
+        };
+        let engine_runner = EngineRunner::spawn(
+            engine,
+            self.workers,
+            worker_stack,
+            clockwork,
+            Arc::clone(&windowing),
+            self.clock,
+            Arc::clone(&self.proxy),
+        );
         let pacing = Pacing::new(drawing.presenting(), self.clock.nanos());
         drawing.ask_next();
 
         Ok(Running {
-            headless,
+            engine: engine_runner,
             drawing,
             windowing,
             cursors: MadeCursors::default(),
-            clockwork,
             clock: self.clock,
             stopping: Stopping::Not,
             pacing,
             redraws: Redraws::Unheard,
             undrawn: Undrawn::Unplanned,
+            flight: Flight::Idle,
+            snapshot,
+            deferred: DeferredEvents::default(),
+            settle_need: SettleNeed::Due,
+            woken_while_busy: false,
+            last_settled: true,
+            lookahead_due: false,
         })
     }
 }
 
 impl Running {
-    /// Takes in winit's redraw of `window`, as the compositor asked for its next frame: the frame held for it is
-    /// presented now, and the next is drawn as the loop next settles, with every other window redrawn by then, in one
-    /// frame.
-    fn redrawn(&mut self, window: aethereal_window::WindowId) {
-        self.drawing.redrawn(window, self.clock.nanos());
+    /// Marks that new input, a background wake, or a finished cycle needs a settle pass on the engine thread.
+    pub(super) fn mark_needs_settle(&mut self) {
+        if self.flight.is_idle() {
+            self.settle_need = SettleNeed::Due;
+        } else {
+            self.woken_while_busy = true;
+        }
+    }
+
+    /// Takes in winit's redraw of `window`, as the compositor asked for its next frame: deferred until `Done::Frame`
+    /// if a frame currently owns the swapchain surfaces, otherwise applied at once.
+    fn redrawn(&mut self, window: AetherealWindowId) {
+        let now = self.clock.nanos();
+        if self.flight.holds_surface() {
+            self.deferred.redraw(window, now);
+            return;
+        }
+        self.drawing.redrawn(window, now);
         self.redraws = Redraws::Come;
     }
 
-    /// Draws a frame, as the loop settles, when a window's redraw has come since it last did; and, when frames follow
-    /// one another, no window just reconfigured for a resize, and a window presented at once now awaits the compositor
-    /// with no frame held, one more at once, so its next frame is drawn ahead and presented as soon as the compositor
-    /// asks for it. Skipping lookahead on a resized frame avoids rendering a speculative frame that an active resize
-    /// drag would immediately discard before the next display refresh.
-    fn draw_redrawn(&mut self, event_loop: &ActiveEventLoop, clock: Monotonic) {
-        let come = mem::replace(&mut self.redraws, Redraws::Unheard) == Redraws::Come;
-        if !come {
-            return;
+    /// Flushes surface-touching OS events (`Resized`, `RedrawRequested`, `Destroyed`) that arrived while a frame was
+    /// in flight. Returns whether any resize was flushed.
+    fn flush_deferred(&mut self) -> bool {
+        if self.deferred.is_empty() {
+            return false;
         }
-        let acquired = self.frame(event_loop, clock);
-        let steady = acquired == Acquired::Steady;
-        let undrawn = self.drawing.awaits_undrawn();
-        let follows = self.pacing.follows();
-        let ahead = steady && undrawn && follows;
-        if ahead {
-            let _ = self.frame(event_loop, clock);
+        let had_resize = !self.deferred.resizes.is_empty();
+        let resizes = mem::take(&mut self.deferred.resizes);
+        let redraws = mem::take(&mut self.deferred.redraws);
+        let destroyed = mem::take(&mut self.deferred.destroyed);
+        for (window, width, height) in resizes {
+            self.drawing.resized(window, width, height);
         }
+        for (window, now) in redraws {
+            self.drawing.redrawn(window, now);
+            self.redraws = Redraws::Come;
+        }
+        for window in destroyed {
+            self.close(window);
+        }
+        had_resize
     }
 
-    /// Draws a frame, when the program runs, its clock runs, the pacing draws one now, and a window is drawn: acquires
-    /// the frame of each window shown at a size whose redraw is due, in turn, each waiting for the display when
-    /// `fifo`, says a cycle is due at the time they were acquired, steps until no actor has anything to run, presents
-    /// what the renderer drew in each, and asks for the next frame when frames follow one another. A program asked to
-    /// stop draws none, a held one runs its cycles as the pacer owes them, as the loop settles, a capped frame asked
-    /// for before its grid's next point waits for it, a window hidden or of no size is handed no frame, and when none
-    /// is drawn no cycle runs: the loop then waits on the windows' events, and the frame is asked for again once one
-    /// is. The windows the window root asks for are opened and closed between its steps, on `event_loop`.
-    fn frame(&mut self, event_loop: &ActiveEventLoop, clock: Monotonic) -> Acquired {
-        match self.headless.engine().lifecycle() {
-            Lifecycle::Running => {}
-            // A redraw that came while the program boots draws nothing, and is asked for again, so a frame is asked for
-            // once it has started.
-            Lifecycle::Booting => {
-                self.drawing.ask_next();
-                return Acquired::None;
-            }
-            Lifecycle::Waiting | Lifecycle::Stopping(_) | Lifecycle::Stopped(_) | Lifecycle::Unbooted(_) => {
-                return Acquired::None;
-            }
-        }
-        // Taken before the clock is read: a program that starts held asked to be as its pacer began, before the first
-        // frame, and a cycle run on the chassis's clock first would put a delta no advance chose into its clock.
-        let now = Time::from_nanos(clock.nanos());
-        let _ = self.clockwork.take(self.headless.engine_mut(), now);
-        if !self.clockwork.runs() {
-            return Acquired::None;
-        }
-        let paced = self.pacing.draws(clock.nanos());
-        if !paced {
-            return Acquired::None;
-        }
-        let acquired = self.drawing.acquire();
-        if acquired == Acquired::None {
-            return Acquired::None;
-        }
-        self.headless.engine_mut().cycle(Time::from_nanos(clock.nanos()));
-        self.step_until_idle(event_loop);
-        self.drawing.serve(clock.nanos());
-        self.undrawn.drawn();
-        if self.pacing.follows() {
+    /// Completes an in-flight [`Order`] reported by the engine thread: presents finished frames, flushes deferred
+    /// surface events, and records whether lookahead or another settle pass is needed.
+    fn on_done(&mut self, done: Done) {
+        self.flight = Flight::Idle;
+        if done.resumed() && self.pacing.follows() {
             self.drawing.ask_next();
         }
-
-        acquired
-    }
-
-    /// Opens and closes what the window root asked for, brings in what was pushed and finished since the last step and
-    /// steps, until no actor has anything to run, then parks the workers, as the loop next waits on the display or the
-    /// windows' events. Each window asked for is opened or closed between steps, on `event_loop`, before the bring
-    /// that brings in what the chassis said of it.
-    fn step_until_idle(&mut self, event_loop: &ActiveEventLoop) {
-        let _ = self.step_within(event_loop, 0, u64::MAX);
-    }
-
-    /// Steps as [`Self::step_until_idle`] does, but only until `budget_nanos` have passed since `start_nanos` on the
-    /// host's clock: answers whether no actor had anything left to run, the workers parked, or the budget ran out
-    /// first, after a step, with the workers left spinning for the steps the loop runs as it next settles.
-    fn step_within(&mut self, event_loop: &ActiveEventLoop, start_nanos: u64, budget_nanos: u64) -> bool {
-        self.between(event_loop);
-        while !self.headless.engine().is_idle() {
-            self.headless.step();
-            self.between(event_loop);
-
-            let spent = budget_spent(start_nanos, self.clock.nanos(), budget_nanos);
-            let busy = !self.headless.engine().is_idle();
-            if spent && busy {
-                return false;
+        match done {
+            Done::Frame { acquired, snapshot, .. } => {
+                self.snapshot = snapshot;
+                self.drawing.serve(self.clock.nanos());
+                self.undrawn.drawn();
+                if self.pacing.follows() {
+                    self.drawing.ask_next();
+                }
+                let had_resize = self.flush_deferred();
+                let steady = acquired == Acquired::Steady && !had_resize;
+                let undrawn = self.drawing.awaits_undrawn();
+                let follows = self.pacing.follows();
+                if steady && undrawn && follows {
+                    self.lookahead_due = true;
+                }
+                self.settle_need = SettleNeed::Due;
+                self.woken_while_busy = false;
+            }
+            Done::Held { drawn, snapshot, .. } => {
+                self.snapshot = snapshot;
+                if drawn {
+                    self.drawing.serve(self.clock.nanos());
+                    self.drawing.finish();
+                }
+                let _ = self.flush_deferred();
+                self.settle_need = SettleNeed::Due;
+                self.woken_while_busy = false;
+            }
+            Done::UndrawnCycle { snapshot, .. } => {
+                self.snapshot = snapshot;
+                if self.drawing.map() {
+                    self.drawing.finish();
+                }
+                let _ = self.flush_deferred();
+                self.settle_need = SettleNeed::Due;
+                self.woken_while_busy = false;
+            }
+            Done::Settle { settled, snapshot, .. } => {
+                self.snapshot = snapshot;
+                if self.snapshot.clock_runs && self.drawing.map() {
+                    self.drawing.finish();
+                }
+                let _ = self.flush_deferred();
+                self.last_settled = settled;
+                let woke = mem::take(&mut self.woken_while_busy);
+                self.settle_need = if !settled || woke {
+                    SettleNeed::Due
+                } else {
+                    SettleNeed::Clean
+                };
             }
         }
-        self.headless.park();
-        // A held cycle that has finished is said to the pacer, whose push wakes the loop to step its turn.
-        let _ = self.clockwork.settle(self.headless.engine());
-
-        true
     }
 
-    /// Between steps: opens and closes what the window root asked for, takes what the pacer asked, and brings in what
-    /// was pushed and finished since.
-    fn between(&mut self, event_loop: &ActiveEventLoop) {
-        self.windowing(event_loop);
-        let now = Time::from_nanos(self.clock.nanos());
-        let resumed = self.clockwork.take(self.headless.engine_mut(), now);
-        let follows = self.pacing.follows();
-        if resumed && follows {
-            self.drawing.ask_next();
-        }
-        self.headless.engine_mut().bring();
-    }
-
-    /// Runs the held cycle the pacer asked for, if any, as a frame: acquires the frame of each window drawn, shown at a
-    /// size and its redraw due, says the cycle is due, steps until no actor has anything to run, presents what the
-    /// renderer drew, and waits for the GPU to finish it, so what the cycle read back is mapped before the loop next
-    /// waits. With no window drawn, as when none is shown or each holds a frame the compositor has not asked for, it
-    /// runs undrawn, so an advance never waits on a window coming back (ADR-0045).
-    fn held(&mut self, event_loop: &ActiveEventLoop) {
-        if !self.clockwork.is_owed() {
-            return;
-        }
-        let drawn = self.drawing.acquire() != Acquired::None;
-        self.clockwork.begin(self.headless.engine_mut());
-        self.step_until_idle(event_loop);
-        if drawn {
-            self.drawing.serve(self.clock.nanos());
-            self.drawing.finish();
-        }
-    }
-
-    /// Between the loop's events, at `now`: polls the device, steps what the windows' events, the sources, and the
-    /// jobs brought, and says what the loop does next, as the program's lifecycle stands. While it runs capped, the
-    /// loop waits until the next frame is due, and asks for it once it is. Once it is asked to stop, `Stop` has
-    /// `stop_within` to finish: the loop waits until that time has passed, woken by what `Stop`'s chain waits on as
-    /// it comes in. The engine is stepped for one frame budget from `now` at the most, and while it still has
-    /// work then, the loop takes the windows' events at once and settles again, so a program that runs on for long
-    /// never keeps a compositor's ping or the user's input unanswered.
-    fn settle(&mut self, event_loop: &ActiveEventLoop, now: u64, stop_within: Duration) -> Next {
+    /// Runs on `about_to_wait` without ever blocking on actor turns: polls GPU callbacks, enforces stop deadlines,
+    /// dispatches at most one [`Order`] when idle, and chooses the next `ControlFlow`.
+    fn tick(&mut self, now: u64, stop_within: Duration) -> Next {
         self.drawing.poll();
-        let settled = self.step_within(event_loop, now, self.drawing.budget.nanos());
-        if self.clockwork.runs() && self.drawing.map() {
-            self.drawing.finish();
-        }
         let within = u64::try_from(stop_within.as_nanos()).unwrap_or(u64::MAX);
-        match (self.headless.engine().lifecycle(), self.stopping) {
-            (Lifecycle::Stopped(halted), _) => Next::End(Ok(Exit::Stopped(halted))),
-            // A program that did not boot is reported as one that did not start (ADR-0029).
-            (Lifecycle::Unbooted(why), _) => Next::End(Err(Failed::Unstarted(ProgramError::Unbooted(why)))),
+
+        if !self.flight.is_idle() {
+            return match (&self.snapshot.lifecycle, self.stopping) {
+                (Lifecycle::Stopping(halted), Stopping::By(by)) if now >= by => {
+                    Next::End(Ok(Exit::OutOfTime(halted.clone())))
+                }
+                (_, Stopping::By(by)) => Next::LookAt(by),
+                _ => Next::Wait,
+            };
+        }
+
+        // Terminal states or expired stop budgets end the loop immediately.
+        match (&self.snapshot.lifecycle, self.stopping) {
+            (Lifecycle::Stopped(halted), _) => return Next::End(Ok(Exit::Stopped(halted.clone()))),
+            (Lifecycle::Unbooted(why), _) => {
+                return Next::End(Err(Failed::Unstarted(ProgramError::Unbooted(why.clone()))));
+            }
             (Lifecycle::Stopping(_), Stopping::Not) => {
                 let by = now.saturating_add(within);
                 self.stopping = Stopping::By(by);
-                yielding(settled, Next::LookAt(by))
             }
-            (Lifecycle::Stopping(halted), Stopping::By(by)) if now >= by => Next::End(Ok(Exit::OutOfTime(halted))),
-            (Lifecycle::Stopping(_), Stopping::By(by)) => yielding(settled, Next::LookAt(by)),
-            // Pacing and a held cycle step until idle, so they wait until the engine settles.
-            (Lifecycle::Running | Lifecycle::Waiting | Lifecycle::Booting, _) if !settled => Next::Continue,
-            (Lifecycle::Running, _) if !self.clockwork.runs() => self.owed(event_loop, now),
-            (Lifecycle::Running, _) => self.paced(event_loop, now),
-            (Lifecycle::Waiting | Lifecycle::Booting, _) => Next::Wait,
+            (Lifecycle::Stopping(halted), Stopping::By(by)) if now >= by => {
+                return Next::End(Ok(Exit::OutOfTime(halted.clone())));
+            }
+            _ => {}
+        }
+
+        // Prioritize lookahead or incoming compositor redraws when the real clock is running.
+        if self.lookahead_due || self.redraws == Redraws::Come {
+            let is_lookahead = mem::take(&mut self.lookahead_due);
+            if !is_lookahead {
+                self.redraws = Redraws::Unheard;
+            }
+            if self.try_start_frame(now) {
+                return Next::Wait;
+            }
+        }
+
+        // Dispatch a budgeted settle pass when input, wakes, or prior work are pending.
+        if self.settle_need == SettleNeed::Due {
+            self.settle_need = SettleNeed::Clean;
+            let budget_nanos = self.drawing.budget.nanos();
+            if self.engine.send(Order::Settle { start_nanos: now, budget_nanos }) {
+                self.flight = Flight::Settling { started_nanos: now };
+                return match self.stopping {
+                    Stopping::By(by) => Next::LookAt(by),
+                    Stopping::Not => Next::Wait,
+                };
+            }
+            return Next::End(Err(Failed::Unended));
+        }
+
+        // Idle and settled: follow lifecycle, held-clock advances, or real-clock pacing.
+        match (&self.snapshot.lifecycle, self.stopping) {
+            (Lifecycle::Stopping(_), Stopping::By(by)) => yielding(self.last_settled, Next::LookAt(by)),
+            (Lifecycle::Running | Lifecycle::Waiting | Lifecycle::Booting, _) if !self.last_settled => {
+                self.settle_need = SettleNeed::Due;
+                Next::Continue
+            }
+            (Lifecycle::Running, _) if !self.snapshot.clock_runs => self.owed(now),
+            (Lifecycle::Running, _) => self.paced(now),
+            (
+                Lifecycle::Waiting
+                | Lifecycle::Booting
+                | Lifecycle::Stopped(_)
+                | Lifecycle::Unbooted(_)
+                | Lifecycle::Stopping(_),
+                _,
+            ) => Next::Wait,
         }
     }
 
-    /// What the loop does next at `now` while the pacer holds the clock: runs a held cycle the pacer asked for, maps
-    /// what the renderer read back outside a frame, as a target is read under a held clock (ADR-0048), and waits on
-    /// the windows' events and the pacer's next push. A held cycle owed while a window that shows holds a frame drawn
-    /// ahead, the one before presented lately, waits for the compositor to ask for it, as a clip recorded at the
-    /// display's rate draws each frame; once each window has waited some frames, as a covered window waits on
-    /// Wayland, the cycle runs undrawn, and never waits on the window being uncovered. No frame comes to map a read in, so the
-    /// loop waits for the GPU to map it, and what became of it wakes the loop.
-    fn owed(&mut self, event_loop: &ActiveEventLoop, now: u64) -> Next {
-        let owed = self.clockwork.is_owed();
-        let next = match self.drawing.hold(now) {
-            Hold::WaitUntil { nanos } if owed => Next::LookAt(nanos),
-            Hold::WaitUntil { .. } | Hold::RunNow => {
-                self.held(event_loop);
-                Next::Wait
+    /// Acquires surfaces and dispatches [`Order::Frame`] when the program is running on its real clock and a frame is
+    /// due. Returns `true` if a frame order was dispatched to the engine thread.
+    fn try_start_frame(&mut self, now: u64) -> bool {
+        match &self.snapshot.lifecycle {
+            Lifecycle::Running => {}
+            Lifecycle::Booting => {
+                self.drawing.ask_next();
+                return false;
             }
-        };
-        let mapping = self.drawing.map();
-        if mapping {
+            Lifecycle::Waiting | Lifecycle::Stopping(_) | Lifecycle::Stopped(_) | Lifecycle::Unbooted(_) => {
+                return false;
+            }
+        }
+        if !self.snapshot.clock_runs {
+            return false;
+        }
+        if !self.pacing.draws(now) {
+            return false;
+        }
+        let acquired = self.drawing.acquire();
+        if acquired == Acquired::None {
+            return false;
+        }
+        if self.engine.send(Order::Frame { now, acquired }) {
+            self.flight = Flight::Frame { started_nanos: now };
+            true
+        } else {
+            false
+        }
+    }
+
+    /// What the loop does next at `now` while the pacer holds the clock.
+    fn owed(&mut self, now: u64) -> Next {
+        let owed = self.snapshot.clock_owed;
+        if owed {
+            match self.drawing.hold(now) {
+                Hold::WaitUntil { nanos } => return Next::LookAt(nanos),
+                Hold::RunNow => {
+                    let drawn = self.drawing.acquire() != Acquired::None;
+                    if self.engine.send(Order::Held { drawn }) {
+                        self.flight = if drawn {
+                            Flight::Frame { started_nanos: now }
+                        } else {
+                            Flight::Settling { started_nanos: now }
+                        };
+                        return Next::Wait;
+                    }
+                    return Next::End(Err(Failed::Unended));
+                }
+            }
+        }
+        if self.drawing.map() {
             self.drawing.finish();
         }
-
-        next
+        Next::Wait
     }
 
-    /// What the loop does next while the program runs, at `now`, as its frames are paced: waits on the frame asked
-    /// for, asks for one due and waits on it, or waits until one is due. A frame due while no window is shown at a
-    /// size is asked of none, and the loop waits on the windows' events until one is.
-    fn paced(&mut self, event_loop: &ActiveEventLoop, now: u64) -> Next {
+    /// What the loop does next while the program runs on its real clock.
+    fn paced(&mut self, now: u64) -> Next {
         match self.pacing.due(now) {
-            Due::Asked => self.unasked(event_loop, now),
+            Due::Asked => self.unasked(now),
             Due::Now => {
                 self.drawing.ask_next();
                 Next::Wait
@@ -489,23 +694,19 @@ impl Running {
         }
     }
 
-    /// What the loop does next at `now` while frames follow one another, each asked for as the last is presented:
-    /// waits on the frame asked for while a window that shows is due or was presented lately; once every window that
-    /// shows has awaited the compositor's ask for some frames, as a covered window does on Wayland, runs the cycles
-    /// undrawn on a grid of the budget, so the program's clock runs on and an agent's read of its frame statistics is
-    /// answered, and waits on the windows' events until the next is due.
-    fn unasked(&mut self, event_loop: &ActiveEventLoop, now: u64) -> Next {
+    /// Runs undrawn cycles on the budget grid when every showing window has gone silent on the compositor.
+    fn unasked(&mut self, now: u64) -> Next {
         let silence = self.drawing.silence();
         match self.undrawn.at(silence, self.drawing.budget.nanos(), now) {
             Undrawing::Heard => Next::Wait,
             Undrawing::WaitUntil { nanos } => Next::LookAt(nanos),
-            Undrawing::CycleNow { next_nanos } => {
-                self.headless.engine_mut().cycle(Time::from_nanos(now));
-                self.step_until_idle(event_loop);
-                if self.drawing.map() {
-                    self.drawing.finish();
+            Undrawing::CycleNow { .. } => {
+                if self.engine.send(Order::UndrawnCycle { now }) {
+                    self.flight = Flight::Settling { started_nanos: now };
+                    Next::Wait
+                } else {
+                    Next::End(Err(Failed::Unended))
                 }
-                Next::LookAt(next_nanos)
             }
         }
     }
@@ -513,7 +714,7 @@ impl Running {
 
 #[cfg(test)]
 mod tests {
-    use super::{Next, budget_spent, yielding};
+    use super::{DeferredEvents, Flight, Next, budget_spent, yielding};
 
     #[test]
     fn a_settle_that_ran_out_of_budget_takes_the_windows_events_at_once() {
@@ -533,5 +734,28 @@ mod tests {
 
         assert_eq!(spent, [false, true, false]);
         assert!(!budget_spent(0, u64::MAX - 1, u64::MAX));
+    }
+
+    #[test]
+    fn deferred_events_coalesce_resizes_and_redraws_per_window_while_frame_holds_surface() {
+        // Catches duplicate surface reconfigures or lost latest sizes when multiple WindowEvent::Resized events arrive
+        // during a slow in-flight frame.
+        assert!(!Flight::Idle.holds_surface());
+        assert!(!Flight::Settling { started_nanos: 1 }.holds_surface());
+        assert!(Flight::Frame { started_nanos: 1 }.holds_surface());
+
+        let (w0, w1) = (0_u32, 1_u32);
+        let mut deferred = DeferredEvents::<u32>::default();
+        deferred.resize(w0, 800, 600);
+        deferred.resize(w1, 400, 300);
+        deferred.resize(w0, 1440, 860);
+        deferred.redraw(w0, 10);
+        deferred.redraw(w0, 25);
+        deferred.destroy(w1);
+        deferred.destroy(w1);
+
+        assert_eq!(deferred.resizes, vec![(w0, 1440, 860), (w1, 400, 300)]);
+        assert_eq!(deferred.redraws, vec![(w0, 25)]);
+        assert_eq!(deferred.destroyed, vec![w1]);
     }
 }

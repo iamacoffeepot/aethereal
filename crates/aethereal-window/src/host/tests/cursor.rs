@@ -1,7 +1,7 @@
 //! The cursor's tests: which images can be shown, and that a host makes each distinct image into a cursor once.
 
 use crate::cursor::*;
-use crate::host::MadeCursors;
+use crate::host::{CursorUnmade, MadeCursors};
 use aethereal_actor::Bytes;
 use aethereal_substrate::Engine;
 use std::num::NonZeroUsize;
@@ -60,4 +60,42 @@ fn one_image_is_made_into_one_cursor_however_often_it_is_asked_for_and_whatever_
     let elsewhere = CursorImage { hotspot_x: 3, ..square(first, 4) };
     let cursor = made.of(&mut engine, &elsewhere, |image, _| Ok::<_, ()>(image.hotspot_x));
     assert_eq!(cursor, Ok(&3), "another hotspot is another cursor");
+}
+
+#[test]
+fn made_cursors_of_bytes_caches_by_digest_size_and_hotspot_and_retries_refused() {
+    let mut engine = engine();
+    let bytes = vec![1_u8; 64];
+    let Ok(blob) = engine.put_blob(bytes.clone()) else {
+        panic!("the engine has room for the image");
+    };
+    let digest = engine.hash(&blob).expect("engine holds blob hash");
+    let image = square(blob, 4);
+    let mut made = MadeCursors::default();
+    let mut calls = 0_u32;
+
+    assert!(made.get(digest, &image).is_none());
+    let refused = made.of_bytes(digest, &image, &bytes, |_, _| -> Result<u32, &'static str> {
+        calls += 1;
+        Err("bad")
+    });
+    assert_eq!(refused, Err(CursorUnmade::Refused("bad")));
+    assert!(made.get(digest, &image).is_none());
+
+    let first = *made
+        .of_bytes(digest, &image, &bytes, |_, raw| -> Result<u32, &'static str> {
+            calls += 1;
+            assert_eq!(raw, bytes.as_slice());
+            Ok(calls)
+        })
+        .expect("cursor made");
+    let second = *made
+        .of_bytes(digest, &image, &bytes, |_, _| -> Result<u32, &'static str> {
+            calls += 1;
+            Ok(calls)
+        })
+        .expect("cached cursor reused");
+    assert_eq!(first, 2);
+    assert_eq!(second, 2);
+    assert_eq!(made.get(digest, &image), Some(&2));
 }
