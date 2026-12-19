@@ -330,181 +330,183 @@ impl QueueBridge {
     }
 
     fn apply_entry(&mut self, entry: &Entry) -> bool {
-        let budget = entry.payload.len().saturating_mul(4).max(4096);
-        self.apply_session_entry(entry, budget) || self.apply_build_entry(entry, budget)
+        match entry.kind_key {
+            key if key == UserPrompted::KEY => {
+                decode_entry::<UserPrompted>(entry).is_some_and(|event| self.on_user_prompted(entry, event))
+            }
+            key if key == ToolWaveDispatched::KEY => {
+                decode_entry::<ToolWaveDispatched>(entry).is_some_and(|event| self.on_tool_wave(entry, &event))
+            }
+            key if key == ToolCallSettled::KEY => {
+                decode_entry::<ToolCallSettled>(entry).is_some_and(|event| self.on_tool_settled(entry, &event))
+            }
+            key if key == TurnCompleted::KEY => {
+                decode_entry::<TurnCompleted>(entry).is_some_and(|event| self.on_turn_completed(&event))
+            }
+            key if key == BuildRequested::KEY => {
+                decode_entry::<BuildRequested>(entry).is_some_and(|event| self.on_build_requested(entry, &event))
+            }
+            key if key == StepCompleted::KEY => {
+                decode_entry::<StepCompleted>(entry).is_some_and(|event| self.on_step_completed(entry, &event))
+            }
+            key if key == StepFailed::KEY => {
+                decode_entry::<StepFailed>(entry).is_some_and(|event| self.on_step_failed(entry, &event))
+            }
+            key if key == BuildCompleted::KEY => {
+                decode_entry::<BuildCompleted>(entry).is_some_and(|event| self.on_build_completed(entry, &event))
+            }
+            key if key == BuildFailed::KEY => {
+                decode_entry::<BuildFailed>(entry).is_some_and(|event| self.on_build_failed(entry, &event))
+            }
+            _ => false,
+        }
     }
 
-    fn apply_session_entry(&mut self, entry: &Entry, budget: usize) -> bool {
-        if entry.kind_key == <UserPrompted as Kind>::KEY {
-            let Ok(prompted) = from_bytes::<UserPrompted>(&entry.payload, &mut Budget::new(budget)) else {
-                return false;
-            };
-            let intent = summarize_prompt(prompted.content.as_str());
-            if let Some(record) = self.workers.iter_mut().find(|w| w.session.as_ref() == Some(&prompted.session)) {
-                record.started_at_millis = entry.recorded_at_millis;
-                record.job.intent = intent;
-                record.job.phase = WorkerPhase::Editing;
-                record.job.detail = Str::from_static("Reading workspace and planning edits");
-                record.job.recent_steps.clear();
-                record.job.stream_preview = Str::empty();
-                record.job.elapsed_seconds = 0;
-            } else {
-                let id = self.alloc_worker_id();
-                self.workers.push(WorkerRecord {
+    fn on_user_prompted(&mut self, entry: &Entry, prompted: UserPrompted) -> bool {
+        let intent = summarize_prompt(prompted.content.as_str());
+        if let Some(record) = self.workers.iter_mut().find(|w| w.session.as_ref() == Some(&prompted.session)) {
+            record.started_at_millis = entry.recorded_at_millis;
+            record.job.intent = intent;
+            record.job.phase = WorkerPhase::Editing;
+            record.job.detail = Str::from_static("Reading workspace and planning edits");
+            record.job.recent_steps.clear();
+            record.job.stream_preview = Str::empty();
+            record.job.elapsed_seconds = 0;
+        } else {
+            let id = self.alloc_worker_id();
+            self.workers.push(WorkerRecord {
+                id,
+                build: None,
+                session: Some(prompted.session),
+                started_at_millis: entry.recorded_at_millis,
+                job: WorkerJob {
                     id,
-                    build: None,
-                    session: Some(prompted.session),
-                    started_at_millis: entry.recorded_at_millis,
-                    job: WorkerJob {
-                        id,
-                        stage: Str::from_static("workspace"),
-                        intent,
-                        phase: WorkerPhase::Editing,
-                        detail: Str::from_static("Reading workspace and planning edits"),
-                        recent_steps: Vec::new(),
-                        stream_preview: Str::empty(),
-                        elapsed_seconds: 0,
-                    },
-                });
-            }
-            return true;
+                    stage: Str::from_static("workspace"),
+                    intent,
+                    phase: WorkerPhase::Editing,
+                    detail: Str::from_static("Reading workspace and planning edits"),
+                    recent_steps: Vec::new(),
+                    stream_preview: Str::empty(),
+                    elapsed_seconds: 0,
+                },
+            });
         }
-        if entry.kind_key == <ToolWaveDispatched as Kind>::KEY {
-            let Ok(wave) = from_bytes::<ToolWaveDispatched>(&entry.payload, &mut Budget::new(budget)) else {
-                return false;
-            };
-            let Some(record) = self.workers.iter_mut().find(|w| w.session.as_ref() == Some(&wave.session)) else {
-                return false;
-            };
-            for call in &wave.calls {
-                push_step(&mut record.job.recent_steps, text!("Call {}", call.tool_name.as_str()));
-                if call.tool_name.as_str() == "submit_patch" {
-                    record.job.phase = WorkerPhase::Compiling;
-                    record.job.detail = Str::from_static("Building & verifying patch via Sabi");
-                }
-            }
-            record.job.elapsed_seconds = elapsed_seconds(record.started_at_millis, entry.recorded_at_millis);
-            return true;
-        }
-        if entry.kind_key == <ToolCallSettled as Kind>::KEY {
-            let Ok(settled) = from_bytes::<ToolCallSettled>(&entry.payload, &mut Budget::new(budget)) else {
-                return false;
-            };
-            let Some(record) = self.workers.iter_mut().find(|w| w.session.as_ref() == Some(&settled.session)) else {
-                return false;
-            };
-            if settled.is_error {
-                record.job.stream_preview = first_line_preview(settled.content.as_str());
-            }
-            record.job.elapsed_seconds = elapsed_seconds(record.started_at_millis, entry.recorded_at_millis);
-            return true;
-        }
-        if entry.kind_key == <TurnCompleted as Kind>::KEY {
-            let Ok(done) = from_bytes::<TurnCompleted>(&entry.payload, &mut Budget::new(budget)) else {
-                return false;
-            };
-            let before = self.workers.len();
-            self.workers.retain(|w| w.session.as_ref() != Some(&done.session) || w.job.phase == WorkerPhase::Failed);
-            return self.workers.len() != before;
-        }
-        false
+        true
     }
 
-    fn apply_build_entry(&mut self, entry: &Entry, budget: usize) -> bool {
-        if entry.kind_key == <BuildRequested as Kind>::KEY {
-            let Ok(req) = from_bytes::<BuildRequested>(&entry.payload, &mut Budget::new(budget)) else {
-                return false;
-            };
-            let stage = infer_stage_from_target(req.target.as_str());
-            if let Some(record) = self
-                .workers
-                .iter_mut()
-                .find(|w| w.build.is_none() && w.session.is_some() && w.job.phase != WorkerPhase::Failed)
-            {
-                record.build = Some(entry.seq);
-                record.job.stage = stage;
+    fn on_tool_wave(&mut self, entry: &Entry, wave: &ToolWaveDispatched) -> bool {
+        let Some(record) = self.workers.iter_mut().find(|w| w.session.as_ref() == Some(&wave.session)) else {
+            return false;
+        };
+        for call in &wave.calls {
+            push_step(&mut record.job.recent_steps, text!("Call {}", call.tool_name.as_str()));
+            if call.tool_name.as_str() == "submit_patch" {
                 record.job.phase = WorkerPhase::Compiling;
-                record.job.detail = text!("Compiling {} via Sabi", req.target);
-                push_step(&mut record.job.recent_steps, text!("Build {} (#{})", req.target, entry.seq.value()));
-                record.job.stream_preview = text!("Compiling {} (wasm32-unknown-unknown)", req.target);
-                record.job.elapsed_seconds = elapsed_seconds(record.started_at_millis, entry.recorded_at_millis);
-            } else {
-                let id = self.alloc_worker_id();
-                self.workers.push(WorkerRecord {
-                    id,
-                    build: Some(entry.seq),
-                    session: None,
-                    started_at_millis: entry.recorded_at_millis,
-                    job: WorkerJob {
-                        id,
-                        stage,
-                        intent: text!("Build {}", req.target),
-                        phase: WorkerPhase::Compiling,
-                        detail: text!("Compiling {} via Sabi", req.target),
-                        recent_steps: vec![text!("Queued build #{}", entry.seq.value())],
-                        stream_preview: text!("Compiling {} (wasm32-unknown-unknown)", req.target),
-                        elapsed_seconds: 0,
-                    },
-                });
+                record.job.detail = Str::from_static("Building & verifying patch via Sabi");
             }
-            return true;
         }
-        if entry.kind_key == <StepCompleted as Kind>::KEY {
-            let Ok(step) = from_bytes::<StepCompleted>(&entry.payload, &mut Budget::new(budget)) else {
-                return false;
-            };
-            let Some(record) = self.workers.iter_mut().find(|w| w.build == Some(step.build)) else {
-                return false;
-            };
-            push_step(&mut record.job.recent_steps, text!("{:?} {}", step.stage, step.crate_name));
-            record.job.stream_preview = text!("{:?} {} ({})", step.stage, step.crate_name, step.unit_name);
+        record.job.elapsed_seconds = elapsed_seconds(record.started_at_millis, entry.recorded_at_millis);
+        true
+    }
+
+    fn on_tool_settled(&mut self, entry: &Entry, settled: &ToolCallSettled) -> bool {
+        let Some(record) = self.workers.iter_mut().find(|w| w.session.as_ref() == Some(&settled.session)) else {
+            return false;
+        };
+        if settled.is_error {
+            record.job.stream_preview = first_line_preview(settled.content.as_str());
+        }
+        record.job.elapsed_seconds = elapsed_seconds(record.started_at_millis, entry.recorded_at_millis);
+        true
+    }
+
+    fn on_turn_completed(&mut self, done: &TurnCompleted) -> bool {
+        let before = self.workers.len();
+        self.workers.retain(|w| w.session.as_ref() != Some(&done.session) || w.job.phase == WorkerPhase::Failed);
+        self.workers.len() != before
+    }
+
+    fn on_build_requested(&mut self, entry: &Entry, req: &BuildRequested) -> bool {
+        let stage = infer_stage_from_target(req.target.as_str());
+        if let Some(record) = self
+            .workers
+            .iter_mut()
+            .find(|w| w.build.is_none() && w.session.is_some() && w.job.phase != WorkerPhase::Failed)
+        {
+            record.build = Some(entry.seq);
+            record.job.stage = stage;
+            record.job.phase = WorkerPhase::Compiling;
+            record.job.detail = text!("Compiling {} via Sabi", req.target);
+            push_step(&mut record.job.recent_steps, text!("Build {} (#{})", req.target, entry.seq.value()));
+            record.job.stream_preview = text!("Compiling {} (wasm32-unknown-unknown)", req.target);
             record.job.elapsed_seconds = elapsed_seconds(record.started_at_millis, entry.recorded_at_millis);
-            return true;
+        } else {
+            let id = self.alloc_worker_id();
+            self.workers.push(WorkerRecord {
+                id,
+                build: Some(entry.seq),
+                session: None,
+                started_at_millis: entry.recorded_at_millis,
+                job: WorkerJob {
+                    id,
+                    stage,
+                    intent: text!("Build {}", req.target),
+                    phase: WorkerPhase::Compiling,
+                    detail: text!("Compiling {} via Sabi", req.target),
+                    recent_steps: vec![text!("Queued build #{}", entry.seq.value())],
+                    stream_preview: text!("Compiling {} (wasm32-unknown-unknown)", req.target),
+                    elapsed_seconds: 0,
+                },
+            });
         }
-        if entry.kind_key == <StepFailed as Kind>::KEY {
-            let Ok(step) = from_bytes::<StepFailed>(&entry.payload, &mut Budget::new(budget)) else {
-                return false;
-            };
-            let Some(record) = self.workers.iter_mut().find(|w| w.build == Some(step.build)) else {
-                return false;
-            };
-            record.job.stream_preview = first_line_preview(step.detail.as_str());
-            record.job.elapsed_seconds = elapsed_seconds(record.started_at_millis, entry.recorded_at_millis);
-            return true;
-        }
-        if entry.kind_key == <BuildCompleted as Kind>::KEY {
-            let Ok(done) = from_bytes::<BuildCompleted>(&entry.payload, &mut Budget::new(budget)) else {
-                return false;
-            };
-            let Some(record) = self.workers.iter_mut().find(|w| w.build == Some(done.build)) else {
-                return false;
-            };
-            record.job.phase = WorkerPhase::Verifying;
-            record.job.detail = text!("Linked {} ({} ran, {} cached)", done.target, done.ran_steps, done.cached_steps);
-            push_step(&mut record.job.recent_steps, text!("Linked {}", done.target));
-            record.job.stream_preview = text!("Diffing {} against engine/main", done.target);
-            record.job.elapsed_seconds = elapsed_seconds(record.started_at_millis, entry.recorded_at_millis);
-            return true;
-        }
-        if entry.kind_key == <BuildFailed as Kind>::KEY {
-            let Ok(failed) = from_bytes::<BuildFailed>(&entry.payload, &mut Budget::new(budget)) else {
-                return false;
-            };
-            let Some(record) = self.workers.iter_mut().find(|w| w.build == Some(failed.build)) else {
-                return false;
-            };
-            record.job.phase = WorkerPhase::Failed;
-            record.job.detail = text!("{} failed: {}", failed.failed_crate, failed.detail);
-            let snippet = if failed.diagnostics.is_empty() {
-                failed.detail.as_str()
-            } else {
-                failed.diagnostics.as_str()
-            };
-            record.job.stream_preview = first_line_preview(snippet);
-            record.job.elapsed_seconds = elapsed_seconds(record.started_at_millis, entry.recorded_at_millis);
-            return true;
-        }
-        false
+        true
+    }
+
+    fn on_step_completed(&mut self, entry: &Entry, step: &StepCompleted) -> bool {
+        let Some(record) = self.workers.iter_mut().find(|w| w.build == Some(step.build)) else {
+            return false;
+        };
+        push_step(&mut record.job.recent_steps, text!("{:?} {}", step.stage, step.crate_name));
+        record.job.stream_preview = text!("{:?} {} ({})", step.stage, step.crate_name, step.unit_name);
+        record.job.elapsed_seconds = elapsed_seconds(record.started_at_millis, entry.recorded_at_millis);
+        true
+    }
+
+    fn on_step_failed(&mut self, entry: &Entry, step: &StepFailed) -> bool {
+        let Some(record) = self.workers.iter_mut().find(|w| w.build == Some(step.build)) else {
+            return false;
+        };
+        record.job.stream_preview = first_line_preview(step.detail.as_str());
+        record.job.elapsed_seconds = elapsed_seconds(record.started_at_millis, entry.recorded_at_millis);
+        true
+    }
+
+    fn on_build_completed(&mut self, entry: &Entry, done: &BuildCompleted) -> bool {
+        let Some(record) = self.workers.iter_mut().find(|w| w.build == Some(done.build)) else {
+            return false;
+        };
+        record.job.phase = WorkerPhase::Verifying;
+        record.job.detail = text!("Linked {} ({} ran, {} cached)", done.target, done.ran_steps, done.cached_steps);
+        push_step(&mut record.job.recent_steps, text!("Linked {}", done.target));
+        record.job.stream_preview = text!("Diffing {} against engine/main", done.target);
+        record.job.elapsed_seconds = elapsed_seconds(record.started_at_millis, entry.recorded_at_millis);
+        true
+    }
+
+    fn on_build_failed(&mut self, entry: &Entry, failed: &BuildFailed) -> bool {
+        let Some(record) = self.workers.iter_mut().find(|w| w.build == Some(failed.build)) else {
+            return false;
+        };
+        record.job.phase = WorkerPhase::Failed;
+        record.job.detail = text!("{} failed: {}", failed.failed_crate, failed.detail);
+        let snippet = if failed.diagnostics.is_empty() {
+            failed.detail.as_str()
+        } else {
+            failed.diagnostics.as_str()
+        };
+        record.job.stream_preview = first_line_preview(snippet);
+        record.job.elapsed_seconds = elapsed_seconds(record.started_at_millis, entry.recorded_at_millis);
+        true
     }
 }
 
@@ -567,4 +569,10 @@ fn truncate_utf8(raw: &str, max_bytes: usize) -> Str {
         cut -= 1;
     }
     text!("{}...", &raw[..cut])
+}
+
+/// Decodes `entry`'s plain payload as `K` within a bounded budget.
+fn decode_entry<K: Plain>(entry: &Entry) -> Option<K> {
+    let budget = entry.payload.len().saturating_mul(4).max(4096);
+    from_bytes::<K>(&entry.payload, &mut Budget::new(budget)).ok()
 }
