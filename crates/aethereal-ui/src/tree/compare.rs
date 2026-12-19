@@ -177,7 +177,8 @@ fn difference_of(old: &Node, new: &Node) -> (Differs, bool) {
     let drawn = old.widget.same(&*new.widget);
     let laid = drawn || old.widget.same_layout(&*new.widget);
     let kept = same_keys(&old.children, &new.children);
-    let lays_alike = laid_style && laid && kept;
+    let lined = old.lines == new.lines;
+    let lays_alike = laid_style && laid && kept && lined;
     let dragged = old.drag == new.drag;
     let dropped = old.drop == new.drop;
     let draws_alike = styled && drawn && dragged && dropped;

@@ -176,7 +176,9 @@ pub use screen::{
 pub use style::{Alignment, Border, Distribute, Edges, Gap, Length, Placed, SelfAlign, Space, Style, Track, rgb, rgba};
 pub use svg::{SvgId, SvgSource};
 pub use table::{Dragging, Focus, Made, Mark, Selection, Table};
-pub use tree::{Composite, Element, ItemKey, KeyPath, MOST_DEPTH, Node, Segment, Tree, TreeRefused, whole, windows};
+pub use tree::{
+    Composite, Element, ItemKey, KeyPath, MOST_DEPTH, Node, Segment, Tree, TreeRefused, section_axis, whole, windows,
+};
 #[doc(hidden)]
 pub use tree::{Look, same};
 pub use view::{Controls, Handed, Method, Took, View, ended, handed, output, plain, take_in, unmatched};

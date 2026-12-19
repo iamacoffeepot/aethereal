@@ -145,6 +145,54 @@ impl Measures {
         self.before(self.len())
     }
 
+    /// Whether at least one item has a positive measured pitch.
+    pub fn has_measured(&self) -> bool {
+        self.mean() > 0.0
+    }
+
+    /// Read-only estimate of pixels before `place` when the list currently has `count` items (which may have grown or
+    /// shrunk since the last layout resized `self`).
+    pub fn estimate_before(&self, place: u32, count: u32) -> f32 {
+        let clamped = place.min(count);
+        let len = self.len();
+        if clamped <= len {
+            return self.before(clamped);
+        }
+        let extra = clamped - len;
+        let sum = f64::from(extra).mul_add(self.mean(), f64::from(self.whole()));
+
+        #[allow(clippy::cast_possible_truncation)]
+        let estimated = sum as f32;
+
+        estimated
+    }
+
+    /// Read-only estimate of the total pixels across `count` items.
+    pub fn estimate_whole(&self, count: u32) -> f32 {
+        self.estimate_before(count, count)
+    }
+
+    /// Read-only lookup of the item at `pixels` along a list of `count` items.
+    pub fn estimate_at(&self, pixels: f32, count: u32) -> (u32, f32) {
+        if count == 0 {
+            return (0, 0.0);
+        }
+        let pixels = pixels.max(0.0);
+        let (mut low, mut high) = (0_u32, count - 1);
+        while low < high {
+            let middle = low + (high - low).div_ceil(2);
+            if self.estimate_before(middle, count) <= pixels {
+                low = middle;
+            } else {
+                high = middle - 1;
+            }
+        }
+        let pitch = self.estimate_before(low + 1, count) - self.estimate_before(low, count);
+        let into = (pixels - self.estimate_before(low, count)).clamp(0.0, pitch.max(0.0));
+
+        (low, into)
+    }
+
     /// The item `pixels` along the items stands in, and how far into it: the first at or before them, the last past
     /// them.
     pub fn at(&self, pixels: f32) -> (u32, f32) {

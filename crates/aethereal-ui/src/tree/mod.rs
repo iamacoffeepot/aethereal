@@ -16,14 +16,14 @@ mod shape;
 mod tests;
 
 pub use compare::{Difference, Relaid};
-pub use element::{Element, whole, windows};
+pub use element::{Element, section_axis, whole, windows};
 pub use memo::{Composite, Look, same};
 pub use memo::{Inputs, Memos};
 pub use shape::{Reshaped, Shape, Was};
 
 use crate::drag::{DragSource, DropTarget};
 use crate::style::Style;
-use crate::widget::{Built, Widget};
+use crate::widget::{Built, Lines, Widget};
 use crate::widgets::Stack;
 use aethereal_data::{Bare, Boundary, Decode, DecodeError, Encode, EncodeError, Plain, Reader, Schema, Str, Writer};
 use core::borrow::Borrow;
@@ -232,6 +232,9 @@ pub struct Node {
     drag: Option<DragSource>,
     /// What it takes dropped on it, fixed when the view builds it: none for a widget the markup gives no `drop`.
     drop: Option<DropTarget>,
+    /// For a spacer-windowed flex section (`Column` / `Row` with `items:`), the total item count and the source
+    /// index of each built `Segment::Item` child; [`Lines::Whole`] for all other nodes.
+    lines: Lines,
     memo: Memo,
     stamps: Stamps,
 }
@@ -283,6 +286,7 @@ impl Node {
             name: None,
             drag: None,
             drop: None,
+            lines: Lines::Whole,
             memo: Memo::Plain,
             stamps,
         }
@@ -350,6 +354,25 @@ impl Node {
         self.name
     }
 
+    /// Tags this node with its flex section's windowed `lines` metadata (emitted by `view!` / `part!` for `Column`
+    /// and `Row` with `items:`).
+    #[must_use]
+    pub fn with_lines(mut self, lines: Lines) -> Self {
+        self.lines = lines;
+        self
+    }
+
+    /// Its flex section's windowed lines metadata, or [`Lines::Whole`] for non-section nodes.
+    pub(crate) const fn lines(&self) -> &Lines {
+        &self.lines
+    }
+
+    /// Its segment among its parent's children.
+    #[cfg(test)]
+    pub(crate) const fn segment(&self) -> Segment {
+        self.segment
+    }
+
     /// Its children, in layout and draw order.
     pub(crate) fn children(&self) -> &[Self] {
         &self.children
@@ -379,8 +402,9 @@ impl PartialEq for Node {
         let children = self.children == other.children;
         let drag = self.drag == other.drag;
         let drop = self.drop == other.drop;
+        let lines = self.lines == other.lines;
 
-        segment && style && widget && children && drag && drop
+        segment && style && widget && children && drag && drop && lines
     }
 }
 
