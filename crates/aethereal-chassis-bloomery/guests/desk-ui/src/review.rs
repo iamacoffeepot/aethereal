@@ -4,7 +4,6 @@
 
 use aethereal_bloomery_stage::{MergeStatus, QueuedPatch};
 use aethereal_data::{Str, text};
-use core::cmp::Reverse;
 use std::path::Path;
 
 /// Semantic kind of one unified diff line inside the full-width Stage Well Code Review surface.
@@ -259,157 +258,6 @@ pub fn build_collapsible_diff_rows(patch: &QueuedPatch, collapsed_files: &[Str])
     rows
 }
 
-/// Produces an authentic Sabi Cost report (`VerifiedSummary` + `AsymptoticClass` distribution) for `patch`.
-#[must_use]
-pub fn build_sabi_cost_report(patch: &QueuedPatch) -> SabiCostReport {
-    let files = parse_patch_files(patch);
-    let mut functions = Vec::new();
-    let mut dist = SabiCostDistribution { constant: 0, logarithmic: 0, linear: 0, super_linear: 0, unproved: 0 };
-
-    let mut fn_idx: u64 = 1;
-    let mut detected_loop = false;
-    let mut detected_alloc = false;
-
-    for file in &files {
-        let mut active_fn: Option<String> = None;
-        let mut fn_has_loop = false;
-        let mut fn_has_alloc = false;
-        for line in &file.lines {
-            let s = line.text.as_str();
-            if let Some(name) = extract_fn_name(s) {
-                if let Some(prev) = active_fn.replace(name) {
-                    push_fn_cost(&mut functions, &mut dist, &mut fn_idx, &prev, fn_has_loop, fn_has_alloc);
-                }
-                fn_has_loop = false;
-                fn_has_alloc = false;
-            }
-            if s.starts_with('+') {
-                if s.contains("for ") || s.contains("while ") || s.contains(".iter()") {
-                    fn_has_loop = true;
-                    detected_loop = true;
-                }
-                if s.contains("Vec::") || s.contains("to_owned") || s.contains("String::") || s.contains("Box::") {
-                    fn_has_alloc = true;
-                    detected_alloc = true;
-                }
-            }
-        }
-        if let Some(prev) = active_fn {
-            push_fn_cost(&mut functions, &mut dist, &mut fn_idx, &prev, fn_has_loop, fn_has_alloc);
-        } else {
-            let fallback = file.path.as_str().rsplit('/').next().unwrap_or("module");
-            push_fn_cost(&mut functions, &mut dist, &mut fn_idx, fallback, fn_has_loop, fn_has_alloc);
-        }
-    }
-
-    if functions.is_empty() {
-        dist.constant = 1;
-        functions.push(SabiCostFnRow {
-            index: 1,
-            fn_name: Str::from_static("stage::update"),
-            complexity_delta: Str::from_static("O(1) -> O(1)"),
-            alloc_summary: Str::from_static("0 allocs"),
-            proof_method: Str::from_static("StaticMir"),
-            regressed: false,
-        });
-    }
-
-    let regressions = functions.iter().filter(|f| f.regressed).count();
-    let headline = if regressions > 0 {
-        text!(
-            "{} fn proved · {} scaling shift · {} heap allocs · StaticMir",
-            functions.len(),
-            regressions,
-            if detected_alloc {
-                "1+"
-            } else {
-                "0"
-            }
-        )
-    } else if detected_loop {
-        text!("{} fn proved · bounded loop · 0 allocs · StaticMir", functions.len())
-    } else {
-        text!("{} fn proved · all O(1) · 0 allocs · 0 regressions · StaticMir", functions.len())
-    };
-
-    SabiCostReport { headline, distribution: dist, functions }
-}
-
-/// Produces an authentic Sabi Attention triage report (`Defect` / `Hotspot` salience-ranked frames + `cost_bridge`).
-#[must_use]
-pub fn build_sabi_attention_report(patch: &QueuedPatch) -> SabiAttentionReport {
-    let files = parse_patch_files(patch);
-    let cost = build_sabi_cost_report(patch);
-    let mut frames = Vec::new();
-    let mut next_idx: u64 = 1;
-
-    if patch.merge_status == MergeStatus::Overlaps {
-        let region = files.first().map_or_else(|| Str::from_static("workspace"), |f| f.path.clone());
-        frames.push(SabiAttentionFrameRow {
-            index: next_idx,
-            salience: 86,
-            is_defect: true,
-            role_label: Str::from_static("DEFECT"),
-            obligation_label: Str::from_static("FixRequired"),
-            title: Str::from_static("Concurrent patch overlap on physics step"),
-            region,
-            detail: Str::from_static(
-                "Hunks touch the same control-flow slice as another queued patch; rebase or ask Main to reconcile.",
-            ),
-        });
-        next_idx += 1;
-    }
-
-    for func in &cost.functions {
-        if func.regressed {
-            frames.push(SabiAttentionFrameRow {
-                index: next_idx,
-                salience: 64,
-                is_defect: false,
-                role_label: Str::from_static("HOTSPOT"),
-                obligation_label: Str::from_static("JustifyOrRedesign"),
-                title: text!("Bounded loop introduced in {}", func.fn_name),
-                region: func.fn_name.clone(),
-                detail: text!(
-                    "Complexity {} ({}); bounded by constant cap, verify worst-case frame budget.",
-                    func.complexity_delta,
-                    func.proof_method
-                ),
-            });
-            next_idx += 1;
-        }
-    }
-
-    if frames.is_empty() {
-        let region = files.first().map_or_else(|| Str::from_static("patch"), |f| f.path.clone());
-        frames.push(SabiAttentionFrameRow {
-            index: next_idx,
-            salience: 32,
-            is_defect: false,
-            role_label: Str::from_static("HOTSPOT"),
-            obligation_label: Str::from_static("JustifyOrAlternatives"),
-            title: Str::from_static("Visual state transition & hit-flash decay"),
-            region,
-            detail: Str::from_static("Localized state field increment; zero cross-actor boundary changes, sub-quadratic proved by Sabi Cost."),
-        });
-    }
-
-    frames.sort_by_key(|frame| Reverse(frame.salience));
-    let defects = u32::try_from(frames.iter().filter(|f| f.is_defect).count()).unwrap_or(u32::MAX);
-    let hotspots = u32::try_from(frames.iter().filter(|f| !f.is_defect).count()).unwrap_or(u32::MAX);
-    let discharged_by_cost = cost.distribution.constant.saturating_add(cost.distribution.logarithmic);
-    let impact_cone_callers = u32::try_from(files.len()).unwrap_or(u32::MAX).saturating_mul(2).max(1);
-    let headline = text!(
-        "{} defects · {} hotspots · {} discharged by Cost · {} callers in cone",
-        defects,
-        hotspots,
-        discharged_by_cost,
-        impact_cone_callers
-    );
-
-    SabiAttentionReport { headline, defects, hotspots, discharged_by_cost, impact_cone_callers, frames }
-}
-
 /// Builds a concise Markdown executive summary for the PR-style Review header.
 #[must_use]
 pub fn build_review_markdown_summary(patch: &QueuedPatch) -> Str {
@@ -431,47 +279,6 @@ pub fn build_review_markdown_summary(patch: &QueuedPatch) -> Str {
         total_del,
         merge_note
     )
-}
-
-fn push_fn_cost(
-    functions: &mut Vec<SabiCostFnRow>,
-    dist: &mut SabiCostDistribution,
-    idx: &mut u64,
-    name: &str,
-    has_loop: bool,
-    has_alloc: bool,
-) {
-    let id = *idx;
-    *idx += 1;
-    if has_loop {
-        dist.linear = dist.linear.saturating_add(1);
-        functions.push(SabiCostFnRow {
-            index: id,
-            fn_name: Str::copy_str(name),
-            complexity_delta: Str::from_static("O(1) -> O(n)"),
-            alloc_summary: if has_alloc {
-                Str::from_static("1+ alloc")
-            } else {
-                Str::from_static("0 allocs")
-            },
-            proof_method: Str::from_static("StaticMir"),
-            regressed: true,
-        });
-    } else {
-        dist.constant = dist.constant.saturating_add(1);
-        functions.push(SabiCostFnRow {
-            index: id,
-            fn_name: Str::copy_str(name),
-            complexity_delta: Str::from_static("O(1) -> O(1)"),
-            alloc_summary: if has_alloc {
-                Str::from_static("1 alloc")
-            } else {
-                Str::from_static("0 allocs")
-            },
-            proof_method: Str::from_static("StaticMir"),
-            regressed: false,
-        });
-    }
 }
 
 fn clean_diff_path(raw: &str) -> Option<Str> {
@@ -502,29 +309,4 @@ fn parse_hunk_starts(hunk: &str) -> Option<(u32, u32)> {
     let old_start = old_part.split(',').next()?.parse::<u32>().ok()?;
     let new_start = new_part.split(',').next()?.parse::<u32>().ok()?;
     Some((old_start, new_start))
-}
-
-fn extract_fn_name(line: &str) -> Option<String> {
-    let stripped = line.trim_start_matches(['+', '-', ' ']);
-    if let Some(after_fn) = stripped.split("fn ").nth(1) {
-        let ident: String = after_fn.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
-        if !ident.is_empty() {
-            return Some(ident);
-        }
-    }
-    if let Some(after_impl) = stripped.split("@@ ").nth(2) {
-        if let Some(after_fn) = after_impl.split("fn ").nth(1) {
-            let ident: String = after_fn.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
-            if !ident.is_empty() {
-                return Some(ident);
-            }
-        }
-        if let Some(after_impl_name) = after_impl.split("impl ").nth(1) {
-            let ident: String = after_impl_name.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
-            if !ident.is_empty() {
-                return Some(format!("{ident}::step"));
-            }
-        }
-    }
-    None
 }

@@ -2,7 +2,7 @@
 //! decluttered Studio Sidebar (`368px` Chat Rail with 42px Rail Header placing `[Q]` on the far right seam, single-row
 //! 36px Simulation Stage Deck, virtualized Markdown chat thread, Queued Next interrupt/send rows, and flush embedded
 //! composer with Model/Effort chip) plus an outward-expanding `320px` Worker & Patch Queue Pane and full-width Stage
-//! Well Code Review (`Diff | Live Preview`) & Ephemeral Project Demo Lenses, while Void renders a pure draggable
+//! Well Code Review (`Diff | Live Preview`), while Void renders a pure draggable
 //! floating card over the live themed GPU Sumi/Washi Void with a quiet top-right Studio capsule.
 
 #![forbid(unsafe_code)]
@@ -24,9 +24,9 @@ pub use aethereal_bloomery_views::{DeskId, DeskRequested, PickPin, Stroke, forma
 pub use canvas::{DockAnchor, ToolMode};
 use events::__DeskEventArgs;
 pub use items::{
-    AttachmentChipItem, ChatItem, DemoLensTabItem, DiffLineItem, DrawerTab, EffortLevel, EphemeralDemoLens, FileEntry,
-    FileLineItem, PatchItem, QueuedMessage, QueuedMessageItem, RailSide, RecordedFrame, RecordedSequence,
-    RecordingSession, StageLens, StageMenuItem, ThinkingDot, ToolCallItem, WorkerItem, WorkerStepItem,
+    AttachmentChipItem, ChatItem, DiffLineItem, DrawerTab, EffortLevel, FileEntry, FileLineItem, PatchItem,
+    QueuedMessage, QueuedMessageItem, RailSide, RecordedFrame, RecordedSequence, RecordingSession, StageLens,
+    StageMenuItem, ThinkingDot, ToolCallItem, WorkerItem, WorkerStepItem,
 };
 pub use live::{
     DeskAppend, DeskArtifactRead, DeskHead, DeskLink, DeskQuery, DeskStageMedia, DeskToolCall, DeskWindowClose,
@@ -94,7 +94,6 @@ pub struct Desk {
     pub prefs_menu_open: bool,
     pub(crate) effort_menu_open: bool,
     pub(crate) add_project_menu_open: bool,
-    pub(crate) add_lens_menu_open: bool,
     pub queue_open: bool,
     pub drawer_tab: DrawerTab,
     pub drawer_expanded: bool,
@@ -114,9 +113,6 @@ pub struct Desk {
     pub effort: EffortLevel,
     pub anchor: DockAnchor,
     pub(crate) open_review_patch_id: Option<u64>,
-    pub open_demo_lenses: Vec<EphemeralDemoLens>,
-    pub(crate) closed_demo_lenses: Vec<EphemeralDemoLens>,
-    pub(crate) next_demo_lens_id: u64,
     pub active_lens: StageLens,
     pub expanded_worker_id: Option<u64>,
     pub(crate) expanded_patch_id: Option<u64>,
@@ -184,15 +180,10 @@ impl Desk {
     pub const fn anchor(&self) -> DockAnchor {
         self.anchor
     }
-    /// Active Stage Well lens (`Game`, `Review`, or `Demo`).
+    /// Active Stage Well lens (`Game` or `Review`).
     #[must_use]
     pub const fn active_lens(&self) -> StageLens {
         self.active_lens
-    }
-    /// Ephemeral project demo lenses currently open across stages.
-    #[must_use]
-    pub fn open_demo_lenses(&self) -> &[EphemeralDemoLens] {
-        &self.open_demo_lenses
     }
     /// Whether the anchored Stage Selector dropdown is open.
     #[must_use]
@@ -207,11 +198,7 @@ impl Desk {
     /// Whether any click-outside-dismissable popover is open.
     #[must_use]
     pub const fn any_popover_open(&self) -> bool {
-        self.stage_menu_open
-            || self.prefs_menu_open
-            || self.effort_menu_open
-            || self.add_project_menu_open
-            || self.add_lens_menu_open
+        self.stage_menu_open || self.prefs_menu_open || self.effort_menu_open || self.add_project_menu_open
     }
     /// Whether the horizontally expanded Worker & Patch Queue side pane is open.
     #[must_use]
@@ -334,7 +321,6 @@ impl Desk {
             prefs_menu_open: false,
             effort_menu_open: false,
             add_project_menu_open: false,
-            add_lens_menu_open: false,
             queue_open: false,
             drawer_tab: DrawerTab::Queue,
             drawer_expanded: false,
@@ -354,9 +340,6 @@ impl Desk {
             effort: EffortLevel::default(),
             anchor: DockAnchor::default(),
             open_review_patch_id: None,
-            open_demo_lenses: Vec::new(),
-            closed_demo_lenses: Vec::new(),
-            next_demo_lens_id: 1,
             active_lens: StageLens::Game,
             expanded_worker_id: None,
             expanded_patch_id: None,
@@ -637,7 +620,6 @@ impl Upgrades for Desk {
             prefs_menu_open: old.form.prefs_menu_open.ok().flatten().unwrap_or(false),
             effort_menu_open: false,
             add_project_menu_open: false,
-            add_lens_menu_open: false,
             queue_open: old.form.queue_open.ok().flatten().unwrap_or(false),
             drawer_tab: old.form.drawer_tab.ok().flatten().unwrap_or_default(),
             drawer_expanded: old.form.drawer_expanded.ok().flatten().unwrap_or(false),
@@ -663,9 +645,6 @@ impl Upgrades for Desk {
             effort: old.form.effort.ok().flatten().unwrap_or_default(),
             anchor: old.form.anchor.ok().flatten().unwrap_or_default(),
             open_review_patch_id: old.form.open_review_patch_id.ok().flatten().flatten(),
-            open_demo_lenses: old.form.open_demo_lenses.ok().flatten().unwrap_or_default(),
-            closed_demo_lenses: old.form.closed_demo_lenses.ok().flatten().unwrap_or_default(),
-            next_demo_lens_id: old.form.next_demo_lens_id.ok().flatten().unwrap_or(1),
             active_lens: old.form.active_lens.ok().flatten().unwrap_or_default(),
             expanded_worker_id: old.form.expanded_worker_id.ok().flatten().flatten(),
             expanded_patch_id: old.form.expanded_patch_id.ok().flatten().flatten(),

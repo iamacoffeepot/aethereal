@@ -1,4 +1,4 @@
-//! Right-side Studio drawer: worker & patch queue, diff/Sabi review surface, and workspace file browser for [`Desk`].
+//! Right-side Studio drawer: worker & patch queue, diff review surface, and workspace file browser for [`Desk`].
 
 use crate::Desk;
 use crate::items::{
@@ -82,12 +82,6 @@ impl Desk {
     }
     pub(crate) fn is_drawer_files(&self) -> bool {
         self.drawer_tab == DrawerTab::Files
-    }
-    pub(crate) fn show_queue_demo_lens_btn(&self) -> bool {
-        !self.is_on_void() && self.is_drawer_queue()
-    }
-    pub(crate) fn show_demo_queue_btn(&self) -> bool {
-        self.is_queue_empty() && self.is_drawer_queue()
     }
     pub(crate) fn review_is_previewing(&self) -> bool {
         self.open_review_patch().is_some_and(|patch| patch.previewing)
@@ -174,24 +168,6 @@ impl Desk {
             "Overlaps"
         }
     }
-    pub(crate) fn review_patch_sabi_cost(&self) -> String {
-        self.open_review_patch().map_or_else(String::new, |patch| {
-            if patch.sabi_cost.is_empty() {
-                String::from("1 crate · verified")
-            } else {
-                String::from(patch.sabi_cost.as_str())
-            }
-        })
-    }
-    pub(crate) fn review_patch_sabi_attention(&self) -> String {
-        self.open_review_patch().map_or_else(String::new, |patch| {
-            if patch.sabi_attention.is_empty() {
-                String::from(patch.summary.as_str())
-            } else {
-                String::from(patch.sabi_attention.as_str())
-            }
-        })
-    }
     pub(crate) fn review_patch_files(&self) -> String {
         self.open_review_patch().map_or_else(String::new, |patch| String::from(patch.files_touched.as_str()))
     }
@@ -232,9 +208,6 @@ impl Desk {
     pub(crate) fn has_active_workers(&self) -> bool {
         !self.stage_hub.workers.is_empty()
     }
-    pub(crate) fn is_queue_empty(&self) -> bool {
-        self.stage_hub.workers.is_empty() && self.stage_hub.patches.is_empty()
-    }
     #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
     pub(crate) fn drawer_panel_icon(&self) -> SvgSource {
         marks::drawer_panel()
@@ -254,34 +227,6 @@ impl Desk {
     #[must_use]
     pub fn review_collapsible_rows(&self) -> Vec<review::ReviewDiffRow> {
         self.drawer_cache.review_collapsible_rows.clone()
-    }
-    pub(crate) fn review_sabi_cost_report(&self) -> Option<review::SabiCostReport> {
-        self.open_review_patch().map(review::build_sabi_cost_report)
-    }
-    pub(crate) fn review_sabi_cost_headline(&self) -> Str {
-        self.review_sabi_cost_report().map_or_else(Str::empty, |r| r.headline)
-    }
-    #[must_use]
-    pub fn review_sabi_cost_functions(&self) -> Vec<review::SabiCostFnRow> {
-        self.review_sabi_cost_report().map_or_else(Vec::new, |r| r.functions)
-    }
-    pub(crate) fn review_sabi_attention_report(&self) -> Option<review::SabiAttentionReport> {
-        self.open_review_patch().map(review::build_sabi_attention_report)
-    }
-    pub(crate) fn review_sabi_attention_headline(&self) -> Str {
-        self.review_sabi_attention_report().map_or_else(Str::empty, |r| r.headline)
-    }
-    #[must_use]
-    pub fn review_sabi_attention_frames(&self) -> Vec<review::SabiAttentionFrameRow> {
-        self.review_sabi_attention_report().map_or_else(Vec::new, |r| r.frames)
-    }
-    pub(crate) fn review_frame_badge_colour(&self, is_defect: bool) -> Colour {
-        let p = styles::chrome(self.theme);
-        if is_defect {
-            p.dot_danger
-        } else {
-            p.dot_working
-        }
     }
     pub(crate) fn review_merge_badge_colour(&self) -> Colour {
         let p = styles::chrome(self.theme);

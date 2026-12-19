@@ -3,7 +3,7 @@
 use crate::Desk;
 use crate::items::{
     CHIP_PAYLOAD_MASK, DrawerTab, EffortLevel, PIN_CHIP_TAG, QueuedMessage, REC_CHIP_TAG, RailSide, RecordedSequence,
-    RecordingSession, STROKE_CHIP_TAG, StageLens, build_demo_lens, stage_display_name, strip_token_from_draft,
+    RecordingSession, STROKE_CHIP_TAG, StageLens, stage_display_name, strip_token_from_draft,
 };
 use aethereal_actor::{Fault, Tick, Turn};
 use aethereal_bloomery_desk_ui::canvas::ToolMode;
@@ -209,25 +209,6 @@ impl Desk {
         self.settle_focus();
     }
 
-    pub(crate) fn toggle_add_lens_menu(&mut self) {
-        let next = !self.add_lens_menu_open;
-        self.close_popovers();
-        self.add_lens_menu_open = next;
-        self.settle_focus();
-    }
-
-    pub(crate) fn reopen_demo_lens(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
-        self.close_popovers();
-        if let Some(pos) = self.closed_demo_lenses.iter().position(|lens| lens.id == id) {
-            let lens = self.closed_demo_lenses.remove(pos);
-            let lens_id = lens.id;
-            self.open_demo_lenses.push(lens);
-            self.active_lens = StageLens::Demo { id: lens_id };
-            return self.sync_stage_rect(turn);
-        }
-        Ok(())
-    }
-
     pub(crate) fn toggle_file_markdown_mode(&mut self) {
         self.file_markdown_rendered = !self.file_markdown_rendered;
     }
@@ -250,22 +231,6 @@ impl Desk {
         self.open_review_patch_id = None;
         self.refresh_review_view_cache();
         Self::send_stage_command(&StageBusCommand::CreateBlankStage { title: Str::empty() }, turn)?;
-        self.settle_focus();
-        Ok(())
-    }
-
-    pub(crate) fn create_demo_lens(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.close_popovers();
-        let Some(active_id) = self.stage_hub.active_stage.clone() else {
-            return Ok(());
-        };
-        let stage_title = self.active_stage_title();
-        let id = self.next_demo_lens_id;
-        self.next_demo_lens_id = self.next_demo_lens_id.saturating_add(1);
-        let lens = build_demo_lens(id, active_id.as_str(), &stage_title);
-        self.open_demo_lenses.push(lens);
-        self.active_lens = StageLens::Demo { id };
-        self.sync_stage_rect(turn)?;
         self.settle_focus();
         Ok(())
     }
@@ -435,61 +400,6 @@ impl Desk {
         self.discard_patch(turn, patch_id)
     }
 
-    pub(crate) fn select_demo_lens(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
-        if self.open_demo_lenses.iter().any(|lens| lens.id == id) {
-            self.active_lens = StageLens::Demo { id };
-            self.sync_stage_rect(turn)?;
-        }
-        Ok(())
-    }
-
-    pub(crate) fn close_demo_lens(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
-        if let Some(pos) = self.open_demo_lenses.iter().position(|lens| lens.id == id) {
-            let removed = self.open_demo_lenses.remove(pos);
-            if !self.closed_demo_lenses.iter().any(|l| l.id == removed.id) {
-                self.closed_demo_lenses.push(removed);
-            }
-        }
-        if matches!(self.active_lens, StageLens::Demo { id: active } if active == id) {
-            self.active_lens = StageLens::Game;
-        }
-        self.sync_stage_rect(turn)
-    }
-
-    pub(crate) fn dec_demo_param_a(&mut self) {
-        self.adjust_active_demo_lens(-2, 0);
-    }
-
-    pub(crate) fn inc_demo_param_a(&mut self) {
-        self.adjust_active_demo_lens(2, 0);
-    }
-
-    pub(crate) fn dec_demo_param_b(&mut self) {
-        self.adjust_active_demo_lens(0, -2);
-    }
-
-    pub(crate) fn inc_demo_param_b(&mut self) {
-        self.adjust_active_demo_lens(0, 2);
-    }
-
-    pub(crate) fn send_demo_to_main(&mut self) {
-        let Some(lens) = self.active_demo_lens().cloned() else {
-            return;
-        };
-        let stage = stage_display_name(lens.stage.as_str(), &self.stage_hub.stages);
-        self.state.type_line(format!(
-            "Apply {} values to {}: {} = {}, {} = {}.",
-            lens.title.as_str(),
-            stage,
-            lens.param_a_label.as_str(),
-            lens.param_a_value,
-            lens.param_b_label.as_str(),
-            lens.param_b_value,
-        ));
-        self.sync_draft_doc();
-        self.focus_line();
-    }
-
     pub(crate) fn send_queued_message_now(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
         let Some(pos) = self.queued_messages.iter().position(|item| item.id == id) else {
             return Ok(());
@@ -540,11 +450,6 @@ impl Desk {
         }
         self.queue_open = !self.queue_open;
         self.sync_stage_rect(turn)
-    }
-
-    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
-    pub(crate) fn seed_demo_queue(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        Self::send_stage_command(&StageBusCommand::SeedDemoQueue, turn)
     }
 
     pub(crate) fn toggle_worker_expand(&mut self, id: u64) {

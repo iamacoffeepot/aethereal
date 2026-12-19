@@ -323,62 +323,6 @@ aethereal_ui::style! {
         colour: if active { chrome(theme).accent_ink } else { chrome(theme).ink_secondary },
         text_flow: Flow::Unbroken,
     }
-    /// Sabi Cost & Sabi Attention telemetry card inside the inline Drawer Patch Review view.
-    pub sabi_telemetry_card(theme: WorkbenchTheme) {
-        width: Length::Share(1.0),
-        radius: 9.0,
-        padding: pad(10.0, 10.0, 9.0, 9.0),
-        gap: gap(0.0, 8.0),
-        background: chrome(theme).sabi_banner_bg,
-        border: Border { width: 1.0, colour: chrome(theme).drawer_card_border },
-        align_items: Alignment::Stretch,
-        shrink: 0.0,
-    }
-    /// Two-column row holding Sabi Cost and Sabi Attention gauge summaries side by side.
-    pub sabi_telemetry_row {
-        width: Length::Share(1.0),
-        gap: gap(10.0, 0.0),
-        align_items: Alignment::Stretch,
-    }
-    /// Individual metric gauge panel inside `sabi_telemetry_card`.
-    pub sabi_metric_box(theme: WorkbenchTheme) {
-        grow: 1.0,
-        shrink: 1.0,
-        basis: Length::Pixels(0.0),
-        min_width: Length::Pixels(0.0),
-        radius: 7.0,
-        padding: pad(8.0, 8.0, 7.0, 7.0),
-        gap: gap(0.0, 5.0),
-        background: chrome(theme).drawer_card_bg,
-        border: Border { width: 1.0, colour: chrome(theme).drawer_card_border },
-        align_items: Alignment::Stretch,
-    }
-    /// Track bar for Sabi Cost / Attention visual meters.
-    pub sabi_meter_track(theme: WorkbenchTheme) {
-        width: Length::Share(1.0),
-        height: Length::Pixels(6.0),
-        radius: 3.0,
-        background: chrome(theme).sidebar_bg,
-        align_items: Alignment::Start,
-        justify_content: Distribute::Center,
-        shrink: 0.0,
-    }
-    /// Filled portion of a Sabi telemetry meter bar.
-    pub sabi_meter_fill(colour: Colour, share: f32) {
-        width: Length::Share(share.clamp(0.06, 1.0)),
-        height: Length::Pixels(6.0),
-        radius: 3.0,
-        background: colour,
-        shrink: 0.0,
-    }
-    /// Segmented attention bar row showing added / removed / context proportions at a glance.
-    pub sabi_dist_row {
-        width: Length::Share(1.0),
-        height: Length::Pixels(6.0),
-        gap: gap(2.0, 0.0),
-        align_items: Alignment::Center,
-        shrink: 0.0,
-    }
     /// Breadcrumb bar inside the generalized Drawer File Viewer.
     pub file_breadcrumb_row(theme: WorkbenchTheme) {
         width: Length::Share(1.0),
@@ -496,47 +440,8 @@ aethereal_ui::style! {
         align_items: Alignment::Stretch,
         shrink: 0.0,
     }
-    /// Structured Sabi Cost / Sabi Attention section card inside Review drawer.
-    pub sabi_section_card(theme: WorkbenchTheme) {
-        width: Length::Share(1.0),
-        radius: 9.0,
-        padding: pad(10.0, 10.0, 9.0, 9.0),
-        gap: gap(0.0, 7.0),
-        background: chrome(theme).sabi_banner_bg,
-        border: Border { width: 1.0, colour: chrome(theme).drawer_card_border },
-        align_items: Alignment::Stretch,
-        shrink: 0.0,
-    }
-    /// Compact per-function cost row inside the Sabi Cost card.
-    pub sabi_fn_row(theme: WorkbenchTheme, regressed: bool) {
-        width: Length::Share(1.0),
-        radius: 6.0,
-        padding: pad(8.0, 8.0, 5.0, 5.0),
-        gap: gap(6.0, 0.0),
-        background: if regressed { chrome(theme).banner_bg } else { chrome(theme).drawer_card_bg },
-        border: Border {
-            width: 1.0,
-            colour: if regressed { chrome(theme).banner_border } else { chrome(theme).drawer_card_border },
-        },
-        align_items: Alignment::Center,
-        shrink: 0.0,
-    }
-    /// Salience-ranked reviewer attention frame card inside the Sabi Attention card.
-    pub sabi_frame_card(theme: WorkbenchTheme, is_defect: bool) {
-        width: Length::Share(1.0),
-        radius: 7.0,
-        padding: pad(9.0, 9.0, 7.0, 7.0),
-        gap: gap(0.0, 4.0),
-        background: chrome(theme).drawer_card_bg,
-        border: Border {
-            width: 1.0,
-            colour: if is_defect { chrome(theme).dot_danger } else { chrome(theme).drawer_card_border },
-        },
-        align_items: Alignment::Stretch,
-        shrink: 0.0,
-    }
     /// Salience / role pill badge (`DEFECT 86` or `HOTSPOT 64`) on an attention frame.
-    pub sabi_badge(colour: Colour) {
+    pub review_badge(colour: Colour) {
         height: Length::Pixels(18.0),
         radius: 5.0,
         padding: pad(6.0, 6.0, 0.0, 0.0),
@@ -547,7 +452,7 @@ aethereal_ui::style! {
         shrink: 0.0,
     }
     /// Label inside a Sabi role/salience pill badge.
-    pub sabi_badge_text(colour: Colour) {
+    pub review_badge_text(colour: Colour) {
         font: Font::Mono,
         font_size: 11.5,
         colour: colour,
