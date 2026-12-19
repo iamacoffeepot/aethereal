@@ -10,7 +10,7 @@ use crate::{
     Actor, Actors, Answer, ChildOf, Ended, ErasedActorRef, Fault, Item, Mail, On, Stage, Turn, Turning, Unreadable,
     Within, Written,
 };
-use aethereal_data::{Decode, DecodeError, Kind, KindId};
+use aethereal_data::{Decode, DecodeError, Kind, KindId, KindName};
 
 /// An actor of this type takes mail of the kind `K`, from whoever its guard admits: what a sender reaches it by, by
 /// its type, at a typed path or through a reference, whether or not this build runs it (ADR-0013, ADR-0058, ADR-0059).
@@ -405,6 +405,7 @@ pub trait Reached<A: Actor>: Handled {
 impl<A: Handles<K>, K: Kind + Decode<Actors> + 'static> Reached<A> for K {
     const HANDLER: Handler = Handler::Kind {
         kind: KindId::of::<K>(),
+        name: KindName::of::<K>().as_str(),
         answer: AnsweredWith::of(<<A as Carries<K>>::Answers as Kinds>::KINDS),
     };
 
@@ -491,9 +492,9 @@ macro_rules! received {
 received! {
     [] Ended => Handler::Ended;
     [] Others => Handler::Others;
-    [K: Stage] On<K> => Handler::Stage(KindId::of::<K>());
+    [K: Stage] On<K> => Handler::Stage { kind: KindId::of::<K>(), name: KindName::of::<K>().as_str() };
     [R: Kind + Decode<Actors> + 'static, C: Kind + Decode<Within> + 'static] Answer<R, C> =>
-        Handler::Answer { kind: KindId::of::<R>(), context: KindId::of::<C>() };
+        Handler::Answer { kind: KindId::of::<R>(), name: KindName::of::<R>().as_str(), context: KindId::of::<C>() };
 }
 
 /// Why an item was not handed to its handler (ADR-0017).

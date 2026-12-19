@@ -38,8 +38,8 @@ use crate::guard::{Anyone, Guard, Sender, SenderType};
 use crate::{
     Actor, ActorRef, Actors, ChildOf, Children, Declared, DependsOn, Due, Effect, Ended, EngineStats, ErasedActorRef,
     Fault, Given, Handle, Held, Instances, Keeps, Later, Level, Line, Listed, Logged, MailId, Moves, NotOwed, On,
-    ParentOf, Parented, Path, PathTo, ProtocolRef, Reachable, Receives, Recent, Resource, Seated, Stage, Table, Tie,
-    Time, Unreadable, Untaken, Watchable, What, Within,
+    ParentOf, Parented, Path, PathTo, ProtocolRef, Reachable, Receives, Recent, RecentStalls, Resource, Seated, Stage,
+    Table, Tie, Time, Unreadable, Untaken, Watchable, What, Within,
 };
 use crate::{Answer, Cancels, Job, JobId, Uncancellable, Unrun};
 #[cfg(feature = "std")]
@@ -1035,6 +1035,13 @@ impl<Me, F: Guard<Me>> Doing<'_, Me, F, SyncTurn> {
     #[must_use]
     pub fn engine_stats(&self) -> EngineStats {
         self.seat.engine_stats()
+    }
+
+    /// Recent slow turns and steps recorded by the engine's causal flight recorder, as they stood when the step began.
+    /// A guest reads [`RecentStalls::Unread`].
+    #[must_use]
+    pub fn recent_stalls(&self) -> RecentStalls {
+        self.seat.recent_stalls()
     }
 
     /// Each kind's head, with the publish that made it and how many actors have moved onto it and what their old

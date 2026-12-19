@@ -245,6 +245,7 @@ impl Engine {
             cycle: self.staging.cycle(),
             log: &self.log,
             stats: &self.stats,
+            flight: &self.flight,
             heads: &self.heads,
         };
         let mut keeping = Keeping::default();

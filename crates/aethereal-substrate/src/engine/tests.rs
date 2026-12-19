@@ -1405,6 +1405,7 @@ fn run_sees_its_own_spawns_and_endings_and_no_other_turn_does() {
         cycle: &[],
         log: &engine.log,
         stats: &engine.stats,
+        flight: &engine.flight,
         heads: &engine.heads,
     };
     assert_eq!(Table::resolve(&in_run, &child_path), Some(child));
@@ -1427,6 +1428,7 @@ fn run_sees_its_own_spawns_and_endings_and_no_other_turn_does() {
         cycle: &[],
         log: &engine.log,
         stats: &engine.stats,
+        flight: &engine.flight,
         heads: &engine.heads,
     };
     assert_eq!(Table::resolve(&outside, &child_path), None);
@@ -1459,6 +1461,7 @@ fn a_child_that_ended_in_a_run_is_not_found_by_its_later_turns() {
         cycle: &[],
         log: &engine.log,
         stats: &engine.stats,
+        flight: &engine.flight,
         heads: &engine.heads,
     };
 

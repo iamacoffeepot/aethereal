@@ -3,6 +3,7 @@
 
 use super::fuse::Run;
 use super::lifecycle::runs;
+use crate::flight::FlightRecorder;
 use crate::heads::{HEADS, Head, Heads};
 use crate::id::path_id;
 use crate::log::{find, recent};
@@ -10,8 +11,8 @@ use crate::stats::Stats;
 use crate::table::reach;
 use crate::{ActorTable, Blobs, ByActor, Folded, Log};
 use aethereal_actor::{
-    ActorName, BlobId, Bytes, Cycling, Declared, EngineStats, LiveGuest, Logged, Moves, Recent, Relying, SeatNumber,
-    Seated, Stored, Table, Time, WallTime,
+    ActorName, BlobId, Bytes, Cycling, Declared, EngineStats, LiveGuest, Logged, Moves, Recent, RecentStalls, Relying,
+    SeatNumber, Seated, Stored, Table, Time, WallTime,
 };
 use aethereal_data::Digest;
 use aethereal_data::{ActorId, ActorPath, KindId, KindName, PathSegment};
@@ -44,6 +45,8 @@ pub(super) struct Since<'a> {
     pub(super) log: &'a Folded<Log>,
     /// What the engine keeps for its figures, as the step began (ADR-0053).
     pub(super) stats: &'a Stats,
+    /// The causal flight recorder as the step began.
+    pub(super) flight: &'a FlightRecorder,
     /// The heads as the step began (ADR-0054).
     pub(super) heads: &'a Folded<Heads>,
 }
@@ -198,6 +201,11 @@ impl Table for Since<'_> {
         let name = |id| self.table.name(id).map_or(ActorName::Unnamed(id), ActorName::Path);
 
         EngineStats::Read(self.stats.figures(self.blobs, name))
+    }
+
+    /// Frozen stall snapshots from the engine's causal flight recorder as of the last finished step.
+    fn recent_stalls(&self) -> RecentStalls {
+        RecentStalls::Read(self.flight.report())
     }
 
     /// The heads view is read where it lies, each guest behind its kind's head named by the table while it is live

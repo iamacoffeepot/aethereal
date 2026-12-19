@@ -370,7 +370,7 @@ mod booting {
     use aethereal_substrate::harness::{Harness, Steps, Unheard};
     use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Inline, InlineBlocking, Unbuilt};
     use aethereal_tcp::{Tcp, TcpSettings};
-    use aethereal_tools::{EngineStatsTool, LogsTool, Toolbox, Tools};
+    use aethereal_tools::{EngineStatsTool, LogsTool, RecentStallsTool, Toolbox, Tools};
     use aethereal_ui::{BoardReply, CorkBoard, PinName, UnpinScreen};
     use aethereal_window::Windows;
     use core::future;
@@ -530,7 +530,7 @@ mod booting {
             .root::<AcpSessions>()
             .root::<crate::StageBus>()
             .root::<CorkBoard<Board>>()
-            .root::<Toolbox<(LogsTool, EngineStatsTool), Tools>>()
+            .root::<Toolbox<(LogsTool, EngineStatsTool, RecentStallsTool), Tools>>()
             .root_with::<Boot<Board>>(boot_settings)
             .draws::<(CorkBoard<Board>,)>();
         let built = program.build().map_err(|error| Unheard::Program(error.to_string()))?;
@@ -743,11 +743,14 @@ mod booting {
         use aethereal_bloomery_journal::Cause;
         use aethereal_bloomery_llm::{MediaResult, MediaType};
         use aethereal_bloomery_program::{Fault, Requested, Transition};
-        use aethereal_bloomery_programs::{CaptureFrameProgram, EngineStatsProgram, ReadRecentProgram};
+        use aethereal_bloomery_programs::{
+            CaptureFrameProgram, EngineStatsProgram, ReadRecentProgram, RecentStallsProgram,
+        };
         use aethereal_data::{Budget, Schema as _, SchemaNodes, from_bytes, from_json, text};
         use aethereal_render::Capture;
         use aethereal_tools::{
-            Call, Called, EngineFigures, Offer, Offered, ReadEngineStats, ReadRecent, RecentLog, ToolSheet, Tooling,
+            Call, Called, EngineFigures, Offer, Offered, ReadEngineStats, ReadRecent, ReadRecentStalls, RecentLog,
+            RecentStallsReport, ToolSheet, Tooling,
         };
 
         let mut harness = launch(Arc::new(Memory::default()), 1_000)?;
@@ -771,9 +774,11 @@ mod booting {
         let bundle = batch.stage(&Blob(wasm.to_vec()))?;
         let recent_in = batch.stage(&ReadRecent { since: None, level: None, contains: None, most: Some(5) })?;
         let stats_in = batch.stage(&ReadEngineStats { most: Some(4) })?;
+        let stalls_in = batch.stage(&ReadRecentStalls { most: Some(4), min_millis: None })?;
         let capture_in = batch.stage(&capture_input)?;
         batch.event(&Requested::for_program::<ReadRecentProgram>(bundle, recent_in), Cause::Seed)?;
         batch.event(&Requested::for_program::<EngineStatsProgram>(bundle, stats_in), Cause::Seed)?;
+        batch.event(&Requested::for_program::<RecentStallsProgram>(bundle, stalls_in), Cause::Seed)?;
         batch.event(&Requested::for_program::<CaptureFrameProgram>(bundle, capture_in), Cause::Seed)?;
         append(&mut harness, &batch)?;
 
@@ -798,17 +803,20 @@ mod booting {
                 .collect();
             let recent = transitions.iter().find_map(Transition::result_for::<ReadRecentProgram>);
             let stats = transitions.iter().find_map(Transition::result_for::<EngineStatsProgram>);
+            let stalls = transitions.iter().find_map(Transition::result_for::<RecentStallsProgram>);
             let capture = transitions.iter().find_map(Transition::result_for::<CaptureFrameProgram>);
 
-            Ok(recent.zip(stats).zip(capture).map(|((r, s), c)| (r, s, c)))
+            Ok(recent.zip(stats).zip(stalls).zip(capture).map(|(((r, s), st), c)| (r, s, st, c)))
         });
-        let Ok((recent_ref, stats_ref, capture_ref)) = ran else {
+        let Ok((recent_ref, stats_ref, stalls_ref, capture_ref)) = ran else {
             panic!("inspect programs did not settle: {ran:?}");
         };
         let recent: RecentLog = read_artifact(&mut harness, recent_ref)?;
         assert!(recent.next > 0 || recent.entries.is_empty());
         let stats: EngineFigures = read_artifact(&mut harness, stats_ref)?;
         assert!(stats.blobs.most > 0);
+        let stalls: RecentStallsReport = read_artifact(&mut harness, stalls_ref)?;
+        assert!(stalls.recorded_turns > 0);
         let media: MediaResult = read_artifact(&mut harness, capture_ref)?;
         assert_eq!(media.text, text!("640x480"));
         assert_eq!(media.attachments.len(), 1);

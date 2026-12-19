@@ -38,6 +38,7 @@ impl Reading<'_> {
             cycle: self.cycle,
             log: self.log,
             stats: self.stats,
+            flight: self.flight,
             heads: self.heads,
         }
     }

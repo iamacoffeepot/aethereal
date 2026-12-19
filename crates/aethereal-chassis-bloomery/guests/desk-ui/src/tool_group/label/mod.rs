@@ -31,6 +31,7 @@ enum Known {
     CaptureFrame,
     EngineStats,
     RenderStats,
+    RecentStalls,
     ListResources,
     WaitForBuild,
     DeployCrate,
@@ -54,6 +55,7 @@ impl Known {
             "capture_frame" => Some(Self::CaptureFrame),
             "engine_stats" => Some(Self::EngineStats),
             "render_stats" => Some(Self::RenderStats),
+            "recent_stalls" => Some(Self::RecentStalls),
             "list_resources" => Some(Self::ListResources),
             "wait_for_build" => Some(Self::WaitForBuild),
             "deploy_crate" => Some(Self::DeployCrate),
@@ -72,7 +74,8 @@ impl Known {
             | Self::ReadRecent
             | Self::ActorLogs
             | Self::EngineStats
-            | Self::RenderStats => ("Reading", "Read"),
+            | Self::RenderStats
+            | Self::RecentStalls => ("Reading", "Read"),
             Self::EditFile => ("Editing", "Edited"),
             Self::WriteFile => ("Writing", "Wrote"),
             Self::DiffTrees => ("Diffing", "Diffed"),
@@ -117,6 +120,7 @@ impl Known {
             (Self::CaptureFrame, _) => text!("{verb} frame"),
             (Self::EngineStats, _) => text!("{verb} engine stats"),
             (Self::RenderStats, _) => text!("{verb} render stats"),
+            (Self::RecentStalls, _) => text!("{verb} recent stalls"),
             (Self::ListResources, _) => text!("{verb} resources"),
             (Self::WaitForBuild, _) => text!("{verb} build"),
             (Self::DeployCrate, true) => text!("{verb} crate"),

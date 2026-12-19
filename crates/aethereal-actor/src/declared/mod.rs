@@ -316,7 +316,22 @@ impl Declared {
     #[must_use]
     pub fn answers_with(&self, kind: KindId) -> Option<AnsweredWith> {
         self.handlers.iter().find_map(|handler| match *handler {
-            Handler::Kind { kind: listed, answer } if listed == kind => Some(answer),
+            Handler::Kind { kind: listed, answer, .. } if listed == kind => Some(answer),
+            _ => None,
+        })
+    }
+
+    /// The kind name of `kind` when this type lists a mail, answer, or stage handler for it.
+    #[must_use]
+    pub fn kind_name(&self, kind: KindId) -> Option<&'static str> {
+        self.handlers.iter().find_map(|handler| match *handler {
+            Handler::Kind { kind: listed, name, .. }
+            | Handler::Answer { kind: listed, name, .. }
+            | Handler::Stage { kind: listed, name }
+                if listed == kind =>
+            {
+                Some(name)
+            }
             _ => None,
         })
     }
@@ -366,7 +381,7 @@ impl Declared {
     #[must_use]
     pub fn context_of(&self, answer: KindId) -> Option<KindId> {
         self.handlers.iter().find_map(|handler| match *handler {
-            Handler::Answer { kind, context } if kind == answer => Some(context),
+            Handler::Answer { kind, context, .. } if kind == answer => Some(context),
             _ => None,
         })
     }
@@ -381,7 +396,7 @@ impl Declared {
     /// not hold, when there is one: what an actor of it is refused for where it is made (ADR-0020).
     pub fn unstaged(&self, runs: impl Fn(KindId) -> bool) -> Option<KindId> {
         self.handlers.iter().find_map(|handler| match *handler {
-            Handler::Stage(stage) if !runs(stage) => Some(stage),
+            Handler::Stage { kind: stage, .. } if !runs(stage) => Some(stage),
             _ => None,
         })
     }
@@ -540,7 +555,7 @@ pub enum Handler {
     /// Mail of `kind`, which it answers with `answer`, one kind or nothing, as its handler returns it: what a cast to a
     /// named protocol reads, as the actor's answer to the kind (ADR-0016, ADR-0059). Held beside the kind, so a cast
     /// that finds the handler reads its answer with no load of its own.
-    Kind { kind: KindId, answer: AnsweredWith },
+    Kind { kind: KindId, name: &'static str, answer: AnsweredWith },
     /// The ending of an actor it watches.
     Ended,
     /// Mail of any kind it does not list: its fallback.
@@ -548,9 +563,9 @@ pub enum Handler {
     /// What became of a request it asked whose answer is of `kind`, handed with the context of the kind `context`
     /// that the request kept: what a move compares between the old and the new code of a guest that still waits on
     /// such a request (ADR-0017, ADR-0054).
-    Answer { kind: KindId, context: KindId },
+    Answer { kind: KindId, name: &'static str, context: KindId },
     /// The stage of the program's lifecycle of this kind, which it may subscribe to (ADR-0020).
-    Stage(KindId),
+    Stage { kind: KindId, name: &'static str },
 }
 
 impl Handler {
@@ -562,7 +577,7 @@ impl Handler {
             Self::Ended => Role::Ended,
             Self::Others => Role::Others,
             Self::Answer { kind, .. } => Role::Answer(kind),
-            Self::Stage(stage) => Role::Stage(stage),
+            Self::Stage { kind: stage, .. } => Role::Stage(stage),
         }
     }
 }

@@ -61,7 +61,7 @@ mod native {
     use aethereal_substrate::{EngineSettings, Host};
     use aethereal_tcp::Tcp;
     use aethereal_tls::Tls;
-    use aethereal_tools::{EngineStatsTool, LogsTool, Toolbox, Tools};
+    use aethereal_tools::{EngineStatsTool, LogsTool, RecentStallsTool, Toolbox, Tools};
     use aethereal_ui::{BoardPinFilter, CorkBoard, SetActiveBoardPin, SetBoardViewport};
     use aethereal_wasi::Wasi;
     use aethereal_window::{InputTool, Mode, ReadClipboard, WindowTool, Windows, WriteClipboard};
@@ -210,7 +210,7 @@ mod native {
                 (
                     (LibraryTool, LogsTool, InputTool, WindowTool, PaceTool),
                     (CaptureTool, RecordTool, TargetTool, StatsTool),
-                    (BuildTools, SourceTools, EngineStatsTool),
+                    (BuildTools, SourceTools, EngineStatsTool, RecentStallsTool),
                 ),
                 Tools,
             >>()

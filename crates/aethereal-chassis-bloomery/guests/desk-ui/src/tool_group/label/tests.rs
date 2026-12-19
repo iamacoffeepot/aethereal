@@ -71,6 +71,10 @@ fn search_and_history_tools_describe_their_target_in_plain_words() {
         text!("Read render stats")
     );
     assert_eq!(
+        describe(&text!("mcp_bloomery_recent_stalls"), &text!(""), &text!(""), ToolStatus::Done),
+        text!("Read recent stalls")
+    );
+    assert_eq!(
         target_of(&json(r#"{"crate_dir":"crates/aethereal-chassis-bloomery/guests/calc"}"#)),
         text!("crates/aethereal-chassis-bloomery/guests/calc")
     );

@@ -1,6 +1,7 @@
 //! Engine inspection tools offered to the desk's agent as programs (ADR-0043, ADR-0044, ADR-0053, ADR-0064 §7,
 //! ADR-0069 §4): [`ReadRecentProgram`] (`read_recent`), [`ActorLogsProgram`] (`actor_logs`), [`CaptureFrameProgram`]
-//! (`capture_frame`), [`EngineStatsProgram`] (`engine_stats`), and [`RenderStatsProgram`] (`render_stats`).
+//! (`capture_frame`), [`EngineStatsProgram`] (`engine_stats`), [`RenderStatsProgram`] (`render_stats`), and
+//! [`RecentStallsProgram`] (`recent_stalls`).
 //!
 //! Each forwards directly to the engine's own registered tool through the `CallToolRequest` effect, reusing the exact
 //! input/output specs of `aethereal-tools` and `aethereal-render`. [`CaptureFrameProgram`] stages the returned PNG
@@ -12,7 +13,10 @@ use aethereal_bloomery_journal::Blob;
 use aethereal_bloomery_llm::{MediaRef, MediaResult, MediaType};
 use aethereal_bloomery_program::{Env, FaultError, Program, ProgramName, Sampled};
 use aethereal_render::{Capture, ReadRenderStats, RenderStats};
-use aethereal_tools::{ActorLog, EngineFigures, ReadEngineStats, ReadLog, ReadRecent, RecentLog, ToolSpec};
+use aethereal_tools::{
+    ActorLog, EngineFigures, ReadEngineStats, ReadLog, ReadRecent, ReadRecentStalls, RecentLog, RecentStallsReport,
+    ToolSpec,
+};
 use alloc::vec;
 
 /// Reads recent log entries across every actor in the engine, by asking `LogsTool` through `read_recent`.
@@ -100,6 +104,23 @@ impl Program for RenderStatsProgram {
     type Result = RenderStats;
 
     async fn run(&self, input: &ReadRenderStats, env: &mut Env<Self::Mode>) -> Result<RenderStats, FaultError> {
+        Ok(env.call_typed(input).await?)
+    }
+}
+
+/// Reads recent stalled steps and their causal mail chains through `recent_stalls`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RecentStallsProgram;
+
+impl Program for RecentStallsProgram {
+    const NAME: ProgramName = ProgramName::new("bloomery.inspect.recent_stalls");
+    const DOC: &'static str = ReadRecentStalls::DOC;
+
+    type Mode = Sampled<(CallToolRequest,)>;
+    type Input = ReadRecentStalls;
+    type Result = RecentStallsReport;
+
+    async fn run(&self, input: &ReadRecentStalls, env: &mut Env<Self::Mode>) -> Result<RecentStallsReport, FaultError> {
         Ok(env.call_typed(input).await?)
     }
 }

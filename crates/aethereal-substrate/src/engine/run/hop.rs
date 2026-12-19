@@ -10,6 +10,7 @@ use super::super::route::{Lists, Ran, Seen, senders};
 use super::super::since::Sees;
 use super::super::{Holding, Reading, Room, Seating};
 use super::{Origin, hand, is_send_by, send_into, tied};
+use crate::flight::{TurnItem, TurnRecord};
 use crate::{Clock, Context, lives};
 use aethereal_actor::{Asked, Chain, Holds, Mail, Mailed, PinSource, Preparing, Reads, Seated, SenderType, Turning};
 use std::mem;
@@ -61,7 +62,7 @@ impl Reading<'_> {
         let sent_before = stepped.sent;
         let key = CostKey { actor: seat.kind, item: ItemKind::Mail(hop.kind) };
         // Timed whole, as a turn of a waiting item is.
-        tally.time(key, clock, || {
+        let (ran_hop, duration_nanos) = tally.measure(key, clock, || {
             asked.next_turn();
             let handled = {
                 let table = self.since(&lists.fusing.stood, Sees::Run(lists.fusing.run(hop.run)));
@@ -69,7 +70,7 @@ impl Reading<'_> {
                 let answering = waiting.answering(hop.tie);
                 // An answer to nothing it waits on runs no turn.
                 if matches!(answering, Answering::Stray) {
-                    return;
+                    return false;
                 }
                 // The hop's pins lie in the arena the turn writes into, so those it holds are copied out first.
                 let mut held = Vec::new();
@@ -112,7 +113,26 @@ impl Reading<'_> {
             let context = Context { root: hop.root, depth: hop.depth + 1 };
             let ran = Ran::of(me, handled, asked, context);
             Self::finish(me, ran, Origin::Hop(hop.run), seating, lives, asked, lists, &mut stepped);
+
+            true
         });
+        if ran_hop {
+            let sent_count = u32::try_from(stepped.sent.saturating_sub(sent_before)).unwrap_or(u32::MAX);
+            lists.flight.push(TurnRecord {
+                step: 0,
+                depth: hop.depth,
+                to: me.id,
+                to_kind: seat.kind,
+                from: hop.from.id,
+                item: TurnItem::Mail(hop.kind),
+                root: hop.root,
+                mail_count: hop.count,
+                payload_bytes: u32::try_from(hop.len).unwrap_or(u32::MAX),
+                duration_nanos,
+                sent_count,
+                fused: true,
+            });
+        }
 
         lists.fusing.keep(me, stepped);
         held.actor = Holding::Here(actor);

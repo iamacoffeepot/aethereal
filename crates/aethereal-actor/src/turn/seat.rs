@@ -18,8 +18,8 @@ use crate::resource::{self, Reach};
 use crate::{
     ActorRef, Actors, ActorsWriter, Asking, Awaited, Children, Claim, Claimed, Code, Declared, Due, Effect,
     EngineStats, ErasedActorRef, Fault, Given, Giver, Handle, Instances, Job, JobId, Keeping, Keeps, Listed, Listing,
-    Logged, MailId, Mailed, Moves, NotOwed, Owed, Owes, Payload, ProtocolRef, Proving, Recent, Reliant, Resource, Runs,
-    SeatNumber, Seated, Seen, SentAs, Spares, Table, Tie, Tied, Unrun, What, Within, Written,
+    Logged, MailId, Mailed, Moves, NotOwed, Owed, Owes, Payload, ProtocolRef, Proving, Recent, RecentStalls, Reliant,
+    Resource, Runs, SeatNumber, Seated, Seen, SentAs, Spares, Table, Tie, Tied, Unrun, What, Within, Written,
 };
 use crate::{
     Birth, BlobId, Bytes, Config, Guests, JobCode, JobType, Kept, Maker, NoDefers, Pool, Publisher, Stored, Utf8,
@@ -250,6 +250,11 @@ impl Seat<'_> {
     /// The engine's memory against its limits (ADR-0053).
     pub(super) fn engine_stats(&self) -> EngineStats {
         self.table.engine_stats()
+    }
+
+    /// Recent slow turns and steps recorded by the engine's causal flight recorder.
+    pub(super) fn recent_stalls(&self) -> RecentStalls {
+        self.table.recent_stalls()
     }
 
     /// Each kind's head with what its publish has moved, and each guest behind its kind's head (ADR-0054).

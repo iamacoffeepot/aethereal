@@ -12,6 +12,7 @@ mod tests;
 use crate::{AnsweredWith, Beneath, Declared, Handler, Spawner, StateSchema, TypeSegment, Unfit};
 use aethereal_data::constant::{count, put, text};
 use aethereal_data::{Budget, Keyed, KindId, KindName, Plain, SchemaNodes, Shape, from_bytes};
+use alloc::borrow::ToOwned;
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
@@ -84,11 +85,11 @@ pub struct Segment {
 /// what became of a request, with the kind of the context it is handed (ADR-0054).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 pub enum Handled {
-    Kind { kind: KindId, answers: Answers },
+    Kind { kind: KindId, name: KindName, answers: Answers },
     Ended,
     Others,
-    Answer { kind: KindId, context: KindId },
-    Stage { kind: KindId },
+    Answer { kind: KindId, name: KindName, context: KindId },
+    Stage { kind: KindId, name: KindName },
 }
 
 /// What a handler of mail of a kind answers with, as a section holds it: one kind or nothing (ADR-0059).
@@ -327,24 +328,27 @@ const fn handlers(out: &mut [u8], at: usize, handlers: &[Handler]) -> usize {
     let mut index = 0;
     while index < handlers.len() {
         at = match handlers[index] {
-            Handler::Kind { kind, answer: answered } => {
+            Handler::Kind { kind, name: kind_name, answer: answered } => {
                 let at = count(out, at, 0);
                 let at = id(out, at, kind);
+                let at = text(out, at, kind_name);
 
                 answer(out, at, answered)
             }
             Handler::Ended => count(out, at, 1),
             Handler::Others => count(out, at, 2),
-            Handler::Answer { kind, context } => {
+            Handler::Answer { kind, name: kind_name, context } => {
                 let at = count(out, at, 3);
                 let at = id(out, at, kind);
+                let at = text(out, at, kind_name);
 
                 id(out, at, context)
             }
-            Handler::Stage(kind) => {
+            Handler::Stage { kind, name: kind_name } => {
                 let at = count(out, at, 4);
+                let at = id(out, at, kind);
 
-                id(out, at, kind)
+                text(out, at, kind_name)
             }
         };
         index += 1;
@@ -365,15 +369,25 @@ impl Made {
     #[must_use]
     pub fn leak(&self) -> &'static Declared {
         let name: &'static KindName = Box::leak(Box::new(self.name.clone()));
-        let handlers = self.handlers.iter().map(|handled| match *handled {
-            Handled::Kind { kind, answers: Answers::Nothing } => Handler::Kind { kind, answer: AnsweredWith::NOTHING },
-            Handled::Kind { kind, answers: Answers::Kind { id } } => {
-                Handler::Kind { kind, answer: AnsweredWith::kind(id) }
+        let handlers = self.handlers.iter().map(|handled| match handled {
+            Handled::Kind { kind, name, answers: Answers::Nothing } => {
+                let leaked: &'static str = Box::leak(name.as_str().to_owned().into_boxed_str());
+                Handler::Kind { kind: *kind, name: leaked, answer: AnsweredWith::NOTHING }
+            }
+            Handled::Kind { kind, name, answers: Answers::Kind { id } } => {
+                let leaked: &'static str = Box::leak(name.as_str().to_owned().into_boxed_str());
+                Handler::Kind { kind: *kind, name: leaked, answer: AnsweredWith::kind(*id) }
             }
             Handled::Ended => Handler::Ended,
             Handled::Others => Handler::Others,
-            Handled::Answer { kind, context } => Handler::Answer { kind, context },
-            Handled::Stage { kind } => Handler::Stage(kind),
+            Handled::Answer { kind, name, context } => {
+                let leaked: &'static str = Box::leak(name.as_str().to_owned().into_boxed_str());
+                Handler::Answer { kind: *kind, name: leaked, context: *context }
+            }
+            Handled::Stage { kind, name } => {
+                let leaked: &'static str = Box::leak(name.as_str().to_owned().into_boxed_str());
+                Handler::Stage { kind: *kind, name: leaked }
+            }
         });
         let handlers: &'static [Handler] = Box::leak(handlers.collect::<Box<[Handler]>>());
         let keyed = match self.keyed {

@@ -60,6 +60,7 @@ impl Engine {
             cycle: self.staging.cycle(),
             log: &self.log,
             stats: &self.stats,
+            flight: &self.flight,
             heads: &self.heads,
             most_kept_bytes: self.most_kept_bytes,
         };
@@ -186,6 +187,7 @@ impl Engine {
         #[cfg(any(test, feature = "harness"))]
         self.turned.append(&mut lists.turned);
         self.costs.merge(&mut lists.tally);
+        self.flight.stage(&mut lists.flight, self.step);
         self.blobs.take_in(&mut puts);
         self.blobs.change(&mut lists.pins);
         self.puts[arena.slot()] = puts;
@@ -241,6 +243,7 @@ impl Engine {
             cycle: self.staging.cycle(),
             log: &self.log,
             stats: &self.stats,
+            flight: &self.flight,
             heads: &self.heads,
             most_kept_bytes: self.most_kept_bytes,
         }

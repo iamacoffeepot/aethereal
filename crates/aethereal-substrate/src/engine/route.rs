@@ -11,6 +11,7 @@ use super::gift::{Arrival, Gifts};
 use super::outside;
 use super::run::{ending, keep_lines};
 use super::{Held, Parcel, Room};
+use crate::flight::TurnRecord;
 use crate::heads::Heads;
 use crate::stages::Stages;
 use crate::stream::{self, Handed, Pieces, Streams};
@@ -56,6 +57,8 @@ pub struct Lists {
     /// The requests its turns, and the `begin`s of the children they stood up, filed with a deadline, which the engine
     /// keeps by when each is due once the step's turns are taken in (ADR-0041).
     pub(super) expiring: Vec<Expiring>,
+    /// Compact numeric turn records collected by this worker for the causal flight recorder.
+    pub(super) flight: Vec<TurnRecord>,
     /// The turns the worker ran, recorded for a harness (ADR-0036).
     #[cfg(any(test, feature = "harness"))]
     pub(super) turned: Vec<outside::Turned>,
