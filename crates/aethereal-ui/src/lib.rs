@@ -183,8 +183,8 @@ pub use tree::{
 pub use tree::{Look, same};
 pub use view::{Controls, Handed, Method, Took, View, ended, handed, output, plain, take_in, unmatched};
 pub use widget::{
-    Anchor, Arrange, Axis, Draws, Inside, Jump, Keeps, Laid, Layer, Lines, MarkDraw, Offer, Offered, Opens, Quad,
-    Reads, Sample, Selected, Selects, Side, Slices, Span, Stand, Stateless, TextDraw, Tip, Widget,
+    Anchor, Arrange, Axis, Capsule, Draws, Inside, Jump, Keeps, Laid, Layer, Lines, MarkDraw, Offer, Offered, Opens,
+    Quad, Reads, Sample, Selected, Selects, Side, Slices, Span, Stand, Stateless, TextDraw, Tip, Widget,
 };
 
 /// What a screen's code names: the tree, the stock widgets, the style, the screen, and what its markup and its

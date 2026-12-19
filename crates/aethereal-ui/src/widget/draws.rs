@@ -99,6 +99,11 @@ impl<'draws, 'fonts> Draws<'draws, 'fonts> {
         self.pieces.push(Piece::Mark(mark));
     }
 
+    /// Draws an analytical anti-aliased rounded line segment `capsule` over what was drawn before it.
+    pub fn capsule(&mut self, capsule: Capsule) {
+        self.pieces.push(Piece::Capsule(capsule));
+    }
+
     /// The fonts the screen measures text by, as layout measured it: a widget that draws text lays it out as it
     /// measured it.
     pub const fn measuring(&mut self) -> &mut Measuring<'fonts> {
@@ -110,8 +115,20 @@ impl<'draws, 'fonts> Draws<'draws, 'fonts> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Piece {
     Quad(Quad),
+    Capsule(Capsule),
     Mark(MarkDraw),
     Text(TextDraw),
+}
+
+/// An analytical anti-aliased rounded line segment from `start` to `end` with half-width `radius`, in its screen's
+/// pixels, filled with `colour` and cut to `clip`. When `start == end`, draws a sub-pixel anti-aliased circle.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Capsule {
+    pub start: Vec2,
+    pub end: Vec2,
+    pub radius: f32,
+    pub colour: Colour,
+    pub clip: Rect2,
 }
 
 /// A box, in its screen's pixels, filled with `colour` or with a texture tinted by it, rounded at its corners by
