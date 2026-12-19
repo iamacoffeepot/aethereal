@@ -67,9 +67,6 @@ struct Sum {
     nanos: u64,
 }
 
-/// One turn in this many under a key is timed, after the first.
-const SAMPLE: u64 = 8;
-
 /// What one new measurement moves an average by: an eighth of the way to it.
 const WEIGHT: u64 = 8;
 
@@ -98,11 +95,11 @@ impl Costs {
 }
 
 impl Tally {
-    /// Runs `turn`, a turn under `key`, and times it by `clock` when it is the first under that key or the
-    /// `SAMPLE`th since one was timed.
+    /// Runs `turn`, a turn under `key`, timing it by `clock` and returning both its output and its elapsed
+    /// nanoseconds so the causal flight recorder reuses the same clock reading without doubling reads.
     #[allow(clippy::inline_always, reason = "once for every turn: a call here costs a tenth of a turn, measured")]
     #[inline(always)]
-    pub(super) fn time<R>(&mut self, key: CostKey, clock: &impl Clock, turn: impl FnOnce() -> R) -> R {
+    pub(super) fn measure<R>(&mut self, key: CostKey, clock: &impl Clock, turn: impl FnOnce() -> R) -> (R, u64) {
         let is_last = self.sums.get(self.last).is_some_and(|(kept, _)| *kept == key);
         let place = if is_last {
             self.last
@@ -115,18 +112,14 @@ impl Tally {
         };
         self.last = place;
         let sum = &mut self.sums[place].1;
-        let is_timed = sum.turns.is_multiple_of(SAMPLE);
-        sum.turns += 1;
-        if !is_timed {
-            return turn();
-        }
-
         let start = clock.nanos();
         let done = turn();
-        sum.nanos += clock.nanos().saturating_sub(start);
+        let elapsed = clock.nanos().saturating_sub(start);
+        sum.turns += 1;
+        sum.nanos += elapsed;
         sum.timed += 1;
 
-        done
+        (done, elapsed)
     }
 }
 

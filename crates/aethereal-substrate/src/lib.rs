@@ -19,6 +19,7 @@ mod by_seat;
 mod clock;
 mod context;
 mod engine;
+mod flight;
 #[cfg(any(test, feature = "harness"))]
 pub mod harness;
 mod heads;
@@ -48,6 +49,7 @@ pub use engine::{
     Folding, Halted, Hops, Inline, InlineBlocking, Jobs, Lifecycle, MOST_BLOCKING_INBOX, NoRoom, NoRunner, Panicked,
     Plan, Reading, SecondPublisher, Setup, Share, Split, SplitCost, Taken, Tally, Unbooted, Waits, Whole, Workers,
 };
+pub use flight::FLIGHT_RING_CAPACITY;
 pub use heads::Head;
 pub use id::{child_id, path_id, root_id};
 pub use lives::{Life, Lives, State};

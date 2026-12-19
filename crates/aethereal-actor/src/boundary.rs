@@ -9,8 +9,8 @@ use crate::decoded::Refs;
 use crate::held::Debt;
 use crate::holders;
 use crate::{
-    BlobId, Declared, Effect, EngineStats, Logged, Moves, Proof, Proving, Recent, Relying, SeatNumber, Seated, Time,
-    WallTime,
+    BlobId, Declared, Effect, EngineStats, Logged, Moves, Proof, Proving, Recent, RecentStalls, Relying, SeatNumber,
+    Seated, Time, WallTime,
 };
 use aethereal_data::Digest;
 #[cfg(feature = "std")]
@@ -151,6 +151,12 @@ pub trait Table {
     /// engine reads [`EngineStats::Unread`].
     fn engine_stats(&self) -> EngineStats {
         EngineStats::Unread
+    }
+
+    /// Recent slow turns and steps recorded by the engine's causal flight recorder, as they stood when the step began.
+    /// A table that reads no engine reads [`RecentStalls::Unread`].
+    fn recent_stalls(&self) -> RecentStalls {
+        RecentStalls::Unread
     }
 
     /// Each kind's head with what its publish has moved, and each publish's group that waits or is parked, by the

@@ -35,7 +35,10 @@ pub use history::{
     CommitLogProgram, HistoryCommitLogInput, HistoryReadFileAtInput, HistoryShowCommitInput, ReadFileAtProgram,
     ShowCommitProgram,
 };
-pub use inspect::{ActorLogsProgram, CaptureFrameProgram, EngineStatsProgram, ReadRecentProgram, RenderStatsProgram};
+pub use inspect::{
+    ActorLogsProgram, CaptureFrameProgram, EngineStatsProgram, ReadRecentProgram, RecentStallsProgram,
+    RenderStatsProgram,
+};
 
 #[cfg(feature = "bundle")]
 aethereal_bloomery_program::bundle!(
@@ -65,5 +68,6 @@ aethereal_bloomery_program::bundle!(
     ActorLogsProgram,
     CaptureFrameProgram,
     EngineStatsProgram,
-    RenderStatsProgram
+    RenderStatsProgram,
+    RecentStallsProgram
 );

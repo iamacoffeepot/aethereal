@@ -317,8 +317,12 @@ fn declaration_lists_each_handler_its_answers_its_config_and_the_path_to_each_ty
     const KEPT: KindId = KindId::of::<Kept>();
     const WEIGHT: AnsweredWith = AnsweredWith::kind(KindId::of::<Weight>());
     let keeper = Declared::of::<Keeper>();
-    let weigh = Handler::Kind { kind: KindId::of::<Weigh>(), answer: WEIGHT };
-    let handlers = [Handler::Kind { kind: KEPT, answer: AnsweredWith::NOTHING }, weigh, Handler::Others];
+    let weigh = Handler::Kind { kind: KindId::of::<Weigh>(), name: KindName::of::<Weigh>().as_str(), answer: WEIGHT };
+    let handlers = [
+        Handler::Kind { kind: KEPT, name: KindName::of::<Kept>().as_str(), answer: AnsweredWith::NOTHING },
+        weigh,
+        Handler::Others,
+    ];
 
     assert_eq!(keeper.name(), &Keeper::NAME);
     assert_eq!(keeper.config(), KEPT);

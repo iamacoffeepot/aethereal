@@ -32,8 +32,9 @@ use aethereal_bloomery_programs::{
     ActorLogsProgram, BoardScreens, BuildStatusProgram, CaptureFrameProgram, CommitLogProgram, CommitWorkspace,
     CommitWorkspaceProgram, CreateBranchProgram, DeployCrate, DeployCrateProgram, EngineStatsProgram,
     ListBranchesProgram, MergeBranchProgram, PinScreenProgram, PlanCrateGraph, PlanCrateGraphProgram,
-    PublishBuildProgram, ReadFileAtProgram, ReadRecentProgram, RenderStatsProgram, ReorderScreenProgram, RequestBuild,
-    RequestBuildProgram, ShowCommitProgram, UnpinScreenProgram, WaitForBuildProgram,
+    PublishBuildProgram, ReadFileAtProgram, ReadRecentProgram, RecentStallsProgram, RenderStatsProgram,
+    ReorderScreenProgram, RequestBuild, RequestBuildProgram, ShowCommitProgram, UnpinScreenProgram,
+    WaitForBuildProgram,
 };
 use aethereal_bloomery_reactor::{Event, OnReaction, Queries, Reactor, ReactorEnv, ReactorName, dispatch_reaction};
 use aethereal_bloomery_tree::programs::{
@@ -77,7 +78,7 @@ the board's own actor path and the window viewport every screen spans; `pin_scre
 `reorder_screen` place a screen of a kind the library holds on the board, take it away, and move it between or \
 within the layers `back`, `board`, and `top`. Use `read_recent` and `actor_logs` to inspect live engine and actor \
 logs, `capture_frame` to capture a fresh PNG of a window after deploying or editing UI, and `engine_stats` / \
-`render_stats` to inspect memory, backlog, and GPU frame telemetry. Inline `:pin_N:` or `:screen/element:` tokens in the user's prose name \
+`render_stats` / `recent_stalls` to inspect memory, backlog, GPU frame telemetry, and recent slow-turn causal chains. Inline `:pin_N:` or `:screen/element:` tokens in the user's prose name \
 what the `[Viewport markup]` section describes: spatial pins, inspected UI elements (each with its actor path, \
 screen, key, role, and bounds), and drawn annotations, all in the viewport's logical pixels, which the attached \
 screenshot shows.\n\nSource control works like Git: `engine/main` is the canonical source, `engine/deployed` the \
@@ -502,6 +503,9 @@ fn build_desk_session(
     builder
         .offer::<RenderStatsProgram>(tool("render_stats")?, programs)
         .map_err(|error| FaultError::new(text!("failed to offer render_stats: {error:?}")))?;
+    builder
+        .offer::<RecentStallsProgram>(tool("recent_stalls")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer recent_stalls: {error:?}")))?;
 
     Ok(builder.build())
 }

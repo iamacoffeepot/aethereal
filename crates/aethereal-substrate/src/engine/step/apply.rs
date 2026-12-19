@@ -64,6 +64,7 @@ impl Engine {
         touched.clear();
         self.spare.touched = touched;
         self.hand_on(forward);
+        self.flight.finish_step(self.step, self.now, &self.table);
         self.move_groups();
         self.start_waiting();
         self.dispatch_blocking();
@@ -164,6 +165,7 @@ impl Engine {
         }
 
         self.hand_on(forward);
+        self.flight.finish_step(self.step, self.now, &self.table);
         self.move_groups();
         self.start_waiting();
         self.dispatch_blocking();

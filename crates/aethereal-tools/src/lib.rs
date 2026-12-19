@@ -39,6 +39,7 @@ mod logs;
 #[cfg(feature = "mail")]
 mod mail;
 mod spec;
+mod stalls;
 mod stats;
 mod tuning;
 
@@ -48,5 +49,9 @@ pub use logs::{ActorLog, LogEntry, LogLevel, LoggedEntry, ReadLog, ReadRecent, R
 #[cfg(feature = "mail")]
 pub use mail::*;
 pub use spec::{Done, Output, ToolImage, ToolOutput, ToolReplyError, ToolSpec};
+pub use stalls::{
+    DEFAULT_STALLS, ReadRecentStalls, RecentStallsReport, StallDetail, StallEntry, StallHopEntry, StallOrder,
+    StallTurnEntry,
+};
 pub use stats::{BacklogFigure, EngineFigures, GuestFigure, Meter, ProcessMemory, ReadEngineStats};
 pub use tuning::{About, ActorTuning, FieldsSet, ListTuning, Listed, TuneFields, TuningList};

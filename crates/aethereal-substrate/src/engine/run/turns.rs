@@ -10,9 +10,10 @@ use super::super::route::{Lists, Ran};
 use super::super::since::Sees;
 use super::super::{Holding, Reading, Room, SLICE_EVERY, Work, item_kind};
 use super::{Origin, Slice, tied};
+use crate::flight::{TurnItem, TurnRecord};
 use crate::stream::Handed;
 use crate::{Clock, State, lives};
-use aethereal_actor::{Asked, Chain, Holds, PinSource, Preparing, Reads, Seated, Turning, Unanswered};
+use aethereal_actor::{Asked, Chain, Holds, Item, PinSource, Preparing, Reads, Seated, Turning, Unanswered};
 use std::mem;
 
 impl Reading<'_> {
@@ -116,60 +117,91 @@ impl Reading<'_> {
                     }
                     // A turn is timed whole, from the item handed to what it asked for routed: what it costs the
                     // worker, beyond what the actor's code takes.
-                    tally.time(CostKey { actor: kind, item: item_kind(handed) }, clock, || {
-                        let table = self.since(&lists.fusing.stood, Sees::Step);
-                        asked.next_turn();
-                        let source = handed.source();
-                        let tie = handed.tie();
-                        let answering = waiting.answering(tie);
-                        // An answer to nothing it waits on runs no turn, so nothing takes what it carries (ADR-0010).
-                        if matches!(answering, Answering::Stray) {
+                    let sent_at_turn_start = stepped.sent;
+                    let (recorded, duration_nanos) =
+                        tally.measure(CostKey { actor: kind, item: item_kind(handed) }, clock, || {
+                            let table = self.since(&lists.fusing.stood, Sees::Step);
+                            asked.next_turn();
+                            let source = handed.source();
+                            let tie = handed.tie();
+                            let answering = waiting.answering(tie);
+                            // An answer to nothing it waits on runs no turn, so nothing takes what it carries (ADR-0010).
+                            if matches!(answering, Answering::Stray) {
+                                lists.drop_untaken(me, keeping, handed);
+                                return None;
+                            }
+                            let (item, context) = batch::read(handed, self, carried, &pins, answering);
+                            let payload_bytes = match &item {
+                                Item::Mail(mail) | Item::Answer { mail, .. } | Item::Unanswered { mail, .. } => {
+                                    u32::try_from(mail.bytes().len()).unwrap_or(u32::MAX)
+                                }
+                                Item::Ended(_) => 0,
+                            };
+                            let (flight_item, mail_count) = match handed {
+                                Handed::Mail { id, envelope, .. } => (TurnItem::Mail(envelope.kind), id.count),
+                                Handed::Ended { .. } => (TurnItem::Ended, 0),
+                            };
+                            // The item sits one above what the turn sends in its chain.
+                            let chain = Chain { root: context.root, depth: context.depth - 1 };
+                            let mut turning = Turning::new(
+                                me,
+                                &seat.path,
+                                seat.above,
+                                &table,
+                                &seat.made,
+                                asked,
+                                instances,
+                                keeping.keeps(),
+                                stepped.sent,
+                                source,
+                                chain,
+                                tie,
+                                handed.due(),
+                            );
+                            if let Handed::Mail { id, .. } = handed {
+                                turning = turning.with_mail(id);
+                            }
+                            #[cfg(any(test, feature = "harness"))]
+                            let noted = self.recording.note(&item, me, source, tie, chain.depth, self.read_limit);
+                            let mut outcome = actor.turn(item, turning);
+                            // Most turns are of plain mail, and ask and hold nothing.
+                            let is_tied = !tie.is_tell() || asked.is_tied();
+                            if is_tied {
+                                let filed = (&mut *waiting, &mut *debts, &mut lists.expiring);
+                                tied(me, (source, tie, context, stepped.sent), filed, asked, &mut outcome);
+                            }
+                            #[cfg(any(test, feature = "harness"))]
+                            noted.finish(
+                                me,
+                                &seat.path,
+                                outside::Ran::Waiting,
+                                (&outcome, asked.effects()),
+                                &mut lists.turned,
+                            );
                             lists.drop_untaken(me, keeping, handed);
-                            return;
-                        }
-                        let (item, context) = batch::read(handed, self, carried, &pins, answering);
-                        // The item sits one above what the turn sends in its chain.
-                        let chain = Chain { root: context.root, depth: context.depth - 1 };
-                        let mut turning = Turning::new(
-                            me,
-                            &seat.path,
-                            seat.above,
-                            &table,
-                            &seat.made,
-                            asked,
-                            instances,
-                            keeping.keeps(),
-                            stepped.sent,
-                            source,
-                            chain,
-                            tie,
-                            handed.due(),
-                        );
-                        if let Handed::Mail { id, .. } = handed {
-                            turning = turning.with_mail(id);
-                        }
-                        #[cfg(any(test, feature = "harness"))]
-                        let noted = self.recording.note(&item, me, source, tie, chain.depth, self.read_limit);
-                        let mut outcome = actor.turn(item, turning);
-                        // Most turns are of plain mail, and ask and hold nothing.
-                        let is_tied = !tie.is_tell() || asked.is_tied();
-                        if is_tied {
-                            let filed = (&mut *waiting, &mut *debts, &mut lists.expiring);
-                            tied(me, (source, tie, context, stepped.sent), filed, asked, &mut outcome);
-                        }
-                        #[cfg(any(test, feature = "harness"))]
-                        noted.finish(
-                            me,
-                            &seat.path,
-                            outside::Ran::Waiting,
-                            (&outcome, asked.effects()),
-                            &mut lists.turned,
-                        );
-                        lists.drop_untaken(me, keeping, handed);
-                        let ran = Ran::of(me, outcome, asked, context);
+                            let ran = Ran::of(me, outcome, asked, context);
 
-                        Self::finish(me, ran, Origin::Waiting, seating, lives, asked, lists, &mut stepped);
-                    });
+                            Self::finish(me, ran, Origin::Waiting, seating, lives, asked, lists, &mut stepped);
+
+                            Some((source.id, flight_item, chain, mail_count, payload_bytes))
+                        });
+                    if let Some((from, item, chain, mail_count, payload_bytes)) = recorded {
+                        let sent_count =
+                            u32::try_from(stepped.sent.saturating_sub(sent_at_turn_start)).unwrap_or(u32::MAX);
+                        lists.flight.push(TurnRecord {
+                            step: 0,
+                            depth: chain.depth,
+                            to: me.id,
+                            from,
+                            item,
+                            root: chain.root,
+                            mail_count,
+                            payload_bytes,
+                            duration_nanos,
+                            sent_count,
+                            fused: false,
+                        });
+                    }
                     if stepped.ended {
                         break;
                     }

@@ -40,6 +40,7 @@ pub use plan::{Plan, Share, Split, SplitCost, Whole, Workers};
 pub use route::Lists;
 pub use setup::Setup;
 
+use crate::flight::FlightRecorder;
 use crate::heads::Heads;
 use crate::log;
 use crate::stages::Stages;
@@ -50,8 +51,8 @@ use crate::{ActorTable, Blobs, BySeat, Folded, Lives, Log, Part, lives, rounded}
 use aethereal_actor::pins::{self, Change};
 use aethereal_actor::{
     Above, ActorName, Arena, Bytes, Cycling, Entry, Figures, Gift, Guests, Instances, JobType, Keeping, KeptLog, Links,
-    MailId, Maker, NoGuests, Process, Puts, Refused, Runs, SeatNumber, Seated, Seats, Sleep, Stored, Submitted, Time,
-    Unfit, Utf8, WallTime,
+    MailId, Maker, NoGuests, Process, Puts, Refused, Runs, SeatNumber, Seated, Seats, Sleep, StallReport, Stored,
+    Submitted, Time, Unfit, Utf8, WallTime,
 };
 use aethereal_data::Digest;
 use aethereal_data::{ActorPath, KindId};
@@ -105,6 +106,8 @@ pub struct Engine {
     /// How the chassis reads the program's memory, each part's guests as last measured, and the bytes each actor
     /// that sends holds unsent, as it last said (ADR-0053).
     stats: Stats,
+    /// Fixed-size circular turn ring and frozen stall snapshots for causal slowdown diagnosis.
+    flight: FlightRecorder,
     /// How far each actor's life has gone: the mail it has sent, and whether it has ended.
     lives: Folded<Lives>,
     /// The seats of the actors the engine still runs, the live ones and the ended ones whose closing turn is still
@@ -352,6 +355,8 @@ pub struct Reading<'a> {
     log: &'a Folded<Log>,
     /// What the engine keeps for its figures, as the step began (ADR-0053).
     stats: &'a Stats,
+    /// The causal flight recorder as the step began.
+    flight: &'a FlightRecorder,
     /// The heads as the step began, which a spawn from a head reads (ADR-0054).
     heads: &'a Folded<Heads>,
     /// The most bytes of buffers each actor keeps, which a buffer its turns drop unput is kept under (ADR-0042).
@@ -448,6 +453,7 @@ impl Engine {
             staging: Staging::new(),
             log: Folded::new(parts),
             stats: Stats::new(parts),
+            flight: FlightRecorder::new(),
             lives: Folded::new(parts),
             seating: (0..parts.get()).map(|_| Seating { seated: BySeat::empty(parts) }).collect(),
             actors: (0..parts.get()).map(|_| BySeat::empty(parts)).collect(),
@@ -717,6 +723,28 @@ impl Engine {
         let name = |id| self.table.name(id).map_or(ActorName::Unnamed(id), ActorName::Path);
 
         self.stats.figures(&self.blobs, name)
+    }
+
+    /// Sets the duration threshold in nanoseconds above which a turn or step freezes a causal stall snapshot.
+    pub const fn set_stall_threshold_nanos(&mut self, threshold_nanos: u64) {
+        self.flight.set_threshold_nanos(threshold_nanos);
+    }
+
+    /// Sets the freeze cooldown in nanoseconds between stall snapshots (within cooldown, only a strictly worse stall
+    /// freezes a snapshot).
+    pub const fn set_stall_cooldown_nanos(&mut self, cooldown_nanos: u64) {
+        self.flight.set_cooldown_nanos(cooldown_nanos);
+    }
+
+    /// Sets an optional lifetime cap on the total number of stall snapshots frozen (`None` for unlimited).
+    pub const fn set_stall_freeze_limit(&mut self, limit: Option<u64>) {
+        self.flight.set_freeze_limit(limit);
+    }
+
+    /// Recent slow turns and steps recorded by the causal flight recorder, as of the last step.
+    #[must_use]
+    pub fn recent_stalls(&self) -> StallReport {
+        self.flight.report()
     }
 }
 
