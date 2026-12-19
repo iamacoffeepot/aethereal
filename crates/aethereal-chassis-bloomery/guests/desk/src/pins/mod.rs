@@ -103,6 +103,28 @@ impl Desk {
         self.hold(HeldPin { pin, anchor });
     }
 
+    /// Pins one diff line from the open Full-Stage Review (`:review/<file>:L<num>:`) directly into the composer.
+    pub(crate) fn pin_review_diff_row(&mut self, row_id: u64) {
+        let Some(row) = self
+            .drawer_cache
+            .review_collapsible_rows
+            .iter()
+            .find(|item| item.id == row_id && !item.is_file_header)
+            .cloned()
+        else {
+            return;
+        };
+        let Some(line_number) = row.line_number else {
+            return;
+        };
+        let short_path =
+            row.file_path.as_str().strip_prefix("crates/aethereal-chassis-bloomery/").unwrap_or(row.file_path.as_str());
+        let id = self.take_pin_id();
+        let label = text!(":review/{short_path}:L{line_number}:");
+        let pin = PickPin { id, label, at: Vec2::ZERO, target: PinTarget::Spot };
+        self.hold(HeldPin { pin, anchor: Anchor::Loose });
+    }
+
     /// Fallback when GPU picking finds nothing under the clicked pixel.
     pub(super) fn pin_backdrop_fallback(&mut self, at: Vec2) {
         let id = self.take_pin_id();

@@ -545,4 +545,224 @@ aethereal_ui::style! {
         align_items: Alignment::Stretch,
         shrink: 0.0,
     }
+    /// Quiet sub-bar beneath the drawer tabs holding the project scope filter and summary counts.
+    pub queue_filter_bar(theme: WorkbenchTheme) {
+        width: Length::Share(1.0),
+        padding: pad(10.0, 10.0, 6.0, 6.0),
+        gap: gap(6.0, 0.0),
+        background: chrome(theme).sidebar_bg,
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+    /// Borderless filter pill button (`All Projects`, `<Project> only`) inside `queue_filter_bar`.
+    pub queue_filter_btn(theme: WorkbenchTheme, active: bool) {
+        height: Length::Pixels(22.0),
+        radius: 5.0,
+        padding: pad(8.0, 8.0, 0.0, 0.0),
+        background: if active { chrome(theme).drawer_card_bg } else { Colour::CLEAR },
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        shrink: 0.0,
+    }
+    /// Label inside `queue_filter_btn`.
+    pub queue_filter_text(theme: WorkbenchTheme, active: bool) {
+        font: Font::Sans,
+        font_size: 11.5,
+        colour: if active { chrome(theme).ink_primary } else { chrome(theme).ink_muted },
+        text_flow: Flow::Unbroken,
+    }
+    /// Monospace active/ready summary on the right of `queue_filter_bar`.
+    pub queue_filter_meta(theme: WorkbenchTheme) {
+        font: Font::Mono,
+        font_size: 11.0,
+        colour: chrome(theme).ink_muted,
+        text_flow: Flow::Unbroken,
+    }
+    /// Subtle count pill next to `Queue` inside the drawer tab strip.
+    pub queue_drawer_tab_badge(theme: WorkbenchTheme) {
+        height: Length::Pixels(16.0),
+        radius: 8.0,
+        padding: pad(5.0, 5.0, 0.0, 0.0),
+        background: chrome(theme).accent_bg,
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        shrink: 0.0,
+    }
+    /// Numeric count inside `queue_drawer_tab_badge`.
+    pub queue_drawer_tab_badge_text(theme: WorkbenchTheme) {
+        font: Font::Mono,
+        font_size: 10.5,
+        colour: chrome(theme).accent_ink,
+        text_flow: Flow::Unbroken,
+    }
+    /// Anchored collapsible section toggle (`Workers (N)`, `Ready to Review (N)`), staying in place when count is 0.
+    pub queue_section_toggle {
+        width: Length::Share(1.0),
+        height: Length::Pixels(24.0),
+        radius: 5.0,
+        padding: pad(4.0, 4.0, 0.0, 0.0),
+        background: Colour::CLEAR,
+        align_items: Alignment::Center,
+        justify_content: Distribute::Start,
+        shrink: 0.0,
+    }
+    /// Inner row inside `queue_section_toggle`.
+    pub queue_section_toggle_row {
+        width: Length::Share(1.0),
+        gap: gap(5.0, 0.0),
+        align_items: Alignment::Center,
+    }
+    /// Section heading text inside `queue_section_toggle`, muted when empty (`count == 0`).
+    pub queue_section_toggle_text(theme: WorkbenchTheme, enabled: bool) {
+        font: Font::Mono,
+        font_size: 11.5,
+        colour: if enabled { chrome(theme).ink_secondary } else { chrome(theme).ink_muted },
+        text_flow: Flow::Unbroken,
+    }
+    /// Clickable quiet card surface for a worker or patch row inside the Queue drawer.
+    pub queue_row_card(theme: WorkbenchTheme, highlighted: bool) {
+        width: Length::Share(1.0),
+        radius: 8.0,
+        background: if highlighted { chrome(theme).accent_bg } else { chrome(theme).drawer_card_bg },
+        border: Border {
+            width: 1.0,
+            colour: if highlighted { chrome(theme).accent_border } else { chrome(theme).drawer_card_border },
+        },
+        align_items: Alignment::Stretch,
+        shrink: 0.0,
+    }
+    /// Full-width clickable main area inside a quiet queue row card (zero button clutter at rest).
+    pub queue_row_trigger {
+        width: Length::Share(1.0),
+        radius: 7.0,
+        padding: pad(9.0, 9.0, 8.0, 8.0),
+        background: Colour::CLEAR,
+        align_items: Alignment::Stretch,
+        justify_content: Distribute::Start,
+    }
+    /// Inner vertical stack inside `queue_row_trigger`.
+    pub queue_row_stack {
+        width: Length::Share(1.0),
+        gap: gap(0.0, 5.0),
+        align_items: Alignment::Stretch,
+    }
+    /// Indented metadata row (line 2) beneath a worker intent or patch title.
+    pub queue_row_meta {
+        width: Length::Share(1.0),
+        padding: pad(13.0, 0.0, 0.0, 0.0),
+        gap: gap(7.0, 0.0),
+        align_items: Alignment::Center,
+    }
+    /// Quiet borderless inline `×` icon button on a worker or patch row for atomic Cancel/Discard.
+    pub queue_inline_x_btn {
+        width: Length::Pixels(20.0),
+        height: Length::Pixels(20.0),
+        radius: 5.0,
+        background: Colour::CLEAR,
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        shrink: 0.0,
+    }
+    /// Phase step label (`Edit`, `Build`, `Verify`, `Build failed`) inside a compact worker row.
+    pub worker_phase_word(theme: WorkbenchTheme, active: bool, done: bool, failed: bool) {
+        font: Font::Sans,
+        font_size: 11.0,
+        colour: if failed {
+            chrome(theme).dot_danger
+        } else if active {
+            chrome(theme).accent_ink
+        } else if done {
+            chrome(theme).dot_ready
+        } else {
+            chrome(theme).ink_muted
+        },
+        text_flow: Flow::Unbroken,
+    }
+    /// Subtle chevron separator between worker pipeline phases.
+    pub worker_phase_sep(theme: WorkbenchTheme) {
+        font: Font::Sans,
+        font_size: 11.0,
+        colour: chrome(theme).ink_muted,
+        text_flow: Flow::Unbroken,
+    }
+    /// Expanded step-log and stream-tail container inside a worker card.
+    pub worker_detail_box(theme: WorkbenchTheme) {
+        width: Length::Share(1.0),
+        padding: pad(22.0, 10.0, 8.0, 9.0),
+        gap: gap(0.0, 5.0),
+        background: chrome(theme).sidebar_bg,
+        align_items: Alignment::Stretch,
+        shrink: 0.0,
+    }
+    /// Compact added-line count (`+42`) inside a patch row or diff file header.
+    pub patch_diff_add_text(theme: WorkbenchTheme) {
+        font: Font::Mono,
+        font_size: 11.0,
+        colour: chrome(theme).diff_add_ink,
+        text_flow: Flow::Unbroken,
+    }
+    /// Compact removed-line count (`-9`) inside a patch row or diff file header.
+    pub patch_diff_del_text(theme: WorkbenchTheme) {
+        font: Font::Mono,
+        font_size: 11.0,
+        colour: chrome(theme).diff_del_ink,
+        text_flow: Flow::Unbroken,
+    }
+    /// Quiet status pill (`Clean` / `Overlaps`) inside a patch row.
+    pub patch_status_pill(theme: WorkbenchTheme, clean: bool) {
+        height: Length::Pixels(18.0),
+        radius: 4.0,
+        padding: pad(6.0, 6.0, 0.0, 0.0),
+        background: Colour {
+            alpha: 0.14,
+            ..if clean { chrome(theme).dot_ready } else { chrome(theme).dot_working }
+        },
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        shrink: 0.0,
+    }
+    /// Label inside `patch_status_pill`.
+    pub patch_status_pill_text(theme: WorkbenchTheme, clean: bool) {
+        font: Font::Sans,
+        font_size: 11.0,
+        colour: if clean { chrome(theme).dot_ready } else { chrome(theme).dot_working },
+        text_flow: Flow::Unbroken,
+    }
+}
+
+#[must_use]
+pub fn worker_edit_style(theme: WorkbenchTheme, phase: WorkerPhase) -> Style {
+    let now = phase == WorkerPhase::Editing;
+    let done =
+        matches!(phase, WorkerPhase::Compiling | WorkerPhase::Verifying | WorkerPhase::Done | WorkerPhase::Failed);
+    worker_phase_word(theme, now, done, false)
+}
+
+#[must_use]
+pub fn worker_build_style(theme: WorkbenchTheme, phase: WorkerPhase) -> Style {
+    let now = phase == WorkerPhase::Compiling;
+    let done = matches!(phase, WorkerPhase::Verifying | WorkerPhase::Done);
+    worker_phase_word(theme, now, done, false)
+}
+
+#[must_use]
+pub fn worker_verify_style(theme: WorkbenchTheme, phase: WorkerPhase) -> Style {
+    let now = phase == WorkerPhase::Verifying;
+    let done = phase == WorkerPhase::Done;
+    worker_phase_word(theme, now, done, false)
+}
+
+#[must_use]
+pub fn worker_failed_style(theme: WorkbenchTheme) -> Style {
+    worker_phase_word(theme, false, false, true)
+}
+
+#[must_use]
+pub fn patch_row_card_style(theme: WorkbenchTheme, reviewing: bool, previewing: bool) -> Style {
+    queue_row_card(theme, reviewing || previewing)
+}
+
+#[must_use]
+pub fn patch_previewing_style(theme: WorkbenchTheme) -> Style {
+    worker_phase_word(theme, true, false, false)
 }

@@ -1,7 +1,6 @@
 //! View-model item types, attachment chip previews, and pure formatting helpers for [`Desk`](crate::Desk).
 
 use crate::pins::HeldPin;
-use aethereal_bloomery_desk_ui::review::DiffLineKind;
 use aethereal_bloomery_desk_ui::tool_group::{ToolGroup, ToolStatus};
 use aethereal_bloomery_journal::{Blob, Ref};
 use aethereal_bloomery_llm::MediaRef;
@@ -106,13 +105,20 @@ pub enum StageLens {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
 #[kind(name = "bloomery.desk.drawer_tab")]
 pub enum DrawerTab {
-    /// Background workers & queued patches.
+    /// Background workers & ready-to-review patches.
     #[default]
     Queue,
-    /// Inline patch review with summary and unified diff.
-    Review,
     /// Live workspace source tree & file viewer.
     Files,
+}
+
+/// Scope filter inside the Queue drawer (`All Projects` vs. active project only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
+#[kind(name = "bloomery.desk.queue_filter")]
+pub enum QueueFilter {
+    #[default]
+    All,
+    CurrentProject,
 }
 
 /// One directory or file entry displayed inside the generalized Drawer File Viewer.
@@ -134,15 +140,6 @@ pub struct FileLineItem {
     pub gutter: Str,
     pub text: Str,
     pub runs: Vec<Run>,
-}
-
-/// View projection for one monospace diff line inside the Stage Well Code Review viewer.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DiffLineItem {
-    pub number: u64,
-    pub gutter: Str,
-    pub text: Str,
-    pub kind: DiffLineKind,
 }
 
 /// View projection for one nested workspace row underneath an expanded project in the left Projects Sidebar.
@@ -191,6 +188,7 @@ pub struct WorkerItem {
     pub stage: Str,
     pub intent: Str,
     pub phase: WorkerPhase,
+    pub failed: bool,
     pub steps_title: Str,
     pub steps: Vec<WorkerStepItem>,
     pub stream_preview: Str,
@@ -200,19 +198,20 @@ pub struct WorkerItem {
 }
 
 /// View projection for one queued patch card inside the Queue Pane.
+#[allow(clippy::struct_excessive_bools, reason = "independent view-model flags for declarative markup")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PatchItem {
     pub id: u64,
     pub stage: Str,
     pub title: Str,
-    pub summary: Str,
-    pub branch: Str,
     pub files_touched: Str,
     pub clean: bool,
     pub merge_label: Str,
+    pub added_label: Str,
+    pub removed_label: Str,
+    pub has_diff_stats: bool,
     pub reviewing: bool,
-    pub review_label: Str,
-    pub expanded: bool,
+    pub previewing: bool,
 }
 
 /// One captured frame entry inside an interactive step-recording session.

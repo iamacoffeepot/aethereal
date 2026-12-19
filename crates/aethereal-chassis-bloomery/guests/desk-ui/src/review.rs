@@ -46,6 +46,12 @@ pub struct ReviewDiffRow {
     pub added_count: u32,
     /// Removed line count for file header badges.
     pub removed_count: u32,
+    /// Formatted `+N` badge label for file headers.
+    pub added_label: Str,
+    /// Formatted `-N` badge label for file headers.
+    pub removed_label: Str,
+    /// True when this diff row targets a pin-able source line (`:review/<file>:L<num>:`).
+    pub can_pin: bool,
     /// Target line number in the post-patch (or pre-patch for deletions) file, used for `:review/<file>:L<num>:`.
     pub line_number: Option<u32>,
     /// Left-hand line number / hunk gutter string.
@@ -230,6 +236,9 @@ pub fn build_collapsible_diff_rows(patch: &QueuedPatch, collapsed_files: &[Str])
             file_path: file.path.clone(),
             added_count: file.added,
             removed_count: file.removed,
+            added_label: text!("+{}", file.added),
+            removed_label: text!("-{}", file.removed),
+            can_pin: false,
             line_number: None,
             gutter: Str::from_static(chevron),
             text: text!("{}  (+{} -{})", file.path, file.added, file.removed),
@@ -247,6 +256,9 @@ pub fn build_collapsible_diff_rows(patch: &QueuedPatch, collapsed_files: &[Str])
                     file_path: file.path.clone(),
                     added_count: 0,
                     removed_count: 0,
+                    added_label: Str::empty(),
+                    removed_label: Str::empty(),
+                    can_pin: line.line_number.is_some(),
                     line_number: line.line_number,
                     gutter: line.gutter,
                     text: line.text,

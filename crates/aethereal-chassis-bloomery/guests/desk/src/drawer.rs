@@ -2,14 +2,14 @@
 
 use crate::Desk;
 use crate::items::{
-    DiffLineItem, DrawerTab, FileEntry, FileLineItem, PatchItem, StageLens, WorkerItem, clamp_chip_label,
+    DrawerTab, FileEntry, FileLineItem, PatchItem, QueueFilter, StageLens, WorkerItem, clamp_chip_label,
     worker_phase_label, worker_step_items,
 };
 use aethereal_bloomery_desk_ui::marks;
 use aethereal_bloomery_desk_ui::review::{self, DiffLineKind, classify_diff_line};
 use aethereal_bloomery_desk_ui::styles;
 use aethereal_bloomery_desk_ui::syntax;
-use aethereal_bloomery_stage::{MergeStatus, QueuedPatch, WorkerJob};
+use aethereal_bloomery_stage::{MergeStatus, QueuedPatch, WorkerJob, WorkerPhase};
 use aethereal_data::{Str, text};
 use aethereal_render::text::Colour;
 use aethereal_ui::markdown::{Blocks, Document};
@@ -77,17 +77,88 @@ impl Desk {
     pub(crate) fn is_drawer_queue(&self) -> bool {
         self.drawer_tab == DrawerTab::Queue
     }
-    pub(crate) fn is_drawer_review(&self) -> bool {
-        self.drawer_tab == DrawerTab::Review
-    }
     pub(crate) fn is_drawer_files(&self) -> bool {
         self.drawer_tab == DrawerTab::Files
     }
-    pub(crate) fn review_is_previewing(&self) -> bool {
-        self.open_review_patch().is_some_and(|patch| patch.previewing)
+    #[must_use]
+    pub fn is_queue_filter_all(&self) -> bool {
+        self.queue_filter == QueueFilter::All || self.is_on_void()
     }
-    pub(crate) fn review_is_diff_mode(&self) -> bool {
-        !self.review_is_previewing()
+    #[must_use]
+    pub fn is_queue_filter_current(&self) -> bool {
+        !self.is_on_void() && self.queue_filter == QueueFilter::CurrentProject
+    }
+    pub(crate) fn queue_current_project_label(&self) -> String {
+        format!("{} only", self.active_stage_title())
+    }
+    pub(crate) fn show_queue_stage_pills(&self) -> bool {
+        self.is_queue_filter_all()
+    }
+    fn filtered_workers(&self) -> Vec<&WorkerJob> {
+        let active = self.active_stage_id();
+        self.stage_hub
+            .workers
+            .iter()
+            .filter(|job| self.is_queue_filter_all() || active == Some(job.stage.as_str()))
+            .collect()
+    }
+    fn filtered_patches(&self) -> Vec<&QueuedPatch> {
+        let active = self.active_stage_id();
+        self.stage_hub
+            .patches
+            .iter()
+            .filter(|patch| self.is_queue_filter_all() || active == Some(patch.stage.as_str()))
+            .collect()
+    }
+    pub(crate) fn queue_filter_meta_text(&self) -> String {
+        format!("{} active · {} ready", self.filtered_workers().len(), self.filtered_patches().len())
+    }
+    pub(crate) fn has_filtered_workers(&self) -> bool {
+        !self.filtered_workers().is_empty()
+    }
+    pub(crate) fn has_filtered_patches(&self) -> bool {
+        !self.filtered_patches().is_empty()
+    }
+    #[must_use]
+    pub fn workers_section_expanded(&self) -> bool {
+        self.workers_section_open && self.has_filtered_workers()
+    }
+    pub(crate) fn workers_fold_chevron(&self) -> SvgSource {
+        self.fold_chevron(self.workers_section_expanded())
+    }
+    pub(crate) fn patches_fold_chevron(&self) -> SvgSource {
+        self.fold_chevron(self.patches_section_expanded())
+    }
+    pub(crate) fn patches_section_expanded(&self) -> bool {
+        self.patches_section_open && self.has_filtered_patches()
+    }
+    pub(crate) fn queue_workers_hover_bg(&self) -> Colour {
+        if self.has_filtered_workers() {
+            self.sidebar_hover_bg()
+        } else {
+            Colour::CLEAR
+        }
+    }
+    pub(crate) fn queue_workers_press_bg(&self) -> Colour {
+        if self.has_filtered_workers() {
+            self.sidebar_press_bg()
+        } else {
+            Colour::CLEAR
+        }
+    }
+    pub(crate) fn queue_patches_hover_bg(&self) -> Colour {
+        if self.has_filtered_patches() {
+            self.sidebar_hover_bg()
+        } else {
+            Colour::CLEAR
+        }
+    }
+    pub(crate) fn queue_patches_press_bg(&self) -> Colour {
+        if self.has_filtered_patches() {
+            self.sidebar_press_bg()
+        } else {
+            Colour::CLEAR
+        }
     }
     pub(crate) fn file_has_open_file(&self) -> bool {
         self.file_open_path.is_some()
@@ -137,65 +208,42 @@ impl Desk {
     pub(crate) fn is_review_live_mode(&self) -> bool {
         matches!(self.active_lens, StageLens::Review { patch_id, live_preview: true } if self.open_review_patch_id == Some(patch_id))
     }
-    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
     pub(crate) fn show_review_diff_surface(&self) -> bool {
-        false
+        self.is_review_diff_mode()
     }
     pub(crate) fn review_tab_label(&self) -> String {
         let Some(patch) = self.open_review_patch() else {
             return String::new();
         };
-        let mode = if self.is_review_live_mode() {
-            "Live"
+        format!("Review: {}", clamp_chip_label(patch.title.as_str(), 22))
+    }
+    pub(crate) fn review_merge_action_label(&self) -> &'static str {
+        if self.review_patch_clean() {
+            "Merge"
         } else {
-            "Diff"
+            "Resolve Overlaps"
+        }
+    }
+    pub(crate) fn review_branch_and_files(&self) -> String {
+        let Some(patch) = self.open_review_patch() else {
+            return String::new();
         };
-        format!("Review: {} ({mode})", clamp_chip_label(patch.title.as_str(), 22))
+        if patch.files_touched.is_empty() {
+            String::from(patch.branch.as_str())
+        } else {
+            format!("{} · {}", patch.branch.as_str(), patch.files_touched.as_str())
+        }
     }
     pub(crate) fn review_patch_title(&self) -> String {
         self.open_review_patch().map_or_else(String::new, |patch| String::from(patch.title.as_str()))
     }
-    pub(crate) fn review_patch_stage(&self) -> String {
-        self.open_review_patch().map_or_else(String::new, |patch| String::from(patch.stage.as_str()))
-    }
     pub(crate) fn review_patch_clean(&self) -> bool {
         self.open_review_patch().is_some_and(|patch| patch.merge_status == MergeStatus::Clean)
-    }
-    pub(crate) fn review_patch_merge_label(&self) -> &'static str {
-        if self.review_patch_clean() {
-            "Clean"
-        } else {
-            "Overlaps"
-        }
     }
     pub(crate) fn review_patch_files(&self) -> String {
         self.open_review_patch().map_or_else(String::new, |patch| String::from(patch.files_touched.as_str()))
     }
-    pub(crate) fn review_patch_branch(&self) -> String {
-        self.open_review_patch().map_or_else(String::new, |patch| String::from(patch.branch.as_str()))
-    }
-    pub(crate) fn review_patch_summary(&self) -> String {
-        self.open_review_patch().map_or_else(String::new, |patch| String::from(patch.summary.as_str()))
-    }
-    pub(crate) fn review_diff_lines(&self) -> Vec<DiffLineItem> {
-        let Some(patch) = self.open_review_patch() else {
-            return Vec::new();
-        };
-        patch
-            .diff_lines
-            .iter()
-            .enumerate()
-            .map(|(index, line)| {
-                let kind = classify_diff_line(line.as_str());
-                let gutter = if kind == DiffLineKind::Hunk {
-                    Str::from_static("··")
-                } else {
-                    text!("{:>2}", index + 1)
-                };
-                DiffLineItem { number: index as u64, gutter, text: line.clone(), kind }
-            })
-            .collect()
-    }
+
     pub(crate) fn show_preview_banner(&self) -> bool {
         !self.is_on_void() && self.has_previewing_patch()
     }
@@ -233,14 +281,14 @@ impl Desk {
         if self.review_patch_clean() {
             p.dot_ready
         } else {
-            p.dot_danger
+            p.dot_working
         }
     }
     pub(crate) fn review_merge_badge_label(&self) -> Str {
         if self.review_patch_clean() {
-            Str::from_static("CLEAN")
+            Str::from_static("Clean")
         } else {
-            Str::from_static("OVERLAPS")
+            Str::from_static("Overlaps")
         }
     }
     pub(crate) fn previewing_patch(&self) -> Option<&QueuedPatch> {
@@ -254,15 +302,14 @@ impl Desk {
         self.previewing_patch().map_or_else(String::new, |patch| format!("PREVIEWING · {}", patch.title.as_str()))
     }
     pub(crate) fn worker_section_title(&self) -> String {
-        format!("WORKING · {}", self.stage_hub.workers.len())
+        format!("Workers ({})", self.filtered_workers().len())
     }
     pub(crate) fn patch_section_title(&self) -> String {
-        format!("PATCH QUEUE · {}", self.stage_hub.patches.len())
+        format!("Ready to Review ({})", self.filtered_patches().len())
     }
     pub(crate) fn worker_items(&self) -> Vec<WorkerItem> {
-        self.stage_hub
-            .workers
-            .iter()
+        self.filtered_workers()
+            .into_iter()
             .map(|job: &WorkerJob| {
                 let steps = worker_step_items(job);
                 let step_count = steps.len();
@@ -284,6 +331,7 @@ impl Desk {
                     stage: job.stage.clone(),
                     intent: job.intent.clone(),
                     phase: job.phase,
+                    failed: job.phase == WorkerPhase::Failed,
                     steps_title,
                     steps,
                     stream_preview,
@@ -295,18 +343,23 @@ impl Desk {
             .collect()
     }
     pub(crate) fn patch_items(&self) -> Vec<PatchItem> {
-        self.stage_hub
-            .patches
-            .iter()
+        self.filtered_patches()
+            .into_iter()
             .map(|patch: &QueuedPatch| {
                 let clean = patch.merge_status == MergeStatus::Clean;
                 let reviewing = self.open_review_patch_id == Some(patch.id);
+                let (mut added, mut removed) = (0_u32, 0_u32);
+                for line in &patch.diff_lines {
+                    match classify_diff_line(line.as_str()) {
+                        DiffLineKind::Added => added = added.saturating_add(1),
+                        DiffLineKind::Removed => removed = removed.saturating_add(1),
+                        DiffLineKind::Context | DiffLineKind::Hunk => {}
+                    }
+                }
                 PatchItem {
                     id: patch.id,
                     stage: patch.stage.clone(),
                     title: patch.title.clone(),
-                    summary: patch.summary.clone(),
-                    branch: patch.branch.clone(),
                     files_touched: patch.files_touched.clone(),
                     clean,
                     merge_label: Str::from_static(if clean {
@@ -314,13 +367,11 @@ impl Desk {
                     } else {
                         "Overlaps"
                     }),
+                    added_label: text!("+{added}"),
+                    removed_label: text!("-{removed}"),
+                    has_diff_stats: added > 0 || removed > 0,
                     reviewing,
-                    review_label: Str::from_static(if reviewing {
-                        "Reviewing"
-                    } else {
-                        "Review"
-                    }),
-                    expanded: self.expanded_patch_id == Some(patch.id),
+                    previewing: patch.previewing,
                 }
             })
             .collect()
