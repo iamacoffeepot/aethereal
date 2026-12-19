@@ -45,19 +45,20 @@ use super::styles::{
     rail_chrome_cluster, rail_or_void_body, rail_or_void_shell, rail_resize_handle, remove_x_text, review_badge,
     review_badge_text, review_diff_card, review_diff_gutter, review_diff_header, review_diff_line, review_diff_pin_btn,
     review_diff_pin_spacer, review_diff_pin_text, review_diff_text, review_discard_btn, review_discard_text,
-    review_file_header_btn, review_file_header_text, review_header, review_md_card, review_merge_btn,
-    review_merge_text, review_sabi_bar, review_sabi_note, review_sabi_title, review_scroll_body, review_section_label,
-    review_title, spacer, stage_lens_strip, stage_lens_strip_row, stage_picker_row, stage_tag, stage_tag_text,
-    stage_well_overlay, stamp_layer, stamp_slot, status_dot, stop_square_icon, studio_titlebar_row,
-    studio_titlebar_shell, submit_style, swatch_btn, thinking_blossom, thinking_bubble, thinking_dot, thinking_dots,
-    thinking_row, thinking_text, time_label, tiny_glyph_slot, tip_box, tip_detail, tip_text, titlebar_brand_btn,
-    titlebar_drag_slot, titlebar_left_cluster, titlebar_sep, titlebar_status_pill, titlebar_status_text,
-    titlebar_win_cluster, tool_chevron, tool_dot, tool_group, tool_header, tool_header_row, tool_header_text,
-    tool_list, tool_name, tool_row, tool_row_slot, tool_style, tool_tip, tool_word, transport_icon_btn, transport_text,
-    vertical_rim, void_drawer_grip, void_hero_blossom, well_body, whole, win_corner_cap, win_ctrl_btn, win_edge_horiz,
-    win_edge_vert, win_perimeter_cap_row, win_perimeter_mid_row, worker_build_style, worker_detail_box,
-    worker_edit_style, worker_elapsed_text, worker_failed_style, worker_phase_dot, worker_phase_sep, worker_stream_box,
-    worker_stream_text, worker_verify_style, workspace_body, workspace_frame, xray_headline, xray_mono,
+    review_file_header_btn, review_file_header_text, review_header, review_header_stack, review_header_title_row,
+    review_md_card, review_merge_btn, review_merge_text, review_sabi_bar, review_sabi_note, review_sabi_title,
+    review_scroll_body, review_section_label, review_title, spacer, stage_lens_strip, stage_lens_strip_row,
+    stage_picker_row, stage_tag, stage_tag_text, stage_well_overlay, stamp_layer, stamp_slot, status_dot,
+    stop_square_icon, studio_titlebar_row, studio_titlebar_shell, submit_style, swatch_btn, thinking_blossom,
+    thinking_bubble, thinking_dot, thinking_dots, thinking_row, thinking_text, time_label, tiny_glyph_slot, tip_box,
+    tip_detail, tip_text, titlebar_brand_btn, titlebar_drag_slot, titlebar_left_cluster, titlebar_sep,
+    titlebar_status_pill, titlebar_status_text, titlebar_win_cluster, tool_chevron, tool_dot, tool_group, tool_header,
+    tool_header_row, tool_header_text, tool_list, tool_name, tool_row, tool_row_slot, tool_style, tool_tip, tool_word,
+    transport_icon_btn, transport_text, vertical_rim, void_drawer_grip, void_hero_blossom, well_body, whole,
+    win_corner_cap, win_ctrl_btn, win_edge_horiz, win_edge_vert, win_perimeter_cap_row, win_perimeter_mid_row,
+    worker_build_style, worker_detail_box, worker_edit_style, worker_elapsed_text, worker_failed_style,
+    worker_phase_dot, worker_phase_sep, worker_stream_box, worker_stream_text, worker_verify_style, workspace_body,
+    workspace_frame, xray_headline, xray_mono,
 };
 use super::{__DeskEventArgs, Desk, Visibility};
 use aethereal_lattice::icons::Icon;
@@ -354,13 +355,16 @@ aethereal_ui::view! { Desk, ui,
                     self.stage_well_overlay_height_pixels(),
                 ),
                 Row { style: review_header(self.theme),
-                    Column { style: merge_status_dot(self.review_patch_clean(), self.theme) }
-                    Text { style: review_title(self.theme), "{self.review_patch_title()}" }
-                    Column { style: review_badge(self.review_merge_badge_colour()),
-                        Text { style: review_badge_text(self.review_merge_badge_colour()), "{self.review_merge_badge_label()}" }
+                    Column { style: review_header_stack,
+                        Row { style: review_header_title_row,
+                            Column { style: merge_status_dot(self.review_patch_clean(), self.theme) }
+                            Text { style: review_title(self.theme), "{self.review_patch_title()}" }
+                            Column { style: review_badge(self.review_merge_badge_colour()),
+                                Text { style: review_badge_text(self.review_merge_badge_colour()), "{self.review_merge_badge_label()}" }
+                            }
+                        }
+                        Text { style: xray_mono(self.theme), "{self.review_branch_and_files()}" }
                     }
-                    Text { style: xray_mono(self.theme), "{self.review_branch_and_files()}" }
-                    Column { style: spacer }
                     HoverButton {
                         name: review_discard_btn,
                         style: review_discard_btn,

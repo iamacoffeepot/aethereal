@@ -146,6 +146,19 @@ pub fn parse_patch_files(patch: &QueuedPatch) -> Vec<ParsedDiffFile> {
 
     for raw in &patch.diff_lines {
         let s = raw.as_str();
+        if let Some(rest) = s.strip_prefix("diff --git ") {
+            let target = rest.rsplit_once(' ').map_or(rest, |(_, right)| right);
+            if let Some(clean) = clean_diff_path(target) {
+                current_path = Some(clean.clone());
+                if files.last().is_none_or(|f| f.path != clean) {
+                    files.push(ParsedDiffFile { path: clean, added: 0, removed: 0, lines: Vec::new() });
+                }
+            }
+            continue;
+        }
+        if s.starts_with("index ") || s.starts_with("new file mode ") || s.starts_with("deleted file mode ") {
+            continue;
+        }
         if let Some(rest) = s.strip_prefix("--- ") {
             if let Some(clean) = clean_diff_path(rest) {
                 current_path = Some(clean);
@@ -177,7 +190,7 @@ pub fn parse_patch_files(patch: &QueuedPatch) -> Vec<ParsedDiffFile> {
                 gutter: Str::from_static("@@"),
                 text: raw.clone(),
             });
-        } else if s.starts_with('+') {
+        } else if let Some(body) = s.strip_prefix('+') {
             let ln = new_line;
             new_line = new_line.saturating_add(1);
             file.added = file.added.saturating_add(1);
@@ -185,9 +198,9 @@ pub fn parse_patch_files(patch: &QueuedPatch) -> Vec<ParsedDiffFile> {
                 kind: DiffLineKind::Added,
                 line_number: Some(ln),
                 gutter: text!("{ln:>4} +"),
-                text: raw.clone(),
+                text: Str::copy_str(body),
             });
-        } else if s.starts_with('-') {
+        } else if let Some(body) = s.strip_prefix('-') {
             let ln = old_line;
             old_line = old_line.saturating_add(1);
             file.removed = file.removed.saturating_add(1);
@@ -195,17 +208,18 @@ pub fn parse_patch_files(patch: &QueuedPatch) -> Vec<ParsedDiffFile> {
                 kind: DiffLineKind::Removed,
                 line_number: Some(ln),
                 gutter: text!("{ln:>4} -"),
-                text: raw.clone(),
+                text: Str::copy_str(body),
             });
         } else {
             let ln = new_line;
             old_line = old_line.saturating_add(1);
             new_line = new_line.saturating_add(1);
+            let body = s.strip_prefix(' ').unwrap_or(s);
             file.lines.push(ParsedDiffLine {
                 kind: DiffLineKind::Context,
                 line_number: Some(ln),
                 gutter: text!("{ln:>4}  "),
-                text: raw.clone(),
+                text: Str::copy_str(body),
             });
         }
     }

@@ -182,6 +182,20 @@ aethereal_ui::style! {
         align_items: Alignment::Center,
         shrink: 0.0,
     }
+    /// Two-line title and branch stack on the left of `review_header`.
+    pub review_header_stack {
+        grow: 1.0,
+        shrink: 1.0,
+        basis: Length::Pixels(0.0),
+        min_width: Length::Pixels(0.0),
+        gap: gap(0.0, 3.0),
+        align_items: Alignment::Start,
+    }
+    /// Top row inside `review_header_stack` holding status dot, title, and merge badge.
+    pub review_header_title_row {
+        gap: gap(8.0, 0.0),
+        align_items: Alignment::Center,
+    }
     /// Patch title inside `review_header`.
     pub review_title(theme: WorkbenchTheme) {
         font: Font::Sans,
@@ -255,7 +269,7 @@ aethereal_ui::style! {
     }
     /// Line number gutter inside `review_diff_line`.
     pub review_diff_gutter(theme: WorkbenchTheme) {
-        width: Length::Pixels(28.0),
+        width: Length::Pixels(54.0),
         font: Font::Mono,
         font_size: 12.0,
         colour: chrome(theme).ink_muted,

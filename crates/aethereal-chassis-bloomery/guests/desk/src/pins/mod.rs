@@ -117,8 +117,7 @@ impl Desk {
         let Some(line_number) = row.line_number else {
             return;
         };
-        let short_path =
-            row.file_path.as_str().strip_prefix("crates/aethereal-chassis-bloomery/").unwrap_or(row.file_path.as_str());
+        let short_path = short_review_path(row.file_path.as_str());
         let id = self.take_pin_id();
         let label = text!(":review/{short_path}:L{line_number}:");
         let pin = PickPin { id, label, at: Vec2::ZERO, target: PinTarget::Spot };
@@ -154,5 +153,16 @@ impl Desk {
         self.tool = super::ToolMode::None;
         self.markdown_raw = true;
         self.focus_line();
+    }
+}
+
+/// Shortens a repo-relative file path to its last three path segments for compact `:review/<path>:L<num>:` pins.
+fn short_review_path(path: &str) -> &str {
+    let mut slashes = path.rmatch_indices('/');
+    let _ = slashes.next();
+    let _ = slashes.next();
+    match slashes.next() {
+        Some((index, _)) => &path[index + 1..],
+        None => path,
     }
 }
