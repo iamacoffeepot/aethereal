@@ -1,0 +1,279 @@
+//! Gated patch submission program (`submit_patch`): commits the workspace onto the session feature branch, plans and
+//! compiles `crate_dir` via Sabi, diffs the committed tree against `engine/main`, and hands the built patch to the host
+//! `QueueBridge` via `enqueue_patch` so it enters Ready to Review without mutating `engine/main` or `engine/deployed`.
+
+use crate::branch::{CommitWorkspace, ListBranches, WorkspaceCommitted};
+use crate::build::{PlanCrateGraph, RequestBuild, WaitForBuild};
+use crate::deploy::{DeployPin, cap_diagnostics};
+use aethereal_bloomery_build::BuildStatus;
+use aethereal_bloomery_effects::tools::{CallToolEnv as _, CallToolRequest};
+use aethereal_bloomery_journal::{Ref, Seq};
+use aethereal_bloomery_program::{Env, FaultError, Program, ProgramName, Sampled};
+use aethereal_bloomery_tree::programs::{DiffFile, diff_trees_in};
+use aethereal_bloomery_tree::{Commit, Tree};
+use aethereal_bloomery_views::{BranchSnapshot, MAIN_SOURCE};
+use aethereal_data::{Plain, Str, text};
+use aethereal_tools::ToolSpec;
+use alloc::vec::Vec;
+
+/// Maximum unified diff lines carried per queued patch into the Review UI.
+const MAX_QUEUED_DIFF_LINES: usize = 600;
+
+/// Host tool input handing a compiled branch patch and its unified diff against `engine/main` to `QueueBridge`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.queue.enqueue_patch")]
+pub struct EnqueuePatch {
+    /// Target stage identifier (for example `pong`, `sandbox`, `scratchpad`).
+    pub stage: Str,
+    /// Short PR-style patch title shown in the Queue drawer and Review header.
+    pub title: Str,
+    /// Concise summary rendered in the Full-Stage Review executive card.
+    pub summary: Str,
+    /// Feature branch holding `commit` (for example `branch/desk-...`).
+    pub branch: Str,
+    /// Crate directory compiled by Sabi.
+    pub crate_dir: Str,
+    /// Committed snapshot built for this patch.
+    pub commit: Ref<Commit>,
+    /// Tree held by `commit`.
+    pub tree: Ref<Tree>,
+    /// Completed Sabi build sequence number whose linked `.wasm` belongs to `commit`.
+    pub build: Seq,
+    /// Optional board pin to apply when this patch is previewed or merged.
+    pub pin: Option<DeployPin>,
+    /// Concise touched-file label (for example `2 files`).
+    pub files_touched: Str,
+    /// Unified diff lines (`diff --git ...` + `@@` hunks) against `engine/main`.
+    pub diff_lines: Vec<Str>,
+}
+
+/// Host tool result confirming a patch entered Ready to Review.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.queue.patch_enqueued")]
+pub struct PatchEnqueued {
+    /// Stable Queue identifier assigned by `QueueBridge`.
+    pub patch_id: u64,
+    /// Target stage identifier displayed on the Queue card.
+    pub stage: Str,
+    /// Touched-file count summary.
+    pub files_touched: Str,
+    /// True when the patch fast-forwards or merges cleanly against `engine/main`.
+    pub clean: bool,
+}
+
+impl ToolSpec for EnqueuePatch {
+    const NAME: &'static str = "enqueue_patch";
+    const DOC: &'static str = "Queues a compiled branch patch and its unified diff against `engine/main` into                                        Bloomery's Ready to Review queue without publishing live or mutating                                        `engine/main`.";
+    type Input = Self;
+    type Output = PatchEnqueued;
+}
+
+/// Input of `submit_patch`: commit the workspace onto `branch`, compile `crate_dir` via Sabi, diff against
+/// `engine/main`, and enqueue the verified patch for user review.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.build_tools.submit_patch")]
+pub struct SubmitPatch {
+    /// The workspace tree to commit and build (bound automatically to the session's workspace slot).
+    pub tree: Ref<Tree>,
+    /// Feature branch to commit onto (`branch/<name>`, never `engine/main`).
+    pub branch: Str,
+    /// Crate directory in the tree holding its `Cargo.toml` (for example
+    /// `crates/aethereal-chassis-bloomery/guests/my_screen`).
+    pub crate_dir: Str,
+    /// Short title describing this patch in the Queue drawer and Full-Stage Review header.
+    pub title: Str,
+    /// Optional summary shown in the Full-Stage Review executive summary card.
+    pub summary: Option<Str>,
+    /// Optional stage identifier (`pong`, `sandbox`, `scratchpad`); inferred from `crate_dir` when omitted.
+    pub stage: Option<Str>,
+    /// Optional board pin to apply when the user previews or merges a new screen crate.
+    pub pin: Option<DeployPin>,
+    /// Maximum milliseconds to wait for Sabi (`1..=240_000`; defaults to `120_000`).
+    pub timeout_millis: Option<u32>,
+}
+
+/// Outcome of `submit_patch`: queued for review, failed during Sabi compilation with full diagnostics, or timed out.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.build_tools.patch_submitted")]
+pub enum PatchSubmitted {
+    /// The crate committed, compiled cleanly, diffed against `engine/main`, and entered Ready to Review.
+    Queued {
+        patch_id: u64,
+        stage: Str,
+        commit: Ref<Commit>,
+        tree: Ref<Tree>,
+        changed: bool,
+        build: Seq,
+        cached_steps: u32,
+        ran_steps: u32,
+        diagnostics: Str,
+        files_touched: Str,
+        clean: bool,
+    },
+    /// Sabi compilation failed; nothing was queued. Fix the crate and call `submit_patch` again.
+    BuildFailed {
+        commit: Ref<Commit>,
+        tree: Ref<Tree>,
+        changed: bool,
+        build: Seq,
+        failed_crate: Str,
+        detail: Str,
+        diagnostics: Str,
+    },
+    /// The build did not finish within `timeout_millis`; call `wait_for_build` with `build` to continue waiting.
+    TimedOut { commit: Ref<Commit>, tree: Ref<Tree>, changed: bool, build: Seq },
+}
+
+/// `submit_patch`, the gated compound program offered to Desk coding sessions in place of unrestricted live deploy.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SubmitPatchProgram;
+
+impl Program for SubmitPatchProgram {
+    const NAME: ProgramName = ProgramName::new("bloomery.build.submit_patch");
+    const DOC: &'static str = "Commits the workspace onto `branch`, plans `crate_dir` as a guest crate graph, compiles                                it via Sabi, diffs against `engine/main`, and places the verified patch into Bloomery's                                Ready to Review queue for the user to inspect, live-preview, and merge. Never mutates                                `engine/main` or `engine/deployed` directly. When Sabi compilation fails, nothing is                                queued and `BuildFailed` returns the exact `failed_crate`, `detail`, and compiler                                `diagnostics` so you can fix the code and call `submit_patch` again.";
+
+    type Mode = Sampled<(CallToolRequest,)>;
+    type Input = SubmitPatch;
+    type Result = PatchSubmitted;
+
+    async fn run(&self, input: &SubmitPatch, env: &mut Env<Self::Mode>) -> Result<PatchSubmitted, FaultError> {
+        let title = clean_non_empty(&input.title).unwrap_or_else(|| text!("Update {}", infer_stage(&input.crate_dir)));
+        let summary = input
+            .summary
+            .as_ref()
+            .and_then(clean_non_empty)
+            .unwrap_or_else(|| text!("Compiled {} on {} and queued for review.", input.crate_dir, input.branch));
+        let stage = input.stage.as_ref().and_then(clean_non_empty).unwrap_or_else(|| infer_stage(&input.crate_dir));
+
+        let committed: WorkspaceCommitted = env
+            .call_typed(&CommitWorkspace { branch: input.branch.clone(), tree: input.tree, message: title.clone() })
+            .await?;
+        let graph =
+            env.call_typed(&PlanCrateGraph { tree: committed.tree, crate_dir: input.crate_dir.clone() }).await?;
+        let queued = env.call_typed(&RequestBuild { tree: committed.tree, graph }).await?;
+        let snapshot =
+            env.call_typed(&WaitForBuild { build: queued.build, timeout_millis: input.timeout_millis }).await?;
+
+        let status = snapshot
+            .ended
+            .into_iter()
+            .chain(snapshot.active)
+            .chain(snapshot.queued)
+            .find(|entry| entry.build == queued.build)
+            .map(|entry| entry.record.status);
+
+        let (cached_steps, ran_steps, diagnostics) = match status {
+            Some(BuildStatus::Completed { cached_steps, ran_steps, diagnostics, .. }) => {
+                (cached_steps, ran_steps, cap_diagnostics(diagnostics))
+            }
+            Some(BuildStatus::Failed { failed_crate, detail, diagnostics }) => {
+                return Ok(PatchSubmitted::BuildFailed {
+                    commit: committed.commit,
+                    tree: committed.tree,
+                    changed: committed.changed,
+                    build: queued.build,
+                    failed_crate,
+                    detail,
+                    diagnostics: cap_diagnostics(diagnostics),
+                });
+            }
+            Some(BuildStatus::Running) | None => {
+                return Ok(PatchSubmitted::TimedOut {
+                    commit: committed.commit,
+                    tree: committed.tree,
+                    changed: committed.changed,
+                    build: queued.build,
+                });
+            }
+        };
+
+        let branches: BranchSnapshot = env.call_typed(&ListBranches).await?;
+        let main_tree = branches.heads.iter().find(|head| head.head == MAIN_SOURCE.symbol()).map(|head| head.tree);
+        let diff = diff_trees_in(env, main_tree, committed.tree, None, Some(true), Some(3), None).await?;
+        let files_touched = format_files_touched(diff.files.len());
+        let diff_lines = format_unified_diff(&diff.files);
+
+        let enqueued: PatchEnqueued = env
+            .call_typed(&EnqueuePatch {
+                stage: stage.clone(),
+                title,
+                summary,
+                branch: input.branch.clone(),
+                crate_dir: input.crate_dir.clone(),
+                commit: committed.commit,
+                tree: committed.tree,
+                build: queued.build,
+                pin: input.pin.clone(),
+                files_touched,
+                diff_lines,
+            })
+            .await?;
+
+        Ok(PatchSubmitted::Queued {
+            patch_id: enqueued.patch_id,
+            stage: enqueued.stage,
+            commit: committed.commit,
+            tree: committed.tree,
+            changed: committed.changed,
+            build: queued.build,
+            cached_steps,
+            ran_steps,
+            diagnostics,
+            files_touched: enqueued.files_touched,
+            clean: enqueued.clean,
+        })
+    }
+}
+
+/// Returns a trimmed copy when `value` contains non-whitespace text.
+fn clean_non_empty(value: &Str) -> Option<Str> {
+    let trimmed = value.as_str().trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(Str::copy_str(trimmed))
+    }
+}
+
+/// Infers a short stage identifier from the trailing path segment of `crate_dir`.
+fn infer_stage(crate_dir: &Str) -> Str {
+    let trimmed = crate_dir.as_str().trim().trim_end_matches('/');
+    let leaf = trimmed.rsplit('/').next().unwrap_or(trimmed);
+    if leaf.is_empty() {
+        Str::from_static("stage")
+    } else {
+        Str::copy_str(leaf)
+    }
+}
+
+/// Formats a concise touched-file count label (`0 files`, `1 file`, `N files`).
+fn format_files_touched(count: usize) -> Str {
+    if count == 1 {
+        Str::from_static("1 file")
+    } else {
+        text!("{count} files")
+    }
+}
+
+/// Converts [`DiffFile`] entries from `diff_trees_in` into `diff --git` + unified hunk lines for Review rendering.
+fn format_unified_diff(files: &[DiffFile]) -> Vec<Str> {
+    let mut lines = Vec::new();
+    for file in files {
+        if lines.len() >= MAX_QUEUED_DIFF_LINES {
+            break;
+        }
+        let path = file.path.as_str();
+        lines.push(text!("diff --git a/{path} b/{path}"));
+        if let Some(patch) = &file.patch {
+            for line in patch.as_str().lines() {
+                if lines.len() >= MAX_QUEUED_DIFF_LINES {
+                    break;
+                }
+                lines.push(Str::copy_str(line));
+            }
+        } else if file.binary {
+            lines.push(Str::from_static("@@ -0,0 +0,0 @@ binary file changed"));
+        }
+    }
+    lines
+}

@@ -41,7 +41,7 @@ mod native {
     use aethereal_bloomery_reactor::Reactors;
     use aethereal_bloomery_stage::{StageFrameUpdate, SubscribeFrameBridge};
     use aethereal_chassis_bloomery::runtime::{
-        Boot, BuildTools, MOST_BLOB_BYTES, RuntimeSettings, SabiSeed, SourceTools,
+        Boot, BuildTools, MOST_BLOB_BYTES, QueueBridge, RuntimeSettings, SabiSeed, SourceTools,
     };
     use aethereal_chassis_bloomery::{Desk, Pong, Sandbox, Scratchpad, StageBus, VoidBackdrop};
     use aethereal_chassis_desktop::{Desktop, WindowSettings, WindowsSettings};
@@ -210,7 +210,7 @@ mod native {
                 (
                     (LibraryTool, LogsTool, InputTool, WindowTool, PaceTool),
                     (CaptureTool, RecordTool, TargetTool, StatsTool),
-                    (BuildTools, SourceTools, EngineStatsTool, RecentStallsTool),
+                    (BuildTools, SourceTools, QueueBridge, EngineStatsTool, RecentStallsTool),
                 ),
                 Tools,
             >>()

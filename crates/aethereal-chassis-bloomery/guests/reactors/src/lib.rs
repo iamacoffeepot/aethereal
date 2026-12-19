@@ -30,11 +30,10 @@ use aethereal_bloomery_llm::{
 use aethereal_bloomery_program::{FaultError, Program as _};
 use aethereal_bloomery_programs::{
     ActorLogsProgram, BoardScreens, BuildStatusProgram, CaptureFrameProgram, CommitLogProgram, CommitWorkspace,
-    CommitWorkspaceProgram, CreateBranchProgram, DeployCrate, DeployCrateProgram, EngineStatsProgram,
-    ListBranchesProgram, MergeBranchProgram, PinScreenProgram, PlanCrateGraph, PlanCrateGraphProgram,
-    PublishBuildProgram, ReadFileAtProgram, ReadRecentProgram, RecentStallsProgram, RenderStatsProgram,
-    ReorderScreenProgram, RequestBuild, RequestBuildProgram, ShowCommitProgram, UnpinScreenProgram,
-    WaitForBuildProgram,
+    CommitWorkspaceProgram, CreateBranchProgram, EngineStatsProgram, ListBranchesProgram, PinScreenProgram,
+    PlanCrateGraph, PlanCrateGraphProgram, ReadFileAtProgram, ReadRecentProgram, RecentStallsProgram,
+    RenderStatsProgram, ReorderScreenProgram, RequestBuild, RequestBuildProgram, ShowCommitProgram, SubmitPatch,
+    SubmitPatchProgram, UnpinScreenProgram, WaitForBuildProgram,
 };
 use aethereal_bloomery_reactor::{Event, OnReaction, Queries, Reactor, ReactorEnv, ReactorName, dispatch_reaction};
 use aethereal_bloomery_tree::programs::{
@@ -64,8 +63,8 @@ Scratchpad is `crates/aethereal-chassis-bloomery/guests/scratchpad/src/lib.rs` (
 Backdrop is `crates/aethereal-chassis-bloomery/guests/backdrop/src/lib.rs`, \
 StageBus is `crates/aethereal-chassis-bloomery/guests/stage/src/lib.rs`, \
 Desk is under `crates/aethereal-chassis-bloomery/guests/desk/src/` (and its shared pure UI/styles/widgets under `crates/aethereal-chassis-bloomery/guests/desk-ui/src/`). \
-Batch multiple edits to a file into ONE `edit_file` (`Batch`) call, deploy in ONE `deploy_crate` call, verify once \
-with `capture_frame` (skip `actor_logs` unless `capture_frame` looks wrong), and reply concisely in 2-4 sentences. \
+Batch multiple edits to a file into ONE `edit_file` (`Batch`) call, build and queue for review in ONE `submit_patch` \
+call, and reply concisely in 2-4 sentences explaining what is ready in the Queue. \
 When the user is leaving review notes, asking questions, or explicitly asks you not to edit yet, respond concisely \
 and record their notes without modifying files until they ask you to make changes. Use your bloomery \
 MCP tools (`list_tree`, `search_tree`, `read_file`, `edit_file`, `diff_trees`) to inspect and modify your workspace \
@@ -88,26 +87,19 @@ branch. `commit_workspace` commits your workspace onto your feature branch at on
 holds it already); every turn that leaves your workspace changed is also committed there as it ends, never to \
 `engine/main`. `list_branches` shows every head with its commit and tree; `commit_log`, `show_commit`, and \
 `read_file_at` inspect commit history, past diffs, and historical file contents by branch head or commit digest; \
-`create_branch` makes another; \
-`merge_branch` merges one head into another (`engine/main` or a branch), refusing with every conflicting path when \
-both sides changed one differently: settle those in your workspace and merge again.\n\nBuild and deploy in one call: \
-edit with `edit_file`, then call `deploy_crate` with `branch` (your feature branch), `crate_dir` \
-(`crates/aethereal-chassis-bloomery/guests/pong` for `Pong` pinned as `pong`, \
-`crates/aethereal-chassis-bloomery/guests/sandbox` for `Sandbox` pinned as `sandbox`, \
-`crates/aethereal-chassis-bloomery/guests/scratchpad` for `Scratchpad` pinned as `scratchpad`, \
+`create_branch` makes another. Code changes are gated through user review: you never mutate `engine/main` or \
+`engine/deployed` directly.\n\nBuild and queue for review in one call: \
+edit with `edit_file`, then call `submit_patch` with `branch` (your feature branch), `crate_dir` \
+(`crates/aethereal-chassis-bloomery/guests/pong` for `Pong`, \
+`crates/aethereal-chassis-bloomery/guests/sandbox` for `Sandbox`, \
+`crates/aethereal-chassis-bloomery/guests/scratchpad` for `Scratchpad`, \
 `crates/aethereal-chassis-bloomery/guests/backdrop` for `VoidBackdrop`, `crates/aethereal-chassis-bloomery/guests/desk` for \
-`Desk`, or a new guest crate's directory under `crates/aethereal-chassis-bloomery/guests/<name>`), and optional \
-`pin: { name }` for a screen (`pin.kind` is inferred when the module exports one actor kind, and re-deploys skip \
-`pin_screen` if that screen is already pinned since publish upgrades it in place). `deploy_crate` commits, plans, \
-builds via Sabi, waits, publishes, and pins in one tool call, returning full compiler `diagnostics` in `BuildFailed` \
-if anything fails to compile. The lower-level tools (`commit_workspace`, `plan_crate_graph`, `request_build`, \
-`wait_for_build`, `build_status`, `publish_build`, `pin_screen`) remain available for inspection and multi-crate \
-deploys. \
-To undo: `unpin_screen` what you pinned, and deploy `engine/main` with its builds to snap back, or `publish_build` \
-targeting `engine/upstream` with no `builds`, which puts the release's own modules live again at once, with nothing \
-built. When the user accepts the change, merge `engine/main` into your branch if it moved, then deploy your branch \
-with `promote` set, or merge your branch into `engine/main` and deploy `engine/main`, so what runs is `engine/main` \
-again.\n\nNew pinned screen cheat sheet (create under `crates/aethereal-chassis-bloomery/guests/<name>/` — all four \
+`Desk`, or a new guest crate's directory under `crates/aethereal-chassis-bloomery/guests/<name>`), a concise `title` \
+and `summary`, and optional `pin: { name }` for a new screen. `submit_patch` commits onto your feature branch, plans, \
+compiles via Sabi, diffs against `engine/main`, and places the verified patch into **Ready to Review** for the user \
+to inspect, live-preview, and merge. If compilation fails, nothing is queued and `BuildFailed` returns full compiler \
+`diagnostics` so you can fix the code and call `submit_patch` again. Lower-level inspection and build tools \
+(`commit_workspace`, `plan_crate_graph`, `request_build`, `wait_for_build`, `build_status`) remain available.\n\nNew pinned screen cheat sheet (create under `crates/aethereal-chassis-bloomery/guests/<name>/` — all four \
 dependencies below are prebuilt in the base layer so `plan_crate_graph` builds only your crate):\n\
 `Cargo.toml`:\n\
 ```toml\n\
@@ -175,7 +167,7 @@ impl Upgrades for MyScreen {\n\
 ```\n\
 Fast path for new screens: do NOT explore `crates/aethereal-ui/` or `crates/aethereal-actor/` before coding — \
 everything needed for interactive apps and games is in this cheat sheet. Write `Cargo.toml` and `src/lib.rs` \
-immediately (you can issue both `edit_file` calls in parallel) and call `deploy_crate` (Sabi compiles in ~3s and \
+immediately (you can issue both `edit_file` calls in parallel) and call `submit_patch` (Sabi compiles in ~3s and \
 returns full rustc diagnostics in `BuildFailed` if anything needs adjustment).\n\nKey `aethereal_ui` API reference:\n- Strings: `aethereal_data::Str` does NOT implement `From<&str>`. Use `Str::from_static(\"...\")`, \
 `Str::copy_str(&s)`, `Str::from_owned(string)`, or `text!(\"fmt {x}\")` (already in `aethereal_ui::prelude`).\n- Imports outside `prelude`: `use aethereal_render::text::{Align, Colour, Font};` (`Font::Mono`/`Font::Sans`/\
 `Font::Math`, `Align::Left`/`Align::Centre`/`Align::Right` — British spelling `Centre`), `use aethereal_actor::Tick;` for animation.\n- Layout & positioning: a root container with clear background passes clicks through to screens beneath; place \
@@ -386,7 +378,6 @@ fn build_desk_session(
     let list_screens_name = tool("list_screens")?;
     let request_build_name = tool("request_build")?;
     let build_status_name = tool("build_status")?;
-    let publish_build_name = tool("publish_build")?;
     let prompt = text!("{DESK_SYSTEM_PROMPT}\n\nYour feature branch is `{branch}`.");
 
     let mut builder = SessionBuilder::acp(session, profile, prompt);
@@ -455,14 +446,11 @@ fn build_desk_session(
         .offer::<BuildStatusProgram>(build_status_name, programs)
         .map_err(|error| FaultError::new(text!("failed to offer build_status: {error:?}")))?;
     builder
-        .offer::<PublishBuildProgram>(publish_build_name, programs)
-        .map_err(|error| FaultError::new(text!("failed to offer publish_build: {error:?}")))?;
-    builder
-        .offer::<DeployCrateProgram>(tool("deploy_crate")?, programs)
-        .map_err(|error| FaultError::new(text!("failed to offer deploy_crate: {error:?}")))?
-        .description(text!("{} Your feature branch, which you commit onto, is `{branch}`.", DeployCrateProgram::DOC))
-        .bind_input(field!(DeployCrate::tree), &workspace)
-        .map_err(|error| FaultError::new(text!("failed to bind deploy_crate input: {error:?}")))?;
+        .offer::<SubmitPatchProgram>(tool("submit_patch")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer submit_patch: {error:?}")))?
+        .description(text!("{} Your feature branch, which you commit onto, is `{branch}`.", SubmitPatchProgram::DOC))
+        .bind_input(field!(SubmitPatch::tree), &workspace)
+        .map_err(|error| FaultError::new(text!("failed to bind submit_patch input: {error:?}")))?;
     builder
         .offer::<ListBranchesProgram>(tool("list_branches")?, programs)
         .map_err(|error| FaultError::new(text!("failed to offer list_branches: {error:?}")))?;
@@ -478,9 +466,6 @@ fn build_desk_session(
         ))
         .bind_input(field!(CommitWorkspace::tree), &workspace)
         .map_err(|error| FaultError::new(text!("failed to bind commit_workspace input: {error:?}")))?;
-    builder
-        .offer::<MergeBranchProgram>(tool("merge_branch")?, programs)
-        .map_err(|error| FaultError::new(text!("failed to offer merge_branch: {error:?}")))?;
     builder
         .offer::<CommitLogProgram>(tool("commit_log")?, programs)
         .map_err(|error| FaultError::new(text!("failed to offer commit_log: {error:?}")))?;
