@@ -88,8 +88,6 @@ pub struct QueuedPatch {
     pub merge_status: MergeStatus,
     pub previewing: bool,
     pub diff_lines: Vec<Str>,
-    pub sabi_cost: Str,
-    pub sabi_attention: Str,
 }
 
 /// Aggregated multi-stage and worker/patch queue snapshot pushed from [`StageBus`] to `Desk`.
@@ -129,7 +127,6 @@ pub enum StageBusCommand {
     SetPaused(bool),
     StepFrames(u32),
     TriggerAction { stage: Str, action: Str },
-    SeedDemoQueue,
     CancelWorker(u64),
     TogglePreviewPatch(u64),
     DiscardPatch(u64),
@@ -182,7 +179,6 @@ pub struct StageBus {
     workers: Vec<WorkerJob>,
     patches: Vec<QueuedPatch>,
     title_overrides: Vec<(Str, Str)>,
-    next_job_id: u64,
     next_blank_stage: u32,
     theme_dark: bool,
 }
@@ -257,159 +253,6 @@ impl StageBus {
         }
         self.broadcast_snapshot(turn)
     }
-
-    fn seed_demo_queue(&mut self) {
-        if !self.workers.is_empty() || !self.patches.is_empty() {
-            return;
-        }
-        let w1 = self.next_job_id;
-        self.next_job_id += 1;
-        let w2 = self.next_job_id;
-        self.next_job_id += 1;
-        let p1 = self.next_job_id;
-        self.next_job_id += 1;
-        let p2 = self.next_job_id;
-        self.next_job_id += 1;
-
-        self.workers.push(WorkerJob {
-            id: w1,
-            stage: Str::from_static("pong"),
-            intent: Str::from_static("Add multiball powerup & speed trail"),
-            phase: WorkerPhase::Compiling,
-            detail: Str::from_static("Sabi emit.wasm 1/1 · guests/pong/src/lib.rs"),
-            recent_steps: vec![
-                Str::from_static("Read guests/pong/src/lib.rs"),
-                Str::from_static("Edit guests/pong/src/lib.rs (+24 -6)"),
-                Str::from_static("Sabi emit.wasm 1/1"),
-            ],
-            stream_preview: Str::from_static("Compiling aethereal-bloomery-pong v0.1.0 (wasm32)..."),
-            elapsed_seconds: 19,
-        });
-        self.workers.push(WorkerJob {
-            id: w2,
-            stage: Str::from_static("sandbox"),
-            intent: Str::from_static("Add magnetic attractor cursor mode"),
-            phase: WorkerPhase::Editing,
-            detail: Str::from_static("edit guests/sandbox/src/lib.rs (+42 -6)"),
-            recent_steps: vec![
-                Str::from_static("Read guests/sandbox/src/lib.rs"),
-                Str::from_static("Edit guests/sandbox/src/lib.rs (+42 -6)"),
-            ],
-            stream_preview: Str::from_static("Wiring pointer attractor force vector into step()..."),
-            elapsed_seconds: 7,
-        });
-        self.patches.push(QueuedPatch {
-            id: p1,
-            stage: Str::from_static("pong"),
-            title: Str::from_static("Neon gold ball & hit flash"),
-            summary: Str::from_static(
-                "Adds warm gold ball tint and subtle paddle impact flash; verified via offscreen Frame::Texture capture.",
-            ),
-            branch: Str::from_static("branch/worker-pong-gold-ball"),
-            files_touched: Str::from_static("guests/pong/src/lib.rs (+28 -5)"),
-            merge_status: MergeStatus::Clean,
-            previewing: false,
-            sabi_cost: Str::from_static("3 steps · +1.4 KiB wasm · 1 crate"),
-            sabi_attention: Str::from_static("0 defects · 1 hotspot (salience 34) · 2 discharged by Sabi Cost"),
-            diff_lines: demo_gold_ball_diff(),
-        });
-        self.patches.push(QueuedPatch {
-            id: p2,
-            stage: Str::from_static("pong"),
-            title: Str::from_static("Adaptive AI difficulty curve"),
-            summary: Str::from_static(
-                "Scales AI tracking speed smoothly with rally count; overlaps paddle physics in guests/pong/src/lib.rs.",
-            ),
-            branch: Str::from_static("branch/worker-pong-ai-curve"),
-            files_touched: Str::from_static("2 files (+18 -5)"),
-            merge_status: MergeStatus::Overlaps,
-            previewing: false,
-            sabi_cost: Str::from_static("1 regression O(1)->O(n) · 0 allocs · StaticMir"),
-            sabi_attention: Str::from_static("1 defect (salience 84) · 1 hotspot (salience 62) · 4 callers"),
-            diff_lines: demo_ai_curve_diff(),
-        });
-    }
-}
-
-fn demo_gold_ball_diff() -> Vec<Str> {
-    [
-        "--- a/guests/pong/src/lib.rs",
-        "+++ b/guests/pong/src/lib.rs",
-        "@@ -44,6 +44,9 @@ const COURT_HEIGHT: f32 = 420.0;",
-        " const PADDLE_SPEED: f32 = 340.0;",
-        " const BALL_RADIUS: f32 = 7.0;",
-        "-const BALL_COLOUR: Colour = Colour::opaque(0.92, 0.94, 0.98);",
-        "+const BALL_GOLD: Colour = Colour::opaque(0.95, 0.72, 0.22);",
-        "+const HIT_FLASH_COLOUR: Colour = Colour::opaque(1.00, 0.94, 0.78);",
-        "+const HIT_FLASH_TICKS: u8 = 6;",
-        " ",
-        "@@ -188,6 +191,7 @@ pub struct Pong {",
-        "     ball_vx: f32,",
-        "     ball_vy: f32,",
-        "+    hit_flash_ticks: u8,",
-        "     rally: u32,",
-        " }",
-        " ",
-        "@@ -312,9 +316,13 @@ impl Pong {",
-        "         if hit_left || hit_right {",
-        "             self.ball_vx = -self.ball_vx * 1.04;",
-        "             self.rally = self.rally.saturating_add(1);",
-        "+            self.hit_flash_ticks = HIT_FLASH_TICKS;",
-        "         }",
-        "-        let ball_colour = BALL_COLOUR;",
-        "+        let ball_colour = if self.hit_flash_ticks > 0 {",
-        "+            self.hit_flash_ticks -= 1;",
-        "+            HIT_FLASH_COLOUR",
-        "+        } else {",
-        "+            BALL_GOLD",
-        "+        };",
-        "--- a/guests/pong/src/render.rs",
-        "+++ b/guests/pong/src/render.rs",
-        "@@ -78,5 +78,9 @@ pub fn draw_ball(ball: &BallState, draws: &mut Draws) {",
-        "     let radius = BALL_RADIUS;",
-        "-    draws.circle(ball.pos, radius, ball.colour);",
-        "+    if ball.hit_flash_ticks > 0 {",
-        "+        draws.circle(ball.pos, radius + 3.0, Colour { alpha: 0.28, ..HIT_FLASH_COLOUR });",
-        "+    }",
-        "+    draws.circle(ball.pos, radius, ball.colour);",
-        " }",
-    ]
-    .into_iter()
-    .map(Str::from_static)
-    .collect()
-}
-
-fn demo_ai_curve_diff() -> Vec<Str> {
-    [
-        "--- a/guests/pong/src/lib.rs",
-        "+++ b/guests/pong/src/lib.rs",
-        "@@ -292,11 +292,16 @@ impl Pong {",
-        "     fn step_ai(&mut self, delta_seconds: f32) {",
-        "-        let ai_speed = PADDLE_SPEED * 0.78;",
-        "+        let rally_boost = (self.rally.min(12) as f32) * 0.025;",
-        "+        let ai_speed = PADDLE_SPEED * (0.72 + rally_boost);",
-        "+        let deadzone = (10.0 - rally_boost * 18.0).max(3.5);",
-        "         let target_y = self.ball_y;",
-        "-        if (target_y - self.right_paddle_y).abs() > 8.0 {",
-        "+        if (target_y - self.right_paddle_y).abs() > deadzone {",
-        "             let dir = (target_y - self.right_paddle_y).signum();",
-        "             self.right_paddle_y += dir * ai_speed * delta_seconds;",
-        "         }",
-        "     }",
-        "--- a/guests/pong/src/ai_tuning.rs",
-        "+++ b/guests/pong/src/ai_tuning.rs",
-        "@@ -12,4 +12,11 @@ pub fn rally_profile(rally: u32) -> f32 {",
-        "-    0.78",
-        "+    let mut weight = 0.72_f32;",
-        "+    for step in 0..rally.min(12) {",
-        "+        weight += 0.025 / (1.0 + (step as f32) * 0.08);",
-        "+    }",
-        "+    weight",
-        " }",
-    ]
-    .into_iter()
-    .map(Str::from_static)
-    .collect()
 }
 
 #[actor]
@@ -426,7 +269,6 @@ impl StageBus {
             workers: Vec::new(),
             patches: Vec::new(),
             title_overrides: Vec::new(),
-            next_job_id: 1,
             next_blank_stage: 1,
             theme_dark: true,
         })
@@ -532,27 +374,31 @@ impl StageBus {
             StageBusCommand::TriggerAction { stage, action } => {
                 turn.to(&self.stages).send(&StageControl::TriggerAction { stage, action })?;
             }
-            StageBusCommand::SeedDemoQueue => {
-                self.seed_demo_queue();
-                self.broadcast_snapshot(turn)?;
-            }
             StageBusCommand::CancelWorker(id) => {
+                let before = self.workers.len();
                 self.workers.retain(|job| job.id != id);
-                self.broadcast_snapshot(turn)?;
+                if self.workers.len() != before {
+                    self.broadcast_snapshot(turn)?;
+                }
             }
             StageBusCommand::TogglePreviewPatch(id) => {
-                for patch in &mut self.patches {
-                    if patch.id == id {
-                        patch.previewing = !patch.previewing;
-                    } else {
-                        patch.previewing = false;
+                if self.patches.iter().any(|patch| patch.id == id) {
+                    for patch in &mut self.patches {
+                        if patch.id == id {
+                            patch.previewing = !patch.previewing;
+                        } else {
+                            patch.previewing = false;
+                        }
                     }
+                    self.broadcast_snapshot(turn)?;
                 }
-                self.broadcast_snapshot(turn)?;
             }
             StageBusCommand::DiscardPatch(id) | StageBusCommand::CompletePatch(id) => {
+                let before = self.patches.len();
                 self.patches.retain(|patch| patch.id != id);
-                self.broadcast_snapshot(turn)?;
+                if self.patches.len() != before {
+                    self.broadcast_snapshot(turn)?;
+                }
             }
             StageBusCommand::SetThemeDark(dark) => {
                 self.theme_dark = dark;

@@ -86,8 +86,7 @@ impl EffortLevel {
     }
 }
 
-/// Active Stage Well lens: the live game (default), a full-width patch Code Review (`Diff | Live Preview`),
-/// or an ephemeral project-attached Demo / Tool lens.
+/// Active Stage Well lens: the live game (default) or a full-width patch Code Review (`Diff | Live Preview`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
 #[kind(name = "bloomery.desk.stage_lens")]
 pub enum StageLens {
@@ -96,26 +95,6 @@ pub enum StageLens {
     Game,
     /// Full-width Stage Well Code Review for `patch_id`, toggled between `Diff` (`false`) and `Live Preview` (`true`).
     Review { patch_id: u64, live_preview: bool },
-    /// Temporary project-attached interactive demo / tuner lens sharing Main's conversation.
-    Demo { id: u64 },
-}
-
-/// One temporary demonstration or interactive tool lens attached to a specific project stage.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.desk.ephemeral_demo_lens")]
-pub struct EphemeralDemoLens {
-    pub id: u64,
-    pub stage: Str,
-    pub title: Str,
-    pub subtitle: Str,
-    pub param_a_label: Str,
-    pub param_a_value: i32,
-    pub param_a_min: i32,
-    pub param_a_max: i32,
-    pub param_b_label: Str,
-    pub param_b_value: i32,
-    pub param_b_min: i32,
-    pub param_b_max: i32,
 }
 
 /// Active content tab inside the generalized right-side Studio Drawer (`:desk/queue_drawer:`).
@@ -125,7 +104,7 @@ pub enum DrawerTab {
     /// Background workers & queued patches.
     #[default]
     Queue,
-    /// Inline patch review with Sabi cost/attention metrics and unified diff.
+    /// Inline patch review with summary and unified diff.
     Review,
     /// Live workspace source tree & file viewer.
     Files,
@@ -159,14 +138,6 @@ pub struct DiffLineItem {
     pub gutter: Str,
     pub text: Str,
     pub kind: DiffLineKind,
-}
-
-/// View projection for one ephemeral demo lens tab inside the contextual 32px Lens Strip.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DemoLensTabItem {
-    pub id: u64,
-    pub label: Str,
-    pub active: bool,
 }
 
 /// View projection for one selectable stage row inside the compact auto-sized Stage Selector dropdown.
@@ -497,60 +468,6 @@ pub fn recording_chip_preview(seq: &RecordedSequence) -> (Str, Str) {
     let title = text!("Recording #{} · {}", seq.id, seq.stage);
     let detail = text!("{count} frames · T:{first_tick}..T:{last_tick} · {max_strokes} strokes, {max_pins} pins");
     (title, detail)
-}
-
-/// Builds a tailored ephemeral project demo lens for `stage_id` without creating a separate project stage.
-pub fn build_demo_lens(id: u64, stage_id: &str, stage_title: &str) -> EphemeralDemoLens {
-    match stage_id {
-        "pong" => EphemeralDemoLens {
-            id,
-            stage: Str::from_static("pong"),
-            title: Str::from_static("Ball Trail & Bounce Tuner"),
-            subtitle: Str::from_static(
-                "Ephemeral project lens attached to Pong — tune feel live, then apply parameters through Main.",
-            ),
-            param_a_label: Str::from_static("Trail Length (frames)"),
-            param_a_value: 8,
-            param_a_min: 2,
-            param_a_max: 24,
-            param_b_label: Str::from_static("Paddle Spin Boost (%)"),
-            param_b_value: 14,
-            param_b_min: 0,
-            param_b_max: 40,
-        },
-        "sandbox" => EphemeralDemoLens {
-            id,
-            stage: Str::from_static("sandbox"),
-            title: Str::from_static("Gravity Curve Preview"),
-            subtitle: Str::from_static(
-                "Ephemeral project lens attached to Particle Sandbox — test gravity & burst presets before applying.",
-            ),
-            param_a_label: Str::from_static("Gravity Scale (%)"),
-            param_a_value: 100,
-            param_a_min: 10,
-            param_a_max: 220,
-            param_b_label: Str::from_static("Burst Count"),
-            param_b_value: 16,
-            param_b_min: 4,
-            param_b_max: 48,
-        },
-        other => EphemeralDemoLens {
-            id,
-            stage: Str::copy_str(other),
-            title: Str::from_static("Interactive Tool Preview"),
-            subtitle: text!(
-                "Ephemeral project lens attached to {stage_title} — shares Main's conversation without creating a separate stage."
-            ),
-            param_a_label: Str::from_static("Preview Scale (%)"),
-            param_a_value: 100,
-            param_a_min: 50,
-            param_a_max: 200,
-            param_b_label: Str::from_static("Simulation Tempo (%)"),
-            param_b_value: 100,
-            param_b_min: 25,
-            param_b_max: 200,
-        },
-    }
 }
 
 /// Concise worker lifecycle phase label.

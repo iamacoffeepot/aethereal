@@ -100,17 +100,6 @@ aethereal_ui::style! {
         background: chrome(theme).header_rim,
         shrink: 0.0,
     }
-    /// Flat borderless `+` icon button beside flush tabs to open or create an ephemeral stage lens.
-    pub lens_add_btn {
-        width: Length::Pixels(26.0),
-        height: Length::Pixels(26.0),
-        margin: Edges { left: Length::Pixels(4.0), right: Length::Pixels(0.0), top: Length::Pixels(2.0), bottom: Length::Pixels(2.0) },
-        radius: 5.0,
-        background: Colour::CLEAR,
-        align_items: Alignment::Center,
-        justify_content: Distribute::Center,
-        shrink: 0.0,
-    }
     /// Clickable tab label button inside `lens_tab_body`.
     pub lens_tab_btn {
         height: Length::Pixels(26.0),
@@ -200,34 +189,12 @@ aethereal_ui::style! {
         colour: chrome(theme).ink_primary,
         text_flow: Flow::Unbroken,
     }
-    /// Restrained graphite Sabi Cost & Sabi Attention summary strip inside the Code Review surface.
-    pub review_sabi_banner(theme: WorkbenchTheme) {
-        width: Length::Share(1.0),
-        padding: pad(16.0, 16.0, 9.0, 9.0),
-        gap: gap(20.0, 0.0),
-        background: chrome(theme).sabi_banner_bg,
-        align_items: Alignment::Center,
-        shrink: 0.0,
-    }
-    /// One metric column (`SABI COST` or `SABI ATTENTION`) inside `review_sabi_banner`.
-    pub review_sabi_col {
-        gap: gap(0.0, 2.0),
-        align_items: Alignment::Start,
-        shrink: 1.0,
-    }
-    /// Micro-caption inside `review_sabi_banner`.
-    pub review_sabi_label(theme: WorkbenchTheme) {
+    /// Micro-caption inside the patch review summary card.
+    pub review_section_label(theme: WorkbenchTheme) {
         font: Font::Mono,
         font_size: 11.5,
         colour: chrome(theme).ink_muted,
         text_flow: Flow::Unbroken,
-    }
-    /// Metric value inside `review_sabi_banner`.
-    pub review_sabi_value(theme: WorkbenchTheme) {
-        font: Font::Mono,
-        font_size: 12.0,
-        colour: chrome(theme).ink_primary,
-        text_flow: Flow::Wraps,
     }
     /// Body wrapper holding the unified Rust Diff card inside the Stage Well Code Review surface.
     pub review_body_wrap {
@@ -317,54 +284,6 @@ aethereal_ui::style! {
         gap: gap(8.0, 0.0),
         background: chrome(theme).header_bg,
         align_items: Alignment::Center,
-        shrink: 0.0,
-    }
-    /// Centered interactive Ephemeral Project Demo Lens card inside the Stage Well.
-    pub demo_lens_wrap {
-        width: Length::Share(1.0),
-        grow: 1.0,
-        padding: pad(24.0, 24.0, 24.0, 24.0),
-        justify_content: Distribute::Center,
-        align_items: Alignment::Center,
-    }
-    /// Interactive Ephemeral Project Demo Lens panel (attached to the active stage without creating a separate project).
-    pub demo_lens_card(theme: WorkbenchTheme) {
-        width: Length::Pixels(500.0),
-        max_width: Length::Share(1.0),
-        radius: 12.0,
-        padding: pad(18.0, 18.0, 16.0, 16.0),
-        gap: gap(0.0, 12.0),
-        background: chrome(theme).drawer_card_bg,
-        border: Border { width: 1.0, colour: chrome(theme).card_border },
-        align_items: Alignment::Stretch,
-    }
-    /// Interactive parameter row inside an Ephemeral Demo Lens.
-    pub demo_param_row(theme: WorkbenchTheme) {
-        width: Length::Share(1.0),
-        radius: 8.0,
-        padding: pad(12.0, 10.0, 9.0, 9.0),
-        gap: gap(8.0, 0.0),
-        background: chrome(theme).xray_bg,
-        border: Border { width: 1.0, colour: chrome(theme).xray_border },
-        align_items: Alignment::Center,
-    }
-    /// Live visual meter track inside an Ephemeral Demo Lens.
-    pub demo_meter_track(theme: WorkbenchTheme) {
-        width: Length::Pixels(120.0),
-        height: Length::Pixels(7.0),
-        radius: 3.5,
-        background: chrome(theme).sidebar_bg,
-        border: Border { width: 1.0, colour: chrome(theme).btn_border },
-        align_items: Alignment::Start,
-        justify_content: Distribute::Center,
-        shrink: 0.0,
-    }
-    /// Filled progress bar inside `demo_meter_track`.
-    pub demo_meter_fill(theme: WorkbenchTheme, width_pixels: f32) {
-        width: Length::Pixels(width_pixels),
-        height: Length::Pixels(5.0),
-        radius: 2.5,
-        background: chrome(theme).accent_border,
         shrink: 0.0,
     }
 }

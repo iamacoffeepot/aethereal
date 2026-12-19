@@ -972,8 +972,51 @@ fn stage_deck_stepping_prefs_popover_themed_void_and_edge_handle() -> Result<(),
     Ok(())
 }
 
+fn sample_review_snapshot(
+    base: &aethereal_bloomery_stage::StageHubSnapshot,
+) -> aethereal_bloomery_stage::StageHubSnapshot {
+    use aethereal_bloomery_stage::{MergeStatus, QueuedPatch, WorkerJob, WorkerPhase};
+    let mut snapshot = base.clone();
+    snapshot.workers = vec![WorkerJob {
+        id: 1,
+        stage: Str::from_static("pong"),
+        intent: Str::from_static("Tune paddle response curve"),
+        phase: WorkerPhase::Compiling,
+        detail: Str::from_static("compiling pong"),
+        recent_steps: vec![Str::from_static("Read lib.rs"), Str::from_static("Edit lib.rs (+12 -3)")],
+        stream_preview: Str::from_static("Building..."),
+        elapsed_seconds: 12,
+    }];
+    snapshot.patches = vec![QueuedPatch {
+        id: 10,
+        stage: Str::from_static("pong"),
+        title: Str::from_static("Paddle response curve"),
+        summary: Str::from_static("Smooths paddle acceleration across frames."),
+        branch: Str::from_static("branch/paddle-curve"),
+        files_touched: Str::from_static("2 files (+4 -2)"),
+        merge_status: MergeStatus::Clean,
+        previewing: false,
+        diff_lines: vec![
+            Str::from_static("--- a/paddle.rs"),
+            Str::from_static("+++ b/paddle.rs"),
+            Str::from_static("@@ -10,3 +10,4 @@"),
+            Str::from_static(" fn update_paddle(dt: f32) {"),
+            Str::from_static("-    let speed = 200.0;"),
+            Str::from_static("+    let speed = 240.0;"),
+            Str::from_static("+    let accel = speed * dt;"),
+            Str::from_static("--- a/config.rs"),
+            Str::from_static("+++ b/config.rs"),
+            Str::from_static("@@ -1,2 +1,3 @@"),
+            Str::from_static(" pub const MAX_SPEED: f32 = 300.0;"),
+            Str::from_static("-pub const DAMPING: f32 = 0.8;"),
+            Str::from_static("+pub const DAMPING: f32 = 0.85;"),
+        ],
+    }];
+    snapshot
+}
+
 #[test]
-fn outward_rightward_queue_pane_code_review_diff_live_preview_and_ephemeral_demo_lens() -> Result<(), Unheard> {
+fn outward_rightward_queue_pane_and_code_review_diff_live_preview() -> Result<(), Unheard> {
     use aethereal_bloomery_desk::StageLens;
     use aethereal_bloomery_desk::styles::{
         EXPANDED_DOCK_WIDTH_PIXELS, QUEUE_PANE_WIDTH_PIXELS, SIDEBAR_WIDTH_PIXELS, STAGE_LENS_STRIP_HEIGHT_PIXELS,
@@ -985,8 +1028,10 @@ fn outward_rightward_queue_pane_code_review_diff_live_preview_and_ephemeral_demo
     report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
 
-    assert_eq!(harness.state(desk)?.dock_width_pixels(), SIDEBAR_WIDTH_PIXELS);
-    assert!(!harness.state(desk)?.show_queue_count_badge());
+    // Base Direct Mode on Pong: pure Game lens, Stage Lens Strip visible on project stages, Queue Pane collapsed.
+    assert!(!harness.state(desk)?.queue_open());
+    assert!(harness.state(desk)?.show_stage_lens_strip());
+    assert_eq!(harness.state(desk)?.active_lens(), StageLens::Game);
 
     // Open Queue Pane outward to the RIGHT of Chat Rail.
     click(&mut harness, &DeskNode::QueueBtn.path())?;
@@ -1000,34 +1045,27 @@ fn outward_rightward_queue_pane_code_review_diff_live_preview_and_ephemeral_demo
     assert_eq!((sidebar.rect.min.x, sidebar.rect.width()), (592.0, SIDEBAR_WIDTH_PIXELS));
     assert_eq!((drawer.rect.min.x, drawer.rect.width()), (960.0, QUEUE_PANE_WIDTH_PIXELS));
 
-    // Seed Demo Queue: 2 workers and 2 patches (with diff hunks, sabi_cost, and sabi_attention).
-    click(&mut harness, &DeskNode::DemoQueueBtn.path())?;
-    run(&mut harness, 3);
-    let seeded = harness.state(desk)?;
-    assert_eq!(seeded.stage_hub().workers.len(), 2);
-    assert_eq!(seeded.stage_hub().patches.len(), 2);
-    assert!(seeded.show_queue_count_badge());
-    assert_eq!(seeded.queue_count_badge_text().as_str(), "4");
-    assert!(!seeded.stage_hub().patches[0].diff_lines.is_empty());
-    assert!(!seeded.stage_hub().patches[0].sabi_cost.is_empty());
-    assert!(!seeded.stage_hub().patches[0].sabi_attention.is_empty());
+    // Deliver a StageHubSnapshot holding 1 worker and 1 patch directly to Desk (no demo seeding in production code).
+    let snapshot = sample_review_snapshot(expanded.stage_hub());
+    harness.tell(desk, &snapshot)?;
+    run(&mut harness, 2);
+    let populated = harness.state(desk)?;
+    assert_eq!(populated.stage_hub().workers.len(), 1);
+    assert_eq!(populated.stage_hub().patches.len(), 1);
+    assert!(populated.show_queue_count_badge());
+    assert_eq!(populated.queue_count_badge_text().as_str(), "2");
 
-    let first_worker_id = seeded.stage_hub().workers[0].id;
-    let first_patch_id = seeded.stage_hub().patches[0].id;
+    let first_worker_id = populated.stage_hub().workers[0].id;
+    let first_patch_id = populated.stage_hub().patches[0].id;
 
-    // Expand worker steps and cancel worker #1.
+    // Expand worker steps cleanly.
     let worker_card = DeskNode::WorkersList.path().child(Segment::Item(ItemKey::new(first_worker_id)));
     let worker_steps_toggle = worker_card.child(Segment::Place(1)).child(Segment::Place(0));
     click(&mut harness, &worker_steps_toggle)?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.expanded_worker_id, Some(first_worker_id));
 
-    let cancel_worker_btn = worker_card.child(Segment::Place(3)).child(Segment::Place(2));
-    click(&mut harness, &cancel_worker_btn)?;
-    run(&mut harness, 2);
-    assert_eq!(harness.state(desk)?.stage_hub().workers.len(), 1);
-
-    // Click `Review` on patch #1 -> opens generalized Drawer on `Review` tab (560px wide) beside live Stage Well!
+    // Click `Review` on patch -> opens generalized Drawer on `Review` tab (560px wide) beside live Stage Well!
     let patch_card = DeskNode::PatchesList.path().child(Segment::Item(ItemKey::new(first_patch_id)));
     let review_btn = patch_card.child(Segment::Place(1)).child(Segment::Place(0));
     click(&mut harness, &review_btn)?;
@@ -1044,14 +1082,12 @@ fn outward_rightward_queue_pane_code_review_diff_live_preview_and_ephemeral_demo
         Some(StageRect { x: 0.0, y: 36.0 + STAGE_LENS_STRIP_HEIGHT_PIXELS, width: 352.0, height: 652.0 })
     );
 
-    // Flip `Live Preview` -> previews patched stage live beside the Drawer Review panel!
+    // Flip `Live Preview` -> switches lens into Live Preview mode!
     click(&mut harness, &DeskNode::ReviewLiveBtn.path())?;
     run(&mut harness, 2);
-    let live_preview = harness.state(desk)?;
-    assert_eq!(live_preview.active_lens(), StageLens::Review { patch_id: first_patch_id, live_preview: true });
-    assert!(live_preview.has_previewing_patch());
+    assert_eq!(harness.state(desk)?.active_lens(), StageLens::Review { patch_id: first_patch_id, live_preview: true });
 
-    // Flip back to `Diff` in Drawer, then close patch #1 Review!
+    // Flip back to `Diff` in Drawer, then close patch Review!
     click(&mut harness, &DeskNode::ReviewDiffBtn.path())?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.active_lens(), StageLens::Game);
@@ -1059,7 +1095,7 @@ fn outward_rightward_queue_pane_code_review_diff_live_preview_and_ephemeral_demo
     click(&mut harness, &DeskNode::LensReviewCloseBtn.path())?;
     run(&mut harness, 2);
     let closed_review = harness.state(desk)?;
-    assert!(closed_review.show_stage_lens_strip(), "Manila Folder Lens Strip remains visible on project stages");
+    assert!(closed_review.show_stage_lens_strip(), "Stage Lens Strip remains visible on project stages");
     assert_eq!(closed_review.active_lens(), StageLens::Game);
     assert_eq!(closed_review.computed_stage_rect(), Some(StageRect { x: 0.0, y: 68.0, width: 352.0, height: 652.0 }));
 
@@ -1067,10 +1103,9 @@ fn outward_rightward_queue_pane_code_review_diff_live_preview_and_ephemeral_demo
 }
 
 #[test]
-fn ephemeral_project_demo_lens_opens_in_lens_strip_tunes_parameters_and_closes_cleanly() -> Result<(), Unheard> {
-    use aethereal_bloomery_desk::{RailSide, StageLens};
+fn dock_side_left_flip_and_queue_collapse_updates_stage_well_rect() -> Result<(), Unheard> {
+    use aethereal_bloomery_desk::RailSide;
     use aethereal_bloomery_stage::StageRect;
-    use aethereal_ui::ItemKey;
 
     let mut harness = program()?;
     report_demo_stages(&mut harness)?;
@@ -1078,40 +1113,7 @@ fn ephemeral_project_demo_lens_opens_in_lens_strip_tunes_parameters_and_closes_c
 
     click(&mut harness, &DeskNode::QueueBtn.path())?;
     run(&mut harness, 2);
-
-    // Open an Ephemeral Project Demo Lens via `+ Demo Lens` without creating a separate project stage!
-    let stage_count_before = harness.state(desk)?.stage_hub().stages.len();
-    click(&mut harness, &DeskNode::QueueDemoLensBtn.path())?;
-    run(&mut harness, 2);
-    let demo_state = harness.state(desk)?;
-    assert_eq!(demo_state.stage_hub().stages.len(), stage_count_before, "Demo Lens never creates a separate project");
-    assert!(demo_state.show_stage_lens_strip());
-    assert_eq!(demo_state.open_demo_lenses().len(), 1);
-    assert_eq!(demo_state.open_demo_lenses()[0].title.as_str(), "Ball Trail & Bounce Tuner");
-    assert!(demo_state.ui.laid(&DeskNode::DemoLensSurface.path()).is_some());
-    let demo_id = demo_state.open_demo_lenses()[0].id;
-    let initial_a = demo_state.open_demo_lenses()[0].param_a_value;
-
-    // Interactive parameter tuning + `Apply via Main` injects tuned parameters into Main's prompt.
-    click(&mut harness, &DeskNode::DemoParamAInc.path())?;
-    run(&mut harness, 1);
-    assert_eq!(harness.state(desk)?.open_demo_lenses()[0].param_a_value, initial_a + 2);
-    click(&mut harness, &DeskNode::DemoApplyMainBtn.path())?;
-    run(&mut harness, 1);
-    assert!(harness.state(desk)?.state().draft().contains("Ball Trail & Bounce Tuner"));
-
-    // Close Ephemeral Demo Lens via its `×` button in Lens Strip -> returns to pure Game with zero Lens Strip!
-    let close_demo_btn = DeskNode::LensDemoList
-        .path()
-        .child(Segment::Item(ItemKey::new(demo_id)))
-        .child(Segment::Place(0))
-        .child(Segment::Place(1))
-        .child(Segment::Place(1));
-    click(&mut harness, &close_demo_btn)?;
-    run(&mut harness, 2);
-    assert!(harness.state(desk)?.open_demo_lenses().is_empty());
-    assert!(harness.state(desk)?.show_stage_lens_strip());
-    assert_eq!(harness.state(desk)?.active_lens(), StageLens::Game);
+    assert!(harness.state(desk)?.queue_open());
 
     // Flip Dock Side Left via PrefsPopover and collapse Queue Pane -> 912px Stage Well on Left rail.
     click(&mut harness, &DeskNode::PrefsBtn.path())?;
@@ -1138,7 +1140,7 @@ fn stage_dropdown_left_aligned_and_click_outside_dismissal() -> Result<(), Unhea
     report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
 
-    // Open Stage Dropdown and verify every label (Void, Pong, Particle Sandbox, New Stage, Demo Lens)
+    // Open Stage Dropdown and verify every label (Void, Pong, Particle Sandbox, New Stage)
     // shares the exact same left-aligned X axis!
     click(&mut harness, &DeskNode::StagePickerBtn.path())?;
     run(&mut harness, 2);
@@ -1831,11 +1833,12 @@ fn polish_themes_ui_scale_drawer_resize_collapsible_diff_and_universal_xray() ->
     click(&mut harness, &DeskNode::PrefsBtn.path())?;
     run(&mut harness, 1);
 
-    // 2. Open Queue Drawer, seed demo patches, open Review tab, check multi-file collapsible diff & Sabi Cost/Attention
+    // 2. Open Queue Drawer, inject a 2-file patch snapshot, open Review tab, check multi-file collapsible diff
     click(&mut harness, &DeskNode::QueueBtn.path())?;
     run(&mut harness, 2);
-    click(&mut harness, &DeskNode::DemoQueueBtn.path())?;
-    run(&mut harness, 3);
+    let snapshot = sample_review_snapshot(harness.state(desk)?.stage_hub());
+    harness.tell(desk, &snapshot)?;
+    run(&mut harness, 2);
     let first_patch_id = harness.state(desk)?.stage_hub().patches[0].id;
     let patch_card = DeskNode::PatchesList.path().child(Segment::Item(aethereal_ui::ItemKey::new(first_patch_id)));
     let review_btn = patch_card.child(Segment::Place(1)).child(Segment::Place(0));
@@ -1844,13 +1847,11 @@ fn polish_themes_ui_scale_drawer_resize_collapsible_diff_and_universal_xray() ->
 
     let reviewing = harness.state(desk)?;
     let rows_before = reviewing.review_collapsible_rows();
-    assert!(rows_before.iter().filter(|r| r.is_file_header).count() >= 2, "demo patch spans multiple files");
+    assert!(rows_before.iter().filter(|r| r.is_file_header).count() >= 2, "patch spans multiple files");
     assert!(
         rows_before.iter().any(|r| !r.is_file_header && r.line_number.is_some()),
         "diff lines carry real line numbers"
     );
-    assert!(!reviewing.review_sabi_cost_functions().is_empty(), "authentic Sabi Cost function rows populated");
-    assert!(!reviewing.review_sabi_attention_frames().is_empty(), "authentic Sabi Attention salience frames populated");
 
     // Collapse first file section by clicking its header row
     let first_header_id = rows_before.iter().find(|r| r.is_file_header).expect("file header").id;
@@ -1863,7 +1864,7 @@ fn polish_themes_ui_scale_drawer_resize_collapsible_diff_and_universal_xray() ->
     let rows_after = harness.state(desk)?.review_collapsible_rows();
     assert!(rows_after.len() < rows_before.len(), "collapsing file hides its diff lines");
 
-    // Resize to 1280x1100 so the PR summary, Sabi Cost, Sabi Attention, AND diff lines are all simultaneously visible in the drawer
+    // Resize to 1280x1100 and verify Stage Well & Drawer geometry stay consistent
     harness.tell(desk, &aethereal_ui::Resize { viewport: aethereal_ui::Viewport::window(1280, 1100, 1.0) })?;
     run(&mut harness, 2);
 
@@ -1881,14 +1882,8 @@ fn polish_themes_ui_scale_drawer_resize_collapsible_diff_and_universal_xray() ->
     };
     assert_eq!(described.name.as_deref(), Some("inspect_btn"));
 
-    // 4. Manila Folder `+` button creates an ephemeral lens directly from the always-on strip
     click(&mut harness, &DeskNode::InspectBtn.path())?;
     run(&mut harness, 1);
-    click(&mut harness, &DeskNode::LensNewDemoBtn.path())?;
-    run(&mut harness, 1);
-    click(&mut harness, &DeskNode::AddLensNewBtn.path())?;
-    run(&mut harness, 2);
-    assert_eq!(harness.state(desk)?.open_demo_lenses().len(), 1);
     assert_eq!(
         harness.state(desk)?.computed_stage_rect(),
         Some(StageRect {

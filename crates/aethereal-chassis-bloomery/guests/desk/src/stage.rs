@@ -1,10 +1,7 @@
-//! Active stage switcher, blank stage canvas, lens tabs, demo lenses, transport controls, and step recording for [`Desk`].
+//! Active stage switcher, blank stage canvas, lens tabs, transport controls, and step recording for [`Desk`].
 
 use crate::Desk;
-use crate::items::{
-    DemoLensTabItem, EphemeralDemoLens, RailSide, RecordedFrame, StageLens, StageMenuItem, clamp_chip_label,
-    format_activity_counts, stage_display_name,
-};
+use crate::items::{RailSide, RecordedFrame, StageLens, StageMenuItem, format_activity_counts, stage_display_name};
 use aethereal_actor::{Fault, Tick, Turn};
 use aethereal_bloomery_desk_ui::state::Visibility;
 use aethereal_bloomery_desk_ui::styles;
@@ -21,9 +18,6 @@ impl Desk {
     pub(crate) const fn add_project_menu_open(&self) -> bool {
         self.add_project_menu_open
     }
-    pub(crate) const fn add_lens_menu_open(&self) -> bool {
-        self.add_lens_menu_open
-    }
     pub(crate) fn closed_project_menu_items(&self) -> Vec<StageMenuItem> {
         let active = self.active_stage_id();
         self.stage_menu_items().into_iter().filter(|item| active != Some(item.id.as_str())).collect()
@@ -31,17 +25,8 @@ impl Desk {
     pub(crate) fn has_closed_project_menu_items(&self) -> bool {
         !self.closed_project_menu_items().is_empty()
     }
-    pub(crate) fn closed_lens_menu_items(&self) -> Vec<DemoLensTabItem> {
-        self.closed_demo_lenses
-            .iter()
-            .map(|lens| DemoLensTabItem { id: lens.id, label: text!("Demo: {}", lens.title), active: false })
-            .collect()
-    }
-    pub(crate) fn has_closed_lens_menu_items(&self) -> bool {
-        !self.closed_demo_lenses.is_empty()
-    }
     pub(crate) fn has_stage_well_overlay(&self) -> bool {
-        self.show_review_diff_surface() || self.show_demo_lens_surface()
+        self.show_review_diff_surface()
     }
     pub(crate) fn listen_stage_click(&self) -> bool {
         self.state.visibility() == Visibility::Open && !self.is_on_void() && !self.has_stage_well_overlay()
@@ -141,66 +126,6 @@ impl Desk {
     }
     pub(crate) fn is_game_lens_active(&self) -> bool {
         self.active_lens == StageLens::Game
-    }
-    pub(crate) fn active_stage_demo_lenses(&self) -> Vec<&EphemeralDemoLens> {
-        let Some(active) = self.active_stage_id() else {
-            return Vec::new();
-        };
-        self.open_demo_lenses.iter().filter(|lens| lens.stage.as_str() == active).collect()
-    }
-    pub(crate) fn demo_lens_tabs(&self) -> Vec<DemoLensTabItem> {
-        self.active_stage_demo_lenses()
-            .into_iter()
-            .map(|lens| DemoLensTabItem {
-                id: lens.id,
-                label: text!("Demo: {}", clamp_chip_label(lens.title.as_str(), 22)),
-                active: self.active_lens == StageLens::Demo { id: lens.id },
-            })
-            .collect()
-    }
-    pub(crate) fn active_demo_lens(&self) -> Option<&EphemeralDemoLens> {
-        let StageLens::Demo { id } = self.active_lens else {
-            return None;
-        };
-        let active = self.active_stage_id()?;
-        self.open_demo_lenses.iter().find(|lens| lens.id == id && lens.stage.as_str() == active)
-    }
-    pub(crate) fn show_demo_lens_surface(&self) -> bool {
-        !self.is_on_void() && self.active_demo_lens().is_some()
-    }
-    pub(crate) fn demo_lens_title(&self) -> String {
-        self.active_demo_lens().map_or_else(String::new, |lens| String::from(lens.title.as_str()))
-    }
-    pub(crate) fn demo_lens_subtitle(&self) -> String {
-        self.active_demo_lens().map_or_else(String::new, |lens| String::from(lens.subtitle.as_str()))
-    }
-    pub(crate) fn demo_param_a_label(&self) -> String {
-        self.active_demo_lens().map_or_else(String::new, |lens| String::from(lens.param_a_label.as_str()))
-    }
-    pub(crate) fn demo_param_a_value_text(&self) -> String {
-        self.active_demo_lens().map_or_else(String::new, |lens| format!("{}", lens.param_a_value))
-    }
-    pub(crate) fn demo_param_a_fill_pixels(&self) -> f32 {
-        self.active_demo_lens().map_or(0.0, |lens| {
-            let span = (lens.param_a_max - lens.param_a_min).max(1);
-            #[allow(clippy::cast_precision_loss)]
-            let ratio = ((lens.param_a_value - lens.param_a_min) as f32 / span as f32).clamp(0.0, 1.0);
-            (ratio * 116.0).max(4.0)
-        })
-    }
-    pub(crate) fn demo_param_b_label(&self) -> String {
-        self.active_demo_lens().map_or_else(String::new, |lens| String::from(lens.param_b_label.as_str()))
-    }
-    pub(crate) fn demo_param_b_value_text(&self) -> String {
-        self.active_demo_lens().map_or_else(String::new, |lens| format!("{}", lens.param_b_value))
-    }
-    pub(crate) fn demo_param_b_fill_pixels(&self) -> f32 {
-        self.active_demo_lens().map_or(0.0, |lens| {
-            let span = (lens.param_b_max - lens.param_b_min).max(1);
-            #[allow(clippy::cast_precision_loss)]
-            let ratio = ((lens.param_b_value - lens.param_b_min) as f32 / span as f32).clamp(0.0, 1.0);
-            (ratio * 116.0).max(4.0)
-        })
     }
     pub(crate) fn other_stage_has_activity(&self) -> bool {
         let current = self.active_stage_id();
@@ -339,15 +264,6 @@ impl Desk {
             self.set_stage_paused(true, turn)?;
         }
         Ok(())
-    }
-    pub(crate) fn adjust_active_demo_lens(&mut self, delta_a: i32, delta_b: i32) {
-        let StageLens::Demo { id } = self.active_lens else {
-            return;
-        };
-        if let Some(lens) = self.open_demo_lenses.iter_mut().find(|item| item.id == id) {
-            lens.param_a_value = (lens.param_a_value + delta_a).clamp(lens.param_a_min, lens.param_a_max);
-            lens.param_b_value = (lens.param_b_value + delta_b).clamp(lens.param_b_min, lens.param_b_max);
-        }
     }
     pub(crate) fn enqueue_animated_step(&mut self, count: u32, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Some(active) = self.stage_hub.active_stage.clone() else {

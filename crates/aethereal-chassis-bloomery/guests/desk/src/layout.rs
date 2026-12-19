@@ -230,16 +230,6 @@ impl Desk {
             (laid.rect.min.x / laid.scale.max(0.001)).clamp(10.0, max_left)
         })
     }
-    pub(crate) fn add_lens_dropdown_left_pixels(&self) -> f32 {
-        self.ui.laid(&DeskNode::LensNewDemoBtn.path()).map_or(120.0, |laid| {
-            let max_left = (self.viewport_width_pixels() - 250.0).max(10.0);
-            (laid.rect.min.x / laid.scale.max(0.001)).clamp(10.0, max_left)
-        })
-    }
-    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
-    pub(crate) fn add_lens_dropdown_top_pixels(&self) -> f32 {
-        styles::TITLEBAR_HEIGHT_PIXELS + styles::STAGE_LENS_STRIP_HEIGHT_PIXELS + 4.0
-    }
     pub(crate) fn handle_void_drawer_drag(&mut self, rest: &str) {
         if rest == "reset" {
             self.void_drawer_pos = None;
@@ -629,7 +619,6 @@ impl Desk {
         self.prefs_menu_open = false;
         self.effort_menu_open = false;
         self.add_project_menu_open = false;
-        self.add_lens_menu_open = false;
     }
     pub(crate) fn handle_grip_event(&mut self, rest: &str) {
         if rest == "reset" {

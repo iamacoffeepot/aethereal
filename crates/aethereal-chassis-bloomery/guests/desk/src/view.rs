@@ -16,41 +16,39 @@ use super::styles::{
     attach_text, blank_stage_canvas, blank_stage_hint_pill, blank_stage_hint_text, brush_preload, bubble_meta,
     card_halo, card_rim, chat_row, chat_scroll, chat_zone, chip_glyph_slot, compact_glyph_slot, composer_bar,
     composer_card, composer_config_cluster, composer_dock, composer_dock_inner, composer_markup_row,
-    composer_rec_dot_btn, composer_step_btn, composer_transport_row, composer_utility_bar, demo_lens_card,
-    demo_lens_wrap, demo_meter_fill, demo_meter_track, demo_param_row, drawer_sep, drawer_tab_btn, drawer_tab_strip,
-    drawer_tab_text, drawer_tool_style, dropdown_action_btn, dropdown_caption, dropdown_item_row,
+    composer_rec_dot_btn, composer_step_btn, composer_transport_row, composer_utility_bar, drawer_sep, drawer_tab_btn,
+    drawer_tab_strip, drawer_tab_text, drawer_tool_style, dropdown_action_btn, dropdown_caption, dropdown_item_row,
     dropdown_leading_slot, dropdown_list, dropdown_scroll_list, dropdown_stage_btn, dropdown_stage_inner,
     dropdown_stage_meta, dropdown_stage_title, edge_handle_btn, edge_handle_content, edge_handle_dock, effort_chip_btn,
     effort_chip_text, effort_option_btn, effort_popover_panel, empty_state_body, empty_state_card, empty_state_hint,
     empty_state_title, empty_state_wrap, field, file_breadcrumb_row, file_breadcrumb_text, file_code_card,
     file_code_gutter, file_code_line, file_code_text, file_entry_btn, file_entry_name, file_entry_row, file_kind_badge,
     file_markdown_card, file_nav_btn, file_reload_btn, glyph_slot, grip_slot, header_chip_btn, header_icon_btn,
-    hero_blossom, horizontal_rim, input_well, lens_add_btn, lens_mode_btn, lens_mode_cluster, lens_mode_text,
-    lens_tab_body, lens_tab_btn, lens_tab_close_btn, lens_tab_divider, lens_tab_shell, lens_tab_text, lens_tab_top_bar,
-    lens_tabs_row, markup_chip, markup_chip_label, markup_chip_remove_btn, markup_chips_row, md_body, md_bubble_body,
-    md_label, md_preview, md_preview_scroll, md_style, merge_status_dot, mini_blossom, msg_bubble, note_text,
-    paint_drawer, placeholder, prefs_option_btn, prefs_option_row, prefs_option_text, prefs_popover_panel,
-    preview_banner, preview_banner_text, preview_stop_btn, preview_stop_text, prompt_input, queue_action_btn,
-    queue_action_text, queue_badge_text, queue_card, queue_card_actions_row, queue_card_title, queue_card_top_row,
-    queue_danger_btn, queue_danger_text, queue_empty_text, queue_expand_btn, queue_list, queue_pane_body,
-    queue_pane_header, queue_pane_scroll, queue_pane_shell, queue_section_label, queue_section_row, queue_status_label,
-    queued_message_body, queued_message_index, queued_message_remove_btn, queued_message_row, queued_messages_caption,
+    hero_blossom, horizontal_rim, input_well, lens_mode_btn, lens_mode_cluster, lens_mode_text, lens_tab_body,
+    lens_tab_btn, lens_tab_close_btn, lens_tab_divider, lens_tab_shell, lens_tab_text, lens_tab_top_bar, markup_chip,
+    markup_chip_label, markup_chip_remove_btn, markup_chips_row, md_body, md_bubble_body, md_label, md_preview,
+    md_preview_scroll, md_style, merge_status_dot, mini_blossom, msg_bubble, note_text, paint_drawer, placeholder,
+    prefs_option_btn, prefs_option_row, prefs_option_text, prefs_popover_panel, preview_banner, preview_banner_text,
+    preview_stop_btn, preview_stop_text, prompt_input, queue_action_btn, queue_action_text, queue_badge_text,
+    queue_card, queue_card_actions_row, queue_card_title, queue_card_top_row, queue_danger_btn, queue_danger_text,
+    queue_empty_text, queue_expand_btn, queue_list, queue_pane_body, queue_pane_header, queue_pane_scroll,
+    queue_pane_shell, queue_section_label, queue_section_row, queue_status_label, queued_message_body,
+    queued_message_index, queued_message_remove_btn, queued_message_row, queued_messages_caption,
     queued_messages_thread, queued_send_btn, rail_chrome_cluster, rail_or_void_body, rail_or_void_shell,
-    rail_resize_handle, remove_x_text, review_body_wrap, review_diff_card, review_diff_gutter, review_diff_header,
-    review_diff_line, review_diff_scroll, review_diff_text, review_file_header_btn, review_file_header_text,
-    review_footer, review_header, review_md_card, review_sabi_banner, review_sabi_col, review_sabi_label,
-    review_sabi_value, review_title, review_top_bar, sabi_badge, sabi_badge_text, sabi_fn_row, sabi_frame_card,
-    sabi_section_card, spacer, stage_dropdown_panel, stage_lens_strip, stage_lens_strip_row, stage_picker_btn,
-    stage_picker_row, stage_picker_text, stage_tag, stage_tag_text, stage_well_overlay, stamp_layer, stamp_slot,
-    status_dot, stop_square_icon, studio_titlebar_row, studio_titlebar_shell, submit_style, swatch_btn,
-    thinking_blossom, thinking_bubble, thinking_dot, thinking_dots, thinking_row, thinking_text, time_label, tip_box,
-    tip_detail, tip_text, titlebar_brand_btn, titlebar_drag_slot, titlebar_left_cluster, titlebar_sep,
-    titlebar_status_pill, titlebar_status_text, titlebar_win_cluster, tool_chevron, tool_dot, tool_group, tool_header,
-    tool_header_row, tool_header_text, tool_list, tool_name, tool_row, tool_row_slot, tool_style, tool_tip, tool_word,
-    transport_btn, transport_icon_btn, transport_text, void_drawer_grip, void_hero_blossom, well_body, whole,
-    win_corner_cap, win_ctrl_btn, win_edge_horiz, win_edge_vert, win_perimeter_cap_row, win_perimeter_mid_row,
-    worker_elapsed_text, worker_phase_dot, worker_stream_box, worker_stream_text, workspace_body, workspace_frame,
-    xray_body, xray_box, xray_headline, xray_mono,
+    rail_resize_handle, remove_x_text, review_badge, review_badge_text, review_body_wrap, review_diff_card,
+    review_diff_gutter, review_diff_header, review_diff_line, review_diff_scroll, review_diff_text,
+    review_file_header_btn, review_file_header_text, review_footer, review_header, review_md_card,
+    review_section_label, review_title, review_top_bar, spacer, stage_dropdown_panel, stage_lens_strip,
+    stage_lens_strip_row, stage_picker_btn, stage_picker_row, stage_picker_text, stage_tag, stage_tag_text,
+    stage_well_overlay, stamp_layer, stamp_slot, status_dot, stop_square_icon, studio_titlebar_row,
+    studio_titlebar_shell, submit_style, swatch_btn, thinking_blossom, thinking_bubble, thinking_dot, thinking_dots,
+    thinking_row, thinking_text, time_label, tip_box, tip_detail, tip_text, titlebar_brand_btn, titlebar_drag_slot,
+    titlebar_left_cluster, titlebar_sep, titlebar_status_pill, titlebar_status_text, titlebar_win_cluster,
+    tool_chevron, tool_dot, tool_group, tool_header, tool_header_row, tool_header_text, tool_list, tool_name, tool_row,
+    tool_row_slot, tool_style, tool_tip, tool_word, transport_icon_btn, transport_text, void_drawer_grip,
+    void_hero_blossom, well_body, whole, win_corner_cap, win_ctrl_btn, win_edge_horiz, win_edge_vert,
+    win_perimeter_cap_row, win_perimeter_mid_row, worker_elapsed_text, worker_phase_dot, worker_stream_box,
+    worker_stream_text, workspace_body, workspace_frame, xray_body, xray_box, xray_headline, xray_mono,
 };
 use super::{__DeskEventArgs, Desk, Visibility};
 use aethereal_lattice::icons::Icon;
@@ -325,46 +323,6 @@ aethereal_ui::view! { Desk, ui,
                         }
                     }
                     Column { show: self.has_open_review_tab(), style: lens_tab_divider(self.theme) }
-                    Row {
-                        name: lens_demo_list,
-                        style: lens_tabs_row,
-                        items: self.demo_lens_tabs() as tab key tab.id,
-                        Row { style: lens_tabs_row,
-                            Column { style: lens_tab_shell(self.theme, tab.active),
-                                Column { style: lens_tab_top_bar(self.theme, tab.active) }
-                                Row { style: lens_tab_body,
-                                    HoverButton {
-                                        style: lens_tab_btn,
-                                        hover_bg: Colour::CLEAR,
-                                        press_bg: Colour::CLEAR,
-                                        click => self.select_demo_lens(tab.id),
-                                        Text { style: lens_tab_text(self.theme, tab.active), text: tab.label }
-                                    }
-                                    Button {
-                                        style: lens_tab_close_btn,
-                                        click => self.close_demo_lens(tab.id),
-                                        Text { style: remove_x_text(self.theme), "×" }
-                                    }
-                                }
-                            }
-                            Column { style: lens_tab_divider(self.theme) }
-                        }
-                    }
-                    Tooltip { side: Side::Below, delay: self.tip_delay(),
-                        Button {
-                            name: lens_new_demo_btn,
-                            style: lens_add_btn,
-                            click => self.toggle_add_lens_menu(),
-                            Svg { ..,
-                                style: compact_glyph_slot(self.chevron_colour()),
-                                source: self.icon(Icon::Plus),
-                                fit: PictureFit::Contain,
-                            }
-                        }
-                        Column { style: tip_box(self.theme),
-                            Text { style: tip_text(self.theme), "Open or create stage lens" }
-                        }
-                    }
                     Column { style: spacer }
                     Row { show: self.is_review_lens_active(), style: lens_mode_cluster(self.theme),
                         Button {
@@ -402,17 +360,6 @@ aethereal_ui::view! { Desk, ui,
                     Column { style: spacer }
                 }
                 Column { style: horizontal_rim(self.header_rim()) }
-                Row { style: review_sabi_banner(self.theme),
-                    Column { style: review_sabi_col,
-                        Text { style: review_sabi_label(self.theme), "SABI COST" }
-                        Text { style: review_sabi_value(self.theme), "{self.review_patch_sabi_cost()}" }
-                    }
-                    Column { style: review_sabi_col,
-                        Text { style: review_sabi_label(self.theme), "SABI ATTENTION" }
-                        Text { style: review_sabi_value(self.theme), "{self.review_patch_sabi_attention()}" }
-                    }
-                }
-                Column { style: horizontal_rim(self.deck_rim()) }
                 Column { style: review_body_wrap,
                     Column { style: review_diff_card(self.theme),
                         Row { style: review_diff_header(self.theme),
@@ -446,75 +393,6 @@ aethereal_ui::view! { Desk, ui,
                         style: queue_danger_btn(self.theme),
                         click => self.discard_open_review_patch(),
                         Text { style: queue_danger_text(self.theme), "Discard" }
-                    }
-                }
-            }
-            Column {
-                name: demo_lens_surface,
-                show: self.show_demo_lens_surface(),
-                style: stage_well_overlay(
-                    self.theme,
-                    self.stage_well_left_pixels(),
-                    self.stage_well_width_pixels(),
-                    self.stage_well_overlay_height_pixels(),
-                ),
-                Column { style: demo_lens_wrap,
-                    Column { style: demo_lens_card(self.theme),
-                        Row { style: queue_card_top_row,
-                            Column { style: stage_tag(self.theme),
-                                Text { style: stage_tag_text(self.theme), "EPHEMERAL LENS" }
-                            }
-                            Text { style: review_title(self.theme), "{self.demo_lens_title()}" }
-                        }
-                        Text { style: empty_state_body(self.theme), "{self.demo_lens_subtitle()}" }
-                        Row { style: demo_param_row(self.theme),
-                            Text { style: queue_card_title(self.theme), "{self.demo_param_a_label()}" }
-                            Column { style: demo_meter_track(self.theme),
-                                Column { style: demo_meter_fill(self.theme, self.demo_param_a_fill_pixels()) }
-                            }
-                            Text { style: queue_status_label(self.theme), "{self.demo_param_a_value_text()}" }
-                            Button {
-                                name: demo_param_a_dec,
-                                style: transport_btn(self.theme, false),
-                                click => self.dec_demo_param_a(),
-                                Text { style: transport_text(self.theme, false), "-" }
-                            }
-                            Button {
-                                name: demo_param_a_inc,
-                                style: transport_btn(self.theme, false),
-                                click => self.inc_demo_param_a(),
-                                Text { style: transport_text(self.theme, false), "+" }
-                            }
-                        }
-                        Row { style: demo_param_row(self.theme),
-                            Text { style: queue_card_title(self.theme), "{self.demo_param_b_label()}" }
-                            Column { style: demo_meter_track(self.theme),
-                                Column { style: demo_meter_fill(self.theme, self.demo_param_b_fill_pixels()) }
-                            }
-                            Text { style: queue_status_label(self.theme), "{self.demo_param_b_value_text()}" }
-                            Button {
-                                name: demo_param_b_dec,
-                                style: transport_btn(self.theme, false),
-                                click => self.dec_demo_param_b(),
-                                Text { style: transport_text(self.theme, false), "-" }
-                            }
-                            Button {
-                                name: demo_param_b_inc,
-                                style: transport_btn(self.theme, false),
-                                click => self.inc_demo_param_b(),
-                                Text { style: transport_text(self.theme, false), "+" }
-                            }
-                        }
-                        Row { style: queue_card_actions_row,
-                            Text { style: empty_state_hint(self.theme), "Attached to {self.active_stage_title()} · Close with × in Lens Strip" }
-                            Column { style: spacer }
-                            Button {
-                                name: demo_apply_main_btn,
-                                style: queue_action_btn(self.theme, true),
-                                click => self.send_demo_to_main(),
-                                Text { style: queue_action_text(self.theme, true), "Apply via Main" }
-                            }
-                        }
                     }
                 }
             }
@@ -1037,20 +915,6 @@ aethereal_ui::view! { Desk, ui,
                         Column { style: spacer }
 
                         Button {
-                            name: queue_demo_lens_btn,
-                            show: self.show_queue_demo_lens_btn(),
-                            style: queue_action_btn(self.theme, false),
-                            click => self.create_demo_lens(),
-                            Text { style: queue_action_text(self.theme, false), "+ Lens" }
-                        }
-                        Button {
-                            name: demo_queue_btn,
-                            show: self.show_demo_queue_btn(),
-                            style: queue_action_btn(self.theme, true),
-                            click => self.seed_demo_queue(),
-                            Text { style: queue_action_text(self.theme, true), "Demo" }
-                        }
-                        Button {
                             name: queue_close_btn,
                             style: queue_action_btn(self.theme, false),
                             click => self.toggle_queue_drawer(),
@@ -1189,7 +1053,7 @@ aethereal_ui::view! { Desk, ui,
                         Text {
                             show: !self.has_open_review_tab(),
                             style: queue_empty_text(self.theme),
-                            "Select Review on a queued patch to inspect Sabi cost, attention metrics, and unified diff here while keeping the live stage visible."
+                            "Select Review on a queued patch to inspect its summary and unified diff here while keeping the live stage visible."
                         }
                         Column { show: self.has_open_review_tab(), style: queue_list,
                             Column { style: review_top_bar(self.theme),
@@ -1197,8 +1061,8 @@ aethereal_ui::view! { Desk, ui,
                                     Column { style: merge_status_dot(self.review_patch_clean(), self.theme) }
                                     Text { style: queue_card_title(self.theme), "{self.review_patch_title()}" }
                                     Column { style: spacer }
-                                    Column { style: sabi_badge(self.review_merge_badge_colour()),
-                                        Text { style: sabi_badge_text(self.review_merge_badge_colour()), "{self.review_merge_badge_label()}" }
+                                    Column { style: review_badge(self.review_merge_badge_colour()),
+                                        Text { style: review_badge_text(self.review_merge_badge_colour()), "{self.review_merge_badge_label()}" }
                                     }
                                 }
                                 Text { style: xray_mono(self.theme), "{self.review_patch_branch()}" }
@@ -1231,45 +1095,13 @@ aethereal_ui::view! { Desk, ui,
                                 }
                             }
                             Column { style: review_md_card(self.theme),
-                                Text { style: review_sabi_label(self.theme), "SUMMARY" }
+                                Text { style: review_section_label(self.theme), "SUMMARY" }
                                 Column { style: md_bubble_body,
                                     Markdown {
                                         blocks: self.review_markdown_blocks(),
                                         prose: self.prose_style(),
                                         images: self.empty_images(),
                                         link => self.link_clicked(),
-                                    }
-                                }
-                            }
-                            Column { style: sabi_section_card(self.theme),
-                                Text { style: review_sabi_label(self.theme), "SABI COST · ASYMPTOTIC & ALLOCS" }
-                                Text { style: xray_mono(self.theme), "{self.review_sabi_cost_headline()}" }
-
-                                Column { style: queue_list, items: self.review_sabi_cost_functions() as frow key frow.index,
-                                    Row { style: sabi_fn_row(self.theme, frow.regressed),
-                                        Text { style: xray_mono(self.theme), text: frow.fn_name }
-                                        Column { style: spacer }
-                                        Text { style: review_sabi_value(self.theme), text: frow.complexity_delta }
-                                        Text { style: xray_mono(self.theme), text: frow.alloc_summary }
-                                        Text { style: queue_status_label(self.theme), text: frow.proof_method }
-                                    }
-                                }
-                            }
-                            Column { style: sabi_section_card(self.theme),
-                                Text { style: review_sabi_label(self.theme), "SABI ATTENTION · SALIENCE TRIAGE" }
-                                Text { style: xray_mono(self.theme), "{self.review_sabi_attention_headline()}" }
-                                Column { style: queue_list, items: self.review_sabi_attention_frames() as frame key frame.index,
-                                    Column { style: sabi_frame_card(self.theme, frame.is_defect),
-                                        Row { style: queue_card_top_row,
-                                            Column { style: sabi_badge(self.review_frame_badge_colour(frame.is_defect)),
-                                                Text { style: sabi_badge_text(self.review_frame_badge_colour(frame.is_defect)), "{frame.role_label} · {frame.salience}" }
-                                            }
-                                            Column { style: spacer }
-                                            Text { style: queue_status_label(self.theme), text: frame.obligation_label }
-                                        }
-                                        Text { style: queue_card_title(self.theme), text: frame.title }
-                                        Text { style: xray_mono(self.theme), text: frame.region }
-                                        Text { style: xray_body(self.theme), text: frame.detail }
                                     }
                                 }
                             }
@@ -1490,24 +1322,6 @@ aethereal_ui::view! { Desk, ui,
                         Text { style: dropdown_stage_title(self.theme, false), "New Stage" }
                     }
                 }
-                Button {
-                    name: new_demo_lens_btn,
-                    show: !self.is_on_void(),
-                    style: dropdown_action_btn(self.theme),
-                    click => self.create_demo_lens(),
-                    Row { style: dropdown_stage_inner,
-                        Column { style: dropdown_leading_slot,
-                            Svg { ..,
-                                style: compact_glyph_slot(self.chevron_colour()),
-                                source: self.icon(Icon::Plus),
-                                fit: PictureFit::Contain,
-                            }
-                        }
-                        Text { style: dropdown_stage_title(self.theme, false), "Demo Lens" }
-                        Column { style: spacer }
-                        Text { style: dropdown_stage_meta(self.theme), "Temp" }
-                    }
-                }
             }
             Column {
                 name: prefs_popover,
@@ -1645,40 +1459,6 @@ aethereal_ui::view! { Desk, ui,
                     click => self.create_blank_stage(),
                     Row { style: dropdown_stage_inner,
                         Text { style: dropdown_stage_title(self.theme, false), "+ New Blank Stage" }
-                    }
-                }
-            }
-            Column {
-                name: add_lens_dropdown,
-                show: self.add_lens_menu_open(),
-                style: stage_dropdown_panel(
-                    self.theme,
-                    self.add_lens_dropdown_left_pixels(),
-                    self.add_lens_dropdown_top_pixels(),
-                ),
-                Text { style: dropdown_caption(self.theme), "OPEN LENS" }
-                Scroll { ..,
-                    show: self.has_closed_lens_menu_items(),
-                    style: dropdown_scroll_list,
-                    Column {
-                        style: dropdown_list,
-                        items: self.closed_lens_menu_items() as item key item.id,
-                        Button {
-                            style: dropdown_stage_btn(self.theme, false),
-                            click => self.reopen_demo_lens(item.id),
-                            Row { style: dropdown_stage_inner,
-                                Text { style: dropdown_stage_title(self.theme, false), text: item.label }
-                            }
-                        }
-                    }
-                }
-                Column { show: self.has_closed_lens_menu_items(), style: horizontal_rim(self.header_rim()) }
-                Button {
-                    name: add_lens_new_btn,
-                    style: dropdown_stage_btn(self.theme, false),
-                    click => self.create_demo_lens(),
-                    Row { style: dropdown_stage_inner,
-                        Text { style: dropdown_stage_title(self.theme, false), "+ New Demo Lens" }
                     }
                 }
             }
