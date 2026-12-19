@@ -82,7 +82,6 @@ impl Reading<'_> {
             step: 0,
             depth: context.depth,
             to: me.id,
-            to_kind: sitting.kind,
             from: me.id,
             item: TurnItem::Closing,
             root: context.root,

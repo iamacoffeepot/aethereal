@@ -2,10 +2,10 @@
 
 use super::logs::spoken_name;
 use crate::{Call, Called, Tool, ToolSheet, ToolSpec, Tooling};
-use crate::{ReadRecentStalls, RecentStallsReport, StallEntry, StallTurnEntry};
+use crate::{DEFAULT_STALLS, ReadRecentStalls, RecentStallsReport, StallEntry, StallHopEntry, StallTurnEntry};
 use aethereal_actor::{
-    ActorRef, Anywhere, Fault, MOST_STALLS, ProtocolRef, RecentStalls, StallReport, StallSnapshot, StallTurn, Turn,
-    actor,
+    ActorRef, Anywhere, Fault, MOST_STALLS, ProtocolRef, RecentStalls, StallHop, StallReport, StallSnapshot, StallTurn,
+    Turn, actor,
 };
 use aethereal_data::{Budget, Plain, from_bytes, text, to_bytes};
 
@@ -22,15 +22,31 @@ impl StallTurnEntry {
             step: turn.step,
             depth: turn.depth,
             actor: spoken_name(&turn.actor),
-            actor_kind: turn.actor_kind,
             from: spoken_name(&turn.from),
             mail_kind: turn.mail_kind,
             payload_bytes: turn.payload_bytes,
             duration_nanos: turn.duration_nanos,
             sent_count: turn.sent_count,
             fused: turn.fused,
-            root_sender: spoken_name(&turn.root_sender),
-            root_count: turn.root_count,
+        }
+    }
+}
+
+impl StallHopEntry {
+    /// `hop` as the agent reads it.
+    fn of(hop: StallHop) -> Self {
+        Self {
+            step: hop.step,
+            depth: hop.depth,
+            actor: spoken_name(&hop.actor),
+            from: spoken_name(&hop.from),
+            mail_kind: hop.mail_kind,
+            count: hop.count,
+            total_nanos: hop.total_nanos,
+            max_nanos: hop.max_nanos,
+            payload_bytes: hop.payload_bytes,
+            sent_count: hop.sent_count,
+            fused: hop.fused,
         }
     }
 }
@@ -43,8 +59,10 @@ impl StallEntry {
             time_millis: snapshot.time_nanos / NANOS_PER_MILLIS,
             step_millis: snapshot.step_nanos / NANOS_PER_MILLIS,
             step_nanos: snapshot.step_nanos,
+            root_sender: spoken_name(&snapshot.root_sender),
+            root_count: snapshot.root_count,
             hot_turn: StallTurnEntry::of(snapshot.hot_turn),
-            causal_chain: snapshot.causal_chain.into_iter().map(StallTurnEntry::of).collect(),
+            causal_chain: snapshot.causal_chain.into_iter().map(StallHopEntry::of).collect(),
             chain_omitted: snapshot.chain_omitted,
             other_hot_turns: snapshot.other_hot_turns.into_iter().map(StallTurnEntry::of).collect(),
             background_turns: snapshot.background_turns,
@@ -80,7 +98,7 @@ impl RecentStallsReport {
 #[kind(name = "aether.tools.recent_stalls_tool_config")]
 pub struct RecentStallsToolConfig;
 
-/// The tool `recent_stalls`: answers frozen stall snapshots and causal mail chains recorded by the engine.
+/// The tool `recent_stalls`: answers frozen stall snapshots and grouped causal mail chains recorded by the engine.
 #[derive(Debug, Plain)]
 #[kind(name = "aether.tools.recent_stalls_tool")]
 pub struct RecentStallsTool;
@@ -102,7 +120,8 @@ impl RecentStallsTool {
         let RecentStalls::Read(report) = turn.recent_stalls() else {
             return Ok(Called::Refused(text!("`{}` runs where no engine's stalls are read", ReadRecentStalls::NAME)));
         };
-        let most = read.most.map_or(MOST_STALLS, |most| usize::try_from(most).unwrap_or(usize::MAX));
+        let most =
+            read.most.map_or(DEFAULT_STALLS, |most| usize::try_from(most).unwrap_or(MOST_STALLS).min(MOST_STALLS));
         let min_nanos = u64::from(read.min_millis.unwrap_or(0)).saturating_mul(NANOS_PER_MILLIS);
         let answer = RecentStallsReport::of(report, most, min_nanos);
 
@@ -149,8 +168,8 @@ mod tests {
 
     #[test]
     fn the_description_names_the_most_the_engine_keeps() {
-        let most = text!("({MOST_STALLS} when left out, and never more)");
+        let bounds = text!("({DEFAULT_STALLS} when left out, and never more than {MOST_STALLS})");
 
-        assert!(ReadRecentStalls::DOC.contains(most.as_str()), "{}", ReadRecentStalls::DOC);
+        assert!(ReadRecentStalls::DOC.contains(bounds.as_str()), "{}", ReadRecentStalls::DOC);
     }
 }

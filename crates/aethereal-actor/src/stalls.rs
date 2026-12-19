@@ -7,11 +7,11 @@ use alloc::vec::Vec;
 /// How many recent stalled steps the engine keeps frozen at once.
 pub const MOST_STALLS: usize = 8;
 
-/// How many turns of a stall's causal chain the engine keeps in one snapshot.
-pub const MOST_STALL_CHAIN: usize = 32;
+/// How many grouped causal-chain hops the engine keeps in one stall snapshot.
+pub const MOST_STALL_CHAIN: usize = 16;
 
 /// How many other hot turns from the same stalled step the engine names beside the slowest turn.
-pub const MOST_STALL_OTHER: usize = 8;
+pub const MOST_STALL_OTHER: usize = 4;
 
 /// Default threshold above which a turn or step freezes a causal stall snapshot: 50 milliseconds.
 pub const DEFAULT_STALL_THRESHOLD_NANOS: u64 = 50_000_000;
@@ -40,7 +40,7 @@ pub struct StallReport {
     pub stalls: Vec<StallSnapshot>,
 }
 
-/// Frozen diagnostic snapshot of one stalled step, with the causal chain that led into its slowest turn.
+/// Frozen diagnostic snapshot of one stalled step, with the grouped causal chain that led into its slowest turn.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.actor.stall_snapshot")]
 pub struct StallSnapshot {
@@ -50,11 +50,16 @@ pub struct StallSnapshot {
     pub time_nanos: u64,
     /// Sum of timed turn durations in this stalled step, in nanoseconds.
     pub step_nanos: u64,
+    /// Actor that sent the root mail of `hot_turn`'s causal chain (ADR-0012).
+    pub root_sender: ActorName,
+    /// Sender sequence count of the root mail of `hot_turn`'s causal chain (ADR-0012).
+    pub root_count: u64,
     /// The single slowest turn in this stalled step.
     pub hot_turn: StallTurn,
-    /// Turns from the flight ring sharing `hot_turn`'s causal root, ordered monotonically, at most [`MOST_STALL_CHAIN`].
-    pub causal_chain: Vec<StallTurn>,
-    /// Number of intermediate turns omitted when the causal chain exceeded [`MOST_STALL_CHAIN`].
+    /// Grouped hops from the flight ring sharing `hot_turn`'s causal root, ordered monotonically, at most
+    /// [`MOST_STALL_CHAIN`].
+    pub causal_chain: Vec<StallHop>,
+    /// Number of intermediate grouped hops omitted when the causal chain exceeded [`MOST_STALL_CHAIN`].
     pub chain_omitted: u32,
     /// Other slow turns in this same stalled step, slowest first, at most [`MOST_STALL_OTHER`].
     pub other_hot_turns: Vec<StallTurn>,
@@ -64,7 +69,7 @@ pub struct StallSnapshot {
     pub background_nanos: u64,
 }
 
-/// One recorded turn inside a frozen stall snapshot.
+/// One individual recorded turn inside a frozen stall snapshot (`hot_turn` or `other_hot_turns`).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.actor.stall_turn")]
 pub struct StallTurn {
@@ -74,8 +79,6 @@ pub struct StallTurn {
     pub depth: u32,
     /// Receiver actor that ran this turn.
     pub actor: ActorName,
-    /// Receiver actor type's kind name, or its id in hex if no longer declared.
-    pub actor_kind: Str,
     /// Sender actor (or watched actor for `ended`, or self for `closing`).
     pub from: ActorName,
     /// Mail kind name (or `"ended"`, `"closing"`, or hex id if unknown).
@@ -88,8 +91,32 @@ pub struct StallTurn {
     pub sent_count: u32,
     /// Whether this turn executed as a fused intra-step hop (ADR-0013).
     pub fused: bool,
-    /// Actor that sent the root mail of this causal chain (ADR-0012).
-    pub root_sender: ActorName,
-    /// Sender sequence count of the root mail of this causal chain (ADR-0012).
-    pub root_count: u64,
+}
+
+/// One or more same-step turns along a stall's causal chain sharing `(step, depth, actor, from, mail_kind)`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.actor.stall_hop")]
+pub struct StallHop {
+    /// Engine step number when these turns ran.
+    pub step: u64,
+    /// Depth along the causal chain (ADR-0012).
+    pub depth: u32,
+    /// Receiver actor that ran these turns.
+    pub actor: ActorName,
+    /// Sender actor (or watched actor for `ended`, or self for `closing`).
+    pub from: ActorName,
+    /// Mail kind name (or `"ended"`, `"closing"`, or hex id if unknown).
+    pub mail_kind: Str,
+    /// Number of turns collapsed into this hop.
+    pub count: u32,
+    /// Sum of measured execution durations across the collapsed turns, in nanoseconds.
+    pub total_nanos: u64,
+    /// Slowest single turn duration in this hop, in nanoseconds.
+    pub max_nanos: u64,
+    /// Largest encoded payload size in bytes among the collapsed turns.
+    pub payload_bytes: u32,
+    /// Total messages emitted across the collapsed turns.
+    pub sent_count: u32,
+    /// Whether any turn in this hop executed as a fused intra-step hop (ADR-0013).
+    pub fused: bool,
 }

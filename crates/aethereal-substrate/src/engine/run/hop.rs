@@ -122,7 +122,6 @@ impl Reading<'_> {
                 step: 0,
                 depth: hop.depth,
                 to: me.id,
-                to_kind: seat.kind,
                 from: hop.from.id,
                 item: TurnItem::Mail(hop.kind),
                 root: hop.root,

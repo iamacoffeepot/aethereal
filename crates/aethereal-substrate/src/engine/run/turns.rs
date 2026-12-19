@@ -192,7 +192,6 @@ impl Reading<'_> {
                             step: 0,
                             depth: chain.depth,
                             to: me.id,
-                            to_kind: kind,
                             from,
                             item,
                             root: chain.root,

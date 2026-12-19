@@ -49,6 +49,6 @@ pub use logs::{ActorLog, LogEntry, LogLevel, LoggedEntry, ReadLog, ReadRecent, R
 #[cfg(feature = "mail")]
 pub use mail::*;
 pub use spec::{Done, Output, ToolImage, ToolOutput, ToolReplyError, ToolSpec};
-pub use stalls::{ReadRecentStalls, RecentStallsReport, StallEntry, StallTurnEntry};
+pub use stalls::{DEFAULT_STALLS, ReadRecentStalls, RecentStallsReport, StallEntry, StallHopEntry, StallTurnEntry};
 pub use stats::{BacklogFigure, EngineFigures, GuestFigure, Meter, ProcessMemory, ReadEngineStats};
 pub use tuning::{About, ActorTuning, FieldsSet, ListTuning, Listed, TuneFields, TuningList};

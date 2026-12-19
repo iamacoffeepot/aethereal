@@ -1,17 +1,20 @@
-//! The engine's causal flight recorder tool `recent_stalls`, which reads frozen snapshots of recent slow turns and
-//! steps with their causal mail chains. What it takes and answers is plain data; the worker that serves it is the
-//! `host` feature's.
+//! The engine's causal flight recorder tool `recent_stalls`, which reads compact frozen snapshots of recent slow turns
+//! and steps with their grouped causal mail chains. What it takes and answers is plain data; the worker that serves it
+//! is the `host` feature's.
 
 use crate::ToolSpec;
 use aethereal_data::{Plain, Str};
 use alloc::vec::Vec;
+
+/// Default number of stalled steps returned when `most` is omitted.
+pub const DEFAULT_STALLS: usize = 3;
 
 /// Asks for recent stalled steps recorded by the engine's causal flight recorder, newest first.
 /// The tool reads a field left out as its fallback, which the field's doc names.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.tools.read_recent_stalls")]
 pub struct ReadRecentStalls {
-    /// The most stalled steps to return, newest first: none for 8, the most the engine keeps.
+    /// The most stalled steps to return, newest first: none for 3, and never more than 8.
     #[flag]
     pub most: Option<u32>,
     /// Only return stalled steps whose slowest turn or total step duration reached at least this many milliseconds.
@@ -35,7 +38,7 @@ pub struct RecentStallsReport {
     pub omitted: u32,
 }
 
-/// One frozen stalled step with its slowest turn, causal mail chain, and collapsed background work.
+/// One frozen stalled step with its slowest turn, grouped causal mail chain, and collapsed background work.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.tools.stall_entry")]
 pub struct StallEntry {
@@ -47,11 +50,15 @@ pub struct StallEntry {
     pub step_millis: u64,
     /// Sum of timed turn durations in this step, in nanoseconds.
     pub step_nanos: u64,
+    /// Actor path of the root sender of `hot_turn`'s causal chain (ADR-0012).
+    pub root_sender: Str,
+    /// Sender sequence count of the root mail of `hot_turn`'s causal chain (ADR-0012).
+    pub root_count: u64,
     /// The single slowest turn in this stalled step.
     pub hot_turn: StallTurnEntry,
-    /// Monotonically ordered turns sharing `hot_turn`'s causal root (ADR-0012).
-    pub causal_chain: Vec<StallTurnEntry>,
-    /// Number of intermediate turns omitted when the causal chain exceeded the snapshot limit.
+    /// Monotonically ordered grouped hops sharing `hot_turn`'s causal root (ADR-0012).
+    pub causal_chain: Vec<StallHopEntry>,
+    /// Number of intermediate grouped hops omitted when the causal chain exceeded the snapshot limit.
     pub chain_omitted: u32,
     /// Other slow turns in the same stalled step, slowest first.
     pub other_hot_turns: Vec<StallTurnEntry>,
@@ -61,7 +68,7 @@ pub struct StallEntry {
     pub background_nanos: u64,
 }
 
-/// One recorded turn inside a frozen stall snapshot, with human-readable actor paths and kind names.
+/// One individual recorded turn inside a frozen stall snapshot, with human-readable actor paths and kind names.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.tools.stall_turn_entry")]
 pub struct StallTurnEntry {
@@ -71,8 +78,6 @@ pub struct StallTurnEntry {
     pub depth: u32,
     /// Receiver actor path, or its id in hex when the engine no longer remembers its name.
     pub actor: Str,
-    /// Receiver actor type's kind name, or its id in hex if no longer declared.
-    pub actor_kind: Str,
     /// Sender actor path (or watched actor for `ended`, or self for `closing`).
     pub from: Str,
     /// Mail kind name (or `"ended"`, `"closing"`, or hex id if unknown).
@@ -85,20 +90,44 @@ pub struct StallTurnEntry {
     pub sent_count: u32,
     /// Whether this turn executed as a fused intra-step hop (ADR-0013).
     pub fused: bool,
-    /// Actor path of the root sender of this causal chain (ADR-0012).
-    pub root_sender: Str,
-    /// Sender sequence count of the root mail of this causal chain (ADR-0012).
-    pub root_count: u64,
 }
 
-/// `recent_stalls`. The most stalls it keeps is the engine's, which a test holds it to.
+/// One grouped causal-chain hop collapsing repeated same-step `(step, depth, actor, from, mail_kind)` turns.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.tools.stall_hop_entry")]
+pub struct StallHopEntry {
+    /// Engine step number when these turns ran.
+    pub step: u64,
+    /// Depth along the causal chain (ADR-0012).
+    pub depth: u32,
+    /// Receiver actor path, or its id in hex when the engine no longer remembers its name.
+    pub actor: Str,
+    /// Sender actor path (or watched actor for `ended`, or self for `closing`).
+    pub from: Str,
+    /// Mail kind name (or `"ended"`, `"closing"`, or hex id if unknown).
+    pub mail_kind: Str,
+    /// Number of turns collapsed into this hop.
+    pub count: u32,
+    /// Sum of measured durations across the collapsed turns, in nanoseconds.
+    pub total_nanos: u64,
+    /// Slowest single turn duration in this hop, in nanoseconds.
+    pub max_nanos: u64,
+    /// Largest encoded payload size in bytes among the collapsed turns.
+    pub payload_bytes: u32,
+    /// Total messages emitted across the collapsed turns.
+    pub sent_count: u32,
+    /// Whether any turn in this hop executed as a fused intra-step hop (ADR-0013).
+    pub fused: bool,
+}
+
+/// `recent_stalls`. The default and maximum stalls it returns are held to the engine's bounds by a test.
 impl ToolSpec for ReadRecentStalls {
     const NAME: &'static str = "recent_stalls";
     const DOC: &'static str = "Reads recent stalled steps frozen by the engine's causal flight recorder. Each stall \
-        names its slowest turn (`hot_turn`), the exact monotonic causal mail chain (`causal_chain`, matched by \
-        ADR-0012 root mail id across steps and actors), the top other slow turns in that step (`other_hot_turns`), \
-        and collapsed background turn counts/nanos. Returns newest first, at most `most` stalls (8 when left out, \
-        and never more), optionally filtered to stalls reaching `min_millis`.";
+        names its slowest turn (`hot_turn`), its ADR-0012 root sender/count, a compact monotonic `causal_chain` with \
+        same-step bursts collapsed into grouped hops (`count`, `total_nanos`, `max_nanos`), top `other_hot_turns`, \
+        and collapsed background turn counts/nanos. Returns newest first, at most `most` stalls (3 when left out, \
+        and never more than 8), optionally filtered to stalls reaching `min_millis`.";
     type Input = Self;
     type Output = RecentStallsReport;
 }

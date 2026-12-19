@@ -1,4 +1,5 @@
-//! Unit tests for the causal flight recorder ring, monotonic chain extraction, and stall snapshots.
+//! Unit tests for the causal flight recorder ring, burst hop grouping, monotonic chain extraction, and stall
+//! snapshots.
 
 use super::*;
 use std::num::NonZeroUsize;
@@ -16,7 +17,6 @@ fn record(to: u64, from: u64, root_sender: u64, root_count: u64, depth: u32, nan
         step: 0,
         depth,
         to: actor(to),
-        to_kind: KindId::of::<StallReport>(),
         from: actor(from),
         item: TurnItem::Mail(KindId::of::<StallTurn>()),
         root: MailId { sender: actor(root_sender), count: root_count },
@@ -58,7 +58,7 @@ fn causal_chain_isolates_root_and_collapses_background_turns() {
     recorder.finish_step(2, Time::from_nanos(20_000_000), &table);
 
     let mut step3 = vec![record(10, 11, 1, 99, 2, 80_000_000)];
-    for idx in 0..12_u64 {
+    for idx in 0..8_u64 {
         step3.push(record(100 + idx, 40, 40, 10 + idx, 0, 1_000 + idx * 100));
     }
     recorder.stage(&mut step3, 3);
@@ -69,15 +69,57 @@ fn causal_chain_isolates_root_and_collapses_background_turns() {
     assert_eq!(report.stalls.len(), 1);
     let stall = &report.stalls[0];
     assert_eq!(stall.step, 3);
+    assert_eq!(stall.root_count, 99);
     assert_eq!(stall.hot_turn.duration_nanos, 80_000_000);
     assert_eq!(stall.hot_turn.depth, 2);
 
-    let chain_steps: Vec<(u64, u32)> = stall.causal_chain.iter().map(|turn| (turn.step, turn.depth)).collect();
-    assert_eq!(chain_steps, vec![(1, 0), (2, 1), (3, 2)]);
+    let chain_steps: Vec<(u64, u32, u32)> =
+        stall.causal_chain.iter().map(|hop| (hop.step, hop.depth, hop.count)).collect();
+    assert_eq!(chain_steps, vec![(1, 0, 1), (2, 1, 1), (3, 2, 1)]);
     assert_eq!(stall.chain_omitted, 0);
     assert_eq!(stall.other_hot_turns.len(), MOST_STALL_OTHER);
     assert_eq!(stall.background_turns, 4);
     assert_eq!(stall.background_nanos, 1_000 + 1_100 + 1_200 + 1_300);
+}
+
+#[test]
+fn causal_chain_collapses_same_step_burst_into_grouped_hop() {
+    let mut recorder = FlightRecorder::new();
+    recorder.set_threshold_nanos(50_000_000);
+    let table = table();
+
+    let mut step1 = vec![record(10, 1, 1, 55, 0, 500_000)];
+    recorder.stage(&mut step1, 1);
+    recorder.finish_step(1, Time::from_nanos(10_000_000), &table);
+
+    let mut step2 = Vec::new();
+    for idx in 0..65_u64 {
+        let mut burst = record(20, 10, 1, 55, 1, 1_000_000);
+        burst.mail_count = idx + 1;
+        burst.payload_bytes = if idx == 40 {
+            256
+        } else {
+            116
+        };
+        burst.duration_nanos = if idx == 40 {
+            30_000_000
+        } else {
+            1_000_000
+        };
+        step2.push(burst);
+    }
+    recorder.stage(&mut step2, 2);
+    recorder.finish_step(2, Time::from_nanos(20_000_000), &table);
+
+    let stall = &recorder.report().stalls[0];
+    assert_eq!(stall.causal_chain.len(), 2);
+    assert_eq!(stall.chain_omitted, 0);
+    let burst_hop = &stall.causal_chain[1];
+    assert_eq!(burst_hop.count, 65);
+    assert_eq!(burst_hop.total_nanos, 64 * 1_000_000 + 30_000_000);
+    assert_eq!(burst_hop.max_nanos, 30_000_000);
+    assert_eq!(burst_hop.payload_bytes, 256);
+    assert_eq!(burst_hop.sent_count, 65);
 }
 
 #[test]
@@ -107,8 +149,7 @@ fn ring_wraps_past_capacity_and_retains_newest_causal_chain() {
     let report = recorder.report();
     assert_eq!(report.recorded_turns, (total_noise + 2) as u64);
     assert_eq!(report.stalls.len(), 1);
-    let chain_steps: Vec<(u64, u32)> =
-        report.stalls[0].causal_chain.iter().map(|turn| (turn.step, turn.depth)).collect();
+    let chain_steps: Vec<(u64, u32)> = report.stalls[0].causal_chain.iter().map(|hop| (hop.step, hop.depth)).collect();
     assert_eq!(chain_steps, vec![(trigger_step, 0), (stall_step, 1)]);
 }
 
@@ -118,7 +159,7 @@ fn long_causal_chain_keeps_head_and_tail_and_counts_omitted() {
     recorder.set_threshold_nanos(50_000_000);
     let table = table();
 
-    let hops = 50_u32;
+    let hops = 30_u32;
     let mut batch = Vec::new();
     for depth in 0..hops {
         let step = u64::from(depth) + 1;
@@ -137,8 +178,8 @@ fn long_causal_chain_keeps_head_and_tail_and_counts_omitted() {
     assert_eq!(stall.chain_omitted, hops - u32::try_from(MOST_STALL_CHAIN).unwrap_or(0));
     assert_eq!(stall.causal_chain[0].depth, 0);
     assert_eq!(stall.causal_chain[3].depth, 3);
-    assert_eq!(stall.causal_chain[4].depth, 22);
-    assert_eq!(stall.causal_chain[MOST_STALL_CHAIN - 1].depth, 49);
+    assert_eq!(stall.causal_chain[4].depth, 18);
+    assert_eq!(stall.causal_chain[MOST_STALL_CHAIN - 1].depth, 29);
 }
 
 #[test]

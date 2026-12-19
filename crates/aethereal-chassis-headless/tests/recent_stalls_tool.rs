@@ -119,15 +119,17 @@ fn recent_stalls_tool_captures_causal_chain_with_actor_paths_and_mail_kind_names
         .find(|stall| stall.hot_turn.actor == worker_path && stall.hot_turn.mail_kind == "aether.test.stalls.work")
         .unwrap_or_else(|| panic!("expected Worker stall with resolved mail kind: {report:?}"));
 
-    assert_eq!(work_stall.hot_turn.actor_kind, "aether.test.stalls.worker");
     assert_eq!(work_stall.hot_turn.from, relay_path);
     assert!(work_stall.hot_turn.payload_bytes > 0);
+    assert!(work_stall.root_count >= 1);
 
-    let chain_kinds: Vec<&str> = work_stall.causal_chain.iter().map(|turn| turn.mail_kind.as_str()).collect();
+    let chain_kinds: Vec<&str> = work_stall.causal_chain.iter().map(|hop| hop.mail_kind.as_str()).collect();
     assert_eq!(chain_kinds, vec!["aether.test.stalls.kick", "aether.test.stalls.work"]);
     assert_eq!(work_stall.causal_chain[0].actor, relay_path);
+    assert_eq!(work_stall.causal_chain[0].count, 1);
     assert_eq!(work_stall.causal_chain[0].sent_count, 1);
     assert_eq!(work_stall.causal_chain[1].actor, worker_path);
+    assert_eq!(work_stall.causal_chain[1].count, 1);
     assert!(work_stall.causal_chain[1].depth > work_stall.causal_chain[0].depth);
 
     let bounded = call_recent_stalls(&mut harness, tool, &ReadRecentStalls { most: Some(1), min_millis: None })?;
