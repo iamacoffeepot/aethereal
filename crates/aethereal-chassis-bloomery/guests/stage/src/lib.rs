@@ -152,6 +152,24 @@ pub enum StageFrameUpdate {
     SetActivePin(Option<Str>),
 }
 
+/// User queue/review commands forwarded from [`StageBus`] to the host `QueueBridge`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.queue_action")]
+pub enum StageQueueAction {
+    CancelWorker(u64),
+    TogglePreviewPatch(u64),
+    DiscardPatch(u64),
+    CompletePatch(u64),
+}
+
+/// Authoritative worker and patch queue projection pushed from the host `QueueBridge` into [`StageBus`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.queue_sync")]
+pub struct StageQueueSync {
+    pub workers: Vec<WorkerJob>,
+    pub patches: Vec<QueuedPatch>,
+}
+
 /// Sent by a stage guest on startup so it receives [`StageControl`] commands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.stage.subscribe_stage")]
@@ -167,6 +185,11 @@ pub struct SubscribeObserver;
 #[kind(name = "bloomery.stage.subscribe_frame_bridge")]
 pub struct SubscribeFrameBridge;
 
+/// Sent by the host `QueueBridge` on startup so it receives [`StageQueueAction`] commands from `Desk`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.subscribe_queue_bridge")]
+pub struct SubscribeQueueBridge;
+
 /// Configuration for [`StageBus`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.stage.bus_config")]
@@ -175,6 +198,7 @@ pub struct StageBusConfig;
 type StageHearing = (StageControl,);
 type ObserverHearing = (StageHubSnapshot,);
 type FrameBridgeHearing = (StageFrameUpdate,);
+type QueueBridgeHearing = (StageQueueAction,);
 
 /// Root pub-sub coordinator connecting `Desk`, hosted stages, and `CorkBoard` framing.
 #[derive(Bound)]
@@ -183,6 +207,7 @@ pub struct StageBus {
     stages: Subscribers<StageHearing>,
     observers: Subscribers<ObserverHearing>,
     frame_bridges: Subscribers<FrameBridgeHearing>,
+    queue_bridges: Subscribers<QueueBridgeHearing>,
     active_stage: Option<Str>,
     lens_pin: Option<Str>,
     stage_rect: Option<StageRect>,
@@ -282,6 +307,7 @@ impl StageBus {
             stages: Subscribers::new(),
             observers: Subscribers::new(),
             frame_bridges: Subscribers::new(),
+            queue_bridges: Subscribers::new(),
             active_stage: Some(Str::from_static("pong")),
             lens_pin: None,
             stage_rect: None,
@@ -333,6 +359,24 @@ impl StageBus {
             turn.to(who).send(&StageFrameUpdate::SetRect(self.stage_rect))?;
         }
         Ok(())
+    }
+
+    #[tell]
+    fn subscribe_queue_bridge(
+        &mut self,
+        _: SubscribeQueueBridge,
+        turn: &mut Turn<'_, Self, Speaks<QueueBridgeHearing>>,
+    ) -> Result<(), Fault> {
+        let who = *turn.from();
+        let _ = self.queue_bridges.subscribe(turn, who);
+        Ok(())
+    }
+
+    #[tell]
+    fn sync_queue(&mut self, sync: StageQueueSync, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.workers = sync.workers;
+        self.patches = sync.patches;
+        self.broadcast_snapshot(turn)
     }
 
     #[tell]
@@ -407,6 +451,7 @@ impl StageBus {
             StageBusCommand::CancelWorker(id) => {
                 let before = self.workers.len();
                 self.workers.retain(|job| job.id != id);
+                turn.to(&self.queue_bridges).send(&StageQueueAction::CancelWorker(id))?;
                 if self.workers.len() != before {
                     self.broadcast_snapshot(turn)?;
                 }
@@ -420,12 +465,22 @@ impl StageBus {
                             patch.previewing = false;
                         }
                     }
+                    turn.to(&self.queue_bridges).send(&StageQueueAction::TogglePreviewPatch(id))?;
                     self.broadcast_snapshot(turn)?;
                 }
             }
-            StageBusCommand::DiscardPatch(id) | StageBusCommand::CompletePatch(id) => {
+            StageBusCommand::DiscardPatch(id) => {
                 let before = self.patches.len();
                 self.patches.retain(|patch| patch.id != id);
+                turn.to(&self.queue_bridges).send(&StageQueueAction::DiscardPatch(id))?;
+                if self.patches.len() != before {
+                    self.broadcast_snapshot(turn)?;
+                }
+            }
+            StageBusCommand::CompletePatch(id) => {
+                let before = self.patches.len();
+                self.patches.retain(|patch| patch.id != id);
+                turn.to(&self.queue_bridges).send(&StageQueueAction::CompletePatch(id))?;
                 if self.patches.len() != before {
                     self.broadcast_snapshot(turn)?;
                 }
@@ -444,6 +499,7 @@ impl StageBus {
         self.stages.ended(&ended);
         self.observers.ended(&ended);
         self.frame_bridges.ended(&ended);
+        self.queue_bridges.ended(&ended);
         Ok(())
     }
 }

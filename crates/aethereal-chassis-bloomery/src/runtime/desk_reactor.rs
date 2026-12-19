@@ -10,9 +10,10 @@ use aethereal_bloomery_program::{EffectResult, Program, ResumeInput, Run, Step, 
 use aethereal_bloomery_programs::{
     ActorLogsProgram, BuildPublished, BuildQueued, CaptureFrameProgram, CommitLogProgram, CommitWorkspace,
     CommitWorkspaceProgram, CrateDeployed, DeployCrate, DeployCrateProgram, DeployPin, DeployTarget,
-    EngineStatsProgram, PinScreenProgram, PlanCrateGraph, PlanCrateGraphProgram, PublishBuild, ReadFileAtProgram,
-    ReadRecentProgram, RecentStallsProgram, RenderStatsProgram, ReorderScreenProgram, RequestBuild, ShowCommitProgram,
-    UnpinScreenProgram, WaitForBuild, WaitForBuildProgram, WorkspaceCommitted,
+    EngineStatsProgram, EnqueuePatch, PatchEnqueued, PatchSubmitted, PinScreenProgram, PlanCrateGraph,
+    PlanCrateGraphProgram, PublishBuild, ReadFileAtProgram, ReadRecentProgram, RecentStallsProgram, RenderStatsProgram,
+    ReorderScreenProgram, RequestBuild, ShowCommitProgram, SubmitPatch, SubmitPatchProgram, UnpinScreenProgram,
+    WaitForBuild, WaitForBuildProgram, WorkspaceCommitted,
 };
 use aethereal_bloomery_reactor::{ReactorResume, ReactorRun, ReactorSet, ReactorStep, ViewQueryReply, to_bare};
 use aethereal_bloomery_reactors::DeskReactor;
@@ -181,7 +182,7 @@ fn a_desk_session_offers_the_board_s_placement_and_the_single_turn_build_tools()
     for (name, program) in [
         ("commit_workspace", CommitWorkspaceProgram::NAME),
         ("plan_crate_graph", PlanCrateGraphProgram::NAME),
-        ("deploy_crate", DeployCrateProgram::NAME),
+        ("submit_patch", SubmitPatchProgram::NAME),
         ("search_tree", SearchTree::NAME),
     ] {
         let bound = offer(opened, name);
@@ -192,8 +193,14 @@ fn a_desk_session_offers_the_board_s_placement_and_the_single_turn_build_tools()
     let branch = desk_branch(&id).unwrap_or_else(|error| panic!("a branch: {error}"));
     let committing = offer(opened, "commit_workspace").description.clone().unwrap_or_default();
     assert!(committing.contains(branch.symbol().as_str()), "the agent is told its branch: {committing}");
-    let deploying = offer(opened, "deploy_crate").description.clone().unwrap_or_default();
-    assert!(deploying.contains(branch.symbol().as_str()), "deploy_crate names the session branch: {deploying}");
+    let submitting = offer(opened, "submit_patch").description.clone().unwrap_or_default();
+    assert!(submitting.contains(branch.symbol().as_str()), "submit_patch names the session branch: {submitting}");
+    for gated in ["deploy_crate", "publish_build", "merge_branch"] {
+        assert!(
+            opened.tools.iter().all(|item| item.tool_name.as_str() != gated),
+            "Desk session must not offer unrestricted `{gated}`"
+        );
+    }
 }
 
 /// What [`DeskReactor`] emits finishing the turn of `workspace` when its feature branch points at `head`.
@@ -608,7 +615,7 @@ fn desk_system_prompt_documents_verified_screen_recipe_apis() {
     assert!(!prompt.contains("Distribute::Between"), "old typo must not reappear");
     assert!(!prompt.contains("Align::Center"), "British spelling Align::Centre must be used");
     for required in [
-        "deploy_crate",
+        "submit_patch",
         "Distribute::SpaceBetween",
         "Align::Centre",
         "Str::copy_str",
@@ -622,6 +629,178 @@ fn desk_system_prompt_documents_verified_screen_recipe_apis() {
     ] {
         assert!(prompt.contains(required), "DESK_SYSTEM_PROMPT missing `{required}`");
     }
+}
+
+/// Drives [`SubmitPatchProgram`] through a fake tool + artifact handler, returning its [`PatchSubmitted`] result.
+fn run_submit_patch(
+    input: &SubmitPatch,
+    artifacts: &BTreeMap<aethereal_data::Digest, Vec<u8>>,
+    mut handler: impl FnMut(&str, &[u8]) -> ToolOutcome,
+) -> PatchSubmitted {
+    let input_ref = staged(input).erase();
+    let input_bytes = to_bytes(input).unwrap_or_else(|error| panic!("submit_patch input encodes: {error}"));
+    let mut run = Run::new();
+    let mut step = run.start::<SubmitPatchProgram>(input_ref, &input_bytes);
+    loop {
+        match step {
+            Step::Done { result, batch } => {
+                let bytes = batch
+                    .artifacts()
+                    .iter()
+                    .find(|artifact| artifact.reference().digest() == result.digest())
+                    .map_or_else(
+                        || panic!("result artifact staged in batch"),
+                        aethereal_bloomery_journal::StagedArtifact::payload,
+                    );
+                return decode::<PatchSubmitted>(bytes)
+                    .unwrap_or_else(|error| panic!("PatchSubmitted decodes: {error}"));
+            }
+            Step::Read(refs) => {
+                let found = refs.into_iter().map(|r| artifacts.get(&r.digest()).cloned()).collect();
+                step = run.resume(ResumeInput::Artifacts(found));
+            }
+            Step::Effect(effect) => {
+                let req: CallToolRequest = from_bytes(&effect.payload, &mut Budget::new(1 << 20))
+                    .unwrap_or_else(|error| panic!("CallToolRequest decodes: {error}"));
+                let outcome = handler(req.tool.as_str(), &req.input);
+                let payload = to_bytes(&outcome).unwrap_or_else(|error| panic!("ToolOutcome encodes: {error}"));
+                step = run.resume(ResumeInput::EffectReply(EffectResult {
+                    kind_key: ToolOutcome::KEY,
+                    kind_id: KindId::of::<ToolOutcome>(),
+                    payload,
+                }));
+            }
+            other @ Step::Fault(_) => panic!("unexpected submit_patch step: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn submit_patch_commits_builds_diffs_against_main_and_enqueues_patch() {
+    // Catches `submit_patch` skipping commit/plan/build/diff, failing to format real unified hunks from
+    // `diff_trees_in`, or omitting `enqueue_patch`.
+    let base_blob = Blob(b"fn speed() -> f32 { 1.0 }\n".to_vec());
+    let next_blob = Blob(b"fn speed() -> f32 { 2.0 }\n".to_vec());
+    let base_blob_ref = staged(&base_blob);
+    let next_blob_ref = staged(&next_blob);
+    let name = aethereal_bloomery_tree::Name::parse("lib.rs").unwrap_or_else(|error| panic!("name: {error:?}"));
+    let base_tree_val = Tree::new(BTreeMap::from([(name.clone(), aethereal_bloomery_tree::Node::File(base_blob_ref))]));
+    let next_tree_val = Tree::new(BTreeMap::from([(name, aethereal_bloomery_tree::Node::File(next_blob_ref))]));
+    let base_tree = staged(&base_tree_val);
+    let next_tree = staged(&next_tree_val);
+
+    let mut artifacts = BTreeMap::new();
+    artifacts.insert(base_blob_ref.digest(), read(&base_blob));
+    artifacts.insert(next_blob_ref.digest(), read(&next_blob));
+    artifacts.insert(base_tree.digest(), read(&base_tree_val));
+    artifacts.insert(next_tree.digest(), read(&next_tree_val));
+
+    let main_commit = staged(&Commit { tree: base_tree, parents: Vec::new(), message: text!("main"), author: None });
+    let patch_commit =
+        staged(&Commit { tree: next_tree, parents: vec![main_commit], message: text!("bump"), author: None });
+    let build_seq = Seq::new(42);
+    let wasm = staged(&Blob(b"wasm".to_vec()));
+    let graph = BuildGraph { target: text!("calc"), crates: Vec::new() };
+
+    let input = SubmitPatch {
+        tree: next_tree,
+        branch: text!("branch/desk-1"),
+        crate_dir: text!("crates/aethereal-chassis-bloomery/guests/calc"),
+        title: text!("Double paddle speed"),
+        summary: Some(text!("Updates speed() from 1.0 to 2.0.")),
+        stage: None,
+        pin: None,
+        timeout_millis: Some(5000),
+    };
+
+    let mut seen_tools = Vec::new();
+    let mut captured_enqueue: Option<EnqueuePatch> = None;
+    let outcome = run_submit_patch(&input, &artifacts, |tool, bytes| {
+        seen_tools.push(String::from(tool));
+        match tool {
+            "commit_workspace" => tool_ok(&WorkspaceCommitted {
+                head: Symbol::new("branch/desk-1"),
+                commit: patch_commit,
+                tree: next_tree,
+                changed: true,
+            }),
+            "plan_crate_graph" => tool_ok(&graph),
+            "request_build" => tool_ok(&BuildQueued { build: build_seq }),
+            "wait_for_build" => tool_ok(&snapshot_for(
+                build_seq,
+                next_tree,
+                BuildStatus::Completed { wasm, diagnostics: Str::empty(), cached_steps: 2, ran_steps: 1 },
+            )),
+            "list_branches" => tool_ok(&BranchSnapshot {
+                heads: vec![BranchHead { head: Symbol::new("engine/main"), commit: main_commit, tree: base_tree }],
+            }),
+            "enqueue_patch" => {
+                let req: EnqueuePatch = decode_input(bytes);
+                captured_enqueue = Some(req.clone());
+                tool_ok(&PatchEnqueued { patch_id: 7, stage: req.stage, files_touched: req.files_touched, clean: true })
+            }
+            other => panic!("unexpected tool in submit_patch: {other}"),
+        }
+    });
+
+    assert_eq!(
+        seen_tools,
+        vec![
+            "commit_workspace",
+            "plan_crate_graph",
+            "request_build",
+            "wait_for_build",
+            "list_branches",
+            "enqueue_patch"
+        ]
+    );
+    let enqueued = captured_enqueue.expect("enqueue_patch was called");
+    assert_eq!(enqueued.stage.as_str(), "calc");
+    assert_eq!(enqueued.files_touched.as_str(), "1 file");
+    assert!(enqueued.diff_lines.iter().any(|l| l.as_str() == "diff --git a/lib.rs b/lib.rs"));
+    assert!(enqueued.diff_lines.iter().any(|l| l.as_str().contains("-fn speed() -> f32 { 1.0 }")));
+    assert!(enqueued.diff_lines.iter().any(|l| l.as_str().contains("+fn speed() -> f32 { 2.0 }")));
+    assert!(matches!(outcome, PatchSubmitted::Queued { patch_id: 7, clean: true, .. }));
+}
+
+#[test]
+fn submit_patch_returns_build_failed_without_enqueueing() {
+    let next_tree = tree("broken");
+    let patch_commit = staged(&Commit { tree: next_tree, parents: Vec::new(), message: text!("broken"), author: None });
+    let build_seq = Seq::new(9);
+    let graph = BuildGraph { target: text!("calc"), crates: Vec::new() };
+    let input = SubmitPatch {
+        tree: next_tree,
+        branch: text!("branch/desk-1"),
+        crate_dir: text!("crates/aethereal-chassis-bloomery/guests/calc"),
+        title: text!("Broken edit"),
+        summary: None,
+        stage: None,
+        pin: None,
+        timeout_millis: Some(5000),
+    };
+    let outcome = run_submit_patch(&input, &BTreeMap::new(), |tool, _| match tool {
+        "commit_workspace" => tool_ok(&WorkspaceCommitted {
+            head: Symbol::new("branch/desk-1"),
+            commit: patch_commit,
+            tree: next_tree,
+            changed: true,
+        }),
+        "plan_crate_graph" => tool_ok(&graph),
+        "request_build" => tool_ok(&BuildQueued { build: build_seq }),
+        "wait_for_build" => tool_ok(&snapshot_for(
+            build_seq,
+            next_tree,
+            BuildStatus::Failed {
+                failed_crate: text!("calc"),
+                detail: text!("type error"),
+                diagnostics: text!("error[E0308]: mismatched types"),
+            },
+        )),
+        "enqueue_patch" => panic!("failed build must never enqueue a patch"),
+        other => panic!("unexpected tool: {other}"),
+    });
+    assert!(matches!(outcome, PatchSubmitted::BuildFailed { build, .. } if build == build_seq));
 }
 
 /// Compile-check guard verifying every `aethereal_ui` / `aethereal_actor` API shown in `DESK_SYSTEM_PROMPT`.

@@ -63,6 +63,7 @@ pub mod build;
 mod data;
 #[cfg(test)]
 mod desk_reactor;
+pub mod queue;
 pub mod release;
 pub mod source;
 #[cfg(test)]
@@ -71,6 +72,7 @@ mod tests;
 pub use boot::{Appending, Boot, BootConfig, BootSettings, Listing, Preparing, Reading, Stage, Staging};
 pub use build::{BuildTools, SabiSeed, SabiSeedSettings};
 pub use data::Platform;
+pub use queue::{PatchRecord, QueueBridge, QueueBridgeConfig};
 pub use release::{
     ACTIVE_REACTORS, DEFAULT_SHELL_SCREEN, DEPLOYED_SOURCE, GenesisError, GenesisPrepared, GenesisPreparer,
     GenesisPreparerConfig, GenesisQuery, GenesisSnapshot, GenesisSource, GenesisView, MAIN_SOURCE, PrepareGenesis,

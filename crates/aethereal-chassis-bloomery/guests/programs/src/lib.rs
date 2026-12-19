@@ -20,6 +20,7 @@ mod build;
 mod deploy;
 mod history;
 mod inspect;
+mod submit;
 
 pub use board::{BoardScreens, PinScreenProgram, ReorderScreenProgram, UnpinScreenProgram};
 pub use branch::{
@@ -39,6 +40,7 @@ pub use inspect::{
     ActorLogsProgram, CaptureFrameProgram, EngineStatsProgram, ReadRecentProgram, RecentStallsProgram,
     RenderStatsProgram,
 };
+pub use submit::{EnqueuePatch, PatchEnqueued, PatchSubmitted, SubmitPatch, SubmitPatchProgram};
 
 #[cfg(feature = "bundle")]
 aethereal_bloomery_program::bundle!(
@@ -57,6 +59,7 @@ aethereal_bloomery_program::bundle!(
     BuildStatusProgram,
     PublishBuildProgram,
     DeployCrateProgram,
+    SubmitPatchProgram,
     ListBranchesProgram,
     CreateBranchProgram,
     CommitWorkspaceProgram,
