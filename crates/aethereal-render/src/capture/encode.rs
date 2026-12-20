@@ -1,8 +1,8 @@
 //! The blocking actor that writes a frame's PNG: spawned per capture by [`CaptureTool`] (ADR-0043, ADR-0072).
 
-use super::{CaptureTool, image};
+use super::image;
 use crate::readback::Region;
-use aethereal_actor::{BlockingTurn, Bytes, Fault, actor};
+use aethereal_actor::{Anywhere, BlockingTurn, Bytes, Fault, actor};
 use aethereal_data::{Bound, Plain};
 
 /// Cuts `region` out of `pixels`, a frame's RGBA rows `frame_width` wide, shrinks it to `width` by `height`, and
@@ -34,13 +34,12 @@ pub struct Unencoded;
 #[kind(name = "aether.render.png_encoder_config")]
 pub struct PngEncoderConfig;
 
-/// Keyed blocking child of [`CaptureTool`] that shrinks and PNG-encodes one captured frame off the step thread
-/// (ADR-0043, ADR-0072).
+/// Keyed blocking actor that shrinks and PNG-encodes one captured frame off the step thread (ADR-0043, ADR-0072).
 #[derive(Debug, Plain)]
 #[kind(name = "aether.render.png_encoder")]
 pub struct PngEncoder;
 
-#[actor(blocking, parent = CaptureTool, key = u64)]
+#[actor(blocking, parent = Anywhere, key = u64)]
 impl PngEncoder {
     fn begin(_: PngEncoderConfig) -> Result<Self, Fault> {
         Ok(Self)

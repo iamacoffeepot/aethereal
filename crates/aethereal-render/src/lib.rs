@@ -40,7 +40,9 @@ pub mod timing;
 pub mod uniforms;
 
 #[cfg(feature = "tools")]
-pub use capture::CaptureTool;
+pub use capture::encode::{Encode, Encoded, PngEncoder, PngEncoderConfig};
+#[cfg(feature = "tools")]
+pub use capture::{CaptureTool, crop_or_whole, image as capture_image, is_shown, longest_or_frame, unread};
 #[cfg(feature = "host")]
 pub use host::{Gpu, RendererConfig, mapping, shaders, surface};
 #[cfg(feature = "tools")]

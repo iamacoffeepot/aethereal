@@ -276,6 +276,9 @@ pub enum Code {
     Linked(&'static Declared),
     /// An actor type a blob makes, as its section declares it, kept by the blob's host (ADR-0015).
     Blob(&'static BlobType),
+    /// An actor type a blob makes, locked to that exact blob for its lifetime: never joins `Library` head-upgrade
+    /// groups and never blocks or moves on a publish.
+    Locked(&'static BlobType),
 }
 
 /// An actor type a blob makes: the blob, and what the type declares, as the blob's section says. Its host keeps one
@@ -303,7 +306,7 @@ impl Code {
     pub const fn declared(&self) -> &'static Declared {
         match self {
             Self::Linked(declared) => declared,
-            Self::Blob(made) => made.declared,
+            Self::Blob(made) | Self::Locked(made) => made.declared,
         }
     }
 
@@ -312,7 +315,7 @@ impl Code {
     pub const fn kind(&self) -> &KindName {
         match self {
             Self::Linked(declared) => declared.name(),
-            Self::Blob(made) => made.declared.name(),
+            Self::Blob(made) | Self::Locked(made) => made.declared.name(),
         }
     }
 

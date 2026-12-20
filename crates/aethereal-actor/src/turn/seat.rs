@@ -950,18 +950,24 @@ impl Seat<'_> {
         self.staged(declared)?;
         self.reaching(declared)?;
         let head;
-        let code = match origin {
+        let (code, is_locked) = match origin {
             Origin::Head => {
                 head = self.table.head(declared.name()).ok_or(Refused::NoHead)?;
-                &head
+                (&head, false)
             }
-            Origin::Blob(code) => code,
+            Origin::Blob(code) => (code, false),
+            Origin::Locked(code) => (code, true),
         };
         let guests = instances.guests();
         let made = guests.made(code.id(), declared).ok_or(Refused::NotMade)?;
         let config = config_bytes(config).map_err(|_| Refused::NotMade)?;
+        let from = if is_locked {
+            Code::Locked(made)
+        } else {
+            Code::Blob(made)
+        };
 
-        let child = self.spawn_other(instances, id, &segment, path, Code::Blob(made), &config, |config, birth| {
+        let child = self.spawn_other(instances, id, &segment, path, from, &config, |config, birth| {
             guests.begin(code, made, config, birth)
         })?;
 
@@ -982,14 +988,36 @@ impl Seat<'_> {
         key: &K,
         config: &C,
     ) -> Result<ProtocolRef<P>, Refused> {
+        self.spawn_named_from(instances, Origin::Head, kind, key, config)
+    }
+
+    /// Stands up a child of the kind named `kind` under `key`, from `origin` ([`Origin::Head`], [`Origin::Blob`], or
+    /// [`Origin::Locked`]), held by a reference proven for `P` (ADR-0054, ADR-0059).
+    #[cfg(feature = "std")]
+    pub fn spawn_named_from<P: Listed, K: ActorKey, C: Kind + Encode<Actors>>(
+        &mut self,
+        instances: &mut Instances,
+        origin: Origin<'_>,
+        kind: &KindName,
+        key: &K,
+        config: &C,
+    ) -> Result<ProtocolRef<P>, Refused> {
         let segment = PathSegment::new(kind.clone(), key);
         let (path, id) = self.free_child(&segment)?;
-        let head = self.table.head(kind).ok_or(Refused::NoHead)?;
+        let head;
+        let (code, is_locked) = match origin {
+            Origin::Head => {
+                head = self.table.head(kind).ok_or(Refused::NoHead)?;
+                (&head, false)
+            }
+            Origin::Blob(code) => (code, false),
+            Origin::Locked(code) => (code, true),
+        };
         let guests = instances.guests();
-        let made = guests.named(head.id(), kind).ok_or(Refused::NotMade)?;
+        let made = guests.named(code.id(), kind).ok_or(Refused::NotMade)?;
         let declared = made.declared;
 
-        // This actor's type names no type of the child's, so where it stands and how it is keyed are read from the head's
+        // This actor's type names no type of the child's, so where it stands and how it is keyed are read from the blob's
         // declaration, as a guest's host reads a guest's spawn (ADR-0022).
         let stands = declared.admits(self.declared.id());
         let is_keyed_alike = declared.keyed() == K::KEYED;
@@ -1008,11 +1036,18 @@ impl Seat<'_> {
         self.staged(declared)?;
         self.reaching(declared)?;
         let config = config_bytes(config).map_err(|_| Refused::NotMade)?;
+        let from = if is_locked {
+            Code::Locked(made)
+        } else {
+            Code::Blob(made)
+        };
 
-        let child = self.spawn_other(instances, id, &segment, path, Code::Blob(made), &config, |config, birth| {
-            guests.begin(&head, made, config, birth)
+        let child = self.spawn_other(instances, id, &segment, path, from, &config, |config, birth| {
+            guests.begin(code, made, config, birth)
         })?;
-        self.rely(child.id, P::PROVING, declared);
+        if !is_locked {
+            self.rely(child.id, P::PROVING, declared);
+        }
 
         Ok(ProtocolRef::new(child))
     }

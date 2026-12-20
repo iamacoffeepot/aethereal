@@ -10,7 +10,7 @@ description = "The widget library: a screen's tree of widgets, laid out with Taf
 # `CorkBoard` and its tools (`pin_screen`, `unpin_screen`, `reorder_screen`, `list_screens`), for programs that host
 # dynamically published guest screens and bundled default guests (ADR-0059).
 # What the board is asked and answers, and each tool's spec, is built without it.
-board = ["dep:aethereal-library", "dep:aethereal-substrate", "aethereal-tools/host", "aethereal-window/host"]
+board = ["dep:aethereal-library", "dep:aethereal-substrate", "aethereal-render/tools", "aethereal-tools/host", "aethereal-window/host"]
 
 # Plain code inside the actor that uses it, so it compiles into a guest as into a native actor: it names the actor
 # framework's turn and the renderer's mail, and adds nothing to either (ADR-0056: A screen is an actor).

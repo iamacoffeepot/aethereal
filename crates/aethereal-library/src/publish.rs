@@ -72,6 +72,30 @@ pub enum BytesPublished {
     Unopened,
 }
 
+/// Compiles `module`, a guest module as a blob, off the step thread and commits it into the guests' host under its
+/// blob id without publishing or moving any live head: asked of [`Library`](crate::Library), and answered a
+/// [`BytesStaged`]. Callers may then spawn pinned instances of any kind the module makes via
+/// `Origin::Locked(&module)` without affecting live actors.
+#[derive(Debug, Bound)]
+#[kind(name = "aether.library.stage_bytes")]
+pub struct StageBytes {
+    pub module: Bytes,
+}
+
+/// What became of a [`StageBytes`] ask. No live head was moved in any case.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.library.bytes_staged")]
+pub enum BytesStaged {
+    /// Compiled and committed under the blob's id; `kinds` lists every actor kind the module makes, sorted.
+    Staged { kinds: Vec<KindName> },
+    /// The guests' host refused the module. Why is in the library's log.
+    Unfit,
+    /// The module makes no actor type.
+    MakesNothing,
+    /// The library is still publishing `Code` as the program starts, or stopped it as it started.
+    Unopened,
+}
+
 /// A module of a group published from its bytes: its place in the list sent, and each kind it makes, sorted, whose head
 /// it is.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
