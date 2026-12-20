@@ -5,9 +5,44 @@ use super::store::Unready;
 use alloc::string::String;
 use alloc::vec::Vec;
 use sabi_contracts::{
-    AnalyseInput, AnalyseOutcome, AnalyseResult, CrateMetadata, LibrarySet, LinkDirectives, Options, Ref, SourceTree,
-    UnitIr,
+    AnalyseInput, AnalyseOutcome, AnalyseResult, Blob, CrateMetadata, LibrarySet, LinkDirectives, Options, OutputFile,
+    Ref, SourceTree, UnitIr,
 };
+
+/// Environment variable passed to `analyse.wasm` to opt into emitting `<crate>.cost.ledger` and `<crate>.cost.survey`.
+pub const SABI_EMIT_COST_ENV: &str = "SABI_EMIT_COST";
+
+/// Environment variable passed to `analyse.wasm` to opt into emitting `sabi-attention.json`.
+pub const SABI_EMIT_ATTENTION_ENV: &str = "SABI_EMIT_ATTENTION";
+
+/// Sabi Cost and Attention artifact references discovered inside [`AnalyseResult::outputs`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SabiOutputRefs {
+    pub cost_ledger: Option<Ref<Blob>>,
+    pub cost_survey: Option<Ref<Blob>>,
+    pub attention_report: Option<Ref<Blob>>,
+}
+
+/// Scans [`AnalyseResult::outputs`] for `*.cost.ledger`, `*.cost.survey`, and `sabi-attention.json` / `*.attention.json`.
+#[must_use]
+pub fn classify_sabi_outputs(outputs: &[OutputFile]) -> SabiOutputRefs {
+    let mut found = SabiOutputRefs::default();
+    for file in outputs {
+        let name = file.name.as_str();
+        if found.cost_ledger.is_none() && name.ends_with(".cost.ledger") {
+            found.cost_ledger = Some(file.bytes);
+        } else if found.cost_survey.is_none() && name.ends_with(".cost.survey") {
+            found.cost_survey = Some(file.bytes);
+        } else if found.attention_report.is_none()
+            && (name == "sabi-attention.json"
+                || name.ends_with("/sabi-attention.json")
+                || name.ends_with(".attention.json"))
+        {
+            found.attention_report = Some(file.bytes);
+        }
+    }
+    found
+}
 
 /// The input that compiles the crate whose sources are `source`, rooted at `root`, with `options`, against `libraries`.
 #[must_use]
@@ -45,6 +80,8 @@ pub enum Analysed {
         directives: LinkDirectives,
         /// The crates rustc links it with, as indexes into the set it was compiled against, in link order.
         linked_libraries: Vec<u32>,
+        /// Extra files `analyse.wasm` wrote into its output directory (including Sabi Cost and Attention artifacts).
+        outputs: Vec<OutputFile>,
     },
 }
 
@@ -58,9 +95,14 @@ pub fn read_analysed(result: AnalyseResult, store: &SabiStore) -> Result<Analyse
     let analysed = match result.outcome {
         AnalyseOutcome::Failed {} => Analysed::Failed { diagnostics },
         AnalyseOutcome::Stopped {} => Analysed::Stopped { diagnostics },
-        AnalyseOutcome::Compiled { metadata, units, link, linked_libraries, .. } => {
-            Analysed::Compiled { diagnostics, metadata, units, directives: link, linked_libraries }
-        }
+        AnalyseOutcome::Compiled { metadata, units, link, linked_libraries, .. } => Analysed::Compiled {
+            diagnostics,
+            metadata,
+            units,
+            directives: link,
+            linked_libraries,
+            outputs: result.outputs,
+        },
     };
 
     Ok(analysed)

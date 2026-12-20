@@ -6,6 +6,7 @@
 //! `Ready to Review`, and listens to [`StageQueueAction`] commands forwarded from `Desk` through `StageBus`.
 
 mod actions;
+mod artifacts;
 mod sabi;
 #[cfg(test)]
 mod tests;
@@ -13,16 +14,21 @@ mod tests;
 pub use sabi::AttentionVerdictRecorded;
 
 use actions::{ActionState, ActionStep, ListingTools, PreviewState};
+use artifacts::{
+    BuildAnalyseStep, BuildSabiArtifacts, PendingOutputReads, SabiOutputSlot, decode_sabi_blob_text, plan_output_reads,
+};
 use sabi::{SabiEvaluation, SabiEvaluator};
 
 use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, ProtocolRef, Reply, Turn, actor, path};
-use aethereal_bloomery_build::{BuildCompleted, BuildFailed, BuildRequested, StepCompleted, StepFailed};
+use aethereal_bloomery_build::{BuildCompleted, BuildFailed, BuildRequested, BuildStage, StepCompleted, StepFailed};
 use aethereal_bloomery_journal::{
     Advanced, Append, Appended, ArtifactRead, Batch, Cause, EntriesRead, Entry, GetHead, HeadIs, HeadMoved, Journal,
     Listen, ReadArtifact, ReadEntries, Ref, Seq,
 };
 use aethereal_bloomery_llm::{SessionId, ToolCallSettled, ToolWaveDispatched, TurnCompleted, UserPrompted};
-use aethereal_bloomery_programs::{DeployPin, EnqueuePatch, PatchEnqueued};
+use aethereal_bloomery_programs::{
+    CheckSteeringCadence, DeployPin, EnqueuePatch, EvaluateBuildSteering, PatchEnqueued, SteeringCadenceChecked,
+};
 use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewQueried, to_bare};
 use aethereal_bloomery_stage::{
     AttentionVerdict, MergeStatus, QueuedPatch, StageBus, StageQueueAction, StageQueueSync, SteeringCadence,
@@ -51,7 +57,10 @@ pub struct QueueBridgeConfig;
 /// Ask context for journal log scanning.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.queue_bridge.scanning")]
-pub struct Scanning;
+pub enum Scanning {
+    Live,
+    CatchupBuild { call: u64 },
+}
 
 /// Ask context for `Reactors::QueryView` calls made by [`QueueBridge`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -63,11 +72,13 @@ pub enum ViewCheck {
     Baseline,
 }
 
-/// Ask context for reading the submitted patch commit from `Journal` to check whether `engine/main` is its parent.
+/// Ask context for `Journal::ReadArtifact` calls made by [`QueueBridge`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.queue_bridge.reading_commit")]
-pub struct ReadingCommit {
-    call: u64,
+#[kind(name = "bloomery.queue_bridge.artifact_context")]
+pub enum ArtifactContext {
+    Commit { call: u64 },
+    AnalyseResult { call: u64 },
+    OutputBlob { call: u64, slot: SabiOutputSlot },
 }
 
 /// Ask context for reading the journal head before appending a [`AttentionVerdictRecorded`] event.
@@ -96,6 +107,18 @@ enum VerdictAppendState {
 enum PendingEnqueue {
     CheckingBranches { held: Held<Called>, request: EnqueuePatch },
     ReadingCommit { held: Held<Called>, request: EnqueuePatch, main_commit: Option<Ref<Commit>> },
+    LoadingEnqueueArtifacts { held: Held<Called>, request: EnqueuePatch, parents: Vec<Ref<Commit>>, clean: bool },
+    LoadingSteerArtifacts { held: Held<Called>, request: EvaluateBuildSteering },
+}
+
+impl PendingEnqueue {
+    fn build_seq(&self) -> Option<Seq> {
+        match self {
+            Self::LoadingEnqueueArtifacts { request, .. } => Some(request.build),
+            Self::LoadingSteerArtifacts { request, .. } => Some(request.build),
+            Self::CheckingBranches { .. } | Self::ReadingCommit { .. } => None,
+        }
+    }
 }
 
 /// Source identity of one tracked worker: a Desk session, a session running a build, or a standalone Sabi build.
@@ -203,24 +226,59 @@ impl QueueBridge {
 
     #[request]
     fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        if call.tool.as_str() != <EnqueuePatch as ToolSpec>::NAME {
-            return Ok(Reply::Now(Called::Refused(text!("QueueBridge has no tool named `{}`", call.tool))));
+        match call.tool.as_str() {
+            name if name == <CheckSteeringCadence as ToolSpec>::NAME => {
+                let cadence = self.sabi.steering_cadence();
+                let checked = SteeringCadenceChecked {
+                    cadence: Str::from_static(cadence.as_str()),
+                    per_edit: cadence == SteeringCadence::PerEdit,
+                };
+                let bytes = to_bytes(&checked)?;
+                Ok(Reply::Now(Called::output(turn, bytes)))
+            }
+            name if name == <EvaluateBuildSteering as ToolSpec>::NAME => {
+                let input = turn.read(&call.input);
+                let request = match from_bytes::<EvaluateBuildSteering>(input, &mut Budget::new(INPUT_BYTES)) {
+                    Ok(request) => request,
+                    Err(fault) => {
+                        return Ok(Reply::Now(Called::Refused(text!(
+                            "the input of `evaluate_build_steering`: {fault}"
+                        ))));
+                    }
+                };
+                let id = self.next_call;
+                self.next_call = self.next_call.saturating_add(1);
+                let (held, later) = turn.hold();
+                let build = request.build;
+                self.begin_build_artifact_load(
+                    id,
+                    build,
+                    PendingEnqueue::LoadingSteerArtifacts { held, request },
+                    turn,
+                )?;
+                Ok(Reply::Later(later))
+            }
+            name if name == <EnqueuePatch as ToolSpec>::NAME => {
+                let input = turn.read(&call.input);
+                let request = match from_bytes::<EnqueuePatch>(input, &mut Budget::new(INPUT_BYTES)) {
+                    Ok(request) => request,
+                    Err(fault) => {
+                        return Ok(Reply::Now(Called::Refused(text!("the input of `enqueue_patch`: {fault}"))));
+                    }
+                };
+                let Ok(query) = turn.put(to_bare(&BranchQuery::All)?) else {
+                    return Ok(Reply::Now(Called::Refused(text!("the engine had no room to hold the branch query"))));
+                };
+                let id = self.next_call;
+                self.next_call = self.next_call.saturating_add(1);
+                turn.to(path::<Reactors>(()))
+                    .ask(&QueryView { view: BranchView::NAME, query }, &ViewCheck::Branches { call: id })?;
+                let (held, later) = turn.hold();
+                self.calls.insert(id, PendingEnqueue::CheckingBranches { held, request });
+                Ok(Reply::Later(later))
+            }
+            _ => Ok(Reply::Now(Called::Refused(text!("QueueBridge has no tool named `{}`", call.tool)))),
         }
-        let input = turn.read(&call.input);
-        let request = match from_bytes::<EnqueuePatch>(input, &mut Budget::new(INPUT_BYTES)) {
-            Ok(request) => request,
-            Err(fault) => return Ok(Reply::Now(Called::Refused(text!("the input of `enqueue_patch`: {fault}")))),
-        };
-        let Ok(query) = turn.put(to_bare(&BranchQuery::All)?) else {
-            return Ok(Reply::Now(Called::Refused(text!("the engine had no room to hold the branch query"))));
-        };
-        let id = self.next_call;
-        self.next_call = self.next_call.saturating_add(1);
-        turn.to(path::<Reactors>(()))
-            .ask(&QueryView { view: BranchView::NAME, query }, &ViewCheck::Branches { call: id })?;
-        let (held, later) = turn.hold();
-        self.calls.insert(id, PendingEnqueue::CheckingBranches { held, request });
-        Ok(Reply::Later(later))
     }
 
     #[tell]
@@ -254,9 +312,12 @@ impl QueueBridge {
     #[answer]
     fn entries_read(
         &mut self,
-        (answered, _): (Answered<EntriesRead>, Scanning),
+        (answered, context): (Answered<EntriesRead>, Scanning),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
+        if let Scanning::CatchupBuild { call } = context {
+            return self.on_catchup_build_scan(answered, call, turn);
+        }
         self.scanning = false;
         let Answered::Yes(EntriesRead::Read { entries, head }) = answered else {
             return Ok(());
@@ -307,7 +368,7 @@ impl QueueBridge {
                 };
                 let commit_ref = request.commit;
                 turn.to(path::<Journal>(()))
-                    .ask(&ReadArtifact { digest: commit_ref.digest() }, &ReadingCommit { call })?;
+                    .ask(&ReadArtifact { digest: commit_ref.digest() }, &ArtifactContext::Commit { call })?;
                 self.calls.insert(call, PendingEnqueue::ReadingCommit { held, request, main_commit });
                 Ok(())
             }
@@ -315,12 +376,21 @@ impl QueueBridge {
     }
 
     #[answer]
-    fn commit_read(
+    fn artifact_read(
         &mut self,
-        (answered, context): (Answered<ArtifactRead>, ReadingCommit),
+        (answered, context): (Answered<ArtifactRead>, ArtifactContext),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let pending = self.calls.remove(&context.call);
+        let call = match context {
+            ArtifactContext::Commit { call } => call,
+            ArtifactContext::AnalyseResult { call } => {
+                return self.on_analyse_result_read(answered, call, turn);
+            }
+            ArtifactContext::OutputBlob { call, slot } => {
+                return self.on_output_blob_read(answered, call, slot, turn);
+            }
+        };
+        let pending = self.calls.remove(&call);
         let Some(PendingEnqueue::ReadingCommit { held, request, main_commit }) = pending else {
             return Ok(());
         };
@@ -338,6 +408,201 @@ impl QueueBridge {
             None => true,
             Some(main) => main == request.commit || parents.contains(&main),
         };
+        if needs_build_sabi_artifacts(&request) {
+            let build = request.build;
+            let pending = PendingEnqueue::LoadingEnqueueArtifacts { held, request, parents, clean };
+            return self.begin_build_artifact_load(call, build, pending, turn);
+        }
+
+        self.finish_enqueue_patch(held, request, parents, clean, turn)
+    }
+
+    fn on_catchup_build_scan(
+        &mut self,
+        answered: Answered<EntriesRead>,
+        call: u64,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let head = match answered {
+            Answered::Yes(EntriesRead::Read { entries, head }) => {
+                let bytes = turn.read(&entries);
+                let mut budget = Budget::new(bytes.len().saturating_mul(4).max(65_536));
+                let mut dirty = false;
+                if let Ok(page) = from_bytes::<Vec<Entry>>(bytes, &mut budget) {
+                    for entry in &page {
+                        self.scan_cursor = self.scan_cursor.max(entry.seq);
+                        if self.apply_entry(entry) {
+                            dirty = true;
+                        }
+                    }
+                }
+                if dirty {
+                    self.sync_stage_bus(turn)?;
+                }
+                head
+            }
+            _ => self.scan_cursor,
+        };
+
+        let Some(pending) = self.calls.remove(&call) else {
+            return Ok(());
+        };
+        let Some(build) = pending.build_seq() else {
+            return Ok(());
+        };
+
+        if let Some(step) = self.sabi.analyse_step(build) {
+            self.calls.insert(call, pending);
+            let req = ReadArtifact { digest: step.result.digest() };
+            turn.to(path::<Journal>(())).ask(&req, &ArtifactContext::AnalyseResult { call })?;
+            return Ok(());
+        }
+
+        if self.scan_cursor < head {
+            self.calls.insert(call, pending);
+            let req = ReadEntries { since: self.scan_cursor, limit: SCAN_PAGE_ENTRIES };
+            turn.to(path::<Journal>(())).ask(&req, &Scanning::CatchupBuild { call })?;
+            return Ok(());
+        }
+
+        let empty = BuildSabiArtifacts::default();
+        self.sabi.cache_build_artifacts(build, empty.clone());
+        self.finish_call_with_artifacts(pending, &empty, turn)
+    }
+
+    fn on_analyse_result_read(
+        &mut self,
+        answered: Answered<ArtifactRead>,
+        call: u64,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(pending) = self.calls.remove(&call) else {
+            return Ok(());
+        };
+        let Some(build) = pending.build_seq() else {
+            return Ok(());
+        };
+        let reads = match (answered, self.sabi.analyse_step(build)) {
+            (Answered::Yes(ArtifactRead::Found { payload, .. }), Some(step)) => {
+                let bytes = turn.read(&payload);
+                plan_output_reads(bytes, &step.staged)
+            }
+            _ => Vec::new(),
+        };
+        if reads.is_empty() {
+            let empty = BuildSabiArtifacts::default();
+            self.sabi.cache_build_artifacts(build, empty.clone());
+            return self.finish_call_with_artifacts(pending, &empty, turn);
+        }
+        let mut pending_reads = PendingOutputReads { remaining: reads, collected: BuildSabiArtifacts::default() };
+        let (slot, digest) = pending_reads.remaining.remove(0);
+        self.sabi.start_output_reads(call, pending_reads);
+        self.calls.insert(call, pending);
+        turn.to(path::<Journal>(())).ask(&ReadArtifact { digest }, &ArtifactContext::OutputBlob { call, slot })?;
+        Ok(())
+    }
+
+    fn on_output_blob_read(
+        &mut self,
+        answered: Answered<ArtifactRead>,
+        call: u64,
+        slot: SabiOutputSlot,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if let Answered::Yes(ArtifactRead::Found { payload, .. }) = answered {
+            let decoded = decode_sabi_blob_text(turn.read(&payload));
+            if let Some(state) = self.sabi.pending_reads_mut(call) {
+                match slot {
+                    SabiOutputSlot::CostLedger => state.collected.cost_ledger_text = decoded,
+                    SabiOutputSlot::CostSurvey => state.collected.cost_survey_text = decoded,
+                    SabiOutputSlot::AttentionReport => state.collected.attention_report_json = decoded,
+                }
+            }
+        }
+        let next_read = self.sabi.pending_reads_mut(call).and_then(|state| {
+            if state.remaining.is_empty() {
+                None
+            } else {
+                Some(state.remaining.remove(0))
+            }
+        });
+        if let Some((next_slot, digest)) = next_read {
+            turn.to(path::<Journal>(()))
+                .ask(&ReadArtifact { digest }, &ArtifactContext::OutputBlob { call, slot: next_slot })?;
+            return Ok(());
+        }
+        let artifacts = self.sabi.take_pending_reads(call).map(|state| state.collected).unwrap_or_default();
+        let Some(pending) = self.calls.remove(&call) else {
+            return Ok(());
+        };
+        if let Some(build) = pending.build_seq() {
+            self.sabi.cache_build_artifacts(build, artifacts.clone());
+        }
+        self.finish_call_with_artifacts(pending, &artifacts, turn)
+    }
+
+    fn begin_build_artifact_load(
+        &mut self,
+        call: u64,
+        build: Seq,
+        pending: PendingEnqueue,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if let Some(cached) = self.sabi.cached_build_artifacts(build) {
+            return self.finish_call_with_artifacts(pending, &cached, turn);
+        }
+
+        if let Some(step) = self.sabi.analyse_step(build) {
+            self.calls.insert(call, pending);
+            let req = ReadArtifact { digest: step.result.digest() };
+            turn.to(path::<Journal>(())).ask(&req, &ArtifactContext::AnalyseResult { call })?;
+            return Ok(());
+        }
+
+        self.calls.insert(call, pending);
+        let req = ReadEntries { since: self.scan_cursor, limit: SCAN_PAGE_ENTRIES };
+        turn.to(path::<Journal>(())).ask(&req, &Scanning::CatchupBuild { call })?;
+        Ok(())
+    }
+
+    fn finish_call_with_artifacts(
+        &mut self,
+        pending: PendingEnqueue,
+        artifacts: &BuildSabiArtifacts,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        match pending {
+            PendingEnqueue::LoadingEnqueueArtifacts { held, mut request, parents, clean } => {
+                if request.cost_ledger_text.is_none() {
+                    request.cost_ledger_text.clone_from(&artifacts.cost_ledger_text);
+                }
+                if request.cost_survey_text.is_none() {
+                    request.cost_survey_text.clone_from(&artifacts.cost_survey_text);
+                }
+                if request.attention_report_json.is_none() {
+                    request.attention_report_json.clone_from(&artifacts.attention_report_json);
+                }
+                self.finish_enqueue_patch(held, request, parents, clean, turn)
+            }
+            PendingEnqueue::LoadingSteerArtifacts { held, request } => {
+                let outcome = self.sabi.evaluate_build_steering(request.stage.as_str(), artifacts);
+                let bytes = to_bytes(&outcome)?;
+                let called = Called::output(turn, bytes);
+                turn.answer(held, &called)?;
+                Ok(())
+            }
+            PendingEnqueue::CheckingBranches { .. } | PendingEnqueue::ReadingCommit { .. } => Ok(()),
+        }
+    }
+
+    fn finish_enqueue_patch(
+        &mut self,
+        held: Held<Called>,
+        request: EnqueuePatch,
+        parents: Vec<Ref<Commit>>,
+        clean: bool,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
         let merge_status = if clean {
             MergeStatus::Clean
         } else {
@@ -386,6 +651,7 @@ impl QueueBridge {
             attention,
         };
         self.sabi.register_patch_frames(patch_id, tracked_frames);
+        self.sabi.register_patch_attention_report(patch_id, request.stage.clone(), request.attention_report_json);
         self.patches.push(PatchRecord {
             patch,
             crate_dir: request.crate_dir,
@@ -418,7 +684,7 @@ impl QueueBridge {
         }
         self.scanning = true;
         turn.to(path::<Journal>(()))
-            .ask(&ReadEntries { since: self.scan_cursor, limit: SCAN_PAGE_ENTRIES }, &Scanning)?;
+            .ask(&ReadEntries { since: self.scan_cursor, limit: SCAN_PAGE_ENTRIES }, &Scanning::Live)?;
         Ok(())
     }
 
@@ -641,6 +907,7 @@ impl QueueBridge {
     }
 
     fn on_build_requested(&mut self, entry: &Entry, req: &BuildRequested) -> bool {
+        self.sabi.record_build_target(entry.seq, req.target.clone());
         let stage = infer_stage_from_target(req.target.as_str());
         if let Some(record) =
             self.workers.iter_mut().find(|w| w.origin.is_unattached_session() && w.job.phase != WorkerPhase::Failed)
@@ -674,6 +941,10 @@ impl QueueBridge {
     }
 
     fn on_step_completed(&mut self, entry: &Entry, step: &StepCompleted) -> bool {
+        if step.stage == BuildStage::Analyse {
+            let output = BuildAnalyseStep { result: step.result, staged: step.staged.clone() };
+            self.sabi.record_analyse_step(step.build, step.crate_name.as_str(), output);
+        }
         let Some(record) = self.workers.iter_mut().find(|w| w.origin.has_build(step.build)) else {
             return false;
         };
@@ -749,7 +1020,11 @@ impl QueueBridge {
 
 impl Tool for QueueBridge {
     fn sheets() -> Vec<ToolSheet> {
-        vec![ToolSheet::json_spec::<EnqueuePatch>()]
+        vec![
+            ToolSheet::json_spec::<EnqueuePatch>(),
+            ToolSheet::json_spec::<CheckSteeringCadence>(),
+            ToolSheet::json_spec::<EvaluateBuildSteering>(),
+        ]
     }
 
     fn worker(me: ActorRef<Self>) -> ProtocolRef<Tooling> {
@@ -812,4 +1087,8 @@ fn truncate_utf8(raw: &str, max_bytes: usize) -> Str {
 fn decode_entry<K: Plain>(entry: &Entry) -> Option<K> {
     let budget = entry.payload.len().saturating_mul(4).max(4096);
     from_bytes::<K>(&entry.payload, &mut Budget::new(budget)).ok()
+}
+
+fn needs_build_sabi_artifacts(request: &EnqueuePatch) -> bool {
+    request.cost_ledger_text.is_none() || request.cost_survey_text.is_none() || request.attention_report_json.is_none()
 }

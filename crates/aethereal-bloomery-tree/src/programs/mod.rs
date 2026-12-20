@@ -24,7 +24,7 @@ mod search;
 mod tests;
 
 pub use diff::{ChangeStatus, DiffFile, DiffTrees, DiffTreesInput, DiffTreesOutput, diff_trees_in};
-pub use edit::{EditFile, EditFileInput, EditFileOutput, FileEdit, TextEdit};
+pub use edit::{EditFile, EditFileInput, EditFileOutput, FileEdit, TextEdit, edit_file_in, find_enclosing_crate_dir};
 pub use history::{
     CommitLog, CommitLogInput, CommitLogOutput, CommitSummary, ReadFileAt, ReadFileAtInput, ShowCommit,
     ShowCommitInput, ShowCommitOutput, commit_log_from, commit_ref_from_digest, read_commit_file, show_commit_in,

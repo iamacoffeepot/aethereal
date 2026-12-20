@@ -32,13 +32,14 @@ use aethereal_bloomery_programs::{
     ActorLogsProgram, BoardScreens, BuildStatusProgram, CaptureFrameProgram, CommitLogProgram, CommitWorkspace,
     CommitWorkspaceProgram, CreateBranchProgram, EngineStatsProgram, ListBranchesProgram, PinScreenProgram,
     PlanCrateGraph, PlanCrateGraphProgram, ReadFileAtProgram, ReadRecentProgram, RecentStallsProgram,
-    RenderStatsProgram, ReorderScreenProgram, RequestBuild, RequestBuildProgram, ShowCommitProgram, SubmitPatch,
-    SubmitPatchProgram, UnpinScreenProgram, WaitForBuildProgram,
+    RenderStatsProgram, ReorderScreenProgram, RequestBuild, RequestBuildProgram, ShowCommitProgram,
+    SteeredEditFileOutput, SteeredEditFileProgram, SubmitPatch, SubmitPatchProgram, UnpinScreenProgram,
+    WaitForBuildProgram,
 };
 use aethereal_bloomery_reactor::{Event, OnReaction, Queries, Reactor, ReactorEnv, ReactorName, dispatch_reaction};
 use aethereal_bloomery_tree::programs::{
-    DiffTrees, DiffTreesInput, EditFile, EditFileInput, EditFileOutput, ListTree, ListTreeInput, ReadFile,
-    ReadFileInput, SearchTree, SearchTreeInput,
+    DiffTrees, DiffTreesInput, EditFileInput, ListTree, ListTreeInput, ReadFile, ReadFileInput, SearchTree,
+    SearchTreeInput,
 };
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{
@@ -399,11 +400,11 @@ fn build_desk_session(
         .bind_input(field!(ReadFileInput::tree), &workspace)
         .map_err(|error| FaultError::new(text!("failed to bind read_file input: {error:?}")))?;
     builder
-        .offer::<EditFile>(edit_file_name, programs)
+        .offer::<SteeredEditFileProgram>(edit_file_name, programs)
         .map_err(|error| FaultError::new(text!("failed to offer edit_file: {error:?}")))?
         .bind_input(field!(EditFileInput::tree), &workspace)
         .map_err(|error| FaultError::new(text!("failed to bind edit_file input: {error:?}")))?
-        .bind_output(field!(EditFileOutput::new_tree), &workspace)
+        .bind_output(field!(SteeredEditFileOutput::new_tree), &workspace)
         .map_err(|error| FaultError::new(text!("failed to bind edit_file output: {error:?}")))?;
     builder
         .offer::<DiffTrees>(diff_trees_name, programs)

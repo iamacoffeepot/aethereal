@@ -15,7 +15,10 @@ mod output;
 mod source;
 mod store;
 
-pub use analyse::{Analysed, analyse_input, read_analysed};
+pub use analyse::{
+    Analysed, SABI_EMIT_ATTENTION_ENV, SABI_EMIT_COST_ENV, SabiOutputRefs, analyse_input, classify_sabi_outputs,
+    read_analysed,
+};
 pub use diagnostics::render;
 pub use emit::{Emitted, read_emitted};
 pub use library::{library_set, one_library};
