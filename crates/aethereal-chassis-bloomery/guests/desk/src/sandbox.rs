@@ -34,15 +34,16 @@ impl Desk {
     /// Named `PinName` fixtures (`fixture-review`, `fixture-stress`, `fixture-queue`, `fixture-chat`) load rich
     /// in-memory stress states immediately; any other name asks `StageBus` for one read-only [`ReadStageSnapshot`].
     pub fn connect_sandbox(&mut self, pin_name: &PinName, turn: &mut Beginning<'_, Self>) -> Result<(), Fault> {
+        let now_seconds = turn.wall_time().secs();
         match pin_name.key().as_str() {
             "fixture-review" | "fixture-stress" => {
-                self.seed_review_fixture();
+                self.seed_review_fixture(now_seconds);
             }
             "fixture-queue" => {
-                self.seed_queue_fixture();
+                self.seed_queue_fixture(now_seconds);
             }
             "fixture-chat" => {
-                self.seed_chat_fixture();
+                self.seed_chat_fixture(now_seconds);
             }
             _ => {
                 turn.to(path::<StageBus>(())).ask(&ReadStageSnapshot, &DeskStageSnapshot)?;
@@ -178,7 +179,7 @@ impl Desk {
         let mut out = String::from(
             "[Offscreen UI Optimization Request]\n\
              Audit and improve the targeted UI inside an isolated offscreen `UiSandbox` without mutating live state:\n\
-             1. Open an offscreen sandbox via `open_ui_sandbox` (or `open_build_ui_sandbox` for candidate builds).\n\
+             1. Open an offscreen sandbox via `open_ui_sandbox` (for `bloomery.desk`, pass `fixture-review`, `fixture-queue`, or `fixture-chat` as `name` for rich states; or use `open_build_ui_sandbox` for candidate builds).\n\
              2. Run `inspect_ui_sandbox` (using `focus_path` when scoped) and capture a before-PNG with `capture_ui_sandbox`.\n\
              3. Fix layout/UX findings (`ViewportOverflow`, `ClippedContent`, `OverlappingInteractive`, `ZeroSizeInteractive`, `SmallHitTarget`) and visual polish on a branch.\n\
              4. Compile the candidate `.wasm`, verify it locked offscreen via `open_build_ui_sandbox` + `inspect_ui_sandbox` + `capture_ui_sandbox`, and queue the verified patch for Review.",
@@ -231,27 +232,30 @@ impl Desk {
         Some(out)
     }
 
-    fn seed_review_fixture(&mut self) {
+    fn seed_review_fixture(&mut self, now_seconds: u64) {
+        self.wall_now_secs = now_seconds;
         self.stage_hub = stress_stage_hub_snapshot();
         self.queue_open = true;
         self.drawer_tab = DrawerTab::Queue;
         self.active_lens = StageLens::Review { patch_id: 101, live_preview: false };
         self.open_review = OpenReview::Patch(101);
         self.refresh_review_view_cache();
-        self.seed_sample_thread();
+        self.seed_sample_thread(now_seconds);
     }
 
-    fn seed_queue_fixture(&mut self) {
+    fn seed_queue_fixture(&mut self, now_seconds: u64) {
+        self.wall_now_secs = now_seconds;
         self.stage_hub = stress_stage_hub_snapshot();
         self.queue_open = true;
         self.drawer_tab = DrawerTab::Queue;
-        self.seed_sample_thread();
+        self.seed_sample_thread(now_seconds);
     }
 
-    fn seed_chat_fixture(&mut self) {
+    fn seed_chat_fixture(&mut self, now_seconds: u64) {
+        self.wall_now_secs = now_seconds;
         self.stage_hub = stress_stage_hub_snapshot();
         self.queue_open = false;
-        self.seed_sample_thread();
+        self.seed_sample_thread(now_seconds);
         self.queued_messages.push(QueuedMessage {
             id: 1,
             text: Str::from_static("Tighten header badge padding and verify at 800x600."),
@@ -263,11 +267,11 @@ impl Desk {
         self.next_queued_message_id = 2;
     }
 
-    fn seed_sample_thread(&mut self) {
+    fn seed_sample_thread(&mut self, now_seconds: u64) {
         let _ = self.thread.asked(
             Str::from_static("Audit the Review drawer layout and Sabi Attention badges for overflow."),
             Str::from_static("1 pin"),
-            100,
+            now_seconds.saturating_sub(15),
         );
         self.end_turn(
             Str::from_static(
@@ -275,7 +279,7 @@ impl Desk {
                  - Verified header controls stay aligned with zero clipped hit targets.\n\
                  - Verified Cost ledger and Attention audit pills wrap cleanly.",
             ),
-            105,
+            now_seconds.saturating_sub(8),
         );
     }
 }

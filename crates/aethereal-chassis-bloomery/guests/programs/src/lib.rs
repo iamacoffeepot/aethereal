@@ -20,6 +20,7 @@ mod build;
 mod deploy;
 mod history;
 mod inspect;
+mod sandbox;
 mod steer;
 mod submit;
 
@@ -40,6 +41,10 @@ pub use history::{
 pub use inspect::{
     ActorLogsProgram, CaptureFrameProgram, EngineStatsProgram, ReadRecentProgram, RecentStallsProgram,
     RenderStatsProgram,
+};
+pub use sandbox::{
+    CaptureUiSandboxProgram, CloseUiSandboxProgram, DriveUiSandboxProgram, InspectUiSandboxProgram,
+    ListUiSandboxesProgram, OpenBuildUiSandbox, OpenBuildUiSandboxProgram, OpenUiSandboxProgram,
 };
 pub use steer::{
     CheckSteeringCadence, EditSteeringOutcome, EvaluateBuildSteering, SteeredEditFileOutput, SteeredEditFileProgram,
@@ -80,5 +85,12 @@ aethereal_bloomery_program::bundle!(
     CaptureFrameProgram,
     EngineStatsProgram,
     RenderStatsProgram,
-    RecentStallsProgram
+    RecentStallsProgram,
+    OpenUiSandboxProgram,
+    OpenBuildUiSandboxProgram,
+    InspectUiSandboxProgram,
+    DriveUiSandboxProgram,
+    CaptureUiSandboxProgram,
+    CloseUiSandboxProgram,
+    ListUiSandboxesProgram
 );

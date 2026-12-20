@@ -29,12 +29,13 @@ use aethereal_bloomery_llm::{
 };
 use aethereal_bloomery_program::{FaultError, Program as _};
 use aethereal_bloomery_programs::{
-    ActorLogsProgram, BoardScreens, BuildStatusProgram, CaptureFrameProgram, CommitLogProgram, CommitWorkspace,
-    CommitWorkspaceProgram, CreateBranchProgram, EngineStatsProgram, ListBranchesProgram, PinScreenProgram,
-    PlanCrateGraph, PlanCrateGraphProgram, ReadFileAtProgram, ReadRecentProgram, RecentStallsProgram,
-    RenderStatsProgram, ReorderScreenProgram, RequestBuild, RequestBuildProgram, ShowCommitProgram,
-    SteeredEditFileOutput, SteeredEditFileProgram, SubmitPatch, SubmitPatchProgram, UnpinScreenProgram,
-    WaitForBuildProgram,
+    ActorLogsProgram, BoardScreens, BuildStatusProgram, CaptureFrameProgram, CaptureUiSandboxProgram,
+    CloseUiSandboxProgram, CommitLogProgram, CommitWorkspace, CommitWorkspaceProgram, CreateBranchProgram,
+    DriveUiSandboxProgram, EngineStatsProgram, InspectUiSandboxProgram, ListBranchesProgram, ListUiSandboxesProgram,
+    OpenBuildUiSandboxProgram, OpenUiSandboxProgram, PinScreenProgram, PlanCrateGraph, PlanCrateGraphProgram,
+    ReadFileAtProgram, ReadRecentProgram, RecentStallsProgram, RenderStatsProgram, ReorderScreenProgram, RequestBuild,
+    RequestBuildProgram, ShowCommitProgram, SteeredEditFileOutput, SteeredEditFileProgram, SubmitPatch,
+    SubmitPatchProgram, UnpinScreenProgram, WaitForBuildProgram,
 };
 use aethereal_bloomery_reactor::{Event, OnReaction, Queries, Reactor, ReactorEnv, ReactorName, dispatch_reaction};
 use aethereal_bloomery_tree::programs::{
@@ -78,7 +79,7 @@ board right now: each screen's name, actor kind, draw layer, and the actor path 
 the board's own actor path and the window viewport every screen spans; `pin_screen`, `unpin_screen`, and \
 `reorder_screen` place a screen of a kind the library holds on the board, take it away, and move it between or \
 within the layers `back`, `board`, and `top`. Use `read_recent` and `actor_logs` to inspect live engine and actor \
-logs, `capture_frame` to capture a fresh PNG of a window after deploying or editing UI, and `engine_stats` / \
+logs, `capture_frame` to capture a fresh PNG of a window after deploying or editing UI, offscreen UI sandbox tools (`open_ui_sandbox`, `open_build_ui_sandbox`, `inspect_ui_sandbox`, `sandbox_input`, `capture_ui_sandbox`, `close_ui_sandbox`, `list_ui_sandboxes`) to audit, drive, and screenshot screens without touching the live window or state (`bloomery.desk` supports named fixtures `fixture-review`, `fixture-queue`, `fixture-chat`), and `engine_stats` / \
 `render_stats` / `recent_stalls` to inspect memory, backlog, GPU frame telemetry, and recent slow-turn causal chains. Inline `:pin_N:` or `:screen/element:` tokens in the user's prose name \
 what the `[Viewport markup]` section describes: spatial pins, inspected UI elements (each with its actor path, \
 screen, key, role, and bounds), and drawn annotations, all in the viewport's logical pixels, which the attached \
@@ -494,6 +495,27 @@ fn build_desk_session(
     builder
         .offer::<RecentStallsProgram>(tool("recent_stalls")?, programs)
         .map_err(|error| FaultError::new(text!("failed to offer recent_stalls: {error:?}")))?;
+    builder
+        .offer::<OpenUiSandboxProgram>(tool("open_ui_sandbox")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer open_ui_sandbox: {error:?}")))?;
+    builder
+        .offer::<OpenBuildUiSandboxProgram>(tool("open_build_ui_sandbox")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer open_build_ui_sandbox: {error:?}")))?;
+    builder
+        .offer::<InspectUiSandboxProgram>(tool("inspect_ui_sandbox")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer inspect_ui_sandbox: {error:?}")))?;
+    builder
+        .offer::<DriveUiSandboxProgram>(tool("sandbox_input")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer sandbox_input: {error:?}")))?;
+    builder
+        .offer::<CaptureUiSandboxProgram>(tool("capture_ui_sandbox")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer capture_ui_sandbox: {error:?}")))?;
+    builder
+        .offer::<CloseUiSandboxProgram>(tool("close_ui_sandbox")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer close_ui_sandbox: {error:?}")))?;
+    builder
+        .offer::<ListUiSandboxesProgram>(tool("list_ui_sandboxes")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer list_ui_sandboxes: {error:?}")))?;
 
     Ok(builder.build())
 }
