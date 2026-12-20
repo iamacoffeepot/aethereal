@@ -158,8 +158,13 @@ impl Screen {
     /// A release's `over` is read in the list last sent, as it was probed at the release. A press taken in at `now`, the
     /// time of the turn that takes it in, is counted with the presses before it in a row.
     pub fn pointed(&mut self, pointed: Pointed, me: ActorId, now: Time) -> Heard {
+        self.pointed_entry(pointed.entry, pointed.event, me, now)
+    }
+
+    /// Takes in a pointer event through entry `entry` without requiring a window id (used by both OS windows and
+    /// offscreen sandboxes).
+    pub fn pointed_entry(&mut self, entry: u32, event: PointerEvent, me: ActorId, now: Time) -> Heard {
         let mut heard = Heard::default();
-        let Pointed { entry, event, .. } = pointed;
         let Some((listed, moved)) = self.reached_by(entry, event) else {
             return heard;
         };
@@ -356,12 +361,18 @@ impl Screen {
     }
 
     pub fn keyed(&mut self, keyed: Keyed, first: &[First]) -> Heard {
+        self.keyed_entry(keyed.entry, keyed.event, first)
+    }
+
+    /// Takes in a keyboard event through entry `entry` without requiring a window id (used by both OS windows and
+    /// offscreen sandboxes).
+    pub fn keyed_entry(&mut self, entry: u32, event: KeyEvent, first: &[First]) -> Heard {
         let mut heard = Heard::default();
-        let Some(Listed::Keys(role)) = self.listing.get(place(keyed.entry)) else {
+        let Some(Listed::Keys(role)) = self.listing.get(place(entry)) else {
             return heard;
         };
         let screen = *role == Role::Screen;
-        match keyed.event {
+        match event {
             KeyEvent::KeyDown { code, key, repeat } => {
                 self.modifiers.pressed(&code);
                 if !keys::is_modifier(&code) {
