@@ -23,6 +23,7 @@ mod inspect;
 mod sandbox;
 mod steer;
 mod submit;
+mod worker;
 
 pub use board::{BoardScreens, PinScreenProgram, ReorderScreenProgram, UnpinScreenProgram};
 pub use branch::{
@@ -52,6 +53,9 @@ pub use steer::{
 };
 pub use submit::{
     AttentionDischargeInput, EnqueuePatch, PatchEnqueued, PatchSubmitted, SubmitPatch, SubmitPatchProgram,
+};
+pub use worker::{
+    ListWorkers, ListWorkersProgram, SpawnWorker, SpawnWorkerProgram, WorkerSnapshot, WorkerSnapshotList, WorkerSpawned,
 };
 
 #[cfg(feature = "bundle")]
@@ -92,5 +96,7 @@ aethereal_bloomery_program::bundle!(
     DriveUiSandboxProgram,
     CaptureUiSandboxProgram,
     CloseUiSandboxProgram,
-    ListUiSandboxesProgram
+    ListUiSandboxesProgram,
+    SpawnWorkerProgram,
+    ListWorkersProgram
 );

@@ -11,8 +11,20 @@ use aethereal_data::{Budget, Json, JsonView, Str, read_json, text};
 mod tests;
 
 /// The members of a call's input that name the file or folder it works on, in the order they are looked for.
-const TARGET_FIELDS: &[&str] =
-    &["path", "file_path", "filePath", "relative_path", "crate_dir", "prefix", "root", "query", "revision", "actor"];
+const TARGET_FIELDS: &[&str] = &[
+    "intent",
+    "path",
+    "file_path",
+    "filePath",
+    "relative_path",
+    "crate_dir",
+    "prefix",
+    "root",
+    "query",
+    "revision",
+    "actor",
+    "stage",
+];
 
 /// A tool the desk says in its own words, by its name once its server's prefix is cut.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +55,8 @@ enum Known {
     CaptureUiSandbox,
     CloseUiSandbox,
     ListUiSandboxes,
+    SpawnWorker,
+    ListWorkers,
 }
 
 impl Known {
@@ -75,6 +89,8 @@ impl Known {
             "capture_ui_sandbox" => Some(Self::CaptureUiSandbox),
             "close_ui_sandbox" => Some(Self::CloseUiSandbox),
             "list_ui_sandboxes" => Some(Self::ListUiSandboxes),
+            "spawn_worker" => Some(Self::SpawnWorker),
+            "list_workers" => Some(Self::ListWorkers),
             _ => None,
         }
     }
@@ -103,6 +119,8 @@ impl Known {
             Self::OpenUiSandbox | Self::OpenBuildUiSandbox => ("Opening", "Opened"),
             Self::DriveUiSandbox => ("Driving", "Drove"),
             Self::CloseUiSandbox => ("Closing", "Closed"),
+            Self::SpawnWorker => ("Dispatching", "Dispatched"),
+            Self::ListWorkers => ("Checking", "Checked"),
         }
     }
 
@@ -156,6 +174,9 @@ impl Known {
             ) => text!("{verb} UI sandbox"),
             (Self::OpenBuildUiSandbox, _) => text!("{verb} build UI sandbox"),
             (Self::ListUiSandboxes, _) => text!("{verb} UI sandboxes"),
+            (Self::SpawnWorker, true) => text!("{verb} background worker"),
+            (Self::SpawnWorker, false) => text!("{verb} worker · {target}"),
+            (Self::ListWorkers, _) => text!("{verb} workers"),
         }
     }
 }

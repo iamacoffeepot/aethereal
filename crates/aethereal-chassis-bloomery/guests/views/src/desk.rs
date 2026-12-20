@@ -327,3 +327,67 @@ fn ink_name(ink: u8) -> &'static str {
 pub struct DeskPrewarm {
     pub session: DeskSession,
 }
+
+/// Session ID prefix shared by background workers dispatched from Main.
+pub const WORKER_SESSION_PREFIX: &str = "worker-";
+
+/// Whether `session` belongs to a background worker dispatched via [`WorkerDispatched`].
+#[must_use]
+pub fn is_worker_session(session: &SessionId) -> bool {
+    session.as_str().starts_with(WORKER_SESSION_PREFIX)
+}
+
+/// Role of a background worker session dispatched by Main.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.worker_kind")]
+pub enum WorkerKind {
+    /// Edits code, compiles via Sabi, and queues a verified patch via `submit_patch`.
+    #[default]
+    Code,
+    /// Audits and iterates on a UI screen inside an offscreen `UiSandbox`, then queues a verified patch.
+    Optimize,
+    /// Read-only inspection and UX audit worker that reports findings without mutating code.
+    Audit,
+}
+
+impl WorkerKind {
+    /// Lowercase wire/display name for this worker kind.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Code => "code",
+            Self::Optimize => "optimize",
+            Self::Audit => "audit",
+        }
+    }
+
+    /// Parses a worker kind from user or tool input (case-insensitive).
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        if trimmed.eq_ignore_ascii_case("code") {
+            return Some(Self::Code);
+        }
+        if trimmed.eq_ignore_ascii_case("optimize") {
+            return Some(Self::Optimize);
+        }
+        if trimmed.eq_ignore_ascii_case("audit") {
+            return Some(Self::Audit);
+        }
+        None
+    }
+}
+
+/// Journal event recording a background worker dispatched by Main for `DeskReactor` to launch in its own isolated
+/// ACP session and feature branch.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.worker_dispatched")]
+pub struct WorkerDispatched {
+    pub worker_id: u64,
+    pub session: SessionId,
+    pub branch: Str,
+    pub stage: Str,
+    pub kind: WorkerKind,
+    pub intent: Str,
+    pub prompt: Str,
+}

@@ -962,3 +962,98 @@ mod recipe_compile_check {
         }
     }
 }
+
+#[test]
+fn worker_dispatched_opens_isolated_worker_sessions_and_commits_on_turn_complete() {
+    use aethereal_bloomery_llm::SessionId;
+    use aethereal_bloomery_views::{WorkerDispatched, WorkerKind};
+
+    let programs = staged(&Blob(b"programs".to_vec()));
+    let main_tree = tree("main");
+    let main = Commit { tree: main_tree, parents: Vec::new(), message: text!("genesis"), author: None };
+    let main_ref = staged(&main);
+    let release = Release {
+        version: ReleaseVersion::parse("0.1.0").unwrap_or_else(|error| panic!("a version: {error:?}")),
+        source: main_ref,
+        programs: BTreeMap::from([(
+            FixedStr::try_from(TREE_PROGRAMS_KEY).unwrap_or_else(|_| panic!("a key")),
+            programs,
+        )]),
+        screens: BTreeMap::new(),
+        reactors: staged(&ReactorSet::default()),
+    };
+    let genesis = GenesisSnapshot { release: Some(staged(&release)), main_source: Some(main_ref), desk: None };
+
+    // Coding worker: gets edit_file + submit_patch + open_ui_sandbox, never spawn_worker.
+    let code_session = SessionId::parse("worker-1").unwrap_or_else(|error| panic!("session: {error:?}"));
+    let code_dispatched = WorkerDispatched {
+        worker_id: 1,
+        session: code_session.clone(),
+        branch: Str::from_static("branch/desk-worker-1"),
+        stage: Str::from_static("desk"),
+        kind: WorkerKind::Code,
+        intent: Str::from_static("Polish review markdown"),
+        prompt: Str::from_static("Render markdown in review screen."),
+    };
+    let mut run = ReactorRun::new();
+    let _ = run.start::<DeskReactor>(entry(1, &code_dispatched));
+    let _ = run.resume(ReactorResume::Answers(vec![ViewQueryReply::Fault(text!("no such session"))]));
+    let _ = run.resume(ReactorResume::Answers(vec![answer(&genesis)]));
+    let _ = run.resume(ReactorResume::Artifacts(vec![Some(read(&release))]));
+    let step = run.resume(ReactorResume::Artifacts(vec![Some(read(&main))]));
+    let opened = emitted::<SessionOpened>(step);
+    assert_eq!(opened.len(), 1);
+    let names: Vec<&str> = opened[0].tools.iter().map(|t| t.tool_name.as_str()).collect();
+    assert!(names.contains(&"edit_file"));
+    assert!(names.contains(&"submit_patch"));
+    assert!(names.contains(&"open_ui_sandbox"));
+    assert!(!names.contains(&"spawn_worker"));
+
+    // Audit worker: strictly read-only + sandbox, no edit_file or submit_patch.
+    let audit_session = SessionId::parse("worker-2").unwrap_or_else(|error| panic!("session: {error:?}"));
+    let audit_dispatched = WorkerDispatched {
+        worker_id: 2,
+        session: audit_session,
+        branch: Str::from_static("branch/desk-worker-2"),
+        stage: Str::from_static("desk"),
+        kind: WorkerKind::Audit,
+        intent: Str::from_static("Audit drawer contrast"),
+        prompt: Str::from_static("Inspect desk drawer contrast and report findings."),
+    };
+    let mut audit_run = ReactorRun::new();
+    let _ = audit_run.start::<DeskReactor>(entry(2, &audit_dispatched));
+    let _ = audit_run.resume(ReactorResume::Answers(vec![ViewQueryReply::Fault(text!("no such session"))]));
+    let _ = audit_run.resume(ReactorResume::Answers(vec![answer(&genesis)]));
+    let _ = audit_run.resume(ReactorResume::Artifacts(vec![Some(read(&release))]));
+    let audit_step = audit_run.resume(ReactorResume::Artifacts(vec![Some(read(&main))]));
+    let audit_opened = emitted::<SessionOpened>(audit_step);
+    let audit_names: Vec<&str> = audit_opened[0].tools.iter().map(|t| t.tool_name.as_str()).collect();
+    assert!(audit_names.contains(&"read_file"));
+    assert!(audit_names.contains(&"open_ui_sandbox"));
+    assert!(!audit_names.contains(&"edit_file"));
+    assert!(!audit_names.contains(&"submit_patch"));
+    assert!(!audit_names.contains(&"spawn_worker"));
+
+    // TurnCompleted for worker-1 commits edits onto branch/desk-worker-1 even though GenesisQuery::DeskOf is None.
+    let edited_tree = tree("edited");
+    let slot = SlotName::parse("workspace").unwrap_or_else(|error| panic!("slot: {error:?}"));
+    let completed = TurnCompleted {
+        session: code_session,
+        stop_reason: TurnStopReason::EndTurn,
+        assistant_text: Str::from_static("Done."),
+        slots: BTreeMap::from([(slot, edited_tree.erase())]),
+    };
+    let branch_head = BranchHead {
+        head: Symbol::parse("branch/desk-worker-1").unwrap_or_else(|error| panic!("sym: {error:?}")),
+        commit: main_ref,
+        tree: main_tree,
+    };
+    let branches = BranchSnapshot { heads: vec![branch_head] };
+    let mut turn_run = ReactorRun::new();
+    let _ = turn_run.start::<DeskReactor>(entry(3, &completed));
+    let _ = turn_run.resume(ReactorResume::Answers(vec![answer(&genesis)]));
+    let done_step = turn_run.resume(ReactorResume::Answers(vec![answer(&branches)]));
+    let moved = emitted::<HeadMoved>(done_step);
+    assert_eq!(moved.len(), 1);
+    assert_eq!(moved[0].symbol.as_str(), "branch/desk-worker-1");
+}
