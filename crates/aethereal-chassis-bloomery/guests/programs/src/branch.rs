@@ -77,7 +77,7 @@ pub struct WorkspaceCommitted {
 
 impl ToolSpec for CommitWorkspace {
     const NAME: &'static str = "commit_workspace";
-    const DOC: &'static str = "Commits the workspace tree onto the branch `branch` (a `branch/<name>`; never                                `engine/main`, `engine/deployed`, or `engine/upstream`) as a commit parented on the                                branch's commit, with `message`, and moves the branch to it, so the tree can be built                                with `request_build` and deployed with `publish_build` targeting the branch in the same                                turn. Answers the branch's `commit` and its `tree`, and whether it `changed`: when the                                branch's commit holds the tree already, nothing is committed and the branch stays.                                Refused when the branch is not set (`create_branch` makes one).";
+    const DOC: &'static str = "Commits the workspace tree onto the branch `branch` (a `branch/<name>`; never `engine/main`, `engine/deployed`, or `engine/upstream`) as a commit parented on the branch's commit, with `message`, and moves the branch to it, so the tree can be built with `request_build` and deployed with `publish_build` targeting the branch in the same turn. Answers the branch's `commit` and its `tree`, and whether it `changed`: when the branch's commit holds the tree already, nothing is committed and the branch stays. Refused when the branch is not set (`create_branch` makes one).";
     type Input = Self;
     type Output = WorkspaceCommitted;
 }

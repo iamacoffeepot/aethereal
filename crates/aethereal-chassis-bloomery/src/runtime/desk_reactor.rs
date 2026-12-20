@@ -711,6 +711,7 @@ fn submit_patch_commits_builds_diffs_against_main_and_enqueues_patch() {
         stage: None,
         pin: None,
         timeout_millis: Some(5000),
+        build: None,
         attention_discharges: None,
     };
 
@@ -786,6 +787,7 @@ fn submit_patch_returns_build_failed_without_enqueueing() {
         stage: None,
         pin: None,
         timeout_millis: Some(5000),
+        build: None,
         attention_discharges: None,
     };
     let outcome = run_submit_patch(&input, &BTreeMap::new(), |tool, _| match tool {

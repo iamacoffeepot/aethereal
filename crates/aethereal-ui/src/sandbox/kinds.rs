@@ -181,35 +181,35 @@ pub enum UiSandboxCaptureReply {
 
 impl ToolSpec for OpenUiSandbox {
     const NAME: &'static str = "open_ui_sandbox";
-    const DOC: &'static str = "Opens an isolated offscreen UI sandbox running a published guest screen kind on its         own GPU texture without opening an OS window or touching live board screens. Returns the sandbox_id used by         inspect_ui_sandbox, sandbox_input, capture_ui_sandbox, and close_ui_sandbox.";
+    const DOC: &'static str = "Opens an isolated offscreen UI sandbox running a published guest screen kind on its own GPU texture without opening an OS window or touching live board screens. Returns the sandbox_id used by inspect_ui_sandbox, sandbox_input, capture_ui_sandbox, and close_ui_sandbox.";
     type Input = Self;
     type Output = SandboxInfo;
 }
 
 impl ToolSpec for InspectUiSandbox {
     const NAME: &'static str = "inspect_ui_sandbox";
-    const DOC: &'static str = "Returns the laid-out widget tree (bounds, clip visibility, text, interactivity) and         deterministic UX/layout audit findings (viewport overflow, clipped content, overlapping/zero-size/small hit         targets) for an offscreen UI sandbox. Pass focus_path to scope inspection to an X-ray widget subtree.";
+    const DOC: &'static str = "Returns the laid-out widget tree (bounds, clip visibility, text, interactivity) and deterministic UX/layout audit findings (viewport overflow, clipped content, overlapping/zero-size/small hit targets) for an offscreen UI sandbox. Pass focus_path to scope inspection to an X-ray widget subtree.";
     type Input = Self;
     type Output = ScreenInspected;
 }
 
 impl ToolSpec for DriveUiSandbox {
     const NAME: &'static str = "sandbox_input";
-    const DOC: &'static str = "Dispatches a synthetic pointer, scroll wheel, or keyboard action directly into an         offscreen UI sandbox without touching any OS window. Returns hit target and focus metadata.";
+    const DOC: &'static str = "Dispatches a synthetic pointer, scroll wheel, or keyboard action directly into an offscreen UI sandbox without touching any OS window. Returns hit target and focus metadata.";
     type Input = Self;
     type Output = SandboxInputApplied;
 }
 
 impl ToolSpec for CaptureUiSandbox {
     const NAME: &'static str = "capture_ui_sandbox";
-    const DOC: &'static str = "Reads back the offscreen GPU texture of a UI sandbox and returns it as a PNG image,         optionally cropped to a pixel region and shrunk so its longer side is at most longest pixels.";
+    const DOC: &'static str = "Reads back the offscreen GPU texture of a UI sandbox and returns it as a PNG image, optionally cropped to a pixel region and shrunk so its longer side is at most longest pixels.";
     type Input = Self;
     type Output = ToolImage;
 }
 
 impl ToolSpec for CloseUiSandbox {
     const NAME: &'static str = "close_ui_sandbox";
-    const DOC: &'static str = "Closes an offscreen UI sandbox, unpinning its screen actor and releasing its offscreen         GPU frame and texture immediately.";
+    const DOC: &'static str = "Closes an offscreen UI sandbox, unpinning its screen actor and releasing its offscreen GPU frame and texture immediately.";
     type Input = Self;
     type Output = Done;
 }

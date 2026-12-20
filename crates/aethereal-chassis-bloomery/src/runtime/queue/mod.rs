@@ -145,13 +145,14 @@ impl WorkerOrigin {
         }
     }
 
-    fn is_unattached_session(&self) -> bool {
-        matches!(self, Self::Session(_))
+    fn is_session(&self) -> bool {
+        matches!(self, Self::Session(_) | Self::SessionBuild { .. })
     }
 
-    fn attach_build(&mut self, build: Seq) {
-        if let Self::Session(session) = self {
-            *self = Self::SessionBuild { session: session.clone(), build };
+    fn attach_build(&mut self, next: Seq) {
+        match self {
+            Self::Session(session) => *self = Self::SessionBuild { session: session.clone(), build: next },
+            Self::SessionBuild { build, .. } | Self::StandaloneBuild(build) => *build = next,
         }
     }
 }
@@ -909,9 +910,7 @@ impl QueueBridge {
     fn on_build_requested(&mut self, entry: &Entry, req: &BuildRequested) -> bool {
         self.sabi.record_build_target(entry.seq, req.target.clone());
         let stage = infer_stage_from_target(req.target.as_str());
-        if let Some(record) =
-            self.workers.iter_mut().find(|w| w.origin.is_unattached_session() && w.job.phase != WorkerPhase::Failed)
-        {
+        if let Some(record) = self.workers.iter_mut().find(|w| w.origin.is_session()) {
             record.origin.attach_build(entry.seq);
             record.job.stage = stage;
             record.job.phase = WorkerPhase::Compiling;
@@ -920,6 +919,11 @@ impl QueueBridge {
             record.job.stream_preview = text!("Compiling {} (wasm32-unknown-unknown)", req.target);
             record.job.elapsed_seconds = elapsed_seconds(record.started_at_millis, entry.recorded_at_millis);
         } else {
+            self.workers.retain(|w| {
+                !(matches!(w.origin, WorkerOrigin::StandaloneBuild(_))
+                    && w.job.stage == stage
+                    && w.job.phase == WorkerPhase::Failed)
+            });
             let id = self.alloc_worker_id();
             self.workers.push(WorkerRecord {
                 id,
