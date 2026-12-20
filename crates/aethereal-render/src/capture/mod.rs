@@ -264,6 +264,7 @@ fn refused(why: Str) -> Called {
 }
 
 /// Whether a frame of `format` is as its window shows it, a byte a channel, which is what an image is written from.
+#[must_use]
 pub const fn is_shown(format: TextureFormat) -> bool {
     match format {
         TextureFormat::Rgba8 | TextureFormat::Rgba8Srgb => true,
@@ -272,6 +273,7 @@ pub const fn is_shown(format: TextureFormat) -> bool {
 }
 
 /// What the agent reads of why the renderer did not read the frame back.
+#[must_use]
 pub const fn unread(why: ReadRefused) -> &'static str {
     match why {
         ReadRefused::Window => "no window of that number is drawn to",

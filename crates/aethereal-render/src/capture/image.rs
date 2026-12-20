@@ -6,6 +6,7 @@ use core::array;
 
 /// The size an image `width` by `height` is sent at: as it is when its longer side is at most `longest`, and never
 /// enlarged; else shrunk to keep its shape, its longer side `longest` and its shorter at least one pixel.
+#[must_use]
 pub fn sent_size(width: u32, height: u32, longest: u32) -> (u32, u32) {
     let longer = width.max(height);
     if longer <= longest {
@@ -21,6 +22,7 @@ pub fn sent_size(width: u32, height: u32, longest: u32) -> (u32, u32) {
 
 /// The RGB bytes of `region` of `pixels`, a frame's RGBA rows `frame_width` wide, row by row from its top: the alpha
 /// dropped, as a frame's alpha is how its pass left it, not what its window shows.
+#[must_use]
 pub fn cut(pixels: &[u8], frame_width: u32, region: Region) -> Vec<u8> {
     let (row, left, across) = (frame_width as usize * 4, region.x as usize * 4, region.width as usize * 4);
     let mut rgb = vec![0; region.width as usize * region.height as usize * 3];
@@ -51,6 +53,7 @@ const MEAN_BITS: u32 = 8;
 /// It reads each pixel of the region once, straight from the frame, in whole-number light read from tables, so an
 /// unoptimized build shrinks a 5K frame in a fraction of a second: across each line into one row of means, which is
 /// added at once into the one or two rows of the image the line covers.
+#[must_use]
 pub fn shrunk(pixels: &[u8], frame_width: u32, region: Region, to_width: u32, to_height: u32) -> Vec<u8> {
     let is_same = region.width == to_width && region.height == to_height;
     if is_same {

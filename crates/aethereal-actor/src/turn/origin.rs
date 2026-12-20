@@ -15,4 +15,8 @@ pub enum Origin<'a> {
     Head,
     /// The blob this reference pins, which the parent holds.
     Blob(&'a Bytes),
+    /// A blob the parent holds, locked for the child's lifetime: the child stays on this exact module blob and
+    /// never joins `Library` head-upgrade groups or blocks live publishes (used by offscreen sandboxes testing
+    /// unpromoted `.wasm` candidates alongside a live head).
+    Locked(&'a Bytes),
 }

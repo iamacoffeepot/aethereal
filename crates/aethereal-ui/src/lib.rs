@@ -133,6 +133,7 @@ pub mod math;
 mod part;
 mod pin;
 pub mod pixels;
+mod sandbox;
 pub mod screen;
 mod style;
 pub mod svg;
@@ -168,6 +169,17 @@ pub use input::{
 pub use part::{Given, Maybe, Nothing};
 pub use part::{Part, PartMethod, PartResult, part_handed, part_plain};
 pub use pin::{DefaultPin, PinConfig, PinLayer, PinName, Pinned, Unpin};
+pub use sandbox::{
+    CaptureUiSandbox, CloseUiSandbox, DEFAULT_SANDBOX_HEIGHT, DEFAULT_SANDBOX_SCALE, DEFAULT_SANDBOX_WIDTH,
+    DriveUiSandbox, InspectUiSandbox, ListUiSandboxes, MAX_SANDBOX_DIMENSION, OpenUiSandbox, OpenUiSandboxBlob,
+    SandboxInfo, SandboxScreen, UiSandboxCaptureReply, UiSandboxControl, UiSandboxDriveReply, UiSandboxInspectReply,
+    UiSandboxList, UiSandboxReply,
+};
+#[cfg(feature = "board")]
+pub use sandbox::{
+    DEFAULT_MAX_SANDBOXES, SandboxHost, SandboxHostConfig, SandboxOrigin, SandboxSetupReply, SetupSandbox,
+    ShutdownSandbox, UiSandbox, UiSandboxConfig, UiSandboxTools, UiSandboxToolsConfig,
+};
 pub use screen::{
     Clipping, Copying, DrawKey, Heard, ImeAsked, InspectScreen, InspectedNode, Instancing, Landing, LayoutFinding,
     LayoutFindingKind, LayoutSeverity, Marking, Meshing, MetricsAsked, NodeVisibility, Ordering, Orders, Outcome,

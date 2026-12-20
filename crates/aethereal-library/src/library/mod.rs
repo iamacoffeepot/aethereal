@@ -4,13 +4,16 @@
 mod compiler;
 mod defaults;
 mod publish;
+mod stage;
 mod start;
 #[cfg(test)]
 mod tests;
 
 pub use compiler::{CodeCompiled, CodeCompiler, CompileCode};
 
-use crate::{BytesPublished, Defaulted, Defaults, ModulesPublished, PublishBytes, PublishModules};
+use crate::{
+    BytesPublished, BytesStaged, Defaulted, Defaults, ModulesPublished, PublishBytes, PublishModules, StageBytes,
+};
 use aethereal_actor::{
     ActorRef, Answered, Beginning, Bytes, CompiledCode, Fault, Given, Handle, Held, Publisher, Refused, Reply, Spawn,
     Turn, actor, path,
@@ -50,6 +53,8 @@ pub struct Library {
     defaulting: Defaulting,
     /// The publishes asked of it while it is open, each by the number it gave it.
     publishing: BTreeMap<u64, Publishing>,
+    /// Unpromoted module compiles asked via [`StageBytes`], each by the number it gave it.
+    staging: BTreeMap<u64, Staging>,
     /// The number of the next read or compile batch it asks for, or of the next compiler it stands up.
     next: u64,
 }
@@ -121,6 +126,13 @@ struct CompilingDefaults {
     compiled: BTreeMap<u32, Handle<CompiledCode>>,
 }
 
+/// An unpromoted module compile asked via [`StageBytes`]: held while compiled off the step thread.
+#[derive(Bound)]
+struct Staging {
+    held: Held<BytesStaged>,
+    module: Bytes,
+}
+
 /// A publish asked while the library is open: held while its modules are read, for modules of `Code`, then compiled.
 #[derive(Bound)]
 struct Publishing {
@@ -179,6 +191,8 @@ pub enum CompilingModule {
     /// To publish while open, for the publish asked under `number`: the module at `place` in its paths, or in the
     /// modules sent.
     Publishing { number: u64, place: u32 },
+    /// To stage without publishing, for the [`StageBytes`] asked under `number`.
+    Staging { number: u64 },
 }
 
 /// The library is a root, listed by the program.
@@ -194,6 +208,7 @@ impl Library {
             stage: Stage::Listing(Vec::new()),
             defaulting: Defaulting::Idle,
             publishing: BTreeMap::new(),
+            staging: BTreeMap::new(),
             next: 0,
         })
     }
@@ -232,6 +247,7 @@ impl Library {
             CompilingModule::Starting { place } => self.compiled_as_starting(place, answered, turn),
             CompilingModule::Defaulting { number, place } => self.compiled_for_defaults(number, place, answered, turn),
             CompilingModule::Publishing { number, place } => self.compiled_to_publish(number, place, answered, turn),
+            CompilingModule::Staging { number } => self.compiled_to_stage(number, answered, turn),
         }
     }
 
@@ -262,6 +278,12 @@ impl Library {
         turn: &mut Turn<'_, Self>,
     ) -> Result<Reply<BytesPublished>, Fault> {
         self.handle_publish_bytes(publish_bytes, turn)
+    }
+
+    /// Compiles a guest module off the step thread and commits it under its blob id without publishing any head.
+    #[request]
+    fn stage_bytes(&mut self, stage_bytes: StageBytes, turn: &mut Turn<'_, Self>) -> Result<Reply<BytesStaged>, Fault> {
+        self.handle_stage_bytes(stage_bytes, turn)
     }
 }
 

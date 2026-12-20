@@ -189,6 +189,25 @@ pub trait Spawn<Me: Actor, I> {
     where
         P: Listed,
         Me::Spawns: ListsChild<Me, P, I>;
+
+    /// Stands up a child of the kind named `kind` under `key`, from `origin` ([`Origin::Head`], [`Origin::Blob`], or
+    /// [`Origin::Locked`]), proven for the named protocol `P` (ADR-0054, ADR-0059).
+    ///
+    /// # Errors
+    ///
+    /// As [`spawn_named`](Self::spawn_named) says, plus [`Refused::NotMade`] when an [`Origin::Blob`] or
+    /// [`Origin::Locked`] blob makes no actor of `kind`.
+    #[cfg(feature = "std")]
+    fn spawn_named_from<P>(
+        &mut self,
+        origin: Origin<'_>,
+        kind: &KindName,
+        key: &impl ActorKey,
+        config: &(impl Kind + Encode<Actors>),
+    ) -> Result<ProtocolRef<P>, Refused>
+    where
+        P: Listed,
+        Me::Spawns: ListsChild<Me, P, I>;
 }
 
 impl<Me: Actor, F: Guard<Me>, I> Spawn<Me, I> for Doing<'_, Me, F, super::SyncTurn> {
@@ -224,6 +243,21 @@ impl<Me: Actor, F: Guard<Me>, I> Spawn<Me, I> for Doing<'_, Me, F, super::SyncTu
     {
         self.seat.spawn_named::<P, _, _>(self.instances, kind, key, config)
     }
+
+    #[cfg(feature = "std")]
+    fn spawn_named_from<P>(
+        &mut self,
+        origin: Origin<'_>,
+        kind: &KindName,
+        key: &impl ActorKey,
+        config: &(impl Kind + Encode<Actors>),
+    ) -> Result<ProtocolRef<P>, Refused>
+    where
+        P: Listed,
+        Me::Spawns: ListsChild<Me, P, I>,
+    {
+        self.seat.spawn_named_from::<P, _, _>(self.instances, origin, kind, key, config)
+    }
 }
 
 impl<Me: Actor, I> Spawn<Me, I> for Beginning<'_, Me> {
@@ -258,5 +292,20 @@ impl<Me: Actor, I> Spawn<Me, I> for Beginning<'_, Me> {
         Me::Spawns: ListsChild<Me, P, I>,
     {
         self.seat.spawn_named::<P, _, _>(self.instances, kind, key, config)
+    }
+
+    #[cfg(feature = "std")]
+    fn spawn_named_from<P>(
+        &mut self,
+        origin: Origin<'_>,
+        kind: &KindName,
+        key: &impl ActorKey,
+        config: &(impl Kind + Encode<Actors>),
+    ) -> Result<ProtocolRef<P>, Refused>
+    where
+        P: Listed,
+        Me::Spawns: ListsChild<Me, P, I>,
+    {
+        self.seat.spawn_named_from::<P, _, _>(self.instances, origin, kind, key, config)
     }
 }
