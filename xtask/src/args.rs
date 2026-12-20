@@ -22,7 +22,9 @@ const USAGE: &str = "usage: cargo xtask example <example> [--serve [--port <port
        cargo xtask pack-sabi-base --sabi-repo <dir> --programs <file> --store <dir> --out <file>
            [--work <dir>] [--pipe <sabi-pipe>] [--raw]
        cargo xtask pack-sabi-base --from-graph <build-graph.json> --pipe-log <file> --store <dir> --out <file>
-           [--programs <file>] [--raw]";
+           [--programs <file>] [--raw]
+       cargo xtask style-breath [<path-prefix>]
+       cargo xtask style-baseline";
 
 /// What the command line asks for.
 pub enum Command {
@@ -40,6 +42,10 @@ pub enum Command {
     PackRelease(release::Request),
     /// Packs the libraries Bloomery's guests are built against as a `WRB1` bundle of Sabi's (ADR-0071).
     PackSabiBase(sabi_base::Request),
+    /// Reports candidate missing subject-lifecycle paragraph breaths under an optional path prefix.
+    StyleBreath { prefix: Option<String> },
+    /// Refreshes `xtask/style-baseline.toml` with current workspace AST style counts.
+    StyleBaseline,
 }
 
 /// Whether a built example's page is served, and on which port of localhost.
@@ -60,6 +66,8 @@ pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, Failure>
         Some("secrets") => Ok(Command::Secrets(args.collect())),
         Some("pack-release") => pack_release(args),
         Some("pack-sabi-base") => pack_sabi_base(args),
+        Some("style-breath") => Ok(Command::StyleBreath { prefix: args.next() }),
+        Some("style-baseline") => Ok(Command::StyleBaseline),
         _ => Err(Failure::usage(USAGE)),
     }
 }

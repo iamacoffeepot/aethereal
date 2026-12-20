@@ -37,7 +37,7 @@ Every commit is public. No personal names, no absolute home paths, no host, moun
 - Test: `cargo nextest run --workspace --all-features` (single test: `cargo nextest run <name>`), then `cargo test --workspace --all-features --doc` for the doctests, which nextest does not run
 - Lint: `cargo clippy --workspace --all-targets --all-features -- -D warnings`
 - Browser-chassis lint: `cargo clippy --workspace --all-features --target wasm32-unknown-unknown -- -D warnings`
-- Format: `cargo fmt` (check-only: `cargo fmt -- --check`)
+- Format & AST style gates: `cargo xtask check fmt` (`rustfmt`, attribute width, and AST style gates against `xtask/style-baseline.toml`); `cargo xtask style-breath [<path>]` reports missing subject-lifecycle paragraph breaths
 
 ## Code rules
 
@@ -50,7 +50,10 @@ Every commit is public. No personal names, no absolute home paths, no host, moun
 - **Recursion**: prefer an explicit work stack in any algorithm whose depth follows its input. Recursive code over user-controlled or geometric data enforces a depth cap that returns an error.
 - **No section-divider banner comments** (`// ----------`). Use a plain comment or split the module. Enforced at edit time by `.claude/hooks/check-no-divider-comments.sh`.
 - **Naming**: spell units out (`millis`, `nanos`, `bytes`), never `ms` / `ns` / `kb`. Do not encode a value's Rust type in its name.
-- **Chains and paragraphs**: when a value flows through successive calls, write the chain; a single-use intermediate earns a `let` only when its name documents a non-obvious value. One blank line between logical units, none inside one. Line width belongs to rustfmt (`max_width = 120`).
+- **Visibility**: use strictly `pub` or private — avoid `pub(crate)`, `pub(super)`, and `pub(in ...)` (`xtask` enforces this with a shrinking legacy baseline). Private modules cap `pub` items cleanly, and child modules already see private items in their parent.
+- **Sibling spacing and subject-lifecycle breathing**: always leave one blank line between sibling items/methods (`xtask` enforces zero glued items). Inside a function body, group statements that construct, mutate, or consume one subject (or a tight pair feeding one loop) together with no blank lines, and insert one blank line ("breath") once that subject finishes before starting the next subject or final return.
+- **Call heads and chains**: keep the main clause (`let out = receiver.verb(what)`) intact on one line — let struct/call parameters wrap vertically rather than splitting `=` or `receiver.method`, and bind multi-field `.await` request structs above `env.call_typed(&request).await?`. Keep iterator pipelines vertically aligned; write heavy `Option`/`Result` fallbacks with lambdas step-by-step instead of cramming nested calls onto one line.
+- **Simple guards**: avoid `if let ... && ...` / `while let ... && ...` let-chains and multi-line `let ... else` destructuring (`xtask` enforces both) — extract first or use a small helper/`match` so guards stay single-line.
 - **Conditions**: simplify the boolean logic first; a K-map or the laws of boolean algebra often collapses a condition. A simple condition (one comparison, one predicate call, or a `bool`) is written inline in the `if`, never bound to a `let` only to name it. A compound condition binds each part with `let` and combines the names. When the reason for a branch is not obvious, a comment says why, above the condition's statements: its `let`s, or the `if` itself. The comment, any `let`s, and the `if` are one paragraph, set apart by a blank line, so the block reads as one unit of the function's data flow. No call unwrapped or converted inside a condition, no closure inside one, no negated field-by-field chain.
 - **Arguments and results**: no `if` or `match` inside call or macro arguments, and none wrapped directly (`Ok(match …)`); bind it first.
 - **No reaching through another type's fields**: the owning type gets a named method.

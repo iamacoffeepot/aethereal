@@ -1,0 +1,3135 @@
+# Shrinking legacy baseline for `cargo xtask check fmt` AST style gates.
+# Files not listed here must have 0 violations; listed files may only decrease.
+
+["crates/aethereal-actor-derive/src/actor/handler.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-actor/src/answering.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-actor/src/arena.rs"]
+glued = 0
+visibility = 8
+guards = 2
+actor_options = 0
+
+["crates/aethereal-actor/src/blob.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-actor/src/boundary.rs"]
+glued = 0
+visibility = 17
+guards = 0
+actor_options = 0
+
+["crates/aethereal-actor/src/buffer/mod.rs"]
+glued = 0
+visibility = 4
+guards = 0
+actor_options = 0
+
+["crates/aethereal-actor/src/buffer/utf8/mod.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-actor/src/declared/handles.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-actor/src/declared/list.rs"]
+glued = 0
+visibility = 4
+guards = 0
+actor_options = 0
+
+["crates/aethereal-actor/src/declared/mod.rs"]
+glued = 0
+visibility = 1
+guards = 2
+actor_options = 0
+
+["crates/aethereal-actor/src/fault.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-actor/src/guard/sender.rs"]
+glued = 0
+visibility = 1
+guards = 1
+actor_options = 0
+
+["crates/aethereal-actor/src/guest.rs"]
+glued = 0
+visibility = 2
+guards = 1
+actor_options = 0
+
+["crates/aethereal-actor/src/held.rs"]
+glued = 0
+visibility = 4
+guards = 1
+actor_options = 0
+
+["crates/aethereal-actor/src/mail.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-actor/src/reference.rs"]
+glued = 0
+visibility = 3
+guards = 0
+actor_options = 0
+
+["crates/aethereal-actor/src/relied.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-actor/src/resource.rs"]
+glued = 0
+visibility = 23
+guards = 0
+actor_options = 0
+
+["crates/aethereal-actor/src/section/state.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-actor/src/section/tests.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-actor/src/sleep.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-actor/src/spares.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-actor/src/stream/kinds.rs"]
+glued = 0
+visibility = 14
+guards = 0
+actor_options = 0
+
+["crates/aethereal-actor/src/turn/asked.rs"]
+glued = 0
+visibility = 31
+guards = 0
+actor_options = 0
+
+["crates/aethereal-actor/src/turn/beginning.rs"]
+glued = 0
+visibility = 4
+guards = 0
+actor_options = 0
+
+["crates/aethereal-actor/src/turn/ending.rs"]
+glued = 0
+visibility = 10
+guards = 0
+actor_options = 0
+
+["crates/aethereal-actor/src/turn/mod.rs"]
+glued = 0
+visibility = 6
+guards = 0
+actor_options = 0
+
+["crates/aethereal-actor/src/turn/mode.rs"]
+glued = 1
+visibility = 0
+guards = 0
+actor_options = 0
+
+["crates/aethereal-actor/src/turn/read.rs"]
+glued = 0
+visibility = 3
+guards = 0
+actor_options = 0
+
+["crates/aethereal-actor/src/turn/relay.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-actor/src/turn/seat.rs"]
+glued = 0
+visibility = 93
+guards = 1
+actor_options = 0
+
+["crates/aethereal-actor/src/turn/tests.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-actor/src/turn/to.rs"]
+glued = 0
+visibility = 6
+guards = 0
+actor_options = 0
+
+["crates/aethereal-actor/src/written.rs"]
+glued = 0
+visibility = 7
+guards = 0
+actor_options = 0
+
+["crates/aethereal-bloomery-acp/src/host/driver.rs"]
+glued = 0
+visibility = 11
+guards = 0
+actor_options = 0
+
+["crates/aethereal-bloomery-acp/src/host/layer.rs"]
+glued = 0
+visibility = 1
+guards = 1
+actor_options = 0
+
+["crates/aethereal-bloomery-acp/src/host/worker/calls.rs"]
+glued = 0
+visibility = 7
+guards = 2
+actor_options = 0
+
+["crates/aethereal-bloomery-acp/src/host/worker/link.rs"]
+glued = 0
+visibility = 14
+guards = 3
+actor_options = 0
+
+["crates/aethereal-bloomery-acp/src/host/worker/mod.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 1
+
+["crates/aethereal-bloomery-acp/src/host/worker/prompt.rs"]
+glued = 0
+visibility = 8
+guards = 2
+actor_options = 0
+
+["crates/aethereal-bloomery-acp/src/root/mod.rs"]
+glued = 0
+visibility = 20
+guards = 0
+actor_options = 0
+
+["crates/aethereal-bloomery-acp/src/telemetry.rs"]
+glued = 0
+visibility = 0
+guards = 4
+actor_options = 0
+
+["crates/aethereal-bloomery-acp/src/token.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-bloomery-acp/src/tracker.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-bloomery-build/src/fold/progress.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-bloomery-build/src/host/driver/base.rs"]
+glued = 0
+visibility = 7
+guards = 2
+actor_options = 0
+
+["crates/aethereal-bloomery-build/src/host/driver/follow.rs"]
+glued = 0
+visibility = 5
+guards = 1
+actor_options = 0
+
+["crates/aethereal-bloomery-build/src/host/driver/gather.rs"]
+glued = 0
+visibility = 5
+guards = 1
+actor_options = 0
+
+["crates/aethereal-bloomery-build/src/host/driver/mod.rs"]
+glued = 0
+visibility = 5
+guards = 0
+actor_options = 1
+
+["crates/aethereal-bloomery-build/src/host/driver/record.rs"]
+glued = 0
+visibility = 8
+guards = 0
+actor_options = 0
+
+["crates/aethereal-bloomery-build/src/host/driver/steps.rs"]
+glued = 0
+visibility = 3
+guards = 0
+actor_options = 0
+
+["crates/aethereal-bloomery-build/src/host/driver/toolchain.rs"]
+glued = 0
+visibility = 5
+guards = 0
+actor_options = 0
+
+["crates/aethereal-bloomery-build/src/host/driver/warm.rs"]
+glued = 0
+visibility = 4
+guards = 1
+actor_options = 0
+
+["crates/aethereal-bloomery-build/src/lib.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-bloomery-build/src/plan/libraries.rs"]
+glued = 0
+visibility = 2
+guards = 1
+actor_options = 0
+
+["crates/aethereal-bloomery-build/src/vocabulary/graph.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-bloomery-effects/src/driving.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-bloomery-effects/src/https/handler/convert.rs"]
+glued = 0
+visibility = 8
+guards = 0
+actor_options = 0
+
+["crates/aethereal-bloomery-journal/src/reference.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-bloomery-llm/src/provider/anthropic/request/options.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-bloomery-llm/src/provider/anthropic/wire.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-bloomery-llm/tests/session/anthropic/outcomes.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-bloomery-llm/tests/session/anthropic/thinking.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-bloomery-llm/tests/session/harness.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-bloomery-llm/tests/session/limits.rs"]
+glued = 0
+visibility = 0
+guards = 2
+actor_options = 0
+
+["crates/aethereal-bloomery-program/src/driver/root/bundles.rs"]
+glued = 0
+visibility = 5
+guards = 0
+actor_options = 0
+
+["crates/aethereal-bloomery-program/src/driver/root/journal.rs"]
+glued = 0
+visibility = 5
+guards = 0
+actor_options = 0
+
+["crates/aethereal-bloomery-program/src/driver/root/mod.rs"]
+glued = 0
+visibility = 35
+guards = 0
+actor_options = 1
+
+["crates/aethereal-bloomery-program/src/env.rs"]
+glued = 0
+visibility = 3
+guards = 0
+actor_options = 0
+
+["crates/aethereal-bloomery-program/src/mode.rs"]
+glued = 2
+visibility = 0
+guards = 0
+actor_options = 0
+
+["crates/aethereal-bloomery-program/src/read_batch.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-bloomery-program/src/run.rs"]
+glued = 0
+visibility = 1
+guards = 1
+actor_options = 0
+
+["crates/aethereal-bloomery-reactor/src/contract.rs"]
+glued = 15
+visibility = 0
+guards = 0
+actor_options = 0
+
+["crates/aethereal-bloomery-reactor/src/depths.rs"]
+glued = 0
+visibility = 0
+guards = 2
+actor_options = 0
+
+["crates/aethereal-bloomery-reactor/src/host/root/appends.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-bloomery-reactor/src/host/root/deploy.rs"]
+glued = 0
+visibility = 7
+guards = 6
+actor_options = 0
+
+["crates/aethereal-bloomery-reactor/src/host/root/follow.rs"]
+glued = 0
+visibility = 5
+guards = 0
+actor_options = 0
+
+["crates/aethereal-bloomery-reactor/src/host/root/mod.rs"]
+glued = 0
+visibility = 18
+guards = 1
+actor_options = 0
+
+["crates/aethereal-bloomery-reactor/src/host/root/reactions.rs"]
+glued = 0
+visibility = 7
+guards = 0
+actor_options = 0
+
+["crates/aethereal-bloomery-reactor/src/host/runner/mod.rs"]
+glued = 0
+visibility = 1
+guards = 1
+actor_options = 1
+
+["crates/aethereal-bloomery-reactor/src/host/runner/version.rs"]
+glued = 0
+visibility = 13
+guards = 8
+actor_options = 0
+
+["crates/aethereal-bloomery-reactor/src/host/tests/snapshots.rs"]
+glued = 0
+visibility = 0
+guards = 2
+actor_options = 0
+
+["crates/aethereal-bloomery-reactor/src/reactor/env.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-bloomery-reactor/src/reactor/run.rs"]
+glued = 0
+visibility = 2
+guards = 3
+actor_options = 0
+
+["crates/aethereal-bloomery-reactor/src/reactors.rs"]
+glued = 0
+visibility = 47
+guards = 0
+actor_options = 2
+
+["crates/aethereal-bloomery-reactor/src/section/mod.rs"]
+glued = 0
+visibility = 5
+guards = 0
+actor_options = 0
+
+["crates/aethereal-bloomery-reactor/src/view/mod.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-bloomery-tree/src/archive/mod.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-bloomery-tree/src/git/object/frame.rs"]
+glued = 0
+visibility = 3
+guards = 0
+actor_options = 0
+
+["crates/aethereal-bloomery-tree/src/git/object/mod.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-bloomery-tree/src/git/pack/bridge/mod.rs"]
+glued = 0
+visibility = 0
+guards = 2
+actor_options = 0
+
+["crates/aethereal-bloomery-tree/src/git/pack/decode.rs"]
+glued = 0
+visibility = 3
+guards = 0
+actor_options = 0
+
+["crates/aethereal-bloomery-tree/src/git/pack/delta.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-bloomery-tree/src/git/pack/entry.rs"]
+glued = 0
+visibility = 3
+guards = 0
+actor_options = 0
+
+["crates/aethereal-bloomery-tree/src/git/pack/inflate.rs"]
+glued = 0
+visibility = 3
+guards = 0
+actor_options = 0
+
+["crates/aethereal-bloomery-tree/src/git/pack/limits.rs"]
+glued = 0
+visibility = 4
+guards = 0
+actor_options = 0
+
+["crates/aethereal-bloomery-tree/src/git/pack/mod.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-bloomery-tree/src/git/remote/error.rs"]
+glued = 0
+visibility = 3
+guards = 0
+actor_options = 0
+
+["crates/aethereal-bloomery-tree/src/git/remote/fetch.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-bloomery-tree/src/git/remote/root.rs"]
+glued = 0
+visibility = 2
+guards = 1
+actor_options = 0
+
+["crates/aethereal-bloomery-tree/src/git/remote/run.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-bloomery-tree/src/git/remote/target.rs"]
+glued = 0
+visibility = 7
+guards = 0
+actor_options = 0
+
+["crates/aethereal-bloomery-tree/src/git/remote/tests/mod.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-bloomery-tree/src/git/wire/mod.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-bloomery-tree/src/git/wire/pkt_line.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-bloomery-tree/src/git/wire/refs.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-bloomery-tree/src/git/wire/side_band.rs"]
+glued = 0
+visibility = 7
+guards = 0
+actor_options = 0
+
+["crates/aethereal-bloomery-tree/src/programs/edit.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-bloomery-tree/src/programs/fetched.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-bloomery-tree/src/programs/glob.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-bloomery-tree/src/programs/lines.rs"]
+glued = 0
+visibility = 10
+guards = 1
+actor_options = 0
+
+["crates/aethereal-bloomery-tree/src/programs/mod.rs"]
+glued = 0
+visibility = 3
+guards = 0
+actor_options = 0
+
+["crates/aethereal-bloomery-tree/src/programs/patch.rs"]
+glued = 0
+visibility = 2
+guards = 1
+actor_options = 0
+
+["crates/aethereal-bloomery-tree/src/programs/tests/diff.rs"]
+glued = 0
+visibility = 0
+guards = 4
+actor_options = 0
+
+["crates/aethereal-bloomery-tree/src/programs/tests/edit.rs"]
+glued = 0
+visibility = 0
+guards = 5
+actor_options = 0
+
+["crates/aethereal-bloomery-tree/src/programs/tests/search.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-bloomery-tree/src/text/name.rs"]
+glued = 0
+visibility = 3
+guards = 0
+actor_options = 0
+
+["crates/aethereal-bloomery-tree/src/text/path.rs"]
+glued = 0
+visibility = 3
+guards = 0
+actor_options = 0
+
+["crates/aethereal-bloomery-tree/src/text/tree_path.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-bloomery/build.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-chassis-bloomery/guests/backdrop/src/lib.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-chassis-bloomery/guests/desk-ui/src/canvas.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-chassis-bloomery/guests/desk-ui/src/styles/theme.rs"]
+glued = 0
+visibility = 5
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-bloomery/guests/desk-ui/src/syntax.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-chassis-bloomery/guests/desk-ui/src/thread/mod.rs"]
+glued = 0
+visibility = 0
+guards = 2
+actor_options = 0
+
+["crates/aethereal-chassis-bloomery/guests/desk/src/composer.rs"]
+glued = 56
+visibility = 47
+guards = 2
+actor_options = 0
+
+["crates/aethereal-chassis-bloomery/guests/desk/src/drawer.rs"]
+glued = 61
+visibility = 54
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-bloomery/guests/desk/src/events.rs"]
+glued = 0
+visibility = 82
+guards = 7
+actor_options = 0
+
+["crates/aethereal-chassis-bloomery/guests/desk/src/items.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-chassis-bloomery/guests/desk/src/layout.rs"]
+glued = 109
+visibility = 99
+guards = 1
+actor_options = 0
+
+["crates/aethereal-chassis-bloomery/guests/desk/src/lib.rs"]
+glued = 17
+visibility = 52
+guards = 2
+actor_options = 12
+
+["crates/aethereal-chassis-bloomery/guests/desk/src/live.rs"]
+glued = 0
+visibility = 26
+guards = 11
+actor_options = 0
+
+["crates/aethereal-chassis-bloomery/guests/desk/src/pins/mod.rs"]
+glued = 0
+visibility = 7
+guards = 1
+actor_options = 0
+
+["crates/aethereal-chassis-bloomery/guests/desk/src/stage.rs"]
+glued = 52
+visibility = 46
+guards = 4
+actor_options = 0
+
+["crates/aethereal-chassis-bloomery/guests/desk/src/xray.rs"]
+glued = 0
+visibility = 0
+guards = 2
+actor_options = 0
+
+["crates/aethereal-chassis-bloomery/guests/programs/src/deploy.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-bloomery/guests/stage/src/lib.rs"]
+glued = 0
+visibility = 0
+guards = 0
+actor_options = 3
+
+["crates/aethereal-chassis-bloomery/guests/views/src/build.rs"]
+glued = 0
+visibility = 0
+guards = 4
+actor_options = 0
+
+["crates/aethereal-chassis-bloomery/guests/views/src/view.rs"]
+glued = 0
+visibility = 0
+guards = 2
+actor_options = 0
+
+["crates/aethereal-chassis-bloomery/src/desk_tests/mod.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-chassis-bloomery/src/desk_tests/stress.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-bloomery/src/runtime/boot.rs"]
+glued = 0
+visibility = 0
+guards = 2
+actor_options = 2
+
+["crates/aethereal-chassis-bloomery/src/runtime/build/plan/mod.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-chassis-bloomery/src/runtime/build/plan/target.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-chassis-bloomery/src/runtime/build/seed/mod.rs"]
+glued = 0
+visibility = 1
+guards = 2
+actor_options = 0
+
+["crates/aethereal-chassis-bloomery/src/runtime/build/tools.rs"]
+glued = 0
+visibility = 0
+guards = 2
+actor_options = 0
+
+["crates/aethereal-chassis-bloomery/src/runtime/mod.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-chassis-bloomery/src/runtime/queue/actions.rs"]
+glued = 0
+visibility = 14
+guards = 14
+actor_options = 0
+
+["crates/aethereal-chassis-bloomery/src/runtime/queue/mod.rs"]
+glued = 0
+visibility = 3
+guards = 2
+actor_options = 0
+
+["crates/aethereal-chassis-bloomery/src/runtime/queue/tests.rs"]
+glued = 0
+visibility = 0
+guards = 0
+actor_options = 2
+
+["crates/aethereal-chassis-bloomery/src/runtime/release/mod.rs"]
+glued = 0
+visibility = 0
+guards = 6
+actor_options = 0
+
+["crates/aethereal-chassis-bloomery/tests/desk_e2e.rs"]
+glued = 0
+visibility = 0
+guards = 2
+actor_options = 0
+
+["crates/aethereal-chassis-browser/src/canvas/cursor.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-browser/src/canvas/dom.rs"]
+glued = 0
+visibility = 0
+guards = 2
+actor_options = 0
+
+["crates/aethereal-chassis-browser/src/controls/mod.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-browser/src/hosted.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-browser/src/jobs/timeouts.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-browser/src/serving.rs"]
+glued = 0
+visibility = 9
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-browser/src/web/listening.rs"]
+glued = 0
+visibility = 4
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-desktop/src/budgeting/mod.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-desktop/src/gpu.rs"]
+glued = 0
+visibility = 12
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-desktop/src/presenting/mod.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-desktop/src/running/engine.rs"]
+glued = 0
+visibility = 13
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-desktop/src/running/mod.rs"]
+glued = 0
+visibility = 6
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-desktop/src/running/window.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-desktop/src/running/windowing.rs"]
+glued = 0
+visibility = 3
+guards = 1
+actor_options = 0
+
+["crates/aethereal-chassis-desktop/src/serving.rs"]
+glued = 0
+visibility = 29
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-headless/examples/perf.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-chassis-headless/guests/echo/src/blocking.rs"]
+glued = 0
+visibility = 0
+guards = 0
+actor_options = 3
+
+["crates/aethereal-chassis-headless/src/driver/executor.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-headless/src/driver/tests.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-chassis-headless/src/guest/actor.rs"]
+glued = 0
+visibility = 16
+guards = 1
+actor_options = 0
+
+["crates/aethereal-chassis-headless/src/guest/answering.rs"]
+glued = 0
+visibility = 70
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-headless/src/guest/calls_out.rs"]
+glued = 0
+visibility = 21
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-headless/src/guest/instance.rs"]
+glued = 0
+visibility = 58
+guards = 1
+actor_options = 0
+
+["crates/aethereal-chassis-headless/src/guest/mod.rs"]
+glued = 0
+visibility = 0
+guards = 3
+actor_options = 0
+
+["crates/aethereal-chassis-headless/src/guest/replay/claims.rs"]
+glued = 0
+visibility = 5
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-headless/src/guest/replay/jobs.rs"]
+glued = 0
+visibility = 8
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-headless/src/guest/replay/mod.rs"]
+glued = 0
+visibility = 12
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-headless/src/guest/replay/sends.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-headless/src/guest/replay/spawns.rs"]
+glued = 0
+visibility = 3
+guards = 1
+actor_options = 0
+
+["crates/aethereal-chassis-headless/src/guest/tests/jobs.rs"]
+glued = 0
+visibility = 4
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-headless/src/guest/tests/mail.rs"]
+glued = 0
+visibility = 7
+guards = 2
+actor_options = 0
+
+["crates/aethereal-chassis-headless/src/guest/tests/spawns.rs"]
+glued = 0
+visibility = 6
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-headless/src/jobs/io.rs"]
+glued = 0
+visibility = 5
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-headless/src/jobs/poller/epoll.rs"]
+glued = 0
+visibility = 6
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-headless/src/jobs/poller/kqueue.rs"]
+glued = 0
+visibility = 6
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-headless/src/jobs/poller/mod.rs"]
+glued = 0
+visibility = 3
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-headless/src/jobs/poller/parked.rs"]
+glued = 0
+visibility = 6
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-headless/src/journal/writer.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-chassis-headless/src/native/command_line.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-headless/src/native/environment.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-headless/src/native/name.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-headless/src/pool/cores.rs"]
+glued = 0
+visibility = 10
+guards = 1
+actor_options = 0
+
+["crates/aethereal-chassis-headless/src/pool/slot.rs"]
+glued = 0
+visibility = 8
+guards = 1
+actor_options = 0
+
+["crates/aethereal-chassis-headless/src/pool/worker.rs"]
+glued = 0
+visibility = 16
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-headless/src/reactors/reaction.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-headless/src/reactors/tests.rs"]
+glued = 0
+visibility = 0
+guards = 2
+actor_options = 0
+
+["crates/aethereal-chassis-headless/src/reactors/view.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-headless/src/secrets/admin/reading.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-headless/src/secrets/bootstrap.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-headless/src/secrets/external.rs"]
+glued = 0
+visibility = 6
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-headless/src/secrets/kek.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-headless/src/secrets/private.rs"]
+glued = 0
+visibility = 7
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-headless/src/secrets/tests.rs"]
+glued = 0
+visibility = 9
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-headless/src/secrets/vault.rs"]
+glued = 0
+visibility = 12
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-headless/src/tcp/tests/mod.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-chassis-headless/src/wasi/macro_host.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-headless/src/wasi/run.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-chassis-headless/src/wasm/disk_cache.rs"]
+glued = 1
+visibility = 0
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-headless/src/wasm/engine.rs"]
+glued = 0
+visibility = 0
+guards = 3
+actor_options = 0
+
+["crates/aethereal-chassis-headless/tests/blocking_guests.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-chassis-headless/tests/http_client.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-chassis-headless/tests/journal.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-chassis-headless/tests/library.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-chassis-headless/tests/processes.rs"]
+glued = 0
+visibility = 0
+guards = 3
+actor_options = 0
+
+["crates/aethereal-chassis-headless/tests/program.rs"]
+glued = 0
+visibility = 0
+guards = 2
+actor_options = 0
+
+["crates/aethereal-chassis-headless/tests/stacks/mod.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-chassis-headless/tests/store.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-data-derive/src/plain/enumeration.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-data/src/budget.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-data/src/config/document.rs"]
+glued = 0
+visibility = 16
+guards = 0
+actor_options = 0
+
+["crates/aethereal-data/src/config/flags/table.rs"]
+glued = 0
+visibility = 14
+guards = 0
+actor_options = 0
+
+["crates/aethereal-data/src/config/form.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-data/src/config/overlay.rs"]
+glued = 0
+visibility = 5
+guards = 0
+actor_options = 0
+
+["crates/aethereal-data/src/config/parts.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-data/src/config/place.rs"]
+glued = 0
+visibility = 8
+guards = 0
+actor_options = 0
+
+["crates/aethereal-data/src/field.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-data/src/fixed_str.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-data/src/fnv.rs"]
+glued = 0
+visibility = 4
+guards = 0
+actor_options = 0
+
+["crates/aethereal-data/src/json/compact.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-data/src/json/error.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-data/src/json/float.rs"]
+glued = 0
+visibility = 3
+guards = 0
+actor_options = 0
+
+["crates/aethereal-data/src/json/from_json/fields.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-data/src/json/hex.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-data/src/json/integer.rs"]
+glued = 0
+visibility = 5
+guards = 0
+actor_options = 0
+
+["crates/aethereal-data/src/json/key.rs"]
+glued = 0
+visibility = 9
+guards = 0
+actor_options = 0
+
+["crates/aethereal-data/src/json/reader/cursor.rs"]
+glued = 0
+visibility = 8
+guards = 0
+actor_options = 0
+
+["crates/aethereal-data/src/json/reader/number.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-data/src/json/reader/string.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-data/src/json/text.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-data/src/json/to_json/fields.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-data/src/json/tree.rs"]
+glued = 0
+visibility = 5
+guards = 0
+actor_options = 0
+
+["crates/aethereal-data/src/key.rs"]
+glued = 19
+visibility = 0
+guards = 0
+actor_options = 0
+
+["crates/aethereal-data/src/kind/id.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-data/src/kind/key.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-data/src/kind/layout.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-data/src/kind/name.rs"]
+glued = 0
+visibility = 4
+guards = 0
+actor_options = 0
+
+["crates/aethereal-data/src/path/cut.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-data/src/path/key.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-data/src/path/segment.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-data/src/rope/mod.rs"]
+glued = 0
+visibility = 0
+guards = 8
+actor_options = 0
+
+["crates/aethereal-data/src/schema/mod.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-data/src/schema/named_fields/extents.rs"]
+glued = 0
+visibility = 6
+guards = 0
+actor_options = 0
+
+["crates/aethereal-data/src/schema/nodes.rs"]
+glued = 0
+visibility = 4
+guards = 1
+actor_options = 0
+
+["crates/aethereal-data/src/schema/protocol.rs"]
+glued = 0
+visibility = 3
+guards = 0
+actor_options = 0
+
+["crates/aethereal-data/src/schema/same_layout.rs"]
+glued = 0
+visibility = 3
+guards = 0
+actor_options = 0
+
+["crates/aethereal-files/src/staged.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-files/src/write.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-git/src/call/mod.rs"]
+glued = 0
+visibility = 3
+guards = 0
+actor_options = 0
+
+["crates/aethereal-git/src/git/exchange.rs"]
+glued = 0
+visibility = 15
+guards = 0
+actor_options = 0
+
+["crates/aethereal-git/src/git/hearing.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-git/src/git/repository.rs"]
+glued = 0
+visibility = 7
+guards = 0
+actor_options = 0
+
+["crates/aethereal-guest-build/src/lib.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-http/src/client/auth.rs"]
+glued = 0
+visibility = 3
+guards = 0
+actor_options = 0
+
+["crates/aethereal-http/src/client/mod.rs"]
+glued = 0
+visibility = 0
+guards = 2
+actor_options = 1
+
+["crates/aethereal-http/src/fuzz.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-http/src/request_head/mod.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-http/src/request_head/tests.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-http/src/router/routes.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-http/src/stack/actor.rs"]
+glued = 0
+visibility = 12
+guards = 0
+actor_options = 0
+
+["crates/aethereal-http/src/stack/gather.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-http/src/stack/head.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-http/src/stack/inbound_body.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-http/src/stack/layer.rs"]
+glued = 0
+visibility = 5
+guards = 0
+actor_options = 0
+
+["crates/aethereal-http/src/stack/layers.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-http/src/stack/message.rs"]
+glued = 0
+visibility = 4
+guards = 0
+actor_options = 0
+
+["crates/aethereal-http/src/stack/serving/body.rs"]
+glued = 0
+visibility = 16
+guards = 3
+actor_options = 0
+
+["crates/aethereal-http/src/stack/serving/connection.rs"]
+glued = 0
+visibility = 10
+guards = 0
+actor_options = 0
+
+["crates/aethereal-http/src/stack/serving/inflow.rs"]
+glued = 0
+visibility = 2
+guards = 2
+actor_options = 0
+
+["crates/aethereal-http/src/stack/serving/mod.rs"]
+glued = 0
+visibility = 2
+guards = 2
+actor_options = 0
+
+["crates/aethereal-http/src/stack/serving/outflow.rs"]
+glued = 0
+visibility = 10
+guards = 0
+actor_options = 0
+
+["crates/aethereal-http/src/stack/serving/respond.rs"]
+glued = 0
+visibility = 6
+guards = 0
+actor_options = 0
+
+["crates/aethereal-http/src/stack/walks.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-hub/src/cache/mod.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-hub/src/tickets/tests.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-hub/src/tickets/tools.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-library/src/library/defaults.rs"]
+glued = 0
+visibility = 3
+guards = 2
+actor_options = 0
+
+["crates/aethereal-library/src/library/publish.rs"]
+glued = 0
+visibility = 4
+guards = 4
+actor_options = 0
+
+["crates/aethereal-library/src/library/start.rs"]
+glued = 0
+visibility = 3
+guards = 3
+actor_options = 0
+
+["crates/aethereal-library/src/tool/worker/record.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-link/src/engines/engine.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-link/src/engines/hearing.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-link/src/engines/placing.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-link/src/engines/spawning.rs"]
+glued = 0
+visibility = 11
+guards = 0
+actor_options = 0
+
+["crates/aethereal-link/src/engines/tokens/mod.rs"]
+glued = 0
+visibility = 6
+guards = 0
+actor_options = 0
+
+["crates/aethereal-link/src/link/chat.rs"]
+glued = 0
+visibility = 12
+guards = 1
+actor_options = 0
+
+["crates/aethereal-link/src/link/mod.rs"]
+glued = 0
+visibility = 0
+guards = 0
+actor_options = 1
+
+["crates/aethereal-mcp/src/front/mod.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-overlay/examples/drag.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-overlay/src/chat/mod.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-overlay/src/chat/read.rs"]
+glued = 1
+visibility = 0
+guards = 0
+actor_options = 0
+
+["crates/aethereal-overlay/src/lines/figures.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-overlay/src/meters/bars.rs"]
+glued = 0
+visibility = 3
+guards = 0
+actor_options = 0
+
+["crates/aethereal-overlay/src/overlay/chat.rs"]
+glued = 0
+visibility = 9
+guards = 0
+actor_options = 0
+
+["crates/aethereal-overlay/src/overlay/console.rs"]
+glued = 0
+visibility = 5
+guards = 0
+actor_options = 0
+
+["crates/aethereal-overlay/src/overlay/controls.rs"]
+glued = 0
+visibility = 4
+guards = 0
+actor_options = 0
+
+["crates/aethereal-overlay/src/overlay/stats.rs"]
+glued = 0
+visibility = 3
+guards = 0
+actor_options = 0
+
+["crates/aethereal-overlay/src/overlay/tools.rs"]
+glued = 0
+visibility = 6
+guards = 0
+actor_options = 0
+
+["crates/aethereal-overlay/src/overlay/view.rs"]
+glued = 0
+visibility = 47
+guards = 0
+actor_options = 0
+
+["crates/aethereal-overlay/src/relay/mod.rs"]
+glued = 0
+visibility = 0
+guards = 3
+actor_options = 0
+
+["crates/aethereal-overlay/src/relay/tickets.rs"]
+glued = 0
+visibility = 0
+guards = 2
+actor_options = 0
+
+["crates/aethereal-overlay/src/tickets/events.rs"]
+glued = 0
+visibility = 16
+guards = 0
+actor_options = 0
+
+["crates/aethereal-overlay/src/tickets/mod.rs"]
+glued = 0
+visibility = 34
+guards = 2
+actor_options = 2
+
+["crates/aethereal-overlay/src/tickets/present.rs"]
+glued = 21
+visibility = 24
+guards = 0
+actor_options = 0
+
+["crates/aethereal-pace/src/host/clockwork.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-pace/src/pacer/asked.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-pace/src/pacer/mod.rs"]
+glued = 0
+visibility = 4
+guards = 1
+actor_options = 0
+
+["crates/aethereal-process/src/pipe/mod.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 2
+
+["crates/aethereal-render/src/compute.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/dispatch.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/draw_list.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/effect.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/font/shape.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/frame/builder.rs"]
+glued = 6
+visibility = 0
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/frame/mod.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/host/check/dispatch/mod.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/host/check/draw_list/mod.rs"]
+glued = 0
+visibility = 2
+guards = 1
+actor_options = 0
+
+["crates/aethereal-render/src/host/check/effect/mod.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/host/check/frame/mod.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/host/check/placement/mod.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/host/check/stats/mod.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/host/font/bitmap/mod.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/host/font/data.rs"]
+glued = 0
+visibility = 17
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/host/font/mod.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/host/gpu.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/host/mapping.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/host/mark/svg_tests.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-render/src/host/renderer/frames.rs"]
+glued = 0
+visibility = 43
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/host/renderer/groups.rs"]
+glued = 0
+visibility = 3
+guards = 1
+actor_options = 0
+
+["crates/aethereal-render/src/host/renderer/marks/mod.rs"]
+glued = 0
+visibility = 3
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/host/renderer/mod.rs"]
+glued = 0
+visibility = 3
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/host/renderer/picking.rs"]
+glued = 0
+visibility = 15
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/host/renderer/pipelines.rs"]
+glued = 0
+visibility = 16
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/host/renderer/placing.rs"]
+glued = 0
+visibility = 49
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/host/renderer/readback.rs"]
+glued = 0
+visibility = 24
+guards = 1
+actor_options = 0
+
+["crates/aethereal-render/src/host/renderer/render.rs"]
+glued = 0
+visibility = 47
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/host/renderer/resources.rs"]
+glued = 0
+visibility = 52
+guards = 1
+actor_options = 0
+
+["crates/aethereal-render/src/host/renderer/tests/compute_headless.rs"]
+glued = 0
+visibility = 0
+guards = 2
+actor_options = 14
+
+["crates/aethereal-render/src/host/renderer/tests/lists.rs"]
+glued = 0
+visibility = 16
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/host/renderer/tests/mod.rs"]
+glued = 0
+visibility = 5
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/host/renderer/tests/once.rs"]
+glued = 0
+visibility = 3
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/host/renderer/tests/picked.rs"]
+glued = 0
+visibility = 7
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/host/renderer/tests/runs.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/host/renderer/tests/told.rs"]
+glued = 0
+visibility = 0
+guards = 2
+actor_options = 0
+
+["crates/aethereal-render/src/host/renderer/tests/unshown.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/host/renderer/text/mod.rs"]
+glued = 0
+visibility = 26
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/host/renderer/text/tests.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-render/src/host/renderer/walk.rs"]
+glued = 0
+visibility = 8
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/host/renderer/watching/mod.rs"]
+glued = 0
+visibility = 11
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/host/surface/front.rs"]
+glued = 0
+visibility = 4
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/host/text/check.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-render/src/host/text/tests/styles.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-render/src/instances.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/kerning.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/mesh.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/metrics/cmap.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/metrics/mod.rs"]
+glued = 0
+visibility = 5
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/placement.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/program.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/record/mod.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-render/src/rendering/mod.rs"]
+glued = 0
+visibility = 10
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/state/mod.rs"]
+glued = 0
+visibility = 13
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/storage.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/text/layout.rs"]
+glued = 0
+visibility = 24
+guards = 1
+actor_options = 0
+
+["crates/aethereal-render/src/text/mod.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/texture/mod.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-render/src/uniforms.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-sessions/src/docker/asks.rs"]
+glued = 0
+visibility = 3
+guards = 0
+actor_options = 0
+
+["crates/aethereal-sessions/src/docker/demux/mod.rs"]
+glued = 0
+visibility = 5
+guards = 0
+actor_options = 0
+
+["crates/aethereal-sessions/src/docker/events/mod.rs"]
+glued = 0
+visibility = 3
+guards = 0
+actor_options = 0
+
+["crates/aethereal-sessions/src/docker/relay.rs"]
+glued = 0
+visibility = 11
+guards = 0
+actor_options = 0
+
+["crates/aethereal-sessions/src/docker/reply/mod.rs"]
+glued = 0
+visibility = 7
+guards = 0
+actor_options = 0
+
+["crates/aethereal-sessions/src/docker/request/mod.rs"]
+glued = 0
+visibility = 14
+guards = 0
+actor_options = 0
+
+["crates/aethereal-sessions/src/docker/spec/mod.rs"]
+glued = 0
+visibility = 3
+guards = 0
+actor_options = 0
+
+["crates/aethereal-sessions/src/docker/whole.rs"]
+glued = 0
+visibility = 13
+guards = 0
+actor_options = 0
+
+["crates/aethereal-sessions/src/sessions/asked.rs"]
+glued = 0
+visibility = 20
+guards = 0
+actor_options = 0
+
+["crates/aethereal-sessions/src/sessions/asks.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-sessions/src/sessions/bearers/mod.rs"]
+glued = 0
+visibility = 4
+guards = 0
+actor_options = 0
+
+["crates/aethereal-sessions/src/sessions/bootstrap.rs"]
+glued = 0
+visibility = 5
+guards = 0
+actor_options = 0
+
+["crates/aethereal-sessions/src/sessions/chat/mod.rs"]
+glued = 0
+visibility = 15
+guards = 0
+actor_options = 0
+
+["crates/aethereal-sessions/src/sessions/container/tests.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-sessions/src/sessions/idle.rs"]
+glued = 0
+visibility = 5
+guards = 0
+actor_options = 0
+
+["crates/aethereal-sessions/src/sessions/layer.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-sessions/src/sessions/lifecycle.rs"]
+glued = 0
+visibility = 17
+guards = 2
+actor_options = 0
+
+["crates/aethereal-sessions/src/sessions/loading.rs"]
+glued = 0
+visibility = 5
+guards = 2
+actor_options = 0
+
+["crates/aethereal-sessions/src/sessions/output/mod.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-sessions/src/sessions/record/mod.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-sessions/src/sessions/repository.rs"]
+glued = 0
+visibility = 3
+guards = 0
+actor_options = 0
+
+["crates/aethereal-sessions/src/sessions/saves.rs"]
+glued = 0
+visibility = 9
+guards = 0
+actor_options = 0
+
+["crates/aethereal-sessions/src/sessions/session.rs"]
+glued = 0
+visibility = 10
+guards = 0
+actor_options = 0
+
+["crates/aethereal-sessions/src/sessions/streams.rs"]
+glued = 0
+visibility = 11
+guards = 0
+actor_options = 0
+
+["crates/aethereal-sessions/src/sessions/volumes.rs"]
+glued = 0
+visibility = 3
+guards = 0
+actor_options = 0
+
+["crates/aethereal-substrate/src/blob.rs"]
+glued = 0
+visibility = 1
+guards = 1
+actor_options = 0
+
+["crates/aethereal-substrate/src/engine/ask/mod.rs"]
+glued = 0
+visibility = 13
+guards = 0
+actor_options = 0
+
+["crates/aethereal-substrate/src/engine/batch.rs"]
+glued = 0
+visibility = 14
+guards = 0
+actor_options = 0
+
+["crates/aethereal-substrate/src/engine/birth.rs"]
+glued = 0
+visibility = 12
+guards = 0
+actor_options = 0
+
+["crates/aethereal-substrate/src/engine/blocking/fair.rs"]
+glued = 0
+visibility = 10
+guards = 0
+actor_options = 0
+
+["crates/aethereal-substrate/src/engine/blocking/mod.rs"]
+glued = 0
+visibility = 18
+guards = 0
+actor_options = 0
+
+["crates/aethereal-substrate/src/engine/blocking/relay.rs"]
+glued = 0
+visibility = 6
+guards = 0
+actor_options = 0
+
+["crates/aethereal-substrate/src/engine/blocking/snapshot.rs"]
+glued = 0
+visibility = 3
+guards = 0
+actor_options = 0
+
+["crates/aethereal-substrate/src/engine/blocking/tests/blobs.rs"]
+glued = 0
+visibility = 0
+guards = 0
+actor_options = 7
+
+["crates/aethereal-substrate/src/engine/blocking/work.rs"]
+glued = 0
+visibility = 24
+guards = 0
+actor_options = 0
+
+["crates/aethereal-substrate/src/engine/bring/mod.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-substrate/src/engine/buffers/mod.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-substrate/src/engine/costs.rs"]
+glued = 0
+visibility = 10
+guards = 0
+actor_options = 0
+
+["crates/aethereal-substrate/src/engine/debts/mod.rs"]
+glued = 0
+visibility = 12
+guards = 0
+actor_options = 0
+
+["crates/aethereal-substrate/src/engine/due/mod.rs"]
+glued = 0
+visibility = 9
+guards = 0
+actor_options = 0
+
+["crates/aethereal-substrate/src/engine/fold.rs"]
+glued = 0
+visibility = 25
+guards = 0
+actor_options = 0
+
+["crates/aethereal-substrate/src/engine/fuse.rs"]
+glued = 0
+visibility = 45
+guards = 0
+actor_options = 0
+
+["crates/aethereal-substrate/src/engine/gift/mod.rs"]
+glued = 0
+visibility = 13
+guards = 0
+actor_options = 0
+
+["crates/aethereal-substrate/src/engine/jobs/mod.rs"]
+glued = 0
+visibility = 9
+guards = 0
+actor_options = 0
+
+["crates/aethereal-substrate/src/engine/lifecycle/mod.rs"]
+glued = 0
+visibility = 11
+guards = 0
+actor_options = 0
+
+["crates/aethereal-substrate/src/engine/lifecycle/unbooted.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-substrate/src/engine/made.rs"]
+glued = 0
+visibility = 3
+guards = 0
+actor_options = 0
+
+["crates/aethereal-substrate/src/engine/mod.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-substrate/src/engine/outside/mod.rs"]
+glued = 0
+visibility = 6
+guards = 1
+actor_options = 0
+
+["crates/aethereal-substrate/src/engine/plan.rs"]
+glued = 0
+visibility = 21
+guards = 0
+actor_options = 0
+
+["crates/aethereal-substrate/src/engine/roots.rs"]
+glued = 0
+visibility = 7
+guards = 0
+actor_options = 0
+
+["crates/aethereal-substrate/src/engine/route.rs"]
+glued = 0
+visibility = 46
+guards = 0
+actor_options = 0
+
+["crates/aethereal-substrate/src/engine/run/closing.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-substrate/src/engine/run/hop.rs"]
+glued = 0
+visibility = 2
+guards = 2
+actor_options = 0
+
+["crates/aethereal-substrate/src/engine/run/mod.rs"]
+glued = 0
+visibility = 4
+guards = 0
+actor_options = 0
+
+["crates/aethereal-substrate/src/engine/run/turns.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-substrate/src/engine/setup.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-substrate/src/engine/since.rs"]
+glued = 0
+visibility = 13
+guards = 0
+actor_options = 0
+
+["crates/aethereal-substrate/src/engine/step/apply.rs"]
+glued = 0
+visibility = 13
+guards = 0
+actor_options = 0
+
+["crates/aethereal-substrate/src/engine/step/plan.rs"]
+glued = 0
+visibility = 11
+guards = 0
+actor_options = 0
+
+["crates/aethereal-substrate/src/engine/upgrade.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-substrate/src/engine/wake.rs"]
+glued = 0
+visibility = 5
+guards = 0
+actor_options = 0
+
+["crates/aethereal-substrate/src/harness/mod.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-substrate/src/heads.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-substrate/src/program/bootstrap.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-substrate/src/program/listed.rs"]
+glued = 0
+visibility = 9
+guards = 0
+actor_options = 0
+
+["crates/aethereal-substrate/src/program/mod.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-substrate/src/program/root_list.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-substrate/src/program/settings.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-substrate/src/stream.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-substrate/src/table/actors.rs"]
+glued = 0
+visibility = 11
+guards = 1
+actor_options = 0
+
+["crates/aethereal-substrate/src/table/mod.rs"]
+glued = 0
+visibility = 6
+guards = 0
+actor_options = 0
+
+["crates/aethereal-substrate/tests/farewell.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-substrate/tests/streams.rs"]
+glued = 0
+visibility = 0
+guards = 4
+actor_options = 2
+
+["crates/aethereal-tcp/src/address.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-tcp/src/connection/mod.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-tcp/src/listener/mod.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-tcp/src/socket.rs"]
+glued = 0
+visibility = 3
+guards = 0
+actor_options = 0
+
+["crates/aethereal-tls/src/dialed/mod.rs"]
+glued = 0
+visibility = 0
+guards = 3
+actor_options = 0
+
+["crates/aethereal-tls/src/tests/mod.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-tools/src/host/tuning/mod.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-tools/src/mail/command/flags.rs"]
+glued = 0
+visibility = 11
+guards = 0
+actor_options = 0
+
+["crates/aethereal-tools/src/mail/command/layout.rs"]
+glued = 0
+visibility = 5
+guards = 0
+actor_options = 0
+
+["crates/aethereal-ui-macros/src/markup/emit.rs"]
+glued = 0
+visibility = 1
+guards = 1
+actor_options = 0
+
+["crates/aethereal-ui-macros/src/view/check.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-ui-macros/src/view/emit.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-ui/src/board/cork_board/defaults.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-ui/src/board/cork_board/mod.rs"]
+glued = 0
+visibility = 0
+guards = 0
+actor_options = 1
+
+["crates/aethereal-ui/src/drag/mod.rs"]
+glued = 0
+visibility = 8
+guards = 0
+actor_options = 0
+
+["crates/aethereal-ui/src/fonts/mod.rs"]
+glued = 0
+visibility = 3
+guards = 0
+actor_options = 0
+
+["crates/aethereal-ui/src/fonts/texts.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-ui/src/input/mod.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-ui/src/input/raised.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-ui/src/layout/kept/mod.rs"]
+glued = 0
+visibility = 8
+guards = 0
+actor_options = 0
+
+["crates/aethereal-ui/src/markdown/highlight/diff.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-ui/src/markdown/highlight/languages.rs"]
+glued = 0
+visibility = 10
+guards = 0
+actor_options = 0
+
+["crates/aethereal-ui/src/markdown/highlight/mod.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-ui/src/markdown/highlight/scan.rs"]
+glued = 0
+visibility = 3
+guards = 0
+actor_options = 0
+
+["crates/aethereal-ui/src/markdown/highlight/shell.rs"]
+glued = 0
+visibility = 3
+guards = 0
+actor_options = 0
+
+["crates/aethereal-ui/src/markdown/highlight/tags.rs"]
+glued = 0
+visibility = 3
+guards = 0
+actor_options = 0
+
+["crates/aethereal-ui/src/markdown/parse.rs"]
+glued = 0
+visibility = 0
+guards = 3
+actor_options = 0
+
+["crates/aethereal-ui/src/screen/around.rs"]
+glued = 0
+visibility = 12
+guards = 0
+actor_options = 0
+
+["crates/aethereal-ui/src/screen/children/mod.rs"]
+glued = 0
+visibility = 4
+guards = 0
+actor_options = 0
+
+["crates/aethereal-ui/src/screen/clipboard/mod.rs"]
+glued = 0
+visibility = 3
+guards = 0
+actor_options = 0
+
+["crates/aethereal-ui/src/screen/drags/mod.rs"]
+glued = 0
+visibility = 9
+guards = 0
+actor_options = 0
+
+["crates/aethereal-ui/src/screen/input/held.rs"]
+glued = 0
+visibility = 5
+guards = 1
+actor_options = 0
+
+["crates/aethereal-ui/src/screen/input/mod.rs"]
+glued = 0
+visibility = 19
+guards = 0
+actor_options = 0
+
+["crates/aethereal-ui/src/screen/input/presses.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-ui/src/screen/input/tests.rs"]
+glued = 0
+visibility = 20
+guards = 0
+actor_options = 0
+
+["crates/aethereal-ui/src/screen/keys.rs"]
+glued = 0
+visibility = 15
+guards = 0
+actor_options = 0
+
+["crates/aethereal-ui/src/screen/layers.rs"]
+glued = 0
+visibility = 12
+guards = 1
+actor_options = 0
+
+["crates/aethereal-ui/src/screen/listings/mod.rs"]
+glued = 0
+visibility = 10
+guards = 1
+actor_options = 0
+
+["crates/aethereal-ui/src/screen/mod.rs"]
+glued = 0
+visibility = 4
+guards = 1
+actor_options = 0
+
+["crates/aethereal-ui/src/screen/orders.rs"]
+glued = 0
+visibility = 24
+guards = 0
+actor_options = 0
+
+["crates/aethereal-ui/src/screen/pictures/mod.rs"]
+glued = 0
+visibility = 6
+guards = 0
+actor_options = 0
+
+["crates/aethereal-ui/src/screen/popups/mod.rs"]
+glued = 0
+visibility = 27
+guards = 0
+actor_options = 0
+
+["crates/aethereal-ui/src/screen/program.rs"]
+glued = 0
+visibility = 19
+guards = 0
+actor_options = 0
+
+["crates/aethereal-ui/src/screen/scrolls/found.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-ui/src/screen/scrolls/mod.rs"]
+glued = 0
+visibility = 7
+guards = 2
+actor_options = 0
+
+["crates/aethereal-ui/src/screen/scrolls/sections.rs"]
+glued = 0
+visibility = 12
+guards = 2
+actor_options = 0
+
+["crates/aethereal-ui/src/screen/selection/mod.rs"]
+glued = 0
+visibility = 8
+guards = 1
+actor_options = 0
+
+["crates/aethereal-ui/src/screen/selection/tests.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-ui/src/screen/tests.rs"]
+glued = 0
+visibility = 7
+guards = 0
+actor_options = 0
+
+["crates/aethereal-ui/src/table/mod.rs"]
+glued = 0
+visibility = 7
+guards = 0
+actor_options = 0
+
+["crates/aethereal-ui/src/table/selection.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-ui/src/tree/compare.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-ui/src/tree/mod.rs"]
+glued = 0
+visibility = 12
+guards = 0
+actor_options = 0
+
+["crates/aethereal-ui/src/tree/shape.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-ui/src/view/tests.rs"]
+glued = 0
+visibility = 0
+guards = 0
+actor_options = 1
+
+["crates/aethereal-ui/src/widget/draws.rs"]
+glued = 0
+visibility = 2
+guards = 0
+actor_options = 0
+
+["crates/aethereal-ui/src/widgets/picture/mod.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-ui/src/widgets/press.rs"]
+glued = 0
+visibility = 4
+guards = 0
+actor_options = 0
+
+["crates/aethereal-ui/src/widgets/rich/mod.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-ui/src/widgets/text/mod.rs"]
+glued = 0
+visibility = 2
+guards = 1
+actor_options = 0
+
+["crates/aethereal-ui/src/widgets/text_input/mod.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["crates/aethereal-wasi/src/root/mod.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 1
+
+["crates/aethereal-window/src/event.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-window/src/window.rs"]
+glued = 0
+visibility = 1
+guards = 0
+actor_options = 0
+
+["crates/aethereal-window/src/windows/mod.rs"]
+glued = 0
+visibility = 5
+guards = 0
+actor_options = 0
+
+["xtask/src/affected/select/fixture.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["xtask/src/args.rs"]
+glued = 0
+visibility = 0
+guards = 2
+actor_options = 0
+
+["xtask/src/guest_graphs.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["xtask/src/sabi_base/pack.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+
+["xtask/src/session_image/claude.rs"]
+glued = 0
+visibility = 0
+guards = 1
+actor_options = 0
+

@@ -2,12 +2,14 @@
 //! `cargo xtask check` runs every job, in order, stopping at the first that fails.
 //!
 //! The format job also fails on an attribute line wider than rustfmt's `max_width`, which rustfmt itself leaves as
-//! written ([`attribute_width`]).
+//! written ([`attribute_width`]), and enforces workspace AST style gates against `xtask/style-baseline.toml`
+//! ([`style`]).
 //!
 //! The test job runs every package's tests, or, given `-p <package>` flags, those packages' alone: a pull request's CI
 //! hands it what `cargo xtask affected` selects, and a push to `main` runs it bare.
 
 mod attribute_width;
+pub mod style;
 
 use crate::affected::graph::Workspace;
 use crate::cargo;
@@ -277,6 +279,7 @@ pub fn run(jobs: &[Job], tests: &Tests) -> Result<(), Failure> {
         }
         if *job == Job::Fmt {
             attribute_width::check(cargo::root())?;
+            style::check(cargo::root())?;
         }
         eprintln!("passed check={name}");
     }

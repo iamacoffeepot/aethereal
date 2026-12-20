@@ -5756,6 +5756,7 @@ dependencies = [
  "determinator",
  "flate2",
  "guppy",
+ "proc-macro2",
  "sabi-contracts",
  "serde_json",
  "syn 2.0.119",
