@@ -1126,7 +1126,14 @@ fn queue_bridge_auto_extracts_sabi_outputs_from_step_completed_and_evaluates_per
         discharges: Vec::new(),
     };
     let blocked = call_enqueue_patch(&mut harness, &req)?;
-    assert!(matches!(blocked, PatchEnqueued::NeedsAttention { open_defects: 1, .. }));
+    let PatchEnqueued::NeedsAttention { open_defects, findings_card, .. } = blocked else {
+        panic!("expected NeedsAttention from auto-extracted compiler report, got {blocked:?}");
+    };
+    assert_eq!(open_defects, 1);
+    assert!(
+        findings_card.as_str().contains("frame_id=disk:pong::save_replay fingerprint=fp-auto-1"),
+        "expected discharge key in findings_card, got: {findings_card}"
+    );
 
     // 4. Supplying an explicit discharge allows queuing with BOTH CostSummary (1 MIR proof) and AttentionSummary
     //    (1 override) populated directly from the build's AnalyseResult.outputs.
@@ -1145,4 +1152,100 @@ fn queue_bridge_auto_extracts_sabi_outputs_from_step_completed_and_evaluates_per
     assert!(patch.attention.has_overrides());
     assert_eq!(patch.attention.discharged_count, 1);
     Ok(())
+}
+
+#[test]
+fn sabi_evaluator_blocks_objective_block_hotspot_and_emits_discharge_keys() {
+    use sabi_attention::json::report_to_json;
+    use sabi_attention::model::{
+        AttentionFrame, AttentionReport, CompilerFact, FactCategory, ImpactCone, Obligation, ObligationKind,
+        ObligationMode, Region, SourceSpan,
+    };
+    use std::collections::BTreeMap;
+
+    let evaluator = super::sabi::SabiEvaluator::default();
+    let mut seed = Batch::new();
+    let tree_ref = seed.stage(&Tree::empty()).expect("stage empty tree");
+    let commit_ref = seed
+        .stage(&Commit { tree: tree_ref, parents: Vec::new(), message: text!("test"), author: None })
+        .expect("stage commit");
+
+    let span =
+        SourceSpan { file: String::from("src/lib.rs"), start_line: 12, start_column: 5, end_line: 12, end_column: 30 };
+    let mut features = BTreeMap::new();
+    features.insert(String::from("unsafe_boundary"), 1);
+
+    let report = AttentionReport {
+        crate_name: String::from("calc"),
+        analyzed_adts: 0,
+        analyzed_bodies: 1,
+        frames: vec![AttentionFrame {
+            frame_id: String::from("unsafe:read_raw_head"),
+            axis: String::from("safety.unsafe_boundary"),
+            kind: ObligationKind::Concern,
+            salience: 88,
+            summary: String::from("`read_raw_head` relies on 1 `unsafe` invariant."),
+            regions: vec![Region {
+                symbol: String::from("read_raw_head"),
+                ty: String::from("unsafe"),
+                span: span.clone(),
+            }],
+            compiler_facts: vec![CompilerFact {
+                category: FactCategory::UnsafeBoundary,
+                detail: String::from("`read_raw_head` contains a user-written `unsafe` block."),
+                span: Some(span),
+            }],
+            impact_cone: ImpactCone::default(),
+            obligation: Obligation {
+                mode: ObligationMode::JustifyOrRedesign,
+                questions: vec![String::from("State the SAFETY proof.")],
+            },
+            features,
+            fingerprint: String::from("fp-unsafe-1"),
+        }],
+    };
+
+    let mut req = EnqueuePatch {
+        stage: Str::from_static("calc"),
+        title: Str::from_static("Add raw head reader"),
+        summary: Str::from_static("Test unsafe hotspot blocking"),
+        branch: Str::from_static("branch/desk-test"),
+        crate_dir: Str::from_static("crates/aethereal-chassis-bloomery/guests/calc"),
+        commit: commit_ref,
+        tree: tree_ref,
+        build: Seq::new(1),
+        pin: None,
+        files_touched: Str::from_static("1 file"),
+        diff_lines: vec![Str::from_static("+unsafe { *ptr }")],
+        cost_ledger_text: None,
+        cost_survey_text: None,
+        attention_report_json: Some(Str::from_owned(report_to_json(&report))),
+        baseline_attention_json: None,
+        discharge_ledger_json: None,
+        attention_config_toml: None,
+        discharges: Vec::new(),
+    };
+
+    let blocked = evaluator.evaluate_enqueue(&req, "abc123");
+    let super::sabi::SabiEvaluation::NeedsAttention { open_defects, open_hotspots, findings_card } = blocked else {
+        panic!("expected NeedsAttention for objective [BLOCK] unsafe_boundary hotspot");
+    };
+    assert_eq!(open_defects, 1);
+    assert_eq!(open_hotspots, 1);
+    assert!(
+        findings_card.as_str().contains("frame_id=unsafe:read_raw_head fingerprint=fp-unsafe-1"),
+        "expected discharge key in findings_card, got: {findings_card}"
+    );
+
+    req.discharges.push(AttentionDischargeInput {
+        frame_id: Str::from_static("unsafe:read_raw_head"),
+        fingerprint: Str::from_static("fp-unsafe-1"),
+        reason: Str::from_static("Non-empty slice invariant checked above."),
+    });
+    let ready = evaluator.evaluate_enqueue(&req, "abc123");
+    let super::sabi::SabiEvaluation::Ready { attention, .. } = ready else {
+        panic!("expected Ready once blocking hotspot is discharged");
+    };
+    assert_eq!(attention.discharged_count, 1);
+    assert_eq!(attention.open_defects, 0);
 }

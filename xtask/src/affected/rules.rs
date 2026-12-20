@@ -45,7 +45,8 @@ const EVERY_PREFIX: &[&str] = &[".cargo/", ".config/", "xtask/src/affected/", "x
 /// They are applied before determinator's defaults, which also ignore `README*`, `LICENSE*`, `.gitignore`,
 /// `rustfmt.toml`, and the rest of its list. A file one of these claims that a build or a test does read is caught by
 /// the `references` invariant, which fails where a change to a file read selects less than a change to its reader.
-const IGNORED: &[&str] = &["docs/**", "**/*.md", ".claude/**", ".github/**", "deny.toml", "fuzz/**"];
+const IGNORED: &[&str] =
+    &["docs/**", "**/*.md", ".claude/**", ".github/**", "deny.toml", "fuzz/**", "tools/analyse-bloomery/**"];
 
 /// The first changed path that selects every package, where one does.
 pub fn screen(changed: &[String]) -> Option<&str> {
