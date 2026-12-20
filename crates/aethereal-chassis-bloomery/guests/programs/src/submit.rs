@@ -19,6 +19,18 @@ use alloc::vec::Vec;
 /// Maximum unified diff lines carried per queued patch into the Review UI.
 const MAX_QUEUED_DIFF_LINES: usize = 600;
 
+/// Explicit semantic-fingerprint discharge justification supplied by an agent keeping a flagged Attention frame.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.queue.attention_discharge_input")]
+pub struct AttentionDischargeInput {
+    /// Stable `sabi-attention` frame identifier (for example `disk:my_crate::write_tmp`).
+    pub frame_id: Str,
+    /// Deterministic semantic fingerprint emitted with the frame.
+    pub fingerprint: Str,
+    /// Agent's stated rationale for keeping the flagged pattern (surfaced as an override alert in Review).
+    pub reason: Str,
+}
+
 /// Host tool input handing a compiled branch patch and its unified diff against `engine/main` to `QueueBridge`.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.queue.enqueue_patch")]
@@ -45,20 +57,50 @@ pub struct EnqueuePatch {
     pub files_touched: Str,
     /// Unified diff lines (`diff --git ...` + `@@` hunks) against `engine/main`.
     pub diff_lines: Vec<Str>,
+    /// Optional `sabi-cost-ledger v1` text emitted by `analyse.wasm`.
+    pub cost_ledger_text: Option<Str>,
+    /// Optional `.cost.survey` text listing `UNPROVED` entries from `sabi-cost`.
+    pub cost_survey_text: Option<Str>,
+    /// Optional `sabi-attention.json` report emitted for this build.
+    pub attention_report_json: Option<Str>,
+    /// Optional baseline `sabi-attention.json` report from before this session's edits.
+    pub baseline_attention_json: Option<Str>,
+    /// Optional persisted `.sabi-attention-ledger.json` contents from the workspace tree.
+    pub discharge_ledger_json: Option<Str>,
+    /// Optional `.sabi-attention.toml` configuration (seam budgets and cadence).
+    pub attention_config_toml: Option<Str>,
+    /// Explicit per-frame discharge justifications submitted with this patch.
+    pub discharges: Vec<AttentionDischargeInput>,
 }
 
-/// Host tool result confirming a patch entered Ready to Review.
+/// Host tool result indicating whether a patch entered Ready to Review or was held for open `Defect` findings.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.queue.patch_enqueued")]
-pub struct PatchEnqueued {
-    /// Stable Queue identifier assigned by `QueueBridge`.
-    pub patch_id: u64,
-    /// Target stage identifier displayed on the Queue card.
-    pub stage: Str,
-    /// Touched-file count summary.
-    pub files_touched: Str,
-    /// True when the patch fast-forwards or merges cleanly against `engine/main`.
-    pub clean: bool,
+pub enum PatchEnqueued {
+    /// Patch passed Attention gating and entered Ready to Review.
+    Queued {
+        /// Stable Queue identifier assigned by `QueueBridge`.
+        patch_id: u64,
+        /// Target stage identifier displayed on the Queue card.
+        stage: Str,
+        /// Touched-file count summary.
+        files_touched: Str,
+        /// True when the patch fast-forwards or merges cleanly against `engine/main`.
+        clean: bool,
+        /// Count of open `Hotspot` review surfaces attached to this patch.
+        open_hotspots: u32,
+        /// Count of explicitly overridden/discharged findings (surfaces an alert in Review when non-zero).
+        discharged_count: u32,
+    },
+    /// One or more actionable `Defect` frames remain open; patch was held back for in-flight steering.
+    NeedsAttention {
+        /// Number of unacknowledged `Defect` frames blocking submission.
+        open_defects: u32,
+        /// Number of open `Hotspot` surfaces also present on the patch.
+        open_hotspots: u32,
+        /// Compact token-budgeted `sabi-attention` card guiding the agent to fix or explicitly discharge.
+        findings_card: Str,
+    },
 }
 
 impl ToolSpec for EnqueuePatch {
@@ -90,6 +132,8 @@ pub struct SubmitPatch {
     pub pin: Option<DeployPin>,
     /// Maximum milliseconds to wait for Sabi (`1..=240_000`; defaults to `120_000`).
     pub timeout_millis: Option<u32>,
+    /// Optional explicit semantic-fingerprint discharges when keeping flagged `sabi-attention` findings intentionally.
+    pub attention_discharges: Option<Vec<AttentionDischargeInput>>,
 }
 
 /// Outcome of `submit_patch`: queued for review, failed during Sabi compilation with full diagnostics, or timed out.
@@ -119,6 +163,16 @@ pub enum PatchSubmitted {
         failed_crate: Str,
         detail: Str,
         diagnostics: Str,
+    },
+    /// One or more `sabi-attention` `Defect` frames remain open; fix them or re-submit with explicit discharges.
+    NeedsAttention {
+        commit: Ref<Commit>,
+        tree: Ref<Tree>,
+        changed: bool,
+        build: Seq,
+        open_defects: u32,
+        open_hotspots: u32,
+        findings_card: Str,
     },
     /// The build did not finish within `timeout_millis`; call `wait_for_build` with `build` to continue waiting.
     TimedOut { commit: Ref<Commit>, tree: Ref<Tree>, changed: bool, build: Seq },
@@ -206,22 +260,42 @@ impl Program for SubmitPatchProgram {
                 pin: input.pin.clone(),
                 files_touched,
                 diff_lines,
+                cost_ledger_text: None,
+                cost_survey_text: None,
+                attention_report_json: None,
+                baseline_attention_json: None,
+                discharge_ledger_json: None,
+                attention_config_toml: None,
+                discharges: input.attention_discharges.clone().unwrap_or_default(),
             })
             .await?;
 
-        Ok(PatchSubmitted::Queued {
-            patch_id: enqueued.patch_id,
-            stage: enqueued.stage,
-            commit: committed.commit,
-            tree: committed.tree,
-            changed: committed.changed,
-            build: queued.build,
-            cached_steps,
-            ran_steps,
-            diagnostics,
-            files_touched: enqueued.files_touched,
-            clean: enqueued.clean,
-        })
+        match enqueued {
+            PatchEnqueued::Queued { patch_id, stage, files_touched, clean, .. } => Ok(PatchSubmitted::Queued {
+                patch_id,
+                stage,
+                commit: committed.commit,
+                tree: committed.tree,
+                changed: committed.changed,
+                build: queued.build,
+                cached_steps,
+                ran_steps,
+                diagnostics,
+                files_touched,
+                clean,
+            }),
+            PatchEnqueued::NeedsAttention { open_defects, open_hotspots, findings_card } => {
+                Ok(PatchSubmitted::NeedsAttention {
+                    commit: committed.commit,
+                    tree: committed.tree,
+                    changed: committed.changed,
+                    build: queued.build,
+                    open_defects,
+                    open_hotspots,
+                    findings_card,
+                })
+            }
+        }
     }
 }
 

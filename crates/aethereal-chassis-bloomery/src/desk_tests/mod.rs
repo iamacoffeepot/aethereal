@@ -1011,6 +1011,8 @@ fn sample_review_snapshot(
             Str::from_static("-pub const DAMPING: f32 = 0.8;"),
             Str::from_static("+pub const DAMPING: f32 = 0.85;"),
         ],
+        cost: aethereal_bloomery_stage::CostSummary::default(),
+        attention: aethereal_bloomery_stage::AttentionSummary::default(),
     }];
     snapshot
 }
@@ -1050,7 +1052,11 @@ fn outward_rightward_queue_pane_and_code_review_diff_live_preview() -> Result<()
     let bus = harness.root::<aethereal_bloomery_stage::StageBus>();
     harness.tell(
         bus,
-        &aethereal_bloomery_stage::StageQueueSync { workers: snapshot.workers, patches: snapshot.patches },
+        &aethereal_bloomery_stage::StageQueueSync {
+            workers: snapshot.workers,
+            patches: snapshot.patches,
+            steering_cadence: snapshot.steering_cadence,
+        },
     )?;
     run(&mut harness, 2);
     let populated = harness.state(desk)?;

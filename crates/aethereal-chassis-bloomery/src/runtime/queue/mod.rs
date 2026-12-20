@@ -6,25 +6,31 @@
 //! `Ready to Review`, and listens to [`StageQueueAction`] commands forwarded from `Desk` through `StageBus`.
 
 mod actions;
+mod sabi;
 #[cfg(test)]
 mod tests;
 
+pub use sabi::AttentionVerdictRecorded;
+
 use actions::{ActionState, ActionStep, ListingTools, PreviewState};
+use sabi::{SabiEvaluation, SabiEvaluator};
 
 use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, ProtocolRef, Reply, Turn, actor, path};
 use aethereal_bloomery_build::{BuildCompleted, BuildFailed, BuildRequested, StepCompleted, StepFailed};
 use aethereal_bloomery_journal::{
-    Advanced, ArtifactRead, EntriesRead, Entry, HeadMoved, Journal, Listen, ReadArtifact, ReadEntries, Ref, Seq,
+    Advanced, Append, Appended, ArtifactRead, Batch, Cause, EntriesRead, Entry, GetHead, HeadIs, HeadMoved, Journal,
+    Listen, ReadArtifact, ReadEntries, Ref, Seq,
 };
 use aethereal_bloomery_llm::{SessionId, ToolCallSettled, ToolWaveDispatched, TurnCompleted, UserPrompted};
 use aethereal_bloomery_programs::{DeployPin, EnqueuePatch, PatchEnqueued};
 use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewQueried, to_bare};
 use aethereal_bloomery_stage::{
-    MergeStatus, QueuedPatch, StageBus, StageQueueAction, StageQueueSync, SubscribeQueueBridge, WorkerJob, WorkerPhase,
+    AttentionVerdict, MergeStatus, QueuedPatch, StageBus, StageQueueAction, StageQueueSync, SteeringCadence,
+    SubscribeQueueBridge, WorkerJob, WorkerPhase,
 };
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{BranchQuery, BranchSnapshot, BranchView, MAIN_SOURCE};
-use aethereal_data::{Bound, Budget, Kind, Plain, Str, from_bytes, text, to_bytes};
+use aethereal_data::{Bound, Budget, Ephemeral, Kind, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_tools::{Call, Called, Sheets, Tool, ToolSheet, ToolSpec, Tooling, Tools};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -62,6 +68,26 @@ pub enum ViewCheck {
 #[kind(name = "bloomery.queue_bridge.reading_commit")]
 pub struct ReadingCommit {
     call: u64,
+}
+
+/// Ask context for reading the journal head before appending a [`AttentionVerdictRecorded`] event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.queue_bridge.verdict_head")]
+pub struct VerdictHead;
+
+/// Ask context for appending a [`AttentionVerdictRecorded`] event to `Journal`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.queue_bridge.verdict_append")]
+pub struct VerdictAppend;
+
+/// Lifecycle phase of durable `AttentionVerdictRecorded` journal appends.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.queue_bridge.verdict_append_state")]
+enum VerdictAppendState {
+    #[default]
+    Idle,
+    ReadingHead,
+    Appending,
 }
 
 /// Pending `enqueue_patch` tool call held while `QueueBridge` queries `BranchView` and `Journal`.
@@ -146,6 +172,9 @@ pub struct QueueBridge {
     preview_state: PreviewState,
     action_state: ActionState,
     pending_actions: VecDeque<StageQueueAction>,
+    sabi: Ephemeral<SabiEvaluator>,
+    verdict_append_state: VerdictAppendState,
+    pending_verdicts: VecDeque<AttentionVerdictRecorded>,
 }
 
 #[actor(parent = Anywhere, depends(Journal, Reactors, StageBus, Tools))]
@@ -166,6 +195,9 @@ impl QueueBridge {
             preview_state: PreviewState::Inactive,
             action_state: ActionState::Idle,
             pending_actions: VecDeque::new(),
+            sabi: Ephemeral::default(),
+            verdict_append_state: VerdictAppendState::Idle,
+            pending_verdicts: VecDeque::new(),
         })
     }
 
@@ -312,14 +344,34 @@ impl QueueBridge {
             MergeStatus::Overlaps
         };
 
+        let commit_sha = format!("{}", request.commit.digest());
+        let evaluation = self.sabi.evaluate_enqueue(&request, &commit_sha);
+        let (cost, attention, tracked_frames) = match evaluation {
+            SabiEvaluation::Ready { cost, attention, tracked_frames } => (cost, attention, tracked_frames),
+            SabiEvaluation::NeedsAttention { open_defects, open_hotspots, findings_card } => {
+                let result = PatchEnqueued::NeedsAttention { open_defects, open_hotspots, findings_card };
+                let bytes = to_bytes(&result)?;
+                let called = Called::output(turn, bytes);
+                turn.answer(held, &called)?;
+                return Ok(());
+            }
+        };
+
         let patch_id = self.next_patch_id;
         self.next_patch_id = self.next_patch_id.saturating_add(1);
 
         // Graduate the build worker once its verified patch enters Ready to Review.
         self.workers.retain(|record| !record.origin.has_build(request.build));
         // Replace any older queued patch on the same branch so re-submissions update in place cleanly.
+        for existing in &self.patches {
+            if existing.patch.branch == request.branch {
+                self.sabi.forget_patch(existing.patch.id);
+            }
+        }
         self.patches.retain(|existing| existing.patch.branch != request.branch);
 
+        let open_hotspots = attention.open_hotspots;
+        let discharged_count = attention.discharged_count;
         let patch = QueuedPatch {
             id: patch_id,
             stage: request.stage.clone(),
@@ -330,7 +382,10 @@ impl QueueBridge {
             merge_status,
             previewing: false,
             diff_lines: request.diff_lines,
+            cost,
+            attention,
         };
+        self.sabi.register_patch_frames(patch_id, tracked_frames);
         self.patches.push(PatchRecord {
             patch,
             crate_dir: request.crate_dir,
@@ -342,7 +397,14 @@ impl QueueBridge {
         });
         self.sync_stage_bus(turn)?;
 
-        let result = PatchEnqueued { patch_id, stage: request.stage, files_touched: request.files_touched, clean };
+        let result = PatchEnqueued::Queued {
+            patch_id,
+            stage: request.stage,
+            files_touched: request.files_touched,
+            clean,
+            open_hotspots,
+            discharged_count,
+        };
         let bytes = to_bytes(&result)?;
         let called = Called::output(turn, bytes);
         turn.answer(held, &called)?;
@@ -360,10 +422,114 @@ impl QueueBridge {
         Ok(())
     }
 
+    #[answer]
+    fn on_verdict_head(
+        &mut self,
+        (answered, _): (Answered<HeadIs>, VerdictHead),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Answered::Yes(HeadIs { head }) = answered else {
+            self.verdict_append_state = VerdictAppendState::Idle;
+            self.pending_verdicts.clear();
+            return Ok(());
+        };
+        self.send_front_verdict_append(head, turn)
+    }
+
+    #[answer]
+    fn on_verdict_appended(
+        &mut self,
+        (answered, _): (Answered<Appended>, VerdictAppend),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        match answered {
+            Answered::Yes(Appended::Committed { .. }) => {
+                let _ = self.pending_verdicts.pop_front();
+                self.verdict_append_state = VerdictAppendState::Idle;
+                self.pump_verdict_append(turn)
+            }
+            Answered::Yes(Appended::HeadMoved { actual }) => self.send_front_verdict_append(actual, turn),
+            _ => {
+                self.verdict_append_state = VerdictAppendState::Idle;
+                self.pending_verdicts.clear();
+                Ok(())
+            }
+        }
+    }
+
+    /// Updates Bloomery's active steering cadence and broadcasts it to [`StageBus`].
+    pub fn set_steering_cadence(&mut self, cadence: SteeringCadence, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.sabi.set_steering_cadence(cadence);
+        self.sync_stage_bus(turn)
+    }
+
+    /// Records a human Review verdict (👍 / 👎 / `TasteOnly` / Defer), nudges `TasteHead`, and appends to `Journal`.
+    pub fn record_attention_verdict(
+        &mut self,
+        patch_id: u64,
+        frame_id: &Str,
+        fingerprint: &Str,
+        verdict: AttentionVerdict,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if let Some(record) = self.patches.iter_mut().find(|record| record.patch.id == patch_id) {
+            if let Some(item) = record.patch.attention.items.iter_mut().find(|item| &item.frame_id == frame_id) {
+                item.verdict = verdict;
+            }
+        }
+
+        let now_seconds = turn.wall_time().secs();
+        if let Some(recorded) = self.sabi.record_verdict(patch_id, frame_id, fingerprint, verdict, now_seconds) {
+            self.pending_verdicts.push_back(recorded);
+            self.pump_verdict_append(turn)?;
+        }
+
+        self.sync_stage_bus(turn)
+    }
+
+    fn pump_verdict_append(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.verdict_append_state != VerdictAppendState::Idle || self.pending_verdicts.is_empty() {
+            return Ok(());
+        }
+        self.verdict_append_state = VerdictAppendState::ReadingHead;
+        turn.to(path::<Journal>(())).ask(&GetHead, &VerdictHead)?;
+        Ok(())
+    }
+
+    fn send_front_verdict_append(&mut self, expect_head: Seq, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(front) = self.pending_verdicts.front() else {
+            self.verdict_append_state = VerdictAppendState::Idle;
+            return Ok(());
+        };
+
+        let mut batch = Batch::new();
+        if batch.event(front, Cause::Seed).is_err() {
+            let _ = self.pending_verdicts.pop_front();
+            self.verdict_append_state = VerdictAppendState::Idle;
+            return self.pump_verdict_append(turn);
+        }
+
+        let Ok(encoded) = to_bytes(&batch) else {
+            let _ = self.pending_verdicts.pop_front();
+            self.verdict_append_state = VerdictAppendState::Idle;
+            return self.pump_verdict_append(turn);
+        };
+        let Ok(handle) = turn.put(encoded) else {
+            let _ = self.pending_verdicts.pop_front();
+            self.verdict_append_state = VerdictAppendState::Idle;
+            return self.pump_verdict_append(turn);
+        };
+
+        self.verdict_append_state = VerdictAppendState::Appending;
+        turn.to(path::<Journal>(())).ask(&Append { expect_head, batch: handle }, &VerdictAppend)?;
+        Ok(())
+    }
+
     fn sync_stage_bus(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let sync = StageQueueSync {
             workers: self.workers.iter().map(|record| record.job.clone()).collect(),
             patches: self.patches.iter().map(|record| record.patch.clone()).collect(),
+            steering_cadence: self.sabi.steering_cadence(),
         };
         turn.to(path::<StageBus>(())).send(&sync)?;
         Ok(())
