@@ -558,3 +558,131 @@ fn the_renderer_is_handed_the_root_list_in_draw_order() -> Outcome {
     assert_eq!(bench.kept().drawing, [Drawing(vec![id(Sketcher::NAME), id(Painter::NAME)])]);
     Ok(())
 }
+
+/// A root with no settings, needs, or provisions that records itself on [`Bench`] as it begins.
+macro_rules! plain_root {
+    ($name:ident, $named:literal) => {
+        root!($name, $named);
+
+        impl<H: Host + Serves<Began>> Bootstrap<H> for $name {
+            const SECTION: &'static str = "plain";
+            type Settings = ();
+            type Needs = ();
+            type Provides = ();
+
+            async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, H, Self>) -> Result<(), Unbuilt> {
+                begin(cx, Line { values: Vec::new(), faults: false })
+            }
+        }
+    };
+}
+
+plain_root!(Step01, "test.program.step_01");
+plain_root!(Step02, "test.program.step_02");
+plain_root!(Step03, "test.program.step_03");
+plain_root!(Step04, "test.program.step_04");
+plain_root!(Step05, "test.program.step_05");
+plain_root!(Step06, "test.program.step_06");
+plain_root!(Step07, "test.program.step_07");
+plain_root!(Step08, "test.program.step_08");
+plain_root!(Step09, "test.program.step_09");
+plain_root!(Step10, "test.program.step_10");
+plain_root!(Step11, "test.program.step_11");
+plain_root!(Step12, "test.program.step_12");
+plain_root!(Step13, "test.program.step_13");
+plain_root!(Step14, "test.program.step_14");
+plain_root!(Step15, "test.program.step_15");
+plain_root!(Step16, "test.program.step_16");
+
+type OneStepRoot = (Step01, ());
+type SixteenStepRoots = (
+    Step16,
+    (
+        Step15,
+        (
+            Step14,
+            (
+                Step13,
+                (
+                    Step12,
+                    (
+                        Step11,
+                        (
+                            Step10,
+                            (
+                                Step09,
+                                (Step08, (Step07, (Step06, (Step05, (Step04, (Step03, (Step02, (Step01, ())))))))),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        ),
+    ),
+);
+
+fn bootstrap_future_size<R: Bootstraps<Bench, I>, I: 'static>() -> Result<usize, ProgramError> {
+    let mut hosted = Served::default();
+    let configuration = Bench::program().configuration()?;
+    let stage = Stage::new(EngineSettings::default().setup().ready(), &mut hosted, configuration, Vec::new());
+    let future = R::bootstrap(stage);
+    Ok(size_of_val(&future))
+}
+
+#[test]
+fn bootstrapping_many_roots_keeps_a_constant_sized_future_and_order() -> Outcome {
+    // Catches `Bootstraps::bootstrap` nesting one future per root on the stack (`O(N^2)` stack growth in unoptimized
+    // builds that overflows the 2 MiB test thread stack on programs with ~20 roots), and checks that flat step
+    // dispatch preserves exact registration order and provisions across many roots.
+    assert_eq!(
+        bootstrap_future_size::<OneStepRoot, _>()?,
+        bootstrap_future_size::<SixteenStepRoots, _>()?,
+        "bootstrap future size must stay constant as roots are added"
+    );
+
+    let bench = Bench::program()
+        .root_with::<Lamp>(LampSettings { brightness: 5 })
+        .root::<Step01>()
+        .root::<Step02>()
+        .root::<Step03>()
+        .root::<Step04>()
+        .root::<Step05>()
+        .root::<Step06>()
+        .root::<Step07>()
+        .root::<Step08>()
+        .root::<Counter>()
+        .root::<Step09>()
+        .root::<Step10>()
+        .root::<Step11>()
+        .root::<Step12>()
+        .root::<Step13>()
+        .root::<Step14>()
+        .root::<Step15>()
+        .root::<Step16>()
+        .root::<Keeper>()
+        .build()?;
+
+    let expected = [
+        began::<Lamp>(&[5]),
+        began::<Step01>(&[]),
+        began::<Step02>(&[]),
+        began::<Step03>(&[]),
+        began::<Step04>(&[]),
+        began::<Step05>(&[]),
+        began::<Step06>(&[]),
+        began::<Step07>(&[]),
+        began::<Step08>(&[]),
+        began::<Counter>(&[]),
+        began::<Step09>(&[]),
+        began::<Step10>(&[]),
+        began::<Step11>(&[]),
+        began::<Step12>(&[]),
+        began::<Step13>(&[]),
+        began::<Step14>(&[]),
+        began::<Step15>(&[]),
+        began::<Step16>(&[]),
+        began::<Keeper>(&[2, 5]),
+    ];
+    assert_eq!(bench.kept().began, expected);
+    Ok(())
+}

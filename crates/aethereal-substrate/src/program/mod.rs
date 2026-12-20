@@ -18,7 +18,7 @@ mod tests;
 pub use bootstrap::{Bootstrap, Bootstrapping, FoundBy};
 pub use error::{ProgramError, Reader, Unbuilt};
 pub use host::{Builds, Host, Serves};
-pub use listed::{Bootstraps, Composing, Stage};
+pub use listed::{BootstrapStep, Bootstraps, Composing, Stage};
 pub use provided::{Gathers, Provided, Provision};
 pub use root_list::{Drawn, RootList};
 pub use settings::{ENGINE, EngineSettings, RUNNING};
