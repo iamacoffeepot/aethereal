@@ -6,47 +6,16 @@ use crate::runtime::source::linked_build;
 use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, ProtocolRef, Reply, Turn, actor, path};
 use aethereal_bloomery_journal::{ArtifactRead, Blob, Journal, ReadArtifact, Seq};
 use aethereal_bloomery_program::unpack;
+pub use aethereal_bloomery_programs::OpenBuildUiSandbox;
 use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewQueried, to_bare};
 use aethereal_bloomery_views::{BuildQuery, BuildSnapshot, BuildView};
-use aethereal_data::{Bound, Budget, KindName, Plain, from_bytes, text, to_bytes};
+use aethereal_data::{Bound, Budget, Plain, from_bytes, text, to_bytes};
 use aethereal_tools::{Call, Called, Tool, ToolSheet, ToolSpec, Tooling};
-use aethereal_ui::{OpenUiSandboxBlob, PinName, SandboxInfo, UiSandbox, UiSandboxReply};
+use aethereal_ui::{OpenUiSandboxBlob, UiSandbox, UiSandboxReply};
 use std::collections::BTreeMap;
 
 /// Maximum input bytes decoded for `open_build_ui_sandbox`.
 const INPUT_BYTES: usize = 4096;
-
-/// Opens an isolated offscreen UI sandbox running the unpromoted `.wasm` module produced by a completed Sabi build,
-/// locked to that exact module blob without moving any live `Library` head.
-#[derive(Debug, Clone, PartialEq, Plain)]
-#[kind(name = "bloomery.open_build_ui_sandbox")]
-pub struct OpenBuildUiSandbox {
-    /// Sabi build sequence number returned by `request_build` / `build_status`.
-    #[flag(position)]
-    pub build: u64,
-    /// Actor kind name exported by that build's `.wasm` module (e.g. `bloomery.desk`, `bloomery.pong`).
-    #[flag(position)]
-    pub kind: KindName,
-    /// Offscreen texture width in pixels (defaults to 1280; range 1..=4096).
-    #[flag(short = 'w')]
-    pub width: Option<u32>,
-    /// Offscreen texture height in pixels (defaults to 720; range 1..=4096).
-    #[flag(short = 'h')]
-    pub height: Option<u32>,
-    /// UI scale multiplier (defaults to 1.0).
-    #[flag(short = 's')]
-    pub scale: Option<f32>,
-    /// Optional pin name (`fixture-review`, `fixture-queue`, `fixture-chat`, or a custom key name).
-    #[flag(short = 'n')]
-    pub name: Option<PinName>,
-}
-
-impl ToolSpec for OpenBuildUiSandbox {
-    const NAME: &'static str = "open_build_ui_sandbox";
-    const DOC: &'static str = "Opens an isolated offscreen UI sandbox from an unpromoted Sabi build's compiled .wasm module without moving live Library heads or touching the live window. Pass a build sequence number from request_build/build_status and the screen kind to spawn; use inspect_ui_sandbox, sandbox_input, capture_ui_sandbox, and close_ui_sandbox with the returned sandbox_id.";
-    type Input = Self;
-    type Output = SandboxInfo;
-}
 
 /// Configuration for [`BuildSandboxTool`].
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
@@ -229,7 +198,7 @@ impl BuildSandboxTool {
         Ok(())
     }
 
-    /// Returns the opened [`SandboxInfo`] to the tool caller.
+    /// Returns the opened `SandboxInfo` to the tool caller.
     #[answer]
     fn sandbox_opened(
         &mut self,
