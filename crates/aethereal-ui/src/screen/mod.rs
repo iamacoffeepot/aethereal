@@ -45,6 +45,7 @@ mod children;
 mod clipboard;
 mod drags;
 mod input;
+mod inspect;
 mod keys;
 mod layers;
 mod listings;
@@ -65,6 +66,10 @@ pub use crate::{depends, handles};
 pub use clipboard::{Clipping, Copying, Pasting};
 pub use drags::Landing;
 pub use input::{Heard, ImeAsked};
+pub use inspect::{
+    InspectScreen, InspectedNode, LayoutFinding, LayoutFindingKind, LayoutSeverity, NodeVisibility, SandboxAction,
+    SandboxInput, SandboxInputApplied, Sandboxable, ScreenInspected,
+};
 pub use layers::{DORMANT_TTL, DrawKey, Instancing, MAX_DORMANT_LAYERS, Placing, TextPlacing, Texting};
 pub use orders::{Ordering, Orders};
 pub use pictures::{Picturing, Texturing};

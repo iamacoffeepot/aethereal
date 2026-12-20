@@ -169,9 +169,11 @@ pub use part::{Given, Maybe, Nothing};
 pub use part::{Part, PartMethod, PartResult, part_handed, part_plain};
 pub use pin::{DefaultPin, PinConfig, PinLayer, PinName, Pinned, Unpin};
 pub use screen::{
-    Clipping, Copying, DrawKey, Heard, ImeAsked, Instancing, Landing, Marking, Meshing, MetricsAsked, Ordering, Orders,
-    Outcome, Pasting, Picturing, Placing, Prepared, Programming, Rows, Screen, Shaping, Target, TextPlacing, TextStats,
-    Texting, Texturing, Tipping, Uniforming, Viewport, Whitening,
+    Clipping, Copying, DrawKey, Heard, ImeAsked, InspectScreen, InspectedNode, Instancing, Landing, LayoutFinding,
+    LayoutFindingKind, LayoutSeverity, Marking, Meshing, MetricsAsked, NodeVisibility, Ordering, Orders, Outcome,
+    Pasting, Picturing, Placing, Prepared, Programming, Rows, SandboxAction, SandboxInput, SandboxInputApplied,
+    Sandboxable, Screen, ScreenInspected, Shaping, Target, TextPlacing, TextStats, Texting, Texturing, Tipping,
+    Uniforming, Viewport, Whitening,
 };
 pub use style::{Alignment, Border, Distribute, Edges, Gap, Length, Placed, SelfAlign, Space, Style, Track, rgb, rgba};
 pub use svg::{SvgId, SvgSource};
@@ -208,7 +210,8 @@ pub mod __private {
     pub use crate::drag::Lent;
     pub use crate::literal::{Literal, Template};
     pub use aethereal_actor::{
-        Answer, Answered, Anyone, Carries, Fault, Handles, On, Path, Prepare, Receives, Slept, Speaks, Takes, Turn,
+        Answer, Answered, Anyone, Carries, Fault, Handles, On, Path, Prepare, ProtocolRef, Receives, Slept, Speaks,
+        Takes, Turn,
     };
     pub use aethereal_render::Renderer;
     pub use aethereal_render::frame::Shaped;
@@ -221,7 +224,7 @@ pub mod __private {
     pub use aethereal_render::text::{FontMetrics, TextMade, TextPlaced};
     pub use aethereal_render::texture::Textured;
     pub use aethereal_render::uniforms::Uniformed;
-    pub use aethereal_window::{AllowIme, Copied, ImeAllowed, Keyed, Pasted, Pointed, Windows};
+    pub use aethereal_window::{AllowIme, Copied, Hearer, ImeAllowed, Keyed, Pasted, Pointed, Windows};
 }
 
 /// A screen's `Handles`: what the library handles, `Prepare`, the pointer and the keys its list reaches, the answer to
@@ -258,6 +261,8 @@ macro_rules! handles {
             $crate::Dropped,
             $crate::DropAnswered,
             $crate::__private::DescribeEntry,
+            $crate::InspectScreen,
+            $crate::SandboxInput,
             $($own,)*
         )
     };
@@ -448,6 +453,57 @@ macro_rules! screen {
             }
         }
 
+        impl $crate::__private::Takes<$crate::InspectScreen> for $screen {
+            type From = $crate::__private::Anyone;
+        }
+
+        impl $crate::__private::Carries<$crate::InspectScreen> for $screen {
+            type Answers = ($crate::ScreenInspected,);
+        }
+
+        impl $crate::__private::Handles<$crate::InspectScreen> for $screen {
+            type Returns = $crate::ScreenInspected;
+
+            fn handle(
+                &mut self,
+                inspect: $crate::InspectScreen,
+                _turn: &mut $crate::__private::Turn<'_, Self>,
+            ) -> ::core::result::Result<$crate::ScreenInspected, $crate::__private::Fault> {
+                ::core::result::Result::Ok(self.$field.inspect(&inspect))
+            }
+        }
+
+        impl $crate::__private::Takes<$crate::SandboxInput> for $screen {
+            type From = $crate::__private::Anyone;
+        }
+
+        impl $crate::__private::Carries<$crate::SandboxInput> for $screen {
+            type Answers = ($crate::SandboxInputApplied,);
+        }
+
+        impl $crate::__private::Handles<$crate::SandboxInput> for $screen {
+            type Returns = $crate::SandboxInputApplied;
+
+            fn handle(
+                &mut self,
+                input: $crate::SandboxInput,
+                turn: &mut $crate::__private::Turn<'_, Self>,
+            ) -> ::core::result::Result<$crate::SandboxInputApplied, $crate::__private::Fault> {
+                let me = turn.me().protocol::<$crate::__private::Hearer>();
+                let (applied, steps) = self.$field.sandbox_input(
+                    input,
+                    <Self as $crate::Controls>::FIRST,
+                    me,
+                    turn.now(),
+                );
+                for heard in steps {
+                    $crate::screen!(@take_one $field, self, heard, turn)?;
+                }
+
+                ::core::result::Result::Ok(applied)
+            }
+        }
+
         impl $crate::__private::Takes<$crate::Unfocus> for $screen {
             type From = $crate::__private::Anyone;
         }
@@ -518,7 +574,7 @@ macro_rules! screen {
             }
         }
     };
-    (@take $field:ident, $this:ident, $heard:ident, $turn:ident) => {{
+    (@take_one $field:ident, $this:ident, $heard:ident, $turn:ident) => {{
         let mut $heard = $heard;
         if $heard.copies_selection() {
             $this.$field.building_selection();
@@ -531,7 +587,10 @@ macro_rules! screen {
             $this.$field.rebuilt(tree);
         }
 
-        Ok(())
+        ::core::result::Result::<(), $crate::__private::Fault>::Ok(())
+    }};
+    (@take $field:ident, $this:ident, $heard:ident, $turn:ident) => {{
+        $crate::screen!(@take_one $field, $this, $heard, $turn)
     }};
     (@answer $screen:ty, $field:ident, $answer:ident, $context:ident, $method:ident) => {
         impl $crate::__private::Receives<$crate::__private::Answer<$crate::__private::$answer, $crate::$context>>
