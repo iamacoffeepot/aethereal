@@ -105,7 +105,7 @@ pub enum PatchEnqueued {
 
 impl ToolSpec for EnqueuePatch {
     const NAME: &'static str = "enqueue_patch";
-    const DOC: &'static str = "Queues a compiled branch patch and its unified diff against `engine/main` into                                        Bloomery's Ready to Review queue without publishing live or mutating                                        `engine/main`.";
+    const DOC: &'static str = "Queues a compiled branch patch and its unified diff against `engine/main` into Bloomery's Ready to Review queue without publishing live or mutating `engine/main`.";
     type Input = Self;
     type Output = PatchEnqueued;
 }
@@ -132,6 +132,8 @@ pub struct SubmitPatch {
     pub pin: Option<DeployPin>,
     /// Maximum milliseconds to wait for Sabi (`1..=240_000`; defaults to `120_000`).
     pub timeout_millis: Option<u32>,
+    /// Optional pre-built completed Sabi build sequence number to queue directly (skips re-planning and re-compiling).
+    pub build: Option<Seq>,
     /// Optional explicit semantic-fingerprint discharges when keeping flagged `sabi-attention` findings intentionally.
     pub attention_discharges: Option<Vec<AttentionDischargeInput>>,
 }
@@ -184,7 +186,7 @@ pub struct SubmitPatchProgram;
 
 impl Program for SubmitPatchProgram {
     const NAME: ProgramName = ProgramName::new("bloomery.build.submit_patch");
-    const DOC: &'static str = "Commits the workspace onto `branch`, plans `crate_dir` as a guest crate graph, compiles                                it via Sabi, diffs against `engine/main`, and places the verified patch into Bloomery's                                Ready to Review queue for the user to inspect, live-preview, and merge. Never mutates                                `engine/main` or `engine/deployed` directly. When Sabi compilation fails, nothing is                                queued and `BuildFailed` returns the exact `failed_crate`, `detail`, and compiler                                `diagnostics` so you can fix the code and call `submit_patch` again.";
+    const DOC: &'static str = "Commits the workspace onto `branch`, plans `crate_dir` as a guest crate graph, compiles it via Sabi, diffs against `engine/main`, and places the verified patch into Bloomery's Ready to Review queue for the user to inspect, live-preview, and merge. Never mutates `engine/main` or `engine/deployed` directly. When Sabi compilation fails, nothing is queued and `BuildFailed` returns the exact `failed_crate`, `detail`, and compiler `diagnostics` so you can fix the code and call `submit_patch` again.";
 
     type Mode = Sampled<(CallToolRequest,)>;
     type Input = SubmitPatch;
@@ -202,18 +204,23 @@ impl Program for SubmitPatchProgram {
         let committed: WorkspaceCommitted = env
             .call_typed(&CommitWorkspace { branch: input.branch.clone(), tree: input.tree, message: title.clone() })
             .await?;
-        let graph =
-            env.call_typed(&PlanCrateGraph { tree: committed.tree, crate_dir: input.crate_dir.clone() }).await?;
-        let queued = env.call_typed(&RequestBuild { tree: committed.tree, graph }).await?;
-        let snapshot =
-            env.call_typed(&WaitForBuild { build: queued.build, timeout_millis: input.timeout_millis }).await?;
+        let build = match input.build {
+            Some(existing) => existing,
+            None => {
+                let graph = env
+                    .call_typed(&PlanCrateGraph { tree: committed.tree, crate_dir: input.crate_dir.clone() })
+                    .await?;
+                env.call_typed(&RequestBuild { tree: committed.tree, graph }).await?.build
+            }
+        };
+        let snapshot = env.call_typed(&WaitForBuild { build, timeout_millis: input.timeout_millis }).await?;
 
         let status = snapshot
             .ended
             .into_iter()
             .chain(snapshot.active)
             .chain(snapshot.queued)
-            .find(|entry| entry.build == queued.build)
+            .find(|entry| entry.build == build)
             .map(|entry| entry.record.status);
 
         let (cached_steps, ran_steps, diagnostics) = match status {
@@ -225,7 +232,7 @@ impl Program for SubmitPatchProgram {
                     commit: committed.commit,
                     tree: committed.tree,
                     changed: committed.changed,
-                    build: queued.build,
+                    build,
                     failed_crate,
                     detail,
                     diagnostics: cap_diagnostics(diagnostics),
@@ -236,7 +243,7 @@ impl Program for SubmitPatchProgram {
                     commit: committed.commit,
                     tree: committed.tree,
                     changed: committed.changed,
-                    build: queued.build,
+                    build,
                 });
             }
         };
@@ -256,7 +263,7 @@ impl Program for SubmitPatchProgram {
                 crate_dir: input.crate_dir.clone(),
                 commit: committed.commit,
                 tree: committed.tree,
-                build: queued.build,
+                build,
                 pin: input.pin.clone(),
                 files_touched,
                 diff_lines,
@@ -277,7 +284,7 @@ impl Program for SubmitPatchProgram {
                 commit: committed.commit,
                 tree: committed.tree,
                 changed: committed.changed,
-                build: queued.build,
+                build,
                 cached_steps,
                 ran_steps,
                 diagnostics,
@@ -289,7 +296,7 @@ impl Program for SubmitPatchProgram {
                     commit: committed.commit,
                     tree: committed.tree,
                     changed: committed.changed,
-                    build: queued.build,
+                    build,
                     open_defects,
                     open_hotspots,
                     findings_card,

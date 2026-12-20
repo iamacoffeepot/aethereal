@@ -17,6 +17,9 @@ const VIEWPORT_OVERFLOW_TOLERANCE_PIXELS: f32 = 1.0;
 const CLIP_OVERFLOW_TOLERANCE_PIXELS: f32 = 2.0;
 const MIN_HIT_TARGET_PIXELS: f32 = 16.0;
 const HAIRLINE_HANDLE_PIXELS: f32 = 4.0;
+const RESIZE_HANDLE_MAX_THICKNESS_PIXELS: f32 = 8.0;
+const SPLITTER_MIN_LENGTH_PIXELS: f32 = 48.0;
+const EDGE_PROXIMITY_PIXELS: f32 = 1.0;
 const OVERLAP_RATIO_THRESHOLD: f32 = 0.25;
 const MIN_OVERLAP_EXTENT_PIXELS: f32 = 4.0;
 const MAX_NODE_TEXT_CHARS: usize = 96;
@@ -102,7 +105,7 @@ pub fn inspect_screen(screen: &Screen, request: &InspectScreen) -> ScreenInspect
     }
 
     let targets = collect_hit_targets(screen);
-    audit_overlapping_hits(&targets, focus_filter, &mut findings);
+    audit_overlapping_hits(&targets, viewport_width, viewport_height, focus_filter, &mut findings);
 
     let node_count = u32::try_from(screen.unkept.placed.len()).unwrap_or(u32::MAX);
 
@@ -182,7 +185,8 @@ fn audit_node(
 
     let min_side = width.min(height);
     let not_hairline = width >= HAIRLINE_HANDLE_PIXELS && height >= HAIRLINE_HANDLE_PIXELS;
-    if interactive && is_visible && not_hairline && min_side < MIN_HIT_TARGET_PIXELS {
+    let is_handle = is_edge_or_splitter_handle(laid.rect, viewport_width, viewport_height);
+    if interactive && is_visible && not_hairline && !is_handle && min_side < MIN_HIT_TARGET_PIXELS {
         findings.push(LayoutFinding {
             kind: LayoutFindingKind::SmallHitTarget,
             severity: LayoutSeverity::Warning,
@@ -234,7 +238,30 @@ fn check_viewport_overflow(
     });
 }
 
-fn audit_overlapping_hits(targets: &[HitTarget], focus_filter: Option<&str>, findings: &mut Vec<LayoutFinding>) {
+fn is_edge_or_splitter_handle(rect: Rect2, viewport_width: f32, viewport_height: f32) -> bool {
+    let width = rect_width(rect);
+    let height = rect_height(rect);
+    let thin = width.min(height);
+    let long = width.max(height);
+    if thin > RESIZE_HANDLE_MAX_THICKNESS_PIXELS {
+        return false;
+    }
+
+    let flush_edge = rect.min.x <= EDGE_PROXIMITY_PIXELS
+        || rect.min.y <= EDGE_PROXIMITY_PIXELS
+        || rect.max.x >= viewport_width - EDGE_PROXIMITY_PIXELS
+        || rect.max.y >= viewport_height - EDGE_PROXIMITY_PIXELS;
+
+    flush_edge || long >= SPLITTER_MIN_LENGTH_PIXELS
+}
+
+fn audit_overlapping_hits(
+    targets: &[HitTarget],
+    viewport_width: f32,
+    viewport_height: f32,
+    focus_filter: Option<&str>,
+    findings: &mut Vec<LayoutFinding>,
+) {
     let mut layer_hits: Vec<&HitTarget> = Vec::new();
     for target in targets {
         if target.is_backdrop {
@@ -242,7 +269,8 @@ fn audit_overlapping_hits(targets: &[HitTarget], focus_filter: Option<&str>, fin
             layer_hits.clear();
             continue;
         }
-        if target.blocks_pointer && !is_empty(target.screen_rect) {
+        let is_handle = is_edge_or_splitter_handle(target.screen_rect, viewport_width, viewport_height);
+        if target.blocks_pointer && !is_empty(target.screen_rect) && !is_handle {
             layer_hits.push(target);
         }
     }
