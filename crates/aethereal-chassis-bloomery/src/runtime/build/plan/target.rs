@@ -81,9 +81,10 @@ fn tokens(text: &str) -> Result<Vec<Token>, Str> {
             char if char.is_whitespace() => {}
             char if char.is_ascii_alphanumeric() || char == '_' => {
                 let mut name = String::from(char);
-                while let Some(&(_, next)) = chars.peek()
-                    && (next.is_ascii_alphanumeric() || next == '_')
-                {
+                while let Some(&(_, next)) = chars.peek() {
+                    if !next.is_ascii_alphanumeric() && next != '_' {
+                        break;
+                    }
                     name.push(next);
                     chars.next();
                 }

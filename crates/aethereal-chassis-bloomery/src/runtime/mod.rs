@@ -250,10 +250,10 @@ fn wasm_cache_dir() -> String {
 /// An absolute UTF-8 working directory for ACP `session/new`, preferring `data` when absolute, then the process's
 /// current directory, and finally `"/"`.
 fn absolute_working_dir(data: &Path) -> Str {
-    if data.is_absolute()
-        && let Some(dir) = data::setting(data)
-    {
-        return Str::copy_str(&dir);
+    if data.is_absolute() {
+        if let Some(dir) = data::setting(data) {
+            return Str::copy_str(&dir);
+        }
     }
 
     env::current_dir()

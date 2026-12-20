@@ -346,9 +346,9 @@ fn the_thinking_row_shows_compact_while_nothing_has_come_back_and_gives_way_to_t
     assert!(state.shows_thinking());
     assert!(state.thread.reply().is_none(), "no empty reply bubble opens at submit");
     let row = DeskNode::Thinking.path();
-    let (Some(stamp), Some(bubble)) =
-        (state.ui.laid(&row.child(Segment::Place(0))), state.ui.laid(&row.child(Segment::Place(1))))
-    else {
+    let stamp_laid = state.ui.laid(&row.child(Segment::Place(0)));
+    let bubble_laid = state.ui.laid(&row.child(Segment::Place(1)));
+    let (Some(stamp), Some(bubble)) = (stamp_laid, bubble_laid) else {
         return Err(Unheard::Program(String::from("the thinking row was not laid out")));
     };
     assert_eq!((stamp.rect.width(), stamp.rect.height()), (THINKING_STAMP, THINKING_STAMP));

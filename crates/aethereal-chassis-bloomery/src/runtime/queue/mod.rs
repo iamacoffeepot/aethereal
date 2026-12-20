@@ -29,7 +29,7 @@ use aethereal_tools::{Call, Called, Sheets, Tool, ToolSheet, ToolSpec, Tooling, 
 use std::collections::{BTreeMap, VecDeque};
 
 /// Maximum input payload bytes accepted for `enqueue_patch`.
-pub(super) const INPUT_BYTES: usize = 1 << 20;
+const INPUT_BYTES: usize = 1 << 20;
 
 /// Maximum journal entries scanned per page when following live worker/build events.
 const SCAN_PAGE_ENTRIES: u32 = 64;
@@ -72,13 +72,47 @@ enum PendingEnqueue {
     ReadingCommit { held: Held<Called>, request: EnqueuePatch, main_commit: Option<Ref<Commit>> },
 }
 
+/// Source identity of one tracked worker: a Desk session, a session running a build, or a standalone Sabi build.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.queue_bridge.worker_origin")]
+enum WorkerOrigin {
+    Session(SessionId),
+    SessionBuild { session: SessionId, build: Seq },
+    StandaloneBuild(Seq),
+}
+
+impl WorkerOrigin {
+    fn has_session(&self, id: &SessionId) -> bool {
+        match self {
+            Self::Session(session) | Self::SessionBuild { session, .. } => session == id,
+            Self::StandaloneBuild(_) => false,
+        }
+    }
+
+    fn has_build(&self, seq: Seq) -> bool {
+        match self {
+            Self::SessionBuild { build, .. } | Self::StandaloneBuild(build) => *build == seq,
+            Self::Session(_) => false,
+        }
+    }
+
+    fn is_unattached_session(&self) -> bool {
+        matches!(self, Self::Session(_))
+    }
+
+    fn attach_build(&mut self, build: Seq) {
+        if let Self::Session(session) = self {
+            *self = Self::SessionBuild { session: session.clone(), build };
+        }
+    }
+}
+
 /// Internal tracking for one live worker projected into [`StageBus`].
 #[derive(Debug, Clone, PartialEq, Eq, Bound)]
 #[kind(name = "bloomery.queue_bridge.worker_record")]
 struct WorkerRecord {
     id: u64,
-    build: Option<Seq>,
-    session: Option<SessionId>,
+    origin: WorkerOrigin,
     started_at_millis: u64,
     job: WorkerJob,
 }
@@ -164,7 +198,7 @@ impl QueueBridge {
 
     #[tell]
     fn queue_action(&mut self, action: StageQueueAction, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.handle_queue_action(action, turn)
+        actions::handle_queue_action(self, action, turn)
     }
 
     #[answer]
@@ -173,7 +207,7 @@ impl QueueBridge {
         (answered, _): (Answered<Sheets>, ListingTools),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        self.on_tools_listed(&answered, turn)
+        actions::on_tools_listed(self, &answered, turn)
     }
 
     #[answer]
@@ -182,7 +216,7 @@ impl QueueBridge {
         (answered, step): (Answered<Called>, ActionStep),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        self.on_action_tool_answered(answered, step, turn)
+        actions::on_action_tool_answered(self, answered, step, turn)
     }
 
     #[answer]
@@ -196,8 +230,8 @@ impl QueueBridge {
             return Ok(());
         };
         let bytes = turn.read(&entries);
-        let Ok(page) = from_bytes::<Vec<Entry>>(bytes, &mut Budget::new(bytes.len().saturating_mul(4).max(65_536)))
-        else {
+        let mut budget = Budget::new(bytes.len().saturating_mul(4).max(65_536));
+        let Ok(page) = from_bytes::<Vec<Entry>>(bytes, &mut budget) else {
             return Ok(());
         };
         let mut dirty = false;
@@ -224,7 +258,7 @@ impl QueueBridge {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         match context {
-            ViewCheck::Baseline => self.on_baseline_read(answered, turn),
+            ViewCheck::Baseline => actions::on_baseline_read(self, answered, turn),
             ViewCheck::Branches { call } => {
                 let Some(PendingEnqueue::CheckingBranches { held, request }) = self.calls.remove(&call) else {
                     return Ok(());
@@ -254,8 +288,8 @@ impl QueueBridge {
         (answered, context): (Answered<ArtifactRead>, ReadingCommit),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Some(PendingEnqueue::ReadingCommit { held, request, main_commit }) = self.calls.remove(&context.call)
-        else {
+        let pending = self.calls.remove(&context.call);
+        let Some(PendingEnqueue::ReadingCommit { held, request, main_commit }) = pending else {
             return Ok(());
         };
         let parents = match answered {
@@ -282,7 +316,7 @@ impl QueueBridge {
         self.next_patch_id = self.next_patch_id.saturating_add(1);
 
         // Graduate the build worker once its verified patch enters Ready to Review.
-        self.workers.retain(|record| record.build != Some(request.build));
+        self.workers.retain(|record| !record.origin.has_build(request.build));
         // Replace any older queued patch on the same branch so re-submissions update in place cleanly.
         self.patches.retain(|existing| existing.patch.branch != request.branch);
 
@@ -326,7 +360,7 @@ impl QueueBridge {
         Ok(())
     }
 
-    pub(super) fn sync_stage_bus(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn sync_stage_bus(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let sync = StageQueueSync {
             workers: self.workers.iter().map(|record| record.job.clone()).collect(),
             patches: self.patches.iter().map(|record| record.patch.clone()).collect(),
@@ -379,7 +413,7 @@ impl QueueBridge {
 
     fn on_user_prompted(&mut self, entry: &Entry, prompted: UserPrompted) -> bool {
         let intent = summarize_prompt(prompted.content.as_str());
-        if let Some(record) = self.workers.iter_mut().find(|w| w.session.as_ref() == Some(&prompted.session)) {
+        if let Some(record) = self.workers.iter_mut().find(|w| w.origin.has_session(&prompted.session)) {
             record.started_at_millis = entry.recorded_at_millis;
             record.job.intent = intent;
             record.job.phase = WorkerPhase::Editing;
@@ -391,8 +425,7 @@ impl QueueBridge {
             let id = self.alloc_worker_id();
             self.workers.push(WorkerRecord {
                 id,
-                build: None,
-                session: Some(prompted.session),
+                origin: WorkerOrigin::Session(prompted.session),
                 started_at_millis: entry.recorded_at_millis,
                 job: WorkerJob {
                     id,
@@ -410,7 +443,7 @@ impl QueueBridge {
     }
 
     fn on_tool_wave(&mut self, entry: &Entry, wave: &ToolWaveDispatched) -> bool {
-        let Some(record) = self.workers.iter_mut().find(|w| w.session.as_ref() == Some(&wave.session)) else {
+        let Some(record) = self.workers.iter_mut().find(|w| w.origin.has_session(&wave.session)) else {
             return false;
         };
         for call in &wave.calls {
@@ -425,7 +458,7 @@ impl QueueBridge {
     }
 
     fn on_tool_settled(&mut self, entry: &Entry, settled: &ToolCallSettled) -> bool {
-        let Some(record) = self.workers.iter_mut().find(|w| w.session.as_ref() == Some(&settled.session)) else {
+        let Some(record) = self.workers.iter_mut().find(|w| w.origin.has_session(&settled.session)) else {
             return false;
         };
         if settled.is_error {
@@ -437,18 +470,16 @@ impl QueueBridge {
 
     fn on_turn_completed(&mut self, done: &TurnCompleted) -> bool {
         let before = self.workers.len();
-        self.workers.retain(|w| w.session.as_ref() != Some(&done.session) || w.job.phase == WorkerPhase::Failed);
+        self.workers.retain(|w| !w.origin.has_session(&done.session) || w.job.phase == WorkerPhase::Failed);
         self.workers.len() != before
     }
 
     fn on_build_requested(&mut self, entry: &Entry, req: &BuildRequested) -> bool {
         let stage = infer_stage_from_target(req.target.as_str());
-        if let Some(record) = self
-            .workers
-            .iter_mut()
-            .find(|w| w.build.is_none() && w.session.is_some() && w.job.phase != WorkerPhase::Failed)
+        if let Some(record) =
+            self.workers.iter_mut().find(|w| w.origin.is_unattached_session() && w.job.phase != WorkerPhase::Failed)
         {
-            record.build = Some(entry.seq);
+            record.origin.attach_build(entry.seq);
             record.job.stage = stage;
             record.job.phase = WorkerPhase::Compiling;
             record.job.detail = text!("Compiling {} via Sabi", req.target);
@@ -459,8 +490,7 @@ impl QueueBridge {
             let id = self.alloc_worker_id();
             self.workers.push(WorkerRecord {
                 id,
-                build: Some(entry.seq),
-                session: None,
+                origin: WorkerOrigin::StandaloneBuild(entry.seq),
                 started_at_millis: entry.recorded_at_millis,
                 job: WorkerJob {
                     id,
@@ -478,7 +508,7 @@ impl QueueBridge {
     }
 
     fn on_step_completed(&mut self, entry: &Entry, step: &StepCompleted) -> bool {
-        let Some(record) = self.workers.iter_mut().find(|w| w.build == Some(step.build)) else {
+        let Some(record) = self.workers.iter_mut().find(|w| w.origin.has_build(step.build)) else {
             return false;
         };
         push_step(&mut record.job.recent_steps, text!("{:?} {}", step.stage, step.crate_name));
@@ -488,7 +518,7 @@ impl QueueBridge {
     }
 
     fn on_step_failed(&mut self, entry: &Entry, step: &StepFailed) -> bool {
-        let Some(record) = self.workers.iter_mut().find(|w| w.build == Some(step.build)) else {
+        let Some(record) = self.workers.iter_mut().find(|w| w.origin.has_build(step.build)) else {
             return false;
         };
         record.job.stream_preview = first_line_preview(step.detail.as_str());
@@ -497,7 +527,7 @@ impl QueueBridge {
     }
 
     fn on_build_completed(&mut self, entry: &Entry, done: &BuildCompleted) -> bool {
-        let Some(record) = self.workers.iter_mut().find(|w| w.build == Some(done.build)) else {
+        let Some(record) = self.workers.iter_mut().find(|w| w.origin.has_build(done.build)) else {
             return false;
         };
         record.job.phase = WorkerPhase::Verifying;
@@ -509,7 +539,7 @@ impl QueueBridge {
     }
 
     fn on_build_failed(&mut self, entry: &Entry, failed: &BuildFailed) -> bool {
-        let Some(record) = self.workers.iter_mut().find(|w| w.build == Some(failed.build)) else {
+        let Some(record) = self.workers.iter_mut().find(|w| w.origin.has_build(failed.build)) else {
             return false;
         };
         record.job.phase = WorkerPhase::Failed;
@@ -534,7 +564,7 @@ impl QueueBridge {
         self.recheck_patches_against_main(new_main)
     }
 
-    pub(super) fn recheck_patches_against_main(&mut self, main_commit: Ref<Commit>) -> bool {
+    fn recheck_patches_against_main(&mut self, main_commit: Ref<Commit>) -> bool {
         let mut changed = false;
         for record in &mut self.patches {
             let next = if record.commit == main_commit || record.parents.contains(&main_commit) {

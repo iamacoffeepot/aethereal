@@ -27,8 +27,8 @@ use aethereal_bloomery_program::Driver;
 use aethereal_bloomery_reactor::Reactors;
 use aethereal_bloomery_views::{DeskId, DeskPrewarm, DeskSession};
 use aethereal_data::{
-    Boundary, Budget, Decode, DecodeError, Encode, EncodeError, Field, Kind, KindName, Plain, Reader, Schema, Shape,
-    Str, Writer, from_bytes, to_bytes,
+    Bound, Boundary, Budget, Decode, DecodeError, Encode, EncodeError, Field, Kind, KindName, Plain, Reader, Schema,
+    Shape, Str, Writer, from_bytes, to_bytes,
 };
 use aethereal_library::Library;
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
@@ -146,12 +146,28 @@ pub enum Stage {
 /// [`Booted`] each launch, once `CorkBoard<D>` has pinned its defaults and the engine's tools have settled.
 ///
 /// A program has one, as `Boot<D>` shares one kind name whatever `D` is.
+/// Configured genesis seed state held by [`Boot`].
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.boot.genesis_plan")]
+enum GenesisPlan {
+    Disabled,
+    Configured(GenesisSource),
+}
+
+/// Prepared atomic genesis batch waiting to be appended by [`Boot`].
+#[derive(Debug, Clone, Bound)]
+#[kind(name = "bloomery.boot.genesis_batch")]
+enum GenesisBatch {
+    Empty,
+    Prepared(Bytes),
+}
+
 pub struct Boot<D = ()> {
     stage: Stage,
-    genesis: Option<GenesisSource>,
+    genesis: GenesisPlan,
     prewarm_desk: bool,
     pending_blobs: Vec<Bytes>,
-    genesis_batch: Option<Bytes>,
+    genesis_batch: GenesisBatch,
     board: PhantomData<fn() -> D>,
 }
 
@@ -168,10 +184,10 @@ impl<D> Schema for Boot<D> {
         name: "Boot",
         fields: &[
             Field { name: "stage", shape: Stage::SHAPE },
-            Field { name: "genesis", shape: Option::<GenesisSource>::SHAPE },
+            Field { name: "genesis", shape: GenesisPlan::SHAPE },
             Field { name: "prewarm_desk", shape: bool::SHAPE },
             Field { name: "pending_blobs", shape: Vec::<Bytes>::SHAPE },
-            Field { name: "genesis_batch", shape: Option::<Bytes>::SHAPE },
+            Field { name: "genesis_batch", shape: GenesisBatch::SHAPE },
         ],
     };
 }
@@ -186,7 +202,7 @@ where
     Stage: Encode<B>,
     Option<GenesisSource>: Encode<B>,
     Vec<Bytes>: Encode<B>,
-    Option<Bytes>: Encode<B>,
+    GenesisBatch: Encode<B>,
 {
     fn encode(&self, out: &mut Writer<'_, B>) -> Result<(), EncodeError> {
         self.stage.encode(out)?;
@@ -202,15 +218,15 @@ where
     Stage: Decode<B>,
     Option<GenesisSource>: Decode<B>,
     Vec<Bytes>: Decode<B>,
-    Option<Bytes>: Decode<B>,
+    GenesisBatch: Decode<B>,
 {
     fn decode(input: &mut Reader<'_, B>) -> Result<Self, DecodeError> {
         Ok(Self {
             stage: Stage::decode(input)?,
-            genesis: Option::<GenesisSource>::decode(input)?,
+            genesis: GenesisPlan::decode(input)?,
             prewarm_desk: bool::decode(input)?,
             pending_blobs: Vec::<Bytes>::decode(input)?,
-            genesis_batch: Option::<Bytes>::decode(input)?,
+            genesis_batch: GenesisBatch::decode(input)?,
             board: PhantomData,
         })
     }
@@ -251,10 +267,10 @@ impl<D: DefaultPins> Boot<D> {
 
         Ok(Self {
             stage: Stage::WaitingBoard,
-            genesis: config.genesis,
+            genesis: config.genesis.map_or(GenesisPlan::Disabled, GenesisPlan::Configured),
             prewarm_desk: config.prewarm_desk,
             pending_blobs: Vec::new(),
-            genesis_batch: None,
+            genesis_batch: GenesisBatch::Empty,
             board: PhantomData,
         })
     }
@@ -294,7 +310,7 @@ impl<D: DefaultPins> Boot<D> {
             return Ok(());
         };
         let started_millis = turn.wall_time().millis();
-        if self.genesis.is_some() {
+        if matches!(self.genesis, GenesisPlan::Configured(_)) {
             self.start_release_check(started_millis, Seq::ZERO, false, turn)
         } else {
             self.append_booted(started_millis, Seq::ZERO, turn)
@@ -329,30 +345,34 @@ impl<D: DefaultPins> Boot<D> {
             }
         };
         let bytes = turn.read(&entries);
-        let Ok(page) = from_bytes::<Vec<Entry>>(bytes, &mut Budget::new(bytes.len().saturating_mul(4).max(65_536)))
-        else {
+        let mut budget = Budget::new(bytes.len().saturating_mul(4).max(65_536));
+        let Ok(page) = from_bytes::<Vec<Entry>>(bytes, &mut budget) else {
             turn.log(Level::Error, format_args!("genesis release check failed to decode journal page"));
             return self.append_booted(started_millis, head, turn);
         };
+
         if !has_release {
             has_release = page_sets_release_head(&page);
         }
-        if let Some(last) = page.last()
-            && !has_release
-            && last.seq < head
-        {
-            return self.start_release_check(started_millis, last.seq, false, turn);
+
+        if let Some(last) = page.last() {
+            if !has_release && last.seq < head {
+                return self.start_release_check(started_millis, last.seq, false, turn);
+            }
         }
+
         if has_release {
             let _ = since;
             self.pending_blobs.clear();
-            self.genesis_batch = None;
+            self.genesis_batch = GenesisBatch::Empty;
             return self.append_booted(started_millis, head, turn);
         }
-        if let Some(batch) = self.genesis_batch.clone() {
+
+        if let GenesisBatch::Prepared(batch) = self.genesis_batch.clone() {
             return self.append_genesis_batch(started_millis, head, batch, turn);
         }
-        let Some(source) = self.genesis.clone() else {
+
+        let GenesisPlan::Configured(source) = self.genesis.clone() else {
             return self.append_booted(started_millis, head, turn);
         };
         let req = PrepareGenesis {
@@ -386,7 +406,7 @@ impl<D: DefaultPins> Boot<D> {
             return self.append_booted(started_millis, head, turn);
         };
         self.pending_blobs = blobs;
-        self.genesis_batch = Some(batch);
+        self.genesis_batch = GenesisBatch::Prepared(batch);
         self.stage = Stage::StagingGenesis { started_millis, head, in_flight: 0 };
         self.pump_staging(turn)
     }
@@ -411,7 +431,7 @@ impl<D: DefaultPins> Boot<D> {
             other => {
                 turn.log(Level::Error, format_args!("genesis blob staging failed: {other:?}; falling back to booted"));
                 self.pending_blobs.clear();
-                self.genesis_batch = None;
+                self.genesis_batch = GenesisBatch::Empty;
                 self.append_booted(started_millis, head, turn)
             }
         }
@@ -447,7 +467,7 @@ impl<D: DefaultPins> Boot<D> {
                         Level::Info,
                         format_args!("genesis release and booted committed seq={first:?}..={head:?}"),
                     );
-                    self.genesis_batch = None;
+                    self.genesis_batch = GenesisBatch::Empty;
                     if self.prewarm_desk {
                         self.append_prewarm(head, turn)?;
                     } else {
@@ -463,7 +483,7 @@ impl<D: DefaultPins> Boot<D> {
                         Level::Error,
                         format_args!("genesis batch was not appended: {refused:?}; falling back to booted"),
                     );
-                    self.genesis_batch = None;
+                    self.genesis_batch = GenesisBatch::Empty;
                     self.append_booted(started_millis, Seq::ZERO, turn)?;
                 }
             },
@@ -514,7 +534,7 @@ impl<D: DefaultPins> Boot<D> {
             in_flight += 1;
         }
         if in_flight == 0 && self.pending_blobs.is_empty() {
-            let Some(batch) = self.genesis_batch.clone() else {
+            let GenesisBatch::Prepared(batch) = self.genesis_batch.clone() else {
                 return self.append_booted(started_millis, head, turn);
             };
             return self.append_genesis_batch(started_millis, head, batch, turn);

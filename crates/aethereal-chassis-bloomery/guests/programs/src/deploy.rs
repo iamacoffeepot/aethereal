@@ -199,7 +199,7 @@ fn resolve_pin_kind(pin: &DeployPin, kinds: &[KindName]) -> Result<KindName, Fau
 /// Keeps compiler diagnostics inline within `agy`'s output budget (~7 KiB) while preserving the leading errors.
 const MAX_DIAGNOSTICS_BYTES: usize = 7 * 1024;
 
-pub(crate) fn cap_diagnostics(diagnostics: Str) -> Str {
+pub fn cap_diagnostics(diagnostics: Str) -> Str {
     let raw = diagnostics.as_str();
     if raw.len() <= MAX_DIAGNOSTICS_BYTES {
         return diagnostics;

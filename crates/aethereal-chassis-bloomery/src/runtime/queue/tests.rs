@@ -289,14 +289,21 @@ struct SetMergeOutcome {
     tree: Ref<Tree>,
 }
 
+/// Configured reply returned by [`ReviewToolHost`] when `QueueBridge` calls `merge_branch` or `publish_build`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.queue_test.merge_reply")]
+enum MergeReply {
+    Unset,
+    Succeed { commit: Ref<Commit>, tree: Ref<Tree> },
+    Refuse { commit: Ref<Commit>, tree: Ref<Tree> },
+}
+
 /// Typed fake host tool worker recording `merge_branch` and `publish_build` calls sent by [`QueueBridge`].
 #[derive(Bound)]
 #[kind(name = "bloomery.queue_test.review_host")]
 struct ReviewToolHost {
     calls: Vec<RecordedCall>,
-    refuse_merge: bool,
-    merge_commit: Option<Ref<Commit>>,
-    merge_tree: Option<Ref<Tree>>,
+    merge_reply: MergeReply,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -314,7 +321,7 @@ impl ReviewToolHost {
             },
             &OfferingTools,
         )?;
-        Ok(Self { calls: Vec::new(), refuse_merge: false, merge_commit: None, merge_tree: None })
+        Ok(Self { calls: Vec::new(), merge_reply: MergeReply::Unset })
     }
 
     #[answer]
@@ -328,9 +335,11 @@ impl ReviewToolHost {
 
     #[tell]
     fn configure(&mut self, cfg: SetMergeOutcome, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.refuse_merge = cfg.refuse;
-        self.merge_commit = Some(cfg.commit);
-        self.merge_tree = Some(cfg.tree);
+        self.merge_reply = if cfg.refuse {
+            MergeReply::Refuse { commit: cfg.commit, tree: cfg.tree }
+        } else {
+            MergeReply::Succeed { commit: cfg.commit, tree: cfg.tree }
+        };
         Ok(())
     }
 
@@ -341,11 +350,9 @@ impl ReviewToolHost {
             name if name == <MergeBranch as ToolSpec>::NAME => {
                 let req = from_bytes::<MergeBranch>(bytes, &mut Budget::new(1 << 16))?;
                 self.calls.push(RecordedCall::Merge { from: req.from, into: req.into });
-                if self.refuse_merge {
+                let MergeReply::Succeed { commit, tree } = self.merge_reply else {
                     return Ok(Reply::Now(Called::Refused(Str::from_static("conflict in lib.rs"))));
-                }
-                let commit = self.merge_commit.expect("merge_commit configured");
-                let tree = self.merge_tree.expect("merge_tree configured");
+                };
                 let out = BranchMerged {
                     into: BranchHead { head: MAIN_SOURCE.symbol(), commit, tree },
                     how: MergeHow::FastForward,
@@ -358,7 +365,10 @@ impl ReviewToolHost {
                 let req = from_bytes::<PublishBuild>(bytes, &mut Budget::new(1 << 16))?;
                 let target_commit = match req.target {
                     DeployTarget::Commit(c) => c,
-                    DeployTarget::Head(_) => self.merge_commit.expect("commit configured"),
+                    DeployTarget::Head(_) => match self.merge_reply {
+                        MergeReply::Succeed { commit, .. } | MergeReply::Refuse { commit, .. } => commit,
+                        MergeReply::Unset => panic!("commit configured"),
+                    },
                 };
                 self.calls.push(RecordedCall::Publish {
                     target: req.target,
@@ -367,7 +377,10 @@ impl ReviewToolHost {
                 });
                 let out = BuildPublished {
                     commit: target_commit,
-                    tree: self.merge_tree.expect("tree configured"),
+                    tree: match self.merge_reply {
+                        MergeReply::Succeed { tree, .. } | MergeReply::Refuse { tree, .. } => tree,
+                        MergeReply::Unset => panic!("tree configured"),
+                    },
                     builds: req.builds,
                     modules: Vec::new(),
                     publish: 1,
