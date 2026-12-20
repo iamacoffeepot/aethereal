@@ -20,6 +20,7 @@ mod build;
 mod deploy;
 mod history;
 mod inspect;
+mod steer;
 mod submit;
 
 pub use board::{BoardScreens, PinScreenProgram, ReorderScreenProgram, UnpinScreenProgram};
@@ -40,6 +41,10 @@ pub use inspect::{
     ActorLogsProgram, CaptureFrameProgram, EngineStatsProgram, ReadRecentProgram, RecentStallsProgram,
     RenderStatsProgram,
 };
+pub use steer::{
+    CheckSteeringCadence, EditSteeringOutcome, EvaluateBuildSteering, SteeredEditFileOutput, SteeredEditFileProgram,
+    SteeringCadenceChecked,
+};
 pub use submit::{
     AttentionDischargeInput, EnqueuePatch, PatchEnqueued, PatchSubmitted, SubmitPatch, SubmitPatchProgram,
 };
@@ -49,6 +54,7 @@ aethereal_bloomery_program::bundle!(
     aethereal_bloomery_tree::programs::ListTree,
     aethereal_bloomery_tree::programs::ReadFile,
     aethereal_bloomery_tree::programs::EditFile,
+    SteeredEditFileProgram,
     aethereal_bloomery_tree::programs::DiffTrees,
     aethereal_bloomery_tree::programs::SearchTree,
     BoardScreens,

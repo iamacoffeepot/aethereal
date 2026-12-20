@@ -17,6 +17,7 @@ mod target;
 #[cfg(test)]
 mod tests;
 
+use aethereal_bloomery_build::sabi::{SABI_EMIT_ATTENTION_ENV, SABI_EMIT_COST_ENV};
 use aethereal_bloomery_build::{BuildGraph, CrateDep, CrateNode, CrateType, DepTarget, EnvVar};
 use aethereal_bloomery_journal::{Blob, Ref};
 use aethereal_bloomery_tree::{BlobRead, Name, Node, Tree, TreeError, TreePath, TreeRead, lookup};
@@ -568,11 +569,15 @@ fn node(
         is_listed || is_optional
     });
     cfgs.extend(features.map(|feature| text!("feature=\"{feature}\"")));
-    let env = vec![
+    let mut env = vec![
         EnvVar { name: text!("CARGO_PKG_NAME"), value: krate.name.clone() },
         EnvVar { name: text!("CARGO_CRATE_NAME"), value: extern_name(&krate.name) },
         EnvVar { name: text!("CARGO_PKG_VERSION"), value: krate.version.clone() },
     ];
+    if is_target {
+        env.push(EnvVar { name: Str::from_static(SABI_EMIT_COST_ENV), value: Str::from_static("1") });
+        env.push(EnvVar { name: Str::from_static(SABI_EMIT_ATTENTION_ENV), value: Str::from_static("1") });
+    }
     let codegen_units = if is_large {
         LARGE_CRATE_CODEGEN_UNITS
     } else {

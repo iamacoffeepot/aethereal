@@ -6,7 +6,7 @@ use super::{byte_count, fault, file_contents, present, text_of};
 use crate::store::reference_of;
 use crate::{Node, Tree, TreePath, lookup, remove, write};
 use aethereal_bloomery_journal::{Blob, Ref};
-use aethereal_bloomery_program::{Env, FaultError, Program, ProgramName, Pure};
+use aethereal_bloomery_program::{Env, FaultError, Program, ProgramMode, ProgramName, Pure};
 use aethereal_data::{Plain, Str, text};
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -131,81 +131,120 @@ impl Program for EditFile {
     type Result = EditFileOutput;
 
     async fn run(&self, input: &EditFileInput, env: &mut Env) -> Result<EditFileOutput, FaultError> {
-        let path = &input.path;
-        let mut fetched = Fetched::new();
-        fetched.fetch_path(env, input.tree, path.parent().as_ref()).await?;
-        let existing = lookup(&fetched, input.tree, path).map_err(fault)?;
-
-        let (new_tree, bytes_written, total_lines) = match &input.edit {
-            FileEdit::Write { content } => {
-                if let Some(node) = &existing {
-                    file_contents(path, node)?;
-                }
-                let lines = count_lines(content);
-                let blob = Blob(content.as_bytes().to_vec());
-                let new_tree = put(env, &mut fetched, input.tree, path, existing.as_ref(), &blob)?;
-                (new_tree, byte_count(content.len()), lines)
-            }
-            FileEdit::Replace { old, new, replace_all } => {
-                let node = present(path, existing)?;
-                let text = text_of(path, env.read(file_contents(path, &node)?).await?)?;
-                let updated = replaced(path, &text, old, new, *replace_all)?;
-                let lines = count_lines(&updated);
-                let blob = Blob(updated.into_bytes());
-                let new_tree = put(env, &mut fetched, input.tree, path, Some(&node), &blob)?;
-                (new_tree, byte_count(blob.0.len()), lines)
-            }
-            FileEdit::ReplaceLines { start_line, end_line, content } => {
-                let node = present(path, existing)?;
-                let text = text_of(path, env.read(file_contents(path, &node)?).await?)?;
-                let updated = replace_lines(path, &text, *start_line, *end_line, content)?;
-                let lines = count_lines(&updated);
-                let blob = Blob(updated.into_bytes());
-                let new_tree = put(env, &mut fetched, input.tree, path, Some(&node), &blob)?;
-                (new_tree, byte_count(blob.0.len()), lines)
-            }
-            FileEdit::Batch { edits } => {
-                let node = present(path, existing)?;
-                let text = text_of(path, env.read(file_contents(path, &node)?).await?)?;
-                let updated = apply_batch(path, &text, edits)?;
-                let lines = count_lines(&updated);
-                let blob = Blob(updated.into_bytes());
-                let new_tree = put(env, &mut fetched, input.tree, path, Some(&node), &blob)?;
-                (new_tree, byte_count(blob.0.len()), lines)
-            }
-            FileEdit::Move { to } => {
-                let node = present(path, existing)?;
-                if let Node::Directory(_) = node {
-                    return Err(fault(format_args!("{path} is a directory")));
-                }
-                if to == path {
-                    return Ok(EditFileOutput { new_tree: input.tree, bytes_written: 0, total_lines: 0 });
-                }
-                fetched.fetch_path(env, input.tree, to.parent().as_ref()).await?;
-                if let Some(Node::Directory(_)) = lookup(&fetched, input.tree, to).map_err(fault)? {
-                    return Err(fault(format_args!("{to} is a directory")));
-                }
-                let moved = write(&mut fetched, input.tree, to, node).map_err(fault)?;
-                let pruned = remove(&mut fetched, moved, path).map_err(fault)?.root;
-                (pruned, 0, 0)
-            }
-            FileEdit::Delete => {
-                if let Node::Directory(_) = present(path, existing)? {
-                    return Err(fault(format_args!("{path} is a directory")));
-                }
-                (remove(&mut fetched, input.tree, path).map_err(fault)?.root, 0, 0)
-            }
-        };
-        fetched.stage_written(env, new_tree)?;
-
-        Ok(EditFileOutput { new_tree, bytes_written, total_lines })
+        edit_file_in(env, input).await
     }
+}
+
+/// Applies one [`EditFileInput`] against any [`ProgramMode`] environment so composite programs (such as
+/// cadence-steered edits) reuse the exact same tree mutation logic without duplicating file-edit semantics.
+///
+/// # Errors
+///
+/// As [`EditFile`].
+pub async fn edit_file_in<M: ProgramMode>(
+    env: &mut Env<M>,
+    input: &EditFileInput,
+) -> Result<EditFileOutput, FaultError> {
+    let path = &input.path;
+    let mut fetched = Fetched::new();
+    fetched.fetch_path(env, input.tree, path.parent().as_ref()).await?;
+    let existing = lookup(&fetched, input.tree, path).map_err(fault)?;
+
+    let (new_tree, bytes_written, total_lines) = match &input.edit {
+        FileEdit::Write { content } => {
+            if let Some(node) = &existing {
+                file_contents(path, node)?;
+            }
+            let lines = count_lines(content);
+            let blob = Blob(content.as_bytes().to_vec());
+            let new_tree = put(env, &mut fetched, input.tree, path, existing.as_ref(), &blob)?;
+            (new_tree, byte_count(content.len()), lines)
+        }
+        FileEdit::Replace { old, new, replace_all } => {
+            let node = present(path, existing)?;
+            let text = text_of(path, env.read(file_contents(path, &node)?).await?)?;
+            let updated = replaced(path, &text, old, new, *replace_all)?;
+            let lines = count_lines(&updated);
+            let blob = Blob(updated.into_bytes());
+            let new_tree = put(env, &mut fetched, input.tree, path, Some(&node), &blob)?;
+            (new_tree, byte_count(blob.0.len()), lines)
+        }
+        FileEdit::ReplaceLines { start_line, end_line, content } => {
+            let node = present(path, existing)?;
+            let text = text_of(path, env.read(file_contents(path, &node)?).await?)?;
+            let updated = replace_lines(path, &text, *start_line, *end_line, content)?;
+            let lines = count_lines(&updated);
+            let blob = Blob(updated.into_bytes());
+            let new_tree = put(env, &mut fetched, input.tree, path, Some(&node), &blob)?;
+            (new_tree, byte_count(blob.0.len()), lines)
+        }
+        FileEdit::Batch { edits } => {
+            let node = present(path, existing)?;
+            let text = text_of(path, env.read(file_contents(path, &node)?).await?)?;
+            let updated = apply_batch(path, &text, edits)?;
+            let lines = count_lines(&updated);
+            let blob = Blob(updated.into_bytes());
+            let new_tree = put(env, &mut fetched, input.tree, path, Some(&node), &blob)?;
+            (new_tree, byte_count(blob.0.len()), lines)
+        }
+        FileEdit::Move { to } => {
+            let node = present(path, existing)?;
+            if let Node::Directory(_) = node {
+                return Err(fault(format_args!("{path} is a directory")));
+            }
+            if to == path {
+                return Ok(EditFileOutput { new_tree: input.tree, bytes_written: 0, total_lines: 0 });
+            }
+            fetched.fetch_path(env, input.tree, to.parent().as_ref()).await?;
+            if let Some(Node::Directory(_)) = lookup(&fetched, input.tree, to).map_err(fault)? {
+                return Err(fault(format_args!("{to} is a directory")));
+            }
+            let moved = write(&mut fetched, input.tree, to, node).map_err(fault)?;
+            let pruned = remove(&mut fetched, moved, path).map_err(fault)?.root;
+            (pruned, 0, 0)
+        }
+        FileEdit::Delete => {
+            if let Node::Directory(_) = present(path, existing)? {
+                return Err(fault(format_args!("{path} is a directory")));
+            }
+            (remove(&mut fetched, input.tree, path).map_err(fault)?.root, 0, 0)
+        }
+    };
+    fetched.stage_written(env, new_tree)?;
+
+    Ok(EditFileOutput { new_tree, bytes_written, total_lines })
+}
+
+/// Walks upward from `path` in `tree` and returns the nearest ancestor directory containing a `Cargo.toml` file.
+///
+/// Returns `Ok(None)` when `path` is outside any crate manifest or when the enclosing manifest sits at the tree root.
+///
+/// # Errors
+///
+/// When reading a directory along `path` fails.
+pub async fn find_enclosing_crate_dir<M: ProgramMode>(
+    env: &mut Env<M>,
+    tree: Ref<Tree>,
+    path: &TreePath,
+) -> Result<Option<Str>, FaultError> {
+    let mut fetched = Fetched::new();
+    let mut cursor = path.parent();
+    while let Some(dir) = cursor {
+        fetched.fetch_path(env, tree, Some(&dir)).await?;
+        let manifest = TreePath::from_text(text!("{}/Cargo.toml", dir.as_str())).map_err(fault)?;
+        if let Some(Node::File(_) | Node::Executable(_)) = lookup(&fetched, tree, &manifest).map_err(fault)? {
+            return Ok(Some(Str::copy_str(dir.as_str())));
+        }
+        cursor = dir.parent();
+    }
+
+    Ok(None)
 }
 
 /// The root of `tree` with a file of `blob` at `path`, executable when `existing` is, read and written through
 /// `fetched`: the blob is staged when the tree changed, for it to cite.
-fn put(
-    env: &mut Env,
+fn put<M: ProgramMode>(
+    env: &mut Env<M>,
     fetched: &mut Fetched,
     tree: Ref<Tree>,
     path: &TreePath,

@@ -825,7 +825,7 @@ fn complete_merged_patch(
     turn: &mut Turn<'_, QueueBridge>,
 ) -> Result<(), Fault> {
     bridge.preview_state = PreviewState::Inactive;
-    bridge.sabi.forget_patch(patch_id);
+    bridge.sabi.promote_patch_baseline(patch_id);
     bridge.patches.retain(|record| record.patch.id != patch_id);
     for record in &mut bridge.patches {
         record.patch.previewing = false;

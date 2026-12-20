@@ -936,3 +936,213 @@ fn read_recorded_verdict(
         .expect("AttentionVerdictRecorded appended to Journal");
     Ok(from_bytes::<super::AttentionVerdictRecorded>(&recorded_entry.payload, &mut Budget::new(16_384))?)
 }
+
+fn append_analyse_step_with_sabi_outputs(
+    harness: &mut Harness<Headless>,
+    expect_head: Seq,
+    target: &'static str,
+    ledger_text: Option<&str>,
+    attention_json: Option<&str>,
+) -> Result<(Seq, Seq), Unheard> {
+    use aethereal_bloomery_build::sabi::from_sabi;
+    use aethereal_bloomery_build::{BuildStage, SabiBlob, StepCompleted};
+    use aethereal_data::Digest;
+    use sabi_contracts::{
+        AnalyseOutcome, AnalyseResult, Blob as SabiBlobKind, CrateMetadata, Diagnostics, LinkDirectives, OutputFile,
+        frame, reference,
+    };
+
+    let mut batch = Batch::new();
+    let (req, _tree) = dummy_build_request(&mut batch, target)?;
+    let empty_sabi = frame(&SabiBlobKind(Vec::new())).expect("frame empty blob");
+    let empty_ref = reference::<SabiBlobKind>(&empty_sabi);
+    let empty_journal = stage_sabi_blob(&mut batch, &empty_sabi)?;
+
+    let diag_bytes = frame(&Diagnostics { items: Vec::new() }).expect("frame diagnostics");
+    let diag_ref = reference::<Diagnostics>(&diag_bytes);
+    let diag_journal = stage_sabi_blob(&mut batch, &diag_bytes)?;
+
+    let meta_bytes = frame(&CrateMetadata(Vec::new())).expect("frame metadata");
+    let meta_ref = reference::<CrateMetadata>(&meta_bytes);
+    let meta_journal = stage_sabi_blob(&mut batch, &meta_bytes)?;
+
+    let mut outputs = Vec::new();
+    let mut staged = vec![
+        SabiBlob { sabi_digest: from_sabi(empty_ref.digest()), blob: empty_journal },
+        SabiBlob { sabi_digest: from_sabi(diag_ref.digest()), blob: diag_journal },
+        SabiBlob { sabi_digest: from_sabi(meta_ref.digest()), blob: meta_journal },
+    ];
+
+    if let Some(ledger) = ledger_text {
+        let framed = frame(&SabiBlobKind(ledger.as_bytes().to_vec())).expect("frame cost ledger");
+        let sabi_ref = reference::<SabiBlobKind>(&framed);
+        let journal_ref = stage_sabi_blob(&mut batch, &framed)?;
+        staged.push(SabiBlob { sabi_digest: from_sabi(sabi_ref.digest()), blob: journal_ref });
+        outputs.push(OutputFile { name: format!("{target}.cost.ledger"), bytes: sabi_ref });
+    }
+
+    if let Some(json) = attention_json {
+        let framed = frame(&SabiBlobKind(json.as_bytes().to_vec())).expect("frame attention json");
+        let sabi_ref = reference::<SabiBlobKind>(&framed);
+        let journal_ref = stage_sabi_blob(&mut batch, &framed)?;
+        staged.push(SabiBlob { sabi_digest: from_sabi(sabi_ref.digest()), blob: journal_ref });
+        outputs.push(OutputFile { name: String::from("sabi-attention.json"), bytes: sabi_ref });
+    }
+
+    outputs.sort_by(|a, b| a.name.as_bytes().cmp(b.name.as_bytes()));
+
+    let analyse_result = AnalyseResult {
+        diagnostics: diag_ref,
+        outcome: AnalyseOutcome::Compiled {
+            metadata: meta_ref,
+            crate_types: Vec::new(),
+            units: Vec::new(),
+            link: LinkDirectives::default(),
+            linked_libraries: Vec::new(),
+        },
+        standard_output: empty_ref,
+        standard_error: empty_ref,
+        outputs,
+    };
+    let framed_result = frame(&analyse_result).expect("frame AnalyseResult");
+    let result_blob = stage_sabi_blob(&mut batch, &framed_result)?;
+
+    let build_seq = Seq::new(expect_head.value().saturating_add(1));
+    batch.event(&req, Cause::Seed).map_err(|why| Unheard::Program(format!("{why}")))?;
+    let step = StepCompleted {
+        build: build_seq,
+        stage: BuildStage::Analyse,
+        crate_name: Str::from_static(target),
+        unit_name: Str::from_static(target),
+        module_digest: Digest::of(b"analyse-wasm"),
+        input_digest: Digest::of(b"analyse-input"),
+        result: result_blob,
+        staged,
+    };
+    batch.event(&step, Cause::Seed).map_err(|why| Unheard::Program(format!("{why}")))?;
+    let new_head = append_batch(harness, expect_head, &batch)?;
+
+    Ok((build_seq, new_head))
+}
+
+fn stage_sabi_blob(batch: &mut Batch, bytes: &[u8]) -> Result<Ref<Blob>, Unheard> {
+    batch.stage(&Blob(bytes.to_vec())).map_err(|why| Unheard::Program(format!("{why}")))
+}
+
+fn call_tool_typed<T>(harness: &mut Harness<Headless>, req: &T) -> Result<T::Output, Unheard>
+where
+    T: ToolSpec<Input = T> + Plain,
+    T::Output: Plain,
+{
+    let tools = harness.root::<Tools>();
+    let input_blob = harness.put(to_bytes(req).map_err(|why| Unheard::Program(format!("{why}")))?)?;
+    let listed = harness.ask(tools, &ListTools)?;
+    harness.settle();
+    let Answered::Yes(Sheets { revision, .. }) = harness.answer(listed)? else {
+        panic!("ListTools must answer Sheets");
+    };
+    let asked = harness.ask(
+        tools,
+        &CallTool { tool: Str::from_static(T::NAME), revision, input: input_blob, caller: Caller::Owner },
+    )?;
+    harness.settle();
+    let Answered::Yes(Called::Output(out_blob)) = harness.answer(asked)? else {
+        panic!("tool `{}` must answer Called::Output", T::NAME);
+    };
+    let out_bytes = harness.read(&out_blob).map(<[u8]>::to_vec).unwrap_or_default();
+    Ok(from_bytes::<T::Output>(&out_bytes, &mut Budget::new(65_536))?)
+}
+
+#[test]
+fn queue_bridge_auto_extracts_sabi_outputs_from_step_completed_and_evaluates_per_edit_steering() -> Result<(), Unheard>
+{
+    // Catches broken automatic AnalyseResult.outputs extraction from Journal StepCompleted entries, broken
+    // CheckSteeringCadence / EvaluateBuildSteering Per-Edit steering without queuing a patch, or lost Cost/Attention
+    // summaries when enqueue_patch passes None for all optional Sabi text fields.
+    use aethereal_bloomery_programs::{AttentionDischargeInput, CheckSteeringCadence, EvaluateBuildSteering};
+    use aethereal_bloomery_stage::{StageBusCommand, SteeringCadence};
+
+    let (mut harness, _dir) = harness_with_queue("sabi-auto-extract-and-steer")?;
+    let observer = harness.root::<Observer>();
+    let bus = harness.root::<StageBus>();
+
+    let mut seed = Batch::new();
+    let tree_ref = seed.stage(&Tree::empty()).map_err(|why| Unheard::Program(format!("{why}")))?;
+    let main_commit = seed
+        .stage(&Commit { tree: tree_ref, parents: Vec::new(), message: text!("main"), author: None })
+        .map_err(|why| Unheard::Program(format!("{why}")))?;
+    let patch_commit = seed
+        .stage(&Commit { tree: tree_ref, parents: vec![main_commit], message: text!("auto-sabi"), author: None })
+        .map_err(|why| Unheard::Program(format!("{why}")))?;
+    seed.event(&HeadMoved { symbol: MAIN_SOURCE.symbol(), to: main_commit.erase() }, Cause::Seed)
+        .map_err(|why| Unheard::Program(format!("{why}")))?;
+    let head = append_batch(&mut harness, Seq::ZERO, &seed)?;
+
+    let ledger = "sabi-cost-ledger v1\ncrate\tpong\nfn\tpong::step\ttime=O(n)\tspace=O(1)\tallocs=0\talloc_bytes=0\tstack=32\tqualifier=worst_case\tproof=static_mir:ab12cd34ef56\n";
+    let defect_json = sample_defect_attention_json("disk:pong::save_replay", "unsynced_disk_mutation", "fp-auto-1");
+    let defect_arg = Some(defect_json.as_str());
+    let (build_seq, _head) =
+        append_analyse_step_with_sabi_outputs(&mut harness, head, "pong", Some(ledger), defect_arg)?;
+
+    // 1. Default cadence is PerCompile; toggling to PerEdit updates CheckSteeringCadence live.
+    let initial_cadence = call_tool_typed(&mut harness, &CheckSteeringCadence)?;
+    assert!(!initial_cadence.per_edit);
+    assert_eq!(initial_cadence.cadence.as_str(), "per-compile");
+
+    harness.tell(bus, &StageBusCommand::SetSteeringCadence(SteeringCadence::PerEdit))?;
+    harness.settle();
+    let per_edit_cadence = call_tool_typed(&mut harness, &CheckSteeringCadence)?;
+    assert!(per_edit_cadence.per_edit);
+    assert_eq!(per_edit_cadence.cadence.as_str(), "per-edit");
+
+    // 2. EvaluateBuildSteering automatically reads StepCompleted -> AnalyseResult.outputs and returns a steering card
+    //    without queuing any patch into StageBus.
+    let steering =
+        call_tool_typed(&mut harness, &EvaluateBuildSteering { build: build_seq, stage: Str::from_static("pong") })?;
+    assert_eq!(steering.open_defects, 1);
+    assert!(steering.findings_card.as_ref().is_some_and(|card| card.as_str().contains("unsynced_disk_mutation")));
+    assert!(harness.state(observer)?.latest.patches.is_empty(), "Per-Edit steering must not queue a patch");
+
+    // 3. enqueue_patch with ALL optional Sabi text fields set to None automatically extracts the build's
+    //    .cost.ledger and sabi-attention.json from Journal and gates on the open Defect.
+    let mut req = EnqueuePatch {
+        stage: Str::from_static("pong"),
+        title: Str::from_static("Auto-extracted Sabi patch"),
+        summary: Str::from_static("Verifies zero-manual-arg Sabi extraction from AnalyseResult.outputs."),
+        branch: Str::from_static("branch/desk-auto-sabi"),
+        crate_dir: Str::from_static("crates/aethereal-chassis-bloomery/guests/calc"),
+        commit: patch_commit,
+        tree: tree_ref,
+        build: build_seq,
+        pin: None,
+        files_touched: Str::from_static("1 file"),
+        diff_lines: vec![Str::from_static("+let x = 1;")],
+        cost_ledger_text: None,
+        cost_survey_text: None,
+        attention_report_json: None,
+        baseline_attention_json: None,
+        discharge_ledger_json: None,
+        attention_config_toml: None,
+        discharges: Vec::new(),
+    };
+    let blocked = call_enqueue_patch(&mut harness, &req)?;
+    assert!(matches!(blocked, PatchEnqueued::NeedsAttention { open_defects: 1, .. }));
+
+    // 4. Supplying an explicit discharge allows queuing with BOTH CostSummary (1 MIR proof) and AttentionSummary
+    //    (1 override) populated directly from the build's AnalyseResult.outputs.
+    req.discharges.push(AttentionDischargeInput {
+        frame_id: Str::from_static("disk:pong::save_replay"),
+        fingerprint: Str::from_static("fp-auto-1"),
+        reason: Str::from_static("Atomic temp file lives on tmpfs scratch mount."),
+    });
+    let queued = call_enqueue_patch(&mut harness, &req)?;
+    assert!(matches!(queued, PatchEnqueued::Queued { discharged_count: 1, .. }));
+
+    let patch = &harness.state(observer)?.latest.patches[0];
+    assert_eq!(patch.cost.proved_closed_count, 1);
+    assert_eq!(patch.cost.entries.len(), 1);
+    assert_eq!(patch.cost.entries[0].fn_id.as_str(), "pong::step");
+    assert!(patch.attention.has_overrides());
+    assert_eq!(patch.attention.discharged_count, 1);
+    Ok(())
+}

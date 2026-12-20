@@ -247,6 +247,8 @@ fn a_standalone_guest_compiles_its_own_path_dependencies_from_the_tree_with_the_
     let ui = DepTarget::Prebuilt(text!("aethereal_ui"));
     assert_eq!(deps, [("aethereal_ui", &ui), ("helper", &helper)], "the optional `extra` stays off");
     assert!(target.env.iter().any(|var| var.name.as_str() == "CARGO_PKG_VERSION" && var.value.as_str() == "0.3.0"));
+    assert!(target.env.iter().any(|var| var.name.as_str() == "SABI_EMIT_COST" && var.value.as_str() == "1"));
+    assert!(target.env.iter().any(|var| var.name.as_str() == "SABI_EMIT_ATTENTION" && var.value.as_str() == "1"));
 
     let helper = node(&graph, "badge-helper");
     assert_eq!((helper.crate_type, helper.edition.as_str()), (CrateType::Rlib, "2024"));

@@ -5,7 +5,9 @@
 //! closed-loop trajectory `compute_delta`, `SeamBudget` checks, `AttentionCard` rendering, and `< 1 ms` online
 //! `TasteHead` nudging from human Review verdicts).
 
-use aethereal_bloomery_programs::{AttentionDischargeInput, EnqueuePatch};
+use super::artifacts::{BuildAnalyseStep, BuildSabiArtifacts, PendingOutputReads};
+use aethereal_bloomery_journal::Seq;
+use aethereal_bloomery_programs::{AttentionDischargeInput, EditSteeringOutcome, EnqueuePatch};
 use aethereal_bloomery_stage::{
     AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict, CostEntrySummary,
     CostProofTier, CostSummary, SteeringCadence, TrajectoryPhase,
@@ -72,6 +74,12 @@ pub struct SabiEvaluator {
     model: DualHeadModel,
     steering_cadence: SteeringCadence,
     tracked: BTreeMap<(u64, String), TrackedFrameFeatures>,
+    build_targets: BTreeMap<Seq, Str>,
+    build_analyse_steps: BTreeMap<Seq, BuildAnalyseStep>,
+    build_sabi_cache: BTreeMap<Seq, BuildSabiArtifacts>,
+    stage_baselines: BTreeMap<Str, Str>,
+    patch_attention_reports: BTreeMap<u64, (Str, Str)>,
+    pending_reads: BTreeMap<u64, PendingOutputReads>,
 }
 
 impl Default for SabiEvaluator {
@@ -80,6 +88,12 @@ impl Default for SabiEvaluator {
             model: DualHeadModel { objective: default_objective_head(), taste: default_taste_head() },
             steering_cadence: SteeringCadence::default(),
             tracked: BTreeMap::new(),
+            build_targets: BTreeMap::new(),
+            build_analyse_steps: BTreeMap::new(),
+            build_sabi_cache: BTreeMap::new(),
+            stage_baselines: BTreeMap::new(),
+            patch_attention_reports: BTreeMap::new(),
+            pending_reads: BTreeMap::new(),
         }
     }
 }
@@ -104,9 +118,124 @@ impl SabiEvaluator {
         }
     }
 
-    /// Drops cached feature snapshots once a patch is merged or discarded.
+    /// Records the target crate name for a requested Sabi build so target `Analyse` outputs can be matched cleanly.
+    pub fn record_build_target(&mut self, build: Seq, target: Str) {
+        self.build_targets.insert(build, target);
+    }
+
+    /// Records a target crate's `BuildStage::Analyse` `StepCompleted` output references for automatic Sabi extraction.
+    pub fn record_analyse_step(&mut self, build: Seq, crate_name: &str, step: BuildAnalyseStep) {
+        let matches_target = self.build_targets.get(&build).is_none_or(|target| target.as_str() == crate_name);
+        if matches_target {
+            self.build_analyse_steps.insert(build, step);
+        }
+    }
+
+    /// Returns recorded `BuildStage::Analyse` output references for `build`, when present.
+    #[must_use]
+    pub fn analyse_step(&self, build: Seq) -> Option<BuildAnalyseStep> {
+        self.build_analyse_steps.get(&build).cloned()
+    }
+
+    /// Returns previously decoded Sabi artifacts for `build`, when already extracted from `Journal`.
+    #[must_use]
+    pub fn cached_build_artifacts(&self, build: Seq) -> Option<BuildSabiArtifacts> {
+        self.build_sabi_cache.get(&build).cloned()
+    }
+
+    /// Stores the pending Sabi output blob read queue for an in-flight tool call.
+    pub fn start_output_reads(&mut self, call: u64, reads: PendingOutputReads) {
+        self.pending_reads.insert(call, reads);
+    }
+
+    /// Mutable access to an in-flight tool call's pending output blob read queue.
+    pub fn pending_reads_mut(&mut self, call: u64) -> Option<&mut PendingOutputReads> {
+        self.pending_reads.get_mut(&call)
+    }
+
+    /// Removes and returns the finished output blob read queue for `call`.
+    pub fn take_pending_reads(&mut self, call: u64) -> Option<PendingOutputReads> {
+        self.pending_reads.remove(&call)
+    }
+
+    /// Caches decoded Sabi artifacts extracted from `build`'s `AnalyseResult.outputs`.
+    pub fn cache_build_artifacts(&mut self, build: Seq, artifacts: BuildSabiArtifacts) {
+        self.build_sabi_cache.insert(build, artifacts);
+    }
+
+    /// Records the raw `sabi-attention.json` report belonging to a queued patch so merging promotes it as the stage
+    /// baseline for subsequent closed-loop delta calculations.
+    pub fn register_patch_attention_report(&mut self, patch_id: u64, stage: Str, report_json: Option<Str>) {
+        if let Some(json) = report_json {
+            self.patch_attention_reports.insert(patch_id, (stage, json));
+        }
+    }
+
+    /// Promotes a merged patch's `sabi-attention.json` report to be the canonical stage baseline, then clears patch
+    /// tracking state.
+    pub fn promote_patch_baseline(&mut self, patch_id: u64) {
+        if let Some((stage, json)) = self.patch_attention_reports.remove(&patch_id) {
+            self.stage_baselines.insert(stage, json);
+        }
+        self.tracked.retain(|(id, _), _| *id != patch_id);
+    }
+
+    /// Drops cached feature snapshots and raw report state once a patch is discarded.
     pub fn forget_patch(&mut self, patch_id: u64) {
         self.tracked.retain(|(id, _), _| *id != patch_id);
+        let _ = self.patch_attention_reports.remove(&patch_id);
+    }
+
+    /// Evaluates extracted Sabi artifacts from a single compiled build for Per-Edit steering without queuing a patch.
+    #[must_use]
+    pub fn evaluate_build_steering(&self, stage: &str, artifacts: &BuildSabiArtifacts) -> EditSteeringOutcome {
+        let Some(after) = parse_attention_report(artifacts.attention_report_json.as_ref()) else {
+            return EditSteeringOutcome::default();
+        };
+
+        let config = AttentionConfig { cadence: cadence_to_sabi(self.steering_cadence), ..AttentionConfig::default() };
+        let evidence = parse_cost_evidence(artifacts.cost_ledger_text.as_ref(), artifacts.cost_survey_text.as_ref());
+        let mut ledger = Ledger::default();
+        let mut reports = vec![after];
+        let bridge_summary = apply_cost_evidence(&mut reports, &mut ledger, &evidence);
+        let auto_discharged: BTreeSet<String> = bridge_summary.auto_discharged_frames.into_iter().collect();
+        let Some(after) = reports.into_iter().next() else {
+            return EditSteeringOutcome::default();
+        };
+
+        let before_json = self.stage_baselines.get(stage);
+        let before_report = parse_attention_report(before_json);
+        let before_snapshots = snapshots_for_optional_report(before_report.as_ref(), &evidence);
+        let after_snapshots = snapshots_for_report(&after, Some(&evidence));
+        let budgets = collect_budget_violations(&after, &config, &evidence);
+        let delta = compute_delta(&self.model, &before_snapshots, &after_snapshots, &[], &budgets.failed);
+        let outcome = filter_report(&after, &ledger, usize::MAX, 0);
+
+        let mut open_defects = 0_u32;
+        let mut open_hotspots = 0_u32;
+        let mut card_items = Vec::new();
+        for open in &outcome.open {
+            let frame = &open.frame;
+            if auto_discharged.contains(&frame.frame_id) {
+                continue;
+            }
+            let breaches = budgets.by_frame.get(&frame.frame_id).map_or(&[][..], Vec::as_slice);
+            let open_res = AttentionResolution::Open;
+            let built = self.build_item(&after.crate_name, frame, &evidence, breaches, open_res, "workspace");
+            match frame.role() {
+                FrameRole::Defect => open_defects = open_defects.saturating_add(1),
+                FrameRole::Hotspot => open_hotspots = open_hotspots.saturating_add(1),
+            }
+            card_items.push(built.card);
+        }
+
+        let findings_card = if open_defects > 0 || open_hotspots > 0 {
+            Some(Str::from_owned(render_attention_card(&delta, &[], &card_items, &config)))
+        } else {
+            None
+        };
+
+        EditSteeringOutcome { open_defects, open_hotspots, findings_card }
     }
 
     /// Evaluates optional `sabi-cost` and `sabi-attention` artifacts attached to one `enqueue_patch` request.
@@ -118,17 +247,15 @@ impl SabiEvaluator {
             .and_then(|toml_text| AttentionConfig::from_toml(toml_text.as_str()).ok())
             .unwrap_or_default();
         if request.attention_config_toml.is_none() {
-            config.cadence = match self.steering_cadence {
-                SteeringCadence::PerEdit => SabiCadence::PerEdit,
-                SteeringCadence::PerCompile => SabiCadence::PerCompile,
-                SteeringCadence::PrePr => SabiCadence::PrePr,
-            };
+            config.cadence = cadence_to_sabi(self.steering_cadence);
         }
 
         let evidence = parse_cost_evidence(request.cost_ledger_text.as_ref(), request.cost_survey_text.as_ref());
         let mut ledger = parse_discharge_ledger(request.discharge_ledger_json.as_ref(), &request.discharges);
 
-        let before_report = parse_attention_report(request.baseline_attention_json.as_ref());
+        let stage_base = self.stage_baselines.get(&request.stage);
+        let baseline_json = request.baseline_attention_json.as_ref().or(stage_base);
+        let before_report = parse_attention_report(baseline_json);
         let after_report = parse_attention_report(request.attention_report_json.as_ref());
 
         let mut reports = after_report.map_or_else(Vec::new, |report| vec![report]);
@@ -573,4 +700,12 @@ const fn map_verdict_kind(verdict: AttentionVerdict) -> Option<VerdictKind> {
 
 fn discharge_reason(ledger: &Ledger, frame_id: &str) -> Str {
     ledger.get(frame_id).map_or_else(|| Str::from_static("discharged"), |entry| Str::copy_str(&entry.reason))
+}
+
+const fn cadence_to_sabi(cadence: SteeringCadence) -> SabiCadence {
+    match cadence {
+        SteeringCadence::PerEdit => SabiCadence::PerEdit,
+        SteeringCadence::PerCompile => SabiCadence::PerCompile,
+        SteeringCadence::PrePr => SabiCadence::PrePr,
+    }
 }
