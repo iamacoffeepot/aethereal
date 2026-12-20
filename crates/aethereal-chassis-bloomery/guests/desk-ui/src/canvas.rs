@@ -601,30 +601,30 @@ impl<E: Event> Widget for MarkupCanvas<E> {
             });
         }
 
-        if self.mode == ToolMode::Pick
-            && let CanvasState::Hovering { at } = *state
-        {
-            let p = at * scale;
-            let r = 14.0 * scale;
-            draws.quad(Quad {
-                rect: Rect2 { min: Vec2::new(p.x - r, p.y - r), max: Vec2::new(p.x + r, p.y + r) },
-                clip,
-                colour: Colour { alpha: 0.10, ..rose },
-                border_width: 1.5 * scale,
-                border_colour: plum,
-                radius: 5.0 * scale,
-                sample: Sample::Solid,
-            });
-            let dot = 2.5 * scale;
-            draws.quad(Quad {
-                rect: Rect2 { min: Vec2::new(p.x - dot, p.y - dot), max: Vec2::new(p.x + dot, p.y + dot) },
-                clip,
-                colour: rose,
-                border_width: 0.0,
-                border_colour: rose,
-                radius: dot,
-                sample: Sample::Solid,
-            });
+        if self.mode == ToolMode::Pick {
+            if let CanvasState::Hovering { at } = *state {
+                let p = at * scale;
+                let r = 14.0 * scale;
+                draws.quad(Quad {
+                    rect: Rect2 { min: Vec2::new(p.x - r, p.y - r), max: Vec2::new(p.x + r, p.y + r) },
+                    clip,
+                    colour: Colour { alpha: 0.10, ..rose },
+                    border_width: 1.5 * scale,
+                    border_colour: plum,
+                    radius: 5.0 * scale,
+                    sample: Sample::Solid,
+                });
+                let dot = 2.5 * scale;
+                draws.quad(Quad {
+                    rect: Rect2 { min: Vec2::new(p.x - dot, p.y - dot), max: Vec2::new(p.x + dot, p.y + dot) },
+                    clip,
+                    colour: rose,
+                    border_width: 0.0,
+                    border_colour: rose,
+                    radius: dot,
+                    sample: Sample::Solid,
+                });
+            }
         }
     }
 

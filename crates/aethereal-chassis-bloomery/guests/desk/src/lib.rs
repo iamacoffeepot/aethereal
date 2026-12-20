@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 mod composer;
+mod desk_state;
 mod drawer;
 mod events;
 mod items;
@@ -22,6 +23,10 @@ pub use aethereal_bloomery_desk_ui::{DiffLineKind, marks, styles, syntax, tool_g
 use aethereal_bloomery_desk_ui::{canvas, review, state, thread};
 pub use aethereal_bloomery_views::{DeskId, DeskRequested, PickPin, Stroke, format_attachment_badge};
 pub use canvas::{DockAnchor, ToolMode};
+use desk_state::{
+    DeskWindow, DockDrag, ExpandedWorker, OpenFile, OpenReview, PenPreview, StageRectSync, StepPending, VoidDrawerDrag,
+    VoidDrawerPos,
+};
 use events::__DeskEventArgs;
 pub use items::{
     ArchivedProjectItem, AttachmentChipItem, ChatItem, DrawerTab, EffortLevel, FileEntry, FileLineItem, PatchItem,
@@ -47,7 +52,7 @@ use aethereal_actor::{
 use aethereal_bloomery_acp::{AcpSessions, AcpStreamEvent};
 use aethereal_bloomery_journal::{Advanced, Appended, ArtifactRead, HeadIs, Journal, Ref, Staged};
 use aethereal_bloomery_reactor::{Reactors, ViewQueried};
-use aethereal_bloomery_stage::{StageBus, StageBusCommand, StageHubSnapshot, StageRect};
+use aethereal_bloomery_stage::{StageBus, StageBusCommand, StageHubSnapshot};
 use aethereal_bloomery_tree::Tree;
 use aethereal_data::{Bound, Ephemeral};
 use aethereal_math::Vec2;
@@ -62,24 +67,24 @@ use aethereal_window::{Closed, Event as WindowEvent, Mode, ModeSet, Subscribe as
 use core::time::Duration;
 
 /// Fast, unobtrusive tooltip hover delay.
-pub(crate) const TIP_DELAY_MILLIS: Duration = Duration::from_millis(320);
+const TIP_DELAY_MILLIS: Duration = Duration::from_millis(320);
 
 /// Cached derived view payloads for the Files and Review drawer tabs so continuous resize frames never re-parse
 /// Markdown documents, re-run syntax highlighting, or re-parse patch diffs.
 #[derive(Debug, Default)]
-pub(crate) struct DrawerViewCache {
-    pub(crate) file_markdown_blocks: Blocks,
-    pub(crate) file_line_items: Vec<FileLineItem>,
-    pub(crate) review_markdown_blocks: Blocks,
-    pub(crate) review_collapsible_rows: Vec<review::ReviewDiffRow>,
+struct DrawerViewCache {
+    file_markdown_blocks: Blocks,
+    file_line_items: Vec<FileLineItem>,
+    review_markdown_blocks: Blocks,
+    review_collapsible_rows: Vec<review::ReviewDiffRow>,
 }
 
 /// Ephemeral in-flight guard that coalesces bursts of `Journal::Advanced` notifications into at most one
 /// concurrent `GenesisView` query so heavy tool/build bursts do not flood synchronous view runners.
 #[derive(Debug, Default)]
-pub(crate) struct RuntimeSync {
-    pub(crate) genesis_in_flight: bool,
-    pub(crate) genesis_dirty: bool,
+struct RuntimeSync {
+    genesis_in_flight: bool,
+    genesis_dirty: bool,
 }
 
 /// Bloomery Studio v5 workbench actor.
@@ -91,71 +96,67 @@ pub struct Desk {
     pub theme: WorkbenchTheme,
     pub rail_side: RailSide,
     pub projects_sidebar_open: bool,
-    pub(crate) expanded_projects: Vec<Str>,
+    expanded_projects: Vec<Str>,
     pub archived_stages: Vec<Str>,
-    pub(crate) archived_section_open: bool,
+    archived_section_open: bool,
     pub prefs_menu_open: bool,
-    pub(crate) effort_menu_open: bool,
+    effort_menu_open: bool,
     pub queue_open: bool,
     pub drawer_tab: DrawerTab,
     pub queue_filter: QueueFilter,
-    pub(crate) workers_section_open: bool,
-    pub(crate) patches_section_open: bool,
+    workers_section_open: bool,
+    patches_section_open: bool,
     pub drawer_expanded: bool,
-    pub(crate) drawer_width: f32,
-    pub(crate) sidebar_width: f32,
+    drawer_width: f32,
+    sidebar_width: f32,
     pub ui_scale_percent: u16,
-    pub(crate) collapsed_review_files: Vec<Str>,
-    pub(crate) pending_step_frames: u32,
-    pub(crate) pending_step_stage: Option<Str>,
-    pub(crate) file_branch: Str,
-    pub(crate) file_dir_stack: Vec<(Str, Ref<Tree>)>,
-    pub(crate) file_entries: Vec<FileEntry>,
-    pub(crate) file_open_path: Option<Str>,
-    pub(crate) file_open_lines: Vec<Str>,
-    pub(crate) file_markdown_rendered: bool,
-    pub(crate) file_status: Str,
+    collapsed_review_files: Vec<Str>,
+    step_pending: StepPending,
+    file_branch: Str,
+    file_dir_stack: Vec<(Str, Ref<Tree>)>,
+    file_entries: Vec<FileEntry>,
+    file_open: OpenFile,
+    file_open_lines: Vec<Str>,
+    file_markdown_rendered: bool,
+    file_status: Str,
     pub effort: EffortLevel,
     pub anchor: DockAnchor,
-    pub(crate) open_review_patch_id: Option<u64>,
+    open_review: OpenReview,
     pub active_lens: StageLens,
-    pub expanded_worker_id: Option<u64>,
-    pub(crate) stage_rect_synced: bool,
-    pub(crate) last_stage_rect: Option<StageRect>,
+    expanded_worker: ExpandedWorker,
+    stage_rect_sync: StageRectSync,
     pub state: DeskState,
     pub now_nanos: u64,
-    pub(crate) wall_now_secs: u64,
+    wall_now_secs: u64,
     pub tool: ToolMode,
-    pub(crate) ink: u8,
-    pub(crate) strokes: Vec<Stroke>,
-    pub(crate) undone_strokes: Vec<Stroke>,
-    pub(crate) preview: Option<Stroke>,
+    ink: u8,
+    strokes: Vec<Stroke>,
+    undone_strokes: Vec<Stroke>,
+    pen_preview: PenPreview,
     pub pins: Vec<HeldPin>,
     pub recording: RecordingSession,
-    pub(crate) recordings: Vec<RecordedSequence>,
-    pub(crate) next_recording_id: u64,
-    pub(crate) pinned_as: Option<Str>,
-    pub(crate) next_pin: u32,
+    recordings: Vec<RecordedSequence>,
+    next_recording_id: u64,
+    next_pin: u32,
     pub sent_attachments: Str,
-    pub(crate) markdown_raw: bool,
+    markdown_raw: bool,
     pub thread: Thread,
-    pub(crate) draft_doc: Document,
-    pub(crate) chat_open: bool,
-    pub(crate) drag_pos: Option<Vec2>,
-    pub(crate) drag_target: Option<DockAnchor>,
-    pub(crate) drawer_cache: Ephemeral<DrawerViewCache>,
-    pub(crate) runtime_sync: Ephemeral<RuntimeSync>,
-    pub(crate) xray: Ephemeral<XrayRuntime>,
-    pub(crate) void_drawer_pos: Option<Vec2>,
-    pub(crate) void_drawer_drag_offset: Option<Vec2>,
-    pub window: Option<WindowId>,
-    pub(crate) window_mode: Mode,
-    pub(crate) window_focused: bool,
+    draft_doc: Document,
+    chat_open: bool,
+    dock_drag: DockDrag,
+    drawer_cache: Ephemeral<DrawerViewCache>,
+    runtime_sync: Ephemeral<RuntimeSync>,
+    xray: Ephemeral<XrayRuntime>,
+    void_drawer_pos: VoidDrawerPos,
+    void_drawer_drag: VoidDrawerDrag,
+    window: DeskWindow,
+    window_mode: Mode,
+    window_focused: bool,
     pub id: DeskId,
-    pub(crate) link: DeskLink,
+    link: DeskLink,
     pub stage_hub: StageHubSnapshot,
     pub queued_messages: Vec<QueuedMessage>,
-    pub(crate) next_queued_message_id: u64,
+    next_queued_message_id: u64,
 }
 
 impl Desk {
@@ -164,90 +165,137 @@ impl Desk {
     pub const fn state(&self) -> &DeskState {
         &self.state
     }
+
     /// Active opaque chrome palette (`Sumi` Dark or `Washi` Light).
     #[must_use]
     pub const fn theme(&self) -> WorkbenchTheme {
         self.theme
     }
+
     /// Active Studio Dock anchor edge (`Right` or `Left`).
     #[must_use]
     pub const fn rail_side(&self) -> RailSide {
         self.rail_side
     }
+
     /// Active reasoning effort level shown on the inline composer chip.
     #[must_use]
     pub const fn effort(&self) -> EffortLevel {
         self.effort
     }
+
     /// Active Void floating card snap anchor.
     #[must_use]
     pub const fn anchor(&self) -> DockAnchor {
         self.anchor
     }
+
     /// Active Stage Well lens (`Game` or `Review`).
     #[must_use]
     pub const fn active_lens(&self) -> StageLens {
         self.active_lens
     }
+
     /// Whether the docked left Projects Sidebar is open.
     #[must_use]
     pub fn projects_sidebar_open(&self) -> bool {
         self.projects_sidebar_open && self.state.visibility() == Visibility::Open
     }
+
     /// Stage ids currently archived in the left Projects Sidebar.
     #[must_use]
     pub fn archived_stages(&self) -> &[Str] {
         &self.archived_stages
     }
+
     /// Whether the Workspace Preferences popover (`Theme` + `Dock Side`) is open.
     #[must_use]
     pub const fn prefs_menu_open(&self) -> bool {
         self.prefs_menu_open
     }
+
     /// Whether any click-outside-dismissable popover is open.
     #[must_use]
     pub const fn any_popover_open(&self) -> bool {
         self.prefs_menu_open || self.effort_menu_open
     }
+
     /// Whether the horizontally expanded Worker & Patch Queue side pane is open.
     #[must_use]
     pub fn queue_open(&self) -> bool {
         self.queue_open && self.state.visibility() == Visibility::Open
     }
+
     /// Latest multi-stage and worker/patch queue snapshot received from [`StageBus`].
     #[must_use]
     pub const fn stage_hub(&self) -> &StageHubSnapshot {
         &self.stage_hub
     }
+
     /// Whether an agent turn is currently running.
     #[must_use]
     pub const fn is_waiting(&self) -> bool {
         self.state.waits()
     }
+
     /// Whether an interactive Start/Stop step-recording session is currently active.
     #[must_use]
     pub const fn is_recording(&self) -> bool {
         self.recording.active
     }
+
     /// Number of step/annotation frames captured so far in the active recording session.
     #[must_use]
     pub fn recording_frame_count(&self) -> usize {
         self.recording.frames.len()
     }
+
     /// Completed interactive step-recording sequences currently attached as `Rec Nf` chips.
     #[must_use]
     pub fn recorded_sequences(&self) -> &[RecordedSequence] {
         &self.recordings
     }
+
     /// Outbound user messages queued to auto-dispatch once the current turn settles.
     #[must_use]
     pub fn queued_messages(&self) -> &[QueuedMessage] {
         &self.queued_messages
     }
+
     /// Active UI scale percentage (`100`, `115`, or `130`).
     #[must_use]
     pub const fn ui_scale_percent(&self) -> u16 {
         self.ui_scale_percent
+    }
+
+    /// Expanded worker row id inside the Queue drawer, if any.
+    #[must_use]
+    pub const fn expanded_worker_id(&self) -> Option<u64> {
+        self.expanded_worker.id()
+    }
+
+    /// Live in-progress markup stroke on the annotation canvas, if any.
+    #[must_use]
+    pub fn pen_preview(&self) -> Option<Stroke> {
+        self.pen_preview.as_option()
+    }
+
+    /// Active Void floating card drag position, if dragging.
+    #[must_use]
+    pub const fn dock_drag_pos(&self) -> Option<Vec2> {
+        self.dock_drag.pos()
+    }
+
+    /// Active Void floating card snap target, if dragging.
+    #[must_use]
+    pub const fn dock_drag_target(&self) -> Option<DockAnchor> {
+        self.dock_drag.target()
+    }
+
+    /// Bound host window id when pinned onto a main window frame.
+    #[must_use]
+    pub const fn window_id(&self) -> Option<WindowId> {
+        self.window.id()
     }
 }
 
@@ -269,7 +317,7 @@ impl Controls for Desk {
 
     fn key(&mut self, turn: &mut Turn<'_, Self>, key: Key) -> Result<(), Fault> {
         if key.code == "F1" || (key.code == "Backquote" && key.held.alt) {
-            self.preview = None;
+            self.pen_preview.clear();
             if self.any_popover_open() {
                 self.close_popovers();
                 self.settle_focus();
@@ -314,8 +362,8 @@ impl Controls for Desk {
 impl Desk {
     fn begin(config: PinConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         let window = match config.frame {
-            Frame::Main(window) => Some(window),
-            Frame::Texture(_) | Frame::Compute(_) => None,
+            Frame::Main(window) => DeskWindow::Main(window),
+            Frame::Texture(_) | Frame::Compute(_) => DeskWindow::Offscreen,
         };
         let target = Target::of::<Interface>(config.frame);
         let ui = Screen::begin(target, config.viewport, turn)?;
@@ -342,22 +390,20 @@ impl Desk {
             sidebar_width: styles::SIDEBAR_WIDTH_PIXELS,
             ui_scale_percent: 100,
             collapsed_review_files: Vec::new(),
-            pending_step_frames: 0,
-            pending_step_stage: None,
+            step_pending: StepPending::Idle,
             file_branch: Str::from_static("engine/deployed"),
             file_dir_stack: Vec::new(),
             file_entries: Vec::new(),
-            file_open_path: None,
+            file_open: OpenFile::Closed,
             file_open_lines: Vec::new(),
             file_markdown_rendered: true,
             file_status: Str::from_static("Ready"),
             effort: EffortLevel::default(),
             anchor: DockAnchor::default(),
-            open_review_patch_id: None,
+            open_review: OpenReview::None,
             active_lens: StageLens::Game,
-            expanded_worker_id: None,
-            stage_rect_synced: false,
-            last_stage_rect: None,
+            expanded_worker: ExpandedWorker::None,
+            stage_rect_sync: StageRectSync::Unsynced,
             state: DeskState::default(),
             now_nanos: 0,
             wall_now_secs: turn.wall_time().secs(),
@@ -365,25 +411,23 @@ impl Desk {
             ink: 0,
             strokes: Vec::new(),
             undone_strokes: Vec::new(),
-            preview: None,
+            pen_preview: PenPreview::Idle,
             pins: Vec::new(),
             recording: RecordingSession::default(),
             recordings: Vec::new(),
             next_recording_id: 1,
-            pinned_as: Some(text!("{}", config.name)),
             next_pin: 1,
             sent_attachments: Str::empty(),
             markdown_raw: true,
             thread: Thread::default(),
             draft_doc: Document::default(),
             chat_open: true,
-            drag_pos: None,
-            drag_target: None,
+            dock_drag: DockDrag::Idle,
             drawer_cache: Ephemeral::default(),
             runtime_sync: Ephemeral::default(),
             xray: Ephemeral::default(),
-            void_drawer_pos: None,
-            void_drawer_drag_offset: None,
+            void_drawer_pos: VoidDrawerPos::Auto,
+            void_drawer_drag: VoidDrawerDrag::Idle,
             window,
             window_mode: Mode::Windowed,
             window_focused: true,
@@ -394,10 +438,9 @@ impl Desk {
             next_queued_message_id: 1,
         };
         let initial_rect = desk.computed_stage_rect();
-        desk.stage_rect_synced = true;
-        desk.last_stage_rect = initial_rect;
+        desk.stage_rect_sync = StageRectSync::from_rect(initial_rect);
         desk.focus_line();
-        if let Some(window_id) = window {
+        if let DeskWindow::Main(window_id) = window {
             turn.to(path::<Window>(window_id)).send(&WindowSubscribe)?;
         }
         Self::connect_runtime(&desk.id, initial_rect, theme.is_dark(), turn)?;
@@ -417,27 +460,28 @@ impl Desk {
             turn.unsubscribe::<Tick>();
             return Ok(());
         }
-        if self.pending_step_frames > 0 {
-            let still_same = self.pending_step_stage.is_some()
-                && self.stage_hub.active_stage == self.pending_step_stage
-                && self.active_stage_paused();
+        let paused = self.active_stage_paused();
+        if let StepPending::Stepping { stage, frames } = &mut self.step_pending {
+            let still_same = self.stage_hub.active_stage.as_ref() == Some(stage) && paused;
             if still_same {
-                if let Some(active) = self.stage_hub.active_stage.clone()
-                    && let Some(state) = self.stage_hub.stages.iter_mut().find(|item| item.id == active)
-                {
+                let active = stage.clone();
+                let remaining = frames.saturating_sub(1);
+                if remaining == 0 {
+                    self.step_pending.clear();
+                } else {
+                    *frames = remaining;
+                }
+
+                if let Some(state) = self.stage_hub.stages.iter_mut().find(|item| item.id == active) {
                     state.tick = state.tick.saturating_add(1);
                 }
                 Self::send_stage_command(&StageBusCommand::StepFrames(1), turn)?;
-                self.pending_step_frames = self.pending_step_frames.saturating_sub(1);
-                if self.pending_step_frames == 0 {
-                    self.pending_step_stage = None;
-                    if self.recording.active {
-                        self.record_step_frame(Str::from_static("animated step"), turn)?;
-                    }
+
+                if remaining == 0 && self.recording.active {
+                    self.record_step_frame(Str::from_static("animated step"), turn)?;
                 }
             } else {
-                self.pending_step_frames = 0;
-                self.pending_step_stage = None;
+                self.step_pending.clear();
             }
         }
 
@@ -446,18 +490,19 @@ impl Desk {
 
     #[tell]
     fn stage_hub_snapshot(&mut self, snapshot: StageHubSnapshot, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if let Some(worker_id) = self.expanded_worker_id
-            && !snapshot.workers.iter().any(|job| job.id == worker_id)
-        {
-            self.expanded_worker_id = None;
+        if let Some(worker_id) = self.expanded_worker.id() {
+            if !snapshot.workers.iter().any(|job| job.id == worker_id) {
+                self.expanded_worker.clear();
+            }
         }
-        if let Some(review_id) = self.open_review_patch_id {
+
+        if let Some(review_id) = self.open_review.patch_id() {
             if let Some(patch) = snapshot.patches.iter().find(|patch| patch.id == review_id) {
                 if matches!(self.active_lens, StageLens::Review { patch_id, .. } if patch_id == review_id) {
                     self.active_lens = StageLens::Review { patch_id: review_id, live_preview: patch.previewing };
                 }
             } else {
-                self.open_review_patch_id = None;
+                let _ = self.open_review.close();
                 if matches!(self.active_lens, StageLens::Review { .. }) {
                     self.active_lens = StageLens::Game;
                 }
@@ -655,22 +700,20 @@ impl Upgrades for Desk {
                 .max(styles::SIDEBAR_WIDTH_PIXELS),
             ui_scale_percent: old.form.ui_scale_percent.ok().flatten().unwrap_or(100),
             collapsed_review_files: old.form.collapsed_review_files.ok().flatten().unwrap_or_default(),
-            pending_step_frames: 0,
-            pending_step_stage: None,
+            step_pending: StepPending::Idle,
             file_branch: old.form.file_branch.ok().flatten().unwrap_or_else(|| Str::from_static("engine/deployed")),
             file_dir_stack: old.form.file_dir_stack.ok().flatten().unwrap_or_default(),
             file_entries: old.form.file_entries.ok().flatten().unwrap_or_default(),
-            file_open_path: old.form.file_open_path.ok().flatten().flatten(),
+            file_open: old.form.file_open.ok().flatten().unwrap_or_default(),
             file_open_lines: old.form.file_open_lines.ok().flatten().unwrap_or_default(),
             file_markdown_rendered: old.form.file_markdown_rendered.ok().flatten().unwrap_or(true),
             file_status: old.form.file_status.ok().flatten().unwrap_or_else(|| Str::from_static("Ready")),
             effort: old.form.effort.ok().flatten().unwrap_or_default(),
             anchor: old.form.anchor.ok().flatten().unwrap_or_default(),
-            open_review_patch_id: old.form.open_review_patch_id.ok().flatten().flatten(),
+            open_review: old.form.open_review.ok().flatten().unwrap_or_default(),
             active_lens: old.form.active_lens.ok().flatten().unwrap_or_default(),
-            expanded_worker_id: old.form.expanded_worker_id.ok().flatten().flatten(),
-            stage_rect_synced: false,
-            last_stage_rect: None,
+            expanded_worker: old.form.expanded_worker.ok().flatten().unwrap_or_default(),
+            stage_rect_sync: StageRectSync::Unsynced,
             state,
             now_nanos: old.form.now_nanos.ok().flatten().unwrap_or(0),
             wall_now_secs: old.form.wall_now_secs.ok().flatten().unwrap_or(0),
@@ -678,26 +721,24 @@ impl Upgrades for Desk {
             ink: old.form.ink.ok().flatten().unwrap_or(0),
             strokes: old.form.strokes.ok().flatten().unwrap_or_default(),
             undone_strokes: old.form.undone_strokes.ok().flatten().unwrap_or_default(),
-            preview: None,
+            pen_preview: PenPreview::Idle,
             pins: old.form.pins.ok().flatten().unwrap_or_default(),
             recording: old.form.recording.ok().flatten().unwrap_or_default(),
             recordings: old.form.recordings.ok().flatten().unwrap_or_default(),
             next_recording_id: old.form.next_recording_id.ok().flatten().unwrap_or(1),
-            pinned_as: old.form.pinned_as.ok().flatten().flatten(),
             next_pin: old.form.next_pin.ok().flatten().unwrap_or(1),
             sent_attachments: old.form.sent_attachments.ok().flatten().unwrap_or_default(),
             markdown_raw: old.form.markdown_raw.ok().flatten().unwrap_or(true),
             thread,
             draft_doc,
             chat_open: old.form.chat_open.ok().flatten().unwrap_or(true),
-            drag_pos: None,
-            drag_target: None,
+            dock_drag: DockDrag::Idle,
             drawer_cache: Ephemeral::default(),
             runtime_sync: Ephemeral::default(),
             xray: Ephemeral::default(),
-            void_drawer_pos: old.form.void_drawer_pos.ok().flatten().flatten(),
-            void_drawer_drag_offset: None,
-            window: old.form.window.ok().flatten().flatten(),
+            void_drawer_pos: old.form.void_drawer_pos.ok().flatten().unwrap_or_default(),
+            void_drawer_drag: VoidDrawerDrag::Idle,
+            window: old.form.window.ok().flatten().unwrap_or_default(),
             window_mode: old.form.window_mode.ok().flatten().unwrap_or(Mode::Windowed),
             window_focused: old.form.window_focused.ok().flatten().unwrap_or(true),
             id: old.form.id.ok().flatten().unwrap_or_else(|| DeskId(text!("desk"))),

@@ -449,17 +449,16 @@ fn is_type_name(word: &str, lang: Language) -> bool {
 fn coalesce(runs: Vec<Run>) -> Vec<Run> {
     let mut merged: Vec<Run> = Vec::with_capacity(runs.len());
     for r in runs {
-        if let Some(last) = merged.last_mut()
-            && last.colour == r.colour
-            && last.weight == r.weight
-            && last.slant == r.slant
-            && last.font == r.font
-        {
-            let mut joined = String::with_capacity(last.text.len() + r.text.len());
-            joined.push_str(last.text.as_str());
-            joined.push_str(r.text.as_str());
-            last.text = Str::from_owned(joined);
-            continue;
+        if let Some(last) = merged.last_mut() {
+            let same_style =
+                last.colour == r.colour && last.weight == r.weight && last.slant == r.slant && last.font == r.font;
+            if same_style {
+                let mut joined = String::with_capacity(last.text.len() + r.text.len());
+                joined.push_str(last.text.as_str());
+                joined.push_str(r.text.as_str());
+                last.text = Str::from_owned(joined);
+                continue;
+            }
         }
         merged.push(r);
     }

@@ -1,6 +1,7 @@
 //! Right-side Studio drawer: worker & patch queue, diff review surface, and workspace file browser for [`Desk`].
 
 use crate::Desk;
+use crate::desk_state::OpenFile;
 use crate::items::{
     DrawerTab, FileEntry, FileLineItem, PatchItem, QueueFilter, StageLens, WorkerItem, clamp_chip_label,
     worker_phase_label, worker_step_items,
@@ -16,33 +17,45 @@ use aethereal_ui::markdown::{Blocks, Document};
 use aethereal_ui::prelude::*;
 
 impl Desk {
-    pub(crate) fn file_is_markdown(&self) -> bool {
-        self.file_open_path.as_deref().is_some_and(|path| {
+    #[must_use]
+    pub fn file_is_markdown(&self) -> bool {
+        self.file_open.as_deref().is_some_and(|path| {
             path.to_ascii_lowercase().ends_with(".md") || path.to_ascii_lowercase().ends_with(".markdown")
         })
     }
-    pub(crate) fn show_file_markdown_toggle(&self) -> bool {
+
+    #[must_use]
+    pub fn show_file_markdown_toggle(&self) -> bool {
         self.file_has_open_file() && self.file_is_markdown()
     }
-    pub(crate) fn show_file_markdown_rendered(&self) -> bool {
+
+    #[must_use]
+    pub fn show_file_markdown_rendered(&self) -> bool {
         self.file_has_open_file() && self.file_is_markdown() && self.file_markdown_rendered
     }
-    pub(crate) fn show_file_plain_lines(&self) -> bool {
+
+    #[must_use]
+    pub fn show_file_plain_lines(&self) -> bool {
         self.file_has_open_file() && !(self.file_is_markdown() && self.file_markdown_rendered)
     }
-    pub(crate) fn file_markdown_toggle_label(&self) -> &'static str {
+
+    #[must_use]
+    pub fn file_markdown_toggle_label(&self) -> &'static str {
         if self.file_markdown_rendered {
             "Plain"
         } else {
             "Rendered"
         }
     }
-    pub(crate) fn file_markdown_blocks(&self) -> Blocks {
+
+    #[must_use]
+    pub fn file_markdown_blocks(&self) -> Blocks {
         self.drawer_cache.file_markdown_blocks.clone()
     }
+
     /// Recomputes cached Files-tab syntax-highlighted lines and Markdown blocks whenever the open file or theme changes.
-    pub(crate) fn refresh_file_view_cache(&mut self) {
-        let lang = self.file_open_path.as_deref().map_or(syntax::Language::Plain, syntax::Language::from_path);
+    pub fn refresh_file_view_cache(&mut self) {
+        let lang = self.file_open.as_deref().map_or(syntax::Language::Plain, syntax::Language::from_path);
         self.drawer_cache.file_line_items = self
             .file_open_lines
             .iter()
@@ -61,9 +74,10 @@ impl Desk {
             Blocks::default()
         };
     }
+
     /// Recomputes cached Review-tab summary Markdown blocks and collapsible diff rows whenever the active patch,
     /// collapsed file set, or stage hub snapshot changes.
-    pub(crate) fn refresh_review_view_cache(&mut self) {
+    pub fn refresh_review_view_cache(&mut self) {
         let md = self.open_review_patch().map_or_else(Str::empty, review::build_review_markdown_summary);
         self.drawer_cache.review_markdown_blocks = if md.is_empty() {
             Blocks::default()
@@ -74,26 +88,37 @@ impl Desk {
             .open_review_patch()
             .map_or_else(Vec::new, |patch| review::build_collapsible_diff_rows(patch, &self.collapsed_review_files));
     }
-    pub(crate) fn is_drawer_queue(&self) -> bool {
+
+    #[must_use]
+    pub fn is_drawer_queue(&self) -> bool {
         self.drawer_tab == DrawerTab::Queue
     }
-    pub(crate) fn is_drawer_files(&self) -> bool {
+
+    #[must_use]
+    pub fn is_drawer_files(&self) -> bool {
         self.drawer_tab == DrawerTab::Files
     }
+
     #[must_use]
     pub fn is_queue_filter_all(&self) -> bool {
         self.queue_filter == QueueFilter::All || self.is_on_void()
     }
+
     #[must_use]
     pub fn is_queue_filter_current(&self) -> bool {
         !self.is_on_void() && self.queue_filter == QueueFilter::CurrentProject
     }
-    pub(crate) fn queue_current_project_label(&self) -> String {
+
+    #[must_use]
+    pub fn queue_current_project_label(&self) -> String {
         format!("{} only", self.active_stage_title())
     }
-    pub(crate) fn show_queue_stage_pills(&self) -> bool {
+
+    #[must_use]
+    pub fn show_queue_stage_pills(&self) -> bool {
         self.is_queue_filter_all()
     }
+
     fn filtered_workers(&self) -> Vec<&WorkerJob> {
         let active = self.active_stage_id();
         self.stage_hub
@@ -102,6 +127,7 @@ impl Desk {
             .filter(|job| self.is_queue_filter_all() || active == Some(job.stage.as_str()))
             .collect()
     }
+
     fn filtered_patches(&self) -> Vec<&QueuedPatch> {
         let active = self.active_stage_id();
         self.stage_hub
@@ -110,64 +136,91 @@ impl Desk {
             .filter(|patch| self.is_queue_filter_all() || active == Some(patch.stage.as_str()))
             .collect()
     }
-    pub(crate) fn queue_filter_meta_text(&self) -> String {
+
+    #[must_use]
+    pub fn queue_filter_meta_text(&self) -> String {
         format!("{} active · {} ready", self.filtered_workers().len(), self.filtered_patches().len())
     }
-    pub(crate) fn has_filtered_workers(&self) -> bool {
+
+    #[must_use]
+    pub fn has_filtered_workers(&self) -> bool {
         !self.filtered_workers().is_empty()
     }
-    pub(crate) fn has_filtered_patches(&self) -> bool {
+
+    #[must_use]
+    pub fn has_filtered_patches(&self) -> bool {
         !self.filtered_patches().is_empty()
     }
+
     #[must_use]
     pub fn workers_section_expanded(&self) -> bool {
         self.workers_section_open && self.has_filtered_workers()
     }
-    pub(crate) fn workers_fold_chevron(&self) -> SvgSource {
+
+    #[must_use]
+    pub fn workers_fold_chevron(&self) -> SvgSource {
         self.fold_chevron(self.workers_section_expanded())
     }
-    pub(crate) fn patches_fold_chevron(&self) -> SvgSource {
+
+    #[must_use]
+    pub fn patches_fold_chevron(&self) -> SvgSource {
         self.fold_chevron(self.patches_section_expanded())
     }
-    pub(crate) fn patches_section_expanded(&self) -> bool {
+
+    #[must_use]
+    pub fn patches_section_expanded(&self) -> bool {
         self.patches_section_open && self.has_filtered_patches()
     }
-    pub(crate) fn queue_workers_hover_bg(&self) -> Colour {
+
+    #[must_use]
+    pub fn queue_workers_hover_bg(&self) -> Colour {
         if self.has_filtered_workers() {
             self.sidebar_hover_bg()
         } else {
             Colour::CLEAR
         }
     }
-    pub(crate) fn queue_workers_press_bg(&self) -> Colour {
+
+    #[must_use]
+    pub fn queue_workers_press_bg(&self) -> Colour {
         if self.has_filtered_workers() {
             self.sidebar_press_bg()
         } else {
             Colour::CLEAR
         }
     }
-    pub(crate) fn queue_patches_hover_bg(&self) -> Colour {
+
+    #[must_use]
+    pub fn queue_patches_hover_bg(&self) -> Colour {
         if self.has_filtered_patches() {
             self.sidebar_hover_bg()
         } else {
             Colour::CLEAR
         }
     }
-    pub(crate) fn queue_patches_press_bg(&self) -> Colour {
+
+    #[must_use]
+    pub fn queue_patches_press_bg(&self) -> Colour {
         if self.has_filtered_patches() {
             self.sidebar_press_bg()
         } else {
             Colour::CLEAR
         }
     }
-    pub(crate) fn file_has_open_file(&self) -> bool {
-        self.file_open_path.is_some()
+
+    #[must_use]
+    pub fn file_has_open_file(&self) -> bool {
+        self.file_open.is_open()
     }
-    pub(crate) fn file_can_go_up(&self) -> bool {
-        self.file_dir_stack.len() > 1 && self.file_open_path.is_none()
+
+    #[must_use]
+    pub fn file_can_go_up(&self) -> bool {
+        self.file_dir_stack.len() > 1 && self.file_open.is_closed()
     }
-    pub(crate) fn file_breadcrumb_label(&self) -> String {
-        if let Some(open) = &self.file_open_path {
+
+    #[must_use]
+    pub fn file_breadcrumb_label(&self) -> String {
+        if let OpenFile::Open(open) = &self.file_open {
             return String::from(open.as_str());
         }
         if self.file_dir_stack.is_empty() {
@@ -183,48 +236,72 @@ impl Desk {
         }
         parts.join(" / ")
     }
-    pub(crate) fn file_status_label(&self) -> String {
+
+    #[must_use]
+    pub fn file_status_label(&self) -> String {
         String::from(self.file_status.as_str())
     }
-    pub(crate) fn file_entries_view(&self) -> Vec<FileEntry> {
+
+    #[must_use]
+    pub fn file_entries_view(&self) -> Vec<FileEntry> {
         self.file_entries.clone()
     }
-    pub(crate) fn file_line_items(&self) -> Vec<FileLineItem> {
+
+    #[must_use]
+    pub fn file_line_items(&self) -> Vec<FileLineItem> {
         self.drawer_cache.file_line_items.clone()
     }
-    pub(crate) fn open_review_patch(&self) -> Option<&QueuedPatch> {
-        let patch_id = self.open_review_patch_id?;
+
+    #[must_use]
+    pub fn open_review_patch(&self) -> Option<&QueuedPatch> {
+        let patch_id = self.open_review.patch_id()?;
         self.stage_hub.patches.iter().find(|patch| patch.id == patch_id)
     }
-    pub(crate) fn has_open_review_tab(&self) -> bool {
+
+    #[must_use]
+    pub fn has_open_review_tab(&self) -> bool {
         self.open_review_patch().is_some()
     }
-    pub(crate) fn is_review_lens_active(&self) -> bool {
-        matches!(self.active_lens, StageLens::Review { patch_id, .. } if self.open_review_patch_id == Some(patch_id))
+
+    #[must_use]
+    pub fn is_review_lens_active(&self) -> bool {
+        matches!(self.active_lens, StageLens::Review { patch_id, .. } if self.open_review.is_patch(patch_id))
     }
-    pub(crate) fn is_review_diff_mode(&self) -> bool {
-        matches!(self.active_lens, StageLens::Review { patch_id, live_preview: false } if self.open_review_patch_id == Some(patch_id))
+
+    #[must_use]
+    pub fn is_review_diff_mode(&self) -> bool {
+        matches!(self.active_lens, StageLens::Review { patch_id, live_preview: false } if self.open_review.is_patch(patch_id))
     }
-    pub(crate) fn is_review_live_mode(&self) -> bool {
-        matches!(self.active_lens, StageLens::Review { patch_id, live_preview: true } if self.open_review_patch_id == Some(patch_id))
+
+    #[must_use]
+    pub fn is_review_live_mode(&self) -> bool {
+        matches!(self.active_lens, StageLens::Review { patch_id, live_preview: true } if self.open_review.is_patch(patch_id))
     }
-    pub(crate) fn show_review_diff_surface(&self) -> bool {
+
+    #[must_use]
+    pub fn show_review_diff_surface(&self) -> bool {
         self.is_review_diff_mode()
     }
-    pub(crate) fn review_tab_label(&self) -> String {
+
+    #[must_use]
+    pub fn review_tab_label(&self) -> String {
         let Some(patch) = self.open_review_patch() else {
             return String::new();
         };
         format!("Review: {}", clamp_chip_label(patch.title.as_str(), 22))
     }
-    pub(crate) fn review_merge_action_label(&self) -> &'static str {
+
+    #[must_use]
+    pub fn review_merge_action_label(&self) -> &'static str {
         if self.review_patch_clean() {
             "Merge"
         } else {
             "Resolve Overlaps"
         }
     }
-    pub(crate) fn review_branch_and_files(&self) -> String {
+
+    #[must_use]
+    pub fn review_branch_and_files(&self) -> String {
         let Some(patch) = self.open_review_patch() else {
             return String::new();
         };
@@ -234,49 +311,69 @@ impl Desk {
             format!("{} · {}", patch.branch.as_str(), patch.files_touched.as_str())
         }
     }
-    pub(crate) fn review_patch_title(&self) -> String {
+
+    pub fn review_patch_title(&self) -> String {
         self.open_review_patch().map_or_else(String::new, |patch| String::from(patch.title.as_str()))
     }
-    pub(crate) fn review_patch_clean(&self) -> bool {
+
+    #[must_use]
+    pub fn review_patch_clean(&self) -> bool {
         self.open_review_patch().is_some_and(|patch| patch.merge_status == MergeStatus::Clean)
     }
-    pub(crate) fn review_patch_files(&self) -> String {
+
+    pub fn review_patch_files(&self) -> String {
         self.open_review_patch().map_or_else(String::new, |patch| String::from(patch.files_touched.as_str()))
     }
 
-    pub(crate) fn show_preview_banner(&self) -> bool {
+    #[must_use]
+    pub fn show_preview_banner(&self) -> bool {
         !self.is_on_void() && self.has_previewing_patch()
     }
-    pub(crate) fn show_queue_dot(&self) -> bool {
+
+    #[must_use]
+    pub fn show_queue_dot(&self) -> bool {
         self.has_active_workers() || self.has_ready_patches()
     }
-    pub(crate) fn has_ready_patches(&self) -> bool {
+
+    #[must_use]
+    pub fn has_ready_patches(&self) -> bool {
         !self.stage_hub.patches.is_empty()
     }
-    pub(crate) fn has_active_workers(&self) -> bool {
+
+    #[must_use]
+    pub fn has_active_workers(&self) -> bool {
         !self.stage_hub.workers.is_empty()
     }
+
     #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
-    pub(crate) fn drawer_panel_icon(&self) -> SvgSource {
+    #[must_use]
+    pub fn drawer_panel_icon(&self) -> SvgSource {
         marks::drawer_panel()
     }
+
     #[must_use]
     pub fn show_queue_count_badge(&self) -> bool {
         !self.stage_hub.workers.is_empty() || !self.stage_hub.patches.is_empty()
     }
+
     #[must_use]
     pub fn queue_count_badge_text(&self) -> Str {
         let total = self.stage_hub.workers.len() + self.stage_hub.patches.len();
         text!("{total}")
     }
-    pub(crate) fn review_markdown_blocks(&self) -> Blocks {
+
+    #[must_use]
+    pub fn review_markdown_blocks(&self) -> Blocks {
         self.drawer_cache.review_markdown_blocks.clone()
     }
+
     #[must_use]
     pub fn review_collapsible_rows(&self) -> Vec<review::ReviewDiffRow> {
         self.drawer_cache.review_collapsible_rows.clone()
     }
-    pub(crate) fn review_merge_badge_colour(&self) -> Colour {
+
+    #[must_use]
+    pub fn review_merge_badge_colour(&self) -> Colour {
         let p = styles::chrome(self.theme);
         if self.review_patch_clean() {
             p.dot_ready
@@ -284,30 +381,42 @@ impl Desk {
             p.dot_working
         }
     }
-    pub(crate) fn review_merge_badge_label(&self) -> Str {
+
+    #[must_use]
+    pub fn review_merge_badge_label(&self) -> Str {
         if self.review_patch_clean() {
             Str::from_static("Clean")
         } else {
             Str::from_static("Overlaps")
         }
     }
-    pub(crate) fn previewing_patch(&self) -> Option<&QueuedPatch> {
+
+    #[must_use]
+    pub fn previewing_patch(&self) -> Option<&QueuedPatch> {
         self.stage_hub.patches.iter().find(|patch| patch.previewing)
     }
+
     #[must_use]
     pub fn has_previewing_patch(&self) -> bool {
         self.previewing_patch().is_some()
     }
-    pub(crate) fn preview_banner_text(&self) -> String {
+
+    pub fn preview_banner_text(&self) -> String {
         self.previewing_patch().map_or_else(String::new, |patch| format!("PREVIEWING · {}", patch.title.as_str()))
     }
-    pub(crate) fn worker_section_title(&self) -> String {
+
+    #[must_use]
+    pub fn worker_section_title(&self) -> String {
         format!("Workers ({})", self.filtered_workers().len())
     }
-    pub(crate) fn patch_section_title(&self) -> String {
+
+    #[must_use]
+    pub fn patch_section_title(&self) -> String {
         format!("Ready to Review ({})", self.filtered_patches().len())
     }
-    pub(crate) fn worker_items(&self) -> Vec<WorkerItem> {
+
+    #[must_use]
+    pub fn worker_items(&self) -> Vec<WorkerItem> {
         self.filtered_workers()
             .into_iter()
             .map(|job: &WorkerJob| {
@@ -337,17 +446,19 @@ impl Desk {
                     stream_preview,
                     has_stream_preview,
                     elapsed_label: text!("{}s", job.elapsed_seconds),
-                    expanded: self.expanded_worker_id == Some(job.id),
+                    expanded: self.expanded_worker.is_expanded(job.id),
                 }
             })
             .collect()
     }
-    pub(crate) fn patch_items(&self) -> Vec<PatchItem> {
+
+    #[must_use]
+    pub fn patch_items(&self) -> Vec<PatchItem> {
         self.filtered_patches()
             .into_iter()
             .map(|patch: &QueuedPatch| {
                 let clean = patch.merge_status == MergeStatus::Clean;
-                let reviewing = self.open_review_patch_id == Some(patch.id);
+                let reviewing = self.open_review.is_patch(patch.id);
                 let (mut added, mut removed) = (0_u32, 0_u32);
                 for line in &patch.diff_lines {
                     match classify_diff_line(line.as_str()) {

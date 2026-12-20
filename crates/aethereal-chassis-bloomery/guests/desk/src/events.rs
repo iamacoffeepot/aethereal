@@ -1,6 +1,7 @@
 //! Declarative UI event handlers bound by `#[aethereal_ui::events]` for [`Desk`].
 
 use crate::Desk;
+use crate::desk_state::{OpenReview, PenPreview};
 use crate::items::{
     CHIP_PAYLOAD_MASK, DrawerTab, EffortLevel, PIN_CHIP_TAG, QueueFilter, QueuedMessage, REC_CHIP_TAG, RailSide,
     RecordedSequence, RecordingSession, SCRATCHPAD_SUBTAB_SENTINEL, STROKE_CHIP_TAG, StageLens, stage_display_name,
@@ -20,7 +21,7 @@ use core::mem;
 
 #[aethereal_ui::events]
 impl Desk {
-    pub(crate) fn toggle_play_direct(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn toggle_play_direct(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.state.visibility() == Visibility::Open {
             self.enter_play_mode(turn)
         } else {
@@ -28,31 +29,29 @@ impl Desk {
         }
     }
 
-    pub(crate) fn toggle_stage_paused(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn toggle_stage_paused(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.stage_hub.active_stage.is_none() {
             return Ok(());
         }
-        self.pending_step_frames = 0;
-        self.pending_step_stage = None;
+        self.step_pending.clear();
         let next = !self.active_stage_paused();
         self.set_stage_paused(next, turn)
     }
 
-    pub(crate) fn step_stage_once(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.pending_step_frames = 0;
-        self.pending_step_stage = None;
+    pub fn step_stage_once(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.step_pending.clear();
         self.step_stage_frames(1, turn)
     }
 
-    pub(crate) fn step_stage_five(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn step_stage_five(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.enqueue_animated_step(5, turn)
     }
 
-    pub(crate) fn step_stage_thirty(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn step_stage_thirty(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.enqueue_animated_step(30, turn)
     }
 
-    pub(crate) fn toggle_step_recording(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn toggle_step_recording(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if !self.is_on_playable_stage() {
             return Ok(());
         }
@@ -73,7 +72,7 @@ impl Desk {
         Ok(())
     }
 
-    pub(crate) fn toggle_projects_sidebar(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn toggle_projects_sidebar(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.close_popovers();
         if self.state.visibility() == Visibility::Minimized {
             self.restore();
@@ -81,20 +80,18 @@ impl Desk {
         } else {
             self.projects_sidebar_open = !self.projects_sidebar_open;
         }
-        if self.projects_sidebar_open
-            && let Some(active_id) = self.stage_hub.active_stage.clone()
-        {
-            self.ensure_project_expanded(&active_id);
+        if self.projects_sidebar_open {
+            if let Some(active_id) = self.stage_hub.active_stage.clone() {
+                self.ensure_project_expanded(&active_id);
+            }
         }
         self.sync_stage_rect(turn)?;
         self.settle_focus();
         Ok(())
     }
 
-    pub(crate) fn toggle_project_expanded(&mut self, index: u64) {
-        let Some((stage_id, _, _)) =
-            self.all_project_entries().into_iter().nth(usize::try_from(index).unwrap_or(usize::MAX))
-        else {
+    pub fn toggle_project_expanded(&mut self, index: u64) {
+        let Some(stage_id) = self.project_entry_id(index) else {
             return;
         };
         if let Some(pos) = self.expanded_projects.iter().position(|item| item == &stage_id) {
@@ -104,7 +101,7 @@ impl Desk {
         }
     }
 
-    pub(crate) fn toggle_archived_section(&mut self) {
+    pub fn toggle_archived_section(&mut self) {
         if self.has_archived_projects() {
             self.archived_section_open = !self.archived_section_open;
         } else {
@@ -112,7 +109,7 @@ impl Desk {
         }
     }
 
-    pub(crate) fn archive_project(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
+    pub fn archive_project(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
         let entries = self.all_project_entries();
         let Some((stage_id, _, _)) = entries.get(usize::try_from(index).unwrap_or(usize::MAX)).cloned() else {
             return Ok(());
@@ -127,10 +124,8 @@ impl Desk {
         Ok(())
     }
 
-    pub(crate) fn restore_archived_project(&mut self, index: u64) {
-        let Some((stage_id, _, _)) =
-            self.all_project_entries().into_iter().nth(usize::try_from(index).unwrap_or(usize::MAX))
-        else {
+    pub fn restore_archived_project(&mut self, index: u64) {
+        let Some(stage_id) = self.project_entry_id(index) else {
             return;
         };
         self.archived_stages.retain(|archived| archived != &stage_id);
@@ -140,12 +135,10 @@ impl Desk {
         }
     }
 
-    pub(crate) fn select_project_subtab(&mut self, turn: &mut Turn<'_, Self>, key: u64) -> Result<(), Fault> {
+    pub fn select_project_subtab(&mut self, turn: &mut Turn<'_, Self>, key: u64) -> Result<(), Fault> {
         let stage_index = key >> 32;
         let patch_id = key & 0xffff_ffff;
-        let Some((stage_id, _, _)) =
-            self.all_project_entries().into_iter().nth(usize::try_from(stage_index).unwrap_or(usize::MAX))
-        else {
+        let Some(stage_id) = self.project_entry_id(stage_index) else {
             return Ok(());
         };
         if patch_id == 0 {
@@ -163,7 +156,7 @@ impl Desk {
             return Ok(());
         }
         self.select_stage(Some(stage_id), turn)?;
-        self.open_review_patch_id = Some(patch_id);
+        self.open_review = OpenReview::Patch(patch_id);
         self.set_active_lens(StageLens::Review { patch_id, live_preview: false }, turn)?;
         self.refresh_review_view_cache();
         self.sync_stage_rect(turn)?;
@@ -171,7 +164,7 @@ impl Desk {
         Ok(())
     }
 
-    pub(crate) fn toggle_prefs_menu(&mut self) {
+    pub fn toggle_prefs_menu(&mut self) {
         if self.prefs_menu_open {
             self.close_popovers();
             self.settle_focus();
@@ -179,59 +172,59 @@ impl Desk {
             self.effort_menu_open = false;
             self.prefs_menu_open = true;
             self.tool = ToolMode::None;
-            self.preview = None;
+            self.pen_preview.clear();
             let _ = self.ui.clear_focus();
         }
     }
 
-    pub(crate) fn dismiss_popovers(&mut self) {
+    pub fn dismiss_popovers(&mut self) {
         self.close_popovers();
         self.settle_focus();
     }
 
-    pub(crate) fn set_theme_sumi(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn set_theme_sumi(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.theme = WorkbenchTheme::Sumi;
         self.refresh_file_view_cache();
         self.sync_theme_to_stage_bus(turn)
     }
 
-    pub(crate) fn set_theme_obsidian(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn set_theme_obsidian(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.theme = WorkbenchTheme::Obsidian;
         self.refresh_file_view_cache();
         self.sync_theme_to_stage_bus(turn)
     }
 
-    pub(crate) fn set_theme_kuro(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn set_theme_kuro(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.theme = WorkbenchTheme::Kuro;
         self.refresh_file_view_cache();
         self.sync_theme_to_stage_bus(turn)
     }
 
-    pub(crate) fn set_theme_washi(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn set_theme_washi(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.theme = WorkbenchTheme::Washi;
         self.refresh_file_view_cache();
         self.sync_theme_to_stage_bus(turn)
     }
 
-    pub(crate) fn set_ui_scale_percent(&mut self, percent: u16, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn set_ui_scale_percent(&mut self, percent: u16, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.ui_scale_percent = percent.clamp(85, 160);
         self.ui.set_ui_scale(f32::from(self.ui_scale_percent) / 100.0);
         self.sync_stage_rect(turn)
     }
 
-    pub(crate) fn set_ui_scale_100(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn set_ui_scale_100(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.set_ui_scale_percent(100, turn)
     }
 
-    pub(crate) fn set_ui_scale_115(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn set_ui_scale_115(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.set_ui_scale_percent(115, turn)
     }
 
-    pub(crate) fn set_ui_scale_130(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn set_ui_scale_130(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.set_ui_scale_percent(130, turn)
     }
 
-    pub(crate) fn toggle_review_file_section(&mut self, file_index: usize) {
+    pub fn toggle_review_file_section(&mut self, file_index: usize) {
         let Some(patch) = self.open_review_patch() else {
             return;
         };
@@ -247,24 +240,24 @@ impl Desk {
         self.refresh_review_view_cache();
     }
 
-    pub(crate) fn set_dock_left(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn set_dock_left(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.rail_side = RailSide::Left;
         self.sync_stage_rect(turn)
     }
 
-    pub(crate) fn set_dock_right(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn set_dock_right(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.rail_side = RailSide::Right;
         self.sync_stage_rect(turn)
     }
 
-    pub(crate) fn toggle_effort_menu(&mut self) {
+    pub fn toggle_effort_menu(&mut self) {
         let next = !self.effort_menu_open;
         self.close_popovers();
         self.effort_menu_open = next;
         self.settle_focus();
     }
 
-    pub(crate) fn set_effort_high(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn set_effort_high(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.effort = EffortLevel::High;
         self.effort_menu_open = false;
         self.push_effort_level(turn)?;
@@ -272,7 +265,7 @@ impl Desk {
         Ok(())
     }
 
-    pub(crate) fn set_effort_med(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn set_effort_med(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.effort = EffortLevel::Med;
         self.effort_menu_open = false;
         self.push_effort_level(turn)?;
@@ -280,7 +273,7 @@ impl Desk {
         Ok(())
     }
 
-    pub(crate) fn set_effort_low(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn set_effort_low(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.effort = EffortLevel::Low;
         self.effort_menu_open = false;
         self.push_effort_level(turn)?;
@@ -288,49 +281,47 @@ impl Desk {
         Ok(())
     }
 
-    pub(crate) fn toggle_file_markdown_mode(&mut self) {
+    pub fn toggle_file_markdown_mode(&mut self) {
         self.file_markdown_rendered = !self.file_markdown_rendered;
     }
 
-    pub(crate) fn switch_to_void(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn switch_to_void(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.select_stage(None, turn)
     }
 
-    pub(crate) fn select_stage_by_index(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
-        let Some((stage_id, _, _)) =
-            self.all_project_entries().into_iter().nth(usize::try_from(index).unwrap_or(usize::MAX))
-        else {
+    pub fn select_stage_by_index(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
+        let Some(stage_id) = self.project_entry_id(index) else {
             return Ok(());
         };
         self.select_stage(Some(stage_id), turn)
     }
 
-    pub(crate) fn create_blank_stage(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn create_blank_stage(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.close_popovers();
         self.set_active_lens(StageLens::Game, turn)?;
-        self.open_review_patch_id = None;
+        let _ = self.open_review.close();
         self.refresh_review_view_cache();
         Self::send_stage_command(&StageBusCommand::CreateBlankStage { title: Str::empty() }, turn)?;
         self.settle_focus();
         Ok(())
     }
 
-    pub(crate) fn select_game_lens(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn select_game_lens(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.set_active_lens(StageLens::Game, turn)?;
         self.sync_stage_rect(turn)?;
         self.settle_focus();
         Ok(())
     }
 
-    pub(crate) fn select_scratchpad_lens(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn select_scratchpad_lens(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.set_active_lens(StageLens::Scratchpad, turn)?;
         self.sync_stage_rect(turn)?;
         self.settle_focus();
         Ok(())
     }
 
-    pub(crate) fn select_review_lens(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some(patch_id) = self.open_review_patch_id else {
+    pub fn select_review_lens(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(patch_id) = self.open_review.patch_id() else {
             return Ok(());
         };
         let live_preview = matches!(self.active_lens, StageLens::Review { patch_id: current, live_preview: true } if current == patch_id);
@@ -340,14 +331,14 @@ impl Desk {
         Ok(())
     }
 
-    pub(crate) fn open_patch_review(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
+    pub fn open_patch_review(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
         let Some(patch) = self.stage_hub.patches.iter().find(|item| item.id == id).cloned() else {
             return Ok(());
         };
         if self.active_stage_id() != Some(patch.stage.as_str()) {
             self.select_stage(Some(patch.stage), turn)?;
         }
-        self.open_review_patch_id = Some(id);
+        self.open_review = OpenReview::Patch(id);
         self.refresh_review_view_cache();
         self.set_active_lens(StageLens::Review { patch_id: id, live_preview: false }, turn)?;
         self.sync_stage_rect(turn)?;
@@ -355,8 +346,8 @@ impl Desk {
         Ok(())
     }
 
-    pub(crate) fn set_review_mode_diff(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some(patch_id) = self.open_review_patch_id else {
+    pub fn set_review_mode_diff(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(patch_id) = self.open_review.patch_id() else {
             return Ok(());
         };
         if self.stage_hub.patches.iter().any(|item| item.id == patch_id && item.previewing) {
@@ -366,8 +357,8 @@ impl Desk {
         self.sync_stage_rect(turn)
     }
 
-    pub(crate) fn set_review_mode_live(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some(patch_id) = self.open_review_patch_id else {
+    pub fn set_review_mode_live(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(patch_id) = self.open_review.patch_id() else {
             return Ok(());
         };
         if let Some(patch) = self.stage_hub.patches.iter().find(|item| item.id == patch_id) {
@@ -380,38 +371,38 @@ impl Desk {
         Ok(())
     }
 
-    pub(crate) fn select_drawer_queue(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn select_drawer_queue(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.drawer_tab = DrawerTab::Queue;
         self.sync_stage_rect(turn)
     }
 
-    pub(crate) fn set_queue_filter_all(&mut self) {
+    pub fn set_queue_filter_all(&mut self) {
         self.queue_filter = QueueFilter::All;
     }
 
-    pub(crate) fn set_queue_filter_current(&mut self) {
+    pub fn set_queue_filter_current(&mut self) {
         if !self.is_on_void() {
             self.queue_filter = QueueFilter::CurrentProject;
         }
     }
 
-    pub(crate) fn toggle_workers_section(&mut self) {
+    pub fn toggle_workers_section(&mut self) {
         if self.has_filtered_workers() {
             self.workers_section_open = !self.workers_section_open;
         }
     }
 
-    pub(crate) fn toggle_patches_section(&mut self) {
+    pub fn toggle_patches_section(&mut self) {
         if self.has_filtered_patches() {
             self.patches_section_open = !self.patches_section_open;
         }
     }
 
-    pub(crate) fn pin_review_line(&mut self, row_id: u64) {
+    pub fn pin_review_line(&mut self, row_id: u64) {
         self.pin_review_diff_row(row_id);
     }
 
-    pub(crate) fn select_drawer_files(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn select_drawer_files(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.drawer_tab = DrawerTab::Files;
         if self.file_dir_stack.is_empty() {
             self.request_file_browser_root(turn)?;
@@ -419,11 +410,11 @@ impl Desk {
         self.sync_stage_rect(turn)
     }
 
-    pub(crate) fn file_browser_refresh(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn file_browser_refresh(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.request_file_browser_root(turn)
     }
 
-    pub(crate) fn file_browser_up(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn file_browser_up(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.file_dir_stack.len() <= 1 {
             return Ok(());
         }
@@ -434,14 +425,14 @@ impl Desk {
         Ok(())
     }
 
-    pub(crate) fn file_browser_back(&mut self) {
-        self.file_open_path = None;
+    pub fn file_browser_back(&mut self) {
+        self.file_open.close();
         self.file_open_lines.clear();
         self.refresh_file_view_cache();
         self.file_status = text!("{} items", self.file_entries.len());
     }
 
-    pub(crate) fn file_browser_open(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
+    pub fn file_browser_open(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
         let Some(entry) = self.file_entries.iter().find(|item| item.index == index).cloned() else {
             return Ok(());
         };
@@ -469,8 +460,8 @@ impl Desk {
         Ok(())
     }
 
-    pub(crate) fn close_patch_review(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if let Some(patch_id) = self.open_review_patch_id.take() {
+    pub fn close_patch_review(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if let Some(patch_id) = self.open_review.close() {
             self.refresh_review_view_cache();
             if self.stage_hub.patches.iter().any(|item| item.id == patch_id && item.previewing) {
                 Self::send_stage_command(&StageBusCommand::TogglePreviewPatch(patch_id), turn)?;
@@ -482,8 +473,8 @@ impl Desk {
         self.sync_stage_rect(turn)
     }
 
-    pub(crate) fn merge_open_review_patch(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some(patch_id) = self.open_review_patch_id else {
+    pub fn merge_open_review_patch(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(patch_id) = self.open_review.patch_id() else {
             return Ok(());
         };
         if self.review_patch_clean() {
@@ -493,14 +484,14 @@ impl Desk {
         Ok(())
     }
 
-    pub(crate) fn discard_open_review_patch(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some(patch_id) = self.open_review_patch_id else {
+    pub fn discard_open_review_patch(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(patch_id) = self.open_review.patch_id() else {
             return Ok(());
         };
         self.discard_patch(turn, patch_id)
     }
 
-    pub(crate) fn send_queued_message_now(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
+    pub fn send_queued_message_now(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
         let Some(pos) = self.queued_messages.iter().position(|item| item.id == id) else {
             return Ok(());
         };
@@ -513,28 +504,28 @@ impl Desk {
         Ok(())
     }
 
-    pub(crate) fn remove_queued_message(&mut self, id: u64) {
+    pub fn remove_queued_message(&mut self, id: u64) {
         self.queued_messages.retain(|item| item.id != id);
         self.focus_line();
     }
 
-    pub(crate) fn remove_attachment_chip(&mut self, encoded_id: u64) {
+    pub fn remove_attachment_chip(&mut self, encoded_id: u64) {
         let tag = encoded_id & !CHIP_PAYLOAD_MASK;
         let payload = encoded_id & CHIP_PAYLOAD_MASK;
         if tag == PIN_CHIP_TAG {
-            if let Ok(pin_id) = u32::try_from(payload)
-                && let Some(pos) = self.pins.iter().position(|held| held.pin.id == pin_id)
-            {
-                let removed = self.pins.remove(pos);
-                let cleaned = strip_token_from_draft(self.state.draft(), removed.pin.label.as_str());
-                self.state.type_line(cleaned);
-                self.sync_draft_doc();
+            if let Ok(pin_id) = u32::try_from(payload) {
+                if let Some(pos) = self.pins.iter().position(|held| held.pin.id == pin_id) {
+                    let removed = self.pins.remove(pos);
+                    let cleaned = strip_token_from_draft(self.state.draft(), removed.pin.label.as_str());
+                    self.state.type_line(cleaned);
+                    self.sync_draft_doc();
+                }
             }
         } else if tag == STROKE_CHIP_TAG {
-            if let Ok(index) = usize::try_from(payload)
-                && index < self.strokes.len()
-            {
-                let _ = self.strokes.remove(index);
+            if let Ok(index) = usize::try_from(payload) {
+                if index < self.strokes.len() {
+                    let _ = self.strokes.remove(index);
+                }
             }
         } else if tag == REC_CHIP_TAG {
             self.recordings.retain(|seq| (seq.id & CHIP_PAYLOAD_MASK) != payload);
@@ -542,7 +533,7 @@ impl Desk {
         self.settle_focus();
     }
 
-    pub(crate) fn toggle_queue_drawer(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn toggle_queue_drawer(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.close_popovers();
         if self.state.visibility() == Visibility::Minimized {
             self.queue_open = true;
@@ -552,17 +543,13 @@ impl Desk {
         self.sync_stage_rect(turn)
     }
 
-    pub(crate) fn toggle_worker_expand(&mut self, id: u64) {
-        self.expanded_worker_id = if self.expanded_worker_id == Some(id) {
-            None
-        } else {
-            Some(id)
-        };
+    pub fn toggle_worker_expand(&mut self, id: u64) {
+        self.expanded_worker.toggle(id);
     }
 
-    pub(crate) fn cancel_worker(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
-        if self.expanded_worker_id == Some(id) {
-            self.expanded_worker_id = None;
+    pub fn cancel_worker(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
+        if self.expanded_worker.is_expanded(id) {
+            self.expanded_worker.clear();
         }
         Self::send_stage_command(&StageBusCommand::CancelWorker(id), turn)
     }
@@ -582,9 +569,9 @@ impl Desk {
         self.focus_line();
     }
 
-    pub(crate) fn discard_patch(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
-        if self.open_review_patch_id == Some(id) {
-            self.open_review_patch_id = None;
+    pub fn discard_patch(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
+        if self.open_review.is_patch(id) {
+            let _ = self.open_review.close();
             if matches!(self.active_lens, StageLens::Review { .. }) {
                 self.active_lens = StageLens::Game;
             }
@@ -594,13 +581,13 @@ impl Desk {
         self.sync_stage_rect(turn)
     }
 
-    pub(crate) fn typed(&mut self, text: String) {
+    pub fn typed(&mut self, text: String) {
         self.state.type_line(text);
         self.release_unnamed_pins();
         self.sync_draft_doc();
     }
 
-    pub(crate) fn submitted(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn submitted(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.state.waits() {
             if !self.ready_to_send() {
                 self.stop_active_turn(turn)?;
@@ -655,15 +642,15 @@ impl Desk {
             self.chat_open = true;
             self.sent_attachments = attachments;
             self.tool = ToolMode::None;
-            self.preview = None;
+            self.pen_preview.clear();
             turn.subscribe::<Tick>();
-            self.submit_or_capture(user_id, requested, self.window, turn)?;
+            self.submit_or_capture(user_id, requested, self.window.id(), turn)?;
         }
 
         Ok(())
     }
 
-    pub(crate) fn settle_focus(&mut self) {
+    pub fn settle_focus(&mut self) {
         if self.tool.captures() || !self.markdown_raw || self.any_popover_open() {
             let _ = self.ui.clear_focus();
         } else {
@@ -671,8 +658,8 @@ impl Desk {
         }
     }
 
-    pub(crate) fn toggle_paint(&mut self) {
-        self.preview = None;
+    pub fn toggle_paint(&mut self) {
+        self.pen_preview.clear();
         self.tool = if self.tool.is_paint() {
             ToolMode::None
         } else {
@@ -681,8 +668,8 @@ impl Desk {
         self.settle_focus();
     }
 
-    pub(crate) fn select_pen(&mut self) {
-        self.preview = None;
+    pub fn select_pen(&mut self) {
+        self.pen_preview.clear();
         self.tool = if self.tool == ToolMode::Pen {
             ToolMode::None
         } else {
@@ -691,8 +678,8 @@ impl Desk {
         self.settle_focus();
     }
 
-    pub(crate) fn select_arrow(&mut self) {
-        self.preview = None;
+    pub fn select_arrow(&mut self) {
+        self.pen_preview.clear();
         self.tool = if self.tool == ToolMode::Arrow {
             ToolMode::None
         } else {
@@ -701,8 +688,8 @@ impl Desk {
         self.settle_focus();
     }
 
-    pub(crate) fn select_box(&mut self) {
-        self.preview = None;
+    pub fn select_box(&mut self) {
+        self.pen_preview.clear();
         self.tool = if self.tool == ToolMode::Box {
             ToolMode::None
         } else {
@@ -711,8 +698,8 @@ impl Desk {
         self.settle_focus();
     }
 
-    pub(crate) fn toggle_pick(&mut self) {
-        self.preview = None;
+    pub fn toggle_pick(&mut self) {
+        self.pen_preview.clear();
         self.tool = if self.tool == ToolMode::Pick {
             ToolMode::None
         } else {
@@ -721,8 +708,8 @@ impl Desk {
         self.settle_focus();
     }
 
-    pub(crate) fn toggle_inspect(&mut self) {
-        self.preview = None;
+    pub fn toggle_inspect(&mut self) {
+        self.pen_preview.clear();
         if self.tool == ToolMode::Inspect {
             self.tool = ToolMode::None;
             self.xray_leave();
@@ -732,61 +719,61 @@ impl Desk {
         self.settle_focus();
     }
 
-    pub(crate) fn toggle_markdown(&mut self) {
+    pub fn toggle_markdown(&mut self) {
         self.markdown_raw = !self.markdown_raw;
         self.sync_draft_doc();
         self.settle_focus();
     }
 
     #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
-    pub(crate) fn link_clicked(&mut self, _: String) {}
+    pub fn link_clicked(&mut self, _: String) {}
 
-    pub(crate) fn edit_markdown(&mut self) {
+    pub fn edit_markdown(&mut self) {
         self.markdown_raw = true;
         self.focus_line();
     }
 
-    pub(crate) fn pick_ink_0(&mut self) {
+    pub fn pick_ink_0(&mut self) {
         self.ink = 0;
         self.settle_focus();
     }
 
-    pub(crate) fn pick_ink_1(&mut self) {
+    pub fn pick_ink_1(&mut self) {
         self.ink = 1;
         self.settle_focus();
     }
 
-    pub(crate) fn pick_ink_2(&mut self) {
+    pub fn pick_ink_2(&mut self) {
         self.ink = 2;
         self.settle_focus();
     }
 
-    pub(crate) fn pick_ink_3(&mut self) {
+    pub fn pick_ink_3(&mut self) {
         self.ink = 3;
         self.settle_focus();
     }
 
-    pub(crate) fn undo_last_stroke(&mut self) {
+    pub fn undo_last_stroke(&mut self) {
         self.undo_stroke();
         self.settle_focus();
     }
 
-    pub(crate) fn clear_markup(&mut self) {
+    pub fn clear_markup(&mut self) {
         self.strokes.clear();
         self.undone_strokes.clear();
-        self.preview = None;
+        self.pen_preview.clear();
         self.pins.clear();
         self.recordings.clear();
         self.settle_focus();
     }
 
-    pub(crate) fn toggle_tools(&mut self, id: u64) {
+    pub fn toggle_tools(&mut self, id: u64) {
         self.thread.toggle_tools(id);
     }
 
     /// Handles pointer events raised by `MarkupCanvas`, `GripHandle`, and `InspectOverlay`.
     #[allow(clippy::needless_pass_by_value, reason = "aethereal_ui::events passes owned String payload")]
-    pub(crate) fn on_canvas(&mut self, turn: &mut Turn<'_, Self>, payload: String) -> Result<(), Fault> {
+    pub fn on_canvas(&mut self, turn: &mut Turn<'_, Self>, payload: String) -> Result<(), Fault> {
         if payload == "stage_click" {
             self.close_popovers();
             let _ = self.ui.clear_focus();
@@ -858,20 +845,20 @@ impl Desk {
                 }
             }
             "d" => {
-                self.preview = match self.tool {
-                    ToolMode::Pen => Some(Stroke::Pen { ink: self.ink, points: vec![pt] }),
-                    ToolMode::Arrow => Some(Stroke::Arrow { ink: self.ink, start: pt, end: pt }),
-                    ToolMode::Box => Some(Stroke::Box { ink: self.ink, start: pt, end: pt }),
-                    ToolMode::None | ToolMode::Pick | ToolMode::Inspect => None,
+                self.pen_preview = match self.tool {
+                    ToolMode::Pen => PenPreview::Drawing(Stroke::Pen { ink: self.ink, points: vec![pt] }),
+                    ToolMode::Arrow => PenPreview::Drawing(Stroke::Arrow { ink: self.ink, start: pt, end: pt }),
+                    ToolMode::Box => PenPreview::Drawing(Stroke::Box { ink: self.ink, start: pt, end: pt }),
+                    ToolMode::None | ToolMode::Pick | ToolMode::Inspect => PenPreview::Idle,
                 };
             }
-            "m" => match &mut self.preview {
-                Some(Stroke::Pen { points, .. }) => points.push(pt),
-                Some(Stroke::Arrow { end, .. } | Stroke::Box { end, .. }) => *end = pt,
-                None => {}
+            "m" => match &mut self.pen_preview {
+                PenPreview::Drawing(Stroke::Pen { points, .. }) => points.push(pt),
+                PenPreview::Drawing(Stroke::Arrow { end, .. } | Stroke::Box { end, .. }) => *end = pt,
+                PenPreview::Idle => {}
             },
             "u" => {
-                if let Some(mut done) = self.preview.take() {
+                if let Some(mut done) = self.pen_preview.finish() {
                     let stroke_kind = match &mut done {
                         Stroke::Pen { points, .. } => {
                             points.push(pt);
@@ -898,14 +885,19 @@ impl Desk {
         Ok(())
     }
 
-    pub(crate) fn minimize(&mut self) {
+    pub fn minimize(&mut self) {
         self.tool = ToolMode::None;
-        self.preview = None;
+        self.pen_preview.clear();
         self.state.minimize();
     }
 
-    pub(crate) fn restore(&mut self) {
+    pub fn restore(&mut self) {
         self.state.restore();
         self.focus_line();
+    }
+
+    fn project_entry_id(&self, index: u64) -> Option<Str> {
+        let idx = usize::try_from(index).unwrap_or(usize::MAX);
+        self.all_project_entries().into_iter().nth(idx).map(|(stage_id, _, _)| stage_id)
     }
 }

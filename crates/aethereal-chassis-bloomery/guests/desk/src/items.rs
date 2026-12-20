@@ -376,10 +376,10 @@ pub fn format_exact_utc(seconds: u64) -> Str {
 
 /// Short human-readable stage title for an id (`pong` -> `Pong`, `sandbox` -> `Particle Sandbox`).
 pub fn stage_display_name(stage_id: &str, stages: &[StageState]) -> String {
-    if let Some(found) = stages.iter().find(|item| item.id.as_str() == stage_id)
-        && !found.title.is_empty()
-    {
-        return String::from(found.title.as_str());
+    if let Some(found) = stages.iter().find(|item| item.id.as_str() == stage_id) {
+        if !found.title.is_empty() {
+            return String::from(found.title.as_str());
+        }
     }
     match stage_id {
         "pong" => String::from("Pong"),

@@ -65,7 +65,7 @@ pub const CHEVRON_SIDE: f32 = 12.0;
 pub const THINKING_DOT: Colour = Colour::opaque(0.54, 0.36, 0.44);
 
 /// Indent of a tool group or muted note row so it aligns with reply bubbles beside their stamps.
-pub(super) const ASIDE_INDENT_PIXELS: f32 = MINI_STAMP + 8.0;
+pub const ASIDE_INDENT_PIXELS: f32 = MINI_STAMP + 8.0;
 
 /// Opaque chrome palette choice for the Bloomery Studio workbench.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
@@ -196,7 +196,7 @@ pub struct ChromePalette {
 
 /// Converts 8-bit sRGB channel values (`0..=255`) into a linear-light opaque [`Colour`].
 #[must_use]
-pub(super) fn rgb(red: u8, green: u8, blue: u8) -> Colour {
+pub fn rgb(red: u8, green: u8, blue: u8) -> Colour {
     fn channel(value: u8) -> f32 {
         let srgb = f32::from(value) / 255.0;
         if srgb <= 0.04045 {
@@ -570,7 +570,7 @@ fn washi_chrome() -> ChromePalette {
 
 /// Colour of the 6px status dot for one background worker phase.
 #[must_use]
-pub(super) fn worker_phase_dot_colour(phase: WorkerPhase, theme: WorkbenchTheme) -> Colour {
+pub fn worker_phase_dot_colour(phase: WorkerPhase, theme: WorkbenchTheme) -> Colour {
     let palette = chrome(theme);
     match phase {
         WorkerPhase::Editing | WorkerPhase::Compiling | WorkerPhase::Verifying => palette.dot_working,
@@ -581,7 +581,7 @@ pub(super) fn worker_phase_dot_colour(phase: WorkerPhase, theme: WorkbenchTheme)
 
 /// Colour of one tool-call status indicator inside collapsible chat tool groups and worker step lists.
 #[must_use]
-pub(super) fn tool_status_colour(status: ToolStatus, theme: WorkbenchTheme) -> Colour {
+pub fn tool_status_colour(status: ToolStatus, theme: WorkbenchTheme) -> Colour {
     let palette = chrome(theme);
     match status {
         ToolStatus::Running => palette.dot_working,
@@ -592,7 +592,7 @@ pub(super) fn tool_status_colour(status: ToolStatus, theme: WorkbenchTheme) -> C
 
 /// Computes horizontal `justify_content` and vertical `align_items` on the full-viewport `Row` for Void placement.
 #[must_use]
-pub(super) const fn void_row_alignment(
+pub const fn void_row_alignment(
     placement: Placement,
     anchor: DockAnchor,
     void_has_chat: bool,

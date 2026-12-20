@@ -1067,7 +1067,7 @@ fn outward_rightward_queue_pane_and_code_review_diff_live_preview() -> Result<()
     let worker_trigger = worker_card.child(Segment::Place(0)).child(Segment::Place(0));
     click(&mut harness, &worker_trigger)?;
     run(&mut harness, 2);
-    assert_eq!(harness.state(desk)?.expanded_worker_id, Some(first_worker_id));
+    assert_eq!(harness.state(desk)?.expanded_worker_id(), Some(first_worker_id));
 
     // Click patch row -> opens Full-Stage Review Tab (`StageLens::Review { live_preview: false }`) while Queue stays calm.
     let patch_card = DeskNode::PatchesList.path().child(Segment::Item(ItemKey::new(first_patch_id)));

@@ -21,58 +21,85 @@ impl Desk {
     pub fn show_stage_lens_strip(&self) -> bool {
         !self.is_on_void()
     }
-    pub(crate) fn has_stage_well_overlay(&self) -> bool {
+
+    #[must_use]
+    pub fn has_stage_well_overlay(&self) -> bool {
         self.show_review_diff_surface()
     }
-    pub(crate) fn listen_stage_click(&self) -> bool {
+
+    #[must_use]
+    pub fn listen_stage_click(&self) -> bool {
         self.state.visibility() == Visibility::Open && !self.is_on_void() && !self.has_stage_well_overlay()
     }
-    pub(crate) fn stage_well_left_pixels(&self) -> f32 {
+
+    #[must_use]
+    pub fn stage_well_left_pixels(&self) -> f32 {
         let left_sidebar_w = self.projects_sidebar_width_pixels();
         match self.rail_side {
             RailSide::Right => left_sidebar_w,
             RailSide::Left => left_sidebar_w + self.dock_width_pixels(),
         }
     }
-    pub(crate) fn stage_well_width_pixels(&self) -> f32 {
+
+    #[must_use]
+    pub fn stage_well_width_pixels(&self) -> f32 {
         (self.viewport_width_pixels() - self.projects_sidebar_width_pixels() - self.dock_width_pixels()).max(200.0)
     }
-    pub(crate) fn stage_well_overlay_height_pixels(&self) -> f32 {
+
+    #[must_use]
+    pub fn stage_well_overlay_height_pixels(&self) -> f32 {
         (self.viewport_height_pixels() - self.titlebar_height_pixels() - styles::STAGE_LENS_STRIP_HEIGHT_PIXELS)
             .max(200.0)
     }
-    pub(crate) fn active_stage_id(&self) -> Option<&str> {
+
+    #[must_use]
+    pub fn active_stage_id(&self) -> Option<&str> {
         self.stage_hub.active_stage.as_deref()
     }
-    pub(crate) fn active_stage_state(&self) -> Option<&StageState> {
+
+    #[must_use]
+    pub fn active_stage_state(&self) -> Option<&StageState> {
         let active = self.active_stage_id()?;
         self.stage_hub.stages.iter().find(|item| item.id.as_str() == active)
     }
+
     #[must_use]
     pub fn active_stage_tick(&self) -> u64 {
         self.active_stage_state().map_or(0, |state| state.tick)
     }
-    pub(crate) fn active_stage_summary(&self) -> &str {
+
+    #[must_use]
+    pub fn active_stage_summary(&self) -> &str {
         self.active_stage_state().map_or("", |state| state.summary.as_str())
     }
+
     #[must_use]
     pub fn active_stage_is_blank(&self) -> bool {
         self.active_stage_state().is_some_and(|state| state.is_blank)
     }
-    pub(crate) fn show_blank_stage_hint(&self) -> bool {
+
+    #[must_use]
+    pub fn show_blank_stage_hint(&self) -> bool {
         self.active_stage_is_blank() && !self.has_stage_well_overlay() && !self.is_scratchpad_lens_active()
     }
-    pub(crate) fn blank_stage_hint_text(&self) -> String {
+
+    #[must_use]
+    pub fn blank_stage_hint_text(&self) -> String {
         format!("{} · Empty stage — ask Main to build here", self.active_stage_title())
     }
-    pub(crate) fn is_on_playable_stage(&self) -> bool {
+
+    #[must_use]
+    pub fn is_on_playable_stage(&self) -> bool {
         self.stage_hub.active_stage.is_some() && !self.active_stage_is_blank()
     }
+
     #[must_use]
     pub fn is_on_void(&self) -> bool {
         self.stage_hub.active_stage.is_none()
     }
-    pub(crate) fn blank_stage_rect(&self) -> StageRect {
+
+    #[must_use]
+    pub fn blank_stage_rect(&self) -> StageRect {
         self.stage_well_rect_ui().unwrap_or_else(|| StageRect {
             x: 0.0,
             y: 0.0,
@@ -80,18 +107,27 @@ impl Desk {
             height: self.viewport_height_pixels(),
         })
     }
-    pub(crate) fn blank_stage_left_pixels(&self) -> f32 {
+
+    #[must_use]
+    pub fn blank_stage_left_pixels(&self) -> f32 {
         self.blank_stage_rect().x
     }
-    pub(crate) fn blank_stage_top_pixels(&self) -> f32 {
+
+    #[must_use]
+    pub fn blank_stage_top_pixels(&self) -> f32 {
         self.blank_stage_rect().y
     }
-    pub(crate) fn blank_stage_width_pixels(&self) -> f32 {
+
+    #[must_use]
+    pub fn blank_stage_width_pixels(&self) -> f32 {
         self.blank_stage_rect().width
     }
-    pub(crate) fn blank_stage_height_pixels(&self) -> f32 {
+
+    #[must_use]
+    pub fn blank_stage_height_pixels(&self) -> f32 {
         self.blank_stage_rect().height
     }
+
     #[must_use]
     pub fn inspect_stage_id(&self) -> Str {
         if self.is_scratchpad_lens_active() {
@@ -99,44 +135,59 @@ impl Desk {
         }
         self.stage_hub.active_stage.clone().unwrap_or_else(|| Str::from_static("void"))
     }
+
     #[must_use]
     pub fn active_stage_paused(&self) -> bool {
         self.active_stage_state().is_some_and(|state| state.paused)
     }
-    pub(crate) fn pause_tooltip(&self) -> &'static str {
+
+    #[must_use]
+    pub fn pause_tooltip(&self) -> &'static str {
         if self.active_stage_paused() {
             "Resume live simulation"
         } else {
             "Pause simulation"
         }
     }
-    pub(crate) fn rec_tooltip(&self) -> &'static str {
+
+    #[must_use]
+    pub fn rec_tooltip(&self) -> &'static str {
         if self.is_recording() {
             "Stop step-recording and attach frame sequence chip"
         } else {
             "Start step-recording (captures each step, stroke, and pin)"
         }
     }
+
     #[must_use]
     pub fn active_stage_title(&self) -> String {
         self.active_stage_id().map_or_else(|| String::from("Void"), |id| stage_display_name(id, &self.stage_hub.stages))
     }
+
     #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
-    pub(crate) const fn game_lens_tab_label(&self) -> &'static str {
+    #[must_use]
+    pub const fn game_lens_tab_label(&self) -> &'static str {
         "Game"
     }
+
     #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
-    pub(crate) const fn scratchpad_lens_tab_label(&self) -> &'static str {
+    #[must_use]
+    pub const fn scratchpad_lens_tab_label(&self) -> &'static str {
         "Scratchpad"
     }
-    pub(crate) fn is_game_lens_active(&self) -> bool {
+
+    #[must_use]
+    pub fn is_game_lens_active(&self) -> bool {
         self.active_lens == StageLens::Game
     }
-    pub(crate) fn is_scratchpad_lens_active(&self) -> bool {
+
+    #[must_use]
+    pub fn is_scratchpad_lens_active(&self) -> bool {
         self.active_lens == StageLens::Scratchpad
     }
-    /// Switches [`Desk::active_lens`] and keeps [`StageBus`]'s board-pin override synchronized.
-    pub(crate) fn set_active_lens(&mut self, next: StageLens, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+
+    /// Switches [`Desk::active_lens`] and keeps [`StageBus`](aethereal_bloomery_stage::StageBus)'s board-pin override synchronized.
+    pub fn set_active_lens(&mut self, next: StageLens, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let was_scratchpad = self.active_lens == StageLens::Scratchpad;
         let now_scratchpad = next == StageLens::Scratchpad;
         self.active_lens = next;
@@ -146,12 +197,16 @@ impl Desk {
         }
         Ok(())
     }
-    pub(crate) fn other_stage_has_activity(&self) -> bool {
+
+    #[must_use]
+    pub fn other_stage_has_activity(&self) -> bool {
         let current = self.active_stage_id();
         self.stage_hub.workers.iter().any(|job| Some(job.stage.as_str()) != current)
             || self.stage_hub.patches.iter().any(|patch| Some(patch.stage.as_str()) != current)
     }
-    pub(crate) fn all_project_entries(&self) -> Vec<(Str, Str, bool)> {
+
+    #[must_use]
+    pub fn all_project_entries(&self) -> Vec<(Str, Str, bool)> {
         let mut entries: Vec<(Str, Str, bool)> = Vec::new();
         for (builtin_id, fallback_title) in [("pong", "Pong"), ("sandbox", "Particle Sandbox")] {
             if let Some(found) = self.stage_hub.stages.iter().find(|item| item.id.as_str() == builtin_id) {
@@ -173,18 +228,25 @@ impl Desk {
         }
         entries
     }
-    pub(crate) fn is_stage_archived(&self, stage_id: &str) -> bool {
+
+    #[must_use]
+    pub fn is_stage_archived(&self, stage_id: &str) -> bool {
         self.archived_stages.iter().any(|archived| archived.as_str() == stage_id)
     }
-    pub(crate) fn is_project_expanded(&self, stage_id: &str) -> bool {
+
+    #[must_use]
+    pub fn is_project_expanded(&self, stage_id: &str) -> bool {
         self.expanded_projects.iter().any(|expanded| expanded.as_str() == stage_id)
     }
-    pub(crate) fn ensure_project_expanded(&mut self, stage_id: &Str) {
+
+    pub fn ensure_project_expanded(&mut self, stage_id: &Str) {
         if !self.is_project_expanded(stage_id.as_str()) {
             self.expanded_projects.push(stage_id.clone());
         }
     }
-    pub(crate) fn active_project_items(&self) -> Vec<ProjectSidebarItem> {
+
+    #[must_use]
+    pub fn active_project_items(&self) -> Vec<ProjectSidebarItem> {
         let active_id = self.active_stage_id();
         let review_patch = self.open_review_patch();
         self.all_project_entries()
@@ -217,15 +279,15 @@ impl Desk {
                         label: Str::from_static("Scratchpad"),
                         active: active && self.is_scratchpad_lens_active(),
                     });
-                    if let Some(patch) = review_patch
-                        && patch.stage == id
-                    {
-                        let review_key = (stage_index << 32) | (patch.id & 0xffff_ffff);
-                        subtabs.push(ProjectSubtabItem {
-                            key: review_key,
-                            label: text!("Review: {}", patch.title.as_str()),
-                            active: active && self.is_review_lens_active(),
-                        });
+                    if let Some(patch) = review_patch {
+                        if patch.stage == id {
+                            let review_key = (stage_index << 32) | (patch.id & 0xffff_ffff);
+                            subtabs.push(ProjectSubtabItem {
+                                key: review_key,
+                                label: text!("Review: {}", patch.title.as_str()),
+                                active: active && self.is_review_lens_active(),
+                            });
+                        }
                     }
                 }
                 let dot_colour = self.project_dot_colour(active, has_activity);
@@ -243,7 +305,9 @@ impl Desk {
             })
             .collect()
     }
-    pub(crate) fn archived_project_items(&self) -> Vec<ArchivedProjectItem> {
+
+    #[must_use]
+    pub fn archived_project_items(&self) -> Vec<ArchivedProjectItem> {
         self.all_project_entries()
             .into_iter()
             .enumerate()
@@ -251,26 +315,38 @@ impl Desk {
             .map(|(index, (id, title, _))| ArchivedProjectItem { index: index as u64, id, title })
             .collect()
     }
-    pub(crate) fn archived_project_count(&self) -> usize {
+
+    #[must_use]
+    pub fn archived_project_count(&self) -> usize {
         self.archived_project_items().len()
     }
-    pub(crate) fn has_archived_projects(&self) -> bool {
+
+    #[must_use]
+    pub fn has_archived_projects(&self) -> bool {
         self.archived_project_count() > 0
     }
-    pub(crate) fn show_archived_projects(&self) -> bool {
+
+    #[must_use]
+    pub fn show_archived_projects(&self) -> bool {
         self.archived_section_open && self.has_archived_projects()
     }
-    pub(crate) fn archived_toggle_label(&self) -> String {
+
+    #[must_use]
+    pub fn archived_toggle_label(&self) -> String {
         format!("Archived ({})", self.archived_project_count())
     }
-    pub(crate) fn archived_toggle_icon(&self) -> SvgSource {
+
+    #[must_use]
+    pub fn archived_toggle_icon(&self) -> SvgSource {
         if self.show_archived_projects() {
             Icon::Minus.source()
         } else {
             Icon::Plus.source()
         }
     }
-    pub(crate) fn archived_toggle_icon_colour(&self) -> Colour {
+
+    #[must_use]
+    pub fn archived_toggle_icon_colour(&self) -> Colour {
         let base = styles::chrome(self.theme).ink_muted;
         if self.has_archived_projects() {
             base
@@ -278,7 +354,9 @@ impl Desk {
             Colour { alpha: 0.42, ..base }
         }
     }
-    pub(crate) fn project_dot_colour(&self, active: bool, has_activity: bool) -> Colour {
+
+    #[must_use]
+    pub fn project_dot_colour(&self, active: bool, has_activity: bool) -> Colour {
         let palette = styles::chrome(self.theme);
         if active {
             palette.dot_active
@@ -288,25 +366,29 @@ impl Desk {
             palette.sidebar_rim
         }
     }
-    pub(crate) fn stage_activity_badge(&self, stage_id: &str) -> Str {
+
+    #[must_use]
+    pub fn stage_activity_badge(&self, stage_id: &str) -> Str {
         let workers = self.stage_hub.workers.iter().filter(|job| job.stage.as_str() == stage_id).count();
         let patches = self.stage_hub.patches.iter().filter(|patch| patch.stage.as_str() == stage_id).count();
         format_activity_counts(workers, patches)
     }
-    pub(crate) fn attach_media_to_recorded_frame(&mut self, session_id: u64, frame_index: u32, media: MediaRef) {
-        if self.recording.id == session_id
-            && let Some(frame) = self.recording.frames.iter_mut().find(|item| item.frame_index == frame_index)
-        {
-            frame.media = Some(media);
-            return;
+
+    pub fn attach_media_to_recorded_frame(&mut self, session_id: u64, frame_index: u32, media: MediaRef) {
+        if self.recording.id == session_id {
+            if let Some(frame) = self.recording.frames.iter_mut().find(|item| item.frame_index == frame_index) {
+                frame.media = Some(media);
+                return;
+            }
         }
-        if let Some(sequence) = self.recordings.iter_mut().find(|seq| seq.id == session_id)
-            && let Some(frame) = sequence.frames.iter_mut().find(|item| item.frame_index == frame_index)
-        {
-            frame.media = Some(media);
+        if let Some(sequence) = self.recordings.iter_mut().find(|seq| seq.id == session_id) {
+            if let Some(frame) = sequence.frames.iter_mut().find(|item| item.frame_index == frame_index) {
+                frame.media = Some(media);
+            }
         }
     }
-    pub(crate) fn record_step_frame(&mut self, trigger: Str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+
+    pub fn record_step_frame(&mut self, trigger: Str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if !self.recording.active {
             return Ok(());
         }
@@ -330,10 +412,13 @@ impl Desk {
         });
         self.capture_recording_frame(session_id, frame_index, turn)
     }
-    pub(crate) fn collect_recording_media(&self) -> Vec<MediaRef> {
+
+    #[must_use]
+    pub fn collect_recording_media(&self) -> Vec<MediaRef> {
         self.recordings.iter().flat_map(|seq| seq.frames.iter()).filter_map(|frame| frame.media).collect()
     }
-    pub(crate) fn select_stage(&mut self, target: Option<Str>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+
+    pub fn select_stage(&mut self, target: Option<Str>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.close_popovers();
         if let Some(ref stage_id) = target {
             self.archived_stages.retain(|archived| archived != stage_id);
@@ -346,14 +431,15 @@ impl Desk {
         }
         if target_changed {
             self.active_lens = StageLens::Game;
-            if let Some(patch_id) = self.open_review_patch_id
-                && !self
+            if let Some(patch_id) = self.open_review.patch_id() {
+                let patch_matches = self
                     .stage_hub
                     .patches
                     .iter()
-                    .any(|patch| patch.id == patch_id && Some(&patch.stage) == target.as_ref())
-            {
-                self.open_review_patch_id = None;
+                    .any(|patch| patch.id == patch_id && Some(&patch.stage) == target.as_ref());
+                if !patch_matches {
+                    let _ = self.open_review.close();
+                }
             }
             self.refresh_review_view_cache();
         }
@@ -362,8 +448,9 @@ impl Desk {
         self.settle_focus();
         Ok(())
     }
+
     /// Switches into full-screen Play Mode (`SetStageRect(None)`, unpaused, prompt unfocused).
-    pub(crate) fn enter_play_mode(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn enter_play_mode(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.close_popovers();
         self.minimize();
         let _ = self.ui.clear_focus();
@@ -373,8 +460,9 @@ impl Desk {
         }
         Ok(())
     }
+
     /// Switches into Direct Mode (full-height docked Studio Dock beside stage, paused by default, prompt focused).
-    pub(crate) fn enter_direct_mode(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn enter_direct_mode(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.restore();
         self.sync_stage_rect(turn)?;
         if self.is_on_playable_stage() {
@@ -382,7 +470,8 @@ impl Desk {
         }
         Ok(())
     }
-    pub(crate) fn enqueue_animated_step(&mut self, count: u32, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+
+    pub fn enqueue_animated_step(&mut self, count: u32, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Some(active) = self.stage_hub.active_stage.clone() else {
             return Ok(());
         };
@@ -393,19 +482,15 @@ impl Desk {
         Self::send_stage_command(&StageBusCommand::StepFrames(1), turn)?;
         let remaining = count.saturating_sub(1);
         if remaining > 0 {
-            if self.pending_step_stage.as_ref() == Some(&active) {
-                self.pending_step_frames = self.pending_step_frames.saturating_add(remaining);
-            } else {
-                self.pending_step_stage = Some(active);
-                self.pending_step_frames = remaining;
-            }
+            self.step_pending.enqueue(active, remaining);
             turn.subscribe::<Tick>();
         } else if self.recording.active {
             self.record_step_frame(text!("step +{count}"), turn)?;
         }
         Ok(())
     }
-    pub(crate) fn step_stage_frames(&mut self, count: u32, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+
+    pub fn step_stage_frames(&mut self, count: u32, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Some(active) = self.stage_hub.active_stage.clone() else {
             return Ok(());
         };
