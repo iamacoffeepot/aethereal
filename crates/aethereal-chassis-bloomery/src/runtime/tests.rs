@@ -1,8 +1,8 @@
 #![allow(clippy::disallowed_methods, reason = "a test makes and reads back its directory, outside the engine")]
 
-use super::{DEFAULT_ACP_PROFILE, MOST_LOOP_ITERATIONS, Platform, RuntimeSettings, SabiSeed};
+use super::{DEFAULT_ACP_PROFILE, MOST_LOOP_ITERATIONS, Platform, RuntimeSettings, SabiSeed, bloomery_agy_profile};
+use aethereal_acp::Acp;
 use aethereal_acp::protocol::AgentProfileName;
-use aethereal_acp::{Acp, AgentProfile};
 use aethereal_actor::Answered;
 use aethereal_bloomery_acp::{AcpSessions, AcpStack};
 use aethereal_bloomery_build::BuildDriver;
@@ -85,7 +85,7 @@ fn the_journal_and_the_view_snapshots_are_kept_apart_beneath_the_data_directory(
     let caches = [&settings.wasi.cache_dir, &settings.driver.cache_dir, &settings.reactors.cache_dir];
     assert_eq!(caches, [&settings.cache_dir; 3], "every executor keeps its modules in the one directory");
     let agy = AgentProfileName::parse(Str::copy_str(DEFAULT_ACP_PROFILE)).expect("default ACP profile name");
-    assert_eq!(settings.acp.profile(&agy), Some(&AgentProfile::agy(None)));
+    assert_eq!(settings.acp.profile(&agy), Some(&bloomery_agy_profile()));
     assert_eq!(settings.acp_sessions.working_dir.as_str(), "/data/bloomery");
     assert_eq!(settings.acp_stack.interface, Interface::Loopback);
     assert_eq!(settings.acp_stack.port, 0);
