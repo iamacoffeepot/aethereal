@@ -556,11 +556,12 @@ fn desk_request_runs_acp_agent_tools_and_commits_to_its_feature_branch_not_engin
         if let StreamEvent::StderrLine(ref line) = event {
             panic!("fake_agy stderr: {line}");
         }
-        if session == session_1
-            && let StreamEvent::Update(SessionUpdate::AgentMessageChunk { text, .. }) = event
-            && text.as_str().contains("Updated note.txt")
-        {
-            break;
+        if session == session_1 {
+            if let StreamEvent::Update(SessionUpdate::AgentMessageChunk { text, .. }) = event {
+                if text.as_str().contains("Updated note.txt") {
+                    break;
+                }
+            }
         }
     }
 
@@ -656,11 +657,12 @@ fn desk_auth_required_faults_session_and_next_request_opens_fresh_session() -> R
 
     loop {
         let AcpStreamEvent { session, event } = harness.heard::<AcpStreamEvent>()?;
-        if session == session_1
-            && let StreamEvent::AuthRequired { methods, .. } = event
-            && methods.iter().any(|m| m.id.as_str() == "oauth-personal")
-        {
-            break;
+        if session == session_1 {
+            if let StreamEvent::AuthRequired { methods, .. } = event {
+                if methods.iter().any(|m| m.id.as_str() == "oauth-personal") {
+                    break;
+                }
+            }
         }
     }
 

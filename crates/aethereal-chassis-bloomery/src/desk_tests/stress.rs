@@ -23,7 +23,7 @@ fn key(harness: &mut Harness<Bench>, event: KeyEvent) -> Result<(), Unheard> {
 }
 
 /// Moves the pointer over `node`'s middle, presses, and releases there, as a person clicks it.
-pub(super) fn click_node(harness: &mut Harness<Bench>, node: DeskNode) -> Result<(), Unheard> {
+pub fn click_node(harness: &mut Harness<Bench>, node: DeskNode) -> Result<(), Unheard> {
     let window = window_of(harness)?;
     let desk = desk_of(harness)?;
     let actor = desk.protocol::<Hearer>();

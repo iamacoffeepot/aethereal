@@ -90,14 +90,18 @@ impl View for GenesisView {
 
 impl OnFold<Event<HeadMoved>> for GenesisView {
     async fn on(&mut self, _: &Entry, moved: HeadMoved, _: &mut ViewEnv) -> Result<(), FaultError> {
-        if moved.symbol == RELEASE_HEAD.symbol()
-            && let Some(reference) = moved.to.typed::<Release>()
-        {
-            self.release = Some(reference);
-        } else if moved.symbol == MAIN_SOURCE.symbol()
-            && let Some(reference) = moved.to.typed::<Commit>()
-        {
-            self.main_source = Some(reference);
+        match moved.symbol {
+            sym if sym == RELEASE_HEAD.symbol() => {
+                if let Some(reference) = moved.to.typed::<Release>() {
+                    self.release = Some(reference);
+                }
+            }
+            sym if sym == MAIN_SOURCE.symbol() => {
+                if let Some(reference) = moved.to.typed::<Commit>() {
+                    self.main_source = Some(reference);
+                }
+            }
+            _ => {}
         }
 
         Ok(())

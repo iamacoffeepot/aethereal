@@ -367,36 +367,12 @@ impl GenesisPreparer {
         let mut programs = BTreeMap::new();
         let mut screens = BTreeMap::new();
         let (views_wasm, reactors_wasm) = if req.include_bundled_shell {
-            if let Some(wasm) = bundled_programs_wasm()
-                && let Ok(name) = FixedStr::<64>::try_from(TREE_PROGRAMS_KEY)
-            {
-                programs.insert(name, wasm.to_vec());
-            }
-            if let Some(wasm) = bundled_shell_wasm()
-                && let Ok(name) = FixedStr::<64>::try_from(DEFAULT_SHELL_SCREEN)
-            {
-                screens.insert(name, wasm.to_vec());
-            }
-            if let Some(wasm) = bundled_backdrop_wasm()
-                && let Ok(name) = FixedStr::<64>::try_from(BACKDROP_SCREEN)
-            {
-                screens.insert(name, wasm.to_vec());
-            }
-            if let Some(wasm) = bundled_pong_wasm()
-                && let Ok(name) = FixedStr::<64>::try_from("pong")
-            {
-                screens.insert(name, wasm.to_vec());
-            }
-            if let Some(wasm) = bundled_sandbox_wasm()
-                && let Ok(name) = FixedStr::<64>::try_from("sandbox")
-            {
-                screens.insert(name, wasm.to_vec());
-            }
-            if let Some(wasm) = bundled_scratchpad_wasm()
-                && let Ok(name) = FixedStr::<64>::try_from("scratchpad")
-            {
-                screens.insert(name, wasm.to_vec());
-            }
+            insert_bundled(&mut programs, TREE_PROGRAMS_KEY, bundled_programs_wasm());
+            insert_bundled(&mut screens, DEFAULT_SHELL_SCREEN, bundled_shell_wasm());
+            insert_bundled(&mut screens, BACKDROP_SCREEN, bundled_backdrop_wasm());
+            insert_bundled(&mut screens, "pong", bundled_pong_wasm());
+            insert_bundled(&mut screens, "sandbox", bundled_sandbox_wasm());
+            insert_bundled(&mut screens, "scratchpad", bundled_scratchpad_wasm());
             (bundled_views_wasm(), bundled_reactors_wasm())
         } else {
             (None, None)
@@ -438,6 +414,16 @@ impl GenesisPreparer {
         turn.close();
 
         Ok(GenesisPrepared::Ready { blobs, batch })
+    }
+}
+
+fn insert_bundled(target: &mut BTreeMap<FixedStr<64>, Vec<u8>>, key: &str, wasm: Option<&[u8]>) {
+    let Some(bytes) = wasm else {
+        return;
+    };
+
+    if let Ok(name) = FixedStr::<64>::try_from(key) {
+        target.insert(name, bytes.to_vec());
     }
 }
 

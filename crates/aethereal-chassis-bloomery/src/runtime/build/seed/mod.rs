@@ -13,7 +13,7 @@
 
 mod source;
 #[cfg(test)]
-pub(super) mod tests;
+pub mod tests;
 
 pub use source::{
     BaseSource, Bundle, MOST_UNPACKED_BYTES, Programs, ProgramsFile, SeedSource, Seeded, SetSource, ToolchainSource,
@@ -395,14 +395,14 @@ impl SabiSeed {
             return Ok(());
         };
         for moved in page.iter().filter_map(head_move) {
-            if moved.symbol == SABI_TOOLCHAIN.symbol()
-                && let Some(toolchain) = laid.toolchain
-            {
-                *toolchain_current = moved.to.typed::<SabiToolchain>() == Some(toolchain);
-            } else if moved.symbol == BASE_LAYER.symbol()
-                && let Some(base) = laid.base
-            {
-                *base_current = moved.to.typed::<BaseLayer>() == Some(base);
+            if moved.symbol == SABI_TOOLCHAIN.symbol() {
+                if let Some(toolchain) = laid.toolchain {
+                    *toolchain_current = moved.to.typed::<SabiToolchain>() == Some(toolchain);
+                }
+            } else if moved.symbol == BASE_LAYER.symbol() {
+                if let Some(base) = laid.base {
+                    *base_current = moved.to.typed::<BaseLayer>() == Some(base);
+                }
             }
         }
         let read_to = page.last().map_or(*since, |entry| entry.seq);

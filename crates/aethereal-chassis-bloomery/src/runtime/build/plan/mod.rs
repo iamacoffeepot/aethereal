@@ -352,8 +352,10 @@ impl Planner<'_> {
         let mut tables: Vec<&Table> = manifest.get("dependencies").and_then(Value::as_table).into_iter().collect();
         for (spec, table) in manifest.get("target").and_then(Value::as_table).into_iter().flatten() {
             let holds = target::holds(spec).map_err(|why| text!("`{at}{MANIFEST}`'s `[target.{spec}]`: {why}"))?;
-            if holds && let Some(dependencies) = table.get("dependencies").and_then(Value::as_table) {
-                tables.push(dependencies);
+            if holds {
+                if let Some(dependencies) = table.get("dependencies").and_then(Value::as_table) {
+                    tables.push(dependencies);
+                }
             }
         }
         for (key, entry) in tables.into_iter().flatten() {

@@ -247,33 +247,39 @@ impl View for BuildView {
 
 impl OnFold<Event<HeadMoved>> for BuildView {
     async fn on(&mut self, _: &Entry, moved: HeadMoved, env: &mut ViewEnv) -> Result<(), FaultError> {
-        if moved.symbol == SABI_TOOLCHAIN.symbol()
-            && let Some(toolchain) = moved.to.typed::<SabiToolchain>()
-        {
-            self.toolchain = Some(toolchain);
-        } else if moved.symbol == BASE_LAYER.symbol()
-            && let Some(base) = moved.to.typed::<BaseLayer>()
-        {
-            let layer = env
-                .read(base)
-                .await
-                .map_err(|error| FaultError::new(text!("the base layer does not read: {error:?}")))?;
-            self.base = Some(base);
-            self.sysroot_crates = layer.sysroot_crate_names();
-            self.prebuilt_crates = layer.prebuilt_crate_names();
-        } else if moved.symbol == MAIN_SOURCE.symbol()
-            && let Some(commit) = moved.to.typed::<Commit>()
-        {
-            self.main = Some(commit);
-        } else if moved.symbol == DEPLOYED_SOURCE.symbol()
-            && let Some(commit) = moved.to.typed::<Commit>()
-        {
-            let tree = env
-                .read(commit)
-                .await
-                .map_err(|error| FaultError::new(text!("the deployed commit does not read: {error:?}")))?
-                .tree;
-            self.deployed = Some((commit, tree));
+        match moved.symbol {
+            sym if sym == SABI_TOOLCHAIN.symbol() => {
+                if let Some(toolchain) = moved.to.typed::<SabiToolchain>() {
+                    self.toolchain = Some(toolchain);
+                }
+            }
+            sym if sym == BASE_LAYER.symbol() => {
+                if let Some(base) = moved.to.typed::<BaseLayer>() {
+                    let layer = env
+                        .read(base)
+                        .await
+                        .map_err(|error| FaultError::new(text!("the base layer does not read: {error:?}")))?;
+                    self.base = Some(base);
+                    self.sysroot_crates = layer.sysroot_crate_names();
+                    self.prebuilt_crates = layer.prebuilt_crate_names();
+                }
+            }
+            sym if sym == MAIN_SOURCE.symbol() => {
+                if let Some(commit) = moved.to.typed::<Commit>() {
+                    self.main = Some(commit);
+                }
+            }
+            sym if sym == DEPLOYED_SOURCE.symbol() => {
+                if let Some(commit) = moved.to.typed::<Commit>() {
+                    let tree = env
+                        .read(commit)
+                        .await
+                        .map_err(|error| FaultError::new(text!("the deployed commit does not read: {error:?}")))?
+                        .tree;
+                    self.deployed = Some((commit, tree));
+                }
+            }
+            _ => {}
         }
 
         Ok(())

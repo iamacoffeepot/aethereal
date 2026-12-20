@@ -349,8 +349,8 @@ impl BuildTools {
         };
         self.head = self.head.max(head);
         let bytes = turn.read(&entries);
-        let Ok(page) = from_bytes::<Vec<Entry>>(bytes, &mut Budget::new(bytes.len().saturating_mul(4).max(65_536)))
-        else {
+        let mut budget = Budget::new(bytes.len().saturating_mul(4).max(65_536));
+        let Ok(page) = from_bytes::<Vec<Entry>>(bytes, &mut budget) else {
             return Ok(());
         };
         let mut newly_ended = BTreeSet::new();
@@ -574,10 +574,10 @@ impl BuildTools {
     /// Starts one journal page scan from `scan_cursor` (rewinding to `min_since` when a waiter joins for an earlier
     /// build) if no scan is already in flight.
     fn pump_scan(&mut self, min_since: Option<Seq>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if let Some(since) = min_since
-            && (self.scan_cursor == Seq::ZERO || since < self.scan_cursor)
-        {
-            self.scan_cursor = since;
+        if let Some(since) = min_since {
+            if self.scan_cursor == Seq::ZERO || since < self.scan_cursor {
+                self.scan_cursor = since;
+            }
         }
         if self.scanning {
             return Ok(());

@@ -13,12 +13,12 @@ fn main() {
     println!("cargo::rustc-check-cfg=cfg(bloomery_embedded_source)");
     println!("cargo::rerun-if-env-changed=AETHEREAL_BLOOMERY_SOURCE_PACK");
 
-    if let Ok(pack_path) = env::var("AETHEREAL_BLOOMERY_SOURCE_PACK")
-        && !pack_path.is_empty()
-    {
-        println!("cargo::rerun-if-changed={pack_path}");
-        println!("cargo::rustc-cfg=bloomery_embedded_source");
-        println!("cargo::rustc-env=AETHEREAL_BLOOMERY_SOURCE_PACK={pack_path}");
+    if let Ok(pack_path) = env::var("AETHEREAL_BLOOMERY_SOURCE_PACK") {
+        if !pack_path.is_empty() {
+            println!("cargo::rerun-if-changed={pack_path}");
+            println!("cargo::rustc-cfg=bloomery_embedded_source");
+            println!("cargo::rustc-env=AETHEREAL_BLOOMERY_SOURCE_PACK={pack_path}");
+        }
     }
 
     build_genesis_guests();

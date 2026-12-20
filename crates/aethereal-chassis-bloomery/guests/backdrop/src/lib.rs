@@ -414,11 +414,11 @@ impl VoidBackdrop {
     /// Synchronizes Sumi Dark / Washi Light void palette updates broadcast from [`StageBus`].
     #[tell]
     fn stage_control(&mut self, control: StageControl, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if let StageControl::SetThemeDark(dark) = control
-            && self.dark_mode != dark
-        {
-            self.dark_mode = dark;
-            self.write_uniforms(turn)?;
+        if let StageControl::SetThemeDark(dark) = control {
+            if self.dark_mode != dark {
+                self.dark_mode = dark;
+                self.write_uniforms(turn)?;
+            }
         }
 
         Ok(())

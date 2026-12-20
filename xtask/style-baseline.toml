@@ -715,18 +715,6 @@ visibility = 1
 guards = 0
 actor_options = 0
 
-["crates/aethereal-chassis-bloomery/build.rs"]
-glued = 0
-visibility = 0
-guards = 1
-actor_options = 0
-
-["crates/aethereal-chassis-bloomery/guests/backdrop/src/lib.rs"]
-glued = 0
-visibility = 0
-guards = 1
-actor_options = 0
-
 ["crates/aethereal-chassis-bloomery/guests/desk-ui/src/canvas.rs"]
 glued = 0
 visibility = 0
@@ -806,108 +794,6 @@ guards = 4
 actor_options = 0
 
 ["crates/aethereal-chassis-bloomery/guests/desk/src/xray.rs"]
-glued = 0
-visibility = 0
-guards = 2
-actor_options = 0
-
-["crates/aethereal-chassis-bloomery/guests/programs/src/deploy.rs"]
-glued = 0
-visibility = 1
-guards = 0
-actor_options = 0
-
-["crates/aethereal-chassis-bloomery/guests/stage/src/lib.rs"]
-glued = 0
-visibility = 0
-guards = 0
-actor_options = 3
-
-["crates/aethereal-chassis-bloomery/guests/views/src/build.rs"]
-glued = 0
-visibility = 0
-guards = 4
-actor_options = 0
-
-["crates/aethereal-chassis-bloomery/guests/views/src/view.rs"]
-glued = 0
-visibility = 0
-guards = 2
-actor_options = 0
-
-["crates/aethereal-chassis-bloomery/src/desk_tests/mod.rs"]
-glued = 0
-visibility = 0
-guards = 1
-actor_options = 0
-
-["crates/aethereal-chassis-bloomery/src/desk_tests/stress.rs"]
-glued = 0
-visibility = 1
-guards = 0
-actor_options = 0
-
-["crates/aethereal-chassis-bloomery/src/runtime/boot.rs"]
-glued = 0
-visibility = 0
-guards = 2
-actor_options = 2
-
-["crates/aethereal-chassis-bloomery/src/runtime/build/plan/mod.rs"]
-glued = 0
-visibility = 0
-guards = 1
-actor_options = 0
-
-["crates/aethereal-chassis-bloomery/src/runtime/build/plan/target.rs"]
-glued = 0
-visibility = 0
-guards = 1
-actor_options = 0
-
-["crates/aethereal-chassis-bloomery/src/runtime/build/seed/mod.rs"]
-glued = 0
-visibility = 1
-guards = 2
-actor_options = 0
-
-["crates/aethereal-chassis-bloomery/src/runtime/build/tools.rs"]
-glued = 0
-visibility = 0
-guards = 2
-actor_options = 0
-
-["crates/aethereal-chassis-bloomery/src/runtime/mod.rs"]
-glued = 0
-visibility = 0
-guards = 1
-actor_options = 0
-
-["crates/aethereal-chassis-bloomery/src/runtime/queue/actions.rs"]
-glued = 0
-visibility = 14
-guards = 14
-actor_options = 0
-
-["crates/aethereal-chassis-bloomery/src/runtime/queue/mod.rs"]
-glued = 0
-visibility = 3
-guards = 2
-actor_options = 0
-
-["crates/aethereal-chassis-bloomery/src/runtime/queue/tests.rs"]
-glued = 0
-visibility = 0
-guards = 0
-actor_options = 2
-
-["crates/aethereal-chassis-bloomery/src/runtime/release/mod.rs"]
-glued = 0
-visibility = 0
-guards = 6
-actor_options = 0
-
-["crates/aethereal-chassis-bloomery/tests/desk_e2e.rs"]
 glued = 0
 visibility = 0
 guards = 2
