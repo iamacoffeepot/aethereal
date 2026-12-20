@@ -193,7 +193,7 @@ impl Desk {
         self.active_lens = next;
         if was_scratchpad != now_scratchpad {
             let pin = now_scratchpad.then_some(Str::from_static("scratchpad"));
-            Self::send_stage_command(&StageBusCommand::SetLensPin(pin), turn)?;
+            self.send_stage_command(&StageBusCommand::SetLensPin(pin), turn)?;
         }
         Ok(())
     }
@@ -443,7 +443,7 @@ impl Desk {
             }
             self.refresh_review_view_cache();
         }
-        Self::send_stage_command(&StageBusCommand::SelectStage(target), turn)?;
+        self.send_stage_command(&StageBusCommand::SelectStage(target), turn)?;
         self.sync_stage_rect(turn)?;
         self.settle_focus();
         Ok(())
@@ -479,7 +479,7 @@ impl Desk {
         if let Some(state) = self.stage_hub.stages.iter_mut().find(|item| item.id == active) {
             state.tick = state.tick.saturating_add(1);
         }
-        Self::send_stage_command(&StageBusCommand::StepFrames(1), turn)?;
+        self.send_stage_command(&StageBusCommand::StepFrames(1), turn)?;
         let remaining = count.saturating_sub(1);
         if remaining > 0 {
             self.step_pending.enqueue(active, remaining);
@@ -498,7 +498,7 @@ impl Desk {
         if let Some(state) = self.stage_hub.stages.iter_mut().find(|item| item.id == active) {
             state.tick = state.tick.saturating_add(u64::from(count));
         }
-        Self::send_stage_command(&StageBusCommand::StepFrames(count), turn)?;
+        self.send_stage_command(&StageBusCommand::StepFrames(count), turn)?;
         if self.recording.active {
             self.record_step_frame(text!("step +{count}"), turn)?;
         }

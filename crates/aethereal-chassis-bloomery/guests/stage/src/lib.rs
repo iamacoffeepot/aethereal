@@ -200,6 +200,12 @@ pub struct SubscribeStage;
 #[kind(name = "bloomery.stage.subscribe_observer")]
 pub struct SubscribeObserver;
 
+/// Read-only one-shot snapshot ask for sandboxed `Desk` instances: clones the current [`StageHubSnapshot`]
+/// without subscribing to future live broadcasts or mutating [`StageBus`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.read_snapshot")]
+pub struct ReadStageSnapshot;
+
 /// Sent by `StageFrameBridge` on startup so it forwards layout updates to `CorkBoard`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.stage.subscribe_frame_bridge")]
@@ -469,6 +475,12 @@ impl StageBus {
             turn.to(who).send(&StageControl::SetThemeDark(self.theme_dark))?;
         }
         Ok(())
+    }
+
+    #[request]
+    #[allow(clippy::unnecessary_wraps, reason = "actor request handler returns Result<_, Fault>")]
+    fn read_snapshot(&mut self, _: ReadStageSnapshot) -> Result<StageHubSnapshot, Fault> {
+        Ok(self.snapshot())
     }
 
     #[tell]

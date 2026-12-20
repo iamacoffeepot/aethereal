@@ -190,7 +190,7 @@ impl Desk {
 
     pub fn apply_steering_cadence(&mut self, cadence: SteeringCadence, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.stage_hub.steering_cadence = cadence;
-        Self::send_stage_command(&StageBusCommand::SetSteeringCadence(cadence), turn)
+        self.send_stage_command(&StageBusCommand::SetSteeringCadence(cadence), turn)
     }
 
     pub fn record_review_verdict(
@@ -217,7 +217,7 @@ impl Desk {
         let frame_id = item.frame_id.clone();
         let fingerprint = item.fingerprint.clone();
         let command = StageBusCommand::RecordAttentionVerdict { patch_id, frame_id, fingerprint, verdict };
-        Self::send_stage_command(&command, turn)
+        self.send_stage_command(&command, turn)
     }
 }
 

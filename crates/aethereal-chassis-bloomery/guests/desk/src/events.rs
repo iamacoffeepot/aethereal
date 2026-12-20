@@ -337,7 +337,7 @@ impl Desk {
         self.set_active_lens(StageLens::Game, turn)?;
         let _ = self.open_review.close();
         self.refresh_review_view_cache();
-        Self::send_stage_command(&StageBusCommand::CreateBlankStage { title: Str::empty() }, turn)?;
+        self.send_stage_command(&StageBusCommand::CreateBlankStage { title: Str::empty() }, turn)?;
         self.settle_focus();
         Ok(())
     }
@@ -392,7 +392,7 @@ impl Desk {
             return Ok(());
         };
         if self.stage_hub.patches.iter().any(|item| item.id == patch_id && item.previewing) {
-            return Self::send_stage_command(&StageBusCommand::TogglePreviewPatch(patch_id), turn);
+            return self.send_stage_command(&StageBusCommand::TogglePreviewPatch(patch_id), turn);
         }
         self.set_active_lens(StageLens::Review { patch_id, live_preview: false }, turn)?;
         self.sync_stage_rect(turn)
@@ -407,7 +407,7 @@ impl Desk {
                 self.set_active_lens(StageLens::Review { patch_id, live_preview: true }, turn)?;
                 return self.sync_stage_rect(turn);
             }
-            Self::send_stage_command(&StageBusCommand::TogglePreviewPatch(patch_id), turn)?;
+            self.send_stage_command(&StageBusCommand::TogglePreviewPatch(patch_id), turn)?;
         }
         Ok(())
     }
@@ -506,7 +506,7 @@ impl Desk {
             self.review_sabi_panel.close();
             self.refresh_review_view_cache();
             if self.stage_hub.patches.iter().any(|item| item.id == patch_id && item.previewing) {
-                Self::send_stage_command(&StageBusCommand::TogglePreviewPatch(patch_id), turn)?;
+                self.send_stage_command(&StageBusCommand::TogglePreviewPatch(patch_id), turn)?;
             }
             if matches!(self.active_lens, StageLens::Review { .. }) {
                 self.active_lens = StageLens::Game;
@@ -520,7 +520,7 @@ impl Desk {
             return Ok(());
         };
         if self.review_patch_clean() {
-            return Self::send_stage_command(&StageBusCommand::CompletePatch(patch_id), turn);
+            return self.send_stage_command(&StageBusCommand::CompletePatch(patch_id), turn);
         }
         self.ask_main_to_resolve_patch(patch_id);
         Ok(())
@@ -593,7 +593,7 @@ impl Desk {
         if self.expanded_worker.is_expanded(id) {
             self.expanded_worker.clear();
         }
-        Self::send_stage_command(&StageBusCommand::CancelWorker(id), turn)
+        self.send_stage_command(&StageBusCommand::CancelWorker(id), turn)
     }
 
     fn ask_main_to_resolve_patch(&mut self, id: u64) {
@@ -620,7 +620,7 @@ impl Desk {
             }
             self.refresh_review_view_cache();
         }
-        Self::send_stage_command(&StageBusCommand::DiscardPatch(id), turn)?;
+        self.send_stage_command(&StageBusCommand::DiscardPatch(id), turn)?;
         self.sync_stage_rect(turn)
     }
 

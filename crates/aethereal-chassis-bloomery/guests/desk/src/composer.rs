@@ -452,13 +452,15 @@ impl Desk {
     /// Builds final outbound prompt text, expanding clean per-frame tick & annotation metadata for any `Rec Nf` chip.
     pub fn compose_outbound_text(&self) -> Str {
         let base = self.state.draft().trim();
-        let mut out = if !base.is_empty() {
-            String::from(base)
-        } else if !self.recordings.is_empty() {
-            String::from("(attached recording)")
-        } else {
-            String::from("(attached markup)")
-        };
+        let mut out = self.expand_optimize_command(base).unwrap_or_else(|| {
+            if !base.is_empty() {
+                String::from(base)
+            } else if !self.recordings.is_empty() {
+                String::from("(attached recording)")
+            } else {
+                String::from("(attached markup)")
+            }
+        });
         for seq in &self.recordings {
             let _ = write!(
                 out,
@@ -502,7 +504,7 @@ impl Desk {
                     if let Some(state) = self.stage_hub.stages.iter_mut().find(|item| item.id == active_id) {
                         state.title = title.clone();
                     }
-                    Self::send_stage_command(
+                    self.send_stage_command(
                         &StageBusCommand::RenameStage { id: active_id, title: title.clone() },
                         turn,
                     )?;
@@ -530,7 +532,7 @@ impl Desk {
                         || (Str::copy_str(query), Str::copy_str(query)),
                         |item| (item.id.clone(), item.label.clone()),
                     );
-                    Self::send_stage_command(
+                    self.send_stage_command(
                         &StageBusCommand::TriggerAction { stage: active_id, action: action_id },
                         turn,
                     )?;

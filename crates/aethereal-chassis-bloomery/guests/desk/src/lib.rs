@@ -16,6 +16,7 @@ mod layout;
 mod live;
 pub mod pins;
 mod sabi_view;
+mod sandbox;
 mod stage;
 mod view;
 mod xray;
@@ -39,6 +40,7 @@ pub use live::{
     DeskWindowMode,
 };
 pub use pins::HeldPin;
+pub use sandbox::DeskStageSnapshot;
 pub use state::{Activity, DeskState, Placement, Submission, Visibility};
 pub use styles::WorkbenchTheme;
 pub use thread::{ChatMessage, ChatRole, Moment, Thread};
@@ -443,11 +445,15 @@ impl Desk {
         let initial_rect = desk.computed_stage_rect();
         desk.stage_rect_sync = StageRectSync::from_rect(initial_rect);
         desk.focus_line();
-        if let DeskWindow::Main(window_id) = window {
-            turn.to(path::<Window>(window_id)).send(&WindowSubscribe)?;
+        if desk.is_sandbox() {
+            desk.connect_sandbox(&config.name, turn)?;
+        } else {
+            if let DeskWindow::Main(window_id) = window {
+                turn.to(path::<Window>(window_id)).send(&WindowSubscribe)?;
+            }
+            Self::connect_runtime(&desk.id, initial_rect, theme.is_dark(), turn)?;
+            desk.runtime_sync.genesis_in_flight = true;
         }
-        Self::connect_runtime(&desk.id, initial_rect, theme.is_dark(), turn)?;
-        desk.runtime_sync.genesis_in_flight = true;
 
         Ok(desk)
     }
@@ -478,7 +484,7 @@ impl Desk {
                 if let Some(state) = self.stage_hub.stages.iter_mut().find(|item| item.id == active) {
                     state.tick = state.tick.saturating_add(1);
                 }
-                Self::send_stage_command(&StageBusCommand::StepFrames(1), turn)?;
+                self.send_stage_command(&StageBusCommand::StepFrames(1), turn)?;
 
                 if remaining == 0 && self.recording.active {
                     self.record_step_frame(Str::from_static("animated step"), turn)?;
@@ -487,6 +493,17 @@ impl Desk {
                 self.step_pending.clear();
             }
         }
+
+        Ok(())
+    }
+
+    #[answer]
+    #[allow(clippy::unnecessary_wraps, reason = "actor answer handler returns Result<(), Fault>")]
+    fn stage_snapshot_read(
+        &mut self,
+        (answered, _): (Answered<StageHubSnapshot>, DeskStageSnapshot),
+    ) -> Result<(), Fault> {
+        self.on_sandbox_stage_snapshot(answered);
 
         Ok(())
     }

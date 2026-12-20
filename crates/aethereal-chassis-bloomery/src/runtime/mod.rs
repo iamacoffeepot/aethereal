@@ -65,6 +65,7 @@ mod data;
 mod desk_reactor;
 pub mod queue;
 pub mod release;
+pub mod sandbox;
 pub mod source;
 #[cfg(test)]
 mod tests;
@@ -78,6 +79,7 @@ pub use release::{
     GenesisPreparerConfig, GenesisQuery, GenesisSnapshot, GenesisSource, GenesisView, MAIN_SOURCE, PrepareGenesis,
     PreparedGenesis, RELEASE_HEAD, Release, ReleaseVersion, TREE_PROGRAMS_KEY, UPSTREAM_SOURCE, VersionError,
 };
+pub use sandbox::{BuildSandboxTool, BuildSandboxToolConfig, OpenBuildUiSandbox};
 pub use source::{SourceTools, SourceToolsConfig};
 
 use aethereal_acp::protocol::AgentProfileName;
