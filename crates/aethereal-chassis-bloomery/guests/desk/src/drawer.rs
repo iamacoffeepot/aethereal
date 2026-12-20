@@ -6,6 +6,7 @@ use crate::items::{
     DrawerTab, FileEntry, FileLineItem, PatchItem, QueueFilter, StageLens, WorkerItem, clamp_chip_label,
     worker_phase_label, worker_step_items,
 };
+use crate::sabi_view::{override_count_label, queue_patch_sabi_meta};
 use aethereal_bloomery_desk_ui::marks;
 use aethereal_bloomery_desk_ui::review::{self, DiffLineKind, classify_diff_line};
 use aethereal_bloomery_desk_ui::styles;
@@ -467,6 +468,15 @@ impl Desk {
                         DiffLineKind::Context | DiffLineKind::Hunk => {}
                     }
                 }
+                let has_override_alert = patch.attention.has_overrides();
+                let override_label = if has_override_alert {
+                    override_count_label(patch.attention.discharged_count)
+                } else {
+                    Str::empty()
+                };
+                let sabi_meta = queue_patch_sabi_meta(&patch.cost, &patch.attention);
+                let has_sabi_meta = !sabi_meta.is_empty();
+                let has_sabi_row = has_override_alert || has_sabi_meta;
                 PatchItem {
                     id: patch.id,
                     stage: patch.stage.clone(),
@@ -481,6 +491,11 @@ impl Desk {
                     added_label: text!("+{added}"),
                     removed_label: text!("-{removed}"),
                     has_diff_stats: added > 0 || removed > 0,
+                    has_override_alert,
+                    override_label,
+                    has_sabi_meta,
+                    has_sabi_row,
+                    sabi_meta,
                     reviewing,
                     previewing: patch.previewing,
                 }

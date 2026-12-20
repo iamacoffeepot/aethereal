@@ -4,6 +4,7 @@ mod chat;
 mod chrome;
 mod composer;
 mod drawer;
+mod sabi;
 mod stage;
 mod theme;
 
@@ -11,6 +12,7 @@ pub use chat::*;
 pub use chrome::*;
 pub use composer::*;
 pub use drawer::*;
+pub use sabi::*;
 pub use stage::*;
 pub use theme::{
     CHEVRON_SIDE, ChromePalette, EDGE_HANDLE_HEIGHT_PIXELS, EDGE_HANDLE_WIDTH_PIXELS, EXPANDED_DOCK_WIDTH_PIXELS,

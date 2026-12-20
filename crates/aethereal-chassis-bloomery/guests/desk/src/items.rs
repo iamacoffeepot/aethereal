@@ -1,6 +1,7 @@
 //! View-model item types, attachment chip previews, and pure formatting helpers for [`Desk`](crate::Desk).
 
 use crate::pins::HeldPin;
+use aethereal_bloomery_desk_ui::styles::SabiTone;
 use aethereal_bloomery_desk_ui::tool_group::{ToolGroup, ToolStatus};
 use aethereal_bloomery_journal::{Blob, Ref};
 use aethereal_bloomery_llm::MediaRef;
@@ -210,8 +211,47 @@ pub struct PatchItem {
     pub added_label: Str,
     pub removed_label: Str,
     pub has_diff_stats: bool,
+    pub has_override_alert: bool,
+    pub override_label: Str,
+    pub has_sabi_meta: bool,
+    pub has_sabi_row: bool,
+    pub sabi_meta: Str,
     pub reviewing: bool,
     pub previewing: bool,
+}
+
+/// View projection for one `sabi-cost` function bound row inside the Review Cost Ledger card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewCostRow {
+    pub id: u64,
+    pub fn_id: Str,
+    pub bounds: Str,
+    pub tier_label: Str,
+    pub cert_prefix: Str,
+    pub has_cert: bool,
+    pub tone: SabiTone,
+}
+
+/// View projection for one `sabi-attention` audit item inside the Review Attention card.
+#[allow(clippy::struct_excessive_bools, reason = "independent view-model flags for declarative markup")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewAttentionRow {
+    pub id: u64,
+    pub role_label: Str,
+    pub role_tone: SabiTone,
+    pub resolution_label: Str,
+    pub resolution_tone: SabiTone,
+    pub location: Str,
+    pub has_location: bool,
+    pub score_label: Str,
+    pub summary: Str,
+    pub override_reason: Str,
+    pub has_override_reason: bool,
+    pub detail_trail: Str,
+    pub has_detail_trail: bool,
+    pub verdict_helpful: bool,
+    pub verdict_noise: bool,
+    pub verdict_taste: bool,
 }
 
 /// One captured frame entry inside an interactive step-recording session.

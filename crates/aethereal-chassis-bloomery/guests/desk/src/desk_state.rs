@@ -279,3 +279,47 @@ impl DeskWindow {
         }
     }
 }
+
+/// Expandable Sabi verification card currently open inside the Full-Stage Review canvas.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.review_sabi_panel")]
+pub enum ReviewSabiPanel {
+    #[default]
+    Closed,
+    Cost,
+    Attention,
+}
+
+impl ReviewSabiPanel {
+    pub const fn is_cost(self) -> bool {
+        matches!(self, Self::Cost)
+    }
+
+    pub const fn is_attention(self) -> bool {
+        matches!(self, Self::Attention)
+    }
+
+    pub fn toggle_cost(&mut self) {
+        *self = if self.is_cost() {
+            Self::Closed
+        } else {
+            Self::Cost
+        };
+    }
+
+    pub fn toggle_attention(&mut self) {
+        *self = if self.is_attention() {
+            Self::Closed
+        } else {
+            Self::Attention
+        };
+    }
+
+    pub fn open_attention(&mut self) {
+        *self = Self::Attention;
+    }
+
+    pub fn close(&mut self) {
+        *self = Self::Closed;
+    }
+}

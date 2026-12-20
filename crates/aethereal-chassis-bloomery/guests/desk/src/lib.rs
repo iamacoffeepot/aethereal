@@ -15,6 +15,7 @@ mod items;
 mod layout;
 mod live;
 pub mod pins;
+mod sabi_view;
 mod stage;
 mod view;
 mod xray;
@@ -24,8 +25,8 @@ use aethereal_bloomery_desk_ui::{canvas, review, state, thread};
 pub use aethereal_bloomery_views::{DeskId, DeskRequested, PickPin, Stroke, format_attachment_badge};
 pub use canvas::{DockAnchor, ToolMode};
 use desk_state::{
-    DeskWindow, DockDrag, ExpandedWorker, OpenFile, OpenReview, PenPreview, StageRectSync, StepPending, VoidDrawerDrag,
-    VoidDrawerPos,
+    DeskWindow, DockDrag, ExpandedWorker, OpenFile, OpenReview, PenPreview, ReviewSabiPanel, StageRectSync,
+    StepPending, VoidDrawerDrag, VoidDrawerPos,
 };
 use events::__DeskEventArgs;
 pub use items::{
@@ -122,6 +123,7 @@ pub struct Desk {
     pub effort: EffortLevel,
     pub anchor: DockAnchor,
     open_review: OpenReview,
+    pub review_sabi_panel: ReviewSabiPanel,
     pub active_lens: StageLens,
     expanded_worker: ExpandedWorker,
     stage_rect_sync: StageRectSync,
@@ -401,6 +403,7 @@ impl Desk {
             effort: EffortLevel::default(),
             anchor: DockAnchor::default(),
             open_review: OpenReview::None,
+            review_sabi_panel: ReviewSabiPanel::Closed,
             active_lens: StageLens::Game,
             expanded_worker: ExpandedWorker::None,
             stage_rect_sync: StageRectSync::Unsynced,
@@ -711,6 +714,7 @@ impl Upgrades for Desk {
             effort: old.form.effort.ok().flatten().unwrap_or_default(),
             anchor: old.form.anchor.ok().flatten().unwrap_or_default(),
             open_review: old.form.open_review.ok().flatten().unwrap_or_default(),
+            review_sabi_panel: old.form.review_sabi_panel.ok().flatten().unwrap_or_default(),
             active_lens: old.form.active_lens.ok().flatten().unwrap_or_default(),
             expanded_worker: old.form.expanded_worker.ok().flatten().unwrap_or_default(),
             stage_rect_sync: StageRectSync::Unsynced,
