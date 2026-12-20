@@ -711,6 +711,7 @@ fn submit_patch_commits_builds_diffs_against_main_and_enqueues_patch() {
         stage: None,
         pin: None,
         timeout_millis: Some(5000),
+        attention_discharges: None,
     };
 
     let mut seen_tools = Vec::new();
@@ -737,7 +738,14 @@ fn submit_patch_commits_builds_diffs_against_main_and_enqueues_patch() {
             "enqueue_patch" => {
                 let req: EnqueuePatch = decode_input(bytes);
                 captured_enqueue = Some(req.clone());
-                tool_ok(&PatchEnqueued { patch_id: 7, stage: req.stage, files_touched: req.files_touched, clean: true })
+                tool_ok(&PatchEnqueued::Queued {
+                    patch_id: 7,
+                    stage: req.stage,
+                    files_touched: req.files_touched,
+                    clean: true,
+                    open_hotspots: 0,
+                    discharged_count: 0,
+                })
             }
             other => panic!("unexpected tool in submit_patch: {other}"),
         }
@@ -778,6 +786,7 @@ fn submit_patch_returns_build_failed_without_enqueueing() {
         stage: None,
         pin: None,
         timeout_millis: Some(5000),
+        attention_discharges: None,
     };
     let outcome = run_submit_patch(&input, &BTreeMap::new(), |tool, _| match tool {
         "commit_workspace" => tool_ok(&WorkspaceCommitted {

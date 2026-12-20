@@ -3,25 +3,32 @@
 
 use super::QueueBridge;
 use aethereal_actor::Reply;
-use aethereal_actor::{Answered, Anywhere, Beginning, Fault, Turn, actor, path};
+use aethereal_actor::{ActorRef, Answered, Anywhere, Beginning, Fault, Turn, actor, path};
 use aethereal_bloomery_build::{BaseLayer, BuildCompleted, BuildFailed, BuildGraph, BuildRequested, SabiToolchain};
-use aethereal_bloomery_journal::{Append, Appended, Batch, Blob, Cause, HeadMoved, Journal, JournalSettings, Ref, Seq};
+use aethereal_bloomery_journal::{
+    Append, Appended, Batch, Blob, Cause, EntriesRead, Entry, GetHead, HeadIs, HeadMoved, Journal, JournalSettings,
+    ReadEntries, Ref, Seq,
+};
 use aethereal_bloomery_programs::{
-    BranchMerged, BuildPublished, DeployTarget, EnqueuePatch, MergeBranch, MergeHow, PatchEnqueued, PublishBuild,
+    AttentionDischargeInput, BranchMerged, BuildPublished, DeployTarget, EnqueuePatch, MergeBranch, MergeHow,
+    PatchEnqueued, PublishBuild,
 };
 use aethereal_bloomery_reactor::{ReactorSettings, Reactors};
 use aethereal_bloomery_stage::{
-    MergeStatus, StageBus, StageBusCommand, StageHubSnapshot, SubscribeObserver, WorkerPhase,
+    AttentionResolution, AttentionVerdict, MergeStatus, StageBus, StageBusCommand, StageHubSnapshot, SteeringCadence,
+    SubscribeObserver, TrajectoryPhase, WorkerPhase,
 };
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{BranchHead, MAIN_SOURCE, UPSTREAM_SOURCE};
 use aethereal_chassis_headless::Headless;
+use aethereal_data::Kind;
 use aethereal_data::{Bound, Budget, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use aethereal_tools::{
     Call, CallTool, Called, Caller, ListTools, Offer, Offered, Sheets, ToolSheet, ToolSpec, Toolbox, Tools,
 };
+use sabi_attention::verdicts::{VerdictKind, parse_verdicts_jsonl};
 use std::collections::BTreeMap;
 use std::env::temp_dir;
 use std::fs;
@@ -194,6 +201,13 @@ fn queue_bridge_tracks_real_builds_enqueues_clean_patch_and_handles_discard() ->
             Str::from_static("-old"),
             Str::from_static("+new"),
         ],
+        cost_ledger_text: None,
+        cost_survey_text: None,
+        attention_report_json: None,
+        baseline_attention_json: None,
+        discharge_ledger_json: None,
+        attention_config_toml: None,
+        discharges: Vec::new(),
     };
     let input_blob = harness.put(to_bytes(&req).map_err(|why| Unheard::Program(format!("{why}")))?)?;
     let listed = harness.ask(tools, &ListTools)?;
@@ -216,15 +230,18 @@ fn queue_bridge_tracks_real_builds_enqueues_clean_patch_and_handles_discard() ->
     };
     let out_bytes = harness.read(&out_blob).map(<[u8]>::to_vec).unwrap_or_default();
     let enqueued = from_bytes::<PatchEnqueued>(&out_bytes, &mut Budget::new(4096))?;
-    assert!(enqueued.clean);
+    let PatchEnqueued::Queued { patch_id, clean, .. } = enqueued else {
+        panic!("expected PatchEnqueued::Queued");
+    };
+    assert!(clean);
 
     let snap = &harness.state(observer)?.latest;
     assert!(snap.workers.is_empty());
     assert_eq!(snap.patches.len(), 1);
-    assert_eq!(snap.patches[0].id, enqueued.patch_id);
+    assert_eq!(snap.patches[0].id, patch_id);
     assert_eq!(snap.patches[0].merge_status, MergeStatus::Clean);
 
-    harness.tell(bus, &StageBusCommand::DiscardPatch(enqueued.patch_id))?;
+    harness.tell(bus, &StageBusCommand::DiscardPatch(patch_id))?;
     harness.settle();
     assert!(harness.state(observer)?.latest.patches.is_empty());
     Ok(())
@@ -445,6 +462,13 @@ fn enqueue_sample_patch(
         pin: None,
         files_touched: Str::from_static("1 file"),
         diff_lines: vec![Str::from_static("diff --git a/lib.rs b/lib.rs"), Str::from_static("+x")],
+        cost_ledger_text: None,
+        cost_survey_text: None,
+        attention_report_json: None,
+        baseline_attention_json: None,
+        discharge_ledger_json: None,
+        attention_config_toml: None,
+        discharges: Vec::new(),
     };
     let input_blob = harness.put(to_bytes(&req).map_err(|why| Unheard::Program(format!("{why}")))?)?;
     let listed = harness.ask(tools, &ListTools)?;
@@ -494,9 +518,12 @@ fn queue_bridge_live_preview_deploys_rolls_back_and_discard_rolls_back() -> Resu
 
     let enqueued =
         enqueue_sample_patch(&mut harness, "branch/desk-1", "Preview me", patch_commit, tree_ref, Seq::new(7))?;
+    let PatchEnqueued::Queued { patch_id, .. } = enqueued else {
+        panic!("expected PatchEnqueued::Queued");
+    };
 
     // Enter Live Preview -> publishes candidate commit/build with promote: false.
-    harness.tell(bus, &StageBusCommand::TogglePreviewPatch(enqueued.patch_id))?;
+    harness.tell(bus, &StageBusCommand::TogglePreviewPatch(patch_id))?;
     harness.settle();
     assert!(harness.state(observer)?.latest.patches[0].previewing);
     assert_eq!(
@@ -509,7 +536,7 @@ fn queue_bridge_live_preview_deploys_rolls_back_and_discard_rolls_back() -> Resu
     );
 
     // Exit Live Preview -> rolls back to upstream release baseline (no custom builds were deployed prior).
-    harness.tell(bus, &StageBusCommand::TogglePreviewPatch(enqueued.patch_id))?;
+    harness.tell(bus, &StageBusCommand::TogglePreviewPatch(patch_id))?;
     harness.settle();
     assert!(!harness.state(observer)?.latest.patches[0].previewing);
     assert_eq!(
@@ -522,10 +549,10 @@ fn queue_bridge_live_preview_deploys_rolls_back_and_discard_rolls_back() -> Resu
     );
 
     // Re-enter Live Preview then Discard -> rolls back AND removes patch.
-    harness.tell(bus, &StageBusCommand::TogglePreviewPatch(enqueued.patch_id))?;
+    harness.tell(bus, &StageBusCommand::TogglePreviewPatch(patch_id))?;
     harness.settle();
     assert!(harness.state(observer)?.latest.patches[0].previewing);
-    harness.tell(bus, &StageBusCommand::DiscardPatch(enqueued.patch_id))?;
+    harness.tell(bus, &StageBusCommand::DiscardPatch(patch_id))?;
     harness.settle();
     assert!(harness.state(observer)?.latest.patches.is_empty());
     assert_eq!(harness.state(host)?.calls.len(), 4, "enter + exit + re-enter + discard-rollback");
@@ -559,15 +586,21 @@ fn queue_bridge_deterministic_merge_deploys_and_flips_diverged_patches_to_overla
     harness.settle();
 
     let p1 = enqueue_sample_patch(&mut harness, "branch/desk-1", "Patch 1", commit_1, tree_ref, Seq::new(11))?;
+    let PatchEnqueued::Queued { patch_id: p1_id, clean: p1_clean, .. } = p1 else {
+        panic!("expected PatchEnqueued::Queued for p1");
+    };
     let p2 = enqueue_sample_patch(&mut harness, "branch/desk-2", "Patch 2", commit_2, tree_ref, Seq::new(12))?;
-    assert!(p1.clean && p2.clean);
+    let PatchEnqueued::Queued { patch_id: p2_id, clean: p2_clean, .. } = p2 else {
+        panic!("expected PatchEnqueued::Queued for p2");
+    };
+    assert!(p1_clean && p2_clean);
 
     // Merge patch 1 -> calls merge_branch + publish_build, removes p1, and flips p2 to Overlaps!
-    harness.tell(bus, &StageBusCommand::CompletePatch(p1.patch_id))?;
+    harness.tell(bus, &StageBusCommand::CompletePatch(p1_id))?;
     harness.settle();
     let snap = &harness.state(observer)?.latest;
     assert_eq!(snap.patches.len(), 1);
-    assert_eq!(snap.patches[0].id, p2.patch_id);
+    assert_eq!(snap.patches[0].id, p2_id);
     assert_eq!(snap.patches[0].merge_status, MergeStatus::Overlaps);
     assert_eq!(
         harness.state(host)?.calls,
@@ -587,10 +620,319 @@ fn queue_bridge_deterministic_merge_deploys_and_flips_diverged_patches_to_overla
     // If merge_branch refuses p2 due to conflicts, p2 stays in the queue as Overlaps without publishing.
     harness.tell(host, &SetMergeOutcome { refuse: true, commit: commit_2, tree: tree_ref })?;
     harness.settle();
-    harness.tell(bus, &StageBusCommand::CompletePatch(p2.patch_id))?;
+    harness.tell(bus, &StageBusCommand::CompletePatch(p2_id))?;
     harness.settle();
     assert_eq!(harness.state(observer)?.latest.patches.len(), 1);
     assert_eq!(harness.state(observer)?.latest.patches[0].merge_status, MergeStatus::Overlaps);
     assert_eq!(harness.state(host)?.calls.len(), 3, "only the refused merge_branch was attempted, no publish");
     Ok(())
+}
+
+fn sample_defect_attention_json(frame_id: &str, feature: &str, fingerprint: &str) -> Str {
+    use sabi_attention::json::report_to_json;
+    use sabi_attention::model::{
+        AttentionFrame, AttentionReport, ImpactCone, Obligation, ObligationKind, ObligationMode, Region, SourceSpan,
+    };
+    use std::collections::BTreeMap;
+
+    let mut features = BTreeMap::new();
+    features.insert(feature.to_owned(), 1);
+
+    let report = AttentionReport {
+        crate_name: String::from("pong"),
+        analyzed_adts: 1,
+        analyzed_bodies: 2,
+        frames: vec![AttentionFrame {
+            frame_id: frame_id.to_owned(),
+            axis: String::from("perf"),
+            kind: ObligationKind::Concern,
+            salience: 85,
+            summary: format!("Flagged {feature} in {frame_id}"),
+            regions: vec![Region {
+                symbol: String::from("pong::step"),
+                ty: String::from("fn()"),
+                span: SourceSpan {
+                    file: String::from("guests/pong/src/lib.rs"),
+                    start_line: 42,
+                    start_column: 5,
+                    end_line: 48,
+                    end_column: 6,
+                },
+            }],
+            compiler_facts: Vec::new(),
+            impact_cone: ImpactCone::default(),
+            obligation: Obligation {
+                mode: ObligationMode::FixRequired,
+                questions: vec![String::from("Eliminate quadratic scan or prove linear bound.")],
+            },
+            features,
+            fingerprint: fingerprint.to_owned(),
+        }],
+    };
+    Str::from_owned(report_to_json(&report))
+}
+
+fn call_enqueue_patch(harness: &mut Harness<Headless>, req: &EnqueuePatch) -> Result<PatchEnqueued, Unheard> {
+    let tools = harness.root::<Tools>();
+    let input_blob = harness.put(to_bytes(req).map_err(|why| Unheard::Program(format!("{why}")))?)?;
+    let listed = harness.ask(tools, &ListTools)?;
+    harness.settle();
+    let Answered::Yes(Sheets { revision, .. }) = harness.answer(listed)? else {
+        panic!("ListTools must answer Sheets");
+    };
+    let asked = harness.ask(
+        tools,
+        &CallTool {
+            tool: Str::from_static(<EnqueuePatch as ToolSpec>::NAME),
+            revision,
+            input: input_blob,
+            caller: Caller::Owner,
+        },
+    )?;
+    harness.settle();
+    let Answered::Yes(Called::Output(out_blob)) = harness.answer(asked)? else {
+        panic!("enqueue_patch must answer Called::Output");
+    };
+    let out_bytes = harness.read(&out_blob).map(<[u8]>::to_vec).unwrap_or_default();
+    Ok(from_bytes::<PatchEnqueued>(&out_bytes, &mut Budget::new(16_384))?)
+}
+
+#[test]
+fn queue_bridge_sabi_cost_closed_proof_auto_discharges_defect() -> Result<(), Unheard> {
+    let (mut harness, _dir) = harness_with_queue("sabi-cost-auto-discharge")?;
+    let observer = harness.root::<Observer>();
+
+    let mut seed = Batch::new();
+    let tree_ref = seed.stage(&Tree::empty()).map_err(|why| Unheard::Program(format!("{why}")))?;
+    let main_commit = seed
+        .stage(&Commit { tree: tree_ref, parents: Vec::new(), message: text!("main"), author: None })
+        .map_err(|why| Unheard::Program(format!("{why}")))?;
+    let patch_commit = seed
+        .stage(&Commit { tree: tree_ref, parents: vec![main_commit], message: text!("feat"), author: None })
+        .map_err(|why| Unheard::Program(format!("{why}")))?;
+    seed.event(&HeadMoved { symbol: MAIN_SOURCE.symbol(), to: main_commit.erase() }, Cause::Seed)
+        .map_err(|why| Unheard::Program(format!("{why}")))?;
+    let _ = append_batch(&mut harness, Seq::ZERO, &seed)?;
+
+    let attention_json = sample_defect_attention_json("perf:pong::step", "quadratic_loop_op", "fp-quad-1");
+    let cost_ledger = Str::from_static(
+        "sabi-cost-ledger v1\ncrate\tpong\nfn\tpong::step\ttime=O(len(xs))\tspace=O(1)\tallocs=O(0)\talloc_bytes=O(0)\tstack=O(1)\tqualifier=worst_case\tproof=static_mir:abcdef0123456789\n",
+    );
+
+    let req = EnqueuePatch {
+        stage: Str::from_static("pong"),
+        title: Str::from_static("Linear step loop"),
+        summary: Str::from_static("Closed static MIR proof discharges quadratic concern."),
+        branch: Str::from_static("branch/desk-cost"),
+        crate_dir: Str::from_static("crates/aethereal-chassis-bloomery/guests/calc"),
+        commit: patch_commit,
+        tree: tree_ref,
+        build: Seq::new(3),
+        pin: None,
+        files_touched: Str::from_static("1 file"),
+        diff_lines: vec![Str::from_static("+fn step() {}")],
+        cost_ledger_text: Some(cost_ledger),
+        cost_survey_text: None,
+        attention_report_json: Some(attention_json),
+        baseline_attention_json: None,
+        discharge_ledger_json: None,
+        attention_config_toml: None,
+        discharges: Vec::new(),
+    };
+
+    let outcome = call_enqueue_patch(&mut harness, &req)?;
+    let PatchEnqueued::Queued { discharged_count, .. } = outcome else {
+        panic!("closed static_mir cost proof should auto-discharge quadratic defect: {outcome:?}");
+    };
+    assert_eq!(discharged_count, 0, "formal cost proof is Addressed, not an agent override");
+
+    let snap = &harness.state(observer)?.latest;
+    assert_eq!(snap.patches.len(), 1);
+    let patch = &snap.patches[0];
+    assert_eq!(patch.cost.proved_closed_count, 1);
+    assert_eq!(patch.attention.open_defects, 0);
+    assert_eq!(patch.attention.addressed_count, 1);
+    assert!(!patch.attention.has_overrides());
+    Ok(())
+}
+
+#[test]
+fn queue_bridge_sabi_attention_blocks_defect_until_explicit_discharge_and_records_verdict() -> Result<(), Unheard> {
+    let (mut harness, _dir) = harness_with_queue("sabi-attention-override-verdict")?;
+    let observer = harness.root::<Observer>();
+    let bus = harness.root::<StageBus>();
+    let journal = harness.root::<Journal>();
+
+    let mut seed = Batch::new();
+    let tree_ref = seed.stage(&Tree::empty()).map_err(|why| Unheard::Program(format!("{why}")))?;
+    let main_commit = seed
+        .stage(&Commit { tree: tree_ref, parents: Vec::new(), message: text!("main"), author: None })
+        .map_err(|why| Unheard::Program(format!("{why}")))?;
+    let patch_commit = seed
+        .stage(&Commit { tree: tree_ref, parents: vec![main_commit], message: text!("feat"), author: None })
+        .map_err(|why| Unheard::Program(format!("{why}")))?;
+    seed.event(&HeadMoved { symbol: MAIN_SOURCE.symbol(), to: main_commit.erase() }, Cause::Seed)
+        .map_err(|why| Unheard::Program(format!("{why}")))?;
+    let _ = append_batch(&mut harness, Seq::ZERO, &seed)?;
+
+    // Configure steering cadence live through StageBus -> QueueBridge -> StageHubSnapshot.
+    harness.tell(bus, &StageBusCommand::SetSteeringCadence(SteeringCadence::PerEdit))?;
+    harness.settle();
+    assert_eq!(harness.state(observer)?.latest.steering_cadence, SteeringCadence::PerEdit);
+
+    let attention_json = sample_defect_attention_json("disk:pong::save_replay", "unsynced_disk_mutation", "fp-disk-1");
+    let mut req = EnqueuePatch {
+        stage: Str::from_static("pong"),
+        title: Str::from_static("Save replay helper"),
+        summary: Str::from_static("Writes debug replay file."),
+        branch: Str::from_static("branch/desk-override"),
+        crate_dir: Str::from_static("crates/aethereal-chassis-bloomery/guests/calc"),
+        commit: patch_commit,
+        tree: tree_ref,
+        build: Seq::new(4),
+        pin: None,
+        files_touched: Str::from_static("1 file"),
+        diff_lines: vec![Str::from_static("+fn save_replay() {}")],
+        cost_ledger_text: None,
+        cost_survey_text: None,
+        attention_report_json: Some(attention_json),
+        baseline_attention_json: None,
+        discharge_ledger_json: None,
+        attention_config_toml: None,
+        discharges: Vec::new(),
+    };
+
+    // Unacknowledged Defect must block enqueueing and return an AttentionCard for in-flight steering.
+    let blocked = call_enqueue_patch(&mut harness, &req)?;
+    let PatchEnqueued::NeedsAttention { open_defects, findings_card, .. } = blocked else {
+        panic!("expected open Defect to block enqueue_patch: {blocked:?}");
+    };
+    assert_eq!(open_defects, 1);
+    assert!(findings_card.as_str().contains("pong::save_replay"), "card should name flagged symbol: {findings_card}");
+    assert!(harness.state(observer)?.latest.patches.is_empty());
+
+    // Re-submit with explicit semantic-fingerprint discharge -> queues with visible override flag!
+    req.discharges.push(AttentionDischargeInput {
+        frame_id: Str::from_static("disk:pong::save_replay"),
+        fingerprint: Str::from_static("fp-disk-1"),
+        reason: Str::from_static("ephemeral debug replay dump"),
+    });
+    let queued = call_enqueue_patch(&mut harness, &req)?;
+    let PatchEnqueued::Queued { patch_id, discharged_count, .. } = queued else {
+        panic!("expected discharged defect to enqueue: {queued:?}");
+    };
+    assert_eq!(discharged_count, 1);
+
+    let snap = &harness.state(observer)?.latest;
+    assert_eq!(snap.patches.len(), 1);
+    let patch = &snap.patches[0];
+    assert_eq!(patch.attention.cadence, SteeringCadence::PerEdit);
+    assert!(patch.attention.has_overrides());
+    assert_eq!(
+        patch.attention.items[0].resolution,
+        AttentionResolution::Discharged { reason: Str::from_static("ephemeral debug replay dump") }
+    );
+
+    // Human thumbs-up verdict updates live Review item, nudges TasteHead, and appends durable verdict to Journal.
+    harness.tell(
+        bus,
+        &StageBusCommand::RecordAttentionVerdict {
+            patch_id,
+            frame_id: Str::from_static("disk:pong::save_replay"),
+            fingerprint: Str::from_static("fp-disk-1"),
+            verdict: AttentionVerdict::RealCatch,
+        },
+    )?;
+    harness.settle();
+
+    assert_eq!(harness.state(observer)?.latest.patches[0].attention.items[0].verdict, AttentionVerdict::RealCatch);
+    let recorded = read_recorded_verdict(&mut harness, journal)?;
+    assert_eq!(recorded.verdict, AttentionVerdict::RealCatch);
+    let parsed_jsonl = parse_verdicts_jsonl(recorded.verdict_jsonl.as_str())
+        .expect("journaled verdict_jsonl parses as canonical verdicts.jsonl");
+    assert_eq!(parsed_jsonl.len(), 1);
+    assert_eq!(parsed_jsonl[0].kind, VerdictKind::RealCatch);
+    Ok(())
+}
+
+#[test]
+fn queue_bridge_sabi_attention_tracks_addressed_frames_across_baseline_delta() -> Result<(), Unheard> {
+    let (mut harness, _dir) = harness_with_queue("sabi-attention-addressed-delta")?;
+    let observer = harness.root::<Observer>();
+
+    let mut seed = Batch::new();
+    let tree_ref = seed.stage(&Tree::empty()).map_err(|why| Unheard::Program(format!("{why}")))?;
+    let main_commit = seed
+        .stage(&Commit { tree: tree_ref, parents: Vec::new(), message: text!("main"), author: None })
+        .map_err(|why| Unheard::Program(format!("{why}")))?;
+    let patch_commit = seed
+        .stage(&Commit { tree: tree_ref, parents: vec![main_commit], message: text!("fix"), author: None })
+        .map_err(|why| Unheard::Program(format!("{why}")))?;
+    seed.event(&HeadMoved { symbol: MAIN_SOURCE.symbol(), to: main_commit.erase() }, Cause::Seed)
+        .map_err(|why| Unheard::Program(format!("{why}")))?;
+    let _ = append_batch(&mut harness, Seq::ZERO, &seed)?;
+
+    let before_json = sample_defect_attention_json("disk:pong::save_replay", "unsynced_disk_mutation", "fp-disk-1");
+    let clean_after = Str::from_static(r#"{"crate_name":"pong","analyzed_adts":1,"analyzed_bodies":2,"frames":[]}"#);
+
+    let req = EnqueuePatch {
+        stage: Str::from_static("pong"),
+        title: Str::from_static("Sync replay directory"),
+        summary: Str::from_static("Fixes unsynced disk rename."),
+        branch: Str::from_static("branch/desk-addressed"),
+        crate_dir: Str::from_static("crates/aethereal-chassis-bloomery/guests/calc"),
+        commit: patch_commit,
+        tree: tree_ref,
+        build: Seq::new(5),
+        pin: None,
+        files_touched: Str::from_static("1 file"),
+        diff_lines: vec![Str::from_static("+sync_dir()?;")],
+        cost_ledger_text: None,
+        cost_survey_text: None,
+        attention_report_json: Some(clean_after),
+        baseline_attention_json: Some(before_json),
+        discharge_ledger_json: None,
+        attention_config_toml: None,
+        discharges: Vec::new(),
+    };
+
+    let outcome = call_enqueue_patch(&mut harness, &req)?;
+    assert!(matches!(outcome, PatchEnqueued::Queued { discharged_count: 0, .. }));
+
+    let patch = &harness.state(observer)?.latest.patches[0];
+    assert_eq!(patch.attention.phase, TrajectoryPhase::Clean);
+    assert_eq!(patch.attention.addressed_count, 1);
+    assert!(!patch.attention.has_overrides());
+    assert_eq!(patch.attention.items.len(), 1);
+    assert_eq!(patch.attention.items[0].resolution, AttentionResolution::Addressed);
+    Ok(())
+}
+
+fn read_recorded_verdict(
+    harness: &mut Harness<Headless>,
+    journal: ActorRef<Journal>,
+) -> Result<super::AttentionVerdictRecorded, Unheard> {
+    for _ in 0..200 {
+        harness.settle_blocking();
+        let head_ask = harness.ask(journal, &GetHead)?;
+        harness.settle_blocking();
+        if let Answered::Yes(HeadIs { head }) = harness.answer(head_ask)? {
+            if head >= Seq::new(2) {
+                break;
+            }
+        }
+    }
+
+    let read_ask = harness.ask(journal, &ReadEntries { since: Seq::ZERO, limit: 32 })?;
+    harness.settle();
+    let Answered::Yes(EntriesRead::Read { entries, .. }) = harness.answer(read_ask)? else {
+        panic!("expected Journal entries");
+    };
+    let page_bytes = harness.read(&entries).map(<[u8]>::to_vec).unwrap_or_default();
+    let page = from_bytes::<Vec<Entry>>(&page_bytes, &mut Budget::new(65_536))?;
+    let recorded_entry = page
+        .iter()
+        .find(|entry| entry.kind_key == <super::AttentionVerdictRecorded as Kind>::KEY)
+        .expect("AttentionVerdictRecorded appended to Journal");
+    Ok(from_bytes::<super::AttentionVerdictRecorded>(&recorded_entry.payload, &mut Budget::new(16_384))?)
 }

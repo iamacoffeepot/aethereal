@@ -4,6 +4,13 @@
 //! Bloomery provides universal foreground switching, `Area::inherit` viewport framing, transport (`Pause`/`Run`/`+1`),
 //! and worker/patch queue visibility routed through the Main orchestrator.
 
+mod sabi;
+
+pub use sabi::{
+    AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict, CostEntrySummary,
+    CostProofTier, CostSummary, SteeringCadence, TrajectoryPhase,
+};
+
 use aethereal_actor::{Beginning, Ended, Fault, Speaks, Subscribers, Turn, actor};
 use aethereal_data::{Bound, Plain, Str, text};
 
@@ -88,6 +95,8 @@ pub struct QueuedPatch {
     pub merge_status: MergeStatus,
     pub previewing: bool,
     pub diff_lines: Vec<Str>,
+    pub cost: CostSummary,
+    pub attention: AttentionSummary,
 }
 
 /// Aggregated multi-stage and worker/patch queue snapshot pushed from [`StageBus`] to `Desk`.
@@ -98,6 +107,7 @@ pub struct StageHubSnapshot {
     pub stages: Vec<StageState>,
     pub workers: Vec<WorkerJob>,
     pub patches: Vec<QueuedPatch>,
+    pub steering_cadence: SteeringCadence,
 }
 
 /// Control messages forwarded from [`StageBus`] to subscribed stages.
@@ -141,6 +151,13 @@ pub enum StageBusCommand {
     TogglePreviewPatch(u64),
     DiscardPatch(u64),
     CompletePatch(u64),
+    SetSteeringCadence(SteeringCadence),
+    RecordAttentionVerdict {
+        patch_id: u64,
+        frame_id: Str,
+        fingerprint: Str,
+        verdict: AttentionVerdict,
+    },
     SetThemeDark(bool),
 }
 
@@ -153,13 +170,15 @@ pub enum StageFrameUpdate {
 }
 
 /// User queue/review commands forwarded from [`StageBus`] to the host `QueueBridge`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.stage.queue_action")]
 pub enum StageQueueAction {
     CancelWorker(u64),
     TogglePreviewPatch(u64),
     DiscardPatch(u64),
     CompletePatch(u64),
+    SetSteeringCadence(SteeringCadence),
+    RecordAttentionVerdict { patch_id: u64, frame_id: Str, fingerprint: Str, verdict: AttentionVerdict },
 }
 
 /// Authoritative worker and patch queue projection pushed from the host `QueueBridge` into [`StageBus`].
@@ -168,6 +187,7 @@ pub enum StageQueueAction {
 pub struct StageQueueSync {
     pub workers: Vec<WorkerJob>,
     pub patches: Vec<QueuedPatch>,
+    pub steering_cadence: SteeringCadence,
 }
 
 /// Sent by a stage guest on startup so it receives [`StageControl`] commands.
@@ -277,6 +297,7 @@ pub struct StageBus {
     stage_states: Vec<StageState>,
     workers: Vec<WorkerJob>,
     patches: Vec<QueuedPatch>,
+    steering_cadence: SteeringCadence,
     title_overrides: Vec<(Str, Str)>,
     next_blank_stage: u32,
     theme_dark: bool,
@@ -310,6 +331,7 @@ impl StageBus {
             stages: self.stage_states.clone(),
             workers: self.workers.clone(),
             patches: self.patches.clone(),
+            steering_cadence: self.steering_cadence,
         }
     }
 
@@ -337,6 +359,21 @@ impl StageBus {
                 let before = self.patches.len();
                 self.patches.retain(|patch| patch.id != id);
                 self.patches.len() != before
+            }
+            StageQueueAction::SetSteeringCadence(cadence) => {
+                let updated = self.steering_cadence != cadence;
+                self.steering_cadence = cadence;
+                updated
+            }
+            StageQueueAction::RecordAttentionVerdict { patch_id, frame_id, verdict, .. } => {
+                let mut updated = false;
+                if let Some(patch) = self.patches.iter_mut().find(|patch| patch.id == patch_id) {
+                    if let Some(item) = patch.attention.items.iter_mut().find(|item| item.frame_id == frame_id) {
+                        item.verdict = verdict;
+                        updated = true;
+                    }
+                }
+                updated
             }
         };
         if changed {
@@ -413,6 +450,7 @@ impl StageBus {
             stage_states: Vec::new(),
             workers: Vec::new(),
             patches: Vec::new(),
+            steering_cadence: SteeringCadence::default(),
             title_overrides: Vec::new(),
             next_blank_stage: 1,
             theme_dark: true,
@@ -475,6 +513,7 @@ impl StageBus {
     fn sync_queue(&mut self, sync: StageQueueSync, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.workers = sync.workers;
         self.patches = sync.patches;
+        self.steering_cadence = sync.steering_cadence;
         self.broadcast_snapshot(turn)
     }
 
@@ -559,6 +598,13 @@ impl StageBus {
             }
             StageBusCommand::CompletePatch(id) => {
                 self.dispatch_queue_action(StageQueueAction::CompletePatch(id), turn)?;
+            }
+            StageBusCommand::SetSteeringCadence(cadence) => {
+                self.dispatch_queue_action(StageQueueAction::SetSteeringCadence(cadence), turn)?;
+            }
+            StageBusCommand::RecordAttentionVerdict { patch_id, frame_id, fingerprint, verdict } => {
+                let action = StageQueueAction::RecordAttentionVerdict { patch_id, frame_id, fingerprint, verdict };
+                self.dispatch_queue_action(action, turn)?;
             }
             StageBusCommand::SetThemeDark(dark) => {
                 self.theme_dark = dark;

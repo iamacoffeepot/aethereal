@@ -40,7 +40,9 @@ pub use inspect::{
     ActorLogsProgram, CaptureFrameProgram, EngineStatsProgram, ReadRecentProgram, RecentStallsProgram,
     RenderStatsProgram,
 };
-pub use submit::{EnqueuePatch, PatchEnqueued, PatchSubmitted, SubmitPatch, SubmitPatchProgram};
+pub use submit::{
+    AttentionDischargeInput, EnqueuePatch, PatchEnqueued, PatchSubmitted, SubmitPatch, SubmitPatchProgram,
+};
 
 #[cfg(feature = "bundle")]
 aethereal_bloomery_program::bundle!(

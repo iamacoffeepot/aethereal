@@ -184,8 +184,15 @@ pub fn handle_queue_action(
     action: StageQueueAction,
     turn: &mut Turn<'_, QueueBridge>,
 ) -> Result<(), Fault> {
-    if let StageQueueAction::CancelWorker(id) = action {
-        return cancel_worker(bridge, id, turn);
+    match action {
+        StageQueueAction::CancelWorker(id) => return cancel_worker(bridge, id, turn),
+        StageQueueAction::SetSteeringCadence(cadence) => return bridge.set_steering_cadence(cadence, turn),
+        StageQueueAction::RecordAttentionVerdict { patch_id, frame_id, fingerprint, verdict } => {
+            return bridge.record_attention_verdict(patch_id, &frame_id, &fingerprint, verdict, turn);
+        }
+        StageQueueAction::TogglePreviewPatch(_)
+        | StageQueueAction::DiscardPatch(_)
+        | StageQueueAction::CompletePatch(_) => {}
     }
 
     bridge.pending_actions.push_back(action);
@@ -207,6 +214,14 @@ pub fn pump_next_action(bridge: &mut QueueBridge, turn: &mut Turn<'_, QueueBridg
             StageQueueAction::TogglePreviewPatch(id) => start_toggle_preview(bridge, id, turn)?,
             StageQueueAction::DiscardPatch(id) => start_discard_patch(bridge, id, turn)?,
             StageQueueAction::CompletePatch(id) => start_merge_patch(bridge, id, turn)?,
+            StageQueueAction::SetSteeringCadence(cadence) => {
+                bridge.set_steering_cadence(cadence, turn)?;
+                false
+            }
+            StageQueueAction::RecordAttentionVerdict { patch_id, frame_id, fingerprint, verdict } => {
+                bridge.record_attention_verdict(patch_id, &frame_id, &fingerprint, verdict, turn)?;
+                false
+            }
         };
         if started {
             return Ok(());
@@ -810,6 +825,7 @@ fn complete_merged_patch(
     turn: &mut Turn<'_, QueueBridge>,
 ) -> Result<(), Fault> {
     bridge.preview_state = PreviewState::Inactive;
+    bridge.sabi.forget_patch(patch_id);
     bridge.patches.retain(|record| record.patch.id != patch_id);
     for record in &mut bridge.patches {
         record.patch.previewing = false;
