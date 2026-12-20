@@ -170,6 +170,7 @@ mod native {
         let window =
             WindowSettings { title: String::from(TITLE), size: [1280, 720], mode: Mode::Windowed, decorations: false };
         let mut runtime = RuntimeSettings::of_this_user();
+        runtime.ensure_acp_agent_profile();
         runtime.acp_sessions.prewarm = true;
         runtime.boot.prewarm_desk = true;
 

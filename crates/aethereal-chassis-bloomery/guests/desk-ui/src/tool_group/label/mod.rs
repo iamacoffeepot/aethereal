@@ -35,6 +35,14 @@ enum Known {
     ListResources,
     WaitForBuild,
     DeployCrate,
+    SubmitPatch,
+    OpenUiSandbox,
+    OpenBuildUiSandbox,
+    InspectUiSandbox,
+    DriveUiSandbox,
+    CaptureUiSandbox,
+    CloseUiSandbox,
+    ListUiSandboxes,
 }
 
 impl Known {
@@ -59,6 +67,14 @@ impl Known {
             "list_resources" => Some(Self::ListResources),
             "wait_for_build" => Some(Self::WaitForBuild),
             "deploy_crate" => Some(Self::DeployCrate),
+            "submit_patch" => Some(Self::SubmitPatch),
+            "open_ui_sandbox" => Some(Self::OpenUiSandbox),
+            "open_build_ui_sandbox" => Some(Self::OpenBuildUiSandbox),
+            "inspect_ui_sandbox" => Some(Self::InspectUiSandbox),
+            "sandbox_input" => Some(Self::DriveUiSandbox),
+            "capture_ui_sandbox" => Some(Self::CaptureUiSandbox),
+            "close_ui_sandbox" => Some(Self::CloseUiSandbox),
+            "list_ui_sandboxes" => Some(Self::ListUiSandboxes),
             _ => None,
         }
     }
@@ -66,7 +82,7 @@ impl Known {
     /// Its verb while it runs and once it ended.
     const fn verbs(self) -> (&'static str, &'static str) {
         match self {
-            Self::ListTree | Self::ListResources => ("Listing", "Listed"),
+            Self::ListTree | Self::ListResources | Self::ListUiSandboxes => ("Listing", "Listed"),
             Self::SearchTree => ("Searching", "Searched"),
             Self::ReadFile
             | Self::ReadFileAt
@@ -79,10 +95,14 @@ impl Known {
             Self::EditFile => ("Editing", "Edited"),
             Self::WriteFile => ("Writing", "Wrote"),
             Self::DiffTrees => ("Diffing", "Diffed"),
-            Self::ShowCommit => ("Inspecting", "Inspected"),
+            Self::ShowCommit | Self::InspectUiSandbox => ("Inspecting", "Inspected"),
             Self::WaitForBuild => ("Waiting for", "Waited for"),
-            Self::CaptureFrame => ("Capturing", "Captured"),
+            Self::CaptureFrame | Self::CaptureUiSandbox => ("Capturing", "Captured"),
             Self::DeployCrate => ("Deploying", "Deployed"),
+            Self::SubmitPatch => ("Queuing", "Queued"),
+            Self::OpenUiSandbox | Self::OpenBuildUiSandbox => ("Opening", "Opened"),
+            Self::DriveUiSandbox => ("Driving", "Drove"),
+            Self::CloseUiSandbox => ("Closing", "Closed"),
         }
     }
 
@@ -124,6 +144,18 @@ impl Known {
             (Self::ListResources, _) => text!("{verb} resources"),
             (Self::WaitForBuild, _) => text!("{verb} build"),
             (Self::DeployCrate, true) => text!("{verb} crate"),
+            (Self::SubmitPatch, true) => text!("{verb} patch"),
+            (Self::SubmitPatch, false) => text!("{verb} patch for {target}"),
+            (
+                Self::OpenUiSandbox
+                | Self::InspectUiSandbox
+                | Self::DriveUiSandbox
+                | Self::CaptureUiSandbox
+                | Self::CloseUiSandbox,
+                _,
+            ) => text!("{verb} UI sandbox"),
+            (Self::OpenBuildUiSandbox, _) => text!("{verb} build UI sandbox"),
+            (Self::ListUiSandboxes, _) => text!("{verb} UI sandboxes"),
         }
     }
 }

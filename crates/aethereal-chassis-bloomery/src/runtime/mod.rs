@@ -95,6 +95,7 @@ use aethereal_data::{Str, text};
 use aethereal_http::stack::StackSettings;
 use aethereal_wasi::WasiSettings;
 use std::env;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 /// The most times one reactor may already stand on an entry's causal chain before it reacting again is refused as a
@@ -231,7 +232,7 @@ impl RuntimeSettings {
                 ..ReactorSettings::default()
             },
             driver: DriverSettings { cache_dir: cache_dir.clone(), ..DriverSettings::default() },
-            acp: AcpSettings::default().with_profile(profile, AgentProfile::agy(None)),
+            acp: AcpSettings::default().with_profile(profile, bloomery_agy_profile()),
             acp_sessions: AcpSessionsSettings { working_dir, ..AcpSessionsSettings::default() },
             acp_stack: acp_stack_defaults(),
             boot: BootSettings { seed_empty_genesis: cfg!(feature = "bundled"), ..BootSettings::default() },
@@ -245,6 +246,44 @@ impl RuntimeSettings {
 
 /// The directory every executor of WebAssembly keeps compiled modules in: the platform's cache directory, or none when
 /// it names none, or one that is not UTF-8.
+/// Custom `agy` agent name written beneath `acp_sessions.working_dir` to strip built-in shell and edit tools.
+pub const BLOOMERY_ACP_AGENT: &str = "bloomery";
+
+/// Contents of `.agents/agents/bloomery.md` stripping built-in shell/edit tools while preserving `read_file` for
+/// lazy MCP tool schema discovery.
+const BLOOMERY_ACP_AGENT_MD: &str = "---\n\
+name: bloomery\n\
+description: Bloomery MCP-only agent with built-in shell and local filesystem edit tools removed\n\
+tools:\n\
+  - read_file\n\
+mainAgent: true\n\
+---\n\
+You are running inside Bloomery. Use only Bloomery MCP tools (`mcp_bloomery_*`).\n";
+
+/// Default `agy` ACP profile configured for Bloomery's restricted `bloomery` custom agent.
+#[must_use]
+pub fn bloomery_agy_profile() -> AgentProfile {
+    let mut profile = AgentProfile::agy(None);
+    profile.args.push(text!("--agent"));
+    profile.args.push(Str::from_static(BLOOMERY_ACP_AGENT));
+    profile
+}
+
+impl RuntimeSettings {
+    /// Writes `<acp_sessions.working_dir>/.agents/agents/bloomery.md` so `agy acp --agent bloomery` strips built-in
+    /// shell and filesystem-mutation tools from the model's tool schema while keeping Bloomery MCP tools active.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "host bootstrap writes the ACP agent profile before the engine and Files root start"
+    )]
+    pub fn ensure_acp_agent_profile(&self) {
+        let dir = Path::new(self.acp_sessions.working_dir.as_str()).join(".agents").join("agents");
+        if fs::create_dir_all(&dir).is_ok() {
+            let _ = fs::write(dir.join("bloomery.md"), BLOOMERY_ACP_AGENT_MD);
+        }
+    }
+}
+
 fn wasm_cache_dir() -> String {
     default_wasm_cache_dir().and_then(|dir| data::setting(&dir)).unwrap_or_default()
 }

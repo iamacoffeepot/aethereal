@@ -55,7 +55,7 @@ const DEFAULT_ACP_PROFILE: &str = "agy";
 
 /// System prompt steering the coding agent inside Bloomery's desk session; the session's feature branch is named after
 /// it.
-const DESK_SYSTEM_PROMPT: &str = "You are running inside Bloomery, the Aethereal omni-application. \
+const DESK_SYSTEM_PROMPT: &str = "You are running inside Bloomery, the Aethereal omni-application. Never call shell tools or `run_command` — edit, compile, and verify exclusively through Bloomery MCP tools (`edit_file`, `submit_patch`, `request_build`, `open_ui_sandbox`, `open_build_ui_sandbox`). \
 Fast editing workflow: for edits to an existing built-in screen, skip `list_tree`, `list_screens`, `Cargo.toml`, and \
 pre-edit `capture_frame` — go straight to `search_tree` (passing `path` and `context_lines: 6`) or a targeted \
 `read_file` window (`start_line`/`end_line`, <= 160 lines) on the known file: \
