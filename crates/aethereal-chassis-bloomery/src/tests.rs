@@ -71,6 +71,12 @@ pub struct Kept {
     ends: Vec<Box<dyn Any>>,
 }
 
+impl Kept {
+    pub const fn has_real_gpu(&self) -> bool {
+        self.gpu.is_some()
+    }
+}
+
 impl Bootstrap<Bench> for Windows {
     const SECTION: &'static str = "windows";
     type Settings = ();

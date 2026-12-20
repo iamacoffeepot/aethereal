@@ -1,0 +1,447 @@
+//! Sandbox-native runtime binding for [`Desk`] when mounted on an offscreen `Frame::Texture` (`DeskWindow::Offscreen`):
+//! clones live [`StageBus`] state read-only (or loads named stress fixtures via `PinName`), handles every
+//! [`StageBusCommand`] and composer prompt 100% locally in memory without mutating live `StageBus`, `Journal`,
+//! `AcpSessions`, or `CorkBoard`, and expands X-ray `/optimize` commands into structured offscreen UX optimization
+//! briefs.
+
+use crate::{Desk, DeskWindow, DrawerTab, OpenReview, QueuedMessage, StageLens};
+use aethereal_actor::{Answered, Beginning, Fault, Turn, path};
+use aethereal_bloomery_stage::{
+    AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict, CostEntrySummary,
+    CostProofTier, CostSummary, MergeStatus, QueuedPatch, ReadStageSnapshot, StageAction, StageBus, StageBusCommand,
+    StageHubSnapshot, StageState, SteeringCadence, TrajectoryPhase, WorkerJob, WorkerPhase,
+};
+use aethereal_bloomery_views::{DeskRequested, PinTarget};
+use aethereal_data::{Plain, Str, text};
+use aethereal_ui::PinName;
+use core::fmt::Write as _;
+
+/// Context kept for a sandboxed [`Desk`]'s one-shot read-only [`ReadStageSnapshot`] ask.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.stage_snapshot")]
+pub struct DeskStageSnapshot;
+
+impl Desk {
+    /// Whether this [`Desk`] instance is running in an isolated offscreen UI sandbox (`Frame::Texture`).
+    #[must_use]
+    pub const fn is_sandbox(&self) -> bool {
+        matches!(self.window, DeskWindow::Offscreen)
+    }
+
+    /// Initializes sandbox-only state without subscribing to live `Journal`, `Tools`, `StageBus`, `Reactors`, or
+    /// `AcpSessions`.
+    ///
+    /// Named `PinName` fixtures (`fixture-review`, `fixture-stress`, `fixture-queue`, `fixture-chat`) load rich
+    /// in-memory stress states immediately; any other name asks `StageBus` for one read-only [`ReadStageSnapshot`].
+    pub fn connect_sandbox(&mut self, pin_name: &PinName, turn: &mut Beginning<'_, Self>) -> Result<(), Fault> {
+        match pin_name.key().as_str() {
+            "fixture-review" | "fixture-stress" => {
+                self.seed_review_fixture();
+            }
+            "fixture-queue" => {
+                self.seed_queue_fixture();
+            }
+            "fixture-chat" => {
+                self.seed_chat_fixture();
+            }
+            _ => {
+                turn.to(path::<StageBus>(())).ask(&ReadStageSnapshot, &DeskStageSnapshot)?;
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Applies the one-shot read-only [`StageHubSnapshot`] cloned from live [`StageBus`] into this sandboxed desk.
+    pub fn on_sandbox_stage_snapshot(&mut self, answered: Answered<StageHubSnapshot>) {
+        if let Answered::Yes(snapshot) = answered {
+            self.stage_hub = snapshot;
+        }
+    }
+
+    /// Executes a [`StageBusCommand`] purely in-memory against this sandboxed desk's local `stage_hub`, never sending
+    /// any mutation to live [`StageBus`], `CorkBoard`, or `QueueBridge`.
+    pub fn apply_sandbox_stage_command(&mut self, command: &StageBusCommand) {
+        match command {
+            StageBusCommand::SelectStage(selected) => {
+                self.stage_hub.active_stage.clone_from(selected);
+                for stage in &mut self.stage_hub.stages {
+                    stage.active = selected.as_ref() == Some(&stage.id);
+                }
+            }
+            StageBusCommand::CreateBlankStage { title } => {
+                let next_number = self.stage_hub.stages.len() + 1;
+                let id = text!("sandbox-stage-{next_number}");
+                let label = if title.is_empty() {
+                    text!("Untitled {next_number}")
+                } else {
+                    title.clone()
+                };
+                for stage in &mut self.stage_hub.stages {
+                    stage.active = false;
+                }
+                self.stage_hub.stages.push(StageState {
+                    id: id.clone(),
+                    title: label,
+                    summary: Str::from_static("Blank sandbox stage"),
+                    actions: Vec::new(),
+                    paused: false,
+                    active: true,
+                    tick: 0,
+                    is_blank: true,
+                });
+                self.stage_hub.active_stage = Some(id);
+            }
+            StageBusCommand::RenameStage { id, title } => {
+                if let Some(stage) = self.stage_hub.stages.iter_mut().find(|item| item.id == *id) {
+                    stage.title = title.clone();
+                }
+            }
+            StageBusCommand::SetPaused(paused) => {
+                if let Some(active) = self.stage_hub.active_stage.clone() {
+                    if let Some(stage) = self.stage_hub.stages.iter_mut().find(|item| item.id == active) {
+                        stage.paused = *paused;
+                    }
+                }
+            }
+            StageBusCommand::StepFrames(count) => {
+                if let Some(active) = self.stage_hub.active_stage.clone() {
+                    if let Some(stage) = self.stage_hub.stages.iter_mut().find(|item| item.id == active) {
+                        stage.tick = stage.tick.saturating_add(u64::from(*count));
+                    }
+                }
+            }
+            StageBusCommand::TriggerAction { stage, action } => {
+                if let Some(item) = self.stage_hub.stages.iter_mut().find(|item| item.id == *stage) {
+                    for candidate in &mut item.actions {
+                        if candidate.id == *action {
+                            candidate.active = !candidate.active;
+                        }
+                    }
+                }
+            }
+            StageBusCommand::CancelWorker(id) => {
+                self.stage_hub.workers.retain(|job| job.id != *id);
+            }
+            StageBusCommand::TogglePreviewPatch(id) => {
+                for patch in &mut self.stage_hub.patches {
+                    patch.previewing = patch.id == *id && !patch.previewing;
+                }
+            }
+            StageBusCommand::DiscardPatch(id) | StageBusCommand::CompletePatch(id) => {
+                self.stage_hub.patches.retain(|patch| patch.id != *id);
+            }
+            StageBusCommand::SetSteeringCadence(cadence) => {
+                self.stage_hub.steering_cadence = *cadence;
+            }
+            StageBusCommand::RecordAttentionVerdict { patch_id, frame_id, verdict, .. } => {
+                if let Some(patch) = self.stage_hub.patches.iter_mut().find(|patch| patch.id == *patch_id) {
+                    if let Some(item) = patch.attention.items.iter_mut().find(|item| item.frame_id == *frame_id) {
+                        item.verdict = *verdict;
+                    }
+                }
+            }
+            StageBusCommand::SetLensPin(_) | StageBusCommand::SetStageRect(_) | StageBusCommand::SetThemeDark(_) => {}
+        }
+    }
+
+    /// Handles a submitted composer prompt locally in sandbox mode without touching live `Journal` or `AcpSessions`.
+    #[allow(clippy::unnecessary_wraps, reason = "matches enqueue_request signature")]
+    pub fn submit_sandbox_prompt(&mut self, requested: &DeskRequested, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let now_seconds = turn.wall_time().secs();
+        self.wall_now_secs = now_seconds;
+        let pin_count = requested.pins.len();
+        let stroke_count = requested.strokes.len();
+        let reply = if pin_count > 0 || stroke_count > 0 {
+            text!(
+                "Sandbox echo (isolated, zero live mutations): received prompt with {pin_count} X-ray pin(s) and \
+                 {stroke_count} stroke(s)."
+            )
+        } else {
+            text!("Sandbox echo (isolated, zero live mutations): received `{}`.", requested.text.as_str())
+        };
+        self.end_turn(reply, now_seconds);
+
+        Ok(())
+    }
+
+    /// Expands `/optimize` (or `/optimize <instructions>`) with any attached X-ray UI pins into a structured offscreen
+    /// sandbox optimization prompt.
+    #[must_use]
+    pub fn expand_optimize_command(&self, trimmed: &str) -> Option<String> {
+        let rest = if trimmed == "/optimize" {
+            ""
+        } else {
+            trimmed.strip_prefix("/optimize ")?.trim()
+        };
+
+        let mut out = String::from(
+            "[Offscreen UI Optimization Request]\n\
+             Audit and improve the targeted UI inside an isolated offscreen `UiSandbox` without mutating live state:\n\
+             1. Open an offscreen sandbox via `open_ui_sandbox` (or `open_build_ui_sandbox` for candidate builds).\n\
+             2. Run `inspect_ui_sandbox` (using `focus_path` when scoped) and capture a before-PNG with `capture_ui_sandbox`.\n\
+             3. Fix layout/UX findings (`ViewportOverflow`, `ClippedContent`, `OverlappingInteractive`, `ZeroSizeInteractive`, `SmallHitTarget`) and visual polish on a branch.\n\
+             4. Compile the candidate `.wasm`, verify it locked offscreen via `open_build_ui_sandbox` + `inspect_ui_sandbox` + `capture_ui_sandbox`, and queue the verified patch for Review.",
+        );
+
+        if !rest.is_empty() {
+            let _ = write!(out, "\n\nUser goal: {rest}");
+        }
+
+        if !self.pins.is_empty() {
+            out.push_str("\n\nX-Ray UI Targets:");
+            for held in &self.pins {
+                match &held.pin.target {
+                    PinTarget::Element(element) => {
+                        let _ = write!(
+                            out,
+                            "\n- {} (key=`{}`, actor=`{}`, role=`{}`, bounds={:.0}x{:.0} at {:.0},{:.0})",
+                            held.pin.label.as_str(),
+                            element.key.as_str(),
+                            element.screen.actor.as_str(),
+                            element.role.as_str(),
+                            element.bounds.width(),
+                            element.bounds.height(),
+                            element.bounds.min.x,
+                            element.bounds.min.y,
+                        );
+                    }
+                    PinTarget::Spot => {
+                        let _ = write!(
+                            out,
+                            "\n- {} (spot at {:.0},{:.0})",
+                            held.pin.label.as_str(),
+                            held.pin.at.x,
+                            held.pin.at.y
+                        );
+                    }
+                    PinTarget::Backdrop => {
+                        let _ = write!(
+                            out,
+                            "\n- {} (backdrop at {:.0},{:.0})",
+                            held.pin.label.as_str(),
+                            held.pin.at.x,
+                            held.pin.at.y
+                        );
+                    }
+                }
+            }
+        }
+
+        Some(out)
+    }
+
+    fn seed_review_fixture(&mut self) {
+        self.stage_hub = stress_stage_hub_snapshot();
+        self.queue_open = true;
+        self.drawer_tab = DrawerTab::Queue;
+        self.active_lens = StageLens::Review { patch_id: 101, live_preview: false };
+        self.open_review = OpenReview::Patch(101);
+        self.refresh_review_view_cache();
+        self.seed_sample_thread();
+    }
+
+    fn seed_queue_fixture(&mut self) {
+        self.stage_hub = stress_stage_hub_snapshot();
+        self.queue_open = true;
+        self.drawer_tab = DrawerTab::Queue;
+        self.seed_sample_thread();
+    }
+
+    fn seed_chat_fixture(&mut self) {
+        self.stage_hub = stress_stage_hub_snapshot();
+        self.queue_open = false;
+        self.seed_sample_thread();
+        self.queued_messages.push(QueuedMessage {
+            id: 1,
+            text: Str::from_static("Tighten header badge padding and verify at 800x600."),
+            attachments: Str::empty(),
+            strokes: Vec::new(),
+            pins: Vec::new(),
+            media: Vec::new(),
+        });
+        self.next_queued_message_id = 2;
+    }
+
+    fn seed_sample_thread(&mut self) {
+        let _ = self.thread.asked(
+            Str::from_static("Audit the Review drawer layout and Sabi Attention badges for overflow."),
+            Str::from_static("1 pin"),
+            100,
+        );
+        self.end_turn(
+            Str::from_static(
+                "Opened `bloomery.desk` offscreen at `1280x720` and `800x600`.\n\n\
+                 - Verified header controls stay aligned with zero clipped hit targets.\n\
+                 - Verified Cost ledger and Attention audit pills wrap cleanly.",
+            ),
+            105,
+        );
+    }
+}
+
+/// Builds a dense realistic [`StageHubSnapshot`] fixture with stages, running workers, and a queued patch carrying
+/// real diff lines, Sabi Cost ledger entries, and Sabi Attention items for offscreen UX stress testing.
+fn stress_stage_hub_snapshot() -> StageHubSnapshot {
+    StageHubSnapshot {
+        active_stage: Some(Str::from_static("pong")),
+        stages: stress_stages(),
+        workers: stress_workers(),
+        patches: stress_patches(),
+        steering_cadence: SteeringCadence::PerCompile,
+    }
+}
+
+fn stress_stages() -> Vec<StageState> {
+    vec![
+        StageState {
+            id: Str::from_static("pong"),
+            title: Str::from_static("Pong"),
+            summary: Str::from_static("Score 4 - 2 · 60 fps"),
+            actions: vec![
+                StageAction { id: Str::from_static("serve"), label: Str::from_static("Serve"), active: false },
+                StageAction { id: Str::from_static("reset"), label: Str::from_static("Reset"), active: false },
+            ],
+            paused: false,
+            active: true,
+            tick: 1420,
+            is_blank: false,
+        },
+        StageState {
+            id: Str::from_static("sandbox"),
+            title: Str::from_static("Physics Sandbox"),
+            summary: Str::from_static("128 rigid bodies"),
+            actions: vec![StageAction {
+                id: Str::from_static("burst"),
+                label: Str::from_static("Burst"),
+                active: false,
+            }],
+            paused: true,
+            active: false,
+            tick: 320,
+            is_blank: false,
+        },
+    ]
+}
+
+fn stress_workers() -> Vec<WorkerJob> {
+    vec![
+        WorkerJob {
+            id: 1,
+            stage: Str::from_static("desk"),
+            intent: Str::from_static("Tighten Review header spacing and narrow-width overflow"),
+            phase: WorkerPhase::Verifying,
+            detail: Str::from_static("Running offscreen sandbox audit at 1280x720 and 800x600"),
+            recent_steps: vec![
+                Str::from_static("Edited guests/desk/src/review.rs"),
+                Str::from_static("Compiled bloomery.desk via Sabi"),
+                Str::from_static("Captured offscreen PNGs"),
+            ],
+            stream_preview: Str::from_static("0 ViewportOverflow, 0 ClippedContent"),
+            elapsed_seconds: 18,
+        },
+        WorkerJob {
+            id: 2,
+            stage: Str::from_static("pong"),
+            intent: Str::from_static("Add paddle hit flash and subtle court grid"),
+            phase: WorkerPhase::Compiling,
+            detail: Str::from_static("Compiling aethereal-bloomery-pong"),
+            recent_steps: vec![Str::from_static("Updated paddle shader uniforms")],
+            stream_preview: Str::from_static("sabi::analyse passed (0 attention defects)"),
+            elapsed_seconds: 9,
+        },
+    ]
+}
+
+fn stress_patches() -> Vec<QueuedPatch> {
+    vec![QueuedPatch {
+        id: 101,
+        stage: Str::from_static("desk"),
+        title: Str::from_static("Polish Review drawer header spacing & badge wrapping"),
+        summary: Str::from_static(
+            "Eliminates clipped secondary labels at 800px width and aligns Sabi Cost/Attention pills.",
+        ),
+        branch: Str::from_static("ux/review-header-polish"),
+        files_touched: Str::from_static("guests/desk/src/review.rs, guests/desk-ui/src/styles.rs"),
+        merge_status: MergeStatus::Clean,
+        previewing: false,
+        diff_lines: vec![
+            Str::from_static("diff --git a/guests/desk/src/review.rs b/guests/desk/src/review.rs"),
+            Str::from_static("@@ -42,6 +42,7 @@ fn review_header(theme: WorkbenchTheme) {"),
+            Str::from_static("-    Row { gap: 16, padding: 12,"),
+            Str::from_static("+    Row { gap: 8, padding: 8, wrap: true,"),
+            Str::from_static("         Text { \"Ready to Review\" }"),
+            Str::from_static("     }"),
+        ],
+        cost: CostSummary {
+            entries: vec![
+                CostEntrySummary {
+                    fn_id: Str::from_static("desk::review::build_diff_rows"),
+                    time_bound: Str::from_static("O(n)"),
+                    space_bound: Str::from_static("O(n)"),
+                    allocs_bound: Str::from_static("O(1)"),
+                    proof_tier: CostProofTier::StaticMir,
+                    certificate_prefix: Str::from_static("8f4a21c0"),
+                    assumes_open: false,
+                    super_linear: false,
+                },
+                CostEntrySummary {
+                    fn_id: Str::from_static("desk::sandbox::apply_sandbox_stage_command"),
+                    time_bound: Str::from_static("O(s + p)"),
+                    space_bound: Str::from_static("O(1)"),
+                    allocs_bound: Str::from_static("O(1)"),
+                    proof_tier: CostProofTier::StaticMir,
+                    certificate_prefix: Str::from_static("c31e90ab"),
+                    assumes_open: true,
+                    super_linear: false,
+                },
+            ],
+            proved_closed_count: 14,
+            super_linear_count: 0,
+            unproved_count: 1,
+            budget_breaches: 0,
+        },
+        attention: AttentionSummary {
+            cadence: SteeringCadence::PerCompile,
+            phase: TrajectoryPhase::Converging,
+            items: vec![
+                AttentionItem {
+                    frame_id: Str::from_static("frame-101-a"),
+                    fingerprint: Str::from_static("fp-101-a"),
+                    axis: Str::from_static("alloc_in_hot_view"),
+                    role: AttentionFrameRole::Defect,
+                    objective_score: 88,
+                    taste_score: 72,
+                    summary: Str::from_static(
+                        "Per-frame Vec allocation inside view builder; hoist to DrawerViewCache.",
+                    ),
+                    location: Str::from_static("guests/desk/src/review.rs:45"),
+                    why_trail: Str::from_static("view! runs on every Prepare cycle when state changes"),
+                    budget_note: Str::empty(),
+                    resolution: AttentionResolution::Open,
+                    verdict: AttentionVerdict::Unrated,
+                },
+                AttentionItem {
+                    frame_id: Str::from_static("frame-101-b"),
+                    fingerprint: Str::from_static("fp-101-b"),
+                    axis: Str::from_static("missing_tooltip_label"),
+                    role: AttentionFrameRole::Hotspot,
+                    objective_score: 40,
+                    taste_score: 81,
+                    summary: Str::from_static("Icon-only action button should carry an explicit tooltip label."),
+                    location: Str::from_static("guests/desk/src/review.rs:61"),
+                    why_trail: Str::from_static("Improves discoverability for secondary icon controls"),
+                    budget_note: Str::empty(),
+                    resolution: AttentionResolution::Addressed,
+                    verdict: AttentionVerdict::Unrated,
+                },
+            ],
+            open_defects: 1,
+            open_hotspots: 0,
+            addressed_count: 1,
+            discharged_count: 0,
+            balloon_squeeze: false,
+            taste_calibrated: false,
+        },
+    }]
+}

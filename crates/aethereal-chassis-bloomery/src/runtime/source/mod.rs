@@ -43,6 +43,8 @@
 mod cache;
 mod deploy;
 
+pub use deploy::linked as linked_build;
+
 pub use cache::Cache;
 
 use super::asked::Asked;

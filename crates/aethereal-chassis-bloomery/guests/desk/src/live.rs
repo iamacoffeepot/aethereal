@@ -384,7 +384,12 @@ impl Desk {
     }
 
     /// Enqueues `requested` onto [`Desk`]'s journal append lane and kicks off `GetHead` when idle.
+    ///
+    /// In sandbox mode (`Frame::Texture`), echoes locally in memory without mutating live `Journal` or `AcpSessions`.
     pub fn enqueue_request(&mut self, requested: DeskRequested, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.is_sandbox() {
+            return self.submit_sandbox_prompt(&requested, turn);
+        }
         self.link.auth_notice_shown = false;
         self.enqueue_journal_event(PendingJournalEvent::Requested(requested), turn)
     }
@@ -436,8 +441,10 @@ impl Desk {
         } else {
             None
         };
-        if let Some(session) = session_to_cancel {
-            self.enqueue_cancel(SessionCancelled { session, reason: Str::from_static(reason) }, turn)?;
+        if !self.is_sandbox() {
+            if let Some(session) = session_to_cancel {
+                self.enqueue_cancel(SessionCancelled { session, reason: Str::from_static(reason) }, turn)?;
+            }
         }
 
         if self.state.waits() {
@@ -528,6 +535,9 @@ impl Desk {
     /// that opens it is appended.
     pub fn request_session(&mut self, turn: &mut Turn<'_, Self>) -> Result<Result<DeskSession, IdError>, Fault> {
         let session = self.link.session.next_request(&self.id);
+        if self.is_sandbox() {
+            return Ok(Ok(session));
+        }
         let id = match session.id() {
             Ok(id) => id,
             Err(refused) => return Ok(Err(refused)),
@@ -539,6 +549,9 @@ impl Desk {
 
     /// Pushes an explicit user-selected effort level to `AcpSessions` for the desk's session.
     pub fn push_effort_level(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.is_sandbox() {
+            return Ok(());
+        }
         let session = match &self.link.session {
             SessionLink::Following { id, .. } => id.clone(),
             SessionLink::Asking | SessionLink::Unopened => {
@@ -864,7 +877,7 @@ impl Desk {
     }
 
     /// Ends the turn being worked on, the agent's whole reply `committed`.
-    fn end_turn(&mut self, committed: Str, now_seconds: u64) {
+    pub fn end_turn(&mut self, committed: Str, now_seconds: u64) {
         self.thread.end_turn(committed, self.moment(now_seconds));
         self.state.settle();
     }
@@ -929,15 +942,20 @@ fn format_auth_notice(methods: &[AuthMethod], detail: &str) -> Str {
 }
 
 impl Desk {
-    /// Sends a [`StageBusCommand`] to [`StageBus`].
-    pub fn send_stage_command(command: &StageBusCommand, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    /// Sends a [`StageBusCommand`] to live [`StageBus`], or applies it purely locally in sandbox mode.
+    pub fn send_stage_command(&mut self, command: &StageBusCommand, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.is_sandbox() {
+            self.apply_sandbox_stage_command(command);
+            return Ok(());
+        }
         turn.to(path::<StageBus>(())).send(command)?;
         Ok(())
     }
 
     /// Broadcasts the active Sumi Dark / Washi Light theme flag to [`StageBus`] so `VoidBackdrop` switches immediately.
-    pub fn sync_theme_to_stage_bus(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        Self::send_stage_command(&StageBusCommand::SetThemeDark(self.theme.is_dark()), turn)
+    pub fn sync_theme_to_stage_bus(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let is_dark = self.theme.is_dark();
+        self.send_stage_command(&StageBusCommand::SetThemeDark(is_dark), turn)
     }
 
     /// Sets the active stage's pause/input-gate state via [`StageBus`].
@@ -947,7 +965,7 @@ impl Desk {
                 state.paused = paused;
             }
         }
-        Self::send_stage_command(&StageBusCommand::SetPaused(paused), turn)
+        self.send_stage_command(&StageBusCommand::SetPaused(paused), turn)
     }
 
     /// Synchronizes the logical-pixel [`StageRect`] with [`StageBus`] whenever framing state or viewport size changes.
@@ -957,7 +975,7 @@ impl Desk {
             return Ok(());
         }
         self.stage_rect_sync = StageRectSync::from_rect(next);
-        Self::send_stage_command(&StageBusCommand::SetStageRect(next), turn)
+        self.send_stage_command(&StageBusCommand::SetStageRect(next), turn)
     }
 
     fn put_encoded<T: Plain>(value: &T, turn: &mut Turn<'_, Self>) -> Option<Bytes> {

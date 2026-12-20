@@ -41,7 +41,7 @@ mod native {
     use aethereal_bloomery_reactor::Reactors;
     use aethereal_bloomery_stage::{StageFrameUpdate, SubscribeFrameBridge};
     use aethereal_chassis_bloomery::runtime::{
-        Boot, BuildTools, MOST_BLOB_BYTES, QueueBridge, RuntimeSettings, SabiSeed, SourceTools,
+        Boot, BuildSandboxTool, BuildTools, MOST_BLOB_BYTES, QueueBridge, RuntimeSettings, SabiSeed, SourceTools,
     };
     use aethereal_chassis_bloomery::{Desk, Pong, Sandbox, Scratchpad, StageBus, VoidBackdrop};
     use aethereal_chassis_desktop::{Desktop, WindowSettings, WindowsSettings};
@@ -62,7 +62,7 @@ mod native {
     use aethereal_tcp::Tcp;
     use aethereal_tls::Tls;
     use aethereal_tools::{EngineStatsTool, LogsTool, RecentStallsTool, Toolbox, Tools};
-    use aethereal_ui::{BoardPinFilter, CorkBoard, SetActiveBoardPin, SetBoardViewport};
+    use aethereal_ui::{BoardPinFilter, CorkBoard, SetActiveBoardPin, SetBoardViewport, UiSandbox};
     use aethereal_wasi::Wasi;
     use aethereal_window::{InputTool, Mode, ReadClipboard, WindowTool, Windows, WriteClipboard};
     use core::error::Error;
@@ -205,11 +205,12 @@ mod native {
             .root_with::<Link>(link)
             .root::<StageBus>()
             .root::<CorkBoard<(VoidBackdrop, Pong, Sandbox, Scratchpad, Desk)>>()
+            .root::<UiSandbox>()
             .root::<StageFrameBridge>()
             .root::<Toolbox<
                 (
                     (LibraryTool, LogsTool, InputTool, WindowTool, PaceTool),
-                    (CaptureTool, RecordTool, TargetTool, StatsTool),
+                    (CaptureTool, RecordTool, TargetTool, StatsTool, BuildSandboxTool),
                     (BuildTools, SourceTools, QueueBridge, EngineStatsTool, RecentStallsTool),
                 ),
                 Tools,
