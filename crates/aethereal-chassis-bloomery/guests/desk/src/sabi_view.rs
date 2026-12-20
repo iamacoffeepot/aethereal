@@ -6,8 +6,8 @@ use crate::items::{ReviewAttentionRow, ReviewCostRow};
 use aethereal_actor::{Fault, Turn};
 use aethereal_bloomery_desk_ui::styles::SabiTone;
 use aethereal_bloomery_stage::{
-    AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict, CostProofTier,
-    CostSummary, StageBusCommand, SteeringCadence, TrajectoryPhase,
+    AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict, CostEntrySummary,
+    CostProofTier, CostSummary, StageBusCommand, SteeringCadence, TrajectoryPhase,
 };
 use aethereal_data::{Str, text};
 
@@ -128,13 +128,9 @@ impl Desk {
             .iter()
             .enumerate()
             .map(|(index, entry)| {
-                let bounds = text!(
-                    "time {} · space {} · allocs {}",
-                    entry.time_bound.as_str(),
-                    entry.space_bound.as_str(),
-                    entry.allocs_bound.as_str(),
-                );
-                let tone = cost_entry_tone(entry.proof_tier, entry.super_linear);
+                let bounds = format_cost_entry_bounds(entry);
+                let tone = cost_entry_tone(entry.proof_tier, entry.assumes_open, entry.super_linear);
+                let tier_label = cost_entry_tier_label(entry.proof_tier, entry.assumes_open);
                 let has_cert = !entry.certificate_prefix.is_empty();
                 let cert_prefix = if has_cert {
                     text!("cert {}", entry.certificate_prefix.as_str())
@@ -145,7 +141,7 @@ impl Desk {
                     id: index as u64,
                     fn_id: entry.fn_id.clone(),
                     bounds,
-                    tier_label: Str::from_static(entry.proof_tier.label()),
+                    tier_label: Str::from_static(tier_label),
                     cert_prefix,
                     has_cert,
                     tone,
@@ -336,8 +332,38 @@ fn cost_summary_tone(cost: &CostSummary) -> SabiTone {
     SabiTone::Clean
 }
 
-const fn cost_entry_tone(tier: CostProofTier, super_linear: bool) -> SabiTone {
+fn format_cost_entry_bounds(entry: &CostEntrySummary) -> Str {
+    if entry.proof_tier == CostProofTier::Unproved {
+        if entry.space_bound.is_empty() {
+            return Str::from_static("unproved");
+        }
+        return entry.space_bound.clone();
+    }
+
+    text!(
+        "time {} · space {} · allocs {}",
+        entry.time_bound.as_str(),
+        entry.space_bound.as_str(),
+        entry.allocs_bound.as_str(),
+    )
+}
+
+const fn cost_entry_tier_label(tier: CostProofTier, assumes_open: bool) -> &'static str {
+    let is_static_mir = matches!(tier, CostProofTier::StaticMir);
+    if is_static_mir && assumes_open {
+        return "MIR (assumes)";
+    }
+
+    tier.label()
+}
+
+const fn cost_entry_tone(tier: CostProofTier, assumes_open: bool, super_linear: bool) -> SabiTone {
     if super_linear {
+        return SabiTone::Warn;
+    }
+
+    let is_static_mir = matches!(tier, CostProofTier::StaticMir);
+    if is_static_mir && assumes_open {
         return SabiTone::Warn;
     }
 
@@ -372,5 +398,41 @@ const fn trajectory_phase_tone(phase: TrajectoryPhase) -> SabiTone {
         TrajectoryPhase::BalloonSqueeze | TrajectoryPhase::ObjectiveEscalation | TrajectoryPhase::BudgetRegression => {
             SabiTone::Danger
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_entry(tier: CostProofTier, assumes_open: bool, space_bound: &str) -> CostEntrySummary {
+        CostEntrySummary {
+            fn_id: Str::from_static("calc::op"),
+            time_bound: Str::from_static("O(1)"),
+            space_bound: Str::copy_str(space_bound),
+            allocs_bound: Str::from_static("O(0)"),
+            proof_tier: tier,
+            certificate_prefix: Str::from_static("abcdef123456"),
+            assumes_open,
+            super_linear: false,
+        }
+    }
+
+    #[test]
+    fn unproved_cost_row_displays_reason_without_bound_boilerplate() {
+        let with_reason = sample_entry(CostProofTier::Unproved, true, "raw pointer read at bb4");
+        assert_eq!(format_cost_entry_bounds(&with_reason).as_str(), "raw pointer read at bb4");
+
+        let empty_reason = sample_entry(CostProofTier::Unproved, true, "");
+        assert_eq!(format_cost_entry_bounds(&empty_reason).as_str(), "unproved");
+    }
+
+    #[test]
+    fn conditional_mir_proof_is_labeled_and_toned_distinctly_from_closed_proof() {
+        assert_eq!(cost_entry_tier_label(CostProofTier::StaticMir, false), "MIR Proof");
+        assert_eq!(cost_entry_tone(CostProofTier::StaticMir, false, false), SabiTone::Clean);
+
+        assert_eq!(cost_entry_tier_label(CostProofTier::StaticMir, true), "MIR (assumes)");
+        assert_eq!(cost_entry_tone(CostProofTier::StaticMir, true, false), SabiTone::Warn);
     }
 }

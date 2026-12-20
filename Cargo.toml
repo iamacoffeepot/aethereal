@@ -120,6 +120,7 @@ exclude = [
     "crates/aethereal-chassis-headless/guests/session-view",
     "crates/aethereal-chassis-headless/guests/view",
     "fuzz",
+    "tools/analyse-bloomery",
 ]
 
 [workspace.package]

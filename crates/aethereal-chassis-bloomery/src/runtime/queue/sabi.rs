@@ -18,7 +18,7 @@ use sabi_attention::config::{AttentionConfig, BudgetViolation, SteeringCadence a
 use sabi_attention::cost_bridge::{CostEvidence, CostProofMethod, apply_cost_evidence};
 use sabi_attention::delta::{SymbolSnapshot, TrajectoryVerdict, compute_delta};
 use sabi_attention::dual_head::{
-    Attribution, DualHeadModel, TasteCalibrationState, default_objective_head, default_taste_head,
+    Attribution, DualHeadModel, TasteCalibrationState, VerdictAction, default_objective_head, default_taste_head,
 };
 use sabi_attention::json::{ledger_from_json, report_from_json};
 use sabi_attention::ledger::{DischargeEntry, Ledger, filter_report};
@@ -28,6 +28,7 @@ use sabi_attention::verdicts::{
     OnlineNudgeConfig, SourceAnchor, VerdictEntry, VerdictKind, VerdictSource, apply_online_nudge,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 
 /// Durable journal event recording one human Review verdict (👍 / 👎 / `TasteOnly` / Defer) in `verdicts.jsonl` format.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -341,11 +342,15 @@ impl SabiEvaluator {
             items.push(built.item);
         }
 
+        let mut open_blocking: u32 = 0;
+        let mut blocking_keys: Vec<(&str, &str)> = Vec::new();
+
         for open in &outcome.open {
             let frame = &open.frame;
             let breaches = budgets.by_frame.get(&frame.frame_id).map_or(&[][..], Vec::as_slice);
             let open = AttentionResolution::Open;
             let built = self.build_item(&after.crate_name, frame, evidence, breaches, open, commit_sha);
+            let verdict_blocks = matches!(built.card.verdict.action, VerdictAction::Block | VerdictAction::BudgetFail);
 
             match frame.role() {
                 FrameRole::Defect => {
@@ -356,15 +361,22 @@ impl SabiEvaluator {
                 }
             }
 
+            let is_defect = frame.role() == FrameRole::Defect;
+            if is_defect || verdict_blocks {
+                open_blocking = open_blocking.saturating_add(1);
+                blocking_keys.push((frame.frame_id.as_str(), frame.fingerprint.as_str()));
+            }
+
             card_items.push(built.card);
             tracked_frames.push((built.item.frame_id.clone(), built.tracked));
             items.push(built.item);
         }
 
-        if open_defects > 0 {
-            let findings_card = render_attention_card(&delta, &[], &card_items, config);
+        if open_blocking > 0 {
+            let card = render_attention_card(&delta, &[], &card_items, config);
+            let findings_card = append_discharge_keys(card, &blocking_keys);
             return SabiEvaluation::NeedsAttention {
-                open_defects,
+                open_defects: open_defects.max(open_blocking),
                 open_hotspots,
                 findings_card: Str::from_owned(findings_card),
             };
@@ -636,6 +648,22 @@ fn build_cost_summary(evidence: &CostEvidence, budget_breaches: u32) -> CostSumm
     let unproved_count = u32::try_from(evidence.unproved.len()).unwrap_or(u32::MAX);
 
     CostSummary { entries, proved_closed_count, super_linear_count, unproved_count, budget_breaches }
+}
+
+fn append_discharge_keys(mut card: String, blocking_keys: &[(&str, &str)]) -> String {
+    if blocking_keys.is_empty() {
+        return card;
+    }
+
+    if !card.ends_with('\n') {
+        card.push('\n');
+    }
+    card.push_str("Discharge keys (pass to enqueue_patch.discharges only if intentional):\n");
+    for (frame_id, fingerprint) in blocking_keys {
+        let _ = writeln!(card, "- frame_id={frame_id} fingerprint={fingerprint}");
+    }
+
+    card
 }
 
 fn format_evidence_trail(evidence: &[Attribution]) -> Str {
