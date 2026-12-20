@@ -17,6 +17,8 @@
 //!                                                           built against as a WRB1 bundle (ADR-0071)
 //! cargo xtask pack-sabi-base --from-graph <build-graph.json> --pipe-log <file> --store <dir> --out <file>
 //!     [--programs <file>] [--raw]                           packs them from a graph already built
+//! cargo xtask style-breath [<path-prefix>]                  reports missing subject-lifecycle paragraph breaths
+//! cargo xtask style-baseline                                refreshes `xtask/style-baseline.toml`
 //! ```
 //!
 //! **A native-only tool** (ADR-0001): it runs cargo and serves files on the machine it is run on. A build for `wasm32`
@@ -65,6 +67,8 @@ fn main() -> ExitCode {
         args::Command::Secrets(args) => secrets::run(&args),
         args::Command::PackRelease(request) => release::run(&request),
         args::Command::PackSabiBase(request) => sabi_base::run(&request),
+        args::Command::StyleBreath { prefix } => check::style::report_breath(cargo::root(), prefix.as_deref()),
+        args::Command::StyleBaseline => check::style::write_baseline(cargo::root()),
     });
     match ran {
         Ok(()) => ExitCode::SUCCESS,
