@@ -86,9 +86,11 @@ impl Desk {
     /// Pins the GPU-picked actor/element under logical coordinate `at`.
     pub fn xray_pick(&mut self, at: Vec2, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let reusable = self.xray.hovered_at.is_some_and(|prev| (prev - at).length() <= 3.0);
-        if reusable && let Some(hovered) = self.xray.hovered.clone() {
-            self.commit_xray_pick(at, &hovered, turn)?;
-            return Ok(());
+        if reusable {
+            if let Some(hovered) = self.xray.hovered.clone() {
+                self.commit_xray_pick(at, &hovered, turn)?;
+                return Ok(());
+            }
         }
         self.xray.pending_pick = Some(at);
         if self.xray.in_flight {
@@ -100,7 +102,7 @@ impl Desk {
 
     /// Dispatches one `Renderer::InspectPixel` ask for logical coordinate `at`.
     fn dispatch_inspect_pixel(&mut self, at: Vec2, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some(window) = self.window else {
+        let Some(window) = self.window.id() else {
             return Ok(());
         };
         let scale = self.ui.scale().max(0.001);
@@ -170,10 +172,10 @@ impl Desk {
             }
         }
 
-        if let Some(next_at) = self.xray.pending_cursor.take()
-            && self.is_inspect()
-        {
-            self.dispatch_inspect_pixel(next_at, turn)?;
+        if self.is_inspect() {
+            if let Some(next_at) = self.xray.pending_cursor.take() {
+                self.dispatch_inspect_pixel(next_at, turn)?;
+            }
         }
 
         Ok(())

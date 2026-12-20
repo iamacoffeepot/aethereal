@@ -41,7 +41,7 @@ pub fn shown(laid: Laid) -> Option<Rect2> {
 impl Desk {
     /// The part of the element `anchor` names that the screen showed as it was last laid out, in the screen's pixels:
     /// none when it is loose, or laid out nowhere or wholly cut away.
-    pub(super) fn anchor_bounds(&self, anchor: &Anchor) -> Option<Rect2> {
+    pub fn anchor_bounds(&self, anchor: &Anchor) -> Option<Rect2> {
         let Anchor::Node(path) = anchor else {
             return None;
         };
@@ -62,18 +62,19 @@ impl Desk {
     }
 
     /// The pins traveling with a request: what each was dropped on, without where the desk finds it again.
-    pub(super) fn picked_pins(&self) -> Vec<PickPin> {
+    #[must_use]
+    pub fn picked_pins(&self) -> Vec<PickPin> {
         self.pins.iter().map(|held| held.pin.clone()).collect()
     }
 
     /// Lets go of every pin whose token the draft no longer holds, as a person deleting a token means.
-    pub(super) fn release_unnamed_pins(&mut self) {
+    pub fn release_unnamed_pins(&mut self) {
         let draft = self.state.draft();
         self.pins.retain(|held| draft.contains(held.pin.label.as_str()));
     }
 
     /// Drops a spatial pin at `at`, in logical pixels, and types its token into the draft.
-    pub(super) fn drop_spot(&mut self, at: Vec2) {
+    pub fn drop_spot(&mut self, at: Vec2) {
         let id = self.take_pin_id();
         let pin = PickPin { id, label: text!(":pin_{id}:"), at, target: PinTarget::Spot };
         self.hold(HeldPin { pin, anchor: Anchor::Loose });
@@ -81,7 +82,7 @@ impl Desk {
 
     /// Pins a GPU-picked [`HoveredInspect`] target into the composer as a compact chip token with full structured
     /// `ActorPath` + draw-list entry metadata.
-    pub(super) fn pin_hovered_inspect(&mut self, at: Vec2, hovered: &HoveredInspect, anchor: Anchor) {
+    pub fn pin_hovered_inspect(&mut self, at: Vec2, hovered: &HoveredInspect, anchor: Anchor) {
         let scale = self.ui.scale().max(f32::EPSILON);
         let id = self.take_pin_id();
         let label = text!(":{}:", hovered.chip);
@@ -104,14 +105,14 @@ impl Desk {
     }
 
     /// Pins one diff line from the open Full-Stage Review (`:review/<file>:L<num>:`) directly into the composer.
-    pub(crate) fn pin_review_diff_row(&mut self, row_id: u64) {
-        let Some(row) = self
+    pub fn pin_review_diff_row(&mut self, row_id: u64) {
+        let row = self
             .drawer_cache
             .review_collapsible_rows
             .iter()
             .find(|item| item.id == row_id && !item.is_file_header)
-            .cloned()
-        else {
+            .cloned();
+        let Some(row) = row else {
             return;
         };
         let Some(line_number) = row.line_number else {
@@ -125,7 +126,7 @@ impl Desk {
     }
 
     /// Fallback when GPU picking finds nothing under the clicked pixel.
-    pub(super) fn pin_backdrop_fallback(&mut self, at: Vec2) {
+    pub fn pin_backdrop_fallback(&mut self, at: Vec2) {
         let id = self.take_pin_id();
         let label = text!(":backdrop_{id}:");
         let pin = PickPin { id, label, at, target: PinTarget::Backdrop };

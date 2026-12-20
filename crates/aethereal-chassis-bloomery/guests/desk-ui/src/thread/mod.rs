@@ -129,11 +129,11 @@ impl Thread {
     /// is the latest message, or opens a new group after the prose before it, whose groups it settles as that prose
     /// has ended.
     pub fn tool_began(&mut self, call: Str, reported: &Reported, status: ToolStatus, now: Moment) {
-        if let Some(ChatMessage { role: ChatRole::Tools(group), .. }) = self.messages.last_mut()
-            && group.is_running()
-        {
-            group.began(call, reported, status);
-            return;
+        if let Some(ChatMessage { role: ChatRole::Tools(group), .. }) = self.messages.last_mut() {
+            if group.is_running() {
+                group.began(call, reported, status);
+                return;
+            }
         }
         self.settle_groups(now.nanos);
         let group = ChatRole::Tools(ToolGroup::begun(call, reported, status, now.nanos));
@@ -271,10 +271,10 @@ impl Thread {
     /// Settles every running tool group of the latest turn at `now_nanos`: the prose after it, or the turn, has ended.
     fn settle_groups(&mut self, now_nanos: u64) {
         for message in self.turn_mut() {
-            if let ChatRole::Tools(group) = &mut message.role
-                && group.is_running()
-            {
-                group.settle(now_nanos);
+            if let ChatRole::Tools(group) = &mut message.role {
+                if group.is_running() {
+                    group.settle(now_nanos);
+                }
             }
         }
     }

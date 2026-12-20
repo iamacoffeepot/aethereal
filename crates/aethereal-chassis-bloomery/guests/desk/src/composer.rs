@@ -22,44 +22,67 @@ use aethereal_ui::prelude::*;
 use core::fmt::Write as _;
 
 impl Desk {
-    pub(crate) const fn effort_menu_open(&self) -> bool {
+    #[must_use]
+    pub const fn effort_menu_open(&self) -> bool {
         self.effort_menu_open
     }
-    pub(crate) fn effort_is_high(&self) -> bool {
+
+    #[must_use]
+    pub fn effort_is_high(&self) -> bool {
         self.effort == EffortLevel::High
     }
-    pub(crate) fn effort_is_med(&self) -> bool {
+
+    #[must_use]
+    pub fn effort_is_med(&self) -> bool {
         self.effort == EffortLevel::Med
     }
-    pub(crate) fn effort_is_low(&self) -> bool {
+
+    #[must_use]
+    pub fn effort_is_low(&self) -> bool {
         self.effort == EffortLevel::Low
     }
-    pub(crate) fn show_inline_undo_btn(&self) -> bool {
+
+    #[must_use]
+    pub fn show_inline_undo_btn(&self) -> bool {
         self.can_undo_stroke()
     }
-    pub(crate) fn show_inline_clear_btn(&self) -> bool {
+
+    #[must_use]
+    pub fn show_inline_clear_btn(&self) -> bool {
         self.has_attachments()
     }
-    pub(crate) fn show_composer_step_buttons(&self) -> bool {
+
+    #[must_use]
+    pub fn show_composer_step_buttons(&self) -> bool {
         !self.paint_open() || self.sidebar_width_pixels() >= 460.0
     }
-    pub(crate) fn void_has_chat(&self) -> bool {
+
+    #[must_use]
+    pub fn void_has_chat(&self) -> bool {
         self.is_on_void() && !self.thread.is_empty()
     }
-    pub(crate) fn show_void_hero(&self) -> bool {
+
+    #[must_use]
+    pub fn show_void_hero(&self) -> bool {
         self.is_on_void() && self.thread.is_empty() && self.state.placement() == Placement::Centered
     }
-    pub(crate) fn queued_send_tooltip(&self) -> &'static str {
+
+    #[must_use]
+    pub fn queued_send_tooltip(&self) -> &'static str {
         if self.is_waiting() {
             "Interrupt active turn and send now"
         } else {
             "Send queued message now"
         }
     }
-    pub(crate) fn effort_label(&self) -> &'static str {
+
+    #[must_use]
+    pub fn effort_label(&self) -> &'static str {
         self.effort.chip_label()
     }
-    pub(crate) fn prompt_placeholder(&self) -> String {
+
+    #[must_use]
+    pub fn prompt_placeholder(&self) -> String {
         if self.is_on_void() {
             String::from("Begin...")
         } else if self.is_scratchpad_lens_active() {
@@ -68,20 +91,25 @@ impl Desk {
             format!("Ask Main (on {})...", self.active_stage_title())
         }
     }
+
     /// Formats outbound request prose for the agent without cluttering the user's visible chat bubble.
-    pub(crate) fn outbound_request_text(&self, prompt: &Str) -> Str {
+    #[must_use]
+    pub fn outbound_request_text(&self, prompt: &Str) -> Str {
         if self.is_scratchpad_lens_active() {
             text!(
-                "[Active lens: Scratchpad (`crates/aethereal-chassis-bloomery/guests/scratchpad/src/lib.rs`, pinned as `scratchpad`). Iterate ONLY in `guests/scratchpad` and hot-reload via `deploy_crate` on `crates/aethereal-chassis-bloomery/guests/scratchpad`; do not touch `guests/desk` unless explicitly asked to promote.]\n\n{}",
+                "[Active lens: Scratchpad (`crates/aethereal-chassis-bloomery/guests/scratchpad/src/lib.rs`, pinned as `scratchpad`). Iterate ONLY in `guests/scratchpad` and queue updates via `submit_patch` on `crates/aethereal-chassis-bloomery/guests/scratchpad`; do not touch `guests/desk` unless explicitly asked to promote.]\n\n{}",
                 prompt.as_str()
             )
         } else {
             prompt.clone()
         }
     }
-    pub(crate) fn show_docked_empty_state(&self) -> bool {
+
+    #[must_use]
+    pub fn show_docked_empty_state(&self) -> bool {
         !self.is_on_void() && self.thread.is_empty()
     }
+
     #[must_use]
     pub fn card_width(&self) -> f32 {
         if self.is_on_void() {
@@ -90,19 +118,27 @@ impl Desk {
             self.sidebar_width_pixels()
         }
     }
-    pub(crate) fn void_chat_max_height(&self) -> f32 {
+
+    #[must_use]
+    pub fn void_chat_max_height(&self) -> f32 {
         (self.viewport_height_pixels() * 0.50).clamp(180.0, 440.0)
     }
-    pub(crate) fn ready_to_send(&self) -> bool {
+
+    #[must_use]
+    pub fn ready_to_send(&self) -> bool {
         self.state.has_draft() || self.has_attachments()
     }
+
     #[must_use]
     pub fn show_stop_button(&self) -> bool {
         self.state.waits() && !self.ready_to_send()
     }
-    pub(crate) fn show_send_icon(&self) -> bool {
+
+    #[must_use]
+    pub fn show_send_icon(&self) -> bool {
         !self.show_stop_button()
     }
+
     #[must_use]
     pub fn submit_tooltip(&self) -> &'static str {
         if self.show_stop_button() {
@@ -113,9 +149,12 @@ impl Desk {
             "Send with attached markup (Enter)"
         }
     }
-    pub(crate) fn has_queued_messages(&self) -> bool {
+
+    #[must_use]
+    pub fn has_queued_messages(&self) -> bool {
         !self.queued_messages.is_empty()
     }
+
     #[must_use]
     pub fn queued_message_items(&self) -> Vec<QueuedMessageItem> {
         self.queued_messages
@@ -131,15 +170,22 @@ impl Desk {
             })
             .collect()
     }
-    pub(crate) fn has_attachments(&self) -> bool {
+
+    #[must_use]
+    pub fn has_attachments(&self) -> bool {
         !self.strokes.is_empty() || !self.pins.is_empty() || !self.recordings.is_empty()
     }
-    pub(crate) fn show_markup_chips_divider(&self) -> bool {
+
+    #[must_use]
+    pub fn show_markup_chips_divider(&self) -> bool {
         self.has_attachments() && !self.is_on_void()
     }
-    pub(crate) fn can_undo_stroke(&self) -> bool {
+
+    #[must_use]
+    pub fn can_undo_stroke(&self) -> bool {
         !self.strokes.is_empty()
     }
+
     #[must_use]
     pub fn attachment_chips(&self) -> Vec<AttachmentChipItem> {
         let mut chips = Vec::with_capacity(self.pins.len() + self.strokes.len() + self.recordings.len());
@@ -195,65 +241,92 @@ impl Desk {
         }
         chips
     }
-    pub(crate) fn paint_open(&self) -> bool {
+
+    #[must_use]
+    pub fn paint_open(&self) -> bool {
         self.tool.is_paint()
     }
-    pub(crate) fn is_pen(&self) -> bool {
+
+    #[must_use]
+    pub fn is_pen(&self) -> bool {
         self.tool == ToolMode::Pen
     }
-    pub(crate) fn is_arrow(&self) -> bool {
+
+    #[must_use]
+    pub fn is_arrow(&self) -> bool {
         self.tool == ToolMode::Arrow
     }
-    pub(crate) fn is_box(&self) -> bool {
+
+    #[must_use]
+    pub fn is_box(&self) -> bool {
         self.tool == ToolMode::Box
     }
-    pub(crate) fn is_pick(&self) -> bool {
+
+    #[must_use]
+    pub fn is_pick(&self) -> bool {
         self.tool == ToolMode::Pick
     }
+
     /// Active tool taking momentary Hold-`Alt` inspection into account (including over open popovers).
-    pub(crate) fn effective_tool(&self) -> ToolMode {
+    #[must_use]
+    pub fn effective_tool(&self) -> ToolMode {
         if self.ui.held().alt {
             ToolMode::Inspect
         } else {
             self.tool
         }
     }
+
     #[must_use]
     pub fn is_inspect(&self) -> bool {
         self.effective_tool() == ToolMode::Inspect
     }
-    pub(crate) fn ink_is_0(&self) -> bool {
+
+    #[must_use]
+    pub fn ink_is_0(&self) -> bool {
         self.ink == 0
     }
-    pub(crate) fn ink_is_1(&self) -> bool {
+
+    #[must_use]
+    pub fn ink_is_1(&self) -> bool {
         self.ink == 1
     }
-    pub(crate) fn ink_is_2(&self) -> bool {
+
+    #[must_use]
+    pub fn ink_is_2(&self) -> bool {
         self.ink == 2
     }
-    pub(crate) fn ink_is_3(&self) -> bool {
+
+    #[must_use]
+    pub fn ink_is_3(&self) -> bool {
         self.ink == 3
     }
-    pub(crate) fn msg_swirl(&self, active: bool) -> f32 {
+
+    #[must_use]
+    pub fn msg_swirl(&self, active: bool) -> f32 {
         if active {
             self.sakura_swirl()
         } else {
             0.0
         }
     }
+
     /// Synchronizes the cached incremental Markdown [`Document`] when the composer's rendered preview is active.
-    pub(crate) fn sync_draft_doc(&mut self) {
+    pub fn sync_draft_doc(&mut self) {
         if !self.markdown_raw {
             self.draft_doc.set(self.state.draft());
         }
     }
+
     /// Whether the thinking row shows: a request is worked on and nothing has come back for it yet.
     #[must_use]
     pub fn shows_thinking(&self) -> bool {
         self.state.waits() && self.thread.awaits_reply()
     }
+
     /// The thinking row's pulsing dots.
-    pub(crate) fn thinking_dots(&self) -> Vec<ThinkingDot> {
+    #[must_use]
+    pub fn thinking_dots(&self) -> Vec<ThinkingDot> {
         (0..thinking::DOTS)
             .map(|place| {
                 let colour =
@@ -263,8 +336,10 @@ impl Desk {
             })
             .collect()
     }
+
     #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
-    pub(crate) fn fold_chevron(&self, open: bool) -> SvgSource {
+    #[must_use]
+    pub fn fold_chevron(&self, open: bool) -> SvgSource {
         let chevron = if open {
             Icon::ChevronDown
         } else {
@@ -272,14 +347,18 @@ impl Desk {
         };
         chevron.source()
     }
-    pub(crate) fn chat_items(&self) -> Vec<ChatItem> {
+
+    #[must_use]
+    pub fn chat_items(&self) -> Vec<ChatItem> {
         if self.thread.is_empty() || !self.chat_open {
             return Vec::new();
         }
         let reply = self.thread.reply().map(|msg| msg.id);
         self.thread.messages().iter().map(|msg| self.chat_item(msg, reply)).collect()
     }
-    pub(crate) fn chat_item(&self, msg: &ChatMessage, reply: Option<u64>) -> ChatItem {
+
+    #[must_use]
+    pub fn chat_item(&self, msg: &ChatMessage, reply: Option<u64>) -> ChatItem {
         let is_user = msg.role == ChatRole::User;
         let is_partner = msg.role == ChatRole::Partner;
         let swirling = is_partner && self.state.waits() && Some(msg.id) == reply;
@@ -314,52 +393,64 @@ impl Desk {
             calls,
         }
     }
+
     #[must_use]
     pub fn is_markdown_raw(&self) -> bool {
         self.markdown_raw
     }
+
     #[must_use]
     pub fn is_markdown_rendered(&self) -> bool {
         !self.markdown_raw
     }
+
     #[must_use]
     pub fn draft_blocks(&self) -> Blocks {
         self.draft_doc.blocks()
     }
-    pub(crate) fn prose_style(&self) -> Prose {
+
+    #[must_use]
+    pub fn prose_style(&self) -> Prose {
         styles::bloom_prose(self.theme)
     }
-    pub(crate) fn undo_stroke(&mut self) {
-        if self.preview.take().is_some() {
+
+    pub fn undo_stroke(&mut self) {
+        if self.pen_preview.finish().is_some() {
             return;
         }
         if let Some(last) = self.strokes.pop() {
             self.undone_strokes.push(last);
         }
     }
-    pub(crate) fn redo_stroke(&mut self) {
+
+    pub fn redo_stroke(&mut self) {
         if let Some(stroke) = self.undone_strokes.pop() {
             self.strokes.push(stroke);
         }
     }
-    pub(crate) fn focus_line(&mut self) {
+
+    pub fn focus_line(&mut self) {
         self.ui.focus(&DeskNode::Prompt.path());
     }
+
     /// Clears active markup strokes, pins, recorded sequences, and drag preview once submitted or captured.
-    pub(crate) fn clear_submitted_markup(&mut self) {
+    pub fn clear_submitted_markup(&mut self) {
         self.strokes.clear();
         self.pins.clear();
         self.recordings.clear();
         self.undone_strokes.clear();
-        self.preview = None;
+        self.pen_preview.clear();
     }
+
     /// Formats a concise attachment summary for strokes, pins, and recorded step sequences traveling with a request.
-    pub(crate) fn format_attachments(&self) -> Str {
+    #[must_use]
+    pub fn format_attachments(&self) -> Str {
         let recorded_frames: usize = self.recordings.iter().map(|seq| seq.frames.len()).sum();
         format_attachment_badge(self.strokes.len(), self.pins.len(), recorded_frames)
     }
+
     /// Builds final outbound prompt text, expanding clean per-frame tick & annotation metadata for any `Rec Nf` chip.
-    pub(crate) fn compose_outbound_text(&self) -> Str {
+    pub fn compose_outbound_text(&self) -> Str {
         let base = self.state.draft().trim();
         let mut out = if !base.is_empty() {
             String::from(base)
@@ -399,70 +490,73 @@ impl Desk {
         }
         Str::from_owned(out)
     }
+
     /// Handles lightweight local slash commands (`/rename`, `/state`, `/action`) directly from Main's prompt.
-    pub(crate) fn try_local_slash_command(&mut self, turn: &mut Turn<'_, Self>) -> Result<bool, Fault> {
+    pub fn try_local_slash_command(&mut self, turn: &mut Turn<'_, Self>) -> Result<bool, Fault> {
         let trimmed = self.state.draft().trim();
         if let Some(rest) = trimmed.strip_prefix("/rename ") {
             let new_title = rest.trim();
-            if !new_title.is_empty()
-                && let Some(active_id) = self.stage_hub.active_stage.clone()
-            {
-                let title = Str::copy_str(new_title);
-                if let Some(state) = self.stage_hub.stages.iter_mut().find(|item| item.id == active_id) {
-                    state.title = title.clone();
+            if !new_title.is_empty() {
+                if let Some(active_id) = self.stage_hub.active_stage.clone() {
+                    let title = Str::copy_str(new_title);
+                    if let Some(state) = self.stage_hub.stages.iter_mut().find(|item| item.id == active_id) {
+                        state.title = title.clone();
+                    }
+                    Self::send_stage_command(
+                        &StageBusCommand::RenameStage { id: active_id, title: title.clone() },
+                        turn,
+                    )?;
+                    self.state.type_line(String::new());
+                    self.draft_doc = Document::default();
+                    let now_secs = turn.wall_time().secs();
+                    self.wall_now_secs = now_secs;
+                    self.thread.notice(text!("Renamed stage to **{title}**."), now_secs);
+                    return Ok(true);
                 }
-                Self::send_stage_command(&StageBusCommand::RenameStage { id: active_id, title: title.clone() }, turn)?;
-                self.state.type_line(String::new());
-                self.draft_doc = Document::default();
-                let now_secs = turn.wall_time().secs();
-                self.wall_now_secs = now_secs;
-                self.thread.notice(text!("Renamed stage to **{title}**."), now_secs);
-                return Ok(true);
             }
         }
         let action_arg = trimmed.strip_prefix("/state ").or_else(|| trimmed.strip_prefix("/action "));
         if let Some(rest) = action_arg {
             let query = rest.trim();
-            if !query.is_empty()
-                && let Some(active_id) = self.stage_hub.active_stage.clone()
-            {
-                let matched = self.active_stage_state().and_then(|state| {
-                    state.actions.iter().find(|item| {
-                        item.id.as_str().eq_ignore_ascii_case(query) || item.label.as_str().eq_ignore_ascii_case(query)
-                    })
-                });
-                let (action_id, display_label) = matched.map_or_else(
-                    || (Str::copy_str(query), Str::copy_str(query)),
-                    |item| (item.id.clone(), item.label.clone()),
-                );
-                Self::send_stage_command(
-                    &StageBusCommand::TriggerAction { stage: active_id, action: action_id },
-                    turn,
-                )?;
-                self.state.type_line(String::new());
-                self.draft_doc = Document::default();
-                let now_secs = turn.wall_time().secs();
-                self.wall_now_secs = now_secs;
-                self.thread.notice(text!("Triggered stage action **{display_label}**."), now_secs);
-                return Ok(true);
+            if !query.is_empty() {
+                if let Some(active_id) = self.stage_hub.active_stage.clone() {
+                    let matched = self.active_stage_state().and_then(|state| {
+                        state.actions.iter().find(|item| {
+                            item.id.as_str().eq_ignore_ascii_case(query)
+                                || item.label.as_str().eq_ignore_ascii_case(query)
+                        })
+                    });
+                    let (action_id, display_label) = matched.map_or_else(
+                        || (Str::copy_str(query), Str::copy_str(query)),
+                        |item| (item.id.clone(), item.label.clone()),
+                    );
+                    Self::send_stage_command(
+                        &StageBusCommand::TriggerAction { stage: active_id, action: action_id },
+                        turn,
+                    )?;
+                    self.state.type_line(String::new());
+                    self.draft_doc = Document::default();
+                    let now_secs = turn.wall_time().secs();
+                    self.wall_now_secs = now_secs;
+                    self.thread.notice(text!("Triggered stage action **{display_label}**."), now_secs);
+                    return Ok(true);
+                }
             }
         }
         Ok(false)
     }
+
     /// Pops and dispatches the front queued outbound message once an active turn settles naturally.
-    pub(crate) fn dispatch_next_queued(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn dispatch_next_queued(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.queued_messages.is_empty() {
             return Ok(());
         }
         let next = self.queued_messages.remove(0);
         self.dispatch_queued_message(next, turn)
     }
+
     /// Dispatches one [`QueuedMessage`] immediately as the active turn.
-    pub(crate) fn dispatch_queued_message(
-        &mut self,
-        next: QueuedMessage,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
+    pub fn dispatch_queued_message(&mut self, next: QueuedMessage, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let now_secs = turn.wall_time().secs();
         self.wall_now_secs = now_secs;
         self.state.begin_waiting(next.text.clone());

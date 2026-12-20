@@ -6,9 +6,10 @@
 //! When `Desk` runs inside a standalone UI test bench without `Journal`, `Reactors`, or `AcpSessions` mounted, every
 //! unanswered ask degrades gracefully without faulting so pure UI tests keep working unchanged.
 
+use super::desk_state::{OpenFile, StageRectSync};
 use super::{Desk, FileEntry, Moment, Reported, ToolStatus};
 use aethereal_acp::protocol::{AuthMethod, SessionUpdate};
-use aethereal_actor::{Answered, Beginning, Fault, Level, Turn, path};
+use aethereal_actor::{Answered, Beginning, Bytes, Fault, Level, Turn, path};
 use aethereal_bloomery_acp::{
     AcpSessions, AcpStreamEvent, AcpStreamEvents, SetThoughtLevel, StreamEvent, SubscribeStream,
 };
@@ -169,11 +170,10 @@ impl SessionLink {
 
     /// Marks the followed session ended, when `told` says it has.
     fn ended_as(&mut self, told: &DeskSessions) {
-        if let Self::Following { sessions, .. } = self
-            && sessions.last == told.last
-            && told.life == DeskLife::Ended
-        {
-            sessions.life = DeskLife::Ended;
+        if let Self::Following { sessions, .. } = self {
+            if sessions.last == told.last && told.life == DeskLife::Ended {
+                sessions.life = DeskLife::Ended;
+            }
         }
     }
 }
@@ -203,7 +203,7 @@ pub struct DeskLink {
 
 impl Desk {
     /// Subscribes to `Journal` advances, `Tools`, and `StageBus`, and asks [`GenesisView`] for `desk`'s sessions.
-    pub(super) fn connect_runtime(
+    pub fn connect_runtime(
         desk: &DeskId,
         initial_stage_rect: Option<StageRect>,
         theme_dark: bool,
@@ -215,50 +215,54 @@ impl Desk {
         turn.to(path::<StageBus>(())).send(&StageBusCommand::SetStageRect(initial_stage_rect))?;
         turn.to(path::<StageBus>(())).send(&StageBusCommand::SetPaused(false))?;
         turn.to(path::<StageBus>(())).send(&StageBusCommand::SetThemeDark(theme_dark))?;
-        if let Ok(query_bytes) = to_bytes(&GenesisQuery::ForDesk(desk.clone()))
-            && let Ok(query) = turn.put(query_bytes)
-        {
-            turn.to(path::<Reactors>(())).ask(&QueryView { view: GenesisView::NAME, query }, &DeskQuery::Genesis)?;
+        if let Ok(query_bytes) = to_bytes(&GenesisQuery::ForDesk(desk.clone())) {
+            if let Ok(query) = turn.put(query_bytes) {
+                turn.to(path::<Reactors>(()))
+                    .ask(&QueryView { view: GenesisView::NAME, query }, &DeskQuery::Genesis)?;
+            }
         }
 
         Ok(())
     }
 
     /// Records the latest `Tools` sheets so [`Desk`] knows whether `capture_frame` is offered and its revision.
-    pub(super) fn on_tools_sheets(&mut self, sheets: &Sheets) {
+    pub fn on_tools_sheets(&mut self, sheets: &Sheets) {
         self.link.tools_revision = sheets.revision;
         self.link.has_capture_tool = sheets.tools.iter().any(|sheet| sheet.name.as_str() == Capture::NAME);
     }
 
     /// Requests an asynchronous viewport PNG snapshot for one interactive step-recording frame when `capture_frame` is
     /// offered.
-    pub(super) fn capture_recording_frame(
+    pub fn capture_recording_frame(
         &mut self,
         session_id: u64,
         frame_index: u32,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        if let Some(window) = self.window
-            && self.link.has_capture_tool
-            && let Ok(encoded) = to_bytes(&Capture { window, crop: None, longest: Some(CAPTURE_LONGEST_PIXELS) })
-            && let Ok(input) = turn.put(encoded)
-        {
-            let call = CallTool {
-                tool: Str::from_static(Capture::NAME),
-                revision: self.link.tools_revision,
-                input,
-                caller: Caller::Owner,
-            };
-            let due = aethereal_actor::Time::from_nanos(turn.now().nanos().saturating_add(CAPTURE_TIMEOUT_NANOS));
-            turn.to(path::<Tools>(()))
-                .within(due)
-                .ask(&call, &DeskToolCall::RecordFrame { session_id, frame_index })?;
+        let Some(window) = self.window.id() else {
+            return Ok(());
+        };
+        if !self.link.has_capture_tool {
+            return Ok(());
         }
+        let capture = Capture { window, crop: None, longest: Some(CAPTURE_LONGEST_PIXELS) };
+        let Some(input) = Self::put_encoded(&capture, turn) else {
+            return Ok(());
+        };
+
+        let call = CallTool {
+            tool: Str::from_static(Capture::NAME),
+            revision: self.link.tools_revision,
+            input,
+            caller: Caller::Owner,
+        };
+        let due = aethereal_actor::Time::from_nanos(turn.now().nanos().saturating_add(CAPTURE_TIMEOUT_NANOS));
+        turn.to(path::<Tools>(())).within(due).ask(&call, &DeskToolCall::RecordFrame { session_id, frame_index })?;
         Ok(())
     }
 
     /// Handles `Tools::CallTool` reply for an interactive step-recording frame snapshot.
-    pub(super) fn on_record_frame_called(
+    pub fn on_record_frame_called(
         session_id: u64,
         frame_index: u32,
         answered: Answered<Called>,
@@ -276,7 +280,7 @@ impl Desk {
     }
 
     /// Handles `Journal::Stage` reply for a recorded step frame PNG and stores the [`MediaRef`] on that frame.
-    pub(super) fn on_record_frame_staged(&mut self, session_id: u64, frame_index: u32, answered: &Answered<Staged>) {
+    pub fn on_record_frame_staged(&mut self, session_id: u64, frame_index: u32, answered: &Answered<Staged>) {
         let Answered::Yes(Staged::Stored { reference, .. }) = answered else {
             return;
         };
@@ -289,7 +293,7 @@ impl Desk {
 
     /// Starts an annotated-viewport `capture_frame` when markup is present and `capture_frame` is offered; otherwise
     /// clears markup and enqueues `requested` directly.
-    pub(super) fn submit_or_capture(
+    pub fn submit_or_capture(
         &mut self,
         user_message_id: u64,
         requested: DeskRequested,
@@ -297,23 +301,24 @@ impl Desk {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let has_markup = !requested.strokes.is_empty() || !requested.pins.is_empty();
-        if let Some(window) = window
-            && has_markup
-            && self.link.has_capture_tool
-            && let Ok(encoded) = to_bytes(&Capture { window, crop: None, longest: Some(CAPTURE_LONGEST_PIXELS) })
-            && let Ok(input) = turn.put(encoded)
-        {
-            self.flush_in_flight_capture(turn)?;
-            self.link.capture_phase = CapturePhase::Capturing { user_message_id, requested };
-            let call = CallTool {
-                tool: Str::from_static(Capture::NAME),
-                revision: self.link.tools_revision,
-                input,
-                caller: Caller::Owner,
-            };
-            let due = aethereal_actor::Time::from_nanos(turn.now().nanos().saturating_add(CAPTURE_TIMEOUT_NANOS));
-            turn.to(path::<Tools>(())).within(due).ask(&call, &DeskToolCall::Capture)?;
-            return Ok(());
+        if has_markup && self.link.has_capture_tool {
+            if let Some(window) = window {
+                let capture = Capture { window, crop: None, longest: Some(CAPTURE_LONGEST_PIXELS) };
+                if let Some(input) = Self::put_encoded(&capture, turn) {
+                    self.flush_in_flight_capture(turn)?;
+                    self.link.capture_phase = CapturePhase::Capturing { user_message_id, requested };
+                    let call = CallTool {
+                        tool: Str::from_static(Capture::NAME),
+                        revision: self.link.tools_revision,
+                        input,
+                        caller: Caller::Owner,
+                    };
+                    let due =
+                        aethereal_actor::Time::from_nanos(turn.now().nanos().saturating_add(CAPTURE_TIMEOUT_NANOS));
+                    turn.to(path::<Tools>(())).within(due).ask(&call, &DeskToolCall::Capture)?;
+                    return Ok(());
+                }
+            }
         }
 
         self.clear_submitted_markup();
@@ -322,11 +327,7 @@ impl Desk {
 
     /// Handles `Tools::CallTool` reply for `capture_frame`: clears the viewport markup and stages the PNG blob in
     /// `Journal`, or degrades cleanly to submitting without media.
-    pub(super) fn on_capture_called(
-        &mut self,
-        answered: Answered<Called>,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
+    pub fn on_capture_called(&mut self, answered: Answered<Called>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let CapturePhase::Capturing { user_message_id, requested } = mem::take(&mut self.link.capture_phase) else {
             return Ok(());
         };
@@ -352,17 +353,15 @@ impl Desk {
 
     /// Handles `Journal::Stage` reply for the captured PNG blob: attaches the [`MediaRef`] and appends
     /// [`DeskRequested`].
-    pub(super) fn on_media_staged(
-        &mut self,
-        answered: &Answered<Staged>,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
+    pub fn on_media_staged(&mut self, answered: &Answered<Staged>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let CapturePhase::Staging { user_message_id, mut requested } = mem::take(&mut self.link.capture_phase) else {
             return Ok(());
         };
-        if let Answered::Yes(Staged::Stored { reference, .. }) = answered
-            && let Some(data) = reference.typed::<Blob>()
-        {
+        let staged_blob = match answered {
+            Answered::Yes(Staged::Stored { reference, .. }) => reference.typed::<Blob>(),
+            _ => None,
+        };
+        if let Some(data) = staged_blob {
             requested.media.push(MediaRef { data, media_type: MediaType::ImagePng });
             let badge = format_attachment_badge(requested.strokes.len(), requested.pins.len(), requested.media.len());
             self.sent_attachments = badge.clone();
@@ -385,7 +384,7 @@ impl Desk {
     }
 
     /// Enqueues `requested` onto [`Desk`]'s journal append lane and kicks off `GetHead` when idle.
-    pub(super) fn enqueue_request(&mut self, requested: DeskRequested, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn enqueue_request(&mut self, requested: DeskRequested, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.link.auth_notice_shown = false;
         self.enqueue_journal_event(PendingJournalEvent::Requested(requested), turn)
     }
@@ -408,12 +407,12 @@ impl Desk {
 
     /// Cancels the active agent turn by appending [`SessionCancelled`] for the followed session and settling cleanly
     /// while keeping queued outbound messages intact.
-    pub(super) fn stop_active_turn(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn stop_active_turn(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.cancel_active_turn_with_reason("stopped by user", true, turn)
     }
 
     /// Interrupts the active agent turn so a queued message can be dispatched immediately on a fresh session.
-    pub(super) fn interrupt_active_turn(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn interrupt_active_turn(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.cancel_active_turn_with_reason("interrupted by user", false, turn)
     }
 
@@ -452,7 +451,7 @@ impl Desk {
     }
 
     /// Handles `Journal::GetHead` reply: stages and appends the front queued journal event.
-    pub(super) fn on_head_is(&mut self, answered: &Answered<HeadIs>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn on_head_is(&mut self, answered: &Answered<HeadIs>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Answered::Yes(HeadIs { head }) = answered else {
             self.link.append_phase = AppendPhase::Idle;
             self.link.pending.clear();
@@ -462,11 +461,7 @@ impl Desk {
     }
 
     /// Handles `Journal::Append` reply: retries on `HeadMoved`, advances the queue on `Committed`.
-    pub(super) fn on_appended(
-        &mut self,
-        answered: &Answered<Appended>,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
+    pub fn on_appended(&mut self, answered: &Answered<Appended>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         match answered {
             Answered::Yes(Appended::Committed { .. }) => {
                 if !self.link.pending.is_empty() {
@@ -531,7 +526,7 @@ impl Desk {
 
     /// The session the desk's next request goes to, followed from now on: its stream subscribed to before the request
     /// that opens it is appended.
-    pub(super) fn request_session(&mut self, turn: &mut Turn<'_, Self>) -> Result<Result<DeskSession, IdError>, Fault> {
+    pub fn request_session(&mut self, turn: &mut Turn<'_, Self>) -> Result<Result<DeskSession, IdError>, Fault> {
         let session = self.link.session.next_request(&self.id);
         let id = match session.id() {
             Ok(id) => id,
@@ -543,7 +538,7 @@ impl Desk {
     }
 
     /// Pushes an explicit user-selected effort level to `AcpSessions` for the desk's session.
-    pub(super) fn push_effort_level(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn push_effort_level(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let session = match &self.link.session {
             SessionLink::Following { id, .. } => id.clone(),
             SessionLink::Asking | SessionLink::Unopened => {
@@ -573,7 +568,7 @@ impl Desk {
 
     /// Handles `Journal`'s `Advanced` notification by refreshing [`GenesisView`], coalescing bursts while one query
     /// is already in flight.
-    pub(super) fn on_journal_advanced(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn on_journal_advanced(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.query_genesis(turn)
     }
 
@@ -583,9 +578,7 @@ impl Desk {
             self.runtime_sync.genesis_dirty = true;
             return Ok(());
         }
-        if let Ok(encoded) = to_bytes(&GenesisQuery::ForDesk(self.id.clone()))
-            && let Ok(query) = turn.put(encoded)
-        {
+        if let Some(query) = Self::put_encoded(&GenesisQuery::ForDesk(self.id.clone()), turn) {
             self.runtime_sync.genesis_in_flight = true;
             turn.to(path::<Reactors>(())).ask(&QueryView { view: GenesisView::NAME, query }, &DeskQuery::Genesis)?;
         }
@@ -594,7 +587,7 @@ impl Desk {
     }
 
     /// Handles `Reactors::QueryView` answers for [`GenesisView`] and [`SessionView`].
-    pub(super) fn on_view_queried(
+    pub fn on_view_queried(
         &mut self,
         answered: Answered<ViewQueried>,
         querying: DeskQuery,
@@ -631,10 +624,10 @@ impl Desk {
                 let Ok(answer) = from_bytes::<SessionAnswer>(bytes, &mut Budget::new(1 << 22)) else {
                     return Ok(());
                 };
-                if self.link.session.follows(&session)
-                    && let SessionAnswer::Session(state) = answer
-                {
-                    self.apply_session_state(&state, turn)?;
+                if self.link.session.follows(&session) {
+                    if let SessionAnswer::Session(state) = answer {
+                        self.apply_session_state(&state, turn)?;
+                    }
                 }
             }
             DeskQuery::Branches => {
@@ -652,7 +645,7 @@ impl Desk {
                 };
                 self.file_branch = Str::copy_str(head.head.as_str());
                 self.file_dir_stack.clear();
-                self.file_open_path = None;
+                self.file_open.close();
                 self.file_open_lines.clear();
                 self.refresh_file_view_cache();
                 self.request_tree_artifact(Str::from_static("root"), head.tree, true, turn)?;
@@ -663,18 +656,16 @@ impl Desk {
     }
 
     /// Queries [`BranchView`] to load the root workspace tree into the Drawer File Viewer.
-    pub(super) fn request_file_browser_root(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn request_file_browser_root(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.file_status = Str::from_static("Loading workspace tree…");
-        if let Ok(encoded) = to_bytes(&BranchQuery::All)
-            && let Ok(query) = turn.put(encoded)
-        {
+        if let Some(query) = Self::put_encoded(&BranchQuery::All, turn) {
             turn.to(path::<Reactors>(())).ask(&QueryView { view: BranchView::NAME, query }, &DeskQuery::Branches)?;
         }
         Ok(())
     }
 
     /// Reads one directory [`Tree`] artifact from `Journal` for the Drawer File Viewer.
-    pub(super) fn request_tree_artifact(
+    pub fn request_tree_artifact(
         &mut self,
         label: Str,
         tree: Ref<Tree>,
@@ -688,7 +679,7 @@ impl Desk {
     }
 
     /// Reads one file [`Blob`] artifact from `Journal` for the Drawer File Viewer.
-    pub(super) fn request_file_artifact(
+    pub fn request_file_artifact(
         &mut self,
         file_path: Str,
         blob: Ref<Blob>,
@@ -701,7 +692,7 @@ impl Desk {
     }
 
     /// Handles `Journal::ReadArtifact` responses for the Drawer File Viewer.
-    pub(super) fn on_artifact_read(
+    pub fn on_artifact_read(
         &mut self,
         answered: Answered<ArtifactRead>,
         reading: DeskArtifactRead,
@@ -721,7 +712,7 @@ impl Desk {
                 if push_stack {
                     self.file_dir_stack.push((label, tree));
                 }
-                self.file_open_path = None;
+                self.file_open.close();
                 self.file_open_lines.clear();
                 self.refresh_file_view_cache();
                 let mut dirs = Vec::new();
@@ -774,12 +765,12 @@ impl Desk {
                     if total_lines > max_lines {
                         lines.push(text!("… ({} more lines truncated)", total_lines - max_lines));
                     }
-                    self.file_open_path = Some(file_path);
+                    self.file_open = OpenFile::Open(file_path);
                     self.file_open_lines = lines;
                     self.refresh_file_view_cache();
                     self.file_status = text!("{total_lines} lines · {} B", blob.0.len());
                 } else {
-                    self.file_open_path = Some(file_path);
+                    self.file_open = OpenFile::Open(file_path);
                     self.file_open_lines = vec![text!("<binary file · {} bytes>", blob.0.len())];
                     self.refresh_file_view_cache();
                     self.file_status = text!("Binary · {} B", blob.0.len());
@@ -806,9 +797,7 @@ impl Desk {
         };
         let session = id.clone();
 
-        if let Ok(encoded) = to_bytes(&SessionQuery::BySession(session.clone()))
-            && let Ok(query) = turn.put(encoded)
-        {
+        if let Some(query) = Self::put_encoded(&SessionQuery::BySession(session.clone()), turn) {
             turn.to(path::<Reactors>(()))
                 .ask(&QueryView { view: SessionView::NAME, query }, &DeskQuery::Session { session })?;
         }
@@ -822,10 +811,10 @@ impl Desk {
         let history = state.messages();
         let status = state.status();
         let turns = state.turns_completed();
-        if let SessionLink::Following { sessions, .. } = &mut self.link.session
-            && matches!(status, SessionStatus::Cancelled { .. } | SessionStatus::Faulted { .. })
-        {
-            sessions.life = DeskLife::Ended;
+        if let SessionLink::Following { sessions, .. } = &mut self.link.session {
+            if matches!(status, SessionStatus::Cancelled { .. } | SessionStatus::Faulted { .. }) {
+                sessions.life = DeskLife::Ended;
+            }
         }
 
         if !self.state.waits() && self.thread.is_empty() && !history.is_empty() {
@@ -886,7 +875,7 @@ impl Desk {
     }
 
     /// Handles a live [`AcpStreamEvent`] streamed from `AcpSessions` outside the journal.
-    pub(super) fn on_stream_event(&mut self, event: AcpStreamEvent, turn: &mut Turn<'_, Self>) {
+    pub fn on_stream_event(&mut self, event: AcpStreamEvent, turn: &mut Turn<'_, Self>) {
         if !self.link.session.follows(&event.session) {
             return;
         }
@@ -941,35 +930,39 @@ fn format_auth_notice(methods: &[AuthMethod], detail: &str) -> Str {
 
 impl Desk {
     /// Sends a [`StageBusCommand`] to [`StageBus`].
-    pub(super) fn send_stage_command(command: &StageBusCommand, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn send_stage_command(command: &StageBusCommand, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         turn.to(path::<StageBus>(())).send(command)?;
         Ok(())
     }
 
     /// Broadcasts the active Sumi Dark / Washi Light theme flag to [`StageBus`] so `VoidBackdrop` switches immediately.
-    pub(super) fn sync_theme_to_stage_bus(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn sync_theme_to_stage_bus(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         Self::send_stage_command(&StageBusCommand::SetThemeDark(self.theme.is_dark()), turn)
     }
 
     /// Sets the active stage's pause/input-gate state via [`StageBus`].
-    pub(super) fn set_stage_paused(&mut self, paused: bool, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if let Some(active) = self.stage_hub.active_stage.clone()
-            && let Some(state) = self.stage_hub.stages.iter_mut().find(|item| item.id == active)
-        {
-            state.paused = paused;
+    pub fn set_stage_paused(&mut self, paused: bool, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if let Some(active) = self.stage_hub.active_stage.clone() {
+            if let Some(state) = self.stage_hub.stages.iter_mut().find(|item| item.id == active) {
+                state.paused = paused;
+            }
         }
         Self::send_stage_command(&StageBusCommand::SetPaused(paused), turn)
     }
 
     /// Synchronizes the logical-pixel [`StageRect`] with [`StageBus`] whenever framing state or viewport size changes.
-    pub(super) fn sync_stage_rect(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn sync_stage_rect(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let next = self.computed_stage_rect();
-        if self.stage_rect_synced && self.last_stage_rect == next {
+        if self.stage_rect_sync.matches_rect(next) {
             return Ok(());
         }
-        self.stage_rect_synced = true;
-        self.last_stage_rect = next;
+        self.stage_rect_sync = StageRectSync::from_rect(next);
         Self::send_stage_command(&StageBusCommand::SetStageRect(next), turn)
+    }
+
+    fn put_encoded<T: Plain>(value: &T, turn: &mut Turn<'_, Self>) -> Option<Bytes> {
+        let encoded = to_bytes(value).ok()?;
+        turn.put(encoded).ok()
     }
 }
 
