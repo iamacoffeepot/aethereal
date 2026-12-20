@@ -12,53 +12,58 @@ use super::canvas::{
 };
 use super::pins::TargetHighlight;
 use super::styles::{
-    HANKO_VERMILION, HERO_STAMP, MINI_STAMP, SAKURA_ROSE, THINKING_STAMP, VOID_HERO_STAMP, archived_project_row,
-    archived_project_title, archived_restore_btn, archived_restore_text, aside_slot, attach_badge, attach_text,
-    blank_stage_canvas, blank_stage_hint_pill, blank_stage_hint_text, bubble_meta, card_halo, card_rim, chat_row,
-    chat_scroll, chat_zone, chip_glyph_slot, compact_glyph_slot, composer_bar, composer_card, composer_config_cluster,
-    composer_dock, composer_dock_inner, composer_markup_row, composer_rec_dot_btn, composer_step_btn,
-    composer_transport_row, composer_utility_bar, drawer_sep, drawer_tab_btn, drawer_tab_strip, drawer_tab_text,
-    drawer_tool_style, dropdown_caption, dropdown_list, edge_handle_btn, edge_handle_content, edge_handle_dock,
-    effort_chip_btn, effort_chip_text, effort_option_btn, effort_popover_panel, empty_state_body, empty_state_card,
-    empty_state_hint, empty_state_title, empty_state_wrap, field, file_breadcrumb_row, file_breadcrumb_text,
-    file_code_card, file_code_gutter, file_code_line, file_code_text, file_entry_btn, file_entry_name, file_entry_row,
-    file_kind_badge, file_markdown_card, file_nav_btn, file_reload_btn, files_body_scroll, files_drawer_pane,
-    files_sticky_header, glyph_slot, grip_slot, header_chip_btn, header_icon_btn, hero_blossom, horizontal_rim,
-    input_well, lens_mode_btn, lens_mode_cluster, lens_mode_text, lens_tab_body, lens_tab_btn, lens_tab_close_btn,
-    lens_tab_divider, lens_tab_shell, lens_tab_text, lens_tab_top_bar, markup_chip, markup_chip_label,
-    markup_chip_remove_btn, markup_chips_row, md_body, md_bubble_body, md_label, md_preview, md_preview_scroll,
-    md_style, merge_status_dot, mini_blossom, msg_bubble, note_text, paint_drawer, patch_diff_add_text,
-    patch_diff_del_text, patch_previewing_style, patch_row_card_style, patch_status_pill, patch_status_pill_text,
-    placeholder, prefs_option_btn, prefs_option_row, prefs_option_text, prefs_popover_panel, preview_banner,
-    preview_banner_text, preview_stop_btn, preview_stop_text, project_action_btn, project_chevron_btn, project_group,
-    project_meta_text, project_row_inner, project_row_shell, project_select_btn, project_subtab_btn,
-    project_subtab_guide, project_subtab_text, project_subtabs_col, project_subtabs_wrap, project_title_text,
-    projects_archived_footer, projects_archived_label, projects_archived_list, projects_archived_toggle,
-    projects_new_btn, projects_new_text, projects_sidebar_body, projects_sidebar_header, projects_sidebar_list,
-    projects_sidebar_scroll, projects_sidebar_shell, projects_sidebar_toggle_btn, prompt_input, queue_action_btn,
-    queue_action_text, queue_badge_text, queue_card_title, queue_card_top_row, queue_drawer_tab_badge,
-    queue_drawer_tab_badge_text, queue_filter_bar, queue_filter_btn, queue_filter_meta, queue_filter_text,
-    queue_inline_x_btn, queue_list, queue_pane_body, queue_pane_header, queue_pane_scroll, queue_pane_shell,
-    queue_row_card, queue_row_meta, queue_row_stack, queue_row_trigger, queue_section_label, queue_section_toggle,
-    queue_section_toggle_row, queue_section_toggle_text, queued_message_body, queued_message_index,
-    queued_message_remove_btn, queued_message_row, queued_messages_caption, queued_messages_thread, queued_send_btn,
-    rail_chrome_cluster, rail_or_void_body, rail_or_void_shell, rail_resize_handle, remove_x_text, review_badge,
-    review_badge_text, review_diff_card, review_diff_gutter, review_diff_header, review_diff_line, review_diff_pin_btn,
+    HANKO_VERMILION, HERO_STAMP, MINI_STAMP, SAKURA_ROSE, SabiTone, THINKING_STAMP, VOID_HERO_STAMP,
+    archived_project_row, archived_project_title, archived_restore_btn, archived_restore_text, aside_slot,
+    attach_badge, attach_text, blank_stage_canvas, blank_stage_hint_pill, blank_stage_hint_text, bubble_meta,
+    card_halo, card_rim, chat_row, chat_scroll, chat_zone, chip_glyph_slot, compact_glyph_slot, composer_bar,
+    composer_card, composer_config_cluster, composer_dock, composer_dock_inner, composer_markup_row,
+    composer_rec_dot_btn, composer_step_btn, composer_transport_row, composer_utility_bar, drawer_sep, drawer_tab_btn,
+    drawer_tab_strip, drawer_tab_text, drawer_tool_style, dropdown_caption, dropdown_list, edge_handle_btn,
+    edge_handle_content, edge_handle_dock, effort_chip_btn, effort_chip_text, effort_option_btn, effort_popover_panel,
+    empty_state_body, empty_state_card, empty_state_hint, empty_state_title, empty_state_wrap, field,
+    file_breadcrumb_row, file_breadcrumb_text, file_code_card, file_code_gutter, file_code_line, file_code_text,
+    file_entry_btn, file_entry_name, file_entry_row, file_kind_badge, file_markdown_card, file_nav_btn,
+    file_reload_btn, files_body_scroll, files_drawer_pane, files_sticky_header, glyph_slot, grip_slot, header_chip_btn,
+    header_icon_btn, hero_blossom, horizontal_rim, input_well, lens_mode_btn, lens_mode_cluster, lens_mode_text,
+    lens_tab_body, lens_tab_btn, lens_tab_close_btn, lens_tab_divider, lens_tab_shell, lens_tab_text, lens_tab_top_bar,
+    markup_chip, markup_chip_label, markup_chip_remove_btn, markup_chips_row, md_body, md_bubble_body, md_label,
+    md_preview, md_preview_scroll, md_style, merge_status_dot, mini_blossom, msg_bubble, note_text, paint_drawer,
+    patch_diff_add_text, patch_diff_del_text, patch_override_pill, patch_override_pill_text, patch_previewing_style,
+    patch_row_card_style, patch_sabi_meta, patch_status_pill, patch_status_pill_text, placeholder, prefs_caption_note,
+    prefs_option_btn, prefs_option_row, prefs_option_text, prefs_popover_panel, preview_banner, preview_banner_text,
+    preview_stop_btn, preview_stop_text, project_action_btn, project_chevron_btn, project_group, project_meta_text,
+    project_row_inner, project_row_shell, project_select_btn, project_subtab_btn, project_subtab_guide,
+    project_subtab_text, project_subtabs_col, project_subtabs_wrap, project_title_text, projects_archived_footer,
+    projects_archived_label, projects_archived_list, projects_archived_toggle, projects_new_btn, projects_new_text,
+    projects_sidebar_body, projects_sidebar_header, projects_sidebar_list, projects_sidebar_scroll,
+    projects_sidebar_shell, projects_sidebar_toggle_btn, prompt_input, queue_action_btn, queue_action_text,
+    queue_badge_text, queue_card_title, queue_card_top_row, queue_drawer_tab_badge, queue_drawer_tab_badge_text,
+    queue_filter_bar, queue_filter_btn, queue_filter_meta, queue_filter_text, queue_inline_x_btn, queue_list,
+    queue_pane_body, queue_pane_header, queue_pane_scroll, queue_pane_shell, queue_row_card, queue_row_meta,
+    queue_row_stack, queue_row_trigger, queue_section_label, queue_section_toggle, queue_section_toggle_row,
+    queue_section_toggle_text, queued_message_body, queued_message_index, queued_message_remove_btn,
+    queued_message_row, queued_messages_caption, queued_messages_thread, queued_send_btn, rail_chrome_cluster,
+    rail_or_void_body, rail_or_void_shell, rail_resize_handle, remove_x_text, review_badge, review_badge_text,
+    review_diff_card, review_diff_gutter, review_diff_header, review_diff_line, review_diff_pin_btn,
     review_diff_pin_spacer, review_diff_pin_text, review_diff_text, review_discard_btn, review_discard_text,
     review_file_header_btn, review_file_header_text, review_header, review_header_stack, review_header_title_row,
-    review_md_card, review_merge_btn, review_merge_text, review_sabi_bar, review_sabi_note, review_sabi_title,
-    review_scroll_body, review_section_label, review_title, spacer, stage_lens_strip, stage_lens_strip_row,
-    stage_picker_row, stage_tag, stage_tag_text, stage_well_overlay, stamp_layer, stamp_slot, status_dot,
-    stop_square_icon, studio_titlebar_row, studio_titlebar_shell, submit_style, swatch_btn, thinking_blossom,
-    thinking_bubble, thinking_dot, thinking_dots, thinking_row, thinking_text, time_label, tiny_glyph_slot, tip_box,
-    tip_detail, tip_text, titlebar_brand_btn, titlebar_drag_slot, titlebar_left_cluster, titlebar_sep,
-    titlebar_status_pill, titlebar_status_text, titlebar_win_cluster, tool_chevron, tool_dot, tool_group, tool_header,
-    tool_header_row, tool_header_text, tool_list, tool_name, tool_row, tool_row_slot, tool_style, tool_tip, tool_word,
-    transport_icon_btn, transport_text, vertical_rim, void_drawer_grip, void_hero_blossom, well_body, whole,
-    win_corner_cap, win_ctrl_btn, win_edge_horiz, win_edge_vert, win_perimeter_cap_row, win_perimeter_mid_row,
-    worker_build_style, worker_detail_box, worker_edit_style, worker_elapsed_text, worker_failed_style,
-    worker_phase_dot, worker_phase_sep, worker_stream_box, worker_stream_text, worker_verify_style, workspace_body,
-    workspace_frame, xray_headline, xray_mono,
+    review_md_card, review_merge_btn, review_merge_text, review_sabi_bar, review_sabi_bounds, review_sabi_cadence_text,
+    review_sabi_card, review_sabi_card_header, review_sabi_cert, review_sabi_fn_name, review_sabi_list,
+    review_sabi_note, review_sabi_override_btn, review_sabi_override_callout, review_sabi_override_reason,
+    review_sabi_override_text, review_sabi_pill, review_sabi_pill_text, review_sabi_row, review_sabi_row_top,
+    review_sabi_summary, review_sabi_toggle_btn, review_sabi_toggle_text, review_sabi_why_text, review_scroll_body,
+    review_section_label, review_title, review_verdict_btn, review_verdict_row, review_verdict_text, spacer,
+    stage_lens_strip, stage_lens_strip_row, stage_picker_row, stage_tag, stage_tag_text, stage_well_overlay,
+    stamp_layer, stamp_slot, status_dot, stop_square_icon, studio_titlebar_row, studio_titlebar_shell, submit_style,
+    swatch_btn, thinking_blossom, thinking_bubble, thinking_dot, thinking_dots, thinking_row, thinking_text,
+    time_label, tiny_glyph_slot, tip_box, tip_detail, tip_text, titlebar_brand_btn, titlebar_drag_slot,
+    titlebar_left_cluster, titlebar_sep, titlebar_status_pill, titlebar_status_text, titlebar_win_cluster,
+    tool_chevron, tool_dot, tool_group, tool_header, tool_header_row, tool_header_text, tool_list, tool_name, tool_row,
+    tool_row_slot, tool_style, tool_tip, tool_word, transport_icon_btn, transport_text, vertical_rim, void_drawer_grip,
+    void_hero_blossom, well_body, whole, win_corner_cap, win_ctrl_btn, win_edge_horiz, win_edge_vert,
+    win_perimeter_cap_row, win_perimeter_mid_row, worker_build_style, worker_detail_box, worker_edit_style,
+    worker_elapsed_text, worker_failed_style, worker_phase_dot, worker_phase_sep, worker_stream_box,
+    worker_stream_text, worker_verify_style, workspace_body, workspace_frame, xray_headline, xray_mono,
 };
 use super::{__DeskEventArgs, Desk, Visibility};
 use aethereal_lattice::icons::Icon;
@@ -382,14 +387,168 @@ aethereal_ui::view! { Desk, ui,
                 }
                 Column { style: horizontal_rim(self.header_rim()) }
                 Row { name: review_sabi_bar, style: review_sabi_bar(self.theme),
-                    Text { style: review_sabi_title(self.theme), "Cost · Attention" }
+                    HoverButton {
+                        name: review_sabi_cost_btn,
+                        style: review_sabi_toggle_btn(self.theme, self.is_review_cost_open()),
+                        hover_bg: self.sidebar_hover_bg(),
+                        press_bg: self.sidebar_press_bg(),
+                        click => self.toggle_review_cost_panel(),
+                        Text {
+                            style: review_sabi_toggle_text(self.theme, self.is_review_cost_open(), self.review_cost_tone()),
+                            "{self.review_cost_badge_text()}"
+                        }
+                    }
+                    HoverButton {
+                        name: review_sabi_attention_btn,
+                        style: review_sabi_toggle_btn(self.theme, self.is_review_attention_open()),
+                        hover_bg: self.sidebar_hover_bg(),
+                        press_bg: self.sidebar_press_bg(),
+                        click => self.toggle_review_attention_panel(),
+                        Text {
+                            style: review_sabi_toggle_text(self.theme, self.is_review_attention_open(), self.review_attention_tone()),
+                            "{self.review_attention_badge_text()}"
+                        }
+                    }
+                    Button {
+                        name: review_sabi_override_btn,
+                        show: self.review_has_overrides(),
+                        style: review_sabi_override_btn(self.theme),
+                        click => self.open_review_attention_panel(),
+                        Text { style: review_sabi_override_text(self.theme), "{self.review_override_badge_text()}" }
+                    }
+                    Column {
+                        show: self.review_phase_visible(),
+                        style: review_sabi_pill(self.theme, self.review_phase_tone()),
+                        Text { style: review_sabi_pill_text(self.theme, self.review_phase_tone()), "{self.review_phase_label()}" }
+                    }
                     Column { style: spacer }
-                    Text { style: review_sabi_note(self.theme), "Pending integration" }
+                    Text { style: review_sabi_cadence_text(self.theme), "{self.review_cadence_label()}" }
                 }
                 Column { style: horizontal_rim(self.header_rim()) }
                 Scroll { ..,
                     name: review_diff_scroll,
                     style: review_scroll_body(self.theme, self.stage_well_width_pixels()),
+                    Column {
+                        name: review_cost_panel,
+                        show: self.is_review_cost_open(),
+                        style: review_sabi_card(self.theme),
+                        Row { style: review_sabi_card_header(self.theme),
+                            Text { style: xray_headline(self.theme), "{self.review_cost_header_title()}" }
+                            Column { style: spacer }
+                            HoverButton {
+                                style: review_sabi_toggle_btn(self.theme, false),
+                                hover_bg: self.sidebar_hover_bg(),
+                                press_bg: self.sidebar_press_bg(),
+                                click => self.toggle_review_cost_panel(),
+                                Text { style: review_sabi_note(self.theme), "Hide" }
+                            }
+                        }
+                        Column { style: horizontal_rim(self.deck_rim()) }
+                        Column {
+                            show: !self.review_cost_has_rows(),
+                            style: review_sabi_list,
+                            Text {
+                                style: review_sabi_note(self.theme),
+                                "No .cost.ledger emitted for this patch yet — compile with Sabi Cost enabled to verify bounds."
+                            }
+                        }
+                        Column {
+                            name: review_cost_list,
+                            show: self.review_cost_has_rows(),
+                            style: review_sabi_list,
+                            items: self.review_cost_rows() as entry key entry.id,
+                            Column { style: review_sabi_row(self.theme),
+                                Row { style: review_sabi_row_top,
+                                    Text { style: review_sabi_fn_name(self.theme), text: entry.fn_id }
+                                    Column { style: spacer }
+                                    Column { style: review_sabi_pill(self.theme, entry.tone),
+                                        Text { style: review_sabi_pill_text(self.theme, entry.tone), text: entry.tier_label }
+                                    }
+                                    Text { show: entry.has_cert, style: review_sabi_cert(self.theme), text: entry.cert_prefix }
+                                }
+                                Text { style: review_sabi_bounds(self.theme), text: entry.bounds }
+                            }
+                        }
+                    }
+                    Column {
+                        name: review_attention_panel,
+                        show: self.is_review_attention_open(),
+                        style: review_sabi_card(self.theme),
+                        Row { style: review_sabi_card_header(self.theme),
+                            Text { style: xray_headline(self.theme), "{self.review_attention_header_title()}" }
+                            Column {
+                                show: self.review_phase_visible(),
+                                style: review_sabi_pill(self.theme, self.review_phase_tone()),
+                                Text { style: review_sabi_pill_text(self.theme, self.review_phase_tone()), "{self.review_phase_label()}" }
+                            }
+                            Column { style: spacer }
+                            HoverButton {
+                                style: review_sabi_toggle_btn(self.theme, false),
+                                hover_bg: self.sidebar_hover_bg(),
+                                press_bg: self.sidebar_press_bg(),
+                                click => self.toggle_review_attention_panel(),
+                                Text { style: review_sabi_note(self.theme), "Hide" }
+                            }
+                        }
+                        Column { style: horizontal_rim(self.deck_rim()) }
+                        Column {
+                            show: !self.review_attention_has_rows(),
+                            style: review_sabi_list,
+                            Text {
+                                style: review_sabi_note(self.theme),
+                                "No Sabi Attention findings recorded on this patch."
+                            }
+                        }
+                        Column {
+                            name: review_attention_list,
+                            show: self.review_attention_has_rows(),
+                            style: review_sabi_list,
+                            items: self.review_attention_rows() as item key item.id,
+                            Column { style: review_sabi_row(self.theme),
+                                Row { style: review_sabi_row_top,
+                                    Column { style: review_sabi_pill(self.theme, item.role_tone),
+                                        Text { style: review_sabi_pill_text(self.theme, item.role_tone), text: item.role_label }
+                                    }
+                                    Column { style: review_sabi_pill(self.theme, item.resolution_tone),
+                                        Text { style: review_sabi_pill_text(self.theme, item.resolution_tone), text: item.resolution_label }
+                                    }
+                                    Text { show: item.has_location, style: review_sabi_fn_name(self.theme), text: item.location }
+                                    Column { style: spacer }
+                                    Text { style: review_sabi_cert(self.theme), text: item.score_label }
+                                }
+                                Text { style: review_sabi_summary(self.theme), text: item.summary }
+                                Column {
+                                    show: item.has_override_reason,
+                                    style: review_sabi_override_callout(self.theme),
+                                    Text { style: review_sabi_override_reason(self.theme), text: item.override_reason }
+                                }
+                                Text { show: item.has_detail_trail, style: review_sabi_why_text(self.theme), text: item.detail_trail }
+                                Row { style: review_verdict_row,
+                                    HoverButton {
+                                        style: review_verdict_btn(self.theme, item.verdict_helpful, SabiTone::Clean),
+                                        hover_bg: self.sidebar_hover_bg(),
+                                        press_bg: self.sidebar_press_bg(),
+                                        click => self.mark_attention_helpful(item.id),
+                                        Text { style: review_verdict_text(self.theme, item.verdict_helpful, SabiTone::Clean), "Helpful" }
+                                    }
+                                    HoverButton {
+                                        style: review_verdict_btn(self.theme, item.verdict_noise, SabiTone::Danger),
+                                        hover_bg: self.sidebar_hover_bg(),
+                                        press_bg: self.sidebar_press_bg(),
+                                        click => self.mark_attention_noise(item.id),
+                                        Text { style: review_verdict_text(self.theme, item.verdict_noise, SabiTone::Danger), "Noise" }
+                                    }
+                                    HoverButton {
+                                        style: review_verdict_btn(self.theme, item.verdict_taste, SabiTone::Warn),
+                                        hover_bg: self.sidebar_hover_bg(),
+                                        press_bg: self.sidebar_press_bg(),
+                                        click => self.mark_attention_taste(item.id),
+                                        Text { style: review_verdict_text(self.theme, item.verdict_taste, SabiTone::Warn), "Taste" }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     Column { style: review_md_card(self.theme),
                         Text { style: review_section_label(self.theme), "SUMMARY" }
                         Column { style: md_bubble_body,
@@ -1260,6 +1419,12 @@ aethereal_ui::view! { Desk, ui,
                                                     Text { show: patch.has_diff_stats, style: patch_diff_del_text(self.theme), text: patch.removed_label }
                                                     Text { show: patch.previewing, style: patch_previewing_style(self.theme), "· Previewing" }
                                                 }
+                                                Row { show: patch.has_sabi_row, style: queue_row_meta,
+                                                    Column { show: patch.has_override_alert, style: patch_override_pill(self.theme),
+                                                        Text { style: patch_override_pill_text(self.theme), text: patch.override_label }
+                                                    }
+                                                    Text { show: patch.has_sabi_meta, style: patch_sabi_meta(self.theme), text: patch.sabi_meta }
+                                                }
                                             }
                                         }
                                         Tooltip { side: Side::Above, delay: self.tip_delay(),
@@ -1475,6 +1640,29 @@ aethereal_ui::view! { Desk, ui,
                         Text { style: prefs_option_text(self.theme, self.is_right_rail()), "Dock Right" }
                     }
                 }
+                Column { style: horizontal_rim(self.header_rim()) }
+                Text { style: dropdown_caption(self.theme), "SABI STEERING CADENCE" }
+                Row { style: prefs_option_row,
+                    Button {
+                        name: cadence_per_edit_btn,
+                        style: prefs_option_btn(self.theme, self.is_cadence_per_edit()),
+                        click => self.set_cadence_per_edit(),
+                        Text { style: prefs_option_text(self.theme, self.is_cadence_per_edit()), "Edit" }
+                    }
+                    Button {
+                        name: cadence_per_compile_btn,
+                        style: prefs_option_btn(self.theme, self.is_cadence_per_compile()),
+                        click => self.set_cadence_per_compile(),
+                        Text { style: prefs_option_text(self.theme, self.is_cadence_per_compile()), "Compile" }
+                    }
+                    Button {
+                        name: cadence_pre_pr_btn,
+                        style: prefs_option_btn(self.theme, self.is_cadence_pre_pr()),
+                        click => self.set_cadence_pre_pr(),
+                        Text { style: prefs_option_text(self.theme, self.is_cadence_pre_pr()), "Pre-PR" }
+                    }
+                }
+                Text { style: prefs_caption_note(self.theme), "{self.steering_cadence_hint()}" }
             }
             Column {
                 name: effort_popover,

@@ -12,7 +12,7 @@ use aethereal_bloomery_desk_ui::canvas::ToolMode;
 use aethereal_bloomery_desk_ui::review;
 use aethereal_bloomery_desk_ui::state::{Submission, Visibility};
 use aethereal_bloomery_desk_ui::styles::WorkbenchTheme;
-use aethereal_bloomery_stage::StageBusCommand;
+use aethereal_bloomery_stage::{AttentionVerdict, StageBusCommand, SteeringCadence};
 use aethereal_bloomery_views::{DeskRequested, Stroke};
 use aethereal_data::{Str, text};
 use aethereal_math::Vec2;
@@ -250,6 +250,42 @@ impl Desk {
         self.sync_stage_rect(turn)
     }
 
+    pub fn toggle_review_cost_panel(&mut self) {
+        self.review_sabi_panel.toggle_cost();
+    }
+
+    pub fn toggle_review_attention_panel(&mut self) {
+        self.review_sabi_panel.toggle_attention();
+    }
+
+    pub fn open_review_attention_panel(&mut self) {
+        self.review_sabi_panel.open_attention();
+    }
+
+    pub fn set_cadence_per_edit(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.apply_steering_cadence(SteeringCadence::PerEdit, turn)
+    }
+
+    pub fn set_cadence_per_compile(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.apply_steering_cadence(SteeringCadence::PerCompile, turn)
+    }
+
+    pub fn set_cadence_pre_pr(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.apply_steering_cadence(SteeringCadence::PrePr, turn)
+    }
+
+    pub fn mark_attention_helpful(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
+        self.record_review_verdict(index, AttentionVerdict::RealCatch, turn)
+    }
+
+    pub fn mark_attention_noise(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
+        self.record_review_verdict(index, AttentionVerdict::Noise, turn)
+    }
+
+    pub fn mark_attention_taste(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
+        self.record_review_verdict(index, AttentionVerdict::TasteOnly, turn)
+    }
+
     pub fn toggle_effort_menu(&mut self) {
         let next = !self.effort_menu_open;
         self.close_popovers();
@@ -339,6 +375,11 @@ impl Desk {
             self.select_stage(Some(patch.stage), turn)?;
         }
         self.open_review = OpenReview::Patch(id);
+        if patch.attention.has_overrides() {
+            self.review_sabi_panel.open_attention();
+        } else {
+            self.review_sabi_panel.close();
+        }
         self.refresh_review_view_cache();
         self.set_active_lens(StageLens::Review { patch_id: id, live_preview: false }, turn)?;
         self.sync_stage_rect(turn)?;
@@ -462,6 +503,7 @@ impl Desk {
 
     pub fn close_patch_review(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if let Some(patch_id) = self.open_review.close() {
+            self.review_sabi_panel.close();
             self.refresh_review_view_cache();
             if self.stage_hub.patches.iter().any(|item| item.id == patch_id && item.previewing) {
                 Self::send_stage_command(&StageBusCommand::TogglePreviewPatch(patch_id), turn)?;
@@ -572,6 +614,7 @@ impl Desk {
     pub fn discard_patch(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
         if self.open_review.is_patch(id) {
             let _ = self.open_review.close();
+            self.review_sabi_panel.close();
             if matches!(self.active_lens, StageLens::Review { .. }) {
                 self.active_lens = StageLens::Game;
             }

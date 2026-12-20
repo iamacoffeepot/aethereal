@@ -2094,3 +2094,168 @@ fn scratchpad_lens_tab_and_prompt_context_isolate_edits_to_scratchpad_crate() ->
 
     Ok(())
 }
+
+fn sample_sabi_review_patch() -> aethereal_bloomery_stage::QueuedPatch {
+    use aethereal_bloomery_stage::{
+        AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict, CostEntrySummary,
+        CostProofTier, CostSummary, MergeStatus, QueuedPatch, SteeringCadence, TrajectoryPhase,
+    };
+
+    QueuedPatch {
+        id: 77,
+        stage: Str::from_static("pong"),
+        title: Str::from_static("Batch paddle trail updates"),
+        summary: Str::from_static("Caches trail vertices per tick and avoids per-frame heap churn."),
+        branch: Str::from_static("branch/pong-trail-batch"),
+        files_touched: Str::from_static("1 file (+14 -5)"),
+        merge_status: MergeStatus::Clean,
+        previewing: false,
+        diff_lines: vec![
+            Str::from_static("--- a/trail.rs"),
+            Str::from_static("+++ b/trail.rs"),
+            Str::from_static("@@ -12,3 +12,4 @@"),
+            Str::from_static(" pub fn step_trail(buf: &mut Vec<f32>) {"),
+            Str::from_static("-    let tmp = buf.clone();"),
+            Str::from_static("+    buf.reserve(4);"),
+        ],
+        cost: CostSummary {
+            entries: vec![CostEntrySummary {
+                fn_id: Str::from_static("pong::trail::step_trail"),
+                time_bound: Str::from_static("O(n)"),
+                space_bound: Str::from_static("O(1)"),
+                allocs_bound: Str::from_static("0"),
+                proof_tier: CostProofTier::StaticMir,
+                certificate_prefix: Str::from_static("8f3c2a1b9e40"),
+                assumes_open: false,
+                super_linear: false,
+            }],
+            proved_closed_count: 1,
+            super_linear_count: 0,
+            unproved_count: 0,
+            budget_breaches: 0,
+        },
+        attention: AttentionSummary {
+            cadence: SteeringCadence::PerCompile,
+            phase: TrajectoryPhase::Converging,
+            items: vec![
+                AttentionItem {
+                    frame_id: Str::from_static("alloc:pong::trail::step_trail"),
+                    fingerprint: Str::from_static("fp-override-1"),
+                    axis: Str::from_static("allocation"),
+                    role: AttentionFrameRole::Defect,
+                    objective_score: 78,
+                    taste_score: 64,
+                    summary: Str::from_static("reserve() inside hot tick path"),
+                    location: Str::from_static("trail.rs:14"),
+                    why_trail: Str::from_static("hot_loop_reserve +0.42"),
+                    budget_note: Str::empty(),
+                    resolution: AttentionResolution::Discharged {
+                        reason: Str::from_static("Capacity pre-warmed at init; reserve is O(1) no-op after tick 0."),
+                    },
+                    verdict: AttentionVerdict::Unrated,
+                },
+                AttentionItem {
+                    frame_id: Str::from_static("clone:pong::trail::step_trail"),
+                    fingerprint: Str::from_static("fp-addressed-2"),
+                    axis: Str::from_static("allocation"),
+                    role: AttentionFrameRole::Defect,
+                    objective_score: 72,
+                    taste_score: 55,
+                    summary: Str::from_static("Removed per-tick Vec::clone"),
+                    location: Str::from_static("trail.rs:13"),
+                    why_trail: Str::from_static("sabi-cost MIR proof closed"),
+                    budget_note: Str::empty(),
+                    resolution: AttentionResolution::Addressed,
+                    verdict: AttentionVerdict::Unrated,
+                },
+            ],
+            open_defects: 0,
+            open_hotspots: 0,
+            addressed_count: 1,
+            discharged_count: 1,
+            balloon_squeeze: false,
+            taste_calibrated: false,
+        },
+    }
+}
+
+#[test]
+fn sabi_review_bar_override_alerts_verdicts_and_cadence_toggle() -> Result<(), Unheard> {
+    // Catches broken Review Cost/Attention toggle panels, missing Queue/Review override alerts, dropped
+    // Helpful/Noise/Taste verdict commands through StageBus, or broken Workspace Preferences cadence switching.
+    use aethereal_bloomery_stage::{AttentionVerdict, StageBus, StageQueueSync, SteeringCadence};
+    use aethereal_ui::ItemKey;
+
+    let mut harness = program()?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+    let bus = harness.root::<StageBus>();
+
+    let sync = StageQueueSync {
+        workers: Vec::new(),
+        patches: vec![sample_sabi_review_patch()],
+        steering_cadence: SteeringCadence::PerCompile,
+    };
+    harness.tell(bus, &sync)?;
+    run(&mut harness, 3);
+
+    // 1. Queue drawer surfaces the override alert and Sabi summary on the patch card.
+    click(&mut harness, &DeskNode::QueueBtn.path())?;
+    run(&mut harness, 2);
+    let patch_items = harness.state(desk)?.patch_items();
+    assert_eq!(patch_items.len(), 1);
+    assert!(patch_items[0].has_override_alert, "Queue patch card must flag agent overrides");
+    assert_eq!(patch_items[0].override_label.as_str(), "1 override");
+    assert_eq!(patch_items[0].sabi_meta.as_str(), "Cost · 1 proved");
+
+    // 2. Opening Review auto-opens the Attention audit panel because the patch contains an agent override.
+    let patch_card = DeskNode::PatchesList.path().child(Segment::Item(ItemKey::new(77)));
+    let patch_trigger = patch_card.child(Segment::Place(0)).child(Segment::Place(0));
+    click(&mut harness, &patch_trigger)?;
+    run(&mut harness, 2);
+
+    assert!(harness.state(desk)?.is_review_attention_open(), "overrides must auto-open Attention audit panel");
+    assert!(harness.state(desk)?.ui.laid(&DeskNode::ReviewSabiOverrideBtn.path()).is_some());
+    assert!(harness.state(desk)?.ui.laid(&DeskNode::ReviewAttentionPanel.path()).is_some());
+
+    let attention_rows = harness.state(desk)?.review_attention_rows();
+    assert_eq!(attention_rows.len(), 2);
+    assert!(attention_rows[0].override_reason.as_str().contains("Capacity pre-warmed at init"));
+
+    // 3. Clicking Helpful on row 0 records RealCatch through StageBus and updates the authoritative snapshot.
+    let row0 = DeskNode::ReviewAttentionList.path().child(Segment::Item(ItemKey::new(0)));
+    let helpful_btn = row0.child(Segment::Place(4)).child(Segment::Place(0));
+    click(&mut harness, &helpful_btn)?;
+    run(&mut harness, 3);
+    assert_eq!(
+        harness.state(desk)?.stage_hub().patches[0].attention.items[0].verdict,
+        AttentionVerdict::RealCatch,
+        "Helpful verdict must round-trip through StageBus",
+    );
+
+    // 4. Clicking Cost toggles to the Cost Ledger panel with verified MIR proof rows.
+    click(&mut harness, &DeskNode::ReviewSabiCostBtn.path())?;
+    run(&mut harness, 2);
+    assert!(harness.state(desk)?.is_review_cost_open());
+    assert!(!harness.state(desk)?.is_review_attention_open());
+    assert!(harness.state(desk)?.ui.laid(&DeskNode::ReviewCostPanel.path()).is_some());
+    assert_eq!(harness.state(desk)?.review_cost_rows().len(), 1);
+    assert_eq!(harness.state(desk)?.review_cost_rows()[0].tier_label.as_str(), "MIR Proof");
+
+    // 5. Workspace Preferences Sabi Steering Cadence switches cleanly between PerEdit, PrePr, and PerCompile.
+    click(&mut harness, &DeskNode::PrefsBtn.path())?;
+    run(&mut harness, 2);
+    click(&mut harness, &DeskNode::CadencePerEditBtn.path())?;
+    run(&mut harness, 3);
+    assert_eq!(harness.state(desk)?.stage_hub().steering_cadence, SteeringCadence::PerEdit);
+
+    click(&mut harness, &DeskNode::CadencePrePrBtn.path())?;
+    run(&mut harness, 3);
+    assert_eq!(harness.state(desk)?.stage_hub().steering_cadence, SteeringCadence::PrePr);
+
+    click(&mut harness, &DeskNode::CadencePerCompileBtn.path())?;
+    run(&mut harness, 3);
+    assert_eq!(harness.state(desk)?.stage_hub().steering_cadence, SteeringCadence::PerCompile);
+
+    Ok(())
+}
