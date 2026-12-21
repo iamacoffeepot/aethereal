@@ -41,10 +41,12 @@ mod tracker;
 
 #[cfg(feature = "host")]
 pub use host::{AcpSession, AcpStack, WorkerConfig, defaults};
-pub use mail::SetThoughtLevel;
+pub use mail::{HibernateSession, SessionConfig, SetSessionConfig, SetThoughtLevel, ThoughtLevel};
 pub use permission::{PermissionPolicy, Refusal, SERVER_NAME, Verdict};
 pub use root::AcpSessions;
-pub use settings::AcpSessionsSettings;
-pub use stream::{AcpStreamEvent, AcpStreamEvents, StreamEvent, SubscribeStream};
-pub use telemetry::{AcpTurnTelemetry, MOST_OBSERVED_TOOLS, ObservedToolCall};
+pub use settings::{AcpSessionsSettings, IdleHibernation};
+pub use stream::{
+    AcpStreamEvent, AcpStreamEvents, ReportedModels, ReportedModes, StreamEvent, SubscribeStream, UnsubscribeStream,
+};
+pub use telemetry::{AcpTurnTelemetry, ConfiguredThoughtLevel, MOST_OBSERVED_TOOLS, ObservedToolCall};
 pub use token::Token;

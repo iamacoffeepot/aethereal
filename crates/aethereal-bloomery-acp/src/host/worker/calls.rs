@@ -10,7 +10,7 @@ use crate::mail::{RunEnded, RunOutcome};
 use aethereal_actor::{Answered, Fault, Held, Reply, Turn, path};
 use aethereal_bloomery_journal::{ArtifactRead, Batch, Blob, Cause, ErasedRef, Journal, ReadArtifact, Seq};
 use aethereal_bloomery_llm::codec::{decode_tool_result, encode_tool_input};
-use aethereal_bloomery_llm::{MediaRef, MediaType, SlotDecl, SlotName, ToolCallSettled, ToolName};
+use aethereal_bloomery_llm::{MediaRef, MediaType, SlotDecl, SlotName, ToolCallInput, ToolCallSettled, ToolName};
 use aethereal_bloomery_program::{Requested, decode};
 use aethereal_data::{Bound, Budget, Digest, Json, Plain, Str, read_json, text, write_json_string};
 use aethereal_tools::{Call, Called, Caller};
@@ -280,6 +280,7 @@ impl AcpSession {
             session: self.opened.session.clone(),
             tool_use_id: call.tool_use_id.clone(),
             tool_name: call.tool.clone(),
+            input: ToolCallInput::from_json(&call.arguments),
             content: outcome.content.clone(),
             attachments: outcome.attachments,
             is_error: outcome.is_error,

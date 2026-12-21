@@ -84,7 +84,7 @@ pub use source::{SourceTools, SourceToolsConfig};
 
 use aethereal_acp::protocol::AgentProfileName;
 use aethereal_acp::{AcpSettings, AgentProfile};
-use aethereal_bloomery_acp::{AcpSessionsSettings, defaults as acp_stack_defaults};
+use aethereal_bloomery_acp::{AcpSessionsSettings, IdleHibernation, defaults as acp_stack_defaults};
 use aethereal_bloomery_build::BuildDriverSettings;
 use aethereal_bloomery_journal::JournalSettings;
 use aethereal_bloomery_program::DriverSettings;
@@ -233,7 +233,11 @@ impl RuntimeSettings {
             },
             driver: DriverSettings { cache_dir: cache_dir.clone(), ..DriverSettings::default() },
             acp: AcpSettings::default().with_profile(profile, bloomery_agy_profile()),
-            acp_sessions: AcpSessionsSettings { working_dir, ..AcpSessionsSettings::default() },
+            acp_sessions: AcpSessionsSettings {
+                working_dir,
+                idle_hibernation: IdleHibernation::AfterSeconds(300),
+                ..AcpSessionsSettings::default()
+            },
             acp_stack: acp_stack_defaults(),
             boot: BootSettings { seed_empty_genesis: cfg!(feature = "bundled"), ..BootSettings::default() },
             wasi: WasiSettings { most_fuel: WASI_FUEL, cache_dir: cache_dir.clone(), ..WasiSettings::default() },

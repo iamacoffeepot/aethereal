@@ -25,6 +25,6 @@ pub use ndjson::{DEFAULT_MAX_LINE_BYTES, FrameError, NdjsonFramer};
 pub use stdio::{
     Acp, AcpConnection, AcpEvent, AcpEvents, AcpSettings, AcpStartError, AgentProfile, AnswerPermission,
     AttachTransport, Authenticate, Cancel, Close, ConnectionConfig, DisconnectReason, Initialize, Launch,
-    LaunchOutcome, Launched, LoadSession, NamedProfile, NewSession, OpenConnection, Opened, Plan, ProbeAgent,
-    ProbeResult, Probing, Prompt, Sending, SetSessionConfigOption, Starting,
+    LaunchOutcome, Launched, ListProfiles, LoadSession, NamedProfile, NewSession, OpenConnection, Opened, Plan,
+    ProbeAgent, ProbeResult, Probing, ProfileList, Prompt, Sending, SetSessionConfigOption, Starting,
 };

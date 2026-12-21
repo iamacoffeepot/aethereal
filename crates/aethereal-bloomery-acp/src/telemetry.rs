@@ -2,6 +2,7 @@
 //! time-to-first-event/thought/message, chunk counts and byte totals, observed ACP-level tool calls (including
 //! agent-internal calls that never enter Bloomery's `Program` log), model/mode, and agent-reported token usage.
 
+use crate::mail::ThoughtLevel;
 use aethereal_acp::protocol::AcpUsage;
 #[cfg(feature = "host")]
 use aethereal_actor::Time;
@@ -33,6 +34,15 @@ pub struct ObservedToolCall {
 /// Appended atomically beside `TurnCompleted` (caused by the same `UserPrompted` entry) so journal analysis can
 /// separate setup latency, TTFT, thinking vs. prose volume, non-Bloomery tool calls, and token usage without altering
 /// `TurnCompleted`'s provider-parity schema.
+/// Whether an explicit [`ThoughtLevel`] was configured for a turn or left at the provider's default.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.configured_thought_level")]
+pub enum ConfiguredThoughtLevel {
+    #[default]
+    ProviderDefault,
+    Explicit(ThoughtLevel),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.acp.turn_telemetry")]
 pub struct AcpTurnTelemetry {
@@ -44,6 +54,8 @@ pub struct AcpTurnTelemetry {
     pub model: Option<Str>,
     /// Mode reported by the agent when opening/loading its session or via `current_mode_update`, when reported.
     pub mode: Option<Str>,
+    /// Explicit thought level configured on the session for this turn, or [`ConfiguredThoughtLevel::ProviderDefault`].
+    pub thought_level: ConfiguredThoughtLevel,
     /// Milliseconds spent preparing the turn (manifests, bearer, MCP offer, agent launch/init/session, attachment
     /// reads) before `session/prompt` was sent.
     pub setup_millis: u64,
@@ -220,6 +232,7 @@ impl TurnTrace {
         agent: Str,
         model: Option<Str>,
         mode: Option<Str>,
+        thought_level: ConfiguredThoughtLevel,
         now: Time,
         usage: Option<AcpUsage>,
     ) -> AcpTurnTelemetry {
@@ -228,6 +241,7 @@ impl TurnTrace {
             agent,
             model,
             mode,
+            thought_level,
             setup_millis: self.setup_millis,
             prompt_millis: elapsed_millis(now, self.sent_at),
             first_event_millis: self.first_event_millis,

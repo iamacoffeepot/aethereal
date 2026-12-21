@@ -2,20 +2,23 @@
 //! drawn and registered with the root, the tools offered to `Mcp` in the session's scope, and the agent started,
 //! initialized, and its session opened (ADR-0070).
 
-use super::{AcpSession, Describing, Link, Linking, Minting, Offering, Registering, Toolbox, Turning};
-use crate::Token;
-use crate::mail::{Register, Registered};
+use super::{
+    AcpSession, Commit, Describing, DesiredMode, DesiredModel, JoinAttempt, Link, Linking, Minting, Offering,
+    Registering, Toolbox, Turning, WorkerExternalSession,
+};
+use crate::mail::{Register, Registered, SessionConfig};
 use crate::permission::SERVER_NAME;
-use crate::stream::{AcpStreamEvent, StreamEvent};
+use crate::stream::{AcpStreamEvent, ReportedModels, ReportedModes, StreamEvent};
+use crate::{ConfiguredThoughtLevel, Token};
 use aethereal_acp::protocol::{
     AgentProfileName, ClientCapabilities, ConfigOptionSet, InitializeParams, Initialized, LoadSessionParams, McpHeader,
     McpServer, NewSessionParams, RequestFailure, SessionOpened as AcpSessionOpened, SetSessionConfigOptionParams,
 };
 use aethereal_acp::{Acp, Initialize, LoadSession, NewSession, OpenConnection, Opened, SetSessionConfigOption};
 use aethereal_actor::{Answered, Draw, Drawn, Fault, Turn, path};
-use aethereal_bloomery_journal::{Blob, Ref};
-use aethereal_bloomery_llm::ToolDeclaration;
+use aethereal_bloomery_journal::{Batch, Blob, Cause, Ref};
 use aethereal_bloomery_llm::codec::{is_media_result, tool_declarations, validate_offer};
+use aethereal_bloomery_llm::{AcpSessionBound, ExternalSessionId, ModeId, ModelId, ToolDeclaration};
 use aethereal_bloomery_program::{BundleDescribed, BundleManifest, DescribeBundle, Driver, unpack};
 use aethereal_data::{Budget, Str, text};
 use aethereal_mcp::Mcp;
@@ -240,9 +243,19 @@ impl AcpSession {
         let connection = match answered {
             Answered::Yes(Opened::Connected(connection)) => connection,
             Answered::Yes(Opened::Refused(refused)) => {
-                return self.fault(text!("the agent {} did not start: {refused:?}", self.agent.agent), turn);
+                let detail = text!("the agent {} did not start: {refused:?}", self.agent.agent);
+                let event =
+                    StreamEvent::ProviderUnavailable { profile: self.agent.agent.clone(), detail: detail.clone() };
+                turn.to(self.root).send(&AcpStreamEvent { session: self.opened.session.clone(), event })?;
+                return self.fault(detail, turn);
             }
-            Answered::No(unanswered) => return self.fault(text!("the agent did not start: {unanswered:?}"), turn),
+            Answered::No(unanswered) => {
+                let detail = text!("the agent did not start: {unanswered:?}");
+                let event =
+                    StreamEvent::ProviderUnavailable { profile: self.agent.agent.clone(), detail: detail.clone() };
+                turn.to(self.root).send(&AcpStreamEvent { session: self.opened.session.clone(), event })?;
+                return self.fault(detail, turn);
+            }
         };
         turn.to(connection).ask(&Initialize(InitializeParams::new(ClientCapabilities::default())), &Linking)?;
         self.link = Link::Initializing { servers, connection };
@@ -264,24 +277,34 @@ impl AcpSession {
         let result = match answered {
             Answered::Yes(Initialized::Ready(result)) => result,
             Answered::Yes(Initialized::Failed(failure)) => {
-                return self.fault(text!("the agent did not initialize: {}", failed(&failure)), turn);
+                let detail = text!("the agent did not initialize: {}", failed(&failure));
+                let event =
+                    StreamEvent::ProviderUnavailable { profile: self.agent.agent.clone(), detail: detail.clone() };
+                turn.to(self.root).send(&AcpStreamEvent { session: self.opened.session.clone(), event })?;
+                return self.fault(detail, turn);
             }
-            Answered::No(unanswered) => return self.fault(text!("the agent did not initialize: {unanswered:?}"), turn),
+            Answered::No(unanswered) => {
+                let detail = text!("the agent did not initialize: {unanswered:?}");
+                let event =
+                    StreamEvent::ProviderUnavailable { profile: self.agent.agent.clone(), detail: detail.clone() };
+                turn.to(self.root).send(&AcpStreamEvent { session: self.opened.session.clone(), event })?;
+                return self.fault(detail, turn);
+            }
         };
         let cwd = self.settings.working_dir.clone();
-        let resumed = self.agent.external_session_id.clone().filter(|_| result.agent_capabilities.load_session);
-        let fresh = resumed.is_none();
-        match resumed {
-            Some(session_id) => {
-                let load = LoadSessionParams { session_id, cwd, mcp_servers };
+        let attempt = match &self.bound_external_session {
+            WorkerExternalSession::Bound(id) if result.agent_capabilities.load_session => {
+                let load = LoadSessionParams { session_id: Str::copy_str(id.as_str()), cwd, mcp_servers };
                 turn.to(connection).ask(&LoadSession(load), &Linking)?;
+                JoinAttempt::LoadSession(id.clone())
             }
-            None => {
+            WorkerExternalSession::Bound(_) | WorkerExternalSession::Unbound => {
                 turn.to(connection).ask(&NewSession(NewSessionParams { cwd, mcp_servers }), &Linking)?;
+                JoinAttempt::NewSession
             }
-        }
+        };
         let (capabilities, methods) = (result.agent_capabilities, result.auth_methods);
-        self.link = Link::Joining { connection, capabilities, methods, fresh };
+        self.link = Link::Joining { connection, capabilities, methods, attempt };
 
         Ok(())
     }
@@ -293,17 +316,43 @@ impl AcpSession {
         answered: Answered<AcpSessionOpened>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Link::Joining { connection, capabilities, methods, fresh } = &self.link else {
+        let Link::Joining { connection, capabilities, methods, attempt } = &self.link else {
             return Ok(());
         };
-        let (connection, capabilities, methods, fresh) = (*connection, *capabilities, methods.clone(), *fresh);
+        let (connection, capabilities, methods, attempt) =
+            (*connection, *capabilities, methods.clone(), attempt.clone());
+        let fresh = matches!(attempt, JoinAttempt::NewSession);
         let failure = match answered {
             Answered::Yes(AcpSessionOpened::Ready(created)) => {
-                if let Some(level) = self.desired_thought_level.clone() {
+                if let Ok(external_id) = ExternalSessionId::parse(created.session_id.as_str()) {
+                    if fresh {
+                        let bound = AcpSessionBound {
+                            session: self.opened.session.clone(),
+                            external_session_id: external_id.clone(),
+                        };
+                        let mut batch = Batch::new();
+                        let cause = self.turning.trigger().map_or(Cause::Seed, Cause::Entry);
+                        if batch.event(&bound, cause).is_ok() {
+                            self.record(&batch, Commit::Recorded, turn)?;
+                        }
+                    }
+                    self.bound_external_session = WorkerExternalSession::Bound(external_id.clone());
+                    let event = StreamEvent::SessionConnected {
+                        profile: self.agent.agent.clone(),
+                        external_session_id: external_id,
+                        models: build_reported_models(created.current_model.as_deref(), &created.available_models),
+                        modes: build_reported_modes(created.current_mode.as_deref(), &created.available_modes),
+                    };
+                    turn.to(self.root).send(&AcpStreamEvent { session: self.opened.session.clone(), event })?;
+                }
+
+                let mut pending = self.initial_configs();
+                if !pending.is_empty() {
+                    let first = pending.remove(0);
                     let params = SetSessionConfigOptionParams {
                         session_id: created.session_id.clone(),
-                        config_id: Str::from_static("thought_level"),
-                        value: level,
+                        config_id: Str::from_static(first.config_id()),
+                        value: first.wire_value(),
                     };
                     turn.to(connection).ask(&SetSessionConfigOption(params), &Linking)?;
                     self.link = Link::Configuring {
@@ -313,6 +362,8 @@ impl AcpSession {
                         fresh,
                         model: created.current_model,
                         mode: created.current_mode,
+                        applied: first,
+                        remaining: pending,
                     };
                     return Ok(());
                 }
@@ -328,43 +379,74 @@ impl AcpSession {
             }
             Answered::Yes(AcpSessionOpened::Failed(failure)) => failure,
             Answered::No(unanswered) => {
-                return self.fault(text!("the agent did not open its session: {unanswered:?}"), turn);
+                let detail = text!("the agent did not open its session: {unanswered:?}");
+                let event =
+                    StreamEvent::ProviderUnavailable { profile: self.agent.agent.clone(), detail: detail.clone() };
+                turn.to(self.root).send(&AcpStreamEvent { session: self.opened.session.clone(), event })?;
+                return self.fault(detail, turn);
             }
         };
-        if let RequestFailure::Rpc(error) = &failure
-            && error.is_auth_required()
-        {
-            let detail =
-                text!("the agent {} requires sign-in before it opens a session: {}", self.agent.agent, error.message);
-            let event = StreamEvent::AuthRequired { methods, detail: detail.clone() };
-            turn.to(self.root).send(&AcpStreamEvent { session: self.opened.session.clone(), event })?;
-            return self.fault(detail, turn);
+        if let RequestFailure::Rpc(error) = &failure {
+            if error.is_auth_required() {
+                let detail = text!(
+                    "the agent {} requires sign-in before it opens a session: {}",
+                    self.agent.agent,
+                    error.message
+                );
+                let event = StreamEvent::AuthRequired { methods, detail: detail.clone() };
+                turn.to(self.root).send(&AcpStreamEvent { session: self.opened.session.clone(), event })?;
+                return self.fault(detail, turn);
+            }
         }
 
-        self.fault(text!("the agent did not open its session: {}", failed(&failure)), turn)
+        let detail = text!("the agent did not open its session: {}", failed(&failure));
+        let event = match attempt {
+            JoinAttempt::LoadSession(external_session_id) => {
+                StreamEvent::SessionDetached { external_session_id, detail: detail.clone() }
+            }
+            JoinAttempt::NewSession => {
+                StreamEvent::ProviderUnavailable { profile: self.agent.agent.clone(), detail: detail.clone() }
+            }
+        };
+        turn.to(self.root).send(&AcpStreamEvent { session: self.opened.session.clone(), event })?;
+        self.fault(detail, turn)
     }
 
-    /// Moves into `Ready` once an explicit user `thought_level` config request answers (whether accepted or not).
+    /// Moves through any pending initial [`SessionConfig`] options into `Ready`.
     pub(super) fn take_configured(
         &mut self,
         answered: &Answered<ConfigOptionSet>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Link::Configuring { connection, external, capabilities, fresh, model, mode } = &self.link else {
+        let Link::Configuring { connection, external, capabilities, fresh, model, mode, applied, remaining } =
+            &self.link
+        else {
             return Ok(());
         };
-        let (connection, external, capabilities, fresh, mut model, mode) =
-            (*connection, external.clone(), *capabilities, *fresh, model.clone(), mode.clone());
-        if matches!(answered, Answered::Yes(ConfigOptionSet::Done))
-            && let Some(level) = self.desired_thought_level.as_deref()
-            && let Some(current) = model.as_deref()
-            && let Some(base) = current
-                .strip_suffix("-high")
-                .or_else(|| current.strip_suffix("-xhigh"))
-                .or_else(|| current.strip_suffix("-medium"))
-                .or_else(|| current.strip_suffix("-low"))
-        {
-            model = Some(text!("{base}-{level}"));
+        let (connection, external, capabilities, fresh, mut model, mut mode, applied, mut remaining) = (
+            *connection,
+            external.clone(),
+            *capabilities,
+            *fresh,
+            model.clone(),
+            mode.clone(),
+            applied.clone(),
+            remaining.clone(),
+        );
+        if matches!(answered, Answered::Yes(ConfigOptionSet::Done)) {
+            apply_config_metadata(&applied, &mut model, &mut mode);
+        }
+        if !remaining.is_empty() {
+            let next = remaining.remove(0);
+            let params = SetSessionConfigOptionParams {
+                session_id: external.clone(),
+                config_id: Str::from_static(next.config_id()),
+                value: next.wire_value(),
+            };
+            turn.to(connection).ask(&SetSessionConfigOption(params), &Linking)?;
+            self.link =
+                Link::Configuring { connection, external, capabilities, fresh, model, mode, applied: next, remaining };
+            return Ok(());
         }
         self.link = Link::Ready { connection, external, capabilities, fresh, model, mode };
         self.advance(turn)
@@ -380,27 +462,37 @@ impl AcpSession {
         self.advance(turn)
     }
 
-    /// Stores and (if already connected) applies an explicit user `thought_level` live via `session/set_config_option`.
-    pub(super) fn apply_thought_level(&mut self, level: &Str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.desired_thought_level = Some(level.clone());
-        if let Link::Ready { connection, external, model, .. } = &mut self.link {
+    /// Stores and (if already connected) applies a typed [`SessionConfig`] live via `session/set_config_option`.
+    pub fn apply_config(&mut self, config: SessionConfig, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        match &config {
+            SessionConfig::ThoughtLevel(level) => self.desired_thought_level = ConfiguredThoughtLevel::Explicit(*level),
+            SessionConfig::Model(model) => self.desired_model = DesiredModel::Explicit(model.clone()),
+            SessionConfig::Mode(mode) => self.desired_mode = DesiredMode::Explicit(mode.clone()),
+        }
+        if let Link::Ready { connection, external, model, mode, .. } = &mut self.link {
             let params = SetSessionConfigOptionParams {
                 session_id: external.clone(),
-                config_id: Str::from_static("thought_level"),
-                value: level.clone(),
+                config_id: Str::from_static(config.config_id()),
+                value: config.wire_value(),
             };
             turn.to(*connection).ask(&SetSessionConfigOption(params), &Linking)?;
-            if let Some(current) = model.as_deref()
-                && let Some(base) = current
-                    .strip_suffix("-high")
-                    .or_else(|| current.strip_suffix("-xhigh"))
-                    .or_else(|| current.strip_suffix("-medium"))
-                    .or_else(|| current.strip_suffix("-low"))
-            {
-                *model = Some(text!("{base}-{level}"));
-            }
+            apply_config_metadata(&config, model, mode);
         }
         Ok(())
+    }
+
+    fn initial_configs(&self) -> Vec<SessionConfig> {
+        let mut out = Vec::new();
+        if let DesiredModel::Explicit(model) = &self.desired_model {
+            out.push(SessionConfig::Model(model.clone()));
+        }
+        if let DesiredMode::Explicit(mode) = &self.desired_mode {
+            out.push(SessionConfig::Mode(mode.clone()));
+        }
+        if let ConfiguredThoughtLevel::Explicit(level) = self.desired_thought_level {
+            out.push(SessionConfig::ThoughtLevel(level));
+        }
+        out
     }
 
     /// Moves prewarm or the prompt waiting on: once the tools are declared it draws the bearer; once the agent's
@@ -449,4 +541,51 @@ fn failed(failure: &RequestFailure) -> Str {
         RequestFailure::Malformed { detail } => text!("its answer was malformed: {detail}"),
         RequestFailure::Disconnected => text!("its connection ended"),
     }
+}
+
+fn apply_config_metadata(config: &SessionConfig, model: &mut Option<Str>, mode: &mut Option<Str>) {
+    match config {
+        SessionConfig::ThoughtLevel(level) => {
+            if let Some(current) = model.as_deref() {
+                if let Some(base) = current
+                    .strip_suffix("-high")
+                    .or_else(|| current.strip_suffix("-xhigh"))
+                    .or_else(|| current.strip_suffix("-medium"))
+                    .or_else(|| current.strip_suffix("-low"))
+                {
+                    *model = Some(text!("{base}-{}", level.as_acp_value()));
+                }
+            }
+        }
+        SessionConfig::Model(next_model) => {
+            *model = Some(Str::copy_str(next_model.as_str()));
+        }
+        SessionConfig::Mode(next_mode) => {
+            *mode = Some(Str::copy_str(next_mode.as_str()));
+        }
+    }
+}
+
+fn build_reported_models(current: Option<&str>, available: &[Str]) -> ReportedModels {
+    let mut parsed: Vec<ModelId> = available.iter().filter_map(|raw| ModelId::parse(raw.as_str()).ok()).collect();
+    let current_id = current.and_then(|raw| ModelId::parse(raw).ok()).or_else(|| parsed.first().cloned());
+    let Some(current_id) = current_id else {
+        return ReportedModels::Unspecified;
+    };
+    if !parsed.contains(&current_id) {
+        parsed.insert(0, current_id.clone());
+    }
+    ReportedModels::Known { current: current_id, available: parsed }
+}
+
+fn build_reported_modes(current: Option<&str>, available: &[Str]) -> ReportedModes {
+    let mut parsed: Vec<ModeId> = available.iter().filter_map(|raw| ModeId::parse(raw.as_str()).ok()).collect();
+    let current_id = current.and_then(|raw| ModeId::parse(raw).ok()).or_else(|| parsed.first().cloned());
+    let Some(current_id) = current_id else {
+        return ReportedModes::Unspecified;
+    };
+    if !parsed.contains(&current_id) {
+        parsed.insert(0, current_id.clone());
+    }
+    ReportedModes::Known { current: current_id, available: parsed }
 }

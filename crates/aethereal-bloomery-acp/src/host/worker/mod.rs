@@ -8,11 +8,11 @@ mod prompt;
 
 use crate::host::locks::SlotLocks;
 use crate::mail::{
-    Prewarm, Registered, RunEnded, RunOutcome, RunPrompt, SetSessionThoughtLevel, StopSession, Undriven,
+    ApplySessionConfig, Prewarm, Registered, RunEnded, RunOutcome, RunPrompt, SessionConfig, StopSession, Undriven,
 };
 use crate::root::Appending;
 use crate::telemetry::TurnTrace;
-use crate::{AcpSessions, AcpSessionsSettings, AcpTurnTelemetry};
+use crate::{AcpSessions, AcpSessionsSettings, AcpTurnTelemetry, ConfiguredThoughtLevel};
 use aethereal_acp::protocol::{
     AcpStopReason, AgentCapabilities, AuthMethod, ConfigOptionSet, Initialized, McpServer, PromptContent, Prompted,
     SessionOpened as AcpSessionOpened,
@@ -21,7 +21,8 @@ use aethereal_acp::{Acp, AcpConnection, AcpEvent, Opened};
 use aethereal_actor::{ActorRef, Answered, Beginning, Drawn, Fault, Held, Level, Reply, Time, Turn, actor, path};
 use aethereal_bloomery_journal::{Appended, ArtifactRead, Batch, Blob, ErasedRef, Journal, Landed, Lane, Ref, Seq};
 use aethereal_bloomery_llm::{
-    AcpDriver, SessionDriver, SessionOpened, SlotDecl, SlotName, ToolDeclaration, ToolName, UserPrompted,
+    AcpDriver, ExternalSessionId, ModeId, ModelId, SessionDriver, SessionOpened, SlotDecl, SlotName, ToolDeclaration,
+    ToolName, UserPrompted,
 };
 use aethereal_bloomery_program::{BundleDescribed, Driver, ProgramManifest, ProgramRef};
 use aethereal_data::{Bound, Plain, Str, text, to_bytes};
@@ -40,9 +41,45 @@ pub struct WorkerConfig {
     pub root: ActorRef<AcpSessions>,
     pub scope: ToolScope,
     pub opened: SessionOpened,
+    pub bound_external_session: Option<ExternalSessionId>,
     pub slots: BTreeMap<SlotName, SlotDecl>,
     pub settings: AcpSessionsSettings,
-    pub desired_thought_level: Option<Str>,
+    pub desired_configs: Vec<SessionConfig>,
+}
+
+/// Whether `AcpSession` attempted `session/new` or `session/load` during linking.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.join_attempt")]
+enum JoinAttempt {
+    NewSession,
+    LoadSession(ExternalSessionId),
+}
+
+/// Optional provider external session identifier held by `AcpSession`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.worker_external_session")]
+enum WorkerExternalSession {
+    #[default]
+    Unbound,
+    Bound(ExternalSessionId),
+}
+
+/// Optional explicit model override held by `AcpSession`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.desired_model")]
+enum DesiredModel {
+    #[default]
+    ProviderDefault,
+    Explicit(ModelId),
+}
+
+/// Optional explicit mode override held by `AcpSession`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.desired_mode")]
+enum DesiredMode {
+    #[default]
+    ProviderDefault,
+    Explicit(ModeId),
 }
 
 /// The session's tools, as their bundles declare them.
@@ -77,10 +114,10 @@ enum Link {
         connection: ActorRef<AcpConnection>,
         capabilities: AgentCapabilities,
         methods: Vec<AuthMethod>,
-        /// Whether the agent's session is new, not one it loaded, and so has not yet been told the system prompt.
-        fresh: bool,
+        /// Whether the agent's session is new or resumed via `session/load`.
+        attempt: JoinAttempt,
     },
-    /// Applying an explicit user `thought_level` option right after opening a new session.
+    /// Applying explicit user config options (`model`, `mode`, `thought_level`) right after opening a session.
     Configuring {
         connection: ActorRef<AcpConnection>,
         external: Str,
@@ -88,6 +125,8 @@ enum Link {
         fresh: bool,
         model: Option<Str>,
         mode: Option<Str>,
+        applied: SessionConfig,
+        remaining: Vec<SessionConfig>,
     },
     /// The agent's session `external` is open; `fresh` while it is a new one that has been sent no prompt yet.
     Ready {
@@ -226,7 +265,10 @@ pub struct AcpSession {
     opened: SessionOpened,
     agent: AcpDriver,
     settings: AcpSessionsSettings,
-    desired_thought_level: Option<Str>,
+    bound_external_session: WorkerExternalSession,
+    desired_thought_level: ConfiguredThoughtLevel,
+    desired_model: DesiredModel,
+    desired_mode: DesiredMode,
     prewarming: bool,
     tools_offered: bool,
     slots: BTreeMap<SlotName, SlotDecl>,
@@ -248,6 +290,26 @@ impl AcpSession {
             return Err(Fault::new(&Undriven { session: config.opened.session })?);
         };
 
+        let bound_external_session = match config.bound_external_session {
+            Some(id) => WorkerExternalSession::Bound(id),
+            None => match agent.external_session_id.as_deref() {
+                Some(raw) => {
+                    ExternalSessionId::parse(raw).map_or(WorkerExternalSession::Unbound, WorkerExternalSession::Bound)
+                }
+                None => WorkerExternalSession::Unbound,
+            },
+        };
+        let mut desired_thought_level = ConfiguredThoughtLevel::ProviderDefault;
+        let mut desired_model = DesiredModel::ProviderDefault;
+        let mut desired_mode = DesiredMode::ProviderDefault;
+        for item in config.desired_configs {
+            match item {
+                SessionConfig::ThoughtLevel(level) => desired_thought_level = ConfiguredThoughtLevel::Explicit(level),
+                SessionConfig::Model(model) => desired_model = DesiredModel::Explicit(model),
+                SessionConfig::Mode(mode) => desired_mode = DesiredMode::Explicit(mode),
+            }
+        }
+
         Ok(Self {
             key: config.key,
             root: config.root,
@@ -255,7 +317,10 @@ impl AcpSession {
             opened: config.opened,
             agent,
             settings: config.settings,
-            desired_thought_level: config.desired_thought_level,
+            bound_external_session,
+            desired_thought_level,
+            desired_model,
+            desired_mode,
             prewarming: false,
             tools_offered: false,
             slots: config.slots,
@@ -276,14 +341,10 @@ impl AcpSession {
         self.start_prewarm(turn)
     }
 
-    /// Applies an explicit user `thought_level` change live (or stores it until the session opens).
+    /// Applies an explicit typed [`SessionConfig`] change live (or stores it until the session opens).
     #[tell]
-    fn set_session_thought_level(
-        &mut self,
-        set: SetSessionThoughtLevel,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        self.apply_thought_level(&set.level, turn)
+    fn apply_session_config(&mut self, apply: ApplySessionConfig, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.apply_config(apply.config, turn)
     }
 
     /// Runs the prompt its session took.

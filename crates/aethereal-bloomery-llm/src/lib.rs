@@ -51,14 +51,16 @@ pub use contract::settings::{
 pub use contract::turn::{LlmTurnInput, LlmTurnResult};
 pub use contract::usage::{StopReason, TokenUsage};
 pub use event::control::{
-    AcpDriver, ProgramDriver, SessionCancelled, SessionCompacted, SessionDriver, SessionOpened, SessionRetryRequested,
-    UserPrompted,
+    AcpDriver, AcpSessionBound, ProgramDriver, SessionCancelled, SessionCompacted, SessionDriver, SessionOpened,
+    SessionRetryRequested, UserPrompted,
 };
 pub use event::progress::{
-    LlmTurnDispatched, LlmTurnReceived, PauseReason, SessionFaulted, SessionPaused, ToolCallDispatch, ToolCallSettled,
-    ToolWaveDispatched, TurnCompleted, TurnStopReason,
+    LlmTurnDispatched, LlmTurnReceived, MAX_TOOL_INPUT_BYTES, PauseReason, SessionFaulted, SessionPaused,
+    ToolCallDispatch, ToolCallInput, ToolCallSettled, ToolWaveDispatched, TurnCompleted, TurnStopReason,
 };
-pub use ids::{AgentProfileName, FieldName, IdError, SessionId, SlotName, ToolName};
+pub use ids::{
+    AgentProfileName, ExternalSessionId, FieldName, IdError, ModeId, ModelId, SessionId, SlotName, ToolName,
+};
 pub use schedule::{ScheduledCall, Wave, plan_waves};
 pub use session::{
     InFlight, InFlightRole, SessionAnswer, SessionMetrics, SessionQuery, SessionReactor, SessionState, SessionStatus,

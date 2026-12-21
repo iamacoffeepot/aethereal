@@ -254,6 +254,7 @@ impl AcpSession {
             Str::copy_str(self.agent.agent.as_str()),
             model,
             mode,
+            self.desired_thought_level,
             turn.now(),
             outcome.usage,
         );

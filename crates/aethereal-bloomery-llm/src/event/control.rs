@@ -5,6 +5,7 @@ use crate::contract::settings::{
     CachePolicy, ProviderEndpoint, SamplingConfig, ThinkingConfig, ToolChoice, ToolDeclaration,
 };
 use crate::contract::turn::LlmTurnInput;
+use crate::ids::ExternalSessionId;
 use crate::{AgentProfileName, SessionId, SlotDecl, SlotName, ToolOffer};
 use aethereal_bloomery_effects::https::HttpsAuth;
 use aethereal_bloomery_journal::Seq;
@@ -181,4 +182,15 @@ pub struct SessionCompacted {
     pub summary_messages: Vec<Message>,
     /// The last entry of the transcript replaced.
     pub through_seq: Seq,
+}
+
+/// Records the external ACP provider's own session identifier assigned to `session`, enabling native `session/load`
+/// resume across hibernation and restarts.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.llm.acp_session_bound")]
+pub struct AcpSessionBound {
+    /// The Bloomery session.
+    pub session: SessionId,
+    /// The provider-assigned external session identifier returned by ACP `session/new`.
+    pub external_session_id: ExternalSessionId,
 }

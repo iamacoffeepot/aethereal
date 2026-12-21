@@ -3,17 +3,17 @@
 //! for what the root takes, is `crate::root`'s; each handler there calls its `handle_` here.
 
 use super::worker::{AcpSession, WorkerConfig};
-use crate::AcpSessionsSettings;
 use crate::mail::{
-    McpListening, Prewarm, Register, Registered, RunEnded, RunPrompt, SetSessionThoughtLevel, SetThoughtLevel,
-    StopSession, Unscoped, Unspawned, Untracked,
+    ApplySessionConfig, McpListening, Prewarm, Register, Registered, RunEnded, RunPrompt, SessionConfig,
+    SetSessionConfig, SetThoughtLevel, StopSession, ThoughtLevel, Unscoped, Unspawned, Untracked,
 };
 use crate::root::{
-    AcpSessions, Appending, Bearer, Booting, Following, Page, Paging, Port, Subscriber, Waiting, Worker,
+    AcpSessions, Appending, Bearer, Booting, Following, Page, Paging, Port, Subscriber, Waiting, Worker, WorkerIdle,
 };
-use crate::stream::{AcpStreamEvent, SubscribeStream};
+use crate::stream::{AcpStreamEvent, StreamEvent, SubscribeStream, UnsubscribeStream};
 use crate::tracker::{Folded, Tracker};
-use aethereal_actor::{ActorRef, Answered, Beginning, Ended, Fault, Level, Reply, Spawn, Turn, path};
+use crate::{AcpSessionsSettings, IdleHibernation};
+use aethereal_actor::{ActorRef, Answered, Beginning, Ended, Fault, Level, Reply, Spawn, Tick, Turn, path};
 use aethereal_bloomery_journal::{
     Advanced, Appended, Batch, Cause, EntriesRead, Entry, GetHead, HeadIs, Journal, Landed, Lane, Listen, ReadEntries,
     Seq,
@@ -33,6 +33,9 @@ impl AcpSessions {
     pub(crate) fn handle_begin(settings: AcpSessionsSettings, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         turn.to(path::<Journal>(())).send(&Listen)?;
         turn.to(path::<Journal>(())).ask(&GetHead, &Booting)?;
+        if matches!(settings.idle_hibernation, IdleHibernation::AfterSeconds(seconds) if seconds > 0) {
+            turn.subscribe::<Tick>();
+        }
 
         Ok(Self {
             settings,
@@ -45,7 +48,7 @@ impl AcpSessions {
             workers: BTreeMap::new(),
             waiting: Vec::new(),
             subscribers: Vec::new(),
-            desired_thought_levels: BTreeMap::new(),
+            desired_configs: BTreeMap::new(),
             next: 0,
         })
     }
@@ -140,8 +143,21 @@ impl AcpSessions {
 
     /// Tells `listener` what the session's agent says from now on.
     pub(crate) fn handle_subscribe_stream(&mut self, subscribe: SubscribeStream, turn: &mut Turn<'_, Self>) {
+        let already = self
+            .subscribers
+            .iter()
+            .any(|sub| sub.session == subscribe.session && sub.listener.id() == subscribe.listener.id());
+        if already {
+            return;
+        }
         turn.watch(subscribe.listener);
         self.subscribers.push(Subscriber { session: subscribe.session, listener: subscribe.listener });
+    }
+
+    /// Stops telling `listener` about `unsubscribe.session`'s live agent stream.
+    pub fn handle_unsubscribe_stream(&mut self, unsubscribe: &UnsubscribeStream) {
+        self.subscribers
+            .retain(|sub| !(sub.session == unsubscribe.session && sub.listener.id() == unsubscribe.listener.id()));
     }
 
     /// What a session's agent said, from its worker: told to each of the session's subscribers.
@@ -257,7 +273,16 @@ impl AcpSessions {
             }
             Folded::Prompted { session, trigger, prompted } => {
                 let worker = self.worker(&session, turn)?;
+                if let Some(record) = self.workers.values_mut().find(|w| w.session == session) {
+                    record.idle = WorkerIdle::Active;
+                }
                 turn.to(worker).send(&RunPrompt { trigger, prompted })?;
+                Ok(())
+            }
+            Folded::TurnCompleted { session } => {
+                if let Some(record) = self.workers.values_mut().find(|w| w.session == session) {
+                    record.idle = WorkerIdle::IdleSince(turn.now());
+                }
                 Ok(())
             }
             Folded::Cancelled { session } => {
@@ -278,15 +303,65 @@ impl AcpSessions {
         }
     }
 
+    /// Records and forwards a typed [`SessionConfig`] change to the session's worker.
+    pub fn handle_set_session_config(&mut self, set: SetSessionConfig, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let entry = self.desired_configs.entry(set.session.clone()).or_default();
+        entry.retain(|existing| existing.config_id() != set.config.config_id());
+        entry.push(set.config.clone());
+        if let Some(worker) = self.workers.values().find(|worker| worker.session == set.session) {
+            turn.to(worker.actor).send(&ApplySessionConfig { config: set.config })?;
+        }
+        Ok(())
+    }
+
     /// Records and forwards an explicit user `thought_level` change to the session's worker.
     pub(crate) fn handle_set_thought_level(
         &mut self,
         set: SetThoughtLevel,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        self.desired_thought_levels.insert(set.session.clone(), set.level.clone());
-        if let Some(worker) = self.workers.values().find(|worker| worker.session == set.session) {
-            turn.to(worker.actor).send(&SetSessionThoughtLevel { level: set.level })?;
+        let Some(level) = ThoughtLevel::parse(set.level.as_str()) else {
+            return Ok(());
+        };
+        self.handle_set_session_config(
+            SetSessionConfig { session: set.session, config: SessionConfig::ThoughtLevel(level) },
+            turn,
+        )
+    }
+
+    /// Hibernates an idle session's ACP subprocess without cancelling the durable journal session.
+    pub fn handle_hibernate_session(&mut self, session: &SessionId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(worker) = self.workers.values_mut().find(|worker| worker.session == *session) else {
+            return Ok(());
+        };
+        worker.bearer = Bearer::None;
+        let actor = worker.actor;
+        turn.to(actor).send(&StopSession)?;
+        let event = AcpStreamEvent { session: session.clone(), event: StreamEvent::SessionHibernated };
+        self.handle_stream(&event, turn)
+    }
+
+    /// Hibernates any ACP session worker that has remained idle past `idle_hibernation`.
+    pub fn handle_tick(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let IdleHibernation::AfterSeconds(seconds) = self.settings.idle_hibernation else {
+            return Ok(());
+        };
+        if seconds == 0 {
+            return Ok(());
+        }
+        let now = turn.now();
+        let expired: Vec<SessionId> = self
+            .workers
+            .values()
+            .filter_map(|worker| match worker.idle {
+                WorkerIdle::IdleSince(since) if now.saturating_duration_since(since).as_secs() >= seconds => {
+                    Some(worker.session.clone())
+                }
+                WorkerIdle::Active | WorkerIdle::IdleSince(_) => None,
+            })
+            .collect();
+        for session in expired {
+            self.handle_hibernate_session(&session, turn)?;
         }
         Ok(())
     }
@@ -310,16 +385,20 @@ impl AcpSessions {
             root: turn.me(),
             scope,
             opened: tracked.opened().clone(),
+            bound_external_session: tracked.external_session_id().cloned(),
             slots: tracked.slots().clone(),
             settings: self.settings.clone(),
-            desired_thought_level: self.desired_thought_levels.get(session).cloned(),
+            desired_configs: self.desired_configs.get(session).cloned().unwrap_or_default(),
         };
         let actor = match turn.spawn::<AcpSession>(&key, config) {
             Ok(actor) => actor,
             Err(refused) => return Err(Fault::new(&Unspawned { detail: text!("{refused:?}") })?),
         };
         turn.watch(actor);
-        self.workers.insert(key, Worker { session: session.clone(), actor, scope, bearer: Bearer::None });
+        self.workers.insert(
+            key,
+            Worker { session: session.clone(), actor, scope, bearer: Bearer::None, idle: WorkerIdle::Active },
+        );
 
         Ok(actor)
     }

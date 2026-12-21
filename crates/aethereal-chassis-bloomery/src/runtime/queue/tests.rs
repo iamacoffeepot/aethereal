@@ -1273,7 +1273,7 @@ fn call_spawn_worker(
 
 #[test]
 fn spawn_worker_dispatches_tracks_steps_lists_and_cancels_cleanly() -> Result<(), Unheard> {
-    use aethereal_bloomery_llm::{SessionCancelled, SessionId, ToolCallSettled, ToolName};
+    use aethereal_bloomery_llm::{SessionCancelled, SessionId, ToolCallInput, ToolCallSettled, ToolName};
     use aethereal_bloomery_programs::{ListWorkers, SpawnWorker, WorkerSnapshotList};
 
     let (mut harness, _dir) = harness_with_queue("spawn_worker_lifecycle")?;
@@ -1308,6 +1308,7 @@ fn spawn_worker_dispatches_tracks_steps_lists_and_cancels_cleanly() -> Result<()
                 session,
                 tool_use_id: Str::from_static("call-1"),
                 tool_name: ToolName::parse("open_ui_sandbox").map_err(|why| Unheard::Program(format!("{why:?}")))?,
+                input: ToolCallInput::Omitted,
                 content: Str::from_static("sandbox opened"),
                 attachments: Vec::new(),
                 is_error: false,
