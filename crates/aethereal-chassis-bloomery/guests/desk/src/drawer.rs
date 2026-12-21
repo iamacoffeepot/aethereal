@@ -104,12 +104,12 @@ impl Desk {
 
     #[must_use]
     pub fn is_queue_filter_all(&self) -> bool {
-        self.queue_filter == QueueFilter::All || self.is_on_void()
+        self.queue_filter == QueueFilter::All
     }
 
     #[must_use]
     pub fn is_queue_filter_current(&self) -> bool {
-        !self.is_on_void() && self.queue_filter == QueueFilter::CurrentProject
+        self.queue_filter == QueueFilter::CurrentProject
     }
 
     #[must_use]
@@ -124,11 +124,7 @@ impl Desk {
 
     fn filtered_workers(&self) -> Vec<&WorkerJob> {
         let active = self.active_stage_id();
-        self.stage_hub
-            .workers
-            .iter()
-            .filter(|job| self.is_queue_filter_all() || active == Some(job.stage.as_str()))
-            .collect()
+        self.stage_hub.workers.iter().filter(|job| self.is_queue_filter_all() || active == job.stage.as_str()).collect()
     }
 
     fn filtered_patches(&self) -> Vec<&QueuedPatch> {
@@ -136,7 +132,7 @@ impl Desk {
         self.stage_hub
             .patches
             .iter()
-            .filter(|patch| self.is_queue_filter_all() || active == Some(patch.stage.as_str()))
+            .filter(|patch| self.is_queue_filter_all() || active == patch.stage.as_str())
             .collect()
     }
 
@@ -351,7 +347,12 @@ impl Desk {
         let needle = self.file_search_query.as_str().trim();
         if !needle.is_empty() {
             let shown = self.file_entries_view().len();
-            return format!("{shown} of {} items", self.file_entries.len());
+            let total = if self.file_branch_index.is_empty() {
+                self.file_entries.len()
+            } else {
+                self.file_branch_index.len()
+            };
+            return format!("{shown} of {total} files");
         }
         String::from(self.file_status.as_str())
     }
@@ -359,6 +360,22 @@ impl Desk {
     #[must_use]
     pub fn file_entries_view(&self) -> Vec<FileEntryRow> {
         let needle = self.file_search_query.as_str().trim().to_ascii_lowercase();
+        if !needle.is_empty() && !self.file_branch_index.is_empty() {
+            let open_path = self.file_open.as_deref();
+            return self
+                .file_branch_index
+                .iter()
+                .filter(|entry| entry.name.as_str().to_ascii_lowercase().contains(&needle))
+                .map(|entry| FileEntryRow {
+                    index: entry.index,
+                    name: entry.name.clone(),
+                    is_dir: false,
+                    active: open_path == Some(entry.name.as_str()),
+                    icon: self.mark_entry_icon(entry.name.as_str(), false),
+                    icon_colour: self.entry_icon_colour(entry.name.as_str(), false),
+                })
+                .collect();
+        }
         self.file_entries
             .iter()
             .filter(|entry| needle.is_empty() || entry.name.as_str().to_ascii_lowercase().contains(&needle))
@@ -467,7 +484,7 @@ impl Desk {
 
     #[must_use]
     pub fn show_preview_banner(&self) -> bool {
-        !self.is_on_void() && self.has_previewing_patch()
+        self.has_previewing_patch()
     }
 
     #[must_use]

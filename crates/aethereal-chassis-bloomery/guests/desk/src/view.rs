@@ -1103,10 +1103,10 @@ aethereal_ui::view! { Desk, ui,
                     self.theme,
                     self.rail_left_pixels(),
                     self.rail_or_void_width_pixels(),
-                    self.is_on_void(),
+                    false,
                     self.state.placement(),
                     self.anchor,
-                    self.void_has_chat(),
+                    false,
                 ),
                 ResizeHandle {
                     name: rail_resize_left,
@@ -1116,7 +1116,7 @@ aethereal_ui::view! { Desk, ui,
                     hover_colour: self.resize_handle_hover_colour(),
                     action => self.on_rail_resize(),
                 }
-                Column { style: rail_or_void_body(self.is_on_void()),
+                Column { style: rail_or_void_body(false),
                     Stack {
                         name: void_hero_stamp,
                         show: self.show_void_hero(),
@@ -1309,7 +1309,7 @@ aethereal_ui::view! { Desk, ui,
                             }
                         }
                     }
-                    Column { style: chat_zone(self.is_on_void()),
+                    Column { style: chat_zone(false),
                         Column { show: self.show_docked_empty_state(), style: empty_state_wrap,
                             Column { style: empty_state_card(self.theme),
                                 Text {
@@ -1329,7 +1329,7 @@ aethereal_ui::view! { Desk, ui,
                         Scroll { ..,
                             name: chat_col,
                             show: !self.thread.is_empty(),
-                            style: chat_scroll(self.theme, self.is_on_void(), self.sidebar_width_pixels(), self.void_chat_max_height()),
+                            style: chat_scroll(self.theme, false, self.sidebar_width_pixels(), self.void_chat_max_height()),
                             keeps: Keeps::End,
                             selects: Selects::Texts,
                             items: self.chat_items() as msg key msg.id,
@@ -1408,7 +1408,7 @@ aethereal_ui::view! { Desk, ui,
                         Column {
                             name: queued_messages_strip,
                             show: self.has_queued_messages(),
-                            style: queued_messages_thread(self.theme, self.is_on_void()),
+                            style: queued_messages_thread(self.theme, false),
                             Text { style: queued_messages_caption(self.theme), "QUEUED NEXT" }
                             Column {
                                 name: queued_messages_list,
@@ -1474,9 +1474,9 @@ aethereal_ui::view! { Desk, ui,
                     }
                     Column {
                         name: card,
-                        style: composer_dock(self.theme, self.is_on_void()),
-                        Column { show: !self.is_on_void(), style: horizontal_rim(self.composer_rim()) }
-                        Column { style: composer_dock_inner(self.is_on_void()),
+                        style: composer_dock(self.theme, false),
+                        Column { style: horizontal_rim(self.composer_rim()) }
+                        Column { style: composer_dock_inner(false),
                             Row {
                                 name: markup_chips,
                                 show: self.has_attachments(),
@@ -1500,9 +1500,9 @@ aethereal_ui::view! { Desk, ui,
                                 }
                             }
                             Column { show: self.show_markup_chips_divider(), style: horizontal_rim(self.deck_rim()) }
-                            Column { style: card_halo(self.theme, self.is_on_void()),
-                                Column { style: composer_card(self.theme, self.is_on_void()),
-                                    Row { show: self.is_on_void(), style: card_rim,
+                            Column { style: card_halo(self.theme, false),
+                                Column { style: composer_card(self.theme, false),
+                                    Row { show: self.show_void_floating_chrome(), style: card_rim,
                                         GripHandle {
                                             name: grip,
                                             style: grip_slot,
@@ -2026,7 +2026,7 @@ aethereal_ui::view! { Desk, ui,
                                 }
                             }
                         }
-                        Column {
+                        Scroll { ..,
                             name: projects_archived_list,
                             show: self.show_archived_projects(),
                             style: projects_archived_list,
@@ -2085,7 +2085,7 @@ aethereal_ui::view! { Desk, ui,
                 Column { style: queue_pane_body,
                     Row { style: queue_pane_header(self.theme),
                         DrawerDragHandle {
-                            show: self.is_on_void(),
+                            show: self.show_void_floating_chrome(),
                             style: void_drawer_grip,
                             colour: self.resize_handle_colour(),
                             hover_colour: self.resize_handle_hover_colour(),
@@ -2129,7 +2129,6 @@ aethereal_ui::view! { Desk, ui,
                             }
                             Button {
                                 name: queue_filter_current_btn,
-                                show: !self.is_on_void(),
                                 style: queue_filter_btn(self.theme, self.is_queue_filter_current()) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                                 click => self.set_queue_filter_current(),
                                 Text { style: queue_filter_text(self.theme, self.is_queue_filter_current()), "{self.queue_current_project_label()}" }

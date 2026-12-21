@@ -683,10 +683,12 @@ aethereal_ui::style! {
     }
     /// Monospace active/ready summary on the right of `queue_filter_bar`.
     pub queue_filter_meta(theme: WorkbenchTheme) {
+        min_width: Length::Pixels(0.0),
+        shrink: 1.0,
         font: Font::Mono,
         font_size: 11.0,
         colour: chrome(theme).ink_muted,
-        text_flow: Flow::Unbroken,
+        text_flow: Flow::Ellipsis,
     }
     /// Subtle count pill next to `Queue` inside the drawer tab strip.
     pub queue_drawer_tab_badge(theme: WorkbenchTheme) {

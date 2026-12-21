@@ -1,8 +1,13 @@
 //! Multi-agent view models, session stream switching, timeline restoration, and lifecycle actions for [`Desk`].
 
 use crate::Desk;
-use crate::desk_state::{ActiveAgent, AgentConnectionNotice, FollowedAgentSession, InlineAgentRename, OpenAgentStage};
-use crate::items::{ActiveAgentCardItem, AgentStageTimelineItem, AgentSwitcherItem, SidebarAgentItem, StageLens};
+use crate::desk_state::{
+    ActiveAgent, AgentConnectionNotice, DraftAgentTab, FollowedAgentSession, InlineAgentRename, OpenAgentStage,
+    OpenAgentTab, PendingDraftBind,
+};
+use crate::items::{
+    ActiveAgentCardItem, AgentStageTimelineItem, AgentSwitcherItem, EffortLevel, SidebarAgentItem, StageLens,
+};
 use crate::live::DeskQuery;
 use aethereal_actor::{Fault, Turn, path};
 use aethereal_bloomery_acp::{AcpSessions, AcpStreamEvents, SubscribeStream, UnsubscribeStream};
@@ -24,9 +29,23 @@ const MAX_AGENT_TIMELINE_ITEMS: u32 = 120;
 
 impl Desk {
     /// Whether the right chat dock header agent bar should be displayed.
+    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
     #[must_use]
-    pub fn show_agent_bar(&self) -> bool {
-        !self.is_on_void()
+    pub const fn show_agent_bar(&self) -> bool {
+        true
+    }
+
+    /// Currently active uninitialized draft tab, if [`Desk::active_agent`] is [`ActiveAgent::Draft`].
+    #[must_use]
+    pub fn active_draft_tab(&self) -> Option<&DraftAgentTab> {
+        let draft_id = self.active_agent.draft_id()?;
+        self.draft_agent_tabs.iter().find(|tab| tab.id == draft_id)
+    }
+
+    /// Whether the provider picker is locked for the current chat (unlocked only while in `Draft`).
+    #[must_use]
+    pub const fn is_active_provider_locked(&self) -> bool {
+        !self.active_agent.is_draft()
     }
 
     /// Currently active background agent summary from `stage_hub.agents`, if not on Main.
@@ -43,9 +62,12 @@ impl Desk {
         self.stage_hub.agents.iter().find(|agent| agent.id == id)
     }
 
-    /// Label shown on the `[● Main ▾]` agent switcher trigger.
+    /// Label shown on the active agent tab/switcher trigger.
     #[must_use]
     pub fn active_agent_title(&self) -> Str {
+        if self.active_agent.is_draft() {
+            return Str::from_static("New chat");
+        }
         self.active_agent_summary().map_or_else(|| Str::from_static("Main"), |agent| agent.title.clone())
     }
 
@@ -68,20 +90,34 @@ impl Desk {
         self.main_agent_dot_colour()
     }
 
-    /// Empty-state card heading tailored to either Main or the selected worker agent.
+    /// Empty-state card heading tailored to the active project agent or Draft tab.
     #[must_use]
     pub fn empty_state_title_label(&self) -> Str {
-        self.active_agent_summary().map_or_else(|| Str::from_static("Main Orchestrator"), |agent| agent.title.clone())
+        if self.active_agent.is_draft() {
+            return text!("New chat in {}", self.active_stage_title());
+        }
+        self.active_agent_summary().map_or_else(|| text!("{}", self.active_stage_title()), |agent| agent.title.clone())
     }
 
-    /// Empty-state card description tailored to either Main or the selected worker agent.
+    /// Empty-state card description tailored to the active project agent or Draft tab.
     #[must_use]
     pub fn empty_state_body_label(&self) -> Str {
+        if self.active_agent.is_draft() {
+            return Str::from_static(
+                "Draft tab — no branch or session initialized yet. Pick provider, model, and effort below, or start typing.",
+            );
+        }
         self.active_agent_summary().map_or_else(
             || {
-                Str::from_static(
-                    "Click the stage to play directly, sketch or pin elements on screen, or ask Main to edit across projects.",
-                )
+                if self.is_on_void() {
+                    Str::from_static(
+                        "Void controls Bloomery Studio and your customizable home canvas. Every change lands via the Patch Queue.",
+                    )
+                } else {
+                    Str::from_static(
+                        "Click the stage to play directly, sketch or pin elements on screen, or message an agent on its own branch.",
+                    )
+                }
             },
             |agent| {
                 let scope = match &agent.scope {
@@ -207,9 +243,7 @@ impl Desk {
             return Str::from_static("New Main Thread");
         };
         match &agent.scope {
-            StageAgentScope::General => self
-                .active_stage_id()
-                .map_or_else(|| Str::from_static("Move to Project"), |stage_id| text!("Move to {stage_id}")),
+            StageAgentScope::General => text!("Move to {}", self.active_stage_id()),
             StageAgentScope::Project(_) => Str::from_static("Move to General"),
         }
     }
@@ -435,7 +469,7 @@ impl Desk {
     /// Whether the full-stage Agent overlay covers the stage well.
     #[must_use]
     pub fn show_agent_stage_surface(&self) -> bool {
-        self.is_agent_lens_active() && !self.is_on_void()
+        self.is_agent_lens_active()
     }
 
     /// Tab label in the Stage Lens Strip for the popped-out `StageLens::Agent`.
@@ -523,6 +557,14 @@ impl Desk {
                     }
                 }
                 self.query_agent_detail(agent_id, false, turn)?;
+            }
+            ActiveAgent::Draft(draft_id) => {
+                if let Some(draft) = self.draft_agent_tabs.iter().find(|tab| tab.id == draft_id).cloned() {
+                    self.selected_profile = draft.profile;
+                    self.selected_model = draft.model;
+                    self.effort = draft.effort;
+                }
+                self.focus_line();
             }
         }
         self.settle_focus();
@@ -635,19 +677,185 @@ impl Desk {
         Ok(())
     }
 
-    /// Creates a new isolated agent scoped to the active project (or `General` on Void).
+    /// Opens a fresh local Draft agent tab scoped to the active project, pre-filled with the sticky last-used
+    /// `(provider, model, effort)`, immediately activates it, and focuses the composer without spawning an ACP session
+    /// until the first message is sent.
     pub fn create_new_agent(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let scope =
-            self.active_stage_id().map_or(StageAgentScope::General, |id| StageAgentScope::Project(Str::copy_str(id)));
-        let action = StageAgentAction::Create {
-            title: Str::empty(),
-            scope,
-            profile: Str::from_static("agy"),
-            model: Str::empty(),
-            thought_level: StageThoughtLevel::ProviderDefault,
-            initial_prompt: None,
+        self.close_popovers();
+        self.unsubscribe_followed_agent_stream(turn)?;
+        let draft_id = self.next_draft_agent_id;
+        self.next_draft_agent_id = self.next_draft_agent_id.saturating_add(1);
+        let project = Str::copy_str(self.active_stage_id());
+        let profile = if self.last_used_agent_config.profile.is_empty() {
+            let effective = self.effective_profile_name();
+            if effective.is_empty() {
+                Str::from_static("agy")
+            } else {
+                effective
+            }
+        } else {
+            self.last_used_agent_config.profile.clone()
         };
-        self.send_stage_command(&StageBusCommand::Agent(action), turn)
+        let model = self.last_used_agent_config.model.clone();
+        let effort = self.last_used_agent_config.effort;
+        self.draft_agent_tabs.push(DraftAgentTab {
+            id: draft_id,
+            project,
+            profile: profile.clone(),
+            model: model.clone(),
+            effort,
+        });
+        self.open_agent_tabs.push(OpenAgentTab::Draft(draft_id));
+        self.active_agent = ActiveAgent::Draft(draft_id);
+        self.selected_profile = profile;
+        self.selected_model = model;
+        self.effort = effort;
+        self.agent_notice = AgentConnectionNotice::Healthy;
+        self.agent_rename.cancel();
+        self.thread = Thread::default();
+        self.state.settle();
+        self.chat_open = true;
+        self.focus_line();
+        Ok(())
+    }
+
+    /// Initializes the currently active `Draft` agent tab on first send, dispatching `StageAgentAction::Create` with
+    /// `initial_prompt`, saving sticky last-used config, and recording a bind so the tab promotes in place.
+    pub fn initialize_draft_on_first_send(
+        &mut self,
+        draft_id: u64,
+        prompt: Str,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(draft) = self.draft_agent_tabs.iter().find(|tab| tab.id == draft_id).cloned() else {
+            return Ok(());
+        };
+        let profile = if draft.profile.is_empty() {
+            Str::from_static("agy")
+        } else {
+            draft.profile.clone()
+        };
+        self.last_used_agent_config.profile = profile.clone();
+        self.last_used_agent_config.model = draft.model.clone();
+        self.last_used_agent_config.effort = draft.effort;
+        let title = auto_title_from_prompt(prompt.as_str());
+        let known_max_agent_id = self.stage_hub.agents.iter().map(|agent| agent.id).max().unwrap_or(0);
+        self.pending_draft_bind = PendingDraftBind::Awaiting {
+            draft_id,
+            project: draft.project.clone(),
+            title: title.clone(),
+            known_max_agent_id,
+        };
+        let thought_level = match draft.effort {
+            EffortLevel::Low => StageThoughtLevel::Low,
+            EffortLevel::Med => StageThoughtLevel::Medium,
+            EffortLevel::High => StageThoughtLevel::High,
+        };
+        let action = StageAgentAction::Create {
+            title,
+            scope: StageAgentScope::Project(draft.project),
+            profile,
+            model: draft.model.to_wire(),
+            thought_level,
+            initial_prompt: Some(prompt),
+        };
+        self.send_stage_command(&StageBusCommand::Agent(action), turn)?;
+        self.reconcile_pending_draft_bind(turn)?;
+        Ok(())
+    }
+
+    /// Promotes a pending `Draft` tab to `ActiveAgent::Agent(new_id)` as soon as its created `StageAgentSummary` lands
+    /// in `stage_hub.agents`.
+    pub fn reconcile_pending_draft_bind(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let pending = self.pending_draft_bind.clone();
+        let PendingDraftBind::Awaiting { draft_id, project, title, known_max_agent_id } = pending else {
+            return Ok(());
+        };
+        let matched = self
+            .stage_hub
+            .agents
+            .iter()
+            .filter(|agent| agent.id > known_max_agent_id)
+            .find(|agent| {
+                agent.title == title || matches!(&agent.scope, StageAgentScope::Project(proj) if *proj == project)
+            })
+            .map(|agent| (agent.id, agent.session.clone()));
+        let Some((agent_id, session_str)) = matched else {
+            return Ok(());
+        };
+        self.pending_draft_bind = PendingDraftBind::None;
+        self.draft_agent_tabs.retain(|tab| tab.id != draft_id);
+        for slot in &mut self.open_agent_tabs {
+            if *slot == OpenAgentTab::Draft(draft_id) {
+                *slot = OpenAgentTab::Agent(agent_id);
+            }
+        }
+        if !self.open_agent_tabs.contains(&OpenAgentTab::Agent(agent_id)) {
+            self.open_agent_tabs.push(OpenAgentTab::Agent(agent_id));
+        }
+        if self.active_agent == ActiveAgent::Draft(draft_id) {
+            self.active_agent = ActiveAgent::Agent(agent_id);
+            if let Ok(session_id) = SessionId::parse(session_str.as_str()) {
+                self.subscribe_agent_stream(session_id, turn)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Closes an open agent tab: unsent `Draft` tabs are discarded cleanly; live `Agent` tabs hibernate and leave the
+    /// open tab bar while remaining reopenable from project history.
+    pub fn close_agent_tab(&mut self, tab: OpenAgentTab, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.open_agent_tabs.retain(|open| *open != tab);
+        match tab {
+            OpenAgentTab::Draft(draft_id) => {
+                self.draft_agent_tabs.retain(|draft| draft.id != draft_id);
+                if self.active_agent == ActiveAgent::Draft(draft_id) {
+                    if let Some(&fallback) = self.open_agent_tabs.last() {
+                        self.activate_open_tab(fallback, turn)?;
+                    } else {
+                        self.switch_active_agent(ActiveAgent::Main, turn)?;
+                    }
+                }
+            }
+            OpenAgentTab::Agent(agent_id) => {
+                if let Some(summary) = self.stage_hub.agents.iter().find(|agent| agent.id == agent_id) {
+                    if summary.roster != StageAgentRoster::Archived {
+                        let action = StageAgentAction::Hibernate { agent_id };
+                        self.send_stage_command(&StageBusCommand::Agent(action), turn)?;
+                    }
+                }
+                if self.active_agent == ActiveAgent::Agent(agent_id) {
+                    if let Some(&fallback) = self.open_agent_tabs.last() {
+                        self.activate_open_tab(fallback, turn)?;
+                    } else {
+                        self.create_new_agent(turn)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Activates one [`OpenAgentTab`] (either a local Draft tab or an initialized peer agent).
+    pub fn activate_open_tab(&mut self, tab: OpenAgentTab, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        match tab {
+            OpenAgentTab::Draft(draft_id) => {
+                let Some(draft) = self.draft_agent_tabs.iter().find(|item| item.id == draft_id).cloned() else {
+                    return Ok(());
+                };
+                self.unsubscribe_followed_agent_stream(turn)?;
+                self.active_agent = ActiveAgent::Draft(draft_id);
+                self.selected_profile = draft.profile;
+                self.selected_model = draft.model;
+                self.effort = draft.effort;
+                self.agent_notice = AgentConnectionNotice::Healthy;
+                self.thread = Thread::default();
+                self.state.settle();
+                self.focus_line();
+                Ok(())
+            }
+            OpenAgentTab::Agent(agent_id) => self.switch_active_agent(ActiveAgent::Agent(agent_id), turn),
+        }
     }
 
     /// Toggles pin stickiness on the currently active non-Main agent.
@@ -689,9 +897,7 @@ impl Desk {
             return Ok(());
         };
         let next_scope = match &agent.scope {
-            StageAgentScope::General => self
-                .active_stage_id()
-                .map_or(StageAgentScope::General, |id| StageAgentScope::Project(Str::copy_str(id))),
+            StageAgentScope::General => StageAgentScope::Project(Str::copy_str(self.active_stage_id())),
             StageAgentScope::Project(_) => StageAgentScope::General,
         };
         let action = StageAgentAction::Rescope { agent_id: agent.id, scope: next_scope };
@@ -861,5 +1067,22 @@ fn restore_thread_from_timeline(thread: &mut Thread, timeline: &[AgentTimelineIt
                 thread.notice(detail.clone(), now_secs);
             }
         }
+    }
+}
+
+/// Derives a concise initial tab title from a Draft agent's first prompt.
+fn auto_title_from_prompt(prompt: &str) -> Str {
+    let trimmed = prompt.trim();
+    if trimmed.is_empty() {
+        return Str::from_static("New chat");
+    }
+    let first_line = trimmed.lines().next().unwrap_or(trimmed).trim();
+    let max_chars = 28_usize;
+    let mut chars = first_line.chars();
+    let taken: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        text!("{}…", taken.trim_end())
+    } else {
+        Str::from_owned(taken)
     }
 }

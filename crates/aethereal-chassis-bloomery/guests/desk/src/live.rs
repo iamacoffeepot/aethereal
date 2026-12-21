@@ -6,7 +6,7 @@
 //! When `Desk` runs inside a standalone UI test bench without `Journal`, `Reactors`, or `AcpSessions` mounted, every
 //! unanswered ask degrades gracefully without faulting so pure UI tests keep working unchanged.
 
-use super::desk_state::{AgentConnectionNotice, OpenFile, SessionModelChoice, StageRectSync};
+use super::desk_state::{AgentConnectionNotice, FileIndexRoot, OpenFile, SessionModelChoice, StageRectSync};
 use super::{Desk, FileEntry, Moment, Reported, StageLens, ToolStatus};
 use aethereal_acp::protocol::{AuthMethod, SessionUpdate};
 use aethereal_actor::{Answered, Beginning, Bytes, Fault, Level, Turn, path};
@@ -96,6 +96,8 @@ pub enum DeskQuery {
 pub enum DeskArtifactRead {
     /// Reading a directory [`Tree`] artifact.
     Tree { label: Str, tree: Ref<Tree>, push_stack: bool },
+    /// Recursively indexing a branch [`Tree`] artifact for branch-wide file search.
+    IndexTree { branch_root: Ref<Tree>, prefix: Str },
     /// Reading a file [`Blob`] artifact.
     File { path: Str },
 }
@@ -724,6 +726,7 @@ impl Desk {
                 };
                 self.file_branch = Str::copy_str(head.head.as_str());
                 self.file_dir_stack.clear();
+                self.request_branch_index(head.tree, turn)?;
                 self.request_tree_artifact(Str::from_static("root"), head.tree, true, turn)?;
             }
         }
@@ -737,6 +740,18 @@ impl Desk {
         if let Some(query) = Self::put_encoded(&BranchQuery::All, turn) {
             turn.to(path::<Reactors>(())).ask(&QueryView { view: BranchView::NAME, query }, &DeskQuery::Branches)?;
         }
+        Ok(())
+    }
+
+    /// Starts a bounded recursive Merkle walk of `branch_root` so branch-wide file search resolves nested paths.
+    pub fn request_branch_index(&mut self, branch_root: Ref<Tree>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.file_branch_index.clear();
+        self.file_index_root = FileIndexRoot::Indexing(branch_root);
+        self.file_index_dirs_visited = 0;
+        turn.to(path::<Journal>(())).ask(
+            &ReadArtifact { digest: branch_root.digest() },
+            &DeskArtifactRead::IndexTree { branch_root, prefix: Str::empty() },
+        )?;
         Ok(())
     }
 
@@ -827,6 +842,11 @@ impl Desk {
                 self.file_status = text!("{} items", entries.len());
                 self.file_entries = entries;
             }
+            DeskArtifactRead::IndexTree { branch_root, prefix } => {
+                if let Ok(dir) = from_bytes::<Tree>(bytes, &mut Budget::new(1 << 21)) {
+                    self.index_branch_tree_artifact(branch_root, &prefix, dir, turn);
+                }
+            }
             DeskArtifactRead::File { path: file_path } => {
                 let Ok(blob) = from_bytes::<Blob>(bytes, &mut Budget::new(1 << 22)) else {
                     self.file_status = Str::from_static("Could not decode file blob");
@@ -908,20 +928,23 @@ impl Desk {
             return Ok(());
         }
 
+        if matches!(status, SessionStatus::Idle) && turns > self.link.settled_turns {
+            let replied = history.last().is_some_and(|message| message.role == Role::Assistant);
+            let committed = if replied {
+                state.last_text()
+            } else {
+                Str::empty()
+            };
+            self.link.settled_turns = turns;
+            self.agent_notice = AgentConnectionNotice::Healthy;
+            self.end_turn(committed, now_seconds);
+            self.flush_pending_agent_config(turn)?;
+            self.dispatch_next_queued(turn)?;
+            return Ok(());
+        }
+
         if self.state.waits() {
-            let mut auto_drain = false;
             match status {
-                SessionStatus::Idle if turns > self.link.settled_turns => {
-                    let replied = history.last().is_some_and(|message| message.role == Role::Assistant);
-                    let committed = if replied {
-                        state.last_text()
-                    } else {
-                        Str::empty()
-                    };
-                    self.link.settled_turns = turns;
-                    self.end_turn(committed, now_seconds);
-                    auto_drain = true;
-                }
                 SessionStatus::Faulted { detail } => {
                     if !self.link.auth_notice_shown {
                         self.thread.notice(text!("**Session faulted:** {detail}"), now_seconds);
@@ -933,10 +956,6 @@ impl Desk {
                     self.end_turn(Str::empty(), now_seconds);
                 }
                 _ => {}
-            }
-            if auto_drain {
-                self.flush_pending_agent_config(turn)?;
-                self.dispatch_next_queued(turn)?;
             }
         }
 
@@ -1003,10 +1022,26 @@ impl Desk {
                 self.agent_notice = AgentConnectionNotice::Hibernated;
             }
             StreamEvent::SessionDetached { detail, .. } => {
+                let note = if detail.is_empty() {
+                    Str::from_static(
+                        "**Session detached** — provider no longer lists this session. Start a new chat to continue.",
+                    )
+                } else {
+                    text!("**Session detached:** {detail}")
+                };
                 self.agent_notice = AgentConnectionNotice::Detached { reason: detail };
+                self.thread.notice(note, now_seconds);
+                self.end_turn(Str::empty(), now_seconds);
             }
-            StreamEvent::ProviderUnavailable { detail, .. } => {
+            StreamEvent::ProviderUnavailable { profile, detail } => {
+                let note = if detail.is_empty() {
+                    text!("**Provider `{profile}` unavailable** — check that the CLI is installed and on `PATH`.")
+                } else {
+                    text!("**Provider `{profile}` unavailable:** {detail}")
+                };
                 self.agent_notice = AgentConnectionNotice::ProviderUnavailable { detail };
+                self.thread.notice(note, now_seconds);
+                self.end_turn(Str::empty(), now_seconds);
             }
             StreamEvent::Update(_) | StreamEvent::StderrLine(_) => {}
         }
@@ -1049,10 +1084,9 @@ impl Desk {
 
     /// Sets the active stage's pause/input-gate state via [`StageBus`].
     pub fn set_stage_paused(&mut self, paused: bool, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if let Some(active) = self.stage_hub.active_stage.clone() {
-            if let Some(state) = self.stage_hub.stages.iter_mut().find(|item| item.id == active) {
-                state.paused = paused;
-            }
+        let active = Str::copy_str(self.active_stage_id());
+        if let Some(state) = self.stage_hub.stages.iter_mut().find(|item| item.id == active) {
+            state.paused = paused;
         }
         self.send_stage_command(&StageBusCommand::SetPaused(paused), turn)
     }
@@ -1086,5 +1120,57 @@ fn file_kind_badge_label(name: &str) -> &'static str {
         "sh" => "SH",
         "txt" => "TXT",
         _ => "FILE",
+    }
+}
+
+const MAX_INDEXED_FILES: usize = 1500;
+const MAX_INDEXED_DIRS: u32 = 128;
+const INDEX_BIT: u64 = 1_u64 << 63;
+
+impl Desk {
+    fn index_branch_tree_artifact(
+        &mut self,
+        branch_root: Ref<Tree>,
+        prefix: &Str,
+        dir: Tree,
+        turn: &mut Turn<'_, Self>,
+    ) {
+        if !self.file_index_root.matches(branch_root) {
+            return;
+        }
+        for (name, node) in dir.entries {
+            let rel_path = if prefix.is_empty() {
+                Str::copy_str(name.as_str())
+            } else {
+                text!("{}/{}", prefix.as_str(), name.as_str())
+            };
+            match node {
+                Node::Directory(sub) => {
+                    let ignored = matches!(name.as_str(), ".git" | "target" | "node_modules");
+                    if !ignored && self.file_index_dirs_visited < MAX_INDEXED_DIRS {
+                        self.file_index_dirs_visited = self.file_index_dirs_visited.saturating_add(1);
+                        let _ = turn.to(path::<Journal>(())).ask(
+                            &ReadArtifact { digest: sub.digest() },
+                            &DeskArtifactRead::IndexTree { branch_root, prefix: rel_path },
+                        );
+                    }
+                }
+                Node::File(blob) | Node::Executable(blob) => {
+                    if self.file_branch_index.len() < MAX_INDEXED_FILES {
+                        let idx = INDEX_BIT | (self.file_branch_index.len() as u64);
+                        let ext = file_kind_badge_label(rel_path.as_str());
+                        self.file_branch_index.push(FileEntry {
+                            index: idx,
+                            name: rel_path,
+                            kind_label: Str::from_static(ext),
+                            is_dir: false,
+                            tree: None,
+                            blob: Some(blob),
+                        });
+                    }
+                }
+                Node::Symlink(_) => {}
+            }
+        }
     }
 }

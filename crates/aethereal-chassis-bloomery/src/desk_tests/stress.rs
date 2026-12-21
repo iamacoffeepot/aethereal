@@ -563,7 +563,7 @@ fn scaling_high_cardinality_projects_workers_and_patches_stays_within_viewport()
     harness.tell(
         desk,
         &StageHubSnapshot {
-            active_stage: Some(Str::from_static("proj-00")),
+            active_stage: Str::from_static("proj-00"),
             stages,
             workers,
             patches,
@@ -586,5 +586,157 @@ fn scaling_high_cardinality_projects_workers_and_patches_stays_within_viewport()
     assert!(queue_drawer.max.y <= viewport_h + 1.0, "queue drawer overflowed viewport: {queue_drawer:?}");
     assert!(card.max.y <= viewport_h + 1.0, "composer card overflowed viewport: {card:?}");
 
+    Ok(())
+}
+
+fn send_prompt_text(harness: &mut Harness<Bench>, text_body: &str) -> Result<(), Unheard> {
+    key(harness, KeyEvent::Text { text: Str::copy_str(text_body) })?;
+    key(harness, KeyEvent::KeyDown { code: Str::from_static("Enter"), key: Str::from_static("Enter"), repeat: false })?;
+    run(harness, 2);
+    Ok(())
+}
+
+#[test]
+fn provider_unavailable_and_detached_unwedge_thinking_and_post_error_notice() -> Result<(), Unheard> {
+    use aethereal_bloomery_llm::{AgentProfileName, ExternalSessionId, SessionId};
+
+    let mut harness = program()?;
+    let desk = desk_of(&mut harness)?;
+
+    send_prompt_text(&mut harness, "r u working")?;
+    assert!(harness.state(desk)?.is_waiting(), "Desk enters waiting state after submit");
+
+    let session = SessionId::parse("bloomery-desk-1").expect("valid desk session id");
+    let profile = AgentProfileName::parse("agy").expect("valid profile");
+    harness.tell(
+        desk,
+        &AcpStreamEvent {
+            session: session.clone(),
+            event: StreamEvent::ProviderUnavailable {
+                profile,
+                detail: Str::from_static("the agent agy did not start: NotFound"),
+            },
+        },
+    )?;
+    run(&mut harness, 2);
+
+    let after = harness.state(desk)?;
+    assert!(!after.is_waiting(), "ProviderUnavailable must end the turn instead of wedging on Thinking");
+    assert!(!after.shows_thinking(), "Thinking indicator clears after ProviderUnavailable");
+    assert!(after.agent_notice.is_severe(), "Agent notice records ProviderUnavailable");
+    assert!(
+        after.chat_items().iter().any(|item| item.is_partner && item.text.to_string().contains("unavailable")),
+        "ProviderUnavailable posts a visible error notice into the chat thread"
+    );
+
+    send_prompt_text(&mut harness, "retry")?;
+    assert!(harness.state(desk)?.is_waiting());
+    harness.tell(
+        desk,
+        &AcpStreamEvent {
+            session,
+            event: StreamEvent::SessionDetached {
+                external_session_id: ExternalSessionId::parse("ext-1").expect("valid ext id"),
+                detail: Str::from_static("session evicted"),
+            },
+        },
+    )?;
+    run(&mut harness, 2);
+    let detached = harness.state(desk)?;
+    assert!(!detached.is_waiting(), "SessionDetached must unwind waiting state");
+    assert!(detached.agent_notice.is_detached());
+    Ok(())
+}
+
+#[test]
+fn draft_agent_tab_initializes_lazily_on_first_send_and_persists_last_used_config() -> Result<(), Unheard> {
+    use aethereal_bloomery_desk::EffortLevel;
+    use aethereal_bloomery_stage::{StageHubSnapshot, void_stage_state};
+
+    let mut harness = program()?;
+    let desk = desk_of(&mut harness)?;
+
+    let mut snap = StageHubSnapshot {
+        active_stage: Str::from_static("pong"),
+        available_profiles: vec![Str::from_static("agy"), Str::from_static("claude")],
+        ..StageHubSnapshot::default()
+    };
+    snap.stages.push(void_stage_state(false));
+    harness.tell(desk, &snap)?;
+    run(&mut harness, 2);
+
+    click_node(&mut harness, DeskNode::AgentNewBtn)?;
+    run(&mut harness, 2);
+    let draft_state = harness.state(desk)?;
+    assert!(draft_state.active_agent.is_draft(), "+ immediately switches to a local Draft agent tab");
+    assert!(!draft_state.is_active_provider_locked(), "Provider stays editable while in Draft");
+    assert_eq!(draft_state.draft_agent_tabs().len(), 1);
+    assert!(draft_state.stage_hub().agents.is_empty(), "Draft tab must not eagerly spawn an ACP agent");
+
+    click_node(&mut harness, DeskNode::EffortBtn)?;
+    run(&mut harness, 2);
+    click_node(&mut harness, DeskNode::EffortOptLow)?;
+    run(&mut harness, 2);
+    assert_eq!(harness.state(desk)?.last_used_agent_config().effort, EffortLevel::Low);
+
+    send_prompt_text(&mut harness, "Fix ball spin physics")?;
+    run(&mut harness, 3);
+
+    let after_send = harness.state(desk)?;
+    assert_eq!(after_send.stage_hub().agents.len(), 1, "first send initializes one project-scoped peer agent");
+    assert!(after_send.active_agent.agent_id().is_some(), "Draft promotes in place to initialized peer agent");
+    assert!(after_send.is_active_provider_locked(), "Provider locks once the agent session initializes");
+    assert!(after_send.draft_agent_tabs().is_empty(), "Promoted Draft tab is removed from draft_agent_tabs");
+
+    click_node(&mut harness, DeskNode::AgentNewBtn)?;
+    run(&mut harness, 2);
+    let second_draft = harness.state(desk)?;
+    assert!(second_draft.active_agent.is_draft());
+    assert_eq!(second_draft.effort, EffortLevel::Low);
+    Ok(())
+}
+
+#[test]
+fn archived_projects_scroll_and_queue_filter_meta_fit_1024_without_overflow() -> Result<(), Unheard> {
+    use aethereal_bloomery_stage::{StageHubSnapshot, StageState, WorkerJob, WorkerPhase, void_stage_state};
+    use aethereal_ui::{InspectScreen, LayoutFindingKind};
+
+    let mut harness = program()?;
+    let desk = desk_of(&mut harness)?;
+
+    let mut snap = StageHubSnapshot { active_stage: Str::from_static("proj-00"), ..StageHubSnapshot::default() };
+    snap.stages.push(void_stage_state(false));
+    for idx in 0..14_u32 {
+        snap.stages.push(StageState {
+            id: text!("proj-{idx:02}"),
+            title: text!("Project {idx:02}"),
+            summary: Str::from_static("Scale test"),
+            actions: Vec::new(),
+            paused: false,
+            active: idx == 0,
+            tick: 0,
+            is_blank: false,
+        });
+    }
+    for idx in 1..=26_u64 {
+        snap.workers.push(WorkerJob {
+            id: idx,
+            stage: Str::from_static("proj-00"),
+            intent: text!("Worker {idx}"),
+            phase: WorkerPhase::Editing,
+            detail: Str::from_static("Editing"),
+            recent_steps: Vec::new(),
+            stream_preview: Str::empty(),
+            elapsed_seconds: 12,
+        });
+    }
+    harness.tell(desk, &snap)?;
+    run(&mut harness, 2);
+
+    click_node(&mut harness, DeskNode::QueueBtn)?;
+    run(&mut harness, 2);
+    let audit = harness.state(desk)?.ui.inspect(&InspectScreen::default());
+    let overflow = audit.findings.iter().filter(|f| matches!(f.kind, LayoutFindingKind::ViewportOverflow)).count();
+    assert_eq!(overflow, 0, "1024x720 Queue drawer must have 0 ViewportOverflow findings: {:?}", audit.findings);
     Ok(())
 }

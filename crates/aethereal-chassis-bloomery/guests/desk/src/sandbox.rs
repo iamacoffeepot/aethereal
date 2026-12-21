@@ -67,14 +67,21 @@ impl Desk {
 
     /// Executes a [`StageBusCommand`] purely in-memory against this sandboxed desk's local `stage_hub`, never sending
     /// any mutation to live [`StageBus`], `CorkBoard`, or `QueueBridge`.
+    fn sandbox_select_stage(&mut self, selected: &Str) {
+        let resolved = if selected.is_empty() {
+            Str::from_static(aethereal_bloomery_stage::VOID_STAGE_ID)
+        } else {
+            selected.clone()
+        };
+        self.stage_hub.active_stage = resolved.clone();
+        for stage in &mut self.stage_hub.stages {
+            stage.active = stage.id == resolved;
+        }
+    }
+
     pub fn apply_sandbox_stage_command(&mut self, command: &StageBusCommand) {
         match command {
-            StageBusCommand::SelectStage(selected) => {
-                self.stage_hub.active_stage.clone_from(selected);
-                for stage in &mut self.stage_hub.stages {
-                    stage.active = selected.as_ref() == Some(&stage.id);
-                }
-            }
+            StageBusCommand::SelectStage(selected) => self.sandbox_select_stage(selected),
             StageBusCommand::CreateBlankStage { title } => {
                 let next_number = self.stage_hub.stages.len() + 1;
                 let id = text!("sandbox-stage-{next_number}");
@@ -96,7 +103,7 @@ impl Desk {
                     tick: 0,
                     is_blank: true,
                 });
-                self.stage_hub.active_stage = Some(id);
+                self.stage_hub.active_stage = id;
             }
             StageBusCommand::RenameStage { id, title } => {
                 if let Some(stage) = self.stage_hub.stages.iter_mut().find(|item| item.id == *id) {
@@ -104,17 +111,15 @@ impl Desk {
                 }
             }
             StageBusCommand::SetPaused(paused) => {
-                if let Some(active) = self.stage_hub.active_stage.clone() {
-                    if let Some(stage) = self.stage_hub.stages.iter_mut().find(|item| item.id == active) {
-                        stage.paused = *paused;
-                    }
+                let active = self.stage_hub.active_stage.clone();
+                if let Some(stage) = self.stage_hub.stages.iter_mut().find(|item| item.id == active) {
+                    stage.paused = *paused;
                 }
             }
             StageBusCommand::StepFrames(count) => {
-                if let Some(active) = self.stage_hub.active_stage.clone() {
-                    if let Some(stage) = self.stage_hub.stages.iter_mut().find(|item| item.id == active) {
-                        stage.tick = stage.tick.saturating_add(u64::from(*count));
-                    }
+                let active = self.stage_hub.active_stage.clone();
+                if let Some(stage) = self.stage_hub.stages.iter_mut().find(|item| item.id == active) {
+                    stage.tick = stage.tick.saturating_add(u64::from(*count));
                 }
             }
             StageBusCommand::TriggerAction { stage, action } => {
@@ -381,7 +386,7 @@ impl Desk {
 /// real diff lines, Sabi Cost ledger entries, and Sabi Attention items for offscreen UX stress testing.
 fn stress_stage_hub_snapshot() -> StageHubSnapshot {
     StageHubSnapshot {
-        active_stage: Some(Str::from_static("pong")),
+        active_stage: Str::from_static("pong"),
         stages: stress_stages(),
         agents: Vec::new(),
         workers: stress_workers(),

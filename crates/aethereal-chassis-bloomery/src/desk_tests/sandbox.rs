@@ -193,7 +193,7 @@ fn sandboxed_desk_clones_live_stage_bus_and_never_mutates_live_state_or_journal(
             ..Default::default()
         },
     )?;
-    harness.tell(bus, &StageBusCommand::SelectStage(Some(Str::from_static("pong"))))?;
+    harness.tell(bus, &StageBusCommand::SelectStage(Str::from_static("pong")))?;
     run(&mut harness, 2);
 
     // Open real compiled `bloomery.desk` inside an offscreen `UiSandbox`.

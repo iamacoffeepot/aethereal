@@ -1219,10 +1219,22 @@ fn projects_sidebar_pushes_stage_and_supports_archiving() -> Result<(), Unheard>
         })
     );
 
-    // Archive Particle Sandbox (index 1), expand Archived (1), and restore it cleanly.
+    // Void (index 0) is pinned and cannot be archived.
+    let archive_void = DeskNode::ProjectsSidebarList
+        .path()
+        .child(Segment::Item(ItemKey::new(0)))
+        .child(Segment::Place(0))
+        .child(Segment::Place(0))
+        .child(Segment::Place(2))
+        .child(Segment::Place(0));
+    click(&mut harness, &archive_void)?;
+    run(&mut harness, 2);
+    assert!(harness.state(desk)?.archived_stages().is_empty(), "pinned Void project cannot be archived");
+
+    // Archive Particle Sandbox (index 2), expand Archived (1), and restore it cleanly.
     let archive_sandbox = DeskNode::ProjectsSidebarList
         .path()
-        .child(Segment::Item(ItemKey::new(1)))
+        .child(Segment::Item(ItemKey::new(2)))
         .child(Segment::Place(0))
         .child(Segment::Place(0))
         .child(Segment::Place(2))
@@ -1235,7 +1247,7 @@ fn projects_sidebar_pushes_stage_and_supports_archiving() -> Result<(), Unheard>
     click(&mut harness, &DeskNode::ProjectsArchivedToggle.path())?;
     run(&mut harness, 2);
     let restore_sandbox =
-        DeskNode::ProjectsArchivedList.path().child(Segment::Item(ItemKey::new(1))).child(Segment::Place(2));
+        DeskNode::ProjectsArchivedList.path().child(Segment::Item(ItemKey::new(2))).child(Segment::Place(2));
     click(&mut harness, &restore_sandbox)?;
     run(&mut harness, 2);
     assert!(harness.state(desk)?.archived_stages().is_empty(), "restored sandbox from archived list");
@@ -1248,7 +1260,7 @@ fn projects_sidebar_pushes_stage_and_supports_archiving() -> Result<(), Unheard>
     run(&mut harness, 2);
     let delete_sandbox = DeskNode::ProjectsArchivedList
         .path()
-        .child(Segment::Item(ItemKey::new(1)))
+        .child(Segment::Item(ItemKey::new(2)))
         .child(Segment::Place(3))
         .child(Segment::Place(0));
     click(&mut harness, &delete_sandbox)?;
@@ -1276,79 +1288,49 @@ fn projects_sidebar_pushes_stage_and_supports_archiving() -> Result<(), Unheard>
 
 #[test]
 fn void_top_right_capsule_restored_gripper_and_transparent_blank_stage() -> Result<(), Unheard> {
-    use aethereal_bloomery_desk::DockAnchor;
-    use aethereal_bloomery_desk::styles::{VOID_CARD_WIDTH_PIXELS, VOID_HERO_STAMP};
-    use aethereal_bloomery_stage::StageRect;
-    use aethereal_window::{Button, Hearer, Over, Pointed, PointerEvent};
+    use aethereal_bloomery_stage::{StageRect, VOID_STAGE_ID};
 
     let mut harness = program()?;
     report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
 
-    // Switch to Void via the titlebar Blossom Home button -> pure centered/draggable card with GripHandle!
+    // Switch to Void via the titlebar Blossom Home button -> Void is a first-class pinned project using the exact same
+    // docked workbench layout as every other project!
     click(&mut harness, &DeskNode::BrandHomeBtn.path())?;
     run(&mut harness, 2);
     let void_state = harness.state(desk)?;
-    assert_eq!(void_state.stage_hub().active_stage, None);
-    assert_eq!(void_state.computed_stage_rect(), None);
+    assert_eq!(void_state.stage_hub().active_stage.as_str(), VOID_STAGE_ID);
+    assert!(void_state.is_on_void());
+    assert!(void_state.computed_stage_rect().is_some(), "Void uses the same docked stage well layout");
     assert!(void_state.ui.laid(&DeskNode::StageTransport.path()).is_none(), "Transport hidden on Void");
+    assert_eq!(void_state.game_lens_tab_label(), "Void");
 
-    let hero = void_state.ui.laid(&DeskNode::VoidHeroStamp.path()).expect("centered Void hero blossom laid out");
-    assert_eq!((hero.rect.width(), hero.rect.height()), (VOID_HERO_STAMP, VOID_HERO_STAMP));
-    assert!((1280.0 - VOID_HERO_STAMP).mul_add(-0.5, hero.rect.min.x).abs() <= 2.0);
-    let void_card = void_state.ui.laid(&DeskNode::Card.path()).expect("centered Void card laid out");
-    assert!((void_card.rect.width() - VOID_CARD_WIDTH_PIXELS).abs() <= 2.0);
-    assert!(void_state.ui.laid(&DeskNode::Grip.path()).is_some(), "original Void GripHandle restored on card rim");
-
-    // Unified Studio Titlebar stays anchored at top of Void, with nothing dangling below centered Void card.
     let titlebar = void_state.ui.laid(&DeskNode::StudioTitlebar.path()).expect("StudioTitlebar laid out on Void");
     assert_eq!((titlebar.rect.min.y, titlebar.rect.height()), (0.0, 36.0));
-    assert!(titlebar.rect.max.y < void_card.rect.min.y, "nothing dangling below centered Void card");
+    let void_card = void_state.ui.laid(&DeskNode::Card.path()).expect("Docked composer laid out on Void");
+    assert!(titlebar.rect.max.y < void_card.rect.min.y);
 
-    // Dragging the Void card via GripHandle snaps it cleanly across DockAnchor positions (e.g. BottomLeft).
-    let grip_entry = void_state.ui.hit_entry(&DeskNode::Grip.path()).expect("GripHandle hit entry mounted");
-    let window = window_of(&mut harness)?;
-    let over = Over::Entry { actor: desk.protocol::<Hearer>(), entry: grip_entry, x: 140.0, y: 660.0 };
-    harness.tell(
-        desk,
-        &Pointed {
-            window,
-            entry: grip_entry,
-            event: PointerEvent::PointerDown { x: 640.0, y: 360.0, button: Button::Main },
-        },
-    )?;
-    harness
-        .tell(desk, &Pointed { window, entry: grip_entry, event: PointerEvent::PointerMoved { x: 140.0, y: 660.0 } })?;
-    harness.tell(
-        desk,
-        &Pointed {
-            window,
-            entry: grip_entry,
-            event: PointerEvent::PointerUp { x: 140.0, y: 660.0, button: Button::Main, over },
-        },
-    )?;
-    run(&mut harness, 2);
-    assert_eq!(harness.state(desk)?.anchor(), DockAnchor::BottomLeft, "Void card snapped to BottomLeft via GripHandle");
-
-    // Open left Projects Sidebar on Void: BottomLeft Void card shifts clear of the 196px sidebar with zero slicing!
+    // Open left Projects Sidebar on Void: Void is pinned at index 0 and cannot be archived.
     click(&mut harness, &DeskNode::ProjectsSidebarBtn.path())?;
     run(&mut harness, 2);
     let void_with_sidebar = harness.state(desk)?;
     assert!(void_with_sidebar.projects_sidebar_open());
     let sidebar =
         void_with_sidebar.ui.laid(&DeskNode::ProjectsSidebar.path()).expect("ProjectsSidebar laid out on Void");
-    let shifted_card = void_with_sidebar.ui.laid(&DeskNode::Card.path()).expect("Void card laid out beside sidebar");
-    assert!(
-        shifted_card.rect.min.x >= sidebar.rect.max.x,
-        "BottomLeft Void card must clear open ProjectsSidebar: card={:?} sidebar={:?}",
-        shifted_card.rect,
-        sidebar.rect,
+    let docked_card =
+        void_with_sidebar.ui.laid(&DeskNode::Card.path()).expect("Docked composer laid out beside sidebar");
+    assert!(docked_card.rect.min.x >= sidebar.rect.max.x);
+    assert_eq!(
+        void_with_sidebar.active_project_items().first().map(|item| item.id.as_str()),
+        Some(VOID_STAGE_ID),
+        "Void is pinned as the first project in the sidebar"
     );
+
     click(&mut harness, &DeskNode::ProjectsNewBtn.path())?;
     run(&mut harness, 3);
 
     let blank_state = harness.state(desk)?;
-    assert_eq!(blank_state.stage_hub().active_stage.as_deref(), Some("stage-1"));
+    assert_eq!(blank_state.stage_hub().active_stage.as_str(), "stage-1");
     assert_eq!(blank_state.active_stage_title(), "Stage 1");
     assert!(blank_state.active_stage_is_blank());
     assert!(blank_state.ui.laid(&DeskNode::PauseBtn.path()).is_none(), "no transport pause on blank stage");
@@ -1685,7 +1667,7 @@ fn active_stage_xray_never_reports_void_waves_on_pong_sandbox_or_blank() -> Resu
     click(&mut harness, &DeskNode::ProjectsSidebarBtn.path())?;
     run(&mut harness, 2);
     let sandbox_row =
-        DeskNode::ProjectsSidebarList.path().child(Segment::Item(ItemKey::new(1))).child(Segment::Place(0));
+        DeskNode::ProjectsSidebarList.path().child(Segment::Item(ItemKey::new(2))).child(Segment::Place(0));
     click(&mut harness, &sandbox_row)?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.inspect_stage_id().as_str(), "sandbox");

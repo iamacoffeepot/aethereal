@@ -33,12 +33,8 @@ impl Desk {
     /// Maximum logical pixel width currently available to the left Projects Sidebar without overflowing the viewport.
     #[must_use]
     pub fn projects_sidebar_max_width_pixels(&self) -> f32 {
-        let viewport_limit_pixels = if self.is_on_void() {
-            (self.viewport_width_pixels() - 240.0).max(styles::PROJECTS_SIDEBAR_MIN_WIDTH_PIXELS)
-        } else {
-            (self.viewport_width_pixels() - styles::SIDEBAR_WIDTH_PIXELS - 200.0)
-                .max(styles::PROJECTS_SIDEBAR_MIN_WIDTH_PIXELS)
-        };
+        let viewport_limit_pixels = (self.viewport_width_pixels() - styles::SIDEBAR_WIDTH_PIXELS - 200.0)
+            .max(styles::PROJECTS_SIDEBAR_MIN_WIDTH_PIXELS);
         styles::PROJECTS_SIDEBAR_MAX_WIDTH_PIXELS.min(viewport_limit_pixels)
     }
 
@@ -78,13 +74,8 @@ impl Desk {
     /// Logical width allocated to the outward-expanding generalized Studio Drawer (resizable, default `320px`).
     #[must_use]
     pub fn queue_pane_width_pixels(&self) -> f32 {
-        if self.is_on_void() {
-            let max_void = (self.viewport_width_pixels() - 28.0).max(styles::QUEUE_PANE_WIDTH_PIXELS);
-            self.desired_drawer_width_pixels().min(max_void)
-        } else {
-            let rail = self.sidebar_width_pixels();
-            (self.dock_width_pixels() - rail).max(200.0)
-        }
+        let rail = self.sidebar_width_pixels();
+        (self.dock_width_pixels() - rail).max(200.0)
     }
 
     /// Logical pixel height of the unified Studio Titlebar (`36px` windowed/maximized, `0px` fullscreen).
@@ -112,9 +103,6 @@ impl Desk {
     /// Computes the stage well rect in Desk UI logical pixels (used by Desk's own overlays and lens strip).
     #[must_use]
     pub fn stage_well_rect_ui(&self) -> Option<StageRect> {
-        if self.is_on_void() {
-            return None;
-        }
         let viewport_width = self.viewport_width_pixels();
         let viewport_height = self.viewport_height_pixels();
         let titlebar_h = self.titlebar_height_pixels();
@@ -228,22 +216,18 @@ impl Desk {
 
     #[must_use]
     pub fn show_left_rail_rim(&self) -> bool {
-        !self.is_on_void() && self.rail_side == RailSide::Right
+        self.rail_side == RailSide::Right
     }
 
     #[must_use]
     pub fn show_right_rail_rim(&self) -> bool {
-        !self.is_on_void() && self.rail_side == RailSide::Left
+        self.rail_side == RailSide::Left
     }
 
+    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
     #[must_use]
-    pub fn queue_pane_top_pixels(&self) -> f32 {
-        if self.is_on_void() {
-            let max_top = (self.viewport_height_pixels() - self.void_drawer_height_pixels() - 48.0).max(12.0);
-            self.void_drawer_pos.position().map_or(12.0, |pos| pos.y.clamp(8.0, max_top))
-        } else {
-            0.0
-        }
+    pub const fn queue_pane_top_pixels(&self) -> f32 {
+        0.0
     }
 
     #[must_use]
@@ -304,12 +288,12 @@ impl Desk {
 
     #[must_use]
     pub fn show_queue_left_rim(&self) -> bool {
-        self.is_on_void() || self.rail_side == RailSide::Right
+        self.rail_side == RailSide::Right
     }
 
     #[must_use]
     pub fn show_queue_right_rim(&self) -> bool {
-        !self.is_on_void() && self.rail_side == RailSide::Left
+        self.rail_side == RailSide::Left
     }
 
     /// Logical left edge of the 368px Chat Rail: stays flush next to the Stage Well even when Queue Pane expands
@@ -318,9 +302,6 @@ impl Desk {
     #[must_use]
     pub fn rail_left_pixels(&self) -> f32 {
         let left_sidebar_w = self.projects_sidebar_width_pixels();
-        if self.is_on_void() {
-            return left_sidebar_w;
-        }
         match self.rail_side {
             RailSide::Right => (self.viewport_width_pixels() - self.dock_width_pixels()).max(left_sidebar_w),
             RailSide::Left => {
@@ -335,21 +316,12 @@ impl Desk {
 
     #[must_use]
     pub fn rail_or_void_width_pixels(&self) -> f32 {
-        if self.is_on_void() {
-            (self.viewport_width_pixels() - self.projects_sidebar_width_pixels()).max(200.0)
-        } else {
-            self.sidebar_width_pixels()
-        }
+        self.sidebar_width_pixels()
     }
 
     /// Logical left edge of the outward-expanding generalized Studio Drawer.
     #[must_use]
     pub fn queue_pane_left_pixels(&self) -> f32 {
-        let viewport_width = self.viewport_width_pixels();
-        if self.is_on_void() {
-            let max_left = (viewport_width - self.queue_pane_width_pixels() - 14.0).max(14.0);
-            return self.void_drawer_pos.position().map_or(max_left, |pos| pos.x.clamp(12.0, max_left));
-        }
         let left_sidebar_w = self.projects_sidebar_width_pixels();
         match self.rail_side {
             RailSide::Right => self.rail_left_pixels() + self.sidebar_width_pixels(),
@@ -936,29 +908,14 @@ impl Desk {
         let vw = self.viewport_width_pixels();
         let left_sidebar_w = self.projects_sidebar_width_pixels();
         let rail = self.sidebar_width_pixels();
-        let raw_width = if self.is_on_void() {
-            let right_edge = self.queue_pane_left_pixels() + self.queue_pane_width_pixels();
-            right_edge - x
-        } else {
-            match self.rail_side {
-                RailSide::Right => vw - x,
-                RailSide::Left => x - left_sidebar_w,
-            }
+        let raw_width = match self.rail_side {
+            RailSide::Right => vw - x,
+            RailSide::Left => x - left_sidebar_w,
         };
-        let max_drawer = if self.is_on_void() {
-            (vw - 28.0).max(styles::QUEUE_PANE_WIDTH_PIXELS)
-        } else {
-            (vw - left_sidebar_w - rail - 240.0).max(styles::QUEUE_PANE_WIDTH_PIXELS)
-        };
+        let max_drawer = (vw - left_sidebar_w - rail - 240.0).max(styles::QUEUE_PANE_WIDTH_PIXELS);
         let clamped_w = raw_width.clamp(260.0, max_drawer).round();
         if (self.drawer_width - clamped_w).abs() < 0.5 {
             return Ok(());
-        }
-        if self.is_on_void() {
-            if let Some(pos) = self.void_drawer_pos.position() {
-                let old_right = pos.x + self.drawer_width;
-                self.void_drawer_pos = VoidDrawerPos::Placed(Vec2::new((old_right - clamped_w).max(12.0), pos.y));
-            }
         }
         self.drawer_width = clamped_w;
         self.drawer_expanded = self.drawer_width >= 480.0;

@@ -2,7 +2,9 @@
 
 use crate::canvas::{DockAnchor, Stroke};
 use crate::items::EffortLevel;
+use aethereal_bloomery_journal::Ref;
 use aethereal_bloomery_stage::StageRect;
+use aethereal_bloomery_tree::Tree;
 use aethereal_data::{Plain, Str};
 use aethereal_math::Vec2;
 use aethereal_window::WindowId;
@@ -332,14 +334,23 @@ pub enum ActiveAgent {
     #[default]
     Main,
     Agent(u64),
+    Draft(u64),
 }
 
 impl ActiveAgent {
     #[must_use]
     pub const fn agent_id(self) -> Option<u64> {
         match self {
-            Self::Main => None,
+            Self::Main | Self::Draft(_) => None,
             Self::Agent(id) => Some(id),
+        }
+    }
+
+    #[must_use]
+    pub const fn draft_id(self) -> Option<u64> {
+        match self {
+            Self::Draft(id) => Some(id),
+            Self::Main | Self::Agent(_) => None,
         }
     }
 
@@ -349,8 +360,71 @@ impl ActiveAgent {
     }
 
     #[must_use]
+    pub const fn is_draft(self) -> bool {
+        matches!(self, Self::Draft(_))
+    }
+
+    #[must_use]
     pub const fn is_agent(self, id: u64) -> bool {
         matches!(self, Self::Agent(current) if current == id)
+    }
+}
+
+/// One open chat tab tracked for the active project (either an uninitialized local draft or a live peer agent).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.open_agent_tab")]
+pub enum OpenAgentTab {
+    Draft(u64),
+    Agent(u64),
+}
+
+/// Local draft agent tab created immediately on `+` before its first prompt initializes a branch and ACP session.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.draft_agent_tab")]
+pub struct DraftAgentTab {
+    pub id: u64,
+    pub project: Str,
+    pub profile: Str,
+    pub model: SessionModelChoice,
+    pub effort: EffortLevel,
+}
+
+/// Sticky last-used `(provider, model, effort)` remembered across new draft tabs and direct model clicks.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.last_used_agent_config")]
+pub struct LastUsedAgentConfig {
+    pub profile: Str,
+    pub model: SessionModelChoice,
+    pub effort: EffortLevel,
+}
+
+/// Tracks whether a draft tab whose first prompt was dispatched via `StageAgentAction::Create` awaits its assigned `AgentId`.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.pending_draft_bind")]
+pub enum PendingDraftBind {
+    #[default]
+    None,
+    Awaiting {
+        draft_id: u64,
+        project: Str,
+        title: Str,
+        known_max_agent_id: u64,
+    },
+}
+
+/// Active branch root currently indexed for recursive file search.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.file_index_root")]
+pub enum FileIndexRoot {
+    #[default]
+    Idle,
+    Indexing(Ref<Tree>),
+}
+
+impl FileIndexRoot {
+    #[must_use]
+    pub fn matches(self, root: Ref<Tree>) -> bool {
+        matches!(self, Self::Indexing(current) if current == root)
     }
 }
 
