@@ -184,6 +184,7 @@ fn sandboxed_desk_clones_live_stage_bus_and_never_mutates_live_state_or_journal(
                 branch: Str::from_static("live/patch-42"),
                 files_touched: Str::from_static("guests/pong/src/lib.rs"),
                 merge_status: MergeStatus::Clean,
+                merge_error: Str::empty(),
                 previewing: false,
                 diff_lines: Vec::new(),
                 cost: CostSummary::default(),

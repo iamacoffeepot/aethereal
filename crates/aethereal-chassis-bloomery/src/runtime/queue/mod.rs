@@ -729,6 +729,7 @@ impl QueueBridge {
             branch: request.branch,
             files_touched: request.files_touched.clone(),
             merge_status,
+            merge_error: Str::empty(),
             previewing: false,
             diff_lines: request.diff_lines,
             cost,

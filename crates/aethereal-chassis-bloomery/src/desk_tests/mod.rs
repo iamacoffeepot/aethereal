@@ -1070,6 +1070,7 @@ fn sample_review_snapshot(
         branch: Str::from_static("branch/paddle-curve"),
         files_touched: Str::from_static("2 files (+4 -2)"),
         merge_status: MergeStatus::Clean,
+        merge_error: Str::empty(),
         previewing: false,
         diff_lines: vec![
             Str::from_static("--- a/paddle.rs"),
@@ -1136,17 +1137,9 @@ fn outward_rightward_queue_pane_and_code_review_diff_live_preview() -> Result<()
     assert_eq!(populated.stage_hub().workers.len(), 1);
     assert_eq!(populated.stage_hub().patches.len(), 1);
     assert!(populated.show_queue_count_badge());
-    assert_eq!(populated.queue_count_badge_text().as_str(), "2");
+    assert_eq!(populated.queue_count_badge_text().as_str(), "1", "Queue badge counts ready patches only");
 
-    let first_worker_id = populated.stage_hub().workers[0].id;
     let first_patch_id = populated.stage_hub().patches[0].id;
-
-    // Click compact worker row -> expands step log cleanly (zero Ask Main crutch buttons).
-    let worker_card = DeskNode::WorkersList.path().child(Segment::Item(ItemKey::new(first_worker_id)));
-    let worker_trigger = worker_card.child(Segment::Place(0)).child(Segment::Place(0));
-    click(&mut harness, &worker_trigger)?;
-    run(&mut harness, 2);
-    assert_eq!(harness.state(desk)?.expanded_worker_id(), Some(first_worker_id));
 
     // Click patch row -> opens Full-Stage Review Tab (`StageLens::Review { live_preview: false }`) while Queue stays calm.
     let patch_card = DeskNode::PatchesList.path().child(Segment::Item(ItemKey::new(first_patch_id)));
@@ -1184,12 +1177,12 @@ fn outward_rightward_queue_pane_and_code_review_diff_live_preview() -> Result<()
     click(&mut harness, &DeskNode::QueueFilterAllBtn.path())?;
     run(&mut harness, 2);
     assert!(harness.state(desk)?.is_queue_filter_all());
-    click(&mut harness, &DeskNode::QueueWorkersToggle.path())?;
+    click(&mut harness, &DeskNode::QueuePatchesToggle.path())?;
     run(&mut harness, 2);
-    assert!(!harness.state(desk)?.workers_section_expanded());
-    click(&mut harness, &DeskNode::QueueWorkersToggle.path())?;
+    assert!(!harness.state(desk)?.patches_section_expanded());
+    click(&mut harness, &DeskNode::QueuePatchesToggle.path())?;
     run(&mut harness, 2);
-    assert!(harness.state(desk)?.workers_section_expanded());
+    assert!(harness.state(desk)?.patches_section_expanded());
 
     // Explicit Review tab close returns to Game cleanly while keeping the patch in Queue.
     click(&mut harness, &DeskNode::LensReviewCloseBtn.path())?;
@@ -2185,6 +2178,7 @@ fn sample_sabi_review_patch() -> aethereal_bloomery_stage::QueuedPatch {
         branch: Str::from_static("branch/pong-trail-batch"),
         files_touched: Str::from_static("1 file (+14 -5)"),
         merge_status: MergeStatus::Clean,
+        merge_error: Str::empty(),
         previewing: false,
         diff_lines: vec![
             Str::from_static("--- a/trail.rs"),
@@ -2502,10 +2496,12 @@ fn dynamic_model_picker_compact_prefs_and_history_lens_work_end_to_end() -> Resu
     let desk = desk_of(&mut harness)?;
     let bus = harness.root::<StageBus>();
 
+    let mut agents = sample_pr4_agents();
+    agents[0].phase = aethereal_bloomery_stage::StageAgentPhase::Idle;
     harness.tell(
         bus,
         &StageQueueSync {
-            agents: sample_pr4_agents(),
+            agents,
             workers: Vec::new(),
             patches: Vec::new(),
             steering_cadence: SteeringCadence::PerCompile,
@@ -2571,19 +2567,15 @@ fn dynamic_model_picker_compact_prefs_and_history_lens_work_end_to_end() -> Resu
         PendingAgentConfig::Queued { effort: EffortLevel::Low, .. }
     ));
 
-    // Switch back to Main tab and run /compact -> posts muted compaction note cleanly.
-    let main_tab = DeskNode::AgentTabsStrip
-        .path()
-        .child(Segment::Item(ItemKey::new(0)))
-        .child(Segment::Place(0))
-        .child(Segment::Place(0));
-    click(&mut harness, &main_tab)?;
+    // Stop Agent 1 and run /compact -> posts muted compaction note cleanly.
+    click(&mut harness, &DeskNode::SubmitBtn.path())?;
+    run(&mut harness, 2);
     type_text(&mut harness, "/compact")?;
     enter(&mut harness)?;
     let compacted = harness.state(desk)?;
     assert!(compacted.thread.messages().iter().any(|msg| {
         let text: String = msg.text.source().chunks().collect();
-        text.contains("Context compacted")
+        text.contains("Compacted context")
     }));
 
     // Preferences runtime controls: Idle Hibernation 15m, Auto-compact On, Active Bar LRU Cap 12.

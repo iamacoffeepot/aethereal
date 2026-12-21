@@ -32,8 +32,9 @@ pub use desk_state::{
     OpenAgentTab, PendingAgentConfig, SessionCapabilities, SessionModelChoice,
 };
 use desk_state::{
-    DeskWindow, DockDrag, ExpandedWorker, FileIndexRoot, FollowedAgentSession, InlineAgentRename, OpenFile, OpenReview,
-    PenPreview, PendingDraftBind, ReviewSabiPanel, StageRectSync, StepPending, VoidDrawerDrag, VoidDrawerPos,
+    DeskWindow, DockDrag, ExpandedWorker, FileIndexRoot, FollowedAgentSession, InlineAgentRename, MergingPatch,
+    OpenFile, OpenReview, PenPreview, PendingDraftBind, ReviewSabiPanel, StageRectSync, StepPending, VoidDrawerDrag,
+    VoidDrawerPos,
 };
 use events::__DeskEventArgs;
 pub use items::{
@@ -88,6 +89,7 @@ struct DrawerViewCache {
     review_markdown_blocks: Blocks,
     review_attention_rows: Vec<items::ReviewAttentionRow>,
     review_collapsible_rows: Vec<review::ReviewDiffRow>,
+    chat_threads: Vec<(ActiveAgent, Thread)>,
 }
 
 /// Ephemeral in-flight guard that coalesces bursts of `Journal::Advanced` notifications into at most one
@@ -138,6 +140,7 @@ pub struct Desk {
     pub effort: EffortLevel,
     pub anchor: DockAnchor,
     open_review: OpenReview,
+    merging_patch: MergingPatch,
     pub review_sabi_panel: ReviewSabiPanel,
     pub active_lens: StageLens,
     expanded_worker: ExpandedWorker,
@@ -189,6 +192,7 @@ pub struct Desk {
     pub history_search: Str,
     pub draft_agent_tabs: Vec<DraftAgentTab>,
     pub open_agent_tabs: Vec<OpenAgentTab>,
+    project_active_agent: Vec<(Str, ActiveAgent)>,
     next_draft_agent_id: u64,
     pub last_used_agent_config: LastUsedAgentConfig,
     pending_draft_bind: PendingDraftBind,
@@ -359,10 +363,10 @@ impl Desk {
         &self.stage_hub
     }
 
-    /// Whether an agent turn is currently running.
+    /// Whether the active chat tab currently has a running agent turn.
     #[must_use]
-    pub const fn is_waiting(&self) -> bool {
-        self.state.waits()
+    pub fn is_waiting(&self) -> bool {
+        self.is_active_chat_running()
     }
 
     /// Whether an interactive Start/Stop step-recording session is currently active.
@@ -532,6 +536,7 @@ impl Desk {
             effort: EffortLevel::default(),
             anchor: DockAnchor::default(),
             open_review: OpenReview::None,
+            merging_patch: MergingPatch::Idle,
             review_sabi_panel: ReviewSabiPanel::Closed,
             active_lens: StageLens::Game,
             expanded_worker: ExpandedWorker::None,
@@ -583,6 +588,7 @@ impl Desk {
             history_search: Str::empty(),
             draft_agent_tabs: Vec::new(),
             open_agent_tabs: Vec::new(),
+            project_active_agent: Vec::new(),
             next_draft_agent_id: 1,
             last_used_agent_config: LastUsedAgentConfig::default(),
             pending_draft_bind: PendingDraftBind::None,
@@ -673,12 +679,28 @@ impl Desk {
                 }
             }
         }
+        if let Some(merging_id) = self.merging_patch.patch_id() {
+            let still_clean = snapshot.patches.iter().any(|patch| {
+                patch.id == merging_id
+                    && patch.merge_status == aethereal_bloomery_stage::MergeStatus::Clean
+                    && patch.merge_error.is_empty()
+            });
+            if !still_clean {
+                self.merging_patch.clear();
+            }
+        }
+        let prev_stage = self.stage_hub.active_stage.clone();
+        let next_stage = snapshot.active_stage.clone();
+        let prev_active_running =
+            self.active_agent_summary().is_some_and(|a| a.phase == aethereal_bloomery_stage::StageAgentPhase::Running);
         self.stage_hub = snapshot;
         self.reconcile_pending_draft_bind(turn)?;
-        self.refresh_review_view_cache();
-        if let ActiveAgent::Agent(agent_id) = self.active_agent {
-            self.query_agent_detail(agent_id, false, turn)?;
+        if !next_stage.is_empty() && next_stage != prev_stage {
+            self.sync_active_agent_for_stage(prev_stage.as_str(), next_stage.as_str(), turn)?;
         }
+        self.sync_active_agent_running_state(prev_active_running, turn)?;
+        self.refresh_review_view_cache();
+
         if let OpenAgentStage::Agent(agent_id) = self.open_agent_stage {
             self.query_agent_detail(agent_id, true, turn)?;
         }
@@ -895,6 +917,7 @@ impl Upgrades for Desk {
             effort: old.form.effort.ok().flatten().unwrap_or_default(),
             anchor: old.form.anchor.ok().flatten().unwrap_or_default(),
             open_review: old.form.open_review.ok().flatten().unwrap_or_default(),
+            merging_patch: MergingPatch::Idle,
             review_sabi_panel: old.form.review_sabi_panel.ok().flatten().unwrap_or_default(),
             active_lens: old.form.active_lens.ok().flatten().unwrap_or_default(),
             expanded_worker: old.form.expanded_worker.ok().flatten().unwrap_or_default(),
@@ -946,6 +969,7 @@ impl Upgrades for Desk {
             history_search: old.form.history_search.ok().flatten().unwrap_or_else(Str::empty),
             draft_agent_tabs: old.form.draft_agent_tabs.ok().flatten().unwrap_or_default(),
             open_agent_tabs: old.form.open_agent_tabs.ok().flatten().unwrap_or_default(),
+            project_active_agent: Vec::new(),
             next_draft_agent_id: old.form.next_draft_agent_id.ok().flatten().unwrap_or(1),
             last_used_agent_config: old.form.last_used_agent_config.ok().flatten().unwrap_or_default(),
             pending_draft_bind: old.form.pending_draft_bind.ok().flatten().unwrap_or_default(),

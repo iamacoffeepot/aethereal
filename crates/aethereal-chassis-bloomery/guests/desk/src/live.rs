@@ -440,19 +440,42 @@ impl Desk {
         }
         self.link.pending.retain(|event| matches!(event, PendingJournalEvent::Cancelled(_)));
 
-        let session_to_cancel = if let SessionLink::Following { sessions, id } = &mut self.link.session {
-            sessions.life = DeskLife::Ended;
-            Some(id.clone())
-        } else {
-            None
-        };
-        if !self.is_sandbox() {
-            if let Some(session) = session_to_cancel {
-                self.enqueue_cancel(SessionCancelled { session, reason: Str::from_static(reason) }, turn)?;
+        let was_running = self.is_active_chat_running();
+        match self.active_agent {
+            super::desk_state::ActiveAgent::Agent(agent_id) => {
+                let agent_session = self.followed_agent_session.session().cloned().or_else(|| {
+                    self.stage_hub
+                        .agents
+                        .iter()
+                        .find(|a| a.id == agent_id)
+                        .and_then(|a| SessionId::parse(a.session.as_str()).ok())
+                });
+                if !self.is_sandbox() {
+                    if let Some(session) = agent_session {
+                        self.enqueue_cancel(SessionCancelled { session, reason: Str::from_static(reason) }, turn)?;
+                    }
+                }
+                self.send_stage_command(
+                    &StageBusCommand::Agent(aethereal_bloomery_stage::StageAgentAction::Stop { agent_id }),
+                    turn,
+                )?;
+            }
+            super::desk_state::ActiveAgent::Main | super::desk_state::ActiveAgent::Draft(_) => {
+                let session_to_cancel = if let SessionLink::Following { sessions, id } = &mut self.link.session {
+                    sessions.life = DeskLife::Ended;
+                    Some(id.clone())
+                } else {
+                    None
+                };
+                if !self.is_sandbox() {
+                    if let Some(session) = session_to_cancel {
+                        self.enqueue_cancel(SessionCancelled { session, reason: Str::from_static(reason) }, turn)?;
+                    }
+                }
             }
         }
 
-        if self.state.waits() {
+        if was_running {
             if post_notice {
                 self.thread.notice(Str::from_static("*Stopped by user.*"), now_seconds);
             }

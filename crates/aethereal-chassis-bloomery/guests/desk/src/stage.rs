@@ -461,7 +461,8 @@ impl Desk {
         };
         self.archived_stages.retain(|archived| archived != &resolved);
         self.ensure_project_expanded(&resolved);
-        let target_changed = self.stage_hub.active_stage != resolved;
+        let prev_stage = self.stage_hub.active_stage.clone();
+        let target_changed = prev_stage != resolved;
         self.stage_hub.active_stage = resolved.clone();
         for state in &mut self.stage_hub.stages {
             state.active = state.id == resolved;
@@ -476,6 +477,7 @@ impl Desk {
                 }
             }
             self.refresh_review_view_cache();
+            self.sync_active_agent_for_stage(prev_stage.as_str(), resolved.as_str(), turn)?;
         }
         self.send_stage_command(&StageBusCommand::SelectStage(resolved), turn)?;
         self.sync_stage_rect(turn)?;

@@ -143,7 +143,7 @@ impl Desk {
 
     #[must_use]
     pub fn show_stop_button(&self) -> bool {
-        self.state.waits() && !self.ready_to_send()
+        self.is_active_chat_running() && !self.ready_to_send()
     }
 
     #[must_use]
@@ -619,6 +619,18 @@ impl Desk {
         self.wall_now_secs = now_secs;
         self.state.begin_waiting(next.text.clone());
         let _ = self.thread.asked(next.text.clone(), next.attachments.clone(), now_secs);
+        if let Some(agent_id) = self.active_agent.agent_id() {
+            self.chat_open = true;
+            self.sent_attachments = next.attachments;
+            self.tool = ToolMode::None;
+            turn.subscribe::<Tick>();
+            let action = aethereal_bloomery_stage::StageAgentAction::Prompt {
+                agent_id,
+                content: self.outbound_request_text(&next.text),
+            };
+            self.send_stage_command(&StageBusCommand::Agent(action), turn)?;
+            return Ok(());
+        }
         let session = match self.request_session(turn)? {
             Ok(session) => session,
             Err(refused) => {

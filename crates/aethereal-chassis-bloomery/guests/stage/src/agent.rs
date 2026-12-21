@@ -161,6 +161,9 @@ pub enum StageAgentAction {
     Hibernate {
         agent_id: u64,
     },
+    Stop {
+        agent_id: u64,
+    },
     Compact {
         agent_id: u64,
     },
@@ -249,6 +252,15 @@ pub fn apply_stage_agent_action(
         StageAgentAction::Hibernate { agent_id } => {
             if let Some(agent) = agents.iter_mut().find(|item| item.id == *agent_id) {
                 agent.roster = StageAgentRoster::Recent;
+                StageAgentApplyOutcome::Updated
+            } else {
+                StageAgentApplyOutcome::Unchanged
+            }
+        }
+        StageAgentAction::Stop { agent_id } => {
+            if let Some(agent) = agents.iter_mut().find(|item| item.id == *agent_id) {
+                agent.phase = StageAgentPhase::Idle;
+                agent.detail = Str::from_static("Stopped by user");
                 StageAgentApplyOutcome::Updated
             } else {
                 StageAgentApplyOutcome::Unchanged
