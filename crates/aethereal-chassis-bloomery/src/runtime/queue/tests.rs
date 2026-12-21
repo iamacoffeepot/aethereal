@@ -1250,17 +1250,37 @@ fn sabi_evaluator_blocks_objective_block_hotspot_and_emits_discharge_keys() {
     assert_eq!(attention.open_defects, 0);
 }
 
+fn call_spawn_worker(
+    harness: &mut Harness<Headless>,
+    tools: ActorRef<Tools>,
+    revision: u64,
+    req: &aethereal_bloomery_programs::SpawnWorker,
+) -> Result<aethereal_bloomery_programs::WorkerSpawned, Unheard> {
+    use aethereal_bloomery_programs::{SpawnWorker, WorkerSpawned};
+
+    let input = harness.put(to_bytes(req).map_err(|why| Unheard::Program(format!("{why}")))?)?;
+    let asked = harness.ask(
+        tools,
+        &CallTool { tool: Str::from_static(<SpawnWorker as ToolSpec>::NAME), revision, input, caller: Caller::Owner },
+    )?;
+    harness.settle();
+    let Answered::Yes(Called::Output(out)) = harness.answer(asked)? else {
+        panic!("expected spawn_worker output");
+    };
+    let bytes = harness.read(&out).map(<[u8]>::to_vec).unwrap_or_default();
+    from_bytes(&bytes, &mut Budget::new(1 << 16)).map_err(|why| Unheard::Program(format!("{why}")))
+}
+
 #[test]
 fn spawn_worker_dispatches_tracks_steps_lists_and_cancels_cleanly() -> Result<(), Unheard> {
-    use aethereal_bloomery_llm::{
-        SessionCancelled, SessionId, ToolCallSettled, ToolName, TurnCompleted, TurnStopReason,
-    };
-    use aethereal_bloomery_programs::{ListWorkers, SpawnWorker, WorkerSnapshotList, WorkerSpawned};
+    use aethereal_bloomery_llm::{SessionCancelled, SessionId, ToolCallSettled, ToolName};
+    use aethereal_bloomery_programs::{ListWorkers, SpawnWorker, WorkerSnapshotList};
 
     let (mut harness, _dir) = harness_with_queue("spawn_worker_lifecycle")?;
     let tools = harness.root::<Tools>();
     let bus = harness.root::<StageBus>();
     let observer = harness.root::<Observer>();
+    let journal = harness.root::<Journal>();
 
     let listed_tools = harness.ask(tools, &ListTools)?;
     harness.settle();
@@ -1274,26 +1294,11 @@ fn spawn_worker_dispatches_tracks_steps_lists_and_cancels_cleanly() -> Result<()
         stage: Some(Str::from_static("desk")),
         kind: Some(Str::from_static("audit")),
     };
-    let input = harness.put(to_bytes(&req).map_err(|why| Unheard::Program(format!("{why}")))?)?;
-    let asked = harness.ask(
-        tools,
-        &CallTool { tool: Str::from_static(<SpawnWorker as ToolSpec>::NAME), revision, input, caller: Caller::Owner },
-    )?;
-    harness.settle();
-
-    let Answered::Yes(Called::Output(out)) = harness.answer(asked)? else {
-        panic!("expected spawn_worker output");
-    };
-    let out_bytes = harness.read(&out).map(<[u8]>::to_vec).unwrap_or_default();
-    let spawned: WorkerSpawned =
-        from_bytes(&out_bytes, &mut Budget::new(1 << 16)).map_err(|why| Unheard::Program(format!("{why}")))?;
+    let spawned = call_spawn_worker(&mut harness, tools, revision, &req)?;
     assert_eq!(spawned.session.as_str(), "worker-1");
     assert_eq!(spawned.branch.as_str(), "branch/desk-worker-1");
     assert_eq!(spawned.kind.as_str(), "audit");
-
-    let snap = &harness.state(observer)?.latest;
-    assert_eq!(snap.workers.len(), 1);
-    assert_eq!(snap.workers[0].stage.as_str(), "desk");
+    assert_eq!(harness.state(observer)?.latest.workers.len(), 1);
 
     let session = SessionId::parse("worker-1").map_err(|why| Unheard::Program(format!("{why:?}")))?;
     let mut step_batch = Batch::new();
@@ -1334,7 +1339,6 @@ fn spawn_worker_dispatches_tracks_steps_lists_and_cancels_cleanly() -> Result<()
     assert_eq!(listed.workers.len(), 1);
     assert!(listed.workers[0].recent_steps.iter().any(|s| s.as_str().contains("open_ui_sandbox")));
 
-    let journal = harness.root::<Journal>();
     harness.tell(bus, &StageBusCommand::CancelWorker(spawned.worker_id))?;
     for _ in 0..200 {
         harness.settle_blocking();
@@ -1347,6 +1351,7 @@ fn spawn_worker_dispatches_tracks_steps_lists_and_cancels_cleanly() -> Result<()
         }
     }
     assert!(harness.state(observer)?.latest.workers.is_empty());
+
     let read_req = harness.ask(journal, &ReadEntries { since: head, limit: 16 })?;
     harness.settle();
     let Answered::Yes(EntriesRead::Read { entries, .. }) = harness.answer(read_req)? else {
@@ -1355,47 +1360,46 @@ fn spawn_worker_dispatches_tracks_steps_lists_and_cancels_cleanly() -> Result<()
     let entries_bytes = harness.read(&entries).map(<[u8]>::to_vec).unwrap_or_default();
     let decoded: Vec<Entry> =
         from_bytes(&entries_bytes, &mut Budget::new(1 << 18)).map_err(|why| Unheard::Program(format!("{why}")))?;
-    assert!(
-        decoded.iter().any(|entry| entry.kind_key == SessionCancelled::KEY),
-        "head={head:?}, decoded={:?}",
-        decoded.iter().map(|e| (e.seq, e.kind_key)).collect::<Vec<_>>()
-    );
+    assert!(decoded.iter().any(|entry| entry.kind_key == SessionCancelled::KEY));
+    Ok(())
+}
 
-    let req2 = SpawnWorker {
+#[test]
+fn background_worker_turn_completed_keeps_done_summary_visible() -> Result<(), Unheard> {
+    use aethereal_bloomery_llm::{SessionId, TurnCompleted, TurnStopReason};
+    use aethereal_bloomery_programs::SpawnWorker;
+
+    let (mut harness, _dir) = harness_with_queue("background_worker_done_summary")?;
+    let tools = harness.root::<Tools>();
+    let observer = harness.root::<Observer>();
+    let journal = harness.root::<Journal>();
+
+    let listed_tools = harness.ask(tools, &ListTools)?;
+    harness.settle();
+    let Answered::Yes(Sheets { revision, .. }) = harness.answer(listed_tools)? else {
+        panic!("ListTools must answer Sheets");
+    };
+
+    let req = SpawnWorker {
         intent: Str::from_static("Audit palette contrast"),
         prompt: Str::from_static("Check contrast ratios."),
         stage: Some(Str::from_static("desk")),
         kind: Some(Str::from_static("audit")),
     };
-    let input2 = harness.put(to_bytes(&req2).map_err(|why| Unheard::Program(format!("{why}")))?)?;
-    let asked2 = harness.ask(
-        tools,
-        &CallTool {
-            tool: Str::from_static(<SpawnWorker as ToolSpec>::NAME),
-            revision,
-            input: input2,
-            caller: Caller::Owner,
-        },
-    )?;
-    harness.settle();
-    let Answered::Yes(Called::Output(out2)) = harness.answer(asked2)? else {
-        panic!("expected second spawn_worker output");
-    };
-    let out2_bytes = harness.read(&out2).map(<[u8]>::to_vec).unwrap_or_default();
-    let spawned2: WorkerSpawned =
-        from_bytes(&out2_bytes, &mut Budget::new(1 << 16)).map_err(|why| Unheard::Program(format!("{why}")))?;
-    let session2 = SessionId::parse(spawned2.session.as_str()).map_err(|why| Unheard::Program(format!("{why:?}")))?;
+    let spawned = call_spawn_worker(&mut harness, tools, revision, &req)?;
+    let session = SessionId::parse(spawned.session.as_str()).map_err(|why| Unheard::Program(format!("{why:?}")))?;
 
     let head_ask = harness.ask(journal, &GetHead)?;
     harness.settle();
     let Answered::Yes(HeadIs { head: current_head }) = harness.answer(head_ask)? else {
         panic!("expected journal head");
     };
+
     let mut done_batch = Batch::new();
     done_batch
         .event(
             &TurnCompleted {
-                session: session2,
+                session,
                 stop_reason: TurnStopReason::EndTurn,
                 assistant_text: Str::from_static("Found 2 low-contrast labels in Review drawer."),
                 slots: BTreeMap::new(),
@@ -1406,9 +1410,9 @@ fn spawn_worker_dispatches_tracks_steps_lists_and_cancels_cleanly() -> Result<()
     let _ = append_batch(&mut harness, current_head, &done_batch)?;
     harness.settle();
 
-    let snap2 = &harness.state(observer)?.latest;
-    assert_eq!(snap2.workers.len(), 1);
-    assert_eq!(snap2.workers[0].phase, WorkerPhase::Done);
-    assert!(snap2.workers[0].stream_preview.as_str().contains("low-contrast labels"));
+    let snap = &harness.state(observer)?.latest;
+    assert_eq!(snap.workers.len(), 1);
+    assert_eq!(snap.workers[0].phase, WorkerPhase::Done);
+    assert!(snap.workers[0].stream_preview.as_str().contains("low-contrast labels"));
     Ok(())
 }

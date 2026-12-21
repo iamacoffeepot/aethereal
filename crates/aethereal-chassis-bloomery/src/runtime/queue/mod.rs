@@ -112,7 +112,7 @@ enum JournalAppendState {
 #[kind(name = "bloomery.queue_bridge.pending_journal_event")]
 enum PendingJournalEvent {
     AttentionVerdict(AttentionVerdictRecorded),
-    WorkerDispatched { event: WorkerDispatched, held: Held<Called>, output: WorkerSpawned },
+    WorkerDispatched { event: Box<WorkerDispatched>, held: Held<Called>, output: Box<WorkerSpawned> },
     SessionCancelled(SessionCancelled),
 }
 
@@ -229,7 +229,7 @@ impl WorkerOrigin {
                 };
             }
             Self::SessionBuild { build, .. } | Self::BackgroundBuild { build, .. } | Self::StandaloneBuild(build) => {
-                *build = next
+                *build = next;
             }
         }
     }
@@ -794,7 +794,7 @@ impl QueueBridge {
                 if let Some(PendingJournalEvent::WorkerDispatched { held, output, .. }) =
                     self.pending_events.pop_front()
                 {
-                    let bytes = to_bytes(&output)?;
+                    let bytes = to_bytes(output.as_ref())?;
                     let called = Called::output(turn, bytes);
                     turn.answer(held, &called)?;
                 }
@@ -892,7 +892,11 @@ impl QueueBridge {
             intent: intent_str,
         };
         let (held, later) = turn.hold();
-        self.pending_events.push_back(PendingJournalEvent::WorkerDispatched { event, held, output });
+        self.pending_events.push_back(PendingJournalEvent::WorkerDispatched {
+            event: Box::new(event),
+            held,
+            output: Box::new(output),
+        });
         self.pump_journal_append(turn)?;
         Ok(Reply::Later(later))
     }
@@ -994,7 +998,7 @@ impl QueueBridge {
         let mut batch = Batch::new();
         let staged = match front {
             PendingJournalEvent::AttentionVerdict(recorded) => batch.event(recorded, Cause::Seed),
-            PendingJournalEvent::WorkerDispatched { event, .. } => batch.event(event, Cause::Seed),
+            PendingJournalEvent::WorkerDispatched { event, .. } => batch.event(event.as_ref(), Cause::Seed),
             PendingJournalEvent::SessionCancelled(cancelled) => batch.event(cancelled, Cause::Seed),
         };
         if staged.is_err() {
