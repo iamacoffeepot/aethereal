@@ -33,8 +33,8 @@ use crate::wasm::{DiskCache, compile, guest_engine};
 use aethereal_actor::records::{Born, Parent, TurnEnds};
 use aethereal_actor::section::{self, Made};
 use aethereal_actor::{
-    Above, Birth, BlobId, BlobType, Bytes, CompiledCode, Declared, Guests, Holds, Hosted, Instances, Reads, Refused,
-    Runs, Unfit,
+    Above, Birth, BlobId, BlobType, Bytes, CompiledCode, Declared, Guests, Holds, Hosted, Instances, Level, Reads,
+    Refused, Runs, Unfit,
 };
 use aethereal_data::Digest;
 use aethereal_data::{Budget, KindId, KindName, SchemaNode, SchemaNodes, Str, to_bytes};
@@ -397,6 +397,9 @@ impl Guests for Runtime {
             Ok(replayed) => replayed,
             Err(broke) => {
                 // A `begin` that broke ends every actor in the instance, as a turn that broke does (ADR-0015).
+                if let Some(detail) = held.last_trap.take() {
+                    hosted.log(me, Level::Error, &detail);
+                }
                 hosted.broken(broke, held.actors.iter().copied());
                 instances.drop_instance::<Instance>(code.key);
                 return Err(Refused::Began(broke.fault()));
@@ -415,6 +418,9 @@ impl Guests for Runtime {
                 Err(broke) => {
                     // A call that broke taking the actor out ends every other actor in the instance, as a `begin`
                     // that broke does.
+                    if let Some(detail) = held.last_trap.take() {
+                        hosted.log(me, Level::Error, &detail);
+                    }
                     hosted.broken(broke, held.actors.iter().copied());
                     instances.drop_instance::<Instance>(code.key);
                     return Err(Refused::Began(broke.fault()));
