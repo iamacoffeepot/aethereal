@@ -680,7 +680,9 @@ aethereal_ui::style! {
         font: Font::Sans,
         font_size: 11.5,
         colour: chrome(theme).ink_muted,
-        text_flow: Flow::Unbroken,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        text_flow: Flow::Ellipsis,
     }
     /// Compact `Restore` button inside `archived_project_row`.
     pub archived_restore_btn(theme: WorkbenchTheme) {

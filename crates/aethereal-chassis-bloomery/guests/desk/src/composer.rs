@@ -513,6 +513,40 @@ impl Desk {
             self.trigger_hibernate(turn)?;
             return Ok(true);
         }
+        if trimmed.eq_ignore_ascii_case("/deleted-projects") {
+            self.state.type_line(String::new());
+            self.draft_doc = Document::default();
+            self.chat_open = true;
+            let now_secs = turn.wall_time().secs();
+            self.wall_now_secs = now_secs;
+            if self.deleted_stages.is_empty() {
+                self.thread.notice(Str::from_static("No soft-deleted projects."), now_secs);
+            } else {
+                let list = self.deleted_stages.iter().map(Str::as_str).collect::<Vec<_>>().join(", ");
+                self.thread
+                    .notice(text!("Soft-deleted projects: {list}. Restore with `/restore-project <id>`."), now_secs);
+            }
+            return Ok(true);
+        }
+        if let Some(rest) = trimmed.strip_prefix("/restore-project ") {
+            let stage_id = Str::copy_str(rest.trim());
+            if !stage_id.is_empty() {
+                self.state.type_line(String::new());
+                self.draft_doc = Document::default();
+                self.chat_open = true;
+                let now_secs = turn.wall_time().secs();
+                self.wall_now_secs = now_secs;
+                if self.is_stage_deleted(stage_id.as_str()) || self.is_stage_archived(stage_id.as_str()) {
+                    self.deleted_stages.retain(|id| id != &stage_id);
+                    self.archived_stages.retain(|id| id != &stage_id);
+                    self.ensure_project_expanded(&stage_id);
+                    self.thread.notice(text!("Restored project **{stage_id}**."), now_secs);
+                } else {
+                    self.thread.notice(text!("No archived or soft-deleted project named `{stage_id}`."), now_secs);
+                }
+                return Ok(true);
+            }
+        }
         if let Some(rest) = trimmed.strip_prefix("/rename ") {
             let new_title = rest.trim();
             if !new_title.is_empty() {

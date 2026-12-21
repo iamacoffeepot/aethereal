@@ -1940,6 +1940,19 @@ aethereal_ui::view! { Desk, ui,
                                     click => self.restore_archived_project(archived.index),
                                     Text { style: archived_restore_text(self.theme), "Restore" }
                                 }
+                                Tooltip { side: Side::Above, delay: self.tip_delay(),
+                                    Button {
+                                        style: queue_inline_x_btn {
+                                            hover_background: self.close_hover_bg(),
+                                            press_background: self.close_press_bg(),
+                                        },
+                                        click => self.soft_delete_archived_project(archived.index),
+                                        Text { style: remove_x_text(self.theme), "×" }
+                                    }
+                                    Column { style: tip_box(self.theme),
+                                        Text { style: tip_text(self.theme), "Remove archived project (recoverable via /restore-project)" }
+                                    }
+                                }
                             }
                         }
                     }
