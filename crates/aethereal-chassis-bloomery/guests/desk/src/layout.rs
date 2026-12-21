@@ -458,7 +458,8 @@ impl Desk {
         if matches!(self.theme, WorkbenchTheme::Washi) {
             Colour { alpha: 0.06, ..ink }
         } else {
-            Colour { alpha: 0.07, ..ink }
+            // Linear RGB alpha ~0.018 blends to a calm ~7% sRGB lift over dark chrome.
+            Colour { alpha: 0.018, ..ink }
         }
     }
 
@@ -468,7 +469,7 @@ impl Desk {
         if matches!(self.theme, WorkbenchTheme::Washi) {
             Colour { alpha: 0.11, ..ink }
         } else {
-            Colour { alpha: 0.12, ..ink }
+            Colour { alpha: 0.032, ..ink }
         }
     }
 
@@ -763,7 +764,29 @@ impl Desk {
     #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
     #[must_use]
     pub fn collapse_rail_icon(&self) -> SvgSource {
-        marks::panel_collapse(false)
+        marks::panel_collapse(self.is_left_rail())
+    }
+
+    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
+    #[must_use]
+    pub fn mark_pop_out(&self) -> SvgSource {
+        marks::pop_out()
+    }
+
+    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
+    #[must_use]
+    pub fn mark_more_horizontal(&self) -> SvgSource {
+        marks::more_horizontal()
+    }
+
+    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
+    #[must_use]
+    pub fn mark_entry_kind(&self, is_dir: bool) -> SvgSource {
+        if is_dir {
+            marks::folder()
+        } else {
+            marks::file()
+        }
     }
 
     #[must_use]

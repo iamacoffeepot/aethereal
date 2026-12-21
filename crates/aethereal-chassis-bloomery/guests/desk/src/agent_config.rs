@@ -387,6 +387,20 @@ impl Desk {
     }
 
     #[must_use]
+    pub fn history_search_is_empty(&self) -> bool {
+        self.history_search.is_empty()
+    }
+
+    #[must_use]
+    pub const fn auto_compact_toggle_label(&self) -> &'static str {
+        if self.stage_hub.runtime_settings.auto_compact_on_hibernate {
+            "Auto-compact on hibernate: On"
+        } else {
+            "Auto-compact on hibernate: Off"
+        }
+    }
+
+    #[must_use]
     pub const fn history_filter(&self) -> HistoryFilter {
         self.history_filter
     }
@@ -492,7 +506,7 @@ impl Desk {
         if self.history_search.as_str().trim().is_empty() {
             match self.history_filter {
                 HistoryFilter::All => "No recent or archived agents yet.",
-                HistoryFilter::Recent => "No overflowed recent agents right now.",
+                HistoryFilter::Recent => "No recent inactive agents.",
                 HistoryFilter::Archived => "No archived agents.",
             }
         } else {

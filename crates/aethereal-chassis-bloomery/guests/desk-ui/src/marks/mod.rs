@@ -23,6 +23,10 @@ pub enum Document {
     DrawerPanel,
     Reload,
     Archive,
+    PopOut,
+    MoreHorizontal,
+    Folder,
+    File,
 }
 
 static SEAL_HERO: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::SealHero.text()));
@@ -36,9 +40,13 @@ static PANEL_LEFT_CLOSE: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(D
 static DRAWER_PANEL: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::DrawerPanel.text()));
 static RELOAD: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::Reload.text()));
 static ARCHIVE: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::Archive.text()));
+static POP_OUT: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::PopOut.text()));
+static MORE_HORIZONTAL: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::MoreHorizontal.text()));
+static FOLDER: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::Folder.text()));
+static FILE: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::File.text()));
 
 impl Document {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 15] = [
         Self::SealHero,
         Self::Seal,
         Self::Blossom,
@@ -50,6 +58,10 @@ impl Document {
         Self::DrawerPanel,
         Self::Reload,
         Self::Archive,
+        Self::PopOut,
+        Self::MoreHorizontal,
+        Self::Folder,
+        Self::File,
     ];
 
     #[must_use]
@@ -66,6 +78,10 @@ impl Document {
             Self::DrawerPanel => "drawer_panel",
             Self::Reload => "reload",
             Self::Archive => "archive",
+            Self::PopOut => "pop_out",
+            Self::MoreHorizontal => "more_horizontal",
+            Self::Folder => "folder",
+            Self::File => "file",
         }
     }
 
@@ -83,6 +99,10 @@ impl Document {
             Self::DrawerPanel => include_str!("drawer_panel.svg"),
             Self::Reload => include_str!("reload.svg"),
             Self::Archive => include_str!("archive.svg"),
+            Self::PopOut => include_str!("pop_out.svg"),
+            Self::MoreHorizontal => include_str!("more_horizontal.svg"),
+            Self::Folder => include_str!("folder.svg"),
+            Self::File => include_str!("file.svg"),
         }
     }
 
@@ -99,6 +119,10 @@ impl Document {
             Self::DrawerPanel => &DRAWER_PANEL,
             Self::Reload => &RELOAD,
             Self::Archive => &ARCHIVE,
+            Self::PopOut => &POP_OUT,
+            Self::MoreHorizontal => &MORE_HORIZONTAL,
+            Self::Folder => &FOLDER,
+            Self::File => &FILE,
         };
 
         SvgSource::clone(source)
@@ -176,4 +200,28 @@ pub fn reload() -> SvgSource {
 #[must_use]
 pub fn archive() -> SvgSource {
     Document::Archive.source()
+}
+
+/// Pop-out diagonal arrow glyph for opening an agent on the full stage.
+#[must_use]
+pub fn pop_out() -> SvgSource {
+    POP_OUT.clone()
+}
+
+/// Three-dot horizontal overflow menu glyph.
+#[must_use]
+pub fn more_horizontal() -> SvgSource {
+    MORE_HORIZONTAL.clone()
+}
+
+/// Folder glyph for directory rows in the Files browser.
+#[must_use]
+pub fn folder() -> SvgSource {
+    FOLDER.clone()
+}
+
+/// Document glyph for source file rows in the Files browser.
+#[must_use]
+pub fn file() -> SvgSource {
+    FILE.clone()
 }

@@ -8,8 +8,9 @@ mod agent;
 mod sabi;
 
 pub use agent::{
-    StageAgentAction, StageAgentPhase, StageAgentRole, StageAgentRoster, StageAgentRuntimeSettings, StageAgentScope,
-    StageAgentSummary, StageHibernationPolicy, StageThoughtLevel,
+    StageAgentAction, StageAgentApplyOutcome, StageAgentPhase, StageAgentRole, StageAgentRoster,
+    StageAgentRuntimeSettings, StageAgentScope, StageAgentSummary, StageHibernationPolicy, StageThoughtLevel,
+    apply_stage_agent_action,
 };
 pub use sabi::{
     AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict, CostEntrySummary,
@@ -360,6 +361,11 @@ impl StageBus {
         }
     }
 
+    fn apply_standalone_agent_action(&mut self, agent_action: &StageAgentAction) -> bool {
+        apply_stage_agent_action(&mut self.agents, &mut self.runtime_settings, &self.available_profiles, agent_action)
+            != StageAgentApplyOutcome::Unchanged
+    }
+
     fn dispatch_queue_action(&mut self, action: StageQueueAction, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if !self.queue_bridges.references().is_empty() {
             turn.to(&self.queue_bridges).send(&action)?;
@@ -400,41 +406,7 @@ impl StageBus {
                 }
                 updated
             }
-            StageQueueAction::Agent(agent_action) => match agent_action {
-                StageAgentAction::ConfigureRuntime(settings) => {
-                    self.runtime_settings = settings;
-                    true
-                }
-                StageAgentAction::SetRoster { agent_id, roster } => {
-                    if let Some(agent) = self.agents.iter_mut().find(|item| item.id == agent_id) {
-                        agent.roster = roster;
-                        true
-                    } else {
-                        false
-                    }
-                }
-                StageAgentAction::SwitchConfig { agent_id, profile, model, thought_level } => {
-                    if let Some(agent) = self.agents.iter_mut().find(|item| item.id == agent_id) {
-                        if !profile.is_empty() {
-                            agent.profile = profile;
-                        }
-                        agent.model = model;
-                        agent.thought_level = thought_level;
-                        true
-                    } else {
-                        false
-                    }
-                }
-                StageAgentAction::Compact { agent_id } => {
-                    if let Some(agent) = self.agents.iter_mut().find(|item| item.id == agent_id) {
-                        agent.generation = agent.generation.saturating_add(1);
-                        true
-                    } else {
-                        false
-                    }
-                }
-                _ => false,
-            },
+            StageQueueAction::Agent(agent_action) => self.apply_standalone_agent_action(&agent_action),
         };
         if changed {
             self.broadcast_snapshot(turn)?;

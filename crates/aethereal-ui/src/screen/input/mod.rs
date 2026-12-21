@@ -383,7 +383,10 @@ impl Screen {
                     self.typed = self.pressed(key, first, &mut heard);
                 }
             }
-            KeyEvent::KeyUp { code, .. } => self.modifiers.released(&code),
+            KeyEvent::KeyUp { code, .. } => {
+                self.modifiers.released(&code);
+                self.typed = Typed::Focus;
+            }
             KeyEvent::Text { text } if screen => {
                 let focused = self.table.focus().clone();
                 if let (Focus::On(path), Typed::Focus) = (focused, self.typed) {

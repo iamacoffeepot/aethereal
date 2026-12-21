@@ -12,8 +12,8 @@ use aethereal_window::Button;
 /// The keys that press a widget pressed like a button while it has focus.
 pub(super) const PRESSES: &[&str] = &["Enter", "NumpadEnter", "Space"];
 
-/// The tint over a dark widget the pointer is over: a little lighter.
-pub(super) const HOVERED: Colour = Colour { red: 1.0, green: 1.0, blue: 1.0, alpha: 0.12 };
+/// The tint over a dark widget the pointer is over: a subtle linear-RGB lift (~16% sRGB over dark chrome).
+pub(super) const HOVERED: Colour = Colour { red: 1.0, green: 1.0, blue: 1.0, alpha: 0.025 };
 
 /// The tint over a light widget the pointer is over: a subtle warm darkening so hover reads crisply on light surfaces.
 const HOVERED_LIGHT: Colour = Colour { red: 0.0, green: 0.0, blue: 0.0, alpha: 0.055 };

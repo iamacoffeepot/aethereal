@@ -1,6 +1,6 @@
 //! Slide-out drawer, worker and patch queue cards, X-ray readout, Sabi review cards, and file browser.
 
-use super::theme::{TITLEBAR_HEIGHT_PIXELS, WorkbenchTheme, chrome, worker_phase_dot_colour};
+use super::theme::{STAGE_LENS_STRIP_HEIGHT_PIXELS, WorkbenchTheme, chrome, worker_phase_dot_colour};
 use aethereal_bloomery_stage::WorkerPhase;
 use aethereal_lattice::styles::{gap, pad};
 use aethereal_render::text::{Colour, Font};
@@ -50,7 +50,7 @@ aethereal_ui::style! {
     /// Header row at the top of the expanded 320px Worker & Patch Queue side pane.
     pub queue_pane_header(theme: WorkbenchTheme) {
         width: Length::Share(1.0),
-        height: Length::Pixels(TITLEBAR_HEIGHT_PIXELS),
+        height: Length::Pixels(STAGE_LENS_STRIP_HEIGHT_PIXELS - 1.0),
         padding: pad(12.0, 10.0, 0.0, 0.0),
         gap: gap(6.0, 0.0),
         background: chrome(theme).header_bg,
@@ -66,7 +66,7 @@ aethereal_ui::style! {
     }
     /// Virtualized full-height vertical scroll container inside the 320px Queue Pane.
     pub queue_pane_scroll(theme: WorkbenchTheme, width_pixels: f32) {
-        width: Length::Pixels((width_pixels - 2.0).max(120.0)),
+        width: Length::Pixels((width_pixels - 6.0).max(120.0)),
         grow: 1.0,
         shrink: 1.0,
         basis: Length::Pixels(0.0),
@@ -293,7 +293,7 @@ aethereal_ui::style! {
     }
     /// Segmented tab strip (`Queue | Review | Files`) inside the generalized right-side Studio Drawer header.
     pub drawer_tab_strip(theme: WorkbenchTheme) {
-        height: Length::Pixels(24.0),
+        height: Length::Pixels(26.0),
         radius: 7.0,
         padding: pad(2.0, 2.0, 0.0, 0.0),
         gap: gap(2.0, 0.0),
@@ -304,7 +304,7 @@ aethereal_ui::style! {
     }
     /// One tab button inside `drawer_tab_strip`.
     pub drawer_tab_btn(theme: WorkbenchTheme, active: bool) {
-        height: Length::Pixels(20.0),
+        height: Length::Pixels(22.0),
         radius: 5.0,
         padding: pad(7.0, 7.0, 0.0, 0.0),
         background: if active { chrome(theme).accent_bg } else { Colour::CLEAR },
@@ -325,7 +325,7 @@ aethereal_ui::style! {
     }
     /// Full-height vertical column inside the Files drawer tab keeping the navigation header pinned above scrolling code.
     pub files_drawer_pane(width_pixels: f32) {
-        width: Length::Pixels((width_pixels - 2.0).max(120.0)),
+        width: Length::Pixels((width_pixels - 6.0).max(120.0)),
         grow: 1.0,
         shrink: 1.0,
         basis: Length::Pixels(0.0),
@@ -342,7 +342,7 @@ aethereal_ui::style! {
     }
     /// Scrollable file listing or source viewer below `files_sticky_header`.
     pub files_body_scroll(theme: WorkbenchTheme, width_pixels: f32) {
-        width: Length::Pixels((width_pixels - 2.0).max(120.0)),
+        width: Length::Pixels((width_pixels - 6.0).max(120.0)),
         grow: 1.0,
         shrink: 1.0,
         basis: Length::Pixels(0.0),
@@ -374,12 +374,12 @@ aethereal_ui::style! {
         text_flow: Flow::Wraps,
     }
     /// Clickable directory or file entry row inside the Drawer File Viewer.
-    pub file_entry_btn(theme: WorkbenchTheme, is_dir: bool) {
+    pub file_entry_btn(_theme: WorkbenchTheme, _is_dir: bool) {
         width: Length::Share(1.0),
+        height: Length::Pixels(26.0),
         radius: 6.0,
-        padding: pad(8.0, 8.0, 5.0, 5.0),
-        background: if is_dir { chrome(theme).drawer_card_bg } else { chrome(theme).sidebar_bg },
-        border: Border { width: 1.0, colour: chrome(theme).drawer_card_border },
+        padding: pad(6.0, 6.0, 0.0, 0.0),
+        background: Colour::CLEAR,
         align_items: Alignment::Center,
         justify_content: Distribute::Start,
         shrink: 0.0,
