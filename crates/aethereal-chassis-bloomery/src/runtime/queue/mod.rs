@@ -20,7 +20,9 @@ use artifacts::{
 };
 use sabi::{SabiEvaluation, SabiEvaluator};
 
+use aethereal_acp::{Acp, ListProfiles, ProfileList};
 use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, ProtocolRef, Reply, Turn, actor, path};
+use aethereal_bloomery_acp::AcpSessions;
 use aethereal_bloomery_build::{BuildCompleted, BuildFailed, BuildRequested, BuildStage, StepCompleted, StepFailed};
 use aethereal_bloomery_journal::{
     Advanced, Append, Appended, ArtifactRead, Batch, Cause, EntriesRead, Entry, GetHead, HeadIs, HeadMoved, Journal,
@@ -35,8 +37,8 @@ use aethereal_bloomery_programs::{
 };
 use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewQueried, to_bare};
 use aethereal_bloomery_stage::{
-    AttentionVerdict, MergeStatus, QueuedPatch, StageBus, StageQueueAction, StageQueueSync, SteeringCadence,
-    SubscribeQueueBridge, WorkerJob, WorkerPhase,
+    AttentionVerdict, MergeStatus, QueuedPatch, StageAgentRuntimeSettings, StageBus, StageQueueAction, StageQueueSync,
+    SteeringCadence, SubscribeQueueBridge, WorkerJob, WorkerPhase,
 };
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{
@@ -98,6 +100,11 @@ pub struct JournalHead;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.queue_bridge.journal_append")]
 pub struct JournalAppend;
+
+/// Ask context for listing configured ACP provider profiles from `Acp`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.queue_bridge.profiles")]
+pub struct ProfilesQuery;
 
 /// Lifecycle phase of durable journal appends initiated by [`QueueBridge`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
@@ -262,13 +269,16 @@ pub struct QueueBridge {
     pub agent_view: Ephemeral<AgentView>,
     journal_append_state: JournalAppendState,
     pub pending_events: VecDeque<PendingJournalEvent>,
+    pub available_profiles: Vec<Str>,
+    pub runtime_settings: StageAgentRuntimeSettings,
 }
 
-#[actor(parent = Anywhere, depends(Journal, Reactors, StageBus, Tools))]
+#[actor(parent = Anywhere, depends(Acp, AcpSessions, Journal, Reactors, StageBus, Tools))]
 impl QueueBridge {
     fn begin(_: QueueBridgeConfig, turn: &mut aethereal_actor::Beginning<'_, Self>) -> Result<Self, Fault> {
         turn.to(path::<Journal>(())).send(&Listen)?;
         turn.to(path::<StageBus>(())).send(&SubscribeQueueBridge)?;
+        turn.to(path::<Acp>(())).ask(&ListProfiles, &ProfilesQuery)?;
         Ok(Self {
             scan_cursor: Seq::ZERO,
             scanning: false,
@@ -286,6 +296,8 @@ impl QueueBridge {
             agent_view: Ephemeral::default(),
             journal_append_state: JournalAppendState::Idle,
             pending_events: VecDeque::new(),
+            available_profiles: Vec::new(),
+            runtime_settings: StageAgentRuntimeSettings::default(),
         })
     }
 
@@ -763,6 +775,19 @@ impl QueueBridge {
     }
 
     #[answer]
+    fn profiles_listed(
+        &mut self,
+        (answered, _): (Answered<ProfileList>, ProfilesQuery),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if let Answered::Yes(list) = answered {
+            self.available_profiles = list.profiles.into_iter().map(|name| Str::copy_str(name.as_str())).collect();
+            self.sync_stage_bus(turn)?;
+        }
+        Ok(())
+    }
+
+    #[answer]
     fn on_journal_head(
         &mut self,
         (answered, _): (Answered<HeadIs>, JournalHead),
@@ -914,9 +939,17 @@ impl QueueBridge {
             workers: self.workers.iter().map(|record| record.job.clone()).collect(),
             patches: self.patches.iter().map(|record| record.patch.clone()).collect(),
             steering_cadence: self.sabi.steering_cadence(),
+            available_profiles: self.available_profiles.clone(),
+            runtime_settings: self.runtime_settings,
         };
         turn.to(path::<StageBus>(())).send(&sync)?;
         Ok(())
+    }
+
+    /// Active-bar non-sticky LRU cap configured from Preferences (bounded to `1..=32`).
+    #[must_use]
+    pub fn active_lru_cap(&self) -> u32 {
+        self.runtime_settings.active_lru_cap.clamp(1, 32)
     }
 
     pub fn alloc_agent_id(&mut self) -> u64 {

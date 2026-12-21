@@ -400,7 +400,18 @@ impl Desk {
                 StageAgentPhase::Stopped => "Stopped",
                 StageAgentPhase::Faulted => "Faulted",
             };
-            text!("{} · {} · {phase}", agent.branch, agent.profile)
+            let model_label = if agent.model.is_empty() {
+                agent.profile.as_str()
+            } else {
+                agent.model.as_str()
+            };
+            let thought = match agent.thought_level {
+                StageThoughtLevel::ProviderDefault => "default",
+                StageThoughtLevel::Low => "low",
+                StageThoughtLevel::Medium => "med",
+                StageThoughtLevel::High => "high",
+            };
+            text!("{} · gen {} · {model_label} ({thought}) · {phase}", agent.branch, agent.generation)
         })
     }
 
@@ -423,6 +434,10 @@ impl Desk {
         self.unsubscribe_followed_agent_stream(turn)?;
         self.active_agent = target;
         self.agent_notice = AgentConnectionNotice::Healthy;
+        self.selected_profile = Str::empty();
+        self.selected_model = super::desk_state::SessionModelChoice::ProviderDefault;
+        self.session_capabilities.clear();
+        self.pending_agent_config = super::desk_state::PendingAgentConfig::None;
         self.thread = Thread::default();
         self.state.settle();
 
@@ -443,6 +458,7 @@ impl Desk {
                 self.query_agent_detail(agent_id, false, turn)?;
             }
         }
+        self.settle_focus();
         Ok(())
     }
 

@@ -7,6 +7,7 @@
 
 #![forbid(unsafe_code)]
 
+mod agent_config;
 mod agents;
 mod composer;
 mod desk_state;
@@ -26,17 +27,20 @@ pub use aethereal_bloomery_desk_ui::{DiffLineKind, marks, styles, syntax, tool_g
 use aethereal_bloomery_desk_ui::{canvas, review, state, thread};
 pub use aethereal_bloomery_views::{DeskId, DeskRequested, PickPin, Stroke, format_attachment_badge};
 pub use canvas::{DockAnchor, ToolMode};
-pub use desk_state::{ActiveAgent, AgentConnectionNotice, OpenAgentStage};
+pub use desk_state::{
+    ActiveAgent, AgentConnectionNotice, HistoryFilter, OpenAgentStage, PendingAgentConfig, SessionCapabilities,
+    SessionModelChoice,
+};
 use desk_state::{
     DeskWindow, DockDrag, ExpandedWorker, FollowedAgentSession, InlineAgentRename, OpenFile, OpenReview, PenPreview,
     ReviewSabiPanel, StageRectSync, StepPending, VoidDrawerDrag, VoidDrawerPos,
 };
 use events::__DeskEventArgs;
 pub use items::{
-    AgentStageTimelineItem, ArchivedProjectItem, AttachmentChipItem, ChatItem, DrawerTab, EffortLevel, FileEntry,
-    FileLineItem, PatchItem, ProjectSidebarItem, ProjectSubtabItem, QueueFilter, QueuedMessage, QueuedMessageItem,
-    RailSide, RecordedFrame, RecordedSequence, RecordingSession, StageLens, ThinkingDot, ToolCallItem, WorkerItem,
-    WorkerStepItem,
+    AgentStageTimelineItem, ArchivedProjectItem, AttachmentChipItem, ChatItem, ConfigOptionItem, DrawerTab,
+    EffortLevel, FileEntry, FileLineItem, HistoryAgentItem, PatchItem, ProjectSidebarItem, ProjectSubtabItem,
+    QueueFilter, QueuedMessage, QueuedMessageItem, RailSide, RecordedFrame, RecordedSequence, RecordingSession,
+    StageLens, ThinkingDot, ToolCallItem, WorkerItem, WorkerStepItem,
 };
 pub use live::{
     DeskAppend, DeskArtifactRead, DeskHead, DeskLink, DeskQuery, DeskStageMedia, DeskToolCall, DeskWindowClose,
@@ -173,6 +177,12 @@ pub struct Desk {
     pub agent_menu_open: bool,
     pub agent_history_open: bool,
     pub stage_agent_timeline: Vec<AgentStageTimelineItem>,
+    pub selected_profile: Str,
+    pub selected_model: SessionModelChoice,
+    pub session_capabilities: SessionCapabilities,
+    pub pending_agent_config: PendingAgentConfig,
+    pub history_filter: HistoryFilter,
+    pub history_search: Str,
 }
 
 impl Desk {
@@ -249,6 +259,21 @@ impl Desk {
     #[must_use]
     pub const fn agent_notice(&self) -> &AgentConnectionNotice {
         &self.agent_notice
+    }
+
+    #[must_use]
+    pub const fn selected_model(&self) -> &SessionModelChoice {
+        &self.selected_model
+    }
+
+    #[must_use]
+    pub const fn pending_agent_config(&self) -> &PendingAgentConfig {
+        &self.pending_agent_config
+    }
+
+    #[must_use]
+    pub fn history_search(&self) -> &str {
+        self.history_search.as_str()
     }
 
     /// Whether the horizontally expanded Worker & Patch Queue side pane is open.
@@ -391,6 +416,7 @@ impl Controls for Desk {
     with(aethereal_ui::screen)
 )]
 impl Desk {
+    #[allow(clippy::too_many_lines, reason = "initializes flat actor state fields on Desk startup")]
     fn begin(config: PinConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         let window = match config.frame {
             Frame::Main(window) => DeskWindow::Main(window),
@@ -477,6 +503,12 @@ impl Desk {
             agent_menu_open: false,
             agent_history_open: false,
             stage_agent_timeline: Vec::new(),
+            selected_profile: Str::empty(),
+            selected_model: SessionModelChoice::ProviderDefault,
+            session_capabilities: SessionCapabilities::default(),
+            pending_agent_config: PendingAgentConfig::None,
+            history_filter: HistoryFilter::All,
+            history_search: Str::empty(),
         };
         let initial_rect = desk.computed_stage_rect();
         desk.stage_rect_sync = StageRectSync::from_rect(initial_rect);
@@ -818,6 +850,12 @@ impl Upgrades for Desk {
             agent_menu_open: false,
             agent_history_open: old.form.agent_history_open.ok().flatten().unwrap_or(false),
             stage_agent_timeline: old.form.stage_agent_timeline.ok().flatten().unwrap_or_default(),
+            selected_profile: old.form.selected_profile.ok().flatten().unwrap_or_else(Str::empty),
+            selected_model: old.form.selected_model.ok().flatten().unwrap_or_default(),
+            session_capabilities: old.form.session_capabilities.ok().flatten().unwrap_or_default(),
+            pending_agent_config: PendingAgentConfig::None,
+            history_filter: old.form.history_filter.ok().flatten().unwrap_or_default(),
+            history_search: old.form.history_search.ok().flatten().unwrap_or_else(Str::empty),
         };
         desk.refresh_file_view_cache();
         desk.refresh_review_view_cache();

@@ -102,6 +102,8 @@ pub enum StageLens {
     Review { patch_id: u64, live_preview: bool },
     /// Full-width Stage Well Agent transcript view for `agent_id` while the dock snaps back to Main.
     Agent { agent_id: u64 },
+    /// Full-width Stage Well searchable `Recent` vs `Archived` agent history browser.
+    History,
 }
 
 /// Active content tab inside the generalized right-side Studio Drawer (`:desk/queue_drawer:`).
@@ -664,4 +666,25 @@ pub struct AgentStageTimelineItem {
     pub body: Str,
     pub is_divider: bool,
     pub is_error: bool,
+}
+
+/// One dynamic provider or model option inside the composer config popover.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConfigOptionItem {
+    pub id: u64,
+    pub label: Str,
+    pub active: bool,
+}
+
+/// One searchable agent entry inside full-stage `StageLens::History`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HistoryAgentItem {
+    pub id: u64,
+    pub title: Str,
+    pub meta: Str,
+    pub branch: Str,
+    pub detail: Str,
+    pub bucket_label: Str,
+    pub archived: bool,
+    pub dot_colour: Colour,
 }

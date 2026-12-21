@@ -1,0 +1,531 @@
+//! Dynamic `(profile, model, effort)` picker, queued mid-turn config handoff, runtime hibernation/LRU preferences,
+//! and full-stage `StageLens::History` browser logic for [`Desk`].
+
+use super::Desk;
+use super::desk_state::{ActiveAgent, HistoryFilter, PendingAgentConfig, SessionModelChoice};
+use super::items::{ConfigOptionItem, EffortLevel, HistoryAgentItem, StageLens};
+use aethereal_actor::{Fault, Turn};
+use aethereal_bloomery_stage::{
+    StageAgentAction, StageAgentRoster, StageAgentRuntimeSettings, StageAgentScope, StageBusCommand,
+    StageHibernationPolicy, StageThoughtLevel,
+};
+use aethereal_data::{Str, text};
+use core::mem;
+
+impl Desk {
+    /// Dynamic list of ACP provider profiles discovered from `Acp::ListProfiles` via `StageBus`.
+    #[must_use]
+    pub fn available_profiles(&self) -> &[Str] {
+        &self.stage_hub.available_profiles
+    }
+
+    #[must_use]
+    pub fn has_available_profiles(&self) -> bool {
+        !self.stage_hub.available_profiles.is_empty()
+    }
+
+    #[must_use]
+    pub fn has_available_models(&self) -> bool {
+        !self.session_capabilities.available_models.is_empty()
+    }
+
+    /// Effective profile name for the active chat (selected override, active agent profile, reported profile, or first).
+    #[must_use]
+    pub fn effective_profile_name(&self) -> Str {
+        if !self.selected_profile.is_empty() {
+            return self.selected_profile.clone();
+        }
+        if let Some(agent) = self.active_agent_summary() {
+            if !agent.profile.is_empty() {
+                return agent.profile.clone();
+            }
+        }
+        if !self.session_capabilities.profile.is_empty() {
+            return self.session_capabilities.profile.clone();
+        }
+        self.stage_hub.available_profiles.first().cloned().unwrap_or_else(Str::empty)
+    }
+
+    /// Effective model choice for the active chat (explicit selection, active agent model, or reported current model).
+    #[must_use]
+    pub fn effective_model_choice(&self) -> SessionModelChoice {
+        if self.selected_model != SessionModelChoice::ProviderDefault {
+            return self.selected_model.clone();
+        }
+        if let Some(agent) = self.active_agent_summary() {
+            if !agent.model.is_empty() {
+                return SessionModelChoice::Explicit(agent.model.clone());
+            }
+        }
+        self.session_capabilities.current_model.clone()
+    }
+
+    /// Compact composer footer chip label showing active `(profile · model · effort)` or effort when no capabilities
+    /// have been reported yet.
+    #[must_use]
+    pub fn composer_config_label(&self) -> String {
+        let effort = self.effort.chip_label();
+        let profile = self.effective_profile_name();
+        let model = self.effective_model_choice();
+        match (profile.is_empty(), model.as_str()) {
+            (true, None) => String::from(effort),
+            (false, None) => format!("{} · {effort}", profile.as_str()),
+            (true, Some(model_name)) => format!("{} · {effort}", compact_model_label(model_name)),
+            (false, Some(model_name)) => {
+                format!("{} · {} · {effort}", profile.as_str(), compact_model_label(model_name))
+            }
+        }
+    }
+
+    /// Caption at the top of the composer config popover.
+    #[must_use]
+    pub fn effort_popover_caption(&self) -> String {
+        let profile = self.effective_profile_name();
+        if profile.is_empty() {
+            String::from("REASONING EFFORT")
+        } else {
+            format!("{} · REASONING EFFORT", profile.as_str().to_ascii_uppercase())
+        }
+    }
+
+    #[must_use]
+    pub const fn has_pending_config(&self) -> bool {
+        self.pending_agent_config.is_queued()
+    }
+
+    #[must_use]
+    pub fn pending_config_caption(&self) -> String {
+        match &self.pending_agent_config {
+            PendingAgentConfig::None => String::new(),
+            PendingAgentConfig::Queued { profile, model, effort } => {
+                let mut parts = Vec::new();
+                if !profile.is_empty() {
+                    parts.push(String::from(profile.as_str()));
+                }
+                if let Some(model_name) = model.as_str() {
+                    parts.push(compact_model_label(model_name));
+                }
+                parts.push(String::from(effort.chip_label()));
+                format!("Next turn: {}", parts.join(" · "))
+            }
+        }
+    }
+
+    /// Dynamic provider options inside the composer config popover.
+    #[must_use]
+    pub fn profile_picker_items(&self) -> Vec<ConfigOptionItem> {
+        let current = self.effective_profile_name();
+        self.stage_hub
+            .available_profiles
+            .iter()
+            .enumerate()
+            .map(|(idx, profile)| ConfigOptionItem {
+                id: u64::try_from(idx).unwrap_or(0),
+                label: profile.clone(),
+                active: current.as_str() == profile.as_str(),
+            })
+            .collect()
+    }
+
+    /// Dynamic model options inside the composer config popover (`0` = Provider default, `1..` = reported models).
+    #[must_use]
+    pub fn model_picker_items(&self) -> Vec<ConfigOptionItem> {
+        if self.session_capabilities.available_models.is_empty() {
+            return Vec::new();
+        }
+        let current = self.effective_model_choice();
+        let mut items = Vec::with_capacity(self.session_capabilities.available_models.len() + 1);
+        items.push(ConfigOptionItem {
+            id: 0,
+            label: Str::from_static("Provider default"),
+            active: self.selected_model == SessionModelChoice::ProviderDefault && current.as_str().is_none(),
+        });
+        for (idx, model) in self.session_capabilities.available_models.iter().enumerate() {
+            items.push(ConfigOptionItem {
+                id: u64::try_from(idx + 1).unwrap_or(1),
+                label: model.clone(),
+                active: current.as_str() == Some(model.as_str()),
+            });
+        }
+        items
+    }
+
+    /// Selects a provider profile by its picker index.
+    pub fn select_profile_by_index(&mut self, index: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(idx) = usize::try_from(index).ok() else {
+            return Ok(());
+        };
+        let Some(profile) = self.stage_hub.available_profiles.get(idx).cloned() else {
+            return Ok(());
+        };
+        let changed_provider = self.effective_profile_name() != profile;
+        let next_model = if changed_provider {
+            SessionModelChoice::ProviderDefault
+        } else {
+            self.effective_model_choice()
+        };
+        self.effort_menu_open = false;
+        self.apply_or_queue_config(profile, next_model, self.effort, turn)?;
+        self.settle_focus();
+        Ok(())
+    }
+
+    /// Selects a reported model by its picker index (`0` = provider default, `1..` = `available_models[id - 1]`).
+    pub fn select_model_by_index(&mut self, index: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let next_model = if index == 0 {
+            SessionModelChoice::ProviderDefault
+        } else {
+            let Some(idx) = usize::try_from(index.saturating_sub(1)).ok() else {
+                return Ok(());
+            };
+            let Some(model) = self.session_capabilities.available_models.get(idx).cloned() else {
+                return Ok(());
+            };
+            SessionModelChoice::Explicit(model)
+        };
+        self.effort_menu_open = false;
+        let profile = self.effective_profile_name();
+        self.apply_or_queue_config(profile, next_model, self.effort, turn)?;
+        self.settle_focus();
+        Ok(())
+    }
+
+    /// Selects reasoning effort (`Low` / `Med` / `High`), queuing for next turn if a turn is currently running.
+    pub fn select_effort_level(&mut self, effort: EffortLevel, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.effort = effort;
+        self.effort_menu_open = false;
+        let profile = self.effective_profile_name();
+        let model = self.effective_model_choice();
+        self.apply_or_queue_config(profile, model, effort, turn)?;
+        self.settle_focus();
+        Ok(())
+    }
+
+    /// Applies `(profile, model, effort)` immediately when idle, or queues it until the running turn settles.
+    pub fn apply_or_queue_config(
+        &mut self,
+        profile: Str,
+        model: SessionModelChoice,
+        effort: EffortLevel,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if self.is_waiting() {
+            self.pending_agent_config = PendingAgentConfig::Queued { profile, model, effort };
+            return Ok(());
+        }
+        self.apply_config_now(&profile, &model, effort, turn)
+    }
+
+    /// Applies any queued `(profile, model, effort)` selection once the active turn finishes.
+    pub fn flush_pending_agent_config(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let pending = mem::take(&mut self.pending_agent_config);
+        if let PendingAgentConfig::Queued { profile, model, effort } = pending {
+            self.apply_config_now(&profile, &model, effort, turn)?;
+        }
+        Ok(())
+    }
+
+    fn apply_config_now(
+        &mut self,
+        profile: &Str,
+        model: &SessionModelChoice,
+        effort: EffortLevel,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let provider_changed = !profile.is_empty()
+            && !self.session_capabilities.profile.is_empty()
+            && self.session_capabilities.profile != *profile;
+        if !profile.is_empty() {
+            self.selected_profile = profile.clone();
+        }
+        self.selected_model = model.clone();
+        self.effort = effort;
+        if provider_changed {
+            self.session_capabilities.clear();
+            self.session_capabilities.profile = profile.clone();
+        }
+
+        let thought_level = effort_to_stage_thought(effort);
+        if let ActiveAgent::Agent(agent_id) = self.active_agent {
+            let wire_profile = if profile.is_empty() {
+                self.active_agent_summary().map_or_else(Str::empty, |item| item.profile.clone())
+            } else {
+                profile.clone()
+            };
+            let action = StageAgentAction::SwitchConfig {
+                agent_id,
+                profile: wire_profile,
+                model: model.to_wire(),
+                thought_level,
+            };
+            self.send_stage_command(&StageBusCommand::Agent(action), turn)?;
+            let now_secs = turn.wall_time().secs();
+            self.wall_now_secs = now_secs;
+            let summary = self.composer_config_label();
+            self.thread.notice(text!("*Switched agent config to {summary}.*"), now_secs);
+            return Ok(());
+        }
+
+        self.push_session_config(turn)
+    }
+
+    /// Compacts context for the active agent (or Main) while keeping full visible history in the thread.
+    pub fn trigger_compact(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let now_secs = turn.wall_time().secs();
+        self.wall_now_secs = now_secs;
+        match self.active_agent {
+            ActiveAgent::Agent(agent_id) => {
+                let next_gen = self.active_agent_summary().map_or(2, |item| item.generation.saturating_add(1));
+                let action = StageAgentAction::Compact { agent_id };
+                self.send_stage_command(&StageBusCommand::Agent(action), turn)?;
+                self.thread.notice(
+                    text!("*Compacted context into generation {next_gen} — full history stays visible above.*"),
+                    now_secs,
+                );
+            }
+            ActiveAgent::Main => {
+                self.mark_main_session_ended();
+                self.thread.notice(
+                    Str::from_static(
+                        "*Context compacted — next turn opens a fresh generation while keeping this transcript.*",
+                    ),
+                    now_secs,
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Requests immediate subprocess hibernation for the active agent (or Main) without losing durable state.
+    pub fn trigger_hibernate(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let now_secs = turn.wall_time().secs();
+        self.wall_now_secs = now_secs;
+        match self.active_agent {
+            ActiveAgent::Agent(agent_id) => {
+                let action = StageAgentAction::Hibernate { agent_id };
+                self.send_stage_command(&StageBusCommand::Agent(action), turn)?;
+                self.thread.notice(
+                    Str::from_static("*Hibernated idle agent subprocess — next message resumes seamlessly.*"),
+                    now_secs,
+                );
+            }
+            ActiveAgent::Main => {
+                self.hibernate_main_session(turn)?;
+                self.thread.notice(
+                    Str::from_static("*Hibernated Main subprocess — next message resumes seamlessly.*"),
+                    now_secs,
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Current multi-agent runtime settings synchronized through `StageBus`.
+    #[must_use]
+    pub const fn runtime_settings(&self) -> StageAgentRuntimeSettings {
+        self.stage_hub.runtime_settings
+    }
+
+    #[must_use]
+    pub fn is_hibernation_off(&self) -> bool {
+        self.stage_hub.runtime_settings.idle_hibernation == StageHibernationPolicy::Off
+    }
+
+    #[must_use]
+    pub fn is_hibernation_5m(&self) -> bool {
+        self.stage_hub.runtime_settings.idle_hibernation == StageHibernationPolicy::AfterSeconds(300)
+    }
+
+    #[must_use]
+    pub fn is_hibernation_15m(&self) -> bool {
+        self.stage_hub.runtime_settings.idle_hibernation == StageHibernationPolicy::AfterSeconds(900)
+    }
+
+    #[must_use]
+    pub const fn is_auto_compact_enabled(&self) -> bool {
+        self.stage_hub.runtime_settings.auto_compact_on_hibernate
+    }
+
+    #[must_use]
+    pub const fn is_lru_cap_4(&self) -> bool {
+        self.stage_hub.runtime_settings.active_lru_cap == 4
+    }
+
+    #[must_use]
+    pub const fn is_lru_cap_8(&self) -> bool {
+        self.stage_hub.runtime_settings.active_lru_cap == 8
+    }
+
+    #[must_use]
+    pub const fn is_lru_cap_12(&self) -> bool {
+        self.stage_hub.runtime_settings.active_lru_cap == 12
+    }
+
+    /// Updates and broadcasts multi-agent runtime settings through `StageBus`.
+    pub fn update_runtime_settings(
+        &mut self,
+        next: StageAgentRuntimeSettings,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.stage_hub.runtime_settings = next;
+        self.send_stage_command(&StageBusCommand::Agent(StageAgentAction::ConfigureRuntime(next)), turn)
+    }
+
+    #[must_use]
+    pub const fn is_history_lens_active(&self) -> bool {
+        matches!(self.active_lens, StageLens::History)
+    }
+
+    #[must_use]
+    pub fn show_history_stage_surface(&self) -> bool {
+        !self.is_on_void() && self.is_history_lens_active()
+    }
+
+    #[must_use]
+    pub fn history_search_string(&self) -> String {
+        String::from(self.history_search.as_str())
+    }
+
+    #[must_use]
+    pub const fn history_filter(&self) -> HistoryFilter {
+        self.history_filter
+    }
+
+    #[must_use]
+    pub const fn history_filter_is_all(&self) -> bool {
+        matches!(self.history_filter, HistoryFilter::All)
+    }
+
+    #[must_use]
+    pub const fn history_filter_is_recent(&self) -> bool {
+        matches!(self.history_filter, HistoryFilter::Recent)
+    }
+
+    #[must_use]
+    pub const fn history_filter_is_archived(&self) -> bool {
+        matches!(self.history_filter, HistoryFilter::Archived)
+    }
+
+    /// Opens the full-stage searchable `Recent` vs `Archived` agent history browser.
+    pub fn open_history_stage(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.agent_menu_open = false;
+        self.agent_switcher_open = false;
+        self.set_active_lens(StageLens::History, turn)?;
+        self.sync_stage_rect(turn)
+    }
+
+    /// Closes the full-stage agent history browser and returns to the live stage lens.
+    pub fn close_history_stage(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.active_lens == StageLens::History {
+            self.set_active_lens(StageLens::Game, turn)?;
+            self.sync_stage_rect(turn)?;
+        }
+        Ok(())
+    }
+
+    /// Search-filtered `Recent` and `Archived` agents displayed in full-stage `StageLens::History`.
+    #[must_use]
+    pub fn history_stage_items(&self) -> Vec<HistoryAgentItem> {
+        let needle = self.history_search.as_str().trim().to_ascii_lowercase();
+        self.stage_hub
+            .agents
+            .iter()
+            .filter(|agent| match self.history_filter {
+                HistoryFilter::All => {
+                    matches!(agent.roster, StageAgentRoster::Recent | StageAgentRoster::Archived)
+                }
+                HistoryFilter::Recent => agent.roster == StageAgentRoster::Recent,
+                HistoryFilter::Archived => agent.roster == StageAgentRoster::Archived,
+            })
+            .filter(|agent| {
+                if needle.is_empty() {
+                    return true;
+                }
+                agent.title.as_str().to_ascii_lowercase().contains(&needle)
+                    || agent.branch.as_str().to_ascii_lowercase().contains(&needle)
+                    || agent.detail.as_str().to_ascii_lowercase().contains(&needle)
+                    || agent.profile.as_str().to_ascii_lowercase().contains(&needle)
+                    || agent.model.as_str().to_ascii_lowercase().contains(&needle)
+            })
+            .map(|agent| {
+                let scope_label = match &agent.scope {
+                    StageAgentScope::General => "general",
+                    StageAgentScope::Project(project) => project.as_str(),
+                };
+                let model_bit = if agent.model.is_empty() {
+                    agent.profile.as_str()
+                } else {
+                    agent.model.as_str()
+                };
+                let meta = text!("{scope_label} · gen {} · {model_bit}", agent.generation);
+                let archived = agent.roster == StageAgentRoster::Archived;
+                HistoryAgentItem {
+                    id: agent.id,
+                    title: agent.title.clone(),
+                    meta,
+                    branch: agent.branch.clone(),
+                    detail: agent.detail.clone(),
+                    bucket_label: Str::from_static(if archived {
+                        "Archived"
+                    } else {
+                        "Recent"
+                    }),
+                    archived,
+                    dot_colour: self.agent_phase_colour(agent.phase),
+                }
+            })
+            .collect()
+    }
+
+    #[must_use]
+    pub fn has_history_stage_items(&self) -> bool {
+        !self.history_stage_items().is_empty()
+    }
+
+    #[must_use]
+    pub fn show_history_empty_state(&self) -> bool {
+        self.history_stage_items().is_empty()
+    }
+
+    #[must_use]
+    pub fn history_empty_label(&self) -> &'static str {
+        if self.history_search.as_str().trim().is_empty() {
+            match self.history_filter {
+                HistoryFilter::All => "No recent or archived agents yet.",
+                HistoryFilter::Recent => "No overflowed recent agents right now.",
+                HistoryFilter::Archived => "No archived agents.",
+            }
+        } else {
+            "No agents match this search."
+        }
+    }
+
+    /// Moves one agent in History into `Archived`.
+    pub fn archive_agent_by_id(&mut self, agent_id: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let action = StageAgentAction::SetRoster { agent_id, roster: StageAgentRoster::Archived };
+        self.send_stage_command(&StageBusCommand::Agent(action), turn)
+    }
+
+    /// Soft-deletes one agent from the History UI while keeping its immutable journal intact.
+    pub fn delete_agent_by_id(&mut self, agent_id: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let action = StageAgentAction::SetRoster { agent_id, roster: StageAgentRoster::Deleted };
+        self.send_stage_command(&StageBusCommand::Agent(action), turn)
+    }
+}
+
+const fn effort_to_stage_thought(effort: EffortLevel) -> StageThoughtLevel {
+    match effort {
+        EffortLevel::Low => StageThoughtLevel::Low,
+        EffortLevel::Med => StageThoughtLevel::Medium,
+        EffortLevel::High => StageThoughtLevel::High,
+    }
+}
+
+fn compact_model_label(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() <= 24 {
+        String::from(trimmed)
+    } else {
+        format!("{}…", &trimmed[..23])
+    }
+}

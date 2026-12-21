@@ -5,7 +5,8 @@
 //! and projects [`AgentView`](aethereal_bloomery_views::AgentView) state onto [`StageAgentSummary`] for `StageBus`.
 
 use super::{INPUT_BYTES, PendingJournalEvent, QueueBridge, WorkerOrigin, WorkerRecord, truncate_utf8};
-use aethereal_actor::{Fault, Reply, Turn};
+use aethereal_actor::{Fault, Reply, Turn, path};
+use aethereal_bloomery_acp::{AcpSessions, HibernateSession, SessionConfig, SetSessionConfig, ThoughtLevel};
 use aethereal_bloomery_llm::AgentProfileName;
 use aethereal_bloomery_programs::{
     AgentSnapshotList, AgentSpawned, AgentToolSnapshot, AgentTranscript, AgentTranscriptEntry, ListAgents,
@@ -18,7 +19,7 @@ use aethereal_bloomery_stage::{
 use aethereal_bloomery_views::{
     AgentConfig, AgentConfigChanged, AgentCreated, AgentGenerationOpened, AgentId, AgentModelChoice, AgentPatchClosed,
     AgentPatchLinked, AgentPhase, AgentPinned, AgentPrompted, AgentRenamed, AgentRescoped, AgentRole,
-    AgentRosterChanged, AgentRosterState, AgentScope, AgentThoughtLevel, AgentTimelineItem, DEFAULT_ACTIVE_LRU_CAP,
+    AgentRosterChanged, AgentRosterState, AgentScope, AgentThoughtLevel, AgentTimelineItem,
 };
 use aethereal_data::{Budget, Str, from_bytes, text, to_bytes};
 use aethereal_tools::{Call, Called};
@@ -129,7 +130,7 @@ pub fn handle_list_agents(
         Err(fault) => return Ok(Reply::Now(Called::Refused(text!("the input of `list_agents`: {fault}")))),
     };
     let include_archived = request.include_archived.unwrap_or(false);
-    let roster = bridge.agent_view.roster(DEFAULT_ACTIVE_LRU_CAP, false);
+    let roster = bridge.agent_view.roster(bridge.active_lru_cap(), false);
     let agents = roster
         .agents
         .into_iter()
@@ -227,11 +228,7 @@ pub fn handle_stage_agent_action(
             }))
         }
         StageAgentAction::SwitchConfig { agent_id, profile, model, thought_level } => {
-            let config = stage_config_to_agent_config(&profile, &model, thought_level);
-            Some(PendingJournalEvent::AgentConfigChanged(Box::new(AgentConfigChanged {
-                agent_id: AgentId(agent_id),
-                config,
-            })))
+            return handle_switch_config(bridge, agent_id, &profile, &model, thought_level, turn);
         }
         StageAgentAction::Prompt { agent_id, content } => (!content.as_str().trim().is_empty()).then(|| {
             PendingJournalEvent::AgentPrompted(Box::new(AgentPrompted {
@@ -241,13 +238,89 @@ pub fn handle_stage_agent_action(
             }))
         }),
         StageAgentAction::OpenGeneration { agent_id, reason } => open_stage_generation_event(bridge, agent_id, reason),
-        StageAgentAction::Hibernate { .. } => None,
+        StageAgentAction::Compact { agent_id } => {
+            if let Some(detail) = bridge.agent_view.detail(AgentId(agent_id), 0) {
+                turn.to(path::<AcpSessions>(())).send(&HibernateSession { session: detail.summary.session })?;
+            }
+            open_stage_generation_event(bridge, agent_id, Str::from_static("Compacted context"))
+        }
+        StageAgentAction::Hibernate { agent_id } => {
+            if let Some(detail) = bridge.agent_view.detail(AgentId(agent_id), 0) {
+                turn.to(path::<AcpSessions>(())).send(&HibernateSession { session: detail.summary.session })?;
+            }
+            if bridge.runtime_settings.auto_compact_on_hibernate {
+                open_stage_generation_event(bridge, agent_id, Str::from_static("Auto-compacted on hibernate"))
+            } else {
+                None
+            }
+        }
+        StageAgentAction::ConfigureRuntime(mut settings) => {
+            settings.active_lru_cap = settings.active_lru_cap.clamp(1, 32);
+            bridge.runtime_settings = settings;
+            bridge.sync_stage_bus(turn)?;
+            None
+        }
     };
     if let Some(event) = pending {
         bridge.pending_events.push_back(event);
         bridge.pump_journal_append(turn)?;
     }
     Ok(())
+}
+
+fn handle_switch_config(
+    bridge: &mut QueueBridge,
+    agent_id: u64,
+    profile: &Str,
+    model: &Str,
+    thought_level: StageThoughtLevel,
+    turn: &mut Turn<'_, QueueBridge>,
+) -> Result<(), Fault> {
+    let config = stage_config_to_agent_config(profile, model, thought_level);
+    let existing = bridge.agent_view.detail(AgentId(agent_id), 0).map(|detail| detail.summary);
+    bridge.pending_events.push_back(PendingJournalEvent::AgentConfigChanged(Box::new(AgentConfigChanged {
+        agent_id: AgentId(agent_id),
+        config: config.clone(),
+    })));
+    if let Some(summary) = existing {
+        if summary.config.profile == config.profile {
+            if let AgentModelChoice::Explicit(model_id) = &config.model {
+                turn.to(path::<AcpSessions>(())).send(&SetSessionConfig {
+                    session: summary.session.clone(),
+                    config: SessionConfig::Model(model_id.clone()),
+                })?;
+            }
+            if let Some(level) = agent_thought_to_acp(config.thought_level) {
+                turn.to(path::<AcpSessions>(()))
+                    .send(&SetSessionConfig { session: summary.session, config: SessionConfig::ThoughtLevel(level) })?;
+            }
+        } else {
+            let next_generation = summary.generation.saturating_add(1);
+            if let Ok(next_session) = AgentId(agent_id).session_id(next_generation) {
+                let reason = text!("Switched provider to {}", config.profile);
+                bridge.pending_events.push_back(PendingJournalEvent::AgentGenerationOpened(Box::new(
+                    AgentGenerationOpened {
+                        agent_id: AgentId(agent_id),
+                        session: next_session,
+                        generation: next_generation,
+                        branch: summary.branch,
+                        config,
+                        reason,
+                    },
+                )));
+            }
+        }
+    }
+    bridge.pump_journal_append(turn)
+}
+
+const fn agent_thought_to_acp(level: AgentThoughtLevel) -> Option<ThoughtLevel> {
+    match level {
+        AgentThoughtLevel::ProviderDefault => None,
+        AgentThoughtLevel::Low => Some(ThoughtLevel::Low),
+        AgentThoughtLevel::Medium => Some(ThoughtLevel::Medium),
+        AgentThoughtLevel::High => Some(ThoughtLevel::High),
+    }
 }
 
 fn create_stage_agent_event(
@@ -304,7 +377,7 @@ fn open_stage_generation_event(bridge: &QueueBridge, agent_id: u64, reason: Str)
 
 /// Projects [`AgentView`] plus live worker step/preview overlays onto [`StageAgentSummary`] for `StageBus`.
 pub fn project_stage_agents(bridge: &QueueBridge) -> Vec<StageAgentSummary> {
-    let roster = bridge.agent_view.roster(DEFAULT_ACTIVE_LRU_CAP, false);
+    let roster = bridge.agent_view.roster(bridge.active_lru_cap(), false);
     roster
         .agents
         .into_iter()

@@ -277,15 +277,25 @@ impl Desk {
 
     #[must_use]
     pub fn effort_popover_top_pixels(&self) -> f32 {
+        let mut fallback = 132.0_f32;
+        if self.has_available_profiles() {
+            let count = u16::try_from(self.stage_hub.available_profiles.len()).unwrap_or(u16::MAX);
+            fallback += f32::from(count).mul_add(32.0, 34.0);
+        }
+        if self.has_available_models() {
+            let count = u16::try_from(self.session_capabilities.available_models.len() + 1).unwrap_or(u16::MAX);
+            fallback += f32::from(count).mul_add(32.0, 34.0);
+        }
         let popover_height = self
             .ui
             .laid(&DeskNode::EffortPopover.path())
             .map(|laid| laid.rect.height() / laid.scale.max(0.001))
             .filter(|height| *height > 40.0)
-            .unwrap_or(132.0);
+            .unwrap_or(fallback);
+        let max_top = (self.viewport_height_pixels() - popover_height - 10.0).max(42.0);
         self.ui.laid(&DeskNode::EffortBtn.path()).map_or_else(
-            || (self.viewport_height_pixels() - popover_height - 46.0).max(42.0),
-            |laid| ((laid.rect.min.y / laid.scale.max(0.001)) - popover_height - 6.0).max(42.0),
+            || (self.viewport_height_pixels() - popover_height - 46.0).clamp(42.0, max_top),
+            |laid| ((laid.rect.min.y / laid.scale.max(0.001)) - popover_height - 6.0).clamp(42.0, max_top),
         )
     }
 

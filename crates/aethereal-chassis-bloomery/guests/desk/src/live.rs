@@ -6,20 +6,21 @@
 //! When `Desk` runs inside a standalone UI test bench without `Journal`, `Reactors`, or `AcpSessions` mounted, every
 //! unanswered ask degrades gracefully without faulting so pure UI tests keep working unchanged.
 
-use super::desk_state::{AgentConnectionNotice, OpenFile, StageRectSync};
+use super::desk_state::{AgentConnectionNotice, OpenFile, SessionModelChoice, StageRectSync};
 use super::{Desk, FileEntry, Moment, Reported, ToolStatus};
 use aethereal_acp::protocol::{AuthMethod, SessionUpdate};
 use aethereal_actor::{Answered, Beginning, Bytes, Fault, Level, Turn, path};
 use aethereal_bloomery_acp::{
-    AcpSessions, AcpStreamEvent, AcpStreamEvents, SetThoughtLevel, StreamEvent, SubscribeStream, UnsubscribeStream,
+    AcpSessions, AcpStreamEvent, AcpStreamEvents, HibernateSession, ReportedModels, SessionConfig, SetSessionConfig,
+    SetThoughtLevel, StreamEvent, SubscribeStream, ThoughtLevel, UnsubscribeStream,
 };
 use aethereal_bloomery_journal::{
     Append, Appended, ArtifactRead, Batch, Blob, Cause, GetHead, HeadIs, Journal, Listen, ReadArtifact, Ref, Seq,
     Stage as StageArtifact, StagePayload, Staged,
 };
 use aethereal_bloomery_llm::{
-    IdError, MediaRef, MediaType, Role, SessionAnswer, SessionCancelled, SessionId, SessionQuery, SessionState,
-    SessionStatus, SessionView,
+    IdError, MediaRef, MediaType, ModelId, Role, SessionAnswer, SessionCancelled, SessionId, SessionQuery,
+    SessionState, SessionStatus, SessionView,
 };
 use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewQueried};
 use aethereal_bloomery_stage::{StageBus, StageBusCommand, StageRect, SubscribeObserver};
@@ -551,6 +552,11 @@ impl Desk {
 
     /// Pushes an explicit user-selected effort level to `AcpSessions` for the desk's session.
     pub fn push_effort_level(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.push_session_config(turn)
+    }
+
+    /// Pushes the active model and reasoning effort configuration to `AcpSessions` for Main's session.
+    pub fn push_session_config(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.is_sandbox() {
             return Ok(());
         }
@@ -563,8 +569,36 @@ impl Desk {
                 id
             }
         };
-        let level = Str::from_static(self.effort.thought_level_value());
-        turn.to(path::<AcpSessions>(())).send(&SetThoughtLevel { session, level })?;
+        let level_wire = Str::from_static(self.effort.thought_level_value());
+        turn.to(path::<AcpSessions>(())).send(&SetThoughtLevel { session: session.clone(), level: level_wire })?;
+        if let Some(level) = ThoughtLevel::parse(self.effort.thought_level_value()) {
+            turn.to(path::<AcpSessions>(()))
+                .send(&SetSessionConfig { session: session.clone(), config: SessionConfig::ThoughtLevel(level) })?;
+        }
+        if let Some(raw_model) = self.selected_model.as_str() {
+            if let Ok(model_id) = ModelId::parse(raw_model) {
+                turn.to(path::<AcpSessions>(()))
+                    .send(&SetSessionConfig { session, config: SessionConfig::Model(model_id) })?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Marks Main's active desk session ended so the next turn opens a fresh generation (used by `/compact`).
+    pub fn mark_main_session_ended(&mut self) {
+        if let SessionLink::Following { sessions, .. } = &mut self.link.session {
+            sessions.life = DeskLife::Ended;
+        }
+    }
+
+    /// Sends [`HibernateSession`] for Main's current session so its idle ACP subprocess stops cleanly.
+    pub fn hibernate_main_session(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.is_sandbox() {
+            return Ok(());
+        }
+        if let SessionLink::Following { id, .. } = &self.link.session {
+            turn.to(path::<AcpSessions>(())).send(&HibernateSession { session: id.clone() })?;
+        }
         Ok(())
     }
 
@@ -899,6 +933,7 @@ impl Desk {
                 _ => {}
             }
             if auto_drain {
+                self.flush_pending_agent_config(turn)?;
                 self.dispatch_next_queued(turn)?;
             }
         }
@@ -952,8 +987,15 @@ impl Desk {
                 self.thread.notice(format_auth_notice(&methods, detail.as_str()), now_seconds);
                 self.end_turn(Str::empty(), now_seconds);
             }
-            StreamEvent::SessionConnected { .. } => {
+            StreamEvent::SessionConnected { profile, models, .. } => {
                 self.agent_notice = AgentConnectionNotice::Healthy;
+                self.session_capabilities.profile = Str::copy_str(profile.as_str());
+                if let ReportedModels::Known { current, available } = models {
+                    let current_str = Str::copy_str(current.as_str());
+                    self.session_capabilities.current_model = SessionModelChoice::Explicit(current_str);
+                    self.session_capabilities.available_models =
+                        available.into_iter().map(|model| Str::copy_str(model.as_str())).collect();
+                }
             }
             StreamEvent::SessionHibernated => {
                 self.agent_notice = AgentConnectionNotice::Hibernated;

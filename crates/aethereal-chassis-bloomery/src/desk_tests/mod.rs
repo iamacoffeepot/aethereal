@@ -1058,6 +1058,7 @@ fn outward_rightward_queue_pane_and_code_review_diff_live_preview() -> Result<()
             workers: snapshot.workers,
             patches: snapshot.patches,
             steering_cadence: snapshot.steering_cadence,
+            ..Default::default()
         },
     )?;
     run(&mut harness, 2);
@@ -2198,6 +2199,7 @@ fn sabi_review_bar_override_alerts_verdicts_and_cadence_toggle() -> Result<(), U
         workers: Vec::new(),
         patches: vec![sample_sabi_review_patch()],
         steering_cadence: SteeringCadence::PerCompile,
+        ..Default::default()
     };
     harness.tell(bus, &sync)?;
     run(&mut harness, 3);
@@ -2336,6 +2338,7 @@ fn multi_agent_switcher_stage_lens_and_degraded_banners_work_end_to_end() -> Res
             workers: Vec::new(),
             patches: Vec::new(),
             steering_cadence: SteeringCadence::PerCompile,
+            ..Default::default()
         },
     )?;
     run(&mut harness, 3);
@@ -2386,5 +2389,150 @@ fn multi_agent_switcher_stage_lens_and_degraded_banners_work_end_to_end() -> Res
     let closed = harness.state(desk)?;
     assert_eq!(closed.open_agent_stage(), OpenAgentStage::None);
     assert_eq!(closed.active_lens(), StageLens::Game);
+    Ok(())
+}
+
+fn sample_pr4_agents() -> Vec<aethereal_bloomery_stage::StageAgentSummary> {
+    use aethereal_bloomery_stage::{
+        StageAgentPhase, StageAgentRole, StageAgentRoster, StageAgentScope, StageAgentSummary, StageThoughtLevel,
+    };
+
+    let mut agents = sample_stage_agents();
+    agents.push(StageAgentSummary {
+        id: 3,
+        role: StageAgentRole::Agent,
+        scope: StageAgentScope::Project(Str::from_static("pong")),
+        title: Str::from_static("Tune Physics Tick"),
+        session: Str::from_static("agent-3-g1"),
+        generation: 1,
+        branch: Str::from_static("branch/desk-agent-3"),
+        phase: StageAgentPhase::Idle,
+        roster: StageAgentRoster::Recent,
+        pinned: false,
+        sticky: false,
+        behind_main: false,
+        open_patch_count: 0,
+        profile: Str::from_static("claude"),
+        model: Str::from_static("claude-sonnet-4"),
+        thought_level: StageThoughtLevel::Medium,
+        detail: Str::from_static("Verified 60Hz substep"),
+        recent_steps: Vec::new(),
+        stream_preview: Str::empty(),
+        elapsed_seconds: 0,
+    });
+    agents
+}
+
+#[test]
+fn dynamic_model_picker_compact_prefs_and_history_lens_work_end_to_end() -> Result<(), Unheard> {
+    use aethereal_bloomery_acp::{AcpStreamEvent, ReportedModels, ReportedModes, StreamEvent};
+    use aethereal_bloomery_desk::{EffortLevel, HistoryFilter, PendingAgentConfig, SessionModelChoice, StageLens};
+    use aethereal_bloomery_llm::{AgentProfileName, ExternalSessionId, ModelId, SessionId};
+    use aethereal_bloomery_stage::{StageBus, StageHibernationPolicy, StageQueueSync, SteeringCadence};
+    use aethereal_ui::ItemKey;
+
+    let mut harness = program()?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+    let bus = harness.root::<StageBus>();
+
+    harness.tell(
+        bus,
+        &StageQueueSync {
+            agents: sample_pr4_agents(),
+            workers: Vec::new(),
+            patches: Vec::new(),
+            steering_cadence: SteeringCadence::PerCompile,
+            available_profiles: vec![Str::from_static("agy"), Str::from_static("claude")],
+            ..Default::default()
+        },
+    )?;
+    run(&mut harness, 3);
+
+    // Switch to Agent 1 so stream events for agent-1-g1 populate live reported models.
+    click(&mut harness, &DeskNode::AgentSwitcherBtn.path())?;
+    click(&mut harness, &DeskNode::AgentSwitcherList.path().child(Segment::Item(ItemKey::new(1))))?;
+
+    let session = SessionId::parse("agent-1-g1").map_err(|why| Unheard::Program(format!("{why:?}")))?;
+    let profile = AgentProfileName::parse("agy").map_err(|why| Unheard::Program(format!("{why:?}")))?;
+    let ext = ExternalSessionId::parse("ext-pr4").map_err(|why| Unheard::Program(format!("{why:?}")))?;
+    let pro = ModelId::parse("gemini-2.5-pro").map_err(|why| Unheard::Program(format!("{why:?}")))?;
+    let flash = ModelId::parse("gemini-2.5-flash").map_err(|why| Unheard::Program(format!("{why:?}")))?;
+    harness.tell(
+        desk,
+        &AcpStreamEvent {
+            session,
+            event: StreamEvent::SessionConnected {
+                profile,
+                external_session_id: ext,
+                models: ReportedModels::Known { current: pro.clone(), available: vec![pro, flash] },
+                modes: ReportedModes::Unspecified,
+            },
+        },
+    )?;
+    run(&mut harness, 2);
+
+    let connected = harness.state(desk)?;
+    assert_eq!(connected.profile_picker_items().len(), 2);
+    assert_eq!(connected.model_picker_items().len(), 3, "Provider default + 2 reported models");
+    assert!(connected.composer_config_label().contains("gemini-2.5-pro"));
+
+    // Select second reported model (index 2 => gemini-2.5-flash) through the composer popover.
+    click(&mut harness, &DeskNode::EffortBtn.path())?;
+    click(&mut harness, &DeskNode::ModelPickerList.path().child(Segment::Item(ItemKey::new(2))))?;
+    assert_eq!(
+        harness.state(desk)?.selected_model(),
+        &SessionModelChoice::Explicit(Str::from_static("gemini-2.5-flash"))
+    );
+
+    // Submitting a prompt puts the agent in waiting state; effort change mid-turn queues for next turn.
+    type_text(&mut harness, "polish hud")?;
+    enter(&mut harness)?;
+    assert!(harness.state(desk)?.is_waiting());
+    click(&mut harness, &DeskNode::EffortBtn.path())?;
+    click(&mut harness, &DeskNode::EffortOptLow.path())?;
+    assert!(matches!(
+        harness.state(desk)?.pending_agent_config(),
+        PendingAgentConfig::Queued { effort: EffortLevel::Low, .. }
+    ));
+
+    // Switch back to Main and run /compact -> posts muted compaction note cleanly.
+    click(&mut harness, &DeskNode::AgentSwitcherBtn.path())?;
+    click(&mut harness, &DeskNode::AgentSwitchMainBtn.path())?;
+    type_text(&mut harness, "/compact")?;
+    enter(&mut harness)?;
+    let compacted = harness.state(desk)?;
+    assert!(compacted.thread.messages().iter().any(|msg| {
+        let text: String = msg.text.source().chunks().collect();
+        text.contains("Context compacted")
+    }));
+
+    // Preferences runtime controls: Idle Hibernation 15m, Auto-compact On, Active Bar LRU Cap 12.
+    click(&mut harness, &DeskNode::PrefsBtn.path())?;
+    click(&mut harness, &DeskNode::Hibernate15mBtn.path())?;
+    click(&mut harness, &DeskNode::AutoCompactBtn.path())?;
+    click(&mut harness, &DeskNode::LruCap12Btn.path())?;
+    let prefs = harness.state(desk)?.runtime_settings();
+    assert_eq!(prefs.idle_hibernation, StageHibernationPolicy::AfterSeconds(900));
+    assert!(prefs.auto_compact_on_hibernate);
+    assert_eq!(prefs.active_lru_cap, 12);
+
+    // Dismiss prefs popover, open full-stage StageLens::History, filter Recent / Archived, and close cleanly.
+    click(&mut harness, &DeskNode::PrefsBtn.path())?;
+    click(&mut harness, &DeskNode::ProjectsSidebarBtn.path())?;
+    click(&mut harness, &DeskNode::OpenHistoryBtn.path())?;
+    assert_eq!(harness.state(desk)?.active_lens(), StageLens::History);
+    assert_eq!(harness.state(desk)?.history_stage_items().len(), 2);
+
+    click(&mut harness, &DeskNode::HistoryFilterRecentBtn.path())?;
+    assert_eq!(harness.state(desk)?.history_filter(), HistoryFilter::Recent);
+    assert_eq!(harness.state(desk)?.history_stage_items().len(), 1);
+
+    click(&mut harness, &DeskNode::HistoryFilterArchivedBtn.path())?;
+    assert_eq!(harness.state(desk)?.history_filter(), HistoryFilter::Archived);
+    assert_eq!(harness.state(desk)?.history_stage_items().len(), 1);
+
+    click(&mut harness, &DeskNode::LensHistoryCloseBtn.path())?;
+    assert_eq!(harness.state(desk)?.active_lens(), StageLens::Game);
     Ok(())
 }

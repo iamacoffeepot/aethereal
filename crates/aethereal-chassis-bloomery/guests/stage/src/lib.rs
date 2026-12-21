@@ -8,8 +8,8 @@ mod agent;
 mod sabi;
 
 pub use agent::{
-    StageAgentAction, StageAgentPhase, StageAgentRole, StageAgentRoster, StageAgentScope, StageAgentSummary,
-    StageThoughtLevel,
+    StageAgentAction, StageAgentPhase, StageAgentRole, StageAgentRoster, StageAgentRuntimeSettings, StageAgentScope,
+    StageAgentSummary, StageHibernationPolicy, StageThoughtLevel,
 };
 pub use sabi::{
     AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict, CostEntrySummary,
@@ -114,6 +114,8 @@ pub struct StageHubSnapshot {
     pub workers: Vec<WorkerJob>,
     pub patches: Vec<QueuedPatch>,
     pub steering_cadence: SteeringCadence,
+    pub available_profiles: Vec<Str>,
+    pub runtime_settings: StageAgentRuntimeSettings,
 }
 
 /// Control messages forwarded from [`StageBus`] to subscribed stages.
@@ -197,6 +199,8 @@ pub struct StageQueueSync {
     pub workers: Vec<WorkerJob>,
     pub patches: Vec<QueuedPatch>,
     pub steering_cadence: SteeringCadence,
+    pub available_profiles: Vec<Str>,
+    pub runtime_settings: StageAgentRuntimeSettings,
 }
 
 /// Sent by a stage guest on startup so it receives [`StageControl`] commands.
@@ -314,6 +318,8 @@ pub struct StageBus {
     workers: Vec<WorkerJob>,
     patches: Vec<QueuedPatch>,
     steering_cadence: SteeringCadence,
+    available_profiles: Vec<Str>,
+    runtime_settings: StageAgentRuntimeSettings,
     title_overrides: Vec<(Str, Str)>,
     next_blank_stage: u32,
     theme_dark: bool,
@@ -349,6 +355,8 @@ impl StageBus {
             workers: self.workers.clone(),
             patches: self.patches.clone(),
             steering_cadence: self.steering_cadence,
+            available_profiles: self.available_profiles.clone(),
+            runtime_settings: self.runtime_settings,
         }
     }
 
@@ -392,7 +400,41 @@ impl StageBus {
                 }
                 updated
             }
-            StageQueueAction::Agent(_) => false,
+            StageQueueAction::Agent(agent_action) => match agent_action {
+                StageAgentAction::ConfigureRuntime(settings) => {
+                    self.runtime_settings = settings;
+                    true
+                }
+                StageAgentAction::SetRoster { agent_id, roster } => {
+                    if let Some(agent) = self.agents.iter_mut().find(|item| item.id == agent_id) {
+                        agent.roster = roster;
+                        true
+                    } else {
+                        false
+                    }
+                }
+                StageAgentAction::SwitchConfig { agent_id, profile, model, thought_level } => {
+                    if let Some(agent) = self.agents.iter_mut().find(|item| item.id == agent_id) {
+                        if !profile.is_empty() {
+                            agent.profile = profile;
+                        }
+                        agent.model = model;
+                        agent.thought_level = thought_level;
+                        true
+                    } else {
+                        false
+                    }
+                }
+                StageAgentAction::Compact { agent_id } => {
+                    if let Some(agent) = self.agents.iter_mut().find(|item| item.id == agent_id) {
+                        agent.generation = agent.generation.saturating_add(1);
+                        true
+                    } else {
+                        false
+                    }
+                }
+                _ => false,
+            },
         };
         if changed {
             self.broadcast_snapshot(turn)?;
@@ -470,6 +512,8 @@ impl StageBus {
             workers: Vec::new(),
             patches: Vec::new(),
             steering_cadence: SteeringCadence::default(),
+            available_profiles: Vec::new(),
+            runtime_settings: StageAgentRuntimeSettings::default(),
             title_overrides: Vec::new(),
             next_blank_stage: 1,
             theme_dark: true,
@@ -540,6 +584,8 @@ impl StageBus {
         self.workers = sync.workers;
         self.patches = sync.patches;
         self.steering_cadence = sync.steering_cadence;
+        self.available_profiles = sync.available_profiles;
+        self.runtime_settings = sync.runtime_settings;
         self.broadcast_snapshot(turn)
     }
 
