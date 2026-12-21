@@ -100,6 +100,8 @@ pub enum StageLens {
     Scratchpad,
     /// Full-width Stage Well Code Review for `patch_id`, toggled between `Diff` (`false`) and `Live Preview` (`true`).
     Review { patch_id: u64, live_preview: bool },
+    /// Full-width Stage Well Agent transcript view for `agent_id` while the dock snaps back to Main.
+    Agent { agent_id: u64 },
 }
 
 /// Active content tab inside the generalized right-side Studio Drawer (`:desk/queue_drawer:`).
@@ -163,6 +165,7 @@ pub struct ProjectSidebarItem {
     pub meta: Str,
     pub has_meta: bool,
     pub subtabs: Vec<ProjectSubtabItem>,
+    pub agents: Vec<SidebarAgentItem>,
 }
 
 /// View projection for one archived project row inside the collapsible Archived footer.
@@ -617,4 +620,48 @@ pub fn tool_call_items(group: &ToolGroup) -> Vec<ToolCallItem> {
             }
         })
         .collect()
+}
+
+/// View projection for one agent entry inside the right chat switcher dropdown.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AgentSwitcherItem {
+    pub id: u64,
+    pub title: Str,
+    pub meta: Str,
+    pub has_meta: bool,
+    pub dot_colour: Colour,
+    pub active: bool,
+    pub pinned: bool,
+}
+
+/// View projection for one agent row in the left sidebar (under a project or under General/History).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SidebarAgentItem {
+    pub id: u64,
+    pub title: Str,
+    pub meta: Str,
+    pub has_meta: bool,
+    pub dot_colour: Colour,
+    pub active: bool,
+    pub archived: bool,
+}
+
+/// View projection for one compact clickable background agent card inside Main's chat dock.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActiveAgentCardItem {
+    pub id: u64,
+    pub title: Str,
+    pub meta: Str,
+    pub dot_colour: Colour,
+}
+
+/// View projection for one append-only timeline entry inside full-stage `StageLens::Agent`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.agent_stage_timeline_item")]
+pub struct AgentStageTimelineItem {
+    pub id: u64,
+    pub kind_label: Str,
+    pub body: Str,
+    pub is_divider: bool,
+    pub is_error: bool,
 }

@@ -1,5 +1,6 @@
 //! Studio v5 layout styles, theme palettes, and Markdown prose tokens for Bloomery's Desk and UI scratchpads.
 
+mod agent;
 mod chat;
 mod chrome;
 mod composer;
@@ -8,6 +9,7 @@ mod sabi;
 mod stage;
 mod theme;
 
+pub use agent::*;
 pub use chat::*;
 pub use chrome::*;
 pub use composer::*;

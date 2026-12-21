@@ -323,3 +323,155 @@ impl ReviewSabiPanel {
         *self = Self::Closed;
     }
 }
+
+/// Which agent conversation is currently loaded in [`crate::Desk`]'s right chat dock.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.active_agent")]
+pub enum ActiveAgent {
+    #[default]
+    Main,
+    Agent(u64),
+}
+
+impl ActiveAgent {
+    #[must_use]
+    pub const fn agent_id(self) -> Option<u64> {
+        match self {
+            Self::Main => None,
+            Self::Agent(id) => Some(id),
+        }
+    }
+
+    #[must_use]
+    pub const fn is_main(self) -> bool {
+        matches!(self, Self::Main)
+    }
+
+    #[must_use]
+    pub const fn is_agent(self, id: u64) -> bool {
+        matches!(self, Self::Agent(current) if current == id)
+    }
+}
+
+/// Which agent is popped out into the full-stage `StageLens::Agent` canvas (while the dock stays on Main).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.open_agent_stage")]
+pub enum OpenAgentStage {
+    #[default]
+    None,
+    Agent(u64),
+}
+
+impl OpenAgentStage {
+    #[must_use]
+    pub const fn agent_id(self) -> Option<u64> {
+        match self {
+            Self::None => None,
+            Self::Agent(id) => Some(id),
+        }
+    }
+
+    #[must_use]
+    pub const fn is_open(self) -> bool {
+        matches!(self, Self::Agent(_))
+    }
+
+    pub fn close(&mut self) {
+        *self = Self::None;
+    }
+}
+
+/// Non-blocking degraded-connection status banner for the active agent conversation.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.agent_connection_notice")]
+pub enum AgentConnectionNotice {
+    #[default]
+    Healthy,
+    Hibernated,
+    Detached {
+        reason: Str,
+    },
+    ProviderUnavailable {
+        detail: Str,
+    },
+    AuthRequired {
+        detail: Str,
+    },
+}
+
+impl AgentConnectionNotice {
+    #[must_use]
+    pub const fn is_visible(&self) -> bool {
+        !matches!(self, Self::Healthy)
+    }
+
+    #[must_use]
+    pub const fn is_severe(&self) -> bool {
+        matches!(self, Self::Detached { .. } | Self::ProviderUnavailable { .. } | Self::AuthRequired { .. })
+    }
+
+    #[must_use]
+    pub const fn is_detached(&self) -> bool {
+        matches!(self, Self::Detached { .. })
+    }
+}
+
+/// Inline agent title editor active beneath the right chat header.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.inline_agent_rename")]
+pub enum InlineAgentRename {
+    #[default]
+    Idle,
+    Editing {
+        agent_id: u64,
+        draft: Str,
+    },
+}
+
+impl InlineAgentRename {
+    #[must_use]
+    pub const fn is_editing(&self) -> bool {
+        matches!(self, Self::Editing { .. })
+    }
+
+    #[must_use]
+    pub fn draft(&self) -> &str {
+        match self {
+            Self::Idle => "",
+            Self::Editing { draft, .. } => draft.as_str(),
+        }
+    }
+
+    pub fn set_draft(&mut self, next: Str) {
+        if let Self::Editing { draft, .. } = self {
+            *draft = next;
+        }
+    }
+
+    pub fn cancel(&mut self) {
+        *self = Self::Idle;
+    }
+}
+
+/// Live ACP session stream currently subscribed for a non-Main agent conversation.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.followed_agent_session")]
+pub enum FollowedAgentSession {
+    #[default]
+    None,
+    Session(aethereal_bloomery_llm::SessionId),
+}
+
+impl FollowedAgentSession {
+    #[must_use]
+    pub fn matches(&self, session: &aethereal_bloomery_llm::SessionId) -> bool {
+        matches!(self, Self::Session(current) if current == session)
+    }
+
+    pub fn take(&mut self) -> Option<aethereal_bloomery_llm::SessionId> {
+        match mem::take(self) {
+            Self::None => None,
+            Self::Session(session) => Some(session),
+        }
+    }
+}

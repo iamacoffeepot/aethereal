@@ -7,6 +7,7 @@
 
 #![forbid(unsafe_code)]
 
+mod agents;
 mod composer;
 mod desk_state;
 mod drawer;
@@ -25,15 +26,17 @@ pub use aethereal_bloomery_desk_ui::{DiffLineKind, marks, styles, syntax, tool_g
 use aethereal_bloomery_desk_ui::{canvas, review, state, thread};
 pub use aethereal_bloomery_views::{DeskId, DeskRequested, PickPin, Stroke, format_attachment_badge};
 pub use canvas::{DockAnchor, ToolMode};
+pub use desk_state::{ActiveAgent, AgentConnectionNotice, OpenAgentStage};
 use desk_state::{
-    DeskWindow, DockDrag, ExpandedWorker, OpenFile, OpenReview, PenPreview, ReviewSabiPanel, StageRectSync,
-    StepPending, VoidDrawerDrag, VoidDrawerPos,
+    DeskWindow, DockDrag, ExpandedWorker, FollowedAgentSession, InlineAgentRename, OpenFile, OpenReview, PenPreview,
+    ReviewSabiPanel, StageRectSync, StepPending, VoidDrawerDrag, VoidDrawerPos,
 };
 use events::__DeskEventArgs;
 pub use items::{
-    ArchivedProjectItem, AttachmentChipItem, ChatItem, DrawerTab, EffortLevel, FileEntry, FileLineItem, PatchItem,
-    ProjectSidebarItem, ProjectSubtabItem, QueueFilter, QueuedMessage, QueuedMessageItem, RailSide, RecordedFrame,
-    RecordedSequence, RecordingSession, StageLens, ThinkingDot, ToolCallItem, WorkerItem, WorkerStepItem,
+    AgentStageTimelineItem, ArchivedProjectItem, AttachmentChipItem, ChatItem, DrawerTab, EffortLevel, FileEntry,
+    FileLineItem, PatchItem, ProjectSidebarItem, ProjectSubtabItem, QueueFilter, QueuedMessage, QueuedMessageItem,
+    RailSide, RecordedFrame, RecordedSequence, RecordingSession, StageLens, ThinkingDot, ToolCallItem, WorkerItem,
+    WorkerStepItem,
 };
 pub use live::{
     DeskAppend, DeskArtifactRead, DeskHead, DeskLink, DeskQuery, DeskStageMedia, DeskToolCall, DeskWindowClose,
@@ -161,6 +164,15 @@ pub struct Desk {
     pub stage_hub: StageHubSnapshot,
     pub queued_messages: Vec<QueuedMessage>,
     next_queued_message_id: u64,
+    pub active_agent: ActiveAgent,
+    pub open_agent_stage: OpenAgentStage,
+    pub agent_notice: AgentConnectionNotice,
+    pub agent_rename: InlineAgentRename,
+    pub followed_agent_session: FollowedAgentSession,
+    pub agent_switcher_open: bool,
+    pub agent_menu_open: bool,
+    pub agent_history_open: bool,
+    pub stage_agent_timeline: Vec<AgentStageTimelineItem>,
 }
 
 impl Desk {
@@ -222,6 +234,21 @@ impl Desk {
     #[must_use]
     pub const fn any_popover_open(&self) -> bool {
         self.prefs_menu_open || self.effort_menu_open
+    }
+
+    #[must_use]
+    pub const fn active_agent(&self) -> ActiveAgent {
+        self.active_agent
+    }
+
+    #[must_use]
+    pub const fn open_agent_stage(&self) -> OpenAgentStage {
+        self.open_agent_stage
+    }
+
+    #[must_use]
+    pub const fn agent_notice(&self) -> &AgentConnectionNotice {
+        &self.agent_notice
     }
 
     /// Whether the horizontally expanded Worker & Patch Queue side pane is open.
@@ -441,6 +468,15 @@ impl Desk {
             stage_hub: initial_stage_hub,
             queued_messages: Vec::new(),
             next_queued_message_id: 1,
+            active_agent: ActiveAgent::Main,
+            open_agent_stage: OpenAgentStage::None,
+            agent_notice: AgentConnectionNotice::Healthy,
+            agent_rename: InlineAgentRename::Idle,
+            followed_agent_session: FollowedAgentSession::None,
+            agent_switcher_open: false,
+            agent_menu_open: false,
+            agent_history_open: false,
+            stage_agent_timeline: Vec::new(),
         };
         let initial_rect = desk.computed_stage_rect();
         desk.stage_rect_sync = StageRectSync::from_rect(initial_rect);
@@ -530,6 +566,12 @@ impl Desk {
         }
         self.stage_hub = snapshot;
         self.refresh_review_view_cache();
+        if let ActiveAgent::Agent(agent_id) = self.active_agent {
+            self.query_agent_detail(agent_id, false, turn)?;
+        }
+        if let OpenAgentStage::Agent(agent_id) = self.open_agent_stage {
+            self.query_agent_detail(agent_id, true, turn)?;
+        }
         self.sync_stage_rect(turn)
     }
 
@@ -767,6 +809,15 @@ impl Upgrades for Desk {
             stage_hub: old.form.stage_hub.ok().flatten().unwrap_or_default(),
             queued_messages: old.form.queued_messages.ok().flatten().unwrap_or_default(),
             next_queued_message_id: old.form.next_queued_message_id.ok().flatten().unwrap_or(1),
+            active_agent: old.form.active_agent.ok().flatten().unwrap_or_default(),
+            open_agent_stage: old.form.open_agent_stage.ok().flatten().unwrap_or_default(),
+            agent_notice: AgentConnectionNotice::Healthy,
+            agent_rename: InlineAgentRename::Idle,
+            followed_agent_session: FollowedAgentSession::None,
+            agent_switcher_open: false,
+            agent_menu_open: false,
+            agent_history_open: old.form.agent_history_open.ok().flatten().unwrap_or(false),
+            stage_agent_timeline: old.form.stage_agent_timeline.ok().flatten().unwrap_or_default(),
         };
         desk.refresh_file_view_cache();
         desk.refresh_review_view_cache();

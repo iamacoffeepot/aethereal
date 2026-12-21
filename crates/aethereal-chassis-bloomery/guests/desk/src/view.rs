@@ -12,7 +12,12 @@ use super::canvas::{
 };
 use super::pins::TargetHighlight;
 use super::styles::{
-    HANKO_VERMILION, HERO_STAMP, MINI_STAMP, SAKURA_ROSE, SabiTone, THINKING_STAMP, VOID_HERO_STAMP,
+    HANKO_VERMILION, HERO_STAMP, MINI_STAMP, SAKURA_ROSE, SabiTone, THINKING_STAMP, VOID_HERO_STAMP, active_agent_card,
+    active_agent_card_meta, active_agent_card_title, active_agents_strip, agent_bar, agent_bar_icon_btn,
+    agent_bar_icon_text, agent_dropdown_label, agent_dropdown_meta, agent_dropdown_panel, agent_dropdown_row,
+    agent_meta_chip, agent_meta_chip_text, agent_notice_action_btn, agent_notice_banner, agent_notice_text,
+    agent_rename_bar, agent_rename_input, agent_stage_header, agent_stage_scroll, agent_stage_shell,
+    agent_switcher_btn, agent_switcher_title, agent_timeline_body, agent_timeline_card, agent_timeline_kind,
     archived_project_row, archived_project_title, archived_restore_btn, archived_restore_text, aside_slot,
     attach_badge, attach_text, blank_stage_canvas, blank_stage_hint_pill, blank_stage_hint_text, bubble_meta,
     card_halo, card_rim, chat_row, chat_scroll, chat_zone, chip_glyph_slot, compact_glyph_slot, composer_bar,
@@ -52,17 +57,17 @@ use super::styles::{
     review_sabi_note, review_sabi_override_btn, review_sabi_override_callout, review_sabi_override_reason,
     review_sabi_override_text, review_sabi_pill, review_sabi_pill_text, review_sabi_row, review_sabi_row_top,
     review_sabi_summary, review_sabi_toggle_btn, review_sabi_toggle_text, review_sabi_why_text, review_scroll_body,
-    review_section_label, review_title, review_verdict_btn, review_verdict_row, review_verdict_text, spacer,
-    stage_lens_strip, stage_lens_strip_row, stage_picker_row, stage_tag, stage_tag_text, stage_well_overlay,
-    stamp_layer, stamp_slot, status_dot, stop_square_icon, studio_titlebar_row, studio_titlebar_shell, submit_style,
-    swatch_btn, thinking_blossom, thinking_bubble, thinking_dot, thinking_dots, thinking_row, thinking_text,
-    time_label, tiny_glyph_slot, tip_box, tip_detail, tip_text, titlebar_brand_btn, titlebar_drag_slot,
-    titlebar_left_cluster, titlebar_sep, titlebar_status_pill, titlebar_status_text, titlebar_win_cluster,
-    tool_chevron, tool_dot, tool_group, tool_header, tool_header_row, tool_header_text, tool_list, tool_name, tool_row,
-    tool_row_slot, tool_style, tool_tip, tool_word, transport_icon_btn, transport_text, vertical_rim, void_drawer_grip,
-    void_hero_blossom, well_body, whole, win_corner_cap, win_ctrl_btn, win_edge_horiz, win_edge_vert,
-    win_perimeter_cap_row, win_perimeter_mid_row, worker_build_style, worker_detail_box, worker_edit_style,
-    worker_elapsed_text, worker_failed_style, worker_phase_dot, worker_phase_sep, worker_stream_box,
+    review_section_label, review_title, review_verdict_btn, review_verdict_row, review_verdict_text,
+    sidebar_section_label, spacer, stage_lens_strip, stage_lens_strip_row, stage_picker_row, stage_tag, stage_tag_text,
+    stage_well_overlay, stamp_layer, stamp_slot, status_dot, stop_square_icon, studio_titlebar_row,
+    studio_titlebar_shell, submit_style, swatch_btn, thinking_blossom, thinking_bubble, thinking_dot, thinking_dots,
+    thinking_row, thinking_text, time_label, tiny_glyph_slot, tip_box, tip_detail, tip_text, titlebar_brand_btn,
+    titlebar_drag_slot, titlebar_left_cluster, titlebar_sep, titlebar_status_pill, titlebar_status_text,
+    titlebar_win_cluster, tool_chevron, tool_dot, tool_group, tool_header, tool_header_row, tool_header_text,
+    tool_list, tool_name, tool_row, tool_row_slot, tool_style, tool_tip, tool_word, transport_icon_btn, transport_text,
+    vertical_rim, void_drawer_grip, void_hero_blossom, well_body, whole, win_corner_cap, win_ctrl_btn, win_edge_horiz,
+    win_edge_vert, win_perimeter_cap_row, win_perimeter_mid_row, worker_build_style, worker_detail_box,
+    worker_edit_style, worker_elapsed_text, worker_failed_style, worker_phase_dot, worker_phase_sep, worker_stream_box,
     worker_stream_text, worker_verify_style, workspace_body, workspace_frame, xray_headline, xray_mono,
 };
 use super::{__DeskEventArgs, Desk, Visibility};
@@ -332,6 +337,26 @@ aethereal_ui::view! { Desk, ui,
                         }
                     }
                     Column { show: self.has_open_review_tab(), style: lens_tab_divider(self.theme) }
+                    Column { show: self.has_open_agent_stage_tab(), style: lens_tab_shell(self.theme, self.is_agent_lens_active()),
+                        Column { style: lens_tab_top_bar(self.theme, self.is_agent_lens_active()) }
+                        Row { style: lens_tab_body,
+                            HoverButton {
+                                name: lens_agent_tab,
+                                style: lens_tab_btn,
+                                hover_bg: Colour::CLEAR,
+                                press_bg: Colour::CLEAR,
+                                click => self.select_agent_lens(),
+                                Text { style: lens_tab_text(self.theme, self.is_agent_lens_active()), "{self.agent_stage_tab_label()}" }
+                            }
+                            Button {
+                                name: lens_agent_close_btn,
+                                style: lens_tab_close_btn,
+                                click => self.close_agent_stage_tab(),
+                                Text { style: remove_x_text(self.theme), "×" }
+                            }
+                        }
+                    }
+                    Column { show: self.has_open_agent_stage_tab(), style: lens_tab_divider(self.theme) }
                     Column { style: spacer }
                     Row { show: self.is_review_lens_active(), style: lens_mode_cluster(self.theme),
                         Button {
@@ -349,6 +374,51 @@ aethereal_ui::view! { Desk, ui,
                     }
                 }
                 Column { style: horizontal_rim(self.header_rim()) }
+            }
+            Column {
+                name: agent_stage_surface,
+                show: self.show_agent_stage_surface(),
+                style: agent_stage_shell(
+                    self.theme,
+                    self.stage_well_left_pixels(),
+                    self.stage_well_width_pixels(),
+                    self.stage_well_overlay_height_pixels(),
+                ),
+                Row { style: agent_stage_header(self.theme),
+                    Column { style: queue_row_stack,
+                        Text { style: review_title(self.theme), "{self.stage_agent_title()}" }
+                        Text { style: agent_dropdown_meta(self.theme), "{self.stage_agent_meta()}" }
+                    }
+                    Column { style: spacer }
+                    HoverButton {
+                        name: agent_stage_dock_btn,
+                        style: agent_notice_action_btn(self.theme),
+                        hover_bg: self.sidebar_hover_bg(),
+                        press_bg: self.sidebar_press_bg(),
+                        click => self.open_stage_agent_in_dock(),
+                        Text { style: agent_dropdown_label(self.theme, true), "Open in Dock" }
+                    }
+                    HoverButton {
+                        style: queue_inline_x_btn,
+                        hover_bg: self.sidebar_hover_bg(),
+                        press_bg: self.sidebar_press_bg(),
+                        click => self.close_agent_stage_tab(),
+                        Text { style: remove_x_text(self.theme), "×" }
+                    }
+                }
+                Column { style: horizontal_rim(self.header_rim()) }
+                Scroll { ..,
+                    name: agent_stage_scroll,
+                    style: agent_stage_scroll(),
+                    Column {
+                        style: dropdown_list,
+                        items: self.stage_agent_timeline_items() as item key item.id,
+                        Column { style: agent_timeline_card(self.theme, item.is_divider),
+                            Text { style: agent_timeline_kind(self.theme, item.is_error), text: item.kind_label }
+                            Text { style: agent_timeline_body(self.theme), text: item.body }
+                        }
+                    }
+                }
             }
             Column {
                 name: review_surface,
@@ -662,6 +732,194 @@ aethereal_ui::view! { Desk, ui,
                         }
                         Column { style: horizontal_rim(self.banner_rim()) }
                     }
+                    Column {
+                        name: agent_bar_wrap,
+                        show: self.show_agent_bar(),
+                        Row { name: agent_bar, style: agent_bar(self.theme),
+                            HoverButton {
+                                name: agent_switcher_btn,
+                                style: agent_switcher_btn(self.theme, self.agent_switcher_open),
+                                hover_bg: self.sidebar_hover_bg(),
+                                press_bg: self.sidebar_press_bg(),
+                                click => self.toggle_agent_switcher(),
+                                Row { style: stage_picker_row,
+                                    Column { style: status_dot(self.active_agent_dot_colour()) }
+                                    Text { style: agent_switcher_title(self.theme), "{self.active_agent_title()}" }
+                                    Text { style: agent_dropdown_meta(self.theme), "▾" }
+                                }
+                            }
+                            Column { show: self.show_active_agent_behind_chip(), style: agent_meta_chip(self.theme, false),
+                                Text { style: agent_meta_chip_text(self.theme, false), "Behind main" }
+                            }
+                            HoverButton {
+                                show: self.show_active_agent_review_chip(),
+                                style: agent_meta_chip(self.theme, true),
+                                hover_bg: self.sidebar_hover_bg(),
+                                press_bg: self.sidebar_press_bg(),
+                                click => self.open_agent_review_clicked(),
+                                Text { style: agent_meta_chip_text(self.theme, true), "{self.active_agent_review_chip_label()}" }
+                            }
+                            Column { style: spacer }
+                            Tooltip { show: self.show_active_agent_controls(), side: Side::Below, delay: self.tip_delay(),
+                                HoverButton {
+                                    name: agent_pin_btn,
+                                    style: agent_bar_icon_btn(self.theme, self.active_agent_pinned()),
+                                    hover_bg: self.sidebar_hover_bg(),
+                                    press_bg: self.sidebar_press_bg(),
+                                    click => self.toggle_agent_pin(),
+                                    Text { style: agent_bar_icon_text(self.theme, self.active_agent_pinned()), "P" }
+                                }
+                                Column { style: tip_box(self.theme),
+                                    Text { style: tip_text(self.theme), "Pin / unpin agent on Active bar" }
+                                }
+                            }
+                            Tooltip { show: self.show_active_agent_controls(), side: Side::Below, delay: self.tip_delay(),
+                                HoverButton {
+                                    name: agent_pop_btn,
+                                    style: agent_bar_icon_btn(self.theme, false),
+                                    hover_bg: self.sidebar_hover_bg(),
+                                    press_bg: self.sidebar_press_bg(),
+                                    click => self.pop_active_agent_to_stage(),
+                                    Text { style: agent_bar_icon_text(self.theme, false), "⤢" }
+                                }
+                                Column { style: tip_box(self.theme),
+                                    Text { style: tip_text(self.theme), "Pop agent to full stage (snap dock to Main)" }
+                                }
+                            }
+                            Tooltip { side: Side::Below, delay: self.tip_delay(),
+                                HoverButton {
+                                    name: agent_new_btn,
+                                    style: agent_bar_icon_btn(self.theme, false),
+                                    hover_bg: self.sidebar_hover_bg(),
+                                    press_bg: self.sidebar_press_bg(),
+                                    click => self.new_agent_clicked(),
+                                    Text { style: agent_bar_icon_text(self.theme, false), "+" }
+                                }
+                                Column { style: tip_box(self.theme),
+                                    Text { style: tip_text(self.theme), "New agent on isolated branch" }
+                                }
+                            }
+                            Tooltip { show: self.show_active_agent_controls(), side: Side::Below, delay: self.tip_delay(),
+                                HoverButton {
+                                    name: agent_more_btn,
+                                    style: agent_bar_icon_btn(self.theme, self.agent_menu_open),
+                                    hover_bg: self.sidebar_hover_bg(),
+                                    press_bg: self.sidebar_press_bg(),
+                                    click => self.toggle_agent_menu(),
+                                    Text { style: agent_bar_icon_text(self.theme, self.agent_menu_open), "⋯" }
+                                }
+                                Column { style: tip_box(self.theme),
+                                    Text { style: tip_text(self.theme), "Agent actions" }
+                                }
+                            }
+                        }
+                        Column { style: horizontal_rim(self.header_rim()) }
+                        Column {
+                            name: agent_switcher_panel,
+                            show: self.agent_switcher_open,
+                            style: agent_dropdown_panel(self.theme),
+                            HoverButton {
+                                name: agent_switch_main_btn,
+                                style: agent_dropdown_row(self.theme, self.active_agent.is_main()),
+                                hover_bg: self.sidebar_hover_bg(),
+                                press_bg: self.sidebar_press_bg(),
+                                click => self.select_main_agent(),
+                                Row { style: project_row_inner,
+                                    Column { style: status_dot(self.working_dot_colour()) }
+                                    Text { style: agent_dropdown_label(self.theme, self.active_agent.is_main()), "Main" }
+                                    Column { style: spacer }
+                                    Text { style: agent_dropdown_meta(self.theme), "root" }
+                                }
+                            }
+                            Column {
+                                name: agent_switcher_list,
+                                style: dropdown_list,
+                                items: self.agent_switcher_items() as item key item.id,
+                                HoverButton {
+                                    style: agent_dropdown_row(self.theme, item.active),
+                                    hover_bg: self.sidebar_hover_bg(),
+                                    press_bg: self.sidebar_press_bg(),
+                                    click => self.select_agent(item.id),
+                                    Row { style: project_row_inner,
+                                        Column { style: status_dot(item.dot_colour) }
+                                        Text { style: agent_dropdown_label(self.theme, item.active), text: item.title }
+                                        Column { style: spacer }
+                                        Text { show: item.has_meta, style: agent_dropdown_meta(self.theme), text: item.meta }
+                                    }
+                                }
+                            }
+                        }
+                        Column {
+                            name: agent_menu_panel,
+                            show: self.show_agent_menu_panel(),
+                            style: agent_dropdown_panel(self.theme),
+                            HoverButton {
+                                style: agent_dropdown_row(self.theme, false),
+                                hover_bg: self.sidebar_hover_bg(),
+                                press_bg: self.sidebar_press_bg(),
+                                click => self.start_rename_agent(),
+                                Text { style: agent_dropdown_label(self.theme, false), "Rename agent" }
+                            }
+                            HoverButton {
+                                style: agent_dropdown_row(self.theme, false),
+                                hover_bg: self.sidebar_hover_bg(),
+                                press_bg: self.sidebar_press_bg(),
+                                click => self.toggle_agent_scope(),
+                                Text { style: agent_dropdown_label(self.theme, false), "{self.agent_rescope_menu_label()}" }
+                            }
+                            HoverButton {
+                                style: agent_dropdown_row(self.theme, false),
+                                hover_bg: self.sidebar_hover_bg(),
+                                press_bg: self.sidebar_press_bg(),
+                                click => self.archive_agent_clicked(),
+                                Text { style: agent_dropdown_label(self.theme, false), "Archive agent" }
+                            }
+                        }
+                        Row {
+                            name: agent_rename_bar,
+                            show: self.is_renaming_agent(),
+                            style: agent_rename_bar(self.theme),
+                            TextInput {
+                                name: agent_rename_input,
+                                style: agent_rename_input(self.theme),
+                                text: self.agent_rename_draft(),
+                                most_lines: 1,
+                                enter: Enter::Submits,
+                                change => self.typed_agent_rename(),
+                                submit => self.submit_agent_rename(),
+                                blur: Raises::Nothing,
+                            }
+                            HoverButton {
+                                style: agent_notice_action_btn(self.theme),
+                                hover_bg: self.sidebar_hover_bg(),
+                                press_bg: self.sidebar_press_bg(),
+                                click => self.submit_agent_rename(),
+                                Text { style: agent_dropdown_label(self.theme, true), "Save" }
+                            }
+                            HoverButton {
+                                style: queue_inline_x_btn,
+                                hover_bg: self.sidebar_hover_bg(),
+                                press_bg: self.sidebar_press_bg(),
+                                click => self.cancel_agent_rename(),
+                                Text { style: remove_x_text(self.theme), "×" }
+                            }
+                        }
+                        Row {
+                            name: agent_notice_banner,
+                            show: self.show_agent_notice_banner(),
+                            style: agent_notice_banner(self.theme, self.agent_notice_severe()),
+                            Text { style: agent_notice_text(self.theme, self.agent_notice_severe()), "{self.agent_notice_text()}" }
+                            HoverButton {
+                                name: agent_notice_action_btn,
+                                show: self.show_agent_notice_action(),
+                                style: agent_notice_action_btn(self.theme),
+                                hover_bg: self.sidebar_hover_bg(),
+                                press_bg: self.sidebar_press_bg(),
+                                click => self.recover_agent_clicked(),
+                                Text { style: agent_dropdown_label(self.theme, true), "{self.agent_notice_action_label()}" }
+                            }
+                        }
+                    }
                     Column { style: chat_zone(self.is_on_void()),
                         Column { show: self.show_docked_empty_state(), style: empty_state_wrap,
                             Column { style: empty_state_card(self.theme),
@@ -792,6 +1050,37 @@ aethereal_ui::view! { Desk, ui,
                                             Text { style: tip_text(self.theme), "Dismiss queued message" }
                                         }
                                     }
+                                }
+                            }
+                        }
+                    }
+                    Column {
+                        name: main_active_agents_strip,
+                        show: self.show_main_active_agent_cards(),
+                        style: active_agents_strip(self.theme),
+                        Column {
+                            style: dropdown_list,
+                            items: self.main_active_agent_cards() as agent key agent.id,
+                            Row { style: active_agent_card(self.theme),
+                                HoverButton {
+                                    style: queue_row_trigger,
+                                    hover_bg: self.sidebar_hover_bg(),
+                                    press_bg: self.sidebar_press_bg(),
+                                    click => self.select_agent(agent.id),
+                                    Column { style: queue_row_stack,
+                                        Row { style: queue_card_top_row,
+                                            Column { style: status_dot(agent.dot_colour) }
+                                            Text { style: active_agent_card_title(self.theme), text: agent.title }
+                                        }
+                                        Text { style: active_agent_card_meta(self.theme), text: agent.meta }
+                                    }
+                                }
+                                HoverButton {
+                                    style: agent_bar_icon_btn(self.theme, false),
+                                    hover_bg: self.sidebar_hover_bg(),
+                                    press_bg: self.sidebar_press_bg(),
+                                    click => self.pop_agent_card_to_stage(agent.id),
+                                    Text { style: agent_bar_icon_text(self.theme, false), "⤢" }
                                 }
                             }
                         }
@@ -1164,17 +1453,98 @@ aethereal_ui::view! { Desk, ui,
                                 }
                                 Row { show: project.expanded, style: project_subtabs_wrap,
                                     Column { style: project_subtab_guide(self.theme) }
-                                    Column {
-                                        style: project_subtabs_col,
-                                        items: project.subtabs as sub key sub.key,
-                                        HoverButton {
-                                            style: project_subtab_btn(self.theme, sub.active),
-                                            hover_bg: self.sidebar_hover_bg(),
-                                            press_bg: self.sidebar_press_bg(),
-                                            click => self.select_project_subtab(sub.key),
-                                            Text { style: project_subtab_text(self.theme, sub.active), text: sub.label }
+                                    Column { style: project_subtabs_col,
+                                        Column {
+                                            style: project_subtabs_col,
+                                            items: project.subtabs as sub key sub.key,
+                                            HoverButton {
+                                                style: project_subtab_btn(self.theme, sub.active),
+                                                hover_bg: self.sidebar_hover_bg(),
+                                                press_bg: self.sidebar_press_bg(),
+                                                click => self.select_project_subtab(sub.key),
+                                                Text { style: project_subtab_text(self.theme, sub.active), text: sub.label }
+                                            }
+                                        }
+                                        Column {
+                                            style: project_subtabs_col,
+                                            items: project.agents as agent key agent.id,
+                                            HoverButton {
+                                                style: project_subtab_btn(self.theme, agent.active),
+                                                hover_bg: self.sidebar_hover_bg(),
+                                                press_bg: self.sidebar_press_bg(),
+                                                click => self.select_agent(agent.id),
+                                                Row { style: project_row_inner,
+                                                    Column { style: status_dot(agent.dot_colour) }
+                                                    Text { style: project_subtab_text(self.theme, agent.active), text: agent.title }
+                                                    Column { style: spacer }
+                                                    Text { show: agent.has_meta, style: agent_dropdown_meta(self.theme), text: agent.meta }
+                                                }
+                                            }
                                         }
                                     }
+                                }
+                            }
+                        }
+                        Text { style: sidebar_section_label(self.theme), "AGENTS" }
+                        HoverButton {
+                            name: sidebar_main_agent_btn,
+                            style: project_subtab_btn(self.theme, self.active_agent.is_main()),
+                            hover_bg: self.sidebar_hover_bg(),
+                            press_bg: self.sidebar_press_bg(),
+                            click => self.select_main_agent(),
+                            Row { style: project_row_inner,
+                                Column { style: status_dot(self.active_agent_dot_colour()) }
+                                Text { style: project_subtab_text(self.theme, self.active_agent.is_main()), "Main" }
+                            }
+                        }
+                        Column {
+                            name: sidebar_general_agents,
+                            style: projects_sidebar_list,
+                            items: self.general_sidebar_agents() as agent key agent.id,
+                            HoverButton {
+                                style: project_subtab_btn(self.theme, agent.active),
+                                hover_bg: self.sidebar_hover_bg(),
+                                press_bg: self.sidebar_press_bg(),
+                                click => self.select_agent(agent.id),
+                                Row { style: project_row_inner,
+                                    Column { style: status_dot(agent.dot_colour) }
+                                    Text { style: project_subtab_text(self.theme, agent.active), text: agent.title }
+                                    Column { style: spacer }
+                                    Text { show: agent.has_meta, style: agent_dropdown_meta(self.theme), text: agent.meta }
+                                }
+                            }
+                        }
+                        HoverButton {
+                            name: sidebar_agent_history_toggle,
+                            style: projects_archived_toggle,
+                            hover_bg: self.archived_toggle_hover_bg(),
+                            press_bg: self.archived_toggle_press_bg(),
+                            click => self.toggle_agent_history_section(),
+                            Row { style: project_row_inner,
+                                Text {
+                                    style: projects_archived_label(self.theme, self.has_history_agents()),
+                                    "{self.agent_history_toggle_label()}"
+                                }
+                            }
+                        }
+                        Column {
+                            name: sidebar_agent_history_list,
+                            show: self.show_agent_history_list(),
+                            style: projects_archived_list,
+                            items: self.history_sidebar_agents() as agent key agent.id,
+                            Row { style: archived_project_row(self.theme),
+                                HoverButton {
+                                    style: project_select_btn,
+                                    hover_bg: self.sidebar_hover_bg(),
+                                    press_bg: self.sidebar_press_bg(),
+                                    click => self.select_agent(agent.id),
+                                    Text { style: archived_project_title(self.theme), text: agent.title }
+                                }
+                                Button {
+                                    show: agent.archived,
+                                    style: archived_restore_btn(self.theme),
+                                    click => self.restore_agent_clicked(agent.id),
+                                    Text { style: archived_restore_text(self.theme), "Restore" }
                                 }
                             }
                         }
@@ -1345,6 +1715,18 @@ aethereal_ui::view! { Desk, ui,
                                                     Text { show: !worker.failed, style: worker_verify_style(self.theme, worker.phase), "Verify" }
                                                     Text { show: worker.failed, style: worker_failed_style(self.theme), "Build failed" }
                                                 }
+                                            }
+                                        }
+                                        Tooltip { side: Side::Above, delay: self.tip_delay(),
+                                            HoverButton {
+                                                style: agent_bar_icon_btn(self.theme, false),
+                                                hover_bg: self.sidebar_hover_bg(),
+                                                press_bg: self.sidebar_press_bg(),
+                                                click => self.open_worker_chat(worker.id),
+                                                Text { style: agent_bar_icon_text(self.theme, false), "→" }
+                                            }
+                                            Column { style: tip_box(self.theme),
+                                                Text { style: tip_text(self.theme), "Open agent conversation" }
                                             }
                                         }
                                         Tooltip { side: Side::Above, delay: self.tip_delay(),
