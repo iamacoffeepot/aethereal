@@ -377,9 +377,10 @@ fn start_discard_patch(bridge: &mut QueueBridge, id: u64, turn: &mut Turn<'_, Qu
 }
 
 fn start_merge_patch(bridge: &mut QueueBridge, id: u64, turn: &mut Turn<'_, QueueBridge>) -> Result<bool, Fault> {
-    let Some(record) = bridge.patches.iter().find(|r| r.patch.id == id) else {
+    let Some(record) = bridge.patches.iter_mut().find(|r| r.patch.id == id) else {
         return Ok(false);
     };
+    record.patch.merge_error = Str::empty();
 
     let pending = PendingAction::Merge {
         patch_id: id,
@@ -657,9 +658,11 @@ fn after_merge_into_main(
         return finish_action(bridge, turn);
     };
 
+    let reason = tool_refusal_reason(&answered);
     let Some(merged) = decode_tool_output::<BranchMerged>(answered, turn) else {
         if let Some(record) = bridge.patches.iter_mut().find(|r| r.patch.id == ctx.patch_id) {
             record.patch.merge_status = MergeStatus::Overlaps;
+            record.patch.merge_error = reason;
         }
         bridge.sync_stage_bus(turn)?;
         return finish_action(bridge, turn);
@@ -695,8 +698,9 @@ fn after_plan_merge_rebuild(
         return finish_action(bridge, turn);
     };
 
+    let reason = tool_refusal_reason(&answered);
     let Some(graph) = decode_tool_output::<BuildGraph>(answered, turn) else {
-        return finish_action(bridge, turn);
+        return fail_merge_patch(bridge, ctx.patch_id, reason, turn);
     };
 
     bridge.action_state = ctx.into_running_state(MergePhase::RequestingRebuild { merged_commit });
@@ -716,8 +720,9 @@ fn after_request_merge_rebuild(
         return finish_action(bridge, turn);
     };
 
+    let reason = tool_refusal_reason(&answered);
     let Some(queued) = decode_tool_output::<BuildQueued>(answered, turn) else {
-        return finish_action(bridge, turn);
+        return fail_merge_patch(bridge, ctx.patch_id, reason, turn);
     };
 
     bridge.action_state = ctx.into_running_state(MergePhase::WaitingRebuild { merged_commit, build: queued.build });
@@ -742,7 +747,7 @@ fn after_wait_merge_rebuild(
         .and_then(|snap| snap.ended.into_iter().find(|entry| entry.build == build))
         .is_some_and(|entry| matches!(entry.record.status, BuildStatus::Completed { .. }));
     if !completed {
-        return finish_action(bridge, turn);
+        return fail_merge_patch(bridge, ctx.patch_id, Str::from_static("Merge rebuild did not complete"), turn);
     }
 
     bridge.action_state = ctx.into_running_state(MergePhase::Publishing { merged_commit });
@@ -755,7 +760,12 @@ fn after_publish_merged(
     answered: Answered<Called>,
     turn: &mut Turn<'_, QueueBridge>,
 ) -> Result<(), Fault> {
+    let reason = tool_refusal_reason(&answered);
     let Some(published) = decode_tool_output::<BuildPublished>(answered, turn) else {
+        let patch_id = merge_context(&bridge.action_state).map(|ctx| ctx.patch_id);
+        if let Some(patch_id) = patch_id {
+            return fail_merge_patch(bridge, patch_id, reason, turn);
+        }
         bridge.sync_stage_bus(turn)?;
         return finish_action(bridge, turn);
     };
@@ -844,6 +854,30 @@ fn complete_merged_patch(
     let _ = bridge.recheck_patches_against_main(merged_commit);
     bridge.sync_stage_bus(turn)?;
 
+    finish_action(bridge, turn)
+}
+
+fn tool_refusal_reason(answered: &Answered<Called>) -> Str {
+    match answered {
+        Answered::Yes(Called::Refused(reason)) if !reason.is_empty() => reason.clone(),
+        Answered::Yes(Called::Refused(_)) => Str::from_static("Tool refused merge step"),
+        Answered::No(why) => aethereal_data::text!("Merge step failed: {why:?}"),
+        Answered::Yes(Called::Output(_) | Called::Image { .. }) => {
+            Str::from_static("Could not decode merge tool response")
+        }
+    }
+}
+
+fn fail_merge_patch(
+    bridge: &mut QueueBridge,
+    patch_id: u64,
+    reason: Str,
+    turn: &mut Turn<'_, QueueBridge>,
+) -> Result<(), Fault> {
+    if let Some(record) = bridge.patches.iter_mut().find(|r| r.patch.id == patch_id) {
+        record.patch.merge_error = reason;
+    }
+    bridge.sync_stage_bus(turn)?;
     finish_action(bridge, turn)
 }
 

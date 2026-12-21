@@ -343,6 +343,7 @@ impl Desk {
                 files_touched: Str::from_static("guests/desk/src/view.rs"),
                 diff_lines: vec![Str::from_static("+ // scaling stress diff line")],
                 merge_status: MergeStatus::Clean,
+                merge_error: Str::empty(),
                 previewing: false,
                 cost: CostSummary::default(),
                 attention: AttentionSummary::default(),
@@ -475,6 +476,7 @@ fn stress_patches() -> Vec<QueuedPatch> {
         branch: Str::from_static("ux/review-header-polish"),
         files_touched: Str::from_static("guests/desk/src/review.rs, guests/desk-ui/src/styles.rs"),
         merge_status: MergeStatus::Clean,
+        merge_error: Str::empty(),
         previewing: false,
         diff_lines: vec![
             Str::from_static("diff --git a/guests/desk/src/review.rs b/guests/desk/src/review.rs"),

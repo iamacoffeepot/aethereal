@@ -123,6 +123,7 @@ pub struct QueuedPatch {
     pub branch: Str,
     pub files_touched: Str,
     pub merge_status: MergeStatus,
+    pub merge_error: Str,
     pub previewing: bool,
     pub diff_lines: Vec<Str>,
     pub cost: CostSummary,

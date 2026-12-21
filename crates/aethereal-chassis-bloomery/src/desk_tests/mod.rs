@@ -1070,6 +1070,7 @@ fn sample_review_snapshot(
         branch: Str::from_static("branch/paddle-curve"),
         files_touched: Str::from_static("2 files (+4 -2)"),
         merge_status: MergeStatus::Clean,
+        merge_error: Str::empty(),
         previewing: false,
         diff_lines: vec![
             Str::from_static("--- a/paddle.rs"),
@@ -1136,17 +1137,9 @@ fn outward_rightward_queue_pane_and_code_review_diff_live_preview() -> Result<()
     assert_eq!(populated.stage_hub().workers.len(), 1);
     assert_eq!(populated.stage_hub().patches.len(), 1);
     assert!(populated.show_queue_count_badge());
-    assert_eq!(populated.queue_count_badge_text().as_str(), "2");
+    assert_eq!(populated.queue_count_badge_text().as_str(), "1", "Queue badge counts ready patches only");
 
-    let first_worker_id = populated.stage_hub().workers[0].id;
     let first_patch_id = populated.stage_hub().patches[0].id;
-
-    // Click compact worker row -> expands step log cleanly (zero Ask Main crutch buttons).
-    let worker_card = DeskNode::WorkersList.path().child(Segment::Item(ItemKey::new(first_worker_id)));
-    let worker_trigger = worker_card.child(Segment::Place(0)).child(Segment::Place(0));
-    click(&mut harness, &worker_trigger)?;
-    run(&mut harness, 2);
-    assert_eq!(harness.state(desk)?.expanded_worker_id(), Some(first_worker_id));
 
     // Click patch row -> opens Full-Stage Review Tab (`StageLens::Review { live_preview: false }`) while Queue stays calm.
     let patch_card = DeskNode::PatchesList.path().child(Segment::Item(ItemKey::new(first_patch_id)));
@@ -1184,12 +1177,12 @@ fn outward_rightward_queue_pane_and_code_review_diff_live_preview() -> Result<()
     click(&mut harness, &DeskNode::QueueFilterAllBtn.path())?;
     run(&mut harness, 2);
     assert!(harness.state(desk)?.is_queue_filter_all());
-    click(&mut harness, &DeskNode::QueueWorkersToggle.path())?;
+    click(&mut harness, &DeskNode::QueuePatchesToggle.path())?;
     run(&mut harness, 2);
-    assert!(!harness.state(desk)?.workers_section_expanded());
-    click(&mut harness, &DeskNode::QueueWorkersToggle.path())?;
+    assert!(!harness.state(desk)?.patches_section_expanded());
+    click(&mut harness, &DeskNode::QueuePatchesToggle.path())?;
     run(&mut harness, 2);
-    assert!(harness.state(desk)?.workers_section_expanded());
+    assert!(harness.state(desk)?.patches_section_expanded());
 
     // Explicit Review tab close returns to Game cleanly while keeping the patch in Queue.
     click(&mut harness, &DeskNode::LensReviewCloseBtn.path())?;
@@ -2185,6 +2178,7 @@ fn sample_sabi_review_patch() -> aethereal_bloomery_stage::QueuedPatch {
         branch: Str::from_static("branch/pong-trail-batch"),
         files_touched: Str::from_static("1 file (+14 -5)"),
         merge_status: MergeStatus::Clean,
+        merge_error: Str::empty(),
         previewing: false,
         diff_lines: vec![
             Str::from_static("--- a/trail.rs"),
@@ -2502,10 +2496,12 @@ fn dynamic_model_picker_compact_prefs_and_history_lens_work_end_to_end() -> Resu
     let desk = desk_of(&mut harness)?;
     let bus = harness.root::<StageBus>();
 
+    let mut agents = sample_pr4_agents();
+    agents[0].phase = aethereal_bloomery_stage::StageAgentPhase::Idle;
     harness.tell(
         bus,
         &StageQueueSync {
-            agents: sample_pr4_agents(),
+            agents,
             workers: Vec::new(),
             patches: Vec::new(),
             steering_cadence: SteeringCadence::PerCompile,
@@ -2571,19 +2567,15 @@ fn dynamic_model_picker_compact_prefs_and_history_lens_work_end_to_end() -> Resu
         PendingAgentConfig::Queued { effort: EffortLevel::Low, .. }
     ));
 
-    // Switch back to Main tab and run /compact -> posts muted compaction note cleanly.
-    let main_tab = DeskNode::AgentTabsStrip
-        .path()
-        .child(Segment::Item(ItemKey::new(0)))
-        .child(Segment::Place(0))
-        .child(Segment::Place(0));
-    click(&mut harness, &main_tab)?;
+    // Stop Agent 1 and run /compact -> posts muted compaction note cleanly.
+    click(&mut harness, &DeskNode::SubmitBtn.path())?;
+    run(&mut harness, 2);
     type_text(&mut harness, "/compact")?;
     enter(&mut harness)?;
     let compacted = harness.state(desk)?;
     assert!(compacted.thread.messages().iter().any(|msg| {
         let text: String = msg.text.source().chunks().collect();
-        text.contains("Context compacted")
+        text.contains("Compacted context")
     }));
 
     // Preferences runtime controls: Idle Hibernation 15m, Auto-compact On, Active Bar LRU Cap 12.
@@ -2654,6 +2646,88 @@ fn files_toggle_main_stage_viewer_branch_picker_search_and_theme_seal() -> Resul
     click(&mut harness, &DeskNode::PanelTabChat.path())?;
     assert!(!harness.state(desk)?.queue_open(), "PanelTabChat returns Right Panel to Chat");
     assert_eq!(harness.state(desk)?.active_lens(), StageLens::Game);
+
+    Ok(())
+}
+
+#[test]
+fn expanded_tool_box_rows_survive_queue_tab_roundtrip() -> Result<(), Unheard> {
+    use aethereal_acp::protocol::SessionUpdate;
+    use aethereal_bloomery_acp::{AcpStreamEvent, StreamEvent};
+    use aethereal_ui::ItemKey;
+
+    let mut harness = program()?;
+    let desk = desk_of(&mut harness)?;
+    type_text(&mut harness, "change pong title")?;
+    enter(&mut harness)?;
+    let session = desk_session("desk", 1)?;
+    for idx in 0_u32..8 {
+        let call = SessionUpdate::ToolCall {
+            session_id: text!("tools"),
+            tool_call_id: text!("call-{idx}"),
+            name: Some(text!("read_file")),
+            title: text!("Read file {idx}"),
+            kind: None,
+            status: Some(text!("completed")),
+            raw_input: None,
+        };
+        harness.tell(desk, &AcpStreamEvent { session: session.clone(), event: StreamEvent::Update(call) })?;
+    }
+    harness.tell(desk, &AcpStreamEvent { session, event: chunk("Done changing Pong title.") })?;
+    run(&mut harness, 4);
+
+    let state = harness.state(desk)?;
+    let msg_id = state
+        .thread
+        .messages()
+        .iter()
+        .find(|m| matches!(m.role, aethereal_bloomery_desk::ChatRole::Tools(_)))
+        .expect("tools msg")
+        .id;
+    let header = DeskNode::ChatCol
+        .path()
+        .child(Segment::Item(ItemKey::new(msg_id)))
+        .child(Segment::Place(2))
+        .child(Segment::Place(0))
+        .child(Segment::Place(0));
+    let tlist = DeskNode::ChatCol
+        .path()
+        .child(Segment::Item(ItemKey::new(msg_id)))
+        .child(Segment::Place(2))
+        .child(Segment::Place(0))
+        .child(Segment::Place(1));
+    let expanded_initially = harness
+        .state(desk)?
+        .thread
+        .messages()
+        .iter()
+        .find(|m| m.id == msg_id)
+        .is_some_and(|m| matches!(&m.role, aethereal_bloomery_desk::ChatRole::Tools(g) if g.is_expanded()));
+    if !expanded_initially {
+        click(&mut harness, &header)?;
+        run(&mut harness, 3);
+    }
+
+    click(&mut harness, &DeskNode::PanelTabQueue.path())?;
+    run(&mut harness, 3);
+    click(&mut harness, &DeskNode::PanelTabChat.path())?;
+    run(&mut harness, 5);
+
+    let after = harness.state(desk)?;
+    assert!(
+        after.ui.laid(&tlist.child(Segment::Place(0))).is_none(),
+        "expanded tool_list must not collapse to a blank Place(0) spacer after Queue -> Chat"
+    );
+    for idx in 0_u64..8 {
+        let tip = tlist.child(Segment::Item(ItemKey::new(idx)));
+        let label = tip.child(Segment::Place(0)).child(Segment::Place(1));
+        assert!(
+            after.ui.laid(&tip).is_some(),
+            "tool row {idx} tooltip container must remain laid out after Queue -> Chat"
+        );
+        assert!(after.ui.laid(&label).is_some(), "tool row {idx} label must remain laid out after Queue -> Chat");
+        assert!(after.ui.hit_entry(&tip).is_some(), "tool row {idx} must remain hoverable after Queue -> Chat");
+    }
 
     Ok(())
 }

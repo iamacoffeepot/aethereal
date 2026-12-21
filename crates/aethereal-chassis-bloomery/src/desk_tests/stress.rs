@@ -555,6 +555,7 @@ fn scaling_high_cardinality_projects_workers_and_patches_stays_within_viewport()
             files_touched: Str::from_static("guests/desk/src/view.rs"),
             diff_lines: vec![Str::from_static("+ line")],
             merge_status: MergeStatus::Clean,
+            merge_error: Str::empty(),
             previewing: false,
             cost: CostSummary::default(),
             attention: AttentionSummary::default(),
@@ -678,10 +679,8 @@ fn draft_agent_tab_initializes_lazily_on_first_send_and_persists_last_used_confi
     harness.tell(desk, &snap)?;
     run(&mut harness, 3);
 
-    click_node(&mut harness, DeskNode::AgentNewBtn)?;
-    run(&mut harness, 2);
     let draft_state = harness.state(desk)?;
-    assert!(draft_state.active_agent.is_draft(), "+ immediately switches to a local Draft agent tab");
+    assert!(draft_state.active_agent.is_draft(), "non-Void project boots directly into its own local Draft tab");
     assert!(!draft_state.is_active_provider_locked(), "Provider stays editable while in Draft");
     assert_eq!(draft_state.draft_agent_tabs().len(), 1);
     assert!(draft_state.stage_hub().agents.is_empty(), "Draft tab must not eagerly spawn an ACP agent");
@@ -1008,5 +1007,172 @@ fn right_click_context_menus_hover_effort_submenu_and_history_popover() -> Resul
     assert_eq!(after.selected_model(), &SessionModelChoice::Explicit(Str::from_static("gemini-2.5-pro")));
     assert_eq!(after.effort(), EffortLevel::Med);
     assert_eq!(after.last_used_agent_config().effort, EffortLevel::Med);
+    Ok(())
+}
+
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "end-to-end regression test across project chats, peer stop, tool replay, and merge UX"
+)]
+fn per_project_chats_stop_peer_agent_tool_replay_and_merge_ux() -> Result<(), Unheard> {
+    use aethereal_acp::protocol::SessionUpdate;
+    use aethereal_bloomery_acp::{AcpStreamEvent, StreamEvent};
+    use aethereal_bloomery_desk::{ActiveAgent, DrawerTab, StageLens};
+    use aethereal_bloomery_llm::SessionId;
+    use aethereal_bloomery_stage::{
+        AttentionSummary, CostSummary, MergeStatus, QueuedPatch, StageAgentPhase, StageAgentRole, StageAgentRoster,
+        StageAgentScope, StageAgentSummary, StageBus, StageQueueSync, StageThoughtLevel,
+    };
+
+    let mut harness = program()?;
+    super::report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+    let bus = harness.root::<StageBus>();
+
+    let sync = StageQueueSync {
+        agents: vec![StageAgentSummary {
+            id: 10,
+            role: StageAgentRole::Agent,
+            scope: StageAgentScope::Project(Str::from_static("pong")),
+            title: Str::from_static("Pong Main"),
+            session: Str::from_static("agent-10-g1"),
+            generation: 1,
+            branch: Str::from_static("branch/desk-agent-10"),
+            phase: StageAgentPhase::Running,
+            roster: StageAgentRoster::Active,
+            pinned: false,
+            sticky: false,
+            behind_main: false,
+            open_patch_count: 1,
+            profile: Str::from_static("agy"),
+            model: Str::from_static("gemini-neon"),
+            thought_level: StageThoughtLevel::High,
+            detail: Str::from_static("Editing"),
+            recent_steps: Vec::new(),
+            stream_preview: Str::empty(),
+            elapsed_seconds: 2,
+        }],
+        patches: vec![QueuedPatch {
+            id: 42,
+            stage: Str::from_static("pong"),
+            title: Str::from_static("Add spin physics"),
+            summary: Str::from_static("Adds paddle spin"),
+            branch: Str::from_static("branch/desk-agent-10"),
+            files_touched: Str::from_static("crates/pong/src/lib.rs"),
+            merge_status: MergeStatus::Clean,
+            merge_error: Str::empty(),
+            previewing: false,
+            diff_lines: vec![Str::from_static("+++ b/crates/pong/src/lib.rs"), Str::from_static("+let spin = 1.0;")],
+            cost: CostSummary::default(),
+            attention: AttentionSummary::default(),
+        }],
+        available_profiles: vec![Str::from_static("agy")],
+        ..Default::default()
+    };
+    harness.tell(bus, &sync)?;
+    run(&mut harness, 3);
+
+    // 1. Switch to Void -> owns Main. Switch to Pong -> switches to Pong's own project agent (NO Void Main tab!).
+    click_node(&mut harness, DeskNode::BrandHomeBtn)?;
+    run(&mut harness, 2);
+    assert_eq!(harness.state(desk)?.active_agent(), ActiveAgent::Main, "Void owns studio Main chat");
+    assert!(harness.state(desk)?.open_agent_tab_items().iter().any(|t| t.is_main));
+
+    click_node(&mut harness, DeskNode::ProjectsSidebarBtn)?;
+    run(&mut harness, 2);
+    let pong_btn = DeskNode::ProjectsSidebarList
+        .path()
+        .child(Segment::Item(ItemKey::new(1)))
+        .child(Segment::Place(0))
+        .child(Segment::Place(0));
+    super::click(&mut harness, &pong_btn)?;
+    run(&mut harness, 2);
+    let on_pong = harness.state(desk)?;
+    assert_eq!(on_pong.active_agent(), ActiveAgent::Agent(10), "Pong selects its own project chat");
+    assert!(on_pong.open_agent_tab_items().iter().all(|t| !t.is_main), "Void Main must NOT appear in Pong's tab bar");
+
+    // 2. Running peer agent shows Stop button even after switching projects/tabs, and clicking Stop cancels it!
+    assert!(on_pong.is_waiting(), "running peer agent keeps waiting state active");
+    assert!(on_pong.show_stop_button(), "Stop button is visible for a running peer agent");
+
+    // Stream a live tool call on Agent 10, hop to Void and back to Pong -> live tool box is preserved!
+    let agent_session = SessionId::parse("agent-10-g1").expect("valid session");
+    harness.tell(
+        desk,
+        &AcpStreamEvent {
+            session: agent_session,
+            event: StreamEvent::Update(SessionUpdate::ToolCall {
+                session_id: Str::from_static("agent-10-g1"),
+                tool_call_id: Str::from_static("tc-1"),
+                name: Some(Str::from_static("read_file")),
+                title: Str::from_static("Read pong"),
+                kind: None,
+                status: Some(Str::from_static("completed")),
+                raw_input: Some(
+                    aethereal_data::Json::parse(
+                        r#"{"path":"guests/pong/src/lib.rs"}"#,
+                        &mut aethereal_data::Budget::new(1 << 16),
+                    )
+                    .expect("valid json"),
+                ),
+            }),
+        },
+    )?;
+    run(&mut harness, 2);
+    assert!(harness.state(desk)?.chat_items().iter().any(|item| item.is_tools), "live tool call rendered on Agent 10");
+
+    click_node(&mut harness, DeskNode::BrandHomeBtn)?;
+    run(&mut harness, 2);
+    assert_eq!(harness.state(desk)?.active_agent(), ActiveAgent::Main);
+    super::click(&mut harness, &pong_btn)?;
+    run(&mut harness, 2);
+    assert!(
+        harness.state(desk)?.chat_items().iter().any(|item| item.is_tools),
+        "hopping Void -> Pong preserves live tool call boxes without wiping thread"
+    );
+
+    // Stop the running peer agent via SubmitBtn (Stop square).
+    click_node(&mut harness, DeskNode::SubmitBtn)?;
+    run(&mut harness, 3);
+    let stopped = harness.state(desk)?;
+    assert!(!stopped.is_waiting(), "Stop button settles running peer agent cleanly");
+    assert!(
+        stopped.stage_hub().agents.iter().any(|a| a.id == 10 && a.phase == StageAgentPhase::Idle),
+        "StageAgentAction::Stop transitions peer agent to Idle"
+    );
+
+    // 3. Switch to Sandbox -> gets its own clean Sandbox Draft chat (zero bleed from Void or Pong!).
+    let sandbox_btn = DeskNode::ProjectsSidebarList
+        .path()
+        .child(Segment::Item(ItemKey::new(2)))
+        .child(Segment::Place(0))
+        .child(Segment::Place(0));
+    super::click(&mut harness, &sandbox_btn)?;
+    run(&mut harness, 2);
+    let on_sandbox = harness.state(desk)?;
+    assert!(on_sandbox.active_agent().is_draft(), "Sandbox opens its own fresh project Draft chat");
+    assert!(on_sandbox.chat_items().is_empty(), "Sandbox chat has zero bleed from Pong or Void");
+
+    // 4. Queue tab has NO workers section, and Merge shows `Merging…` + surfaces `merge_error` if failed.
+    super::click(&mut harness, &pong_btn)?;
+    run(&mut harness, 2);
+    click_node(&mut harness, DeskNode::PanelTabQueue)?;
+    run(&mut harness, 2);
+    let patch_card = DeskNode::PatchesList.path().child(Segment::Item(ItemKey::new(42)));
+    let patch_trigger = patch_card.child(Segment::Place(0)).child(Segment::Place(0));
+    super::click(&mut harness, &patch_trigger)?;
+    run(&mut harness, 2);
+    assert_eq!(harness.state(desk)?.active_lens(), StageLens::Review { patch_id: 42, live_preview: false });
+    assert_eq!(harness.state(desk)?.drawer_tab, DrawerTab::Queue);
+
+    // Inject a merge failure on patch 42 -> Review summary surfaces the exact error and flips label to Retry Merge.
+    let mut failed_sync = sync;
+    failed_sync.patches[0].merge_error = Str::from_static("publish refused: stale crate hash");
+    harness.tell(bus, &failed_sync)?;
+    run(&mut harness, 2);
+    let failed = harness.state(desk)?;
+    assert_eq!(failed.review_merge_action_label(), "Retry Merge");
+    assert_eq!(failed.patch_items()[0].merge_label.as_str(), "Merge failed");
     Ok(())
 }

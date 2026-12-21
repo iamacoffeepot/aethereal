@@ -10,7 +10,7 @@ use crate::items::{
     EffortLevel, HistoryPopoverItem, SidebarAgentItem, StageLens,
 };
 use crate::live::DeskQuery;
-use aethereal_actor::{Fault, Turn, path};
+use aethereal_actor::{Fault, Tick, Turn, path};
 use aethereal_bloomery_acp::{AcpSessions, AcpStreamEvents, SubscribeStream, UnsubscribeStream};
 use aethereal_bloomery_desk_ui::styles;
 use aethereal_bloomery_desk_ui::thread::{Moment, Thread};
@@ -19,11 +19,12 @@ use aethereal_bloomery_llm::{SessionId, SessionQuery, SessionView};
 use aethereal_bloomery_reactor::{QueryView, Reactors, View as _};
 use aethereal_bloomery_stage::{
     StageAgentAction, StageAgentPhase, StageAgentRole, StageAgentRoster, StageAgentScope, StageAgentSummary,
-    StageBusCommand, StageThoughtLevel,
+    StageBusCommand, StageThoughtLevel, is_void_stage,
 };
 use aethereal_bloomery_views::{AgentDetail, AgentId, AgentQuery, AgentTimelineItem, AgentView};
 use aethereal_data::{Str, text, to_bytes};
 use aethereal_render::text::Colour;
+use core::mem;
 
 /// Default maximum timeline entries requested when opening an agent conversation.
 const MAX_AGENT_TIMELINE_ITEMS: u32 = 120;
@@ -213,32 +214,224 @@ impl Desk {
         self.agent_history_open && self.has_history_agents()
     }
 
-    /// Open tabs shown in the pure Chat Agent Tab Bar for the active project (Main + active project agents + drafts).
+    /// Whether the currently viewed chat tab has a live running turn.
+    #[must_use]
+    pub fn is_active_chat_running(&self) -> bool {
+        match self.active_agent {
+            ActiveAgent::Main | ActiveAgent::Draft(_) => self.state.waits(),
+            ActiveAgent::Agent(agent_id) => {
+                self.state.waits()
+                    || self
+                        .stage_hub
+                        .agents
+                        .iter()
+                        .any(|agent| agent.id == agent_id && agent.phase == StageAgentPhase::Running)
+            }
+        }
+    }
+
+    /// Saves the current chat's live `Thread` into the ephemeral cache before leaving it.
+    pub fn stash_current_thread(&mut self) {
+        if self.thread.is_empty() {
+            return;
+        }
+        let key = self.active_agent;
+        let current = mem::take(&mut self.thread);
+        if let Some((_, slot)) = self.drawer_cache.chat_threads.iter_mut().find(|(k, _)| *k == key) {
+            *slot = current;
+        } else {
+            self.drawer_cache.chat_threads.push((key, current));
+        }
+    }
+
+    /// Restores a previously stashed live `Thread` for `target`, or returns an empty `Thread`.
+    fn take_cached_thread(&mut self, target: ActiveAgent) -> Thread {
+        if let Some(pos) = self.drawer_cache.chat_threads.iter().position(|(k, _)| *k == target) {
+            self.drawer_cache.chat_threads.swap_remove(pos).1
+        } else {
+            Thread::default()
+        }
+    }
+
+    fn stash_current_capabilities(&mut self) {
+        if self.session_capabilities.available_models.is_empty()
+            && self.session_capabilities.current_model.as_str().is_none()
+        {
+            return;
+        }
+        let key = self.active_agent;
+        let caps = self.session_capabilities.clone();
+        if let Some((_, existing)) = self.drawer_cache.agent_capabilities.iter_mut().find(|(k, _)| *k == key) {
+            *existing = caps;
+        } else {
+            self.drawer_cache.agent_capabilities.push((key, caps));
+        }
+    }
+
+    fn take_cached_capabilities(&mut self, agent: ActiveAgent) -> super::desk_state::SessionCapabilities {
+        if let Some(idx) = self.drawer_cache.agent_capabilities.iter().position(|(key, _)| *key == agent) {
+            self.drawer_cache.agent_capabilities.remove(idx).1
+        } else {
+            super::desk_state::SessionCapabilities::default()
+        }
+    }
+
+    fn switch_to_stage_fallback_agent(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let stage = Str::copy_str(self.active_stage_id());
+        if is_void_stage(stage.as_str()) {
+            return self.switch_active_agent(ActiveAgent::Main, turn);
+        }
+        if let Some(agent) = self.stage_hub.agents.iter().find(|item| {
+            item.roster == StageAgentRoster::Active
+                && matches!(&item.scope, StageAgentScope::Project(p) if p.as_str() == stage.as_str())
+                && self.active_agent != ActiveAgent::Agent(item.id)
+        }) {
+            let id = agent.id;
+            return self.switch_active_agent(ActiveAgent::Agent(id), turn);
+        }
+        if let Some(draft) = self
+            .draft_agent_tabs
+            .iter()
+            .find(|d| d.project.as_str() == stage.as_str() && self.active_agent != ActiveAgent::Draft(d.id))
+        {
+            let id = draft.id;
+            return self.switch_active_agent(ActiveAgent::Draft(id), turn);
+        }
+        self.create_new_agent(turn)
+    }
+
+    /// Records the active tab for `project` so returning to that project restores its own chat.
+    fn remember_project_agent(&mut self, project: &str, agent: ActiveAgent) {
+        if project.is_empty() {
+            return;
+        }
+        if let Some((_, slot)) = self.project_active_agent.iter_mut().find(|(p, _)| p.as_str() == project) {
+            *slot = agent;
+        } else {
+            self.project_active_agent.push((Str::copy_str(project), agent));
+        }
+    }
+
+    fn agent_belongs_to_project(&self, agent: ActiveAgent, project: &str) -> bool {
+        match agent {
+            ActiveAgent::Main => is_void_stage(project),
+            ActiveAgent::Draft(draft_id) => {
+                self.draft_agent_tabs.iter().any(|d| d.id == draft_id && d.project.as_str() == project)
+            }
+            ActiveAgent::Agent(agent_id) => self.stage_hub.agents.iter().any(|a| {
+                a.id == agent_id
+                    && a.roster != StageAgentRoster::Deleted
+                    && matches!(&a.scope, StageAgentScope::Project(p) if p.as_str() == project)
+            }),
+        }
+    }
+
+    /// Isolates chats per project when switching stages: Void uses `Main`; every other project uses its own
+    /// primary project-scoped agent or lazy project `Draft` tab.
+    pub fn sync_active_agent_for_stage(
+        &mut self,
+        prev_stage: &str,
+        next_stage: &str,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.remember_project_agent(prev_stage, self.active_agent);
+        if is_void_stage(next_stage) {
+            let remembered = self
+                .project_active_agent
+                .iter()
+                .find(|(p, _)| is_void_stage(p.as_str()))
+                .map(|(_, agent)| *agent)
+                .filter(|agent| self.agent_belongs_to_project(*agent, next_stage))
+                .unwrap_or(ActiveAgent::Main);
+            return self.switch_active_agent(remembered, turn);
+        }
+        if let Some(remembered) = self
+            .project_active_agent
+            .iter()
+            .find(|(p, _)| p.as_str() == next_stage)
+            .map(|(_, agent)| *agent)
+            .filter(|agent| self.agent_belongs_to_project(*agent, next_stage))
+        {
+            return self.switch_active_agent(remembered, turn);
+        }
+        if let Some(existing_id) = self
+            .stage_hub
+            .agents
+            .iter()
+            .find(|a| {
+                a.roster == StageAgentRoster::Active
+                    && matches!(&a.scope, StageAgentScope::Project(p) if p.as_str() == next_stage)
+            })
+            .map(|a| a.id)
+        {
+            return self.switch_active_agent(ActiveAgent::Agent(existing_id), turn);
+        }
+        if let Some(existing_draft) =
+            self.draft_agent_tabs.iter().find(|d| d.project.as_str() == next_stage).map(|d| d.id)
+        {
+            return self.switch_active_agent(ActiveAgent::Draft(existing_draft), turn);
+        }
+        self.create_new_agent(turn)
+    }
+
+    /// Synchronizes `DeskState` waiting/idle status when the active peer agent's phase changes in `StageHubSnapshot`.
+    pub fn sync_active_agent_running_state(
+        &mut self,
+        prev_running: bool,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let ActiveAgent::Agent(agent_id) = self.active_agent else {
+            return Ok(());
+        };
+        let Some(phase) = self.stage_hub.agents.iter().find(|a| a.id == agent_id).map(|a| a.phase) else {
+            return Ok(());
+        };
+        if phase == StageAgentPhase::Running {
+            if !self.state.waits() {
+                self.state.begin_waiting(Str::empty());
+            }
+            turn.subscribe::<Tick>();
+        } else if prev_running && self.state.waits() {
+            let now_seconds = turn.wall_time().secs();
+            self.end_turn(Str::empty(), now_seconds);
+            if !self.queued_messages.is_empty() {
+                let next = self.queued_messages.remove(0);
+                self.dispatch_queued_message(next, turn)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Open tabs shown in the pure Chat Agent Tab Bar for the active project.
     #[must_use]
     pub fn open_agent_tab_items(&self) -> Vec<AgentTabItem> {
         let project = self.active_stage_id();
+        let show_main = self.is_on_void() || self.active_agent.is_main();
         let mut tabs = Vec::new();
-        tabs.push(AgentTabItem {
-            key: 0,
-            agent_id: 0,
-            is_draft: false,
-            is_main: true,
-            active: self.active_agent.is_main(),
-            can_close: false,
-            is_archived: false,
-            show_more_btn: false,
-            can_manage_live: false,
-            title: Str::from_static("Main"),
-            branch_label: Str::from_static("main"),
-            dot_colour: self.main_agent_dot_colour(),
-        });
+        if show_main {
+            tabs.push(AgentTabItem {
+                key: 0,
+                agent_id: 0,
+                is_draft: false,
+                is_main: true,
+                active: self.active_agent.is_main(),
+                can_close: false,
+                is_archived: false,
+                show_more_btn: false,
+                can_manage_live: false,
+                title: Str::from_static("Main"),
+                branch_label: Str::from_static("main"),
+                dot_colour: self.main_agent_dot_colour(),
+            });
+        }
         for agent in &self.stage_hub.agents {
             let matches_project = match &agent.scope {
                 StageAgentScope::Project(proj) => proj.as_str() == project,
-                StageAgentScope::General => true,
+                StageAgentScope::General => self.is_on_void(),
             };
-            let is_open_tab = self.open_agent_tabs.contains(&OpenAgentTab::Agent(agent.id))
-                || self.active_agent.agent_id() == Some(agent.id);
+            let is_open_tab = matches_project
+                && (self.open_agent_tabs.contains(&OpenAgentTab::Agent(agent.id))
+                    || self.active_agent.agent_id() == Some(agent.id));
             let is_active_roster = agent.roster == StageAgentRoster::Active && matches_project;
             if !(is_active_roster || is_open_tab) {
                 continue;
@@ -263,24 +456,32 @@ impl Desk {
                 dot_colour: self.agent_phase_colour(agent.phase),
             });
         }
-        for draft in &self.draft_agent_tabs {
-            if draft.project.as_str() != project && self.active_agent.draft_id() != Some(draft.id) {
-                continue;
-            }
+        let project_drafts: Vec<&DraftAgentTab> =
+            self.draft_agent_tabs.iter().filter(|draft| draft.project.as_str() == project).collect();
+        let is_sole_project_draft = tabs.is_empty() && project_drafts.len() == 1;
+        for draft in project_drafts {
+            let title = if is_sole_project_draft {
+                Str::from_owned(self.active_stage_title())
+            } else {
+                Str::from_static("New chat")
+            };
             tabs.push(AgentTabItem {
                 key: DRAFT_TAB_TAG | draft.id,
                 agent_id: 0,
                 is_draft: true,
                 is_main: false,
                 active: self.active_agent.draft_id() == Some(draft.id),
-                can_close: true,
+                can_close: !is_sole_project_draft,
                 is_archived: false,
                 show_more_btn: self.active_agent.draft_id() == Some(draft.id),
                 can_manage_live: false,
-                title: Str::from_static("New chat"),
+                title,
                 branch_label: Str::from_static("draft · isolated branch"),
                 dot_colour: styles::chrome(self.theme).ink_muted,
             });
+        }
+        if tabs.len() == 1 {
+            tabs[0].can_close = false;
         }
         tabs
     }
@@ -376,19 +577,7 @@ impl Desk {
         if (key & DRAFT_TAB_TAG) != 0 {
             let draft_id = key & !DRAFT_TAB_TAG;
             self.close_popovers();
-            self.unsubscribe_followed_agent_stream(turn)?;
-            if let Some(draft) = self.draft_agent_tabs.iter().find(|tab| tab.id == draft_id).cloned() {
-                self.active_agent = ActiveAgent::Draft(draft_id);
-                self.selected_profile = draft.profile;
-                self.selected_model = draft.model;
-                self.effort = draft.effort;
-                self.agent_notice = AgentConnectionNotice::Healthy;
-                self.agent_rename.cancel();
-                self.thread = Thread::default();
-                self.state.settle();
-                self.focus_line();
-            }
-            return Ok(());
+            return self.switch_active_agent(ActiveAgent::Draft(draft_id), turn);
         }
         if !self.open_agent_tabs.contains(&OpenAgentTab::Agent(key)) {
             self.open_agent_tabs.push(OpenAgentTab::Agent(key));
@@ -799,14 +988,21 @@ impl Desk {
             return Ok(());
         }
 
+        self.stash_current_thread();
+        self.stash_current_capabilities();
         self.unsubscribe_followed_agent_stream(turn)?;
         self.active_agent = target;
+        let project = Str::copy_str(self.active_stage_id());
+        self.remember_project_agent(project.as_str(), target);
         self.agent_notice = AgentConnectionNotice::Healthy;
         self.selected_profile = Str::empty();
         self.selected_model = super::desk_state::SessionModelChoice::ProviderDefault;
-        self.session_capabilities.clear();
+        self.session_capabilities = self.take_cached_capabilities(target);
         self.pending_agent_config = super::desk_state::PendingAgentConfig::None;
-        self.thread = Thread::default();
+        self.thread = self.take_cached_thread(target);
+        if !self.thread.is_empty() {
+            self.chat_open = true;
+        }
         self.state.settle();
 
         match target {
@@ -820,7 +1016,8 @@ impl Desk {
                         self.subscribe_agent_stream(session, turn)?;
                     }
                     if summary.phase == StageAgentPhase::Running {
-                        self.state.dock_idle();
+                        self.state.begin_waiting(Str::empty());
+                        turn.subscribe::<Tick>();
                     }
                 }
                 self.query_agent_detail(agent_id, false, turn)?;
@@ -898,12 +1095,33 @@ impl Desk {
             self.subscribe_agent_stream(detail.summary.session.clone(), turn)?;
         }
         let now_secs = turn.wall_time().secs();
-        restore_thread_from_timeline(&mut self.thread, &detail.timeline, now_secs, self.now_nanos);
+        let is_running = detail.summary.phase == aethereal_bloomery_views::AgentPhase::Running;
+        let timeline_turns = detail
+            .timeline
+            .iter()
+            .filter(|item| {
+                matches!(
+                    item,
+                    AgentTimelineItem::UserTurn { .. }
+                        | AgentTimelineItem::AssistantTurn { .. }
+                        | AgentTimelineItem::StatusNote { .. }
+                )
+            })
+            .count();
+        let cached_turns =
+            self.thread.messages().iter().filter(|msg| !matches!(msg.role, super::ChatRole::Tools(_))).count();
+        if !detail.timeline.is_empty() && (self.thread.is_empty() || (!is_running && timeline_turns > cached_turns)) {
+            self.thread = Thread::default();
+            restore_thread_from_timeline(&mut self.thread, &detail.timeline, is_running, now_secs, self.now_nanos);
+        }
         if !self.thread.is_empty() {
             self.chat_open = true;
         }
-        if detail.summary.phase == aethereal_bloomery_views::AgentPhase::Running {
-            self.state.dock_idle();
+        if is_running {
+            if !self.state.waits() {
+                self.state.begin_waiting(Str::empty());
+            }
+            turn.subscribe::<Tick>();
         } else {
             self.state.settle();
         }
@@ -949,6 +1167,8 @@ impl Desk {
     /// until the first message is sent.
     pub fn create_new_agent(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.close_popovers();
+        self.stash_current_thread();
+        self.stash_current_capabilities();
         self.unsubscribe_followed_agent_stream(turn)?;
         let draft_id = self.next_draft_agent_id;
         self.next_draft_agent_id = self.next_draft_agent_id.saturating_add(1);
@@ -972,8 +1192,10 @@ impl Desk {
             model: model.clone(),
             effort,
         });
+        let project_key = Str::copy_str(self.active_stage_id());
         self.open_agent_tabs.push(OpenAgentTab::Draft(draft_id));
         self.active_agent = ActiveAgent::Draft(draft_id);
+        self.remember_project_agent(project_key.as_str(), ActiveAgent::Draft(draft_id));
         self.selected_profile = profile;
         self.selected_model = model;
         self.effort = effort;
@@ -1060,6 +1282,16 @@ impl Desk {
         if !self.open_agent_tabs.contains(&OpenAgentTab::Agent(agent_id)) {
             self.open_agent_tabs.push(OpenAgentTab::Agent(agent_id));
         }
+        for (_, cached_agent) in &mut self.project_active_agent {
+            if *cached_agent == ActiveAgent::Draft(draft_id) {
+                *cached_agent = ActiveAgent::Agent(agent_id);
+            }
+        }
+        for (cached_key, _) in &mut self.drawer_cache.chat_threads {
+            if *cached_key == ActiveAgent::Draft(draft_id) {
+                *cached_key = ActiveAgent::Agent(agent_id);
+            }
+        }
         if self.active_agent == ActiveAgent::Draft(draft_id) {
             self.active_agent = ActiveAgent::Agent(agent_id);
             if let Ok(session_id) = SessionId::parse(session_str.as_str()) {
@@ -1077,11 +1309,7 @@ impl Desk {
             OpenAgentTab::Draft(draft_id) => {
                 self.draft_agent_tabs.retain(|draft| draft.id != draft_id);
                 if self.active_agent == ActiveAgent::Draft(draft_id) {
-                    if let Some(&fallback) = self.open_agent_tabs.last() {
-                        self.activate_open_tab(fallback, turn)?;
-                    } else {
-                        self.switch_active_agent(ActiveAgent::Main, turn)?;
-                    }
+                    self.switch_to_stage_fallback_agent(turn)?;
                 }
             }
             OpenAgentTab::Agent(agent_id) => {
@@ -1171,16 +1399,20 @@ impl Desk {
         self.send_stage_command(&StageBusCommand::Agent(action), turn)
     }
 
-    /// Archives the active non-Main agent and snaps the right dock back to Main.
+    /// Archives the active non-Main agent and switches to the active project's fallback chat.
     pub fn archive_active_agent(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Some(agent_id) = self.active_agent.agent_id() else {
             return Ok(());
         };
+        self.open_agent_tabs.retain(|tab| *tab != OpenAgentTab::Agent(agent_id));
+        if let Some(summary) = self.stage_hub.agents.iter_mut().find(|item| item.id == agent_id) {
+            summary.roster = StageAgentRoster::Archived;
+        }
         self.send_stage_command(
             &StageBusCommand::Agent(StageAgentAction::SetRoster { agent_id, roster: StageAgentRoster::Archived }),
             turn,
         )?;
-        self.switch_active_agent(ActiveAgent::Main, turn)
+        self.switch_to_stage_fallback_agent(turn)
     }
 
     /// Restores an archived/recent agent back to the Active bar and opens it in the right dock.
@@ -1288,12 +1520,23 @@ fn build_stage_timeline_items(detail: &AgentDetail) -> Vec<AgentStageTimelineIte
         .collect()
 }
 
-fn restore_thread_from_timeline(thread: &mut Thread, timeline: &[AgentTimelineItem], now_secs: u64, now_nanos: u64) {
+fn restore_thread_from_timeline(
+    thread: &mut Thread,
+    timeline: &[AgentTimelineItem],
+    is_running: bool,
+    now_secs: u64,
+    now_nanos: u64,
+) {
     *thread = Thread::default();
     let moment = Moment { wall_seconds: now_secs, nanos: now_nanos };
+    let mut has_open_tools = false;
     for item in timeline {
         match item {
             AgentTimelineItem::UserTurn { content, attachment_count, .. } => {
+                if has_open_tools {
+                    thread.end_turn(Str::empty(), moment);
+                    has_open_tools = false;
+                }
                 let badge = if *attachment_count > 0 {
                     text!("{attachment_count} attachment(s)")
                 } else {
@@ -1301,39 +1544,56 @@ fn restore_thread_from_timeline(thread: &mut Thread, timeline: &[AgentTimelineIt
                 };
                 let _ = thread.asked(content.clone(), badge, now_secs);
             }
-            AgentTimelineItem::ToolStep { tool_use_id, tool_name, summary, is_error, .. } => {
+            AgentTimelineItem::ToolStep { tool_use_id, tool_name, input, is_error, .. } => {
                 let status = if *is_error {
                     ToolStatus::Failed
                 } else {
                     ToolStatus::Done
                 };
-                let reported = Reported {
-                    name: Some(Str::copy_str(tool_name.as_str())),
-                    title: if summary.is_empty() {
-                        None
-                    } else {
-                        Some(summary.clone())
-                    },
-                    input: None,
+                let parsed_input = match input {
+                    aethereal_bloomery_llm::ToolCallInput::Recorded(json) => Some(json.clone()),
+                    aethereal_bloomery_llm::ToolCallInput::Truncated { preview, .. } => {
+                        aethereal_data::Json::parse(preview.as_str(), &mut aethereal_data::Budget::new(1 << 16)).ok()
+                    }
+                    aethereal_bloomery_llm::ToolCallInput::Omitted => None,
                 };
+                let reported =
+                    Reported { name: Some(Str::copy_str(tool_name.as_str())), title: None, input: parsed_input };
                 thread.tool_began(tool_use_id.clone(), &reported, status, moment);
+                has_open_tools = true;
             }
             AgentTimelineItem::AssistantTurn { text: reply, .. } => {
                 thread.end_turn(reply.clone(), moment);
+                has_open_tools = false;
             }
             AgentTimelineItem::CompactionDivider { through_seq, summary, .. } => {
+                if has_open_tools {
+                    thread.end_turn(Str::empty(), moment);
+                    has_open_tools = false;
+                }
                 thread.notice(text!("*Compacted through #{}:* {summary}", through_seq.value()), now_secs);
             }
             AgentTimelineItem::GenerationHandoff { from_generation, to_generation, reason, .. } => {
+                if has_open_tools {
+                    thread.end_turn(Str::empty(), moment);
+                    has_open_tools = false;
+                }
                 thread.notice(
                     text!("*Session handoff (gen {from_generation} → gen {to_generation}):* {reason}"),
                     now_secs,
                 );
             }
             AgentTimelineItem::StatusNote { detail, .. } => {
+                if has_open_tools {
+                    thread.end_turn(Str::empty(), moment);
+                    has_open_tools = false;
+                }
                 thread.notice(detail.clone(), now_secs);
             }
         }
+    }
+    if !is_running && has_open_tools {
+        thread.end_turn(Str::empty(), moment);
     }
 }
 

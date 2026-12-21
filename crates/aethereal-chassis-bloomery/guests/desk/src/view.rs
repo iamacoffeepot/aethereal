@@ -9,9 +9,9 @@
 use super::canvas::{GripHandle, InspectOverlay, MarkupCanvas, ResizeHandle, TitlebarDrag, WindowResizeEdge};
 use super::pins::TargetHighlight;
 use super::styles::{
-    HERO_STAMP, MINI_STAMP, SabiTone, THINKING_STAMP, VOID_HERO_STAMP, WorkbenchTheme, active_agent_card,
-    active_agent_card_meta, active_agent_card_title, active_agents_strip, agent_action_btn_text, agent_bar,
-    agent_bar_icon_btn, agent_bar_icon_text, agent_context_branch_header, agent_context_branch_text,
+    HERO_STAMP, MINI_STAMP, STAGE_LENS_STRIP_HEIGHT_PIXELS, SabiTone, THINKING_STAMP, VOID_HERO_STAMP, WorkbenchTheme,
+    active_agent_card, active_agent_card_meta, active_agent_card_title, active_agents_strip, agent_action_btn_text,
+    agent_bar, agent_bar_icon_btn, agent_bar_icon_text, agent_context_branch_header, agent_context_branch_text,
     agent_dropdown_label, agent_dropdown_meta, agent_dropdown_panel, agent_dropdown_row, agent_history_popover_panel,
     agent_history_popover_scroll, agent_meta_chip, agent_meta_chip_text, agent_notice_action_btn, agent_notice_banner,
     agent_notice_text, agent_readonly_footer, agent_rename_bar, agent_rename_input, agent_stage_header,
@@ -47,31 +47,29 @@ use super::styles::{
     provider_chip_btn, provider_chip_text, queue_action_btn, queue_action_text, queue_badge_text, queue_card_files,
     queue_card_title, queue_card_top_row, queue_drawer_tab_badge, queue_drawer_tab_badge_text, queue_empty_text,
     queue_filter_bar, queue_filter_btn, queue_filter_meta, queue_filter_text, queue_inline_x_btn, queue_list,
-    queue_pane_scroll, queue_row_card, queue_row_meta, queue_row_stack, queue_row_trigger, queue_section_label,
-    queue_section_toggle, queue_section_toggle_row, queue_section_toggle_text, queued_message_body,
-    queued_message_index, queued_message_remove_btn, queued_message_row, queued_messages_caption,
-    queued_messages_thread, queued_send_btn, rail_chrome_cluster, rail_or_void_body, rail_or_void_shell,
-    rail_resize_handle, remove_x_text, review_badge, review_badge_text, review_diff_card, review_diff_gutter,
-    review_diff_header, review_diff_line, review_diff_pin_btn, review_diff_pin_spacer, review_diff_pin_text,
-    review_diff_text, review_discard_btn, review_discard_text, review_file_header_btn, review_file_header_text,
-    review_header, review_header_stack, review_header_title_row, review_md_card, review_merge_btn, review_merge_text,
-    review_sabi_bar, review_sabi_bounds, review_sabi_cadence_text, review_sabi_card, review_sabi_card_header,
-    review_sabi_cert, review_sabi_fn_name, review_sabi_list, review_sabi_note, review_sabi_override_btn,
-    review_sabi_override_callout, review_sabi_override_text, review_sabi_pill, review_sabi_pill_text, review_sabi_row,
-    review_sabi_row_top, review_sabi_toggle_btn, review_sabi_toggle_text, review_scroll_body, review_section_label,
-    review_title, review_verdict_btn, review_verdict_row, review_verdict_text, right_panel_header,
-    right_panel_tab_body, spacer, stage_lens_strip, stage_lens_strip_row, stage_picker_row, stage_tag, stage_tag_text,
-    stage_well_overlay, stamp_layer, stamp_slot, status_dot, stop_square_icon, studio_titlebar_row,
-    studio_titlebar_shell, submit_style, swatch_btn, thinking_blossom, thinking_bubble, thinking_dot, thinking_dots,
-    thinking_row, thinking_text, time_label, time_label_hit, tiny_glyph_slot, tip_box, tip_detail, tip_text,
-    titlebar_brand_btn, titlebar_drag_slot, titlebar_left_cluster, titlebar_sep, titlebar_status_pill,
-    titlebar_status_text, titlebar_win_cluster, tool_chevron, tool_dot, tool_group, tool_header, tool_header_row,
-    tool_header_text, tool_list, tool_name, tool_row, tool_row_slot, tool_style, tool_tip, tool_word,
-    topbar_panel_toggle_btn, topbar_panel_toggle_text, transport_icon_btn, transport_text, void_hero_blossom,
-    well_body, whole, win_corner_cap, win_ctrl_btn, win_edge_horiz, win_edge_vert, win_perimeter_cap_row,
-    win_perimeter_mid_row, worker_build_style, worker_detail_box, worker_edit_style, worker_elapsed_text,
-    worker_failed_style, worker_phase_dot, worker_phase_sep, worker_stream_box, worker_stream_text,
-    worker_verify_style, workspace_body, workspace_frame, xray_headline, xray_mono,
+    queue_pane_scroll, queue_row_meta, queue_row_stack, queue_row_trigger, queue_section_label, queue_section_toggle,
+    queue_section_toggle_row, queue_section_toggle_text, queued_message_body, queued_message_index,
+    queued_message_remove_btn, queued_message_row, queued_messages_caption, queued_messages_thread, queued_send_btn,
+    rail_chrome_cluster, rail_or_void_body, rail_or_void_shell, rail_resize_handle, remove_x_text, review_badge,
+    review_badge_text, review_diff_card, review_diff_gutter, review_diff_header, review_diff_line, review_diff_pin_btn,
+    review_diff_pin_spacer, review_diff_pin_text, review_diff_text, review_discard_btn, review_discard_text,
+    review_file_header_btn, review_file_header_text, review_header, review_header_stack, review_header_title_row,
+    review_md_card, review_merge_btn, review_merge_text, review_sabi_bar, review_sabi_bounds, review_sabi_cadence_text,
+    review_sabi_card, review_sabi_card_header, review_sabi_cert, review_sabi_fn_name, review_sabi_list,
+    review_sabi_note, review_sabi_override_btn, review_sabi_override_callout, review_sabi_override_text,
+    review_sabi_pill, review_sabi_pill_text, review_sabi_row, review_sabi_row_top, review_sabi_toggle_btn,
+    review_sabi_toggle_text, review_scroll_body, review_section_label, review_title, review_verdict_btn,
+    review_verdict_row, review_verdict_text, right_panel_header, right_panel_tab_body, spacer, stage_lens_strip,
+    stage_lens_strip_row, stage_picker_row, stage_tag, stage_tag_text, stage_well_overlay, stamp_layer, stamp_slot,
+    status_dot, stop_square_icon, studio_titlebar_row, studio_titlebar_shell, submit_style, swatch_btn,
+    thinking_blossom, thinking_bubble, thinking_dot, thinking_dots, thinking_row, thinking_text, time_label,
+    time_label_hit, tiny_glyph_slot, tip_box, tip_detail, tip_text, titlebar_brand_btn, titlebar_drag_slot,
+    titlebar_left_cluster, titlebar_sep, titlebar_status_pill, titlebar_status_text, titlebar_win_cluster,
+    tool_chevron, tool_dot, tool_group, tool_header, tool_header_row, tool_header_text, tool_list, tool_name, tool_row,
+    tool_row_slot, tool_style, tool_tip, tool_word, topbar_panel_toggle_btn, topbar_panel_toggle_text,
+    transport_icon_btn, transport_text, void_hero_blossom, well_body, whole, win_corner_cap, win_ctrl_btn,
+    win_edge_horiz, win_edge_vert, win_perimeter_cap_row, win_perimeter_mid_row, workspace_body, workspace_frame,
+    xray_headline, xray_mono,
 };
 use super::{__DeskEventArgs, Desk, Visibility};
 use aethereal_lattice::icons::Icon;
@@ -126,6 +124,25 @@ aethereal_ui::style! {
         font_size: 12.0,
         colour: if active { chrome(theme).accent_ink } else { chrome(theme).ink_primary },
         text_flow: Flow::Unbroken,
+    }
+    /// Slim 38px top-of-stage action bar shown during Live Preview so Back to Diff, Discard, and Merge stay one click away.
+    review_preview_bar(theme: WorkbenchTheme, left_pixels: f32, width_pixels: f32) {
+        width: Length::Pixels(width_pixels),
+        height: Length::Pixels(38.0),
+        margin: Edges {
+            left: Length::Pixels(left_pixels),
+            right: Length::Pixels(0.0),
+            top: Length::Pixels(STAGE_LENS_STRIP_HEIGHT_PIXELS),
+            bottom: Length::Pixels(0.0),
+        },
+        align_self: SelfAlign::Own(Alignment::Start),
+        justify_self: SelfAlign::Own(Alignment::Start),
+        padding: pad(12.0, 12.0, 0.0, 0.0),
+        gap: gap(8.0, 0.0),
+        align_items: Alignment::Center,
+        background: chrome(theme).header_bg,
+        border: Border { width: 1.0, colour: chrome(theme).header_rim },
+        shrink: 0.0,
     }
     /// Wrapping patch title inside `review_header` so narrow widths never crowd the action cluster.
     review_header_title_text(theme: WorkbenchTheme) {
@@ -792,6 +809,37 @@ aethereal_ui::view! { Desk, ui,
                             Text { style: agent_timeline_body(self.theme), text: item.body }
                         }
                     }
+                }
+            }
+            Row {
+                name: review_preview_bar,
+                show: self.is_review_live_mode(),
+                style: review_preview_bar(
+                    self.theme,
+                    self.stage_well_left_pixels(),
+                    self.stage_well_width_pixels(),
+                ),
+                Column { style: merge_status_dot(self.review_patch_clean(), self.theme) }
+                Text { style: review_preview_text(self.theme, true), "Previewing" }
+                Text { style: review_header_title_text(self.theme), "{self.review_patch_title()}" }
+                Column { style: spacer }
+                Button {
+                    name: review_preview_back_btn,
+                    style: review_preview_btn(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                    click => self.set_review_mode_diff(),
+                    Text { style: review_preview_text(self.theme, false), "Back to Diff" }
+                }
+                Button {
+                    name: review_preview_discard_btn,
+                    style: review_discard_btn { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                    click => self.discard_open_review_patch(),
+                    Text { style: review_discard_text(self.theme), "Discard" }
+                }
+                Button {
+                    name: review_preview_merge_btn,
+                    style: review_merge_btn(self.theme, self.review_patch_clean()),
+                    click => self.merge_open_review_patch(),
+                    Text { style: review_merge_text(self.theme, self.review_patch_clean()), "{self.review_merge_action_label()}" }
                 }
             }
             Column {
@@ -1902,12 +1950,6 @@ aethereal_ui::view! { Desk, ui,
                                                     Text { style: tip_text(self.theme), "Select model (hover to pick effort)" }
                                                 }
                                             }
-                                            Text {
-                                                name: pending_config_caption,
-                                                show: self.has_pending_config(),
-                                                style: pending_config_badge_text(self.theme),
-                                                "{self.pending_config_caption()}"
-                                            }
                                         }
                                         Column { style: spacer }
                                         Tooltip { side: Side::Above, delay: self.tip_delay(),
@@ -1931,6 +1973,12 @@ aethereal_ui::view! { Desk, ui,
                                                 Text { style: tip_text(self.theme), "{self.submit_tooltip()}" }
                                             }
                                         }
+                                    }
+                                    Text {
+                                        name: pending_config_caption,
+                                        show: self.has_pending_config(),
+                                        style: pending_config_badge_text(self.theme),
+                                        "{self.pending_config_caption()}"
                                     }
                                 }
                             }
@@ -1975,84 +2023,6 @@ aethereal_ui::view! { Desk, ui,
                         Column { style: horizontal_rim(self.header_rim()) }
                         Scroll { ..,
                             style: queue_pane_scroll(self.theme, self.queue_pane_width_pixels()),
-                            Button {
-                                name: queue_workers_toggle,
-                                style: queue_section_toggle { hover_background: self.queue_workers_hover_bg(), press_background: self.queue_workers_press_bg() },
-                                click => self.toggle_workers_section(),
-                                Row { style: queue_section_toggle_row,
-                                    Svg { ..,
-                                        style: tiny_glyph_slot(self.muted_chevron_colour()),
-                                        source: self.workers_fold_chevron(),
-                                        fit: PictureFit::Contain,
-                                    }
-                                    Text { style: queue_section_toggle_text(self.theme, self.has_filtered_workers()), "{self.worker_section_title()}" }
-                                }
-                            }
-                            Column {
-                                name: workers_list,
-                                show: self.workers_section_expanded(),
-                                style: queue_list,
-                                items: self.worker_items() as worker key worker.id,
-                                Column { style: queue_row_card(self.theme, false),
-                                    Row { style: queue_card_top_row,
-                                        Button {
-                                            style: queue_row_trigger { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
-                                            click => self.toggle_worker_expand(worker.id),
-                                            Column { style: queue_row_stack,
-                                                Row { style: queue_card_top_row,
-                                                    Column { style: worker_phase_dot(worker.phase, self.theme) }
-                                                    Text { style: queue_card_title(self.theme), text: worker.intent }
-                                                    Text { style: worker_elapsed_text(self.theme), text: worker.elapsed_label }
-                                                }
-                                                Row { style: queue_row_meta,
-                                                    Column { show: self.show_queue_stage_pills(), style: stage_tag(self.theme),
-                                                        Text { style: stage_tag_text(self.theme), text: worker.stage }
-                                                    }
-                                                    Text { style: worker_edit_style(self.theme, worker.phase), "Edit" }
-                                                    Text { style: worker_phase_sep(self.theme), "›" }
-                                                    Text { show: !worker.failed, style: worker_build_style(self.theme, worker.phase), "Build" }
-                                                    Text { show: !worker.failed, style: worker_phase_sep(self.theme), "›" }
-                                                    Text { show: !worker.failed, style: worker_verify_style(self.theme, worker.phase), "Verify" }
-                                                    Text { show: worker.failed, style: worker_failed_style(self.theme), "Build failed" }
-                                                }
-                                            }
-                                        }
-                                        Tooltip { side: Side::Above, delay: self.tip_delay(),
-                                            Button {
-                                                style: agent_bar_icon_btn(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
-                                                click => self.open_worker_chat(worker.id),
-                                                Text { style: agent_bar_icon_text(self.theme, false), "→" }
-                                            }
-                                            Column { style: tip_box(self.theme),
-                                                Text { style: tip_text(self.theme), "Open agent conversation" }
-                                            }
-                                        }
-                                        Tooltip { side: Side::Above, delay: self.tip_delay(),
-                                            Button {
-                                                style: queue_inline_x_btn { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
-                                                click => self.cancel_worker(worker.id),
-                                                Text { style: remove_x_text(self.theme), "×" }
-                                            }
-                                            Column { style: tip_box(self.theme),
-                                                Text { style: tip_text(self.theme), "Cancel worker" }
-                                            }
-                                        }
-                                    }
-                                    Column { show: worker.expanded, style: horizontal_rim(self.deck_rim()) }
-                                    Column { show: worker.expanded, style: worker_detail_box(self.theme),
-                                        Column { style: tool_list, items: worker.steps.clone() as step key step.place,
-                                            Row { style: tool_row,
-                                                Column { style: tool_dot(step.status, self.theme) }
-                                                Text { style: tool_name(self.theme), text: step.label }
-                                                Text { style: tool_word(step.status, self.theme), text: step.word }
-                                            }
-                                        }
-                                        Column { show: worker.has_stream_preview, style: worker_stream_box(self.theme),
-                                            Text { style: worker_stream_text(self.theme), text: worker.stream_preview }
-                                        }
-                                    }
-                                }
-                            }
                             Button {
                                 name: queue_patches_toggle,
                                 style: queue_section_toggle { hover_background: self.queue_patches_hover_bg(), press_background: self.queue_patches_press_bg() },

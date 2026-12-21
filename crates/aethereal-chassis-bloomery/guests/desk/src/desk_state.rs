@@ -73,6 +73,32 @@ impl OpenFile {
     }
 }
 
+/// In-flight patch merge state preventing duplicate Merge clicks while `QueueBridge` merges and deploys.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.merging_patch")]
+pub enum MergingPatch {
+    #[default]
+    Idle,
+    Merging(u64),
+}
+
+impl MergingPatch {
+    pub const fn is_patch(self, id: u64) -> bool {
+        matches!(self, Self::Merging(active) if active == id)
+    }
+
+    pub const fn patch_id(self) -> Option<u64> {
+        match self {
+            Self::Idle => None,
+            Self::Merging(id) => Some(id),
+        }
+    }
+
+    pub fn clear(&mut self) {
+        *self = Self::Idle;
+    }
+}
+
 /// Patch currently opened in the Full-Stage Review tab.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.desk.open_review")]
@@ -541,6 +567,14 @@ impl FollowedAgentSession {
     #[must_use]
     pub fn matches(&self, session: &aethereal_bloomery_llm::SessionId) -> bool {
         matches!(self, Self::Session(current) if current == session)
+    }
+
+    #[must_use]
+    pub const fn session(&self) -> Option<&aethereal_bloomery_llm::SessionId> {
+        match self {
+            Self::None => None,
+            Self::Session(session) => Some(session),
+        }
     }
 
     pub fn take(&mut self) -> Option<aethereal_bloomery_llm::SessionId> {

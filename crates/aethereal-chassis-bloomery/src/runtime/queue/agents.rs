@@ -254,6 +254,19 @@ pub fn handle_stage_agent_action(
                 None
             }
         }
+        StageAgentAction::Stop { agent_id } => {
+            if let Some(detail) = bridge.agent_view.detail(AgentId(agent_id), 0) {
+                let session = detail.summary.session;
+                bridge.workers.retain(|worker| !worker.origin.has_session(&session));
+                bridge.sync_stage_bus(turn)?;
+                Some(PendingJournalEvent::SessionCancelled(aethereal_bloomery_llm::SessionCancelled {
+                    session,
+                    reason: Str::from_static("stopped by user"),
+                }))
+            } else {
+                None
+            }
+        }
         StageAgentAction::ConfigureRuntime(mut settings) => {
             settings.active_lru_cap = settings.active_lru_cap.clamp(1, 32);
             bridge.runtime_settings = settings;

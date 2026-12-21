@@ -143,7 +143,7 @@ impl Desk {
 
     #[must_use]
     pub fn queue_filter_meta_text(&self) -> String {
-        format!("{} active · {} ready", self.filtered_workers().len(), self.filtered_patches().len())
+        format!("{} ready", self.filtered_patches().len())
     }
 
     #[must_use]
@@ -440,7 +440,18 @@ impl Desk {
     }
 
     #[must_use]
+    pub fn is_review_patch_merging(&self) -> bool {
+        self.open_review.patch_id().is_some_and(|id| self.merging_patch.is_patch(id))
+    }
+
+    #[must_use]
     pub fn review_merge_action_label(&self) -> &'static str {
+        if self.is_review_patch_merging() {
+            return "Merging…";
+        }
+        if self.open_review_patch().is_some_and(|p| !p.merge_error.is_empty()) && self.review_patch_clean() {
+            return "Retry Merge";
+        }
         if self.review_patch_clean() {
             "Merge"
         } else {
@@ -494,7 +505,7 @@ impl Desk {
 
     #[must_use]
     pub fn show_queue_dot(&self) -> bool {
-        self.has_active_workers() || self.has_ready_patches()
+        self.has_ready_patches()
     }
 
     #[must_use]
@@ -524,12 +535,12 @@ impl Desk {
 
     #[must_use]
     pub fn show_queue_count_badge(&self) -> bool {
-        self.has_active_workers() || self.has_ready_patches()
+        self.has_ready_patches()
     }
 
     #[must_use]
     pub fn queue_count_badge_text(&self) -> Str {
-        let total = self.active_worker_count() + self.stage_hub.patches.len();
+        let total = self.stage_hub.patches.len();
         text!("{total}")
     }
 
@@ -628,7 +639,7 @@ impl Desk {
         self.filtered_patches()
             .into_iter()
             .map(|patch: &QueuedPatch| {
-                let clean = patch.merge_status == MergeStatus::Clean;
+                let clean = patch.merge_status == MergeStatus::Clean && patch.merge_error.is_empty();
                 let reviewing = self.open_review.is_patch(patch.id);
                 let (mut added, mut removed) = (0_u32, 0_u32);
                 for line in &patch.diff_lines {
@@ -653,7 +664,9 @@ impl Desk {
                     title: patch.title.clone(),
                     files_touched: patch.files_touched.clone(),
                     clean,
-                    merge_label: Str::from_static(if clean {
+                    merge_label: Str::from_static(if !patch.merge_error.is_empty() {
+                        "Merge failed"
+                    } else if clean {
                         "Clean"
                     } else {
                         "Overlaps"
@@ -682,17 +695,30 @@ fn build_review_summary_markdown(patch: &QueuedPatch) -> Str {
         MergeStatus::Clean => "Clean merge against active branch",
         MergeStatus::Overlaps => "**Overlaps** another queued patch — Main will reconcile before merge",
     };
+    let error_line = if patch.merge_error.is_empty() {
+        Str::empty()
+    } else {
+        text!("\n- **Merge error:** {}", patch.merge_error.as_str())
+    };
     let body = patch.summary.as_str().trim();
     if body.is_empty() {
-        text!("- **Files:** {} touched (`+{}` / `-{}`)\n- **Merge:** {}", files.len(), total_add, total_del, merge_note)
+        text!(
+            "- **Files:** {} touched (`+{}` / `-{}`)\n- **Merge:** {}{}",
+            files.len(),
+            total_add,
+            total_del,
+            merge_note,
+            error_line.as_str()
+        )
     } else {
         text!(
-            "{}\n\n---\n\n- **Files:** {} touched (`+{}` / `-{}`)\n- **Merge:** {}",
+            "{}\n\n---\n\n- **Files:** {} touched (`+{}` / `-{}`)\n- **Merge:** {}{}",
             body,
             files.len(),
             total_add,
             total_del,
-            merge_note
+            merge_note,
+            error_line.as_str()
         )
     }
 }

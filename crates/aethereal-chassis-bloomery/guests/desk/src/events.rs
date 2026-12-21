@@ -1,6 +1,6 @@
 //! Declarative UI event handlers bound by `#[aethereal_ui::events]` for [`Desk`].
 
-use crate::desk_state::{ActiveAgent, HistoryFilter, OpenAgentStage};
+use crate::desk_state::{ActiveAgent, HistoryFilter, MergingPatch, OpenAgentStage};
 use crate::desk_state::{OpenReview, PenPreview};
 use crate::items::{
     CHIP_PAYLOAD_MASK, DrawerTab, EffortLevel, PIN_CHIP_TAG, QueueFilter, QueuedMessage, REC_CHIP_TAG, RailSide,
@@ -847,7 +847,11 @@ impl Desk {
         let Some(patch_id) = self.open_review.patch_id() else {
             return Ok(());
         };
+        if self.merging_patch.is_patch(patch_id) {
+            return Ok(());
+        }
         if self.review_patch_clean() {
+            self.merging_patch = MergingPatch::Merging(patch_id);
             return self.send_stage_command(&StageBusCommand::CompletePatch(patch_id), turn);
         }
         self.ask_main_to_resolve_patch(patch_id);
@@ -935,6 +939,7 @@ impl Desk {
             patch.branch.as_str(),
             stage,
         ));
+        self.drawer_tab = DrawerTab::Chat;
         self.sync_draft_doc();
         self.focus_line();
     }
@@ -959,9 +964,10 @@ impl Desk {
     }
 
     pub fn submitted(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if self.state.waits() {
+        if self.is_active_chat_running() {
             if !self.ready_to_send() {
                 self.stop_active_turn(turn)?;
+                self.focus_line();
                 return Ok(());
             }
             let attachments = self.format_attachments();
