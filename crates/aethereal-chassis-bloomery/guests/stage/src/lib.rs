@@ -4,8 +4,13 @@
 //! Bloomery provides universal foreground switching, `Area::inherit` viewport framing, transport (`Pause`/`Run`/`+1`),
 //! and worker/patch queue visibility routed through the Main orchestrator.
 
+mod agent;
 mod sabi;
 
+pub use agent::{
+    StageAgentAction, StageAgentPhase, StageAgentRole, StageAgentRoster, StageAgentScope, StageAgentSummary,
+    StageThoughtLevel,
+};
 pub use sabi::{
     AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict, CostEntrySummary,
     CostProofTier, CostSummary, SteeringCadence, TrajectoryPhase,
@@ -105,6 +110,7 @@ pub struct QueuedPatch {
 pub struct StageHubSnapshot {
     pub active_stage: Option<Str>,
     pub stages: Vec<StageState>,
+    pub agents: Vec<StageAgentSummary>,
     pub workers: Vec<WorkerJob>,
     pub patches: Vec<QueuedPatch>,
     pub steering_cadence: SteeringCadence,
@@ -159,6 +165,7 @@ pub enum StageBusCommand {
         verdict: AttentionVerdict,
     },
     SetThemeDark(bool),
+    Agent(StageAgentAction),
 }
 
 /// Native host layout commands forwarded from [`StageBus`] to `StageFrameBridge` / `CorkBoard`.
@@ -179,12 +186,14 @@ pub enum StageQueueAction {
     CompletePatch(u64),
     SetSteeringCadence(SteeringCadence),
     RecordAttentionVerdict { patch_id: u64, frame_id: Str, fingerprint: Str, verdict: AttentionVerdict },
+    Agent(StageAgentAction),
 }
 
 /// Authoritative worker and patch queue projection pushed from the host `QueueBridge` into [`StageBus`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.stage.queue_sync")]
 pub struct StageQueueSync {
+    pub agents: Vec<StageAgentSummary>,
     pub workers: Vec<WorkerJob>,
     pub patches: Vec<QueuedPatch>,
     pub steering_cadence: SteeringCadence,
@@ -301,6 +310,7 @@ pub struct StageBus {
     lens_pin: LensPinOverride,
     stage_rect: StageRectState,
     stage_states: Vec<StageState>,
+    agents: Vec<StageAgentSummary>,
     workers: Vec<WorkerJob>,
     patches: Vec<QueuedPatch>,
     steering_cadence: SteeringCadence,
@@ -335,6 +345,7 @@ impl StageBus {
         StageHubSnapshot {
             active_stage: self.active_stage.as_option(),
             stages: self.stage_states.clone(),
+            agents: self.agents.clone(),
             workers: self.workers.clone(),
             patches: self.patches.clone(),
             steering_cadence: self.steering_cadence,
@@ -381,6 +392,7 @@ impl StageBus {
                 }
                 updated
             }
+            StageQueueAction::Agent(_) => false,
         };
         if changed {
             self.broadcast_snapshot(turn)?;
@@ -454,6 +466,7 @@ impl StageBus {
             lens_pin: LensPinOverride::None,
             stage_rect: StageRectState::Unlaid,
             stage_states: Vec::new(),
+            agents: Vec::new(),
             workers: Vec::new(),
             patches: Vec::new(),
             steering_cadence: SteeringCadence::default(),
@@ -523,6 +536,7 @@ impl StageBus {
 
     #[tell]
     fn sync_queue(&mut self, sync: StageQueueSync, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.agents = sync.agents;
         self.workers = sync.workers;
         self.patches = sync.patches;
         self.steering_cadence = sync.steering_cadence;
@@ -621,6 +635,9 @@ impl StageBus {
             StageBusCommand::SetThemeDark(dark) => {
                 self.theme_dark = dark;
                 turn.to(&self.stages).send(&StageControl::SetThemeDark(dark))?;
+            }
+            StageBusCommand::Agent(action) => {
+                self.dispatch_queue_action(StageQueueAction::Agent(action), turn)?;
             }
         }
         Ok(())

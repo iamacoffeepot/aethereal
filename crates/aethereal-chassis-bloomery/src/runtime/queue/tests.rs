@@ -1250,37 +1250,49 @@ fn sabi_evaluator_blocks_objective_block_hotspot_and_emits_discharge_keys() {
     assert_eq!(attention.open_defects, 0);
 }
 
-fn call_spawn_worker(
+fn call_spawn_agent(
     harness: &mut Harness<Headless>,
     tools: ActorRef<Tools>,
     revision: u64,
-    req: &aethereal_bloomery_programs::SpawnWorker,
-) -> Result<aethereal_bloomery_programs::WorkerSpawned, Unheard> {
-    use aethereal_bloomery_programs::SpawnWorker;
+    req: &aethereal_bloomery_programs::SpawnAgent,
+) -> Result<aethereal_bloomery_programs::AgentSpawned, Unheard> {
+    use aethereal_bloomery_programs::SpawnAgent;
 
     let input = harness.put(to_bytes(req).map_err(|why| Unheard::Program(format!("{why}")))?)?;
     let asked = harness.ask(
         tools,
-        &CallTool { tool: Str::from_static(<SpawnWorker as ToolSpec>::NAME), revision, input, caller: Caller::Owner },
+        &CallTool { tool: Str::from_static(<SpawnAgent as ToolSpec>::NAME), revision, input, caller: Caller::Owner },
     )?;
     harness.settle();
     let Answered::Yes(Called::Output(out)) = harness.answer(asked)? else {
-        panic!("expected spawn_worker output");
+        panic!("expected spawn_agent output");
     };
     let bytes = harness.read(&out).map(<[u8]>::to_vec).unwrap_or_default();
-    from_bytes(&bytes, &mut Budget::new(1 << 16)).map_err(|why| Unheard::Program(format!("{why}")))
+    let spawned: aethereal_bloomery_programs::AgentSpawned =
+        from_bytes(&bytes, &mut Budget::new(1 << 16)).map_err(|why| Unheard::Program(format!("{why}")))?;
+    let observer = harness.root::<Observer>();
+    for _ in 0..200 {
+        harness.settle_blocking();
+        if harness.state(observer)?.latest.agents.iter().any(|agent| agent.id == spawned.agent_id) {
+            break;
+        }
+        let journal_ref = harness.root::<Journal>();
+        let ping = harness.ask(journal_ref, &GetHead)?;
+        let _ = harness.answer(ping)?;
+    }
+    Ok(spawned)
 }
 
 #[test]
-fn spawn_worker_dispatches_tracks_steps_lists_and_cancels_cleanly() -> Result<(), Unheard> {
-    use aethereal_bloomery_llm::{SessionCancelled, SessionId, ToolCallInput, ToolCallSettled, ToolName};
-    use aethereal_bloomery_programs::{ListWorkers, SpawnWorker, WorkerSnapshotList};
+fn spawn_agent_tracks_steps_and_reads_durable_transcript() -> Result<(), Unheard> {
+    use aethereal_bloomery_llm::{SessionId, ToolCallInput, ToolCallSettled, ToolName};
+    use aethereal_bloomery_programs::{
+        AgentSnapshotList, AgentTranscript, ListAgents, ReadAgentTranscript, SpawnAgent,
+    };
 
-    let (mut harness, _dir) = harness_with_queue("spawn_worker_lifecycle")?;
+    let (mut harness, _dir) = harness_with_queue("spawn_agent_transcript")?;
     let tools = harness.root::<Tools>();
-    let bus = harness.root::<StageBus>();
     let observer = harness.root::<Observer>();
-    let journal = harness.root::<Journal>();
 
     let listed_tools = harness.ask(tools, &ListTools)?;
     harness.settle();
@@ -1288,19 +1300,22 @@ fn spawn_worker_dispatches_tracks_steps_lists_and_cancels_cleanly() -> Result<()
         panic!("ListTools must answer Sheets");
     };
 
-    let req = SpawnWorker {
-        intent: Str::from_static("Audit review screen"),
+    let req = SpawnAgent {
+        title: Str::from_static("Audit review screen"),
         prompt: Str::from_static("Inspect the review screen layout and report issues."),
-        stage: Some(Str::from_static("desk")),
-        kind: Some(Str::from_static("audit")),
+        scope: Some(Str::from_static("desk")),
+        profile: None,
+        model: None,
+        thought_level: Some(Str::from_static("high")),
     };
-    let spawned = call_spawn_worker(&mut harness, tools, revision, &req)?;
-    assert_eq!(spawned.session.as_str(), "worker-1");
-    assert_eq!(spawned.branch.as_str(), "branch/desk-worker-1");
-    assert_eq!(spawned.kind.as_str(), "audit");
+    let spawned = call_spawn_agent(&mut harness, tools, revision, &req)?;
+    assert_eq!(spawned.session.as_str(), "agent-1-g1");
+    assert_eq!(spawned.branch.as_str(), "branch/desk-agent-1");
+    assert_eq!(spawned.scope.as_str(), "desk");
     assert_eq!(harness.state(observer)?.latest.workers.len(), 1);
+    assert_eq!(harness.state(observer)?.latest.agents.len(), 1);
 
-    let session = SessionId::parse("worker-1").map_err(|why| Unheard::Program(format!("{why:?}")))?;
+    let session = SessionId::parse("agent-1-g1").map_err(|why| Unheard::Program(format!("{why:?}")))?;
     let mut step_batch = Batch::new();
     step_batch
         .event(
@@ -1317,14 +1332,15 @@ fn spawn_worker_dispatches_tracks_steps_lists_and_cancels_cleanly() -> Result<()
             Cause::Seed,
         )
         .map_err(|why| Unheard::Program(format!("{why}")))?;
-    let head = append_batch(&mut harness, Seq::new(1), &step_batch)?;
+    let _ = append_batch(&mut harness, Seq::new(1), &step_batch)?;
     harness.settle();
 
-    let list_input = harness.put(to_bytes(&ListWorkers {}).map_err(|why| Unheard::Program(format!("{why}")))?)?;
+    let list_input = harness
+        .put(to_bytes(&ListAgents { include_archived: None }).map_err(|why| Unheard::Program(format!("{why}")))?)?;
     let list_asked = harness.ask(
         tools,
         &CallTool {
-            tool: Str::from_static(<ListWorkers as ToolSpec>::NAME),
+            tool: Str::from_static(<ListAgents as ToolSpec>::NAME),
             revision,
             input: list_input,
             caller: Caller::Owner,
@@ -1332,28 +1348,122 @@ fn spawn_worker_dispatches_tracks_steps_lists_and_cancels_cleanly() -> Result<()
     )?;
     harness.settle();
     let Answered::Yes(Called::Output(list_out)) = harness.answer(list_asked)? else {
-        panic!("expected list_workers output");
+        panic!("expected list_agents output");
     };
     let list_bytes = harness.read(&list_out).map(<[u8]>::to_vec).unwrap_or_default();
-    let listed: WorkerSnapshotList =
+    let listed: AgentSnapshotList =
         from_bytes(&list_bytes, &mut Budget::new(1 << 16)).map_err(|why| Unheard::Program(format!("{why}")))?;
-    assert_eq!(listed.workers.len(), 1);
-    assert!(listed.workers[0].recent_steps.iter().any(|s| s.as_str().contains("open_ui_sandbox")));
+    assert_eq!(listed.agents.len(), 1);
+    assert!(listed.agents[0].recent_steps.iter().any(|s| s.as_str().contains("open_ui_sandbox")));
 
-    harness.tell(bus, &StageBusCommand::CancelWorker(spawned.worker_id))?;
+    let tx_input = harness.put(
+        to_bytes(&ReadAgentTranscript { agent_id: spawned.agent_id, max_items: Some(10) })
+            .map_err(|why| Unheard::Program(format!("{why}")))?,
+    )?;
+    let tx_asked = harness.ask(
+        tools,
+        &CallTool {
+            tool: Str::from_static(<ReadAgentTranscript as ToolSpec>::NAME),
+            revision,
+            input: tx_input,
+            caller: Caller::Owner,
+        },
+    )?;
+    harness.settle();
+    let Answered::Yes(Called::Output(tx_out)) = harness.answer(tx_asked)? else {
+        panic!("expected read_agent_transcript output");
+    };
+    let tx_bytes = harness.read(&tx_out).map(<[u8]>::to_vec).unwrap_or_default();
+    let transcript: AgentTranscript =
+        from_bytes(&tx_bytes, &mut Budget::new(1 << 16)).map_err(|why| Unheard::Program(format!("{why}")))?;
+    assert_eq!(transcript.agent_id, spawned.agent_id);
+    assert!(transcript.items.iter().any(|item| item.text.as_str().contains("open_ui_sandbox")));
+    Ok(())
+}
+
+#[test]
+fn stage_agent_actions_rename_archive_and_cancel_cleanly() -> Result<(), Unheard> {
+    use aethereal_bloomery_llm::SessionCancelled;
+    use aethereal_bloomery_programs::SpawnAgent;
+    use aethereal_bloomery_stage::{StageAgentAction, StageAgentRoster};
+
+    let (mut harness, _dir) = harness_with_queue("stage_agent_actions")?;
+    let tools = harness.root::<Tools>();
+    let bus = harness.root::<StageBus>();
+    let observer = harness.root::<Observer>();
+    let journal = harness.root::<Journal>();
+
+    let listed_tools = harness.ask(tools, &ListTools)?;
+    harness.settle();
+    let Answered::Yes(Sheets { revision, .. }) = harness.answer(listed_tools)? else {
+        panic!("ListTools must answer Sheets");
+    };
+
+    let req = SpawnAgent {
+        title: Str::from_static("Audit review screen"),
+        prompt: Str::from_static("Inspect the review screen layout."),
+        scope: Some(Str::from_static("desk")),
+        profile: None,
+        model: None,
+        thought_level: None,
+    };
+    let spawned = call_spawn_agent(&mut harness, tools, revision, &req)?;
+
+    harness.tell(
+        bus,
+        &StageBusCommand::Agent(StageAgentAction::Rename {
+            agent_id: spawned.agent_id,
+            title: Str::from_static("Review Markdown Audit"),
+        }),
+    )?;
+    harness.tell(
+        bus,
+        &StageBusCommand::Agent(StageAgentAction::SetRoster {
+            agent_id: spawned.agent_id,
+            roster: StageAgentRoster::Archived,
+        }),
+    )?;
     for _ in 0..200 {
         harness.settle_blocking();
-        let head_ask = harness.ask(journal, &GetHead)?;
+        let snap = &harness.state(observer)?.latest;
+        if snap
+            .agents
+            .first()
+            .is_some_and(|a| a.title.as_str() == "Review Markdown Audit" && a.roster == StageAgentRoster::Archived)
+        {
+            break;
+        }
+        let journal_ref = harness.root::<Journal>();
+        let ping = harness.ask(journal_ref, &GetHead)?;
+        let _ = harness.answer(ping)?;
+    }
+    let snap = &harness.state(observer)?.latest;
+    assert_eq!(snap.agents[0].title.as_str(), "Review Markdown Audit");
+    assert_eq!(snap.agents[0].roster, StageAgentRoster::Archived);
+
+    let head_ask = harness.ask(journal, &GetHead)?;
+    harness.settle();
+    let Answered::Yes(HeadIs { head: before_cancel }) = harness.answer(head_ask)? else {
+        panic!("expected journal head");
+    };
+
+    harness.tell(bus, &StageBusCommand::CancelWorker(spawned.agent_id))?;
+    for _ in 0..200 {
         harness.settle_blocking();
-        if let Answered::Yes(HeadIs { head: current }) = harness.answer(head_ask)? {
-            if current > head {
+        let ask = harness.ask(journal, &GetHead)?;
+        harness.settle_blocking();
+        if let Answered::Yes(HeadIs { head: current }) = harness.answer(ask)? {
+            if current > before_cancel {
                 break;
             }
         }
+        let journal_ref = harness.root::<Journal>();
+        let ping = harness.ask(journal_ref, &GetHead)?;
+        let _ = harness.answer(ping)?;
     }
     assert!(harness.state(observer)?.latest.workers.is_empty());
 
-    let read_req = harness.ask(journal, &ReadEntries { since: head, limit: 16 })?;
+    let read_req = harness.ask(journal, &ReadEntries { since: before_cancel, limit: 16 })?;
     harness.settle();
     let Answered::Yes(EntriesRead::Read { entries, .. }) = harness.answer(read_req)? else {
         panic!("expected journal entries");
@@ -1366,11 +1476,11 @@ fn spawn_worker_dispatches_tracks_steps_lists_and_cancels_cleanly() -> Result<()
 }
 
 #[test]
-fn background_worker_turn_completed_keeps_done_summary_visible() -> Result<(), Unheard> {
+fn background_agent_turn_completed_keeps_done_summary_visible() -> Result<(), Unheard> {
     use aethereal_bloomery_llm::{SessionId, TurnCompleted, TurnStopReason};
-    use aethereal_bloomery_programs::SpawnWorker;
+    use aethereal_bloomery_programs::SpawnAgent;
 
-    let (mut harness, _dir) = harness_with_queue("background_worker_done_summary")?;
+    let (mut harness, _dir) = harness_with_queue("background_agent_done_summary")?;
     let tools = harness.root::<Tools>();
     let observer = harness.root::<Observer>();
     let journal = harness.root::<Journal>();
@@ -1381,13 +1491,15 @@ fn background_worker_turn_completed_keeps_done_summary_visible() -> Result<(), U
         panic!("ListTools must answer Sheets");
     };
 
-    let req = SpawnWorker {
-        intent: Str::from_static("Audit palette contrast"),
+    let req = SpawnAgent {
+        title: Str::from_static("Audit palette contrast"),
         prompt: Str::from_static("Check contrast ratios."),
-        stage: Some(Str::from_static("desk")),
-        kind: Some(Str::from_static("audit")),
+        scope: Some(Str::from_static("desk")),
+        profile: None,
+        model: None,
+        thought_level: None,
     };
-    let spawned = call_spawn_worker(&mut harness, tools, revision, &req)?;
+    let spawned = call_spawn_agent(&mut harness, tools, revision, &req)?;
     let session = SessionId::parse(spawned.session.as_str()).map_err(|why| Unheard::Program(format!("{why:?}")))?;
 
     let head_ask = harness.ask(journal, &GetHead)?;
@@ -1415,5 +1527,7 @@ fn background_worker_turn_completed_keeps_done_summary_visible() -> Result<(), U
     assert_eq!(snap.workers.len(), 1);
     assert_eq!(snap.workers[0].phase, WorkerPhase::Done);
     assert!(snap.workers[0].stream_preview.as_str().contains("low-contrast labels"));
+    assert_eq!(snap.agents.len(), 1);
+    assert!(snap.agents[0].detail.as_str().contains("low-contrast labels"));
     Ok(())
 }

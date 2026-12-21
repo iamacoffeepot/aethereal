@@ -6,6 +6,7 @@
 //! `Ready to Review`, and listens to [`StageQueueAction`] commands forwarded from `Desk` through `StageBus`.
 
 mod actions;
+mod agents;
 mod artifacts;
 mod sabi;
 #[cfg(test)]
@@ -29,8 +30,8 @@ use aethereal_bloomery_llm::{
     SessionCancelled, SessionFaulted, SessionId, ToolCallSettled, ToolWaveDispatched, TurnCompleted, UserPrompted,
 };
 use aethereal_bloomery_programs::{
-    CheckSteeringCadence, DeployPin, EnqueuePatch, EvaluateBuildSteering, ListWorkers, PatchEnqueued, SpawnWorker,
-    SteeringCadenceChecked, WorkerSnapshot, WorkerSnapshotList, WorkerSpawned,
+    AgentSpawned, CheckSteeringCadence, DeployPin, EnqueuePatch, EvaluateBuildSteering, ListAgents, PatchEnqueued,
+    ReadAgentTranscript, SpawnAgent, SteeringCadenceChecked,
 };
 use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewQueried, to_bare};
 use aethereal_bloomery_stage::{
@@ -39,8 +40,9 @@ use aethereal_bloomery_stage::{
 };
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{
-    BranchQuery, BranchSnapshot, BranchView, MAIN_SOURCE, WORKER_SESSION_PREFIX, WorkerDispatched, WorkerKind,
-    desk_branch, is_worker_session,
+    AgentConfigChanged, AgentCreated, AgentGenerationOpened, AgentId, AgentPatchClosed, AgentPatchLinked, AgentPinned,
+    AgentPrompted, AgentRenamed, AgentRescoped, AgentRosterChanged, AgentView, BranchQuery, BranchSnapshot, BranchView,
+    MAIN_SOURCE, is_agent_session,
 };
 use aethereal_data::{Bound, Budget, Ephemeral, Kind, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_tools::{Call, Called, Sheets, Tool, ToolSheet, ToolSpec, Tooling, Tools};
@@ -110,9 +112,18 @@ enum JournalAppendState {
 /// One durable journal event queued by [`QueueBridge`] for CAS append.
 #[derive(Bound)]
 #[kind(name = "bloomery.queue_bridge.pending_journal_event")]
-enum PendingJournalEvent {
+pub enum PendingJournalEvent {
     AttentionVerdict(AttentionVerdictRecorded),
-    WorkerDispatched { event: Box<WorkerDispatched>, held: Held<Called>, output: Box<WorkerSpawned> },
+    AgentCreated { event: Box<AgentCreated>, held: Option<Held<Called>>, output: Option<Box<AgentSpawned>> },
+    AgentRenamed(AgentRenamed),
+    AgentRescoped(AgentRescoped),
+    AgentPinned(AgentPinned),
+    AgentConfigChanged(Box<AgentConfigChanged>),
+    AgentRosterChanged(AgentRosterChanged),
+    AgentGenerationOpened(Box<AgentGenerationOpened>),
+    AgentPrompted(Box<AgentPrompted>),
+    AgentPatchLinked(AgentPatchLinked),
+    AgentPatchClosed(AgentPatchClosed),
     SessionCancelled(SessionCancelled),
 }
 
@@ -136,99 +147,72 @@ impl PendingEnqueue {
     }
 }
 
-/// Source identity of one tracked worker: a Desk session, an isolated background worker, or a standalone Sabi build.
+/// Source identity of one tracked worker: a Desk session, an isolated agent, or a standalone Sabi build.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.queue_bridge.worker_origin")]
-enum WorkerOrigin {
+pub enum WorkerOrigin {
     Session(SessionId),
     SessionBuild { session: SessionId, build: Seq },
-    Background { session: SessionId, branch: Str, kind: WorkerKind },
-    BackgroundBuild { session: SessionId, branch: Str, kind: WorkerKind, build: Seq },
+    Agent { agent_id: AgentId, session: SessionId, branch: Str },
+    AgentBuild { agent_id: AgentId, session: SessionId, branch: Str, build: Seq },
     StandaloneBuild(Seq),
 }
 
 impl WorkerOrigin {
-    fn has_session(&self, id: &SessionId) -> bool {
+    #[must_use]
+    pub fn has_session(&self, id: &SessionId) -> bool {
         match self {
             Self::Session(session)
             | Self::SessionBuild { session, .. }
-            | Self::Background { session, .. }
-            | Self::BackgroundBuild { session, .. } => session == id,
+            | Self::Agent { session, .. }
+            | Self::AgentBuild { session, .. } => session == id,
             Self::StandaloneBuild(_) => false,
         }
     }
 
     fn has_build(&self, seq: Seq) -> bool {
         match self {
-            Self::SessionBuild { build, .. } | Self::BackgroundBuild { build, .. } | Self::StandaloneBuild(build) => {
+            Self::SessionBuild { build, .. } | Self::AgentBuild { build, .. } | Self::StandaloneBuild(build) => {
                 *build == seq
             }
-            Self::Session(_) | Self::Background { .. } => false,
+            Self::Session(_) | Self::Agent { .. } => false,
         }
     }
 
     fn has_branch(&self, branch: &Str) -> bool {
         match self {
-            Self::Background { branch: ours, .. } | Self::BackgroundBuild { branch: ours, .. } => ours == branch,
+            Self::Agent { branch: ours, .. } | Self::AgentBuild { branch: ours, .. } => ours == branch,
             Self::Session(_) | Self::SessionBuild { .. } | Self::StandaloneBuild(_) => false,
         }
     }
 
     fn is_background(&self) -> bool {
-        matches!(self, Self::Background { .. } | Self::BackgroundBuild { .. })
+        matches!(self, Self::Agent { .. } | Self::AgentBuild { .. })
     }
 
     fn is_session(&self) -> bool {
-        matches!(
-            self,
-            Self::Session(_) | Self::SessionBuild { .. } | Self::Background { .. } | Self::BackgroundBuild { .. }
-        )
+        matches!(self, Self::Session(_) | Self::SessionBuild { .. } | Self::Agent { .. } | Self::AgentBuild { .. })
     }
 
     fn background_session(&self) -> Option<SessionId> {
         match self {
-            Self::Background { session, .. } | Self::BackgroundBuild { session, .. } => Some(session.clone()),
+            Self::Agent { session, .. } | Self::AgentBuild { session, .. } => Some(session.clone()),
             Self::Session(_) | Self::SessionBuild { .. } | Self::StandaloneBuild(_) => None,
-        }
-    }
-
-    fn session_label(&self) -> Str {
-        match self {
-            Self::Session(session)
-            | Self::SessionBuild { session, .. }
-            | Self::Background { session, .. }
-            | Self::BackgroundBuild { session, .. } => Str::copy_str(session.as_str()),
-            Self::StandaloneBuild(seq) => text!("build-{}", seq.value()),
-        }
-    }
-
-    fn branch_label(&self) -> Str {
-        match self {
-            Self::Background { branch, .. } | Self::BackgroundBuild { branch, .. } => branch.clone(),
-            Self::Session(_) | Self::SessionBuild { .. } | Self::StandaloneBuild(_) => Str::empty(),
-        }
-    }
-
-    fn kind_label(&self) -> &'static str {
-        match self {
-            Self::Background { kind, .. } | Self::BackgroundBuild { kind, .. } => kind.as_str(),
-            Self::Session(_) | Self::SessionBuild { .. } => "desk",
-            Self::StandaloneBuild(_) => "build",
         }
     }
 
     fn attach_build(&mut self, next: Seq) {
         match self {
             Self::Session(session) => *self = Self::SessionBuild { session: session.clone(), build: next },
-            Self::Background { session, branch, kind } => {
-                *self = Self::BackgroundBuild {
+            Self::Agent { agent_id, session, branch } => {
+                *self = Self::AgentBuild {
+                    agent_id: *agent_id,
                     session: session.clone(),
                     branch: branch.clone(),
-                    kind: *kind,
                     build: next,
                 };
             }
-            Self::SessionBuild { build, .. } | Self::BackgroundBuild { build, .. } | Self::StandaloneBuild(build) => {
+            Self::SessionBuild { build, .. } | Self::AgentBuild { build, .. } | Self::StandaloneBuild(build) => {
                 *build = next;
             }
         }
@@ -238,11 +222,11 @@ impl WorkerOrigin {
 /// Internal tracking for one live worker projected into [`StageBus`].
 #[derive(Debug, Clone, PartialEq, Eq, Bound)]
 #[kind(name = "bloomery.queue_bridge.worker_record")]
-struct WorkerRecord {
-    id: u64,
-    origin: WorkerOrigin,
-    started_at_millis: u64,
-    job: WorkerJob,
+pub struct WorkerRecord {
+    pub id: u64,
+    pub origin: WorkerOrigin,
+    pub started_at_millis: u64,
+    pub job: WorkerJob,
 }
 
 /// Full metadata for one queued patch awaiting review, preview, merge, or discard.
@@ -269,14 +253,15 @@ pub struct QueueBridge {
     next_worker_id: u64,
     next_patch_id: u64,
     calls: BTreeMap<u64, PendingEnqueue>,
-    workers: Vec<WorkerRecord>,
+    pub workers: Vec<WorkerRecord>,
     patches: Vec<PatchRecord>,
     preview_state: PreviewState,
     action_state: ActionState,
     pending_actions: VecDeque<StageQueueAction>,
     sabi: Ephemeral<SabiEvaluator>,
+    pub agent_view: Ephemeral<AgentView>,
     journal_append_state: JournalAppendState,
-    pending_events: VecDeque<PendingJournalEvent>,
+    pub pending_events: VecDeque<PendingJournalEvent>,
 }
 
 #[actor(parent = Anywhere, depends(Journal, Reactors, StageBus, Tools))]
@@ -298,6 +283,7 @@ impl QueueBridge {
             action_state: ActionState::Idle,
             pending_actions: VecDeque::new(),
             sabi: Ephemeral::default(),
+            agent_view: Ephemeral::default(),
             journal_append_state: JournalAppendState::Idle,
             pending_events: VecDeque::new(),
         })
@@ -356,8 +342,11 @@ impl QueueBridge {
                 self.calls.insert(id, PendingEnqueue::CheckingBranches { held, request });
                 Ok(Reply::Later(later))
             }
-            name if name == <SpawnWorker as ToolSpec>::NAME => self.handle_spawn_worker(&call, turn),
-            name if name == <ListWorkers as ToolSpec>::NAME => self.handle_list_workers(turn),
+            name if name == <SpawnAgent as ToolSpec>::NAME => agents::handle_spawn_agent(self, &call, turn),
+            name if name == <ListAgents as ToolSpec>::NAME => agents::handle_list_agents(self, &call, turn),
+            name if name == <ReadAgentTranscript as ToolSpec>::NAME => {
+                agents::handle_read_agent_transcript(self, &call, turn)
+            }
             _ => Ok(Reply::Now(Called::Refused(text!("QueueBridge has no tool named `{}`", call.tool)))),
         }
     }
@@ -734,6 +723,8 @@ impl QueueBridge {
         };
         self.sabi.register_patch_frames(patch_id, tracked_frames);
         self.sabi.register_patch_attention_report(patch_id, request.stage.clone(), request.attention_report_json);
+        let patch_title = patch.title.clone();
+        let patch_branch = patch.branch.clone();
         self.patches.push(PatchRecord {
             patch,
             crate_dir: request.crate_dir,
@@ -743,6 +734,7 @@ impl QueueBridge {
             build: request.build,
             pin: request.pin,
         });
+        agents::link_patch_to_agent(self, patch_id, &patch_title, &patch_branch, turn)?;
         self.sync_stage_bus(turn)?;
 
         let result = PatchEnqueued::Queued {
@@ -791,7 +783,7 @@ impl QueueBridge {
     ) -> Result<(), Fault> {
         match answered {
             Answered::Yes(Appended::Committed { .. }) => {
-                if let Some(PendingJournalEvent::WorkerDispatched { held, output, .. }) =
+                if let Some(PendingJournalEvent::AgentCreated { held: Some(held), output: Some(output), .. }) =
                     self.pending_events.pop_front()
                 {
                     let bytes = to_bytes(output.as_ref())?;
@@ -804,124 +796,6 @@ impl QueueBridge {
             Answered::Yes(Appended::HeadMoved { actual }) => self.send_front_journal_append(actual, turn),
             _ => self.fail_pending_journal_events("journal refused event append", turn),
         }
-    }
-
-    fn handle_spawn_worker(&mut self, call: &Call, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        let input = turn.read(&call.input);
-        let request = match from_bytes::<SpawnWorker>(input, &mut Budget::new(INPUT_BYTES)) {
-            Ok(request) => request,
-            Err(fault) => {
-                return Ok(Reply::Now(Called::Refused(text!("the input of `spawn_worker`: {fault}"))));
-            }
-        };
-
-        let intent = request.intent.as_str().trim();
-        let prompt = request.prompt.as_str().trim();
-        if intent.is_empty() || prompt.is_empty() {
-            return Ok(Reply::Now(Called::Refused(Str::from_static(
-                "`spawn_worker` requires non-empty `intent` and `prompt`",
-            ))));
-        }
-
-        let kind = match request.kind.as_deref() {
-            Some(raw) => match WorkerKind::parse(raw) {
-                Some(kind) => kind,
-                None => {
-                    return Ok(Reply::Now(Called::Refused(text!(
-                        "unknown worker kind `{raw}` (expected `code`, `optimize`, or `audit`)"
-                    ))));
-                }
-            },
-            None => WorkerKind::Code,
-        };
-
-        let stage = request
-            .stage
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map_or_else(|| Str::from_static("workspace"), Str::copy_str);
-        let worker_id = self.alloc_worker_id();
-        let session = match SessionId::from_text(text!("{WORKER_SESSION_PREFIX}{worker_id}")) {
-            Ok(session) => session,
-            Err(error) => {
-                return Ok(Reply::Now(Called::Refused(text!("invalid worker session id: {error:?}"))));
-            }
-        };
-        let branch = match desk_branch(&session) {
-            Ok(head) => Str::copy_str(head.symbol().as_str()),
-            Err(error) => {
-                return Ok(Reply::Now(Called::Refused(text!("invalid worker branch: {error}"))));
-            }
-        };
-
-        let intent_str = truncate_utf8(intent, 72);
-        let started_at_millis = turn.wall_time().secs().saturating_mul(1000);
-        self.workers.push(WorkerRecord {
-            id: worker_id,
-            origin: WorkerOrigin::Background { session: session.clone(), branch: branch.clone(), kind },
-            started_at_millis,
-            job: WorkerJob {
-                id: worker_id,
-                stage: stage.clone(),
-                intent: intent_str.clone(),
-                phase: WorkerPhase::Editing,
-                detail: text!("Starting {} worker on {}", kind.as_str(), branch),
-                recent_steps: vec![text!("Dispatched {} worker ({})", kind.as_str(), branch)],
-                stream_preview: Str::from_static("Opening isolated ACP session"),
-                elapsed_seconds: 0,
-            },
-        });
-        self.sync_stage_bus(turn)?;
-
-        let event = WorkerDispatched {
-            worker_id,
-            session: session.clone(),
-            branch: branch.clone(),
-            stage: stage.clone(),
-            kind,
-            intent: intent_str.clone(),
-            prompt: Str::copy_str(prompt),
-        };
-        let output = WorkerSpawned {
-            worker_id,
-            session: Str::copy_str(session.as_str()),
-            branch,
-            stage,
-            kind: Str::from_static(kind.as_str()),
-            intent: intent_str,
-        };
-        let (held, later) = turn.hold();
-        self.pending_events.push_back(PendingJournalEvent::WorkerDispatched {
-            event: Box::new(event),
-            held,
-            output: Box::new(output),
-        });
-        self.pump_journal_append(turn)?;
-        Ok(Reply::Later(later))
-    }
-
-    fn handle_list_workers(&self, turn: &mut Turn<'_, Self>) -> Result<Reply<Called>, Fault> {
-        let workers = self
-            .workers
-            .iter()
-            .map(|record| WorkerSnapshot {
-                id: record.id,
-                session: record.origin.session_label(),
-                branch: record.origin.branch_label(),
-                stage: record.job.stage.clone(),
-                kind: Str::from_static(record.origin.kind_label()),
-                intent: record.job.intent.clone(),
-                phase: Str::from_static(worker_phase_name(record.job.phase)),
-                detail: record.job.detail.clone(),
-                stream_preview: record.job.stream_preview.clone(),
-                recent_steps: record.job.recent_steps.clone(),
-                elapsed_seconds: record.job.elapsed_seconds,
-            })
-            .collect();
-        let list = WorkerSnapshotList { workers };
-        let bytes = to_bytes(&list)?;
-        Ok(Reply::Now(Called::output(turn, bytes)))
     }
 
     /// Removes one worker card from `Workers` and cancels its ACP session when it is a background worker.
@@ -973,14 +847,14 @@ impl QueueBridge {
     fn fail_pending_journal_events(&mut self, reason: &'static str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.journal_append_state = JournalAppendState::Idle;
         while let Some(event) = self.pending_events.pop_front() {
-            if let PendingJournalEvent::WorkerDispatched { held, .. } = event {
+            if let PendingJournalEvent::AgentCreated { held: Some(held), .. } = event {
                 turn.answer(held, &Called::Refused(Str::from_static(reason)))?;
             }
         }
         Ok(())
     }
 
-    fn pump_journal_append(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn pump_journal_append(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.journal_append_state != JournalAppendState::Idle || self.pending_events.is_empty() {
             return Ok(());
         }
@@ -998,7 +872,16 @@ impl QueueBridge {
         let mut batch = Batch::new();
         let staged = match front {
             PendingJournalEvent::AttentionVerdict(recorded) => batch.event(recorded, Cause::Seed),
-            PendingJournalEvent::WorkerDispatched { event, .. } => batch.event(event.as_ref(), Cause::Seed),
+            PendingJournalEvent::AgentCreated { event, .. } => batch.event(event.as_ref(), Cause::Seed),
+            PendingJournalEvent::AgentRenamed(event) => batch.event(event, Cause::Seed),
+            PendingJournalEvent::AgentRescoped(event) => batch.event(event, Cause::Seed),
+            PendingJournalEvent::AgentPinned(event) => batch.event(event, Cause::Seed),
+            PendingJournalEvent::AgentConfigChanged(event) => batch.event(event.as_ref(), Cause::Seed),
+            PendingJournalEvent::AgentRosterChanged(event) => batch.event(event, Cause::Seed),
+            PendingJournalEvent::AgentGenerationOpened(event) => batch.event(event.as_ref(), Cause::Seed),
+            PendingJournalEvent::AgentPrompted(event) => batch.event(event.as_ref(), Cause::Seed),
+            PendingJournalEvent::AgentPatchLinked(event) => batch.event(event, Cause::Seed),
+            PendingJournalEvent::AgentPatchClosed(event) => batch.event(event, Cause::Seed),
             PendingJournalEvent::SessionCancelled(cancelled) => batch.event(cancelled, Cause::Seed),
         };
         if staged.is_err() {
@@ -1018,15 +901,16 @@ impl QueueBridge {
     }
 
     fn drop_front_journal_event(&mut self, reason: &'static str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if let Some(PendingJournalEvent::WorkerDispatched { held, .. }) = self.pending_events.pop_front() {
+        if let Some(PendingJournalEvent::AgentCreated { held: Some(held), .. }) = self.pending_events.pop_front() {
             turn.answer(held, &Called::Refused(Str::from_static(reason)))?;
         }
         self.journal_append_state = JournalAppendState::Idle;
         self.pump_journal_append(turn)
     }
 
-    fn sync_stage_bus(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn sync_stage_bus(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let sync = StageQueueSync {
+            agents: agents::project_stage_agents(self),
             workers: self.workers.iter().map(|record| record.job.clone()).collect(),
             patches: self.patches.iter().map(|record| record.patch.clone()).collect(),
             steering_cadence: self.sabi.steering_cadence(),
@@ -1035,16 +919,21 @@ impl QueueBridge {
         Ok(())
     }
 
+    pub fn alloc_agent_id(&mut self) -> u64 {
+        let next = self.next_worker_id.max(self.agent_view.next_agent_id());
+        self.next_worker_id = next.saturating_add(1);
+        next
+    }
+
     fn alloc_worker_id(&mut self) -> u64 {
-        let id = self.next_worker_id;
-        self.next_worker_id = self.next_worker_id.saturating_add(1);
-        id
+        self.alloc_agent_id()
     }
 
     fn apply_entry(&mut self, entry: &Entry) -> bool {
-        match entry.kind_key {
-            key if key == WorkerDispatched::KEY => {
-                decode_entry::<WorkerDispatched>(entry).is_some_and(|event| self.on_worker_dispatched(entry, event))
+        let agent_changed = self.agent_view.fold_entry(entry);
+        let worker_changed = match entry.kind_key {
+            key if key == AgentCreated::KEY => {
+                decode_entry::<AgentCreated>(entry).is_some_and(|event| self.on_agent_created(entry, event))
             }
             key if key == UserPrompted::KEY => {
                 decode_entry::<UserPrompted>(entry).is_some_and(|event| self.on_user_prompted(entry, event))
@@ -1083,30 +972,34 @@ impl QueueBridge {
                 decode_entry::<HeadMoved>(entry).is_some_and(|event| self.on_head_moved(&event))
             }
             _ => false,
-        }
+        };
+        agent_changed || worker_changed
     }
 
-    fn on_worker_dispatched(&mut self, entry: &Entry, dispatched: WorkerDispatched) -> bool {
-        self.next_worker_id = self.next_worker_id.max(dispatched.worker_id.saturating_add(1));
-        if let Some(record) = self.workers.iter_mut().find(|w| w.origin.has_session(&dispatched.session)) {
+    fn on_agent_created(&mut self, entry: &Entry, created: AgentCreated) -> bool {
+        self.next_worker_id = self.next_worker_id.max(created.agent_id.0.saturating_add(1));
+        if created.initial_prompt.is_none() {
+            return false;
+        }
+        if let Some(record) = self.workers.iter_mut().find(|w| w.origin.has_session(&created.session)) {
             record.started_at_millis = entry.recorded_at_millis;
             return false;
         }
         self.workers.push(WorkerRecord {
-            id: dispatched.worker_id,
-            origin: WorkerOrigin::Background {
-                session: dispatched.session,
-                branch: dispatched.branch.clone(),
-                kind: dispatched.kind,
+            id: created.agent_id.0,
+            origin: WorkerOrigin::Agent {
+                agent_id: created.agent_id,
+                session: created.session,
+                branch: created.branch.clone(),
             },
             started_at_millis: entry.recorded_at_millis,
             job: WorkerJob {
-                id: dispatched.worker_id,
-                stage: dispatched.stage,
-                intent: dispatched.intent,
+                id: created.agent_id.0,
+                stage: created.scope.label(),
+                intent: created.title,
                 phase: WorkerPhase::Editing,
-                detail: text!("Starting {} worker on {}", dispatched.kind.as_str(), dispatched.branch),
-                recent_steps: vec![text!("Dispatched {} worker ({})", dispatched.kind.as_str(), dispatched.branch)],
+                detail: text!("Starting on {}", created.branch),
+                recent_steps: vec![text!("Dispatched agent ({})", created.branch)],
                 stream_preview: Str::from_static("Opening isolated ACP session"),
                 elapsed_seconds: 0,
             },
@@ -1115,7 +1008,7 @@ impl QueueBridge {
     }
 
     fn on_user_prompted(&mut self, entry: &Entry, prompted: UserPrompted) -> bool {
-        if is_worker_session(&prompted.session) {
+        if is_agent_session(&prompted.session) {
             if let Some(record) = self.workers.iter_mut().find(|w| w.origin.has_session(&prompted.session)) {
                 record.started_at_millis = entry.recorded_at_millis;
                 record.job.phase = WorkerPhase::Editing;
@@ -1353,8 +1246,9 @@ impl Tool for QueueBridge {
             ToolSheet::json_spec::<EnqueuePatch>(),
             ToolSheet::json_spec::<CheckSteeringCadence>(),
             ToolSheet::json_spec::<EvaluateBuildSteering>(),
-            ToolSheet::json_spec::<SpawnWorker>(),
-            ToolSheet::json_spec::<ListWorkers>(),
+            ToolSheet::json_spec::<SpawnAgent>(),
+            ToolSheet::json_spec::<ListAgents>(),
+            ToolSheet::json_spec::<ReadAgentTranscript>(),
         ]
     }
 
@@ -1403,7 +1297,8 @@ fn first_line_preview(raw: &str) -> Str {
 }
 
 /// Truncates `text` to at most `max_bytes` on a UTF-8 boundary, appending an ellipsis when trimmed.
-fn truncate_utf8(raw: &str, max_bytes: usize) -> Str {
+#[must_use]
+pub fn truncate_utf8(raw: &str, max_bytes: usize) -> Str {
     if raw.len() <= max_bytes {
         return Str::copy_str(raw);
     }
@@ -1422,14 +1317,4 @@ fn decode_entry<K: Plain>(entry: &Entry) -> Option<K> {
 
 fn needs_build_sabi_artifacts(request: &EnqueuePatch) -> bool {
     request.cost_ledger_text.is_none() || request.cost_survey_text.is_none() || request.attention_report_json.is_none()
-}
-
-fn worker_phase_name(phase: WorkerPhase) -> &'static str {
-    match phase {
-        WorkerPhase::Editing => "editing",
-        WorkerPhase::Compiling => "compiling",
-        WorkerPhase::Verifying => "verifying",
-        WorkerPhase::Done => "done",
-        WorkerPhase::Failed => "failed",
-    }
 }

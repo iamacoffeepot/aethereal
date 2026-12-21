@@ -2,7 +2,7 @@
 //! deterministic `Merge` (`merge_branch` + `publish_build`, rebuilding cleanly on 3-way merge commits), and `Discard`
 //! with automatic Live Preview rollback.
 
-use super::{INPUT_BYTES, QueueBridge, ViewCheck};
+use super::{INPUT_BYTES, QueueBridge, ViewCheck, agents};
 use aethereal_actor::{Answered, Fault, Turn, path};
 use aethereal_bloomery_build::{BuildGraph, BuildStatus};
 use aethereal_bloomery_journal::{Ref, Seq};
@@ -190,6 +190,9 @@ pub fn handle_queue_action(
         StageQueueAction::RecordAttentionVerdict { patch_id, frame_id, fingerprint, verdict } => {
             return bridge.record_attention_verdict(patch_id, &frame_id, &fingerprint, verdict, turn);
         }
+        StageQueueAction::Agent(agent_action) => {
+            return agents::handle_stage_agent_action(bridge, agent_action, turn);
+        }
         StageQueueAction::TogglePreviewPatch(_)
         | StageQueueAction::DiscardPatch(_)
         | StageQueueAction::CompletePatch(_) => {}
@@ -220,6 +223,10 @@ pub fn pump_next_action(bridge: &mut QueueBridge, turn: &mut Turn<'_, QueueBridg
             }
             StageQueueAction::RecordAttentionVerdict { patch_id, frame_id, fingerprint, verdict } => {
                 bridge.record_attention_verdict(patch_id, &frame_id, &fingerprint, verdict, turn)?;
+                false
+            }
+            StageQueueAction::Agent(agent_action) => {
+                agents::handle_stage_agent_action(bridge, agent_action, turn)?;
                 false
             }
         };
@@ -356,8 +363,12 @@ fn start_discard_patch(bridge: &mut QueueBridge, id: u64, turn: &mut Turn<'_, Qu
         return Ok(true);
     }
 
+    let removed_branch = bridge.patches.iter().find(|record| record.patch.id == id).map(|r| r.patch.branch.clone());
     let before = bridge.patches.len();
     bridge.patches.retain(|record| record.patch.id != id);
+    if let Some(branch) = removed_branch {
+        agents::close_agent_patch(bridge, id, &branch, turn)?;
+    }
     if bridge.patches.len() != before {
         bridge.sync_stage_bus(turn)?;
     }
@@ -612,7 +623,11 @@ fn after_publish_rollback(bridge: &mut QueueBridge, turn: &mut Turn<'_, QueueBri
     }
 
     if let ExitPreviewOutcome::DiscardPatch(id) = outcome {
+        let removed_branch = bridge.patches.iter().find(|record| record.patch.id == id).map(|r| r.patch.branch.clone());
         bridge.patches.retain(|record| record.patch.id != id);
+        if let Some(branch) = removed_branch {
+            agents::close_agent_patch(bridge, id, &branch, turn)?;
+        }
     }
 
     bridge.sync_stage_bus(turn)?;
@@ -815,8 +830,13 @@ fn complete_merged_patch(
     turn: &mut Turn<'_, QueueBridge>,
 ) -> Result<(), Fault> {
     bridge.preview_state = PreviewState::Inactive;
+    let merged_branch =
+        bridge.patches.iter().find(|record| record.patch.id == patch_id).map(|r| r.patch.branch.clone());
     bridge.sabi.promote_patch_baseline(patch_id);
     bridge.patches.retain(|record| record.patch.id != patch_id);
+    if let Some(branch) = merged_branch {
+        agents::close_agent_patch(bridge, patch_id, &branch, turn)?;
+    }
     for record in &mut bridge.patches {
         record.patch.previewing = false;
     }

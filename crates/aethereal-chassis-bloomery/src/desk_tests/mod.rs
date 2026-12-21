@@ -1054,6 +1054,7 @@ fn outward_rightward_queue_pane_and_code_review_diff_live_preview() -> Result<()
     harness.tell(
         bus,
         &aethereal_bloomery_stage::StageQueueSync {
+            agents: Vec::new(),
             workers: snapshot.workers,
             patches: snapshot.patches,
             steering_cadence: snapshot.steering_cadence,
@@ -2193,6 +2194,7 @@ fn sabi_review_bar_override_alerts_verdicts_and_cadence_toggle() -> Result<(), U
     let bus = harness.root::<StageBus>();
 
     let sync = StageQueueSync {
+        agents: Vec::new(),
         workers: Vec::new(),
         patches: vec![sample_sabi_review_patch()],
         steering_cadence: SteeringCadence::PerCompile,

@@ -1,0 +1,513 @@
+//! Multi-agent orchestration handlers and projection for [`QueueBridge`].
+//!
+//! Serves `spawn_agent`, `list_agents`, and `read_agent_transcript` tools for Main, translates UI-initiated
+//! [`StageAgentAction`] commands into durable journal events, links Ready-to-Review patches to their owning agent,
+//! and projects [`AgentView`](aethereal_bloomery_views::AgentView) state onto [`StageAgentSummary`] for `StageBus`.
+
+use super::{INPUT_BYTES, PendingJournalEvent, QueueBridge, WorkerOrigin, WorkerRecord, truncate_utf8};
+use aethereal_actor::{Fault, Reply, Turn};
+use aethereal_bloomery_llm::AgentProfileName;
+use aethereal_bloomery_programs::{
+    AgentSnapshotList, AgentSpawned, AgentToolSnapshot, AgentTranscript, AgentTranscriptEntry, ListAgents,
+    ReadAgentTranscript, SpawnAgent,
+};
+use aethereal_bloomery_stage::{
+    StageAgentAction, StageAgentPhase, StageAgentRole, StageAgentRoster, StageAgentScope, StageAgentSummary,
+    StageThoughtLevel, WorkerJob, WorkerPhase,
+};
+use aethereal_bloomery_views::{
+    AgentConfig, AgentConfigChanged, AgentCreated, AgentGenerationOpened, AgentId, AgentModelChoice, AgentPatchClosed,
+    AgentPatchLinked, AgentPhase, AgentPinned, AgentPrompted, AgentRenamed, AgentRescoped, AgentRole,
+    AgentRosterChanged, AgentRosterState, AgentScope, AgentThoughtLevel, AgentTimelineItem, DEFAULT_ACTIVE_LRU_CAP,
+};
+use aethereal_data::{Budget, Str, from_bytes, text, to_bytes};
+use aethereal_tools::{Call, Called};
+
+/// Default ACP profile used when a caller omits `profile`.
+const DEFAULT_PROFILE: &str = "agy";
+
+/// Default maximum timeline entries returned by `read_agent_transcript`.
+const DEFAULT_TRANSCRIPT_LIMIT: u32 = 40;
+
+/// Handles Main's `spawn_agent` tool call: validates config, creates a branch-backed agent, and queues [`AgentCreated`].
+pub fn handle_spawn_agent(
+    bridge: &mut QueueBridge,
+    call: &Call,
+    turn: &mut Turn<'_, QueueBridge>,
+) -> Result<Reply<Called>, Fault> {
+    let input = turn.read(&call.input);
+    let request = match from_bytes::<SpawnAgent>(input, &mut Budget::new(INPUT_BYTES)) {
+        Ok(request) => request,
+        Err(fault) => return Ok(Reply::Now(Called::Refused(text!("the input of `spawn_agent`: {fault}")))),
+    };
+
+    let title = request.title.as_str().trim();
+    let prompt = request.prompt.as_str().trim();
+    if title.is_empty() || prompt.is_empty() {
+        return Ok(Reply::Now(Called::Refused(Str::from_static(
+            "`spawn_agent` requires non-empty `title` and `prompt`",
+        ))));
+    }
+
+    let config = match parse_agent_config(
+        request.profile.as_deref(),
+        request.model.as_deref(),
+        request.thought_level.as_deref(),
+    ) {
+        Ok(config) => config,
+        Err(reason) => return Ok(Reply::Now(Called::Refused(reason))),
+    };
+
+    let scope = AgentScope::parse(request.scope.as_deref());
+    let agent_id_num = bridge.alloc_agent_id();
+    let agent_id = AgentId(agent_id_num);
+    let session = match agent_id.session_id(1) {
+        Ok(session) => session,
+        Err(error) => return Ok(Reply::Now(Called::Refused(text!("invalid agent session id: {error:?}")))),
+    };
+    let branch = text!("branch/desk-agent-{agent_id_num}");
+    let title_str = truncate_utf8(title, 72);
+    let scope_label = scope.label();
+
+    let started_at_millis = turn.wall_time().secs().saturating_mul(1000);
+    bridge.workers.push(WorkerRecord {
+        id: agent_id_num,
+        origin: WorkerOrigin::Agent { agent_id, session: session.clone(), branch: branch.clone() },
+        started_at_millis,
+        job: WorkerJob {
+            id: agent_id_num,
+            stage: scope_label.clone(),
+            intent: title_str.clone(),
+            phase: WorkerPhase::Editing,
+            detail: text!("Starting on {branch}"),
+            recent_steps: vec![text!("Dispatched agent ({branch})")],
+            stream_preview: Str::from_static("Opening isolated ACP session"),
+            elapsed_seconds: 0,
+        },
+    });
+    bridge.sync_stage_bus(turn)?;
+
+    let event = AgentCreated {
+        agent_id,
+        session: session.clone(),
+        generation: 1,
+        branch: branch.clone(),
+        role: AgentRole::Agent,
+        scope,
+        title: title_str.clone(),
+        config: config.clone(),
+        initial_prompt: Some(Str::copy_str(prompt)),
+    };
+    let output = AgentSpawned {
+        agent_id: agent_id_num,
+        session: Str::copy_str(session.as_str()),
+        generation: 1,
+        branch,
+        scope: scope_label,
+        title: title_str,
+        profile: Str::copy_str(config.profile.as_str()),
+    };
+    let (held, later) = turn.hold();
+    bridge.pending_events.push_back(PendingJournalEvent::AgentCreated {
+        event: Box::new(event),
+        held: Some(held),
+        output: Some(Box::new(output)),
+    });
+    bridge.pump_journal_append(turn)?;
+    Ok(Reply::Later(later))
+}
+
+/// Handles Main's `list_agents` tool call using the folded [`AgentView`] plus live worker step previews.
+pub fn handle_list_agents(
+    bridge: &QueueBridge,
+    call: &Call,
+    turn: &mut Turn<'_, QueueBridge>,
+) -> Result<Reply<Called>, Fault> {
+    let input = turn.read(&call.input);
+    let request = match from_bytes::<ListAgents>(input, &mut Budget::new(INPUT_BYTES)) {
+        Ok(request) => request,
+        Err(fault) => return Ok(Reply::Now(Called::Refused(text!("the input of `list_agents`: {fault}")))),
+    };
+    let include_archived = request.include_archived.unwrap_or(false);
+    let roster = bridge.agent_view.roster(DEFAULT_ACTIVE_LRU_CAP, false);
+    let agents = roster
+        .agents
+        .into_iter()
+        .filter(|summary| include_archived || summary.effective_bucket != AgentRosterState::Archived)
+        .map(|summary| {
+            let live = bridge.workers.iter().find(|worker| worker.origin.has_session(&summary.session));
+            let (recent_steps, stream_preview, elapsed_seconds) = live.map_or_else(
+                || (Vec::new(), summary.detail.clone(), 0),
+                |worker| {
+                    (worker.job.recent_steps.clone(), worker.job.stream_preview.clone(), worker.job.elapsed_seconds)
+                },
+            );
+            AgentToolSnapshot {
+                agent_id: summary.agent_id.0,
+                role: Str::from_static(summary.role.as_str()),
+                scope: summary.scope.label(),
+                title: summary.title,
+                session: Str::copy_str(summary.session.as_str()),
+                generation: summary.generation,
+                branch: summary.branch,
+                phase: Str::from_static(summary.phase.as_str()),
+                roster_state: Str::from_static(summary.effective_bucket.as_str()),
+                pinned: summary.pinned,
+                open_patch_count: summary.open_patch_count,
+                detail: summary.detail,
+                stream_preview,
+                recent_steps,
+                elapsed_seconds,
+            }
+        })
+        .collect();
+    let bytes = to_bytes(&AgentSnapshotList { agents })?;
+    Ok(Reply::Now(Called::output(turn, bytes)))
+}
+
+/// Handles Main's `read_agent_transcript` tool call from [`AgentView`]'s append-only timeline.
+pub fn handle_read_agent_transcript(
+    bridge: &QueueBridge,
+    call: &Call,
+    turn: &mut Turn<'_, QueueBridge>,
+) -> Result<Reply<Called>, Fault> {
+    let input = turn.read(&call.input);
+    let request = match from_bytes::<ReadAgentTranscript>(input, &mut Budget::new(INPUT_BYTES)) {
+        Ok(request) => request,
+        Err(fault) => {
+            return Ok(Reply::Now(Called::Refused(text!("the input of `read_agent_transcript`: {fault}"))));
+        }
+    };
+    let limit = request.max_items.unwrap_or(DEFAULT_TRANSCRIPT_LIMIT);
+    let Some(detail) = bridge.agent_view.detail(AgentId(request.agent_id), limit) else {
+        return Ok(Reply::Now(Called::Refused(text!("unknown agent_id `{}`", request.agent_id))));
+    };
+    let items = detail.timeline.into_iter().map(format_timeline_entry).collect();
+    let transcript = AgentTranscript {
+        agent_id: detail.summary.agent_id.0,
+        title: detail.summary.title,
+        branch: detail.summary.branch,
+        phase: Str::from_static(detail.summary.phase.as_str()),
+        items,
+    };
+    let bytes = to_bytes(&transcript)?;
+    Ok(Reply::Now(Called::output(turn, bytes)))
+}
+
+/// Handles one UI-initiated [`StageAgentAction`] by queuing its durable journal event on `QueueBridge`.
+pub fn handle_stage_agent_action(
+    bridge: &mut QueueBridge,
+    action: StageAgentAction,
+    turn: &mut Turn<'_, QueueBridge>,
+) -> Result<(), Fault> {
+    let pending = match action {
+        StageAgentAction::Create { title, scope, profile, model, thought_level, initial_prompt } => {
+            create_stage_agent_event(bridge, &title, scope, &profile, &model, thought_level, initial_prompt)
+        }
+        StageAgentAction::Rename { agent_id, title } => {
+            let trimmed = title.as_str().trim();
+            (!trimmed.is_empty()).then(|| {
+                PendingJournalEvent::AgentRenamed(AgentRenamed {
+                    agent_id: AgentId(agent_id),
+                    title: truncate_utf8(trimmed, 72),
+                })
+            })
+        }
+        StageAgentAction::Rescope { agent_id, scope } => Some(PendingJournalEvent::AgentRescoped(AgentRescoped {
+            agent_id: AgentId(agent_id),
+            scope: from_stage_scope(scope),
+        })),
+        StageAgentAction::SetPinned { agent_id, pinned } => {
+            Some(PendingJournalEvent::AgentPinned(AgentPinned { agent_id: AgentId(agent_id), pinned }))
+        }
+        StageAgentAction::SetRoster { agent_id, roster } => {
+            Some(PendingJournalEvent::AgentRosterChanged(AgentRosterChanged {
+                agent_id: AgentId(agent_id),
+                state: from_stage_roster(roster),
+            }))
+        }
+        StageAgentAction::SwitchConfig { agent_id, profile, model, thought_level } => {
+            let config = stage_config_to_agent_config(&profile, &model, thought_level);
+            Some(PendingJournalEvent::AgentConfigChanged(Box::new(AgentConfigChanged {
+                agent_id: AgentId(agent_id),
+                config,
+            })))
+        }
+        StageAgentAction::Prompt { agent_id, content } => (!content.as_str().trim().is_empty()).then(|| {
+            PendingJournalEvent::AgentPrompted(Box::new(AgentPrompted {
+                agent_id: AgentId(agent_id),
+                content,
+                media: Vec::new(),
+            }))
+        }),
+        StageAgentAction::OpenGeneration { agent_id, reason } => open_stage_generation_event(bridge, agent_id, reason),
+        StageAgentAction::Hibernate { .. } => None,
+    };
+    if let Some(event) = pending {
+        bridge.pending_events.push_back(event);
+        bridge.pump_journal_append(turn)?;
+    }
+    Ok(())
+}
+
+fn create_stage_agent_event(
+    bridge: &mut QueueBridge,
+    title: &Str,
+    scope: StageAgentScope,
+    profile: &Str,
+    model: &Str,
+    thought_level: StageThoughtLevel,
+    initial_prompt: Option<Str>,
+) -> Option<PendingJournalEvent> {
+    let trimmed_title = title.as_str().trim();
+    let agent_id_num = bridge.alloc_agent_id();
+    let agent_id = AgentId(agent_id_num);
+    let session = agent_id.session_id(1).ok()?;
+    let title_str = if trimmed_title.is_empty() {
+        text!("Agent {agent_id_num}")
+    } else {
+        truncate_utf8(trimmed_title, 72)
+    };
+    let config = stage_config_to_agent_config(profile, model, thought_level);
+    let event = AgentCreated {
+        agent_id,
+        session,
+        generation: 1,
+        branch: text!("branch/desk-agent-{agent_id_num}"),
+        role: AgentRole::Agent,
+        scope: from_stage_scope(scope),
+        title: title_str,
+        config,
+        initial_prompt: initial_prompt.filter(|p| !p.as_str().trim().is_empty()),
+    };
+    Some(PendingJournalEvent::AgentCreated { event: Box::new(event), held: None, output: None })
+}
+
+fn open_stage_generation_event(bridge: &QueueBridge, agent_id: u64, reason: Str) -> Option<PendingJournalEvent> {
+    let detail = bridge.agent_view.detail(AgentId(agent_id), 0)?;
+    let next_generation = detail.summary.generation.saturating_add(1);
+    let session = AgentId(agent_id).session_id(next_generation).ok()?;
+    let event = AgentGenerationOpened {
+        agent_id: AgentId(agent_id),
+        session,
+        generation: next_generation,
+        branch: detail.summary.branch,
+        config: detail.summary.config,
+        reason: if reason.is_empty() {
+            Str::from_static("Continued session")
+        } else {
+            reason
+        },
+    };
+    Some(PendingJournalEvent::AgentGenerationOpened(Box::new(event)))
+}
+
+/// Projects [`AgentView`] plus live worker step/preview overlays onto [`StageAgentSummary`] for `StageBus`.
+pub fn project_stage_agents(bridge: &QueueBridge) -> Vec<StageAgentSummary> {
+    let roster = bridge.agent_view.roster(DEFAULT_ACTIVE_LRU_CAP, false);
+    roster
+        .agents
+        .into_iter()
+        .map(|summary| {
+            let live = bridge.workers.iter().find(|worker| worker.origin.has_session(&summary.session));
+            let (recent_steps, stream_preview, elapsed_seconds) = live.map_or_else(
+                || (Vec::new(), summary.detail.clone(), 0),
+                |worker| {
+                    (worker.job.recent_steps.clone(), worker.job.stream_preview.clone(), worker.job.elapsed_seconds)
+                },
+            );
+            StageAgentSummary {
+                id: summary.agent_id.0,
+                role: to_stage_role(summary.role),
+                scope: to_stage_scope(&summary.scope),
+                title: summary.title,
+                session: Str::copy_str(summary.session.as_str()),
+                generation: summary.generation,
+                branch: summary.branch,
+                phase: to_stage_phase(summary.phase),
+                roster: to_stage_roster(summary.effective_bucket),
+                pinned: summary.pinned,
+                sticky: summary.sticky,
+                behind_main: summary.behind_main,
+                open_patch_count: summary.open_patch_count,
+                profile: Str::copy_str(summary.config.profile.as_str()),
+                model: summary.config.model.wire_label(),
+                thought_level: to_stage_thought_level(summary.config.thought_level),
+                detail: summary.detail,
+                recent_steps,
+                stream_preview,
+                elapsed_seconds,
+            }
+        })
+        .collect()
+}
+
+/// Links a newly queued Ready-to-Review patch to the agent that owns `branch`, if any.
+pub fn link_patch_to_agent(
+    bridge: &mut QueueBridge,
+    patch_id: u64,
+    title: &Str,
+    branch: &Str,
+    turn: &mut Turn<'_, QueueBridge>,
+) -> Result<(), Fault> {
+    let Some(agent_id) = bridge.agent_view.agent_by_branch(branch) else {
+        return Ok(());
+    };
+    bridge.pending_events.push_back(PendingJournalEvent::AgentPatchLinked(AgentPatchLinked {
+        agent_id,
+        patch_id,
+        title: title.clone(),
+        branch: branch.clone(),
+    }));
+    bridge.pump_journal_append(turn)
+}
+
+/// Marks a merged or discarded patch closed on the agent that owns `branch`, if any.
+pub fn close_agent_patch(
+    bridge: &mut QueueBridge,
+    patch_id: u64,
+    branch: &Str,
+    turn: &mut Turn<'_, QueueBridge>,
+) -> Result<(), Fault> {
+    let Some(agent_id) = bridge.agent_view.agent_by_branch(branch) else {
+        return Ok(());
+    };
+    bridge.pending_events.push_back(PendingJournalEvent::AgentPatchClosed(AgentPatchClosed { agent_id, patch_id }));
+    bridge.pump_journal_append(turn)
+}
+
+fn parse_agent_config(
+    profile_raw: Option<&str>,
+    model_raw: Option<&str>,
+    thought_raw: Option<&str>,
+) -> Result<AgentConfig, Str> {
+    let profile_str = profile_raw.map(str::trim).filter(|value| !value.is_empty()).unwrap_or(DEFAULT_PROFILE);
+    let profile = AgentProfileName::parse(profile_str)
+        .map_err(|error| text!("invalid ACP profile `{profile_str}`: {error:?}"))?;
+    let model = AgentModelChoice::parse_optional(model_raw).map_err(|error| text!("invalid model id: {error:?}"))?;
+    let thought_level = match thought_raw {
+        Some(raw) => AgentThoughtLevel::parse(raw)
+            .ok_or_else(|| text!("unknown thought_level `{raw}` (expected `low`, `medium`, `high`, or `default`)"))?,
+        None => AgentThoughtLevel::ProviderDefault,
+    };
+    Ok(AgentConfig { profile, model, thought_level })
+}
+
+fn stage_config_to_agent_config(profile: &Str, model: &Str, thought_level: StageThoughtLevel) -> AgentConfig {
+    let profile_str = profile.as_str().trim();
+    let resolved_profile = AgentProfileName::parse(if profile_str.is_empty() {
+        DEFAULT_PROFILE
+    } else {
+        profile_str
+    })
+    .unwrap_or_else(|_| AgentProfileName::parse(DEFAULT_PROFILE).expect("default profile is valid"));
+    let resolved_model =
+        AgentModelChoice::parse_optional(Some(model.as_str())).unwrap_or(AgentModelChoice::ProviderDefault);
+    AgentConfig {
+        profile: resolved_profile,
+        model: resolved_model,
+        thought_level: from_stage_thought_level(thought_level),
+    }
+}
+
+fn format_timeline_entry(item: AgentTimelineItem) -> AgentTranscriptEntry {
+    match item {
+        AgentTimelineItem::UserTurn { seq, generation, content, .. } => {
+            AgentTranscriptEntry { seq: seq.value(), generation, kind: Str::from_static("user"), text: content }
+        }
+        AgentTimelineItem::ToolStep { seq, generation, tool_name, summary, is_error, .. } => {
+            let status = if is_error {
+                "error"
+            } else {
+                "ok"
+            };
+            let line = if summary.is_empty() {
+                text!("{} ({status})", tool_name.as_str())
+            } else {
+                text!("{} ({status}): {summary}", tool_name.as_str())
+            };
+            AgentTranscriptEntry { seq: seq.value(), generation, kind: Str::from_static("tool"), text: line }
+        }
+        AgentTimelineItem::AssistantTurn { seq, generation, text: reply, .. } => {
+            AgentTranscriptEntry { seq: seq.value(), generation, kind: Str::from_static("assistant"), text: reply }
+        }
+        AgentTimelineItem::CompactionDivider { seq, generation, summary, .. } => {
+            AgentTranscriptEntry { seq: seq.value(), generation, kind: Str::from_static("compaction"), text: summary }
+        }
+        AgentTimelineItem::GenerationHandoff { seq, from_generation, to_generation, reason } => AgentTranscriptEntry {
+            seq: seq.value(),
+            generation: to_generation,
+            kind: Str::from_static("handoff"),
+            text: text!("gen {from_generation} -> gen {to_generation}: {reason}"),
+        },
+        AgentTimelineItem::StatusNote { seq, generation, detail } => {
+            AgentTranscriptEntry { seq: seq.value(), generation, kind: Str::from_static("status"), text: detail }
+        }
+    }
+}
+
+const fn to_stage_role(role: AgentRole) -> StageAgentRole {
+    match role {
+        AgentRole::Main => StageAgentRole::Main,
+        AgentRole::Agent => StageAgentRole::Agent,
+    }
+}
+
+fn to_stage_scope(scope: &AgentScope) -> StageAgentScope {
+    match scope {
+        AgentScope::General => StageAgentScope::General,
+        AgentScope::Project(project) => StageAgentScope::Project(project.clone()),
+    }
+}
+
+fn from_stage_scope(scope: StageAgentScope) -> AgentScope {
+    match scope {
+        StageAgentScope::General => AgentScope::General,
+        StageAgentScope::Project(project) => AgentScope::Project(project),
+    }
+}
+
+const fn to_stage_phase(phase: AgentPhase) -> StageAgentPhase {
+    match phase {
+        AgentPhase::Idle => StageAgentPhase::Idle,
+        AgentPhase::Running => StageAgentPhase::Running,
+        AgentPhase::Stopped => StageAgentPhase::Stopped,
+        AgentPhase::Faulted => StageAgentPhase::Faulted,
+    }
+}
+
+const fn to_stage_roster(state: AgentRosterState) -> StageAgentRoster {
+    match state {
+        AgentRosterState::Active => StageAgentRoster::Active,
+        AgentRosterState::Recent => StageAgentRoster::Recent,
+        AgentRosterState::Archived => StageAgentRoster::Archived,
+        AgentRosterState::Deleted => StageAgentRoster::Deleted,
+    }
+}
+
+const fn from_stage_roster(state: StageAgentRoster) -> AgentRosterState {
+    match state {
+        StageAgentRoster::Active => AgentRosterState::Active,
+        StageAgentRoster::Recent => AgentRosterState::Recent,
+        StageAgentRoster::Archived => AgentRosterState::Archived,
+        StageAgentRoster::Deleted => AgentRosterState::Deleted,
+    }
+}
+
+const fn to_stage_thought_level(level: AgentThoughtLevel) -> StageThoughtLevel {
+    match level {
+        AgentThoughtLevel::ProviderDefault => StageThoughtLevel::ProviderDefault,
+        AgentThoughtLevel::Low => StageThoughtLevel::Low,
+        AgentThoughtLevel::Medium => StageThoughtLevel::Medium,
+        AgentThoughtLevel::High => StageThoughtLevel::High,
+    }
+}
+
+const fn from_stage_thought_level(level: StageThoughtLevel) -> AgentThoughtLevel {
+    match level {
+        StageThoughtLevel::ProviderDefault => AgentThoughtLevel::ProviderDefault,
+        StageThoughtLevel::Low => AgentThoughtLevel::Low,
+        StageThoughtLevel::Medium => AgentThoughtLevel::Medium,
+        StageThoughtLevel::High => AgentThoughtLevel::High,
+    }
+}

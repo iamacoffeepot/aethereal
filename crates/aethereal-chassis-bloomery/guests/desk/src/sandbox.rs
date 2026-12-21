@@ -142,7 +142,10 @@ impl Desk {
                     }
                 }
             }
-            StageBusCommand::SetLensPin(_) | StageBusCommand::SetStageRect(_) | StageBusCommand::SetThemeDark(_) => {}
+            StageBusCommand::SetLensPin(_)
+            | StageBusCommand::SetStageRect(_)
+            | StageBusCommand::SetThemeDark(_)
+            | StageBusCommand::Agent(_) => {}
         }
     }
 
@@ -290,6 +293,7 @@ fn stress_stage_hub_snapshot() -> StageHubSnapshot {
     StageHubSnapshot {
         active_stage: Some(Str::from_static("pong")),
         stages: stress_stages(),
+        agents: Vec::new(),
         workers: stress_workers(),
         patches: stress_patches(),
         steering_cadence: SteeringCadence::PerCompile,

@@ -22,19 +22,20 @@
 
 extern crate alloc;
 
+use aethereal_bloomery_journal::Head;
 use aethereal_bloomery_journal::{Blob, Entry, HeadMoved, Ref, Symbol};
 use aethereal_bloomery_llm::{
-    AgentProfileName, SessionAnswer, SessionBuilder, SessionId, SessionOpened, SessionQuery, SessionView, SlotName,
-    ToolName, TurnCompleted, UserPrompted, field,
+    AgentProfileName, SessionAnswer, SessionBuilder, SessionCancelled, SessionFaulted, SessionId, SessionOpened,
+    SessionQuery, SessionView, SlotName, ToolName, TurnCompleted, UserPrompted, field,
 };
 use aethereal_bloomery_program::{FaultError, Program as _};
 use aethereal_bloomery_programs::{
     ActorLogsProgram, BoardScreens, BuildStatusProgram, CaptureFrameProgram, CaptureUiSandboxProgram,
     CloseUiSandboxProgram, CommitLogProgram, CommitWorkspace, CommitWorkspaceProgram, CreateBranchProgram,
-    DriveUiSandboxProgram, EngineStatsProgram, InspectUiSandboxProgram, ListBranchesProgram, ListUiSandboxesProgram,
-    ListWorkersProgram, OpenBuildUiSandboxProgram, OpenUiSandboxProgram, PinScreenProgram, PlanCrateGraph,
-    PlanCrateGraphProgram, ReadFileAtProgram, ReadRecentProgram, RecentStallsProgram, RenderStatsProgram,
-    ReorderScreenProgram, RequestBuild, RequestBuildProgram, ShowCommitProgram, SpawnWorkerProgram,
+    DriveUiSandboxProgram, EngineStatsProgram, InspectUiSandboxProgram, ListAgentsProgram, ListBranchesProgram,
+    ListUiSandboxesProgram, OpenBuildUiSandboxProgram, OpenUiSandboxProgram, PinScreenProgram, PlanCrateGraph,
+    PlanCrateGraphProgram, ReadAgentTranscriptProgram, ReadFileAtProgram, ReadRecentProgram, RecentStallsProgram,
+    RenderStatsProgram, ReorderScreenProgram, RequestBuild, RequestBuildProgram, ShowCommitProgram, SpawnAgentProgram,
     SteeredEditFileOutput, SteeredEditFileProgram, SubmitPatch, SubmitPatchProgram, UnpinScreenProgram,
     WaitForBuildProgram,
 };
@@ -45,9 +46,9 @@ use aethereal_bloomery_tree::programs::{
 };
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{
+    AgentAnswer, AgentCreated, AgentGenerationOpened, AgentPrompted, AgentQuery, AgentRole, AgentScope, AgentView,
     BASELINE_SLOT, BranchHead, BranchQuery, BranchView, DeskPrewarm, DeskRequested, GenesisQuery, GenesisView,
-    TREE_PROGRAMS_KEY, WORKSPACE_SLOT, WorkerDispatched, WorkerKind, desk_branch, format_desk_prompt,
-    is_worker_session,
+    TREE_PROGRAMS_KEY, WORKSPACE_SLOT, desk_branch, format_desk_prompt, is_agent_session,
 };
 use aethereal_data::{FixedStr, Str, text};
 use alloc::vec;
@@ -58,7 +59,7 @@ const DEFAULT_ACP_PROFILE: &str = "agy";
 /// System prompt steering the coding agent inside Bloomery's desk session; the session's feature branch is named after
 /// it.
 const DESK_SYSTEM_PROMPT: &str = "You are Main, the orchestrator running inside Bloomery, the Aethereal omni-application. Never call shell tools or `run_command` — edit, compile, verify, and delegate exclusively through Bloomery MCP tools. \
-Non-blocking background workers (DEFAULT for code changes, UI polish, `/optimize`, and audits): whenever the user asks for multi-step code edits, new screens, UI/UX improvements, `/optimize`, or deep audits, do NOT block the main chat with dozens of inline tool calls — immediately dispatch an isolated background worker with `spawn_worker` (`intent`, detailed self-contained `prompt` including target crate/files/X-Ray coordinates/acceptance criteria, `stage`, and `kind`: `code` for edits/features, `optimize` for offscreen `UiSandbox` audit+fix loops, or `audit` for read-only inspection reports). Each worker runs concurrently in its own ACP session and isolated branch (`branch/desk-worker-<id>`), streams live progress into the Queue drawer's `Workers` panel, and places verified patches into `Ready to Review`. After calling `spawn_worker`, reply concisely in 1-2 sentences with the worker ID and branch so control returns to the user immediately. Use `list_workers` when the user asks about running or finished workers. Answer direct questions, quick read-only checks, or review notes inline without spawning a worker. \
+Unified multi-agent delegation: you have the full Bloomery workbench yourself and can edit code directly when asked, OR spin up concurrent isolated agents with `spawn_agent` (`title`, detailed self-contained `prompt` including target crate/files/X-Ray coordinates/acceptance criteria, optional `scope` like `desk`/`pong`/`general`, optional `profile`/`model`/`thought_level`) when delegating multi-step changes, UI polish, `/optimize` loops, or audits. Every agent receives the exact same full isolated workbench on its own Merkle branch (`branch/desk-agent-<id>`), runs concurrently without blocking Main, and places verified patches into `Ready to Review`. Use `list_agents` to inspect active/recent agents and `read_agent_transcript` to read any agent's full transcript and findings. \
 Fast editing workflow: for edits to an existing built-in screen, skip `list_tree`, `list_screens`, `Cargo.toml`, and \
 pre-edit `capture_frame` — go straight to `search_tree` (passing `path` and `context_lines: 6`) or a targeted \
 `read_file` window (`start_line`/`end_line`, <= 160 lines) on the known file: \
@@ -203,18 +204,27 @@ _: &Style, laid: &Laid, draws: &mut Draws<'_, '_>)` calling `draws.quad(Quad { r
 max: Vec2::new(x1, y1) }, clip: laid.clip, colour, border_width: 0.0, border_colour: Colour::CLEAR, radius: 0.0, \
 sample: Sample::Solid })` (origin `laid.content.min`).";
 
-/// Routes [`DeskRequested`] into Bloomery's ACP session and commits edited workspace trees onto the session's feature
-/// branch.
+/// Routes [`DeskRequested`] and unified multi-agent events into Bloomery's ACP sessions and checkpoints edited
+/// workspace trees onto each session's isolated feature branch.
 #[derive(Default)]
 pub struct DeskReactor;
 
 impl Reactor for DeskReactor {
     const NAME: ReactorName = ReactorName::new("bloomery.desk");
     const DOC: &'static str =
-        "Opens and prompts Bloomery's ACP desk session and commits workspace edits to its feature branch.";
+        "Opens and prompts Bloomery's ACP desk and multi-agent sessions and checkpoints workspace edits to branches.";
 
-    type Subscribes = (Event<DeskRequested>, Event<TurnCompleted>, Event<DeskPrewarm>, Event<WorkerDispatched>);
-    type Reads = (SessionView, GenesisView, BranchView);
+    type Subscribes = (
+        Event<DeskRequested>,
+        Event<DeskPrewarm>,
+        Event<AgentCreated>,
+        Event<AgentPrompted>,
+        Event<AgentGenerationOpened>,
+        Event<TurnCompleted>,
+        Event<SessionCancelled>,
+        Event<SessionFaulted>,
+    );
+    type Reads = (SessionView, GenesisView, BranchView, AgentView);
     type Emits = (Event<SessionOpened>, Event<UserPrompted>, Event<HeadMoved>);
     type Config = ();
 
@@ -223,13 +233,18 @@ impl Reactor for DeskReactor {
     }
 }
 
-async fn open_session_with_mode(
-    session: &SessionId,
+/// Parameters needed to open one ACP session on an isolated feature branch.
+struct OpenSessionSpec {
+    session: SessionId,
+    branch: Str,
+    base_commit: Option<Ref<Commit>>,
+    profile: AgentProfileName,
     mode: SessionTools,
-    worker_meta: Option<(WorkerKind, &Str)>,
-    env: &mut ReactorEnv<Reads, Emits>,
-) -> Result<bool, FaultError> {
-    let known = env.query::<SessionView>(&SessionQuery::BySession(session.clone())).await;
+    prompt_prefix: Option<Str>,
+}
+
+async fn open_agent_session(spec: OpenSessionSpec, env: &mut ReactorEnv<Reads, Emits>) -> Result<bool, FaultError> {
+    let known = env.query::<SessionView>(&SessionQuery::BySession(spec.session.clone())).await;
     match known {
         Ok(SessionAnswer::Session(state)) if state.is_ended() => return Ok(false),
         Ok(SessionAnswer::Session(_)) => return Ok(true),
@@ -259,21 +274,166 @@ async fn open_session_with_mode(
         .get(&key)
         .copied()
         .ok_or_else(|| FaultError::new(Str::from_static("release has no `tree` programs bundle")))?;
-    let branch =
-        desk_branch(session).map_err(|error| FaultError::new(text!("the session's feature branch: {error}")))?;
-    let prompt = match worker_meta {
-        Some((kind, stage)) => worker_system_prompt(kind, stage, branch.symbol()),
-        None => text!("{DESK_SYSTEM_PROMPT}\n\nYour feature branch is `{}`.", branch.symbol()),
+
+    let branch_symbol = Symbol::parse(spec.branch.as_str())
+        .map_err(|error| FaultError::new(text!("invalid session feature branch `{}`: {error}", spec.branch)))?;
+    let branch_head = Head::<Commit>::new(branch_symbol);
+    let heads = env
+        .query::<BranchView>(&BranchQuery::All)
+        .await
+        .map_err(|error| FaultError::new(text!("branch view query failed: {error:?}")))?;
+
+    // Clean branch fast-forward on wake/open: if the branch does not exist yet or still points at its clean base
+    // commit, advance it to the latest `engine/main`; if dirty, stay pinned to the branch's own tip.
+    let initial_tree = match heads.get(branch_symbol) {
+        None => {
+            env.emit(&branch_head.move_to(main_ref).into_event())?;
+            main_commit.tree
+        }
+        Some(existing) => {
+            let is_clean =
+                spec.base_commit.is_some_and(|base| existing.commit == base) || existing.tree == main_commit.tree;
+            if is_clean {
+                if existing.commit != main_ref {
+                    env.emit(&branch_head.move_to(main_ref).into_event())?;
+                }
+                main_commit.tree
+            } else {
+                existing.tree
+            }
+        }
     };
 
-    let opened = build_acp_session(session.clone(), programs, main_commit.tree, branch.symbol(), prompt, mode)?;
+    let prompt = match spec.prompt_prefix {
+        Some(prefix) => text!("{prefix}\n\n{DESK_SYSTEM_PROMPT}\n\nYour feature branch is `{}`.", spec.branch),
+        None => text!("{DESK_SYSTEM_PROMPT}\n\nYour feature branch is `{}`.", spec.branch),
+    };
+
+    let opened =
+        build_acp_session(spec.session, spec.profile, programs, initial_tree, branch_symbol, prompt, spec.mode)?;
     env.emit(&opened)?;
-    env.emit(&branch.move_to(main_ref).into_event())?;
     Ok(true)
 }
 
 async fn ensure_desk_session_open(session: &SessionId, env: &mut ReactorEnv<Reads, Emits>) -> Result<bool, FaultError> {
-    open_session_with_mode(session, SessionTools::MainDesk, None, env).await
+    let branch =
+        desk_branch(session).map_err(|error| FaultError::new(text!("the session's feature branch: {error}")))?;
+    let profile = AgentProfileName::parse(DEFAULT_ACP_PROFILE)
+        .map_err(|error| FaultError::new(text!("invalid ACP profile name: {error:?}")))?;
+    open_agent_session(
+        OpenSessionSpec {
+            session: session.clone(),
+            branch: Str::copy_str(branch.symbol().as_str()),
+            base_commit: None,
+            profile,
+            mode: SessionTools::Main,
+            prompt_prefix: None,
+        },
+        env,
+    )
+    .await
+}
+
+fn agent_prompt_prefix(
+    role: AgentRole,
+    title: &Str,
+    scope: &AgentScope,
+    branch: &Str,
+    reason: Option<&Str>,
+) -> Option<Str> {
+    if role == AgentRole::Main {
+        return reason.map(|why| text!("Continuing Main thread `{title}` on branch `{branch}` ({why})."));
+    }
+    let scope_label = scope.label();
+    let base = text!(
+        "You are an isolated Bloomery agent (`{title}`, scope `{scope_label}`). Work autonomously in your own \
+         workspace Merkle tree on branch `{branch}`: inspect target files, batch edits into `edit_file`, verify via \
+         offscreen `UiSandbox` and Sabi (`submit_patch` — or `request_build` + `open_build_ui_sandbox` + \
+         `submit_patch` passing the verified `build` sequence number so it does not recompile), and finish with a \
+         concise summary."
+    );
+    match reason {
+        Some(why) => Some(text!("{base}\n\nSession handoff context: {why}.")),
+        None => Some(base),
+    }
+}
+
+async fn checkpoint_session_workspace(
+    session: &SessionId,
+    explicit_tree: Option<Ref<Tree>>,
+    message: &'static str,
+    env: &mut ReactorEnv<Reads, Emits>,
+) -> Result<(), FaultError> {
+    let slot = SlotName::parse(WORKSPACE_SLOT)
+        .map_err(|error| FaultError::new(text!("invalid workspace slot name: {error:?}")))?;
+    let new_tree = match explicit_tree {
+        Some(tree) => tree,
+        None => {
+            let answer = env.query::<SessionView>(&SessionQuery::BySession(session.clone())).await;
+            let Ok(SessionAnswer::Session(state)) = answer else {
+                return Ok(());
+            };
+            let Some(tree) = state.filled_slots().get(&slot).and_then(|value| value.typed::<Tree>()) else {
+                return Ok(());
+            };
+            tree
+        }
+    };
+
+    let agent_summary = match env.query::<AgentView>(&AgentQuery::BySession(session.clone())).await {
+        Ok(AgentAnswer::Summary(summary)) => summary,
+        _ => None,
+    };
+    let genesis = env
+        .query::<GenesisView>(&GenesisQuery::DeskOf(session.clone()))
+        .await
+        .map_err(|error| FaultError::new(text!("genesis view query failed: {error:?}")))?;
+    if genesis.desk.is_none() && agent_summary.is_none() && !is_agent_session(session) {
+        return Ok(());
+    }
+
+    let branch_head = match &agent_summary {
+        Some(summary) => {
+            let symbol = Symbol::parse(summary.branch.as_str())
+                .map_err(|error| FaultError::new(text!("invalid agent branch `{}`: {error}", summary.branch)))?;
+            Head::<Commit>::new(symbol)
+        }
+        None => {
+            desk_branch(session).map_err(|error| FaultError::new(text!("the session's feature branch: {error}")))?
+        }
+    };
+    let heads = env
+        .query::<BranchView>(&BranchQuery::All)
+        .await
+        .map_err(|error| FaultError::new(text!("branch view query failed: {error:?}")))?;
+
+    let parent = match heads.get(branch_head.symbol()) {
+        Some(head) => *head,
+        None => match genesis.main_source {
+            Some(main) => {
+                let tree = env
+                    .read(main)
+                    .await
+                    .map_err(|error| FaultError::new(text!("failed to read engine/main commit: {error:?}")))?
+                    .tree;
+                BranchHead { head: branch_head.symbol(), commit: main, tree }
+            }
+            None => return Ok(()),
+        },
+    };
+    if parent.tree == new_tree {
+        return Ok(());
+    }
+
+    let next_commit = Commit {
+        tree: new_tree,
+        parents: vec![parent.commit],
+        message: Str::from_static(message),
+        author: Some(Str::from_static("bloomery")),
+    };
+    let commit_ref = env.stage(&next_commit)?;
+    env.emit(&branch_head.move_to(commit_ref).into_event())?;
+    Ok(())
 }
 
 impl OnReaction<Event<DeskRequested>> for DeskReactor {
@@ -304,25 +464,108 @@ impl OnReaction<Event<DeskPrewarm>> for DeskReactor {
     }
 }
 
-impl OnReaction<Event<WorkerDispatched>> for DeskReactor {
+impl OnReaction<Event<AgentCreated>> for DeskReactor {
+    async fn on(&self, _: &Entry, created: AgentCreated, env: &mut ReactorEnv<Reads, Emits>) -> Result<(), FaultError> {
+        let mode = match created.role {
+            AgentRole::Main => SessionTools::Main,
+            AgentRole::Agent => SessionTools::Agent,
+        };
+        let prompt_prefix = agent_prompt_prefix(created.role, &created.title, &created.scope, &created.branch, None);
+        let opened = open_agent_session(
+            OpenSessionSpec {
+                session: created.session.clone(),
+                branch: created.branch,
+                base_commit: None,
+                profile: created.config.profile,
+                mode,
+                prompt_prefix,
+            },
+            env,
+        )
+        .await?;
+        if !opened {
+            return Ok(());
+        }
+        if let Some(prompt) = created.initial_prompt {
+            env.emit(&UserPrompted { session: created.session, content: prompt, attachments: alloc::vec::Vec::new() })?;
+        }
+        Ok(())
+    }
+}
+
+impl OnReaction<Event<AgentPrompted>> for DeskReactor {
     async fn on(
         &self,
         _: &Entry,
-        dispatched: WorkerDispatched,
+        prompted: AgentPrompted,
         env: &mut ReactorEnv<Reads, Emits>,
     ) -> Result<(), FaultError> {
-        let mode = match dispatched.kind {
-            WorkerKind::Code | WorkerKind::Optimize => SessionTools::CodingWorker,
-            WorkerKind::Audit => SessionTools::AuditWorker,
+        let answer = env
+            .query::<AgentView>(&AgentQuery::ById { agent_id: prompted.agent_id, max_timeline: 1 })
+            .await
+            .map_err(|error| FaultError::new(text!("agent view query failed: {error:?}")))?;
+        let AgentAnswer::Detail(Some(detail)) = answer else {
+            return Ok(());
         };
-        if !open_session_with_mode(&dispatched.session, mode, Some((dispatched.kind, &dispatched.stage)), env).await? {
+        let summary = detail.summary;
+        let mode = match summary.role {
+            AgentRole::Main => SessionTools::Main,
+            AgentRole::Agent => SessionTools::Agent,
+        };
+        let prompt_prefix = agent_prompt_prefix(summary.role, &summary.title, &summary.scope, &summary.branch, None);
+        if !open_agent_session(
+            OpenSessionSpec {
+                session: summary.session.clone(),
+                branch: summary.branch,
+                base_commit: summary.base_commit,
+                profile: summary.config.profile,
+                mode,
+                prompt_prefix,
+            },
+            env,
+        )
+        .await?
+        {
             return Ok(());
         }
-        env.emit(&UserPrompted {
-            session: dispatched.session,
-            content: dispatched.prompt,
-            attachments: alloc::vec::Vec::new(),
-        })?;
+        env.emit(&UserPrompted { session: summary.session, content: prompted.content, attachments: prompted.media })?;
+        Ok(())
+    }
+}
+
+impl OnReaction<Event<AgentGenerationOpened>> for DeskReactor {
+    async fn on(
+        &self,
+        _: &Entry,
+        opened: AgentGenerationOpened,
+        env: &mut ReactorEnv<Reads, Emits>,
+    ) -> Result<(), FaultError> {
+        let answer = env
+            .query::<AgentView>(&AgentQuery::ById { agent_id: opened.agent_id, max_timeline: 1 })
+            .await
+            .map_err(|error| FaultError::new(text!("agent view query failed: {error:?}")))?;
+        let AgentAnswer::Detail(Some(detail)) = answer else {
+            return Ok(());
+        };
+        let summary = detail.summary;
+        let mode = match summary.role {
+            AgentRole::Main => SessionTools::Main,
+            AgentRole::Agent => SessionTools::Agent,
+        };
+        let prompt_prefix =
+            agent_prompt_prefix(summary.role, &summary.title, &summary.scope, &opened.branch, Some(&opened.reason));
+        let _ = open_agent_session(
+            OpenSessionSpec {
+                session: opened.session,
+                branch: opened.branch,
+                base_commit: summary.base_commit,
+                profile: opened.config.profile,
+                mode,
+                prompt_prefix,
+            },
+            env,
+        )
+        .await?;
         Ok(())
     }
 }
@@ -339,55 +582,34 @@ impl OnReaction<Event<TurnCompleted>> for DeskReactor {
         let Some(new_tree) = completed.slots.get(&slot).and_then(|value| value.typed::<Tree>()) else {
             return Ok(());
         };
-        let genesis = env
-            .query::<GenesisView>(&GenesisQuery::DeskOf(completed.session.clone()))
-            .await
-            .map_err(|error| FaultError::new(text!("genesis view query failed: {error:?}")))?;
-        if genesis.desk.is_none() && !is_worker_session(&completed.session) {
-            return Ok(());
-        }
-        let branch = desk_branch(&completed.session)
-            .map_err(|error| FaultError::new(text!("the session's feature branch: {error}")))?;
-        let heads = env
-            .query::<BranchView>(&BranchQuery::All)
-            .await
-            .map_err(|error| FaultError::new(text!("branch view query failed: {error:?}")))?;
+        checkpoint_session_workspace(&completed.session, Some(new_tree), "desk turn", env).await
+    }
+}
 
-        // A session opened before feature branches were made has none: its first commit starts it from
-        // `engine/main`, which it began on.
-        let parent = match heads.get(branch.symbol()) {
-            Some(head) => *head,
-            None => match genesis.main_source {
-                Some(main) => {
-                    let tree = env
-                        .read(main)
-                        .await
-                        .map_err(|error| FaultError::new(text!("failed to read engine/main commit: {error:?}")))?
-                        .tree;
-                    BranchHead { head: branch.symbol(), commit: main, tree }
-                }
-                None => return Ok(()),
-            },
-        };
-        if parent.tree == new_tree {
-            return Ok(());
-        }
+impl OnReaction<Event<SessionCancelled>> for DeskReactor {
+    async fn on(
+        &self,
+        _: &Entry,
+        cancelled: SessionCancelled,
+        env: &mut ReactorEnv<Reads, Emits>,
+    ) -> Result<(), FaultError> {
+        checkpoint_session_workspace(&cancelled.session, None, "desk checkpoint (stopped)", env).await
+    }
+}
 
-        let next_commit = Commit {
-            tree: new_tree,
-            parents: vec![parent.commit],
-            message: Str::from_static("desk turn"),
-            author: Some(Str::from_static("bloomery")),
-        };
-        let commit_ref = env.stage(&next_commit)?;
-        env.emit(&branch.move_to(commit_ref).into_event())?;
-
-        Ok(())
+impl OnReaction<Event<SessionFaulted>> for DeskReactor {
+    async fn on(
+        &self,
+        _: &Entry,
+        faulted: SessionFaulted,
+        env: &mut ReactorEnv<Reads, Emits>,
+    ) -> Result<(), FaultError> {
+        checkpoint_session_workspace(&faulted.session, None, "desk checkpoint (faulted)", env).await
     }
 }
 
 /// What [`DeskReactor`] reads.
-type Reads = (SessionView, GenesisView, BranchView);
+type Reads = (SessionView, GenesisView, BranchView, AgentView);
 
 /// What [`DeskReactor`] emits.
 type Emits = (Event<SessionOpened>, Event<UserPrompted>, Event<HeadMoved>);
@@ -397,43 +619,24 @@ fn tool(name: &'static str) -> Result<ToolName, FaultError> {
     ToolName::parse(name).map_err(|error| FaultError::new(text!("invalid {name} tool name: {error:?}")))
 }
 
-/// Which toolset an ACP session receives when opened by [`DeskReactor`].
+/// Which toolset an ACP session receives when opened by [`DeskReactor`]. Both `Main` and `Agent` receive the full
+/// isolated workbench; `Main` additionally receives multi-agent orchestration tools.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SessionTools {
-    MainDesk,
-    CodingWorker,
-    AuditWorker,
+    Main,
+    Agent,
 }
 
-/// Builds a focused system prompt for a background worker session based on its [`WorkerKind`].
-fn worker_system_prompt(kind: WorkerKind, stage: &Str, branch: Symbol) -> Str {
-    let role_guidance = match kind {
-        WorkerKind::Code => {
-            "You are an isolated Bloomery background coding worker. Work autonomously in your own workspace Merkle tree without asking follow-up questions: inspect the target files, batch edits into `edit_file`, verify via Sabi (`submit_patch` — or `request_build` + `open_build_ui_sandbox` + `submit_patch` passing the verified `build` sequence number so it does not recompile), and finish with a concise 2-3 sentence summary."
-        }
-        WorkerKind::Optimize => {
-            "You are an isolated Bloomery background UI optimization worker. Inspect the target screen inside an offscreen `UiSandbox` (`open_ui_sandbox`, `inspect_ui_sandbox`, `sandbox_input`, `capture_ui_sandbox`, `close_ui_sandbox`), fix concrete layout/UX/visual issues with `edit_file`, build once with `request_build` + `wait_for_build`, verify your compiled module with `open_build_ui_sandbox` + `inspect_ui_sandbox` + `capture_ui_sandbox`, then queue the verified patch with `submit_patch` passing that `build` sequence number so it reuses the build without recompiling. Finish with a concise 2-3 sentence summary."
-        }
-        WorkerKind::Audit => {
-            "You are an isolated read-only Bloomery audit worker. You cannot edit files or queue patches. Inspect the workspace files, live telemetry, and offscreen `UiSandbox` screens (`open_ui_sandbox`, `inspect_ui_sandbox`, `sandbox_input`, `capture_ui_sandbox`, `close_ui_sandbox`) and finish with a concise, actionable findings summary."
-        }
-    };
-    text!(
-        "{role_guidance}\n\nTarget stage: `{stage}`. Your isolated feature branch is `{branch}`.\n\n{DESK_SYSTEM_PROMPT}"
-    )
-}
-
-/// Builds the ACP [`SessionOpened`] event for Bloomery's Main desk session or an isolated background worker session.
+/// Builds the ACP [`SessionOpened`] event for Main or any isolated agent session.
 fn build_acp_session(
     session: SessionId,
+    profile: AgentProfileName,
     programs: Ref<Blob>,
     tree: Ref<Tree>,
     branch: Symbol,
     prompt: Str,
     mode: SessionTools,
 ) -> Result<SessionOpened, FaultError> {
-    let profile = AgentProfileName::parse(DEFAULT_ACP_PROFILE)
-        .map_err(|error| FaultError::new(text!("invalid ACP profile name: {error:?}")))?;
     let workspace_slot = SlotName::parse(WORKSPACE_SLOT)
         .map_err(|error| FaultError::new(text!("invalid workspace slot name: {error:?}")))?;
     let baseline_slot = SlotName::parse(BASELINE_SLOT)
@@ -442,10 +645,10 @@ fn build_acp_session(
     let mut builder = SessionBuilder::acp(session, profile, prompt);
     let workspace = builder
         .slot(workspace_slot, tree)
-        .map_err(|error| FaultError::new(text!("failed to bind workspace slot: {error:?}")))?;
+        .map_err(|error| FaultError::new(text!("failed to declare workspace slot: {error:?}")))?;
     let baseline = builder
         .slot(baseline_slot, tree)
-        .map_err(|error| FaultError::new(text!("failed to bind baseline slot: {error:?}")))?;
+        .map_err(|error| FaultError::new(text!("failed to declare baseline slot: {error:?}")))?;
 
     builder
         .offer::<ListTree>(tool("list_tree")?, programs)
@@ -463,7 +666,7 @@ fn build_acp_session(
         .bind_input(field!(DiffTreesInput::base), &baseline)
         .map_err(|error| FaultError::new(text!("failed to bind diff_trees base: {error:?}")))?
         .bind_input(field!(DiffTreesInput::target), &workspace)
-        .map_err(|error| FaultError::new(text!("failed to bind diff_trees target: {error:?}")))?;
+        .map_err(|error| FaultError::new(text!("failed to bind diff_trees head: {error:?}")))?;
     builder
         .offer::<SearchTree>(tool("search_tree")?, programs)
         .map_err(|error| FaultError::new(text!("failed to offer search_tree: {error:?}")))?
@@ -523,70 +726,67 @@ fn build_acp_session(
     builder
         .offer::<ListUiSandboxesProgram>(tool("list_ui_sandboxes")?, programs)
         .map_err(|error| FaultError::new(text!("failed to offer list_ui_sandboxes: {error:?}")))?;
+    builder
+        .offer::<SteeredEditFileProgram>(tool("edit_file")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer edit_file: {error:?}")))?
+        .bind_input(field!(EditFileInput::tree), &workspace)
+        .map_err(|error| FaultError::new(text!("failed to bind edit_file input: {error:?}")))?
+        .bind_output(field!(SteeredEditFileOutput::new_tree), &workspace)
+        .map_err(|error| FaultError::new(text!("failed to bind edit_file output: {error:?}")))?;
+    builder
+        .offer::<PinScreenProgram>(tool("pin_screen")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer pin_screen: {error:?}")))?;
+    builder
+        .offer::<UnpinScreenProgram>(tool("unpin_screen")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer unpin_screen: {error:?}")))?;
+    builder
+        .offer::<ReorderScreenProgram>(tool("reorder_screen")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer reorder_screen: {error:?}")))?;
+    builder
+        .offer::<PlanCrateGraphProgram>(tool("plan_crate_graph")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer plan_crate_graph: {error:?}")))?
+        .bind_input(field!(PlanCrateGraph::tree), &workspace)
+        .map_err(|error| FaultError::new(text!("failed to bind plan_crate_graph input: {error:?}")))?;
+    builder
+        .offer::<RequestBuildProgram>(tool("request_build")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer request_build: {error:?}")))?
+        .bind_input(field!(RequestBuild::tree), &workspace)
+        .map_err(|error| FaultError::new(text!("failed to bind request_build input: {error:?}")))?;
+    builder
+        .offer::<WaitForBuildProgram>(tool("wait_for_build")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer wait_for_build: {error:?}")))?;
+    builder
+        .offer::<BuildStatusProgram>(tool("build_status")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer build_status: {error:?}")))?;
+    builder
+        .offer::<SubmitPatchProgram>(tool("submit_patch")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer submit_patch: {error:?}")))?
+        .description(text!("{} Your feature branch, which you commit onto, is `{branch}`.", SubmitPatchProgram::DOC))
+        .bind_input(field!(SubmitPatch::tree), &workspace)
+        .map_err(|error| FaultError::new(text!("failed to bind submit_patch input: {error:?}")))?;
+    builder
+        .offer::<CreateBranchProgram>(tool("create_branch")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer create_branch: {error:?}")))?;
+    builder
+        .offer::<CommitWorkspaceProgram>(tool("commit_workspace")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer commit_workspace: {error:?}")))?
+        .description(text!(
+            "{} Your feature branch, which you commit onto, is `{branch}`.",
+            CommitWorkspaceProgram::DOC
+        ))
+        .bind_input(field!(CommitWorkspace::tree), &workspace)
+        .map_err(|error| FaultError::new(text!("failed to bind commit_workspace input: {error:?}")))?;
 
-    if matches!(mode, SessionTools::MainDesk | SessionTools::CodingWorker) {
+    if mode == SessionTools::Main {
         builder
-            .offer::<SteeredEditFileProgram>(tool("edit_file")?, programs)
-            .map_err(|error| FaultError::new(text!("failed to offer edit_file: {error:?}")))?
-            .bind_input(field!(EditFileInput::tree), &workspace)
-            .map_err(|error| FaultError::new(text!("failed to bind edit_file input: {error:?}")))?
-            .bind_output(field!(SteeredEditFileOutput::new_tree), &workspace)
-            .map_err(|error| FaultError::new(text!("failed to bind edit_file output: {error:?}")))?;
+            .offer::<SpawnAgentProgram>(tool("spawn_agent")?, programs)
+            .map_err(|error| FaultError::new(text!("failed to offer spawn_agent: {error:?}")))?;
         builder
-            .offer::<PinScreenProgram>(tool("pin_screen")?, programs)
-            .map_err(|error| FaultError::new(text!("failed to offer pin_screen: {error:?}")))?;
+            .offer::<ListAgentsProgram>(tool("list_agents")?, programs)
+            .map_err(|error| FaultError::new(text!("failed to offer list_agents: {error:?}")))?;
         builder
-            .offer::<UnpinScreenProgram>(tool("unpin_screen")?, programs)
-            .map_err(|error| FaultError::new(text!("failed to offer unpin_screen: {error:?}")))?;
-        builder
-            .offer::<ReorderScreenProgram>(tool("reorder_screen")?, programs)
-            .map_err(|error| FaultError::new(text!("failed to offer reorder_screen: {error:?}")))?;
-        builder
-            .offer::<PlanCrateGraphProgram>(tool("plan_crate_graph")?, programs)
-            .map_err(|error| FaultError::new(text!("failed to offer plan_crate_graph: {error:?}")))?
-            .bind_input(field!(PlanCrateGraph::tree), &workspace)
-            .map_err(|error| FaultError::new(text!("failed to bind plan_crate_graph input: {error:?}")))?;
-        builder
-            .offer::<RequestBuildProgram>(tool("request_build")?, programs)
-            .map_err(|error| FaultError::new(text!("failed to offer request_build: {error:?}")))?
-            .bind_input(field!(RequestBuild::tree), &workspace)
-            .map_err(|error| FaultError::new(text!("failed to bind request_build input: {error:?}")))?;
-        builder
-            .offer::<WaitForBuildProgram>(tool("wait_for_build")?, programs)
-            .map_err(|error| FaultError::new(text!("failed to offer wait_for_build: {error:?}")))?;
-        builder
-            .offer::<BuildStatusProgram>(tool("build_status")?, programs)
-            .map_err(|error| FaultError::new(text!("failed to offer build_status: {error:?}")))?;
-        builder
-            .offer::<SubmitPatchProgram>(tool("submit_patch")?, programs)
-            .map_err(|error| FaultError::new(text!("failed to offer submit_patch: {error:?}")))?
-            .description(text!(
-                "{} Your feature branch, which you commit onto, is `{branch}`.",
-                SubmitPatchProgram::DOC
-            ))
-            .bind_input(field!(SubmitPatch::tree), &workspace)
-            .map_err(|error| FaultError::new(text!("failed to bind submit_patch input: {error:?}")))?;
-        builder
-            .offer::<CreateBranchProgram>(tool("create_branch")?, programs)
-            .map_err(|error| FaultError::new(text!("failed to offer create_branch: {error:?}")))?;
-        builder
-            .offer::<CommitWorkspaceProgram>(tool("commit_workspace")?, programs)
-            .map_err(|error| FaultError::new(text!("failed to offer commit_workspace: {error:?}")))?
-            .description(text!(
-                "{} Your feature branch, which you commit onto, is `{branch}`.",
-                CommitWorkspaceProgram::DOC
-            ))
-            .bind_input(field!(CommitWorkspace::tree), &workspace)
-            .map_err(|error| FaultError::new(text!("failed to bind commit_workspace input: {error:?}")))?;
-    }
-
-    if mode == SessionTools::MainDesk {
-        builder
-            .offer::<SpawnWorkerProgram>(tool("spawn_worker")?, programs)
-            .map_err(|error| FaultError::new(text!("failed to offer spawn_worker: {error:?}")))?;
-        builder
-            .offer::<ListWorkersProgram>(tool("list_workers")?, programs)
-            .map_err(|error| FaultError::new(text!("failed to offer list_workers: {error:?}")))?;
+            .offer::<ReadAgentTranscriptProgram>(tool("read_agent_transcript")?, programs)
+            .map_err(|error| FaultError::new(text!("failed to offer read_agent_transcript: {error:?}")))?;
     }
 
     Ok(builder.build())
