@@ -426,3 +426,165 @@ fn continuous_rail_resize_updates_live_across_60_frames_with_large_markdown_thre
 
     Ok(())
 }
+
+#[test]
+fn scaling_chat_growth_preserves_chrome_shape_and_o_viewport_residency() -> Result<(), Unheard> {
+    // Catches layout drift, composer displacement, or O(N) layout blowup as elements are appended across growth stages.
+    let mut harness = program()?;
+    let desk = desk_of(&mut harness)?;
+
+    let mut turns_sent = 0_u32;
+    let baseline_titlebar = harness.state(desk)?.ui.laid(&DeskNode::StudioTitlebar.path()).expect("titlebar").rect;
+    let mut baseline_card_min_y: Option<f32> = None;
+    let mut laid_counts: Vec<(usize, usize)> = Vec::new();
+
+    for target_turns in [5_u32, 25_u32, 75_u32, 150_u32] {
+        for turn_index in turns_sent..target_turns {
+            let session = DeskSession { desk: DeskId(text!("desk")), generation: u64::from(turn_index) + 1 }
+                .id()
+                .expect("a desk session's id");
+            key(&mut harness, KeyEvent::KeyDown { code: text!("KeyS"), key: text!("s"), repeat: false })?;
+            key(&mut harness, KeyEvent::Text { text: text!("Scale turn {turn_index}: audit growth") })?;
+            key(&mut harness, KeyEvent::KeyDown { code: text!("Enter"), key: text!("Enter"), repeat: false })?;
+            harness.settle();
+            harness.tell(
+                desk,
+                &AcpStreamEvent {
+                    session,
+                    event: StreamEvent::Update(SessionUpdate::AgentMessageChunk {
+                        text: text!(
+                            "Scale reply #{turn_index}: fixed chrome stays anchored while scroll stays O(viewport)."
+                        ),
+                        session_id: Str::from_static("scale"),
+                    }),
+                },
+            )?;
+            harness.settle();
+            key(&mut harness, KeyEvent::KeyDown { code: text!("Enter"), key: text!("Enter"), repeat: false })?;
+            harness.settle();
+        }
+        turns_sent = target_turns;
+        run(&mut harness, 3);
+
+        let state = harness.state(desk)?;
+        let total_messages = state.thread.len();
+        assert!(total_messages >= usize::try_from(target_turns * 2).unwrap_or(0));
+
+        let titlebar = state.ui.laid(&DeskNode::StudioTitlebar.path()).expect("titlebar laid out").rect;
+        let card = state.ui.laid(&DeskNode::Card.path()).expect("composer card laid out").rect;
+        let scroll_path = DeskNode::ChatCol.path();
+        let scroll = state.ui.laid(&scroll_path).expect("chat scroll laid out").rect;
+
+        assert_eq!(titlebar, baseline_titlebar, "titlebar geometry must not shift at {total_messages} messages");
+        if let Some(prev_y) = baseline_card_min_y {
+            assert!(
+                (card.min.y - prev_y).abs() <= 1.0,
+                "composer top edge drifted at {total_messages} messages: prev={prev_y} now={}",
+                card.min.y
+            );
+        } else {
+            baseline_card_min_y = Some(card.min.y);
+        }
+        assert!(scroll.max.y <= card.min.y + 1.0, "chat scroll must stay bounded above composer at {total_messages}");
+
+        let laid_rows = state
+            .thread
+            .messages()
+            .iter()
+            .filter(|msg| state.ui.laid(&scroll_path.child(Segment::Item(msg.id.into()))).is_some())
+            .count();
+        assert!(laid_rows > 0, "visible chat rows must lay out at {total_messages}");
+        laid_counts.push((total_messages, laid_rows));
+    }
+
+    let (_, laid_at_50) = laid_counts[1];
+    let (_, laid_at_300) = laid_counts[3];
+    assert!(
+        laid_at_300 <= laid_at_50.saturating_mul(2) + 8,
+        "virtualized scroll laid-out count must stay O(viewport) from 50 ({laid_at_50}) to 300 ({laid_at_300}) rows"
+    );
+    assert!(laid_at_300 < 60, "expected < 60 resident rows at 300 messages, got {laid_at_300}");
+
+    Ok(())
+}
+
+#[test]
+fn scaling_high_cardinality_projects_workers_and_patches_stays_within_viewport() -> Result<(), Unheard> {
+    // Catches fixed headers, archived footers, or composer getting pushed off-screen when many projects/workers/patches accumulate.
+    use aethereal_bloomery_stage::{
+        AttentionSummary, CostSummary, MergeStatus, QueuedPatch, StageHubSnapshot, StageState, WorkerJob, WorkerPhase,
+    };
+
+    let mut harness = program()?;
+    let desk = desk_of(&mut harness)?;
+
+    let mut stages = Vec::with_capacity(30);
+    for idx in 0..30_u32 {
+        stages.push(StageState {
+            id: text!("proj-{idx:02}"),
+            title: text!("Project {idx:02} High-Cardinality Workspace"),
+            summary: text!("{} ticks", idx * 100),
+            actions: Vec::new(),
+            paused: false,
+            active: idx == 0,
+            tick: u64::from(idx) * 100,
+            is_blank: false,
+        });
+    }
+    let mut workers = Vec::with_capacity(30);
+    for idx in 1..=30_u64 {
+        workers.push(WorkerJob {
+            id: idx,
+            stage: Str::from_static("proj-00"),
+            intent: text!("High-cardinality worker #{idx} running concurrently"),
+            phase: WorkerPhase::Editing,
+            detail: text!("step {idx}"),
+            recent_steps: Vec::new(),
+            stream_preview: Str::empty(),
+            elapsed_seconds: u32::try_from(idx).unwrap_or(0),
+        });
+    }
+    let mut patches = Vec::with_capacity(30);
+    for idx in 1..=30_u64 {
+        patches.push(QueuedPatch {
+            id: idx,
+            stage: Str::from_static("proj-00"),
+            branch: text!("branch/patch-{idx}"),
+            title: text!("Queued patch #{idx} under scaling stress"),
+            summary: Str::from_static("Scaling summary"),
+            files_touched: Str::from_static("guests/desk/src/view.rs"),
+            diff_lines: vec![Str::from_static("+ line")],
+            merge_status: MergeStatus::Clean,
+            previewing: false,
+            cost: CostSummary::default(),
+            attention: AttentionSummary::default(),
+        });
+    }
+    harness.tell(
+        desk,
+        &StageHubSnapshot {
+            active_stage: Some(Str::from_static("proj-00")),
+            stages,
+            workers,
+            patches,
+            ..StageHubSnapshot::default()
+        },
+    )?;
+    run(&mut harness, 3);
+
+    click_node(&mut harness, DeskNode::ProjectsSidebarBtn)?;
+    click_node(&mut harness, DeskNode::QueueBtn)?;
+    run(&mut harness, 3);
+
+    let state = harness.state(desk)?;
+    let viewport_h = state.viewport_height_pixels();
+    let sidebar = state.ui.laid(&DeskNode::ProjectsSidebar.path()).expect("projects sidebar laid out").rect;
+    let queue_drawer = state.ui.laid(&DeskNode::QueueDrawer.path()).expect("queue drawer laid out").rect;
+    let card = state.ui.laid(&DeskNode::Card.path()).expect("composer card laid out").rect;
+
+    assert!(sidebar.max.y <= viewport_h + 1.0, "projects sidebar overflowed viewport: {sidebar:?}");
+    assert!(queue_drawer.max.y <= viewport_h + 1.0, "queue drawer overflowed viewport: {queue_drawer:?}");
+    assert!(card.max.y <= viewport_h + 1.0, "composer card overflowed viewport: {card:?}");
+
+    Ok(())
+}

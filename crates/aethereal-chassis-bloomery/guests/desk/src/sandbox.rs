@@ -46,6 +46,9 @@ impl Desk {
             "fixture-chat" => {
                 self.seed_chat_fixture(now_seconds);
             }
+            "fixture-scale" => {
+                self.seed_scale_fixture(now_seconds);
+            }
             _ => {
                 turn.to(path::<StageBus>(())).ask(&ReadStageSnapshot, &DeskStageSnapshot)?;
             }
@@ -200,10 +203,11 @@ impl Desk {
         let mut out = String::from(
             "[Offscreen UI Optimization Request]\n\
              Audit and improve the targeted UI inside an isolated offscreen `UiSandbox` without mutating live state:\n\
-             1. Open an offscreen sandbox via `open_ui_sandbox` (for `bloomery.desk`, pass `fixture-review`, `fixture-queue`, or `fixture-chat` as `name` for rich states; or use `open_build_ui_sandbox` for candidate builds).\n\
-             2. Run `inspect_ui_sandbox` (using `focus_path` when scoped) and capture a before-PNG with `capture_ui_sandbox`.\n\
-             3. Fix layout/UX findings (`ViewportOverflow`, `ClippedContent`, `OverlappingInteractive`, `ZeroSizeInteractive`, `SmallHitTarget`) and visual polish on a branch.\n\
-             4. Compile the candidate `.wasm`, verify it locked offscreen via `open_build_ui_sandbox` + `inspect_ui_sandbox` + `capture_ui_sandbox`, and queue the verified patch for Review.",
+             1. Open an offscreen sandbox via `open_ui_sandbox` (for `bloomery.desk`, pass `fixture-review`, `fixture-queue`, `fixture-chat`, or `fixture-scale` as `name` for rich and high-cardinality states; or use `open_build_ui_sandbox` for candidate builds).\n\
+             2. Run `inspect_ui_sandbox` (using `focus_path` when scoped) and capture before-PNGs at both desktop (`1440x900`) and narrow (`1024x720`) viewports with `capture_ui_sandbox`.\n\
+             3. Push the UI to its scaling limits: verify how container shape and scroll bounds behave as items are appended (0 -> 10 -> 100 -> 1,000+ rows), confirm fixed headers/footers/composers never drift off-screen, and ensure virtualized `Scroll` keeps laid-out node counts O(viewport) rather than O(N).\n\
+             4. Fix layout/UX findings (`ViewportOverflow`, `ClippedContent`, `OverlappingInteractive`, `ZeroSizeInteractive`, `SmallHitTarget`) and visual polish on a branch.\n\
+             5. Compile the candidate `.wasm`, verify it locked offscreen via `open_build_ui_sandbox` + `inspect_ui_sandbox` + `capture_ui_sandbox`, and queue the verified patch for Review.",
         );
 
         if !rest.is_empty() {
@@ -286,6 +290,74 @@ impl Desk {
             media: Vec::new(),
         });
         self.next_queued_message_id = 2;
+    }
+
+    /// High-cardinality scaling stress fixture (`fixture-scale`): 24 projects, 12 archived projects, 24 active
+    /// workers, 24 queued patches, and 400 appended chat messages for `/optimize` limit testing.
+    fn seed_scale_fixture(&mut self, now_seconds: u64) {
+        self.wall_now_secs = now_seconds;
+        let mut hub = stress_stage_hub_snapshot();
+        for idx in 1..=22_u32 {
+            hub.stages.push(StageState {
+                id: text!("scale-stage-{idx:02}"),
+                title: text!("Scaling Stress Stage #{idx:02} With Long Name"),
+                summary: text!("{} entities · 60 fps", idx * 32),
+                actions: Vec::new(),
+                paused: false,
+                active: false,
+                tick: u64::from(idx) * 120,
+                is_blank: false,
+            });
+            if idx > 10 {
+                self.archived_stages.push(text!("scale-stage-{idx:02}"));
+            }
+        }
+        for idx in 10..34_u64 {
+            hub.workers.push(WorkerJob {
+                id: idx,
+                stage: Str::from_static("pong"),
+                intent: text!("Scaling audit pass #{idx} checking appended list growth and scroll residency"),
+                phase: match idx % 3 {
+                    0 => WorkerPhase::Editing,
+                    1 => WorkerPhase::Compiling,
+                    _ => WorkerPhase::Verifying,
+                },
+                detail: text!("Verified batch {idx}"),
+                recent_steps: vec![text!("Checked batch {idx}")],
+                stream_preview: Str::empty(),
+                elapsed_seconds: u32::try_from(idx).unwrap_or(0),
+            });
+        }
+        for idx in 200..224_u64 {
+            hub.patches.push(QueuedPatch {
+                id: idx,
+                stage: Str::from_static("pong"),
+                branch: text!("branch/scale-{idx}"),
+                title: text!("Scale patch #{idx}: verify virtualized growth at 1024x720"),
+                summary: Str::from_static("Generated high-cardinality queue stress patch."),
+                files_touched: Str::from_static("guests/desk/src/view.rs"),
+                diff_lines: vec![Str::from_static("+ // scaling stress diff line")],
+                merge_status: MergeStatus::Clean,
+                previewing: false,
+                cost: CostSummary::default(),
+                attention: AttentionSummary::default(),
+            });
+        }
+        self.stage_hub = hub;
+        self.projects_sidebar_open = true;
+        self.queue_open = true;
+        self.drawer_tab = DrawerTab::Queue;
+        for turn in 0..200_u64 {
+            let _ = self.thread.asked(
+                text!("Scaling prompt #{turn}: verify container height and viewport residency."),
+                Str::empty(),
+                now_seconds.saturating_sub((200 - turn) * 10),
+            );
+            self.end_turn(
+                text!("Scaling reply #{turn}: fixed chrome remains anchored while scroll stays O(viewport)."),
+                now_seconds.saturating_sub((200 - turn) * 10 - 3),
+            );
+        }
     }
 
     fn seed_sample_thread(&mut self, now_seconds: u64) {

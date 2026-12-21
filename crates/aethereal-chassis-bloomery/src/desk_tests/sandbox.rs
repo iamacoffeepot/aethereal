@@ -342,6 +342,8 @@ fn desk_optimize_slash_command_expands_xray_pin_into_sandbox_workflow() -> Resul
     let bare = desk_state.expand_optimize_command("/optimize tighten badge spacing").expect("expands /optimize");
     assert!(bare.contains("open_ui_sandbox"));
     assert!(bare.contains("open_build_ui_sandbox"));
+    assert!(bare.contains("fixture-scale"));
+    assert!(bare.contains("O(viewport)"));
     assert!(bare.contains("tighten badge spacing"));
     assert!(desk_state.expand_optimize_command("normal prompt").is_none());
 
