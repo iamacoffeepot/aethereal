@@ -87,6 +87,8 @@ impl Desk {
             if let Some(active_id) = self.stage_hub.active_stage.clone() {
                 self.ensure_project_expanded(&active_id);
             }
+        } else {
+            self.project_row_hover.active = None;
         }
         self.sync_stage_rect(turn)?;
         self.settle_focus();
@@ -113,6 +115,7 @@ impl Desk {
     }
 
     pub fn archive_project(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
+        self.project_row_hover.active = None;
         let entries = self.all_project_entries();
         let Some((stage_id, _, _)) = entries.get(usize::try_from(index).unwrap_or(usize::MAX)).cloned() else {
             return Ok(());
@@ -547,8 +550,10 @@ impl Desk {
         let Some(patch_id) = self.open_review.patch_id() else {
             return Ok(());
         };
-        let live_preview = matches!(self.active_lens, StageLens::Review { patch_id: current, live_preview: true } if current == patch_id);
-        self.set_active_lens(StageLens::Review { patch_id, live_preview }, turn)?;
+        if self.is_review_live_mode() {
+            return self.set_review_mode_diff(turn);
+        }
+        self.set_active_lens(StageLens::Review { patch_id, live_preview: false }, turn)?;
         self.sync_stage_rect(turn)?;
         self.settle_focus();
         Ok(())
@@ -574,12 +579,24 @@ impl Desk {
         Ok(())
     }
 
+    pub fn toggle_review_preview(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.is_review_live_mode() {
+            self.set_review_mode_diff(turn)
+        } else {
+            self.set_review_mode_live(turn)
+        }
+    }
+
     pub fn set_review_mode_diff(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let Some(patch_id) = self.open_review.patch_id() else {
             return Ok(());
         };
         if self.stage_hub.patches.iter().any(|item| item.id == patch_id && item.previewing) {
-            return self.send_stage_command(&StageBusCommand::TogglePreviewPatch(patch_id), turn);
+            self.send_stage_command(&StageBusCommand::TogglePreviewPatch(patch_id), turn)?;
+            if self.is_sandbox() {
+                return self.sync_stage_rect(turn);
+            }
+            return Ok(());
         }
         self.set_active_lens(StageLens::Review { patch_id, live_preview: false }, turn)?;
         self.sync_stage_rect(turn)
@@ -595,6 +612,9 @@ impl Desk {
                 return self.sync_stage_rect(turn);
             }
             self.send_stage_command(&StageBusCommand::TogglePreviewPatch(patch_id), turn)?;
+            if self.is_sandbox() {
+                return self.sync_stage_rect(turn);
+            }
         }
         Ok(())
     }
@@ -1012,6 +1032,23 @@ impl Desk {
         self.thread.toggle_tools(id);
     }
 
+    fn dispatch_canvas_chrome_event(
+        &mut self,
+        kind: &str,
+        rest: &str,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<bool, Fault> {
+        match kind {
+            "g" => self.handle_grip_event(rest),
+            "s" => self.handle_projects_sidebar_resize_event(rest, turn)?,
+            "ph" => self.handle_project_row_hover(rest),
+            "r" => self.handle_resize_event(rest, turn)?,
+            "q" => self.handle_drawer_resize_event(rest, turn)?,
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
     /// Handles pointer events raised by `MarkupCanvas`, `GripHandle`, and `InspectOverlay`.
     #[allow(clippy::needless_pass_by_value, reason = "aethereal_ui::events passes owned String payload")]
     pub fn on_canvas(&mut self, turn: &mut Turn<'_, Self>, payload: String) -> Result<(), Fault> {
@@ -1028,17 +1065,8 @@ impl Desk {
             return Ok(());
         };
 
-        if kind == "g" {
-            self.handle_grip_event(rest);
+        if self.dispatch_canvas_chrome_event(kind, rest, turn)? {
             return Ok(());
-        }
-
-        if kind == "r" {
-            return self.handle_resize_event(rest, turn);
-        }
-
-        if kind == "q" {
-            return self.handle_drawer_resize_event(rest, turn);
         }
 
         if kind == "v" {

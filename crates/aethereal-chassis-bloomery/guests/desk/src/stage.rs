@@ -9,7 +9,7 @@ use aethereal_actor::{Fault, Tick, Turn};
 use aethereal_bloomery_desk_ui::state::Visibility;
 use aethereal_bloomery_desk_ui::styles;
 use aethereal_bloomery_llm::MediaRef;
-use aethereal_bloomery_stage::{StageBusCommand, StageRect, StageState};
+use aethereal_bloomery_stage::{StageBusCommand, StageRect, StageState, WorkerPhase};
 use aethereal_data::{Str, text};
 use aethereal_lattice::icons::Icon;
 use aethereal_render::text::Colour;
@@ -201,8 +201,10 @@ impl Desk {
     #[must_use]
     pub fn other_stage_has_activity(&self) -> bool {
         let current = self.active_stage_id();
-        self.stage_hub.workers.iter().any(|job| Some(job.stage.as_str()) != current)
-            || self.stage_hub.patches.iter().any(|patch| Some(patch.stage.as_str()) != current)
+        self.stage_hub.workers.iter().any(|job| {
+            matches!(job.phase, WorkerPhase::Editing | WorkerPhase::Compiling | WorkerPhase::Verifying)
+                && Some(job.stage.as_str()) != current
+        }) || self.stage_hub.patches.iter().any(|patch| Some(patch.stage.as_str()) != current)
     }
 
     #[must_use]
@@ -256,6 +258,7 @@ impl Desk {
             .map(|(index, (id, title, is_blank))| {
                 let stage_index = index as u64;
                 let active = active_id == Some(id.as_str());
+                let hovered = self.project_row_hover.active.is_some_and(|(row_id, _)| row_id == stage_index);
                 let expanded = self.is_project_expanded(id.as_str());
                 let badge = self.stage_activity_badge(id.as_str());
                 let has_activity = !badge.is_empty();
@@ -301,6 +304,7 @@ impl Desk {
                     id,
                     title,
                     active,
+                    hovered,
                     expanded,
                     dot_colour,
                     meta,

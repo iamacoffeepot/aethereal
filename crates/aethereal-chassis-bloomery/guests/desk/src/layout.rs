@@ -20,14 +20,26 @@ use aethereal_window::{CloseWindow, DragResize, DragWindow, MinimizeWindow, Mode
 use core::time::Duration;
 
 impl Desk {
-    /// Active logical pixel width of the collapsible left Projects Sidebar (`196px` open, `0px` collapsed).
+    /// Active logical pixel width of the collapsible, resizable left Projects Sidebar (`0px` collapsed).
     #[must_use]
     pub fn projects_sidebar_width_pixels(&self) -> f32 {
-        if self.projects_sidebar_open() {
-            styles::PROJECTS_SIDEBAR_WIDTH_PIXELS
-        } else {
-            0.0
+        if !self.projects_sidebar_open() {
+            return 0.0;
         }
+        let max_width_pixels = self.projects_sidebar_max_width_pixels();
+        self.projects_sidebar_width.clamp(styles::PROJECTS_SIDEBAR_MIN_WIDTH_PIXELS, max_width_pixels)
+    }
+
+    /// Maximum logical pixel width currently available to the left Projects Sidebar without overflowing the viewport.
+    #[must_use]
+    pub fn projects_sidebar_max_width_pixels(&self) -> f32 {
+        let viewport_limit_pixels = if self.is_on_void() {
+            (self.viewport_width_pixels() - 240.0).max(styles::PROJECTS_SIDEBAR_MIN_WIDTH_PIXELS)
+        } else {
+            (self.viewport_width_pixels() - styles::SIDEBAR_WIDTH_PIXELS - 200.0)
+                .max(styles::PROJECTS_SIDEBAR_MIN_WIDTH_PIXELS)
+        };
+        styles::PROJECTS_SIDEBAR_MAX_WIDTH_PIXELS.min(viewport_limit_pixels)
     }
 
     /// Active horizontal width of the docked Studio Chat Rail (minimum `SIDEBAR_WIDTH_PIXELS`).
@@ -904,6 +916,50 @@ impl Desk {
                 if self.state.placement() == Placement::Centered {
                     self.state.dock_idle();
                 }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn handle_projects_sidebar_resize_event(&mut self, rest: &str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if rest == "reset" {
+            self.projects_sidebar_width = styles::PROJECTS_SIDEBAR_WIDTH_PIXELS;
+            return self.sync_stage_rect(turn);
+        }
+        let Some((phase, xs)) = rest.split_once(':') else {
+            return Ok(());
+        };
+        if !matches!(phase, "d" | "m" | "u") {
+            return Ok(());
+        }
+        let Ok(x) = xs.parse::<f32>() else {
+            return Ok(());
+        };
+        let max_width_pixels = self.projects_sidebar_max_width_pixels();
+        let clamped_width_pixels = x.clamp(styles::PROJECTS_SIDEBAR_MIN_WIDTH_PIXELS, max_width_pixels).round();
+        if (self.projects_sidebar_width - clamped_width_pixels).abs() < 0.5 {
+            return Ok(());
+        }
+        self.projects_sidebar_width = clamped_width_pixels;
+        self.sync_stage_rect(turn)
+    }
+
+    pub fn handle_project_row_hover(&mut self, rest: &str) {
+        let Some((phase, target)) = rest.split_once(':') else {
+            return;
+        };
+        let Some((row_str, part_str)) = target.split_once(':') else {
+            return;
+        };
+        let (Ok(row_id), Ok(part)) = (row_str.parse::<u64>(), part_str.parse::<u8>()) else {
+            return;
+        };
+        match phase {
+            "e" => {
+                self.project_row_hover.active = Some((row_id, part));
+            }
+            "l" if self.project_row_hover.active == Some((row_id, part)) => {
+                self.project_row_hover.active = None;
             }
             _ => {}
         }

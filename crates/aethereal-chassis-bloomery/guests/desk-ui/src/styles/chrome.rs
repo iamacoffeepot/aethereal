@@ -2,9 +2,8 @@
 
 use super::theme::{
     EDGE_HANDLE_HEIGHT_PIXELS, EDGE_HANDLE_WIDTH_PIXELS, HANKO_VERMILION, HERO_STAMP, PREFS_POPOVER_WIDTH_PIXELS,
-    PROJECTS_SIDEBAR_WIDTH_PIXELS, STAGE_LENS_STRIP_HEIGHT_PIXELS, TITLEBAR_HEIGHT_PIXELS, VOID_CARD_WIDTH_PIXELS,
-    VOID_HERO_STAMP, WINDOW_RESIZE_CORNER_PIXELS, WINDOW_RESIZE_EDGE_PIXELS, WorkbenchTheme, chrome,
-    void_row_alignment,
+    STAGE_LENS_STRIP_HEIGHT_PIXELS, TITLEBAR_HEIGHT_PIXELS, VOID_CARD_WIDTH_PIXELS, VOID_HERO_STAMP,
+    WINDOW_RESIZE_CORNER_PIXELS, WINDOW_RESIZE_EDGE_PIXELS, WorkbenchTheme, chrome, void_row_alignment,
 };
 use crate::canvas::DockAnchor;
 use crate::state::Placement;
@@ -309,8 +308,9 @@ aethereal_ui::style! {
     }
     /// Square icon-only header button for Preferences and Collapse Rail.
     pub header_icon_btn(theme: WorkbenchTheme, active: bool) {
-        width: Length::Pixels(26.0),
+        min_width: Length::Pixels(26.0),
         height: Length::Pixels(26.0),
+        padding: pad(5.0, 5.0, 0.0, 0.0),
         radius: 6.0,
         background: if active { chrome(theme).accent_bg } else { Colour::CLEAR },
         border: Border {
@@ -391,9 +391,10 @@ aethereal_ui::style! {
         gap: gap(0.0, 3.0),
         align_items: Alignment::Stretch,
     }
-    /// Docked collapsible left Projects Sidebar (`196px`, Push Stage mode) sitting flush along the left window edge.
-    pub projects_sidebar_shell(theme: WorkbenchTheme) {
-        width: Length::Pixels(PROJECTS_SIDEBAR_WIDTH_PIXELS),
+    /// Docked collapsible, resizable left Projects Sidebar (`160px..=360px`, default `196px`, Push Stage mode)
+    /// sitting flush along the left window edge.
+    pub projects_sidebar_shell(theme: WorkbenchTheme, width_pixels: f32) {
+        width: Length::Pixels(width_pixels),
         height: Length::Share(1.0),
         align_self: SelfAlign::Own(Alignment::Start),
         justify_self: SelfAlign::Own(Alignment::Start),
@@ -444,8 +445,8 @@ aethereal_ui::style! {
         shrink: 0.0,
     }
     /// Full-width borderless left-aligned `+ New Project` button inside `projects_sidebar_header` (solid fill on hover).
-    pub projects_new_btn {
-        width: Length::Pixels(PROJECTS_SIDEBAR_WIDTH_PIXELS - 13.0),
+    pub projects_new_btn(width_pixels: f32) {
+        width: Length::Pixels((width_pixels - 18.0).max(0.0)),
         height: Length::Pixels(22.0),
         radius: 5.0,
         padding: pad(6.0, 6.0, 0.0, 0.0),

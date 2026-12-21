@@ -157,11 +157,13 @@ pub struct ProjectSubtabItem {
 
 /// View projection for one active project row inside the left Projects Sidebar.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::struct_excessive_bools, reason = "flat declarative view! projection item")]
 pub struct ProjectSidebarItem {
     pub index: u64,
     pub id: Str,
     pub title: Str,
     pub active: bool,
+    pub hovered: bool,
     pub expanded: bool,
     pub dot_colour: Colour,
     pub meta: Str,
@@ -239,7 +241,7 @@ pub struct ReviewCostRow {
 
 /// View projection for one `sabi-attention` audit item inside the Review Attention card.
 #[allow(clippy::struct_excessive_bools, reason = "independent view-model flags for declarative markup")]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ReviewAttentionRow {
     pub id: u64,
     pub role_label: Str,
@@ -250,9 +252,12 @@ pub struct ReviewAttentionRow {
     pub has_location: bool,
     pub score_label: Str,
     pub summary: Str,
+    pub summary_blocks: Blocks,
     pub override_reason: Str,
+    pub override_blocks: Blocks,
     pub has_override_reason: bool,
     pub detail_trail: Str,
+    pub detail_blocks: Blocks,
     pub has_detail_trail: bool,
     pub verdict_helpful: bool,
     pub verdict_noise: bool,

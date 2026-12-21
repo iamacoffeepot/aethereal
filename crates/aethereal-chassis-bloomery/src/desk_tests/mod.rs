@@ -1092,14 +1092,14 @@ fn outward_rightward_queue_pane_and_code_review_diff_live_preview() -> Result<()
     let strip = reviewing.ui.laid(&DeskNode::StageLensStrip.path()).expect("32px contextual Lens Strip laid out");
     assert_eq!((strip.rect.min.y, strip.rect.height()), (36.0, STAGE_LENS_STRIP_HEIGHT_PIXELS));
 
-    // Flip `Live Preview` -> switches lens into Live Preview mode (hiding diff overlay so live stage shows)!
-    click(&mut harness, &DeskNode::LensLiveBtn.path())?;
+    // Trigger `Preview Changes` from the Review header -> enters Live Preview mode (hiding diff overlay so live stage shows)!
+    click(&mut harness, &DeskNode::ReviewPreviewBtn.path())?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.active_lens(), StageLens::Review { patch_id: first_patch_id, live_preview: true });
     assert!(harness.state(desk)?.ui.laid(&DeskNode::ReviewSurface.path()).is_none());
 
-    // Flip back to `Diff`, then close patch Review!
-    click(&mut harness, &DeskNode::LensDiffBtn.path())?;
+    // Flip back to `Diff` via `Back to Diff` in the preview banner, then close patch Review!
+    click(&mut harness, &DeskNode::StopPreviewBtn.path())?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.active_lens(), StageLens::Review { patch_id: first_patch_id, live_preview: false });
 
@@ -1646,11 +1646,8 @@ fn active_stage_xray_never_reports_void_waves_on_pong_sandbox_or_blank() -> Resu
     run(&mut harness, 2);
     click(&mut harness, &DeskNode::ProjectsSidebarBtn.path())?;
     run(&mut harness, 2);
-    let sandbox_row = DeskNode::ProjectsSidebarList
-        .path()
-        .child(Segment::Item(ItemKey::new(1)))
-        .child(Segment::Place(0))
-        .child(Segment::Place(1));
+    let sandbox_row =
+        DeskNode::ProjectsSidebarList.path().child(Segment::Item(ItemKey::new(1))).child(Segment::Place(0));
     click(&mut harness, &sandbox_row)?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.inspect_stage_id().as_str(), "sandbox");
