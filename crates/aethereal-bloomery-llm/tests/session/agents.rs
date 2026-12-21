@@ -200,7 +200,7 @@ fn acp_session_bound_and_recorded_tool_input_survive_session_view_fold() -> Resu
     let raw_input = r#"{"path":"crates/aethereal-chassis-bloomery/guests/desk/src/view.rs"}"#;
     let parsed_json = Json::parse(raw_input, &mut Budget::for_json(raw_input)).expect("valid json");
     let recorded = ToolCallInput::from_json(&parsed_json);
-    assert_eq!(recorded, ToolCallInput::Recorded(parsed_json.clone()));
+    assert_eq!(recorded, ToolCallInput::Recorded(parsed_json));
 
     let big_payload = format!("{{\"text\":\"{}\"}}", "x".repeat(MAX_TOOL_INPUT_BYTES + 64));
     let big_json = Json::parse(&big_payload, &mut Budget::for_json(&big_payload)).expect("valid big json");
