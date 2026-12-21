@@ -16,15 +16,18 @@ use aethereal_render::text::Colour;
 use aethereal_ui::prelude::SvgSource;
 
 impl Desk {
-    /// Always-on 32px Manila Folder Stage Lens Strip on every project stage (hidden only on Void).
+    /// Always-on 32px Manila Folder Stage Lens Strip on every project stage (or whenever a file is open).
     #[must_use]
     pub fn show_stage_lens_strip(&self) -> bool {
-        !self.is_on_void()
+        !self.is_on_void() || self.has_open_file_tab()
     }
 
     #[must_use]
     pub fn has_stage_well_overlay(&self) -> bool {
-        self.show_review_diff_surface() || self.show_agent_stage_surface() || self.show_history_stage_surface()
+        self.show_review_diff_surface()
+            || self.show_agent_stage_surface()
+            || self.show_history_stage_surface()
+            || self.show_file_stage_surface()
     }
 
     #[must_use]

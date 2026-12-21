@@ -738,20 +738,36 @@ fn studio_v5_decluttered_header_single_row_deck_and_flush_composer() -> Result<(
         (912.0, TITLEBAR_HEIGHT_PIXELS, 1280.0, 720.0)
     );
 
-    // Unified 36px Studio Titlebar holds HeroStamp, ProjectsSidebarBtn, QueueBtn, PrefsBtn, CollapseBtn, and OS window controls.
-    let queue = initial.ui.laid(&DeskNode::QueueBtn.path()).expect("queue_btn laid out");
+    // Unified 36px Studio Titlebar holds HeroStamp on the left and right-side cluster
+    // [Prefs] [ProjectsSidebar] [Collapse] [FilesToggle] [Queue] before OS window controls.
     let prefs = initial.ui.laid(&DeskNode::PrefsBtn.path()).expect("prefs_btn laid out");
+    let projects_sidebar =
+        initial.ui.laid(&DeskNode::ProjectsSidebarBtn.path()).expect("projects_sidebar_btn laid out");
     let collapse = initial.ui.laid(&DeskNode::CollapseBtn.path()).expect("collapse_btn laid out");
+    let files_toggle = initial.ui.laid(&DeskNode::FilesToggleBtn.path()).expect("files_toggle_btn laid out");
+    let queue = initial.ui.laid(&DeskNode::QueueBtn.path()).expect("queue_btn laid out");
     let win_close = initial.ui.laid(&DeskNode::WinCloseBtn.path()).expect("win_close_btn laid out");
-    assert!(prefs.rect.max.x <= collapse.rect.min.x, "Prefs precedes Collapse: {prefs:?} vs {collapse:?}");
-    assert!(collapse.rect.max.x <= queue.rect.min.x, "Collapse precedes [Q]: {collapse:?} vs {queue:?}");
+    assert!(
+        prefs.rect.max.x <= projects_sidebar.rect.min.x,
+        "Prefs precedes ProjectsSidebar: {prefs:?} vs {projects_sidebar:?}"
+    );
+    assert!(
+        projects_sidebar.rect.max.x <= collapse.rect.min.x,
+        "ProjectsSidebar precedes Collapse: {projects_sidebar:?} vs {collapse:?}"
+    );
+    assert!(
+        collapse.rect.max.x <= files_toggle.rect.min.x,
+        "Collapse precedes FilesToggle: {collapse:?} vs {files_toggle:?}"
+    );
+    assert!(files_toggle.rect.max.x <= queue.rect.min.x, "FilesToggle precedes Queue: {files_toggle:?} vs {queue:?}");
     assert!(queue.rect.max.x <= win_close.rect.min.x, "Studio tools precede window controls");
     for ctrl in [
         DeskNode::HeroStamp,
-        DeskNode::ProjectsSidebarBtn,
-        DeskNode::QueueBtn,
         DeskNode::PrefsBtn,
+        DeskNode::ProjectsSidebarBtn,
         DeskNode::CollapseBtn,
+        DeskNode::FilesToggleBtn,
+        DeskNode::QueueBtn,
         DeskNode::WinMinBtn,
         DeskNode::WinMaxBtn,
         DeskNode::WinCloseBtn,
@@ -2554,5 +2570,56 @@ fn dynamic_model_picker_compact_prefs_and_history_lens_work_end_to_end() -> Resu
 
     click(&mut harness, &DeskNode::LensHistoryCloseBtn.path())?;
     assert_eq!(harness.state(desk)?.active_lens(), StageLens::Game);
+    Ok(())
+}
+
+#[test]
+fn files_toggle_main_stage_viewer_branch_picker_search_and_theme_seal() -> Result<(), Unheard> {
+    use aethereal_bloomery_desk::styles::{HANKO_VERMILION, SAKURA_ROSE, WorkbenchTheme, chrome};
+    use aethereal_bloomery_desk::{DrawerTab, StageLens};
+
+    // 1. Theme-aware Bloomery seal keeps classic hanko vermilion/sakura on Washi light,
+    //    and uses lifted higher-contrast tones on all dark themes.
+    let washi = chrome(WorkbenchTheme::Washi);
+    assert_eq!(washi.stamp_frame, HANKO_VERMILION);
+    assert_eq!(washi.stamp_blossom, SAKURA_ROSE);
+    for dark in [WorkbenchTheme::Sumi, WorkbenchTheme::Obsidian, WorkbenchTheme::Kuro] {
+        let palette = chrome(dark);
+        assert_ne!(palette.stamp_frame, HANKO_VERMILION, "{dark:?} seal frame lifts off dark background");
+        assert_ne!(palette.stamp_blossom, SAKURA_ROSE, "{dark:?} seal blossom lifts off dark background");
+    }
+
+    let mut harness = program()?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+
+    // 2. Always-present topbar Files toggle button opens the right drawer directly to Files.
+    assert!(!harness.state(desk)?.is_files_drawer_open());
+    click(&mut harness, &DeskNode::FilesToggleBtn.path())?;
+    let opened = harness.state(desk)?;
+    assert!(opened.queue_open(), "FilesToggleBtn opens right drawer");
+    assert_eq!(opened.drawer_tab, DrawerTab::Files, "FilesToggleBtn selects Files tab");
+    assert!(opened.is_files_drawer_open());
+    assert!(opened.ui.laid(&DeskNode::FileBranchBtn.path()).is_some(), "branch picker button laid out");
+    assert!(opened.ui.laid(&DeskNode::FileSearchInput.path()).is_some(), "file search input laid out");
+
+    // 3. Branch picker Popup opens and closes cleanly on toggle.
+    click(&mut harness, &DeskNode::FileBranchBtn.path())?;
+    assert!(harness.state(desk)?.file_branch_open(), "FileBranchBtn opens branch selector popup");
+    click(&mut harness, &DeskNode::FileBranchBtn.path())?;
+    assert!(!harness.state(desk)?.file_branch_open(), "second click closes branch selector popup");
+
+    // 4. Live search input updates file_search_query and clears cleanly via the × button.
+    click(&mut harness, &DeskNode::FileSearchInput.path())?;
+    type_text(&mut harness, "cargo")?;
+    assert_eq!(harness.state(desk)?.file_search_query(), "cargo");
+    click(&mut harness, &DeskNode::FileSearchClearBtn.path())?;
+    assert_eq!(harness.state(desk)?.file_search_query(), "");
+
+    // 5. Clicking FilesToggleBtn again collapses the drawer cleanly while active_lens remains Game.
+    click(&mut harness, &DeskNode::FilesToggleBtn.path())?;
+    assert!(!harness.state(desk)?.queue_open(), "second click on FilesToggleBtn closes drawer");
+    assert_eq!(harness.state(desk)?.active_lens(), StageLens::Game);
+
     Ok(())
 }

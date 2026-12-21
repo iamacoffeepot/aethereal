@@ -124,6 +124,8 @@ pub struct Desk {
     collapsed_review_files: Vec<Str>,
     step_pending: StepPending,
     file_branch: Str,
+    file_branches: Vec<(Str, Ref<Tree>)>,
+    file_search_query: Str,
     file_dir_stack: Vec<(Str, Ref<Tree>)>,
     file_entries: Vec<FileEntry>,
     file_open: OpenFile,
@@ -219,6 +221,21 @@ impl Desk {
     #[must_use]
     pub const fn active_lens(&self) -> StageLens {
         self.active_lens
+    }
+
+    #[must_use]
+    pub fn file_branch(&self) -> &str {
+        self.file_branch.as_str()
+    }
+
+    #[must_use]
+    pub fn file_search_query(&self) -> &str {
+        self.file_search_query.as_str()
+    }
+
+    #[must_use]
+    pub fn file_open_path(&self) -> Option<&str> {
+        self.file_open.as_deref()
     }
 
     /// Whether the docked left Projects Sidebar is open.
@@ -461,6 +478,8 @@ impl Desk {
             collapsed_review_files: Vec::new(),
             step_pending: StepPending::Idle,
             file_branch: Str::from_static("engine/deployed"),
+            file_branches: Vec::new(),
+            file_search_query: Str::empty(),
             file_dir_stack: Vec::new(),
             file_entries: Vec::new(),
             file_open: OpenFile::Closed,
@@ -813,6 +832,8 @@ impl Upgrades for Desk {
             collapsed_review_files: old.form.collapsed_review_files.ok().flatten().unwrap_or_default(),
             step_pending: StepPending::Idle,
             file_branch: old.form.file_branch.ok().flatten().unwrap_or_else(|| Str::from_static("engine/deployed")),
+            file_branches: old.form.file_branches.ok().flatten().unwrap_or_default(),
+            file_search_query: old.form.file_search_query.ok().flatten().unwrap_or_else(Str::empty),
             file_dir_stack: old.form.file_dir_stack.ok().flatten().unwrap_or_default(),
             file_entries: old.form.file_entries.ok().flatten().unwrap_or_default(),
             file_open: old.form.file_open.ok().flatten().unwrap_or_default(),

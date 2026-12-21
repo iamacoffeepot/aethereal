@@ -364,43 +364,121 @@ aethereal_ui::style! {
         align_items: Alignment::Center,
         shrink: 0.0,
     }
-    /// Path text inside `file_breadcrumb_row`.
+    /// Path text inside `file_breadcrumb_row` with middle-ellipsis overflow.
     pub file_breadcrumb_text(theme: WorkbenchTheme) {
         font: Font::Mono,
-        font_size: 12.0,
+        font_size: 11.5,
+        colour: chrome(theme).ink_secondary,
+        grow: 1.0,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        text_flow: Flow::MiddleEllipsis,
+    }
+    /// Branch selector button inside the Files drawer header (`Popup` anchor).
+    pub file_branch_btn(theme: WorkbenchTheme, open: bool) {
+        height: Length::Pixels(24.0),
+        grow: 1.0,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        radius: 6.0,
+        padding: pad(8.0, 8.0, 0.0, 0.0),
+        background: if open { chrome(theme).accent_bg } else { chrome(theme).drawer_card_bg },
+        border: Border {
+            width: 1.0,
+            colour: if open { chrome(theme).accent_border } else { chrome(theme).drawer_card_border },
+        },
+        align_items: Alignment::Center,
+        justify_content: Distribute::Start,
+    }
+    /// Inner row of `file_branch_btn`.
+    pub file_branch_row {
+        width: Length::Share(1.0),
+        gap: gap(6.0, 0.0),
+        align_items: Alignment::Center,
+    }
+    /// Branch name text inside `file_branch_btn`.
+    pub file_branch_label(theme: WorkbenchTheme) {
+        font: Font::Mono,
+        font_size: 11.5,
         colour: chrome(theme).ink_primary,
         grow: 1.0,
         shrink: 1.0,
         min_width: Length::Pixels(0.0),
-        text_flow: Flow::Wraps,
+        text_flow: Flow::Ellipsis,
     }
-    /// Clickable directory or file entry row inside the Drawer File Viewer.
-    pub file_entry_btn(_theme: WorkbenchTheme, _is_dir: bool) {
+    /// Popup menu panel listing available workspace branches.
+    pub file_branch_panel(theme: WorkbenchTheme) {
+        width: Length::Pixels(236.0),
+        radius: 9.0,
+        padding: pad(6.0, 6.0, 6.0, 6.0),
+        gap: gap(0.0, 2.0),
+        background: chrome(theme).drawer_bg,
+        border: Border { width: 1.0, colour: chrome(theme).card_border },
+        align_items: Alignment::Stretch,
+    }
+    /// Compact live search box inside the Files drawer sticky header.
+    pub file_search_box(theme: WorkbenchTheme) {
+        width: Length::Share(1.0),
+        height: Length::Pixels(26.0),
+        radius: 6.0,
+        padding: pad(7.0, 6.0, 0.0, 0.0),
+        gap: gap(6.0, 0.0),
+        background: chrome(theme).input_bg,
+        border: Border { width: 1.0, colour: chrome(theme).input_border },
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+    /// Stack wrapping the file search `TextInput` and its placeholder.
+    pub file_search_field_wrap {
+        grow: 1.0,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        height: Length::Pixels(22.0),
+        align_items: Alignment::Stretch,
+    }
+    /// Borderless single-line `TextInput` inside `file_search_box`.
+    pub file_search_input(theme: WorkbenchTheme) {
+        width: Length::Share(1.0),
+        height: Length::Pixels(22.0),
+        padding: pad(0.0, 0.0, 3.0, 2.0),
+        font: Font::Sans,
+        font_size: 12.0,
+        colour: chrome(theme).ink_primary,
+        background: Colour::CLEAR,
+    }
+    /// Placeholder label layered inside `file_search_field_wrap` when empty.
+    pub file_search_placeholder(theme: WorkbenchTheme) {
+        padding: pad(0.0, 0.0, 3.0, 2.0),
+        font: Font::Sans,
+        font_size: 12.0,
+        colour: chrome(theme).ink_muted,
+        text_flow: Flow::Ellipsis,
+    }
+    /// Compact status + directory navigation row inside `files_sticky_header`.
+    pub file_header_controls_row {
+        width: Length::Share(1.0),
+        gap: gap(6.0, 0.0),
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+    /// Clickable directory or file entry row inside the Files tree.
+    pub file_entry_btn(theme: WorkbenchTheme, active: bool) {
         width: Length::Share(1.0),
         height: Length::Pixels(26.0),
         radius: 6.0,
         padding: pad(6.0, 6.0, 0.0, 0.0),
-        background: Colour::CLEAR,
+        background: if active { chrome(theme).accent_bg } else { Colour::CLEAR },
         align_items: Alignment::Center,
         justify_content: Distribute::Start,
         shrink: 0.0,
     }
-    /// Inner row of a File Viewer entry.
+    /// Inner row of a File Tree entry.
     pub file_entry_row {
         width: Length::Share(1.0),
         gap: gap(7.0, 0.0),
         align_items: Alignment::Center,
     }
-    /// Monospace kind badge (`DIR` / `RS` / `TOML`) inside a File Viewer row.
-    pub file_kind_badge(theme: WorkbenchTheme, is_dir: bool) {
-        font: Font::Mono,
-        font_size: 11.5,
-        colour: if is_dir { chrome(theme).accent_border } else { chrome(theme).ink_muted },
-        width: Length::Pixels(28.0),
-        text_flow: Flow::Unbroken,
-        shrink: 0.0,
-    }
-    /// Entry name inside a File Viewer row.
+    /// Entry name inside a File Tree row.
     pub file_entry_name(theme: WorkbenchTheme, is_dir: bool) {
         font: Font::Mono,
         font_size: 12.0,
@@ -408,7 +486,38 @@ aethereal_ui::style! {
         grow: 1.0,
         shrink: 1.0,
         min_width: Length::Pixels(0.0),
-        text_flow: Flow::Unbroken,
+        text_flow: Flow::Ellipsis,
+    }
+    /// Full-stage File Viewer header bar above the scrolled file content.
+    pub file_stage_header(theme: WorkbenchTheme) {
+        width: Length::Share(1.0),
+        padding: pad(16.0, 16.0, 10.0, 10.0),
+        gap: gap(10.0, 0.0),
+        background: chrome(theme).header_bg,
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+    /// Monospace file path heading inside `file_stage_header`.
+    pub file_stage_title(theme: WorkbenchTheme) {
+        font: Font::Mono,
+        font_size: 13.0,
+        colour: chrome(theme).ink_primary,
+        grow: 1.0,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        text_flow: Flow::MiddleEllipsis,
+    }
+    /// Scrollable full-stage body for source lines or rendered Markdown.
+    pub file_stage_scroll(theme: WorkbenchTheme) {
+        width: Length::Share(1.0),
+        grow: 1.0,
+        shrink: 1.0,
+        basis: Length::Pixels(0.0),
+        min_height: Length::Pixels(0.0),
+        padding: pad(16.0, 16.0, 14.0, 20.0),
+        gap: gap(0.0, 10.0),
+        align_items: Alignment::Stretch,
+        colour: chrome(theme).scroll_thumb,
     }
     /// Framed monospace code preview card inside the Drawer File Viewer.
     pub file_code_card(theme: WorkbenchTheme) {
