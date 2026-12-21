@@ -86,6 +86,7 @@ struct DrawerViewCache {
     file_markdown_blocks: Blocks,
     file_line_items: Vec<FileLineItem>,
     review_markdown_blocks: Blocks,
+    review_attention_rows: Vec<items::ReviewAttentionRow>,
     review_collapsible_rows: Vec<review::ReviewDiffRow>,
 }
 
@@ -95,6 +96,12 @@ struct DrawerViewCache {
 struct RuntimeSync {
     genesis_in_flight: bool,
     genesis_dirty: bool,
+}
+
+/// Ephemeral hover target inside the left Projects Sidebar (`(project_index, part)`).
+#[derive(Debug, Default)]
+struct ProjectRowHover {
+    active: Option<(u64, u8)>,
 }
 
 /// Bloomery Studio v5 workbench actor.
@@ -117,6 +124,7 @@ pub struct Desk {
     workers_section_open: bool,
     patches_section_open: bool,
     pub drawer_expanded: bool,
+    projects_sidebar_width: f32,
     drawer_width: f32,
     sidebar_width: f32,
     pub ui_scale_percent: u16,
@@ -158,6 +166,7 @@ pub struct Desk {
     drawer_cache: Ephemeral<DrawerViewCache>,
     runtime_sync: Ephemeral<RuntimeSync>,
     xray: Ephemeral<XrayRuntime>,
+    project_row_hover: Ephemeral<ProjectRowHover>,
     void_drawer_pos: VoidDrawerPos,
     void_drawer_drag: VoidDrawerDrag,
     window: DeskWindow,
@@ -443,6 +452,7 @@ impl Desk {
             workers_section_open: true,
             patches_section_open: true,
             drawer_expanded: false,
+            projects_sidebar_width: styles::PROJECTS_SIDEBAR_WIDTH_PIXELS,
             drawer_width: styles::QUEUE_PANE_WIDTH_PIXELS,
             sidebar_width: styles::SIDEBAR_WIDTH_PIXELS,
             ui_scale_percent: 100,
@@ -484,6 +494,7 @@ impl Desk {
             drawer_cache: Ephemeral::default(),
             runtime_sync: Ephemeral::default(),
             xray: Ephemeral::default(),
+            project_row_hover: Ephemeral::default(),
             void_drawer_pos: VoidDrawerPos::Auto,
             void_drawer_drag: VoidDrawerDrag::Idle,
             window,
@@ -758,6 +769,7 @@ impl Upgrades for Desk {
         Upgrade::Now
     }
 
+    #[allow(clippy::too_many_lines, reason = "flat field-by-field Portable<Desk> live-upgrade constructor")]
     fn take_over(old: Portable<Self>) -> Result<Self, TakeOverError> {
         let state: DeskState = old.form.state.ok().flatten().unwrap_or_default();
         let draft_doc = old.form.draft_doc.ok().flatten().unwrap_or_else(|| Document::new(state.draft()));
@@ -784,6 +796,13 @@ impl Upgrades for Desk {
             workers_section_open: old.form.workers_section_open.ok().flatten().unwrap_or(true),
             patches_section_open: old.form.patches_section_open.ok().flatten().unwrap_or(true),
             drawer_expanded: old.form.drawer_expanded.ok().flatten().unwrap_or(false),
+            projects_sidebar_width: old
+                .form
+                .projects_sidebar_width
+                .ok()
+                .flatten()
+                .unwrap_or(styles::PROJECTS_SIDEBAR_WIDTH_PIXELS)
+                .clamp(styles::PROJECTS_SIDEBAR_MIN_WIDTH_PIXELS, styles::PROJECTS_SIDEBAR_MAX_WIDTH_PIXELS),
             drawer_width: old.form.drawer_width.ok().flatten().unwrap_or(styles::QUEUE_PANE_WIDTH_PIXELS).max(260.0),
             sidebar_width: old
                 .form
@@ -831,6 +850,7 @@ impl Upgrades for Desk {
             drawer_cache: Ephemeral::default(),
             runtime_sync: Ephemeral::default(),
             xray: Ephemeral::default(),
+            project_row_hover: Ephemeral::default(),
             void_drawer_pos: old.form.void_drawer_pos.ok().flatten().unwrap_or_default(),
             void_drawer_drag: VoidDrawerDrag::Idle,
             window: old.form.window.ok().flatten().unwrap_or_default(),

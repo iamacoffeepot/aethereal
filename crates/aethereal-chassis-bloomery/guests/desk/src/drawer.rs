@@ -6,7 +6,7 @@ use crate::items::{
     DrawerTab, FileEntry, FileLineItem, PatchItem, QueueFilter, StageLens, WorkerItem, clamp_chip_label,
     worker_phase_label, worker_step_items,
 };
-use crate::sabi_view::{override_count_label, queue_patch_sabi_meta};
+use crate::sabi_view::{build_attention_rows, override_count_label, queue_patch_sabi_meta};
 use aethereal_bloomery_desk_ui::marks;
 use aethereal_bloomery_desk_ui::review::{self, DiffLineKind, classify_diff_line};
 use aethereal_bloomery_desk_ui::styles;
@@ -76,15 +76,16 @@ impl Desk {
         };
     }
 
-    /// Recomputes cached Review-tab summary Markdown blocks and collapsible diff rows whenever the active patch,
-    /// collapsed file set, or stage hub snapshot changes.
+    /// Recomputes cached Review-tab summary Markdown blocks, Sabi Attention Markdown rows, and collapsible diff rows
+    /// whenever the active patch, collapsed file set, or stage hub snapshot changes.
     pub fn refresh_review_view_cache(&mut self) {
-        let md = self.open_review_patch().map_or_else(Str::empty, review::build_review_markdown_summary);
+        let md = self.open_review_patch().map_or_else(Str::empty, build_review_summary_markdown);
         self.drawer_cache.review_markdown_blocks = if md.is_empty() {
             Blocks::default()
         } else {
             Document::new(md.as_str()).blocks()
         };
+        self.drawer_cache.review_attention_rows = self.open_review_patch().map_or_else(Vec::new, build_attention_rows);
         self.drawer_cache.review_collapsible_rows = self
             .open_review_patch()
             .map_or_else(Vec::new, |patch| review::build_collapsible_diff_rows(patch, &self.collapsed_review_files));
@@ -302,12 +303,22 @@ impl Desk {
         self.is_review_diff_mode()
     }
 
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "clamped positive pixel budget converted to small char count"
+    )]
     #[must_use]
     pub fn review_tab_label(&self) -> String {
         let Some(patch) = self.open_review_patch() else {
             return String::new();
         };
-        format!("Review: {}", clamp_chip_label(patch.title.as_str(), 22))
+        let max_total = ((self.stage_well_width_pixels() - 205.0).max(48.0) / 7.3).floor() as usize;
+        if max_total <= 11 {
+            return String::from("Review");
+        }
+        let budget = max_total.saturating_sub(8).min(22);
+        format!("Review: {}", clamp_chip_label(patch.title.as_str(), budget))
     }
 
     #[must_use]
@@ -316,6 +327,20 @@ impl Desk {
             "Merge"
         } else {
             "Resolve Overlaps"
+        }
+    }
+
+    #[must_use]
+    pub fn is_review_patch_previewing(&self) -> bool {
+        self.open_review_patch().is_some_and(|patch| patch.previewing)
+    }
+
+    #[must_use]
+    pub fn review_preview_action_label(&self) -> &'static str {
+        if self.is_review_patch_previewing() {
+            "Resume Preview"
+        } else {
+            "Preview Changes"
         }
     }
 
@@ -360,8 +385,17 @@ impl Desk {
     }
 
     #[must_use]
+    pub fn active_worker_count(&self) -> usize {
+        self.stage_hub
+            .workers
+            .iter()
+            .filter(|job| matches!(job.phase, WorkerPhase::Editing | WorkerPhase::Compiling | WorkerPhase::Verifying))
+            .count()
+    }
+
+    #[must_use]
     pub fn has_active_workers(&self) -> bool {
-        !self.stage_hub.workers.is_empty()
+        self.active_worker_count() > 0
     }
 
     #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
@@ -372,12 +406,12 @@ impl Desk {
 
     #[must_use]
     pub fn show_queue_count_badge(&self) -> bool {
-        !self.stage_hub.workers.is_empty() || !self.stage_hub.patches.is_empty()
+        self.has_active_workers() || self.has_ready_patches()
     }
 
     #[must_use]
     pub fn queue_count_badge_text(&self) -> Str {
-        let total = self.stage_hub.workers.len() + self.stage_hub.patches.len();
+        let total = self.active_worker_count() + self.stage_hub.patches.len();
         text!("{total}")
     }
 
@@ -519,5 +553,28 @@ impl Desk {
                 }
             })
             .collect()
+    }
+}
+
+fn build_review_summary_markdown(patch: &QueuedPatch) -> Str {
+    let files = review::parse_patch_files(patch);
+    let total_add: u32 = files.iter().map(|file| file.added).sum();
+    let total_del: u32 = files.iter().map(|file| file.removed).sum();
+    let merge_note = match patch.merge_status {
+        MergeStatus::Clean => "Clean merge against active branch",
+        MergeStatus::Overlaps => "**Overlaps** another queued patch — Main will reconcile before merge",
+    };
+    let body = patch.summary.as_str().trim();
+    if body.is_empty() {
+        text!("- **Files:** {} touched (`+{}` / `-{}`)\n- **Merge:** {}", files.len(), total_add, total_del, merge_note)
+    } else {
+        text!(
+            "{}\n\n---\n\n- **Files:** {} touched (`+{}` / `-{}`)\n- **Merge:** {}",
+            body,
+            files.len(),
+            total_add,
+            total_del,
+            merge_note
+        )
     }
 }

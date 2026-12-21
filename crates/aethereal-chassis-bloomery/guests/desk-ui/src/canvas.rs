@@ -11,7 +11,7 @@ use aethereal_render::draw_list::Pointer;
 use aethereal_render::text::{Align, Colour, Font, Outline, Run, Wrap};
 use aethereal_ui::Str;
 use aethereal_ui::{
-    Arrange, Capsule, Draws, Event, Input, Laid, Pointing, Quad, Raised, Raising, Sample, Style, TextDraw, Widget,
+    Arrange, Axis, Capsule, Draws, Event, Input, Laid, Pointing, Quad, Raised, Raising, Sample, Style, TextDraw, Widget,
 };
 use aethereal_window::{Button as MouseButton, Cursor, ResizeDirection};
 
@@ -1208,6 +1208,180 @@ impl<E: Event> Widget for HoverButton<E> {
                 if *state != GripState::Dragging {
                     *state = GripState::Idle;
                 }
+            }
+            Pointing::Down { button: MouseButton::Main, .. } => {
+                *state = GripState::Dragging;
+            }
+            Pointing::Up { button: MouseButton::Main, over, .. } if *state == GripState::Dragging => {
+                *state = if over {
+                    GripState::Hovered
+                } else {
+                    GripState::Idle
+                };
+                if over {
+                    input.raise(Raised::Event(self.click));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Hover-tracking horizontal project row container that highlights its full rounded box as one cohesive row whenever
+/// the pointer is over the row body or any nested [`HoverRowChildButton`], and triggers `click` on press-release.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HoverRow<E> {
+    pub row_id: u64,
+    pub hover_bg: Colour,
+    pub press_bg: Colour,
+    pub hovered: bool,
+    pub click: E,
+    pub hover: E,
+}
+
+impl<E: Event> Raising for HoverRow<E> {
+    type Event = E;
+}
+
+impl<E: Event> Widget for HoverRow<E> {
+    type State = GripState;
+
+    fn arrange(&self) -> Arrange {
+        Arrange::Flex(Axis::Row)
+    }
+
+    fn draw(&self, state: &GripState, style: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
+        let overlay = if *state == GripState::Dragging {
+            self.press_bg
+        } else if self.hovered || *state == GripState::Hovered {
+            self.hover_bg
+        } else {
+            Colour::CLEAR
+        };
+        if overlay.alpha > 0.0 {
+            draws.quad(Quad {
+                rect: laid.rect,
+                clip: laid.clip,
+                colour: overlay,
+                border_width: 0.0,
+                border_colour: Colour::CLEAR,
+                radius: style.radius * laid.scale.max(0.001),
+                sample: Sample::Solid,
+            });
+        }
+    }
+
+    fn pointer(&self, _: &GripState) -> Pointer {
+        Pointer::Blocks(Cursor::Hand)
+    }
+
+    fn focusable(&self) -> bool {
+        true
+    }
+
+    fn presses_within(&self) -> bool {
+        true
+    }
+
+    fn pointed(&self, state: &mut GripState, pointing: Pointing, input: &mut Input<'_, '_>) {
+        match pointing {
+            Pointing::Entered => {
+                if *state != GripState::Dragging {
+                    *state = GripState::Hovered;
+                }
+                input.raise(Raised::Text(self.hover, format!("ph:e:{}:0", self.row_id)));
+            }
+            Pointing::Left => {
+                if *state != GripState::Dragging {
+                    *state = GripState::Idle;
+                }
+                input.raise(Raised::Text(self.hover, format!("ph:l:{}:0", self.row_id)));
+            }
+            Pointing::Down { button: MouseButton::Main, .. } => {
+                *state = GripState::Dragging;
+            }
+            Pointing::Up { button: MouseButton::Main, over, .. } if *state == GripState::Dragging => {
+                *state = if over {
+                    GripState::Hovered
+                } else {
+                    GripState::Idle
+                };
+                if over {
+                    input.raise(Raised::Event(self.click));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Secondary icon button nested inside a [`HoverRow`]: stays borderless at rest, propagates hover enter/leave events
+/// so the parent row stays cohesively highlighted, and raises `click` on press-release.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HoverRowChildButton<E> {
+    pub row_id: u64,
+    pub part: u8,
+    pub hover_bg: Colour,
+    pub press_bg: Colour,
+    pub click: E,
+    pub hover: E,
+}
+
+impl<E: Event> Raising for HoverRowChildButton<E> {
+    type Event = E;
+}
+
+impl<E: Event> Widget for HoverRowChildButton<E> {
+    type State = GripState;
+
+    fn arrange(&self) -> Arrange {
+        Arrange::Stack
+    }
+
+    fn draw(&self, state: &GripState, style: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
+        let overlay = match state {
+            GripState::Idle => Colour::CLEAR,
+            GripState::Hovered => self.hover_bg,
+            GripState::Dragging => self.press_bg,
+        };
+        if overlay.alpha > 0.0 {
+            draws.quad(Quad {
+                rect: laid.rect,
+                clip: laid.clip,
+                colour: overlay,
+                border_width: 0.0,
+                border_colour: Colour::CLEAR,
+                radius: style.radius * laid.scale.max(0.001),
+                sample: Sample::Solid,
+            });
+        }
+    }
+
+    fn pointer(&self, _: &GripState) -> Pointer {
+        Pointer::Blocks(Cursor::Hand)
+    }
+
+    fn focusable(&self) -> bool {
+        true
+    }
+
+    fn presses_within(&self) -> bool {
+        true
+    }
+
+    fn pointed(&self, state: &mut GripState, pointing: Pointing, input: &mut Input<'_, '_>) {
+        match pointing {
+            Pointing::Entered => {
+                if *state != GripState::Dragging {
+                    *state = GripState::Hovered;
+                }
+                input.raise(Raised::Text(self.hover, format!("ph:e:{}:{}", self.row_id, self.part)));
+            }
+            Pointing::Left => {
+                if *state != GripState::Dragging {
+                    *state = GripState::Idle;
+                }
+                input.raise(Raised::Text(self.hover, format!("ph:l:{}:{}", self.row_id, self.part)));
             }
             Pointing::Down { button: MouseButton::Main, .. } => {
                 *state = GripState::Dragging;

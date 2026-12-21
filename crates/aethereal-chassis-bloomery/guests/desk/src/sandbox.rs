@@ -58,6 +58,7 @@ impl Desk {
     pub fn on_sandbox_stage_snapshot(&mut self, answered: Answered<StageHubSnapshot>) {
         if let Answered::Yes(snapshot) = answered {
             self.stage_hub = snapshot;
+            self.refresh_review_view_cache();
         }
     }
 
@@ -128,6 +129,14 @@ impl Desk {
             StageBusCommand::TogglePreviewPatch(id) => {
                 for patch in &mut self.stage_hub.patches {
                     patch.previewing = patch.id == *id && !patch.previewing;
+                }
+                if let Some(review_id) = self.open_review.patch_id() {
+                    if let Some(patch) = self.stage_hub.patches.iter().find(|patch| patch.id == review_id) {
+                        if matches!(self.active_lens, StageLens::Review { patch_id, .. } if patch_id == review_id) {
+                            self.active_lens =
+                                StageLens::Review { patch_id: review_id, live_preview: patch.previewing };
+                        }
+                    }
                 }
             }
             StageBusCommand::DiscardPatch(id) | StageBusCommand::CompletePatch(id) => {
@@ -371,13 +380,20 @@ fn stress_workers() -> Vec<WorkerJob> {
     ]
 }
 
+#[allow(clippy::too_many_lines, reason = "fixture patch data with rich markdown summary and attention items")]
 fn stress_patches() -> Vec<QueuedPatch> {
     vec![QueuedPatch {
         id: 101,
         stage: Str::from_static("desk"),
         title: Str::from_static("Polish Review drawer header spacing & badge wrapping"),
         summary: Str::from_static(
-            "Eliminates clipped secondary labels at 800px width and aligns Sabi Cost/Attention pills.",
+            "### Review Polish\n\n\
+             Eliminates *clipped* secondary labels at `800px` width and aligns **Sabi Cost/Attention** pills.\n\n\
+             - Moves **Preview Changes** into `review_header` beside `Discard` and `Merge`\n\
+             - Renders Markdown in both `SUMMARY` and Sabi Attention rationale\n\n\
+             ```rust\n\
+             Row { style: review_header(self.theme), /* Discard · Preview Changes · Merge */ }\n\
+             ```",
         ),
         branch: Str::from_static("ux/review-header-polish"),
         files_touched: Str::from_static("guests/desk/src/review.rs, guests/desk-ui/src/styles.rs"),
@@ -431,12 +447,16 @@ fn stress_patches() -> Vec<QueuedPatch> {
                     objective_score: 88,
                     taste_score: 72,
                     summary: Str::from_static(
-                        "Per-frame Vec allocation inside view builder; hoist to DrawerViewCache.",
+                        "Per-frame `Vec` allocation inside `view!` builder; hoist to **`DrawerViewCache`**.",
                     ),
                     location: Str::from_static("guests/desk/src/review.rs:45"),
-                    why_trail: Str::from_static("view! runs on every Prepare cycle when state changes"),
+                    why_trail: Str::from_static("`view!` runs on every *Prepare* cycle when state changes"),
                     budget_note: Str::empty(),
-                    resolution: AttentionResolution::Open,
+                    resolution: AttentionResolution::Discharged {
+                        reason: Str::from_static(
+                            "Cached inside `DrawerViewCache::review_attention_rows` via `refresh_review_view_cache()`.",
+                        ),
+                    },
                     verdict: AttentionVerdict::Unrated,
                 },
                 AttentionItem {
@@ -446,7 +466,9 @@ fn stress_patches() -> Vec<QueuedPatch> {
                     role: AttentionFrameRole::Hotspot,
                     objective_score: 40,
                     taste_score: 81,
-                    summary: Str::from_static("Icon-only action button should carry an explicit tooltip label."),
+                    summary: Str::from_static(
+                        "Icon-only action button should carry an explicit **tooltip label** (`Tooltip`).",
+                    ),
                     location: Str::from_static("guests/desk/src/review.rs:61"),
                     why_trail: Str::from_static("Improves discoverability for secondary icon controls"),
                     budget_note: Str::empty(),
@@ -454,10 +476,10 @@ fn stress_patches() -> Vec<QueuedPatch> {
                     verdict: AttentionVerdict::Unrated,
                 },
             ],
-            open_defects: 1,
+            open_defects: 0,
             open_hotspots: 0,
             addressed_count: 1,
-            discharged_count: 0,
+            discharged_count: 1,
             balloon_squeeze: false,
             taste_calibrated: false,
         },

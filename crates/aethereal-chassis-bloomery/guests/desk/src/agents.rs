@@ -383,7 +383,7 @@ impl Desk {
         };
         SidebarAgentItem {
             id: agent.id,
-            title: clamp_chip_label(agent.title.as_str(), 18),
+            title: clamp_chip_label(agent.title.as_str(), self.projects_sidebar_agent_char_budget()),
             has_meta: !meta.is_empty(),
             meta,
             dot_colour: self.agent_phase_colour(agent.phase),
@@ -448,12 +448,22 @@ impl Desk {
     }
 
     /// Tab label in the Stage Lens Strip for the popped-out `StageLens::Agent`.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "clamped positive pixel budget converted to small char count"
+    )]
     #[must_use]
     pub fn agent_stage_tab_label(&self) -> Str {
+        let max_total = ((self.stage_well_width_pixels() - 205.0).max(48.0) / 7.3).floor() as usize;
         self.stage_agent_summary().map_or_else(
             || Str::from_static("Agent"),
             |agent| {
-                let clamped = clamp_chip_label(agent.title.as_str(), 18);
+                if max_total <= 9 {
+                    return Str::from_static("Agent");
+                }
+                let budget = max_total.saturating_sub(7).clamp(4, 18);
+                let clamped = clamp_chip_label(agent.title.as_str(), budget);
                 if clamped.as_str().starts_with("Agent") {
                     clamped
                 } else {

@@ -4,12 +4,14 @@
 use crate::Desk;
 use crate::items::{ReviewAttentionRow, ReviewCostRow};
 use aethereal_actor::{Fault, Turn};
-use aethereal_bloomery_desk_ui::styles::SabiTone;
+use aethereal_bloomery_desk_ui::styles::{self, SabiTone};
 use aethereal_bloomery_stage::{
     AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict, CostEntrySummary,
-    CostProofTier, CostSummary, StageBusCommand, SteeringCadence, TrajectoryPhase,
+    CostProofTier, CostSummary, QueuedPatch, StageBusCommand, SteeringCadence, TrajectoryPhase,
 };
 use aethereal_data::{Str, text};
+use aethereal_ui::Style;
+use aethereal_ui::markdown::{Blocks, Document, Inks, Prose};
 
 impl Desk {
     #[must_use]
@@ -157,11 +159,23 @@ impl Desk {
 
     #[must_use]
     pub fn review_attention_rows(&self) -> Vec<ReviewAttentionRow> {
-        let Some(patch) = self.open_review_patch() else {
-            return Vec::new();
-        };
+        self.drawer_cache.review_attention_rows.clone()
+    }
 
-        patch.attention.items.iter().enumerate().map(|(index, item)| build_attention_row(index as u64, item)).collect()
+    #[must_use]
+    pub fn review_override_prose(&self) -> Prose {
+        let palette = styles::chrome(self.theme);
+        let base = styles::bloom_prose(self.theme).inks().clone();
+        let paragraph = Style { font_size: 11.5, colour: palette.ink_primary, ..base.paragraph.clone() };
+        Prose::new(Inks { paragraph, strong: palette.dot_working, ..base })
+    }
+
+    #[must_use]
+    pub fn review_note_prose(&self) -> Prose {
+        let palette = styles::chrome(self.theme);
+        let base = styles::bloom_prose(self.theme).inks().clone();
+        let paragraph = Style { font_size: 11.5, colour: palette.ink_secondary, ..base.paragraph.clone() };
+        Prose::new(Inks { paragraph, strong: palette.ink_primary, ..base })
     }
 
     #[must_use]
@@ -216,6 +230,7 @@ impl Desk {
         item.verdict = verdict;
         let frame_id = item.frame_id.clone();
         let fingerprint = item.fingerprint.clone();
+        self.refresh_review_view_cache();
         let command = StageBusCommand::RecordAttentionVerdict { patch_id, frame_id, fingerprint, verdict };
         self.send_stage_command(&command, turn)
     }
@@ -259,6 +274,12 @@ pub fn queue_patch_sabi_meta(cost: &CostSummary, attention: &AttentionSummary) -
     Str::empty()
 }
 
+/// Builds cached Markdown-parsed [`ReviewAttentionRow`]s for every Sabi Attention item on `patch`.
+#[must_use]
+pub fn build_attention_rows(patch: &QueuedPatch) -> Vec<ReviewAttentionRow> {
+    patch.attention.items.iter().enumerate().map(|(index, item)| build_attention_row(index as u64, item)).collect()
+}
+
 fn build_attention_row(id: u64, item: &AttentionItem) -> ReviewAttentionRow {
     let is_defect = item.role == AttentionFrameRole::Defect;
     let role_tone = if is_defect {
@@ -266,19 +287,27 @@ fn build_attention_row(id: u64, item: &AttentionItem) -> ReviewAttentionRow {
     } else {
         SabiTone::Warn
     };
-    let (resolution_label, resolution_tone, override_reason) = match &item.resolution {
-        AttentionResolution::Open => (Str::from_static("Open"), role_tone, Str::empty()),
-        AttentionResolution::Addressed => (Str::from_static("Addressed"), SabiTone::Clean, Str::empty()),
-        AttentionResolution::Discharged { reason } => {
-            (Str::from_static("Overridden"), SabiTone::Warn, text!("Agent override: {}", reason.as_str()))
-        }
+    let (resolution_label, resolution_tone, override_reason, override_markdown) = match &item.resolution {
+        AttentionResolution::Open => (Str::from_static("Open"), role_tone, Str::empty(), Str::empty()),
+        AttentionResolution::Addressed => (Str::from_static("Addressed"), SabiTone::Clean, Str::empty(), Str::empty()),
+        AttentionResolution::Discharged { reason } => (
+            Str::from_static("Overridden"),
+            SabiTone::Warn,
+            text!("Agent override: {}", reason.as_str()),
+            text!("**Agent override:** {}", reason.as_str()),
+        ),
     };
 
     let detail_trail = format_attention_detail(&item.why_trail, &item.budget_note);
+    let detail_markdown = format_attention_detail_markdown(&item.why_trail, &item.budget_note);
     let score_label = text!("obj {} · taste {}", item.objective_score, item.taste_score);
     let has_location = !item.location.is_empty();
     let has_override_reason = !override_reason.is_empty();
     let has_detail_trail = !detail_trail.is_empty();
+
+    let summary_blocks = parse_markdown_blocks(item.summary.as_str());
+    let override_blocks = parse_markdown_blocks(override_markdown.as_str());
+    let detail_blocks = parse_markdown_blocks(detail_markdown.as_str());
 
     ReviewAttentionRow {
         id,
@@ -290,14 +319,42 @@ fn build_attention_row(id: u64, item: &AttentionItem) -> ReviewAttentionRow {
         has_location,
         score_label,
         summary: item.summary.clone(),
+        summary_blocks,
         override_reason,
+        override_blocks,
         has_override_reason,
         detail_trail,
+        detail_blocks,
         has_detail_trail,
         verdict_helpful: item.verdict == AttentionVerdict::RealCatch,
         verdict_noise: item.verdict == AttentionVerdict::Noise,
         verdict_taste: item.verdict == AttentionVerdict::TasteOnly,
     }
+}
+
+fn parse_markdown_blocks(source: &str) -> Blocks {
+    let trimmed = source.trim();
+    if trimmed.is_empty() {
+        Blocks::default()
+    } else {
+        Document::new(trimmed).blocks()
+    }
+}
+
+fn format_attention_detail_markdown(why_trail: &Str, budget_note: &Str) -> Str {
+    if !why_trail.is_empty() && !budget_note.is_empty() {
+        return text!("**Why:** {} · {}", why_trail.as_str(), budget_note.as_str());
+    }
+
+    if !why_trail.is_empty() {
+        return text!("**Why:** {}", why_trail.as_str());
+    }
+
+    if !budget_note.is_empty() {
+        return budget_note.clone();
+    }
+
+    Str::empty()
 }
 
 fn format_attention_detail(why_trail: &Str, budget_note: &Str) -> Str {

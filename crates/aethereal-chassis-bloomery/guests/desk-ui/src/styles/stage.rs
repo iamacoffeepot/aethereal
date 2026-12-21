@@ -177,24 +177,27 @@ aethereal_ui::style! {
     pub review_header(theme: WorkbenchTheme) {
         width: Length::Share(1.0),
         padding: pad(16.0, 16.0, 11.0, 11.0),
-        gap: gap(8.0, 0.0),
+        gap: gap(10.0, 8.0),
         background: chrome(theme).header_bg,
         align_items: Alignment::Center,
+        wrap: true,
         shrink: 0.0,
     }
     /// Two-line title and branch stack on the left of `review_header`.
     pub review_header_stack {
         grow: 1.0,
         shrink: 1.0,
-        basis: Length::Pixels(0.0),
-        min_width: Length::Pixels(0.0),
+        basis: Length::Pixels(240.0),
+        min_width: Length::Pixels(220.0),
         gap: gap(0.0, 3.0),
         align_items: Alignment::Start,
     }
     /// Top row inside `review_header_stack` holding status dot, title, and merge badge.
     pub review_header_title_row {
-        gap: gap(8.0, 0.0),
+        width: Length::Share(1.0),
+        gap: gap(8.0, 4.0),
         align_items: Alignment::Center,
+        wrap: true,
     }
     /// Patch title inside `review_header`.
     pub review_title(theme: WorkbenchTheme) {
@@ -236,9 +239,10 @@ aethereal_ui::style! {
     pub review_diff_header(theme: WorkbenchTheme) {
         width: Length::Share(1.0),
         padding: pad(12.0, 12.0, 7.0, 7.0),
-        gap: gap(8.0, 0.0),
+        gap: gap(8.0, 4.0),
         background: chrome(theme).drawer_bg,
         align_items: Alignment::Center,
+        wrap: true,
         shrink: 0.0,
     }
     /// Scrollable vertical list of monospace unified diff lines.
@@ -300,13 +304,14 @@ aethereal_ui::style! {
         align_items: Alignment::Center,
         shrink: 0.0,
     }
-    /// Disabled verification strip (`Cost · Attention`) directly below the Full-Stage Review header.
+    /// Verification strip (`Cost · Attention`) directly below the Full-Stage Review header.
     pub review_sabi_bar(theme: WorkbenchTheme) {
         width: Length::Share(1.0),
         padding: pad(16.0, 16.0, 7.0, 7.0),
-        gap: gap(10.0, 0.0),
+        gap: gap(8.0, 6.0),
         background: chrome(theme).drawer_bg,
         align_items: Alignment::Center,
+        wrap: true,
         shrink: 0.0,
     }
     /// Muted title label (`Cost · Attention`) inside the disabled verification strip.
