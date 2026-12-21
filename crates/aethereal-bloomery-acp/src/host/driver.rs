@@ -8,12 +8,13 @@ use crate::mail::{
     SetSessionConfig, SetThoughtLevel, StopSession, ThoughtLevel, Unscoped, Unspawned, Untracked,
 };
 use crate::root::{
-    AcpSessions, Appending, Bearer, Booting, Following, Page, Paging, Port, Subscriber, Waiting, Worker, WorkerIdle,
+    AcpSessions, Appending, Bearer, Booting, Following, IdleCheck, Page, Paging, Port, Subscriber, Waiting, Worker,
+    WorkerIdle,
 };
 use crate::stream::{AcpStreamEvent, StreamEvent, SubscribeStream, UnsubscribeStream};
 use crate::tracker::{Folded, Tracker};
 use crate::{AcpSessionsSettings, IdleHibernation};
-use aethereal_actor::{ActorRef, Answered, Beginning, Ended, Fault, Level, Reply, Spawn, Tick, Turn, path};
+use aethereal_actor::{ActorRef, Answered, Beginning, Ended, Fault, Level, Reply, Sleep, Slept, Spawn, Turn, path};
 use aethereal_bloomery_journal::{
     Advanced, Appended, Batch, Cause, EntriesRead, Entry, GetHead, HeadIs, Journal, Landed, Lane, Listen, ReadEntries,
     Seq,
@@ -23,6 +24,7 @@ use aethereal_bloomery_program::unpack;
 use aethereal_data::{FixedStr, text, to_bytes};
 use aethereal_tools::ToolScope;
 use core::mem;
+use core::time::Duration;
 use std::collections::BTreeMap;
 
 /// The most entries the root asks for in one read of the log.
@@ -33,9 +35,6 @@ impl AcpSessions {
     pub(crate) fn handle_begin(settings: AcpSessionsSettings, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         turn.to(path::<Journal>(())).send(&Listen)?;
         turn.to(path::<Journal>(())).ask(&GetHead, &Booting)?;
-        if matches!(settings.idle_hibernation, IdleHibernation::AfterSeconds(seconds) if seconds > 0) {
-            turn.subscribe::<Tick>();
-        }
 
         Ok(Self {
             settings,
@@ -273,19 +272,16 @@ impl AcpSessions {
             }
             Folded::Prompted { session, trigger, prompted } => {
                 let worker = self.worker(&session, turn)?;
-                if let Some(record) = self.workers.values_mut().find(|w| w.session == session) {
-                    record.idle = WorkerIdle::Active;
-                }
+                self.mark_worker_active(&session, turn);
                 turn.to(worker).send(&RunPrompt { trigger, prompted })?;
                 Ok(())
             }
             Folded::TurnCompleted { session } => {
-                if let Some(record) = self.workers.values_mut().find(|w| w.session == session) {
-                    record.idle = WorkerIdle::IdleSince(turn.now());
-                }
+                self.schedule_idle_hibernation(&session, turn)?;
                 Ok(())
             }
             Folded::Cancelled { session } => {
+                self.mark_worker_active(&session, turn);
                 let found = self.workers.iter_mut().find(|(_, worker)| worker.session == session);
                 if let Some((_, worker)) = found {
                     worker.bearer = Bearer::None;
@@ -329,8 +325,39 @@ impl AcpSessions {
         )
     }
 
+    /// Clears any scheduled idle-hibernation timer for `session` and marks its worker active.
+    fn mark_worker_active(&mut self, session: &SessionId, turn: &mut Turn<'_, Self>) {
+        let Some(worker) = self.workers.values_mut().find(|worker| worker.session == *session) else {
+            return;
+        };
+        if let WorkerIdle::Scheduled { sleep, .. } = mem::replace(&mut worker.idle, WorkerIdle::Active) {
+            turn.cancel(sleep);
+        }
+    }
+
+    /// Marks `session`'s worker idle and schedules a [`Sleep`] timer when `IdleHibernation::AfterSeconds` is active.
+    fn schedule_idle_hibernation(&mut self, session: &SessionId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(worker) = self.workers.values_mut().find(|worker| worker.session == *session) else {
+            return Ok(());
+        };
+        if let WorkerIdle::Scheduled { sleep, .. } = mem::replace(&mut worker.idle, WorkerIdle::Active) {
+            turn.cancel(sleep);
+        }
+        let now = turn.now();
+        worker.idle = match self.settings.idle_hibernation {
+            IdleHibernation::AfterSeconds(seconds) if seconds > 0 => {
+                let until = now + Duration::from_secs(seconds);
+                let sleep = turn.run(&Sleep { until }, &IdleCheck { session: session.clone(), idle_since: now })?;
+                WorkerIdle::Scheduled { since: now, sleep }
+            }
+            IdleHibernation::Disabled | IdleHibernation::AfterSeconds(_) => WorkerIdle::Idle { since: now },
+        };
+        Ok(())
+    }
+
     /// Hibernates an idle session's ACP subprocess without cancelling the durable journal session.
     pub fn handle_hibernate_session(&mut self, session: &SessionId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.mark_worker_active(session, turn);
         let Some(worker) = self.workers.values_mut().find(|worker| worker.session == *session) else {
             return Ok(());
         };
@@ -341,26 +368,20 @@ impl AcpSessions {
         self.handle_stream(&event, turn)
     }
 
-    /// Hibernates any ACP session worker that has remained idle past `idle_hibernation`.
-    pub fn handle_tick(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let IdleHibernation::AfterSeconds(seconds) = self.settings.idle_hibernation else {
-            return Ok(());
-        };
-        if seconds == 0 {
+    /// Hibernates `session`'s worker if it has remained continuously idle since `idle_since`.
+    pub fn handle_idle_hibernation_elapsed(
+        &mut self,
+        (answered, IdleCheck { session, idle_since }): (Answered<Slept>, IdleCheck),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if !matches!(answered, Answered::Yes(_)) {
             return Ok(());
         }
-        let now = turn.now();
-        let expired: Vec<SessionId> = self
-            .workers
-            .values()
-            .filter_map(|worker| match worker.idle {
-                WorkerIdle::IdleSince(since) if now.saturating_duration_since(since).as_secs() >= seconds => {
-                    Some(worker.session.clone())
-                }
-                WorkerIdle::Active | WorkerIdle::IdleSince(_) => None,
-            })
-            .collect();
-        for session in expired {
+        let should_hibernate = self.workers.values().any(|worker| {
+            worker.session == session
+                && matches!(worker.idle, WorkerIdle::Scheduled { since, .. } if since == idle_since)
+        });
+        if should_hibernate {
             self.handle_hibernate_session(&session, turn)?;
         }
         Ok(())

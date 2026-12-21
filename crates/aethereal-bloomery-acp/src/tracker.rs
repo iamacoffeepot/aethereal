@@ -347,7 +347,10 @@ mod tests {
         assert_eq!(tracker.fold(&entry(4, &prompt("peer"), Cause::Seed)), taken);
         assert_eq!(tracker.fold(&entry(5, &prompt("peer"), Cause::Seed)), Folded::Nothing);
         assert_eq!(tracker.running().collect::<Vec<_>>(), [(&session("peer"), Seq::new(4))]);
-        assert_eq!(tracker.fold(&entry(6, &completed("peer"), Cause::Entry(Seq::new(4)))), Folded::Nothing);
+        assert_eq!(
+            tracker.fold(&entry(6, &completed("peer"), Cause::Entry(Seq::new(4)))),
+            Folded::TurnCompleted { session: session("peer") }
+        );
         assert_eq!(tracker.running().count(), 0);
     }
 

@@ -16,7 +16,7 @@ use crate::mail::{
 use crate::stream::{AcpStreamEvent, AcpStreamEvents, SubscribeStream, UnsubscribeStream};
 use crate::tracker::Tracker;
 use crate::{AcpSessionsSettings, Token};
-use aethereal_actor::{ActorRef, Held, ProtocolRef, Reply, Time, Top, actor};
+use aethereal_actor::{ActorRef, Held, JobId, ProtocolRef, Reply, Time, Top, actor};
 use aethereal_bloomery_journal::{Advanced, Lane, Seq};
 use aethereal_bloomery_llm::SessionId;
 use aethereal_data::{Bound, Plain, Str};
@@ -28,7 +28,7 @@ use std::collections::BTreeMap;
 use {
     crate::AcpSession,
     aethereal_acp::Acp,
-    aethereal_actor::{Answered, Beginning, Ended, Fault, Tick, Turn},
+    aethereal_actor::{Answered, Beginning, Ended, Fault, Slept, Turn},
     aethereal_bloomery_journal::{Appended, EntriesRead, HeadIs, Journal},
     aethereal_http::stack::{FromStack, Inbound, Inward, Outbound, Outward},
     aethereal_mcp::Mcp,
@@ -87,17 +87,31 @@ pub enum Bearer {
     Held(Token),
 }
 
-/// A session's worker, beneath the root: the scope its tools are offered in, which a request bearing its bearer is let
-/// in as. Erased without `host`, where no worker is spawned, as the root's state is.
+/// Continuation for an idle-hibernation [`Sleep`](aethereal_actor::Sleep) timer on one session.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.idle_check")]
+pub struct IdleCheck {
+    pub session: SessionId,
+    pub idle_since: Time,
+}
+
 /// Idle hibernation tracking for one live ACP session worker.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Bound)]
 #[kind(name = "bloomery.acp.worker_idle")]
 pub enum WorkerIdle {
     #[default]
     Active,
-    IdleSince(Time),
+    Idle {
+        since: Time,
+    },
+    Scheduled {
+        since: Time,
+        sleep: JobId,
+    },
 }
 
+/// A session's worker, beneath the root: the scope its tools are offered in, which a request bearing its bearer is let
+/// in as. Erased without `host`, where no worker is spawned, as the root's state is.
 #[aethereal_data::kind(erase(without = "host"))]
 #[derive(Debug, Clone, PartialEq, Eq, Bound)]
 pub struct Worker {
@@ -229,10 +243,14 @@ impl AcpSessions {
         self.handle_hibernate_session(&hibernate.session, turn)
     }
 
-    /// Sweeps idle ACP session workers when `IdleHibernation::AfterSeconds` is configured.
-    #[on]
-    fn tick(&mut self, _: Tick, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.handle_tick(turn)
+    /// Fires when an idle-hibernation [`Sleep`](aethereal_actor::Sleep) elapses for one session.
+    #[answer]
+    fn idle_hibernation_elapsed(
+        &mut self,
+        check: (Answered<Slept>, IdleCheck),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.handle_idle_hibernation_elapsed(check, turn)
     }
 
     /// What a session's agent said, from its worker: told to each of the session's subscribers.
