@@ -66,6 +66,11 @@ impl Scope {
         Self { names: params.to_vec() }
     }
 
+    /// Whether no local bindings are in scope.
+    pub const fn is_empty(&self) -> bool {
+        self.names.is_empty()
+    }
+
     /// Whether `name` is in it.
     pub fn holds(&self, name: &Ident) -> bool {
         self.names.contains(name)

@@ -50,6 +50,9 @@ pub(super) struct Instance {
     /// place in the batch: kept for the call that runs the batch to answer its guest from, and its room kept for the
     /// next batch (ADR-0058).
     pub(super) sent_as: Vec<SenderType>,
+    /// Formatted Wasmtime trap detail recorded when a guest call traps so the host can log it before dropping the
+    /// instance.
+    pub last_trap: Option<String>,
 }
 
 /// The pins an instance's actors hold on blobs, by blob: how many references to each the instance holds, and one pin
@@ -235,6 +238,7 @@ impl Instance {
             actors: Vec::new(),
             holdings: Holdings::default(),
             sent_as: Vec::new(),
+            last_trap: None,
         }
     }
 }
@@ -255,12 +259,12 @@ impl Instance {
         answering: &mut Answering<'_>,
     ) -> Result<(u32, OutHead), Broke> {
         let len = self.write_inbox(handed);
-        let Self { store, memory, begin, out, .. } = self;
+        let Self { store, memory, begin, out, last_trap, .. } = self;
         let handle = lending((&mut *store, *memory), answering, |store| {
             begin.call(store, (of, me.id.bits(), me.seat.number(), len))
         });
-        let handle = handle.map_err(|_| Broke::Trapped)?;
-        let out = out.call(&mut *store, ()).map_err(|_| Broke::Trapped)?;
+        let handle = record_trap(handle, last_trap)?;
+        let out = record_trap(out.call(&mut *store, ()), last_trap)?;
         let wrote = self.out_head(out).and_then(one_turn)?;
 
         Ok((handle, wrote))
@@ -274,7 +278,7 @@ impl Instance {
     /// Why the call broke: [`Broke::Garbled`] too when it wrote nothing, as it held no such actor or its state did
     /// not encode.
     pub(super) fn take_out(&mut self, handle: u32) -> Result<Lives, Broke> {
-        let out = self.take_out.call(&mut self.store, handle).map_err(|_| Broke::Trapped)?;
+        let out = record_trap(self.take_out.call(&mut self.store, handle), &mut self.last_trap)?;
         let state = self.written(out)?;
         let is_written = !state.is_empty();
         if !is_written {
@@ -303,7 +307,7 @@ impl Instance {
     pub(super) fn take_in(&mut self, of: u32, me: Seated, state: &[u8], carried: &[Bytes]) -> Result<u32, Broke> {
         let len = self.write_inbox(state);
         let handle = self.take_in.call(&mut self.store, (of, me.id.bits(), me.seat.number(), len));
-        let handle = handle.map_err(|_| Broke::Trapped)?;
+        let handle = record_trap(handle, &mut self.last_trap)?;
         self.holders(&[me])?;
         let pins = self.pins()?;
         let is_honest = self.holdings.change(pins, carried);
@@ -325,7 +329,7 @@ impl Instance {
     ///
     /// Why the call broke: [`Broke::Garbled`] too when it answered neither, as it holds no such actor.
     pub(super) fn upgrade(&mut self, handle: u32) -> Result<Upgrade, Broke> {
-        let answer = self.upgrade.call(&mut self.store, handle).map_err(|_| Broke::Trapped)?;
+        let answer = record_trap(self.upgrade.call(&mut self.store, handle), &mut self.last_trap)?;
 
         match answer {
             0 => Ok(Upgrade::Later),
@@ -353,7 +357,7 @@ impl Instance {
         let handed: Vec<u8> = count(schema.len()).to_le_bytes().iter().chain(schema).chain(state).copied().collect();
         let len = self.write_inbox(&handed);
         let out = self.take_over.call(&mut self.store, (of, me.id.bits(), me.seat.number(), len));
-        let out = out.map_err(|_| Broke::Trapped)?;
+        let out = record_trap(out, &mut self.last_trap)?;
         let taken = from_bytes::<TakenOver>(self.written(out)?, &mut Budget::new(read_limit));
         let taken = taken.map_err(|_| Broke::Garbled)?;
         self.holders(&[me])?;
@@ -399,7 +403,7 @@ impl Instance {
         *store.data_mut() = Lending::Moving { checking: NonNull::from(checking).cast(), memory: *memory };
         let out = reread.call(&mut *store, (handle, len));
         *store.data_mut() = Lending::Between;
-        let out = out.map_err(|_| Broke::Trapped)?;
+        let out = record_trap(out, &mut self.last_trap)?;
         let reread = from_bytes::<Reread>(self.written(out)?, &mut Budget::new(read_limit));
         let reread = reread.map_err(|_| Broke::Garbled)?;
         self.holders(&[me])?;
@@ -424,10 +428,11 @@ impl Instance {
     ///
     /// Why the call broke.
     pub(super) fn end(&mut self, handle: u32, why: Why, answering: &mut Answering<'_>) -> Result<OutHead, Broke> {
-        let Self { store, memory, end, .. } = self;
+        let Self { store, memory, end, last_trap, .. } = self;
         let out = lending((store, *memory), answering, |store| end.call(store, (handle, records::why_code(why))));
+        let out = record_trap(out, last_trap)?;
 
-        self.out_head(out.map_err(|_| Broke::Trapped)?).and_then(one_turn)
+        self.out_head(out).and_then(one_turn)
     }
 
     /// Drops the actor the guest keeps under `handle`, with no closing turn, which drops its state and its references,
@@ -690,10 +695,11 @@ impl Instance {
 pub(super) fn stoppable<R>(
     store: &mut Store<Lending>,
     cancels: Option<&dyn Cancels>,
+    last_trap: &mut Option<String>,
     call: impl FnOnce(&mut Store<Lending>) -> wasmtime::Result<R>,
 ) -> Result<R, Broke> {
     let Some(cancels) = cancels else {
-        return call(store).map_err(|_| Broke::Trapped);
+        return record_trap(call(store), last_trap);
     };
     let canceller = EpochCanceller::new(store.engine());
     // A fresh canceller has not cancelled, so the store is armed; the turn's stop, asked already or asked later, is
@@ -707,15 +713,38 @@ pub(super) fn stoppable<R>(
     let called = call(store);
     ride_epochs(store);
 
-    called.map_err(|error| broke_by(&error))
+    called.map_err(|error| broke_by(&error, last_trap))
+}
+
+/// Records the formatted Wasmtime trap message into `last_trap` and maps `Err` to [`Broke::Trapped`].
+fn record_trap<R>(result: wasmtime::Result<R>, last_trap: &mut Option<String>) -> Result<R, Broke> {
+    result.map_err(|error| {
+        *last_trap = Some(format_trap(&error));
+        Broke::Trapped
+    })
 }
 
 /// Why a call that returned `error` broke: stopped, when its canceller unwound it, and trapped otherwise.
-fn broke_by(error: &wasmtime::Error) -> Broke {
+fn broke_by(error: &wasmtime::Error, last_trap: &mut Option<String>) -> Broke {
     let is_stopped = error.downcast_ref::<Cancelled>().is_some();
     if is_stopped {
         return Broke::Cancelled;
     }
+    *last_trap = Some(format_trap(error));
 
     Broke::Trapped
+}
+
+/// Formats a concise Wasmtime trap message (root cause + top backtrace frames) bounded for actor logs.
+fn format_trap(error: &wasmtime::Error) -> String {
+    const MAX_TRAP_BYTES: usize = 1024;
+    let raw = format!("guest wasm trap: {error:?}");
+    if raw.len() <= MAX_TRAP_BYTES {
+        return raw;
+    }
+    let mut end = MAX_TRAP_BYTES.saturating_sub(3);
+    while end > 0 && !raw.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...", &raw[..end])
 }

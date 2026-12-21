@@ -370,6 +370,14 @@ fn a_trap_ends_every_actor_in_its_instance() {
         engine.log(actor).any(is_trap)
     };
     assert!(trapped(mirror), "the mirror's turn trapped");
+    let logged_trap = engine.log(mirror).any(|entry| {
+        matches!(
+            entry,
+            aethereal_actor::Entry::Line { level: Level::Error, text }
+                if text.contains("guest wasm trap:")
+        )
+    });
+    assert!(logged_trap, "the trapped actor logs Wasmtime's trap cause at Error level");
     assert!(trapped(echo), "the echo, in the same instance, ended with it");
     assert!(!engine.table().is_live(echo.id));
 }

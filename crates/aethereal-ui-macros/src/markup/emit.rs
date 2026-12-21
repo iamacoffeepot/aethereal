@@ -126,12 +126,18 @@ impl Owner<'_> {
     }
 }
 
+/// Minimum descendant element count for outlining a screen subtree into its own `#[inline(never)]` chunk method so
+/// unoptimized debug and Sabi builds keep every view stack frame well under the 1 MiB WebAssembly shadow stack.
+const OUTLINE_MIN_ELEMENTS: usize = 6;
+
 /// Writes out markup as `owner`'s, keeping each node it names as it writes it.
 pub struct Emitter<'markup> {
     owner: Owner<'markup>,
     /// Each named node written, in markup order: filled as the expansion is written, which reads the emitter shared
     /// through its many `&self` steps, so a cell rather than a value threaded through every one of them.
     named: RefCell<Vec<Named>>,
+    /// Outlined `#[inline(never)]` helper methods emitted for large static screen subtrees.
+    chunks: RefCell<Vec<(Ident, TokenStream)>>,
 }
 
 /// A node the markup names: its name, the segments from the root to it, and the locals of the keys of the items it
@@ -186,12 +192,12 @@ impl Place {
 impl<'markup> Emitter<'markup> {
     /// Writes out markup as `owner`'s.
     pub const fn new(owner: Owner<'markup>) -> Self {
-        Self { owner, named: RefCell::new(Vec::new()) }
+        Self { owner, named: RefCell::new(Vec::new()), chunks: RefCell::new(Vec::new()) }
     }
 
-    /// The nodes the markup it wrote names, each once, in markup order.
-    pub fn into_named(self) -> Vec<Named> {
-        self.named.into_inner()
+    /// The named nodes and outlined `#[inline(never)]` subtree chunks emitted for a screen view.
+    pub fn into_parts(self) -> (Vec<Named>, Vec<(Ident, TokenStream)>) {
+        (self.named.into_inner(), self.chunks.into_inner())
     }
 
     /// The node of a screen's root, at `Segment::Place(0)`.
@@ -233,6 +239,31 @@ impl<'markup> Emitter<'markup> {
         }
     }
 
+    /// Whether `element` at `place` can be outlined into a standalone `#[inline(never)]` chunk method on the screen.
+    fn should_outline(
+        &self,
+        element: &Element,
+        place: &Place,
+        scope: &Scope,
+        styling: &Styling,
+        appended: &Appended,
+    ) -> bool {
+        if !matches!(self.owner, Owner::Screen { .. }) {
+            return false;
+        }
+        if !scope.is_empty() || !place.keys.is_empty() || place.path.len() <= 1 {
+            return false;
+        }
+        if !matches!(styling, Styling::Own) || !matches!(appended, Appended::Nothing) {
+            return false;
+        }
+        if matches!(element.kind, Kind::Part(Embed { optional: Some(_), .. })) {
+            return false;
+        }
+
+        subtree_elements(element) >= OUTLINE_MIN_ELEMENTS
+    }
+
     /// The node of `element` at `place`, read in `scope`, kept by its name when the markup names it.
     fn node(
         &self,
@@ -247,13 +278,20 @@ impl<'markup> Emitter<'markup> {
             Kind::Part(embed) => self.embed(element, embed, place, scope),
             Kind::Widget(path) => self.widget(element, path, place, scope, styling, appended),
         };
-        if let Naming::Named(name) = &element.naming {
+        let body = if let Naming::Named(name) = &element.naming {
             self.name(name, place);
             let label = name.to_string();
             quote!((#built).with_name(#label))
         } else {
             built
+        };
+        if !self.should_outline(element, place, scope, styling, appended) {
+            return body;
         }
+        let mut chunks = self.chunks.borrow_mut();
+        let chunk = format_ident!("__aethereal_view_chunk_{}", chunks.len(), span = spans::hidden());
+        chunks.push((chunk.clone(), body));
+        quote!(self.#chunk())
     }
 
     /// Keeps the node named `name` at `place`, once: a windowed list writes its template twice, at the one place.
@@ -938,4 +976,9 @@ pub fn variant(method: &Ident) -> Ident {
 /// Where a path is written, by its last segment, the widget's or style's own name.
 fn span_of(path: &Path) -> proc_macro2::Span {
     path.segments.last().map_or_else(proc_macro2::Span::call_site, |last| last.ident.span())
+}
+
+/// Total number of markup elements rooted at `element` (inclusive).
+fn subtree_elements(element: &Element) -> usize {
+    1 + element.children.iter().map(subtree_elements).sum::<usize>()
 }

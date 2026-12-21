@@ -8,8 +8,8 @@ use super::{NO_HANDLE, Running, absent};
 
 use aethereal_actor::records::{Kept, OutHead, StoodRecord, TurnEnds};
 use aethereal_actor::{
-    BlobId, Broke, Broken, Bytes, Check, Declared, Fault, HolderSet, Holds, Instances, Item, Keeping, Moving, NoDefers,
-    Preparing, Reads, Runs, Seated, Staged, StoodUp, Turning, Unstaged, Upgrade,
+    BlobId, Broke, Broken, Bytes, Check, Declared, Fault, HolderSet, Holds, Instances, Item, Keeping, Level, Moving,
+    NoDefers, Preparing, Reads, Runs, Seated, Staged, StoodUp, Turning, Unstaged, Upgrade,
 };
 use aethereal_data::to_bytes;
 use std::iter;
@@ -206,8 +206,8 @@ impl Runs for Guest {
         let (running, given, spawner) = (&self.running, &mut self.given, &mut NoDefers);
         let mut answering =
             Answering::of(lent, &mut *instances, running, given, lending_with, spawner, self.me).cancelled_by(cancels);
-        let Instance { store, memory, turns, .. } = &mut *held;
-        let called = stoppable(store, cancels, |store| {
+        let Instance { store, memory, turns, last_trap, .. } = &mut *held;
+        let called = stoppable(store, cancels, last_trap, |store| {
             lending((store, *memory), &mut answering, |store| turns.call(store, (handle, items, len, sent)))
         });
         let wrote = called.and_then(|out| held.out_head(out));
@@ -258,6 +258,9 @@ impl Runs for Guest {
                 self.given.give_back(|seat| hosted.give_back(seat));
                 // What the broken call left in the instance's memory cannot be trusted, so nothing runs in it again.
                 if let Some(held) = instances.get::<Instance>(self.running.code.key) {
+                    if let Some(detail) = held.last_trap.take() {
+                        hosted.log(self.me, Level::Error, &detail);
+                    }
                     hosted.broken(broke, held.actors.iter().copied());
                 }
                 instances.drop_instance::<Instance>(self.running.code.key);
@@ -300,6 +303,9 @@ impl Runs for Guest {
             Err(broke) => {
                 // A call that broke taking the actor in ends every actor in the instance, as a closing turn that
                 // broke does.
+                if let Some(detail) = held.last_trap.take() {
+                    hosted.log(self.me, Level::Error, &detail);
+                }
                 hosted.broken(broke, held.actors.iter().copied());
                 instances.drop_instance::<Instance>(key);
                 return Err(broke.fault());
@@ -332,6 +338,9 @@ impl Runs for Guest {
             Err(broke) => {
                 // A closing turn that broke ends every other actor in the instance, as a turn that broke does
                 // (ADR-0015).
+                if let Some(detail) = held.last_trap.take() {
+                    hosted.log(self.me, Level::Error, &detail);
+                }
                 hosted.broken(broke, held.actors.iter().copied());
                 instances.drop_instance::<Instance>(key);
                 return Err(broke.fault());

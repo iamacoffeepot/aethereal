@@ -55,7 +55,36 @@ pub(super) fn view(view: &View, variants: &[Variant]) -> TokenStream {
     let closures = check::closures(variants);
     let emitter = Emitter::new(Owner::Screen { events: &events, field, closures: &closures });
     let tree = emitter.root(root);
-    let nodes = nodes(screen, &emitter.into_named());
+    let (named, chunks) = emitter.into_parts();
+    let nodes = nodes(screen, &named);
+    let view_body = if chunks.is_empty() {
+        quote!(::aethereal_ui::Tree::new(#tree))
+    } else {
+        let chunk_sigs = chunks.iter().map(|(name, _)| quote!(fn #name(&self) -> ::aethereal_ui::Node;));
+        let chunk_impls = chunks.iter().map(|(name, body)| {
+            quote! {
+                #[inline(never)]
+                #[allow(
+                    clippy::clone_on_copy,
+                    clippy::redundant_clone,
+                    clippy::vec_init_then_push,
+                    clippy::too_many_lines
+                )]
+                fn #name(&self) -> ::aethereal_ui::Node {
+                    #body
+                }
+            }
+        });
+        quote! {
+            trait __AetherealViewChunks {
+                #(#chunk_sigs)*
+            }
+            impl __AetherealViewChunks for #screen {
+                #(#chunk_impls)*
+            }
+            ::aethereal_ui::Tree::new(#tree)
+        }
+    };
     let documented = format!(
         "The events of `{screen}`'s markup, one for each method they call, each part it places, and each closure they \
          run."
@@ -72,9 +101,14 @@ pub(super) fn view(view: &View, variants: &[Variant]) -> TokenStream {
         impl ::aethereal_ui::View for #screen {
             type Event = #events;
 
-            #[allow(clippy::clone_on_copy, clippy::redundant_clone, clippy::vec_init_then_push)]
+            #[allow(
+                clippy::clone_on_copy,
+                clippy::redundant_clone,
+                clippy::vec_init_then_push,
+                clippy::items_after_statements
+            )]
             fn view(&self) -> ::aethereal_ui::Tree {
-                ::aethereal_ui::Tree::new(#tree)
+                #view_body
             }
 
             fn on(
