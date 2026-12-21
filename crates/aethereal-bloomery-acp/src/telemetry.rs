@@ -2,6 +2,7 @@
 //! time-to-first-event/thought/message, chunk counts and byte totals, observed ACP-level tool calls (including
 //! agent-internal calls that never enter Bloomery's `Program` log), model/mode, and agent-reported token usage.
 
+use crate::mail::ThoughtLevel;
 use aethereal_acp::protocol::AcpUsage;
 #[cfg(feature = "host")]
 use aethereal_actor::Time;
@@ -33,6 +34,15 @@ pub struct ObservedToolCall {
 /// Appended atomically beside `TurnCompleted` (caused by the same `UserPrompted` entry) so journal analysis can
 /// separate setup latency, TTFT, thinking vs. prose volume, non-Bloomery tool calls, and token usage without altering
 /// `TurnCompleted`'s provider-parity schema.
+/// Whether an explicit [`ThoughtLevel`] was configured for a turn or left at the provider's default.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.configured_thought_level")]
+pub enum ConfiguredThoughtLevel {
+    #[default]
+    ProviderDefault,
+    Explicit(ThoughtLevel),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.acp.turn_telemetry")]
 pub struct AcpTurnTelemetry {
@@ -44,6 +54,8 @@ pub struct AcpTurnTelemetry {
     pub model: Option<Str>,
     /// Mode reported by the agent when opening/loading its session or via `current_mode_update`, when reported.
     pub mode: Option<Str>,
+    /// Explicit thought level configured on the session for this turn, or [`ConfiguredThoughtLevel::ProviderDefault`].
+    pub thought_level: ConfiguredThoughtLevel,
     /// Milliseconds spent preparing the turn (manifests, bearer, MCP offer, agent launch/init/session, attachment
     /// reads) before `session/prompt` was sent.
     pub setup_millis: u64,
@@ -72,6 +84,16 @@ pub struct AcpTurnTelemetry {
     pub observed_tools: Vec<ObservedToolCall>,
     /// Agent-reported token usage from `session/prompt`'s result, when reported.
     pub usage: Option<AcpUsage>,
+}
+
+/// Execution target metadata stamped onto [`AcpTurnTelemetry`] when a turn completes.
+#[cfg(feature = "host")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnTarget {
+    pub agent: Str,
+    pub model: Option<Str>,
+    pub mode: Option<Str>,
+    pub thought_level: ConfiguredThoughtLevel,
 }
 
 /// Live per-turn accumulator kept inside `AcpSession`'s `Turning::Running` state until `session/prompt` returns.
@@ -217,17 +239,16 @@ impl TurnTrace {
     pub fn finish(
         self,
         session: SessionId,
-        agent: Str,
-        model: Option<Str>,
-        mode: Option<Str>,
+        target: TurnTarget,
         now: Time,
         usage: Option<AcpUsage>,
     ) -> AcpTurnTelemetry {
         AcpTurnTelemetry {
             session,
-            agent,
-            model,
-            mode,
+            agent: target.agent,
+            model: target.model,
+            mode: target.mode,
+            thought_level: target.thought_level,
             setup_millis: self.setup_millis,
             prompt_millis: elapsed_millis(now, self.sent_at),
             first_event_millis: self.first_event_millis,

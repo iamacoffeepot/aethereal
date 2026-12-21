@@ -8,8 +8,8 @@ mod events;
 mod settings;
 
 pub use acp::{
-    Acp, AcpStartError, AttachTransport, LaunchOutcome, Launched, OpenConnection, Opened, ProbeAgent, ProbeResult,
-    Probing,
+    Acp, AcpStartError, AttachTransport, LaunchOutcome, Launched, ListProfiles, OpenConnection, Opened, ProbeAgent,
+    ProbeResult, Probing, ProfileList,
 };
 pub use connection::{
     AcpConnection, AnswerPermission, Authenticate, Cancel, Close, ConnectionConfig, Initialize, Launch, LoadSession,

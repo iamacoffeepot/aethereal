@@ -6,6 +6,7 @@ use super::{AcpSession, Attachment, Fetching, Link, Linking, Turning};
 use crate::Verdict;
 use crate::mail::RunPrompt;
 use crate::stream::{AcpStreamEvent, StreamEvent};
+use crate::telemetry::TurnTarget;
 use crate::telemetry::{TurnTrace, elapsed_millis};
 use aethereal_acp::protocol::{
     AcpStopReason, CancelParams, PermissionRequest, PromptContent, PromptParams, Prompted, SessionUpdate,
@@ -249,14 +250,13 @@ impl AcpSession {
             Link::Ready { model, mode, .. } => (model.clone(), mode.clone()),
             _ => (None, None),
         };
-        let telemetry = trace.finish(
-            self.opened.session.clone(),
-            Str::copy_str(self.agent.agent.as_str()),
+        let target = TurnTarget {
+            agent: Str::copy_str(self.agent.agent.as_str()),
             model,
             mode,
-            turn.now(),
-            outcome.usage,
-        );
+            thought_level: self.desired_thought_level,
+        };
+        let telemetry = trace.finish(self.opened.session.clone(), target, turn.now(), outcome.usage);
         self.turning = Turning::Finishing { trigger, stop: outcome.stop_reason, chunks, telemetry };
 
         self.finish(turn)

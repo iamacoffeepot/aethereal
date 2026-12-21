@@ -3,17 +3,18 @@
 //! for what the root takes, is `crate::root`'s; each handler there calls its `handle_` here.
 
 use super::worker::{AcpSession, WorkerConfig};
-use crate::AcpSessionsSettings;
 use crate::mail::{
-    McpListening, Prewarm, Register, Registered, RunEnded, RunPrompt, SetSessionThoughtLevel, SetThoughtLevel,
-    StopSession, Unscoped, Unspawned, Untracked,
+    ApplySessionConfig, McpListening, Prewarm, Register, Registered, RunEnded, RunPrompt, SessionConfig,
+    SetSessionConfig, SetThoughtLevel, StopSession, ThoughtLevel, Unscoped, Unspawned, Untracked,
 };
 use crate::root::{
-    AcpSessions, Appending, Bearer, Booting, Following, Page, Paging, Port, Subscriber, Waiting, Worker,
+    AcpSessions, Appending, Bearer, Booting, Following, IdleCheck, Page, Paging, Port, Subscriber, Waiting, Worker,
+    WorkerIdle,
 };
-use crate::stream::{AcpStreamEvent, SubscribeStream};
+use crate::stream::{AcpStreamEvent, StreamEvent, SubscribeStream, UnsubscribeStream};
 use crate::tracker::{Folded, Tracker};
-use aethereal_actor::{ActorRef, Answered, Beginning, Ended, Fault, Level, Reply, Spawn, Turn, path};
+use crate::{AcpSessionsSettings, IdleHibernation};
+use aethereal_actor::{ActorRef, Answered, Beginning, Ended, Fault, Level, Reply, Sleep, Slept, Spawn, Turn, path};
 use aethereal_bloomery_journal::{
     Advanced, Appended, Batch, Cause, EntriesRead, Entry, GetHead, HeadIs, Journal, Landed, Lane, Listen, ReadEntries,
     Seq,
@@ -23,6 +24,7 @@ use aethereal_bloomery_program::unpack;
 use aethereal_data::{FixedStr, text, to_bytes};
 use aethereal_tools::ToolScope;
 use core::mem;
+use core::time::Duration;
 use std::collections::BTreeMap;
 
 /// The most entries the root asks for in one read of the log.
@@ -45,7 +47,7 @@ impl AcpSessions {
             workers: BTreeMap::new(),
             waiting: Vec::new(),
             subscribers: Vec::new(),
-            desired_thought_levels: BTreeMap::new(),
+            desired_configs: BTreeMap::new(),
             next: 0,
         })
     }
@@ -140,8 +142,21 @@ impl AcpSessions {
 
     /// Tells `listener` what the session's agent says from now on.
     pub(crate) fn handle_subscribe_stream(&mut self, subscribe: SubscribeStream, turn: &mut Turn<'_, Self>) {
+        let already = self
+            .subscribers
+            .iter()
+            .any(|sub| sub.session == subscribe.session && sub.listener.id() == subscribe.listener.id());
+        if already {
+            return;
+        }
         turn.watch(subscribe.listener);
         self.subscribers.push(Subscriber { session: subscribe.session, listener: subscribe.listener });
+    }
+
+    /// Stops telling `listener` about `unsubscribe.session`'s live agent stream.
+    pub fn handle_unsubscribe_stream(&mut self, unsubscribe: &UnsubscribeStream) {
+        self.subscribers
+            .retain(|sub| !(sub.session == unsubscribe.session && sub.listener.id() == unsubscribe.listener.id()));
     }
 
     /// What a session's agent said, from its worker: told to each of the session's subscribers.
@@ -257,10 +272,16 @@ impl AcpSessions {
             }
             Folded::Prompted { session, trigger, prompted } => {
                 let worker = self.worker(&session, turn)?;
+                self.mark_worker_active(&session, turn);
                 turn.to(worker).send(&RunPrompt { trigger, prompted })?;
                 Ok(())
             }
+            Folded::TurnCompleted { session } => {
+                self.schedule_idle_hibernation(&session, turn)?;
+                Ok(())
+            }
             Folded::Cancelled { session } => {
+                self.mark_worker_active(&session, turn);
                 let found = self.workers.iter_mut().find(|(_, worker)| worker.session == session);
                 if let Some((_, worker)) = found {
                     worker.bearer = Bearer::None;
@@ -278,15 +299,90 @@ impl AcpSessions {
         }
     }
 
+    /// Records and forwards a typed [`SessionConfig`] change to the session's worker.
+    pub fn handle_set_session_config(&mut self, set: SetSessionConfig, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let entry = self.desired_configs.entry(set.session.clone()).or_default();
+        entry.retain(|existing| existing.config_id() != set.config.config_id());
+        entry.push(set.config.clone());
+        if let Some(worker) = self.workers.values().find(|worker| worker.session == set.session) {
+            turn.to(worker.actor).send(&ApplySessionConfig { config: set.config })?;
+        }
+        Ok(())
+    }
+
     /// Records and forwards an explicit user `thought_level` change to the session's worker.
     pub(crate) fn handle_set_thought_level(
         &mut self,
         set: SetThoughtLevel,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        self.desired_thought_levels.insert(set.session.clone(), set.level.clone());
-        if let Some(worker) = self.workers.values().find(|worker| worker.session == set.session) {
-            turn.to(worker.actor).send(&SetSessionThoughtLevel { level: set.level })?;
+        let Some(level) = ThoughtLevel::parse(set.level.as_str()) else {
+            return Ok(());
+        };
+        self.handle_set_session_config(
+            SetSessionConfig { session: set.session, config: SessionConfig::ThoughtLevel(level) },
+            turn,
+        )
+    }
+
+    /// Clears any scheduled idle-hibernation timer for `session` and marks its worker active.
+    fn mark_worker_active(&mut self, session: &SessionId, turn: &mut Turn<'_, Self>) {
+        let Some(worker) = self.workers.values_mut().find(|worker| worker.session == *session) else {
+            return;
+        };
+        if let WorkerIdle::Scheduled { sleep, .. } = mem::replace(&mut worker.idle, WorkerIdle::Active) {
+            turn.cancel(sleep);
+        }
+    }
+
+    /// Marks `session`'s worker idle and schedules a [`Sleep`] timer when `IdleHibernation::AfterSeconds` is active.
+    fn schedule_idle_hibernation(&mut self, session: &SessionId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(worker) = self.workers.values_mut().find(|worker| worker.session == *session) else {
+            return Ok(());
+        };
+        if let WorkerIdle::Scheduled { sleep, .. } = mem::replace(&mut worker.idle, WorkerIdle::Active) {
+            turn.cancel(sleep);
+        }
+        let now = turn.now();
+        worker.idle = match self.settings.idle_hibernation {
+            IdleHibernation::AfterSeconds(seconds) if seconds > 0 => {
+                let until = now + Duration::from_secs(seconds);
+                let sleep = turn.run(&Sleep { until }, &IdleCheck { session: session.clone(), idle_since: now })?;
+                WorkerIdle::Scheduled { since: now, sleep }
+            }
+            IdleHibernation::Disabled | IdleHibernation::AfterSeconds(_) => WorkerIdle::Idle { since: now },
+        };
+        Ok(())
+    }
+
+    /// Hibernates an idle session's ACP subprocess without cancelling the durable journal session.
+    pub fn handle_hibernate_session(&mut self, session: &SessionId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.mark_worker_active(session, turn);
+        let Some(worker) = self.workers.values_mut().find(|worker| worker.session == *session) else {
+            return Ok(());
+        };
+        worker.bearer = Bearer::None;
+        let actor = worker.actor;
+        turn.to(actor).send(&StopSession)?;
+        let event = AcpStreamEvent { session: session.clone(), event: StreamEvent::SessionHibernated };
+        self.handle_stream(&event, turn)
+    }
+
+    /// Hibernates `session`'s worker if it has remained continuously idle since `idle_since`.
+    pub fn handle_idle_hibernation_elapsed(
+        &mut self,
+        (answered, IdleCheck { session, idle_since }): (Answered<Slept>, IdleCheck),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if !matches!(answered, Answered::Yes(_)) {
+            return Ok(());
+        }
+        let should_hibernate = self.workers.values().any(|worker| {
+            worker.session == session
+                && matches!(worker.idle, WorkerIdle::Scheduled { since, .. } if since == idle_since)
+        });
+        if should_hibernate {
+            self.handle_hibernate_session(&session, turn)?;
         }
         Ok(())
     }
@@ -310,16 +406,20 @@ impl AcpSessions {
             root: turn.me(),
             scope,
             opened: tracked.opened().clone(),
+            bound_external_session: tracked.external_session_id().cloned(),
             slots: tracked.slots().clone(),
             settings: self.settings.clone(),
-            desired_thought_level: self.desired_thought_levels.get(session).cloned(),
+            desired_configs: self.desired_configs.get(session).cloned().unwrap_or_default(),
         };
         let actor = match turn.spawn::<AcpSession>(&key, config) {
             Ok(actor) => actor,
             Err(refused) => return Err(Fault::new(&Unspawned { detail: text!("{refused:?}") })?),
         };
         turn.watch(actor);
-        self.workers.insert(key, Worker { session: session.clone(), actor, scope, bearer: Bearer::None });
+        self.workers.insert(
+            key,
+            Worker { session: session.clone(), actor, scope, bearer: Bearer::None, idle: WorkerIdle::Active },
+        );
 
         Ok(actor)
     }

@@ -2,7 +2,9 @@
 //! (ADR-0069, §6).
 
 use super::state::{SessionMetrics, SessionState, Terminal};
-use crate::event::control::{SessionCancelled, SessionCompacted, SessionOpened, SessionRetryRequested, UserPrompted};
+use crate::event::control::{
+    AcpSessionBound, SessionCancelled, SessionCompacted, SessionOpened, SessionRetryRequested, UserPrompted,
+};
 use crate::event::progress::{
     LlmTurnDispatched, LlmTurnReceived, SessionFaulted, SessionPaused, ToolCallSettled, ToolWaveDispatched,
     TurnCompleted,
@@ -220,6 +222,7 @@ impl View for SessionView {
 
     type Subscribes = (
         Event<SessionOpened>,
+        Event<AcpSessionBound>,
         Event<UserPrompted>,
         Event<SessionRetryRequested>,
         Event<SessionCancelled>,
@@ -252,6 +255,13 @@ impl View for SessionView {
 impl OnFold<Event<SessionOpened>> for SessionView {
     async fn on(&mut self, _: &Entry, opened: SessionOpened, _: &mut ViewEnv) -> Result<(), FaultError> {
         self.sessions.entry(opened.session.clone()).or_insert_with(|| SessionState::opened(opened));
+        Ok(())
+    }
+}
+
+impl OnFold<Event<AcpSessionBound>> for SessionView {
+    async fn on(&mut self, _: &Entry, bound: AcpSessionBound, _: &mut ViewEnv) -> Result<(), FaultError> {
+        self.with(&bound.session, |state| state.acp_session_bound(&bound));
         Ok(())
     }
 }

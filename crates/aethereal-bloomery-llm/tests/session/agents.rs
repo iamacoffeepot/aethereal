@@ -10,7 +10,7 @@ use crate::{
 use aethereal_bloomery_journal::{Batch, Cause, Ref, Seq};
 use aethereal_bloomery_llm::{
     AgentProfileName, ContentBlock, Message, Role, SessionBuilder, SessionCancelled, SessionFaulted, SessionQuery,
-    SessionStatus, SlotDecl, ToolCallSettled, TurnCompleted, TurnStopReason, UserPrompted,
+    SessionStatus, SlotDecl, ToolCallInput, ToolCallSettled, TurnCompleted, TurnStopReason, UserPrompted,
 };
 use aethereal_bloomery_tree::Tree;
 use aethereal_data::{Str, text};
@@ -57,6 +57,7 @@ fn edited(engine: &mut Engine, name: &str, call: &'static str, files: &[(&str, &
         session: session_id(name),
         tool_use_id: Str::from_static(call),
         tool_name: tool("edit_file"),
+        input: ToolCallInput::Omitted,
         content: text!("ok"),
         attachments: Vec::new(),
         is_error: false,
@@ -183,5 +184,75 @@ fn the_reactor_runs_provider_sessions_beside_agent_sessions_it_leaves_alone() ->
     assert_eq!(state(&mut engine, "scribe")?.status(), SessionStatus::Idle);
     assert!(engine.events::<SessionFaulted>()?.iter().all(|(_, faulted)| *faulted.session == *"agent"));
 
+    Ok(())
+}
+
+#[test]
+fn acp_session_bound_and_recorded_tool_input_survive_session_view_fold() -> Result<(), Unheard> {
+    use aethereal_bloomery_llm::{AcpSessionBound, ExternalSessionId, MAX_TOOL_INPUT_BYTES, ModeId, ModelId};
+    use aethereal_data::{Budget, Json};
+
+    assert!(ExternalSessionId::parse("ext-session-42").is_ok());
+    assert!(ExternalSessionId::parse("bad id").is_err());
+    assert!(ModelId::parse("gemini-3.1-pro").is_ok());
+    assert!(ModeId::parse("default").is_ok());
+
+    let raw_input = r#"{"path":"crates/aethereal-chassis-bloomery/guests/desk/src/view.rs"}"#;
+    let parsed_json = Json::parse(raw_input, &mut Budget::for_json(raw_input)).expect("valid json");
+    let recorded = ToolCallInput::from_json(&parsed_json);
+    assert_eq!(recorded, ToolCallInput::Recorded(parsed_json));
+
+    let big_payload = format!("{{\"text\":\"{}\"}}", "x".repeat(MAX_TOOL_INPUT_BYTES + 64));
+    let big_json = Json::parse(&big_payload, &mut Budget::for_json(&big_payload)).expect("valid big json");
+    let truncated = ToolCallInput::from_json(&big_json);
+    let ToolCallInput::Truncated { preview, total_bytes } = truncated else {
+        panic!("expected Truncated for oversized JSON input");
+    };
+    assert!(preview.len() <= MAX_TOOL_INPUT_BYTES);
+    assert_eq!(usize::try_from(total_bytes).unwrap_or(0), big_payload.len());
+
+    let mut engine = Engine::new()?;
+    let _ = open_agent(&mut engine, "acp-bound-test", &[("a.txt", "hello")])?;
+    let ext = ExternalSessionId::parse("provider-uuid-99").expect("external id");
+
+    let mut bind_batch = Batch::new();
+    assert_eq!(
+        bind_batch.event(
+            &AcpSessionBound { session: session_id("acp-bound-test"), external_session_id: ext.clone() },
+            Cause::Seed
+        ),
+        Ok(())
+    );
+    engine.commit(&bind_batch)?;
+
+    engine.seed(&[prompt("acp-bound-test", "read file")])?;
+    let mut call_batch = Batch::new();
+    assert_eq!(
+        call_batch.event(
+            &ToolCallSettled {
+                session: session_id("acp-bound-test"),
+                tool_use_id: text!("acp_3_0"),
+                tool_name: tool("read_file"),
+                input: recorded,
+                content: Str::from_static("1 | fn main() {}"),
+                attachments: Vec::new(),
+                is_error: false,
+                slot_updates: BTreeMap::new(),
+            },
+            Cause::Seed,
+        ),
+        Ok(())
+    );
+    engine.commit(&call_batch)?;
+
+    let folded = state(&mut engine, "acp-bound-test")?;
+    assert_eq!(folded.external_session_id(), Some(&ext));
+    let has_recorded_input = folded.messages().iter().any(|message| {
+        message
+            .content
+            .iter()
+            .any(|block| matches!(block, ContentBlock::ToolUse { input, .. } if input.as_str() == raw_input))
+    });
+    assert!(has_recorded_input, "replayed ToolUse block must preserve recorded JSON input");
     Ok(())
 }

@@ -43,6 +43,18 @@ pub struct ProbeAgent {
     pub working_dir: Option<Str>,
 }
 
+/// Asks [`Acp`] for the names of every configured agent profile in `AcpSettings`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "aether.acp.list_profiles")]
+pub struct ListProfiles;
+
+/// The configured agent profile names held by [`Acp`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[kind(name = "aether.acp.profile_list")]
+pub struct ProfileList {
+    pub profiles: Vec<AgentProfileName>,
+}
+
 /// Why an agent was not started.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.acp.start_error")]
@@ -164,6 +176,14 @@ pub struct Acp {
 impl Acp {
     fn begin(settings: AcpSettings) -> Result<Self, Fault> {
         Ok(Self { settings, waiting: BTreeMap::new(), next: 0 })
+    }
+
+    /// Lists the names of all trusted agent profiles configured on this host.
+    #[request]
+    #[allow(clippy::unnecessary_wraps, reason = "actor request handler returns Result")]
+    fn list_profiles(&mut self, _: ListProfiles) -> Result<ProfileList, Fault> {
+        let profiles = self.settings.profiles.iter().map(|named| named.name.clone()).collect();
+        Ok(ProfileList { profiles })
     }
 
     /// Starts the profile's agent beneath a new connection, and answers once its program runs.

@@ -9,8 +9,8 @@ use crate::contract::turn::LlmTurnResult;
 use crate::contract::usage::StopReason;
 use crate::event::control::{SessionRetryRequested, UserPrompted};
 use crate::event::progress::{
-    LlmTurnDispatched, LlmTurnReceived, PauseReason, SessionFaulted, SessionPaused, ToolCallDispatch, ToolCallSettled,
-    ToolWaveDispatched, TurnCompleted, TurnStopReason,
+    LlmTurnDispatched, LlmTurnReceived, PauseReason, SessionFaulted, SessionPaused, ToolCallDispatch, ToolCallInput,
+    ToolCallSettled, ToolWaveDispatched, TurnCompleted, TurnStopReason,
 };
 use crate::{ProgramDriver, SessionId, SlotName, ToolDeclaration, ToolName, ToolOffer};
 use aethereal_bloomery_journal::{Blob, Cause, Entry, ErasedRef, Ref, Seq};
@@ -414,6 +414,7 @@ impl Loop<'_> {
             session: self.session(),
             tool_use_id: call.tool_use_id.clone(),
             tool_name: call.tool_name.clone(),
+            input: ToolCallInput::Omitted,
             content: outcome.content,
             attachments: outcome.attachments,
             is_error: outcome.is_error,

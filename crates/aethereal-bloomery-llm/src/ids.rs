@@ -243,6 +243,39 @@ impl Kind for AgentProfileName {
     const NAME: KindName = KindName::new("bloomery.llm.agent_profile_name");
 }
 
+identifier!(
+    /// An external ACP provider's own session identifier, 1 to 256 visible non-whitespace bytes.
+    ExternalSessionId,
+    256,
+    |_, character| is_visible(character)
+);
+
+impl Kind for ExternalSessionId {
+    const NAME: KindName = KindName::new("bloomery.llm.external_session_id");
+}
+
+identifier!(
+    /// A provider-advertised model identifier, 1 to 128 visible non-whitespace bytes.
+    ModelId,
+    128,
+    |_, character| is_visible(character)
+);
+
+impl Kind for ModelId {
+    const NAME: KindName = KindName::new("bloomery.llm.model_id");
+}
+
+identifier!(
+    /// A provider-advertised mode identifier, 1 to 128 visible non-whitespace bytes.
+    ModeId,
+    128,
+    |_, character| is_visible(character)
+);
+
+impl Kind for ModeId {
+    const NAME: KindName = KindName::new("bloomery.llm.mode_id");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -6,8 +6,8 @@
 use crate::mail::RunOutcome;
 use aethereal_bloomery_journal::{Cause, Entry, ErasedRef, Journaled, Seq};
 use aethereal_bloomery_llm::{
-    SessionCancelled, SessionDriver, SessionFaulted, SessionId, SessionOpened, SlotDecl, SlotName, ToolCallSettled,
-    TurnCompleted, UserPrompted,
+    AcpSessionBound, ExternalSessionId, SessionCancelled, SessionDriver, SessionFaulted, SessionId, SessionOpened,
+    SlotDecl, SlotName, ToolCallSettled, TurnCompleted, UserPrompted,
 };
 use aethereal_bloomery_program::{Fault, Memoized, Requested, Transition, decode};
 use aethereal_data::{Decode, Kind, Plain};
@@ -25,10 +25,20 @@ pub enum Phase {
 }
 
 /// One session an agent drives, as the log has it.
+/// Whether an external ACP session identifier has been recorded for a tracked session.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.tracked_external_session")]
+enum TrackedExternalSession {
+    #[default]
+    Unbound,
+    Bound(ExternalSessionId),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 pub struct Tracked {
     opened: SessionOpened,
     phase: Phase,
+    external_session: TrackedExternalSession,
     slots: BTreeMap<SlotName, SlotDecl>,
 }
 
@@ -43,6 +53,15 @@ impl Tracked {
     #[must_use]
     pub const fn slots(&self) -> &BTreeMap<SlotName, SlotDecl> {
         &self.slots
+    }
+
+    /// Its bound provider-side external session identifier, when recorded.
+    #[must_use]
+    pub const fn external_session_id(&self) -> Option<&ExternalSessionId> {
+        match &self.external_session {
+            TrackedExternalSession::Bound(id) => Some(id),
+            TrackedExternalSession::Unbound => None,
+        }
     }
 
     /// Fills each slot `updates` names with its reference.
@@ -64,6 +83,8 @@ pub enum Folded {
     Opened { session: SessionId },
     /// The prompt of the entry `trigger` is to run: its session was idle, and is now running it.
     Prompted { session: SessionId, trigger: Seq, prompted: UserPrompted },
+    /// The session's running prompt finished and the session is idle again.
+    TurnCompleted { session: SessionId },
     /// The session, which had not ended, is cancelled.
     Cancelled { session: SessionId },
     /// A run a tool call of the session requested at `request` ended, as `outcome` says.
@@ -103,6 +124,12 @@ impl Tracker {
         if let Some(opened) = event::<SessionOpened>(entry) {
             return self.opened(opened);
         }
+        if let Some(bound) = event::<AcpSessionBound>(entry) {
+            if let Some(tracked) = self.sessions.get_mut(&bound.session) {
+                tracked.external_session = TrackedExternalSession::Bound(bound.external_session_id);
+            }
+            return Folded::Nothing;
+        }
         if let Some(prompted) = event::<UserPrompted>(entry) {
             return self.prompted(entry.seq, prompted);
         }
@@ -131,6 +158,7 @@ impl Tracker {
             {
                 tracked.fill(&completed.slots);
                 tracked.phase = Phase::Idle;
+                return Folded::TurnCompleted { session: completed.session };
             }
             return Folded::Nothing;
         }
@@ -155,7 +183,15 @@ impl Tracker {
         }
         let session = opened.session.clone();
         let slots = opened.slots.clone();
-        self.sessions.insert(session.clone(), Tracked { opened, phase: Phase::Idle, slots });
+        let external_session = match &opened.driver {
+            SessionDriver::Acp(acp) => acp
+                .external_session_id
+                .as_deref()
+                .and_then(|raw| ExternalSessionId::parse(raw).ok())
+                .map_or(TrackedExternalSession::Unbound, TrackedExternalSession::Bound),
+            SessionDriver::Program(_) => TrackedExternalSession::Unbound,
+        };
+        self.sessions.insert(session.clone(), Tracked { opened, phase: Phase::Idle, external_session, slots });
         Folded::Opened { session }
     }
 
@@ -311,7 +347,10 @@ mod tests {
         assert_eq!(tracker.fold(&entry(4, &prompt("peer"), Cause::Seed)), taken);
         assert_eq!(tracker.fold(&entry(5, &prompt("peer"), Cause::Seed)), Folded::Nothing);
         assert_eq!(tracker.running().collect::<Vec<_>>(), [(&session("peer"), Seq::new(4))]);
-        assert_eq!(tracker.fold(&entry(6, &completed("peer"), Cause::Entry(Seq::new(4)))), Folded::Nothing);
+        assert_eq!(
+            tracker.fold(&entry(6, &completed("peer"), Cause::Entry(Seq::new(4)))),
+            Folded::TurnCompleted { session: session("peer") }
+        );
         assert_eq!(tracker.running().count(), 0);
     }
 
@@ -331,6 +370,7 @@ mod tests {
             session: session("peer"),
             tool_use_id: text!("call"),
             tool_name: tool,
+            input: aethereal_bloomery_llm::ToolCallInput::Omitted,
             content: Str::empty(),
             attachments: Vec::new(),
             is_error: false,
@@ -370,5 +410,30 @@ mod tests {
         tracker.fold(&entry(7, &faulted, Cause::Seed));
         assert_eq!(tracker.fold(&entry(8, &cancel_other, Cause::Seed)), Folded::Nothing);
         assert_eq!(tracker.running().count(), 0);
+    }
+
+    #[test]
+    fn tracker_folds_acp_session_bound_and_signals_turn_completed() {
+        let mut tracker = Tracker::default();
+        let opened = agent_session("peer");
+        let sid = opened.session.clone();
+        assert_eq!(tracker.fold(&entry(1, &opened, Cause::Seed)), Folded::Opened { session: sid.clone() });
+
+        let ext = ExternalSessionId::parse("agy-ext-7").expect("external session id");
+        assert_eq!(
+            tracker.fold(&entry(
+                2,
+                &AcpSessionBound { session: sid.clone(), external_session_id: ext.clone() },
+                Cause::Seed
+            )),
+            Folded::Nothing
+        );
+        assert_eq!(tracker.session(&sid).and_then(Tracked::external_session_id), Some(&ext));
+
+        let prompt = UserPrompted { session: sid.clone(), content: text!("hi"), attachments: Vec::new() };
+        assert!(matches!(tracker.fold(&entry(3, &prompt, Cause::Seed)), Folded::Prompted { .. }));
+
+        let done = completed("peer");
+        assert_eq!(tracker.fold(&entry(4, &done, Cause::Seed)), Folded::TurnCompleted { session: sid });
     }
 }

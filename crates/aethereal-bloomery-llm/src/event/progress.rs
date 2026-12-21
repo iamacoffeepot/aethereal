@@ -7,7 +7,7 @@ use crate::contract::turn::{LlmTurnInput, LlmTurnResult};
 use crate::contract::usage::{StopReason, TokenUsage};
 use crate::{SessionId, SlotName, ToolName};
 use aethereal_bloomery_journal::{ErasedRef, Ref};
-use aethereal_data::{Plain, Str};
+use aethereal_data::{Json, Plain, Str};
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
@@ -110,7 +110,41 @@ pub struct ToolWaveDispatched {
     pub immediate_errors: Vec<ContentBlock>,
 }
 
-/// A tool call settled: what the model is shown of its result, and the slots it fills.
+/// Maximum UTF-8 JSON bytes recorded inline on [`ToolCallSettled::input`] before truncating.
+pub const MAX_TOOL_INPUT_BYTES: usize = 4096;
+
+/// Self-declarative record of the arguments passed to a settled tool call so live and replayed transcripts render
+/// identically.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.llm.tool_call_input")]
+pub enum ToolCallInput {
+    /// Full JSON arguments recorded inline (within [`MAX_TOOL_INPUT_BYTES`]).
+    Recorded(Json),
+    /// Arguments exceeded [`MAX_TOOL_INPUT_BYTES`]; stores a UTF-8 preview and the full original byte count.
+    Truncated { preview: Str, total_bytes: u64 },
+    /// No input recorded on settlement (for example when `ToolWaveDispatched` already holds the invocation).
+    #[default]
+    Omitted,
+}
+
+impl ToolCallInput {
+    /// Builds a bounded [`ToolCallInput`] from JSON tool arguments.
+    #[must_use]
+    pub fn from_json(arguments: &Json) -> Self {
+        let raw = arguments.as_str();
+        if raw.len() <= MAX_TOOL_INPUT_BYTES {
+            return Self::Recorded(arguments.clone());
+        }
+        let mut cut = MAX_TOOL_INPUT_BYTES;
+        while cut > 0 && !raw.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        let total_bytes = u64::try_from(raw.len()).unwrap_or(u64::MAX);
+        Self::Truncated { preview: Str::copy_str(&raw[..cut]), total_bytes }
+    }
+}
+
+/// A tool call settled: what the model called with, what it is shown of the result, and the slots it fills.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.llm.tool_call_settled")]
 pub struct ToolCallSettled {
@@ -120,6 +154,8 @@ pub struct ToolCallSettled {
     pub tool_use_id: Str,
     /// The tool called.
     pub tool_name: ToolName,
+    /// Bounded tool arguments for self-declarative replay rendering.
+    pub input: ToolCallInput,
     /// What the model is shown.
     pub content: Str,
     /// Media the tool made.

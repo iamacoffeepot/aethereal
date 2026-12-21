@@ -10,11 +10,13 @@
 #[cfg(test)]
 mod tests;
 
-use crate::mail::{McpListening, Register, Registered, SetThoughtLevel};
-use crate::stream::{AcpStreamEvent, AcpStreamEvents, SubscribeStream};
+use crate::mail::{
+    HibernateSession, McpListening, Register, Registered, SessionConfig, SetSessionConfig, SetThoughtLevel,
+};
+use crate::stream::{AcpStreamEvent, AcpStreamEvents, SubscribeStream, UnsubscribeStream};
 use crate::tracker::Tracker;
 use crate::{AcpSessionsSettings, Token};
-use aethereal_actor::{ActorRef, Held, ProtocolRef, Reply, Top, actor};
+use aethereal_actor::{ActorRef, Held, JobId, ProtocolRef, Reply, Time, Top, actor};
 use aethereal_bloomery_journal::{Advanced, Lane, Seq};
 use aethereal_bloomery_llm::SessionId;
 use aethereal_data::{Bound, Plain, Str};
@@ -26,7 +28,7 @@ use std::collections::BTreeMap;
 use {
     crate::AcpSession,
     aethereal_acp::Acp,
-    aethereal_actor::{Answered, Beginning, Ended, Fault, Turn},
+    aethereal_actor::{Answered, Beginning, Ended, Fault, Slept, Turn},
     aethereal_bloomery_journal::{Appended, EntriesRead, HeadIs, Journal},
     aethereal_http::stack::{FromStack, Inbound, Inward, Outbound, Outward},
     aethereal_mcp::Mcp,
@@ -85,6 +87,29 @@ pub enum Bearer {
     Held(Token),
 }
 
+/// Continuation for an idle-hibernation [`Sleep`](aethereal_actor::Sleep) timer on one session.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.idle_check")]
+pub struct IdleCheck {
+    pub session: SessionId,
+    pub idle_since: Time,
+}
+
+/// Idle hibernation tracking for one live ACP session worker.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Bound)]
+#[kind(name = "bloomery.acp.worker_idle")]
+pub enum WorkerIdle {
+    #[default]
+    Active,
+    Idle {
+        since: Time,
+    },
+    Scheduled {
+        since: Time,
+        sleep: JobId,
+    },
+}
+
 /// A session's worker, beneath the root: the scope its tools are offered in, which a request bearing its bearer is let
 /// in as. Erased without `host`, where no worker is spawned, as the root's state is.
 #[aethereal_data::kind(erase(without = "host"))]
@@ -94,6 +119,7 @@ pub struct Worker {
     pub(crate) actor: ActorRef<AcpSession>,
     pub(crate) scope: ToolScope,
     pub(crate) bearer: Bearer,
+    pub idle: WorkerIdle,
 }
 
 /// A registration held until the stack listens.
@@ -140,7 +166,7 @@ pub struct AcpSessions {
     pub(crate) workers: BTreeMap<u64, Worker>,
     pub(crate) waiting: Vec<Waiting>,
     pub(crate) subscribers: Vec<Subscriber>,
-    pub(crate) desired_thought_levels: BTreeMap<SessionId, Str>,
+    pub desired_configs: BTreeMap<SessionId, Vec<SessionConfig>>,
     pub(crate) next: u64,
 }
 
@@ -191,10 +217,40 @@ impl AcpSessions {
         Ok(())
     }
 
+    /// Stops telling `listener` about `session`'s live agent stream.
+    #[tell]
+    fn unsubscribe_stream(&mut self, unsubscribe: UnsubscribeStream) -> Result<(), Fault> {
+        self.handle_unsubscribe_stream(&unsubscribe);
+
+        Ok(())
+    }
+
+    /// Applies one typed [`SessionConfig`] (`ThoughtLevel`, `Model`, or `Mode`) to `session`.
+    #[tell]
+    fn set_session_config(&mut self, set: SetSessionConfig, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_set_session_config(set, turn)
+    }
+
     /// Explicitly sets a session's ACP `thought_level` (`"low"`, `"medium"`, or `"high"`).
     #[tell]
     fn set_thought_level(&mut self, set: SetThoughtLevel, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.handle_set_thought_level(set, turn)
+    }
+
+    /// Hibernates `session`'s idle ACP subprocess without cancelling the durable journal session.
+    #[tell]
+    fn hibernate_session(&mut self, hibernate: HibernateSession, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_hibernate_session(&hibernate.session, turn)
+    }
+
+    /// Fires when an idle-hibernation [`Sleep`](aethereal_actor::Sleep) elapses for one session.
+    #[answer]
+    fn idle_hibernation_elapsed(
+        &mut self,
+        check: (Answered<Slept>, IdleCheck),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.handle_idle_hibernation_elapsed(check, turn)
     }
 
     /// What a session's agent said, from its worker: told to each of the session's subscribers.

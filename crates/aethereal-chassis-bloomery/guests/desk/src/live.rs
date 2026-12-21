@@ -919,7 +919,12 @@ impl Desk {
                 self.thread.notice(format_auth_notice(&methods, detail.as_str()), now_seconds);
                 self.end_turn(Str::empty(), now_seconds);
             }
-            StreamEvent::Update(_) | StreamEvent::StderrLine(_) => {}
+            StreamEvent::Update(_)
+            | StreamEvent::StderrLine(_)
+            | StreamEvent::SessionConnected { .. }
+            | StreamEvent::SessionHibernated
+            | StreamEvent::SessionDetached { .. }
+            | StreamEvent::ProviderUnavailable { .. } => {}
         }
     }
 }

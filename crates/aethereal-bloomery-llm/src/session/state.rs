@@ -8,11 +8,12 @@
 
 use crate::contract::content::{ContentBlock, MediaRef, Message, Role};
 use crate::contract::usage::TokenUsage;
-use crate::event::control::{SessionCancelled, SessionCompacted, SessionOpened, UserPrompted};
+use crate::event::control::{AcpSessionBound, SessionCancelled, SessionCompacted, SessionOpened, UserPrompted};
 use crate::event::progress::{
-    LlmTurnDispatched, LlmTurnReceived, PauseReason, SessionFaulted, SessionPaused, ToolCallSettled,
+    LlmTurnDispatched, LlmTurnReceived, PauseReason, SessionFaulted, SessionPaused, ToolCallInput, ToolCallSettled,
     ToolWaveDispatched, TurnCompleted,
 };
+use crate::ids::ExternalSessionId;
 use crate::{ProgramDriver, SessionDriver, SlotDecl, SlotName, ToolName, ToolOffer, plan_waves};
 use aethereal_bloomery_journal::{ErasedRef, Seq};
 use aethereal_bloomery_program::{Fault, Memoized, ProgramRef, Transition};
@@ -335,11 +336,21 @@ pub struct SessionMetrics {
 }
 
 /// One session, as its events made it.
+/// Whether an external ACP provider session identifier has been bound to a Bloomery session.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.llm.bound_external_session")]
+enum BoundExternalSession {
+    #[default]
+    Unbound,
+    Bound(ExternalSessionId),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.llm.session_state")]
 pub struct SessionState {
     opened: SessionOpened,
     phase: Phase,
+    bound_external_session: BoundExternalSession,
     slots: BTreeMap<SlotName, SlotDecl>,
     prompt: Vec<Said>,
     unanswered: Vec<ContentBlock>,
@@ -354,10 +365,19 @@ impl SessionState {
     #[must_use]
     pub fn opened(opened: SessionOpened) -> Self {
         let slots = opened.slots.clone();
+        let bound_external_session = match &opened.driver {
+            SessionDriver::Acp(acp) => acp
+                .external_session_id
+                .as_deref()
+                .and_then(|raw| ExternalSessionId::parse(raw).ok())
+                .map_or(BoundExternalSession::Unbound, BoundExternalSession::Bound),
+            SessionDriver::Program(_) => BoundExternalSession::Unbound,
+        };
 
         Self {
             opened,
             phase: Phase::Idle,
+            bound_external_session,
             slots,
             prompt: Vec::new(),
             unanswered: Vec::new(),
@@ -709,14 +729,27 @@ impl SessionState {
 
     /// Folds the settlement at `at` of a call the external agent made: the call, as the agent's, and its result, as the
     /// user's answer, added to the transcript, and the slots it fills filled.
+    /// Returns the provider-assigned external session identifier bound to this session, when known.
+    #[must_use]
+    pub const fn external_session_id(&self) -> Option<&ExternalSessionId> {
+        match &self.bound_external_session {
+            BoundExternalSession::Bound(id) => Some(id),
+            BoundExternalSession::Unbound => None,
+        }
+    }
+
+    /// Folds an [`AcpSessionBound`] event recording the provider's external session identifier.
+    pub fn acp_session_bound(&mut self, bound: &AcpSessionBound) {
+        self.bound_external_session = BoundExternalSession::Bound(bound.external_session_id.clone());
+    }
+
     fn external_call_settled(&mut self, at: Seq, settled: &ToolCallSettled) {
         self.fill(&settled.slot_updates);
-        // The agent keeps its own arguments, and its host records the call's result alone, so the call holds none.
-        let call = ContentBlock::ToolUse {
-            id: settled.tool_use_id.clone(),
-            name: settled.tool_name.clone(),
-            input: Json::empty_object(),
+        let input = match &settled.input {
+            ToolCallInput::Recorded(json) => json.clone(),
+            ToolCallInput::Truncated { .. } | ToolCallInput::Omitted => Json::empty_object(),
         };
+        let call = ContentBlock::ToolUse { id: settled.tool_use_id.clone(), name: settled.tool_name.clone(), input };
         let result = ContentBlock::ToolResult {
             tool_use_id: settled.tool_use_id.clone(),
             content: settled.content.clone(),

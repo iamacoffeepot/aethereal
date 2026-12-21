@@ -2,7 +2,7 @@
 
 use crate::Token;
 use aethereal_bloomery_journal::{ErasedRef, Seq};
-use aethereal_bloomery_llm::{SessionId, UserPrompted};
+use aethereal_bloomery_llm::{ModeId, ModelId, SessionId, UserPrompted};
 use aethereal_data::{Plain, Str};
 
 /// How a run a tool call requested ended, as its terminal entry, at `at`, says.
@@ -116,4 +116,95 @@ pub struct SetThoughtLevel {
 #[kind(name = "bloomery.acp.set_session_thought_level")]
 pub struct SetSessionThoughtLevel {
     pub level: Str,
+}
+
+/// Closed set of ACP reasoning/thought levels exposed by Bloomery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.thought_level")]
+pub enum ThoughtLevel {
+    Low,
+    Medium,
+    High,
+}
+
+impl ThoughtLevel {
+    /// Wire value passed to ACP `session/set_config_option` for `thought_level`.
+    #[must_use]
+    pub const fn as_acp_value(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+
+    /// Parses a wire thought level (`"low"`, `"medium"`, or `"high"`, case-insensitive).
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        if trimmed.eq_ignore_ascii_case("low") {
+            return Some(Self::Low);
+        }
+        if trimmed.eq_ignore_ascii_case("medium") {
+            return Some(Self::Medium);
+        }
+        if trimmed.eq_ignore_ascii_case("high") {
+            return Some(Self::High);
+        }
+        None
+    }
+}
+
+/// Typed live configuration change applied to an ACP session via `session/set_config_option`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.session_config")]
+pub enum SessionConfig {
+    ThoughtLevel(ThoughtLevel),
+    Model(ModelId),
+    Mode(ModeId),
+}
+
+impl SessionConfig {
+    /// ACP `config_id` key sent on the wire.
+    #[must_use]
+    pub const fn config_id(&self) -> &'static str {
+        match self {
+            Self::ThoughtLevel(_) => "thought_level",
+            Self::Model(_) => "model",
+            Self::Mode(_) => "mode",
+        }
+    }
+
+    /// ACP string value sent on the wire.
+    #[must_use]
+    pub fn wire_value(&self) -> Str {
+        match self {
+            Self::ThoughtLevel(level) => Str::from_static(level.as_acp_value()),
+            Self::Model(model) => Str::copy_str(model.as_str()),
+            Self::Mode(mode) => Str::copy_str(mode.as_str()),
+        }
+    }
+}
+
+/// Applies one typed [`SessionConfig`] (`ThoughtLevel`, `Model`, or `Mode`) to `session`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.set_session_config")]
+pub struct SetSessionConfig {
+    pub session: SessionId,
+    pub config: SessionConfig,
+}
+
+/// Internal worker command applying one typed [`SessionConfig`] to an `AcpSession`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.apply_session_config")]
+pub struct ApplySessionConfig {
+    pub config: SessionConfig,
+}
+
+/// Requests that [`AcpSessions`](crate::AcpSessions) hibernate `session`'s idle ACP subprocess without cancelling the
+/// durable journal session, so the next prompt resumes via `session/load`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.hibernate_session")]
+pub struct HibernateSession {
+    pub session: SessionId,
 }
