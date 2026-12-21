@@ -813,7 +813,6 @@ impl Screen {
             let Stood { laid, drawing, holding } =
                 around.stand(node, at, boxed, (slids[at], viewport.scale), (culls, &mut next_culls));
             if surface.stands == Stands::Hidden {
-                laid_out.push((node.path.clone(), laid));
                 continue;
             }
             let opens = popper(node.node.widget()).filter(|popper| popper.open(&self.table, node.path));

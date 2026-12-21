@@ -6,6 +6,7 @@
 //! from the screen's own event type, so none is of another.
 
 use crate::drag::Payload;
+use aethereal_data::{Kind, Plain};
 use core::any::Any;
 use core::fmt::Debug;
 
@@ -26,6 +27,8 @@ pub enum Raised<E> {
     Flag(E, bool),
     Number(E, f32),
     Index(E, u32),
+    /// A custom typed `Kind + Plain` payload raised by a primitive widget (read via [`EventData`](crate::EventData)).
+    Data(E, Payload),
     Dropped(E, Payload),
 }
 
@@ -39,6 +42,7 @@ impl<E: Copy> Raised<E> {
             | Self::Flag(event, _)
             | Self::Number(event, _)
             | Self::Index(event, _)
+            | Self::Data(event, _)
             | Self::Dropped(event, _) => *event,
         }
     }
@@ -55,8 +59,15 @@ impl<E> Raised<E> {
             Self::Flag(_, on) => Raised::Flag(event, on),
             Self::Number(_, value) => Raised::Number(event, value),
             Self::Index(_, index) => Raised::Index(event, index),
+            Self::Data(_, payload) => Raised::Data(event, payload),
             Self::Dropped(_, payload) => Raised::Dropped(event, payload),
         }
+    }
+
+    /// Raises `event` carrying a typed `Kind + Plain` value, avoiding stringly-typed widget protocols.
+    #[must_use]
+    pub fn data<T: Kind + Plain>(event: E, value: &T) -> Self {
+        Self::Data(event, Payload::from_plain(value))
     }
 }
 
@@ -74,6 +85,7 @@ impl<E: Event> Raised<E> {
             Self::Flag(event, on) => Raised::Flag(erased(event), on),
             Self::Number(event, value) => Raised::Number(erased(event), value),
             Self::Index(event, index) => Raised::Index(erased(event), index),
+            Self::Data(event, payload) => Raised::Data(erased(event), payload),
             Self::Dropped(event, payload) => Raised::Dropped(erased(event), payload),
         }
     }
@@ -99,6 +111,10 @@ impl Raised<Erased> {
             Self::Index(event, index) => {
                 event.typed().map(|event| Raised::Index(event, index)).map_err(|e| Self::Index(e, index))
             }
+            Self::Data(event, payload) => match event.typed() {
+                Ok(event) => Ok(Raised::Data(event, payload)),
+                Err(event) => Err(Self::Data(event, payload)),
+            },
             Self::Dropped(event, payload) => match event.typed() {
                 Ok(event) => Ok(Raised::Dropped(event, payload)),
                 Err(event) => Err(Self::Dropped(event, payload)),

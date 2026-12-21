@@ -54,8 +54,13 @@ impl Payload {
     /// `value`, as a drag carries it.
     #[must_use]
     pub fn of<T: Kind + Plain + Copy + PartialEq>(value: T) -> Self {
-        // A payload encodes as any plain value does: only a count past four billion fails, which no id holds.
-        let bytes = to_bytes(&value).unwrap_or_default();
+        Self::from_plain(&value)
+    }
+
+    /// Any `Kind + Plain` `value` encoded as a typed payload (used by drags and [`Raised::Data`](crate::Raised::Data)).
+    #[must_use]
+    pub fn from_plain<T: Kind + Plain>(value: &T) -> Self {
+        let bytes = to_bytes(value).unwrap_or_default();
 
         Self { kind: KindId::of::<T>(), bytes }
     }

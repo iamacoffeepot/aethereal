@@ -5,7 +5,7 @@ use crate::items::RailSide;
 use crate::live::{DeskWindowClose, DeskWindowMode};
 use crate::{Desk, TIP_DELAY_MILLIS};
 use aethereal_actor::{Fault, Turn, path};
-use aethereal_bloomery_desk_ui::canvas::{DockAnchor, ToolMode};
+use aethereal_bloomery_desk_ui::canvas::{DockAnchor, DragAction, ResizeAction, ToolMode, WindowChromeAction};
 use aethereal_bloomery_desk_ui::marks;
 use aethereal_bloomery_desk_ui::state::{Placement, Visibility};
 use aethereal_bloomery_desk_ui::styles::{self, WorkbenchTheme};
@@ -276,39 +276,29 @@ impl Desk {
         Colour::opaque(0.181, 0.007, 0.010)
     }
 
-    pub fn handle_void_drawer_drag(&mut self, rest: &str) {
-        if rest == "reset" {
-            self.void_drawer_pos.reset();
-            self.void_drawer_drag.clear();
-            return;
-        }
-        let Some((phase, coords)) = rest.split_once(':') else {
-            return;
-        };
-        let Some((xs, ys)) = coords.split_once(',') else {
-            return;
-        };
-        let (Ok(x), Ok(y)) = (xs.parse::<f32>(), ys.parse::<f32>()) else {
-            return;
-        };
-        match phase {
-            "d" => {
+    pub fn handle_void_drawer_drag(&mut self, action: EventData<DragAction>) {
+        match action.0 {
+            DragAction::Reset => {
+                self.void_drawer_pos.reset();
+                self.void_drawer_drag.clear();
+            }
+            DragAction::Down(pt) => {
                 let cur_x = self.queue_pane_left_pixels();
                 let cur_y = self.queue_pane_top_pixels();
-                self.void_drawer_drag = VoidDrawerDrag::Dragging(Vec2::new(x - cur_x, y - cur_y));
+                self.void_drawer_drag = VoidDrawerDrag::Dragging(Vec2::new(pt.x - cur_x, pt.y - cur_y));
             }
-            "m" | "u" => {
+            DragAction::Move(pt) | DragAction::Up(pt) => {
                 if let Some(off) = self.void_drawer_drag.offset() {
                     let max_x = (self.viewport_width_pixels() - self.queue_pane_width_pixels() - 12.0).max(12.0);
                     let max_y = (self.viewport_height_pixels() - self.void_drawer_height_pixels() - 48.0).max(8.0);
-                    let pos = Vec2::new((x - off.x).clamp(12.0, max_x).round(), (y - off.y).clamp(8.0, max_y).round());
+                    let pos =
+                        Vec2::new((pt.x - off.x).clamp(12.0, max_x).round(), (pt.y - off.y).clamp(8.0, max_y).round());
                     self.void_drawer_pos = VoidDrawerPos::Placed(pos);
                 }
-                if phase == "u" {
+                if matches!(action.0, DragAction::Up(_)) {
                     self.void_drawer_drag.clear();
                 }
             }
-            _ => {}
         }
     }
 
@@ -820,64 +810,45 @@ impl Desk {
         self.ui.shut_popups();
     }
 
-    pub fn handle_grip_event(&mut self, rest: &str) {
-        if rest == "reset" {
-            self.anchor = DockAnchor::BottomCenter;
-            self.dock_drag.clear();
-            if self.thread.is_empty() {
-                self.state.recenter();
+    pub fn handle_grip_drag(&mut self, action: EventData<DragAction>) {
+        match action.0 {
+            DragAction::Reset => {
+                self.anchor = DockAnchor::BottomCenter;
+                self.dock_drag.clear();
+                if self.thread.is_empty() {
+                    self.state.recenter();
+                }
             }
-            return;
-        }
-        let Some((phase, coords)) = rest.split_once(':') else {
-            return;
-        };
-        let Some((xs, ys)) = coords.split_once(',') else {
-            return;
-        };
-        let (Ok(x), Ok(y)) = (xs.parse::<f32>(), ys.parse::<f32>()) else {
-            return;
-        };
-        let pt = Vec2::new(x, y);
-        let left_inset = self.projects_sidebar_width_pixels();
-        let top_inset = self.titlebar_height_pixels();
-        let void_w = (self.viewport_width_pixels() - left_inset).max(100.0);
-        let void_h = (self.viewport_height_pixels() - top_inset).max(100.0);
-        let rel = Vec2::new((pt.x - left_inset).max(0.0), (pt.y - top_inset).max(0.0));
-        let nearest = DockAnchor::nearest(rel, void_w, void_h);
-        match phase {
-            "d" | "m" => {
+            DragAction::Down(pt) | DragAction::Move(pt) => {
+                let nearest = DockAnchor::nearest(pt, self.viewport_width_pixels(), self.viewport_height_pixels());
                 self.dock_drag = DockDrag::Dragging { pos: pt, target: nearest };
             }
-            "u" => {
+            DragAction::Up(pt) => {
+                let nearest = DockAnchor::nearest(pt, self.viewport_width_pixels(), self.viewport_height_pixels());
                 self.anchor = nearest;
                 self.dock_drag.clear();
                 if self.state.placement() == Placement::Centered {
                     self.state.dock_idle();
                 }
             }
-            _ => {}
         }
     }
 
-    pub fn handle_projects_sidebar_resize_event(&mut self, rest: &str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if rest == "reset" {
-            self.projects_sidebar_width = styles::PROJECTS_SIDEBAR_WIDTH_PIXELS;
-            return self.sync_stage_rect(turn);
-        }
-        let Some((phase, xs)) = rest.split_once(':') else {
-            return Ok(());
-        };
-        if phase != "m" {
-            return Ok(());
-        }
-        let Ok(x) = xs.parse::<f32>() else {
-            return Ok(());
+    pub fn handle_projects_sidebar_resize(
+        &mut self,
+        turn: &mut Turn<'_, Self>,
+        action: EventData<ResizeAction>,
+    ) -> Result<(), Fault> {
+        let x = match action.0 {
+            ResizeAction::Reset => {
+                self.projects_sidebar_width = styles::PROJECTS_SIDEBAR_WIDTH_PIXELS;
+                return self.sync_stage_rect(turn);
+            }
+            ResizeAction::Move(x) => x,
+            ResizeAction::Down(_) | ResizeAction::Up(_) => return Ok(()),
         };
         let max_width_pixels = self.projects_sidebar_max_width_pixels();
-        let centered_x = x + 3.0;
-        let clamped_width_pixels =
-            centered_x.clamp(styles::PROJECTS_SIDEBAR_MIN_WIDTH_PIXELS, max_width_pixels).round();
+        let clamped_width_pixels = (x + 3.0).clamp(styles::PROJECTS_SIDEBAR_MIN_WIDTH_PIXELS, max_width_pixels).round();
         if (self.projects_sidebar_width - clamped_width_pixels).abs() < 0.5 {
             return Ok(());
         }
@@ -885,19 +856,17 @@ impl Desk {
         self.sync_stage_rect(turn)
     }
 
-    pub fn handle_resize_event(&mut self, rest: &str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if rest == "reset" {
-            self.sidebar_width = styles::SIDEBAR_WIDTH_PIXELS;
-            return self.sync_stage_rect(turn);
-        }
-        let Some((phase, xs)) = rest.split_once(':') else {
-            return Ok(());
-        };
-        if !matches!(phase, "d" | "m" | "u") {
-            return Ok(());
-        }
-        let Ok(x) = xs.parse::<f32>() else {
-            return Ok(());
+    pub fn handle_rail_resize(
+        &mut self,
+        turn: &mut Turn<'_, Self>,
+        action: EventData<ResizeAction>,
+    ) -> Result<(), Fault> {
+        let x = match action.0 {
+            ResizeAction::Reset => {
+                self.sidebar_width = styles::SIDEBAR_WIDTH_PIXELS;
+                return self.sync_stage_rect(turn);
+            }
+            ResizeAction::Down(x) | ResizeAction::Move(x) | ResizeAction::Up(x) => x,
         };
         let vw = self.viewport_width_pixels();
         let left_sidebar_w = self.projects_sidebar_width_pixels();
@@ -919,20 +888,18 @@ impl Desk {
         self.sync_stage_rect(turn)
     }
 
-    pub fn handle_drawer_resize_event(&mut self, rest: &str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if rest == "reset" {
-            self.drawer_expanded = false;
-            self.drawer_width = styles::QUEUE_PANE_WIDTH_PIXELS;
-            return self.sync_stage_rect(turn);
-        }
-        let Some((phase, xs)) = rest.split_once(':') else {
-            return Ok(());
-        };
-        if !matches!(phase, "d" | "m" | "u") {
-            return Ok(());
-        }
-        let Ok(x) = xs.parse::<f32>() else {
-            return Ok(());
+    pub fn handle_drawer_resize(
+        &mut self,
+        turn: &mut Turn<'_, Self>,
+        action: EventData<ResizeAction>,
+    ) -> Result<(), Fault> {
+        let x = match action.0 {
+            ResizeAction::Reset => {
+                self.drawer_expanded = false;
+                self.drawer_width = styles::QUEUE_PANE_WIDTH_PIXELS;
+                return self.sync_stage_rect(turn);
+            }
+            ResizeAction::Down(x) | ResizeAction::Move(x) | ResizeAction::Up(x) => x,
         };
         let vw = self.viewport_width_pixels();
         let left_sidebar_w = self.projects_sidebar_width_pixels();
@@ -966,28 +933,16 @@ impl Desk {
         self.sync_stage_rect(turn)
     }
 
-    pub fn handle_window_chrome_event(&mut self, rest: &str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if rest == "drag" {
-            return self.window_drag(turn);
+    pub fn handle_window_chrome(
+        &mut self,
+        turn: &mut Turn<'_, Self>,
+        action: EventData<WindowChromeAction>,
+    ) -> Result<(), Fault> {
+        match action.0 {
+            WindowChromeAction::Drag => self.window_drag(turn),
+            WindowChromeAction::ToggleMaximize => self.window_toggle_maximize(turn),
+            WindowChromeAction::Resize(dir) => self.window_drag_resize(dir, turn),
         }
-        if rest == "max" {
-            return self.window_toggle_maximize(turn);
-        }
-        if let Some(dir_code) = rest.strip_prefix("rs:") {
-            let dir = match dir_code {
-                "n" => ResizeDirection::North,
-                "s" => ResizeDirection::South,
-                "e" => ResizeDirection::East,
-                "w" => ResizeDirection::West,
-                "ne" => ResizeDirection::NorthEast,
-                "nw" => ResizeDirection::NorthWest,
-                "se" => ResizeDirection::SouthEast,
-                "sw" => ResizeDirection::SouthWest,
-                _ => return Ok(()),
-            };
-            return self.window_drag_resize(dir, turn);
-        }
-        Ok(())
     }
 
     pub fn window_drag(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {

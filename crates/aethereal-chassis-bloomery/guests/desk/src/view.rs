@@ -160,7 +160,7 @@ aethereal_ui::view! { Desk, ui,
             strokes: self.strokes,
             preview: self.pen_preview(),
             pins: self.picked_pins(),
-            action => self.on_canvas(),
+            action => self.on_stage_canvas(),
         }
         Column { style: whole,
             Column {
@@ -223,7 +223,7 @@ aethereal_ui::view! { Desk, ui,
                         TitlebarDrag {
                             name: titlebar_drag,
                             style: whole,
-                            action => self.on_canvas(),
+                            action => self.on_window_chrome(),
                         }
                     }
                     Row { style: rail_chrome_cluster,
@@ -1013,10 +1013,9 @@ aethereal_ui::view! { Desk, ui,
                     name: rail_resize_left,
                     show: self.show_left_rail_rim(),
                     style: rail_resize_handle,
-                    tag: 'r',
                     colour: self.resize_handle_colour(),
                     hover_colour: self.resize_handle_hover_colour(),
-                    action => self.on_canvas(),
+                    action => self.on_rail_resize(),
                 }
                 Column { style: rail_or_void_body(self.is_on_void()),
                     Stack {
@@ -1410,7 +1409,7 @@ aethereal_ui::view! { Desk, ui,
                                             style: grip_slot,
                                             colour: self.grip_colour(),
                                             hover_colour: self.grip_hover_colour(),
-                                            action => self.on_canvas(),
+                                            action => self.on_grip_drag(),
                                         }
                                     }
                                     Row { style: composer_utility_bar,
@@ -1723,10 +1722,9 @@ aethereal_ui::view! { Desk, ui,
                     name: rail_resize_right,
                     show: self.show_right_rail_rim(),
                     style: rail_resize_handle,
-                    tag: 'r',
                     colour: self.resize_handle_colour(),
                     hover_colour: self.resize_handle_hover_colour(),
-                    action => self.on_canvas(),
+                    action => self.on_rail_resize(),
                 }
             }
             Row {
@@ -1949,10 +1947,9 @@ aethereal_ui::view! { Desk, ui,
                 ResizeHandle {
                     name: projects_sidebar_resize,
                     style: rail_resize_handle,
-                    tag: 's',
                     colour: self.resize_handle_colour(),
                     hover_colour: self.resize_handle_hover_colour(),
-                    action => self.on_canvas(),
+                    action => self.on_projects_sidebar_resize(),
                 }
             }
             Row {
@@ -1969,10 +1966,9 @@ aethereal_ui::view! { Desk, ui,
                 ResizeHandle {
                     show: self.show_queue_left_rim(),
                     style: rail_resize_handle,
-                    tag: 'q',
                     colour: self.resize_handle_colour(),
                     hover_colour: self.resize_handle_hover_colour(),
-                    action => self.on_canvas(),
+                    action => self.on_drawer_resize(),
                 }
                 Column { style: queue_pane_body,
                     Row { style: queue_pane_header(self.theme),
@@ -1981,7 +1977,7 @@ aethereal_ui::view! { Desk, ui,
                             style: void_drawer_grip,
                             colour: self.resize_handle_colour(),
                             hover_colour: self.resize_handle_hover_colour(),
-                            action => self.on_canvas(),
+                            action => self.on_void_drawer_drag(),
                         }
                         Row { style: drawer_tab_strip(self.theme),
                             Button {
@@ -2262,10 +2258,9 @@ aethereal_ui::view! { Desk, ui,
                 ResizeHandle {
                     show: self.show_queue_right_rim(),
                     style: rail_resize_handle,
-                    tag: 'q',
                     colour: self.resize_handle_colour(),
                     hover_colour: self.resize_handle_hover_colour(),
-                    action => self.on_canvas(),
+                    action => self.on_drawer_resize(),
                 }
             }
                 }
@@ -2303,25 +2298,25 @@ aethereal_ui::view! { Desk, ui,
             hovered: self.hovered_inspect(),
             drag_pos: self.dock_drag_pos(),
             drag_target: self.dock_drag_target(),
-            action => self.on_canvas(),
+            action => self.on_inspect(),
         }
         Column {
             show: self.show_window_resize_edges(),
             style: whole,
             Row { style: win_perimeter_cap_row,
-                WindowResizeEdge { style: win_corner_cap, direction: ResizeDirection::NorthWest, rim_colour: self.sidebar_rim(), action => self.on_canvas() }
-                WindowResizeEdge { name: win_resize_north, style: win_edge_horiz, direction: ResizeDirection::North, rim_colour: self.sidebar_rim(), action => self.on_canvas() }
-                WindowResizeEdge { style: win_corner_cap, direction: ResizeDirection::NorthEast, rim_colour: self.sidebar_rim(), action => self.on_canvas() }
+                WindowResizeEdge { style: win_corner_cap, direction: ResizeDirection::NorthWest, rim_colour: self.sidebar_rim(), action => self.on_window_chrome() }
+                WindowResizeEdge { name: win_resize_north, style: win_edge_horiz, direction: ResizeDirection::North, rim_colour: self.sidebar_rim(), action => self.on_window_chrome() }
+                WindowResizeEdge { style: win_corner_cap, direction: ResizeDirection::NorthEast, rim_colour: self.sidebar_rim(), action => self.on_window_chrome() }
             }
             Row { style: win_perimeter_mid_row,
-                WindowResizeEdge { name: win_resize_west, style: win_edge_vert, direction: ResizeDirection::West, rim_colour: self.sidebar_rim(), action => self.on_canvas() }
+                WindowResizeEdge { name: win_resize_west, style: win_edge_vert, direction: ResizeDirection::West, rim_colour: self.sidebar_rim(), action => self.on_window_chrome() }
                 Column { style: spacer }
-                WindowResizeEdge { name: win_resize_east, style: win_edge_vert, direction: ResizeDirection::East, rim_colour: self.sidebar_rim(), action => self.on_canvas() }
+                WindowResizeEdge { name: win_resize_east, style: win_edge_vert, direction: ResizeDirection::East, rim_colour: self.sidebar_rim(), action => self.on_window_chrome() }
             }
             Row { style: win_perimeter_cap_row,
-                WindowResizeEdge { style: win_corner_cap, direction: ResizeDirection::SouthWest, rim_colour: self.sidebar_rim(), action => self.on_canvas() }
-                WindowResizeEdge { name: win_resize_south, style: win_edge_horiz, direction: ResizeDirection::South, rim_colour: self.sidebar_rim(), action => self.on_canvas() }
-                WindowResizeEdge { style: win_corner_cap, direction: ResizeDirection::SouthEast, rim_colour: self.sidebar_rim(), action => self.on_canvas() }
+                WindowResizeEdge { style: win_corner_cap, direction: ResizeDirection::SouthWest, rim_colour: self.sidebar_rim(), action => self.on_window_chrome() }
+                WindowResizeEdge { name: win_resize_south, style: win_edge_horiz, direction: ResizeDirection::South, rim_colour: self.sidebar_rim(), action => self.on_window_chrome() }
+                WindowResizeEdge { style: win_corner_cap, direction: ResizeDirection::SouthEast, rim_colour: self.sidebar_rim(), action => self.on_window_chrome() }
             }
         }
     }
