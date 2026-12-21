@@ -35,7 +35,7 @@ impl Desk {
     }
 
     pub fn toggle_stage_paused(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if self.stage_hub.active_stage.is_none() {
+        if self.is_on_void() {
             return Ok(());
         }
         self.step_pending.clear();
@@ -63,7 +63,7 @@ impl Desk {
         if !self.recording.active {
             let id = self.next_recording_id;
             self.next_recording_id = self.next_recording_id.saturating_add(1);
-            let stage = self.stage_hub.active_stage.clone().unwrap_or_else(|| Str::from_static("stage"));
+            let stage = Str::copy_str(self.active_stage_id());
             self.recording = RecordingSession { active: true, id, stage, frames: Vec::new() };
             turn.subscribe::<Tick>();
             return Ok(());
@@ -86,9 +86,8 @@ impl Desk {
             self.projects_sidebar_open = !self.projects_sidebar_open;
         }
         if self.projects_sidebar_open {
-            if let Some(active_id) = self.stage_hub.active_stage.clone() {
-                self.ensure_project_expanded(&active_id);
-            }
+            let active_id = Str::copy_str(self.active_stage_id());
+            self.ensure_project_expanded(&active_id);
         }
         self.sync_stage_rect(turn)?;
         self.settle_focus();
@@ -119,14 +118,18 @@ impl Desk {
         let Some((stage_id, _, _)) = entries.get(usize::try_from(index).unwrap_or(usize::MAX)).cloned() else {
             return Ok(());
         };
+        if aethereal_bloomery_stage::is_void_stage(stage_id.as_str()) {
+            return Ok(());
+        }
         if !self.is_stage_archived(stage_id.as_str()) {
             self.archived_stages.push(stage_id.clone());
         }
-        if self.active_stage_id() == Some(stage_id.as_str()) {
+        if self.active_stage_id() == stage_id.as_str() {
             let next_active = entries
                 .into_iter()
                 .map(|(id, _, _)| id)
-                .find(|id| !self.is_stage_archived(id.as_str()) && !self.is_stage_deleted(id.as_str()));
+                .find(|id| !self.is_stage_archived(id.as_str()) && !self.is_stage_deleted(id.as_str()))
+                .unwrap_or_else(|| Str::from_static(aethereal_bloomery_stage::VOID_STAGE_ID));
             self.select_stage(next_active, turn)?;
         }
         Ok(())
@@ -164,20 +167,20 @@ impl Desk {
             return Ok(());
         };
         if patch_id == 0 {
-            self.select_stage(Some(stage_id), turn)?;
+            self.select_stage(stage_id, turn)?;
             self.set_active_lens(StageLens::Game, turn)?;
             self.sync_stage_rect(turn)?;
             self.settle_focus();
             return Ok(());
         }
         if patch_id == SCRATCHPAD_SUBTAB_SENTINEL {
-            self.select_stage(Some(stage_id), turn)?;
+            self.select_stage(stage_id, turn)?;
             self.set_active_lens(StageLens::Scratchpad, turn)?;
             self.sync_stage_rect(turn)?;
             self.settle_focus();
             return Ok(());
         }
-        self.select_stage(Some(stage_id), turn)?;
+        self.select_stage(stage_id, turn)?;
         self.open_review = OpenReview::Patch(patch_id);
         self.set_active_lens(StageLens::Review { patch_id, live_preview: false }, turn)?;
         self.refresh_review_view_cache();
@@ -492,14 +495,14 @@ impl Desk {
     }
 
     pub fn switch_to_void(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.select_stage(None, turn)
+        self.select_stage(Str::from_static(aethereal_bloomery_stage::VOID_STAGE_ID), turn)
     }
 
     pub fn select_stage_by_index(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
         let Some(stage_id) = self.project_entry_id(index) else {
             return Ok(());
         };
-        self.select_stage(Some(stage_id), turn)
+        self.select_stage(stage_id, turn)
     }
 
     pub fn create_blank_stage(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -543,8 +546,8 @@ impl Desk {
         let Some(patch) = self.stage_hub.patches.iter().find(|item| item.id == id).cloned() else {
             return Ok(());
         };
-        if self.active_stage_id() != Some(patch.stage.as_str()) {
-            self.select_stage(Some(patch.stage), turn)?;
+        if self.active_stage_id() != patch.stage.as_str() {
+            self.select_stage(patch.stage, turn)?;
         }
         self.open_review = OpenReview::Patch(id);
         if patch.attention.has_overrides() {
@@ -680,6 +683,7 @@ impl Desk {
         self.file_branch = name;
         self.file_dir_stack.clear();
         self.file_search_query = Str::empty();
+        self.request_branch_index(tree, turn)?;
         self.request_tree_artifact(Str::from_static("root"), tree, true, turn)
     }
 
@@ -714,6 +718,11 @@ impl Desk {
     }
 
     pub fn file_browser_open(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
+        if let Some(indexed) = self.file_branch_index.iter().find(|item| item.index == index).cloned() {
+            if let Some(blob) = indexed.blob {
+                return self.request_file_artifact(indexed.name, blob, turn);
+            }
+        }
         let Some(entry) = self.file_entries.iter().find(|item| item.index == index).cloned() else {
             return Ok(());
         };
@@ -905,6 +914,16 @@ impl Desk {
             self.wall_now_secs = now_secs;
             self.draft_doc = Document::default();
             let user_id = self.thread.asked(sent_text.clone(), attachments.clone(), now_secs);
+            if let ActiveAgent::Draft(draft_id) = self.active_agent {
+                self.chat_open = true;
+                self.sent_attachments = attachments;
+                self.tool = ToolMode::None;
+                self.pen_preview.clear();
+                self.clear_submitted_markup();
+                self.initialize_draft_on_first_send(draft_id, sent_text, turn)?;
+                turn.subscribe::<Tick>();
+                return Ok(());
+            }
             if let ActiveAgent::Agent(agent_id) = self.active_agent {
                 self.chat_open = true;
                 self.sent_attachments = attachments;

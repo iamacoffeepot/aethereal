@@ -8,7 +8,6 @@ use crate::items::{
 use crate::{Desk, DeskNode};
 use aethereal_actor::{Fault, Tick, Turn};
 use aethereal_bloomery_desk_ui::canvas::{self, ToolMode};
-use aethereal_bloomery_desk_ui::state::Placement;
 use aethereal_bloomery_desk_ui::styles;
 use aethereal_bloomery_desk_ui::thinking;
 use aethereal_bloomery_desk_ui::thread::{ChatMessage, ChatRole};
@@ -57,14 +56,22 @@ impl Desk {
         !self.paint_open() || self.sidebar_width_pixels() >= 460.0
     }
 
+    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
     #[must_use]
-    pub fn void_has_chat(&self) -> bool {
-        self.is_on_void() && !self.thread.is_empty()
+    pub const fn void_has_chat(&self) -> bool {
+        false
     }
 
+    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
     #[must_use]
-    pub fn show_void_hero(&self) -> bool {
-        self.is_on_void() && self.thread.is_empty() && self.state.placement() == Placement::Centered
+    pub const fn show_void_hero(&self) -> bool {
+        false
+    }
+
+    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
+    #[must_use]
+    pub const fn show_void_floating_chrome(&self) -> bool {
+        false
     }
 
     #[must_use]
@@ -83,15 +90,16 @@ impl Desk {
 
     #[must_use]
     pub fn prompt_placeholder(&self) -> String {
+        if self.active_agent.is_draft() {
+            return format!("Ask new agent on {}...", self.active_stage_title());
+        }
         if let Some(agent) = self.active_agent_summary() {
             return format!("Message {}...", agent.title.as_str());
         }
-        if self.is_on_void() {
-            String::from("Begin...")
-        } else if self.is_scratchpad_lens_active() {
-            String::from("Ask Main (on Scratchpad)...")
+        if self.is_scratchpad_lens_active() {
+            String::from("Message agent (on Scratchpad)...")
         } else {
-            format!("Ask Main (on {})...", self.active_stage_title())
+            format!("Message agent (on {})...", self.active_stage_title())
         }
     }
 
@@ -103,6 +111,11 @@ impl Desk {
                 "[Active lens: Scratchpad (`crates/aethereal-chassis-bloomery/guests/scratchpad/src/lib.rs`, pinned as `scratchpad`). Iterate ONLY in `guests/scratchpad` and queue updates via `submit_patch` on `crates/aethereal-chassis-bloomery/guests/scratchpad`; do not touch `guests/desk` unless explicitly asked to promote.]\n\n{}",
                 prompt.as_str()
             )
+        } else if self.is_on_void() {
+            text!(
+                "[Active project: Void (Bloomery Studio shell & home canvas). Route Studio application changes through Void's Patch Queue.]\n\n{}",
+                prompt.as_str()
+            )
         } else {
             prompt.clone()
         }
@@ -110,16 +123,12 @@ impl Desk {
 
     #[must_use]
     pub fn show_docked_empty_state(&self) -> bool {
-        !self.is_on_void() && self.thread.is_empty()
+        self.thread.is_empty()
     }
 
     #[must_use]
     pub fn card_width(&self) -> f32 {
-        if self.is_on_void() {
-            styles::VOID_CARD_WIDTH_PIXELS
-        } else {
-            self.sidebar_width_pixels()
-        }
+        self.sidebar_width_pixels()
     }
 
     #[must_use]
@@ -181,7 +190,7 @@ impl Desk {
 
     #[must_use]
     pub fn show_markup_chips_divider(&self) -> bool {
-        self.has_attachments() && !self.is_on_void()
+        self.has_attachments()
     }
 
     #[must_use]
@@ -550,7 +559,8 @@ impl Desk {
         if let Some(rest) = trimmed.strip_prefix("/rename ") {
             let new_title = rest.trim();
             if !new_title.is_empty() {
-                if let Some(active_id) = self.stage_hub.active_stage.clone() {
+                let active_id = Str::copy_str(self.active_stage_id());
+                if !self.is_on_void() {
                     let title = Str::copy_str(new_title);
                     if let Some(state) = self.stage_hub.stages.iter_mut().find(|item| item.id == active_id) {
                         state.title = title.clone();
@@ -572,28 +582,23 @@ impl Desk {
         if let Some(rest) = action_arg {
             let query = rest.trim();
             if !query.is_empty() {
-                if let Some(active_id) = self.stage_hub.active_stage.clone() {
-                    let matched = self.active_stage_state().and_then(|state| {
-                        state.actions.iter().find(|item| {
-                            item.id.as_str().eq_ignore_ascii_case(query)
-                                || item.label.as_str().eq_ignore_ascii_case(query)
-                        })
-                    });
-                    let (action_id, display_label) = matched.map_or_else(
-                        || (Str::copy_str(query), Str::copy_str(query)),
-                        |item| (item.id.clone(), item.label.clone()),
-                    );
-                    self.send_stage_command(
-                        &StageBusCommand::TriggerAction { stage: active_id, action: action_id },
-                        turn,
-                    )?;
-                    self.state.type_line(String::new());
-                    self.draft_doc = Document::default();
-                    let now_secs = turn.wall_time().secs();
-                    self.wall_now_secs = now_secs;
-                    self.thread.notice(text!("Triggered stage action **{display_label}**."), now_secs);
-                    return Ok(true);
-                }
+                let active_id = Str::copy_str(self.active_stage_id());
+                let matched = self.active_stage_state().and_then(|state| {
+                    state.actions.iter().find(|item| {
+                        item.id.as_str().eq_ignore_ascii_case(query) || item.label.as_str().eq_ignore_ascii_case(query)
+                    })
+                });
+                let (action_id, display_label) = matched.map_or_else(
+                    || (Str::copy_str(query), Str::copy_str(query)),
+                    |item| (item.id.clone(), item.label.clone()),
+                );
+                self.send_stage_command(&StageBusCommand::TriggerAction { stage: active_id, action: action_id }, turn)?;
+                self.state.type_line(String::new());
+                self.draft_doc = Document::default();
+                let now_secs = turn.wall_time().secs();
+                self.wall_now_secs = now_secs;
+                self.thread.notice(text!("Triggered stage action **{display_label}**."), now_secs);
+                return Ok(true);
             }
         }
         Ok(false)

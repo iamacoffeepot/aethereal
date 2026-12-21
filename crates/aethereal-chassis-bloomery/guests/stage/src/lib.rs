@@ -20,6 +20,30 @@ pub use sabi::{
 use aethereal_actor::{Beginning, Ended, Fault, Speaks, Subscribers, Turn, actor};
 use aethereal_data::{Bound, Plain, Str, text};
 
+/// Built-in pinned stage id for the Void home canvas and Bloomery Studio self-modification project.
+pub const VOID_STAGE_ID: &str = "void";
+
+/// Whether `stage_id` names the built-in pinned Void project.
+#[must_use]
+pub fn is_void_stage(stage_id: &str) -> bool {
+    stage_id == VOID_STAGE_ID
+}
+
+/// Constructs the built-in pinned Void [`StageState`] entry.
+#[must_use]
+pub fn void_stage_state(active: bool) -> StageState {
+    StageState {
+        id: Str::from_static(VOID_STAGE_ID),
+        title: Str::from_static("Void"),
+        summary: Str::from_static("Bloomery Studio · Home canvas & main app"),
+        actions: Vec::new(),
+        paused: false,
+        active,
+        tick: 0,
+        is_blank: false,
+    }
+}
+
 /// Logical-pixel bounding rect assigned to the active board stage in Docked mode.
 #[derive(Debug, Clone, Copy, PartialEq, Plain)]
 #[kind(name = "bloomery.stage.rect")]
@@ -106,10 +130,10 @@ pub struct QueuedPatch {
 }
 
 /// Aggregated multi-stage and worker/patch queue snapshot pushed from [`StageBus`] to `Desk`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.stage.hub_snapshot")]
 pub struct StageHubSnapshot {
-    pub active_stage: Option<Str>,
+    pub active_stage: Str,
     pub stages: Vec<StageState>,
     pub agents: Vec<StageAgentSummary>,
     pub workers: Vec<WorkerJob>,
@@ -119,12 +143,27 @@ pub struct StageHubSnapshot {
     pub runtime_settings: StageAgentRuntimeSettings,
 }
 
+impl Default for StageHubSnapshot {
+    fn default() -> Self {
+        Self {
+            active_stage: Str::from_static(VOID_STAGE_ID),
+            stages: Vec::new(),
+            agents: Vec::new(),
+            workers: Vec::new(),
+            patches: Vec::new(),
+            steering_cadence: SteeringCadence::default(),
+            available_profiles: Vec::new(),
+            runtime_settings: StageAgentRuntimeSettings::default(),
+        }
+    }
+}
+
 /// Control messages forwarded from [`StageBus`] to subscribed stages.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.stage.control")]
 pub enum StageControl {
-    /// Selects which stage id is foreground (`None` means the calm Void canvas).
-    SetActiveStage(Option<Str>),
+    /// Selects which stage id is foreground (`"void"` means the calm Void home project).
+    SetActiveStage(Str),
     /// Pauses or resumes simulation and game hotkeys on `stage`.
     SetPaused { stage: Str, paused: bool },
     /// Advances `stage` by `count` deterministic 1/60s frames.
@@ -139,7 +178,8 @@ pub enum StageControl {
 #[derive(Debug, Clone, PartialEq, Plain)]
 #[kind(name = "bloomery.stage.bus_command")]
 pub enum StageBusCommand {
-    SelectStage(Option<Str>),
+    /// Selects which hosted stage is foreground (`"void"` selects the built-in Void project).
+    SelectStage(Str),
     /// Overrides the active `Board` pin without changing the selected project (for example, `"scratchpad"`).
     SetLensPin(Option<Str>),
     CreateBlankStage {
@@ -240,27 +280,6 @@ type ObserverHearing = (StageHubSnapshot,);
 type FrameBridgeHearing = (StageFrameUpdate,);
 type QueueBridgeHearing = (StageQueueAction,);
 
-/// Currently selected project stage tracked by [`StageBus`].
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.stage.active_stage")]
-enum ActiveStage {
-    Void,
-    Selected(Str),
-}
-
-impl ActiveStage {
-    fn from_option(value: Option<Str>) -> Self {
-        value.map_or(Self::Void, Self::Selected)
-    }
-
-    fn as_option(&self) -> Option<Str> {
-        match self {
-            Self::Void => None,
-            Self::Selected(stage) => Some(stage.clone()),
-        }
-    }
-}
-
 /// Optional lens pin override tracked by [`StageBus`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.stage.lens_pin_override")]
@@ -311,7 +330,7 @@ pub struct StageBus {
     observers: Subscribers<ObserverHearing>,
     frame_bridges: Subscribers<FrameBridgeHearing>,
     queue_bridges: Subscribers<QueueBridgeHearing>,
-    active_stage: ActiveStage,
+    active_stage: Str,
     lens_pin: LensPinOverride,
     stage_rect: StageRectState,
     stage_states: Vec<StageState>,
@@ -332,25 +351,25 @@ impl StageBus {
             return Some(pin.clone());
         }
 
-        let ActiveStage::Selected(active) = &self.active_stage else {
+        if is_void_stage(self.active_stage.as_str()) {
             return None;
-        };
+        }
 
-        let is_blank = self.stage_states.iter().any(|item| &item.id == active && item.is_blank);
+        let is_blank = self.stage_states.iter().any(|item| item.id == self.active_stage && item.is_blank);
         if is_blank {
             None
         } else {
-            Some(active.clone())
+            Some(self.active_stage.clone())
         }
     }
 
-    fn effective_stage_target(&self) -> Option<Str> {
-        self.lens_pin.as_option().or_else(|| self.active_stage.as_option())
+    fn effective_stage_target(&self) -> Str {
+        self.lens_pin.as_option().unwrap_or_else(|| self.active_stage.clone())
     }
 
     fn snapshot(&self) -> StageHubSnapshot {
         StageHubSnapshot {
-            active_stage: self.active_stage.as_option(),
+            active_stage: self.active_stage.clone(),
             stages: self.stage_states.clone(),
             agents: self.agents.clone(),
             workers: self.workers.clone(),
@@ -442,10 +461,10 @@ impl StageBus {
             tick: 0,
             is_blank: true,
         });
-        self.active_stage = ActiveStage::Selected(id.clone());
+        self.active_stage = id.clone();
         self.lens_pin = LensPinOverride::None;
         turn.to(&self.frame_bridges).send(&StageFrameUpdate::SetActivePin(None))?;
-        turn.to(&self.stages).send(&StageControl::SetActiveStage(Some(id)))?;
+        turn.to(&self.stages).send(&StageControl::SetActiveStage(id))?;
         self.broadcast_snapshot(turn)
     }
 
@@ -476,10 +495,10 @@ impl StageBus {
             observers: Subscribers::new(),
             frame_bridges: Subscribers::new(),
             queue_bridges: Subscribers::new(),
-            active_stage: ActiveStage::Selected(Str::from_static("pong")),
+            active_stage: Str::from_static("pong"),
             lens_pin: LensPinOverride::None,
             stage_rect: StageRectState::Unlaid,
-            stage_states: Vec::new(),
+            stage_states: vec![void_stage_state(false)],
             agents: Vec::new(),
             workers: Vec::new(),
             patches: Vec::new(),
@@ -579,14 +598,19 @@ impl StageBus {
     fn command(&mut self, command: StageBusCommand, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         match command {
             StageBusCommand::SelectStage(target) => {
-                self.active_stage = ActiveStage::from_option(target.clone());
+                let resolved = if target.is_empty() {
+                    Str::from_static(VOID_STAGE_ID)
+                } else {
+                    target
+                };
+                self.active_stage = resolved.clone();
                 self.lens_pin = LensPinOverride::None;
                 for state in &mut self.stage_states {
-                    state.active = target.as_ref().is_some_and(|id| id == &state.id);
+                    state.active = state.id == resolved;
                 }
                 let board_pin = self.active_board_pin();
                 turn.to(&self.frame_bridges).send(&StageFrameUpdate::SetActivePin(board_pin))?;
-                turn.to(&self.stages).send(&StageControl::SetActiveStage(target))?;
+                turn.to(&self.stages).send(&StageControl::SetActiveStage(resolved))?;
                 self.broadcast_snapshot(turn)?;
             }
             StageBusCommand::SetLensPin(pin) => {
@@ -610,7 +634,8 @@ impl StageBus {
                 turn.to(&self.frame_bridges).send(&StageFrameUpdate::SetRect(rect))?;
             }
             StageBusCommand::SetPaused(paused) => {
-                if let ActiveStage::Selected(stage) = self.active_stage.clone() {
+                let stage = self.active_stage.clone();
+                if !is_void_stage(stage.as_str()) {
                     if let Some(state) = self.stage_states.iter_mut().find(|item| item.id == stage) {
                         state.paused = paused;
                     }
@@ -620,7 +645,8 @@ impl StageBus {
             }
             StageBusCommand::StepFrames(count) => {
                 let steps = count.clamp(1, 300);
-                if let ActiveStage::Selected(stage) = self.active_stage.clone() {
+                let stage = self.active_stage.clone();
+                if !is_void_stage(stage.as_str()) {
                     if let Some(state) = self.stage_states.iter_mut().find(|item| item.id == stage) {
                         state.tick = state.tick.saturating_add(u64::from(steps));
                     }

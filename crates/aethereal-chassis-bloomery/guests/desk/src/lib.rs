@@ -28,12 +28,12 @@ use aethereal_bloomery_desk_ui::{canvas, review, state, thread};
 pub use aethereal_bloomery_views::{DeskId, DeskRequested, PickPin, Stroke, format_attachment_badge};
 pub use canvas::{DockAnchor, ToolMode};
 pub use desk_state::{
-    ActiveAgent, AgentConnectionNotice, HistoryFilter, OpenAgentStage, PendingAgentConfig, SessionCapabilities,
-    SessionModelChoice,
+    ActiveAgent, AgentConnectionNotice, DraftAgentTab, HistoryFilter, LastUsedAgentConfig, OpenAgentStage,
+    OpenAgentTab, PendingAgentConfig, SessionCapabilities, SessionModelChoice,
 };
 use desk_state::{
-    DeskWindow, DockDrag, ExpandedWorker, FollowedAgentSession, InlineAgentRename, OpenFile, OpenReview, PenPreview,
-    ReviewSabiPanel, StageRectSync, StepPending, VoidDrawerDrag, VoidDrawerPos,
+    DeskWindow, DockDrag, ExpandedWorker, FileIndexRoot, FollowedAgentSession, InlineAgentRename, OpenFile, OpenReview,
+    PenPreview, PendingDraftBind, ReviewSabiPanel, StageRectSync, StepPending, VoidDrawerDrag, VoidDrawerPos,
 };
 use events::__DeskEventArgs;
 pub use items::{
@@ -128,6 +128,9 @@ pub struct Desk {
     file_search_query: Str,
     file_dir_stack: Vec<(Str, Ref<Tree>)>,
     file_entries: Vec<FileEntry>,
+    file_branch_index: Vec<FileEntry>,
+    file_index_root: FileIndexRoot,
+    file_index_dirs_visited: u32,
     file_open: OpenFile,
     file_open_lines: Vec<Str>,
     file_markdown_rendered: bool,
@@ -184,6 +187,11 @@ pub struct Desk {
     pub pending_agent_config: PendingAgentConfig,
     pub history_filter: HistoryFilter,
     pub history_search: Str,
+    pub draft_agent_tabs: Vec<DraftAgentTab>,
+    pub open_agent_tabs: Vec<OpenAgentTab>,
+    next_draft_agent_id: u64,
+    pub last_used_agent_config: LastUsedAgentConfig,
+    pending_draft_bind: PendingDraftBind,
 }
 
 impl Desk {
@@ -231,6 +239,26 @@ impl Desk {
     #[must_use]
     pub fn file_search_query(&self) -> &str {
         self.file_search_query.as_str()
+    }
+
+    #[must_use]
+    pub fn file_branch_index(&self) -> &[FileEntry] {
+        &self.file_branch_index
+    }
+
+    #[must_use]
+    pub fn draft_agent_tabs(&self) -> &[DraftAgentTab] {
+        &self.draft_agent_tabs
+    }
+
+    #[must_use]
+    pub fn open_agent_tabs(&self) -> &[OpenAgentTab] {
+        &self.open_agent_tabs
+    }
+
+    #[must_use]
+    pub const fn last_used_agent_config(&self) -> &LastUsedAgentConfig {
+        &self.last_used_agent_config
     }
 
     #[must_use]
@@ -453,15 +481,18 @@ impl Desk {
         };
         let target = Target::of::<Interface>(config.frame);
         let ui = Screen::begin(target, config.viewport, turn)?;
-        let initial_stage_hub =
-            StageHubSnapshot { active_stage: Some(Str::from_static("pong")), ..StageHubSnapshot::default() };
+        let initial_stage_hub = StageHubSnapshot {
+            active_stage: Str::from_static("pong"),
+            stages: vec![aethereal_bloomery_stage::void_stage_state(false)],
+            ..StageHubSnapshot::default()
+        };
         let theme = WorkbenchTheme::default();
         let mut desk = Self {
             ui,
             theme,
             rail_side: RailSide::default(),
             projects_sidebar_open: false,
-            expanded_projects: vec![Str::from_static("pong")],
+            expanded_projects: vec![Str::from_static("void"), Str::from_static("pong")],
             archived_stages: Vec::new(),
             deleted_stages: Vec::new(),
             archived_section_open: false,
@@ -482,6 +513,9 @@ impl Desk {
             file_search_query: Str::empty(),
             file_dir_stack: Vec::new(),
             file_entries: Vec::new(),
+            file_branch_index: Vec::new(),
+            file_index_root: FileIndexRoot::Idle,
+            file_index_dirs_visited: 0,
             file_open: OpenFile::Closed,
             file_open_lines: Vec::new(),
             file_markdown_rendered: true,
@@ -538,6 +572,11 @@ impl Desk {
             pending_agent_config: PendingAgentConfig::None,
             history_filter: HistoryFilter::All,
             history_search: Str::empty(),
+            draft_agent_tabs: Vec::new(),
+            open_agent_tabs: Vec::new(),
+            next_draft_agent_id: 1,
+            last_used_agent_config: LastUsedAgentConfig::default(),
+            pending_draft_bind: PendingDraftBind::None,
         };
         let initial_rect = desk.computed_stage_rect();
         desk.stage_rect_sync = StageRectSync::from_rect(initial_rect);
@@ -568,7 +607,7 @@ impl Desk {
         }
         let paused = self.active_stage_paused();
         if let StepPending::Stepping { stage, frames } = &mut self.step_pending {
-            let still_same = self.stage_hub.active_stage.as_ref() == Some(stage) && paused;
+            let still_same = self.stage_hub.active_stage == *stage && paused;
             if still_same {
                 let active = stage.clone();
                 let remaining = frames.saturating_sub(1);
@@ -626,6 +665,7 @@ impl Desk {
             }
         }
         self.stage_hub = snapshot;
+        self.reconcile_pending_draft_bind(turn)?;
         self.refresh_review_view_cache();
         if let ActiveAgent::Agent(agent_id) = self.active_agent {
             self.query_agent_detail(agent_id, false, turn)?;
@@ -836,6 +876,9 @@ impl Upgrades for Desk {
             file_search_query: old.form.file_search_query.ok().flatten().unwrap_or_else(Str::empty),
             file_dir_stack: old.form.file_dir_stack.ok().flatten().unwrap_or_default(),
             file_entries: old.form.file_entries.ok().flatten().unwrap_or_default(),
+            file_branch_index: old.form.file_branch_index.ok().flatten().unwrap_or_default(),
+            file_index_root: old.form.file_index_root.ok().flatten().unwrap_or_default(),
+            file_index_dirs_visited: old.form.file_index_dirs_visited.ok().flatten().unwrap_or(0),
             file_open: old.form.file_open.ok().flatten().unwrap_or_default(),
             file_open_lines: old.form.file_open_lines.ok().flatten().unwrap_or_default(),
             file_markdown_rendered: old.form.file_markdown_rendered.ok().flatten().unwrap_or(true),
@@ -892,6 +935,11 @@ impl Upgrades for Desk {
             pending_agent_config: PendingAgentConfig::None,
             history_filter: old.form.history_filter.ok().flatten().unwrap_or_default(),
             history_search: old.form.history_search.ok().flatten().unwrap_or_else(Str::empty),
+            draft_agent_tabs: old.form.draft_agent_tabs.ok().flatten().unwrap_or_default(),
+            open_agent_tabs: old.form.open_agent_tabs.ok().flatten().unwrap_or_default(),
+            next_draft_agent_id: old.form.next_draft_agent_id.ok().flatten().unwrap_or(1),
+            last_used_agent_config: old.form.last_used_agent_config.ok().flatten().unwrap_or_default(),
+            pending_draft_bind: old.form.pending_draft_bind.ok().flatten().unwrap_or_default(),
         };
         desk.refresh_file_view_cache();
         desk.refresh_review_view_cache();

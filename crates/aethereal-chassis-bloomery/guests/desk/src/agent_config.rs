@@ -150,8 +150,11 @@ impl Desk {
         items
     }
 
-    /// Selects a provider profile by its picker index.
+    /// Selects a provider profile by its picker index. Locked once an agent session has initialized (editable in Draft).
     pub fn select_profile_by_index(&mut self, index: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if let ActiveAgent::Agent(_) = self.active_agent {
+            return Ok(());
+        }
         let Some(idx) = usize::try_from(index).ok() else {
             return Ok(());
         };
@@ -234,12 +237,26 @@ impl Desk {
             && self.session_capabilities.profile != *profile;
         if !profile.is_empty() {
             self.selected_profile = profile.clone();
+            self.last_used_agent_config.profile = profile.clone();
         }
         self.selected_model = model.clone();
         self.effort = effort;
+        self.last_used_agent_config.model = model.clone();
+        self.last_used_agent_config.effort = effort;
         if provider_changed {
             self.session_capabilities.clear();
             self.session_capabilities.profile = profile.clone();
+        }
+
+        if let ActiveAgent::Draft(draft_id) = self.active_agent {
+            if let Some(draft) = self.draft_agent_tabs.iter_mut().find(|tab| tab.id == draft_id) {
+                if !profile.is_empty() {
+                    draft.profile = profile.clone();
+                }
+                draft.model = model.clone();
+                draft.effort = effort;
+            }
+            return Ok(());
         }
 
         let thought_level = effort_to_stage_thought(effort);
@@ -289,6 +306,9 @@ impl Desk {
                     now_secs,
                 );
             }
+            ActiveAgent::Draft(_) => {
+                self.thread.notice(Str::from_static("*Draft tab has no active context to compact yet.*"), now_secs);
+            }
         }
         Ok(())
     }
@@ -312,6 +332,9 @@ impl Desk {
                     Str::from_static("*Hibernated Main subprocess — next message resumes seamlessly.*"),
                     now_secs,
                 );
+            }
+            ActiveAgent::Draft(_) => {
+                self.thread.notice(Str::from_static("*Draft tab has no running session to hibernate.*"), now_secs);
             }
         }
         Ok(())
@@ -375,7 +398,7 @@ impl Desk {
 
     #[must_use]
     pub fn show_history_stage_surface(&self) -> bool {
-        !self.is_on_void() && self.is_history_lens_active()
+        self.is_history_lens_active()
     }
 
     #[must_use]

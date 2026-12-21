@@ -599,7 +599,7 @@ impl Pong {
     fn stage_control(&mut self, control: StageControl, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         match control {
             StageControl::SetActiveStage(target) => {
-                let active = target.as_deref() == Some("pong");
+                let active = target.as_str() == "pong";
                 if self.stage_active != active {
                     self.stage_active = active;
                     self.publish_state(turn)?;

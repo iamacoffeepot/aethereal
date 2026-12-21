@@ -393,7 +393,7 @@ impl Sandbox {
     fn stage_control(&mut self, control: StageControl, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         match control {
             StageControl::SetActiveStage(target) => {
-                let active = target.as_deref() == Some("sandbox");
+                let active = target.as_str() == "sandbox";
                 if self.stage_active != active {
                     self.stage_active = active;
                     self.publish_state(turn)?;
