@@ -366,12 +366,11 @@ impl SessionState {
     pub fn opened(opened: SessionOpened) -> Self {
         let slots = opened.slots.clone();
         let bound_external_session = match &opened.driver {
-            SessionDriver::Acp(acp) => match acp.external_session_id.as_deref() {
-                Some(raw) => {
-                    ExternalSessionId::parse(raw).map_or(BoundExternalSession::Unbound, BoundExternalSession::Bound)
-                }
-                None => BoundExternalSession::Unbound,
-            },
+            SessionDriver::Acp(acp) => acp
+                .external_session_id
+                .as_deref()
+                .and_then(|raw| ExternalSessionId::parse(raw).ok())
+                .map_or(BoundExternalSession::Unbound, BoundExternalSession::Bound),
             SessionDriver::Program(_) => BoundExternalSession::Unbound,
         };
 

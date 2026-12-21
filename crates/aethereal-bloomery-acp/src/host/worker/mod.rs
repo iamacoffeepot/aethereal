@@ -290,15 +290,10 @@ impl AcpSession {
             return Err(Fault::new(&Undriven { session: config.opened.session })?);
         };
 
-        let bound_external_session = match config.bound_external_session {
-            Some(id) => WorkerExternalSession::Bound(id),
-            None => match agent.external_session_id.as_deref() {
-                Some(raw) => {
-                    ExternalSessionId::parse(raw).map_or(WorkerExternalSession::Unbound, WorkerExternalSession::Bound)
-                }
-                None => WorkerExternalSession::Unbound,
-            },
-        };
+        let bound_external_session = config
+            .bound_external_session
+            .or_else(|| agent.external_session_id.as_deref().and_then(|raw| ExternalSessionId::parse(raw).ok()))
+            .map_or(WorkerExternalSession::Unbound, WorkerExternalSession::Bound);
         let mut desired_thought_level = ConfiguredThoughtLevel::ProviderDefault;
         let mut desired_model = DesiredModel::ProviderDefault;
         let mut desired_mode = DesiredMode::ProviderDefault;

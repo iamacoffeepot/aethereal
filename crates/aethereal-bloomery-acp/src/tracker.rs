@@ -184,12 +184,11 @@ impl Tracker {
         let session = opened.session.clone();
         let slots = opened.slots.clone();
         let external_session = match &opened.driver {
-            SessionDriver::Acp(acp) => match acp.external_session_id.as_deref() {
-                Some(raw) => {
-                    ExternalSessionId::parse(raw).map_or(TrackedExternalSession::Unbound, TrackedExternalSession::Bound)
-                }
-                None => TrackedExternalSession::Unbound,
-            },
+            SessionDriver::Acp(acp) => acp
+                .external_session_id
+                .as_deref()
+                .and_then(|raw| ExternalSessionId::parse(raw).ok())
+                .map_or(TrackedExternalSession::Unbound, TrackedExternalSession::Bound),
             SessionDriver::Program(_) => TrackedExternalSession::Unbound,
         };
         self.sessions.insert(session.clone(), Tracked { opened, phase: Phase::Idle, external_session, slots });
