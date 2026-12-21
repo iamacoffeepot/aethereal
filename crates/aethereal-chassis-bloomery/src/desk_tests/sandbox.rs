@@ -174,6 +174,7 @@ fn sandboxed_desk_clones_live_stage_bus_and_never_mutates_live_state_or_journal(
     harness.tell(
         bus,
         &StageQueueSync {
+            agents: Vec::new(),
             workers: Vec::new(),
             patches: vec![QueuedPatch {
                 id: 42,
