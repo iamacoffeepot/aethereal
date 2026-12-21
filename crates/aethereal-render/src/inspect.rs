@@ -303,44 +303,114 @@ pub struct DescribedScene {
     pub properties: Vec<InspectProperty>,
 }
 
-/// Entry-indexed lookup table helping 2D/3D scene actors implement [`EntryDescriber`] cleanly.
+/// Sorted draw-list entry map with O(1) monotonic recording and O(log N) binary-search lookup (ADR-0055).
 ///
-/// Clear the table at the start of each frame and call [`ScenePickTable::record`] as draw calls are appended to the
-/// actor's [`DrawList`](crate::draw_list::DrawList). Answering [`DescribeEntry`] is then a single O(1) lookup via
-/// [`ScenePickTable::describe`].
+/// Large 2D/3D scene actors should store lightweight entity IDs in a `SceneEntryMap<EntityId>` (calling
+/// [`clear`](Self::clear) each frame to retain backing capacity with zero per-frame string/property allocations) and
+/// build [`DescribedScene`] lazily inside [`EntryDescriber`] via [`describe_with`](Self::describe_with).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SceneEntryMap<T> {
+    entries: Vec<(u32, T)>,
+}
+
+impl<T> Default for SceneEntryMap<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T> SceneEntryMap<T> {
+    /// Creates an empty map.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self { entries: Vec::new() }
+    }
+
+    /// Creates an empty map pre-allocated for `capacity` draw entries.
+    #[must_use]
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self { entries: Vec::with_capacity(capacity) }
+    }
+
+    /// Clears all recorded entries while retaining allocated capacity across frames.
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+
+    /// Associates draw-list entry index `entry` with `value` in O(1) amortized time when entries are recorded in
+    /// ascending draw-list order (and O(log N) lookup when overwriting or inserting out of order).
+    pub fn record(&mut self, entry: u32, value: T) {
+        if self.entries.last().is_none_or(|(last, _)| *last < entry) {
+            self.entries.push((entry, value));
+            return;
+        }
+        match self.entries.binary_search_by_key(&entry, |(idx, _)| *idx) {
+            Ok(pos) => self.entries[pos].1 = value,
+            Err(pos) => self.entries.insert(pos, (entry, value)),
+        }
+    }
+
+    /// Looks up the value recorded for draw-list index `entry` in O(log N) time.
+    #[must_use]
+    pub fn lookup(&self, entry: u32) -> Option<&T> {
+        let pos = self.entries.binary_search_by_key(&entry, |(idx, _)| *idx).ok()?;
+        Some(&self.entries[pos].1)
+    }
+
+    /// Lazily resolves draw-list index `entry` into an [`EntryDescribed::Scene`] only when [`DescribeEntry`] is asked,
+    /// avoiding per-frame string and property allocations while X-Ray is inactive.
+    #[must_use]
+    pub fn describe_with<F>(&self, entry: u32, build: F) -> EntryDescribed
+    where
+        F: FnOnce(&T) -> DescribedScene,
+    {
+        self.lookup(entry).map_or(EntryDescribed::Unknown, |id| EntryDescribed::Scene(build(id)))
+    }
+
+    /// Number of draw-list entries currently recorded.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether no entries have been recorded yet.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+/// Convenience entry-indexed table storing eager [`DescribedScene`] values for small scenes.
+///
+/// Backed by [`SceneEntryMap`] (O(1) monotonic record, O(log N) lookup). For scenes with thousands of draw calls per
+/// frame, prefer [`SceneEntryMap<EntityId>`] with [`SceneEntryMap::describe_with`] so descriptors are allocated lazily
+/// on hover/click only.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ScenePickTable {
-    entries: Vec<(u32, DescribedScene)>,
+    entries: SceneEntryMap<DescribedScene>,
 }
 
 impl ScenePickTable {
     /// Creates an empty table.
     #[must_use]
     pub const fn new() -> Self {
-        Self { entries: Vec::new() }
+        Self { entries: SceneEntryMap::new() }
     }
 
-    /// Clears all recorded entries before building a new frame's draw list.
+    /// Clears all recorded entries while retaining allocated capacity.
     pub fn clear(&mut self) {
         self.entries.clear();
     }
 
     /// Associates draw-list entry index `entry` with `scene`.
     pub fn record(&mut self, entry: u32, scene: DescribedScene) {
-        if let Some(existing) = self.entries.iter_mut().find(|(idx, _)| *idx == entry) {
-            existing.1 = scene;
-        } else {
-            self.entries.push((entry, scene));
-        }
+        self.entries.record(entry, scene);
     }
 
     /// Resolves draw-list index `entry` into an [`EntryDescribed`] answer for [`EntryDescriber`].
     #[must_use]
     pub fn describe(&self, entry: u32) -> EntryDescribed {
-        self.entries
-            .iter()
-            .find(|(idx, _)| *idx == entry)
-            .map_or(EntryDescribed::Unknown, |(_, scene)| EntryDescribed::Scene(scene.clone()))
+        self.entries.describe_with(entry, Clone::clone)
     }
 
     /// Number of described draw-list entries currently recorded.
@@ -451,6 +521,40 @@ mod tests {
         table.clear();
         assert!(table.is_empty());
         assert_eq!(table.describe(7), EntryDescribed::Unknown);
+    }
+
+    #[test]
+    fn scene_entry_map_scales_monotonically_handles_overwrites_and_describes_lazily() {
+        let mut map = SceneEntryMap::with_capacity(10_000);
+        for entry in 0_u32..10_000 {
+            map.record(entry, entry.wrapping_mul(3));
+        }
+        // Out-of-order overwrite preserves sorted invariant.
+        map.record(42, 999_999);
+        assert_eq!(map.len(), 10_000);
+        assert_eq!(map.lookup(42), Some(&999_999));
+        assert_eq!(map.lookup(9_999), Some(&(9_999 * 3)));
+        assert_eq!(map.lookup(10_000), None);
+
+        let described = map.describe_with(42, |entity_id| {
+            use aethereal_data::text;
+            DescribedScene {
+                id: text!("entity/{entity_id}"),
+                name: Str::from_static("Lazy Mesh"),
+                kind: ElementKind::Mesh,
+                world_position: Some(Vec3::new(0.0, 1.0, 0.0)),
+                screen_rect: None,
+                properties: vec![InspectProperty::int("entity_id", i64::from(*entity_id))],
+            }
+        });
+        let EntryDescribed::Scene(scene) = described else {
+            panic!("expected lazy Scene descriptor");
+        };
+        assert_eq!(scene.id.as_str(), "entity/999999");
+        assert_eq!(
+            map.describe_with(50_000, |_| unreachable!("must not invoke builder on miss")),
+            EntryDescribed::Unknown
+        );
     }
 
     #[test]
