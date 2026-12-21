@@ -19,7 +19,8 @@ pub use build::{
 };
 pub use desk::{
     BASELINE_SLOT, DeskId, DeskLife, DeskPrewarm, DeskRequested, DeskSession, DeskSessions, InspectedElement, PickPin,
-    PinTarget, ScreenOf, Stroke, WORKSPACE_SLOT, format_attachment_badge, format_desk_prompt,
+    PinTarget, ScreenOf, Stroke, WORKER_SESSION_PREFIX, WORKSPACE_SLOT, WorkerDispatched, WorkerKind,
+    format_attachment_badge, format_desk_prompt, is_worker_session,
 };
 pub use release::{
     ACTIVE_REACTORS, BACKDROP_SCREEN, BRANCH_PREFIX, DEFAULT_SHELL_SCREEN, DEPLOYED_SOURCE, MAIN_SOURCE, RELEASE_HEAD,

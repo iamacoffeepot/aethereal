@@ -185,7 +185,7 @@ pub fn handle_queue_action(
     turn: &mut Turn<'_, QueueBridge>,
 ) -> Result<(), Fault> {
     match action {
-        StageQueueAction::CancelWorker(id) => return cancel_worker(bridge, id, turn),
+        StageQueueAction::CancelWorker(id) => return bridge.cancel_worker(id, turn),
         StageQueueAction::SetSteeringCadence(cadence) => return bridge.set_steering_cadence(cadence, turn),
         StageQueueAction::RecordAttentionVerdict { patch_id, frame_id, fingerprint, verdict } => {
             return bridge.record_attention_verdict(patch_id, &frame_id, &fingerprint, verdict, turn);
@@ -208,7 +208,7 @@ pub fn pump_next_action(bridge: &mut QueueBridge, turn: &mut Turn<'_, QueueBridg
     while let Some(action) = bridge.pending_actions.pop_front() {
         let started = match action {
             StageQueueAction::CancelWorker(id) => {
-                cancel_worker(bridge, id, turn)?;
+                bridge.cancel_worker(id, turn)?;
                 false
             }
             StageQueueAction::TogglePreviewPatch(id) => start_toggle_preview(bridge, id, turn)?,
@@ -322,16 +322,6 @@ fn merge_context(state: &ActionState) -> Option<MergeContext> {
         }),
         _ => None,
     }
-}
-
-fn cancel_worker(bridge: &mut QueueBridge, id: u64, turn: &mut Turn<'_, QueueBridge>) -> Result<(), Fault> {
-    let before = bridge.workers.len();
-    bridge.workers.retain(|record| record.id != id);
-    if bridge.workers.len() != before {
-        bridge.sync_stage_bus(turn)?;
-    }
-
-    Ok(())
 }
 
 fn start_toggle_preview(bridge: &mut QueueBridge, id: u64, turn: &mut Turn<'_, QueueBridge>) -> Result<bool, Fault> {
