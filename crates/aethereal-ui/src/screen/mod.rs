@@ -97,7 +97,7 @@ use aethereal_render::draw_list::{Area, Callee, Clip, Entry, Pointer};
 use aethereal_render::font::Metrics;
 use aethereal_render::frame::Shaped;
 use aethereal_render::frame::{Frame, ShapeOf};
-use aethereal_render::inspect::{DescribedElement, EntryDescribed};
+use aethereal_render::inspect::{DescribedElement, ElementKind, EntryDescribed, InspectProperty};
 use aethereal_render::pass::{Pass, PassName};
 use aethereal_render::text::Face;
 use aethereal_window::Cursor;
@@ -663,13 +663,30 @@ impl Screen {
             Str::empty()
         };
 
+        let kind = if interactive {
+            ElementKind::Control
+        } else if !trimmed.is_empty() {
+            ElementKind::Text
+        } else if !node.children().is_empty() {
+            ElementKind::Container
+        } else {
+            ElementKind::Widget
+        };
+        let mut properties = Vec::new();
+        if let Some(placed) = laid {
+            properties.push(InspectProperty::vec2("size", placed.rect.size()));
+        }
+        properties.push(InspectProperty::bool("interactive", interactive));
+
         EntryDescribed::Element(DescribedElement {
+            kind,
             path: path.format_str(),
             name: node.name().map(Str::from_static),
             text,
             rect: laid.map(|laid| laid.rect),
             visible: laid.map(|laid| laid.rect.intersection(laid.clip)),
             interactive,
+            properties,
         })
     }
 

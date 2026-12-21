@@ -202,3 +202,11 @@ A program places what it draws by its own program, uniforms, and instances, in t
 - **A message that sets the window's cursor.** Several actors share a window, so whichever set it last would win: a game that sets its crosshair each frame would cover the console's I-beam, and nothing but arrival order would decide.
 - **A capture's cursor fixed at its press.** Simpler, but a drag begins a few pixels after the press (ADR-0056), so its source cannot declare the dragged image in time, and declaring it before the press would show the image on hover.
 - **A cursor in a field of its own beside `pointer`.** An entry that `Ignores` the pointer is never in a stack, so its cursor would be a value nothing reads, written `Cursor::Default` by custom. Folded into `Pointer`, only an entry the pointer reaches declares one.
+
+## Amendment: Typed X-Ray Descriptors & 3D Scene Picking
+
+`aethereal_render::inspect` standardizes entry descriptions beyond unstructured strings:
+
+- **`ElementKind` & `InspectProperty` / `InspectValue`:** Both UI elements (`DescribedElement`) and 2D/3D scene objects (`DescribedScene`) carry a semantic `ElementKind` (`Widget`, `Control`, `Text`, `Container`, `Slot`, `Scene2d`, `Scene3d`, `Mesh`, `Camera`, `Light`, `Effect`, `Unknown`) and typed key-value `InspectProperty` pairs (`Text`, `Float`, `Int`, `Bool`, `Vec2`, `Vec3`, `Rect2`) so inspector overlays render structured kind badges and property tables rather than concatenated prose.
+- **`EntryDescribed::Scene(DescribedScene)` & `ScenePickTable`:** 2D and 3D scene actors record draw-list entry descriptors into a per-frame `ScenePickTable` and answer `EntryDescriber` with world positions, projected bounds, and typed scene properties.
+- **3D raycast picking helpers (`screen_ray`, `ray_aabb_hit`, `pick_closest_aabb`):** Scene actors can unproject window coordinates into world-space rays via `aethereal_math::Ray::unproject` and pick the nearest world-space `Aabb` without reimplementing camera unprojection or slab intersection.

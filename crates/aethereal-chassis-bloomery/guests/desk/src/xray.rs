@@ -14,7 +14,8 @@ use aethereal_data::{ActorPath, Plain, Str, text};
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::Renderer;
 use aethereal_render::inspect::{
-    DescribeEntry, DescribedElement, EntryDescribed, InspectHit, InspectHitKind, InspectPixel, Inspected,
+    DescribeEntry, DescribedElement, DescribedScene, ElementKind, EntryDescribed, InspectHit, InspectHitKind,
+    InspectPixel, InspectProperty, Inspected,
 };
 use aethereal_render::pass::{Interface, PassName};
 use aethereal_ui::{ItemKey, KeyPath, Segment};
@@ -262,18 +263,19 @@ impl Desk {
 /// Builds a [`HoveredInspect`] from a bare GPU [`InspectHit`] (works for any 2D/3D game, world, or backdrop actor).
 pub fn build_actor_hover(hit: &InspectHit, layer_count: u32) -> HoveredInspect {
     let short = short_actor_segment(&hit.actor);
-    let glyph = Str::from_static(pass_badge(hit.pass_label.as_str()));
+    let kind = ElementKind::from_pass_label(hit.pass_label.as_str());
     let chip = clamp_chip_label(&format!("{short}#{}", hit.entry), 24);
     let pass_short = short_pass_name(hit.pass_label.as_str());
-    let detail = text!("actor={} entry=#{} pass={}", hit.actor, hit.entry, pass_short);
     HoveredInspect {
-        glyph,
+        kind,
+        title: chip.clone(),
         chip,
         actor: hit.actor.clone(),
         entry: hit.entry,
         pass_label: hit.pass_label.clone(),
         element_path: None,
-        detail,
+        world_position: None,
+        properties: vec![InspectProperty::text("pass", Str::copy_str(pass_short))],
         rect: None,
         layer_count,
     }
@@ -283,22 +285,56 @@ pub fn build_actor_hover(hit: &InspectHit, layer_count: u32) -> HoveredInspect {
 pub fn build_described_hover(hit: &InspectHit, described: &EntryDescribed, layer_count: u32) -> HoveredInspect {
     match described {
         EntryDescribed::Element(el) => build_element_hover(hit, el, layer_count),
+        EntryDescribed::Scene(scene) => build_scene_hover(hit, scene, layer_count),
         EntryDescribed::Child { path, rect } => {
             let short = short_actor_segment(&hit.actor);
             let shifted = shift_rect(*rect, hit.origin);
+            let chip = clamp_chip_label(&format!("{short}/slot#{}", hit.entry), 24);
             HoveredInspect {
-                glyph: Str::from_static("UI"),
-                chip: clamp_chip_label(&format!("{short}/slot#{}", hit.entry), 24),
+                kind: ElementKind::Slot,
+                title: chip.clone(),
+                chip,
                 actor: hit.actor.clone(),
                 entry: hit.entry,
                 pass_label: hit.pass_label.clone(),
                 element_path: Some(path.clone()),
-                detail: text!("actor={} entry=#{} slot={}", hit.actor, hit.entry, path),
+                world_position: None,
+                properties: vec![InspectProperty::text("slot", path.clone())],
                 rect: Some(shifted),
                 layer_count,
             }
         }
         EntryDescribed::Unknown => build_actor_hover(hit, layer_count),
+    }
+}
+
+fn build_scene_hover(hit: &InspectHit, scene: &DescribedScene, layer_count: u32) -> HoveredInspect {
+    let chip = clamp_chip_label(
+        if scene.name.is_empty() {
+            scene.id.as_str()
+        } else {
+            scene.name.as_str()
+        },
+        24,
+    );
+    let title = if scene.name.is_empty() {
+        scene.id.clone()
+    } else {
+        scene.name.clone()
+    };
+    let rect = scene.screen_rect.filter(|r| !r.is_empty()).map(|r| shift_rect(r, hit.origin));
+    HoveredInspect {
+        kind: scene.kind,
+        title,
+        chip,
+        actor: hit.actor.clone(),
+        entry: hit.entry,
+        pass_label: hit.pass_label.clone(),
+        element_path: Some(scene.id.clone()),
+        world_position: scene.world_position,
+        properties: scene.properties.clone(),
+        rect,
+        layer_count,
     }
 }
 
@@ -314,26 +350,29 @@ fn build_element_hover(hit: &InspectHit, el: &DescribedElement, layer_count: u32
         },
         |name| clamp_chip_label(name, 24),
     );
-    let mut detail = format!("actor={} entry=#{} path={}", hit.actor, hit.entry, el.path);
-    if let Some(name) = el.name.as_deref() {
-        detail.push_str(" name=");
-        detail.push_str(name);
-    }
+    let title = el.name.clone().unwrap_or_else(|| chip.clone());
+    let mut properties = Vec::new();
+    properties.push(InspectProperty::text("path", el.path.clone()));
     if !el.text.is_empty() {
-        detail.push_str(" \"");
-        detail.push_str(clamp_chip_label(el.text.as_str(), 48).as_str());
-        detail.push('\"');
+        properties.push(InspectProperty::text("text", clamp_chip_label(el.text.as_str(), 40)));
+    }
+    for prop in &el.properties {
+        if prop.key.as_str() != "size" {
+            properties.push(prop.clone());
+        }
     }
     let rect = el.visible.or(el.rect).filter(|r| !r.is_empty()).map(|r| shift_rect(r, hit.origin));
 
     HoveredInspect {
-        glyph: Str::from_static("UI"),
+        kind: el.kind,
+        title,
         chip,
         actor: hit.actor.clone(),
         entry: hit.entry,
         pass_label: hit.pass_label.clone(),
         element_path: Some(el.path.clone()),
-        detail: Str::from_owned(detail),
+        world_position: None,
+        properties,
         rect,
         layer_count,
     }
@@ -373,15 +412,6 @@ fn short_pass_name(pass_label: &str) -> &str {
     pass_label.rsplit('.').next().unwrap_or(pass_label)
 }
 
-/// Domain badge shown on floating X-ray chips (`"UI"` for interface passes, `"3D"` for scene/main passes).
-fn pass_badge(pass_label: &str) -> &'static str {
-    if pass_label.ends_with(".interface") || pass_label == "interface" {
-        "UI"
-    } else {
-        "3D"
-    }
-}
-
 /// Turns arbitrary text into a compact chip-friendly token (`a-z0-9_-`).
 fn sanitize_slug(raw: &str) -> String {
     let mut out = String::new();
@@ -417,7 +447,10 @@ impl Desk {
             match self.ui.describe_entry(entry) {
                 EntryDescribed::Element(el) if el.path == formatted => return Some(entry),
                 EntryDescribed::Child { path, .. } if path == formatted => return Some(entry),
-                EntryDescribed::Element(_) | EntryDescribed::Child { .. } | EntryDescribed::Unknown => {}
+                EntryDescribed::Element(_)
+                | EntryDescribed::Scene(_)
+                | EntryDescribed::Child { .. }
+                | EntryDescribed::Unknown => {}
             }
         }
         None
@@ -451,13 +484,14 @@ mod tests {
             interactive: false,
         };
         let hovered = build_actor_hover(&hit, 2);
-        assert_eq!(hovered.glyph.as_str(), "3D");
+        assert_eq!(hovered.kind, ElementKind::Scene3d);
+        assert_eq!(hovered.kind.badge(), "3D");
         assert_eq!(hovered.chip.as_str(), "pong#3");
         assert_eq!(hovered.actor.as_str(), "aether.ui.cork_board/bloomery.pong");
         assert_eq!(hovered.entry, 3);
         assert_eq!(hovered.layer_count, 2);
         assert!(hovered.rect.is_none());
-        assert!(hovered.detail.as_str().contains("aether.ui.cork_board/bloomery.pong"));
+        assert!(hovered.format_summary().as_str().contains("aether.ui.cork_board/bloomery.pong"));
     }
 
     #[test]
@@ -473,18 +507,53 @@ mod tests {
             interactive: true,
         };
         let described = EntryDescribed::Element(DescribedElement {
+            kind: ElementKind::Control,
             path: Str::from_static("0/2/1"),
             name: Some(Str::from_static("send_btn")),
             text: Str::from_static("Send"),
             rect: Some(Rect2 { min: Vec2::new(10.0, 20.0), max: Vec2::new(90.0, 48.0) }),
             visible: Some(Rect2 { min: Vec2::new(10.0, 20.0), max: Vec2::new(90.0, 48.0) }),
             interactive: true,
+            properties: vec![InspectProperty::bool("interactive", true)],
         });
         let hovered = build_described_hover(&hit, &described, 3);
-        assert_eq!(hovered.glyph.as_str(), "UI");
+        assert_eq!(hovered.kind, ElementKind::Control);
+        assert_eq!(hovered.title.as_str(), "send_btn");
         assert_eq!(hovered.chip.as_str(), "send_btn");
         assert_eq!(hovered.rect, Some(Rect2 { min: Vec2::new(378.0, 88.0), max: Vec2::new(458.0, 116.0) }));
-        assert!(hovered.detail.as_str().contains("entry=#12"));
-        assert!(hovered.detail.as_str().contains("name=send_btn"));
+        assert!(hovered.format_summary().as_str().contains("entry=#12"));
+        assert!(hovered.format_summary().as_str().contains("send_btn"));
+    }
+
+    #[test]
+    fn described_3d_scene_object_preserves_kind_world_position_and_properties() {
+        use aethereal_math::Vec3;
+
+        let hit = InspectHit {
+            actor: ActorPath::new("aether.ui.cork_board/world.scene"),
+            describer: None,
+            entry: 5,
+            pass: PassName::of::<Main>(),
+            pass_label: Str::from_static("aether.render.main"),
+            origin: Vec2::new(100.0, 40.0),
+            kind: InspectHitKind::Draw,
+            interactive: false,
+        };
+        let described = EntryDescribed::Scene(DescribedScene {
+            id: Str::from_static("mesh/pillar_02"),
+            name: Str::from_static("Marble Pillar"),
+            kind: ElementKind::Mesh,
+            world_position: Some(Vec3::new(3.5, 1.0, -4.25)),
+            screen_rect: Some(Rect2 { min: Vec2::new(20.0, 30.0), max: Vec2::new(80.0, 120.0) }),
+            properties: vec![InspectProperty::text("material", Str::from_static("travertine"))],
+        });
+        let hovered = build_described_hover(&hit, &described, 2);
+        assert_eq!(hovered.kind, ElementKind::Mesh);
+        assert_eq!(hovered.title.as_str(), "Marble Pillar");
+        assert_eq!(hovered.world_position, Some(Vec3::new(3.5, 1.0, -4.25)));
+        assert_eq!(hovered.rect, Some(Rect2 { min: Vec2::new(120.0, 70.0), max: Vec2::new(180.0, 160.0) }));
+        assert_eq!(hovered.properties.len(), 1);
+        assert!(hovered.format_summary().as_str().contains("[MESH]"));
+        assert!(hovered.format_summary().as_str().contains("world=(3.50,1.00,-4.25)"));
     }
 }
