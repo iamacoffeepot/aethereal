@@ -237,6 +237,11 @@ impl Desk {
     }
 
     #[must_use]
+    pub fn is_stage_deleted(&self, stage_id: &str) -> bool {
+        self.deleted_stages.iter().any(|deleted| deleted.as_str() == stage_id)
+    }
+
+    #[must_use]
     pub fn is_project_expanded(&self, stage_id: &str) -> bool {
         self.expanded_projects.iter().any(|expanded| expanded.as_str() == stage_id)
     }
@@ -254,7 +259,7 @@ impl Desk {
         self.all_project_entries()
             .into_iter()
             .enumerate()
-            .filter(|(_, (id, _, _))| !self.is_stage_archived(id.as_str()))
+            .filter(|(_, (id, _, _))| !self.is_stage_archived(id.as_str()) && !self.is_stage_deleted(id.as_str()))
             .map(|(index, (id, title, is_blank))| {
                 let stage_index = index as u64;
                 let active = active_id == Some(id.as_str());
@@ -319,7 +324,7 @@ impl Desk {
         self.all_project_entries()
             .into_iter()
             .enumerate()
-            .filter(|(_, (id, _, _))| self.is_stage_archived(id.as_str()))
+            .filter(|(_, (id, _, _))| self.is_stage_archived(id.as_str()) && !self.is_stage_deleted(id.as_str()))
             .map(|(index, (id, title, _))| ArchivedProjectItem { index: index as u64, id, title })
             .collect()
     }

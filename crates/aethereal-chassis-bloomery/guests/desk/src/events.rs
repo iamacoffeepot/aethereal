@@ -123,7 +123,10 @@ impl Desk {
             self.archived_stages.push(stage_id.clone());
         }
         if self.active_stage_id() == Some(stage_id.as_str()) {
-            let next_active = entries.into_iter().map(|(id, _, _)| id).find(|id| !self.is_stage_archived(id.as_str()));
+            let next_active = entries
+                .into_iter()
+                .map(|(id, _, _)| id)
+                .find(|id| !self.is_stage_archived(id.as_str()) && !self.is_stage_deleted(id.as_str()));
             self.select_stage(next_active, turn)?;
         }
         Ok(())
@@ -134,7 +137,21 @@ impl Desk {
             return;
         };
         self.archived_stages.retain(|archived| archived != &stage_id);
+        self.deleted_stages.retain(|deleted| deleted != &stage_id);
         self.ensure_project_expanded(&stage_id);
+        if !self.has_archived_projects() {
+            self.archived_section_open = false;
+        }
+    }
+
+    pub fn soft_delete_archived_project(&mut self, index: u64) {
+        let Some(stage_id) = self.project_entry_id(index) else {
+            return;
+        };
+        self.archived_stages.retain(|archived| archived != &stage_id);
+        if !self.is_stage_deleted(stage_id.as_str()) {
+            self.deleted_stages.push(stage_id);
+        }
         if !self.has_archived_projects() {
             self.archived_section_open = false;
         }

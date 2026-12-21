@@ -109,6 +109,7 @@ pub struct Desk {
     pub projects_sidebar_open: bool,
     expanded_projects: Vec<Str>,
     pub archived_stages: Vec<Str>,
+    pub deleted_stages: Vec<Str>,
     archived_section_open: bool,
     pub queue_open: bool,
     pub drawer_tab: DrawerTab,
@@ -230,6 +231,12 @@ impl Desk {
     #[must_use]
     pub fn archived_stages(&self) -> &[Str] {
         &self.archived_stages
+    }
+
+    /// Stage ids soft-deleted from the archived list (kept on disk/journal and recoverable via `/restore-project`).
+    #[must_use]
+    pub fn deleted_stages(&self) -> &[Str] {
+        &self.deleted_stages
     }
 
     /// Whether the Workspace Preferences popup (`Theme`, `UI Scale`, `Dock Side`, etc.) is open.
@@ -439,6 +446,7 @@ impl Desk {
             projects_sidebar_open: false,
             expanded_projects: vec![Str::from_static("pong")],
             archived_stages: Vec::new(),
+            deleted_stages: Vec::new(),
             archived_section_open: false,
             queue_open: false,
             drawer_tab: DrawerTab::Queue,
@@ -778,6 +786,7 @@ impl Upgrades for Desk {
                 .flatten()
                 .unwrap_or_else(|| vec![Str::from_static("pong")]),
             archived_stages: old.form.archived_stages.ok().flatten().unwrap_or_default(),
+            deleted_stages: old.form.deleted_stages.ok().flatten().unwrap_or_default(),
             archived_section_open: old.form.archived_section_open.ok().flatten().unwrap_or(false),
             queue_open: old.form.queue_open.ok().flatten().unwrap_or(false),
             drawer_tab: old.form.drawer_tab.ok().flatten().unwrap_or_default(),

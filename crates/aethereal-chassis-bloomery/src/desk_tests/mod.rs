@@ -1224,6 +1224,28 @@ fn projects_sidebar_pushes_stage_and_supports_archiving() -> Result<(), Unheard>
     run(&mut harness, 2);
     assert!(harness.state(desk)?.archived_stages().is_empty(), "restored sandbox from archived list");
 
+    // Re-archive sandbox, soft-delete it via the × button, then recover it with `/restore-project sandbox`.
+    click(&mut harness, &archive_sandbox)?;
+    run(&mut harness, 2);
+    assert_eq!(harness.state(desk)?.archived_stages().len(), 1);
+    click(&mut harness, &DeskNode::ProjectsArchivedToggle.path())?;
+    run(&mut harness, 2);
+    let delete_sandbox = DeskNode::ProjectsArchivedList
+        .path()
+        .child(Segment::Item(ItemKey::new(1)))
+        .child(Segment::Place(3))
+        .child(Segment::Place(0));
+    click(&mut harness, &delete_sandbox)?;
+    run(&mut harness, 2);
+    assert!(harness.state(desk)?.archived_stages().is_empty(), "soft-deleted project removed from archived list");
+    assert_eq!(harness.state(desk)?.deleted_stages(), &[Str::from_static("sandbox")]);
+
+    click(&mut harness, &DeskNode::Prompt.path())?;
+    type_text(&mut harness, "/restore-project sandbox")?;
+    enter(&mut harness)?;
+    run(&mut harness, 2);
+    assert!(harness.state(desk)?.deleted_stages().is_empty(), "restored soft-deleted project via slash command");
+
     // Closing Projects Sidebar restores the Stage Well to x = 0.
     click(&mut harness, &DeskNode::ProjectsSidebarBtn.path())?;
     run(&mut harness, 2);
