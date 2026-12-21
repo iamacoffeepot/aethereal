@@ -2,13 +2,16 @@
 //! cleanliness checking against `engine/main`, and `StageBus` queue action synchronization.
 
 use super::QueueBridge;
+use aethereal_acp::Acp;
 use aethereal_actor::Reply;
 use aethereal_actor::{ActorRef, Answered, Anywhere, Beginning, Fault, Turn, actor, path};
+use aethereal_bloomery_acp::AcpSessions;
 use aethereal_bloomery_build::{BaseLayer, BuildCompleted, BuildFailed, BuildGraph, BuildRequested, SabiToolchain};
 use aethereal_bloomery_journal::{
     Append, Appended, Batch, Blob, Cause, EntriesRead, Entry, GetHead, HeadIs, HeadMoved, Journal, JournalSettings,
     ReadEntries, Ref, Seq,
 };
+use aethereal_bloomery_program::Driver;
 use aethereal_bloomery_programs::{
     AttentionDischargeInput, BranchMerged, BuildPublished, DeployTarget, EnqueuePatch, MergeBranch, MergeHow,
     PatchEnqueued, PublishBuild,
@@ -23,6 +26,8 @@ use aethereal_bloomery_views::{BranchHead, MAIN_SOURCE, UPSTREAM_SOURCE};
 use aethereal_chassis_headless::Headless;
 use aethereal_data::Kind;
 use aethereal_data::{Bound, Budget, Plain, Str, from_bytes, text, to_bytes};
+use aethereal_mcp::Mcp;
+use aethereal_process::Processes;
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use aethereal_tools::{
@@ -97,7 +102,12 @@ fn harness_with_queue(name: &str) -> Result<(Harness<Headless>, TempJournalDir),
         Headless::program()
             .root::<Tools>()
             .root_with::<Journal>(journal)
+            .root::<Driver>()
             .root_with::<Reactors>(ReactorSettings::default())
+            .root::<Processes>()
+            .root::<Acp>()
+            .root::<Mcp>()
+            .root::<AcpSessions>()
             .root::<StageBus>()
             .root::<Toolbox<(QueueBridge,), Tools>>()
             .root::<Observer>(),
@@ -431,7 +441,12 @@ fn harness_with_review_tools(name: &str) -> Result<(Harness<Headless>, TempJourn
         Headless::program()
             .root::<Tools>()
             .root_with::<Journal>(journal)
+            .root::<Driver>()
             .root_with::<Reactors>(ReactorSettings::default())
+            .root::<Processes>()
+            .root::<Acp>()
+            .root::<Mcp>()
+            .root::<AcpSessions>()
             .root::<StageBus>()
             .root::<ReviewToolHost>()
             .root::<Toolbox<(QueueBridge,), Tools>>()
@@ -1529,5 +1544,105 @@ fn background_agent_turn_completed_keeps_done_summary_visible() -> Result<(), Un
     assert!(snap.workers[0].stream_preview.as_str().contains("low-contrast labels"));
     assert_eq!(snap.agents.len(), 1);
     assert!(snap.agents[0].detail.as_str().contains("low-contrast labels"));
+    Ok(())
+}
+
+fn wait_for_journal_head(
+    harness: &mut Harness<Headless>,
+    journal: ActorRef<Journal>,
+    target: u64,
+) -> Result<(), Unheard> {
+    for _ in 0..200 {
+        harness.settle();
+        let ask = harness.ask(journal, &GetHead)?;
+        harness.settle();
+        if let Answered::Yes(HeadIs { head }) = harness.answer(ask)? {
+            if head.value() >= target {
+                return Ok(());
+            }
+        }
+    }
+    panic!("journal head did not reach {target}");
+}
+
+#[test]
+fn queue_bridge_handles_switch_config_compact_and_runtime_lru_cap() -> Result<(), Unheard> {
+    use aethereal_bloomery_stage::{
+        StageAgentAction, StageAgentRuntimeSettings, StageAgentScope, StageBus, StageBusCommand,
+        StageHibernationPolicy, StageThoughtLevel,
+    };
+
+    let (mut harness, _dir) = harness_with_queue("queue_pr4_config_compact_lru")?;
+    let bus = harness.root::<StageBus>();
+    let observer = harness.root::<Observer>();
+    let journal = harness.root::<Journal>();
+
+    // Configure runtime settings (LRU cap 4, hibernation 15m, auto-compact off).
+    let settings = StageAgentRuntimeSettings {
+        idle_hibernation: StageHibernationPolicy::AfterSeconds(900),
+        auto_compact_on_hibernate: false,
+        active_lru_cap: 4,
+    };
+    harness.tell(bus, &StageBusCommand::Agent(StageAgentAction::ConfigureRuntime(settings)))?;
+    harness.settle();
+    assert_eq!(harness.state(observer)?.latest.runtime_settings, settings);
+
+    // Create an agent via StageBus.
+    harness.tell(
+        bus,
+        &StageBusCommand::Agent(StageAgentAction::Create {
+            title: Str::from_static("Polish Drawer"),
+            scope: StageAgentScope::General,
+            profile: Str::from_static("agy"),
+            model: Str::empty(),
+            thought_level: StageThoughtLevel::High,
+            initial_prompt: None,
+        }),
+    )?;
+    wait_for_journal_head(&mut harness, journal, 1)?;
+    harness.settle();
+    assert_eq!(harness.state(observer)?.latest.agents.len(), 1);
+    let agent_id = harness.state(observer)?.latest.agents[0].id;
+    assert_eq!(harness.state(observer)?.latest.agents[0].generation, 1);
+
+    // Same-provider SwitchConfig updates model & effort without bumping generation.
+    harness.tell(
+        bus,
+        &StageBusCommand::Agent(StageAgentAction::SwitchConfig {
+            agent_id,
+            profile: Str::from_static("agy"),
+            model: Str::from_static("gemini-2.5-flash"),
+            thought_level: StageThoughtLevel::Low,
+        }),
+    )?;
+    wait_for_journal_head(&mut harness, journal, 2)?;
+    harness.settle();
+    let after_same = &harness.state(observer)?.latest.agents[0];
+    assert_eq!(after_same.generation, 1);
+    assert_eq!(after_same.model.as_str(), "gemini-2.5-flash");
+    assert_eq!(after_same.thought_level, StageThoughtLevel::Low);
+
+    // Cross-provider SwitchConfig journals AgentConfigChanged + AgentGenerationOpened (gen 2).
+    harness.tell(
+        bus,
+        &StageBusCommand::Agent(StageAgentAction::SwitchConfig {
+            agent_id,
+            profile: Str::from_static("claude"),
+            model: Str::from_static("claude-sonnet-4"),
+            thought_level: StageThoughtLevel::Medium,
+        }),
+    )?;
+    wait_for_journal_head(&mut harness, journal, 4)?;
+    harness.settle();
+    let after_cross = &harness.state(observer)?.latest.agents[0];
+    assert_eq!(after_cross.generation, 2);
+    assert_eq!(after_cross.profile.as_str(), "claude");
+    assert_eq!(after_cross.model.as_str(), "claude-sonnet-4");
+
+    // Explicit Compact opens gen 3 while preserving agent identity.
+    harness.tell(bus, &StageBusCommand::Agent(StageAgentAction::Compact { agent_id }))?;
+    wait_for_journal_head(&mut harness, journal, 5)?;
+    harness.settle();
+    assert_eq!(harness.state(observer)?.latest.agents[0].generation, 3);
     Ok(())
 }

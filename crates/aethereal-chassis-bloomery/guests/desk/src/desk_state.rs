@@ -1,6 +1,7 @@
 //! Explicit non-nullable state machines owned by [`crate::Desk`], replacing paired `Option`/`bool` fields.
 
 use crate::canvas::{DockAnchor, Stroke};
+use crate::items::EffortLevel;
 use aethereal_bloomery_stage::StageRect;
 use aethereal_data::{Plain, Str};
 use aethereal_math::Vec2;
@@ -474,4 +475,93 @@ impl FollowedAgentSession {
             Self::Session(session) => Some(session),
         }
     }
+}
+
+/// Explicit or provider-default model choice selected in the composer footer.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.session_model_choice")]
+pub enum SessionModelChoice {
+    #[default]
+    ProviderDefault,
+    Explicit(Str),
+}
+
+impl SessionModelChoice {
+    /// Returns the explicit model identifier, if one was chosen.
+    #[must_use]
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::ProviderDefault => None,
+            Self::Explicit(model) => (!model.is_empty()).then_some(model.as_str()),
+        }
+    }
+
+    /// Wire string carried across `StageBus` (empty string means provider default).
+    #[must_use]
+    pub fn to_wire(&self) -> Str {
+        match self {
+            Self::ProviderDefault => Str::empty(),
+            Self::Explicit(model) => model.clone(),
+        }
+    }
+
+    /// Parses a wire model string into [`SessionModelChoice`].
+    #[must_use]
+    pub fn from_wire(raw: &str) -> Self {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            Self::ProviderDefault
+        } else {
+            Self::Explicit(Str::copy_str(trimmed))
+        }
+    }
+}
+
+/// Live provider capabilities reported by `StreamEvent::SessionConnected` for the active chat.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.session_capabilities")]
+pub struct SessionCapabilities {
+    pub profile: Str,
+    pub current_model: SessionModelChoice,
+    pub available_models: Vec<Str>,
+}
+
+impl SessionCapabilities {
+    /// Resets reported model capabilities when switching to another agent or provider.
+    pub fn clear(&mut self) {
+        self.profile = Str::empty();
+        self.current_model = SessionModelChoice::ProviderDefault;
+        self.available_models.clear();
+    }
+}
+
+/// Configuration switch queued while a turn is currently running, applied on turn settle.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.pending_agent_config")]
+pub enum PendingAgentConfig {
+    #[default]
+    None,
+    Queued {
+        profile: Str,
+        model: SessionModelChoice,
+        effort: EffortLevel,
+    },
+}
+
+impl PendingAgentConfig {
+    /// Whether a configuration change is queued for the next turn.
+    #[must_use]
+    pub const fn is_queued(&self) -> bool {
+        matches!(self, Self::Queued { .. })
+    }
+}
+
+/// Bucket filter inside full-stage `StageLens::History`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.history_filter")]
+pub enum HistoryFilter {
+    #[default]
+    All,
+    Recent,
+    Archived,
 }

@@ -1,7 +1,7 @@
 //! Declarative UI event handlers bound by `#[aethereal_ui::events]` for [`Desk`].
 
 use crate::Desk;
-use crate::desk_state::{ActiveAgent, OpenAgentStage};
+use crate::desk_state::{ActiveAgent, HistoryFilter, OpenAgentStage};
 use crate::desk_state::{OpenReview, PenPreview};
 use crate::items::{
     CHIP_PAYLOAD_MASK, DrawerTab, EffortLevel, PIN_CHIP_TAG, QueueFilter, QueuedMessage, REC_CHIP_TAG, RailSide,
@@ -13,7 +13,9 @@ use aethereal_bloomery_desk_ui::canvas::ToolMode;
 use aethereal_bloomery_desk_ui::review;
 use aethereal_bloomery_desk_ui::state::{Submission, Visibility};
 use aethereal_bloomery_desk_ui::styles::WorkbenchTheme;
-use aethereal_bloomery_stage::{AttentionVerdict, StageAgentAction, StageBusCommand, SteeringCadence};
+use aethereal_bloomery_stage::{
+    AttentionVerdict, StageAgentAction, StageBusCommand, StageHibernationPolicy, SteeringCadence,
+};
 use aethereal_bloomery_views::{DeskRequested, Stroke};
 use aethereal_data::{Str, text};
 use aethereal_math::Vec2;
@@ -408,27 +410,98 @@ impl Desk {
     }
 
     pub fn set_effort_high(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.effort = EffortLevel::High;
-        self.effort_menu_open = false;
-        self.push_effort_level(turn)?;
-        self.settle_focus();
-        Ok(())
+        self.select_effort_level(EffortLevel::High, turn)
     }
 
     pub fn set_effort_med(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.effort = EffortLevel::Med;
-        self.effort_menu_open = false;
-        self.push_effort_level(turn)?;
-        self.settle_focus();
-        Ok(())
+        self.select_effort_level(EffortLevel::Med, turn)
     }
 
     pub fn set_effort_low(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.effort = EffortLevel::Low;
-        self.effort_menu_open = false;
-        self.push_effort_level(turn)?;
-        self.settle_focus();
-        Ok(())
+        self.select_effort_level(EffortLevel::Low, turn)
+    }
+
+    pub fn select_profile_option(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
+        self.select_profile_by_index(id, turn)
+    }
+
+    pub fn select_model_option(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
+        self.select_model_by_index(id, turn)
+    }
+
+    pub fn set_hibernation_off(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let mut next = self.runtime_settings();
+        next.idle_hibernation = StageHibernationPolicy::Off;
+        self.update_runtime_settings(next, turn)
+    }
+
+    pub fn set_hibernation_5m(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let mut next = self.runtime_settings();
+        next.idle_hibernation = StageHibernationPolicy::AfterSeconds(300);
+        self.update_runtime_settings(next, turn)
+    }
+
+    pub fn set_hibernation_15m(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let mut next = self.runtime_settings();
+        next.idle_hibernation = StageHibernationPolicy::AfterSeconds(900);
+        self.update_runtime_settings(next, turn)
+    }
+
+    pub fn toggle_auto_compact_on_hibernate(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let mut next = self.runtime_settings();
+        next.auto_compact_on_hibernate = !next.auto_compact_on_hibernate;
+        self.update_runtime_settings(next, turn)
+    }
+
+    pub fn set_lru_cap_4(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let mut next = self.runtime_settings();
+        next.active_lru_cap = 4;
+        self.update_runtime_settings(next, turn)
+    }
+
+    pub fn set_lru_cap_8(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let mut next = self.runtime_settings();
+        next.active_lru_cap = 8;
+        self.update_runtime_settings(next, turn)
+    }
+
+    pub fn set_lru_cap_12(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let mut next = self.runtime_settings();
+        next.active_lru_cap = 12;
+        self.update_runtime_settings(next, turn)
+    }
+
+    pub fn open_history_lens(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.open_history_stage(turn)
+    }
+
+    pub fn close_history_lens(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.close_history_stage(turn)
+    }
+
+    pub fn set_history_filter_all(&mut self) {
+        self.history_filter = HistoryFilter::All;
+    }
+
+    pub fn set_history_filter_recent(&mut self) {
+        self.history_filter = HistoryFilter::Recent;
+    }
+
+    pub fn set_history_filter_archived(&mut self) {
+        self.history_filter = HistoryFilter::Archived;
+    }
+
+    #[allow(clippy::needless_pass_by_value, reason = "aethereal_ui::events passes owned String payload")]
+    pub fn typed_history_search(&mut self, value: String) {
+        self.history_search = Str::from_owned(value);
+    }
+
+    pub fn archive_history_agent_clicked(&mut self, turn: &mut Turn<'_, Self>, agent_id: u64) -> Result<(), Fault> {
+        self.archive_agent_by_id(agent_id, turn)
+    }
+
+    pub fn delete_history_agent_clicked(&mut self, turn: &mut Turn<'_, Self>, agent_id: u64) -> Result<(), Fault> {
+        self.delete_agent_by_id(agent_id, turn)
     }
 
     pub fn toggle_file_markdown_mode(&mut self) {

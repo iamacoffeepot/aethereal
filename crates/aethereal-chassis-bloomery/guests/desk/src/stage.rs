@@ -24,7 +24,7 @@ impl Desk {
 
     #[must_use]
     pub fn has_stage_well_overlay(&self) -> bool {
-        self.show_review_diff_surface() || self.show_agent_stage_surface()
+        self.show_review_diff_surface() || self.show_agent_stage_surface() || self.show_history_stage_surface()
     }
 
     #[must_use]

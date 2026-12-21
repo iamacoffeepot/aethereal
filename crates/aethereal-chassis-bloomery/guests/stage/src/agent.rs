@@ -54,6 +54,41 @@ pub enum StageThoughtLevel {
     High,
 }
 
+/// Idle hibernation policy configurable from Bloomery Preferences.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.hibernation_policy")]
+pub enum StageHibernationPolicy {
+    /// Keep idle ACP subprocesses alive until explicitly closed or cancelled.
+    Off,
+    /// Stop idle ACP subprocesses after this many seconds of inactivity.
+    AfterSeconds(u32),
+}
+
+impl Default for StageHibernationPolicy {
+    fn default() -> Self {
+        Self::AfterSeconds(300)
+    }
+}
+
+/// User-configured multi-agent runtime settings synchronized between `Desk` and `QueueBridge`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.agent_runtime_settings")]
+pub struct StageAgentRuntimeSettings {
+    pub idle_hibernation: StageHibernationPolicy,
+    pub auto_compact_on_hibernate: bool,
+    pub active_lru_cap: u32,
+}
+
+impl Default for StageAgentRuntimeSettings {
+    fn default() -> Self {
+        Self {
+            idle_hibernation: StageHibernationPolicy::default(),
+            auto_compact_on_hibernate: false,
+            active_lru_cap: 8,
+        }
+    }
+}
+
 /// Authoritative multi-agent roster entry pushed from `QueueBridge` through [`StageBus`](crate::StageBus) to `Desk`.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.stage.agent_summary")]
@@ -126,4 +161,8 @@ pub enum StageAgentAction {
     Hibernate {
         agent_id: u64,
     },
+    Compact {
+        agent_id: u64,
+    },
+    ConfigureRuntime(StageAgentRuntimeSettings),
 }

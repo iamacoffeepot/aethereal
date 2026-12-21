@@ -499,6 +499,20 @@ impl Desk {
     /// Handles lightweight local slash commands (`/rename`, `/state`, `/action`) directly from Main's prompt.
     pub fn try_local_slash_command(&mut self, turn: &mut Turn<'_, Self>) -> Result<bool, Fault> {
         let trimmed = self.state.draft().trim();
+        if trimmed.eq_ignore_ascii_case("/compact") {
+            self.state.type_line(String::new());
+            self.draft_doc = Document::default();
+            self.chat_open = true;
+            self.trigger_compact(turn)?;
+            return Ok(true);
+        }
+        if trimmed.eq_ignore_ascii_case("/hibernate") {
+            self.state.type_line(String::new());
+            self.draft_doc = Document::default();
+            self.chat_open = true;
+            self.trigger_hibernate(turn)?;
+            return Ok(true);
+        }
         if let Some(rest) = trimmed.strip_prefix("/rename ") {
             let new_title = rest.trim();
             if !new_title.is_empty() {

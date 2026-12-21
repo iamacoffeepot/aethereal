@@ -392,3 +392,72 @@ pub fn agent_timeline_kind(theme: WorkbenchTheme, is_error: bool) -> Style {
 pub fn agent_timeline_body(theme: WorkbenchTheme) -> Style {
     Style { font: Font::Sans, font_size: 12.5, colour: chrome(theme).ink_primary, ..Style::default() }
 }
+
+/// Horizontal filter and search toolbar inside full-stage `StageLens::History`.
+#[must_use]
+pub fn history_toolbar_row(theme: WorkbenchTheme) -> Style {
+    let palette = chrome(theme);
+    Style {
+        width: Length::Share(1.0),
+        padding: pad(16.0, 16.0, 10.0, 10.0),
+        gap: gap(0.0, 8.0),
+        align_items: Alignment::Center,
+        background: palette.header_bg,
+        ..Style::default()
+    }
+}
+
+/// Filter pill button (`All`, `Recent`, `Archived`) inside `StageLens::History`.
+#[must_use]
+pub fn history_filter_pill(theme: WorkbenchTheme, active: bool) -> Style {
+    let palette = chrome(theme);
+    Style {
+        height: Length::Pixels(24.0),
+        padding: pad(10.0, 10.0, 0.0, 0.0),
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        background: if active {
+            palette.card_bg
+        } else {
+            Colour::CLEAR
+        },
+        radius: 6.0,
+        ..Style::default()
+    }
+}
+
+/// Search input box inside `StageLens::History`.
+#[must_use]
+pub fn history_search_input(theme: WorkbenchTheme) -> Style {
+    let palette = chrome(theme);
+    Style {
+        width: Length::Pixels(220.0),
+        height: Length::Pixels(26.0),
+        padding: pad(8.0, 8.0, 3.0, 3.0),
+        background: palette.card_bg,
+        colour: palette.ink_primary,
+        font_size: 12.0,
+        radius: 6.0,
+        ..Style::default()
+    }
+}
+
+/// Row card for one agent inside full-stage `StageLens::History`.
+#[must_use]
+pub fn history_agent_row_card(theme: WorkbenchTheme) -> Style {
+    let palette = chrome(theme);
+    Style {
+        width: Length::Share(1.0),
+        padding: pad(12.0, 12.0, 10.0, 10.0),
+        gap: gap(4.0, 0.0),
+        background: palette.card_bg,
+        radius: 8.0,
+        ..Style::default()
+    }
+}
+
+/// Subtle queued-config caption shown in the composer footer when a switch waits for turn settle.
+#[must_use]
+pub fn pending_config_badge_text(theme: WorkbenchTheme) -> Style {
+    Style { font_size: 10.5, colour: chrome(theme).ink_muted, ..Style::default() }
+}

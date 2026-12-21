@@ -297,6 +297,7 @@ fn stress_stage_hub_snapshot() -> StageHubSnapshot {
         workers: stress_workers(),
         patches: stress_patches(),
         steering_cadence: SteeringCadence::PerCompile,
+        ..StageHubSnapshot::default()
     }
 }
 
