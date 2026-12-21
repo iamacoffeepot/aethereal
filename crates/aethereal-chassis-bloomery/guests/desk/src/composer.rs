@@ -94,7 +94,8 @@ impl Desk {
             return format!("Ask new agent on {}...", self.active_stage_title());
         }
         if let Some(agent) = self.active_agent_summary() {
-            return format!("Message {}...", agent.title.as_str());
+            let clean = agent.title.as_str().trim_end_matches(['…', '.']);
+            return format!("Message {clean}…");
         }
         if self.is_scratchpad_lens_active() {
             String::from("Message agent (on Scratchpad)...")

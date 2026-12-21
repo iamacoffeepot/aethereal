@@ -679,10 +679,8 @@ fn draft_agent_tab_initializes_lazily_on_first_send_and_persists_last_used_confi
     harness.tell(desk, &snap)?;
     run(&mut harness, 3);
 
-    click_node(&mut harness, DeskNode::AgentNewBtn)?;
-    run(&mut harness, 2);
     let draft_state = harness.state(desk)?;
-    assert!(draft_state.active_agent.is_draft(), "+ immediately switches to a local Draft agent tab");
+    assert!(draft_state.active_agent.is_draft(), "non-Void project boots directly into its own local Draft tab");
     assert!(!draft_state.is_active_provider_locked(), "Provider stays editable while in Draft");
     assert_eq!(draft_state.draft_agent_tabs().len(), 1);
     assert!(draft_state.stage_hub().agents.is_empty(), "Draft tab must not eagerly spawn an ACP agent");

@@ -256,7 +256,12 @@ fn ancestor_scroll(at: usize, axis: Axis, flat: &[Flat<'_>], parents: &[usize]) 
             break;
         }
         match flat[parent].node.widget().arrange() {
-            Arrange::Scroll(scroll_axis) if scroll_axis == axis => return Some(parent),
+            Arrange::Scroll(scroll_axis) if scroll_axis == axis => {
+                if matches!(flat[parent].node.lines(), Lines::Window { .. }) {
+                    return None;
+                }
+                return Some(parent);
+            }
             Arrange::Popup(_) => {
                 // Popup content stands in the screen's top layer, detached from scrolls around its anchor.
                 let is_anchor = flat[cur].path.segments().last() == Some(&Segment::Place(0));
@@ -786,5 +791,65 @@ mod tests {
         let list = t_scrolled.find(&list_path).expect("list");
         assert!(t_scrolled.find(&item_0).is_some(), "focused item 0 must stay built while scrolled far away");
         assert!(item_count(list) < 25, "focused retention must not force building the whole 500-item list");
+    }
+
+    #[test]
+    fn nested_flex_items_inside_windowed_keeps_end_scroll_never_collapse_to_blank_spacer() {
+        use super::{Keeps, Lines, Section};
+        use crate::tree::ItemKey;
+        let build = || {
+            let calls: Vec<Node> = (0_u32..8)
+                .map(|idx| {
+                    Node::new(
+                        Segment::Item(ItemKey::new(u64::from(idx))),
+                        Text::new(text!("call {idx}")),
+                        Style { font: Font::Mono, height: Length::Pixels(22.0), ..Style::default() },
+                        Vec::new(),
+                    )
+                })
+                .collect();
+            let tool_list = Node::new(
+                Segment::Place(1),
+                Column,
+                Style {
+                    width: Length::Share(1.0),
+                    gap: Gap { columns: Space::Pixels(0.0), rows: Space::Pixels(2.0) },
+                    ..Style::default()
+                },
+                calls,
+            )
+            .with_lines(Lines::Window { count: 8, at: (0..8).collect() });
+            let msg = Node::new(
+                Segment::Item(ItemKey::new(1)),
+                Column,
+                Style { width: Length::Share(1.0), ..Style::default() },
+                vec![
+                    Node::new(
+                        Segment::Place(0),
+                        Text::new(text!("Worked for 12s · 8 tool calls")),
+                        Style { font: Font::Mono, height: Length::Pixels(24.0), ..Style::default() },
+                        Vec::new(),
+                    ),
+                    tool_list,
+                ],
+            );
+            let chat = Node::new(
+                Segment::Place(0),
+                Scroll { keeps: Keeps::End, ..Scroll::down() },
+                Style { width: Length::Pixels(340.0), height: Length::Pixels(500.0), ..Style::default() },
+                vec![msg],
+            )
+            .with_lines(Lines::Window { count: 1, at: vec![0] });
+            Tree::new(chat)
+        };
+
+        let mut screen = ready();
+        let _ = laid(&mut screen, build(), &[]);
+        let _ = laid(&mut screen, build(), &[]);
+        let tool_path = KeyPath::of(&[Segment::Place(0), Segment::Item(ItemKey::new(1)), Segment::Place(1)]);
+        assert!(
+            matches!(screen.unkept.sections.get(&tool_path), Some(Section::Whole)),
+            "nested flex items inside a direct windowed Scroll must remain Section::Whole"
+        );
     }
 }

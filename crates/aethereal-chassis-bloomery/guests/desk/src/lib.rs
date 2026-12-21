@@ -90,6 +90,8 @@ struct DrawerViewCache {
     review_attention_rows: Vec<items::ReviewAttentionRow>,
     review_collapsible_rows: Vec<review::ReviewDiffRow>,
     chat_threads: Vec<(ActiveAgent, Thread)>,
+    agent_capabilities: Vec<(ActiveAgent, SessionCapabilities)>,
+    boot_stage_synced: bool,
 }
 
 /// Ephemeral in-flight guard that coalesces bursts of `Journal::Advanced` notifications into at most one
@@ -695,7 +697,14 @@ impl Desk {
             self.active_agent_summary().is_some_and(|a| a.phase == aethereal_bloomery_stage::StageAgentPhase::Running);
         self.stage_hub = snapshot;
         self.reconcile_pending_draft_bind(turn)?;
-        if !next_stage.is_empty() && next_stage != prev_stage {
+        let live_boot_sync = !self.is_sandbox()
+            && !self.drawer_cache.boot_stage_synced
+            && !self.stage_hub.available_profiles.is_empty()
+            && self.active_agent.is_main()
+            && self.thread.is_empty()
+            && !self.state.waits();
+        if !next_stage.is_empty() && (next_stage != prev_stage || live_boot_sync) {
+            self.drawer_cache.boot_stage_synced = true;
             self.sync_active_agent_for_stage(prev_stage.as_str(), next_stage.as_str(), turn)?;
         }
         self.sync_active_agent_running_state(prev_active_running, turn)?;

@@ -217,7 +217,19 @@ impl Desk {
     /// Muted-gray effort label shown beside the model name (`High` / `Med` / `Low`).
     #[must_use]
     pub fn composer_effort_label(&self) -> &'static str {
-        self.effort.chip_label()
+        let label = self.effort.chip_label();
+        let model = self.composer_model_label();
+        let lower = model.to_ascii_lowercase();
+        let suffix = match self.effort {
+            EffortLevel::High => "-high",
+            EffortLevel::Med => "-med",
+            EffortLevel::Low => "-low",
+        };
+        if lower.ends_with(suffix) || (self.effort == EffortLevel::Med && lower.ends_with("-medium")) {
+            ""
+        } else {
+            label
+        }
     }
 
     /// Model rows for the `<Model Effort>` popup, each carrying precomputed right-popout hover submenu effort keys.

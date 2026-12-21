@@ -468,6 +468,8 @@ impl Desk {
             state.active = state.id == resolved;
         }
         if target_changed {
+            self.clear_submitted_markup();
+            self.tool = super::ToolMode::None;
             self.active_lens = StageLens::Game;
             if let Some(patch_id) = self.open_review.patch_id() {
                 let patch_matches =

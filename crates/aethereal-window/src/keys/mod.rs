@@ -143,9 +143,9 @@ impl KeyCascade {
                 let reached = self.down.remove(code).unwrap_or_else(|| cascade(&self.listed, code));
                 (reached, KeyEvent::KeyUp { code: code.clone(), key: key.clone() })
             }
-            Event::Text { text } => (self.typing.clone(), KeyEvent::Text { text: text.clone() }),
+            Event::Text { text } => (self.text_targets(), KeyEvent::Text { text: text.clone() }),
             Event::Composing { text, caret } => {
-                (self.typing.clone(), KeyEvent::Composing { text: text.clone(), caret: *caret })
+                (self.text_targets(), KeyEvent::Composing { text: text.clone(), caret: *caret })
             }
             Event::FocusLost => {
                 self.clear_down();
@@ -182,6 +182,36 @@ impl KeyCascade {
 
         reached
     }
+
+    /// Recipients for committed or composed text: follows the active pressed key when held or still listed,
+    /// otherwise falls back to the topmost `KeySet::All` typist entries in `self.listed` so IME or synthetic
+    /// text commits work even before a physical `KeyDown` or after a draw-list entry reindex.
+    fn text_targets(&self) -> Vec<Reached> {
+        let typing_still_listed = !self.typing.is_empty()
+            && self
+                .typing
+                .iter()
+                .any(|target| self.listed.iter().any(|item| item.actor == target.actor && item.entry == target.entry));
+        if !self.down.is_empty() || typing_still_listed {
+            return self.typing.clone();
+        }
+        cascade_typing(&self.listed)
+    }
+}
+
+/// Entries in `listed` that accept arbitrary text (`KeySet::All`), stopping at the first blocking one.
+fn cascade_typing(listed: &[KeysEntry]) -> Vec<Reached> {
+    let mut reached = Vec::new();
+    for item in listed {
+        if !matches!(item.keys, KeySet::All) {
+            continue;
+        }
+        reached.push(Reached { actor: item.actor, entry: item.entry });
+        if item.blocks {
+            break;
+        }
+    }
+    reached
 }
 
 /// The entries the key at `code` reaches through `listed`, from its top: each whose set holds it, until the first of

@@ -443,18 +443,6 @@ impl Desk {
         let was_running = self.is_active_chat_running();
         match self.active_agent {
             super::desk_state::ActiveAgent::Agent(agent_id) => {
-                let agent_session = self.followed_agent_session.session().cloned().or_else(|| {
-                    self.stage_hub
-                        .agents
-                        .iter()
-                        .find(|a| a.id == agent_id)
-                        .and_then(|a| SessionId::parse(a.session.as_str()).ok())
-                });
-                if !self.is_sandbox() {
-                    if let Some(session) = agent_session {
-                        self.enqueue_cancel(SessionCancelled { session, reason: Str::from_static(reason) }, turn)?;
-                    }
-                }
                 self.send_stage_command(
                     &StageBusCommand::Agent(aethereal_bloomery_stage::StageAgentAction::Stop { agent_id }),
                     turn,
@@ -1146,8 +1134,8 @@ fn file_kind_badge_label(name: &str) -> &'static str {
     }
 }
 
-const MAX_INDEXED_FILES: usize = 1500;
-const MAX_INDEXED_DIRS: u32 = 128;
+const MAX_INDEXED_FILES: usize = 8192;
+const MAX_INDEXED_DIRS: u32 = 2048;
 const INDEX_BIT: u64 = 1_u64 << 63;
 
 impl Desk {

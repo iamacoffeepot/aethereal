@@ -164,6 +164,9 @@ impl AcpSession {
                         _ => {}
                     }
                 }
+                if !matches!(self.turning, Turning::Running { .. }) {
+                    return Ok(());
+                }
                 StreamEvent::Update(update)
             }
             AcpEvent::StderrLine(line) => StreamEvent::StderrLine(line),

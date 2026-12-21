@@ -107,12 +107,18 @@ impl Desk {
             return None;
         }
         let pad = styles::STAGE_WELL_PADDING;
+        let preview_bar_h = if self.is_review_live_mode() {
+            38.0
+        } else {
+            0.0
+        };
         let top = titlebar_h
             + if self.show_stage_lens_strip() {
                 styles::STAGE_LENS_STRIP_HEIGHT_PIXELS
             } else {
                 pad
-            };
+            }
+            + preview_bar_h;
         let left_sidebar_w = self.projects_sidebar_width_pixels();
         let dock_width = self.dock_width_pixels();
         let stage_width = pad.mul_add(-2.0, viewport_width - left_sidebar_w - dock_width).max(200.0);

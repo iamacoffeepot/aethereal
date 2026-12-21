@@ -9,9 +9,9 @@
 use super::canvas::{GripHandle, InspectOverlay, MarkupCanvas, ResizeHandle, TitlebarDrag, WindowResizeEdge};
 use super::pins::TargetHighlight;
 use super::styles::{
-    HERO_STAMP, MINI_STAMP, SabiTone, THINKING_STAMP, VOID_HERO_STAMP, WorkbenchTheme, active_agent_card,
-    active_agent_card_meta, active_agent_card_title, active_agents_strip, agent_action_btn_text, agent_bar,
-    agent_bar_icon_btn, agent_bar_icon_text, agent_context_branch_header, agent_context_branch_text,
+    HERO_STAMP, MINI_STAMP, STAGE_LENS_STRIP_HEIGHT_PIXELS, SabiTone, THINKING_STAMP, VOID_HERO_STAMP, WorkbenchTheme,
+    active_agent_card, active_agent_card_meta, active_agent_card_title, active_agents_strip, agent_action_btn_text,
+    agent_bar, agent_bar_icon_btn, agent_bar_icon_text, agent_context_branch_header, agent_context_branch_text,
     agent_dropdown_label, agent_dropdown_meta, agent_dropdown_panel, agent_dropdown_row, agent_history_popover_panel,
     agent_history_popover_scroll, agent_meta_chip, agent_meta_chip_text, agent_notice_action_btn, agent_notice_banner,
     agent_notice_text, agent_readonly_footer, agent_rename_bar, agent_rename_input, agent_stage_header,
@@ -124,6 +124,25 @@ aethereal_ui::style! {
         font_size: 12.0,
         colour: if active { chrome(theme).accent_ink } else { chrome(theme).ink_primary },
         text_flow: Flow::Unbroken,
+    }
+    /// Slim 38px top-of-stage action bar shown during Live Preview so Back to Diff, Discard, and Merge stay one click away.
+    review_preview_bar(theme: WorkbenchTheme, left_pixels: f32, width_pixels: f32) {
+        width: Length::Pixels(width_pixels),
+        height: Length::Pixels(38.0),
+        margin: Edges {
+            left: Length::Pixels(left_pixels),
+            right: Length::Pixels(0.0),
+            top: Length::Pixels(STAGE_LENS_STRIP_HEIGHT_PIXELS),
+            bottom: Length::Pixels(0.0),
+        },
+        align_self: SelfAlign::Own(Alignment::Start),
+        justify_self: SelfAlign::Own(Alignment::Start),
+        padding: pad(12.0, 12.0, 0.0, 0.0),
+        gap: gap(8.0, 0.0),
+        align_items: Alignment::Center,
+        background: chrome(theme).header_bg,
+        border: Border { width: 1.0, colour: chrome(theme).header_rim },
+        shrink: 0.0,
     }
     /// Wrapping patch title inside `review_header` so narrow widths never crowd the action cluster.
     review_header_title_text(theme: WorkbenchTheme) {
@@ -790,6 +809,37 @@ aethereal_ui::view! { Desk, ui,
                             Text { style: agent_timeline_body(self.theme), text: item.body }
                         }
                     }
+                }
+            }
+            Row {
+                name: review_preview_bar,
+                show: self.is_review_live_mode(),
+                style: review_preview_bar(
+                    self.theme,
+                    self.stage_well_left_pixels(),
+                    self.stage_well_width_pixels(),
+                ),
+                Column { style: merge_status_dot(self.review_patch_clean(), self.theme) }
+                Text { style: review_preview_text(self.theme, true), "Previewing" }
+                Text { style: review_header_title_text(self.theme), "{self.review_patch_title()}" }
+                Column { style: spacer }
+                Button {
+                    name: review_preview_back_btn,
+                    style: review_preview_btn(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                    click => self.set_review_mode_diff(),
+                    Text { style: review_preview_text(self.theme, false), "Back to Diff" }
+                }
+                Button {
+                    name: review_preview_discard_btn,
+                    style: review_discard_btn { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                    click => self.discard_open_review_patch(),
+                    Text { style: review_discard_text(self.theme), "Discard" }
+                }
+                Button {
+                    name: review_preview_merge_btn,
+                    style: review_merge_btn(self.theme, self.review_patch_clean()),
+                    click => self.merge_open_review_patch(),
+                    Text { style: review_merge_text(self.theme, self.review_patch_clean()), "{self.review_merge_action_label()}" }
                 }
             }
             Column {
