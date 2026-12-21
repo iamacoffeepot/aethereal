@@ -21,7 +21,7 @@ use aethereal_data::Plain;
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::draw_list::{Entry, Pointer};
 use aethereal_render::text::Colour;
-use aethereal_window::{Cursor, PointerEvent};
+use aethereal_window::{Button as MouseButton, Cursor, PointerEvent};
 
 /// A box `width` by `height` logical pixels, filled, so it draws.
 fn filled(width: f32, height: f32) -> Style {
@@ -680,4 +680,115 @@ fn shut_popup_content_is_not_reported_in_laid_and_event_data_round_trips_plain_v
     click(&mut screen, &popup_path);
     laid(&mut screen, tree(), &[]);
     assert!(screen.laid(&content_btn).is_some(), "open popup content appears in laid()");
+}
+
+#[test]
+fn secondary_popup_opens_at_cursor_without_blocking_primary_anchor_clicks() {
+    let mut screen = screen();
+    let tree = || {
+        let menu_item = button(1, 99);
+        let ctx = popup(
+            0,
+            Popup::context_menu(),
+            Node::new(Segment::Place(0), Button::new(Ev::Click(1)), sized(120.0, 28.0), vec![]),
+            vec![menu_item],
+        );
+        column(vec![ctx])
+    };
+
+    let popup_path = path(&[0]);
+    let anchor_btn = path(&[0, 0]);
+    let menu_item = path(&[0, 1]);
+
+    laid(&mut screen, tree(), &[]);
+    assert!(!screen.popup_open(&popup_path));
+
+    let anchor_events = click(&mut screen, &anchor_btn);
+    assert_eq!(anchor_events, vec![Raised::Event(Ev::Click(1))], "primary click reaches anchor button");
+    laid(&mut screen, tree(), &[]);
+    assert!(!screen.popup_open(&popup_path), "primary click does not open secondary context menu");
+
+    let anchor_entry = hit(&screen, &anchor_btn);
+    point(&mut screen, anchor_entry, PointerEvent::PointerDown { x: 44.0, y: 12.0, button: MouseButton::Secondary });
+    laid(&mut screen, tree(), &[]);
+    assert!(screen.popup_open(&popup_path), "secondary click opens context menu");
+
+    let item_rect = placed(&screen, &menu_item).rect;
+    assert_eq!(item_rect.min, Vec2::new(44.0, 12.0), "context menu anchors directly at cursor");
+
+    point(&mut screen, anchor_entry, PointerEvent::PointerDown { x: 80.0, y: 18.0, button: MouseButton::Secondary });
+    laid(&mut screen, tree(), &[]);
+    assert_eq!(
+        placed(&screen, &menu_item).rect.min,
+        Vec2::new(80.0, 18.0),
+        "second right-click moves menu to new cursor"
+    );
+
+    let chosen = click(&mut screen, &menu_item);
+    assert_eq!(chosen, vec![Raised::Event(Ev::Click(99))], "menu item fires on click");
+    laid(&mut screen, tree(), &[]);
+    assert!(!screen.popup_open(&popup_path), "Inside::Closes shuts context menu after choice");
+
+    point(&mut screen, anchor_entry, PointerEvent::PointerDown { x: 30.0, y: 10.0, button: MouseButton::Secondary });
+    laid(&mut screen, tree(), &[]);
+    assert!(screen.popup_open(&popup_path));
+
+    let again = click(&mut screen, &anchor_btn);
+    assert_eq!(again, vec![Raised::Event(Ev::Click(1))], "primary click on anchor still fires while menu was open");
+    laid(&mut screen, tree(), &[]);
+    assert!(!screen.popup_open(&popup_path), "primary click on anchor shuts open context menu");
+}
+
+#[test]
+fn hover_submenu_opens_on_hover_stays_open_in_content_and_closes_enclosing_menu_on_choice() {
+    let mut screen = screen();
+    let tree = || {
+        let effort_btn = button(1, 77);
+        let model_row = Node::new(Segment::Place(0), Button::new(Ev::Click(5)), sized(100.0, 24.0), vec![]);
+        let submenu = popup(1, Popup::submenu(), model_row, vec![effort_btn]);
+        let outer = popup(0, Popup::new().side(Side::Below).closing(), block(0, 80.0, 24.0), vec![submenu]);
+        column(vec![outer])
+    };
+
+    let outer_path = path(&[0]);
+    let submenu_path = path(&[0, 1]);
+    let model_row_path = path(&[0, 1, 0]);
+    let effort_btn_path = path(&[0, 1, 1]);
+
+    laid(&mut screen, tree(), &[]);
+    click(&mut screen, &outer_path);
+    laid(&mut screen, tree(), &[]);
+    assert!(screen.popup_open(&outer_path));
+    assert!(!screen.popup_open(&submenu_path));
+
+    let model_entry = hit(&screen, &model_row_path);
+    point(&mut screen, model_entry, PointerEvent::PointerEntered);
+    laid(&mut screen, tree(), &[]);
+    assert!(screen.popup_open(&submenu_path), "hovering submenu anchor opens submenu immediately");
+
+    let model_rect = placed(&screen, &model_row_path).rect;
+    let effort_rect = placed(&screen, &effort_btn_path).rect;
+    assert_eq!(effort_rect.min.x, model_rect.max.x, "submenu pops out flush to the right of its anchor");
+
+    let effort_entry = hit(&screen, &effort_btn_path);
+    point(&mut screen, model_entry, PointerEvent::PointerLeft);
+    point(&mut screen, effort_entry, PointerEvent::PointerEntered);
+    laid(&mut screen, tree(), &[]);
+    assert!(screen.popup_open(&submenu_path), "moving pointer into submenu content keeps submenu open");
+
+    let chosen = click(&mut screen, &effort_btn_path);
+    assert_eq!(chosen, vec![Raised::Event(Ev::Click(77))], "submenu choice raises its event");
+    laid(&mut screen, tree(), &[]);
+    assert!(!screen.popup_open(&submenu_path), "submenu closes on choice");
+    assert!(!screen.popup_open(&outer_path), "enclosing Inside::Closes popup also closes on submenu choice");
+
+    click(&mut screen, &outer_path);
+    laid(&mut screen, tree(), &[]);
+    let model_entry = hit(&screen, &model_row_path);
+    point(&mut screen, model_entry, PointerEvent::PointerEntered);
+    laid(&mut screen, tree(), &[]);
+    assert!(screen.popup_open(&submenu_path));
+    point(&mut screen, model_entry, PointerEvent::PointerLeft);
+    laid(&mut screen, tree(), &[]);
+    assert!(!screen.popup_open(&submenu_path), "leaving anchor and content shuts hover submenu");
 }

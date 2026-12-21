@@ -834,7 +834,8 @@ impl Screen {
             }
             let opens = popper(node.node.widget()).filter(|popper| popper.open(&self.table, node.path));
             if let Some(popper) = opens {
-                let placing = (at, popper, &laid, viewport.rect());
+                let anchor_at = popper.anchor_at(&self.table, node.path);
+                let placing = (at, popper, &laid, anchor_at, viewport.rect());
                 lift((&mut out.layers, &mut surfaces, &mut around), (flat, &boxes, &ends), placing);
             }
 

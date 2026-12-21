@@ -206,7 +206,7 @@ pub use widget::{
 pub mod prelude {
     pub use crate::widgets::{
         Bar, Button, Column, Enter, Fill, Flow, Grid, Image, Keeps, Picture, PictureFit, Popup, Region, RopeText, Row,
-        Scroll, Selectable, Slider, Stack, Svg, Tab, Tabs, Text, TextInput, Texture, Toggle, Tooltip,
+        Scroll, Selectable, Slider, Stack, Svg, Tab, Tabs, Text, TextInput, Texture, Toggle, Tooltip, Trigger,
     };
     pub use crate::{
         Alignment, Border, CallArea, Called, Controls, Distribute, DragSource, DropTarget, Edges, EventData, Gap,

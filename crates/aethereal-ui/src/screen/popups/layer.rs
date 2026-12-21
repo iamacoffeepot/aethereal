@@ -138,13 +138,14 @@ fn in_view(laid: &Laid) -> Option<Rect2> {
 pub fn lift(
     (layers, surfaces, around): (&mut Layers, &mut [Surface], &mut Around),
     (flat, boxes, ends): (&[Flat<'_>], &[Boxed], &[usize]),
-    (at, popper, laid, screen): (usize, Popper<'_>, &Laid, Rect2),
+    (at, popper, laid, anchor_at, screen): (usize, Popper<'_>, &Laid, Option<Vec2>, Rect2),
 ) {
     let node = &flat[at];
     let Some(shown) = in_view(laid) else {
         conceal((node, flat), ends, surfaces);
         return;
     };
+    let placed_against = anchor_at.map_or(shown, |point| Rect2 { min: point, max: point });
     layers.open(at);
     if popper.modal() {
         let backdrop = Slot::Backdrop { path: node.path.clone(), rect: screen };
@@ -153,7 +154,7 @@ pub fn lift(
     let first = anchor(node.path);
     for child in node.children.iter().filter(|child| *flat[**child].path != first) {
         let laid = boxes[*child].rect;
-        let placed = place(shown, laid.size(), popper.side(), screen);
+        let placed = place(placed_against, laid.size(), popper.side(), screen);
         around.lift(*child, laid.min - placed, screen);
     }
 }
