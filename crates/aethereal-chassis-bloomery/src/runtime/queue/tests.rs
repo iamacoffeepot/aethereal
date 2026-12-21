@@ -1256,7 +1256,7 @@ fn call_spawn_worker(
     revision: u64,
     req: &aethereal_bloomery_programs::SpawnWorker,
 ) -> Result<aethereal_bloomery_programs::WorkerSpawned, Unheard> {
-    use aethereal_bloomery_programs::{SpawnWorker, WorkerSpawned};
+    use aethereal_bloomery_programs::SpawnWorker;
 
     let input = harness.put(to_bytes(req).map_err(|why| Unheard::Program(format!("{why}")))?)?;
     let asked = harness.ask(
