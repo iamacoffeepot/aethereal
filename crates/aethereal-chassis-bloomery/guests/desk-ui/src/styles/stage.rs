@@ -73,10 +73,12 @@ aethereal_ui::style! {
     /// Full-height flush tab cell inside `stage_lens_strip` with a 2px top accent bar on the active tab.
     pub lens_tab_shell(theme: WorkbenchTheme, active: bool) {
         height: Length::Pixels(STAGE_LENS_STRIP_HEIGHT_PIXELS - 1.0),
+        min_width: Length::Pixels(48.0),
+        max_width: Length::Pixels(220.0),
         radius: 0.0,
         background: if active { chrome(theme).sidebar_bg } else { Colour::CLEAR },
         align_items: Alignment::Stretch,
-        shrink: 0.0,
+        shrink: 1.0,
     }
     /// Crisp 2px top accent bar across the active stage lens tab.
     pub lens_tab_top_bar(theme: WorkbenchTheme, active: bool) {
@@ -88,10 +90,11 @@ aethereal_ui::style! {
     /// Inner horizontal row inside a flush lens tab cell holding its label button and optional close icon.
     pub lens_tab_body {
         grow: 1.0,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
         padding: pad(0.0, 0.0, 0.0, 0.0),
         gap: gap(2.0, 0.0),
         align_items: Alignment::Center,
-        shrink: 0.0,
     }
     /// Subtle 1px full-height vertical hairline divider separating flush stage lens tabs.
     pub lens_tab_divider(theme: WorkbenchTheme) {
@@ -103,17 +106,20 @@ aethereal_ui::style! {
     /// Clickable tab label button inside `lens_tab_body` spanning full tab padding.
     pub lens_tab_btn {
         height: Length::Pixels(STAGE_LENS_STRIP_HEIGHT_PIXELS - 3.0),
+        min_width: Length::Pixels(0.0),
         padding: pad(9.0, 9.0, 0.0, 0.0),
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
-        shrink: 0.0,
+        shrink: 1.0,
     }
     /// Tab label inside `stage_lens_strip`.
     pub lens_tab_text(theme: WorkbenchTheme, active: bool) {
         font: Font::Mono,
         font_size: 12.0,
         colour: if active { chrome(theme).ink_primary } else { chrome(theme).ink_muted },
-        text_flow: Flow::Unbroken,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        text_flow: Flow::Ellipsis,
     }
     /// Flat subtle close (`×`) button on Review or Ephemeral Demo Lens tabs.
     pub lens_tab_close_btn {
@@ -226,10 +232,8 @@ aethereal_ui::style! {
     /// Framed diff panel containing file metadata header and scrollable unified Rust diff lines.
     pub review_diff_card(theme: WorkbenchTheme) {
         width: Length::Share(1.0),
-        grow: 1.0,
-        shrink: 1.0,
-        basis: Length::Pixels(0.0),
-        min_height: Length::Pixels(0.0),
+        height: Length::Auto,
+        shrink: 0.0,
         radius: 9.0,
         background: chrome(theme).code_bg,
         border: Border { width: 1.0, colour: chrome(theme).code_border },

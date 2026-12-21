@@ -1,7 +1,6 @@
 //! Active stage switcher, blank stage canvas, lens tabs, transport controls, and step recording for [`Desk`].
 
 use crate::Desk;
-use crate::items::clamp_chip_label;
 use crate::items::{
     ArchivedProjectItem, ProjectSidebarItem, ProjectSubtabItem, RailSide, RecordedFrame, SCRATCHPAD_SUBTAB_SENTINEL,
     StageLens, format_activity_counts, stage_display_name,
@@ -300,7 +299,6 @@ impl Desk {
                 } else {
                     Vec::new()
                 };
-                let title = clamp_chip_label(title.as_str(), self.projects_sidebar_title_char_budget());
                 ProjectSidebarItem {
                     index: stage_index,
                     id,

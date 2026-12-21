@@ -532,6 +532,7 @@ aethereal_ui::style! {
     /// Horizontal inner row inside sidebar buttons (`project_select_btn`, `projects_archived_toggle`).
     pub project_row_inner {
         width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
         gap: gap(6.0, 0.0),
         align_items: Alignment::Center,
         justify_content: Distribute::Start,
@@ -547,7 +548,9 @@ aethereal_ui::style! {
         } else {
             chrome(theme).ink_primary
         },
-        text_flow: Flow::Unbroken,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        text_flow: Flow::Ellipsis,
     }
     /// Subtle status/activity counter on a project row (`Blank`, `1w`, `2p`).
     pub project_meta_text(theme: WorkbenchTheme) {
@@ -616,7 +619,9 @@ aethereal_ui::style! {
         font: Font::Mono,
         font_size: 11.5,
         colour: if active { chrome(theme).ink_primary } else { chrome(theme).ink_muted },
-        text_flow: Flow::Unbroken,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        text_flow: Flow::Ellipsis,
     }
     /// Collapsible bottom `Archived (N)` section inside the left Projects Sidebar.
     pub projects_archived_footer {

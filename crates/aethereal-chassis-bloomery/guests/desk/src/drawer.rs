@@ -3,8 +3,8 @@
 use crate::Desk;
 use crate::desk_state::OpenFile;
 use crate::items::{
-    DrawerTab, FileEntry, FileLineItem, PatchItem, QueueFilter, StageLens, WorkerItem, clamp_chip_label,
-    worker_phase_label, worker_step_items,
+    DrawerTab, FileEntry, FileLineItem, PatchItem, QueueFilter, StageLens, WorkerItem, worker_phase_label,
+    worker_step_items,
 };
 use crate::sabi_view::{build_attention_rows, override_count_label, queue_patch_sabi_meta};
 use aethereal_bloomery_desk_ui::marks;
@@ -303,22 +303,12 @@ impl Desk {
         self.is_review_diff_mode()
     }
 
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "clamped positive pixel budget converted to small char count"
-    )]
     #[must_use]
     pub fn review_tab_label(&self) -> String {
         let Some(patch) = self.open_review_patch() else {
             return String::new();
         };
-        let max_total = ((self.stage_well_width_pixels() - 205.0).max(48.0) / 7.3).floor() as usize;
-        if max_total <= 11 {
-            return String::from("Review");
-        }
-        let budget = max_total.saturating_sub(8).min(22);
-        format!("Review: {}", clamp_chip_label(patch.title.as_str(), budget))
+        format!("Review: {}", patch.title)
     }
 
     #[must_use]

@@ -2,9 +2,7 @@
 
 use crate::Desk;
 use crate::desk_state::{ActiveAgent, AgentConnectionNotice, FollowedAgentSession, InlineAgentRename, OpenAgentStage};
-use crate::items::{
-    ActiveAgentCardItem, AgentStageTimelineItem, AgentSwitcherItem, SidebarAgentItem, StageLens, clamp_chip_label,
-};
+use crate::items::{ActiveAgentCardItem, AgentStageTimelineItem, AgentSwitcherItem, SidebarAgentItem, StageLens};
 use crate::live::DeskQuery;
 use aethereal_actor::{Fault, Turn, path};
 use aethereal_bloomery_acp::{AcpSessions, AcpStreamEvents, SubscribeStream, UnsubscribeStream};
@@ -48,8 +46,7 @@ impl Desk {
     /// Label shown on the `[● Main ▾]` agent switcher trigger.
     #[must_use]
     pub fn active_agent_title(&self) -> Str {
-        self.active_agent_summary()
-            .map_or_else(|| Str::from_static("Main"), |agent| clamp_chip_label(agent.title.as_str(), 22))
+        self.active_agent_summary().map_or_else(|| Str::from_static("Main"), |agent| agent.title.clone())
     }
 
     /// Status dot colour for the active agent in the right chat header.
@@ -306,7 +303,7 @@ impl Desk {
                 };
                 AgentSwitcherItem {
                     id: agent.id,
-                    title: clamp_chip_label(agent.title.as_str(), 26),
+                    title: agent.title.clone(),
                     has_meta: !meta.is_empty(),
                     meta,
                     dot_colour: self.agent_phase_colour(agent.phase),
@@ -383,7 +380,7 @@ impl Desk {
         };
         SidebarAgentItem {
             id: agent.id,
-            title: clamp_chip_label(agent.title.as_str(), self.projects_sidebar_agent_char_budget()),
+            title: agent.title.clone(),
             has_meta: !meta.is_empty(),
             meta,
             dot_colour: self.agent_phase_colour(agent.phase),
@@ -416,8 +413,8 @@ impl Desk {
                     .unwrap_or_else(|| agent.detail.clone());
                 ActiveAgentCardItem {
                     id: agent.id,
-                    title: clamp_chip_label(agent.title.as_str(), 24),
-                    meta: clamp_chip_label(meta.as_str(), 36),
+                    title: agent.title.clone(),
+                    meta,
                     dot_colour: self.agent_phase_colour(agent.phase),
                 }
             })
@@ -448,26 +445,15 @@ impl Desk {
     }
 
     /// Tab label in the Stage Lens Strip for the popped-out `StageLens::Agent`.
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "clamped positive pixel budget converted to small char count"
-    )]
     #[must_use]
     pub fn agent_stage_tab_label(&self) -> Str {
-        let max_total = ((self.stage_well_width_pixels() - 205.0).max(48.0) / 7.3).floor() as usize;
         self.stage_agent_summary().map_or_else(
             || Str::from_static("Agent"),
             |agent| {
-                if max_total <= 9 {
-                    return Str::from_static("Agent");
-                }
-                let budget = max_total.saturating_sub(7).clamp(4, 18);
-                let clamped = clamp_chip_label(agent.title.as_str(), budget);
-                if clamped.as_str().starts_with("Agent") {
-                    clamped
+                if agent.title.as_str().starts_with("Agent") {
+                    agent.title.clone()
                 } else {
-                    text!("Agent: {clamped}")
+                    text!("Agent: {}", agent.title)
                 }
             },
         )
