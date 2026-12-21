@@ -6,7 +6,8 @@ use crate::desk_state::{
     OpenAgentTab, PendingDraftBind,
 };
 use crate::items::{
-    ActiveAgentCardItem, AgentStageTimelineItem, AgentSwitcherItem, EffortLevel, SidebarAgentItem, StageLens,
+    ActiveAgentCardItem, AgentStageTimelineItem, AgentSwitcherItem, AgentTabItem, DRAFT_TAB_TAG, DrawerTab,
+    EffortLevel, HistoryPopoverItem, SidebarAgentItem, StageLens,
 };
 use crate::live::DeskQuery;
 use aethereal_actor::{Fault, Turn, path};
@@ -162,7 +163,7 @@ impl Desk {
 
     #[must_use]
     pub fn agent_more_glyph_colour(&self) -> Colour {
-        self.agent_bar_glyph_colour(self.agent_menu_open())
+        self.agent_bar_glyph_colour(false)
     }
 
     #[must_use]
@@ -210,6 +211,272 @@ impl Desk {
     #[must_use]
     pub fn show_agent_history_list(&self) -> bool {
         self.agent_history_open && self.has_history_agents()
+    }
+
+    /// Open tabs shown in the pure Chat Agent Tab Bar for the active project (Main + active project agents + drafts).
+    #[must_use]
+    pub fn open_agent_tab_items(&self) -> Vec<AgentTabItem> {
+        let project = self.active_stage_id();
+        let mut tabs = Vec::new();
+        tabs.push(AgentTabItem {
+            key: 0,
+            agent_id: 0,
+            is_draft: false,
+            is_main: true,
+            active: self.active_agent.is_main(),
+            can_close: false,
+            is_archived: false,
+            show_more_btn: false,
+            can_manage_live: false,
+            title: Str::from_static("Main"),
+            branch_label: Str::from_static("main"),
+            dot_colour: self.main_agent_dot_colour(),
+        });
+        for agent in &self.stage_hub.agents {
+            let matches_project = match &agent.scope {
+                StageAgentScope::Project(proj) => proj.as_str() == project,
+                StageAgentScope::General => true,
+            };
+            let is_open_tab = self.open_agent_tabs.contains(&OpenAgentTab::Agent(agent.id))
+                || self.active_agent.agent_id() == Some(agent.id);
+            let is_active_roster = agent.roster == StageAgentRoster::Active && matches_project;
+            if !(is_active_roster || is_open_tab) {
+                continue;
+            }
+            let branch_label = if agent.branch.is_empty() {
+                Str::from_static("isolated branch")
+            } else {
+                agent.branch.clone()
+            };
+            tabs.push(AgentTabItem {
+                key: agent.id,
+                agent_id: agent.id,
+                is_draft: false,
+                is_main: false,
+                active: self.active_agent.agent_id() == Some(agent.id),
+                can_close: true,
+                is_archived: agent.roster == StageAgentRoster::Archived,
+                show_more_btn: self.active_agent.agent_id() == Some(agent.id),
+                can_manage_live: true,
+                title: agent.title.clone(),
+                branch_label,
+                dot_colour: self.agent_phase_colour(agent.phase),
+            });
+        }
+        for draft in &self.draft_agent_tabs {
+            if draft.project.as_str() != project && self.active_agent.draft_id() != Some(draft.id) {
+                continue;
+            }
+            tabs.push(AgentTabItem {
+                key: DRAFT_TAB_TAG | draft.id,
+                agent_id: 0,
+                is_draft: true,
+                is_main: false,
+                active: self.active_agent.draft_id() == Some(draft.id),
+                can_close: true,
+                is_archived: false,
+                show_more_btn: self.active_agent.draft_id() == Some(draft.id),
+                can_manage_live: false,
+                title: Str::from_static("New chat"),
+                branch_label: Str::from_static("draft · isolated branch"),
+                dot_colour: styles::chrome(self.theme).ink_muted,
+            });
+        }
+        tabs
+    }
+
+    /// Past, hibernated, archived, or disconnected agents shown inside the lightweight `⏱` History popover.
+    #[must_use]
+    pub fn project_history_popover_items(&self) -> Vec<HistoryPopoverItem> {
+        let project = self.active_stage_id();
+        let needle = self.history_search.as_str().trim().to_ascii_lowercase();
+        self.stage_hub
+            .agents
+            .iter()
+            .filter(|agent| agent.roster != StageAgentRoster::Deleted)
+            .filter(|agent| match &agent.scope {
+                StageAgentScope::Project(proj) => proj.as_str() == project,
+                StageAgentScope::General => true,
+            })
+            .filter(|agent| {
+                needle.is_empty()
+                    || agent.title.as_str().to_ascii_lowercase().contains(&needle)
+                    || agent.branch.as_str().to_ascii_lowercase().contains(&needle)
+            })
+            .map(|agent| {
+                let status_label = if agent.roster == StageAgentRoster::Archived {
+                    Str::from_static("Archived")
+                } else if agent.phase == StageAgentPhase::Stopped {
+                    Str::from_static("Hibernated")
+                } else if agent.phase == StageAgentPhase::Faulted {
+                    Str::from_static("Disconnected")
+                } else if agent.roster == StageAgentRoster::Recent {
+                    Str::from_static("Recent")
+                } else {
+                    Str::from_static("Active")
+                };
+                HistoryPopoverItem {
+                    id: agent.id,
+                    title: agent.title.clone(),
+                    status_label,
+                    dot_colour: self.agent_phase_colour(agent.phase),
+                    archived: agent.roster == StageAgentRoster::Archived,
+                }
+            })
+            .collect()
+    }
+
+    /// Whether the lightweight `⏱` History popover currently has zero matching rows.
+    #[must_use]
+    pub fn project_history_popover_empty(&self) -> bool {
+        self.project_history_popover_items().is_empty()
+    }
+
+    /// Whether the currently viewed chat tab should show the quiet read-only footer instead of the live composer.
+    #[must_use]
+    pub fn is_active_agent_readonly(&self) -> bool {
+        if let Some(agent) = self.active_agent_summary() {
+            if agent.roster == StageAgentRoster::Archived || agent.phase == StageAgentPhase::Faulted {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Quiet status copy inside the read-only footer for archived or provider-disconnected chats.
+    #[must_use]
+    pub fn readonly_footer_label(&self) -> &'static str {
+        if let Some(agent) = self.active_agent_summary() {
+            if agent.roster == StageAgentRoster::Archived {
+                return "Archived · Read-only transcript";
+            }
+            if agent.phase == StageAgentPhase::Faulted {
+                return "Unavailable on provider · Read-only transcript";
+            }
+        }
+        "Read-only transcript"
+    }
+
+    /// Action button label inside the quiet read-only footer.
+    #[must_use]
+    pub fn readonly_footer_action_label(&self) -> &'static str {
+        if self.active_agent_summary().is_some_and(|agent| agent.roster == StageAgentRoster::Archived) {
+            "Restore"
+        } else {
+            "New chat"
+        }
+    }
+
+    /// Selects a tab in the pure Chat Agent Tab Bar (`0` = Main, `DRAFT_TAB_TAG | id` = Draft, else live `AgentId`).
+    pub fn select_agent_tab_by_key(&mut self, key: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.drawer_tab = DrawerTab::Chat;
+        if key == 0 {
+            return self.switch_active_agent(ActiveAgent::Main, turn);
+        }
+        if (key & DRAFT_TAB_TAG) != 0 {
+            let draft_id = key & !DRAFT_TAB_TAG;
+            self.close_popovers();
+            self.unsubscribe_followed_agent_stream(turn)?;
+            if let Some(draft) = self.draft_agent_tabs.iter().find(|tab| tab.id == draft_id).cloned() {
+                self.active_agent = ActiveAgent::Draft(draft_id);
+                self.selected_profile = draft.profile;
+                self.selected_model = draft.model;
+                self.effort = draft.effort;
+                self.agent_notice = AgentConnectionNotice::Healthy;
+                self.agent_rename.cancel();
+                self.thread = Thread::default();
+                self.state.settle();
+                self.focus_line();
+            }
+            return Ok(());
+        }
+        if !self.open_agent_tabs.contains(&OpenAgentTab::Agent(key)) {
+            self.open_agent_tabs.push(OpenAgentTab::Agent(key));
+        }
+        self.switch_active_agent(ActiveAgent::Agent(key), turn)
+    }
+
+    /// Closes a tab from the pure Chat Agent Tab Bar (discards unsent Draft; hibernates live agent into History).
+    pub fn close_agent_tab_by_key(&mut self, key: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if key == 0 {
+            return Ok(());
+        }
+        if (key & DRAFT_TAB_TAG) != 0 {
+            let draft_id = key & !DRAFT_TAB_TAG;
+            self.close_agent_tab(OpenAgentTab::Draft(draft_id), turn)?;
+            return Ok(());
+        }
+        self.open_agent_tabs.retain(|tab| *tab != OpenAgentTab::Agent(key));
+        let action = StageAgentAction::Hibernate { agent_id: key };
+        self.send_stage_command(&StageBusCommand::Agent(action), turn)?;
+        let roster_action = StageAgentAction::SetRoster { agent_id: key, roster: StageAgentRoster::Recent };
+        self.send_stage_command(&StageBusCommand::Agent(roster_action), turn)?;
+        if self.active_agent.agent_id() == Some(key) {
+            self.switch_active_agent(ActiveAgent::Main, turn)?;
+        }
+        Ok(())
+    }
+
+    /// Opens a past/hibernated/archived agent from the `⏱` History popover inline as a chat tab (never hijacks Stage).
+    pub fn open_history_agent_inline(&mut self, agent_id: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.close_popovers();
+        self.drawer_tab = DrawerTab::Chat;
+        if !self.open_agent_tabs.contains(&OpenAgentTab::Agent(agent_id)) {
+            self.open_agent_tabs.push(OpenAgentTab::Agent(agent_id));
+        }
+        self.switch_active_agent(ActiveAgent::Agent(agent_id), turn)
+    }
+
+    /// Triggers inline rename for any live agent tab from its `⋯` or right-click context menu.
+    pub fn start_rename_agent_by_key(&mut self, key: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if key == 0 || (key & DRAFT_TAB_TAG) != 0 {
+            return Ok(());
+        }
+        self.select_agent_tab_by_key(key, turn)?;
+        let title = self
+            .stage_hub
+            .agents
+            .iter()
+            .find(|agent| agent.id == key)
+            .map_or_else(Str::empty, |agent| agent.title.clone());
+        self.agent_rename = InlineAgentRename::Editing { agent_id: key, draft: title };
+        Ok(())
+    }
+
+    /// Sends a manual context compaction command for the specified live agent tab.
+    pub fn compact_agent_by_key(&mut self, key: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if key == 0 || (key & DRAFT_TAB_TAG) != 0 {
+            return Ok(());
+        }
+        let action = StageAgentAction::Compact { agent_id: key };
+        self.send_stage_command(&StageBusCommand::Agent(action), turn)
+    }
+
+    /// Archives or restores the specified live agent tab.
+    pub fn toggle_archive_agent_by_key(&mut self, key: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if key == 0 || (key & DRAFT_TAB_TAG) != 0 {
+            return Ok(());
+        }
+        let currently_archived = self
+            .stage_hub
+            .agents
+            .iter()
+            .find(|agent| agent.id == key)
+            .is_some_and(|agent| agent.roster == StageAgentRoster::Archived);
+        let roster = if currently_archived {
+            StageAgentRoster::Active
+        } else {
+            StageAgentRoster::Archived
+        };
+        let action = StageAgentAction::SetRoster { agent_id: key, roster };
+        self.send_stage_command(&StageBusCommand::Agent(action), turn)?;
+        if !currently_archived {
+            self.open_agent_tabs.retain(|tab| *tab != OpenAgentTab::Agent(key));
+            if self.active_agent.agent_id() == Some(key) {
+                self.switch_active_agent(ActiveAgent::Main, turn)?;
+            }
+        }
+        Ok(())
     }
 
     /// Whether the Pin (`📌`) and Pop (`⤢`) controls are enabled (shown for non-Main agents).

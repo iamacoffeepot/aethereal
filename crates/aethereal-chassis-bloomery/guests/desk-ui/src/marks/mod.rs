@@ -27,6 +27,8 @@ pub enum Document {
     MoreHorizontal,
     Folder,
     File,
+    GitBranch,
+    History,
 }
 
 static SEAL_HERO: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::SealHero.text()));
@@ -44,9 +46,11 @@ static POP_OUT: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::
 static MORE_HORIZONTAL: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::MoreHorizontal.text()));
 static FOLDER: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::Folder.text()));
 static FILE: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::File.text()));
+static GIT_BRANCH: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::GitBranch.text()));
+static HISTORY: LazyLock<SvgSource> = LazyLock::new(|| SvgSource::new(Document::History.text()));
 
 impl Document {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 17] = [
         Self::SealHero,
         Self::Seal,
         Self::Blossom,
@@ -62,6 +66,8 @@ impl Document {
         Self::MoreHorizontal,
         Self::Folder,
         Self::File,
+        Self::GitBranch,
+        Self::History,
     ];
 
     #[must_use]
@@ -82,6 +88,8 @@ impl Document {
             Self::MoreHorizontal => "more_horizontal",
             Self::Folder => "folder",
             Self::File => "file",
+            Self::GitBranch => "git_branch",
+            Self::History => "history",
         }
     }
 
@@ -103,6 +111,8 @@ impl Document {
             Self::MoreHorizontal => include_str!("more_horizontal.svg"),
             Self::Folder => include_str!("folder.svg"),
             Self::File => include_str!("file.svg"),
+            Self::GitBranch => include_str!("git_branch.svg"),
+            Self::History => include_str!("history.svg"),
         }
     }
 
@@ -123,6 +133,8 @@ impl Document {
             Self::MoreHorizontal => &MORE_HORIZONTAL,
             Self::Folder => &FOLDER,
             Self::File => &FILE,
+            Self::GitBranch => &GIT_BRANCH,
+            Self::History => &HISTORY,
         };
 
         SvgSource::clone(source)
@@ -224,4 +236,16 @@ pub fn folder() -> SvgSource {
 #[must_use]
 pub fn file() -> SvgSource {
     FILE.clone()
+}
+
+/// Branch glyph for the Files branch selector and agent tab context menu header.
+#[must_use]
+pub fn git_branch() -> SvgSource {
+    GIT_BRANCH.clone()
+}
+
+/// History clock glyph for the lightweight Chat history popover trigger.
+#[must_use]
+pub fn history() -> SvgSource {
+    HISTORY.clone()
 }

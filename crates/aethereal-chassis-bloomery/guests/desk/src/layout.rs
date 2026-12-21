@@ -38,44 +38,33 @@ impl Desk {
         styles::PROJECTS_SIDEBAR_MAX_WIDTH_PIXELS.min(viewport_limit_pixels)
     }
 
-    /// Active horizontal width of the docked Studio Chat Rail (minimum `SIDEBAR_WIDTH_PIXELS`).
+    /// Active horizontal width of the single unified Right Panel (`Chat | Queue | Files`).
     #[must_use]
     pub fn sidebar_width_pixels(&self) -> f32 {
         let left_sidebar_w = self.projects_sidebar_width_pixels();
-        let drawer_w = if self.queue_open() {
-            self.desired_drawer_width_pixels()
-        } else {
-            0.0
-        };
-        let max_rail =
-            (self.viewport_width_pixels() - left_sidebar_w - drawer_w - 240.0).max(styles::SIDEBAR_WIDTH_PIXELS);
+        let max_rail = (self.viewport_width_pixels() - left_sidebar_w - 240.0).max(styles::SIDEBAR_WIDTH_PIXELS);
         self.sidebar_width.clamp(styles::SIDEBAR_WIDTH_PIXELS, max_rail)
     }
 
     #[must_use]
     pub fn desired_drawer_width_pixels(&self) -> f32 {
-        self.drawer_width.max(260.0)
+        self.sidebar_width_pixels()
     }
 
-    /// Combined logical width of the Studio Dock (`sidebar_width` plus the generalized Drawer when open).
+    /// Active logical width reserved by the Right Panel (`0px` when collapsed, independent of Projects Sidebar).
     #[must_use]
     pub fn dock_width_pixels(&self) -> f32 {
-        let rail = self.sidebar_width_pixels();
-        let left_sidebar_w = self.projects_sidebar_width_pixels();
-        if self.queue_open() {
-            let min_drawer_total = (rail + 260.0).min((self.viewport_width_pixels() - left_sidebar_w).max(rail));
-            let max_allowed = (self.viewport_width_pixels() - left_sidebar_w - 160.0).max(min_drawer_total);
-            (rail + self.desired_drawer_width_pixels()).min(max_allowed)
+        if self.right_panel_open() {
+            self.sidebar_width_pixels()
         } else {
-            rail
+            0.0
         }
     }
 
-    /// Logical width allocated to the outward-expanding generalized Studio Drawer (resizable, default `320px`).
+    /// Logical width of Queue/Files content inside the single unified Right Panel.
     #[must_use]
     pub fn queue_pane_width_pixels(&self) -> f32 {
-        let rail = self.sidebar_width_pixels();
-        (self.dock_width_pixels() - rail).max(200.0)
+        self.sidebar_width_pixels()
     }
 
     /// Logical pixel height of the unified Studio Titlebar (`36px` windowed/maximized, `0px` fullscreen).
@@ -106,7 +95,7 @@ impl Desk {
         let viewport_width = self.viewport_width_pixels();
         let viewport_height = self.viewport_height_pixels();
         let titlebar_h = self.titlebar_height_pixels();
-        if self.state.visibility() == Visibility::Minimized {
+        if !self.right_panel_open() && !self.projects_sidebar_open() && !self.has_stage_well_overlay() {
             if titlebar_h > 0.0 {
                 return Some(StageRect {
                     x: 0.0,
@@ -303,14 +292,8 @@ impl Desk {
     pub fn rail_left_pixels(&self) -> f32 {
         let left_sidebar_w = self.projects_sidebar_width_pixels();
         match self.rail_side {
-            RailSide::Right => (self.viewport_width_pixels() - self.dock_width_pixels()).max(left_sidebar_w),
-            RailSide::Left => {
-                if self.queue_open {
-                    left_sidebar_w + self.queue_pane_width_pixels()
-                } else {
-                    left_sidebar_w
-                }
-            }
+            RailSide::Right => (self.viewport_width_pixels() - self.sidebar_width_pixels()).max(left_sidebar_w),
+            RailSide::Left => left_sidebar_w,
         }
     }
 
@@ -705,6 +688,27 @@ impl Desk {
 
     #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
     #[must_use]
+    pub fn mark_git_branch(&self) -> SvgSource {
+        marks::git_branch()
+    }
+
+    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
+    #[must_use]
+    pub fn mark_history(&self) -> SvgSource {
+        marks::history()
+    }
+
+    #[must_use]
+    pub fn right_panel_tooltip(&self) -> &'static str {
+        if self.right_panel_open() {
+            "Hide Project panel (F1)"
+        } else {
+            "Show Project panel (F1)"
+        }
+    }
+
+    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
+    #[must_use]
     pub fn files_toggle_icon(&self) -> SvgSource {
         marks::folder()
     }
@@ -874,16 +878,11 @@ impl Desk {
         };
         let vw = self.viewport_width_pixels();
         let left_sidebar_w = self.projects_sidebar_width_pixels();
-        let drawer_w = if self.queue_open() {
-            self.desired_drawer_width_pixels()
-        } else {
-            0.0
-        };
         let raw_width = match self.rail_side {
-            RailSide::Right => (vw - drawer_w) - x,
-            RailSide::Left => x - left_sidebar_w - drawer_w,
+            RailSide::Right => vw - x,
+            RailSide::Left => x - left_sidebar_w,
         };
-        let max_rail = (vw - left_sidebar_w - drawer_w - 240.0).max(styles::SIDEBAR_WIDTH_PIXELS);
+        let max_rail = (vw - left_sidebar_w - 240.0).max(styles::SIDEBAR_WIDTH_PIXELS);
         let clamped_w = raw_width.clamp(styles::SIDEBAR_WIDTH_PIXELS, max_rail).round();
         if (self.sidebar_width - clamped_w).abs() < 0.5 {
             return Ok(());

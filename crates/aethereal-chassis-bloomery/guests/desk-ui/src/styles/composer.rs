@@ -190,6 +190,50 @@ aethereal_ui::style! {
         justify_content: Distribute::Center,
         shrink: 0.0,
     }
+    /// Borderless provider selector chip (`AGY ▾`), muted when locked after an agent session initializes.
+    pub provider_chip_btn(theme: WorkbenchTheme, locked: bool) {
+        height: Length::Pixels(24.0),
+        radius: 5.0,
+        padding: pad(6.0, 6.0, 0.0, 0.0),
+        gap: gap(4.0, 0.0),
+        background: Colour::CLEAR,
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        shrink: 0.0,
+        colour: if locked { chrome(theme).ink_muted } else { chrome(theme).ink_secondary },
+    }
+    /// Text inside `provider_chip_btn`.
+    pub provider_chip_text(theme: WorkbenchTheme, locked: bool) {
+        font: Font::Mono,
+        font_size: 11.0,
+        colour: if locked { chrome(theme).ink_muted } else { chrome(theme).ink_secondary },
+        text_flow: Flow::Unbroken,
+    }
+    /// Borderless model + effort picker trigger (`Gemini Neon  High ▾`).
+    pub model_effort_btn {
+        height: Length::Pixels(24.0),
+        radius: 5.0,
+        padding: pad(6.0, 6.0, 0.0, 0.0),
+        gap: gap(5.0, 0.0),
+        background: Colour::CLEAR,
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        shrink: 0.0,
+    }
+    /// Primary ink label for the model name inside `model_effort_btn`.
+    pub model_primary_text(theme: WorkbenchTheme) {
+        font: Font::Sans,
+        font_size: 11.5,
+        colour: chrome(theme).ink_primary,
+        text_flow: Flow::Unbroken,
+    }
+    /// Muted gray label for the reasoning effort beside the model name.
+    pub effort_muted_text(theme: WorkbenchTheme) {
+        font: Font::Sans,
+        font_size: 11.0,
+        colour: chrome(theme).ink_muted,
+        text_flow: Flow::Unbroken,
+    }
     /// Label inside `effort_chip_btn`.
     pub effort_chip_text(theme: WorkbenchTheme) {
         font: Font::Mono,

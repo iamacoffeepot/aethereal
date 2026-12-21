@@ -533,3 +533,191 @@ pub fn history_search_placeholder(theme: WorkbenchTheme) -> Style {
 pub fn agent_action_btn_text(theme: WorkbenchTheme) -> Style {
     Style { font_size: 11.5, colour: chrome(theme).accent_ink, text_flow: Flow::Unbroken, ..Style::default() }
 }
+
+/// Horizontal pure Agent Tab Bar row at the top of the Chat pane.
+#[must_use]
+pub fn agent_tabs_row() -> Style {
+    Style {
+        grow: 1.0,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        gap: gap(4.0, 0.0),
+        align_items: Alignment::Center,
+        ..Style::default()
+    }
+}
+
+/// Single open agent tab pill inside the pure Agent Tab Bar.
+#[must_use]
+pub fn agent_tab_shell(theme: WorkbenchTheme, active: bool) -> Style {
+    let palette = chrome(theme);
+    Style {
+        height: Length::Pixels(24.0),
+        padding: pad(6.0, 5.0, 0.0, 0.0),
+        gap: gap(4.0, 0.0),
+        align_items: Alignment::Center,
+        radius: 5.0,
+        shrink: 1.0,
+        min_width: Length::Pixels(48.0),
+        max_width: Length::Pixels(156.0),
+        background: if active {
+            palette.btn_bg
+        } else {
+            Colour::CLEAR
+        },
+        ..Style::default()
+    }
+}
+
+/// Select button covering the dot and title inside one agent tab pill.
+#[must_use]
+pub fn agent_tab_select_btn() -> Style {
+    Style {
+        height: Length::Pixels(22.0),
+        gap: gap(5.0, 0.0),
+        align_items: Alignment::Center,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        ..Style::default()
+    }
+}
+
+/// Ellipsized title text inside an agent tab pill.
+#[must_use]
+pub fn agent_tab_title(theme: WorkbenchTheme, active: bool) -> Style {
+    let palette = chrome(theme);
+    Style {
+        font: Font::Sans,
+        font_size: 11.5,
+        colour: if active {
+            palette.ink_primary
+        } else {
+            palette.ink_secondary
+        },
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        max_width: Length::Pixels(96.0),
+        text_flow: Flow::Ellipsis,
+        ..Style::default()
+    }
+}
+
+/// Compact inline `⋯` or `×` icon button inside an agent tab pill.
+#[must_use]
+pub fn agent_tab_inline_btn() -> Style {
+    Style {
+        width: Length::Pixels(18.0),
+        height: Length::Pixels(18.0),
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        radius: 4.0,
+        shrink: 0.0,
+        ..Style::default()
+    }
+}
+
+/// Non-interactive branch header row at the top of an agent context menu (`⎇ branch`).
+#[must_use]
+pub fn agent_context_branch_header(theme: WorkbenchTheme) -> Style {
+    let palette = chrome(theme);
+    Style {
+        width: Length::Share(1.0),
+        padding: pad(8.0, 8.0, 4.0, 5.0),
+        gap: gap(6.0, 0.0),
+        align_items: Alignment::Center,
+        background: Colour::CLEAR,
+        colour: palette.ink_muted,
+        ..Style::default()
+    }
+}
+
+/// Branch name text inside `agent_context_branch_header`.
+#[must_use]
+pub fn agent_context_branch_text(theme: WorkbenchTheme) -> Style {
+    Style {
+        font: Font::Mono,
+        font_size: 10.5,
+        colour: chrome(theme).ink_muted,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        text_flow: Flow::Ellipsis,
+        ..Style::default()
+    }
+}
+
+/// Lightweight History popover panel anchored beneath the `⏱` button inside Chat.
+#[must_use]
+pub fn agent_history_popover_panel(theme: WorkbenchTheme) -> Style {
+    let palette = chrome(theme);
+    Style {
+        width: Length::Pixels(272.0),
+        padding: pad(8.0, 8.0, 8.0, 8.0),
+        gap: gap(0.0, 6.0),
+        background: palette.drawer_bg,
+        border: Border { width: 1.0, colour: palette.sidebar_rim },
+        radius: 8.0,
+        align_items: Alignment::Stretch,
+        ..Style::default()
+    }
+}
+
+/// Bounded scroll list of past agents inside the `⏱` History popover.
+#[must_use]
+pub fn agent_history_popover_scroll(theme: WorkbenchTheme) -> Style {
+    Style {
+        width: Length::Share(1.0),
+        max_height: Length::Pixels(220.0),
+        gap: gap(0.0, 3.0),
+        align_items: Alignment::Stretch,
+        colour: chrome(theme).scroll_thumb,
+        ..Style::default()
+    }
+}
+
+/// Quiet read-only footer replacing the composer when viewing an archived or disconnected chat inline.
+#[must_use]
+pub fn agent_readonly_footer(theme: WorkbenchTheme) -> Style {
+    let palette = chrome(theme);
+    Style {
+        width: Length::Share(1.0),
+        padding: pad(12.0, 12.0, 10.0, 10.0),
+        gap: gap(8.0, 0.0),
+        align_items: Alignment::Center,
+        background: palette.card_bg,
+        border: Border { width: 1.0, colour: palette.sidebar_rim },
+        radius: 8.0,
+        shrink: 0.0,
+        ..Style::default()
+    }
+}
+
+/// Unified Right Panel header strip (`[ Chat ]  [ Queue (N) ]  [ Files ]`).
+#[must_use]
+pub fn right_panel_header(theme: WorkbenchTheme) -> Style {
+    let palette = chrome(theme);
+    Style {
+        width: Length::Share(1.0),
+        height: Length::Pixels(STAGE_LENS_STRIP_HEIGHT_PIXELS - 1.0),
+        padding: pad(8.0, 8.0, 0.0, 0.0),
+        gap: gap(4.0, 0.0),
+        align_items: Alignment::Center,
+        background: palette.header_bg,
+        shrink: 0.0,
+        ..Style::default()
+    }
+}
+
+/// Body container for one active tab (`Chat`, `Queue`, or `Files`) inside the unified Right Panel.
+#[must_use]
+pub fn right_panel_tab_body() -> Style {
+    Style {
+        width: Length::Share(1.0),
+        grow: 1.0,
+        shrink: 1.0,
+        basis: Length::Pixels(0.0),
+        min_width: Length::Pixels(0.0),
+        min_height: Length::Pixels(0.0),
+        align_items: Alignment::Stretch,
+        ..Style::default()
+    }
+}

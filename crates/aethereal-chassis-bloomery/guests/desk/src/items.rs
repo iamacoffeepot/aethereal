@@ -22,6 +22,8 @@ pub const STROKE_CHIP_TAG: u64 = 2 << 48;
 pub const REC_CHIP_TAG: u64 = 3 << 48;
 /// Mask extracting the payload value beneath a chip tag.
 pub const CHIP_PAYLOAD_MASK: u64 = (1 << 48) - 1;
+/// High-bit tag identifying a local uninitialized `Draft` agent tab inside `AgentTabItem::key`.
+pub const DRAFT_TAB_TAG: u64 = 1 << 62;
 
 /// Which horizontal edge anchors the Studio Dock (and Play-mode edge pull-tab).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
@@ -113,8 +115,10 @@ pub enum StageLens {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
 #[kind(name = "bloomery.desk.drawer_tab")]
 pub enum DrawerTab {
-    /// Background workers & ready-to-review patches.
+    /// Multi-tab project agent chat.
     #[default]
+    Chat,
+    /// Background workers & ready-to-review patches.
     Queue,
     /// Live workspace source tree & file viewer.
     Files,
@@ -186,11 +190,55 @@ pub struct ProjectSidebarItem {
     pub title: Str,
     pub active: bool,
     pub expanded: bool,
+    pub can_archive: bool,
     pub dot_colour: Colour,
     pub meta: Str,
     pub has_meta: bool,
     pub subtabs: Vec<ProjectSubtabItem>,
     pub agents: Vec<SidebarAgentItem>,
+}
+
+/// One open tab inside the pure Chat Agent Tab Bar.
+#[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::struct_excessive_bools, reason = "flat view-model flags read directly by view! markup")]
+pub struct AgentTabItem {
+    pub key: u64,
+    pub agent_id: u64,
+    pub is_draft: bool,
+    pub is_main: bool,
+    pub active: bool,
+    pub can_close: bool,
+    pub is_archived: bool,
+    pub show_more_btn: bool,
+    pub can_manage_live: bool,
+    pub title: Str,
+    pub branch_label: Str,
+    pub dot_colour: Colour,
+}
+
+/// One selectable model row inside the composer Model picker with precomputed `(model, effort)` submenu keys.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools, reason = "flat view-model flags read directly by view! markup")]
+pub struct ModelSubmenuItem {
+    pub id: u64,
+    pub label: Str,
+    pub active: bool,
+    pub effort_high_active: bool,
+    pub effort_med_active: bool,
+    pub effort_low_active: bool,
+    pub high_key: u64,
+    pub med_key: u64,
+    pub low_key: u64,
+}
+
+/// One past or hibernated agent row inside the lightweight `⏱` Chat History popover.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HistoryPopoverItem {
+    pub id: u64,
+    pub title: Str,
+    pub status_label: Str,
+    pub dot_colour: Colour,
+    pub archived: bool,
 }
 
 /// View projection for one archived project row inside the collapsible Archived footer.

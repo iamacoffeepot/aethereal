@@ -322,12 +322,14 @@ impl Desk {
                 } else {
                     Vec::new()
                 };
+                let can_archive = !is_void_stage(id.as_str());
                 ProjectSidebarItem {
                     index: stage_index,
                     id,
                     title,
                     active,
                     expanded,
+                    can_archive,
                     dot_colour,
                     meta,
                     has_meta,

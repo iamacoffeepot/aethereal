@@ -1,8 +1,8 @@
 //! Verification that every desk SVG mark is unique and blossom animation eases cleanly.
 
 use super::{
-    Document, PETAL_TURN, archive, bloom_turn, blossom, drawer_panel, file, folder, more_horizontal, panel_collapse,
-    pause, play, pop_out, reload, seal, stamens,
+    Document, PETAL_TURN, archive, bloom_turn, blossom, drawer_panel, file, folder, git_branch, history,
+    more_horizontal, panel_collapse, pause, play, pop_out, reload, seal, stamens,
 };
 use aethereal_lattice::icons::Icon;
 use aethereal_ui::prelude::SvgSource;
@@ -27,6 +27,8 @@ fn each_mark_hands_out_its_own_document_and_no_two_share_one() {
         (Document::MoreHorizontal, more_horizontal()),
         (Document::Folder, folder()),
         (Document::File, file()),
+        (Document::GitBranch, git_branch()),
+        (Document::History, history()),
     ];
 
     for (document, source) in &handed {

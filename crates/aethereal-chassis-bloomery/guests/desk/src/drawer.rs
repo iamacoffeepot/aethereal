@@ -93,6 +93,11 @@ impl Desk {
     }
 
     #[must_use]
+    pub fn is_drawer_chat(&self) -> bool {
+        self.drawer_tab == DrawerTab::Chat
+    }
+
+    #[must_use]
     pub fn is_drawer_queue(&self) -> bool {
         self.drawer_tab == DrawerTab::Queue
     }

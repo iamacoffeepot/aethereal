@@ -79,12 +79,7 @@ impl Desk {
 
     pub fn toggle_projects_sidebar(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.close_popovers();
-        if self.state.visibility() == Visibility::Minimized {
-            self.restore();
-            self.projects_sidebar_open = true;
-        } else {
-            self.projects_sidebar_open = !self.projects_sidebar_open;
-        }
+        self.projects_sidebar_open = !self.projects_sidebar_open;
         if self.projects_sidebar_open {
             let active_id = Str::copy_str(self.active_stage_id());
             self.ensure_project_expanded(&active_id);
@@ -92,6 +87,83 @@ impl Desk {
         self.sync_stage_rect(turn)?;
         self.settle_focus();
         Ok(())
+    }
+
+    pub fn toggle_right_panel(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.toggle_play_direct(turn)
+    }
+
+    pub fn select_drawer_chat(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.drawer_tab = DrawerTab::Chat;
+        self.queue_open = false;
+        self.settle_focus();
+        self.sync_stage_rect(turn)
+    }
+
+    pub fn project_ctx_new_agent(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
+        self.select_stage_by_index(turn, index)?;
+        if !self.right_panel_open() {
+            self.enter_direct_mode(turn)?;
+        }
+        self.drawer_tab = DrawerTab::Chat;
+        self.create_new_agent(turn)
+    }
+
+    pub fn project_ctx_open_files(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
+        self.select_stage_by_index(turn, index)?;
+        if !self.right_panel_open() {
+            self.enter_direct_mode(turn)?;
+        }
+        self.select_drawer_files(turn)
+    }
+
+    pub fn project_ctx_open_queue(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
+        self.select_stage_by_index(turn, index)?;
+        if !self.right_panel_open() {
+            self.enter_direct_mode(turn)?;
+        }
+        self.select_drawer_queue(turn)
+    }
+
+    pub fn select_agent_tab(&mut self, turn: &mut Turn<'_, Self>, key: u64) -> Result<(), Fault> {
+        self.select_agent_tab_by_key(key, turn)
+    }
+
+    pub fn close_agent_tab_clicked(&mut self, turn: &mut Turn<'_, Self>, key: u64) -> Result<(), Fault> {
+        self.close_agent_tab_by_key(key, turn)
+    }
+
+    pub fn rename_agent_tab(&mut self, turn: &mut Turn<'_, Self>, key: u64) -> Result<(), Fault> {
+        self.start_rename_agent_by_key(key, turn)
+    }
+
+    pub fn compact_agent_tab(&mut self, turn: &mut Turn<'_, Self>, key: u64) -> Result<(), Fault> {
+        self.compact_agent_by_key(key, turn)
+    }
+
+    pub fn toggle_archive_agent_tab(&mut self, turn: &mut Turn<'_, Self>, key: u64) -> Result<(), Fault> {
+        self.toggle_archive_agent_by_key(key, turn)
+    }
+
+    pub fn open_history_popover_agent(&mut self, turn: &mut Turn<'_, Self>, agent_id: u64) -> Result<(), Fault> {
+        self.open_history_agent_inline(agent_id, turn)
+    }
+
+    pub fn readonly_footer_clicked(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if let Some(agent) = self.active_agent_summary().cloned() {
+            if agent.roster == aethereal_bloomery_stage::StageAgentRoster::Archived {
+                return self.restore_and_open_agent(agent.id, turn);
+            }
+        }
+        self.create_new_agent(turn)
+    }
+
+    pub fn select_model_direct(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
+        self.select_model_with_sticky_effort(index, turn)
+    }
+
+    pub fn select_model_effort(&mut self, turn: &mut Turn<'_, Self>, key: u64) -> Result<(), Fault> {
+        self.select_model_and_effort_key(key, turn)
     }
 
     pub fn toggle_project_expanded(&mut self, index: u64) {
@@ -198,6 +270,10 @@ impl Desk {
     }
 
     pub fn select_agent(&mut self, turn: &mut Turn<'_, Self>, agent_id: u64) -> Result<(), Fault> {
+        self.drawer_tab = DrawerTab::Chat;
+        if !self.right_panel_open() {
+            self.enter_direct_mode(turn)?;
+        }
         self.switch_active_agent(ActiveAgent::Agent(agent_id), turn)
     }
 
@@ -233,6 +309,7 @@ impl Desk {
     }
 
     pub fn new_agent_clicked(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.drawer_tab = DrawerTab::Chat;
         self.create_new_agent(turn)
     }
 
@@ -279,6 +356,7 @@ impl Desk {
 
     pub fn open_worker_chat(&mut self, turn: &mut Turn<'_, Self>, worker_id: u64) -> Result<(), Fault> {
         if self.stage_hub.agents.iter().any(|agent| agent.id == worker_id) {
+            self.drawer_tab = DrawerTab::Chat;
             self.switch_active_agent(ActiveAgent::Agent(worker_id), turn)?;
         }
         Ok(())
@@ -604,6 +682,7 @@ impl Desk {
 
     pub fn select_drawer_queue(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.drawer_tab = DrawerTab::Queue;
+        self.queue_open = true;
         self.sync_stage_rect(turn)
     }
 
@@ -635,6 +714,7 @@ impl Desk {
 
     pub fn select_drawer_files(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.drawer_tab = DrawerTab::Files;
+        self.queue_open = true;
         if self.file_dir_stack.is_empty() {
             self.request_file_browser_root(turn)?;
         }

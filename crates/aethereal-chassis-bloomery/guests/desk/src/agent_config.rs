@@ -3,7 +3,7 @@
 
 use super::Desk;
 use super::desk_state::{ActiveAgent, HistoryFilter, PendingAgentConfig, SessionModelChoice};
-use super::items::{ConfigOptionItem, EffortLevel, HistoryAgentItem, StageLens};
+use super::items::{ConfigOptionItem, EffortLevel, HistoryAgentItem, ModelSubmenuItem, StageLens};
 use aethereal_actor::{Fault, Turn};
 use aethereal_bloomery_stage::{
     StageAgentAction, StageAgentRoster, StageAgentRuntimeSettings, StageAgentScope, StageBusCommand,
@@ -189,6 +189,120 @@ impl Desk {
         self.apply_or_queue_config(profile, next_model, self.effort, turn)?;
         self.settle_focus();
         Ok(())
+    }
+
+    /// Compact provider label shown in the borderless composer provider trigger (`AGY`).
+    #[must_use]
+    pub fn composer_provider_label(&self) -> String {
+        let profile = self.effective_profile_name();
+        if profile.is_empty() {
+            String::from("AGY")
+        } else {
+            profile.as_str().to_ascii_uppercase()
+        }
+    }
+
+    /// Primary-ink model label shown in the composer `<Model Effort>` trigger (`Gemini Neon` / `Default`).
+    #[must_use]
+    pub fn composer_model_label(&self) -> String {
+        if let Some(model_name) = self.effective_model_choice().as_str() {
+            return compact_model_label(model_name);
+        }
+        self.session_capabilities
+            .available_models
+            .first()
+            .map_or_else(|| String::from("Default"), |first| compact_model_label(first.as_str()))
+    }
+
+    /// Muted-gray effort label shown beside the model name (`High` / `Med` / `Low`).
+    #[must_use]
+    pub fn composer_effort_label(&self) -> &'static str {
+        self.effort.chip_label()
+    }
+
+    /// Model rows for the `<Model Effort>` popup, each carrying precomputed right-popout hover submenu effort keys.
+    #[must_use]
+    pub fn model_submenu_items(&self) -> Vec<ModelSubmenuItem> {
+        let current_model = self.effective_model_choice();
+        let current_effort = self.effort;
+        if self.session_capabilities.available_models.is_empty() {
+            return vec![ModelSubmenuItem {
+                id: 0,
+                label: Str::from_static("Default"),
+                active: true,
+                effort_high_active: current_effort == EffortLevel::High,
+                effort_med_active: current_effort == EffortLevel::Med,
+                effort_low_active: current_effort == EffortLevel::Low,
+                high_key: 2,
+                med_key: 1,
+                low_key: 0,
+            }];
+        }
+        self.session_capabilities
+            .available_models
+            .iter()
+            .enumerate()
+            .map(|(idx, model)| {
+                let id = u64::try_from(idx + 1).unwrap_or(1);
+                let active =
+                    current_model.as_str() == Some(model.as_str()) || (current_model.as_str().is_none() && idx == 0);
+                ModelSubmenuItem {
+                    id,
+                    label: Str::from_owned(compact_model_label(model.as_str())),
+                    active,
+                    effort_high_active: active && current_effort == EffortLevel::High,
+                    effort_med_active: active && current_effort == EffortLevel::Med,
+                    effort_low_active: active && current_effort == EffortLevel::Low,
+                    high_key: (id << 2) | 2,
+                    med_key: (id << 2) | 1,
+                    low_key: id << 2,
+                }
+            })
+            .collect()
+    }
+
+    /// Selects a model with sticky last-used effort when the user clicks a model row directly.
+    pub fn select_model_with_sticky_effort(&mut self, index: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let sticky_effort = self.last_used_agent_config.effort;
+        self.effort = sticky_effort;
+        let next_model = self.model_choice_for_picker_index(index);
+        self.last_used_agent_config.model = next_model.clone();
+        let profile = self.effective_profile_name();
+        self.apply_or_queue_config(profile, next_model, sticky_effort, turn)?;
+        self.settle_focus();
+        Ok(())
+    }
+
+    /// Selects both `(model, effort)` in one click from the model row's right-popout Effort hover submenu.
+    pub fn select_model_and_effort_key(&mut self, key: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let model_index = key >> 2;
+        let effort = match key & 0b11 {
+            0 => EffortLevel::Low,
+            1 => EffortLevel::Med,
+            _ => EffortLevel::High,
+        };
+        let next_model = self.model_choice_for_picker_index(model_index);
+        self.effort = effort;
+        self.last_used_agent_config.effort = effort;
+        self.last_used_agent_config.model = next_model.clone();
+        let profile = self.effective_profile_name();
+        self.apply_or_queue_config(profile, next_model, effort, turn)?;
+        self.settle_focus();
+        Ok(())
+    }
+
+    fn model_choice_for_picker_index(&self, index: u64) -> SessionModelChoice {
+        if index == 0 {
+            return SessionModelChoice::ProviderDefault;
+        }
+        let Some(idx) = usize::try_from(index.saturating_sub(1)).ok() else {
+            return SessionModelChoice::ProviderDefault;
+        };
+        self.session_capabilities
+            .available_models
+            .get(idx)
+            .cloned()
+            .map_or(SessionModelChoice::ProviderDefault, SessionModelChoice::Explicit)
     }
 
     /// Selects reasoning effort (`Low` / `Med` / `High`), queuing for next turn if a turn is currently running.
