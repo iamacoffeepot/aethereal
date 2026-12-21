@@ -277,6 +277,7 @@ fn apply_text(screen: &mut Screen, text: Str, first: &[First]) -> (SandboxInputA
         return (unapplied_result(screen), Vec::new());
     };
 
+    screen.typed = super::super::Typed::Focus;
     let step = screen.keyed_entry(entry, KeyEvent::Text { text }, first);
     let applied =
         SandboxInputApplied { hit_path: None, hit_point: None, focused_path: focused_path_of(screen), applied: true };

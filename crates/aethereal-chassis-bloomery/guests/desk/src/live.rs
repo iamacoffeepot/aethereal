@@ -759,7 +759,8 @@ impl Desk {
         blob: Ref<Blob>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        self.file_status = text!("Opening {file_path}…");
+        let short_name = file_path.rsplit_once('/').map_or(file_path.as_str(), |(_, name)| name);
+        self.file_status = text!("Opening {short_name}…");
         turn.to(path::<Journal>(()))
             .ask(&ReadArtifact { digest: blob.digest() }, &DeskArtifactRead::File { path: file_path })?;
         Ok(())

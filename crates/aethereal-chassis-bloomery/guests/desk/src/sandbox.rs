@@ -8,8 +8,9 @@ use crate::{Desk, DeskWindow, DrawerTab, OpenReview, QueuedMessage, StageLens};
 use aethereal_actor::{Answered, Beginning, Fault, Turn, path};
 use aethereal_bloomery_stage::{
     AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict, CostEntrySummary,
-    CostProofTier, CostSummary, MergeStatus, QueuedPatch, ReadStageSnapshot, StageAction, StageBus, StageBusCommand,
-    StageHubSnapshot, StageState, SteeringCadence, TrajectoryPhase, WorkerJob, WorkerPhase,
+    CostProofTier, CostSummary, MergeStatus, QueuedPatch, ReadStageSnapshot, StageAction, StageAgentApplyOutcome,
+    StageBus, StageBusCommand, StageHubSnapshot, StageState, SteeringCadence, TrajectoryPhase, WorkerJob, WorkerPhase,
+    apply_stage_agent_action,
 };
 use aethereal_bloomery_views::{DeskRequested, PinTarget};
 use aethereal_data::{Plain, Str, text};
@@ -142,10 +143,18 @@ impl Desk {
                     }
                 }
             }
-            StageBusCommand::SetLensPin(_)
-            | StageBusCommand::SetStageRect(_)
-            | StageBusCommand::SetThemeDark(_)
-            | StageBusCommand::Agent(_) => {}
+            StageBusCommand::Agent(agent_action) => {
+                if let StageAgentApplyOutcome::Created(new_id) = apply_stage_agent_action(
+                    &mut self.stage_hub.agents,
+                    &mut self.stage_hub.runtime_settings,
+                    &self.stage_hub.available_profiles,
+                    agent_action,
+                ) {
+                    self.active_agent = crate::ActiveAgent::Agent(new_id);
+                    self.thread = aethereal_bloomery_desk_ui::Thread::default();
+                }
+            }
+            StageBusCommand::SetLensPin(_) | StageBusCommand::SetStageRect(_) | StageBusCommand::SetThemeDark(_) => {}
         }
     }
 

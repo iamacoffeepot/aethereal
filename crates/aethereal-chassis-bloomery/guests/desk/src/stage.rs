@@ -43,7 +43,7 @@ impl Desk {
 
     #[must_use]
     pub fn stage_well_width_pixels(&self) -> f32 {
-        (self.viewport_width_pixels() - self.projects_sidebar_width_pixels() - self.dock_width_pixels()).max(200.0)
+        (self.viewport_width_pixels() - self.projects_sidebar_width_pixels() - self.dock_width_pixels()).max(0.0)
     }
 
     #[must_use]

@@ -60,7 +60,7 @@ aethereal_ui::style! {
     pub stage_lens_strip_row {
         width: Length::Share(1.0),
         grow: 1.0,
-        padding: pad(0.0, 8.0, 0.0, 0.0),
+        padding: pad(0.0, 0.0, 0.0, 0.0),
         gap: gap(0.0, 0.0),
         align_items: Alignment::Stretch,
     }
@@ -103,7 +103,7 @@ aethereal_ui::style! {
     /// Clickable tab label button inside `lens_tab_body` spanning full tab padding.
     pub lens_tab_btn {
         height: Length::Pixels(STAGE_LENS_STRIP_HEIGHT_PIXELS - 3.0),
-        padding: pad(12.0, 12.0, 0.0, 0.0),
+        padding: pad(9.0, 9.0, 0.0, 0.0),
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
         shrink: 0.0,

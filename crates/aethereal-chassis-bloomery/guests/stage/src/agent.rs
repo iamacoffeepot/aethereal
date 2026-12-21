@@ -166,3 +166,146 @@ pub enum StageAgentAction {
     },
     ConfigureRuntime(StageAgentRuntimeSettings),
 }
+
+/// Outcome of applying a [`StageAgentAction`] in-memory (standalone `StageHub` or offscreen sandbox).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StageAgentApplyOutcome {
+    /// Action did not mutate any agent or runtime setting.
+    Unchanged,
+    /// Action updated an existing agent or runtime setting.
+    Updated,
+    /// Action created a new worker agent with the given identifier.
+    Created(u64),
+}
+
+/// Applies one [`StageAgentAction`] in-memory against an agent roster and runtime settings.
+///
+/// Shared by standalone `StageHub` (when no `QueueBridge` is attached) and sandboxed `Desk` instances so
+/// offscreen UI sandboxes support the full multi-agent lifecycle locally without mutating live engine state.
+pub fn apply_stage_agent_action(
+    agents: &mut Vec<StageAgentSummary>,
+    runtime_settings: &mut StageAgentRuntimeSettings,
+    available_profiles: &[Str],
+    action: &StageAgentAction,
+) -> StageAgentApplyOutcome {
+    match action {
+        StageAgentAction::Create { title, scope, profile, model, thought_level, .. } => {
+            let next_id = agents.iter().map(|item| item.id).max().unwrap_or(0).saturating_add(1);
+            agents.push(build_created_agent(next_id, title, scope, profile, model, *thought_level, available_profiles));
+            StageAgentApplyOutcome::Created(next_id)
+        }
+        StageAgentAction::Rename { agent_id, title } => {
+            let trimmed = title.as_str().trim();
+            if trimmed.is_empty() {
+                StageAgentApplyOutcome::Unchanged
+            } else if let Some(agent) = agents.iter_mut().find(|item| item.id == *agent_id) {
+                agent.title = Str::copy_str(trimmed);
+                StageAgentApplyOutcome::Updated
+            } else {
+                StageAgentApplyOutcome::Unchanged
+            }
+        }
+        StageAgentAction::Rescope { agent_id, scope } => {
+            if let Some(agent) = agents.iter_mut().find(|item| item.id == *agent_id) {
+                agent.scope = scope.clone();
+                StageAgentApplyOutcome::Updated
+            } else {
+                StageAgentApplyOutcome::Unchanged
+            }
+        }
+        StageAgentAction::SetPinned { agent_id, pinned } => {
+            if let Some(agent) = agents.iter_mut().find(|item| item.id == *agent_id) {
+                agent.pinned = *pinned;
+                agent.sticky = *pinned;
+                StageAgentApplyOutcome::Updated
+            } else {
+                StageAgentApplyOutcome::Unchanged
+            }
+        }
+        StageAgentAction::ConfigureRuntime(settings) => {
+            *runtime_settings = *settings;
+            StageAgentApplyOutcome::Updated
+        }
+        StageAgentAction::SetRoster { agent_id, roster } => {
+            if let Some(agent) = agents.iter_mut().find(|item| item.id == *agent_id) {
+                agent.roster = *roster;
+                StageAgentApplyOutcome::Updated
+            } else {
+                StageAgentApplyOutcome::Unchanged
+            }
+        }
+        StageAgentAction::SwitchConfig { agent_id, profile, model, thought_level } => {
+            if let Some(agent) = agents.iter_mut().find(|item| item.id == *agent_id) {
+                if !profile.is_empty() {
+                    agent.profile = profile.clone();
+                }
+                agent.model = model.clone();
+                agent.thought_level = *thought_level;
+                StageAgentApplyOutcome::Updated
+            } else {
+                StageAgentApplyOutcome::Unchanged
+            }
+        }
+        StageAgentAction::Hibernate { agent_id } => {
+            if let Some(agent) = agents.iter_mut().find(|item| item.id == *agent_id) {
+                agent.roster = StageAgentRoster::Recent;
+                StageAgentApplyOutcome::Updated
+            } else {
+                StageAgentApplyOutcome::Unchanged
+            }
+        }
+        StageAgentAction::Compact { agent_id } => {
+            if let Some(agent) = agents.iter_mut().find(|item| item.id == *agent_id) {
+                agent.generation = agent.generation.saturating_add(1);
+                StageAgentApplyOutcome::Updated
+            } else {
+                StageAgentApplyOutcome::Unchanged
+            }
+        }
+        StageAgentAction::Prompt { .. } | StageAgentAction::OpenGeneration { .. } => StageAgentApplyOutcome::Unchanged,
+    }
+}
+
+fn build_created_agent(
+    next_id: u64,
+    title: &Str,
+    scope: &StageAgentScope,
+    profile: &Str,
+    model: &Str,
+    thought_level: StageThoughtLevel,
+    available_profiles: &[Str],
+) -> StageAgentSummary {
+    let trimmed = title.as_str().trim();
+    let label = if trimmed.is_empty() {
+        aethereal_data::text!("Agent {next_id}")
+    } else {
+        Str::copy_str(trimmed)
+    };
+    let eff_profile = if profile.is_empty() {
+        available_profiles.first().cloned().unwrap_or_else(|| Str::from_static("agy"))
+    } else {
+        profile.clone()
+    };
+    StageAgentSummary {
+        id: next_id,
+        role: StageAgentRole::Agent,
+        scope: scope.clone(),
+        title: label,
+        session: aethereal_data::text!("agent-{next_id}-g1"),
+        generation: 1,
+        branch: aethereal_data::text!("branch/desk-agent-{next_id}"),
+        phase: StageAgentPhase::Idle,
+        roster: StageAgentRoster::Active,
+        pinned: false,
+        sticky: false,
+        behind_main: false,
+        open_patch_count: 0,
+        profile: eff_profile,
+        model: model.clone(),
+        thought_level,
+        detail: Str::from_static("Ready on isolated branch"),
+        recent_steps: Vec::new(),
+        stream_preview: Str::empty(),
+        elapsed_seconds: 0,
+    }
+}

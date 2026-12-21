@@ -241,6 +241,13 @@ aethereal_ui::style! {
         colour: chrome(theme).ink_secondary,
         text_flow: Flow::Unbroken,
     }
+    /// Interactive hit wrapper around `time_label` ensuring >= 18px hit height for the timestamp tooltip.
+    pub time_label_hit {
+        min_height: Length::Pixels(18.0),
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        shrink: 0.0,
+    }
     /// Relative timestamp label inside a chat bubble.
     pub time_label(theme: WorkbenchTheme) {
         font: Font::Mono,

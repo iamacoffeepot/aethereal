@@ -242,7 +242,18 @@ impl Desk {
                 parts.push(label.as_str());
             }
         }
-        parts.join(" / ")
+        let full = parts.join(" / ");
+        if full.len() <= 26 {
+            return full;
+        }
+        if let Some(last) = parts.last() {
+            if last.len() <= 24 {
+                return format!("…/{last}");
+            }
+            let tail: String = last.chars().rev().take(22).collect::<Vec<_>>().into_iter().rev().collect();
+            return format!("…{tail}");
+        }
+        full
     }
 
     #[must_use]
