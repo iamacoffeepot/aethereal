@@ -37,10 +37,10 @@ use desk_state::{
 };
 use events::__DeskEventArgs;
 pub use items::{
-    AgentStageTimelineItem, ArchivedProjectItem, AttachmentChipItem, ChatItem, ConfigOptionItem, DrawerTab,
-    EffortLevel, FileEntry, FileLineItem, HistoryAgentItem, PatchItem, ProjectSidebarItem, ProjectSubtabItem,
-    QueueFilter, QueuedMessage, QueuedMessageItem, RailSide, RecordedFrame, RecordedSequence, RecordingSession,
-    StageLens, ThinkingDot, ToolCallItem, WorkerItem, WorkerStepItem,
+    AgentStageTimelineItem, AgentTabItem, ArchivedProjectItem, AttachmentChipItem, ChatItem, ConfigOptionItem,
+    DrawerTab, EffortLevel, FileEntry, FileLineItem, HistoryAgentItem, HistoryPopoverItem, ModelSubmenuItem, PatchItem,
+    ProjectSidebarItem, ProjectSubtabItem, QueueFilter, QueuedMessage, QueuedMessageItem, RailSide, RecordedFrame,
+    RecordedSequence, RecordingSession, StageLens, ThinkingDot, ToolCallItem, WorkerItem, WorkerStepItem,
 };
 pub use live::{
     DeskAppend, DeskArtifactRead, DeskHead, DeskLink, DeskQuery, DeskStageMedia, DeskToolCall, DeskWindowClose,
@@ -266,10 +266,16 @@ impl Desk {
         self.file_open.as_deref()
     }
 
-    /// Whether the docked left Projects Sidebar is open.
+    /// Whether the docked left Projects Sidebar is open (independent of the Right Panel).
     #[must_use]
-    pub fn projects_sidebar_open(&self) -> bool {
-        self.projects_sidebar_open && self.state.visibility() == Visibility::Open
+    pub const fn projects_sidebar_open(&self) -> bool {
+        self.projects_sidebar_open
+    }
+
+    /// Whether the unified Right Panel (`Chat | Queue | Files`) is open (independent of Projects Sidebar).
+    #[must_use]
+    pub fn right_panel_open(&self) -> bool {
+        self.state.visibility() == Visibility::Open
     }
 
     /// Stage ids currently archived in the left Projects Sidebar.
@@ -290,22 +296,25 @@ impl Desk {
         self.ui.popup_open(&DeskNode::PrefsBtn.path())
     }
 
-    /// Whether the Agent Switcher popup is open.
+    /// Whether the lightweight Chat History (`⏱`) popup is open.
     #[must_use]
-    pub fn agent_switcher_open(&self) -> bool {
-        self.ui.popup_open(&DeskNode::AgentSwitcherBtn.path())
+    pub fn agent_history_popover_open(&self) -> bool {
+        self.ui.popup_open(&DeskNode::AgentHistoryBtn.path())
     }
 
-    /// Whether the Agent Actions (`⋯`) popup is open.
+    /// Whether the Provider picker popup in the composer footer is open.
     #[must_use]
-    pub fn agent_menu_open(&self) -> bool {
-        self.ui.popup_open(&DeskNode::AgentMoreBtn.path())
+    pub fn provider_menu_open(&self) -> bool {
+        self.ui.popup_open(&DeskNode::ProviderBtn.path())
     }
 
     /// Whether any screen-managed popup is currently open.
     #[must_use]
     pub fn any_popover_open(&self) -> bool {
-        self.prefs_menu_open() || self.effort_menu_open() || self.agent_switcher_open() || self.agent_menu_open()
+        self.prefs_menu_open()
+            || self.effort_menu_open()
+            || self.provider_menu_open()
+            || self.agent_history_popover_open()
     }
 
     #[must_use]
@@ -338,10 +347,10 @@ impl Desk {
         self.history_search.as_str()
     }
 
-    /// Whether the horizontally expanded Worker & Patch Queue side pane is open.
+    /// Whether the unified Right Panel is currently showing a non-Chat workbench tab (`Queue` or `Files`).
     #[must_use]
     pub fn queue_open(&self) -> bool {
-        self.queue_open && self.state.visibility() == Visibility::Open
+        self.right_panel_open() && self.drawer_tab != DrawerTab::Chat
     }
 
     /// Latest multi-stage and worker/patch queue snapshot received from [`StageBus`].
@@ -497,7 +506,7 @@ impl Desk {
             deleted_stages: Vec::new(),
             archived_section_open: false,
             queue_open: false,
-            drawer_tab: DrawerTab::Queue,
+            drawer_tab: DrawerTab::Chat,
             queue_filter: QueueFilter::All,
             workers_section_open: true,
             patches_section_open: true,

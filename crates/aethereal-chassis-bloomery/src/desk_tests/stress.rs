@@ -8,7 +8,7 @@ use aethereal_bloomery_desk::{ChatMessage, ChatRole, DeskNode};
 use aethereal_bloomery_views::{DeskId, DeskSession};
 use aethereal_data::{Str, text};
 use aethereal_substrate::harness::{Harness, Unheard};
-use aethereal_ui::Segment;
+use aethereal_ui::{ItemKey, Segment};
 use aethereal_window::{Button, Hearer, KeyEvent, Keyed, Over, Pointed, PointerEvent};
 use core::fmt::Write as _;
 use std::sync::Arc;
@@ -573,17 +573,21 @@ fn scaling_high_cardinality_projects_workers_and_patches_stays_within_viewport()
     run(&mut harness, 3);
 
     click_node(&mut harness, DeskNode::ProjectsSidebarBtn)?;
-    click_node(&mut harness, DeskNode::QueueBtn)?;
+    click_node(&mut harness, DeskNode::PanelTabQueue)?;
     run(&mut harness, 3);
 
     let state = harness.state(desk)?;
     let viewport_h = state.viewport_height_pixels();
     let sidebar = state.ui.laid(&DeskNode::ProjectsSidebar.path()).expect("projects sidebar laid out").rect;
-    let queue_drawer = state.ui.laid(&DeskNode::QueueDrawer.path()).expect("queue drawer laid out").rect;
-    let card = state.ui.laid(&DeskNode::Card.path()).expect("composer card laid out").rect;
+    let right_panel = state.ui.laid(&DeskNode::Sidebar.path()).expect("unified right panel laid out").rect;
 
     assert!(sidebar.max.y <= viewport_h + 1.0, "projects sidebar overflowed viewport: {sidebar:?}");
-    assert!(queue_drawer.max.y <= viewport_h + 1.0, "queue drawer overflowed viewport: {queue_drawer:?}");
+    assert!(right_panel.max.y <= viewport_h + 1.0, "unified right panel overflowed viewport: {right_panel:?}");
+
+    click_node(&mut harness, DeskNode::PanelTabChat)?;
+    run(&mut harness, 2);
+    let chat_state = harness.state(desk)?;
+    let card = chat_state.ui.laid(&DeskNode::Card.path()).expect("composer card laid out").rect;
     assert!(card.max.y <= viewport_h + 1.0, "composer card overflowed viewport: {card:?}");
 
     Ok(())
@@ -662,8 +666,17 @@ fn draft_agent_tab_initializes_lazily_on_first_send_and_persists_last_used_confi
         ..StageHubSnapshot::default()
     };
     snap.stages.push(void_stage_state(false));
+    let bus = harness.root::<aethereal_bloomery_stage::StageBus>();
+    harness.tell(
+        bus,
+        &aethereal_bloomery_stage::StageQueueSync {
+            agents: snap.agents.clone(),
+            available_profiles: snap.available_profiles.clone(),
+            ..Default::default()
+        },
+    )?;
     harness.tell(desk, &snap)?;
-    run(&mut harness, 2);
+    run(&mut harness, 3);
 
     click_node(&mut harness, DeskNode::AgentNewBtn)?;
     run(&mut harness, 2);
@@ -673,9 +686,14 @@ fn draft_agent_tab_initializes_lazily_on_first_send_and_persists_last_used_confi
     assert_eq!(draft_state.draft_agent_tabs().len(), 1);
     assert!(draft_state.stage_hub().agents.is_empty(), "Draft tab must not eagerly spawn an ACP agent");
 
+    let default_model_popup = DeskNode::ModelPickerList.path().child(Segment::Item(ItemKey::new(0)));
+    let default_model_btn = default_model_popup.child(Segment::Place(0));
+    let effort_low = default_model_popup.child(Segment::Place(1)).child(Segment::Place(3));
     click_node(&mut harness, DeskNode::EffortBtn)?;
     run(&mut harness, 2);
-    click_node(&mut harness, DeskNode::EffortOptLow)?;
+    super::hover(&mut harness, &default_model_btn)?;
+    run(&mut harness, 1);
+    super::click(&mut harness, &effort_low)?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.last_used_agent_config().effort, EffortLevel::Low);
 
@@ -733,10 +751,262 @@ fn archived_projects_scroll_and_queue_filter_meta_fit_1024_without_overflow() ->
     harness.tell(desk, &snap)?;
     run(&mut harness, 2);
 
-    click_node(&mut harness, DeskNode::QueueBtn)?;
+    click_node(&mut harness, DeskNode::PanelTabQueue)?;
     run(&mut harness, 2);
     let audit = harness.state(desk)?.ui.inspect(&InspectScreen::default());
     let overflow = audit.findings.iter().filter(|f| matches!(f.kind, LayoutFindingKind::ViewportOverflow)).count();
     assert_eq!(overflow, 0, "1024x720 Queue drawer must have 0 ViewportOverflow findings: {:?}", audit.findings);
+    Ok(())
+}
+
+#[test]
+fn projects_and_right_panel_toggle_independently_across_all_four_states() -> Result<(), Unheard> {
+    use aethereal_bloomery_stage::{StageHubSnapshot, StageState, void_stage_state};
+    use aethereal_ui::{InspectScreen, LayoutFindingKind};
+
+    let mut harness = program()?;
+    let desk = desk_of(&mut harness)?;
+
+    let snap = StageHubSnapshot {
+        active_stage: Str::from_static("pong"),
+        stages: vec![
+            void_stage_state(false),
+            StageState {
+                id: Str::from_static("pong"),
+                title: Str::from_static("Pong"),
+                summary: Str::from_static("Live pong"),
+                actions: Vec::new(),
+                paused: false,
+                active: true,
+                tick: 1,
+                is_blank: false,
+            },
+        ],
+        ..StageHubSnapshot::default()
+    };
+    harness.tell(desk, &snap)?;
+    run(&mut harness, 2);
+
+    // State 1: Projects closed, Right Panel open.
+    assert!(!harness.state(desk)?.projects_sidebar_open());
+    assert!(harness.state(desk)?.right_panel_open());
+
+    // State 2: Open Projects -> Right Panel MUST stay open.
+    click_node(&mut harness, DeskNode::ProjectsSidebarBtn)?;
+    run(&mut harness, 2);
+    let both_open = harness.state(desk)?;
+    assert!(both_open.projects_sidebar_open(), "Projects opened");
+    assert!(both_open.right_panel_open(), "opening Projects must never collapse Right Panel");
+    let both_rect = both_open.computed_stage_rect().expect("stage rect with both panels open");
+    assert!(both_rect.x >= 190.0 && both_rect.width > 300.0, "center stage fits cleanly between both sidebars");
+
+    // State 3: Collapse Right Panel -> Projects MUST stay open and interactive!
+    click_node(&mut harness, DeskNode::RightPanelBtn)?;
+    run(&mut harness, 2);
+    let only_projects = harness.state(desk)?;
+    assert!(only_projects.projects_sidebar_open(), "collapsing Right Panel must NEVER collapse Projects");
+    assert!(!only_projects.right_panel_open(), "Right Panel collapsed independently");
+    assert!(only_projects.ui.laid(&DeskNode::ProjectsSidebar.path()).is_some(), "Projects remains rendered");
+    let proj_only_rect = only_projects.computed_stage_rect().expect("stage rect with only Projects open");
+    assert!(proj_only_rect.width > both_rect.width + 200.0, "center stage expands right when Right Panel collapses");
+
+    // State 4: Collapse Projects while Right Panel is closed -> both closed, full-width stage!
+    click_node(&mut harness, DeskNode::ProjectsSidebarBtn)?;
+    run(&mut harness, 2);
+    let both_closed = harness.state(desk)?;
+    assert!(!both_closed.projects_sidebar_open());
+    assert!(!both_closed.right_panel_open(), "toggling Projects must NEVER re-open Right Panel");
+    let full_rect = both_closed.computed_stage_rect().expect("full-width stage rect");
+    assert_eq!(full_rect.x, 0.0);
+
+    // Re-open Projects while Right Panel stays closed, then re-open Right Panel -> 0 ViewportOverflow!
+    click_node(&mut harness, DeskNode::ProjectsSidebarBtn)?;
+    run(&mut harness, 2);
+    assert!(harness.state(desk)?.projects_sidebar_open());
+    assert!(!harness.state(desk)?.right_panel_open());
+
+    click_node(&mut harness, DeskNode::RightPanelBtn)?;
+    run(&mut harness, 2);
+    assert!(harness.state(desk)?.projects_sidebar_open());
+    assert!(harness.state(desk)?.right_panel_open());
+    let audit = harness.state(desk)?.ui.inspect(&InspectScreen::default());
+    let overflow = audit.findings.iter().filter(|f| matches!(f.kind, LayoutFindingKind::ViewportOverflow)).count();
+    assert_eq!(overflow, 0, "3-column workbench must have 0 ViewportOverflow findings: {:?}", audit.findings);
+    Ok(())
+}
+
+fn sample_pr3_workbench_snapshot() -> aethereal_bloomery_stage::StageHubSnapshot {
+    use aethereal_bloomery_stage::{
+        StageAgentPhase, StageAgentRole, StageAgentRoster, StageAgentScope, StageAgentSummary, StageHubSnapshot,
+        StageState, StageThoughtLevel, void_stage_state,
+    };
+
+    StageHubSnapshot {
+        active_stage: Str::from_static("pong"),
+        stages: vec![
+            void_stage_state(false),
+            StageState {
+                id: Str::from_static("pong"),
+                title: Str::from_static("Pong"),
+                summary: Str::from_static("Live pong"),
+                actions: Vec::new(),
+                paused: false,
+                active: true,
+                tick: 1,
+                is_blank: false,
+            },
+        ],
+        agents: vec![
+            StageAgentSummary {
+                id: 1,
+                role: StageAgentRole::Agent,
+                scope: StageAgentScope::Project(Str::from_static("pong")),
+                title: Str::from_static("Paddle Physics"),
+                session: Str::from_static("agent-1-g1"),
+                generation: 1,
+                branch: Str::from_static("agent/paddle-physics"),
+                phase: StageAgentPhase::Idle,
+                roster: StageAgentRoster::Active,
+                pinned: false,
+                sticky: false,
+                behind_main: false,
+                open_patch_count: 0,
+                profile: Str::from_static("agy"),
+                model: Str::from_static("gemini-neon"),
+                thought_level: StageThoughtLevel::High,
+                detail: Str::from_static("Ready"),
+                recent_steps: Vec::new(),
+                stream_preview: Str::empty(),
+                elapsed_seconds: 0,
+            },
+            StageAgentSummary {
+                id: 2,
+                role: StageAgentRole::Agent,
+                scope: StageAgentScope::Project(Str::from_static("pong")),
+                title: Str::from_static("Old Archived Run"),
+                session: Str::from_static("agent-2-g1"),
+                generation: 1,
+                branch: Str::from_static("agent/old-archived"),
+                phase: StageAgentPhase::Stopped,
+                roster: StageAgentRoster::Archived,
+                pinned: false,
+                sticky: false,
+                behind_main: false,
+                open_patch_count: 0,
+                profile: Str::from_static("agy"),
+                model: Str::from_static("gemini-neon"),
+                thought_level: StageThoughtLevel::Medium,
+                detail: Str::from_static("Archived"),
+                recent_steps: Vec::new(),
+                stream_preview: Str::empty(),
+                elapsed_seconds: 0,
+            },
+        ],
+        available_profiles: vec![Str::from_static("agy")],
+        ..StageHubSnapshot::default()
+    }
+}
+
+#[test]
+fn right_click_context_menus_hover_effort_submenu_and_history_popover() -> Result<(), Unheard> {
+    use aethereal_bloomery_acp::{AcpStreamEvent, ReportedModels, ReportedModes, StreamEvent};
+    use aethereal_bloomery_desk::{DrawerTab, EffortLevel, SessionModelChoice, StageLens};
+    use aethereal_bloomery_llm::{AgentProfileName, ExternalSessionId, ModelId, SessionId};
+
+    let mut harness = program()?;
+    super::report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+    let snap = sample_pr3_workbench_snapshot();
+    let bus = harness.root::<aethereal_bloomery_stage::StageBus>();
+    harness.tell(
+        bus,
+        &aethereal_bloomery_stage::StageQueueSync {
+            agents: snap.agents,
+            available_profiles: snap.available_profiles,
+            ..Default::default()
+        },
+    )?;
+    run(&mut harness, 3);
+
+    // 1. Right-click Pong in the left Projects Sidebar -> cursor-anchored context menu -> click "Open Files"!
+    click_node(&mut harness, DeskNode::ProjectsSidebarBtn)?;
+    run(&mut harness, 2);
+    let pong_popup =
+        DeskNode::ProjectsSidebarList.path().child(Segment::Item(ItemKey::new(1))).child(Segment::Place(0));
+    let pong_btn = pong_popup.child(Segment::Place(0));
+    let pong_ctx_open_files = pong_popup.child(Segment::Place(1)).child(Segment::Place(1));
+    super::right_click(&mut harness, &pong_btn)?;
+    run(&mut harness, 2);
+    assert!(harness.state(desk)?.ui.popup_open(&pong_popup), "right-click opens project context menu");
+    super::click(&mut harness, &pong_ctx_open_files)?;
+    run(&mut harness, 2);
+    assert_eq!(harness.state(desk)?.drawer_tab, DrawerTab::Files, "context menu Open Files switches Right Panel");
+
+    // 2. Flip back to Chat, open lightweight `⏱` History popover, and click Archived agent -> opens inline tab with read-only footer!
+    click_node(&mut harness, DeskNode::PanelTabChat)?;
+    run(&mut harness, 2);
+    click_node(&mut harness, DeskNode::AgentHistoryBtn)?;
+    run(&mut harness, 2);
+    assert!(harness.state(desk)?.agent_history_popover_open(), "History popover opens inside Chat");
+    let archived_row = DeskNode::AgentHistoryPopoverList.path().child(Segment::Item(ItemKey::new(2)));
+    super::click(&mut harness, &archived_row)?;
+    run(&mut harness, 2);
+    let viewed = harness.state(desk)?;
+    assert_eq!(viewed.active_agent().agent_id(), Some(2), "history click opens archived chat inline as a tab");
+    assert_eq!(viewed.active_lens(), StageLens::Game, "history click NEVER hijacks Center Stage");
+    assert!(viewed.is_active_agent_readonly(), "archived chat renders quiet read-only footer");
+    assert!(viewed.ui.laid(&DeskNode::AgentReadonlyFooter.path()).is_some());
+    assert!(viewed.ui.laid(&DeskNode::Card.path()).is_none(), "live composer hidden for read-only archived chat");
+
+    // 3. Switch to live Agent 1, feed reported models, hover model row -> Effort submenu pops flush right -> click Med in 1 click!
+    let agent1_tab = DeskNode::AgentTabsStrip
+        .path()
+        .child(Segment::Item(ItemKey::new(1)))
+        .child(Segment::Place(0))
+        .child(Segment::Place(0));
+    super::click(&mut harness, &agent1_tab)?;
+    run(&mut harness, 2);
+
+    let session = SessionId::parse("agent-1-g1").expect("valid session id");
+    let profile = AgentProfileName::parse("agy").expect("valid profile");
+    let ext = ExternalSessionId::parse("ext-submenu").expect("valid ext id");
+    let neon = ModelId::parse("gemini-neon").expect("valid model");
+    let pro = ModelId::parse("gemini-2.5-pro").expect("valid model");
+    harness.tell(
+        desk,
+        &AcpStreamEvent {
+            session,
+            event: StreamEvent::SessionConnected {
+                profile,
+                external_session_id: ext,
+                models: ReportedModels::Known { current: neon.clone(), available: vec![neon, pro] },
+                modes: ReportedModes::Unspecified,
+            },
+        },
+    )?;
+    run(&mut harness, 2);
+
+    click_node(&mut harness, DeskNode::EffortBtn)?;
+    run(&mut harness, 1);
+    let pro_popup = DeskNode::ModelPickerList.path().child(Segment::Item(ItemKey::new(2)));
+    let pro_btn = pro_popup.child(Segment::Place(0));
+    let pro_med = pro_popup.child(Segment::Place(1)).child(Segment::Place(2));
+    super::hover(&mut harness, &pro_btn)?;
+    run(&mut harness, 1);
+    let sub_state = harness.state(desk)?;
+    let pro_rect = sub_state.ui.laid(&pro_btn).expect("model row laid out").rect;
+    let med_rect = sub_state.ui.laid(&pro_med).expect("effort submenu option laid out").rect;
+    let side_aligned = med_rect.min.x >= pro_rect.max.x - 1.0 || med_rect.max.x <= pro_rect.min.x + 1.0;
+    assert!(
+        side_aligned && med_rect.min.x >= 0.0 && med_rect.max.x <= sub_state.viewport_width_pixels(),
+        "effort submenu pops flush beside hovered model within viewport: med={med_rect:?} model={pro_rect:?}"
+    );
+    super::click(&mut harness, &pro_med)?;
+    run(&mut harness, 2);
+
+    let after = harness.state(desk)?;
+    assert_eq!(after.selected_model(), &SessionModelChoice::Explicit(Str::from_static("gemini-2.5-pro")));
+    assert_eq!(after.effort(), EffortLevel::Med);
+    assert_eq!(after.last_used_agent_config().effort, EffortLevel::Med);
     Ok(())
 }

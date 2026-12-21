@@ -851,6 +851,42 @@ aethereal_ui::style! {
         align_items: Alignment::Stretch,
         shrink: 0.0,
     }
+    /// Borderless labeled topbar panel toggle (`Projects` on left, `Panel` on right).
+    pub topbar_panel_toggle_btn(theme: WorkbenchTheme, active: bool) {
+        height: Length::Pixels(24.0),
+        padding: pad(7.0, 8.0, 0.0, 0.0),
+        gap: gap(5.0, 0.0),
+        radius: 6.0,
+        background: if active { chrome(theme).btn_bg } else { Colour::CLEAR },
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        shrink: 0.0,
+    }
+    /// Label inside a topbar panel toggle button.
+    pub topbar_panel_toggle_text(theme: WorkbenchTheme, active: bool) {
+        font: Font::Sans,
+        font_size: 11.5,
+        colour: if active { chrome(theme).ink_primary } else { chrome(theme).ink_secondary },
+        text_flow: Flow::Unbroken,
+    }
+    /// Full-width popup wrapper inside vertical lists (sidebar rows, model rows).
+    pub full_width_popup {
+        width: Length::Share(1.0),
+        align_items: Alignment::Stretch,
+        shrink: 0.0,
+    }
+    /// Right-popout hover submenu panel listing reasoning effort choices for a hovered model row.
+    pub effort_submenu_panel(theme: WorkbenchTheme) {
+        width: Length::Pixels(172.0),
+        height: Length::Auto,
+        padding: pad(6.0, 6.0, 6.0, 6.0),
+        gap: gap(0.0, 3.0),
+        radius: 8.0,
+        background: chrome(theme).drawer_bg,
+        border: Border { width: 1.0, colour: chrome(theme).sidebar_rim },
+        align_items: Alignment::Stretch,
+        shrink: 0.0,
+    }
     /// Full-width vertical choice button inside `effort_popover_panel` (no `basis: 0` collapse in Column).
     pub effort_option_btn(theme: WorkbenchTheme, active: bool) {
         width: Length::Share(1.0),
