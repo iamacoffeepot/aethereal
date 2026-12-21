@@ -921,6 +921,28 @@ impl Desk {
         }
     }
 
+    /// Dynamic character budget for project titles in the resizable left Projects Sidebar.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "clamped positive pixel budget converted to small char count"
+    )]
+    #[must_use]
+    pub fn projects_sidebar_title_char_budget(&self) -> usize {
+        ((self.projects_sidebar_width_pixels() - 94.0).max(42.0) / 6.0).floor() as usize
+    }
+
+    /// Dynamic character budget for agent labels in the resizable left Projects Sidebar.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "clamped positive pixel budget converted to small char count"
+    )]
+    #[must_use]
+    pub fn projects_sidebar_agent_char_budget(&self) -> usize {
+        ((self.projects_sidebar_width_pixels() - 65.0).max(42.0) / 7.0).floor() as usize
+    }
+
     pub fn handle_projects_sidebar_resize_event(&mut self, rest: &str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if rest == "reset" {
             self.projects_sidebar_width = styles::PROJECTS_SIDEBAR_WIDTH_PIXELS;
@@ -929,14 +951,16 @@ impl Desk {
         let Some((phase, xs)) = rest.split_once(':') else {
             return Ok(());
         };
-        if !matches!(phase, "d" | "m" | "u") {
+        if phase != "m" {
             return Ok(());
         }
         let Ok(x) = xs.parse::<f32>() else {
             return Ok(());
         };
         let max_width_pixels = self.projects_sidebar_max_width_pixels();
-        let clamped_width_pixels = x.clamp(styles::PROJECTS_SIDEBAR_MIN_WIDTH_PIXELS, max_width_pixels).round();
+        let centered_x = x + 3.0;
+        let clamped_width_pixels =
+            centered_x.clamp(styles::PROJECTS_SIDEBAR_MIN_WIDTH_PIXELS, max_width_pixels).round();
         if (self.projects_sidebar_width - clamped_width_pixels).abs() < 0.5 {
             return Ok(());
         }

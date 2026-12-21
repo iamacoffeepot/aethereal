@@ -119,6 +119,7 @@ aethereal_ui::style! {
     /// Individual Cost function entry or Attention frame audit row.
     pub review_sabi_row(theme: WorkbenchTheme) {
         width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
         padding: pad(10.0, 10.0, 8.0, 8.0),
         gap: gap(0.0, 5.0),
         radius: 6.0,
@@ -130,8 +131,10 @@ aethereal_ui::style! {
     /// Horizontal top metadata row inside `review_sabi_row`.
     pub review_sabi_row_top {
         width: Length::Share(1.0),
-        gap: gap(6.0, 0.0),
+        min_width: Length::Pixels(0.0),
+        gap: gap(6.0, 4.0),
         align_items: Alignment::Center,
+        wrap: true,
         shrink: 0.0,
     }
     /// Monospace function path or source location inside `review_sabi_row`.
@@ -139,6 +142,8 @@ aethereal_ui::style! {
         font: Font::Mono,
         font_size: 12.0,
         colour: chrome(theme).ink_primary,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
         text_flow: Flow::Wraps,
     }
     /// Monospace asymptotic bounds summary (`time · space · allocs`) inside a Cost row.

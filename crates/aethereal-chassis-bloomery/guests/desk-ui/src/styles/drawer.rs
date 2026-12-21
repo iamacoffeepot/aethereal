@@ -122,6 +122,7 @@ aethereal_ui::style! {
     /// Non-interactive header row of a queue card.
     pub queue_card_top_row {
         width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
         gap: gap(6.0, 0.0),
         align_items: Alignment::Center,
     }
@@ -631,9 +632,12 @@ aethereal_ui::style! {
         align_items: Alignment::Stretch,
         shrink: 0.0,
     }
-    /// Full-width clickable main area inside a quiet queue row card (zero button clutter at rest).
+    /// Flex-shrinking clickable main area inside a quiet queue row card so trailing actions stay inside card bounds.
     pub queue_row_trigger {
-        width: Length::Share(1.0),
+        grow: 1.0,
+        shrink: 1.0,
+        basis: Length::Pixels(0.0),
+        min_width: Length::Pixels(0.0),
         radius: 7.0,
         padding: pad(9.0, 9.0, 8.0, 8.0),
         background: Colour::CLEAR,
@@ -643,15 +647,28 @@ aethereal_ui::style! {
     /// Inner vertical stack inside `queue_row_trigger`.
     pub queue_row_stack {
         width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
         gap: gap(0.0, 5.0),
         align_items: Alignment::Stretch,
     }
     /// Indented metadata row (line 2) beneath a worker intent or patch title.
     pub queue_row_meta {
         width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
         padding: pad(13.0, 0.0, 0.0, 0.0),
-        gap: gap(7.0, 0.0),
+        gap: gap(6.0, 3.0),
         align_items: Alignment::Center,
+        wrap: true,
+    }
+    /// Wrapping monospace file summary inside a queue patch card.
+    pub queue_card_files(theme: WorkbenchTheme) {
+        font: Font::Mono,
+        font_size: 11.0,
+        colour: chrome(theme).ink_muted,
+        grow: 1.0,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        text_flow: Flow::Wraps,
     }
     /// Quiet borderless inline `×` icon button on a worker or patch row for atomic Cancel/Discard.
     pub queue_inline_x_btn {

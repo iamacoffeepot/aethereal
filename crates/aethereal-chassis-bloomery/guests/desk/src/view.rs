@@ -42,11 +42,11 @@ use super::styles::{
     project_subtabs_col, project_subtabs_wrap, project_title_text, projects_archived_footer, projects_archived_label,
     projects_archived_list, projects_archived_toggle, projects_new_btn, projects_new_text, projects_sidebar_body,
     projects_sidebar_header, projects_sidebar_list, projects_sidebar_scroll, projects_sidebar_shell,
-    projects_sidebar_toggle_btn, prompt_input, queue_action_btn, queue_action_text, queue_badge_text, queue_card_title,
-    queue_card_top_row, queue_drawer_tab_badge, queue_drawer_tab_badge_text, queue_filter_bar, queue_filter_btn,
-    queue_filter_meta, queue_filter_text, queue_inline_x_btn, queue_list, queue_pane_body, queue_pane_header,
-    queue_pane_scroll, queue_pane_shell, queue_row_card, queue_row_meta, queue_row_stack, queue_row_trigger,
-    queue_section_label, queue_section_toggle, queue_section_toggle_row, queue_section_toggle_text,
+    projects_sidebar_toggle_btn, prompt_input, queue_action_btn, queue_action_text, queue_badge_text, queue_card_files,
+    queue_card_title, queue_card_top_row, queue_drawer_tab_badge, queue_drawer_tab_badge_text, queue_filter_bar,
+    queue_filter_btn, queue_filter_meta, queue_filter_text, queue_inline_x_btn, queue_list, queue_pane_body,
+    queue_pane_header, queue_pane_scroll, queue_pane_shell, queue_row_card, queue_row_meta, queue_row_stack,
+    queue_row_trigger, queue_section_label, queue_section_toggle, queue_section_toggle_row, queue_section_toggle_text,
     queued_message_body, queued_message_index, queued_message_remove_btn, queued_message_row, queued_messages_caption,
     queued_messages_thread, queued_send_btn, rail_chrome_cluster, rail_or_void_body, rail_or_void_shell,
     rail_resize_handle, remove_x_text, review_badge, review_badge_text, review_diff_card, review_diff_gutter,
@@ -90,10 +90,18 @@ aethereal_ui::style! {
     /// Single-column Grid container for dynamically toggled Sabi Cost and Attention cards inside `review_diff_scroll`.
     review_sabi_grid_list {
         width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
         columns: vec![Track::Fraction(1.0)],
         padding: pad(12.0, 12.0, 10.0, 10.0),
         gap: gap(0.0, 8.0),
         align_items: Alignment::Stretch,
+        shrink: 0.0,
+    }
+    /// Cohesive action button cluster (`Discard` · `Preview Changes` · `Merge`) that wraps cleanly below title on narrow panes.
+    review_header_actions {
+        gap: gap(8.0, 6.0),
+        align_items: Alignment::Center,
+        wrap: true,
         shrink: 0.0,
     }
     /// Contextual `Preview Changes` action button inside `review_header` alongside `Discard` and `Merge`.
@@ -606,30 +614,32 @@ aethereal_ui::view! { Desk, ui,
                         }
                         Text { style: xray_mono(self.theme), "{self.review_branch_and_files()}" }
                     }
-                    HoverButton {
-                        name: review_discard_btn,
-                        style: review_discard_btn,
-                        hover_bg: self.sidebar_hover_bg(),
-                        press_bg: self.sidebar_press_bg(),
-                        click => self.discard_open_review_patch(),
-                        Text { style: review_discard_text(self.theme), "Discard" }
-                    }
-                    HoverButton {
-                        name: review_preview_btn,
-                        style: review_preview_btn(self.theme, self.is_review_patch_previewing()),
-                        hover_bg: self.sidebar_hover_bg(),
-                        press_bg: self.sidebar_press_bg(),
-                        click => self.toggle_review_preview(),
-                        Text {
-                            style: review_preview_text(self.theme, self.is_review_patch_previewing()),
-                            "{self.review_preview_action_label()}"
+                    Row { style: review_header_actions,
+                        HoverButton {
+                            name: review_discard_btn,
+                            style: review_discard_btn,
+                            hover_bg: self.sidebar_hover_bg(),
+                            press_bg: self.sidebar_press_bg(),
+                            click => self.discard_open_review_patch(),
+                            Text { style: review_discard_text(self.theme), "Discard" }
                         }
-                    }
-                    Button {
-                        name: review_merge_btn,
-                        style: review_merge_btn(self.theme, self.review_patch_clean()),
-                        click => self.merge_open_review_patch(),
-                        Text { style: review_merge_text(self.theme, self.review_patch_clean()), "{self.review_merge_action_label()}" }
+                        HoverButton {
+                            name: review_preview_btn,
+                            style: review_preview_btn(self.theme, self.is_review_patch_previewing()),
+                            hover_bg: self.sidebar_hover_bg(),
+                            press_bg: self.sidebar_press_bg(),
+                            click => self.toggle_review_preview(),
+                            Text {
+                                style: review_preview_text(self.theme, self.is_review_patch_previewing()),
+                                "{self.review_preview_action_label()}"
+                            }
+                        }
+                        Button {
+                            name: review_merge_btn,
+                            style: review_merge_btn(self.theme, self.review_patch_clean()),
+                            click => self.merge_open_review_patch(),
+                            Text { style: review_merge_text(self.theme, self.review_patch_clean()), "{self.review_merge_action_label()}" }
+                        }
                     }
                 }
                 Column { style: horizontal_rim(self.header_rim()) }
@@ -2046,7 +2056,7 @@ aethereal_ui::view! { Desk, ui,
                                                     Column { show: self.show_queue_stage_pills(), style: stage_tag(self.theme),
                                                         Text { style: stage_tag_text(self.theme), text: patch.stage }
                                                     }
-                                                    Text { style: queue_filter_meta(self.theme), text: patch.files_touched }
+                                                    Text { style: queue_card_files(self.theme), text: patch.files_touched }
                                                     Text { show: patch.has_diff_stats, style: patch_diff_add_text(self.theme), text: patch.added_label }
                                                     Text { show: patch.has_diff_stats, style: patch_diff_del_text(self.theme), text: patch.removed_label }
                                                     Text { show: patch.previewing, style: patch_previewing_style(self.theme), "· Previewing" }
