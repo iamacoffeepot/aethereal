@@ -580,6 +580,16 @@ impl Desk {
     }
 
     #[must_use]
+    pub fn stamp_frame_colour(&self) -> Colour {
+        styles::chrome(self.theme).stamp_frame
+    }
+
+    #[must_use]
+    pub fn stamp_blossom_colour(&self) -> Colour {
+        styles::chrome(self.theme).stamp_blossom
+    }
+
+    #[must_use]
     pub fn stamp_heart_colour(&self) -> Colour {
         styles::chrome(self.theme).stamp_heart
     }
@@ -723,11 +733,33 @@ impl Desk {
 
     #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
     #[must_use]
-    pub fn mark_entry_kind(&self, is_dir: bool) -> SvgSource {
+    pub fn files_toggle_icon(&self) -> SvgSource {
+        marks::folder()
+    }
+
+    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
+    #[must_use]
+    pub fn mark_entry_icon(&self, name: &str, is_dir: bool) -> SvgSource {
         if is_dir {
-            marks::folder()
-        } else {
-            marks::file()
+            return marks::folder();
+        }
+        match file_entry_category(name) {
+            FileEntryCategory::Code => Icon::Inspect.source(),
+            FileEntryCategory::Document => Icon::Copy.source(),
+            FileEntryCategory::Other => marks::file(),
+        }
+    }
+
+    #[must_use]
+    pub fn entry_icon_colour(&self, name: &str, is_dir: bool) -> Colour {
+        let palette = styles::chrome(self.theme);
+        if is_dir {
+            return palette.accent_border;
+        }
+        match file_entry_category(name) {
+            FileEntryCategory::Code => palette.dot_active,
+            FileEntryCategory::Document => palette.dot_ready,
+            FileEntryCategory::Other => palette.ink_muted,
         }
     }
 
@@ -984,5 +1016,25 @@ impl Desk {
             turn.to(path::<Windows>(())).ask(&CloseWindow { window }, &DeskWindowClose)?;
         }
         Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileEntryCategory {
+    Code,
+    Document,
+    Other,
+}
+
+fn file_entry_category(name: &str) -> FileEntryCategory {
+    let Some((_, ext)) = name.rsplit_once('.') else {
+        return FileEntryCategory::Other;
+    };
+    let lower = ext.to_ascii_lowercase();
+    match lower.as_str() {
+        "rs" | "toml" | "json" | "js" | "ts" | "tsx" | "jsx" | "py" | "wgsl" | "glsl" | "yaml" | "yml" | "sh"
+        | "html" | "css" => FileEntryCategory::Code,
+        "md" | "markdown" | "txt" => FileEntryCategory::Document,
+        _ => FileEntryCategory::Other,
     }
 }

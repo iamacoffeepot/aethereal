@@ -12,6 +12,7 @@ use aethereal_data::{Plain, Rope, Str, text};
 use aethereal_lattice::icons::Icon;
 use aethereal_render::text::{Colour, Run};
 use aethereal_ui::markdown::Blocks;
+use aethereal_ui::prelude::SvgSource;
 
 /// Bit tag encoding a pin chip id inside [`AttachmentChipItem::id`].
 pub const PIN_CHIP_TAG: u64 = 1 << 48;
@@ -104,6 +105,8 @@ pub enum StageLens {
     Agent { agent_id: u64 },
     /// Full-width Stage Well searchable `Recent` vs `Archived` agent history browser.
     History,
+    /// Full-width Stage Well source and Markdown viewer for the active workspace file.
+    File,
 }
 
 /// Active content tab inside the generalized right-side Studio Drawer (`:desk/queue_drawer:`).
@@ -138,7 +141,26 @@ pub struct FileEntry {
     pub blob: Option<Ref<Blob>>,
 }
 
-/// View projection for one numbered line of an open file in the Drawer File Viewer.
+/// View projection for one selectable branch inside the Files branch picker popup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileBranchItem {
+    pub index: u64,
+    pub name: Str,
+    pub active: bool,
+}
+
+/// View projection for one row in the Files tree with precomputed glyph, tint, and open-file highlight.
+#[derive(Debug, Clone)]
+pub struct FileEntryRow {
+    pub index: u64,
+    pub name: Str,
+    pub is_dir: bool,
+    pub active: bool,
+    pub icon: SvgSource,
+    pub icon_colour: Colour,
+}
+
+/// View projection for one numbered line of an open file in the Main-Stage File Viewer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FileLineItem {
     pub number: u64,

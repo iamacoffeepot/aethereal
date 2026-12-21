@@ -1,10 +1,11 @@
 //! Right-side Studio drawer: worker & patch queue, diff review surface, and workspace file browser for [`Desk`].
 
 use crate::Desk;
+use crate::DeskNode;
 use crate::desk_state::OpenFile;
 use crate::items::{
-    DrawerTab, FileEntry, FileLineItem, PatchItem, QueueFilter, StageLens, WorkerItem, worker_phase_label,
-    worker_step_items,
+    DrawerTab, FileBranchItem, FileEntryRow, FileLineItem, PatchItem, QueueFilter, StageLens, WorkerItem,
+    worker_phase_label, worker_step_items,
 };
 use crate::sabi_view::{build_attention_rows, override_count_label, queue_patch_sabi_meta};
 use aethereal_bloomery_desk_ui::marks;
@@ -216,55 +217,160 @@ impl Desk {
     }
 
     #[must_use]
+    pub fn has_open_file_tab(&self) -> bool {
+        self.file_has_open_file()
+    }
+
+    #[must_use]
+    pub fn is_file_lens_active(&self) -> bool {
+        self.active_lens == StageLens::File && self.file_has_open_file()
+    }
+
+    #[must_use]
+    pub fn show_file_stage_surface(&self) -> bool {
+        self.is_file_lens_active()
+    }
+
+    #[must_use]
+    pub fn file_tab_label(&self) -> String {
+        let OpenFile::Open(open) = &self.file_open else {
+            return String::new();
+        };
+        let path = open.as_str();
+        String::from(path.rsplit_once('/').map_or(path, |(_, name)| name))
+    }
+
+    #[must_use]
+    pub fn file_stage_path_label(&self) -> String {
+        self.file_open.as_deref().map_or_else(String::new, String::from)
+    }
+
+    #[must_use]
+    pub fn file_stage_meta_label(&self) -> String {
+        format!("{} · {} lines", self.file_branch.as_str(), self.file_open_lines.len())
+    }
+
+    #[must_use]
+    pub fn open_file_icon(&self) -> SvgSource {
+        let path = self.file_open.as_deref().unwrap_or("");
+        self.mark_entry_icon(path, false)
+    }
+
+    #[must_use]
+    pub fn open_file_icon_colour(&self) -> Colour {
+        let path = self.file_open.as_deref().unwrap_or("");
+        self.entry_icon_colour(path, false)
+    }
+
+    #[must_use]
+    pub fn is_files_drawer_open(&self) -> bool {
+        self.queue_open() && self.drawer_tab == DrawerTab::Files
+    }
+
+    #[must_use]
+    pub fn is_queue_drawer_active(&self) -> bool {
+        self.queue_open() && self.drawer_tab == DrawerTab::Queue
+    }
+
+    #[must_use]
+    pub fn file_branch_label(&self) -> String {
+        String::from(self.file_branch.as_str())
+    }
+
+    #[must_use]
+    pub fn file_branch_open(&self) -> bool {
+        self.ui.popup_open(&DeskNode::FileBranchBtn.path())
+    }
+
+    #[must_use]
+    pub fn file_branch_items(&self) -> Vec<FileBranchItem> {
+        if self.file_branches.is_empty() {
+            return vec![FileBranchItem { index: 0, name: self.file_branch.clone(), active: true }];
+        }
+        self.file_branches
+            .iter()
+            .enumerate()
+            .map(|(index, (name, _))| FileBranchItem {
+                index: index as u64,
+                name: name.clone(),
+                active: name.as_str() == self.file_branch.as_str(),
+            })
+            .collect()
+    }
+
+    #[must_use]
+    pub fn file_search_string(&self) -> String {
+        String::from(self.file_search_query.as_str())
+    }
+
+    #[must_use]
+    pub fn file_search_is_empty(&self) -> bool {
+        self.file_search_query.is_empty()
+    }
+
+    #[must_use]
     pub fn file_can_go_up(&self) -> bool {
-        self.file_dir_stack.len() > 1 && self.file_open.is_closed()
+        self.file_dir_stack.len() > 1
+    }
+
+    #[must_use]
+    pub fn file_entry_is_open(&self, name: &str, is_dir: bool) -> bool {
+        if is_dir {
+            return false;
+        }
+        let Some(open_path) = self.file_open.as_deref() else {
+            return false;
+        };
+        let mut full = String::new();
+        for (idx, (seg, _)) in self.file_dir_stack.iter().enumerate() {
+            if idx > 0 {
+                if !full.is_empty() {
+                    full.push('/');
+                }
+                full.push_str(seg.as_str());
+            }
+        }
+        if !full.is_empty() {
+            full.push('/');
+        }
+        full.push_str(name);
+        open_path == full
     }
 
     #[must_use]
     pub fn file_breadcrumb_label(&self) -> String {
-        if let OpenFile::Open(open) = &self.file_open {
-            let full = open.as_str();
-            if full.len() <= 26 {
-                return String::from(full);
-            }
-            if let Some((_, basename)) = full.rsplit_once('/') {
-                return format!("…/{basename}");
-            }
-            return String::from(full);
+        if self.file_dir_stack.len() <= 1 {
+            return String::from("/");
         }
-        if self.file_dir_stack.is_empty() {
-            return String::from("Workspace");
-        }
-        let mut parts = Vec::with_capacity(self.file_dir_stack.len());
-        for (idx, (label, _)) in self.file_dir_stack.iter().enumerate() {
-            if idx == 0 {
-                parts.push(self.file_branch.as_str());
-            } else {
-                parts.push(label.as_str());
-            }
-        }
-        let full = parts.join(" / ");
-        if full.len() <= 26 {
-            return full;
-        }
-        if let Some(last) = parts.last() {
-            if last.len() <= 24 {
-                return format!("…/{last}");
-            }
-            let tail: String = last.chars().rev().take(22).collect::<Vec<_>>().into_iter().rev().collect();
-            return format!("…{tail}");
-        }
-        full
+        let parts: Vec<&str> = self.file_dir_stack.iter().skip(1).map(|(label, _)| label.as_str()).collect();
+        format!("/{}", parts.join("/"))
     }
 
     #[must_use]
     pub fn file_status_label(&self) -> String {
+        let needle = self.file_search_query.as_str().trim();
+        if !needle.is_empty() {
+            let shown = self.file_entries_view().len();
+            return format!("{shown} of {} items", self.file_entries.len());
+        }
         String::from(self.file_status.as_str())
     }
 
     #[must_use]
-    pub fn file_entries_view(&self) -> Vec<FileEntry> {
-        self.file_entries.clone()
+    pub fn file_entries_view(&self) -> Vec<FileEntryRow> {
+        let needle = self.file_search_query.as_str().trim().to_ascii_lowercase();
+        self.file_entries
+            .iter()
+            .filter(|entry| needle.is_empty() || entry.name.as_str().to_ascii_lowercase().contains(&needle))
+            .map(|entry| FileEntryRow {
+                index: entry.index,
+                name: entry.name.clone(),
+                is_dir: entry.is_dir,
+                active: self.file_entry_is_open(entry.name.as_str(), entry.is_dir),
+                icon: self.mark_entry_icon(entry.name.as_str(), entry.is_dir),
+                icon_colour: self.entry_icon_colour(entry.name.as_str(), entry.is_dir),
+            })
+            .collect()
     }
 
     #[must_use]

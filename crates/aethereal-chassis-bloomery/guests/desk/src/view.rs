@@ -11,22 +11,24 @@ use super::canvas::{
 };
 use super::pins::TargetHighlight;
 use super::styles::{
-    HANKO_VERMILION, HERO_STAMP, MINI_STAMP, SAKURA_ROSE, SabiTone, THINKING_STAMP, VOID_HERO_STAMP, WorkbenchTheme,
-    active_agent_card, active_agent_card_meta, active_agent_card_title, active_agents_strip, agent_action_btn_text,
-    agent_bar, agent_bar_icon_btn, agent_bar_icon_text, agent_dropdown_label, agent_dropdown_meta,
-    agent_dropdown_panel, agent_dropdown_row, agent_meta_chip, agent_meta_chip_text, agent_notice_action_btn,
-    agent_notice_banner, agent_notice_text, agent_rename_bar, agent_rename_input, agent_stage_header,
-    agent_stage_scroll, agent_stage_shell, agent_switcher_btn, agent_switcher_title, agent_timeline_body,
-    agent_timeline_card, agent_timeline_kind, archived_project_row, archived_project_title, archived_restore_btn,
-    archived_restore_text, aside_slot, attach_badge, attach_text, blank_stage_canvas, blank_stage_hint_pill,
-    blank_stage_hint_text, bubble_meta, card_halo, card_rim, chat_row, chat_scroll, chat_zone, chip_glyph_slot, chrome,
-    compact_glyph_slot, composer_bar, composer_card, composer_config_cluster, composer_dock, composer_dock_inner,
-    composer_markup_row, composer_rec_dot_btn, composer_step_btn, composer_transport_row, composer_utility_bar,
-    drawer_sep, drawer_tab_btn, drawer_tab_strip, drawer_tab_text, drawer_tool_style, dropdown_caption, dropdown_list,
-    edge_handle_btn, edge_handle_content, edge_handle_dock, effort_chip_btn, effort_chip_text, effort_option_btn,
-    effort_popover_panel, empty_state_body, empty_state_card, empty_state_hint, empty_state_title, empty_state_wrap,
-    field, file_breadcrumb_row, file_breadcrumb_text, file_code_card, file_code_gutter, file_code_line, file_code_text,
-    file_entry_btn, file_entry_name, file_entry_row, file_markdown_card, file_nav_btn, file_reload_btn,
+    HERO_STAMP, MINI_STAMP, SabiTone, THINKING_STAMP, VOID_HERO_STAMP, WorkbenchTheme, active_agent_card,
+    active_agent_card_meta, active_agent_card_title, active_agents_strip, agent_action_btn_text, agent_bar,
+    agent_bar_icon_btn, agent_bar_icon_text, agent_dropdown_label, agent_dropdown_meta, agent_dropdown_panel,
+    agent_dropdown_row, agent_meta_chip, agent_meta_chip_text, agent_notice_action_btn, agent_notice_banner,
+    agent_notice_text, agent_rename_bar, agent_rename_input, agent_stage_header, agent_stage_scroll, agent_stage_shell,
+    agent_switcher_btn, agent_switcher_title, agent_timeline_body, agent_timeline_card, agent_timeline_kind,
+    archived_project_row, archived_project_title, archived_restore_btn, archived_restore_text, aside_slot,
+    attach_badge, attach_text, blank_stage_canvas, blank_stage_hint_pill, blank_stage_hint_text, bubble_meta,
+    card_halo, card_rim, chat_row, chat_scroll, chat_zone, chip_glyph_slot, chrome, compact_glyph_slot, composer_bar,
+    composer_card, composer_config_cluster, composer_dock, composer_dock_inner, composer_markup_row,
+    composer_rec_dot_btn, composer_step_btn, composer_transport_row, composer_utility_bar, drawer_sep, drawer_tab_btn,
+    drawer_tab_strip, drawer_tab_text, drawer_tool_style, dropdown_caption, dropdown_list, edge_handle_btn,
+    edge_handle_content, edge_handle_dock, effort_chip_btn, effort_chip_text, effort_option_btn, effort_popover_panel,
+    empty_state_body, empty_state_card, empty_state_hint, empty_state_title, empty_state_wrap, field, file_branch_btn,
+    file_branch_label, file_branch_panel, file_branch_row, file_breadcrumb_row, file_breadcrumb_text, file_code_card,
+    file_code_gutter, file_code_line, file_code_text, file_entry_btn, file_entry_name, file_entry_row,
+    file_header_controls_row, file_markdown_card, file_reload_btn, file_search_box, file_search_field_wrap,
+    file_search_input, file_search_placeholder, file_stage_header, file_stage_scroll, file_stage_title,
     files_body_scroll, files_drawer_pane, files_sticky_header, glyph_slot, grip_slot, header_icon_btn, hero_blossom,
     history_agent_row_card, history_filter_pill, history_search_input, history_search_placeholder, history_search_wrap,
     history_toolbar_row, horizontal_rim, input_well, lens_tab_body, lens_tab_btn, lens_tab_close_btn, lens_tab_divider,
@@ -176,36 +178,14 @@ aethereal_ui::view! { Desk, ui,
                                 click => self.switch_to_void(),
                                 Row { style: stage_picker_row,
                                     Stack { name: hero_stamp, style: hero_blossom,
-                                        Svg { .., style: stamp_layer(HERO_STAMP, HANKO_VERMILION), source: self.hero_seal(), fit: PictureFit::Contain }
-                                        Svg { style: stamp_layer(HERO_STAMP, SAKURA_ROSE), source: self.blossom(), fit: PictureFit::Contain, angle: self.bloom_angle() }
+                                        Svg { .., style: stamp_layer(HERO_STAMP, self.stamp_frame_colour()), source: self.hero_seal(), fit: PictureFit::Contain }
+                                        Svg { style: stamp_layer(HERO_STAMP, self.stamp_blossom_colour()), source: self.blossom(), fit: PictureFit::Contain, angle: self.bloom_angle() }
                                         Svg { style: stamp_layer(HERO_STAMP, self.stamp_heart_colour()), source: self.stamens(), fit: PictureFit::Contain, angle: self.heart_angle() }
                                     }
                                 }
                             }
                             Column { style: tip_box(self.theme),
                                 Text { style: tip_text(self.theme), "Home / Void workspace" }
-                            }
-                        }
-                        Column { style: titlebar_sep(self.theme) }
-                        Tooltip { side: Side::Below, delay: self.tip_delay(),
-                            Button {
-                                name: projects_sidebar_btn,
-                                style: projects_sidebar_toggle_btn(self.theme, self.projects_sidebar_open()),
-                                click => self.toggle_projects_sidebar(),
-                                Row { style: stage_picker_row,
-                                    Svg { ..,
-                                        style: compact_glyph_slot(self.chevron_colour()),
-                                        source: self.projects_sidebar_icon(),
-                                        fit: PictureFit::Contain,
-                                    }
-                                    Column {
-                                        show: self.other_stage_has_activity(),
-                                        style: status_dot(self.working_dot_colour()),
-                                    }
-                                }
-                            }
-                            Column { style: tip_box(self.theme),
-                                Text { style: tip_text(self.theme), "{self.projects_sidebar_tooltip()}" }
                             }
                         }
                     }
@@ -392,6 +372,27 @@ aethereal_ui::view! { Desk, ui,
                                 Text { style: tip_text(self.theme), "Workspace preferences" }
                             }
                         }
+                        Tooltip { side: Side::Below, delay: self.tip_delay(),
+                            Button {
+                                name: projects_sidebar_btn,
+                                style: projects_sidebar_toggle_btn(self.theme, self.projects_sidebar_open()),
+                                click => self.toggle_projects_sidebar(),
+                                Row { style: stage_picker_row,
+                                    Svg { ..,
+                                        style: compact_glyph_slot(self.chevron_colour()),
+                                        source: self.projects_sidebar_icon(),
+                                        fit: PictureFit::Contain,
+                                    }
+                                    Column {
+                                        show: self.other_stage_has_activity(),
+                                        style: status_dot(self.working_dot_colour()),
+                                    }
+                                }
+                            }
+                            Column { style: tip_box(self.theme),
+                                Text { style: tip_text(self.theme), "{self.projects_sidebar_tooltip()}" }
+                            }
+                        }
                         Tooltip { show: self.show_titlebar_collapse_btn(), side: Side::Below, delay: self.tip_delay(),
                             Button {
                                 name: collapse_btn,
@@ -409,8 +410,23 @@ aethereal_ui::view! { Desk, ui,
                         }
                         Tooltip { side: Side::Below, delay: self.tip_delay(),
                             Button {
+                                name: files_toggle_btn,
+                                style: header_icon_btn(self.theme, self.is_files_drawer_open()),
+                                click => self.toggle_files_drawer(),
+                                Svg { ..,
+                                    style: compact_glyph_slot(self.chevron_colour()),
+                                    source: self.files_toggle_icon(),
+                                    fit: PictureFit::Contain,
+                                }
+                            }
+                            Column { style: tip_box(self.theme),
+                                Text { style: tip_text(self.theme), "Toggle workspace file tree" }
+                            }
+                        }
+                        Tooltip { side: Side::Below, delay: self.tip_delay(),
+                            Button {
                                 name: queue_btn,
-                                style: header_icon_btn(self.theme, self.queue_open()),
+                                style: header_icon_btn(self.theme, self.is_queue_drawer_active()),
                                 click => self.toggle_queue_drawer(),
                                 Row { style: stage_picker_row,
                                     Svg { ..,
@@ -424,13 +440,13 @@ aethereal_ui::view! { Desk, ui,
                                     }
                                     Text {
                                         show: self.show_queue_count_badge(),
-                                        style: queue_badge_text(self.theme, self.queue_open()),
+                                        style: queue_badge_text(self.theme, self.is_queue_drawer_active()),
                                         "{self.queue_count_badge_text()}"
                                     }
                                 }
                             }
                             Column { style: tip_box(self.theme),
-                                Text { style: tip_text(self.theme), "Toggle Studio Drawer (Queue · Review · Files)" }
+                                Text { style: tip_text(self.theme), "Toggle Studio Drawer (Queue · Files)" }
                             }
                         }
                     }
@@ -572,9 +588,92 @@ aethereal_ui::view! { Desk, ui,
                         }
                     }
                     Column { show: self.is_history_lens_active(), style: lens_tab_divider(self.theme) }
+                    Column { show: self.has_open_file_tab(), style: lens_tab_shell(self.theme, self.is_file_lens_active()) { hover_background: self.sidebar_hover_bg() },
+                        Column { style: lens_tab_top_bar(self.theme, self.is_file_lens_active()) }
+                        Row { style: lens_tab_body,
+                            Button {
+                                name: lens_file_tab,
+                                style: lens_tab_btn { hover_background: Colour::CLEAR, press_background: Colour::CLEAR },
+                                click => self.select_file_lens(),
+                                Text { style: lens_tab_text(self.theme, self.is_file_lens_active()), "{self.file_tab_label()}" }
+                            }
+                            Button {
+                                name: lens_file_close_btn,
+                                style: lens_tab_close_btn,
+                                click => self.close_file_lens(),
+                                Text { style: remove_x_text(self.theme), "×" }
+                            }
+                        }
+                    }
+                    Column { show: self.has_open_file_tab(), style: lens_tab_divider(self.theme) }
                     Column { style: spacer }
                 }
                 Column { style: horizontal_rim(self.header_rim()) }
+            }
+            Column {
+                name: file_stage_surface,
+                show: self.show_file_stage_surface(),
+                style: agent_stage_shell(
+                    self.theme,
+                    self.stage_well_left_pixels(),
+                    self.stage_well_width_pixels(),
+                    self.stage_well_overlay_height_pixels(),
+                ),
+                Row { style: file_stage_header(self.theme),
+                    Svg { ..,
+                        style: compact_glyph_slot(self.open_file_icon_colour()),
+                        source: self.open_file_icon(),
+                        fit: PictureFit::Contain,
+                    }
+                    Text { style: file_stage_title(self.theme), "{self.file_stage_path_label()}" }
+                    Text { style: agent_dropdown_meta(self.theme), "{self.file_stage_meta_label()}" }
+                    Button {
+                        name: file_stage_md_toggle_btn,
+                        show: self.show_file_markdown_toggle(),
+                        style: queue_action_btn(self.theme, self.file_markdown_rendered),
+                        click => self.toggle_file_markdown_mode(),
+                        Text { style: queue_action_text(self.theme, self.file_markdown_rendered), "{self.file_markdown_toggle_label()}" }
+                    }
+                    Tooltip { side: Side::Below, delay: self.tip_delay(),
+                        Button {
+                            name: file_stage_close_btn,
+                            style: queue_inline_x_btn { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                            click => self.close_file_lens(),
+                            Text { style: remove_x_text(self.theme), "×" }
+                        }
+                        Column { style: tip_box(self.theme),
+                            Text { style: tip_text(self.theme), "Close file viewer" }
+                        }
+                    }
+                }
+                Column { style: horizontal_rim(self.header_rim()) }
+                Scroll { ..,
+                    name: file_stage_scroll,
+                    style: file_stage_scroll(self.theme),
+                    selects: Selects::Texts,
+                    Column {
+                        show: self.show_file_markdown_rendered(),
+                        style: file_markdown_card(self.theme),
+                        Column { style: md_bubble_body,
+                            Markdown {
+                                blocks: self.file_markdown_blocks(),
+                                prose: self.prose_style(),
+                                images: self.empty_images(),
+                                link => self.link_clicked(),
+                            }
+                        }
+                    }
+                    Column {
+                        name: file_stage_lines_list,
+                        show: self.show_file_plain_lines(),
+                        style: file_code_card(self.theme),
+                        items: self.file_line_items() as fline key fline.number,
+                        Row { style: file_code_line,
+                            Text { style: file_code_gutter(self.theme), text: fline.gutter }
+                            Rich { .., style: file_code_text(self.theme), runs: fline.runs, flow: RichFlow::Wraps }
+                        }
+                    }
+                }
             }
             Column {
                 name: history_stage_surface,
@@ -1022,8 +1121,8 @@ aethereal_ui::view! { Desk, ui,
                         name: void_hero_stamp,
                         show: self.show_void_hero(),
                         style: void_hero_blossom,
-                        Svg { .., style: stamp_layer(VOID_HERO_STAMP, HANKO_VERMILION), source: self.hero_seal(), fit: PictureFit::Contain }
-                        Svg { style: stamp_layer(VOID_HERO_STAMP, SAKURA_ROSE), source: self.blossom(), fit: PictureFit::Contain, angle: self.bloom_angle() }
+                        Svg { .., style: stamp_layer(VOID_HERO_STAMP, self.stamp_frame_colour()), source: self.hero_seal(), fit: PictureFit::Contain }
+                        Svg { style: stamp_layer(VOID_HERO_STAMP, self.stamp_blossom_colour()), source: self.blossom(), fit: PictureFit::Contain, angle: self.bloom_angle() }
                         Svg { style: stamp_layer(VOID_HERO_STAMP, self.stamp_heart_colour()), source: self.stamens(), fit: PictureFit::Contain, angle: self.heart_angle() }
                     }
                     Column { show: self.show_preview_banner(),
@@ -1237,8 +1336,8 @@ aethereal_ui::view! { Desk, ui,
                             Row { style: chat_row(msg.is_user),
                                 Column { show: msg.is_partner, style: stamp_slot,
                                     Stack { style: mini_blossom,
-                                        Svg { .., style: stamp_layer(MINI_STAMP, HANKO_VERMILION), source: self.mini_seal(), fit: PictureFit::Contain }
-                                        Svg { style: stamp_layer(MINI_STAMP, SAKURA_ROSE), source: self.blossom(), fit: PictureFit::Contain, angle: self.msg_bloom_angle(msg.swirling) }
+                                        Svg { .., style: stamp_layer(MINI_STAMP, self.stamp_frame_colour()), source: self.mini_seal(), fit: PictureFit::Contain }
+                                        Svg { style: stamp_layer(MINI_STAMP, self.stamp_blossom_colour()), source: self.blossom(), fit: PictureFit::Contain, angle: self.msg_bloom_angle(msg.swirling) }
                                         Svg { style: stamp_layer(MINI_STAMP, self.stamp_heart_colour()), source: self.stamens(), fit: PictureFit::Contain, angle: self.msg_heart_angle(msg.swirling) }
                                     }
                                 }
@@ -1295,8 +1394,8 @@ aethereal_ui::view! { Desk, ui,
                         }
                         Row { name: thinking, show: self.shows_thinking(), style: thinking_row,
                             Stack { style: thinking_blossom,
-                                Svg { .., style: stamp_layer(THINKING_STAMP, HANKO_VERMILION), source: self.mini_seal(), fit: PictureFit::Contain }
-                                Svg { style: stamp_layer(THINKING_STAMP, SAKURA_ROSE), source: self.blossom(), fit: PictureFit::Contain, angle: self.bloom_angle() }
+                                Svg { .., style: stamp_layer(THINKING_STAMP, self.stamp_frame_colour()), source: self.mini_seal(), fit: PictureFit::Contain }
+                                Svg { style: stamp_layer(THINKING_STAMP, self.stamp_blossom_colour()), source: self.blossom(), fit: PictureFit::Contain, angle: self.bloom_angle() }
                                 Svg { style: stamp_layer(THINKING_STAMP, self.stamp_heart_colour()), source: self.stamens(), fit: PictureFit::Contain, angle: self.heart_angle() }
                             }
                             Row { style: thinking_bubble(self.theme),
@@ -2186,28 +2285,62 @@ aethereal_ui::view! { Desk, ui,
                         show: self.is_drawer_files(),
                         style: files_drawer_pane(self.queue_pane_width_pixels()),
                         Column { style: files_sticky_header,
-                            Row { style: file_breadcrumb_row(self.theme),
-                                Button {
-                                    show: self.file_has_open_file(),
-                                    style: file_nav_btn(self.theme),
-                                    click => self.file_browser_back(),
-                                    Text { style: queue_action_text(self.theme, false), "Back" }
+                            Row { style: file_header_controls_row,
+                                Popup { ..,
+                                    name: file_branch_btn,
+                                    side: Side::Below,
+                                    inside: Inside::Closes,
+                                    style: file_branch_btn(self.theme, self.file_branch_open()) {
+                                        hover_background: self.sidebar_hover_bg(),
+                                        press_background: self.sidebar_press_bg(),
+                                    },
+                                    Row { style: file_branch_row,
+                                        Text { style: file_branch_label(self.theme), "{self.file_branch_label()}" }
+                                        Svg { ..,
+                                            style: tool_chevron(self.chevron_colour()),
+                                            source: self.icon(Icon::ChevronDown),
+                                            fit: PictureFit::Contain,
+                                        }
+                                    }
+                                    Column {
+                                        name: file_branch_panel,
+                                        style: file_branch_panel(self.theme),
+                                        Text { style: dropdown_caption(self.theme), "BRANCHES" }
+                                        Column {
+                                            name: file_branch_list,
+                                            style: dropdown_list,
+                                            items: self.file_branch_items() as branch key branch.index,
+                                            Button {
+                                                style: agent_dropdown_row(self.theme, branch.active) {
+                                                    hover_background: self.sidebar_hover_bg(),
+                                                    press_background: self.sidebar_press_bg(),
+                                                },
+                                                click => self.select_file_branch(branch.index),
+                                                Row { style: project_row_inner,
+                                                    Text { style: agent_dropdown_label(self.theme, branch.active), text: branch.name }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
-                                Button {
-                                    show: self.file_can_go_up(),
-                                    style: file_nav_btn(self.theme),
-                                    click => self.file_browser_up(),
-                                    Text { style: queue_action_text(self.theme, false), "Up" }
-                                }
-                                Text { style: file_breadcrumb_text(self.theme), "{self.file_breadcrumb_label()}" }
-                                Button {
-                                    show: self.show_file_markdown_toggle(),
-                                    style: queue_action_btn(self.theme, self.file_markdown_rendered),
-                                    click => self.toggle_file_markdown_mode(),
-                                    Text { style: queue_action_text(self.theme, self.file_markdown_rendered), "{self.file_markdown_toggle_label()}" }
-                                }
-                                Tooltip { show: !self.file_has_open_file(), side: Side::Below, delay: self.tip_delay(),
+                                Tooltip { show: self.file_can_go_up(), side: Side::Below, delay: self.tip_delay(),
                                     Button {
+                                        name: file_up_btn,
+                                        style: file_reload_btn(self.theme),
+                                        click => self.file_browser_up(),
+                                        Svg { ..,
+                                            style: compact_glyph_slot(self.chevron_colour()),
+                                            source: self.icon(Icon::ChevronUp),
+                                            fit: PictureFit::Contain,
+                                        }
+                                    }
+                                    Column { style: tip_box(self.theme),
+                                        Text { style: tip_text(self.theme), "Parent directory" }
+                                    }
+                                }
+                                Tooltip { side: Side::Below, delay: self.tip_delay(),
+                                    Button {
+                                        name: file_reload_btn,
                                         style: file_reload_btn(self.theme),
                                         click => self.file_browser_refresh(),
                                         Svg { ..,
@@ -2221,48 +2354,60 @@ aethereal_ui::view! { Desk, ui,
                                     }
                                 }
                             }
-                            Text { style: queue_section_label(self.theme), "{self.file_status_label()}" }
+                            Row { style: file_search_box(self.theme),
+                                Svg { ..,
+                                    style: tiny_glyph_slot(self.chevron_colour()),
+                                    source: self.icon(Icon::Search),
+                                    fit: PictureFit::Contain,
+                                }
+                                Stack { style: file_search_field_wrap,
+                                    TextInput {
+                                        name: file_search_input,
+                                        style: file_search_input(self.theme),
+                                        text: self.file_search_string(),
+                                        most_lines: 1,
+                                        enter: Enter::Submits,
+                                        change => self.typed_file_search(),
+                                        submit: Raises::Nothing,
+                                        blur: Raises::Nothing,
+                                    }
+                                    Text {
+                                        show: self.file_search_is_empty(),
+                                        style: file_search_placeholder(self.theme),
+                                        "Filter files…"
+                                    }
+                                }
+                                Button {
+                                    name: file_search_clear_btn,
+                                    show: !self.file_search_is_empty(),
+                                    style: queue_inline_x_btn { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                                    click => self.clear_file_search(),
+                                    Text { style: remove_x_text(self.theme), "×" }
+                                }
+                            }
+                            Row { style: file_breadcrumb_row(self.theme),
+                                Text { style: file_breadcrumb_text(self.theme), "{self.file_breadcrumb_label()}" }
+                                Text { style: queue_section_label(self.theme), "{self.file_status_label()}" }
+                            }
                         }
                         Column { style: horizontal_rim(self.deck_rim()) }
                         Scroll { ..,
                             style: files_body_scroll(self.theme, self.queue_pane_width_pixels()),
                             Column {
-                                show: !self.file_has_open_file(),
+                                name: files_tree_list,
                                 style: queue_list,
                                 items: self.file_entries_view() as entry key entry.index,
                                 Button {
-                                    style: file_entry_btn(self.theme, entry.is_dir) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                                    style: file_entry_btn(self.theme, entry.active) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                                     click => self.file_browser_open(entry.index),
                                     Row { style: file_entry_row,
                                         Svg { ..,
-                                            style: compact_glyph_slot(self.chevron_colour()),
-                                            source: self.mark_entry_kind(entry.is_dir),
+                                            style: compact_glyph_slot(entry.icon_colour),
+                                            source: entry.icon,
                                             fit: PictureFit::Contain,
                                         }
                                         Text { style: file_entry_name(self.theme, entry.is_dir), text: entry.name }
                                     }
-                                }
-                            }
-                            Column {
-                                show: self.show_file_markdown_rendered(),
-                                style: file_markdown_card(self.theme),
-                                Column { style: md_bubble_body,
-                                    Markdown {
-                                        blocks: self.file_markdown_blocks(),
-                                        prose: self.prose_style(),
-                                        images: self.empty_images(),
-                                        link => self.link_clicked(),
-                                    }
-                                }
-                            }
-                            Column {
-                                name: drawer_file_lines_list,
-                                show: self.show_file_plain_lines(),
-                                style: file_code_card(self.theme),
-                                items: self.file_line_items() as fline key fline.number,
-                                Row { style: file_code_line,
-                                    Text { style: file_code_gutter(self.theme), text: fline.gutter }
-                                    Rich { .., style: file_code_text(self.theme), runs: fline.runs, flow: RichFlow::Wraps }
                                 }
                             }
                         }

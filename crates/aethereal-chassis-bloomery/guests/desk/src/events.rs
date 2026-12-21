@@ -653,11 +653,64 @@ impl Desk {
         Ok(())
     }
 
-    pub fn file_browser_back(&mut self) {
+    pub fn select_file_lens(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.file_has_open_file() {
+            self.set_active_lens(StageLens::File, turn)?;
+        }
+        self.sync_stage_rect(turn)
+    }
+
+    pub fn close_file_lens(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.file_open.close();
         self.file_open_lines.clear();
         self.refresh_file_view_cache();
-        self.file_status = text!("{} items", self.file_entries.len());
+        if self.active_lens == StageLens::File {
+            self.set_active_lens(StageLens::Game, turn)?;
+        }
+        self.sync_stage_rect(turn)
+    }
+
+    pub fn select_file_branch(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
+        let Ok(idx) = usize::try_from(index) else {
+            return Ok(());
+        };
+        let Some((name, tree)) = self.file_branches.get(idx).cloned() else {
+            return Ok(());
+        };
+        self.file_branch = name;
+        self.file_dir_stack.clear();
+        self.file_search_query = Str::empty();
+        self.request_tree_artifact(Str::from_static("root"), tree, true, turn)
+    }
+
+    pub fn typed_file_search(&mut self, value: String) {
+        self.file_search_query = Str::from_owned(value);
+    }
+
+    pub fn clear_file_search(&mut self) {
+        self.file_search_query = Str::empty();
+    }
+
+    pub fn toggle_files_drawer(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.close_popovers();
+        if self.state.visibility() == Visibility::Minimized {
+            self.queue_open = true;
+            self.drawer_tab = DrawerTab::Files;
+            if self.file_dir_stack.is_empty() {
+                self.request_file_browser_root(turn)?;
+            }
+            return self.enter_direct_mode(turn);
+        }
+        if self.queue_open && self.drawer_tab == DrawerTab::Files {
+            self.queue_open = false;
+        } else {
+            self.queue_open = true;
+            self.drawer_tab = DrawerTab::Files;
+            if self.file_dir_stack.is_empty() {
+                self.request_file_browser_root(turn)?;
+            }
+        }
+        self.sync_stage_rect(turn)
     }
 
     pub fn file_browser_open(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
@@ -665,6 +718,7 @@ impl Desk {
             return Ok(());
         };
         if let Some(tree) = entry.tree {
+            self.file_search_query = Str::empty();
             return self.request_tree_artifact(entry.name, tree, true, turn);
         }
         if let Some(blob) = entry.blob {
@@ -681,8 +735,6 @@ impl Desk {
                 full_path.push('/');
             }
             full_path.push_str(entry.name.as_str());
-            self.drawer_expanded = true;
-            self.sync_stage_rect(turn)?;
             return self.request_file_artifact(Str::from_owned(full_path), blob, turn);
         }
         Ok(())

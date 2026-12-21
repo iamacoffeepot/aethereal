@@ -7,7 +7,7 @@
 //! unanswered ask degrades gracefully without faulting so pure UI tests keep working unchanged.
 
 use super::desk_state::{AgentConnectionNotice, OpenFile, SessionModelChoice, StageRectSync};
-use super::{Desk, FileEntry, Moment, Reported, ToolStatus};
+use super::{Desk, FileEntry, Moment, Reported, StageLens, ToolStatus};
 use aethereal_acp::protocol::{AuthMethod, SessionUpdate};
 use aethereal_actor::{Answered, Beginning, Bytes, Fault, Level, Turn, path};
 use aethereal_bloomery_acp::{
@@ -709,8 +709,13 @@ impl Desk {
                     self.file_status = Str::from_static("Could not decode branches");
                     return Ok(());
                 };
+                self.file_branches =
+                    snapshot.heads.iter().map(|head| (Str::copy_str(head.head.as_str()), head.tree)).collect();
                 let head = snapshot
-                    .get(DEPLOYED_SOURCE.symbol())
+                    .heads
+                    .iter()
+                    .find(|item| item.head.as_str() == self.file_branch.as_str())
+                    .or_else(|| snapshot.get(DEPLOYED_SOURCE.symbol()))
                     .or_else(|| snapshot.get(MAIN_SOURCE.symbol()))
                     .or_else(|| snapshot.heads.first());
                 let Some(head) = head else {
@@ -719,9 +724,6 @@ impl Desk {
                 };
                 self.file_branch = Str::copy_str(head.head.as_str());
                 self.file_dir_stack.clear();
-                self.file_open.close();
-                self.file_open_lines.clear();
-                self.refresh_file_view_cache();
                 self.request_tree_artifact(Str::from_static("root"), head.tree, true, turn)?;
             }
         }
@@ -787,9 +789,6 @@ impl Desk {
                 if push_stack {
                     self.file_dir_stack.push((label, tree));
                 }
-                self.file_open.close();
-                self.file_open_lines.clear();
-                self.refresh_file_view_cache();
                 let mut dirs = Vec::new();
                 let mut files = Vec::new();
                 for (name, node) in dir.entries {
@@ -850,6 +849,8 @@ impl Desk {
                     self.refresh_file_view_cache();
                     self.file_status = text!("Binary · {} B", blob.0.len());
                 }
+                let _ = self.set_active_lens(StageLens::File, turn);
+                let _ = self.sync_stage_rect(turn);
             }
         }
     }
