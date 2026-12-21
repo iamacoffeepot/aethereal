@@ -144,14 +144,16 @@ aethereal_ui::style! {
         colour: chrome(theme).ink_primary,
         shrink: 1.0,
         min_width: Length::Pixels(0.0),
-        text_flow: Flow::Wraps,
+        text_flow: Flow::MiddleEllipsis,
     }
     /// Monospace asymptotic bounds summary (`time · space · allocs`) inside a Cost row.
     pub review_sabi_bounds(theme: WorkbenchTheme) {
         font: Font::Mono,
         font_size: 11.5,
         colour: chrome(theme).ink_secondary,
-        text_flow: Flow::Wraps,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        text_flow: Flow::BreakWord,
     }
     /// Muted monospace certificate hash or score caption inside `review_sabi_row`.
     pub review_sabi_cert(theme: WorkbenchTheme) {

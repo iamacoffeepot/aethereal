@@ -43,7 +43,16 @@ pub fn agent_switcher_btn(theme: WorkbenchTheme, open: bool) -> Style {
 /// Active agent title inside the switcher trigger.
 #[must_use]
 pub fn agent_switcher_title(theme: WorkbenchTheme) -> Style {
-    Style { font: Font::Sans, font_size: 12.0, colour: chrome(theme).ink_primary, ..Style::default() }
+    Style {
+        font: Font::Sans,
+        font_size: 12.0,
+        colour: chrome(theme).ink_primary,
+        max_width: Length::Pixels(180.0),
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        text_flow: Flow::Ellipsis,
+        ..Style::default()
+    }
 }
 
 /// Quiet icon/text control inside the agent bar (`📌`, `⤢`, `+`, `⋯`).
@@ -162,6 +171,9 @@ pub fn agent_dropdown_label(theme: WorkbenchTheme, active: bool) -> Style {
         } else {
             palette.ink_secondary
         },
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        text_flow: Flow::Ellipsis,
         ..Style::default()
     }
 }
@@ -285,13 +297,29 @@ pub fn active_agent_card(theme: WorkbenchTheme) -> Style {
 /// Title of a compact clickable agent card in Main.
 #[must_use]
 pub fn active_agent_card_title(theme: WorkbenchTheme) -> Style {
-    Style { font: Font::Sans, font_size: 11.5, colour: chrome(theme).ink_primary, ..Style::default() }
+    Style {
+        font: Font::Sans,
+        font_size: 11.5,
+        colour: chrome(theme).ink_primary,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        text_flow: Flow::Ellipsis,
+        ..Style::default()
+    }
 }
 
 /// Live step / status subtitle inside a compact clickable agent card in Main.
 #[must_use]
 pub fn active_agent_card_meta(theme: WorkbenchTheme) -> Style {
-    Style { font: Font::Mono, font_size: 10.0, colour: chrome(theme).ink_muted, ..Style::default() }
+    Style {
+        font: Font::Mono,
+        font_size: 10.0,
+        colour: chrome(theme).ink_muted,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        text_flow: Flow::Ellipsis,
+        ..Style::default()
+    }
 }
 
 /// Quiet uppercase section label inside the left sidebar (`AGENTS`, `RECENT`).

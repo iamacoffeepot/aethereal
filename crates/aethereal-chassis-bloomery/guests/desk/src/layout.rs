@@ -860,28 +860,6 @@ impl Desk {
         }
     }
 
-    /// Dynamic character budget for project titles in the resizable left Projects Sidebar.
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "clamped positive pixel budget converted to small char count"
-    )]
-    #[must_use]
-    pub fn projects_sidebar_title_char_budget(&self) -> usize {
-        ((self.projects_sidebar_width_pixels() - 94.0).max(42.0) / 6.0).floor() as usize
-    }
-
-    /// Dynamic character budget for agent labels in the resizable left Projects Sidebar.
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "clamped positive pixel budget converted to small char count"
-    )]
-    #[must_use]
-    pub fn projects_sidebar_agent_char_budget(&self) -> usize {
-        ((self.projects_sidebar_width_pixels() - 65.0).max(42.0) / 7.0).floor() as usize
-    }
-
     pub fn handle_projects_sidebar_resize_event(&mut self, rest: &str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if rest == "reset" {
             self.projects_sidebar_width = styles::PROJECTS_SIDEBAR_WIDTH_PIXELS;
