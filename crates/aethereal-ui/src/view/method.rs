@@ -24,6 +24,7 @@
 use super::{View, unmatched};
 use crate::input::Raised;
 use aethereal_actor::{Fault, Turn};
+use aethereal_data::{Kind, Plain};
 use core::marker::PhantomData;
 
 /// What an event handler returns: either `()` (infallible) or `Result<(), Fault>`.
@@ -101,6 +102,21 @@ impl Handed for u32 {
     fn handed<E>(raised: Raised<E>) -> Result<Self, Raised<E>> {
         match raised {
             Raised::Index(_, index) => Ok(index),
+            other => Err(other),
+        }
+    }
+}
+
+/// Typed `Kind + Plain` event payload handed by a custom primitive widget via [`Raised::Data`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EventData<T>(pub T);
+
+impl<T: Kind + Plain> Handed for EventData<T> {
+    fn handed<E>(raised: Raised<E>) -> Result<Self, Raised<E>> {
+        match raised {
+            Raised::Data(event, payload) => {
+                payload.read::<T>().map_or_else(|| Err(Raised::Data(event, payload)), |value| Ok(Self(value)))
+            }
             other => Err(other),
         }
     }

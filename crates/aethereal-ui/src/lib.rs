@@ -195,7 +195,7 @@ pub use tree::{
 };
 #[doc(hidden)]
 pub use tree::{Look, same};
-pub use view::{Controls, Handed, Method, Took, View, ended, handed, output, plain, take_in, unmatched};
+pub use view::{Controls, EventData, Handed, Method, Took, View, ended, handed, output, plain, take_in, unmatched};
 pub use widget::{
     Anchor, Arrange, Axis, Capsule, Draws, Inside, Jump, Keeps, Laid, Layer, Lines, MarkDraw, Offer, Offered, Opens,
     Quad, Reads, Sample, Selected, Selects, Side, Slices, Span, Stand, Stateless, TextDraw, Tip, Widget,
@@ -209,10 +209,10 @@ pub mod prelude {
         Scroll, Selectable, Slider, Stack, Svg, Tab, Tabs, Text, TextInput, Texture, Toggle, Tooltip,
     };
     pub use crate::{
-        Alignment, Border, CallArea, Called, Controls, Distribute, DragSource, DropTarget, Edges, Gap, Inside, ItemKey,
-        Key, KeyPath, Length, Node, Part, Payload, PinConfig, PinName, Pinned, Placed, Raised, Raises, Resize, Rope,
-        Rows, Screen, Segment, Selects, SelfAlign, Shaping, Side, Space, Str, Style, SvgSource, Target, Track, Tree,
-        Unfocus, Unpin, View, Viewport, rgb, rgba, text,
+        Alignment, Border, CallArea, Called, Controls, Distribute, DragSource, DropTarget, Edges, EventData, Gap,
+        Inside, ItemKey, Key, KeyPath, Length, Node, Part, Payload, PinConfig, PinName, Pinned, Placed, Raised, Raises,
+        Resize, Rope, Rows, Screen, Segment, Selects, SelfAlign, Shaping, Side, Space, Str, Style, SvgSource, Target,
+        Track, Tree, Unfocus, Unpin, View, Viewport, rgb, rgba, text,
     };
 }
 

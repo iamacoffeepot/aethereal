@@ -9,7 +9,9 @@ use crate::items::{
 };
 use crate::{Desk, DeskNode};
 use aethereal_actor::{Fault, Tick, Turn};
-use aethereal_bloomery_desk_ui::canvas::ToolMode;
+use aethereal_bloomery_desk_ui::canvas::{
+    DragAction, InspectAction, ResizeAction, StageCanvasAction, ToolMode, WindowChromeAction,
+};
 use aethereal_bloomery_desk_ui::review;
 use aethereal_bloomery_desk_ui::state::{Submission, Visibility};
 use aethereal_bloomery_desk_ui::styles::WorkbenchTheme;
@@ -18,7 +20,7 @@ use aethereal_bloomery_stage::{
 };
 use aethereal_bloomery_views::{DeskRequested, Stroke};
 use aethereal_data::{Str, text};
-use aethereal_math::Vec2;
+use aethereal_ui::EventData;
 use aethereal_ui::markdown::Document;
 use core::mem;
 
@@ -993,87 +995,76 @@ impl Desk {
         self.thread.toggle_tools(id);
     }
 
-    fn dispatch_canvas_chrome_event(
-        &mut self,
-        kind: &str,
-        rest: &str,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<bool, Fault> {
-        match kind {
-            "g" => self.handle_grip_event(rest),
-            "s" => self.handle_projects_sidebar_resize_event(rest, turn)?,
-            "r" => self.handle_resize_event(rest, turn)?,
-            "q" => self.handle_drawer_resize_event(rest, turn)?,
-            _ => return Ok(false),
-        }
-        Ok(true)
+    pub fn on_void_drawer_drag(&mut self, action: EventData<DragAction>) {
+        self.handle_void_drawer_drag(action);
     }
 
-    /// Handles pointer events raised by `MarkupCanvas`, `GripHandle`, and `InspectOverlay`.
-    #[allow(clippy::needless_pass_by_value, reason = "aethereal_ui::events passes owned String payload")]
-    pub fn on_canvas(&mut self, turn: &mut Turn<'_, Self>, payload: String) -> Result<(), Fault> {
-        if payload == "stage_click" {
-            self.close_popovers();
-            let _ = self.ui.clear_focus();
-            if self.is_on_playable_stage() && self.active_stage_paused() {
-                self.set_stage_paused(false, turn)?;
+    pub fn on_grip_drag(&mut self, action: EventData<DragAction>) {
+        self.handle_grip_drag(action);
+    }
+
+    pub fn on_projects_sidebar_resize(
+        &mut self,
+        turn: &mut Turn<'_, Self>,
+        action: EventData<ResizeAction>,
+    ) -> Result<(), Fault> {
+        self.handle_projects_sidebar_resize(turn, action)
+    }
+
+    pub fn on_rail_resize(&mut self, turn: &mut Turn<'_, Self>, action: EventData<ResizeAction>) -> Result<(), Fault> {
+        self.handle_rail_resize(turn, action)
+    }
+
+    pub fn on_drawer_resize(
+        &mut self,
+        turn: &mut Turn<'_, Self>,
+        action: EventData<ResizeAction>,
+    ) -> Result<(), Fault> {
+        self.handle_drawer_resize(turn, action)
+    }
+
+    pub fn on_window_chrome(
+        &mut self,
+        turn: &mut Turn<'_, Self>,
+        action: EventData<WindowChromeAction>,
+    ) -> Result<(), Fault> {
+        self.handle_window_chrome(turn, action)
+    }
+
+    /// Handles typed X-Ray hover, leave, and pick actions raised by `InspectOverlay`.
+    pub fn on_inspect(&mut self, turn: &mut Turn<'_, Self>, action: EventData<InspectAction>) -> Result<(), Fault> {
+        match action.0 {
+            InspectAction::Leave => {
+                self.xray_leave();
+                Ok(())
             }
-            return Ok(());
+            InspectAction::Hover(pt) => self.xray_hover(pt, turn),
+            InspectAction::Pick(pt) => self.xray_pick(pt, turn),
         }
+    }
 
-        let Some((kind, rest)) = payload.split_once(':') else {
-            return Ok(());
-        };
-
-        if self.dispatch_canvas_chrome_event(kind, rest, turn)? {
-            return Ok(());
-        }
-
-        if kind == "v" {
-            self.handle_void_drawer_drag(rest);
-            return Ok(());
-        }
-
-        if kind == "w" {
-            return self.handle_window_chrome_event(rest, turn);
-        }
-
-        if kind == "ix" {
-            self.xray_leave();
-            return Ok(());
-        }
-
-        if kind == "ih" || kind == "ip" {
-            let Some((xs, ys)) = rest.split_once(',') else {
-                return Ok(());
-            };
-            let (Ok(x), Ok(y)) = (xs.parse::<f32>(), ys.parse::<f32>()) else {
-                return Ok(());
-            };
-            let pt = Vec2::new(x, y);
-            if kind == "ih" {
-                return self.xray_hover(pt, turn);
+    /// Handles typed stage click, pin, and stroke annotation actions raised by `MarkupCanvas`.
+    pub fn on_stage_canvas(
+        &mut self,
+        turn: &mut Turn<'_, Self>,
+        action: EventData<StageCanvasAction>,
+    ) -> Result<(), Fault> {
+        match action.0 {
+            StageCanvasAction::StageClick => {
+                self.close_popovers();
+                let _ = self.ui.clear_focus();
+                if self.is_on_playable_stage() && self.active_stage_paused() {
+                    self.set_stage_paused(false, turn)?;
+                }
             }
-            return self.xray_pick(pt, turn);
-        }
-
-        let Some((xs, ys)) = rest.split_once(',') else {
-            return Ok(());
-        };
-        let (Ok(x), Ok(y)) = (xs.parse::<f32>(), ys.parse::<f32>()) else {
-            return Ok(());
-        };
-        let pt = Vec2::new(x, y);
-
-        match kind {
-            "p" => {
+            StageCanvasAction::Pin(pt) => {
                 self.drop_spot(pt);
                 if self.recording.active {
                     let label = self.pins.last().map_or_else(|| Str::from_static("pin"), |h| h.pin.label.clone());
                     self.record_step_frame(text!("pin {label}"), turn)?;
                 }
             }
-            "d" => {
+            StageCanvasAction::StrokeDown(pt) => {
                 self.pen_preview = match self.tool {
                     ToolMode::Pen => PenPreview::Drawing(Stroke::Pen { ink: self.ink, points: vec![pt] }),
                     ToolMode::Arrow => PenPreview::Drawing(Stroke::Arrow { ink: self.ink, start: pt, end: pt }),
@@ -1081,12 +1072,12 @@ impl Desk {
                     ToolMode::None | ToolMode::Pick | ToolMode::Inspect => PenPreview::Idle,
                 };
             }
-            "m" => match &mut self.pen_preview {
+            StageCanvasAction::StrokeMove(pt) => match &mut self.pen_preview {
                 PenPreview::Drawing(Stroke::Pen { points, .. }) => points.push(pt),
                 PenPreview::Drawing(Stroke::Arrow { end, .. } | Stroke::Box { end, .. }) => *end = pt,
                 PenPreview::Idle => {}
             },
-            "u" => {
+            StageCanvasAction::StrokeUp(pt) => {
                 if let Some(mut done) = self.pen_preview.finish() {
                     let stroke_kind = match &mut done {
                         Stroke::Pen { points, .. } => {
@@ -1109,7 +1100,6 @@ impl Desk {
                     }
                 }
             }
-            _ => {}
         }
         Ok(())
     }

@@ -642,3 +642,42 @@ fn style_hover_and_press_backgrounds_do_not_invalidate_layout() {
     };
     assert!(base.same_layout(&with_hover));
 }
+
+#[test]
+fn shut_popup_content_is_not_reported_in_laid_and_event_data_round_trips_plain_values() {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, aethereal_data::Plain)]
+    #[kind(name = "aether.ui.test.typed_action")]
+    enum TypedAction {
+        Move(i32),
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, aethereal_data::Plain)]
+    #[kind(name = "aether.ui.test.other_action")]
+    struct OtherAction;
+
+    let raised = Raised::data(Ev::Click(1), &TypedAction::Move(42));
+    let decoded = <crate::EventData<TypedAction> as crate::Handed>::handed(raised);
+    assert_eq!(decoded, Ok(crate::EventData(TypedAction::Move(42))));
+
+    let wrong = Raised::data(Ev::Click(1), &TypedAction::Move(7));
+    let mismatch = <crate::EventData<OtherAction> as crate::Handed>::handed(wrong);
+    assert!(mismatch.is_err(), "EventData rejects payloads of another Kind");
+
+    let mut screen = screen();
+    let tree = || {
+        let popup = Node::new(
+            Segment::Place(0),
+            Popup::new().side(Side::Below),
+            Style { width: Length::Pixels(30.0), height: Length::Pixels(26.0), ..Style::default() },
+            vec![block(0, 20.0, 20.0), button(1, 9)],
+        );
+        column(vec![popup])
+    };
+    let popup_path = path(&[0]);
+    let content_btn = path(&[0, 1]);
+    laid(&mut screen, tree(), &[]);
+    assert!(screen.laid(&content_btn).is_none(), "shut popup content must not appear in laid()");
+    click(&mut screen, &popup_path);
+    laid(&mut screen, tree(), &[]);
+    assert!(screen.laid(&content_btn).is_some(), "open popup content appears in laid()");
+}

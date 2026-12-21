@@ -23,6 +23,55 @@ pub const INKS: [Colour; 4] = [
     Colour::opaque(0.955, 0.521, 0.019), // Warm Gold (#fbbf24)
 ];
 
+/// Typed pointer events raised by [`InspectOverlay`] for X-Ray hover and picking.
+#[derive(Debug, Clone, Copy, PartialEq, Plain)]
+#[kind(name = "bloomery.desk.inspect_action")]
+pub enum InspectAction {
+    Hover(Vec2),
+    Leave,
+    Pick(Vec2),
+}
+
+/// Typed pointer events raised by [`MarkupCanvas`] for stage clicks, spatial pins, and pen/arrow/box strokes.
+#[derive(Debug, Clone, Copy, PartialEq, Plain)]
+#[kind(name = "bloomery.desk.stage_canvas_action")]
+pub enum StageCanvasAction {
+    StageClick,
+    Pin(Vec2),
+    StrokeDown(Vec2),
+    StrokeMove(Vec2),
+    StrokeUp(Vec2),
+}
+
+/// Typed 2D drag events raised by [`GripHandle`] and [`DrawerDragHandle`].
+#[derive(Debug, Clone, Copy, PartialEq, Plain)]
+#[kind(name = "bloomery.desk.drag_action")]
+pub enum DragAction {
+    Down(Vec2),
+    Move(Vec2),
+    Up(Vec2),
+    Reset,
+}
+
+/// Typed horizontal resize events raised by [`ResizeHandle`].
+#[derive(Debug, Clone, Copy, PartialEq, Plain)]
+#[kind(name = "bloomery.desk.resize_action")]
+pub enum ResizeAction {
+    Down(f32),
+    Move(f32),
+    Up(f32),
+    Reset,
+}
+
+/// Typed window chrome events raised by [`TitlebarDrag`] and [`WindowResizeEdge`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.window_chrome_action")]
+pub enum WindowChromeAction {
+    Drag,
+    ToggleMaximize,
+    Resize(ResizeDirection),
+}
+
 /// Active interaction mode on the desk's markup & introspection canvas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
 #[kind(name = "bloomery.tool_mode")]
@@ -508,16 +557,16 @@ impl<E: Event> Widget for InspectOverlay<E> {
             Pointing::Moved { at } => {
                 let pt = Vec2::new(at.x / scale, at.y / scale);
                 *state = CanvasState::Hovering { at: pt };
-                input.raise(Raised::Text(self.action, format!("ih:{:.1},{:.1}", pt.x, pt.y)));
+                input.raise(Raised::data(self.action, &InspectAction::Hover(pt)));
             }
             Pointing::Left => {
                 *state = CanvasState::Idle;
-                input.raise(Raised::Text(self.action, String::from("ix:0")));
+                input.raise(Raised::data(self.action, &InspectAction::Leave));
             }
             Pointing::Down { at, button: MouseButton::Main, .. } => {
                 let pt = Vec2::new(at.x / scale, at.y / scale);
                 *state = CanvasState::Idle;
-                input.raise(Raised::Text(self.action, format!("ip:{:.1},{:.1}", pt.x, pt.y)));
+                input.raise(Raised::data(self.action, &InspectAction::Pick(pt)));
             }
             _ => {}
         }
@@ -642,7 +691,7 @@ impl<E: Event> Widget for MarkupCanvas<E> {
         if !self.mode.captures() {
             *state = CanvasState::Idle;
             if self.listen_stage_click && matches!(pointing, Pointing::Down { button: MouseButton::Main, .. }) {
-                input.raise(Raised::Text(self.action, String::from("stage_click")));
+                input.raise(Raised::data(self.action, &StageCanvasAction::StageClick));
             }
             return;
         }
@@ -657,7 +706,7 @@ impl<E: Event> Widget for MarkupCanvas<E> {
                 Pointing::Down { at, button: MouseButton::Main, .. } => {
                     let pt = Vec2::new(at.x / scale, at.y / scale);
                     *state = CanvasState::Idle;
-                    input.raise(Raised::Text(self.action, format!("p:{:.1},{:.1}", pt.x, pt.y)));
+                    input.raise(Raised::data(self.action, &StageCanvasAction::Pin(pt)));
                 }
                 _ => {}
             }
@@ -668,7 +717,7 @@ impl<E: Event> Widget for MarkupCanvas<E> {
             (Pointing::Down { at, button: MouseButton::Main, .. }, _) => {
                 let pt = Vec2::new(at.x / scale, at.y / scale);
                 *state = CanvasState::Drawing { last: pt };
-                input.raise(Raised::Text(self.action, format!("d:{:.1},{:.1}", pt.x, pt.y)));
+                input.raise(Raised::data(self.action, &StageCanvasAction::StrokeDown(pt)));
             }
             (Pointing::Moved { at }, CanvasState::Drawing { last }) => {
                 let pt = Vec2::new(at.x / scale, at.y / scale);
@@ -676,13 +725,13 @@ impl<E: Event> Widget for MarkupCanvas<E> {
                 let dy = pt.y - last.y;
                 if dx.mul_add(dx, dy * dy) >= 9.0 {
                     *state = CanvasState::Drawing { last: pt };
-                    input.raise(Raised::Text(self.action, format!("m:{:.1},{:.1}", pt.x, pt.y)));
+                    input.raise(Raised::data(self.action, &StageCanvasAction::StrokeMove(pt)));
                 }
             }
             (Pointing::Up { at, button: MouseButton::Main, .. }, CanvasState::Drawing { .. }) => {
                 let pt = Vec2::new(at.x / scale, at.y / scale);
                 *state = CanvasState::Idle;
-                input.raise(Raised::Text(self.action, format!("u:{:.1},{:.1}", pt.x, pt.y)));
+                input.raise(Raised::data(self.action, &StageCanvasAction::StrokeUp(pt)));
             }
             _ => {}
         }
@@ -871,17 +920,17 @@ impl<E: Event> Widget for GripHandle<E> {
             Pointing::Down { at, button: MouseButton::Main, presses } => {
                 if presses >= 2 {
                     *state = GripState::Hovered;
-                    input.raise(Raised::Text(self.action, String::from("g:reset")));
+                    input.raise(Raised::data(self.action, &DragAction::Reset));
                     return;
                 }
                 let pt = input.screen_logical(at);
                 *state = GripState::Dragging;
-                input.raise(Raised::Text(self.action, format!("g:d:{:.1},{:.1}", pt.x, pt.y)));
+                input.raise(Raised::data(self.action, &DragAction::Down(pt)));
             }
             Pointing::Moved { at } => {
                 if *state == GripState::Dragging {
                     let pt = input.screen_logical(at);
-                    input.raise(Raised::Text(self.action, format!("g:m:{:.1},{:.1}", pt.x, pt.y)));
+                    input.raise(Raised::data(self.action, &DragAction::Move(pt)));
                 }
             }
             Pointing::Up { at, button: MouseButton::Main, over } if *state == GripState::Dragging => {
@@ -891,7 +940,7 @@ impl<E: Event> Widget for GripHandle<E> {
                 } else {
                     GripState::Idle
                 };
-                input.raise(Raised::Text(self.action, format!("g:u:{:.1},{:.1}", pt.x, pt.y)));
+                input.raise(Raised::data(self.action, &DragAction::Up(pt)));
             }
             _ => {}
         }
@@ -902,7 +951,6 @@ impl<E: Event> Widget for GripHandle<E> {
 /// (clamped to a minimum of `SIDEBAR_WIDTH_PIXELS`), or double-click to reset to default width.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResizeHandle<E> {
-    pub tag: char,
     pub colour: Colour,
     pub hover_colour: Colour,
     pub action: E,
@@ -964,17 +1012,17 @@ impl<E: Event> Widget for ResizeHandle<E> {
             Pointing::Down { at, button: MouseButton::Main, presses } => {
                 if presses >= 2 {
                     *state = GripState::Hovered;
-                    input.raise(Raised::Text(self.action, format!("{}:reset", self.tag)));
+                    input.raise(Raised::data(self.action, &ResizeAction::Reset));
                     return;
                 }
                 let pt = input.screen_logical(at);
                 *state = GripState::Dragging;
-                input.raise(Raised::Text(self.action, format!("{}:d:{:.1}", self.tag, pt.x)));
+                input.raise(Raised::data(self.action, &ResizeAction::Down(pt.x)));
             }
             Pointing::Moved { at } => {
                 if *state == GripState::Dragging {
                     let pt = input.screen_logical(at);
-                    input.raise(Raised::Text(self.action, format!("{}:m:{:.1}", self.tag, pt.x)));
+                    input.raise(Raised::data(self.action, &ResizeAction::Move(pt.x)));
                 }
             }
             Pointing::Up { at, button: MouseButton::Main, over } if *state == GripState::Dragging => {
@@ -984,7 +1032,7 @@ impl<E: Event> Widget for ResizeHandle<E> {
                 } else {
                     GripState::Idle
                 };
-                input.raise(Raised::Text(self.action, format!("{}:u:{:.1}", self.tag, pt.x)));
+                input.raise(Raised::data(self.action, &ResizeAction::Up(pt.x)));
             }
             _ => {}
         }
@@ -1023,9 +1071,9 @@ impl<E: Event> Widget for TitlebarDrag<E> {
     fn pointed(&self, _: &mut NoState, pointing: Pointing, input: &mut Input<'_, '_>) {
         if let Pointing::Down { button: MouseButton::Main, presses, .. } = pointing {
             if presses >= 2 {
-                input.raise(Raised::Text(self.action, String::from("w:max")));
+                input.raise(Raised::data(self.action, &WindowChromeAction::ToggleMaximize));
             } else {
-                input.raise(Raised::Text(self.action, String::from("w:drag")));
+                input.raise(Raised::data(self.action, &WindowChromeAction::Drag));
             }
         }
     }
@@ -1101,17 +1149,7 @@ impl<E: Event> Widget for WindowResizeEdge<E> {
 
     fn pointed(&self, _: &mut NoState, pointing: Pointing, input: &mut Input<'_, '_>) {
         if let Pointing::Down { button: MouseButton::Main, .. } = pointing {
-            let code = match self.direction {
-                ResizeDirection::North => "w:rs:n",
-                ResizeDirection::South => "w:rs:s",
-                ResizeDirection::East => "w:rs:e",
-                ResizeDirection::West => "w:rs:w",
-                ResizeDirection::NorthEast => "w:rs:ne",
-                ResizeDirection::NorthWest => "w:rs:nw",
-                ResizeDirection::SouthEast => "w:rs:se",
-                ResizeDirection::SouthWest => "w:rs:sw",
-            };
-            input.raise(Raised::Text(self.action, String::from(code)));
+            input.raise(Raised::data(self.action, &WindowChromeAction::Resize(self.direction)));
         }
     }
 }
@@ -1179,17 +1217,17 @@ impl<E: Event> Widget for DrawerDragHandle<E> {
             Pointing::Down { at, button: MouseButton::Main, presses } => {
                 if presses >= 2 {
                     *state = GripState::Hovered;
-                    input.raise(Raised::Text(self.action, String::from("v:reset")));
+                    input.raise(Raised::data(self.action, &DragAction::Reset));
                     return;
                 }
                 let pt = input.screen_logical(at);
                 *state = GripState::Dragging;
-                input.raise(Raised::Text(self.action, format!("v:d:{:.1},{:.1}", pt.x, pt.y)));
+                input.raise(Raised::data(self.action, &DragAction::Down(pt)));
             }
             Pointing::Moved { at } => {
                 if *state == GripState::Dragging {
                     let pt = input.screen_logical(at);
-                    input.raise(Raised::Text(self.action, format!("v:m:{:.1},{:.1}", pt.x, pt.y)));
+                    input.raise(Raised::data(self.action, &DragAction::Move(pt)));
                 }
             }
             Pointing::Up { at, button: MouseButton::Main, over } if *state == GripState::Dragging => {
@@ -1199,7 +1237,7 @@ impl<E: Event> Widget for DrawerDragHandle<E> {
                 } else {
                     GripState::Idle
                 };
-                input.raise(Raised::Text(self.action, format!("v:u:{:.1},{:.1}", pt.x, pt.y)));
+                input.raise(Raised::data(self.action, &DragAction::Up(pt)));
             }
             _ => {}
         }
