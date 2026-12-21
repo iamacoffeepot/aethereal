@@ -10,7 +10,7 @@ use crate::{
     WasiWorkerConfig,
 };
 use aethereal_actor::{
-    ActorRef, Answered, Beginning, Due, Fault, Given, Handle, Held, Level, Reply, Spawn, Turn, Unanswered, actor,
+    ActorRef, Answered, Beginning, Due, Ended, Fault, Given, Handle, Held, Level, Reply, Spawn, Turn, Unanswered, actor,
 };
 use aethereal_data::{Bound, text};
 use std::collections::{BTreeMap, VecDeque};
@@ -42,6 +42,8 @@ pub struct Wasi {
     host: Option<Handle<WasiHost>>,
     /// Each run in flight, by the number it was given, which keys its worker.
     running: BTreeMap<u64, Running>,
+    /// Interrupted workers still unwinding their host pool slots before ending.
+    draining: BTreeMap<u64, ActorRef<WasiWorker>>,
     /// The requests waiting for a run, in the order asked.
     queue: VecDeque<Waiting>,
     /// The number the next run is given.
@@ -68,7 +70,7 @@ impl Wasi {
         let WasiConfig { bounds, host } = config;
         let host = host.map(|given| turn.take(given)).transpose()?;
 
-        Ok(Self { bounds, host, running: BTreeMap::new(), queue: VecDeque::new(), next: 0 })
+        Ok(Self { bounds, host, running: BTreeMap::new(), draining: BTreeMap::new(), queue: VecDeque::new(), next: 0 })
     }
 
     /// Pre-compiles or loads `module` into the host's executor cache on a background blocking worker.
@@ -111,7 +113,7 @@ impl Wasi {
         }
 
         if self.queue.len() >= usize::try_from(self.bounds.most_queued_runs).unwrap_or(usize::MAX) {
-            let detail = text!("{} runs are in flight and {} wait", self.running.len(), self.queue.len());
+            let detail = text!("{} runs are in flight and {} wait", self.in_flight(), self.queue.len());
             return Ok(Reply::Now(WasiRan::Fault { reason: WasiFaultReason::Busy, detail }));
         }
         let (held, later) = turn.hold();
@@ -131,10 +133,13 @@ impl Wasi {
         };
         let ran = match answered {
             Answered::Yes(ran) => ran,
-            // Its asker's deadline passed, and the engine answered it: the rest of the run would answer no one.
+            // Its asker's deadline passed, and the engine answered it: interrupt the worker and hold its slot until
+            // `Ended` confirms its blocking thread has unwound and released its pooled Wasmtime memory.
             Answered::No(Unanswered::Expired) => {
+                turn.watch(worker);
                 turn.interrupt(worker)?;
-                return self.pump(turn);
+                self.draining.insert(number, worker);
+                return Ok(());
             }
             Answered::No(unanswered) => WasiRan::Fault {
                 reason: WasiFaultReason::ExecutionFailed,
@@ -145,12 +150,29 @@ impl Wasi {
 
         self.pump(turn)
     }
+
+    #[ended]
+    fn worker_ended(&mut self, ended: Ended, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let gone = ended.actor().id();
+        let before = self.draining.len();
+        self.draining.retain(|_, worker| worker.id() != gone);
+        if self.draining.len() != before {
+            self.pump(turn)?;
+        }
+
+        Ok(())
+    }
 }
 
 impl Wasi {
+    /// Count of workers currently occupying a host concurrency slot (active runs plus interrupted workers unwinding).
+    fn in_flight(&self) -> usize {
+        self.running.len().saturating_add(self.draining.len())
+    }
+
     /// Whether another run may start now: fewer than its bound are in flight, and none waits before it.
     fn has_room(&self) -> bool {
-        let below = self.running.len() < usize::try_from(self.bounds.most_concurrent_runs).unwrap_or(usize::MAX);
+        let below = self.in_flight() < usize::try_from(self.bounds.most_concurrent_runs).unwrap_or(usize::MAX);
         let first = self.queue.is_empty();
 
         below && first
@@ -186,7 +208,7 @@ impl Wasi {
     /// Starts the waiting runs there is room for, in the order asked, letting go of those whose asker stopped waiting.
     fn pump(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let most = usize::try_from(self.bounds.most_concurrent_runs).unwrap_or(usize::MAX);
-        while self.running.len() < most {
+        while self.in_flight() < most {
             let Some(waiting) = self.queue.pop_front() else {
                 return Ok(());
             };
