@@ -1096,7 +1096,21 @@ impl Desk {
         }
         let now_secs = turn.wall_time().secs();
         let is_running = detail.summary.phase == aethereal_bloomery_views::AgentPhase::Running;
-        if !detail.timeline.is_empty() && (self.thread.is_empty() || !is_running) {
+        let timeline_turns = detail
+            .timeline
+            .iter()
+            .filter(|item| {
+                matches!(
+                    item,
+                    AgentTimelineItem::UserTurn { .. }
+                        | AgentTimelineItem::AssistantTurn { .. }
+                        | AgentTimelineItem::StatusNote { .. }
+                )
+            })
+            .count();
+        let cached_turns =
+            self.thread.messages().iter().filter(|msg| !matches!(msg.role, super::ChatRole::Tools(_))).count();
+        if !detail.timeline.is_empty() && (self.thread.is_empty() || (!is_running && timeline_turns > cached_turns)) {
             self.thread = Thread::default();
             restore_thread_from_timeline(&mut self.thread, &detail.timeline, is_running, now_secs, self.now_nanos);
         }
@@ -1154,6 +1168,7 @@ impl Desk {
     pub fn create_new_agent(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.close_popovers();
         self.stash_current_thread();
+        self.stash_current_capabilities();
         self.unsubscribe_followed_agent_stream(turn)?;
         let draft_id = self.next_draft_agent_id;
         self.next_draft_agent_id = self.next_draft_agent_id.saturating_add(1);

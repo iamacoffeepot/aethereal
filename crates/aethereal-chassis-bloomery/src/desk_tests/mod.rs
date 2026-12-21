@@ -2649,3 +2649,85 @@ fn files_toggle_main_stage_viewer_branch_picker_search_and_theme_seal() -> Resul
 
     Ok(())
 }
+
+#[test]
+fn expanded_tool_box_rows_survive_queue_tab_roundtrip() -> Result<(), Unheard> {
+    use aethereal_acp::protocol::SessionUpdate;
+    use aethereal_bloomery_acp::{AcpStreamEvent, StreamEvent};
+    use aethereal_ui::ItemKey;
+
+    let mut harness = program()?;
+    let desk = desk_of(&mut harness)?;
+    type_text(&mut harness, "change pong title")?;
+    enter(&mut harness)?;
+    let session = desk_session("desk", 1)?;
+    for idx in 0_u32..8 {
+        let call = SessionUpdate::ToolCall {
+            session_id: text!("tools"),
+            tool_call_id: text!("call-{idx}"),
+            name: Some(text!("read_file")),
+            title: text!("Read file {idx}"),
+            kind: None,
+            status: Some(text!("completed")),
+            raw_input: None,
+        };
+        harness.tell(desk, &AcpStreamEvent { session: session.clone(), event: StreamEvent::Update(call) })?;
+    }
+    harness.tell(desk, &AcpStreamEvent { session, event: chunk("Done changing Pong title.") })?;
+    run(&mut harness, 4);
+
+    let state = harness.state(desk)?;
+    let msg_id = state
+        .thread
+        .messages()
+        .iter()
+        .find(|m| matches!(m.role, aethereal_bloomery_desk::ChatRole::Tools(_)))
+        .expect("tools msg")
+        .id;
+    let header = DeskNode::ChatCol
+        .path()
+        .child(Segment::Item(ItemKey::new(msg_id)))
+        .child(Segment::Place(2))
+        .child(Segment::Place(0))
+        .child(Segment::Place(0));
+    let tlist = DeskNode::ChatCol
+        .path()
+        .child(Segment::Item(ItemKey::new(msg_id)))
+        .child(Segment::Place(2))
+        .child(Segment::Place(0))
+        .child(Segment::Place(1));
+    let expanded_initially = harness
+        .state(desk)?
+        .thread
+        .messages()
+        .iter()
+        .find(|m| m.id == msg_id)
+        .is_some_and(|m| matches!(&m.role, aethereal_bloomery_desk::ChatRole::Tools(g) if g.is_expanded()));
+    if !expanded_initially {
+        click(&mut harness, &header)?;
+        run(&mut harness, 3);
+    }
+
+    click(&mut harness, &DeskNode::PanelTabQueue.path())?;
+    run(&mut harness, 3);
+    click(&mut harness, &DeskNode::PanelTabChat.path())?;
+    run(&mut harness, 5);
+
+    let after = harness.state(desk)?;
+    assert!(
+        after.ui.laid(&tlist.child(Segment::Place(0))).is_none(),
+        "expanded tool_list must not collapse to a blank Place(0) spacer after Queue -> Chat"
+    );
+    for idx in 0_u64..8 {
+        let tip = tlist.child(Segment::Item(ItemKey::new(idx)));
+        let label = tip.child(Segment::Place(0)).child(Segment::Place(1));
+        assert!(
+            after.ui.laid(&tip).is_some(),
+            "tool row {idx} tooltip container must remain laid out after Queue -> Chat"
+        );
+        assert!(after.ui.laid(&label).is_some(), "tool row {idx} label must remain laid out after Queue -> Chat");
+        assert!(after.ui.hit_entry(&tip).is_some(), "tool row {idx} must remain hoverable after Queue -> Chat");
+    }
+
+    Ok(())
+}

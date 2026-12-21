@@ -257,7 +257,9 @@ fn ancestor_scroll(at: usize, axis: Axis, flat: &[Flat<'_>], parents: &[usize]) 
         }
         match flat[parent].node.widget().arrange() {
             Arrange::Scroll(scroll_axis) if scroll_axis == axis => {
-                if matches!(flat[parent].node.lines(), Lines::Window { .. }) {
+                if matches!(flat[parent].node.widget().lines(), Lines::Window { .. })
+                    || matches!(flat[parent].node.lines(), Lines::Window { .. })
+                {
                     return None;
                 }
                 return Some(parent);
@@ -835,11 +837,10 @@ mod tests {
             );
             let chat = Node::new(
                 Segment::Place(0),
-                Scroll { keeps: Keeps::End, ..Scroll::down() },
+                Scroll { keeps: Keeps::End, ..Scroll::down() }.list(Lines::Window { count: 1, at: vec![0] }),
                 Style { width: Length::Pixels(340.0), height: Length::Pixels(500.0), ..Style::default() },
                 vec![msg],
-            )
-            .with_lines(Lines::Window { count: 1, at: vec![0] });
+            );
             Tree::new(chat)
         };
 
