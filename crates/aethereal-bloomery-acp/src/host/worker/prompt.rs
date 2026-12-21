@@ -6,6 +6,7 @@ use super::{AcpSession, Attachment, Fetching, Link, Linking, Turning};
 use crate::Verdict;
 use crate::mail::RunPrompt;
 use crate::stream::{AcpStreamEvent, StreamEvent};
+use crate::telemetry::TurnTarget;
 use crate::telemetry::{TurnTrace, elapsed_millis};
 use aethereal_acp::protocol::{
     AcpStopReason, CancelParams, PermissionRequest, PromptContent, PromptParams, Prompted, SessionUpdate,
