@@ -33,6 +33,8 @@ use crate::tree::{Flat, KeyPath, Shape};
 use crate::widget::{Arrange, Built, Inside, Layer, Opens, Side, Tip, anchor, anchors, contains};
 use aethereal_actor::{Answered, Level, Slept};
 use aethereal_data::Plain;
+use aethereal_math::Vec2;
+use core::iter;
 
 /// What a screen's sleep job is run for: a tooltip's hover delay, or sweeping expired dormant GPU layers.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -110,9 +112,21 @@ impl Popper<'_> {
     pub(super) fn open(self, table: &Table, path: &KeyPath) -> bool {
         let state = table.held(path, self.widget.state_kind()).unwrap_or_default();
         match self.layer.opens {
-            Opens::Pressed { .. } => self.widget.open(state),
+            Opens::Pressed { .. } | Opens::Secondary { .. } | Opens::Hovered { .. } => self.widget.open(state),
             Opens::Rested { .. } => self.widget.tip(state) == Tip::Open,
         }
+    }
+
+    /// Opens the one at `path`, optionally anchoring it at cursor coordinate `at` in physical screen pixels.
+    fn open_at(self, table: &mut Table, path: &KeyPath, at: Option<Vec2>) {
+        self.change(table, path, |widget, state| widget.open_at(state, at));
+    }
+
+    /// Optional cursor coordinate in physical screen pixels that the open popup at `path` anchors against.
+    pub fn anchor_at(self, table: &Table, path: &KeyPath) -> Option<Vec2> {
+        let state = table.held(path, self.widget.state_kind()).unwrap_or_default();
+
+        self.widget.anchor_at(state)
     }
 
     /// Where the one at `path` stands with the pointer, as `table` keeps its state: for one opened by the pointer
@@ -133,7 +147,9 @@ impl Popper<'_> {
     fn shut(self, table: &mut Table, path: &KeyPath) -> bool {
         let open = self.open(table, path);
         match self.layer.opens {
-            Opens::Pressed { .. } => self.change(table, path, |widget, state| widget.shut(state)),
+            Opens::Pressed { .. } | Opens::Secondary { .. } | Opens::Hovered { .. } => {
+                self.change(table, path, |widget, state| widget.shut(state));
+            }
             Opens::Rested { .. } => self.tip_to(table, path, Tip::Away),
         }
 
@@ -161,15 +177,17 @@ impl Popper<'_> {
     pub(super) const fn modal(self) -> bool {
         match self.layer.opens {
             Opens::Pressed { modal, .. } => modal,
-            Opens::Rested { .. } => false,
+            Opens::Secondary { .. } | Opens::Hovered { .. } | Opens::Rested { .. } => false,
         }
     }
 
-    /// Whether its own drawing and hit are listed over its anchor's: one opened by its own input is its anchor's button.
+    /// Whether its own drawing and hit are listed over its anchor's: one opened by a primary press is its anchor's
+    /// button, while secondary-click context menus, hover submenus, and tooltips leave the anchor free for primary
+    /// clicks.
     pub(super) const fn over(self) -> bool {
         match self.layer.opens {
             Opens::Pressed { .. } => true,
-            Opens::Rested { .. } => false,
+            Opens::Secondary { .. } | Opens::Hovered { .. } | Opens::Rested { .. } => false,
         }
     }
 
@@ -177,7 +195,7 @@ impl Popper<'_> {
     /// pointer resting is inert, as the pointer leaving its anchor for it would shut it.
     const fn touch(self, around: Touch) -> Touch {
         match self.layer.opens {
-            Opens::Pressed { .. } => around,
+            Opens::Pressed { .. } | Opens::Secondary { .. } | Opens::Hovered { .. } => around,
             Opens::Rested { .. } => Touch::Inert,
         }
     }
@@ -252,8 +270,10 @@ pub(super) fn open(flat: &[Flat<'_>], surfaces: &[Surface], table: &Table) -> Op
         let Some(popper) = popper(node.node.widget()) else {
             continue;
         };
-        let Opens::Pressed { modal, .. } = popper.layer.opens else {
-            continue;
+        let modal = match popper.layer.opens {
+            Opens::Pressed { modal, .. } => modal,
+            Opens::Secondary { .. } | Opens::Hovered { .. } => false,
+            Opens::Rested { .. } => continue,
         };
         let shown = surface.stands != Stands::Hidden;
         let opened = popper.open(table, node.path);
@@ -294,8 +314,10 @@ fn topmost<'flat>(
         let Some(popper) = popper(node.node.widget()) else {
             continue;
         };
-        let Opens::Pressed { modal, .. } = popper.layer.opens else {
-            continue;
+        let modal = match popper.layer.opens {
+            Opens::Pressed { modal, .. } => modal,
+            Opens::Secondary { .. } | Opens::Hovered { .. } => false,
+            Opens::Rested { .. } => continue,
         };
         let shown = surface.stands != Stands::Hidden;
         let opened = popper.open(table, node.path);
@@ -371,6 +393,11 @@ fn hovered(reached: &[KeyPath], tooltip: &KeyPath) -> bool {
     reached.iter().any(|hit| *hit == *tooltip || anchors(tooltip, hit))
 }
 
+/// Whether the pointer reaches, as `reached` says, the hover submenu at `popup`, its anchor, or its open content.
+fn submenu_hovered(reached: &[KeyPath], popup: &KeyPath) -> bool {
+    reached.iter().any(|hit| *hit == *popup || popup.holds(hit))
+}
+
 /// Where a press landed, as the popups it is outside shut.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Pressing {
@@ -387,6 +414,14 @@ impl Pressing {
         match self {
             Self::At(path) => *path == *popup || popup.holds(path),
             Self::Behind(modal) => popup.holds(modal),
+        }
+    }
+
+    /// Whether it landed within the content of `popup` (excluding its anchor).
+    fn in_content(&self, popup: &KeyPath) -> bool {
+        match self {
+            Self::At(path) => contains(popup, path),
+            Self::Behind(modal) => contains(popup, modal),
         }
     }
 }
@@ -472,24 +507,37 @@ impl Screen {
             let Some(popper) = popper(node.node.widget()) else {
                 continue;
             };
-            let Opens::Rested { delay } = popper.layer.opens else {
-                continue;
-            };
-            let on = hovered(&self.reached, node.path);
-            let tip = popper.tip(&self.table, node.path);
-            let next = match (tip, on) {
-                (Tip::Away, true) => {
-                    self.hovers += 1;
-                    orders.sleep(delay, Tipping::Tooltip { path: node.path.clone(), hover: self.hovers });
-                    Tip::Waiting { hover: self.hovers }
+            match popper.layer.opens {
+                Opens::Rested { delay } => {
+                    let on = hovered(&self.reached, node.path);
+                    let tip = popper.tip(&self.table, node.path);
+                    let next = match (tip, on) {
+                        (Tip::Away, true) => {
+                            self.hovers += 1;
+                            orders.sleep(delay, Tipping::Tooltip { path: node.path.clone(), hover: self.hovers });
+                            Tip::Waiting { hover: self.hovers }
+                        }
+                        (Tip::Waiting { .. } | Tip::Open | Tip::Dismissed, false) => Tip::Away,
+                        (Tip::Away, false) | (Tip::Waiting { .. } | Tip::Open | Tip::Dismissed, true) => continue,
+                    };
+                    if tip == Tip::Open {
+                        self.fresh = Fresh::Stale;
+                    }
+                    popper.tip_to(&mut self.table, node.path, next);
                 }
-                (Tip::Waiting { .. } | Tip::Open | Tip::Dismissed, false) => Tip::Away,
-                (Tip::Away, false) | (Tip::Waiting { .. } | Tip::Open | Tip::Dismissed, true) => continue,
-            };
-            if tip == Tip::Open {
-                self.fresh = Fresh::Stale;
+                Opens::Hovered { .. } => {
+                    let on = submenu_hovered(&self.reached, node.path);
+                    let was_open = popper.open(&self.table, node.path);
+                    if on && !was_open {
+                        popper.open_at(&mut self.table, node.path, None);
+                        self.fresh = Fresh::Stale;
+                    } else if !on && was_open {
+                        popper.shut(&mut self.table, node.path);
+                        self.fresh = Fresh::Stale;
+                    }
+                }
+                Opens::Pressed { .. } | Opens::Secondary { .. } => {}
             }
-            popper.tip_to(&mut self.table, node.path, next);
         }
     }
 
@@ -552,6 +600,15 @@ impl Screen {
                         self.fresh = Fresh::Stale;
                     }
                 }
+                Opens::Secondary { .. } | Opens::Hovered { .. } => {
+                    if pressing.in_content(node.path) {
+                        continue;
+                    }
+                    let was_open = popper.shut(&mut self.table, node.path);
+                    if was_open {
+                        self.fresh = Fresh::Stale;
+                    }
+                }
                 Opens::Rested { .. } => {
                     let on = hovered(&self.reached, node.path);
                     if !on {
@@ -567,6 +624,29 @@ impl Screen {
         }
     }
 
+    /// Opens the innermost secondary-click context menu whose anchor holds `path`, anchored at cursor coordinate `at`
+    /// (in physical screen pixels).
+    pub fn open_secondary(&mut self, path: &KeyPath, at: Vec2) {
+        let Worked { last: Last::Built(tree), .. } = &*self.unkept else {
+            return;
+        };
+        for candidate in iter::once(path.clone()).chain(path.ancestors()) {
+            let Some(popper) = tree.find(&candidate).and_then(|node| popper(node.widget())) else {
+                continue;
+            };
+            let Opens::Secondary { .. } = popper.layer.opens else {
+                continue;
+            };
+            let on_anchor = candidate == *path || anchors(&candidate, path);
+            if !on_anchor {
+                continue;
+            }
+            popper.open_at(&mut self.table, &candidate, Some(at));
+            self.fresh = Fresh::Stale;
+            break;
+        }
+    }
+
     /// Takes in a click on the widget at `path` that raised an event, a choice made, once the widget has: each open
     /// popup around it whose content holds it and that closes on a choice shuts. A click that raised nothing, on a
     /// popup's own anchor to open a popup within, or on a panel's empty space, shuts none.
@@ -578,8 +658,9 @@ impl Screen {
             let Some(popper) = tree.find(&around).and_then(|node| popper(node.widget())) else {
                 continue;
             };
-            let Opens::Pressed { inside, .. } = popper.layer.opens else {
-                continue;
+            let inside = match popper.layer.opens {
+                Opens::Pressed { inside, .. } | Opens::Secondary { inside } | Opens::Hovered { inside } => inside,
+                Opens::Rested { .. } => continue,
             };
             let closes = inside == Inside::Closes;
             let within = contains(&around, path);
@@ -616,7 +697,12 @@ impl Screen {
             Focus::Nowhere => false,
         };
         if within {
-            self.refocus(Focus::On(popup), heard);
+            let back = if self.widget(&popup).is_some_and(Built::focusable) {
+                Focus::On(popup)
+            } else {
+                Focus::Nowhere
+            };
+            self.refocus(back, heard);
         }
 
         Used::Used

@@ -76,7 +76,7 @@ aethereal_ui::style! {
 }
 
 aethereal_ui::part! { Dropdown, (palette: Palette, options: Options, chosen: u32) -> Chosen,
-    Popup { side: Side::Below, modal: false, inside: Inside::Closes,
+    Popup { .., side: Side::Below, modal: false, inside: Inside::Closes,
         Row { style: button(&palette, Tone::Neutral),
             Text { style: mono_small(&palette, Ink::Text), "{options.label(chosen)} ↓" }
         }

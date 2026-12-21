@@ -144,6 +144,21 @@ pub trait Widget: Debug + PartialEq + Send + 'static {
         false
     }
 
+    /// Opens its content, kept in `state`, optionally anchored at cursor coordinate `at` (in physical screen pixels):
+    /// the library calls it for secondary-click context menus ([`Opens::Secondary`]) and live hover submenus
+    /// ([`Opens::Hovered`]).
+    fn open_at(&self, state: &mut Self::State, at: Option<Vec2>) {
+        let _ = (state, at);
+    }
+
+    /// Cursor coordinate in physical screen pixels that an open popup anchors against instead of its anchor widget's
+    /// full box, when set (as for [`Opens::Secondary`] context menus).
+    fn anchor_at(&self, state: &Self::State) -> Option<Vec2> {
+        let _ = state;
+
+        None
+    }
+
     /// Shuts its content, kept in `state`: the library calls it as its screen shuts a popup opened by its own input,
     /// for a press outside it, Escape, its anchor going, or a choice made within it.
     fn shut(&self, state: &mut Self::State) {
@@ -427,6 +442,10 @@ pub trait Built: Debug + Send {
     fn stand_at(&self, state: &mut Vec<u8>, stand: Stand);
     /// Whether its content shows in its screen's top layer, its state read from `state`.
     fn open(&self, state: &[u8]) -> bool;
+    /// Opens its content, optionally anchored at physical screen coordinate `at`.
+    fn open_at(&self, state: &mut Vec<u8>, at: Option<Vec2>);
+    /// Optional physical screen coordinate an open popup anchors against.
+    fn anchor_at(&self, state: &[u8]) -> Option<Vec2>;
     /// Shuts its content, its state read from and written back to `state`.
     fn shut(&self, state: &mut Vec<u8>);
     /// Where it stands with the pointer, its state read from `state`.
@@ -541,6 +560,14 @@ impl<W: Widget> Built for W {
 
     fn open(&self, state: &[u8]) -> bool {
         Widget::open(self, &read::<W>(state))
+    }
+
+    fn open_at(&self, state: &mut Vec<u8>, at: Option<Vec2>) {
+        changed::<W, ()>(state, |state| Widget::open_at(self, state, at));
+    }
+
+    fn anchor_at(&self, state: &[u8]) -> Option<Vec2> {
+        Widget::anchor_at(self, &read::<W>(state))
     }
 
     fn shut(&self, state: &mut Vec<u8>) {

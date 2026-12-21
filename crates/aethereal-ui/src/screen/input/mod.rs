@@ -320,6 +320,9 @@ impl Screen {
             }
             PointerEvent::PointerDown { x, y, button } => {
                 self.pressed_in(&Pressing::At(path.clone()));
+                if button == Button::Secondary {
+                    self.open_secondary(path, Vec2::new(x, y));
+                }
                 if button == Button::Main {
                     self.grip(path, Vec2::new(x, y));
                     heard.unfocused.extend(self.shown_children().into_iter().map(|(_, child)| child));

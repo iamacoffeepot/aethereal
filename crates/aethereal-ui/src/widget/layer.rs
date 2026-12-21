@@ -25,6 +25,16 @@ pub enum Opens {
     /// its anchor's, as it is its anchor's button; and when `modal` it blocks the pointer from the rest of its screen
     /// and holds Tab within its content while it is open.
     Pressed { modal: bool, inside: Inside },
+    /// A secondary-button press anywhere on its anchor: its anchor stays free for primary clicks, and its screen opens
+    /// it with [`Widget::open_at`](super::Widget::open_at) at the cursor coordinate in physical pixels so its content
+    /// anchors directly against the pointer. It shuts on Escape, when its anchor goes, on any press outside its
+    /// content, or when a click within its content raises an event while `inside` is [`Inside::Closes`].
+    Secondary { inside: Inside },
+    /// The pointer hovering its anchor or its open content: its anchor stays free for primary clicks, and its content
+    /// stays live so submenu items can be clicked directly. It opens and shuts in step with hover tracking, and also
+    /// shuts on Escape, on a press outside its content, or when a click within its content raises an event while
+    /// `inside` is [`Inside::Closes`].
+    Hovered { inside: Inside },
     /// The pointer resting on its anchor for `delay`: where it stands with the pointer is a [`Tip`] in its state, which
     /// the library reads with [`Widget::tip`](super::Widget::tip) and keeps with
     /// [`Widget::tip_to`](super::Widget::tip_to) as the pointer comes onto its anchor, rests there, leaves it, or

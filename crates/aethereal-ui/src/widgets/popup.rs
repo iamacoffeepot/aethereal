@@ -21,24 +21,42 @@ use crate::input::{Hears, Input, Key, Pointing, Used};
 use crate::style::Style;
 use crate::widget::{Arrange, Draws, Inside, Laid, Layer, Opens, Side, Widget};
 use aethereal_data::Plain;
+use aethereal_math::Vec2;
 use aethereal_render::draw_list::Pointer;
 use aethereal_window::Cursor;
 
+/// What user interaction opens a [`Popup`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Trigger {
+    /// A primary click (or Enter/Space while focused) on the anchor toggles the popup.
+    #[default]
+    Primary,
+    /// A secondary (right) click anywhere on the anchor opens the popup at the cursor without stealing primary clicks
+    /// from widgets inside the anchor.
+    Secondary,
+    /// Hovering the anchor or the open content keeps the popup open as an interactive submenu without stealing primary
+    /// clicks from the anchor.
+    Hover,
+}
+
 /// Content shown over its screen while it is open, placed on `side` of its anchor: blocking the rest of its screen when
-/// `modal`, and shut by a click within it as `inside` says.
+/// `modal`, opened as `trigger` says, and shut by a click within it as `inside` says.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Popup {
     pub side: Side,
     pub modal: bool,
     pub inside: Inside,
+    pub trigger: Trigger,
 }
 
-/// Whether a popup is open, and its anchor's press as a button's is: the pointer over it and a press held.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
+/// Whether a popup is open, its anchor's press state, and an optional cursor coordinate (in physical screen pixels) for
+/// secondary-click context menus.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Plain)]
 #[kind(name = "aether.ui.popped")]
 pub struct Popped {
     pub press: Press,
     pub open: Opened,
+    pub at: Option<Vec2>,
 }
 
 /// Whether a popup's content shows.
@@ -64,7 +82,19 @@ impl Popup {
     /// A popup whose content is placed below its anchor, blocks nothing beneath it, and stays open while it is clicked.
     #[must_use]
     pub const fn new() -> Self {
-        Self { side: Side::Below, modal: false, inside: Inside::Stays }
+        Self { side: Side::Below, modal: false, inside: Inside::Stays, trigger: Trigger::Primary }
+    }
+
+    /// A secondary-click (right-click) context menu anchored at the cursor that closes once a choice raises an event.
+    #[must_use]
+    pub const fn context_menu() -> Self {
+        Self { side: Side::Below, modal: false, inside: Inside::Closes, trigger: Trigger::Secondary }
+    }
+
+    /// A hover-opened interactive submenu placed to the right of its anchor that closes once a choice raises an event.
+    #[must_use]
+    pub const fn submenu() -> Self {
+        Self { side: Side::Right, modal: false, inside: Inside::Closes, trigger: Trigger::Hover }
     }
 
     /// It, its content placed on `side` of its anchor.
@@ -84,6 +114,12 @@ impl Popup {
     pub const fn closing(self) -> Self {
         Self { inside: Inside::Closes, ..self }
     }
+
+    /// It, opened by `trigger`.
+    #[must_use]
+    pub const fn trigger(self, trigger: Trigger) -> Self {
+        Self { trigger, ..self }
+    }
 }
 
 impl Default for Popup {
@@ -96,44 +132,73 @@ impl Widget for Popup {
     type State = Popped;
 
     fn arrange(&self) -> Arrange {
-        let Self { side, modal, inside } = *self;
+        let Self { side, modal, inside, trigger } = *self;
+        let opens = match trigger {
+            Trigger::Primary => Opens::Pressed { modal, inside },
+            Trigger::Secondary => Opens::Secondary { inside },
+            Trigger::Hover => Opens::Hovered { inside },
+        };
 
-        Arrange::Popup(Layer { side, opens: Opens::Pressed { modal, inside } })
+        Arrange::Popup(Layer { side, opens })
     }
 
     fn open(&self, popped: &Popped) -> bool {
         popped.open == Opened::Open
     }
 
+    fn open_at(&self, popped: &mut Popped, at: Option<Vec2>) {
+        popped.open = Opened::Open;
+        popped.at = at;
+    }
+
+    fn anchor_at(&self, popped: &Popped) -> Option<Vec2> {
+        match self.trigger {
+            Trigger::Secondary => popped.at,
+            Trigger::Primary | Trigger::Hover => None,
+        }
+    }
+
     fn shut(&self, popped: &mut Popped) {
         popped.open = Opened::Shut;
+        popped.at = None;
     }
 
     fn draw(&self, popped: &Popped, style: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
-        shade(popped.press, style, laid, draws);
+        if self.trigger == Trigger::Primary {
+            shade(popped.press, style, laid, draws);
+        }
     }
 
     fn pointer(&self, _: &Popped) -> Pointer {
-        Pointer::Blocks(Cursor::Hand)
+        match self.trigger {
+            Trigger::Primary => Pointer::Blocks(Cursor::Hand),
+            Trigger::Secondary | Trigger::Hover => Pointer::Passes(Cursor::Default),
+        }
     }
 
     fn focusable(&self) -> bool {
-        true
+        self.trigger == Trigger::Primary
     }
 
     fn hears(&self) -> Hears {
-        Hears::Keys(PRESSES)
+        match self.trigger {
+            Trigger::Primary => Hears::Keys(PRESSES),
+            Trigger::Secondary | Trigger::Hover => Hears::Keys(&[]),
+        }
     }
 
     fn pressed(&self, popped: &Popped) -> bool {
-        popped.press.pressed && popped.press.hovered
+        self.trigger == Trigger::Primary && popped.press.pressed && popped.press.hovered
     }
 
     fn draws_hover(&self) -> bool {
-        true
+        self.trigger == Trigger::Primary
     }
 
     fn pointed(&self, popped: &mut Popped, pointing: Pointing, _: &mut Input<'_, '_>) {
+        if self.trigger != Trigger::Primary {
+            return;
+        }
         let clicked = popped.press.pointed(pointing);
         if clicked {
             popped.open = popped.open.toggled();
@@ -141,6 +206,9 @@ impl Widget for Popup {
     }
 
     fn key(&self, popped: &mut Popped, key: &Key, _: &mut Input<'_, '_>) -> Used {
+        if self.trigger != Trigger::Primary {
+            return Used::Passed;
+        }
         let presses = PRESSES.contains(&key.code.as_str());
         if !presses {
             return Used::Passed;
