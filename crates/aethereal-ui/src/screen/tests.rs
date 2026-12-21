@@ -435,9 +435,11 @@ fn describe_entry_maps_draw_and_hit_entries_to_path_markup_name_bounds_and_str_t
     let EntryDescribed::Element(described) = screen.describe_entry(hit_entry) else {
         panic!("Button hit entry must describe an element");
     };
+    assert_eq!(described.kind, ElementKind::Control);
     assert_eq!(described.path.as_str(), "0/0");
     assert_eq!(described.name.as_deref(), Some("SendBtn"));
     assert_eq!(described.text.as_str(), "Inspect Me");
+    assert!(described.properties.iter().any(|prop| prop.key.as_str() == "size"));
     assert!(described.interactive);
     let visible = described.visible.expect("Button must report visible rect");
     assert!((visible.width() - 80.0).abs() < 0.5);

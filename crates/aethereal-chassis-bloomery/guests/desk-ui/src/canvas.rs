@@ -6,14 +6,16 @@
 
 use aethereal_data::ActorPath;
 use aethereal_data::{Plain, text};
-use aethereal_math::{Rect2, Vec2};
+use aethereal_math::{Rect2, Vec2, Vec3};
 use aethereal_render::draw_list::Pointer;
+use aethereal_render::inspect::{ElementKind, InspectProperty};
 use aethereal_render::text::{Align, Colour, Font, Outline, Run, Wrap};
 use aethereal_ui::Str;
 use aethereal_ui::{
     Arrange, Capsule, Draws, Event, Input, Laid, Pointing, Quad, Raised, Raising, Sample, Style, TextDraw, Widget,
 };
 use aethereal_window::{Button as MouseButton, Cursor, ResizeDirection};
+use core::fmt::Write as _;
 
 /// Four luminous Bloomery annotation ink colours (linear light): Sakura Rose, Iris Violet, Jade Mint, Warm Gold.
 pub const INKS: [Colour; 4] = [
@@ -236,9 +238,11 @@ pub fn dock_gutters(vw: f32, vh: f32) -> (f32, f32, f32) {
 /// `EntryDescriber` across UI screens, WASM guest screens, and 2D/3D game/scene actors.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HoveredInspect {
-    /// Short domain badge (`"UI"` or `"3D"`).
-    pub glyph: Str,
-    /// Compact chip summary label (e.g. `send_btn`, `pong#3`).
+    /// Semantic kind of the picked widget or 2D/3D scene object.
+    pub kind: ElementKind,
+    /// Human-readable title displayed in the inspector header.
+    pub title: Str,
+    /// Compact chip token label (e.g. `send_btn`, `pong#3`).
     pub chip: Str,
     /// Full owning actor path from GPU picking.
     pub actor: ActorPath,
@@ -246,14 +250,44 @@ pub struct HoveredInspect {
     pub entry: u32,
     /// Pass label that drew this entry (e.g. `"aether.render.interface"`, `"aether.render.main"`).
     pub pass_label: Str,
-    /// Optional structural element path within the actor (e.g. UI `KeyPath`).
+    /// Optional structural element path within the actor (e.g. UI `KeyPath` or scene entity id).
     pub element_path: Option<Str>,
-    /// Detailed metadata summary for tooltips and prompt attachments.
-    pub detail: Str,
+    /// Optional world-space 3D position reported by a scene actor.
+    pub world_position: Option<Vec3>,
+    /// Typed key-value properties displayed as structured rows inside [`InspectOverlay`].
+    pub properties: Vec<InspectProperty>,
     /// Highlight bounding box in window surface pixels, when reported by `EntryDescriber`.
     pub rect: Option<Rect2>,
     /// Number of GPU-picked layers underneath the cursor.
     pub layer_count: u32,
+}
+
+impl HoveredInspect {
+    /// Formats a structured summary string for prompt pin attachments and tooltips.
+    #[must_use]
+    pub fn format_summary(&self) -> Str {
+        let mut out = format!("[{}] {} · actor={} entry=#{}", self.kind.badge(), self.title, self.actor, self.entry);
+        if let Some(path) = self.element_path.as_deref() {
+            out.push_str(" path=");
+            out.push_str(path);
+        }
+        if let Some(pos) = self.world_position {
+            let _ = write!(out, " world=({:.2},{:.2},{:.2})", pos.x, pos.y, pos.z);
+        }
+        for prop in self.properties.iter().take(4) {
+            let _ = write!(out, " {}={}", prop.key, prop.value.format_display());
+        }
+        Str::from_owned(out)
+    }
+}
+
+fn kind_badge_colour(kind: ElementKind) -> Colour {
+    match kind {
+        ElementKind::Control | ElementKind::Widget | ElementKind::Text => INKS[2],
+        ElementKind::Scene3d | ElementKind::Mesh | ElementKind::Scene2d => INKS[1],
+        ElementKind::Light | ElementKind::Effect | ElementKind::Camera => INKS[3],
+        ElementKind::Container | ElementKind::Slot | ElementKind::Unknown => INKS[0],
+    }
 }
 
 /// Topmost universal GPU-picking X-ray overlay: transparent and click-through when inactive, and streams cursor
@@ -438,103 +472,153 @@ impl<E: Event> Widget for InspectOverlay<E> {
 
         if let CanvasState::Hovering { at } = *state {
             let p = at * scale;
-            let (hl_rect, tip, anchor_above) = self.hovered.as_ref().map_or_else(
-                || {
-                    let r = 14.0 * scale;
-                    let box_rect = Rect2 { min: Vec2::new(p.x - r, p.y - r), max: Vec2::new(p.x + r, p.y + r) };
-                    let label = text!("probing ({:.0}, {:.0})...", at.x, at.y);
-                    (box_rect, label, false)
-                },
-                |target| {
-                    let layers_suffix = if target.layer_count > 1 {
-                        format!(" · {} layers", target.layer_count)
-                    } else {
-                        String::new()
-                    };
-                    target.rect.map_or_else(
-                        || {
-                            let r = 16.0 * scale;
-                            let box_rect = Rect2 { min: Vec2::new(p.x - r, p.y - r), max: Vec2::new(p.x + r, p.y + r) };
-                            let label = text!(
-                                "[{}] {}  ·  {}#{}  ({}){layers_suffix}",
-                                target.glyph,
-                                target.chip,
-                                target.actor,
-                                target.entry,
-                                target.pass_label
-                            );
-                            (box_rect, label, false)
-                        },
-                        |rect| {
-                            let target_w = (rect.width() / scale).round();
-                            let target_h = (rect.height() / scale).round();
-                            let pad = 2.0 * scale;
-                            let expanded = Rect2 {
-                                min: Vec2::new(rect.min.x - pad, rect.min.y - pad),
-                                max: Vec2::new(rect.max.x + pad, rect.max.y + pad),
-                            };
-                            let label = text!(
-                                "[{}] {}  ·  {}#{}  {:.0}x{:.0}{layers_suffix}",
-                                target.glyph,
-                                target.chip,
-                                target.actor,
-                                target.entry,
-                                target_w,
-                                target_h
-                            );
-                            (expanded, label, true)
-                        },
-                    )
-                },
-            );
+            let muted = Colour::opaque(0.56, 0.61, 0.72);
+            let (hl_rect, badge_text, badge_colour, title_text, rows, anchor_above) =
+                self.hovered.as_ref().map_or_else(
+                    || {
+                        let r = 14.0 * scale;
+                        let box_rect = Rect2 { min: Vec2::new(p.x - r, p.y - r), max: Vec2::new(p.x + r, p.y + r) };
+                        let title = text!("probing ({:.0}, {:.0})…", at.x, at.y);
+                        (box_rect, "PROBE", mint, title, Vec::new(), false)
+                    },
+                    |target| {
+                        let colour = kind_badge_colour(target.kind);
+                        let mut rows: Vec<(Str, Str)> = Vec::new();
+                        rows.push((Str::from_static("actor"), text!("{}#{}", target.actor, target.entry)));
+                        if let Some(rect) = target.rect {
+                            let w = (rect.width() / scale).round();
+                            let h = (rect.height() / scale).round();
+                            rows.push((Str::from_static("bounds"), text!("{w:.0}x{h:.0} px")));
+                        }
+                        if let Some(pos) = target.world_position {
+                            rows.push((Str::from_static("world"), text!("({:.2}, {:.2}, {:.2})", pos.x, pos.y, pos.z)));
+                        }
+                        for prop in target.properties.iter().take(4) {
+                            rows.push((prop.key.clone(), Str::from_owned(prop.value.format_display())));
+                        }
+                        if target.layer_count > 1 {
+                            rows.push((Str::from_static("layers"), text!("{} stacked", target.layer_count)));
+                        }
+                        let (box_rect, above) = target.rect.map_or_else(
+                            || {
+                                let r = 16.0 * scale;
+                                (Rect2 { min: Vec2::new(p.x - r, p.y - r), max: Vec2::new(p.x + r, p.y + r) }, false)
+                            },
+                            |rect| {
+                                let pad = 2.0 * scale;
+                                let expanded = Rect2 {
+                                    min: Vec2::new(rect.min.x - pad, rect.min.y - pad),
+                                    max: Vec2::new(rect.max.x + pad, rect.max.y + pad),
+                                };
+                                (expanded, true)
+                            },
+                        );
+                        (box_rect, target.kind.badge(), colour, target.title.clone(), rows, above)
+                    },
+                );
 
             draws.quad(Quad {
                 rect: hl_rect,
                 clip,
-                colour: Colour { alpha: 0.16, ..mint },
+                colour: Colour { alpha: 0.16, ..badge_colour },
                 border_width: 2.0 * scale,
-                border_colour: mint,
+                border_colour: badge_colour,
                 radius: 5.0 * scale,
                 sample: Sample::Solid,
             });
 
             #[allow(clippy::cast_precision_loss)]
-            let tw = (tip.len() as f32).mul_add(6.7, 14.0) * scale;
-            let th = 22.0 * scale;
-            let tx = if anchor_above {
-                (hl_rect.min.x).min(laid.content.max.x - tw - 12.0 * scale).max(12.0 * scale)
+            let badge_w = (badge_text.len() as f32).mul_add(6.8, 12.0) * scale;
+            let badge_h = 17.0 * scale;
+            #[allow(clippy::cast_precision_loss)]
+            let header_w = (title_text.len() as f32).mul_add(6.8 * scale, 8.0_f32.mul_add(scale, badge_w));
+            let mut max_row_chars = 0_usize;
+            for (k, v) in &rows {
+                max_row_chars = max_row_chars.max(k.len() + 2 + v.len());
+            }
+            #[allow(clippy::cast_precision_loss)]
+            let rows_w = (max_row_chars as f32) * 6.4 * scale;
+            let card_pad = 8.0 * scale;
+            let row_h = 15.0 * scale;
+            let card_w = card_pad.mul_add(2.0, header_w.max(rows_w).clamp(160.0 * scale, 420.0 * scale));
+            #[allow(clippy::cast_precision_loss)]
+            let card_h = if rows.is_empty() {
+                card_pad.mul_add(1.5, badge_h)
             } else {
-                (p.x + 22.0 * scale).min(laid.content.max.x - tw - 12.0 * scale).max(12.0 * scale)
+                (rows.len() as f32).mul_add(row_h, card_pad.mul_add(1.8, 6.0_f32.mul_add(scale, badge_h)))
+            };
+            let tx = if anchor_above {
+                (hl_rect.min.x).min(laid.content.max.x - card_w - 12.0 * scale).max(12.0 * scale)
+            } else {
+                (p.x + 22.0 * scale).min(laid.content.max.x - card_w - 12.0 * scale).max(12.0 * scale)
             };
             let ty = if anchor_above {
-                let above = hl_rect.min.y - th - 8.0 * scale;
+                let above = hl_rect.min.y - card_h - 8.0 * scale;
                 if above > hy + hud_h + 6.0 * scale {
                     above
                 } else {
-                    hl_rect.max.y + 8.0 * scale
+                    (hl_rect.max.y + 8.0 * scale).min(laid.content.max.y - card_h - 8.0 * scale)
                 }
             } else {
-                (p.y - 12.0 * scale).max(hy + hud_h + 8.0 * scale)
+                (p.y - 12.0 * scale).clamp(
+                    hy + hud_h + 8.0 * scale,
+                    (laid.content.max.y - card_h - 8.0 * scale).max(hy + hud_h + 8.0 * scale),
+                )
             };
             draws.quad(Quad {
-                rect: Rect2 { min: Vec2::new(tx, ty), max: Vec2::new(tx + tw, ty + th) },
+                rect: Rect2 { min: Vec2::new(tx, ty), max: Vec2::new(tx + card_w, ty + card_h) },
                 clip,
-                colour: Colour { alpha: 0.95, ..badge_bg },
+                colour: Colour { alpha: 0.96, ..badge_bg },
                 border_width: 1.0 * scale,
-                border_colour: mint,
-                radius: 6.0 * scale,
+                border_colour: badge_colour,
+                radius: 7.0 * scale,
+                sample: Sample::Solid,
+            });
+            let bx = tx + card_pad;
+            let by = card_pad.mul_add(0.75, ty);
+            draws.quad(Quad {
+                rect: Rect2 { min: Vec2::new(bx, by), max: Vec2::new(bx + badge_w, by + badge_h) },
+                clip,
+                colour: Colour { alpha: 0.22, ..badge_colour },
+                border_width: 1.0 * scale,
+                border_colour: Colour { alpha: 0.75, ..badge_colour },
+                radius: 4.0 * scale,
                 sample: Sample::Solid,
             });
             draws.text(TextDraw {
-                at: Vec2::new(tx + 7.0 * scale, ty + 4.0 * scale),
+                at: Vec2::new(6.0_f32.mul_add(scale, bx), 2.5_f32.mul_add(scale, by)),
+                clip,
+                font: Font::Mono,
+                size: 10.0 * scale,
+                wrap: Wrap::None,
+                align: Align::Left,
+                outline: Outline::None,
+                runs: vec![Run::new(Str::from_static(badge_text), badge_colour)],
+            });
+            draws.text(TextDraw {
+                at: Vec2::new(8.0_f32.mul_add(scale, bx + badge_w), 2.0_f32.mul_add(scale, by)),
                 clip,
                 font: Font::Mono,
                 size: 11.0 * scale,
                 wrap: Wrap::None,
                 align: Align::Left,
                 outline: Outline::None,
-                runs: vec![Run::new(tip, ivory)],
+                runs: vec![Run::new(title_text, ivory)],
             });
+            let mut ry = 6.0_f32.mul_add(scale, by + badge_h);
+            for (key, value) in rows {
+                draws.text(TextDraw {
+                    at: Vec2::new(bx, ry),
+                    clip,
+                    font: Font::Mono,
+                    size: 10.5 * scale,
+                    wrap: Wrap::None,
+                    align: Align::Left,
+                    outline: Outline::None,
+                    runs: vec![Run::new(text!("{key}: "), muted), Run::new(value, ivory)],
+                });
+                ry += row_h;
+            }
         }
     }
 

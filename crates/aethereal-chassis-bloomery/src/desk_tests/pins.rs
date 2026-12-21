@@ -184,7 +184,7 @@ fn an_inspected_bubble_puts_its_short_token_in_the_draft_and_what_it_is_in_the_p
         return Err(Unheard::Program(format!("expected Element pin, got {:?}", held.pin.target)));
     };
     assert_eq!(element.screen.actor, desk_path());
-    assert_eq!(element.role.as_str(), "UI · aether.render.interface");
+    assert_eq!(element.role.as_str(), "PANEL · aether.render.interface");
     assert!(element.detail.as_str().contains("the header looks clipped"), "detail: {}", element.detail);
     assert_eq!(
         element.bounds,

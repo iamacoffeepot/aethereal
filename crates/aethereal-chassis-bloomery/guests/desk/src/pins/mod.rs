@@ -96,8 +96,8 @@ impl Desk {
         let element = InspectedElement {
             screen,
             key: hovered.chip.clone(),
-            role: text!("{} · {}", hovered.glyph, hovered.pass_label),
-            detail: hovered.detail.clone(),
+            role: text!("{} · {}", hovered.kind.badge(), hovered.pass_label),
+            detail: hovered.format_summary(),
             bounds,
         };
         let pin = PickPin { id, label, at, target: PinTarget::Element(element) };
