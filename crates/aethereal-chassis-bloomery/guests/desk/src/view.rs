@@ -7,8 +7,7 @@
 //! Declarative view markup for the Studio v5 [`Desk`](super::Desk) workspace.
 
 use super::canvas::{
-    ClickDismiss, DrawerDragHandle, GripHandle, HoverButton, HoverRow, HoverRowChildButton, InspectOverlay,
-    MarkupCanvas, ResizeHandle, TitlebarDrag, WindowResizeEdge,
+    DrawerDragHandle, GripHandle, InspectOverlay, MarkupCanvas, ResizeHandle, TitlebarDrag, WindowResizeEdge,
 };
 use super::pins::TargetHighlight;
 use super::styles::{
@@ -37,39 +36,39 @@ use super::styles::{
     patch_override_pill_text, patch_previewing_style, patch_row_card_style, patch_sabi_meta, patch_status_pill,
     patch_status_pill_text, pending_config_badge_text, placeholder, prefs_caption_note, prefs_option_btn,
     prefs_option_row, prefs_option_text, prefs_popover_panel, preview_banner, preview_banner_text, preview_stop_btn,
-    preview_stop_text, project_action_btn, project_chevron_btn, project_group, project_meta_text, project_row_inner,
-    project_row_shell, project_select_btn, project_subtab_btn, project_subtab_guide, project_subtab_text,
-    project_subtabs_col, project_subtabs_wrap, project_title_text, projects_archived_footer, projects_archived_label,
-    projects_archived_list, projects_archived_toggle, projects_new_btn, projects_new_text, projects_sidebar_body,
-    projects_sidebar_header, projects_sidebar_list, projects_sidebar_scroll, projects_sidebar_shell,
-    projects_sidebar_toggle_btn, prompt_input, queue_action_btn, queue_action_text, queue_badge_text, queue_card_files,
-    queue_card_title, queue_card_top_row, queue_drawer_tab_badge, queue_drawer_tab_badge_text, queue_filter_bar,
-    queue_filter_btn, queue_filter_meta, queue_filter_text, queue_inline_x_btn, queue_list, queue_pane_body,
-    queue_pane_header, queue_pane_scroll, queue_pane_shell, queue_row_card, queue_row_meta, queue_row_stack,
-    queue_row_trigger, queue_section_label, queue_section_toggle, queue_section_toggle_row, queue_section_toggle_text,
-    queued_message_body, queued_message_index, queued_message_remove_btn, queued_message_row, queued_messages_caption,
-    queued_messages_thread, queued_send_btn, rail_chrome_cluster, rail_or_void_body, rail_or_void_shell,
-    rail_resize_handle, remove_x_text, review_badge, review_badge_text, review_diff_card, review_diff_gutter,
-    review_diff_header, review_diff_line, review_diff_pin_btn, review_diff_pin_spacer, review_diff_pin_text,
-    review_diff_text, review_discard_btn, review_discard_text, review_file_header_btn, review_file_header_text,
-    review_header, review_header_stack, review_header_title_row, review_md_card, review_merge_btn, review_merge_text,
-    review_sabi_bar, review_sabi_bounds, review_sabi_cadence_text, review_sabi_card, review_sabi_card_header,
-    review_sabi_cert, review_sabi_fn_name, review_sabi_list, review_sabi_note, review_sabi_override_btn,
-    review_sabi_override_callout, review_sabi_override_text, review_sabi_pill, review_sabi_pill_text, review_sabi_row,
-    review_sabi_row_top, review_sabi_toggle_btn, review_sabi_toggle_text, review_scroll_body, review_section_label,
-    review_title, review_verdict_btn, review_verdict_row, review_verdict_text, sidebar_agents_wrap,
-    sidebar_section_label, spacer, stage_lens_strip, stage_lens_strip_row, stage_picker_row, stage_tag, stage_tag_text,
-    stage_well_overlay, stamp_layer, stamp_slot, status_dot, stop_square_icon, studio_titlebar_row,
-    studio_titlebar_shell, submit_style, swatch_btn, thinking_blossom, thinking_bubble, thinking_dot, thinking_dots,
-    thinking_row, thinking_text, time_label, time_label_hit, tiny_glyph_slot, tip_box, tip_detail, tip_text,
-    titlebar_brand_btn, titlebar_drag_slot, titlebar_left_cluster, titlebar_sep, titlebar_status_pill,
-    titlebar_status_text, titlebar_win_cluster, tool_chevron, tool_dot, tool_group, tool_header, tool_header_row,
-    tool_header_text, tool_list, tool_name, tool_row, tool_row_slot, tool_style, tool_tip, tool_word,
-    transport_icon_btn, transport_text, void_drawer_grip, void_hero_blossom, well_body, whole, win_corner_cap,
-    win_ctrl_btn, win_edge_horiz, win_edge_vert, win_perimeter_cap_row, win_perimeter_mid_row, worker_build_style,
-    worker_detail_box, worker_edit_style, worker_elapsed_text, worker_failed_style, worker_phase_dot, worker_phase_sep,
-    worker_stream_box, worker_stream_text, worker_verify_style, workspace_body, workspace_frame, xray_headline,
-    xray_mono,
+    preview_stop_text, project_action_btn, project_chevron_btn, project_group, project_meta_text, project_row_content,
+    project_row_inner, project_row_shell, project_select_btn, project_subtab_btn, project_subtab_guide,
+    project_subtab_text, project_subtabs_col, project_subtabs_wrap, project_title_text, projects_archived_footer,
+    projects_archived_label, projects_archived_list, projects_archived_toggle, projects_new_btn, projects_new_text,
+    projects_sidebar_body, projects_sidebar_header, projects_sidebar_list, projects_sidebar_scroll,
+    projects_sidebar_shell, projects_sidebar_toggle_btn, prompt_input, queue_action_btn, queue_action_text,
+    queue_badge_text, queue_card_files, queue_card_title, queue_card_top_row, queue_drawer_tab_badge,
+    queue_drawer_tab_badge_text, queue_filter_bar, queue_filter_btn, queue_filter_meta, queue_filter_text,
+    queue_inline_x_btn, queue_list, queue_pane_body, queue_pane_header, queue_pane_scroll, queue_pane_shell,
+    queue_row_card, queue_row_meta, queue_row_stack, queue_row_trigger, queue_section_label, queue_section_toggle,
+    queue_section_toggle_row, queue_section_toggle_text, queued_message_body, queued_message_index,
+    queued_message_remove_btn, queued_message_row, queued_messages_caption, queued_messages_thread, queued_send_btn,
+    rail_chrome_cluster, rail_or_void_body, rail_or_void_shell, rail_resize_handle, remove_x_text, review_badge,
+    review_badge_text, review_diff_card, review_diff_gutter, review_diff_header, review_diff_line, review_diff_pin_btn,
+    review_diff_pin_spacer, review_diff_pin_text, review_diff_text, review_discard_btn, review_discard_text,
+    review_file_header_btn, review_file_header_text, review_header, review_header_stack, review_header_title_row,
+    review_md_card, review_merge_btn, review_merge_text, review_sabi_bar, review_sabi_bounds, review_sabi_cadence_text,
+    review_sabi_card, review_sabi_card_header, review_sabi_cert, review_sabi_fn_name, review_sabi_list,
+    review_sabi_note, review_sabi_override_btn, review_sabi_override_callout, review_sabi_override_text,
+    review_sabi_pill, review_sabi_pill_text, review_sabi_row, review_sabi_row_top, review_sabi_toggle_btn,
+    review_sabi_toggle_text, review_scroll_body, review_section_label, review_title, review_verdict_btn,
+    review_verdict_row, review_verdict_text, sidebar_agents_wrap, sidebar_section_label, spacer, stage_lens_strip,
+    stage_lens_strip_row, stage_picker_row, stage_tag, stage_tag_text, stage_well_overlay, stamp_layer, stamp_slot,
+    status_dot, stop_square_icon, studio_titlebar_row, studio_titlebar_shell, submit_style, swatch_btn,
+    thinking_blossom, thinking_bubble, thinking_dot, thinking_dots, thinking_row, thinking_text, time_label,
+    time_label_hit, tiny_glyph_slot, tip_box, tip_detail, tip_text, titlebar_brand_btn, titlebar_drag_slot,
+    titlebar_left_cluster, titlebar_sep, titlebar_status_pill, titlebar_status_text, titlebar_win_cluster,
+    tool_chevron, tool_dot, tool_group, tool_header, tool_header_row, tool_header_text, tool_list, tool_name, tool_row,
+    tool_row_slot, tool_style, tool_tip, tool_word, transport_icon_btn, transport_text, void_drawer_grip,
+    void_hero_blossom, well_body, whole, win_corner_cap, win_ctrl_btn, win_edge_horiz, win_edge_vert,
+    win_perimeter_cap_row, win_perimeter_mid_row, worker_build_style, worker_detail_box, worker_edit_style,
+    worker_elapsed_text, worker_failed_style, worker_phase_dot, worker_phase_sep, worker_stream_box,
+    worker_stream_text, worker_verify_style, workspace_body, workspace_frame, xray_headline, xray_mono,
 };
 use super::{__DeskEventArgs, Desk, Visibility};
 use aethereal_lattice::icons::Icon;
@@ -229,14 +228,164 @@ aethereal_ui::view! { Desk, ui,
                     }
                     Row { style: rail_chrome_cluster,
                         Tooltip { side: Side::Below, delay: self.tip_delay(),
-                            Button {
+                            Popup { ..,
                                 name: prefs_btn,
+                                side: Side::Below,
+                                inside: Inside::Stays,
                                 style: header_icon_btn(self.theme, self.prefs_menu_open()),
-                                click => self.toggle_prefs_menu(),
                                 Svg { ..,
                                     style: compact_glyph_slot(self.chevron_colour()),
                                     source: self.icon(Icon::Settings),
                                     fit: PictureFit::Contain,
+                                }
+                                Column {
+                                    name: prefs_popover,
+                                    style: prefs_popover_panel(self.theme),
+                                    Text { style: dropdown_caption(self.theme), "THEME" }
+                                    Row { style: prefs_option_row,
+                                        Button {
+                                            name: theme_sumi_btn,
+                                            style: prefs_option_btn(self.theme, self.is_sumi()),
+                                            click => self.set_theme_sumi(),
+                                            Text { style: prefs_option_text(self.theme, self.is_sumi()), "Sumi" }
+                                        }
+                                        Button {
+                                            name: theme_obsidian_btn,
+                                            style: prefs_option_btn(self.theme, self.is_obsidian()),
+                                            click => self.set_theme_obsidian(),
+                                            Text { style: prefs_option_text(self.theme, self.is_obsidian()), "Obsidian" }
+                                        }
+                                    }
+                                    Row { style: prefs_option_row,
+                                        Button {
+                                            name: theme_kuro_btn,
+                                            style: prefs_option_btn(self.theme, self.is_kuro()),
+                                            click => self.set_theme_kuro(),
+                                            Text { style: prefs_option_text(self.theme, self.is_kuro()), "Kuro" }
+                                        }
+                                        Button {
+                                            name: theme_washi_btn,
+                                            style: prefs_option_btn(self.theme, self.is_washi()),
+                                            click => self.set_theme_washi(),
+                                            Text { style: prefs_option_text(self.theme, self.is_washi()), "Washi" }
+                                        }
+                                    }
+                                    Column { style: horizontal_rim(self.header_rim()) }
+                                    Text { style: dropdown_caption(self.theme), "UI SCALE" }
+                                    Row { style: prefs_option_row,
+                                        Button {
+                                            name: scale_100_btn,
+                                            style: prefs_option_btn(self.theme, self.is_ui_scale_100()),
+                                            click => self.set_ui_scale_100(),
+                                            Text { style: prefs_option_text(self.theme, self.is_ui_scale_100()), "100%" }
+                                        }
+                                        Button {
+                                            name: scale_115_btn,
+                                            style: prefs_option_btn(self.theme, self.is_ui_scale_115()),
+                                            click => self.set_ui_scale_115(),
+                                            Text { style: prefs_option_text(self.theme, self.is_ui_scale_115()), "115%" }
+                                        }
+                                        Button {
+                                            name: scale_130_btn,
+                                            style: prefs_option_btn(self.theme, self.is_ui_scale_130()),
+                                            click => self.set_ui_scale_130(),
+                                            Text { style: prefs_option_text(self.theme, self.is_ui_scale_130()), "130%" }
+                                        }
+                                    }
+                                    Column { style: horizontal_rim(self.header_rim()) }
+                                    Text { style: dropdown_caption(self.theme), "DOCK SIDE" }
+                                    Row { style: prefs_option_row,
+                                        Button {
+                                            name: dock_left_btn,
+                                            style: prefs_option_btn(self.theme, self.is_left_rail()),
+                                            click => self.set_dock_left(),
+                                            Text { style: prefs_option_text(self.theme, self.is_left_rail()), "Dock Left" }
+                                        }
+                                        Button {
+                                            name: dock_right_btn,
+                                            style: prefs_option_btn(self.theme, self.is_right_rail()),
+                                            click => self.set_dock_right(),
+                                            Text { style: prefs_option_text(self.theme, self.is_right_rail()), "Dock Right" }
+                                        }
+                                    }
+                                    Column { style: horizontal_rim(self.header_rim()) }
+                                    Text { style: dropdown_caption(self.theme), "SABI STEERING CADENCE" }
+                                    Row { style: prefs_option_row,
+                                        Button {
+                                            name: cadence_per_edit_btn,
+                                            style: prefs_option_btn(self.theme, self.is_cadence_per_edit()),
+                                            click => self.set_cadence_per_edit(),
+                                            Text { style: prefs_option_text(self.theme, self.is_cadence_per_edit()), "Edit" }
+                                        }
+                                        Button {
+                                            name: cadence_per_compile_btn,
+                                            style: prefs_option_btn(self.theme, self.is_cadence_per_compile()),
+                                            click => self.set_cadence_per_compile(),
+                                            Text { style: prefs_option_text(self.theme, self.is_cadence_per_compile()), "Compile" }
+                                        }
+                                        Button {
+                                            name: cadence_pre_pr_btn,
+                                            style: prefs_option_btn(self.theme, self.is_cadence_pre_pr()),
+                                            click => self.set_cadence_pre_pr(),
+                                            Text { style: prefs_option_text(self.theme, self.is_cadence_pre_pr()), "Pre-PR" }
+                                        }
+                                    }
+                                    Text { style: prefs_caption_note(self.theme), "{self.steering_cadence_hint()}" }
+                                    Column { style: horizontal_rim(self.header_rim()) }
+                                    Text { style: dropdown_caption(self.theme), "IDLE HIBERNATION" }
+                                    Row { style: prefs_option_row,
+                                        Button {
+                                            name: hibernate_off_btn,
+                                            style: prefs_option_btn(self.theme, self.is_hibernation_off()),
+                                            click => self.set_hibernation_off(),
+                                            Text { style: prefs_option_text(self.theme, self.is_hibernation_off()), "Off" }
+                                        }
+                                        Button {
+                                            name: hibernate_5m_btn,
+                                            style: prefs_option_btn(self.theme, self.is_hibernation_5m()),
+                                            click => self.set_hibernation_5m(),
+                                            Text { style: prefs_option_text(self.theme, self.is_hibernation_5m()), "5m" }
+                                        }
+                                        Button {
+                                            name: hibernate_15m_btn,
+                                            style: prefs_option_btn(self.theme, self.is_hibernation_15m()),
+                                            click => self.set_hibernation_15m(),
+                                            Text { style: prefs_option_text(self.theme, self.is_hibernation_15m()), "15m" }
+                                        }
+                                    }
+                                    Row { style: prefs_option_row,
+                                        Button {
+                                            name: auto_compact_btn,
+                                            style: prefs_option_btn(self.theme, self.is_auto_compact_enabled()),
+                                            click => self.toggle_auto_compact_on_hibernate(),
+                                            Text {
+                                                style: prefs_option_text(self.theme, self.is_auto_compact_enabled()),
+                                                "{self.auto_compact_toggle_label()}"
+                                            }
+                                        }
+                                    }
+                                    Column { style: horizontal_rim(self.header_rim()) }
+                                    Text { style: dropdown_caption(self.theme), "ACTIVE BAR LIMIT" }
+                                    Row { style: prefs_option_row,
+                                        Button {
+                                            name: lru_cap_4_btn,
+                                            style: prefs_option_btn(self.theme, self.is_lru_cap_4()),
+                                            click => self.set_lru_cap_4(),
+                                            Text { style: prefs_option_text(self.theme, self.is_lru_cap_4()), "4" }
+                                        }
+                                        Button {
+                                            name: lru_cap_8_btn,
+                                            style: prefs_option_btn(self.theme, self.is_lru_cap_8()),
+                                            click => self.set_lru_cap_8(),
+                                            Text { style: prefs_option_text(self.theme, self.is_lru_cap_8()), "8" }
+                                        }
+                                        Button {
+                                            name: lru_cap_12_btn,
+                                            style: prefs_option_btn(self.theme, self.is_lru_cap_12()),
+                                            click => self.set_lru_cap_12(),
+                                            Text { style: prefs_option_text(self.theme, self.is_lru_cap_12()), "12" }
+                                        }
+                                    }
                                 }
                             }
                             Column { style: tip_box(self.theme),
@@ -318,11 +467,9 @@ aethereal_ui::view! { Desk, ui,
                             }
                         }
                         Tooltip { side: Side::Below, delay: self.tip_delay(),
-                            HoverButton {
+                            Button {
                                 name: win_close_btn,
-                                style: win_ctrl_btn(true),
-                                hover_bg: self.close_hover_bg(),
-                                press_bg: self.close_press_bg(),
+                                style: win_ctrl_btn(true) { hover_background: self.close_hover_bg(), press_background: self.close_press_bg() },
                                 click => self.window_close(),
                                 Svg { ..,
                                     style: compact_glyph_slot(self.titlebar_close_icon_colour()),
@@ -350,11 +497,9 @@ aethereal_ui::view! { Desk, ui,
                     Column { style: lens_tab_shell(self.theme, self.is_game_lens_active()),
                         Column { style: lens_tab_top_bar(self.theme, self.is_game_lens_active()) }
                         Row { style: lens_tab_body,
-                            HoverButton {
+                            Button {
                                 name: lens_game_tab,
-                                style: lens_tab_btn,
-                                hover_bg: self.sidebar_hover_bg(),
-                                press_bg: self.sidebar_press_bg(),
+                                style: lens_tab_btn { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                                 click => self.select_game_lens(),
                                 Text { style: lens_tab_text(self.theme, self.is_game_lens_active()), "{self.game_lens_tab_label()}" }
                             }
@@ -364,25 +509,21 @@ aethereal_ui::view! { Desk, ui,
                     Column { style: lens_tab_shell(self.theme, self.is_scratchpad_lens_active()),
                         Column { style: lens_tab_top_bar(self.theme, self.is_scratchpad_lens_active()) }
                         Row { style: lens_tab_body,
-                            HoverButton {
+                            Button {
                                 name: lens_scratchpad_tab,
-                                style: lens_tab_btn,
-                                hover_bg: self.sidebar_hover_bg(),
-                                press_bg: self.sidebar_press_bg(),
+                                style: lens_tab_btn { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                                 click => self.select_scratchpad_lens(),
                                 Text { style: lens_tab_text(self.theme, self.is_scratchpad_lens_active()), "{self.scratchpad_lens_tab_label()}" }
                             }
                         }
                     }
                     Column { style: lens_tab_divider(self.theme) }
-                    Column { show: self.has_open_review_tab(), style: lens_tab_shell(self.theme, self.is_review_lens_active()),
+                    Column { show: self.has_open_review_tab(), style: lens_tab_shell(self.theme, self.is_review_lens_active()) { hover_background: self.sidebar_hover_bg() },
                         Column { style: lens_tab_top_bar(self.theme, self.is_review_lens_active()) }
                         Row { style: lens_tab_body,
-                            HoverButton {
+                            Button {
                                 name: lens_review_tab,
-                                style: lens_tab_btn,
-                                hover_bg: Colour::CLEAR,
-                                press_bg: Colour::CLEAR,
+                                style: lens_tab_btn { hover_background: Colour::CLEAR, press_background: Colour::CLEAR },
                                 click => self.select_review_lens(),
                                 Text { style: lens_tab_text(self.theme, self.is_review_lens_active()), "{self.review_tab_label()}" }
                             }
@@ -395,14 +536,12 @@ aethereal_ui::view! { Desk, ui,
                         }
                     }
                     Column { show: self.has_open_review_tab(), style: lens_tab_divider(self.theme) }
-                    Column { show: self.has_open_agent_stage_tab(), style: lens_tab_shell(self.theme, self.is_agent_lens_active()),
+                    Column { show: self.has_open_agent_stage_tab(), style: lens_tab_shell(self.theme, self.is_agent_lens_active()) { hover_background: self.sidebar_hover_bg() },
                         Column { style: lens_tab_top_bar(self.theme, self.is_agent_lens_active()) }
                         Row { style: lens_tab_body,
-                            HoverButton {
+                            Button {
                                 name: lens_agent_tab,
-                                style: lens_tab_btn,
-                                hover_bg: Colour::CLEAR,
-                                press_bg: Colour::CLEAR,
+                                style: lens_tab_btn { hover_background: Colour::CLEAR, press_background: Colour::CLEAR },
                                 click => self.select_agent_lens(),
                                 Text { style: lens_tab_text(self.theme, self.is_agent_lens_active()), "{self.agent_stage_tab_label()}" }
                             }
@@ -415,14 +554,12 @@ aethereal_ui::view! { Desk, ui,
                         }
                     }
                     Column { show: self.has_open_agent_stage_tab(), style: lens_tab_divider(self.theme) }
-                    Column { show: self.is_history_lens_active(), style: lens_tab_shell(self.theme, true),
+                    Column { show: self.is_history_lens_active(), style: lens_tab_shell(self.theme, true) { hover_background: self.sidebar_hover_bg() },
                         Column { style: lens_tab_top_bar(self.theme, true) }
                         Row { style: lens_tab_body,
-                            HoverButton {
+                            Button {
                                 name: lens_history_tab,
-                                style: lens_tab_btn,
-                                hover_bg: Colour::CLEAR,
-                                press_bg: Colour::CLEAR,
+                                style: lens_tab_btn { hover_background: Colour::CLEAR, press_background: Colour::CLEAR },
                                 click => self.open_history_lens(),
                                 Text { style: lens_tab_text(self.theme, true), "History" }
                             }
@@ -456,27 +593,21 @@ aethereal_ui::view! { Desk, ui,
                 }
                 Column { style: horizontal_rim(self.header_rim()) }
                 Row { style: history_toolbar_row(self.theme),
-                    HoverButton {
+                    Button {
                         name: history_filter_all_btn,
-                        style: history_filter_pill(self.theme, self.history_filter_is_all()),
-                        hover_bg: self.sidebar_hover_bg(),
-                        press_bg: self.sidebar_press_bg(),
+                        style: history_filter_pill(self.theme, self.history_filter_is_all()) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                         click => self.set_history_filter_all(),
                         Text { style: prefs_option_text(self.theme, self.history_filter_is_all()), "All" }
                     }
-                    HoverButton {
+                    Button {
                         name: history_filter_recent_btn,
-                        style: history_filter_pill(self.theme, self.history_filter_is_recent()),
-                        hover_bg: self.sidebar_hover_bg(),
-                        press_bg: self.sidebar_press_bg(),
+                        style: history_filter_pill(self.theme, self.history_filter_is_recent()) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                         click => self.set_history_filter_recent(),
                         Text { style: prefs_option_text(self.theme, self.history_filter_is_recent()), "Recent" }
                     }
-                    HoverButton {
+                    Button {
                         name: history_filter_archived_btn,
-                        style: history_filter_pill(self.theme, self.history_filter_is_archived()),
-                        hover_bg: self.sidebar_hover_bg(),
-                        press_bg: self.sidebar_press_bg(),
+                        style: history_filter_pill(self.theme, self.history_filter_is_archived()) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                         click => self.set_history_filter_archived(),
                         Text { style: prefs_option_text(self.theme, self.history_filter_is_archived()), "Archived" }
                     }
@@ -521,25 +652,19 @@ aethereal_ui::view! { Desk, ui,
                                     Text { style: agent_meta_chip_text(self.theme, false), text: item.bucket_label }
                                 }
                                 Column { style: spacer }
-                                HoverButton {
-                                    style: archived_restore_btn(self.theme),
-                                    hover_bg: self.sidebar_hover_bg(),
-                                    press_bg: self.sidebar_press_bg(),
+                                Button {
+                                    style: archived_restore_btn(self.theme) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                                     click => self.restore_agent_clicked(item.id),
                                     Text { style: archived_restore_text(self.theme), "Open" }
                                 }
-                                HoverButton {
+                                Button {
                                     show: !item.archived,
-                                    style: archived_restore_btn(self.theme),
-                                    hover_bg: self.sidebar_hover_bg(),
-                                    press_bg: self.sidebar_press_bg(),
+                                    style: archived_restore_btn(self.theme) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                                     click => self.archive_history_agent_clicked(item.id),
                                     Text { style: archived_restore_text(self.theme), "Archive" }
                                 }
-                                HoverButton {
-                                    style: archived_restore_btn(self.theme),
-                                    hover_bg: self.sidebar_hover_bg(),
-                                    press_bg: self.sidebar_press_bg(),
+                                Button {
+                                    style: archived_restore_btn(self.theme) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                                     click => self.delete_history_agent_clicked(item.id),
                                     Text { style: archived_restore_text(self.theme), "Delete" }
                                 }
@@ -566,11 +691,9 @@ aethereal_ui::view! { Desk, ui,
                         Text { style: agent_dropdown_meta(self.theme), "{self.stage_agent_meta()}" }
                     }
                     Column { style: spacer }
-                    HoverButton {
+                    Button {
                         name: agent_stage_dock_btn,
-                        style: agent_notice_action_btn(self.theme),
-                        hover_bg: self.sidebar_hover_bg(),
-                        press_bg: self.sidebar_press_bg(),
+                        style: agent_notice_action_btn(self.theme) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                         click => self.open_stage_agent_in_dock(),
                         Text { style: agent_action_btn_text(self.theme), "Open in Dock" }
                     }
@@ -615,19 +738,15 @@ aethereal_ui::view! { Desk, ui,
                         Text { style: xray_mono(self.theme), "{self.review_branch_and_files()}" }
                     }
                     Row { style: review_header_actions,
-                        HoverButton {
+                        Button {
                             name: review_discard_btn,
-                            style: review_discard_btn,
-                            hover_bg: self.sidebar_hover_bg(),
-                            press_bg: self.sidebar_press_bg(),
+                            style: review_discard_btn { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                             click => self.discard_open_review_patch(),
                             Text { style: review_discard_text(self.theme), "Discard" }
                         }
-                        HoverButton {
+                        Button {
                             name: review_preview_btn,
-                            style: review_preview_btn(self.theme, self.is_review_patch_previewing()),
-                            hover_bg: self.sidebar_hover_bg(),
-                            press_bg: self.sidebar_press_bg(),
+                            style: review_preview_btn(self.theme, self.is_review_patch_previewing()) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                             click => self.toggle_review_preview(),
                             Text {
                                 style: review_preview_text(self.theme, self.is_review_patch_previewing()),
@@ -644,22 +763,18 @@ aethereal_ui::view! { Desk, ui,
                 }
                 Column { style: horizontal_rim(self.header_rim()) }
                 Row { name: review_sabi_bar, style: review_sabi_bar(self.theme),
-                    HoverButton {
+                    Button {
                         name: review_sabi_cost_btn,
-                        style: review_sabi_toggle_btn(self.theme, self.is_review_cost_open()),
-                        hover_bg: self.sidebar_hover_bg(),
-                        press_bg: self.sidebar_press_bg(),
+                        style: review_sabi_toggle_btn(self.theme, self.is_review_cost_open()) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                         click => self.toggle_review_cost_panel(),
                         Text {
                             style: review_sabi_toggle_text(self.theme, self.is_review_cost_open(), self.review_cost_tone()),
                             "{self.review_cost_badge_text()}"
                         }
                     }
-                    HoverButton {
+                    Button {
                         name: review_sabi_attention_btn,
-                        style: review_sabi_toggle_btn(self.theme, self.is_review_attention_open()),
-                        hover_bg: self.sidebar_hover_bg(),
-                        press_bg: self.sidebar_press_bg(),
+                        style: review_sabi_toggle_btn(self.theme, self.is_review_attention_open()) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                         click => self.toggle_review_attention_panel(),
                         Text {
                             style: review_sabi_toggle_text(self.theme, self.is_review_attention_open(), self.review_attention_tone()),
@@ -692,10 +807,8 @@ aethereal_ui::view! { Desk, ui,
                         Row { style: review_sabi_card_header(self.theme),
                             Text { style: xray_headline(self.theme), "{self.review_cost_header_title()}" }
                             Column { style: spacer }
-                            HoverButton {
-                                style: review_sabi_toggle_btn(self.theme, false),
-                                hover_bg: self.sidebar_hover_bg(),
-                                press_bg: self.sidebar_press_bg(),
+                            Button {
+                                style: review_sabi_toggle_btn(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                                 click => self.toggle_review_cost_panel(),
                                 Text { style: review_sabi_note(self.theme), "Hide" }
                             }
@@ -739,10 +852,8 @@ aethereal_ui::view! { Desk, ui,
                                 Text { style: review_sabi_pill_text(self.theme, self.review_phase_tone()), "{self.review_phase_label()}" }
                             }
                             Column { style: spacer }
-                            HoverButton {
-                                style: review_sabi_toggle_btn(self.theme, false),
-                                hover_bg: self.sidebar_hover_bg(),
-                                press_bg: self.sidebar_press_bg(),
+                            Button {
+                                style: review_sabi_toggle_btn(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                                 click => self.toggle_review_attention_panel(),
                                 Text { style: review_sabi_note(self.theme), "Hide" }
                             }
@@ -804,24 +915,18 @@ aethereal_ui::view! { Desk, ui,
                                     }
                                 }
                                 Row { style: review_verdict_row,
-                                    HoverButton {
-                                        style: review_verdict_btn(self.theme, item.verdict_helpful, SabiTone::Clean),
-                                        hover_bg: self.sidebar_hover_bg(),
-                                        press_bg: self.sidebar_press_bg(),
+                                    Button {
+                                        style: review_verdict_btn(self.theme, item.verdict_helpful, SabiTone::Clean) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                                         click => self.mark_attention_helpful(item.id),
                                         Text { style: review_verdict_text(self.theme, item.verdict_helpful, SabiTone::Clean), "Helpful" }
                                     }
-                                    HoverButton {
-                                        style: review_verdict_btn(self.theme, item.verdict_noise, SabiTone::Danger),
-                                        hover_bg: self.sidebar_hover_bg(),
-                                        press_bg: self.sidebar_press_bg(),
+                                    Button {
+                                        style: review_verdict_btn(self.theme, item.verdict_noise, SabiTone::Danger) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                                         click => self.mark_attention_noise(item.id),
                                         Text { style: review_verdict_text(self.theme, item.verdict_noise, SabiTone::Danger), "Noise" }
                                     }
-                                    HoverButton {
-                                        style: review_verdict_btn(self.theme, item.verdict_taste, SabiTone::Warn),
-                                        hover_bg: self.sidebar_hover_bg(),
-                                        press_bg: self.sidebar_press_bg(),
+                                    Button {
+                                        style: review_verdict_btn(self.theme, item.verdict_taste, SabiTone::Warn) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                                         click => self.mark_attention_taste(item.id),
                                         Text { style: review_verdict_text(self.theme, item.verdict_taste, SabiTone::Warn), "Taste" }
                                     }
@@ -878,11 +983,9 @@ aethereal_ui::view! { Desk, ui,
                                 Row {
                                     show: !row.is_file_header,
                                     style: review_diff_line(self.theme, row.kind),
-                                    HoverButton {
+                                    Button {
                                         show: row.can_pin,
-                                        style: review_diff_pin_btn,
-                                        hover_bg: self.sidebar_hover_bg(),
-                                        press_bg: self.sidebar_press_bg(),
+                                        style: review_diff_pin_btn { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                                         click => self.pin_review_line(row.id),
                                         Text { style: review_diff_pin_text(self.theme), "+" }
                                     }
@@ -946,36 +1049,64 @@ aethereal_ui::view! { Desk, ui,
                         name: agent_bar_wrap,
                         show: self.show_agent_bar(),
                         Row { name: agent_bar, style: agent_bar(self.theme),
-                            HoverButton {
+                            Popup { ..,
                                 name: agent_switcher_btn,
-                                style: agent_switcher_btn(self.theme, self.agent_switcher_open),
-                                hover_bg: self.sidebar_hover_bg(),
-                                press_bg: self.sidebar_press_bg(),
-                                click => self.toggle_agent_switcher(),
+                                side: Side::Below,
+                                inside: Inside::Closes,
+                                style: agent_switcher_btn(self.theme, self.agent_switcher_open()) {
+                                    hover_background: self.sidebar_hover_bg(),
+                                    press_background: self.sidebar_press_bg(),
+                                },
                                 Row { style: stage_picker_row,
                                     Column { style: status_dot(self.active_agent_dot_colour()) }
                                     Text { style: agent_switcher_title(self.theme), "{self.active_agent_title()}" }
                                     Svg { .., style: tool_chevron(self.chevron_colour()), source: self.icon(Icon::ChevronDown), fit: PictureFit::Contain }
                                 }
+                                Column {
+                                    name: agent_switcher_panel,
+                                    style: agent_dropdown_panel(self.theme),
+                                    Button {
+                                        name: agent_switch_main_btn,
+                                        style: agent_dropdown_row(self.theme, self.active_agent.is_main()) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                                        click => self.select_main_agent(),
+                                        Row { style: project_row_inner,
+                                            Column { style: status_dot(self.main_agent_dot_colour()) }
+                                            Text { style: agent_dropdown_label(self.theme, self.active_agent.is_main()), "Main" }
+                                            Column { style: spacer }
+                                            Text { style: agent_dropdown_meta(self.theme), "root" }
+                                        }
+                                    }
+                                    Column {
+                                        name: agent_switcher_list,
+                                        style: dropdown_list,
+                                        items: self.agent_switcher_items() as item key item.id,
+                                        Button {
+                                            style: agent_dropdown_row(self.theme, item.active) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                                            click => self.select_agent(item.id),
+                                            Row { style: project_row_inner,
+                                                Column { style: status_dot(item.dot_colour) }
+                                                Text { style: agent_dropdown_label(self.theme, item.active), text: item.title }
+                                                Column { style: spacer }
+                                                Text { show: item.has_meta, style: agent_dropdown_meta(self.theme), text: item.meta }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                             Column { show: self.show_active_agent_behind_chip(), style: agent_meta_chip(self.theme, false),
                                 Text { style: agent_meta_chip_text(self.theme, false), "Behind main" }
                             }
-                            HoverButton {
+                            Button {
                                 show: self.show_active_agent_review_chip(),
-                                style: agent_meta_chip(self.theme, true),
-                                hover_bg: self.sidebar_hover_bg(),
-                                press_bg: self.sidebar_press_bg(),
+                                style: agent_meta_chip(self.theme, true) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                                 click => self.open_agent_review_clicked(),
                                 Text { style: agent_meta_chip_text(self.theme, true), "{self.active_agent_review_chip_label()}" }
                             }
                             Column { style: spacer }
                             Tooltip { show: self.show_active_agent_controls(), side: Side::Below, delay: self.tip_delay(),
-                                HoverButton {
+                                Button {
                                     name: agent_pin_btn,
-                                    style: agent_bar_icon_btn(self.theme, self.active_agent_pinned()),
-                                    hover_bg: self.sidebar_hover_bg(),
-                                    press_bg: self.sidebar_press_bg(),
+                                    style: agent_bar_icon_btn(self.theme, self.active_agent_pinned()) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                                     click => self.toggle_agent_pin(),
                                     Svg { .., style: compact_glyph_slot(self.agent_pin_glyph_colour()), source: self.icon(Icon::Pin), fit: PictureFit::Contain }
                                 }
@@ -984,11 +1115,9 @@ aethereal_ui::view! { Desk, ui,
                                 }
                             }
                             Tooltip { show: self.show_active_agent_controls(), side: Side::Below, delay: self.tip_delay(),
-                                HoverButton {
+                                Button {
                                     name: agent_pop_btn,
-                                    style: agent_bar_icon_btn(self.theme, false),
-                                    hover_bg: self.sidebar_hover_bg(),
-                                    press_bg: self.sidebar_press_bg(),
+                                    style: agent_bar_icon_btn(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                                     click => self.pop_active_agent_to_stage(),
                                     Svg { .., style: compact_glyph_slot(self.agent_pop_glyph_colour()), source: self.mark_pop_out(), fit: PictureFit::Contain }
                                 }
@@ -997,11 +1126,9 @@ aethereal_ui::view! { Desk, ui,
                                 }
                             }
                             Tooltip { side: Side::Below, delay: self.tip_delay(),
-                                HoverButton {
+                                Button {
                                     name: agent_new_btn,
-                                    style: agent_bar_icon_btn(self.theme, false),
-                                    hover_bg: self.sidebar_hover_bg(),
-                                    press_bg: self.sidebar_press_bg(),
+                                    style: agent_bar_icon_btn(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                                     click => self.new_agent_clicked(),
                                     Text { style: agent_bar_icon_text(self.theme, false), "+" }
                                 }
@@ -1010,13 +1137,34 @@ aethereal_ui::view! { Desk, ui,
                                 }
                             }
                             Tooltip { show: self.show_active_agent_controls(), side: Side::Below, delay: self.tip_delay(),
-                                HoverButton {
+                                Popup { ..,
                                     name: agent_more_btn,
-                                    style: agent_bar_icon_btn(self.theme, self.agent_menu_open),
-                                    hover_bg: self.sidebar_hover_bg(),
-                                    press_bg: self.sidebar_press_bg(),
-                                    click => self.toggle_agent_menu(),
+                                    side: Side::Below,
+                                    inside: Inside::Closes,
+                                    style: agent_bar_icon_btn(self.theme, self.agent_menu_open()) {
+                                        hover_background: self.sidebar_hover_bg(),
+                                        press_background: self.sidebar_press_bg(),
+                                    },
                                     Svg { .., style: compact_glyph_slot(self.agent_more_glyph_colour()), source: self.mark_more_horizontal(), fit: PictureFit::Contain }
+                                    Column {
+                                        name: agent_menu_panel,
+                                        style: agent_dropdown_panel(self.theme),
+                                        Button {
+                                            style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                                            click => self.start_rename_agent(),
+                                            Text { style: agent_dropdown_label(self.theme, false), "Rename agent" }
+                                        }
+                                        Button {
+                                            style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                                            click => self.toggle_agent_scope(),
+                                            Text { style: agent_dropdown_label(self.theme, false), "{self.agent_rescope_menu_label()}" }
+                                        }
+                                        Button {
+                                            style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                                            click => self.archive_agent_clicked(),
+                                            Text { style: agent_dropdown_label(self.theme, false), "Archive agent" }
+                                        }
+                                    }
                                 }
                                 Column { style: tip_box(self.theme),
                                     Text { style: tip_text(self.theme), "Agent actions" }
@@ -1024,67 +1172,6 @@ aethereal_ui::view! { Desk, ui,
                             }
                         }
                         Column { style: horizontal_rim(self.header_rim()) }
-                        Column {
-                            name: agent_switcher_panel,
-                            show: self.agent_switcher_open,
-                            style: agent_dropdown_panel(self.theme),
-                            HoverButton {
-                                name: agent_switch_main_btn,
-                                style: agent_dropdown_row(self.theme, self.active_agent.is_main()),
-                                hover_bg: self.sidebar_hover_bg(),
-                                press_bg: self.sidebar_press_bg(),
-                                click => self.select_main_agent(),
-                                Row { style: project_row_inner,
-                                    Column { style: status_dot(self.main_agent_dot_colour()) }
-                                    Text { style: agent_dropdown_label(self.theme, self.active_agent.is_main()), "Main" }
-                                    Column { style: spacer }
-                                    Text { style: agent_dropdown_meta(self.theme), "root" }
-                                }
-                            }
-                            Column {
-                                name: agent_switcher_list,
-                                style: dropdown_list,
-                                items: self.agent_switcher_items() as item key item.id,
-                                HoverButton {
-                                    style: agent_dropdown_row(self.theme, item.active),
-                                    hover_bg: self.sidebar_hover_bg(),
-                                    press_bg: self.sidebar_press_bg(),
-                                    click => self.select_agent(item.id),
-                                    Row { style: project_row_inner,
-                                        Column { style: status_dot(item.dot_colour) }
-                                        Text { style: agent_dropdown_label(self.theme, item.active), text: item.title }
-                                        Column { style: spacer }
-                                        Text { show: item.has_meta, style: agent_dropdown_meta(self.theme), text: item.meta }
-                                    }
-                                }
-                            }
-                        }
-                        Column {
-                            name: agent_menu_panel,
-                            show: self.show_agent_menu_panel(),
-                            style: agent_dropdown_panel(self.theme),
-                            HoverButton {
-                                style: agent_dropdown_row(self.theme, false),
-                                hover_bg: self.sidebar_hover_bg(),
-                                press_bg: self.sidebar_press_bg(),
-                                click => self.start_rename_agent(),
-                                Text { style: agent_dropdown_label(self.theme, false), "Rename agent" }
-                            }
-                            HoverButton {
-                                style: agent_dropdown_row(self.theme, false),
-                                hover_bg: self.sidebar_hover_bg(),
-                                press_bg: self.sidebar_press_bg(),
-                                click => self.toggle_agent_scope(),
-                                Text { style: agent_dropdown_label(self.theme, false), "{self.agent_rescope_menu_label()}" }
-                            }
-                            HoverButton {
-                                style: agent_dropdown_row(self.theme, false),
-                                hover_bg: self.sidebar_hover_bg(),
-                                press_bg: self.sidebar_press_bg(),
-                                click => self.archive_agent_clicked(),
-                                Text { style: agent_dropdown_label(self.theme, false), "Archive agent" }
-                            }
-                        }
                         Row {
                             name: agent_rename_bar,
                             show: self.is_renaming_agent(),
@@ -1099,17 +1186,13 @@ aethereal_ui::view! { Desk, ui,
                                 submit => self.submit_agent_rename(),
                                 blur: Raises::Nothing,
                             }
-                            HoverButton {
-                                style: agent_notice_action_btn(self.theme),
-                                hover_bg: self.sidebar_hover_bg(),
-                                press_bg: self.sidebar_press_bg(),
+                            Button {
+                                style: agent_notice_action_btn(self.theme) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                                 click => self.submit_agent_rename(),
                                 Text { style: agent_dropdown_label(self.theme, true), "Save" }
                             }
-                            HoverButton {
-                                style: queue_inline_x_btn,
-                                hover_bg: self.sidebar_hover_bg(),
-                                press_bg: self.sidebar_press_bg(),
+                            Button {
+                                style: queue_inline_x_btn { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                                 click => self.cancel_agent_rename(),
                                 Text { style: remove_x_text(self.theme), "×" }
                             }
@@ -1119,12 +1202,10 @@ aethereal_ui::view! { Desk, ui,
                             show: self.show_agent_notice_banner(),
                             style: agent_notice_banner(self.theme, self.agent_notice_severe()),
                             Text { style: agent_notice_text(self.theme, self.agent_notice_severe()), "{self.agent_notice_text()}" }
-                            HoverButton {
+                            Button {
                                 name: agent_notice_action_btn,
                                 show: self.show_agent_notice_action(),
-                                style: agent_notice_action_btn(self.theme),
-                                hover_bg: self.sidebar_hover_bg(),
-                                press_bg: self.sidebar_press_bg(),
+                                style: agent_notice_action_btn(self.theme) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                                 click => self.recover_agent_clicked(),
                                 Text { style: agent_dropdown_label(self.theme, true), "{self.agent_notice_action_label()}" }
                             }
@@ -1274,10 +1355,8 @@ aethereal_ui::view! { Desk, ui,
                             style: dropdown_list,
                             items: self.main_active_agent_cards() as agent key agent.id,
                             Row { style: active_agent_card(self.theme),
-                                HoverButton {
-                                    style: queue_row_trigger,
-                                    hover_bg: self.sidebar_hover_bg(),
-                                    press_bg: self.sidebar_press_bg(),
+                                Button {
+                                    style: queue_row_trigger { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                                     click => self.select_agent(agent.id),
                                     Column { style: queue_row_stack,
                                         Row { style: queue_card_top_row,
@@ -1287,10 +1366,8 @@ aethereal_ui::view! { Desk, ui,
                                         Text { style: active_agent_card_meta(self.theme), text: agent.meta }
                                     }
                                 }
-                                HoverButton {
-                                    style: agent_bar_icon_btn(self.theme, false),
-                                    hover_bg: self.sidebar_hover_bg(),
-                                    press_bg: self.sidebar_press_bg(),
+                                Button {
+                                    style: agent_bar_icon_btn(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                                     click => self.pop_agent_card_to_stage(agent.id),
                                     Svg { .., style: compact_glyph_slot(self.agent_pop_glyph_colour()), source: self.mark_pop_out(), fit: PictureFit::Contain }
                                 }
@@ -1538,16 +1615,68 @@ aethereal_ui::view! { Desk, ui,
                                     Row { style: composer_bar,
                                         Row { style: composer_config_cluster,
                                             Tooltip { side: Side::Above, delay: self.tip_delay(),
-                                                Button {
+                                                Popup { ..,
                                                     name: effort_btn,
+                                                    side: Side::Above,
+                                                    inside: Inside::Closes,
                                                     style: effort_chip_btn(self.theme),
-                                                    click => self.toggle_effort_menu(),
                                                     Row { style: stage_picker_row,
                                                         Text { style: effort_chip_text(self.theme), "{self.composer_config_label()}" }
                                                         Svg { ..,
                                                             style: tool_chevron(self.chevron_colour()),
                                                             source: self.icon(Icon::ChevronDown),
                                                             fit: PictureFit::Contain,
+                                                        }
+                                                    }
+                                                    Column {
+                                                        name: effort_popover,
+                                                        style: effort_popover_panel(self.theme),
+                                                        Column { show: self.has_available_profiles(), style: dropdown_list,
+                                                            Text { style: dropdown_caption(self.theme), "PROVIDER" }
+                                                            Column {
+                                                                name: profile_picker_list,
+                                                                style: dropdown_list,
+                                                                items: self.profile_picker_items() as item key item.id,
+                                                                Button {
+                                                                    style: effort_option_btn(self.theme, item.active),
+                                                                    click => self.select_profile_option(item.id),
+                                                                    Text { style: prefs_option_text(self.theme, item.active), text: item.label }
+                                                                }
+                                                            }
+                                                            Column { style: horizontal_rim(self.header_rim()) }
+                                                        }
+                                                        Column { show: self.has_available_models(), style: dropdown_list,
+                                                            Text { style: dropdown_caption(self.theme), "MODEL" }
+                                                            Column {
+                                                                name: model_picker_list,
+                                                                style: dropdown_list,
+                                                                items: self.model_picker_items() as item key item.id,
+                                                                Button {
+                                                                    style: effort_option_btn(self.theme, item.active),
+                                                                    click => self.select_model_option(item.id),
+                                                                    Text { style: prefs_option_text(self.theme, item.active), text: item.label }
+                                                                }
+                                                            }
+                                                            Column { style: horizontal_rim(self.header_rim()) }
+                                                        }
+                                                        Text { style: dropdown_caption(self.theme), "{self.effort_popover_caption()}" }
+                                                        Button {
+                                                            name: effort_opt_high,
+                                                            style: effort_option_btn(self.theme, self.effort_is_high()),
+                                                            click => self.set_effort_high(),
+                                                            Text { style: prefs_option_text(self.theme, self.effort_is_high()), "High · Deep reasoning" }
+                                                        }
+                                                        Button {
+                                                            name: effort_opt_med,
+                                                            style: effort_option_btn(self.theme, self.effort_is_med()),
+                                                            click => self.set_effort_med(),
+                                                            Text { style: prefs_option_text(self.theme, self.effort_is_med()), "Med · Balanced" }
+                                                        }
+                                                        Button {
+                                                            name: effort_opt_low,
+                                                            style: effort_option_btn(self.theme, self.effort_is_low()),
+                                                            click => self.set_effort_low(),
+                                                            Text { style: prefs_option_text(self.theme, self.effort_is_low()), "Low · Fast replies" }
                                                         }
                                                     }
                                                 }
@@ -1607,11 +1736,9 @@ aethereal_ui::view! { Desk, ui,
                 Column { style: projects_sidebar_body,
                     Row { style: projects_sidebar_header,
                         Tooltip { side: Side::Below, delay: self.tip_delay(),
-                            HoverButton {
+                            Button {
                                 name: projects_new_btn,
-                                style: projects_new_btn(self.projects_sidebar_width_pixels()),
-                                hover_bg: self.projects_new_hover_bg(),
-                                press_bg: self.projects_new_press_bg(),
+                                style: projects_new_btn(self.projects_sidebar_width_pixels()) { hover_background: self.projects_new_hover_bg(), press_background: self.projects_new_press_bg() },
                                 click => self.create_blank_stage(),
                                 Text { style: projects_new_text(self.theme), "+ New Project" }
                             }
@@ -1628,53 +1755,49 @@ aethereal_ui::view! { Desk, ui,
                             style: projects_sidebar_list,
                             items: self.active_project_items() as project key project.index,
                             Column { style: project_group,
-                                HoverRow {
-                                    row_id: project.index,
-                                    hover_bg: self.sidebar_hover_bg(),
-                                    press_bg: self.sidebar_press_bg(),
-                                    hovered: project.hovered,
-                                    style: project_row_shell(self.theme, project.active),
+                                Button {
+                                    style: project_row_shell(self.theme, project.active) {
+                                        hover_background: self.sidebar_hover_bg(),
+                                        press_background: self.sidebar_press_bg(),
+                                    },
                                     click => self.select_stage_by_index(project.index),
-                                    hover => self.on_canvas(),
-                                    HoverRowChildButton {
-                                        row_id: project.index,
-                                        part: 1,
-                                        style: project_chevron_btn,
-                                        hover_bg: Colour::CLEAR,
-                                        press_bg: self.sidebar_press_bg(),
-                                        click => self.toggle_project_expanded(project.index),
-                                        hover => self.on_canvas(),
-                                        Svg { ..,
-                                            style: tiny_glyph_slot(self.chevron_colour()),
-                                            source: self.fold_chevron(project.expanded),
-                                            fit: PictureFit::Contain,
-                                        }
-                                    }
-                                    Row { style: project_select_btn,
-                                        Row { style: project_row_inner,
-                                            Column { style: status_dot(project.dot_colour) }
-                                            Text { style: project_title_text(self.theme, project.active), text: project.title }
-                                            Column { style: spacer }
-                                            Text { show: project.has_meta, style: project_meta_text(self.theme), text: project.meta }
-                                        }
-                                    }
-                                    Tooltip { side: Side::Above, delay: self.tip_delay(),
-                                        HoverRowChildButton {
-                                            row_id: project.index,
-                                            part: 2,
-                                            style: project_action_btn,
-                                            hover_bg: Colour::CLEAR,
-                                            press_bg: self.sidebar_press_bg(),
-                                            click => self.archive_project(project.index),
-                                            hover => self.on_canvas(),
+                                    Row { style: project_row_content,
+                                        Button {
+                                            style: project_chevron_btn {
+                                                hover_background: Colour::CLEAR,
+                                                press_background: self.sidebar_press_bg(),
+                                            },
+                                            click => self.toggle_project_expanded(project.index),
                                             Svg { ..,
-                                                style: tiny_glyph_slot(self.muted_chevron_colour()),
-                                                source: self.archive_icon(),
+                                                style: tiny_glyph_slot(self.chevron_colour()),
+                                                source: self.fold_chevron(project.expanded),
                                                 fit: PictureFit::Contain,
                                             }
                                         }
-                                        Column { style: tip_box(self.theme),
-                                            Text { style: tip_text(self.theme), "Archive project" }
+                                        Row { style: project_select_btn,
+                                            Row { style: project_row_inner,
+                                                Column { style: status_dot(project.dot_colour) }
+                                                Text { style: project_title_text(self.theme, project.active), text: project.title }
+                                                Column { style: spacer }
+                                                Text { show: project.has_meta, style: project_meta_text(self.theme), text: project.meta }
+                                            }
+                                        }
+                                        Tooltip { side: Side::Above, delay: self.tip_delay(),
+                                            Button {
+                                                style: project_action_btn {
+                                                    hover_background: Colour::CLEAR,
+                                                    press_background: self.sidebar_press_bg(),
+                                                },
+                                                click => self.archive_project(project.index),
+                                                Svg { ..,
+                                                    style: tiny_glyph_slot(self.muted_chevron_colour()),
+                                                    source: self.archive_icon(),
+                                                    fit: PictureFit::Contain,
+                                                }
+                                            }
+                                            Column { style: tip_box(self.theme),
+                                                Text { style: tip_text(self.theme), "Archive project" }
+                                            }
                                         }
                                     }
                                 }
@@ -1684,10 +1807,8 @@ aethereal_ui::view! { Desk, ui,
                                         Column {
                                             style: project_subtabs_col,
                                             items: project.subtabs as sub key sub.key,
-                                            HoverButton {
-                                                style: project_subtab_btn(self.theme, sub.active),
-                                                hover_bg: self.sidebar_hover_bg(),
-                                                press_bg: self.sidebar_press_bg(),
+                                            Button {
+                                                style: project_subtab_btn(self.theme, sub.active) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                                                 click => self.select_project_subtab(sub.key),
                                                 Text { style: project_subtab_text(self.theme, sub.active), text: sub.label }
                                             }
@@ -1695,10 +1816,8 @@ aethereal_ui::view! { Desk, ui,
                                         Column {
                                             style: project_subtabs_col,
                                             items: project.agents as agent key agent.id,
-                                            HoverButton {
-                                                style: project_subtab_btn(self.theme, agent.active),
-                                                hover_bg: self.sidebar_hover_bg(),
-                                                press_bg: self.sidebar_press_bg(),
+                                            Button {
+                                                style: project_subtab_btn(self.theme, agent.active) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                                                 click => self.select_agent(agent.id),
                                                 Row { style: project_row_inner,
                                                     Column { style: status_dot(agent.dot_colour) }
@@ -1714,11 +1833,9 @@ aethereal_ui::view! { Desk, ui,
                         }
                         Column { style: sidebar_agents_wrap(),
                             Text { style: sidebar_section_label(self.theme), "AGENTS" }
-                            HoverButton {
+                            Button {
                                 name: sidebar_main_agent_btn,
-                                style: project_subtab_btn(self.theme, self.active_agent.is_main()),
-                                hover_bg: self.sidebar_hover_bg(),
-                                press_bg: self.sidebar_press_bg(),
+                                style: project_subtab_btn(self.theme, self.active_agent.is_main()) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                                 click => self.select_main_agent(),
                                 Row { style: project_row_inner,
                                     Column { style: status_dot(self.main_agent_dot_colour()) }
@@ -1729,10 +1846,8 @@ aethereal_ui::view! { Desk, ui,
                                 name: sidebar_general_agents,
                                 style: projects_sidebar_list,
                                 items: self.general_sidebar_agents() as agent key agent.id,
-                                HoverButton {
-                                    style: project_subtab_btn(self.theme, agent.active),
-                                    hover_bg: self.sidebar_hover_bg(),
-                                    press_bg: self.sidebar_press_bg(),
+                                Button {
+                                    style: project_subtab_btn(self.theme, agent.active) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                                     click => self.select_agent(agent.id),
                                     Row { style: project_row_inner,
                                         Column { style: status_dot(agent.dot_colour) }
@@ -1742,11 +1857,9 @@ aethereal_ui::view! { Desk, ui,
                                     }
                                 }
                             }
-                            HoverButton {
+                            Button {
                                 name: sidebar_agent_history_toggle,
-                                style: projects_archived_toggle,
-                                hover_bg: self.archived_toggle_hover_bg(),
-                                press_bg: self.archived_toggle_press_bg(),
+                                style: projects_archived_toggle { hover_background: self.archived_toggle_hover_bg(), press_background: self.archived_toggle_press_bg() },
                                 click => self.toggle_agent_history_section(),
                                 Row { style: project_row_inner,
                                     Svg { ..,
@@ -1766,10 +1879,8 @@ aethereal_ui::view! { Desk, ui,
                                 style: projects_archived_list,
                                 items: self.history_sidebar_agents() as agent key agent.id,
                                 Row { style: archived_project_row(self.theme),
-                                    HoverButton {
-                                        style: project_select_btn,
-                                        hover_bg: self.sidebar_hover_bg(),
-                                        press_bg: self.sidebar_press_bg(),
+                                    Button {
+                                        style: project_select_btn { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                                         click => self.select_agent(agent.id),
                                         Text { style: archived_project_title(self.theme), text: agent.title }
                                     }
@@ -1781,11 +1892,9 @@ aethereal_ui::view! { Desk, ui,
                                     }
                                 }
                             }
-                            HoverButton {
+                            Button {
                                 name: open_history_btn,
-                                style: projects_archived_toggle,
-                                hover_bg: self.archived_toggle_hover_bg(),
-                                press_bg: self.archived_toggle_press_bg(),
+                                style: projects_archived_toggle { hover_background: self.archived_toggle_hover_bg(), press_background: self.archived_toggle_press_bg() },
                                 click => self.open_history_lens(),
                                 Row { style: project_row_inner,
                                     Text {
@@ -1804,11 +1913,9 @@ aethereal_ui::view! { Desk, ui,
                     }
                     Column { style: horizontal_rim(self.header_rim()) }
                     Column { style: projects_archived_footer,
-                        HoverButton {
+                        Button {
                             name: projects_archived_toggle,
-                            style: projects_archived_toggle,
-                            hover_bg: self.archived_toggle_hover_bg(),
-                            press_bg: self.archived_toggle_press_bg(),
+                            style: projects_archived_toggle { hover_background: self.archived_toggle_hover_bg(), press_background: self.archived_toggle_press_bg() },
                             click => self.toggle_archived_section(),
                             Row { style: project_row_inner,
                                 Svg { ..,
@@ -1894,11 +2001,9 @@ aethereal_ui::view! { Desk, ui,
                             }
                         }
                         Column { style: spacer }
-                        HoverButton {
+                        Button {
                             name: queue_close_btn,
-                            style: queue_inline_x_btn,
-                            hover_bg: self.sidebar_hover_bg(),
-                            press_bg: self.sidebar_press_bg(),
+                            style: queue_inline_x_btn { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                             click => self.toggle_queue_drawer(),
                             Text { style: remove_x_text(self.theme), "×" }
                         }
@@ -1908,20 +2013,16 @@ aethereal_ui::view! { Desk, ui,
                         show: self.is_drawer_queue(),
                         style: files_drawer_pane(self.queue_pane_width_pixels()),
                         Row { style: queue_filter_bar(self.theme),
-                            HoverButton {
+                            Button {
                                 name: queue_filter_all_btn,
-                                style: queue_filter_btn(self.theme, self.is_queue_filter_all()),
-                                hover_bg: self.sidebar_hover_bg(),
-                                press_bg: self.sidebar_press_bg(),
+                                style: queue_filter_btn(self.theme, self.is_queue_filter_all()) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                                 click => self.set_queue_filter_all(),
                                 Text { style: queue_filter_text(self.theme, self.is_queue_filter_all()), "All Projects" }
                             }
-                            HoverButton {
+                            Button {
                                 name: queue_filter_current_btn,
                                 show: !self.is_on_void(),
-                                style: queue_filter_btn(self.theme, self.is_queue_filter_current()),
-                                hover_bg: self.sidebar_hover_bg(),
-                                press_bg: self.sidebar_press_bg(),
+                                style: queue_filter_btn(self.theme, self.is_queue_filter_current()) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                                 click => self.set_queue_filter_current(),
                                 Text { style: queue_filter_text(self.theme, self.is_queue_filter_current()), "{self.queue_current_project_label()}" }
                             }
@@ -1931,11 +2032,9 @@ aethereal_ui::view! { Desk, ui,
                         Column { style: horizontal_rim(self.header_rim()) }
                         Scroll { ..,
                             style: queue_pane_scroll(self.theme, self.queue_pane_width_pixels()),
-                            HoverButton {
+                            Button {
                                 name: queue_workers_toggle,
-                                style: queue_section_toggle,
-                                hover_bg: self.queue_workers_hover_bg(),
-                                press_bg: self.queue_workers_press_bg(),
+                                style: queue_section_toggle { hover_background: self.queue_workers_hover_bg(), press_background: self.queue_workers_press_bg() },
                                 click => self.toggle_workers_section(),
                                 Row { style: queue_section_toggle_row,
                                     Svg { ..,
@@ -1953,10 +2052,8 @@ aethereal_ui::view! { Desk, ui,
                                 items: self.worker_items() as worker key worker.id,
                                 Column { style: queue_row_card(self.theme, false),
                                     Row { style: queue_card_top_row,
-                                        HoverButton {
-                                            style: queue_row_trigger,
-                                            hover_bg: self.sidebar_hover_bg(),
-                                            press_bg: self.sidebar_press_bg(),
+                                        Button {
+                                            style: queue_row_trigger { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                                             click => self.toggle_worker_expand(worker.id),
                                             Column { style: queue_row_stack,
                                                 Row { style: queue_card_top_row,
@@ -1978,10 +2075,8 @@ aethereal_ui::view! { Desk, ui,
                                             }
                                         }
                                         Tooltip { side: Side::Above, delay: self.tip_delay(),
-                                            HoverButton {
-                                                style: agent_bar_icon_btn(self.theme, false),
-                                                hover_bg: self.sidebar_hover_bg(),
-                                                press_bg: self.sidebar_press_bg(),
+                                            Button {
+                                                style: agent_bar_icon_btn(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                                                 click => self.open_worker_chat(worker.id),
                                                 Text { style: agent_bar_icon_text(self.theme, false), "→" }
                                             }
@@ -1990,10 +2085,8 @@ aethereal_ui::view! { Desk, ui,
                                             }
                                         }
                                         Tooltip { side: Side::Above, delay: self.tip_delay(),
-                                            HoverButton {
-                                                style: queue_inline_x_btn,
-                                                hover_bg: self.sidebar_hover_bg(),
-                                                press_bg: self.sidebar_press_bg(),
+                                            Button {
+                                                style: queue_inline_x_btn { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                                                 click => self.cancel_worker(worker.id),
                                                 Text { style: remove_x_text(self.theme), "×" }
                                             }
@@ -2017,11 +2110,9 @@ aethereal_ui::view! { Desk, ui,
                                     }
                                 }
                             }
-                            HoverButton {
+                            Button {
                                 name: queue_patches_toggle,
-                                style: queue_section_toggle,
-                                hover_bg: self.queue_patches_hover_bg(),
-                                press_bg: self.queue_patches_press_bg(),
+                                style: queue_section_toggle { hover_background: self.queue_patches_hover_bg(), press_background: self.queue_patches_press_bg() },
                                 click => self.toggle_patches_section(),
                                 Row { style: queue_section_toggle_row,
                                     Svg { ..,
@@ -2039,10 +2130,8 @@ aethereal_ui::view! { Desk, ui,
                                 items: self.patch_items() as patch key patch.id,
                                 Column { style: patch_row_card_style(self.theme, patch.reviewing, patch.previewing),
                                     Row { style: queue_card_top_row,
-                                        HoverButton {
-                                            style: queue_row_trigger,
-                                            hover_bg: self.sidebar_hover_bg(),
-                                            press_bg: self.sidebar_press_bg(),
+                                        Button {
+                                            style: queue_row_trigger { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                                             click => self.open_patch_review(patch.id),
                                             Column { style: queue_row_stack,
                                                 Row { style: queue_card_top_row,
@@ -2070,10 +2159,8 @@ aethereal_ui::view! { Desk, ui,
                                             }
                                         }
                                         Tooltip { side: Side::Above, delay: self.tip_delay(),
-                                            HoverButton {
-                                                style: queue_inline_x_btn,
-                                                hover_bg: self.sidebar_hover_bg(),
-                                                press_bg: self.sidebar_press_bg(),
+                                            Button {
+                                                style: queue_inline_x_btn { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                                                 click => self.discard_patch(patch.id),
                                                 Text { style: remove_x_text(self.theme), "×" }
                                             }
@@ -2134,10 +2221,8 @@ aethereal_ui::view! { Desk, ui,
                                 show: !self.file_has_open_file(),
                                 style: queue_list,
                                 items: self.file_entries_view() as entry key entry.index,
-                                HoverButton {
-                                    style: file_entry_btn(self.theme, entry.is_dir),
-                                    hover_bg: self.sidebar_hover_bg(),
-                                    press_bg: self.sidebar_press_bg(),
+                                Button {
+                                    style: file_entry_btn(self.theme, entry.is_dir) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                                     click => self.file_browser_open(entry.index),
                                     Row { style: file_entry_row,
                                         Svg { ..,
@@ -2207,222 +2292,6 @@ aethereal_ui::view! { Desk, ui,
         }
             }
         }
-        ClickDismiss {
-                name: click_dismiss,
-                show: self.any_popover_open(),
-                style: whole,
-                dismiss => self.dismiss_popovers(),
-            }
-            Column {
-                name: prefs_popover,
-                show: self.prefs_menu_open(),
-                style: prefs_popover_panel(
-                    self.theme,
-                    self.prefs_popover_left_pixels(),
-                    self.prefs_popover_top_pixels(),
-                ),
-                Text { style: dropdown_caption(self.theme), "THEME" }
-                Row { style: prefs_option_row,
-                    Button {
-                        name: theme_sumi_btn,
-                        style: prefs_option_btn(self.theme, self.is_sumi()),
-                        click => self.set_theme_sumi(),
-                        Text { style: prefs_option_text(self.theme, self.is_sumi()), "Sumi" }
-                    }
-                    Button {
-                        name: theme_obsidian_btn,
-                        style: prefs_option_btn(self.theme, self.is_obsidian()),
-                        click => self.set_theme_obsidian(),
-                        Text { style: prefs_option_text(self.theme, self.is_obsidian()), "Obsidian" }
-                    }
-                }
-                Row { style: prefs_option_row,
-                    Button {
-                        name: theme_kuro_btn,
-                        style: prefs_option_btn(self.theme, self.is_kuro()),
-                        click => self.set_theme_kuro(),
-                        Text { style: prefs_option_text(self.theme, self.is_kuro()), "Kuro" }
-                    }
-                    Button {
-                        name: theme_washi_btn,
-                        style: prefs_option_btn(self.theme, self.is_washi()),
-                        click => self.set_theme_washi(),
-                        Text { style: prefs_option_text(self.theme, self.is_washi()), "Washi" }
-                    }
-                }
-                Column { style: horizontal_rim(self.header_rim()) }
-                Text { style: dropdown_caption(self.theme), "UI SCALE" }
-                Row { style: prefs_option_row,
-                    Button {
-                        name: scale_100_btn,
-                        style: prefs_option_btn(self.theme, self.is_ui_scale_100()),
-                        click => self.set_ui_scale_100(),
-                        Text { style: prefs_option_text(self.theme, self.is_ui_scale_100()), "100%" }
-                    }
-                    Button {
-                        name: scale_115_btn,
-                        style: prefs_option_btn(self.theme, self.is_ui_scale_115()),
-                        click => self.set_ui_scale_115(),
-                        Text { style: prefs_option_text(self.theme, self.is_ui_scale_115()), "115%" }
-                    }
-                    Button {
-                        name: scale_130_btn,
-                        style: prefs_option_btn(self.theme, self.is_ui_scale_130()),
-                        click => self.set_ui_scale_130(),
-                        Text { style: prefs_option_text(self.theme, self.is_ui_scale_130()), "130%" }
-                    }
-                }
-                Column { style: horizontal_rim(self.header_rim()) }
-                Text { style: dropdown_caption(self.theme), "DOCK SIDE" }
-                Row { style: prefs_option_row,
-                    Button {
-                        name: dock_left_btn,
-                        style: prefs_option_btn(self.theme, self.is_left_rail()),
-                        click => self.set_dock_left(),
-                        Text { style: prefs_option_text(self.theme, self.is_left_rail()), "Dock Left" }
-                    }
-                    Button {
-                        name: dock_right_btn,
-                        style: prefs_option_btn(self.theme, self.is_right_rail()),
-                        click => self.set_dock_right(),
-                        Text { style: prefs_option_text(self.theme, self.is_right_rail()), "Dock Right" }
-                    }
-                }
-                Column { style: horizontal_rim(self.header_rim()) }
-                Text { style: dropdown_caption(self.theme), "SABI STEERING CADENCE" }
-                Row { style: prefs_option_row,
-                    Button {
-                        name: cadence_per_edit_btn,
-                        style: prefs_option_btn(self.theme, self.is_cadence_per_edit()),
-                        click => self.set_cadence_per_edit(),
-                        Text { style: prefs_option_text(self.theme, self.is_cadence_per_edit()), "Edit" }
-                    }
-                    Button {
-                        name: cadence_per_compile_btn,
-                        style: prefs_option_btn(self.theme, self.is_cadence_per_compile()),
-                        click => self.set_cadence_per_compile(),
-                        Text { style: prefs_option_text(self.theme, self.is_cadence_per_compile()), "Compile" }
-                    }
-                    Button {
-                        name: cadence_pre_pr_btn,
-                        style: prefs_option_btn(self.theme, self.is_cadence_pre_pr()),
-                        click => self.set_cadence_pre_pr(),
-                        Text { style: prefs_option_text(self.theme, self.is_cadence_pre_pr()), "Pre-PR" }
-                    }
-                }
-                Text { style: prefs_caption_note(self.theme), "{self.steering_cadence_hint()}" }
-                Column { style: horizontal_rim(self.header_rim()) }
-                Text { style: dropdown_caption(self.theme), "IDLE HIBERNATION" }
-                Row { style: prefs_option_row,
-                    Button {
-                        name: hibernate_off_btn,
-                        style: prefs_option_btn(self.theme, self.is_hibernation_off()),
-                        click => self.set_hibernation_off(),
-                        Text { style: prefs_option_text(self.theme, self.is_hibernation_off()), "Off" }
-                    }
-                    Button {
-                        name: hibernate_5m_btn,
-                        style: prefs_option_btn(self.theme, self.is_hibernation_5m()),
-                        click => self.set_hibernation_5m(),
-                        Text { style: prefs_option_text(self.theme, self.is_hibernation_5m()), "5m" }
-                    }
-                    Button {
-                        name: hibernate_15m_btn,
-                        style: prefs_option_btn(self.theme, self.is_hibernation_15m()),
-                        click => self.set_hibernation_15m(),
-                        Text { style: prefs_option_text(self.theme, self.is_hibernation_15m()), "15m" }
-                    }
-                }
-                Row { style: prefs_option_row,
-                    Button {
-                        name: auto_compact_btn,
-                        style: prefs_option_btn(self.theme, self.is_auto_compact_enabled()),
-                        click => self.toggle_auto_compact_on_hibernate(),
-                        Text {
-                            style: prefs_option_text(self.theme, self.is_auto_compact_enabled()),
-                            "{self.auto_compact_toggle_label()}"
-                        }
-                    }
-                }
-                Column { style: horizontal_rim(self.header_rim()) }
-                Text { style: dropdown_caption(self.theme), "ACTIVE BAR LIMIT" }
-                Row { style: prefs_option_row,
-                    Button {
-                        name: lru_cap_4_btn,
-                        style: prefs_option_btn(self.theme, self.is_lru_cap_4()),
-                        click => self.set_lru_cap_4(),
-                        Text { style: prefs_option_text(self.theme, self.is_lru_cap_4()), "4" }
-                    }
-                    Button {
-                        name: lru_cap_8_btn,
-                        style: prefs_option_btn(self.theme, self.is_lru_cap_8()),
-                        click => self.set_lru_cap_8(),
-                        Text { style: prefs_option_text(self.theme, self.is_lru_cap_8()), "8" }
-                    }
-                    Button {
-                        name: lru_cap_12_btn,
-                        style: prefs_option_btn(self.theme, self.is_lru_cap_12()),
-                        click => self.set_lru_cap_12(),
-                        Text { style: prefs_option_text(self.theme, self.is_lru_cap_12()), "12" }
-                    }
-                }
-            }
-            Column {
-                name: effort_popover,
-                show: self.effort_menu_open(),
-                style: effort_popover_panel(
-                    self.theme,
-                    self.effort_popover_left_pixels(),
-                    self.effort_popover_top_pixels(),
-                ),
-                Column { show: self.has_available_profiles(), style: dropdown_list,
-                    Text { style: dropdown_caption(self.theme), "PROVIDER" }
-                    Column {
-                        name: profile_picker_list,
-                        style: dropdown_list,
-                        items: self.profile_picker_items() as item key item.id,
-                        Button {
-                            style: effort_option_btn(self.theme, item.active),
-                            click => self.select_profile_option(item.id),
-                            Text { style: prefs_option_text(self.theme, item.active), text: item.label }
-                        }
-                    }
-                    Column { style: horizontal_rim(self.header_rim()) }
-                }
-                Column { show: self.has_available_models(), style: dropdown_list,
-                    Text { style: dropdown_caption(self.theme), "MODEL" }
-                    Column {
-                        name: model_picker_list,
-                        style: dropdown_list,
-                        items: self.model_picker_items() as item key item.id,
-                        Button {
-                            style: effort_option_btn(self.theme, item.active),
-                            click => self.select_model_option(item.id),
-                            Text { style: prefs_option_text(self.theme, item.active), text: item.label }
-                        }
-                    }
-                    Column { style: horizontal_rim(self.header_rim()) }
-                }
-                Text { style: dropdown_caption(self.theme), "{self.effort_popover_caption()}" }
-                Button {
-                    name: effort_opt_high,
-                    style: effort_option_btn(self.theme, self.effort_is_high()),
-                    click => self.set_effort_high(),
-                    Text { style: prefs_option_text(self.theme, self.effort_is_high()), "High · Deep reasoning" }
-                }
-                Button {
-                    name: effort_opt_med,
-                    style: effort_option_btn(self.theme, self.effort_is_med()),
-                    click => self.set_effort_med(),
-                    Text { style: prefs_option_text(self.theme, self.effort_is_med()), "Med · Balanced" }
-                }
-                Button {
-                    name: effort_opt_low,
-                    style: effort_option_btn(self.theme, self.effort_is_low()),
-                    click => self.set_effort_low(),
-                    Text { style: prefs_option_text(self.theme, self.effort_is_low()), "Low · Fast replies" }
-                }
-            }
         TargetHighlight { name: target_highlight, style: whole, targets: self.pin_highlights() }
         InspectOverlay {
             name: inspect_overlay,

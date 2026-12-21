@@ -87,7 +87,7 @@ use crate::table::{Focus, Table};
 use crate::tree::{
     Composite, Difference, Flat, Flattened, KeyPath, Look, Memos, Node, Segment, Shape, Tree, TreeRefused,
 };
-use crate::widget::{Arrange, Draws, Focused, Laid, Lit, Piece, Quad, Sample, Selected, anchor};
+use crate::widget::{Arrange, Draws, Focused, Hovered, Laid, Lit, Piece, Quad, Sample, Selected, anchor, anchors};
 use aethereal_actor::{Answer, Beginning, DependsOn, Fault, Level, On, Prepare, Receives, path};
 use aethereal_data::{Bound, Ephemeral, Plain, Str};
 use aethereal_math::{Rect2, Vec2};
@@ -680,6 +680,18 @@ impl Screen {
         self.listing.iter().position(|entry| *entry == listed).and_then(|at| u32::try_from(at).ok())
     }
 
+    /// Whether the popup widget at `path` (such as a stock [`Popup`](crate::widgets::Popup)) is currently open.
+    #[must_use]
+    pub fn popup_open(&self, path: &KeyPath) -> bool {
+        let Some(widget) = self.widget(path) else {
+            return false;
+        };
+        let Some(popper) = popper(widget) else {
+            return false;
+        };
+        popper.open(&self.table, path)
+    }
+
     /// Sets how big the screen is and what it draws into: a change lays it out at the next `Prepare` though its tree
     /// is the same, and a frame of another size is written to the program's uniform.
     pub fn resize(&mut self, viewport: Viewport) -> Orders {
@@ -779,6 +791,7 @@ impl Screen {
         let flat = flattened.nodes.as_slice();
         let shown = Shown::ask((&mut self.pictures, &mut self.marks), flat, &mut self.serial, orders);
         let mut surfaces = popups::stood(flat, &mut self.table);
+        prune_reached(&mut self.reached, flat, &surfaces);
         let (focus, selected) = (self.table.focus().clone(), selection::parts(flat, self.table.selection()));
         let tops = popups::tops(flat, &surfaces);
         let viewport = Viewport { scale, ..self.viewport };
@@ -809,11 +822,10 @@ impl Screen {
                 lift((&mut out.layers, &mut surfaces, &mut around), (flat, &boxes, &ends), placing);
             }
 
-            let standing =
-                Standing::of(node, (&focus, self.steering, selected[at]), lit.as_ref(), &self.grip, around.covered(at));
-            let state = self.table.bytes_at(at, node.path).unwrap_or_default();
-            let live = surface.touch == Touch::Live;
-            let reading = Reading { laid: drawing, state, standing, live };
+            let reading = reading_of(
+                (at, node, surface, drawing, around.covered(at)),
+                (&self.table, &focus, self.steering, selected[at], lit.as_ref(), &self.grip, &self.reached),
+            );
             let blocks = list_node(
                 (at, node, &flattened, &ends),
                 (reading, &laid, viewport, builds.0, surface.stands, holding),
@@ -1114,25 +1126,26 @@ impl Shifted {
 
 /// How a widget being listed stands with its screen's input: whether it has focus; what part of its text its screen's
 /// selection holds; whether a drag of the screen's that it takes is over it; whether it is the source of the drag under
-/// way; and whether a widget it is within blocks the pointer.
+/// way; whether the pointer is over it or any descendant; and whether a widget it is within blocks the pointer.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Standing {
     focused: Focused,
     selected: Selected,
     lit: Lit,
     dragged: Dragged,
+    hovered: Hovered,
     covered: bool,
 }
 
 impl Standing {
     /// How the widget of `node` stands, its screen's focus `focus`, steered to as `steering` says, and the part of its
-    /// text its selection holds `selected`, the target a drag of its own is over `lit`, where it stands with a drag `grip`, and within a widget
-    /// that blocks the pointer or not, `covered`.
+    /// text its selection holds `selected`, the target a drag of its own is over `lit`, where it stands with a drag
+    /// `grip`, the currently reached hit paths `reached`, and within a widget that blocks the pointer or not, `covered`.
     fn of(
         node: &Flat<'_>,
         (focus, steering, selected): (&Focus, Steering, Selected),
         lit: Option<&KeyPath>,
-        grip: &Grip,
+        (grip, reached): (&Grip, &[KeyPath]),
         covered: bool,
     ) -> Self {
         let focused = match (focus, steering) {
@@ -1150,8 +1163,22 @@ impl Standing {
             }
             Grip::Dragging { .. } | Grip::Pressed { .. } | Grip::Loose => Dragged::Not,
         };
+        let is_popup = popper(node.node.widget()).is_some();
+        let on = reached.iter().any(|hit| {
+            *hit == *node.path
+                || if is_popup {
+                    anchors(node.path, hit)
+                } else {
+                    node.path.holds(hit)
+                }
+        });
+        let hovered = if on {
+            Hovered::Yes
+        } else {
+            Hovered::No
+        };
 
-        Self { focused, selected, lit, dragged, covered }
+        Self { focused, selected, lit, dragged, hovered, covered }
     }
 }
 
@@ -1177,17 +1204,23 @@ fn listed<'flat>(
     drawn: &mut Vec<(DrawKey, Content)>,
 ) -> Listing {
     let Reading { laid, state, standing, live } = reading;
-    let Standing { focused, selected, lit, .. } = standing;
+    let Standing { focused, selected, lit, hovered, .. } = standing;
     measuring.at(node.path, Asker::Drawing);
     let widget = node.node.widget();
     let style = node.node.style();
     let over = popper(widget).is_some_and(Popper::over);
-    let backed = fills(style);
-    if backed {
+    let background = if widget.pressed(state) {
+        style.press_background.or(style.hover_background).unwrap_or(style.background)
+    } else if hovered == Hovered::Yes {
+        style.hover_background.unwrap_or(style.background)
+    } else {
+        style.background
+    };
+    if background.alpha > 0.0 || style.border.width > 0.0 {
         Draws::new(pieces, measuring, focused, lit).quad(Quad {
             rect: laid.rect,
             clip: laid.clip,
-            colour: style.background,
+            colour: background,
             border_width: style.border.width * laid.scale,
             border_colour: style.border.colour,
             radius: style.radius * laid.scale,
@@ -1195,7 +1228,12 @@ fn listed<'flat>(
         });
     }
     let beneath = pieces.len();
-    widget.draw(state, style, &laid, &mut Draws::new(pieces, measuring, focused, lit).selecting(selected));
+    widget.draw(
+        state,
+        style,
+        &laid,
+        &mut Draws::new(pieces, measuring, focused, lit).selecting(selected).hovering(hovered),
+    );
     let mut above = if over {
         pieces.split_off(beneath)
     } else {
@@ -1240,6 +1278,32 @@ fn listed<'flat>(
     Listing { now, later, blocks }
 }
 
+/// Builds the listing [`Reading`] for `node` at `at` on `surface`.
+fn reading_of<'state>(
+    (at, node, surface, laid, covered): (usize, &Flat<'_>, popups::Surface, Laid, bool),
+    (table, focus, steering, selected, lit, grip, reached): (
+        &'state Table,
+        &Focus,
+        Steering,
+        Selected,
+        Option<&KeyPath>,
+        &Grip,
+        &[KeyPath],
+    ),
+) -> Reading<'state> {
+    let standing = Standing::of(node, (focus, steering, selected), lit, (grip, reached), covered);
+    let state = table.bytes_at(at, node.path).unwrap_or_default();
+    Reading { laid, state, standing, live: surface.touch == Touch::Live }
+}
+
+/// Drops any previously reached hit paths whose widget is no longer in a live surface of `flat`.
+fn prune_reached(reached: &mut Vec<KeyPath>, flat: &[Flat<'_>], surfaces: &[popups::Surface]) {
+    if reached.is_empty() {
+        return;
+    }
+    reached.retain(|hit| flat.iter().enumerate().any(|(at, node)| *node.path == *hit && surfaces[at].reaches()));
+}
+
 /// Whether `style` fills its box: a background or a border, drawn beneath its widget.
 fn fills(style: &Style) -> bool {
     style.background.alpha > 0.0 || style.border.width > 0.0
@@ -1253,7 +1317,7 @@ fn fills(style: &Style) -> bool {
 fn reach(node: &Node, state: &[u8], standing: Standing) -> Pointer {
     let pointer = node.widget().pointer(state);
     let drags = node.drag().is_some();
-    let solid = fills(node.style()) && !standing.covered;
+    let solid = (fills(node.style()) || node.style().hover_background.is_some()) && !standing.covered;
     let takes = node.drop_target().is_some();
     let reached = match pointer {
         Pointer::Ignores if drags => Pointer::Blocks(Cursor::Grab),

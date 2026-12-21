@@ -329,17 +329,9 @@ aethereal_ui::style! {
         text_flow: Flow::Unbroken,
     }
     /// Tight auto-sized Workspace Preferences popover holding Theme (`Sumi Dark`/`Washi Light`) and Dock Side.
-    pub prefs_popover_panel(theme: WorkbenchTheme, left_pixels: f32, top_pixels: f32) {
+    pub prefs_popover_panel(theme: WorkbenchTheme) {
         width: Length::Pixels(PREFS_POPOVER_WIDTH_PIXELS),
         height: Length::Auto,
-        align_self: SelfAlign::Own(Alignment::Start),
-        justify_self: SelfAlign::Own(Alignment::Start),
-        margin: Edges {
-            left: Length::Pixels(left_pixels),
-            right: Length::Pixels(0.0),
-            top: Length::Pixels(top_pixels),
-            bottom: Length::Pixels(0.0),
-        },
         padding: pad(9.0, 9.0, 9.0, 9.0),
         gap: gap(0.0, 6.0),
         radius: 10.0,
@@ -506,6 +498,13 @@ aethereal_ui::style! {
         },
         align_items: Alignment::Center,
         shrink: 0.0,
+    }
+    /// Horizontal inner layout row inside the clickable `project_row_shell` button.
+    pub project_row_content {
+        width: Length::Share(1.0),
+        height: Length::Share(1.0),
+        gap: gap(2.0, 0.0),
+        align_items: Alignment::Center,
     }
     /// Expand/collapse chevron toggle button on a project row.
     pub project_chevron_btn {
@@ -834,17 +833,9 @@ aethereal_ui::style! {
         shrink: 0.0,
     }
     /// Upward selector popover anchored above the composer Effort chip (`Low / Med / High`).
-    pub effort_popover_panel(theme: WorkbenchTheme, left_pixels: f32, top_pixels: f32) {
+    pub effort_popover_panel(theme: WorkbenchTheme) {
         width: Length::Pixels(210.0),
         height: Length::Auto,
-        margin: Edges {
-            left: Length::Pixels(left_pixels),
-            right: Length::Pixels(0.0),
-            top: Length::Pixels(top_pixels),
-            bottom: Length::Pixels(0.0),
-        },
-        align_self: SelfAlign::Own(Alignment::Start),
-        justify_self: SelfAlign::Own(Alignment::Start),
         padding: pad(8.0, 8.0, 8.0, 8.0),
         gap: gap(0.0, 4.0),
         radius: 10.0,

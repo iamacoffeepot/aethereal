@@ -120,7 +120,7 @@ pub fn agent_meta_chip_text(theme: WorkbenchTheme, actionable: bool) -> Style {
 pub fn agent_dropdown_panel(theme: WorkbenchTheme) -> Style {
     let palette = chrome(theme);
     Style {
-        width: Length::Share(1.0),
+        width: Length::Pixels(244.0),
         padding: pad(8.0, 8.0, 6.0, 6.0),
         gap: gap(0.0, 2.0),
         background: palette.drawer_bg,

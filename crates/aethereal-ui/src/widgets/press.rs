@@ -81,11 +81,17 @@ impl Press {
     }
 }
 
-/// Draws over a widget `laid` and styled `style`, as `press` stands and its focus is: the tint, and the focus ring, which
-/// a drag it takes over it shows as well.
+/// Draws over a widget `laid` and styled `style`, as `press` stands and its focus is: the tint (skipped when
+/// `style.hover_background` or `style.press_background` already controls the widget's interactive fill behind its
+/// children), and the focus ring, which a drag it takes over it shows as well.
 pub fn shade(press: Press, style: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
+    if style.hover_background.is_some() || style.press_background.is_some() {
+        ring(style, laid, draws);
+        return;
+    }
     let radius = style.radius * laid.scale;
-    let tint = press.tint(is_light_surface(style.background));
+    let effective = Press { hovered: press.hovered || draws.hovered(), pressed: press.pressed };
+    let tint = effective.tint(is_light_surface(style.background));
     let tinted = tint.alpha > 0.0;
     if tinted {
         draws.quad(Quad {

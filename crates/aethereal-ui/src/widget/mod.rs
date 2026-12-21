@@ -18,7 +18,7 @@ mod reads;
 mod stand;
 
 pub use draws::{Capsule, Draws, MarkDraw, Quad, Sample, Slices, TextDraw};
-pub use draws::{Focused, Lit, Piece};
+pub use draws::{Focused, Hovered, Lit, Piece};
 pub use layer::{Inside, Layer, Opens, Side, Tip, anchor, anchors, contains};
 pub use reads::{Reads, Selected, Selects};
 pub use stand::{Anchor, Jump, Keeps, Span, Stand};
@@ -197,6 +197,20 @@ pub trait Widget: Debug + PartialEq + Send + 'static {
     /// button's label and the panel behind it are, rather than content of their own, as a scroll's rows and a tab's
     /// panel are, which a press reaches past them. By default, they are content.
     fn presses_within(&self) -> bool {
+        false
+    }
+
+    /// Whether this widget is currently held down by a main-button press while the pointer is over it, so the screen
+    /// can paint [`Style::press_background`] behind its children.
+    fn pressed(&self, state: &Self::State) -> bool {
+        let _ = state;
+
+        false
+    }
+
+    /// Whether this widget's own drawing reads [`Draws::hovered`], so pointer entry/leave within its subtree marks
+    /// the screen stale for repaint even without an explicit [`Style::hover_background`].
+    fn draws_hover(&self) -> bool {
         false
     }
 
@@ -437,6 +451,10 @@ pub trait Built: Debug + Send {
     fn hears(&self) -> Hears;
     /// Whether a press on a widget within it that cannot hold focus focuses it.
     fn presses_within(&self) -> bool;
+    /// Whether this widget is currently held down by a main-button press while hovered, its state read from `state`.
+    fn pressed(&self, state: &[u8]) -> bool;
+    /// Whether this widget's own drawing reads [`Draws::hovered`].
+    fn draws_hover(&self) -> bool;
     /// Takes in what the pointer did at it, its state read from and written back to `state`.
     fn pointed(&self, state: &mut Vec<u8>, pointing: Pointing, input: &mut Input<'_, '_>);
     /// Takes in a key, its state read from and written back to `state`, and says whether it used it.
@@ -569,6 +587,14 @@ impl<W: Widget> Built for W {
 
     fn presses_within(&self) -> bool {
         Widget::presses_within(self)
+    }
+
+    fn pressed(&self, state: &[u8]) -> bool {
+        Widget::pressed(self, &read::<W>(state))
+    }
+
+    fn draws_hover(&self) -> bool {
+        Widget::draws_hover(self)
     }
 
     fn pointed(&self, state: &mut Vec<u8>, pointing: Pointing, input: &mut Input<'_, '_>) {

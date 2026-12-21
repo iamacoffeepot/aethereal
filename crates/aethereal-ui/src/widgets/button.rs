@@ -55,6 +55,14 @@ impl<E: Event> Widget for Button<E> {
         true
     }
 
+    fn pressed(&self, press: &Press) -> bool {
+        press.pressed && press.hovered
+    }
+
+    fn draws_hover(&self) -> bool {
+        true
+    }
+
     fn pointed(&self, press: &mut Press, pointing: Pointing, input: &mut Input<'_, '_>) {
         let clicked = press.pointed(pointing);
         if clicked {

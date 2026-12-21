@@ -98,12 +98,6 @@ struct RuntimeSync {
     genesis_dirty: bool,
 }
 
-/// Ephemeral hover target inside the left Projects Sidebar (`(project_index, part)`).
-#[derive(Debug, Default)]
-struct ProjectRowHover {
-    active: Option<(u64, u8)>,
-}
-
 /// Bloomery Studio v5 workbench actor.
 #[derive(Bound, Portability)]
 #[kind(name = "bloomery.desk")]
@@ -116,8 +110,6 @@ pub struct Desk {
     expanded_projects: Vec<Str>,
     pub archived_stages: Vec<Str>,
     archived_section_open: bool,
-    pub prefs_menu_open: bool,
-    effort_menu_open: bool,
     pub queue_open: bool,
     pub drawer_tab: DrawerTab,
     pub queue_filter: QueueFilter,
@@ -166,7 +158,6 @@ pub struct Desk {
     drawer_cache: Ephemeral<DrawerViewCache>,
     runtime_sync: Ephemeral<RuntimeSync>,
     xray: Ephemeral<XrayRuntime>,
-    project_row_hover: Ephemeral<ProjectRowHover>,
     void_drawer_pos: VoidDrawerPos,
     void_drawer_drag: VoidDrawerDrag,
     window: DeskWindow,
@@ -182,8 +173,6 @@ pub struct Desk {
     pub agent_notice: AgentConnectionNotice,
     pub agent_rename: InlineAgentRename,
     pub followed_agent_session: FollowedAgentSession,
-    pub agent_switcher_open: bool,
-    pub agent_menu_open: bool,
     pub agent_history_open: bool,
     pub stage_agent_timeline: Vec<AgentStageTimelineItem>,
     pub selected_profile: Str,
@@ -243,16 +232,28 @@ impl Desk {
         &self.archived_stages
     }
 
-    /// Whether the Workspace Preferences popover (`Theme` + `Dock Side`) is open.
+    /// Whether the Workspace Preferences popup (`Theme`, `UI Scale`, `Dock Side`, etc.) is open.
     #[must_use]
-    pub const fn prefs_menu_open(&self) -> bool {
-        self.prefs_menu_open
+    pub fn prefs_menu_open(&self) -> bool {
+        self.ui.popup_open(&DeskNode::PrefsBtn.path())
     }
 
-    /// Whether any click-outside-dismissable popover is open.
+    /// Whether the Agent Switcher popup is open.
     #[must_use]
-    pub const fn any_popover_open(&self) -> bool {
-        self.prefs_menu_open || self.effort_menu_open
+    pub fn agent_switcher_open(&self) -> bool {
+        self.ui.popup_open(&DeskNode::AgentSwitcherBtn.path())
+    }
+
+    /// Whether the Agent Actions (`⋯`) popup is open.
+    #[must_use]
+    pub fn agent_menu_open(&self) -> bool {
+        self.ui.popup_open(&DeskNode::AgentMoreBtn.path())
+    }
+
+    /// Whether any screen-managed popup is currently open.
+    #[must_use]
+    pub fn any_popover_open(&self) -> bool {
+        self.prefs_menu_open() || self.effort_menu_open() || self.agent_switcher_open() || self.agent_menu_open()
     }
 
     #[must_use]
@@ -377,7 +378,7 @@ impl Controls for Desk {
         &[First::Key("F1"), First::Alt("Backquote"), First::Key("AltLeft"), First::Key("AltRight")];
 
     fn takes_every_key(&self) -> bool {
-        self.tool.captures() || self.any_popover_open()
+        self.tool.captures()
     }
 
     fn key(&mut self, turn: &mut Turn<'_, Self>, key: Key) -> Result<(), Fault> {
@@ -394,11 +395,6 @@ impl Controls for Desk {
             } else {
                 self.enter_direct_mode(turn)?;
             }
-            return Ok(());
-        }
-        if self.any_popover_open() && key.code == "Escape" {
-            self.close_popovers();
-            self.settle_focus();
             return Ok(());
         }
         if key.held.command() {
@@ -444,8 +440,6 @@ impl Desk {
             expanded_projects: vec![Str::from_static("pong")],
             archived_stages: Vec::new(),
             archived_section_open: false,
-            prefs_menu_open: false,
-            effort_menu_open: false,
             queue_open: false,
             drawer_tab: DrawerTab::Queue,
             queue_filter: QueueFilter::All,
@@ -494,7 +488,6 @@ impl Desk {
             drawer_cache: Ephemeral::default(),
             runtime_sync: Ephemeral::default(),
             xray: Ephemeral::default(),
-            project_row_hover: Ephemeral::default(),
             void_drawer_pos: VoidDrawerPos::Auto,
             void_drawer_drag: VoidDrawerDrag::Idle,
             window,
@@ -510,8 +503,6 @@ impl Desk {
             agent_notice: AgentConnectionNotice::Healthy,
             agent_rename: InlineAgentRename::Idle,
             followed_agent_session: FollowedAgentSession::None,
-            agent_switcher_open: false,
-            agent_menu_open: false,
             agent_history_open: false,
             stage_agent_timeline: Vec::new(),
             selected_profile: Str::empty(),
@@ -788,8 +779,6 @@ impl Upgrades for Desk {
                 .unwrap_or_else(|| vec![Str::from_static("pong")]),
             archived_stages: old.form.archived_stages.ok().flatten().unwrap_or_default(),
             archived_section_open: old.form.archived_section_open.ok().flatten().unwrap_or(false),
-            prefs_menu_open: old.form.prefs_menu_open.ok().flatten().unwrap_or(false),
-            effort_menu_open: false,
             queue_open: old.form.queue_open.ok().flatten().unwrap_or(false),
             drawer_tab: old.form.drawer_tab.ok().flatten().unwrap_or_default(),
             queue_filter: old.form.queue_filter.ok().flatten().unwrap_or_default(),
@@ -850,7 +839,6 @@ impl Upgrades for Desk {
             drawer_cache: Ephemeral::default(),
             runtime_sync: Ephemeral::default(),
             xray: Ephemeral::default(),
-            project_row_hover: Ephemeral::default(),
             void_drawer_pos: old.form.void_drawer_pos.ok().flatten().unwrap_or_default(),
             void_drawer_drag: VoidDrawerDrag::Idle,
             window: old.form.window.ok().flatten().unwrap_or_default(),
@@ -866,8 +854,6 @@ impl Upgrades for Desk {
             agent_notice: AgentConnectionNotice::Healthy,
             agent_rename: InlineAgentRename::Idle,
             followed_agent_session: FollowedAgentSession::None,
-            agent_switcher_open: false,
-            agent_menu_open: false,
             agent_history_open: old.form.agent_history_open.ok().flatten().unwrap_or(false),
             stage_agent_timeline: old.form.stage_agent_timeline.ok().flatten().unwrap_or_default(),
             selected_profile: old.form.selected_profile.ok().flatten().unwrap_or_else(Str::empty),

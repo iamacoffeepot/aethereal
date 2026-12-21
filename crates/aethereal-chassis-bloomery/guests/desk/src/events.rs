@@ -1,6 +1,5 @@
 //! Declarative UI event handlers bound by `#[aethereal_ui::events]` for [`Desk`].
 
-use crate::Desk;
 use crate::desk_state::{ActiveAgent, HistoryFilter, OpenAgentStage};
 use crate::desk_state::{OpenReview, PenPreview};
 use crate::items::{
@@ -8,6 +7,7 @@ use crate::items::{
     RecordedSequence, RecordingSession, SCRATCHPAD_SUBTAB_SENTINEL, STROKE_CHIP_TAG, StageLens, stage_display_name,
     strip_token_from_draft,
 };
+use crate::{Desk, DeskNode};
 use aethereal_actor::{Fault, Tick, Turn};
 use aethereal_bloomery_desk_ui::canvas::ToolMode;
 use aethereal_bloomery_desk_ui::review;
@@ -87,8 +87,6 @@ impl Desk {
             if let Some(active_id) = self.stage_hub.active_stage.clone() {
                 self.ensure_project_expanded(&active_id);
             }
-        } else {
-            self.project_row_hover.active = None;
         }
         self.sync_stage_rect(turn)?;
         self.settle_focus();
@@ -115,7 +113,6 @@ impl Desk {
     }
 
     pub fn archive_project(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
-        self.project_row_hover.active = None;
         let entries = self.all_project_entries();
         let Some((stage_id, _, _)) = entries.get(usize::try_from(index).unwrap_or(usize::MAX)).cloned() else {
             return Ok(());
@@ -168,37 +165,6 @@ impl Desk {
         self.sync_stage_rect(turn)?;
         self.settle_focus();
         Ok(())
-    }
-
-    pub fn toggle_prefs_menu(&mut self) {
-        if self.prefs_menu_open {
-            self.close_popovers();
-            self.settle_focus();
-        } else {
-            self.effort_menu_open = false;
-            self.prefs_menu_open = true;
-            self.tool = ToolMode::None;
-            self.pen_preview.clear();
-            let _ = self.ui.clear_focus();
-        }
-    }
-
-    pub fn toggle_agent_switcher(&mut self) {
-        self.agent_switcher_open = !self.agent_switcher_open;
-        if self.agent_switcher_open {
-            self.agent_menu_open = false;
-            self.prefs_menu_open = false;
-            self.effort_menu_open = false;
-        }
-    }
-
-    pub fn toggle_agent_menu(&mut self) {
-        self.agent_menu_open = !self.agent_menu_open;
-        if self.agent_menu_open {
-            self.agent_switcher_open = false;
-            self.prefs_menu_open = false;
-            self.effort_menu_open = false;
-        }
     }
 
     pub fn toggle_agent_history_section(&mut self) {
@@ -296,11 +262,6 @@ impl Desk {
         Ok(())
     }
 
-    pub fn dismiss_popovers(&mut self) {
-        self.close_popovers();
-        self.settle_focus();
-    }
-
     pub fn set_theme_sumi(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.theme = WorkbenchTheme::Sumi;
         self.refresh_file_view_cache();
@@ -371,14 +332,21 @@ impl Desk {
 
     pub fn toggle_review_cost_panel(&mut self) {
         self.review_sabi_panel.toggle_cost();
+        if self.review_sabi_panel.is_cost() {
+            self.ui.jump(&DeskNode::ReviewDiffScroll.path(), aethereal_ui::Jump::Item(0));
+        }
     }
 
     pub fn toggle_review_attention_panel(&mut self) {
         self.review_sabi_panel.toggle_attention();
+        if self.review_sabi_panel.is_attention() {
+            self.ui.jump(&DeskNode::ReviewDiffScroll.path(), aethereal_ui::Jump::Item(0));
+        }
     }
 
     pub fn open_review_attention_panel(&mut self) {
         self.review_sabi_panel.open_attention();
+        self.ui.jump(&DeskNode::ReviewDiffScroll.path(), aethereal_ui::Jump::Item(0));
     }
 
     pub fn set_cadence_per_edit(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -403,13 +371,6 @@ impl Desk {
 
     pub fn mark_attention_taste(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
         self.record_review_verdict(index, AttentionVerdict::TasteOnly, turn)
-    }
-
-    pub fn toggle_effort_menu(&mut self) {
-        let next = !self.effort_menu_open;
-        self.close_popovers();
-        self.effort_menu_open = next;
-        self.settle_focus();
     }
 
     pub fn set_effort_high(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -1041,7 +1002,6 @@ impl Desk {
         match kind {
             "g" => self.handle_grip_event(rest),
             "s" => self.handle_projects_sidebar_resize_event(rest, turn)?,
-            "ph" => self.handle_project_row_hover(rest),
             "r" => self.handle_resize_event(rest, turn)?,
             "q" => self.handle_drawer_resize_event(rest, turn)?,
             _ => return Ok(false),

@@ -163,7 +163,6 @@ pub struct ProjectSidebarItem {
     pub id: Str,
     pub title: Str,
     pub active: bool,
-    pub hovered: bool,
     pub expanded: bool,
     pub dot_colour: Colour,
     pub meta: Str,

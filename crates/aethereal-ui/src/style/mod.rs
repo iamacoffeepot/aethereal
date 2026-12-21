@@ -62,6 +62,12 @@ pub struct Style {
     pub row: Placed,
     /// What fills its box beneath its content: clear for nothing.
     pub background: Colour,
+    /// Optional fill drawn in place of `background` while the pointer is over this widget or any descendant (for a
+    /// popup, its anchor). `None` leaves hover shading to the widget itself.
+    pub hover_background: Option<Colour>,
+    /// Optional fill drawn in place of `background` while a main-button press is held on this widget. `None` falls
+    /// back to `hover_background` or the widget's own press shading.
+    pub press_background: Option<Colour>,
     /// A line around its box, inside it: it takes room from the content as padding does.
     pub border: Border,
     /// How far each corner of its box is rounded, in logical pixels.
@@ -110,6 +116,8 @@ impl Style {
             column,
             row,
             background: _,
+            hover_background: _,
+            press_background: _,
             border,
             radius: _,
             font,
@@ -186,6 +194,8 @@ impl Default for Style {
             column: Placed::Auto,
             row: Placed::Auto,
             background: Colour::CLEAR,
+            hover_background: None,
+            press_background: None,
             border: Border { width: 0.0, colour: Colour::CLEAR },
             radius: 0.0,
             font: Font::Sans,

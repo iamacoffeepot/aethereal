@@ -399,13 +399,61 @@ pub(super) enum Hover {
 }
 
 impl Screen {
+    /// Shuts every currently open press-opened popup on this screen.
+    pub fn shut_popups(&mut self) {
+        let Last::Built(tree) = &self.unkept.last else {
+            return;
+        };
+        let mut shape = Shape::default();
+        let Ok(flattened) = tree.flat(&mut shape) else {
+            return;
+        };
+        let mut shut_any = false;
+        for node in &flattened.nodes {
+            let Some(popper) = popper(node.node.widget()) else {
+                continue;
+            };
+            if popper.shut(&mut self.table, node.path) {
+                shut_any = true;
+            }
+        }
+        if shut_any {
+            self.fresh = Fresh::Stale;
+        }
+    }
+
     /// Notes that the pointer came onto the hit over the widget at `path`, `entered`, or left it.
     pub(super) fn reach(&mut self, path: &KeyPath, entered: bool) {
+        let had = self.reached.iter().any(|reached| reached == path);
+        if had == entered {
+            return;
+        }
         self.reached.retain(|reached| reached != path);
         if entered {
             self.reached.push(path.clone());
         }
         self.hover = Hover::Moved;
+        if self.hover_affects_draw(path) {
+            self.fresh = Fresh::Stale;
+        }
+    }
+
+    /// Whether entering or leaving `path` can affect the drawn fill or hover shading of `path` or any ancestor.
+    fn hover_affects_draw(&self, path: &KeyPath) -> bool {
+        let Last::Built(tree) = &self.unkept.last else {
+            return false;
+        };
+        let segments = path.segments();
+        for len in 0..=segments.len() {
+            let ancestor = KeyPath::of(&segments[..len]);
+            let Some(node) = tree.find(&ancestor) else {
+                continue;
+            };
+            if node.style().hover_background.is_some() || node.widget().draws_hover() {
+                return true;
+            }
+        }
+        false
     }
 
     /// Looks at each tooltip of the last tree built as the pointer stands: one whose anchor the pointer came onto
