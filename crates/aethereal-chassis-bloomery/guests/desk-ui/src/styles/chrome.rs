@@ -309,13 +309,13 @@ aethereal_ui::style! {
     }
     /// Square icon-only header button for Preferences and Collapse Rail.
     pub header_icon_btn(theme: WorkbenchTheme, active: bool) {
-        width: Length::Pixels(24.0),
-        height: Length::Pixels(24.0),
+        width: Length::Pixels(26.0),
+        height: Length::Pixels(26.0),
         radius: 6.0,
-        background: if active { chrome(theme).accent_bg } else { chrome(theme).btn_bg },
+        background: if active { chrome(theme).accent_bg } else { Colour::CLEAR },
         border: Border {
-            width: 1.0,
-            colour: if active { chrome(theme).accent_border } else { chrome(theme).btn_border },
+            width: if active { 1.0 } else { 0.0 },
+            colour: if active { chrome(theme).accent_border } else { Colour::CLEAR },
         },
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
@@ -362,10 +362,10 @@ aethereal_ui::style! {
         basis: Length::Pixels(0.0),
         radius: 6.0,
         padding: pad(6.0, 6.0, 0.0, 0.0),
-        background: if active { chrome(theme).accent_bg } else { chrome(theme).sidebar_bg },
+        background: if active { chrome(theme).accent_bg } else { Colour::CLEAR },
         border: Border {
-            width: 1.0,
-            colour: if active { chrome(theme).accent_border } else { chrome(theme).btn_border },
+            width: if active { 1.0 } else { 0.0 },
+            colour: if active { chrome(theme).accent_border } else { Colour::CLEAR },
         },
         align_items: Alignment::Center,
         justify_content: Distribute::Center,

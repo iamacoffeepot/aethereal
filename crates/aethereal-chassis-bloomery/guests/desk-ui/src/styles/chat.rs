@@ -67,7 +67,7 @@ aethereal_ui::style! {
         width: if is_void {
             Length::Pixels(VOID_CARD_WIDTH_PIXELS)
         } else {
-            Length::Pixels((sidebar_width_pixels - 2.0).max(240.0))
+            Length::Pixels((sidebar_width_pixels - 6.0).max(240.0))
         },
         grow: 0.0,
         shrink: 1.0,

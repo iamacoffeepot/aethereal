@@ -1,7 +1,7 @@
 //! Restrained Studio v5 styles for Bloomery's multi-agent header bar, switcher popover, inline rename,
 //! degraded-connection banner, sidebar agent tree, Main-chat active-agent cards, and full-stage `StageLens::Agent`.
 
-use super::theme::{STAGE_LENS_STRIP_HEIGHT_PIXELS, TITLEBAR_HEIGHT_PIXELS, WorkbenchTheme, chrome};
+use super::theme::{STAGE_LENS_STRIP_HEIGHT_PIXELS, WorkbenchTheme, chrome};
 use aethereal_lattice::styles::{gap, pad};
 use aethereal_render::text::{Colour, Font};
 use aethereal_ui::prelude::*;
@@ -12,7 +12,7 @@ pub fn agent_bar(theme: WorkbenchTheme) -> Style {
     let palette = chrome(theme);
     Style {
         width: Length::Share(1.0),
-        height: Length::Pixels(34.0),
+        height: Length::Pixels(STAGE_LENS_STRIP_HEIGHT_PIXELS - 1.0),
         padding: pad(10.0, 10.0, 4.0, 4.0),
         gap: gap(4.0, 4.0),
         align_items: Alignment::Center,
@@ -122,8 +122,10 @@ pub fn agent_dropdown_panel(theme: WorkbenchTheme) -> Style {
     Style {
         width: Length::Share(1.0),
         padding: pad(8.0, 8.0, 6.0, 6.0),
-        gap: gap(2.0, 0.0),
-        background: palette.card_bg,
+        gap: gap(0.0, 2.0),
+        background: palette.drawer_bg,
+        border: Border { width: 1.0, colour: palette.sidebar_rim },
+        radius: 8.0,
         ..Style::default()
     }
 }
@@ -177,7 +179,7 @@ pub fn agent_rename_bar(theme: WorkbenchTheme) -> Style {
     Style {
         width: Length::Share(1.0),
         padding: pad(10.0, 10.0, 6.0, 6.0),
-        gap: gap(0.0, 6.0),
+        gap: gap(6.0, 0.0),
         align_items: Alignment::Center,
         background: palette.card_bg,
         ..Style::default()
@@ -311,7 +313,7 @@ pub fn agent_stage_shell(theme: WorkbenchTheme, left: f32, width: f32, height: f
     Style {
         margin: Edges {
             left: Length::Pixels(left),
-            top: Length::Pixels(TITLEBAR_HEIGHT_PIXELS + STAGE_LENS_STRIP_HEIGHT_PIXELS),
+            top: Length::Pixels(STAGE_LENS_STRIP_HEIGHT_PIXELS),
             right: Length::Pixels(0.0),
             bottom: Length::Pixels(0.0),
         },
@@ -329,7 +331,7 @@ pub fn agent_stage_header(theme: WorkbenchTheme) -> Style {
     Style {
         width: Length::Share(1.0),
         padding: pad(16.0, 16.0, 10.0, 10.0),
-        gap: gap(0.0, 10.0),
+        gap: gap(8.0, 0.0),
         align_items: Alignment::Center,
         background: palette.header_bg,
         ..Style::default()
@@ -400,7 +402,7 @@ pub fn history_toolbar_row(theme: WorkbenchTheme) -> Style {
     Style {
         width: Length::Share(1.0),
         padding: pad(16.0, 16.0, 10.0, 10.0),
-        gap: gap(0.0, 8.0),
+        gap: gap(6.0, 0.0),
         align_items: Alignment::Center,
         background: palette.header_bg,
         ..Style::default()
@@ -431,8 +433,8 @@ pub fn history_filter_pill(theme: WorkbenchTheme, active: bool) -> Style {
 pub fn history_search_input(theme: WorkbenchTheme) -> Style {
     let palette = chrome(theme);
     Style {
-        width: Length::Pixels(220.0),
-        height: Length::Pixels(26.0),
+        width: Length::Share(1.0),
+        height: Length::Pixels(28.0),
         padding: pad(8.0, 8.0, 3.0, 3.0),
         background: palette.card_bg,
         colour: palette.ink_primary,
@@ -460,4 +462,46 @@ pub fn history_agent_row_card(theme: WorkbenchTheme) -> Style {
 #[must_use]
 pub fn pending_config_badge_text(theme: WorkbenchTheme) -> Style {
     Style { font_size: 10.5, colour: chrome(theme).ink_muted, ..Style::default() }
+}
+
+/// Inset wrapper for the left sidebar `AGENTS` and `Agent History` sections so rows align with Projects.
+#[must_use]
+pub fn sidebar_agents_wrap() -> Style {
+    Style {
+        width: Length::Share(1.0),
+        padding: pad(6.0, 6.0, 4.0, 4.0),
+        gap: gap(0.0, 2.0),
+        align_items: Alignment::Stretch,
+        ..Style::default()
+    }
+}
+
+/// Stack wrapper around `history_search_input` allowing an overlaid placeholder when empty.
+#[must_use]
+pub fn history_search_wrap() -> Style {
+    Style {
+        width: Length::Pixels(240.0),
+        height: Length::Pixels(28.0),
+        align_items: Alignment::Center,
+        shrink: 0.0,
+        ..Style::default()
+    }
+}
+
+/// Muted placeholder text inside `history_search_wrap`.
+#[must_use]
+pub fn history_search_placeholder(theme: WorkbenchTheme) -> Style {
+    Style {
+        font_size: 12.0,
+        padding: pad(9.0, 8.0, 0.0, 0.0),
+        colour: chrome(theme).ink_muted,
+        text_flow: Flow::Unbroken,
+        ..Style::default()
+    }
+}
+
+/// Non-wrapping label for pill action buttons (`Open in Dock`, `Continue from Journal`, `Retry`).
+#[must_use]
+pub fn agent_action_btn_text(theme: WorkbenchTheme) -> Style {
+    Style { font_size: 11.5, colour: chrome(theme).accent_ink, text_flow: Flow::Unbroken, ..Style::default() }
 }

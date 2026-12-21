@@ -743,9 +743,9 @@ fn studio_v5_decluttered_header_single_row_deck_and_flush_composer() -> Result<(
     let prefs = initial.ui.laid(&DeskNode::PrefsBtn.path()).expect("prefs_btn laid out");
     let collapse = initial.ui.laid(&DeskNode::CollapseBtn.path()).expect("collapse_btn laid out");
     let win_close = initial.ui.laid(&DeskNode::WinCloseBtn.path()).expect("win_close_btn laid out");
-    assert!(queue.rect.max.x <= prefs.rect.min.x, "[Q] precedes Prefs: {queue:?} vs {prefs:?}");
     assert!(prefs.rect.max.x <= collapse.rect.min.x, "Prefs precedes Collapse: {prefs:?} vs {collapse:?}");
-    assert!(collapse.rect.max.x <= win_close.rect.min.x, "Studio tools precede window controls");
+    assert!(collapse.rect.max.x <= queue.rect.min.x, "Collapse precedes [Q]: {collapse:?} vs {queue:?}");
+    assert!(queue.rect.max.x <= win_close.rect.min.x, "Studio tools precede window controls");
     for ctrl in [
         DeskNode::HeroStamp,
         DeskNode::ProjectsSidebarBtn,

@@ -53,16 +53,88 @@ impl Desk {
     }
 
     /// Status dot colour for the active agent in the right chat header.
+    /// Unified status dot colour for `Main` across header, sidebar, and switcher dropdown.
+    #[must_use]
+    pub fn main_agent_dot_colour(&self) -> Colour {
+        if self.is_waiting() && self.active_agent.is_main() {
+            self.working_dot_colour()
+        } else {
+            styles::chrome(self.theme).ink_muted
+        }
+    }
+
     #[must_use]
     pub fn active_agent_dot_colour(&self) -> Colour {
         if let Some(agent) = self.active_agent_summary() {
             return self.agent_phase_colour(agent.phase);
         }
-        if self.is_waiting() {
-            self.working_dot_colour()
+        self.main_agent_dot_colour()
+    }
+
+    /// Empty-state card heading tailored to either Main or the selected worker agent.
+    #[must_use]
+    pub fn empty_state_title_label(&self) -> Str {
+        self.active_agent_summary().map_or_else(|| Str::from_static("Main Orchestrator"), |agent| agent.title.clone())
+    }
+
+    /// Empty-state card description tailored to either Main or the selected worker agent.
+    #[must_use]
+    pub fn empty_state_body_label(&self) -> Str {
+        self.active_agent_summary().map_or_else(
+            || {
+                Str::from_static(
+                    "Click the stage to play directly, sketch or pin elements on screen, or ask Main to edit across projects.",
+                )
+            },
+            |agent| {
+                let scope = match &agent.scope {
+                    StageAgentScope::General => "general workspace",
+                    StageAgentScope::Project(project) => project.as_str(),
+                };
+                text!("Isolated agent on {} ({scope}). Changes queue into Ready to Review.", agent.branch)
+            },
+        )
+    }
+
+    /// Empty-state card shortcut hint tailored to Main vs worker agents.
+    #[must_use]
+    pub fn empty_state_hint_label(&self) -> Str {
+        if self.active_agent.is_main() {
+            Str::from_static("F1 Play Mode · Alt X-Ray · /compact · /state <name>")
         } else {
-            styles::chrome(self.theme).ink_muted
+            Str::from_static("/compact · /hibernate · Ready to Review on submit")
         }
+    }
+
+    /// Icon tint colour for active vs inactive Agent Bar icon buttons.
+    #[must_use]
+    pub fn agent_bar_glyph_colour(&self, active: bool) -> Colour {
+        let palette = styles::chrome(self.theme);
+        if active {
+            palette.accent_ink
+        } else {
+            palette.ink_secondary
+        }
+    }
+
+    #[must_use]
+    pub fn agent_pin_glyph_colour(&self) -> Colour {
+        self.agent_bar_glyph_colour(self.active_agent_pinned())
+    }
+
+    #[must_use]
+    pub fn agent_pop_glyph_colour(&self) -> Colour {
+        self.agent_bar_glyph_colour(false)
+    }
+
+    #[must_use]
+    pub fn agent_more_glyph_colour(&self) -> Colour {
+        self.agent_bar_glyph_colour(self.agent_menu_open)
+    }
+
+    #[must_use]
+    pub fn show_stage_agent_empty(&self) -> bool {
+        self.stage_agent_timeline.is_empty()
     }
 
     /// Colour representing one [`StageAgentPhase`].
@@ -380,7 +452,14 @@ impl Desk {
     pub fn agent_stage_tab_label(&self) -> Str {
         self.stage_agent_summary().map_or_else(
             || Str::from_static("Agent"),
-            |agent| text!("Agent: {}", clamp_chip_label(agent.title.as_str(), 18)),
+            |agent| {
+                let clamped = clamp_chip_label(agent.title.as_str(), 18);
+                if clamped.as_str().starts_with("Agent") {
+                    clamped
+                } else {
+                    text!("Agent: {clamped}")
+                }
+            },
         )
     }
 
@@ -601,6 +680,7 @@ impl Desk {
             return;
         };
         self.agent_rename = InlineAgentRename::Editing { agent_id: agent.id, draft: agent.title.clone() };
+        self.ui.focus(&crate::DeskNode::AgentRenameInput.path());
     }
 
     /// Commits the inline agent rename draft to `StageBus`.

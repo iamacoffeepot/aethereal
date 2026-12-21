@@ -108,6 +108,25 @@ pub fn apply_sandbox_input(
     }
 }
 
+fn leave_previous_hits(
+    screen: &mut Screen,
+    keep_entry: Option<u32>,
+    me: ProtocolRef<Hearer>,
+    now: Time,
+    steps: &mut Vec<Heard>,
+) {
+    let previous = screen.reached.clone();
+    for path in previous {
+        let Some(old_entry) = screen.hit_entry(&path) else {
+            continue;
+        };
+        if keep_entry == Some(old_entry) {
+            continue;
+        }
+        steps.push(screen.pointed_entry(old_entry, PointerEvent::PointerLeft, me.id(), now));
+    }
+}
+
 fn apply_click_at(
     screen: &mut Screen,
     at: Vec2,
@@ -115,21 +134,24 @@ fn apply_click_at(
     now: Time,
 ) -> (SandboxInputApplied, Vec<Heard>) {
     let targets = collect_hit_targets(screen);
+    let me_id = me.id();
     let Some(target) = top_hit_at(&targets, at) else {
-        return (unapplied_result(screen), Vec::new());
+        let mut steps = Vec::new();
+        leave_previous_hits(screen, None, me, now, &mut steps);
+        return (unapplied_result(screen), steps);
     };
 
     let local = at - target.moved;
     let entry = target.entry;
     let hit_path = target.path_str.clone();
-    let me_id = me.id();
     let over = if target.is_backdrop {
         Over::Nothing
     } else {
         Over::Entry { actor: me, entry, x: local.x, y: local.y }
     };
 
-    let mut steps = Vec::with_capacity(3);
+    let mut steps = Vec::with_capacity(5);
+    leave_previous_hits(screen, Some(entry), me, now, &mut steps);
     steps.push(screen.pointed_entry(entry, PointerEvent::PointerEntered, me_id, now));
     let down = PointerEvent::PointerDown { x: local.x, y: local.y, button: MouseButton::Main };
     steps.push(screen.pointed_entry(entry, down, me_id, now));
@@ -174,18 +196,21 @@ fn apply_hover_at(
     now: Time,
 ) -> (SandboxInputApplied, Vec<Heard>) {
     let targets = collect_hit_targets(screen);
+    let me_id = me.id();
     let Some(target) = top_hit_at(&targets, at) else {
-        return (unapplied_result(screen), Vec::new());
+        let mut steps = Vec::new();
+        leave_previous_hits(screen, None, me, now, &mut steps);
+        return (unapplied_result(screen), steps);
     };
 
     let local = at - target.moved;
     let entry = target.entry;
     let hit_path = target.path_str.clone();
-    let me_id = me.id();
 
-    let entered = screen.pointed_entry(entry, PointerEvent::PointerEntered, me_id, now);
-    let moved = screen.pointed_entry(entry, PointerEvent::PointerMoved { x: local.x, y: local.y }, me_id, now);
-    let steps = vec![entered, moved];
+    let mut steps = Vec::with_capacity(4);
+    leave_previous_hits(screen, Some(entry), me, now, &mut steps);
+    steps.push(screen.pointed_entry(entry, PointerEvent::PointerEntered, me_id, now));
+    steps.push(screen.pointed_entry(entry, PointerEvent::PointerMoved { x: local.x, y: local.y }, me_id, now));
 
     let applied = SandboxInputApplied {
         hit_path: Some(hit_path),

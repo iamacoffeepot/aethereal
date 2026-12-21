@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <title>Pop out to full stage: outward-pointing diagonal arrow from frame</title>
+  <path d="M5 5H11V7H7V17H17V13H19V18A1 1 0 0 1 18 19H6A1 1 0 0 1 5 18V5Z"/>
+  <path d="M13 5H19V11H17V8.41L11.71 13.71L10.29 12.29L15.59 7H13V5Z"/>
+</svg>

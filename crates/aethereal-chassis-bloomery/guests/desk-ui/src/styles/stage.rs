@@ -88,8 +88,8 @@ aethereal_ui::style! {
     /// Inner horizontal row inside a flush lens tab cell holding its label button and optional close icon.
     pub lens_tab_body {
         grow: 1.0,
-        padding: pad(10.0, 8.0, 0.0, 0.0),
-        gap: gap(6.0, 0.0),
+        padding: pad(0.0, 0.0, 0.0, 0.0),
+        gap: gap(2.0, 0.0),
         align_items: Alignment::Center,
         shrink: 0.0,
     }
@@ -100,10 +100,10 @@ aethereal_ui::style! {
         background: chrome(theme).header_rim,
         shrink: 0.0,
     }
-    /// Clickable tab label button inside `lens_tab_body`.
+    /// Clickable tab label button inside `lens_tab_body` spanning full tab padding.
     pub lens_tab_btn {
-        height: Length::Pixels(26.0),
-        padding: pad(2.0, 2.0, 0.0, 0.0),
+        height: Length::Pixels(STAGE_LENS_STRIP_HEIGHT_PIXELS - 3.0),
+        padding: pad(12.0, 12.0, 0.0, 0.0),
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
         shrink: 0.0,

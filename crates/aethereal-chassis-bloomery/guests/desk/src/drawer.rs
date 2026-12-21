@@ -222,7 +222,14 @@ impl Desk {
     #[must_use]
     pub fn file_breadcrumb_label(&self) -> String {
         if let OpenFile::Open(open) = &self.file_open {
-            return String::from(open.as_str());
+            let full = open.as_str();
+            if full.len() <= 26 {
+                return String::from(full);
+            }
+            if let Some((_, basename)) = full.rsplit_once('/') {
+                return format!("…/{basename}");
+            }
+            return String::from(full);
         }
         if self.file_dir_stack.is_empty() {
             return String::from("Workspace");

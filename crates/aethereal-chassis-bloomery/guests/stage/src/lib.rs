@@ -360,6 +360,109 @@ impl StageBus {
         }
     }
 
+    fn apply_standalone_agent_action(&mut self, agent_action: StageAgentAction) -> bool {
+        match agent_action {
+            StageAgentAction::Create { title, scope, profile, model, thought_level, .. } => {
+                let next_id = self.agents.iter().map(|item| item.id).max().unwrap_or(0).saturating_add(1);
+                let trimmed = title.as_str().trim();
+                let label = if trimmed.is_empty() {
+                    aethereal_data::text!("Agent {next_id}")
+                } else {
+                    Str::copy_str(trimmed)
+                };
+                let eff_profile = if profile.is_empty() {
+                    self.available_profiles.first().cloned().unwrap_or_else(|| Str::from_static("agy"))
+                } else {
+                    profile
+                };
+                self.agents.push(StageAgentSummary {
+                    id: next_id,
+                    role: StageAgentRole::Agent,
+                    scope,
+                    title: label,
+                    session: aethereal_data::text!("agent-{next_id}-g1"),
+                    generation: 1,
+                    branch: aethereal_data::text!("branch/desk-agent-{next_id}"),
+                    phase: StageAgentPhase::Idle,
+                    roster: StageAgentRoster::Active,
+                    pinned: false,
+                    sticky: false,
+                    behind_main: false,
+                    open_patch_count: 0,
+                    profile: eff_profile,
+                    model,
+                    thought_level,
+                    detail: Str::from_static("Ready on isolated branch"),
+                    recent_steps: Vec::new(),
+                    stream_preview: Str::empty(),
+                    elapsed_seconds: 0,
+                });
+                true
+            }
+            StageAgentAction::Rename { agent_id, title } => {
+                let trimmed = title.as_str().trim();
+                if trimmed.is_empty() {
+                    false
+                } else if let Some(agent) = self.agents.iter_mut().find(|item| item.id == agent_id) {
+                    agent.title = Str::copy_str(trimmed);
+                    true
+                } else {
+                    false
+                }
+            }
+            StageAgentAction::Rescope { agent_id, scope } => {
+                if let Some(agent) = self.agents.iter_mut().find(|item| item.id == agent_id) {
+                    agent.scope = scope;
+                    true
+                } else {
+                    false
+                }
+            }
+            StageAgentAction::SetPinned { agent_id, pinned } => {
+                if let Some(agent) = self.agents.iter_mut().find(|item| item.id == agent_id) {
+                    agent.pinned = pinned;
+                    agent.sticky = pinned;
+                    true
+                } else {
+                    false
+                }
+            }
+            StageAgentAction::ConfigureRuntime(settings) => {
+                self.runtime_settings = settings;
+                true
+            }
+            StageAgentAction::SetRoster { agent_id, roster } => {
+                if let Some(agent) = self.agents.iter_mut().find(|item| item.id == agent_id) {
+                    agent.roster = roster;
+                    true
+                } else {
+                    false
+                }
+            }
+            StageAgentAction::SwitchConfig { agent_id, profile, model, thought_level } => {
+                if let Some(agent) = self.agents.iter_mut().find(|item| item.id == agent_id) {
+                    if !profile.is_empty() {
+                        agent.profile = profile;
+                    }
+                    agent.model = model;
+                    agent.thought_level = thought_level;
+                    true
+                } else {
+                    false
+                }
+            }
+            StageAgentAction::Compact { agent_id } => {
+                if let Some(agent) = self.agents.iter_mut().find(|item| item.id == agent_id) {
+                    agent.generation = agent.generation.saturating_add(1);
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        }
+    }
+
     fn dispatch_queue_action(&mut self, action: StageQueueAction, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if !self.queue_bridges.references().is_empty() {
             turn.to(&self.queue_bridges).send(&action)?;
@@ -400,41 +503,7 @@ impl StageBus {
                 }
                 updated
             }
-            StageQueueAction::Agent(agent_action) => match agent_action {
-                StageAgentAction::ConfigureRuntime(settings) => {
-                    self.runtime_settings = settings;
-                    true
-                }
-                StageAgentAction::SetRoster { agent_id, roster } => {
-                    if let Some(agent) = self.agents.iter_mut().find(|item| item.id == agent_id) {
-                        agent.roster = roster;
-                        true
-                    } else {
-                        false
-                    }
-                }
-                StageAgentAction::SwitchConfig { agent_id, profile, model, thought_level } => {
-                    if let Some(agent) = self.agents.iter_mut().find(|item| item.id == agent_id) {
-                        if !profile.is_empty() {
-                            agent.profile = profile;
-                        }
-                        agent.model = model;
-                        agent.thought_level = thought_level;
-                        true
-                    } else {
-                        false
-                    }
-                }
-                StageAgentAction::Compact { agent_id } => {
-                    if let Some(agent) = self.agents.iter_mut().find(|item| item.id == agent_id) {
-                        agent.generation = agent.generation.saturating_add(1);
-                        true
-                    } else {
-                        false
-                    }
-                }
-                _ => false,
-            },
+            StageQueueAction::Agent(agent_action) => self.apply_standalone_agent_action(agent_action),
         };
         if changed {
             self.broadcast_snapshot(turn)?;
