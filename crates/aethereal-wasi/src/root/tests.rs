@@ -446,7 +446,7 @@ fn the_kinds_are_the_same_with_and_without_host() {
     // Tripwire: the ids of the root's name and its state's layout, and of its request and answer, the same with and
     // without `host`.
     let id = |kind: KindId| u64::from_le_bytes(kind.plain_bytes());
-    assert_eq!(id(KindId::of::<Wasi>()), 0x40dd_e307_a6f5_97cd);
+    assert_eq!(id(KindId::of::<Wasi>()), 0x2a53_f22c_45e9_02a8);
     assert_eq!(id(KindId::of::<RunWasi>()), 0x2001_2f45_5e37_16ff);
     assert_eq!(id(KindId::of::<WasiRan>()), 0x362f_9856_4655_8995);
     assert_eq!(id(KindId::of::<ExecuteWasi>()), 0x76e2_b139_9d26_802b);

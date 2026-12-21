@@ -9,9 +9,9 @@ use aethereal_bloomery_program::{Env, FaultError, Program, ProgramMode, ProgramN
 use aethereal_data::{Plain, Str};
 
 /// Default maximum lines returned in a single `read_file` call.
-const DEFAULT_MAX_LINES: u32 = 160;
+const DEFAULT_MAX_LINES: u32 = 320;
 /// Default maximum bytes of formatted content returned in a single `read_file` call.
-const DEFAULT_MAX_BYTES: usize = 7 * 1024;
+const DEFAULT_MAX_BYTES: usize = 24 * 1024;
 
 /// The file [`ReadFile`] reads, and optional 1-indexed inclusive line window.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -23,7 +23,7 @@ pub struct ReadFileInput {
     pub path: TreePath,
     /// First 1-indexed line to return (defaults to `1`).
     pub start_line: Option<u32>,
-    /// Last 1-indexed line to return, inclusive (defaults to up to 160 lines / 7 KiB from `start_line`).
+    /// Last 1-indexed line to return, inclusive (defaults to up to 320 lines / 24 KiB from `start_line`).
     pub end_line: Option<u32>,
 }
 
@@ -57,7 +57,7 @@ pub struct ReadFile;
 impl Program for ReadFile {
     const NAME: ProgramName = ProgramName::new("bloomery.tree.read_file");
     const DOC: &'static str = "Reads a file of the tree as UTF-8 text, by its path from the tree's root (such as \
-                               `src/lib.rs`), returning 1-indexed line-numbered text (`1 | ...`) bounded to 160 lines \
+                               `src/lib.rs`), returning 1-indexed line-numbered text (`1 | ...`) bounded to 320 lines \
                                or 7 KiB per call. Pass optional `start_line` and `end_line` (1-indexed inclusive) to \
                                read a specific range or continue when `truncated` is true. Fails when nothing is at \
                                the path, bounds are invalid, or what is there is a directory, a symbolic link, or not \

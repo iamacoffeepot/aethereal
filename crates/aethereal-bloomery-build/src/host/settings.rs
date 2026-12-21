@@ -27,7 +27,7 @@ pub struct BuildDriverSettings {
 impl Default for BuildDriverSettings {
     fn default() -> Self {
         Self {
-            most_concurrent_steps: 8,
+            most_concurrent_steps: 4,
             fuel: None,
             memory_limit_bytes: 2 << 30,
             max_wasm_stack_bytes: 64 << 20,

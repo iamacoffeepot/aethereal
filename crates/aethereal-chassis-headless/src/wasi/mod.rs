@@ -24,7 +24,7 @@ use run::World;
 use std::num::NonZeroUsize;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use wasmtime::{Engine, InstancePre, Linker, Module};
 
 /// What the WASI executor is called, in what its host says of it.
@@ -110,6 +110,54 @@ struct Shared {
     most_memory_bytes: usize,
     /// How deep each thread a proc-macro program runs on is.
     stack_bytes: usize,
+    /// Host-side concurrency gate matching the Wasmtime pool slot count so no thread can instantiate past `slots`.
+    slot_gate: Arc<SlotGate>,
+}
+
+/// Cancel-aware semaphore sized to `slots` ensuring at most `slots` threads hold pooled Wasmtime memories at once.
+struct SlotGate {
+    available: Mutex<u32>,
+    ready: Condvar,
+}
+
+impl SlotGate {
+    const fn new(slots: u32) -> Self {
+        Self { available: Mutex::new(slots), ready: Condvar::new() }
+    }
+
+    fn acquire(self: &Arc<Self>, canceller: &EpochCanceller) -> Option<SlotPermit> {
+        let mut available = self.available.lock().unwrap_or_else(PoisonError::into_inner);
+        while *available == 0 {
+            if canceller.is_cancelled() {
+                return None;
+            }
+            available = self.ready.wait(available).unwrap_or_else(PoisonError::into_inner);
+        }
+        if canceller.is_cancelled() {
+            return None;
+        }
+        *available -= 1;
+        drop(available);
+        Some(SlotPermit { gate: Arc::clone(self) })
+    }
+
+    fn wake_all(&self) {
+        self.ready.notify_all();
+    }
+}
+
+/// RAII permit returning one pooled slot to [`SlotGate`] strictly after the Wasmtime `Store` has dropped.
+struct SlotPermit {
+    gate: Arc<SlotGate>,
+}
+
+impl Drop for SlotPermit {
+    fn drop(&mut self) {
+        let mut available = self.gate.available.lock().unwrap_or_else(PoisonError::into_inner);
+        *available = available.saturating_add(1);
+        drop(available);
+        self.gate.ready.notify_one();
+    }
 }
 
 impl Shared {
@@ -197,6 +245,7 @@ impl WasmWasiExecutor {
             disk,
             most_memory_bytes,
             stack_bytes,
+            slot_gate: Arc::new(SlotGate::new(slots)),
         });
 
         Ok(Self { shared })
@@ -208,12 +257,20 @@ impl WasiExecutor for WasmWasiExecutor {
     fn run(&self, run: WasiRun, cancel: &dyn Cancels) -> WasiOutcome {
         let canceller = EpochCanceller::new(&self.shared.engine);
         let stopping = canceller.clone();
-        cancel.on_cancel(Box::new(move || stopping.cancel()));
+        let gate = Arc::clone(&self.shared.slot_gate);
+        cancel.on_cancel(Box::new(move || {
+            stopping.cancel();
+            gate.wake_all();
+        }));
 
         // A run asked to stop before it began is never begun: the hook ran as it was registered.
         if canceller.is_cancelled() {
             return run::cancelled();
         }
+
+        let Some(_permit) = self.shared.slot_gate.acquire(&canceller) else {
+            return run::cancelled();
+        };
 
         // A run that panics answers as failed, and leaves its thread to take the next turn.
         let ran = panic::catch_unwind(AssertUnwindSafe(|| self.shared.run(&run, &canceller)));

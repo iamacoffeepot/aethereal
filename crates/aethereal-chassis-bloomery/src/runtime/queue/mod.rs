@@ -29,7 +29,8 @@ use aethereal_bloomery_journal::{
     Listen, ReadArtifact, ReadEntries, Ref, Seq,
 };
 use aethereal_bloomery_llm::{
-    SessionCancelled, SessionFaulted, SessionId, ToolCallSettled, ToolWaveDispatched, TurnCompleted, UserPrompted,
+    SessionCancelled, SessionFaulted, SessionId, ToolCallInput, ToolCallSettled, ToolWaveDispatched, TurnCompleted,
+    UserPrompted,
 };
 use aethereal_bloomery_programs::{
     AgentSpawned, CheckSteeringCadence, DeployPin, EnqueuePatch, EvaluateBuildSteering, ListAgents, PatchEnqueued,
@@ -1101,13 +1102,16 @@ impl QueueBridge {
             return false;
         };
         let tool = settled.tool_name.as_str();
+        let target = tool_input_hint(&settled.input);
+        let label = target.as_deref().map_or_else(|| Str::copy_str(tool), |hint| text!("{tool} {hint}"));
         if settled.is_error {
-            push_step(&mut record.job.recent_steps, text!("✗ {tool}"));
-            record.job.detail = text!("Tool {tool} returned an error");
+            push_step(&mut record.job.recent_steps, text!("✗ {label}"));
+            record.job.detail = text!("Tool {label} returned an error");
             record.job.stream_preview = first_line_preview(settled.content.as_str());
         } else {
-            push_step(&mut record.job.recent_steps, text!("✓ {tool}"));
-            record.job.detail = text!("Completed {tool}");
+            push_step(&mut record.job.recent_steps, text!("✓ {label}"));
+            record.job.detail = text!("Completed {label}");
+            record.job.stream_preview = text!("✓ {label}");
             if tool == "submit_patch" {
                 record.job.phase = WorkerPhase::Verifying;
             }
@@ -1350,4 +1354,59 @@ fn decode_entry<K: Plain>(entry: &Entry) -> Option<K> {
 
 fn needs_build_sabi_artifacts(request: &EnqueuePatch) -> bool {
     request.cost_ledger_text.is_none() || request.cost_survey_text.is_none() || request.attention_report_json.is_none()
+}
+
+/// Extracts a concise target hint (`path`, `query`, `branch`, `crate_dir`, `target`, or `name`) from settled tool
+/// arguments so live agent step lists and previews show what each tool acted on (works even on truncated previews).
+fn tool_input_hint(input: &ToolCallInput) -> Option<String> {
+    let raw = match input {
+        ToolCallInput::Recorded(json) => json.as_str(),
+        ToolCallInput::Truncated { preview, .. } => preview.as_str(),
+        ToolCallInput::Omitted => return None,
+    };
+    for key in ["path", "query", "crate_dir", "branch", "target", "name"] {
+        let Some(val) = extract_json_string_field(raw, key) else {
+            continue;
+        };
+        let trimmed = val.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let compact = if key == "path" || key == "crate_dir" {
+            trimmed.rsplit_once('/').map_or(trimmed, |(_, tail)| tail)
+        } else {
+            trimmed
+        };
+        let mut out = String::new();
+        for ch in compact.chars().take(40) {
+            out.push(ch);
+        }
+        if compact.chars().count() > 40 {
+            out.push('…');
+        }
+        return Some(out);
+    }
+    None
+}
+
+fn extract_json_string_field<'a>(raw: &'a str, key: &str) -> Option<&'a str> {
+    let needle = format!("\"{key}\"");
+    let after_key = raw.find(&needle).map(|pos| &raw[pos + needle.len()..])?;
+    let after_colon = after_key.trim_start().strip_prefix(':')?.trim_start();
+    let rest = after_colon.strip_prefix('"')?;
+    let mut escaped = false;
+    for (idx, ch) in rest.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+            continue;
+        }
+        if ch == '"' {
+            return Some(&rest[..idx]);
+        }
+    }
+    None
 }

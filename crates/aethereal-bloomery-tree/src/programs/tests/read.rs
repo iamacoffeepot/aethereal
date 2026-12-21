@@ -108,7 +108,7 @@ fn line_ranges_empty_files_and_default_line_or_byte_caps_work_cleanly() {
     };
     assert_eq!(
         (first_page.total_lines, first_page.start_line, first_page.end_line, first_page.truncated),
-        (450, 1, 160, true)
+        (450, 1, 320, true)
     );
 
     let second_page = stock.run::<ReadFile>(&input(root, "big.txt", Some(321), None));
