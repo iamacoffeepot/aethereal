@@ -1,0 +1,786 @@
+//! Multi-agent view models, session stream switching, timeline restoration, and lifecycle actions for [`Desk`].
+
+use crate::Desk;
+use crate::desk_state::{ActiveAgent, AgentConnectionNotice, FollowedAgentSession, InlineAgentRename, OpenAgentStage};
+use crate::items::{
+    ActiveAgentCardItem, AgentStageTimelineItem, AgentSwitcherItem, SidebarAgentItem, StageLens, clamp_chip_label,
+};
+use crate::live::DeskQuery;
+use aethereal_actor::{Fault, Turn, path};
+use aethereal_bloomery_acp::{AcpSessions, AcpStreamEvents, SubscribeStream, UnsubscribeStream};
+use aethereal_bloomery_desk_ui::styles;
+use aethereal_bloomery_desk_ui::thread::{Moment, Thread};
+use aethereal_bloomery_desk_ui::tool_group::{Reported, ToolStatus};
+use aethereal_bloomery_llm::{SessionId, SessionQuery, SessionView};
+use aethereal_bloomery_reactor::{QueryView, Reactors, View as _};
+use aethereal_bloomery_stage::{
+    StageAgentAction, StageAgentPhase, StageAgentRole, StageAgentRoster, StageAgentScope, StageAgentSummary,
+    StageBusCommand, StageThoughtLevel,
+};
+use aethereal_bloomery_views::{AgentDetail, AgentId, AgentQuery, AgentTimelineItem, AgentView};
+use aethereal_data::{Str, text, to_bytes};
+use aethereal_render::text::Colour;
+
+/// Default maximum timeline entries requested when opening an agent conversation.
+const MAX_AGENT_TIMELINE_ITEMS: u32 = 120;
+
+impl Desk {
+    /// Whether the right chat dock header agent bar should be displayed.
+    #[must_use]
+    pub fn show_agent_bar(&self) -> bool {
+        !self.is_on_void()
+    }
+
+    /// Currently active background agent summary from `stage_hub.agents`, if not on Main.
+    #[must_use]
+    pub fn active_agent_summary(&self) -> Option<&StageAgentSummary> {
+        let id = self.active_agent.agent_id()?;
+        self.stage_hub.agents.iter().find(|agent| agent.id == id)
+    }
+
+    /// Agent summary currently popped out to `StageLens::Agent`, if any.
+    #[must_use]
+    pub fn stage_agent_summary(&self) -> Option<&StageAgentSummary> {
+        let id = self.open_agent_stage.agent_id()?;
+        self.stage_hub.agents.iter().find(|agent| agent.id == id)
+    }
+
+    /// Label shown on the `[● Main ▾]` agent switcher trigger.
+    #[must_use]
+    pub fn active_agent_title(&self) -> Str {
+        self.active_agent_summary()
+            .map_or_else(|| Str::from_static("Main"), |agent| clamp_chip_label(agent.title.as_str(), 22))
+    }
+
+    /// Status dot colour for the active agent in the right chat header.
+    #[must_use]
+    pub fn active_agent_dot_colour(&self) -> Colour {
+        if let Some(agent) = self.active_agent_summary() {
+            return self.agent_phase_colour(agent.phase);
+        }
+        if self.is_waiting() {
+            self.working_dot_colour()
+        } else {
+            styles::chrome(self.theme).ink_muted
+        }
+    }
+
+    /// Colour representing one [`StageAgentPhase`].
+    #[must_use]
+    pub fn agent_phase_colour(&self, phase: StageAgentPhase) -> Colour {
+        let palette = styles::chrome(self.theme);
+        match phase {
+            StageAgentPhase::Running => self.working_dot_colour(),
+            StageAgentPhase::Faulted => palette.stop_ink,
+            StageAgentPhase::Stopped | StageAgentPhase::Idle => palette.ink_muted,
+        }
+    }
+
+    /// Whether the active agent's branch is behind `engine/main`.
+    #[must_use]
+    pub fn show_active_agent_behind_chip(&self) -> bool {
+        self.active_agent_summary().is_some_and(|agent| agent.behind_main)
+    }
+
+    /// Open patch ID belonging to the active agent's branch, if any.
+    #[must_use]
+    pub fn active_agent_open_patch_id(&self) -> Option<u64> {
+        let agent = self.active_agent_summary()?;
+        self.stage_hub.patches.iter().find(|patch| patch.branch == agent.branch).map(|patch| patch.id)
+    }
+
+    /// Whether the active agent has an open Ready-to-Review patch chip (`→ Review #N`).
+    #[must_use]
+    pub fn show_active_agent_review_chip(&self) -> bool {
+        self.active_agent_open_patch_id().is_some()
+    }
+
+    /// Label for the active agent's open review patch chip.
+    #[must_use]
+    pub fn active_agent_review_chip_label(&self) -> Str {
+        self.active_agent_open_patch_id().map_or_else(Str::empty, |id| text!("→ Review #{id}"))
+    }
+
+    /// Whether the `⋯` agent overflow menu panel is currently open.
+    #[must_use]
+    pub fn show_agent_menu_panel(&self) -> bool {
+        self.agent_menu_open && self.show_active_agent_controls()
+    }
+
+    /// Whether the collapsible Agent History list in the left sidebar is open.
+    #[must_use]
+    pub fn show_agent_history_list(&self) -> bool {
+        self.agent_history_open && self.has_history_agents()
+    }
+
+    /// Whether the Pin (`📌`) and Pop (`⤢`) controls are enabled (shown for non-Main agents).
+    #[must_use]
+    pub fn show_active_agent_controls(&self) -> bool {
+        !self.active_agent.is_main()
+    }
+
+    /// Whether the active non-Main agent is currently pinned.
+    #[must_use]
+    pub fn active_agent_pinned(&self) -> bool {
+        self.active_agent_summary().is_some_and(|agent| agent.pinned)
+    }
+
+    /// Whether the inline rename editor is visible beneath the agent bar.
+    #[must_use]
+    pub const fn is_renaming_agent(&self) -> bool {
+        self.agent_rename.is_editing()
+    }
+
+    /// Current text inside the inline agent rename editor.
+    #[must_use]
+    pub fn agent_rename_draft(&self) -> String {
+        String::from(self.agent_rename.draft())
+    }
+
+    /// Label for the `Move to Project / General` menu item inside the `⋯` overflow menu.
+    #[must_use]
+    pub fn agent_rescope_menu_label(&self) -> Str {
+        let Some(agent) = self.active_agent_summary() else {
+            return Str::from_static("New Main Thread");
+        };
+        match &agent.scope {
+            StageAgentScope::General => self
+                .active_stage_id()
+                .map_or_else(|| Str::from_static("Move to Project"), |stage_id| text!("Move to {stage_id}")),
+            StageAgentScope::Project(_) => Str::from_static("Move to General"),
+        }
+    }
+
+    /// Whether the degraded connection banner is visible in the right chat dock.
+    #[must_use]
+    pub const fn show_agent_notice_banner(&self) -> bool {
+        self.agent_notice.is_visible()
+    }
+
+    /// Whether the degraded connection banner uses the severe warning tint.
+    #[must_use]
+    pub const fn agent_notice_severe(&self) -> bool {
+        self.agent_notice.is_severe()
+    }
+
+    /// Human-readable status text shown inside the degraded connection banner.
+    #[must_use]
+    pub fn agent_notice_text(&self) -> Str {
+        match &self.agent_notice {
+            AgentConnectionNotice::Healthy => Str::empty(),
+            AgentConnectionNotice::Hibernated => Str::from_static("Hibernated · Next message wakes session"),
+            AgentConnectionNotice::Detached { reason } => {
+                if reason.is_empty() {
+                    Str::from_static("Session detached · Transcript preserved")
+                } else {
+                    text!("Detached: {reason}")
+                }
+            }
+            AgentConnectionNotice::ProviderUnavailable { detail } => {
+                if detail.is_empty() {
+                    Str::from_static("Provider unavailable · Transcript preserved")
+                } else {
+                    text!("Provider unavailable: {detail}")
+                }
+            }
+            AgentConnectionNotice::AuthRequired { detail } => {
+                if detail.is_empty() {
+                    Str::from_static("Sign-in required · Transcript preserved")
+                } else {
+                    text!("Sign-in required: {detail}")
+                }
+            }
+        }
+    }
+
+    /// Label for the recovery action button in the degraded connection banner.
+    #[must_use]
+    pub fn agent_notice_action_label(&self) -> &'static str {
+        if self.agent_notice.is_detached() {
+            "Continue from Journal"
+        } else {
+            "Retry"
+        }
+    }
+
+    /// Whether the degraded connection banner should show a recovery action button.
+    #[must_use]
+    pub const fn show_agent_notice_action(&self) -> bool {
+        self.agent_notice.is_severe()
+    }
+
+    /// Items listed in the right chat `[● Main ▾]` agent switcher dropdown (non-Main Active + Recent agents).
+    #[must_use]
+    pub fn agent_switcher_items(&self) -> Vec<AgentSwitcherItem> {
+        self.stage_hub
+            .agents
+            .iter()
+            .filter(|agent| {
+                agent.role != StageAgentRole::Main
+                    && matches!(agent.roster, StageAgentRoster::Active | StageAgentRoster::Recent)
+            })
+            .map(|agent| {
+                let meta = match (&agent.scope, agent.open_patch_count) {
+                    (StageAgentScope::Project(proj), count) if count > 0 => text!("{proj} · {count} patch"),
+                    (StageAgentScope::Project(proj), _) => proj.clone(),
+                    (StageAgentScope::General, count) if count > 0 => text!("{count} patch"),
+                    (StageAgentScope::General, _) => {
+                        if agent.roster == StageAgentRoster::Recent {
+                            Str::from_static("recent")
+                        } else {
+                            Str::empty()
+                        }
+                    }
+                };
+                AgentSwitcherItem {
+                    id: agent.id,
+                    title: clamp_chip_label(agent.title.as_str(), 26),
+                    has_meta: !meta.is_empty(),
+                    meta,
+                    dot_colour: self.agent_phase_colour(agent.phase),
+                    active: self.active_agent.is_agent(agent.id),
+                    pinned: agent.pinned,
+                }
+            })
+            .collect()
+    }
+
+    /// Active agents scoped to a specific project `stage_id` for the left sidebar project tree.
+    #[must_use]
+    pub fn project_sidebar_agents(&self, stage_id: &str) -> Vec<SidebarAgentItem> {
+        self.stage_hub
+            .agents
+            .iter()
+            .filter(|agent| {
+                agent.role != StageAgentRole::Main
+                    && agent.roster == StageAgentRoster::Active
+                    && matches!(&agent.scope, StageAgentScope::Project(p) if p.as_str() == stage_id)
+            })
+            .map(|agent| self.sidebar_agent_item(agent))
+            .collect()
+    }
+
+    /// General-scope active agents listed in the left sidebar `AGENTS` section.
+    #[must_use]
+    pub fn general_sidebar_agents(&self) -> Vec<SidebarAgentItem> {
+        self.stage_hub
+            .agents
+            .iter()
+            .filter(|agent| {
+                agent.role != StageAgentRole::Main
+                    && agent.roster == StageAgentRoster::Active
+                    && agent.scope == StageAgentScope::General
+            })
+            .map(|agent| self.sidebar_agent_item(agent))
+            .collect()
+    }
+
+    /// Recent + Archived agents listed under the left sidebar `History` footer toggle.
+    #[must_use]
+    pub fn history_sidebar_agents(&self) -> Vec<SidebarAgentItem> {
+        self.stage_hub
+            .agents
+            .iter()
+            .filter(|agent| {
+                agent.role != StageAgentRole::Main
+                    && matches!(agent.roster, StageAgentRoster::Recent | StageAgentRoster::Archived)
+            })
+            .map(|agent| self.sidebar_agent_item(agent))
+            .collect()
+    }
+
+    #[must_use]
+    pub fn has_history_agents(&self) -> bool {
+        !self.history_sidebar_agents().is_empty()
+    }
+
+    #[must_use]
+    pub fn agent_history_toggle_label(&self) -> String {
+        format!("Agent History ({})", self.history_sidebar_agents().len())
+    }
+
+    fn sidebar_agent_item(&self, agent: &StageAgentSummary) -> SidebarAgentItem {
+        let meta = if agent.open_patch_count > 0 {
+            text!("P{}", agent.open_patch_count)
+        } else if agent.roster == StageAgentRoster::Archived {
+            Str::from_static("arch")
+        } else if agent.roster == StageAgentRoster::Recent {
+            Str::from_static("recent")
+        } else {
+            Str::empty()
+        };
+        SidebarAgentItem {
+            id: agent.id,
+            title: clamp_chip_label(agent.title.as_str(), 18),
+            has_meta: !meta.is_empty(),
+            meta,
+            dot_colour: self.agent_phase_colour(agent.phase),
+            active: self.active_agent.is_agent(agent.id),
+            archived: agent.roster == StageAgentRoster::Archived,
+        }
+    }
+
+    /// Compact clickable background agent cards shown inside Main's chat dock when agents are active.
+    #[must_use]
+    pub fn main_active_agent_cards(&self) -> Vec<ActiveAgentCardItem> {
+        if !self.active_agent.is_main() || self.is_on_void() {
+            return Vec::new();
+        }
+        self.stage_hub
+            .agents
+            .iter()
+            .filter(|agent| {
+                agent.role != StageAgentRole::Main
+                    && (agent.phase == StageAgentPhase::Running
+                        || (agent.roster == StageAgentRoster::Active && agent.open_patch_count > 0))
+            })
+            .take(4)
+            .map(|agent| {
+                let meta = agent
+                    .recent_steps
+                    .last()
+                    .filter(|s| !s.is_empty())
+                    .cloned()
+                    .unwrap_or_else(|| agent.detail.clone());
+                ActiveAgentCardItem {
+                    id: agent.id,
+                    title: clamp_chip_label(agent.title.as_str(), 24),
+                    meta: clamp_chip_label(meta.as_str(), 36),
+                    dot_colour: self.agent_phase_colour(agent.phase),
+                }
+            })
+            .collect()
+    }
+
+    #[must_use]
+    pub fn show_main_active_agent_cards(&self) -> bool {
+        !self.main_active_agent_cards().is_empty()
+    }
+
+    /// Whether the full-stage `StageLens::Agent` tab is present in the Stage Lens Strip.
+    #[must_use]
+    pub const fn has_open_agent_stage_tab(&self) -> bool {
+        self.open_agent_stage.is_open()
+    }
+
+    /// Whether `StageLens::Agent` is currently selected.
+    #[must_use]
+    pub fn is_agent_lens_active(&self) -> bool {
+        matches!(self.active_lens, StageLens::Agent { .. }) && self.open_agent_stage.is_open()
+    }
+
+    /// Whether the full-stage Agent overlay covers the stage well.
+    #[must_use]
+    pub fn show_agent_stage_surface(&self) -> bool {
+        self.is_agent_lens_active() && !self.is_on_void()
+    }
+
+    /// Tab label in the Stage Lens Strip for the popped-out `StageLens::Agent`.
+    #[must_use]
+    pub fn agent_stage_tab_label(&self) -> Str {
+        self.stage_agent_summary().map_or_else(
+            || Str::from_static("Agent"),
+            |agent| text!("Agent: {}", clamp_chip_label(agent.title.as_str(), 18)),
+        )
+    }
+
+    /// Title shown in the full-stage `StageLens::Agent` header.
+    #[must_use]
+    pub fn stage_agent_title(&self) -> Str {
+        self.stage_agent_summary().map_or_else(|| Str::from_static("Agent"), |agent| agent.title.clone())
+    }
+
+    /// Metadata subtitle (`branch · profile · phase`) shown in the full-stage `StageLens::Agent` header.
+    #[must_use]
+    pub fn stage_agent_meta(&self) -> Str {
+        self.stage_agent_summary().map_or_else(Str::empty, |agent| {
+            let phase = match agent.phase {
+                StageAgentPhase::Idle => "Idle",
+                StageAgentPhase::Running => "Running",
+                StageAgentPhase::Stopped => "Stopped",
+                StageAgentPhase::Faulted => "Faulted",
+            };
+            text!("{} · {} · {phase}", agent.branch, agent.profile)
+        })
+    }
+
+    /// Append-only timeline items rendered inside `StageLens::Agent`.
+    #[must_use]
+    pub fn stage_agent_timeline_items(&self) -> Vec<AgentStageTimelineItem> {
+        self.stage_agent_timeline.clone()
+    }
+
+    /// Switches the right chat dock to `target`, unsubscribing the prior ACP stream and loading the target's
+    /// durable transcript + live stream.
+    pub fn switch_active_agent(&mut self, target: ActiveAgent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.agent_switcher_open = false;
+        self.agent_menu_open = false;
+        self.agent_rename.cancel();
+        if self.active_agent == target {
+            return Ok(());
+        }
+
+        self.unsubscribe_followed_agent_stream(turn)?;
+        self.active_agent = target;
+        self.agent_notice = AgentConnectionNotice::Healthy;
+        self.thread = Thread::default();
+        self.state.settle();
+
+        match target {
+            ActiveAgent::Main => {
+                self.followed_agent_session = FollowedAgentSession::None;
+                self.resubscribe_main_session(turn)?;
+            }
+            ActiveAgent::Agent(agent_id) => {
+                if let Some(summary) = self.stage_hub.agents.iter().find(|agent| agent.id == agent_id).cloned() {
+                    if let Ok(session) = SessionId::parse(summary.session.as_str()) {
+                        self.subscribe_agent_stream(session, turn)?;
+                    }
+                    if summary.phase == StageAgentPhase::Running {
+                        self.state.dock_idle();
+                    }
+                }
+                self.query_agent_detail(agent_id, false, turn)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Pops `agent_id` out into the full-stage `StageLens::Agent` canvas and snaps the right chat dock back to Main.
+    pub fn pop_agent_to_stage(&mut self, agent_id: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.open_agent_stage = OpenAgentStage::Agent(agent_id);
+        self.stage_agent_timeline.clear();
+        self.set_active_lens(StageLens::Agent { agent_id }, turn)?;
+        if self.active_agent.is_agent(agent_id) {
+            self.switch_active_agent(ActiveAgent::Main, turn)?;
+        }
+        self.query_agent_detail(agent_id, true, turn)?;
+        self.sync_stage_rect(turn)
+    }
+
+    /// Closes the full-stage `StageLens::Agent` tab and returns to the active project stage lens.
+    pub fn close_agent_stage(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.open_agent_stage.close();
+        self.stage_agent_timeline.clear();
+        if matches!(self.active_lens, StageLens::Agent { .. }) {
+            self.set_active_lens(StageLens::Game, turn)?;
+        }
+        self.sync_stage_rect(turn)
+    }
+
+    /// Queries `AgentView::ById` for `agent_id` (either for the right dock or full-stage `StageLens::Agent`).
+    pub fn query_agent_detail(&self, agent_id: u64, for_stage: bool, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.is_sandbox() {
+            return Ok(());
+        }
+        let query = AgentQuery::ById { agent_id: AgentId(agent_id), max_timeline: MAX_AGENT_TIMELINE_ITEMS };
+        if let Ok(encoded) = to_bytes(&query) {
+            if let Ok(handle) = turn.put(encoded) {
+                turn.to(path::<Reactors>(())).ask(
+                    &QueryView { view: AgentView::NAME, query: handle },
+                    &DeskQuery::AgentDetail { agent_id, for_stage },
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Applies an [`AgentDetail`] answer from `AgentView` into either the right chat dock or `StageLens::Agent`.
+    pub fn apply_agent_detail(
+        &mut self,
+        agent_id: u64,
+        for_stage: bool,
+        detail: &AgentDetail,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if for_stage {
+            if self.open_agent_stage.agent_id() == Some(agent_id) {
+                self.stage_agent_timeline = build_stage_timeline_items(detail);
+            }
+            return Ok(());
+        }
+        if !self.active_agent.is_agent(agent_id) {
+            return Ok(());
+        }
+        if !self.is_sandbox() && !self.followed_agent_session.matches(&detail.summary.session) {
+            self.subscribe_agent_stream(detail.summary.session.clone(), turn)?;
+        }
+        let now_secs = turn.wall_time().secs();
+        restore_thread_from_timeline(&mut self.thread, &detail.timeline, now_secs, self.now_nanos);
+        if !self.thread.is_empty() {
+            self.chat_open = true;
+        }
+        if detail.summary.phase == aethereal_bloomery_views::AgentPhase::Running {
+            self.state.dock_idle();
+        } else {
+            self.state.settle();
+        }
+        if let Ok(encoded) = to_bytes(&SessionQuery::BySession(detail.summary.session.clone())) {
+            if let Ok(handle) = turn.put(encoded) {
+                turn.to(path::<Reactors>(())).ask(
+                    &QueryView { view: SessionView::NAME, query: handle },
+                    &DeskQuery::Session { session: detail.summary.session.clone() },
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn subscribe_agent_stream(&mut self, session: SessionId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.is_sandbox() {
+            return Ok(());
+        }
+        if self.followed_agent_session.matches(&session) {
+            return Ok(());
+        }
+        self.unsubscribe_followed_agent_stream(turn)?;
+        let listener = turn.me().protocol::<AcpStreamEvents>();
+        turn.to(path::<AcpSessions>(())).send(&SubscribeStream { session: session.clone(), listener })?;
+        self.followed_agent_session = FollowedAgentSession::Session(session);
+        Ok(())
+    }
+
+    fn unsubscribe_followed_agent_stream(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.is_sandbox() {
+            self.followed_agent_session = FollowedAgentSession::None;
+            return Ok(());
+        }
+        if let Some(prev) = self.followed_agent_session.take() {
+            let listener = turn.me().protocol::<AcpStreamEvents>();
+            turn.to(path::<AcpSessions>(())).send(&UnsubscribeStream { session: prev, listener })?;
+        }
+        Ok(())
+    }
+
+    /// Creates a new isolated agent scoped to the active project (or `General` on Void).
+    pub fn create_new_agent(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.agent_switcher_open = false;
+        self.agent_menu_open = false;
+        let scope =
+            self.active_stage_id().map_or(StageAgentScope::General, |id| StageAgentScope::Project(Str::copy_str(id)));
+        let action = StageAgentAction::Create {
+            title: Str::empty(),
+            scope,
+            profile: Str::from_static("agy"),
+            model: Str::empty(),
+            thought_level: StageThoughtLevel::ProviderDefault,
+            initial_prompt: None,
+        };
+        self.send_stage_command(&StageBusCommand::Agent(action), turn)
+    }
+
+    /// Toggles pin stickiness on the currently active non-Main agent.
+    pub fn toggle_active_agent_pin(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(agent_id) = self.active_agent.agent_id() else {
+            return Ok(());
+        };
+        let pinned = !self.active_agent_pinned();
+        self.send_stage_command(&StageBusCommand::Agent(StageAgentAction::SetPinned { agent_id, pinned }), turn)
+    }
+
+    /// Opens inline rename for the currently active non-Main agent.
+    pub fn begin_rename_active_agent(&mut self) {
+        self.agent_menu_open = false;
+        let Some(agent) = self.active_agent_summary() else {
+            return;
+        };
+        self.agent_rename = InlineAgentRename::Editing { agent_id: agent.id, draft: agent.title.clone() };
+    }
+
+    /// Commits the inline agent rename draft to `StageBus`.
+    pub fn commit_rename_agent(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let InlineAgentRename::Editing { agent_id, draft } = &self.agent_rename else {
+            return Ok(());
+        };
+        let trimmed = draft.as_str().trim();
+        let action = (!trimmed.is_empty())
+            .then(|| StageAgentAction::Rename { agent_id: *agent_id, title: Str::copy_str(trimmed) });
+        self.agent_rename.cancel();
+        if let Some(rename) = action {
+            self.send_stage_command(&StageBusCommand::Agent(rename), turn)?;
+        }
+        Ok(())
+    }
+
+    /// Toggles the active non-Main agent between `General` and the active project stage.
+    pub fn toggle_active_agent_scope(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.agent_menu_open = false;
+        let Some(agent) = self.active_agent_summary() else {
+            return Ok(());
+        };
+        let next_scope = match &agent.scope {
+            StageAgentScope::General => self
+                .active_stage_id()
+                .map_or(StageAgentScope::General, |id| StageAgentScope::Project(Str::copy_str(id))),
+            StageAgentScope::Project(_) => StageAgentScope::General,
+        };
+        let action = StageAgentAction::Rescope { agent_id: agent.id, scope: next_scope };
+        self.send_stage_command(&StageBusCommand::Agent(action), turn)
+    }
+
+    /// Archives the active non-Main agent and snaps the right dock back to Main.
+    pub fn archive_active_agent(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.agent_menu_open = false;
+        let Some(agent_id) = self.active_agent.agent_id() else {
+            return Ok(());
+        };
+        self.send_stage_command(
+            &StageBusCommand::Agent(StageAgentAction::SetRoster { agent_id, roster: StageAgentRoster::Archived }),
+            turn,
+        )?;
+        self.switch_active_agent(ActiveAgent::Main, turn)
+    }
+
+    /// Restores an archived/recent agent back to the Active bar and opens it in the right dock.
+    pub fn restore_and_open_agent(&mut self, agent_id: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.send_stage_command(
+            &StageBusCommand::Agent(StageAgentAction::SetRoster { agent_id, roster: StageAgentRoster::Active }),
+            turn,
+        )?;
+        self.switch_active_agent(ActiveAgent::Agent(agent_id), turn)
+    }
+
+    /// Recovers from a `Detached`, `ProviderUnavailable`, or `AuthRequired` notice on the active agent.
+    pub fn recover_active_agent(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let is_detached = self.agent_notice.is_detached();
+        self.agent_notice = AgentConnectionNotice::Healthy;
+        if let ActiveAgent::Agent(agent_id) = self.active_agent {
+            if is_detached {
+                let action = StageAgentAction::OpenGeneration {
+                    agent_id,
+                    reason: Str::from_static("Continued from durable journal"),
+                };
+                self.send_stage_command(&StageBusCommand::Agent(action), turn)?;
+            } else {
+                self.query_agent_detail(agent_id, false, turn)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Opens the active agent's open Ready-to-Review patch directly in `StageLens::Review`.
+    pub fn open_active_agent_review(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if let Some(patch_id) = self.active_agent_open_patch_id() {
+            self.open_patch_review(turn, patch_id)?;
+        }
+        Ok(())
+    }
+}
+
+fn build_stage_timeline_items(detail: &AgentDetail) -> Vec<AgentStageTimelineItem> {
+    detail
+        .timeline
+        .iter()
+        .enumerate()
+        .map(|(idx, item)| {
+            let id = u64::try_from(idx).unwrap_or(0);
+            match item {
+                AgentTimelineItem::UserTurn { generation, content, .. } => AgentStageTimelineItem {
+                    id,
+                    kind_label: text!("USER · gen {generation}"),
+                    body: content.clone(),
+                    is_divider: false,
+                    is_error: false,
+                },
+                AgentTimelineItem::ToolStep { tool_name, summary, is_error, .. } => AgentStageTimelineItem {
+                    id,
+                    kind_label: text!(
+                        "TOOL · {} {}",
+                        tool_name.as_str(),
+                        if *is_error {
+                            "✗"
+                        } else {
+                            "✓"
+                        }
+                    ),
+                    body: if summary.is_empty() {
+                        Str::from_static("Settled")
+                    } else {
+                        summary.clone()
+                    },
+                    is_divider: false,
+                    is_error: *is_error,
+                },
+                AgentTimelineItem::AssistantTurn { generation, text: reply, .. } => AgentStageTimelineItem {
+                    id,
+                    kind_label: text!("ASSISTANT · gen {generation}"),
+                    body: reply.clone(),
+                    is_divider: false,
+                    is_error: false,
+                },
+                AgentTimelineItem::CompactionDivider { through_seq, summary, .. } => AgentStageTimelineItem {
+                    id,
+                    kind_label: text!("COMPACTED THROUGH #{}", through_seq.value()),
+                    body: summary.clone(),
+                    is_divider: true,
+                    is_error: false,
+                },
+                AgentTimelineItem::GenerationHandoff { from_generation, to_generation, reason, .. } => {
+                    AgentStageTimelineItem {
+                        id,
+                        kind_label: text!("HANDOFF · gen {from_generation} → gen {to_generation}"),
+                        body: reason.clone(),
+                        is_divider: true,
+                        is_error: false,
+                    }
+                }
+                AgentTimelineItem::StatusNote { detail: note, .. } => AgentStageTimelineItem {
+                    id,
+                    kind_label: Str::from_static("STATUS"),
+                    body: note.clone(),
+                    is_divider: true,
+                    is_error: true,
+                },
+            }
+        })
+        .collect()
+}
+
+fn restore_thread_from_timeline(thread: &mut Thread, timeline: &[AgentTimelineItem], now_secs: u64, now_nanos: u64) {
+    *thread = Thread::default();
+    let moment = Moment { wall_seconds: now_secs, nanos: now_nanos };
+    for item in timeline {
+        match item {
+            AgentTimelineItem::UserTurn { content, attachment_count, .. } => {
+                let badge = if *attachment_count > 0 {
+                    text!("{attachment_count} attachment(s)")
+                } else {
+                    Str::empty()
+                };
+                let _ = thread.asked(content.clone(), badge, now_secs);
+            }
+            AgentTimelineItem::ToolStep { tool_use_id, tool_name, summary, is_error, .. } => {
+                let status = if *is_error {
+                    ToolStatus::Failed
+                } else {
+                    ToolStatus::Done
+                };
+                let reported = Reported {
+                    name: Some(Str::copy_str(tool_name.as_str())),
+                    title: if summary.is_empty() {
+                        None
+                    } else {
+                        Some(summary.clone())
+                    },
+                    input: None,
+                };
+                thread.tool_began(tool_use_id.clone(), &reported, status, moment);
+            }
+            AgentTimelineItem::AssistantTurn { text: reply, .. } => {
+                thread.end_turn(reply.clone(), moment);
+            }
+            AgentTimelineItem::CompactionDivider { through_seq, summary, .. } => {
+                thread.notice(text!("*Compacted through #{}:* {summary}", through_seq.value()), now_secs);
+            }
+            AgentTimelineItem::GenerationHandoff { from_generation, to_generation, reason, .. } => {
+                thread.notice(
+                    text!("*Session handoff (gen {from_generation} → gen {to_generation}):* {reason}"),
+                    now_secs,
+                );
+            }
+            AgentTimelineItem::StatusNote { detail, .. } => {
+                thread.notice(detail.clone(), now_secs);
+            }
+        }
+    }
+}

@@ -1,6 +1,7 @@
 //! Declarative UI event handlers bound by `#[aethereal_ui::events]` for [`Desk`].
 
 use crate::Desk;
+use crate::desk_state::{ActiveAgent, OpenAgentStage};
 use crate::desk_state::{OpenReview, PenPreview};
 use crate::items::{
     CHIP_PAYLOAD_MASK, DrawerTab, EffortLevel, PIN_CHIP_TAG, QueueFilter, QueuedMessage, REC_CHIP_TAG, RailSide,
@@ -12,7 +13,7 @@ use aethereal_bloomery_desk_ui::canvas::ToolMode;
 use aethereal_bloomery_desk_ui::review;
 use aethereal_bloomery_desk_ui::state::{Submission, Visibility};
 use aethereal_bloomery_desk_ui::styles::WorkbenchTheme;
-use aethereal_bloomery_stage::{AttentionVerdict, StageBusCommand, SteeringCadence};
+use aethereal_bloomery_stage::{AttentionVerdict, StageAgentAction, StageBusCommand, SteeringCadence};
 use aethereal_bloomery_views::{DeskRequested, Stroke};
 use aethereal_data::{Str, text};
 use aethereal_math::Vec2;
@@ -175,6 +176,119 @@ impl Desk {
             self.pen_preview.clear();
             let _ = self.ui.clear_focus();
         }
+    }
+
+    pub fn toggle_agent_switcher(&mut self) {
+        self.agent_switcher_open = !self.agent_switcher_open;
+        if self.agent_switcher_open {
+            self.agent_menu_open = false;
+            self.prefs_menu_open = false;
+            self.effort_menu_open = false;
+        }
+    }
+
+    pub fn toggle_agent_menu(&mut self) {
+        self.agent_menu_open = !self.agent_menu_open;
+        if self.agent_menu_open {
+            self.agent_switcher_open = false;
+            self.prefs_menu_open = false;
+            self.effort_menu_open = false;
+        }
+    }
+
+    pub fn toggle_agent_history_section(&mut self) {
+        self.agent_history_open = !self.agent_history_open;
+    }
+
+    pub fn select_main_agent(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.switch_active_agent(ActiveAgent::Main, turn)
+    }
+
+    pub fn select_agent(&mut self, turn: &mut Turn<'_, Self>, agent_id: u64) -> Result<(), Fault> {
+        self.switch_active_agent(ActiveAgent::Agent(agent_id), turn)
+    }
+
+    pub fn pop_active_agent_to_stage(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if let ActiveAgent::Agent(agent_id) = self.active_agent {
+            self.pop_agent_to_stage(agent_id, turn)?;
+        }
+        Ok(())
+    }
+
+    pub fn pop_agent_card_to_stage(&mut self, turn: &mut Turn<'_, Self>, agent_id: u64) -> Result<(), Fault> {
+        self.pop_agent_to_stage(agent_id, turn)
+    }
+
+    pub fn select_agent_lens(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if let OpenAgentStage::Agent(agent_id) = self.open_agent_stage {
+            self.set_active_lens(StageLens::Agent { agent_id }, turn)?;
+            self.sync_stage_rect(turn)?;
+        }
+        Ok(())
+    }
+
+    pub fn close_agent_stage_tab(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.close_agent_stage(turn)
+    }
+
+    pub fn open_stage_agent_in_dock(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if let OpenAgentStage::Agent(agent_id) = self.open_agent_stage {
+            self.close_agent_stage(turn)?;
+            self.switch_active_agent(ActiveAgent::Agent(agent_id), turn)?;
+        }
+        Ok(())
+    }
+
+    pub fn new_agent_clicked(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.create_new_agent(turn)
+    }
+
+    pub fn toggle_agent_pin(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.toggle_active_agent_pin(turn)
+    }
+
+    pub fn start_rename_agent(&mut self) {
+        self.begin_rename_active_agent();
+    }
+
+    #[allow(clippy::needless_pass_by_value, reason = "aethereal_ui::events passes owned String payload")]
+    pub fn typed_agent_rename(&mut self, value: String) {
+        self.agent_rename.set_draft(Str::from_owned(value));
+    }
+
+    pub fn submit_agent_rename(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.commit_rename_agent(turn)
+    }
+
+    pub fn cancel_agent_rename(&mut self) {
+        self.agent_rename.cancel();
+    }
+
+    pub fn toggle_agent_scope(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.toggle_active_agent_scope(turn)
+    }
+
+    pub fn archive_agent_clicked(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.archive_active_agent(turn)
+    }
+
+    pub fn restore_agent_clicked(&mut self, turn: &mut Turn<'_, Self>, agent_id: u64) -> Result<(), Fault> {
+        self.restore_and_open_agent(agent_id, turn)
+    }
+
+    pub fn recover_agent_clicked(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.recover_active_agent(turn)
+    }
+
+    pub fn open_agent_review_clicked(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.open_active_agent_review(turn)
+    }
+
+    pub fn open_worker_chat(&mut self, turn: &mut Turn<'_, Self>, worker_id: u64) -> Result<(), Fault> {
+        if self.stage_hub.agents.iter().any(|agent| agent.id == worker_id) {
+            self.switch_active_agent(ActiveAgent::Agent(worker_id), turn)?;
+        }
+        Ok(())
     }
 
     pub fn dismiss_popovers(&mut self) {
@@ -666,6 +780,17 @@ impl Desk {
             self.wall_now_secs = now_secs;
             self.draft_doc = Document::default();
             let user_id = self.thread.asked(sent_text.clone(), attachments.clone(), now_secs);
+            if let ActiveAgent::Agent(agent_id) = self.active_agent {
+                self.chat_open = true;
+                self.sent_attachments = attachments;
+                self.tool = ToolMode::None;
+                self.pen_preview.clear();
+                self.clear_submitted_markup();
+                let action = StageAgentAction::Prompt { agent_id, content: sent_text };
+                self.send_stage_command(&StageBusCommand::Agent(action), turn)?;
+                turn.subscribe::<Tick>();
+                return Ok(());
+            }
             let session = match self.request_session(turn)? {
                 Ok(session) => session,
                 Err(refused) => {

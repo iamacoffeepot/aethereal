@@ -24,7 +24,7 @@ impl Desk {
 
     #[must_use]
     pub fn has_stage_well_overlay(&self) -> bool {
-        self.show_review_diff_surface()
+        self.show_review_diff_surface() || self.show_agent_stage_surface()
     }
 
     #[must_use]
@@ -291,6 +291,11 @@ impl Desk {
                     }
                 }
                 let dot_colour = self.project_dot_colour(active, has_activity);
+                let agents = if expanded {
+                    self.project_sidebar_agents(id.as_str())
+                } else {
+                    Vec::new()
+                };
                 ProjectSidebarItem {
                     index: stage_index,
                     id,
@@ -301,6 +306,7 @@ impl Desk {
                     meta,
                     has_meta,
                     subtabs,
+                    agents,
                 }
             })
             .collect()

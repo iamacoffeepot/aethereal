@@ -1,0 +1,394 @@
+//! Restrained Studio v5 styles for Bloomery's multi-agent header bar, switcher popover, inline rename,
+//! degraded-connection banner, sidebar agent tree, Main-chat active-agent cards, and full-stage `StageLens::Agent`.
+
+use super::theme::{STAGE_LENS_STRIP_HEIGHT_PIXELS, TITLEBAR_HEIGHT_PIXELS, WorkbenchTheme, chrome};
+use aethereal_lattice::styles::{gap, pad};
+use aethereal_render::text::{Colour, Font};
+use aethereal_ui::prelude::*;
+
+/// Compact top header bar inside the right chat dock holding `[● Main ▾]`, chips, and quiet actions.
+#[must_use]
+pub fn agent_bar(theme: WorkbenchTheme) -> Style {
+    let palette = chrome(theme);
+    Style {
+        width: Length::Share(1.0),
+        height: Length::Pixels(34.0),
+        padding: pad(10.0, 10.0, 4.0, 4.0),
+        gap: gap(4.0, 4.0),
+        align_items: Alignment::Center,
+        background: palette.header_bg,
+        ..Style::default()
+    }
+}
+
+/// Borderless switcher trigger (`[● Main ▾]`) that fills cleanly on hover.
+#[must_use]
+pub fn agent_switcher_btn(theme: WorkbenchTheme, open: bool) -> Style {
+    let palette = chrome(theme);
+    Style {
+        height: Length::Pixels(24.0),
+        padding: pad(8.0, 8.0, 0.0, 0.0),
+        gap: gap(0.0, 6.0),
+        align_items: Alignment::Center,
+        radius: 5.0,
+        background: if open {
+            palette.btn_bg
+        } else {
+            Colour::CLEAR
+        },
+        ..Style::default()
+    }
+}
+
+/// Active agent title inside the switcher trigger.
+#[must_use]
+pub fn agent_switcher_title(theme: WorkbenchTheme) -> Style {
+    Style { font: Font::Sans, font_size: 12.0, colour: chrome(theme).ink_primary, ..Style::default() }
+}
+
+/// Quiet icon/text control inside the agent bar (`📌`, `⤢`, `+`, `⋯`).
+#[must_use]
+pub fn agent_bar_icon_btn(theme: WorkbenchTheme, active: bool) -> Style {
+    let palette = chrome(theme);
+    Style {
+        width: Length::Pixels(24.0),
+        height: Length::Pixels(24.0),
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        radius: 5.0,
+        background: if active {
+            palette.btn_bg
+        } else {
+            Colour::CLEAR
+        },
+        ..Style::default()
+    }
+}
+
+/// Label for text-glyph controls (`+`, `⋯`, `⤢`, `📌`) inside the agent bar.
+#[must_use]
+pub fn agent_bar_icon_text(theme: WorkbenchTheme, active: bool) -> Style {
+    let palette = chrome(theme);
+    Style {
+        font: Font::Sans,
+        font_size: 12.0,
+        colour: if active {
+            palette.accent_ink
+        } else {
+            palette.ink_secondary
+        },
+        ..Style::default()
+    }
+}
+
+/// Compact muted status chip inside the agent bar (`Behind main`, `→ Review #N`).
+#[must_use]
+pub fn agent_meta_chip(theme: WorkbenchTheme, actionable: bool) -> Style {
+    let palette = chrome(theme);
+    Style {
+        height: Length::Pixels(20.0),
+        padding: pad(6.0, 6.0, 0.0, 0.0),
+        align_items: Alignment::Center,
+        radius: 4.0,
+        background: if actionable {
+            palette.accent_bg
+        } else {
+            palette.btn_bg
+        },
+        ..Style::default()
+    }
+}
+
+/// Text inside a compact agent bar chip.
+#[must_use]
+pub fn agent_meta_chip_text(theme: WorkbenchTheme, actionable: bool) -> Style {
+    let palette = chrome(theme);
+    Style {
+        font: Font::Sans,
+        font_size: 10.0,
+        colour: if actionable {
+            palette.accent_ink
+        } else {
+            palette.ink_muted
+        },
+        ..Style::default()
+    }
+}
+
+/// Inline dropdown panel below the agent bar (used for switcher list and `⋯` overflow menu).
+#[must_use]
+pub fn agent_dropdown_panel(theme: WorkbenchTheme) -> Style {
+    let palette = chrome(theme);
+    Style {
+        width: Length::Share(1.0),
+        padding: pad(8.0, 8.0, 6.0, 6.0),
+        gap: gap(2.0, 0.0),
+        background: palette.card_bg,
+        ..Style::default()
+    }
+}
+
+/// Clickable row inside the agent switcher dropdown or `⋯` overflow menu.
+#[must_use]
+pub fn agent_dropdown_row(theme: WorkbenchTheme, active: bool) -> Style {
+    let palette = chrome(theme);
+    Style {
+        width: Length::Share(1.0),
+        height: Length::Pixels(28.0),
+        padding: pad(8.0, 8.0, 0.0, 0.0),
+        gap: gap(0.0, 6.0),
+        align_items: Alignment::Center,
+        radius: 5.0,
+        background: if active {
+            palette.btn_bg
+        } else {
+            Colour::CLEAR
+        },
+        ..Style::default()
+    }
+}
+
+/// Primary label inside a dropdown row.
+#[must_use]
+pub fn agent_dropdown_label(theme: WorkbenchTheme, active: bool) -> Style {
+    let palette = chrome(theme);
+    Style {
+        font: Font::Sans,
+        font_size: 12.0,
+        colour: if active {
+            palette.ink_primary
+        } else {
+            palette.ink_secondary
+        },
+        ..Style::default()
+    }
+}
+
+/// Quiet secondary metadata (scope, patch count, bucket) inside a dropdown row.
+#[must_use]
+pub fn agent_dropdown_meta(theme: WorkbenchTheme) -> Style {
+    Style { font: Font::Mono, font_size: 10.0, colour: chrome(theme).ink_muted, ..Style::default() }
+}
+
+/// Inline rename strip shown beneath the agent bar while editing an agent's title.
+#[must_use]
+pub fn agent_rename_bar(theme: WorkbenchTheme) -> Style {
+    let palette = chrome(theme);
+    Style {
+        width: Length::Share(1.0),
+        padding: pad(10.0, 10.0, 6.0, 6.0),
+        gap: gap(0.0, 6.0),
+        align_items: Alignment::Center,
+        background: palette.card_bg,
+        ..Style::default()
+    }
+}
+
+/// Text input for inline agent rename.
+#[must_use]
+pub fn agent_rename_input(theme: WorkbenchTheme) -> Style {
+    let palette = chrome(theme);
+    Style {
+        grow: 1.0,
+        height: Length::Pixels(24.0),
+        padding: pad(8.0, 8.0, 3.0, 3.0),
+        radius: 4.0,
+        font: Font::Sans,
+        font_size: 12.0,
+        colour: palette.ink_primary,
+        background: palette.input_bg,
+        border: Border { width: 1.0, colour: palette.input_border },
+        ..Style::default()
+    }
+}
+
+/// Quiet non-blocking banner shown at the top of chat when an agent is Hibernated, Detached, Unavailable, or `AuthRequired`.
+#[must_use]
+pub fn agent_notice_banner(theme: WorkbenchTheme, severe: bool) -> Style {
+    let palette = chrome(theme);
+    Style {
+        width: Length::Share(1.0),
+        padding: pad(10.0, 10.0, 6.0, 6.0),
+        gap: gap(0.0, 8.0),
+        align_items: Alignment::Center,
+        background: if severe {
+            palette.stop_bg
+        } else {
+            palette.tool_group_bg
+        },
+        ..Style::default()
+    }
+}
+
+/// Copy inside the degraded connection banner.
+#[must_use]
+pub fn agent_notice_text(theme: WorkbenchTheme, severe: bool) -> Style {
+    let palette = chrome(theme);
+    Style {
+        grow: 1.0,
+        font: Font::Sans,
+        font_size: 11.0,
+        colour: if severe {
+            palette.stop_ink
+        } else {
+            palette.ink_secondary
+        },
+        ..Style::default()
+    }
+}
+
+/// Compact recovery action button inside the degraded connection banner (`Continue from Journal` / `Retry`).
+#[must_use]
+pub fn agent_notice_action_btn(theme: WorkbenchTheme) -> Style {
+    let palette = chrome(theme);
+    Style {
+        height: Length::Pixels(22.0),
+        padding: pad(8.0, 8.0, 0.0, 0.0),
+        align_items: Alignment::Center,
+        radius: 4.0,
+        background: palette.btn_bg,
+        ..Style::default()
+    }
+}
+
+/// Compact strip above the Main composer showing live clickable background agent cards.
+#[must_use]
+pub fn active_agents_strip(theme: WorkbenchTheme) -> Style {
+    let palette = chrome(theme);
+    Style {
+        width: Length::Share(1.0),
+        padding: pad(10.0, 10.0, 6.0, 6.0),
+        gap: gap(4.0, 0.0),
+        background: palette.sidebar_bg,
+        ..Style::default()
+    }
+}
+
+/// Single clickable background agent card inside Main's chat dock.
+#[must_use]
+pub fn active_agent_card(theme: WorkbenchTheme) -> Style {
+    let palette = chrome(theme);
+    Style {
+        width: Length::Share(1.0),
+        padding: pad(8.0, 8.0, 6.0, 6.0),
+        gap: gap(2.0, 6.0),
+        align_items: Alignment::Center,
+        radius: 6.0,
+        background: palette.card_bg,
+        border: Border { width: 1.0, colour: palette.card_border },
+        ..Style::default()
+    }
+}
+
+/// Title of a compact clickable agent card in Main.
+#[must_use]
+pub fn active_agent_card_title(theme: WorkbenchTheme) -> Style {
+    Style { font: Font::Sans, font_size: 11.5, colour: chrome(theme).ink_primary, ..Style::default() }
+}
+
+/// Live step / status subtitle inside a compact clickable agent card in Main.
+#[must_use]
+pub fn active_agent_card_meta(theme: WorkbenchTheme) -> Style {
+    Style { font: Font::Mono, font_size: 10.0, colour: chrome(theme).ink_muted, ..Style::default() }
+}
+
+/// Quiet uppercase section label inside the left sidebar (`AGENTS`, `RECENT`).
+#[must_use]
+pub fn sidebar_section_label(theme: WorkbenchTheme) -> Style {
+    Style {
+        padding: pad(10.0, 10.0, 8.0, 8.0),
+        font: Font::Sans,
+        font_size: 10.0,
+        colour: chrome(theme).ink_muted,
+        ..Style::default()
+    }
+}
+
+/// Full-stage `StageLens::Agent` container overlaid cleanly on the stage well.
+#[must_use]
+pub fn agent_stage_shell(theme: WorkbenchTheme, left: f32, width: f32, height: f32) -> Style {
+    let palette = chrome(theme);
+    Style {
+        margin: Edges {
+            left: Length::Pixels(left),
+            top: Length::Pixels(TITLEBAR_HEIGHT_PIXELS + STAGE_LENS_STRIP_HEIGHT_PIXELS),
+            right: Length::Pixels(0.0),
+            bottom: Length::Pixels(0.0),
+        },
+        width: Length::Pixels(width),
+        height: Length::Pixels(height),
+        background: palette.sidebar_bg,
+        ..Style::default()
+    }
+}
+
+/// Header strip inside the full-stage `StageLens::Agent` canvas.
+#[must_use]
+pub fn agent_stage_header(theme: WorkbenchTheme) -> Style {
+    let palette = chrome(theme);
+    Style {
+        width: Length::Share(1.0),
+        padding: pad(16.0, 16.0, 10.0, 10.0),
+        gap: gap(0.0, 10.0),
+        align_items: Alignment::Center,
+        background: palette.header_bg,
+        ..Style::default()
+    }
+}
+
+/// Scrollable full-width append-only transcript container for `StageLens::Agent`.
+#[must_use]
+pub fn agent_stage_scroll() -> Style {
+    Style {
+        width: Length::Share(1.0),
+        grow: 1.0,
+        padding: pad(18.0, 18.0, 12.0, 12.0),
+        gap: gap(8.0, 0.0),
+        ..Style::default()
+    }
+}
+
+/// One timeline entry card inside the full-stage `StageLens::Agent` view.
+#[must_use]
+pub fn agent_timeline_card(theme: WorkbenchTheme, is_divider: bool) -> Style {
+    let palette = chrome(theme);
+    Style {
+        width: Length::Share(1.0),
+        padding: if is_divider {
+            pad(10.0, 10.0, 5.0, 5.0)
+        } else {
+            pad(12.0, 12.0, 8.0, 8.0)
+        },
+        gap: gap(3.0, 0.0),
+        radius: 6.0,
+        background: if is_divider {
+            palette.tool_group_bg
+        } else {
+            palette.card_bg
+        },
+        border: Border { width: 1.0, colour: palette.card_border },
+        ..Style::default()
+    }
+}
+
+/// Role/kind badge text inside a `StageLens::Agent` timeline entry.
+#[must_use]
+pub fn agent_timeline_kind(theme: WorkbenchTheme, is_error: bool) -> Style {
+    let palette = chrome(theme);
+    Style {
+        font: Font::Mono,
+        font_size: 10.0,
+        colour: if is_error {
+            palette.stop_ink
+        } else {
+            palette.ink_muted
+        },
+        ..Style::default()
+    }
+}
+
+/// Body text inside a `StageLens::Agent` timeline entry.
+#[must_use]
+pub fn agent_timeline_body(theme: WorkbenchTheme) -> Style {
+    Style { font: Font::Sans, font_size: 12.5, colour: chrome(theme).ink_primary, ..Style::default() }
+}

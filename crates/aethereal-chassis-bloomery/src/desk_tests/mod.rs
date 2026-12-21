@@ -2262,3 +2262,129 @@ fn sabi_review_bar_override_alerts_verdicts_and_cadence_toggle() -> Result<(), U
 
     Ok(())
 }
+
+fn sample_stage_agents() -> Vec<aethereal_bloomery_stage::StageAgentSummary> {
+    use aethereal_bloomery_stage::{
+        StageAgentPhase, StageAgentRole, StageAgentRoster, StageAgentScope, StageAgentSummary, StageThoughtLevel,
+    };
+
+    vec![
+        StageAgentSummary {
+            id: 1,
+            role: StageAgentRole::Agent,
+            scope: StageAgentScope::Project(Str::from_static("pong")),
+            title: Str::from_static("Polish Pong HUD"),
+            session: Str::from_static("agent-1-g1"),
+            generation: 1,
+            branch: Str::from_static("branch/desk-agent-1"),
+            phase: StageAgentPhase::Running,
+            roster: StageAgentRoster::Active,
+            pinned: true,
+            sticky: true,
+            behind_main: true,
+            open_patch_count: 0,
+            profile: Str::from_static("agy"),
+            model: Str::empty(),
+            thought_level: StageThoughtLevel::High,
+            detail: Str::from_static("Running edit_file"),
+            recent_steps: vec![Str::from_static("✓ edit_file")],
+            stream_preview: Str::from_static("Updating paddle score layout"),
+            elapsed_seconds: 14,
+        },
+        StageAgentSummary {
+            id: 2,
+            role: StageAgentRole::Agent,
+            scope: StageAgentScope::General,
+            title: Str::from_static("Review Markdown"),
+            session: Str::from_static("agent-2-g1"),
+            generation: 1,
+            branch: Str::from_static("branch/desk-agent-2"),
+            phase: StageAgentPhase::Idle,
+            roster: StageAgentRoster::Archived,
+            pinned: false,
+            sticky: false,
+            behind_main: false,
+            open_patch_count: 0,
+            profile: Str::from_static("agy"),
+            model: Str::empty(),
+            thought_level: StageThoughtLevel::ProviderDefault,
+            detail: Str::from_static("Completed turn"),
+            recent_steps: Vec::new(),
+            stream_preview: Str::empty(),
+            elapsed_seconds: 0,
+        },
+    ]
+}
+
+#[test]
+fn multi_agent_switcher_stage_lens_and_degraded_banners_work_end_to_end() -> Result<(), Unheard> {
+    use aethereal_bloomery_acp::{AcpStreamEvent, StreamEvent};
+    use aethereal_bloomery_desk::{ActiveAgent, AgentConnectionNotice, OpenAgentStage, StageLens};
+    use aethereal_bloomery_llm::{ExternalSessionId, SessionId};
+    use aethereal_bloomery_stage::{StageBus, StageQueueSync, SteeringCadence};
+    use aethereal_ui::ItemKey;
+
+    let mut harness = program()?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+    let bus = harness.root::<StageBus>();
+
+    harness.tell(
+        bus,
+        &StageQueueSync {
+            agents: sample_stage_agents(),
+            workers: Vec::new(),
+            patches: Vec::new(),
+            steering_cadence: SteeringCadence::PerCompile,
+        },
+    )?;
+    run(&mut harness, 3);
+
+    let state = harness.state(desk)?;
+    assert_eq!(state.active_agent(), ActiveAgent::Main);
+    assert!(state.show_agent_bar());
+    assert_eq!(state.agent_switcher_items().len(), 1, "only active/recent non-Main agents appear in switcher");
+    assert_eq!(state.project_sidebar_agents("pong").len(), 1);
+    assert_eq!(state.history_sidebar_agents().len(), 1);
+    assert!(state.show_main_active_agent_cards());
+
+    click(&mut harness, &DeskNode::AgentSwitcherBtn.path())?;
+    assert!(harness.state(desk)?.agent_switcher_open);
+    let first_agent_row = DeskNode::AgentSwitcherList.path().child(Segment::Item(ItemKey::new(1)));
+    click(&mut harness, &first_agent_row)?;
+
+    let switched = harness.state(desk)?;
+    assert_eq!(switched.active_agent(), ActiveAgent::Agent(1));
+    assert!(switched.show_active_agent_behind_chip());
+    assert!(switched.active_agent_pinned());
+
+    let agent_session = SessionId::parse("agent-1-g1").map_err(|why| Unheard::Program(format!("{why:?}")))?;
+    let ext_id = ExternalSessionId::parse("ext-1").map_err(|why| Unheard::Program(format!("{why:?}")))?;
+    harness.tell(
+        desk,
+        &AcpStreamEvent {
+            session: agent_session,
+            event: StreamEvent::SessionDetached {
+                external_session_id: ext_id,
+                detail: Str::from_static("provider forgot session"),
+            },
+        },
+    )?;
+    run(&mut harness, 2);
+    let detached = harness.state(desk)?;
+    assert!(matches!(detached.agent_notice(), AgentConnectionNotice::Detached { .. }));
+    assert_eq!(detached.agent_notice_action_label(), "Continue from Journal");
+
+    click(&mut harness, &DeskNode::AgentPopBtn.path())?;
+    let popped = harness.state(desk)?;
+    assert_eq!(popped.active_agent(), ActiveAgent::Main);
+    assert_eq!(popped.open_agent_stage(), OpenAgentStage::Agent(1));
+    assert_eq!(popped.active_lens(), StageLens::Agent { agent_id: 1 });
+    assert!(popped.show_agent_stage_surface());
+
+    click(&mut harness, &DeskNode::LensAgentCloseBtn.path())?;
+    let closed = harness.state(desk)?;
+    assert_eq!(closed.open_agent_stage(), OpenAgentStage::None);
+    assert_eq!(closed.active_lens(), StageLens::Game);
+    Ok(())
+}

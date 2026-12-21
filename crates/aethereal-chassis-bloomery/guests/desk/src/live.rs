@@ -6,12 +6,12 @@
 //! When `Desk` runs inside a standalone UI test bench without `Journal`, `Reactors`, or `AcpSessions` mounted, every
 //! unanswered ask degrades gracefully without faulting so pure UI tests keep working unchanged.
 
-use super::desk_state::{OpenFile, StageRectSync};
+use super::desk_state::{AgentConnectionNotice, OpenFile, StageRectSync};
 use super::{Desk, FileEntry, Moment, Reported, ToolStatus};
 use aethereal_acp::protocol::{AuthMethod, SessionUpdate};
 use aethereal_actor::{Answered, Beginning, Bytes, Fault, Level, Turn, path};
 use aethereal_bloomery_acp::{
-    AcpSessions, AcpStreamEvent, AcpStreamEvents, SetThoughtLevel, StreamEvent, SubscribeStream,
+    AcpSessions, AcpStreamEvent, AcpStreamEvents, SetThoughtLevel, StreamEvent, SubscribeStream, UnsubscribeStream,
 };
 use aethereal_bloomery_journal::{
     Append, Appended, ArtifactRead, Batch, Blob, Cause, GetHead, HeadIs, Journal, Listen, ReadArtifact, Ref, Seq,
@@ -25,8 +25,8 @@ use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewQueried};
 use aethereal_bloomery_stage::{StageBus, StageBusCommand, StageRect, SubscribeObserver};
 use aethereal_bloomery_tree::{Node, Tree};
 use aethereal_bloomery_views::{
-    BranchQuery, BranchSnapshot, BranchView, DEPLOYED_SOURCE, DeskId, DeskLife, DeskRequested, DeskSession,
-    DeskSessions, GenesisQuery, GenesisSnapshot, GenesisView, MAIN_SOURCE, format_attachment_badge,
+    AgentAnswer, BranchQuery, BranchSnapshot, BranchView, DEPLOYED_SOURCE, DeskId, DeskLife, DeskRequested,
+    DeskSession, DeskSessions, GenesisQuery, GenesisSnapshot, GenesisView, MAIN_SOURCE, format_attachment_badge,
 };
 use aethereal_data::{Budget, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_render::{CAPTURE_WAIT_NANOS, Capture};
@@ -85,6 +85,8 @@ pub enum DeskQuery {
     Session { session: SessionId },
     /// Querying [`BranchView`] to populate the generalized Drawer File Viewer.
     Branches,
+    /// Querying `AgentView` for one agent's append-only timeline (dock or full-stage `StageLens::Agent`).
+    AgentDetail { agent_id: u64, for_stage: bool },
 }
 
 /// Context kept while asking `Journal` to read a Merkle tree directory or file blob for the Drawer File Viewer.
@@ -572,11 +574,26 @@ impl Desk {
             return Ok(());
         }
         let listener = turn.me().protocol::<AcpStreamEvents>();
+        if let SessionLink::Following { id: prev, .. } = &self.link.session {
+            turn.to(path::<AcpSessions>(())).send(&UnsubscribeStream { session: prev.clone(), listener })?;
+        }
         turn.to(path::<AcpSessions>(())).send(&SubscribeStream { session: id.clone(), listener })?;
         self.link.session = SessionLink::Following { sessions, id };
         self.link.settled_turns = 0;
 
         Ok(())
+    }
+
+    /// Re-subscribes to Main's desk session and refreshes its transcript when switching back from another agent.
+    pub fn resubscribe_main_session(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.is_sandbox() {
+            return Ok(());
+        }
+        if let SessionLink::Following { id, .. } = &self.link.session {
+            let listener = turn.me().protocol::<AcpStreamEvents>();
+            turn.to(path::<AcpSessions>(())).send(&SubscribeStream { session: id.clone(), listener })?;
+        }
+        self.query_genesis(turn)
     }
 
     /// Handles `Journal`'s `Advanced` notification by refreshing [`GenesisView`], coalescing bursts while one query
@@ -637,10 +654,20 @@ impl Desk {
                 let Ok(answer) = from_bytes::<SessionAnswer>(bytes, &mut Budget::new(1 << 22)) else {
                     return Ok(());
                 };
-                if self.link.session.follows(&session) {
+                let matches_main = self.active_agent.is_main() && self.link.session.follows(&session);
+                let matches_agent = !self.active_agent.is_main() && self.followed_agent_session.matches(&session);
+                if matches_main || matches_agent {
                     if let SessionAnswer::Session(state) = answer {
                         self.apply_session_state(&state, turn)?;
                     }
+                }
+            }
+            DeskQuery::AgentDetail { agent_id, for_stage } => {
+                let Ok(answer) = from_bytes::<AgentAnswer>(bytes, &mut Budget::new(1 << 22)) else {
+                    return Ok(());
+                };
+                if let AgentAnswer::Detail(Some(detail)) = answer {
+                    self.apply_agent_detail(agent_id, for_stage, &detail, turn)?;
                 }
             }
             DeskQuery::Branches => {
@@ -805,6 +832,9 @@ impl Desk {
             None if self.link.session == SessionLink::Asking => self.link.session = SessionLink::Unopened,
             None => {}
         }
+        if !self.active_agent.is_main() {
+            return Ok(());
+        }
         let SessionLink::Following { id, .. } = &self.link.session else {
             return Ok(());
         };
@@ -889,7 +919,9 @@ impl Desk {
 
     /// Handles a live [`AcpStreamEvent`] streamed from `AcpSessions` outside the journal.
     pub fn on_stream_event(&mut self, event: AcpStreamEvent, turn: &mut Turn<'_, Self>) {
-        if !self.link.session.follows(&event.session) {
+        let matches_main = self.active_agent.is_main() && self.link.session.follows(&event.session);
+        let matches_agent = !self.active_agent.is_main() && self.followed_agent_session.matches(&event.session);
+        if !matches_main && !matches_agent {
             return;
         }
         let now_seconds = turn.wall_time().secs();
@@ -916,15 +948,23 @@ impl Desk {
             }
             StreamEvent::AuthRequired { methods, detail } => {
                 self.link.auth_notice_shown = true;
+                self.agent_notice = AgentConnectionNotice::AuthRequired { detail: detail.clone() };
                 self.thread.notice(format_auth_notice(&methods, detail.as_str()), now_seconds);
                 self.end_turn(Str::empty(), now_seconds);
             }
-            StreamEvent::Update(_)
-            | StreamEvent::StderrLine(_)
-            | StreamEvent::SessionConnected { .. }
-            | StreamEvent::SessionHibernated
-            | StreamEvent::SessionDetached { .. }
-            | StreamEvent::ProviderUnavailable { .. } => {}
+            StreamEvent::SessionConnected { .. } => {
+                self.agent_notice = AgentConnectionNotice::Healthy;
+            }
+            StreamEvent::SessionHibernated => {
+                self.agent_notice = AgentConnectionNotice::Hibernated;
+            }
+            StreamEvent::SessionDetached { detail, .. } => {
+                self.agent_notice = AgentConnectionNotice::Detached { reason: detail };
+            }
+            StreamEvent::ProviderUnavailable { detail, .. } => {
+                self.agent_notice = AgentConnectionNotice::ProviderUnavailable { detail };
+            }
+            StreamEvent::Update(_) | StreamEvent::StderrLine(_) => {}
         }
     }
 }

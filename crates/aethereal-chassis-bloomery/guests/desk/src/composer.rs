@@ -83,6 +83,9 @@ impl Desk {
 
     #[must_use]
     pub fn prompt_placeholder(&self) -> String {
+        if let Some(agent) = self.active_agent_summary() {
+            return format!("Message {}...", agent.title.as_str());
+        }
         if self.is_on_void() {
             String::from("Begin...")
         } else if self.is_scratchpad_lens_active() {
