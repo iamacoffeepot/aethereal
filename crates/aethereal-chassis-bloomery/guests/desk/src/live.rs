@@ -85,7 +85,7 @@ pub enum DeskQuery {
     Session { session: SessionId },
     /// Querying [`BranchView`] to populate the generalized Drawer File Viewer.
     Branches,
-    /// Querying [`AgentView`] for one agent's append-only timeline (dock or full-stage `StageLens::Agent`).
+    /// Querying `AgentView` for one agent's append-only timeline (dock or full-stage `StageLens::Agent`).
     AgentDetail { agent_id: u64, for_stage: bool },
 }
 
