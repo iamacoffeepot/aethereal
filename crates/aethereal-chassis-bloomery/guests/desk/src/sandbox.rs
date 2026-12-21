@@ -130,11 +130,13 @@ impl Desk {
                 for patch in &mut self.stage_hub.patches {
                     patch.previewing = patch.id == *id && !patch.previewing;
                 }
-                if let Some(review_id) = self.open_review.patch_id()
-                    && let Some(patch) = self.stage_hub.patches.iter().find(|patch| patch.id == review_id)
-                    && matches!(self.active_lens, StageLens::Review { patch_id, .. } if patch_id == review_id)
-                {
-                    self.active_lens = StageLens::Review { patch_id: review_id, live_preview: patch.previewing };
+                if let Some(review_id) = self.open_review.patch_id() {
+                    if let Some(patch) = self.stage_hub.patches.iter().find(|patch| patch.id == review_id) {
+                        if matches!(self.active_lens, StageLens::Review { patch_id, .. } if patch_id == review_id) {
+                            self.active_lens =
+                                StageLens::Review { patch_id: review_id, live_preview: patch.previewing };
+                        }
+                    }
                 }
             }
             StageBusCommand::DiscardPatch(id) | StageBusCommand::CompletePatch(id) => {
