@@ -950,10 +950,9 @@ fn stage_deck_stepping_prefs_popover_themed_void_and_edge_handle() -> Result<(),
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.rail_side(), RailSide::Left);
 
-    // Click-outside dismisses PrefsPopover cleanly.
-    let dismiss_path = DeskNode::ClickDismiss.path();
-    let dismiss_entry = harness.state(desk)?.ui.hit_entry(&dismiss_path).expect("ClickDismiss mounted");
-    click_at(&mut harness, dismiss_entry, 720.0, 360.0)?;
+    // Clicking any outside widget dismisses PrefsPopover automatically via aethereal_ui::Popup.
+    click(&mut harness, &DeskNode::Prompt.path())?;
+    run(&mut harness, 2);
     assert!(!harness.state(desk)?.prefs_menu_open());
 
     // On Dock Left, collapsing latches the 20x56px handle flush against Left edge (`min.x == 0.0`).
@@ -1208,6 +1207,7 @@ fn projects_sidebar_pushes_stage_and_supports_archiving() -> Result<(), Unheard>
     let archive_sandbox = DeskNode::ProjectsSidebarList
         .path()
         .child(Segment::Item(ItemKey::new(1)))
+        .child(Segment::Place(0))
         .child(Segment::Place(0))
         .child(Segment::Place(2))
         .child(Segment::Place(0));
@@ -2349,7 +2349,8 @@ fn multi_agent_switcher_stage_lens_and_degraded_banners_work_end_to_end() -> Res
     assert!(state.show_main_active_agent_cards());
 
     click(&mut harness, &DeskNode::AgentSwitcherBtn.path())?;
-    assert!(harness.state(desk)?.agent_switcher_open);
+    run(&mut harness, 2);
+    assert!(harness.state(desk)?.agent_switcher_open());
     let first_agent_row = DeskNode::AgentSwitcherList.path().child(Segment::Item(ItemKey::new(1)));
     click(&mut harness, &first_agent_row)?;
 

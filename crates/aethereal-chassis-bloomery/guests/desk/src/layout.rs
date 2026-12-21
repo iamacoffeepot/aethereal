@@ -3,7 +3,7 @@
 use crate::desk_state::{DockDrag, VoidDrawerDrag, VoidDrawerPos};
 use crate::items::RailSide;
 use crate::live::{DeskWindowClose, DeskWindowMode};
-use crate::{Desk, DeskNode, TIP_DELAY_MILLIS};
+use crate::{Desk, TIP_DELAY_MILLIS};
 use aethereal_actor::{Fault, Turn, path};
 use aethereal_bloomery_desk_ui::canvas::{DockAnchor, ToolMode};
 use aethereal_bloomery_desk_ui::marks;
@@ -276,41 +276,6 @@ impl Desk {
         Colour::opaque(0.181, 0.007, 0.010)
     }
 
-    #[must_use]
-    pub fn effort_popover_left_pixels(&self) -> f32 {
-        self.ui.laid(&DeskNode::EffortBtn.path()).map_or_else(
-            || (self.viewport_width_pixels() - 240.0).max(10.0),
-            |laid| {
-                let max_left = (self.viewport_width_pixels() - 220.0).max(10.0);
-                (laid.rect.min.x / laid.scale.max(0.001)).clamp(10.0, max_left)
-            },
-        )
-    }
-
-    #[must_use]
-    pub fn effort_popover_top_pixels(&self) -> f32 {
-        let mut fallback = 132.0_f32;
-        if self.has_available_profiles() {
-            let count = u16::try_from(self.stage_hub.available_profiles.len()).unwrap_or(u16::MAX);
-            fallback += f32::from(count).mul_add(32.0, 34.0);
-        }
-        if self.has_available_models() {
-            let count = u16::try_from(self.session_capabilities.available_models.len() + 1).unwrap_or(u16::MAX);
-            fallback += f32::from(count).mul_add(32.0, 34.0);
-        }
-        let popover_height = self
-            .ui
-            .laid(&DeskNode::EffortPopover.path())
-            .map(|laid| laid.rect.height() / laid.scale.max(0.001))
-            .filter(|height| *height > 40.0)
-            .unwrap_or(fallback);
-        let max_top = (self.viewport_height_pixels() - popover_height - 10.0).max(42.0);
-        self.ui.laid(&DeskNode::EffortBtn.path()).map_or_else(
-            || (self.viewport_height_pixels() - popover_height - 46.0).clamp(42.0, max_top),
-            |laid| ((laid.rect.min.y / laid.scale.max(0.001)) - popover_height - 6.0).clamp(42.0, max_top),
-        )
-    }
-
     pub fn handle_void_drawer_drag(&mut self, rest: &str) {
         if rest == "reset" {
             self.void_drawer_pos.reset();
@@ -400,31 +365,6 @@ impl Desk {
             RailSide::Right => self.rail_left_pixels() + self.sidebar_width_pixels(),
             RailSide::Left => left_sidebar_w,
         }
-    }
-
-    #[must_use]
-    pub fn node_anchor_rect(&self, node: DeskNode) -> Option<(f32, f32, f32, f32)> {
-        let laid = self.ui.laid(&node.path())?;
-        let scale = laid.scale.max(0.001);
-        Some((laid.rect.min.x / scale, laid.rect.max.x / scale, laid.rect.min.y / scale, laid.rect.max.y / scale))
-    }
-
-    #[must_use]
-    pub fn prefs_popover_left_pixels(&self) -> f32 {
-        let viewport_width = self.viewport_width_pixels();
-        let max_left = (viewport_width - styles::PREFS_POPOVER_WIDTH_PIXELS - 12.0).max(8.0);
-        if let Some((_, max_x, _, _)) = self.node_anchor_rect(DeskNode::PrefsBtn) {
-            return (max_x - styles::PREFS_POPOVER_WIDTH_PIXELS).clamp(8.0, max_left);
-        }
-        max_left
-    }
-
-    #[must_use]
-    pub fn prefs_popover_top_pixels(&self) -> f32 {
-        if let Some((_, _, _, bottom_y)) = self.node_anchor_rect(DeskNode::PrefsBtn) {
-            return (bottom_y + 6.0).max(8.0);
-        }
-        self.titlebar_height_pixels() + 4.0
     }
 
     #[must_use]
@@ -877,8 +817,7 @@ impl Desk {
     }
 
     pub fn close_popovers(&mut self) {
-        self.prefs_menu_open = false;
-        self.effort_menu_open = false;
+        self.ui.shut_popups();
     }
 
     pub fn handle_grip_event(&mut self, rest: &str) {
@@ -966,27 +905,6 @@ impl Desk {
         }
         self.projects_sidebar_width = clamped_width_pixels;
         self.sync_stage_rect(turn)
-    }
-
-    pub fn handle_project_row_hover(&mut self, rest: &str) {
-        let Some((phase, target)) = rest.split_once(':') else {
-            return;
-        };
-        let Some((row_str, part_str)) = target.split_once(':') else {
-            return;
-        };
-        let (Ok(row_id), Ok(part)) = (row_str.parse::<u64>(), part_str.parse::<u8>()) else {
-            return;
-        };
-        match phase {
-            "e" => {
-                self.project_row_hover.active = Some((row_id, part));
-            }
-            "l" if self.project_row_hover.active == Some((row_id, part)) => {
-                self.project_row_hover.active = None;
-            }
-            _ => {}
-        }
     }
 
     pub fn handle_resize_event(&mut self, rest: &str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {

@@ -85,7 +85,9 @@ fn value(property: &Property) -> TokenStream {
             let line = number.whole(span);
             quote_spanned!(span=> ::aethereal_ui::Placed::At { line: #line, span: 1 })
         }
-        Shape::Colour | Shape::Own => quote_spanned!(span=> ::core::convert::Into::into(#expression)),
+        Shape::Colour | Shape::OptionalColour | Shape::Own => {
+            quote_spanned!(span=> ::core::convert::Into::into(#expression))
+        }
     }
 }
 
@@ -164,17 +166,24 @@ fn number(expression: &Expr) -> Option<Number> {
 /// `rgba`, named as the library's, or a string of hex digits.
 fn colour(expression: &Expr, shape: Shape) -> Option<TokenStream> {
     let span = spans::at(expression.span());
-    match expression {
+    let inner = match expression {
         Expr::Call(ExprCall { func, args, .. }) => {
             let Expr::Path(path) = &**func else {
                 return None;
             };
             let named = path.path.get_ident()?;
             let library = named == "rgb" || named == "rgba";
-            library.then(|| quote_spanned!(span=> ::aethereal_ui::#named(#args)))
+            library.then(|| quote_spanned!(span=> ::aethereal_ui::#named(#args)))?
         }
-        Expr::Lit(ExprLit { lit: Lit::Str(hex), .. }) if shape == Shape::Colour => Some(hexed(hex)),
-        _ => None,
+        Expr::Lit(ExprLit { lit: Lit::Str(hex), .. }) if matches!(shape, Shape::Colour | Shape::OptionalColour) => {
+            hexed(hex)
+        }
+        _ => return None,
+    };
+    if shape == Shape::OptionalColour {
+        Some(quote_spanned!(span=> ::core::option::Option::Some(#inner)))
+    } else {
+        Some(inner)
     }
 }
 

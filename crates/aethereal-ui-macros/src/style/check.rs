@@ -23,6 +23,8 @@ pub enum Shape {
     Placed,
     /// A `Colour`: `rgb(…)`, `rgba(…)`, or `"#rrggbb"` or `"#rrggbbaa"`.
     Colour,
+    /// An `Option<Colour>`: accepts `rgb(…)`, `rgba(…)`, `"#rrggbb"`, `"#rrggbbaa"`, `Colour`, or `Option<Colour>`.
+    OptionalColour,
     /// The field's own type: a `bool`, an alignment, a border, a font, an outline.
     Own,
 }
@@ -38,6 +40,7 @@ pub fn shape(name: &str) -> Option<Shape> {
         "columns" | "rows" => Shape::Tracks,
         "column" | "row" => Shape::Placed,
         "background" | "colour" => Shape::Colour,
+        "hover_background" | "press_background" => Shape::OptionalColour,
         "wrap" | "justify_content" | "align_content" | "align_items" | "justify_items" | "align_self"
         | "justify_self" | "border" | "font" | "text_align" | "text_flow" | "outline" => Shape::Own,
         _ => return None,

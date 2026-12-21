@@ -19,6 +19,7 @@ pub struct Draws<'draws, 'fonts> {
     focus: Focused,
     lit: Lit,
     selected: Selected,
+    hovered: Hovered,
 }
 
 /// Whether a widget being drawn has its screen's focus, and whether its focus ring shows: only for focus the person
@@ -39,6 +40,13 @@ pub enum Lit {
     No,
 }
 
+/// Whether the pointer is currently over a widget or any descendant within its subtree (for a popup, its anchor).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hovered {
+    Yes,
+    No,
+}
+
 impl<'draws, 'fonts> Draws<'draws, 'fonts> {
     /// Draws into `pieces`, measuring with `measuring`, of a widget that has its screen's focus or not, as `focus` says,
     /// and that a drag it takes is over or not, as `lit` says.
@@ -48,13 +56,19 @@ impl<'draws, 'fonts> Draws<'draws, 'fonts> {
         focus: Focused,
         lit: Lit,
     ) -> Self {
-        Self { pieces, measuring, focus, lit, selected: Selected::Nothing }
+        Self { pieces, measuring, focus, lit, selected: Selected::Nothing, hovered: Hovered::No }
     }
 
     /// It, for a widget whose text its screen's selection holds as `selected` says.
     #[must_use]
     pub(crate) const fn selecting(self, selected: Selected) -> Self {
         Self { selected, ..self }
+    }
+
+    /// It, for a widget whose subtree the pointer stands over as `hovered` says.
+    #[must_use]
+    pub const fn hovering(self, hovered: Hovered) -> Self {
+        Self { hovered, ..self }
     }
 
     /// What part of the widget's text its screen's selection holds, which a text that reads draws beneath it.
@@ -82,6 +96,13 @@ impl<'draws, 'fonts> Draws<'draws, 'fonts> {
     #[must_use]
     pub fn drop_over(&self) -> bool {
         self.lit == Lit::Yes
+    }
+
+    /// Whether the pointer is currently over this widget or any descendant within its subtree (matching CSS `:hover`;
+    /// for a popup, only its anchor subtree).
+    #[must_use]
+    pub fn hovered(&self) -> bool {
+        self.hovered == Hovered::Yes
     }
 
     /// Draws `quad` over what was drawn before it.

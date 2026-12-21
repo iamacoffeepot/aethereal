@@ -125,6 +125,14 @@ impl Widget for Popup {
         Hears::Keys(PRESSES)
     }
 
+    fn pressed(&self, popped: &Popped) -> bool {
+        popped.press.pressed && popped.press.hovered
+    }
+
+    fn draws_hover(&self) -> bool {
+        true
+    }
+
     fn pointed(&self, popped: &mut Popped, pointing: Pointing, _: &mut Input<'_, '_>) {
         let clicked = popped.press.pointed(pointing);
         if clicked {

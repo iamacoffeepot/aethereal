@@ -23,8 +23,8 @@ use core::fmt::Write as _;
 
 impl Desk {
     #[must_use]
-    pub const fn effort_menu_open(&self) -> bool {
-        self.effort_menu_open
+    pub fn effort_menu_open(&self) -> bool {
+        self.ui.popup_open(&DeskNode::EffortBtn.path())
     }
 
     #[must_use]

@@ -129,7 +129,7 @@ impl Desk {
 
     #[must_use]
     pub fn agent_more_glyph_colour(&self) -> Colour {
-        self.agent_bar_glyph_colour(self.agent_menu_open)
+        self.agent_bar_glyph_colour(self.agent_menu_open())
     }
 
     #[must_use]
@@ -171,12 +171,6 @@ impl Desk {
     #[must_use]
     pub fn active_agent_review_chip_label(&self) -> Str {
         self.active_agent_open_patch_id().map_or_else(Str::empty, |id| text!("→ Review #{id}"))
-    }
-
-    /// Whether the `⋯` agent overflow menu panel is currently open.
-    #[must_use]
-    pub fn show_agent_menu_panel(&self) -> bool {
-        self.agent_menu_open && self.show_active_agent_controls()
     }
 
     /// Whether the collapsible Agent History list in the left sidebar is open.
@@ -513,8 +507,6 @@ impl Desk {
     /// Switches the right chat dock to `target`, unsubscribing the prior ACP stream and loading the target's
     /// durable transcript + live stream.
     pub fn switch_active_agent(&mut self, target: ActiveAgent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.agent_switcher_open = false;
-        self.agent_menu_open = false;
         self.agent_rename.cancel();
         if self.active_agent == target {
             return Ok(());
@@ -659,8 +651,6 @@ impl Desk {
 
     /// Creates a new isolated agent scoped to the active project (or `General` on Void).
     pub fn create_new_agent(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.agent_switcher_open = false;
-        self.agent_menu_open = false;
         let scope =
             self.active_stage_id().map_or(StageAgentScope::General, |id| StageAgentScope::Project(Str::copy_str(id)));
         let action = StageAgentAction::Create {
@@ -685,7 +675,6 @@ impl Desk {
 
     /// Opens inline rename for the currently active non-Main agent.
     pub fn begin_rename_active_agent(&mut self) {
-        self.agent_menu_open = false;
         let Some(agent) = self.active_agent_summary() else {
             return;
         };
@@ -710,7 +699,6 @@ impl Desk {
 
     /// Toggles the active non-Main agent between `General` and the active project stage.
     pub fn toggle_active_agent_scope(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.agent_menu_open = false;
         let Some(agent) = self.active_agent_summary() else {
             return Ok(());
         };
@@ -726,7 +714,6 @@ impl Desk {
 
     /// Archives the active non-Main agent and snaps the right dock back to Main.
     pub fn archive_active_agent(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.agent_menu_open = false;
         let Some(agent_id) = self.active_agent.agent_id() else {
             return Ok(());
         };

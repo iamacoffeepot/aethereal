@@ -550,3 +550,95 @@ fn an_open_tooltip_whose_anchor_a_scroll_slides_out_of_view_shows_nothing_until_
     assert_eq!(still, Tip::Open, "it is hidden, not shut");
     assert!(!back.is_empty(), "its content draws again once its anchor slides back: {:?}", screen.listing);
 }
+
+#[test]
+fn subtree_hover_keeps_parent_highlighted_over_child_button_and_prunes_on_removal() {
+    let mut screen = screen();
+    let row_hover = Colour::opaque(0.2, 0.25, 0.3);
+    let child_hover = Colour::opaque(0.5, 0.2, 0.2);
+    let build = |with_child: bool| {
+        let mut children = vec![block(0, 60.0, 24.0)];
+        if with_child {
+            let child_style = Style {
+                width: Length::Pixels(24.0),
+                height: Length::Pixels(24.0),
+                hover_background: Some(child_hover),
+                ..Style::default()
+            };
+            children.push(Node::new(Segment::Place(1), Button::new(Ev::Click(2)), child_style, vec![]));
+        }
+        let row_style = Style {
+            width: Length::Pixels(160.0),
+            height: Length::Pixels(28.0),
+            hover_background: Some(row_hover),
+            ..Style::default()
+        };
+        let row = Node::new(Segment::Place(0), Button::new(Ev::Click(1)), row_style, children);
+        column(vec![row])
+    };
+    let row_path = path(&[0]);
+    let child_path = path(&[0, 1]);
+
+    laid(&mut screen, build(true), &[]);
+    assert!(draws(&screen, &row_path).is_empty(), "transparent row draws nothing at rest");
+
+    hover(&mut screen, &row_path, true);
+    laid(&mut screen, build(true), &[]);
+    assert!(!draws(&screen, &row_path).is_empty(), "row paints hover_background when hovered directly");
+
+    // Moving from parent row onto child button sends Left(row) then Entered(child).
+    hover(&mut screen, &row_path, false);
+    hover(&mut screen, &child_path, true);
+    laid(&mut screen, build(true), &[]);
+    assert!(!draws(&screen, &row_path).is_empty(), "parent row stays highlighted while child button is hovered");
+    assert!(!draws(&screen, &child_path).is_empty(), "child button paints its own hover_background");
+
+    // Removing the hovered child prunes stale reached entries so the parent does not stay stuck hovered.
+    laid(&mut screen, build(false), &[]);
+    assert!(draws(&screen, &row_path).is_empty(), "parent clears hover once hovered child leaves tree");
+}
+
+#[test]
+fn popup_open_and_shut_popups_work_when_popup_is_nested_inside_tooltip() {
+    let mut screen = screen();
+    let tree = || {
+        let popup = Node::new(
+            Segment::Place(0),
+            Popup::new().side(Side::Below).closing(),
+            Style { width: Length::Pixels(30.0), height: Length::Pixels(26.0), ..Style::default() },
+            vec![block(0, 20.0, 20.0), block(1, 60.0, 20.0)],
+        );
+        let tooltip = Node::new(
+            Segment::Place(0),
+            Tooltip::new().side(Side::Below),
+            Style::default(),
+            vec![popup, block(1, 80.0, 20.0)],
+        );
+        column(vec![tooltip, block(1, 100.0, 40.0)])
+    };
+    let popup_path = path(&[0, 0]);
+    let menu_btn_path = path(&[0, 0, 1]);
+    laid(&mut screen, tree(), &[]);
+    assert!(!screen.popup_open(&popup_path));
+
+    click(&mut screen, &popup_path);
+    laid(&mut screen, tree(), &[]);
+    assert!(screen.popup_open(&popup_path));
+    assert!(!draws(&screen, &menu_btn_path).is_empty());
+
+    screen.shut_popups();
+    laid(&mut screen, tree(), &[]);
+    assert!(!screen.popup_open(&popup_path));
+    assert!(draws(&screen, &menu_btn_path).is_empty());
+}
+
+#[test]
+fn style_hover_and_press_backgrounds_do_not_invalidate_layout() {
+    let base = Style { width: Length::Pixels(100.0), height: Length::Pixels(28.0), ..Style::default() };
+    let with_hover = Style {
+        hover_background: Some(Colour::opaque(0.1, 0.2, 0.3)),
+        press_background: Some(Colour::opaque(0.3, 0.2, 0.1)),
+        ..base.clone()
+    };
+    assert!(base.same_layout(&with_hover));
+}

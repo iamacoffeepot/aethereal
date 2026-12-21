@@ -164,7 +164,6 @@ impl Desk {
         } else {
             self.effective_model_choice()
         };
-        self.effort_menu_open = false;
         self.apply_or_queue_config(profile, next_model, self.effort, turn)?;
         self.settle_focus();
         Ok(())
@@ -183,7 +182,6 @@ impl Desk {
             };
             SessionModelChoice::Explicit(model)
         };
-        self.effort_menu_open = false;
         let profile = self.effective_profile_name();
         self.apply_or_queue_config(profile, next_model, self.effort, turn)?;
         self.settle_focus();
@@ -193,7 +191,6 @@ impl Desk {
     /// Selects reasoning effort (`Low` / `Med` / `High`), queuing for next turn if a turn is currently running.
     pub fn select_effort_level(&mut self, effort: EffortLevel, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.effort = effort;
-        self.effort_menu_open = false;
         let profile = self.effective_profile_name();
         let model = self.effective_model_choice();
         self.apply_or_queue_config(profile, model, effort, turn)?;
@@ -422,8 +419,6 @@ impl Desk {
 
     /// Opens the full-stage searchable `Recent` vs `Archived` agent history browser.
     pub fn open_history_stage(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.agent_menu_open = false;
-        self.agent_switcher_open = false;
         self.set_active_lens(StageLens::History, turn)?;
         self.sync_stage_rect(turn)
     }

@@ -259,7 +259,6 @@ impl Desk {
             .map(|(index, (id, title, is_blank))| {
                 let stage_index = index as u64;
                 let active = active_id == Some(id.as_str());
-                let hovered = self.project_row_hover.active.is_some_and(|(row_id, _)| row_id == stage_index);
                 let expanded = self.is_project_expanded(id.as_str());
                 let badge = self.stage_activity_badge(id.as_str());
                 let has_activity = !badge.is_empty();
@@ -306,7 +305,6 @@ impl Desk {
                     id,
                     title,
                     active,
-                    hovered,
                     expanded,
                     dot_colour,
                     meta,
