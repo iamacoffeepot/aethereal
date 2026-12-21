@@ -86,6 +86,16 @@ pub struct AcpTurnTelemetry {
     pub usage: Option<AcpUsage>,
 }
 
+/// Execution target metadata stamped onto [`AcpTurnTelemetry`] when a turn completes.
+#[cfg(feature = "host")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TurnTarget {
+    pub agent: Str,
+    pub model: Option<Str>,
+    pub mode: Option<Str>,
+    pub thought_level: ConfiguredThoughtLevel,
+}
+
 /// Live per-turn accumulator kept inside `AcpSession`'s `Turning::Running` state until `session/prompt` returns.
 #[cfg(feature = "host")]
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -229,19 +239,16 @@ impl TurnTrace {
     pub fn finish(
         self,
         session: SessionId,
-        agent: Str,
-        model: Option<Str>,
-        mode: Option<Str>,
-        thought_level: ConfiguredThoughtLevel,
+        target: TurnTarget,
         now: Time,
         usage: Option<AcpUsage>,
     ) -> AcpTurnTelemetry {
         AcpTurnTelemetry {
             session,
-            agent,
-            model,
-            mode,
-            thought_level,
+            agent: target.agent,
+            model: target.model,
+            mode: target.mode,
+            thought_level: target.thought_level,
             setup_millis: self.setup_millis,
             prompt_millis: elapsed_millis(now, self.sent_at),
             first_event_millis: self.first_event_millis,

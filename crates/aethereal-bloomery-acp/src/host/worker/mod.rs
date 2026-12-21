@@ -339,7 +339,7 @@ impl AcpSession {
     /// Applies an explicit typed [`SessionConfig`] change live (or stores it until the session opens).
     #[tell]
     fn apply_session_config(&mut self, apply: ApplySessionConfig, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.apply_config(apply.config, turn)
+        self.apply_config(&apply.config, turn)
     }
 
     /// Runs the prompt its session took.

@@ -463,8 +463,8 @@ impl AcpSession {
     }
 
     /// Stores and (if already connected) applies a typed [`SessionConfig`] live via `session/set_config_option`.
-    pub fn apply_config(&mut self, config: SessionConfig, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        match &config {
+    pub fn apply_config(&mut self, config: &SessionConfig, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        match config {
             SessionConfig::ThoughtLevel(level) => self.desired_thought_level = ConfiguredThoughtLevel::Explicit(*level),
             SessionConfig::Model(model) => self.desired_model = DesiredModel::Explicit(model.clone()),
             SessionConfig::Mode(mode) => self.desired_mode = DesiredMode::Explicit(mode.clone()),
@@ -476,7 +476,7 @@ impl AcpSession {
                 value: config.wire_value(),
             };
             turn.to(*connection).ask(&SetSessionConfigOption(params), &Linking)?;
-            apply_config_metadata(&config, model, mode);
+            apply_config_metadata(config, model, mode);
         }
         Ok(())
     }
