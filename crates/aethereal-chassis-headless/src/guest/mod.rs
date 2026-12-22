@@ -63,7 +63,7 @@ pub struct Runtime {
 
 impl Default for Runtime {
     fn default() -> Self {
-        Self::made(ProfilingStrategy::None, None)
+        Self::made(ProfilingStrategy::None, DiskCache::from_env())
     }
 }
 
