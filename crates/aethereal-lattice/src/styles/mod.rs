@@ -28,6 +28,16 @@ use aethereal_ui::prelude::*;
 
 /// How thick a divider is, a rule or a grip's shadow, in logical pixels.
 pub const DIVIDER_PIXELS: f32 = 1.0;
+/// Standard corner radius for interactive controls (buttons, inputs, menu rows) in logical pixels.
+pub const RADIUS_CONTROL_PIXELS: f32 = 6.0;
+/// Standard corner radius for panels and cards in logical pixels.
+pub const RADIUS_PANEL_PIXELS: f32 = 8.0;
+/// Standard corner radius for anchored popovers and context menus in logical pixels.
+pub const RADIUS_POPOVER_PIXELS: f32 = 8.0;
+/// Standard corner radius for centered modal dialogs in logical pixels.
+pub const RADIUS_MODAL_PIXELS: f32 = 12.0;
+/// Full pill corner radius for badges and capsule chips in logical pixels.
+pub const RADIUS_PILL_PIXELS: f32 = 999.0;
 
 /// Padding of `left`, `right`, `top`, and `bottom` logical pixels.
 #[must_use]
@@ -108,7 +118,43 @@ aethereal_ui::style! {
         gap: gap(0.0, 6.0),
     }
     /// A control's face and edge, as `tone` colours them.
-    pub toned(p: &Palette, tone: Tone) { background: tone.background(p), border: tone.border(p) }
+    pub toned(p: &Palette, tone: Tone) {
+        background: tone.background(p),
+        hover_background: tone.hover_background(p),
+        press_background: tone.press_background(p),
+        border: tone.border(p),
+    }
+
+    /// Elevated floating popover/menu surface: always opaque `Surface::Popover`, crisp `Ink::Faint` border,
+    /// `Shadow::POPUP`, and consistent `RADIUS_POPOVER_PIXELS` corner radius.
+    pub popover_surface(p: &Palette): surfaced(p, Surface::Popover, Ink::Faint) {
+        radius: RADIUS_POPOVER_PIXELS,
+        shadow: Shadow::POPUP,
+        padding: pad(4.0, 4.0, 4.0, 4.0),
+        gap: gap(0.0, 2.0),
+        align_items: Alignment::Stretch,
+    }
+
+    /// Elevated centered modal dialog surface: always opaque `Surface::Popover`, crisp `Ink::Faint` border,
+    /// `Shadow::POPUP`, and consistent `RADIUS_MODAL_PIXELS` corner radius.
+    pub modal_surface(p: &Palette): surfaced(p, Surface::Popover, Ink::Faint) {
+        radius: RADIUS_MODAL_PIXELS,
+        shadow: Shadow::POPUP,
+        padding: pad(16.0, 16.0, 14.0, 14.0),
+        gap: gap(0.0, 10.0),
+        align_items: Alignment::Stretch,
+    }
+
+    /// Left-aligned menu row inside a [`popover_surface`], guaranteeing comfortable pointer height (`>= 26px`).
+    pub menu_item(p: &Palette, tone: Tone): toned(p, tone) {
+        width: Length::Share(1.0),
+        min_height: Length::Pixels(26.0),
+        radius: RADIUS_CONTROL_PIXELS,
+        padding: pad(8.0, 8.0, 4.0, 4.0),
+        align_items: Alignment::Center,
+        justify_content: Distribute::Start,
+        shrink: 0.0,
+    }
 
     /// A compact button.
     pub button(p: &Palette, tone: Tone): toned(p, tone) {

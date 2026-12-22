@@ -139,6 +139,7 @@ impl Opacity {
         match surface {
             Surface::Band => band,
             Surface::Deepest | Surface::Hover | Surface::Inset | Surface::Sheet | Surface::Raised => console,
+            Surface::Popover => 1.0,
         }
     }
 }
@@ -159,11 +160,14 @@ pub enum Surface {
     Sheet,
     /// The owner's own lines.
     Raised,
+    /// Floating popovers, context menus, dropdowns, and modal dialogs: strictly elevated above `Raised` and always opaque.
+    Popover,
 }
 
 impl Surface {
     /// Every surface, in the order the palette holds them.
-    pub const ALL: [Self; 6] = [Self::Deepest, Self::Hover, Self::Inset, Self::Band, Self::Sheet, Self::Raised];
+    pub const ALL: [Self; 7] =
+        [Self::Deepest, Self::Hover, Self::Inset, Self::Band, Self::Sheet, Self::Raised, Self::Popover];
 
     /// Its lightness on `ground`.
     const fn lightness(self, ground: Ground) -> f64 {
@@ -175,6 +179,7 @@ impl Surface {
                 Self::Band => 0.207,
                 Self::Sheet => 0.255,
                 Self::Raised => 0.300,
+                Self::Popover => 0.338,
             },
             Ground::Light => match self {
                 Self::Deepest => 0.815,
@@ -183,6 +188,7 @@ impl Surface {
                 Self::Band => 0.888,
                 Self::Sheet => 0.904,
                 Self::Raised => 0.968,
+                Self::Popover => 0.992,
             },
         }
     }
@@ -314,7 +320,7 @@ impl Ink {
 pub struct Palette {
     theme: Theme,
     opacity: Opacity,
-    surfaces: [Colour; 6],
+    surfaces: [Colour; 7],
     inks: [Colour; 17],
 }
 

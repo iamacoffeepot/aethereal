@@ -117,8 +117,12 @@ pub fn inspect_screen(screen: &Screen, request: &InspectScreen) -> ScreenInspect
     }
 
     let mut fresh = Shape::default();
+    let mut stands_by_path: HashMap<KeyPath, Stands> = HashMap::new();
     if let Some(flat) = flat_of(tree, &screen.unkept.shape, &mut fresh) {
         let surfaces = popups::surfaces(&flat, &screen.table);
+        for (item, surface) in flat.iter().zip(&surfaces) {
+            stands_by_path.insert(item.path.clone(), surface.stands);
+        }
         let top_roots = popups::tops(&flat, &surfaces);
         let effective_bg = resolve_effective_backgrounds(&flat, &top_roots);
         audit_text_contrast(screen, &flat, &surfaces, &effective_bg, focus_filter, &mut findings);
@@ -126,7 +130,7 @@ pub fn inspect_screen(screen: &Screen, request: &InspectScreen) -> ScreenInspect
     }
 
     let targets = collect_hit_targets(screen);
-    audit_overlapping_hits(&targets, viewport_width, viewport_height, focus_filter, &mut findings);
+    audit_overlapping_hits(&targets, &stands_by_path, viewport_width, viewport_height, focus_filter, &mut findings);
 
     let node_count = u32::try_from(screen.unkept.placed.len()).unwrap_or(u32::MAX);
 
@@ -278,25 +282,32 @@ fn is_edge_or_splitter_handle(rect: Rect2, viewport_width: f32, viewport_height:
 
 fn audit_overlapping_hits(
     targets: &[HitTarget],
+    stands_by_path: &HashMap<KeyPath, Stands>,
     viewport_width: f32,
     viewport_height: f32,
     focus_filter: Option<&str>,
     findings: &mut Vec<LayoutFinding>,
 ) {
-    let mut layer_hits: Vec<&HitTarget> = Vec::new();
+    let mut layers: Vec<(Stands, Vec<&HitTarget>)> = Vec::new();
     for target in targets {
         if target.is_backdrop {
-            check_layer_overlaps(&layer_hits, focus_filter, findings);
-            layer_hits.clear();
             continue;
         }
         let is_handle = is_edge_or_splitter_handle(target.screen_rect, viewport_width, viewport_height);
-        if target.blocks_pointer && !is_empty(target.screen_rect) && !is_handle {
-            layer_hits.push(target);
+        if !target.blocks_pointer || is_empty(target.screen_rect) || is_handle {
+            continue;
+        }
+        let stands = stands_by_path.get(&target.path).copied().unwrap_or(Stands::Base);
+        if let Some((_, hits)) = layers.iter_mut().find(|(layer, _)| *layer == stands) {
+            hits.push(target);
+        } else {
+            layers.push((stands, vec![target]));
         }
     }
 
-    check_layer_overlaps(&layer_hits, focus_filter, findings);
+    for (_, layer_hits) in &layers {
+        check_layer_overlaps(layer_hits, focus_filter, findings);
+    }
 }
 
 fn check_layer_overlaps(hits: &[&HitTarget], focus_filter: Option<&str>, findings: &mut Vec<LayoutFinding>) {

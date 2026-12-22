@@ -7,8 +7,8 @@
 //! handed in as `chosen` each time it is placed, with its [`Options`], so the dropdown holds none.
 
 use super::Tone;
-use crate::palette::{Ink, Palette, Surface};
-use crate::styles::{button, gap, mono_small, pad, surfaced};
+use crate::palette::{Ink, Palette};
+use crate::styles::{button, menu_item, mono_small, popover_surface};
 use aethereal_data::Plain;
 use aethereal_ui::prelude::*;
 
@@ -50,7 +50,11 @@ impl Options {
     pub fn choices(&self, chosen: u32) -> Vec<Choice> {
         (0..)
             .zip(&self.0)
-            .map(|(index, label)| Choice { index, label: label.clone(), tone: Tone::selected_if(index == chosen) })
+            .map(|(index, label)| Choice {
+                index,
+                label: label.clone(),
+                tone: Tone::when(index == chosen, Tone::Selected, Tone::Ghost),
+            })
             .collect()
     }
 }
@@ -65,14 +69,10 @@ pub struct Choice {
 }
 
 aethereal_ui::style! {
-    menu(p: &Palette): surfaced(p, Surface::Raised, Ink::Divider) {
-        radius: 4.0,
-        padding: pad(3.0, 3.0, 3.0, 3.0),
-        gap: gap(0.0, 1.0),
-        min_width: Length::Pixels(120.0),
-        align_items: Alignment::Stretch,
+    menu(p: &Palette): popover_surface(p) {
+        min_width: Length::Pixels(140.0),
     }
-    item(p: &Palette, tone: Tone): button(p, tone) { radius: 3.0 }
+    item(p: &Palette, tone: Tone): menu_item(p, tone) {}
 }
 
 aethereal_ui::part! { Dropdown, (palette: Palette, options: Options, chosen: u32) -> Chosen,
@@ -111,8 +111,8 @@ mod tests {
         let choices = options.choices(1);
 
         let tones: Vec<Tone> = choices.iter().map(|choice| choice.tone).collect();
-        assert_eq!(tones, [Tone::Neutral, Tone::Selected, Tone::Neutral]);
-        assert_eq!(choices[2], Choice { index: 2, label: text!("Stone"), tone: Tone::Neutral });
+        assert_eq!(tones, [Tone::Ghost, Tone::Selected, Tone::Ghost]);
+        assert_eq!(choices[2], Choice { index: 2, label: text!("Stone"), tone: Tone::Ghost });
         assert_eq!(options.label(1), "Slate");
         assert_eq!(options.label(3), "");
     }
