@@ -24,8 +24,12 @@ use crate::affected::select;
 use crate::failure::Failure;
 use determinator::Determinator;
 use guppy::graph::cargo::CargoResolverVersion;
+#[cfg(test)]
+use guppy::graph::cargo::CargoSet;
 use guppy::graph::feature::StandardFeatures;
 use guppy::graph::{DependencyDirection, PackageGraph, PackageMetadata};
+#[cfg(test)]
+use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 
 /// The graphs a change is simulated at.
@@ -117,5 +121,110 @@ impl Simulation {
             .filter(PackageMetadata::in_workspace)
             .map(|package| package.name().to_owned())
             .collect())
+    }
+}
+
+/// Precomputed reverse-dependency index for [`WIDEST`] over one unchanged [`PackageGraph`], matching
+/// `determinator::Determinator` when `old` and `new` are the same graph without re-running full Cargo build-summary
+/// serialization and diffing on every query.
+#[cfg(test)]
+pub struct WidestIndex {
+    reverse: BTreeMap<String, Vec<String>>,
+    all_members: BTreeSet<String>,
+}
+
+#[cfg(test)]
+impl WidestIndex {
+    /// Builds the [`WIDEST`] reverse-dependency index for `graph` once.
+    pub fn build(graph: &PackageGraph) -> Result<Self, Failure> {
+        let mut options = Determinator::default_cargo_options();
+        options.set_resolver(WIDEST.resolver);
+        let workspace_set = graph.resolve_workspace();
+        let features_only = workspace_set.to_feature_set(StandardFeatures::All);
+
+        let mut reverse: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut all_members = BTreeSet::new();
+        for package in graph.workspace().iter() {
+            let member = package.name().to_owned();
+            all_members.insert(member.clone());
+            let package_set = package.to_package_set();
+            let mut deps = BTreeSet::new();
+            for filter in [StandardFeatures::None, StandardFeatures::Default, StandardFeatures::All] {
+                let initials = package_set.to_feature_set(filter);
+                let cargo_set = CargoSet::new(initials, features_only.clone(), &options).map_err(Failure::new)?;
+                let target = cargo_set.target_features().to_package_set();
+                let host = cargo_set.host_features().to_package_set();
+                let unified = target.union(&host).intersection(&workspace_set);
+                for dep in unified.packages(DependencyDirection::Forward) {
+                    deps.insert(dep.name().to_owned());
+                }
+            }
+            for dep in deps {
+                reverse.entry(dep).or_default().push(member.clone());
+            }
+        }
+
+        Ok(Self { reverse, all_members })
+    }
+
+    /// Every workspace member reached from `marked` (by package name) under [`WIDEST`].
+    pub fn reached(&self, marked: &BTreeSet<String>) -> BTreeSet<String> {
+        let mut reached = BTreeSet::new();
+        let mut stack: Vec<String> = marked.iter().cloned().collect();
+        while let Some(name) = stack.pop() {
+            if !reached.insert(name.clone()) {
+                continue;
+            }
+            if let Some(dependents) = self.reverse.get(&name) {
+                for dependent in dependents {
+                    if !reached.contains(dependent) {
+                        stack.push(dependent.clone());
+                    }
+                }
+            }
+        }
+        reached
+    }
+
+    /// Total number of workspace members in the indexed graph.
+    pub fn member_count(&self) -> usize {
+        self.all_members.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Graphs, WidestIndex};
+    use crate::affected::graph::Workspace;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn widest_index_matches_determinator_on_representative_members() {
+        let Ok(workspace) = Workspace::load() else {
+            panic!("workspace loads");
+        };
+        let graph = workspace.graph();
+        let Ok(index) = WidestIndex::build(graph) else {
+            panic!("widest index builds");
+        };
+        for name in ["aethereal-data", "aethereal-ui", "aethereal-bloomery-desk", "aethereal-chassis-bloomery", "xtask"]
+        {
+            let Ok(pkg) = graph.workspace().member_by_name(name) else {
+                panic!("member {name} exists");
+            };
+            let rel = pkg
+                .manifest_path()
+                .as_std_path()
+                .strip_prefix(graph.workspace().root().as_std_path())
+                .expect("relative manifest")
+                .display()
+                .to_string();
+            let Ok(from_determinator) = Graphs::One(graph).reached(&[rel.as_str()]) else {
+                panic!("determinator runs");
+            };
+            let marked = BTreeSet::from([name.to_owned()]);
+            let from_index = index.reached(&marked);
+            assert_eq!(from_index, from_determinator, "WidestIndex must match Determinator for {name}");
+        }
     }
 }

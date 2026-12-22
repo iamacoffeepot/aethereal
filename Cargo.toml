@@ -188,6 +188,17 @@ opt-level = 3
 [profile.dev.package.wasmtime-internal-cranelift]
 opt-level = 3
 
+# Hot graph-resolution crates exercised by `xtask affected` checks on every PR: optimizing them keeps `xtask`
+# single-second without altering fingerprints of any library or proc-macro crate in the workspace.
+[profile.dev.package.determinator]
+opt-level = 3
+
+[profile.dev.package.guppy]
+opt-level = 3
+
+[profile.dev.package.guppy-summaries]
+opt-level = 3
+
 # The engine's turn runs through several crates, and is only as fast as what is inlined across them.
 [profile.release]
 lto = "fat"
