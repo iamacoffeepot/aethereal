@@ -827,3 +827,36 @@ fn a_waiting_tooltip_in_a_popup_escape_shuts_under_a_still_pointer_never_opens()
     assert!(unlisted, "the anchor's hit has left the list: {:?}", screen.listing);
     assert_eq!(woke, Tip::Away, "the hover ended with its anchor's hit");
 }
+
+#[test]
+fn non_modal_popup_lists_bottom_pass_through_dismiss_hit_that_shuts_it_on_outside_press() {
+    // Catches an overlay screen whose non-modal popup stays open when the person clicks transparent stage space
+    // beneath the overlay (which hits no widget on the overlay screen).
+    let mut screen = screen();
+    let content = || Node::new(Segment::Place(1), Column, Style::default(), vec![button(0, 2)]);
+    let tree = || column(vec![popup(0, Popup::new(), block(0, 40.0, 10.0), vec![content()])]);
+    let popup_at = child(0);
+    laid(&mut screen, tree(), &[]);
+    assert!(!screen.listing.contains(&Listed::Dismiss), "closed popup lists no dismiss hit");
+
+    click(&mut screen, &popup_at);
+    laid(&mut screen, tree(), &[]);
+    let dismiss = screen
+        .listing
+        .iter()
+        .position(|listed| *listed == Listed::Dismiss)
+        .expect("open non-modal popup lists a pass-through dismiss hit");
+    let entry = u32::try_from(dismiss).unwrap_or(u32::MAX);
+    assert!(entry < hit(&screen, &popup_at), "dismiss hit stands beneath all screen widgets so anchors stay clickable");
+    assert!(
+        matches!(screen.listed.get(dismiss), Some(Entry::Hit { pointer: Pointer::Presses, .. })),
+        "dismiss hit uses Pointer::Presses so clicks still pass through to stages underneath"
+    );
+
+    press(&mut screen, entry, 180.0, 180.0);
+    laid(&mut screen, tree(), &[]);
+    assert!(
+        !screen.listing.contains(&Listed::Dismiss),
+        "clicking the outside dismiss hit shuts the popup and removes itself"
+    );
+}

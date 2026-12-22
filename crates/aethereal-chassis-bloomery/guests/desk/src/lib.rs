@@ -67,7 +67,7 @@ use aethereal_actor::{
 use aethereal_bloomery_acp::{AcpSessions, AcpStreamEvent};
 use aethereal_bloomery_journal::{Advanced, Appended, ArtifactRead, HeadIs, Journal, Ref, Staged};
 use aethereal_bloomery_reactor::{Reactors, ViewQueried};
-use aethereal_bloomery_stage::{StageBus, StageBusCommand, StageHubSnapshot};
+use aethereal_bloomery_stage::{StageBus, StageBusCommand, StageHubSnapshot, StageRuntimeFault};
 use aethereal_bloomery_tree::Tree;
 use aethereal_data::{Bound, Ephemeral};
 use aethereal_math::Vec2;
@@ -680,6 +680,19 @@ impl Desk {
     ) -> Result<(), Fault> {
         self.on_sandbox_stage_snapshot(answered);
 
+        Ok(())
+    }
+
+    #[tell]
+    #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result<(), Fault>")]
+    fn stage_runtime_fault(&mut self, fault: StageRuntimeFault, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let now_seconds = turn.wall_time().millis() / 1000;
+        let reason = text!("{}: {}", fault.source, fault.detail);
+        self.agent_notice = AgentConnectionNotice::Detached { reason };
+        self.thread.notice(text!("**Runtime fault (`{}`):** {}", fault.source, fault.detail), now_seconds);
+        if self.is_waiting() {
+            self.end_turn(Str::empty(), now_seconds);
+        }
         Ok(())
     }
 

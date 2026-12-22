@@ -2,7 +2,7 @@
 //! and, beside it, the structured GPU-picked actor & draw-list metadata expanded on submit
 //! ([`format_desk_prompt`](aethereal_bloomery_views::format_desk_prompt)).
 
-pub use aethereal_bloomery_desk_ui::highlight::TargetHighlight;
+pub use aethereal_bloomery_desk_ui::highlight::{HighlightTarget, TargetHighlight};
 
 use super::Desk;
 use super::canvas::HoveredInspect;
@@ -48,16 +48,23 @@ impl Desk {
         self.ui.laid(path).and_then(shown)
     }
 
-    /// The live bounds of every inspected element whose pin's token stands in the draft, in the screen's pixels, for
-    /// [`TargetHighlight`]: one that shows nowhere now is left out, and drawn again once it shows.
+    /// The live bounds and corner radius of every inspected element whose pin's token stands in the draft, in the
+    /// screen's pixels, for [`TargetHighlight`]: one that shows nowhere now is left out, and drawn again once it shows.
     #[must_use]
-    pub fn pin_highlights(&self) -> Vec<Rect2> {
+    pub fn pin_highlights(&self) -> Vec<HighlightTarget> {
         let draft = self.state.draft();
 
         self.pins
             .iter()
             .filter(|held| draft.contains(held.pin.label.as_str()))
-            .filter_map(|held| self.anchor_bounds(&held.anchor))
+            .filter_map(|held| {
+                let rect = self.anchor_bounds(&held.anchor)?;
+                let radius = match &held.anchor {
+                    Anchor::Node(path) => self.ui.style_radius(path),
+                    Anchor::Loose => 0.0,
+                };
+                Some(HighlightTarget { rect, radius })
+            })
             .collect()
     }
 

@@ -697,14 +697,40 @@ impl Desk {
             self.runtime_sync.genesis_in_flight = false;
         }
         let Answered::Yes(ViewQueried::Answer { payload, .. }) = answered else {
-            if querying == DeskQuery::Genesis {
-                if self.link.session == SessionLink::Asking {
-                    self.link.session = SessionLink::Unopened;
+            match querying {
+                DeskQuery::Genesis => {
+                    if self.link.session == SessionLink::Asking {
+                        self.link.session = SessionLink::Unopened;
+                    }
+                    if self.runtime_sync.genesis_dirty {
+                        self.runtime_sync.genesis_dirty = false;
+                        self.query_genesis(turn)?;
+                    }
                 }
-                if self.runtime_sync.genesis_dirty {
-                    self.runtime_sync.genesis_dirty = false;
-                    self.query_genesis(turn)?;
+                DeskQuery::Session { session } => {
+                    let matches_main = self.active_agent.is_main() && self.link.session.follows(&session);
+                    let matches_agent = !self.active_agent.is_main() && self.followed_agent_session.matches(&session);
+                    if (matches_main || matches_agent) && self.is_waiting() {
+                        let reason = match &answered {
+                            Answered::Yes(ViewQueried::Faulted) => Str::from_static(
+                                "Session view faulted in journal — restart Bloomery to refresh active reactors.",
+                            ),
+                            Answered::Yes(ViewQueried::NotDeployed) => {
+                                Str::from_static("Session view is not deployed yet.")
+                            }
+                            Answered::Yes(ViewQueried::Fault { detail }) => {
+                                let msg = turn.read_utf8(detail);
+                                text!("Session view query faulted: {msg}")
+                            }
+                            _ => Str::from_static("Session view did not answer."),
+                        };
+                        let now_seconds = turn.wall_time().millis() / 1000;
+                        self.agent_notice = AgentConnectionNotice::Detached { reason: reason.clone() };
+                        self.thread.notice(text!("**Session error:** {reason}"), now_seconds);
+                        self.end_turn(Str::empty(), now_seconds);
+                    }
                 }
+                DeskQuery::AgentDetail { .. } | DeskQuery::Branches => {}
             }
             return Ok(());
         };

@@ -576,6 +576,9 @@ pub fn agent_tab_select_btn() -> Style {
         height: Length::Pixels(22.0),
         gap: gap(5.0, 0.0),
         align_items: Alignment::Center,
+        hover_background: Some(Colour::CLEAR),
+        press_background: Some(Colour::CLEAR),
+        radius: 5.0,
         shrink: 1.0,
         min_width: Length::Pixels(0.0),
         ..Style::default()

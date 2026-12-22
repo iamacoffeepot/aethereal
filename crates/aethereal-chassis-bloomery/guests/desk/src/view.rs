@@ -2384,12 +2384,6 @@ aethereal_ui::view! { Desk, ui,
                             },
                             Row { style: project_row_inner,
                                 Text { style: projects_new_text(self.theme), "+ New Project" }
-                                Column { style: spacer }
-                                Svg { ..,
-                                    style: tiny_glyph_slot(self.chevron_colour()),
-                                    source: self.bloom_menu_chevron(),
-                                    fit: PictureFit::Contain,
-                                }
                             }
                             Column {
                                 style: agent_dropdown_panel(self.theme),

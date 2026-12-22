@@ -16,10 +16,12 @@ use aethereal_bloomery_programs::{
     AttentionDischargeInput, BranchMerged, BuildPublished, DeployTarget, EnqueuePatch, MergeBranch, MergeHow,
     PatchEnqueued, PublishBuild,
 };
-use aethereal_bloomery_reactor::{ReactorSettings, Reactors};
+use aethereal_bloomery_reactor::{
+    ReactorFault, ReactorFaultReason, ReactorName, ReactorSettings, Reactors, ViewFault, ViewFaultReason, ViewName,
+};
 use aethereal_bloomery_stage::{
-    AttentionResolution, AttentionVerdict, MergeStatus, StageBus, StageBusCommand, StageHubSnapshot, SteeringCadence,
-    SubscribeObserver, TrajectoryPhase, WorkerPhase,
+    AttentionResolution, AttentionVerdict, MergeStatus, StageBus, StageBusCommand, StageHubSnapshot, StageRuntimeFault,
+    SteeringCadence, SubscribeObserver, TrajectoryPhase, WorkerPhase,
 };
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{BranchHead, MAIN_SOURCE, UPSTREAM_SOURCE};
@@ -48,13 +50,21 @@ struct ObserverConfig;
 #[kind(name = "bloomery.queue_test.observer")]
 struct Observer {
     latest: StageHubSnapshot,
+    faults: Vec<StageRuntimeFault>,
 }
 
 #[actor(parent = Anywhere, depends(StageBus))]
 impl Observer {
     fn begin(_: ObserverConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         turn.to(path::<StageBus>(())).send(&SubscribeObserver)?;
-        Ok(Self { latest: StageHubSnapshot::default() })
+        Ok(Self { latest: StageHubSnapshot::default(), faults: Vec::new() })
+    }
+
+    #[tell]
+    #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result<(), Fault>")]
+    fn on_runtime_fault(&mut self, fault: StageRuntimeFault, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.faults.push(fault);
+        Ok(())
     }
 
     #[tell]
@@ -1723,5 +1733,47 @@ fn multi_commit_branch_descended_from_main_enqueues_clean() -> Result<(), Unhear
     let snap = &harness.state(observer)?.latest;
     assert_eq!(snap.patches.len(), 1);
     assert_eq!(snap.patches[0].merge_status, MergeStatus::Clean);
+    Ok(())
+}
+
+#[test]
+fn live_reactor_and_view_faults_forward_to_observers() -> Result<(), Unheard> {
+    // Catches silent journal `ViewFault` / `ReactorFault` entries that leave `Desk` stuck waiting without notice.
+    let (mut harness, _dir) = harness_with_queue("runtime_faults")?;
+    let observer = harness.root::<Observer>();
+    assert!(harness.state(observer)?.faults.is_empty());
+
+    let mut batch = Batch::new();
+    batch
+        .event(
+            &ViewFault {
+                view: ViewName::new("bloomery.llm.session"),
+                entry: Seq::new(87),
+                reason: ViewFaultReason::Failed,
+                detail: Str::from_static("entry layout mismatch"),
+            },
+            Cause::Seed,
+        )
+        .map_err(|why| Unheard::Program(format!("{why}")))?;
+    batch
+        .event(
+            &ReactorFault {
+                reactor: ReactorName::new("bloomery.desk"),
+                entry: Seq::new(88),
+                reason: ReactorFaultReason::BundleInvalid,
+                detail: Str::from_static("session view faulted"),
+            },
+            Cause::Seed,
+        )
+        .map_err(|why| Unheard::Program(format!("{why}")))?;
+    let _head = append_batch(&mut harness, Seq::ZERO, &batch)?;
+    harness.settle();
+
+    let faults = &harness.state(observer)?.faults;
+    assert_eq!(faults.len(), 2, "both live view and reactor faults must reach StageBus observers");
+    assert_eq!(faults[0].source.as_str(), "view bloomery.llm.session");
+    assert_eq!(faults[0].detail.as_str(), "entry layout mismatch");
+    assert_eq!(faults[1].source.as_str(), "reactor bloomery.desk");
+    assert_eq!(faults[1].detail.as_str(), "session view faulted");
     Ok(())
 }

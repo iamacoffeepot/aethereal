@@ -85,12 +85,6 @@ impl Desk {
         matches!(self.drawer_tab, DrawerTab::Export)
     }
 
-    /// Downward chevron icon shown on the `+ New Project` popout trigger.
-    #[must_use]
-    pub fn bloom_menu_chevron(&self) -> aethereal_ui::SvgSource {
-        self.fold_chevron(true)
-    }
-
     /// Whether any `.bloom` modal (`ImportPrompt` or `TrustReview`) is currently open.
     #[must_use]
     pub fn bloom_modal_open(&self) -> bool {

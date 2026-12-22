@@ -108,6 +108,7 @@ aethereal_ui::style! {
         height: Length::Pixels(STAGE_LENS_STRIP_HEIGHT_PIXELS - 3.0),
         min_width: Length::Pixels(0.0),
         padding: pad(9.0, 9.0, 0.0, 0.0),
+        radius: 4.0,
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
         shrink: 1.0,

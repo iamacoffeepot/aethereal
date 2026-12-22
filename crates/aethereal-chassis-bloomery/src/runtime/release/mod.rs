@@ -23,7 +23,7 @@ use aethereal_bloomery_tree::archive::{
 use aethereal_bloomery_tree::{
     BlobWrite, Commit, CommitWrite, LandedBlob, LandedHistory, MemoryStore, land_tree_and_commits,
 };
-use aethereal_data::{Bound, FixedStr, Plain, Str, text, to_bytes};
+use aethereal_data::{Bound, Digest, FixedStr, Plain, Str, text, to_bytes};
 use core::error::Error;
 use core::fmt;
 use std::collections::BTreeMap;
@@ -199,6 +199,92 @@ pub enum GenesisPrepared {
     Failed { detail: Str },
 }
 
+/// Request to check whether the running binary's bundled views and reactors differ from `current_active` in the
+/// journal and, if so, build the atomic [`ACTIVE_REACTORS`] refresh + [`Booted`] batch off the step thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.boot.prepare_reactor_refresh")]
+pub struct PrepareReactorRefresh {
+    /// Current `ACTIVE_REACTORS` target digest in the journal, when set.
+    pub current_active: Option<Digest>,
+    /// Wall-clock timestamp carried on the [`Booted`] event committed alongside the refresh.
+    pub started_millis: u64,
+}
+
+/// Outcome of [`PrepareReactorRefresh`].
+#[derive(Debug, Bound)]
+#[kind(name = "bloomery.boot.reactor_refresh_prepared")]
+pub enum ReactorRefreshPrepared {
+    /// The journal's `ACTIVE_REACTORS` already matches this binary's bundled views and reactors (or none are bundled).
+    UpToDate,
+    /// Ready to stage `blobs` and atomically move `ACTIVE_REACTORS` + append [`Booted`].
+    Refresh { blobs: Vec<Bytes>, batch: Bytes },
+    /// Preparing the refresh batch failed.
+    Failed { detail: Str },
+}
+
+/// Builds the bundled [`ReactorSet`] and staged `.wasm` blobs from `views_wasm` and `reactors_wasm`.
+fn build_bundled_reactors(
+    store: &mut MemoryStore,
+    blobs: &mut Vec<LandedBlob>,
+    views_wasm: Option<&[u8]>,
+    reactors_wasm: Option<&[u8]>,
+) -> Result<ReactorSet, GenesisError> {
+    let mut reactors = ReactorSet::default();
+    if let Some(bytes) = views_wasm {
+        let bundle = store.write_blob(&Blob(bytes.to_vec())).map_err(|error| GenesisError::new(text!("{error}")))?;
+        blobs.push(LandedBlob { reference: bundle, bytes: bytes.to_vec() });
+        for name in [SessionView::NAME, GenesisView::NAME, BuildView::NAME, BranchView::NAME, AgentView::NAME] {
+            reactors.views.insert(name, ViewRef { bundle, name });
+        }
+    }
+    if let Some(bytes) = reactors_wasm {
+        let bundle = store.write_blob(&Blob(bytes.to_vec())).map_err(|error| GenesisError::new(text!("{error}")))?;
+        blobs.push(LandedBlob { reference: bundle, bytes: bytes.to_vec() });
+        for name in [SessionReactor::NAME, DeskReactor::NAME] {
+            reactors.reactors.insert(name, ReactorRef { bundle, name, config: None });
+        }
+    }
+    Ok(reactors)
+}
+
+/// Prepares an atomic [`ACTIVE_REACTORS`] refresh batch when `views_wasm` / `reactors_wasm` yield a [`ReactorSet`]
+/// digest different from `current_active`.
+///
+/// # Errors
+///
+/// [`GenesisError`] if hashing or encoding the reactor artifacts fails.
+/// Prepared atomic [`ACTIVE_REACTORS`] refresh batch and its staged `.wasm` blobs.
+#[derive(Debug)]
+pub struct PreparedReactorRefresh {
+    pub blobs: Vec<LandedBlob>,
+    pub batch: Batch,
+    pub reactors: Ref<ReactorSet>,
+}
+
+pub fn prepare_reactor_refresh(
+    current_active: Option<Digest>,
+    views_wasm: Option<&[u8]>,
+    reactors_wasm: Option<&[u8]>,
+    started_millis: u64,
+) -> Result<Option<PreparedReactorRefresh>, GenesisError> {
+    let mut store = MemoryStore::new();
+    let mut blobs = Vec::new();
+    let reactors = build_bundled_reactors(&mut store, &mut blobs, views_wasm, reactors_wasm)?;
+    if reactors.views.is_empty() && reactors.reactors.is_empty() {
+        return Ok(None);
+    }
+    let mut batch = Batch::new();
+    let reactors_ref = batch.stage(&reactors).map_err(|error| GenesisError::new(text!("{error}")))?;
+    if current_active == Some(reactors_ref.digest()) {
+        return Ok(None);
+    }
+    batch
+        .event(&ACTIVE_REACTORS.move_to(reactors_ref).into_event(), Cause::Seed)
+        .map_err(|error| GenesisError::new(text!("{error}")))?;
+    batch.event(&Booted { started_millis }, Cause::Seed).map_err(|error| GenesisError::new(text!("{error}")))?;
+    Ok(Some(PreparedReactorRefresh { blobs, batch, reactors: reactors_ref }))
+}
+
 /// Prepared genesis payload before placing bytes into the engine's blob store.
 #[derive(Debug)]
 pub struct PreparedGenesis {
@@ -276,21 +362,7 @@ pub fn prepare_genesis_from_archive(
         screens.insert(*name, reference);
     }
 
-    let mut reactors = ReactorSet::default();
-    if let Some(bytes) = views_wasm {
-        let bundle = store.write_blob(&Blob(bytes.to_vec())).map_err(|error| GenesisError::new(text!("{error}")))?;
-        blobs.push(LandedBlob { reference: bundle, bytes: bytes.to_vec() });
-        for name in [SessionView::NAME, GenesisView::NAME, BuildView::NAME, BranchView::NAME, AgentView::NAME] {
-            reactors.views.insert(name, ViewRef { bundle, name });
-        }
-    }
-    if let Some(bytes) = reactors_wasm {
-        let bundle = store.write_blob(&Blob(bytes.to_vec())).map_err(|error| GenesisError::new(text!("{error}")))?;
-        blobs.push(LandedBlob { reference: bundle, bytes: bytes.to_vec() });
-        for name in [SessionReactor::NAME, DeskReactor::NAME] {
-            reactors.reactors.insert(name, ReactorRef { bundle, name, config: None });
-        }
-    }
+    let reactors = build_bundled_reactors(&mut store, &mut blobs, views_wasm, reactors_wasm)?;
 
     let reactors_ref = batch.stage(&reactors).map_err(|error| GenesisError::new(text!("{error}")))?;
     let release_value = Release { version, source: commit, programs, screens, reactors: reactors_ref };
@@ -415,6 +487,57 @@ impl GenesisPreparer {
 
         Ok(GenesisPrepared::Ready { blobs, batch })
     }
+
+    #[request]
+    fn prepare_refresh(
+        &mut self,
+        req: PrepareReactorRefresh,
+        turn: &mut BlockingTurn<'_, Self>,
+    ) -> Result<ReactorRefreshPrepared, Fault> {
+        let prepared = match prepare_reactor_refresh(
+            req.current_active,
+            bundled_views_wasm(),
+            bundled_reactors_wasm(),
+            req.started_millis,
+        ) {
+            Ok(Some(prepared)) => prepared,
+            Ok(None) => {
+                turn.close();
+                return Ok(ReactorRefreshPrepared::UpToDate);
+            }
+            Err(error) => {
+                turn.close();
+                return Ok(ReactorRefreshPrepared::Failed { detail: error.detail });
+            }
+        };
+        let PreparedReactorRefresh { blobs: landed_blobs, batch: batch_val, .. } = prepared;
+        let batch_bytes = match to_bytes(&batch_val) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                turn.close();
+                return Ok(ReactorRefreshPrepared::Failed { detail: text!("{error}") });
+            }
+        };
+        let mut blobs = Vec::with_capacity(landed_blobs.len());
+        for blob in landed_blobs {
+            let Ok(bytes) = turn.put(blob.bytes) else {
+                turn.close();
+                return Ok(ReactorRefreshPrepared::Failed {
+                    detail: text!("reactor refresh blob did not fit in the blob budget"),
+                });
+            };
+            blobs.push(bytes);
+        }
+        let Ok(batch) = turn.put(batch_bytes) else {
+            turn.close();
+            return Ok(ReactorRefreshPrepared::Failed {
+                detail: text!("reactor refresh batch did not fit in the blob budget"),
+            });
+        };
+        turn.close();
+
+        Ok(ReactorRefreshPrepared::Refresh { blobs, batch })
+    }
 }
 
 fn insert_bundled(target: &mut BTreeMap<FixedStr<64>, Vec<u8>>, key: &str, wasm: Option<&[u8]>) {
@@ -429,7 +552,7 @@ fn insert_bundled(target: &mut BTreeMap<FixedStr<64>, Vec<u8>>, key: &str, wasm:
 
 #[cfg(test)]
 mod tests {
-    use super::{ReleaseVersion, VersionError};
+    use super::{PreparedReactorRefresh, ReleaseVersion, VersionError, prepare_reactor_refresh};
 
     #[test]
     fn parses_formats_and_orders_versions_per_semver() {
@@ -454,5 +577,29 @@ mod tests {
         assert_eq!(ReleaseVersion::parse("0.1.0-bad space"), Err(VersionError::PreRelease));
         let too_long = format!("0.1.0-{}", "a".repeat(33));
         assert_eq!(ReleaseVersion::parse(&too_long), Err(VersionError::PreRelease));
+    }
+
+    #[test]
+    fn prepare_reactor_refresh_detects_stale_active_reactors_and_skips_when_matching() {
+        let old_views = b"old-views-wasm";
+        let new_views = b"new-views-wasm";
+        let reactors = b"reactors-wasm";
+
+        let PreparedReactorRefresh { blobs, reactors: reactors_ref, .. } =
+            prepare_reactor_refresh(None, Some(old_views), Some(reactors), 100)
+                .expect("initial refresh succeeds")
+                .expect("unset head produces refresh batch");
+        assert_eq!(blobs.len(), 2);
+
+        let up_to_date = prepare_reactor_refresh(Some(reactors_ref.digest()), Some(old_views), Some(reactors), 200)
+            .expect("matching check succeeds");
+        assert!(up_to_date.is_none(), "matching ACTIVE_REACTORS produces no redundant refresh");
+
+        let PreparedReactorRefresh { blobs: upgraded_blobs, reactors: upgraded_ref, .. } =
+            prepare_reactor_refresh(Some(reactors_ref.digest()), Some(new_views), Some(reactors), 300)
+                .expect("upgrade check succeeds")
+                .expect("different bundled views wasm triggers ACTIVE_REACTORS refresh");
+        assert_eq!(upgraded_blobs.len(), 2);
+        assert_ne!(upgraded_ref.digest(), reactors_ref.digest());
     }
 }

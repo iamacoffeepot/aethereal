@@ -279,6 +279,8 @@ pub struct DescribedElement {
     pub rect: Option<Rect2>,
     /// Visible clipped bounding box in the actor's coordinates, when known.
     pub visible: Option<Rect2>,
+    /// Corner radius in the actor's surface pixels (`0.0` for sharp rectangles).
+    pub radius: f32,
     /// Whether this element handles pointer events (`Pointer != Pointer::Ignores`).
     pub interactive: bool,
     /// Typed inspector properties attached by the owning screen or widget.

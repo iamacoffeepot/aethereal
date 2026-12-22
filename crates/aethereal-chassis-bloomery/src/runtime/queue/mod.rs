@@ -36,10 +36,10 @@ use aethereal_bloomery_programs::{
     AgentSpawned, CheckSteeringCadence, DeployPin, EnqueuePatch, EvaluateBuildSteering, ListAgents, PatchEnqueued,
     ReadAgentTranscript, SpawnAgent, SteeringCadenceChecked,
 };
-use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewQueried, to_bare};
+use aethereal_bloomery_reactor::{QueryView, ReactorFault, Reactors, View, ViewFault, ViewQueried, to_bare};
 use aethereal_bloomery_stage::{
     AttentionVerdict, MergeStatus, QueuedPatch, StageAgentRuntimeSettings, StageBus, StageQueueAction, StageQueueSync,
-    SteeringCadence, SubscribeQueueBridge, WorkerJob, WorkerPhase,
+    StageRuntimeFault, SteeringCadence, SubscribeQueueBridge, WorkerJob, WorkerPhase,
 };
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{
@@ -278,6 +278,7 @@ pub struct QueueBridge {
     scan_cursor: Seq,
     scanning: bool,
     pending_scan: bool,
+    initial_scan_settled: bool,
     next_call: u64,
     next_worker_id: u64,
     next_patch_id: u64,
@@ -299,12 +300,15 @@ pub struct QueueBridge {
 impl QueueBridge {
     fn begin(_: QueueBridgeConfig, turn: &mut aethereal_actor::Beginning<'_, Self>) -> Result<Self, Fault> {
         turn.to(path::<Journal>(())).send(&Listen)?;
+        turn.to(path::<Journal>(()))
+            .ask(&ReadEntries { since: Seq::ZERO, limit: SCAN_PAGE_ENTRIES }, &Scanning::Live)?;
         turn.to(path::<StageBus>(())).send(&SubscribeQueueBridge)?;
         turn.to(path::<Acp>(())).ask(&ListProfiles, &ProfilesQuery)?;
         Ok(Self {
             scan_cursor: Seq::ZERO,
-            scanning: false,
+            scanning: true,
             pending_scan: false,
+            initial_scan_settled: false,
             next_call: 1,
             next_worker_id: 1,
             next_patch_id: 1,
@@ -432,14 +436,26 @@ impl QueueBridge {
             return Ok(());
         };
         let mut dirty = false;
+        let mut live_faults = Vec::new();
         for entry in &page {
             self.scan_cursor = self.scan_cursor.max(entry.seq);
             if self.apply_entry(entry) {
                 dirty = true;
             }
+            if self.initial_scan_settled {
+                if let Some(fault) = extract_runtime_fault(entry) {
+                    live_faults.push(fault);
+                }
+            }
+        }
+        if self.scan_cursor >= head {
+            self.initial_scan_settled = true;
         }
         if dirty {
             self.sync_stage_bus(turn)?;
+        }
+        for fault in live_faults {
+            turn.to(path::<StageBus>(())).send(&fault)?;
         }
         if self.scan_cursor < head || self.pending_scan {
             self.pending_scan = false;
@@ -1471,6 +1487,28 @@ fn extract_json_string_field<'a>(raw: &'a str, key: &str) -> Option<&'a str> {
         if ch == '"' {
             return Some(&rest[..idx]);
         }
+    }
+    None
+}
+
+fn extract_runtime_fault(entry: &Entry) -> Option<StageRuntimeFault> {
+    if entry.kind_key == ReactorFault::KEY {
+        let fault = decode_entry::<ReactorFault>(entry)?;
+        let detail = if fault.detail.is_empty() {
+            text!("{:?}", fault.reason)
+        } else {
+            fault.detail
+        };
+        return Some(StageRuntimeFault { seq: entry.seq.value(), source: text!("reactor {}", fault.reactor), detail });
+    }
+    if entry.kind_key == ViewFault::KEY {
+        let fault = decode_entry::<ViewFault>(entry)?;
+        let detail = if fault.detail.is_empty() {
+            text!("{:?}", fault.reason)
+        } else {
+            fault.detail
+        };
+        return Some(StageRuntimeFault { seq: entry.seq.value(), source: text!("view {}", fault.view), detail });
     }
     None
 }

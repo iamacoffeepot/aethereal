@@ -6,13 +6,14 @@ use super::super::around::Around;
 use super::{Popper, Stands, Surface, conceal};
 use crate::layout::Boxed;
 use crate::tree::Flat;
-use crate::widget::{Axis, Laid, Side, anchor};
+use crate::widget::{Axis, Laid, Opens, Side, anchor};
 use aethereal_math::{Rect2, Vec2};
 
 /// What a screen lists of its widgets as a layout walks them: beneath its top layer, then the layer of each open popup,
 /// in the order the walk opened them, which is tree order.
 #[derive(Debug, Default)]
 pub struct Layers {
+    dismiss: Option<Rect2>,
     base: Vec<Slot>,
     tops: Vec<(usize, Vec<Slot>)>,
 }
@@ -21,6 +22,12 @@ impl Layers {
     /// Opens the layer of the popup at `popup` in the list, over every layer opened before it.
     pub fn open(&mut self, popup: usize) {
         self.tops.push((popup, Vec::new()));
+    }
+
+    /// Registers a full-viewport pass-through press hit beneath all widgets so clicking transparent space outside the
+    /// screen still dismisses open non-modal popups.
+    pub fn dismiss_outside(&mut self, screen: Rect2) {
+        self.dismiss = Some(screen);
     }
 
     /// Lists `slots`, of a widget that stands as `stands` says, after what was listed there before.
@@ -51,9 +58,14 @@ impl Layers {
         }
     }
 
-    /// Everything listed, beneath the top layer first and then each popup's layer in turn.
+    /// Everything listed, with any pass-through outside-dismiss hit at the bottom, then beneath the top layer, then
+    /// each popup's layer in turn.
     pub fn order(self) -> Vec<Slot> {
-        let mut order = self.base;
+        let mut order = Vec::with_capacity(self.base.len() + usize::from(self.dismiss.is_some()));
+        if let Some(rect) = self.dismiss {
+            order.push(Slot::Dismiss { rect });
+        }
+        order.extend(self.base);
         for (_, layer) in self.tops {
             order.extend(layer);
         }
@@ -150,6 +162,8 @@ pub fn lift(
     if popper.modal() {
         let backdrop = Slot::Backdrop { path: node.path.clone(), rect: screen };
         layers.list(Stands::Top { popup: at }, vec![backdrop]);
+    } else if matches!(popper.layer.opens, Opens::Pressed { .. } | Opens::Secondary { .. } | Opens::Hovered { .. }) {
+        layers.dismiss_outside(screen);
     }
     let first = anchor(node.path);
     for child in node.children.iter().filter(|child| *flat[**child].path != first) {

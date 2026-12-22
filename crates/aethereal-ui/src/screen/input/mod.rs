@@ -181,6 +181,12 @@ impl Screen {
                 }
                 return heard;
             }
+            Listed::Dismiss => {
+                if let PointerEvent::PointerDown { .. } = event {
+                    self.pressed_in(&Pressing::Outside);
+                }
+                return heard;
+            }
             Listed::Child(slot) => {
                 if let PointerEvent::PointerDown { button, .. } = event {
                     self.pressed_into(&slot, button, &mut heard);
