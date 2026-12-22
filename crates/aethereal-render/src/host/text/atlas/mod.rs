@@ -12,8 +12,8 @@ pub mod texture;
 use super::faces::FontKey;
 use super::generate::{GeneratedField, Ink};
 use crate::font::GlyphId;
+use rustc_hash::FxHashMap;
 use shelf::Shelves;
-use std::collections::HashMap;
 
 /// A glyph of a font, as the atlas keys it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -86,7 +86,7 @@ pub struct Atlas {
 /// how full the atlas is is read without a walk (ADR-0053).
 #[derive(Debug, Default)]
 struct Slots {
-    held: HashMap<GlyphKey, Slot>,
+    held: FxHashMap<GlyphKey, Slot>,
     used_texels: u64,
 }
 
@@ -210,7 +210,7 @@ impl Atlas {
     /// packed again from nothing when it can grow no further, keeping first the glyphs drawn at `latest`, then those
     /// added, then the rest, most lately drawn first, as `drawn` says when each glyph was last drawn. A glyph in the
     /// atlas already is left where it is.
-    pub fn add(&mut self, fields: &[(GlyphKey, Field)], drawn: &HashMap<GlyphKey, u64>, latest: u64) -> Added {
+    pub fn add(&mut self, fields: &[(GlyphKey, Field)], drawn: &FxHashMap<GlyphKey, u64>, latest: u64) -> Added {
         let first_side = self.side;
         let mut placed = Vec::with_capacity(fields.len());
         let mut fitted = true;
@@ -261,7 +261,7 @@ impl Atlas {
 
     /// Packs the atlas again from nothing at its longest side, with the glyphs `fields` added, as [`add`](Self::add)
     /// says.
-    fn pack_again(&mut self, fields: &[(GlyphKey, Field)], drawn: &HashMap<GlyphKey, u64>, latest: u64) -> Added {
+    fn pack_again(&mut self, fields: &[(GlyphKey, Field)], drawn: &FxHashMap<GlyphKey, u64>, latest: u64) -> Added {
         self.side = self.most;
         self.shelves = Shelves::new(self.side);
         self.packings += 1;

@@ -32,7 +32,7 @@ use crate::uniforms::UniformsId;
 use aethereal_actor::{Bytes, Fault, Level, Turn};
 use aethereal_data::{ActorId, PathSegment};
 use aethereal_window::{Hearer, KeyHearer, KeysEntry, KeysListed, WindowId};
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 /// One thing drawn at each frame, holding all it draws with, so a frame builds nothing and releasing what it was made
 /// of frees it only once the placement goes (ADR-0023): its mesh and how many it draws, and each pass it joins.
@@ -365,7 +365,7 @@ impl Kept {
     /// Checks `list`, sent by `by`, whole, and keeps it in place of `by`'s last list: refused as [`Lists::check`]
     /// refuses it.
     pub(super) fn listed(&mut self, list: Vec<Listed>, by: ActorId) -> Result<(), ListRefused> {
-        let listable = Listable { meshes: &self.placements, texts: &self.text.placed, dispatches: &self.dispatches };
+        let listable = Listable { meshes: &self.placements, texts: self.text.placed(), dispatches: &self.dispatches };
 
         self.lists.check(list, by, &listable)
     }
@@ -513,7 +513,7 @@ impl Finds for Kept {
         // Only a use in an offscreen frame makes a pair, and only a read with a write: each storage's readers and
         // writers there are paired, not every use with every other, which a storage bound by every placement of a
         // window's frame would make millions of.
-        let mut uses: HashMap<u64, (Vec<Use>, Vec<Use>)> = HashMap::new();
+        let mut uses: FxHashMap<u64, (Vec<Use>, Vec<Use>)> = FxHashMap::default();
         for (storage, used) in self.storage_uses().filter(|(_, used)| used.frame.offscreen_id().is_some()) {
             let (readers, writers) = uses.entry(storage).or_default();
             match used.access {

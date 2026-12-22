@@ -135,7 +135,9 @@ pub(in crate::host::renderer) fn drawn_in_main(kept: &Kept) -> Vec<u64> {
     };
     let id = |drawable: &Drawable<'_>| match drawable {
         Drawable::Mesh(drawn, _) => kept.placements.iter().find(|(_, made)| ptr::eq(*made, *drawn)).map(|(id, _)| id),
-        Drawable::Text(drawn, _) => kept.text.placed.iter().find(|(_, made)| ptr::eq(*made, *drawn)).map(|(id, _)| id),
+        Drawable::Text(drawn, _) => {
+            kept.text.placed().iter().find(|(_, made)| ptr::eq(*made, *drawn)).map(|(id, _)| id)
+        }
     };
 
     kept.drawn((Frame::Main(window()), PassName::of::<Main>()), &fits)

@@ -10,6 +10,7 @@ use crate::placement::PlacementId;
 use aethereal_data::Plain;
 use aethereal_window::CursorImage;
 use aethereal_window::KeySet;
+use std::collections::HashMap;
 
 /// The actor whose lists these are, another root, and actors that stand as children of theirs.
 const MAKER: ActorId = ActorId::new(1);

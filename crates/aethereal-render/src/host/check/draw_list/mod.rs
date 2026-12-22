@@ -11,7 +11,7 @@ use aethereal_actor::{Bytes, ProtocolRef};
 use aethereal_data::{ActorId, ActorPath, PathSegment};
 use aethereal_math::{Rect2, Vec2};
 use aethereal_window::{Cursor, CursorUnfit, Hearer, Hearing, KeyHearer, KeysEntry, Reach};
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::slice;
 use std::vec;
 
@@ -208,15 +208,15 @@ pub struct ActorMeta {
 #[derive(Debug)]
 pub struct Lists {
     roots: Vec<ActorId>,
-    kept: HashMap<ActorId, Vec<Listed>>,
-    meta: HashMap<ActorId, ActorMeta>,
+    kept: FxHashMap<ActorId, Vec<Listed>>,
+    meta: FxHashMap<ActorId, ActorMeta>,
     generation: u64,
 }
 
 impl Lists {
     /// No list kept, with the program's root list `roots`, fixed for the program's life (ADR-0055).
     pub fn new(roots: Vec<ActorId>) -> Self {
-        Self { roots, kept: HashMap::new(), meta: HashMap::new(), generation: 0 }
+        Self { roots, kept: FxHashMap::default(), meta: FxHashMap::default(), generation: 0 }
     }
 
     /// Records `actor`'s path and optional [`EntryDescriber`] capability for GPU pixel inspection.
@@ -245,7 +245,7 @@ impl Lists {
     /// twice. A placement id with no kept placement (released, or never made) is skipped, leaving the rest in order
     /// (ADR-0031). One that fails is refused, and `by`'s last list stands.
     pub fn check(&mut self, list: Vec<Listed>, by: ActorId, kept: &impl Listables) -> Result<(), ListRefused> {
-        let mut seen = HashSet::new();
+        let mut seen = FxHashSet::default();
         let mut open: Vec<u32> = Vec::new();
         let mut kept_list = Vec::with_capacity(list.len());
         for (entry, at) in list.into_iter().zip(0..) {
@@ -287,12 +287,15 @@ impl Lists {
     /// Takes the placement or dispatch `id`, which its maker `by` released, out of `by`'s list, keeping the rest in
     /// order.
     pub fn released(&mut self, id: u64, by: ActorId) {
-        if let Some(list) = self.kept.get_mut(&by) {
-            let before = list.len();
-            list.retain(|entry| !entry.names(id));
-            if list.len() != before {
-                self.generation += 1;
-            }
+        let Some(list) = self.kept.get_mut(&by) else {
+            return;
+        };
+        // A list names a placement or dispatch once at most (`check` refuses one named twice), so the search stops at
+        // the first entry naming it.
+        let named = list.iter().position(|entry| entry.names(id));
+        if let Some(at) = named {
+            list.remove(at);
+            self.generation += 1;
         }
     }
 
@@ -329,7 +332,7 @@ impl Lists {
 
 /// The walk of the lists from a set of roots, as [`Lists::walk`] answers it.
 pub struct Walked<'a> {
-    kept: &'a HashMap<ActorId, Vec<Listed>>,
+    kept: &'a FxHashMap<ActorId, Vec<Listed>>,
     roots: vec::IntoIter<ActorId>,
     /// The lists being drawn, the one called last on top: a stack, so the walk's depth costs no frames.
     entered: Vec<Entered<'a>>,

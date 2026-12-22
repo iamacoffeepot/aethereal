@@ -6,7 +6,7 @@ mod tests;
 
 use crate::stats::GpuMemory;
 use aethereal_data::ActorId;
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 /// The ids the renderer gives what it makes, from one count it never takes back, so an id once released names
 /// nothing again.
@@ -27,12 +27,12 @@ impl Ids {
 /// What the renderer has made of one sort, by id, each beside the actor that made it.
 #[derive(Debug)]
 pub struct Made<T> {
-    kept: HashMap<u64, (ActorId, T)>,
+    kept: FxHashMap<u64, (ActorId, T)>,
 }
 
 impl<T> Default for Made<T> {
     fn default() -> Self {
-        Self { kept: HashMap::new() }
+        Self { kept: FxHashMap::default() }
     }
 }
 
@@ -260,7 +260,7 @@ impl<T> Weighed<T> {
 /// from the first thing it made until it ends.
 #[derive(Debug, Default)]
 pub struct Makers {
-    watched: HashSet<ActorId>,
+    watched: FxHashSet<ActorId>,
 }
 
 impl Makers {

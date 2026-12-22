@@ -52,7 +52,7 @@ fn glyphs_fit_with_a_gap_and_the_atlas_doubles_when_one_does_not_up_to_its_longe
     // grow, and one that grows past the GPU's longest side.
     let mut atlas = Atlas::new(2048);
     assert_eq!(atlas.side(), FIRST_SIDE);
-    let first = atlas.add(&[(key(1), field(40, 50)), (key(2), field(40, 50))], &HashMap::new(), 0);
+    let first = atlas.add(&[(key(1), field(40, 50)), (key(2), field(40, 50))], &FxHashMap::default(), 0);
     assert_eq!(first.arranged, Arranged::Kept);
     let (Some(one), Some(two)) = (atlas.slot(key(1)), atlas.slot(key(2))) else {
         panic!("both are in the atlas");
@@ -60,7 +60,7 @@ fn glyphs_fit_with_a_gap_and_the_atlas_doubles_when_one_does_not_up_to_its_longe
     assert!(!overlap((one.x, one.y, 40 + GAP, 50 + GAP), (two.x, two.y, 40, 50)), "a texel apart");
 
     let big: Vec<(GlyphKey, Field)> = (10..40).map(|glyph| (key(glyph), field(200, 200))).collect();
-    let grown = atlas.add(&big, &HashMap::new(), 0);
+    let grown = atlas.add(&big, &FxHashMap::default(), 0);
     assert_eq!(grown.arranged, Arranged::Grown { side: 2048 });
     assert!(grown.unfit.is_empty() && grown.placed.len() == 30);
     assert_eq!(atlas.slot(key(1)), Some(one), "growing moves nothing");
@@ -75,11 +75,11 @@ fn a_full_atlas_is_packed_again_keeping_the_glyphs_drawn_last_and_dropping_those
     let mut atlas = Atlas::new(100);
     // Four fields of 49 texels a side, a texel's gap each, fill the atlas.
     let quarter = field(49, 49);
-    let filled =
-        atlas.add(&[(key(1), quarter), (key(2), quarter), (key(3), quarter), (key(4), quarter)], &HashMap::new(), 0);
+    let undrawn = FxHashMap::default();
+    let filled = atlas.add(&[(key(1), quarter), (key(2), quarter), (key(3), quarter), (key(4), quarter)], &undrawn, 0);
     assert!(filled.unfit.is_empty());
     assert_eq!(atlas.used_texels(), 4 * 49 * 49);
-    let drawn = HashMap::from([(key(1), 9), (key(2), 3), (key(3), 7), (key(4), 9)]);
+    let drawn: FxHashMap<_, _> = [(key(1), 9), (key(2), 3), (key(3), 7), (key(4), 9)].into_iter().collect();
 
     let added = atlas.add(&[(key(5), quarter), (key(6), quarter)], &drawn, 9);
     let Arranged::Packed { side, moves } = &added.arranged else {
@@ -110,7 +110,7 @@ fn a_glyph_that_fits_nowhere_even_packed_again_is_unfit_and_a_space_takes_no_roo
     // Catches a glyph larger than the longest side that loops growing, or is placed off the texture; and a space's
     // empty field packed, taking a shelf.
     let mut atlas = Atlas::new(64);
-    let added = atlas.add(&[(key(1), field(0, 0)), (key(2), field(80, 10))], &HashMap::new(), 0);
+    let added = atlas.add(&[(key(1), field(0, 0)), (key(2), field(80, 10))], &FxHashMap::default(), 0);
 
     assert_eq!(added.unfit, vec![key(2)]);
     assert_eq!(atlas.slot(key(1)).map(|slot| slot.field.is_empty()), Some(true));
