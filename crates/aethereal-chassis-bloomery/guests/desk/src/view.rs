@@ -19,31 +19,32 @@ use super::styles::{
     agent_tab_title, agent_tabs_row, agent_timeline_body, agent_timeline_card, agent_timeline_kind,
     archived_project_row, archived_project_title, archived_restore_btn, archived_restore_text, aside_slot,
     attach_badge, attach_text, blank_stage_canvas, blank_stage_hint_pill, blank_stage_hint_text, bloom_audit_list,
-    bloom_audit_row, bloom_audit_scroll, bloom_cap_badge, bloom_cap_badge_text, bloom_footer_row,
-    bloom_modal_body_text, bloom_modal_card, bloom_modal_center, bloom_modal_header_row, bloom_modal_scrim,
-    bloom_modal_subtitle, bloom_modal_title, bloom_mode_badge, bloom_mode_badge_text, bloom_mode_chip,
-    bloom_mode_chip_text, bloom_mode_picker_row, bloom_path_input, bloom_primary_btn, bloom_primary_btn_text,
-    bloom_row_primary, bloom_row_secondary, bloom_secondary_btn, bloom_secondary_btn_text, bloom_section_label,
-    bloom_status_text, bloom_summary_box, bloom_summary_text, bloom_trust_banner, bloom_trust_banner_text, bubble_meta,
-    card_halo, card_rim, chat_row, chat_scroll, chat_zone, chip_glyph_slot, chrome, compact_glyph_slot, composer_bar,
-    composer_card, composer_config_cluster, composer_dock, composer_dock_inner, composer_markup_row,
-    composer_rec_dot_btn, composer_step_btn, composer_transport_row, composer_utility_bar, drawer_sep, drawer_tab_btn,
-    drawer_tab_strip, drawer_tab_text, drawer_tool_style, dropdown_caption, dropdown_list, edge_handle_btn,
-    edge_handle_content, edge_handle_dock, effort_muted_text, effort_option_btn, effort_popover_panel,
-    effort_submenu_panel, empty_state_body, empty_state_card, empty_state_hint, empty_state_title, empty_state_wrap,
-    export_live_badge, export_live_badge_text, export_panel_body, export_panel_scroll, export_primary_btn,
-    export_soon_tag, export_target_card, export_target_desc, export_target_header_row, export_target_title,
-    export_target_upcoming_card, export_target_upcoming_title, field, file_branch_btn, file_branch_label,
-    file_branch_panel, file_branch_row, file_breadcrumb_row, file_breadcrumb_text, file_code_card, file_code_gutter,
-    file_code_line, file_code_text, file_entry_btn, file_entry_name, file_entry_row, file_header_controls_row,
-    file_markdown_card, file_reload_btn, file_search_box, file_search_field_wrap, file_search_input,
-    file_search_placeholder, file_stage_header, file_stage_scroll, file_stage_title, files_body_scroll,
-    files_drawer_pane, files_sticky_header, full_width_popup, glyph_slot, grip_slot, header_icon_btn, hero_blossom,
-    history_agent_row_card, history_filter_pill, history_search_input, history_search_placeholder, history_search_wrap,
-    history_toolbar_row, horizontal_rim, input_well, lens_tab_body, lens_tab_btn, lens_tab_close_btn, lens_tab_divider,
-    lens_tab_shell, lens_tab_text, lens_tab_top_bar, markup_chip, markup_chip_label, markup_chip_remove_btn,
-    markup_chips_row, md_body, md_bubble_body, md_label, md_preview, md_preview_scroll, md_style, merge_status_dot,
-    mini_blossom, model_effort_btn, model_primary_text, msg_bubble, note_text, paint_drawer, patch_diff_add_text,
+    bloom_audit_row, bloom_audit_scroll, bloom_browse_btn, bloom_browse_btn_text, bloom_cap_badge,
+    bloom_cap_badge_text, bloom_footer_row, bloom_modal_body_text, bloom_modal_card, bloom_modal_center,
+    bloom_modal_header_row, bloom_modal_scrim, bloom_modal_subtitle, bloom_modal_title, bloom_mode_badge,
+    bloom_mode_badge_text, bloom_mode_chip, bloom_mode_chip_text, bloom_mode_picker_row, bloom_path_input,
+    bloom_path_row, bloom_primary_btn, bloom_primary_btn_text, bloom_row_primary, bloom_row_secondary,
+    bloom_secondary_btn, bloom_secondary_btn_text, bloom_section_label, bloom_status_text, bloom_summary_box,
+    bloom_summary_text, bloom_trust_banner, bloom_trust_banner_text, bubble_meta, card_halo, card_rim, chat_row,
+    chat_scroll, chat_zone, chip_glyph_slot, chrome, compact_glyph_slot, composer_bar, composer_card,
+    composer_config_cluster, composer_dock, composer_dock_inner, composer_markup_row, composer_rec_dot_btn,
+    composer_step_btn, composer_transport_row, composer_utility_bar, drawer_sep, drawer_tab_btn, drawer_tab_strip,
+    drawer_tab_text, drawer_tool_style, dropdown_caption, dropdown_list, edge_handle_btn, edge_handle_content,
+    edge_handle_dock, effort_muted_text, effort_option_btn, effort_popover_panel, effort_submenu_panel,
+    empty_state_body, empty_state_card, empty_state_hint, empty_state_title, empty_state_wrap, export_live_badge,
+    export_live_badge_text, export_panel_body, export_panel_scroll, export_primary_btn, export_soon_tag,
+    export_target_card, export_target_desc, export_target_header_row, export_target_title, export_target_upcoming_card,
+    export_target_upcoming_title, field, file_branch_btn, file_branch_label, file_branch_panel, file_branch_row,
+    file_breadcrumb_row, file_breadcrumb_text, file_code_card, file_code_gutter, file_code_line, file_code_text,
+    file_entry_btn, file_entry_name, file_entry_row, file_header_controls_row, file_markdown_card, file_reload_btn,
+    file_search_box, file_search_field_wrap, file_search_input, file_search_placeholder, file_stage_header,
+    file_stage_scroll, file_stage_title, files_body_scroll, files_drawer_pane, files_sticky_header, full_width_popup,
+    glyph_slot, grip_slot, header_icon_btn, hero_blossom, history_agent_row_card, history_filter_pill,
+    history_search_input, history_search_placeholder, history_search_wrap, history_toolbar_row, horizontal_rim,
+    input_well, lens_tab_body, lens_tab_btn, lens_tab_close_btn, lens_tab_divider, lens_tab_shell, lens_tab_text,
+    lens_tab_top_bar, markup_chip, markup_chip_label, markup_chip_remove_btn, markup_chips_row, md_body,
+    md_bubble_body, md_label, md_preview, md_preview_scroll, md_style, merge_status_dot, mini_blossom,
+    model_effort_btn, model_primary_text, msg_bubble, note_text, paint_drawer, patch_diff_add_text,
     patch_diff_del_text, patch_override_pill, patch_override_pill_text, patch_previewing_style, patch_row_card_style,
     patch_sabi_meta, patch_status_pill, patch_status_pill_text, pending_config_badge_text, placeholder,
     prefs_caption_note, prefs_option_btn, prefs_option_row, prefs_option_text, prefs_popover_panel, preview_banner,
@@ -2280,27 +2281,43 @@ aethereal_ui::view! { Desk, ui,
                                     }
                                     Column { show: self.bloom_export_show_dir_input(), style: bloom_audit_list,
                                         Text { style: bloom_section_label(self.theme), "PROJECT DIRECTORY (BLOOM.TOML)" }
-                                        TextInput {
-                                            name: bloom_export_dir_input,
-                                            style: bloom_path_input(self.theme),
-                                            text: self.bloom_export_dir_draft(),
-                                            most_lines: 1,
-                                            enter: Enter::Submits,
-                                            change => self.typed_export_bloom_dir(),
-                                            submit => self.submit_export_bloom(),
-                                            blur: Raises::Nothing,
+                                        Row { style: bloom_path_row,
+                                            TextInput {
+                                                name: bloom_export_dir_input,
+                                                style: bloom_path_input(self.theme),
+                                                text: self.bloom_export_dir_draft(),
+                                                most_lines: 1,
+                                                enter: Enter::Submits,
+                                                change => self.typed_export_bloom_dir(),
+                                                submit => self.submit_export_bloom(),
+                                                blur: Raises::Nothing,
+                                            }
+                                            Button {
+                                                name: bloom_export_dir_browse_btn,
+                                                style: bloom_browse_btn(self.theme, self.bloom_export_dir_browse_enabled()) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                                                click => self.browse_export_bloom_dir(),
+                                                Text { style: bloom_browse_btn_text(self.theme, self.bloom_export_dir_browse_enabled()), "{self.bloom_export_dir_browse_label()}" }
+                                            }
                                         }
                                     }
                                     Text { style: bloom_section_label(self.theme), "OUTPUT FILE" }
-                                    TextInput {
-                                        name: bloom_export_output_input,
-                                        style: bloom_path_input(self.theme),
-                                        text: self.bloom_export_output_draft(),
-                                        most_lines: 1,
-                                        enter: Enter::Submits,
-                                        change => self.typed_export_bloom_output(),
-                                        submit => self.submit_export_bloom(),
-                                        blur: Raises::Nothing,
+                                    Row { style: bloom_path_row,
+                                        TextInput {
+                                            name: bloom_export_output_input,
+                                            style: bloom_path_input(self.theme),
+                                            text: self.bloom_export_output_draft(),
+                                            most_lines: 1,
+                                            enter: Enter::Submits,
+                                            change => self.typed_export_bloom_output(),
+                                            submit => self.submit_export_bloom(),
+                                            blur: Raises::Nothing,
+                                        }
+                                        Button {
+                                            name: bloom_export_output_browse_btn,
+                                            style: bloom_browse_btn(self.theme, self.bloom_export_output_browse_enabled()) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                                            click => self.browse_export_bloom_output(),
+                                            Text { style: bloom_browse_btn_text(self.theme, self.bloom_export_output_browse_enabled()), "{self.bloom_export_output_browse_label()}" }
+                                        }
                                     }
                                     Text {
                                         show: self.bloom_export_has_status(),
@@ -2696,15 +2713,23 @@ aethereal_ui::view! { Desk, ui,
                     }
                     Text { style: bloom_modal_body_text(self.theme), "Enter the path to a .bloom file — or drag and drop any .bloom file directly onto this window. Bloomery statically audits every declared capability before running any WebAssembly." }
                     Text { style: bloom_section_label(self.theme), "BUNDLE PATH" }
-                    TextInput {
-                        name: bloom_import_path_input,
-                        style: bloom_path_input(self.theme),
-                        text: self.bloom_import_path_draft(),
-                        most_lines: 1,
-                        enter: Enter::Submits,
-                        change => self.typed_import_bloom_path(),
-                        submit => self.submit_inspect_bloom(),
-                        blur: Raises::Nothing,
+                    Row { style: bloom_path_row,
+                        TextInput {
+                            name: bloom_import_path_input,
+                            style: bloom_path_input(self.theme),
+                            text: self.bloom_import_path_draft(),
+                            most_lines: 1,
+                            enter: Enter::Submits,
+                            change => self.typed_import_bloom_path(),
+                            submit => self.submit_inspect_bloom(),
+                            blur: Raises::Nothing,
+                        }
+                        Button {
+                            name: bloom_import_browse_btn,
+                            style: bloom_browse_btn(self.theme, self.bloom_import_browse_enabled()) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                            click => self.browse_import_bloom(),
+                            Text { style: bloom_browse_btn_text(self.theme, self.bloom_import_browse_enabled()), "{self.bloom_import_browse_label()}" }
+                        }
                     }
                     Text {
                         show: self.bloom_import_has_status(),

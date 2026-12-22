@@ -51,6 +51,7 @@
 
 mod budgeting;
 mod clipboard;
+mod file_picker;
 mod gpu;
 mod input;
 mod moding;

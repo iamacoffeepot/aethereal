@@ -158,6 +158,21 @@ turn.run(&WriteClipboard { text: blob }, &context)?;    // answered Copied::{Cop
 - **The browser** reaches `navigator.clipboard`, whose `readText` and `writeText` are promises the page's event loop drives. The browser asks its reader before a page reads, and lets a page write only while it has the reader's focus, so a refusal is answered `Refused`, never a fault. A page served where the browser offers no clipboard, not over HTTPS nor from the local machine, answers `Unavailable`.
 - **A guest that copies or pastes runs the two jobs as any guest runs a job of the host's**, so its program lists them (`with_guest_jobs::<(ReadClipboard, WriteClipboard)>()`); a native actor's job carries its own code.
 
+### Native file dialogs
+
+```rust
+pub trait FilePicker: Send + Sync {                                 // a host service (ADR-0034)
+    fn pick(&self, request: &PickFile) -> FilePicking<'_>;          // FilePicked::{Chosen(String), Cancelled, Unavailable}
+}
+
+turn.run(&PickFile { mode, title, filters, default_name, default_directory }, &context)?;
+// answered PickedFile::{Chosen { path: Str }, Cancelled, Unavailable}
+```
+
+- **Native file dialogs follow the same service-and-job seam as the clipboard:** opening a file, picking a save destination, or selecting a directory is a single job (`PickFile`, `Runner::Io`) through `dyn FilePicker` (ADR-0034), defined in `aethereal-window` and served by the desktop chassis when bootstrapping windows. A headless host or test harness without a display session serves none, and `PickFile` answers `PickedFile::Unavailable`.
+- **The desktop** runs `rfd::AsyncFileDialog` on a dedicated `aethereal-file-picker` thread (pure-Rust `xdg-portal` on Linux with no GTK3 C dependency, native `AppKit` main-queue dispatch on macOS, native COM dialogs on Windows) so neither winit's event loop nor the engine's I/O runner blocks while the person browses files. On Linux without `WAYLAND_DISPLAY` or `DISPLAY`, it answers `Unavailable` without touching D-Bus.
+- **A guest that opens native dialogs** runs `PickFile` through `with_guest_jobs::<(..., PickFile)>()`, and its string fields cross as `Str` (ADR-0062).
+
 ## Consequences
 
 - An actor reads a window's pointer, keys, size, and focus in one vocabulary on every host, in the pixels it draws in, and reaches a window by its type and id alone.

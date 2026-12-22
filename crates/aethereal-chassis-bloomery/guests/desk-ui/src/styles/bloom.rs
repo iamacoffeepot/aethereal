@@ -334,6 +334,33 @@ aethereal_ui::style! {
     }
 
     /// Single-line path or directory input inside `.bloom` import/export modals.
+    /// Horizontal row pairing a path [`TextInput`] with a native OS `Browse...` button.
+    pub bloom_path_row {
+        width: Length::Share(1.0),
+        gap: gap(6.0, 6.0),
+        align_items: Alignment::Center,
+    }
+
+    /// Quiet secondary `Browse...` button beside a path input.
+    pub bloom_browse_btn(theme: WorkbenchTheme, enabled: bool) {
+        height: Length::Pixels(30.0),
+        padding: pad(10.0, 10.0, 0.0, 0.0),
+        radius: 5.0,
+        background: if enabled { chrome(theme).input_bg } else { chrome(theme).chip_bg },
+        border: Border { width: 1.0, colour: chrome(theme).input_border },
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        shrink: 0.0,
+    }
+
+    /// Label inside [`bloom_browse_btn`].
+    pub bloom_browse_btn_text(theme: WorkbenchTheme, enabled: bool) {
+        font: Font::Sans,
+        font_size: 11.5,
+        colour: if enabled { chrome(theme).ink_primary } else { chrome(theme).ink_muted },
+        text_flow: Flow::Unbroken,
+    }
+
     pub bloom_path_input(theme: WorkbenchTheme) {
         width: Length::Share(1.0),
         height: Length::Pixels(30.0),
