@@ -84,6 +84,10 @@ pub enum LayoutFindingKind {
     ZeroSizeInteractive,
     /// A visible interactive widget is smaller than the minimum comfortable pointer target size.
     SmallHitTarget,
+    /// An open interactive popup surface blends into the surface beneath it without distinct elevation fill or border.
+    PopupSurfaceBlend,
+    /// Visible text has insufficient foreground-to-background luminance contrast against its effective opaque surface.
+    LowContrastText,
 }
 
 /// Severity of one [`LayoutFinding`].
