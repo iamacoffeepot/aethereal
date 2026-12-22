@@ -53,7 +53,8 @@ struct LintStep {
 }
 
 const NO_ENV: &[(&str, &str)] = &[];
-const DENY_RUSTDOC_WARNINGS: &[(&str, &str)] = &[("RUSTDOCFLAGS", "-D warnings")];
+const STUB_BUNDLED_WASM: &[(&str, &str)] = &[("AETHEREAL_STUB_BUNDLED_WASM", "1")];
+const CLIPPY_DOC_ENV: &[(&str, &str)] = &[("AETHEREAL_STUB_BUNDLED_WASM", "1"), ("RUSTDOCFLAGS", "-D warnings")];
 const ECHO_MANIFEST: &str = "crates/aethereal-chassis-headless/guests/echo/Cargo.toml";
 
 /// The crates whose roots a guest asks, built without `host`, and tested in that build too, where their pinned kinds
@@ -99,9 +100,9 @@ impl Job {
             Self::Clippy => &[
                 LintStep {
                     args: &["clippy", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"],
-                    env: NO_ENV,
+                    env: STUB_BUNDLED_WASM,
                 },
-                LintStep { args: &["doc", "--workspace", "--no-deps", "--all-features"], env: DENY_RUSTDOC_WARNINGS },
+                LintStep { args: &["doc", "--workspace", "--no-deps", "--all-features"], env: CLIPPY_DOC_ENV },
             ],
             Self::Browser => &[
                 LintStep {
@@ -288,7 +289,7 @@ pub fn run(jobs: &[Job], tests: &Tests) -> Result<(), Failure> {
 
 #[cfg(test)]
 mod tests {
-    use super::{DENY_RUSTDOC_WARNINGS, ECHO_MANIFEST, Job, Tests, test_commands};
+    use super::{CLIPPY_DOC_ENV, ECHO_MANIFEST, Job, Tests, test_commands};
     use std::collections::BTreeSet;
 
     fn names(names: &[&str]) -> BTreeSet<String> {
@@ -358,7 +359,7 @@ mod tests {
             panic!("clippy job must include a cargo doc step");
         };
         assert_eq!(doc.args, ["doc", "--workspace", "--no-deps", "--all-features"]);
-        assert_eq!(doc.env, DENY_RUSTDOC_WARNINGS);
+        assert_eq!(doc.env, CLIPPY_DOC_ENV);
     }
 
     #[test]

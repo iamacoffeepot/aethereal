@@ -10,6 +10,9 @@ description = "The headless chassis: the native host with nothing but the engine
 # The harness steps this host (ADR-0036).
 harness = ["aethereal-substrate/harness"]
 
+[build-dependencies]
+aethereal-guest-build = { path = "../aethereal-guest-build" }
+
 [dependencies]
 aethereal-actor = { path = "../aethereal-actor" }
 aethereal-data = { path = "../aethereal-data" }
