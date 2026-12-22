@@ -98,7 +98,7 @@ fn full(data: Data<'_>, glyph_count: u16) -> Result<CharacterMap, FontRefused> {
         }
     }
 
-    Ok(CharacterMap { groups })
+    Ok(CharacterMap::new(groups))
 }
 
 impl CharacterMap {
@@ -116,7 +116,7 @@ impl CharacterMap {
             }
         }
 
-        Self { groups }
+        Self::new(groups)
     }
 }
 

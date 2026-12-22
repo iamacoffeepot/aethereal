@@ -151,7 +151,7 @@ impl Kerning {
             (_, Some(pairs)) => vec![vec![pairs]],
             _ => Vec::new(),
         };
-        Self { lookups }
+        Self::new(lookups)
     }
 }
 

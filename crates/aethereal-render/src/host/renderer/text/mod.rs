@@ -42,8 +42,7 @@ use crate::texture::{TextureFormat, TextureId};
 use aethereal_actor::{Answered, Bytes, Fault, Level, Reply, Spawn, Turn};
 use aethereal_data::ActorId;
 use core::iter;
-use core::ops::Range;
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use std::mem;
 use std::sync::Arc;
 
@@ -56,24 +55,47 @@ use std::sync::Arc;
 pub(super) struct Texts {
     pub faces: Faces,
     made: Made<Text>,
-    pub placed: Made<PlacedText>,
+    placed: Made<PlacedText>,
     atlas: Atlas,
     texture: AtlasTexture,
     layouts: Layouts,
-    pipelines: HashMap<Shape, Pipelines>,
+    pipelines: FxHashMap<Shape, Pipelines>,
     batches: Vec<Batch>,
     /// Standalone glyph atlases waiting on their off-turn glyph generation job, keyed by serial.
-    pending_atlases: HashMap<u64, PendingAtlas>,
+    pending_atlases: FxHashMap<u64, PendingAtlas>,
     /// Which texts `wanted()` needs to inspect for uncached glyphs since its last drain.
     pending_wanted: PendingWanted,
     batched: u64,
     unfit: Unfit,
-    logged: HashSet<char>,
+    logged: FxHashSet<char>,
     renders: u64,
     /// Text ids currently listed in `Lists` as of `listed_generation`, so still frames skip scanning every list and
     /// placed text in `mark_drawn`.
-    listed: HashSet<u64>,
+    listed: FxHashSet<u64>,
     listed_generation: u64,
+    /// Whether every placed text's uniforms are written as things are now, so a still frame checks its frames' sizes
+    /// in place of every join.
+    uniforms: Uniforms,
+}
+
+/// Whether every placed text's uniforms are written as things are now.
+enum Uniforms {
+    /// Every join was checked, and written where it differed, at these frames' sizes, each none for a frame that was
+    /// gone; and no placement was made or moved, and no outline changed, since.
+    Written { sizes: Vec<(Frame, Option<Size>)> },
+    /// A placement was made or moved, or an outline changed, since the last check, or none was made: every join is
+    /// checked at the next.
+    Stale,
+}
+
+impl Uniforms {
+    /// Whether every join is written as things are now, the frames' sizes being what `size` finds.
+    fn current(&self, size: impl Fn(Frame) -> Option<Size>) -> bool {
+        match self {
+            Self::Written { sizes } => sizes.iter().all(|(frame, was)| size(*frame) == *was),
+            Self::Stale => false,
+        }
+    }
 }
 
 /// Which texts [`Texts::wanted`] needs to inspect for uncached glyphs since its last drain.
@@ -117,7 +139,7 @@ enum InFlight {
     /// Batches are in flight, not yet indexed into a hash set because no glyph has missed the atlas yet.
     Unindexed,
     /// Indexed set of every glyph key across all in-flight batches.
-    Indexed(HashSet<GlyphKey>),
+    Indexed(FxHashSet<GlyphKey>),
 }
 
 impl InFlight {
@@ -133,7 +155,7 @@ impl InFlight {
         match self {
             Self::Empty => false,
             Self::Unindexed => {
-                let keys: HashSet<GlyphKey> = batches.iter().flat_map(|batch| batch.keys.iter().copied()).collect();
+                let keys: FxHashSet<GlyphKey> = batches.iter().flat_map(|batch| batch.keys.iter().copied()).collect();
                 let present = keys.contains(key);
                 *self = Self::Indexed(keys);
                 present
@@ -147,10 +169,10 @@ impl InFlight {
 #[derive(Default)]
 struct Unfit {
     /// Glyphs larger than an empty atlas at its longest side: never retried.
-    too_large: HashSet<GlyphKey>,
+    too_large: FxHashSet<GlyphKey>,
     /// Glyphs that fit an empty atlas but were crowded out by other texts' glyphs: retried once a released text
     /// unpins an atlas glyph.
-    crowded: HashSet<GlyphKey>,
+    crowded: FxHashSet<GlyphKey>,
 }
 
 impl Unfit {
@@ -214,7 +236,8 @@ pub(super) struct PackedAtlas {
 }
 
 /// A text: the faces it is laid out in, its own font's and each its runs are set in, with their fallbacks, its size, wrap, alignment, and outline, what it
-/// shows, and the last `Render` that drew it, 0 before any.
+/// shows, the last `Render` that drew it, 0 before any, and the placements of it, whoever made them, so releasing it
+/// finds them without a walk over every placement.
 pub(super) struct Text {
     faces: TextFaces,
     size: f32,
@@ -225,6 +248,7 @@ pub(super) struct Text {
     outline: Outline,
     shown: Shown,
     drawn: u64,
+    placements: Vec<u64>,
 }
 
 /// What a text shows.
@@ -289,16 +313,17 @@ impl Texts {
             atlas,
             texture,
             layouts,
-            pipelines: HashMap::new(),
+            pipelines: FxHashMap::default(),
             batches: Vec::new(),
-            pending_atlases: HashMap::new(),
+            pending_atlases: FxHashMap::default(),
             pending_wanted: PendingWanted::Clean,
             batched: 0,
             unfit: Unfit::default(),
-            logged: HashSet::new(),
+            logged: FxHashSet::default(),
             renders: 0,
-            listed: HashSet::new(),
+            listed: FxHashSet::default(),
             listed_generation: 0,
+            uniforms: Uniforms::Stale,
         }
     }
 
@@ -328,8 +353,8 @@ impl Texts {
         let shaped = faces.shape(size, &runs).map_err(|_| text::TextRefused::Font)?;
         let laid = shaped.lay_out(&runs, wrap, align);
         let unlogged = self.unlogged(&laid);
-        let made =
-            Text { faces, size, runs, shaped, wrap, align, outline, shown: Shown::Waiting { next: laid }, drawn: 0 };
+        let shown = Shown::Waiting { next: laid };
+        let made = Text { faces, size, runs, shaped, wrap, align, outline, shown, drawn: 0, placements: Vec::new() };
 
         Ok((made, unlogged))
     }
@@ -392,7 +417,7 @@ impl Texts {
     /// preserving its [`TextId`] and placements and reusing cached shaping whenever `size` and run metrics are
     /// unchanged. Validation is atomic: a refused update leaves the text untouched.
     pub fn update(&mut self, update: &UpdateText, by: ActorId) -> Owned<Result<Vec<char>, text::TextRefused>> {
-        let Self { made, faces: kept, logged, pending_wanted, .. } = self;
+        let Self { made, faces: kept, logged, pending_wanted, uniforms, .. } = self;
 
         made.owned(update.text.id, by).map(|text| {
             let new_size = update.size.unwrap_or(text.size);
@@ -416,6 +441,10 @@ impl Texts {
 
             if !size_changed && !runs_changed && !wrap_changed && !align_changed && !outline_changed {
                 return Ok(Vec::new());
+            }
+            // The outline is written into each placement's uniforms.
+            if outline_changed {
+                *uniforms = Uniforms::Stale;
             }
 
             let shaping_changed = size_changed || (runs_changed && !same_shaping(&text.runs, new_runs));
@@ -513,7 +542,7 @@ impl Texts {
         }
         let Self { made, atlas, unfit, batches, .. } = self;
         let mut in_flight = InFlight::new(batches);
-        let mut seen = HashSet::new();
+        let mut seen = FxHashSet::default();
         let mut keys = Vec::new();
         let mut glyphs = Vec::new();
         let mut images = Vec::new();
@@ -576,7 +605,7 @@ impl Texts {
             return Vec::new();
         };
         let Batch { keys, .. } = self.batches.swap_remove(at);
-        let mut texels: HashMap<GlyphKey, Range<usize>> = HashMap::with_capacity(keys.len());
+        let mut texels = FxHashMap::with_capacity_and_hasher(keys.len(), FxBuildHasher);
         let mut start = 0;
         for (key, field) in keys.iter().zip(fields) {
             let end = start + field.width as usize * field.height as usize * 4;
@@ -627,8 +656,8 @@ impl Texts {
     }
 
     /// The last `Render` each glyph a text shows was drawn at: the latest of the texts that show it.
-    fn recency(&self) -> HashMap<GlyphKey, u64> {
-        let mut drawn: HashMap<GlyphKey, u64> = HashMap::new();
+    fn recency(&self) -> FxHashMap<GlyphKey, u64> {
+        let mut drawn: FxHashMap<GlyphKey, u64> = FxHashMap::default();
         for (id, text) in self.made.iter() {
             let built = match &text.shown {
                 Shown::Ready { shown } | Shown::Rewriting { shown, .. } => shown,
@@ -649,7 +678,12 @@ impl Texts {
     /// once more when a glyph it shows was dropped.
     fn refresh(&mut self, gpu: Opened<'_>) {
         let Self { made, atlas, pending_wanted, .. } = self;
+        let packings = atlas.packings();
         for (id, text) in made.iter_mut() {
+            // A text shown, laid into the atlas as it is now, has nothing to refresh: skip moving it out and back.
+            if text.shown.is_current(packings) {
+                continue;
+            }
             let was_waiting = matches!(text.shown, Shown::Waiting { .. });
             let shown = mem::replace(&mut text.shown, Shown::Waiting { next: Laid::default() });
             text.shown = shown.refreshed(&text.faces, atlas, gpu, text.size);
@@ -687,8 +721,14 @@ impl Texts {
 
     /// Writes each placed text's uniforms in each pass it joins whose frame size or placing changed since its last
     /// write, by the size of the pass's frame, which `size` finds: none is written for a frame that is gone or
-    /// unchanged. Answers how many uniform buffers were written.
+    /// unchanged. Each frame's size is found once, and when no frame's size changed and no placement or outline did
+    /// since the last write, no join is checked. Answers how many uniform buffers were written.
     fn write_uniforms(&mut self, queue: &wgpu::Queue, size: impl Fn(Frame) -> Option<Size>) -> usize {
+        if self.uniforms.current(&size) {
+            return 0;
+        }
+
+        let mut sizes: Vec<(Frame, Option<Size>)> = Vec::new();
         let mut writes = 0;
         for placed in self.placed.values_mut() {
             let Some(text) = self.made.get(placed.text) else {
@@ -696,7 +736,7 @@ impl Texts {
             };
             let placing = placed.placing;
             for join in &mut placed.joins {
-                let Some(size) = size(join.frame) else {
+                let Some(size) = size_once(&mut sizes, join.frame, &size) else {
                     continue;
                 };
                 let target = Written::For { size, placing, outline: text.outline };
@@ -708,14 +748,46 @@ impl Texts {
                 writes += 1;
             }
         }
+        self.uniforms = Uniforms::Written { sizes };
 
         writes
     }
 
-    /// Releases the placements of the text `text`, whoever made them, taking each out of its maker's lists in `lists`.
-    fn release_placements_of(&mut self, text: u64, lists: &mut Lists) {
-        let placed: Vec<u64> = self.placed.iter().filter(|(_, placed)| placed.text == text).map(|(id, _)| id).collect();
-        for id in placed {
+    /// The texts placed, each by id beside its maker.
+    pub const fn placed(&self) -> &Made<PlacedText> {
+        &self.placed
+    }
+
+    /// Keeps the text placement `placed` under `id`, made by `maker`, noted on the text it places.
+    pub fn keep_placement(&mut self, id: u64, maker: ActorId, placed: PlacedText) {
+        if let Some(text) = self.made.get_mut(placed.text) {
+            text.placements.push(id);
+        }
+        self.placed.keep(id, maker, placed);
+    }
+
+    /// Moves the text placement `placement` to `placing`, when `by` made it: its uniforms are written again at the next
+    /// `Render`.
+    pub fn move_placement(&mut self, placement: u64, by: ActorId, placing: Placing) -> Owned<()> {
+        let moved = self.placed.owned(placement, by).map(|placed| placed.placing = placing);
+        if moved == Owned::Mine(()) {
+            self.uniforms = Uniforms::Stale;
+        }
+
+        moved
+    }
+
+    /// Takes the placement `placement` off the placements noted on the text `text`, when it is still kept.
+    fn unnote_placement(&mut self, text: u64, placement: u64) {
+        if let Some(text) = self.made.get_mut(text) {
+            text.placements.retain(|noted| *noted != placement);
+        }
+    }
+
+    /// Releases the placements `placements` of a released text, whoever made them, taking each out of its maker's lists
+    /// in `lists`.
+    fn release_placements_of(&mut self, placements: &[u64], lists: &mut Lists) {
+        for &id in placements {
             if let Some(maker) = self.placed.maker(id) {
                 self.release_placement(id, maker, lists);
             }
@@ -725,8 +797,9 @@ impl Texts {
     /// Releases the text placement `placement`, when `by` made it, taking it out of `by`'s lists in `lists`.
     pub fn release_placement(&mut self, placement: u64, by: ActorId, lists: &mut Lists) -> Owned<()> {
         let released = self.placed.release(placement, by);
-        if let Owned::Mine(_) = &released {
+        if let Owned::Mine(placed) = &released {
             lists.released(placement, by);
+            self.unnote_placement(placed.text, placement);
         }
 
         released.map(drop)
@@ -736,7 +809,7 @@ impl Texts {
     pub fn release_text(&mut self, text: u64, by: ActorId, lists: &mut Lists) -> Owned<()> {
         let released = self.made.release(text, by);
         if let Owned::Mine(released_text) = &released {
-            self.release_placements_of(text, lists);
+            self.release_placements_of(&released_text.placements, lists);
             self.maybe_retry_crowded([(text, released_text)]);
         }
 
@@ -748,11 +821,13 @@ impl Texts {
     pub fn ended(&mut self, maker: ActorId, lists: &mut Lists) {
         self.faces.made.release_all(maker);
         let released = self.made.release_all(maker);
-        for (text, _) in &released {
-            self.release_placements_of(*text, lists);
+        for (_, text) in &released {
+            self.release_placements_of(&text.placements, lists);
         }
         self.maybe_retry_crowded(released.iter().map(|(id, text)| (*id, text)));
-        self.placed.release_all(maker);
+        for (id, placed) in self.placed.release_all(maker) {
+            self.unnote_placement(placed.text, id);
+        }
     }
 
     /// Clears crowded glyphs to try again when any text of `released` held an atlas glyph whose recency dropped or
@@ -793,8 +868,10 @@ impl Texts {
         self.pipelines.entry(shape).or_insert_with(|| Pipelines::new(device, layouts, shape)).clone()
     }
 
-    /// The text placement `place` asks for, whose joins' passes are made against `fitted`, in order.
+    /// The text placement `place` asks for, whose joins' passes are made against `fitted`, in order, its uniforms
+    /// written at the next `Render`.
     fn placement(&mut self, device: &wgpu::Device, place: &PlaceText, fitted: Vec<Fits>) -> PlacedText {
+        self.uniforms = Uniforms::Stale;
         let joins = place
             .joins
             .iter()
@@ -865,6 +942,14 @@ impl Texts {
 }
 
 impl Shown {
+    /// Whether it shows a layout laid into the atlas at its `packings`th packing, with nothing written waiting.
+    fn is_current(&self, packings: u64) -> bool {
+        match self {
+            Self::Ready { shown } => shown.packing == packings,
+            Self::Waiting { .. } | Self::Rewriting { .. } => false,
+        }
+    }
+
     /// What a text that showed this shows now, laid out in `faces` and laid into `atlas` on `gpu` at `size`, as
     /// [`Texts::refresh`] says.
     fn refreshed(self, faces: &TextFaces, atlas: &Atlas, gpu: Opened<'_>, size: f32) -> Self {
@@ -910,12 +995,13 @@ enum Current {
 impl Built {
     /// Encodes `laid` into packed glyph instance bytes and its drawn glyph count.
     fn encode(laid: &Laid, faces: &TextFaces, atlas: &Atlas, size: f32) -> (Vec<u8>, u32) {
-        let bytes: Vec<u8> = laid
-            .glyphs
-            .iter()
-            .filter_map(|glyph| glyph_program::instance(glyph, atlas.slot(faces.key(glyph)?)?, size))
-            .flatten()
-            .collect();
+        let instances =
+            laid.glyphs.iter().filter_map(|glyph| glyph_program::instance(glyph, atlas.slot(faces.key(glyph)?)?, size));
+        // Each instance goes in whole: flattening them would push their bytes one at a time.
+        let mut bytes = Vec::with_capacity(laid.glyphs.len() * INSTANCE_BYTES);
+        for instance in instances {
+            bytes.extend_from_slice(&instance);
+        }
         let count = u32::try_from(bytes.len() / INSTANCE_BYTES).unwrap_or(u32::MAX);
 
         (bytes, count)
@@ -1255,7 +1341,7 @@ impl Renderer {
             Ok(made) => made,
             Err(why) => return Ok(TextPlaced::Refused(why)),
         };
-        let id = self.made(turn, |kept, id, maker| kept.text.placed.keep(id, maker, made))?;
+        let id = self.made(turn, |kept, id, maker| kept.text.keep_placement(id, maker, made))?;
 
         Ok(TextPlaced::Made(PlacementId { id }))
     }
@@ -1271,7 +1357,7 @@ impl Renderer {
             return Ok(());
         }
         let kept = turn.open(&mut self.kept)?;
-        let owned = kept.text.placed.owned(placement.id, by).map(|placed| placed.placing = placing);
+        let owned = kept.text.move_placement(placement.id, by, placing);
         match owned {
             Owned::Mine(()) => {}
             Owned::NotOwner => turn.log(Level::Warn, format_args!("{placement:?} was not moved: another made it")),
@@ -1391,6 +1477,22 @@ impl Renderer {
     }
 }
 
+/// The size of `frame`, as `size` finds it the first time it is asked for, kept in `sizes` for the next.
+fn size_once(
+    sizes: &mut Vec<(Frame, Option<Size>)>,
+    frame: Frame,
+    size: impl Fn(Frame) -> Option<Size>,
+) -> Option<Size> {
+    let found = sizes.iter().find(|(known, _)| *known == frame);
+    if let Some((_, known)) = found {
+        return *known;
+    }
+
+    let now = size(frame);
+    sizes.push((frame, now));
+    now
+}
+
 /// Logs each character of `unlogged`, which no font has, and which is drawn as its font's missing glyph.
 fn log_missing(turn: &mut Turn<'_, Renderer>, unlogged: &[char]) {
     for character in unlogged {
@@ -1420,7 +1522,7 @@ fn prepare_standalone_atlas(typeface: &Typeface, chars: &[char]) -> (PendingAtla
     let descender_pixels = f32::from(line.descender) * own_scale;
 
     let mut unique_keys = Vec::new();
-    let mut seen = HashSet::new();
+    let mut seen = FxHashSet::default();
     let mut glyphs = Vec::new();
     let mut images = Vec::new();
     let mut requested = Vec::with_capacity(chars.len());
@@ -1467,7 +1569,7 @@ pub(super) fn pack_standalone_atlas(
     fields: &[Field],
     pixels: &[u8],
 ) -> Option<PackedAtlas> {
-    let mut texels: HashMap<GlyphKey, Range<usize>> = HashMap::with_capacity(keys.len());
+    let mut texels = FxHashMap::with_capacity_and_hasher(keys.len(), FxBuildHasher);
     let mut cursor = 0usize;
     for (key, field) in keys.iter().zip(fields) {
         let end = cursor + field.width as usize * field.height as usize * 4;
@@ -1477,7 +1579,7 @@ pub(super) fn pack_standalone_atlas(
 
     let incoming: Vec<(GlyphKey, Field)> = keys.iter().copied().zip(fields.iter().copied()).collect();
     let mut atlas = Atlas::new(most);
-    let empty_drawn = HashMap::new();
+    let empty_drawn = FxHashMap::default();
     let added = atlas.add(&incoming, &empty_drawn, 0);
     if !added.unfit.is_empty() {
         return None;

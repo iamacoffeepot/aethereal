@@ -494,8 +494,10 @@ pub(super) fn spacing<F: Faces>(faces: &F, font: Font, size: f32) -> Result<(f32
 /// [`Unheld`], naming the first face whose metrics `faces` does not hold.
 pub(super) fn setting<F: Faces>(faces: &F, font: Font, size: f32, runs: &[Run]) -> Result<Shaped, Unheld> {
     let (ascender, line_height) = spacing(faces, font, size)?;
-    let mut sets: Vec<Set> = Vec::new();
-    let mut moves: Vec<f32> = Vec::new();
+    // A character is at least a byte, so the runs' bytes bound the glyphs set: each list is allocated once.
+    let bytes = runs.iter().map(|run| run.text.len()).sum();
+    let mut sets: Vec<Set> = Vec::with_capacity(bytes);
+    let mut moves: Vec<f32> = Vec::with_capacity(bytes);
     let mut lines = Vec::new();
     let mut missing = Vec::new();
     let mut line_start = 0;

@@ -109,9 +109,17 @@ fn placed_text(kept: &mut Kept, device: &wgpu::Device, (maker, text): (ActorId, 
         panic!("the text is placed: {:?}", made.err());
     };
     let id = kept.ids.next();
-    kept.text.placed.keep(id, maker, made);
+    kept.text.keep_placement(id, maker, made);
 
     PlacementId { id }
+}
+
+/// Moves `placement`, made by [`MAKER`], to `at`, drawn as it was, as `MoveText` does.
+fn move_placed(kept: &mut Kept, placement: PlacementId, at: Vec2) {
+    let Some(placing) = kept.text.placed.get(placement.id).map(|placed| placed.placing) else {
+        panic!("the placement is kept");
+    };
+    assert_eq!(kept.text.move_placement(placement.id, MAKER, Placing { at, ..placing }), Owned::Mine(()));
 }
 
 /// Fits the window's main frame of `kept` to `width` by `height`, gets its texts ready, and draws it into `frame`.
@@ -520,7 +528,8 @@ fn on_a_gpu_an_emoji_is_drawn_in_its_own_colours_not_its_text_s() {
 #[test]
 fn a_still_frame_skips_text_uniform_writes_and_a_move_or_resize_writes_again() {
     // Catches still frames re-uploading unchanged text uniforms, a move failing to re-write only the moved
-    // placement's uniforms, and a frame resize failing to re-write every placement in that frame.
+    // placement's uniforms, a frame resize failing to re-write every placement in that frame, and a changed outline
+    // left out of a still frame's uniforms.
     let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
     let mut kept = kept(&device);
     let first_text = made(&mut kept, MAKER, "a", 24.0);
@@ -536,10 +545,7 @@ fn a_still_frame_skips_text_uniform_writes_and_a_move_or_resize_writes_again() {
     let still = kept.text.write_uniforms(&queue, |_| Some(small));
     assert_eq!(still, 0, "a still frame writes no text uniforms");
 
-    let Some(moved) = kept.text.placed.get_mut(first.id) else {
-        panic!("the first placement is kept");
-    };
-    moved.placing.at = Vec2::new(16.0, 20.0);
+    move_placed(&mut kept, first, Vec2::new(16.0, 20.0));
     let after_move = kept.text.write_uniforms(&queue, |_| Some(small));
     assert_eq!(after_move, 1, "moving one placement writes only its join");
 
@@ -551,6 +557,12 @@ fn a_still_frame_skips_text_uniform_writes_and_a_move_or_resize_writes_again() {
 
     let still_after_resize = kept.text.write_uniforms(&queue, |_| Some(large));
     assert_eq!(still_after_resize, 0, "a still frame at the new size writes nothing");
+
+    let outline = Some(Outline::Of { width: 1.0, colour: Colour::BLACK });
+    let update = UpdateText { text: first_text, size: None, runs: None, wrap: None, align: None, outline };
+    assert!(matches!(kept.text.update(&update, MAKER), Owned::Mine(Ok(_))));
+    let after_outline = kept.text.write_uniforms(&queue, |_| Some(large));
+    assert_eq!(after_outline, 1, "a changed outline writes its text's placement again");
 }
 
 // A machine with no adapter, as CI's, skips it and says so.
@@ -595,10 +607,7 @@ fn on_a_gpu_drawn_text_follows_a_move_and_a_frame_resize() {
     assert_glyph_at(&mut kept, start, 64, "initial frame");
     assert_glyph_at(&mut kept, start, 64, "still frame");
 
-    let Some(placement) = kept.text.placed.get_mut(placed.id) else {
-        panic!("the placement is kept");
-    };
-    placement.placing.at = moved_to;
+    move_placed(&mut kept, placed, moved_to);
     assert_glyph_at(&mut kept, moved_to, 64, "after move");
     assert_glyph_at(&mut kept, moved_to, 128, "after resize");
 }

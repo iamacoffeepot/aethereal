@@ -91,7 +91,7 @@ impl Kept {
             meshes: self.meshes.alive(),
             textures: self.textures.alive(),
             programs: self.programs.alive(),
-            placements: self.placements.alive().saturating_add(self.text.placed.alive()),
+            placements: self.placements.alive().saturating_add(self.text.placed().alive()),
             texts: self.text.made().alive(),
         };
 

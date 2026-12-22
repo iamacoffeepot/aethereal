@@ -282,11 +282,18 @@ impl Kept {
                 Step::Draw { into, depth, load, .. } => (*into, *load, *depth),
                 Step::Effect { effect, .. } => (effect.into, effect.load, DepthUse::Off),
                 Step::Compute => {
-                    let mut recording = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                        label: None,
-                        timestamp_writes: stamps.and_then(|passes| self.stamps.compute_writes(at, passes)),
-                    });
-                    once.extend(self.compute(&mut recording, frame, pass));
+                    let joined = self.computed(frame, pass);
+                    let timestamp_writes = stamps.and_then(|passes| self.stamps.compute_writes(at, passes));
+                    // A pass that dispatches nothing and writes no timestamps is not begun: wgpu would still set up and
+                    // tear down its tracking for it.
+                    let dispatches_nothing = joined.is_empty();
+                    let untimed = timestamp_writes.is_none();
+                    if dispatches_nothing && untimed {
+                        continue;
+                    }
+                    let mut recording =
+                        encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: None, timestamp_writes });
+                    once.extend(Self::compute(&mut recording, joined));
                     continue;
                 }
             };
@@ -491,11 +498,10 @@ impl Kept {
         issued
     }
 
-    /// Records into `recording` every dispatch run in the compute pass `pass` of `frame`, in the order
-    /// [`computed`](Self::computed) answers, setting a pipeline only where the dispatch run before used another compute
-    /// program. Answers the ids of those that run once that it recorded.
-    pub(super) fn compute(&self, recording: &mut wgpu::ComputePass<'_>, frame: Frame, pass: PassName) -> Vec<u64> {
-        let joined = self.computed(frame, pass);
+    /// Records into `recording` every dispatch of `joined`, a compute pass's dispatches as
+    /// [`computed`](Self::computed) answers them, in order, setting a pipeline only where the dispatch run before used
+    /// another compute program. Answers the ids of those that run once that it recorded.
+    pub(super) fn compute(recording: &mut wgpu::ComputePass<'_>, joined: Vec<(u64, &Dispatching)>) -> Vec<u64> {
         let once = joined.iter().filter(|(_, dispatch)| dispatch.runs == Runs::Once).map(|(id, _)| *id).collect();
         let mut pipeline = 0;
         for (_, dispatch) in joined {
@@ -742,7 +748,7 @@ impl Kept {
             let join = made.joins.iter().find(|join| join.draws_in(frame, pass, fits))?;
             return Some(Drawable::Mesh(made, join));
         }
-        let placed = self.text.placed.get(placement)?;
+        let placed = self.text.placed().get(placement)?;
         let join = placed.joins().iter().find(|join| join.draws_in(frame, pass, fits))?;
 
         Some(Drawable::Text(placed, join))

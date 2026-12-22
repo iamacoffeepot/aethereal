@@ -776,6 +776,7 @@ dependencies = [
  "png",
  "pollster",
  "quick-xml",
+ "rustc-hash 2.1.3",
  "wesl",
  "wesl-core",
  "wgpu",

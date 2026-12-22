@@ -8,8 +8,14 @@ use crate::metrics::codec::{Reader, Writer};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CharacterMap {
     /// Sorted by their first character, none overlapping.
-    pub groups: Vec<Group>,
+    groups: Vec<Group>,
+    /// The glyph that draws each ASCII character, 0 for one the font has no glyph for: what the groups say, found once
+    /// when the map is made, so the characters most text is made of are found without a search.
+    ascii: Box<[u16; ASCII]>,
 }
+
+/// How many characters ASCII has.
+const ASCII: usize = 128;
 
 /// A run of characters drawn by a run of glyphs: `start` by `glyph`, `start + 1` by `glyph + 1`, up to `end`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,14 +29,24 @@ pub struct Group {
 pub const LAST_CHARACTER: u32 = 0x10_FFFF;
 
 impl CharacterMap {
+    /// The map of `groups`, which are sorted by their first character, none overlapping.
+    #[must_use]
+    pub fn new(groups: Vec<Group>) -> Self {
+        let mut ascii = Box::new([0; ASCII]);
+        for (character, glyph) in (0..).zip(ascii.as_mut()) {
+            *glyph = searched(&groups, character).unwrap_or(0);
+        }
+
+        Self { groups, ascii }
+    }
+
     /// The glyph that draws `character`, if the font has one.
     pub fn glyph(&self, character: u32) -> Option<u16> {
-        let group = self.groups.get(self.groups.partition_point(|group| group.end < character))?;
-        let inside = group.start <= character;
-        if !inside {
-            return None;
+        let ascii = usize::try_from(character).ok().and_then(|at| self.ascii.get(at));
+        match ascii {
+            Some(&glyph) => Some(glyph).filter(|&glyph| glyph != 0),
+            None => searched(&self.groups, character),
         }
-        u16::try_from(group.glyph + (character - group.start)).ok().filter(|&glyph| glyph != 0)
     }
 
     /// Writes the map's groups, each its first and last character and its first glyph.
@@ -63,6 +79,40 @@ impl CharacterMap {
             groups.push(group);
         }
 
-        Ok(Self { groups })
+        Ok(Self::new(groups))
+    }
+}
+
+/// The glyph `groups` draw `character` by, if they draw it: a search by its first character.
+fn searched(groups: &[Group], character: u32) -> Option<u16> {
+    let group = groups.get(groups.partition_point(|group| group.end < character))?;
+    let inside = group.start <= character;
+    if !inside {
+        return None;
+    }
+    u16::try_from(group.glyph + (character - group.start)).ok().filter(|&glyph| glyph != 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CharacterMap, Group, searched};
+
+    #[test]
+    fn an_ascii_character_draws_by_the_glyph_its_groups_name() {
+        // Catches the ASCII table built off by one, answering a character its groups leave out, or naming glyph 0 where
+        // the search answers none; and a character past ASCII, across a group that straddles its end, read from the
+        // table. The plain search is the oracle.
+        let groups = vec![
+            Group { start: 0, end: 0, glyph: 0 },
+            Group { start: 32, end: 64, glyph: 3 },
+            Group { start: 66, end: 66, glyph: 40 },
+            Group { start: 120, end: 140, glyph: 50 },
+            Group { start: 0x2026, end: 0x2026, glyph: 90 },
+        ];
+        let map = CharacterMap::new(groups.clone());
+
+        for character in (0..=300).chain([0x2026, 0x2027, 0x10_FFFF]) {
+            assert_eq!(map.glyph(character), searched(&groups, character), "character {character}");
+        }
     }
 }
