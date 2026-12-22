@@ -693,7 +693,7 @@ fn build_review_summary_markdown(patch: &QueuedPatch) -> Str {
     let total_del: u32 = files.iter().map(|file| file.removed).sum();
     let merge_note = match patch.merge_status {
         MergeStatus::Clean => "Clean merge against active branch",
-        MergeStatus::Overlaps => "**Overlaps** another queued patch — Main will reconcile before merge",
+        MergeStatus::Overlaps => "**Overlaps** with `engine/main` — reconcile before merging",
     };
     let error_line = if patch.merge_error.is_empty() {
         Str::empty()

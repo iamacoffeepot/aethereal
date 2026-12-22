@@ -161,7 +161,10 @@ aethereal_ui::style! {
         font: Font::Mono,
         font_size: 12.0,
         colour: chrome(theme).ink_secondary,
-        text_flow: Flow::Unbroken,
+        grow: 1.0,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        text_flow: Flow::Ellipsis,
     }
     /// Expanded list of tool calls inside a tool group.
     pub tool_list {
@@ -340,7 +343,7 @@ aethereal_ui::style! {
         grow: 1.0,
         shrink: 1.0,
         min_width: Length::Pixels(0.0),
-        text_flow: Flow::Wraps,
+        text_flow: Flow::BreakWord,
     }
     /// Interrupt/Send (`->`) button on a queued outbound message row.
     pub queued_send_btn(theme: WorkbenchTheme) {

@@ -230,22 +230,35 @@ impl Desk {
         }
     }
 
-    /// Saves the current chat's live `Thread` into the ephemeral cache before leaving it.
+    /// Saves the current chat's live `Thread` and outbound `queued_messages` into the ephemeral cache before leaving it.
     pub fn stash_current_thread(&mut self) {
-        if self.thread.is_empty() {
-            return;
-        }
         let key = self.active_agent;
-        let current = mem::take(&mut self.thread);
-        if let Some((_, slot)) = self.drawer_cache.chat_threads.iter_mut().find(|(k, _)| *k == key) {
-            *slot = current;
+        if !self.thread.is_empty() {
+            let current = mem::take(&mut self.thread);
+            if let Some((_, slot)) = self.drawer_cache.chat_threads.iter_mut().find(|(k, _)| *k == key) {
+                *slot = current;
+            } else {
+                self.drawer_cache.chat_threads.push((key, current));
+            }
+        }
+        let queued = mem::take(&mut self.queued_messages);
+        if queued.is_empty() {
+            self.drawer_cache.agent_queued_messages.retain(|(k, _)| *k != key);
+        } else if let Some((_, slot)) = self.drawer_cache.agent_queued_messages.iter_mut().find(|(k, _)| *k == key) {
+            *slot = queued;
         } else {
-            self.drawer_cache.chat_threads.push((key, current));
+            self.drawer_cache.agent_queued_messages.push((key, queued));
         }
     }
 
     /// Restores a previously stashed live `Thread` for `target`, or returns an empty `Thread`.
     fn take_cached_thread(&mut self, target: ActiveAgent) -> Thread {
+        self.queued_messages =
+            if let Some(pos) = self.drawer_cache.agent_queued_messages.iter().position(|(k, _)| *k == target) {
+                self.drawer_cache.agent_queued_messages.swap_remove(pos).1
+            } else {
+                Vec::new()
+            };
         if let Some(pos) = self.drawer_cache.chat_threads.iter().position(|(k, _)| *k == target) {
             self.drawer_cache.chat_threads.swap_remove(pos).1
         } else {
@@ -1213,7 +1226,7 @@ impl Desk {
     pub fn initialize_draft_on_first_send(
         &mut self,
         draft_id: u64,
-        prompt: Str,
+        prompt: &Str,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let Some(draft) = self.draft_agent_tabs.iter().find(|tab| tab.id == draft_id).cloned() else {
@@ -1240,13 +1253,14 @@ impl Desk {
             EffortLevel::Med => StageThoughtLevel::Medium,
             EffortLevel::High => StageThoughtLevel::High,
         };
+        let outbound_prompt = self.outbound_request_text(prompt);
         let action = StageAgentAction::Create {
             title,
             scope: StageAgentScope::Project(draft.project),
             profile,
             model: draft.model.to_wire(),
             thought_level,
-            initial_prompt: Some(prompt),
+            initial_prompt: Some(outbound_prompt),
         };
         self.send_stage_command(&StageBusCommand::Agent(action), turn)?;
         self.reconcile_pending_draft_bind(turn)?;
@@ -1288,6 +1302,11 @@ impl Desk {
             }
         }
         for (cached_key, _) in &mut self.drawer_cache.chat_threads {
+            if *cached_key == ActiveAgent::Draft(draft_id) {
+                *cached_key = ActiveAgent::Agent(agent_id);
+            }
+        }
+        for (cached_key, _) in &mut self.drawer_cache.agent_queued_messages {
             if *cached_key == ActiveAgent::Draft(draft_id) {
                 *cached_key = ActiveAgent::Agent(agent_id);
             }

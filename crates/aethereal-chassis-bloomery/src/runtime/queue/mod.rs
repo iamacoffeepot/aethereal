@@ -136,13 +136,34 @@ pub enum PendingJournalEvent {
 }
 
 /// Pending `enqueue_patch` tool call held while `QueueBridge` queries `BranchView` and `Journal`.
+/// Maximum commit-graph ancestry hops walked when checking whether a queued patch descends from `engine/main`.
+const MAX_ANCESTRY_HOPS: u32 = 64;
+
 #[derive(Bound)]
 #[kind(name = "bloomery.queue_bridge.pending_enqueue")]
 enum PendingEnqueue {
-    CheckingBranches { held: Held<Called>, request: EnqueuePatch },
-    ReadingCommit { held: Held<Called>, request: EnqueuePatch, main_commit: Option<Ref<Commit>> },
-    LoadingEnqueueArtifacts { held: Held<Called>, request: EnqueuePatch, parents: Vec<Ref<Commit>>, clean: bool },
-    LoadingSteerArtifacts { held: Held<Called>, request: EvaluateBuildSteering },
+    CheckingBranches {
+        held: Held<Called>,
+        request: EnqueuePatch,
+    },
+    ReadingCommit {
+        held: Held<Called>,
+        request: EnqueuePatch,
+        main_commit: Option<Ref<Commit>>,
+        ancestors: Vec<Ref<Commit>>,
+        frontier: Vec<Ref<Commit>>,
+        hops_left: u32,
+    },
+    LoadingEnqueueArtifacts {
+        held: Held<Called>,
+        request: EnqueuePatch,
+        parents: Vec<Ref<Commit>>,
+        clean: bool,
+    },
+    LoadingSteerArtifacts {
+        held: Held<Called>,
+        request: EvaluateBuildSteering,
+    },
 }
 
 impl PendingEnqueue {
@@ -452,7 +473,17 @@ impl QueueBridge {
                 let commit_ref = request.commit;
                 turn.to(path::<Journal>(()))
                     .ask(&ReadArtifact { digest: commit_ref.digest() }, &ArtifactContext::Commit { call })?;
-                self.calls.insert(call, PendingEnqueue::ReadingCommit { held, request, main_commit });
+                self.calls.insert(
+                    call,
+                    PendingEnqueue::ReadingCommit {
+                        held,
+                        request,
+                        main_commit,
+                        ancestors: Vec::new(),
+                        frontier: Vec::new(),
+                        hops_left: MAX_ANCESTRY_HOPS,
+                    },
+                );
                 Ok(())
             }
         }
@@ -473,31 +504,63 @@ impl QueueBridge {
                 return self.on_output_blob_read(answered, call, slot, turn);
             }
         };
-        let pending = self.calls.remove(&call);
-        let Some(PendingEnqueue::ReadingCommit { held, request, main_commit }) = pending else {
-            return Ok(());
-        };
-        let parents = match answered {
-            Answered::Yes(ArtifactRead::Found { payload, .. }) => {
-                let bytes = turn.read(&payload);
-                from_bytes::<Commit>(bytes, &mut Budget::new(INPUT_BYTES))
-                    .ok()
-                    .map(|commit| commit.parents)
-                    .unwrap_or_default()
+        if let Some(PendingEnqueue::ReadingCommit {
+            held,
+            request,
+            main_commit,
+            mut ancestors,
+            mut frontier,
+            hops_left,
+        }) = self.calls.remove(&call)
+        {
+            let parents = match answered {
+                Answered::Yes(ArtifactRead::Found { payload, .. }) => {
+                    let bytes = turn.read(&payload);
+                    from_bytes::<Commit>(bytes, &mut Budget::new(INPUT_BYTES))
+                        .ok()
+                        .map(|commit| commit.parents)
+                        .unwrap_or_default()
+                }
+                _ => Vec::new(),
+            };
+            for parent in parents {
+                if !ancestors.contains(&parent) {
+                    ancestors.push(parent);
+                    frontier.push(parent);
+                }
             }
-            _ => Vec::new(),
-        };
-        let clean = match main_commit {
-            None => true,
-            Some(main) => main == request.commit || parents.contains(&main),
-        };
-        if needs_build_sabi_artifacts(&request) {
-            let build = request.build;
-            let pending = PendingEnqueue::LoadingEnqueueArtifacts { held, request, parents, clean };
-            return self.begin_build_artifact_load(call, build, pending, turn);
-        }
+            let clean = match main_commit {
+                None => true,
+                Some(main) => main == request.commit || ancestors.contains(&main),
+            };
+            let next_hops = hops_left.saturating_sub(1);
+            if !clean && next_hops > 0 {
+                if let Some(next_commit) = frontier.pop() {
+                    turn.to(path::<Journal>(()))
+                        .ask(&ReadArtifact { digest: next_commit.digest() }, &ArtifactContext::Commit { call })?;
+                    self.calls.insert(
+                        call,
+                        PendingEnqueue::ReadingCommit {
+                            held,
+                            request,
+                            main_commit,
+                            ancestors,
+                            frontier,
+                            hops_left: next_hops,
+                        },
+                    );
+                    return Ok(());
+                }
+            }
+            if needs_build_sabi_artifacts(&request) {
+                let build = request.build;
+                let pending = PendingEnqueue::LoadingEnqueueArtifacts { held, request, parents: ancestors, clean };
+                return self.begin_build_artifact_load(call, build, pending, turn);
+            }
 
-        self.finish_enqueue_patch(held, request, parents, clean, turn)
+            return self.finish_enqueue_patch(held, request, ancestors, clean, turn);
+        }
+        Ok(())
     }
 
     fn on_catchup_build_scan(
