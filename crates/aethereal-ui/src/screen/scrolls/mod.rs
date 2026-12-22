@@ -65,6 +65,15 @@ pub struct Rows {
 }
 
 impl Rows {
+    /// Rows that will build the items at `places`, in a list of `count`. Each place builds one item, so the built
+    /// vectors are sized for them all and never grow.
+    fn of(count: u32, places: Vec<u32>, spacers: RowSpacers) -> Self {
+        let at = Vec::with_capacity(places.len());
+        let built = Vec::with_capacity(places.len());
+
+        Self { count, places, at, built, spacers }
+    }
+
     /// The places in the list of the items to build, in order.
     #[must_use]
     pub fn places(&self) -> Vec<usize> {
@@ -261,7 +270,7 @@ impl Screen {
             places.dedup();
         }
 
-        Rows { count, places, at: Vec::new(), built: Vec::new(), spacers: RowSpacers::None }
+        Rows::of(count, places, RowSpacers::None)
     }
 
     /// What a flex list section (`Column` / `Row` with `items:`) builds in this view: all items if unscrolled or
@@ -270,7 +279,7 @@ impl Screen {
     fn section_rows(&self, list: &KeyPath, axis: Axis, count: usize, key: impl Fn(usize) -> ItemKey) -> Rows {
         let count = place(count);
         if count == 0 {
-            return Rows { count: 0, places: Vec::new(), at: Vec::new(), built: Vec::new(), spacers: RowSpacers::None };
+            return Rows::of(0, Vec::new(), RowSpacers::None);
         }
         let keyed = |at: u32| Segment::Item(key(usize::try_from(at).unwrap_or(usize::MAX)));
         let (window_start, window_end, mut lead_px, mut tail_px, whole_px, scale, spacers_active, section_win) =
@@ -304,18 +313,21 @@ impl Screen {
             Selection::Made(made) => made.marked().filter_map(|path| path.item_of(list)).collect(),
             Selection::Nothing => Vec::new(),
         };
-        for item_key in focused.into_iter().chain(marked) {
-            if let Some(at) = held_in_section(item_key, section_win, count, &keyed) {
-                let before = places.partition_point(|p| *p < at);
-                if places.get(before) != Some(&at) {
-                    places.insert(before, at);
-                    if spacers_active && let Some(sec) = section_win {
-                        let pitch = sec.item_pitch(at, count);
-                        if at < window_start {
-                            lead_px = (lead_px - pitch).max(0.0);
-                        } else if at >= window_end {
-                            tail_px = (tail_px - pitch).max(0.0);
-                        }
+        let held = focused
+            .into_iter()
+            .chain(marked)
+            .filter_map(|item_key| held_in_section(item_key, section_win, count, &keyed));
+        let unmeasured = section_win.map_or_else(Vec::new, |sec| sec.unmeasured(count));
+        for at in held.chain(unmeasured) {
+            let before = places.partition_point(|p| *p < at);
+            if places.get(before) != Some(&at) {
+                places.insert(before, at);
+                if spacers_active && let Some(sec) = section_win {
+                    let pitch = sec.item_pitch(at, count);
+                    if at < window_start {
+                        lead_px = (lead_px - pitch).max(0.0);
+                    } else if at >= window_end {
+                        tail_px = (tail_px - pitch).max(0.0);
                     }
                 }
             }
@@ -343,7 +355,7 @@ impl Screen {
             RowSpacers::None
         };
 
-        Rows { count, places, at: Vec::new(), built: Vec::new(), spacers }
+        Rows::of(count, places, spacers)
     }
 
     /// How the scroll at `path` in the last tree built keeps its stand, defaulting to `Keeps::Offset`.

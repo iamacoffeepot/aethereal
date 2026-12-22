@@ -5,10 +5,11 @@
 #[cfg(test)]
 mod tests;
 
-use super::{Converting, Laidout, Laying, Stands, Tree, boxed, in_flow};
+use super::{Converting, Heard, Laidout, Laying, Stands, Tree, boxed, in_flow, remeasure};
 use crate::fonts::{Asker, Measuring};
 use crate::style::Parent;
-use crate::tree::{Flattened, Reshaped, Was};
+use crate::tree::{Flattened, Reshaped, Stamps, Was};
+use crate::widget::{Arrange, Offer};
 use aethereal_math::Vec2;
 use core::cell::OnceCell;
 use core::mem;
@@ -22,7 +23,8 @@ use taffy::{AvailableSpace, Cache, Layout, LayoutInput, LayoutOutput, NodeId, Si
 /// boxes are handed back, and Taffy does not run. Otherwise Taffy runs, and a node whose layout is kept, whose own
 /// settings and whose children's laid out as they did, answers from what it kept, so only what changed and what holds
 /// it is laid out again. What it kept follows the node to where it stands in the new flattening ([`Was`]), and holds
-/// while the node has laid out as it did since the build that layout was of ([`Stamps`]); a node new to the tree, or
+/// while the node has laid out as it did since the build that layout was of ([`Stamps`]), or, for a leaf that changed
+/// only in what its widget measures, while it answers as it did everything Taffy asked it since; a node new to the tree, or
 /// one whose cache is empty, is laid out again with all that holds it. Every node kept is let go at another UI scale,
 /// which every length and measure reads, and after a layout that met a font whose metrics had not come. A node's style
 /// is converted to Taffy's only as Taffy first reads it, so a node within one that answers from its cache is never
@@ -86,11 +88,47 @@ pub(super) struct Kept {
     built: u64,
 }
 
+/// The most measures a leaf keeps beside Taffy's cache, which holds ten entries: past it, a leaf that changes is laid out
+/// anew.
+const MOST_MEASURES: usize = 16;
+
 /// Taffy's cache of what it laid out of a node: nothing yet, or what it stored, boxed.
 #[derive(Debug)]
 pub(super) enum Cached {
     Empty,
-    Held(Box<Cache>),
+    Held(Box<Held>),
+}
+
+/// What Taffy stored of a node, and for a leaf what its widget measured since it was last let go, so a leaf whose widget
+/// changes can be asked again. Kept in the box, as only a node whose cache holds something can answer from it.
+#[derive(Debug)]
+pub struct Held {
+    cache: Cache,
+    measures: Measures,
+}
+
+/// What a leaf's widget measured within each offer since its cache was last let go. Taffy measures a leaf at most once
+/// each time it lays it out, and what it lays out as follows from what it was asked, its style, and what it measured, so
+/// every entry its cache holds was laid out from one of these. Nothing yet; what it measured, its style converted to
+/// Taffy's with what this holds; or more than [`MOST_MEASURES`], or with its style converted otherwise, so not kept.
+#[derive(Debug)]
+enum Measures {
+    Unmeasured,
+    Kept(Converting, Vec<(Offer, Vec2)>),
+    Spilled,
+}
+
+impl Measures {
+    /// Keeps `content`, measured within `offer` by a leaf whose style was converted with `converting`.
+    fn keep(&mut self, offer: Offer, content: Vec2, converting: Converting) {
+        match self {
+            Self::Unmeasured => *self = Self::Kept(converting, vec![(offer, content)]),
+            Self::Kept(kept, measures) if *kept == converting && measures.len() < MOST_MEASURES => {
+                measures.push((offer, content));
+            }
+            Self::Kept(..) | Self::Spilled => *self = Self::Spilled,
+        }
+    }
 }
 
 impl Cached {
@@ -98,26 +136,38 @@ impl Cached {
     pub(super) fn get(&mut self, inputs: &LayoutInput) -> Option<LayoutOutput> {
         match self {
             Self::Empty => None,
-            Self::Held(cache) => cache.get(inputs),
+            Self::Held(held) => held.cache.get(inputs),
         }
     }
 
     /// Stores `output` for `inputs`.
     pub(super) fn store(&mut self, inputs: &LayoutInput, output: LayoutOutput) {
+        self.held().cache.store(inputs, output);
+    }
+
+    /// Keeps what a leaf whose style was converted with `converting` `heard` as it laid out.
+    pub fn heard(&mut self, heard: Heard, converting: Converting) {
+        if let Heard::Measured(offer, content) = heard {
+            self.held().measures.keep(offer, content, converting);
+        }
+    }
+
+    /// What it holds, held anew if it held nothing.
+    fn held(&mut self) -> &mut Held {
         match self {
+            Self::Held(held) => held,
             Self::Empty => {
-                let mut cache = Box::new(Cache::new());
-                cache.store(inputs, output);
-                *self = Self::Held(cache);
+                *self = Self::Held(Box::new(Held { cache: Cache::new(), measures: Measures::Unmeasured }));
+                self.held()
             }
-            Self::Held(cache) => cache.store(inputs, output),
         }
     }
 
     /// Lets go of everything stored, keeping the room it was stored in.
     pub(super) fn clear(&mut self) {
-        if let Self::Held(cache) = self {
-            let _ = cache.clear();
+        if let Self::Held(held) = self {
+            let _ = held.cache.clear();
+            held.measures = Measures::Unmeasured;
         }
     }
 
@@ -125,7 +175,24 @@ impl Cached {
     fn is_empty(&self) -> bool {
         match self {
             Self::Empty => true,
-            Self::Held(cache) => cache.is_empty(),
+            Self::Held(held) => held.cache.is_empty(),
+        }
+    }
+
+    /// Whether a leaf, its style converted with `converting` as it was when it measured, measures with `measure` as it
+    /// did within every offer since it was last let go: false when it measured nothing, or more than was kept.
+    fn measures_alike(&self, converting: &Converting, mut measure: impl FnMut(Offer) -> Vec2) -> bool {
+        let held = match self {
+            Self::Held(held) => held,
+            Self::Empty => return false,
+        };
+        match &held.measures {
+            Measures::Kept(kept, measures) => {
+                let converted = kept == converting;
+
+                converted && measures.iter().all(|(offer, content)| measure(*offer) == *content)
+            }
+            Measures::Unmeasured | Measures::Spilled => false,
         }
     }
 }
@@ -147,6 +214,27 @@ impl Kept {
         }
 
         self
+    }
+}
+
+/// Whether what `laying` kept holds though its node, stamped `stamps`, laid out otherwise since: a leaf that changed
+/// only in what its widget measures, its style converted as it was, which measures as it did within every offer Taffy
+/// made it. Every answer it kept holds, and its parent reads nothing else of it, so nothing that holds it lays out
+/// otherwise.
+fn remeasured<'flat>(laying: &Laying<'flat>, stamps: Stamps, measuring: &mut Measuring<'flat>) -> bool {
+    let kept = &laying.kept;
+    let shaped = stamps.shaped <= kept.built;
+    let bare = laying.flat.children.is_empty();
+    let alone = shaped && bare;
+    if !alone {
+        return false;
+    }
+
+    match laying.arrange {
+        Arrange::Leaf => {
+            kept.cache.measures_alike(&laying.converting, |offer| remeasure(laying.flat, measuring, offer))
+        }
+        Arrange::Flex(_) | Arrange::Grid | Arrange::Stack | Arrange::Scroll(_) | Arrange::Popup(_) => false,
     }
 }
 
@@ -222,15 +310,6 @@ impl Layouts {
             let arrange = widget.arrange();
             measuring.at(node.path, Asker::Layout);
             let room = widget.room(node.node.style(), measuring);
-            let mut kept = match flattened.was.get(at) {
-                Some(Was::At(old)) if *old < was.len() => mem::replace(&mut was[*old], Kept::new(at)).moved(at),
-                Some(Was::At(_) | Was::New) | None => Kept::new(at),
-            };
-            let holds = node.node.stamps().laid <= kept.built;
-            if !holds {
-                kept.cache.clear();
-            }
-            anew[at] = kept.cache.is_empty();
             let stands = if at == 0 {
                 Stands::Root(size)
             } else if tops.contains(&at) {
@@ -239,7 +318,19 @@ impl Layouts {
                 Stands::Flowing
             };
             let converting = Converting { arrange, parent, room, scale, stands };
-            nodes.push(Laying { arrange, flat: node, children, converting, style: OnceCell::new(), kept });
+            let kept = match flattened.was.get(at) {
+                Some(Was::At(old)) if *old < was.len() => mem::replace(&mut was[*old], Kept::new(at)).moved(at),
+                Some(Was::At(_) | Was::New) | None => Kept::new(at),
+            };
+            let mut laying = Laying { arrange, flat: node, children, converting, style: OnceCell::new(), kept };
+            let stamps = node.node.stamps();
+            let laid_alike = stamps.laid <= laying.kept.built;
+            let holds = laid_alike || remeasured(&laying, stamps, measuring);
+            if !holds {
+                laying.kept.cache.clear();
+            }
+            anew[at] = laying.kept.cache.is_empty();
+            nodes.push(laying);
         }
         let reached = reached(&flowing, tops);
         for (at, reached) in reached.iter().enumerate().rev() {

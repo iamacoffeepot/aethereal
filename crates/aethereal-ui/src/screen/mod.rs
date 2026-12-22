@@ -85,7 +85,7 @@ use crate::marks::Marks;
 use crate::style::{Shadow, Style};
 use crate::table::{Focus, Table};
 use crate::tree::{
-    Composite, Difference, Flat, Flattened, KeyPath, Look, Memos, Node, Segment, Shape, Tree, TreeRefused,
+    ByPath, Composite, Difference, Flat, Flattened, KeyPath, Look, Memos, Node, Segment, Shape, Tree, TreeRefused,
 };
 use crate::widget::{
     Arrange, Draws, Focused, Hovered, Laid, Lit, Piece, Quad, Sample, Selected, ShadowDraw, anchor, anchors,
@@ -117,7 +117,6 @@ use program::Program;
 use scrolls::{Sections, Window, Windowing};
 use selection::Building;
 use shown::Shown;
-use std::collections::HashMap;
 
 /// Where a screen draws: the pass of the frame each of its draws joins, a window's interface pass for a screen over
 /// what the program drew.
@@ -186,6 +185,9 @@ pub struct Screen {
     table: Table,
     /// What each draw is, and what the renderer made of it, by key.
     layers: Vec<Layer>,
+    /// How many of `layers` are active and still being made, so no list may be sent: counted afresh by each layout's
+    /// draw, and counted down as an answer places one or lets one go.
+    in_making: u32,
     /// Whether a timer is currently armed to sweep expired dormant layers from `layers`.
     dormant_sweep: DormantSweep,
     /// The draws no longer drawn, or made anew, that the list last sent may still name: released as the next list is
@@ -395,7 +397,7 @@ struct Worked {
     sections_stale: bool,
     /// The culling window in content coordinates kept for each scroll, so scrolling within its half-view margin keeps
     /// the listed entries unchanged and updates only the scroll's `Shift`.
-    culls: HashMap<KeyPath, Rect2>,
+    culls: ByPath<Rect2>,
     /// In-screen fallback clipboard used when the host OS clipboard reports `Unavailable`, keeping copy/cut/paste
     /// working between selectable text and inputs within the same screen.
     local_clipboard: Option<Str>,
@@ -497,6 +499,7 @@ impl Screen {
             program: Program::Making,
             table: Table::default(),
             layers: Vec::new(),
+            in_making: 0,
             dormant_sweep: DormantSweep::Idle,
             retired: Vec::new(),
             order: Vec::new(),
@@ -744,8 +747,12 @@ impl Screen {
         let mut orders = Orders::default();
         let same = self.unkept.built(tree) == Difference::Same;
         self.settle_focus();
+        // A changed tree can change a tooltip's state only while the pointer is on some hit: on none, every tooltip
+        // is already away, as the pointer leaving its last hit moved the hover and the look then put each away.
         let moved = self.hover == Hover::Moved;
-        let looks = moved || !same;
+        let changed = !same;
+        let pointed = !self.reached.is_empty();
+        let looks = moved || (changed && pointed);
         if looks {
             self.hover(&mut orders);
         }
@@ -810,7 +817,7 @@ impl Screen {
         let flat = flattened.nodes.as_slice();
         let shown = Shown::ask((&mut self.pictures, &mut self.marks), flat, &mut self.serial, orders);
         let mut surfaces = popups::stood(flat, &mut self.table);
-        prune_reached(&mut self.reached, flat, &surfaces);
+        prune_reached(&mut self.reached, &mut self.hover, flat, &surfaces);
         let (focus, selected) = (self.table.focus().clone(), selection::parts(flat, self.table.selection()));
         let tops = popups::tops(flat, &surfaces);
         let viewport = Viewport { scale, ..self.viewport };
@@ -824,7 +831,9 @@ impl Screen {
         let (boxes, slids) = scrolled(&mut self.table, (flat, placements), found, (boxes.clone(), windows), orders);
 
         let (mut out, mut around) = (ListedOut::default(), Around::new(flat.len(), viewport.rect()));
-        let (mut next_culls, mut laid_out) = (HashMap::with_capacity(culls.len()), Vec::with_capacity(flat.len()));
+        let mut next_culls = ByPath::default();
+        next_culls.reserve(culls.len());
+        let (mut laid_out, mut kept) = (Vec::with_capacity(flat.len()), KeptLayers { layers: &self.layers, next: 0 });
         listings.begin(&flattened);
         for (at, (node, boxed)) in flat.iter().zip(&boxes).enumerate() {
             out.layers.settle(&mut out.pending, at);
@@ -848,7 +857,7 @@ impl Screen {
             let blocks = list_node(
                 (at, node, &flattened, &ends),
                 (reading, &laid, viewport, builds.0, surface.stands, holding),
-                (&around, &mut measuring, pieces, listings, &self.layers),
+                (&around, &mut measuring, pieces, listings, &mut kept),
                 &mut out,
             );
             around.cover((node, at), flat, blocks, opens.is_some());
@@ -901,8 +910,8 @@ impl Screen {
     /// the renderer made and each hit, in tree order, sent when it is not the list last sent; and then what was retired
     /// is released, as the list the renderer draws by no longer names it.
     fn settle(&mut self, orders: &mut Orders) {
-        let making = self.layers.iter().any(|layer| layer.is_active() && layer.is_making());
-        if making {
+        debug_assert_eq!(self.in_making, layers::in_making(&self.layers), "the count of layers in making drifted");
+        if self.in_making > 0 {
             return;
         }
         let stale = self.sent == Sent::Stale;
@@ -923,8 +932,9 @@ impl Screen {
     /// renderer made and each hit, in tree order.
     fn listed_now(&mut self, orders: &mut Orders) {
         let Target { frame, pass } = self.target;
-        let mut entries = Vec::new();
-        let mut listing = Vec::new();
+        let room = self.keys.len() + self.order.len();
+        let (mut entries, mut listing) = (Vec::with_capacity(room), Vec::with_capacity(room));
+        let mut kept = KeptLayers { layers: &self.layers, next: 0 };
         for declared in &self.keys {
             entries.push(Entry::Keys { frame, keys: declared.keys.clone(), blocks: declared.blocks });
             listing.push(Listed::Keys(declared.role));
@@ -934,7 +944,7 @@ impl Screen {
         for slot in &self.order {
             match slot {
                 Slot::Draw(key) => {
-                    if let Some(entry) = self.layer(key).and_then(Layer::entry) {
+                    if let Some(entry) = kept.find(key).and_then(Layer::entry) {
                         entries.push(entry);
                         listing.push(Listed::Draw(key.clone()));
                     }
@@ -973,12 +983,13 @@ impl Screen {
         self.listed = entries;
         self.listing = listing;
         self.moved = moved;
+        let reached = self.reached.len();
         self.reached.retain(|path| self.listing.contains(&Listed::Hit(path.clone())));
-    }
-
-    /// The layer kept under `key`, if any.
-    fn layer(&self, key: &DrawKey) -> Option<&Layer> {
-        self.layers.binary_search_by(|layer| layer.key().cmp(key)).ok().map(|at| &self.layers[at])
+        // A hit gone from the list is one the pointer has left, as surely as if it had told the screen so: the next
+        // `Prepare` looks at the tooltips, since a tree that changed no more no longer would.
+        if self.reached.len() < reached {
+            self.hover = Hover::Moved;
+        }
     }
 }
 
@@ -1095,6 +1106,13 @@ fn declare(kept: &mut Vec<Declared>, sent: &mut Sent, keys: Vec<Declared>) {
         *kept = keys;
         *sent = Sent::Stale;
     }
+}
+
+/// `tree`'s nodes in tree order, for input to look through between layouts: read beside `kept`, the screen's last
+/// flattening, while the tree stands as it did, as it does from one layout to the next; or else flattened afresh into
+/// `fresh`, so `kept`, and its number, stand for the next layout. Nothing for a tree refused.
+fn flat_of<'tree>(tree: &'tree Tree, kept: &'tree Shape, fresh: &'tree mut Shape) -> Option<Vec<Flat<'tree>>> {
+    tree.flat_kept(kept).or_else(|| tree.flat(fresh).ok().map(|flattened| flattened.nodes))
 }
 
 /// `tree`'s nodes in tree order, flattened from `shape`, which keeps this flattening for the next; each item left out
@@ -1331,12 +1349,17 @@ fn reading_of<'state>(
     Reading { laid, state, standing, live: surface.touch == Touch::Live }
 }
 
-/// Drops any previously reached hit paths whose widget is no longer in a live surface of `flat`.
-fn prune_reached(reached: &mut Vec<KeyPath>, flat: &[Flat<'_>], surfaces: &[popups::Surface]) {
+/// Drops any previously reached hit paths whose widget is no longer in a live surface of `flat`, marking `hover` moved
+/// whenever a hit leaves so the next `Prepare` settles any waiting tooltip or hover submenu.
+fn prune_reached(reached: &mut Vec<KeyPath>, hover: &mut Hover, flat: &[Flat<'_>], surfaces: &[popups::Surface]) {
     if reached.is_empty() {
         return;
     }
+    let before = reached.len();
     reached.retain(|hit| flat.iter().enumerate().any(|(at, node)| *node.path == *hit && surfaces[at].reaches()));
+    if reached.len() < before {
+        *hover = Hover::Moved;
+    }
 }
 
 /// Whether `style` fills its box: a background or a border, drawn beneath its widget.
@@ -1381,9 +1404,33 @@ struct ListedOut {
     told: Vec<Told>,
 }
 
-/// Whether `layers` (kept sorted by [`DrawKey`]) currently holds `key`.
-fn has_layer(layers: &[Layer], key: &DrawKey) -> bool {
-    layers.binary_search_by(|layer| layer.key().cmp(key)).is_ok()
+/// The screen's layers, kept sorted by [`DrawKey`], as one walk over the tree or its list asks after them: the walk
+/// asks in tree order, which is key order for markup places and ascending item keys, so the layer after the last one
+/// found is tried first, and its neighbour, before a search of them all.
+struct KeptLayers<'a> {
+    layers: &'a [Layer],
+    next: usize,
+}
+
+impl<'a> KeptLayers<'a> {
+    /// Whether a layer is kept under `key`.
+    fn holds(&mut self, key: &DrawKey) -> bool {
+        self.find(key).is_some()
+    }
+
+    /// The layer kept under `key`, if any.
+    fn find(&mut self, key: &DrawKey) -> Option<&'a Layer> {
+        let ahead = self.layers.get(self.next..).unwrap_or_default();
+        let near = ahead.iter().take(2).position(|layer| layer.key() == key);
+        let found = match near {
+            Some(step) => Ok(self.next + step),
+            None => self.layers.binary_search_by(|layer| layer.key().cmp(key)),
+        };
+        let at = found.ok()?;
+        self.next = at + 1;
+
+        Some(&self.layers[at])
+    }
 }
 
 /// Lists one node inside its culling margin, or skips drawing and GPU resource creation for off-screen nodes while
@@ -1393,12 +1440,12 @@ fn has_layer(layers: &[Layer], key: &DrawKey) -> bool {
 fn list_node<'a>(
     (at, node, flattened, ends): (usize, &'a Flat<'a>, &Flattened<'_>, &[usize]),
     (reading, laid, viewport, build, stands, holding): (Reading<'_>, &Laid, Viewport, u64, Stands, Holding),
-    (around, measuring, pieces, listings, layers): (
+    (around, measuring, pieces, listings, kept): (
         &Around,
         &mut Measuring<'a>,
         &mut Vec<Piece>,
         &mut Listings,
-        &[Layer],
+        &mut KeptLayers<'_>,
     ),
     out: &mut ListedOut,
 ) -> bool {
@@ -1425,7 +1472,7 @@ fn list_node<'a>(
     } else if in_margin {
         let anew = || listed(node, reading, laid, (&mut *measuring, &mut *pieces), &mut out.drawn);
         let has_layers = |listing: listings::Listing<'_>| {
-            listing.now.iter().chain(listing.later).filter_map(Slot::draws).all(|key| has_layer(layers, key))
+            listing.now.iter().chain(listing.later).filter_map(Slot::draws).all(|key| kept.holds(key))
         };
         let listing = listings.list((at, flattened.was[at], node.node.stamps()), reading, build, has_layers, anew);
         out.active_draws.extend(listing.now.iter().filter_map(Slot::draws).cloned());

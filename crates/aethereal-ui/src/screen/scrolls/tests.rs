@@ -898,6 +898,10 @@ fn measures_match_a_plain_sum_through_sets_resizes_and_shifts() {
             assert!((real - expected).abs() < 0.01, "{step}: before {place}: {real} of {expected}");
         }
         assert_eq!(measures.unmeasured(), plain.iter().any(Option::is_none), "{step}");
+        let unmeasured: Vec<u32> = measures.unmeasured_places(measures.len() + 2).collect();
+        let none = plain.iter().map(Option::is_none).chain([true, true]);
+        let expected: Vec<u32> = none.zip(0..).filter_map(|(none, place)| none.then_some(place)).collect();
+        assert_eq!(unmeasured, expected, "{step}: places unmeasured, two past those kept among them");
     };
     measures.resize(37);
     plain.resize(37, None);
@@ -932,4 +936,49 @@ fn measures_match_a_plain_sum_through_sets_resizes_and_shifts() {
         assert!(within, "{pixels} pixels stand in {place}, from {start} to {end}");
         assert!((start + into - pixels.min(end)).abs() < 0.01, "{pixels} pixels: {into} into {place}");
     }
+}
+
+/// The path of the column of rows within the scroll, which windows them as a section of it.
+fn section() -> KeyPath {
+    list().child(Segment::Place(0))
+}
+
+/// The view of a screen holding a scroll down, [`VIEW`] pixels tall, over a column of `count` rows, each [`ROW`] tall,
+/// built as the markup's `items` builds a list within a scroll's column: only the rows the screen says can show. The
+/// rows it built, by key, beside it.
+fn sectioned(screen: &Screen, count: u64) -> (Tree, Vec<ItemKey>) {
+    let mut rows = screen.rows(&section(), &Column, usize::try_from(count).unwrap_or(0), ItemKey::from);
+    let mut keys = Vec::new();
+    for at in rows.places() {
+        let key = ItemKey::from(at);
+        keys.push(key);
+        rows.push(at, Node::new(Segment::Item(key), Column, sized(10.0, ROW), vec![]));
+    }
+    let (lines, built) = rows.finish();
+    let column = Node::new(Segment::Place(0), Column, Style::default(), built).with_lines(lines);
+    let scroll = Node::new(Segment::Place(0), Scroll::down(), tall(), vec![column]);
+
+    (Tree::new(Node::new(Segment::Place(0), Column, Style::default(), vec![scroll])), keys)
+}
+
+#[test]
+fn a_short_section_that_grows_builds_the_new_row_beside_those_that_can_show_and_no_other() {
+    // Catches a short list that builds every row again whenever one is added, so the rows scrolled past enter the
+    // tree, are measured anew, and leave it on the next frame, every time a reply streams in a block.
+    let mut screen = screen();
+    for _ in 0..3 {
+        let (tree, _) = sectioned(&screen, 30);
+        laid(&mut screen, tree, &[]);
+    }
+    let (tree, windowed) = sectioned(&screen, 30);
+    laid(&mut screen, tree, &[]);
+    let (tree, grown) = sectioned(&screen, 31);
+    laid(&mut screen, tree, &[]);
+    let (_, settled) = sectioned(&screen, 31);
+
+    assert!(windowed.len() < 30, "a list of 30 rows, 10 of which show, is windowed: {windowed:?}");
+    let mut expected = windowed.clone();
+    expected.push(ItemKey::from(30_usize));
+    assert_eq!(grown, expected);
+    assert_eq!(settled, windowed);
 }

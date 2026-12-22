@@ -26,10 +26,10 @@ pub(super) use layer::{Layers, Pending, lift, past_anchor, spans};
 
 use super::input::Heard;
 use super::orders::Orders;
-use super::{Fresh, Last, Screen, Worked};
+use super::{Fresh, Last, Screen, Worked, flat_of};
 use crate::input::Used;
 use crate::table::{Focus, Table};
-use crate::tree::{Flat, KeyPath, Shape};
+use crate::tree::{Flat, KeyPath, Node, Shape};
 use crate::widget::{Arrange, Built, Inside, Layer, Opens, Side, Tip, anchor, anchors, contains};
 use aethereal_actor::{Answered, Level, Slept};
 use aethereal_data::Plain;
@@ -105,6 +105,11 @@ pub(super) fn popper(widget: &dyn Built) -> Option<Popper<'_>> {
         Arrange::Popup(layer) => Some(Popper { widget, layer }),
         Arrange::Flex(_) | Arrange::Grid | Arrange::Stack | Arrange::Scroll(_) | Arrange::Leaf => None,
     }
+}
+
+/// Whether `node`'s widget arranges its children as a popup.
+fn pops(node: &Node) -> bool {
+    popper(node.widget()).is_some()
 }
 
 impl Popper<'_> {
@@ -499,22 +504,21 @@ impl Screen {
         let Worked { last: Last::Built(tree), .. } = &*self.unkept else {
             return;
         };
-        let mut shape = Shape::default();
-        let Ok(flattened) = tree.flat(&mut shape) else {
+        let Ok(poppers) = tree.picked(pops) else {
             return;
         };
-        for node in &flattened.nodes {
-            let Some(popper) = popper(node.node.widget()) else {
+        for (path, node) in &poppers {
+            let Some(popper) = popper(node.widget()) else {
                 continue;
             };
             match popper.layer.opens {
                 Opens::Rested { delay } => {
-                    let on = hovered(&self.reached, node.path);
-                    let tip = popper.tip(&self.table, node.path);
+                    let on = hovered(&self.reached, path);
+                    let tip = popper.tip(&self.table, path);
                     let next = match (tip, on) {
                         (Tip::Away, true) => {
                             self.hovers += 1;
-                            orders.sleep(delay, Tipping::Tooltip { path: node.path.clone(), hover: self.hovers });
+                            orders.sleep(delay, Tipping::Tooltip { path: path.clone(), hover: self.hovers });
                             Tip::Waiting { hover: self.hovers }
                         }
                         (Tip::Waiting { .. } | Tip::Open | Tip::Dismissed, false) => Tip::Away,
@@ -523,16 +527,16 @@ impl Screen {
                     if tip == Tip::Open {
                         self.fresh = Fresh::Stale;
                     }
-                    popper.tip_to(&mut self.table, node.path, next);
+                    popper.tip_to(&mut self.table, path, next);
                 }
                 Opens::Hovered { .. } => {
-                    let on = submenu_hovered(&self.reached, node.path);
-                    let was_open = popper.open(&self.table, node.path);
+                    let on = submenu_hovered(&self.reached, path);
+                    let was_open = popper.open(&self.table, path);
                     if on && !was_open {
-                        popper.open_at(&mut self.table, node.path, None);
+                        popper.open_at(&mut self.table, path, None);
                         self.fresh = Fresh::Stale;
                     } else if !on && was_open {
-                        popper.shut(&mut self.table, node.path);
+                        popper.shut(&mut self.table, path);
                         self.fresh = Fresh::Stale;
                     }
                 }
@@ -581,44 +585,43 @@ impl Screen {
         let Worked { last: Last::Built(tree), .. } = &*self.unkept else {
             return;
         };
-        let mut shape = Shape::default();
-        let Ok(flattened) = tree.flat(&mut shape) else {
+        let Ok(poppers) = tree.picked(pops) else {
             return;
         };
-        for node in &flattened.nodes {
-            let Some(popper) = popper(node.node.widget()) else {
+        for (path, node) in &poppers {
+            let Some(popper) = popper(node.widget()) else {
                 continue;
             };
             match popper.layer.opens {
                 Opens::Pressed { .. } => {
-                    let within = pressing.within(node.path);
+                    let within = pressing.within(path);
                     if within {
                         continue;
                     }
-                    let was_open = popper.shut(&mut self.table, node.path);
+                    let was_open = popper.shut(&mut self.table, path);
                     if was_open {
                         self.fresh = Fresh::Stale;
                     }
                 }
                 Opens::Secondary { .. } | Opens::Hovered { .. } => {
-                    if pressing.in_content(node.path) {
+                    if pressing.in_content(path) {
                         continue;
                     }
-                    let was_open = popper.shut(&mut self.table, node.path);
+                    let was_open = popper.shut(&mut self.table, path);
                     if was_open {
                         self.fresh = Fresh::Stale;
                     }
                 }
                 Opens::Rested { .. } => {
-                    let on = hovered(&self.reached, node.path);
+                    let on = hovered(&self.reached, path);
                     if !on {
                         continue;
                     }
-                    let shown = popper.tip(&self.table, node.path) == Tip::Open;
+                    let shown = popper.tip(&self.table, path) == Tip::Open;
                     if shown {
                         self.fresh = Fresh::Stale;
                     }
-                    popper.tip_to(&mut self.table, node.path, Tip::Dismissed);
+                    popper.tip_to(&mut self.table, path, Tip::Dismissed);
                 }
             }
         }
@@ -678,18 +681,18 @@ impl Screen {
     /// Takes in Escape as a popup's: the topmost open popup shuts, and focus within its content goes back to it. Passed
     /// when none is open.
     pub(super) fn shut_topmost(&mut self, heard: &mut Heard) -> Used {
-        let Worked { last: Last::Built(tree), .. } = &*self.unkept else {
+        let Worked { last: Last::Built(tree), shape, .. } = &*self.unkept else {
             return Used::Passed;
         };
-        let mut shape = Shape::default();
-        let Ok(flattened) = tree.flat(&mut shape) else {
+        let mut fresh = Shape::default();
+        let Some(flat) = flat_of(tree, shape, &mut fresh) else {
             return Used::Passed;
         };
-        let surfaces = surfaces(&flattened.nodes, &self.table);
-        let Some((at, popper)) = topmost(&flattened.nodes, &surfaces, &self.table, |_| true) else {
+        let surfaces = surfaces(&flat, &self.table);
+        let Some((at, popper)) = topmost(&flat, &surfaces, &self.table, |_| true) else {
             return Used::Passed;
         };
-        let popup = flattened.nodes[at].path.clone();
+        let popup = flat[at].path.clone();
         popper.shut(&mut self.table, &popup);
         self.fresh = Fresh::Stale;
         let within = match self.table.focus() {

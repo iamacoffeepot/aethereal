@@ -10,6 +10,7 @@
 mod tests;
 mod texts;
 
+use texts::Asking;
 pub use texts::{Asker, Texts};
 
 use crate::marks::{Marks, NO_MARKS};
@@ -72,19 +73,21 @@ impl Fonts {
 
     /// A measuring of text with these fonts, at `scale` pixels to the logical pixel, keeping what it measures for a
     /// widget in `texts`, that knows no marks.
-    pub const fn measuring<'fonts>(&'fonts self, texts: &'fonts mut Texts, scale: f32) -> Measuring<'fonts> {
+    pub fn measuring<'fonts>(&'fonts self, texts: &'fonts mut Texts, scale: f32) -> Measuring<'fonts> {
         self.measuring_with_marks(texts, &NO_MARKS, scale)
     }
 
     /// A measuring of text and marks with these fonts and `marks`, at `scale` pixels to the logical pixel, keeping
     /// what it measures for a widget in `texts`.
-    pub const fn measuring_with_marks<'fonts>(
+    pub fn measuring_with_marks<'fonts>(
         &'fonts self,
         texts: &'fonts mut Texts,
         marks: &'fonts Marks,
         scale: f32,
     ) -> Measuring<'fonts> {
-        Measuring { fonts: self, texts, marks, whose: Whose::Unplaced, unmet: Vec::new(), waited: false, scale }
+        let unmet = Unmet { faces: Vec::new(), waited: false };
+
+        Measuring { fonts: self, texts: Asking::new(texts), marks, whose: Whose::Unplaced, unmet, scale }
     }
 }
 
@@ -104,15 +107,21 @@ impl Faces for Fonts {
 /// face met whose metrics have not come.
 pub struct Measuring<'fonts> {
     fonts: &'fonts Fonts,
-    texts: &'fonts mut Texts,
+    texts: Asking<'fonts>,
     /// The marks its screen has made, which an [`Svg`](crate::widgets::Svg) measures and draws by (ADR-0061).
     marks: &'fonts Marks,
     whose: Whose<'fonts>,
+    unmet: Unmet,
+    scale: f32,
+}
+
+/// The faces a measuring met whose metrics have not come.
+#[derive(Debug, Default)]
+struct Unmet {
     /// Each face met that was never asked for, in the order first met.
-    unmet: Vec<Face>,
+    faces: Vec<Face>,
     /// Whether a text went unmeasured for want of a face's metrics.
     waited: bool,
-    scale: f32,
 }
 
 impl Measuring<'_> {
@@ -137,14 +146,13 @@ impl Measuring<'_> {
     /// [`Unmeasured::Waiting`] while a face's metrics have not come, noting every such face, so the screen asks for them
     /// all at once and draws nothing of this layout; [`Unmeasured::Refused`] for a face whose metrics will not come.
     pub fn text(&mut self, font: Font, size: f32, runs: &[Run], wrap: Wrap) -> Result<Measured, Unmeasured> {
-        self.ready(font, runs)?;
-        let asked = Asked { font, size, runs, wrap };
-        let measured = match self.whose {
-            Whose::Widget { path, asker } => self.texts.measure(path, asked, asker, self.fonts),
-            Whose::Unplaced => measure(self.fonts, font, size, runs, wrap),
+        let Whose::Widget { path, asker } = self.whose else {
+            self.ready(font, runs)?;
+            return measure(self.fonts, font, size, runs, wrap).map_err(Unmeasured::from);
         };
+        let asked = Asked { font, size, runs, wrap };
 
-        measured.map_err(Unmeasured::from)
+        self.texts.measure(path, asked, asker, self.fonts, &mut self.unmet)
     }
 
     /// Where a caret stands in the text `runs` make together, in `font` at `size` pixels to the em, each run in its own
@@ -194,20 +202,25 @@ impl Measuring<'_> {
 
     /// Whether a text went unmeasured for want of a face's metrics, so what was laid out is not drawn.
     pub(crate) const fn waited(&self) -> bool {
-        self.waited
+        self.unmet.waited
     }
 
     /// Each face met that was never asked for, in the order first met.
     pub(crate) fn into_unmet(self) -> Vec<Face> {
-        self.unmet
+        self.unmet.faces
+    }
+
+    /// Whether every face a text in `font` of `runs` is set in has its metrics (see [`Unmet::ready`]).
+    fn ready(&mut self, font: Font, runs: &[Run]) -> Result<(), Unmeasured> {
+        self.unmet.ready(self.fonts, font, runs)
     }
 }
 
-impl<'fonts> Measuring<'fonts> {
-    /// Whether every face a text in `font` of `runs` is set in has its metrics: its own font's regular face and each
-    /// run's. Every face met whose metrics have not come is noted, and one never asked for is listed to ask for.
-    fn ready(&mut self, font: Font, runs: &[Run]) -> Result<(), Unmeasured> {
-        let fonts: &'fonts Fonts = self.fonts;
+impl Unmet {
+    /// Whether every face a text in `font` of `runs` is set in has its metrics in `fonts`: its own font's regular face
+    /// and each run's. Every face met whose metrics have not come is noted, and one never asked for is listed to ask
+    /// for.
+    fn ready(&mut self, fonts: &Fonts, font: Font, runs: &[Run]) -> Result<(), Unmeasured> {
         let mut ready = Ok(());
         for face in Face::of_text(font, runs) {
             let unready = match fonts.known(face) {
@@ -215,8 +228,8 @@ impl<'fonts> Measuring<'fonts> {
                 Some(Known::Refused) => Unmeasured::Refused,
                 Some(Known::Asked) => Unmeasured::Waiting,
                 None => {
-                    if !self.unmet.contains(&face) {
-                        self.unmet.push(face);
+                    if !self.faces.contains(&face) {
+                        self.faces.push(face);
                     }
                     Unmeasured::Waiting
                 }
@@ -233,7 +246,9 @@ impl<'fonts> Measuring<'fonts> {
 
         ready
     }
+}
 
+impl<'fonts> Measuring<'fonts> {
     /// Measures for the widget at `path` from here on, as `asker` asks, keeping what it measures under its path.
     pub(crate) const fn at(&mut self, path: &'fonts KeyPath, asker: Asker) {
         self.whose = Whose::Widget { path, asker };

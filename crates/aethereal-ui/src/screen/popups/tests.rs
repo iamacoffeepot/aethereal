@@ -792,3 +792,38 @@ fn hover_submenu_opens_on_hover_stays_open_in_content_and_closes_enclosing_menu_
     laid(&mut screen, tree(), &[]);
     assert!(!screen.popup_open(&submenu_path), "leaving anchor and content shuts hover submenu");
 }
+
+#[test]
+fn a_waiting_tooltip_in_a_popup_escape_shuts_under_a_still_pointer_never_opens() {
+    // Catches a hover that outlives its anchor's hit: Escape shuts the popup the tooltip stands in under a pointer
+    // that never moves, so the anchor's hit leaves the list and the window tells of no leaving, the tree stands still,
+    // and the hover's sleep opens a tooltip over nothing the pointer is on, shown again with the popup.
+    let mut screen = screen();
+    let tree = || {
+        let held = vec![button(0, 2), block(1, 60.0, 20.0)];
+        let tooltip = Node::new(Segment::Place(1), Tooltip::new(), Style::default(), held);
+
+        column(vec![popup(0, Popup::new(), block(0, 40.0, 10.0), vec![tooltip])])
+    };
+    let (popup_at, tooltip, anchor) = (child(0), path(&[0, 1]), path(&[0, 1, 0]));
+    laid(&mut screen, tree(), &[]);
+    click(&mut screen, &popup_at);
+    laid(&mut screen, tree(), &[]);
+    hover(&mut screen, &anchor, true);
+    let (_, came) = laid(&mut screen, tree(), &[]);
+    let waiting = tip(&screen, &tooltip);
+
+    let declared = keys(&screen, Role::Screen);
+    key_down(&mut screen, declared, "Escape", "Escape");
+    laid(&mut screen, tree(), &[]);
+    let unlisted = !screen.listing.contains(&Listed::Hit(anchor.clone()));
+    laid(&mut screen, tree(), &[]);
+    for tipping in sleeps(&came) {
+        wake(&mut screen, tipping);
+    }
+    let woke = tip(&screen, &tooltip);
+
+    assert_eq!(waiting, Tip::Waiting { hover: 1 });
+    assert!(unlisted, "the anchor's hit has left the list: {:?}", screen.listing);
+    assert_eq!(woke, Tip::Away, "the hover ended with its anchor's hit");
+}

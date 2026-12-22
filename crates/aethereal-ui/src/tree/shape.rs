@@ -180,6 +180,82 @@ impl Tree {
     }
 }
 
+impl Tree {
+    /// The nodes `keep` keeps, in tree order, each beside its path: the nodes a flattening holds, walked by the same
+    /// rules with a stack of its own, but a path is made only for a node kept, so a screen that looks for a few widgets
+    /// among many, its popups, pays no path and no list of children for the rest.
+    ///
+    /// # Errors
+    ///
+    /// As `Tree::flat`: [`TreeRefused::Deep`] for a node past [`MOST_DEPTH`], and [`TreeRefused::Twice`] for two
+    /// siblings at one place in the markup.
+    pub fn picked(&self, keep: impl Fn(&Node) -> bool) -> Result<Vec<(KeyPath, &Node)>, TreeRefused> {
+        let mut picked = Vec::new();
+        let mut segments: Vec<Segment> = Vec::new();
+        let mut kept: Vec<&Node> = Vec::new();
+        let mut stack: Vec<(&Node, usize)> = vec![(&self.root, 0)];
+        while let Some((node, above)) = stack.pop() {
+            segments.truncate(above);
+            segments.push(node.segment);
+            let deep = segments.len() > MOST_DEPTH;
+            if deep {
+                return Err(TreeRefused::Deep { path: KeyPath::of(&segments) });
+            }
+            if keep(node) {
+                picked.push((KeyPath::of(&segments), node));
+            }
+            kept.clear();
+            let ordered = node.children.windows(2).all(|pair| pair[0].segment < pair[1].segment);
+            if ordered {
+                kept.extend(&node.children);
+            } else {
+                let mut seen = BTreeSet::new();
+                for child in &node.children {
+                    let fresh = seen.insert(child.segment);
+                    match child.segment {
+                        _ if fresh => kept.push(child),
+                        Segment::Place(_) => {
+                            segments.push(child.segment);
+                            return Err(TreeRefused::Twice { path: KeyPath::of(&segments) });
+                        }
+                        Segment::Item(_) => {}
+                    }
+                }
+            }
+            let depth = segments.len();
+            stack.extend(kept.iter().rev().map(|child| (*child, depth)));
+        }
+
+        Ok(picked)
+    }
+
+    /// Its nodes in tree order beside the paths and children `shape` keeps, when `shape` is the last flattening of a
+    /// tree that stands as this one does, each node at its segment with as many children: read, not kept, so it makes
+    /// no path and leaves the number of the flattening as it was, which what else is kept in tree order follows.
+    /// Nothing when any node stands otherwise, or holds a child the flattening left out.
+    #[must_use]
+    pub fn flat_kept<'tree>(&'tree self, shape: &'tree Shape) -> Option<Vec<Flat<'tree>>> {
+        let entries = &shape.entries;
+        let mut nodes: Vec<Flat<'tree>> = Vec::with_capacity(entries.len());
+        let mut stack = vec![(&self.root, 0)];
+        while let Some((node, at)) = stack.pop() {
+            let entry = entries.get(at)?;
+            let in_order = at == nodes.len();
+            let stands = entry.segment() == Some(node.segment);
+            let whole = entry.children.len() == node.children.len();
+            let kept = in_order && stands && whole;
+            if !kept {
+                return None;
+            }
+            stack.extend(node.children.iter().zip(&entry.children).rev().map(|(child, at)| (child, *at)));
+            nodes.push(Flat { path: &entry.path, node, born: entry.born, children: &entry.children });
+        }
+        let counted = nodes.len() == entries.len();
+
+        counted.then_some(nodes)
+    }
+}
+
 /// Where the child at `segment` of a node stood in the last flattening, among `children`, the places in `olds` of the
 /// children it had there: at the one `cursor` reaches, as children that keep their order are met in step, or at the
 /// one of its key past it or before it; or nowhere.

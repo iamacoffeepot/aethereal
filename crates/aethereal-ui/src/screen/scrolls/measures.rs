@@ -118,6 +118,16 @@ impl Measures {
         }
     }
 
+    /// The places of a list of `count` items it holds no measured pitch for: each it keeps unmeasured, and each past
+    /// those it keeps.
+    pub fn unmeasured_places(&self, count: u32) -> impl Iterator<Item = u32> + '_ {
+        (0..count).filter(|place| {
+            let pitch = usize::try_from(*place).ok().and_then(|at| self.pitches.get(at));
+
+            !matches!(pitch, Some(Pitch::Measured(_)))
+        })
+    }
+
     /// Whether an item it keeps a pitch for is not yet measured.
     pub fn unmeasured(&self) -> bool {
         let (_, measured) = self.prefix(self.pitches.len());

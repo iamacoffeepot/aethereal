@@ -22,7 +22,7 @@ mod tests;
 
 use super::input::Heard;
 use super::popups::spans;
-use super::{Fresh, Last, Screen, Worked, parents};
+use super::{Fresh, Last, Screen, Worked, flat_of, parents};
 use crate::edit::{Edit, boundary};
 use crate::fonts::Asker;
 use crate::table::{Dragging, Focus, Made, Mark, Selection};
@@ -341,12 +341,12 @@ impl Screen {
     /// starts a selection in, with its scope: that widget, when it is a `Selectable`; or, when it reaches it as a panel,
     /// the topmost text within it under the pointer that reads within its scope. Nothing when the press starts none.
     fn pressed_text(&self, path: &KeyPath, at: Vec2, panel: bool) -> Option<(KeyPath, KeyPath)> {
-        let Last::Built(tree) = &self.unkept.last else {
+        let Worked { last: Last::Built(tree), shape, .. } = &*self.unkept else {
             return None;
         };
-        let mut shape = Shape::default();
-        let flattened = tree.flat(&mut shape).ok()?;
-        let flat = flattened.nodes.as_slice();
+        let mut fresh = Shape::default();
+        let nodes = flat_of(tree, shape, &mut fresh)?;
+        let flat = nodes.as_slice();
         let pressed = flat.iter().position(|node| node.path == path)?;
         let scoped = scoped(flat);
         let ends = spans(flat);
@@ -374,12 +374,12 @@ impl Screen {
     /// and the place in it the caret goes nearest: the pointer held within the scope's view, in the text of the scope
     /// under it; or, past them, held within the last text that starts above it, or the first.
     fn caret_at(&self, scope: &KeyPath, at: Vec2) -> Option<(KeyPath, Vec2)> {
-        let Last::Built(tree) = &self.unkept.last else {
+        let Worked { last: Last::Built(tree), shape, .. } = &*self.unkept else {
             return None;
         };
-        let mut shape = Shape::default();
-        let flattened = tree.flat(&mut shape).ok()?;
-        let flat = flattened.nodes.as_slice();
+        let mut fresh = Shape::default();
+        let nodes = flat_of(tree, shape, &mut fresh)?;
+        let flat = nodes.as_slice();
         let place = flat.iter().position(|node| node.path == scope)?;
         let scoped = scoped(flat);
         let ends = spans(flat);

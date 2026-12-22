@@ -63,8 +63,12 @@ pub fn same<T: PartialEq + ?Sized>(kept: &T, now: &T) -> bool {
 /// What each composite marked `memo` in the last tree a screen built was built from, by its key path.
 #[derive(Debug, Default)]
 pub struct Memos {
-    by: HashMap<KeyPath, Inputs, BuildHasherDefault<Folding>>,
+    by: ByPath<Inputs>,
 }
+
+/// A map by key path, hashed by [`Folding`]: what a screen keeps for each node of a kind, probed for each such node at
+/// every layout.
+pub type ByPath<V> = HashMap<KeyPath, V, BuildHasherDefault<Folding>>;
 
 impl Memos {
     /// The node of the composite `build` makes at `path`, styled as `look` says: a marker that takes the last tree's

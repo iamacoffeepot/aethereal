@@ -115,10 +115,15 @@ impl Tree {
                     difference = Difference::Layout;
                     Stamps::at(build)
                 }
+                Differs::Measure => {
+                    relaid.changed(&segments);
+                    difference = Difference::Layout;
+                    Stamps { laid: build, shaped: old.stamps.shaped, drawn: build }
+                }
                 Differs::Drawing => {
                     relaid.redrawn(&segments);
                     difference = difference.and(Difference::Drawing);
-                    Stamps { laid: old.stamps.laid, drawn: build }
+                    Stamps { laid: old.stamps.laid, shaped: old.stamps.shaped, drawn: build }
                 }
                 Differs::Not => old.stamps,
             };
@@ -165,27 +170,31 @@ impl Tree {
 enum Differs {
     Not,
     Drawing,
+    /// In its widget's layout alone: what it measures, arranges, or keeps room for.
+    Measure,
     Layout,
 }
 
-/// How `new` differs from `old`, the last tree's node at its key path: in its layout, when its style, its widget's
-/// layout, or its children's keys changed; in its drawing alone, when its widget's other settings, or what it drags
-/// or takes dropped, changed. Beside it, whether their children stand at the same keys in the same order.
+/// How `new` differs from `old`, the last tree's node at its key path: in its layout, when its style, its children's
+/// keys, or its lines changed; in its widget's layout alone, when only that changed; in its drawing alone, when its
+/// widget's other settings, or what it drags or takes dropped, changed. Beside it, whether their children stand at the
+/// same keys in the same order.
 fn difference_of(old: &Node, new: &Node) -> (Differs, bool) {
     let styled = old.style == new.style;
     let laid_style = styled || old.style.same_layout(&new.style);
     let drawn = old.widget.same(&*new.widget);
     let laid = drawn || old.widget.same_layout(&*new.widget);
     let kept = same_keys(&old.children, &new.children);
-    let lined = old.lines == new.lines;
-    let lays_alike = laid_style && laid && kept && lined;
-    let dragged = old.drag == new.drag;
-    let dropped = old.drop == new.drop;
+    let lined = old.lines() == new.lines();
+    let shaped_alike = laid_style && kept && lined;
+    let dragged = old.drag() == new.drag();
+    let dropped = old.drop_target() == new.drop_target();
     let draws_alike = styled && drawn && dragged && dropped;
-    let differs = match (lays_alike, draws_alike) {
-        (false, _) => Differs::Layout,
-        (true, false) => Differs::Drawing,
-        (true, true) => Differs::Not,
+    let differs = match (shaped_alike, laid, draws_alike) {
+        (false, _, _) => Differs::Layout,
+        (true, false, _) => Differs::Measure,
+        (true, true, false) => Differs::Drawing,
+        (true, true, true) => Differs::Not,
     };
 
     (differs, kept)

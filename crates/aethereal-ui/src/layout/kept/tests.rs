@@ -179,6 +179,33 @@ fn a_text_that_changes_lays_out_as_a_fresh_screen_would() {
 }
 
 #[test]
+fn a_text_that_measures_alike_at_one_width_lays_out_as_a_fresh_screen_would() {
+    // Catches a leaf kept because it measures as it did within the space it was last laid out in, though it measures
+    // otherwise within another its parent asked about. In monospace, "aaaa bbbb" and "aaaaaaaaa" are as wide on one
+    // line, so on a wide screen both lay out alike; but the first can wrap, so its row shrinks it on a narrow screen and
+    // the second it cannot. What the row asked the leaf on the narrow screen is still kept when the screen narrows again,
+    // and answered from what the first text measured unless the leaf was let go. Then a figure that changes and measures
+    // alike everywhere, kept, and one that widens.
+    let fonts = known();
+    let narrow = Vec2::new(120.0, 200.0);
+    let rowed = |label: &str| {
+        let held = vec![text(0, label, Style::default()), sized(1, 100.0, 10.0)];
+        let row = Node::new(Segment::Place(0), Row, Style::default(), held);
+
+        Tree::new(Node::new(Segment::Place(0), Column, Style::default(), vec![row]))
+    };
+    let mut screen = Screen::new(known(), rowed("aaaa bbbb"), narrow, 1.0);
+    let _ = screen.next(rowed("aaaa bbbb"), SCREEN, 1.0);
+
+    let steps = [("aaaaaaaaa", SCREEN), ("aaaaaaaaa", narrow), ("1037", narrow), ("1038", narrow), ("10380", narrow)];
+    for (label, size) in steps {
+        let laid = screen.next(rowed(label), size, 1.0);
+
+        assert_eq!(laid, fresh(&fonts, &rowed(label), size, 1.0), "{label} {size:?}");
+    }
+}
+
+#[test]
 fn a_style_that_changes_lays_out_as_a_fresh_screen_would() {
     // Catches a changed style answered from what the node, or what holds it, kept: a padding or width that takes
     // effect only once something else lays the screen out.
