@@ -41,7 +41,7 @@ CreateCompute { wgsl: Bytes, entry: String, bindings: Vec<Binding> }  -> Compute
 
 - Its WGSL travels as a blob of UTF-8, as a program's does (ADR-0021).
 - Its workgroup size is read from the shader's `@workgroup_size`, which must be constant.
-- It is checked as a program is: its WGSL valid, `entry` a compute stage, each binding it uses listed, each listed one bound as the shader declares it, and no more than the device allows: invocations in a workgroup, workgroup memory, and storage buffers a stage binds.
+- It is checked as a program is: its WGSL valid, `entry` a compute stage, each binding it uses listed, each listed one bound as the shader declares it, and no more than the device allows: invocations in a workgroup, workgroup memory, and storage buffers a stage binds, which are as many as the adapter offers and may be no more than eight (ADR-0023).
 - It is released as everything the render root makes is, and kept by the dispatches made with it until they are released (ADR-0023: a placement keeps what it draws).
 
 **Storage is bound for reading or for writing.** `BindingKind::Storage` gains an access:
