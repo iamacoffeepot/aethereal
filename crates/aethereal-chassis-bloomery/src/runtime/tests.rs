@@ -334,7 +334,7 @@ fn bloomery_with_its_optional_link_runs_with_no_hub_token_and_stops_when_asked()
 /// crate's test desk: its journal over a vault in memory a second launch is handed what the first kept, its code
 /// directory in memory, and its jobs run inline, so each step is the test's own.
 #[cfg(feature = "bundled")]
-mod booting {
+pub mod booting {
     use super::engine;
     use crate::runtime::{
         ACTIVE_REACTORS, Boot, BootSettings, MAIN_SOURCE, RELEASE_HEAD, Release, ReleaseVersion, Stage,
@@ -415,7 +415,7 @@ mod booting {
 
     /// A code directory in memory, served to the files root's jobs: it holds what the library writes, as a disk would.
     #[derive(Default)]
-    struct MemoryCode {
+    pub struct MemoryCode {
         /// Locked as the files root's storage is reached through `&self` from the jobs that read and write it.
         files: Mutex<BTreeMap<FilePath, Vec<u8>>>,
     }

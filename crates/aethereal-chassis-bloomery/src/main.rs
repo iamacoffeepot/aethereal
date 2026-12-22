@@ -40,13 +40,15 @@ mod native {
     use aethereal_bloomery_program::Driver;
     use aethereal_bloomery_reactor::Reactors;
     use aethereal_bloomery_stage::{StageFrameUpdate, SubscribeFrameBridge};
+    use aethereal_chassis_bloomery::runtime::bundle::cli::{self, CliAction};
     use aethereal_chassis_bloomery::runtime::{
-        Boot, BuildSandboxTool, BuildTools, MOST_BLOB_BYTES, QueueBridge, RuntimeSettings, SabiSeed, SourceTools,
+        Boot, BuildSandboxTool, BuildTools, BundleTools, MOST_BLOB_BYTES, QueueBridge, RuntimeSettings, SabiSeed,
+        SourceTools,
     };
     use aethereal_chassis_bloomery::{Desk, Pong, Sandbox, Scratchpad, StageBus, VoidBackdrop};
     use aethereal_chassis_desktop::{Desktop, WindowSettings, WindowsSettings};
     use aethereal_chassis_headless::Exit;
-    use aethereal_chassis_headless::native::{Launched, NativeLayers};
+    use aethereal_chassis_headless::native::{Invocation, Invoked, Launched, NativeLayers};
     use aethereal_data::Plain;
     use aethereal_files::Files;
     use aethereal_http::Http;
@@ -67,6 +69,8 @@ mod native {
     use aethereal_window::{InputTool, Mode, ReadClipboard, WindowTool, Windows, WriteClipboard};
     use core::error::Error;
     use core::num::{NonZeroU32, NonZeroUsize};
+    use std::env;
+    use std::iter;
     use std::process::ExitCode;
     use std::sync::Arc;
     use std::thread;
@@ -151,10 +155,36 @@ mod native {
         }
     }
 
+    /// Parsed desktop launch arguments after offline `.bloom` CLI dispatch.
+    struct LaunchArgs {
+        program_name: String,
+        open_bloom: Option<String>,
+        remaining_args: Vec<String>,
+    }
+
+    /// Dispatches offline `.bloom` CLI subcommands (`pack`, `inspect`, `unpack`) or returns desktop launch arguments.
+    fn parse_cli_args() -> Result<Option<LaunchArgs>, Box<dyn Error>> {
+        let mut argv = env::args();
+        let program_name = argv.next().unwrap_or_else(|| String::from("bloomery"));
+        let raw_args: Vec<String> = argv.collect();
+        match cli::dispatch(&raw_args)? {
+            CliAction::Handled(output) => {
+                println!("{output}");
+                Ok(None)
+            }
+            CliAction::Launch { open_bloom, remaining_args } => {
+                Ok(Some(LaunchArgs { program_name, open_bloom, remaining_args }))
+            }
+        }
+    }
+
     /// Launches Bloomery: `CorkBoard<(VoidBackdrop, Desk)>` on the desktop chassis with guest WASM runtime, `Library`,
     /// clipboard and sleep guest jobs, its embedded runtime over TCP, an optional hub link, linked only when given a token,
     /// the standard inspection and control tools, and `Boot` last, which journals `Booted` once all of them stand.
     fn run() -> Result<Launched<Exit>, Box<dyn Error>> {
+        let Some(LaunchArgs { program_name, open_bloom, remaining_args }) = parse_cli_args()? else {
+            return Ok(Launched::Printed);
+        };
         let workers = NonZeroU32::try_from(
             thread::available_parallelism().map_or(NonZeroUsize::MIN, |cores| cores.min(MOST_WORKERS)),
         )?;
@@ -173,8 +203,11 @@ mod native {
         runtime.ensure_acp_agent_profile();
         runtime.acp_sessions.prewarm = true;
         runtime.boot.prewarm_desk = true;
+        if let Some(bloom_path) = open_bloom {
+            runtime.boot.open_bloom = bloom_path;
+        }
 
-        Ok(Desktop::program()
+        let program = Desktop::program()
             .with_cycle::<(Tick, Prepare, Render)>()
             .with_guests(Arc::new(runtime.guest_runtime()))
             .with_guest_jobs::<(Sleep, ReadClipboard, WriteClipboard)>()
@@ -212,7 +245,14 @@ mod native {
                 (
                     (LibraryTool, LogsTool, InputTool, WindowTool, PaceTool),
                     (CaptureTool, RecordTool, TargetTool, StatsTool, BuildSandboxTool),
-                    (BuildTools, SourceTools, QueueBridge, EngineStatsTool, RecentStallsTool),
+                    (
+                        BuildTools,
+                        SourceTools,
+                        QueueBridge,
+                        BundleTools<(VoidBackdrop, Pong, Sandbox, Scratchpad, Desk)>,
+                        EngineStatsTool,
+                    ),
+                    (RecentStallsTool,),
                 ),
                 Tools,
             >>()
@@ -224,7 +264,16 @@ mod native {
                     .flag("mode", 'm', WindowsSettings::FIRST_MODE)
                     .flag("title", 't', WindowSettings::TITLE.in_element::<WindowsSettings>(0))
             })
-            .launch("bloomery")?)
+            .read("bloomery", Invocation::new(iter::once(program_name).chain(remaining_args), env::vars_os()))?;
+        let launched = match program {
+            Invoked::Run(ready) => Launched::Ran(ready.run()?),
+            Invoked::Help(text) | Invoked::Describe(text) => {
+                println!("{text}");
+                Launched::Printed
+            }
+        };
+
+        Ok(launched)
     }
 }
 

@@ -354,6 +354,7 @@ dependencies = [
  "aethereal-bloomery-acp",
  "aethereal-bloomery-backdrop",
  "aethereal-bloomery-build",
+ "aethereal-bloomery-bundle",
  "aethereal-bloomery-desk",
  "aethereal-bloomery-effects",
  "aethereal-bloomery-journal",

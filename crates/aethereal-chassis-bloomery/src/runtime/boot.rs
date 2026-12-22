@@ -10,6 +10,7 @@
 //!     a bounded sliding window, and atomically appends the trees, root source commit, [`Release`], initial heads
 //!     (`bloomery/release`, `engine/upstream`, `engine/main`, and `reactors/active` when non-empty), and [`Booted`].
 
+use super::bundle::ImportBloom;
 use super::release::{
     GenesisPrepared, GenesisPreparer, GenesisPreparerConfig, GenesisSource, PrepareGenesis, RELEASE_HEAD,
     ReleaseVersion, embedded_source_pack,
@@ -26,15 +27,17 @@ use aethereal_bloomery_journal::{
 use aethereal_bloomery_program::Driver;
 use aethereal_bloomery_reactor::Reactors;
 use aethereal_bloomery_views::{DeskId, DeskPrewarm, DeskSession};
+use aethereal_data::text;
 use aethereal_data::{
     Bound, Boundary, Budget, Decode, DecodeError, Encode, EncodeError, Field, Kind, KindName, Plain, Reader, Schema,
     Shape, Str, Writer, from_bytes, to_bytes,
 };
 use aethereal_library::Library;
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
-use aethereal_tools::{ListTools, Sheets, Tools};
+use aethereal_tools::{CallTool, Called, Caller, ListTools, Sheets, Tools};
 use aethereal_ui::{BoardEvent, BoardSubscribe, CorkBoard, DefaultPins};
 use core::marker::PhantomData;
+use core::mem;
 
 /// How many entries each `ReadEntries` page checks while scanning for [`RELEASE_HEAD`].
 const SCAN_PAGE_ENTRIES: u32 = 128;
@@ -58,6 +61,9 @@ pub struct BootSettings {
     pub seed_empty_genesis: bool,
     /// When true, emits [`DeskPrewarm`] after boot so the default desk ACP session initializes in the background.
     pub prewarm_desk: bool,
+    /// Optional path to a `.bloom` project bundle to import and activate once Bloomery finishes booting.
+    #[flag]
+    pub open_bloom: String,
 }
 
 impl BootSettings {
@@ -86,6 +92,8 @@ pub struct BootConfig {
     /// Where to load the genesis source ball from when the journal has no [`RELEASE_HEAD`] yet.
     pub genesis: Option<GenesisSource>,
     pub prewarm_desk: bool,
+    /// Optional `.bloom` bundle file path to import and activate immediately after boot.
+    pub open_bloom: Option<Str>,
 }
 
 /// Context kept for [`Boot`]'s ask of the engine's tools.
@@ -127,19 +135,51 @@ pub enum Stage {
     /// Asked the engine's tools for their list, waiting for it.
     SyncingTools,
     /// Scanning the journal to see whether [`RELEASE_HEAD`] has already been seeded.
-    CheckingRelease { started_millis: u64, since: Seq, has_release: bool },
+    CheckingRelease {
+        started_millis: u64,
+        since: Seq,
+        has_release: bool,
+    },
     /// Preparing the genesis source tree, commit, release, and batch on the host CPU runner.
-    PreparingGenesis { started_millis: u64, head: Seq },
+    PreparingGenesis {
+        started_millis: u64,
+        head: Seq,
+    },
     /// Staging genesis file and `.wasm` blobs in the journal ahead of the atomic genesis append.
-    StagingGenesis { started_millis: u64, head: Seq, in_flight: u32 },
+    StagingGenesis {
+        started_millis: u64,
+        head: Seq,
+        in_flight: u32,
+    },
     /// Appending the atomic genesis batch (including [`Booted`]).
-    AppendingGenesis { started_millis: u64 },
+    AppendingGenesis {
+        started_millis: u64,
+    },
     /// Appending [`Booted`] of `started_millis` alone.
-    Appending { started_millis: u64 },
+    Appending {
+        started_millis: u64,
+    },
     /// Appending [`DeskPrewarm`] so the default desk ACP session warms in the background.
     Prewarming,
+    /// Importing a `.bloom` project bundle requested on startup (`--boot.open-bloom` / `bloomery open`).
+    /// Listing `Tools` revision before importing a startup `.bloom` bundle.
+    ListingToolsForBloom,
+    OpeningBloom,
     /// Appended, or given up on, saying why: nothing more is done this launch.
     Done,
+}
+
+/// Context kept for [`Boot`]'s startup `import_bloom` call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.boot.opening_bloom")]
+pub struct OpeningBloom;
+
+/// Whether a startup `.bloom` bundle was configured to open after boot.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.boot.open_bloom_plan")]
+enum OpenBloomPlan {
+    None,
+    Configured(Str),
 }
 
 /// Seeds a fresh journal with Bloomery's genesis [`Release`](super::Release) (when configured) and appends one
@@ -166,6 +206,7 @@ pub struct Boot<D = ()> {
     stage: Stage,
     genesis: GenesisPlan,
     prewarm_desk: bool,
+    open_bloom: OpenBloomPlan,
     pending_blobs: Vec<Bytes>,
     genesis_batch: GenesisBatch,
     board: PhantomData<fn() -> D>,
@@ -186,6 +227,7 @@ impl<D> Schema for Boot<D> {
             Field { name: "stage", shape: Stage::SHAPE },
             Field { name: "genesis", shape: GenesisPlan::SHAPE },
             Field { name: "prewarm_desk", shape: bool::SHAPE },
+            Field { name: "open_bloom", shape: OpenBloomPlan::SHAPE },
             Field { name: "pending_blobs", shape: Vec::<Bytes>::SHAPE },
             Field { name: "genesis_batch", shape: GenesisBatch::SHAPE },
         ],
@@ -208,6 +250,7 @@ where
         self.stage.encode(out)?;
         self.genesis.encode(out)?;
         self.prewarm_desk.encode(out)?;
+        self.open_bloom.encode(out)?;
         self.pending_blobs.encode(out)?;
         self.genesis_batch.encode(out)
     }
@@ -225,6 +268,7 @@ where
             stage: Stage::decode(input)?,
             genesis: GenesisPlan::decode(input)?,
             prewarm_desk: bool::decode(input)?,
+            open_bloom: OpenBloomPlan::decode(input)?,
             pending_blobs: Vec::<Bytes>::decode(input)?,
             genesis_batch: GenesisBatch::decode(input)?,
             board: PhantomData,
@@ -240,7 +284,11 @@ impl<H: Host, D: DefaultPins> Bootstrap<H> for Boot<D> {
     type Provides = ();
 
     async fn bootstrap(settings: BootSettings, (): (), cx: &mut Bootstrapping<'_, H, Self>) -> Result<(), Unbuilt> {
-        cx.begin(&(), BootConfig { genesis: settings.genesis_source(), prewarm_desk: settings.prewarm_desk })?;
+        let open_bloom = (!settings.open_bloom.is_empty()).then(|| Str::copy_str(&settings.open_bloom));
+        cx.begin(
+            &(),
+            BootConfig { genesis: settings.genesis_source(), prewarm_desk: settings.prewarm_desk, open_bloom },
+        )?;
 
         Ok(())
     }
@@ -269,6 +317,7 @@ impl<D: DefaultPins> Boot<D> {
             stage: Stage::WaitingBoard,
             genesis: config.genesis.map_or(GenesisPlan::Disabled, GenesisPlan::Configured),
             prewarm_desk: config.prewarm_desk,
+            open_bloom: config.open_bloom.map_or(OpenBloomPlan::None, OpenBloomPlan::Configured),
             pending_blobs: Vec::new(),
             genesis_batch: GenesisBatch::Empty,
             board: PhantomData,
@@ -301,19 +350,25 @@ impl<D: DefaultPins> Boot<D> {
         (answered, Listing): (Answered<Sheets>, Listing),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        if self.stage != Stage::SyncingTools {
-            return Ok(());
-        }
-        let Answered::Yes(Sheets { .. }) = answered else {
-            turn.log(Level::Error, format_args!("booted was not appended: the tools did not list: {answered:?}"));
-            self.stage = Stage::Done;
-            return Ok(());
-        };
-        let started_millis = turn.wall_time().millis();
-        if matches!(self.genesis, GenesisPlan::Configured(_)) {
-            self.start_release_check(started_millis, Seq::ZERO, false, turn)
-        } else {
-            self.append_booted(started_millis, Seq::ZERO, turn)
+        match self.stage {
+            Stage::SyncingTools => {
+                let Answered::Yes(Sheets { .. }) = answered else {
+                    turn.log(
+                        Level::Error,
+                        format_args!("booted was not appended: the tools did not list: {answered:?}"),
+                    );
+                    self.stage = Stage::Done;
+                    return Ok(());
+                };
+                let started_millis = turn.wall_time().millis();
+                if matches!(self.genesis, GenesisPlan::Configured(_)) {
+                    self.start_release_check(started_millis, Seq::ZERO, false, turn)
+                } else {
+                    self.append_booted(started_millis, Seq::ZERO, turn)
+                }
+            }
+            Stage::ListingToolsForBloom => self.dispatch_open_bloom(answered, turn),
+            _ => Ok(()),
         }
     }
 
@@ -452,7 +507,7 @@ impl<D: DefaultPins> Boot<D> {
                     if self.prewarm_desk {
                         self.append_prewarm(head, turn)?;
                     } else {
-                        self.stage = Stage::Done;
+                        self.finish_or_open_bloom(turn)?;
                     }
                 }
                 Answered::Yes(Appended::HeadMoved { actual }) => self.append_booted(started_millis, actual, turn)?,
@@ -471,7 +526,7 @@ impl<D: DefaultPins> Boot<D> {
                     if self.prewarm_desk {
                         self.append_prewarm(head, turn)?;
                     } else {
-                        self.stage = Stage::Done;
+                        self.finish_or_open_bloom(turn)?;
                     }
                 }
                 Answered::Yes(Appended::HeadMoved { .. }) => {
@@ -490,12 +545,12 @@ impl<D: DefaultPins> Boot<D> {
             Stage::Prewarming => match answered {
                 Answered::Yes(Appended::Committed { first, .. }) => {
                     turn.log(Level::Info, format_args!("desk prewarm appended seq={first:?}"));
-                    self.stage = Stage::Done;
+                    self.finish_or_open_bloom(turn)?;
                 }
                 Answered::Yes(Appended::HeadMoved { actual }) => self.append_prewarm(actual, turn)?,
                 refused => {
                     turn.log(Level::Warn, format_args!("desk prewarm was not appended: {refused:?}"));
-                    self.stage = Stage::Done;
+                    self.finish_or_open_bloom(turn)?;
                 }
             },
             _ => {}
@@ -503,9 +558,70 @@ impl<D: DefaultPins> Boot<D> {
 
         Ok(())
     }
+
+    /// Logs the outcome of a startup `.bloom` bundle import (`--boot.open-bloom` / `bloomery open`).
+    #[answer]
+    fn bloom_opened(
+        &mut self,
+        (answered, OpeningBloom): (Answered<Called>, OpeningBloom),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        match answered {
+            Answered::Yes(Called::Output(_) | Called::Image { .. }) => {
+                turn.log(Level::Info, format_args!("startup .bloom bundle imported and pinned"));
+            }
+            other => {
+                turn.log(Level::Error, format_args!("startup .bloom bundle failed to import: {other:?}"));
+            }
+        }
+        self.stage = Stage::Done;
+
+        Ok(())
+    }
 }
 
 impl<D: DefaultPins> Boot<D> {
+    /// Imports any startup `.bloom` bundle via `import_bloom`, or marks boot complete when none was requested.
+    fn finish_or_open_bloom(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if matches!(self.open_bloom, OpenBloomPlan::None) {
+            self.stage = Stage::Done;
+            return Ok(());
+        }
+        turn.to(path::<Tools>(())).ask(&ListTools, &Listing)?;
+        self.stage = Stage::ListingToolsForBloom;
+
+        Ok(())
+    }
+
+    /// Calls `import_bloom` once `Tools` reports its current revision.
+    fn dispatch_open_bloom(&mut self, answered: Answered<Sheets>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let bundle_path = match mem::replace(&mut self.open_bloom, OpenBloomPlan::None) {
+            OpenBloomPlan::Configured(path_str) => path_str,
+            OpenBloomPlan::None => {
+                self.stage = Stage::Done;
+                return Ok(());
+            }
+        };
+        let Answered::Yes(sheets) = answered else {
+            turn.log(Level::Error, format_args!("startup .bloom import skipped: Tools did not list sheets"));
+            self.stage = Stage::Done;
+            return Ok(());
+        };
+        let encoded = to_bytes(&ImportBloom { path: bundle_path, activate: true })?;
+        let Ok(input) = turn.put(encoded) else {
+            turn.log(Level::Error, format_args!("startup .bloom import skipped: engine blob store full"));
+            self.stage = Stage::Done;
+            return Ok(());
+        };
+        turn.to(path::<Tools>(())).ask(
+            &CallTool { tool: text!("import_bloom"), revision: sheets.revision, input, caller: Caller::Owner },
+            &OpeningBloom,
+        )?;
+        self.stage = Stage::OpeningBloom;
+
+        Ok(())
+    }
+
     /// Requests the next page of entries from `Journal` to check for [`RELEASE_HEAD`].
     fn start_release_check(
         &mut self,
