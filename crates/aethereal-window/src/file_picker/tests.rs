@@ -5,37 +5,9 @@ use aethereal_actor::{Answered, Held, Later, Reply, Services, Turn, actor};
 use aethereal_data::{Bound, text};
 use aethereal_substrate::harness::{Bench, Harness, Unheard};
 use aethereal_substrate::{Engine, Inline, Jobs};
-use core::future;
 use std::collections::VecDeque;
 use std::num::NonZeroUsize;
-use std::sync::{Arc, Mutex};
-
-/// In-memory [`FilePicker`] double that records every request and serves scripted answers in order.
-#[derive(Default)]
-struct ScriptedPicker {
-    answers: Mutex<VecDeque<FilePicked>>,
-    requests: Mutex<Vec<PickFile>>,
-}
-
-impl ScriptedPicker {
-    fn with_answers(answers: impl IntoIterator<Item = FilePicked>) -> Self {
-        Self { answers: Mutex::new(answers.into_iter().collect()), requests: Mutex::new(Vec::new()) }
-    }
-
-    fn recorded(&self) -> Vec<PickFile> {
-        self.requests.lock().map_or_else(|_| Vec::new(), |guard| guard.clone())
-    }
-}
-
-impl FilePicker for ScriptedPicker {
-    fn pick(&self, request: &PickFile) -> FilePicking<'_> {
-        if let Ok(mut recorded) = self.requests.lock() {
-            recorded.push(request.clone());
-        }
-        let reply = self.answers.lock().ok().and_then(|mut queue| queue.pop_front()).unwrap_or(FilePicked::Cancelled);
-        Box::pin(future::ready(reply))
-    }
-}
+use std::sync::Arc;
 
 /// Context tag for [`PickerClient`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -101,7 +73,7 @@ fn pick_file_returns_unavailable_when_host_serves_no_picker() -> Result<(), Unhe
 
 #[test]
 fn pick_file_forwards_modes_filters_and_answers() -> Result<(), Unheard> {
-    let picker = Arc::new(ScriptedPicker::with_answers([
+    let picker = Arc::new(ScriptedFilePicker::with_answers([
         FilePicked::Chosen(String::from("/tmp/demo.bloom")),
         FilePicked::Cancelled,
         FilePicked::Chosen(String::from("/tmp/my-project")),

@@ -48,6 +48,7 @@ mod wasm;
 #[cfg(any(test, feature = "harness"))]
 pub mod waiting;
 
+pub use blocking::{BlockingPool, Deliver, Errand, Lost, Oneshot};
 pub use bloomery::bootstrap_acp_sessions;
 pub use clock::{Monotonic, WallClock};
 #[cfg(not(target_arch = "wasm32"))]

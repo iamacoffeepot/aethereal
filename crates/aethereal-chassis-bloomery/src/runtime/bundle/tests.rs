@@ -470,27 +470,7 @@ fn desk_file_drop_opens_trust_review_and_confirm_imports_real_pong() -> Result<(
 #[test]
 #[allow(clippy::too_many_lines, reason = "full live Desk + FilePicker + BundleTools integration test")]
 fn desk_browse_buttons_dispatch_pick_file_and_wire_import_and_export() -> Result<(), Unheard> {
-    use aethereal_window::{FilePicked, FilePicker, FilePickerMode, FilePicking, PickFile};
-    use core::future;
-    use std::collections::VecDeque;
-    use std::sync::Mutex;
-
-    /// Scripted `FilePicker` test double; locked because `FilePicker` is `Send + Sync` across job threads.
-    struct ScriptedPicker {
-        answers: Mutex<VecDeque<FilePicked>>,
-        requests: Mutex<Vec<PickFile>>,
-    }
-
-    impl FilePicker for ScriptedPicker {
-        fn pick(&self, request: &PickFile) -> FilePicking<'_> {
-            if let Ok(mut guard) = self.requests.lock() {
-                guard.push(request.clone());
-            }
-            let reply =
-                self.answers.lock().ok().and_then(|mut queue| queue.pop_front()).unwrap_or(FilePicked::Cancelled);
-            Box::pin(future::ready(reply))
-        }
-    }
+    use aethereal_window::{FilePicked, FilePicker, FilePickerMode, ScriptedFilePicker};
 
     fn click_node(
         harness: &mut Harness<Bench>,
@@ -535,13 +515,10 @@ fn desk_browse_buttons_dispatch_pick_file_and_wire_import_and_export() -> Result
     let bundle_path = temp.0.join("pong-picked.bloom");
     let save_target = temp.0.join("custom-export");
 
-    let picker = Arc::new(ScriptedPicker {
-        answers: Mutex::new(VecDeque::from([
-            FilePicked::Chosen(bundle_path.to_string_lossy().into_owned()),
-            FilePicked::Chosen(save_target.to_string_lossy().into_owned()),
-        ])),
-        requests: Mutex::new(Vec::new()),
-    });
+    let picker = Arc::new(ScriptedFilePicker::with_answers([
+        FilePicked::Chosen(bundle_path.to_string_lossy().into_owned()),
+        FilePicked::Chosen(save_target.to_string_lossy().into_owned()),
+    ]));
 
     let vault: Arc<dyn Vault> = Arc::new(Memory::default());
     let settings = EngineSettings { read_limit: 1 << 24, mail_bytes: 0, blob_bytes: 1 << 28, ..Default::default() };
@@ -629,7 +606,7 @@ fn desk_browse_buttons_dispatch_pick_file_and_wire_import_and_export() -> Result
     assert_eq!(after_save_pick.bloom_export_output_draft(), expected_save);
     assert_eq!(after_save_pick.bloom_export_submit_label(), "Export custom-export.bloom");
 
-    let recorded = picker.requests.lock().expect("lock recorded").clone();
+    let recorded = picker.recorded();
     assert_eq!(recorded.len(), 2);
     assert_eq!(recorded[0].mode, FilePickerMode::OpenFile);
     assert_eq!(recorded[0].filters.len(), 1);

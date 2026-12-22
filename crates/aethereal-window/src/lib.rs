@@ -50,6 +50,8 @@ pub use clipboard::{
 };
 pub use cursor::{Cursor, CursorImage, CursorUnfit, MOST_CURSOR_SIDE, ShowCursor};
 pub use event::{Button, Event, Mode, Subscribe, Surface, Unsubscribe};
+#[cfg(feature = "host")]
+pub use file_picker::ScriptedFilePicker;
 pub use file_picker::{FileFilter, FilePicked, FilePicker, FilePickerMode, FilePicking, PickFile, PickedFile};
 #[cfg(feature = "host")]
 pub use host::{CursorUnmade, Hosting, InitialWindow, InitialWindows, MadeCursors, Opening, WindowFeed};

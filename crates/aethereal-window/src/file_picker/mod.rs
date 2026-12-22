@@ -11,8 +11,14 @@ mod tests;
 
 use aethereal_actor::{Fault, Job, Runner, Running};
 use aethereal_data::{Plain, Str};
+#[cfg(feature = "host")]
+use core::future;
 use core::future::Future;
 use core::pin::Pin;
+#[cfg(feature = "host")]
+use std::collections::VecDeque;
+#[cfg(feature = "host")]
+use std::sync::Mutex;
 
 /// Which native OS file dialog to open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -103,5 +109,42 @@ impl Job for PickFile {
             FilePicked::Unavailable => PickedFile::Unavailable,
         };
         Ok(outcome)
+    }
+}
+
+/// Scripted [`FilePicker`] double for host and integration tests: serves queued answers in order and records each
+/// [`PickFile`] request it receives.
+#[cfg(feature = "host")]
+#[derive(Default)]
+pub struct ScriptedFilePicker {
+    /// Locked because `FilePicker` is a `Send + Sync` host service reached from job runner threads outside any actor turn.
+    answers: Mutex<VecDeque<FilePicked>>,
+    /// Locked for the same reason as [`Self::answers`].
+    requests: Mutex<Vec<PickFile>>,
+}
+
+#[cfg(feature = "host")]
+impl ScriptedFilePicker {
+    /// Creates a scripted picker that returns `answers` in FIFO order, then [`FilePicked::Cancelled`].
+    #[must_use]
+    pub fn with_answers(answers: impl IntoIterator<Item = FilePicked>) -> Self {
+        Self { answers: Mutex::new(answers.into_iter().collect()), requests: Mutex::new(Vec::new()) }
+    }
+
+    /// Returns a snapshot of every [`PickFile`] request handled so far, in order.
+    #[must_use]
+    pub fn recorded(&self) -> Vec<PickFile> {
+        self.requests.lock().map_or_else(|_| Vec::new(), |guard| guard.clone())
+    }
+}
+
+#[cfg(feature = "host")]
+impl FilePicker for ScriptedFilePicker {
+    fn pick(&self, request: &PickFile) -> FilePicking<'_> {
+        if let Ok(mut recorded) = self.requests.lock() {
+            recorded.push(request.clone());
+        }
+        let reply = self.answers.lock().ok().and_then(|mut queue| queue.pop_front()).unwrap_or(FilePicked::Cancelled);
+        Box::pin(future::ready(reply))
     }
 }
