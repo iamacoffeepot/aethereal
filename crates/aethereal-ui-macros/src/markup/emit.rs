@@ -607,8 +607,11 @@ impl<'markup> Emitter<'markup> {
             self.shown(child, &place, scope, |node| quote!(#children.push(#node);))
         });
 
+        // Each child pushes at most one node, so their count bounds the vector and it never grows.
+        let most = Literal::usize_unsuffixed(element.children.len());
+
         Built::children(quote!({
-            let mut #children = ::std::vec::Vec::new();
+            let mut #children = ::std::vec::Vec::with_capacity(#most);
             #(#pushes)*
             #children
         }))
@@ -617,19 +620,25 @@ impl<'markup> Emitter<'markup> {
     /// The children of an element whose `items` repeat its one child: every item, each at its key, and, in a screen,
     /// the rows its screen says it shows, for a type that windows them.
     fn items(&self, element: &Element, place: &Place, scope: &Scope, (list, local, key): Items<'_>) -> Built {
-        let children = format_ident!("children", span = spans::hidden());
+        let [children, items] = ["children", "items"].map(|name| format_ident!("{name}", span = spans::hidden()));
         let keyed = key_of(place);
         let within = scope.with(local);
         let template = place.item(&keyed);
         let push = self.template(element, &template, &within, |node| quote!(#children.push(#node);));
-        let every = quote!({
-            let mut #children = ::std::vec::Vec::new();
-            for #local in &#list {
-                let #keyed = ::aethereal_ui::ItemKey::from(#key);
-                #push
+
+        // Each item pushes at most one node, so the iterator's lower bound sizes the vector, and a list of known
+        // length never grows it. The list is evaluated once, and the `match` keeps a temporary list alive for the loop.
+        let every = quote!(match ::core::iter::IntoIterator::into_iter(&#list) {
+            #items => {
+                let mut #children = ::std::vec::Vec::with_capacity(::core::iter::Iterator::size_hint(&#items).0);
+                for #local in #items {
+                    let #keyed = ::aethereal_ui::ItemKey::from(#key);
+                    #push
+                }
+                #children
             }
-            #children
         });
+
         let listed = self.owner.screen().map_or(Listed::Whole, |screen| {
             Listed::Windowed(self.rows(element, place, scope, &screen, (list, local, key)))
         });

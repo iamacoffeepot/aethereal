@@ -1,6 +1,6 @@
 //! A tree's nodes in tree order, and the trees refused before they are laid out.
 
-use super::{ItemKey, KeyPath, MOST_DEPTH, Node, Segment, Shape, Tree, TreeRefused};
+use super::{Flat, ItemKey, KeyPath, MOST_DEPTH, Node, Segment, Shape, Tree, TreeRefused};
 use crate::style::Style;
 use crate::widgets::Column;
 
@@ -66,4 +66,64 @@ fn an_item_whose_key_an_earlier_sibling_has_is_left_out_and_named_never_merged()
     let paths: Vec<KeyPath> = flattened.nodes.iter().map(|flat| (*flat.path).clone()).collect();
     assert_eq!(paths, vec![KeyPath::of(&[Segment::Place(0)]), path(1), path(2)], "the first of the key is kept, alone");
     assert_eq!(flattened.twice, vec![path(1)]);
+}
+
+#[test]
+fn picking_walks_the_nodes_a_flattening_holds_in_its_order_and_refuses_what_it_refuses() {
+    // Catches a pick that strays from the flattening it stands in for: a node visited twice under an item key an
+    // earlier sibling has, so a tooltip there would wait twice, or a later sibling met before an earlier one's
+    // children, so the topmost of two popups would be taken for the lower.
+    let item = |key: u64, children| Node::new(Segment::Item(ItemKey::new(key)), Column, Style::default(), children);
+    let first = item(5, vec![column(0, Vec::new())]);
+    let again = item(5, vec![column(1, Vec::new())]);
+    let list = column(3, vec![first, item(2, Vec::new()), again]);
+    let tree = Tree::new(column(0, vec![column(0, vec![column(4, Vec::new())]), list]));
+    let twice = Tree::new(column(0, vec![column(1, Vec::new()), column(1, Vec::new())]));
+
+    let Ok(picked) = tree.picked(|_| true) else {
+        panic!("the tree is walked");
+    };
+    let refused = twice.picked(|_| true).err();
+
+    let mut shape = Shape::default();
+    let Ok(flattened) = tree.flat(&mut shape) else {
+        panic!("the tree is flattened");
+    };
+    let flat: Vec<KeyPath> = flattened.nodes.iter().map(|flat| (*flat.path).clone()).collect();
+    let paths: Vec<KeyPath> = picked.into_iter().map(|(path, _)| path).collect();
+    assert_eq!(paths, flat);
+    let path = KeyPath::of(&[Segment::Place(0), Segment::Place(1)]);
+    assert_eq!(refused, Some(TreeRefused::Twice { path }));
+}
+
+#[test]
+fn a_kept_shape_is_read_for_the_tree_it_was_flattened_from_and_for_no_other() {
+    // Catches paths read from a shape that no longer stands for the tree, so Tab or a selection names a widget at
+    // another's path; a list holding an item twice read past the one its flattening left out; and a read that numbers
+    // the shape as a flattening, so the next layout takes itself as not following the last and lets go of every layout.
+    let item = |key: u64| Node::new(Segment::Item(ItemKey::new(key)), Column, Style::default(), Vec::new());
+    let tree = |items: Vec<Node>| Tree::new(column(0, vec![column(0, vec![column(4, Vec::new())]), column(2, items)]));
+    let laid = tree(vec![item(1), item(2)]);
+    let mut shape = Shape::default();
+    let Ok(flattened) = laid.flat(&mut shape) else {
+        panic!("the tree is flattened");
+    };
+    let listed = |nodes: &[Flat<'_>]| -> Vec<(KeyPath, Vec<usize>)> {
+        nodes.iter().map(|flat| ((*flat.path).clone(), flat.children.to_vec())).collect()
+    };
+    let flat = listed(&flattened.nodes);
+    let first = flattened.generation;
+
+    let rebuilt = tree(vec![item(1), item(2)]);
+    let read = rebuilt.flat_kept(&shape).map(|nodes| listed(&nodes));
+    let reordered = tree(vec![item(2), item(1)]).flat_kept(&shape).is_some();
+    let grown = tree(vec![item(1), item(2), item(3)]).flat_kept(&shape).is_some();
+    let twice = tree(vec![item(1), item(2), item(2)]).flat_kept(&shape).is_some();
+    let next = rebuilt.flat(&mut shape).map(|flattened| flattened.generation);
+
+    assert_eq!(read, Some(flat));
+    assert!(!reordered, "a list reordered stands otherwise");
+    assert!(!grown, "a list grown stands otherwise");
+    assert!(!twice, "an item held twice is not read past");
+    assert_eq!(next, Ok(first + 1), "reading numbers no flattening");
 }

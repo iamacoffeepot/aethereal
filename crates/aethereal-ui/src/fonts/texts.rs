@@ -10,12 +10,13 @@
 //! otherwise, or that left the tree ([`Relaid`]). A text only drawing or input asked, as a text input measures what
 //! its state holds, is kept while each pass asks it again. Every text kept is let go at another UI scale.
 
-use super::Asked;
-use super::Fonts;
-use crate::tree::{KeyPath, Relaid, Segment};
-use aethereal_render::text::{Font, Measured, Run, Shaped, Unheld, Wrap, measure, same_shaping, shape};
+use super::{Asked, Fonts, Unmeasured, Unmet};
+use crate::tree::{Folding, KeyPath, Relaid, Segment};
+use aethereal_render::text::{Font, Measured, Run, Shaped, Wrap, same_shaping, shape};
+use core::hash::BuildHasherDefault;
 use core::ops::Bound;
-use std::collections::{BTreeMap, BTreeSet};
+use core::ptr;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The most wraps one text keeps its measures at: as many as a resize offers it in a few passes, past which the oldest
 /// is let go.
@@ -24,7 +25,15 @@ const MOST_WRAPS: usize = 8;
 /// The texts a screen measured, by the key path of the widget that measured each.
 #[derive(Debug, Default)]
 pub struct Texts {
-    by: BTreeMap<KeyPath, Vec<Measures>>,
+    /// The slot in `slots` that holds the texts of each widget's path.
+    by: BTreeMap<KeyPath, usize>,
+    /// The texts of each widget's path in `by`, by slot: never empty while a path has the slot, and empty while the
+    /// slot is in `free`.
+    slots: Vec<Vec<Measures>>,
+    /// The slots no path has, to give the next path that needs one.
+    free: Vec<usize>,
+    /// The slot the last [`Asking`] found for each path, by its address: emptied as each asking begins.
+    found: HashMap<usize, usize, BuildHasherDefault<Folding>>,
     /// The paths in `by` that currently hold at least one [`Held::Drawn`] entry, so [`Self::sweep`] visits only those
     /// paths rather than scanning every layout-held text on every pass.
     drawn: BTreeSet<KeyPath>,
@@ -114,10 +123,39 @@ impl Texts {
         self.pass += 1;
         let rescaled = self.scale.to_bits() != scale.to_bits();
         if rescaled {
-            self.by.clear();
-            self.drawn.clear();
+            self.clear();
             self.scale = scale;
         }
+    }
+
+    /// Lets go of every text kept.
+    fn clear(&mut self) {
+        self.by.clear();
+        self.slots.clear();
+        self.free.clear();
+        self.drawn.clear();
+    }
+
+    /// The slot holding the texts of the widget at `path`, given it anew, empty, if it has none: one search.
+    fn slot_of(&mut self, path: &KeyPath) -> usize {
+        let Self { by, slots, free, .. } = self;
+        let anew = || {
+            free.pop().unwrap_or_else(|| {
+                slots.push(Vec::new());
+                slots.len() - 1
+            })
+        };
+
+        *by.entry(path.clone()).or_insert_with(anew)
+    }
+
+    /// Lets go of every text kept by the widget at `path` alone, freeing its slot.
+    fn remove(&mut self, path: &[Segment]) {
+        if let Some(slot) = self.by.remove(path) {
+            self.slots[slot].clear();
+            self.free.push(slot);
+        }
+        self.drawn.remove(path);
     }
 
     /// Lets go of each text only drawing or input asked that the pass ending did not ask again, visiting only the
@@ -126,65 +164,77 @@ impl Texts {
         if self.drawn.is_empty() {
             return;
         }
-        let Self { by, drawn, pass, .. } = self;
+        let Self { by, slots, free, drawn, pass, .. } = self;
         drawn.retain(|path| {
-            let Some(kept) = by.get_mut(path) else {
+            let Some(&slot) = by.get(path) else {
                 return false;
             };
+            let kept = &mut slots[slot];
             kept.retain(|entry| asked_since(entry.held, *pass));
             let has_drawn = kept.iter().any(|entry| matches!(entry.held, Held::Drawn(_)));
             if kept.is_empty() {
                 by.remove(path);
+                free.push(slot);
             }
 
             has_drawn
         });
     }
 
-    /// The box `asked` measures as, asked by `asker` for the widget at `path`: what was kept of it, or measured with
-    /// the metrics `fonts` holds and kept.
+    /// The box `asked` measures as, asked by `asker` for the widget at `path`, whose texts `slot` holds: what was kept
+    /// of it, or measured with the metrics `fonts` holds and kept. Only a text shaped anew needs its faces' metrics, so
+    /// only then are its faces checked, each whose metrics have not come noted in `unmet`: a text kept was shaped by
+    /// faces whose metrics came, and metrics once come are kept for good.
     ///
     /// # Errors
     ///
-    /// [`Unheld`] for a face `fonts` holds no metrics of: nothing is kept.
-    pub(super) fn measure(
+    /// [`Unmeasured`] for a text shaped anew whose faces' metrics have not all come: nothing is kept, and a slot left
+    /// empty is freed.
+    fn measure(
         &mut self,
-        path: &KeyPath,
+        (path, slot): (&KeyPath, usize),
         text: Asked<'_>,
         asker: Asker,
         fonts: &Fonts,
-    ) -> Result<Measured, Unheld> {
+        unmet: &mut Unmet,
+    ) -> Result<Measured, Unmeasured> {
         let Asked { font, size, runs, wrap } = text;
         let held = match asker {
             Asker::Layout => Held::Laid,
             Asker::Drawing => Held::Drawn(self.pass),
         };
-        let met = self.by.contains_key(path);
-        if !met {
-            self.by.insert(path.clone(), Vec::new());
-        }
-        let Some(kept) = self.by.get_mut(path) else {
-            return measure(fonts, font, size, runs, wrap);
-        };
-        let mut shaped_miss = false;
-        let at = if let Some(found) = kept.iter().position(|entry| entry.is(font, size, runs)) {
-            found
-        } else {
-            let shaped = shape(fonts, font, size, runs)?;
-            shaped_miss = true;
-            self.measure_misses += 1;
-            kept.push(Measures { font, size, runs: runs.to_vec(), shaped, wraps: Vec::new(), held });
-            kept.len() - 1
+        let kept = &mut self.slots[slot];
+        let found = kept.iter().position(|entry| entry.is(font, size, runs));
+        let shaped_miss = found.is_none();
+        let at = match found {
+            Some(found) => found,
+            None => match shaped(fonts, unmet, text) {
+                Ok(shaped) => {
+                    self.measure_misses += 1;
+                    kept.push(Measures { font, size, runs: runs.to_vec(), shaped, wraps: Vec::new(), held });
+                    kept.len() - 1
+                }
+                Err(unmeasured) => {
+                    // Nothing is kept of a text that did not shape, not even the slot given for it.
+                    if kept.is_empty() {
+                        self.remove(path.segments());
+                    }
+                    return Err(unmeasured);
+                }
+            },
         };
         let entry = &mut kept[at];
         let laid = entry.held == Held::Laid;
         if !laid {
             entry.held = held;
         }
-        let is_drawn = matches!(entry.held, Held::Drawn(_));
-        if is_drawn && !self.drawn.contains(path) {
+
+        // A path holding a drawn text is already in `drawn`, so only a text kept anew as drawn adds its path.
+        let drawn_anew = matches!(held, Held::Drawn(_));
+        if shaped_miss && drawn_anew {
             self.drawn.insert(path.clone());
         }
+
         if let Some(measured) = entry.at(wrap) {
             self.measure_hits += 1;
             return Ok(measured);
@@ -202,8 +252,7 @@ impl Texts {
     /// prefix range rather than scanning every kept text.
     fn within(&mut self, path: &[Segment]) {
         if path.is_empty() {
-            self.by.clear();
-            self.drawn.clear();
+            self.clear();
             return;
         }
         let removing: Vec<KeyPath> = self
@@ -213,10 +262,71 @@ impl Texts {
             .map(|(kept, _)| kept.clone())
             .collect();
         for key in removing {
-            self.by.remove(&key);
-            self.drawn.remove(&key);
+            self.remove(key.segments());
         }
     }
+}
+
+/// A screen's texts as one measuring asks them, remembering the slot it found each widget's texts in, by the address of
+/// the widget's path, so a widget asked again, as layout asks a leaf many times over, is found without a search.
+///
+/// An address names one path for as long as the asking lives: every path it is asked for is borrowed for that long,
+/// so none is dropped and its address given to another. A slot stays the one it was found as: the texts are borrowed
+/// for as long too, so nothing lets a path's texts go but the asking's own measures, and those free only a slot given
+/// in the same measure, never one remembered.
+///
+/// What it remembers it keeps in the texts' own `found`, so each pass reuses the room the last one grew, emptied as
+/// it begins: what an asking before it found named paths that may be gone.
+pub struct Asking<'texts> {
+    texts: &'texts mut Texts,
+}
+
+impl<'texts> Asking<'texts> {
+    /// An asking of `texts` that has found nothing yet.
+    pub fn new(texts: &'texts mut Texts) -> Self {
+        texts.found.clear();
+
+        Self { texts }
+    }
+
+    /// The box `asked` measures as, asked by `asker` for the widget at `path` (see [`Texts::measure`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Texts::measure`]'s.
+    pub(super) fn measure(
+        &mut self,
+        path: &'texts KeyPath,
+        text: Asked<'_>,
+        asker: Asker,
+        fonts: &Fonts,
+        unmet: &mut Unmet,
+    ) -> Result<Measured, Unmeasured> {
+        // Distinct paths stand at least a path's size apart, so the address over that size keys them densely.
+        let address = ptr::from_ref(path).addr() / size_of::<KeyPath>();
+        let remembered = self.texts.found.get(&address).copied();
+        let slot = match remembered {
+            Some(slot) => slot,
+            None => self.texts.slot_of(path),
+        };
+        let measured = self.texts.measure((path, slot), text, asker, fonts, unmet)?;
+
+        // A slot is remembered once it holds a text, so a measure that failed and freed it leaves nothing behind.
+        if remembered.is_none() {
+            self.texts.found.insert(address, slot);
+        }
+
+        Ok(measured)
+    }
+}
+
+/// `text` shaped with the metrics `fonts` holds, once each of its faces' metrics has come, noting in `unmet` each face
+/// whose metrics have not.
+fn shaped(fonts: &Fonts, unmet: &mut Unmet, text: Asked<'_>) -> Result<Shaped, Unmeasured> {
+    let Asked { font, size, runs, .. } = text;
+    unmet.ready(fonts, font, runs)?;
+
+    shape(fonts, font, size, runs).map_err(Unmeasured::from)
 }
 
 /// Whether a text kept as `held` is kept past the pass numbered `pass`: one layout asked, or one asked in that pass.
@@ -231,8 +341,7 @@ const fn asked_since(held: Held, pass: u64) -> bool {
 /// before the last, takes what it kept with it.
 impl Relaid for Texts {
     fn changed(&mut self, path: &[Segment]) {
-        self.by.remove(path);
-        self.drawn.remove(path);
+        self.remove(path);
     }
 
     /// What layout measured holds while only drawing changed, and what drawing measured is kept while each pass asks it.
@@ -253,14 +362,16 @@ mod tests {
     use crate::tree::ItemKey;
 
     use aethereal_data::text;
-    use aethereal_render::text::Colour;
+    use aethereal_render::font::Font as FontFile;
+    use aethereal_render::text::{Colour, Face};
 
     fn path(segments: &[Segment]) -> KeyPath {
         KeyPath::of(segments)
     }
 
     fn insert_entry(texts: &mut Texts, key: &KeyPath, held: Held) {
-        texts.by.entry(key.clone()).or_default().push(Measures {
+        let slot = texts.slot_of(key);
+        texts.slots[slot].push(Measures {
             font: Font::Sans,
             size: 14.0,
             runs: vec![Run::new(text!("hi"), Colour::WHITE)],
@@ -351,7 +462,8 @@ mod tests {
 
         assert!(texts.by.contains_key(&laid_only), "layout-only path kept");
         assert!(!texts.drawn.contains(&laid_only), "layout-only path never enters drawn set");
-        assert_eq!(texts.by.get(&mixed).map(Vec::len), Some(1), "layout entry on mixed path kept, stale drawn dropped");
+        let mixed_kept = texts.by.get(&mixed).map(|&slot| texts.slots[slot].len());
+        assert_eq!(mixed_kept, Some(1), "layout entry on mixed path kept, stale drawn dropped");
         assert!(!texts.drawn.contains(&mixed), "mixed path removed from drawn once no drawn entry remains");
         assert!(!texts.by.contains_key(&drawn_only), "drawn-only path removed when emptied");
         assert!(!texts.drawn.contains(&drawn_only), "drawn-only path untracked");
@@ -362,6 +474,59 @@ mod tests {
         texts.begin(2.0);
         assert!(texts.by.is_empty());
         assert!(texts.drawn.is_empty());
+    }
+
+    #[test]
+    fn a_text_that_does_not_shape_keeps_nothing_under_its_path() {
+        // Catches the one search's room, made before shaping, being left behind empty when shaping finds no metrics,
+        // and a text shaped anew skipping the check that notes its faces to ask for, so they would never be asked.
+        let mut texts = Texts::default();
+        texts.begin(1.0);
+        let key = path(&[Segment::Place(0)]);
+        let runs = [Run::new(text!("hi"), Colour::WHITE)];
+        let asked = Asked { font: Font::Sans, size: 14.0, runs: &runs, wrap: Wrap::None };
+        let mut unmet = Unmet::default();
+
+        let measured = Asking::new(&mut texts).measure(&key, asked, Asker::Drawing, &Fonts::default(), &mut unmet);
+
+        assert_eq!(measured, Err(Unmeasured::Waiting), "no metrics have come");
+        assert_eq!(unmet.faces, [Face::regular(Font::Sans)], "the face is noted to ask for");
+        assert!(unmet.waited, "the text waited on its face");
+        assert!(!texts.by.contains_key(&key), "nothing kept under the path");
+        assert!(!texts.drawn.contains(&key), "the path is not tracked as drawn");
+        assert_eq!(texts.free, [0], "the slot given for it is free again");
+    }
+
+    #[test]
+    fn an_asking_finds_each_widget_s_own_texts_again() {
+        // Catches the asking's memory handing one widget the slot it found for another, so a text is kept under the
+        // wrong path and let go with the other widget's, or shaped again on every ask.
+        let Ok(sans) = FontFile::read(include_bytes!("../../../aethereal-render/fonts/IBMPlexSans-Regular.ttf")) else {
+            panic!("the renderer's font reads");
+        };
+        let mut fonts = Fonts::default();
+        fonts.read(Face::regular(Font::Sans), sans.metrics().clone(), Vec::new());
+        let first = path(&[Segment::Place(0)]);
+        let second = path(&[Segment::Place(1)]);
+        let short = [Run::new(text!("short"), Colour::WHITE)];
+        let long = [Run::new(text!("a longer text"), Colour::WHITE)];
+        let widgets = [(&first, &short[..]), (&second, &long[..])];
+        let mut texts = Texts::default();
+        texts.begin(1.0);
+        let mut unmet = Unmet::default();
+
+        let mut asking = Asking::new(&mut texts);
+        for (key, runs) in widgets.iter().chain(&widgets) {
+            let asked = Asked { font: Font::Sans, size: 14.0, runs, wrap: Wrap::None };
+            assert!(asking.measure(key, asked, Asker::Layout, &fonts, &mut unmet).is_ok(), "measured");
+        }
+
+        assert_eq!(texts.counts(), (2, 0, 2), "each shaped once and found again");
+        for (key, runs) in widgets {
+            let kept = texts.by.get(key).map(|&slot| &texts.slots[slot]);
+            let own = kept.is_some_and(|kept| kept.len() == 1 && kept[0].is(Font::Sans, 14.0, runs));
+            assert!(own, "each path keeps its own text alone");
+        }
     }
 
     #[test]

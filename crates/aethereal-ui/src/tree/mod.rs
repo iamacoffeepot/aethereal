@@ -17,8 +17,7 @@ mod tests;
 
 pub use compare::{Difference, Relaid};
 pub use element::{Element, section_axis, whole, windows};
-pub use memo::{Composite, Look, same};
-pub use memo::{Inputs, Memos};
+pub use memo::{ByPath, Composite, Folding, Inputs, Look, Memos, same};
 pub use shape::{Reshaped, Shape, Was};
 
 use crate::drag::{DragSource, DropTarget};
@@ -225,36 +224,100 @@ pub struct Node {
     widget: Box<dyn Built>,
     style: Style,
     children: Vec<Self>,
+    extras: Extras,
+    memo: Memo,
+    stamps: Stamps,
+}
+
+/// What few nodes carry beside their widget, fixed when the view builds the node: a name, a drag, a drop, or a
+/// windowed section's lines. They sit behind one box, so a node that carries none, nearly every node, is that much
+/// smaller to move as the view builds it, and to drop.
+#[derive(Debug)]
+enum Extras {
+    /// It carries none.
+    Plain,
+    /// It carries at least one.
+    Carried(Box<Carried>),
+}
+
+/// What a node with extras carries.
+#[derive(Debug)]
+struct Carried {
     /// Optional author-declared markup name (`as Foo` in `view!`), used for universal draw-list inspection.
     name: Option<&'static str>,
-    /// What a press and a move drag from it, fixed when the view builds it: none for a widget the markup gives no
-    /// `drag`.
+    /// What a press and a move drag from it: none for a widget the markup gives no `drag`.
     drag: Option<DragSource>,
-    /// What it takes dropped on it, fixed when the view builds it: none for a widget the markup gives no `drop`.
+    /// What it takes dropped on it: none for a widget the markup gives no `drop`.
     drop: Option<DropTarget>,
     /// For a spacer-windowed flex section (`Column` / `Row` with `items:`), the total item count and the source
     /// index of each built `Segment::Item` child; [`Lines::Whole`] for all other nodes.
     lines: Lines,
-    memo: Memo,
-    stamps: Stamps,
+}
+
+impl Extras {
+    /// What it carries, to be given one more extra: carried from now on, if it was plain.
+    fn carried(&mut self) -> &mut Carried {
+        match self {
+            Self::Carried(carried) => carried,
+            Self::Plain => {
+                let carried = Carried { name: None, drag: None, drop: None, lines: Lines::Whole };
+                *self = Self::Carried(Box::new(carried));
+                self.carried()
+            }
+        }
+    }
+
+    fn name(&self) -> Option<&'static str> {
+        match self {
+            Self::Plain => None,
+            Self::Carried(carried) => carried.name,
+        }
+    }
+
+    fn drag(&self) -> Option<&DragSource> {
+        match self {
+            Self::Plain => None,
+            Self::Carried(carried) => carried.drag.as_ref(),
+        }
+    }
+
+    fn drop(&self) -> Option<&DropTarget> {
+        match self {
+            Self::Plain => None,
+            Self::Carried(carried) => carried.drop.as_ref(),
+        }
+    }
+
+    fn lines(&self) -> &Lines {
+        match self {
+            Self::Plain => &Lines::Whole,
+            Self::Carried(carried) => &carried.lines,
+        }
+    }
 }
 
 /// The numbers of the builds of its screen's tree at which a node last laid out otherwise than the node before it at
 /// its key path, and last drew otherwise, each the build it entered the tree at when it has not changed since: what a
 /// screen kept of the node from a layout of an earlier build holds while these are no later than that build.
+///
+/// Beside them, the build at which it last laid out otherwise in what its parent reads of it other than what its widget
+/// measures: its style, its children's keys, or its lines. While that holds and only its widget's measure changed, a
+/// leaf that measures as it did for every space it was offered lays out as it did, and nothing that holds it does
+/// otherwise.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Stamps {
     pub laid: u64,
+    pub shaped: u64,
     pub drawn: u64,
 }
 
 impl Stamps {
     /// A node no merge has taken in: later than every build, so nothing kept of an earlier one holds for it.
-    const UNMERGED: Self = Self { laid: u64::MAX, drawn: u64::MAX };
+    const UNMERGED: Self = Self { laid: u64::MAX, shaped: u64::MAX, drawn: u64::MAX };
 
     /// A node that changed at `build`, or entered the tree then.
     pub const fn at(build: u64) -> Self {
-        Self { laid: build, drawn: build }
+        Self { laid: build, shaped: build, drawn: build }
     }
 }
 
@@ -278,24 +341,14 @@ impl Node {
     pub fn new<W: Widget>(segment: Segment, widget: W, style: Style, children: Vec<Self>) -> Self {
         let stamps = Stamps::UNMERGED;
 
-        Self {
-            segment,
-            widget: Box::new(widget),
-            style,
-            children,
-            name: None,
-            drag: None,
-            drop: None,
-            lines: Lines::Whole,
-            memo: Memo::Plain,
-            stamps,
-        }
+        Self { segment, widget: Box::new(widget), style, children, extras: Extras::Plain, memo: Memo::Plain, stamps }
     }
 
     /// It, styled `style` in place of its own: a composite's root styled where it is placed.
     #[must_use]
-    pub(crate) fn restyled(self, style: Style) -> Self {
-        Self { style, ..self }
+    pub(crate) fn restyled(mut self, style: Style) -> Self {
+        self.style = style;
+        self
     }
 
     /// The builds at which it last laid out otherwise and drew otherwise.
@@ -306,7 +359,9 @@ impl Node {
     /// The marker of a composite at `segment` whose inputs stood: it draws nothing, and the last tree's node at its
     /// path takes its place as the tree is merged.
     fn kept(segment: Segment) -> Self {
-        Self { memo: Memo::Kept, ..Self::new(segment, Stack, Style::default(), Vec::new()) }
+        let mut kept = Self::new(segment, Stack, Style::default(), Vec::new());
+        kept.memo = Memo::Kept;
+        kept
     }
 
     /// Whether it is the marker of a kept composite.
@@ -316,55 +371,63 @@ impl Node {
     }
 
     /// It, the root of a composite marked `memo`, built from `inputs`.
-    fn memoed(self, inputs: Inputs) -> Self {
-        Self { memo: Memo::Built(inputs), ..self }
+    fn memoed(mut self, inputs: Inputs) -> Self {
+        self.memo = Memo::Built(inputs);
+        self
     }
 
     /// It, dragged as `source` says: what the markup's `drag`, and its `drop_accepted` and `drop_outside`, compile into.
     #[must_use]
-    pub fn with_drag(self, source: DragSource) -> Self {
-        Self { drag: Some(source), ..self }
+    pub fn with_drag(mut self, source: DragSource) -> Self {
+        self.extras.carried().drag = Some(source);
+        self
     }
 
     /// It, taking drops as `target` says: what the markup's `drop` compiles into.
     #[must_use]
-    pub fn with_drop(self, target: DropTarget) -> Self {
-        Self { drop: Some(target), ..self }
+    pub fn with_drop(mut self, target: DropTarget) -> Self {
+        self.extras.carried().drop = Some(target);
+        self
     }
 
     /// What a press and a move drag from it, if it is a source.
-    pub(crate) const fn drag(&self) -> Option<&DragSource> {
-        self.drag.as_ref()
+    pub(crate) fn drag(&self) -> Option<&DragSource> {
+        self.extras.drag()
     }
 
     /// What it takes dropped on it, if it is a target.
-    pub(crate) const fn drop_target(&self) -> Option<&DropTarget> {
-        self.drop.as_ref()
+    pub(crate) fn drop_target(&self) -> Option<&DropTarget> {
+        self.extras.drop()
     }
 
     /// Tags this node with its author-declared markup name (`as Name` in `view!`).
     #[must_use]
-    pub const fn with_name(mut self, name: &'static str) -> Self {
-        self.name = Some(name);
+    pub fn with_name(mut self, name: &'static str) -> Self {
+        self.extras.carried().name = Some(name);
         self
     }
 
     /// Its author-declared markup name (`as Name` in `view!`), when named.
-    pub(crate) const fn name(&self) -> Option<&'static str> {
-        self.name
+    pub(crate) fn name(&self) -> Option<&'static str> {
+        self.extras.name()
     }
 
     /// Tags this node with its flex section's windowed `lines` metadata (emitted by `view!` / `part!` for `Column`
     /// and `Row` with `items:`).
     #[must_use]
     pub fn with_lines(mut self, lines: Lines) -> Self {
-        self.lines = lines;
+        // A list that is not a windowed section is given its whole lines, which a plain node already answers.
+        match (&mut self.extras, lines) {
+            (Extras::Plain, Lines::Whole) => {}
+            (extras, lines) => extras.carried().lines = lines,
+        }
+
         self
     }
 
     /// Its flex section's windowed lines metadata, or [`Lines::Whole`] for non-section nodes.
-    pub(crate) const fn lines(&self) -> &Lines {
-        &self.lines
+    pub(crate) fn lines(&self) -> &Lines {
+        self.extras.lines()
     }
 
     /// Its segment among its parent's children.
@@ -394,17 +457,34 @@ impl Node {
     }
 }
 
+/// Two nodes are one when they and everything within them are: walked in tree order with a stack of its own, so a
+/// tree's depth costs no frames, and ended at the first pair that differs, so a tree that changed near its top is not
+/// compared whole before it is merged.
 impl PartialEq for Node {
     fn eq(&self, other: &Self) -> bool {
-        let segment = self.segment == other.segment;
-        let style = self.style == other.style;
-        let widget = self.widget.same(&*other.widget);
-        let children = self.children == other.children;
-        let drag = self.drag == other.drag;
-        let drop = self.drop == other.drop;
-        let lines = self.lines == other.lines;
+        let mut stack = vec![(self, other)];
+        while let Some((one, another)) = stack.pop() {
+            if !one.same_alone(another) {
+                return false;
+            }
+            stack.extend(one.children.iter().zip(&another.children).rev());
+        }
 
-        segment && style && widget && children && drag && drop && lines
+        true
+    }
+}
+
+impl Node {
+    /// Whether it is `other` leaving aside what its children hold: its segment, the number of its children, and
+    /// what it is itself, the cheapest first, ended at the first that differs.
+    fn same_alone(&self, other: &Self) -> bool {
+        self.segment == other.segment
+            && self.children.len() == other.children.len()
+            && self.lines() == other.lines()
+            && self.drag() == other.drag()
+            && self.drop_target() == other.drop_target()
+            && self.widget.same(&*other.widget)
+            && self.style == other.style
     }
 }
 
@@ -416,8 +496,8 @@ impl fmt::Debug for Node {
             .field("widget", &self.widget)
             .field("style", &self.style)
             .field("children", &self.children)
-            .field("drag", &self.drag)
-            .field("drop", &self.drop)
+            .field("drag", &self.drag())
+            .field("drop", &self.drop_target())
             .finish_non_exhaustive()
     }
 }

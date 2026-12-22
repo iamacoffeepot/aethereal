@@ -3,7 +3,7 @@
 use aethereal_actor::pins::Change;
 use aethereal_actor::{BlobId, Maker, Puts, Stored};
 use aethereal_data::Digest;
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 use std::sync::Arc;
 
 /// The blobs the engine holds, each with its pins, and the budget their bytes come out of (ADR-0014).
@@ -14,7 +14,7 @@ use std::sync::Arc;
 pub struct Blobs {
     /// Which engine of the process holds them, in the id of each.
     engine: u32,
-    held: HashMap<u64, Held>,
+    held: FxHashMap<u64, Held>,
     /// The bytes the host lets all blobs hold.
     budget: usize,
     /// The bytes the blobs held hold: the capacity of each one's buffer, which is kept whole.
@@ -45,7 +45,7 @@ impl Blobs {
     /// No blobs, with `budget` bytes for them.
     #[must_use]
     pub fn new(engine: u32, budget: usize) -> Self {
-        Self { engine, held: HashMap::new(), budget, in_use: 0, touched: Vec::new() }
+        Self { engine, held: FxHashMap::default(), budget, in_use: 0, touched: Vec::new() }
     }
 
     /// The bytes of the blob `id` names, when it is held: of text as of bytes.

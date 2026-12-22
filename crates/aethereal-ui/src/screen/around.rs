@@ -16,10 +16,9 @@
 
 use super::Slot;
 use crate::layout::Boxed;
-use crate::tree::{Flat, KeyPath, Segment};
+use crate::tree::{ByPath, Flat, Segment};
 use crate::widget::{Arrange, Laid, Span};
 use aethereal_math::{Rect2, Vec2};
-use std::collections::HashMap;
 
 /// Where each node of a tree being listed stands, as its parent hands it on in tree order: how far the scrolls around
 /// it slid it, and what they cut it to, in the screen's own coordinates; how far the coordinates it is listed in are
@@ -87,7 +86,7 @@ impl Around {
         at: usize,
         boxed: &Boxed,
         (slid, scale): (Slid, f32),
-        (prev_culls, next_culls): (&HashMap<KeyPath, Rect2>, &mut HashMap<KeyPath, Rect2>),
+        (prev_culls, next_culls): (&ByPath<Rect2>, &mut ByPath<Rect2>),
     ) -> Stood {
         let shift = self.shifts[at];
         let moved = |rect: Rect2| Rect2 { min: rect.min - shift, max: rect.max - shift };

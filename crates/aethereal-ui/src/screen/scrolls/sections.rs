@@ -18,11 +18,10 @@ use super::{MARGIN, Window};
 use crate::layout::Boxed;
 use crate::style::{Distribute, Length, Style};
 use crate::table::Table;
-use crate::tree::{Flat, KeyPath, Node, Segment};
+use crate::tree::{ByPath, Flat, KeyPath, Node, Segment};
 use crate::widget::{Arrange, Axis, Keeps, Lines, Stand};
 use crate::widgets::Column;
 use aethereal_math::Rect2;
-use std::collections::HashMap;
 
 /// Maximum items built on the cold first layout of an unmeasured flex section (`<= 64` builds whole on frame 1;
 /// `> 64` probes 64 items so frame 1 already fills the viewport and seeds accurate height estimates).
@@ -34,7 +33,7 @@ const ANCHOR_DRIFT_EPSILON: f32 = 0.5;
 /// Per-screen state kept across layouts for every flex list section (`Column` / `Row` with `items:`).
 #[derive(Debug, Default)]
 pub(in crate::screen) struct Sections {
-    by_path: HashMap<KeyPath, Section>,
+    by_path: ByPath<Section>,
 }
 
 impl Sections {
@@ -119,19 +118,6 @@ impl SectionWindow {
                 spacers_active: false,
             };
         }
-        let short = count <= MEASURED_WHOLE;
-        let unmeasured = count > self.measures.len() || self.measures.unmeasured();
-        if short && unmeasured {
-            return SectionSlice {
-                window_start: 0,
-                window_end: count,
-                lead_pixels: 0.0,
-                tail_pixels: 0.0,
-                whole_pixels: 0.0,
-                scale: self.scale,
-                spacers_active: false,
-            };
-        }
         let Some(win) = scroll_window else {
             return SectionSlice {
                 window_start: 0,
@@ -201,6 +187,19 @@ impl SectionWindow {
             scale: self.scale,
             spacers_active: true,
         }
+    }
+
+    /// The places of a list of `count` items that a short list, of at most [`MEASURED_WHOLE`], builds beside its window
+    /// because it has not measured them, so its bar is exact once each is built: an item new to the list, or one it
+    /// moved under. Only those: an item it measured is built only while it can show, so a list that grows by an item
+    /// builds that one, not every item it scrolled past, which would enter the tree and leave it again with every
+    /// text they measured. None for a longer list.
+    pub fn unmeasured(&self, count: u32) -> Vec<u32> {
+        if count > MEASURED_WHOLE {
+            return Vec::new();
+        }
+
+        self.measures.unmeasured_places(count).collect()
     }
 
     /// Estimated pitch of the item at `place` in a list of `count` items.
@@ -350,11 +349,11 @@ pub(in crate::screen) fn update_sections(
     flat: &[Flat<'_>],
     parents: &[usize],
     boxes: &[Boxed],
-    culls: &HashMap<KeyPath, Rect2>,
+    culls: &ByPath<Rect2>,
     scale: f32,
     sections: &mut Sections,
 ) -> bool {
-    let mut next_by_path: HashMap<KeyPath, Section> = HashMap::new();
+    let mut next_by_path: ByPath<Section> = ByPath::default();
     let mut needs_relayout = false;
 
     for (at, node) in flat.iter().enumerate() {
@@ -398,7 +397,7 @@ pub(in crate::screen) fn update_sections(
 fn measure_section(
     (at, scroll_at, axis): (usize, usize, Axis),
     (count, places): (u32, &[u32]),
-    (flat, boxes, culls, scale): (&[Flat<'_>], &[Boxed], &HashMap<KeyPath, Rect2>, f32),
+    (flat, boxes, culls, scale): (&[Flat<'_>], &[Boxed], &ByPath<Rect2>, f32),
     prev: Option<Section>,
 ) -> (SectionWindow, bool) {
     let node = &flat[at];

@@ -39,7 +39,7 @@ use super::drags::{Away, Ended};
 use super::keys::{self, ESCAPE, Role, TAB};
 use super::popups::{self, Pressing};
 use super::selection::Copies;
-use super::{Fresh, Last, Listed, Orders, Screen, Steering, Worked};
+use super::{Fresh, Last, Listed, Orders, Screen, Steering, Worked, flat_of};
 use crate::child::Tells;
 use crate::fonts::Asker;
 use crate::input::{Erased, First, Hears, Input, Key, Pointing, Raised, Selecting, Used};
@@ -544,16 +544,16 @@ impl Screen {
 
     /// Moves focus to the next widget Tab reaches, or with `back` the one before, and brings it into view.
     fn tab(&mut self, back: bool, heard: &mut Heard) -> Used {
-        let Last::Built(tree) = &self.unkept.last else {
+        let Worked { last: Last::Built(tree), shape, .. } = &*self.unkept else {
             return Used::Passed;
         };
-        let mut shape = Shape::default();
-        let Ok(flattened) = tree.flat(&mut shape) else {
+        let mut fresh = Shape::default();
+        let Some(flat) = flat_of(tree, shape, &mut fresh) else {
             return Used::Passed;
         };
-        let surfaces = popups::surfaces(&flattened.nodes, &self.table);
-        let reaches = popups::tabbable(&flattened.nodes, &surfaces, &self.table);
-        let to = keys::tabbed(&flattened.nodes, &reaches, self.table.focus(), back);
+        let surfaces = popups::surfaces(&flat, &self.table);
+        let reaches = popups::tabbable(&flat, &surfaces, &self.table);
+        let to = keys::tabbed(&flat, &reaches, self.table.focus(), back);
         self.refocus(to.clone(), heard);
         if let Focus::On(path) = &to {
             self.reveal(path);

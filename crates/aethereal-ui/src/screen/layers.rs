@@ -260,6 +260,65 @@ fn capacity_for(records: u32) -> u32 {
     records.max(1).next_power_of_two()
 }
 
+/// A walk up a sorted list, asked after values in ascending order: each value asked after is looked for from where
+/// the last one was, so the whole walk compares each item about once. An item is tried for equality first, which for
+/// a key path shared with the asker is a pointer check.
+struct Ahead<'a, T> {
+    sorted: &'a [T],
+    next: usize,
+}
+
+impl<T: Ord> Ahead<'_, T> {
+    /// Whether the list holds `wanted`, which is no less than anything asked after before.
+    fn reaches(&mut self, wanted: &T) -> bool {
+        while let Some(item) = self.sorted.get(self.next) {
+            if item == wanted {
+                return true;
+            }
+            if item > wanted {
+                return false;
+            }
+            self.next += 1;
+        }
+
+        false
+    }
+}
+
+/// Where `key` is among `layers`, sorted by key, or where it would go: tried at `next` and the place after it first,
+/// as a layout's draws come in tree order, which is key order for markup places and ascending item keys, and searched
+/// for when neither holds it.
+fn find_near(layers: &[Layer], next: usize, key: &DrawKey) -> Result<usize, usize> {
+    let ahead = layers.get(next..).unwrap_or_default();
+    let near = ahead.iter().take(2).position(|layer| layer.key == *key);
+    let Some(step) = near else {
+        return layers.binary_search_by(|layer| layer.key.cmp(key));
+    };
+
+    Ok(next + step)
+}
+
+/// How many of `layers` are active and still being made.
+pub fn in_making(layers: &[Layer]) -> u32 {
+    let making = layers.iter().filter(|layer| layer.is_active() && layer.is_making()).count();
+    // A screen keeps at most thousands of layers.
+    u32::try_from(making).unwrap_or(u32::MAX)
+}
+
+/// Sets each of `fresh`, sorted by key and sharing no key with `layers`, at its place among `layers`, sorted by key:
+/// the fresh layers that fall between the same two kept ones go in together, from the last such run back, so the
+/// layers behind a run shift once for the whole run, not once for each layer in it.
+fn merge(layers: &mut Vec<Layer>, mut fresh: Vec<Layer>) {
+    let mut bound = layers.len();
+    while let Some(last) = fresh.last() {
+        let at = layers[..bound].partition_point(|old| old.key < last.key);
+        let after = |before: usize| fresh.partition_point(|new| new.key < layers[before].key);
+        let start = at.checked_sub(1).map_or(0, after);
+        layers.splice(at..at, fresh.drain(start..));
+        bound = at;
+    }
+}
+
 /// The move that places `placement` as `placing` says, over what was drawn, opaque.
 const fn moved(placement: PlacementId, placing: Placed) -> MoveText {
     MoveText { placement, at: placing.at, layer: TextLayer::Over, opacity: 1.0, clip: Clip::To(placing.clip) }
@@ -287,25 +346,33 @@ impl Screen {
             self.order = order;
             self.sent = Sent::Stale;
         }
+        // The layers, the active draws and the dormant paths are each sorted, so one walk over all three settles every
+        // layer's residency, where a search for each layer compared deep key paths a dozen times over.
         active_draws.sort_unstable();
         dormant_paths.sort_unstable();
-        let mut kept = Vec::with_capacity(self.layers.len());
-        for mut layer in self.layers.drain(..) {
-            if active_draws.binary_search(&layer.key).is_ok() {
+        let mut active = Ahead { sorted: &active_draws, next: 0 };
+        let mut dormant = Ahead { sorted: &dormant_paths, next: 0 };
+        let leaving = self.layers.extract_if(.., |layer| {
+            if active.reaches(&layer.key) {
                 layer.residency = Residency::Active;
-                kept.push(layer);
-            } else if dormant_paths.binary_search(&layer.key.path).is_ok() {
-                if matches!(layer.residency, Residency::Active) {
-                    layer.residency = Residency::Dormant { since: now };
-                }
-                kept.push(layer);
-            } else {
-                self.retired.push(layer);
+                return false;
             }
-        }
-        self.layers = kept;
+            if !dormant.reaches(&layer.key.path) {
+                return true;
+            }
+            if matches!(layer.residency, Residency::Active) {
+                layer.residency = Residency::Dormant { since: now };
+            }
+            false
+        });
+        self.retired.extend(leaving);
+
+        let (mut next, mut fresh) = (0, Vec::new());
         for (key, content) in drawn {
-            match self.layers.binary_search_by(|layer| layer.key.cmp(&key)) {
+            let found = find_near(&self.layers, next, &key);
+            // A new layer waits in `fresh`, so the kept layer it would go before is still next.
+            next = found.map_or_else(|at| at, |at| at + 1);
+            match found {
                 Ok(at) if self.layers[at].holds(&content) => {
                     let layer = &mut self.layers[at];
                     layer.residency = Residency::Active;
@@ -318,14 +385,20 @@ impl Screen {
                     self.retired.push(replaced);
                     self.sent = Sent::Stale;
                 }
-                Err(at) => {
+                Err(_) => {
                     let layer = self.make(key, content, orders);
-                    self.layers.insert(at, layer);
+                    fresh.push(layer);
                     self.sent = Sent::Stale;
                 }
             }
         }
+        // A new layer is set among the kept ones in one merge, not inserted at its place one by one: rows entering a
+        // view bring hundreds, and each insert shifted every layer behind it. No drawn key is drawn twice, so a key
+        // searched for later in the walk is never among the fresh ones.
+        fresh.sort_unstable_by(|left, right| left.key.cmp(&right.key));
+        merge(&mut self.layers, fresh);
         self.evict_dormant(now);
+        self.in_making = in_making(&self.layers);
         self.settle(orders);
         self.arm_dormant_sweep(now, orders);
         self.record_text_orders(orders);
@@ -334,19 +407,11 @@ impl Screen {
     /// Retires dormant layers that have aged past [`DORMANT_TTL`] at `now`, then evicts the oldest remaining dormant
     /// layers if their count exceeds [`MAX_DORMANT_LAYERS`].
     fn evict_dormant(&mut self, now: Time) {
-        let mut kept = Vec::with_capacity(self.layers.len());
-        for layer in self.layers.drain(..) {
-            let expired = match layer.residency {
-                Residency::Active => false,
-                Residency::Dormant { since } => now.saturating_duration_since(since) >= DORMANT_TTL,
-            };
-            if expired {
-                self.retired.push(layer);
-            } else {
-                kept.push(layer);
-            }
-        }
-        self.layers = kept;
+        let expired = self.layers.extract_if(.., |layer| match layer.residency {
+            Residency::Active => false,
+            Residency::Dormant { since } => now.saturating_duration_since(since) >= DORMANT_TTL,
+        });
+        self.retired.extend(expired);
 
         let mut dormant: Vec<(Time, usize)> = self
             .layers
@@ -470,7 +535,11 @@ impl Screen {
     /// next layout draws it anew and asks for it again.
     fn unmade(&mut self, key: &DrawKey, why: &dyn Debug, orders: &mut Orders) {
         if let Ok(at) = self.layers.binary_search_by(|layer| layer.key.cmp(key)) {
-            self.layers.remove(at);
+            let gone = self.layers.remove(at);
+            let counted = gone.is_active() && gone.is_making();
+            if counted {
+                self.in_making -= 1;
+            }
         }
         self.sent = Sent::Stale;
         if let Some(at) = self.unkept.shape.position(&key.path) {
@@ -542,6 +611,9 @@ impl Screen {
         };
         layer.stage = Stage::Quads { instances, placement, capacity: *capacity, written: written.clone() };
         layer.settle(&mut orders);
+        if layer.is_active() {
+            self.in_making -= 1;
+        }
         self.settle(&mut orders);
 
         orders
@@ -609,6 +681,9 @@ impl Screen {
         };
         layer.stage = Stage::Text { text, placement, written: written.clone(), shaped, placed };
         layer.settle(&mut orders);
+        if layer.is_active() {
+            self.in_making -= 1;
+        }
         self.settle(&mut orders);
         self.record_text_orders(&orders);
 

@@ -164,7 +164,7 @@ struct Laying<'flat> {
 
 /// What a node's style is converted to Taffy's with beside the style itself: how it arranges its children, how its
 /// parent arranges it, the room it keeps, the UI scale, and where it stands.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 struct Converting {
     arrange: Arrange,
     parent: Parent,
@@ -175,7 +175,7 @@ struct Converting {
 
 /// Where a node stands in the layout beside its style: the root, the screen's size; the root of an open popup's
 /// content, out of flow; or within its parent's flow.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum Stands {
     Root(Vec2),
     Top,
@@ -272,18 +272,10 @@ impl LayoutPartialTree for Tree<'_, '_> {
                 Arrange::Grid | Arrange::Stack | Arrange::Popup(_) => compute_grid_layout(tree, node, inputs),
                 Arrange::Leaf => {
                     let Tree { nodes, measuring } = tree;
-                    let laying = &nodes[usize::from(node)];
-                    measuring.at(laying.flat.path, Asker::Layout);
-                    let measured = |known: Size<Option<f32>>, available: Size<AvailableSpace>| {
-                        let offer = Offer {
-                            width: offered(known.width, available.width),
-                            height: offered(known.height, available.height),
-                        };
-                        let content = laying.flat.node.widget().measure(laying.flat.node.style(), measuring, offer);
-
-                        Size { width: content.x, height: content.y }
-                    };
-                    compute_leaf_layout(inputs, laying.style(), |_, _| 0.0, measured)
+                    let laying = &mut nodes[usize::from(node)];
+                    let (output, heard) = leaf(laying, measuring, inputs);
+                    laying.kept.cache.heard(heard, laying.converting);
+                    output
                 }
             };
             let performs = inputs.run_mode == RunMode::PerformLayout;
@@ -294,6 +286,38 @@ impl LayoutPartialTree for Tree<'_, '_> {
             output
         })
     }
+}
+
+/// What a leaf heard while it laid out: nothing, as its style sized it, or what its widget measured within what offer.
+/// Taffy measures a leaf at most once each time it lays it out.
+#[derive(Debug, Clone, Copy)]
+enum Heard {
+    Nothing,
+    Measured(Offer, Vec2),
+}
+
+/// What `laying`, a leaf, lays out as for `inputs`, its content measured with `measuring` as Taffy asks, and what it
+/// heard as it measured.
+fn leaf<'flat>(laying: &Laying<'flat>, measuring: &mut Measuring<'flat>, inputs: LayoutInput) -> (LayoutOutput, Heard) {
+    let mut heard = Heard::Nothing;
+    let measured = |known: Size<Option<f32>>, available: Size<AvailableSpace>| {
+        let offer =
+            Offer { width: offered(known.width, available.width), height: offered(known.height, available.height) };
+        let content = remeasure(laying.flat, measuring, offer);
+        heard = Heard::Measured(offer, content);
+
+        Size { width: content.x, height: content.y }
+    };
+    let output = compute_leaf_layout(inputs, laying.style(), |_, _| 0.0, measured);
+
+    (output, heard)
+}
+
+/// What the widget of `flat`, a leaf, measures within `offer`, with `measuring`.
+fn remeasure<'flat>(flat: &'flat Flat<'flat>, measuring: &mut Measuring<'flat>, offer: Offer) -> Vec2 {
+    measuring.at(flat.path, Asker::Layout);
+
+    flat.node.widget().measure(flat.node.style(), measuring, offer)
 }
 
 /// The space offered along one axis: exactly its known size, or as Taffy offers it.
