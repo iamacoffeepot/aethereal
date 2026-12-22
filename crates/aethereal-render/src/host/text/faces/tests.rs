@@ -264,3 +264,31 @@ fn the_renderer_s_math_font_reads_and_draws_the_characters_math_is_set_in_from_i
     let generated = fields.filter(|&glyph| math.own.font.msdf(glyph, 48.0, 4).is_some()).count();
     assert_eq!(generated, characters.len(), "every glyph's outline is read into a field");
 }
+
+#[test]
+fn lazy_faces_install_only_requested_bundled_fonts_and_share_cached_arcs() {
+    let mut puts = puts();
+    let mut first = Faces::lazy();
+    assert!(first.typeface(text::Face::regular(Font::Sans)).is_none());
+    assert!(first.typeface(text::Face::regular(Font::Math)).is_none());
+
+    let missing = first.missing_for_face(text::Face::regular(Font::Sans));
+    assert_eq!(missing, vec![BundledFont::Emoji, BundledFont::SansRegular]);
+    for which in missing {
+        let metrics = puts.pinned(which.encoded_metrics().to_vec(), Maker::Chassis).expect("metrics blob fits");
+        first.install_bundled(which, metrics);
+    }
+
+    assert!(first.typeface(text::Face::regular(Font::Sans)).is_some());
+    assert!(first.typeface(text::Face::regular(Font::Mono)).is_none());
+    assert!(first.typeface(text::Face::regular(Font::Math)).is_none());
+
+    let mut second = Faces::lazy();
+    for which in second.missing_for_face(text::Face::regular(Font::Sans)) {
+        let metrics = puts.pinned(which.encoded_metrics().to_vec(), Maker::Chassis).expect("metrics blob fits");
+        second.install_bundled(which, metrics);
+    }
+    let first_sans = first.typeface(text::Face::regular(Font::Sans)).expect("Sans installed");
+    let second_sans = second.typeface(text::Face::regular(Font::Sans)).expect("Sans installed");
+    assert!(Arc::ptr_eq(&first_sans.own.font, &second_sans.own.font), "bundled font Arc is shared across renderers");
+}

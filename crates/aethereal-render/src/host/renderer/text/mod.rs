@@ -24,7 +24,7 @@ use crate::stats::AtlasFill;
 use crate::font::{BASE_PIXELS_PER_EM, DEFAULT_PADDING, GlyphId};
 use crate::host::text::atlas::texture::AtlasTexture;
 use crate::host::text::atlas::{Arranged, Atlas, Field, GlyphKey};
-use crate::host::text::faces::{Face as KeptFace, Faces, Own, TextFaces, Typeface};
+use crate::host::text::faces::{BundledFont, Face as KeptFace, Faces, Own, TextFaces, Typeface};
 use crate::host::text::generate::{
     GenerateGlyphs, Generating, GlyphBitmap, GlyphGenerator, GlyphGeneratorConfig, GlyphOutline, GlyphSource,
     GlyphsGenerated, Ink,
@@ -514,6 +514,27 @@ impl Texts {
     /// Each character `laid` lacked in every font that is not logged yet, to log, noted as logged.
     fn unlogged(&mut self, laid: &Laid) -> Vec<char> {
         laid.missing.iter().copied().filter(|character| self.logged.insert(*character)).collect()
+    }
+
+    /// Bundled fonts missing for `write` when `by` owns the text it names.
+    pub fn missing_for_write(&mut self, write: &WriteText, by: ActorId) -> Vec<BundledFont> {
+        let Self { made, faces, .. } = self;
+        match made.owned(write.text.id, by) {
+            Owned::Mine(text) => faces.missing_for_runs(text.faces.font(), &write.runs),
+            Owned::NotOwner | Owned::Unknown => Vec::new(),
+        }
+    }
+
+    /// Bundled fonts missing for `update` when `by` owns the text it names and `update.runs` is present.
+    pub fn missing_for_update(&mut self, update: &UpdateText, by: ActorId) -> Vec<BundledFont> {
+        let Some(runs) = &update.runs else {
+            return Vec::new();
+        };
+        let Self { made, faces, .. } = self;
+        match made.owned(update.text.id, by) {
+            Owned::Mine(text) => faces.missing_for_runs(text.faces.font(), runs),
+            Owned::NotOwner | Owned::Unknown => Vec::new(),
+        }
     }
 
     /// The font made of `own` with the fallbacks `fallbacks` name, to keep.
@@ -1149,6 +1170,22 @@ impl Renderer {
 }
 
 impl Renderer {
+    /// Installs any missing bundled fonts into `self.kept` by putting their pre-encoded metrics blobs.
+    fn install_bundled(
+        &mut self,
+        missing: &[BundledFont],
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Result<(), FontNotMade>, Fault> {
+        for &which in missing {
+            let Ok(metrics) = turn.put(which.encoded_metrics().to_vec()) else {
+                return Ok(Err(FontNotMade::Unstored));
+            };
+            turn.open(&mut self.kept)?.text.faces.install_bundled(which, metrics);
+        }
+
+        Ok(Ok(()))
+    }
+
     /// Makes the font: one of the renderer's own shared, or its bytes read in this turn and its metrics put once as a
     /// blob, with its fallbacks' faces as they are now. Answers it, or why it was refused.
     pub(crate) fn handle_create_font(
@@ -1166,6 +1203,10 @@ impl Renderer {
                 Err(why) => return Ok(FontMade::Refused(why)),
             },
         };
+        let missing = turn.open(&mut self.kept)?.text.faces.missing_for_own(&own);
+        if let Err(why) = self.install_bundled(&missing, turn)? {
+            return Ok(FontMade::Refused(why));
+        }
         let made = turn.open(&mut self.kept)?.text.font(own, &fallbacks);
         let typeface = match made {
             Ok(typeface) => typeface,
@@ -1192,6 +1233,11 @@ impl Renderer {
         read: ReadMetrics,
         turn: &mut Turn<'_, Self>,
     ) -> Result<FontMetrics, Fault> {
+        let missing = turn.open(&mut self.kept)?.text.faces.missing_for_face(read.face);
+        if self.install_bundled(&missing, turn)?.is_err() {
+            return Ok(FontMetrics::Refused(MetricsRefused::Font));
+        }
+
         Ok(turn.open(&mut self.kept)?.text.metrics(read.face))
     }
 
@@ -1206,6 +1252,10 @@ impl Renderer {
         let chars: Vec<char> = turn.read_utf8(&create.chars).chars().collect();
         if chars.is_empty() {
             return Ok(Reply::Now(GlyphAtlasMade::Refused(GlyphAtlasRefused::Empty)));
+        }
+        let missing = turn.open(&mut self.kept)?.text.faces.missing_for_face(create.face);
+        if self.install_bundled(&missing, turn)?.is_err() {
+            return Ok(Reply::Now(GlyphAtlasMade::Refused(GlyphAtlasRefused::Unstored)));
         }
         let prepared = {
             let kept = turn.open(&mut self.kept)?;
@@ -1244,6 +1294,10 @@ impl Renderer {
         create: CreateText,
         turn: &mut Turn<'_, Self>,
     ) -> Result<Reply<TextMade>, Fault> {
+        let missing = turn.open(&mut self.kept)?.text.faces.missing_for_runs(create.font, &create.runs);
+        if self.install_bundled(&missing, turn)?.is_err() {
+            return Ok(Reply::Now(TextMade::Refused(text::TextRefused::Font)));
+        }
         let made = turn.open(&mut self.kept)?.text.text(create);
         let (made, unlogged) = match made {
             Ok(made) => made,
@@ -1268,6 +1322,8 @@ impl Renderer {
     /// every glyph of what it is now is in the atlas. A write refused is logged, and the text keeps what it had.
     pub(crate) fn handle_write_text(&mut self, write: &WriteText, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let by = turn.sender().id();
+        let missing = turn.open(&mut self.kept)?.text.missing_for_write(write, by);
+        let _ = self.install_bundled(&missing, turn)?;
         let kept = turn.open(&mut self.kept)?;
         let written = kept.text.write(write, by);
         let wanted = kept.text.wanted();
@@ -1308,6 +1364,8 @@ impl Renderer {
     /// Updates any subset of a text's `size`, `runs`, `wrap`, `align`, and `outline` in place in one pass.
     pub(crate) fn handle_update_text(&mut self, update: &UpdateText, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let by = turn.sender().id();
+        let missing = turn.open(&mut self.kept)?.text.missing_for_update(update, by);
+        let _ = self.install_bundled(&missing, turn)?;
         let kept = turn.open(&mut self.kept)?;
         let updated = kept.text.update(update, by);
         let wanted = kept.text.wanted();
