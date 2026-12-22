@@ -75,11 +75,22 @@ impl DiskCache {
         Self { dir }
     }
 
-    /// The cache a root's `cache_dir` setting names: none when it is empty, as it is by default, so a host touches no
-    /// directory it was not given.
+    /// The cache `AETHEREAL_WASM_CACHE_DIR` names, when set and non-empty, so test runners sharing one workspace can
+    /// reuse compiled `.cwasm` modules across separate test processes without touching user cache directories by default.
+    #[must_use]
+    pub fn from_env() -> Option<Self> {
+        env::var_os("AETHEREAL_WASM_CACHE_DIR").filter(|dir| !dir.is_empty()).map(PathBuf::from).map(Self::new)
+    }
+
+    /// The cache a root's `cache_dir` setting names, falling back to [`Self::from_env`] when `cache_dir` is empty so a
+    /// host touches no directory unless explicitly configured via settings or `AETHEREAL_WASM_CACHE_DIR`.
     #[must_use]
     pub fn named(cache_dir: &str) -> Option<Self> {
-        (!cache_dir.is_empty()).then(|| Self::new(PathBuf::from(cache_dir)))
+        if !cache_dir.is_empty() {
+            return Some(Self::new(PathBuf::from(cache_dir)));
+        }
+
+        Self::from_env()
     }
 
     /// The file `wasm`, compiled by `engine`, is kept in.
