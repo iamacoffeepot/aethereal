@@ -11,8 +11,9 @@ use aethereal_bloomery_bundle::{
     ImportBloomOutcome, InspectBloom,
 };
 use aethereal_bloomery_stage::{StageBusCommand, is_void_stage};
-use aethereal_data::{Budget, KindName, Str, from_bytes, text};
+use aethereal_data::{Budget, KindName, Plain, Str, from_bytes, text};
 use aethereal_tools::{CallTool, Called, Caller, ToolSpec as _, Tools};
+use aethereal_window::{FileFilter, FilePickerMode, PickFile, PickedFile};
 
 /// Maximum encoded bytes read from a `.bloom` tool reply blob.
 const BLOOM_REPLY_BUDGET_BYTES: usize = 2 * 1024 * 1024;
@@ -47,6 +48,23 @@ pub enum BloomModalState {
 }
 
 /// Ephemeral state for the per-project `Export` tab inside the right Project Panel.
+/// Which Desk path field requested a native OS file dialog via [`PickFile`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.file_pick_target")]
+pub enum BloomFilePickTarget {
+    ImportBundle,
+    ExportProjectDir,
+    ExportOutputFile,
+}
+
+/// Ephemeral in-flight flags preventing duplicate overlapping native file dialogs.
+#[derive(Debug, Default)]
+pub struct BloomPickerState {
+    pub import_open: bool,
+    pub export_dir_open: bool,
+    pub export_output_open: bool,
+}
+
 #[derive(Debug, Default)]
 pub struct BloomExportState {
     pub synced_stage_id: String,
@@ -436,7 +454,57 @@ impl Desk {
         if self.drawer_cache.bloom_export.exporting {
             String::from("Exporting...")
         } else {
-            format!("Export {}", self.bloom_export_output_draft())
+            let draft = self.bloom_export_output_draft();
+            let filename = path_basename(&draft);
+            format!("Export {filename}")
+        }
+    }
+
+    /// Whether the Import modal `Browse...` button is currently enabled.
+    #[must_use]
+    pub fn bloom_import_browse_enabled(&self) -> bool {
+        !self.drawer_cache.bloom_picker.import_open
+    }
+
+    /// Label for the Import modal `Browse...` button.
+    #[must_use]
+    pub fn bloom_import_browse_label(&self) -> &'static str {
+        if self.drawer_cache.bloom_picker.import_open {
+            "Picking..."
+        } else {
+            "Browse..."
+        }
+    }
+
+    /// Whether the Export tab `Project Directory` `Browse...` button is currently enabled.
+    #[must_use]
+    pub fn bloom_export_dir_browse_enabled(&self) -> bool {
+        !self.drawer_cache.bloom_picker.export_dir_open && !self.drawer_cache.bloom_export.exporting
+    }
+
+    /// Label for the Export tab `Project Directory` `Browse...` button.
+    #[must_use]
+    pub fn bloom_export_dir_browse_label(&self) -> &'static str {
+        if self.drawer_cache.bloom_picker.export_dir_open {
+            "Picking..."
+        } else {
+            "Browse..."
+        }
+    }
+
+    /// Whether the Export tab `Output File` `Browse...` button is currently enabled.
+    #[must_use]
+    pub fn bloom_export_output_browse_enabled(&self) -> bool {
+        !self.drawer_cache.bloom_picker.export_output_open && !self.drawer_cache.bloom_export.exporting
+    }
+
+    /// Label for the Export tab `Output File` `Browse...` button.
+    #[must_use]
+    pub fn bloom_export_output_browse_label(&self) -> &'static str {
+        if self.drawer_cache.bloom_picker.export_output_open {
+            "Picking..."
+        } else {
+            "Browse..."
         }
     }
 
@@ -815,12 +883,22 @@ impl Desk {
                 match from_bytes::<ExportBloomOutcome>(bytes, &mut Budget::new(BLOOM_REPLY_BUDGET_BYTES)) {
                     Ok(outcome) => {
                         state.is_error = false;
-                        state.status = format!(
-                            "Exported {} ({}) to {}",
-                            outcome.mode,
-                            format_byte_size(outcome.compressed_bytes),
-                            outcome.path
-                        );
+                        let path = outcome.path.as_str();
+                        let filename = path_basename(path);
+                        let dir = path_parent(path);
+                        if dir.is_empty() {
+                            state.status = format!(
+                                "Exported {} ({}): {filename}",
+                                outcome.mode,
+                                format_byte_size(outcome.compressed_bytes),
+                            );
+                        } else {
+                            state.status = format!(
+                                "Exported {} ({}): {filename}\n{dir}",
+                                outcome.mode,
+                                format_byte_size(outcome.compressed_bytes),
+                            );
+                        }
                     }
                     Err(why) => {
                         state.is_error = true;
@@ -837,6 +915,116 @@ impl Desk {
                 state.status = format!("export_bloom failed: {other:?}");
             }
         }
+    }
+
+    /// Opens the native OS Open File dialog for selecting a `.bloom` bundle to import.
+    pub fn request_browse_import_bloom(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.drawer_cache.bloom_picker.import_open {
+            return Ok(());
+        }
+        let default_directory = path_parent(&self.bloom_import_path_draft()).to_owned();
+        self.drawer_cache.bloom_picker.import_open = true;
+        if let BloomModalState::ImportPrompt { status, is_error, .. } = &mut self.drawer_cache.bloom_modal {
+            status.clear();
+            *is_error = false;
+        }
+        let req = PickFile {
+            mode: FilePickerMode::OpenFile,
+            title: text!("Import .bloom Project"),
+            filters: vec![FileFilter { name: text!("Bloomery Bundle"), extensions: vec![text!("bloom")] }],
+            default_name: text!(""),
+            default_directory: Str::from_owned(default_directory),
+        };
+        turn.run(&req, &BloomFilePickTarget::ImportBundle)?;
+        Ok(())
+    }
+
+    /// Opens the native OS directory picker for selecting a `bloom.toml` project folder.
+    pub fn request_browse_export_dir(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.sync_bloom_export_to_active_stage();
+        if self.drawer_cache.bloom_picker.export_dir_open || self.drawer_cache.bloom_export.exporting {
+            return Ok(());
+        }
+        let default_directory = self.drawer_cache.bloom_export.project_dir_draft.trim().to_owned();
+        self.drawer_cache.bloom_picker.export_dir_open = true;
+        let req = PickFile {
+            mode: FilePickerMode::PickDirectory,
+            title: text!("Select Bloomery Project Directory"),
+            filters: Vec::new(),
+            default_name: text!(""),
+            default_directory: Str::from_owned(default_directory),
+        };
+        turn.run(&req, &BloomFilePickTarget::ExportProjectDir)?;
+        Ok(())
+    }
+
+    /// Opens the native OS Save File dialog for choosing a destination `.bloom` path.
+    pub fn request_browse_export_output(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.sync_bloom_export_to_active_stage();
+        if self.drawer_cache.bloom_picker.export_output_open || self.drawer_cache.bloom_export.exporting {
+            return Ok(());
+        }
+        let current = self.bloom_export_output_draft();
+        let default_name = ensure_bloom_extension(path_basename(&current));
+        let default_directory = path_parent(&current).to_owned();
+        self.drawer_cache.bloom_picker.export_output_open = true;
+        let req = PickFile {
+            mode: FilePickerMode::SaveFile,
+            title: text!("Export .bloom Bundle"),
+            filters: vec![FileFilter { name: text!("Bloomery Bundle"), extensions: vec![text!("bloom")] }],
+            default_name: Str::from_owned(default_name),
+            default_directory: Str::from_owned(default_directory),
+        };
+        turn.run(&req, &BloomFilePickTarget::ExportOutputFile)?;
+        Ok(())
+    }
+
+    /// Handles completion of a [`PickFile`] native file dialog job.
+    pub fn on_bloom_file_picked(
+        &mut self,
+        answered: Answered<PickedFile>,
+        target: BloomFilePickTarget,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        match target {
+            BloomFilePickTarget::ImportBundle => self.drawer_cache.bloom_picker.import_open = false,
+            BloomFilePickTarget::ExportProjectDir => self.drawer_cache.bloom_picker.export_dir_open = false,
+            BloomFilePickTarget::ExportOutputFile => self.drawer_cache.bloom_picker.export_output_open = false,
+        }
+        match answered {
+            Answered::Yes(PickedFile::Chosen { path }) => match target {
+                BloomFilePickTarget::ImportBundle => {
+                    self.update_import_bloom_path(path.as_str().to_owned());
+                    self.request_inspect_bloom_from_prompt(turn)?;
+                }
+                BloomFilePickTarget::ExportProjectDir => {
+                    self.update_export_bloom_dir(path.as_str().to_owned());
+                }
+                BloomFilePickTarget::ExportOutputFile => {
+                    self.update_export_bloom_output(ensure_bloom_extension(path.as_str()));
+                }
+            },
+            Answered::Yes(PickedFile::Cancelled) => {}
+            Answered::Yes(PickedFile::Unavailable) | Answered::No(_) => {
+                let message = String::from("Native file picker is unavailable here — enter a path directly.");
+                match target {
+                    BloomFilePickTarget::ImportBundle => {
+                        if let BloomModalState::ImportPrompt { status, is_error, .. } =
+                            &mut self.drawer_cache.bloom_modal
+                        {
+                            *status = message;
+                            *is_error = true;
+                        }
+                    }
+                    BloomFilePickTarget::ExportProjectDir | BloomFilePickTarget::ExportOutputFile => {
+                        self.sync_bloom_export_to_active_stage();
+                        self.drawer_cache.bloom_export.status = message;
+                        self.drawer_cache.bloom_export.is_error = true;
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Populates the `fixture-bloom` offscreen sandbox fixture with a realistic Capability & Trust Review modal.
@@ -906,5 +1094,31 @@ fn format_byte_size(bytes: u64) -> String {
     } else {
         let mb_tenths = (bytes * 10) / (1024 * 1024);
         format!("{}.{} MB", mb_tenths / 10, mb_tenths % 10)
+    }
+}
+
+fn path_basename(path: &str) -> &str {
+    let trimmed = path.trim().trim_end_matches(['/', '\\']);
+    trimmed.rsplit(['/', '\\']).next().filter(|part| !part.is_empty()).unwrap_or(trimmed)
+}
+
+fn path_parent(path: &str) -> &str {
+    let trimmed = path.trim().trim_end_matches(['/', '\\']);
+    match trimmed.rfind(['/', '\\']) {
+        Some(0) => "/",
+        Some(index) => &trimmed[..index],
+        None => "",
+    }
+}
+
+fn ensure_bloom_extension(path: &str) -> String {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return String::from("project.bloom");
+    }
+    if trimmed.len() >= 6 && trimmed[trimmed.len() - 6..].eq_ignore_ascii_case(".bloom") {
+        trimmed.to_owned()
+    } else {
+        format!("{trimmed}.bloom")
     }
 }

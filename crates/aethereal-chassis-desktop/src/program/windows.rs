@@ -2,12 +2,13 @@
 //! set up (ADR-0024, ADR-0029).
 
 use crate::clipboard::SystemClipboard;
+use crate::file_picker::SystemFilePicker;
 use crate::running::Desktop;
 use aethereal_actor::Service;
 use aethereal_data::Plain;
 use aethereal_data::config::Field;
 use aethereal_substrate::{Bootstrap, Bootstrapping, Unbuilt};
-use aethereal_window::{Clipboard, InitialWindows, Mode, Opening, Windows};
+use aethereal_window::{Clipboard, FilePicker, InitialWindows, Mode, Opening, Windows};
 use std::sync::Arc;
 
 /// The window root's settings on the desktop, its section, `windows`: the windows opened as the program is set up, in
@@ -93,6 +94,7 @@ impl Bootstrap<Desktop> for Windows {
         cx.begin(&(), config)?;
         cx.serve(hosting);
         cx.serve(Service::<dyn Clipboard>::of(Arc::new(SystemClipboard::new())));
+        cx.serve(Service::<dyn FilePicker>::of(Arc::new(SystemFilePicker::new())));
 
         Ok((InitialWindows::found(cx, first, others)?,))
     }

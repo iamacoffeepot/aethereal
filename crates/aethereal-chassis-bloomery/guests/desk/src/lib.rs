@@ -27,7 +27,9 @@ mod xray;
 pub use aethereal_bloomery_desk_ui::{DiffLineKind, marks, styles, syntax, tool_group};
 use aethereal_bloomery_desk_ui::{canvas, review, state, thread};
 pub use aethereal_bloomery_views::{DeskId, DeskRequested, PickPin, Stroke, format_attachment_badge};
-pub use bloom::{BloomActorItem, BloomCapabilityItem, BloomExportState, BloomModalState};
+pub use bloom::{
+    BloomActorItem, BloomCapabilityItem, BloomExportState, BloomFilePickTarget, BloomModalState, BloomPickerState,
+};
 pub use canvas::{DockAnchor, ToolMode};
 pub use desk_state::{
     ActiveAgent, AgentConnectionNotice, DraftAgentTab, HistoryFilter, LastUsedAgentConfig, OpenAgentStage,
@@ -76,7 +78,9 @@ use aethereal_tools::{Called, Sheets, Tools};
 use aethereal_ui::First;
 use aethereal_ui::markdown::{Blocks, Document};
 use aethereal_ui::prelude::*;
-use aethereal_window::{Closed, Event as WindowEvent, Mode, ModeSet, Subscribe as WindowSubscribe, Window, WindowId};
+use aethereal_window::{
+    Closed, Event as WindowEvent, Mode, ModeSet, PickedFile, Subscribe as WindowSubscribe, Window, WindowId,
+};
 use core::time::Duration;
 
 /// Fast, unobtrusive tooltip hover delay.
@@ -108,6 +112,7 @@ struct DrawerViewCache {
     project_rename: ProjectRenameState,
     bloom_modal: BloomModalState,
     bloom_export: BloomExportState,
+    bloom_picker: BloomPickerState,
     boot_stage_synced: bool,
 }
 
@@ -886,6 +891,15 @@ impl Desk {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         self.handle_described_entry(&answered, &ctx, turn)
+    }
+
+    #[answer]
+    fn file_picked(
+        &mut self,
+        (answered, target): (Answered<PickedFile>, BloomFilePickTarget),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.on_bloom_file_picked(answered, target, turn)
     }
 }
 

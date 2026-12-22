@@ -596,6 +596,10 @@ fn sandboxed_desk_fixture_bloom_renders_trust_review_modal_on_gpu() -> Result<()
         panic!("inspecting Import modal succeeded");
     };
     assert!(has_text(&snap3, "Import .bloom Project"), "Import .bloom modal opened from + New Project popout");
+    assert!(
+        snap3.nodes.iter().any(|n| n.name.as_deref() == Some("bloom_import_browse_btn")),
+        "Import modal renders native Browse... button"
+    );
     let scrim_rect = snap3
         .nodes
         .iter()
@@ -643,6 +647,10 @@ fn sandboxed_desk_fixture_bloom_renders_trust_review_modal_on_gpu() -> Result<()
     assert!(has_text(&snap5, ".bloom Bundle"), "Export tab shows .bloom Bundle target");
     assert!(has_text(&snap5, "Desktop App"), "Export tab shows Desktop App target");
     assert!(has_text(&snap5, "Web App"), "Export tab shows Web App target");
+    assert!(
+        snap5.nodes.iter().any(|n| n.name.as_deref() == Some("bloom_export_output_browse_btn")),
+        "Export tab renders Output File Browse... button"
+    );
 
     Ok(())
 }

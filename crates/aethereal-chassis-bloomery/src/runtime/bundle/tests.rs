@@ -465,3 +465,177 @@ fn desk_file_drop_opens_trust_review_and_confirm_imports_real_pong() -> Result<(
     let _ = StageBusCommand::SelectStage(text!("pong-dropped"));
     Ok(())
 }
+
+#[cfg(feature = "bundled")]
+#[test]
+#[allow(clippy::too_many_lines, reason = "full live Desk + FilePicker + BundleTools integration test")]
+fn desk_browse_buttons_dispatch_pick_file_and_wire_import_and_export() -> Result<(), Unheard> {
+    use aethereal_window::{FilePicked, FilePicker, FilePickerMode, FilePicking, PickFile};
+    use core::future;
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+
+    /// Scripted `FilePicker` test double; locked because `FilePicker` is `Send + Sync` across job threads.
+    struct ScriptedPicker {
+        answers: Mutex<VecDeque<FilePicked>>,
+        requests: Mutex<Vec<PickFile>>,
+    }
+
+    impl FilePicker for ScriptedPicker {
+        fn pick(&self, request: &PickFile) -> FilePicking<'_> {
+            if let Ok(mut guard) = self.requests.lock() {
+                guard.push(request.clone());
+            }
+            let reply =
+                self.answers.lock().ok().and_then(|mut queue| queue.pop_front()).unwrap_or(FilePicked::Cancelled);
+            Box::pin(future::ready(reply))
+        }
+    }
+
+    fn click_node(
+        harness: &mut Harness<Bench>,
+        desk: ActorRef<Desk>,
+        window: aethereal_window::WindowId,
+        node: DeskNode,
+    ) -> Result<(), Unheard> {
+        let state = harness.state(desk)?;
+        let path = node.path();
+        let rect = state.ui.laid(&path).unwrap_or_else(|| panic!("{node:?} laid out in Desk")).rect;
+        let entry = state.ui.hit_entry(&path).unwrap_or_else(|| panic!("{node:?} hit entry in Desk"));
+        let center = rect.center();
+        let (cx, cy) = (center.x, center.y);
+        harness.tell(desk, &Pointed { window, entry, event: PointerEvent::PointerMoved { x: cx, y: cy } })?;
+        harness.tell(
+            desk,
+            &Pointed { window, entry, event: PointerEvent::PointerDown { x: cx, y: cy, button: Button::Main } },
+        )?;
+        harness.tell(
+            desk,
+            &Pointed {
+                window,
+                entry,
+                event: PointerEvent::PointerUp {
+                    x: cx,
+                    y: cy,
+                    button: Button::Main,
+                    over: Over::Entry { actor: desk.protocol::<Hearer>(), entry, x: cx, y: cy },
+                },
+            },
+        )?;
+        Ok(())
+    }
+
+    let temp = TempDir::new("desk-browse-picker");
+    let src_dir = temp.0.join("src-proj");
+    fs::create_dir_all(src_dir.join("src")).expect("create src dir");
+    let manifest = pong_manifest("pong-picked", BundleMode::Hybrid);
+    fs::write(src_dir.join(BLOOM_TOML_NAME), render_bloom_toml(&manifest)).expect("write bloom.toml");
+    fs::write(src_dir.join("Cargo.toml"), "[package]\nname = \"pong-picked\"\n").expect("write Cargo.toml");
+    fs::write(src_dir.join("src/lib.rs"), "pub fn tick() {}\n").expect("write lib.rs");
+    let bundle_path = temp.0.join("pong-picked.bloom");
+    let save_target = temp.0.join("custom-export");
+
+    let picker = Arc::new(ScriptedPicker {
+        answers: Mutex::new(VecDeque::from([
+            FilePicked::Chosen(bundle_path.to_string_lossy().into_owned()),
+            FilePicked::Chosen(save_target.to_string_lossy().into_owned()),
+        ])),
+        requests: Mutex::new(Vec::new()),
+    });
+
+    let vault: Arc<dyn Vault> = Arc::new(Memory::default());
+    let settings = EngineSettings { read_limit: 1 << 24, mail_bytes: 0, blob_bytes: 1 << 28, ..Default::default() };
+    let built = Bench::program()
+        .with_cycle::<(Tick, Prepare, Render)>()
+        .with_guests(Arc::new(Runtime::default()))
+        .with_engine(settings)
+        .root::<Windows>()
+        .root::<Renderer>()
+        .root::<Files>()
+        .root::<Library>()
+        .root::<Tools>()
+        .root::<Journal>()
+        .root::<Driver>()
+        .root::<Reactors>()
+        .root::<Processes>()
+        .root::<Acp>()
+        .root::<Mcp>()
+        .root::<AcpSessions>()
+        .root::<StageBus>()
+        .root::<CorkBoard>()
+        .root::<Toolbox<(BundleTools,), Tools>>()
+        .root::<TestHost>()
+        .draws::<(TestHost,)>()
+        .build()
+        .map_err(|error| Unheard::Program(error.to_string()))?;
+    let mut harness = Harness::over(built)?;
+    let services = Services::none()
+        .with::<dyn Storage>(Arc::new(MemoryCode::default()))
+        .with::<dyn Vault>(Arc::clone(&vault))
+        .with::<dyn FilePicker>(Arc::clone(&picker) as Arc<dyn FilePicker>);
+    Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))));
+    Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
+    run(&mut harness, 16);
+
+    let tools = harness.root::<Tools>();
+    let listed = harness.ask(tools, &ListTools)?;
+    let Answered::Yes(sheets) = harness.answer(listed)? else {
+        panic!("ListTools did not answer");
+    };
+    let _: ExportBloomOutcome = call_tool(
+        &mut harness,
+        tools,
+        sheets.revision,
+        "export_bloom",
+        &ExportBloom {
+            project_dir: Str::copy_str(&src_dir.to_string_lossy()),
+            output_path: Str::copy_str(&bundle_path.to_string_lossy()),
+            wasm_path: None,
+            builtin_screen: Some(text!("pong")),
+            mode: None,
+        },
+    )?;
+
+    let desk: ActorRef<Desk> = desk_of(&mut harness)?;
+    let window = window_of(&mut harness)?;
+    if !harness.state(desk)?.projects_sidebar_open() {
+        click_node(&mut harness, desk, window, DeskNode::ProjectsSidebarBtn)?;
+        run(&mut harness, 4);
+    }
+    click_node(&mut harness, desk, window, DeskNode::ProjectsNewBtn)?;
+    run(&mut harness, 4);
+    click_node(&mut harness, desk, window, DeskNode::ProjectsImportBloomBtn)?;
+    run(&mut harness, 4);
+    click_node(&mut harness, desk, window, DeskNode::BloomImportBrowseBtn)?;
+    run(&mut harness, 16);
+
+    let state = harness.state(desk)?;
+    assert!(
+        state.bloom_modal_is_trust_review(),
+        "picking a .bloom file via native Browse... auto-inspects and opens Trust Review (status={:?})",
+        state.bloom_import_status()
+    );
+    assert_eq!(state.bloom_trust_title(), "Shared Pong");
+
+    click_node(&mut harness, desk, window, DeskNode::BloomTrustCancelBtn)?;
+    run(&mut harness, 4);
+    click_node(&mut harness, desk, window, DeskNode::PanelTabExport)?;
+    run(&mut harness, 4);
+    click_node(&mut harness, desk, window, DeskNode::BloomExportOutputBrowseBtn)?;
+    run(&mut harness, 8);
+
+    let after_save_pick = harness.state(desk)?;
+    let expected_save = format!("{}.bloom", save_target.to_string_lossy());
+    assert_eq!(after_save_pick.bloom_export_output_draft(), expected_save);
+    assert_eq!(after_save_pick.bloom_export_submit_label(), "Export custom-export.bloom");
+
+    let recorded = picker.requests.lock().expect("lock recorded").clone();
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(recorded[0].mode, FilePickerMode::OpenFile);
+    assert_eq!(recorded[0].filters.len(), 1);
+    assert_eq!(recorded[0].filters[0].extensions, vec![text!("bloom")]);
+    assert_eq!(recorded[1].mode, FilePickerMode::SaveFile);
+    assert_eq!(recorded[1].filters.len(), 1);
+    assert_eq!(recorded[1].filters[0].extensions, vec![text!("bloom")]);
+    Ok(())
+}

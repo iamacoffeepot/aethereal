@@ -1406,4 +1406,16 @@ impl Desk {
     pub fn submit_export_bloom(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.request_export_bloom(turn)
     }
+
+    pub fn browse_import_bloom(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.request_browse_import_bloom(turn)
+    }
+
+    pub fn browse_export_bloom_dir(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.request_browse_export_dir(turn)
+    }
+
+    pub fn browse_export_bloom_output(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.request_browse_export_output(turn)
+    }
 }

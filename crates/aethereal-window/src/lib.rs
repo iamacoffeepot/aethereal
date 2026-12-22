@@ -34,6 +34,7 @@
 mod clipboard;
 mod cursor;
 mod event;
+mod file_picker;
 #[cfg(feature = "host")]
 mod host;
 mod keys;
@@ -49,6 +50,7 @@ pub use clipboard::{
 };
 pub use cursor::{Cursor, CursorImage, CursorUnfit, MOST_CURSOR_SIDE, ShowCursor};
 pub use event::{Button, Event, Mode, Subscribe, Surface, Unsubscribe};
+pub use file_picker::{FileFilter, FilePicked, FilePicker, FilePickerMode, FilePicking, PickFile, PickedFile};
 #[cfg(feature = "host")]
 pub use host::{CursorUnmade, Hosting, InitialWindow, InitialWindows, MadeCursors, Opening, WindowFeed};
 pub use keys::{KeyEvent, KeyHearer, KeySet, Keyed, KeysEntry, KeysListed};
