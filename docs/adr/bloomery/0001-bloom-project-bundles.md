@@ -1,0 +1,31 @@
+# Bloomery ADR-0001: `.bloom` Single-Project Bundles
+
+- **Status:** Accepted
+- **Scope:** Bloomery (`aethereal-bloomery-bundle`, `aethereal-chassis-bloomery`, `aethereal-bloomery-desk`)
+
+## Context
+
+Bloomery projects are sandboxed WebAssembly guest actors paired with editable Rust source trees compiled via Sabi. Sharing a Bloomery project or app today requires manually copying a workspace directory and building it from scratch. People need a single portable file format (`.bloom`) they can send, double-click, drag into Bloomery, inspect before running, play immediately, and fork/edit with Bloomery's agent and patch queue.
+
+## Decision
+
+1. **Single-project hybrid `.bloom` format (`aethereal-bloomery-bundle`):**
+   - A `.bloom` file starts with the 8-byte magic header `BLMBNDL\x01`, followed by a zlib-compressed ADR-0002 `Plain` payload (`WireBloomBundle`) unpacked within an explicit byte ceiling (`256 MiB` default).
+   - Every bundle carries a validated `BloomManifest` (`id`, `title`, `description`, `author`, `version`, `min_bloomery_version`, `mode`, `entry: { pin_name, actor_kind, layer }`, `crate_dir`, optional `thumbnail_svg`).
+   - Three explicit modes are supported:
+     - **`Hybrid` (default):** carries both the compiled `wasm32-unknown-unknown` guest `.wasm` (with BLAKE3 `Digest` integrity verification) and the project's `TreeArchive` source snapshot. Opening runs the app immediately without waiting for Sabi and also mounts the source into a project branch for live editing.
+     - **`PlayOnly`:** carries manifest + compiled `.wasm` only (smaller, non-remixable distribution).
+     - **`SourceOnly`:** carries manifest + `TreeArchive` only (tiny source package compiled by Sabi on open).
+
+2. **Compiler-enforced static capability audit (`aethereal.declared`):**
+   - Before instantiating or executing any code in a `.bloom` bundle, the host validates the `.wasm` binary via `wasmparser`, checks the required Aethereal guest exports, decodes the compiler-generated `aethereal.declared` custom section via `aethereal_actor::section::read`, verifies `manifest.entry.actor_kind` is actually declared, and classifies every declared host dependency (`Depended`) into `CapabilityTier::Standard` (UI/stage/render/window/pace) vs. `CapabilityTier::Elevated` (files, journal, network, secrets, processes, library, ACP/MCP).
+   - Capabilities are never trusted solely from `bloom.toml` or manifest prose.
+
+3. **Project directory convention (`bloom.toml`) & branch isolation:**
+   - Standalone or exported project directories carry a human-editable `bloom.toml` beside their `Cargo.toml` and `src/`.
+   - Importing a `.bloom` project mounts its source tree on its own journal branch (`project/<id>`), isolated from other projects and from Bloomery's Void shell.
+
+## Consequences
+
+- `aethereal-bloomery-bundle` compiles cleanly for both `wasm32` (vocabulary & wire types for Desk UI) and native hosts (`inspect` and `fs` features) with zero new third-party dependencies.
+- Bloomery ADRs live under `docs/adr/bloomery/` so Bloomery can move cleanly into its own repository without entangling core Aethereal substrate ADRs.

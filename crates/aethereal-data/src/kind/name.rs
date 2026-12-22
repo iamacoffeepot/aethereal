@@ -65,6 +65,13 @@ impl KindName {
         Held::<K>::NAME
     }
 
+    /// Parses a runtime string into a validated [`KindName`], returning `None` when it does not conform to
+    /// dot-separated lowercase identifier segments (ADR-0006).
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        conforms(name.as_bytes()).then(|| Self(Cow::Owned(String::from(name))))
+    }
+
     /// The name's text, for a writer that runs in a constant.
     #[must_use]
     pub const fn as_str(&self) -> &str {

@@ -1,0 +1,28 @@
+[package]
+name = "aethereal-bloomery-bundle"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Portable single-project .bloom bundle format, static WASM capability inspector, and bloom.toml directory packaging"
+
+[dependencies]
+aethereal-actor = { path = "../aethereal-actor", optional = true }
+aethereal-bloomery-tree = { path = "../aethereal-bloomery-tree", features = ["archive"] }
+aethereal-data = { path = "../aethereal-data" }
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
+toml = { version = "1", default-features = false, features = ["std", "parse", "serde"], optional = true }
+wasmparser = { version = "=0.254.2", default-features = false, features = ["validate", "features"], optional = true }
+
+[features]
+default = []
+# Static WASM validation, required-export checks, and `aethereal.declared` capability auditing without Wasmtime.
+inspect = ["dep:aethereal-actor", "dep:wasmparser"]
+# Host filesystem packaging, materialization, and `bloom.toml` reading/writing.
+fs = ["aethereal-bloomery-tree/archive-fs", "dep:toml"]
+
+[dev-dependencies]
+aethereal-actor = { path = "../aethereal-actor" }
+
+[lints]
+workspace = true
