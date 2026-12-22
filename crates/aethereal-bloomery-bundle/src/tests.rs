@@ -1,0 +1,301 @@
+//! Tests covering `.bloom` manifest validation, hybrid/play-only/source-only wire round-trips, static WASM capability
+//! auditing, and `bloom.toml` directory packaging.
+
+use crate::{
+    BloomBundle, BloomEntry, BloomLayer, BloomManifest, BloomVersion, BundleError, BundleMode, CURRENT_FORMAT_VERSION,
+    DEFAULT_MAX_BLOOM_BYTES, MAGIC, ManifestError, pack_bloom, unpack_bloom, validate_crate_dir, validate_slug,
+};
+use aethereal_bloomery_tree::TreePath;
+use aethereal_bloomery_tree::archive::{ArchiveEntry, TreeArchive};
+use aethereal_data::{Digest, KindName, text};
+use alloc::vec;
+use alloc::vec::Vec;
+
+fn sample_manifest(mode: BundleMode) -> BloomManifest {
+    BloomManifest {
+        format_version: CURRENT_FORMAT_VERSION,
+        id: text!("neon-pong"),
+        title: text!("Neon Pong"),
+        description: text!("Fast arcade paddle game built in Bloomery."),
+        author: text!("iamacoffeepot"),
+        version: BloomVersion::new(1, 2, 0),
+        min_bloomery_version: BloomVersion::new(0, 1, 0),
+        mode,
+        entry: BloomEntry {
+            pin_name: text!("neon-pong"),
+            actor_kind: KindName::new("bloomery.neon_pong"),
+            layer: BloomLayer::Board,
+        },
+        crate_dir: text!("."),
+        thumbnail_svg: Some(text!("<svg viewBox=\"0 0 16 16\"><rect width=\"16\" height=\"16\"/></svg>")),
+    }
+}
+
+fn sample_source() -> TreeArchive {
+    let mut tree = TreeArchive::new();
+    tree.entries.insert(
+        TreePath::parse("Cargo.toml").expect("valid path"),
+        ArchiveEntry::File(b"[package]\nname = \"neon-pong\"\n".to_vec()),
+    );
+    tree.entries.insert(
+        TreePath::parse("src/lib.rs").expect("valid path"),
+        ArchiveEntry::File(b"pub fn hello() {}\n".to_vec()),
+    );
+    tree
+}
+
+#[test]
+fn hybrid_play_only_and_source_only_bundles_round_trip() {
+    let fake_wasm = b"\0asm\x01\0\0\0".to_vec();
+
+    let hybrid = BloomBundle::hybrid(sample_manifest(BundleMode::Hybrid), fake_wasm.clone(), sample_source());
+    let packed = pack_bloom(&hybrid).expect("pack hybrid");
+    assert!(packed.starts_with(MAGIC));
+    let unpacked = unpack_bloom(&packed, DEFAULT_MAX_BLOOM_BYTES).expect("unpack hybrid");
+    assert_eq!(unpacked, hybrid);
+
+    let play_only = BloomBundle::play_only(sample_manifest(BundleMode::PlayOnly), fake_wasm);
+    let packed_play = pack_bloom(&play_only).expect("pack play-only");
+    assert_eq!(unpack_bloom(&packed_play, DEFAULT_MAX_BLOOM_BYTES).expect("unpack play-only"), play_only);
+
+    let source_only = BloomBundle::source_only(sample_manifest(BundleMode::SourceOnly), sample_source());
+    let packed_source = pack_bloom(&source_only).expect("pack source-only");
+    assert_eq!(unpack_bloom(&packed_source, DEFAULT_MAX_BLOOM_BYTES).expect("unpack source-only"), source_only);
+}
+
+#[test]
+fn bad_magic_size_limit_and_tampered_digest_are_refused() {
+    assert_eq!(unpack_bloom(b"NOTBLOOM", DEFAULT_MAX_BLOOM_BYTES), Err(BundleError::BadMagic));
+
+    let hybrid = BloomBundle::hybrid(sample_manifest(BundleMode::Hybrid), vec![42; 4096], sample_source());
+    let packed = pack_bloom(&hybrid).expect("pack");
+    assert_eq!(unpack_bloom(&packed, 64), Err(BundleError::TooLarge { max_bytes: 64 }));
+
+    let mut tampered = hybrid;
+    let expected = tampered.wasm_digest.expect("digest set");
+    tampered.wasm = Some(vec![7; 4096]);
+    let actual = Digest::of(tampered.wasm.as_deref().expect("wasm set"));
+    assert_eq!(pack_bloom(&tampered), Err(BundleError::DigestMismatch { expected, actual }));
+}
+
+#[test]
+fn manifest_slug_version_and_crate_dir_validation_rejects_unsafe_values() {
+    assert!(validate_slug("neon-pong_2").is_ok());
+    assert_eq!(validate_slug(""), Err(ManifestError::InvalidSlug));
+    assert_eq!(validate_slug("UpperCase"), Err(ManifestError::InvalidSlug));
+    assert_eq!(validate_slug("../escape"), Err(ManifestError::InvalidSlug));
+    assert_eq!(validate_slug("-leading-dash"), Err(ManifestError::InvalidSlug));
+
+    assert!(validate_crate_dir(".").is_ok());
+    assert!(validate_crate_dir("crates/my-game").is_ok());
+    assert_eq!(validate_crate_dir(""), Err(ManifestError::InvalidCrateDir));
+    assert_eq!(validate_crate_dir("/abs"), Err(ManifestError::InvalidCrateDir));
+    assert_eq!(validate_crate_dir("a/../b"), Err(ManifestError::InvalidCrateDir));
+    assert_eq!(validate_crate_dir("a\\b"), Err(ManifestError::InvalidCrateDir));
+
+    assert_eq!(BloomVersion::parse("1.2.3"), Ok(BloomVersion::new(1, 2, 3)));
+    assert_eq!(BloomVersion::parse("1.2"), Err(ManifestError::InvalidVersion));
+    assert_eq!(BloomVersion::parse("1.2.3.4"), Err(ManifestError::InvalidVersion));
+}
+
+#[cfg(feature = "inspect")]
+mod inspect_tests {
+    use super::*;
+    use crate::{CapabilityTier, InspectError, REQUIRED_GUEST_EXPORTS, inspect_bloom, inspect_wasm};
+    use aethereal_actor::section::{self, Depended, Key, Made, Segment, Spawned, Turns};
+    use aethereal_data::{KindId, Schema, SchemaNodes, to_bytes};
+
+    /// Appends an unsigned LEB128 integer to `out`.
+    fn push_leb(out: &mut Vec<u8>, mut value: usize) {
+        loop {
+            let mut byte = u8::try_from(value & 0x7f).unwrap_or(0);
+            value >>= 7;
+            if value != 0 {
+                byte |= 0x80;
+            }
+            out.push(byte);
+            if value == 0 {
+                break;
+            }
+        }
+    }
+
+    /// Appends one WebAssembly section (`id` + byte length + payload) to `out`.
+    fn push_section(out: &mut Vec<u8>, id: u8, payload: &[u8]) {
+        out.push(id);
+        push_leb(out, payload.len());
+        out.extend_from_slice(payload);
+    }
+
+    /// Builds a minimal valid WebAssembly binary exposing every required guest export and carrying `declared_section`.
+    fn build_synthetic_guest_wasm(declared_section: Option<&[u8]>, omit_export: Option<&str>) -> Vec<u8> {
+        let mut wasm = b"\0asm\x01\0\0\0".to_vec();
+
+        // Type section (id=1): 1 func type `() -> ()`.
+        push_section(&mut wasm, 1, &[1, 0x60, 0, 0]);
+        // Function section (id=3): 1 function of type 0.
+        push_section(&mut wasm, 3, &[1, 0]);
+        // Memory section (id=5): 1 memory with min 1 page.
+        push_section(&mut wasm, 5, &[1, 0x00, 1]);
+
+        // Export section (id=7): memory + every required guest function export.
+        let exports: Vec<&str> =
+            REQUIRED_GUEST_EXPORTS.iter().copied().filter(|&name| Some(name) != omit_export).collect();
+        let mut export_payload = Vec::new();
+        push_leb(&mut export_payload, exports.len());
+        for name in exports {
+            push_leb(&mut export_payload, name.len());
+            export_payload.extend_from_slice(name.as_bytes());
+            let kind_byte = if name == "memory" {
+                0x02 // memory
+            } else {
+                0x00 // func
+            };
+            export_payload.push(kind_byte);
+            export_payload.push(0x00);
+        }
+        push_section(&mut wasm, 7, &export_payload);
+
+        // Code section (id=10): 1 empty function body (`0 locals, end`).
+        push_section(&mut wasm, 10, &[1, 2, 0, 0x0b]);
+
+        // Custom section (id=0): `aethereal.declared`.
+        if let Some(data) = declared_section {
+            let mut custom = Vec::new();
+            let name = section::NAME.as_bytes();
+            push_leb(&mut custom, name.len());
+            custom.extend_from_slice(name);
+            custom.extend_from_slice(data);
+            push_section(&mut wasm, 0, &custom);
+        }
+
+        wasm
+    }
+
+    fn declared_bytes(actor_name: &'static str, deps: &[&'static str]) -> Vec<u8> {
+        let state = SchemaNodes::of(&<() as Schema>::SHAPE);
+        let name = KindName::new(actor_name);
+        let actor_id = KindId::from_description(&name, &state);
+        let depends = deps
+            .iter()
+            .map(|&root| {
+                let root_name = KindName::new(root);
+                let root_id = KindId::from_description(&root_name, &state);
+                Depended { last: Segment { name: root_name, kind: root_id, keyed: Key::Singleton }, above: Vec::new() }
+            })
+            .collect();
+        let made = vec![Made {
+            name,
+            id: actor_id,
+            config: KindId::of::<BloomVersion>(),
+            keyed: Key::Singleton,
+            spawner: Spawned::Anyone,
+            depends,
+            spawns: Vec::new(),
+            handlers: Vec::new(),
+            turns: Turns::InSteps,
+            state,
+        }];
+        to_bytes(&made).expect("encode declared section")
+    }
+
+    #[test]
+    fn static_inspector_extracts_actors_and_classifies_standard_vs_elevated_capabilities() {
+        let section = declared_bytes("bloomery.neon_pong", &["aether.render", "bloomery.stage.bus", "aether.http"]);
+        let wasm = build_synthetic_guest_wasm(Some(&section), None);
+
+        let (actors, caps) = inspect_wasm(&wasm).expect("valid synthetic guest");
+        assert_eq!(actors.len(), 1);
+        assert_eq!(actors[0].name, KindName::new("bloomery.neon_pong"));
+        // Elevated capability is surfaced first.
+        assert_eq!(caps.len(), 3);
+        assert_eq!(caps[0].root_kind, KindName::new("aether.http"));
+        assert_eq!(caps[0].tier, CapabilityTier::Elevated);
+        assert_eq!(caps[1].tier, CapabilityTier::Standard);
+        assert_eq!(caps[2].tier, CapabilityTier::Standard);
+
+        let bundle = BloomBundle::hybrid(sample_manifest(BundleMode::Hybrid), wasm, sample_source());
+        let report = inspect_bloom(&bundle).expect("inspect bundle");
+        assert!(report.has_elevated_capabilities);
+        assert_eq!(report.source_file_count, 2);
+        assert!(report.wasm_bytes > 0);
+    }
+
+    #[test]
+    fn static_inspector_refuses_missing_export_missing_section_and_wrong_entry_actor() {
+        let section = declared_bytes("bloomery.other_actor", &["aether.render"]);
+        let wrong_entry = build_synthetic_guest_wasm(Some(&section), None);
+        let bundle = BloomBundle::play_only(sample_manifest(BundleMode::PlayOnly), wrong_entry);
+        assert_eq!(
+            inspect_bloom(&bundle),
+            Err(InspectError::MissingEntryActor { expected: KindName::new("bloomery.neon_pong") })
+        );
+
+        let missing_export = build_synthetic_guest_wasm(Some(&section), Some("aethereal_begin"));
+        assert_eq!(inspect_wasm(&missing_export), Err(InspectError::MissingExport("aethereal_begin")));
+
+        let no_section = build_synthetic_guest_wasm(None, None);
+        assert_eq!(inspect_wasm(&no_section), Err(InspectError::MissingDeclaredSection));
+    }
+}
+
+#[cfg(feature = "fs")]
+#[allow(clippy::disallowed_methods, reason = "host filesystem round-trip test outside actor turns")]
+mod fs_tests {
+    use super::*;
+    use crate::fs::{
+        BLOOM_TOML_NAME, pack_directory, parse_bloom_toml, read_bloom_file, render_bloom_toml, unpack_to_directory,
+        write_bloom_file,
+    };
+    use alloc::format;
+    use std::env;
+    use std::fs;
+    use std::path::Path;
+    use std::process;
+
+    #[test]
+    fn bloom_toml_and_directory_pack_unpack_round_trip() {
+        let manifest = sample_manifest(BundleMode::Hybrid);
+        let rendered = render_bloom_toml(&manifest);
+        let parsed = parse_bloom_toml(&rendered).expect("parse rendered bloom.toml");
+        assert_eq!(parsed, manifest);
+
+        let root = env::temp_dir().join(format!("bloom-bundle-test-{}", process::id()));
+        let src_dir = root.join("src_proj");
+        let dst_dir = root.join("dst_proj");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(src_dir.join("src")).expect("create src");
+        fs::create_dir_all(src_dir.join("target")).expect("create target");
+        fs::write(src_dir.join(BLOOM_TOML_NAME), &rendered).expect("write bloom.toml");
+        fs::write(src_dir.join("Cargo.toml"), "[package]\nname = \"neon-pong\"\n").expect("write Cargo.toml");
+        fs::write(src_dir.join("src/lib.rs"), "pub fn main_game() {}\n").expect("write lib.rs");
+        fs::write(src_dir.join("target/ignored.o"), b"skip me").expect("write ignored target");
+        fs::write(src_dir.join("old.bloom"), b"skip previous bundle").expect("write ignored bloom");
+
+        let fake_wasm = b"\0asm\x01\0\0\0".to_vec();
+        let bundle = pack_directory(&src_dir, Some(fake_wasm), None).expect("pack directory");
+        let source = bundle.source.as_ref().expect("hybrid carries source");
+        assert!(source.entries.contains_key(&TreePath::parse("Cargo.toml").expect("path")));
+        assert!(source.entries.contains_key(&TreePath::parse("src/lib.rs").expect("path")));
+        assert!(!source.entries.keys().any(|path| path.as_str().contains("target")));
+        assert!(
+            !source
+                .entries
+                .keys()
+                .any(|path| Path::new(path.as_str()).extension().is_some_and(|ext| ext.eq_ignore_ascii_case("bloom")))
+        );
+
+        let out_file = root.join("neon-pong.bloom");
+        let written_bytes = write_bloom_file(&bundle, &out_file).expect("write .bloom");
+        assert!(written_bytes > MAGIC.len());
+        let reread = read_bloom_file(&out_file).expect("read .bloom");
+        assert_eq!(reread, bundle);
+
+        unpack_to_directory(&reread, &dst_dir).expect("materialize .bloom");
+        assert!(dst_dir.join("Cargo.toml").exists());
+        assert!(dst_dir.join("src/lib.rs").exists());
+        assert!(dst_dir.join(BLOOM_TOML_NAME).exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+}

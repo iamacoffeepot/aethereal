@@ -109,6 +109,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "aethereal-bloomery-bundle"
+version = "0.1.0"
+dependencies = [
+ "aethereal-actor",
+ "aethereal-bloomery-tree",
+ "aethereal-data",
+ "miniz_oxide 0.9.1",
+ "toml 1.1.8+spec-1.1.0",
+ "wasmparser 0.254.2",
+]
+
+[[package]]
 name = "aethereal-bloomery-desk"
 version = "0.1.0"
 dependencies = [
