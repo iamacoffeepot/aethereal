@@ -186,6 +186,14 @@ pub enum StageBusCommand {
     CreateBlankStage {
         title: Str,
     },
+    /// Registers (or updates) an imported `.bloom` project stage so it appears in the Projects sidebar, optionally
+    /// activating it in the foreground.
+    RegisterImportedStage {
+        id: Str,
+        title: Str,
+        summary: Str,
+        activate: bool,
+    },
     RenameStage {
         id: Str,
         title: Str,
@@ -469,6 +477,52 @@ impl StageBus {
         self.broadcast_snapshot(turn)
     }
 
+    fn register_imported_stage(
+        &mut self,
+        id: Str,
+        title: Str,
+        summary: Str,
+        activate: bool,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let resolved_title = if title.as_str().trim().is_empty() {
+            id.clone()
+        } else {
+            title
+        };
+        let resolved_summary = if summary.as_str().trim().is_empty() {
+            Str::from_static("Imported .bloom project")
+        } else {
+            summary
+        };
+        if let Some(existing) = self.stage_states.iter_mut().find(|state| state.id == id) {
+            existing.title = resolved_title;
+            existing.summary = resolved_summary;
+            existing.is_blank = false;
+        } else {
+            self.stage_states.push(StageState {
+                id: id.clone(),
+                title: resolved_title,
+                summary: resolved_summary,
+                actions: Vec::new(),
+                paused: false,
+                active: false,
+                tick: 0,
+                is_blank: false,
+            });
+        }
+        if activate {
+            for state in &mut self.stage_states {
+                state.active = state.id == id;
+            }
+            self.active_stage = id.clone();
+            self.lens_pin = LensPinOverride::None;
+            turn.to(&self.frame_bridges).send(&StageFrameUpdate::SetActivePin(Some(id.clone())))?;
+            turn.to(&self.stages).send(&StageControl::SetActiveStage(id))?;
+        }
+        self.broadcast_snapshot(turn)
+    }
+
     fn rename_stage(&mut self, id: &Str, title: &Str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let trimmed = title.as_str().trim();
         if trimmed.is_empty() {
@@ -626,6 +680,9 @@ impl StageBus {
             }
             StageBusCommand::CreateBlankStage { title } => {
                 self.create_blank_stage(&title, turn)?;
+            }
+            StageBusCommand::RegisterImportedStage { id, title, summary, activate } => {
+                self.register_imported_stage(id, title, summary, activate, turn)?;
             }
             StageBusCommand::RenameStage { id, title } => {
                 self.rename_stage(&id, &title, turn)?;

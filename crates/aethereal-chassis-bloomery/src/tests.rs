@@ -295,13 +295,13 @@ impl Bootstrap<Bench> for aethereal_bloomery_acp::AcpSessions {
 /// Test-only native root hosting `VoidBackdrop` and `Desk` directly so tests can inspect their Rust state.
 #[derive(Bound)]
 #[kind(name = "bloomery.test_host_config")]
-struct TestHostConfig {
+pub struct TestHostConfig {
     window: InitialWindow,
 }
 
 #[derive(Bound)]
 #[kind(name = "bloomery.test_host")]
-struct TestHost {
+pub struct TestHost {
     void: ActorRef<VoidBackdrop>,
     desk: ActorRef<Desk>,
     frame: Frame,
@@ -481,6 +481,14 @@ pub fn run(harness: &mut Harness<Bench>, cycles: u32) {
 }
 
 /// The window the program opened.
+/// Pushes one [`Event`] onto the test window feed.
+pub fn push_window_event(harness: &mut Harness<Bench>, event: Event) -> Result<(), Unheard> {
+    let Some(window) = harness.host().kept().windows.first() else {
+        return Err(Unheard::Program(String::from("the window root opened no window")));
+    };
+    window.push(event).map_err(|_| Unheard::Program(String::from("window feed refused event")))
+}
+
 pub fn window_of(harness: &mut Harness<Bench>) -> Result<WindowId, Unheard> {
     let Some(window) = harness.host().kept().windows.first() else {
         return Err(Unheard::Program(String::from("the window root opened no window")));

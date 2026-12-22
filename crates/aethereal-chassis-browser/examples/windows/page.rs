@@ -302,6 +302,7 @@ impl Scene {
             | Event::Composing { .. }
             | Event::Moded(_)
             | Event::FocusGained
+            | Event::FileDropped { .. }
             | Event::CloseRequested
             | Event::Closed => {}
         }

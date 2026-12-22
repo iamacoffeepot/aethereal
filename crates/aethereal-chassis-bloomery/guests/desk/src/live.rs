@@ -14,6 +14,7 @@ use aethereal_bloomery_acp::{
     AcpSessions, AcpStreamEvent, AcpStreamEvents, HibernateSession, ReportedModels, SessionConfig, SetSessionConfig,
     SetThoughtLevel, StreamEvent, SubscribeStream, ThoughtLevel, UnsubscribeStream,
 };
+use aethereal_bloomery_bundle::InspectBloom;
 use aethereal_bloomery_journal::{
     Append, Appended, ArtifactRead, Batch, Blob, Cause, GetHead, HeadIs, Journal, Listen, ReadArtifact, Ref, Seq,
     Stage as StageArtifact, StagePayload, Staged,
@@ -54,6 +55,12 @@ pub enum DeskToolCall {
     Capture,
     /// Snapshot PNG capture for one interactive step-recording frame.
     RecordFrame { session_id: u64, frame_index: u32 },
+    /// Static inspection of a `.bloom` project bundle before execution.
+    InspectBloom,
+    /// Importing a `.bloom` project bundle after user capability approval.
+    ImportBloom,
+    /// Packing and exporting a project as a portable `.bloom` bundle.
+    ExportBloom,
 }
 
 /// Context kept while staging a captured PNG blob into `Journal`.
@@ -200,10 +207,25 @@ pub struct DeskLink {
     capture_phase: CapturePhase,
     tools_revision: u64,
     has_capture_tool: bool,
+    has_bundle_tools: bool,
     pending: Vec<PendingJournalEvent>,
     session: SessionLink,
     settled_turns: u32,
     auth_notice_shown: bool,
+}
+
+impl DeskLink {
+    /// Latest `Tools` revision received from `SubscribeTools`.
+    #[must_use]
+    pub const fn tools_revision(&self) -> u64 {
+        self.tools_revision
+    }
+
+    /// Whether `BundleTools` (`inspect_bloom` / `import_bloom` / `export_bloom`) are offered by `Tools`.
+    #[must_use]
+    pub const fn has_bundle_tools(&self) -> bool {
+        self.has_bundle_tools
+    }
 }
 
 impl Desk {
@@ -234,6 +256,7 @@ impl Desk {
     pub fn on_tools_sheets(&mut self, sheets: &Sheets) {
         self.link.tools_revision = sheets.revision;
         self.link.has_capture_tool = sheets.tools.iter().any(|sheet| sheet.name.as_str() == Capture::NAME);
+        self.link.has_bundle_tools = sheets.tools.iter().any(|sheet| sheet.name.as_str() == InspectBloom::NAME);
     }
 
     /// Requests an asynchronous viewport PNG snapshot for one interactive step-recording frame when `capture_frame` is
@@ -1112,7 +1135,7 @@ impl Desk {
         self.send_stage_command(&StageBusCommand::SetStageRect(next), turn)
     }
 
-    fn put_encoded<T: Plain>(value: &T, turn: &mut Turn<'_, Self>) -> Option<Bytes> {
+    pub fn put_encoded<T: Plain>(value: &T, turn: &mut Turn<'_, Self>) -> Option<Bytes> {
         let encoded = to_bytes(value).ok()?;
         turn.put(encoded).ok()
     }

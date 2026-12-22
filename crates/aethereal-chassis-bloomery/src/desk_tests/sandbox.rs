@@ -28,6 +28,7 @@ use aethereal_files::{
     Storage, Unread, Unremoved, Unwritten, Writing,
 };
 use aethereal_library::{BytesPublished, Defaults, Library, PublishBytes};
+use aethereal_math::Vec2;
 use aethereal_mcp::Mcp;
 use aethereal_process::Processes;
 use aethereal_render::Renderer;
@@ -451,6 +452,174 @@ fn open_build_ui_sandbox_opens_compiled_sabi_build_locked_without_moving_live_he
     let info: SandboxInfo = from_bytes(&data, &mut Budget::new(1 << 16))?;
     assert!(info.locked_blob, "build sandbox must run locked to the build's candidate blob");
     assert_eq!((info.width, info.height), (800, 600));
+
+    Ok(())
+}
+
+#[test]
+#[allow(clippy::too_many_lines, reason = "end-to-end Vulkan GPU modal capture + interaction check")]
+fn sandboxed_desk_fixture_bloom_renders_trust_review_modal_on_gpu() -> Result<(), Unheard> {
+    // Catches `fixture-bloom` failing to render the Capability & Trust Review modal, failing click-to-dismiss,
+    // full-viewport scrim coverage, `Import .bloom...` or `Export .bloom...` modal opening, or real Vulkan GPU PNG
+    // capture of compiled `desk.wasm`.
+    let mut harness = boot_sandbox_bench(true)?;
+    let has_real_gpu = harness.host().kept().has_real_gpu();
+    let sandbox = harness.root::<UiSandbox>();
+
+    let open = harness.ask(
+        sandbox,
+        &OpenUiSandbox {
+            kind: Desk::NAME,
+            width: Some(1280),
+            height: Some(720),
+            scale: Some(1.0),
+            name: Some(PinName::new("fixture-bloom")),
+        },
+    )?;
+    let Answered::Yes(UiSandboxReply::Opened(info)) = harness.answer(open)? else {
+        panic!("opening fixture-bloom sandboxed Desk succeeded");
+    };
+    run(&mut harness, 8);
+
+    let inspect = harness.ask(
+        sandbox,
+        &InspectUiSandbox { sandbox_id: info.sandbox_id, focus_path: None, include_non_interactive: Some(true) },
+    )?;
+    let Answered::Yes(UiSandboxInspectReply::Inspected(snap)) = harness.answer(inspect)? else {
+        panic!("inspecting fixture-bloom Desk succeeded");
+    };
+    assert!(has_text(&snap, "Modular Synth Pad"), "fixture-bloom shows bundle title");
+    assert!(has_text(&snap, "ELEVATED"), "fixture-bloom shows ELEVATED capability badge");
+    assert!(has_text(&snap, "STANDARD"), "fixture-bloom shows STANDARD capability badge");
+    assert!(has_text(&snap, "Open & Run"), "fixture-bloom shows Open & Run confirmation button");
+
+    if has_real_gpu {
+        let cap =
+            harness.ask(sandbox, &CaptureUiSandbox { sandbox_id: info.sandbox_id, crop: None, longest: Some(640) })?;
+        run(&mut harness, 3);
+        let Answered::Yes(UiSandboxCaptureReply::Image { png, text }) = harness.answer(cap)? else {
+            panic!("real-GPU capture of fixture-bloom returned PNG");
+        };
+        let bytes = harness.read(&png).expect("PNG readable").to_vec();
+        let decoded = Pixels::decode(&bytes).expect("valid PNG decoded");
+        assert_eq!(decoded.size(), (640, 360), "caption: {text}");
+    }
+
+    // Dismiss Trust Review via Cancel button, then open Projects Sidebar -> Import .bloom...
+    let cancel_at = snap
+        .nodes
+        .iter()
+        .find(|n| n.name.as_deref() == Some("bloom_trust_cancel_btn"))
+        .expect("bloom_trust_cancel_btn present")
+        .rect
+        .center();
+    let click_cancel = harness.ask(
+        sandbox,
+        &DriveUiSandbox { sandbox_id: info.sandbox_id, action: SandboxAction::ClickAt { at: cancel_at } },
+    )?;
+    let _ = harness.answer(click_cancel)?;
+    run(&mut harness, 4);
+
+    let after_cancel = harness.ask(
+        sandbox,
+        &InspectUiSandbox { sandbox_id: info.sandbox_id, focus_path: None, include_non_interactive: Some(true) },
+    )?;
+    let Answered::Yes(UiSandboxInspectReply::Inspected(mut current_snap)) = harness.answer(after_cancel)? else {
+        panic!("inspecting after cancel succeeded");
+    };
+    assert!(!has_text(&current_snap, "Open & Run"), "Cancel dismissed Trust Review modal");
+
+    if !current_snap.nodes.iter().any(|n| n.name.as_deref() == Some("projects_import_bloom_btn")) {
+        let proj_at = current_snap
+            .nodes
+            .iter()
+            .find(|n| n.name.as_deref() == Some("projects_sidebar_btn"))
+            .expect("projects_sidebar_btn present")
+            .rect
+            .center();
+        let click_proj = harness.ask(
+            sandbox,
+            &DriveUiSandbox { sandbox_id: info.sandbox_id, action: SandboxAction::ClickAt { at: proj_at } },
+        )?;
+        let _ = harness.answer(click_proj)?;
+        run(&mut harness, 4);
+        let re_inspect = harness.ask(
+            sandbox,
+            &InspectUiSandbox { sandbox_id: info.sandbox_id, focus_path: None, include_non_interactive: Some(true) },
+        )?;
+        let Answered::Yes(UiSandboxInspectReply::Inspected(s)) = harness.answer(re_inspect)? else {
+            panic!("inspecting after opening Projects sidebar succeeded");
+        };
+        current_snap = s;
+    }
+
+    let import_at = current_snap
+        .nodes
+        .iter()
+        .find(|n| n.name.as_deref() == Some("projects_import_bloom_btn"))
+        .expect("projects_import_bloom_btn present in Projects sidebar")
+        .rect
+        .center();
+    let click_import = harness.ask(
+        sandbox,
+        &DriveUiSandbox { sandbox_id: info.sandbox_id, action: SandboxAction::ClickAt { at: import_at } },
+    )?;
+    let _ = harness.answer(click_import)?;
+    run(&mut harness, 4);
+
+    let after_import = harness.ask(
+        sandbox,
+        &InspectUiSandbox { sandbox_id: info.sandbox_id, focus_path: None, include_non_interactive: Some(true) },
+    )?;
+    let Answered::Yes(UiSandboxInspectReply::Inspected(snap3)) = harness.answer(after_import)? else {
+        panic!("inspecting Import modal succeeded");
+    };
+    assert!(has_text(&snap3, "Import .bloom Project"), "Import .bloom modal opened");
+    let scrim_rect = snap3
+        .nodes
+        .iter()
+        .find(|n| n.name.as_deref() == Some("bloom_modal_scrim"))
+        .expect("bloom_modal_scrim present")
+        .rect;
+    assert_eq!((scrim_rect.width(), scrim_rect.height()), (1280.0, 720.0), "scrim fills entire viewport");
+
+    // Click outside on the full-viewport scrim to dismiss Import modal, then open Export .bloom...
+    let click_scrim = harness.ask(
+        sandbox,
+        &DriveUiSandbox { sandbox_id: info.sandbox_id, action: SandboxAction::ClickAt { at: Vec2::new(40.0, 680.0) } },
+    )?;
+    let _ = harness.answer(click_scrim)?;
+    run(&mut harness, 4);
+    let after_scrim = harness.ask(
+        sandbox,
+        &InspectUiSandbox { sandbox_id: info.sandbox_id, focus_path: None, include_non_interactive: Some(true) },
+    )?;
+    let Answered::Yes(UiSandboxInspectReply::Inspected(snap4)) = harness.answer(after_scrim)? else {
+        panic!("inspecting after scrim click succeeded");
+    };
+    assert!(!has_text(&snap4, "Import .bloom Project"), "clicking full-viewport scrim dismissed Import modal");
+
+    let export_at = snap4
+        .nodes
+        .iter()
+        .find(|n| n.name.as_deref() == Some("projects_export_bloom_btn"))
+        .expect("projects_export_bloom_btn present in Projects sidebar")
+        .rect
+        .center();
+    let click_export = harness.ask(
+        sandbox,
+        &DriveUiSandbox { sandbox_id: info.sandbox_id, action: SandboxAction::ClickAt { at: export_at } },
+    )?;
+    let _ = harness.answer(click_export)?;
+    run(&mut harness, 4);
+    let after_export = harness.ask(
+        sandbox,
+        &InspectUiSandbox { sandbox_id: info.sandbox_id, focus_path: None, include_non_interactive: Some(true) },
+    )?;
+    let Answered::Yes(UiSandboxInspectReply::Inspected(snap5)) = harness.answer(after_export)? else {
+        panic!("inspecting Export modal succeeded");
+    };
+    assert!(has_text(&snap5, "Export Pong as .bloom"), "Export modal opened for active Pong project");
 
     Ok(())
 }

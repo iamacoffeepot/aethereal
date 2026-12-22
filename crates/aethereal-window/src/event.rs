@@ -10,32 +10,60 @@ use aethereal_data::{Plain, Str};
 #[kind(name = "aether.window.event")]
 pub enum Event {
     /// The pointer moved over the window, to `x`, `y`.
-    PointerMoved { x: f32, y: f32 },
+    PointerMoved {
+        x: f32,
+        y: f32,
+    },
     /// A button of the pointer went down over the window, at `x`, `y`.
-    PointerDown { x: f32, y: f32, button: Button },
+    PointerDown {
+        x: f32,
+        y: f32,
+        button: Button,
+    },
     /// A button of the pointer came up over the window, at `x`, `y`.
-    PointerUp { x: f32, y: f32, button: Button },
+    PointerUp {
+        x: f32,
+        y: f32,
+        button: Button,
+    },
     /// The wheel turned with the pointer over the window at `x`, `y`, by `delta_x` across and `delta_y` down.
     ///
     /// Each delta is in the window's surface pixels, as a position is: how far the host would scroll what is under the
     /// pointer. A positive `delta_y` scrolls down, toward what is below, as a wheel turned toward the person at it
     /// does; a positive `delta_x` scrolls right. A host that counts the wheel in lines or pages takes a line as 40 of
     /// its logical pixels and a page as 800, and converts those to the surface's.
-    Wheel { x: f32, y: f32, delta_x: f32, delta_y: f32 },
+    Wheel {
+        x: f32,
+        y: f32,
+        delta_x: f32,
+        delta_y: f32,
+    },
     /// A key went down while the window had the keyboard: `code` is the key's place on the keyboard, whatever its
     /// layout, as the W3C UI Events name it (`"KeyW"`, `"ArrowLeft"`), and `key` what it means under the layout
     /// (`"w"`, `"Shift"`). `repeat` when it is held down and this is the keyboard's repeat.
-    KeyDown { code: Str, key: Str, repeat: bool },
+    KeyDown {
+        code: Str,
+        key: Str,
+        repeat: bool,
+    },
     /// A key came up, named as when it went down.
-    KeyUp { code: Str, key: Str },
+    KeyUp {
+        code: Str,
+        key: Str,
+    },
     /// Text typed while the window had the keyboard: the characters a key typed under the layout, its modifiers and
     /// any dead key before it, or the string an input method committed. Sent after the `KeyDown` that typed it, and
     /// again for each repeat. Never a control character, never empty (ADR-0051).
-    Text { text: Str },
+    Text {
+        text: Str,
+    },
     /// What the window's input method is composing and has not committed, as it stands: its text, and its caret, a
     /// byte offset into it. An empty text says the composition closed, committed as `Text` or given up. Sent only while
     /// the input method is allowed (ADR-0051), and to where typed text goes, so a text field shows it at its caret.
-    Composing { text: Str, caret: u32 },
+    Composing {
+        text: Str,
+        caret: u32,
+    },
     /// The window's surface is now this size, or its screen this scale; or this is how it stands, sent as the actor
     /// subscribed.
     Resized(Surface),
@@ -48,6 +76,10 @@ pub enum Event {
     FocusLost,
     /// The window was asked to close, by the person at it: its close button closes it, unless the program says the
     /// button only asks (ADR-0027: `Closing`).
+    /// A file was dragged and dropped onto the window from the host OS.
+    FileDropped {
+        path: Str,
+    },
     CloseRequested,
     /// The window has closed: the last its subscribers hear of it, as its actor then ends.
     Closed,
@@ -67,6 +99,7 @@ impl Event {
             | Self::Moded(_)
             | Self::FocusGained
             | Self::FocusLost
+            | Self::FileDropped { .. }
             | Self::CloseRequested
             | Self::Closed => false,
         }

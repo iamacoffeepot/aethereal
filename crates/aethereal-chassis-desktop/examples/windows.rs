@@ -469,6 +469,7 @@ impl Scene {
                 println!("focus=lost window={window}");
                 self.held = 0;
             }
+            Event::FileDropped { path } => println!("file_dropped window={window} path={path}"),
             Event::CloseRequested => println!("close_requested window={window}"),
             Event::Closed => {
                 println!("closed window={window}");

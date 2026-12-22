@@ -9,6 +9,7 @@ use crate::items::{
 };
 use crate::{Desk, DeskNode};
 use aethereal_actor::{Fault, Tick, Turn};
+use aethereal_bloomery_bundle::BundleMode;
 use aethereal_bloomery_desk_ui::canvas::{
     DragAction, InspectAction, ResizeAction, StageCanvasAction, ToolMode, WindowChromeAction,
 };
@@ -1346,5 +1347,58 @@ impl Desk {
             stage.title = title.clone();
         }
         self.send_stage_command(&StageBusCommand::RenameStage { id: stage_id, title }, turn)
+    }
+
+    pub fn open_import_bloom_modal(&mut self) {
+        self.show_import_bloom_modal();
+        self.ui.focus(&DeskNode::BloomImportPathInput.path());
+    }
+
+    pub fn close_bloom_modal(&mut self) {
+        self.dismiss_bloom_modal();
+    }
+
+    pub fn typed_import_bloom_path(&mut self, value: String) {
+        self.update_import_bloom_path(value);
+    }
+
+    pub fn submit_inspect_bloom(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.request_inspect_bloom_from_prompt(turn)
+    }
+
+    pub fn confirm_import_bloom(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.request_confirm_import_bloom(turn)
+    }
+
+    pub fn open_export_active_bloom_modal(&mut self) {
+        self.show_export_active_bloom_modal();
+    }
+
+    pub fn open_export_bloom_modal(&mut self, index: u64) {
+        self.show_export_bloom_modal(index);
+    }
+
+    pub fn select_export_bloom_play_only(&mut self) {
+        self.update_export_bloom_mode(BundleMode::PlayOnly);
+    }
+
+    pub fn select_export_bloom_hybrid(&mut self) {
+        self.update_export_bloom_mode(BundleMode::Hybrid);
+    }
+
+    pub fn select_export_bloom_source_only(&mut self) {
+        self.update_export_bloom_mode(BundleMode::SourceOnly);
+    }
+
+    pub fn typed_export_bloom_dir(&mut self, value: String) {
+        self.update_export_bloom_dir(value);
+    }
+
+    pub fn typed_export_bloom_output(&mut self, value: String) {
+        self.update_export_bloom_output(value);
+    }
+
+    pub fn submit_export_bloom(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.request_export_bloom(turn)
     }
 }

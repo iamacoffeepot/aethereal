@@ -25,6 +25,7 @@ mod inspect;
 mod manifest;
 #[cfg(test)]
 mod tests;
+mod tools;
 
 pub use archive::{BloomBundle, BundleError, DEFAULT_MAX_BLOOM_BYTES, MAGIC, pack_bloom, unpack_bloom};
 pub use inspect::{BloomInspection, CapabilityTier, DeclaredActor, DeclaredCapability};
@@ -34,3 +35,4 @@ pub use manifest::{
     BloomEntry, BloomLayer, BloomManifest, BloomVersion, BundleMode, CURRENT_FORMAT_VERSION, MAX_THUMBNAIL_SVG_BYTES,
     ManifestError, validate_crate_dir, validate_slug,
 };
+pub use tools::{ExportBloom, ExportBloomOutcome, ImportBloom, ImportBloomOutcome, InspectBloom};

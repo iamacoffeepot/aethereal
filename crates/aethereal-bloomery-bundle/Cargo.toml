@@ -10,6 +10,7 @@ description = "Portable single-project .bloom bundle format, static WASM capabil
 aethereal-actor = { path = "../aethereal-actor", optional = true }
 aethereal-bloomery-tree = { path = "../aethereal-bloomery-tree", features = ["archive"] }
 aethereal-data = { path = "../aethereal-data" }
+aethereal-tools = { path = "../aethereal-tools", default-features = false }
 miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
 toml = { version = "1", default-features = false, features = ["std", "parse", "serde"], optional = true }
 wasmparser = { version = "=0.254.2", default-features = false, features = ["validate", "features"], optional = true }

@@ -178,7 +178,7 @@ pub fn format_inspection(report: &BloomInspection) -> String {
     let _ = writeln!(out, "  WASM payload: {} bytes", report.wasm_bytes);
     let _ = writeln!(out, "  Source tree:  {} files ({} bytes)", report.source_file_count, report.source_bytes);
     if !report.declared_actors.is_empty() {
-        out.push_str("  Declared actors:");
+        out.push_str("  Declared actors:\n");
         for actor in &report.declared_actors {
             let _ = writeln!(
                 out,
@@ -188,7 +188,7 @@ pub fn format_inspection(report: &BloomInspection) -> String {
         }
     }
     if !report.capabilities.is_empty() {
-        out.push_str("  Capabilities (verified from aethereal.declared):");
+        out.push_str("  Capabilities (verified from aethereal.declared):\n");
         for cap in &report.capabilities {
             let tag = match cap.tier {
                 CapabilityTier::Elevated => "ELEVATED",

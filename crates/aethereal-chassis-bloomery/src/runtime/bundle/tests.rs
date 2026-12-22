@@ -5,29 +5,37 @@
 
 use super::cli::{CliAction, dispatch};
 use super::{BundleTools, ExportBloom, ExportBloomOutcome, ImportBloom, ImportBloomOutcome, InspectBloom};
-use crate::StageBus;
 use crate::runtime::tests::booting::MemoryCode;
-use crate::tests::{Bench, run};
+use crate::tests::{Bench, TestHost, desk_of, push_window_event, run, window_of};
+use crate::{Desk, StageBus};
+use aethereal_acp::Acp;
 use aethereal_actor::{ActorRef, Answered, Prepare, Render, Services, Tick};
+use aethereal_bloomery_acp::AcpSessions;
 use aethereal_bloomery_bundle::fs::{BLOOM_TOML_NAME, render_bloom_toml};
 use aethereal_bloomery_bundle::{
     BloomBundle, BloomEntry, BloomInspection, BloomLayer, BloomManifest, BloomVersion, BundleMode,
     CURRENT_FORMAT_VERSION, inspect_bloom,
 };
+use aethereal_bloomery_desk::DeskNode;
 use aethereal_bloomery_journal::memory::Memory;
 use aethereal_bloomery_journal::{Journal, Vault};
+use aethereal_bloomery_program::Driver;
+use aethereal_bloomery_reactor::Reactors;
+use aethereal_bloomery_stage::StageBusCommand;
 use aethereal_bloomery_tree::TreePath;
 use aethereal_bloomery_tree::archive::{ArchiveEntry, TreeArchive};
 use aethereal_chassis_headless::guest::Runtime;
 use aethereal_data::{Budget, KindName, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_files::{Files, Storage};
 use aethereal_library::Library;
+use aethereal_mcp::Mcp;
+use aethereal_process::Processes;
 use aethereal_render::Renderer;
 use aethereal_substrate::harness::{Harness, Steps, Unheard};
 use aethereal_substrate::{EngineSettings, Host, Inline, InlineBlocking};
 use aethereal_tools::{CallTool, Called, Caller, ListTools, Toolbox, Tools};
 use aethereal_ui::CorkBoard;
-use aethereal_window::Windows;
+use aethereal_window::{Button, Event as WindowEvent, Hearer, Over, Pointed, PointerEvent, Windows};
 use std::env;
 use std::fs;
 use std::path::PathBuf;
@@ -273,5 +281,187 @@ fn bundle_tools_export_inspect_and_import_pins_real_pong_and_creates_project_bra
         "CorkBoard pinned imported Pong screen: {screens:?}"
     );
 
+    Ok(())
+}
+
+#[cfg(feature = "bundled")]
+#[test]
+fn export_bloom_synthesizes_play_only_bundle_for_builtin_screen_without_project_dir() -> Result<(), Unheard> {
+    let temp = TempDir::new("play-only-builtin");
+    let bundle_path = temp.0.join("pong-play-only.bloom");
+
+    let vault: Arc<dyn Vault> = Arc::new(Memory::default());
+    let settings = EngineSettings { read_limit: 1 << 24, mail_bytes: 0, blob_bytes: 1 << 28, ..Default::default() };
+    let built = Bench::program()
+        .with_cycle::<(Tick, Prepare, Render)>()
+        .with_guests(Arc::new(Runtime::default()))
+        .with_engine(settings)
+        .root::<Windows>()
+        .root::<Renderer>()
+        .root::<Files>()
+        .root::<Library>()
+        .root::<Tools>()
+        .root::<Journal>()
+        .root::<StageBus>()
+        .root::<CorkBoard>()
+        .root::<Toolbox<(BundleTools,), Tools>>()
+        .draws::<(CorkBoard,)>()
+        .build()
+        .map_err(|error| Unheard::Program(error.to_string()))?;
+    let mut harness = Harness::over(built)?;
+    let services =
+        Services::none().with::<dyn Storage>(Arc::new(MemoryCode::default())).with::<dyn Vault>(Arc::clone(&vault));
+    Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))));
+    Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
+    run(&mut harness, 16);
+
+    let tools = harness.root::<Tools>();
+    let listed = harness.ask(tools, &ListTools)?;
+    let Answered::Yes(sheets) = harness.answer(listed)? else {
+        panic!("ListTools did not answer");
+    };
+
+    let exported: ExportBloomOutcome = call_tool(
+        &mut harness,
+        tools,
+        sheets.revision,
+        "export_bloom",
+        &ExportBloom {
+            project_dir: Str::empty(),
+            output_path: Str::copy_str(&bundle_path.to_string_lossy()),
+            wasm_path: None,
+            builtin_screen: Some(text!("pong")),
+            mode: Some(text!("play-only")),
+        },
+    )?;
+    assert_eq!(exported.mode, BundleMode::PlayOnly);
+    assert!(exported.wasm_bytes > 0);
+    assert_eq!(exported.source_file_count, 0);
+
+    let report: BloomInspection =
+        call_tool(&mut harness, tools, sheets.revision, "inspect_bloom", &InspectBloom { path: exported.path })?;
+    assert_eq!(report.manifest.id.as_str(), "pong");
+    assert_eq!(report.manifest.mode, BundleMode::PlayOnly);
+    assert!(!report.has_elevated_capabilities);
+
+    Ok(())
+}
+
+#[cfg(feature = "bundled")]
+#[test]
+#[allow(clippy::too_many_lines, reason = "full live Desk + Windows FileDropped + BundleTools + CorkBoard E2E test")]
+fn desk_file_drop_opens_trust_review_and_confirm_imports_real_pong() -> Result<(), Unheard> {
+    let temp = TempDir::new("desk-file-drop");
+    let src_dir = temp.0.join("pong-src");
+    fs::create_dir_all(src_dir.join("src")).expect("create src");
+    let manifest = pong_manifest("pong-dropped", BundleMode::Hybrid);
+    fs::write(src_dir.join(BLOOM_TOML_NAME), render_bloom_toml(&manifest)).expect("write bloom.toml");
+    fs::write(src_dir.join("Cargo.toml"), "[package]\nname = \"pong-dropped\"\n").expect("write Cargo.toml");
+    fs::write(src_dir.join("src/lib.rs"), "pub fn tick() {}\n").expect("write lib.rs");
+    let bundle_path = temp.0.join("pong-dropped.bloom");
+
+    let vault: Arc<dyn Vault> = Arc::new(Memory::default());
+    let settings = EngineSettings { read_limit: 1 << 24, mail_bytes: 0, blob_bytes: 1 << 28, ..Default::default() };
+    let built = Bench::program()
+        .with_cycle::<(Tick, Prepare, Render)>()
+        .with_guests(Arc::new(Runtime::default()))
+        .with_engine(settings)
+        .root::<Windows>()
+        .root::<Renderer>()
+        .root::<Files>()
+        .root::<Library>()
+        .root::<Tools>()
+        .root::<Journal>()
+        .root::<Driver>()
+        .root::<Reactors>()
+        .root::<Processes>()
+        .root::<Acp>()
+        .root::<Mcp>()
+        .root::<AcpSessions>()
+        .root::<StageBus>()
+        .root::<CorkBoard>()
+        .root::<Toolbox<(BundleTools,), Tools>>()
+        .root::<TestHost>()
+        .draws::<(TestHost,)>()
+        .build()
+        .map_err(|error| Unheard::Program(error.to_string()))?;
+    let mut harness = Harness::over(built)?;
+    let services =
+        Services::none().with::<dyn Storage>(Arc::new(MemoryCode::default())).with::<dyn Vault>(Arc::clone(&vault));
+    Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))));
+    Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
+    run(&mut harness, 16);
+
+    let tools = harness.root::<Tools>();
+    let listed = harness.ask(tools, &ListTools)?;
+    let Answered::Yes(sheets) = harness.answer(listed)? else {
+        panic!("ListTools did not answer");
+    };
+    let _: ExportBloomOutcome = call_tool(
+        &mut harness,
+        tools,
+        sheets.revision,
+        "export_bloom",
+        &ExportBloom {
+            project_dir: Str::copy_str(&src_dir.to_string_lossy()),
+            output_path: Str::copy_str(&bundle_path.to_string_lossy()),
+            wasm_path: None,
+            builtin_screen: Some(text!("pong")),
+            mode: None,
+        },
+    )?;
+
+    // Push a real OS FileDropped event into the live Desk window.
+    let dropped_str = Str::copy_str(&bundle_path.to_string_lossy());
+    let desk: ActorRef<Desk> = desk_of(&mut harness)?;
+    push_window_event(&mut harness, WindowEvent::FileDropped { path: dropped_str })?;
+    run(&mut harness, 16);
+
+    let state = harness.state(desk)?;
+    assert!(state.bloom_modal_is_trust_review(), "dropping a .bloom file opens Trust Review modal");
+    assert_eq!(state.bloom_trust_title(), "Shared Pong");
+    assert!(!state.bloom_trust_has_elevated());
+
+    // Click the live `Open & Run` button in Desk via real Pointed events to approve and run the dropped bundle.
+    let btn_path = DeskNode::BloomTrustConfirmBtn.path();
+    let btn_rect = state.ui.laid(&btn_path).expect("bloom_trust_confirm_btn laid out in Desk").rect;
+    let entry = state.ui.hit_entry(&btn_path).expect("bloom_trust_confirm_btn hit entry");
+    let window = window_of(&mut harness)?;
+    let center = btn_rect.center();
+    let (cx, cy) = (center.x, center.y);
+    harness.tell(desk, &Pointed { window, entry, event: PointerEvent::PointerMoved { x: cx, y: cy } })?;
+    harness.tell(
+        desk,
+        &Pointed { window, entry, event: PointerEvent::PointerDown { x: cx, y: cy, button: Button::Main } },
+    )?;
+    harness.tell(
+        desk,
+        &Pointed {
+            window,
+            entry,
+            event: PointerEvent::PointerUp {
+                x: cx,
+                y: cy,
+                button: Button::Main,
+                over: Over::Entry { actor: desk.protocol::<Hearer>(), entry, x: cx, y: cy },
+            },
+        },
+    )?;
+    run(&mut harness, 24);
+
+    let after_confirm = harness.state(desk)?;
+    assert!(
+        !after_confirm.bloom_modal_open(),
+        "confirming Open & Run closes Trust Review modal (error={:?}, btn={btn_rect:?})",
+        after_confirm.bloom_trust_error()
+    );
+
+    let board = harness.root::<CorkBoard>();
+    let screens = harness.state(board)?.screens();
+    assert!(
+        screens.iter().any(|screen| screen.name.key().as_str() == "pong-dropped"),
+        "confirming Trust Review pinned dropped Pong bundle on CorkBoard: {screens:?}"
+    );
+    let _ = StageBusCommand::SelectStage(text!("pong-dropped"));
     Ok(())
 }

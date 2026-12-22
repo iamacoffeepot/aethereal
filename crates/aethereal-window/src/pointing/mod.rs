@@ -206,6 +206,7 @@ impl Cascade {
             | Event::Resized(_)
             | Event::Moded(_)
             | Event::FocusGained
+            | Event::FileDropped { .. }
             | Event::CloseRequested
             | Event::Closed => return None,
             Event::FocusLost => {
@@ -280,6 +281,7 @@ impl Cascade {
                 | Event::Moded(_)
                 | Event::FocusGained
                 | Event::FocusLost
+                | Event::FileDropped { .. }
                 | Event::CloseRequested
                 | Event::Closed => {}
             }

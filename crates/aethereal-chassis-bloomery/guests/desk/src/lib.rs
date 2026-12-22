@@ -9,6 +9,7 @@
 
 mod agent_config;
 mod agents;
+mod bloom;
 mod composer;
 mod desk_state;
 mod drawer;
@@ -26,6 +27,7 @@ mod xray;
 pub use aethereal_bloomery_desk_ui::{DiffLineKind, marks, styles, syntax, tool_group};
 use aethereal_bloomery_desk_ui::{canvas, review, state, thread};
 pub use aethereal_bloomery_views::{DeskId, DeskRequested, PickPin, Stroke, format_attachment_badge};
+pub use bloom::{BloomActorItem, BloomCapabilityItem, BloomModalState};
 pub use canvas::{DockAnchor, ToolMode};
 pub use desk_state::{
     ActiveAgent, AgentConnectionNotice, DraftAgentTab, HistoryFilter, LastUsedAgentConfig, OpenAgentStage,
@@ -104,6 +106,7 @@ struct DrawerViewCache {
     agent_capabilities: Vec<(ActiveAgent, SessionCapabilities)>,
     agent_queued_messages: Vec<(ActiveAgent, Vec<QueuedMessage>)>,
     project_rename: ProjectRenameState,
+    bloom_modal: BloomModalState,
     boot_stage_synced: bool,
 }
 
@@ -782,6 +785,15 @@ impl Desk {
             DeskToolCall::RecordFrame { session_id, frame_index } => {
                 Self::on_record_frame_called(session_id, frame_index, answered, turn)
             }
+            DeskToolCall::InspectBloom => {
+                self.on_bloom_inspected(answered, turn);
+                Ok(())
+            }
+            DeskToolCall::ImportBloom => self.on_bloom_imported(answered, turn),
+            DeskToolCall::ExportBloom => {
+                self.on_bloom_exported(answered, turn);
+                Ok(())
+            }
         }
     }
 
@@ -831,6 +843,7 @@ impl Desk {
             }
             WindowEvent::FocusGained => self.window_focused = true,
             WindowEvent::FocusLost => self.window_focused = false,
+            WindowEvent::FileDropped { path: dropped_path } => self.on_file_dropped(&dropped_path, turn)?,
             _ => {}
         }
         Ok(())

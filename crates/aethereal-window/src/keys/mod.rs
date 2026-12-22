@@ -158,6 +158,7 @@ impl KeyCascade {
             | Event::Resized(_)
             | Event::Moded(_)
             | Event::FocusGained
+            | Event::FileDropped { .. }
             | Event::CloseRequested
             | Event::Closed => return Vec::new(),
         };

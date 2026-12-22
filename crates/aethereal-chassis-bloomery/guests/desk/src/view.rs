@@ -18,7 +18,13 @@ use super::styles::{
     agent_stage_scroll, agent_stage_shell, agent_tab_inline_btn, agent_tab_select_btn, agent_tab_shell,
     agent_tab_title, agent_tabs_row, agent_timeline_body, agent_timeline_card, agent_timeline_kind,
     archived_project_row, archived_project_title, archived_restore_btn, archived_restore_text, aside_slot,
-    attach_badge, attach_text, blank_stage_canvas, blank_stage_hint_pill, blank_stage_hint_text, bubble_meta,
+    attach_badge, attach_text, blank_stage_canvas, blank_stage_hint_pill, blank_stage_hint_text, bloom_audit_list,
+    bloom_audit_row, bloom_audit_scroll, bloom_cap_badge, bloom_cap_badge_text, bloom_footer_row,
+    bloom_modal_body_text, bloom_modal_card, bloom_modal_center, bloom_modal_header_row, bloom_modal_scrim,
+    bloom_modal_subtitle, bloom_modal_title, bloom_mode_badge, bloom_mode_badge_text, bloom_mode_chip,
+    bloom_mode_chip_text, bloom_mode_picker_row, bloom_path_input, bloom_primary_btn, bloom_primary_btn_text,
+    bloom_row_primary, bloom_row_secondary, bloom_secondary_btn, bloom_secondary_btn_text, bloom_section_label,
+    bloom_status_text, bloom_summary_box, bloom_summary_text, bloom_trust_banner, bloom_trust_banner_text, bubble_meta,
     card_halo, card_rim, chat_row, chat_scroll, chat_zone, chip_glyph_slot, chrome, compact_glyph_slot, composer_bar,
     composer_card, composer_config_cluster, composer_dock, composer_dock_inner, composer_markup_row,
     composer_rec_dot_btn, composer_step_btn, composer_transport_row, composer_utility_bar, drawer_sep, drawer_tab_btn,
@@ -42,36 +48,37 @@ use super::styles::{
     project_chevron_btn, project_group, project_meta_text, project_row_content, project_row_inner, project_row_shell,
     project_select_btn, project_subtab_btn, project_subtab_guide, project_subtab_text, project_subtabs_col,
     project_subtabs_wrap, project_title_text, projects_archived_footer, projects_archived_label,
-    projects_archived_list, projects_archived_toggle, projects_new_btn, projects_new_text, projects_sidebar_body,
-    projects_sidebar_header, projects_sidebar_list, projects_sidebar_scroll, projects_sidebar_shell, prompt_input,
-    provider_chip_btn, provider_chip_text, queue_action_btn, queue_action_text, queue_badge_text, queue_card_files,
-    queue_card_title, queue_card_top_row, queue_drawer_tab_badge, queue_drawer_tab_badge_text, queue_empty_text,
-    queue_filter_bar, queue_filter_btn, queue_filter_meta, queue_filter_text, queue_inline_x_btn, queue_list,
-    queue_pane_scroll, queue_row_meta, queue_row_stack, queue_row_trigger, queue_section_label, queue_section_toggle,
-    queue_section_toggle_row, queue_section_toggle_text, queued_message_body, queued_message_index,
-    queued_message_remove_btn, queued_message_row, queued_messages_caption, queued_messages_thread, queued_send_btn,
-    rail_chrome_cluster, rail_or_void_body, rail_or_void_shell, rail_resize_handle, remove_x_text, review_badge,
-    review_badge_text, review_diff_card, review_diff_gutter, review_diff_header, review_diff_line, review_diff_pin_btn,
-    review_diff_pin_spacer, review_diff_pin_text, review_diff_text, review_discard_btn, review_discard_text,
-    review_file_header_btn, review_file_header_text, review_header, review_header_stack, review_header_title_row,
-    review_md_card, review_merge_btn, review_merge_text, review_sabi_bar, review_sabi_bounds, review_sabi_cadence_text,
-    review_sabi_card, review_sabi_card_header, review_sabi_cert, review_sabi_fn_name, review_sabi_list,
-    review_sabi_note, review_sabi_override_btn, review_sabi_override_callout, review_sabi_override_text,
-    review_sabi_pill, review_sabi_pill_text, review_sabi_row, review_sabi_row_top, review_sabi_toggle_btn,
-    review_sabi_toggle_text, review_scroll_body, review_section_label, review_title, review_verdict_btn,
-    review_verdict_row, review_verdict_text, right_panel_header, right_panel_tab_body, spacer, stage_lens_strip,
-    stage_lens_strip_row, stage_picker_row, stage_tag, stage_tag_text, stage_well_overlay, stamp_layer, stamp_slot,
-    status_dot, stop_square_icon, studio_titlebar_row, studio_titlebar_shell, submit_style, swatch_btn,
-    thinking_blossom, thinking_bubble, thinking_dot, thinking_dots, thinking_row, thinking_text, time_label,
-    time_label_hit, tiny_glyph_slot, tip_box, tip_detail, tip_text, titlebar_brand_btn, titlebar_drag_slot,
-    titlebar_left_cluster, titlebar_sep, titlebar_status_pill, titlebar_status_text, titlebar_win_cluster,
-    tool_chevron, tool_dot, tool_group, tool_header, tool_header_row, tool_header_text, tool_list, tool_name, tool_row,
-    tool_row_slot, tool_style, tool_tip, tool_word, topbar_panel_toggle_btn, topbar_panel_toggle_text,
-    transport_icon_btn, transport_text, void_hero_blossom, well_body, whole, win_corner_cap, win_ctrl_btn,
-    win_edge_horiz, win_edge_vert, win_perimeter_cap_row, win_perimeter_mid_row, workspace_body, workspace_frame,
-    xray_headline, xray_mono,
+    projects_archived_list, projects_archived_toggle, projects_new_btn, projects_new_text,
+    projects_sidebar_actions_header, projects_sidebar_body, projects_sidebar_list, projects_sidebar_scroll,
+    projects_sidebar_shell, prompt_input, provider_chip_btn, provider_chip_text, queue_action_btn, queue_action_text,
+    queue_badge_text, queue_card_files, queue_card_title, queue_card_top_row, queue_drawer_tab_badge,
+    queue_drawer_tab_badge_text, queue_empty_text, queue_filter_bar, queue_filter_btn, queue_filter_meta,
+    queue_filter_text, queue_inline_x_btn, queue_list, queue_pane_scroll, queue_row_meta, queue_row_stack,
+    queue_row_trigger, queue_section_label, queue_section_toggle, queue_section_toggle_row, queue_section_toggle_text,
+    queued_message_body, queued_message_index, queued_message_remove_btn, queued_message_row, queued_messages_caption,
+    queued_messages_thread, queued_send_btn, rail_chrome_cluster, rail_or_void_body, rail_or_void_shell,
+    rail_resize_handle, remove_x_text, review_badge, review_badge_text, review_diff_card, review_diff_gutter,
+    review_diff_header, review_diff_line, review_diff_pin_btn, review_diff_pin_spacer, review_diff_pin_text,
+    review_diff_text, review_discard_btn, review_discard_text, review_file_header_btn, review_file_header_text,
+    review_header, review_header_stack, review_header_title_row, review_md_card, review_merge_btn, review_merge_text,
+    review_sabi_bar, review_sabi_bounds, review_sabi_cadence_text, review_sabi_card, review_sabi_card_header,
+    review_sabi_cert, review_sabi_fn_name, review_sabi_list, review_sabi_note, review_sabi_override_btn,
+    review_sabi_override_callout, review_sabi_override_text, review_sabi_pill, review_sabi_pill_text, review_sabi_row,
+    review_sabi_row_top, review_sabi_toggle_btn, review_sabi_toggle_text, review_scroll_body, review_section_label,
+    review_title, review_verdict_btn, review_verdict_row, review_verdict_text, right_panel_header,
+    right_panel_tab_body, spacer, stage_lens_strip, stage_lens_strip_row, stage_picker_row, stage_tag, stage_tag_text,
+    stage_well_overlay, stamp_layer, stamp_slot, status_dot, stop_square_icon, studio_titlebar_row,
+    studio_titlebar_shell, submit_style, swatch_btn, thinking_blossom, thinking_bubble, thinking_dot, thinking_dots,
+    thinking_row, thinking_text, time_label, time_label_hit, tiny_glyph_slot, tip_box, tip_detail, tip_text,
+    titlebar_brand_btn, titlebar_drag_slot, titlebar_left_cluster, titlebar_sep, titlebar_status_pill,
+    titlebar_status_text, titlebar_win_cluster, tool_chevron, tool_dot, tool_group, tool_header, tool_header_row,
+    tool_header_text, tool_list, tool_name, tool_row, tool_row_slot, tool_style, tool_tip, tool_word,
+    topbar_panel_toggle_btn, topbar_panel_toggle_text, transport_icon_btn, transport_text, void_hero_blossom,
+    well_body, whole, win_corner_cap, win_ctrl_btn, win_edge_horiz, win_edge_vert, win_perimeter_cap_row,
+    win_perimeter_mid_row, workspace_body, workspace_frame, xray_headline, xray_mono,
 };
 use super::{__DeskEventArgs, Desk, Visibility};
+use aethereal_bloomery_bundle::BundleMode;
 use aethereal_lattice::icons::Icon;
 use aethereal_lattice::styles::{gap, pad};
 use aethereal_render::text::{Colour, Font};
@@ -2237,7 +2244,7 @@ aethereal_ui::view! { Desk, ui,
                 show: self.projects_sidebar_open(),
                 style: projects_sidebar_shell(self.theme, self.projects_sidebar_width_pixels()),
                 Column { style: projects_sidebar_body,
-                    Row { style: projects_sidebar_header,
+                    Column { style: projects_sidebar_actions_header,
                         Tooltip { side: Side::Below, delay: self.tip_delay(),
                             Button {
                                 name: projects_new_btn,
@@ -2247,6 +2254,28 @@ aethereal_ui::view! { Desk, ui,
                             }
                             Column { style: tip_box(self.theme),
                                 Text { style: tip_text(self.theme), "Create a new blank project stage" }
+                            }
+                        }
+                        Tooltip { side: Side::Below, delay: self.tip_delay(),
+                            Button {
+                                name: projects_import_bloom_btn,
+                                style: projects_new_btn(self.projects_sidebar_width_pixels()) { hover_background: self.projects_new_hover_bg(), press_background: self.projects_new_press_bg() },
+                                click => self.open_import_bloom_modal(),
+                                Text { style: projects_new_text(self.theme), "Import .bloom..." }
+                            }
+                            Column { style: tip_box(self.theme),
+                                Text { style: tip_text(self.theme), "Inspect and open a portable .bloom bundle (or drop onto window)" }
+                            }
+                        }
+                        Tooltip { side: Side::Below, delay: self.tip_delay(),
+                            Button {
+                                name: projects_export_bloom_btn,
+                                style: projects_new_btn(self.projects_sidebar_width_pixels()) { hover_background: self.projects_new_hover_bg(), press_background: self.projects_new_press_bg() },
+                                click => self.open_export_active_bloom_modal(),
+                                Text { style: projects_new_text(self.theme), "Export .bloom..." }
+                            }
+                            Column { style: tip_box(self.theme),
+                                Text { style: tip_text(self.theme), "Package the active project as a portable .bloom bundle" }
                             }
                         }
                     }
@@ -2356,6 +2385,11 @@ aethereal_ui::view! { Desk, ui,
                                             style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                                             click => self.project_ctx_open_queue(project.index),
                                             Text { style: agent_dropdown_label(self.theme, false), "Open Queue" }
+                                        }
+                                        Button {
+                                            style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                                            click => self.open_export_bloom_modal(project.index),
+                                            Text { style: agent_dropdown_label(self.theme, false), "Export .bloom..." }
                                         }
                                         Button {
                                             show: project.can_archive,
@@ -2523,6 +2557,217 @@ aethereal_ui::view! { Desk, ui,
             }
         }
             }
+        }
+        Button {
+            name: bloom_modal_scrim,
+            show: self.bloom_modal_open(),
+            style: bloom_modal_scrim(self.theme),
+            click => self.close_bloom_modal(),
+        }
+        Column {
+            name: bloom_modal_overlay,
+            show: self.bloom_modal_open(),
+            style: bloom_modal_center,
+                Column {
+                    name: bloom_import_card,
+                    show: self.bloom_modal_is_import_prompt(),
+                    style: bloom_modal_card(self.theme),
+                    Row { style: bloom_modal_header_row,
+                        Text { style: bloom_modal_title(self.theme), "Import .bloom Project" }
+                        Column { style: spacer }
+                        Button {
+                            style: queue_inline_x_btn { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                            click => self.close_bloom_modal(),
+                            Text { style: remove_x_text(self.theme), "×" }
+                        }
+                    }
+                    Text { style: bloom_modal_body_text(self.theme), "Enter the path to a .bloom file — or drag and drop any .bloom file directly onto this window. Bloomery statically audits every declared capability before running any WebAssembly." }
+                    Text { style: bloom_section_label(self.theme), "BUNDLE PATH" }
+                    TextInput {
+                        name: bloom_import_path_input,
+                        style: bloom_path_input(self.theme),
+                        text: self.bloom_import_path_draft(),
+                        most_lines: 1,
+                        enter: Enter::Submits,
+                        change => self.typed_import_bloom_path(),
+                        submit => self.submit_inspect_bloom(),
+                        blur: Raises::Nothing,
+                    }
+                    Text {
+                        show: self.bloom_import_has_status(),
+                        style: bloom_status_text(self.theme, self.bloom_import_is_error()),
+                        "{self.bloom_import_status()}"
+                    }
+                    Row { style: bloom_footer_row,
+                        Button {
+                            name: bloom_import_cancel_btn,
+                            style: bloom_secondary_btn { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                            click => self.close_bloom_modal(),
+                            Text { style: bloom_secondary_btn_text(self.theme), "Cancel" }
+                        }
+                        Button {
+                            name: bloom_import_inspect_btn,
+                            style: bloom_primary_btn(self.theme, self.bloom_import_can_submit()),
+                            click => self.submit_inspect_bloom(),
+                            Text { style: bloom_primary_btn_text(self.theme, self.bloom_import_can_submit()), "{self.bloom_import_submit_label()}" }
+                        }
+                    }
+                }
+                Column {
+                    name: bloom_trust_card,
+                    show: self.bloom_modal_is_trust_review(),
+                    style: bloom_modal_card(self.theme),
+                    Row { style: bloom_modal_header_row,
+                        Text { style: bloom_modal_title(self.theme), "{self.bloom_trust_title()}" }
+                        Row { style: bloom_mode_badge(self.theme),
+                            Text { style: bloom_mode_badge_text(self.theme), "{self.bloom_trust_mode_label()}" }
+                        }
+                        Column { style: spacer }
+                        Button {
+                            style: queue_inline_x_btn { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                            click => self.close_bloom_modal(),
+                            Text { style: remove_x_text(self.theme), "×" }
+                        }
+                    }
+                    Text { style: bloom_modal_subtitle(self.theme), "{self.bloom_trust_subtitle()}" }
+                    Text {
+                        show: self.bloom_trust_has_description(),
+                        style: bloom_modal_body_text(self.theme),
+                        "{self.bloom_trust_description()}"
+                    }
+                    Column { style: bloom_summary_box(self.theme),
+                        Text { style: bloom_summary_text(self.theme), "{self.bloom_trust_payload_summary()}" }
+                        Text { style: bloom_summary_text(self.theme), "{self.bloom_trust_entry_summary()}" }
+                    }
+                    Row { style: bloom_trust_banner(self.theme, self.bloom_trust_has_elevated()),
+                        Text { style: bloom_trust_banner_text(self.theme, self.bloom_trust_has_elevated()), "{self.bloom_trust_banner_copy()}" }
+                    }
+                    Scroll { ..,
+                        style: bloom_audit_scroll(self.theme),
+                        Column { style: bloom_audit_list,
+                            Text { show: self.bloom_trust_has_capabilities(), style: bloom_section_label(self.theme), "DECLARED HOST CAPABILITIES" }
+                            Column {
+                                show: self.bloom_trust_has_capabilities(),
+                                style: bloom_audit_list,
+                                items: self.bloom_trust_capabilities() as cap key cap.index,
+                                Row { style: bloom_audit_row(self.theme),
+                                    Row { style: bloom_cap_badge(self.theme, cap.elevated),
+                                        Text { style: bloom_cap_badge_text(self.theme, cap.elevated), text: cap.badge }
+                                    }
+                                    Text { style: bloom_row_primary(self.theme), text: cap.root_kind }
+                                    Column { style: spacer }
+                                    Text { style: bloom_row_secondary(self.theme), text: cap.label }
+                                }
+                            }
+                            Text { show: self.bloom_trust_has_actors(), style: bloom_section_label(self.theme), "DECLARED ACTORS" }
+                            Column {
+                                show: self.bloom_trust_has_actors(),
+                                style: bloom_audit_list,
+                                items: self.bloom_trust_actors() as actor key actor.index,
+                                Row { style: bloom_audit_row(self.theme),
+                                    Text { style: bloom_row_primary(self.theme), text: actor.name }
+                                    Column { style: spacer }
+                                    Text { style: bloom_row_secondary(self.theme), text: actor.meta }
+                                }
+                            }
+                        }
+                    }
+                    Text {
+                        show: self.bloom_trust_has_error(),
+                        style: bloom_status_text(self.theme, true),
+                        "{self.bloom_trust_error()}"
+                    }
+                    Row { style: bloom_footer_row,
+                        Button {
+                            name: bloom_trust_cancel_btn,
+                            style: bloom_secondary_btn { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                            click => self.close_bloom_modal(),
+                            Text { style: bloom_secondary_btn_text(self.theme), "Cancel" }
+                        }
+                        Button {
+                            name: bloom_trust_confirm_btn,
+                            style: bloom_primary_btn(self.theme, self.bloom_trust_can_confirm()),
+                            click => self.confirm_import_bloom(),
+                            Text { style: bloom_primary_btn_text(self.theme, self.bloom_trust_can_confirm()), "{self.bloom_trust_confirm_label()}" }
+                        }
+                    }
+                }
+                Column {
+                    name: bloom_export_card,
+                    show: self.bloom_modal_is_export_prompt(),
+                    style: bloom_modal_card(self.theme),
+                    Row { style: bloom_modal_header_row,
+                        Text { style: bloom_modal_title(self.theme), "{self.bloom_export_title()}" }
+                        Column { style: spacer }
+                        Button {
+                            style: queue_inline_x_btn { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                            click => self.close_bloom_modal(),
+                            Text { style: remove_x_text(self.theme), "×" }
+                        }
+                    }
+                    Text { style: bloom_modal_body_text(self.theme), "{self.bloom_export_subtitle()}" }
+                    Text { style: bloom_section_label(self.theme), "BUNDLE MODE" }
+                    Row { style: bloom_mode_picker_row,
+                        Button {
+                            style: bloom_mode_chip(self.theme, self.bloom_export_mode_is(BundleMode::PlayOnly)) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                            click => self.select_export_bloom_play_only(),
+                            Text { style: bloom_mode_chip_text(self.theme, self.bloom_export_mode_is(BundleMode::PlayOnly)), "Play-Only" }
+                        }
+                        Button {
+                            style: bloom_mode_chip(self.theme, self.bloom_export_mode_is(BundleMode::Hybrid)) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                            click => self.select_export_bloom_hybrid(),
+                            Text { style: bloom_mode_chip_text(self.theme, self.bloom_export_mode_is(BundleMode::Hybrid)), "Hybrid" }
+                        }
+                        Button {
+                            style: bloom_mode_chip(self.theme, self.bloom_export_mode_is(BundleMode::SourceOnly)) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                            click => self.select_export_bloom_source_only(),
+                            Text { style: bloom_mode_chip_text(self.theme, self.bloom_export_mode_is(BundleMode::SourceOnly)), "Source-Only" }
+                        }
+                    }
+                    Column { show: self.bloom_export_show_dir_input(), style: bloom_audit_list,
+                        Text { style: bloom_section_label(self.theme), "PROJECT DIRECTORY (CONTAINING BLOOM.TOML)" }
+                        TextInput {
+                            name: bloom_export_dir_input,
+                            style: bloom_path_input(self.theme),
+                            text: self.bloom_export_dir_draft(),
+                            most_lines: 1,
+                            enter: Enter::Submits,
+                            change => self.typed_export_bloom_dir(),
+                            submit => self.submit_export_bloom(),
+                            blur: Raises::Nothing,
+                        }
+                    }
+                    Text { style: bloom_section_label(self.theme), "OUTPUT FILE (BARE NAMES WRITE TO BLOOMERY EXPORTS)" }
+                    TextInput {
+                        name: bloom_export_output_input,
+                        style: bloom_path_input(self.theme),
+                        text: self.bloom_export_output_draft(),
+                        most_lines: 1,
+                        enter: Enter::Submits,
+                        change => self.typed_export_bloom_output(),
+                        submit => self.submit_export_bloom(),
+                        blur: Raises::Nothing,
+                    }
+                    Text {
+                        show: self.bloom_export_has_status(),
+                        style: bloom_status_text(self.theme, self.bloom_export_is_error()),
+                        "{self.bloom_export_status()}"
+                    }
+                    Row { style: bloom_footer_row,
+                        Button {
+                            name: bloom_export_cancel_btn,
+                            style: bloom_secondary_btn { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                            click => self.close_bloom_modal(),
+                            Text { style: bloom_secondary_btn_text(self.theme), "Close" }
+                        }
+                        Button {
+                            name: bloom_export_submit_btn,
+                            style: bloom_primary_btn(self.theme, self.bloom_export_can_submit()),
+                            click => self.submit_export_bloom(),
+                            Text { style: bloom_primary_btn_text(self.theme, self.bloom_export_can_submit()), "{self.bloom_export_submit_label()}" }
+                        }
+                    }
+                }
         }
         TargetHighlight { name: target_highlight, style: whole, targets: self.pin_highlights() }
         InspectOverlay {

@@ -24,6 +24,7 @@ aethereal-guest-build = { path = "../../../aethereal-guest-build" }
 aethereal-acp = { path = "../../../aethereal-acp", default-features = false }
 aethereal-actor = { path = "../../../aethereal-actor", features = ["guest"] }
 aethereal-bloomery-acp = { path = "../../../aethereal-bloomery-acp", default-features = false }
+aethereal-bloomery-bundle = { path = "../../../aethereal-bloomery-bundle" }
 aethereal-bloomery-backdrop = { path = "../backdrop" }
 aethereal-bloomery-desk-ui = { path = "../desk-ui" }
 aethereal-bloomery-journal = { path = "../../../aethereal-bloomery-journal" }
