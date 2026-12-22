@@ -118,11 +118,9 @@ impl Renderer {
     /// Makes the renderer from `config`: takes what the chassis gave it, opens the GPU, and subscribes to each frame
     /// and to each window's probes (ADR-0021, ADR-0055).
     pub(crate) fn handle_begin(config: RendererConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
-        // The renderer's own fonts, their metrics put once, as blobs kept for the renderer's life (ADR-0052).
-        let faces = match Faces::new(|bytes| turn.put(bytes)) {
-            Ok(faces) => faces,
-            Err(why) => return Err(Fault::new(&why)?),
-        };
+        // The renderer's own bundled fonts are installed lazily on first use from the process-wide font cache
+        // (ADR-0052), avoiding eager parsing and metrics encoding of unused faces during startup.
+        let faces = Faces::lazy();
         let mut gpu = turn.take(config.gpu)?;
         let front = turn.take(config.front)?;
         let presenting = turn.take(config.presenting)?;
