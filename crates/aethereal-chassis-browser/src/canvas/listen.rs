@@ -17,7 +17,7 @@ use web_sys::{
 };
 
 /// The longest side of the canvas, in its pixels: the longest side of a texture of the device the chassis opens,
-/// which asks WebGPU for its default limits, and so is given those.
+/// which keeps WebGPU's default for it.
 const LONGEST: u32 = 8192;
 
 /// The canvas opened as a window: the window's feed, and its size as last pushed, in the canvas's pixels, which the

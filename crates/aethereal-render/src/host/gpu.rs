@@ -21,16 +21,25 @@ pub struct Gpu {
 impl Resource for Gpu {}
 
 impl Gpu {
-    /// The limits a chassis asks of an adapter that offers `offered`: WebGPU's defaults, but for the two that size what
-    /// a program may make, a storage binding and a buffer, which are the adapter's own. A program written against one
-    /// device then needs no more than most devices have of anything else, and the renderer refuses what this device
-    /// cannot hold by the limits it was given, naming the limit. They are never more than the adapter offers, so asking
-    /// cannot fail where the defaults would not.
+    /// The limits a chassis asks of an adapter that offers `offered`: WebGPU's defaults, but for the adapter's own
+    /// storage binding size and buffer size, which size what a program may make, and its own count of storage buffers a
+    /// stage binds, which a compute pass over paged geometry needs past the default of eight. wgpu also counts a
+    /// stage's buffers of every kind together, twenty-eight by default, so that count is the adapter's own too, or it
+    /// would hold the storage buffers below what the device says it binds.
+    ///
+    /// The count has a cost: a program that binds more than eight storage buffers in a stage may be refused on a device
+    /// that offers fewer than it binds, as WebGPU promises only eight. The renderer refuses it as it is made, by the
+    /// limits this device was given, naming storage as the kind it lists too many of.
+    ///
+    /// The limits are never more than the adapter offers, so asking cannot fail where the defaults would not.
     #[must_use]
     pub fn limits(offered: &wgpu::Limits) -> wgpu::Limits {
         wgpu::Limits {
             max_storage_buffer_binding_size: offered.max_storage_buffer_binding_size,
             max_buffer_size: offered.max_buffer_size,
+            max_storage_buffers_per_shader_stage: offered.max_storage_buffers_per_shader_stage,
+            max_buffers_and_acceleration_structures_per_shader_stage: offered
+                .max_buffers_and_acceleration_structures_per_shader_stage,
             ..wgpu::Limits::default()
         }
     }

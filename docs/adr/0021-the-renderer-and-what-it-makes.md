@@ -95,7 +95,7 @@ Release { id }                                                                  
   - the fragment stage writes a `vec4<f32>` at location 0, the colour drawn, or a `u32` or a vector of them for a shape of whole numbers, which takes no blend (ADR-0025);
   - a program tests or writes depth only for a shape that holds it;
   - the module declares no constant a pipeline overrides, as a program sets none;
-  - `bindings` lists each place once, in a group the GPU has, uniform blocks and storage buffers of a size it binds, and no more of each kind than a stage binds, by the device's limits;
+  - `bindings` lists each place once, in a group the GPU has, uniform blocks and storage buffers of a size it binds, and no more of each kind than a stage binds, by the device's limits, which for storage buffers are the adapter's own (ADR-0023);
   - a vertex layout reads at most sixteen locations, as many as WebGPU lets every device read; a mesh's layout is checked the same.
 - **A program is made against the shape of what it draws into: its format, its samples, and its depth** (ADR-0025). A program fits every pass whose targets have its shape, in any frame, so a frame replaced keeps its programs. Depth is `Depth32Float`, tested as less than what is drawn, and a program that does not test depth compares `Always` and writes nothing. Samples are one or four (ADR-0025).
 - **A program on a shape of four samples may turn its alpha into coverage**, `Fixed { .., coverage: Coverage::Alpha }`: the share of a pixel's samples it covers is its alpha, so a soft edge is drawn in one pass, in any order, with no blend. `Coverage::Off` is every program's until it asks; one asking on a shape of one sample is refused (`ProgramRefused::Coverage`), as there is nothing to cover.

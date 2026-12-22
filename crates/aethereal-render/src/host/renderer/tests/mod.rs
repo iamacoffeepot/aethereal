@@ -18,7 +18,7 @@ use super::pipelines::{compute_pipeline, effect_pipeline, pipeline, upload, vali
 use super::readback::Named;
 use super::walk::{End, Step};
 use super::*;
-use crate::compute::ComputeId;
+use crate::compute::{ComputeId, CreateCompute};
 use crate::dispatch::DispatchId;
 use crate::effect::CreateEffect;
 use crate::frame::CreateFrame;
@@ -576,6 +576,35 @@ fn pipeline_validation_errors_are_captured_by_error_scope_and_uncaptured_errors_
     let uncaptured = gpu.drain_errors();
     assert!(!uncaptured.is_empty(), "an uncaptured validation error should queue instead of panicking");
     assert!(gpu.drain_errors().is_empty(), "draining clears queued errors");
+}
+
+#[test]
+fn a_compute_program_binds_as_many_storage_buffers_as_the_adapter_offers() {
+    // Catches the count of storage buffers asked for alone: wgpu holds a stage's buffers of every kind to a count of
+    // its own, 28 by default, so a program the renderer's check lets through is refused as its pipeline is made.
+    let offered = 32;
+    let adapter = wgpu::Limits {
+        max_storage_buffers_per_shader_stage: offered,
+        max_buffers_and_acceleration_structures_per_shader_stage: offered,
+        ..wgpu::Limits::default()
+    };
+    let (device, _) =
+        wgpu::Device::noop(&wgpu::DeviceDescriptor { required_limits: Gpu::limits(&adapter), ..Default::default() });
+
+    let wgsl = "@compute @workgroup_size(1) fn idle() {}";
+    let listed = (0..offered).map(|binding| Binding {
+        group: 0,
+        binding,
+        kind: BindingKind::Storage { bytes: 4, access: Access::Write },
+    });
+    let create = CreateCompute { wgsl: blob(), entry: text!("idle"), bindings: listed.collect() };
+
+    let checked = match compute::check(&create, wgsl, &device.limits()) {
+        Ok(checked) => checked,
+        Err(why) => panic!("the check refuses what the adapter offers: {why:?}"),
+    };
+    let made = validated(&device, || compute_pipeline(&device, &create, wgsl, checked));
+    assert!(made.is_ok(), "wgpu refuses what the check let through: {:?}", made.err());
 }
 
 /// An effect that reads a target of floats at the pixel it shades, as a downsample of one of another size would not.
