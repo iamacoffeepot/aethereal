@@ -2735,3 +2735,38 @@ fn expanded_tool_box_rows_survive_queue_tab_roundtrip() -> Result<(), Unheard> {
 
     Ok(())
 }
+
+#[test]
+fn stage_runtime_fault_surfaces_notice_and_unwedges_waiting_desk() -> Result<(), Unheard> {
+    // Catches `Desk` staying stuck in waiting/queuing when a live reactor or view faults in the journal.
+    use crate::tests::program_with_guests;
+    use aethereal_bloomery_desk::ChatRole;
+    use aethereal_bloomery_stage::StageRuntimeFault;
+
+    let mut harness = program_with_guests()?;
+    let desk = desk_of(&mut harness)?;
+
+    type_text(&mut harness, "hello runtime")?;
+    enter(&mut harness)?;
+    assert!(harness.state(desk)?.is_waiting(), "prompt submission enters waiting state");
+
+    harness.tell(
+        desk,
+        &StageRuntimeFault {
+            seq: 89,
+            source: Str::from_static("view `bloomery.llm.session`"),
+            detail: Str::from_static("an entry of bloomery.llm.tool_call_settled is of another layout"),
+        },
+    )?;
+    run(&mut harness, 4);
+
+    let after = harness.state(desk)?;
+    assert!(!after.is_waiting(), "runtime fault must unwedge waiting state instead of silently queuing");
+    let has_fault_notice = after.thread.messages().iter().any(|msg| {
+        msg.role != ChatRole::User
+            && msg.text.source().chunks().collect::<String>().contains("Runtime fault")
+            && msg.text.source().chunks().collect::<String>().contains("tool_call_settled")
+    });
+    assert!(has_fault_notice, "runtime fault detail must appear visibly in chat");
+    Ok(())
+}

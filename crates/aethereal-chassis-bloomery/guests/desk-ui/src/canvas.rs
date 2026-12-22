@@ -258,6 +258,8 @@ pub struct HoveredInspect {
     pub properties: Vec<InspectProperty>,
     /// Highlight bounding box in window surface pixels, when reported by `EntryDescriber`.
     pub rect: Option<Rect2>,
+    /// Corner radius in window surface pixels (`0.0` for sharp rectangles or non-UI targets).
+    pub radius: f32,
     /// Number of GPU-picked layers underneath the cursor.
     pub layer_count: u32,
 }
@@ -473,13 +475,13 @@ impl<E: Event> Widget for InspectOverlay<E> {
         if let CanvasState::Hovering { at } = *state {
             let p = at * scale;
             let muted = Colour::opaque(0.56, 0.61, 0.72);
-            let (hl_rect, badge_text, badge_colour, title_text, rows, anchor_above) =
+            let (hl_rect, hl_radius, badge_text, badge_colour, title_text, rows, anchor_above) =
                 self.hovered.as_ref().map_or_else(
                     || {
                         let r = 14.0 * scale;
                         let box_rect = Rect2 { min: Vec2::new(p.x - r, p.y - r), max: Vec2::new(p.x + r, p.y + r) };
                         let title = text!("probing ({:.0}, {:.0})…", at.x, at.y);
-                        (box_rect, "PROBE", mint, title, Vec::new(), false)
+                        (box_rect, 5.0 * scale, "PROBE", mint, title, Vec::new(), false)
                     },
                     |target| {
                         let colour = kind_badge_colour(target.kind);
@@ -499,21 +501,30 @@ impl<E: Event> Widget for InspectOverlay<E> {
                         if target.layer_count > 1 {
                             rows.push((Str::from_static("layers"), text!("{} stacked", target.layer_count)));
                         }
-                        let (box_rect, above) = target.rect.map_or_else(
+                        let pad = 2.0 * scale;
+                        let (box_rect, box_radius, above) = target.rect.map_or_else(
                             || {
                                 let r = 16.0 * scale;
-                                (Rect2 { min: Vec2::new(p.x - r, p.y - r), max: Vec2::new(p.x + r, p.y + r) }, false)
+                                (
+                                    Rect2 { min: Vec2::new(p.x - r, p.y - r), max: Vec2::new(p.x + r, p.y + r) },
+                                    5.0 * scale,
+                                    false,
+                                )
                             },
                             |rect| {
-                                let pad = 2.0 * scale;
                                 let expanded = Rect2 {
                                     min: Vec2::new(rect.min.x - pad, rect.min.y - pad),
                                     max: Vec2::new(rect.max.x + pad, rect.max.y + pad),
                                 };
-                                (expanded, true)
+                                let radius = if target.radius > 0.0 {
+                                    target.radius + pad
+                                } else {
+                                    3.0 * scale
+                                };
+                                (expanded, radius, true)
                             },
                         );
-                        (box_rect, target.kind.badge(), colour, target.title.clone(), rows, above)
+                        (box_rect, box_radius, target.kind.badge(), colour, target.title.clone(), rows, above)
                     },
                 );
 
@@ -523,7 +534,7 @@ impl<E: Event> Widget for InspectOverlay<E> {
                 colour: Colour { alpha: 0.16, ..badge_colour },
                 border_width: 2.0 * scale,
                 border_colour: badge_colour,
-                radius: 5.0 * scale,
+                radius: hl_radius,
                 sample: Sample::Solid,
             });
 

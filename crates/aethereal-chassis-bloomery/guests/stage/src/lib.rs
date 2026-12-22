@@ -253,6 +253,16 @@ pub struct StageQueueSync {
     pub runtime_settings: StageAgentRuntimeSettings,
 }
 
+/// Live reactor or view fault observed in the journal and broadcast to studio observers (`Desk`) so failures never
+/// hide silently behind an endlessly thinking composer.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.runtime_fault")]
+pub struct StageRuntimeFault {
+    pub seq: u64,
+    pub source: Str,
+    pub detail: Str,
+}
+
 /// Sent by a stage guest on startup so it receives [`StageControl`] commands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.stage.subscribe_stage")]
@@ -285,7 +295,7 @@ pub struct SubscribeQueueBridge;
 pub struct StageBusConfig;
 
 type StageHearing = (StageControl,);
-type ObserverHearing = (StageHubSnapshot,);
+type ObserverHearing = (StageHubSnapshot, StageRuntimeFault);
 type FrameBridgeHearing = (StageFrameUpdate,);
 type QueueBridgeHearing = (StageQueueAction,);
 
@@ -621,6 +631,12 @@ impl StageBus {
     ) -> Result<(), Fault> {
         let who = *turn.from();
         let _ = self.queue_bridges.subscribe(turn, who);
+        Ok(())
+    }
+
+    #[tell]
+    fn report_runtime_fault(&mut self, fault: StageRuntimeFault, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.to(&self.observers).send(&fault)?;
         Ok(())
     }
 

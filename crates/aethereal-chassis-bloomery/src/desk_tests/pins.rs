@@ -147,7 +147,7 @@ fn wheel(harness: &mut Harness<Bench>, notches: i32) -> Result<(), Unheard> {
 fn highlights(harness: &mut Harness<Bench>) -> Result<Vec<Rect2>, Unheard> {
     let desk = desk_of(harness)?;
 
-    Ok(harness.state(desk)?.pin_highlights())
+    Ok(harness.state(desk)?.pin_highlights().into_iter().map(|target| target.rect).collect())
 }
 
 #[test]
@@ -195,7 +195,7 @@ fn an_inspected_bubble_puts_its_short_token_in_the_draft_and_what_it_is_in_the_p
         return Err(Unheard::Program(String::from("pinned node is not laid out")));
     };
     assert_eq!(
-        state.pin_highlights(),
+        state.pin_highlights().into_iter().map(|target| target.rect).collect::<Vec<_>>(),
         vec![laid_pinned],
         "live highlight follows the pinned node immediately after the chip bar shifts layout"
     );

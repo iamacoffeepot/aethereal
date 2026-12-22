@@ -410,6 +410,8 @@ pub(super) enum Pressing {
     At(KeyPath),
     /// On the backdrop behind the modal popup at this path.
     Behind(KeyPath),
+    /// Outside every widget on this screen (e.g. transparent stage background beneath an overlay).
+    Outside,
 }
 
 impl Pressing {
@@ -419,6 +421,7 @@ impl Pressing {
         match self {
             Self::At(path) => *path == *popup || popup.holds(path),
             Self::Behind(modal) => popup.holds(modal),
+            Self::Outside => false,
         }
     }
 
@@ -427,6 +430,7 @@ impl Pressing {
         match self {
             Self::At(path) => contains(popup, path),
             Self::Behind(modal) => contains(popup, modal),
+            Self::Outside => false,
         }
     }
 }

@@ -83,6 +83,21 @@ pub fn collect_hit_targets(screen: &Screen) -> Vec<HitTarget> {
                     blocks_pointer: true,
                 });
             }
+            (Entry::Hit { rect, .. }, Listed::Dismiss) => {
+                let screen_rect = offset_rect(*rect, origin).intersection(clip);
+                let Ok(entry_id) = u32::try_from(index) else {
+                    continue;
+                };
+                targets.push(HitTarget {
+                    entry: entry_id,
+                    path: KeyPath::of(&[]),
+                    path_str: Str::from_static("dismiss"),
+                    screen_rect,
+                    moved: *moved,
+                    is_backdrop: true,
+                    blocks_pointer: false,
+                });
+            }
             _ => {}
         }
     }

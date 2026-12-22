@@ -12,8 +12,8 @@
 
 use super::bundle::ImportBloom;
 use super::release::{
-    GenesisPrepared, GenesisPreparer, GenesisPreparerConfig, GenesisSource, PrepareGenesis, RELEASE_HEAD,
-    ReleaseVersion, embedded_source_pack,
+    ACTIVE_REACTORS, GenesisPrepared, GenesisPreparer, GenesisPreparerConfig, GenesisSource, PrepareGenesis,
+    PrepareReactorRefresh, RELEASE_HEAD, ReactorRefreshPrepared, ReleaseVersion, embedded_source_pack,
 };
 use aethereal_actor::{ActorRef, Answered, Beginning, Bytes, Fault, Level, Turn, actor, path};
 use aethereal_bloomery_effects::https::HttpsEffects;
@@ -29,8 +29,8 @@ use aethereal_bloomery_reactor::Reactors;
 use aethereal_bloomery_views::{DeskId, DeskPrewarm, DeskSession};
 use aethereal_data::text;
 use aethereal_data::{
-    Bound, Boundary, Budget, Decode, DecodeError, Encode, EncodeError, Field, Kind, KindName, Plain, Reader, Schema,
-    Shape, Str, Writer, from_bytes, to_bytes,
+    Bound, Boundary, Budget, Decode, DecodeError, Digest, Encode, EncodeError, Field, Kind, KindName, Plain, Reader,
+    Schema, Shape, Str, Writer, from_bytes, to_bytes,
 };
 use aethereal_library::Library;
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
@@ -111,6 +111,28 @@ pub struct Reading;
 #[kind(name = "bloomery.boot.preparing")]
 pub struct Preparing;
 
+/// Context kept while preparing a bundled [`ACTIVE_REACTORS`] refresh batch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.boot.preparing_refresh")]
+pub struct PreparingRefresh;
+
+/// Latest `ACTIVE_REACTORS` target digest observed while scanning the journal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.boot.active_reactors_head")]
+pub enum ActiveReactorsHead {
+    Unset,
+    At(Digest),
+}
+
+impl ActiveReactorsHead {
+    const fn digest(self) -> Option<Digest> {
+        match self {
+            Self::Unset => None,
+            Self::At(digest) => Some(digest),
+        }
+    }
+}
+
 /// Context kept for each blob staged in the journal during genesis seeding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.boot.staging")]
@@ -134,11 +156,12 @@ pub enum Stage {
     WaitingBoard,
     /// Asked the engine's tools for their list, waiting for it.
     SyncingTools,
-    /// Scanning the journal to see whether [`RELEASE_HEAD`] has already been seeded.
+    /// Scanning the journal to see whether [`RELEASE_HEAD`] has already been seeded and what `ACTIVE_REACTORS` holds.
     CheckingRelease {
         started_millis: u64,
         since: Seq,
         has_release: bool,
+        active_reactors: ActiveReactorsHead,
     },
     /// Preparing the genesis source tree, commit, release, and batch on the host CPU runner.
     PreparingGenesis {
@@ -153,6 +176,21 @@ pub enum Stage {
     },
     /// Appending the atomic genesis batch (including [`Booted`]).
     AppendingGenesis {
+        started_millis: u64,
+    },
+    /// Hashing the running binary's bundled views and reactors off the step thread to compare against `ACTIVE_REACTORS`.
+    PreparingReactorRefresh {
+        started_millis: u64,
+        head: Seq,
+    },
+    /// Staging refreshed view/reactor `.wasm` blobs ahead of moving `ACTIVE_REACTORS` + [`Booted`].
+    StagingReactorRefresh {
+        started_millis: u64,
+        head: Seq,
+        in_flight: u32,
+    },
+    /// Appending the atomic `ACTIVE_REACTORS` refresh + [`Booted`] batch.
+    AppendingReactorRefresh {
         started_millis: u64,
     },
     /// Appending [`Booted`] of `started_millis` alone.
@@ -362,7 +400,7 @@ impl<D: DefaultPins> Boot<D> {
                 };
                 let started_millis = turn.wall_time().millis();
                 if matches!(self.genesis, GenesisPlan::Configured(_)) {
-                    self.start_release_check(started_millis, Seq::ZERO, false, turn)
+                    self.start_release_check(started_millis, Seq::ZERO, false, ActiveReactorsHead::Unset, turn)
                 } else {
                     self.append_booted(started_millis, Seq::ZERO, turn)
                 }
@@ -379,7 +417,7 @@ impl<D: DefaultPins> Boot<D> {
         (answered, Reading): (Answered<EntriesRead>, Reading),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Stage::CheckingRelease { started_millis, since, mut has_release } = self.stage else {
+        let Stage::CheckingRelease { started_millis, since, mut has_release, mut active_reactors } = self.stage else {
             return Ok(());
         };
         let (entries, head) = match answered {
@@ -406,13 +444,12 @@ impl<D: DefaultPins> Boot<D> {
             return self.append_booted(started_millis, head, turn);
         };
 
-        if !has_release {
-            has_release = page_sets_release_head(&page);
-        }
+        scan_page_heads(&page, &mut has_release, &mut active_reactors);
 
         if let Some(last) = page.last() {
-            if !has_release && last.seq < head {
-                return self.start_release_check(started_millis, last.seq, false, turn);
+            let need_more = last.seq < head && (!has_release || cfg!(feature = "bundled"));
+            if need_more {
+                return self.start_release_check(started_millis, last.seq, has_release, active_reactors, turn);
             }
         }
 
@@ -420,6 +457,17 @@ impl<D: DefaultPins> Boot<D> {
             let _ = since;
             self.pending_blobs.clear();
             self.genesis_batch = GenesisBatch::Empty;
+            if cfg!(feature = "bundled") {
+                let Ok(preparer) = turn.spawn::<GenesisPreparer>(&(), GenesisPreparerConfig) else {
+                    return self.append_booted(started_millis, head, turn);
+                };
+                turn.to(preparer).ask(
+                    &PrepareReactorRefresh { current_active: active_reactors.digest(), started_millis },
+                    &PreparingRefresh,
+                )?;
+                self.stage = Stage::PreparingReactorRefresh { started_millis, head };
+                return Ok(());
+            }
             return self.append_booted(started_millis, head, turn);
         }
 
@@ -466,6 +514,35 @@ impl<D: DefaultPins> Boot<D> {
         self.pump_staging(turn)
     }
 
+    /// Result of [`PrepareReactorRefresh`]: stages refreshed `.wasm` blobs if stale, or appends `Booted` directly.
+    #[answer]
+    fn refresh_prepared(
+        &mut self,
+        (answered, PreparingRefresh): (Answered<ReactorRefreshPrepared>, PreparingRefresh),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Stage::PreparingReactorRefresh { started_millis, head } = self.stage else {
+            return Ok(());
+        };
+        match answered {
+            Answered::Yes(ReactorRefreshPrepared::UpToDate) => self.append_booted(started_millis, head, turn),
+            Answered::Yes(ReactorRefreshPrepared::Refresh { blobs, batch }) => {
+                turn.log(
+                    Level::Info,
+                    format_args!("refreshing stale ACTIVE_REACTORS with {} bundled wasm blob(s)", blobs.len()),
+                );
+                self.pending_blobs = blobs;
+                self.genesis_batch = GenesisBatch::Prepared(batch);
+                self.stage = Stage::StagingReactorRefresh { started_millis, head, in_flight: 0 };
+                self.pump_staging(turn)
+            }
+            other => {
+                turn.log(Level::Warn, format_args!("reactor refresh preparation failed ({other:?}); skipping refresh"));
+                self.append_booted(started_millis, head, turn)
+            }
+        }
+    }
+
     /// Result of staging one genesis blob: continues the sliding window until all blobs are staged, then appends the
     /// atomic genesis batch.
     #[answer]
@@ -474,17 +551,23 @@ impl<D: DefaultPins> Boot<D> {
         (answered, Staging): (Answered<Staged>, Staging),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Stage::StagingGenesis { started_millis, head, in_flight } = self.stage else {
-            return Ok(());
+        let (is_refresh, started_millis, head, in_flight) = match self.stage {
+            Stage::StagingGenesis { started_millis, head, in_flight } => (false, started_millis, head, in_flight),
+            Stage::StagingReactorRefresh { started_millis, head, in_flight } => (true, started_millis, head, in_flight),
+            _ => return Ok(()),
         };
         let next_in_flight = in_flight.saturating_sub(1);
         match answered {
             Answered::Yes(Staged::Stored { .. }) => {
-                self.stage = Stage::StagingGenesis { started_millis, head, in_flight: next_in_flight };
+                self.stage = if is_refresh {
+                    Stage::StagingReactorRefresh { started_millis, head, in_flight: next_in_flight }
+                } else {
+                    Stage::StagingGenesis { started_millis, head, in_flight: next_in_flight }
+                };
                 self.pump_staging(turn)
             }
             other => {
-                turn.log(Level::Error, format_args!("genesis blob staging failed: {other:?}; falling back to booted"));
+                turn.log(Level::Error, format_args!("boot blob staging failed: {other:?}; falling back to booted"));
                 self.pending_blobs.clear();
                 self.genesis_batch = GenesisBatch::Empty;
                 self.append_booted(started_millis, head, turn)
@@ -531,12 +614,41 @@ impl<D: DefaultPins> Boot<D> {
                 }
                 Answered::Yes(Appended::HeadMoved { .. }) => {
                     // Re-scan to make sure no concurrent boot seeded `RELEASE_HEAD` while we staged.
-                    self.start_release_check(started_millis, Seq::ZERO, false, turn)?;
+                    self.start_release_check(started_millis, Seq::ZERO, false, ActiveReactorsHead::Unset, turn)?;
                 }
                 refused => {
                     turn.log(
                         Level::Error,
                         format_args!("genesis batch was not appended: {refused:?}; falling back to booted"),
+                    );
+                    self.genesis_batch = GenesisBatch::Empty;
+                    self.append_booted(started_millis, Seq::ZERO, turn)?;
+                }
+            },
+            Stage::AppendingReactorRefresh { started_millis } => match answered {
+                Answered::Yes(Appended::Committed { first, head }) => {
+                    turn.log(
+                        Level::Info,
+                        format_args!("ACTIVE_REACTORS refreshed and booted committed seq={first:?}..={head:?}"),
+                    );
+                    self.genesis_batch = GenesisBatch::Empty;
+                    if self.prewarm_desk {
+                        self.append_prewarm(head, turn)?;
+                    } else {
+                        self.finish_or_open_bloom(turn)?;
+                    }
+                }
+                Answered::Yes(Appended::HeadMoved { actual }) => {
+                    if let GenesisBatch::Prepared(batch) = self.genesis_batch.clone() {
+                        self.append_reactor_refresh_batch(started_millis, actual, batch, turn)?;
+                    } else {
+                        self.append_booted(started_millis, actual, turn)?;
+                    }
+                }
+                refused => {
+                    turn.log(
+                        Level::Warn,
+                        format_args!("reactor refresh batch was not appended: {refused:?}; falling back to booted"),
                     );
                     self.genesis_batch = GenesisBatch::Empty;
                     self.append_booted(started_millis, Seq::ZERO, turn)?;
@@ -628,10 +740,11 @@ impl<D: DefaultPins> Boot<D> {
         started_millis: u64,
         since: Seq,
         has_release: bool,
+        active_reactors: ActiveReactorsHead,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         turn.to(path::<Journal>(())).ask(&ReadEntries { since, limit: SCAN_PAGE_ENTRIES }, &Reading)?;
-        self.stage = Stage::CheckingRelease { started_millis, since, has_release };
+        self.stage = Stage::CheckingRelease { started_millis, since, has_release, active_reactors };
 
         Ok(())
     }
@@ -639,8 +752,10 @@ impl<D: DefaultPins> Boot<D> {
     /// Sends up to [`MOST_STAGING_IN_FLIGHT`] blob stage asks, or appends the atomic genesis batch once all blobs have
     /// been staged.
     fn pump_staging(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Stage::StagingGenesis { started_millis, head, mut in_flight } = self.stage else {
-            return Ok(());
+        let (is_refresh, started_millis, head, mut in_flight) = match self.stage {
+            Stage::StagingGenesis { started_millis, head, in_flight } => (false, started_millis, head, in_flight),
+            Stage::StagingReactorRefresh { started_millis, head, in_flight } => (true, started_millis, head, in_flight),
+            _ => return Ok(()),
         };
         while in_flight < MOST_STAGING_IN_FLIGHT {
             let Some(blob) = self.pending_blobs.pop() else {
@@ -653,9 +768,30 @@ impl<D: DefaultPins> Boot<D> {
             let GenesisBatch::Prepared(batch) = self.genesis_batch.clone() else {
                 return self.append_booted(started_millis, head, turn);
             };
+            if is_refresh {
+                return self.append_reactor_refresh_batch(started_millis, head, batch, turn);
+            }
             return self.append_genesis_batch(started_millis, head, batch, turn);
         }
-        self.stage = Stage::StagingGenesis { started_millis, head, in_flight };
+        self.stage = if is_refresh {
+            Stage::StagingReactorRefresh { started_millis, head, in_flight }
+        } else {
+            Stage::StagingGenesis { started_millis, head, in_flight }
+        };
+
+        Ok(())
+    }
+
+    /// Asks the journal to append the prepared `ACTIVE_REACTORS` refresh + `Booted` batch at `expect_head`.
+    fn append_reactor_refresh_batch(
+        &mut self,
+        started_millis: u64,
+        expect_head: Seq,
+        batch: Bytes,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        turn.to(path::<Journal>(())).ask(&Append { expect_head, batch }, &Appending)?;
+        self.stage = Stage::AppendingReactorRefresh { started_millis };
 
         Ok(())
     }
@@ -703,11 +839,19 @@ impl<D: DefaultPins> Boot<D> {
     }
 }
 
-/// Whether any entry in `page` moves [`RELEASE_HEAD`].
-fn page_sets_release_head(page: &[Entry]) -> bool {
-    page.iter().any(|entry| {
-        entry.kind_key == HeadMoved::KEY
-            && from_bytes::<HeadMoved>(&entry.payload, &mut Budget::new(4096))
-                .is_ok_and(|moved| moved.symbol == RELEASE_HEAD.symbol())
-    })
+/// Scans `page` for [`RELEASE_HEAD`] and updates `active_reactors` with the latest [`ACTIVE_REACTORS`] target.
+fn scan_page_heads(page: &[Entry], has_release: &mut bool, active_reactors: &mut ActiveReactorsHead) {
+    for entry in page {
+        if entry.kind_key != HeadMoved::KEY {
+            continue;
+        }
+        let Ok(moved) = from_bytes::<HeadMoved>(&entry.payload, &mut Budget::new(4096)) else {
+            continue;
+        };
+        if moved.symbol == RELEASE_HEAD.symbol() {
+            *has_release = true;
+        } else if moved.symbol == ACTIVE_REACTORS.symbol() {
+            *active_reactors = ActiveReactorsHead::At(moved.to.digest());
+        }
+    }
 }

@@ -266,6 +266,9 @@ enum Slot {
     Hit { path: KeyPath, rect: Rect2, pointer: Pointer },
     /// A hit over `rect`, the whole screen, behind the modal popup at `path`, blocking the pointer from the rest.
     Backdrop { path: KeyPath, rect: Rect2 },
+    /// Full-viewport pass-through press hit placed beneath all screen widgets while any non-modal popup is open,
+    /// so clicking transparent stage space beneath an overlay screen still shuts its popups.
+    Dismiss { rect: Rect2 },
     /// A call of `callee`, the child placed in the slot at `path`, in `area`.
     Call { path: KeyPath, callee: Callee, area: Area },
     /// A hit over `rect`, what the child placed in the slot at `path` is cut to, which hears presses into the child
@@ -286,6 +289,7 @@ impl Slot {
             Self::Draw(key) => Some(key),
             Self::Hit { .. }
             | Self::Backdrop { .. }
+            | Self::Dismiss { .. }
             | Self::Call { .. }
             | Self::Child { .. }
             | Self::Shift { .. }
@@ -305,6 +309,8 @@ enum Listed {
     Hit(KeyPath),
     /// The hit behind the modal popup at this path.
     Backdrop(KeyPath),
+    /// Full-viewport pass-through press hit that shuts open non-modal popups when clicking outside the screen.
+    Dismiss,
     /// A call of the child placed in the slot at this path, which the pointer reaches through the child's own list.
     Call(KeyPath),
     /// The hit over the child placed in the slot at this path, which a press into the child reaches, and nothing else.
@@ -647,7 +653,7 @@ impl Screen {
                 let rect = self.laid(path).map_or(Rect2 { min: Vec2::ZERO, max: Vec2::ZERO }, |laid| laid.rect);
                 return EntryDescribed::Child { path: path.format_str(), rect };
             }
-            Listed::Keys(_) | Listed::Shift | Listed::Unshift => return EntryDescribed::Unknown,
+            Listed::Keys(_) | Listed::Shift | Listed::Unshift | Listed::Dismiss => return EntryDescribed::Unknown,
         };
         let Last::Built(tree) = &self.unkept.last else {
             return EntryDescribed::Unknown;
@@ -683,6 +689,7 @@ impl Screen {
         }
         properties.push(InspectProperty::bool("interactive", interactive));
 
+        let radius = laid.map_or(0.0, |placed| node.style().radius * placed.scale);
         EntryDescribed::Element(DescribedElement {
             kind,
             path: path.format_str(),
@@ -690,9 +697,22 @@ impl Screen {
             text,
             rect: laid.map(|laid| laid.rect),
             visible: laid.map(|laid| laid.rect.intersection(laid.clip)),
+            radius,
             interactive,
             properties,
         })
+    }
+
+    /// The scaled corner radius (in surface pixels) of the laid-out widget at `path`, or `0.0` when absent or square.
+    #[must_use]
+    pub fn style_radius(&self, path: &KeyPath) -> f32 {
+        let Last::Built(tree) = &self.unkept.last else {
+            return 0.0;
+        };
+        let (Some(node), Some(laid)) = (tree.find(path), self.laid(path)) else {
+            return 0.0;
+        };
+        node.style().radius * laid.scale
     }
 
     /// The number of the entry in the draw list last sent that is the hit over the widget at `path`, if any.
@@ -957,6 +977,10 @@ impl Screen {
                     entries.push(Entry::Hit { frame, pass, rect: *rect, pointer: Pointer::Blocks(Cursor::Default) });
                     listing.push(Listed::Backdrop(path.clone()));
                 }
+                Slot::Dismiss { rect } => {
+                    entries.push(Entry::Hit { frame, pass, rect: *rect, pointer: Pointer::Presses });
+                    listing.push(Listed::Dismiss);
+                }
                 Slot::Call { path, callee, area } => {
                     entries.push(Entry::Call { child: callee.clone(), area: *area });
                     listing.push(Listed::Call(path.clone()));
@@ -1154,7 +1178,12 @@ impl Shifted {
                 self.at = self.before.pop().unwrap_or(Vec2::ZERO);
                 return self.at;
             }
-            Slot::Draw(_) | Slot::Hit { .. } | Slot::Backdrop { .. } | Slot::Call { .. } | Slot::Child { .. } => {}
+            Slot::Draw(_)
+            | Slot::Hit { .. }
+            | Slot::Backdrop { .. }
+            | Slot::Dismiss { .. }
+            | Slot::Call { .. }
+            | Slot::Child { .. } => {}
         }
 
         here

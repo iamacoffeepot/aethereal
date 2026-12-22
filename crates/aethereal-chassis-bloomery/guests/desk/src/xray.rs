@@ -277,6 +277,7 @@ pub fn build_actor_hover(hit: &InspectHit, layer_count: u32) -> HoveredInspect {
         world_position: None,
         properties: vec![InspectProperty::text("pass", Str::copy_str(pass_short))],
         rect: None,
+        radius: 0.0,
         layer_count,
     }
 }
@@ -301,6 +302,7 @@ pub fn build_described_hover(hit: &InspectHit, described: &EntryDescribed, layer
                 world_position: None,
                 properties: vec![InspectProperty::text("slot", path.clone())],
                 rect: Some(shifted),
+                radius: 0.0,
                 layer_count,
             }
         }
@@ -334,6 +336,7 @@ fn build_scene_hover(hit: &InspectHit, scene: &DescribedScene, layer_count: u32)
         world_position: scene.world_position,
         properties: scene.properties.clone(),
         rect,
+        radius: 0.0,
         layer_count,
     }
 }
@@ -374,6 +377,7 @@ fn build_element_hover(hit: &InspectHit, el: &DescribedElement, layer_count: u32
         world_position: None,
         properties,
         rect,
+        radius: el.radius,
         layer_count,
     }
 }
@@ -513,6 +517,7 @@ mod tests {
             text: Str::from_static("Send"),
             rect: Some(Rect2 { min: Vec2::new(10.0, 20.0), max: Vec2::new(90.0, 48.0) }),
             visible: Some(Rect2 { min: Vec2::new(10.0, 20.0), max: Vec2::new(90.0, 48.0) }),
+            radius: 15.0,
             interactive: true,
             properties: vec![InspectProperty::bool("interactive", true)],
         });
