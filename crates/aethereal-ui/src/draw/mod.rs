@@ -32,7 +32,7 @@ mod tests;
 
 use crate::pixels::PictureId;
 use crate::svg::SvgId;
-use crate::widget::{Capsule, MarkDraw, Piece, Quad, Sample, TextDraw};
+use crate::widget::{Capsule, MarkDraw, Piece, Quad, Sample, ShadowDraw, TextDraw};
 use aethereal_data::Plain;
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::mesh::{Attribute, VertexFormat, VertexLayout};
@@ -76,7 +76,11 @@ fn place(
 ) -> Between {
     var box_rect: vec4<f32>;
     var pixel: vec2<f32>;
-    if shape.z > 0.0 {
+    if shape.z > 1.5 {
+        box_rect = floor(rect + 0.5);
+        let expand = max(shape.w * 2.5, 1.0) + 1.5;
+        pixel = mix(box_rect.xy - vec2(expand), box_rect.zw + vec2(expand), corner);
+    } else if shape.z > 0.5 {
         let a = uv.xy;
         let b = uv.zw;
         let delta = b - a;
@@ -134,19 +138,30 @@ fn shade(between: Between) -> @location(0) vec4<f32> {
     let v = sliced(along.y, size.y, between.inset.y, between.inset.w, between.uv.y, between.uv.w, between.slice_uv.y, between.slice_uv.w);
     let fill = textureSample(picture, sampling, vec2(u, v)) * between.colour;
 
-    var distance: f32;
+    var covered: f32;
     var shaded = fill;
-    if between.shape.z > 0.0 {
-        distance = capsule_outside(between.local, between.uv.xy, between.uv.zw, between.shape.y);
+    if between.shape.z > 1.5 {
+        let half = size * 0.5;
+        let distance = outside(along - half, half, between.shape.y);
+        let sigma = max(between.shape.w * 0.5, 0.5);
+        let k = clamp(distance * 1.702 / sigma, -20.0, 20.0);
+        let gaussian = 1.0 / (1.0 + exp(k));
+        let outer = max(between.shape.w * 2.5, 1.0);
+        let fade = clamp((outer - distance) / max(between.shape.w * 0.5, 1.0), 0.0, 1.0);
+        covered = clamp(gaussian * fade, 0.0, 1.0);
+        shaded = between.colour;
+    } else if between.shape.z > 0.5 {
+        let distance = capsule_outside(between.local, between.uv.xy, between.uv.zw, between.shape.y);
+        covered = clamp(0.5 - distance, 0.0, 1.0);
     } else {
         let half = size * 0.5;
-        distance = outside(along - half, half, between.shape.y);
+        let distance = outside(along - half, half, between.shape.y);
         let inner = clamp(0.5 - (distance + between.shape.x), 0.0, 1.0);
         if between.shape.x > 0.0 {
             shaded = mix(between.border_colour, fill, inner);
         }
+        covered = clamp(0.5 - distance, 0.0, 1.0);
     }
-    let covered = clamp(0.5 - distance, 0.0, 1.0);
 
     let clip = between.clip;
     let cut = between.local.x < clip.x || between.local.y < clip.y || between.local.x >= clip.z || between.local.y >= clip.w;
@@ -380,6 +395,25 @@ pub fn capsule(capsule: &Capsule, records: &mut Vec<u8>) {
     write::<{ RECORD_BYTES as usize }>(records, vectors.as_flattened());
 }
 
+/// Writes the record of `shadow`, as the program reads it (shadow mode `shape.z = 2.0`, corner radius in `shape.y`,
+/// blur radius in `shape.w`), after what `records` holds.
+pub fn shadow(shadow: &ShadowDraw, records: &mut Vec<u8>) {
+    let ShadowDraw { rect, clip, colour, radius, blur } = *shadow;
+    let corners = |rect: Rect2| [rect.min.x, rect.min.y, rect.max.x, rect.max.y];
+    let vectors = [
+        corners(rect),
+        corners(clip),
+        colour.channels(),
+        colour.channels(),
+        [0.0, radius.max(0.0), 2.0, blur.max(0.0)],
+        [0.0, 0.0, 1.0, 1.0],
+        [0.0; 4],
+        [0.0; 4],
+    ];
+
+    write::<{ RECORD_BYTES as usize }>(records, vectors.as_flattened());
+}
+
 /// Writes the record of `mark`, as the mark program reads it, after what `records` holds.
 pub fn mark(mark: &MarkDraw, records: &mut Vec<u8>) {
     let MarkDraw { rect, view_box, pivot, angle, span, clip, colour, .. } = *mark;
@@ -490,6 +524,7 @@ pub struct Placing {
 enum QuadItem {
     Quad(Quad),
     Capsule(Capsule),
+    Shadow(ShadowDraw),
 }
 
 pub fn layered(pieces: &mut Vec<Piece>) -> Vec<Content> {
@@ -516,6 +551,16 @@ pub fn layered(pieces: &mut Vec<Piece>) -> Vec<Content> {
             Piece::Capsule(cap) => {
                 let at = quads.len();
                 quads.push(QuadItem::Capsule(cap));
+                match runs.last_mut() {
+                    Some(Gathered::Quads { binding: Binding::White, span }) => span.end = at + 1,
+                    Some(Gathered::Quads { .. } | Gathered::Marks { .. } | Gathered::Text(_)) | None => {
+                        runs.push(Gathered::Quads { binding: Binding::White, span: at..at + 1 });
+                    }
+                }
+            }
+            Piece::Shadow(sh) => {
+                let at = quads.len();
+                quads.push(QuadItem::Shadow(sh));
                 match runs.last_mut() {
                     Some(Gathered::Quads { binding: Binding::White, span }) => span.end = at + 1,
                     Some(Gathered::Quads { .. } | Gathered::Marks { .. } | Gathered::Text(_)) | None => {
@@ -567,6 +612,7 @@ impl Gathered {
                         QuadItem::Quad(quad) if plain => fill(quad, &mut records),
                         QuadItem::Quad(quad) => record(quad, &mut records),
                         QuadItem::Capsule(cap) => capsule(cap, &mut records),
+                        QuadItem::Shadow(sh) => shadow(sh, &mut records),
                     }
                 }
 

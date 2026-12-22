@@ -82,12 +82,14 @@ use crate::draw::{Content, layered};
 use crate::fonts::{Asker, Fonts, Measuring, Texts};
 use crate::layout::{Boxed, Laidout, Layouts, Placement};
 use crate::marks::Marks;
-use crate::style::Style;
+use crate::style::{Shadow, Style};
 use crate::table::{Focus, Table};
 use crate::tree::{
     Composite, Difference, Flat, Flattened, KeyPath, Look, Memos, Node, Segment, Shape, Tree, TreeRefused,
 };
-use crate::widget::{Arrange, Draws, Focused, Hovered, Laid, Lit, Piece, Quad, Sample, Selected, anchor, anchors};
+use crate::widget::{
+    Arrange, Draws, Focused, Hovered, Laid, Lit, Piece, Quad, Sample, Selected, ShadowDraw, anchor, anchors,
+};
 use aethereal_actor::{Answer, Beginning, DependsOn, Fault, Level, On, Prepare, Receives, path};
 use aethereal_data::{Bound, Ephemeral, Plain, Str};
 use aethereal_math::{Rect2, Vec2};
@@ -840,7 +842,7 @@ impl Screen {
             }
 
             let reading = reading_of(
-                (at, node, surface, drawing, around.covered(at)),
+                (at, node, surface, drawing, around.covered(at), elevated_of(surface, at, &parents)),
                 (&self.table, &focus, self.steering, selected[at], lit.as_ref(), &self.grip, &self.reached),
             );
             let blocks = list_node(
@@ -1152,18 +1154,30 @@ struct Standing {
     dragged: Dragged,
     hovered: Hovered,
     covered: bool,
+    elevated: Elevated,
+}
+
+/// Whether a widget is the root floating surface of an open popup or tooltip layer, which receives an automatic
+/// elevation drop shadow unless its style explicitly specifies `shadow`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Elevated {
+    None,
+    Popup,
+    Tooltip,
 }
 
 impl Standing {
     /// How the widget of `node` stands, its screen's focus `focus`, steered to as `steering` says, and the part of its
     /// text its selection holds `selected`, the target a drag of its own is over `lit`, where it stands with a drag
-    /// `grip`, the currently reached hit paths `reached`, and within a widget that blocks the pointer or not, `covered`.
+    /// `grip`, the currently reached hit paths `reached`, within a widget that blocks the pointer or not, `covered`,
+    /// and its popup elevation surface kind `elevated`.
     fn of(
         node: &Flat<'_>,
         (focus, steering, selected): (&Focus, Steering, Selected),
         lit: Option<&KeyPath>,
         (grip, reached): (&Grip, &[KeyPath]),
         covered: bool,
+        elevated: Elevated,
     ) -> Self {
         let focused = match (focus, steering) {
             (Focus::On(path), Steering::Keys) if path == node.path => Focused::Visible,
@@ -1195,7 +1209,7 @@ impl Standing {
             Hovered::No
         };
 
-        Self { focused, selected, lit, dragged, hovered, covered }
+        Self { focused, selected, lit, dragged, hovered, covered, elevated }
     }
 }
 
@@ -1233,7 +1247,11 @@ fn listed<'flat>(
     } else {
         style.background
     };
-    if background.alpha > 0.0 || style.border.width > 0.0 {
+    let has_box = background.alpha > 0.0 || style.border.width > 0.0;
+    if let Some(draw) = shadow_draw_of(style, &laid, standing.elevated, has_box) {
+        Draws::new(pieces, measuring, focused, lit).shadow(draw);
+    }
+    if has_box {
         Draws::new(pieces, measuring, focused, lit).quad(Quad {
             rect: laid.rect,
             clip: laid.clip,
@@ -1297,7 +1315,7 @@ fn listed<'flat>(
 
 /// Builds the listing [`Reading`] for `node` at `at` on `surface`.
 fn reading_of<'state>(
-    (at, node, surface, laid, covered): (usize, &Flat<'_>, popups::Surface, Laid, bool),
+    (at, node, surface, laid, covered, elevated): (usize, &Flat<'_>, popups::Surface, Laid, bool, Elevated),
     (table, focus, steering, selected, lit, grip, reached): (
         &'state Table,
         &Focus,
@@ -1308,7 +1326,7 @@ fn reading_of<'state>(
         &[KeyPath],
     ),
 ) -> Reading<'state> {
-    let standing = Standing::of(node, (focus, steering, selected), lit, (grip, reached), covered);
+    let standing = Standing::of(node, (focus, steering, selected), lit, (grip, reached), covered, elevated);
     let state = table.bytes_at(at, node.path).unwrap_or_default();
     Reading { laid, state, standing, live: surface.touch == Touch::Live }
 }
@@ -1473,4 +1491,49 @@ fn collect_descendant_text(node: &Node, max_chars: usize) -> Str {
         out.push('…');
     }
     Str::from_owned(out)
+}
+
+/// Whether the node at `at` is the root floating surface of an open popup or tooltip layer.
+fn elevated_of(surface: popups::Surface, at: usize, parents: &[usize]) -> Elevated {
+    match surface.stands {
+        Stands::Top { popup } if parents[at] == popup => match surface.touch {
+            Touch::Live => Elevated::Popup,
+            Touch::Inert => Elevated::Tooltip,
+        },
+        Stands::Top { .. } | Stands::Base | Stands::Hidden => Elevated::None,
+    }
+}
+
+/// Resolves the drop shadow draw for a widget with `style` laid out at `laid` on an `elevated` surface.
+fn shadow_draw_of(style: &Style, laid: &Laid, elevated: Elevated, has_box: bool) -> Option<ShadowDraw> {
+    let resolved = match style.shadow {
+        Some(shadow) => shadow,
+        None if has_box => match elevated {
+            Elevated::None => Shadow::NONE,
+            Elevated::Popup => Shadow::POPUP,
+            Elevated::Tooltip => Shadow::TOOLTIP,
+        },
+        None => Shadow::NONE,
+    };
+    if !resolved.is_visible() {
+        return None;
+    }
+    let spread = resolved.spread * laid.scale;
+    let offset = resolved.offset * laid.scale;
+    let rect =
+        Rect2 { min: laid.rect.min + offset - Vec2::splat(spread), max: laid.rect.max + offset + Vec2::splat(spread) };
+    let base_radius = style.radius * laid.scale;
+    let radius = if base_radius > 0.0 {
+        (base_radius + spread).max(0.0)
+    } else {
+        0.0
+    };
+
+    Some(ShadowDraw {
+        rect,
+        clip: laid.clip,
+        colour: resolved.colour,
+        radius,
+        blur: (resolved.blur * laid.scale).max(0.0),
+    })
 }

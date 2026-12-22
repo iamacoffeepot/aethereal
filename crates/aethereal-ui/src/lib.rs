@@ -187,7 +187,9 @@ pub use screen::{
     Sandboxable, Screen, ScreenInspected, Shaping, Target, TextPlacing, TextStats, Texting, Texturing, Tipping,
     Uniforming, Viewport, Whitening,
 };
-pub use style::{Alignment, Border, Distribute, Edges, Gap, Length, Placed, SelfAlign, Space, Style, Track, rgb, rgba};
+pub use style::{
+    Alignment, Border, Distribute, Edges, Gap, Length, Placed, SelfAlign, Shadow, Space, Style, Track, rgb, rgba,
+};
 pub use svg::{SvgId, SvgSource};
 pub use table::{Dragging, Focus, Made, Mark, Selection, Table};
 pub use tree::{
@@ -198,7 +200,7 @@ pub use tree::{Look, same};
 pub use view::{Controls, EventData, Handed, Method, Took, View, ended, handed, output, plain, take_in, unmatched};
 pub use widget::{
     Anchor, Arrange, Axis, Capsule, Draws, Inside, Jump, Keeps, Laid, Layer, Lines, MarkDraw, Offer, Offered, Opens,
-    Quad, Reads, Sample, Selected, Selects, Side, Slices, Span, Stand, Stateless, TextDraw, Tip, Widget,
+    Quad, Reads, Sample, Selected, Selects, ShadowDraw, Side, Slices, Span, Stand, Stateless, TextDraw, Tip, Widget,
 };
 
 /// What a screen's code names: the tree, the stock widgets, the style, the screen, and what its markup and its
@@ -211,8 +213,8 @@ pub mod prelude {
     pub use crate::{
         Alignment, Border, CallArea, Called, Controls, Distribute, DragSource, DropTarget, Edges, EventData, Gap,
         Inside, ItemKey, Key, KeyPath, Length, Node, Part, Payload, PinConfig, PinName, Pinned, Placed, Raised, Raises,
-        Resize, Rope, Rows, Screen, Segment, Selects, SelfAlign, Shaping, Side, Space, Str, Style, SvgSource, Target,
-        Track, Tree, Unfocus, Unpin, View, Viewport, rgb, rgba, text,
+        Resize, Rope, Rows, Screen, Segment, Selects, SelfAlign, Shadow, Shaping, Side, Space, Str, Style, SvgSource,
+        Target, Track, Tree, Unfocus, Unpin, View, Viewport, rgb, rgba, text,
     };
 }
 
