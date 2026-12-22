@@ -1646,3 +1646,82 @@ fn queue_bridge_handles_switch_config_compact_and_runtime_lru_cap() -> Result<()
     assert_eq!(harness.state(observer)?.latest.agents[0].generation, 3);
     Ok(())
 }
+
+#[test]
+fn multi_commit_branch_descended_from_main_enqueues_clean() -> Result<(), Unheard> {
+    // Catches depth-1 parent checks that falsely mark multi-commit agent branches as `MergeStatus::Overlaps`.
+    let (mut harness, _dir) = harness_with_queue("multi_commit_clean")?;
+    let observer = harness.root::<Observer>();
+    let tools = harness.root::<Tools>();
+
+    let mut seed = Batch::new();
+    let (request, tree_ref) = dummy_build_request(&mut seed, "aethereal-bloomery-brick-breaker")?;
+    let main_commit = seed
+        .stage(&Commit { tree: tree_ref, parents: Vec::new(), message: text!("main"), author: None })
+        .map_err(|why| Unheard::Program(format!("{why}")))?;
+    let commit_1 = seed
+        .stage(&Commit { tree: tree_ref, parents: vec![main_commit], message: text!("first attempt"), author: None })
+        .map_err(|why| Unheard::Program(format!("{why}")))?;
+    let commit_2 = seed
+        .stage(&Commit { tree: tree_ref, parents: vec![commit_1], message: text!("fix compile error"), author: None })
+        .map_err(|why| Unheard::Program(format!("{why}")))?;
+    seed.event(&HeadMoved { symbol: MAIN_SOURCE.symbol(), to: main_commit.erase() }, Cause::Seed)
+        .map_err(|why| Unheard::Program(format!("{why}")))?;
+    seed.event(&request, Cause::Seed).map_err(|why| Unheard::Program(format!("{why}")))?;
+    let build_seq = append_batch(&mut harness, Seq::ZERO, &seed)?;
+    harness.settle();
+
+    let req = EnqueuePatch {
+        stage: Str::from_static("stage-1"),
+        title: Str::from_static("Add Brick Breaker"),
+        summary: Str::from_static("Multi-commit branch created from engine/main."),
+        branch: Str::from_static("branch/desk-agent-6"),
+        crate_dir: Str::from_static("crates/aethereal-chassis-bloomery/guests/brick_breaker"),
+        commit: commit_2,
+        tree: tree_ref,
+        build: build_seq,
+        pin: None,
+        files_touched: Str::from_static("6 files"),
+        diff_lines: vec![
+            Str::from_static("diff --git a/lib.rs b/lib.rs"),
+            Str::from_static("@@ -0,0 +1,1 @@"),
+            Str::from_static("+fn main() {}"),
+        ],
+        cost_ledger_text: None,
+        cost_survey_text: None,
+        attention_report_json: None,
+        baseline_attention_json: None,
+        discharge_ledger_json: None,
+        attention_config_toml: None,
+        discharges: Vec::new(),
+    };
+    let input_blob = harness.put(to_bytes(&req).map_err(|why| Unheard::Program(format!("{why}")))?)?;
+    let listed = harness.ask(tools, &ListTools)?;
+    harness.settle();
+    let Answered::Yes(Sheets { revision, .. }) = harness.answer(listed)? else {
+        panic!("ListTools must answer Sheets");
+    };
+    let asked = harness.ask(
+        tools,
+        &CallTool {
+            tool: Str::from_static(<EnqueuePatch as ToolSpec>::NAME),
+            revision,
+            input: input_blob,
+            caller: Caller::Owner,
+        },
+    )?;
+    harness.settle();
+    let Answered::Yes(Called::Output(out_blob)) = harness.answer(asked)? else {
+        panic!("enqueue_patch must succeed");
+    };
+    let out_bytes = harness.read(&out_blob).map(<[u8]>::to_vec).unwrap_or_default();
+    let enqueued = from_bytes::<PatchEnqueued>(&out_bytes, &mut Budget::new(4096))?;
+    let PatchEnqueued::Queued { clean, .. } = enqueued else {
+        panic!("expected PatchEnqueued::Queued");
+    };
+    assert!(clean, "multi-commit branch descended from engine/main must enqueue as Clean");
+    let snap = &harness.state(observer)?.latest;
+    assert_eq!(snap.patches.len(), 1);
+    assert_eq!(snap.patches[0].merge_status, MergeStatus::Clean);
+    Ok(())
+}

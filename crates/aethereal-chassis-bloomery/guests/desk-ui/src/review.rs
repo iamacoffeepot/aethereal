@@ -224,6 +224,10 @@ pub fn parse_patch_files(patch: &QueuedPatch) -> Vec<ParsedDiffFile> {
         }
     }
 
+    if files.len() > 1 {
+        files.retain(|file| !(file.lines.is_empty() && file.added == 0 && file.removed == 0));
+    }
+
     files
 }
 
@@ -335,4 +339,40 @@ fn parse_hunk_starts(hunk: &str) -> Option<(u32, u32)> {
     let old_start = old_part.split(',').next()?.parse::<u32>().ok()?;
     let new_start = new_part.split(',').next()?.parse::<u32>().ok()?;
     Some((old_start, new_start))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aethereal_bloomery_stage::{AttentionSummary, CostSummary, MergeStatus};
+
+    #[test]
+    fn parse_patch_files_drops_empty_directory_entry_when_files_exist() {
+        let patch = QueuedPatch {
+            id: 1,
+            stage: Str::from_static("stage-1"),
+            title: Str::from_static("Add game"),
+            summary: Str::empty(),
+            branch: Str::from_static("branch/test"),
+            files_touched: Str::empty(),
+            merge_status: MergeStatus::Clean,
+            merge_error: Str::empty(),
+            previewing: false,
+            diff_lines: vec![
+                Str::from_static("diff --git a/crates/guests/brick_breaker b/crates/guests/brick_breaker"),
+                Str::from_static(
+                    "diff --git a/crates/guests/brick_breaker/src/lib.rs b/crates/guests/brick_breaker/src/lib.rs",
+                ),
+                Str::from_static("@@ -0,0 +1,2 @@"),
+                Str::from_static("+fn a() {}"),
+                Str::from_static("+fn b() {}"),
+            ],
+            cost: CostSummary::default(),
+            attention: AttentionSummary::default(),
+        };
+        let files = parse_patch_files(&patch);
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path.as_str(), "crates/guests/brick_breaker/src/lib.rs");
+        assert_eq!(files[0].added, 2);
+    }
 }

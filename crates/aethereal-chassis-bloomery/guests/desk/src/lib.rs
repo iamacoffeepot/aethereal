@@ -82,6 +82,17 @@ const TIP_DELAY_MILLIS: Duration = Duration::from_millis(320);
 
 /// Cached derived view payloads for the Files and Review drawer tabs so continuous resize frames never re-parse
 /// Markdown documents, re-run syntax highlighting, or re-parse patch diffs.
+/// Ephemeral inline rename state for renaming a project in the left Projects sidebar.
+#[derive(Debug, Default)]
+enum ProjectRenameState {
+    #[default]
+    Idle,
+    Editing {
+        stage_id: Str,
+        draft: Str,
+    },
+}
+
 #[derive(Debug, Default)]
 struct DrawerViewCache {
     file_markdown_blocks: Blocks,
@@ -91,6 +102,8 @@ struct DrawerViewCache {
     review_collapsible_rows: Vec<review::ReviewDiffRow>,
     chat_threads: Vec<(ActiveAgent, Thread)>,
     agent_capabilities: Vec<(ActiveAgent, SessionCapabilities)>,
+    agent_queued_messages: Vec<(ActiveAgent, Vec<QueuedMessage>)>,
+    project_rename: ProjectRenameState,
     boot_stage_synced: bool,
 }
 

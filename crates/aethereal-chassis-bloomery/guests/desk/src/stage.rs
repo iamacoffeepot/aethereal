@@ -93,7 +93,7 @@ impl Desk {
 
     #[must_use]
     pub fn blank_stage_hint_text(&self) -> String {
-        format!("{} · Empty stage — ask Main to build here", self.active_stage_title())
+        format!("{} · Empty stage — describe what to build in chat", self.active_stage_title())
     }
 
     #[must_use]
@@ -403,7 +403,15 @@ impl Desk {
 
     #[must_use]
     pub fn stage_activity_badge(&self, stage_id: &str) -> Str {
-        let workers = self.stage_hub.workers.iter().filter(|job| job.stage.as_str() == stage_id).count();
+        let workers = self
+            .stage_hub
+            .workers
+            .iter()
+            .filter(|job| {
+                job.stage.as_str() == stage_id
+                    && matches!(job.phase, WorkerPhase::Editing | WorkerPhase::Compiling | WorkerPhase::Verifying)
+            })
+            .count();
         let patches = self.stage_hub.patches.iter().filter(|patch| patch.stage.as_str() == stage_id).count();
         format_activity_counts(workers, patches)
     }

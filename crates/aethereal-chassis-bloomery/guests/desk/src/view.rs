@@ -2251,6 +2251,31 @@ aethereal_ui::view! { Desk, ui,
                         }
                     }
                     Column { style: horizontal_rim(self.header_rim()) }
+                    Row {
+                        name: project_rename_bar,
+                        show: self.is_renaming_project(),
+                        style: agent_rename_bar(self.theme),
+                        TextInput {
+                            name: project_rename_input,
+                            style: agent_rename_input(self.theme),
+                            text: self.project_rename_draft(),
+                            most_lines: 1,
+                            enter: Enter::Submits,
+                            change => self.typed_project_rename(),
+                            submit => self.submit_project_rename(),
+                            blur: Raises::Nothing,
+                        }
+                        Button {
+                            style: agent_notice_action_btn(self.theme) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                            click => self.submit_project_rename(),
+                            Text { style: agent_dropdown_label(self.theme, true), "Save" }
+                        }
+                        Button {
+                            style: queue_inline_x_btn { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                            click => self.cancel_project_rename(),
+                            Text { style: remove_x_text(self.theme), "×" }
+                        }
+                    }
                     Scroll { ..,
                         style: projects_sidebar_scroll(self.theme),
                         Column {
@@ -2320,6 +2345,12 @@ aethereal_ui::view! { Desk, ui,
                                             style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                                             click => self.project_ctx_open_files(project.index),
                                             Text { style: agent_dropdown_label(self.theme, false), "Open Files" }
+                                        }
+                                        Button {
+                                            show: project.can_archive,
+                                            style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                                            click => self.start_project_rename(project.index),
+                                            Text { style: agent_dropdown_label(self.theme, false), "Rename project" }
                                         }
                                         Button {
                                             style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },

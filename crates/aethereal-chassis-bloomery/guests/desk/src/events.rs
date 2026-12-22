@@ -1006,7 +1006,7 @@ impl Desk {
                 self.tool = ToolMode::None;
                 self.pen_preview.clear();
                 self.clear_submitted_markup();
-                self.initialize_draft_on_first_send(draft_id, sent_text, turn)?;
+                self.initialize_draft_on_first_send(draft_id, &sent_text, turn)?;
                 turn.subscribe::<Tick>();
                 return Ok(());
             }
@@ -1016,7 +1016,7 @@ impl Desk {
                 self.tool = ToolMode::None;
                 self.pen_preview.clear();
                 self.clear_submitted_markup();
-                let action = StageAgentAction::Prompt { agent_id, content: sent_text };
+                let action = StageAgentAction::Prompt { agent_id, content: self.outbound_request_text(&sent_text) };
                 self.send_stage_command(&StageBusCommand::Agent(action), turn)?;
                 turn.subscribe::<Tick>();
                 return Ok(());
@@ -1292,5 +1292,59 @@ impl Desk {
     fn project_entry_id(&self, index: u64) -> Option<Str> {
         let idx = usize::try_from(index).unwrap_or(usize::MAX);
         self.all_project_entries().into_iter().nth(idx).map(|(stage_id, _, _)| stage_id)
+    }
+
+    #[must_use]
+    pub fn is_renaming_project(&self) -> bool {
+        matches!(self.drawer_cache.project_rename, super::ProjectRenameState::Editing { .. })
+    }
+
+    #[must_use]
+    pub fn project_rename_draft(&self) -> String {
+        match &self.drawer_cache.project_rename {
+            super::ProjectRenameState::Editing { draft, .. } => draft.as_str().to_owned(),
+            super::ProjectRenameState::Idle => String::new(),
+        }
+    }
+
+    pub fn start_project_rename(&mut self, index: u64) {
+        let Ok(idx) = usize::try_from(index) else {
+            return;
+        };
+        let Some((stage_id, title, _)) = self.all_project_entries().into_iter().nth(idx) else {
+            return;
+        };
+        if aethereal_bloomery_stage::is_void_stage(stage_id.as_str()) {
+            return;
+        }
+        self.drawer_cache.project_rename = super::ProjectRenameState::Editing { stage_id, draft: title };
+        self.ui.focus(&DeskNode::ProjectRenameInput.path());
+    }
+
+    pub fn typed_project_rename(&mut self, value: String) {
+        if let super::ProjectRenameState::Editing { draft, .. } = &mut self.drawer_cache.project_rename {
+            *draft = Str::from_owned(value);
+        }
+    }
+
+    pub fn cancel_project_rename(&mut self) {
+        self.drawer_cache.project_rename = super::ProjectRenameState::Idle;
+    }
+
+    pub fn submit_project_rename(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let state = mem::take(&mut self.drawer_cache.project_rename);
+        let (stage_id, draft) = match state {
+            super::ProjectRenameState::Editing { stage_id, draft } => (stage_id, draft),
+            super::ProjectRenameState::Idle => return Ok(()),
+        };
+        let trimmed = draft.as_str().trim();
+        if trimmed.is_empty() {
+            return Ok(());
+        }
+        let title = Str::copy_str(trimmed);
+        if let Some(stage) = self.stage_hub.stages.iter_mut().find(|item| item.id == stage_id) {
+            stage.title = title.clone();
+        }
+        self.send_stage_command(&StageBusCommand::RenameStage { id: stage_id, title }, turn)
     }
 }

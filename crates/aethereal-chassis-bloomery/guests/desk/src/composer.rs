@@ -117,6 +117,13 @@ impl Desk {
                 "[Active project: Void (Bloomery Studio shell & home canvas). Route Studio application changes through Void's Patch Queue.]\n\n{}",
                 prompt.as_str()
             )
+        } else if self.active_stage_is_blank() {
+            let stage_id = self.active_stage_id();
+            let stage_title = self.active_stage_title();
+            text!(
+                "[Active project: Blank stage \"{stage_title}\" (id: `{stage_id}`). To build a new playable game/app here: create a crate under `crates/aethereal-chassis-bloomery/guests/<slug>/` (matching `guests/pong/Cargo.toml` and `src/lib.rs`, subscribing to `StageBus` with `SubscribeStage`/`StageControl` and reporting `StageState {{ id: \"{stage_id}\", title: \"<Game Name>\", is_blank: false, .. }}`), compile with `plan_crate_graph` + `request_build` + `wait_for_build`, verify in `open_build_ui_sandbox`, and submit via `submit_patch` with `pin: {{ name: \"{stage_id}\", kind: \"bloomery.<slug>\", layer: \"Back\" }}`.]\n\n{}",
+                prompt.as_str()
+            )
         } else {
             prompt.clone()
         }
@@ -620,6 +627,14 @@ impl Desk {
         self.wall_now_secs = now_secs;
         self.state.begin_waiting(next.text.clone());
         let _ = self.thread.asked(next.text.clone(), next.attachments.clone(), now_secs);
+        if let super::desk_state::ActiveAgent::Draft(draft_id) = self.active_agent {
+            self.chat_open = true;
+            self.sent_attachments = next.attachments;
+            self.tool = ToolMode::None;
+            turn.subscribe::<Tick>();
+            self.initialize_draft_on_first_send(draft_id, &next.text, turn)?;
+            return Ok(());
+        }
         if let Some(agent_id) = self.active_agent.agent_id() {
             self.chat_open = true;
             self.sent_attachments = next.attachments;
