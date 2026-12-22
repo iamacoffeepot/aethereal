@@ -4,9 +4,7 @@
 
 use super::Grid;
 use super::colour::Coloured;
-use super::geometry::Edge;
-#[cfg(test)]
-use super::geometry::Point;
+use super::geometry::{Edge, Point};
 use aethereal_math::QuadraticBezier;
 
 /// Where a contour crosses a row, and which way: `1` going up, `-1` going down.
@@ -14,6 +12,13 @@ use aethereal_math::QuadraticBezier;
 struct Crossing {
     x: f64,
     winding: i32,
+}
+
+/// One y-monotonic piece of an edge, pre-split once before scanning rows so each row skips spans outside `[min_y, max_y)`.
+#[derive(Debug, Clone, Copy)]
+enum Span {
+    Line { start: Point, end: Point, min_y: f64, max_y: f64, rising: bool },
+    Quadratic { curve: QuadraticBezier, min_y: f64, max_y: f64, rising: bool },
 }
 
 /// How a texel's sign compared with the outline's.
@@ -29,13 +34,24 @@ enum Sign {
 
 /// Turns the sign of each texel of `field` whose median disagrees with whether its centre is inside `edges`.
 pub fn correct(field: &mut [[f64; 3]], grid: Grid, edges: &[Coloured]) {
+    let spans = prepare_spans(edges.iter().map(|coloured| coloured.edge));
     let mut signs = vec![Sign::Kept; field.len()];
     let mut undecided = false;
+    let mut row_crossings = Vec::new();
     for row in 0..grid.height {
-        let crossings = crossings(edges.iter().map(|coloured| coloured.edge), grid.centre(0, row).y);
+        let y = grid.centre(0, row).y;
+        collect_crossings(&spans, y, &mut row_crossings);
+        row_crossings.sort_unstable_by(|a, b| a.x.total_cmp(&b.x));
+        let mut winding_right: i32 = row_crossings.iter().map(|crossing| crossing.winding).sum();
+        let mut cursor = 0_usize;
         for column in 0..grid.width {
+            let x = grid.centre(column, row).x;
+            while cursor < row_crossings.len() && row_crossings[cursor].x <= x {
+                winding_right -= row_crossings[cursor].winding;
+                cursor += 1;
+            }
+            let inside = winding_right != 0;
             let index = row * grid.width + column;
-            let inside = filled(&crossings, grid.centre(column, row).x);
             let median = median(field[index]);
             signs[index] = if median == 0.0 {
                 undecided = true;
@@ -84,7 +100,10 @@ pub fn correct(field: &mut [[f64; 3]], grid: Grid, edges: &[Coloured]) {
 /// Whether `at` is inside `edges`, by the nonzero rule.
 #[cfg(test)]
 pub fn inside(edges: &[Coloured], at: Point) -> bool {
-    filled(&crossings(edges.iter().map(|coloured| coloured.edge), at.y), at.x)
+    let spans = prepare_spans(edges.iter().map(|coloured| coloured.edge));
+    let mut row_crossings = Vec::new();
+    collect_crossings(&spans, at.y, &mut row_crossings);
+    row_crossings.iter().filter(|crossing| crossing.x > at.x).map(|crossing| crossing.winding).sum::<i32>() != 0
 }
 
 /// The median of three values.
@@ -92,42 +111,84 @@ pub fn median([a, b, c]: [f64; 3]) -> f64 {
     a.min(b).max(a.max(b).min(c))
 }
 
-/// Whether a point at `x` on a row is inside, by the nonzero rule: the windings of the crossings to its right sum to
-/// other than zero.
-fn filled(crossings: &[Crossing], x: f64) -> bool {
-    crossings.iter().filter(|crossing| crossing.x > x).map(|crossing| crossing.winding).sum::<i32>() != 0
-}
-
-/// Where `edges` cross the row at `y`. Each edge counts its lower end and not its upper, so a row through the point
-/// where two edges meet counts it once, and a row touching a curve where it turns counts nothing.
-fn crossings(edges: impl Iterator<Item = Edge>, y: f64) -> Vec<Crossing> {
-    let mut crossings = Vec::new();
+/// Pre-splits `edges` into y-monotonic spans, discarding horizontal segments that never cross any row.
+fn prepare_spans(edges: impl Iterator<Item = Edge>) -> Vec<Span> {
+    let mut spans = Vec::new();
     for edge in edges {
-        let curve = match edge {
-            Edge::Line([start, end]) => QuadraticBezier::new(start.array(), start.lerp(end, 0.5).array(), end.array()),
-            Edge::Quadratic([start, control, end]) => QuadraticBezier::new(start.array(), control.array(), end.array()),
-        };
-        if let Some(turn) = curve.y_extremum() {
-            let (first, second) = curve.split(turn);
-            crossings.extend(cross(first, y));
-            crossings.extend(cross(second, y));
-        } else {
-            crossings.extend(cross(curve, y));
+        match edge {
+            Edge::Line([start, end]) => {
+                if start.y != end.y {
+                    let rising = end.y > start.y;
+                    let (min_y, max_y) = if rising {
+                        (start.y, end.y)
+                    } else {
+                        (end.y, start.y)
+                    };
+                    spans.push(Span::Line { start, end, min_y, max_y, rising });
+                }
+            }
+            Edge::Quadratic([start, control, end]) => {
+                let curve = QuadraticBezier::new(start.array(), control.array(), end.array());
+                if let Some(turn) = curve.y_extremum() {
+                    let (first, second) = curve.split(turn);
+                    push_quadratic_span(&mut spans, first);
+                    push_quadratic_span(&mut spans, second);
+                } else {
+                    push_quadratic_span(&mut spans, curve);
+                }
+            }
         }
     }
-    crossings
+
+    spans
 }
 
-/// Where a quadratic curve that only rises or only falls crosses the row at `y`, if it does.
-fn cross(curve: QuadraticBezier, y: f64) -> Option<Crossing> {
-    let [start_y, control_y, end_y] = [curve.start[1], curve.control[1], curve.end[1]];
-    let rising = start_y <= y && y < end_y;
-    let falling = end_y <= y && y < start_y;
-    let crosses = rising || falling;
-    if !crosses {
-        return None;
+/// Pushes one y-monotonic quadratic curve span when its endpoints differ in `y`.
+fn push_quadratic_span(spans: &mut Vec<Span>, curve: QuadraticBezier) {
+    let (start_y, end_y) = (curve.start[1], curve.end[1]);
+    if start_y == end_y {
+        return;
     }
+    let rising = end_y > start_y;
+    let (min_y, max_y) = if rising {
+        (start_y, end_y)
+    } else {
+        (end_y, start_y)
+    };
+    spans.push(Span::Quadratic { curve, min_y, max_y, rising });
+}
 
+/// Collects every crossing of `spans` with the horizontal row at `y` into `crossings`.
+fn collect_crossings(spans: &[Span], y: f64, crossings: &mut Vec<Crossing>) {
+    crossings.clear();
+    for &span in spans {
+        match span {
+            Span::Line { start, end, min_y, max_y, rising } => {
+                if y < min_y || y >= max_y {
+                    continue;
+                }
+                let along = ((y - start.y) / (end.y - start.y)).clamp(0.0, 1.0);
+                let x = start.x + (end.x - start.x) * along;
+                let winding = if rising {
+                    1
+                } else {
+                    -1
+                };
+                crossings.push(Crossing { x, winding });
+            }
+            Span::Quadratic { curve, min_y, max_y, rising } => {
+                if y < min_y || y >= max_y {
+                    continue;
+                }
+                crossings.push(cross_quadratic(curve, y, rising));
+            }
+        }
+    }
+}
+
+/// Where a y-monotonic quadratic curve known to span `[min_y, max_y)` crosses the row at `y`.
+fn cross_quadratic(curve: QuadraticBezier, y: f64, rising: bool) -> Crossing {
+    let [start_y, control_y, end_y] = [curve.start[1], curve.control[1], curve.end[1]];
     let bend = start_y - 2.0 * control_y + end_y;
     let slope = 2.0 * (control_y - start_y);
     let offset = start_y - y;
@@ -152,5 +213,5 @@ fn cross(curve: QuadraticBezier, y: f64) -> Option<Crossing> {
     } else {
         -1
     };
-    Some(Crossing { x, winding })
+    Crossing { x, winding }
 }

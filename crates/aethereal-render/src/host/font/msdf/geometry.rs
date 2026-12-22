@@ -65,9 +65,13 @@ impl Point {
         self.x * other.y - self.y * other.x
     }
 
-    /// The length.
+    /// The length, computed directly via hardware `sqrt` since field coordinates stay within `MAX_SIDE`.
+    #[allow(
+        clippy::imprecise_flops,
+        reason = "field coordinates stay within MAX_SIDE so x^2 + y^2 cannot overflow and avoids libm hypot"
+    )]
     pub fn length(self) -> f64 {
-        self.x.hypot(self.y)
+        (self.x * self.x + self.y * self.y).sqrt()
     }
 
     /// The vector of length one along this one: `y` for the zero vector, as msdfgen takes it.
@@ -152,6 +156,19 @@ impl Edge {
     pub const fn end(self) -> Point {
         match self {
             Self::Line([_, end]) | Self::Quadratic([_, _, end]) => end,
+        }
+    }
+
+    /// The tight axis-aligned bounding box `(min, max)` covering this edge, including any curve extremum.
+    pub fn bounds(self) -> (Point, Point) {
+        match self {
+            Self::Line([start, end]) => {
+                (Point::new(start.x.min(end.x), start.y.min(end.y)), Point::new(start.x.max(end.x), start.y.max(end.y)))
+            }
+            Self::Quadratic(points) => {
+                let (min, max) = bezier(points).bounds();
+                (Point::from_array(min), Point::from_array(max))
+            }
         }
     }
 

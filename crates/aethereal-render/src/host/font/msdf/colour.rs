@@ -21,8 +21,14 @@ impl Colour {
     pub const WHITE: Self = Self(7);
 
     /// Whether the colour has channel `channel`: 0 red, 1 green, 2 blue.
+    #[cfg(test)]
     pub const fn has(self, channel: usize) -> bool {
         self.0 & (1 << channel) != 0
+    }
+
+    /// The channel bitmask: bit 0 red, bit 1 green, bit 2 blue.
+    pub const fn bits(self) -> u8 {
+        self.0
     }
 
     /// The channels both colours have.

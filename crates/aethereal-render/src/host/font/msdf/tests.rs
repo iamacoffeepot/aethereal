@@ -171,3 +171,35 @@ fn an_outline_whose_field_would_exceed_the_side_limit_returns_empty() {
     assert_eq!(field.height, 0);
     assert!(field.pixels.is_empty());
 }
+
+#[test]
+fn bounded_distances_match_brute_force_across_ascii() {
+    let font = noto();
+    let scale = font.metrics().pixels_per_unit(BASE_PIXELS_PER_EM);
+    for character in '!'..='~' {
+        let Some(outline) = font.metrics().glyph(character).and_then(|glyph| font.outline(glyph)) else {
+            continue;
+        };
+        let contours = contours(outline, scale);
+        let Some(grid) = Grid::around(&contours, DEFAULT_PADDING) else {
+            continue;
+        };
+        let edges = colour(contours).into_iter().flatten().collect::<Vec<_>>();
+        let bounded = edges.iter().copied().map(BoundedEdge::of).collect::<Vec<_>>();
+        let all_channels = bounded.iter().fold(0_u8, |mask, entry| mask | entry.colour.bits()) == 0b111;
+        let mut row_seed = [0_usize; 3];
+        for row in 0..grid.height {
+            let mut seed = row_seed;
+            for column in 0..grid.width {
+                let centre = grid.centre(column, row);
+                let (fast, winners) = distances_bounded(&bounded, all_channels, seed, centre);
+                let exact = distances(&edges, centre);
+                assert_eq!(fast, exact, "mismatch on {character:?} at ({column}, {row})");
+                seed = winners;
+                if column == 0 {
+                    row_seed = winners;
+                }
+            }
+        }
+    }
+}
