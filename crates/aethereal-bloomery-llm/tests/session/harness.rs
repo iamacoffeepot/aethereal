@@ -283,6 +283,7 @@ impl ViewReplay {
 
         match step {
             ViewFoldStep::Read(targets) => LiveFold::Read(targets),
+            ViewFoldStep::ReadSchema(kind_id) => LiveFold::ReadSchema(kind_id),
             ViewFoldStep::Done => LiveFold::Done,
             ViewFoldStep::Fault { entry, detail } => LiveFold::Fault { reason: ViewFaultReason::Failed, entry, detail },
         }

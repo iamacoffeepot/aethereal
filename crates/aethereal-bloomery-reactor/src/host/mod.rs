@@ -38,9 +38,9 @@ pub use root::{
 };
 pub use runner::{
     CompilingView, FetchingView, FoldEntries, FoldingView, LoadingViewSnapshot, OpenView, OpeningView, PagingView,
-    QueryBatch, QueryingView, ResumeArtifacts, SavingViewSnapshot, SnapshottingView, TakeSnapshot, ViewRunner,
-    ViewRunnerConfig, ViewWorker, ViewWorkerConfig, WorkerFold, WorkerOpened, WorkerQueried, WorkerQueryOutcome,
-    WorkerSnapshot,
+    QueryBatch, QueryingView, ResumeArtifacts, ResumeSchema, SavingViewSnapshot, SnapshottingView, TakeSnapshot,
+    ViewRunner, ViewRunnerConfig, ViewWorker, ViewWorkerConfig, WorkerFold, WorkerOpened, WorkerQueried,
+    WorkerQueryOutcome, WorkerSnapshot,
 };
 pub use settings::{ReactorSettings, Unfit};
 pub use snapshot::{

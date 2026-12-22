@@ -20,6 +20,7 @@ guest = []
 
 [dependencies]
 aethereal-actor = { path = "../aethereal-actor", optional = true }
+aethereal-bloomery-reactor-derive = { path = "../aethereal-bloomery-reactor-derive" }
 aethereal-data = { path = "../aethereal-data" }
 # The ledger's and the programs' vocabulary alone: a view's or a reactor's module builds without the actor runtime
 # (ADR-0065).

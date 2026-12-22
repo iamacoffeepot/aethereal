@@ -155,6 +155,7 @@ impl WasmView {
     fn folded(&self, step: Result<ViewFoldStep, Halt>) -> LiveFold {
         match step {
             Ok(ViewFoldStep::Read(targets)) => LiveFold::Read(targets),
+            Ok(ViewFoldStep::ReadSchema(kind_id)) => LiveFold::ReadSchema(kind_id),
             Ok(ViewFoldStep::Done) => LiveFold::Done,
             // The view's own failure, as its `FaultError` says it.
             Ok(ViewFoldStep::Fault { entry, detail }) => {

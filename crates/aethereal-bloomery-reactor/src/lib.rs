@@ -30,6 +30,7 @@
 #![forbid(unsafe_code)]
 
 extern crate alloc;
+extern crate self as aethereal_bloomery_reactor;
 #[cfg(any(test, feature = "guest"))]
 extern crate std;
 
@@ -58,10 +59,11 @@ mod view;
 mod wire;
 
 pub use aethereal_bloomery_program::{ErasedReadSlice, ErasedReadSlot, FetchedBatch, ReadBatch, ReadSlice, ReadSlot};
+pub use aethereal_bloomery_reactor_derive::{reactor, view};
 pub use contract::{
     AnyRequest, Artifact, At, ConfigForm, ConfigSpec, Deliverable, DispatchFold, DispatchReaction, Emission,
-    EmissionItem, EmissionSet, Event, ListsEmission, ListsView, MovesHead, OnFold, OnReaction, Request, Subscription,
-    SubscriptionItem, SubscriptionSet, ViewSet, dispatch_fold, dispatch_reaction, matches_subscriptions,
+    EmissionItem, EmissionSet, Event, ListsEmission, ListsView, MovesHead, OnFold, OnReaction, Request, SchemaLookup,
+    Subscription, SubscriptionItem, SubscriptionSet, ViewSet, dispatch_fold, dispatch_reaction, matches_subscriptions,
     produced_artifact, produced_ref,
 };
 pub use event::{
@@ -77,12 +79,13 @@ pub use host::{
     OpenedView, OpeningView, PagingLog, PagingView, QueryBatch, QueryingView, Reaction, ReactionConfig,
     ReactionFinished, ReactionLimits, ReactorBundleCode, ReactorBundleCompiled, ReactorBundleCompiler,
     ReactorBundleCompilerConfig, ReactorCompiler, ReactorExecutionStep, ReactorExecutor, ReactorNeed, ReactorSettings,
-    ReadingBatch, ResumeArtifacts, Retire, SaveViewSnapshot, SavingViewSnapshot, SnapshotLoading, SnapshotSaving,
-    SnapshottingView, StartReaction, StoredViewSnapshot, SuspendedReaction, SuspendedReactor, Swap, TakeSnapshot,
-    Unfit, Unfolded, Unheaded, Unput, ViewBundleCode, ViewBundleCompiled, ViewBundleCompiler, ViewBundleCompilerConfig,
-    ViewCompiler, ViewExecutor, ViewFailed, ViewFaulted, ViewInstance, ViewLimits, ViewReached, ViewRunner,
-    ViewRunnerConfig, ViewSnapshotLoaded, ViewSnapshotSaved, ViewSnapshotStore, ViewSwapped, ViewWarmed, ViewWorker,
-    ViewWorkerConfig, WorkerFold, WorkerOpened, WorkerQueried, WorkerQueryOutcome, WorkerSnapshot, entry_fingerprint,
+    ReadingBatch, ResumeArtifacts, ResumeSchema, Retire, SaveViewSnapshot, SavingViewSnapshot, SnapshotLoading,
+    SnapshotSaving, SnapshottingView, StartReaction, StoredViewSnapshot, SuspendedReaction, SuspendedReactor, Swap,
+    TakeSnapshot, Unfit, Unfolded, Unheaded, Unput, ViewBundleCode, ViewBundleCompiled, ViewBundleCompiler,
+    ViewBundleCompilerConfig, ViewCompiler, ViewExecutor, ViewFailed, ViewFaulted, ViewInstance, ViewLimits,
+    ViewReached, ViewRunner, ViewRunnerConfig, ViewSnapshotLoaded, ViewSnapshotSaved, ViewSnapshotStore, ViewSwapped,
+    ViewWarmed, ViewWorker, ViewWorkerConfig, WorkerFold, WorkerOpened, WorkerQueried, WorkerQueryOutcome,
+    WorkerSnapshot, entry_fingerprint,
 };
 #[cfg(feature = "mail")]
 pub use mail::{

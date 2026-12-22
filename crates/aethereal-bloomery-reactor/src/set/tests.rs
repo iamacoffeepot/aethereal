@@ -3,10 +3,10 @@ use crate::samples::{Echo, Note, Notes, Posted, Tally, Totaled, Totals};
 use crate::{Artifact, Event, MovesHead, Queries, Reactor, ReactorEnv, Request, Requests, View, ViewEnv};
 use aethereal_bloomery_journal::{Entry, KindSchema, Symbol};
 use aethereal_bloomery_program::{Env, FaultError, Mode, Program, ProgramManifest, Pure};
-use aethereal_data::{Kind, Plain, Str};
+use aethereal_data::{Evolve, Kind, Plain, Str};
 use alloc::vec;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "test.set.order")]
 struct Order;
 
@@ -14,7 +14,7 @@ struct Order;
 #[kind(name = "test.set.built")]
 struct Built;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "test.set.done")]
 struct Done;
 

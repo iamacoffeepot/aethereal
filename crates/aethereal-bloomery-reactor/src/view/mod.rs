@@ -5,13 +5,16 @@ mod run;
 
 pub use run::ViewRun;
 
-use crate::exchange::{Shared, read_batch_through, read_through};
+use crate::exchange::{Ask, Shared, read_batch_through, read_through};
 use crate::wire::ViewFoldResume;
-use crate::{SubscriptionSet, ViewName};
+use crate::{SchemaLookup, SubscriptionSet, ViewName};
 use aethereal_bloomery_journal::{Entry, ErasedRef, Journaled, Ref};
 use aethereal_bloomery_program::{FaultError, FetchedBatch, ReadBatch, ReadError};
-use aethereal_data::{Bare, Decode, Encode, Kind, text};
+use aethereal_data::{Bare, Decode, Encode, Kind, KindId, SchemaNodes, text};
+use alloc::collections::BTreeMap;
+use alloc::rc::Rc;
 use alloc::vec::Vec;
+use core::cell::RefCell;
 use core::future::Future;
 
 /// A projection of the journal: state folded from the entries of the kinds it subscribes to, read by queries
@@ -98,14 +101,39 @@ pub trait View: Default {
 /// A read is a round trip: its future yields a [`ViewFoldStep::Read`](crate::ViewFoldStep::Read) out of the fold, and
 /// is answered when the fold is resumed. Reading takes the environment mutably, so a fold has at most one read out at a
 /// time.
+/// What a view fold's round trip asks its host for.
+pub enum ViewAsk {
+    /// These artifacts, read in one round.
+    Read(Vec<ErasedRef>),
+    /// The stored schema of a prior-layout `KindId`.
+    ReadSchema(KindId),
+}
+
 pub struct ViewEnv {
-    exchange: Shared<Vec<ErasedRef>, ViewFoldResume>,
+    exchange: Shared<ViewAsk, ViewFoldResume>,
+    schemas: Rc<RefCell<BTreeMap<KindId, SchemaNodes>>>,
 }
 
 impl ViewEnv {
-    /// An environment whose reads go out through `exchange`.
-    pub(crate) const fn new(exchange: Shared<Vec<ErasedRef>, ViewFoldResume>) -> Self {
-        Self { exchange }
+    /// An environment whose reads go out through `exchange`, caching fetched schemas in `schemas`.
+    pub(crate) const fn new(
+        exchange: Shared<ViewAsk, ViewFoldResume>,
+        schemas: Rc<RefCell<BTreeMap<KindId, SchemaNodes>>>,
+    ) -> Self {
+        Self { exchange, schemas }
+    }
+
+    /// Reads the stored schema of `kind_id` from the journal, caching it for the lifetime of this view instance.
+    pub async fn read_schema(&mut self, kind_id: KindId) -> Option<SchemaNodes> {
+        if let Some(cached) = self.schemas.borrow().get(&kind_id) {
+            return Some(cached.clone());
+        }
+        let resumed = Ask::new(&self.exchange, ViewAsk::ReadSchema(kind_id)).await;
+        let ViewFoldResume::Schema(Some(schema)) = resumed else {
+            return None;
+        };
+        self.schemas.borrow_mut().insert(kind_id, schema.clone());
+        Some(schema)
     }
 
     /// Reads the artifact `reference` names.
@@ -122,7 +150,10 @@ impl ViewEnv {
     ///
     /// An empty batch returns immediately without a round trip.
     pub fn read_batch(&mut self, batch: ReadBatch) -> impl Future<Output = FetchedBatch> + use<'_> {
-        read_batch_through(&self.exchange, batch, |refs| refs, |ViewFoldResume::Artifacts(artifacts)| Some(artifacts))
+        read_batch_through(&self.exchange, batch, ViewAsk::Read, |resume| match resume {
+            ViewFoldResume::Artifacts(artifacts) => Some(artifacts),
+            ViewFoldResume::Schema(_) => None,
+        })
     }
 
     /// Reads the artifacts `refs` name, in one round trip, and answers with each in their order.
@@ -130,6 +161,15 @@ impl ViewEnv {
         &'env mut self,
         refs: &[Ref<K>],
     ) -> impl Future<Output = Vec<Result<K, ReadError>>> + use<'env, K> {
-        read_through(&self.exchange, refs, |refs| refs, |ViewFoldResume::Artifacts(artifacts)| Some(artifacts))
+        read_through(&self.exchange, refs, ViewAsk::Read, |resume| match resume {
+            ViewFoldResume::Artifacts(artifacts) => Some(artifacts),
+            ViewFoldResume::Schema(_) => None,
+        })
+    }
+}
+
+impl SchemaLookup for ViewEnv {
+    async fn read_schema(&mut self, kind_id: KindId) -> Option<SchemaNodes> {
+        Self::read_schema(self, kind_id).await
     }
 }

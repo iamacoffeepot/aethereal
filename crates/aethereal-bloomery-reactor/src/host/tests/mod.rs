@@ -31,7 +31,7 @@ use aethereal_bloomery_journal::{
 };
 use aethereal_bloomery_program::{FaultError, Memoized, ProgramName, ProgramRef, Transition, decode};
 use aethereal_data::{
-    Bare, Budget, Decode, Digest, Encode, Kind, KindId, KindName, Plain, Str, from_bytes, text, to_bytes,
+    Bare, Budget, Decode, Digest, Encode, Evolve, Kind, KindId, KindName, Plain, Str, from_bytes, text, to_bytes,
 };
 use aethereal_substrate::harness::{Asked, Harness, Jobbed, Steps, Unheard, desk};
 use aethereal_substrate::{BlockingRunner, BlockingWork, Bootstrap, Bootstrapping, Host, Inline, Jobs, Taken, Unbuilt};
@@ -88,21 +88,21 @@ impl Bootstrap<Desk> for Reactors {
 }
 
 /// A number added to a sum.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "test.reactor.bump")]
 pub struct Bump {
     pub by: u32,
 }
 
 /// A number a reactor answers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "test.reactor.ping")]
 pub struct Ping {
     pub value: u32,
 }
 
 /// A reactor's answer to a [`Ping`]: its number, and the sum it saw.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "test.reactor.pong")]
 pub struct Pong {
     pub value: u32,
@@ -110,14 +110,14 @@ pub struct Pong {
 }
 
 /// A reactor's word that it ran, in its version.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "test.reactor.ack")]
 pub struct Ack {
     pub version: u32,
 }
 
 /// An order to act on the notes `notes`, requesting a program of `bundle`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "test.reactor.order")]
 pub struct Order {
     pub bundle: Ref<Blob>,
@@ -872,6 +872,7 @@ impl Replayed {
 
         match step {
             ViewFoldStep::Read(targets) => LiveFold::Read(targets),
+            ViewFoldStep::ReadSchema(kind_id) => LiveFold::ReadSchema(kind_id),
             ViewFoldStep::Done => LiveFold::Done,
             ViewFoldStep::Fault { entry, detail } => LiveFold::Fault { reason: ViewFaultReason::Failed, entry, detail },
         }

@@ -4,16 +4,18 @@
 //! A fold moves the view into its future, which hands it back when it ends, so nothing borrows the view across a
 //! suspension: a query while a fold is suspended is refused, as the view's state is part-way through the batch.
 
+use super::ViewAsk;
 use crate::exchange::{Exchange, Shared, from_bare, shared, take, to_bare};
 use crate::wire::{ViewFoldResume, ViewFoldStep, ViewQueryReply};
 use crate::{SubscriptionSet, View, ViewEnv, matches_subscriptions};
-use aethereal_bloomery_journal::{Entry, ErasedRef, Seq};
+use aethereal_bloomery_journal::{Entry, Seq};
 use aethereal_bloomery_program::FaultError;
-use aethereal_data::{Kind, KindId, KindName, Str, text};
+use aethereal_data::{Kind, KindId, KindName, SchemaNodes, Str, text};
 use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
 use alloc::rc::Rc;
 use alloc::vec::Vec;
-use core::cell::Cell;
+use core::cell::{Cell, RefCell};
 use core::future::Future;
 use core::mem;
 use core::pin::Pin;
@@ -22,7 +24,7 @@ use core::task::{Context, Poll, Waker};
 /// One view's state, and the fold that may be suspended in it (ADR-0065).
 ///
 /// ```rust
-/// use aethereal_data::{Plain, to_bytes};
+/// use aethereal_data::{Evolve, Plain, to_bytes};
 /// use aethereal_bloomery_journal::{Cause, Entry, Seq};
 /// use aethereal_bloomery_program::FaultError;
 /// use aethereal_bloomery_reactor::{Event, View, ViewEnv, ViewFoldStep, ViewName, ViewQueryReply, ViewRun};
@@ -74,6 +76,7 @@ use core::task::{Context, Poll, Waker};
 /// ```
 pub struct ViewRun {
     state: State,
+    schemas: Rc<RefCell<BTreeMap<KindId, SchemaNodes>>>,
 }
 
 /// Where a view stands.
@@ -85,7 +88,7 @@ enum State {
         /// The fold's future, which owns the view until it ends.
         future: Folding,
         /// What it shares with its environment.
-        exchange: Shared<Vec<ErasedRef>, ViewFoldResume>,
+        exchange: Shared<ViewAsk, ViewFoldResume>,
         /// The position of the entry it is folding.
         entry: Rc<Cell<Seq>>,
     },
@@ -106,7 +109,10 @@ impl ViewRun {
     /// The view `V` as it begins, folded through nothing.
     #[must_use]
     pub fn new<V: View + 'static>() -> Self {
-        Self { state: State::Ready(Box::new(Materializing(V::default()))) }
+        Self {
+            state: State::Ready(Box::new(Materializing(V::default()))),
+            schemas: Rc::new(RefCell::new(BTreeMap::new())),
+        }
     }
 
     /// Whether a fold waits to be resumed.
@@ -128,7 +134,8 @@ impl ViewRun {
         };
         let exchange = shared();
         let entry = Rc::new(Cell::new(Seq::ZERO));
-        let future = view.fold_all(entries, ViewEnv::new(Rc::clone(&exchange)), Rc::clone(&entry));
+        let future =
+            view.fold_all(entries, ViewEnv::new(Rc::clone(&exchange), Rc::clone(&self.schemas)), Rc::clone(&entry));
         self.state = State::Folding { future, exchange, entry };
 
         self.drive()
@@ -184,7 +191,10 @@ impl ViewRun {
         let polled = future.as_mut().poll(&mut Context::from_waker(Waker::noop()));
         let at = entry.get();
         let (state, step) = match (polled, take(exchange)) {
-            (Poll::Pending, Exchange::Asking(targets)) => return ViewFoldStep::Read(targets),
+            (Poll::Pending, Exchange::Asking(ViewAsk::Read(targets))) => return ViewFoldStep::Read(targets),
+            (Poll::Pending, Exchange::Asking(ViewAsk::ReadSchema(kind_id))) => {
+                return ViewFoldStep::ReadSchema(kind_id);
+            }
             (Poll::Ready(Folded { view, outcome: Ok(()) }), _) => (State::Ready(view), ViewFoldStep::Done),
             (Poll::Ready(Folded { outcome: Err((entry, error)), .. }), _) => {
                 (State::Broken, ViewFoldStep::Fault { entry, detail: error.detail().clone() })
@@ -266,7 +276,7 @@ impl<V: View + 'static> Materialized for Materializing<V> {
 mod tests {
     use super::*;
     use crate::samples::{Note, Notes, Posted, Tally, Totaled, Totals, entry, plain, staged};
-    use aethereal_bloomery_journal::{Cause, Ref};
+    use aethereal_bloomery_journal::{Cause, ErasedRef, Ref};
     use alloc::vec;
 
     /// A list of notes of `texts`: its references, and the list.
@@ -363,7 +373,7 @@ mod tests {
             weight: u32,
         }
 
-        #[derive(Debug, Clone, PartialEq, Eq, Plain)]
+        #[derive(Debug, Clone, PartialEq, Eq, Plain, aethereal_data::Evolve)]
         #[kind(name = "test.view.mixed_posted")]
         struct MixedPosted {
             tag: Ref<Tag>,
@@ -432,5 +442,121 @@ mod tests {
             panic!("view answers after fold");
         };
         assert_eq!(from_bare::<Totaled>(&payload), Ok(Totaled { total: 40, posts: 1 }));
+    }
+
+    #[test]
+    fn view_macro_evolves_prior_layout_entry_through_read_schema_and_caches_schema() {
+        // Catches a `#[view]` `#[on]` handler faulting on a prior-layout entry instead of evolving via `ReadSchema`,
+        // or re-requesting the same `KindId` schema on subsequent entries of the same layout.
+        use aethereal_data::{Evolve, Plain, Schema, SchemaNodes};
+
+        #[derive(Debug, Clone, PartialEq, Eq, Plain)]
+        #[kind(name = "test.evolve.view_event")]
+        struct EventV1 {
+            count: u64,
+        }
+
+        #[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
+        #[kind(name = "test.evolve.view_event")]
+        struct EventV2 {
+            #[evolve(default = 10)]
+            bonus: u64,
+            count: u64,
+        }
+
+        #[derive(Plain)]
+        #[kind(name = "test.evolve.view_query")]
+        struct AskSum;
+
+        #[derive(Debug, PartialEq, Eq, Plain)]
+        #[kind(name = "test.evolve.view_answer")]
+        struct SumAnswer(u64);
+
+        #[derive(Default)]
+        struct EvolvingSum(u64);
+
+        #[crate::view(name = "evolving.sum", query = AskSum, answer = SumAnswer)]
+        impl EvolvingSum {
+            #[query]
+            fn answer(&self, _: &AskSum) -> Result<SumAnswer, FaultError> {
+                Ok(SumAnswer(self.0))
+            }
+
+            #[on]
+            fn on_event(&mut self, ev: EventV2) -> Result<(), FaultError> {
+                self.0 += ev.count + ev.bonus;
+                Ok(())
+            }
+        }
+
+        let e1 = entry(1, &EventV1 { count: 5 }, Cause::Seed);
+        let e2 = entry(2, &EventV1 { count: 7 }, Cause::Seed);
+        let mut run = ViewRun::new::<EvolvingSum>();
+
+        assert_eq!(run.fold_batch(vec![e1]), ViewFoldStep::ReadSchema(KindId::of::<EventV1>()));
+        assert_eq!(run.resume(ViewFoldResume::Schema(Some(SchemaNodes::of(&EventV1::SHAPE)))), ViewFoldStep::Done);
+        // Second entry with the same prior `KindId` must hit the per-view cache with zero `ReadSchema` round trips.
+        assert_eq!(run.fold_batch(vec![e2]), ViewFoldStep::Done);
+
+        let ViewQueryReply::Answer { payload, .. } = run.query(&plain(&AskSum)) else {
+            panic!("evolving view must answer after folding prior-layout entries");
+        };
+        assert_eq!(payload, plain(&SumAnswer((5 + 10) + (7 + 10))));
+    }
+
+    #[test]
+    fn missing_required_field_in_prior_layout_faults_view_naming_field() {
+        // Catches silent zero-defaulting when a prior-layout entry lacks a required field without `#[evolve(default)]`.
+        use aethereal_data::{Evolve, Plain, Schema, SchemaNodes};
+
+        #[derive(Debug, Clone, PartialEq, Eq, Plain)]
+        #[kind(name = "test.evolve.strict_event")]
+        struct StrictV1 {
+            id: u32,
+        }
+
+        #[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
+        #[kind(name = "test.evolve.strict_event")]
+        struct StrictV2 {
+            id: u32,
+            required_tag: u32,
+        }
+
+        #[derive(Plain)]
+        #[kind(name = "test.evolve.strict_query")]
+        struct Ask;
+
+        #[derive(Plain)]
+        #[kind(name = "test.evolve.strict_answer")]
+        struct Ans(u32);
+
+        #[derive(Default)]
+        struct StrictView(u32);
+
+        #[crate::view(name = "strict.view", query = Ask, answer = Ans)]
+        impl StrictView {
+            #[query]
+            fn answer(&self, _: &Ask) -> Result<Ans, FaultError> {
+                Ok(Ans(self.0))
+            }
+
+            #[on]
+            fn on_strict(&mut self, ev: StrictV2) -> Result<(), FaultError> {
+                self.0 += ev.id + ev.required_tag;
+                Ok(())
+            }
+        }
+
+        let mut run = ViewRun::new::<StrictView>();
+        assert_eq!(
+            run.fold_batch(vec![entry(1, &StrictV1 { id: 3 }, Cause::Seed)]),
+            ViewFoldStep::ReadSchema(KindId::of::<StrictV1>())
+        );
+        let resumed = run.resume(ViewFoldResume::Schema(Some(SchemaNodes::of(&StrictV1::SHAPE))));
+        let ViewFoldStep::Fault { entry: failed_at, detail } = resumed else {
+            panic!("missing required field must fault the view");
+        };
+        assert_eq!(failed_at, Seq::new(1));
+        assert!(detail.as_str().contains("required_tag"), "fault detail should name missing field: {detail}");
     }
 }

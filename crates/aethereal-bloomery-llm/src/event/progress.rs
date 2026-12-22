@@ -7,7 +7,7 @@ use crate::contract::turn::{LlmTurnInput, LlmTurnResult};
 use crate::contract::usage::{StopReason, TokenUsage};
 use crate::{SessionId, SlotName, ToolName};
 use aethereal_bloomery_journal::{ErasedRef, Ref};
-use aethereal_data::{Json, Plain, Str};
+use aethereal_data::{Evolve, Json, Plain, Str};
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
@@ -54,7 +54,7 @@ pub struct ToolCallDispatch {
 }
 
 /// A provider turn was requested, in the same batch as its request, binding it to the session and turn.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.llm.turn_dispatched")]
 pub struct LlmTurnDispatched {
     /// The session.
@@ -66,7 +66,7 @@ pub struct LlmTurnDispatched {
 }
 
 /// A provider turn completed: the model's message, and the tokens it spent.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.llm.turn_received")]
 pub struct LlmTurnReceived {
     /// The session.
@@ -84,7 +84,7 @@ pub struct LlmTurnReceived {
 }
 
 /// The session paused on a provider's passing refusal, for an outer reactor to retry or compact it.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.llm.session_paused")]
 pub struct SessionPaused {
     /// The session.
@@ -95,7 +95,7 @@ pub struct SessionPaused {
 
 /// A wave of tool calls was requested, in the same batch as its requests, which run its calls in order; the calls
 /// refused before running are answered at once.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.llm.tool_wave_dispatched")]
 pub struct ToolWaveDispatched {
     /// The session.
@@ -145,7 +145,7 @@ impl ToolCallInput {
 }
 
 /// A tool call settled: what the model called with, what it is shown of the result, and the slots it fills.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.llm.tool_call_settled")]
 pub struct ToolCallSettled {
     /// The session.
@@ -155,6 +155,7 @@ pub struct ToolCallSettled {
     /// The tool called.
     pub tool_name: ToolName,
     /// Bounded tool arguments for self-declarative replay rendering.
+    #[evolve(default)]
     pub input: ToolCallInput,
     /// What the model is shown.
     pub content: Str,
@@ -167,7 +168,7 @@ pub struct ToolCallSettled {
 }
 
 /// A prompt's turns ended: the model's last text, and every slot as it then stands.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.llm.turn_completed")]
 pub struct TurnCompleted {
     /// The session.
@@ -182,7 +183,7 @@ pub struct TurnCompleted {
 
 /// The session ended on an error it cannot recover from: the provider's fault or lasting refusal, or a tool offer its
 /// program does not fit.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.llm.session_faulted")]
 pub struct SessionFaulted {
     /// The session.

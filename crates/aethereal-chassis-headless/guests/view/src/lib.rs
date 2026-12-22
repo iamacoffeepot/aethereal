@@ -12,21 +12,21 @@ extern crate alloc;
 use aethereal_bloomery_journal::{Entry, Ref};
 use aethereal_bloomery_program::{FaultError, decode};
 use aethereal_bloomery_reactor::{Artifact, Event, OnFold, View, ViewEnv, ViewName, dispatch_fold};
-use aethereal_data::{Plain, text, to_bytes};
+use aethereal_data::{Evolve, Plain, text, to_bytes};
 use aethereal_guest_program::Doubled;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::hint::black_box;
 
 /// A number added to the ledger and the sum.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "test.reactor_guest.bump")]
 pub struct Bump {
     pub by: u32,
 }
 
 /// An event every failing view folds, and every failing reactor reacts to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "test.reactor_guest.poke")]
 pub struct Poke;
 

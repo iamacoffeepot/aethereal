@@ -27,12 +27,12 @@ use core::future::Future;
 /// missing a handler for an item it subscribes to fails to build.
 ///
 /// ```rust
-/// use aethereal_data::Plain;
+/// use aethereal_data::{Evolve, Plain};
 /// use aethereal_bloomery_journal::Entry;
 /// use aethereal_bloomery_program::FaultError;
 /// use aethereal_bloomery_reactor::{Event, OnReaction, Reactor, ReactorEnv, ReactorName, dispatch_reaction};
 ///
-/// #[derive(Plain)]
+/// #[derive(Plain, Evolve)]
 /// #[kind(name = "example.reactor.ping")]
 /// struct Ping(u32);
 ///

@@ -16,7 +16,7 @@ use crate::{
 use aethereal_actor::{Cancels, Resource};
 use aethereal_bloomery_journal::{Batch, Entry, ErasedRef, Seq};
 use aethereal_bloomery_program::FaultError;
-use aethereal_data::{Digest, Str, text};
+use aethereal_data::{Digest, KindId, Str, text};
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -27,6 +27,8 @@ use core::{fmt, mem};
 pub enum LiveFold {
     /// The fold waits for these artifacts, read in one round: resume it with their plain bytes, in this order.
     Read(Vec<ErasedRef>),
+    /// The fold waits for the stored schema of `KindId`: resume it with [`ViewFoldResume::Schema`].
+    ReadSchema(KindId),
     /// Every entry of the batch is folded.
     Done,
     /// The fold failed at the entry `entry`: the view folds and answers nothing more.
@@ -346,6 +348,8 @@ pub enum ReactorNeed {
     Read(Vec<ErasedRef>),
     /// The answers to these queries of views, asked in one round: resumed with each answer, in this order.
     Query(Vec<ViewQueryCall>),
+    /// The stored schema of `KindId`: resumed with [`ReactorResume::Schema`].
+    ReadSchema(KindId),
 }
 
 /// What a step of a reaction came to (ADR-0065).
@@ -379,6 +383,7 @@ impl ReactorExecutionStep {
         match step {
             ReactorStep::Read(targets) => Self::Suspended { need: ReactorNeed::Read(targets), run: run() },
             ReactorStep::Query(calls) => Self::Suspended { need: ReactorNeed::Query(calls), run: run() },
+            ReactorStep::ReadSchema(kind_id) => Self::Suspended { need: ReactorNeed::ReadSchema(kind_id), run: run() },
             ReactorStep::Done { batch } => Self::Done { batch },
             ReactorStep::Fault(detail) => Self::Fault { reason: ReactorFaultReason::Failed, detail },
         }

@@ -10,7 +10,7 @@
 
 use crate::{Program, ProgramName};
 use aethereal_bloomery_journal::{Blob, ErasedRef, Ref, Seq};
-use aethereal_data::{Key, Kind, Plain, Str};
+use aethereal_data::{Evolve, Key, Kind, Plain, Str};
 
 /// One program inside a compiled bundle, by content: the bundle's `.wasm` bytes as a blob, and the program's name in it
 /// (ADR-0064).
@@ -57,7 +57,7 @@ pub enum Mode {
 }
 
 /// A request to run `program` on `input` (ADR-0064).
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.program.requested")]
 pub struct Requested {
     /// The program to run.
@@ -81,7 +81,7 @@ impl Requested {
 }
 
 /// A run of a [`Requested`] entry that finished, caused by it (ADR-0064).
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.program.transition")]
 pub struct Transition {
     /// The program that ran.
@@ -107,7 +107,7 @@ impl Transition {
 }
 
 /// A [`Requested`] entry of a pure program answered by an earlier run's result, caused by it (ADR-0064).
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.program.memoized")]
 pub struct Memoized {
     /// The program asked for.
@@ -135,7 +135,7 @@ impl Memoized {
 }
 
 /// A run of a [`Requested`] entry that failed, caused by it (ADR-0064).
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.program.fault")]
 pub struct Fault {
     /// The program asked for.

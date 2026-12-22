@@ -18,9 +18,7 @@ use aethereal_bloomery_program::{
     BundleManifest, Fault, FaultError, Memoized, ProgramManifest, ProgramRef, ReadBatch, ReadError, Transition,
     read_manifest,
 };
-use aethereal_bloomery_reactor::{
-    AnyRequest, Event, OnReaction, Queries, Reactor, ReactorEnv, ReactorName, dispatch_reaction,
-};
+use aethereal_bloomery_reactor::{AnyRequest, Event, Queries, Reactor, ReactorEnv, reactor};
 use aethereal_data::{Budget, Json, Str, text};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
@@ -60,14 +58,11 @@ type SessionEnv = ReactorEnv<
     <SessionReactor as Reactor>::Config,
 >;
 
-impl Reactor for SessionReactor {
-    const NAME: ReactorName = ReactorName::new("bloomery.llm.session");
-    const DOC: &'static str = "Runs LLM sessions: asks their providers for turns and runs the tools the turns call.";
-
-    type Subscribes =
-        (Event<UserPrompted>, Event<SessionRetryRequested>, Event<Transition>, Event<Memoized>, Event<Fault>);
-    type Reads = (SessionView,);
-    type Emits = (
+#[reactor(
+    name = "bloomery.llm.session",
+    doc = "Runs LLM sessions: asks their providers for turns and runs the tools the turns call.",
+    reads = (SessionView,),
+    emits = (
         Event<LlmTurnDispatched>,
         Event<LlmTurnReceived>,
         Event<ToolWaveDispatched>,
@@ -76,40 +71,51 @@ impl Reactor for SessionReactor {
         Event<SessionPaused>,
         Event<SessionFaulted>,
         AnyRequest,
-    );
-    type Config = ();
-
-    async fn react(&self, entry: &Entry, env: &mut SessionEnv) -> Result<(), FaultError> {
-        dispatch_reaction(self, entry, env).await
-    }
-}
-
-impl OnReaction<Event<UserPrompted>> for SessionReactor {
-    async fn on(&self, entry: &Entry, prompted: UserPrompted, env: &mut SessionEnv) -> Result<(), FaultError> {
+    ),
+)]
+impl SessionReactor {
+    #[on]
+    async fn user_prompted(
+        &self,
+        prompted: UserPrompted,
+        entry: &Entry,
+        env: &mut SessionEnv,
+    ) -> Result<(), FaultError> {
         begin_turn(entry.seq, prompted.session, env).await
     }
-}
 
-impl OnReaction<Event<SessionRetryRequested>> for SessionReactor {
-    async fn on(&self, entry: &Entry, retry: SessionRetryRequested, env: &mut SessionEnv) -> Result<(), FaultError> {
+    #[on]
+    async fn retry_requested(
+        &self,
+        retry: SessionRetryRequested,
+        entry: &Entry,
+        env: &mut SessionEnv,
+    ) -> Result<(), FaultError> {
         begin_turn(entry.seq, retry.session, env).await
     }
-}
 
-impl OnReaction<Event<Transition>> for SessionReactor {
-    async fn on(&self, entry: &Entry, transition: Transition, env: &mut SessionEnv) -> Result<(), FaultError> {
+    #[on]
+    async fn program_transition(
+        &self,
+        transition: Transition,
+        entry: &Entry,
+        env: &mut SessionEnv,
+    ) -> Result<(), FaultError> {
         run_ended(entry, transition.into(), env).await
     }
-}
 
-impl OnReaction<Event<Memoized>> for SessionReactor {
-    async fn on(&self, entry: &Entry, memoized: Memoized, env: &mut SessionEnv) -> Result<(), FaultError> {
+    #[on]
+    async fn program_memoized(
+        &self,
+        memoized: Memoized,
+        entry: &Entry,
+        env: &mut SessionEnv,
+    ) -> Result<(), FaultError> {
         run_ended(entry, memoized.into(), env).await
     }
-}
 
-impl OnReaction<Event<Fault>> for SessionReactor {
-    async fn on(&self, entry: &Entry, fault: Fault, env: &mut SessionEnv) -> Result<(), FaultError> {
+    #[on]
+    async fn program_fault(&self, fault: Fault, entry: &Entry, env: &mut SessionEnv) -> Result<(), FaultError> {
         run_ended(entry, fault.into(), env).await
     }
 }

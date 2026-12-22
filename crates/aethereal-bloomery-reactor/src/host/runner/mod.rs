@@ -19,7 +19,7 @@ use aethereal_actor::guard::Parent;
 use aethereal_actor::{
     ActorRef, Answered, Beginning, Bytes, Fault, Given, Handle, Held, Later, Level, Stop, Turn, actor,
 };
-use aethereal_bloomery_journal::{ArtifactRead, EntriesRead, ErasedRef, Journal, Seq};
+use aethereal_bloomery_journal::{ArtifactRead, EntriesRead, ErasedRef, Journal, SchemaRead, Seq};
 use aethereal_data::{Bound, Digest, Plain, Str};
 use alloc::boxed::Box;
 use alloc::collections::VecDeque;
@@ -27,8 +27,8 @@ use alloc::vec::Vec;
 use core::mem;
 
 pub use worker::{
-    FoldEntries, OpenView, QueryBatch, ResumeArtifacts, TakeSnapshot, ViewWorker, ViewWorkerConfig, WorkerFold,
-    WorkerOpened, WorkerQueried, WorkerQueryOutcome, WorkerSnapshot,
+    FoldEntries, OpenView, QueryBatch, ResumeArtifacts, ResumeSchema, TakeSnapshot, ViewWorker, ViewWorkerConfig,
+    WorkerFold, WorkerOpened, WorkerQueried, WorkerQueryOutcome, WorkerSnapshot,
 };
 
 /// What a view's runner is made from: its view's name, what it runs its view within, and its share of what compiles
@@ -228,6 +228,8 @@ enum Stage {
     Querying { worker: ActorRef<ViewWorker>, inflight: Vec<Waiting> },
     /// Its [`ViewWorker`] is capturing a snapshot at `through` before returning to `Idle`.
     Snapshotting { worker: ActorRef<ViewWorker>, through: Seq, entry_digest: Digest },
+    /// Its fold of a batch up to `through` waits for one stored schema from [`Journal`] before resuming [`ViewWorker`].
+    ReadingSchema { worker: ActorRef<ViewWorker>, through: Seq, through_digest: Option<Digest> },
     /// It failed, and holds nothing.
     Faulted,
 }
@@ -281,6 +283,13 @@ pub struct FoldingView {
 pub struct FetchingView {
     pub generation: u64,
     pub index: u32,
+}
+
+/// What a runner keeps while reading a prior-layout schema for the version `generation`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.reactor.fetching_view_schema")]
+pub struct FetchingViewSchema {
+    pub generation: u64,
 }
 
 /// What a runner keeps for a bounded query batch in flight on the [`ViewWorker`] of `generation`.
@@ -468,6 +477,17 @@ impl ViewRunner {
     }
 
     #[answer]
+    fn fetched_schema(
+        &mut self,
+        (answered, FetchingViewSchema { generation }): (Answered<SchemaRead>, FetchingViewSchema),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.schema_read(generation, answered, turn)?;
+
+        self.pump(turn)
+    }
+
+    #[answer]
     fn queried(
         &mut self,
         (answered, QueryingView { generation }): (Answered<WorkerQueried>, QueryingView),
@@ -528,9 +548,10 @@ impl Version {
     /// folds, reads, or snapshots for, or the target while a page is read for it.
     fn horizon(&self, target: Seq) -> Seq {
         match self.stage {
-            Stage::Folding { through, .. } | Stage::Reading { through, .. } | Stage::Snapshotting { through, .. } => {
-                through
-            }
+            Stage::Folding { through, .. }
+            | Stage::Reading { through, .. }
+            | Stage::ReadingSchema { through, .. }
+            | Stage::Snapshotting { through, .. } => through,
             Stage::Paging { .. } => target,
             Stage::Idle { .. }
             | Stage::Querying { .. }
@@ -650,6 +671,7 @@ impl ViewRunner {
                 | Stage::Paging { .. }
                 | Stage::Folding { .. }
                 | Stage::Reading { .. }
+                | Stage::ReadingSchema { .. }
                 | Stage::Snapshotting { .. } => false,
             },
             Slot::Empty => matches!(self.warming, Slot::Empty),
@@ -808,6 +830,7 @@ fn drop_stage(stage: Stage, turn: &mut Turn<'_, ViewRunner>) -> Result<Vec<Waiti
         | Stage::Paging { worker }
         | Stage::Folding { worker, .. }
         | Stage::Reading { worker, .. }
+        | Stage::ReadingSchema { worker, .. }
         | Stage::Snapshotting { worker, .. } => {
             turn.interrupt(worker)?;
             Ok(Vec::new())

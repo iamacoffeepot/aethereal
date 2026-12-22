@@ -23,7 +23,7 @@
 extern crate alloc;
 
 use aethereal_bloomery_journal::Head;
-use aethereal_bloomery_journal::{Blob, Entry, HeadMoved, Ref, Symbol};
+use aethereal_bloomery_journal::{Blob, HeadMoved, Ref, Symbol};
 use aethereal_bloomery_llm::{
     AgentProfileName, SessionAnswer, SessionBuilder, SessionCancelled, SessionFaulted, SessionId, SessionOpened,
     SessionQuery, SessionView, SlotName, ToolName, TurnCompleted, UserPrompted, field,
@@ -39,7 +39,7 @@ use aethereal_bloomery_programs::{
     SteeredEditFileOutput, SteeredEditFileProgram, SubmitPatch, SubmitPatchProgram, UnpinScreenProgram,
     WaitForBuildProgram,
 };
-use aethereal_bloomery_reactor::{Event, OnReaction, Queries, Reactor, ReactorEnv, ReactorName, dispatch_reaction};
+use aethereal_bloomery_reactor::{Event, Queries, ReactorEnv, reactor};
 use aethereal_bloomery_tree::programs::{
     DiffTrees, DiffTreesInput, EditFileInput, ListTree, ListTreeInput, ReadFile, ReadFileInput, SearchTree,
     SearchTreeInput,
@@ -208,30 +208,6 @@ sample: Sample::Solid })` (origin `laid.content.min`).";
 /// workspace trees onto each session's isolated feature branch.
 #[derive(Default)]
 pub struct DeskReactor;
-
-impl Reactor for DeskReactor {
-    const NAME: ReactorName = ReactorName::new("bloomery.desk");
-    const DOC: &'static str =
-        "Opens and prompts Bloomery's ACP desk and multi-agent sessions and checkpoints workspace edits to branches.";
-
-    type Subscribes = (
-        Event<DeskRequested>,
-        Event<DeskPrewarm>,
-        Event<AgentCreated>,
-        Event<AgentPrompted>,
-        Event<AgentGenerationOpened>,
-        Event<TurnCompleted>,
-        Event<SessionCancelled>,
-        Event<SessionFaulted>,
-    );
-    type Reads = (SessionView, GenesisView, BranchView, AgentView);
-    type Emits = (Event<SessionOpened>, Event<UserPrompted>, Event<HeadMoved>);
-    type Config = ();
-
-    async fn react(&self, entry: &Entry, env: &mut ReactorEnv<Self::Reads, Self::Emits>) -> Result<(), FaultError> {
-        dispatch_reaction(self, entry, env).await
-    }
-}
 
 /// Parameters needed to open one ACP session on an isolated feature branch.
 struct OpenSessionSpec {
@@ -436,10 +412,16 @@ async fn checkpoint_session_workspace(
     Ok(())
 }
 
-impl OnReaction<Event<DeskRequested>> for DeskReactor {
-    async fn on(
+#[reactor(
+    name = "bloomery.desk",
+    doc = "Opens and prompts Bloomery's ACP desk and multi-agent sessions and checkpoints workspace edits to branches.",
+    reads = (SessionView, GenesisView, BranchView, AgentView),
+    emits = (Event<SessionOpened>, Event<UserPrompted>, Event<HeadMoved>),
+)]
+impl DeskReactor {
+    #[on]
+    async fn desk_requested(
         &self,
-        _: &Entry,
         requested: DeskRequested,
         env: &mut ReactorEnv<Reads, Emits>,
     ) -> Result<(), FaultError> {
@@ -453,19 +435,17 @@ impl OnReaction<Event<DeskRequested>> for DeskReactor {
 
         Ok(())
     }
-}
 
-impl OnReaction<Event<DeskPrewarm>> for DeskReactor {
-    async fn on(&self, _: &Entry, prewarm: DeskPrewarm, env: &mut ReactorEnv<Reads, Emits>) -> Result<(), FaultError> {
+    #[on]
+    async fn desk_prewarm(&self, prewarm: DeskPrewarm, env: &mut ReactorEnv<Reads, Emits>) -> Result<(), FaultError> {
         let session =
             prewarm.session.id().map_err(|error| FaultError::new(text!("invalid desk session id: {error:?}")))?;
         let _ = ensure_desk_session_open(&session, env).await?;
         Ok(())
     }
-}
 
-impl OnReaction<Event<AgentCreated>> for DeskReactor {
-    async fn on(&self, _: &Entry, created: AgentCreated, env: &mut ReactorEnv<Reads, Emits>) -> Result<(), FaultError> {
+    #[on]
+    async fn agent_created(&self, created: AgentCreated, env: &mut ReactorEnv<Reads, Emits>) -> Result<(), FaultError> {
         let mode = match created.role {
             AgentRole::Main => SessionTools::Main,
             AgentRole::Agent => SessionTools::Agent,
@@ -491,12 +471,10 @@ impl OnReaction<Event<AgentCreated>> for DeskReactor {
         }
         Ok(())
     }
-}
 
-impl OnReaction<Event<AgentPrompted>> for DeskReactor {
-    async fn on(
+    #[on]
+    async fn agent_prompted(
         &self,
-        _: &Entry,
         prompted: AgentPrompted,
         env: &mut ReactorEnv<Reads, Emits>,
     ) -> Result<(), FaultError> {
@@ -531,12 +509,10 @@ impl OnReaction<Event<AgentPrompted>> for DeskReactor {
         env.emit(&UserPrompted { session: summary.session, content: prompted.content, attachments: prompted.media })?;
         Ok(())
     }
-}
 
-impl OnReaction<Event<AgentGenerationOpened>> for DeskReactor {
-    async fn on(
+    #[on]
+    async fn agent_generation_opened(
         &self,
-        _: &Entry,
         opened: AgentGenerationOpened,
         env: &mut ReactorEnv<Reads, Emits>,
     ) -> Result<(), FaultError> {
@@ -568,12 +544,10 @@ impl OnReaction<Event<AgentGenerationOpened>> for DeskReactor {
         .await?;
         Ok(())
     }
-}
 
-impl OnReaction<Event<TurnCompleted>> for DeskReactor {
-    async fn on(
+    #[on]
+    async fn turn_completed(
         &self,
-        _: &Entry,
         completed: TurnCompleted,
         env: &mut ReactorEnv<Reads, Emits>,
     ) -> Result<(), FaultError> {
@@ -584,23 +558,19 @@ impl OnReaction<Event<TurnCompleted>> for DeskReactor {
         };
         checkpoint_session_workspace(&completed.session, Some(new_tree), "desk turn", env).await
     }
-}
 
-impl OnReaction<Event<SessionCancelled>> for DeskReactor {
-    async fn on(
+    #[on]
+    async fn session_cancelled(
         &self,
-        _: &Entry,
         cancelled: SessionCancelled,
         env: &mut ReactorEnv<Reads, Emits>,
     ) -> Result<(), FaultError> {
         checkpoint_session_workspace(&cancelled.session, None, "desk checkpoint (stopped)", env).await
     }
-}
 
-impl OnReaction<Event<SessionFaulted>> for DeskReactor {
-    async fn on(
+    #[on]
+    async fn session_faulted(
         &self,
-        _: &Entry,
         faulted: SessionFaulted,
         env: &mut ReactorEnv<Reads, Emits>,
     ) -> Result<(), FaultError> {

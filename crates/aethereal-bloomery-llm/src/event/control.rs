@@ -10,13 +10,13 @@ use crate::{AgentProfileName, SessionId, SlotDecl, SlotName, ToolOffer};
 use aethereal_bloomery_effects::https::HttpsAuth;
 use aethereal_bloomery_journal::Seq;
 use aethereal_bloomery_program::ProgramRef;
-use aethereal_data::{Json, Plain, Str};
+use aethereal_data::{Evolve, Json, Plain, Str};
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 /// A session is opened: who answers its prompts, its system prompt, its tools and slots, and its limits. What it
 /// declares holds for the session's life, so the prompt's prefix stays the same from turn to turn.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.llm.session_opened")]
 pub struct SessionOpened {
     /// The session.
@@ -142,7 +142,7 @@ pub struct AcpDriver {
 }
 
 /// The user speaks: a conversation begins or goes on, and the count of the prompt's turns starts again.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.llm.user_prompted")]
 pub struct UserPrompted {
     /// The session.
@@ -154,7 +154,7 @@ pub struct UserPrompted {
 }
 
 /// The session is stopped: nothing more of it is scheduled.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.llm.session_cancelled")]
 pub struct SessionCancelled {
     /// The session.
@@ -164,7 +164,7 @@ pub struct SessionCancelled {
 }
 
 /// A paused session is resumed, after a rate limit's wait or a compaction.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.llm.session_retry_requested")]
 pub struct SessionRetryRequested {
     /// The session.
@@ -173,7 +173,7 @@ pub struct SessionRetryRequested {
 
 /// The session's transcript through an entry is replaced, in the prompts of later turns, by a summary; the full
 /// transcript stays in the journal.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.llm.session_compacted")]
 pub struct SessionCompacted {
     /// The session.
@@ -186,7 +186,7 @@ pub struct SessionCompacted {
 
 /// Records the external ACP provider's own session identifier assigned to `session`, enabling native `session/load`
 /// resume across hibernation and restarts.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.llm.acp_session_bound")]
 pub struct AcpSessionBound {
     /// The Bloomery session.

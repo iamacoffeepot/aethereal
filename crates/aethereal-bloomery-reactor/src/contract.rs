@@ -14,7 +14,7 @@ use crate::{Reactor, ReactorEnv, View, ViewEnv, ViewName};
 use aethereal_bloomery_journal::{Entry, ErasedRef, Journaled, KindSchema, Ref};
 use aethereal_bloomery_program::{FaultError, Memoized, Program, ProgramName, Transition, decode};
 use aethereal_data::constant::same_text;
-use aethereal_data::{Decode, IntoKinds, Kind, KindId, KindKey, Plain, text};
+use aethereal_data::{Budget, Decode, Evolve, IntoKinds, Kind, KindId, KindKey, NamedSchema, Plain, SchemaNodes, text};
 use core::fmt;
 use core::future::Future;
 use core::marker::PhantomData;
@@ -261,32 +261,53 @@ impl<A: Kind + 'static> SubscriptionItem for Artifact<A> {
     const SUBSCRIPTION: Subscription = Subscription::Artifact(A::KEY);
 }
 
+/// Fetches a historical `KindId`'s recorded [`SchemaNodes`] so a prior-layout journal entry can evolve onto the
+/// current Rust type (ADR-0063, ADR-0065).
+pub trait SchemaLookup {
+    /// Returns the stored schema for `kind_id`, or `None` if unavailable.
+    fn read_schema(&mut self, kind_id: KindId) -> impl Future<Output = Option<SchemaNodes>>;
+}
+
 /// A [`SubscriptionItem`] that hands its handler what a matching entry carries, typed: the event `E` for an
-/// [`Event<E>`], or the [`Ref<A>`] to the produced artifact for an [`Artifact<A>`], from a [`Transition`] and a
-/// [`Memoized`] alike (ADR-0065).
+/// [`Event<E>`] (evolving prior layouts via [`SchemaLookup`] + [`Evolve`]), or the [`Ref<A>`] to the produced artifact
+/// for an [`Artifact<A>`], from a [`Transition`] and a [`Memoized`] alike (ADR-0063, ADR-0065).
 pub trait Deliverable: SubscriptionItem {
     /// What a matching entry delivers.
     type Delivered;
 
     /// What `entry` delivers to this item: none when it does not match, and a fault when it matches by kind key but
-    /// is of another layout or does not decode.
-    fn deliver(entry: &Entry) -> Option<Result<Self::Delivered, FaultError>>;
+    /// does not decode or cannot evolve from its stored schema.
+    fn deliver<L: SchemaLookup>(
+        entry: &Entry,
+        schemas: &mut L,
+    ) -> impl Future<Output = Option<Result<Self::Delivered, FaultError>>>;
 }
 
-impl<E: Kind + Decode<Journaled> + 'static> Deliverable for Event<E> {
+impl<E: Kind + Decode<Journaled> + Evolve<Journaled> + 'static> Deliverable for Event<E> {
     type Delivered = E;
 
-    fn deliver(entry: &Entry) -> Option<Result<E, FaultError>> {
+    async fn deliver<L: SchemaLookup>(entry: &Entry, schemas: &mut L) -> Option<Result<E, FaultError>> {
         if entry.kind_key != E::KEY {
             return None;
         }
-        if entry.kind_id != KindId::of::<E>() {
-            return Some(Err(FaultError::new(text!("an entry of {} is of another layout", E::NAME))));
+        if entry.kind_id == KindId::of::<E>() {
+            return Some(
+                decode::<E>(&entry.payload)
+                    .map_err(|error| FaultError::new(text!("an entry of {} does not read: {error}", E::NAME))),
+            );
         }
 
+        let Some(recorded) = schemas.read_schema(entry.kind_id).await else {
+            return Some(Err(FaultError::new(text!(
+                "an entry of {} is of another layout and its schema is unavailable",
+                E::NAME
+            ))));
+        };
+        let named = NamedSchema::of(&recorded);
+        let mut budget = Budget::new(entry.payload.len().saturating_mul(8).max(65_536));
         Some(
-            decode::<E>(&entry.payload)
-                .map_err(|error| FaultError::new(text!("an entry of {} does not read: {error}", E::NAME))),
+            E::evolve(&named, &entry.payload, &mut budget)
+                .map_err(|error| FaultError::new(text!("an entry of {} could not evolve: {error}", E::NAME))),
         )
     }
 }
@@ -294,7 +315,7 @@ impl<E: Kind + Decode<Journaled> + 'static> Deliverable for Event<E> {
 impl<A: Kind + 'static> Deliverable for Artifact<A> {
     type Delivered = Ref<A>;
 
-    fn deliver(entry: &Entry) -> Option<Result<Ref<A>, FaultError>> {
+    async fn deliver<L: SchemaLookup>(entry: &Entry, _: &mut L) -> Option<Result<Ref<A>, FaultError>> {
         let produced = produced_artifact(entry)?;
         if produced.kind_key() != A::KEY {
             return None;
@@ -451,16 +472,16 @@ impl<T: IntoKinds<Kinds: ConfigForm> + 'static> ConfigSpec for T {}
 /// A reactor implements it once for every item it subscribes to, and its [`react`](Reactor::react) dispatches:
 ///
 /// ```rust
-/// use aethereal_data::Plain;
+/// use aethereal_data::{Evolve, Plain};
 /// use aethereal_bloomery_journal::Entry;
 /// use aethereal_bloomery_program::FaultError;
 /// use aethereal_bloomery_reactor::{Event, OnReaction, Reactor, ReactorEnv, ReactorName, dispatch_reaction};
 ///
-/// #[derive(Plain)]
+/// #[derive(Plain, Evolve)]
 /// #[kind(name = "example.on_reaction.ping")]
 /// struct Ping(u32);
 ///
-/// #[derive(Plain)]
+/// #[derive(Plain, Evolve)]
 /// #[kind(name = "example.on_reaction.reset")]
 /// struct Reset;
 ///
@@ -510,16 +531,16 @@ impl<T: IntoKinds<Kinds: ConfigForm> + 'static> ConfigSpec for T {}
 /// A reactor that subscribes to an item it has no handler for does not build.
 ///
 /// ```compile_fail,E0277
-/// use aethereal_data::Plain;
+/// use aethereal_data::{Evolve, Plain};
 /// use aethereal_bloomery_journal::Entry;
 /// use aethereal_bloomery_program::FaultError;
 /// use aethereal_bloomery_reactor::{Event, OnReaction, Reactor, ReactorEnv, ReactorName, dispatch_reaction};
 ///
-/// #[derive(Plain)]
+/// #[derive(Plain, Evolve)]
 /// #[kind(name = "example.on_reaction.ping")]
 /// struct Ping(u32);
 ///
-/// #[derive(Plain)]
+/// #[derive(Plain, Evolve)]
 /// #[kind(name = "example.on_reaction.reset")]
 /// struct Reset;
 ///
@@ -575,16 +596,16 @@ pub trait OnReaction<Item: Deliverable>: Reactor {
 /// A view implements it once for every item it subscribes to, and its [`fold`](View::fold) dispatches:
 ///
 /// ```rust
-/// use aethereal_data::Plain;
+/// use aethereal_data::{Evolve, Plain};
 /// use aethereal_bloomery_journal::Entry;
 /// use aethereal_bloomery_program::FaultError;
 /// use aethereal_bloomery_reactor::{Event, OnFold, View, ViewEnv, ViewName, dispatch_fold};
 ///
-/// #[derive(Plain)]
+/// #[derive(Plain, Evolve)]
 /// #[kind(name = "example.on_fold.bump")]
 /// struct Bump(u64);
 ///
-/// #[derive(Plain)]
+/// #[derive(Plain, Evolve)]
 /// #[kind(name = "example.on_fold.reset")]
 /// struct Reset;
 ///
@@ -629,16 +650,16 @@ pub trait OnReaction<Item: Deliverable>: Reactor {
 /// A view that subscribes to an item it has no handler for does not build.
 ///
 /// ```compile_fail,E0277
-/// use aethereal_data::Plain;
+/// use aethereal_data::{Evolve, Plain};
 /// use aethereal_bloomery_journal::Entry;
 /// use aethereal_bloomery_program::FaultError;
 /// use aethereal_bloomery_reactor::{Event, OnFold, View, ViewEnv, ViewName, dispatch_fold};
 ///
-/// #[derive(Plain)]
+/// #[derive(Plain, Evolve)]
 /// #[kind(name = "example.on_fold.bump")]
 /// struct Bump(u64);
 ///
-/// #[derive(Plain)]
+/// #[derive(Plain, Evolve)]
 /// #[kind(name = "example.on_fold.reset")]
 /// struct Reset;
 ///
@@ -773,7 +794,7 @@ macro_rules! contract_tuples {
                 env: &mut ReactorEnv<R::Reads, R::Emits, R::Config>,
             ) -> Result<(), FaultError> {
                 $(
-                    if let Some(delivered) = <$name as Deliverable>::deliver(entry) {
+                    if let Some(delivered) = <$name as Deliverable>::deliver(entry, env).await {
                         <R as OnReaction<$name>>::on(reactor, entry, delivered?, env).await?;
                     }
                 )*
@@ -787,7 +808,7 @@ macro_rules! contract_tuples {
         {
             async fn dispatch(view: &mut V, entry: &Entry, env: &mut ViewEnv) -> Result<(), FaultError> {
                 $(
-                    if let Some(delivered) = <$name as Deliverable>::deliver(entry) {
+                    if let Some(delivered) = <$name as Deliverable>::deliver(entry, env).await {
                         <V as OnFold<$name>>::on(view, entry, delivered?, env).await?;
                     }
                 )*
@@ -968,14 +989,29 @@ mod tests {
 
     /// What `entry` hands a witness folding it from nothing, through its dispatch alone, which no host filters.
     fn folded(entry: &Entry) -> Result<Vec<Seen>, FaultError> {
+        use crate::exchange::{Exchange, take};
+        use crate::view::ViewAsk;
+        use crate::wire::ViewFoldResume;
+        use alloc::collections::BTreeMap;
+        use alloc::rc::Rc;
+        use core::cell::RefCell;
+
         let mut witness = Witness::default();
-        let mut env = ViewEnv::new(shared());
-        let polled = {
-            let fold = pin!(dispatch_fold(&mut witness, entry, &mut env));
-            fold.poll(&mut Context::from_waker(Waker::noop()))
-        };
-        let Poll::Ready(outcome) = polled else {
-            panic!("a fold that reads nothing finishes when first polled");
+        let exchange = shared();
+        let mut env = ViewEnv::new(Rc::clone(&exchange), Rc::new(RefCell::new(BTreeMap::new())));
+        let outcome = {
+            let mut fold = pin!(dispatch_fold(&mut witness, entry, &mut env));
+            loop {
+                match fold.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+                    Poll::Ready(outcome) => break outcome,
+                    Poll::Pending => match take(&exchange) {
+                        Exchange::Asking(ViewAsk::ReadSchema(_)) => {
+                            *exchange.borrow_mut() = Exchange::Answered(ViewFoldResume::Schema(None));
+                        }
+                        _ => panic!("a fold that reads no artifacts finishes without suspending on artifacts"),
+                    },
+                }
+            }
         };
 
         outcome.map(|()| witness.seen)

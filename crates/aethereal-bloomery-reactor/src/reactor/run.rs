@@ -16,7 +16,7 @@ use core::task::{Context, Poll, Waker};
 /// One reaction: suspended at a read or a query, or none (ADR-0065).
 ///
 /// ```rust
-/// use aethereal_data::{Kind, KindId, Plain, to_bytes};
+/// use aethereal_data::{Kind, KindId, Evolve, Plain, to_bytes};
 /// use aethereal_bloomery_journal::{Cause, Entry, Seq};
 /// use aethereal_bloomery_program::FaultError;
 /// use aethereal_bloomery_reactor::{Event, Reactor, ReactorEnv, ReactorName, ReactorRun, ReactorStep};
@@ -164,6 +164,9 @@ impl ReactorRun {
         let step = match (polled, take(exchange)) {
             (Poll::Pending, Exchange::Asking(ReactorAsk::Read(targets))) => return ReactorStep::Read(targets),
             (Poll::Pending, Exchange::Asking(ReactorAsk::Query(calls))) => return ReactorStep::Query(calls),
+            (Poll::Pending, Exchange::Asking(ReactorAsk::ReadSchema(kind_id))) => {
+                return ReactorStep::ReadSchema(kind_id);
+            }
             (Poll::Ready(step), _) => step,
             // A reaction that waits on what it did not ask its environment for waits for ever: nothing else resumes it.
             (Poll::Pending, _) => ReactorStep::Fault(text!(
@@ -284,7 +287,7 @@ mod tests {
             bias: u32,
         }
 
-        #[derive(Debug, Clone, PartialEq, Eq, Plain)]
+        #[derive(Debug, Clone, PartialEq, Eq, Plain, aethereal_data::Evolve)]
         #[kind(name = "test.reactor.mixed_trigger")]
         struct MixedTrigger {
             tag: Ref<Tag>,
@@ -384,7 +387,7 @@ mod tests {
 
     /// An event asking for a run of `program` on a value of the kind `schema` describes, whose plain bytes are
     /// `payload`: all a reactor needs to stage a program's input it was not built with.
-    #[derive(Debug, Clone, PartialEq, Eq, aethereal_data::Plain)]
+    #[derive(Debug, Clone, PartialEq, Eq, aethereal_data::Plain, aethereal_data::Evolve)]
     #[kind(name = "test.reactor.commission")]
     struct Commission {
         program: ProgramRef,
@@ -592,5 +595,56 @@ mod tests {
             ReactorStep::Read(vec![transition.result])
         );
         assert!(matches!(run.resume(ReactorResume::Artifacts(vec![None])), ReactorStep::Done { .. }));
+    }
+
+    #[test]
+    fn reactor_macro_evolves_prior_layout_entry_through_read_schema() {
+        // Catches a `#[reactor]` `#[on]` handler faulting on a prior-layout entry instead of evolving via `ReadSchema`.
+        use aethereal_data::{Evolve, KindId, Plain, Schema, SchemaNodes};
+
+        #[derive(Debug, Clone, PartialEq, Eq, Plain)]
+        #[kind(name = "test.evolve.reactor_trigger")]
+        struct TriggerV1 {
+            value: u32,
+        }
+
+        #[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
+        #[kind(name = "test.evolve.reactor_trigger")]
+        struct TriggerV2 {
+            value: u32,
+            #[evolve(default = 5)]
+            scale: u32,
+        }
+
+        #[derive(Debug, Clone, PartialEq, Eq, Plain)]
+        #[kind(name = "test.evolve.reactor_output")]
+        struct Emitted(u32);
+
+        #[derive(Default)]
+        struct EvolvingReactor;
+
+        #[crate::reactor(name = "evolving.reactor", emits = (Event<Emitted>,))]
+        impl EvolvingReactor {
+            #[on]
+            fn on_trigger(
+                &self,
+                ev: TriggerV2,
+                env: &mut ReactorEnv<Self::Reads, Self::Emits>,
+            ) -> Result<(), aethereal_bloomery_program::FaultError> {
+                Ok(env.emit(&Emitted(ev.value * ev.scale))?)
+            }
+        }
+
+        let mut run = ReactorRun::new();
+        assert_eq!(
+            run.start::<EvolvingReactor>(entry(4, &TriggerV1 { value: 6 }, Cause::Seed)),
+            ReactorStep::ReadSchema(KindId::of::<TriggerV1>())
+        );
+        let resumed = run.resume(ReactorResume::Schema(Some(SchemaNodes::of(&TriggerV1::SHAPE))));
+        let ReactorStep::Done { batch } = resumed else {
+            panic!("evolving reactor must finish after receiving prior schema");
+        };
+        assert_eq!(batch.events().len(), 1);
+        assert_eq!(batch.events()[0].payload(), plain(&Emitted(30)));
     }
 }

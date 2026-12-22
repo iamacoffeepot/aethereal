@@ -3,12 +3,12 @@
 use crate::{BaseLayer, BuildGraph, SabiBlob, SabiToolchain};
 use aethereal_bloomery_journal::{Blob, Ref, Seq};
 use aethereal_bloomery_tree::Tree;
-use aethereal_data::{Digest, Plain, Str};
+use aethereal_data::{Digest, Evolve, Plain, Str};
 use alloc::vec::Vec;
 
 /// Build the crate `target` of `graph` from `tree`, with `toolchain` over `base`. The build is named by the position
 /// of this entry, which every event of it names as its `build`, and is caused by.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.build.requested")]
 pub struct BuildRequested {
     /// The crate built: the graph's target.
@@ -38,7 +38,7 @@ pub enum BuildStage {
 /// A step ran to a result its build went on with. A later step of the same module on the same input is taken from
 /// here rather than run, whichever build asks it, as a run's answer is named by the digests of its module and its input
 /// alone (ADR-0071).
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.build.step_completed")]
 pub struct StepCompleted {
     /// The build that ran it.
@@ -62,7 +62,7 @@ pub struct StepCompleted {
 
 /// A step did not come to a result its build could go on with: its run faulted or exited non-zero, what it left broke
 /// Sabi's contract, or its result says the crate did not compile, a unit could not be lowered, or the link failed.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.build.step_failed")]
 pub struct StepFailed {
     /// The build that ran it.
@@ -82,7 +82,7 @@ pub struct StepFailed {
 }
 
 /// A build linked its target.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.build.completed")]
 pub struct BuildCompleted {
     /// The build.
@@ -100,7 +100,7 @@ pub struct BuildCompleted {
 }
 
 /// A build did not link its target.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.build.failed")]
 pub struct BuildFailed {
     /// The build.
