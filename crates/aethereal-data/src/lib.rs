@@ -22,6 +22,7 @@ pub mod constant;
 mod digest;
 mod ephemeral;
 mod error;
+mod evolve;
 mod field;
 mod file_path;
 mod fixed_str;
@@ -43,6 +44,7 @@ pub use budget::Budget;
 pub use digest::Digest;
 pub use ephemeral::Ephemeral;
 pub use error::{DecodeError, EncodeError};
+pub use evolve::{Evolve, EvolveError, evolve_field, evolve_nested};
 pub use file_path::FilePath;
 pub use fixed_str::{FixedStr, TooLong};
 pub use fnv::Fnv;
@@ -267,6 +269,10 @@ pub use aethereal_data_derive::Bound;
 /// }
 /// ```
 pub use aethereal_data_derive::Key;
+
+/// Derives [`Evolve`] for a struct or enum so values written under another layout of its kind project field-by-field
+/// by name through [`NamedSchema`] and [`NamedFields`] (ADR-0054, ADR-0063).
+pub use aethereal_data_derive::Evolve;
 
 /// Names a type as a kind, written above its derive, `#[kind(name = "…")]`, and writes it erased in the builds without
 /// a feature, `erase(without = "…")`, whose resources and actors those builds lack (ADR-0006).
