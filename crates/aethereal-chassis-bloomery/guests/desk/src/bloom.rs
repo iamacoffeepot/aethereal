@@ -1,6 +1,8 @@
-//! `.bloom` project bundle import, pre-run static capability trust review, export modal state, and tool dispatch.
+//! `.bloom` project bundle import, pre-run static capability trust review, per-project right-panel Export state,
+//! and tool dispatch.
 
 use crate::Desk;
+use crate::items::DrawerTab;
 use crate::live::DeskToolCall;
 use aethereal_actor::{Answered, Fault, Level, Turn, path};
 use aethereal_bloomery_bundle::{
@@ -33,7 +35,7 @@ pub struct BloomCapabilityItem {
     pub elevated: bool,
 }
 
-/// Ephemeral state machine for the `.bloom` import, capability trust review, and export modal.
+/// Ephemeral state machine for the centered `.bloom` Import & Capability Trust Review modal.
 #[derive(Debug, Default)]
 pub enum BloomModalState {
     #[default]
@@ -42,21 +44,36 @@ pub enum BloomModalState {
     ImportPrompt { path_draft: String, status: String, is_error: bool, loading: bool },
     /// Pre-run Capability & Trust Review displaying compiler-verified `aethereal.declared` capabilities before launch.
     TrustReview { path: String, inspection: Box<BloomInspection>, importing: bool, error: String },
-    /// Export modal packing a built-in screen or `bloom.toml` directory into a portable `.bloom` file.
-    ExportPrompt {
-        project_title: String,
-        builtin_screen: String,
-        project_dir_draft: String,
-        output_path_draft: String,
-        mode: BundleMode,
-        exporting: bool,
-        status: String,
-        is_error: bool,
-    },
+}
+
+/// Ephemeral state for the per-project `Export` tab inside the right Project Panel.
+#[derive(Debug, Default)]
+pub struct BloomExportState {
+    pub synced_stage_id: String,
+    pub project_title: String,
+    pub builtin_screen: String,
+    pub project_dir_draft: String,
+    pub output_path_draft: String,
+    pub mode: BundleMode,
+    pub exporting: bool,
+    pub status: String,
+    pub is_error: bool,
 }
 
 impl Desk {
-    /// Whether any `.bloom` modal is currently open.
+    /// Whether the right Project Panel is currently showing the `Export` tab.
+    #[must_use]
+    pub const fn is_drawer_export(&self) -> bool {
+        matches!(self.drawer_tab, DrawerTab::Export)
+    }
+
+    /// Downward chevron icon shown on the `+ New Project` popout trigger.
+    #[must_use]
+    pub fn bloom_menu_chevron(&self) -> aethereal_ui::SvgSource {
+        self.fold_chevron(true)
+    }
+
+    /// Whether any `.bloom` modal (`ImportPrompt` or `TrustReview`) is currently open.
     #[must_use]
     pub fn bloom_modal_open(&self) -> bool {
         !matches!(self.drawer_cache.bloom_modal, BloomModalState::Closed)
@@ -72,12 +89,6 @@ impl Desk {
     #[must_use]
     pub fn bloom_modal_is_trust_review(&self) -> bool {
         matches!(self.drawer_cache.bloom_modal, BloomModalState::TrustReview { .. })
-    }
-
-    /// Whether the `.bloom` modal is showing the project export dialog.
-    #[must_use]
-    pub fn bloom_modal_is_export_prompt(&self) -> bool {
-        matches!(self.drawer_cache.bloom_modal, BloomModalState::ExportPrompt { .. })
     }
 
     /// Current path draft inside the Import `.bloom` modal.
@@ -323,69 +334,74 @@ impl Desk {
         }
     }
 
-    /// Title shown in the Export `.bloom` modal.
+    /// Active project heading inside the right-panel Export tab.
     #[must_use]
-    pub fn bloom_export_title(&self) -> String {
-        match &self.drawer_cache.bloom_modal {
-            BloomModalState::ExportPrompt { project_title, .. } => format!("Export {project_title} as .bloom"),
-            _ => String::new(),
-        }
+    pub fn bloom_export_heading(&self) -> String {
+        let title = self.active_export_title();
+        format!("EXPORT {title}").to_uppercase()
     }
 
-    /// Subtitle explaining built-in vs directory export in the Export modal.
+    /// Helper description inside the `.bloom Bundle` card of the Export tab.
     #[must_use]
     pub fn bloom_export_subtitle(&self) -> String {
-        match &self.drawer_cache.bloom_modal {
-            BloomModalState::ExportPrompt { builtin_screen, .. } if !builtin_screen.is_empty() => {
-                format!(
-                    "Built-in screen '{builtin_screen}' — Play-Only exports directly; add a bloom.toml directory for Hybrid."
-                )
-            }
-            _ => String::from("Point to a project directory containing bloom.toml and choose an output .bloom file."),
+        let builtin = self.active_export_builtin();
+        if builtin.is_empty() {
+            String::from("Package a bloom.toml project directory as a portable .bloom bundle.")
+        } else {
+            format!("Built-in '{builtin}' exports Play-Only directly; add a bloom.toml directory for Hybrid.")
         }
     }
 
-    /// Current source directory draft in the Export modal.
+    /// Current source directory draft in the Export tab.
     #[must_use]
     pub fn bloom_export_dir_draft(&self) -> String {
-        match &self.drawer_cache.bloom_modal {
-            BloomModalState::ExportPrompt { project_dir_draft, .. } => project_dir_draft.clone(),
-            _ => String::new(),
+        self.drawer_cache.bloom_export.project_dir_draft.clone()
+    }
+
+    /// Current destination path draft in the Export tab.
+    #[must_use]
+    pub fn bloom_export_output_draft(&self) -> String {
+        let state = &self.drawer_cache.bloom_export;
+        if state.synced_stage_id == self.active_stage_id() && !state.output_path_draft.is_empty() {
+            state.output_path_draft.clone()
+        } else {
+            format!("{}.bloom", self.active_export_slug())
         }
     }
 
-    /// Current destination path draft in the Export modal.
+    /// Effective selected export mode for the active project.
     #[must_use]
-    pub fn bloom_export_output_draft(&self) -> String {
-        match &self.drawer_cache.bloom_modal {
-            BloomModalState::ExportPrompt { output_path_draft, .. } => output_path_draft.clone(),
-            _ => String::new(),
+    pub fn bloom_export_effective_mode(&self) -> BundleMode {
+        let state = &self.drawer_cache.bloom_export;
+        if state.synced_stage_id == self.active_stage_id() {
+            state.mode
+        } else if self.active_export_builtin().is_empty() {
+            BundleMode::Hybrid
+        } else {
+            BundleMode::PlayOnly
         }
     }
 
     /// Whether the selected export mode matches `mode`.
     #[must_use]
     pub fn bloom_export_mode_is(&self, mode: BundleMode) -> bool {
-        matches!(self.drawer_cache.bloom_modal, BloomModalState::ExportPrompt { mode: current, .. } if current == mode)
+        self.bloom_export_effective_mode() == mode
     }
 
-    /// Whether the Export modal should display the `bloom.toml` source directory input.
+    /// Whether the Export tab should display the `bloom.toml` source directory input.
     #[must_use]
     pub fn bloom_export_show_dir_input(&self) -> bool {
-        match &self.drawer_cache.bloom_modal {
-            BloomModalState::ExportPrompt { builtin_screen, mode, .. } => {
-                builtin_screen.is_empty() || *mode != BundleMode::PlayOnly
-            }
-            _ => false,
-        }
+        self.active_export_builtin().is_empty() || self.bloom_export_effective_mode() != BundleMode::PlayOnly
     }
 
-    /// Inline feedback or error text inside the Export modal.
+    /// Inline feedback or error text inside the Export tab.
     #[must_use]
     pub fn bloom_export_status(&self) -> String {
-        match &self.drawer_cache.bloom_modal {
-            BloomModalState::ExportPrompt { status, .. } => status.clone(),
-            _ => String::new(),
+        let state = &self.drawer_cache.bloom_export;
+        if state.synced_stage_id == self.active_stage_id() {
+            state.status.clone()
+        } else {
+            String::new()
         }
     }
 
@@ -398,38 +414,91 @@ impl Desk {
     /// Whether [`Self::bloom_export_status`] represents an error.
     #[must_use]
     pub fn bloom_export_is_error(&self) -> bool {
-        matches!(self.drawer_cache.bloom_modal, BloomModalState::ExportPrompt { is_error: true, .. })
+        let state = &self.drawer_cache.bloom_export;
+        state.synced_stage_id == self.active_stage_id() && state.is_error
     }
 
     /// Whether the Export button is enabled.
     #[must_use]
     pub fn bloom_export_can_submit(&self) -> bool {
-        match &self.drawer_cache.bloom_modal {
-            BloomModalState::ExportPrompt {
-                builtin_screen,
-                project_dir_draft,
-                output_path_draft,
-                mode,
-                exporting,
-                ..
-            } => {
-                if *exporting || output_path_draft.trim().is_empty() {
-                    return false;
-                }
-                let has_dir = !project_dir_draft.trim().is_empty();
-                has_dir || (!builtin_screen.is_empty() && *mode == BundleMode::PlayOnly)
-            }
-            _ => false,
+        let state = &self.drawer_cache.bloom_export;
+        if state.exporting || self.bloom_export_output_draft().trim().is_empty() {
+            return false;
+        }
+        let has_dir = !state.project_dir_draft.trim().is_empty();
+        has_dir
+            || (!self.active_export_builtin().is_empty() && self.bloom_export_effective_mode() == BundleMode::PlayOnly)
+    }
+
+    /// Primary button label inside the Export tab's `.bloom Bundle` card.
+    #[must_use]
+    pub fn bloom_export_submit_label(&self) -> String {
+        if self.drawer_cache.bloom_export.exporting {
+            String::from("Exporting...")
+        } else {
+            format!("Export {}", self.bloom_export_output_draft())
         }
     }
 
-    /// Primary button label in the Export modal.
-    #[must_use]
-    pub fn bloom_export_submit_label(&self) -> &'static str {
-        match &self.drawer_cache.bloom_modal {
-            BloomModalState::ExportPrompt { exporting: true, .. } => "Exporting...",
-            _ => "Export .bloom",
+    /// Active project slug used for default `.bloom` filenames.
+    fn active_export_slug(&self) -> String {
+        let active = self.active_stage_id();
+        if is_void_stage(active) {
+            String::from("void")
+        } else {
+            active.to_owned()
         }
+    }
+
+    /// Active project human title for the Export tab header.
+    fn active_export_title(&self) -> String {
+        let active = self.active_stage_id();
+        self.all_project_entries()
+            .into_iter()
+            .find(|(id, _, _)| id.as_str() == active)
+            .map_or_else(|| active.to_owned(), |(_, title, _)| title.as_str().to_owned())
+    }
+
+    /// Built-in bundled screen slug when the active stage is a built-in screen.
+    fn active_export_builtin(&self) -> String {
+        let slug = self.active_export_slug();
+        match slug.as_str() {
+            "pong" | "sandbox" | "scratchpad" | "void" | "desk" => slug,
+            _ => String::new(),
+        }
+    }
+
+    /// Syncs `drawer_cache.bloom_export` to the currently active stage if it changed.
+    pub fn sync_bloom_export_to_active_stage(&mut self) {
+        let stage_id = self.active_stage_id().to_owned();
+        if self.drawer_cache.bloom_export.synced_stage_id == stage_id {
+            return;
+        }
+        let slug = self.active_export_slug();
+        let title = self.active_export_title();
+        let builtin = self.active_export_builtin();
+        let mode = if builtin.is_empty() {
+            BundleMode::Hybrid
+        } else {
+            BundleMode::PlayOnly
+        };
+        self.drawer_cache.bloom_export = BloomExportState {
+            synced_stage_id: stage_id,
+            project_title: title,
+            builtin_screen: builtin,
+            project_dir_draft: String::new(),
+            output_path_draft: format!("{slug}.bloom"),
+            mode,
+            exporting: false,
+            status: String::new(),
+            is_error: false,
+        };
+    }
+
+    /// Switches the right Project Panel to the `Export` tab for the active project.
+    pub fn switch_to_export_tab(&mut self) {
+        self.sync_bloom_export_to_active_stage();
+        self.drawer_tab = DrawerTab::Export;
     }
 
     /// Opens the Import `.bloom` prompt modal.
@@ -559,144 +628,78 @@ impl Desk {
         Ok(())
     }
 
-    /// Opens the Export `.bloom` modal prefilled for the currently active project stage.
-    pub fn show_export_active_bloom_modal(&mut self) {
-        let active_id = self.active_stage_id();
-        let active_index = self.all_project_entries().into_iter().position(|(id, _, _)| id == active_id).unwrap_or(0);
-        self.show_export_bloom_modal(active_index as u64);
-    }
-
-    /// Opens the Export `.bloom` modal prefilled for the project at `index` in the Projects Sidebar.
-    pub fn show_export_bloom_modal(&mut self, index: u64) {
-        let Ok(idx) = usize::try_from(index) else {
-            return;
-        };
-        let Some((stage_id, title, _)) = self.all_project_entries().into_iter().nth(idx) else {
-            return;
-        };
-        let slug = if is_void_stage(stage_id.as_str()) {
-            String::from("void")
-        } else {
-            stage_id.as_str().to_owned()
-        };
-        let builtin_screen = match slug.as_str() {
-            "pong" | "sandbox" | "scratchpad" | "void" | "desk" => slug.clone(),
-            _ => String::new(),
-        };
-        let default_mode = if builtin_screen.is_empty() {
-            BundleMode::Hybrid
-        } else {
-            BundleMode::PlayOnly
-        };
-        self.drawer_cache.bloom_modal = BloomModalState::ExportPrompt {
-            project_title: title.as_str().to_owned(),
-            builtin_screen,
-            project_dir_draft: String::new(),
-            output_path_draft: format!("{slug}.bloom"),
-            mode: default_mode,
-            exporting: false,
-            status: String::new(),
-            is_error: false,
-        };
-    }
-
-    /// Updates the bundle mode chip inside the Export `.bloom` modal.
+    /// Updates the bundle mode chip inside the Export tab.
     pub fn update_export_bloom_mode(&mut self, mode: BundleMode) {
-        if let BloomModalState::ExportPrompt { mode: current, status, is_error, .. } =
-            &mut self.drawer_cache.bloom_modal
-        {
-            *current = mode;
-            status.clear();
-            *is_error = false;
-        }
+        self.sync_bloom_export_to_active_stage();
+        let state = &mut self.drawer_cache.bloom_export;
+        state.mode = mode;
+        state.status.clear();
+        state.is_error = false;
     }
 
-    /// Updates the source directory draft inside the Export `.bloom` modal.
+    /// Updates the source directory draft inside the Export tab.
     pub fn update_export_bloom_dir(&mut self, value: String) {
-        if let BloomModalState::ExportPrompt { project_dir_draft, status, is_error, .. } =
-            &mut self.drawer_cache.bloom_modal
-        {
-            *project_dir_draft = value;
-            status.clear();
-            *is_error = false;
-        }
+        self.sync_bloom_export_to_active_stage();
+        let state = &mut self.drawer_cache.bloom_export;
+        state.project_dir_draft = value;
+        state.status.clear();
+        state.is_error = false;
     }
 
-    /// Updates the output file path draft inside the Export `.bloom` modal.
+    /// Updates the output file path draft inside the Export tab.
     pub fn update_export_bloom_output(&mut self, value: String) {
-        if let BloomModalState::ExportPrompt { output_path_draft, status, is_error, .. } =
-            &mut self.drawer_cache.bloom_modal
-        {
-            *output_path_draft = value;
-            status.clear();
-            *is_error = false;
-        }
+        self.sync_bloom_export_to_active_stage();
+        let state = &mut self.drawer_cache.bloom_export;
+        state.output_path_draft = value;
+        state.status.clear();
+        state.is_error = false;
     }
 
-    /// Dispatches `export_bloom` via `Tools` from the Export `.bloom` modal.
+    /// Dispatches `export_bloom` via `Tools` from the right-panel Export tab.
     pub fn request_export_bloom(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let req = match &mut self.drawer_cache.bloom_modal {
-            BloomModalState::ExportPrompt {
-                builtin_screen,
-                project_dir_draft,
-                output_path_draft,
-                mode,
-                exporting,
-                status,
-                is_error,
-                ..
-            } => {
-                if *exporting || output_path_draft.trim().is_empty() {
-                    return Ok(());
-                }
-                let dir_trimmed = project_dir_draft.trim();
-                let out_trimmed = output_path_draft.trim();
-                if dir_trimmed.is_empty() && builtin_screen.is_empty() {
-                    *status = String::from("Enter a project directory containing bloom.toml.");
-                    *is_error = true;
-                    return Ok(());
-                }
-                *exporting = true;
-                *status = String::from("Packing and validating .bloom bundle...");
-                *is_error = false;
-                ExportBloom {
-                    project_dir: Str::copy_str(dir_trimmed),
-                    output_path: Str::copy_str(out_trimmed),
-                    wasm_path: None,
-                    builtin_screen: (!builtin_screen.is_empty()).then(|| Str::copy_str(builtin_screen)),
-                    mode: Some(Str::from_static(mode.as_str())),
-                }
+        self.sync_bloom_export_to_active_stage();
+        let req = {
+            let state = &mut self.drawer_cache.bloom_export;
+            if state.exporting || state.output_path_draft.trim().is_empty() {
+                return Ok(());
             }
-            _ => return Ok(()),
+            let dir_trimmed = state.project_dir_draft.trim();
+            let out_trimmed = state.output_path_draft.trim();
+            if dir_trimmed.is_empty() && state.builtin_screen.is_empty() {
+                state.status = String::from("Enter a project directory containing bloom.toml.");
+                state.is_error = true;
+                return Ok(());
+            }
+            state.exporting = true;
+            state.status = String::from("Packing and validating .bloom bundle...");
+            state.is_error = false;
+            ExportBloom {
+                project_dir: Str::copy_str(dir_trimmed),
+                output_path: Str::copy_str(out_trimmed),
+                wasm_path: None,
+                builtin_screen: (!state.builtin_screen.is_empty()).then(|| Str::copy_str(&state.builtin_screen)),
+                mode: Some(Str::from_static(state.mode.as_str())),
+            }
         };
         if self.is_sandbox() {
-            if let BloomModalState::ExportPrompt { exporting, status, is_error, .. } =
-                &mut self.drawer_cache.bloom_modal
-            {
-                *exporting = false;
-                *status = String::from("Export is disabled in offscreen UI sandboxes.");
-                *is_error = true;
-            }
+            let state = &mut self.drawer_cache.bloom_export;
+            state.exporting = false;
+            state.status = String::from("Export is disabled in offscreen UI sandboxes.");
+            state.is_error = true;
             return Ok(());
         }
         if !self.link.has_bundle_tools() {
-            if let BloomModalState::ExportPrompt { exporting, status, is_error, .. } =
-                &mut self.drawer_cache.bloom_modal
-            {
-                *exporting = false;
-                *status = String::from("Bundle tools are still starting — try again in a moment.");
-                *is_error = true;
-            }
+            let state = &mut self.drawer_cache.bloom_export;
+            state.exporting = false;
+            state.status = String::from("Bundle tools are still starting — try again in a moment.");
+            state.is_error = true;
             return Ok(());
         }
         let Some(input) = Self::put_encoded(&req, turn) else {
-            if let BloomModalState::ExportPrompt { exporting, status, is_error, .. } =
-                &mut self.drawer_cache.bloom_modal
-            {
-                *exporting = false;
-                *status = String::from("Engine blob store is full — could not send export_bloom.");
-                *is_error = true;
-            }
+            let state = &mut self.drawer_cache.bloom_export;
+            state.exporting = false;
+            state.status = String::from("Engine blob store is full — could not send export_bloom.");
+            state.is_error = true;
             return Ok(());
         };
         let call = CallTool {
@@ -714,7 +717,7 @@ impl Desk {
         let current_path = match &self.drawer_cache.bloom_modal {
             BloomModalState::ImportPrompt { path_draft, .. } => path_draft.clone(),
             BloomModalState::TrustReview { path, .. } => path.clone(),
-            _ => String::new(),
+            BloomModalState::Closed => String::new(),
         };
         match answered {
             Answered::Yes(Called::Output(blob)) => {
@@ -804,35 +807,34 @@ impl Desk {
 
     /// Handles `Tools::CallTool` reply for `export_bloom`.
     pub fn on_bloom_exported(&mut self, answered: Answered<Called>, turn: &mut Turn<'_, Self>) {
-        if let BloomModalState::ExportPrompt { exporting, status, is_error, .. } = &mut self.drawer_cache.bloom_modal {
-            *exporting = false;
-            match answered {
-                Answered::Yes(Called::Output(blob)) => {
-                    let bytes = turn.read(&blob);
-                    match from_bytes::<ExportBloomOutcome>(bytes, &mut Budget::new(BLOOM_REPLY_BUDGET_BYTES)) {
-                        Ok(outcome) => {
-                            *is_error = false;
-                            *status = format!(
-                                "Exported {} ({}) to {}",
-                                outcome.mode,
-                                format_byte_size(outcome.compressed_bytes),
-                                outcome.path
-                            );
-                        }
-                        Err(why) => {
-                            *is_error = true;
-                            *status = format!("Could not decode export result: {why}");
-                        }
+        let state = &mut self.drawer_cache.bloom_export;
+        state.exporting = false;
+        match answered {
+            Answered::Yes(Called::Output(blob)) => {
+                let bytes = turn.read(&blob);
+                match from_bytes::<ExportBloomOutcome>(bytes, &mut Budget::new(BLOOM_REPLY_BUDGET_BYTES)) {
+                    Ok(outcome) => {
+                        state.is_error = false;
+                        state.status = format!(
+                            "Exported {} ({}) to {}",
+                            outcome.mode,
+                            format_byte_size(outcome.compressed_bytes),
+                            outcome.path
+                        );
+                    }
+                    Err(why) => {
+                        state.is_error = true;
+                        state.status = format!("Could not decode export result: {why}");
                     }
                 }
-                Answered::Yes(Called::Refused(why)) => {
-                    *is_error = true;
-                    why.as_str().clone_into(status);
-                }
-                other => {
-                    *is_error = true;
-                    *status = format!("export_bloom failed: {other:?}");
-                }
+            }
+            Answered::Yes(Called::Refused(why)) => {
+                state.is_error = true;
+                why.as_str().clone_into(&mut state.status);
+            }
+            other => {
+                state.is_error = true;
+                state.status = format!("export_bloom failed: {other:?}");
             }
         }
     }

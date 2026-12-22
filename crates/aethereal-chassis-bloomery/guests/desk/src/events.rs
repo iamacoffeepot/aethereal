@@ -1370,12 +1370,17 @@ impl Desk {
         self.request_confirm_import_bloom(turn)
     }
 
-    pub fn open_export_active_bloom_modal(&mut self) {
-        self.show_export_active_bloom_modal();
+    pub fn select_drawer_export(&mut self) {
+        self.switch_to_export_tab();
     }
 
-    pub fn open_export_bloom_modal(&mut self, index: u64) {
-        self.show_export_bloom_modal(index);
+    pub fn project_ctx_open_export(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
+        self.select_stage_by_index(turn, index)?;
+        if !self.right_panel_open() {
+            self.enter_direct_mode(turn)?;
+        }
+        self.switch_to_export_tab();
+        Ok(())
     }
 
     pub fn select_export_bloom_play_only(&mut self) {

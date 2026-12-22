@@ -31,51 +31,54 @@ use super::styles::{
     drawer_tab_strip, drawer_tab_text, drawer_tool_style, dropdown_caption, dropdown_list, edge_handle_btn,
     edge_handle_content, edge_handle_dock, effort_muted_text, effort_option_btn, effort_popover_panel,
     effort_submenu_panel, empty_state_body, empty_state_card, empty_state_hint, empty_state_title, empty_state_wrap,
-    field, file_branch_btn, file_branch_label, file_branch_panel, file_branch_row, file_breadcrumb_row,
-    file_breadcrumb_text, file_code_card, file_code_gutter, file_code_line, file_code_text, file_entry_btn,
-    file_entry_name, file_entry_row, file_header_controls_row, file_markdown_card, file_reload_btn, file_search_box,
-    file_search_field_wrap, file_search_input, file_search_placeholder, file_stage_header, file_stage_scroll,
-    file_stage_title, files_body_scroll, files_drawer_pane, files_sticky_header, full_width_popup, glyph_slot,
-    grip_slot, header_icon_btn, hero_blossom, history_agent_row_card, history_filter_pill, history_search_input,
-    history_search_placeholder, history_search_wrap, history_toolbar_row, horizontal_rim, input_well, lens_tab_body,
-    lens_tab_btn, lens_tab_close_btn, lens_tab_divider, lens_tab_shell, lens_tab_text, lens_tab_top_bar, markup_chip,
-    markup_chip_label, markup_chip_remove_btn, markup_chips_row, md_body, md_bubble_body, md_label, md_preview,
-    md_preview_scroll, md_style, merge_status_dot, mini_blossom, model_effort_btn, model_primary_text, msg_bubble,
-    note_text, paint_drawer, patch_diff_add_text, patch_diff_del_text, patch_override_pill, patch_override_pill_text,
-    patch_previewing_style, patch_row_card_style, patch_sabi_meta, patch_status_pill, patch_status_pill_text,
-    pending_config_badge_text, placeholder, prefs_caption_note, prefs_option_btn, prefs_option_row, prefs_option_text,
-    prefs_popover_panel, preview_banner, preview_banner_text, preview_stop_btn, preview_stop_text, project_action_btn,
-    project_chevron_btn, project_group, project_meta_text, project_row_content, project_row_inner, project_row_shell,
-    project_select_btn, project_subtab_btn, project_subtab_guide, project_subtab_text, project_subtabs_col,
-    project_subtabs_wrap, project_title_text, projects_archived_footer, projects_archived_label,
-    projects_archived_list, projects_archived_toggle, projects_new_btn, projects_new_text,
-    projects_sidebar_actions_header, projects_sidebar_body, projects_sidebar_list, projects_sidebar_scroll,
-    projects_sidebar_shell, prompt_input, provider_chip_btn, provider_chip_text, queue_action_btn, queue_action_text,
-    queue_badge_text, queue_card_files, queue_card_title, queue_card_top_row, queue_drawer_tab_badge,
-    queue_drawer_tab_badge_text, queue_empty_text, queue_filter_bar, queue_filter_btn, queue_filter_meta,
-    queue_filter_text, queue_inline_x_btn, queue_list, queue_pane_scroll, queue_row_meta, queue_row_stack,
-    queue_row_trigger, queue_section_label, queue_section_toggle, queue_section_toggle_row, queue_section_toggle_text,
-    queued_message_body, queued_message_index, queued_message_remove_btn, queued_message_row, queued_messages_caption,
-    queued_messages_thread, queued_send_btn, rail_chrome_cluster, rail_or_void_body, rail_or_void_shell,
-    rail_resize_handle, remove_x_text, review_badge, review_badge_text, review_diff_card, review_diff_gutter,
-    review_diff_header, review_diff_line, review_diff_pin_btn, review_diff_pin_spacer, review_diff_pin_text,
-    review_diff_text, review_discard_btn, review_discard_text, review_file_header_btn, review_file_header_text,
-    review_header, review_header_stack, review_header_title_row, review_md_card, review_merge_btn, review_merge_text,
-    review_sabi_bar, review_sabi_bounds, review_sabi_cadence_text, review_sabi_card, review_sabi_card_header,
-    review_sabi_cert, review_sabi_fn_name, review_sabi_list, review_sabi_note, review_sabi_override_btn,
-    review_sabi_override_callout, review_sabi_override_text, review_sabi_pill, review_sabi_pill_text, review_sabi_row,
-    review_sabi_row_top, review_sabi_toggle_btn, review_sabi_toggle_text, review_scroll_body, review_section_label,
-    review_title, review_verdict_btn, review_verdict_row, review_verdict_text, right_panel_header,
-    right_panel_tab_body, spacer, stage_lens_strip, stage_lens_strip_row, stage_picker_row, stage_tag, stage_tag_text,
-    stage_well_overlay, stamp_layer, stamp_slot, status_dot, stop_square_icon, studio_titlebar_row,
-    studio_titlebar_shell, submit_style, swatch_btn, thinking_blossom, thinking_bubble, thinking_dot, thinking_dots,
-    thinking_row, thinking_text, time_label, time_label_hit, tiny_glyph_slot, tip_box, tip_detail, tip_text,
-    titlebar_brand_btn, titlebar_drag_slot, titlebar_left_cluster, titlebar_sep, titlebar_status_pill,
-    titlebar_status_text, titlebar_win_cluster, tool_chevron, tool_dot, tool_group, tool_header, tool_header_row,
-    tool_header_text, tool_list, tool_name, tool_row, tool_row_slot, tool_style, tool_tip, tool_word,
-    topbar_panel_toggle_btn, topbar_panel_toggle_text, transport_icon_btn, transport_text, void_hero_blossom,
-    well_body, whole, win_corner_cap, win_ctrl_btn, win_edge_horiz, win_edge_vert, win_perimeter_cap_row,
-    win_perimeter_mid_row, workspace_body, workspace_frame, xray_headline, xray_mono,
+    export_live_badge, export_live_badge_text, export_panel_body, export_panel_scroll, export_primary_btn,
+    export_soon_tag, export_target_card, export_target_desc, export_target_header_row, export_target_title,
+    export_target_upcoming_card, export_target_upcoming_title, field, file_branch_btn, file_branch_label,
+    file_branch_panel, file_branch_row, file_breadcrumb_row, file_breadcrumb_text, file_code_card, file_code_gutter,
+    file_code_line, file_code_text, file_entry_btn, file_entry_name, file_entry_row, file_header_controls_row,
+    file_markdown_card, file_reload_btn, file_search_box, file_search_field_wrap, file_search_input,
+    file_search_placeholder, file_stage_header, file_stage_scroll, file_stage_title, files_body_scroll,
+    files_drawer_pane, files_sticky_header, full_width_popup, glyph_slot, grip_slot, header_icon_btn, hero_blossom,
+    history_agent_row_card, history_filter_pill, history_search_input, history_search_placeholder, history_search_wrap,
+    history_toolbar_row, horizontal_rim, input_well, lens_tab_body, lens_tab_btn, lens_tab_close_btn, lens_tab_divider,
+    lens_tab_shell, lens_tab_text, lens_tab_top_bar, markup_chip, markup_chip_label, markup_chip_remove_btn,
+    markup_chips_row, md_body, md_bubble_body, md_label, md_preview, md_preview_scroll, md_style, merge_status_dot,
+    mini_blossom, model_effort_btn, model_primary_text, msg_bubble, note_text, paint_drawer, patch_diff_add_text,
+    patch_diff_del_text, patch_override_pill, patch_override_pill_text, patch_previewing_style, patch_row_card_style,
+    patch_sabi_meta, patch_status_pill, patch_status_pill_text, pending_config_badge_text, placeholder,
+    prefs_caption_note, prefs_option_btn, prefs_option_row, prefs_option_text, prefs_popover_panel, preview_banner,
+    preview_banner_text, preview_stop_btn, preview_stop_text, project_action_btn, project_chevron_btn, project_group,
+    project_meta_text, project_row_content, project_row_inner, project_row_shell, project_select_btn,
+    project_subtab_btn, project_subtab_guide, project_subtab_text, project_subtabs_col, project_subtabs_wrap,
+    project_title_text, projects_archived_footer, projects_archived_label, projects_archived_list,
+    projects_archived_toggle, projects_new_btn, projects_new_menu_caption, projects_new_text, projects_sidebar_body,
+    projects_sidebar_header, projects_sidebar_list, projects_sidebar_scroll, projects_sidebar_shell, prompt_input,
+    provider_chip_btn, provider_chip_text, queue_action_btn, queue_action_text, queue_badge_text, queue_card_files,
+    queue_card_title, queue_card_top_row, queue_drawer_tab_badge, queue_drawer_tab_badge_text, queue_empty_text,
+    queue_filter_bar, queue_filter_btn, queue_filter_meta, queue_filter_text, queue_inline_x_btn, queue_list,
+    queue_pane_scroll, queue_row_meta, queue_row_stack, queue_row_trigger, queue_section_label, queue_section_toggle,
+    queue_section_toggle_row, queue_section_toggle_text, queued_message_body, queued_message_index,
+    queued_message_remove_btn, queued_message_row, queued_messages_caption, queued_messages_thread, queued_send_btn,
+    rail_chrome_cluster, rail_or_void_body, rail_or_void_shell, rail_resize_handle, remove_x_text, review_badge,
+    review_badge_text, review_diff_card, review_diff_gutter, review_diff_header, review_diff_line, review_diff_pin_btn,
+    review_diff_pin_spacer, review_diff_pin_text, review_diff_text, review_discard_btn, review_discard_text,
+    review_file_header_btn, review_file_header_text, review_header, review_header_stack, review_header_title_row,
+    review_md_card, review_merge_btn, review_merge_text, review_sabi_bar, review_sabi_bounds, review_sabi_cadence_text,
+    review_sabi_card, review_sabi_card_header, review_sabi_cert, review_sabi_fn_name, review_sabi_list,
+    review_sabi_note, review_sabi_override_btn, review_sabi_override_callout, review_sabi_override_text,
+    review_sabi_pill, review_sabi_pill_text, review_sabi_row, review_sabi_row_top, review_sabi_toggle_btn,
+    review_sabi_toggle_text, review_scroll_body, review_section_label, review_title, review_verdict_btn,
+    review_verdict_row, review_verdict_text, right_panel_header, right_panel_tab_body, spacer, stage_lens_strip,
+    stage_lens_strip_row, stage_picker_row, stage_tag, stage_tag_text, stage_well_overlay, stamp_layer, stamp_slot,
+    status_dot, stop_square_icon, studio_titlebar_row, studio_titlebar_shell, submit_style, swatch_btn,
+    thinking_blossom, thinking_bubble, thinking_dot, thinking_dots, thinking_row, thinking_text, time_label,
+    time_label_hit, tiny_glyph_slot, tip_box, tip_detail, tip_text, titlebar_brand_btn, titlebar_drag_slot,
+    titlebar_left_cluster, titlebar_sep, titlebar_status_pill, titlebar_status_text, titlebar_win_cluster,
+    tool_chevron, tool_dot, tool_group, tool_header, tool_header_row, tool_header_text, tool_list, tool_name, tool_row,
+    tool_row_slot, tool_style, tool_tip, tool_word, topbar_panel_toggle_btn, topbar_panel_toggle_text,
+    transport_icon_btn, transport_text, void_hero_blossom, well_body, whole, win_corner_cap, win_ctrl_btn,
+    win_edge_horiz, win_edge_vert, win_perimeter_cap_row, win_perimeter_mid_row, workspace_body, workspace_frame,
+    xray_headline, xray_mono,
 };
 use super::{__DeskEventArgs, Desk, Visibility};
 use aethereal_bloomery_bundle::BundleMode;
@@ -1185,6 +1188,15 @@ aethereal_ui::view! { Desk, ui,
                                 click => self.select_drawer_files(),
                                 Text { style: drawer_tab_text(self.theme, self.is_drawer_files()), "Files" }
                             }
+                            Button {
+                                name: panel_tab_export,
+                                style: drawer_tab_btn(self.theme, self.is_drawer_export()) {
+                                    hover_background: self.sidebar_hover_bg(),
+                                    press_background: self.sidebar_press_bg(),
+                                },
+                                click => self.select_drawer_export(),
+                                Text { style: drawer_tab_text(self.theme, self.is_drawer_export()), "Export" }
+                            }
                         }
                         Column { style: spacer }
                     }
@@ -2229,6 +2241,106 @@ aethereal_ui::view! { Desk, ui,
                             }
                         }
                     }
+
+                    Column {
+                        name: panel_export_body,
+                        show: self.is_drawer_export(),
+                        style: files_drawer_pane(self.queue_pane_width_pixels()),
+                        Scroll { ..,
+                            style: export_panel_scroll(self.theme),
+                            Column { style: export_panel_body,
+                                Text { style: bloom_section_label(self.theme), "{self.bloom_export_heading()}" }
+                                Column {
+                                    name: export_bloom_card,
+                                    style: export_target_card(self.theme),
+                                    Row { style: export_target_header_row,
+                                        Text { style: export_target_title(self.theme), ".bloom Bundle" }
+                                        Column { style: spacer }
+                                        Row { style: export_live_badge(self.theme),
+                                            Text { style: export_live_badge_text(self.theme), "Live" }
+                                        }
+                                    }
+                                    Text { style: export_target_desc(self.theme), "{self.bloom_export_subtitle()}" }
+                                    Row { style: bloom_mode_picker_row,
+                                        Button {
+                                            style: bloom_mode_chip(self.theme, self.bloom_export_mode_is(BundleMode::PlayOnly)) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                                            click => self.select_export_bloom_play_only(),
+                                            Text { style: bloom_mode_chip_text(self.theme, self.bloom_export_mode_is(BundleMode::PlayOnly)), "Play-Only" }
+                                        }
+                                        Button {
+                                            style: bloom_mode_chip(self.theme, self.bloom_export_mode_is(BundleMode::Hybrid)) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                                            click => self.select_export_bloom_hybrid(),
+                                            Text { style: bloom_mode_chip_text(self.theme, self.bloom_export_mode_is(BundleMode::Hybrid)), "Hybrid" }
+                                        }
+                                        Button {
+                                            style: bloom_mode_chip(self.theme, self.bloom_export_mode_is(BundleMode::SourceOnly)) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                                            click => self.select_export_bloom_source_only(),
+                                            Text { style: bloom_mode_chip_text(self.theme, self.bloom_export_mode_is(BundleMode::SourceOnly)), "Source" }
+                                        }
+                                    }
+                                    Column { show: self.bloom_export_show_dir_input(), style: bloom_audit_list,
+                                        Text { style: bloom_section_label(self.theme), "PROJECT DIRECTORY (BLOOM.TOML)" }
+                                        TextInput {
+                                            name: bloom_export_dir_input,
+                                            style: bloom_path_input(self.theme),
+                                            text: self.bloom_export_dir_draft(),
+                                            most_lines: 1,
+                                            enter: Enter::Submits,
+                                            change => self.typed_export_bloom_dir(),
+                                            submit => self.submit_export_bloom(),
+                                            blur: Raises::Nothing,
+                                        }
+                                    }
+                                    Text { style: bloom_section_label(self.theme), "OUTPUT FILE" }
+                                    TextInput {
+                                        name: bloom_export_output_input,
+                                        style: bloom_path_input(self.theme),
+                                        text: self.bloom_export_output_draft(),
+                                        most_lines: 1,
+                                        enter: Enter::Submits,
+                                        change => self.typed_export_bloom_output(),
+                                        submit => self.submit_export_bloom(),
+                                        blur: Raises::Nothing,
+                                    }
+                                    Text {
+                                        show: self.bloom_export_has_status(),
+                                        style: bloom_status_text(self.theme, self.bloom_export_is_error()),
+                                        "{self.bloom_export_status()}"
+                                    }
+                                    Button {
+                                        name: bloom_export_submit_btn,
+                                        style: export_primary_btn(self.theme, self.bloom_export_can_submit()),
+                                        click => self.submit_export_bloom(),
+                                        Text { style: bloom_primary_btn_text(self.theme, self.bloom_export_can_submit()), "{self.bloom_export_submit_label()}" }
+                                    }
+                                }
+                                Row { style: export_target_upcoming_card(self.theme),
+                                    Column {
+                                        Text { style: export_target_upcoming_title(self.theme), "Desktop App" }
+                                        Text { style: export_target_desc(self.theme), "macOS · Windows · Linux" }
+                                    }
+                                    Column { style: spacer }
+                                    Text { style: export_soon_tag(self.theme), "Soon" }
+                                }
+                                Row { style: export_target_upcoming_card(self.theme),
+                                    Column {
+                                        Text { style: export_target_upcoming_title(self.theme), "Web App" }
+                                        Text { style: export_target_desc(self.theme), "Static WASM + WebGPU" }
+                                    }
+                                    Column { style: spacer }
+                                    Text { style: export_soon_tag(self.theme), "Soon" }
+                                }
+                                Row { style: export_target_upcoming_card(self.theme),
+                                    Column {
+                                        Text { style: export_target_upcoming_title(self.theme), "Project Source Files" }
+                                        Text { style: export_target_desc(self.theme), "Export workspace tree" }
+                                    }
+                                    Column { style: spacer }
+                                    Text { style: export_soon_tag(self.theme), "Soon" }
+                                }
+                            }
+                        }
+                    }
                 }
                 ResizeHandle {
                     name: rail_resize_right,
@@ -2244,38 +2356,39 @@ aethereal_ui::view! { Desk, ui,
                 show: self.projects_sidebar_open(),
                 style: projects_sidebar_shell(self.theme, self.projects_sidebar_width_pixels()),
                 Column { style: projects_sidebar_body,
-                    Column { style: projects_sidebar_actions_header,
-                        Tooltip { side: Side::Below, delay: self.tip_delay(),
-                            Button {
-                                name: projects_new_btn,
-                                style: projects_new_btn(self.projects_sidebar_width_pixels()) { hover_background: self.projects_new_hover_bg(), press_background: self.projects_new_press_bg() },
-                                click => self.create_blank_stage(),
+                    Row { style: projects_sidebar_header,
+                        Popup { ..,
+                            name: projects_new_btn,
+                            side: Side::Below,
+                            inside: Inside::Closes,
+                            style: projects_new_btn(self.projects_sidebar_width_pixels()) {
+                                hover_background: self.projects_new_hover_bg(),
+                                press_background: self.projects_new_press_bg(),
+                            },
+                            Row { style: project_row_inner,
                                 Text { style: projects_new_text(self.theme), "+ New Project" }
+                                Column { style: spacer }
+                                Svg { ..,
+                                    style: tiny_glyph_slot(self.chevron_colour()),
+                                    source: self.bloom_menu_chevron(),
+                                    fit: PictureFit::Contain,
+                                }
                             }
-                            Column { style: tip_box(self.theme),
-                                Text { style: tip_text(self.theme), "Create a new blank project stage" }
-                            }
-                        }
-                        Tooltip { side: Side::Below, delay: self.tip_delay(),
-                            Button {
-                                name: projects_import_bloom_btn,
-                                style: projects_new_btn(self.projects_sidebar_width_pixels()) { hover_background: self.projects_new_hover_bg(), press_background: self.projects_new_press_bg() },
-                                click => self.open_import_bloom_modal(),
-                                Text { style: projects_new_text(self.theme), "Import .bloom..." }
-                            }
-                            Column { style: tip_box(self.theme),
-                                Text { style: tip_text(self.theme), "Inspect and open a portable .bloom bundle (or drop onto window)" }
-                            }
-                        }
-                        Tooltip { side: Side::Below, delay: self.tip_delay(),
-                            Button {
-                                name: projects_export_bloom_btn,
-                                style: projects_new_btn(self.projects_sidebar_width_pixels()) { hover_background: self.projects_new_hover_bg(), press_background: self.projects_new_press_bg() },
-                                click => self.open_export_active_bloom_modal(),
-                                Text { style: projects_new_text(self.theme), "Export .bloom..." }
-                            }
-                            Column { style: tip_box(self.theme),
-                                Text { style: tip_text(self.theme), "Package the active project as a portable .bloom bundle" }
+                            Column {
+                                style: agent_dropdown_panel(self.theme),
+                                Button {
+                                    name: projects_new_blank_btn,
+                                    style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                                    click => self.create_blank_stage(),
+                                    Text { style: agent_dropdown_label(self.theme, false), "New blank project" }
+                                }
+                                Button {
+                                    name: projects_import_bloom_btn,
+                                    style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                                    click => self.open_import_bloom_modal(),
+                                    Text { style: agent_dropdown_label(self.theme, false), "Import .bloom..." }
+                                }
+                                Text { style: projects_new_menu_caption(self.theme), "or drop a .bloom file onto window" }
                             }
                         }
                     }
@@ -2388,8 +2501,8 @@ aethereal_ui::view! { Desk, ui,
                                         }
                                         Button {
                                             style: agent_dropdown_row(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
-                                            click => self.open_export_bloom_modal(project.index),
-                                            Text { style: agent_dropdown_label(self.theme, false), "Export .bloom..." }
+                                            click => self.project_ctx_open_export(project.index),
+                                            Text { style: agent_dropdown_label(self.theme, false), "Export..." }
                                         }
                                         Button {
                                             show: project.can_archive,
@@ -2689,82 +2802,6 @@ aethereal_ui::view! { Desk, ui,
                             style: bloom_primary_btn(self.theme, self.bloom_trust_can_confirm()),
                             click => self.confirm_import_bloom(),
                             Text { style: bloom_primary_btn_text(self.theme, self.bloom_trust_can_confirm()), "{self.bloom_trust_confirm_label()}" }
-                        }
-                    }
-                }
-                Column {
-                    name: bloom_export_card,
-                    show: self.bloom_modal_is_export_prompt(),
-                    style: bloom_modal_card(self.theme),
-                    Row { style: bloom_modal_header_row,
-                        Text { style: bloom_modal_title(self.theme), "{self.bloom_export_title()}" }
-                        Column { style: spacer }
-                        Button {
-                            style: queue_inline_x_btn { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
-                            click => self.close_bloom_modal(),
-                            Text { style: remove_x_text(self.theme), "×" }
-                        }
-                    }
-                    Text { style: bloom_modal_body_text(self.theme), "{self.bloom_export_subtitle()}" }
-                    Text { style: bloom_section_label(self.theme), "BUNDLE MODE" }
-                    Row { style: bloom_mode_picker_row,
-                        Button {
-                            style: bloom_mode_chip(self.theme, self.bloom_export_mode_is(BundleMode::PlayOnly)) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
-                            click => self.select_export_bloom_play_only(),
-                            Text { style: bloom_mode_chip_text(self.theme, self.bloom_export_mode_is(BundleMode::PlayOnly)), "Play-Only" }
-                        }
-                        Button {
-                            style: bloom_mode_chip(self.theme, self.bloom_export_mode_is(BundleMode::Hybrid)) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
-                            click => self.select_export_bloom_hybrid(),
-                            Text { style: bloom_mode_chip_text(self.theme, self.bloom_export_mode_is(BundleMode::Hybrid)), "Hybrid" }
-                        }
-                        Button {
-                            style: bloom_mode_chip(self.theme, self.bloom_export_mode_is(BundleMode::SourceOnly)) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
-                            click => self.select_export_bloom_source_only(),
-                            Text { style: bloom_mode_chip_text(self.theme, self.bloom_export_mode_is(BundleMode::SourceOnly)), "Source-Only" }
-                        }
-                    }
-                    Column { show: self.bloom_export_show_dir_input(), style: bloom_audit_list,
-                        Text { style: bloom_section_label(self.theme), "PROJECT DIRECTORY (CONTAINING BLOOM.TOML)" }
-                        TextInput {
-                            name: bloom_export_dir_input,
-                            style: bloom_path_input(self.theme),
-                            text: self.bloom_export_dir_draft(),
-                            most_lines: 1,
-                            enter: Enter::Submits,
-                            change => self.typed_export_bloom_dir(),
-                            submit => self.submit_export_bloom(),
-                            blur: Raises::Nothing,
-                        }
-                    }
-                    Text { style: bloom_section_label(self.theme), "OUTPUT FILE (BARE NAMES WRITE TO BLOOMERY EXPORTS)" }
-                    TextInput {
-                        name: bloom_export_output_input,
-                        style: bloom_path_input(self.theme),
-                        text: self.bloom_export_output_draft(),
-                        most_lines: 1,
-                        enter: Enter::Submits,
-                        change => self.typed_export_bloom_output(),
-                        submit => self.submit_export_bloom(),
-                        blur: Raises::Nothing,
-                    }
-                    Text {
-                        show: self.bloom_export_has_status(),
-                        style: bloom_status_text(self.theme, self.bloom_export_is_error()),
-                        "{self.bloom_export_status()}"
-                    }
-                    Row { style: bloom_footer_row,
-                        Button {
-                            name: bloom_export_cancel_btn,
-                            style: bloom_secondary_btn { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
-                            click => self.close_bloom_modal(),
-                            Text { style: bloom_secondary_btn_text(self.theme), "Close" }
-                        }
-                        Button {
-                            name: bloom_export_submit_btn,
-                            style: bloom_primary_btn(self.theme, self.bloom_export_can_submit()),
-                            click => self.submit_export_bloom(),
-                            Text { style: bloom_primary_btn_text(self.theme, self.bloom_export_can_submit()), "{self.bloom_export_submit_label()}" }
                         }
                     }
                 }

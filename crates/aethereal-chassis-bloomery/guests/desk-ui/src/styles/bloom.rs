@@ -18,11 +18,127 @@ const BLOOM_MODAL_WIDTH_PIXELS: f32 = 540.0;
 const BLOOM_AUDIT_LIST_MAX_HEIGHT_PIXELS: f32 = 240.0;
 
 aethereal_ui::style! {
-    /// Two-row header container in the Projects Sidebar holding `+ New Project` and `Import .bloom...`.
-    pub projects_sidebar_actions_header {
+    /// Subtle helper caption at the bottom of the `+ New Project` popout menu.
+    pub projects_new_menu_caption(theme: WorkbenchTheme) {
+        font: Font::Sans,
+        font_size: 10.5,
+        colour: chrome(theme).ink_muted,
+        padding: pad(8.0, 8.0, 5.0, 4.0),
+    }
+
+    /// Scrollable container for the per-project Export tab inside the right Project Panel.
+    pub export_panel_scroll(theme: WorkbenchTheme) {
         width: Length::Share(1.0),
-        padding: pad(6.0, 6.0, 5.0, 5.0),
-        gap: gap(2.0, 2.0),
+        grow: 1.0,
+        shrink: 1.0,
+        basis: Length::Pixels(0.0),
+        min_height: Length::Pixels(0.0),
+        colour: chrome(theme).scroll_thumb,
+    }
+
+    /// Padded vertical stack inside the right-panel Export tab.
+    pub export_panel_body {
+        width: Length::Share(1.0),
+        padding: pad(12.0, 12.0, 12.0, 12.0),
+        gap: gap(10.0, 10.0),
+        align_items: Alignment::Stretch,
+    }
+
+    /// Active export target card (`.bloom Bundle`) inside the Export tab.
+    pub export_target_card(theme: WorkbenchTheme) {
+        width: Length::Share(1.0),
+        padding: pad(12.0, 12.0, 12.0, 12.0),
+        gap: gap(8.0, 8.0),
+        radius: 7.0,
+        background: chrome(theme).drawer_card_bg,
+        border: Border { width: 1.0, colour: chrome(theme).drawer_card_border },
+        shrink: 0.0,
+    }
+
+    /// Quiet upcoming export target card (`Desktop App`, `Web App`, `Project Source Files`).
+    pub export_target_upcoming_card(theme: WorkbenchTheme) {
+        width: Length::Share(1.0),
+        padding: pad(10.0, 10.0, 9.0, 9.0),
+        gap: gap(8.0, 8.0),
+        radius: 7.0,
+        background: Colour::CLEAR,
+        border: Border { width: 1.0, colour: chrome(theme).drawer_card_border },
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+
+    /// Header row inside an export target card.
+    pub export_target_header_row {
+        width: Length::Share(1.0),
+        gap: gap(6.0, 6.0),
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+
+    /// Title text on an export target card.
+    pub export_target_title(theme: WorkbenchTheme) {
+        font: Font::Sans,
+        font_size: 12.5,
+        colour: chrome(theme).ink_primary,
+        text_flow: Flow::Unbroken,
+    }
+
+    /// Muted title text on an upcoming export target card.
+    pub export_target_upcoming_title(theme: WorkbenchTheme) {
+        font: Font::Sans,
+        font_size: 12.0,
+        colour: chrome(theme).ink_secondary,
+        text_flow: Flow::Unbroken,
+    }
+
+    /// Secondary description text on an export target card.
+    pub export_target_desc(theme: WorkbenchTheme) {
+        font: Font::Sans,
+        font_size: 11.0,
+        colour: chrome(theme).ink_muted,
+    }
+
+    /// Small green `Live` badge on the active `.bloom Bundle` export card.
+    pub export_live_badge(theme: WorkbenchTheme) {
+        height: Length::Pixels(18.0),
+        padding: pad(6.0, 6.0, 0.0, 0.0),
+        radius: 4.0,
+        background: chrome(theme).diff_add_bg,
+        border: Border { width: 1.0, colour: chrome(theme).drawer_card_border },
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        shrink: 0.0,
+    }
+
+    /// Text inside [`export_live_badge`].
+    pub export_live_badge_text(theme: WorkbenchTheme) {
+        font: Font::Mono,
+        font_size: 9.5,
+        colour: chrome(theme).diff_add_ink,
+        text_flow: Flow::Unbroken,
+    }
+
+    /// Quiet `Soon` tag on upcoming export target cards.
+    pub export_soon_tag(theme: WorkbenchTheme) {
+        font: Font::Mono,
+        font_size: 10.0,
+        colour: chrome(theme).ink_muted,
+        text_flow: Flow::Unbroken,
+    }
+
+    /// Full-width primary Export button inside the `.bloom Bundle` card.
+    pub export_primary_btn(theme: WorkbenchTheme, enabled: bool) {
+        width: Length::Share(1.0),
+        height: Length::Pixels(28.0),
+        padding: pad(12.0, 12.0, 0.0, 0.0),
+        radius: 5.0,
+        background: if enabled { chrome(theme).send_ready_bg } else { chrome(theme).send_idle_bg },
+        border: Border {
+            width: 1.0,
+            colour: if enabled { chrome(theme).send_ready_border } else { chrome(theme).send_idle_border },
+        },
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
         shrink: 0.0,
     }
 

@@ -122,6 +122,8 @@ pub enum DrawerTab {
     Queue,
     /// Live workspace source tree & file viewer.
     Files,
+    /// Per-project export targets (`.bloom` bundle, desktop/web/source targets).
+    Export,
 }
 
 /// Scope filter inside the Queue drawer (`All Projects` vs. active project only).

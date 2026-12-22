@@ -27,7 +27,7 @@ mod xray;
 pub use aethereal_bloomery_desk_ui::{DiffLineKind, marks, styles, syntax, tool_group};
 use aethereal_bloomery_desk_ui::{canvas, review, state, thread};
 pub use aethereal_bloomery_views::{DeskId, DeskRequested, PickPin, Stroke, format_attachment_badge};
-pub use bloom::{BloomActorItem, BloomCapabilityItem, BloomModalState};
+pub use bloom::{BloomActorItem, BloomCapabilityItem, BloomExportState, BloomModalState};
 pub use canvas::{DockAnchor, ToolMode};
 pub use desk_state::{
     ActiveAgent, AgentConnectionNotice, DraftAgentTab, HistoryFilter, LastUsedAgentConfig, OpenAgentStage,
@@ -107,6 +107,7 @@ struct DrawerViewCache {
     agent_queued_messages: Vec<(ActiveAgent, Vec<QueuedMessage>)>,
     project_rename: ProjectRenameState,
     bloom_modal: BloomModalState,
+    bloom_export: BloomExportState,
     boot_stage_synced: bool,
 }
 
