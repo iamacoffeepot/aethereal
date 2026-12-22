@@ -9,14 +9,14 @@
 //!   handoffs ([`AgentGenerationOpened`]) without erasing visible history.
 
 use crate::MAIN_SOURCE;
-use aethereal_bloomery_journal::{Entry, HeadMoved, Ref, Seq};
+use aethereal_bloomery_journal::{DispatchOutcome, Entry, HeadMoved, Ref, Seq};
 use aethereal_bloomery_llm::{
     AgentProfileName, ContentBlock, IdError, MediaRef, ModelId, SessionCancelled, SessionCompacted, SessionFaulted,
     SessionId, ToolCallInput, ToolCallSettled, ToolName, TurnCompleted, TurnStopReason, UserPrompted,
 };
 use aethereal_bloomery_reactor::view;
 use aethereal_bloomery_tree::Commit;
-use aethereal_data::{Budget, Evolve, Kind, Plain, Str, from_bytes, text};
+use aethereal_data::{Evolve, KindId, Plain, SchemaNodes, Str, text};
 use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -612,53 +612,38 @@ impl AgentView {
     }
 
     /// Synchronously folds one journal `entry` into this view, returning `true` when state changed.
+    /// Folds one journal entry using typed evolution-aware dispatch backed by `schemas`.
+    pub fn fold_entry_with_schemas(
+        &mut self,
+        entry: &Entry,
+        schemas: &BTreeMap<KindId, SchemaNodes>,
+    ) -> DispatchOutcome<bool> {
+        entry
+            .dispatch(schemas)
+            .on(|ev: AgentCreated| self.on_created(entry, ev))
+            .on(|ev: AgentRenamed| self.on_renamed(entry, ev))
+            .on(|ev: AgentRescoped| self.on_rescoped(entry, ev))
+            .on(|ev: AgentPinned| self.on_pinned(entry, ev))
+            .on(|ev: AgentConfigChanged| self.on_config_changed(entry, ev))
+            .on(|ev: AgentRosterChanged| self.on_roster_changed(entry, ev))
+            .on(|ev: AgentGenerationOpened| self.on_generation_opened(entry, ev))
+            .on(|ev: AgentPrompted| self.on_agent_prompted(entry, ev))
+            .on(|ev: AgentPatchLinked| self.on_patch_linked(entry, ev))
+            .on(|ev: AgentPatchClosed| self.on_patch_closed(entry, ev))
+            .on(|ev: UserPrompted| self.on_user_prompted(entry, ev))
+            .on(|ev: ToolCallSettled| self.on_tool_settled(entry, ev))
+            .on(|ev: TurnCompleted| self.on_turn_completed(entry, ev))
+            .on(|ev: SessionCompacted| self.on_compacted(entry, ev))
+            .on(|ev: SessionCancelled| self.on_cancelled(entry, ev))
+            .on(|ev: SessionFaulted| self.on_faulted(entry, ev))
+            .on(|ev: HeadMoved| self.on_head_moved(ev))
+            .finish()
+    }
+
+    /// Folds one current-layout journal entry directly without a schema cache.
     pub fn fold_entry(&mut self, entry: &Entry) -> bool {
-        match entry.kind_key {
-            key if key == AgentCreated::KEY => decode::<AgentCreated>(entry).is_some_and(|e| self.on_created(entry, e)),
-            key if key == AgentRenamed::KEY => decode::<AgentRenamed>(entry).is_some_and(|e| self.on_renamed(entry, e)),
-            key if key == AgentRescoped::KEY => {
-                decode::<AgentRescoped>(entry).is_some_and(|e| self.on_rescoped(entry, e))
-            }
-            key if key == AgentPinned::KEY => decode::<AgentPinned>(entry).is_some_and(|e| self.on_pinned(entry, e)),
-            key if key == AgentConfigChanged::KEY => {
-                decode::<AgentConfigChanged>(entry).is_some_and(|e| self.on_config_changed(entry, e))
-            }
-            key if key == AgentRosterChanged::KEY => {
-                decode::<AgentRosterChanged>(entry).is_some_and(|e| self.on_roster_changed(entry, e))
-            }
-            key if key == AgentGenerationOpened::KEY => {
-                decode::<AgentGenerationOpened>(entry).is_some_and(|e| self.on_generation_opened(entry, e))
-            }
-            key if key == AgentPrompted::KEY => {
-                decode::<AgentPrompted>(entry).is_some_and(|e| self.on_agent_prompted(entry, e))
-            }
-            key if key == AgentPatchLinked::KEY => {
-                decode::<AgentPatchLinked>(entry).is_some_and(|e| self.on_patch_linked(entry, e))
-            }
-            key if key == AgentPatchClosed::KEY => {
-                decode::<AgentPatchClosed>(entry).is_some_and(|e| self.on_patch_closed(entry, e))
-            }
-            key if key == UserPrompted::KEY => {
-                decode::<UserPrompted>(entry).is_some_and(|e| self.on_user_prompted(entry, e))
-            }
-            key if key == ToolCallSettled::KEY => {
-                decode::<ToolCallSettled>(entry).is_some_and(|e| self.on_tool_settled(entry, e))
-            }
-            key if key == TurnCompleted::KEY => {
-                decode::<TurnCompleted>(entry).is_some_and(|e| self.on_turn_completed(entry, e))
-            }
-            key if key == SessionCompacted::KEY => {
-                decode::<SessionCompacted>(entry).is_some_and(|e| self.on_compacted(entry, e))
-            }
-            key if key == SessionCancelled::KEY => {
-                decode::<SessionCancelled>(entry).is_some_and(|e| self.on_cancelled(entry, e))
-            }
-            key if key == SessionFaulted::KEY => {
-                decode::<SessionFaulted>(entry).is_some_and(|e| self.on_faulted(entry, e))
-            }
-            key if key == HeadMoved::KEY => decode::<HeadMoved>(entry).is_some_and(|e| self.on_head_moved(e)),
-            _ => false,
-        }
+        let empty = BTreeMap::new();
+        self.fold_entry_with_schemas(entry, &empty).into_handled().unwrap_or(false)
     }
 
     fn effective_buckets(&self, active_lru_cap: u32) -> BTreeMap<AgentId, AgentRosterState> {
@@ -1147,11 +1132,6 @@ impl AgentView {
     }
 }
 
-fn decode<T: Plain>(entry: &Entry) -> Option<T> {
-    let mut budget = Budget::new(entry.payload.len().saturating_mul(4).max(4096));
-    from_bytes(&entry.payload, &mut budget).ok()
-}
-
 fn truncate_summary(raw: &str, max_bytes: usize) -> Str {
     let trimmed = raw.trim();
     if trimmed.len() <= max_bytes {
@@ -1169,6 +1149,7 @@ mod tests {
     use super::*;
     use aethereal_bloomery_journal::Cause;
     use aethereal_bloomery_llm::{Message, Role};
+    use aethereal_data::Kind;
     use aethereal_data::{KindId, to_bytes};
 
     fn make_entry<T: Kind + Plain>(seq: u64, value: &T) -> Entry {
