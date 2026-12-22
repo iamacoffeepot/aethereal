@@ -1,0 +1,45 @@
+# Bloomery ADR-0002: Multi-Project `StageBus` & Studio Desk Workbench
+
+- **Status:** Accepted
+- **Scope:** Bloomery (`aethereal-bloomery-stage`, `aethereal-bloomery-desk`, `aethereal-bloomery-desk-ui`, `aethereal-chassis-bloomery`)
+
+## Context
+
+Bloomery hosts both the studio shell itself and interactive guest applications (such as games, shaders, and imported `.bloom` projects) inside one window. Early prototypes treated the primary chat session as a single global "main" thread separate from "workers," mixed shell controls with stage chrome, and made switching projects or running concurrent peer agents feel bolted on.
+
+We need a single coherent workspace model where:
+- Every project—including `Void` (the studio/application project itself)—shares the exact same workbench layout and patch-queue discipline.
+- Each project owns its own peer agents (with no rigid "main vs worker" class divide) and lazy draft tabs so nothing allocates a branch or session until a prompt is actually sent.
+- Top-level chrome stays symmetric, predictable, and decoupled from whichever guest screen is currently running in the center stage.
+
+## Decision
+
+1. **Multi-project coordination over `StageBus` (`aethereal-bloomery-stage`):**
+   - `StageBus` is the shared coordination actor between the live host, `CorkBoard` (`aethereal-ui`), `QueueBridge`, and `Desk`.
+   - Stages are registered and switched via typed `StageBusCommand` messages (`SelectStage`, `RegisterImportedStage`, `CreateBlankStage`, `RenameStage`, `ArchiveStage`, `RestoreStage`, `DeleteStage`, etc.), keeping `Desk` completely decoupled from how individual stage screens are pinned or compiled.
+   - **`Void` is a first-class project** (`VOID_STAGE_ID`) representing Bloomery's own studio/application workspace rather than a special-case screen. It uses the exact same workbench layout, agent roster, and patch queue as user projects while rendering the void backdrop unless customized.
+   - Imported `.bloom` projects (`StageBusCommand::RegisterImportedStage`, Bloomery ADR-0001) and user-created blank projects appear as ordinary entries in the Projects sidebar with their own `Game` and `Scratchpad` stage lenses.
+
+2. **Flat per-project peer agents with lazy draft tabs:**
+   - Agents are scoped per project (`StageAgentScope`) and presented as peer tabs inside the active project's Chat view rather than a separate global "Main" vs "Workers" hierarchy.
+   - Clicking `+` creates a local draft tab (`DraftAgentTab`) and focuses it immediately without spawning an ACP/LLM session or journal branch until the user submits the first prompt.
+   - Model selection lives at the bottom of the composer as `<Provider> <Model> <Effort>` (with effort options popping out cleanly and defaulting to `LastUsedAgentConfig`), so switching provider/model/effort before the first turn requires zero upfront dialogs.
+   - Each live agent runs on its own isolated journal branch (`branch/desk-<id>`), streams durable transcripts (`read_agent_transcript`), supports live interruption/stop, compaction (`/compact`), hibernation, archiving, and restoration.
+
+3. **Symmetric three-column Studio Desk workbench (`aethereal-bloomery-desk`):**
+   - **Titlebar & borderless chrome:** `WindowSettings { decorations: false }` with custom drag strip, perimeter `WindowResizeEdge` handles, independent `Projects` (left) and `Panel` (right) toggle buttons, and Settings popover. Toggling the left Projects sidebar and the right Project Panel are strictly independent.
+   - **Continuous 32px header horizon:** Left Projects sidebar (`+ New Project` popout offering `New blank project` and `Import .bloom...`), center Stage tabs (`Game | Scratchpad`), and right Project Panel tabs (`Chat | Queue | Files | Export`) align on one continuous 32px top bar.
+   - **Right Project Panel (`DrawerTab`):** Consolidates per-project workflows—`Chat` (peer agent tabs, markdown/tool timeline, composer, stage transport deck), `Queue` (patch review queue), `Files` (workspace tree & code viewer), and `Export` (`.bloom Bundle` live export alongside upcoming `Desktop App`, `Web App`, and `Project Source Files` targets)—leaving the center viewport exclusively for the live stage, Scratchpad, or Review diff/preview surface.
+   - **Fearless UI defaults:** Large timelines and lists rely on `aethereal-ui` viewport residency and lazy flex layout; persistent counters (such as `Archived (0)`) stay in fixed positions rather than hiding and shifting layout; secondary controls use restrained dark-theme chrome that fills on hover.
+
+## Consequences
+
+- Adding new project types (blank projects, standalone `.bloom` bundles, or future sample templates) requires no special-case Desk layouts—registering a stage on `StageBus` automatically gives it sidebar presence, `Game`/`Scratchpad` lenses, peer chats, patch queue filtering, and `Export` support.
+- Built-in sample screens (`pong`, `sandbox`) can cleanly transition from always-mounted startup projects to standalone `.bloom` packages without changing `StageBus` or `Desk` layout contracts.
+- All user-initiated and agent-initiated mutations remain isolated to per-agent branches until reviewed and merged through the Patch Queue (Bloomery ADR-0003).
+
+## Alternatives considered
+
+- **Global singleton Main orchestrator with separate Worker list:** Rejected because it created awkward dual UI surfaces and broke per-project mental models when switching between Void and user projects.
+- **Separate popout side drawer beside Chat for Queue/Files:** Rejected in favor of unified `Chat | Queue | Files | Export` tabs inside the single right Project Panel to preserve center stage real estate and eliminate competing slide-out chrome.
+- **Dedicated top-bar buttons for Import/Export:** Rejected because adding extra rows to the left sidebar broke the 32px header horizon; moving Import into the `+ New Project` popout and Export into the right panel's 4th tab keeps symmetry intact and scales naturally to multiple export targets.
