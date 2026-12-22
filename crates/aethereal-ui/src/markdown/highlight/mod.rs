@@ -3,10 +3,12 @@
 //! [`Syntax`], and tokens set alike are joined into one run.
 //!
 //! ```text
-//! language ──> Language (by any of its names) ──> its scanner ──> tokens (text, Role) ──> runs, one per Tint in a row
-//!          └─> not known, or no code ──────────────────────────────────────────────────> the code whole, in the code's colour
+//! language ──> Language (by any of its names) ──> its scanner ──> Tokens (end, Role) ──> runs, one per Tint in a row
+//!          └─> not known, or no code ──> no Tokens ────────────────────────────────────> the code whole, in the code's colour
 //! ```
 //!
+//! - A block's code is read into its [`Tokens`] once, when the block is read, and a block built again, as a whole
+//!   document is on every view, only sets each token in its tint.
 //! - Scanning is lexical, in one pass from the start, with no recursion: a token is read from where the last ended, by
 //!   what starts it and a little state (what the keyword before names, the depth of a style sheet's braces, whether a
 //!   shell's word is a command). A string or a comment a block leaves open runs to the end of the code, so a block
@@ -34,6 +36,7 @@ use core::ops::Range;
 use languages::Language;
 use scan::Scan;
 use shell::Shell;
+use std::sync::Arc;
 use tags::Tags;
 
 /// What a token is, which sets its tint.
@@ -97,77 +100,86 @@ impl Tint {
     }
 }
 
-/// The runs of a code block as they are read, each a range of its code and the tint it is set in, each token joining
-/// the last run when they are set alike. Pieces are read in order, each from where the last ended, so a run's range
-/// widens to take in the next.
-struct Runs<'inks> {
-    syntax: &'inks Syntax,
-    runs: Vec<(Range<usize>, Tint)>,
+/// A code block's tokens as the language its fence names reads them, read once with the block so building it again
+/// only sets each in its tint: each the end of its bytes in the code, the next starting where it ends, and its role.
+/// Blanks are part of the token before them, or a plain one when they begin the code, and tokens of one role in a row
+/// are one. None for a language not known, or no code. Shared, so a block kept as a reply grows compares them at once.
+#[derive(Debug, Clone)]
+pub struct Tokens(Arc<[(usize, Role)]>);
+
+impl Tokens {
+    /// The tokens of `code`, in a block whose fence names `language`.
+    #[must_use]
+    pub fn read(language: &str, code: &str) -> Self {
+        let known = languages::named(language);
+        let Some(language) = known.filter(|_| !code.is_empty()) else {
+            return Self(Arc::new([]));
+        };
+        let mut tokens = Vec::new();
+        match language {
+            Language::Code(profile) => {
+                let mut scan = Scan::new(code, profile);
+                read(code, &mut tokens, |at| scan.token(at));
+            }
+            Language::Shell => {
+                let mut shell = Shell::new(code);
+                read(code, &mut tokens, |at| shell.token(at));
+            }
+            Language::Markup => {
+                let mut tags = Tags::new(code);
+                read(code, &mut tokens, |at| tags.token(at));
+            }
+            Language::Diff => read(code, &mut tokens, |at| diff::line(code, at)),
+        }
+
+        Self(tokens.into())
+    }
+
+    /// The runs `code`, which these tokens were read from, is drawn in: each token set as `inks.syntax` sets its role,
+    /// tokens set alike joined into one run, or the code whole in the code's colour when there are none. Each run's
+    /// text is a slice of `code`, sharing its storage.
+    #[must_use]
+    pub fn runs(&self, code: &Str, inks: &Inks) -> Vec<Run> {
+        if self.0.is_empty() {
+            return vec![Run::new(code.clone(), inks.code.colour)];
+        }
+        let mut runs: Vec<(Range<usize>, Tint)> = Vec::new();
+        let mut start = 0;
+        for (end, role) in self.0.iter().copied() {
+            let tint = inks.syntax.tint(role);
+            match runs.last_mut() {
+                Some((last, set)) if *set == tint => last.end = end,
+                Some(_) | None => runs.push((start..end, tint)),
+            }
+            start = end;
+        }
+
+        runs.into_iter().map(|(range, tint)| tint.run(code.slice(range))).collect()
+    }
 }
 
-impl Runs<'_> {
-    /// The bytes `range` of the code, a token of `role`, added.
-    fn token(&mut self, range: Range<usize>, role: Role) {
-        let tint = self.syntax.tint(role);
-        match self.runs.last_mut() {
-            Some((last, set)) if *set == tint => last.end = range.end,
-            Some(_) | None => self.runs.push((range, tint)),
-        }
-    }
-
-    /// The bytes `range` of the code, blanks, added to the last run, or plain when they begin the code.
-    fn blank(&mut self, range: Range<usize>) {
-        match self.runs.last_mut() {
-            Some((last, _)) => last.end = range.end,
-            None => self.token(range, Role::Plain),
-        }
-    }
-
-    /// The runs read, each a slice of `code`.
-    fn sliced(self, code: &Str) -> Vec<Run> {
-        self.runs.into_iter().map(|(range, tint)| tint.run(code.slice(range))).collect()
+impl PartialEq for Tokens {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.0 == other.0
     }
 }
 
-/// The runs `code` is drawn in, in a block whose fence names `language`: each token set as `inks.syntax` sets its role
-/// when the language is known, or the code whole in the code's colour when it is not, or there is none. Each run's
-/// text is a slice of `code`, sharing its storage.
-pub(super) fn highlighted(language: &str, code: &Str, inks: &Inks) -> Vec<Run> {
-    let known = languages::named(language);
-    let Some(language) = known.filter(|_| !code.is_empty()) else {
-        return vec![Run::new(code.clone(), inks.code.colour)];
-    };
-    let mut runs = Runs { syntax: &inks.syntax, runs: Vec::new() };
-    match language {
-        Language::Code(profile) => {
-            let mut scan = Scan::new(code, profile);
-            read(code, &mut runs, |at| scan.token(at));
-        }
-        Language::Shell => {
-            let mut shell = Shell::new(code);
-            read(code, &mut runs, |at| shell.token(at));
-        }
-        Language::Markup => {
-            let mut tags = Tags::new(code);
-            read(code, &mut runs, |at| tags.token(at));
-        }
-        Language::Diff => read(code, &mut runs, |at| diff::line(code, at)),
-    }
+impl Eq for Tokens {}
 
-    runs.sliced(code)
-}
-
-/// `code` read into `runs` by `next`, which gives the end of the piece starting at a byte and what it is. Each piece
+/// `code` read into `tokens` by `next`, which gives the end of the piece starting at a byte and what it is. Each piece
 /// is cut at the first character boundary at or past its end, and at least one byte on, so a scanner that ends a token
 /// within a character, or not past its start, still ends the reading, and never splits one.
-fn read(code: &str, runs: &mut Runs<'_>, mut next: impl FnMut(usize) -> (usize, Piece)) {
+fn read(code: &str, tokens: &mut Vec<(usize, Role)>, mut next: impl FnMut(usize) -> (usize, Piece)) {
     let mut at = 0;
     while at < code.len() {
         let (end, piece) = next(at);
         let end = (end.max(at + 1)..=code.len()).find(|end| code.is_char_boundary(*end)).unwrap_or(code.len());
-        match piece {
-            Piece::Blank => runs.blank(at..end),
-            Piece::Token(role) => runs.token(at..end, role),
+        let last = tokens.last_mut();
+        match (piece, last) {
+            (Piece::Blank, Some((last_end, _))) => *last_end = end,
+            (Piece::Token(role), Some((last_end, last_role))) if *last_role == role => *last_end = end,
+            (Piece::Blank, None) => tokens.push((end, Role::Plain)),
+            (Piece::Token(role), Some(_) | None) => tokens.push((end, role)),
         }
         at = end;
     }

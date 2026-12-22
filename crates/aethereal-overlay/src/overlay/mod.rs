@@ -26,6 +26,7 @@ mod host;
 mod stats;
 #[cfg(test)]
 mod tests;
+mod themed;
 mod tools;
 mod view;
 
@@ -56,6 +57,7 @@ use aethereal_tools::{Called, Offered, Sheets, Tools};
 use aethereal_ui::{PinConfig, Screen, Target, Unpin};
 use chat::Linking;
 use stats::Columns;
+use themed::Themed;
 
 /// How often the figures beneath the chart, and the engine's memory for the meters, are worked out again while the
 /// overlay is shown: four times a second. The library writes a text again only when what it shows changes.
@@ -118,7 +120,7 @@ pub struct Overlay {
     now_nanos: u64,
     /// The colours the overlay draws in, of the theme `set_theme` last named, lichen grey until it names one: the
     /// engine's own, as the console's height is, never sent and not kept past the engine's end.
-    palette: Palette,
+    palette: Themed,
     /// The worker of every tool the overlay offers, spawned as it begins: the chat's words are offered with it too,
     /// once the hub lists the sessions.
     tools: ActorRef<OverlayTools>,
@@ -167,7 +169,7 @@ impl Overlay {
             linking: Linking::Unlinked,
             console_share: CONSOLE_SHARE,
             now_nanos: 0,
-            palette: Palette::default(),
+            palette: Themed::default(),
             tools,
         })
     }
@@ -292,10 +294,11 @@ impl Upgrades for Overlay {
             linking: old.form.linking?.unwrap_or(Linking::Unlinked),
             console_share: old.form.console_share?.unwrap_or(CONSOLE_SHARE),
             now_nanos: old.form.now_nanos?.unwrap_or(0),
-            palette: old
-                .form
-                .palette?
-                .map_or_else(Palette::default, |saved| Palette::of(saved.theme(), saved.opacity())),
+            palette: old.form.palette?.map_or_else(Themed::default, |saved| {
+                let saved = saved.palette();
+
+                Themed::new(&Palette::of(saved.theme(), saved.opacity()))
+            }),
             tools,
         })
     }

@@ -6,8 +6,7 @@
 //!      └─> a box of blocks (a list, its item, a quote) ──> pushed, its children made in turn ──> popped into its node
 //! ```
 
-use super::highlight::highlighted;
-use super::{Body, Images, Inks, Inline, Leads, Look, Numbering};
+use super::{Body, Images, Inks, Inline, Leads, Look, Numbering, Tokens};
 use crate::input::{Event, Raises};
 use crate::math::Math;
 use crate::style::{Edges, Space, Style, Track};
@@ -132,7 +131,7 @@ fn made<'body, E: Event>(body: &'body Body, segment: Segment, kit: Kit<'body, E>
             let at = usize::from(*level).clamp(1, inks.headings.len()) - 1;
             rich(text, (segment, &inks.headings[at], inks.heading_weight), inks, link)
         }
-        Body::Code { language, code } => code_panel(language, code, segment, inks, link),
+        Body::Code { language, code, tokens } => code_panel(language, code, tokens, segment, inks, link),
         Body::Table { head, rows } => table(head, rows, segment, inks, link),
         Body::Rule => Node::new(segment, Column, inks.rule.clone(), Vec::new()),
         Body::Math(tex) => math_panel(tex, segment, inks),
@@ -175,9 +174,16 @@ fn made<'body, E: Event>(body: &'body Body, segment: Segment, kit: Kit<'body, E>
 /// A code block at `segment`: a column on its panel of the language its fence names as a label of its own, when it
 /// names one, and the code in a monospace `Rich`, unbroken, in a scroll across. The label is a `Text` apart from the
 /// code's, so a selection made within the code never takes it, and a block whose fence names no language has none,
-/// taking no room for it.
-fn code_panel<E: Event>(language: &Str, code: &Str, segment: Segment, inks: &Inks, link: Raises<E>) -> Node {
-    let code = text(highlighted(language, code, inks), Vec::new(), Flow::Unbroken, link);
+/// taking no room for it. The code's runs are its `tokens`, read with the block, each set in its tint.
+fn code_panel<E: Event>(
+    language: &Str,
+    code: &Str,
+    tokens: &Tokens,
+    segment: Segment,
+    inks: &Inks,
+    link: Raises<E>,
+) -> Node {
+    let code = text(tokens.runs(code, inks), Vec::new(), Flow::Unbroken, link);
     let code = Node::new(Segment::Place(0), code, inks.code.clone(), Vec::new());
     let across = Scroll { axis: Axis::Row, ..Scroll::down() };
     if language.is_empty() {
