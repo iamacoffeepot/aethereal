@@ -1,10 +1,12 @@
 //! Code highlighted: each language's tokens in their roles, every language's runs joining back into its code, tokens
 //! set alike joined into one run, unknown languages left whole, and arbitrary or half-streamed code never panicking.
 
-use super::{Role, Tint, highlighted};
+use super::languages::profiles;
+use super::{Role, Tint, Tokens};
 use crate::markdown::{Inks, Syntax};
 use aethereal_data::{Str, text};
 use aethereal_render::text::{Colour, Run, Slant, Weight};
+use core::cmp::Ordering;
 
 /// Every role, each told apart in [`telling`] by its place here.
 const ROLES: [Role; 17] = [
@@ -64,6 +66,11 @@ fn telling() -> Inks {
     };
 
     Inks { syntax, ..Inks::default() }
+}
+
+/// The runs `code` is drawn in, in a block whose fence names `language`, as a block read and built sets them.
+fn highlighted(language: &str, code: &Str, inks: &Inks) -> Vec<Run> {
+    Tokens::read(language, code).runs(code, inks)
 }
 
 /// The runs of `code` in `language`, each with the role its tint names.
@@ -483,6 +490,21 @@ fn arbitrary_and_partial_code_in_every_language_is_read_whole_without_panicking(
                 let joined: String =
                     highlighted(language, &Str::copy_str(partial), &inks).iter().map(|run| run.text.as_str()).collect();
                 assert_eq!(joined, partial, "{language}: {partial:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn every_word_table_is_written_in_the_order_its_language_searches() {
+    // Catches a word written out of order or twice in a table, which the binary search would then miss, so that
+    // keyword, type, or constant would be read as a plain name.
+    for profile in profiles() {
+        let tables = [profile.keywords, profile.types, profile.constants, profile.functions, profile.declares];
+        for table in tables {
+            let words: Vec<&str> = table.iter().collect();
+            for pair in words.windows(2) {
+                assert_eq!(profile.order(pair[0], pair[1]), Ordering::Less, "{pair:?} in {words:?}");
             }
         }
     }

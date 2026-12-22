@@ -7,6 +7,7 @@
 
 use super::Overlay;
 use super::console::Offering;
+use super::themed::Themed;
 use crate::tools::{
     ChatWord, Choice, Marked, OpacitiesShown, OpacityChoice, OverlayTools, OverlayToolsConfig, ThemesShown, Worded,
     chat_sheets, chosen, chosen_opacity,
@@ -56,8 +57,8 @@ impl Overlay {
     /// for the next frame to draw in, and answered the themes and the one in use.
     #[allow(clippy::unnecessary_wraps, reason = "its handler's body, which answers a fault as every handler does")]
     pub(super) fn handle_choice(&mut self, choice: Choice) -> Result<ThemesShown, Fault> {
-        let (palette, shown) = chosen(&self.palette, choice);
-        self.palette = palette;
+        let (palette, shown) = chosen(self.palette.palette(), choice);
+        self.palette = Themed::new(&palette);
 
         Ok(shown)
     }
@@ -66,8 +67,8 @@ impl Overlay {
     /// theme, for the next frame to draw in, and answered the presets and the one in use.
     #[allow(clippy::unnecessary_wraps, reason = "its handler's body, which answers a fault as every handler does")]
     pub(super) fn handle_opacity_choice(&mut self, choice: OpacityChoice) -> Result<OpacitiesShown, Fault> {
-        let (palette, shown) = chosen_opacity(&self.palette, choice);
-        self.palette = palette;
+        let (palette, shown) = chosen_opacity(self.palette.palette(), choice);
+        self.palette = Themed::new(&palette);
 
         Ok(shown)
     }

@@ -44,7 +44,6 @@ use aethereal_actor::{Fault, Level, Turn};
 use aethereal_data::text;
 use aethereal_lattice::controls::{Grip, Shape, StatusIcon, TabButton, Tint, pulse};
 use aethereal_lattice::palette::{Ink, Palette, Surface};
-use aethereal_lattice::styles::prose;
 use aethereal_render::text::{Colour, Font, Run};
 use aethereal_sessions::engine_words;
 use aethereal_ui::Axis;
@@ -305,7 +304,7 @@ aethereal_ui::view! { Overlay, ui,
             Row { style: band,
                 Column { style: left,
                     Row {
-                        FrameChart { name: chart, style: graph, shown: self.chart(), tall: self.chart_tall(), palette: self.palette }
+                        FrameChart { name: chart, style: graph, shown: self.chart(), tall: self.chart_tall(), palette: self.colours() }
                         Column { style: gutter,
                             Rich { .., style: mono, runs: self.median_runs(), flow: Flow::Unbroken }
                             Rich { .., style: mono, runs: self.alerts_runs(), flow: Flow::Unbroken }
@@ -314,7 +313,7 @@ aethereal_ui::view! { Overlay, ui,
                     Rich { .., style: figures, runs: self.figures_runs(), flow: Flow::Unbroken }
                     Tint { style: rule_across { colour: self.ink(Ink::Divider) } }
                     Row { show: self.gpu_timed(),
-                        GpuGraph { style: graph, shown: self.gpu_graph(), tall: self.gpu_tall(), palette: self.palette }
+                        GpuGraph { style: graph, shown: self.gpu_graph(), tall: self.gpu_tall(), palette: self.colours() }
                         Column { style: gutter,
                             Rich { .., style: mono, runs: self.gpu_top_runs(), flow: Flow::Unbroken }
                         }
@@ -322,7 +321,7 @@ aethereal_ui::view! { Overlay, ui,
                     Rich { .., style: figures, runs: self.gpu_figures_runs(), flow: Flow::Unbroken }
                     Tint { style: rule_across { colour: self.ink(Ink::Divider) } }
                     Row {
-                        LineRows { style: graph, shown: self.line_rows(), palette: self.palette }
+                        LineRows { style: graph, shown: self.line_rows(), palette: self.colours() }
                         Column { style: gutter,
                             Rich { .., style: mono, runs: self.lines_runs(), flow: Flow::Unbroken }
                         }
@@ -331,7 +330,7 @@ aethereal_ui::view! { Overlay, ui,
                 Tint { style: rule_down { colour: self.ink(Ink::Divider) } }
                 Column { style: right, items: self.meters() as meter key meter.number,
                     Row { style: meter_row,
-                        MeterGraph { name: meter_graph, style: meter_graph, drawn: meter.drawn, palette: self.palette }
+                        MeterGraph { name: meter_graph, style: meter_graph, drawn: meter.drawn, palette: self.colours() }
                         Rich { .., style: meter_gutter, runs: meter.runs, flow: Flow::Unbroken }
                     }
                 }
@@ -445,7 +444,7 @@ aethereal_ui::view! { Overlay, ui,
                     TabButton {
                         style: tab_button { background: self.tab_background(tab) },
                         open: tab.open,
-                        palette: self.palette,
+                        palette: self.colours(),
                         click => self.choose(tab.place),
                         Row { style: tab_label,
                             StatusIcon {
@@ -510,19 +509,29 @@ impl Overlay {
         Layout::of(self.ui.viewport())
     }
 
+    /// The colours the overlay draws in.
+    const fn palette(&self) -> &Palette {
+        self.palette.palette()
+    }
+
+    /// The colours the overlay draws in, as a widget of the band is handed them.
+    const fn colours(&self) -> Palette {
+        *self.palette.palette()
+    }
+
     /// `surface` in the overlay's palette, at its opacity.
     pub(super) const fn surface(&self, surface: Surface) -> Colour {
-        self.palette.surface(surface)
+        self.palette().surface(surface)
     }
 
     /// `ink` in the overlay's palette, opaque.
     pub(super) const fn ink(&self, ink: Ink) -> Colour {
-        self.palette.ink(ink)
+        self.palette().ink(ink)
     }
 
     /// `ink` in the overlay's palette, at `alpha`.
     pub(super) const fn faded(&self, ink: Ink, alpha: f32) -> Colour {
-        self.palette.faded(ink, alpha)
+        self.palette().faded(ink, alpha)
     }
 
     /// What a row drawn on `shade` is filled with: nothing on the sheet, which its panel draws, and the raised surface
@@ -530,7 +539,7 @@ impl Overlay {
     const fn shaded(&self, shade: Shade) -> Colour {
         match shade {
             Shade::Sheet => Colour::CLEAR,
-            Shade::Raised => self.palette.surface(Surface::Raised),
+            Shade::Raised => self.palette().surface(Surface::Raised),
         }
     }
 
@@ -541,12 +550,12 @@ impl Overlay {
 
     /// The scrollback's row `row`'s runs.
     pub(super) fn printed_runs(&self, row: &Shown<'_>) -> Vec<Run> {
-        row.runs(&self.palette)
+        row.runs(self.palette())
     }
 
     /// The colour a selection in the console's text is drawn in, before the library fades it beneath the text.
     pub(super) const fn selection(&self) -> Colour {
-        self.palette.selection()
+        self.palette().selection()
     }
 
     /// What the transcript's row `row` is filled with.
@@ -556,22 +565,22 @@ impl Overlay {
 
     /// The transcript's row `row`'s text, in its ink.
     pub(super) fn entry_runs(&self, row: &TranscriptRow) -> Vec<Run> {
-        vec![self.palette.run(row.text(), row.ink())]
+        vec![self.palette().run(row.text(), row.ink())]
     }
 
     /// The runs of the tag of the transcript's row `row`.
     pub(super) fn tag_runs(&self, row: &TranscriptRow) -> Vec<Run> {
-        row.tag_runs(&self.palette)
+        row.tag_runs(self.palette())
     }
 
     /// What the tab `tab` is drawn on.
     pub(super) const fn tab_background(&self, tab: &Title) -> Colour {
-        tab.background(&self.palette)
+        tab.background(self.palette())
     }
 
     /// The colour of the tab `tab`'s title.
     pub(super) const fn tab_colour(&self, tab: &Title) -> Colour {
-        self.palette.ink(tab.ink())
+        self.palette().ink(tab.ink())
     }
 
     /// Whether this engine has learned its own id, so its name shows at the tabs' start.
@@ -627,7 +636,7 @@ impl Overlay {
 
     /// `pieces` as a text's runs, each in its ink of the overlay's palette.
     fn painted(&self, pieces: impl IntoIterator<Item = Piece>) -> Vec<Run> {
-        runs_of(&self.palette, pieces)
+        runs_of(self.palette(), pieces)
     }
 
     /// Whether the band shows: at the band's stop and the console's.
@@ -656,9 +665,10 @@ impl Overlay {
         !self.chats.asks().is_empty()
     }
 
-    /// The style set Claude's markdown is built with: the design system's, in the overlay's palette.
+    /// The style set Claude's markdown is built with: the design system's, in the overlay's palette, built as the
+    /// palette changed and shared by every block.
     pub(super) fn prose(&self) -> Prose {
-        prose(&self.palette)
+        self.palette.prose()
     }
 
     /// The pictures of Claude's markdown's images: none, as the overlay fetches no image a reply names.
@@ -829,7 +839,7 @@ impl Overlay {
         // The line is the console's editing buffer, so it is copied to be drawn; the completion is made for this draw.
         vec![
             Run::new(Str::copy_str(self.console.line()), Colour::CLEAR),
-            self.palette.run(Str::from_owned(ahead), Ink::Faint),
+            self.palette().run(Str::from_owned(ahead), Ink::Faint),
         ]
     }
 

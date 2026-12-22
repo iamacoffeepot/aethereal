@@ -36,6 +36,7 @@ mod parse;
 mod tests;
 
 pub use document::Document;
+pub use highlight::Tokens;
 pub use parse::MOST_NESTING;
 
 use build::Kit;
@@ -106,11 +107,13 @@ pub enum Body {
         level: u8,
         text: Inline,
     },
-    /// A code block: its code, its last line break left out, and the language its fence names, empty for none. Each
-    /// token its highlighting sets apart is a slice of the code's one buffer (ADR-0062).
+    /// A code block: its code, its last line break left out, the language its fence names, empty for none, and the
+    /// code's tokens as that language reads them, read with the block. Each token its highlighting sets apart is a
+    /// slice of the code's one buffer (ADR-0062).
     Code {
         language: Str,
         code: Str,
+        tokens: Tokens,
     },
     /// A list: each item's blocks.
     List {

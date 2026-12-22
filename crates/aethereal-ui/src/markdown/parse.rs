@@ -7,7 +7,7 @@
 //! source ──> pulldown-cmark events ──> open containers (a stack) ──> each top-level block, and where it starts
 //! ```
 
-use super::{Body, Inline, Leads, Look, Numbering, Span};
+use super::{Body, Inline, Leads, Look, Numbering, Span, Tokens};
 use crate::math::format_inline;
 use aethereal_data::Str;
 use aethereal_render::text::{Slant, Weight};
@@ -535,7 +535,9 @@ impl Reading {
                 if code.ends_with('\n') {
                     code.pop();
                 }
-                Body::Code { language, code: Str::from_owned(code) }
+                let tokens = Tokens::read(&language, &code);
+
+                Body::Code { language, code: Str::from_owned(code), tokens }
             }
         };
         if !matches!(&body, Body::Paragraph(inline) if inline.spans.is_empty()) {
