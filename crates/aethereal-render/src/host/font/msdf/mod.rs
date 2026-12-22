@@ -78,10 +78,21 @@ pub fn generate(outline: &Outline, pixels_per_unit: f32, padding: u32) -> Msdf {
     };
 
     let edges = colour::colour(contours).into_iter().flatten().collect::<Vec<_>>();
-    let mut field = (0..grid.height)
-        .flat_map(|row| (0..grid.width).map(move |column| grid.centre(column, row)))
-        .map(|centre| distances(&edges, centre))
-        .collect::<Vec<_>>();
+    let bounded = edges.iter().copied().map(BoundedEdge::of).collect::<Vec<_>>();
+    let all_channels = bounded.iter().fold(0_u8, |mask, entry| mask | entry.colour.bits()) == 0b111;
+    let mut field = Vec::with_capacity(grid.width * grid.height);
+    let mut row_seed = [0_usize; 3];
+    for row in 0..grid.height {
+        let mut seed = row_seed;
+        for column in 0..grid.width {
+            let (texel, winners) = distances_bounded(&bounded, all_channels, seed, grid.centre(column, row));
+            field.push(texel);
+            seed = winners;
+            if column == 0 {
+                row_seed = winners;
+            }
+        }
+    }
     sign::correct(&mut field, grid, &edges);
 
     let span = f64::from(padding) * 2.0;
@@ -232,7 +243,168 @@ fn corners(edge: Edge) -> impl Iterator<Item = Point> {
     [edge.start(), edge.end(), edge.point(turns[0]), edge.point(turns[1])].into_iter()
 }
 
-/// The signed pseudo-distance from `centre` to the nearest edge of each channel, in pixels, positive inside.
+/// An edge paired with its channel colour and tight axis-aligned bounding box for exact distance pruning.
+#[derive(Debug, Clone, Copy)]
+struct BoundedEdge {
+    edge: Edge,
+    colour: colour::Colour,
+    min_x: f64,
+    max_x: f64,
+    min_y: f64,
+    max_y: f64,
+}
+
+impl BoundedEdge {
+    /// Precomputes the tight bounding box of `coloured.edge`.
+    fn of(coloured: colour::Coloured) -> Self {
+        let (min, max) = coloured.edge.bounds();
+        Self { edge: coloured.edge, colour: coloured.colour, min_x: min.x, max_x: max.x, min_y: min.y, max_y: max.y }
+    }
+
+    /// Lower bound on the squared Euclidean distance from `centre` to any point on this edge, returning `None` as
+    /// soon as either axis gap exceeds `limit`.
+    #[inline]
+    fn within_bound(self, centre: Point, limit: f64) -> bool {
+        let dx = if centre.x < self.min_x {
+            self.min_x - centre.x
+        } else if centre.x > self.max_x {
+            centre.x - self.max_x
+        } else {
+            0.0
+        };
+        if dx > limit {
+            return false;
+        }
+        let dy = if centre.y < self.min_y {
+            self.min_y - centre.y
+        } else if centre.y > self.max_y {
+            centre.y - self.max_y
+        } else {
+            0.0
+        };
+        let distance_squared = dx * dx + dy * dy;
+        let limit_squared = limit * limit;
+        dy <= limit && distance_squared <= limit_squared
+    }
+}
+
+/// Per-texel accumulator tracking the nearest edge for each colour channel and the corresponding distance bounds.
+struct NearestSearch {
+    nearest: Channel,
+    nearest_bound: f64,
+    channels: [Channel; 3],
+    bounds: [f64; 3],
+    winners: [usize; 3],
+    found: [bool; 3],
+    all_channels: bool,
+}
+
+impl NearestSearch {
+    /// Starts a search seeded with `fallback_edge` before evaluating any candidate.
+    fn new(fallback_edge: Edge, all_channels: bool) -> Self {
+        let initial = Channel { edge: fallback_edge, nearest: Nearest { distance: Distance::FAR, along: 0.0 } };
+        Self {
+            nearest: initial,
+            nearest_bound: f64::INFINITY,
+            channels: [initial; 3],
+            bounds: [f64::INFINITY; 3],
+            winners: [0; 3],
+            found: [false; 3],
+            all_channels,
+        }
+    }
+
+    /// Evaluates `entry` at `centre` and updates every channel it colours when nearer.
+    #[inline]
+    fn consider(&mut self, index: usize, entry: BoundedEdge, centre: Point) {
+        let candidate = Channel { edge: entry.edge, nearest: entry.edge.nearest(centre) };
+        let abs_distance = candidate.nearest.distance.distance.abs();
+        if !self.all_channels && candidate.nearest.distance.nearer(self.nearest.nearest.distance) {
+            self.nearest = candidate;
+            self.nearest_bound = abs_distance;
+        }
+        let bits = entry.colour.bits();
+        for channel in 0..3 {
+            let measured = (bits & (1 << channel)) != 0;
+            let nearer = candidate.nearest.distance.nearer(self.channels[channel].nearest.distance);
+            if measured && nearer {
+                self.channels[channel] = candidate;
+                self.bounds[channel] = abs_distance;
+                self.winners[channel] = index;
+                self.found[channel] = true;
+            }
+        }
+    }
+
+    /// The farthest current best distance among the channels `bits` colours (and the fallback slot when needed).
+    #[inline]
+    fn limit(&self, bits: u8) -> f64 {
+        let mut limit = if self.all_channels {
+            0.0_f64
+        } else {
+            self.nearest_bound
+        };
+        if (bits & 1) != 0 && self.bounds[0] > limit {
+            limit = self.bounds[0];
+        }
+        if (bits & 2) != 0 && self.bounds[1] > limit {
+            limit = self.bounds[1];
+        }
+        if (bits & 4) != 0 && self.bounds[2] > limit {
+            limit = self.bounds[2];
+        }
+        limit
+    }
+}
+
+/// The signed pseudo-distance from `centre` to the nearest edge of each channel, in pixels, positive inside,
+/// accelerating the scan by seeding from `seed` (the previous texel's winning edges) and pruning any edge whose
+/// bounding box lies strictly farther than the current best distance of every channel it colours.
+fn distances_bounded(
+    edges: &[BoundedEdge],
+    all_channels: bool,
+    seed: [usize; 3],
+    centre: Point,
+) -> ([f64; 3], [usize; 3]) {
+    let mut search = NearestSearch::new(edges[0].edge, all_channels);
+
+    // Seed with the neighbouring texel's winning edges (at most 3 distinct indices) to tighten bounds immediately.
+    let [first, second, third] = seed;
+    search.consider(first, edges[first], centre);
+    if second != first {
+        search.consider(second, edges[second], centre);
+    }
+    if third != first && third != second {
+        search.consider(third, edges[third], centre);
+    }
+
+    for (index, &entry) in edges.iter().enumerate() {
+        if index == first || index == second || index == third {
+            continue;
+        }
+        let limit = search.limit(entry.colour.bits());
+        // Small relative+absolute safety slack ensures floating-point rounding never prunes a winning or tying edge.
+        let safe = limit * (1.0 + 1e-12) + 1e-12;
+        if limit.is_finite() && !entry.within_bound(centre, safe) {
+            continue;
+        }
+        search.consider(index, entry, centre);
+    }
+
+    let result = [0, 1, 2].map(|channel| {
+        let best = if search.found[channel] {
+            search.channels[channel]
+        } else {
+            search.nearest
+        };
+        best.edge.pseudo_distance(best.nearest, centre)
+    });
+
+    (result, search.winners)
+}
+
+/// Brute-force reference distance evaluation retained under tests to assert exact parity with `distances_bounded`.
+#[cfg(test)]
 fn distances(edges: &[colour::Coloured], centre: Point) -> [f64; 3] {
     let mut nearest = Channel { edge: edges[0].edge, nearest: Nearest { distance: Distance::FAR, along: 0.0 } };
     let mut channels = [nearest; 3];
