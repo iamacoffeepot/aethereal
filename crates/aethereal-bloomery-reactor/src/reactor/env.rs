@@ -4,13 +4,14 @@
 use crate::exchange::{Ask, Shared, from_bare, read_batch_through, read_through, to_bare};
 use crate::wire::{ReactorResume, ReactorStep, ViewQueryCall, ViewQueryReply};
 use crate::{
-    AnyRequest, ConfigForm, ConfigSpec, EmissionSet, Event, ListsEmission, ListsView, MovesHead, Request, View, ViewSet,
+    AnyRequest, ConfigForm, ConfigSpec, EmissionSet, Event, ListsEmission, ListsView, MovesHead, Request, SchemaLookup,
+    View, ViewSet,
 };
 use aethereal_bloomery_journal::{
     Batch, Blob, Cause, ErasedRef, Head, Journaled, KindSchema, Ref, Seq, StageErasedError,
 };
 use aethereal_bloomery_program::{FaultError, FetchedBatch, Program, ProgramRef, ReadBatch, ReadError, Requested};
-use aethereal_data::{Bare, Decode, DecodeError, Encode, EncodeError, Kind, KindId, KindKey, Str, text};
+use aethereal_data::{Bare, Decode, DecodeError, Encode, EncodeError, Kind, KindId, KindKey, SchemaNodes, Str, text};
 use alloc::vec::Vec;
 use core::error::Error;
 use core::fmt;
@@ -24,6 +25,8 @@ pub enum ReactorAsk {
     Read(Vec<ErasedRef>),
     /// These queries, asked in one round.
     Query(Vec<ViewQueryCall>),
+    /// The stored schema of a prior-layout `KindId`.
+    ReadSchema(KindId),
 }
 
 /// A reaction's environment: the batch it stages and emits into, the entry it reacts to, the views it may query, its
@@ -143,6 +146,15 @@ impl<Reads: ViewSet, Emits: EmissionSet, Config: ConfigSpec> ReactorEnv<Reads, E
         Self { batch: Batch::new(), source_seq, config, exchange, contract: PhantomData }
     }
 
+    /// Reads the stored schema of `kind_id` from the journal so a prior-layout entry can evolve.
+    pub async fn read_schema(&mut self, kind_id: KindId) -> Option<SchemaNodes> {
+        let resumed = Ask::new(&self.exchange, ReactorAsk::ReadSchema(kind_id)).await;
+        match resumed {
+            ReactorResume::Schema(schema) => schema,
+            ReactorResume::Artifacts(_) | ReactorResume::Answers(_) => None,
+        }
+    }
+
     /// The static deployment configuration pre-fetched once at deploy time from
     /// [`ReactorRef::config`](crate::ReactorRef::config).
     #[must_use]
@@ -169,7 +181,7 @@ impl<Reads: ViewSet, Emits: EmissionSet, Config: ConfigSpec> ReactorEnv<Reads, E
     ) -> impl Future<Output = FetchedBatch> + use<'_, Reads, Emits, Config> {
         read_batch_through(&self.exchange, batch, ReactorAsk::Read, |resume| match resume {
             ReactorResume::Artifacts(artifacts) => Some(artifacts),
-            ReactorResume::Answers(_) => None,
+            ReactorResume::Answers(_) | ReactorResume::Schema(_) => None,
         })
     }
 
@@ -180,7 +192,7 @@ impl<Reads: ViewSet, Emits: EmissionSet, Config: ConfigSpec> ReactorEnv<Reads, E
     ) -> impl Future<Output = Vec<Result<K, ReadError>>> + use<'env, K, Reads, Emits, Config> {
         read_through(&self.exchange, refs, ReactorAsk::Read, |resume| match resume {
             ReactorResume::Artifacts(artifacts) => Some(artifacts),
-            ReactorResume::Answers(_) => None,
+            ReactorResume::Answers(_) | ReactorResume::Schema(_) => None,
         })
     }
 
@@ -451,5 +463,11 @@ impl Error for QueryError {}
 impl From<QueryError> for FaultError {
     fn from(error: QueryError) -> Self {
         Self::new(text!("{error}"))
+    }
+}
+
+impl<Reads: ViewSet, Emits: EmissionSet, Config: ConfigSpec> SchemaLookup for ReactorEnv<Reads, Emits, Config> {
+    async fn read_schema(&mut self, kind_id: KindId) -> Option<SchemaNodes> {
+        Self::read_schema(self, kind_id).await
     }
 }

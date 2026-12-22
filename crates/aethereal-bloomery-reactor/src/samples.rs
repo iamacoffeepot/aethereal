@@ -6,12 +6,12 @@ use crate::{
 };
 use aethereal_bloomery_journal::{Batch, Cause, Citations, Entry, Journaled, Ref, Seq};
 use aethereal_bloomery_program::{FaultError, decode};
-use aethereal_data::{Decode, Encode, Kind, KindId, Plain, Writer, text, to_bytes};
+use aethereal_data::{Decode, Encode, Evolve, Kind, KindId, Plain, Writer, text, to_bytes};
 use alloc::vec;
 use alloc::vec::Vec;
 
 /// A note: one number.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "test.reactor.note")]
 pub struct Note {
     pub text: u32,
@@ -25,7 +25,7 @@ pub struct Notes {
 }
 
 /// An event posting a list of notes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "test.reactor.posted")]
 pub struct Posted {
     pub notes: Ref<Notes>,

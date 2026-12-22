@@ -18,21 +18,21 @@ use aethereal_bloomery_reactor::{
     Artifact, ConfigSpec, EmissionSet, Event, ListsView, OnReaction, Queries, Reactor, ReactorEnv, ReactorName,
     Request, Requests, dispatch_reaction,
 };
-use aethereal_data::{Plain, text};
+use aethereal_data::{Evolve, Plain, text};
 use aethereal_guest_program::{Double, Doubled, Number};
 use aethereal_guest_view::{HOARD_BYTES, Ledger, Poke};
 use alloc::vec;
 use core::hint::black_box;
 
 /// An order to request the program `double` of the bundle `programs` on the ledger's total.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "test.reactor_guest.order")]
 pub struct Order {
     pub programs: Ref<Blob>,
 }
 
 /// A number the echo answers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "test.reactor_guest.ping")]
 pub struct Ping {
     pub value: u32,
@@ -48,7 +48,7 @@ pub struct Pong {
 }
 
 /// An event the looper answers with another, one greater.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "test.reactor_guest.loop")]
 pub struct Loop {
     pub value: u32,

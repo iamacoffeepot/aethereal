@@ -1,7 +1,7 @@
 //! Typed desk markup and request events shared between `Desk`, [`GenesisView`](crate::GenesisView), and `DeskReactor`.
 
 use aethereal_bloomery_llm::{IdError, MediaRef, SessionId};
-use aethereal_data::{ActorPath, KindName, Plain, Str, text};
+use aethereal_data::{ActorPath, Evolve, KindName, Plain, Str, text};
 use aethereal_math::{Rect2, Vec2};
 use alloc::format;
 use alloc::string::String;
@@ -156,7 +156,7 @@ pub struct ScreenOf {
 }
 
 /// One request submitted by a person from Bloomery's `Desk`, recorded in `Journal`.
-#[derive(Debug, Clone, PartialEq, Plain)]
+#[derive(Debug, Clone, PartialEq, Plain, Evolve)]
 #[kind(name = "bloomery.desk_requested")]
 pub struct DeskRequested {
     /// The desk session the request goes to, which the desk chose and subscribed to before asking.
@@ -322,7 +322,7 @@ fn ink_name(ink: u8) -> &'static str {
 }
 
 /// Requests that `DeskReactor` open `session` eagerly on boot so its ACP subprocess can pre-warm before the first turn.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.desk_prewarm")]
 pub struct DeskPrewarm {
     pub session: DeskSession,

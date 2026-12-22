@@ -11,8 +11,8 @@ use crate::event::progress::{
 };
 use crate::{SessionId, ToolName};
 use aethereal_bloomery_journal::{Cause, Entry, Seq};
-use aethereal_bloomery_program::{Fault, FaultError, Memoized, ProgramRef, Requested, Transition};
-use aethereal_bloomery_reactor::{Event, OnFold, View, ViewEnv, ViewName, dispatch_fold};
+use aethereal_bloomery_program::{Fault, Memoized, ProgramRef, Requested, Transition};
+use aethereal_bloomery_reactor::view;
 use aethereal_data::{Plain, Str};
 use alloc::collections::{BTreeMap, VecDeque};
 
@@ -216,163 +216,123 @@ impl SessionView {
     }
 }
 
-impl View for SessionView {
-    const NAME: ViewName = ViewName::new("bloomery.llm.session");
-    const DOC: &'static str = "Every LLM session's state: its settings, slots, prompt, running tools, and token usage.";
-
-    type Subscribes = (
-        Event<SessionOpened>,
-        Event<AcpSessionBound>,
-        Event<UserPrompted>,
-        Event<SessionRetryRequested>,
-        Event<SessionCancelled>,
-        Event<SessionCompacted>,
-        Event<LlmTurnDispatched>,
-        Event<LlmTurnReceived>,
-        Event<SessionPaused>,
-        Event<SessionFaulted>,
-        Event<ToolWaveDispatched>,
-        Event<ToolCallSettled>,
-        Event<TurnCompleted>,
-        Event<Requested>,
-        Event<Transition>,
-        Event<Memoized>,
-        Event<Fault>,
-    );
-
-    type Query = SessionQuery;
-    type Answer = SessionAnswer;
-
-    async fn fold(&mut self, entry: &Entry, env: &mut ViewEnv) -> Result<(), FaultError> {
-        dispatch_fold(self, entry, env).await
-    }
-
+#[view(
+    name = "bloomery.llm.session",
+    doc = "Every LLM session's state: its settings, slots, prompt, running tools, and token usage.",
+    query = SessionQuery,
+    answer = SessionAnswer,
+)]
+impl SessionView {
+    #[query]
     fn query(&self, query: &SessionQuery) -> Result<SessionAnswer, FaultError> {
         Ok(self.answer(query))
     }
-}
 
-impl OnFold<Event<SessionOpened>> for SessionView {
-    async fn on(&mut self, _: &Entry, opened: SessionOpened, _: &mut ViewEnv) -> Result<(), FaultError> {
+    #[on]
+    fn session_opened(&mut self, opened: SessionOpened) -> Result<(), FaultError> {
         self.sessions.entry(opened.session.clone()).or_insert_with(|| SessionState::opened(opened));
         Ok(())
     }
-}
 
-impl OnFold<Event<AcpSessionBound>> for SessionView {
-    async fn on(&mut self, _: &Entry, bound: AcpSessionBound, _: &mut ViewEnv) -> Result<(), FaultError> {
+    #[on]
+    fn acp_session_bound(&mut self, bound: AcpSessionBound) -> Result<(), FaultError> {
         self.with(&bound.session, |state| state.acp_session_bound(&bound));
         Ok(())
     }
-}
 
-impl OnFold<Event<UserPrompted>> for SessionView {
-    async fn on(&mut self, entry: &Entry, prompted: UserPrompted, _: &mut ViewEnv) -> Result<(), FaultError> {
+    #[on]
+    fn user_prompted(&mut self, prompted: UserPrompted, entry: &Entry) -> Result<(), FaultError> {
         self.with(&prompted.session, |state| state.prompted(entry.seq, &prompted));
         Ok(())
     }
-}
 
-impl OnFold<Event<SessionRetryRequested>> for SessionView {
-    async fn on(&mut self, entry: &Entry, retry: SessionRetryRequested, _: &mut ViewEnv) -> Result<(), FaultError> {
+    #[on]
+    fn retry_requested(&mut self, retry: SessionRetryRequested, entry: &Entry) -> Result<(), FaultError> {
         self.with(&retry.session, |state| state.retry_requested(entry.seq));
         Ok(())
     }
-}
 
-impl OnFold<Event<SessionCancelled>> for SessionView {
-    async fn on(&mut self, _: &Entry, cancelled: SessionCancelled, _: &mut ViewEnv) -> Result<(), FaultError> {
+    #[on]
+    fn session_cancelled(&mut self, cancelled: SessionCancelled) -> Result<(), FaultError> {
         self.with(&cancelled.session, |state| state.cancelled(&cancelled));
         self.forget(&cancelled.session, |_| true);
         Ok(())
     }
-}
 
-impl OnFold<Event<SessionCompacted>> for SessionView {
-    async fn on(&mut self, _: &Entry, compacted: SessionCompacted, _: &mut ViewEnv) -> Result<(), FaultError> {
+    #[on]
+    fn session_compacted(&mut self, compacted: SessionCompacted) -> Result<(), FaultError> {
         self.with(&compacted.session, |state| state.compacted(&compacted));
         Ok(())
     }
-}
 
-impl OnFold<Event<LlmTurnDispatched>> for SessionView {
-    async fn on(&mut self, entry: &Entry, dispatched: LlmTurnDispatched, _: &mut ViewEnv) -> Result<(), FaultError> {
+    #[on]
+    fn turn_dispatched_event(&mut self, dispatched: LlmTurnDispatched, entry: &Entry) -> Result<(), FaultError> {
         self.turn_dispatched(entry, &dispatched);
         Ok(())
     }
-}
 
-impl OnFold<Event<LlmTurnReceived>> for SessionView {
-    async fn on(&mut self, entry: &Entry, received: LlmTurnReceived, _: &mut ViewEnv) -> Result<(), FaultError> {
+    #[on]
+    fn turn_received(&mut self, received: LlmTurnReceived, entry: &Entry) -> Result<(), FaultError> {
         self.with(&received.session, |state| state.turn_received(entry.seq, &received));
         self.forget(&received.session, is_provider_turn);
         Ok(())
     }
-}
 
-impl OnFold<Event<SessionPaused>> for SessionView {
-    async fn on(&mut self, _: &Entry, paused: SessionPaused, _: &mut ViewEnv) -> Result<(), FaultError> {
+    #[on]
+    fn session_paused(&mut self, paused: SessionPaused) -> Result<(), FaultError> {
         self.with(&paused.session, |state| state.paused(&paused));
         self.forget(&paused.session, is_provider_turn);
         Ok(())
     }
-}
 
-impl OnFold<Event<SessionFaulted>> for SessionView {
-    async fn on(&mut self, _: &Entry, faulted: SessionFaulted, _: &mut ViewEnv) -> Result<(), FaultError> {
+    #[on]
+    fn session_faulted(&mut self, faulted: SessionFaulted) -> Result<(), FaultError> {
         self.with(&faulted.session, |state| state.faulted(&faulted));
         self.forget(&faulted.session, |_| true);
         Ok(())
     }
-}
 
-impl OnFold<Event<ToolWaveDispatched>> for SessionView {
-    async fn on(&mut self, entry: &Entry, dispatched: ToolWaveDispatched, _: &mut ViewEnv) -> Result<(), FaultError> {
+    #[on]
+    fn tool_wave_dispatched(&mut self, dispatched: ToolWaveDispatched, entry: &Entry) -> Result<(), FaultError> {
         self.wave_dispatched(entry, &dispatched);
         Ok(())
     }
-}
 
-impl OnFold<Event<ToolCallSettled>> for SessionView {
-    async fn on(&mut self, entry: &Entry, settled: ToolCallSettled, _: &mut ViewEnv) -> Result<(), FaultError> {
+    #[on]
+    fn tool_call_settled(&mut self, settled: ToolCallSettled, entry: &Entry) -> Result<(), FaultError> {
         let request = self.sessions.get_mut(&settled.session).and_then(|state| state.call_settled(entry.seq, &settled));
         if let Some(request) = request {
             self.in_flight.remove(&request);
         }
         Ok(())
     }
-}
 
-impl OnFold<Event<TurnCompleted>> for SessionView {
-    async fn on(&mut self, entry: &Entry, completed: TurnCompleted, _: &mut ViewEnv) -> Result<(), FaultError> {
+    #[on]
+    fn turn_completed(&mut self, completed: TurnCompleted, entry: &Entry) -> Result<(), FaultError> {
         self.with(&completed.session, |state| state.turn_completed(entry.seq, &completed));
         Ok(())
     }
-}
 
-impl OnFold<Event<Requested>> for SessionView {
-    async fn on(&mut self, entry: &Entry, requested: Requested, _: &mut ViewEnv) -> Result<(), FaultError> {
+    #[on]
+    fn program_requested(&mut self, requested: Requested, entry: &Entry) -> Result<(), FaultError> {
         self.requested(entry, &requested);
         Ok(())
     }
-}
 
-impl OnFold<Event<Transition>> for SessionView {
-    async fn on(&mut self, entry: &Entry, transition: Transition, _: &mut ViewEnv) -> Result<(), FaultError> {
+    #[on]
+    fn program_transition(&mut self, transition: Transition, entry: &Entry) -> Result<(), FaultError> {
         self.finished(entry, transition.into());
         Ok(())
     }
-}
 
-impl OnFold<Event<Memoized>> for SessionView {
-    async fn on(&mut self, entry: &Entry, memoized: Memoized, _: &mut ViewEnv) -> Result<(), FaultError> {
+    #[on]
+    fn program_memoized(&mut self, memoized: Memoized, entry: &Entry) -> Result<(), FaultError> {
         self.finished(entry, memoized.into());
         Ok(())
     }
-}
 
-impl OnFold<Event<Fault>> for SessionView {
-    async fn on(&mut self, entry: &Entry, fault: Fault, _: &mut ViewEnv) -> Result<(), FaultError> {
+    #[on]
+    fn program_fault(&mut self, fault: Fault, entry: &Entry) -> Result<(), FaultError> {
         self.finished(entry, fault.into());
         Ok(())
     }

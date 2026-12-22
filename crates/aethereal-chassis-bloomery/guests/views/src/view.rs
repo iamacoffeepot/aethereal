@@ -2,10 +2,9 @@
 //! sessions.
 
 use crate::{DeskId, DeskLife, DeskRequested, DeskSessions, MAIN_SOURCE, RELEASE_HEAD, Release};
-use aethereal_bloomery_journal::{Entry, HeadMoved, Ref};
+use aethereal_bloomery_journal::{HeadMoved, Ref};
 use aethereal_bloomery_llm::{SessionCancelled, SessionFaulted, SessionId};
-use aethereal_bloomery_program::FaultError;
-use aethereal_bloomery_reactor::{Event, OnFold, View, ViewEnv, ViewName, dispatch_fold};
+use aethereal_bloomery_reactor::view;
 use aethereal_bloomery_tree::Commit;
 use aethereal_data::Plain;
 use alloc::collections::BTreeMap;
@@ -67,29 +66,24 @@ impl GenesisView {
     }
 }
 
-impl View for GenesisView {
-    const NAME: ViewName = ViewName::new("bloomery.genesis");
-    const DOC: &'static str = "Tracks Bloomery's active release, engine/main commit, and each desk's sessions.";
-
-    type Subscribes = (Event<HeadMoved>, Event<DeskRequested>, Event<SessionFaulted>, Event<SessionCancelled>);
-    type Query = GenesisQuery;
-    type Answer = GenesisSnapshot;
-
-    async fn fold(&mut self, entry: &Entry, env: &mut ViewEnv) -> Result<(), FaultError> {
-        dispatch_fold(self, entry, env).await
-    }
-
-    fn query(&self, query: &Self::Query) -> Result<Self::Answer, FaultError> {
+#[view(
+    name = "bloomery.genesis",
+    doc = "Tracks Bloomery's active release, engine/main commit, and each desk's sessions.",
+    query = GenesisQuery,
+    answer = GenesisSnapshot,
+)]
+impl GenesisView {
+    #[query]
+    fn query(&self, query: &GenesisQuery) -> Result<GenesisSnapshot> {
         match query {
             GenesisQuery::Current => Ok(self.snapshot(None)),
             GenesisQuery::ForDesk(desk) => Ok(self.snapshot(Some(desk))),
             GenesisQuery::DeskOf(session) => Ok(self.snapshot(self.owners.get(session))),
         }
     }
-}
 
-impl OnFold<Event<HeadMoved>> for GenesisView {
-    async fn on(&mut self, _: &Entry, moved: HeadMoved, _: &mut ViewEnv) -> Result<(), FaultError> {
+    #[on]
+    fn head_moved(&mut self, moved: HeadMoved) -> Result<()> {
         match moved.symbol {
             sym if sym == RELEASE_HEAD.symbol() => {
                 if let Some(reference) = moved.to.typed::<Release>() {
@@ -106,17 +100,19 @@ impl OnFold<Event<HeadMoved>> for GenesisView {
 
         Ok(())
     }
-}
 
-impl OnFold<Event<DeskRequested>> for GenesisView {
-    async fn on(&mut self, _: &Entry, requested: DeskRequested, _: &mut ViewEnv) -> Result<(), FaultError> {
+    #[on]
+    fn desk_requested(&mut self, requested: DeskRequested) -> Result<()> {
         let session = requested.session;
         let Ok(id) = session.id() else {
             return Ok(());
         };
         self.owners.insert(id, session.desk.clone());
         let fresh = DeskSessions { last: session.clone(), life: DeskLife::Live };
-        let sessions = self.desks.entry(session.desk.clone()).or_insert_with(|| fresh.clone());
+        let Some(sessions) = self.desks.get_mut(&session.desk) else {
+            self.desks.insert(session.desk, fresh);
+            return Ok(());
+        };
 
         // A request to the desk's latest session, or to an earlier one, leaves what is known of the latest as it is.
         if session.follows(&sessions.last) {
@@ -125,18 +121,16 @@ impl OnFold<Event<DeskRequested>> for GenesisView {
 
         Ok(())
     }
-}
 
-impl OnFold<Event<SessionFaulted>> for GenesisView {
-    async fn on(&mut self, _: &Entry, faulted: SessionFaulted, _: &mut ViewEnv) -> Result<(), FaultError> {
+    #[on]
+    fn session_faulted(&mut self, faulted: SessionFaulted) -> Result<()> {
         self.ended(&faulted.session);
 
         Ok(())
     }
-}
 
-impl OnFold<Event<SessionCancelled>> for GenesisView {
-    async fn on(&mut self, _: &Entry, cancelled: SessionCancelled, _: &mut ViewEnv) -> Result<(), FaultError> {
+    #[on]
+    fn session_cancelled(&mut self, cancelled: SessionCancelled) -> Result<()> {
         self.ended(&cancelled.session);
 
         Ok(())

@@ -5,7 +5,7 @@ mod symbol;
 pub use symbol::{Symbol, SymbolError};
 
 use crate::{ErasedRef, Ref};
-use aethereal_data::{Kind, Plain};
+use aethereal_data::{Evolve, Kind, Plain};
 use core::cmp::Ordering;
 use core::fmt;
 use core::hash::{Hash, Hasher};
@@ -120,7 +120,7 @@ impl<K: Kind> Move<K> {
 ///
 /// It is an event like any other: its `to` cites the artifact as it is written, so appending it needs nothing the
 /// journal does not do for every event.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.journal.head_moved")]
 pub struct HeadMoved {
     /// The head's name.

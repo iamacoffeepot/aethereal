@@ -4,10 +4,11 @@
 //! (ADR-0065, §6, ADR-0072).
 
 use super::{
-    CompilingView, FetchingView, FoldEntries, FoldingView, LoadingViewSnapshot, NextTurn, OpenView, OpeningView, Order,
-    PagingView, QueryBatch, QueryingView, Read, ResumeArtifacts, Role, SavingSnapshot, SavingViewSnapshot, Slot,
-    SnapshotStoreState, SnapshotSupport, SnapshottingView, Stage, TakeSnapshot, Told, Version, ViewRunner, ViewWorker,
-    ViewWorkerConfig, WorkerFold, WorkerOpened, WorkerQueried, WorkerQueryOutcome, WorkerSnapshot,
+    CompilingView, FetchingView, FetchingViewSchema, FoldEntries, FoldingView, LoadingViewSnapshot, NextTurn, OpenView,
+    OpeningView, Order, PagingView, QueryBatch, QueryingView, Read, ResumeArtifacts, ResumeSchema, Role,
+    SavingSnapshot, SavingViewSnapshot, Slot, SnapshotStoreState, SnapshotSupport, SnapshottingView, Stage,
+    TakeSnapshot, Told, Version, ViewRunner, ViewWorker, ViewWorkerConfig, WorkerFold, WorkerOpened, WorkerQueried,
+    WorkerQueryOutcome, WorkerSnapshot,
 };
 use crate::host::compiler::{CompileViewBundle, ViewBundleCompiled, ViewBundleCompiler, ViewBundleCompilerConfig};
 use crate::host::executor::ViewBundleCode;
@@ -20,9 +21,9 @@ use crate::host::unpack;
 use crate::{ViewFaultReason, matches_subscriptions};
 use aethereal_actor::{ActorRef, Answered, Bytes, Fault, Handle, Level, Spawn, Turn, path};
 use aethereal_bloomery_journal::{
-    ArtifactRead, EntriesRead, Entry, ErasedRef, Journal, ReadArtifact, ReadEntries, Seq,
+    ArtifactRead, EntriesRead, Entry, ErasedRef, Journal, ReadArtifact, ReadEntries, ReadSchema, SchemaRead, Seq,
 };
-use aethereal_data::{Digest, Str, text, to_bytes};
+use aethereal_data::{Digest, KindId, Str, text, to_bytes};
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -718,6 +719,9 @@ impl ViewRunner {
             WorkerFold::Read(targets) => {
                 self.start_artifact_reads(role, worker, through, through_digest, targets, turn)
             }
+            WorkerFold::ReadSchema(kind_id) => {
+                self.start_schema_read(role, worker, through, through_digest, kind_id, turn)
+            }
             WorkerFold::Fault { reason, entry, detail } => {
                 let detail = Str::copy_str(turn.read_utf8(&detail));
                 self.fault(role, reason, entry, detail, turn)
@@ -891,6 +895,52 @@ impl ViewRunner {
                 self.fault(role, reason, through, detail, turn)
             }
         }
+    }
+
+    /// Reads one stored schema from [`Journal`] before resuming the [`ViewWorker`].
+    fn start_schema_read(
+        &mut self,
+        role: Role,
+        worker: ActorRef<ViewWorker>,
+        through: Seq,
+        through_digest: Option<Digest>,
+        kind_id: KindId,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(generation) = self.slot(role).map(|version| version.generation) else {
+            return Ok(());
+        };
+        turn.to(path::<Journal>(())).ask(&ReadSchema { kind_id }, &FetchingViewSchema { generation })?;
+        if let Some(version) = self.slot(role) {
+            version.stage = Stage::ReadingSchema { worker, through, through_digest };
+        }
+        Ok(())
+    }
+
+    /// The schema read for version `generation`'s fold was answered.
+    pub fn schema_read(
+        &mut self,
+        generation: u64,
+        answered: Answered<SchemaRead>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(role) = self.role(generation) else {
+            return Ok(());
+        };
+        let Some(version) = self.slot(role) else {
+            return Ok(());
+        };
+        let stage = mem::replace(&mut version.stage, Stage::Faulted);
+        let Stage::ReadingSchema { worker, through, through_digest } = stage else {
+            return Ok(());
+        };
+        let schema = match answered {
+            Answered::Yes(SchemaRead::Found(found)) => Some(found.schema),
+            Answered::Yes(SchemaRead::Missing | SchemaRead::Failed) | Answered::No(_) => None,
+        };
+        turn.to(worker).ask(&ResumeSchema { schema }, &FoldingView { generation })?;
+        version.stage = Stage::Folding { worker, through, through_digest };
+        Ok(())
     }
 
     /// The `index`th read of the round of the version `generation`'s fold was answered: an artifact of another kind

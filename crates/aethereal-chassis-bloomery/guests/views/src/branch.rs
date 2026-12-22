@@ -2,10 +2,10 @@
 //! `engine/deployed`, and each named `branch/<name>`, every one with the commit it points at and that commit's tree.
 
 use crate::{BRANCH_PREFIX, DEPLOYED_SOURCE, MAIN_SOURCE, UPSTREAM_SOURCE};
-use aethereal_bloomery_journal::{Entry, Head, HeadMoved, Ref, Symbol, SymbolError};
+use aethereal_bloomery_journal::{Head, HeadMoved, Ref, Symbol, SymbolError};
 use aethereal_bloomery_llm::SessionId;
 use aethereal_bloomery_program::FaultError;
-use aethereal_bloomery_reactor::{Event, OnFold, View, ViewEnv, ViewName, dispatch_fold};
+use aethereal_bloomery_reactor::view;
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_data::{Plain, text};
 use alloc::collections::BTreeMap;
@@ -80,28 +80,22 @@ pub struct BranchView {
     heads: BTreeMap<Symbol, BranchHead>,
 }
 
-impl View for BranchView {
-    const NAME: ViewName = ViewName::new("bloomery.branches");
-    const DOC: &'static str = "Tracks Bloomery's source heads: engine/main, engine/upstream, engine/deployed, and \
-                               each branch/<name>, with the commit and tree each points at.";
-
-    type Subscribes = (Event<HeadMoved>,);
-    type Query = BranchQuery;
-    type Answer = BranchSnapshot;
-
-    async fn fold(&mut self, entry: &Entry, env: &mut ViewEnv) -> Result<(), FaultError> {
-        dispatch_fold(self, entry, env).await
-    }
-
-    fn query(&self, query: &Self::Query) -> Result<Self::Answer, FaultError> {
+#[view(
+    name = "bloomery.branches",
+    doc = "Tracks Bloomery's source branch heads (`engine/main`, `engine/upstream`, and `branch/*`).",
+    query = BranchQuery,
+    answer = BranchSnapshot,
+)]
+impl BranchView {
+    #[query]
+    fn query(&self, query: &BranchQuery) -> Result<BranchSnapshot, FaultError> {
         match query {
             BranchQuery::All => Ok(BranchSnapshot { heads: self.heads.values().copied().collect() }),
         }
     }
-}
 
-impl OnFold<Event<HeadMoved>> for BranchView {
-    async fn on(&mut self, _: &Entry, moved: HeadMoved, env: &mut ViewEnv) -> Result<(), FaultError> {
+    #[on]
+    async fn head_moved(&mut self, moved: HeadMoved, _: &Entry, env: &mut ViewEnv) -> Result<(), FaultError> {
         if !is_source_head(moved.symbol) {
             return Ok(());
         }

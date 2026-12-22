@@ -8,7 +8,7 @@
 
 use crate::{ReactorName, ViewName};
 use aethereal_bloomery_journal::{Batch, Entry, ErasedRef, Seq};
-use aethereal_data::{KindId, KindKey, Plain, Str};
+use aethereal_data::{KindId, KindKey, Plain, SchemaNodes, Str};
 use alloc::vec::Vec;
 
 /// What opening a view in a module answers (ADR-0065).
@@ -25,6 +25,8 @@ pub enum ViewOpened {
 pub enum ViewFoldStep {
     /// It waits for these artifacts, read in one round, answered by [`ViewFoldResume::Artifacts`] in the same order.
     Read(Vec<ErasedRef>),
+    /// It waits for the stored schema of `KindId` so a prior-layout entry can evolve, answered by [`ViewFoldResume::Schema`].
+    ReadSchema(KindId),
     /// It folded every entry it was handed.
     Done,
     /// It failed on the entry at `entry`, and what failed: its state no longer folds its entries, so it answers nothing
@@ -43,6 +45,8 @@ pub enum ViewFoldResume {
     /// The plain bytes of each artifact a [`ViewFoldStep::Read`] asked for, in its order: none for one the journal
     /// lacks.
     Artifacts(Vec<Option<Vec<u8>>>),
+    /// The stored schema for a [`ViewFoldStep::ReadSchema`] request, or none if the journal lacks it.
+    Schema(Option<SchemaNodes>),
 }
 
 /// A query a reaction asks of a view: a query of the view's kind, as its plain bytes (ADR-0065).
@@ -111,6 +115,8 @@ pub enum ReactorStep {
     Read(Vec<ErasedRef>),
     /// It waits for these queries, asked in one round, answered by [`ReactorResume::Answers`] in the same order.
     Query(Vec<ViewQueryCall>),
+    /// It waits for the stored schema of `KindId` so a prior-layout entry can evolve, answered by [`ReactorResume::Schema`].
+    ReadSchema(KindId),
     /// It finished: every artifact it staged and every event it emitted, each caused by the entry it reacted to.
     Done {
         /// What it staged and emitted.
@@ -128,4 +134,6 @@ pub enum ReactorResume {
     Artifacts(Vec<Option<Vec<u8>>>),
     /// The reply to each query a [`ReactorStep::Query`] asked, in its order.
     Answers(Vec<ViewQueryReply>),
+    /// The stored schema for a [`ReactorStep::ReadSchema`] request, or none if the journal lacks it.
+    Schema(Option<SchemaNodes>),
 }

@@ -14,10 +14,9 @@ use aethereal_bloomery_llm::{
     AgentProfileName, ContentBlock, IdError, MediaRef, ModelId, SessionCancelled, SessionCompacted, SessionFaulted,
     SessionId, ToolCallInput, ToolCallSettled, ToolName, TurnCompleted, TurnStopReason, UserPrompted,
 };
-use aethereal_bloomery_program::FaultError;
-use aethereal_bloomery_reactor::{Event, View, ViewEnv, ViewName};
+use aethereal_bloomery_reactor::view;
 use aethereal_bloomery_tree::Commit;
-use aethereal_data::{Budget, Kind, Plain, Str, from_bytes, text};
+use aethereal_data::{Budget, Evolve, Kind, Plain, Str, from_bytes, text};
 use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -246,7 +245,7 @@ pub struct AgentConfig {
 }
 
 /// Durable journal event creating a new agent and optionally kicking off its initial prompt.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.agent_created")]
 pub struct AgentCreated {
     pub agent_id: AgentId,
@@ -261,7 +260,7 @@ pub struct AgentCreated {
 }
 
 /// Durable journal event renaming an agent.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.agent_renamed")]
 pub struct AgentRenamed {
     pub agent_id: AgentId,
@@ -269,7 +268,7 @@ pub struct AgentRenamed {
 }
 
 /// Durable journal event moving an agent between `General` and a `Project(id)` scope.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.agent_rescoped")]
 pub struct AgentRescoped {
     pub agent_id: AgentId,
@@ -277,7 +276,7 @@ pub struct AgentRescoped {
 }
 
 /// Durable journal event pinning or unpinning an agent on the Active bar.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.agent_pinned")]
 pub struct AgentPinned {
     pub agent_id: AgentId,
@@ -285,7 +284,7 @@ pub struct AgentPinned {
 }
 
 /// Durable journal event updating an agent's provider, model, or effort configuration.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.agent_config_changed")]
 pub struct AgentConfigChanged {
     pub agent_id: AgentId,
@@ -293,7 +292,7 @@ pub struct AgentConfigChanged {
 }
 
 /// Durable journal event moving an agent between `Active`, `Recent`, `Archived`, and `Deleted`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.agent_roster_changed")]
 pub struct AgentRosterChanged {
     pub agent_id: AgentId,
@@ -302,7 +301,7 @@ pub struct AgentRosterChanged {
 
 /// Durable journal event opening `generation` (`gen + 1`) for an existing agent (for resume, recovery, provider switch,
 /// or a fresh Main thread).
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.agent_generation_opened")]
 pub struct AgentGenerationOpened {
     pub agent_id: AgentId,
@@ -314,7 +313,7 @@ pub struct AgentGenerationOpened {
 }
 
 /// Durable journal event delivering a user prompt to a specific agent.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.agent_prompted")]
 pub struct AgentPrompted {
     pub agent_id: AgentId,
@@ -323,7 +322,7 @@ pub struct AgentPrompted {
 }
 
 /// Durable journal event associating a Ready-to-Review patch with the agent whose branch produced it.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.agent_patch_linked")]
 pub struct AgentPatchLinked {
     pub agent_id: AgentId,
@@ -333,7 +332,7 @@ pub struct AgentPatchLinked {
 }
 
 /// Durable journal event marking a linked Ready-to-Review patch as closed (merged or discarded).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.agent_patch_closed")]
 pub struct AgentPatchClosed {
     pub agent_id: AgentId,
@@ -1025,39 +1024,15 @@ impl AgentView {
     }
 }
 
-impl View for AgentView {
-    const NAME: ViewName = ViewName::new("bloomery.agents");
-    const DOC: &'static str =
-        "Tracks Bloomery agents, Sticky+LRU roster buckets, linked patches, and append-only display transcripts.";
-
-    type Subscribes = (
-        Event<AgentCreated>,
-        Event<AgentRenamed>,
-        Event<AgentRescoped>,
-        Event<AgentPinned>,
-        Event<AgentConfigChanged>,
-        Event<AgentRosterChanged>,
-        Event<AgentGenerationOpened>,
-        Event<AgentPrompted>,
-        Event<AgentPatchLinked>,
-        Event<AgentPatchClosed>,
-        Event<UserPrompted>,
-        Event<ToolCallSettled>,
-        Event<TurnCompleted>,
-        Event<SessionCompacted>,
-        Event<SessionCancelled>,
-        Event<SessionFaulted>,
-        Event<HeadMoved>,
-    );
-    type Query = AgentQuery;
-    type Answer = AgentAnswer;
-
-    async fn fold(&mut self, entry: &Entry, _: &mut ViewEnv) -> Result<(), FaultError> {
-        let _ = self.fold_entry(entry);
-        Ok(())
-    }
-
-    fn query(&self, query: &Self::Query) -> Result<Self::Answer, FaultError> {
+#[view(
+    name = "bloomery.agents",
+    doc = "Tracks Bloomery agents, Sticky+LRU roster buckets, linked patches, and append-only display transcripts.",
+    query = AgentQuery,
+    answer = AgentAnswer,
+)]
+impl AgentView {
+    #[query]
+    fn query(&self, query: &AgentQuery) -> Result<AgentAnswer> {
         match query {
             AgentQuery::Roster { active_lru_cap, include_deleted } => {
                 Ok(AgentAnswer::Roster(self.roster(*active_lru_cap, *include_deleted)))
@@ -1067,6 +1042,108 @@ impl View for AgentView {
             }
             AgentQuery::BySession(session) => Ok(AgentAnswer::Summary(self.summary_by_session(session))),
         }
+    }
+
+    #[on]
+    fn handle_created(&mut self, ev: AgentCreated, entry: &Entry) -> Result<()> {
+        let _ = self.on_created(entry, ev);
+        Ok(())
+    }
+
+    #[on]
+    fn handle_renamed(&mut self, ev: AgentRenamed, entry: &Entry) -> Result<()> {
+        let _ = self.on_renamed(entry, ev);
+        Ok(())
+    }
+
+    #[on]
+    fn handle_rescoped(&mut self, ev: AgentRescoped, entry: &Entry) -> Result<()> {
+        let _ = self.on_rescoped(entry, ev);
+        Ok(())
+    }
+
+    #[on]
+    fn handle_pinned(&mut self, ev: AgentPinned, entry: &Entry) -> Result<()> {
+        let _ = self.on_pinned(entry, ev);
+        Ok(())
+    }
+
+    #[on]
+    fn handle_config_changed(&mut self, ev: AgentConfigChanged, entry: &Entry) -> Result<()> {
+        let _ = self.on_config_changed(entry, ev);
+        Ok(())
+    }
+
+    #[on]
+    fn handle_roster_changed(&mut self, ev: AgentRosterChanged, entry: &Entry) -> Result<()> {
+        let _ = self.on_roster_changed(entry, ev);
+        Ok(())
+    }
+
+    #[on]
+    fn handle_generation_opened(&mut self, ev: AgentGenerationOpened, entry: &Entry) -> Result<()> {
+        let _ = self.on_generation_opened(entry, ev);
+        Ok(())
+    }
+
+    #[on]
+    fn handle_agent_prompted(&mut self, ev: AgentPrompted, entry: &Entry) -> Result<()> {
+        let _ = self.on_agent_prompted(entry, ev);
+        Ok(())
+    }
+
+    #[on]
+    fn handle_patch_linked(&mut self, ev: AgentPatchLinked, entry: &Entry) -> Result<()> {
+        let _ = self.on_patch_linked(entry, ev);
+        Ok(())
+    }
+
+    #[on]
+    fn handle_patch_closed(&mut self, ev: AgentPatchClosed, entry: &Entry) -> Result<()> {
+        let _ = self.on_patch_closed(entry, ev);
+        Ok(())
+    }
+
+    #[on]
+    fn handle_user_prompted(&mut self, ev: UserPrompted, entry: &Entry) -> Result<()> {
+        let _ = self.on_user_prompted(entry, ev);
+        Ok(())
+    }
+
+    #[on]
+    fn handle_tool_settled(&mut self, ev: ToolCallSettled, entry: &Entry) -> Result<()> {
+        let _ = self.on_tool_settled(entry, ev);
+        Ok(())
+    }
+
+    #[on]
+    fn handle_turn_completed(&mut self, ev: TurnCompleted, entry: &Entry) -> Result<()> {
+        let _ = self.on_turn_completed(entry, ev);
+        Ok(())
+    }
+
+    #[on]
+    fn handle_compacted(&mut self, ev: SessionCompacted, entry: &Entry) -> Result<()> {
+        let _ = self.on_compacted(entry, ev);
+        Ok(())
+    }
+
+    #[on]
+    fn handle_cancelled(&mut self, ev: SessionCancelled, entry: &Entry) -> Result<()> {
+        let _ = self.on_cancelled(entry, ev);
+        Ok(())
+    }
+
+    #[on]
+    fn handle_faulted(&mut self, ev: SessionFaulted, entry: &Entry) -> Result<()> {
+        let _ = self.on_faulted(entry, ev);
+        Ok(())
+    }
+
+    #[on]
+    fn handle_head_moved(&mut self, ev: HeadMoved) -> Result<()> {
+        let _ = self.on_head_moved(ev);
+        Ok(())
     }
 }
 

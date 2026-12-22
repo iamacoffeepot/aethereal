@@ -18,7 +18,7 @@ use crate::{
 use aethereal_actor::guard::Parent;
 use aethereal_actor::{ActorRef, Answered, Beginning, BlockingTurn, Bytes, Fault, Given, Handle, actor, path};
 use aethereal_bloomery_journal::{
-    ArtifactRead, ArtifactsRead, Batch, Cause, Entry, ErasedRef, Journal, ReadArtifacts, Seq,
+    ArtifactRead, ArtifactsRead, Batch, Cause, Entry, ErasedRef, Journal, ReadArtifacts, ReadSchema, SchemaRead, Seq,
 };
 use aethereal_data::{Bound, Plain, Str, text, to_bytes};
 use alloc::collections::BTreeMap;
@@ -96,6 +96,11 @@ pub struct ReadingBatch {
     pub offset: u32,
 }
 
+/// What a reaction keeps while reading a prior-layout schema from [`Journal`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.reactor.reading_schema")]
+pub struct ReadingSchema;
+
 /// What a [`Reaction`] keeps for a view query in its current round.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.reactor.asking_view")]
@@ -137,6 +142,8 @@ enum Stage {
     Reading { run: Handle<SuspendedReaction>, targets: Vec<ErasedRef>, fetched: Vec<Option<Vec<u8>>>, next_offset: u32 },
     /// Waiting for view queries in the current round.
     Querying { run: Handle<SuspendedReaction>, queried_views: Vec<ViewName>, answers: Vec<Answer> },
+    /// Waiting for one stored schema from [`Journal`].
+    ReadingSchema { run: Handle<SuspendedReaction> },
     /// Finished or stopping: it closes, and what it holds is dropped with it (ADR-0010).
     Done,
 }
@@ -296,6 +303,23 @@ impl Reaction {
         self.resume_loop(run, &ReactorResume::Artifacts(fetched), turn)
     }
 
+    /// A stored schema read for the current reaction was answered.
+    #[answer]
+    fn schema_read(
+        &mut self,
+        (answered, _): (Answered<SchemaRead>, ReadingSchema),
+        turn: &mut BlockingTurn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Stage::ReadingSchema { run } = mem::replace(&mut self.stage, Stage::Done) else {
+            return Ok(());
+        };
+        let schema = match answered {
+            Answered::Yes(SchemaRead::Found(found)) => Some(found.schema),
+            Answered::Yes(SchemaRead::Missing | SchemaRead::Failed) | Answered::No(_) => None,
+        };
+        self.resume_loop(run, &ReactorResume::Schema(schema), turn)
+    }
+
     /// A view query of the current round was answered by its runner.
     #[answer]
     fn view_queried(
@@ -381,7 +405,7 @@ impl Reaction {
             let empty_input = match &need {
                 ReactorNeed::Read(targets) if targets.is_empty() => Some(ReactorResume::Artifacts(Vec::new())),
                 ReactorNeed::Query(calls) if calls.is_empty() => Some(ReactorResume::Answers(Vec::new())),
-                ReactorNeed::Read(_) | ReactorNeed::Query(_) => None,
+                ReactorNeed::Read(_) | ReactorNeed::Query(_) | ReactorNeed::ReadSchema(_) => None,
             };
             if let Some(input) = empty_input {
                 let cancel = turn.cancel_hook();
@@ -397,6 +421,11 @@ impl Reaction {
             }
 
             match need {
+                ReactorNeed::ReadSchema(kind_id) => {
+                    turn.to(path::<Journal>(())).ask(&ReadSchema { kind_id }, &ReadingSchema)?;
+                    self.stage = Stage::ReadingSchema { run };
+                    return Ok(());
+                }
                 ReactorNeed::Read(targets) => {
                     let Ok(batch_end_u32) = u32::try_from(targets.len().min(MOST_BATCH_READS)) else {
                         return self.finish_fault(

@@ -9,9 +9,9 @@ use aethereal_bloomery_build::{
 };
 use aethereal_bloomery_journal::{Blob, Entry, Head, HeadMoved, Ref, Seq, Symbol};
 use aethereal_bloomery_program::FaultError;
-use aethereal_bloomery_reactor::{Event, OnFold, View, ViewEnv, ViewName, dispatch_fold};
+use aethereal_bloomery_reactor::view;
 use aethereal_bloomery_tree::{Commit, Tree};
-use aethereal_data::{KindName, Plain, Str, text};
+use aethereal_data::{Evolve, KindName, Plain, Str, text};
 use alloc::vec::Vec;
 
 /// The head pointing at the [`SabiToolchain`] a build requested without naming one is built with.
@@ -56,7 +56,7 @@ impl BuildEntry {
 
 /// A deploy's record: the commit whose code went live, and the builds whose modules the library published for it as
 /// one group, appended with `engine/deployed`'s move to the commit only once the library published them all (ADR-0071).
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.build_deployed")]
 pub struct BuildDeployed {
     /// The commit deployed, which `engine/deployed` moved to.
@@ -219,34 +219,21 @@ impl BuildSnapshot {
     }
 }
 
-impl View for BuildView {
-    const NAME: ViewName = ViewName::new("bloomery.build");
-    const DOC: &'static str = "Tracks Bloomery's seeded Sabi toolchain and base layer, and each build: active, \
-                               queued, completed with its module, or failed with its diagnostics.";
-
-    type Subscribes = (
-        Event<HeadMoved>,
-        Event<BuildDeployed>,
-        Event<BuildRequested>,
-        Event<StepCompleted>,
-        Event<StepFailed>,
-        Event<BuildCompleted>,
-        Event<BuildFailed>,
-    );
-    type Query = BuildQuery;
-    type Answer = BuildSnapshot;
-
-    async fn fold(&mut self, entry: &Entry, env: &mut ViewEnv) -> Result<(), FaultError> {
-        dispatch_fold(self, entry, env).await
-    }
-
-    fn query(&self, query: &Self::Query) -> Result<Self::Answer, FaultError> {
+#[view(
+    name = "bloomery.build",
+    doc = "Tracks Bloomery's seeded Sabi toolchain and base layer, and each build: active, \
+           queued, completed with its module, or failed with its diagnostics.",
+    query = BuildQuery,
+    answer = BuildSnapshot,
+)]
+impl BuildView {
+    #[query]
+    fn query(&self, query: &BuildQuery) -> Result<BuildSnapshot, FaultError> {
         Ok(self.snapshot(query))
     }
-}
 
-impl OnFold<Event<HeadMoved>> for BuildView {
-    async fn on(&mut self, _: &Entry, moved: HeadMoved, env: &mut ViewEnv) -> Result<(), FaultError> {
+    #[on]
+    async fn head_moved(&mut self, moved: HeadMoved, _: &Entry, env: &mut ViewEnv) -> Result<(), FaultError> {
         match moved.symbol {
             sym if sym == SABI_TOOLCHAIN.symbol() => {
                 if let Some(toolchain) = moved.to.typed::<SabiToolchain>() {
@@ -284,42 +271,35 @@ impl OnFold<Event<HeadMoved>> for BuildView {
 
         Ok(())
     }
-}
 
-impl OnFold<Event<BuildDeployed>> for BuildView {
-    async fn on(&mut self, _: &Entry, deployed: BuildDeployed, _: &mut ViewEnv) -> Result<(), FaultError> {
+    #[on]
+    fn build_deployed(&mut self, deployed: BuildDeployed) -> Result<(), FaultError> {
         self.last_deploy = Some(deployed);
-
         Ok(())
     }
-}
 
-impl OnFold<Event<BuildRequested>> for BuildView {
-    async fn on(&mut self, entry: &Entry, _: BuildRequested, _: &mut ViewEnv) -> Result<(), FaultError> {
+    #[on]
+    fn build_requested(&mut self, _: BuildRequested, entry: &Entry) -> Result<(), FaultError> {
         self.progressed(entry)
     }
-}
 
-impl OnFold<Event<StepCompleted>> for BuildView {
-    async fn on(&mut self, entry: &Entry, _: StepCompleted, _: &mut ViewEnv) -> Result<(), FaultError> {
+    #[on]
+    fn step_completed(&mut self, _: StepCompleted, entry: &Entry) -> Result<(), FaultError> {
         self.progressed(entry)
     }
-}
 
-impl OnFold<Event<StepFailed>> for BuildView {
-    async fn on(&mut self, entry: &Entry, _: StepFailed, _: &mut ViewEnv) -> Result<(), FaultError> {
+    #[on]
+    fn step_failed(&mut self, _: StepFailed, entry: &Entry) -> Result<(), FaultError> {
         self.progressed(entry)
     }
-}
 
-impl OnFold<Event<BuildCompleted>> for BuildView {
-    async fn on(&mut self, entry: &Entry, _: BuildCompleted, _: &mut ViewEnv) -> Result<(), FaultError> {
+    #[on]
+    fn build_completed(&mut self, _: BuildCompleted, entry: &Entry) -> Result<(), FaultError> {
         self.progressed(entry)
     }
-}
 
-impl OnFold<Event<BuildFailed>> for BuildView {
-    async fn on(&mut self, entry: &Entry, _: BuildFailed, _: &mut ViewEnv) -> Result<(), FaultError> {
+    #[on]
+    fn build_failed(&mut self, _: BuildFailed, entry: &Entry) -> Result<(), FaultError> {
         self.progressed(entry)
     }
 }

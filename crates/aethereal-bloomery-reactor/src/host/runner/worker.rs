@@ -10,7 +10,7 @@ use crate::{ViewFaultReason, ViewFoldResume, ViewName, ViewQueryReply};
 use aethereal_actor::guard::Parent;
 use aethereal_actor::{Beginning, BlockingTurn, Bytes, Fault, Given, Handle, Utf8, actor};
 use aethereal_bloomery_journal::{Entry, ErasedRef, Seq};
-use aethereal_data::{Bound, Plain, Str, text};
+use aethereal_data::{Bound, KindId, Plain, SchemaNodes, Str, text};
 use alloc::vec::Vec;
 use core::mem;
 
@@ -68,7 +68,15 @@ pub struct ResumeArtifacts {
     pub artifacts: Vec<Option<Bytes>>,
 }
 
-/// Outcome of [`FoldEntries`] or [`ResumeArtifacts`] on a [`ViewWorker`].
+/// Resumes a suspended fold with the stored schema fetched by [`ViewRunner`].
+#[derive(Debug, Clone, Bound)]
+#[kind(name = "bloomery.reactor.resume_schema")]
+pub struct ResumeSchema {
+    /// Stored schema for the requested `KindId`, or `None` when absent.
+    pub schema: Option<SchemaNodes>,
+}
+
+/// Outcome of [`FoldEntries`], [`ResumeArtifacts`], or [`ResumeSchema`] on a [`ViewWorker`].
 #[derive(Debug, Clone, Bound)]
 #[kind(name = "bloomery.reactor.worker_fold")]
 pub enum WorkerFold {
@@ -76,6 +84,8 @@ pub enum WorkerFold {
     Done,
     /// The fold suspended waiting on the listed artifact references from the journal.
     Read(Vec<ErasedRef>),
+    /// The fold suspended waiting on the stored schema of `KindId` from the journal.
+    ReadSchema(KindId),
     /// The view halted or faulted; the instance was dropped and the worker closed itself.
     Fault { reason: ViewFaultReason, entry: Seq, detail: Utf8 },
 }
@@ -278,6 +288,23 @@ impl ViewWorker {
     }
 
     #[request]
+    fn resume_schema(
+        &mut self,
+        ResumeSchema { schema }: ResumeSchema,
+        turn: &mut BlockingTurn<'_, Self, Parent>,
+    ) -> Result<WorkerFold, Fault> {
+        let WorkerState::Live { mut instance } = mem::replace(&mut self.state, WorkerState::Closed) else {
+            let detail = put_detail(&text!("view worker is not live"), self.most_fault_detail_bytes, turn)?;
+            turn.close();
+            return Ok(WorkerFold::Fault { reason: ViewFaultReason::Failed, entry: Seq::ZERO, detail });
+        };
+
+        let cancel = turn.cancel_hook();
+        let folded = turn.open(&mut instance)?.resume(ViewFoldResume::Schema(schema), cancel);
+        self.finish_fold_step(instance, folded, turn)
+    }
+
+    #[request]
     fn query_batch(
         &mut self,
         QueryBatch { queries }: QueryBatch,
@@ -419,6 +446,10 @@ impl ViewWorker {
                 LiveFold::Read(targets) => {
                     self.state = WorkerState::Live { instance };
                     return Ok(WorkerFold::Read(targets));
+                }
+                LiveFold::ReadSchema(kind_id) => {
+                    self.state = WorkerState::Live { instance };
+                    return Ok(WorkerFold::ReadSchema(kind_id));
                 }
                 LiveFold::Fault { reason, entry, detail } => {
                     let _ = turn.give(instance)?;

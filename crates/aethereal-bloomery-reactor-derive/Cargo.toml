@@ -1,0 +1,18 @@
+[package]
+name = "aethereal-bloomery-reactor-derive"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Typed handler macros for aethereal-bloomery-reactor: #[view] and #[reactor] with #[on] dispatch (ADR-0065)"
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = { workspace = true }
+quote = { workspace = true }
+syn = { workspace = true }
+
+[lints]
+workspace = true
