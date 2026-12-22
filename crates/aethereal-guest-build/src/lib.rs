@@ -12,6 +12,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// Minimal valid empty WebAssembly module header, written when `AETHEREAL_STUB_BUNDLED_WASM=1` skips compiling bundled
+/// `cdylib`s during lint-only passes (`clippy`, `rustdoc`) that never execute the embedded bytes.
+const STUB_WASM: &[u8] = b"\0asm\x01\0\0\0";
+
 /// Compiles the calling crate itself as a `wasm32-unknown-unknown` `cdylib` with `--cfg aethereal_guest` when the
 /// `bundled` Cargo feature is enabled and the current target is not `wasm32`, returning the built `.wasm` path so the
 /// caller's `build.rs` can emit its `cargo::rustc-env=<VAR>=<path>` directive directly.
@@ -41,9 +45,13 @@ pub fn build_self_if_bundled(watch_dirs: &[&str]) -> Option<PathBuf> {
         println!("cargo::rerun-if-changed={dir}");
     }
 
+    if let Some(stub) = stub_wasm_if_requested(&package) {
+        return Some(stub);
+    }
+
     let library = package.replace('-', "_");
-    let target_dir = guest_target_dir(&manifest_dir);
-    let mut command = base_cargo_command(&target_dir);
+    let target_dir = guest_target_dir(&manifest_dir, "guest-wasm");
+    let mut command = base_cargo_command();
     command
         .args([
             "rustc",
@@ -66,18 +74,16 @@ pub fn build_self_if_bundled(watch_dirs: &[&str]) -> Option<PathBuf> {
 }
 
 /// Compiles a nested guest or Bloomery bundle crate at `manifest_rel` (relative to `CARGO_MANIFEST_DIR`) for
-/// `wasm32-unknown-unknown` when the `bundled` Cargo feature is enabled and the current target is not `wasm32`,
-/// returning the built `.wasm` path for `library` (the crate's library stem with underscores).
+/// `wasm32-unknown-unknown` on native targets, returning `None` when targeting `wasm32`.
 ///
-/// Shares the same `guest-wasm` target directory as [`build_self_if_bundled`] so common `wasm32` dependencies compile
-/// once across all bundled modules.
+/// Shares the `guest-wasm` target directory so common `wasm32` dependencies compile once across all guest modules.
 ///
 /// # Panics
 ///
 /// Panics if Cargo's expected build-script environment variables are missing or if the nested wasm32 build fails.
 #[must_use]
-pub fn build_crate_if_bundled(manifest_rel: &str, library: &str, watch_dirs: &[&str]) -> Option<PathBuf> {
-    if !should_build_bundled() {
+pub fn build_crate(manifest_rel: &str, library: &str, watch_dirs: &[&str]) -> Option<PathBuf> {
+    if !is_native_target() {
         return None;
     }
 
@@ -88,8 +94,12 @@ pub fn build_crate_if_bundled(manifest_rel: &str, library: &str, watch_dirs: &[&
         println!("cargo::rerun-if-changed={dir}");
     }
 
-    let target_dir = guest_target_dir(&manifest_dir);
-    let mut command = base_cargo_command(&target_dir);
+    if let Some(stub) = stub_wasm_if_requested(library) {
+        return Some(stub);
+    }
+
+    let target_dir = guest_target_dir(&manifest_dir, "guest-wasm");
+    let mut command = base_cargo_command();
     command
         .args(["build", "--release", "--target", "wasm32-unknown-unknown", "--manifest-path"])
         .arg(&manifest)
@@ -101,13 +111,28 @@ pub fn build_crate_if_bundled(manifest_rel: &str, library: &str, watch_dirs: &[&
     Some(target_dir.join("wasm32-unknown-unknown/release").join(format!("{library}.wasm")))
 }
 
+/// Compiles a nested guest or Bloomery bundle crate at `manifest_rel` when the `bundled` Cargo feature is enabled and
+/// the current target is not `wasm32` (see [`build_crate`]).
+///
+/// # Panics
+///
+/// Panics if Cargo's expected build-script environment variables are missing or if the nested wasm32 build fails.
+#[must_use]
+pub fn build_crate_if_bundled(manifest_rel: &str, library: &str, watch_dirs: &[&str]) -> Option<PathBuf> {
+    if !should_build_bundled() {
+        return None;
+    }
+
+    build_crate(manifest_rel, library, watch_dirs)
+}
+
 /// Compiles the guest crate at `manifest_rel` (relative to `CARGO_MANIFEST_DIR`) as a `wasm32-unknown-unknown`
-/// `cdylib` with `--cfg <cfg>` for each of `cfgs`, set on that crate alone, when the `bundled` Cargo feature is enabled
-/// and the current target is not `wasm32`, and copies its module to `OUT_DIR/<variant>.wasm`, returning that path.
+/// `cdylib` with `--cfg <cfg>` for each of `cfgs`, set on that crate alone, on native targets, and copies its module
+/// to `OUT_DIR/<variant>.wasm`, returning `None` when targeting `wasm32`.
 ///
 /// One crate built with different `cfgs` writes one path in the shared `guest-wasm` target directory, so each build is
 /// copied out before the next: its dependencies, built without the cfgs, compile once for every variant, and only the
-/// crate itself is compiled again. A test that moves a guest onto a second version of its code builds both so.
+/// crate itself is compiled again.
 ///
 /// # Panics
 ///
@@ -115,14 +140,14 @@ pub fn build_crate_if_bundled(manifest_rel: &str, library: &str, watch_dirs: &[&
 /// its module cannot be copied out.
 #[must_use]
 #[allow(clippy::disallowed_methods, reason = "a build script copies what it built into its own output directory")]
-pub fn build_crate_variant_if_bundled(
+pub fn build_crate_variant(
     manifest_rel: &str,
     library: &str,
     cfgs: &[&str],
     variant: &str,
     watch_dirs: &[&str],
 ) -> Option<PathBuf> {
-    if !should_build_bundled() {
+    if !is_native_target() {
         return None;
     }
 
@@ -134,8 +159,12 @@ pub fn build_crate_variant_if_bundled(
         println!("cargo::rerun-if-changed={dir}");
     }
 
-    let target_dir = guest_target_dir(&manifest_dir);
-    let mut command = base_cargo_command(&target_dir);
+    if let Some(stub) = stub_wasm_if_requested(variant) {
+        return Some(stub);
+    }
+
+    let target_dir = guest_target_dir(&manifest_dir, "guest-wasm");
+    let mut command = base_cargo_command();
     command
         .args([
             "rustc",
@@ -164,14 +193,119 @@ pub fn build_crate_variant_if_bundled(
     Some(copied)
 }
 
+/// Compiles a guest crate variant when the `bundled` Cargo feature is enabled on native targets (see
+/// [`build_crate_variant`]).
+///
+/// # Panics
+///
+/// Panics if Cargo's expected build-script environment variables are missing, if the nested wasm32 build fails, or if
+/// its module cannot be copied out.
+#[must_use]
+pub fn build_crate_variant_if_bundled(
+    manifest_rel: &str,
+    library: &str,
+    cfgs: &[&str],
+    variant: &str,
+    watch_dirs: &[&str],
+) -> Option<PathBuf> {
+    if !should_build_bundled() {
+        return None;
+    }
+
+    build_crate_variant(manifest_rel, library, cfgs, variant, watch_dirs)
+}
+
+/// Compiles a guest crate whose `rustflags` must apply across both the crate and its workspace dependencies (such as a
+/// paired view+reactor v2 cfg), using a persistent shared `guest-wasm-<bucket>` target directory on native targets and
+/// returning `None` when targeting `wasm32`.
+///
+/// # Panics
+///
+/// Panics if Cargo's expected build-script environment variables are missing or if the nested wasm32 build fails.
+#[must_use]
+pub fn build_crate_with_rustflags(
+    manifest_rel: &str,
+    library: &str,
+    bucket: &str,
+    rustflags: &str,
+    watch_dirs: &[&str],
+) -> Option<PathBuf> {
+    if !is_native_target() {
+        return None;
+    }
+
+    let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set"));
+    let manifest = manifest_dir.join(manifest_rel);
+    println!("cargo::rerun-if-changed={manifest_rel}");
+    for dir in watch_dirs {
+        println!("cargo::rerun-if-changed={dir}");
+    }
+
+    if let Some(stub) = stub_wasm_if_requested(&format!("{library}-{bucket}")) {
+        return Some(stub);
+    }
+
+    let target_dir = guest_target_dir(&manifest_dir, &format!("guest-wasm-{bucket}"));
+    let mut command = base_cargo_command();
+    command
+        .args(["build", "--release", "--target", "wasm32-unknown-unknown", "--manifest-path"])
+        .arg(&manifest)
+        .arg("--target-dir")
+        .arg(&target_dir);
+    if !rustflags.is_empty() {
+        command.env("RUSTFLAGS", rustflags);
+    }
+
+    run_checked(&mut command, library);
+
+    Some(target_dir.join("wasm32-unknown-unknown/release").join(format!("{library}.wasm")))
+}
+
+/// Whether the outer Cargo target is native (not `wasm32`).
+fn is_native_target() -> bool {
+    env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("wasm32")
+}
+
 /// Whether the current build should compile bundled `wasm32` artifacts.
 fn should_build_bundled() -> bool {
     println!("cargo::rerun-if-env-changed=CARGO_FEATURE_BUNDLED");
-    env::var_os("CARGO_FEATURE_BUNDLED").is_some() && env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("wasm32")
+    env::var_os("CARGO_FEATURE_BUNDLED").is_some() && is_native_target()
+}
+
+/// Writes and returns a valid minimal stub `.wasm` when `AETHEREAL_STUB_BUNDLED_WASM=1` is set for lint-only passes.
+#[allow(clippy::disallowed_methods, reason = "a build script writes its stub artifact into OUT_DIR")]
+fn stub_wasm_if_requested(label: &str) -> Option<PathBuf> {
+    println!("cargo::rerun-if-env-changed=AETHEREAL_STUB_BUNDLED_WASM");
+    if env::var("AETHEREAL_STUB_BUNDLED_WASM").as_deref() != Ok("1") {
+        return None;
+    }
+
+    let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR is set"));
+    let stub = out.join(format!("stub-{label}.wasm"));
+    fs::write(&stub, STUB_WASM).expect("write stub wasm module to OUT_DIR");
+
+    Some(stub)
+}
+
+/// Whether the outer build is the full shipping `release` profile (not `debug` or custom profiles like `fast`, which
+/// Cargo also reports as `PROFILE=release` because they inherit from `release`).
+fn is_shipping_release_profile() -> bool {
+    if env::var("PROFILE").as_deref() != Ok("release") {
+        return false;
+    }
+    if let Some(out) = env::var_os("OUT_DIR").map(PathBuf::from) {
+        for ancestor in out.ancestors() {
+            if ancestor.file_name().is_some_and(|name| name == "build") {
+                return ancestor.parent().and_then(Path::file_name).is_some_and(|name| name == "release");
+            }
+        }
+    }
+
+    true
 }
 
 /// Creates a clean nested Cargo invocation stripped of outer host rustflags/wrappers.
-fn base_cargo_command(_target_dir: &Path) -> Command {
+fn base_cargo_command() -> Command {
     let cargo = env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let mut command = Command::new(cargo);
     command
@@ -180,9 +314,14 @@ fn base_cargo_command(_target_dir: &Path) -> Command {
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("RUSTC_WORKSPACE_WRAPPER")
         .env_remove("CLIPPY_ARGS");
-    // Skip fat LTO during debug/test builds to keep iteration fast; keep workspace LTO for release builds.
-    if env::var("PROFILE").as_deref() != Ok("release") {
-        command.env("CARGO_PROFILE_RELEASE_LTO", "off").env("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "16");
+    // Use parallel thin LTO + size-optimized stripped builds outside shipping releases so iteration stays fast
+    // while keeping bundled guest modules compact (under 1 MiB for test engines); keep workspace LTO for shipping.
+    if !is_shipping_release_profile() {
+        command
+            .env("CARGO_PROFILE_RELEASE_LTO", "thin")
+            .env("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "16")
+            .env("CARGO_PROFILE_RELEASE_OPT_LEVEL", "s")
+            .env("CARGO_PROFILE_RELEASE_STRIP", "symbols");
     }
 
     command
@@ -194,22 +333,21 @@ fn run_checked(command: &mut Command, label: &str) {
     assert!(status.success(), "bundled guest build failed for {label}");
 }
 
-/// Resolves the shared `guest-wasm` target directory beneath `CARGO_TARGET_DIR` (if set) or the nearest ancestor
+/// Resolves the shared `<subdir>` target directory beneath `CARGO_TARGET_DIR` (if set) or the nearest ancestor
 /// `target/` directory above `OUT_DIR`.
-fn guest_target_dir(manifest_dir: &Path) -> PathBuf {
+fn guest_target_dir(manifest_dir: &Path, subdir: &str) -> PathBuf {
     if let Some(dir) = env::var_os("CARGO_TARGET_DIR") {
-        return PathBuf::from(dir).join("guest-wasm");
+        return PathBuf::from(dir).join(subdir);
     }
     if let Some(out) = env::var_os("OUT_DIR").map(PathBuf::from) {
         // OUT_DIR is `<target>/<profile>/build/<pkg>-<hash>/out` (or `<target>/<triple>/<profile>/build/...`).
         for ancestor in out.ancestors() {
-            if ancestor.file_name().is_some_and(|name| name == "build")
-                && let Some(profile) = ancestor.parent()
-                && let Some(target) = profile.parent()
-            {
-                return target.join("guest-wasm");
+            if ancestor.file_name().is_some_and(|name| name == "build") {
+                if let Some(target) = ancestor.parent().and_then(Path::parent) {
+                    return target.join(subdir);
+                }
             }
         }
     }
-    manifest_dir.join("target/guest-wasm")
+    manifest_dir.join("target").join(subdir)
 }

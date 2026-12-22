@@ -457,6 +457,7 @@ dependencies = [
  "aethereal-data",
  "aethereal-files",
  "aethereal-git",
+ "aethereal-guest-build",
  "aethereal-guest-echo",
  "aethereal-guest-program",
  "aethereal-guest-reactor",
