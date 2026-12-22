@@ -61,3 +61,22 @@ fn a_colour_in_srgb_is_read_into_linear_light() {
     assert_eq!(rgb(255, 255, 255), Colour::WHITE);
     assert!((grey - 0.5).abs() < 0.005, "sRGB 188 is half the light of white, not {grey}");
 }
+
+#[test]
+fn contrast_ratio_compositing_and_perceptual_distance_follow_wcag_and_srgb() {
+    use super::{composite_over, contrast_ratio, perceptual_distance};
+    let black = rgb(0, 0, 0);
+    let white = rgb(255, 255, 255);
+    assert!((contrast_ratio(black, white) - 21.0).abs() < 0.05);
+    assert!((contrast_ratio(black, black) - 1.0).abs() < 0.001);
+
+    let rail = rgb(18, 21, 29);
+    let popup = rgb(33, 39, 54);
+    assert!(perceptual_distance(rail, rail) < 0.0001);
+    assert!(perceptual_distance(rail, popup) > 0.1, "elevated dark popup must separate perceptually from rail");
+
+    let half_white = Colour { alpha: 0.5, ..white };
+    let blended = composite_over(half_white, black);
+    assert!((blended.alpha - 1.0).abs() < 0.001);
+    assert!((blended.red - 0.5).abs() < 0.01);
+}

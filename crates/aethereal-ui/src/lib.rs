@@ -188,7 +188,8 @@ pub use screen::{
     Uniforming, Viewport, Whitening,
 };
 pub use style::{
-    Alignment, Border, Distribute, Edges, Gap, Length, Placed, SelfAlign, Shadow, Space, Style, Track, rgb, rgba,
+    Alignment, Border, Distribute, Edges, Gap, Length, Placed, SelfAlign, Shadow, Space, Style, Track, composite_over,
+    contrast_ratio, perceptual_distance, relative_luminance, rgb, rgba,
 };
 pub use svg::{SvgId, SvgSource};
 pub use table::{Dragging, Focus, Made, Mark, Selection, Table};

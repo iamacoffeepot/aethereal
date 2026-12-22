@@ -241,3 +241,199 @@ fn sandbox_wheel_bubbles_through_child_into_scroll_and_modal_backdrop_blocks_cli
     assert_eq!(blocked.hit_path.as_deref(), Some("0/1"));
     assert!(!raised_events(steps).contains(&Ev::Click(99)));
 }
+
+#[test]
+fn audit_catches_popup_surface_blending_into_background() {
+    use crate::style::{Border, rgb};
+
+    let base_bg = rgb(18, 21, 29);
+    let elevated_bg = rgb(36, 42, 58);
+    let border_colour = rgb(110, 124, 160);
+
+    let run_case = |popup_style: Style| {
+        let mut s = screen_with_fonts();
+        let build = || {
+            let anchor = Node::new(Segment::Place(0), Text::new(Str::from_static("open")), sized(40.0, 20.0), vec![]);
+            let content = Node::new(Segment::Place(1), Column, popup_style.clone(), vec![]);
+            let popup = Node::new(Segment::Place(0), Popup::new(), Style::default(), vec![anchor, content]);
+            let root_style = Style { background: base_bg, ..sized(200.0, 100.0) };
+            Tree::new(Node::new(Segment::Place(0), Column, root_style, vec![popup]))
+        };
+        let _ = laid(&mut s, build(), &[]);
+        let _ = laid(&mut s, build(), &[]);
+        let _ = s.sandbox_input(
+            SandboxInput { action: SandboxAction::ClickPath { path: child(0).format_str() } },
+            &[],
+            mine(),
+            Time::ZERO,
+        );
+        let _ = laid(&mut s, build(), &[]);
+        s.inspect(&InspectScreen::default())
+    };
+
+    // 1. Same fill as base and no border -> Error.
+    let blended = run_case(Style { background: base_bg, ..sized(80.0, 36.0) });
+    assert!(
+        blended
+            .findings
+            .iter()
+            .any(|f| f.kind == LayoutFindingKind::PopupSurfaceBlend && f.severity == LayoutSeverity::Error),
+        "expected Error PopupSurfaceBlend when popup matches base without border, got: {:?}",
+        blended.findings,
+    );
+
+    // 2. Same fill as base with contrasting border -> Warning.
+    let bordered_only = run_case(Style {
+        background: base_bg,
+        border: Border { width: 1.0, colour: border_colour },
+        ..sized(80.0, 36.0)
+    });
+    assert!(
+        bordered_only
+            .findings
+            .iter()
+            .any(|f| f.kind == LayoutFindingKind::PopupSurfaceBlend && f.severity == LayoutSeverity::Warning),
+        "expected Warning PopupSurfaceBlend when popup relies only on border, got: {:?}",
+        bordered_only.findings,
+    );
+
+    // 3. Elevated fill + contrasting border -> zero PopupSurfaceBlend findings.
+    let elevated = run_case(Style {
+        background: elevated_bg,
+        border: Border { width: 1.0, colour: border_colour },
+        ..sized(80.0, 36.0)
+    });
+    assert!(
+        !elevated.findings.iter().any(|f| f.kind == LayoutFindingKind::PopupSurfaceBlend),
+        "elevated popup with border must pass without PopupSurfaceBlend, got: {:?}",
+        elevated.findings,
+    );
+}
+
+#[test]
+fn audit_catches_low_contrast_text_on_opaque_surface() {
+    use crate::style::rgb;
+
+    let mut s = screen_with_fonts();
+    let dark_bg = rgb(20, 24, 32);
+    let tree = Tree::new(Node::new(
+        Segment::Place(0),
+        Column,
+        Style { background: dark_bg, ..sized(200.0, 100.0) },
+        vec![
+            Node::new(
+                Segment::Place(0),
+                Text::new(Str::from_static("unreadable")),
+                Style { colour: rgb(32, 36, 46), ..sized(120.0, 20.0) },
+                vec![],
+            ),
+            Node::new(
+                Segment::Place(1),
+                Text::new(Str::from_static("crisp")),
+                Style { colour: rgb(245, 247, 252), ..sized(120.0, 20.0) },
+                vec![],
+            ),
+        ],
+    ));
+    let _ = laid(&mut s, tree, &[]);
+
+    let report = s.inspect(&InspectScreen::default());
+    assert!(
+        report.findings.iter().any(|f| {
+            f.kind == LayoutFindingKind::LowContrastText
+                && f.severity == LayoutSeverity::Error
+                && f.path.as_str() == "0/0"
+        }),
+        "expected LowContrastText Error on dark-on-dark 0/0, got: {:?}",
+        report.findings,
+    );
+    assert!(
+        !report.findings.iter().any(|f| f.kind == LayoutFindingKind::LowContrastText && f.path.as_str() == "0/1"),
+        "high-contrast text on 0/1 must not be flagged, got: {:?}",
+        report.findings,
+    );
+}
+
+#[test]
+fn outside_click_on_transparent_dismiss_slot_and_escape_close_open_popups() {
+    let mut s = screen_with_fonts();
+    let build = || {
+        let anchor = Node::new(Segment::Place(0), Text::new(Str::from_static("menu")), sized(40.0, 20.0), vec![]);
+        let item = Node::new(Segment::Place(1), Button::new(Ev::Click(7)), sized(60.0, 24.0), vec![]);
+        let popup = Node::new(Segment::Place(0), Popup::new().closing(), Style::default(), vec![anchor, item]);
+        column(vec![popup])
+    };
+    let _ = laid(&mut s, build(), &[]);
+    let _ = laid(&mut s, build(), &[]);
+
+    // Open popup via anchor click.
+    let _ = s.sandbox_input(
+        SandboxInput { action: SandboxAction::ClickPath { path: child(0).format_str() } },
+        &[],
+        mine(),
+        Time::ZERO,
+    );
+    let _ = laid(&mut s, build(), &[]);
+    assert!(
+        s.inspect(&InspectScreen::default()).nodes.iter().any(|n| n.path.as_str() == "0/0/1"),
+        "popup content item must be laid out while open",
+    );
+
+    // Clicking empty transparent space outside the popup (handled by Slot::Dismiss) closes it.
+    let _ = s.sandbox_input(
+        SandboxInput { action: SandboxAction::ClickAt { at: Vec2::new(190.0, 90.0) } },
+        &[],
+        mine(),
+        Time::ZERO,
+    );
+    let _ = laid(&mut s, build(), &[]);
+    assert!(
+        !s.inspect(&InspectScreen::default()).nodes.iter().any(|n| n.path.as_str() == "0/0/1"),
+        "clicking transparent outside space must dismiss open popup",
+    );
+
+    // Re-open, then press Escape -> closes popup cleanly.
+    let _ = s.sandbox_input(
+        SandboxInput { action: SandboxAction::ClickPath { path: child(0).format_str() } },
+        &[],
+        mine(),
+        Time::ZERO,
+    );
+    let _ = laid(&mut s, build(), &[]);
+    assert!(s.inspect(&InspectScreen::default()).nodes.iter().any(|n| n.path.as_str() == "0/0/1"));
+
+    let _ = s.sandbox_input(
+        SandboxInput {
+            action: SandboxAction::Key { code: Str::from_static("Escape"), key: Str::from_static("Escape") },
+        },
+        &[],
+        mine(),
+        Time::ZERO,
+    );
+    let _ = laid(&mut s, build(), &[]);
+    assert!(
+        !s.inspect(&InspectScreen::default()).nodes.iter().any(|n| n.path.as_str() == "0/0/1"),
+        "pressing Escape must dismiss open popup",
+    );
+}
+
+#[test]
+fn described_element_propagates_style_corner_radius() {
+    use aethereal_render::inspect::EntryDescribed;
+
+    let mut s = screen();
+    let style = Style { radius: 9.0, ..sized(80.0, 28.0) };
+    let tree = column(vec![Node::new(Segment::Place(0), Button::new(Ev::Click(1)), style, vec![])]);
+    let _ = laid(&mut s, tree, &[]);
+
+    let hit = dispatch::collect_hit_targets(&s)
+        .into_iter()
+        .find(|target| target.path_str.as_str() == "0/0")
+        .expect("button hit target");
+    match s.describe_entry(hit.entry) {
+        EntryDescribed::Element(described) => {
+            assert!((described.radius - 9.0).abs() < 0.01, "expected radius 9.0, got {}", described.radius);
+        }
+        other => panic!("expected EntryDescribed::Element, got {other:?}"),
+    }
+}

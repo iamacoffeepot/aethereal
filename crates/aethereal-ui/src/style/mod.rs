@@ -11,7 +11,7 @@ mod convert;
 #[cfg(test)]
 mod tests;
 
-pub use colour::{rgb, rgba};
+pub use colour::{composite_over, contrast_ratio, perceptual_distance, relative_luminance, rgb, rgba};
 pub use convert::{Parent, flow};
 
 use crate::widgets::Flow;

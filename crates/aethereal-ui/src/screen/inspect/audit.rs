@@ -4,14 +4,17 @@ use super::dispatch::{HitTarget, collect_hit_targets};
 use super::{
     InspectScreen, InspectedNode, LayoutFinding, LayoutFindingKind, LayoutSeverity, NodeVisibility, ScreenInspected,
 };
-use crate::screen::{Last, Screen, collect_descendant_text};
+use crate::screen::popups::{self, Stands, Surface, Touch};
+use crate::screen::{Last, Screen, collect_descendant_text, flat_of};
+use crate::style::{composite_over, contrast_ratio, perceptual_distance};
 use crate::table::Focus;
-use crate::tree::{KeyPath, Node};
+use crate::tree::{Flat, KeyPath, Node, Shape};
 use crate::widget::{Laid, Span};
 use aethereal_data::{Str, text};
 use aethereal_math::Rect2;
 use aethereal_render::draw_list::Pointer;
-use std::collections::HashSet;
+use aethereal_render::text::Colour;
+use std::collections::{HashMap, HashSet};
 
 const VIEWPORT_OVERFLOW_TOLERANCE_PIXELS: f32 = 1.0;
 const CLIP_OVERFLOW_TOLERANCE_PIXELS: f32 = 2.0;
@@ -23,6 +26,15 @@ const EDGE_PROXIMITY_PIXELS: f32 = 1.0;
 const OVERLAP_RATIO_THRESHOLD: f32 = 0.25;
 const MIN_OVERLAP_EXTENT_PIXELS: f32 = 4.0;
 const MAX_NODE_TEXT_CHARS: usize = 96;
+const OPAQUE_SURFACE_ALPHA_MIN: f32 = 0.5;
+const LOW_CONTRAST_ERROR_RATIO: f32 = 2.2;
+const LOW_CONTRAST_WARNING_RATIO: f32 = 3.0;
+const POPUP_FILL_ERROR_DELTA: f32 = 0.03;
+const POPUP_FILL_WARNING_DELTA: f32 = 0.025;
+const POPUP_BORDER_WIDTH_MIN_PIXELS: f32 = 0.5;
+const POPUP_BORDER_ALPHA_MIN: f32 = 0.15;
+const POPUP_BORDER_DELTA_MIN: f32 = 0.06;
+const POPUP_SURFACE_CHILD_COVERAGE: f32 = 0.8;
 
 /// Builds a [`ScreenInspected`] snapshot and deterministic UX/layout findings from `screen`.
 pub fn inspect_screen(screen: &Screen, request: &InspectScreen) -> ScreenInspected {
@@ -102,6 +114,15 @@ pub fn inspect_screen(screen: &Screen, request: &InspectScreen) -> ScreenInspect
                 is_scroll,
             });
         }
+    }
+
+    let mut fresh = Shape::default();
+    if let Some(flat) = flat_of(tree, &screen.unkept.shape, &mut fresh) {
+        let surfaces = popups::surfaces(&flat, &screen.table);
+        let top_roots = popups::tops(&flat, &surfaces);
+        let effective_bg = resolve_effective_backgrounds(&flat, &top_roots);
+        audit_text_contrast(screen, &flat, &surfaces, &effective_bg, focus_filter, &mut findings);
+        audit_popup_surfaces(screen, &flat, &surfaces, &top_roots, &effective_bg, focus_filter, &mut findings);
     }
 
     let targets = collect_hit_targets(screen);
@@ -405,4 +426,208 @@ fn rect_area(rect: Rect2) -> f32 {
 
 fn is_empty(rect: Rect2) -> bool {
     rect_width(rect) <= 0.0 || rect_height(rect) <= 0.0
+}
+
+fn resolve_effective_backgrounds(flat: &[Flat<'_>], top_roots: &[usize]) -> HashMap<KeyPath, Colour> {
+    let top_set: HashSet<usize> = top_roots.iter().copied().collect();
+    let mut backgrounds = vec![Colour::CLEAR; flat.len()];
+    let mut by_path = HashMap::with_capacity(flat.len());
+
+    for (index, item) in flat.iter().enumerate() {
+        let own = item.node.style().background;
+        let resolved = if index == 0 || top_set.contains(&index) {
+            own
+        } else {
+            composite_over(own, backgrounds[index])
+        };
+        backgrounds[index] = resolved;
+        by_path.insert(item.path.clone(), resolved);
+        for &child in item.children {
+            if !top_set.contains(&child) {
+                backgrounds[child] = resolved;
+            }
+        }
+    }
+
+    by_path
+}
+
+fn audit_text_contrast(
+    screen: &Screen,
+    flat: &[Flat<'_>],
+    surfaces: &[Surface],
+    effective_bg: &HashMap<KeyPath, Colour>,
+    focus_filter: Option<&str>,
+    findings: &mut Vec<LayoutFinding>,
+) {
+    for (item, surface) in flat.iter().zip(surfaces) {
+        if surface.stands == Stands::Hidden {
+            continue;
+        }
+        let raw_text = item.node.widget().read();
+        if raw_text.trim().is_empty() {
+            continue;
+        }
+        let Some(laid) = screen.laid(item.path) else {
+            continue;
+        };
+        let visible = laid.rect.intersection(laid.clip);
+        if is_empty(visible) {
+            continue;
+        }
+        let path_str = item.path.format_str();
+        if !matches_focus(path_str.as_str(), focus_filter) {
+            continue;
+        }
+        let bg = effective_bg.get(item.path).copied().unwrap_or(Colour::CLEAR);
+        if bg.alpha < OPAQUE_SURFACE_ALPHA_MIN {
+            continue;
+        }
+        let fg_style = item.node.style().colour;
+        if fg_style.alpha < OPAQUE_SURFACE_ALPHA_MIN {
+            continue;
+        }
+        let fg = composite_over(fg_style, bg);
+        let ratio = contrast_ratio(fg, bg);
+        if ratio < LOW_CONTRAST_ERROR_RATIO {
+            findings.push(LayoutFinding {
+                kind: LayoutFindingKind::LowContrastText,
+                severity: LayoutSeverity::Error,
+                path: path_str,
+                other_path: None,
+                rect: visible,
+                detail: text!("text contrast ratio {:.2}:1 is below {:.1}:1 minimum", ratio, LOW_CONTRAST_ERROR_RATIO),
+            });
+        } else if ratio < LOW_CONTRAST_WARNING_RATIO {
+            findings.push(LayoutFinding {
+                kind: LayoutFindingKind::LowContrastText,
+                severity: LayoutSeverity::Warning,
+                path: path_str,
+                other_path: None,
+                rect: visible,
+                detail: text!(
+                    "text contrast ratio {:.2}:1 is below {:.1}:1 UI target",
+                    ratio,
+                    LOW_CONTRAST_WARNING_RATIO
+                ),
+            });
+        }
+    }
+}
+
+fn audit_popup_surfaces(
+    screen: &Screen,
+    flat: &[Flat<'_>],
+    surfaces: &[Surface],
+    top_roots: &[usize],
+    effective_bg: &HashMap<KeyPath, Colour>,
+    focus_filter: Option<&str>,
+    findings: &mut Vec<LayoutFinding>,
+) {
+    let mut base_surfaces: Vec<(Rect2, Colour)> = Vec::new();
+    for (item, surface) in flat.iter().zip(surfaces) {
+        if surface.stands != Stands::Base {
+            continue;
+        }
+        let Some(laid) = screen.laid(item.path) else {
+            continue;
+        };
+        let visible = laid.rect.intersection(laid.clip);
+        if is_empty(visible) {
+            continue;
+        }
+        if item.node.style().background.alpha >= OPAQUE_SURFACE_ALPHA_MIN {
+            let resolved = effective_bg.get(item.path).copied().unwrap_or_else(|| item.node.style().background);
+            base_surfaces.push((visible, resolved));
+        }
+    }
+
+    for &root_idx in top_roots {
+        if surfaces[root_idx].touch != Touch::Live {
+            continue;
+        }
+        let item = &flat[root_idx];
+        let path_str = item.path.format_str();
+        if !matches_focus(path_str.as_str(), focus_filter) {
+            continue;
+        }
+        let Some(laid) = screen.laid(item.path) else {
+            continue;
+        };
+        let popup_rect = laid.rect.intersection(laid.clip);
+        let popup_area = rect_area(popup_rect);
+        if popup_area <= 0.0 {
+            continue;
+        }
+        let Some(beneath) = surface_beneath(&base_surfaces, popup_rect, popup_area) else {
+            continue;
+        };
+        let surface_idx = resolve_popup_surface_index(screen, flat, root_idx, popup_area);
+        let style = flat[surface_idx].node.style();
+        let resolved_fill = composite_over(style.background, beneath);
+        let fill_delta = perceptual_distance(resolved_fill, beneath);
+        let border_colour = composite_over(style.border.colour, beneath);
+        let border_visible = style.border.width >= POPUP_BORDER_WIDTH_MIN_PIXELS
+            && style.border.colour.alpha >= POPUP_BORDER_ALPHA_MIN
+            && perceptual_distance(border_colour, beneath) >= POPUP_BORDER_DELTA_MIN;
+
+        if fill_delta < POPUP_FILL_ERROR_DELTA && !border_visible {
+            findings.push(LayoutFinding {
+                kind: LayoutFindingKind::PopupSurfaceBlend,
+                severity: LayoutSeverity::Error,
+                path: path_str,
+                other_path: None,
+                rect: popup_rect,
+                detail: text!(
+                    "popup surface blends into background beneath it (sRGB delta {:.3}, no visible border)",
+                    fill_delta,
+                ),
+            });
+        } else if fill_delta < POPUP_FILL_WARNING_DELTA && border_visible {
+            findings.push(LayoutFinding {
+                kind: LayoutFindingKind::PopupSurfaceBlend,
+                severity: LayoutSeverity::Warning,
+                path: path_str,
+                other_path: None,
+                rect: popup_rect,
+                detail: text!(
+                    "popup fill matches background beneath it (sRGB delta {:.3}, separated only by border)",
+                    fill_delta,
+                ),
+            });
+        }
+    }
+}
+
+fn surface_beneath(base_surfaces: &[(Rect2, Colour)], popup_rect: Rect2, popup_area: f32) -> Option<Colour> {
+    let center_x = (popup_rect.min.x + popup_rect.max.x) * 0.5;
+    let center_y = (popup_rect.min.y + popup_rect.max.y) * 0.5;
+    for &(base_rect, colour) in base_surfaces.iter().rev() {
+        let overlap = rect_area(base_rect.intersection(popup_rect));
+        let covers_center = center_x >= base_rect.min.x
+            && center_x <= base_rect.max.x
+            && center_y >= base_rect.min.y
+            && center_y <= base_rect.max.y;
+        if covers_center || (overlap / popup_area) >= OVERLAP_RATIO_THRESHOLD {
+            return Some(colour);
+        }
+    }
+    None
+}
+
+fn resolve_popup_surface_index(screen: &Screen, flat: &[Flat<'_>], root_idx: usize, popup_area: f32) -> usize {
+    let root_style = flat[root_idx].node.style();
+    if root_style.background.alpha > 0.01 || root_style.border.width > 0.0 {
+        return root_idx;
+    }
+    if flat[root_idx].children.len() == 1 {
+        let child_idx = flat[root_idx].children[0];
+        if let Some(child_laid) = screen.laid(flat[child_idx].path) {
+            let child_area = rect_area(child_laid.rect.intersection(child_laid.clip));
+            if child_area >= popup_area * POPUP_SURFACE_CHILD_COVERAGE {
+                return child_idx;
+            }
+        }
+    }
+    root_idx
 }
