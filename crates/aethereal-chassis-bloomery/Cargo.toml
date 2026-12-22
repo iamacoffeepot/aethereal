@@ -38,6 +38,7 @@ aethereal-actor = { path = "../aethereal-actor", features = ["guest"] }
 aethereal-bloomery-acp = { path = "../aethereal-bloomery-acp" }
 # The Sabi build's driver, which follows the journal and runs each step through the WASI root (ADR-0071).
 aethereal-bloomery-build = { path = "../aethereal-bloomery-build" }
+aethereal-bloomery-bundle = { path = "../aethereal-bloomery-bundle", features = ["inspect", "fs"] }
 aethereal-bloomery-effects = { path = "../aethereal-bloomery-effects", features = ["https", "tools", "library"] }
 aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal" }
 aethereal-bloomery-llm = { path = "../aethereal-bloomery-llm" }
