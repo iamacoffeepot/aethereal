@@ -1,6 +1,7 @@
 use super::{Ink, Oklch, Opacity, Palette, Surface, Theme, linear};
 use aethereal_render::text::Colour;
 use aethereal_ui::widgets::SELECTION_STRENGTH;
+use aethereal_ui::{contrast_ratio, perceptual_distance, relative_luminance};
 
 /// A role's OKLCH comes out as the owner's palette sheet shows it, so a slipped coefficient, a hue in radians, or a
 /// channel left unclamped or unencoded is caught.
@@ -179,4 +180,51 @@ fn surface_opacity_presets_scale_alphas_and_preserve_theme_across_switches() {
     let reopacitied = rethemed.with_opacity(Opacity::Clear);
     assert_eq!(reopacitied.theme(), Theme::Stone);
     assert_eq!(reopacitied.opacity(), Opacity::Clear);
+}
+
+#[test]
+fn popover_surface_is_always_opaque_and_separates_from_every_base_surface() {
+    // Catches popovers/context menus/modals blending into the base chrome beneath them or turning semi-transparent
+    // under Translucent/Clear presets across any theme.
+    for theme in Theme::ALL {
+        for opacity in Opacity::ALL {
+            let palette = Palette::of(theme, opacity);
+            let popover = palette.surface(Surface::Popover);
+            assert_eq!(popover.alpha, 1.0, "{theme:?}/{opacity:?}: Surface::Popover must always be opaque");
+
+            for base in
+                [Surface::Deepest, Surface::Hover, Surface::Inset, Surface::Band, Surface::Sheet, Surface::Raised]
+            {
+                let base_colour = palette.surface(base);
+                let fill_delta = perceptual_distance(popover, base_colour);
+                let border_delta = perceptual_distance(palette.ink(Ink::Faint), base_colour);
+                assert!(
+                    fill_delta >= 0.025 || border_delta >= 0.12,
+                    "{theme:?}/{opacity:?}: Popover must separate from {base:?} (fill_delta={fill_delta:.3}, border_delta={border_delta:.3})",
+                );
+            }
+
+            let text_contrast = contrast_ratio(palette.ink(Ink::Text), popover);
+            assert!(
+                text_contrast >= 4.5,
+                "{theme:?}/{opacity:?}: Ink::Text on Surface::Popover contrast {text_contrast:.2} < 4.5",
+            );
+            let dim_contrast = contrast_ratio(palette.ink(Ink::Dim), popover);
+            assert!(
+                dim_contrast >= 4.0,
+                "{theme:?}/{opacity:?}: Ink::Dim on Surface::Popover contrast {dim_contrast:.2} < 4.0",
+            );
+            for accent in [Ink::Lichen, Ink::Mark, Ink::Warn, Ink::Error] {
+                let accent_contrast = contrast_ratio(palette.ink(accent), popover);
+                assert!(
+                    accent_contrast >= 3.0,
+                    "{theme:?}/{opacity:?}: {accent:?} on Surface::Popover contrast {accent_contrast:.2} < 3.0",
+                );
+            }
+            assert!(
+                relative_luminance(popover) != relative_luminance(palette.surface(Surface::Sheet)),
+                "{theme:?}/{opacity:?}: Popover must differ in luminance from Sheet",
+            );
+        }
+    }
 }

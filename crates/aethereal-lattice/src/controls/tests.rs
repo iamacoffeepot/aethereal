@@ -1,0 +1,518 @@
+//! Universal UI/UX behavioral and `Screen::inspect` contract tests for `aethereal-lattice` controls across all themes.
+//!
+//! Runs a real `#[actor(with(aethereal_ui::screen))]` actor on `wgpu::Device::noop` via
+//! `aethereal_substrate::harness::Harness` and verifies that `Dropdown`, `ActionMenu`, `ContextMenu`, `ModalDialog`,
+//! and `Ghost`/`Disabled` tones enforce consistent open/close/dismiss/blocking/contrast/elevation behavior on every
+//! [`Theme`].
+
+use super::{
+    ActionMenu, ActionMenuProps, Chosen, ChromeButton, ContextMenu, ContextMenuProps, Dropdown, DropdownProps,
+    MenuChosen, MenuItemSpec, MenuItems, ModalAction, ModalDialog, ModalDialogProps, Options, Tone,
+};
+use crate::palette::{Ink, Opacity, Palette, Surface, Theme};
+use crate::styles::{gap, pad, surfaced};
+use aethereal_actor::{ActorRef, Answered, Beginning, Fault, Prepare, Render, Services, Tick, actor};
+use aethereal_data::{Bound, Plain, Str, text};
+use aethereal_math::Vec2;
+use aethereal_render::frame::Frame;
+use aethereal_render::pass::Interface;
+use aethereal_render::shape::ColourFormat;
+use aethereal_render::stats::FrameBudget;
+use aethereal_render::surface::{Front, WindowFormat};
+use aethereal_render::{Gpu, Renderer, RendererConfig};
+use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
+use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Inline, InlineBlocking, Unbuilt};
+use aethereal_ui::prelude::*;
+use aethereal_ui::{
+    InspectScreen, LayoutFindingKind, LayoutSeverity, SandboxAction, SandboxInput, ScreenInspected, Target, Viewport,
+};
+use aethereal_window::{
+    Button as MouseButton, InitialWindows, Mode, Opening, Over, Pointed, PointerEvent, Surface as WinSurface,
+    WindowFeed, WindowId, Windows,
+};
+use core::any::Any;
+use core::time::Duration;
+use std::sync::Arc;
+
+const WIDTH: u32 = 800;
+const HEIGHT: u32 = 600;
+
+desk!(
+    struct Bench(Kept);
+);
+
+#[derive(Default)]
+struct Kept {
+    windows: Vec<WindowFeed>,
+    ends: Vec<Box<dyn Any>>,
+}
+
+impl Bootstrap<Bench> for Windows {
+    const SECTION: &'static str = "windows";
+    type Settings = ();
+    type Needs = ();
+    type Provides = (InitialWindows,);
+
+    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, Bench, Self>) -> Result<(InitialWindows,), Unbuilt> {
+        let mut opening = Opening::new(cx.source(), cx.controller());
+        let surface = WinSurface { width: WIDTH, height: HEIGHT, scale: 1.0 };
+        let window = opening.open(text!("lattice-contract"), surface, Mode::Windowed, true);
+        let (config, hosting) = opening.config();
+        cx.begin(&(), config)?;
+        let windows = InitialWindows::found(cx, window.window(), &[])?;
+        cx.host().windows.push(window);
+        cx.host().ends.push(Box::new(hosting));
+        Ok((windows,))
+    }
+}
+
+impl Bootstrap<Bench> for Renderer {
+    const SECTION: &'static str = "renderer";
+    type Settings = ();
+    type Needs = (InitialWindows,);
+    type Provides = ();
+
+    async fn bootstrap(
+        (): (),
+        (windows,): (InitialWindows,),
+        cx: &mut Bootstrapping<'_, Bench, Self>,
+    ) -> Result<(), Unbuilt> {
+        let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let gpu = cx.hand(Gpu::new(device, queue));
+        let (front, fronting) = Front::new(FrameBudget::UNTOLD);
+        let front = cx.hand(front);
+        let (presenting, presents) = cx.controller();
+        let (mapping, mapping_requests) = cx.controller();
+        let (mapped, mapped_feed) = cx.source();
+        let (surfaced, surfaced_feed) = cx.source();
+        let drawn = vec![WindowFormat { window: windows.first().id(), format: ColourFormat::Bgra8 }];
+        let renderer =
+            RendererConfig { gpu, front, presenting, windows: drawn, mapping, mapped, surfaced, roots: Vec::new() };
+        cx.begin(&(), renderer)?;
+        let ends: [Box<dyn Any>; 5] = [
+            Box::new(fronting),
+            Box::new(presents),
+            Box::new(mapping_requests),
+            Box::new(mapped_feed),
+            Box::new(surfaced_feed),
+        ];
+        cx.host().ends.extend(ends);
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Plain)]
+#[kind(name = "lattice.test.set_theme")]
+struct SetTheme(Theme);
+
+#[derive(Debug, Clone, Plain)]
+#[kind(name = "lattice.test.contract_config")]
+struct ContractConfig {
+    window: WindowId,
+}
+
+#[derive(Debug, Bound)]
+#[kind(name = "lattice.test.contract_screen")]
+struct ContractScreen {
+    palette: Palette,
+    chosen_dropdown: u32,
+    chosen_action: u32,
+    chosen_context: u32,
+    modal_action: u32,
+    behind_clicks: u32,
+    dropdown: Dropdown,
+    action_menu: ActionMenu,
+    context_menu: ContextMenu,
+    modal_dialog: ModalDialog,
+    ui: Screen,
+}
+
+aethereal_ui::style! {
+    sheet_root(p: &Palette): surfaced(p, Surface::Sheet, Ink::Divider) {
+        width: Length::Share(1.0),
+        height: Length::Share(1.0),
+        padding: pad(24.0, 24.0, 24.0, 24.0),
+        gap: gap(0.0, 14.0),
+        align_items: Alignment::Start,
+    }
+    controls_row {
+        gap: gap(12.0, 0.0),
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+}
+
+aethereal_ui::view! { ContractScreen, ui,
+    Column { style: sheet_root(&self.palette),
+        Row { style: controls_row,
+            ChromeButton {
+                palette: self.palette,
+                tone: Tone::Neutral,
+                click => self.on_behind_click(),
+                "Behind Target"
+            }
+            ChromeButton {
+                palette: self.palette,
+                tone: Tone::Ghost,
+                click => self.on_behind_click(),
+                "Quiet Ghost"
+            }
+            self.dropdown: Dropdown {
+                palette: self.palette,
+                options: self.dropdown_options(),
+                chosen: self.chosen_dropdown,
+                out => self.on_dropdown(),
+            }
+            self.action_menu: ActionMenu {
+                palette: self.palette,
+                label: "Actions",
+                tone: Tone::Ghost,
+                side: Side::Below,
+                entries: self.menu_items(),
+                out => self.on_action_menu(),
+            }
+            self.context_menu: ContextMenu {
+                palette: self.palette,
+                label: "Right Click Target",
+                tone: Tone::Raised,
+                entries: self.menu_items(),
+                out => self.on_context_menu(),
+            }
+            self.modal_dialog: ModalDialog {
+                palette: self.palette,
+                trigger_label: "Open Modal",
+                trigger_tone: Tone::Danger,
+                title: "Confirm Action",
+                body: "This modal blocks background clicks and closes on Escape.",
+                confirm_label: "Confirm",
+                confirm_tone: Tone::Danger,
+                out => self.on_modal(),
+            }
+        }
+    }
+}
+
+impl Controls for ContractScreen {}
+
+#[aethereal_ui::events]
+impl ContractScreen {
+    const fn on_dropdown(&mut self, chosen: Chosen) {
+        self.chosen_dropdown = chosen.0;
+    }
+
+    const fn on_action_menu(&mut self, chosen: MenuChosen) {
+        self.chosen_action = chosen.0;
+    }
+
+    const fn on_context_menu(&mut self, chosen: MenuChosen) {
+        self.chosen_context = chosen.0;
+    }
+
+    const fn on_modal(&mut self, action: ModalAction) {
+        self.modal_action = match action {
+            ModalAction::Confirmed => 1,
+            ModalAction::Cancelled => 2,
+        };
+    }
+
+    const fn on_behind_click(&mut self) {
+        self.behind_clicks += 1;
+    }
+}
+
+impl ContractScreen {
+    #[allow(clippy::unused_self, reason = "called via self.method() in view! markup")]
+    fn dropdown_options(&self) -> Options {
+        ["Alpha", "Beta", "Gamma"].into_iter().collect()
+    }
+
+    #[allow(clippy::unused_self, reason = "called via self.method() in view! markup")]
+    fn menu_items(&self) -> MenuItems {
+        [
+            MenuItemSpec::action(10, "Rename"),
+            MenuItemSpec::action(11, "Unavailable").enabled(false),
+            MenuItemSpec::danger(12, "Delete"),
+        ]
+        .into_iter()
+        .collect()
+    }
+}
+
+#[actor(with(aethereal_ui::screen))]
+impl ContractScreen {
+    fn begin(config: ContractConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        let target = Target::of::<Interface>(Frame::Main(config.window));
+        let viewport = Viewport::window(WIDTH, HEIGHT, 1.0);
+        let ui = Screen::begin(target, viewport, turn)?;
+        Ok(Self {
+            palette: Palette::of(Theme::Lichen, Opacity::Solid),
+            chosen_dropdown: 0,
+            chosen_action: 0,
+            chosen_context: 0,
+            modal_action: 0,
+            behind_clicks: 0,
+            dropdown: Dropdown,
+            action_menu: ActionMenu,
+            context_menu: ContextMenu,
+            modal_dialog: ModalDialog,
+            ui,
+        })
+    }
+
+    #[tell]
+    fn set_theme(&mut self, msg: SetTheme) -> Result<(), Fault> {
+        self.palette = Palette::of(msg.0, Opacity::Solid);
+        Ok(())
+    }
+}
+
+impl Bootstrap<Bench> for ContractScreen {
+    const SECTION: &'static str = "contract";
+    type Settings = ();
+    type Needs = (InitialWindows,);
+    type Provides = ();
+
+    async fn bootstrap(
+        (): (),
+        (windows,): (InitialWindows,),
+        cx: &mut Bootstrapping<'_, Bench, Self>,
+    ) -> Result<(), Unbuilt> {
+        cx.begin(&(), ContractConfig { window: windows.first().id() })?;
+        Ok(())
+    }
+}
+
+fn boot_contract() -> Result<(Harness<Bench>, ActorRef<ContractScreen>, WindowId), Unheard> {
+    let settings = EngineSettings { blob_bytes: 1 << 24, ..Default::default() };
+    let program = Bench::program()
+        .with_cycle::<(Tick, Prepare, Render)>()
+        .with_engine(settings)
+        .root::<Windows>()
+        .root::<Renderer>()
+        .root::<ContractScreen>();
+    let built = program.build().map_err(|error| Unheard::Program(error.to_string()))?;
+    let mut harness = Harness::over(built)?;
+    Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(Services::none()))));
+    Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
+    let window = harness.host().kept().windows[0].window();
+    let actor = harness.root::<ContractScreen>();
+    run_frames(&mut harness, 4);
+    Ok((harness, actor, window))
+}
+
+fn run_frames(harness: &mut Harness<Bench>, frames: usize) {
+    harness.settle();
+    for _ in 0..frames {
+        harness.advance(Duration::from_millis(16));
+        harness.settle();
+    }
+}
+
+fn inspect(harness: &mut Harness<Bench>, actor: ActorRef<ContractScreen>) -> Result<ScreenInspected, Unheard> {
+    let asked = harness.ask(actor, &InspectScreen::default())?;
+    let Answered::Yes(report) = harness.answer(asked)? else {
+        return Err(Unheard::Program(String::from("InspectScreen unanswered")));
+    };
+    Ok(report)
+}
+
+fn send_action(
+    harness: &mut Harness<Bench>,
+    actor: ActorRef<ContractScreen>,
+    action: SandboxAction,
+) -> Result<(), Unheard> {
+    let asked = harness.ask(actor, &SandboxInput { action })?;
+    let _ = harness.answer(asked)?;
+    run_frames(harness, 3);
+    Ok(())
+}
+
+fn assert_no_audit_errors(report: &ScreenInspected, context: &str) {
+    let errors: Vec<_> = report.findings.iter().filter(|f| f.severity == LayoutSeverity::Error).collect();
+    assert!(errors.is_empty(), "{context}: expected zero Screen::inspect errors, got: {errors:?}");
+    let blends: Vec<_> = report.findings.iter().filter(|f| f.kind == LayoutFindingKind::PopupSurfaceBlend).collect();
+    assert!(blends.is_empty(), "{context}: expected zero PopupSurfaceBlend findings, got: {blends:?}");
+}
+
+fn find_path_by_text(report: &ScreenInspected, needle: &str) -> Str {
+    report
+        .nodes
+        .iter()
+        .filter(|node| node.text.as_str().contains(needle) && node.interactive)
+        .max_by_key(|node| (node.text.as_str() == needle, node.path.len()))
+        .unwrap_or_else(|| panic!("expected interactive node containing `{needle}` in {:?}", report.nodes))
+        .path
+        .clone()
+}
+
+fn find_node_center(report: &ScreenInspected, needle: &str) -> Vec2 {
+    let node = report
+        .nodes
+        .iter()
+        .filter(|node| node.text.as_str().contains(needle))
+        .max_by_key(|node| (node.text.as_str() == needle, node.path.len()))
+        .unwrap_or_else(|| panic!("expected node containing `{needle}` in {:?}", report.nodes));
+    Vec2::new((node.rect.min.x + node.rect.max.x) * 0.5, (node.rect.min.y + node.rect.max.y) * 0.5)
+}
+
+fn verify_dropdown_contract(
+    harness: &mut Harness<Bench>,
+    actor: ActorRef<ContractScreen>,
+    theme: Theme,
+) -> Result<(), Unheard> {
+    let base = inspect(harness, actor)?;
+    let drop_trigger = find_path_by_text(&base, "Alpha");
+    send_action(harness, actor, SandboxAction::ClickPath { path: drop_trigger.clone() })?;
+    let drop_open = inspect(harness, actor)?;
+    assert_no_audit_errors(&drop_open, &format!("{theme:?} dropdown open"));
+    assert!(drop_open.nodes.iter().any(|n| n.text.as_str() == "Beta"), "{theme:?}: dropdown must open");
+
+    send_action(harness, actor, SandboxAction::ClickAt { at: Vec2::new(760.0, 560.0) })?;
+    assert!(!inspect(harness, actor)?.nodes.iter().any(|n| n.text.as_str() == "Beta"));
+
+    send_action(harness, actor, SandboxAction::ClickPath { path: drop_trigger.clone() })?;
+    send_action(
+        harness,
+        actor,
+        SandboxAction::Key { code: Str::from_static("Escape"), key: Str::from_static("Escape") },
+    )?;
+    assert!(!inspect(harness, actor)?.nodes.iter().any(|n| n.text.as_str() == "Beta"));
+
+    send_action(harness, actor, SandboxAction::ClickPath { path: drop_trigger })?;
+    let reopen = inspect(harness, actor)?;
+    let beta = find_path_by_text(&reopen, "Beta");
+    send_action(harness, actor, SandboxAction::ClickPath { path: beta })?;
+    assert_eq!(harness.state(actor)?.chosen_dropdown, 1);
+    let after_beta = inspect(harness, actor)?;
+    assert!(!after_beta.nodes.iter().any(|n| n.text.as_str() == "Gamma"));
+
+    // Reset choice to 0 for next theme.
+    let beta_trigger = find_path_by_text(&after_beta, "Beta");
+    send_action(harness, actor, SandboxAction::ClickPath { path: beta_trigger })?;
+    let reset = inspect(harness, actor)?;
+    let alpha = find_path_by_text(&reset, "Alpha");
+    send_action(harness, actor, SandboxAction::ClickPath { path: alpha })
+}
+
+fn verify_menus_and_modal_contract(
+    harness: &mut Harness<Bench>,
+    actor: ActorRef<ContractScreen>,
+    window: WindowId,
+    theme: Theme,
+) -> Result<(), Unheard> {
+    let base = inspect(harness, actor)?;
+    let action_trigger = find_path_by_text(&base, "Actions");
+    send_action(harness, actor, SandboxAction::ClickPath { path: action_trigger })?;
+    let menu_open = inspect(harness, actor)?;
+    assert_no_audit_errors(&menu_open, &format!("{theme:?} action menu open"));
+    assert!(menu_open.nodes.iter().any(|n| n.text.as_str() == "Unavailable"));
+
+    let disabled_pt = find_node_center(&menu_open, "Unavailable");
+    send_action(harness, actor, SandboxAction::ClickAt { at: disabled_pt })?;
+    let after_disabled = inspect(harness, actor)?;
+    assert!(
+        after_disabled.nodes.iter().any(|n| n.text.as_str() == "Rename"),
+        "{theme:?}: clicking disabled menu row must keep menu open",
+    );
+
+    let rename = find_path_by_text(&after_disabled, "Rename");
+    send_action(harness, actor, SandboxAction::ClickPath { path: rename })?;
+    assert_eq!(harness.state(actor)?.chosen_action, 10);
+    assert!(!inspect(harness, actor)?.nodes.iter().any(|n| n.text.as_str() == "Delete"));
+
+    // Right-click ContextMenu opens at cursor with zero audit errors and closes on Escape.
+    let current = inspect(harness, actor)?;
+    let ctx_path = current
+        .nodes
+        .iter()
+        .find(|n| n.text.as_str().contains("Right Click Target"))
+        .expect("context menu target")
+        .path
+        .clone();
+    let ctx_pt = find_node_center(&current, "Right Click Target");
+    let parsed_path = parse_key_path(&ctx_path);
+    let entry = harness.state(actor)?.ui.hit_entry(&parsed_path).expect("context menu hit entry");
+    harness.tell(
+        actor,
+        &Pointed {
+            window,
+            entry,
+            event: PointerEvent::PointerDown { x: ctx_pt.x, y: ctx_pt.y, button: MouseButton::Secondary },
+        },
+    )?;
+    harness.tell(
+        actor,
+        &Pointed {
+            window,
+            entry,
+            event: PointerEvent::PointerUp {
+                x: ctx_pt.x,
+                y: ctx_pt.y,
+                button: MouseButton::Secondary,
+                over: Over::Nothing,
+            },
+        },
+    )?;
+    run_frames(harness, 3);
+    let ctx_open = inspect(harness, actor)?;
+    assert_no_audit_errors(&ctx_open, &format!("{theme:?} context menu open"));
+    assert!(ctx_open.nodes.iter().any(|n| n.text.as_str() == "Delete"));
+    send_action(
+        harness,
+        actor,
+        SandboxAction::Key { code: Str::from_static("Escape"), key: Str::from_static("Escape") },
+    )?;
+    assert!(!inspect(harness, actor)?.nodes.iter().any(|n| n.text.as_str() == "Delete"));
+
+    // ModalDialog blocks behind clicks, passes audit across all themes, confirms & closes.
+    let before_behind = harness.state(actor)?.behind_clicks;
+    let modal_trigger = find_path_by_text(&inspect(harness, actor)?, "Open Modal");
+    send_action(harness, actor, SandboxAction::ClickPath { path: modal_trigger })?;
+    let modal_open = inspect(harness, actor)?;
+    assert_no_audit_errors(&modal_open, &format!("{theme:?} modal open"));
+    assert!(modal_open.nodes.iter().any(|n| n.text.as_str() == "Confirm Action"));
+
+    let behind_pt = find_node_center(&base, "Behind Target");
+    send_action(harness, actor, SandboxAction::ClickAt { at: behind_pt })?;
+    assert_eq!(harness.state(actor)?.behind_clicks, before_behind, "{theme:?}: modal must block behind clicks");
+
+    let cur = inspect(harness, actor)?;
+    if !cur.nodes.iter().any(|n| n.text.as_str() == "Confirm Action") {
+        let modal_trigger = find_path_by_text(&cur, "Open Modal");
+        send_action(harness, actor, SandboxAction::ClickPath { path: modal_trigger })?;
+    }
+    let modal_ready = inspect(harness, actor)?;
+    let confirm_btn = find_path_by_text(&modal_ready, "Confirm");
+    send_action(harness, actor, SandboxAction::ClickPath { path: confirm_btn })?;
+    assert_eq!(harness.state(actor)?.modal_action, 1);
+    assert!(!inspect(harness, actor)?.nodes.iter().any(|n| n.text.as_str() == "Confirm Action"));
+    Ok(())
+}
+
+#[test]
+fn lattice_overlay_controls_obey_universal_behavior_and_audit_across_all_themes() -> Result<(), Unheard> {
+    let (mut harness, actor, window) = boot_contract()?;
+
+    for theme in Theme::ALL {
+        harness.tell(actor, &SetTheme(theme))?;
+        run_frames(&mut harness, 3);
+        let base = inspect(&mut harness, actor)?;
+        assert_no_audit_errors(&base, &format!("{theme:?} base"));
+        verify_dropdown_contract(&mut harness, actor, theme)?;
+        verify_menus_and_modal_contract(&mut harness, actor, window, theme)?;
+    }
+
+    Ok(())
+}
+
+fn parse_key_path(formatted: &str) -> KeyPath {
+    let segments: Vec<Segment> = formatted
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            let index = part.parse::<u32>().unwrap_or_else(|_| panic!("expected numeric segment in {formatted}"));
+            Segment::Place(index)
+        })
+        .collect();
+    KeyPath::of(&segments)
+}

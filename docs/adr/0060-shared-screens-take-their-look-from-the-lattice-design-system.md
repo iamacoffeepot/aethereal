@@ -47,3 +47,12 @@ Within the overlay the look was also repeated: every text and panel extended a s
 - **Keep the look in `aethereal-overlay` and depend on it:** every user would take the overlay's sessions, link, tools, and substrate for a palette.
 - **Put the look in `aethereal-ui`:** the mechanism would carry one program's taste, and a screen that wants another look would carry both.
 - **Copy the palette into each crate that needs it:** the copies drift, and a theme changed in one place is changed in one screen.
+
+## Amendment (2026-12-22): Universal Overlay Elevation & Behavioral Contracts
+
+To eliminate cross-screen drift in popovers, context menus, modal dialogs, and restrained secondary actions:
+
+- **`Surface::Popover`** joins the `Surface` elevation ladder strictly above `Surface::Raised` (and always at `100%` opacity regardless of the screen's `Opacity` preset), paired with `Ink::Faint` borders and `Shadow::POPUP` in `popover_surface` and `modal_surface` alongside shared corner-radius tokens (`RADIUS_CONTROL_PIXELS`, `RADIUS_PANEL_PIXELS`, `RADIUS_POPOVER_PIXELS`, `RADIUS_MODAL_PIXELS`, `RADIUS_PILL_PIXELS`).
+- **`Tone::Ghost`** and **`Tone::Disabled`** provide restrained borderless controls that fill cleanly on hover/press (`Ghost`) and keep persistent controls in stable layout positions without hover flash (`Disabled`).
+- **`ActionMenu`, `ContextMenu`, `ModalDialog`, `PopoverSurface`, and `ModalSurface`** join `Dropdown` in `aethereal-lattice::controls` so every screen and project inherits uniform open/close, outside-click dismissal, `Escape` dismissal, disabled-item layout stability, modal backdrop click blocking, and contrast/elevation separation.
+- **`aethereal-lattice` verifies these behavioral and visual invariants across every `Theme` via `Screen::inspect` (`PopupSurfaceBlend`, `LowContrastText`) and `SandboxInput`.**

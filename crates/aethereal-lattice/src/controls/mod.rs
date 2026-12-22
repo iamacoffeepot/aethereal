@@ -21,10 +21,15 @@ mod dropdown;
 mod grip;
 mod icon;
 mod lightbox;
+mod menu;
 mod meter;
+mod modal;
+mod popover;
 mod rows;
 mod tab;
 mod tag_editor;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests;
 mod tone;
 
 pub use chrome::{
@@ -36,7 +41,10 @@ pub use dropdown::{Choice, Chosen, Dropdown, DropdownProps, Options};
 pub use grip::{Grip, Gripping};
 pub use icon::{Shape, StatusIcon, pulse};
 pub use lightbox::{Lightbox, LightboxProps};
+pub use menu::{ActionMenu, ActionMenuProps, ContextMenu, ContextMenuProps, MenuChosen, MenuItemSpec, MenuItems};
 pub use meter::{Budget, MeterBar};
+pub use modal::{ModalAction, ModalDialog, ModalDialogProps};
+pub use popover::{ModalSurface, PopoverSurface};
 pub use rows::{Disclosure, KeyValueRow, LabeledSlider, LabeledToggle, SectionHeader};
 pub use tab::TabButton;
 pub use tag_editor::{TagEditor, TagEditorOut, TagEditorProps, TagSuggestion, tag_key};

@@ -35,6 +35,10 @@ pub enum Tone {
     ChipAccent,
     /// Elevated sheet button (e.g. lightbox close): sheet surface, lichen border, primary text.
     Sheet,
+    /// Quiet borderless action (menu items, secondary toolbar actions): clear at rest, fills cleanly on hover/press.
+    Ghost,
+    /// Disabled action kept in stable layout position: clear at rest, faint ink, zero hover/press shift.
+    Disabled,
 }
 
 impl Tone {
@@ -80,11 +84,56 @@ impl Tone {
             Self::Raised | Self::Selected | Self::Active | Self::Mark => Surface::Raised,
             Self::Chip | Self::ChipAccent => Surface::Deepest,
             Self::Sheet => Surface::Sheet,
+            Self::Ghost | Self::Disabled => return Colour::CLEAR,
         };
         palette.surface(surface)
     }
 
-    /// 1px border for this tone under `palette`.
+    /// Optional hover fill override for borderless or disabled tones (`None` lets the widget's default hover tint run).
+    #[must_use]
+    pub const fn hover_background(self, palette: &Palette) -> Option<Colour> {
+        match self {
+            Self::Ghost => Some(palette.surface(Surface::Hover)),
+            Self::Disabled => Some(Colour::CLEAR),
+            Self::Neutral
+            | Self::Muted
+            | Self::Raised
+            | Self::Selected
+            | Self::Active
+            | Self::Accent
+            | Self::Mark
+            | Self::Warn
+            | Self::ErrorText
+            | Self::Danger
+            | Self::Chip
+            | Self::ChipAccent
+            | Self::Sheet => None,
+        }
+    }
+
+    /// Optional press fill override for borderless or disabled tones (`None` lets the widget's default press tint run).
+    #[must_use]
+    pub const fn press_background(self, palette: &Palette) -> Option<Colour> {
+        match self {
+            Self::Ghost => Some(palette.surface(Surface::Raised)),
+            Self::Disabled => Some(Colour::CLEAR),
+            Self::Neutral
+            | Self::Muted
+            | Self::Raised
+            | Self::Selected
+            | Self::Active
+            | Self::Accent
+            | Self::Mark
+            | Self::Warn
+            | Self::ErrorText
+            | Self::Danger
+            | Self::Chip
+            | Self::ChipAccent
+            | Self::Sheet => None,
+        }
+    }
+
+    /// 1px border for this tone under `palette` (zero-width transparent border for `Ghost` and `Disabled`).
     #[must_use]
     pub const fn border(self, palette: &Palette) -> Border {
         let ink = match self {
@@ -98,6 +147,7 @@ impl Tone {
             Self::Selected | Self::Active | Self::Accent | Self::Sheet => Ink::Lichen,
             Self::Mark => Ink::Mark,
             Self::Danger => Ink::Error,
+            Self::Ghost | Self::Disabled => return Border { width: 0.0, colour: Colour::CLEAR },
         };
         palette.border(ink)
     }
@@ -106,8 +156,8 @@ impl Tone {
     #[must_use]
     pub const fn label(self) -> Ink {
         match self {
-            Self::Neutral | Self::Raised | Self::Selected | Self::Sheet => Ink::Text,
-            Self::Muted | Self::Chip => Ink::Dim,
+            Self::Neutral | Self::Raised | Self::Selected | Self::Sheet | Self::Ghost => Ink::Text,
+            Self::Muted | Self::Chip | Self::Disabled => Ink::Dim,
             Self::Active | Self::Accent | Self::ChipAccent => Ink::Lichen,
             Self::Mark | Self::Warn => Ink::Mark,
             Self::ErrorText | Self::Danger => Ink::Error,
