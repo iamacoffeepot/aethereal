@@ -8,6 +8,7 @@ use syn::{DeriveInput, parse_macro_input};
 
 mod attribute;
 mod bootstrap;
+mod evolve;
 mod key;
 mod lifetimes;
 mod literal;
@@ -118,4 +119,15 @@ pub fn __text(input: TokenStream) -> TokenStream {
 #[proc_macro]
 pub fn __fixed(input: TokenStream) -> TokenStream {
     literal::fixed(input.into()).unwrap_or_else(syn::Error::into_compile_error).into()
+}
+
+/// Derives `Evolve<B>` for a struct or enum so values written under another layout of its kind project field-by-field
+/// by name through `NamedSchema` and `NamedFields` (ADR-0054, ADR-0063).
+#[proc_macro_derive(Evolve, attributes(evolve))]
+pub fn derive_evolve(input: TokenStream) -> TokenStream {
+    let input = parse_macro_input!(input as DeriveInput);
+    match evolve::expand(&input) {
+        Ok(tokens) => tokens.into(),
+        Err(error) => error.to_compile_error().into(),
+    }
 }
