@@ -125,6 +125,11 @@ impl<'draws, 'fonts> Draws<'draws, 'fonts> {
         self.pieces.push(Piece::Capsule(capsule));
     }
 
+    /// Draws an analytical soft drop shadow behind a rounded box.
+    pub fn shadow(&mut self, shadow: ShadowDraw) {
+        self.pieces.push(Piece::Shadow(shadow));
+    }
+
     /// The fonts the screen measures text by, as layout measured it: a widget that draws text lays it out as it
     /// measured it.
     pub const fn measuring(&mut self) -> &mut Measuring<'fonts> {
@@ -137,8 +142,19 @@ impl<'draws, 'fonts> Draws<'draws, 'fonts> {
 pub enum Piece {
     Quad(Quad),
     Capsule(Capsule),
+    Shadow(ShadowDraw),
     Mark(MarkDraw),
     Text(TextDraw),
+}
+
+/// An analytical soft rounded-box drop shadow, in its screen's physical pixels, cut to `clip`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShadowDraw {
+    pub rect: Rect2,
+    pub clip: Rect2,
+    pub colour: Colour,
+    pub radius: f32,
+    pub blur: f32,
 }
 
 /// An analytical anti-aliased rounded line segment from `start` to `end` with half-width `radius`, in its screen's

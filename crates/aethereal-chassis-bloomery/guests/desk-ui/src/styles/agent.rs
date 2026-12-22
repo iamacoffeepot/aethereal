@@ -132,8 +132,8 @@ pub fn agent_dropdown_panel(theme: WorkbenchTheme) -> Style {
         width: Length::Pixels(244.0),
         padding: pad(8.0, 8.0, 6.0, 6.0),
         gap: gap(0.0, 2.0),
-        background: palette.drawer_bg,
-        border: Border { width: 1.0, colour: palette.sidebar_rim },
+        background: palette.popup_bg,
+        border: Border { width: 1.0, colour: palette.popup_border },
         radius: 8.0,
         ..Style::default()
     }
@@ -653,8 +653,8 @@ pub fn agent_history_popover_panel(theme: WorkbenchTheme) -> Style {
         width: Length::Pixels(272.0),
         padding: pad(8.0, 8.0, 8.0, 8.0),
         gap: gap(0.0, 6.0),
-        background: palette.drawer_bg,
-        border: Border { width: 1.0, colour: palette.sidebar_rim },
+        background: palette.popup_bg,
+        border: Border { width: 1.0, colour: palette.popup_border },
         radius: 8.0,
         align_items: Alignment::Stretch,
         ..Style::default()

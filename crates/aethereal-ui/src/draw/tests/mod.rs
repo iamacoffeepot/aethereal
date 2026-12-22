@@ -721,3 +721,103 @@ fn on_a_gpu_a_diagonal_capsule_covers_its_segment_and_respects_clip() {
     assert_eq!(pixels[13][2][3], 255, "zero-length capsule dot center must be opaque on {adapter}");
     assert_eq!(pixels[13][7][3], 0, "pixel outside dot radius must stay transparent on {adapter}");
 }
+
+fn drawn_white_records(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    frame_size: (u32, u32),
+    records: &[u8],
+    count: u32,
+) -> Vec<Vec<[u8; 4]>> {
+    let (width, height) = frame_size;
+    let (pipeline, own, shifting) = pipeline(device);
+    let picture = texture(device, queue, (1, 1), &[[255; 4]]);
+    let sampler = device.create_sampler(&wgpu::SamplerDescriptor::default());
+    let frame = buffer(device, &frame_bytes(width, height), wgpu::BufferUsages::UNIFORM);
+    let shift_bytes = [0.0f32; 4].iter().flat_map(|value| value.to_le_bytes()).collect::<Vec<_>>();
+    let shift = buffer(device, &shift_bytes, wgpu::BufferUsages::UNIFORM);
+    let view = picture.create_view(&wgpu::TextureViewDescriptor::default());
+    let own_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &own,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: frame.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
+            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&sampler) },
+        ],
+    });
+    let shift_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &shifting,
+        entries: &[wgpu::BindGroupEntry { binding: 0, resource: shift.as_entire_binding() }],
+    });
+
+    rendered(device, queue, frame_size, records, count, |pass| {
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &own_group, &[]);
+        pass.set_bind_group(1, &shift_group, &[]);
+    })
+}
+
+#[test]
+fn on_a_gpu_a_shadow_casts_soft_falloff_outside_its_box_and_respects_clip() {
+    use crate::widget::ShadowDraw;
+    let Some((device, queue, adapter)) = adapter_device("to draw shadows on") else {
+        return;
+    };
+    let mut pieces = vec![Piece::Shadow(ShadowDraw {
+        rect: rect([12.0, 12.0], [28.0, 28.0]),
+        clip: rect([0.0, 0.0], [34.0, 40.0]),
+        colour: Colour { red: 0.0, green: 0.0, blue: 0.0, alpha: 0.8 },
+        radius: 4.0,
+        blur: 6.0,
+    })];
+    let layers = layered(&mut pieces);
+    let [Content::Quads { binding: Binding::White, records }] = layers.as_slice() else {
+        panic!("shadow must batch in Binding::White");
+    };
+    let pixels = drawn_white_records(&device, &queue, (40, 40), records, 1);
+
+    let center_alpha = pixels[20][20][3];
+    let edge_alpha = pixels[20][28][3];
+    let halo_alpha = pixels[20][31][3];
+    let clipped_alpha = pixels[20][36][3];
+    let far_alpha = pixels[2][2][3];
+
+    assert!(center_alpha > 170, "shadow interior must approach peak opacity on {adapter}: got {center_alpha}");
+    assert!(
+        edge_alpha < center_alpha && edge_alpha > halo_alpha,
+        "shadow must fall off monotonically outside its edge on {adapter}: center={center_alpha} edge={edge_alpha} halo={halo_alpha}"
+    );
+    assert!(halo_alpha > 5, "soft shadow halo must remain visible 3px past box edge on {adapter}: got {halo_alpha}");
+    assert_eq!(clipped_alpha, 0, "shadow past clip max x must be discarded on {adapter}");
+    assert_eq!(far_alpha, 0, "far corner outside shadow expand must stay transparent on {adapter}");
+}
+
+#[test]
+fn shadow_and_box_batch_into_one_white_quad_layer() {
+    use crate::widget::ShadowDraw;
+    let mut pieces = vec![
+        Piece::Shadow(ShadowDraw {
+            rect: rect([4.0, 10.0], [44.0, 50.0]),
+            clip: rect([0.0, 0.0], [100.0, 100.0]),
+            colour: Colour { red: 0.0, green: 0.0, blue: 0.0, alpha: 0.44 },
+            radius: 8.0,
+            blur: 18.0,
+        }),
+        Piece::Quad(Quad {
+            rect: rect([4.0, 4.0], [44.0, 44.0]),
+            clip: rect([0.0, 0.0], [100.0, 100.0]),
+            colour: Colour::WHITE,
+            border_width: 1.0,
+            border_colour: Colour::BLACK,
+            radius: 8.0,
+            sample: Sample::Solid,
+        }),
+    ];
+    let layers = layered(&mut pieces);
+    let [Content::Quads { binding: Binding::White, records }] = layers.as_slice() else {
+        panic!("shadow + rounded box must batch into one Binding::White layer");
+    };
+    assert_eq!(records.len(), (RECORD_BYTES * 2) as usize, "two 128-byte records in one batch");
+}

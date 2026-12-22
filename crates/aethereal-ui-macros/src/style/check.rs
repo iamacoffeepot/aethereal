@@ -42,7 +42,7 @@ pub fn shape(name: &str) -> Option<Shape> {
         "background" | "colour" => Shape::Colour,
         "hover_background" | "press_background" => Shape::OptionalColour,
         "wrap" | "justify_content" | "align_content" | "align_items" | "justify_items" | "align_self"
-        | "justify_self" | "border" | "font" | "text_align" | "text_flow" | "outline" => Shape::Own,
+        | "justify_self" | "border" | "shadow" | "font" | "text_align" | "text_flow" | "outline" => Shape::Own,
         _ => return None,
     };
 

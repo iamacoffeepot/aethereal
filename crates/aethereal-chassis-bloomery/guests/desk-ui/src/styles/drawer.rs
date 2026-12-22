@@ -412,8 +412,8 @@ aethereal_ui::style! {
         radius: 9.0,
         padding: pad(6.0, 6.0, 6.0, 6.0),
         gap: gap(0.0, 2.0),
-        background: chrome(theme).drawer_bg,
-        border: Border { width: 1.0, colour: chrome(theme).card_border },
+        background: chrome(theme).popup_bg,
+        border: Border { width: 1.0, colour: chrome(theme).popup_border },
         align_items: Alignment::Stretch,
     }
     /// Compact live search box inside the Files drawer sticky header.

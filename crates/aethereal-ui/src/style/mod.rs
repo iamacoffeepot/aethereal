@@ -15,6 +15,7 @@ pub use colour::{rgb, rgba};
 pub use convert::{Parent, flow};
 
 use crate::widgets::Flow;
+use aethereal_math::Vec2;
 use aethereal_render::text::{Align, Colour, Font, Outline};
 
 /// Every property a widget is styled by: its box, how it lays its children out, where it stands in its parent's grid,
@@ -72,6 +73,9 @@ pub struct Style {
     pub border: Border,
     /// How far each corner of its box is rounded, in logical pixels.
     pub radius: f32,
+    /// Optional drop shadow cast behind the box: `None` uses the screen's default (no shadow in normal flow, automatic
+    /// soft elevation shadow on filled popup and tooltip roots); `Some(Shadow::NONE)` explicitly suppresses shadows.
+    pub shadow: Option<Shadow>,
     /// The font its text is laid out in.
     pub font: Font,
     /// The size of its text, in logical pixels to the em.
@@ -120,6 +124,7 @@ impl Style {
             press_background: _,
             border,
             radius: _,
+            shadow: _,
             font,
             font_size,
             colour: _,
@@ -198,6 +203,7 @@ impl Default for Style {
             press_background: None,
             border: Border { width: 0.0, colour: Colour::CLEAR },
             radius: 0.0,
+            shadow: None,
             font: Font::Sans,
             font_size: 16.0,
             colour: Colour::WHITE,
@@ -317,4 +323,50 @@ pub struct Border {
     /// Logical pixels.
     pub width: f32,
     pub colour: Colour,
+}
+
+/// Analytical drop shadow cast behind a widget's box, in logical pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shadow {
+    /// Horizontal and vertical offset from the widget's box, in logical pixels.
+    pub offset: Vec2,
+    /// Gaussian blur radius, in logical pixels (`0.0` produces a crisp shadow edge).
+    pub blur: f32,
+    /// Expansion (positive) or contraction (negative) of the shadow box before blur, in logical pixels.
+    pub spread: f32,
+    /// Shadow tint and peak opacity.
+    pub colour: Colour,
+}
+
+impl Shadow {
+    /// No shadow; passing `Some(Shadow::NONE)` on a popup or tooltip root suppresses automatic elevation shadows.
+    pub const NONE: Self = Self { offset: Vec2::ZERO, blur: 0.0, spread: 0.0, colour: Colour::CLEAR };
+
+    /// Default elevation shadow applied automatically to filled [`Popup`](crate::widgets::Popup) content surfaces.
+    pub const POPUP: Self = Self {
+        offset: Vec2::new(0.0, 6.0),
+        blur: 18.0,
+        spread: 0.0,
+        colour: Colour { red: 0.0, green: 0.0, blue: 0.0, alpha: 0.44 },
+    };
+
+    /// Default elevation shadow applied automatically to filled [`Tooltip`](crate::widgets::Tooltip) content surfaces.
+    pub const TOOLTIP: Self = Self {
+        offset: Vec2::new(0.0, 4.0),
+        blur: 12.0,
+        spread: 0.0,
+        colour: Colour { red: 0.0, green: 0.0, blue: 0.0, alpha: 0.36 },
+    };
+
+    /// Whether this shadow emits any visible pixels.
+    #[must_use]
+    pub fn is_visible(self) -> bool {
+        self.colour.alpha > 0.0 && (self.blur > 0.0 || self.spread != 0.0 || self.offset != Vec2::ZERO)
+    }
+}
+
+impl Default for Shadow {
+    fn default() -> Self {
+        Self::NONE
+    }
 }

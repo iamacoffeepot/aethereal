@@ -335,8 +335,8 @@ aethereal_ui::style! {
         padding: pad(9.0, 9.0, 9.0, 9.0),
         gap: gap(0.0, 6.0),
         radius: 10.0,
-        background: chrome(theme).drawer_bg,
-        border: Border { width: 1.0, colour: chrome(theme).input_border },
+        background: chrome(theme).popup_bg,
+        border: Border { width: 1.0, colour: chrome(theme).popup_border },
         align_items: Alignment::Stretch,
         shrink: 0.0,
     }
@@ -846,8 +846,8 @@ aethereal_ui::style! {
         padding: pad(8.0, 8.0, 8.0, 8.0),
         gap: gap(0.0, 4.0),
         radius: 10.0,
-        background: chrome(theme).drawer_bg,
-        border: Border { width: 1.0, colour: chrome(theme).sidebar_rim },
+        background: chrome(theme).popup_bg,
+        border: Border { width: 1.0, colour: chrome(theme).popup_border },
         align_items: Alignment::Stretch,
         shrink: 0.0,
     }
@@ -882,8 +882,8 @@ aethereal_ui::style! {
         padding: pad(6.0, 6.0, 6.0, 6.0),
         gap: gap(0.0, 3.0),
         radius: 8.0,
-        background: chrome(theme).drawer_bg,
-        border: Border { width: 1.0, colour: chrome(theme).sidebar_rim },
+        background: chrome(theme).popup_bg,
+        border: Border { width: 1.0, colour: chrome(theme).popup_border },
         align_items: Alignment::Stretch,
         shrink: 0.0,
     }
