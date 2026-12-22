@@ -38,6 +38,7 @@ use aethereal_tools::{CallTool, Called, Caller, ListTools, Sheets, Tools};
 use aethereal_ui::{BoardEvent, BoardSubscribe, CorkBoard, DefaultPins};
 use core::marker::PhantomData;
 use core::mem;
+use std::collections::BTreeMap;
 
 /// How many entries each `ReadEntries` page checks while scanning for [`RELEASE_HEAD`].
 const SCAN_PAGE_ENTRIES: u32 = 128;
@@ -632,11 +633,8 @@ impl<D: DefaultPins> Boot<D> {
                         format_args!("ACTIVE_REACTORS refreshed and booted committed seq={first:?}..={head:?}"),
                     );
                     self.genesis_batch = GenesisBatch::Empty;
-                    if self.prewarm_desk {
-                        self.append_prewarm(head, turn)?;
-                    } else {
-                        self.finish_or_open_bloom(turn)?;
-                    }
+                    // Skip eager DeskPrewarm on the upgrade turn so refreshed views finish warming before any reaction runs.
+                    self.finish_or_open_bloom(turn)?;
                 }
                 Answered::Yes(Appended::HeadMoved { actual }) => {
                     if let GenesisBatch::Prepared(batch) = self.genesis_batch.clone() {
@@ -841,17 +839,14 @@ impl<D: DefaultPins> Boot<D> {
 
 /// Scans `page` for [`RELEASE_HEAD`] and updates `active_reactors` with the latest [`ACTIVE_REACTORS`] target.
 fn scan_page_heads(page: &[Entry], has_release: &mut bool, active_reactors: &mut ActiveReactorsHead) {
+    let empty = BTreeMap::new();
     for entry in page {
-        if entry.kind_key != HeadMoved::KEY {
-            continue;
-        }
-        let Ok(moved) = from_bytes::<HeadMoved>(&entry.payload, &mut Budget::new(4096)) else {
-            continue;
-        };
-        if moved.symbol == RELEASE_HEAD.symbol() {
-            *has_release = true;
-        } else if moved.symbol == ACTIVE_REACTORS.symbol() {
-            *active_reactors = ActiveReactorsHead::At(moved.to.digest());
-        }
+        let _ = entry.dispatch(&empty).on(|moved: HeadMoved| {
+            if moved.symbol == RELEASE_HEAD.symbol() {
+                *has_release = true;
+            } else if moved.symbol == ACTIVE_REACTORS.symbol() {
+                *active_reactors = ActiveReactorsHead::At(moved.to.digest());
+            }
+        });
     }
 }

@@ -27,8 +27,9 @@ use aethereal_bloomery_journal::{
     Staged,
 };
 use aethereal_bloomery_views::{BASE_LAYER, SABI_TOOLCHAIN};
-use aethereal_data::{Bound, Budget, Kind, Plain, Str, from_bytes, text, to_bytes};
+use aethereal_data::{Bound, Budget, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
+use std::collections::BTreeMap;
 
 /// How many entries each page of the log read while checking the heads holds.
 const PAGE_ENTRIES: u32 = 256;
@@ -519,9 +520,6 @@ impl SabiSeed {
 
 /// The head move `entry` records, when it is one.
 fn head_move(entry: &Entry) -> Option<HeadMoved> {
-    if entry.kind_key != HeadMoved::KEY {
-        return None;
-    }
-
-    from_bytes::<HeadMoved>(&entry.payload, &mut Budget::new(size_of::<HeadMoved>())).ok()
+    let empty = BTreeMap::new();
+    entry.dispatch(&empty).on(|moved: HeadMoved| moved).finish().into_handled()
 }

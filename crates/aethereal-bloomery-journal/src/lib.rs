@@ -38,6 +38,7 @@ extern crate std;
 mod actor;
 mod batch;
 mod boundary;
+mod dispatch;
 mod entry;
 mod fold;
 pub mod framing;
@@ -59,6 +60,7 @@ pub use actor::{
 };
 pub use batch::{Batch, StageErasedError, StagedArtifact, StagedEvent};
 pub use boundary::{Citations, Cite, Journaled};
+pub use dispatch::{DispatchOutcome, EntryDispatch};
 pub use entry::{Cause, Entry, KindSchema, Seq};
 pub use fold::{Caused, Causes, FoldError, HeadBinding, Heads};
 pub use head::{Head, HeadMoved, Move, Symbol, SymbolError};

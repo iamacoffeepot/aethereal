@@ -8,7 +8,7 @@
 
 use crate::{Reactor, ReactorName, ViewName};
 use aethereal_bloomery_journal::{Blob, ErasedRef, Ref, Seq};
-use aethereal_data::{Key, Kind, Plain, Str};
+use aethereal_data::{Evolve, Key, Kind, Plain, Str};
 use alloc::collections::BTreeMap;
 
 /// One view inside a compiled bundle, by content: the bundle's `.wasm` bytes as a blob, and the view's name in it
@@ -82,7 +82,7 @@ pub struct ReactorAdvanced {
 }
 
 /// `reactor` failed to react to the entry at `entry` (ADR-0065).
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.reactor.fault")]
 pub struct ReactorFault {
     /// The reactor.
@@ -135,7 +135,7 @@ pub enum ReactorFaultReason {
 }
 
 /// `view` failed to fold the entry at `entry` (ADR-0065).
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.reactor.view_fault")]
 pub struct ViewFault {
     /// The view.

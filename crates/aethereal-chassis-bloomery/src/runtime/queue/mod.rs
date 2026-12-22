@@ -5,6 +5,7 @@
 //! by `SubmitPatchProgram` to compute real merge cleanliness against `engine/main` and push verified diffs into
 //! `Ready to Review`, and listens to [`StageQueueAction`] commands forwarded from `Desk` through `StageBus`.
 
+use core::mem;
 mod actions;
 mod agents;
 mod artifacts;
@@ -25,8 +26,8 @@ use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, ProtocolRef, Re
 use aethereal_bloomery_acp::AcpSessions;
 use aethereal_bloomery_build::{BuildCompleted, BuildFailed, BuildRequested, BuildStage, StepCompleted, StepFailed};
 use aethereal_bloomery_journal::{
-    Advanced, Append, Appended, ArtifactRead, Batch, Cause, EntriesRead, Entry, GetHead, HeadIs, HeadMoved, Journal,
-    Listen, ReadArtifact, ReadEntries, Ref, Seq,
+    Advanced, Append, Appended, ArtifactRead, Batch, Cause, DispatchOutcome, EntriesRead, Entry, GetHead, HeadIs,
+    HeadMoved, Journal, Listen, ReadArtifact, ReadEntries, ReadSchema, Ref, SchemaRead, Seq,
 };
 use aethereal_bloomery_llm::{
     SessionCancelled, SessionFaulted, SessionId, ToolCallInput, ToolCallSettled, ToolWaveDispatched, TurnCompleted,
@@ -47,7 +48,7 @@ use aethereal_bloomery_views::{
     AgentPrompted, AgentRenamed, AgentRescoped, AgentRosterChanged, AgentView, BranchQuery, BranchSnapshot, BranchView,
     MAIN_SOURCE, is_agent_session,
 };
-use aethereal_data::{Bound, Budget, Ephemeral, Kind, Plain, Str, from_bytes, text, to_bytes};
+use aethereal_data::{Bound, Budget, Ephemeral, KindId, Plain, SchemaNodes, Str, from_bytes, text, to_bytes};
 use aethereal_tools::{Call, Called, Sheets, Tool, ToolSheet, ToolSpec, Tooling, Tools};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -271,6 +272,13 @@ pub struct PatchRecord {
     pub pin: Option<DeployPin>,
 }
 
+/// Ask context for fetching a prior-layout journal schema in [`QueueBridge`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.queue_bridge.reading_schema")]
+pub struct ReadingQueueSchema {
+    kind_id: KindId,
+}
+
 /// Host actor bridging journal build/session progress and `enqueue_patch` calls into [`StageBus`].
 #[derive(Bound)]
 #[kind(name = "bloomery.queue_bridge")]
@@ -290,6 +298,8 @@ pub struct QueueBridge {
     pending_actions: VecDeque<StageQueueAction>,
     sabi: Ephemeral<SabiEvaluator>,
     pub agent_view: Ephemeral<AgentView>,
+    schemas: Ephemeral<BTreeMap<KindId, SchemaNodes>>,
+    pending_schema_entries: Ephemeral<BTreeMap<KindId, Vec<(Entry, bool)>>>,
     journal_append_state: JournalAppendState,
     pub pending_events: VecDeque<PendingJournalEvent>,
     pub available_profiles: Vec<Str>,
@@ -320,6 +330,8 @@ impl QueueBridge {
             pending_actions: VecDeque::new(),
             sabi: Ephemeral::default(),
             agent_view: Ephemeral::default(),
+            schemas: Ephemeral::default(),
+            pending_schema_entries: Ephemeral::default(),
             journal_append_state: JournalAppendState::Idle,
             pending_events: VecDeque::new(),
             available_profiles: Vec::new(),
@@ -437,16 +449,35 @@ impl QueueBridge {
         };
         let mut dirty = false;
         let mut live_faults = Vec::new();
+        let mut schemas_to_fetch = Vec::new();
+        let schemas = mem::take(&mut *self.schemas);
         for entry in &page {
             self.scan_cursor = self.scan_cursor.max(entry.seq);
-            if self.apply_entry(entry) {
+            let live = self.initial_scan_settled;
+            let (changed, missing) = self.apply_entry_with_schemas(entry, &schemas);
+            if changed {
                 dirty = true;
             }
-            if self.initial_scan_settled {
-                if let Some(fault) = extract_runtime_fault(entry) {
-                    live_faults.push(fault);
-                }
+            let fault_outcome = if live {
+                extract_runtime_fault(entry, &schemas)
+            } else {
+                DispatchOutcome::Unmatched
+            };
+            let missing = missing.or_else(|| fault_outcome.needs_schema());
+            if let DispatchOutcome::Handled(fault) = fault_outcome {
+                live_faults.push(fault);
             }
+            if let Some(kind_id) = missing {
+                let queued = self.pending_schema_entries.entry(kind_id).or_default();
+                if queued.is_empty() {
+                    schemas_to_fetch.push(kind_id);
+                }
+                queued.push((entry.clone(), live));
+            }
+        }
+        *self.schemas = schemas;
+        for kind_id in schemas_to_fetch {
+            turn.to(path::<Journal>(())).ask(&ReadSchema { kind_id }, &ReadingQueueSchema { kind_id })?;
         }
         if self.scan_cursor >= head {
             self.initial_scan_settled = true;
@@ -460,6 +491,43 @@ impl QueueBridge {
         if self.scan_cursor < head || self.pending_scan {
             self.pending_scan = false;
             self.pump_scan(turn)?;
+        }
+        Ok(())
+    }
+
+    #[answer]
+    fn schema_read(
+        &mut self,
+        (answered, ReadingQueueSchema { kind_id }): (Answered<SchemaRead>, ReadingQueueSchema),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(buffered) = self.pending_schema_entries.remove(&kind_id) else {
+            return Ok(());
+        };
+        let Answered::Yes(SchemaRead::Found(found)) = answered else {
+            return Ok(());
+        };
+        self.schemas.insert(kind_id, found.schema);
+        let schemas = mem::take(&mut *self.schemas);
+        let mut dirty = false;
+        let mut live_faults = Vec::new();
+        for (entry, live) in &buffered {
+            let (changed, _) = self.apply_entry_with_schemas(entry, &schemas);
+            if changed {
+                dirty = true;
+            }
+            if *live {
+                if let DispatchOutcome::Handled(fault) = extract_runtime_fault(entry, &schemas) {
+                    live_faults.push(fault);
+                }
+            }
+        }
+        *self.schemas = schemas;
+        if dirty {
+            self.sync_stage_bus(turn)?;
+        }
+        for fault in live_faults {
+            turn.to(path::<StageBus>(())).send(&fault)?;
         }
         Ok(())
     }
@@ -593,7 +661,7 @@ impl QueueBridge {
                 if let Ok(page) = from_bytes::<Vec<Entry>>(bytes, &mut budget) {
                     for entry in &page {
                         self.scan_cursor = self.scan_cursor.max(entry.seq);
-                        if self.apply_entry(entry) {
+                        if self.apply_entry_with_schemas(entry, &BTreeMap::new()).0 {
                             dirty = true;
                         }
                     }
@@ -1043,51 +1111,33 @@ impl QueueBridge {
         self.alloc_agent_id()
     }
 
-    fn apply_entry(&mut self, entry: &Entry) -> bool {
-        let agent_changed = self.agent_view.fold_entry(entry);
-        let worker_changed = match entry.kind_key {
-            key if key == AgentCreated::KEY => {
-                decode_entry::<AgentCreated>(entry).is_some_and(|event| self.on_agent_created(entry, event))
-            }
-            key if key == UserPrompted::KEY => {
-                decode_entry::<UserPrompted>(entry).is_some_and(|event| self.on_user_prompted(entry, event))
-            }
-            key if key == ToolWaveDispatched::KEY => {
-                decode_entry::<ToolWaveDispatched>(entry).is_some_and(|event| self.on_tool_wave(entry, &event))
-            }
-            key if key == ToolCallSettled::KEY => {
-                decode_entry::<ToolCallSettled>(entry).is_some_and(|event| self.on_tool_settled(entry, &event))
-            }
-            key if key == TurnCompleted::KEY => {
-                decode_entry::<TurnCompleted>(entry).is_some_and(|event| self.on_turn_completed(entry, &event))
-            }
-            key if key == SessionFaulted::KEY => {
-                decode_entry::<SessionFaulted>(entry).is_some_and(|event| self.on_session_faulted(entry, &event))
-            }
-            key if key == SessionCancelled::KEY => {
-                decode_entry::<SessionCancelled>(entry).is_some_and(|event| self.on_session_cancelled(&event))
-            }
-            key if key == BuildRequested::KEY => {
-                decode_entry::<BuildRequested>(entry).is_some_and(|event| self.on_build_requested(entry, &event))
-            }
-            key if key == StepCompleted::KEY => {
-                decode_entry::<StepCompleted>(entry).is_some_and(|event| self.on_step_completed(entry, &event))
-            }
-            key if key == StepFailed::KEY => {
-                decode_entry::<StepFailed>(entry).is_some_and(|event| self.on_step_failed(entry, &event))
-            }
-            key if key == BuildCompleted::KEY => {
-                decode_entry::<BuildCompleted>(entry).is_some_and(|event| self.on_build_completed(entry, &event))
-            }
-            key if key == BuildFailed::KEY => {
-                decode_entry::<BuildFailed>(entry).is_some_and(|event| self.on_build_failed(entry, &event))
-            }
-            key if key == HeadMoved::KEY => {
-                decode_entry::<HeadMoved>(entry).is_some_and(|event| self.on_head_moved(&event))
-            }
-            _ => false,
-        };
-        agent_changed || worker_changed
+    fn apply_entry_with_schemas(
+        &mut self,
+        entry: &Entry,
+        schemas: &BTreeMap<KindId, SchemaNodes>,
+    ) -> (bool, Option<KindId>) {
+        let agent_outcome = self.agent_view.fold_entry_with_schemas(entry, schemas);
+        let agent_missing = agent_outcome.needs_schema();
+        let agent_changed = agent_outcome.into_handled().unwrap_or(false);
+        let worker_outcome = entry
+            .dispatch(schemas)
+            .on(|event: AgentCreated| self.on_agent_created(entry, event))
+            .on(|event: UserPrompted| self.on_user_prompted(entry, event))
+            .on(|event: ToolWaveDispatched| self.on_tool_wave(entry, &event))
+            .on(|event: ToolCallSettled| self.on_tool_settled(entry, &event))
+            .on(|event: TurnCompleted| self.on_turn_completed(entry, &event))
+            .on(|event: SessionFaulted| self.on_session_faulted(entry, &event))
+            .on(|event: SessionCancelled| self.on_session_cancelled(&event))
+            .on(|event: BuildRequested| self.on_build_requested(entry, &event))
+            .on(|event: StepCompleted| self.on_step_completed(entry, &event))
+            .on(|event: StepFailed| self.on_step_failed(entry, &event))
+            .on(|event: BuildCompleted| self.on_build_completed(entry, &event))
+            .on(|event: BuildFailed| self.on_build_failed(entry, &event))
+            .on(|event: HeadMoved| self.on_head_moved(&event))
+            .finish();
+        let missing = agent_missing.or_else(|| worker_outcome.needs_schema());
+        let worker_changed = worker_outcome.into_handled().unwrap_or(false);
+        (agent_changed || worker_changed, missing)
     }
 
     fn on_agent_created(&mut self, entry: &Entry, created: AgentCreated) -> bool {
@@ -1426,12 +1476,6 @@ pub fn truncate_utf8(raw: &str, max_bytes: usize) -> Str {
     text!("{}...", &raw[..cut])
 }
 
-/// Decodes `entry`'s plain payload as `K` within a bounded budget.
-fn decode_entry<K: Plain>(entry: &Entry) -> Option<K> {
-    let budget = entry.payload.len().saturating_mul(4).max(4096);
-    from_bytes::<K>(&entry.payload, &mut Budget::new(budget)).ok()
-}
-
 fn needs_build_sabi_artifacts(request: &EnqueuePatch) -> bool {
     request.cost_ledger_text.is_none() || request.cost_survey_text.is_none() || request.attention_report_json.is_none()
 }
@@ -1491,24 +1535,24 @@ fn extract_json_string_field<'a>(raw: &'a str, key: &str) -> Option<&'a str> {
     None
 }
 
-fn extract_runtime_fault(entry: &Entry) -> Option<StageRuntimeFault> {
-    if entry.kind_key == ReactorFault::KEY {
-        let fault = decode_entry::<ReactorFault>(entry)?;
-        let detail = if fault.detail.is_empty() {
-            text!("{:?}", fault.reason)
-        } else {
-            fault.detail
-        };
-        return Some(StageRuntimeFault { seq: entry.seq.value(), source: text!("reactor {}", fault.reactor), detail });
-    }
-    if entry.kind_key == ViewFault::KEY {
-        let fault = decode_entry::<ViewFault>(entry)?;
-        let detail = if fault.detail.is_empty() {
-            text!("{:?}", fault.reason)
-        } else {
-            fault.detail
-        };
-        return Some(StageRuntimeFault { seq: entry.seq.value(), source: text!("view {}", fault.view), detail });
-    }
-    None
+fn extract_runtime_fault(entry: &Entry, schemas: &BTreeMap<KindId, SchemaNodes>) -> DispatchOutcome<StageRuntimeFault> {
+    entry
+        .dispatch(schemas)
+        .on(|fault: ReactorFault| {
+            let detail = if fault.detail.is_empty() {
+                text!("{:?}", fault.reason)
+            } else {
+                fault.detail
+            };
+            StageRuntimeFault { seq: entry.seq.value(), source: text!("reactor {}", fault.reactor), detail }
+        })
+        .on(|fault: ViewFault| {
+            let detail = if fault.detail.is_empty() {
+                text!("{:?}", fault.reason)
+            } else {
+                fault.detail
+            };
+            StageRuntimeFault { seq: entry.seq.value(), source: text!("view {}", fault.view), detail }
+        })
+        .finish()
 }

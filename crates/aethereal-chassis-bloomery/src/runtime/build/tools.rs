@@ -637,15 +637,11 @@ fn read<T: ToolSpec<Input = T> + Plain>(bytes: &[u8]) -> Result<T, Str> {
 
 /// The build whose terminal event (`BuildCompleted` or `BuildFailed`) `entry` records, when it records one.
 fn ended_build(entry: &Entry) -> Option<Seq> {
-    let budget = entry.payload.len().saturating_mul(4).max(4096);
-    if entry.kind_key == <BuildCompleted as aethereal_data::Kind>::KEY {
-        return from_bytes::<BuildCompleted>(&entry.payload, &mut Budget::new(budget))
-            .ok()
-            .map(|completed| completed.build);
-    }
-    if entry.kind_key == <BuildFailed as aethereal_data::Kind>::KEY {
-        return from_bytes::<BuildFailed>(&entry.payload, &mut Budget::new(budget)).ok().map(|failed| failed.build);
-    }
-
-    None
+    let empty = BTreeMap::new();
+    entry
+        .dispatch(&empty)
+        .on(|completed: BuildCompleted| completed.build)
+        .on(|failed: BuildFailed| failed.build)
+        .finish()
+        .into_handled()
 }
