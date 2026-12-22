@@ -114,6 +114,7 @@ fn the_desk_plans_with_its_guest_dependencies_and_none_of_its_native_chassis_s()
         "aethereal_actor",
         "aethereal_bloomery_acp",
         "aethereal_bloomery_backdrop",
+        "aethereal_bloomery_bundle",
         "aethereal_bloomery_desk_ui",
         "aethereal_bloomery_journal",
         "aethereal_bloomery_llm",
@@ -146,6 +147,7 @@ fn the_desk_plans_with_its_guest_dependencies_and_none_of_its_native_chassis_s()
         "aethereal_actor",
         "aethereal_ui",
         "aethereal_bloomery_backdrop",
+        "aethereal_bloomery_bundle",
         "aethereal_bloomery_desk_ui",
         "aethereal_bloomery_views",
     ] {

@@ -5,9 +5,8 @@ pub mod cli;
 mod jobs;
 #[cfg(test)]
 mod tests;
-mod types;
 
-pub use types::{ExportBloom, ExportBloomOutcome, ImportBloom, ImportBloomOutcome, InspectBloom};
+pub use aethereal_bloomery_bundle::{ExportBloom, ExportBloomOutcome, ImportBloom, ImportBloomOutcome, InspectBloom};
 
 use crate::StageBus;
 use aethereal_actor::{ActorRef, Answered, Anywhere, Bytes, Fault, Held, Level, ProtocolRef, Reply, Turn, actor, path};
@@ -384,11 +383,13 @@ impl<D: DefaultPins> BundleTools<D> {
             }
         }
 
-        if pending.activate {
-            if let Some(inspection) = &pending.inspection {
-                turn.to(path::<StageBus>(()))
-                    .send(&StageBusCommand::SelectStage(inspection.manifest.entry.pin_name.clone()))?;
-            }
+        if let Some(inspection) = &pending.inspection {
+            turn.to(path::<StageBus>(())).send(&StageBusCommand::RegisterImportedStage {
+                id: inspection.manifest.entry.pin_name.clone(),
+                title: inspection.manifest.title.clone(),
+                summary: inspection.manifest.description.clone(),
+                activate: pending.activate,
+            })?;
         }
 
         self.imports.insert(call, pending);

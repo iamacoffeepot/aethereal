@@ -250,6 +250,7 @@ impl Window {
             | Event::KeyUp { .. }
             | Event::Text { .. }
             | Event::Composing { .. }
+            | Event::FileDropped { .. }
             | Event::CloseRequested
             | Event::Closed => true,
         }

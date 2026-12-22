@@ -1,6 +1,9 @@
 //! Typed tool inputs and outputs for inspecting, importing, and exporting `.bloom` project bundles.
+//!
+//! Shared cleanly between native runtime tool workers (`aethereal-chassis-bloomery`) and `wasm32` UI guests
+//! (`aethereal-bloomery-desk`).
 
-use aethereal_bloomery_bundle::{BloomInspection, BundleMode};
+use crate::{BloomInspection, BundleMode};
 use aethereal_data::{KindName, Plain, Str};
 use aethereal_tools::ToolSpec;
 
@@ -67,15 +70,14 @@ impl ToolSpec for ImportBloom {
     type Output = ImportBloomOutcome;
 }
 
-/// Exports a project directory (containing `bloom.toml`) plus an optional `.wasm` module or bundled builtin screen
-/// into a portable `.bloom` file.
+/// Exports a project directory (containing `bloom.toml`) or a built-in bundled screen into a portable `.bloom` file.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.bundle.tool.export")]
 pub struct ExportBloom {
-    /// Project directory containing `bloom.toml` and source files.
+    /// Project directory containing `bloom.toml` and source files, or empty to export a built-in screen in Play-Only mode.
     #[flag(position)]
     pub project_dir: Str,
-    /// Destination `.bloom` file path.
+    /// Destination `.bloom` file path (bare filenames resolve inside Bloomery's exports directory).
     #[flag(position)]
     pub output_path: Str,
     /// Optional explicit path to a compiled `wasm32-unknown-unknown` `.wasm` module.
@@ -94,7 +96,7 @@ pub struct ExportBloom {
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.bundle.tool.export_outcome")]
 pub struct ExportBloomOutcome {
-    /// Destination `.bloom` file path written on disk.
+    /// Resolved destination `.bloom` file path written on disk.
     pub path: Str,
     /// Compressed `.bloom` file size in bytes.
     pub compressed_bytes: u64,
@@ -108,7 +110,7 @@ pub struct ExportBloomOutcome {
 
 impl ToolSpec for ExportBloom {
     const NAME: &'static str = "export_bloom";
-    const DOC: &'static str = "Packs a Bloomery project directory (with bloom.toml) and compiled .wasm module into a \
+    const DOC: &'static str = "Packs a Bloomery project directory (with bloom.toml) or built-in screen into a \
                                portable .bloom bundle file on disk.";
     type Input = Self;
     type Output = ExportBloomOutcome;

@@ -5,6 +5,7 @@
 
 use super::Running;
 use crate::input;
+use aethereal_data::Str;
 use aethereal_window::{Event, Surface, WindowId};
 use winit::event::{ElementState, WindowEvent};
 
@@ -105,6 +106,7 @@ impl Running {
                 self.mark_needs_settle();
                 return;
             }
+            WindowEvent::DroppedFile(path) => Event::FileDropped { path: Str::copy_str(&path.to_string_lossy()) },
             WindowEvent::CloseRequested => Event::CloseRequested,
             WindowEvent::Destroyed => {
                 if holds_surface {

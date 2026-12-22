@@ -1383,6 +1383,8 @@ fn void_top_right_capsule_restored_gripper_and_transparent_blank_stage() -> Resu
     );
 
     click(&mut harness, &DeskNode::ProjectsNewBtn.path())?;
+    run(&mut harness, 2);
+    click(&mut harness, &DeskNode::ProjectsNewBlankBtn.path())?;
     run(&mut harness, 3);
 
     let blank_state = harness.state(desk)?;
@@ -1732,6 +1734,8 @@ fn active_stage_xray_never_reports_void_waves_on_pong_sandbox_or_blank() -> Resu
     assert_eq!(harness.state(desk)?.inspect_stage_id().as_str(), "sandbox");
 
     click(&mut harness, &DeskNode::ProjectsNewBtn.path())?;
+    run(&mut harness, 2);
+    click(&mut harness, &DeskNode::ProjectsNewBlankBtn.path())?;
     run(&mut harness, 3);
     assert_eq!(harness.state(desk)?.inspect_stage_id().as_str(), "stage-1");
 

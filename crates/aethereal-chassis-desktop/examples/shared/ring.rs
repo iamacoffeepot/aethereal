@@ -385,6 +385,7 @@ impl Scene {
                 println!("focus=lost");
                 self.held = 0;
             }
+            Event::FileDropped { path } => println!("file_dropped={path}"),
             Event::CloseRequested => println!("close=requested"),
             Event::Closed => println!("closed"),
             // Keys and text come through the scene's list, never raw (ADR-0055).
