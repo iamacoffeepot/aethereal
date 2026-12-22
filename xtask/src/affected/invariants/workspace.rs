@@ -3,7 +3,8 @@
 //! would get.
 
 use crate::affected::graph::Workspace;
-use crate::affected::select::{self, Selection};
+use crate::affected::select::{self, Every, Selection, WORKSPACE_SCANNERS};
+use crate::affected::simulation::WidestIndex;
 use crate::affected::{rules, test_targets};
 use determinator::Determinator;
 use determinator::rules::PathMatch;
@@ -21,12 +22,13 @@ pub struct Members {
 /// member's build, so each is asked once per [`Attribution`]: a change to one path selects what its attribution does.
 pub struct Selections<'graph> {
     determinator: Determinator<'graph, 'graph>,
+    widest: WidestIndex,
     known: BTreeMap<Attribution, Selection>,
 }
 
 /// What a change to one path is attributed to, before any closure is taken: the same steps, in the same order, as
 /// [`crate::affected::select::select`], whose result follows from this alone.
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Attribution {
     /// The path is screened as shaping every build or test.
     Shaping(String),
@@ -71,7 +73,10 @@ impl<'graph> Selections<'graph> {
         let Ok(determinator) = select::determinator(members.graph(), members.graph()) else {
             panic!("the path rules apply");
         };
-        Self { determinator, known: BTreeMap::new() }
+        let Ok(widest) = WidestIndex::build(members.graph()) else {
+            panic!("the widest closure builds");
+        };
+        Self { determinator, widest, known: BTreeMap::new() }
     }
 
     /// What a change to `path` alone selects in `members`.
@@ -86,7 +91,9 @@ impl<'graph> Selections<'graph> {
         } else {
             let mut marked = BTreeSet::new();
             let matched = self.determinator.match_path(&changed[0], |id| {
-                marked.insert(id.repr().to_owned());
+                if let Ok(package) = members.graph().metadata(id) {
+                    marked.insert(package.name().to_owned());
+                }
             });
             match matched {
                 PathMatch::RuleMatchedAll | PathMatch::NoMatches => Attribution::Everything,
@@ -94,11 +101,31 @@ impl<'graph> Selections<'graph> {
             }
         };
 
-        self.known.entry(attribution).or_insert_with(|| {
-            let Ok(selection) = members.workspace.select_paths(&changed) else {
-                panic!("a selection is computed for {}", changed[0]);
-            };
-            selection
+        let widest = &self.widest;
+        self.known.entry(attribution.clone()).or_insert_with(|| match attribution {
+            Attribution::Shaping(shaping) => Selection::Every(Every::Shaping(shaping)),
+            Attribution::Everything => Selection::Every(Every::Reached),
+            Attribution::TestsOf(owner) => {
+                let mut packages = BTreeSet::from([owner]);
+                packages.extend(WORKSPACE_SCANNERS.iter().map(|name| (*name).to_owned()));
+                if packages.len() == widest.member_count() {
+                    Selection::Every(Every::Reached)
+                } else {
+                    Selection::Packages(packages)
+                }
+            }
+            Attribution::Marked(marked) => {
+                let mut packages = widest.reached(&marked);
+                if packages.is_empty() {
+                    return Selection::Nothing;
+                }
+                packages.extend(WORKSPACE_SCANNERS.iter().map(|name| (*name).to_owned()));
+                if packages.len() == widest.member_count() {
+                    Selection::Every(Every::Reached)
+                } else {
+                    Selection::Packages(packages)
+                }
+            }
         })
     }
 }

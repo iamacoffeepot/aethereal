@@ -253,6 +253,15 @@ fn pending(path: &Path, children: PathBuf) -> Pending {
     let Ok(text) = fs::read_to_string(path) else {
         panic!("{} is read", path.display());
     };
+    let relevant = text.contains("mod ")
+        || text.contains("mod\n")
+        || text.contains("mod\t")
+        || text.contains("kind")
+        || text.contains("Plain")
+        || text.contains("Bound");
+    if !relevant {
+        return Pending { items: Vec::new(), children, file: path.to_path_buf() };
+    }
     let parsed = syn::parse_file(&text);
     let Ok(file) = parsed else {
         panic!("{} parses", path.display());
