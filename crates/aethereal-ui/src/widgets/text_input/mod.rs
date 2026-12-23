@@ -19,20 +19,23 @@
 //! - Shift with any move takes the selection with it; Control or Command with A selects the whole;
 //! - Backspace and Delete delete a character, and a word with Control or Option;
 //! - Control or Command with C copies the selection, with X cuts it, and with V pastes what the clipboard holds at the
-//!   caret as it stands once the clipboard answers (ADR-0056: Copy and paste).
+//!   caret as it stands once the clipboard answers (ADR-0056: Copy and paste);
+//! - Control or Command with Z undoes the last coalesced edit group, and Control or Command with Shift-Z or Y redoes.
 //!
 //! A key that types text is used, so a letter typed never reaches the screen's hotkeys; a key it does not use, Tab or
 //! Escape or a function key, goes on to the focus keys and the screen. A press puts the caret under the pointer and a
 //! drag from it selects, a double click selects a word and a triple click the line between breaks.
 //!
 //! A text its screen sets that is not its own last edit, a line recalled or completed, puts its caret at the text's
-//! end. Undoing an edit is left out: the input keeps no history of its edits to step back through.
+//! end and clears its undo/redo history.
 
+mod history;
 mod shown;
 #[cfg(test)]
 mod tests;
 
 use crate::edit::{self, Edit, Selecting};
+use history::{EditKind, History, Snapshot, classify_typed};
 use shown::{Set, Shown};
 
 use crate::fonts::{Measuring, Unmeasured};
@@ -92,6 +95,7 @@ pub struct Editing {
     pub top: u32,
     pub along: Along,
     pub composing: Composing,
+    pub history: History,
 }
 
 impl Editing {
@@ -184,6 +188,13 @@ impl<E> TextInput<E> {
     #[must_use]
     pub fn enter(self, enter: Enter) -> Self {
         Self { enter, ..self }
+    }
+
+    /// Clears undo/redo history when the screen programmatically replaced the text since the widget's last edit.
+    fn sync_external(&self, editing: &mut Editing) {
+        if !editing.edits(&self.text) {
+            editing.history.clear();
+        }
     }
 
     /// Its text as `editing` stands in it: a text its screen set, not one it last edited, with the caret at its end, as
@@ -417,6 +428,7 @@ impl<E: Event> Widget for TextInput<E> {
     }
 
     fn pointed(&self, editing: &mut Editing, pointing: Pointing, input: &mut Input<'_, '_>) {
+        self.sync_external(editing);
         let mut edit = self.edit(editing);
         let Ok(shown) = shown(&edit, editing.top, input) else {
             return;
@@ -445,23 +457,16 @@ impl<E: Event> Widget for TextInput<E> {
             | Pointing::Down { .. }
             | Pointing::Up { .. } => return,
         }
+        editing.history.seal();
         editing.along = Along::Caret;
         keep(&edit, editing, input);
     }
 
     fn key(&self, editing: &mut Editing, key: &Key, input: &mut Input<'_, '_>) -> Used {
+        self.sync_external(editing);
         let mut edit = self.edit(editing);
         let held = key.held;
-        let selecting = if held.shift {
-            Selecting::Extend
-        } else {
-            Selecting::Collapse
-        };
-        // A word is Control's on most keyboards, and Option's on a Mac, whose Command moves to a line's ends.
         let by_word = held.control || held.alt;
-        let (start, end) = edit.selected();
-        let collapses = selecting == Selecting::Collapse && edit.selects();
-        let caret = edit.caret;
         let along = editing.along;
         editing.along = Along::Caret;
         match key.code.as_str() {
@@ -477,76 +482,34 @@ impl<E: Event> Widget for TextInput<E> {
                 }
             }
             "KeyV" if held.command() => input.paste(),
-            "Backspace" => {
-                let to = if by_word {
-                    edit.word_back(caret)
-                } else {
-                    edit.back(caret)
-                };
-                edit.delete(to);
+            "KeyZ" if held.command() && held.shift => {
+                if let Some(next) = editing.history.redo(Snapshot::of(&edit)) {
+                    edit = next.into_edit();
+                }
             }
-            "Delete" => {
-                let to = if by_word {
-                    edit.word_forward(caret)
-                } else {
-                    edit.forward(caret)
-                };
-                edit.delete(to);
+            "KeyZ" if held.command() => {
+                if let Some(previous) = editing.history.undo(Snapshot::of(&edit)) {
+                    edit = previous.into_edit();
+                }
             }
-            "ArrowLeft" | "Home" if held.meta => {
-                let to = line_end(&edit, editing, Edge::Start, input);
-                edit.move_to(to, selecting);
+            "KeyY" if held.command() => {
+                if let Some(next) = editing.history.redo(Snapshot::of(&edit)) {
+                    edit = next.into_edit();
+                }
             }
-            "ArrowRight" | "End" if held.meta => {
-                let to = line_end(&edit, editing, Edge::End, input);
-                edit.move_to(to, selecting);
+            "Backspace" => delete_toward(&mut edit, editing, Edge::Start, by_word),
+            "Delete" => delete_toward(&mut edit, editing, Edge::End, by_word),
+            "Enter" | "NumpadEnter" => {
+                let before = Snapshot::of(&edit);
+                self.entered(held.shift, &mut edit, input);
+                editing.history.record(before, &edit.text, EditKind::Atomic);
             }
-            "ArrowLeft" if collapses => edit.move_to(start, selecting),
-            "ArrowRight" if collapses => edit.move_to(end, selecting),
-            "ArrowLeft" => {
-                let to = if by_word {
-                    edit.word_back(caret)
-                } else {
-                    edit.back(caret)
-                };
-                edit.move_to(to, selecting);
-            }
-            "ArrowRight" => {
-                let to = if by_word {
-                    edit.word_forward(caret)
-                } else {
-                    edit.forward(caret)
-                };
-                edit.move_to(to, selecting);
-            }
-            "ArrowUp" if held.meta => edit.move_to(0, selecting),
-            "ArrowDown" if held.meta => edit.move_to(edit.text.len(), selecting),
-            "Home" if held.control => edit.move_to(0, selecting),
-            "End" if held.control => edit.move_to(edit.text.len(), selecting),
-            "Home" => {
-                let to = line_end(&edit, editing, Edge::Start, input);
-                edit.move_to(to, selecting);
-            }
-            "End" => {
-                let to = line_end(&edit, editing, Edge::End, input);
-                edit.move_to(to, selecting);
-            }
-            "ArrowUp" | "ArrowDown" => {
-                let toward = if key.code == "ArrowUp" {
-                    Vertical::Up
-                } else {
-                    Vertical::Down
-                };
-                editing.along = along;
-                let used = vertical(&mut edit, editing, (toward, selecting), input);
-                if used == Used::Passed {
-                    editing.along = Along::Caret;
+            _ => {
+                let moved = move_caret(&mut edit, editing, key, along, input);
+                if moved == Used::Passed && !key.types() {
                     return Used::Passed;
                 }
             }
-            "Enter" | "NumpadEnter" => self.entered(held.shift, &mut edit, input),
-            _ if key.types() => {}
-            _ => return Used::Passed,
         }
         self.changed(&edit, input);
         keep(&edit, editing, input);
@@ -555,8 +518,12 @@ impl<E: Event> Widget for TextInput<E> {
     }
 
     fn typed(&self, editing: &mut Editing, text: &str, input: &mut Input<'_, '_>) {
+        self.sync_external(editing);
         let mut edit = self.edit(editing);
+        let before = Snapshot::of(&edit);
+        let kind = classify_typed(text, edit.selects());
         edit.typed(text);
+        editing.history.record(before, &edit.text, kind);
         editing.along = Along::Caret;
         self.changed(&edit, input);
         keep(&edit, editing, input);
@@ -569,6 +536,85 @@ impl<E: Event> Widget for TextInput<E> {
             Composing::Open { text: String::from(text), caret }
         };
     }
+}
+
+/// Deletes backward (`Edge::Start`) or forward (`Edge::End`), recording the pre-edit snapshot in `editing.history`.
+fn delete_toward(edit: &mut Edit, editing: &mut Editing, toward: Edge, by_word: bool) {
+    let before = Snapshot::of(edit);
+    let kind = if by_word || edit.selects() {
+        EditKind::Atomic
+    } else {
+        EditKind::DeleteChar
+    };
+    let caret = edit.caret;
+    let to = match (toward, by_word) {
+        (Edge::Start, true) => edit.word_back(caret),
+        (Edge::Start, false) => edit.back(caret),
+        (Edge::End, true) => edit.word_forward(caret),
+        (Edge::End, false) => edit.forward(caret),
+    };
+    edit.delete(to);
+    editing.history.record(before, &edit.text, kind);
+}
+
+/// Applies caret movement keys (`Arrow*`, `Home`, `End`) and seals the active undo coalescing group.
+fn move_caret(edit: &mut Edit, editing: &mut Editing, key: &Key, along: Along, input: &mut Input<'_, '_>) -> Used {
+    let held = key.held;
+    let selecting = if held.shift {
+        Selecting::Extend
+    } else {
+        Selecting::Collapse
+    };
+    // A word is Control's on most keyboards, and Option's on a Mac, whose Command moves to a line's ends.
+    let by_word = held.control || held.alt;
+    let (start, end) = edit.selected();
+    let collapses = selecting == Selecting::Collapse && edit.selects();
+    let caret = edit.caret;
+    match key.code.as_str() {
+        "ArrowLeft" | "Home" if held.meta => edit.move_to(line_end(edit, editing, Edge::Start, input), selecting),
+        "ArrowRight" | "End" if held.meta => edit.move_to(line_end(edit, editing, Edge::End, input), selecting),
+        "ArrowLeft" if collapses => edit.move_to(start, selecting),
+        "ArrowRight" if collapses => edit.move_to(end, selecting),
+        "ArrowLeft" => {
+            let to = if by_word {
+                edit.word_back(caret)
+            } else {
+                edit.back(caret)
+            };
+            edit.move_to(to, selecting);
+        }
+        "ArrowRight" => {
+            let to = if by_word {
+                edit.word_forward(caret)
+            } else {
+                edit.forward(caret)
+            };
+            edit.move_to(to, selecting);
+        }
+        "ArrowUp" if held.meta => edit.move_to(0, selecting),
+        "ArrowDown" if held.meta => edit.move_to(edit.text.len(), selecting),
+        "Home" if held.control => edit.move_to(0, selecting),
+        "End" if held.control => edit.move_to(edit.text.len(), selecting),
+        "Home" => edit.move_to(line_end(edit, editing, Edge::Start, input), selecting),
+        "End" => edit.move_to(line_end(edit, editing, Edge::End, input), selecting),
+        "ArrowUp" | "ArrowDown" => {
+            let toward = if key.code == "ArrowUp" {
+                Vertical::Up
+            } else {
+                Vertical::Down
+            };
+            editing.along = along;
+            let used = vertical(edit, editing, (toward, selecting), input);
+            if used == Used::Passed {
+                editing.along = Along::Caret;
+                return Used::Passed;
+            }
+        }
+        _ => return Used::Passed,
+    }
+    editing.history.seal();
+
+    Used::Used
 }
 
 /// A quad filling `rect` with `colour`, cut to `clip`.
