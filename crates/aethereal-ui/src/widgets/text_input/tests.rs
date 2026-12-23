@@ -341,3 +341,106 @@ fn the_caret_read_of_a_text_its_screen_set_stands_at_the_text_s_end() {
     assert_eq!(editing.caret_in("memory"), 2);
     assert_eq!(editing.caret_in("set_theme"), "set_theme".len());
 }
+
+#[test]
+fn undo_and_redo_coalesce_words_and_restore_caret() {
+    let mut typing = Typing::new(TextInput::new("", Ev::Changed), 40.0, 2.0);
+    for ch in "hello world".chars() {
+        let mut buf = [0u8; 4];
+        typing.typed(ch.encode_utf8(&mut buf));
+    }
+    assert_eq!(typing.input.text, "hello world");
+
+    let ctrl = Held { control: true, ..PLAIN };
+    let ctrl_shift = Held { control: true, shift: true, ..PLAIN };
+
+    // First undo steps back over "world" to "hello ".
+    typing.key("KeyZ", ctrl);
+    assert_eq!(typing.input.text, "hello ");
+    assert_eq!(typing.editing.caret, 6);
+
+    // Second undo steps back over "hello " to "".
+    typing.key("KeyZ", ctrl);
+    assert_eq!(typing.input.text, "");
+    assert_eq!(typing.editing.caret, 0);
+
+    // Undo at empty stack is a safe no-op.
+    typing.key("KeyZ", ctrl);
+    assert_eq!(typing.input.text, "");
+
+    // Redo via Ctrl+Shift+Z and Ctrl+Y walks forward cleanly.
+    typing.key("KeyZ", ctrl_shift);
+    assert_eq!(typing.input.text, "hello ");
+    assert_eq!(typing.editing.caret, 6);
+
+    typing.key("KeyY", ctrl);
+    assert_eq!(typing.input.text, "hello world");
+    assert_eq!(typing.editing.caret, 11);
+}
+
+#[test]
+fn undo_restores_selection_replaced_by_typing_paste_and_delete() {
+    let mut typing = Typing::new(TextInput::new("keep this prompt", Ev::Changed), 40.0, 2.0);
+    let ctrl = Held { control: true, ..PLAIN };
+
+    // Select all and overwrite with one character, then undo: restores full text and selection.
+    typing.key("KeyA", ctrl);
+    typing.typed("x");
+    assert_eq!(typing.input.text, "x");
+
+    typing.key("KeyZ", ctrl);
+    assert_eq!(typing.input.text, "keep this prompt");
+    assert_eq!(typing.selected(), (0, 16));
+
+    // Word backspace is an atomic undo entry.
+    typing.key("ArrowRight", PLAIN);
+    typing.key("Backspace", ctrl);
+    assert_eq!(typing.input.text, "keep this ");
+    typing.key("KeyZ", ctrl);
+    assert_eq!(typing.input.text, "keep this prompt");
+
+    // Multi-character paste is an atomic undo entry.
+    typing.typed(" pasted");
+    assert_eq!(typing.input.text, "keep this prompt pasted");
+    typing.key("KeyZ", ctrl);
+    assert_eq!(typing.input.text, "keep this prompt");
+}
+
+#[test]
+fn caret_move_splits_undo_groups_and_new_edit_clears_redo() {
+    let mut typing = Typing::new(TextInput::new("ab", Ev::Changed), 40.0, 1.0);
+    let ctrl = Held { control: true, ..PLAIN };
+    let ctrl_shift = Held { control: true, shift: true, ..PLAIN };
+
+    typing.typed("c");
+    typing.key("ArrowLeft", PLAIN);
+    typing.typed("X");
+    assert_eq!(typing.input.text, "abXc");
+
+    // Moving the caret split "X" from "c".
+    typing.key("KeyZ", ctrl);
+    assert_eq!(typing.input.text, "abc");
+
+    // Typing a new character discards the old redo branch ("abXc").
+    typing.typed("Y");
+    assert_eq!(typing.input.text, "abYc");
+    typing.key("KeyZ", ctrl_shift);
+    assert_eq!(typing.input.text, "abYc");
+}
+
+#[test]
+fn external_text_reset_clears_undo_history_and_stack_stays_bounded() {
+    let mut typing = Typing::new(TextInput::new("", Ev::Changed), 40.0, 1.0);
+    let ctrl = Held { control: true, ..PLAIN };
+
+    for idx in 0..(super::history::MAX_HISTORY_ENTRIES + 24) {
+        typing.typed(&format!("w{idx} "));
+    }
+    assert_eq!(typing.editing.history.undo.len(), super::history::MAX_HISTORY_ENTRIES);
+
+    // Programmatic clear (e.g. after submitting a prompt) wipes stale undo history.
+    typing.input.text.clear();
+    typing.key("KeyZ", ctrl);
+    assert_eq!(typing.input.text, "");
+    assert!(typing.editing.history.undo.is_empty());
+}
