@@ -4,13 +4,11 @@
 use crate::Cause;
 use crate::{
     Decision, Entry, EntryPage, ErasedRef, Found, Kept, KindSchema, Seq, StagedArtifact, StagedEvent, Stored, Unkept,
-    Vault, VaultAppending, VaultDescribing, VaultFetching, VaultKeeping, VaultOpening, VaultPaging, VaultTracing,
-    framing,
+    Vault, VaultAppending, VaultDescribing, VaultFetching, VaultFetchingMany, VaultFuture, VaultKeeping, VaultOpening,
+    VaultPaging, VaultTracing, framing,
 };
 use aethereal_data::{Digest, KindId};
-use std::boxed::Box;
 use std::collections::BTreeMap;
-use std::future;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::vec::Vec;
 
@@ -96,13 +94,13 @@ impl Vault for Memory {
     fn open(&self) -> VaultOpening<'_> {
         let head = Seq::new(self.kept().entries.len() as u64);
 
-        Box::pin(future::ready(Ok(head)))
+        VaultFuture::ready(Ok(head))
     }
 
     fn stage(&self, schema: KindSchema, payload: Vec<u8>, _: u64) -> VaultKeeping<'_> {
         let kept = self.kept().keep(schema, &payload);
 
-        Box::pin(future::ready(Ok(kept)))
+        VaultFuture::ready(Ok(kept))
     }
 
     fn append(
@@ -121,7 +119,7 @@ impl Vault for Memory {
             Some(Decision::HeadMoved { actual })
         };
         if let Some(refused) = refused {
-            return Box::pin(future::ready(Ok(refused)));
+            return VaultFuture::ready(Ok(refused));
         }
 
         for schema in schemas {
@@ -150,7 +148,7 @@ impl Vault for Memory {
         let head = Seq::new(kept.entries.len() as u64);
         drop(kept);
 
-        Box::pin(future::ready(Ok(Decision::Committed { first, head })))
+        VaultFuture::ready(Ok(Decision::Committed { first, head }))
     }
 
     fn read_entries(&self, since: Seq, limit: u32) -> VaultPaging<'_> {
@@ -160,13 +158,24 @@ impl Vault for Memory {
         let head = Seq::new(kept.entries.len() as u64);
         drop(kept);
 
-        Box::pin(future::ready(Ok(EntryPage { entries, head })))
+        VaultFuture::ready(Ok(EntryPage { entries, head }))
     }
 
     fn read_artifact(&self, digest: Digest) -> VaultFetching<'_> {
         let found = self.kept().artifacts.get(&digest).cloned().map_or(Found::Missing, Found::Found);
 
-        Box::pin(future::ready(Ok(found)))
+        VaultFuture::ready(Ok(found))
+    }
+
+    fn read_artifacts(&self, digests: Vec<Digest>) -> VaultFetchingMany<'_> {
+        let kept = self.kept();
+        let found = digests
+            .into_iter()
+            .map(|digest| kept.artifacts.get(&digest).cloned().map_or(Found::Missing, Found::Found))
+            .collect();
+        drop(kept);
+
+        VaultFuture::ready(Ok(found))
     }
 
     fn read_artifact_citations(&self, digest: Digest) -> VaultTracing<'_> {
@@ -178,13 +187,13 @@ impl Vault for Memory {
         };
         drop(kept);
 
-        Box::pin(future::ready(Ok(found)))
+        VaultFuture::ready(Ok(found))
     }
 
     fn read_schema(&self, kind_id: KindId) -> VaultDescribing<'_> {
         let found = self.kept().schemas.get(&kind_id).cloned().map_or(Found::Missing, Found::Found);
 
-        Box::pin(future::ready(Ok(found)))
+        VaultFuture::ready(Ok(found))
     }
 }
 
@@ -193,11 +202,11 @@ pub struct Broken;
 
 impl Vault for Broken {
     fn open(&self) -> VaultOpening<'_> {
-        Box::pin(future::ready(Err(Unkept)))
+        VaultFuture::ready(Err(Unkept))
     }
 
     fn stage(&self, _: KindSchema, _: Vec<u8>, _: u64) -> VaultKeeping<'_> {
-        Box::pin(future::ready(Err(Unkept)))
+        VaultFuture::ready(Err(Unkept))
     }
 
     fn append(
@@ -208,22 +217,26 @@ impl Vault for Broken {
         _: Vec<StagedArtifact>,
         _: Vec<KindSchema>,
     ) -> VaultAppending<'_> {
-        Box::pin(future::ready(Err(Unkept)))
+        VaultFuture::ready(Err(Unkept))
     }
 
     fn read_entries(&self, _: Seq, _: u32) -> VaultPaging<'_> {
-        Box::pin(future::ready(Err(Unkept)))
+        VaultFuture::ready(Err(Unkept))
     }
 
     fn read_artifact(&self, _: Digest) -> VaultFetching<'_> {
-        Box::pin(future::ready(Err(Unkept)))
+        VaultFuture::ready(Err(Unkept))
+    }
+
+    fn read_artifacts(&self, _: Vec<Digest>) -> VaultFetchingMany<'_> {
+        VaultFuture::ready(Err(Unkept))
     }
 
     fn read_artifact_citations(&self, _: Digest) -> VaultTracing<'_> {
-        Box::pin(future::ready(Err(Unkept)))
+        VaultFuture::ready(Err(Unkept))
     }
 
     fn read_schema(&self, _: KindId) -> VaultDescribing<'_> {
-        Box::pin(future::ready(Err(Unkept)))
+        VaultFuture::ready(Err(Unkept))
     }
 }

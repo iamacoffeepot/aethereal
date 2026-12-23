@@ -2,9 +2,8 @@
 //! hold the references, once however often it is kept (ADR-0063).
 
 use super::*;
-use crate::{KindSchema, StagedArtifact, StagedEvent, VaultAppending};
-use crate::{VaultDescribing, VaultFetching, VaultKeeping, VaultOpening, VaultPaging, VaultTracing};
-use std::future;
+use crate::{KindSchema, StagedArtifact, StagedEvent, VaultAppending, VaultDescribing, VaultFetching};
+use crate::{VaultFetchingMany, VaultFuture, VaultKeeping, VaultOpening, VaultPaging, VaultTracing};
 
 /// What the journal answered a read of what an artifact cites.
 #[derive(Debug, PartialEq, Eq)]
@@ -155,7 +154,7 @@ struct Unreadable;
 
 impl Vault for Unreadable {
     fn open(&self) -> VaultOpening<'_> {
-        Box::pin(future::ready(Ok(Seq::ZERO)))
+        VaultFuture::ready(Ok(Seq::ZERO))
     }
 
     fn stage(&self, schema: KindSchema, payload: Vec<u8>, recorded_at_millis: u64) -> VaultKeeping<'_> {
@@ -179,6 +178,10 @@ impl Vault for Unreadable {
 
     fn read_artifact(&self, digest: Digest) -> VaultFetching<'_> {
         Broken.read_artifact(digest)
+    }
+
+    fn read_artifacts(&self, digests: Vec<Digest>) -> VaultFetchingMany<'_> {
+        Broken.read_artifacts(digests)
     }
 
     fn read_artifact_citations(&self, digest: Digest) -> VaultTracing<'_> {

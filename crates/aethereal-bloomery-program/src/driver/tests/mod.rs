@@ -18,7 +18,7 @@ use aethereal_bloomery_journal::memory::Memory;
 use aethereal_bloomery_journal::{
     Append, Appended, Batch, Blob, Cause, EntriesRead, Entry, ErasedRef, Found, Journal, JournalSettings, KindSchema,
     ReadEntries, Ref, Seq, StagedArtifact, StagedEvent, Vault, VaultAppending, VaultDescribing, VaultFetching,
-    VaultKeeping, VaultOpening, VaultPaging, VaultTracing,
+    VaultFuture, VaultKeeping, VaultOpening, VaultPaging, VaultTracing,
 };
 use aethereal_data::{Budget, Digest, Kind, KindId, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_substrate::harness::Jobbed;
@@ -508,7 +508,7 @@ impl Vault for Shared {
     ) -> VaultAppending<'_> {
         let contention =
             mem::replace(&mut *self.contention.lock().unwrap_or_else(PoisonError::into_inner), Contention::Calm);
-        Box::pin(async move {
+        VaultFuture::pending(async move {
             if let Contention::Armed(rival) = contention {
                 let (rival_artifacts, rival_events, rival_schemas) = rival.into_parts();
                 self.memory
@@ -525,14 +525,14 @@ impl Vault for Shared {
 
     fn read_artifact(&self, digest: Digest) -> VaultFetching<'_> {
         if self.forgets.contains(&digest) {
-            return Box::pin(async { Ok(Found::Missing) });
+            return VaultFuture::ready(Ok(Found::Missing));
         }
         self.memory.read_artifact(digest)
     }
 
     fn read_artifact_citations(&self, digest: Digest) -> VaultTracing<'_> {
         if self.forgets.contains(&digest) {
-            return Box::pin(async { Ok(Found::Missing) });
+            return VaultFuture::ready(Ok(Found::Missing));
         }
         self.memory.read_artifact_citations(digest)
     }
