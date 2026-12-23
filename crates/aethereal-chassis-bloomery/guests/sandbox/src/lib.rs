@@ -310,22 +310,22 @@ aethereal_ui::view! { Sandbox, ui,
 }
 
 impl Controls for Sandbox {
-    const HOTKEYS: &'static [&'static str] = &["Space", "KeyG", "KeyR"];
+    const HOTKEYS: &'static [&'static str] = &[KeyCode::Space.as_str(), KeyCode::KeyG.as_str(), KeyCode::KeyR.as_str()];
 
     fn key(&mut self, turn: &mut Turn<'_, Self>, key: Key) -> Result<(), Fault> {
         if !self.stage_active || self.stage_paused {
             return Ok(());
         }
-        match key.code.as_str() {
-            "Space" => {
+        match key.key_code() {
+            Some(KeyCode::Space) => {
                 self.spawn_burst(12);
                 self.publish_state(turn)?;
             }
-            "KeyG" => {
+            Some(KeyCode::KeyG) => {
                 self.gravity_enabled = !self.gravity_enabled;
                 self.publish_state(turn)?;
             }
-            "KeyR" => {
+            Some(KeyCode::KeyR) => {
                 self.reset_arena();
                 self.publish_state(turn)?;
             }

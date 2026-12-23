@@ -19,6 +19,7 @@ use crate::widget::Laid;
 use aethereal_data::{Plain, Str};
 use aethereal_math::Vec2;
 use aethereal_window::Button;
+pub use aethereal_window::KeyCode;
 
 /// What the pointer did at a widget, each place in the widget's own coordinates: from its border box's top left.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -50,6 +51,12 @@ pub struct Key {
 }
 
 impl Key {
+    /// The typed physical [`KeyCode`] for this key press (`None` for unlisted international/media keys).
+    #[must_use]
+    pub fn key_code(&self) -> Option<KeyCode> {
+        KeyCode::parse(&self.code)
+    }
+
     /// Whether it types text when pressed as it was: a key whose meaning is one character, with neither Control nor
     /// Meta held, as the window sends its text after it (ADR-0051).
     #[must_use]
@@ -73,6 +80,18 @@ pub enum First {
 }
 
 impl First {
+    /// A [`First::Key`] constructed from a typed [`KeyCode`].
+    #[must_use]
+    pub const fn key(code: KeyCode) -> Self {
+        Self::Key(code.as_str())
+    }
+
+    /// A [`First::Alt`] constructed from a typed [`KeyCode`].
+    #[must_use]
+    pub const fn alt(code: KeyCode) -> Self {
+        Self::Alt(code.as_str())
+    }
+
     /// Whether `key`, pressed, is this.
     #[must_use]
     pub fn takes(self, key: &Key) -> bool {
@@ -253,9 +272,9 @@ impl<'input, 'fonts> Input<'input, 'fonts> {
     /// with C copies the screen's selection; any other key is passed.
     pub fn selection_key(&mut self, key: &Key) -> Used {
         let command = key.held.command();
-        match key.code.as_str() {
-            "KeyA" if command => self.select_all(),
-            "KeyC" if command => self.copy_selection(),
+        match key.key_code() {
+            Some(KeyCode::KeyA) if command => self.select_all(),
+            Some(KeyCode::KeyC) if command => self.copy_selection(),
             _ => return Used::Passed,
         }
 

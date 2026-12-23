@@ -36,7 +36,7 @@ pub(super) use presses::Presses;
 
 use super::clipboard::{self, Clipping};
 use super::drags::{Away, Ended};
-use super::keys::{self, ARROW_DOWN, ARROW_UP, END, ESCAPE, HOME, MenuMove, Role, TAB};
+use super::keys::{self, MenuMove, Role};
 use super::popups::{self, Pressing};
 use super::selection::Copies;
 use super::{Fresh, Last, Listed, Orders, Screen, Steering, Worked, flat_of};
@@ -50,7 +50,7 @@ use aethereal_actor::{Answered, Level, ProtocolRef, Time};
 use aethereal_data::{ActorId, Plain};
 use aethereal_math::Vec2;
 use aethereal_render::draw_list::{Entry, Pointer};
-use aethereal_window::{AllowIme, Button, Cursor, ImeAllowed, KeyEvent, Keyed, Over, Pointed, PointerEvent};
+use aethereal_window::{AllowIme, Button, Cursor, ImeAllowed, KeyCode, KeyEvent, Keyed, Over, Pointed, PointerEvent};
 
 /// The window's input method was asked to compose, or to stop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -518,7 +518,7 @@ impl Screen {
             Focus::Nowhere => (None, Vec::new()),
         };
         if focused == Some(Used::Used) {
-            let activates = matches!(key.code.as_str(), "Enter" | "NumpadEnter" | "Space");
+            let activates = matches!(key.key_code(), Some(KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space));
             if activates && heard.raised.len() > before {
                 if let Focus::On(path) = &focus {
                     self.chosen(path);
@@ -549,13 +549,13 @@ impl Screen {
     /// ArrowDown/ArrowUp/Home/End step across focusable items inside the topmost open popup when not typing; and
     /// Escape shuts the topmost open popup, or with none open clears focus while a widget has it.
     fn focus_key(&mut self, key: &Key, heard: &mut Heard) -> Used {
-        match key.code.as_str() {
-            TAB => self.tab(key.held.shift, heard),
-            ESCAPE => self.escape(heard),
-            ARROW_DOWN => self.step_popup(MenuMove::Next, heard),
-            ARROW_UP => self.step_popup(MenuMove::Previous, heard),
-            HOME => self.step_popup(MenuMove::First, heard),
-            END => self.step_popup(MenuMove::Last, heard),
+        match key.key_code() {
+            Some(KeyCode::Tab) => self.tab(key.held.shift, heard),
+            Some(KeyCode::Escape) => self.escape(heard),
+            Some(KeyCode::ArrowDown) => self.step_popup(MenuMove::Next, heard),
+            Some(KeyCode::ArrowUp) => self.step_popup(MenuMove::Previous, heard),
+            Some(KeyCode::Home) => self.step_popup(MenuMove::First, heard),
+            Some(KeyCode::End) => self.step_popup(MenuMove::Last, heard),
             _ => Used::Passed,
         }
     }

@@ -8,7 +8,7 @@
 
 use super::press::ring;
 use crate::fonts::Measuring;
-use crate::input::{Event, Hears, Input, Key, Pointing, Raised, Raising, Used};
+use crate::input::{Event, Hears, Input, Key, KeyCode, Pointing, Raised, Raising, Used};
 use crate::style::Style;
 use crate::widget::{Arrange, Draws, Laid, Offer, Offered, Quad, Sample, Widget};
 use aethereal_data::Plain;
@@ -18,7 +18,16 @@ use aethereal_render::text::Colour;
 use aethereal_window::{Button, Cursor};
 
 /// The keys that step a slider with focus.
-const STEPS: &[&str] = &["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"];
+const STEPS: &[&str] = &[
+    KeyCode::ArrowLeft.as_str(),
+    KeyCode::ArrowRight.as_str(),
+    KeyCode::ArrowUp.as_str(),
+    KeyCode::ArrowDown.as_str(),
+    KeyCode::PageUp.as_str(),
+    KeyCode::PageDown.as_str(),
+    KeyCode::Home.as_str(),
+    KeyCode::End.as_str(),
+];
 
 /// How many steps Page Up and Page Down take.
 const PAGE: f32 = 10.0;
@@ -214,13 +223,13 @@ impl<E: Event> Widget for Slider<E> {
     fn key(&self, _: &mut Sliding, key: &Key, input: &mut Input<'_, '_>) -> Used {
         let (least, most) = self.ends();
         let stride = self.stride();
-        let value = match key.code.as_str() {
-            "ArrowLeft" | "ArrowDown" => self.value - stride,
-            "ArrowRight" | "ArrowUp" => self.value + stride,
-            "PageDown" => stride.mul_add(-PAGE, self.value),
-            "PageUp" => stride.mul_add(PAGE, self.value),
-            "Home" => least,
-            "End" => most,
+        let value = match key.key_code() {
+            Some(KeyCode::ArrowLeft | KeyCode::ArrowDown) => self.value - stride,
+            Some(KeyCode::ArrowRight | KeyCode::ArrowUp) => self.value + stride,
+            Some(KeyCode::PageDown) => stride.mul_add(-PAGE, self.value),
+            Some(KeyCode::PageUp) => stride.mul_add(PAGE, self.value),
+            Some(KeyCode::Home) => least,
+            Some(KeyCode::End) => most,
             _ => return Used::Passed,
         };
         self.set(value, input);

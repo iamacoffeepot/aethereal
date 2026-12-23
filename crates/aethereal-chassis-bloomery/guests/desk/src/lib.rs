@@ -462,13 +462,19 @@ impl aethereal_ui::DefaultPin for Desk {
 }
 
 impl Controls for Desk {
-    const HOTKEYS: &'static [&'static str] = &["Escape", "F1", "AltLeft", "AltRight", "Backquote"];
+    const HOTKEYS: &'static [&'static str] = &[
+        KeyCode::Escape.as_str(),
+        KeyCode::F1.as_str(),
+        KeyCode::AltLeft.as_str(),
+        KeyCode::AltRight.as_str(),
+        KeyCode::Backquote.as_str(),
+    ];
     const FIRST: &'static [First] = &[
-        First::Key("Escape"),
-        First::Key("F1"),
-        First::Alt("Backquote"),
-        First::Key("AltLeft"),
-        First::Key("AltRight"),
+        First::key(KeyCode::Escape),
+        First::key(KeyCode::F1),
+        First::alt(KeyCode::Backquote),
+        First::key(KeyCode::AltLeft),
+        First::key(KeyCode::AltRight),
     ];
 
     fn takes_every_key(&self) -> bool {
@@ -476,37 +482,21 @@ impl Controls for Desk {
     }
 
     fn key(&mut self, turn: &mut Turn<'_, Self>, key: Key) -> Result<(), Fault> {
-        if key.code == "Escape" {
-            if self.bloom_modal_open() {
-                self.dismiss_bloom_modal();
-                self.settle_focus();
-            } else {
-                self.ui.shut_popups();
+        match key.key_code() {
+            Some(KeyCode::Escape) => {
+                if self.bloom_modal_open() {
+                    self.dismiss_bloom_modal();
+                    self.settle_focus();
+                } else {
+                    self.ui.shut_popups();
+                }
             }
-            return Ok(());
-        }
-        if key.code == "F1" || (key.code == "Backquote" && key.held.alt) {
-            self.pen_preview.clear();
-            if self.any_popover_open() {
-                self.close_popovers();
-                self.settle_focus();
-            } else if self.tool.captures() {
-                self.tool = ToolMode::None;
-                self.focus_line();
-            } else if self.state.visibility() == Visibility::Open {
-                self.enter_play_mode(turn)?;
-            } else {
-                self.enter_direct_mode(turn)?;
-            }
-            return Ok(());
-        }
-        if key.held.command() {
-            match key.code.as_str() {
-                "KeyZ" if key.held.shift => self.redo_stroke(),
-                "KeyZ" => self.undo_stroke(),
-                "KeyY" => self.redo_stroke(),
-                _ => {}
-            }
+            Some(KeyCode::F1) => self.toggle_desk_mode(turn)?,
+            Some(KeyCode::Backquote) if key.held.alt => self.toggle_desk_mode(turn)?,
+            Some(KeyCode::KeyZ) if key.held.command() && key.held.shift => self.redo_stroke(),
+            Some(KeyCode::KeyZ) if key.held.command() => self.undo_stroke(),
+            Some(KeyCode::KeyY) if key.held.command() => self.redo_stroke(),
+            _ => {}
         }
 
         Ok(())
@@ -514,6 +504,25 @@ impl Controls for Desk {
 
     fn resized(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.sync_stage_rect(turn)
+    }
+}
+
+impl Desk {
+    /// Toggles Desk focus/play mode or dismisses open popovers/markup tools on `F1` / `Alt+Backquote`.
+    fn toggle_desk_mode(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.pen_preview.clear();
+        if self.any_popover_open() {
+            self.close_popovers();
+            self.settle_focus();
+        } else if self.tool.captures() {
+            self.tool = ToolMode::None;
+            self.focus_line();
+        } else if self.state.visibility() == Visibility::Open {
+            self.enter_play_mode(turn)?;
+        } else {
+            self.enter_direct_mode(turn)?;
+        }
+        Ok(())
     }
 }
 
