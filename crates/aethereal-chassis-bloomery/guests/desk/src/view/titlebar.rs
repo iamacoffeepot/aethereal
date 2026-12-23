@@ -1,0 +1,330 @@
+//! Studio titlebar subview: brand button, Projects sidebar toggle, Preferences popover, Right Panel toggle, and window controls.
+
+use crate::Desk;
+use crate::canvas::TitlebarDrag;
+use crate::styles::{
+    HERO_STAMP, compact_glyph_slot, dropdown_caption, header_icon_btn, hero_blossom, horizontal_rim,
+    prefs_caption_note, prefs_option_btn, prefs_option_row, prefs_option_text, prefs_popover_panel, queue_badge_text,
+    rail_chrome_cluster, stage_picker_row, stamp_layer, status_dot, studio_titlebar_row, studio_titlebar_shell,
+    tip_box, tip_text, titlebar_brand_btn, titlebar_drag_slot, titlebar_left_cluster, titlebar_sep,
+    titlebar_status_pill, titlebar_status_text, titlebar_win_cluster, topbar_panel_toggle_btn,
+    topbar_panel_toggle_text, whole, win_ctrl_btn,
+};
+use aethereal_lattice::icons::Icon;
+use aethereal_ui::prelude::*;
+
+aethereal_ui::subview! { Titlebar for Desk, ui,
+    Column {
+        name: studio_titlebar,
+        style: studio_titlebar_shell(self.theme),
+        Row { style: studio_titlebar_row,
+            Row { style: titlebar_left_cluster,
+                Tooltip { side: Side::Below, delay: self.tip_delay(),
+                    Button {
+                        name: brand_home_btn,
+                        style: titlebar_brand_btn,
+                        click => self.switch_to_void(),
+                        Row { style: stage_picker_row,
+                            Stack { name: hero_stamp, style: hero_blossom,
+                                Svg { .., style: stamp_layer(HERO_STAMP, self.stamp_frame_colour()), source: self.hero_seal(), fit: PictureFit::Contain }
+                                Svg { style: stamp_layer(HERO_STAMP, self.stamp_blossom_colour()), source: self.blossom(), fit: PictureFit::Contain, angle: self.bloom_angle() }
+                                Svg { style: stamp_layer(HERO_STAMP, self.stamp_heart_colour()), source: self.stamens(), fit: PictureFit::Contain, angle: self.heart_angle() }
+                            }
+                        }
+                    }
+                    Column { style: tip_box(self.theme),
+                        Text { style: tip_text(self.theme), "Home / Void workspace" }
+                    }
+                }
+                Tooltip { side: Side::Below, delay: self.tip_delay(),
+                    Button {
+                        name: projects_sidebar_btn,
+                        style: topbar_panel_toggle_btn(self.theme, self.projects_sidebar_open()) {
+                            hover_background: self.sidebar_hover_bg(),
+                            press_background: self.sidebar_press_bg(),
+                        },
+                        click => self.toggle_projects_sidebar(),
+                        Row { style: stage_picker_row,
+                            Svg { ..,
+                                style: compact_glyph_slot(self.chevron_colour()),
+                                source: self.projects_sidebar_icon(),
+                                fit: PictureFit::Contain,
+                            }
+                            Text { style: topbar_panel_toggle_text(self.theme, self.projects_sidebar_open()), "Projects" }
+                            Column {
+                                show: self.other_stage_has_activity(),
+                                style: status_dot(self.working_dot_colour()),
+                            }
+                        }
+                    }
+                    Column { style: tip_box(self.theme),
+                        Text { style: tip_text(self.theme), "{self.projects_sidebar_tooltip()}" }
+                    }
+                }
+            }
+            Stack { style: titlebar_drag_slot,
+                Row { style: titlebar_status_pill(self.theme, self.is_recording(), self.is_waiting()),
+                    Column {
+                        show: self.titlebar_status_dot_visible(),
+                        style: status_dot(self.titlebar_status_dot_colour()),
+                    }
+                    Text {
+                        style: titlebar_status_text(self.theme, self.is_recording(), self.window_focused),
+                        "{self.titlebar_status_label()}"
+                    }
+                }
+                TitlebarDrag {
+                    name: titlebar_drag,
+                    style: whole,
+                    action => self.on_window_chrome(),
+                }
+            }
+            Row { style: rail_chrome_cluster,
+                Tooltip { side: Side::Below, delay: self.tip_delay(),
+                    Popup { ..,
+                        name: prefs_btn,
+                        side: Side::Below,
+                        inside: Inside::Stays,
+                        style: header_icon_btn(self.theme, self.prefs_menu_open()),
+                        Svg { ..,
+                            style: compact_glyph_slot(self.chevron_colour()),
+                            source: self.icon(Icon::Settings),
+                            fit: PictureFit::Contain,
+                        }
+                        Column {
+                            name: prefs_popover,
+                            style: prefs_popover_panel(self.theme),
+                            Text { style: dropdown_caption(self.theme), "THEME" }
+                            Row { style: prefs_option_row,
+                                Button {
+                                    name: theme_sumi_btn,
+                                    style: prefs_option_btn(self.theme, self.is_sumi()),
+                                    click => self.set_theme_sumi(),
+                                    Text { style: prefs_option_text(self.theme, self.is_sumi()), "Sumi" }
+                                }
+                                Button {
+                                    name: theme_obsidian_btn,
+                                    style: prefs_option_btn(self.theme, self.is_obsidian()),
+                                    click => self.set_theme_obsidian(),
+                                    Text { style: prefs_option_text(self.theme, self.is_obsidian()), "Obsidian" }
+                                }
+                            }
+                            Row { style: prefs_option_row,
+                                Button {
+                                    name: theme_kuro_btn,
+                                    style: prefs_option_btn(self.theme, self.is_kuro()),
+                                    click => self.set_theme_kuro(),
+                                    Text { style: prefs_option_text(self.theme, self.is_kuro()), "Kuro" }
+                                }
+                                Button {
+                                    name: theme_washi_btn,
+                                    style: prefs_option_btn(self.theme, self.is_washi()),
+                                    click => self.set_theme_washi(),
+                                    Text { style: prefs_option_text(self.theme, self.is_washi()), "Washi" }
+                                }
+                            }
+                            Column { style: horizontal_rim(self.header_rim()) }
+                            Text { style: dropdown_caption(self.theme), "UI SCALE" }
+                            Row { style: prefs_option_row,
+                                Button {
+                                    name: scale_100_btn,
+                                    style: prefs_option_btn(self.theme, self.is_ui_scale_100()),
+                                    click => self.set_ui_scale_100(),
+                                    Text { style: prefs_option_text(self.theme, self.is_ui_scale_100()), "100%" }
+                                }
+                                Button {
+                                    name: scale_115_btn,
+                                    style: prefs_option_btn(self.theme, self.is_ui_scale_115()),
+                                    click => self.set_ui_scale_115(),
+                                    Text { style: prefs_option_text(self.theme, self.is_ui_scale_115()), "115%" }
+                                }
+                                Button {
+                                    name: scale_130_btn,
+                                    style: prefs_option_btn(self.theme, self.is_ui_scale_130()),
+                                    click => self.set_ui_scale_130(),
+                                    Text { style: prefs_option_text(self.theme, self.is_ui_scale_130()), "130%" }
+                                }
+                            }
+                            Column { style: horizontal_rim(self.header_rim()) }
+                            Text { style: dropdown_caption(self.theme), "DOCK SIDE" }
+                            Row { style: prefs_option_row,
+                                Button {
+                                    name: dock_left_btn,
+                                    style: prefs_option_btn(self.theme, self.is_left_rail()),
+                                    click => self.set_dock_left(),
+                                    Text { style: prefs_option_text(self.theme, self.is_left_rail()), "Dock Left" }
+                                }
+                                Button {
+                                    name: dock_right_btn,
+                                    style: prefs_option_btn(self.theme, self.is_right_rail()),
+                                    click => self.set_dock_right(),
+                                    Text { style: prefs_option_text(self.theme, self.is_right_rail()), "Dock Right" }
+                                }
+                            }
+                            Column { style: horizontal_rim(self.header_rim()) }
+                            Text { style: dropdown_caption(self.theme), "SABI STEERING CADENCE" }
+                            Row { style: prefs_option_row,
+                                Button {
+                                    name: cadence_per_edit_btn,
+                                    style: prefs_option_btn(self.theme, self.is_cadence_per_edit()),
+                                    click => self.set_cadence_per_edit(),
+                                    Text { style: prefs_option_text(self.theme, self.is_cadence_per_edit()), "Edit" }
+                                }
+                                Button {
+                                    name: cadence_per_compile_btn,
+                                    style: prefs_option_btn(self.theme, self.is_cadence_per_compile()),
+                                    click => self.set_cadence_per_compile(),
+                                    Text { style: prefs_option_text(self.theme, self.is_cadence_per_compile()), "Compile" }
+                                }
+                                Button {
+                                    name: cadence_pre_pr_btn,
+                                    style: prefs_option_btn(self.theme, self.is_cadence_pre_pr()),
+                                    click => self.set_cadence_pre_pr(),
+                                    Text { style: prefs_option_text(self.theme, self.is_cadence_pre_pr()), "Pre-PR" }
+                                }
+                            }
+                            Text { style: prefs_caption_note(self.theme), "{self.steering_cadence_hint()}" }
+                            Column { style: horizontal_rim(self.header_rim()) }
+                            Text { style: dropdown_caption(self.theme), "IDLE HIBERNATION" }
+                            Row { style: prefs_option_row,
+                                Button {
+                                    name: hibernate_off_btn,
+                                    style: prefs_option_btn(self.theme, self.is_hibernation_off()),
+                                    click => self.set_hibernation_off(),
+                                    Text { style: prefs_option_text(self.theme, self.is_hibernation_off()), "Off" }
+                                }
+                                Button {
+                                    name: hibernate_5m_btn,
+                                    style: prefs_option_btn(self.theme, self.is_hibernation_5m()),
+                                    click => self.set_hibernation_5m(),
+                                    Text { style: prefs_option_text(self.theme, self.is_hibernation_5m()), "5m" }
+                                }
+                                Button {
+                                    name: hibernate_15m_btn,
+                                    style: prefs_option_btn(self.theme, self.is_hibernation_15m()),
+                                    click => self.set_hibernation_15m(),
+                                    Text { style: prefs_option_text(self.theme, self.is_hibernation_15m()), "15m" }
+                                }
+                            }
+                            Row { style: prefs_option_row,
+                                Button {
+                                    name: auto_compact_btn,
+                                    style: prefs_option_btn(self.theme, self.is_auto_compact_enabled()),
+                                    click => self.toggle_auto_compact_on_hibernate(),
+                                    Text {
+                                        style: prefs_option_text(self.theme, self.is_auto_compact_enabled()),
+                                        "{self.auto_compact_toggle_label()}"
+                                    }
+                                }
+                            }
+                            Column { style: horizontal_rim(self.header_rim()) }
+                            Text { style: dropdown_caption(self.theme), "ACTIVE BAR LIMIT" }
+                            Row { style: prefs_option_row,
+                                Button {
+                                    name: lru_cap_4_btn,
+                                    style: prefs_option_btn(self.theme, self.is_lru_cap_4()),
+                                    click => self.set_lru_cap_4(),
+                                    Text { style: prefs_option_text(self.theme, self.is_lru_cap_4()), "4" }
+                                }
+                                Button {
+                                    name: lru_cap_8_btn,
+                                    style: prefs_option_btn(self.theme, self.is_lru_cap_8()),
+                                    click => self.set_lru_cap_8(),
+                                    Text { style: prefs_option_text(self.theme, self.is_lru_cap_8()), "8" }
+                                }
+                                Button {
+                                    name: lru_cap_12_btn,
+                                    style: prefs_option_btn(self.theme, self.is_lru_cap_12()),
+                                    click => self.set_lru_cap_12(),
+                                    Text { style: prefs_option_text(self.theme, self.is_lru_cap_12()), "12" }
+                                }
+                            }
+                        }
+                    }
+                    Column { style: tip_box(self.theme),
+                        Text { style: tip_text(self.theme), "Workspace preferences" }
+                    }
+                }
+                Tooltip { side: Side::Below, delay: self.tip_delay(),
+                    Button {
+                        name: right_panel_btn,
+                        style: topbar_panel_toggle_btn(self.theme, self.right_panel_open()) {
+                            hover_background: self.sidebar_hover_bg(),
+                            press_background: self.sidebar_press_bg(),
+                        },
+                        click => self.toggle_right_panel(),
+                        Row { style: stage_picker_row,
+                            Svg { ..,
+                                style: compact_glyph_slot(self.chevron_colour()),
+                                source: self.drawer_panel_icon(),
+                                fit: PictureFit::Contain,
+                            }
+                            Text { style: topbar_panel_toggle_text(self.theme, self.right_panel_open()), "Panel" }
+                            Column {
+                                show: self.show_queue_dot(),
+                                style: status_dot(self.queue_dot_colour()),
+                            }
+                            Text {
+                                show: self.show_queue_count_badge(),
+                                style: queue_badge_text(self.theme, self.right_panel_open()),
+                                "{self.queue_count_badge_text()}"
+                            }
+                        }
+                    }
+                    Column { style: tip_box(self.theme),
+                        Text { style: tip_text(self.theme), "{self.right_panel_tooltip()}" }
+                    }
+                }
+            }
+            Column { style: titlebar_sep(self.theme) }
+            Row { style: titlebar_win_cluster,
+                Tooltip { side: Side::Below, delay: self.tip_delay(),
+                    Button {
+                        name: win_min_btn,
+                        style: win_ctrl_btn(false),
+                        click => self.window_minimize(),
+                        Svg { ..,
+                            style: compact_glyph_slot(self.titlebar_win_icon_colour()),
+                            source: self.icon(Icon::Minus),
+                            fit: PictureFit::Contain,
+                        }
+                    }
+                    Column { style: tip_box(self.theme),
+                        Text { style: tip_text(self.theme), "Minimize" }
+                    }
+                }
+                Tooltip { side: Side::Below, delay: self.tip_delay(),
+                    Button {
+                        name: win_max_btn,
+                        style: win_ctrl_btn(false),
+                        click => self.window_toggle_maximize(),
+                        Svg { ..,
+                            style: compact_glyph_slot(self.titlebar_win_icon_colour()),
+                            source: self.window_max_icon(),
+                            fit: PictureFit::Contain,
+                        }
+                    }
+                    Column { style: tip_box(self.theme),
+                        Text { style: tip_text(self.theme), "{self.window_max_tooltip()}" }
+                    }
+                }
+                Tooltip { side: Side::Below, delay: self.tip_delay(),
+                    Button {
+                        name: win_close_btn,
+                        style: win_ctrl_btn(true) { hover_background: self.close_hover_bg(), press_background: self.close_press_bg() },
+                        click => self.window_close(),
+                        Svg { ..,
+                            style: compact_glyph_slot(self.titlebar_close_icon_colour()),
+                            source: self.icon(Icon::Clear),
+                            fit: PictureFit::Contain,
+                        }
+                    }
+                    Column { style: tip_box(self.theme),
+                        Text { style: tip_text(self.theme), "Close" }
+                    }
+                }
+            }
+        }
+        Column { style: horizontal_rim(self.header_rim()) }
+    }
+}

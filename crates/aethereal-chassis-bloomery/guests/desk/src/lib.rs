@@ -40,7 +40,6 @@ use desk_state::{
     OpenFile, OpenReview, PenPreview, PendingDraftBind, ReviewSabiPanel, StageRectSync, StepPending, VoidDrawerDrag,
     VoidDrawerPos,
 };
-use events::__DeskEventArgs;
 pub use items::{
     AgentStageTimelineItem, AgentTabItem, ArchivedProjectItem, AttachmentChipItem, ChatItem, ConfigOptionItem,
     DrawerTab, EffortLevel, FileEntry, FileLineItem, HistoryAgentItem, HistoryPopoverItem, ModelSubmenuItem, PatchItem,
@@ -57,7 +56,11 @@ pub use state::{Activity, DeskState, Placement, Submission, Visibility};
 pub use styles::WorkbenchTheme;
 pub use thread::{ChatMessage, ChatRole, Moment, Thread};
 pub use tool_group::{Reported, ToolGroup, ToolStatus};
-pub use view::DeskNode;
+pub use view::{
+    AgentStageNode, BloomModalNode, ChatPaneNode, ComposerNode, DeskNode, ExportPaneNode, FileStageNode, FilesPaneNode,
+    HistoryStageNode, LensStripNode, ProjectsSidebarNode, QueuePaneNode, ReviewPreviewBarNode, ReviewStageNode,
+    RightPanelNode, TitlebarNode,
+};
 use xray::{DeskDescribeEntry, DeskInspectPixel, XrayRuntime};
 
 use aethereal_actor::{
@@ -321,19 +324,19 @@ impl Desk {
     /// Whether the Workspace Preferences popup (`Theme`, `UI Scale`, `Dock Side`, etc.) is open.
     #[must_use]
     pub fn prefs_menu_open(&self) -> bool {
-        self.ui.popup_open(&DeskNode::PrefsBtn.path())
+        self.ui.popup_open(&DeskNode::Titlebar(TitlebarNode::PrefsBtn).path())
     }
 
     /// Whether the lightweight Chat History (`⏱`) popup is open.
     #[must_use]
     pub fn agent_history_popover_open(&self) -> bool {
-        self.ui.popup_open(&DeskNode::AgentHistoryBtn.path())
+        self.ui.popup_open(&DeskNode::chat(ChatPaneNode::AgentHistoryBtn).path())
     }
 
     /// Whether the Provider picker popup in the composer footer is open.
     #[must_use]
     pub fn provider_menu_open(&self) -> bool {
-        self.ui.popup_open(&DeskNode::ProviderBtn.path())
+        self.ui.popup_open(&DeskNode::composer(ComposerNode::ProviderBtn).path())
     }
 
     /// Whether any screen-managed popup is currently open.

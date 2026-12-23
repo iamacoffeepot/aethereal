@@ -1,0 +1,11 @@
+//! Full-stage overlay subviews (File viewer, Agent history, Agent timeline, and Code Review).
+
+pub mod agent;
+pub mod file;
+pub mod history;
+pub mod review;
+
+pub use agent::{AgentStage, AgentStageNode};
+pub use file::{FileStage, FileStageNode};
+pub use history::{HistoryStage, HistoryStageNode};
+pub use review::{ReviewPreviewBar, ReviewPreviewBarNode, ReviewStage, ReviewStageNode};

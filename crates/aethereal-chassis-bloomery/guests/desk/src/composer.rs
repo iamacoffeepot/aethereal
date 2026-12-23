@@ -5,7 +5,7 @@ use crate::items::{
     REC_CHIP_TAG, STROKE_CHIP_TAG, ThinkingDot, clamp_chip_label, format_exact_utc, format_time_ago, pin_chip_preview,
     recording_chip_preview, stroke_chip_preview, tool_call_items,
 };
-use crate::{Desk, DeskNode};
+use crate::{ComposerNode, Desk, DeskNode};
 use aethereal_actor::{Fault, Tick, Turn};
 use aethereal_bloomery_desk_ui::canvas::{self, ToolMode};
 use aethereal_bloomery_desk_ui::styles;
@@ -23,7 +23,7 @@ use core::fmt::Write as _;
 impl Desk {
     #[must_use]
     pub fn effort_menu_open(&self) -> bool {
-        self.ui.popup_open(&DeskNode::EffortBtn.path())
+        self.ui.popup_open(&DeskNode::composer(ComposerNode::EffortBtn).path())
     }
 
     #[must_use]
@@ -450,7 +450,7 @@ impl Desk {
     }
 
     pub fn focus_line(&mut self) {
-        self.ui.focus(&DeskNode::Prompt.path());
+        self.ui.focus(&DeskNode::composer(ComposerNode::Prompt).path());
     }
 
     /// Clears active markup strokes, pins, recorded sequences, and drag preview once submitted or captured.

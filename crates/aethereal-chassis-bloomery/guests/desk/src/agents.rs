@@ -1,5 +1,6 @@
 //! Multi-agent view models, session stream switching, timeline restoration, and lifecycle actions for [`Desk`].
 
+use crate::ChatPaneNode;
 use crate::Desk;
 use crate::desk_state::{
     ActiveAgent, AgentConnectionNotice, DraftAgentTab, FollowedAgentSession, InlineAgentRename, OpenAgentStage,
@@ -1387,7 +1388,7 @@ impl Desk {
             return;
         };
         self.agent_rename = InlineAgentRename::Editing { agent_id: agent.id, draft: agent.title.clone() };
-        self.ui.focus(&crate::DeskNode::AgentRenameInput.path());
+        self.ui.focus(&crate::DeskNode::chat(ChatPaneNode::AgentRenameInput).path());
     }
 
     /// Commits the inline agent rename draft to `StageBus`.

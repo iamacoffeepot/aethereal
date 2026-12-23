@@ -4,7 +4,7 @@
 use crate::{Desk, StageBus, VoidBackdrop};
 use aethereal_actor::Requests;
 use aethereal_actor::{ActorRef, Beginning, Fault, Prepare, Render, Services, Tick, Turn, actor, child, path};
-use aethereal_bloomery_desk::DeskNode;
+use aethereal_bloomery_desk::{ComposerNode, DeskNode, RightPanelNode};
 use aethereal_data::Plain;
 use aethereal_data::{ActorPath, Bound, Kind, PathSegment, text};
 use aethereal_lattice::palette::{Opacity, Palette, Surface, Theme};
@@ -561,10 +561,11 @@ fn the_studio_v3_dock_frames_full_height_stage_with_zero_top_bar() -> Result<(),
     let Some(whole) = state.ui.laid(&root()) else {
         return Err(Unheard::Program(String::from("the desk was not laid out")));
     };
-    let Some(sidebar) = state.ui.laid(&DeskNode::Sidebar.path()) else {
+    let Some(sidebar) = state.ui.laid(&DeskNode::RightPanel(RightPanelNode::Sidebar).path()) else {
         return Err(Unheard::Program(String::from("the right sidebar was not laid out")));
     };
-    let Some(line) = state.ui.laid(&DeskNode::Prompt.path()) else {
+    let prompt = DeskNode::composer(ComposerNode::Prompt).path();
+    let Some(line) = state.ui.laid(&prompt) else {
         return Err(Unheard::Program(String::from("the line was not laid out")));
     };
 
