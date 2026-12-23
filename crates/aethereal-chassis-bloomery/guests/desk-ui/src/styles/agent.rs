@@ -1,7 +1,7 @@
 //! Restrained Studio v5 styles for Bloomery's multi-agent header bar, switcher popover, inline rename,
 //! degraded-connection banner, sidebar agent tree, Main-chat active-agent cards, and full-stage `StageLens::Agent`.
 
-use super::theme::{STAGE_LENS_STRIP_HEIGHT_PIXELS, WorkbenchTheme, chrome};
+use super::theme::{STAGE_LENS_STRIP_HEIGHT_PIXELS, WorkbenchTheme, chrome, desk_popover_surface};
 use aethereal_lattice::styles::{gap, pad};
 use aethereal_render::text::{Colour, Font};
 use aethereal_ui::prelude::*;
@@ -127,15 +127,11 @@ pub fn agent_meta_chip_text(theme: WorkbenchTheme, actionable: bool) -> Style {
 /// Inline dropdown panel below the agent bar (used for switcher list and `⋯` overflow menu).
 #[must_use]
 pub fn agent_dropdown_panel(theme: WorkbenchTheme) -> Style {
-    let palette = chrome(theme);
     Style {
         width: Length::Pixels(244.0),
         padding: pad(8.0, 8.0, 6.0, 6.0),
         gap: gap(0.0, 2.0),
-        background: palette.popup_bg,
-        border: Border { width: 1.0, colour: palette.popup_border },
-        radius: 8.0,
-        ..Style::default()
+        ..desk_popover_surface(theme)
     }
 }
 
@@ -651,16 +647,11 @@ pub fn agent_context_branch_text(theme: WorkbenchTheme) -> Style {
 /// Lightweight History popover panel anchored beneath the `⏱` button inside Chat.
 #[must_use]
 pub fn agent_history_popover_panel(theme: WorkbenchTheme) -> Style {
-    let palette = chrome(theme);
     Style {
         width: Length::Pixels(272.0),
         padding: pad(8.0, 8.0, 8.0, 8.0),
         gap: gap(0.0, 6.0),
-        background: palette.popup_bg,
-        border: Border { width: 1.0, colour: palette.popup_border },
-        radius: 8.0,
-        align_items: Alignment::Stretch,
-        ..Style::default()
+        ..desk_popover_surface(theme)
     }
 }
 

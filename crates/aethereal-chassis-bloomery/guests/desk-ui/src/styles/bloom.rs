@@ -1,6 +1,6 @@
 //! Modal, capability trust audit, and `.bloom` import/export styles for the Bloomery Studio Desk.
 
-use super::theme::{WorkbenchTheme, chrome};
+use super::theme::{WorkbenchTheme, chrome, desk_modal_surface};
 use aethereal_lattice::styles::{gap, pad};
 use aethereal_render::text::{Colour, Font};
 use aethereal_ui::prelude::*;
@@ -160,15 +160,11 @@ aethereal_ui::style! {
         padding: pad(24.0, 24.0, 24.0, 24.0),
     }
 
-    /// Elevated `.bloom` modal surface using `popup_bg`/`popup_border` so it stands cleanly apart from background chrome.
-    pub bloom_modal_card(theme: WorkbenchTheme) {
+    /// Elevated `.bloom` modal surface aligned with `aethereal-lattice` (`RADIUS_MODAL_PIXELS` + `Shadow::POPUP`).
+    pub bloom_modal_card(theme: WorkbenchTheme): desk_modal_surface(theme) {
         width: Length::Pixels(BLOOM_MODAL_WIDTH_PIXELS),
         padding: pad(20.0, 20.0, 18.0, 18.0),
         gap: gap(12.0, 12.0),
-        radius: 10.0,
-        background: chrome(theme).popup_bg,
-        border: Border { width: 1.0, colour: chrome(theme).popup_border },
-        shrink: 0.0,
     }
 
     /// Top header row inside the `.bloom` modal.

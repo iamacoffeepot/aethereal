@@ -268,8 +268,17 @@ pub(super) fn tops(flat: &[Flat<'_>], surfaces: &[Surface]) -> Vec<usize> {
     tops
 }
 
+/// Returns `focus_trap` only when its target node is mounted and reachable in `flat`.
+fn active_trap<'a>(flat: &[Flat<'_>], surfaces: &[Surface], focus_trap: Option<&'a KeyPath>) -> Option<&'a KeyPath> {
+    focus_trap.filter(|scope| flat.iter().zip(surfaces).any(|(node, surface)| surface.reaches() && node.path == *scope))
+}
+
 /// Which of `flat`'s popups are open and shown, `surfaces` where each stands and `table` keeping their states.
-pub(super) fn open(flat: &[Flat<'_>], surfaces: &[Surface], table: &Table) -> Open {
+/// A mounted controlled `focus_trap` promotes openness to [`Open::Modal`].
+pub fn open(flat: &[Flat<'_>], surfaces: &[Surface], table: &Table, focus_trap: Option<&KeyPath>) -> Open {
+    if active_trap(flat, surfaces, focus_trap).is_some() {
+        return Open::Modal;
+    }
     let mut open = Open::Nothing;
     for (node, surface) in flat.iter().zip(surfaces) {
         let Some(popper) = popper(node.node.widget()) else {
@@ -337,14 +346,18 @@ fn topmost<'flat>(
 }
 
 /// Which of `flat` Tab reaches, `surfaces` where each stands and `table` keeping the popups' states: each widget Tab
-/// reaches shown and live, and, while a modal popup is open, only those within the topmost's content.
-pub(super) fn tabbable(flat: &[Flat<'_>], surfaces: &[Surface], table: &Table) -> Vec<bool> {
+/// reaches shown and live, ringed inside the topmost modal popup if one is open, or inside `focus_trap` when set.
+pub fn tabbable(flat: &[Flat<'_>], surfaces: &[Surface], table: &Table, focus_trap: Option<&KeyPath>) -> Vec<bool> {
     let modal = topmost(flat, surfaces, table, |modal| modal).map(|(at, _)| &flat[at].path);
+    let trap = active_trap(flat, surfaces, focus_trap);
     flat.iter()
         .zip(surfaces)
         .map(|(node, surface)| {
             let tabbable = node.node.widget().tabbable();
-            let ringed = modal.is_none_or(|modal| contains(modal, node.path));
+            let ringed = modal.map_or_else(
+                || trap.is_none_or(|scope| scope == node.path || scope.holds(node.path)),
+                |modal| contains(modal, node.path),
+            );
 
             tabbable && surface.reaches() && ringed
         })

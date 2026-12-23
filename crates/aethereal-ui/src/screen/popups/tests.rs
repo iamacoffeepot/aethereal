@@ -923,3 +923,33 @@ fn arrow_home_end_and_enter_navigate_and_close_popup_menu_without_stealing_text_
         "ArrowDown must not steal focus from a focused TextInput inside a modal"
     );
 }
+
+#[test]
+fn trap_focus_within_rings_tab_inside_controlled_modal_and_releases_on_clear() {
+    let mut screen = screen();
+    let tree = || {
+        column(vec![
+            button(0, 1),
+            Node::new(Segment::Place(1), Column, Style::default(), vec![button(0, 2), button(1, 3)]),
+        ])
+    };
+    let (outside_path, modal_path, first_in, second_in) = (child(0), child(1), path(&[1, 0]), path(&[1, 1]));
+
+    screen.trap_focus_within(modal_path);
+    laid(&mut screen, tree(), &[]);
+
+    let declared = keys(&screen, Role::Screen);
+    key_down(&mut screen, declared, "Tab", "Tab");
+    assert_eq!(screen.table.focus(), &Focus::On(first_in.clone()));
+    key_down(&mut screen, declared, "Tab", "Tab");
+    assert_eq!(screen.table.focus(), &Focus::On(second_in));
+    key_down(&mut screen, declared, "Tab", "Tab");
+    assert_eq!(screen.table.focus(), &Focus::On(first_in), "Tab wraps inside trap scope and never escapes");
+
+    screen.clear_focus_trap();
+    laid(&mut screen, tree(), &["Tab"]);
+    let declared = keys(&screen, Role::Screen);
+    key_down(&mut screen, declared, "Tab", "Tab");
+    key_down(&mut screen, declared, "Tab", "Tab");
+    assert_eq!(screen.table.focus(), &Focus::On(outside_path), "clearing trap restores full-screen Tab order");
+}

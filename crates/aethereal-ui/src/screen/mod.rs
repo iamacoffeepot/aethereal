@@ -219,6 +219,8 @@ pub struct Screen {
     typed: Typed,
     ime: Ime,
     pending: PendingFocus,
+    /// Optional controlled focus-trap subtree for custom modal overlays that do not use `Popup::modal()`.
+    focus_trap: FocusTrap,
     /// The paths of the widgets whose hits the pointer reaches, as the window said it came onto and left each.
     reached: Vec<KeyPath>,
     /// The number of the last hover of a tooltip's anchor: a tooltip's sleep for any other opens nothing.
@@ -246,6 +248,26 @@ pub struct Screen {
 enum Steering {
     Pointer,
     Keys,
+}
+
+/// Controlled focus-trap scope for custom modal overlays rendered outside `Popup::modal()`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Plain)]
+enum FocusTrap {
+    /// No controlled focus trap; `Tab` traverses the screen (or the topmost modal `Popup` if one is open).
+    #[default]
+    None,
+    /// Restricts `Tab`/`Shift+Tab` traversal strictly to focusable descendants of this path.
+    Within(KeyPath),
+}
+
+impl FocusTrap {
+    /// The trapped scope path, if one is active.
+    const fn scope(&self) -> Option<&KeyPath> {
+        match self {
+            Self::Within(scope) => Some(scope),
+            Self::None => None,
+        }
+    }
 }
 
 /// Whether the list a screen last sent still stands.
@@ -522,6 +544,7 @@ impl Screen {
             typed: Typed::Focus,
             ime: Ime::Stopped,
             pending: PendingFocus::None,
+            focus_trap: FocusTrap::None,
             reached: Vec::new(),
             hovers: 0,
             hover: Hover::Settled,
@@ -534,6 +557,29 @@ impl Screen {
             sent: Sent::Stale,
             unkept: Ephemeral::default(),
         }
+    }
+
+    /// Traps `Tab`/`Shift+Tab` focus traversal strictly within descendants of `scope` (for controlled modal overlays).
+    pub fn trap_focus_within(&mut self, scope: KeyPath) {
+        let next = FocusTrap::Within(scope);
+        if self.focus_trap != next {
+            self.focus_trap = next;
+            self.fresh = Fresh::Stale;
+        }
+    }
+
+    /// Clears any controlled modal focus trap set by [`Self::trap_focus_within`].
+    pub fn clear_focus_trap(&mut self) {
+        if self.focus_trap != FocusTrap::None {
+            self.focus_trap = FocusTrap::None;
+            self.fresh = Fresh::Stale;
+        }
+    }
+
+    /// The active controlled focus-trap scope, if one is set.
+    #[must_use]
+    pub const fn focus_trap(&self) -> Option<&KeyPath> {
+        self.focus_trap.scope()
     }
 
     /// Its widget table.
@@ -885,14 +931,12 @@ impl Screen {
         }
         out.layers.settle(&mut out.pending, usize::MAX);
         *placed = laid_out;
-        let (open, typing) = (popups::open(flat, &surfaces, &self.table), keys::typing(flat, &focus));
+        let open = popups::open(flat, &surfaces, &self.table, self.focus_trap.scope());
+        let typing = keys::typing(flat, &focus);
         declare(&mut self.keys, &mut self.sent, keys::declared(flat, &focus, hotkeys, open, self.taking));
 
         let waited = measuring.waited() || shown.waits();
-        for face in measuring.into_unmet() {
-            fonts.asked(face);
-            orders.ask_metrics(face);
-        }
+        ask_unmet_metrics(measuring.into_unmet(), fonts, orders);
         texts.sweep();
         listings.end(waited);
         if !waited {
@@ -1120,6 +1164,14 @@ fn warn(window: &Window, was: Option<Windowing>, orders: &mut Orders) {
         Windowing::Whole | Windowing::Unmeasured | Windowing::Bounded { .. } => return,
     };
     orders.log(Level::Warn, why);
+}
+
+/// Records and asks the renderer for any font faces whose metrics were missing during layout.
+fn ask_unmet_metrics(unmet: Vec<Face>, fonts: &mut Fonts, orders: &mut Orders) {
+    for face in unmet {
+        fonts.asked(face);
+        orders.ask_metrics(face);
+    }
 }
 
 /// Keeps `keys` as the keys a screen declares, in place of `kept`: its list is made again, as `sent` says, when they

@@ -3,7 +3,8 @@
 use super::theme::{
     EDGE_HANDLE_HEIGHT_PIXELS, EDGE_HANDLE_WIDTH_PIXELS, HANKO_VERMILION, HERO_STAMP, PREFS_POPOVER_WIDTH_PIXELS,
     STAGE_LENS_STRIP_HEIGHT_PIXELS, TITLEBAR_HEIGHT_PIXELS, VOID_CARD_WIDTH_PIXELS, VOID_HERO_STAMP,
-    WINDOW_RESIZE_CORNER_PIXELS, WINDOW_RESIZE_EDGE_PIXELS, WorkbenchTheme, chrome, void_row_alignment,
+    WINDOW_RESIZE_CORNER_PIXELS, WINDOW_RESIZE_EDGE_PIXELS, WorkbenchTheme, chrome, desk_popover_surface,
+    void_row_alignment,
 };
 use crate::canvas::DockAnchor;
 use crate::state::Placement;
@@ -329,16 +330,11 @@ aethereal_ui::style! {
         text_flow: Flow::Unbroken,
     }
     /// Tight auto-sized Workspace Preferences popover holding Theme (`Sumi Dark`/`Washi Light`) and Dock Side.
-    pub prefs_popover_panel(theme: WorkbenchTheme) {
+    pub prefs_popover_panel(theme: WorkbenchTheme): desk_popover_surface(theme) {
         width: Length::Pixels(PREFS_POPOVER_WIDTH_PIXELS),
         height: Length::Auto,
         padding: pad(9.0, 9.0, 9.0, 9.0),
         gap: gap(0.0, 6.0),
-        radius: 10.0,
-        background: chrome(theme).popup_bg,
-        border: Border { width: 1.0, colour: chrome(theme).popup_border },
-        align_items: Alignment::Stretch,
-        shrink: 0.0,
     }
     /// Two-column segmented option row inside `prefs_popover_panel`.
     pub prefs_option_row {
@@ -840,16 +836,11 @@ aethereal_ui::style! {
         shrink: 0.0,
     }
     /// Upward selector popover anchored above the composer Effort chip (`Low / Med / High`).
-    pub effort_popover_panel(theme: WorkbenchTheme) {
+    pub effort_popover_panel(theme: WorkbenchTheme): desk_popover_surface(theme) {
         width: Length::Pixels(210.0),
         height: Length::Auto,
         padding: pad(8.0, 8.0, 8.0, 8.0),
         gap: gap(0.0, 4.0),
-        radius: 10.0,
-        background: chrome(theme).popup_bg,
-        border: Border { width: 1.0, colour: chrome(theme).popup_border },
-        align_items: Alignment::Stretch,
-        shrink: 0.0,
     }
     /// Borderless labeled topbar panel toggle (`Projects` on left, `Panel` on right).
     pub topbar_panel_toggle_btn(theme: WorkbenchTheme, active: bool) {
@@ -876,16 +867,11 @@ aethereal_ui::style! {
         shrink: 0.0,
     }
     /// Right-popout hover submenu panel listing reasoning effort choices for a hovered model row.
-    pub effort_submenu_panel(theme: WorkbenchTheme) {
+    pub effort_submenu_panel(theme: WorkbenchTheme): desk_popover_surface(theme) {
         width: Length::Pixels(172.0),
         height: Length::Auto,
         padding: pad(6.0, 6.0, 6.0, 6.0),
         gap: gap(0.0, 3.0),
-        radius: 8.0,
-        background: chrome(theme).popup_bg,
-        border: Border { width: 1.0, colour: chrome(theme).popup_border },
-        align_items: Alignment::Stretch,
-        shrink: 0.0,
     }
     /// Full-width vertical choice button inside `effort_popover_panel` (no `basis: 0` collapse in Column).
     pub effort_option_btn(theme: WorkbenchTheme, active: bool) {
