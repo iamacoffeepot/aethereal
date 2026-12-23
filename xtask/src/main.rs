@@ -51,6 +51,7 @@ mod sabi_base;
 mod secrets;
 #[cfg(not(target_arch = "wasm32"))]
 mod session_image;
+mod ui_invariants;
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::env;

@@ -200,6 +200,8 @@ pub struct ChromePalette {
     pub diff_hunk_bg: Colour,
     pub diff_hunk_ink: Colour,
     pub blank_hint_bg: Colour,
+    pub close_hover_bg: Colour,
+    pub close_press_bg: Colour,
 }
 
 /// Converts 8-bit sRGB channel values (`0..=255`) into a linear-light opaque [`Colour`].
@@ -293,7 +295,7 @@ fn sumi_chrome() -> ChromePalette {
         swatch_ring: rgb(245, 247, 252),
         scroll_thumb: rgb(114, 128, 160),
         drawer_bg: rgb(22, 26, 37),
-        popup_bg: rgb(33, 39, 54),
+        popup_bg: rgb(39, 46, 64),
         popup_border: rgb(104, 118, 154),
         drawer_card_bg: rgb(30, 35, 49),
         drawer_card_border: rim,
@@ -316,6 +318,8 @@ fn sumi_chrome() -> ChromePalette {
         diff_hunk_bg: rgb(28, 36, 56),
         diff_hunk_ink: rgb(172, 194, 248),
         blank_hint_bg: Colour { alpha: 0.88, ..rgb(18, 21, 29) },
+        close_hover_bg: rgb(148, 27, 34),
+        close_press_bg: rgb(118, 20, 26),
     }
 }
 
@@ -383,7 +387,7 @@ fn obsidian_chrome() -> ChromePalette {
         swatch_ring: rgb(248, 250, 252),
         scroll_thumb: rgb(108, 118, 136),
         drawer_bg: rgb(18, 21, 26),
-        popup_bg: rgb(30, 35, 44),
+        popup_bg: rgb(36, 42, 53),
         popup_border: rgb(92, 104, 124),
         drawer_card_bg: rgb(25, 29, 36),
         drawer_card_border: rim,
@@ -406,6 +410,8 @@ fn obsidian_chrome() -> ChromePalette {
         diff_hunk_bg: rgb(22, 34, 52),
         diff_hunk_ink: rgb(152, 204, 255),
         blank_hint_bg: Colour { alpha: 0.88, ..rgb(13, 15, 18) },
+        close_hover_bg: rgb(148, 27, 34),
+        close_press_bg: rgb(118, 20, 26),
     }
 }
 
@@ -473,7 +479,7 @@ fn kuro_chrome() -> ChromePalette {
         swatch_ring: rgb(247, 241, 232),
         scroll_thumb: rgb(126, 114, 102),
         drawer_bg: rgb(28, 24, 21),
-        popup_bg: rgb(44, 38, 33),
+        popup_bg: rgb(52, 45, 39),
         popup_border: rgb(120, 108, 96),
         drawer_card_bg: rgb(38, 33, 28),
         drawer_card_border: rim,
@@ -496,6 +502,8 @@ fn kuro_chrome() -> ChromePalette {
         diff_hunk_bg: rgb(42, 35, 30),
         diff_hunk_ink: rgb(236, 180, 136),
         blank_hint_bg: Colour { alpha: 0.88, ..rgb(22, 19, 17) },
+        close_hover_bg: rgb(148, 27, 34),
+        close_press_bg: rgb(118, 20, 26),
     }
 }
 
@@ -589,6 +597,8 @@ fn washi_chrome() -> ChromePalette {
         diff_hunk_bg: rgb(234, 230, 242),
         diff_hunk_ink: rgb(88, 62, 122),
         blank_hint_bg: Colour { alpha: 0.88, ..rgb(247, 243, 237) },
+        close_hover_bg: rgb(148, 27, 34),
+        close_press_bg: rgb(118, 20, 26),
     }
 }
 
@@ -726,4 +736,80 @@ pub fn bloom_prose(theme: WorkbenchTheme) -> Prose {
         link,
         ..base
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{WorkbenchTheme, chrome};
+    use aethereal_ui::{contrast_ratio, perceptual_distance};
+
+    const ALL_THEMES: [WorkbenchTheme; 4] =
+        [WorkbenchTheme::Sumi, WorkbenchTheme::Obsidian, WorkbenchTheme::Kuro, WorkbenchTheme::Washi];
+
+    #[test]
+    fn all_workbench_themes_separate_popups_and_meet_wcag_ink_contrast() {
+        for theme in ALL_THEMES {
+            let p = chrome(theme);
+
+            // Popups must stand visibly apart from every base chrome surface.
+            for (name, base) in [
+                ("sidebar_bg", p.sidebar_bg),
+                ("header_bg", p.header_bg),
+                ("drawer_bg", p.drawer_bg),
+                ("card_bg", p.card_bg),
+                ("drawer_card_bg", p.drawer_card_bg),
+                ("input_bg", p.input_bg),
+            ] {
+                let fill_delta = perceptual_distance(p.popup_bg, base);
+                let border_delta = perceptual_distance(p.popup_border, base);
+                assert!(
+                    fill_delta >= 0.03,
+                    "{theme:?}: popup_bg too close to {name} (sRGB delta {fill_delta:.3} < 0.03)",
+                );
+                assert!(
+                    border_delta >= 0.15,
+                    "{theme:?}: popup_border too close to {name} (sRGB delta {border_delta:.3} < 0.15)",
+                );
+            }
+
+            // Text ink contrast across all primary opaque surfaces including popups.
+            for (name, bg) in [
+                ("sidebar_bg", p.sidebar_bg),
+                ("header_bg", p.header_bg),
+                ("drawer_bg", p.drawer_bg),
+                ("card_bg", p.card_bg),
+                ("input_bg", p.input_bg),
+                ("popup_bg", p.popup_bg),
+            ] {
+                assert!(
+                    contrast_ratio(p.ink_primary, bg) >= 7.0,
+                    "{theme:?}: ink_primary on {name} contrast {:.2} < 7.0",
+                    contrast_ratio(p.ink_primary, bg),
+                );
+                assert!(
+                    contrast_ratio(p.ink_secondary, bg) >= 4.5,
+                    "{theme:?}: ink_secondary on {name} contrast {:.2} < 4.5",
+                    contrast_ratio(p.ink_secondary, bg),
+                );
+                assert!(
+                    contrast_ratio(p.ink_muted, bg) >= 3.0,
+                    "{theme:?}: ink_muted on {name} contrast {:.2} < 3.0",
+                    contrast_ratio(p.ink_muted, bg),
+                );
+            }
+
+            // Semantic button, banner, and diff ink pairs.
+            for (label, fg, bg, min_ratio) in [
+                ("send_ready", p.send_ready_ink, p.send_ready_bg, 3.0),
+                ("stop", p.stop_ink, p.stop_bg, 3.0),
+                ("accent", p.accent_ink, p.accent_bg, 3.0),
+                ("banner", p.banner_ink, p.banner_bg, 4.5),
+                ("diff_add", p.diff_add_ink, p.diff_add_bg, 4.5),
+                ("diff_del", p.diff_del_ink, p.diff_del_bg, 4.5),
+            ] {
+                let ratio = contrast_ratio(fg, bg);
+                assert!(ratio >= min_ratio, "{theme:?}: {label} contrast {ratio:.2} < {min_ratio}");
+            }
+        }
+    }
 }
