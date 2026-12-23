@@ -3,7 +3,7 @@
 
 use super::Desk;
 use super::desk_state::{ActiveAgent, HistoryFilter, PendingAgentConfig, SessionModelChoice};
-use super::items::{ConfigOptionItem, EffortLevel, HistoryAgentItem, ModelSubmenuItem, StageLens};
+use super::items::{ConfigOptionItem, EffortLevel, HistoryAgentItem, ModelSubmenuItem, StageLens, clamp_chip_label};
 use aethereal_actor::{Fault, Turn};
 use aethereal_bloomery_stage::{
     StageAgentAction, StageAgentRoster, StageAgentRuntimeSettings, StageAgentScope, StageBusCommand,
@@ -63,28 +63,28 @@ impl Desk {
     /// Compact composer footer chip label showing active `(profile · model · effort)` or effort when no capabilities
     /// have been reported yet.
     #[must_use]
-    pub fn composer_config_label(&self) -> String {
+    pub fn composer_config_label(&self) -> Str {
         let effort = self.effort.chip_label();
         let profile = self.effective_profile_name();
         let model = self.effective_model_choice();
         match (profile.is_empty(), model.as_str()) {
-            (true, None) => String::from(effort),
-            (false, None) => format!("{} · {effort}", profile.as_str()),
-            (true, Some(model_name)) => format!("{} · {effort}", compact_model_label(model_name)),
+            (true, None) => Str::from_static(effort),
+            (false, None) => text!("{} · {effort}", profile.as_str()),
+            (true, Some(model_name)) => text!("{} · {effort}", compact_model_label(model_name)),
             (false, Some(model_name)) => {
-                format!("{} · {} · {effort}", profile.as_str(), compact_model_label(model_name))
+                text!("{} · {} · {effort}", profile.as_str(), compact_model_label(model_name))
             }
         }
     }
 
     /// Caption at the top of the composer config popover.
     #[must_use]
-    pub fn effort_popover_caption(&self) -> String {
+    pub fn effort_popover_caption(&self) -> Str {
         let profile = self.effective_profile_name();
         if profile.is_empty() {
-            String::from("REASONING EFFORT")
+            Str::from_static("REASONING EFFORT")
         } else {
-            format!("{} · REASONING EFFORT", profile.as_str().to_ascii_uppercase())
+            text!("{} · REASONING EFFORT", profile.as_str().to_ascii_uppercase())
         }
     }
 
@@ -94,19 +94,20 @@ impl Desk {
     }
 
     #[must_use]
-    pub fn pending_config_caption(&self) -> String {
+    pub fn pending_config_caption(&self) -> Str {
         match &self.pending_agent_config {
-            PendingAgentConfig::None => String::new(),
+            PendingAgentConfig::None => Str::empty(),
             PendingAgentConfig::Queued { profile, model, effort } => {
-                let mut parts = Vec::new();
+                let mut parts: Vec<Str> = Vec::new();
                 if !profile.is_empty() {
-                    parts.push(String::from(profile.as_str()));
+                    parts.push(profile.clone());
                 }
                 if let Some(model_name) = model.as_str() {
                     parts.push(compact_model_label(model_name));
                 }
-                parts.push(String::from(effort.chip_label()));
-                format!("Next turn: {}", parts.join(" · "))
+                parts.push(Str::from_static(effort.chip_label()));
+                let joined = parts.iter().map(Str::as_str).collect::<Vec<_>>().join(" · ");
+                text!("Next turn: {joined}")
             }
         }
     }
@@ -193,25 +194,25 @@ impl Desk {
 
     /// Compact provider label shown in the borderless composer provider trigger (`AGY`).
     #[must_use]
-    pub fn composer_provider_label(&self) -> String {
+    pub fn composer_provider_label(&self) -> Str {
         let profile = self.effective_profile_name();
         if profile.is_empty() {
-            String::from("AGY")
+            Str::from_static("AGY")
         } else {
-            profile.as_str().to_ascii_uppercase()
+            Str::from_owned(profile.as_str().to_ascii_uppercase())
         }
     }
 
     /// Primary-ink model label shown in the composer `<Model Effort>` trigger (`Gemini Neon` / `Default`).
     #[must_use]
-    pub fn composer_model_label(&self) -> String {
+    pub fn composer_model_label(&self) -> Str {
         if let Some(model_name) = self.effective_model_choice().as_str() {
             return compact_model_label(model_name);
         }
         self.session_capabilities
             .available_models
             .first()
-            .map_or_else(|| String::from("Default"), |first| compact_model_label(first.as_str()))
+            .map_or_else(|| Str::from_static("Default"), |first| compact_model_label(first.as_str()))
     }
 
     /// Muted-gray effort label shown beside the model name (`High` / `Med` / `Low`).
@@ -260,7 +261,7 @@ impl Desk {
                     current_model.as_str() == Some(model.as_str()) || (current_model.as_str().is_none() && idx == 0);
                 ModelSubmenuItem {
                     id,
-                    label: Str::from_owned(compact_model_label(model.as_str())),
+                    label: compact_model_label(model.as_str()),
                     active,
                     effort_high_active: active && current_effort == EffortLevel::High,
                     effort_med_active: active && current_effort == EffortLevel::Med,
@@ -679,11 +680,6 @@ const fn effort_to_stage_thought(effort: EffortLevel) -> StageThoughtLevel {
     }
 }
 
-fn compact_model_label(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.len() <= 24 {
-        String::from(trimmed)
-    } else {
-        format!("{}…", &trimmed[..23])
-    }
+fn compact_model_label(raw: &str) -> Str {
+    clamp_chip_label(raw.trim(), 24)
 }

@@ -118,8 +118,8 @@ impl Desk {
     }
 
     #[must_use]
-    pub fn queue_current_project_label(&self) -> String {
-        format!("{} only", self.active_stage_title())
+    pub fn queue_current_project_label(&self) -> Str {
+        text!("{} only", self.active_stage_title())
     }
 
     #[must_use]
@@ -142,8 +142,8 @@ impl Desk {
     }
 
     #[must_use]
-    pub fn queue_filter_meta_text(&self) -> String {
-        format!("{} ready", self.filtered_patches().len())
+    pub fn queue_filter_meta_text(&self) -> Str {
+        text!("{} ready", self.filtered_patches().len())
     }
 
     #[must_use]
@@ -233,22 +233,25 @@ impl Desk {
     }
 
     #[must_use]
-    pub fn file_tab_label(&self) -> String {
+    pub fn file_tab_label(&self) -> Str {
         let OpenFile::Open(open) = &self.file_open else {
-            return String::new();
+            return Str::empty();
         };
         let path = open.as_str();
-        String::from(path.rsplit_once('/').map_or(path, |(_, name)| name))
+        Str::copy_str(path.rsplit_once('/').map_or(path, |(_, name)| name))
     }
 
     #[must_use]
-    pub fn file_stage_path_label(&self) -> String {
-        self.file_open.as_deref().map_or_else(String::new, String::from)
+    pub fn file_stage_path_label(&self) -> Str {
+        match &self.file_open {
+            OpenFile::Open(open) => open.clone(),
+            OpenFile::Closed => Str::empty(),
+        }
     }
 
     #[must_use]
-    pub fn file_stage_meta_label(&self) -> String {
-        format!("{} · {} lines", self.file_branch.as_str(), self.file_open_lines.len())
+    pub fn file_stage_meta_label(&self) -> Str {
+        text!("{} · {} lines", self.file_branch.as_str(), self.file_open_lines.len())
     }
 
     #[must_use]
@@ -274,8 +277,8 @@ impl Desk {
     }
 
     #[must_use]
-    pub fn file_branch_label(&self) -> String {
-        String::from(self.file_branch.as_str())
+    pub fn file_branch_label(&self) -> Str {
+        self.file_branch.clone()
     }
 
     #[must_use]
@@ -339,16 +342,16 @@ impl Desk {
     }
 
     #[must_use]
-    pub fn file_breadcrumb_label(&self) -> String {
+    pub fn file_breadcrumb_label(&self) -> Str {
         if self.file_dir_stack.len() <= 1 {
-            return String::from("/");
+            return Str::from_static("/");
         }
         let parts: Vec<&str> = self.file_dir_stack.iter().skip(1).map(|(label, _)| label.as_str()).collect();
-        format!("/{}", parts.join("/"))
+        text!("/{}", parts.join("/"))
     }
 
     #[must_use]
-    pub fn file_status_label(&self) -> String {
+    pub fn file_status_label(&self) -> Str {
         let needle = self.file_search_query.as_str().trim();
         if !needle.is_empty() {
             let shown = self.file_entries_view().len();
@@ -357,9 +360,9 @@ impl Desk {
             } else {
                 self.file_branch_index.len()
             };
-            return format!("{shown} of {total} files");
+            return text!("{shown} of {total} files");
         }
-        String::from(self.file_status.as_str())
+        self.file_status.clone()
     }
 
     #[must_use]
@@ -432,11 +435,11 @@ impl Desk {
     }
 
     #[must_use]
-    pub fn review_tab_label(&self) -> String {
+    pub fn review_tab_label(&self) -> Str {
         let Some(patch) = self.open_review_patch() else {
-            return String::new();
+            return Str::empty();
         };
-        format!("Review: {}", patch.title)
+        text!("Review: {}", patch.title)
     }
 
     #[must_use]
@@ -474,19 +477,20 @@ impl Desk {
     }
 
     #[must_use]
-    pub fn review_branch_and_files(&self) -> String {
+    pub fn review_branch_and_files(&self) -> Str {
         let Some(patch) = self.open_review_patch() else {
-            return String::new();
+            return Str::empty();
         };
         if patch.files_touched.is_empty() {
-            String::from(patch.branch.as_str())
+            patch.branch.clone()
         } else {
-            format!("{} · {}", patch.branch.as_str(), patch.files_touched.as_str())
+            text!("{} · {}", patch.branch.as_str(), patch.files_touched.as_str())
         }
     }
 
-    pub fn review_patch_title(&self) -> String {
-        self.open_review_patch().map_or_else(String::new, |patch| String::from(patch.title.as_str()))
+    #[must_use]
+    pub fn review_patch_title(&self) -> Str {
+        self.open_review_patch().map_or_else(Str::empty, |patch| patch.title.clone())
     }
 
     #[must_use]
@@ -494,8 +498,9 @@ impl Desk {
         self.open_review_patch().is_some_and(|patch| patch.merge_status == MergeStatus::Clean)
     }
 
-    pub fn review_patch_files(&self) -> String {
-        self.open_review_patch().map_or_else(String::new, |patch| String::from(patch.files_touched.as_str()))
+    #[must_use]
+    pub fn review_patch_files(&self) -> Str {
+        self.open_review_patch().map_or_else(Str::empty, |patch| patch.files_touched.clone())
     }
 
     #[must_use]
@@ -583,18 +588,19 @@ impl Desk {
         self.previewing_patch().is_some()
     }
 
-    pub fn preview_banner_text(&self) -> String {
-        self.previewing_patch().map_or_else(String::new, |patch| format!("PREVIEWING · {}", patch.title.as_str()))
+    #[must_use]
+    pub fn preview_banner_text(&self) -> Str {
+        self.previewing_patch().map_or_else(Str::empty, |patch| text!("PREVIEWING · {}", patch.title.as_str()))
     }
 
     #[must_use]
-    pub fn worker_section_title(&self) -> String {
-        format!("Workers ({})", self.filtered_workers().len())
+    pub fn worker_section_title(&self) -> Str {
+        text!("Workers ({})", self.filtered_workers().len())
     }
 
     #[must_use]
-    pub fn patch_section_title(&self) -> String {
-        format!("Ready to Review ({})", self.filtered_patches().len())
+    pub fn patch_section_title(&self) -> Str {
+        text!("Ready to Review ({})", self.filtered_patches().len())
     }
 
     #[must_use]

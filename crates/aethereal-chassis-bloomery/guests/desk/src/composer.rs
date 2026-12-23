@@ -89,18 +89,18 @@ impl Desk {
     }
 
     #[must_use]
-    pub fn prompt_placeholder(&self) -> String {
+    pub fn prompt_placeholder(&self) -> Str {
         if self.active_agent.is_draft() {
-            return format!("Ask new agent on {}...", self.active_stage_title());
+            return text!("Ask new agent on {}...", self.active_stage_title());
         }
         if let Some(agent) = self.active_agent_summary() {
             let clean = agent.title.as_str().trim_end_matches(['…', '.']);
-            return format!("Message {clean}…");
+            return text!("Message {clean}…");
         }
         if self.is_scratchpad_lens_active() {
-            String::from("Message agent (on Scratchpad)...")
+            Str::from_static("Message agent (on Scratchpad)...")
         } else {
-            format!("Message agent (on {})...", self.active_stage_title())
+            text!("Message agent (on {})...", self.active_stage_title())
         }
     }
 

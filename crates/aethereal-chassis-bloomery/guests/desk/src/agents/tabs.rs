@@ -257,7 +257,7 @@ impl Desk {
         let is_sole_project_draft = tabs.is_empty() && project_drafts.len() == 1;
         for draft in project_drafts {
             let title = if is_sole_project_draft {
-                Str::from_owned(self.active_stage_title())
+                self.active_stage_title()
             } else {
                 Str::from_static("New chat")
             };
