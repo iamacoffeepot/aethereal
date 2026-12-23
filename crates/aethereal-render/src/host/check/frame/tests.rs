@@ -424,13 +424,13 @@ fn a_compute_pass_draws_into_nothing_and_never_ends_a_frame() {
     // or a frame let end on one, which would show what the window last held: a forged one must fail as the builder,
     // whose `finish` takes a pass that writes the end, would never build it.
     let mut built = FrameBuilder::on(Ends::Window(window(0)));
-    built.compute(Simulate);
+    built.compute(Simulate, ());
     let (ids, depth) = built.draw(Surfaces, Uint, scale::Full, samples::One, depth::Write, ());
     let splats = built.draw(Splats, Float, scale::Full, samples::One, depth::Test(&depth), ());
     let Ok(built) = built.finish(Glaze, Effect::new(&glaze(), (splats, ids)).bound(tinted())) else {
         panic!("the frame's passes are of types of their own");
     };
-    let compute = PassSpec::of::<Simulate>(Does::Compute);
+    let compute = PassSpec::of::<Simulate>(Does::Compute { reads: Vec::new() });
     let last = changed(|frame| frame.passes.push(compute.clone()));
     let kept_over_compute = changed(|frame| {
         frame.passes.insert(0, compute.clone());
@@ -444,6 +444,99 @@ fn a_compute_pass_draws_into_nothing_and_never_ends_a_frame() {
     assert_eq!(check(&last, &kept), Err(FrameRefused::Unended));
     assert_eq!(check(&kept_over_compute, &kept), refused(1, PassRefused::Unwritten));
     assert_eq!(check(&CreateFrame::own(window(0)), &kept), Ok(()));
+}
+
+#[test]
+fn a_compute_pass_reads_what_any_pass_of_its_frame_writes_and_no_other_target() {
+    // Catches the depth the last `Render` left refused to a compute pass that begins the frame, as a draw is refused what
+    // no earlier pass wrote; and let through, a target no pass ever writes, a depth of four samples, the end, or a
+    // target the frame has not, each read as zeros for good or refused by WebGPU as the frame is made.
+    let culled = |reads: Vec<Target>, change: fn(&mut CreateFrame)| {
+        changed(|frame| {
+            frame.passes.insert(0, PassSpec::of::<Simulate>(Does::Compute { reads }));
+            change(frame);
+        })
+    };
+    let kept = Kept::new();
+    let (ids, depth) = (Target::Texture(0), Target::Texture(1));
+    let unwritten = |frame: &mut CreateFrame| {
+        frame.targets.push(TargetSpec { kind: TargetKind::Depth, scale: Scale::Full, samples: Samples::One });
+    };
+    let sampled = |frame: &mut CreateFrame| {
+        frame.targets.push(TargetSpec { kind: TargetKind::Depth, scale: Scale::Full, samples: Samples::Four });
+        frame.targets.push(TargetSpec { kind: TargetKind::Float, scale: Scale::Full, samples: Samples::Four });
+        let rims =
+            Does::Draw { into: Target::Texture(4), depth: DepthUse::Write(3), load: Load::Clear, reads: Vec::new() };
+        frame.passes.insert(1, PassSpec::of::<Compute>(rims));
+    };
+
+    assert_eq!(check(&culled(vec![depth, ids], |_| {}), &kept), Ok(()));
+    assert_eq!(check(&culled(vec![Target::Texture(3)], unwritten), &kept), refused(0, PassRefused::Unwritten));
+    assert_eq!(check(&culled(vec![Target::Texture(3)], sampled), &kept), refused(0, PassRefused::ReadsSamples));
+    assert_eq!(check(&culled(vec![Target::Texture(4)], sampled), &kept), Ok(()), "the four samples are read resolved");
+    assert_eq!(check(&culled(vec![Target::End], |_| {}), &kept), refused(0, PassRefused::End));
+    assert_eq!(check(&culled(vec![Target::Texture(9)], |_| {}), &kept), refused(0, PassRefused::Target));
+}
+
+#[test]
+fn a_compute_pass_binds_what_the_last_cycle_left_after_what_this_one_wrote_in_the_order_given() {
+    // Catches the last cycle's targets bound ahead of those `compute` was given, or in the order of the frame's targets,
+    // which the shader would read each other's in place of when they are of one kind, with nothing to refuse it.
+    let mut built = FrameBuilder::on(Ends::Window(window(0)));
+    let (ids, depth) = built.draw(Surfaces, Uint, scale::Full, samples::One, depth::Write, ());
+    let cull = built.compute(Simulate, (depth, ids));
+    let (splats, over) = built.draw(Splats, Float, scale::Full, samples::One, depth::Write, ());
+    built.reads_last(cull, (over,));
+    built.reads_last(cull, (splats,));
+    let Ok(built) = built.finish(Glaze, Effect::new(&glaze(), (splats, ids)).bound(tinted())) else {
+        panic!("each target is read once, and the last cycle's before a pass writes them");
+    };
+    let reads = [1, 0, 3, 2].map(Target::Texture).to_vec();
+
+    assert_eq!(built.passes[1].does, Does::Compute { reads });
+    assert_eq!(check(&built, &Kept::new()), Ok(()));
+}
+
+#[test]
+fn reading_the_last_cycle_of_a_target_already_written_or_one_target_twice_or_in_another_frame_s_pass_is_refused() {
+    // Catches a pass told to read what the last cycle left quietly reading this cycle's drawing, as an earlier pass wrote
+    // the target, its colour or its depth; one target bound twice, by one call or by two, and by a description sent whole;
+    // and another builder's pass taken for the one at its place, so what it was to read is lost or read by another.
+    let finished = |frame: FrameBuilder| frame.finish(Glaze, Onto(depth::Off, ())).map(drop);
+    let drawn = |frame: &mut FrameBuilder| frame.draw(Surfaces, Uint, scale::Full, samples::One, depth::Write, ());
+    let started = || FrameBuilder::on(Ends::Window(window(0)));
+
+    let mut after_colour = started();
+    let (ids, _) = drawn(&mut after_colour);
+    let cull = after_colour.compute(Simulate, ());
+    after_colour.reads_last(cull, (ids,));
+    let mut after_depth = started();
+    let (_, depth) = drawn(&mut after_depth);
+    let cull = after_depth.compute(Simulate, ());
+    after_depth.reads_last(cull, (depth,));
+    let mut twice = started();
+    let cull = twice.compute(Simulate, ());
+    let (_, depth) = drawn(&mut twice);
+    twice.reads_last(cull, (depth,));
+    twice.reads_last(cull, (depth,));
+    let mut onto_draw = started();
+    let (_, depth) = drawn(&mut onto_draw);
+    onto_draw.reads_last(cull, (depth,));
+    let mut onto_other = started();
+    onto_other.compute(Compute, ());
+    let (_, depth) = drawn(&mut onto_other);
+    onto_other.reads_last(cull, (depth,));
+    let forged = changed(|frame| {
+        let reads = vec![Target::Texture(1); 2];
+        frame.passes.insert(0, PassSpec::of::<Simulate>(Does::Compute { reads }));
+    });
+
+    assert_eq!(finished(after_colour), refused(1, PassRefused::Overwritten));
+    assert_eq!(finished(after_depth), refused(1, PassRefused::Overwritten));
+    assert_eq!(finished(twice), refused(0, PassRefused::ReadsTwice));
+    assert_eq!(finished(onto_draw), refused(0, PassRefused::NotCompute));
+    assert_eq!(finished(onto_other), refused(0, PassRefused::NotCompute));
+    assert_eq!(check(&forged, &Kept::new()), refused(0, PassRefused::ReadsTwice));
 }
 
 /// A frame onto a texture `width` by `height`: one pass drawing into it.
@@ -714,8 +807,8 @@ fn compute_only_frame_accepts_compute_passes_and_refuses_targets_or_draw_passes(
     let kept = Kept::new();
 
     let mut builder = FrameBuilder::compute_only();
-    builder.compute(Compute);
-    builder.compute(Splats);
+    builder.compute(Compute, ());
+    builder.compute(Splats, ());
     let valid = builder.finish_compute();
     let Ok(create) = valid else {
         panic!("two compute passes finish cleanly: {valid:?}");
@@ -725,14 +818,14 @@ fn compute_only_frame_accepts_compute_passes_and_refuses_targets_or_draw_passes(
     assert_eq!(FrameBuilder::compute_only().finish_compute(), Err(FrameRefused::Empty));
 
     let mut repeated = FrameBuilder::compute_only();
-    repeated.compute(Compute);
-    repeated.compute(Compute);
+    repeated.compute(Compute, ());
+    repeated.compute(Compute, ());
     assert_eq!(repeated.finish_compute(), Err(FrameRefused::Repeated { pass: 1 }));
 
     let with_targets = CreateFrame {
         ends: Ends::Compute,
         targets: vec![TargetSpec { kind: TargetKind::Float, scale: Scale::Full, samples: Samples::One }],
-        passes: vec![PassSpec::of::<Compute>(Does::Compute)],
+        passes: vec![PassSpec::of::<Compute>(Does::Compute { reads: Vec::new() })],
     };
     assert_eq!(check(&with_targets, &kept), Err(FrameRefused::Targets));
 
@@ -740,7 +833,7 @@ fn compute_only_frame_accepts_compute_passes_and_refuses_targets_or_draw_passes(
         ends: Ends::Compute,
         targets: Vec::new(),
         passes: vec![
-            PassSpec::of::<Compute>(Does::Compute),
+            PassSpec::of::<Compute>(Does::Compute { reads: Vec::new() }),
             PassSpec::of::<Splats>(Does::Draw {
                 into: Target::End,
                 depth: DepthUse::Off,

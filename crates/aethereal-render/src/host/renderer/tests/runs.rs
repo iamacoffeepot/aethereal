@@ -27,7 +27,7 @@ pub(super) fn runs(dispatches: &[u64]) -> Vec<Listed> {
 
 /// The dispatches the window's main frame's pass [`Compute`] runs, in order, each by its id.
 fn run_in_compute(kept: &Kept) -> Vec<u64> {
-    kept.computed(Frame::Main(window()), PassName::of::<Compute>()).into_iter().map(|(id, _)| id).collect()
+    kept.computed((Frame::Main(window()), PassName::of::<Compute>()), &[]).into_iter().map(|(id, _)| id).collect()
 }
 
 #[test]

@@ -96,8 +96,9 @@ pub(super) enum Step {
     Draw { into: Target, depth: DepthUse, load: Load, fits: Fits, read: ReadGroup, picking: PassPicking, label: Str },
     /// An effect drawn over the whole of its target.
     Effect { effect: Effected, shape: Shape },
-    /// The dispatches that join it run, and it draws into nothing.
-    Compute,
+    /// The dispatches that join it run, each of a compute program that reads the targets it reads as `reads` says,
+    /// bound at group 0 in `read` when it reads any, and it draws into nothing.
+    Compute { reads: Vec<Read>, read: ReadGroup },
 }
 
 /// An effect pass, made: the effect's pipeline, the targets it reads bound in its first group, the bind groups of
@@ -119,6 +120,21 @@ pub(super) struct ReadGroup {
 }
 
 impl ReadGroup {
+    /// How the pass of the frame `create` that names `reads`, which the check found among its targets and none its end,
+    /// reads each, in order, and the group they are bound in of `targets`, to the stage `visibility` names.
+    fn of(
+        device: &wgpu::Device,
+        (create, targets): (&CreateFrame, &[Image]),
+        reads: &[Target],
+        visibility: wgpu::ShaderStages,
+    ) -> (Vec<Read>, Self) {
+        let at: Vec<u32> = reads.iter().filter_map(|read| texture_of(*read)).collect();
+        let kinds: Vec<Read> = at.iter().map(|at| create.targets[*at as usize].read()).collect();
+        let read = Self::new(device, read_layout(device, &kinds, visibility), at, targets);
+
+        (kinds, read)
+    }
+
     /// The targets at `reads` of `targets`, bound in order through `layout`.
     pub fn new(device: &wgpu::Device, layout: wgpu::BindGroupLayout, reads: Vec<u32>, targets: &[Image]) -> Self {
         let group = read_group(device, &layout, &reads, targets);
@@ -158,10 +174,7 @@ impl Walk {
             let step = match &pass.does {
                 Does::Draw { into, depth, load, reads } => {
                     let format = format.ok_or((at, PassRefused::ComputeOnly))?;
-                    // The check found each target it reads among the frame's, and none the end.
-                    let at: Vec<u32> = reads.iter().filter_map(|read| texture_of(*read)).collect();
-                    let kinds: Vec<Read> = at.iter().map(|at| create.targets[*at as usize].read()).collect();
-                    let read = ReadGroup::new(device, read_layout(device, &kinds), at, &targets);
+                    let (kinds, read) = ReadGroup::of(device, (&create, &targets), reads, wgpu::ShaderStages::FRAGMENT);
                     let fits = Fits { shape: create.shape(*into, *depth, format), reads: kinds };
                     let uint_target =
                         matches!(into, Target::Texture(idx) if create.targets[*idx as usize].kind == TargetKind::Uint);
@@ -186,7 +199,10 @@ impl Walk {
                     let made = effect(making).map_err(|why| (at, why))?;
                     Step::Effect { effect: made, shape: create.shape(*into, DepthUse::Off, format) }
                 }
-                Does::Compute => Step::Compute,
+                Does::Compute { reads } => {
+                    let (reads, read) = ReadGroup::of(device, (&create, &targets), reads, wgpu::ShaderStages::COMPUTE);
+                    Step::Compute { reads, read }
+                }
             };
             steps.push(step);
             written.extend(pass.does.writes());
@@ -196,7 +212,7 @@ impl Walk {
             .iter()
             .flat_map(|pass| match &pass.does {
                 Does::Effect { bindings, .. } => bindings.iter().map(|bind| (pass.name, bind.to)).collect(),
-                Does::Draw { .. } | Does::Compute => Vec::new(),
+                Does::Draw { .. } | Does::Compute { .. } => Vec::new(),
             })
             .collect();
         let binds = bound
@@ -291,13 +307,16 @@ impl Walk {
         match self.steps().find(|(pass, _)| *pass == name)? {
             (_, Step::Draw { fits, .. }) => Some(fits.clone()),
             (_, Step::Effect { shape, .. }) => Some(Fits { shape: *shape, reads: Vec::new() }),
-            (_, Step::Compute) => None,
+            (_, Step::Compute { .. }) => None,
         }
     }
 
-    /// Whether it has a compute pass `name`.
-    pub fn computes(&self, name: PassName) -> bool {
-        self.steps().any(|(pass, step)| pass == name && matches!(step, Step::Compute))
+    /// How its compute pass `name` reads the targets it reads, in order: none when it has no compute pass of the name.
+    pub fn computes(&self, name: PassName) -> Option<&[Read]> {
+        self.steps().find_map(|(pass, step)| match step {
+            Step::Compute { reads, .. } if pass == name => Some(reads.as_slice()),
+            Step::Compute { .. } | Step::Draw { .. } | Step::Effect { .. } => None,
+        })
     }
 
     /// The target at `at`, which its check found among its targets.
@@ -394,8 +413,9 @@ impl Walk {
         self.size = size;
         for step in &mut self.steps {
             let read = match step {
-                Step::Draw { read, .. } | Step::Effect { effect: Effected { read, .. }, .. } => read,
-                Step::Compute => continue,
+                Step::Draw { read, .. }
+                | Step::Effect { effect: Effected { read, .. }, .. }
+                | Step::Compute { read, .. } => read,
             };
             read.group = read_group(device, &read.layout, &read.reads, &self.targets);
         }

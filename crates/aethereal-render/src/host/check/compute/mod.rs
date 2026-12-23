@@ -4,7 +4,7 @@
 mod tests;
 
 use crate::compute::CreateCompute;
-use crate::host::check::program::{check_bindings, check_uses, entry, listed, parsed};
+use crate::host::check::program::{check_bindings, check_uses, entry, parsed, used};
 use crate::program::{ProgramRefused, Stage};
 use naga::valid::ModuleInfo;
 use naga::{AddressSpace, ArraySize, Handle, Module, Type, TypeInner};
@@ -38,19 +38,26 @@ impl Array {
 }
 
 /// Checks a compute program before it is made, with `wgsl` the WGSL its blob holds: that the WGSL is a valid module
-/// whose entry point is a compute stage, binding only what `bindings` lists, each as it is listed, within `limits`,
-/// and running workgroups no larger than `limits` lets one be, in invocations and in workgroup memory. Answers the
+/// whose entry point is a compute stage, binding only what `bindings` lists, each as it is listed, and the targets
+/// `reads` names in group 0, where it lists nothing when it reads any, within `limits`, and running workgroups no larger than `limits` lets one be, in invocations and in workgroup memory. Answers the
 /// size of its workgroups, and the storage it uses that ends in an array whose length is its buffer's.
 ///
 /// # Errors
 ///
 /// Why it would not be made as asked.
 pub fn check(create: &CreateCompute, wgsl: &str, limits: &wgpu::Limits) -> Result<Checked, ProgramRefused> {
-    check_bindings(&create.bindings, 0, limits)?;
+    let reads = !create.reads.is_empty();
+    let reserved = create.bindings.iter().find(|listed| listed.group == 0).filter(|_| reads);
+    if let Some(listed) = reserved {
+        return Err(ProgramRefused::Reserved { binding: listed.binding });
+    }
+    // A compute program reads a handful of targets, far below what a `u32` counts.
+    let textures = u32::try_from(create.reads.len()).unwrap_or(u32::MAX);
+    check_bindings(&create.bindings, textures, limits)?;
 
     let (module, info) = parsed(wgsl)?;
     let at = entry(&module, Stage::Compute, &create.entry)?;
-    check_uses(&module, &info, at, |group, binding| listed(&create.bindings, group, binding))?;
+    check_uses(&module, &info, at, |group, binding| used(&create.bindings, &create.reads, group, binding))?;
     let workgroup = module.entry_points[at].workgroup_size;
     check_workgroup(workgroup, limits)?;
     check_workgroup_memory(&module, &info, at, limits)?;

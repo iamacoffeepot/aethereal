@@ -211,7 +211,7 @@ pub enum ProgramRefused {
     Coverage,
     /// An effect's shape holds depth: an effect draws over a whole target, and tests none.
     EffectDepth,
-    /// An effect, or a program that reads targets, lists a binding in group 0, where what it reads is bound.
+    /// An effect, or a draw or compute program that reads targets, lists a binding in group 0, where what it reads is bound.
     Reserved { binding: u32 },
     /// The shader uses a binding `bindings` does not list.
     Unbound { group: u32, binding: u32 },

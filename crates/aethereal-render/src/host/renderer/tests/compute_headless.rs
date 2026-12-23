@@ -239,8 +239,8 @@ impl ComputeDriver {
     #[tell]
     fn start(&mut self, _: Start, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let mut compute_builder = FrameBuilder::compute_only();
-        compute_builder.compute(Seed);
-        compute_builder.compute(Reduce);
+        compute_builder.compute(Seed, ());
+        compute_builder.compute(Reduce, ());
         let Ok(compute_create) = compute_builder.finish_compute() else {
             panic!("compute-only frame builds");
         };
@@ -248,7 +248,7 @@ impl ComputeDriver {
             ends: Ends::Texture { size: Size { width: 4, height: 4 }, format: TextureFormat::Rgba8 },
             targets: Vec::new(),
             passes: vec![
-                PassSpec::of::<Compute>(Does::Compute),
+                PassSpec::of::<Compute>(Does::Compute { reads: Vec::new() }),
                 PassSpec::of::<Main>(Does::Draw {
                     into: Target::End,
                     depth: DepthUse::Off,
@@ -272,15 +272,15 @@ impl ComputeDriver {
         turn.to(path::<Renderer>(())).ask(&compute_create, &DriverCtx::ComputeFrame)?;
         turn.to(path::<Renderer>(())).ask(&texture_create, &DriverCtx::TextureFrame)?;
         turn.to(path::<Renderer>(())).ask(
-            &CreateCompute { wgsl: seed_wgsl, entry: text!("seed"), bindings: binding.clone() },
+            &CreateCompute { wgsl: seed_wgsl, entry: text!("seed"), bindings: binding.clone(), reads: Vec::new() },
             &DriverCtx::SeedProgram,
         )?;
         turn.to(path::<Renderer>(())).ask(
-            &CreateCompute { wgsl: reduce_wgsl, entry: text!("reduce"), bindings: binding.clone() },
+            &CreateCompute { wgsl: reduce_wgsl, entry: text!("reduce"), bindings: binding.clone(), reads: Vec::new() },
             &DriverCtx::ReduceProgram,
         )?;
         turn.to(path::<Renderer>(())).ask(
-            &CreateCompute { wgsl: stamp_wgsl, entry: text!("stamp"), bindings: binding },
+            &CreateCompute { wgsl: stamp_wgsl, entry: text!("stamp"), bindings: binding, reads: Vec::new() },
             &DriverCtx::StampProgram,
         )?;
         turn.to(path::<Renderer>(())).ask(&CreateZeroedStorage { bytes: 256 }, &DriverCtx::ComputeStorage)?;
@@ -512,7 +512,7 @@ fn ends_compute_frame_allocates_zero_targets_and_notifies_unrun_on_release() {
     let counting = counting(&gpu, &mut kept, MAKER);
 
     let mut builder = FrameBuilder::compute_only();
-    builder.compute(Compute);
+    builder.compute(Compute, ());
     let Ok(create) = builder.finish_compute() else {
         panic!("compute-only frame builds");
     };

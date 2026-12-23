@@ -129,9 +129,9 @@
 //!
 //! ```ignore
 //! let mut frame = FrameBuilder::on(Ends::Window(window));
-//! frame.compute(Tally);
-//! frame.compute(Offsets);
-//! frame.compute(Scatter);
+//! frame.compute(Tally, ());
+//! frame.compute(Offsets, ());
+//! frame.compute(Scatter, ());
 //! let create = frame.finish(Main, Onto(depth::Off, ()))?;
 //!
 //! Dispatch::to::<Tally>(frame, tally, bindings)      // Invocations::PerElement(items)

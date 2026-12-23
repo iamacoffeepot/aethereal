@@ -196,7 +196,32 @@ pub enum Does {
     /// The dispatches that join it run, and it draws into nothing: what they write is read by the passes after it in
     /// the same `Render`, and by those before it as written at the last (ADR-0026). In a frame that ends on a window
     /// or texture it is never the last pass; in an [`Ends::Compute`] frame every pass is `Compute`.
-    Compute,
+    ///
+    /// It reads the targets `reads` names, in order, at group 0 of each compute program that joins it, as a draw's are
+    /// read. A target no earlier pass wrote holds what the last `Render` that drew the frame left in it, and zeros when
+    /// none has since its targets were made: at the frame's first `Render`, and the first after its end changes size.
+    Compute { reads: Vec<Target> },
+}
+
+impl Does {
+    /// Whether the pass writes the target at `at` of its frame's, as its colour or as its depth.
+    #[must_use]
+    pub fn writes_texture(&self, at: u32) -> bool {
+        match self {
+            Self::Draw { into, depth, .. } => *into == Target::Texture(at) || *depth == DepthUse::Write(at),
+            Self::Effect { into, .. } => *into == Target::Texture(at),
+            Self::Compute { .. } => false,
+        }
+    }
+
+    /// Whether it is a compute pass that reads one target twice.
+    #[must_use]
+    pub fn computes_twice(&self) -> bool {
+        match self {
+            Self::Compute { reads } => reads.iter().enumerate().any(|(at, read)| reads[..at].contains(read)),
+            Self::Draw { .. } | Self::Effect { .. } => false,
+        }
+    }
 }
 
 /// What a pass draws into or reads: the frame's end, or one of its targets, by its place in `targets`.
@@ -291,8 +316,16 @@ pub enum PassRefused {
     Depth,
     /// Its depth target is of another scale than the target it draws into, and so of another size.
     DepthScale,
-    /// It reads, keeps, or tests a target no earlier pass wrote.
+    /// It reads, keeps, or tests a target no earlier pass wrote, or, a compute pass, reads one no pass of the frame
+    /// writes.
     Unwritten,
+    /// It is a compute pass, and reads one target twice.
+    ReadsTwice,
+    /// It is to read what the last cycle left in a target, [`FrameBuilder::reads_last`], that an earlier pass writes: it
+    /// would read this cycle's drawing. Refused by the builder, as a description names what a pass reads and not when.
+    Overwritten,
+    /// The builder was handed another builder's handle of a compute pass, and the frame has no such pass there.
+    NotCompute,
     /// It reads the frame's end, which nothing reads.
     End,
     /// It reads the target it writes, or the depth it tests or writes.
@@ -343,7 +376,7 @@ impl CreateFrame {
     /// pass was (ADR-0026).
     #[must_use]
     pub fn own(window: WindowId) -> Self {
-        let compute = PassSpec::of::<Compute>(Does::Compute);
+        let compute = PassSpec::of::<Compute>(Does::Compute { reads: Vec::new() });
         let main = PassSpec::of::<Main>(Does::Draw {
             into: Target::End,
             depth: DepthUse::Write(0),

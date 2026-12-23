@@ -5,6 +5,7 @@ mod tests;
 
 use crate::compute::ComputeId;
 use crate::dispatch::{CreateDispatch, Dispatch, DispatchRefused, Invocations};
+use crate::effect::Read;
 use crate::frame::Frame;
 use crate::host::check::compute::Array;
 use crate::host::check::frame;
@@ -67,19 +68,20 @@ impl Use {
     }
 }
 
-/// What a dispatch is checked against of the compute program it runs: what it binds, the size of its workgroups, and
-/// the storage it binds that ends in an array whose length is its buffer's.
+/// What a dispatch is checked against of the compute program it runs: what it binds, the targets of its frame it reads,
+/// the size of its workgroups, and the storage it binds that ends in an array whose length is its buffer's.
 pub struct Computes<'a> {
     pub bindings: &'a [Binding],
+    pub targets: &'a [Read],
     pub workgroup: [u32; 3],
     pub arrays: &'a [Array],
 }
 
 /// What the renderer keeps, as a dispatch's check looks it up, beside what a placement's check does.
 pub trait Dispatches: Finds {
-    /// Checks that the pass `pass` of `frame` as it is now is a compute pass: refused when there is no such frame, or
-    /// it has no compute pass of the name.
-    fn computes(&self, frame: Frame, pass: PassName) -> Result<(), DispatchRefused>;
+    /// How the compute pass `pass` of `frame` as it is now reads the targets it reads, in order: refused when there is
+    /// no such frame, or it has no compute pass of the name.
+    fn computes(&self, frame: Frame, pass: PassName) -> Result<&[Read], DispatchRefused>;
     /// The compute program kept under `id`: none when none is.
     fn compute(&self, id: ComputeId) -> Option<Computes<'_>>;
     /// The actor that made the storage kept under `id`: none when none is.
@@ -89,13 +91,16 @@ pub trait Dispatches: Finds {
 }
 
 /// Checks a dispatch `by` asks for before it is made: that its pass is a compute pass of its frame, that its compute
-/// program is kept and bound as it binds, only storage `by` made where it writes, and nothing it writes twice, that it
+/// program is kept, reads what the pass reads, and is bound as it binds, only storage `by` made where it writes, and nothing it writes twice, that it
 /// runs no more workgroups than the GPU dispatches, or reads them from storage they fit in, and that no two
 /// dispatches write one storage in no order, and no frames read each other round. Answers the grid it runs.
 pub fn check(create: &CreateDispatch, by: ActorId, kept: &impl Dispatches) -> Result<Grid, DispatchRefused> {
     let join = &create.join;
-    kept.computes(join.frame, join.pass)?;
+    let read = kept.computes(join.frame, join.pass)?;
     let compute = kept.compute(join.compute).ok_or(DispatchRefused::Compute)?;
+    if compute.targets != read {
+        return Err(DispatchRefused::Reads);
+    }
     placement::check_bindings(&join.bindings, compute.bindings, kept)
         .map_err(|why| DispatchRefused::Bindings { why })?;
     let stored = stored(&join.bindings, compute.bindings);

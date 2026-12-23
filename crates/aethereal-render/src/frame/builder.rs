@@ -205,14 +205,42 @@
 //!     let rims = frame.draw(Rims, Float, scale::Full, samples::Four, depth::Test(&depth), ());
 //! }
 //! ```
+//!
+//! A compute pass that begins the frame reads what the last cycle left in a target, such as the depth it culls by, named
+//! once the pass that draws it returns it. In the first cycle, and the first after a resize, it reads zeros:
+//!
+//! ```
+//! # use aethereal_data::Plain;
+//! # use aethereal_render::effect::EffectId;
+//! # use aethereal_render::frame::builder::{Effect, Float, FrameBuilder, depth, samples, scale};
+//! # use aethereal_render::frame::{CreateFrame, Ends, FrameRefused};
+//! # use aethereal_render::pass::Pass;
+//! # use aethereal_window::WindowId;
+//! # #[derive(Plain)] #[kind(name = "aether.example.cull")] struct Cull;
+//! # impl Pass for Cull {}
+//! # #[derive(Plain)] #[kind(name = "aether.example.scene")] struct Scene;
+//! # impl Pass for Scene {}
+//! # #[derive(Plain)] #[kind(name = "aether.example.lay")] struct Lay;
+//! # impl Pass for Lay {}
+//! fn frame(window: WindowId, lay: &EffectId<(Float,)>) -> Result<CreateFrame, FrameRefused> {
+//!     let mut frame = FrameBuilder::on(Ends::Window(window));
+//!     let cull = frame.compute(Cull, ());
+//!     let (scene, depth) = frame.draw(Scene, Float, scale::Full, samples::One, depth::Write, ());
+//!     frame.reads_last(cull, (depth,));
+//!     frame.finish(Lay, Effect::new(lay, (scene,)))
+//! }
+//! ```
 
-use super::{CreateFrame, DepthUse, Does, Ends, FrameRefused, Load, PassSpec, Scale, TargetKind, TargetSpec};
+use super::{
+    CreateFrame, DepthUse, Does, Ends, FrameRefused, Load, PassRefused, PassSpec, Scale, TargetKind, TargetSpec,
+};
 use crate::effect::{EffectId, ReadKind, Reads};
-use crate::pass::Pass;
+use crate::pass::{Pass, PassName};
 use crate::placement::Bind;
 use crate::shape::Samples;
 use core::fmt::{self, Debug, Formatter};
 use core::marker::PhantomData;
+use core::mem;
 
 /// Targets of floats: four 16-bit floats a pixel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -626,19 +654,35 @@ impl<D: DepthArg<scale::Full, samples::One>, T: ReadTargets> Last for Onto<D, T>
     }
 }
 
+/// A compute pass of the frame being built, as [`FrameBuilder::compute`] answers it: what [`FrameBuilder::reads_last`]
+/// is told of. One no pass reads the last cycle through needs no name.
+#[derive(Debug, Clone, Copy)]
+pub struct ComputePass {
+    at: u32,
+    name: PassName,
+}
+
+/// The targets a compute pass reads as the last cycle left them.
+#[derive(Debug)]
+struct ReadsLast {
+    pass: ComputePass,
+    reads: Vec<super::Target>,
+}
+
 /// A frame's description, built a pass at a time, the last by [`FrameBuilder::finish`].
 #[derive(Debug)]
 pub struct FrameBuilder {
     ends: Ends,
     targets: Vec<TargetSpec>,
     passes: Vec<PassSpec>,
+    last: Vec<ReadsLast>,
 }
 
 impl FrameBuilder {
     /// A frame that ends as `ends` says, with no passes yet.
     #[must_use]
     pub const fn on(ends: Ends) -> Self {
-        Self { ends, targets: Vec::new(), passes: Vec::new() }
+        Self { ends, targets: Vec::new(), passes: Vec::new(), last: Vec::new() }
     }
 
     /// A compute-only frame (`Ends::Compute`) with no render target or window, finished with
@@ -687,8 +731,28 @@ impl FrameBuilder {
     /// A compute pass, `P`, which runs every dispatch that joins it and draws into nothing: what they write is read by
     /// the passes after it in the same `Render` (ADR-0026). Finish a compute-only frame with
     /// [`finish_compute`](Self::finish_compute) and a drawn frame with [`finish`](Self::finish).
-    pub fn compute<P: Pass>(&mut self, _: P) {
-        self.add::<P>(Does::Compute);
+    ///
+    /// It reads `reads`, targets earlier passes returned, in order, as a draw does, `()` for none: each as this cycle's
+    /// passes before it leave it. Answers the pass, which [`reads_last`](Self::reads_last) has read what the last cycle
+    /// left as well.
+    pub fn compute<P: Pass>(&mut self, _: P, reads: impl ReadTargets) -> ComputePass {
+        // A frame has a handful of passes, far below what a `u32` counts.
+        let at = u32::try_from(self.passes.len()).unwrap_or(u32::MAX);
+        self.add::<P>(Does::Compute { reads: reads.named() });
+
+        ComputePass { at, name: PassName::of::<P>() }
+    }
+
+    /// Has the compute pass `pass` read `reads`, targets passes after it return, as the last cycle that drew the frame
+    /// left them, where what [`compute`](Self::compute) is given it reads as this cycle's earlier passes leave it
+    /// (ADR-0026). A target no cycle has drawn into since it was made, in the frame's first cycle and the first after
+    /// its end changes size, reads as zeros, for depth the near plane.
+    ///
+    /// It binds them at group 0 after what `compute` was given, which begins at binding 0, in the order they are given
+    /// here, over as many calls as there are. The frame is refused as it is finished when an earlier pass than `pass`
+    /// writes one, as the pass would read this cycle's drawing, or when the pass reads one twice.
+    pub fn reads_last(&mut self, pass: ComputePass, reads: impl ReadTargets) {
+        self.last.push(ReadsLast { pass, reads: reads.named() });
     }
 
     /// A pass, `P`, drawing `effect` over a new target of `K` at the scale `S`, of one sample, as an effect draws one
@@ -707,11 +771,14 @@ impl FrameBuilder {
     }
 
     /// The frame, its last pass, `P`, writing its end as `last` says: refused at once, before anything is sent, when
-    /// two of its passes are of one type.
+    /// two of its passes are of one type, or a compute pass is to read what it cannot.
     ///
     /// # Errors
     ///
-    /// [`FrameRefused::Repeated`], naming the later of two passes of one type.
+    /// [`FrameRefused::Repeated`], naming the later of two passes of one type; and [`FrameRefused::Pass`], naming a
+    /// compute pass, with [`PassRefused::Overwritten`] when it is to read what the last cycle left in a target an
+    /// earlier pass writes, [`PassRefused::ReadsTwice`] when it reads one target twice, and [`PassRefused::NotCompute`]
+    /// when another builder's pass was given to read it.
     pub fn finish<P: Pass>(mut self, _: P, last: impl Last) -> Result<CreateFrame, FrameRefused> {
         let does = last.does(&mut self.targets);
         self.add::<P>(does);
@@ -721,6 +788,7 @@ impl FrameBuilder {
                 return Err(FrameRefused::Repeated { pass: at });
             }
         }
+        self.read_last()?;
 
         Ok(CreateFrame { ends: self.ends, targets: self.targets, passes: self.passes })
     }
@@ -731,8 +799,9 @@ impl FrameBuilder {
     /// # Errors
     ///
     /// Returns [`FrameRefused::Empty`], [`FrameRefused::Targets`], [`FrameRefused::Unended`],
-    /// [`FrameRefused::Repeated`], or [`FrameRefused::Pass`] with [`super::PassRefused::ComputeOnly`].
-    pub fn finish_compute(self) -> Result<CreateFrame, FrameRefused> {
+    /// [`FrameRefused::Repeated`], or [`FrameRefused::Pass`] with [`PassRefused::ComputeOnly`] or, for what a pass
+    /// reads, as [`finish`](Self::finish) refuses it.
+    pub fn finish_compute(mut self) -> Result<CreateFrame, FrameRefused> {
         if self.ends != Ends::Compute {
             return Err(FrameRefused::Unended);
         }
@@ -746,10 +815,11 @@ impl FrameBuilder {
             if self.passes[..at as usize].iter().any(|before| before.repeats(pass)) {
                 return Err(FrameRefused::Repeated { pass: at });
             }
-            if !matches!(pass.does, Does::Compute) {
-                return Err(FrameRefused::Pass { pass: at, why: super::PassRefused::ComputeOnly });
+            if !matches!(pass.does, Does::Compute { .. }) {
+                return Err(FrameRefused::Pass { pass: at, why: PassRefused::ComputeOnly });
             }
         }
+        self.read_last()?;
 
         Ok(CreateFrame { ends: self.ends, targets: self.targets, passes: self.passes })
     }
@@ -761,6 +831,35 @@ impl FrameBuilder {
             last.picking = super::PassPicking::Skipped;
         }
         self
+    }
+
+    /// Adds what each compute pass reads as the last cycle left it after what it reads besides, and checks that it does:
+    /// that no pass before it writes any of it, and that no compute pass reads one target twice.
+    fn read_last(&mut self) -> Result<(), FrameRefused> {
+        for ReadsLast { pass: ComputePass { at, name }, reads: last } in mem::take(&mut self.last) {
+            let refused = |why| FrameRefused::Pass { pass: at, why };
+            let overwritten = self.passes.iter().take(at as usize).any(|before| {
+                last.iter().any(|read| match read {
+                    super::Target::Texture(target) => before.does.writes_texture(*target),
+                    super::Target::End => false,
+                })
+            });
+            let reads = match self.passes.get_mut(at as usize) {
+                Some(PassSpec { name: found, does: Does::Compute { reads }, .. }) if *found == name => reads,
+                Some(_) | None => return Err(refused(PassRefused::NotCompute)),
+            };
+            if overwritten {
+                return Err(refused(PassRefused::Overwritten));
+            }
+            reads.extend(last);
+        }
+        for (pass, at) in self.passes.iter().zip(0..) {
+            if pass.does.computes_twice() {
+                return Err(FrameRefused::Pass { pass: at, why: PassRefused::ReadsTwice });
+            }
+        }
+
+        Ok(())
     }
 
     /// Adds the pass `P`, doing as `does` says.

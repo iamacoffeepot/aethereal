@@ -8,6 +8,7 @@ use super::walk::{ReadGroup, Step, TargetEnd, Walk};
 use super::watching::Watch;
 use super::{Kept, Renderer};
 use crate::dispatch::{DispatchId, DispatchRan, Runs, Unrun};
+use crate::effect::Read;
 use crate::frame::{DepthUse, Frame, Load, PassPicking, Size, Target};
 use crate::host::check::draw_list::{Cut, Listed, Picks, Walking, Within};
 use crate::host::check::placement::Fits;
@@ -281,8 +282,8 @@ impl Kept {
             let (into, load, depth) = match step {
                 Step::Draw { into, depth, load, .. } => (*into, *load, *depth),
                 Step::Effect { effect, .. } => (effect.into, effect.load, DepthUse::Off),
-                Step::Compute => {
-                    let joined = self.computed(frame, pass);
+                Step::Compute { reads, read } => {
+                    let joined = self.computed((frame, pass), reads);
                     let timestamp_writes = stamps.and_then(|passes| self.stamps.compute_writes(at, passes));
                     // A pass that dispatches nothing and writes no timestamps is not begun: wgpu would still set up and
                     // tear down its tracking for it.
@@ -293,7 +294,7 @@ impl Kept {
                     }
                     let mut recording =
                         encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: None, timestamp_writes });
-                    once.extend(Self::compute(&mut recording, joined));
+                    once.extend(Self::compute(&mut recording, joined, read));
                     continue;
                 }
             };
@@ -345,7 +346,7 @@ impl Kept {
                     recording.draw(0..3, 0..1);
                     tally.draw(1);
                 }
-                Step::Compute => {}
+                Step::Compute { .. } => {}
             }
         }
 
@@ -500,9 +501,20 @@ impl Kept {
 
     /// Records into `recording` every dispatch of `joined`, a compute pass's dispatches as
     /// [`computed`](Self::computed) answers them, in order, setting a pipeline only where the dispatch run before used
-    /// another compute program. Answers the ids of those that run once that it recorded.
-    pub(super) fn compute(recording: &mut wgpu::ComputePass<'_>, joined: Vec<(u64, &Dispatching)>) -> Vec<u64> {
+    /// another compute program, the targets the pass reads bound at group 0 through `read` when it reads any. Answers
+    /// the ids of those that run once that it recorded.
+    pub(super) fn compute(
+        recording: &mut wgpu::ComputePass<'_>,
+        joined: Vec<(u64, &Dispatching)>,
+        read: &ReadGroup,
+    ) -> Vec<u64> {
         let once = joined.iter().filter(|(_, dispatch)| dispatch.runs == Runs::Once).map(|(id, _)| *id).collect();
+        // The targets it reads are bound once, for every compute program dispatched in it, which lists nothing in
+        // group 0.
+        let reads = !read.reads.is_empty();
+        if reads {
+            recording.set_bind_group(0, &read.group, &[]);
+        }
         let mut pipeline = 0;
         for (_, dispatch) in joined {
             // Ids begin at one, so no compute program's is the zero it begins from.
@@ -522,11 +534,11 @@ impl Kept {
         once
     }
 
-    /// Each dispatch run in the compute pass `pass` of `frame`, under its id, in the order it runs: as the lists walked
+    /// Each dispatch run in the compute pass `pass` of `frame`, which reads targets as `reads` says, under its id, in the order it runs: as the lists walked
     /// from the frame's roots name them, each in its list's order, each child's where its parent calls it, whether it
     /// runs until released or once (ADR-0055). One no list walked names is not run, and neither is one held, as it
     /// writes what another writes in a frame it is in no order with.
-    pub(super) fn computed(&self, frame: Frame, pass: PassName) -> Vec<(u64, &Dispatching)> {
+    pub(super) fn computed(&self, (frame, pass): (Frame, PassName), reads: &[Read]) -> Vec<(u64, &Dispatching)> {
         self.lists
             .walk(self.roots(frame))
             .filter_map(|walking| match *walking.entry {
@@ -539,7 +551,7 @@ impl Kept {
                 | Listed::Keys { .. } => None,
             })
             .filter(|(id, dispatch)| {
-                let joins = dispatch.runs_in(frame, pass);
+                let joins = dispatch.runs_in(frame, pass, reads);
                 let held = self.held.contains(id);
                 joins && !held
             })

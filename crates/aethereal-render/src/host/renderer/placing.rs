@@ -11,6 +11,7 @@ use crate::dispatch::{CreateDispatch, DispatchId, DispatchRan, DispatchRefused, 
 use crate::host::check::dispatch::{self, Computes, Dispatches, Grid, Use};
 
 use crate::draw_list::DrawList;
+use crate::effect::Read;
 use crate::frame::{Frame, FrameId};
 use crate::host::check::draw_list::{ListRefused, Listables, Listed};
 use crate::host::check::placement::{self, Finds, Fits, Reads};
@@ -63,12 +64,13 @@ pub(super) struct Joined {
 
 /// One dispatch run in each cycle that draws its frame with it listed, until released or once, holding all it runs
 /// with, so a frame builds nothing and releasing what it was made of frees it only once the dispatch goes (ADR-0026):
-/// the compute pass it joins, how long it runs, its compute program's id, which a pass runs dispatches together by,
+/// the compute pass it joins, how its compute program reads the targets that pass reads, how long it runs, its compute program's id, which a pass runs dispatches together by,
 /// and its pipeline, the bind groups made for it, the workgroups it runs, and the textures and storage it binds or reads
 /// its workgroups from, by their ids, the storage with how it is used.
 pub(super) struct Dispatching {
     pub(super) frame: Frame,
     pub(super) pass: PassName,
+    pub reads: Vec<Read>,
     pub(super) runs: Runs,
     pub(super) compute: u64,
     pub(super) pipeline: wgpu::ComputePipeline,
@@ -280,8 +282,10 @@ impl Kept {
         let join = &create.join;
         self.sampled(device, &join.bindings);
         let compute = self.computes.get(join.compute.id).ok_or(DispatchRefused::Compute)?;
+        // One that reads targets binds them in its first group, which the pass binds.
+        let first = u32::from(!compute.reads.is_empty());
         let groups = self
-            .bind_groups(device, &compute.groups, &join.bindings, 0)
+            .bind_groups(device, &compute.groups[first as usize..], &join.bindings, first)
             .map_err(|why| DispatchRefused::Bindings { why })?;
         let storage = join
             .bindings
@@ -309,6 +313,7 @@ impl Kept {
         Ok(Dispatching {
             frame: join.frame,
             pass: join.pass,
+            reads: compute.reads.clone(),
             runs: create.runs,
             compute: join.compute.id,
             pipeline: compute.pipeline.clone(),
@@ -465,9 +470,10 @@ impl Listables for Listable<'_> {
 }
 
 impl Dispatching {
-    /// Whether it runs in the compute pass `pass` of `frame`: the pass it joined.
-    pub(super) fn runs_in(&self, frame: Frame, pass: PassName) -> bool {
-        self.frame == frame && self.pass == pass
+    /// Whether it runs in the compute pass `pass` of `frame`, which reads targets as `reads` says: the pass it joined,
+    /// reading what its compute program was made to read.
+    pub(super) fn runs_in(&self, frame: Frame, pass: PassName, reads: &[Read]) -> bool {
+        self.frame == frame && self.pass == pass && self.reads == reads
     }
 }
 
@@ -594,7 +600,7 @@ impl Kept {
 
 /// What a dispatch's check finds of what is kept, beside what a placement's does.
 impl Dispatches for Kept {
-    fn computes(&self, frame: Frame, pass: PassName) -> Result<(), DispatchRefused> {
+    fn computes(&self, frame: Frame, pass: PassName) -> Result<&[Read], DispatchRefused> {
         let walk = match frame {
             Frame::Main(window) => self.main(window).ok_or(DispatchRefused::Frame)?,
             Frame::Texture(id) => {
@@ -604,17 +610,19 @@ impl Dispatches for Kept {
                 self.frames.get(id.id).filter(|walk| walk.is_compute()).ok_or(DispatchRefused::Frame)?
             }
         };
-        if !walk.computes(pass) {
-            return Err(DispatchRefused::Pass);
-        }
 
-        Ok(())
+        walk.computes(pass).ok_or(DispatchRefused::Pass)
     }
 
     fn compute(&self, id: ComputeId) -> Option<Computes<'_>> {
         let compute = self.computes.get(id.id)?;
 
-        Some(Computes { bindings: &compute.bindings, workgroup: compute.workgroup, arrays: &compute.arrays })
+        Some(Computes {
+            bindings: &compute.bindings,
+            targets: &compute.reads,
+            workgroup: compute.workgroup,
+            arrays: &compute.arrays,
+        })
     }
 
     fn maker(&self, id: StorageId) -> Option<ActorId> {

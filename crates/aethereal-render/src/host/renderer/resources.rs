@@ -61,12 +61,14 @@ pub(super) struct Program {
     pub(super) shape: Shape,
 }
 
-/// A compute program on the GPU: its pipeline, what it binds, the layout of each group it binds in, the size of its
+/// A compute program on the GPU: its pipeline, what it binds, how it reads the targets of the pass it joins, bound in its
+/// first group when it reads any, the layout of each group it binds in, the size of its
 /// workgroups, which a dispatch counts the workgroups it runs by, and the storage it binds that ends in an array whose
 /// length is its buffer's, which a dispatch for each element counts the elements of (ADR-0026).
 pub(super) struct Compute {
     pub(super) pipeline: wgpu::ComputePipeline,
     pub(super) bindings: Vec<Binding>,
+    pub reads: Vec<Read>,
     pub(super) groups: Vec<wgpu::BindGroupLayout>,
     pub(super) workgroup: [u32; 3],
     pub(super) arrays: Vec<Array>,
