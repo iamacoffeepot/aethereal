@@ -12,7 +12,10 @@ use crate::tests::{Bench, desk_of, pin_desk, program, run, void_of, window_of};
 use aethereal_actor::ActorRef;
 use aethereal_bloomery_desk::styles::HERO_STAMP;
 use aethereal_bloomery_desk::tool_group::ToolCall;
-use aethereal_bloomery_desk::{Activity, DeskNode, Placement, Visibility};
+use aethereal_bloomery_desk::{
+    Activity, ChatPaneNode, ComposerNode, DeskNode, FilesPaneNode, LensStripNode, Placement, ProjectsSidebarNode,
+    QueuePaneNode, ReviewStageNode, RightPanelNode, TitlebarNode, Visibility,
+};
 use aethereal_bloomery_llm::SessionId;
 use aethereal_bloomery_views::{DeskId, DeskSession};
 use aethereal_data::{Str, text};
@@ -81,7 +84,7 @@ fn the_desk_opens_centered_and_idle_with_its_line_focused() -> Result<(), Unhear
     assert_eq!(state.state().placement(), Placement::Centered);
     assert_eq!(state.state().visibility(), Visibility::Open);
     assert_eq!(state.state().activity(), &Activity::Idle);
-    assert_eq!(state.ui.table().focus(), &Focus::On(DeskNode::Prompt.path()));
+    assert_eq!(state.ui.table().focus(), &Focus::On(DeskNode::composer(ComposerNode::Prompt).path()));
 
     Ok(())
 }
@@ -106,7 +109,8 @@ fn a_request_typed_and_entered_docks_waits_and_pulses_with_time() -> Result<(), 
     assert_eq!(state.state().draft(), "");
     assert!(state.now_nanos > waited, "the pulse follows the time: {waited} then {}", state.now_nanos);
 
-    let Some(line) = state.ui.laid(&DeskNode::Prompt.path()) else {
+    let prompt = DeskNode::composer(ComposerNode::Prompt).path();
+    let Some(line) = state.ui.laid(&prompt) else {
         return Err(Unheard::Program(String::from("the docked line was not laid out")));
     };
     assert!((600.0..720.0).contains(&line.rect.max.y), "docked along the foot: {:?}", line.rect);
@@ -137,7 +141,7 @@ fn the_hero_stamp_lays_its_three_silhouettes_over_one_another_at_its_size() -> R
     let mut harness = program()?;
     let desk = desk_of(&mut harness)?;
     let state = harness.state(desk)?;
-    let stamp = DeskNode::HeroStamp.path();
+    let stamp = DeskNode::Titlebar(TitlebarNode::HeroStamp).path();
     let Some(whole) = state.ui.laid(&stamp) else {
         return Err(Unheard::Program(String::from("the hero stamp was not laid out")));
     };
@@ -269,7 +273,7 @@ fn pin_and_submit(harness: &mut Harness<Bench>) -> Result<Requested<aethereal_to
     run(harness, 3);
 
     let desk = desk_of(harness)?;
-    click(harness, &DeskNode::PinBtn.path())?;
+    click(harness, &DeskNode::composer(ComposerNode::PinBtn).path())?;
     let canvas_path = KeyPath::of(&[Segment::Place(0), Segment::Place(1)]);
     let Some(entry) = harness.state(desk)?.ui.hit_entry(&canvas_path) else {
         return Err(Unheard::Program(String::from("no hit entry for the markup canvas")));
@@ -399,7 +403,7 @@ fn the_thinking_row_shows_compact_while_nothing_has_come_back_and_gives_way_to_t
     let state = harness.state(desk)?;
     assert!(state.shows_thinking());
     assert!(state.thread.reply().is_none(), "no empty reply bubble opens at submit");
-    let row = DeskNode::Thinking.path();
+    let row = DeskNode::chat(ChatPaneNode::Thinking).path();
     let stamp_laid = state.ui.laid(&row.child(Segment::Place(0)));
     let bubble_laid = state.ui.laid(&row.child(Segment::Place(1)));
     let (Some(stamp), Some(bubble)) = (stamp_laid, bubble_laid) else {
@@ -463,7 +467,7 @@ fn pressing_a_tool_group_s_header_folds_and_opens_it_while_its_turn_runs() -> Re
     let (id, open) = group_of(&mut harness)?;
     assert!(open, "a running group is open");
 
-    let header = DeskNode::ChatCol
+    let header = DeskNode::chat(ChatPaneNode::ChatCol)
         .path()
         .child(Segment::Item(ItemKey::new(id)))
         .child(Segment::Place(2))
@@ -502,7 +506,7 @@ fn a_tool_group_is_its_own_inspect_target_named_by_its_message() -> Result<(), U
     };
     streamed(&mut harness, &session, StreamEvent::Update(call))?;
     run(&mut harness, 2);
-    click(&mut harness, &DeskNode::InspectBtn.path())?;
+    click(&mut harness, &DeskNode::composer(ComposerNode::InspectBtn).path())?;
 
     let state = harness.state(desk)?;
     let Some(message) = state.thread.messages().last() else {
@@ -511,7 +515,7 @@ fn a_tool_group_is_its_own_inspect_target_named_by_its_message() -> Result<(), U
     let ChatRole::Tools(_) = &message.role else {
         return Err(Unheard::Program(format!("the latest message is no tool group: {:?}", message.role)));
     };
-    let row = DeskNode::ChatCol.path().child(Segment::Item(ItemKey::new(message.id)));
+    let row = DeskNode::chat(ChatPaneNode::ChatCol).path().child(Segment::Item(ItemKey::new(message.id)));
     let sheet = row.child(Segment::Place(2)).child(Segment::Place(0));
     let Some(laid) = state.ui.laid(&sheet) else {
         return Err(Unheard::Program(String::from("the tool group was not laid out")));
@@ -779,26 +783,31 @@ fn studio_v5_decluttered_header_single_row_deck_and_flush_composer() -> Result<(
         "embedded stage sits flush beneath the 36px Studio Titlebar and 32px Manila Folder Lens Strip"
     );
 
-    let titlebar = initial.ui.laid(&DeskNode::StudioTitlebar.path()).expect("Studio Titlebar laid out");
+    let titlebar =
+        initial.ui.laid(&DeskNode::Titlebar(TitlebarNode::StudioTitlebar).path()).expect("Studio Titlebar laid out");
     assert_eq!(
         (titlebar.rect.min.x, titlebar.rect.min.y, titlebar.rect.width(), titlebar.rect.height()),
         (0.0, 0.0, 1280.0, TITLEBAR_HEIGHT_PIXELS)
     );
 
-    let sidebar = initial.ui.laid(&DeskNode::Sidebar.path()).expect("sidebar laid out");
-    let card = initial.ui.laid(&DeskNode::Card.path()).expect("bottom composer dock laid out");
+    let sidebar = initial.ui.laid(&DeskNode::RightPanel(RightPanelNode::Sidebar).path()).expect("sidebar laid out");
+    let card = initial.ui.laid(&DeskNode::composer(ComposerNode::Card).path()).expect("bottom composer dock laid out");
     assert_eq!(
         (sidebar.rect.min.x, sidebar.rect.min.y, sidebar.rect.max.x, sidebar.rect.max.y),
         (912.0, TITLEBAR_HEIGHT_PIXELS, 1280.0, 720.0)
     );
 
     // Symmetrical 36px Studio Titlebar: left [HeroStamp] [Projects], right [Prefs] [Panel] before OS controls.
-    let hero = initial.ui.laid(&DeskNode::HeroStamp.path()).expect("hero_stamp laid out");
-    let projects_sidebar =
-        initial.ui.laid(&DeskNode::ProjectsSidebarBtn.path()).expect("projects_sidebar_btn laid out");
-    let prefs = initial.ui.laid(&DeskNode::PrefsBtn.path()).expect("prefs_btn laid out");
-    let right_panel = initial.ui.laid(&DeskNode::RightPanelBtn.path()).expect("right_panel_btn laid out");
-    let win_close = initial.ui.laid(&DeskNode::WinCloseBtn.path()).expect("win_close_btn laid out");
+    let hero = initial.ui.laid(&DeskNode::Titlebar(TitlebarNode::HeroStamp).path()).expect("hero_stamp laid out");
+    let projects_sidebar = initial
+        .ui
+        .laid(&DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn).path())
+        .expect("projects_sidebar_btn laid out");
+    let prefs = initial.ui.laid(&DeskNode::Titlebar(TitlebarNode::PrefsBtn).path()).expect("prefs_btn laid out");
+    let right_panel =
+        initial.ui.laid(&DeskNode::Titlebar(TitlebarNode::RightPanelBtn).path()).expect("right_panel_btn laid out");
+    let win_close =
+        initial.ui.laid(&DeskNode::Titlebar(TitlebarNode::WinCloseBtn).path()).expect("win_close_btn laid out");
     assert!(
         hero.rect.max.x <= projects_sidebar.rect.min.x,
         "HeroStamp precedes left Projects button: {hero:?} vs {projects_sidebar:?}"
@@ -813,27 +822,27 @@ fn studio_v5_decluttered_header_single_row_deck_and_flush_composer() -> Result<(
     );
     assert!(right_panel.rect.max.x <= win_close.rect.min.x, "Studio tools precede window controls");
     for ctrl in [
-        DeskNode::HeroStamp,
-        DeskNode::ProjectsSidebarBtn,
-        DeskNode::PrefsBtn,
-        DeskNode::RightPanelBtn,
-        DeskNode::WinMinBtn,
-        DeskNode::WinMaxBtn,
-        DeskNode::WinCloseBtn,
+        DeskNode::Titlebar(TitlebarNode::HeroStamp),
+        DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn),
+        DeskNode::Titlebar(TitlebarNode::PrefsBtn),
+        DeskNode::Titlebar(TitlebarNode::RightPanelBtn),
+        DeskNode::Titlebar(TitlebarNode::WinMinBtn),
+        DeskNode::Titlebar(TitlebarNode::WinMaxBtn),
+        DeskNode::Titlebar(TitlebarNode::WinCloseBtn),
     ] {
         let laid = initial.ui.laid(&ctrl.path()).expect("titlebar control laid out");
         assert!(laid.rect.max.y <= TITLEBAR_HEIGHT_PIXELS, "{ctrl:?} inside 36px Studio Titlebar: {:?}", laid.rect);
     }
 
     // Compact simulation transport controls (Play/Pause, Rec dot, +1/+5/+30) sit inside the composer toolbar without covering Submit.
-    let submit = initial.ui.laid(&DeskNode::SubmitBtn.path()).expect("submit button laid out");
+    let submit = initial.ui.laid(&DeskNode::composer(ComposerNode::SubmitBtn).path()).expect("submit button laid out");
     for deck_ctrl in [
-        DeskNode::PauseBtn,
-        DeskNode::RecBtn,
-        DeskNode::StepBtn,
-        DeskNode::StepFiveBtn,
-        DeskNode::StepThirtyBtn,
-        DeskNode::EffortBtn,
+        DeskNode::composer(ComposerNode::PauseBtn),
+        DeskNode::composer(ComposerNode::RecBtn),
+        DeskNode::composer(ComposerNode::StepBtn),
+        DeskNode::composer(ComposerNode::StepFiveBtn),
+        DeskNode::composer(ComposerNode::StepThirtyBtn),
+        DeskNode::composer(ComposerNode::EffortBtn),
     ] {
         let laid = initial.ui.laid(&deck_ctrl.path()).expect("transport control laid out in composer");
         assert!(laid.rect.min.x >= sidebar.rect.min.x, "{deck_ctrl:?} inside rail: {:?}", laid.rect);
@@ -865,10 +874,13 @@ fn studio_v5_flush_composer_md_alignment_and_effort_chip() -> Result<(), Unheard
 
     // Flush embedded composer has vertically aligned inline MD inside input_well, icon-only Paint/Pin/X-Ray,
     // and clickable Model/Effort chip (and no Void GripHandle in Sidebar).
-    assert!(initial.ui.laid(&DeskNode::Grip.path()).is_none(), "Void drag gripper hidden inside docked Sidebar");
-    let input_well = initial.ui.laid(&DeskNode::InputWell.path()).expect("input_well laid out");
-    let md_btn = initial.ui.laid(&DeskNode::MdBtn.path()).expect("inline MD pill laid out");
-    let prompt = initial.ui.laid(&DeskNode::Prompt.path()).expect("prompt laid out");
+    assert!(
+        initial.ui.laid(&DeskNode::composer(ComposerNode::Grip).path()).is_none(),
+        "Void drag gripper hidden inside docked Sidebar"
+    );
+    let input_well = initial.ui.laid(&DeskNode::composer(ComposerNode::InputWell).path()).expect("input_well laid out");
+    let md_btn = initial.ui.laid(&DeskNode::composer(ComposerNode::MdBtn).path()).expect("inline MD pill laid out");
+    let prompt = initial.ui.laid(&DeskNode::composer(ComposerNode::Prompt).path()).expect("prompt laid out");
     let md_mid_y = 0.5 * (md_btn.rect.min.y + md_btn.rect.max.y);
     let well_mid_y = 0.5 * (input_well.rect.min.y + input_well.rect.max.y);
     assert!(
@@ -888,23 +900,34 @@ fn studio_v5_flush_composer_md_alignment_and_effort_chip() -> Result<(), Unheard
         prompt.rect,
         input_well.rect
     );
-    for icon_ctrl in [DeskNode::PenTrigger, DeskNode::PinBtn, DeskNode::InspectBtn] {
+    for icon_ctrl in [
+        DeskNode::composer(ComposerNode::PenTrigger),
+        DeskNode::composer(ComposerNode::PinBtn),
+        DeskNode::composer(ComposerNode::InspectBtn),
+    ] {
         let laid = initial.ui.laid(&icon_ctrl.path()).expect("icon-only toolbar button laid out");
         assert_eq!((laid.rect.width(), laid.rect.height()), (25.0, 25.0), "icon-only square button for {icon_ctrl:?}");
     }
 
     // Split <Provider> + <Model Effort> picker: Effort starts at High, model row opens right-popout hover Effort submenu.
-    assert!(initial.ui.laid(&DeskNode::ProviderBtn.path()).is_some(), "Provider chip laid out in composer");
-    assert!(initial.ui.laid(&DeskNode::EffortBtn.path()).is_some(), "Model/Effort chip laid out in composer");
+    assert!(
+        initial.ui.laid(&DeskNode::composer(ComposerNode::ProviderBtn).path()).is_some(),
+        "Provider chip laid out in composer"
+    );
+    assert!(
+        initial.ui.laid(&DeskNode::composer(ComposerNode::EffortBtn).path()).is_some(),
+        "Model/Effort chip laid out in composer"
+    );
     assert_eq!(harness.state(desk)?.effort(), EffortLevel::High);
 
-    let default_model_popup = DeskNode::ModelPickerList.path().child(Segment::Item(aethereal_ui::ItemKey::new(0)));
+    let default_model_popup =
+        DeskNode::composer(ComposerNode::ModelPickerList).path().child(Segment::Item(aethereal_ui::ItemKey::new(0)));
     let default_model_btn = default_model_popup.child(Segment::Place(0));
     let effort_high = default_model_popup.child(Segment::Place(1)).child(Segment::Place(1));
     let effort_med = default_model_popup.child(Segment::Place(1)).child(Segment::Place(2));
     let effort_low = default_model_popup.child(Segment::Place(1)).child(Segment::Place(3));
 
-    click(&mut harness, &DeskNode::EffortBtn.path())?;
+    click(&mut harness, &DeskNode::composer(ComposerNode::EffortBtn).path())?;
     run(&mut harness, 1);
     hover(&mut harness, &default_model_btn)?;
     run(&mut harness, 1);
@@ -924,14 +947,14 @@ fn studio_v5_flush_composer_md_alignment_and_effort_chip() -> Result<(), Unheard
     click(&mut harness, &effort_low)?;
     run(&mut harness, 1);
     assert_eq!(harness.state(desk)?.effort(), EffortLevel::Low);
-    click(&mut harness, &DeskNode::EffortBtn.path())?;
+    click(&mut harness, &DeskNode::composer(ComposerNode::EffortBtn).path())?;
     run(&mut harness, 1);
     hover(&mut harness, &default_model_btn)?;
     run(&mut harness, 1);
     click(&mut harness, &effort_med)?;
     run(&mut harness, 1);
     assert_eq!(harness.state(desk)?.effort(), EffortLevel::Med);
-    click(&mut harness, &DeskNode::EffortBtn.path())?;
+    click(&mut harness, &DeskNode::composer(ComposerNode::EffortBtn).path())?;
     run(&mut harness, 1);
     hover(&mut harness, &default_model_btn)?;
     run(&mut harness, 1);
@@ -954,22 +977,22 @@ fn stage_deck_stepping_prefs_popover_themed_void_and_edge_handle() -> Result<(),
 
     // Multi-tick stepping (+1, +5, +30) pauses simulation and increments stage tick deterministically.
     assert_eq!(harness.state(desk)?.active_stage_tick(), 1);
-    click(&mut harness, &DeskNode::StepBtn.path())?;
+    click(&mut harness, &DeskNode::composer(ComposerNode::StepBtn).path())?;
     run(&mut harness, 2);
     assert!(harness.state(desk)?.active_stage_paused());
     assert_eq!(harness.state(desk)?.active_stage_tick(), 2);
 
-    click(&mut harness, &DeskNode::StepFiveBtn.path())?;
+    click(&mut harness, &DeskNode::composer(ComposerNode::StepFiveBtn).path())?;
     run(&mut harness, 5);
     assert_eq!(harness.state(desk)?.active_stage_tick(), 7);
 
-    click(&mut harness, &DeskNode::StepThirtyBtn.path())?;
+    click(&mut harness, &DeskNode::composer(ComposerNode::StepThirtyBtn).path())?;
     run(&mut harness, 30);
     assert_eq!(harness.state(desk)?.active_stage_tick(), 37);
     assert_eq!(harness.state(desk)?.active_stage_tick(), 37);
 
     // PauseBtn resumes live simulation alongside the docked Studio Dock.
-    click(&mut harness, &DeskNode::PauseBtn.path())?;
+    click(&mut harness, &DeskNode::composer(ComposerNode::PauseBtn).path())?;
     run(&mut harness, 2);
     assert!(!harness.state(desk)?.active_stage_paused());
 
@@ -981,7 +1004,7 @@ fn stage_deck_stepping_prefs_popover_themed_void_and_edge_handle() -> Result<(),
     assert_eq!(harness.state(desk)?.state().draft(), "");
 
     // Clicking RightPanelBtn folds into Play Mode with slim 20x56px edge-latched `<` handle flush on Right edge.
-    click(&mut harness, &DeskNode::RightPanelBtn.path())?;
+    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::RightPanelBtn).path())?;
     run(&mut harness, 2);
     let minimized = harness.state(desk)?;
     assert_eq!(minimized.state().visibility(), Visibility::Minimized);
@@ -1008,32 +1031,32 @@ fn stage_deck_stepping_prefs_popover_themed_void_and_edge_handle() -> Result<(),
     assert!(harness.state(desk)?.active_stage_paused());
 
     // Prefs popover switches Sumi Dark <-> Washi Light (syncing VoidBackdrop GPU uniform flag!) and Dock Left <-> Right.
-    click(&mut harness, &DeskNode::PrefsBtn.path())?;
+    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::PrefsBtn).path())?;
     run(&mut harness, 2);
     assert!(harness.state(desk)?.prefs_menu_open());
-    assert!(harness.state(desk)?.ui.laid(&DeskNode::PrefsPopover.path()).is_some());
+    assert!(harness.state(desk)?.ui.laid(&DeskNode::Titlebar(TitlebarNode::PrefsPopover).path()).is_some());
 
-    click(&mut harness, &DeskNode::ThemeWashiBtn.path())?;
+    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::ThemeWashiBtn).path())?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.theme(), WorkbenchTheme::Washi);
     assert!(!harness.state(void)?.is_dark(), "VoidBackdrop switches instantaneously to Washi Light");
 
-    click(&mut harness, &DeskNode::ThemeSumiBtn.path())?;
+    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::ThemeSumiBtn).path())?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.theme(), WorkbenchTheme::Sumi);
     assert!(harness.state(void)?.is_dark(), "VoidBackdrop switches instantaneously back to Sumi Dark");
 
-    click(&mut harness, &DeskNode::DockLeftBtn.path())?;
+    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::DockLeftBtn).path())?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.rail_side(), RailSide::Left);
 
     // Clicking any outside widget dismisses PrefsPopover automatically via aethereal_ui::Popup.
-    click(&mut harness, &DeskNode::Prompt.path())?;
+    click(&mut harness, &DeskNode::composer(ComposerNode::Prompt).path())?;
     run(&mut harness, 2);
     assert!(!harness.state(desk)?.prefs_menu_open());
 
     // On Dock Left, collapsing latches the 20x56px handle flush against Left edge (`min.x == 0.0`).
-    click(&mut harness, &DeskNode::RightPanelBtn.path())?;
+    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::RightPanelBtn).path())?;
     run(&mut harness, 2);
     let left_handle = harness.state(desk)?.ui.laid(&DeskNode::PillBtn.path()).expect("left edge handle laid out");
     assert_eq!(
@@ -1112,13 +1135,14 @@ fn outward_rightward_queue_pane_and_code_review_diff_live_preview() -> Result<()
     assert_eq!(harness.state(desk)?.active_lens(), StageLens::Game);
 
     // Switch unified Right Panel to Queue tab: Center Stage keeps full 912px width (no double-drawer squeeze).
-    click(&mut harness, &DeskNode::PanelTabQueue.path())?;
+    click(&mut harness, &DeskNode::RightPanel(RightPanelNode::PanelTabQueue).path())?;
     run(&mut harness, 2);
     let expanded = harness.state(desk)?;
     assert!(expanded.queue_open());
     assert_eq!(expanded.dock_width_pixels(), SIDEBAR_WIDTH_PIXELS);
     assert_eq!(expanded.computed_stage_rect(), Some(StageRect { x: 0.0, y: 68.0, width: 912.0, height: 652.0 }));
-    let sidebar = expanded.ui.laid(&DeskNode::Sidebar.path()).expect("unified right panel laid out");
+    let sidebar =
+        expanded.ui.laid(&DeskNode::RightPanel(RightPanelNode::Sidebar).path()).expect("unified right panel laid out");
     assert_eq!((sidebar.rect.min.x, sidebar.rect.width()), (912.0, SIDEBAR_WIDTH_PIXELS));
 
     // Sync 1 worker and 1 patch through StageBus so Desk exercises authoritative StageBus -> Desk review transitions.
@@ -1144,7 +1168,8 @@ fn outward_rightward_queue_pane_and_code_review_diff_live_preview() -> Result<()
     let first_patch_id = populated.stage_hub().patches[0].id;
 
     // Click patch row -> opens Full-Stage Review Tab (`StageLens::Review { live_preview: false }`) while Queue stays calm.
-    let patch_card = DeskNode::PatchesList.path().child(Segment::Item(ItemKey::new(first_patch_id)));
+    let patch_card =
+        DeskNode::queue(QueuePaneNode::PatchesList).path().child(Segment::Item(ItemKey::new(first_patch_id)));
     let patch_trigger = patch_card.child(Segment::Place(0)).child(Segment::Place(0));
     click(&mut harness, &patch_trigger)?;
     run(&mut harness, 2);
@@ -1152,42 +1177,51 @@ fn outward_rightward_queue_pane_and_code_review_diff_live_preview() -> Result<()
     assert!(reviewing.show_stage_lens_strip());
     assert_eq!(reviewing.active_lens(), StageLens::Review { patch_id: first_patch_id, live_preview: false });
     assert_eq!(reviewing.drawer_tab, aethereal_bloomery_desk::DrawerTab::Queue);
-    assert!(reviewing.ui.laid(&DeskNode::ReviewSurface.path()).is_some(), "full-stage Review surface laid out");
-    assert!(reviewing.ui.laid(&DeskNode::ReviewSabiBar.path()).is_some(), "disabled Cost · Attention strip laid out");
-    let strip = reviewing.ui.laid(&DeskNode::StageLensStrip.path()).expect("32px contextual Lens Strip laid out");
+    assert!(
+        reviewing.ui.laid(&DeskNode::ReviewStage(ReviewStageNode::ReviewSurface).path()).is_some(),
+        "full-stage Review surface laid out"
+    );
+    assert!(
+        reviewing.ui.laid(&DeskNode::ReviewStage(ReviewStageNode::ReviewSabiBar).path()).is_some(),
+        "disabled Cost · Attention strip laid out"
+    );
+    let strip = reviewing
+        .ui
+        .laid(&DeskNode::LensStrip(LensStripNode::StageLensStrip).path())
+        .expect("32px contextual Lens Strip laid out");
     assert_eq!((strip.rect.min.y, strip.rect.height()), (36.0, STAGE_LENS_STRIP_HEIGHT_PIXELS));
 
     // Trigger `Preview Changes` from the Review header -> enters Live Preview mode (hiding diff overlay so live stage shows)!
-    click(&mut harness, &DeskNode::ReviewPreviewBtn.path())?;
+    click(&mut harness, &DeskNode::ReviewStage(ReviewStageNode::ReviewPreviewBtn).path())?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.active_lens(), StageLens::Review { patch_id: first_patch_id, live_preview: true });
-    assert!(harness.state(desk)?.ui.laid(&DeskNode::ReviewSurface.path()).is_none());
+    assert!(harness.state(desk)?.ui.laid(&DeskNode::ReviewStage(ReviewStageNode::ReviewSurface).path()).is_none());
 
     // Flip back to `Diff` via `Back to Diff` in the preview banner on Chat tab, then return to Queue!
-    click(&mut harness, &DeskNode::PanelTabChat.path())?;
+    click(&mut harness, &DeskNode::RightPanel(RightPanelNode::PanelTabChat).path())?;
     run(&mut harness, 2);
-    click(&mut harness, &DeskNode::StopPreviewBtn.path())?;
+    click(&mut harness, &DeskNode::chat(ChatPaneNode::StopPreviewBtn).path())?;
     run(&mut harness, 2);
-    click(&mut harness, &DeskNode::PanelTabQueue.path())?;
+    click(&mut harness, &DeskNode::RightPanel(RightPanelNode::PanelTabQueue).path())?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.active_lens(), StageLens::Review { patch_id: first_patch_id, live_preview: false });
 
     // Toggle project filter in Queue drawer (`Pong only` vs `All Projects`) and anchored section fold.
-    click(&mut harness, &DeskNode::QueueFilterCurrentBtn.path())?;
+    click(&mut harness, &DeskNode::queue(QueuePaneNode::QueueFilterCurrentBtn).path())?;
     run(&mut harness, 2);
     assert!(harness.state(desk)?.is_queue_filter_current());
-    click(&mut harness, &DeskNode::QueueFilterAllBtn.path())?;
+    click(&mut harness, &DeskNode::queue(QueuePaneNode::QueueFilterAllBtn).path())?;
     run(&mut harness, 2);
     assert!(harness.state(desk)?.is_queue_filter_all());
-    click(&mut harness, &DeskNode::QueuePatchesToggle.path())?;
+    click(&mut harness, &DeskNode::queue(QueuePaneNode::QueuePatchesToggle).path())?;
     run(&mut harness, 2);
     assert!(!harness.state(desk)?.patches_section_expanded());
-    click(&mut harness, &DeskNode::QueuePatchesToggle.path())?;
+    click(&mut harness, &DeskNode::queue(QueuePaneNode::QueuePatchesToggle).path())?;
     run(&mut harness, 2);
     assert!(harness.state(desk)?.patches_section_expanded());
 
     // Explicit Review tab close returns to Game cleanly while keeping the patch in Queue.
-    click(&mut harness, &DeskNode::LensReviewCloseBtn.path())?;
+    click(&mut harness, &DeskNode::LensStrip(LensStripNode::LensReviewCloseBtn).path())?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.active_lens(), StageLens::Game);
 
@@ -1195,7 +1229,7 @@ fn outward_rightward_queue_pane_and_code_review_diff_live_preview() -> Result<()
     click(&mut harness, &patch_trigger)?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.active_lens(), StageLens::Review { patch_id: first_patch_id, live_preview: false });
-    click(&mut harness, &DeskNode::ReviewMergeBtn.path())?;
+    click(&mut harness, &DeskNode::ReviewStage(ReviewStageNode::ReviewMergeBtn).path())?;
     run(&mut harness, 2);
     let after_merge = harness.state(desk)?;
     assert!(after_merge.show_stage_lens_strip(), "Stage Lens Strip remains visible on project stages");
@@ -1216,17 +1250,17 @@ fn dock_side_left_flip_and_queue_collapse_updates_stage_well_rect() -> Result<()
     report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
 
-    click(&mut harness, &DeskNode::PanelTabQueue.path())?;
+    click(&mut harness, &DeskNode::RightPanel(RightPanelNode::PanelTabQueue).path())?;
     run(&mut harness, 2);
     assert!(harness.state(desk)?.queue_open());
 
     // Flip Dock Side Left via PrefsPopover and switch back to Chat tab -> 912px Stage Well on Left rail.
-    click(&mut harness, &DeskNode::PrefsBtn.path())?;
+    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::PrefsBtn).path())?;
     run(&mut harness, 2);
-    click(&mut harness, &DeskNode::DockLeftBtn.path())?;
+    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::DockLeftBtn).path())?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.rail_side(), RailSide::Left);
-    click(&mut harness, &DeskNode::PanelTabChat.path())?;
+    click(&mut harness, &DeskNode::RightPanel(RightPanelNode::PanelTabChat).path())?;
     run(&mut harness, 2);
     assert!(!harness.state(desk)?.queue_open());
     assert_eq!(
@@ -1254,14 +1288,18 @@ fn projects_sidebar_pushes_stage_and_supports_archiving() -> Result<(), Unheard>
     assert_eq!(closed.computed_stage_rect(), Some(StageRect { x: 0.0, y: 68.0, width: 912.0, height: 652.0 }));
 
     // Opening the left Projects Sidebar pushes BOTH the workspace tab strip and the Stage Well right by 196px.
-    click(&mut harness, &DeskNode::ProjectsSidebarBtn.path())?;
+    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn).path())?;
     run(&mut harness, 2);
     let opened = harness.state(desk)?;
     assert!(opened.projects_sidebar_open());
-    let sidebar = opened.ui.laid(&DeskNode::ProjectsSidebar.path()).expect("ProjectsSidebar laid out");
+    let sidebar = opened
+        .ui
+        .laid(&DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebar).path())
+        .expect("ProjectsSidebar laid out");
     assert_eq!(sidebar.rect.min.x, 0.0);
     assert_eq!(sidebar.rect.width(), PROJECTS_SIDEBAR_WIDTH_PIXELS);
-    let lens_strip = opened.ui.laid(&DeskNode::StageLensStrip.path()).expect("StageLensStrip laid out");
+    let lens_strip =
+        opened.ui.laid(&DeskNode::LensStrip(LensStripNode::StageLensStrip).path()).expect("StageLensStrip laid out");
     assert_eq!(lens_strip.rect.min.x, PROJECTS_SIDEBAR_WIDTH_PIXELS);
     assert_eq!(
         opened.computed_stage_rect(),
@@ -1274,7 +1312,7 @@ fn projects_sidebar_pushes_stage_and_supports_archiving() -> Result<(), Unheard>
     );
 
     // Void (index 0) is pinned and hides its Archive action completely.
-    let archive_void = DeskNode::ProjectsSidebarList
+    let archive_void = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
         .path()
         .child(Segment::Item(ItemKey::new(0)))
         .child(Segment::Place(0))
@@ -1285,7 +1323,7 @@ fn projects_sidebar_pushes_stage_and_supports_archiving() -> Result<(), Unheard>
     assert!(harness.state(desk)?.ui.laid(&archive_void).is_none(), "pinned Void project hides archive button");
 
     // Archive Particle Sandbox (index 2), expand Archived (1), and restore it cleanly.
-    let archive_sandbox = DeskNode::ProjectsSidebarList
+    let archive_sandbox = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
         .path()
         .child(Segment::Item(ItemKey::new(2)))
         .child(Segment::Place(0))
@@ -1298,9 +1336,9 @@ fn projects_sidebar_pushes_stage_and_supports_archiving() -> Result<(), Unheard>
     assert_eq!(harness.state(desk)?.archived_stages().len(), 1);
     assert_eq!(harness.state(desk)?.archived_stages()[0].as_str(), "sandbox");
 
-    click(&mut harness, &DeskNode::ProjectsArchivedToggle.path())?;
+    click(&mut harness, &DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsArchivedToggle).path())?;
     run(&mut harness, 2);
-    let restore_sandbox = DeskNode::ProjectsArchivedList
+    let restore_sandbox = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsArchivedList)
         .path()
         .child(Segment::Item(ItemKey::new(2)))
         .child(Segment::Place(0))
@@ -1313,9 +1351,9 @@ fn projects_sidebar_pushes_stage_and_supports_archiving() -> Result<(), Unheard>
     click(&mut harness, &archive_sandbox)?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.archived_stages().len(), 1);
-    click(&mut harness, &DeskNode::ProjectsArchivedToggle.path())?;
+    click(&mut harness, &DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsArchivedToggle).path())?;
     run(&mut harness, 2);
-    let delete_sandbox = DeskNode::ProjectsArchivedList
+    let delete_sandbox = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsArchivedList)
         .path()
         .child(Segment::Item(ItemKey::new(2)))
         .child(Segment::Place(0))
@@ -1326,14 +1364,14 @@ fn projects_sidebar_pushes_stage_and_supports_archiving() -> Result<(), Unheard>
     assert!(harness.state(desk)?.archived_stages().is_empty(), "soft-deleted project removed from archived list");
     assert_eq!(harness.state(desk)?.deleted_stages(), &[Str::from_static("sandbox")]);
 
-    click(&mut harness, &DeskNode::Prompt.path())?;
+    click(&mut harness, &DeskNode::composer(ComposerNode::Prompt).path())?;
     type_text(&mut harness, "/restore-project sandbox")?;
     enter(&mut harness)?;
     run(&mut harness, 2);
     assert!(harness.state(desk)?.deleted_stages().is_empty(), "restored soft-deleted project via slash command");
 
     // Closing Projects Sidebar restores the Stage Well to x = 0.
-    click(&mut harness, &DeskNode::ProjectsSidebarBtn.path())?;
+    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn).path())?;
     run(&mut harness, 2);
     assert!(!harness.state(desk)?.projects_sidebar_open());
     assert_eq!(
@@ -1354,29 +1392,40 @@ fn void_top_right_capsule_restored_gripper_and_transparent_blank_stage() -> Resu
 
     // Switch to Void via the titlebar Blossom Home button -> Void is a first-class pinned project using the exact same
     // docked workbench layout as every other project!
-    click(&mut harness, &DeskNode::BrandHomeBtn.path())?;
+    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::BrandHomeBtn).path())?;
     run(&mut harness, 2);
     let void_state = harness.state(desk)?;
     assert_eq!(void_state.stage_hub().active_stage.as_str(), VOID_STAGE_ID);
     assert!(void_state.is_on_void());
     assert!(void_state.computed_stage_rect().is_some(), "Void uses the same docked stage well layout");
-    assert!(void_state.ui.laid(&DeskNode::StageTransport.path()).is_none(), "Transport hidden on Void");
+    assert!(
+        void_state.ui.laid(&DeskNode::composer(ComposerNode::StageTransport).path()).is_none(),
+        "Transport hidden on Void"
+    );
     assert_eq!(void_state.game_lens_tab_label(), "Void");
 
-    let titlebar = void_state.ui.laid(&DeskNode::StudioTitlebar.path()).expect("StudioTitlebar laid out on Void");
+    let titlebar = void_state
+        .ui
+        .laid(&DeskNode::Titlebar(TitlebarNode::StudioTitlebar).path())
+        .expect("StudioTitlebar laid out on Void");
     assert_eq!((titlebar.rect.min.y, titlebar.rect.height()), (0.0, 36.0));
-    let void_card = void_state.ui.laid(&DeskNode::Card.path()).expect("Docked composer laid out on Void");
+    let void_card =
+        void_state.ui.laid(&DeskNode::composer(ComposerNode::Card).path()).expect("Docked composer laid out on Void");
     assert!(titlebar.rect.max.y < void_card.rect.min.y);
 
     // Open left Projects Sidebar on Void: Void is pinned at index 0 and cannot be archived.
-    click(&mut harness, &DeskNode::ProjectsSidebarBtn.path())?;
+    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn).path())?;
     run(&mut harness, 2);
     let void_with_sidebar = harness.state(desk)?;
     assert!(void_with_sidebar.projects_sidebar_open());
-    let sidebar =
-        void_with_sidebar.ui.laid(&DeskNode::ProjectsSidebar.path()).expect("ProjectsSidebar laid out on Void");
-    let docked_card =
-        void_with_sidebar.ui.laid(&DeskNode::Card.path()).expect("Docked composer laid out beside sidebar");
+    let sidebar = void_with_sidebar
+        .ui
+        .laid(&DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebar).path())
+        .expect("ProjectsSidebar laid out on Void");
+    let docked_card = void_with_sidebar
+        .ui
+        .laid(&DeskNode::composer(ComposerNode::Card).path())
+        .expect("Docked composer laid out beside sidebar");
     assert!(docked_card.rect.min.x >= sidebar.rect.max.x);
     assert_eq!(
         void_with_sidebar.active_project_items().first().map(|item| item.id.as_str()),
@@ -1384,16 +1433,19 @@ fn void_top_right_capsule_restored_gripper_and_transparent_blank_stage() -> Resu
         "Void is pinned as the first project in the sidebar"
     );
 
-    click(&mut harness, &DeskNode::ProjectsNewBtn.path())?;
+    click(&mut harness, &DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsNewBtn).path())?;
     run(&mut harness, 2);
-    click(&mut harness, &DeskNode::ProjectsNewBlankBtn.path())?;
+    click(&mut harness, &DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsNewBlankBtn).path())?;
     run(&mut harness, 3);
 
     let blank_state = harness.state(desk)?;
     assert_eq!(blank_state.stage_hub().active_stage.as_str(), "stage-1");
     assert_eq!(blank_state.active_stage_title(), "Stage 1");
     assert!(blank_state.active_stage_is_blank());
-    assert!(blank_state.ui.laid(&DeskNode::PauseBtn.path()).is_none(), "no transport pause on blank stage");
+    assert!(
+        blank_state.ui.laid(&DeskNode::composer(ComposerNode::PauseBtn).path()).is_none(),
+        "no transport pause on blank stage"
+    );
     // While Projects Sidebar is open, blank stage canvas is pushed cleanly right by 196px.
     let pushed_canvas =
         blank_state.ui.laid(&DeskNode::BlankStageCanvas.path()).expect("transparent blank stage well laid out");
@@ -1402,7 +1454,7 @@ fn void_top_right_capsule_restored_gripper_and_transparent_blank_stage() -> Resu
         (196.0, 68.0, 716.0, 652.0)
     );
     // Closing Projects Sidebar expands blank stage well back to x = 0.
-    click(&mut harness, &DeskNode::ProjectsSidebarBtn.path())?;
+    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn).path())?;
     run(&mut harness, 2);
     let full_blank_state = harness.state(desk)?;
     let canvas =
@@ -1432,12 +1484,12 @@ fn click_to_play_inside_stage_well_unfocuses_prompt_and_unpauses_stage() -> Resu
     report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
 
-    click(&mut harness, &DeskNode::PauseBtn.path())?;
+    click(&mut harness, &DeskNode::composer(ComposerNode::PauseBtn).path())?;
     run(&mut harness, 2);
-    click(&mut harness, &DeskNode::Prompt.path())?;
+    click(&mut harness, &DeskNode::composer(ComposerNode::Prompt).path())?;
     run(&mut harness, 1);
     assert!(harness.state(desk)?.active_stage_paused());
-    assert_eq!(harness.state(desk)?.ui.table().focus(), &Focus::On(DeskNode::Prompt.path()));
+    assert_eq!(harness.state(desk)?.ui.table().focus(), &Focus::On(DeskNode::composer(ComposerNode::Prompt).path()));
 
     let canvas_path = KeyPath::of(&[Segment::Place(0), Segment::Place(1)]);
     let Some(entry) = harness.state(desk)?.ui.hit_entry(&canvas_path) else {
@@ -1473,8 +1525,11 @@ fn queued_interrupt_send_and_empty_enter_stop_preserve_queue_cleanly() -> Result
     assert!(waiting.is_waiting());
     assert!(waiting.show_stop_button(), "empty draft while waiting shows vector Stop square");
     assert_eq!(waiting.submit_tooltip(), "Stop active agent turn (Enter)");
-    let stop_icon = waiting.ui.laid(&DeskNode::StopIcon.path()).expect("vector StopIcon laid out inside submit_btn");
-    let submit_btn = waiting.ui.laid(&DeskNode::SubmitBtn.path()).expect("submit_btn laid out");
+    let stop_icon = waiting
+        .ui
+        .laid(&DeskNode::composer(ComposerNode::StopIcon).path())
+        .expect("vector StopIcon laid out inside submit_btn");
+    let submit_btn = waiting.ui.laid(&DeskNode::composer(ComposerNode::SubmitBtn).path()).expect("submit_btn laid out");
     assert_eq!((stop_icon.rect.width(), stop_icon.rect.height()), (10.0, 10.0), "10x10 vector stop square");
     assert_eq!((submit_btn.rect.width(), submit_btn.rect.height()), (30.0, 30.0), "circular 30x30 submit_btn");
 
@@ -1491,15 +1546,16 @@ fn queued_interrupt_send_and_empty_enter_stop_preserve_queue_cleanly() -> Result
     let items = queued.queued_message_items();
     assert_eq!(items[0].ordinal.as_str(), "1.");
     assert_eq!(items[1].ordinal.as_str(), "2.");
-    let chat_col = queued.ui.laid(&DeskNode::ChatCol.path()).expect("chat scroll laid out");
-    let queue_strip = queued.ui.laid(&DeskNode::QueuedMessagesStrip.path()).expect("queued strip laid out");
-    let card = queued.ui.laid(&DeskNode::Card.path()).expect("composer dock laid out");
+    let chat_col = queued.ui.laid(&DeskNode::chat(ChatPaneNode::ChatCol).path()).expect("chat scroll laid out");
+    let queue_strip =
+        queued.ui.laid(&DeskNode::chat(ChatPaneNode::QueuedMessagesStrip).path()).expect("queued strip laid out");
+    let card = queued.ui.laid(&DeskNode::composer(ComposerNode::Card).path()).expect("composer dock laid out");
     assert!(queue_strip.rect.min.y >= chat_col.rect.max.y - 1.0, "queued strip sits below chat bubbles");
     assert!(queue_strip.rect.max.y <= card.rect.min.y + 1.0, "queued strip sits above composer dock");
 
     // Clicking the Interrupt/Send (->) button on item #2 cancels turn 1 and immediately dispatches item #2!
     let second_id = queued.queued_messages()[1].id;
-    let interrupt_send_btn = DeskNode::QueuedMessagesList
+    let interrupt_send_btn = DeskNode::chat(ChatPaneNode::QueuedMessagesList)
         .path()
         .child(Segment::Item(ItemKey::new(second_id)))
         .child(Segment::Place(2))
@@ -1549,7 +1605,7 @@ fn queued_interrupt_send_and_empty_enter_stop_preserve_queue_cleanly() -> Result
     assert!(requests[0].ends_with("first turn"), "unexpected first request: {:?}", requests[0]);
     assert!(requests[1].ends_with("third queued turn"), "unexpected second request: {:?}", requests[1]);
 
-    let remove_btn = DeskNode::QueuedMessagesList
+    let remove_btn = DeskNode::chat(ChatPaneNode::QueuedMessagesList)
         .path()
         .child(Segment::Item(ItemKey::new(remaining_id)))
         .child(Segment::Place(3))
@@ -1571,7 +1627,7 @@ fn per_note_markup_chips_hover_preview_and_individual_dismissal() -> Result<(), 
     let canvas_path = KeyPath::of(&[Segment::Place(0), Segment::Place(1)]);
 
     for (x, y) in [(120.0, 200.0), (260.0, 340.0)] {
-        click(&mut harness, &DeskNode::PinBtn.path())?;
+        click(&mut harness, &DeskNode::composer(ComposerNode::PinBtn).path())?;
         let entry = harness.state(desk)?.ui.hit_entry(&canvas_path).expect("markup canvas hit entry");
         click_at(&mut harness, entry, x, y)?;
     }
@@ -1585,12 +1641,13 @@ fn per_note_markup_chips_hover_preview_and_individual_dismissal() -> Result<(), 
         "pin chip hover preview carries exact coordinates: {:?}",
         chips[0]
     );
-    let sidebar = with_chips.ui.laid(&DeskNode::Sidebar.path()).expect("sidebar laid out");
-    let chip_row = with_chips.ui.laid(&DeskNode::MarkupChips.path()).expect("markup chips row laid out");
+    let sidebar = with_chips.ui.laid(&DeskNode::RightPanel(RightPanelNode::Sidebar).path()).expect("sidebar laid out");
+    let chip_row =
+        with_chips.ui.laid(&DeskNode::composer(ComposerNode::MarkupChips).path()).expect("markup chips row laid out");
     assert!(chip_row.rect.max.x <= sidebar.rect.max.x, "chips never bulge past rail edge: {:?}", chip_row.rect);
 
     let first_chip_id = chips[0].id;
-    let remove_first = DeskNode::MarkupChips
+    let remove_first = DeskNode::composer(ComposerNode::MarkupChips)
         .path()
         .child(Segment::Item(ItemKey::new(first_chip_id)))
         .child(Segment::Place(0))
@@ -1618,19 +1675,19 @@ fn interactive_step_recording_accumulates_steps_and_annotations_into_rec_chip() 
     let window = window_of(&mut harness)?;
     let canvas_path = KeyPath::of(&[Segment::Place(0), Segment::Place(1)]);
 
-    click(&mut harness, &DeskNode::RecBtn.path())?;
+    click(&mut harness, &DeskNode::composer(ComposerNode::RecBtn).path())?;
     run(&mut harness, 2);
     assert!(harness.state(desk)?.is_recording());
     assert_eq!(harness.state(desk)?.recording_frame_count(), 0);
     assert!(harness.state(desk)?.is_recording());
     assert_eq!(harness.state(desk)?.recording.frames.len(), 0);
 
-    click(&mut harness, &DeskNode::StepBtn.path())?;
+    click(&mut harness, &DeskNode::composer(ComposerNode::StepBtn).path())?;
     run(&mut harness, 2);
-    click(&mut harness, &DeskNode::StepFiveBtn.path())?;
+    click(&mut harness, &DeskNode::composer(ComposerNode::StepFiveBtn).path())?;
     run(&mut harness, 2);
 
-    click(&mut harness, &DeskNode::PenTrigger.path())?;
+    click(&mut harness, &DeskNode::composer(ComposerNode::PenTrigger).path())?;
     run(&mut harness, 1);
     let entry = harness.state(desk)?.ui.hit_entry(&canvas_path).expect("markup canvas hit entry");
     let over = Over::Entry { actor: desk.protocol::<Hearer>(), entry, x: 260.0, y: 240.0 };
@@ -1645,7 +1702,7 @@ fn interactive_step_recording_accumulates_steps_and_annotations_into_rec_chip() 
     )?;
     run(&mut harness, 2);
 
-    click(&mut harness, &DeskNode::PinBtn.path())?;
+    click(&mut harness, &DeskNode::composer(ComposerNode::PinBtn).path())?;
     run(&mut harness, 1);
     let entry = harness.state(desk)?.ui.hit_entry(&canvas_path).expect("markup canvas hit entry");
     click_at(&mut harness, entry, 310.0, 290.0)?;
@@ -1655,7 +1712,7 @@ fn interactive_step_recording_accumulates_steps_and_annotations_into_rec_chip() 
     assert!(active_rec.is_recording());
     assert_eq!(active_rec.recording.frames.len(), 4);
 
-    click(&mut harness, &DeskNode::RecBtn.path())?;
+    click(&mut harness, &DeskNode::composer(ComposerNode::RecBtn).path())?;
     run(&mut harness, 2);
     let stopped = harness.state(desk)?;
     assert!(!stopped.is_recording());
@@ -1693,9 +1750,9 @@ fn interactive_step_recording_accumulates_steps_and_annotations_into_rec_chip() 
     assert!(sent_text.contains("Frame 4 (tick 7, pin :pin_1:): 1 strokes, pins: :pin_1:"), "got: {sent_text}");
     assert!(after_send.recorded_sequences().is_empty(), "recording cleared after send");
 
-    click(&mut harness, &DeskNode::RecBtn.path())?;
+    click(&mut harness, &DeskNode::composer(ComposerNode::RecBtn).path())?;
     run(&mut harness, 1);
-    click(&mut harness, &DeskNode::RecBtn.path())?;
+    click(&mut harness, &DeskNode::composer(ComposerNode::RecBtn).path())?;
     run(&mut harness, 2);
     let snap = harness.state(desk)?;
     assert_eq!(snap.recorded_sequences().len(), 1);
@@ -1703,7 +1760,7 @@ fn interactive_step_recording_accumulates_steps_and_annotations_into_rec_chip() 
     assert_eq!(snap_chip.label.as_str(), "Rec 1f");
     assert!(snap_chip.detail.as_str().contains("1 frame ·"), "Rec 1f uses singular grammar: {snap_chip:?}");
     assert_ne!(snap_chip.id, rec_chip.id);
-    let remove_snap = DeskNode::MarkupChips
+    let remove_snap = DeskNode::composer(ComposerNode::MarkupChips)
         .path()
         .child(Segment::Item(ItemKey::new(snap_chip.id)))
         .child(Segment::Place(0))
@@ -1724,17 +1781,17 @@ fn active_stage_xray_never_reports_void_waves_on_pong_sandbox_or_blank() -> Resu
     let desk = desk_of(&mut harness)?;
 
     // Universal GPU X-ray activates cleanly across Pong, Sandbox, Blank, and Void stages with zero manual target tables.
-    click(&mut harness, &DeskNode::InspectBtn.path())?;
+    click(&mut harness, &DeskNode::composer(ComposerNode::InspectBtn).path())?;
     run(&mut harness, 2);
     assert!(harness.state(desk)?.is_inspect());
     assert_eq!(harness.state(desk)?.inspect_stage_id().as_str(), "pong");
     assert!(harness.state(desk)?.ui.hit_entry(&DeskNode::InspectOverlay.path()).is_some());
 
-    click(&mut harness, &DeskNode::InspectBtn.path())?;
+    click(&mut harness, &DeskNode::composer(ComposerNode::InspectBtn).path())?;
     run(&mut harness, 2);
-    click(&mut harness, &DeskNode::ProjectsSidebarBtn.path())?;
+    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn).path())?;
     run(&mut harness, 2);
-    let sandbox_row = DeskNode::ProjectsSidebarList
+    let sandbox_row = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
         .path()
         .child(Segment::Item(ItemKey::new(2)))
         .child(Segment::Place(0))
@@ -1743,13 +1800,13 @@ fn active_stage_xray_never_reports_void_waves_on_pong_sandbox_or_blank() -> Resu
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.inspect_stage_id().as_str(), "sandbox");
 
-    click(&mut harness, &DeskNode::ProjectsNewBtn.path())?;
+    click(&mut harness, &DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsNewBtn).path())?;
     run(&mut harness, 2);
-    click(&mut harness, &DeskNode::ProjectsNewBlankBtn.path())?;
+    click(&mut harness, &DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsNewBlankBtn).path())?;
     run(&mut harness, 3);
     assert_eq!(harness.state(desk)?.inspect_stage_id().as_str(), "stage-1");
 
-    click(&mut harness, &DeskNode::BrandHomeBtn.path())?;
+    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::BrandHomeBtn).path())?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.inspect_stage_id().as_str(), "void");
 
@@ -1949,7 +2006,7 @@ fn studio_titlebar_drag_strip_and_borderless_perimeter_resize_edges_layout_clean
     let desk = desk_of(&mut harness)?;
     let initial = harness.state(desk)?;
 
-    let drag = initial.ui.laid(&DeskNode::TitlebarDrag.path()).expect("TitlebarDrag laid out");
+    let drag = initial.ui.laid(&DeskNode::Titlebar(TitlebarNode::TitlebarDrag).path()).expect("TitlebarDrag laid out");
     assert!(
         drag.rect.width() >= 600.0 && drag.rect.height() >= 34.0,
         "TitlebarDrag spans full center of Studio Titlebar: {:?}",
@@ -1980,34 +2037,36 @@ fn polish_themes_ui_scale_drawer_resize_collapsible_diff_and_universal_xray() ->
     let desk = desk_of(&mut harness)?;
 
     // 1. Themes (Sumi / Obsidian / Kuro / Washi) + UI Scale (100% / 115% / 130%)
-    click(&mut harness, &DeskNode::PrefsBtn.path())?;
+    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::PrefsBtn).path())?;
     run(&mut harness, 2);
-    click(&mut harness, &DeskNode::ThemeObsidianBtn.path())?;
+    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::ThemeObsidianBtn).path())?;
     run(&mut harness, 1);
     assert_eq!(harness.state(desk)?.theme(), WorkbenchTheme::Obsidian);
     assert!(harness.state(desk)?.theme().is_dark());
-    click(&mut harness, &DeskNode::ThemeKuroBtn.path())?;
+    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::ThemeKuroBtn).path())?;
     run(&mut harness, 1);
     assert_eq!(harness.state(desk)?.theme(), WorkbenchTheme::Kuro);
-    click(&mut harness, &DeskNode::Scale115Btn.path())?;
+    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::Scale115Btn).path())?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.ui_scale_percent(), 115);
     assert!((harness.state(desk)?.ui.ui_scale() - 1.15).abs() < 0.001);
     let scaled_rect = harness.state(desk)?.computed_stage_rect().expect("stage rect at 115%");
     assert!((scaled_rect.y - 78.2).abs() < 0.5, "stage rect y scales with ui_scale: {scaled_rect:?}");
-    click(&mut harness, &DeskNode::Scale100Btn.path())?;
+    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::Scale100Btn).path())?;
     run(&mut harness, 2);
-    click(&mut harness, &DeskNode::PrefsBtn.path())?;
+    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::PrefsBtn).path())?;
     run(&mut harness, 1);
 
     // 2. Switch unified Right Panel to Queue, inject a 2-file patch snapshot, open Review tab, check collapsible diff
-    click(&mut harness, &DeskNode::PanelTabQueue.path())?;
+    click(&mut harness, &DeskNode::RightPanel(RightPanelNode::PanelTabQueue).path())?;
     run(&mut harness, 2);
     let snapshot = sample_review_snapshot(harness.state(desk)?.stage_hub());
     harness.tell(desk, &snapshot)?;
     run(&mut harness, 2);
     let first_patch_id = harness.state(desk)?.stage_hub().patches[0].id;
-    let patch_card = DeskNode::PatchesList.path().child(Segment::Item(aethereal_ui::ItemKey::new(first_patch_id)));
+    let patch_card = DeskNode::queue(QueuePaneNode::PatchesList)
+        .path()
+        .child(Segment::Item(aethereal_ui::ItemKey::new(first_patch_id)));
     let patch_trigger = patch_card.child(Segment::Place(0)).child(Segment::Place(0));
     click(&mut harness, &patch_trigger)?;
     run(&mut harness, 2);
@@ -2019,7 +2078,7 @@ fn polish_themes_ui_scale_drawer_resize_collapsible_diff_and_universal_xray() ->
         rows_before.iter().find(|r| !r.is_file_header && r.line_number.is_some()).expect("numbered diff line").clone();
 
     // Pin a diff line via its `+` button -> inserts `:review/<file>:L<num>:` into the composer!
-    let pin_btn = DeskNode::ReviewDiffList
+    let pin_btn = DeskNode::ReviewStage(ReviewStageNode::ReviewDiffList)
         .path()
         .child(Segment::Item(aethereal_ui::ItemKey::new(first_code_row.id)))
         .child(Segment::Place(1))
@@ -2034,7 +2093,7 @@ fn polish_themes_ui_scale_drawer_resize_collapsible_diff_and_universal_xray() ->
 
     // Collapse first file section by clicking its header row
     let first_header_id = rows_before.iter().find(|r| r.is_file_header).expect("file header").id;
-    let header_btn = DeskNode::ReviewDiffList
+    let header_btn = DeskNode::ReviewStage(ReviewStageNode::ReviewDiffList)
         .path()
         .child(Segment::Item(aethereal_ui::ItemKey::new(first_header_id)))
         .child(Segment::Place(0));
@@ -2048,22 +2107,22 @@ fn polish_themes_ui_scale_drawer_resize_collapsible_diff_and_universal_xray() ->
     run(&mut harness, 2);
 
     // 3. Switch back to Chat tab for side-by-side Review + Chat, then activate Universal GPU X-ray.
-    click(&mut harness, &DeskNode::PanelTabChat.path())?;
+    click(&mut harness, &DeskNode::RightPanel(RightPanelNode::PanelTabChat).path())?;
     run(&mut harness, 2);
-    click(&mut harness, &DeskNode::InspectBtn.path())?;
+    click(&mut harness, &DeskNode::composer(ComposerNode::InspectBtn).path())?;
     run(&mut harness, 2);
     assert!(harness.state(desk)?.is_inspect());
     let inspect_btn_entry = harness
         .state(desk)?
         .ui
-        .hit_entry(&DeskNode::InspectBtn.path())
+        .hit_entry(&DeskNode::composer(ComposerNode::InspectBtn).path())
         .expect("inspect button has draw-list hit entry");
     let EntryDescribed::Element(described) = harness.state(desk)?.ui.describe_entry(inspect_btn_entry) else {
         panic!("inspect button hit entry must describe an element");
     };
     assert_eq!(described.name.as_deref(), Some("inspect_btn"));
 
-    click(&mut harness, &DeskNode::InspectBtn.path())?;
+    click(&mut harness, &DeskNode::composer(ComposerNode::InspectBtn).path())?;
     run(&mut harness, 1);
     assert_eq!(
         harness.state(desk)?.computed_stage_rect(),
@@ -2084,39 +2143,43 @@ fn review_round2_void_drawer_height_minimize_restore_brand_home_and_syntax() -> 
     let desk = desk_of(&mut harness)?;
 
     // 1. Switch Right Panel to Queue, collapse with RightPanelBtn, restore -> active tab stays preserved!
-    click(&mut harness, &DeskNode::PanelTabQueue.path())?;
+    click(&mut harness, &DeskNode::RightPanel(RightPanelNode::PanelTabQueue).path())?;
     run(&mut harness, 2);
     assert!(harness.state(desk)?.queue_open(), "Queue tab selected");
-    click(&mut harness, &DeskNode::RightPanelBtn.path())?;
+    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::RightPanelBtn).path())?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.state.visibility(), Visibility::Minimized);
     assert!(!harness.state(desk)?.queue_open(), "Right Panel hidden while collapsed");
-    click(&mut harness, &DeskNode::RightPanelBtn.path())?;
+    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::RightPanelBtn).path())?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.state.visibility(), Visibility::Open);
     assert!(harness.state(desk)?.queue_open(), "Queue tab preserved across collapse/restore");
 
     // 2. Switch back to Chat tab cleanly.
-    click(&mut harness, &DeskNode::PanelTabChat.path())?;
+    click(&mut harness, &DeskNode::RightPanel(RightPanelNode::PanelTabChat).path())?;
     run(&mut harness, 2);
     assert!(!harness.state(desk)?.queue_open());
 
     // 3. BrandHomeBtn returns to Void and unified Right Panel has full height (>= 200px)!
-    click(&mut harness, &DeskNode::BrandHomeBtn.path())?;
+    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::BrandHomeBtn).path())?;
     run(&mut harness, 2);
     assert!(harness.state(desk)?.is_on_void(), "BrandHomeBtn switches to Void/Home");
-    let void_panel = harness.state(desk)?.ui.laid(&DeskNode::Sidebar.path()).expect("Void unified panel laid out");
+    let void_panel = harness
+        .state(desk)?
+        .ui
+        .laid(&DeskNode::RightPanel(RightPanelNode::Sidebar).path())
+        .expect("Void unified panel laid out");
     assert!(void_panel.rect.height() >= 200.0, "Void panel must not collapse to a stub: {:?}", void_panel.rect);
 
     // 4. Titlebar sidebar button opens left ProjectsSidebar on Void with `+ New` project trigger.
-    click(&mut harness, &DeskNode::ProjectsSidebarBtn.path())?;
+    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn).path())?;
     run(&mut harness, 2);
     assert!(
-        harness.state(desk)?.ui.laid(&DeskNode::ProjectsSidebar.path()).is_some(),
+        harness.state(desk)?.ui.laid(&DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebar).path()).is_some(),
         "ProjectsSidebar laid out on Void"
     );
     assert!(
-        harness.state(desk)?.ui.laid(&DeskNode::ProjectsNewBtn.path()).is_some(),
+        harness.state(desk)?.ui.laid(&DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsNewBtn).path()).is_some(),
         "ProjectsNewBtn laid out inside ProjectsSidebar"
     );
 
@@ -2149,7 +2212,7 @@ fn scratchpad_lens_tab_and_prompt_context_isolate_edits_to_scratchpad_crate() ->
     assert_eq!(harness.state(desk)?.active_lens(), StageLens::Game);
 
     // 1. Click Scratchpad lens tab in the Stage Lens Strip.
-    click(&mut harness, &DeskNode::LensScratchpadTab.path())?;
+    click(&mut harness, &DeskNode::LensStrip(LensStripNode::LensScratchpadTab).path())?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.active_lens(), StageLens::Scratchpad);
     assert_eq!(harness.state(desk)?.inspect_stage_id().as_str(), "scratchpad");
@@ -2174,7 +2237,7 @@ fn scratchpad_lens_tab_and_prompt_context_isolate_edits_to_scratchpad_crate() ->
     assert!(user_msg.is_some(), "visible user chat bubble must stay clean without the agent context preamble");
 
     // 3. Return to Game lens cleanly via LensGameTab.
-    click(&mut harness, &DeskNode::LensGameTab.path())?;
+    click(&mut harness, &DeskNode::LensStrip(LensStripNode::LensGameTab).path())?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.active_lens(), StageLens::Game);
 
@@ -2289,7 +2352,7 @@ fn sabi_review_bar_override_alerts_verdicts_and_cadence_toggle() -> Result<(), U
     run(&mut harness, 3);
 
     // 1. Queue tab surfaces the override alert and Sabi summary on the patch card.
-    click(&mut harness, &DeskNode::PanelTabQueue.path())?;
+    click(&mut harness, &DeskNode::RightPanel(RightPanelNode::PanelTabQueue).path())?;
     run(&mut harness, 2);
     let patch_items = harness.state(desk)?.patch_items();
     assert_eq!(patch_items.len(), 1);
@@ -2298,21 +2361,25 @@ fn sabi_review_bar_override_alerts_verdicts_and_cadence_toggle() -> Result<(), U
     assert_eq!(patch_items[0].sabi_meta.as_str(), "Cost · 1 proved");
 
     // 2. Opening Review auto-opens the Attention audit panel because the patch contains an agent override.
-    let patch_card = DeskNode::PatchesList.path().child(Segment::Item(ItemKey::new(77)));
+    let patch_card = DeskNode::queue(QueuePaneNode::PatchesList).path().child(Segment::Item(ItemKey::new(77)));
     let patch_trigger = patch_card.child(Segment::Place(0)).child(Segment::Place(0));
     click(&mut harness, &patch_trigger)?;
     run(&mut harness, 2);
 
     assert!(harness.state(desk)?.is_review_attention_open(), "overrides must auto-open Attention audit panel");
-    assert!(harness.state(desk)?.ui.laid(&DeskNode::ReviewSabiOverrideBtn.path()).is_some());
-    assert!(harness.state(desk)?.ui.laid(&DeskNode::ReviewAttentionPanel.path()).is_some());
+    assert!(
+        harness.state(desk)?.ui.laid(&DeskNode::ReviewStage(ReviewStageNode::ReviewSabiOverrideBtn).path()).is_some()
+    );
+    assert!(
+        harness.state(desk)?.ui.laid(&DeskNode::ReviewStage(ReviewStageNode::ReviewAttentionPanel).path()).is_some()
+    );
 
     let attention_rows = harness.state(desk)?.review_attention_rows();
     assert_eq!(attention_rows.len(), 2);
     assert!(attention_rows[0].override_reason.as_str().contains("Capacity pre-warmed at init"));
 
     // 3. Clicking Helpful on row 0 records RealCatch through StageBus and updates the authoritative snapshot.
-    let row0 = DeskNode::ReviewAttentionList.path().child(Segment::Item(ItemKey::new(0)));
+    let row0 = DeskNode::ReviewStage(ReviewStageNode::ReviewAttentionList).path().child(Segment::Item(ItemKey::new(0)));
     let helpful_btn = row0.child(Segment::Place(4)).child(Segment::Place(0));
     click(&mut harness, &helpful_btn)?;
     run(&mut harness, 3);
@@ -2323,26 +2390,26 @@ fn sabi_review_bar_override_alerts_verdicts_and_cadence_toggle() -> Result<(), U
     );
 
     // 4. Clicking Cost toggles to the Cost Ledger panel with verified MIR proof rows.
-    click(&mut harness, &DeskNode::ReviewSabiCostBtn.path())?;
+    click(&mut harness, &DeskNode::ReviewStage(ReviewStageNode::ReviewSabiCostBtn).path())?;
     run(&mut harness, 2);
     assert!(harness.state(desk)?.is_review_cost_open());
     assert!(!harness.state(desk)?.is_review_attention_open());
-    assert!(harness.state(desk)?.ui.laid(&DeskNode::ReviewCostPanel.path()).is_some());
+    assert!(harness.state(desk)?.ui.laid(&DeskNode::ReviewStage(ReviewStageNode::ReviewCostPanel).path()).is_some());
     assert_eq!(harness.state(desk)?.review_cost_rows().len(), 1);
     assert_eq!(harness.state(desk)?.review_cost_rows()[0].tier_label.as_str(), "MIR Proof");
 
     // 5. Workspace Preferences Sabi Steering Cadence switches cleanly between PerEdit, PrePr, and PerCompile.
-    click(&mut harness, &DeskNode::PrefsBtn.path())?;
+    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::PrefsBtn).path())?;
     run(&mut harness, 2);
-    click(&mut harness, &DeskNode::CadencePerEditBtn.path())?;
+    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::CadencePerEditBtn).path())?;
     run(&mut harness, 3);
     assert_eq!(harness.state(desk)?.stage_hub().steering_cadence, SteeringCadence::PerEdit);
 
-    click(&mut harness, &DeskNode::CadencePrePrBtn.path())?;
+    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::CadencePrePrBtn).path())?;
     run(&mut harness, 3);
     assert_eq!(harness.state(desk)?.stage_hub().steering_cadence, SteeringCadence::PrePr);
 
-    click(&mut harness, &DeskNode::CadencePerCompileBtn.path())?;
+    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::CadencePerCompileBtn).path())?;
     run(&mut harness, 3);
     assert_eq!(harness.state(desk)?.stage_hub().steering_cadence, SteeringCadence::PerCompile);
 
@@ -2446,7 +2513,7 @@ fn multi_agent_switcher_stage_lens_and_degraded_banners_work_end_to_end() -> Res
     assert_eq!(state.history_sidebar_agents().len(), 1);
 
     // Pure Agent Tab Bar: click tab 1 directly (no dropdown!).
-    let first_agent_tab = DeskNode::AgentTabsStrip
+    let first_agent_tab = DeskNode::chat(ChatPaneNode::AgentTabsStrip)
         .path()
         .child(Segment::Item(ItemKey::new(1)))
         .child(Segment::Place(0))
@@ -2539,7 +2606,7 @@ fn dynamic_model_picker_compact_prefs_and_history_lens_work_end_to_end() -> Resu
     run(&mut harness, 3);
 
     // Switch to Agent 1 via pure Agent Tab Bar so stream events for agent-1-g1 populate live reported models.
-    let agent1_tab = DeskNode::AgentTabsStrip
+    let agent1_tab = DeskNode::chat(ChatPaneNode::AgentTabsStrip)
         .path()
         .child(Segment::Item(ItemKey::new(1)))
         .child(Segment::Place(0))
@@ -2571,10 +2638,10 @@ fn dynamic_model_picker_compact_prefs_and_history_lens_work_end_to_end() -> Resu
     assert!(connected.composer_model_label().contains("gemini-2.5-pro"));
 
     // Direct-click second reported model (item 2 => gemini-2.5-flash) with sticky effort.
-    let flash_popup = DeskNode::ModelPickerList.path().child(Segment::Item(ItemKey::new(2)));
+    let flash_popup = DeskNode::composer(ComposerNode::ModelPickerList).path().child(Segment::Item(ItemKey::new(2)));
     let flash_btn = flash_popup.child(Segment::Place(0));
     let flash_low = flash_popup.child(Segment::Place(1)).child(Segment::Place(3));
-    click(&mut harness, &DeskNode::EffortBtn.path())?;
+    click(&mut harness, &DeskNode::composer(ComposerNode::EffortBtn).path())?;
     click(&mut harness, &flash_btn)?;
     assert_eq!(
         harness.state(desk)?.selected_model(),
@@ -2585,7 +2652,7 @@ fn dynamic_model_picker_compact_prefs_and_history_lens_work_end_to_end() -> Resu
     type_text(&mut harness, "polish hud")?;
     enter(&mut harness)?;
     assert!(harness.state(desk)?.is_waiting());
-    click(&mut harness, &DeskNode::EffortBtn.path())?;
+    click(&mut harness, &DeskNode::composer(ComposerNode::EffortBtn).path())?;
     hover(&mut harness, &flash_btn)?;
     run(&mut harness, 1);
     click(&mut harness, &flash_low)?;
@@ -2595,7 +2662,7 @@ fn dynamic_model_picker_compact_prefs_and_history_lens_work_end_to_end() -> Resu
     ));
 
     // Stop Agent 1 and run /compact -> posts muted compaction note cleanly.
-    click(&mut harness, &DeskNode::SubmitBtn.path())?;
+    click(&mut harness, &DeskNode::composer(ComposerNode::SubmitBtn).path())?;
     run(&mut harness, 2);
     type_text(&mut harness, "/compact")?;
     enter(&mut harness)?;
@@ -2606,18 +2673,18 @@ fn dynamic_model_picker_compact_prefs_and_history_lens_work_end_to_end() -> Resu
     }));
 
     // Preferences runtime controls: Idle Hibernation 15m, Auto-compact On, Active Bar LRU Cap 12.
-    click(&mut harness, &DeskNode::PrefsBtn.path())?;
-    click(&mut harness, &DeskNode::Hibernate15mBtn.path())?;
-    click(&mut harness, &DeskNode::AutoCompactBtn.path())?;
-    click(&mut harness, &DeskNode::LruCap12Btn.path())?;
+    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::PrefsBtn).path())?;
+    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::Hibernate15mBtn).path())?;
+    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::AutoCompactBtn).path())?;
+    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::LruCap12Btn).path())?;
     let prefs = harness.state(desk)?.runtime_settings();
     assert_eq!(prefs.idle_hibernation, StageHibernationPolicy::AfterSeconds(900));
     assert!(prefs.auto_compact_on_hibernate);
     assert_eq!(prefs.active_lru_cap, 12);
 
     // Dismiss prefs popover and open lightweight `⏱` History popover inside Chat (never hijacks Stage!).
-    click(&mut harness, &DeskNode::PrefsBtn.path())?;
-    click(&mut harness, &DeskNode::AgentHistoryBtn.path())?;
+    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::PrefsBtn).path())?;
+    click(&mut harness, &DeskNode::chat(ChatPaneNode::AgentHistoryBtn).path())?;
     run(&mut harness, 2);
     assert!(harness.state(desk)?.agent_history_popover_open());
     assert_eq!(harness.state(desk)?.active_lens(), StageLens::Game);
@@ -2648,29 +2715,35 @@ fn files_toggle_main_stage_viewer_branch_picker_search_and_theme_seal() -> Resul
 
     // 2. Unified Right Panel Files tab switches directly to Files (with git_branch glyph + search).
     assert!(!harness.state(desk)?.is_files_drawer_open());
-    click(&mut harness, &DeskNode::PanelTabFiles.path())?;
+    click(&mut harness, &DeskNode::RightPanel(RightPanelNode::PanelTabFiles).path())?;
     let opened = harness.state(desk)?;
     assert!(opened.queue_open(), "PanelTabFiles selects Files tab inside Right Panel");
     assert_eq!(opened.drawer_tab, DrawerTab::Files, "PanelTabFiles selects Files tab");
     assert!(opened.is_files_drawer_open());
-    assert!(opened.ui.laid(&DeskNode::FileBranchBtn.path()).is_some(), "branch picker button laid out");
-    assert!(opened.ui.laid(&DeskNode::FileSearchInput.path()).is_some(), "file search input laid out");
+    assert!(
+        opened.ui.laid(&DeskNode::files(FilesPaneNode::FileBranchBtn).path()).is_some(),
+        "branch picker button laid out"
+    );
+    assert!(
+        opened.ui.laid(&DeskNode::files(FilesPaneNode::FileSearchInput).path()).is_some(),
+        "file search input laid out"
+    );
 
     // 3. Branch picker Popup opens and closes cleanly on toggle.
-    click(&mut harness, &DeskNode::FileBranchBtn.path())?;
+    click(&mut harness, &DeskNode::files(FilesPaneNode::FileBranchBtn).path())?;
     assert!(harness.state(desk)?.file_branch_open(), "FileBranchBtn opens branch selector popup");
-    click(&mut harness, &DeskNode::FileBranchBtn.path())?;
+    click(&mut harness, &DeskNode::files(FilesPaneNode::FileBranchBtn).path())?;
     assert!(!harness.state(desk)?.file_branch_open(), "second click closes branch selector popup");
 
     // 4. Live search input updates file_search_query and clears cleanly via the × button.
-    click(&mut harness, &DeskNode::FileSearchInput.path())?;
+    click(&mut harness, &DeskNode::files(FilesPaneNode::FileSearchInput).path())?;
     type_text(&mut harness, "cargo")?;
     assert_eq!(harness.state(desk)?.file_search_query(), "cargo");
-    click(&mut harness, &DeskNode::FileSearchClearBtn.path())?;
+    click(&mut harness, &DeskNode::files(FilesPaneNode::FileSearchClearBtn).path())?;
     assert_eq!(harness.state(desk)?.file_search_query(), "");
 
     // 5. Flipping back to Chat tab closes Files view cleanly while active_lens remains Game.
-    click(&mut harness, &DeskNode::PanelTabChat.path())?;
+    click(&mut harness, &DeskNode::RightPanel(RightPanelNode::PanelTabChat).path())?;
     assert!(!harness.state(desk)?.queue_open(), "PanelTabChat returns Right Panel to Chat");
     assert_eq!(harness.state(desk)?.active_lens(), StageLens::Game);
 
@@ -2711,13 +2784,13 @@ fn expanded_tool_box_rows_survive_queue_tab_roundtrip() -> Result<(), Unheard> {
         .find(|m| matches!(m.role, aethereal_bloomery_desk::ChatRole::Tools(_)))
         .expect("tools msg")
         .id;
-    let header = DeskNode::ChatCol
+    let header = DeskNode::chat(ChatPaneNode::ChatCol)
         .path()
         .child(Segment::Item(ItemKey::new(msg_id)))
         .child(Segment::Place(2))
         .child(Segment::Place(0))
         .child(Segment::Place(0));
-    let tlist = DeskNode::ChatCol
+    let tlist = DeskNode::chat(ChatPaneNode::ChatCol)
         .path()
         .child(Segment::Item(ItemKey::new(msg_id)))
         .child(Segment::Place(2))
@@ -2735,9 +2808,9 @@ fn expanded_tool_box_rows_survive_queue_tab_roundtrip() -> Result<(), Unheard> {
         run(&mut harness, 3);
     }
 
-    click(&mut harness, &DeskNode::PanelTabQueue.path())?;
+    click(&mut harness, &DeskNode::RightPanel(RightPanelNode::PanelTabQueue).path())?;
     run(&mut harness, 3);
-    click(&mut harness, &DeskNode::PanelTabChat.path())?;
+    click(&mut harness, &DeskNode::RightPanel(RightPanelNode::PanelTabChat).path())?;
     run(&mut harness, 5);
 
     let after = harness.state(desk)?;

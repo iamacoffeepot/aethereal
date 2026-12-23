@@ -3,7 +3,7 @@
 
 use crate::items::DrawerTab;
 use crate::live::DeskToolCall;
-use crate::{Desk, DeskNode};
+use crate::{BloomModalNode, Desk, DeskNode};
 use aethereal_actor::{Answered, Fault, Level, Turn, path};
 use aethereal_bloomery_bundle::{
     BloomEntry, BloomInspection, BloomLayer, BloomManifest, BloomVersion, BundleMode, CURRENT_FORMAT_VERSION,
@@ -568,7 +568,7 @@ impl Desk {
         let open = !matches!(next, BloomModalState::Closed);
         self.drawer_cache.bloom_modal = next;
         if open {
-            self.ui.trap_focus_within(DeskNode::BloomModalOverlay.path());
+            self.ui.trap_focus_within(DeskNode::BloomModal(BloomModalNode::BloomModalOverlay).path());
         } else {
             self.ui.clear_focus_trap();
         }
@@ -582,7 +582,7 @@ impl Desk {
             is_error: false,
             loading: false,
         });
-        self.ui.focus(&DeskNode::BloomImportPathInput.path());
+        self.ui.focus(&DeskNode::BloomModal(BloomModalNode::BloomImportPathInput).path());
     }
 
     /// Closes the `.bloom` Import / Trust Review modal cleanly.

@@ -1,13 +1,13 @@
 //! Right-side Studio drawer: worker & patch queue, diff review surface, and workspace file browser for [`Desk`].
 
 use crate::Desk;
-use crate::DeskNode;
 use crate::desk_state::OpenFile;
 use crate::items::{
     DrawerTab, FileBranchItem, FileEntryRow, FileLineItem, PatchItem, QueueFilter, StageLens, WorkerItem,
     worker_phase_label, worker_step_items,
 };
 use crate::sabi_view::{build_attention_rows, override_count_label, queue_patch_sabi_meta};
+use crate::{DeskNode, FilesPaneNode};
 use aethereal_bloomery_desk_ui::marks;
 use aethereal_bloomery_desk_ui::review::{self, DiffLineKind, classify_diff_line};
 use aethereal_bloomery_desk_ui::styles;
@@ -280,7 +280,7 @@ impl Desk {
 
     #[must_use]
     pub fn file_branch_open(&self) -> bool {
-        self.ui.popup_open(&DeskNode::FileBranchBtn.path())
+        self.ui.popup_open(&DeskNode::files(FilesPaneNode::FileBranchBtn).path())
     }
 
     #[must_use]

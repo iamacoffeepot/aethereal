@@ -7,7 +7,7 @@ use crate::items::{
     RecordedSequence, RecordingSession, SCRATCHPAD_SUBTAB_SENTINEL, STROKE_CHIP_TAG, StageLens, stage_display_name,
     strip_token_from_draft,
 };
-use crate::{Desk, DeskNode};
+use crate::{BloomModalNode, Desk, DeskNode, ProjectsSidebarNode, ReviewStageNode};
 use aethereal_actor::{Fault, Tick, Turn};
 use aethereal_bloomery_bundle::BundleMode;
 use aethereal_bloomery_desk_ui::canvas::{
@@ -434,20 +434,20 @@ impl Desk {
     pub fn toggle_review_cost_panel(&mut self) {
         self.review_sabi_panel.toggle_cost();
         if self.review_sabi_panel.is_cost() {
-            self.ui.jump(&DeskNode::ReviewDiffScroll.path(), aethereal_ui::Jump::Item(0));
+            self.ui.jump(&DeskNode::ReviewStage(ReviewStageNode::ReviewDiffScroll).path(), aethereal_ui::Jump::Item(0));
         }
     }
 
     pub fn toggle_review_attention_panel(&mut self) {
         self.review_sabi_panel.toggle_attention();
         if self.review_sabi_panel.is_attention() {
-            self.ui.jump(&DeskNode::ReviewDiffScroll.path(), aethereal_ui::Jump::Item(0));
+            self.ui.jump(&DeskNode::ReviewStage(ReviewStageNode::ReviewDiffScroll).path(), aethereal_ui::Jump::Item(0));
         }
     }
 
     pub fn open_review_attention_panel(&mut self) {
         self.review_sabi_panel.open_attention();
-        self.ui.jump(&DeskNode::ReviewDiffScroll.path(), aethereal_ui::Jump::Item(0));
+        self.ui.jump(&DeskNode::ReviewStage(ReviewStageNode::ReviewDiffScroll).path(), aethereal_ui::Jump::Item(0));
     }
 
     pub fn set_cadence_per_edit(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -1319,7 +1319,7 @@ impl Desk {
             return;
         }
         self.drawer_cache.project_rename = super::ProjectRenameState::Editing { stage_id, draft: title };
-        self.ui.focus(&DeskNode::ProjectRenameInput.path());
+        self.ui.focus(&DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectRenameInput).path());
     }
 
     pub fn typed_project_rename(&mut self, value: String) {
@@ -1351,7 +1351,7 @@ impl Desk {
 
     pub fn open_import_bloom_modal(&mut self) {
         self.show_import_bloom_modal();
-        self.ui.focus(&DeskNode::BloomImportPathInput.path());
+        self.ui.focus(&DeskNode::BloomModal(BloomModalNode::BloomImportPathInput).path());
     }
 
     pub fn close_bloom_modal(&mut self) {

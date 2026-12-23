@@ -4,7 +4,10 @@
 use crate::tests::{Bench, desk_of, program, run, window_of};
 use aethereal_acp::protocol::SessionUpdate;
 use aethereal_bloomery_acp::{AcpStreamEvent, StreamEvent};
-use aethereal_bloomery_desk::{ChatMessage, ChatRole, DeskNode};
+use aethereal_bloomery_desk::{
+    ChatMessage, ChatPaneNode, ChatRole, ComposerNode, DeskNode, ProjectsSidebarNode, QueuePaneNode, RightPanelNode,
+    TitlebarNode,
+};
 use aethereal_bloomery_views::{DeskId, DeskSession};
 use aethereal_data::{Str, text};
 use aethereal_substrate::harness::{Harness, Unheard};
@@ -174,8 +177,10 @@ fn streaming_long_markdown_reply_keeps_finished_blocks_shared_and_bounded() -> R
     assert!(prior_finished_block.is_some(), "expected multiple Markdown blocks during stream");
 
     // Verify rendered chat scroll stays within its layout bounds and toggles cleanly to raw Markdown and back.
-    let scroll_laid = harness.state(desk)?.ui.laid(&DeskNode::ChatCol.path()).expect("chat scroll laid out");
-    let card_laid = harness.state(desk)?.ui.laid(&DeskNode::Card.path()).expect("composer card laid out");
+    let scroll_laid =
+        harness.state(desk)?.ui.laid(&DeskNode::chat(ChatPaneNode::ChatCol).path()).expect("chat scroll laid out");
+    let card_laid =
+        harness.state(desk)?.ui.laid(&DeskNode::composer(ComposerNode::Card).path()).expect("composer card laid out");
     assert!(
         scroll_laid.rect.max.y <= card_laid.rect.min.y + 1.0,
         "chat scroll overlapped composer card: scroll={:?} card={:?}",
@@ -244,7 +249,7 @@ Checked `module_{turn_index:02}` with digest `{turn_index:064x}`.
     assert!(state.thread.len() >= 80);
 
     // Count how many item keys inside `chat_col` were actually laid out by the virtualized Scroll window.
-    let scroll_path = DeskNode::ChatCol.path();
+    let scroll_path = DeskNode::chat(ChatPaneNode::ChatCol).path();
     let laid_items = state
         .thread
         .messages()
@@ -277,7 +282,8 @@ Checked `module_{turn_index:02}` with digest `{turn_index:064x}`.
     }
 
     let after = harness.state(desk)?.ui.laid(&scroll_path).expect("chat scroll still laid out");
-    let card_laid = harness.state(desk)?.ui.laid(&DeskNode::Card.path()).expect("composer card laid out");
+    let card_laid =
+        harness.state(desk)?.ui.laid(&DeskNode::composer(ComposerNode::Card).path()).expect("composer card laid out");
     assert!(after.rect.max.y <= card_laid.rect.min.y + 1.0);
 
     Ok(())
@@ -304,23 +310,24 @@ fn heavy_composer_input_stays_vertically_bounded_and_caches_markdown_preview() -
 
     let state = harness.state(desk)?;
     assert_eq!(state.state().draft().len(), huge_prompt.len());
-    let prompt_laid = state.ui.laid(&DeskNode::Prompt.path()).expect("prompt laid out");
+    let prompt_laid = state.ui.laid(&DeskNode::composer(ComposerNode::Prompt).path()).expect("prompt laid out");
     assert!(
         prompt_laid.rect.height() < 260.0,
         "prompt input with most_lines=6 must stay bounded vertically, got {:?}",
         prompt_laid.rect
     );
-    let card_laid = state.ui.laid(&DeskNode::Card.path()).expect("card laid out");
+    let card_laid = state.ui.laid(&DeskNode::composer(ComposerNode::Card).path()).expect("card laid out");
     assert!(card_laid.rect.height() < 360.0, "composer card must stay bounded on screen, got {:?}", card_laid.rect);
 
     // Raw typing stays lazy: draft_doc isn't parsed until MD preview is opened.
     assert!(state.draft_blocks().is_empty(), "draft_doc should stay empty while editing raw");
 
     // Toggle inline MD preview on: composer card must stay vertically bounded inside its Scroll!
-    click_node(&mut harness, DeskNode::MdBtn)?;
+    click_node(&mut harness, DeskNode::composer(ComposerNode::MdBtn))?;
     let preview_state = harness.state(desk)?;
     assert!(preview_state.is_markdown_rendered());
-    let preview_card = preview_state.ui.laid(&DeskNode::Card.path()).expect("card laid out in MD preview");
+    let preview_card =
+        preview_state.ui.laid(&DeskNode::composer(ComposerNode::Card).path()).expect("card laid out in MD preview");
     assert!(
         preview_card.rect.height() < 360.0,
         "rendered MD preview must stay bounded vertically, got {:?}",
@@ -333,7 +340,7 @@ fn heavy_composer_input_stays_vertically_bounded_and_caches_markdown_preview() -
     assert!(Arc::ptr_eq(&blocks_before[0].body, &blocks_after[0].body));
 
     // Toggle back to raw editing cleanly (MdBtn remained on-screen and clickable).
-    click_node(&mut harness, DeskNode::MdBtn)?;
+    click_node(&mut harness, DeskNode::composer(ComposerNode::MdBtn))?;
     assert!(harness.state(desk)?.is_markdown_raw());
 
     // Submit clears draft and cached draft_doc cleanly.
@@ -376,11 +383,12 @@ fn continuous_rail_resize_updates_live_across_60_frames_with_large_markdown_thre
     run(&mut harness, 3);
 
     let window = window_of(&mut harness)?;
-    let handle_path = if harness.state(desk)?.ui.laid(&DeskNode::RailResizeLeft.path()).is_some() {
-        DeskNode::RailResizeLeft.path()
-    } else {
-        DeskNode::RailResizeRight.path()
-    };
+    let handle_path =
+        if harness.state(desk)?.ui.laid(&DeskNode::RightPanel(RightPanelNode::RailResizeLeft).path()).is_some() {
+            DeskNode::RightPanel(RightPanelNode::RailResizeLeft).path()
+        } else {
+            DeskNode::RightPanel(RightPanelNode::RailResizeRight).path()
+        };
     let laid = harness.state(desk)?.ui.laid(&handle_path).expect("rail resize handle laid out");
     let entry = harness.state(desk)?.ui.hit_entry(&handle_path).expect("rail resize handle hit entry");
     let edge_x = laid.rect.min.x;
@@ -434,7 +442,8 @@ fn scaling_chat_growth_preserves_chrome_shape_and_o_viewport_residency() -> Resu
     let desk = desk_of(&mut harness)?;
 
     let mut turns_sent = 0_u32;
-    let baseline_titlebar = harness.state(desk)?.ui.laid(&DeskNode::StudioTitlebar.path()).expect("titlebar").rect;
+    let baseline_titlebar =
+        harness.state(desk)?.ui.laid(&DeskNode::Titlebar(TitlebarNode::StudioTitlebar).path()).expect("titlebar").rect;
     let mut baseline_card_min_y: Option<f32> = None;
     let mut laid_counts: Vec<(usize, usize)> = Vec::new();
 
@@ -470,9 +479,10 @@ fn scaling_chat_growth_preserves_chrome_shape_and_o_viewport_residency() -> Resu
         let total_messages = state.thread.len();
         assert!(total_messages >= usize::try_from(target_turns * 2).unwrap_or(0));
 
-        let titlebar = state.ui.laid(&DeskNode::StudioTitlebar.path()).expect("titlebar laid out").rect;
-        let card = state.ui.laid(&DeskNode::Card.path()).expect("composer card laid out").rect;
-        let scroll_path = DeskNode::ChatCol.path();
+        let titlebar =
+            state.ui.laid(&DeskNode::Titlebar(TitlebarNode::StudioTitlebar).path()).expect("titlebar laid out").rect;
+        let card = state.ui.laid(&DeskNode::composer(ComposerNode::Card).path()).expect("composer card laid out").rect;
+        let scroll_path = DeskNode::chat(ChatPaneNode::ChatCol).path();
         let scroll = state.ui.laid(&scroll_path).expect("chat scroll laid out").rect;
 
         assert_eq!(titlebar, baseline_titlebar, "titlebar geometry must not shift at {total_messages} messages");
@@ -573,22 +583,30 @@ fn scaling_high_cardinality_projects_workers_and_patches_stays_within_viewport()
     )?;
     run(&mut harness, 3);
 
-    click_node(&mut harness, DeskNode::ProjectsSidebarBtn)?;
-    click_node(&mut harness, DeskNode::PanelTabQueue)?;
+    click_node(&mut harness, DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn))?;
+    click_node(&mut harness, DeskNode::RightPanel(RightPanelNode::PanelTabQueue))?;
     run(&mut harness, 3);
 
     let state = harness.state(desk)?;
     let viewport_h = state.viewport_height_pixels();
-    let sidebar = state.ui.laid(&DeskNode::ProjectsSidebar.path()).expect("projects sidebar laid out").rect;
-    let right_panel = state.ui.laid(&DeskNode::Sidebar.path()).expect("unified right panel laid out").rect;
+    let sidebar = state
+        .ui
+        .laid(&DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebar).path())
+        .expect("projects sidebar laid out")
+        .rect;
+    let right_panel = state
+        .ui
+        .laid(&DeskNode::RightPanel(RightPanelNode::Sidebar).path())
+        .expect("unified right panel laid out")
+        .rect;
 
     assert!(sidebar.max.y <= viewport_h + 1.0, "projects sidebar overflowed viewport: {sidebar:?}");
     assert!(right_panel.max.y <= viewport_h + 1.0, "unified right panel overflowed viewport: {right_panel:?}");
 
-    click_node(&mut harness, DeskNode::PanelTabChat)?;
+    click_node(&mut harness, DeskNode::RightPanel(RightPanelNode::PanelTabChat))?;
     run(&mut harness, 2);
     let chat_state = harness.state(desk)?;
-    let card = chat_state.ui.laid(&DeskNode::Card.path()).expect("composer card laid out").rect;
+    let card = chat_state.ui.laid(&DeskNode::composer(ComposerNode::Card).path()).expect("composer card laid out").rect;
     assert!(card.max.y <= viewport_h + 1.0, "composer card overflowed viewport: {card:?}");
 
     Ok(())
@@ -686,10 +704,11 @@ fn draft_agent_tab_initializes_lazily_on_first_send_and_persists_last_used_confi
     assert_eq!(draft_state.draft_agent_tabs().len(), 1);
     assert!(draft_state.stage_hub().agents.is_empty(), "Draft tab must not eagerly spawn an ACP agent");
 
-    let default_model_popup = DeskNode::ModelPickerList.path().child(Segment::Item(ItemKey::new(0)));
+    let default_model_popup =
+        DeskNode::composer(ComposerNode::ModelPickerList).path().child(Segment::Item(ItemKey::new(0)));
     let default_model_btn = default_model_popup.child(Segment::Place(0));
     let effort_low = default_model_popup.child(Segment::Place(1)).child(Segment::Place(3));
-    click_node(&mut harness, DeskNode::EffortBtn)?;
+    click_node(&mut harness, DeskNode::composer(ComposerNode::EffortBtn))?;
     run(&mut harness, 2);
     super::hover(&mut harness, &default_model_btn)?;
     run(&mut harness, 1);
@@ -706,7 +725,7 @@ fn draft_agent_tab_initializes_lazily_on_first_send_and_persists_last_used_confi
     assert!(after_send.is_active_provider_locked(), "Provider locks once the agent session initializes");
     assert!(after_send.draft_agent_tabs().is_empty(), "Promoted Draft tab is removed from draft_agent_tabs");
 
-    click_node(&mut harness, DeskNode::AgentNewBtn)?;
+    click_node(&mut harness, DeskNode::chat(ChatPaneNode::AgentNewBtn))?;
     run(&mut harness, 2);
     let second_draft = harness.state(desk)?;
     assert!(second_draft.active_agent.is_draft());
@@ -751,7 +770,7 @@ fn archived_projects_scroll_and_queue_filter_meta_fit_1024_without_overflow() ->
     harness.tell(desk, &snap)?;
     run(&mut harness, 2);
 
-    click_node(&mut harness, DeskNode::PanelTabQueue)?;
+    click_node(&mut harness, DeskNode::RightPanel(RightPanelNode::PanelTabQueue))?;
     run(&mut harness, 2);
     let audit = harness.state(desk)?.ui.inspect(&InspectScreen::default());
     let overflow = audit.findings.iter().filter(|f| matches!(f.kind, LayoutFindingKind::ViewportOverflow)).count();
@@ -792,7 +811,7 @@ fn projects_and_right_panel_toggle_independently_across_all_four_states() -> Res
     assert!(harness.state(desk)?.right_panel_open());
 
     // State 2: Open Projects -> Right Panel MUST stay open.
-    click_node(&mut harness, DeskNode::ProjectsSidebarBtn)?;
+    click_node(&mut harness, DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn))?;
     run(&mut harness, 2);
     let both_open = harness.state(desk)?;
     assert!(both_open.projects_sidebar_open(), "Projects opened");
@@ -801,17 +820,20 @@ fn projects_and_right_panel_toggle_independently_across_all_four_states() -> Res
     assert!(both_rect.x >= 190.0 && both_rect.width > 300.0, "center stage fits cleanly between both sidebars");
 
     // State 3: Collapse Right Panel -> Projects MUST stay open and interactive!
-    click_node(&mut harness, DeskNode::RightPanelBtn)?;
+    click_node(&mut harness, DeskNode::Titlebar(TitlebarNode::RightPanelBtn))?;
     run(&mut harness, 2);
     let only_projects = harness.state(desk)?;
     assert!(only_projects.projects_sidebar_open(), "collapsing Right Panel must NEVER collapse Projects");
     assert!(!only_projects.right_panel_open(), "Right Panel collapsed independently");
-    assert!(only_projects.ui.laid(&DeskNode::ProjectsSidebar.path()).is_some(), "Projects remains rendered");
+    assert!(
+        only_projects.ui.laid(&DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebar).path()).is_some(),
+        "Projects remains rendered"
+    );
     let proj_only_rect = only_projects.computed_stage_rect().expect("stage rect with only Projects open");
     assert!(proj_only_rect.width > both_rect.width + 200.0, "center stage expands right when Right Panel collapses");
 
     // State 4: Collapse Projects while Right Panel is closed -> both closed, full-width stage!
-    click_node(&mut harness, DeskNode::ProjectsSidebarBtn)?;
+    click_node(&mut harness, DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn))?;
     run(&mut harness, 2);
     let both_closed = harness.state(desk)?;
     assert!(!both_closed.projects_sidebar_open());
@@ -820,12 +842,12 @@ fn projects_and_right_panel_toggle_independently_across_all_four_states() -> Res
     assert_eq!(full_rect.x, 0.0);
 
     // Re-open Projects while Right Panel stays closed, then re-open Right Panel -> 0 ViewportOverflow!
-    click_node(&mut harness, DeskNode::ProjectsSidebarBtn)?;
+    click_node(&mut harness, DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn))?;
     run(&mut harness, 2);
     assert!(harness.state(desk)?.projects_sidebar_open());
     assert!(!harness.state(desk)?.right_panel_open());
 
-    click_node(&mut harness, DeskNode::RightPanelBtn)?;
+    click_node(&mut harness, DeskNode::Titlebar(TitlebarNode::RightPanelBtn))?;
     run(&mut harness, 2);
     assert!(harness.state(desk)?.projects_sidebar_open());
     assert!(harness.state(desk)?.right_panel_open());
@@ -929,10 +951,12 @@ fn right_click_context_menus_hover_effort_submenu_and_history_popover() -> Resul
     run(&mut harness, 3);
 
     // 1. Right-click Pong in the left Projects Sidebar -> cursor-anchored context menu -> click "Open Files"!
-    click_node(&mut harness, DeskNode::ProjectsSidebarBtn)?;
+    click_node(&mut harness, DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn))?;
     run(&mut harness, 2);
-    let pong_popup =
-        DeskNode::ProjectsSidebarList.path().child(Segment::Item(ItemKey::new(1))).child(Segment::Place(0));
+    let pong_popup = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
+        .path()
+        .child(Segment::Item(ItemKey::new(1)))
+        .child(Segment::Place(0));
     let pong_btn = pong_popup.child(Segment::Place(0));
     let pong_ctx_open_files = pong_popup.child(Segment::Place(1)).child(Segment::Place(1));
     super::right_click(&mut harness, &pong_btn)?;
@@ -943,23 +967,27 @@ fn right_click_context_menus_hover_effort_submenu_and_history_popover() -> Resul
     assert_eq!(harness.state(desk)?.drawer_tab, DrawerTab::Files, "context menu Open Files switches Right Panel");
 
     // 2. Flip back to Chat, open lightweight `⏱` History popover, and click Archived agent -> opens inline tab with read-only footer!
-    click_node(&mut harness, DeskNode::PanelTabChat)?;
+    click_node(&mut harness, DeskNode::RightPanel(RightPanelNode::PanelTabChat))?;
     run(&mut harness, 2);
-    click_node(&mut harness, DeskNode::AgentHistoryBtn)?;
+    click_node(&mut harness, DeskNode::chat(ChatPaneNode::AgentHistoryBtn))?;
     run(&mut harness, 2);
     assert!(harness.state(desk)?.agent_history_popover_open(), "History popover opens inside Chat");
-    let archived_row = DeskNode::AgentHistoryPopoverList.path().child(Segment::Item(ItemKey::new(2)));
+    let archived_row =
+        DeskNode::chat(ChatPaneNode::AgentHistoryPopoverList).path().child(Segment::Item(ItemKey::new(2)));
     super::click(&mut harness, &archived_row)?;
     run(&mut harness, 2);
     let viewed = harness.state(desk)?;
     assert_eq!(viewed.active_agent().agent_id(), Some(2), "history click opens archived chat inline as a tab");
     assert_eq!(viewed.active_lens(), StageLens::Game, "history click NEVER hijacks Center Stage");
     assert!(viewed.is_active_agent_readonly(), "archived chat renders quiet read-only footer");
-    assert!(viewed.ui.laid(&DeskNode::AgentReadonlyFooter.path()).is_some());
-    assert!(viewed.ui.laid(&DeskNode::Card.path()).is_none(), "live composer hidden for read-only archived chat");
+    assert!(viewed.ui.laid(&DeskNode::chat(ChatPaneNode::AgentReadonlyFooter).path()).is_some());
+    assert!(
+        viewed.ui.laid(&DeskNode::composer(ComposerNode::Card).path()).is_none(),
+        "live composer hidden for read-only archived chat"
+    );
 
     // 3. Switch to live Agent 1, feed reported models, hover model row -> Effort submenu pops flush right -> click Med in 1 click!
-    let agent1_tab = DeskNode::AgentTabsStrip
+    let agent1_tab = DeskNode::chat(ChatPaneNode::AgentTabsStrip)
         .path()
         .child(Segment::Item(ItemKey::new(1)))
         .child(Segment::Place(0))
@@ -986,9 +1014,9 @@ fn right_click_context_menus_hover_effort_submenu_and_history_popover() -> Resul
     )?;
     run(&mut harness, 2);
 
-    click_node(&mut harness, DeskNode::EffortBtn)?;
+    click_node(&mut harness, DeskNode::composer(ComposerNode::EffortBtn))?;
     run(&mut harness, 1);
-    let pro_popup = DeskNode::ModelPickerList.path().child(Segment::Item(ItemKey::new(2)));
+    let pro_popup = DeskNode::composer(ComposerNode::ModelPickerList).path().child(Segment::Item(ItemKey::new(2)));
     let pro_btn = pro_popup.child(Segment::Place(0));
     let pro_med = pro_popup.child(Segment::Place(1)).child(Segment::Place(2));
     super::hover(&mut harness, &pro_btn)?;
@@ -1076,14 +1104,14 @@ fn per_project_chats_stop_peer_agent_tool_replay_and_merge_ux() -> Result<(), Un
     run(&mut harness, 3);
 
     // 1. Switch to Void -> owns Main. Switch to Pong -> switches to Pong's own project agent (NO Void Main tab!).
-    click_node(&mut harness, DeskNode::BrandHomeBtn)?;
+    click_node(&mut harness, DeskNode::Titlebar(TitlebarNode::BrandHomeBtn))?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.active_agent(), ActiveAgent::Main, "Void owns studio Main chat");
     assert!(harness.state(desk)?.open_agent_tab_items().iter().any(|t| t.is_main));
 
-    click_node(&mut harness, DeskNode::ProjectsSidebarBtn)?;
+    click_node(&mut harness, DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn))?;
     run(&mut harness, 2);
-    let pong_btn = DeskNode::ProjectsSidebarList
+    let pong_btn = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
         .path()
         .child(Segment::Item(ItemKey::new(1)))
         .child(Segment::Place(0))
@@ -1124,7 +1152,7 @@ fn per_project_chats_stop_peer_agent_tool_replay_and_merge_ux() -> Result<(), Un
     run(&mut harness, 2);
     assert!(harness.state(desk)?.chat_items().iter().any(|item| item.is_tools), "live tool call rendered on Agent 10");
 
-    click_node(&mut harness, DeskNode::BrandHomeBtn)?;
+    click_node(&mut harness, DeskNode::Titlebar(TitlebarNode::BrandHomeBtn))?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.active_agent(), ActiveAgent::Main);
     super::click(&mut harness, &pong_btn)?;
@@ -1135,7 +1163,7 @@ fn per_project_chats_stop_peer_agent_tool_replay_and_merge_ux() -> Result<(), Un
     );
 
     // Stop the running peer agent via SubmitBtn (Stop square).
-    click_node(&mut harness, DeskNode::SubmitBtn)?;
+    click_node(&mut harness, DeskNode::composer(ComposerNode::SubmitBtn))?;
     run(&mut harness, 3);
     let stopped = harness.state(desk)?;
     assert!(!stopped.is_waiting(), "Stop button settles running peer agent cleanly");
@@ -1145,7 +1173,7 @@ fn per_project_chats_stop_peer_agent_tool_replay_and_merge_ux() -> Result<(), Un
     );
 
     // 3. Switch to Sandbox -> gets its own clean Sandbox Draft chat (zero bleed from Void or Pong!).
-    let sandbox_btn = DeskNode::ProjectsSidebarList
+    let sandbox_btn = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
         .path()
         .child(Segment::Item(ItemKey::new(2)))
         .child(Segment::Place(0))
@@ -1159,9 +1187,9 @@ fn per_project_chats_stop_peer_agent_tool_replay_and_merge_ux() -> Result<(), Un
     // 4. Queue tab has NO workers section, and Merge shows `Merging…` + surfaces `merge_error` if failed.
     super::click(&mut harness, &pong_btn)?;
     run(&mut harness, 2);
-    click_node(&mut harness, DeskNode::PanelTabQueue)?;
+    click_node(&mut harness, DeskNode::RightPanel(RightPanelNode::PanelTabQueue))?;
     run(&mut harness, 2);
-    let patch_card = DeskNode::PatchesList.path().child(Segment::Item(ItemKey::new(42)));
+    let patch_card = DeskNode::queue(QueuePaneNode::PatchesList).path().child(Segment::Item(ItemKey::new(42)));
     let patch_trigger = patch_card.child(Segment::Place(0)).child(Segment::Place(0));
     super::click(&mut harness, &patch_trigger)?;
     run(&mut harness, 2);

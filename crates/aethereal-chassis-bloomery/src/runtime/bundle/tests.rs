@@ -16,7 +16,9 @@ use aethereal_bloomery_bundle::{
     BloomBundle, BloomEntry, BloomInspection, BloomLayer, BloomManifest, BloomVersion, BundleMode,
     CURRENT_FORMAT_VERSION, inspect_bloom,
 };
-use aethereal_bloomery_desk::DeskNode;
+use aethereal_bloomery_desk::{
+    BloomModalNode, DeskNode, ExportPaneNode, ProjectsSidebarNode, RightPanelNode, TitlebarNode,
+};
 use aethereal_bloomery_journal::memory::Memory;
 use aethereal_bloomery_journal::{Journal, Vault};
 use aethereal_bloomery_program::Driver;
@@ -423,7 +425,7 @@ fn desk_file_drop_opens_trust_review_and_confirm_imports_real_pong() -> Result<(
     assert!(!state.bloom_trust_has_elevated());
 
     // Click the live `Open & Run` button in Desk via real Pointed events to approve and run the dropped bundle.
-    let btn_path = DeskNode::BloomTrustConfirmBtn.path();
+    let btn_path = DeskNode::BloomModal(BloomModalNode::BloomTrustConfirmBtn).path();
     let btn_rect = state.ui.laid(&btn_path).expect("bloom_trust_confirm_btn laid out in Desk").rect;
     let entry = state.ui.hit_entry(&btn_path).expect("bloom_trust_confirm_btn hit entry");
     let window = window_of(&mut harness)?;
@@ -576,14 +578,14 @@ fn desk_browse_buttons_dispatch_pick_file_and_wire_import_and_export() -> Result
     let desk: ActorRef<Desk> = desk_of(&mut harness)?;
     let window = window_of(&mut harness)?;
     if !harness.state(desk)?.projects_sidebar_open() {
-        click_node(&mut harness, desk, window, DeskNode::ProjectsSidebarBtn)?;
+        click_node(&mut harness, desk, window, DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn))?;
         run(&mut harness, 4);
     }
-    click_node(&mut harness, desk, window, DeskNode::ProjectsNewBtn)?;
+    click_node(&mut harness, desk, window, DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsNewBtn))?;
     run(&mut harness, 4);
-    click_node(&mut harness, desk, window, DeskNode::ProjectsImportBloomBtn)?;
+    click_node(&mut harness, desk, window, DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsImportBloomBtn))?;
     run(&mut harness, 4);
-    click_node(&mut harness, desk, window, DeskNode::BloomImportBrowseBtn)?;
+    click_node(&mut harness, desk, window, DeskNode::BloomModal(BloomModalNode::BloomImportBrowseBtn))?;
     run(&mut harness, 16);
 
     let state = harness.state(desk)?;
@@ -594,11 +596,11 @@ fn desk_browse_buttons_dispatch_pick_file_and_wire_import_and_export() -> Result
     );
     assert_eq!(state.bloom_trust_title(), "Shared Pong");
 
-    click_node(&mut harness, desk, window, DeskNode::BloomTrustCancelBtn)?;
+    click_node(&mut harness, desk, window, DeskNode::BloomModal(BloomModalNode::BloomTrustCancelBtn))?;
     run(&mut harness, 4);
-    click_node(&mut harness, desk, window, DeskNode::PanelTabExport)?;
+    click_node(&mut harness, desk, window, DeskNode::RightPanel(RightPanelNode::PanelTabExport))?;
     run(&mut harness, 4);
-    click_node(&mut harness, desk, window, DeskNode::BloomExportOutputBrowseBtn)?;
+    click_node(&mut harness, desk, window, DeskNode::export(ExportPaneNode::BloomExportOutputBrowseBtn))?;
     run(&mut harness, 8);
 
     let after_save_pick = harness.state(desk)?;

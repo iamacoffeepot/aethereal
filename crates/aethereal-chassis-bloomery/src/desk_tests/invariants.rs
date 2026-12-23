@@ -8,7 +8,9 @@ use super::{key, program, run};
 use crate::Desk;
 use crate::tests::{Bench, desk_of};
 use aethereal_actor::{ActorRef, Answered};
-use aethereal_bloomery_desk::DeskNode;
+use aethereal_bloomery_desk::{
+    BloomModalNode, ChatPaneNode, ComposerNode, DeskNode, ProjectsSidebarNode, RightPanelNode, TitlebarNode,
+};
 use aethereal_bloomery_stage::{StageHubSnapshot, StageState, void_stage_state};
 use aethereal_data::Str;
 use aethereal_math::Vec2;
@@ -70,8 +72,11 @@ fn verify_popovers_and_tabs_for_theme(
     assert_clean_audit(&inspect(harness, desk)?, &format!("{theme_label} docked chat"));
 
     // 2. Preferences popover: opens with clean elevation/contrast, dismisses on stage click AND on Escape.
-    click_desk_node(harness, desk, DeskNode::PrefsBtn)?;
-    assert!(harness.state(desk)?.ui.popup_open(&DeskNode::PrefsBtn.path()), "{theme_label}: prefs popover must open");
+    click_desk_node(harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
+    assert!(
+        harness.state(desk)?.ui.popup_open(&DeskNode::Titlebar(TitlebarNode::PrefsBtn).path()),
+        "{theme_label}: prefs popover must open"
+    );
     assert_clean_audit(&inspect(harness, desk)?, &format!("{theme_label} prefs popover open"));
 
     // Transparent stage click dismisses popover via Slot::Dismiss.
@@ -79,27 +84,27 @@ fn verify_popovers_and_tabs_for_theme(
     let stage_center = Vec2::new(stage.width.mul_add(0.5, stage.x), stage.height.mul_add(0.5, stage.y));
     send_sandbox(harness, desk, SandboxAction::ClickAt { at: stage_center })?;
     assert!(
-        !harness.state(desk)?.ui.popup_open(&DeskNode::PrefsBtn.path()),
+        !harness.state(desk)?.ui.popup_open(&DeskNode::Titlebar(TitlebarNode::PrefsBtn).path()),
         "{theme_label}: clicking open stage must dismiss prefs popover",
     );
 
     // Re-open prefs popover and dismiss via Escape.
-    click_desk_node(harness, desk, DeskNode::PrefsBtn)?;
-    assert!(harness.state(desk)?.ui.popup_open(&DeskNode::PrefsBtn.path()));
+    click_desk_node(harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
+    assert!(harness.state(desk)?.ui.popup_open(&DeskNode::Titlebar(TitlebarNode::PrefsBtn).path()));
     key(
         harness,
         KeyEvent::KeyDown { code: Str::from_static("Escape"), key: Str::from_static("Escape"), repeat: false },
     )?;
     run(harness, 2);
     assert!(
-        !harness.state(desk)?.ui.popup_open(&DeskNode::PrefsBtn.path()),
+        !harness.state(desk)?.ui.popup_open(&DeskNode::Titlebar(TitlebarNode::PrefsBtn).path()),
         "{theme_label}: Escape must dismiss prefs popover",
     );
 
     // 3. `+ New Project` popover inside Projects Sidebar opens cleanly and dismisses on Escape.
-    click_desk_node(harness, desk, DeskNode::ProjectsNewBtn)?;
+    click_desk_node(harness, desk, DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsNewBtn))?;
     assert!(
-        harness.state(desk)?.ui.popup_open(&DeskNode::ProjectsNewBtn.path()),
+        harness.state(desk)?.ui.popup_open(&DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsNewBtn).path()),
         "{theme_label}: new project popover must open",
     );
     assert_clean_audit(&inspect(harness, desk)?, &format!("{theme_label} new project popover open"));
@@ -108,14 +113,16 @@ fn verify_popovers_and_tabs_for_theme(
         KeyEvent::KeyDown { code: Str::from_static("Escape"), key: Str::from_static("Escape"), repeat: false },
     )?;
     run(harness, 2);
-    assert!(!harness.state(desk)?.ui.popup_open(&DeskNode::ProjectsNewBtn.path()));
+    assert!(
+        !harness.state(desk)?.ui.popup_open(&DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsNewBtn).path())
+    );
 
     // 4. Queue, Files, and Export tabs in right panel all audit cleanly.
     for (tab_label, tab_node) in [
-        ("queue", DeskNode::PanelTabQueue),
-        ("files", DeskNode::PanelTabFiles),
-        ("export", DeskNode::PanelTabExport),
-        ("chat", DeskNode::PanelTabChat),
+        ("queue", DeskNode::RightPanel(RightPanelNode::PanelTabQueue)),
+        ("files", DeskNode::RightPanel(RightPanelNode::PanelTabFiles)),
+        ("export", DeskNode::RightPanel(RightPanelNode::PanelTabExport)),
+        ("chat", DeskNode::RightPanel(RightPanelNode::PanelTabChat)),
     ] {
         click_desk_node(harness, desk, tab_node)?;
         assert_clean_audit(&inspect(harness, desk)?, &format!("{theme_label} {tab_label} tab"));
@@ -135,13 +142,13 @@ fn desk_passes_universal_audit_and_popup_dismissal_invariants_across_dark_and_li
     // Dock onto Pong and open Projects Sidebar so all persistent chrome is visible.
     harness.tell(desk, &docked_snapshot())?;
     run(&mut harness, 2);
-    click_desk_node(&mut harness, desk, DeskNode::ProjectsSidebarBtn)?;
+    click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn))?;
 
     verify_popovers_and_tabs_for_theme(&mut harness, desk, "Sumi")?;
 
     // Switch live to Washi light theme via Preferences popover and re-verify every invariant.
-    click_desk_node(&mut harness, desk, DeskNode::PrefsBtn)?;
-    click_desk_node(&mut harness, desk, DeskNode::ThemeWashiBtn)?;
+    click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
+    click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::ThemeWashiBtn))?;
     send_sandbox(
         &mut harness,
         desk,
@@ -161,12 +168,12 @@ fn desk_composer_popovers_history_popover_and_import_modal_pass_universal_audit(
     snap.available_profiles = vec![Str::from_static("agy")];
     harness.tell(desk, &snap)?;
     run(&mut harness, 2);
-    click_desk_node(&mut harness, desk, DeskNode::ProjectsSidebarBtn)?;
+    click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn))?;
 
     for (label, node) in [
-        ("agent history popover", DeskNode::AgentHistoryBtn),
-        ("provider popover", DeskNode::ProviderBtn),
-        ("effort popover", DeskNode::EffortBtn),
+        ("agent history popover", DeskNode::chat(ChatPaneNode::AgentHistoryBtn)),
+        ("provider popover", DeskNode::composer(ComposerNode::ProviderBtn)),
+        ("effort popover", DeskNode::composer(ComposerNode::EffortBtn)),
     ] {
         click_desk_node(&mut harness, desk, node)?;
         assert!(harness.state(desk)?.ui.popup_open(&node.path()), "{label} must open");
@@ -180,15 +187,18 @@ fn desk_composer_popovers_history_popover_and_import_modal_pass_universal_audit(
     }
 
     // Open `+ New Project` -> `Import .bloom` modal, verify clean audit, then cancel cleanly.
-    click_desk_node(&mut harness, desk, DeskNode::ProjectsNewBtn)?;
-    click_desk_node(&mut harness, desk, DeskNode::ProjectsImportBloomBtn)?;
+    click_desk_node(&mut harness, desk, DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsNewBtn))?;
+    click_desk_node(&mut harness, desk, DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsImportBloomBtn))?;
     let modal_report = inspect(&mut harness, desk)?;
     assert!(
-        modal_report.nodes.iter().any(|n| n.path == DeskNode::BloomImportCard.path().format_str()),
+        modal_report
+            .nodes
+            .iter()
+            .any(|n| n.path == DeskNode::BloomModal(BloomModalNode::BloomImportCard).path().format_str()),
         "Import .bloom modal card must be visible",
     );
     assert_clean_audit(&modal_report, "Import .bloom modal");
-    let modal_scope = DeskNode::BloomModalOverlay.path();
+    let modal_scope = DeskNode::BloomModal(BloomModalNode::BloomModalOverlay).path();
     assert_eq!(
         harness.state(desk)?.ui.focus_trap(),
         Some(&modal_scope),
@@ -212,17 +222,23 @@ fn desk_composer_popovers_history_popover_and_import_modal_pass_universal_audit(
         SandboxAction::Key { code: Str::from_static("Escape"), key: Str::from_static("Escape") },
     )?;
     assert!(
-        !inspect(&mut harness, desk)?.nodes.iter().any(|n| n.path == DeskNode::BloomImportCard.path().format_str()),
+        !inspect(&mut harness, desk)?
+            .nodes
+            .iter()
+            .any(|n| n.path == DeskNode::BloomModal(BloomModalNode::BloomImportCard).path().format_str()),
         "Escape must close Import .bloom modal",
     );
     assert_eq!(harness.state(desk)?.ui.focus_trap(), None, "closing modal must clear focus trap");
 
     // Re-open and verify Cancel button also closes it cleanly.
-    click_desk_node(&mut harness, desk, DeskNode::ProjectsNewBtn)?;
-    click_desk_node(&mut harness, desk, DeskNode::ProjectsImportBloomBtn)?;
-    click_desk_node(&mut harness, desk, DeskNode::BloomImportCancelBtn)?;
+    click_desk_node(&mut harness, desk, DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsNewBtn))?;
+    click_desk_node(&mut harness, desk, DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsImportBloomBtn))?;
+    click_desk_node(&mut harness, desk, DeskNode::BloomModal(BloomModalNode::BloomImportCancelBtn))?;
     assert!(
-        !inspect(&mut harness, desk)?.nodes.iter().any(|n| n.path == DeskNode::BloomImportCard.path().format_str()),
+        !inspect(&mut harness, desk)?
+            .nodes
+            .iter()
+            .any(|n| n.path == DeskNode::BloomModal(BloomModalNode::BloomImportCard).path().format_str()),
         "Cancel must close Import .bloom modal",
     );
     Ok(())

@@ -7,7 +7,7 @@ use crate::tests::{Bench, desk_of, desk_path, program_gpu, run, window_of};
 use aethereal_acp::protocol::SessionUpdate;
 use aethereal_bloomery_acp::{AcpStreamEvent, StreamEvent};
 use aethereal_bloomery_desk::pins::{Anchor, shown};
-use aethereal_bloomery_desk::{ChatRole, DeskNode};
+use aethereal_bloomery_desk::{ChatPaneNode, ChatRole, ComposerNode, DeskNode};
 use aethereal_bloomery_views::PinTarget;
 use aethereal_data::{Str, text};
 use aethereal_math::{Rect2, Vec2};
@@ -56,7 +56,7 @@ fn inspector() -> KeyPath {
 
 /// Where the user bubble of `message` stands in the conversation column above the docked bar.
 fn bubble(message: u64) -> KeyPath {
-    DeskNode::ChatCol.path().child(Segment::Item(ItemKey::new(message))).child(Segment::Place(1))
+    DeskNode::chat(ChatPaneNode::ChatCol).path().child(Segment::Item(ItemKey::new(message))).child(Segment::Place(1))
 }
 
 /// The part of the bubble of `message` the desk shows as it was last laid out, in the screen's pixels.
@@ -84,7 +84,7 @@ fn last_request(harness: &mut Harness<Bench>) -> Result<u64, Unheard> {
 /// Turns the X-ray inspector on and clicks the middle of the user bubble of `message`, driving the real GPU
 /// `InspectPixel` readback pipeline end-to-end (including `InspectOverlay` self-filtering and `Screen::describe_entry`).
 fn inspect_bubble(harness: &mut Harness<Bench>, message: u64) -> Result<Rect2, Unheard> {
-    click_node(harness, DeskNode::InspectBtn)?;
+    click_node(harness, DeskNode::composer(ComposerNode::InspectBtn))?;
     run(harness, 3);
     let Some(shown) = shown_bubble(harness, message)? else {
         return Err(Unheard::Program(format!("the bubble of message {message} is not shown")));
@@ -122,7 +122,7 @@ const NOTCH_PIXELS: f32 = 40.0;
 fn wheel(harness: &mut Harness<Bench>, notches: i32) -> Result<(), Unheard> {
     let window = window_of(harness)?;
     let desk = desk_of(harness)?;
-    let column = DeskNode::ChatCol.path();
+    let column = DeskNode::chat(ChatPaneNode::ChatCol).path();
     let state = harness.state(desk)?;
     let (Some(laid), Some(entry)) = (state.ui.laid(&column), state.ui.hit_entry(&column)) else {
         return Err(Unheard::Program(String::from("the conversation column takes no wheel")));
