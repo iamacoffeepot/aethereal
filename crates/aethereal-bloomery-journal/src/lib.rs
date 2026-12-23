@@ -56,7 +56,7 @@ pub use actor::{
     Found, GetHead, HeadIs, Journal, JournalConfig, JournalSettings, JournalSync, Kept, Landed, Lane, Listen,
     ReadArtifact, ReadArtifactCitations, ReadArtifacts, ReadEntries, ReadSchema, SchemaRead, Stage, StagePayload,
     Staged, Stored, Unkept, Unopened, Vault, VaultAppending, VaultDescribing, VaultFetching, VaultFetchingMany,
-    VaultKeeping, VaultOpening, VaultPaging, VaultTracing,
+    VaultFuture, VaultKeeping, VaultOpening, VaultPaging, VaultTracing,
 };
 pub use batch::{Batch, StageErasedError, StagedArtifact, StagedEvent};
 pub use boundary::{Citations, Cite, Journaled};

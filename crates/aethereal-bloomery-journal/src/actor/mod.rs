@@ -22,5 +22,5 @@ pub use mail::{
 pub use settings::{JournalConfig, JournalSettings, JournalSync};
 pub use vault::{
     Decision, EntryPage, Found, Kept, Stored, Unkept, Vault, VaultAppending, VaultDescribing, VaultFetching,
-    VaultFetchingMany, VaultKeeping, VaultOpening, VaultPaging, VaultTracing,
+    VaultFetchingMany, VaultFuture, VaultKeeping, VaultOpening, VaultPaging, VaultTracing,
 };

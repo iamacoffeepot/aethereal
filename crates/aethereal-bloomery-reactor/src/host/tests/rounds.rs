@@ -2,6 +2,7 @@
 //! interleaved cleanly with catch-up paging, and failing immediately on a query halt.
 
 use super::*;
+use core::pin::Pin;
 
 #[test]
 fn a_burst_of_queries_is_answered_whole_inline_with_no_compute_jobs() -> Result<(), Unheard> {
@@ -218,7 +219,7 @@ fn a_cancelled_blocking_reaction_unwinds_without_committing_on_stop() -> Result<
     // neither a second `Pong` nor a spurious `ReactorFault` was committed by the cancelled reaction.
     let mut reading = memory.read_entries(Seq::ZERO, 1_000);
     let mut cx = Context::from_waker(Waker::noop());
-    let Poll::Ready(Ok(page)) = reading.as_mut().poll(&mut cx) else {
+    let Poll::Ready(Ok(page)) = Pin::new(&mut reading).poll(&mut cx) else {
         panic!("in-memory vault reads synchronously");
     };
     assert_eq!(
@@ -285,7 +286,7 @@ fn a_cancelled_blocking_view_worker_unwinds_without_faulting_on_stop() -> Result
     // Only the second `Posted` entry should be in the journal: no spurious `ViewFault` on cancellation.
     let mut reading = memory.read_entries(Seq::ZERO, 1_000);
     let mut cx = Context::from_waker(Waker::noop());
-    let Poll::Ready(Ok(page)) = reading.as_mut().poll(&mut cx) else {
+    let Poll::Ready(Ok(page)) = Pin::new(&mut reading).poll(&mut cx) else {
         panic!("in-memory vault reads synchronously");
     };
     assert_eq!(

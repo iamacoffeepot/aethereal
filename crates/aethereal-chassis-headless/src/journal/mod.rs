@@ -13,15 +13,14 @@ use crate::blocking::{BlockingPool, Oneshot};
 use aethereal_actor::Service;
 use aethereal_bloomery_journal::{
     Journal, JournalSettings, KindSchema, Seq, StagedArtifact, StagedEvent, Unkept, Vault, VaultAppending,
-    VaultDescribing, VaultFetching, VaultFetchingMany, VaultKeeping, VaultOpening, VaultPaging, VaultTracing,
+    VaultDescribing, VaultFetching, VaultFetchingMany, VaultFuture, VaultKeeping, VaultOpening, VaultPaging,
+    VaultTracing,
 };
 use aethereal_data::{Digest, KindId};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Serves, Unbuilt};
 use reader::{ReadWork, Reader};
-use std::future::Future;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use writer::{WriteWork, Writer};
@@ -85,10 +84,8 @@ impl JournalDirectory {
 }
 
 /// What `asked` delivers, once it does: refused when its thread stopped without delivering.
-fn answered<T: Send + 'static>(
-    asked: Oneshot<Result<T, Unkept>>,
-) -> Pin<Box<dyn Future<Output = Result<T, Unkept>> + Send>> {
-    Box::pin(async move { asked.await.unwrap_or(Err(Unkept)) })
+fn answered<T: Send + 'static>(asked: Oneshot<Result<T, Unkept>>) -> VaultFuture<'static, Result<T, Unkept>> {
+    VaultFuture::pending(async move { asked.await.unwrap_or(Err(Unkept)) })
 }
 
 impl Vault for JournalDirectory {
