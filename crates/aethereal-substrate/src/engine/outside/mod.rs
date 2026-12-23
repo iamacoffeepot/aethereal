@@ -4,9 +4,9 @@
 use super::{Engine, Holding, ROOTS, parity};
 use crate::{Life, lives, table};
 use aethereal_actor::{
-    Actor, Actors, Asking, Awaited, Chain, Closing, Code, Declared, Due, Effect, Ended, Fault, Item, JobId, Mail,
-    MailId, Mailed, Owed, PinSource, Pinning, Preparing, Refused, Relying, Runs, Seated, SenderType, StateSchema, Tie,
-    Tied, Turning, Unanswered, Upgrade, What, Why, Written, actor,
+    Actor, Actors, Asking, Awaited, Chain, Closing, Code, Declared, DeclaredRef, Due, Effect, Ended, Fault, Item,
+    JobId, Mail, MailId, Mailed, Owed, PinSource, Pinning, Preparing, Refused, Relying, Runs, Seated, SenderType,
+    SentAs, StateSchema, Tie, Tied, Turning, Unanswered, Upgrade, What, Why, Written, actor,
 };
 use aethereal_data::{ActorId, ActorPath, Decode, DecodeError, Encode, EncodeError, Kind, KindId, PathSegment, Plain};
 use core::any::Any;
@@ -66,7 +66,7 @@ pub struct Arrival {
     pins: Vec<Pinning>,
     sender: Seated,
     /// The type its sender sent it as, stamped at the send (ADR-0058).
-    sender_type: SenderType,
+    sent_as: SentAs,
     root: MailId,
     depth: u32,
     reached: Reached,
@@ -90,10 +90,11 @@ impl Arrival {
 
     /// `mail`, copied out holding `pins`, which is to a request what `reached` says.
     fn holding(mail: Mail<'_>, pins: Vec<Pinning>, reached: Reached, limit: usize) -> Self {
-        let (kind, sender, sender_type) = (mail.kind(), mail.sender_seated(), mail.sender_type());
+        let (kind, sender) = (mail.kind(), mail.sender_seated());
+        let sent_as = mail.sender_type().stamped().cloned().unwrap_or(SentAs::Engine);
         let (root, depth, bytes) = (mail.root(), mail.depth(), mail.bytes().to_vec());
 
-        Self { kind, bytes, pins, sender, sender_type, root, depth, reached, limit }
+        Self { kind, bytes, pins, sender, sent_as, root, depth, reached, limit }
     }
 
     /// The id of its kind.
@@ -114,7 +115,8 @@ impl Arrival {
 
         let chain = Chain { root: self.root, depth: self.depth };
 
-        Mail::new(self.kind, &self.bytes, &pins, self.sender, self.sender_type, chain, self.limit).read()
+        Mail::new(self.kind, &self.bytes, &pins, self.sender, SenderType::Stamped(&self.sent_as), chain, self.limit)
+            .read()
     }
 }
 
@@ -132,8 +134,8 @@ impl Taking {
 }
 
 impl Runs for Taking {
-    fn declared(&self) -> &'static Declared {
-        &DECLARED
+    fn declared(&self) -> DeclaredRef {
+        DeclaredRef::from_static(&DECLARED)
     }
 
     fn prepares(&self) -> bool {
@@ -151,7 +153,8 @@ impl Runs for Taking {
                     self.take(mail, Reached::Told);
                     return Ok(());
                 };
-                let (mut hosted, _) = turning.hosted(self.declared());
+                let declared = self.declared();
+                let (mut hosted, _) = turning.hosted(&declared);
                 // What it is answered with is the asker's to say, and read as it is answered: the debt's own kind is
                 // read only for a turn that answers, and the outside answers between steps.
                 hosted.hold(KindId::of::<Unanswered>())?;

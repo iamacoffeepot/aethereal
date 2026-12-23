@@ -2,7 +2,7 @@
 //! reads nothing of the live engine while the steps go on without it (ADR-0072).
 
 use crate::{child_id, path_id};
-use aethereal_actor::{Above, BlobId, Bytes, Declared, SeatNumber, Seated, Stored, Table, Time, WallTime};
+use aethereal_actor::{Above, BlobId, Bytes, DeclaredRef, SeatNumber, Seated, Stored, Table, Time, WallTime};
 use aethereal_data::{ActorId, ActorPath, Digest, KindId, KindName, PathSegment};
 use std::sync::Arc;
 
@@ -23,7 +23,7 @@ pub struct Snapshot {
 struct Known {
     path: ActorPath,
     seated: Seated,
-    declared: &'static Declared,
+    declared: DeclaredRef,
 }
 
 /// A blob a snapshot holds, shared with the store rather than copied, with its hash when one was kept.
@@ -36,33 +36,30 @@ struct Shared {
 impl Snapshot {
     /// The snapshot of `table`, as the step began, for the turn of an item from `source`, holding the blobs `pins`
     /// shows, by the actor `me`, at `path` beneath `above`, of the type `declared` declares.
-    pub(super) fn of(
+    pub(crate) fn of(
         table: &dyn Table,
-        (me, path, above, declared): (Seated, &ActorPath, Above, &'static Declared),
+        (me, path, above, declared): (Seated, &ActorPath, &Above, DeclaredRef),
         source: Seated,
         pins: impl FnOnce(&mut dyn FnMut(&Bytes)),
     ) -> Self {
         let mut snapshot =
             Self { now: table.now(), wall_time: table.wall_time(), known: Vec::new(), blobs: Vec::new() };
-        snapshot.known.push(Known { path: path.clone(), seated: me, declared });
-        let parent = match above {
-            Above::Actor(parent, _) | Above::Elsewhere(parent) => Some(parent),
-            Above::Chassis => None,
-        };
-        for seated in parent.into_iter().chain([source]) {
-            snapshot.know_seated(table, seated);
-        }
         for chain in declared.depends() {
-            let mut segment = Some(*chain);
+            let mut segment = Some(chain);
             while let Some(on) = segment {
                 if let Some(path) = on.singletons() {
                     snapshot.know_path(table, path);
                 }
-                segment = match on.beneath {
-                    aethereal_actor::Beneath::Type(above) => Some(above),
-                    aethereal_actor::Beneath::Top => None,
-                };
+                segment = on.beneath.as_segment();
             }
+        }
+        snapshot.known.push(Known { path: path.clone(), seated: me, declared });
+        let parent = match above {
+            Above::Actor(parent, _) | Above::Elsewhere(parent) => Some(*parent),
+            Above::Chassis => None,
+        };
+        for seated in parent.into_iter().chain([source]) {
+            snapshot.know_seated(table, seated);
         }
         pins(&mut |pin| snapshot.share(table, pin));
 
@@ -154,8 +151,8 @@ impl Table for Snapshot {
         self.by_id(id).is_some()
     }
 
-    fn declared(&self, id: ActorId) -> Option<&'static Declared> {
-        self.by_id(id).map(|known| known.declared)
+    fn declared(&self, id: ActorId) -> Option<DeclaredRef> {
+        self.by_id(id).map(|known| known.declared.clone())
     }
 
     fn path_of(&self, id: ActorId) -> Option<ActorPath> {

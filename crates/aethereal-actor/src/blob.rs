@@ -773,7 +773,7 @@ mod tests {
     use super::*;
     use crate::decoded::Refs;
     use crate::{
-        Actors, ActorsWriter, Chain, Mail, MailId, PinSource, Pinned, Pinning, SeatNumber, Seated, SenderType, SentAs,
+        Actors, ActorsWriter, Chain, Mail, MailId, PinSource, Pinned, Pinning, SeatNumber, Seated, SenderType,
         Unanswered, Written,
     };
     use aethereal_data::{ActorId, DecodeError, Encode, KindId, Writer};
@@ -863,7 +863,7 @@ mod tests {
         let root = MailId { sender: sender.id, count: 1 };
         let sources = [PinSource::lying(bytes, held), PinSource::copied(bytes, Pinned::lying(held, 0))];
 
-        let (engine, chain) = (SenderType::Stamped(SentAs::Engine), Chain { root, depth: 1 });
+        let (engine, chain) = (SenderType::ENGINE, Chain { root, depth: 1 });
 
         sources.map(|pins| {
             Mail::new(KindId::of::<Unanswered>(), bytes, &pins, sender, engine, chain, 64).contents(Refs::Refused)

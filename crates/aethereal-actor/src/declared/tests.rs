@@ -5,8 +5,7 @@ use super::*;
 use crate::Actor;
 use crate::{
     Above, Anyone, Anywhere, Asked, Chain, Due, ErasedActorRef, Fault, Instances, Item, Keeps, Level, Mail, MailId,
-    Mailed, Recursive, Runs, SeatNumber, Seated, SenderType, SentAs, Spawner, Table, Tie, Turn, Turning, actor,
-    section,
+    Mailed, Recursive, Runs, SeatNumber, Seated, SenderType, Spawner, Table, Tie, Turn, Turning, actor, section,
 };
 use aethereal_data::{ActorId, ActorPath, Keyed, Kind, PathSegment, Plain};
 use alloc::boxed::Box;
@@ -84,8 +83,8 @@ impl Table for Typed {
         true
     }
 
-    fn declared(&self, id: ActorId) -> Option<&'static Declared> {
-        self.0.iter().find(|(made, _)| made.id == id).map(|(_, declared)| *declared)
+    fn declared(&self, id: ActorId) -> Option<DeclaredRef> {
+        self.0.iter().find(|(made, _)| made.id == id).map(|(_, declared)| DeclaredRef::from_static(declared))
     }
 }
 
@@ -213,7 +212,7 @@ fn handed<A: Actor>(actor: A, kind: KindId) -> Vec<String> {
     let turning = Turning::new(
         ME,
         &PATH,
-        Above::Chassis,
+        &Above::CHASSIS,
         &table,
         &(),
         &mut asked,
@@ -226,7 +225,7 @@ fn handed<A: Actor>(actor: A, kind: KindId) -> Vec<String> {
         Due::Never,
     );
     // A keeper takes its mail from anyone, so the type its sender sent it as is never read.
-    let sent_as = SenderType::Stamped(SentAs::Engine);
+    let sent_as = SenderType::ENGINE;
     let mail = Mail::new(kind, &[], &crate::PinSource::NOTHING, OTHER, sent_as, CHAIN, 0);
     let handled = actor.turn(Item::Mail(mail), turning);
     assert!(handled.is_ok());
@@ -241,7 +240,7 @@ fn keeping(table: &Typed, then: impl FnOnce(&mut Turn<'_, Keeper>)) -> Vec<Maile
     let turning = Turning::new(
         ME,
         &PATH,
-        Above::Chassis,
+        &Above::CHASSIS,
         table,
         &(),
         &mut asked,
@@ -317,17 +316,14 @@ fn declaration_lists_each_handler_its_answers_its_config_and_the_path_to_each_ty
     const KEPT: KindId = KindId::of::<Kept>();
     const WEIGHT: AnsweredWith = AnsweredWith::kind(KindId::of::<Weight>());
     let keeper = Declared::of::<Keeper>();
-    let weigh = Handler::Kind { kind: KindId::of::<Weigh>(), name: KindName::of::<Weigh>().as_str(), answer: WEIGHT };
-    let handlers = [
-        Handler::Kind { kind: KEPT, name: KindName::of::<Kept>().as_str(), answer: AnsweredWith::NOTHING },
-        weigh,
-        Handler::Others,
-    ];
+    let weigh = Handler::Kind { kind: KindId::of::<Weigh>(), name: Weigh::NAME, answer: WEIGHT };
+    let handlers =
+        [Handler::Kind { kind: KEPT, name: Kept::NAME, answer: AnsweredWith::NOTHING }, weigh, Handler::Others];
 
     assert_eq!(keeper.name(), &Keeper::NAME);
     assert_eq!(keeper.config(), KEPT);
     assert_eq!(keeper.handlers(), handlers);
-    assert_eq!(keeper.depends(), [Last::<Shelf>::SEGMENT]);
+    assert!(keeper.depends().eq([Last::<Shelf>::SEGMENT]));
     assert!(keeper.takes(KindId::of::<Stray>()));
     assert!(!keeper.lists(KindId::of::<Stray>()));
     assert!(!Declared::of::<Strict>().handles_endings());
@@ -374,10 +370,12 @@ fn a_section_written_in_a_constant_reads_back_as_what_its_types_declare() {
         panic!("a section reads back");
     };
 
-    let leaked: Vec<&Declared> = made.iter().map(section::Made::leak).collect();
-    let states = |types: &[&Declared]| types.iter().map(|declared| declared.state().nodes()).collect::<Vec<_>>();
-    assert_eq!(leaked, TYPES);
-    assert_eq!(states(&leaked), states(TYPES));
+    let built: Vec<DeclaredRef> = made.iter().map(section::Made::to_declared).collect();
+    let borrowed: Vec<&Declared> = built.iter().map(DeclaredRef::as_declared).collect();
+    let states =
+        |types: &[&Declared]| types.iter().map(|declared| declared.state().nodes().into_owned()).collect::<Vec<_>>();
+    assert_eq!(borrowed, TYPES);
+    assert_eq!(states(&borrowed), states(TYPES));
 }
 
 #[test]
@@ -392,7 +390,7 @@ fn only_a_type_the_program_declares_is_native_not_a_guests_of_its_id_nor_the_out
     let Ok(made) = section::read(&BYTES, &mut aethereal_data::Budget::new(1 << 16)) else {
         panic!("a section that names a native type reads back");
     };
-    let by_guest: Vec<&Declared> = made.iter().map(section::Made::leak).collect();
+    let by_guest: Vec<DeclaredRef> = made.iter().map(section::Made::to_declared).collect();
     let id = KindId::of::<Keeper>();
     let outside = Declared::taking_every_kind(Keeper::NAME, id, StateSchema::of::<Keeper>(), id);
 

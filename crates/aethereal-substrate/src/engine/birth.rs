@@ -107,7 +107,7 @@ pub(super) fn sit(
 ) {
     let kind = actor.declared().id();
     let (actor, keeping): (Box<dyn Runs>, Keeping) = if actor.declared().is_blocking() {
-        (Box::new(Relay::seat(actor, keeping, (me, &path, above), blocking)), Keeping::default())
+        (Box::new(Relay::seat(actor, keeping, (me, &path, above.clone()), blocking)), Keeping::default())
     } else {
         (actor, keeping)
     };

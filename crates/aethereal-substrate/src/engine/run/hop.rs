@@ -27,7 +27,7 @@ impl Reading<'_> {
     pub(super) fn hop(
         &self,
         room: &mut Room<'_>,
-        hop: Hop,
+        hop: &Hop,
         clock: &impl Clock,
         tally: &mut Tally,
         asked: &mut Asked,
@@ -56,7 +56,7 @@ impl Reading<'_> {
             let holds = Holds { keeping: &mut *keeping, gifts };
             let reads =
                 Reads { table: &table, made: &seat.made, seats, puts, holds, most_kept_bytes: self.most_kept_bytes };
-            let batch = batch::OneHop { reading: self, waits: waiting, hop: &hop, lists, arena };
+            let batch = batch::OneHop { reading: self, waits: waiting, hop, lists, arena };
             actor.prepare(Preparing::new(&batch, instances, reads, stepped.sent));
         }
         let sent_before = stepped.sent;
@@ -66,7 +66,7 @@ impl Reading<'_> {
             asked.next_turn();
             let handled = {
                 let table = self.since(&lists.fusing.stood, Sees::Run(lists.fusing.run(hop.run)));
-                let bytes = lists.fusing.bytes(&hop);
+                let bytes = lists.fusing.bytes(hop);
                 let answering = waiting.answering(hop.tie);
                 // An answer to nothing it waits on runs no turn.
                 if matches!(answering, Answering::Stray) {
@@ -77,13 +77,13 @@ impl Reading<'_> {
                 asked.arena().pin_copied(hop.sent, 0, &mut held);
                 let pins = PinSource::lying(bytes, &held);
                 let chain = Chain { root: hop.root, depth: hop.depth };
-                let sender_type = SenderType::Stamped(hop.sent_as);
+                let sender_type = SenderType::Stamped(&hop.sent_as);
                 let mail = Mail::new(hop.kind, bytes, &pins, hop.from, sender_type, chain, self.read_limit);
                 let item = ask::item(mail, answering);
                 let turning = Turning::new(
                     me,
                     &seat.path,
-                    seat.above,
+                    &seat.above,
                     &table,
                     &seat.made,
                     asked,
@@ -192,7 +192,7 @@ impl Reading<'_> {
             };
             let burst = sends.count();
             if let Some(index) = first {
-                let Mailed { sent_as, to, count, kind, bytes, tie, due, .. } = mailed[index];
+                let Mailed { sent_as, to, count, kind, bytes, tie, due, .. } = mailed[index].clone();
                 let hand = hand(to, *stepped, seating, lives, &lists.fusing);
                 lists.fusing.hops.count(hand);
                 let pieces = bytes.pieces();

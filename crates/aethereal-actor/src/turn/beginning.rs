@@ -48,12 +48,12 @@ impl<'a, Me: Actor> Beginning<'a, Me> {
         instances: &'a mut Instances,
         keeps: Keeps<'a>,
     ) -> Self {
-        let declared = Declared::of::<Me>();
+        let declared = Declared::of_ref::<Me>();
         let (keeps, pool, held) = keeps.split(asked.most_kept_bytes);
         let seat = Seat {
             me,
             path,
-            above: Above::Chassis,
+            above: &Above::CHASSIS,
             table,
             made: &(),
             asked,
@@ -77,7 +77,7 @@ impl<'a, Me: Actor> Beginning<'a, Me> {
     pub fn beneath(
         me: Seated,
         path: &'a ActorPath,
-        above: Above,
+        above: &'a Above,
         table: &'a dyn Table,
         asked: &'a mut Asked,
         instances: &'a mut Instances,

@@ -634,11 +634,11 @@ impl Guests for GatedGuests {
         self.inner.unload(code);
     }
 
-    fn made(&self, code: BlobId, declared: &'static Declared) -> Option<&'static BlobType> {
+    fn made(&self, code: BlobId, declared: &'static Declared) -> Option<Arc<BlobType>> {
         self.inner.made(code, declared)
     }
 
-    fn named(&self, code: BlobId, kind: &KindName) -> Option<&'static BlobType> {
+    fn named(&self, code: BlobId, kind: &KindName) -> Option<Arc<BlobType>> {
         self.inner.named(code, kind)
     }
 
@@ -646,14 +646,14 @@ impl Guests for GatedGuests {
         self.inner.kinds(code)
     }
 
-    fn types(&self, code: BlobId) -> Option<Arc<[&'static Declared]>> {
+    fn types(&self, code: BlobId) -> Option<Arc<[aethereal_actor::DeclaredRef]>> {
         self.inner.types(code)
     }
 
     fn begin(
         &self,
         code: &Bytes,
-        made: &'static BlobType,
+        made: &Arc<BlobType>,
         config: &[u8],
         birth: Birth<'_>,
     ) -> Result<Box<dyn Runs>, Refused> {

@@ -12,6 +12,7 @@ pub use walk::{Fits, Follow, HoldsRoot, Skip, Walked};
 
 use crate::{ChildOf, Top};
 use aethereal_data::{ActorKey, ActorPath, Keyed, KindId, KindName, PathSegment, Then};
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::marker::PhantomData;
 
@@ -184,6 +185,8 @@ pub trait PathTo {
     const DEPTH: usize;
     /// The path's segments as a declaration holds them, from its last: what a send at it targets.
     const BENEATH: Beneath;
+    /// The compile-time static segment of this place, when not at the top.
+    const BENEATH_SEGMENT: Option<&'static TypeSegment>;
 
     /// Puts the path's segments, from the root, after those in `segments`.
     fn segments(keys: Self::Keys, segments: &mut Vec<PathSegment>);
@@ -193,6 +196,7 @@ impl PathTo for Top {
     type Keys = ();
     const DEPTH: usize = 0;
     const BENEATH: Beneath = Beneath::Top;
+    const BENEATH_SEGMENT: Option<&'static TypeSegment> = None;
 
     fn segments((): (), _: &mut Vec<PathSegment>) {}
 }
@@ -205,6 +209,7 @@ where
     type Keys = <<T::Parent as PathTo>::Keys as Then<T::Key>>::Keys;
     const DEPTH: usize = <T::Parent as PathTo>::DEPTH + 1;
     const BENEATH: Beneath = Beneath::Type(&Segment::<T>::OF);
+    const BENEATH_SEGMENT: Option<&'static TypeSegment> = Some(&Segment::<T>::OF);
 
     fn segments(keys: Self::Keys, segments: &mut Vec<PathSegment>) {
         let (above, key) = <<T::Parent as PathTo>::Keys as Then<T::Key>>::split(keys);
@@ -242,17 +247,42 @@ impl<T, P: Rooted> RootAbove<T> for P {
 }
 
 /// What a path's last segment stands beneath, as a declaration holds it: the top, or the segment of a type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum Beneath {
     Top,
     Type(&'static TypeSegment),
+    Owned(Box<TypeSegment>),
 }
+
+impl Beneath {
+    /// The segment directly above, when not at the top.
+    #[must_use]
+    pub fn as_segment(&self) -> Option<&TypeSegment> {
+        match self {
+            Self::Top => None,
+            Self::Type(above) => Some(above),
+            Self::Owned(above) => Some(above),
+        }
+    }
+}
+
+impl PartialEq for Beneath {
+    fn eq(&self, other: &Self) -> bool {
+        match (self.as_segment(), other.as_segment()) {
+            (None, None) => true,
+            (Some(left), Some(right)) => left == right,
+            (None, Some(_)) | (Some(_), None) => false,
+        }
+    }
+}
+
+impl Eq for Beneath {}
 
 /// One segment of a typed path as a declaration holds it: its type's name and kind, whether it is keyed, and what it
 /// stands beneath. The keys are the send's, not the declaration's.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypeSegment {
-    pub name: &'static KindName,
+    pub name: KindName,
     /// The type's kind: what the actor at the place must be (ADR-0006).
     pub kind: KindId,
     pub keyed: Keyed,
@@ -262,10 +292,29 @@ pub struct TypeSegment {
 impl TypeSegment {
     /// The segment at the top of the typed path this one ends: its root's.
     #[must_use]
-    pub const fn root(&self) -> &Self {
+    pub fn root(&self) -> &Self {
         let mut segment = self;
-        while let Beneath::Type(above) = segment.beneath {
+        while let Some(above) = segment.beneath.as_segment() {
             segment = above;
+        }
+
+        segment
+    }
+
+    /// The segment at the top of a compile-time static typed path: used by `const` declaration checks.
+    ///
+    /// # Panics
+    ///
+    /// Panics if called on a runtime-owned guest path segment rather than a compile-time static segment.
+    #[must_use]
+    pub const fn const_root(&self) -> &Self {
+        let mut segment = self;
+        loop {
+            match &segment.beneath {
+                Beneath::Top => break,
+                Beneath::Type(above) => segment = above,
+                Beneath::Owned(_) => panic!("const_root only runs on static type segments"),
+            }
         }
 
         segment
@@ -284,9 +333,9 @@ impl TypeSegment {
                 return None;
             }
             names.push(PathSegment::new(segment.name.clone(), &()));
-            match segment.beneath {
-                Beneath::Top => break,
-                Beneath::Type(above) => segment = above,
+            match segment.beneath.as_segment() {
+                None => break,
+                Some(above) => segment = above,
             }
         }
         let mut names = names.iter().rev();
@@ -304,7 +353,7 @@ where
     T::Parent: PathTo,
 {
     const OF: TypeSegment = TypeSegment {
-        name: &T::NAME,
+        name: T::NAME,
         kind: KindId::of::<T>(),
         keyed: <T::Key as ActorKey>::KEYED,
         beneath: <T::Parent as PathTo>::BENEATH,

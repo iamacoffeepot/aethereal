@@ -3,7 +3,7 @@
 
 use super::At;
 use super::list::{Each, Joined, Tuple, TypeList};
-use crate::{Actor, Beneath, ChildOf, Here, PathTo, Rooted, TypeSegment};
+use crate::{Actor, ChildOf, Here, PathTo, Rooted, TypeSegment};
 use core::marker::PhantomData;
 
 /// The actor types an actor reaches by typed path, a list of them (ADR-0059): `()` for none, one type, a tuple of up
@@ -44,9 +44,9 @@ impl<L: Depends> Depends for Each<L> {
 pub struct Last<L>(PhantomData<L>);
 
 impl<L: ChildOf + PathTo> Last<L> {
-    pub const SEGMENT: &'static TypeSegment = match L::BENEATH {
-        Beneath::Type(segment) => segment,
-        Beneath::Top => panic!("a type that declares where it stands is a segment of its path"),
+    pub const SEGMENT: &'static TypeSegment = match L::BENEATH_SEGMENT {
+        Some(segment) => segment,
+        None => panic!("a type that declares where it stands is a segment of its path"),
     };
 }
 

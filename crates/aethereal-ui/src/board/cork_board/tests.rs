@@ -354,22 +354,24 @@ impl Guests for NativeGuests {
         self.loaded.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
     }
 
-    fn made(&self, code: BlobId, declared: &'static Declared) -> Option<&'static BlobType> {
+    fn made(&self, code: BlobId, declared: &'static Declared) -> Option<Arc<BlobType>> {
         let kinds = self.kinds(code);
         if !kinds.iter().any(|kind| kind == declared.name()) {
             return None;
         }
-        self.links
-            .get(declared.name())
-            .map(|link| &*Box::leak(Box::new(BlobType { blob: code, declared: link.declared })))
+        self.links.get(declared.name()).map(|link| {
+            Arc::new(BlobType { blob: code, declared: aethereal_actor::DeclaredRef::from_static(link.declared) })
+        })
     }
 
-    fn named(&self, code: BlobId, kind: &KindName) -> Option<&'static BlobType> {
+    fn named(&self, code: BlobId, kind: &KindName) -> Option<Arc<BlobType>> {
         let kinds = self.kinds(code);
         if !kinds.iter().any(|made| made == kind) {
             return None;
         }
-        self.links.get(kind).map(|link| &*Box::leak(Box::new(BlobType { blob: code, declared: link.declared })))
+        self.links.get(kind).map(|link| {
+            Arc::new(BlobType { blob: code, declared: aethereal_actor::DeclaredRef::from_static(link.declared) })
+        })
     }
 
     fn kinds(&self, code: BlobId) -> Vec<KindName> {
@@ -380,17 +382,21 @@ impl Guests for NativeGuests {
             .map_or_else(|| vec![StubScreen::NAME, BadConfigScreen::NAME], |(kinds, _)| kinds.clone())
     }
 
-    fn types(&self, code: BlobId) -> Option<Arc<[&'static Declared]>> {
+    fn types(&self, code: BlobId) -> Option<Arc<[aethereal_actor::DeclaredRef]>> {
         let kinds = self.kinds(code);
-        let declared: Vec<&'static Declared> =
-            kinds.iter().filter_map(|kind| self.links.get(kind).map(|link| link.declared)).collect();
+        let declared: Vec<aethereal_actor::DeclaredRef> = kinds
+            .iter()
+            .filter_map(|kind| {
+                self.links.get(kind).map(|link| aethereal_actor::DeclaredRef::from_static(link.declared))
+            })
+            .collect();
         Some(Arc::from(declared))
     }
 
     fn begin(
         &self,
         code: &Bytes,
-        made: &'static BlobType,
+        made: &Arc<BlobType>,
         config: &[u8],
         birth: Birth<'_>,
     ) -> Result<Box<dyn Runs>, Refused> {

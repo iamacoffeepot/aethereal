@@ -10,7 +10,7 @@ use crate::{Column, Context, Folded, Routed};
 pub use actors::Actors;
 use actors::Entry;
 use aethereal_actor::{
-    BlobId, Bytes, Declared, Effect, LiveGuest, Relied, Relying, SeatNumber, Seated, Table, Time, WallTime,
+    BlobId, Bytes, DeclaredRef, Effect, LiveGuest, Relied, Relying, SeatNumber, Seated, Table, Time, WallTime,
 };
 use aethereal_data::Digest;
 use aethereal_data::{ActorId, ActorPath, KindId, KindName, PathSegment};
@@ -65,7 +65,7 @@ impl Table for ActorTable {
         Self::seat(self, id)
     }
 
-    fn declared(&self, id: ActorId) -> Option<&'static Declared> {
+    fn declared(&self, id: ActorId) -> Option<DeclaredRef> {
         self.entry(id).map(Entry::declared)
     }
 

@@ -8,8 +8,8 @@
 //! over a live lamp it watches is refused for it.
 
 use aethereal_actor::{
-    Birth, BlobId, BlobType, Bytes, CompiledCode, Declared, Fault, Guests, Links, ProtocolRef, Refused, Runs, Turn,
-    Unfit, actor, section,
+    Birth, BlobId, BlobType, Bytes, CompiledCode, Declared, DeclaredRef, Fault, Guests, Links, ProtocolRef, Refused,
+    Runs, Turn, Unfit, actor, section,
 };
 use aethereal_data::{ActorPath, Budget, Kind, KindName, Plain, text};
 use std::collections::BTreeMap;
@@ -35,7 +35,7 @@ pub const UNFIT: &[u8] = b"no module at all";
 pub struct NativeModule {
     bytes: &'static [u8],
     links: Links,
-    declared: Vec<&'static Declared>,
+    declared: Vec<DeclaredRef>,
 }
 
 impl NativeModule {
@@ -48,7 +48,7 @@ impl NativeModule {
     /// Why the section does not read back.
     pub fn new(bytes: &'static [u8], section: &[u8], links: Links) -> Result<Self, Unfit> {
         let made = section::read(section, &mut Budget::new(1 << 16))?;
-        let declared = made.iter().map(section::Made::leak).collect();
+        let declared = made.iter().map(section::Made::to_declared).collect();
 
         Ok(Self { bytes, links, declared })
     }
@@ -82,7 +82,7 @@ pub struct NativeModules {
     taken: Mutex<BTreeMap<BlobId, usize>>,
     /// Each blob's type handed out, kept so one is made once: the seam lends them for the engine's life. Locked as
     /// `taken` is.
-    types: Mutex<Vec<&'static BlobType>>,
+    types: Mutex<Vec<Arc<BlobType>>>,
 }
 
 impl NativeModules {
@@ -123,20 +123,20 @@ impl NativeModules {
     }
 
     /// The type of the blob `code` that `declared` declares, made once.
-    fn blob_type(&self, code: BlobId, declared: &'static Declared) -> &'static BlobType {
+    fn blob_type(&self, code: BlobId, declared: DeclaredRef) -> Arc<BlobType> {
         let mut types = self.types.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(made) = types.iter().copied().find(|made| made.is(code, declared)) {
-            return made;
+        if let Some(made) = types.iter().find(|made| made.is(code, &declared)) {
+            return Arc::clone(made);
         }
-        let made: &'static BlobType = Box::leak(Box::new(BlobType { blob: code, declared }));
-        types.push(made);
+        let made = Arc::new(BlobType { blob: code, declared });
+        types.push(Arc::clone(&made));
 
         made
     }
 
     /// The type the blob `code` makes that `found` picks out.
-    fn find(&self, code: BlobId, found: impl Fn(&Declared) -> bool) -> Option<&'static BlobType> {
-        let declared = self.module(code)?.declared.iter().copied().find(|declared| found(declared))?;
+    fn find(&self, code: BlobId, found: impl Fn(&Declared) -> bool) -> Option<Arc<BlobType>> {
+        let declared = self.module(code)?.declared.iter().find(|declared| found(declared))?.clone();
 
         Some(self.blob_type(code, declared))
     }
@@ -162,11 +162,11 @@ impl Guests for NativeModules {
         self.taken.lock().unwrap_or_else(PoisonError::into_inner).remove(&code);
     }
 
-    fn made(&self, code: BlobId, declared: &'static Declared) -> Option<&'static BlobType> {
+    fn made(&self, code: BlobId, declared: &'static Declared) -> Option<Arc<BlobType>> {
         self.find(code, |made| made.name() == declared.name())
     }
 
-    fn named(&self, code: BlobId, kind: &KindName) -> Option<&'static BlobType> {
+    fn named(&self, code: BlobId, kind: &KindName) -> Option<Arc<BlobType>> {
         self.find(code, |made| made.name() == kind)
     }
 
@@ -181,14 +181,14 @@ impl Guests for NativeModules {
         kinds
     }
 
-    fn types(&self, code: BlobId) -> Option<Arc<[&'static Declared]>> {
+    fn types(&self, code: BlobId) -> Option<Arc<[DeclaredRef]>> {
         self.module(code).map(|module| Arc::from(module.declared.as_slice()))
     }
 
     fn begin(
         &self,
         code: &Bytes,
-        made: &'static BlobType,
+        made: &Arc<BlobType>,
         config: &[u8],
         birth: Birth<'_>,
     ) -> Result<Box<dyn Runs>, Refused> {

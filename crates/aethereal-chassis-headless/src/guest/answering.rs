@@ -6,15 +6,15 @@ use super::{Codes, Running};
 use aethereal_actor::records::{Other, Spawning, blob_at, refusal};
 use aethereal_actor::section::{self};
 use aethereal_actor::{
-    Above, Arena, Asked, Birth, BlobId, BlobType, Bytes, Cancels, Children, Declared, Defers, Gift, Holds, Instances,
-    Keeping, Maker, Pinning, Proof, ProtocolId, Puts, Reads, Refused, Relying, Runs, SeatNumber, Seated, Seats,
-    SenderType, SentAs, StoodUp, Stored, Table, Was, take_loose_ticket,
+    Above, Arena, Asked, Birth, BlobId, BlobType, Bytes, Cancels, Children, DeclaredRef, Defers, Gift, Holds,
+    Instances, Keeping, Maker, Pinning, Proof, ProtocolId, Puts, Reads, Refused, Relying, Runs, SeatNumber, Seated,
+    Seats, SentAs, StoodUp, Stored, Table, Was, take_loose_ticket,
 };
 use aethereal_data::Digest;
 use aethereal_data::{ActorId, ActorPath, KindName};
 use std::collections::VecDeque;
 use std::mem;
-use std::sync::Weak;
+use std::sync::{Arc, Weak};
 
 /// What a call's calls out are answered from: what its batch, or its root's `begin`, was lent, the instances of its
 /// part but its own, which is lent out while the call is under way, and what it gave.
@@ -26,13 +26,13 @@ pub(super) struct Answering<'a> {
     pub(super) instances: &'a mut Instances,
     pub(super) codes: &'a Weak<Codes>,
     /// Each type the call's code makes, whose depends a typed path its guest reaches is checked against (ADR-0059).
-    pub(super) types: &'a [&'static BlobType],
+    pub(crate) types: &'a [Arc<BlobType>],
     pub(super) given: &'a mut Given,
     /// The pins the call's instance holds, as the call began.
     pub(super) holdings: &'a Holdings,
     /// The type the sender of each item of the batch the call runs sent it as, stamped at the send, by the item's place
     /// in the batch: what the guest asks of a sender a guard checks (ADR-0058). Empty for a call that runs no batch.
-    pub(super) sent_as: &'a [SenderType],
+    pub(crate) sent_as: &'a [SentAs],
     /// What the actor whose turns or `begin` the call runs holds of resources, which a child of other code it spawns
     /// may be handed in its config (ADR-0010), and the buffers it keeps, which what it puts is copied into (ADR-0042).
     pub(super) holds: Holds<'a>,
@@ -93,7 +93,7 @@ pub(super) struct ReliedIn {
     pub(super) turn: u32,
     pub(super) by: ActorId,
     pub(super) on: ActorId,
-    pub(super) read: &'static Declared,
+    pub(crate) read: DeclaredRef,
     pub(super) from: usize,
     pub(super) to: usize,
 }
@@ -138,7 +138,7 @@ impl<'a> Answering<'a> {
         instances: &'a mut Instances,
         running: &'a Running,
         given: &'a mut Given,
-        (holdings, sent_as, stood): (&'a Holdings, &'a [SenderType], StoodUp<'a>),
+        (holdings, sent_as, stood): (&'a Holdings, &'a [SentAs], StoodUp<'a>),
         spawner: &'a mut dyn Defers,
         me: Seated,
     ) -> Self {
@@ -172,10 +172,10 @@ impl<'a> Answering<'a> {
 
     /// The type the sender of the `item`th item of the batch the call runs sent it as: none past the batch's last
     /// item, or in a call that runs no batch.
-    pub(super) fn sender_type(&self, item: u32) -> Option<SenderType> {
+    pub(crate) fn sender_type(&self, item: u32) -> Option<&'a SentAs> {
         let index = usize::try_from(item).ok()?;
 
-        self.sent_as.get(index).copied()
+        self.sent_as.get(index)
     }
 
     /// Whether the type of the actor `on` stands for keeps each [`Relying`] `written` holds, one after another as
@@ -199,7 +199,7 @@ impl<'a> Answering<'a> {
         let Some(mut relying) = Relying::read_all(written) else {
             return Proof::Unkept;
         };
-        let kept = relying.all(|relying| relying.kept_by(declared));
+        let kept = relying.all(|relying| relying.kept_by(&declared));
         if !kept {
             return Proof::Unkept;
         }
@@ -238,9 +238,8 @@ impl<'a> Answering<'a> {
     /// [`Relying`] `written` holds, as the engine stamped it at the send: what a guard the turn of that item ran reads
     /// (ADR-0058). When it does, relies on the sender for them, held by the call's actor, for that turn, as
     /// [`Self::rely_on`] does. Bytes that do not read back, and an item past the batch, are kept by no type.
-    pub(super) fn sent_proves(&mut self, item: u32, source: ActorId, written: &[u8]) -> bool {
-        let stamped = self.sender_type(item).and_then(SenderType::stamped);
-        let proven = Relying::read_all(written).zip(stamped);
+    pub(crate) fn sent_proves(&mut self, item: u32, source: ActorId, written: &[u8]) -> bool {
+        let proven = Relying::read_all(written).zip(self.sender_type(item));
         let Some((mut relying, sent_as)) = proven else {
             return false;
         };
@@ -249,7 +248,7 @@ impl<'a> Answering<'a> {
         };
         let kept = relying.all(|relying| relying.kept_by(declared));
         if kept {
-            self.rely_on(item, (self.me.id, source), declared, written);
+            self.rely_on(item, (self.me.id, source), declared.clone(), written);
         }
 
         kept
@@ -268,12 +267,12 @@ impl<'a> Answering<'a> {
     /// `turn`th turn made of its type as `read` declares, to hold and hand the engine with the records of that turn
     /// (ADR-0054). Nothing of a native actor, whose code never moves, nor of a proof the call's actor made before, of
     /// the same type, which writes nothing.
-    pub(super) fn rely_on(&mut self, turn: u32, (by, on): (ActorId, ActorId), read: &'static Declared, written: &[u8]) {
+    pub(crate) fn rely_on(&mut self, turn: u32, (by, on): (ActorId, ActorId), read: DeclaredRef, written: &[u8]) {
         if !read.moves() {
             return;
         }
         let is_own = by == self.me.id;
-        let was_proven = self.holds.keeping.held().holds_proof(on, ProtocolId::written(written), read);
+        let was_proven = self.holds.keeping.held().holds_proof(on, ProtocolId::written(written), &read);
         if is_own && was_proven {
             return;
         }
@@ -467,7 +466,8 @@ impl<'a> Answering<'a> {
                 }
                 let instances = &mut *self.instances;
                 let defers = &mut Deferring { turn: spawning.turn, given: &mut *self.given };
-                let birth = Birth { me, path, above, table, asked, instances, refers, keeping, carried, defers };
+                let birth =
+                    Birth { me, path, above: &above, table, asked, instances, refers, keeping, carried, defers };
 
                 Ok((aethereal_actor::Code::Linked(link.declared), (link.begin)(&spawning.config, birth)?))
             }
@@ -478,16 +478,18 @@ impl<'a> Answering<'a> {
                 let codes = self.codes.upgrade().ok_or(Refused::NotMade)?;
                 let made = codes.read().ok().and_then(|codes| codes.get(&blob)?.of_kind(&spawning.kind));
                 let made = made.ok_or(Refused::NotMade)?;
-                let is_same = section::of(made.declared) == spawning.declared;
+                let is_same = section::of(&made.declared) == spawning.declared;
                 if !is_same {
                     return Err(Refused::NotMade);
                 }
                 let guests = self.instances.guests();
                 let instances = &mut *self.instances;
                 let defers = &mut Deferring { turn: spawning.turn, given: &mut *self.given };
-                let birth = Birth { me, path, above, table, asked, instances, refers, keeping, carried, defers };
+                let birth =
+                    Birth { me, path, above: &above, table, asked, instances, refers, keeping, carried, defers };
 
-                Ok((aethereal_actor::Code::Blob(made), guests.begin(&pin, made, &spawning.config, birth)?))
+                let begun = guests.begin(&pin, &made, &spawning.config, birth)?;
+                Ok((aethereal_actor::Code::Blob(made), begun))
             }
         }
     }

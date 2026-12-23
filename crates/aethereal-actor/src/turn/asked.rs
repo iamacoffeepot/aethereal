@@ -4,7 +4,7 @@ use super::read::StoodUp;
 use crate::Submitted;
 use crate::decoded::Decoded;
 use crate::{
-    Arena, Awaited, Claim, Declared, Due, Effect, Gift, JobId, Keeping, Line, Mailed, Owed, Owes, Puts, Runs,
+    Arena, Awaited, Claim, DeclaredRef, Due, Effect, Gift, JobId, Keeping, Line, Mailed, Owed, Owes, Puts, Runs,
     SeatNumber, Seated, Seats, SentAs, Table, Tie, Unanswered,
 };
 use aethereal_data::{ActorId, ActorPath, KindId};
@@ -25,7 +25,7 @@ pub struct Asked {
     pub(super) stood: Vec<Stood>,
     /// The seats of the children in `stood`, and what their types declare, under the bits of their ids, to find
     /// whether one stands at a key, where it sits, and what it is in a lookup.
-    pub(super) stood_seats: BTreeMap<u64, (SeatNumber, &'static Declared)>,
+    pub(crate) stood_seats: BTreeMap<u64, (SeatNumber, DeclaredRef)>,
     /// Where the bytes of the mail the turn sends, and the text of the lines it logs, are written.
     pub(super) arena: Arena,
     /// The seats the children the turn spawns are given.
@@ -367,7 +367,7 @@ impl Asked {
         self.take_lines(&other);
         let Self { buffers, stood, stood_seats, arena, asks, .. } = other;
         for mailed in buffers.mailed {
-            self.copy_mail(&arena, mailed);
+            self.copy_mail(&arena, &mailed);
         }
         self.asks.extend(asks);
         self.buffers.effects.extend(buffers.effects);
@@ -391,7 +391,7 @@ impl Asked {
     /// Copies `mailed`, whose bytes lie in `from`, into this arena, piece by piece, each holding pins of its own on
     /// the blobs it refers to.
     #[cfg(feature = "std")]
-    pub(super) fn copy_mail(&mut self, from: &Arena, mailed: Mailed) {
+    pub fn copy_mail(&mut self, from: &Arena, mailed: &Mailed) {
         for (index, piece) in (0_u64..).zip(mailed.bytes.each_piece()) {
             let Some(bytes) = from.read(piece) else {
                 continue;
@@ -405,7 +405,16 @@ impl Asked {
             });
             let Ok(copied) = copied;
             let count = mailed.count + index;
-            self.buffers.mailed.push(Mailed { count, bytes: copied, ..mailed });
+            self.buffers.mailed.push(Mailed {
+                by: mailed.by,
+                sent_as: mailed.sent_as.clone(),
+                to: mailed.to,
+                count,
+                kind: mailed.kind,
+                bytes: copied,
+                tie: mailed.tie,
+                due: mailed.due,
+            });
         }
     }
 
@@ -466,7 +475,7 @@ impl Asked {
     }
 
     /// What the type of the child stood up in this turn under the id `id` declares, when there is one.
-    pub(super) fn stood_declared(&self, id: ActorId) -> Option<&'static Declared> {
+    pub(crate) fn stood_declared(&self, id: ActorId) -> Option<DeclaredRef> {
         StoodUp::of(&self.stood_seats).declared(id)
     }
 }
@@ -481,11 +490,7 @@ impl Default for Asked {
 /// Whether the actor `id` stands for has ended, as a turn reads `table` and the children it stood up, `stood`: the
 /// table did not hold it as the step began, nor was it stood up since. What a watch sees as ended, and a holder drops
 /// its proofs of (ADR-0008, ADR-0054).
-pub(super) fn has_ended(
-    table: &dyn Table,
-    stood: &BTreeMap<u64, (SeatNumber, &'static Declared)>,
-    id: ActorId,
-) -> bool {
+pub fn has_ended(table: &dyn Table, stood: &BTreeMap<u64, (SeatNumber, DeclaredRef)>, id: ActorId) -> bool {
     let is_stood = stood.contains_key(&id.bits());
 
     !is_stood && !table.held(id)
@@ -504,16 +509,21 @@ pub struct Stood {
 }
 
 /// What stands directly above an actor: the actor [`Turn::parent`](super::Doing::parent) answers.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Above {
     /// Nothing: the actor is a root, made for the chassis.
     Chassis,
     /// The actor that spawned it, its seat, and what its type declares, which a child's `begin` cannot read from the
     /// table while its parent is still being stood up.
-    Actor(Seated, &'static Declared),
+    Actor(Seated, DeclaredRef),
     /// The actor that spawned it, and its seat, of a type the code running this one does not hold: a parent of other
     /// code, as a guest sees it. Its sends to it are checked by its host (ADR-0015).
     Elsewhere(Seated),
+}
+
+impl Above {
+    /// A static [`Above::Chassis`] value for borrowing as a root's parent.
+    pub const CHASSIS: Self = Self::Chassis;
 }
 
 impl Stood {
@@ -537,13 +547,13 @@ impl Stood {
 
     /// The actor that stood the child up.
     #[must_use]
-    pub const fn above(&self) -> Above {
-        self.above
+    pub const fn above(&self) -> &Above {
+        &self.above
     }
 
     /// What the child's type declares (ADR-0013).
     #[must_use]
-    pub fn declared(&self) -> &'static Declared {
+    pub fn declared(&self) -> DeclaredRef {
         self.actor.declared()
     }
 

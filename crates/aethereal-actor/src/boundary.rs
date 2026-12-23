@@ -9,7 +9,7 @@ use crate::decoded::Refs;
 use crate::held::Debt;
 use crate::holders;
 use crate::{
-    BlobId, Declared, Effect, EngineStats, Logged, Moves, Proof, Proving, Recent, RecentStalls, Relying, SeatNumber,
+    BlobId, DeclaredRef, Effect, EngineStats, Logged, Moves, Proof, Proving, Recent, RecentStalls, Relying, SeatNumber,
     Seated, Time, WallTime,
 };
 use aethereal_data::Digest;
@@ -66,7 +66,7 @@ pub trait Table {
     /// What the type of the actor `id` stands for declares (ADR-0013), when it was live as the step began, or this
     /// actor stood it up in an earlier turn of the step. An actor that has ended is not found, so a check of whoever
     /// sent mail reads the type the mail was sent as, never this (ADR-0058).
-    fn declared(&self, id: ActorId) -> Option<&'static Declared>;
+    fn declared(&self, id: ActorId) -> Option<DeclaredRef>;
 
     /// Whether the type of the actor `id` stands for lists every one of `kinds`, as [`Self::declared`] finds it: what
     /// a turn's cast to a protocol reads (ADR-0016). A table that holds no other actor's type asks whoever does.
@@ -188,7 +188,7 @@ pub trait Table {
     /// its type as `read`, for a turn that holds none of its proofs, a guest's: its table asks its host, which checks the
     /// proof again and holds it for the guest (ADR-0054). A turn that holds its proofs relies through them, and a table
     /// that answers such turns does nothing here.
-    fn rely(&self, _by: Seated, _on: ActorId, _read: (&Proving, &'static Declared), _effects: &mut Vec<Effect>) {}
+    fn rely(&self, _by: Seated, _on: ActorId, _read: (&Proving, DeclaredRef), _effects: &mut Vec<Effect>) {}
 }
 
 /// The children an actor has made, live or ended, whose keys it may not use again (ADR-0008).

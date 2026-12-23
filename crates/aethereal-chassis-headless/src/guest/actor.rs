@@ -8,7 +8,7 @@ use super::{NO_HANDLE, Running, absent};
 
 use aethereal_actor::records::{Kept, OutHead, StoodRecord, TurnEnds};
 use aethereal_actor::{
-    BlobId, Broke, Broken, Bytes, Check, Declared, Fault, HolderSet, Holds, Instances, Item, Keeping, Level, Moving,
+    BlobId, Broke, Broken, Bytes, Check, DeclaredRef, Fault, HolderSet, Holds, Instances, Item, Keeping, Level, Moving,
     NoDefers, Preparing, Reads, Runs, Seated, Staged, StoodUp, Turning, Unstaged, Upgrade,
 };
 use aethereal_data::to_bytes;
@@ -21,7 +21,7 @@ pub(super) struct Guest {
     pub(super) running: Running,
     pub(super) me: Seated,
     pub(super) lives: Lives,
-    pub(super) declared: &'static Declared,
+    pub(crate) declared: DeclaredRef,
     /// What the guest's turns of the batch prepared last asked for, and how far its host has handed them back.
     pub(super) ran: Ran,
     /// What the host gave the batch prepared last, not yet handed to the engine.
@@ -155,8 +155,8 @@ impl Guest {
 }
 
 impl Runs for Guest {
-    fn declared(&self) -> &'static Declared {
-        self.declared
+    fn declared(&self) -> DeclaredRef {
+        self.declared.clone()
     }
 
     /// Always: a guest's code is costly to enter, so it runs each batch's turns in one call.
@@ -235,7 +235,7 @@ impl Runs for Guest {
     /// other actor in the instance ends with it, and the part drops the instance (ADR-0015). A turn
     /// that fails gives back the seats the batch took for children it never handed to the engine.
     fn turn(&mut self, _item: Item<'_>, turning: Turning<'_>) -> Result<(), Fault> {
-        let (mut hosted, instances) = turning.hosted(self.declared);
+        let (mut hosted, instances) = turning.hosted(&self.declared);
         let replayed = match self.ran {
             Ran::At { head, next, before } => {
                 let Instance { number, store, memory, actors, holdings, .. } = self.running.code.instance(instances);
@@ -286,7 +286,8 @@ impl Runs for Guest {
     /// taken into this part's first. An instance a trap dropped is not loaded again, so an actor of one runs no
     /// closing turn: the trap left its state half changed (ADR-0015).
     fn end(mut self: Box<Self>, closing: aethereal_actor::Closing<'_>) -> Result<(), Fault> {
-        let (mut hosted, why, instances) = closing.hosted(self.declared);
+        let declared = self.declared.clone();
+        let (mut hosted, why, instances) = closing.hosted(&declared);
         let key = self.running.code.key;
         let was_trapped = self.is_lost(instances);
         if was_trapped {
@@ -485,7 +486,7 @@ impl Moving for Guest {
     /// Its new state lives in the new code's instance from now on, and the instance of its old code is dropped when no
     /// other actor lives there.
     fn commit(&mut self, staged: Staged, instances: &mut Instances) {
-        let declared = staged.made().declared;
+        let declared = staged.made().declared.clone();
         let Ok(onto) = staged.into_host().downcast::<Onto>() else {
             return;
         };

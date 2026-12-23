@@ -8,6 +8,7 @@ use aethereal_actor::{
 };
 use aethereal_data::{ActorId, KindName};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
 /// The view of each kind's head, folded from `Publish`, and of each publish's group, folded from what the engine
 /// records as it looks at the group between steps (ADR-0054).
@@ -81,7 +82,7 @@ pub enum Record {
     /// The group of the publish numbered `publish` was looked at between steps, and this became of it.
     Looked { publish: u64, became: Became },
     /// A guest was stood up from the blob, of the type, that this names.
-    Stood(&'static BlobType),
+    Stood(Arc<BlobType>),
 }
 
 /// What became of a look at a publish's group (ADR-0054).
@@ -288,7 +289,7 @@ impl View for Heads {
             What::Root { from: Code::Blob(made) }
             | What::RootInstanced { from: Code::Blob(made), .. }
             | What::Spawn { from: Code::Blob(made), .. }
-            | What::SpawnInstanced { from: Code::Blob(made), .. } => Some((HEADS, Record::Stood(made))),
+            | What::SpawnInstanced { from: Code::Blob(made), .. } => Some((HEADS, Record::Stood(made.clone()))),
             _ => None,
         };
 
@@ -301,7 +302,7 @@ impl View for Heads {
         match record {
             Record::Published { heads, number } => shard.publish(heads, number),
             Record::Looked { publish, became } => shard.look(publish, became),
-            Record::Stood(made) => shard.stood(made),
+            Record::Stood(made) => shard.stood(&made),
         }
     }
 }

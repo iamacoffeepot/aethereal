@@ -1,7 +1,7 @@
 //! Chains of mail run within a step: what one part keeps while it fuses (ADR-0013).
 
 use crate::ByActor;
-use aethereal_actor::{Declared, Due, MailId, Payload, SeatNumber, Seated, SentAs, Tie};
+use aethereal_actor::{DeclaredRef, Due, MailId, Payload, SeatNumber, Seated, SentAs, Tie};
 use aethereal_data::{ActorId, ActorPath, KindId};
 use std::collections::VecDeque;
 
@@ -22,7 +22,7 @@ pub(super) struct Fusing {
     actors: ByActor<(SeatNumber, Stepped)>,
     /// The paths and seats of the children stood up in the part in the step, and what their types declare, under
     /// their ids.
-    pub(super) stood: ByActor<(ActorPath, SeatNumber, &'static Declared)>,
+    pub(crate) stood: ByActor<(ActorPath, SeatNumber, DeclaredRef)>,
     /// The spawns and endings of each run the part has begun in the step, by the order it began them. Only the first
     /// `began` are this step's: the rest are kept for their room.
     runs: Vec<Run>,
@@ -99,8 +99,8 @@ pub(super) enum Hand {
 }
 
 /// One piece of mail handed straight to its receiver, in the same part, to run in the same step (ADR-0013).
-#[derive(Clone, Copy)]
-pub(super) struct Hop {
+#[derive(Clone)]
+pub struct Hop {
     /// The receiver, and its seat.
     pub(super) to: Seated,
     /// The sender, and its seat.

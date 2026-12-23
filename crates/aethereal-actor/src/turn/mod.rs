@@ -88,7 +88,7 @@ pub struct Chain {
 pub struct Turning<'a> {
     me: Seated,
     path: &'a ActorPath,
-    above: Above,
+    above: &'a Above,
     table: &'a dyn Table,
     made: &'a dyn Children,
     asked: &'a mut Asked,
@@ -122,7 +122,7 @@ impl<'a> Turning<'a> {
     pub const fn new(
         me: Seated,
         path: &'a ActorPath,
-        above: Above,
+        above: &'a Above,
         table: &'a dyn Table,
         made: &'a dyn Children,
         asked: &'a mut Asked,
@@ -217,7 +217,7 @@ impl<'a> Turning<'a> {
     /// whose type declares `declared` reads it (ADR-0058). A guard reads only what was fixed when the mail was sent,
     /// and what is fixed of the receiver: what the receiver holds of its proofs is read only to rely on a sender a
     /// guard proves (ADR-0054).
-    pub(crate) fn sender(&mut self, declared: &'static Declared, sender_type: SenderType) -> Sender<'_> {
+    pub(crate) fn sender<'t>(&'t mut self, declared: &'t Declared, sender_type: SenderType<'t>) -> Sender<'t> {
         let relying = (self.keeps.reliant(), &mut self.asked.buffers.effects, self.table);
 
         Sender::new(self.source, sender_type, self.me, declared, self.above, self.made, relying)
@@ -227,7 +227,7 @@ impl<'a> Turning<'a> {
     /// `from`.
     pub(crate) fn declaring<A: Actor, F: Guard<A>>(
         self,
-        declared: &'static Declared,
+        _declared: &'static Declared,
         from: F::Sent,
     ) -> Turn<'a, A, F, A::Mode> {
         let Self {
@@ -245,7 +245,7 @@ impl<'a> Turning<'a> {
             held,
             sent,
             sent_before: sent,
-            declared,
+            declared: Declared::of_ref::<A>(),
             owing: Owing::Item(tie),
             due,
         };
@@ -724,7 +724,7 @@ impl<Me, F: Guard<Me>, M> Doing<'_, Me, F, M> {
     /// [`refused`](crate::Handles::refused) does.
     #[cold]
     #[inline(never)]
-    pub(crate) fn refuse<K: Kind>(&mut self, sent_as: SenderType) {
+    pub(crate) fn refuse<K: Kind>(&mut self, sent_as: SenderType<'_>) {
         let sender = self.source;
         let kind = &K::NAME;
         // Read from the stamp the guard read, never the table, so a sender that has ended or moved onto new code since

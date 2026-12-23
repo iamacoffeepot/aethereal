@@ -11,8 +11,8 @@ use crate::stats::Stats;
 use crate::table::reach;
 use crate::{ActorTable, Blobs, ByActor, Folded, Log};
 use aethereal_actor::{
-    ActorName, BlobId, Bytes, Cycling, Declared, EngineStats, LiveGuest, Logged, Moves, Recent, RecentStalls, Relying,
-    SeatNumber, Seated, Stored, Table, Time, WallTime,
+    ActorName, BlobId, Bytes, Cycling, DeclaredRef, EngineStats, LiveGuest, Logged, Moves, Recent, RecentStalls,
+    Relying, SeatNumber, Seated, Stored, Table, Time, WallTime,
 };
 use aethereal_data::Digest;
 use aethereal_data::{ActorId, ActorPath, KindId, KindName, PathSegment};
@@ -30,7 +30,7 @@ pub(super) struct Since<'a> {
     pub(super) table: &'a ActorTable,
     /// The paths and seats of the children stood up in the part in earlier turns of the step, and what their types
     /// declare, under their ids.
-    pub(super) stood: &'a ByActor<(ActorPath, SeatNumber, &'static Declared)>,
+    pub(crate) stood: &'a ByActor<(ActorPath, SeatNumber, DeclaredRef)>,
     /// What else the turn sees.
     pub(super) sees: Sees<'a>,
     /// The blobs the store held as the step began (ADR-0014).
@@ -129,8 +129,8 @@ impl Table for Since<'_> {
         stood.or_else(|| self.table.seat(id))
     }
 
-    fn declared(&self, id: ActorId) -> Option<&'static Declared> {
-        let stood = self.stood.get(&id.bits()).map(|(_, _, declared)| *declared);
+    fn declared(&self, id: ActorId) -> Option<DeclaredRef> {
+        let stood = self.stood.get(&id.bits()).map(|(_, _, declared)| declared.clone());
 
         stood.or_else(|| Table::declared(self.table, id))
     }

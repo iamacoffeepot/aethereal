@@ -6,7 +6,7 @@ use super::snapshot::Snapshot;
 use super::work::{BlockingDone, Leaving, Resident};
 use super::{BlockingExpired, BlockingLanded, BlockingShard, MOST_BLOCKING_INBOX};
 use aethereal_actor::{
-    Above, BlobId, Broken, Bytes, Cancelled, Check, Closing, Declared, Fault, Instances, Interrupt, Item, Keeping,
+    Above, BlobId, Broken, Bytes, Cancelled, Check, Closing, DeclaredRef, Fault, Instances, Interrupt, Item, Keeping,
     Landed, Level, Moving, Preparing, Relayed, Runs, Seated, Staged, Stored, Table, Time, Turning, Unstaged, Upgrade,
     pins,
 };
@@ -31,7 +31,7 @@ pub struct DeadlinePassed;
 /// asked is held here as a debt until its turn answers it, or the engine answers it for an actor that has ended.
 pub(in crate::engine) struct Relay {
     /// What the actor's type declares: of the code it runs now, which a move onto its kind's head changes (ADR-0054).
-    declared: &'static Declared,
+    declared: DeclaredRef,
     /// Whether the actor's code moves onto its kind's head, as a guest's does: fixed as it is seated, and known while
     /// its turn is in flight, as the actor is not here to ask (ADR-0054).
     moves: bool,
@@ -202,7 +202,7 @@ impl Relay {
 
     /// The snapshot of `table` the turn of `relayed` reads.
     fn snapshot(&mut self, table: &dyn Table, relayed: &Relayed) -> Snapshot {
-        let me = (self.me, &self.path, self.above, self.declared);
+        let me = (self.me, &self.path, &self.above, self.declared.clone());
         let mut snapshot = Snapshot::of(table, me, relayed.source(), |visit| relayed.each_pin(visit));
         self.share_held(table, &mut snapshot);
 
@@ -225,7 +225,7 @@ impl Relay {
             me: self.me,
             kind: self.declared.id(),
             path: self.path.clone(),
-            above: self.above,
+            above: self.above.clone(),
             sent,
             started_at,
             deadline,
@@ -241,7 +241,7 @@ impl Relay {
             State::Home(resident) => {
                 let sent = turning.sent();
                 let table = turning.table();
-                let me = (self.me, &self.path, self.above, self.declared);
+                let me = (self.me, &self.path, &self.above, self.declared.clone());
                 let mut snapshot = Snapshot::of(table, me, turning.source(), |visit| item.each_pin(visit));
                 self.share_held(table, &mut snapshot);
                 let relayed = turning.relay(item);
@@ -296,8 +296,8 @@ impl Relay {
 }
 
 impl Runs for Relay {
-    fn declared(&self) -> &'static Declared {
-        self.declared
+    fn declared(&self) -> DeclaredRef {
+        self.declared.clone()
     }
 
     fn prepares(&self) -> bool {
@@ -308,7 +308,7 @@ impl Runs for Relay {
 
     fn turn(&mut self, item: Item<'_>, turning: Turning<'_>) -> Result<(), Fault> {
         let own = match &item {
-            Item::Mail(mail) => Own::of(mail.kind(), mail.sender_seated(), self.me, self.above),
+            Item::Mail(mail) => Own::of(mail.kind(), mail.sender_seated(), self.me, &self.above),
             Item::Ended(_) | Item::Answer { .. } | Item::Unanswered { .. } => Own::Actor,
         };
         match own {
@@ -471,9 +471,9 @@ enum Own {
 
 impl Own {
     /// What mail of `kind` from `source` is to the stand-in of `me`, beneath `above`.
-    fn of(kind: KindId, source: Seated, me: Seated, above: Above) -> Self {
+    fn of(kind: KindId, source: Seated, me: Seated, above: &Above) -> Self {
         let parent = match above {
-            Above::Actor(parent, _) | Above::Elsewhere(parent) => Some(parent),
+            Above::Actor(parent, _) | Above::Elsewhere(parent) => Some(*parent),
             Above::Chassis => None,
         };
         let is_own = source == me;

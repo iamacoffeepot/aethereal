@@ -76,8 +76,8 @@ impl Table for Typed {
         true
     }
 
-    fn declared(&self, id: ActorId) -> Option<&'static Declared> {
-        self.0.iter().find(|(listed, _)| listed.id == id).map(|(_, declared)| *declared)
+    fn declared(&self, id: ActorId) -> Option<crate::DeclaredRef> {
+        self.0.iter().find(|(listed, _)| listed.id == id).map(|(_, declared)| crate::DeclaredRef::from_static(declared))
     }
 }
 
@@ -162,7 +162,7 @@ fn handed(kind: KindId, from: Seated) -> Handed {
 fn handed_to<A: Actor>(actor: A, kind: KindId, from: Seated) -> Handed {
     let sent_as = tabled::<A>().declared(from.id).map_or(SentAs::Engine, SentAs::Actor);
 
-    handed_as(actor, kind, from, sent_as)
+    handed_as(actor, kind, from, &sent_as)
 }
 
 /// Every actor here, in a table: the halls, the actor of type `A` seated where the door is, and a door beside it.
@@ -174,18 +174,18 @@ fn tabled<A: Actor>() -> Typed {
 
 /// What `actor`, seated where the door is, beneath `HALL`, did with mail of `kind` from `from`, stamped as sent by
 /// `sent_as`, with every actor here in the table.
-fn handed_as<A: Actor>(actor: A, kind: KindId, from: Seated, sent_as: SentAs) -> Handed {
+fn handed_as<A: Actor>(actor: A, kind: KindId, from: Seated, sent_as: &SentAs) -> Handed {
     let hall = Declared::of::<Hall>();
     let table = tabled::<A>();
     let mut asked = Asked::new();
     let mut actor: Box<dyn Runs> = Box::new(actor);
     let mut instances = Instances::default();
     let chain = Chain { root: MailId { sender: from.id, count: 1 }, depth: 1 };
-    let above = Above::Actor(HALL, hall);
+    let above = Above::Actor(HALL, crate::DeclaredRef::from_static(hall));
     let turning = Turning::new(
         DOOR,
         &PATH,
-        above,
+        &above,
         &table,
         &(),
         &mut asked,
@@ -348,7 +348,7 @@ impl Vault {
 
 /// The hall's type as a guest's section names it, read back by its host as a guest's: its name and state's layout, so
 /// its id, are the native hall's (ADR-0006, ADR-0015).
-fn hall_by_guest() -> &'static Declared {
+fn hall_by_guest() -> crate::DeclaredRef {
     const TYPES: &[&Declared] = &[Declared::of::<Hall>()];
     const ROOM: usize = section::room(TYPES);
     const LEN: usize = section::len::<ROOM>(TYPES);
@@ -358,7 +358,7 @@ fn hall_by_guest() -> &'static Declared {
         panic!("a section that names a native type reads back");
     };
 
-    made[0].leak()
+    made[0].to_declared()
 }
 
 #[test]
@@ -370,13 +370,16 @@ fn a_guard_of_listed_native_types_admits_only_the_programs_own_actor_of_one() {
     let unseal = KindId::of::<Unseal>();
     let forged = hall_by_guest();
     let id = KindId::of::<Hall>();
-    let outside = Box::leak(Box::new(Declared::taking_every_kind(Hall::NAME, id, StateSchema::of::<Hall>(), id)));
+    let outside =
+        crate::DeclaredRef::shared(Declared::taking_every_kind(Hall::NAME, id, StateSchema::of::<Hall>(), id));
 
-    let native = handed_as(vault(), unseal, HALL, SentAs::Actor(Declared::of::<Hall>()));
-    let unlisted = handed_as(vault(), unseal, SIBLING, SentAs::Actor(Declared::of::<Door>()));
-    let by_guest = handed_as(vault(), unseal, OTHER_HALL, SentAs::Actor(forged));
-    let by_outside = handed_as(vault(), unseal, OTHER_HALL, SentAs::Actor(outside));
-    let by_engine = handed_as(vault(), unseal, HALL, SentAs::Engine);
+    let native =
+        handed_as(vault(), unseal, HALL, &SentAs::Actor(crate::DeclaredRef::from_static(Declared::of::<Hall>())));
+    let unlisted =
+        handed_as(vault(), unseal, SIBLING, &SentAs::Actor(crate::DeclaredRef::from_static(Declared::of::<Door>())));
+    let by_guest = handed_as(vault(), unseal, OTHER_HALL, &SentAs::Actor(forged.clone()));
+    let by_outside = handed_as(vault(), unseal, OTHER_HALL, &SentAs::Actor(outside));
+    let by_engine = handed_as(vault(), unseal, HALL, &SentAs::Engine);
 
     assert!(SentAs::Actor(forged).is(id), "the guest's stamp names the hall's id");
     assert_eq!(native.lines, ["unsealed"]);
@@ -412,13 +415,16 @@ fn native_actor_admits_only_the_programs_own_actor_of_its_type() {
     // the hall's id, or the outside stamped with it; and one that admits another native type, or mail the engine sent.
     let unseal = KindId::of::<Unseal>();
     let id = KindId::of::<Hall>();
-    let outside = Box::leak(Box::new(Declared::taking_every_kind(Hall::NAME, id, StateSchema::of::<Hall>(), id)));
+    let outside =
+        crate::DeclaredRef::shared(Declared::taking_every_kind(Hall::NAME, id, StateSchema::of::<Hall>(), id));
 
-    let native = handed_as(Strongroom, unseal, HALL, SentAs::Actor(Declared::of::<Hall>()));
-    let other_type = handed_as(Strongroom, unseal, SIBLING, SentAs::Actor(Declared::of::<Door>()));
-    let by_guest = handed_as(Strongroom, unseal, OTHER_HALL, SentAs::Actor(hall_by_guest()));
-    let by_outside = handed_as(Strongroom, unseal, OTHER_HALL, SentAs::Actor(outside));
-    let by_engine = handed_as(Strongroom, unseal, HALL, SentAs::Engine);
+    let native =
+        handed_as(Strongroom, unseal, HALL, &SentAs::Actor(crate::DeclaredRef::from_static(Declared::of::<Hall>())));
+    let other_type =
+        handed_as(Strongroom, unseal, SIBLING, &SentAs::Actor(crate::DeclaredRef::from_static(Declared::of::<Door>())));
+    let by_guest = handed_as(Strongroom, unseal, OTHER_HALL, &SentAs::Actor(hall_by_guest()));
+    let by_outside = handed_as(Strongroom, unseal, OTHER_HALL, &SentAs::Actor(outside));
+    let by_engine = handed_as(Strongroom, unseal, HALL, &SentAs::Engine);
 
     assert_eq!(native.lines, ["unsealed by 1"]);
     assert!(!native.was_refused());

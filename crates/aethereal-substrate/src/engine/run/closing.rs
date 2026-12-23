@@ -38,7 +38,7 @@ impl Reading<'_> {
             tally.measure(CostKey { actor: sitting.kind, item: ItemKind::Closing }, clock, || {
                 asked.next_turn();
                 let why = why(how);
-                let (path, above, keeps) = (&sitting.path, sitting.above, keeping.keeps());
+                let (path, above, keeps) = (&sitting.path, &sitting.above, keeping.keeps());
                 // A closing turn reads the step as any turn of it does: its blobs and its time.
                 let table = self.since(&lists.fusing.stood, Sees::Step);
                 let closing = Closing::new(me, path, above, &table, asked, instances, keeps, sent, why);

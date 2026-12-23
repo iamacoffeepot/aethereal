@@ -3,8 +3,8 @@
 #[cfg(feature = "guest")]
 use crate::guest::{Calls, sent_is, sent_proves};
 use crate::{
-    Above, ActorRef, ChildOf, Children, Declared, Effect, ErasedActorRef, Listed, Listing, ProtocolRef, Proving,
-    Reliant, Seated, SentAs, Table,
+    Above, ActorRef, ChildOf, Children, Declared, DeclaredRef, Effect, ErasedActorRef, Listed, Listing, ProtocolRef,
+    Proving, Reliant, Seated, SentAs, Table,
 };
 use aethereal_data::KindId;
 use alloc::vec::Vec;
@@ -26,11 +26,11 @@ use core::cell::RefCell;
 pub struct Sender<'t> {
     source: Seated,
     /// The type the sender sent the mail as, stamped at the send.
-    sent_as: SenderType,
+    sent_as: SenderType<'t>,
     /// The receiver, and what its type declares.
     me: Seated,
-    declared: &'static Declared,
-    above: Above,
+    declared: &'t Declared,
+    above: &'t Above,
     /// The children the receiver made before this step, live or ended.
     made: &'t dyn Children,
     /// What the receiver holds of its proofs, which says whether it relies on the sender already, and the receiving
@@ -46,16 +46,19 @@ pub struct Sender<'t> {
 
 /// The type the sender of a piece of mail sent it as, as a guard reads it: stamped on the mail at the send (ADR-0058).
 #[derive(Clone, Copy)]
-pub enum SenderType {
+pub enum SenderType<'a> {
     /// As the engine stamped it.
-    Stamped(SentAs),
+    Stamped(&'a SentAs),
     /// As the host of a guest holds the stamp of the `item`th item of the batch it handed the guest's code, which the
     /// guest asks it about through `calls`: the guest holds no other actor's type (ADR-0015).
     #[cfg(feature = "guest")]
     Hosted { item: u32, calls: &'static Calls },
 }
 
-impl SenderType {
+impl<'a> SenderType<'a> {
+    /// The engine's own stamp, with no actor type.
+    pub const ENGINE: Self = Self::Stamped(&SentAs::ENGINE);
+
     /// Whether it is the actor type whose id is `actor_type`.
     #[must_use]
     pub fn is(self, actor_type: KindId) -> bool {
@@ -84,7 +87,7 @@ impl SenderType {
     /// The engine's stamp, when it is one: none for a stamp only a guest's host holds, which a guest asks it about
     /// (ADR-0015).
     #[must_use]
-    pub const fn stamped(self) -> Option<SentAs> {
+    pub const fn stamped(self) -> Option<&'a SentAs> {
         match self {
             Self::Stamped(sent_as) => Some(sent_as),
             #[cfg(feature = "guest")]
@@ -100,10 +103,10 @@ impl<'t> Sender<'t> {
     #[allow(clippy::too_many_arguments, reason = "what a sender is read with, each fixed by the receiving turn")]
     pub(crate) const fn new(
         source: Seated,
-        sent_as: SenderType,
+        sent_as: SenderType<'t>,
         me: Seated,
-        declared: &'static Declared,
-        above: Above,
+        declared: &'t Declared,
+        above: &'t Above,
         made: &'t dyn Children,
         (held, effects, table): (Reliant<'t>, &'t mut Vec<Effect>, &'t dyn Table),
     ) -> Self {
@@ -200,7 +203,7 @@ impl<'t> Sender<'t> {
     /// which holds them for it.
     #[allow(clippy::inline_always, reason = "once for every guard that proves a sender, with the kinds to fold")]
     #[inline(always)]
-    fn proves(&self, sent_as: SentAs, proving: &Proving) -> bool {
+    fn proves(&self, sent_as: &SentAs, proving: &Proving) -> bool {
         let SentAs::Actor(declared) = sent_as else {
             return false;
         };
@@ -215,7 +218,7 @@ impl<'t> Sender<'t> {
     /// As [`Self::proves`], of a guest sender that sent the mail as `declared`: kept out of line, as most senders are
     /// native. What the receiver holds, and the turn's effects, are borrowed only here.
     #[inline(never)]
-    fn proves_guest(&self, declared: &'static Declared, proving: &Proving) -> bool {
+    fn proves_guest(&self, declared: &DeclaredRef, proving: &Proving) -> bool {
         let kept = proving.kept_by(declared);
         if !kept {
             return false;
@@ -229,7 +232,7 @@ impl<'t> Sender<'t> {
         {
             let relying = proving.relying().iter().copied();
             let table = self.table;
-            held.rely((self.me, on), (proving.id(), declared), relying, (&|id| !table.held(id), effects));
+            held.rely((self.me, on), (proving.id(), declared.clone()), relying, (&|id| !table.held(id), effects));
         }
 
         true
@@ -239,7 +242,7 @@ impl<'t> Sender<'t> {
     const fn parent_seat(&self) -> Option<Seated> {
         match self.above {
             Above::Chassis => None,
-            Above::Actor(parent, _) | Above::Elsewhere(parent) => Some(parent),
+            Above::Actor(parent, _) | Above::Elsewhere(parent) => Some(*parent),
         }
     }
 }

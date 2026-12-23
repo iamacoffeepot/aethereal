@@ -180,14 +180,18 @@ impl Engine {
         let made = self.guests.made(code.id(), Declared::of::<C>()).ok_or(Refused::NotMade)?;
         let guests = Arc::clone(&self.guests);
 
-        let made =
-            self.add_root_made(&segment, Code::Blob(made), gifts, |me, path, table, asked, instances, keeping| {
-                let (above, refers, carried) = (Above::Chassis, &held, &carried);
+        let made = self.add_root_made(
+            &segment,
+            Code::Blob(made.clone()),
+            gifts,
+            |me, path, table, asked, instances, keeping| {
+                let (above, refers, carried) = (&Above::CHASSIS, &held, &carried);
                 let defers = &mut NoDefers;
                 let birth = Birth { me, path, above, table, asked, instances, refers, keeping, carried, defers };
 
-                guests.begin(code, made, &bytes, birth)
-            })?;
+                guests.begin(code, &made, &bytes, birth)
+            },
+        )?;
 
         Ok(ActorRef::found(made))
     }
@@ -282,7 +286,10 @@ impl Engine {
             }
         };
         self.take_back_lent(home, seats);
-        let made = segment.key().map_or(What::Root { from }, |key| What::RootInstanced { from, key: key.clone() });
+        let made = match segment.key() {
+            None => What::Root { from },
+            Some(key) => What::RootInstanced { from, key: key.clone() },
+        };
         buffers.effects.insert(0, Effect::new(me, made));
 
         self.table.made_root(id);

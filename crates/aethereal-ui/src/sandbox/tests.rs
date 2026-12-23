@@ -195,18 +195,22 @@ impl Guests for VersionedGuests {
         self.loaded.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
     }
 
-    fn made(&self, code: BlobId, declared: &'static Declared) -> Option<&'static BlobType> {
+    fn made(&self, code: BlobId, declared: &'static Declared) -> Option<Arc<BlobType>> {
         let links = self.links_for(code);
-        links.get(declared.name()).map(|link| &*Box::leak(Box::new(BlobType { blob: code, declared: link.declared })))
+        links.get(declared.name()).map(|link| {
+            Arc::new(BlobType { blob: code, declared: aethereal_actor::DeclaredRef::from_static(link.declared) })
+        })
     }
 
-    fn named(&self, code: BlobId, kind: &KindName) -> Option<&'static BlobType> {
+    fn named(&self, code: BlobId, kind: &KindName) -> Option<Arc<BlobType>> {
         let is_loaded = self.loaded.lock().unwrap_or_else(PoisonError::into_inner).contains_key(&code);
         if !is_loaded {
             return None;
         }
         let links = self.links_for(code);
-        links.get(kind).map(|link| &*Box::leak(Box::new(BlobType { blob: code, declared: link.declared })))
+        links.get(kind).map(|link| {
+            Arc::new(BlobType { blob: code, declared: aethereal_actor::DeclaredRef::from_static(link.declared) })
+        })
     }
 
     fn kinds(&self, code: BlobId) -> Vec<KindName> {
@@ -218,9 +222,9 @@ impl Guests for VersionedGuests {
         }
     }
 
-    fn types(&self, code: BlobId) -> Option<Arc<[&'static Declared]>> {
+    fn types(&self, code: BlobId) -> Option<Arc<[aethereal_actor::DeclaredRef]>> {
         let links = self.links_for(code);
-        let declared = links.get(&COUNTER_KIND).map(|link| link.declared)?;
+        let declared = links.get(&COUNTER_KIND).map(|link| aethereal_actor::DeclaredRef::from_static(link.declared))?;
 
         Some(Arc::from([declared]))
     }
@@ -228,7 +232,7 @@ impl Guests for VersionedGuests {
     fn begin(
         &self,
         code: &Bytes,
-        made: &'static BlobType,
+        made: &Arc<BlobType>,
         config: &[u8],
         birth: Birth<'_>,
     ) -> Result<Box<dyn Runs>, Refused> {

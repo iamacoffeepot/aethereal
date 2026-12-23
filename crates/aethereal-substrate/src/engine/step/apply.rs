@@ -324,6 +324,10 @@ impl Engine {
         self.seated[part] += 1;
         self.actors_seated += 1;
         let shard = self.blocking.shard();
+        let parent = match &above {
+            Above::Actor(parent, _) => Some(*parent),
+            Above::Chassis | Above::Elsewhere(_) => None,
+        };
         birth::sit(
             &mut self.seating[part],
             &mut self.actors[part],
@@ -331,7 +335,7 @@ impl Engine {
             (actor, keeping, waiting),
             shard,
         );
-        if let Above::Actor(parent, _) = above {
+        if let Some(parent) = parent {
             let parent_part = self.part(parent.seat);
             birth::note(&mut self.seating[parent_part], parent, me.id);
         }

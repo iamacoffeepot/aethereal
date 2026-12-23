@@ -9,10 +9,9 @@ mod state;
 #[cfg(test)]
 mod tests;
 
-use crate::{AnsweredWith, Beneath, Declared, Handler, Spawner, StateSchema, TypeSegment, Unfit};
+use crate::{AnsweredWith, Beneath, Declared, DeclaredRef, Handler, Spawner, StateSchema, TypeSegment, Unfit};
 use aethereal_data::constant::{count, put, text};
 use aethereal_data::{Budget, Keyed, KindId, KindName, Plain, SchemaNodes, Shape, from_bytes};
-use alloc::borrow::ToOwned;
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
@@ -151,10 +150,10 @@ pub const fn bytes<const N: usize, const ROOM: usize>(types: &[&Declared]) -> [u
 /// the id holds its layout (ADR-0006).
 #[must_use]
 pub fn of(declared: &Declared) -> Vec<u8> {
-    let len = declared_type(&mut [], count(&mut [], 0, 1), declared);
+    let len = declared_type_any(&mut [], count(&mut [], 0, 1), declared);
     let mut out = alloc::vec![0; len];
     let at = count(&mut out, 0, 1);
-    declared_type(&mut out, at, declared);
+    declared_type_any(&mut out, at, declared);
 
     out
 }
@@ -192,8 +191,8 @@ const fn write<const ROOM: usize>(types: &[&Declared], out: &mut [u8]) -> usize 
     at
 }
 
-/// Writes what the section says of the type `declared` at `at`, but for its state's schema, which follows it.
-const fn declared_type(out: &mut [u8], at: usize, declared: &Declared) -> usize {
+/// Writes the header fields of `declared` shared by compile-time and runtime section encoding.
+const fn declared_type_header(out: &mut [u8], at: usize, declared: &Declared) -> usize {
     let mut at = name(out, at, declared.name());
     at = id(out, at, declared.id());
     at = id(out, at, declared.config());
@@ -201,7 +200,7 @@ const fn declared_type(out: &mut [u8], at: usize, declared: &Declared) -> usize 
         Keyed::Singleton => count(out, at, 0),
         Keyed::Instanced => count(out, at, 1),
     };
-    at = match declared.spawner() {
+    match declared.spawner() {
         Spawner::Nobody => count(out, at, 0),
         Spawner::Anyone => count(out, at, 1),
         Spawner::Own => count(out, at, 2),
@@ -210,12 +209,49 @@ const fn declared_type(out: &mut [u8], at: usize, declared: &Declared) -> usize 
 
             id(out, at, type_id)
         }
-    };
-    at = depends(out, at, declared.depends());
+    }
+}
+
+/// Writes what the section says of the compile-time type `declared` at `at`, but for its state's schema, which follows it.
+const fn declared_type(out: &mut [u8], at: usize, declared: &Declared) -> usize {
+    let mut at = declared_type_header(out, at, declared);
+    at = depends(out, at, declared.built_depends());
+    at = kinds(out, at, declared.built_spawns());
+    at = handlers(out, at, declared.built_handlers());
+
+    turns(out, at, declared)
+}
+
+/// Writes what the section says of any native or runtime guest `declared` at `at`, excluding its state schema.
+fn declared_type_any(out: &mut [u8], at: usize, declared: &Declared) -> usize {
+    let mut at = declared_type_header(out, at, declared);
+    at = depends_any(out, at, declared.depends());
     at = kinds(out, at, declared.spawns());
     at = handlers(out, at, declared.handlers());
 
     turns(out, at, declared)
+}
+
+/// Writes the typed path to each type a native or guest declaration depends on, as [`Depended`] reads them.
+fn depends_any(out: &mut [u8], at: usize, depends: crate::DependsIter<'_>) -> usize {
+    let mut at = count(out, at, depends.len());
+    for last in depends {
+        at = segment(out, at, last);
+        let mut depth = 1usize;
+        let mut cur = last;
+        while let Some(above) = cur.beneath.as_segment() {
+            depth += 1;
+            cur = above;
+        }
+        at = count(out, at, depth - 1);
+        let mut below = last;
+        while let Some(above) = below.beneath.as_segment() {
+            at = segment(out, at, above);
+            below = above;
+        }
+    }
+
+    at
 }
 
 /// Writes where an actor of the type `declared` runs its turns, as [`Turns`] reads it: inside the steps, or apart from
@@ -265,7 +301,7 @@ const fn depends(out: &mut [u8], at: usize, depends: &[&TypeSegment]) -> usize {
         at = segment(out, at, last);
         at = count(out, at, depth(last) - 1);
         let mut below = last;
-        while let Beneath::Type(above) = below.beneath {
+        while let Beneath::Type(above) = &below.beneath {
             at = segment(out, at, above);
             below = above;
         }
@@ -279,7 +315,7 @@ const fn depends(out: &mut [u8], at: usize, depends: &[&TypeSegment]) -> usize {
 const fn depth(segment: &TypeSegment) -> usize {
     let mut depth = 1;
     let mut segment = segment;
-    while let Beneath::Type(above) = segment.beneath {
+    while let Beneath::Type(above) = &segment.beneath {
         depth += 1;
         segment = above;
     }
@@ -313,7 +349,7 @@ const fn answer(out: &mut [u8], at: usize, answer: AnsweredWith) -> usize {
 
 /// Writes one segment of a typed path: its type's name and kind, and whether it is keyed, as [`Segment`] reads them.
 const fn segment(out: &mut [u8], at: usize, segment: &TypeSegment) -> usize {
-    let at = name(out, at, segment.name);
+    let at = name(out, at, &segment.name);
     let at = id(out, at, segment.kind);
     let keyed = match segment.keyed {
         Keyed::Singleton => 0,
@@ -327,28 +363,28 @@ const fn handlers(out: &mut [u8], at: usize, handlers: &[Handler]) -> usize {
     let mut at = count(out, at, handlers.len());
     let mut index = 0;
     while index < handlers.len() {
-        at = match handlers[index] {
+        at = match &handlers[index] {
             Handler::Kind { kind, name: kind_name, answer: answered } => {
                 let at = count(out, at, 0);
-                let at = id(out, at, kind);
-                let at = text(out, at, kind_name);
+                let at = id(out, at, *kind);
+                let at = text(out, at, kind_name.as_str());
 
-                answer(out, at, answered)
+                answer(out, at, *answered)
             }
             Handler::Ended => count(out, at, 1),
             Handler::Others => count(out, at, 2),
             Handler::Answer { kind, name: kind_name, context } => {
                 let at = count(out, at, 3);
-                let at = id(out, at, kind);
-                let at = text(out, at, kind_name);
+                let at = id(out, at, *kind);
+                let at = text(out, at, kind_name.as_str());
 
-                id(out, at, context)
+                id(out, at, *context)
             }
             Handler::Stage { kind, name: kind_name } => {
                 let at = count(out, at, 4);
-                let at = id(out, at, kind);
+                let at = id(out, at, *kind);
 
-                text(out, at, kind_name)
+                text(out, at, kind_name.as_str())
             }
         };
         index += 1;
@@ -364,32 +400,28 @@ impl Made {
         KindId::from_description(&self.name, &self.state) == self.id
     }
 
-    /// What the type declares, as the engine reads it, kept for as long as the process runs: a host keeps it for as
-    /// long as it holds the blob that makes the type (ADR-0015).
+    /// What the type declares, as the engine reads it, owned in a reference-counted handle freed once its blob and
+    /// actors unload (ADR-0015).
     #[must_use]
-    pub fn leak(&self) -> &'static Declared {
-        let name: &'static KindName = Box::leak(Box::new(self.name.clone()));
-        let handlers = self.handlers.iter().map(|handled| match handled {
-            Handled::Kind { kind, name, answers: Answers::Nothing } => {
-                let leaked: &'static str = Box::leak(name.as_str().to_owned().into_boxed_str());
-                Handler::Kind { kind: *kind, name: leaked, answer: AnsweredWith::NOTHING }
-            }
-            Handled::Kind { kind, name, answers: Answers::Kind { id } } => {
-                let leaked: &'static str = Box::leak(name.as_str().to_owned().into_boxed_str());
-                Handler::Kind { kind: *kind, name: leaked, answer: AnsweredWith::kind(*id) }
-            }
-            Handled::Ended => Handler::Ended,
-            Handled::Others => Handler::Others,
-            Handled::Answer { kind, name, context } => {
-                let leaked: &'static str = Box::leak(name.as_str().to_owned().into_boxed_str());
-                Handler::Answer { kind: *kind, name: leaked, context: *context }
-            }
-            Handled::Stage { kind, name } => {
-                let leaked: &'static str = Box::leak(name.as_str().to_owned().into_boxed_str());
-                Handler::Stage { kind: *kind, name: leaked }
-            }
-        });
-        let handlers: &'static [Handler] = Box::leak(handlers.collect::<Box<[Handler]>>());
+    pub fn to_declared(&self) -> DeclaredRef {
+        let handlers: Box<[Handler]> = self
+            .handlers
+            .iter()
+            .map(|handled| match handled {
+                Handled::Kind { kind, name, answers: Answers::Nothing } => {
+                    Handler::Kind { kind: *kind, name: name.clone(), answer: AnsweredWith::NOTHING }
+                }
+                Handled::Kind { kind, name, answers: Answers::Kind { id } } => {
+                    Handler::Kind { kind: *kind, name: name.clone(), answer: AnsweredWith::kind(*id) }
+                }
+                Handled::Ended => Handler::Ended,
+                Handled::Others => Handler::Others,
+                Handled::Answer { kind, name, context } => {
+                    Handler::Answer { kind: *kind, name: name.clone(), context: *context }
+                }
+                Handled::Stage { kind, name } => Handler::Stage { kind: *kind, name: name.clone() },
+            })
+            .collect();
         let keyed = match self.keyed {
             Key::Singleton => Keyed::Singleton,
             Key::Instanced => Keyed::Instanced,
@@ -400,39 +432,45 @@ impl Made {
             Spawned::Own => Spawner::Own,
             Spawned::Type { id } => Spawner::Type(id),
         };
-        let depends = self.depends.iter().map(|depended| leak_path(&depended.last, &depended.above));
-        let depends: &'static [&'static TypeSegment] = Box::leak(depends.collect::<Box<[&'static TypeSegment]>>());
-        let spawns: &'static [KindId] = Box::leak(self.spawns.clone().into_boxed_slice());
-        let state = StateSchema::Read(Box::leak(Box::new(self.state.clone())));
+        let depends: Box<[TypeSegment]> =
+            self.depends.iter().map(|depended| build_path(&depended.last, &depended.above)).collect();
+        let spawns: Box<[KindId]> = self.spawns.clone().into_boxed_slice();
+        let state = StateSchema::Read(Box::new(self.state.clone()));
         let (blocking, deadline_nanos) = match self.turns {
             Turns::InSteps => (false, None),
             Turns::Apart { deadline_nanos } => (true, deadline_nanos),
         };
-        let declared =
-            Declared::new(name.clone(), self.id, state, self.config, keyed, spawner, depends, spawns, handlers)
-                .running(blocking, deadline_nanos)
-                .by_guest();
+        let declared = Declared::from_guest(
+            self.name.clone(),
+            self.id,
+            state,
+            self.config,
+            keyed,
+            spawner,
+            depends,
+            spawns,
+            handlers,
+        )
+        .running(blocking, deadline_nanos);
 
-        Box::leak(Box::new(declared))
+        DeclaredRef::shared(declared)
     }
 }
 
-/// The typed path whose last segment is `last`, with `above` from the one over it to its root, kept for as long as the
-/// process runs.
-fn leak_path(last: &Segment, above: &[Segment]) -> &'static TypeSegment {
+/// The path whose last segment is `last`, and those above it to its root are `above`, owned by its declaration.
+fn build_path(last: &Segment, above: &[Segment]) -> TypeSegment {
     let beneath =
-        above.iter().rev().fold(Beneath::Top, |beneath, segment| Beneath::Type(leak_segment(segment, beneath)));
+        above.iter().rev().fold(Beneath::Top, |beneath, above| Beneath::Owned(Box::new(build_segment(above, beneath))));
 
-    leak_segment(last, beneath)
+    build_segment(last, beneath)
 }
 
-/// The segment `segment` reads as, beneath `beneath`, kept for as long as the process runs.
-fn leak_segment(segment: &Segment, beneath: Beneath) -> &'static TypeSegment {
-    let name: &'static KindName = Box::leak(Box::new(segment.name.clone()));
+/// One segment of a typed path, standing beneath `beneath`, owned by its declaration.
+fn build_segment(segment: &Segment, beneath: Beneath) -> TypeSegment {
     let keyed = match segment.keyed {
         Key::Singleton => Keyed::Singleton,
         Key::Instanced => Keyed::Instanced,
     };
 
-    Box::leak(Box::new(TypeSegment { name, kind: segment.kind, keyed, beneath }))
+    TypeSegment { name: segment.name.clone(), kind: segment.kind, keyed, beneath }
 }

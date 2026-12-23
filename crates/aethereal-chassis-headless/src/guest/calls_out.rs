@@ -240,7 +240,7 @@ impl Checking<'_> {
         let Some(relying) = Relying::read_all(written) else {
             return Proof::Unkept;
         };
-        let kept = relying.clone().all(|relying| relying.kept_by(declared));
+        let kept = relying.clone().all(|relying| relying.kept_by(&declared));
         if !kept {
             return Proof::Unkept;
         }

@@ -12,7 +12,7 @@ use aethereal_actor::records::{
 };
 use aethereal_actor::{
     Asked, Asking, Batch, BlobId, Broke, Bytes, Cancels, Fault, Hosted, How, Item, Keeping, Loadable,
-    Memory as InstanceMemory, Peeked, Refused, Runs, SeatNumber, Seated, SenderType, SentAs, Upgrade, Why, holders,
+    Memory as InstanceMemory, Peeked, Refused, Runs, SeatNumber, Seated, SentAs, Upgrade, Why, holders,
 };
 use aethereal_data::{Budget, from_bytes, to_bytes};
 use std::collections::BTreeMap;
@@ -49,7 +49,7 @@ pub(super) struct Instance {
     /// The type the sender of each item of the batch handed in last sent it as, stamped at the send, by the item's
     /// place in the batch: kept for the call that runs the batch to answer its guest from, and its room kept for the
     /// next batch (ADR-0058).
-    pub(super) sent_as: Vec<SenderType>,
+    pub(crate) sent_as: Vec<SentAs>,
     /// Formatted Wasmtime trap detail recorded when a guest call traps so the host can log it before dropping the
     /// instance.
     pub last_trap: Option<String>,
@@ -132,7 +132,7 @@ impl Foreign {
     /// The code of the child in `seat`, when it is that child and it began.
     pub(super) fn code_in(&self, seat: SeatNumber) -> Option<aethereal_actor::Code> {
         match self {
-            Self::Began { me, from, .. } if me.seat == seat => Some(*from),
+            Self::Began { me, from, .. } if me.seat == seat => Some(from.clone()),
             _ => None,
         }
     }
@@ -586,11 +586,13 @@ impl Instance {
             items += 1;
             // The guest asks of an item's sender by the item's place in the batch, so an ending, which no actor sent as
             // mail, keeps its place as the engine's own.
-            let sender_type = match &peeked.item {
-                Item::Mail(mail) | Item::Answer { mail, .. } | Item::Unanswered { mail, .. } => mail.sender_type(),
-                Item::Ended(_) => SenderType::Stamped(SentAs::Engine),
+            let sent_as = match &peeked.item {
+                Item::Mail(mail) | Item::Answer { mail, .. } | Item::Unanswered { mail, .. } => {
+                    mail.sender_type().stamped().cloned().unwrap_or(SentAs::Engine)
+                }
+                Item::Ended(_) => SentAs::Engine,
             };
-            self.sent_as.push(sender_type);
+            self.sent_as.push(sent_as);
             let (handed, bytes) = match &peeked.item {
                 Item::Mail(mail) => (handed_mail(mail.kind(), peeked.tie, peeked.due), mail.bytes()),
                 Item::Ended(ended) => match ended.how() {
