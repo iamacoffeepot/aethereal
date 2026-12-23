@@ -351,6 +351,22 @@ pub(super) fn tabbable(flat: &[Flat<'_>], surfaces: &[Surface], table: &Table) -
         .collect()
 }
 
+/// Which of `flat` are focusable items inside the topmost open popup's content (`None` when no popup is open).
+pub fn topmost_items(flat: &[Flat<'_>], surfaces: &[Surface], table: &Table) -> Option<Vec<bool>> {
+    let popup = topmost(flat, surfaces, table, |_| true).map(|(at, _)| &flat[at].path)?;
+    Some(
+        flat.iter()
+            .zip(surfaces)
+            .map(|(node, surface)| {
+                let tabbable = node.node.widget().tabbable();
+                let within = contains(popup, node.path);
+
+                tabbable && surface.reaches() && within
+            })
+            .collect(),
+    )
+}
+
 /// The path of the popup among `flat` whose content `path` stands in, the innermost, if it stands in one: what the
 /// widgets around it that hear keys end at, as a popup's content is a surface of its own.
 pub(super) fn boundary<'tree>(flat: &[Flat<'tree>], path: &KeyPath) -> Option<&'tree KeyPath> {

@@ -516,3 +516,99 @@ fn parse_key_path(formatted: &str) -> KeyPath {
         .collect();
     KeyPath::of(&segments)
 }
+
+#[test]
+fn lattice_menus_and_dropdown_support_arrow_home_end_and_enter_keyboard_selection() -> Result<(), Unheard> {
+    let (mut harness, actor, window) = boot_contract()?;
+
+    // 1. Dropdown ("Alpha", "Beta", "Gamma"): open -> ArrowDown x3 -> Enter selects "Gamma" (index 2) and closes.
+    let base = inspect(&mut harness, actor)?;
+    let trigger = find_path_by_text(&base, "Alpha ↓");
+    send_action(&mut harness, actor, SandboxAction::ClickPath { path: trigger })?;
+    assert!(inspect(&mut harness, actor)?.nodes.iter().any(|n| n.text.as_str() == "Gamma"));
+
+    for key in ["ArrowDown", "ArrowDown", "ArrowDown", "Enter"] {
+        send_action(
+            &mut harness,
+            actor,
+            SandboxAction::Key { code: Str::from_static(key), key: Str::from_static(key) },
+        )?;
+    }
+    assert_eq!(harness.state(actor)?.chosen_dropdown, 2, "ArrowDown x3 + Enter selects index 2 (Gamma)");
+    assert!(
+        !inspect(&mut harness, actor)?.nodes.iter().any(|n| n.text.as_str() == "Beta"),
+        "Enter closes Dropdown menu after selection"
+    );
+
+    // 2. ActionMenu: disabled item ("Unavailable", id=11) is skipped by ArrowDown -> lands on "Delete" (id=12).
+    let actions_trigger = find_path_by_text(&inspect(&mut harness, actor)?, "Actions");
+    send_action(&mut harness, actor, SandboxAction::ClickPath { path: actions_trigger })?;
+    assert!(inspect(&mut harness, actor)?.nodes.iter().any(|n| n.text.as_str() == "Delete"));
+
+    for key in ["ArrowDown", "ArrowDown", "Enter"] {
+        send_action(
+            &mut harness,
+            actor,
+            SandboxAction::Key { code: Str::from_static(key), key: Str::from_static(key) },
+        )?;
+    }
+    assert_eq!(
+        harness.state(actor)?.chosen_action,
+        12,
+        "ArrowDown skips disabled middle item and selects Delete (id=12)"
+    );
+    assert!(
+        !inspect(&mut harness, actor)?.nodes.iter().any(|n| n.text.as_str() == "Rename"),
+        "Enter closes ActionMenu after selection"
+    );
+
+    // 3. ContextMenu: right-click -> Home -> Enter selects first enabled item ("Rename", id=10) and closes.
+    let current = inspect(&mut harness, actor)?;
+    let ctx_path = current
+        .nodes
+        .iter()
+        .find(|n| n.text.as_str().contains("Right Click Target"))
+        .expect("context menu target")
+        .path
+        .clone();
+    let ctx_pt = find_node_center(&current, "Right Click Target");
+    let parsed_path = parse_key_path(&ctx_path);
+    let entry = harness.state(actor)?.ui.hit_entry(&parsed_path).expect("context menu hit entry");
+    harness.tell(
+        actor,
+        &Pointed {
+            window,
+            entry,
+            event: PointerEvent::PointerDown { x: ctx_pt.x, y: ctx_pt.y, button: MouseButton::Secondary },
+        },
+    )?;
+    harness.tell(
+        actor,
+        &Pointed {
+            window,
+            entry,
+            event: PointerEvent::PointerUp {
+                x: ctx_pt.x,
+                y: ctx_pt.y,
+                button: MouseButton::Secondary,
+                over: Over::Nothing,
+            },
+        },
+    )?;
+    run_frames(&mut harness, 3);
+    assert!(inspect(&mut harness, actor)?.nodes.iter().any(|n| n.text.as_str() == "Delete"));
+
+    for key in ["Home", "Enter"] {
+        send_action(
+            &mut harness,
+            actor,
+            SandboxAction::Key { code: Str::from_static(key), key: Str::from_static(key) },
+        )?;
+    }
+    assert_eq!(harness.state(actor)?.chosen_context, 10, "Home + Enter selects Rename (id=10)");
+    assert!(
+        !inspect(&mut harness, actor)?.nodes.iter().any(|n| n.text.as_str() == "Delete"),
+        "Enter closes ContextMenu after selection"
+    );
+    Ok(())
+}
