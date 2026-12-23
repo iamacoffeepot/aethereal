@@ -107,8 +107,10 @@ fn an_erased_state_has_the_kind_of_the_state_as_written() {
 fn an_erased_state_is_read_by_the_schema_of_the_state_as_written() {
     // Catches an erased state whose field names or shapes differ from the written one's: a state taken out of the
     // host's actor is read field by field by its schema (ADR-0054).
-    let written = StateSchema::of::<written::State>().nodes();
+    let written_schema = StateSchema::of::<written::State>();
+    let stand_in_schema = StateSchema::of::<stand_in::State>();
+    let erased_schema = StateSchema::of::<erased::State>();
 
-    assert_eq!(written, StateSchema::of::<stand_in::State>().nodes());
-    assert_eq!(written, StateSchema::of::<erased::State>().nodes());
+    assert_eq!(written_schema.nodes(), stand_in_schema.nodes());
+    assert_eq!(written_schema.nodes(), erased_schema.nodes());
 }

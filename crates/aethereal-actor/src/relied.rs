@@ -15,7 +15,7 @@
 //! so the table's copy drops them too.
 
 use crate::effect::{Effect, What};
-use crate::{BlobId, Declared, SeatNumber, Seated};
+use crate::{BlobId, Declared, DeclaredRef, SeatNumber, Seated};
 use aethereal_data::{ActorId, ActorPath, Budget, Fnv, KindId, Plain, from_bytes};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -146,7 +146,7 @@ pub struct LiveGuest<'t> {
     /// The seat it sits in.
     pub seat: SeatNumber,
     /// What the type of the code it runs declares: the type the group replaces.
-    pub declared: &'static Declared,
+    pub declared: &'t DeclaredRef,
     /// The blob of the code it runs: it is behind its kind's head when that is another blob.
     pub blob: BlobId,
     /// What it is relied on for, each reliance with how many live holders hold it.
@@ -189,11 +189,11 @@ pub struct HolderSet {
 }
 
 /// A protocol proven of a guest, and the type of the guest's the proof read.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Proven {
     on: u64,
     protocol: ProtocolId,
-    read: &'static Declared,
+    read: DeclaredRef,
 }
 
 /// What a turn reaches of what its actor holds of its proofs: the set the engine keeps for it, or, in a guest's code,
@@ -545,7 +545,7 @@ impl HolderSet {
     /// guest keeps, as a guest moves only onto code that keeps what it is relied on for (ADR-0054).
     #[inline]
     #[must_use]
-    pub fn proven(&self, on: ActorId, proving: &Proving, declared: &'static Declared) -> bool {
+    pub fn proven(&self, on: ActorId, proving: &Proving, declared: &Declared) -> bool {
         self.holds_proof(on, proving.id, declared)
     }
 
@@ -553,13 +553,13 @@ impl HolderSet {
     /// `declared` declares, as [`Self::proven`] says.
     #[inline]
     #[must_use]
-    pub fn holds_proof(&self, on: ActorId, protocol: ProtocolId, declared: &'static Declared) -> bool {
+    pub fn holds_proof(&self, on: ActorId, protocol: ProtocolId, declared: &Declared) -> bool {
         let found = self.proven.binary_search_by_key(&(on.bits(), protocol), Proven::key);
         let Ok(at) = found else {
             return false;
         };
 
-        self.proven.get(at).is_some_and(|proven| ptr::eq(proven.read, declared))
+        self.proven.get(at).is_some_and(|proven| ptr::eq(proven.read.as_declared(), declared))
     }
 
     /// Relies, as the actor `by`, on the guest `on` stands for for each of `relying`, the kinds and answers of the
@@ -576,7 +576,7 @@ impl HolderSet {
     pub fn rely(
         &mut self,
         (by, on): (Seated, ActorId),
-        (protocol, read): (ProtocolId, &'static Declared),
+        (protocol, read): (ProtocolId, DeclaredRef),
         relying: impl IntoIterator<Item = Relying>,
         (has_ended, effects): (&dyn Fn(ActorId) -> bool, &mut Vec<Effect>),
     ) {
@@ -601,7 +601,7 @@ impl HolderSet {
     pub fn hold(
         &mut self,
         on: ActorId,
-        (protocol, read): (ProtocolId, &'static Declared),
+        (protocol, read): (ProtocolId, DeclaredRef),
         relying: impl IntoIterator<Item = Relying>,
     ) {
         if !read.moves() {
@@ -660,7 +660,7 @@ impl HolderSet {
     }
 
     /// Notes the protocol of the id `protocol` proven of the guest `on` stands for, of the type `read` declares.
-    fn note_proven(&mut self, on: ActorId, protocol: ProtocolId, read: &'static Declared) {
+    fn note_proven(&mut self, on: ActorId, protocol: ProtocolId, read: DeclaredRef) {
         let proven = Proven { on: on.bits(), protocol, read };
         match self.proven.binary_search_by_key(&proven.key(), Proven::key) {
             Ok(at) => self.proven[at] = proven,
@@ -717,7 +717,7 @@ mod tests {
 
     /// A declaration of a guest's type that handles nothing, its own: one of the types of one kind a guest moves
     /// between.
-    fn declared() -> &'static Declared {
+    fn declared() -> DeclaredRef {
         let id = KindId::of::<Tick>();
         let declared = Declared::new(
             Tick::NAME,
@@ -731,7 +731,7 @@ mod tests {
             &[],
         );
 
-        Box::leak(Box::new(declared.by_guest()))
+        DeclaredRef::shared(declared.by_guest())
     }
 
     /// Two kinds of a protocol, one told and one answered, as a named protocol's `Carries` lists them.
@@ -767,15 +767,15 @@ mod tests {
 
         let none_ended = |_: ActorId| false;
 
-        held.rely((by, on), (protocol, first), relying(), (&none_ended, &mut effects));
+        held.rely((by, on), (protocol, first.clone()), relying(), (&none_ended, &mut effects));
         let asked_first = relied(&effects);
-        let found_on_second = held.holds_proof(on, protocol, second);
-        held.rely((by, on), (protocol, second), relying(), (&none_ended, &mut effects));
+        let found_on_second = held.holds_proof(on, protocol, &second);
+        held.rely((by, on), (protocol, second.clone()), relying(), (&none_ended, &mut effects));
 
         assert_eq!(asked_first, 2);
-        assert!(held.holds_proof(on, protocol, second));
+        assert!(held.holds_proof(on, protocol, &second));
         assert!(!found_on_second, "a proof of the code the guest left is not found of the code it runs");
-        assert!(!held.holds_proof(on, protocol, first));
+        assert!(!held.holds_proof(on, protocol, &first));
         assert_eq!(relied(&effects), 2, "a proof made again asks for no kind it holds already");
     }
 }

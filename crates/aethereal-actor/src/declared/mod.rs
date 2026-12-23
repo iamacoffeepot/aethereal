@@ -30,8 +30,211 @@ pub use state::StateSchema;
 use crate::{Actor, TurnMode};
 use crate::{AnsweredWith, Placement, Proving, Relying, Spawner, TypeSegment};
 use aethereal_data::{ActorKey, ActorPath, Keyed, KindId, KindName};
+use alloc::boxed::Box;
+use alloc::sync::{Arc, Weak};
 use core::hint;
 use core::marker::PhantomData;
+use core::ops::Deref;
+use core::slice;
+
+/// A reference to an actor type's declaration: borrowed for the program's life for a native type, or reference-counted
+/// for a guest type so its metadata is freed once its blob and actors unload (ADR-0013, ADR-0015).
+#[derive(Debug)]
+pub struct DeclaredRef(DeclaredRepr);
+
+/// Backing representation of [`DeclaredRef`].
+#[derive(Debug)]
+enum DeclaredRepr {
+    /// A native actor type compiled into the program: zero allocation and zero atomic operations on clone.
+    Static(&'static Declared),
+    /// A guest actor type parsed from a blob's section: freed when the last holder drops it.
+    Shared(SharedDeclared),
+}
+
+/// Wrapper keeping [`Arc<Declared>`] drop glue out of line so monomorphized callers never inline `Declared` teardown.
+#[derive(Debug)]
+struct SharedDeclared(Arc<Declared>);
+
+impl Drop for SharedDeclared {
+    #[inline(never)]
+    fn drop(&mut self) {}
+}
+
+#[cold]
+#[inline(never)]
+fn clone_shared(shared: &SharedDeclared) -> DeclaredRef {
+    DeclaredRef(DeclaredRepr::Shared(SharedDeclared(Arc::clone(&shared.0))))
+}
+
+impl Clone for DeclaredRef {
+    #[inline]
+    fn clone(&self) -> Self {
+        match &self.0 {
+            DeclaredRepr::Static(declared) => Self(DeclaredRepr::Static(declared)),
+            DeclaredRepr::Shared(shared) => clone_shared(shared),
+        }
+    }
+}
+
+impl DeclaredRef {
+    /// Wraps a compile-time static declaration without allocating.
+    #[must_use]
+    pub const fn from_static(declared: &'static Declared) -> Self {
+        Self(DeclaredRepr::Static(declared))
+    }
+
+    /// Wraps a runtime declaration in a reference-counted handle.
+    #[must_use]
+    pub fn shared(declared: Declared) -> Self {
+        Self(DeclaredRepr::Shared(SharedDeclared(Arc::new(declared))))
+    }
+
+    /// Borrows the underlying declaration.
+    #[must_use]
+    pub fn as_declared(&self) -> &Declared {
+        match &self.0 {
+            DeclaredRepr::Static(declared) => declared,
+            DeclaredRepr::Shared(shared) => &shared.0,
+        }
+    }
+
+    /// Returns a weak handle when this declaration is reference-counted (a guest type), or `None` when static.
+    #[must_use]
+    pub fn downgrade(&self) -> Option<Weak<Declared>> {
+        match &self.0 {
+            DeclaredRepr::Static(_) => None,
+            DeclaredRepr::Shared(shared) => Some(Arc::downgrade(&shared.0)),
+        }
+    }
+}
+
+impl Deref for DeclaredRef {
+    type Target = Declared;
+
+    fn deref(&self) -> &Self::Target {
+        self.as_declared()
+    }
+}
+
+impl AsRef<Declared> for DeclaredRef {
+    fn as_ref(&self) -> &Declared {
+        self.as_declared()
+    }
+}
+
+impl From<&'static Declared> for DeclaredRef {
+    fn from(declared: &'static Declared) -> Self {
+        Self::from_static(declared)
+    }
+}
+
+impl From<Arc<Declared>> for DeclaredRef {
+    fn from(declared: Arc<Declared>) -> Self {
+        Self(DeclaredRepr::Shared(SharedDeclared(declared)))
+    }
+}
+
+impl PartialEq for DeclaredRef {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_declared() == other.as_declared()
+    }
+}
+
+impl Eq for DeclaredRef {}
+
+/// Slice storage backing a declaration field: static for native actors, owned boxed slice for guest sections.
+#[derive(Debug)]
+enum Slice<T: 'static> {
+    Static(&'static [T]),
+    Owned(Box<[T]>),
+}
+
+impl<T: 'static> Slice<T> {
+    fn as_slice(&self) -> &[T] {
+        match self {
+            Self::Static(slice) => slice,
+            Self::Owned(slice) => slice,
+        }
+    }
+}
+
+impl<T: PartialEq + 'static> PartialEq for Slice<T> {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl<T: Eq + 'static> Eq for Slice<T> {}
+
+/// Typed-path dependency storage: static references for native actors, owned segments for guest sections.
+#[derive(Debug)]
+enum DependsStorage {
+    Static(&'static [&'static TypeSegment]),
+    Owned(Box<[TypeSegment]>),
+}
+
+impl DependsStorage {
+    fn iter(&self) -> DependsIter<'_> {
+        match self {
+            Self::Static(segments) => DependsIter(DependsIterInner::Static(segments.iter())),
+            Self::Owned(segments) => DependsIter(DependsIterInner::Owned(segments.iter())),
+        }
+    }
+}
+
+impl PartialEq for DependsStorage {
+    fn eq(&self, other: &Self) -> bool {
+        self.iter().eq(other.iter())
+    }
+}
+
+impl Eq for DependsStorage {}
+
+/// Iterator over the last [`TypeSegment`] of each typed path a [`Declared`] type depends on.
+#[derive(Debug, Clone)]
+pub struct DependsIter<'a>(DependsIterInner<'a>);
+
+#[derive(Debug, Clone)]
+enum DependsIterInner<'a> {
+    Static(slice::Iter<'a, &'static TypeSegment>),
+    Owned(slice::Iter<'a, TypeSegment>),
+}
+
+impl<'a> Iterator for DependsIter<'a> {
+    type Item = &'a TypeSegment;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match &mut self.0 {
+            DependsIterInner::Static(iter) => iter.next().copied(),
+            DependsIterInner::Owned(iter) => iter.next(),
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        match &self.0 {
+            DependsIterInner::Static(iter) => iter.size_hint(),
+            DependsIterInner::Owned(iter) => iter.size_hint(),
+        }
+    }
+}
+
+impl DoubleEndedIterator for DependsIter<'_> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        match &mut self.0 {
+            DependsIterInner::Static(iter) => iter.next_back().copied(),
+            DependsIterInner::Owned(iter) => iter.next_back(),
+        }
+    }
+}
+
+impl ExactSizeIterator for DependsIter<'_> {
+    fn len(&self) -> usize {
+        match &self.0 {
+            DependsIterInner::Static(iter) => iter.len(),
+            DependsIterInner::Owned(iter) => iter.len(),
+        }
+    }
+}
 
 /// What an actor type declares, as the engine reads it: its name, its state's schema, the kind it is configured by,
 /// what it reaches by typed path, what it spawns, and what it handles and answers (ADR-0013, ADR-0054, ADR-0059).
@@ -51,11 +254,11 @@ pub struct Declared {
     /// Who may spawn an actor of it, as its parent says (ADR-0022).
     spawner: Spawner,
     /// The last segment of the typed path to each type it depends on: what it reaches by typed path (ADR-0059).
-    depends: &'static [&'static TypeSegment],
+    depends: DependsStorage,
     /// The kind of each type it spawns: what a guest's host checks each spawn its turn makes against (ADR-0059).
-    spawns: &'static [KindId],
+    spawns: Slice<KindId>,
     /// Each thing it handles.
-    handlers: &'static [Handler],
+    handlers: Slice<Handler>,
     /// Which kinds a reference to it may be cast to, and whether an actor of it runs code that may move.
     takes: Casts,
     /// Where an actor of it runs its turns: inside the steps, or apart from them, with the most each may take
@@ -116,7 +319,48 @@ impl Declared {
     ) -> Self {
         let (takes, running) = (Casts::Listed, Running::InSteps);
 
-        Self { name, id, state, config, keyed, spawner, depends, spawns, handlers, takes, running }
+        Self {
+            name,
+            id,
+            state,
+            config,
+            keyed,
+            spawner,
+            depends: DependsStorage::Static(depends),
+            spawns: Slice::Static(spawns),
+            handlers: Slice::Static(handlers),
+            takes,
+            running,
+        }
+    }
+
+    /// Builds a guest type's declaration from owned section data so it can be freed when its blob unloads (ADR-0015).
+    #[must_use]
+    #[allow(clippy::too_many_arguments, reason = "each is one part of what a type declares, as the engine reads it")]
+    pub fn from_guest(
+        name: KindName,
+        id: KindId,
+        state: StateSchema,
+        config: KindId,
+        keyed: Keyed,
+        spawner: Spawner,
+        depends: Box<[TypeSegment]>,
+        spawns: Box<[KindId]>,
+        handlers: Box<[Handler]>,
+    ) -> Self {
+        Self {
+            name,
+            id,
+            state,
+            config,
+            keyed,
+            spawner,
+            depends: DependsStorage::Owned(depends),
+            spawns: Slice::Owned(spawns),
+            handlers: Slice::Owned(handlers),
+            takes: Casts::ListedByGuest,
+            running: Running::InSteps,
+        }
     }
 
     /// The same declaration, run as `blocking` says: apart from the steps, each turn ended past `deadline_nanos` when
@@ -151,6 +395,7 @@ impl Declared {
 
     /// The same declaration, as a guest's section declares it: an actor of it runs code that may move (ADR-0015,
     /// ADR-0054).
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn by_guest(self) -> Self {
         Self { takes: Casts::ListedByGuest, ..self }
@@ -163,13 +408,31 @@ impl Declared {
     pub const fn taking_every_kind(name: KindName, id: KindId, state: StateSchema, config: KindId) -> Self {
         let (keyed, spawner, takes, running) = (Keyed::Singleton, Spawner::Nobody, Casts::Every, Running::InSteps);
 
-        Self { name, id, state, config, keyed, spawner, depends: &[], spawns: &[], handlers: &[], takes, running }
+        Self {
+            name,
+            id,
+            state,
+            config,
+            keyed,
+            spawner,
+            depends: DependsStorage::Static(&[]),
+            spawns: Slice::Static(&[]),
+            handlers: Slice::Static(&[]),
+            takes,
+            running,
+        }
     }
 
     /// The declaration of the actor type `A`, made when the program is built.
     #[must_use]
     pub const fn of<A: Actor>() -> &'static Self {
         Of::<A>::DECLARED
+    }
+
+    /// A static [`DeclaredRef`] to the declaration of the actor type `A`, made when the program is built.
+    #[must_use]
+    pub const fn of_ref<A: Actor>() -> &'static DeclaredRef {
+        Of::<A>::REF
     }
 
     /// The type's name: the kind of every actor of it, in its path.
@@ -187,8 +450,8 @@ impl Declared {
     /// The schema of an actor's state, its names included: what its state is read by when it moves onto new code
     /// (ADR-0054).
     #[must_use]
-    pub const fn state(&self) -> StateSchema {
-        self.state
+    pub const fn state(&self) -> &StateSchema {
+        &self.state
     }
 
     /// The kind an actor of it is configured by: what a spawn by name checks the config it is handed against
@@ -223,21 +486,47 @@ impl Declared {
 
     /// The last segment of the typed path to each type it depends on: what it reaches by typed path (ADR-0059).
     #[must_use]
-    pub const fn depends(&self) -> &'static [&'static TypeSegment] {
-        self.depends
+    pub fn depends(&self) -> DependsIter<'_> {
+        self.depends.iter()
+    }
+
+    /// The static dependency segments of a compile-time declaration: for section serialization in `const`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if called on a runtime guest declaration rather than a compile-time static declaration.
+    #[must_use]
+    pub const fn built_depends(&self) -> &'static [&'static TypeSegment] {
+        match &self.depends {
+            DependsStorage::Static(depends) => depends,
+            DependsStorage::Owned(_) => panic!("a section is written from compile-time static declarations"),
+        }
     }
 
     /// The kind of each type it spawns (ADR-0059).
     #[must_use]
-    pub const fn spawns(&self) -> &'static [KindId] {
-        self.spawns
+    pub fn spawns(&self) -> &[KindId] {
+        self.spawns.as_slice()
+    }
+
+    /// The static spawns list of a compile-time declaration: for section serialization in `const`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if called on a runtime guest declaration rather than a compile-time static declaration.
+    #[must_use]
+    pub const fn built_spawns(&self) -> &'static [KindId] {
+        match &self.spawns {
+            Slice::Static(spawns) => spawns,
+            Slice::Owned(_) => panic!("a section is written from compile-time static declarations"),
+        }
     }
 
     /// Whether it lists the type of kind `kind` among what it spawns: what a guest's host checks a spawn its turn
     /// makes by, as a native spawn is checked where it is built (ADR-0059).
     #[must_use]
     pub fn spawns_kind(&self, kind: KindId) -> bool {
-        self.spawns.contains(&kind)
+        self.spawns().contains(&kind)
     }
 
     /// Whether the actor at `path`, whose root is the first of its segments, stands beneath a root of a type it
@@ -246,13 +535,26 @@ impl Declared {
     pub fn depends_beneath(&self, path: &ActorPath) -> bool {
         let root = path.root();
 
-        self.depends.iter().any(|segment| segment.root().name == root.kind())
+        self.depends.iter().any(|segment| &segment.root().name == root.kind())
     }
 
     /// Each thing it handles.
     #[must_use]
-    pub const fn handlers(&self) -> &'static [Handler] {
-        self.handlers
+    pub fn handlers(&self) -> &[Handler] {
+        self.handlers.as_slice()
+    }
+
+    /// The static handlers list of a compile-time declaration: for section serialization in `const`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if called on a runtime guest declaration rather than a compile-time static declaration.
+    #[must_use]
+    pub const fn built_handlers(&self) -> &'static [Handler] {
+        match &self.handlers {
+            Slice::Static(handlers) => handlers,
+            Slice::Owned(_) => panic!("a section is written from compile-time static declarations"),
+        }
     }
 
     /// Whether the type lists `kind` among the kinds it handles, or takes every kind. A fallback does not count.
@@ -315,22 +617,22 @@ impl Declared {
     #[inline(always)]
     #[must_use]
     pub fn answers_with(&self, kind: KindId) -> Option<AnsweredWith> {
-        self.handlers.iter().find_map(|handler| match *handler {
-            Handler::Kind { kind: listed, answer, .. } if listed == kind => Some(answer),
+        self.handlers().iter().find_map(|handler| match handler {
+            Handler::Kind { kind: listed, answer, .. } if *listed == kind => Some(*answer),
             _ => None,
         })
     }
 
     /// The kind name of `kind` when this type lists a mail, answer, or stage handler for it.
     #[must_use]
-    pub fn kind_name(&self, kind: KindId) -> Option<&'static str> {
-        self.handlers.iter().find_map(|handler| match *handler {
+    pub fn kind_name(&self, kind: KindId) -> Option<&str> {
+        self.handlers().iter().find_map(|handler| match handler {
             Handler::Kind { kind: listed, name, .. }
             | Handler::Answer { kind: listed, name, .. }
             | Handler::Stage { kind: listed, name }
-                if listed == kind =>
+                if *listed == kind =>
             {
-                Some(name)
+                Some(name.as_str())
             }
             _ => None,
         })
@@ -380,8 +682,8 @@ impl Declared {
     /// has no such handler (ADR-0017, ADR-0054). A type handles each kind of answer with one kind of context.
     #[must_use]
     pub fn context_of(&self, answer: KindId) -> Option<KindId> {
-        self.handlers.iter().find_map(|handler| match *handler {
-            Handler::Answer { kind, context, .. } if kind == answer => Some(context),
+        self.handlers().iter().find_map(|handler| match handler {
+            Handler::Answer { kind, context, .. } if *kind == answer => Some(*context),
             _ => None,
         })
     }
@@ -395,8 +697,8 @@ impl Declared {
     /// The first stage of the program's lifecycle that the type handles, and so may subscribe to, that `runs` does
     /// not hold, when there is one: what an actor of it is refused for where it is made (ADR-0020).
     pub fn unstaged(&self, runs: impl Fn(KindId) -> bool) -> Option<KindId> {
-        self.handlers.iter().find_map(|handler| match *handler {
-            Handler::Stage { kind: stage, .. } if !runs(stage) => Some(stage),
+        self.handlers().iter().find_map(|handler| match handler {
+            Handler::Stage { kind: stage, .. } if !runs(*stage) => Some(*stage),
             _ => None,
         })
     }
@@ -404,8 +706,8 @@ impl Declared {
     /// The first typed path of singletons the type depends on whose place `live` does not hold, handed its path and
     /// the kind the actor there must be, when there is one: what an actor of it is refused for where it is made
     /// (ADR-0022, ADR-0059). A path with a key is a place actors fill and empty as the program runs, and is not checked.
-    pub fn missing(&self, live: impl Fn(&ActorPath, KindId) -> bool) -> Option<&'static TypeSegment> {
-        self.depends.iter().copied().find(|segment| {
+    pub fn missing(&self, live: impl Fn(&ActorPath, KindId) -> bool) -> Option<&TypeSegment> {
+        self.depends.iter().find(|segment| {
             let Some(path) = segment.singletons() else {
                 return false;
             };
@@ -416,7 +718,7 @@ impl Declared {
 
     /// Whether one of the type's handlers is for `role`.
     fn handles(&self, role: Role) -> bool {
-        self.handlers.iter().any(|handler| handler.role() == role)
+        self.handlers().iter().any(|handler| handler.role() == role)
     }
 }
 
@@ -461,6 +763,8 @@ impl<A: Actor> Of<A> {
     )
     .running(<A::Mode as TurnMode>::BLOCKING, A::DEADLINE_NANOS)
     .checked();
+
+    const REF: &'static DeclaredRef = &DeclaredRef::from_static(Self::DECLARED);
 }
 
 impl Declared {
@@ -473,18 +777,20 @@ impl Declared {
     ///
     /// Panics, as the type's declaration is made when the program is built, stopping the build, when it does not.
     const fn checked(self) -> Self {
+        let handlers = self.built_handlers();
+        let depends = self.built_depends();
         let mut answers_once = true;
         let mut handles_once = true;
         let mut index = 0;
-        while index < self.handlers.len() {
-            answers_once = answers_once && !answered_after(self.handlers, index);
-            handles_once = handles_once && !handled_after(self.handlers, index);
+        while index < handlers.len() {
+            answers_once = answers_once && !answered_after(handlers, index);
+            handles_once = handles_once && !handled_after(handlers, index);
             index += 1;
         }
         let mut roots_once = true;
         let mut index = 0;
-        while index < self.depends.len() {
-            roots_once = roots_once && !rooted_after(self.depends, index);
+        while index < depends.len() {
+            roots_once = roots_once && !rooted_after(depends, index);
             index += 1;
         }
         assert!(handles_once, "false declaration: a type handles one kind with two handlers");
@@ -498,10 +804,10 @@ impl Declared {
 /// Whether the type whose path ends in the segment at `index` of `depends` is of the root of a later one's: two
 /// entries a typed path beneath that root could be found at.
 const fn rooted_after(depends: &[&TypeSegment], index: usize) -> bool {
-    let root = depends[index].root().kind;
+    let root = depends[index].const_root().kind;
     let mut later = index + 1;
     while later < depends.len() {
-        if depends[later].root().kind.same(root) {
+        if depends[later].const_root().kind.same(root) {
             return true;
         }
         later += 1;
@@ -513,12 +819,13 @@ const fn rooted_after(depends: &[&TypeSegment], index: usize) -> bool {
 /// Whether the handler at `index` of `handlers` is of an answer a later one handles too: the same answer with two
 /// kinds of context, which an actor may not handle (ADR-0017).
 const fn answered_after(handlers: &[Handler], index: usize) -> bool {
-    let Handler::Answer { kind, .. } = handlers[index] else {
+    let Handler::Answer { kind, .. } = &handlers[index] else {
         return false;
     };
+    let kind = *kind;
     let mut later = index + 1;
     while later < handlers.len() {
-        if let Handler::Answer { kind: other, .. } = handlers[later]
+        if let Handler::Answer { kind: other, .. } = &handlers[later]
             && other.same(kind)
         {
             return true;
@@ -532,12 +839,13 @@ const fn answered_after(handlers: &[Handler], index: usize) -> bool {
 /// Whether the handler at `index` of `handlers` is of a kind a later one handles too: two types of one name and layout,
 /// whose mail the engine could hand to only one of them.
 const fn handled_after(handlers: &[Handler], index: usize) -> bool {
-    let Handler::Kind { kind, .. } = handlers[index] else {
+    let Handler::Kind { kind, .. } = &handlers[index] else {
         return false;
     };
+    let kind = *kind;
     let mut later = index + 1;
     while later < handlers.len() {
-        if let Handler::Kind { kind: other, .. } = handlers[later]
+        if let Handler::Kind { kind: other, .. } = &handlers[later]
             && other.same(kind)
         {
             return true;
@@ -550,12 +858,12 @@ const fn handled_after(handlers: &[Handler], index: usize) -> bool {
 
 /// A handler an actor type has: what it handles, with what the engine reads of it beside that (ADR-0013, ADR-0054,
 /// ADR-0059).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Handler {
     /// Mail of `kind`, which it answers with `answer`, one kind or nothing, as its handler returns it: what a cast to a
     /// named protocol reads, as the actor's answer to the kind (ADR-0016, ADR-0059). Held beside the kind, so a cast
     /// that finds the handler reads its answer with no load of its own.
-    Kind { kind: KindId, name: &'static str, answer: AnsweredWith },
+    Kind { kind: KindId, name: KindName, answer: AnsweredWith },
     /// The ending of an actor it watches.
     Ended,
     /// Mail of any kind it does not list: its fallback.
@@ -563,21 +871,21 @@ pub enum Handler {
     /// What became of a request it asked whose answer is of `kind`, handed with the context of the kind `context`
     /// that the request kept: what a move compares between the old and the new code of a guest that still waits on
     /// such a request (ADR-0017, ADR-0054).
-    Answer { kind: KindId, name: &'static str, context: KindId },
+    Answer { kind: KindId, name: KindName, context: KindId },
     /// The stage of the program's lifecycle of this kind, which it may subscribe to (ADR-0020).
-    Stage { kind: KindId, name: &'static str },
+    Stage { kind: KindId, name: KindName },
 }
 
 impl Handler {
     /// What it handles.
     #[must_use]
     pub const fn role(&self) -> Role {
-        match *self {
-            Self::Kind { kind, .. } => Role::Kind(kind),
+        match self {
+            Self::Kind { kind, .. } => Role::Kind(*kind),
             Self::Ended => Role::Ended,
             Self::Others => Role::Others,
-            Self::Answer { kind, .. } => Role::Answer(kind),
-            Self::Stage { kind: stage, .. } => Role::Stage(stage),
+            Self::Answer { kind, .. } => Role::Answer(*kind),
+            Self::Stage { kind: stage, .. } => Role::Stage(*stage),
         }
     }
 }

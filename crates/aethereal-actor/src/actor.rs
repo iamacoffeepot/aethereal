@@ -1,8 +1,8 @@
 //! An actor: the calls the engine makes of it (ADR-0009, ADR-0013).
 
 use crate::{
-    Actors, Beginning, Cancels, Chain, ChildOf, Children, Closing, Declared, Depends, Due, Ending, Fault, HandledList,
-    Holds, Instances, Item, Puts, Seated, Seats, Spawns, Table, Tie, TurnMode, Turning, Within,
+    Actors, Beginning, Cancels, Chain, ChildOf, Children, Closing, Declared, DeclaredRef, Depends, Due, Ending, Fault,
+    HandledList, Holds, Instances, Item, Puts, Seated, Seats, Spawns, Table, Tie, TurnMode, Turning, Within,
 };
 use aethereal_data::{Decode, Encode, Kind};
 use alloc::boxed::Box;
@@ -94,7 +94,7 @@ pub trait Actor: ChildOf + Encode<Within> + Decode<Within> + Send + Sized + 'sta
 /// yet. The part's other actors of the same code take the same instance (ADR-0015).
 pub trait Runs: Any + Send {
     /// What the actor's type declares (ADR-0013).
-    fn declared(&self) -> &'static Declared;
+    fn declared(&self) -> DeclaredRef;
 
     /// Whether it computes its turns ahead, in [`Self::prepare`]: the engine reads it once, as the actor is seated, and
     /// shows a batch only to an actor that does.
@@ -218,8 +218,8 @@ pub struct Peeked<'a> {
 }
 
 impl<A: Actor> Runs for A {
-    fn declared(&self) -> &'static Declared {
-        Declared::of::<A>()
+    fn declared(&self) -> DeclaredRef {
+        DeclaredRef::from_static(Declared::of::<A>())
     }
 
     /// An `Actor` computes each turn when it is asked for, so it is never shown a batch.

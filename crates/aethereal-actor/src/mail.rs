@@ -1,7 +1,7 @@
 //! A piece of mail as its handler sees it (ADR-0009).
 
 use crate::decoded::Refs;
-use crate::{Actors, ActorsReader, Chain, Declared, ErasedActorRef, Seated, SenderType};
+use crate::{Actors, ActorsReader, Chain, DeclaredRef, ErasedActorRef, Seated, SenderType};
 use aethereal_data::{ActorId, Budget, Decode, DecodeError, Kind, KindId, Plain, Reader};
 use core::fmt;
 
@@ -24,20 +24,23 @@ pub struct MailId {
 /// sender was when it sent, whatever it has done since: ended, as one whose closing turn sent the mail has, or moved
 /// onto new code (ADR-0020, ADR-0054). It is a pointer wide, the eight bytes each piece of mail the engine queues
 /// carries for it.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum SentAs {
     /// An actor's code sent it, or the engine sent it as that actor, as it sends what a host brings, a job's answer,
     /// and a stage (ADR-0010, ADR-0018, ADR-0020): of the type this declares.
-    Actor(&'static Declared),
+    Actor(DeclaredRef),
     /// The engine said it, where no actor's code sent it: what became of a request (ADR-0017), or an ending. It is of
     /// no type, and lists no kind.
     Engine,
 }
 
 impl SentAs {
+    /// A static [`SentAs::Engine`] value for borrowing as [`SenderType::Stamped`].
+    pub const ENGINE: Self = Self::Engine;
+
     /// Whether it is of the actor type whose id is `actor_type`.
     #[must_use]
-    pub fn is(self, actor_type: KindId) -> bool {
+    pub fn is(&self, actor_type: KindId) -> bool {
         match self {
             Self::Actor(declared) => declared.id() == actor_type,
             Self::Engine => false,
@@ -45,9 +48,9 @@ impl SentAs {
     }
 
     /// Whether it is of the actor type whose id is `actor_type`, as the program's own code declares it
-    /// ([`Declared::is_native`]): never a guest's type, though its section names the same id, nor the outside's.
+    /// ([`crate::Declared::is_native`]): never a guest's type, though its section names the same id, nor the outside's.
     #[must_use]
-    pub fn is_native_actor(self, actor_type: KindId) -> bool {
+    pub fn is_native_actor(&self, actor_type: KindId) -> bool {
         match self {
             Self::Actor(declared) => declared.is_native() && declared.id() == actor_type,
             Self::Engine => false,
@@ -56,7 +59,7 @@ impl SentAs {
 
     /// Whether its type lists every one of `kinds`, as a cast reads it (ADR-0016).
     #[must_use]
-    pub fn lists_all(self, kinds: &[KindId]) -> bool {
+    pub fn lists_all(&self, kinds: &[KindId]) -> bool {
         match self {
             Self::Actor(declared) => declared.lists_all(kinds),
             Self::Engine => false,
@@ -100,7 +103,7 @@ pub struct Mail<'a> {
     pins: &'a crate::PinSource<'a>,
     sender: Seated,
     /// The type the sender sent it as, as the engine stamped it at the send.
-    sender_type: SenderType,
+    sender_type: SenderType<'a>,
     root: MailId,
     depth: u32,
     limit: usize,
@@ -119,7 +122,7 @@ impl<'a> Mail<'a> {
         bytes: &'a [u8],
         pins: &'a crate::PinSource<'a>,
         sender: Seated,
-        sender_type: SenderType,
+        sender_type: SenderType<'a>,
         chain: Chain,
         limit: usize,
     ) -> Self {
@@ -136,7 +139,7 @@ impl<'a> Mail<'a> {
         kind: KindId,
         bytes: &'a [u8],
         sender: Seated,
-        sender_type: SenderType,
+        sender_type: SenderType<'a>,
         chain: Chain,
         limit: usize,
     ) -> Self {
@@ -184,7 +187,7 @@ impl<'a> Mail<'a> {
 
     /// The type the sender sent the mail as, as the engine stamped it at the send (ADR-0058).
     #[must_use]
-    pub const fn sender_type(&self) -> SenderType {
+    pub const fn sender_type(&self) -> SenderType<'a> {
         self.sender_type
     }
 

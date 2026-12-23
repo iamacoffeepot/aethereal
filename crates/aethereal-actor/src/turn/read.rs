@@ -4,13 +4,13 @@
 
 use super::{Asked, Doing, Seat, Turning, has_ended};
 use crate::decoded::{Decoded, Refs, unkept};
-use crate::{Actors, Declared, Effect, Guard, HolderSet, Listing, Mail, Reliant, SeatNumber, Seated, Table};
+use crate::{Actors, DeclaredRef, Effect, Guard, HolderSet, Listing, Mail, Reliant, SeatNumber, Seated, Table};
 use aethereal_data::{ActorId, Decode, DecodeError, Kind, KindId, Schema};
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 /// The children a turn stood up, and what their types declare, under the bits of their ids.
-type Stood = BTreeMap<u64, (SeatNumber, &'static Declared)>;
+type Stood = BTreeMap<u64, (SeatNumber, DeclaredRef)>;
 
 /// No children stood up.
 static NONE_STOOD: Stood = BTreeMap::new();
@@ -35,8 +35,8 @@ impl<'a> StoodUp<'a> {
 
     /// What the type of the child stood up under the id `id` declares, when there is one.
     #[must_use]
-    pub fn declared(self, id: ActorId) -> Option<&'static Declared> {
-        self.seats.get(&id.bits()).map(|(_, declared)| *declared)
+    pub fn declared(self, id: ActorId) -> Option<DeclaredRef> {
+        self.seats.get(&id.bits()).map(|(_, declared)| declared.clone())
     }
 }
 
@@ -48,7 +48,7 @@ enum Found {
     Kept,
     /// A guest whose type keeps the protocol, which the reader has not proved it of before, of that type: the reader
     /// relies on it for the protocol from now on.
-    Relies(&'static Declared),
+    Relies(DeclaredRef),
     /// A live actor whose type does not keep every kind of the protocol, with the answer the protocol carries for it.
     Unkept,
 }
@@ -88,7 +88,8 @@ fn prove(
     (stood, effects): (&Stood, &mut Vec<Effect>),
     held: &mut HolderSet,
 ) -> Result<(), DecodeError> {
-    let declared = |id: ActorId| stood.get(&id.bits()).map(|(_, declared)| *declared).or_else(|| table.declared(id));
+    let declared =
+        |id: ActorId| stood.get(&id.bits()).map(|(_, declared)| declared.clone()).or_else(|| table.declared(id));
     let mut relies = false;
     for decoded in noted {
         match found(declared(decoded.on.id), decoded, held) {
@@ -117,7 +118,7 @@ fn prove(
 /// a cast reads it: of the program's own code, from its listing; of a guest's, one its reader, which holds `held`,
 /// proved the protocol of before, of that type, keeps it, as a guest moves only onto code that keeps what it is relied
 /// on for (ADR-0016, ADR-0054).
-fn found(declared: Option<&'static Declared>, decoded: &Decoded, held: &HolderSet) -> Found {
+fn found(declared: Option<DeclaredRef>, decoded: &Decoded, held: &HolderSet) -> Found {
     let Some(declared) = declared else {
         return Found::Kept;
     };
@@ -125,8 +126,8 @@ fn found(declared: Option<&'static Declared>, decoded: &Decoded, held: &HolderSe
 
     match declared.listing(proving) {
         Listing::Fixed(true) => Found::Kept,
-        Listing::Moves if held.proven(on, proving, declared) => Found::Kept,
-        Listing::Moves if proving.kept_by(declared) => Found::Relies(declared),
+        Listing::Moves if held.proven(on, proving, &declared) => Found::Kept,
+        Listing::Moves if proving.kept_by(&declared) => Found::Relies(declared),
         Listing::Fixed(false) | Listing::Moves => Found::Unkept,
     }
 }

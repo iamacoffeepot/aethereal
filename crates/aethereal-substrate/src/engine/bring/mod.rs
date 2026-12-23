@@ -92,7 +92,7 @@ trait Brings: Send + Sync {
     fn bring(
         &self,
         owner: Seated,
-        sent_as: SentAs,
+        sent_as: &SentAs,
         sent: u64,
         arena: &mut Arena,
         mailed: &mut Vec<Mailed>,
@@ -110,7 +110,7 @@ impl<K: Kind + Encode<Actors> + Send + 'static> Brings for Fed<K> {
     fn bring(
         &self,
         owner: Seated,
-        sent_as: SentAs,
+        sent_as: &SentAs,
         mut sent: u64,
         arena: &mut Arena,
         mailed: &mut Vec<Mailed>,
@@ -136,7 +136,7 @@ impl<K: Kind + Encode<Actors> + Send + 'static> Brings for Fed<K> {
             sent += 1;
             let kind = KindId::of::<K>();
             let (tie, due) = (Tie::TELL, Due::Never);
-            mailed.push(Mailed { by: owner, sent_as, to: owner, count: sent, kind, bytes, tie, due });
+            mailed.push(Mailed { by: owner, sent_as: sent_as.clone(), to: owner, count: sent, kind, bytes, tie, due });
         }
 
         Brought { sent, unwritten }
@@ -261,7 +261,7 @@ impl Engine {
                     let handed = &self.handed;
                     let mut claim = |count, tickets: &[u64]| claim(handed, &mut claimed, owner, count, tickets);
                     let Brought { sent, unwritten } =
-                        source.feed.bring(owner, sent_as, before, &mut arena, &mut mailed, &mut claim);
+                        source.feed.bring(owner, &sent_as, before, &mut arena, &mut mailed, &mut claim);
                     unbrought.extend((0..unwritten).map(|_| log::unbrought(owner, source.feed.name())));
                     // A second source of the same owner counts on from the first.
                     let has_sent = sent > before;

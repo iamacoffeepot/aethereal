@@ -33,8 +33,8 @@ use crate::wasm::{DiskCache, compile, guest_engine};
 use aethereal_actor::records::{Born, Parent, TurnEnds};
 use aethereal_actor::section::{self, Made};
 use aethereal_actor::{
-    Above, Birth, BlobId, BlobType, Bytes, CompiledCode, Declared, Guests, Holds, Hosted, Instances, Level, Reads,
-    Refused, Runs, Unfit,
+    Above, Birth, BlobId, BlobType, Bytes, CompiledCode, Declared, DeclaredRef, Guests, Holds, Hosted, Instances,
+    Level, Reads, Refused, Runs, Unfit,
 };
 use aethereal_data::Digest;
 use aethereal_data::{Budget, KindId, KindName, SchemaNode, SchemaNodes, Str, to_bytes};
@@ -86,14 +86,14 @@ type Codes = RwLock<HashMap<BlobId, Code>>;
 struct Compiled {
     key: u64,
     module: InstancePre<Lending>,
-    made: Arc<[&'static Declared]>,
+    made: Arc<[DeclaredRef]>,
 }
 
 /// A module compiled off-thread by [`Runtime::compile_bytes`], awaiting [`Runtime::commit_compiled`] under a blob id.
 enum PreCompiled {
-    /// Already compiled and cached under this hash; reusing it leaks no new declarations.
-    Cached { hash: Digest, module: InstancePre<Lending>, made: Arc<[&'static Declared]> },
-    /// Freshly compiled; its declarations are leaked only if committed under a hash not yet cached.
+    /// Already compiled and cached under this hash; reuses its reference-counted declarations.
+    Cached { hash: Digest, module: InstancePre<Lending>, made: Arc<[DeclaredRef]> },
+    /// Freshly compiled; its declarations are built if committed under a hash not yet cached.
     Fresh { hash: Digest, module: InstancePre<Lending>, made: Vec<Made> },
 }
 
@@ -101,16 +101,16 @@ enum PreCompiled {
 /// of the blob from. Cloning it shares the compiled code.
 #[derive(Clone)]
 struct Code {
-    /// Each type it makes, of its blob, as the engine names it in a spawn, in the order the section lists them: kept
-    /// for as long as the process runs, as what they declare is.
-    types: Arc<[&'static BlobType]>,
+    /// Each type it makes, of its blob, as the engine names it in a spawn, in the order the section lists them: freed
+    /// once the blob and its actors unload.
+    types: Arc<[Arc<BlobType>]>,
     /// Every code the runtime that took it in holds, without keeping them.
     codes: Weak<Codes>,
     /// What its instances are kept under in a part's [`Instances`]: a number no other code its runtime compiled has.
     key: u64,
     /// The module, with the calls out it imports linked in.
     module: InstancePre<Lending>,
-    made: Arc<[&'static Declared]>,
+    made: Arc<[DeclaredRef]>,
 }
 
 /// Code an actor runs on, and the pin on its blob that keeps the blob while the actor runs (ADR-0009): a clone of
@@ -192,12 +192,12 @@ impl Runtime {
         // Nothing done under the lock panics, so one poisoned holds what it held.
         let mut compiles = self.compiled.write().unwrap_or_else(PoisonError::into_inner);
         let Compiled { key, module, made } = compiles.by_hash.get(&hash).cloned().unwrap_or_else(|| {
-            let made = made.unwrap_or_else(|fresh| fresh.iter().map(Made::leak).collect());
+            let made = made.unwrap_or_else(|fresh| fresh.iter().map(Made::to_declared).collect());
             compiles.keep(hash, module, made)
         });
         drop(compiles);
 
-        let types = made.iter().map(|&declared| &*Box::leak(Box::new(BlobType { blob, declared }))).collect();
+        let types = made.iter().map(|declared| Arc::new(BlobType { blob, declared: declared.clone() })).collect();
 
         Code { types, codes: Arc::downgrade(&self.codes), key, module, made }
     }
@@ -230,7 +230,7 @@ impl Runtime {
 impl Compiles {
     /// Keeps `module`, the code of the bytes whose hash is `hash`, which makes `made`, under a key no code compiled
     /// before took.
-    fn keep(&mut self, hash: Digest, module: InstancePre<Lending>, made: Arc<[&'static Declared]>) -> Compiled {
+    fn keep(&mut self, hash: Digest, module: InstancePre<Lending>, made: Arc<[DeclaredRef]>) -> Compiled {
         let compiled = Compiled { key: self.count, module, made };
         self.count += 1;
         self.by_hash.insert(hash, compiled.clone());
@@ -241,15 +241,15 @@ impl Compiles {
 
 impl Code {
     /// The type it makes of the kind `kind`.
-    fn of_kind(&self, kind: &KindName) -> Option<&'static BlobType> {
-        self.types.iter().copied().find(|made| made.declared.name() == kind)
+    fn of_kind(&self, kind: &KindName) -> Option<Arc<BlobType>> {
+        self.types.iter().find(|made| made.declared.name() == kind).cloned()
     }
 
     /// Which of the types it makes is the one of id `kind`, and what it declares.
-    fn made_of(&self, kind: KindId) -> Option<(u32, &'static Declared)> {
+    fn made_of(&self, kind: KindId) -> Option<(u32, DeclaredRef)> {
         let of = self.made.iter().position(|declared| declared.id() == kind)?;
 
-        Some((u32::try_from(of).ok()?, self.made[of]))
+        Some((u32::try_from(of).ok()?, self.made[of].clone()))
     }
 
     /// Its instance in the part whose `instances` are lent: loaded there by the first of its actors to want it.
@@ -302,19 +302,19 @@ impl Guests for Runtime {
         }
     }
 
-    fn made(&self, code: BlobId, declared: &'static Declared) -> Option<&'static BlobType> {
+    fn made(&self, code: BlobId, declared: &'static Declared) -> Option<Arc<BlobType>> {
         let codes = self.codes.read().ok()?;
 
-        codes.get(&code)?.types.iter().copied().find(|made| *made.declared == *declared)
+        codes.get(&code)?.types.iter().find(|made| *made.declared == *declared).cloned()
     }
 
-    fn named(&self, code: BlobId, kind: &KindName) -> Option<&'static BlobType> {
+    fn named(&self, code: BlobId, kind: &KindName) -> Option<Arc<BlobType>> {
         let codes = self.codes.read().ok()?;
 
         codes.get(&code)?.of_kind(kind)
     }
 
-    fn types(&self, code: BlobId) -> Option<Arc<[&'static Declared]>> {
+    fn types(&self, code: BlobId) -> Option<Arc<[DeclaredRef]>> {
         let codes = self.codes.read().ok()?;
 
         codes.get(&code).map(|code| Arc::clone(&code.made))
@@ -340,11 +340,11 @@ impl Guests for Runtime {
     fn begin(
         &self,
         pin: &Bytes,
-        made: &'static BlobType,
+        made: &Arc<BlobType>,
         config: &[u8],
         birth: Birth<'_>,
     ) -> Result<Box<dyn Runs>, Refused> {
-        let (blob, declared) = (pin.id(), made.declared);
+        let (blob, declared) = (pin.id(), made.declared.clone());
         let code = self.codes.read().ok().and_then(|codes| codes.get(&blob).cloned()).ok_or(Refused::NotMade)?;
         let running = Running { code, pin: pin.clone() };
         let code = &running.code;
@@ -383,7 +383,7 @@ impl Guests for Runtime {
         // into an instance of its own, apart from every part's (ADR-0072).
         let is_in_part = asked.seats_mut().is_own(me.seat);
         let is_here = is_in_part && !declared.is_blocking();
-        let mut hosted = Hosted::beginning(me, path, above, table, asked, declared, keeping);
+        let mut hosted = Hosted::beginning(me, path, above, table, asked, &declared, keeping);
         let replayed = began.and_then(|(handle, wrote)| {
             let Instance { number, store, memory, actors, holdings, .. } = &mut *held;
             let data = memory.data(&*store);

@@ -200,7 +200,8 @@ pub enum To {
 ```rust
 pub enum Code {
     Linked(&'static Declared),  // the program's actor of this type, as it declares itself
-    Blob(&'static BlobType),    // a guest: a type a blob makes, its blob and what it declares, kept by its host
+    Blob(Arc<BlobType>),        // a guest: a type a blob makes, its blob and what it declares, freed when unloaded
+    Locked(Arc<BlobType>),      // a guest locked to its blob: never joins head-upgrade groups
 }
 ```
 

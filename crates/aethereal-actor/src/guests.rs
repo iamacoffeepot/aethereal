@@ -5,8 +5,8 @@ use crate::Actor;
 use crate::ActorsWriter;
 use crate::decoded::{Decoded, Refs};
 use crate::{
-    Above, Actors, ActorsReader, Asked, Beginning, BlobId, BlobType, Declared, Fault, Instances, Keeping, Refused,
-    Resource, Runs, SeatNumber, Seated, Table,
+    Above, Actors, ActorsReader, Asked, Beginning, BlobId, BlobType, Declared, DeclaredRef, Fault, Instances, Keeping,
+    Refused, Resource, Runs, SeatNumber, Seated, Table,
 };
 use aethereal_data::{ActorId, ActorPath, Budget, Decode, KindName, Plain, Reader, Str};
 #[cfg(feature = "std")]
@@ -106,12 +106,12 @@ pub trait Guests: Send + Sync {
 
     /// The actor type the blob `code` makes that declares itself as `declared` does: nothing when the blob is not
     /// code, or makes no such type.
-    fn made(&self, code: BlobId, declared: &'static Declared) -> Option<&'static BlobType>;
+    fn made(&self, code: BlobId, declared: &'static Declared) -> Option<Arc<BlobType>>;
 
     /// The actor type the blob `code` makes of the kind `kind`: what a child spawned by its kind's name is begun as, from
     /// the kind's head, which the parent's code does not name (ADR-0059). Nothing when the blob is not code, or makes
     /// no type of that kind.
-    fn named(&self, code: BlobId, kind: &KindName) -> Option<&'static BlobType>;
+    fn named(&self, code: BlobId, kind: &KindName) -> Option<Arc<BlobType>>;
 
     /// The kinds of the actor types the blob `code` makes, each once, sorted: what a library publishes the blob as the
     /// head of (ADR-0054). None when the blob is not code, as for a host that runs no guests.
@@ -121,7 +121,7 @@ pub trait Guests: Send + Sync {
 
     /// What each actor type the blob `code` makes declares, in the order its section lists them: what a publish's group
     /// of blobs is made of (ADR-0054). None when the blob is not code, as for a host that runs no guests.
-    fn types(&self, _code: BlobId) -> Option<Arc<[&'static Declared]>> {
+    fn types(&self, _code: BlobId) -> Option<Arc<[DeclaredRef]>> {
         None
     }
 
@@ -136,7 +136,7 @@ pub trait Guests: Send + Sync {
     fn begin(
         &self,
         #[cfg(feature = "std")] code: &crate::Bytes,
-        made: &'static BlobType,
+        made: &Arc<BlobType>,
         config: &[u8],
         birth: Birth<'_>,
     ) -> Result<Box<dyn Runs>, Refused>;
@@ -168,18 +168,18 @@ impl Guests for NoGuests {
 
     fn unload(&self, _: BlobId) {}
 
-    fn made(&self, _: BlobId, _: &'static Declared) -> Option<&'static BlobType> {
+    fn made(&self, _: BlobId, _: &'static Declared) -> Option<Arc<BlobType>> {
         None
     }
 
-    fn named(&self, _: BlobId, _: &KindName) -> Option<&'static BlobType> {
+    fn named(&self, _: BlobId, _: &KindName) -> Option<Arc<BlobType>> {
         None
     }
 
     fn begin(
         &self,
         #[cfg(feature = "std")] _: &crate::Bytes,
-        _: &'static BlobType,
+        _: &Arc<BlobType>,
         _: &[u8],
         _: Birth<'_>,
     ) -> Result<Box<dyn Runs>, Refused> {
@@ -196,7 +196,7 @@ impl Guests for NoGuests {
 pub struct Birth<'a> {
     pub me: Seated,
     pub path: &'a ActorPath,
-    pub above: Above,
+    pub above: &'a Above,
     pub table: &'a dyn Table,
     pub asked: &'a mut Asked,
     pub instances: &'a mut Instances,

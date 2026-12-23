@@ -150,7 +150,7 @@ pub type Order = (u64, u64);
 /// seat of the actor it is for.
 ///
 /// Only the view makes one: of a piece of mail as it is sent, or of an ending in the part that keeps it.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Entry {
     /// The bits of the actor it is for.
     to: u64,
@@ -160,7 +160,7 @@ pub struct Entry {
 }
 
 /// An item as a part keeps it.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Stored {
     /// A piece of mail.
     Mail(Envelope),
@@ -282,7 +282,8 @@ impl Shard {
         let mut pins = Vec::new();
         for segment in handing.iter_mut() {
             let begins = entries.len();
-            for &(seat, mut entry) in &backlog[segment.range.clone()] {
+            for (seat, entry) in &backlog[segment.range.clone()] {
+                let (seat, mut entry) = (*seat, entry.clone());
                 entry.item = match entry.item {
                     Stored::Mail(mut envelope) => {
                         let start = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
@@ -386,7 +387,7 @@ impl Shard {
 
         let begins = self.backlog.len();
         for index in run.fresh.range() {
-            let (seat, entry) = self.handed[index];
+            let (seat, entry) = self.handed[index].clone();
             let pieces = entry.pieces();
             if taken >= pieces {
                 taken -= pieces;
@@ -446,18 +447,19 @@ impl Shard {
         self.backlog_bytes.extend_from_slice(bytes);
         arena.pin_copied(written, start, &mut self.backlog_pins);
         let bytes = Payload::InArena { slot: CARRIED, start, len, pieces: 1 };
-        let entry = Entry { to: to.id.bits(), order, item: Stored::Mail(envelope(bytes)) };
+        let to_bits = to.id.bits();
+        let entry = Entry { to: to_bits, order, item: Stored::Mail(envelope(bytes)) };
         let seat = to.seat.number();
         let at = self.backlog.len();
         self.backlog.push((seat, entry));
         let goes_on =
-            self.segments.last().is_some_and(|last| (last.seat, last.to) == (seat, entry.to) && last.range.end == at);
+            self.segments.last().is_some_and(|last| (last.seat, last.to) == (seat, to_bits) && last.range.end == at);
         if goes_on {
             if let Some(last) = self.segments.last_mut() {
                 last.range.end = at + 1;
             }
         } else {
-            self.segments.push(Segment { seat, to: entry.to, range: at..at + 1 });
+            self.segments.push(Segment { seat, to: to_bits, range: at..at + 1 });
         }
     }
 
@@ -647,9 +649,9 @@ impl<'a> Iterator for Pieces<'a> {
 impl Entry {
     /// The first mail of the chain it belongs to, with the list of endings it numbers in.
     fn root(&self, endings: &[(Ended, Context)]) -> MailId {
-        match self.item {
+        match &self.item {
             Stored::Mail(envelope) => envelope.root,
-            Stored::Ended(at) => endings[at].1.root,
+            Stored::Ended(at) => endings[*at].1.root,
         }
     }
 

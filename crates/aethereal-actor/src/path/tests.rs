@@ -61,6 +61,7 @@ fn a_dependency_at_a_typed_path_reads_back_from_a_guests_section() {
         panic!("a section reads back");
     };
 
-    let leaked: Vec<&Declared> = made.iter().map(section::Made::leak).collect();
-    assert_eq!(leaked, TYPES);
+    let built: Vec<crate::DeclaredRef> = made.iter().map(section::Made::to_declared).collect();
+    let borrowed: Vec<&Declared> = built.iter().map(crate::DeclaredRef::as_declared).collect();
+    assert_eq!(borrowed, TYPES);
 }

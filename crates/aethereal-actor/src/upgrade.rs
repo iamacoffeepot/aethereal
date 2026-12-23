@@ -3,13 +3,15 @@
 
 use crate::{Actor, Portability, Portable, TakeOverError};
 #[cfg(feature = "std")]
-use crate::{Asking, BlobId, BlobType, Bytes, Declared, Fault, HolderSet, Instances, Seated, Table};
+use crate::{Asking, BlobId, BlobType, Bytes, DeclaredRef, Fault, HolderSet, Instances, Seated, Table};
 #[cfg(feature = "std")]
 use aethereal_data::ActorId;
 #[cfg(feature = "std")]
 use alloc::boxed::Box;
 #[cfg(feature = "std")]
 use alloc::string::String;
+#[cfg(feature = "std")]
+use alloc::sync::Arc;
 #[cfg(feature = "std")]
 use alloc::vec::Vec;
 #[cfg(feature = "std")]
@@ -128,7 +130,7 @@ pub trait Moving {
 pub struct Check<'a> {
     table: &'a dyn Table,
     /// Each guest of the group, by its id, with what the head's type of its kind declares: ordered by id.
-    group: &'a [(ActorId, &'static Declared)],
+    group: &'a [(ActorId, DeclaredRef)],
     /// What the guest keeps of each ask it still waits on: each one's context its new code is handed with the answer,
     /// as the group moves only once the new code has a handler for the answer, of the same kind of context.
     asks: &'a [&'a Asking],
@@ -139,7 +141,7 @@ pub struct Check<'a> {
 #[cfg(feature = "std")]
 pub struct Staged {
     /// The new code: the head's blob, and its type of the actor's kind.
-    made: &'static BlobType,
+    made: Arc<BlobType>,
     /// The fields of the new state the old state had none of, which the new code worked out.
     absent: Vec<String>,
     /// What it relies on once it has moved: each reference its new state and the contexts of its asks hold, proven
@@ -175,20 +177,20 @@ impl<'a> Check<'a> {
     /// The check of a guest of the group `group`, each guest by its id with the head's type of its kind, ordered by
     /// id, which waits on `asks`, against `table`.
     #[must_use]
-    pub const fn new(table: &'a dyn Table, group: &'a [(ActorId, &'static Declared)], asks: &'a [&'a Asking]) -> Self {
+    pub const fn new(table: &'a dyn Table, group: &'a [(ActorId, DeclaredRef)], asks: &'a [&'a Asking]) -> Self {
         Self { table, group, asks }
     }
 
     /// What the type of the actor `id` names declares once the group has moved: the head's type of its kind for a
     /// guest of the group, and otherwise the one the table holds. None when it has ended.
     #[must_use]
-    pub fn declared(&self, id: ActorId) -> Option<&'static Declared> {
+    pub fn declared(&self, id: ActorId) -> Option<DeclaredRef> {
         let found = self.group.binary_search_by_key(&id.bits(), |(guest, _)| guest.bits());
         let Ok(at) = found else {
             return self.table.declared(id);
         };
 
-        Some(self.group[at].1)
+        Some(self.group[at].1.clone())
     }
 
     /// What the guest keeps of each ask it still waits on.
@@ -204,7 +206,7 @@ impl Staged {
     /// what `relies` holds and keeps the resources `tickets` names, with what the host keeps of it.
     #[must_use]
     pub fn new(
-        made: &'static BlobType,
+        made: Arc<BlobType>,
         absent: Vec<String>,
         (relies, tickets): (HolderSet, Vec<u64>),
         host: Box<dyn Any + Send>,
@@ -214,8 +216,8 @@ impl Staged {
 
     /// The new code: the head's blob, and its type of the actor's kind.
     #[must_use]
-    pub const fn made(&self) -> &'static BlobType {
-        self.made
+    pub fn made(&self) -> &Arc<BlobType> {
+        &self.made
     }
 
     /// The fields of the new state the old state had none of.

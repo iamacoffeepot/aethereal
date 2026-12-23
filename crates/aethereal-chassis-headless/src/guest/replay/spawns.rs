@@ -54,7 +54,9 @@ pub(super) fn spawn(
         let foreign = given.births.iter().find_map(|(_, birth)| birth.code_in(spawn.seat));
         let from = match foreign {
             Some(from) => from,
-            None => aethereal_actor::Code::Blob(code.types[code.made_of(spawn.kind).ok_or(Broke::Garbled)?.0 as usize]),
+            None => aethereal_actor::Code::Blob(
+                code.types[code.made_of(spawn.kind).ok_or(Broke::Garbled)?.0 as usize].clone(),
+            ),
         };
         let is_kind = from.declared().id() == spawn.kind;
         if !is_kind {

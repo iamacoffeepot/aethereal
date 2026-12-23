@@ -9,8 +9,8 @@ use crate::heads::{self, Became, HEADS};
 use crate::stream::Queued;
 use crate::{BySeat, Context, lives, log, stages};
 use aethereal_actor::{
-    Asking, Awaited, BlobId, Bytes, Check, Declared, Effect, Fault, Guests, Level, LiveGuest, MailId, Moving, Seated,
-    Staged, Table, Tied, Unkept, Unstaged, Upgrade, WaitsOn, What, unkept,
+    Asking, Awaited, BlobId, Bytes, Check, Declared, DeclaredRef, Effect, Fault, Guests, Level, LiveGuest, MailId,
+    Moving, Seated, Staged, Table, Tied, Unkept, Unstaged, Upgrade, WaitsOn, What, unkept,
 };
 use aethereal_data::{ActorId, ActorPath, KindId, KindName};
 use std::slice;
@@ -20,15 +20,15 @@ use std::slice;
 struct Member {
     me: Seated,
     part: usize,
-    was: &'static Declared,
+    was: DeclaredRef,
     head: Bytes,
-    onto: &'static Declared,
+    onto: DeclaredRef,
 }
 
 impl Member {
     /// Whether its new code runs its turns otherwise than its old code: sync where it was blocking, or blocking where it
     /// was sync (ADR-0072).
-    const fn recolors(&self) -> bool {
+    fn recolors(&self) -> bool {
         self.was.is_blocking() != self.onto.is_blocking()
     }
 }
@@ -123,7 +123,8 @@ impl Engine {
         // A sync guest sits in its seat, and a blocking one behind a stand-in that runs its turns apart from the steps:
         // two ways of running that a move between steps does not turn one into the other (ADR-0072).
         let recolored = members.iter().find(|member| member.recolors());
-        if let Some(&Member { me, onto, .. }) = recolored {
+        if let Some(Member { me, onto, .. }) = recolored {
+            let me = *me;
             let (was, now) = if onto.is_blocking() {
                 ("sync", "blocking")
             } else {
@@ -139,7 +140,8 @@ impl Engine {
             return;
         }
         if let Some((at, unheeded)) = self.unheeded(&members) {
-            let Member { me, onto, .. } = members[at];
+            let Member { me, onto, .. } = &members[at];
+            let me = *me;
             self.park(publish, &members, (me.id, onto.name().clone()), unheeded.reason());
             return;
         }
@@ -148,7 +150,8 @@ impl Engine {
             return;
         }
         if let Some(Holds { at, on, within }) = self.on_its_way(&members) {
-            let Member { me, onto, .. } = members[at];
+            let Member { me, onto, .. } = &members[at];
+            let me = *me;
             // Its guests keep sending one another what their new code drops, or keep asking one another what it does
             // not take the answer to as their old code does. What comes from outside the group stops without it.
             let most = self.most_flush_steps;
@@ -174,7 +177,8 @@ impl Engine {
     /// ADR-0054). None when no guest does. Read between steps, as the views stand.
     fn unheeded(&self, members: &[Member]) -> Option<(usize, Unheeded)> {
         for (at, member) in members.iter().enumerate() {
-            let Member { me, was, onto, .. } = *member;
+            let Member { me, was, onto, .. } = member;
+            let me = *me;
             // Only a type with a handler for endings watches, so the watches are walked only for a guest whose new
             // code drops it.
             let drops_endings = was.handles_endings() && !onto.handles_endings();
@@ -217,7 +221,7 @@ impl Engine {
                 continue;
             };
             for (count, awaited) in waits.waiting.awaits() {
-                if hands_alike(member.was, member.onto, awaited.asking().answer) {
+                if hands_alike(&member.was, &member.onto, awaited.asking().answer) {
                     continue;
                 }
                 let is_request = matches!(awaited, Awaited::Request(_));
@@ -244,7 +248,7 @@ impl Engine {
                 let Some(at) = member_at(to) else {
                     continue;
                 };
-                let Member { was, onto, .. } = members[at];
+                let Member { was, onto, .. } = &members[at];
                 let (holds, within) = match queued {
                     Queued::Ended => (was.handles_endings() && !onto.handles_endings(), false),
                     Queued::Mail { id, envelope } => {
@@ -303,7 +307,7 @@ impl Engine {
     fn group_of(&mut self, publish: u64) -> Gathered {
         let Self { table, heads, actors, instances, lives, guests, seating, .. } = self;
         let parts = seating.len();
-        let mut behind: Vec<(LiveGuest<'_>, &'static Declared)> = Vec::new();
+        let mut behind: Vec<(LiveGuest<'_>, DeclaredRef)> = Vec::new();
         let mut members = Vec::new();
         for (kind, head) in heads.shard(HEADS).of_publish(publish) {
             let Some(onto) = made(&**guests, head.blob().id(), kind) else {
@@ -320,17 +324,25 @@ impl Engine {
                     return;
                 };
                 if moving.is_behind(head.blob().id(), &mut instances[part]) {
-                    behind.push((guest, onto));
-                    members.push(Member { me, part, was: guest.declared, head: head.blob().clone(), onto });
+                    behind.push((guest, onto.clone()));
+                    members.push(Member {
+                        me,
+                        part,
+                        was: guest.declared.clone(),
+                        head: head.blob().clone(),
+                        onto: onto.clone(),
+                    });
                 }
             });
         }
         members.sort_by(|a, b| (a.onto.name(), a.me.id.bits()).cmp(&(b.onto.name(), b.me.id.bits())));
         behind.sort_by(|(a, _), (b, _)| (a.declared.name(), a.id.bits()).cmp(&(b.declared.name(), b.id.bits())));
 
-        let checked = match unkept(&*table, &behind) {
+        let behind_refs: Vec<(LiveGuest<'_>, &Declared)> =
+            behind.iter().map(|(guest, onto)| (*guest, onto.as_declared())).collect();
+        let checked = match unkept(&*table, &behind_refs) {
             Some((at, unkept)) => {
-                let (guest, _) = behind[at];
+                let (guest, _) = &behind[at];
                 Checked::Unkept { guest: guest.id, kind: guest.declared.name().clone(), unkept }
             }
             None => Checked::Kept,
@@ -391,8 +403,8 @@ impl Engine {
     /// take a guest's state, or a reference it would hold fails its check, and looked at again after the next step when
     /// the old code broke giving one up, without the guests that ended with it.
     fn move_each(&mut self, publish: u64, members: Vec<Member>) {
-        let mut group: Vec<(ActorId, &'static Declared)> =
-            members.iter().map(|member| (member.me.id, member.onto)).collect();
+        let mut group: Vec<(ActorId, DeclaredRef)> =
+            members.iter().map(|member| (member.me.id, member.onto.clone())).collect();
         group.sort_unstable_by_key(|(guest, _)| guest.bits());
         let mut staged: Vec<Staged> = Vec::with_capacity(members.len());
         for member in &members {
@@ -432,7 +444,7 @@ impl Engine {
         let mut said = Vec::with_capacity(members.len());
         for (member, staged) in members.into_iter().zip(staged) {
             let Member { me, part, onto, .. } = member;
-            let (made, absent) = (staged.made(), staged.absent().to_vec());
+            let (made, absent) = (staged.made().clone(), staged.absent().to_vec());
             if let Some(held) = self.actors[part].get_mut(me) {
                 held.keeping.moved(me, staged.holds(), &mut effects);
             }
@@ -565,8 +577,8 @@ fn sooner(held: Option<Holds>, other: Holds) -> Holds {
 
 /// What the type the code of `blob` makes of the kind `kind` declares, as `guests` holds the code: none when it makes
 /// none, which a head never is.
-fn made(guests: &dyn Guests, blob: BlobId, kind: &KindName) -> Option<&'static Declared> {
-    guests.types(blob)?.iter().copied().find(|declared| declared.name() == kind)
+fn made(guests: &dyn Guests, blob: BlobId, kind: &KindName) -> Option<DeclaredRef> {
+    guests.types(blob)?.iter().find(|declared| declared.name() == kind).cloned()
 }
 
 /// What the engine reaches of the actor `me` names, in `actors`, its part's, to move it: none when it is not here, or

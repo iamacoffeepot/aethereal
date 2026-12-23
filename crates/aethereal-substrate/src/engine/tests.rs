@@ -1391,7 +1391,10 @@ fn run_sees_its_own_spawns_and_endings_and_no_other_turn_does() {
     run.stand([(child, child_path.clone())]);
     run.end(root);
     let mut stood = ByActor::default();
-    stood.insert(child.id.bits(), (child_path.clone(), child.seat, Declared::of::<Node>()));
+    stood.insert(
+        child.id.bits(),
+        (child_path.clone(), child.seat, aethereal_actor::DeclaredRef::from_static(Declared::of::<Node>())),
+    );
     let node = KindId::of::<Node>();
     let nowhere = |path: &ActorPath| Seated { id: path_id(path), seat: SeatNumber::NOWHERE };
 

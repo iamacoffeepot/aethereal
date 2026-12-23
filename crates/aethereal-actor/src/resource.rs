@@ -616,10 +616,10 @@ pub enum Giver {
 impl Giver {
     /// Who gave what an actor beneath `above` finds in its config.
     #[must_use]
-    pub const fn above(above: Above) -> Self {
+    pub const fn above(above: &Above) -> Self {
         match above {
             Above::Chassis => Self::Chassis,
-            Above::Actor(parent, _) | Above::Elsewhere(parent) => Self::Actor(parent),
+            Above::Actor(parent, _) | Above::Elsewhere(parent) => Self::Actor(*parent),
         }
     }
 }

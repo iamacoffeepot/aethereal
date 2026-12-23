@@ -4,7 +4,7 @@ use super::{Closing, Owing, Replying, Seat, Stood, Turning, Why};
 use crate::records::Staging;
 use crate::resource::{Reach, Resources};
 use crate::{
-    Above, Asked, Asking, Awaited, Chain, Claim, Claimed, Code, Declared, Due, Effect, ErasedActorRef, Fault, Gift,
+    Above, Asked, Asking, Awaited, Chain, Claim, Claimed, Code, DeclaredRef, Due, Effect, ErasedActorRef, Fault, Gift,
     Giver, Instances, JobCode, JobId, Keeping, Level, Line, MailId, Mailed, NotHeld, NotOwed, Owed, Owes, Payload,
     ProtocolId, Puts, Reliant, Relying, Runs, SeatNumber, Seated, Seats, SentAs, Spares, Submitted, Table, Tie,
     Unreadable, What, Written, carry, take_claimed,
@@ -43,7 +43,7 @@ enum Sent {
 struct Spawned {
     me: Seated,
     path: ActorPath,
-    declared: &'static Declared,
+    declared: DeclaredRef,
     by: Seated,
     sent: u64,
 }
@@ -181,7 +181,7 @@ impl<'a> Turning<'a> {
     /// The turn of an actor whose type declares `declared`, as a host runs it, and the instances of its part it was
     /// lent, for the host to take the instance its code runs in from.
     #[must_use]
-    pub fn hosted(self, declared: &'static Declared) -> (Hosted<'a>, &'a mut Instances) {
+    pub fn hosted(self, declared: &'a DeclaredRef) -> (Hosted<'a>, &'a mut Instances) {
         // A guest's host reads no stop of its own: what interrupts a guest's turn is its instance's (ADR-0072). Nor
         // does it read the mail's id: what came with the mail is in what it keeps already, by its stand-in when it is
         // a blocking actor's (ADR-0010).
@@ -218,7 +218,7 @@ impl<'a> Closing<'a> {
     /// The closing turn of an actor whose type declares `declared`, as a host runs it: the turn, why it runs, and the instances of its part, for the host to take the instance its
     /// code runs in from (ADR-0009, ADR-0015).
     #[must_use]
-    pub fn hosted(self, declared: &'static Declared) -> (Hosted<'a>, Why, &'a mut Instances) {
+    pub fn hosted(self, declared: &'a DeclaredRef) -> (Hosted<'a>, Why, &'a mut Instances) {
         let Self { me, path, above, table, asked, instances, keeps, sent, why } = self;
         let (owing, due) = (Owing::NOTHING, Due::Never);
         let (keeps, held) = keeps.reach();
@@ -252,10 +252,10 @@ impl<'a> Hosted<'a> {
     pub fn beginning(
         me: Seated,
         path: &'a ActorPath,
-        above: Above,
+        above: &'a Above,
         table: &'a dyn Table,
         asked: &'a mut Asked,
-        declared: &'static Declared,
+        declared: &'a DeclaredRef,
         keeping: &'a mut Keeping,
     ) -> Self {
         let (keeps, held) = keeping.keeps().reach();
@@ -329,9 +329,9 @@ impl<'a> Hosted<'a> {
         // The mail is stamped with the type of whoever sent it, as its host knows it: the actor whose turn this is, or a
         // child it spawned, whose `begin` sent it (ADR-0058).
         let declared = if by == self.seat.me {
-            self.seat.declared
+            self.seat.declared.clone()
         } else {
-            self.spawned.iter().find(|child| child.me == by).ok_or(FalseSend)?.declared
+            self.spawned.iter().find(|child| child.me == by).ok_or(FalseSend)?.declared.clone()
         };
         // A reply or an answer to a held request goes to its asker, which is handed it as what became of its request:
         // the engine checks its kind against the request, and not against what the asker lists (ADR-0017). Any other
@@ -400,7 +400,7 @@ impl<'a> Hosted<'a> {
                 }
             }
             Claimed::TookConfig => {
-                let giver = Giver::above(self.above_of(by).ok_or(NotHeld)?);
+                let giver = Giver::above(&self.above_of(by).ok_or(NotHeld)?);
                 let kept = take_claimed(&mut self.seat.asked.buffers.gifts, giver, ticket).ok_or(NotHeld)?;
                 self.keeping_of(by).ok_or(NotHeld)?.adopt(kept);
             }
@@ -453,9 +453,9 @@ impl<'a> Hosted<'a> {
     fn ask(&mut self, by: Seated, count: u64, answer: KindId, context: Written, due: Due) -> Result<Tie, FalseSend> {
         let is_mine = by == self.seat.me;
         let declared = if is_mine {
-            self.seat.declared
+            self.seat.declared.clone()
         } else {
-            self.spawned.iter().find(|child| child.me == by).ok_or(FalseSend)?.declared
+            self.spawned.iter().find(|child| child.me == by).ok_or(FalseSend)?.declared.clone()
         };
         let is_asking = !is_mine || matches!(self.source, Source::Item(_) | Source::Begin);
         let handles = declared.handles_answer(answer);
@@ -521,9 +521,9 @@ impl<'a> Hosted<'a> {
     ) -> Result<(), FalseSend> {
         let is_mine = by == self.seat.me;
         let declared = if is_mine {
-            self.seat.declared
+            self.seat.declared.clone()
         } else {
-            self.spawned.iter().find(|child| child.me == by).ok_or(FalseSend)?.declared
+            self.spawned.iter().find(|child| child.me == by).ok_or(FalseSend)?.declared.clone()
         };
         let is_closing = is_mine && matches!(self.source, Source::End);
         let handles = declared.handles_answer(answer);
@@ -605,10 +605,10 @@ impl<'a> Hosted<'a> {
     /// What stands above `by`: the actor whose turn this is, or a child its guest's code stood up in it.
     fn above_of(&self, by: Seated) -> Option<Above> {
         if by == self.seat.me {
-            return Some(self.seat.above);
+            return Some(self.seat.above.clone());
         }
 
-        self.seat.asked.stood.iter().find(|child| child.me == by).map(|child| child.above)
+        self.seat.asked.stood.iter().find(|child| child.me == by).map(|child| child.above.clone())
     }
 
     /// Writes `bytes`, a piece of mail its guest wrote, into the turn's arena.
@@ -657,12 +657,12 @@ impl<'a> Hosted<'a> {
         key: Option<KeyName>,
         seat: SeatNumber,
     ) -> Result<Seated, Unspawned> {
-        let declared = from.declared();
+        let declared = from.declared_ref();
         let (by_path, by_declared) = if by == self.seat.me {
-            (self.seat.path.clone(), self.seat.declared)
+            (self.seat.path.clone(), self.seat.declared.clone())
         } else {
             let child = self.spawned.iter().find(|child| child.me == by).ok_or(Unspawned::Garbled)?;
-            (child.path.clone(), child.declared)
+            (child.path.clone(), child.declared.clone())
         };
 
         let stands = declared.admits(by_declared.id());
@@ -686,7 +686,10 @@ impl<'a> Hosted<'a> {
         if is_taken {
             return Err(Unspawned::Garbled);
         }
-        let what = key.map_or(What::Spawn { from, seat }, |key| What::SpawnInstanced { from, key, seat });
+        let what = match key {
+            None => What::Spawn { from, seat },
+            Some(key) => What::SpawnInstanced { from, key, seat },
+        };
         self.seat.asked.buffers.effects.push(Effect::new(by, what));
         let me = Seated { id, seat };
         self.spawned.push(Spawned { me, path, declared, by, sent: 0 });
@@ -704,12 +707,12 @@ impl<'a> Hosted<'a> {
     fn stand_keeping(&mut self, me: Seated, runs: Box<dyn Runs>, keeping: Keeping) -> Option<()> {
         let child = self.spawned.iter().find(|child| child.me == me)?;
         let above_declared = if child.by == self.seat.me {
-            self.seat.declared
+            self.seat.declared.clone()
         } else {
-            self.spawned.iter().find(|above| above.me == child.by)?.declared
+            self.spawned.iter().find(|above| above.me == child.by)?.declared.clone()
         };
         let above = Above::Actor(child.by, above_declared);
-        self.seat.asked.stood_seats.insert(me.id.bits(), (me.seat, child.declared));
+        self.seat.asked.stood_seats.insert(me.id.bits(), (me.seat, child.declared.clone()));
         self.seat.asked.stood.push(Stood { me, path: child.path.clone(), above, actor: runs, keeping });
 
         Some(())
@@ -736,10 +739,10 @@ impl<'a> Hosted<'a> {
     /// Who spawned `me`, a child [`Self::spawn`] spawned in this turn, and what its type declares: nothing when the
     /// turn spawned no such child.
     #[must_use]
-    pub fn spawned(&self, me: Seated) -> Option<(Seated, &'static Declared)> {
+    pub fn spawned(&self, me: Seated) -> Option<(Seated, DeclaredRef)> {
         let child = self.spawned.iter().find(|child| child.me == me)?;
 
-        Some((child.by, child.declared))
+        Some((child.by, child.declared.clone()))
     }
 
     /// Watches the actor `of` names, by `by`: the actor whose turn this is, or a child it spawned, in its `begin`, as
@@ -752,9 +755,9 @@ impl<'a> Hosted<'a> {
     /// guest's library would not have built (ADR-0013).
     pub fn watch(&mut self, by: Seated, of: Seated) -> Result<(), FalseWatch> {
         let declared = if by == self.seat.me {
-            self.seat.declared
+            self.seat.declared.clone()
         } else {
-            self.spawned.iter().find(|child| child.me == by).ok_or(FalseWatch)?.declared
+            self.spawned.iter().find(|child| child.me == by).ok_or(FalseWatch)?.declared.clone()
         };
         if !declared.handles_endings() {
             return Err(FalseWatch);
@@ -778,9 +781,9 @@ impl<'a> Hosted<'a> {
     /// what a guest's library would not have built (ADR-0013).
     pub fn stage(&mut self, by: Seated, asked: Staging) -> Result<(), FalseStage> {
         let declared = if by == self.seat.me {
-            self.seat.declared
+            self.seat.declared.clone()
         } else {
-            self.spawned.iter().find(|child| child.me == by).ok_or(FalseStage)?.declared
+            self.spawned.iter().find(|child| child.me == by).ok_or(FalseStage)?.declared.clone()
         };
         let what = match asked {
             Staging::Subscribe(kind) => What::Subscribe(kind),
@@ -843,7 +846,7 @@ impl<'a> Hosted<'a> {
     pub fn rely(
         &mut self,
         (by, on): (ActorId, ActorId),
-        (protocol, read): (ProtocolId, &'static Declared),
+        (protocol, read): (ProtocolId, DeclaredRef),
         relying: impl IntoIterator<Item = Relying>,
     ) -> Result<(), FalseRely> {
         let me = self.seat.me;
@@ -892,7 +895,7 @@ impl<'a> Hosted<'a> {
         relying: impl Iterator<Item = Relying> + Clone,
     ) -> Result<(), FalseRely> {
         let declared = self.declared_here(on).ok_or(FalseRely)?;
-        let kept = relying.clone().all(|relying| relying.kept_by(declared));
+        let kept = relying.clone().all(|relying| relying.kept_by(&declared));
         if !kept {
             return Err(FalseRely);
         }
@@ -918,7 +921,7 @@ impl<'a> Hosted<'a> {
         let Some(declared) = self.declared_here(on) else {
             return Ok(());
         };
-        let kept = relying.clone().all(|relying| relying.kept_by(declared));
+        let kept = relying.clone().all(|relying| relying.kept_by(&declared));
         if !kept {
             return Err(FalseRely);
         }
@@ -928,8 +931,8 @@ impl<'a> Hosted<'a> {
 
     /// What the type of the actor `id` stands for declares, when this turn holds it without the table: its own actor,
     /// its parent, a child stood up in its batch, or a child it spawned.
-    fn declared_here(&self, id: ActorId) -> Option<&'static Declared> {
-        let spawned = || self.spawned.iter().find(|child| child.me.id == id).map(|child| child.declared);
+    fn declared_here(&self, id: ActorId) -> Option<DeclaredRef> {
+        let spawned = || self.spawned.iter().find(|child| child.me.id == id).map(|child| child.declared.clone());
 
         self.seat.declared_here(id).or_else(spawned)
     }

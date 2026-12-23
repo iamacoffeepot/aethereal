@@ -113,7 +113,7 @@ impl BlockingWork {
         let apart = Apart {
             me,
             path: &path,
-            above,
+            above: &above,
             table: &snapshot,
             keeping: &mut resident.keeping,
             instances: &mut resident.instances,

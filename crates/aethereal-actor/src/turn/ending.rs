@@ -31,7 +31,7 @@ pub enum Why {
 pub struct Closing<'a> {
     pub(super) me: Seated,
     pub(super) path: &'a ActorPath,
-    pub(super) above: Above,
+    pub(super) above: &'a Above,
     pub(super) table: &'a dyn Table,
     pub(super) asked: &'a mut Asked,
     /// The instances of the actor's part, lent for the turn (ADR-0015).
@@ -51,7 +51,7 @@ impl<'a> Closing<'a> {
     pub const fn new(
         me: Seated,
         path: &'a ActorPath,
-        above: Above,
+        above: &'a Above,
         table: &'a dyn Table,
         asked: &'a mut Asked,
         instances: &'a mut Instances,
@@ -80,7 +80,7 @@ impl<'a> Closing<'a> {
         let Self { me, path, above, table, asked, keeps, sent, why, .. } = self;
         // A closing turn runs no job and takes no buffer, so it reaches its actor's resources alone.
         let (keeps, held) = keeps.reach();
-        let declared = Declared::of::<A>();
+        let declared = Declared::of_ref::<A>();
         let seat = Seat {
             me,
             path,

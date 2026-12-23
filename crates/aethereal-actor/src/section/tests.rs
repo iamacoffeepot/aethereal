@@ -175,8 +175,11 @@ fn a_section_carries_each_type_s_color_and_deadline_to_its_host() {
         panic!("a section of sync and blocking types reads back");
     };
     let turns: Vec<Turns> = made.iter().map(|made| made.turns).collect();
-    let leaked: Vec<(bool, Option<u64>)> =
-        made.iter().map(Made::leak).map(|declared| (declared.is_blocking(), declared.deadline_nanos())).collect();
+    let leaked: Vec<(bool, Option<u64>)> = made
+        .iter()
+        .map(Made::to_declared)
+        .map(|declared| (declared.is_blocking(), declared.deadline_nanos()))
+        .collect();
 
     assert_eq!(
         turns,

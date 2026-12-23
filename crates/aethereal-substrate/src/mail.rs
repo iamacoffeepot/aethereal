@@ -9,7 +9,7 @@ use aethereal_data::KindId;
 /// It holds nothing the engine keeps beside it: the stream's entry names the
 /// actor it is for and the mail's id, its sender and that sender's count. It
 /// does not carry its cause, which nothing reads from mail.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Envelope {
     /// The seat of the actor that sent it.
     pub sender_seat: SeatNumber,

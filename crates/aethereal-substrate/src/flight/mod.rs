@@ -367,9 +367,9 @@ fn actor_name(id: ActorId, table: &ActorTable) -> ActorName {
 fn mail_kind_name(item: TurnItem, to: ActorId, from: ActorId, table: &ActorTable) -> Str {
     match item {
         TurnItem::Mail(kind) => Table::declared(table, to)
-            .and_then(|declared| declared.kind_name(kind))
-            .or_else(|| Table::declared(table, from).and_then(|declared| declared.kind_name(kind)))
-            .map_or_else(|| kind_hex(kind), Str::from_static),
+            .and_then(|declared| declared.kind_name(kind).map(Str::copy_str))
+            .or_else(|| Table::declared(table, from).and_then(|declared| declared.kind_name(kind).map(Str::copy_str)))
+            .unwrap_or_else(|| kind_hex(kind)),
         TurnItem::Ended => Str::from_static("ended"),
         TurnItem::Closing => Str::from_static("closing"),
     }

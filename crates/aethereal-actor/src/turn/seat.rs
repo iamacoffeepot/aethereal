@@ -16,10 +16,10 @@ use crate::guard::SenderType;
 use crate::job::{WrittenJob, lending_given};
 use crate::resource::{self, Reach};
 use crate::{
-    ActorRef, Actors, ActorsWriter, Asking, Awaited, Children, Claim, Claimed, Code, Declared, Due, Effect,
-    EngineStats, ErasedActorRef, Fault, Given, Giver, Handle, Instances, Job, JobId, Keeping, Keeps, Listed, Listing,
-    Logged, MailId, Mailed, Moves, NotOwed, Owed, Owes, Payload, ProtocolRef, Proving, Recent, RecentStalls, Reliant,
-    Resource, Runs, SeatNumber, Seated, Seen, SentAs, Spares, Table, Tie, Tied, Unrun, What, Within, Written,
+    ActorRef, Actors, ActorsWriter, Asking, Awaited, Children, Claim, Claimed, Code, Declared, DeclaredRef, Due,
+    Effect, EngineStats, ErasedActorRef, Fault, Given, Giver, Handle, Instances, Job, JobId, Keeping, Keeps, Listed,
+    Listing, Logged, MailId, Mailed, Moves, NotOwed, Owed, Owes, Payload, ProtocolRef, Proving, Recent, RecentStalls,
+    Reliant, Resource, Runs, SeatNumber, Seated, Seen, SentAs, Spares, Table, Tie, Tied, Unrun, What, Within, Written,
 };
 use crate::{
     Birth, BlobId, Bytes, Config, Guests, JobCode, JobType, Kept, Maker, NoDefers, Pool, Publisher, Stored, Utf8,
@@ -45,7 +45,7 @@ pub(super) struct Seat<'a> {
     pub(super) me: Seated,
     pub(super) path: &'a ActorPath,
     /// What stands above the actor, kept when it was stood up, so a send to its parent reads no path.
-    pub(super) above: Above,
+    pub(super) above: &'a Above,
     pub(super) table: &'a dyn Table,
     /// The children the actor made before this turn's step, whose keys it may not use again.
     pub(super) made: &'a dyn Children,
@@ -61,18 +61,18 @@ pub(super) struct Seat<'a> {
     /// a run: a guest's turns of a batch all add to the same buffers, counted on from each other (ADR-0015).
     pub(super) sent_before: u64,
     /// What the actor's type declares (ADR-0013).
-    pub(super) declared: &'static Declared,
+    pub(crate) declared: &'a DeclaredRef,
     /// What the turn owes the source of the item it handles (ADR-0017).
-    pub(super) owing: Owing,
+    pub(crate) owing: Owing,
     /// When the request the turn handles is due, which an ask that states no deadline of its own inherits: `Never`
     /// when the item is no request, and for a `begin` or a closing turn, which handle none (ADR-0041).
-    pub(super) due: Due,
+    pub(crate) due: Due,
 }
 
 /// The type a refused sender sent its mail as, as the refusal's line names it (ADR-0058).
-pub(super) enum SentType {
+pub enum SentType {
     /// An actor of the type of this name sent it.
-    Of(&'static KindName),
+    Of(KindName),
     /// The engine said it, where no actor's code sent it.
     Engine,
     /// A guest refused it, whose host holds the stamp, of a type the guest does not hold (ADR-0015).
@@ -81,10 +81,10 @@ pub(super) enum SentType {
 }
 
 /// The type the engine stamped, by its declaration's name.
-impl From<SentAs> for SentType {
-    fn from(sent_as: SentAs) -> Self {
+impl From<&SentAs> for SentType {
+    fn from(sent_as: &SentAs) -> Self {
         match sent_as {
-            SentAs::Actor(declared) => Self::Of(declared.name()),
+            SentAs::Actor(declared) => Self::Of(declared.name().clone()),
             SentAs::Engine => Self::Engine,
         }
     }
@@ -324,9 +324,9 @@ impl Seat<'_> {
     /// is relied on for (ADR-0054).
     #[allow(clippy::inline_always, reason = "once for every cast of a guest, the most of which find it proven")]
     #[inline(always)]
-    pub(super) fn proves_guest(&mut self, on: ActorId, declared: &'static Declared, proving: &Proving) -> bool {
+    pub(crate) fn proves_guest(&mut self, on: ActorId, declared: DeclaredRef, proving: &Proving) -> bool {
         let is_proven = match &self.held {
-            Reliant::Here(held) => held.proven(on, proving, declared),
+            Reliant::Here(held) => held.proven(on, proving, &declared),
             Reliant::Hosted => false,
         };
         if is_proven {
@@ -340,8 +340,8 @@ impl Seat<'_> {
     /// reads; when it does, relies on `on` for the protocol. Kept out of line: of a guest, it is a proof this actor has
     /// not made before, rare beside one it has; and most casts are of actors the table holds.
     #[inline(never)]
-    pub(super) fn proves_kept(&mut self, on: ActorId, declared: &'static Declared, proving: &Proving) -> bool {
-        let kept = proving.kept_by(declared);
+    pub(crate) fn proves_kept(&mut self, on: ActorId, declared: DeclaredRef, proving: &Proving) -> bool {
+        let kept = proving.kept_by(&declared);
         if kept {
             self.rely(on, proving, declared);
         }
@@ -352,13 +352,13 @@ impl Seat<'_> {
     /// Relies on the actor `on` stands for for the protocol `proving` reads, which this turn proved of it, reading its
     /// type as `read`: holds what it did not hold yet, asking for each, or, in a guest's code, asks its host, which
     /// checks the proof again and holds it for the guest. Nothing of a native actor (ADR-0054).
-    pub(super) fn rely(&mut self, on: ActorId, proving: &Proving, read: &'static Declared) {
+    pub(crate) fn rely(&mut self, on: ActorId, proving: &Proving, read: DeclaredRef) {
         let (table, stood) = (self.table, &self.asked.stood_seats);
         let ended = |id: ActorId| has_ended(table, stood, id);
         let effects = &mut self.asked.buffers.effects;
         match &mut self.held {
             // A proof this actor made before, of the same type, writes nothing.
-            Reliant::Here(held) if held.proven(on, proving, read) => {}
+            Reliant::Here(held) if held.proven(on, proving, &read) => {}
             Reliant::Here(held) => {
                 let relying = proving.relying().iter().copied();
                 held.rely((self.me, on), (proving.id(), read), relying, (&ended, effects));
@@ -617,7 +617,7 @@ impl Seat<'_> {
             last.bytes = joined;
             return Ok(());
         }
-        let sent_as = SentAs::Actor(self.declared);
+        let sent_as = SentAs::Actor(self.declared.clone());
         self.asked.buffers.mailed.push(Mailed { by: self.me, sent_as, to, count: self.sent, kind, bytes, tie, due });
 
         Ok(())
@@ -641,11 +641,20 @@ impl Seat<'_> {
             self.asked.carrying.clear();
             return Err(EncodeError::NotCarried { name: "Given" });
         }
-        let (kind, sent_as) = (KindId::of::<K>(), SentAs::Actor(self.declared));
+        let (kind, sent_as) = (KindId::of::<K>(), SentAs::Actor(self.declared.clone()));
         for to in to {
             self.sent += 1;
             let (count, tie, due) = (self.sent, Tie::TELL, Due::Never);
-            self.asked.buffers.mailed.push(Mailed { by: self.me, sent_as, to, count, kind, bytes, tie, due });
+            self.asked.buffers.mailed.push(Mailed {
+                by: self.me,
+                sent_as: sent_as.clone(),
+                to,
+                count,
+                kind,
+                bytes,
+                tie,
+                due,
+            });
         }
 
         Ok(())
@@ -792,21 +801,21 @@ impl Seat<'_> {
 
     /// What the type of the actor `id` stands for declares: this actor, its parent, a child this turn stood up, or one
     /// the table holds. An actor's own `begin`, and its parent's, may run before the table holds either.
-    pub(super) fn declared_at(&self, id: ActorId) -> Option<&'static Declared> {
+    pub(crate) fn declared_at(&self, id: ActorId) -> Option<DeclaredRef> {
         self.declared_here(id).or_else(|| self.table.declared(id))
     }
 
     /// What the type of the actor `id` stands for declares, when this turn holds it without the table: this actor,
     /// its parent, or a child this turn stood up.
-    pub(super) fn declared_here(&self, id: ActorId) -> Option<&'static Declared> {
+    pub(crate) fn declared_here(&self, id: ActorId) -> Option<DeclaredRef> {
         let is_me = id == self.me.id;
         if is_me {
-            return Some(self.declared);
+            return Some(self.declared.clone());
         }
         if let Above::Actor(parent, declared) = self.above {
             let is_parent = id == parent.id;
             if is_parent {
-                return Some(declared);
+                return Some(declared.clone());
             }
         }
 
@@ -818,22 +827,22 @@ impl Seat<'_> {
     /// the stamp by the types it holds, its own and its parent's, and never by what the table holds of the sender now
     /// (ADR-0015, ADR-0058).
     #[cfg(feature = "guest")]
-    pub(super) fn hosted_type(&self, sent_as: SenderType) -> SentType {
+    pub(crate) fn hosted_type(&self, sent_as: SenderType<'_>) -> SentType {
         let parent = match self.above {
-            Above::Actor(_, declared) => Some(declared),
+            Above::Actor(_, declared) => Some(declared.as_declared()),
             Above::Chassis | Above::Elsewhere(_) => None,
         };
-        let mut held = [Some(self.declared), parent].into_iter().flatten();
+        let mut held = [Some(self.declared.as_declared()), parent].into_iter().flatten();
 
         held.find(|declared| sent_as.is(declared.id()))
-            .map_or(SentType::Unknown, |declared| SentType::Of(declared.name()))
+            .map_or(SentType::Unknown, |declared| SentType::Of(declared.name().clone()))
     }
 
     /// The actor this one stands beneath, and its seat, live or not: none for a root.
-    pub(super) const fn above(&self) -> Option<Seated> {
+    pub(crate) const fn above(&self) -> Option<Seated> {
         match self.above {
             Above::Chassis => None,
-            Above::Actor(parent, _) | Above::Elsewhere(parent) => Some(parent),
+            Above::Actor(parent, _) | Above::Elsewhere(parent) => Some(*parent),
         }
     }
 
@@ -890,7 +899,7 @@ impl Seat<'_> {
         let (me, before) = self.ask_spawn(id, &segment, Code::Linked(declared));
 
         let stood_before = self.asked.stood.len();
-        let above = Above::Actor(self.me, self.declared);
+        let above = Above::Actor(self.me, self.declared.clone());
         let table = self.table;
         let asked = &mut *self.asked;
         let mut keeping = Keeping::default();
@@ -902,10 +911,11 @@ impl Seat<'_> {
             Reach::Claimed => Keeps::Claimed(&mut spares),
         };
         let (keeps, pool, held) = keeps.split(asked.most_kept_bytes);
+        let declared_ref = Declared::of_ref::<C>();
         let child = Seat {
             me,
             path: &path,
-            above,
+            above: &above,
             table,
             made: &(),
             asked,
@@ -913,14 +923,14 @@ impl Seat<'_> {
             held,
             sent: 0,
             sent_before: 0,
-            declared,
+            declared: declared_ref,
             owing: Owing::NOTHING,
             due: Due::Never,
         };
         let began = C::begin(config, &mut Beginning { seat: child, instances, pool, of: PhantomData });
         match began {
             Ok(actor) => {
-                self.stand(me, path, above, declared, Box::new(actor), keeping);
+                self.stand(me, path, above, declared_ref.clone(), Box::new(actor), keeping);
 
                 Ok(ActorRef::new(me))
             }
@@ -962,13 +972,13 @@ impl Seat<'_> {
         let made = guests.made(code.id(), declared).ok_or(Refused::NotMade)?;
         let config = config_bytes(config).map_err(|_| Refused::NotMade)?;
         let from = if is_locked {
-            Code::Locked(made)
+            Code::Locked(made.clone())
         } else {
-            Code::Blob(made)
+            Code::Blob(made.clone())
         };
 
         let child = self.spawn_other(instances, id, &segment, path, from, &config, |config, birth| {
-            guests.begin(code, made, config, birth)
+            guests.begin(code, &made, config, birth)
         })?;
 
         Ok(ActorRef::new(child))
@@ -1015,7 +1025,7 @@ impl Seat<'_> {
         };
         let guests = instances.guests();
         let made = guests.named(code.id(), kind).ok_or(Refused::NotMade)?;
-        let declared = made.declared;
+        let declared = made.declared.clone();
 
         // This actor's type names no type of the child's, so where it stands and how it is keyed are read from the blob's
         // declaration, as a guest's host reads a guest's spawn (ADR-0022).
@@ -1027,23 +1037,23 @@ impl Seat<'_> {
         }
 
         // What the reference is proven for is what the child is relied on for, which its own code must keep too.
-        if !P::PROVING.kept_by(declared) {
+        if !P::PROVING.kept_by(&declared) {
             return Err(Refused::Nonconforming);
         }
         if declared.config() != KindId::of::<C>() {
             return Err(Refused::Config);
         }
-        self.staged(declared)?;
-        self.reaching(declared)?;
+        self.staged(&declared)?;
+        self.reaching(&declared)?;
         let config = config_bytes(config).map_err(|_| Refused::NotMade)?;
         let from = if is_locked {
-            Code::Locked(made)
+            Code::Locked(made.clone())
         } else {
-            Code::Blob(made)
+            Code::Blob(made.clone())
         };
 
         let child = self.spawn_other(instances, id, &segment, path, from, &config, |config, birth| {
-            guests.begin(code, made, config, birth)
+            guests.begin(code, &made, config, birth)
         })?;
         if !is_locked {
             self.rely(child.id, P::PROVING, declared);
@@ -1092,19 +1102,19 @@ impl Seat<'_> {
         config: &Config,
         begin: impl FnOnce(&[u8], Birth<'_>) -> Result<Box<dyn Runs>, Refused>,
     ) -> Result<Seated, Refused> {
-        let declared = from.declared();
+        let declared = from.declared_ref();
         let claims_before = self.asked.claims.len();
         self.hand_config(&config.carried).map_err(|_| Refused::NotMade)?;
         let (me, before) = self.ask_spawn(id, segment, from);
 
         let stood_before = self.asked.stood.len();
-        let above = Above::Actor(self.me, self.declared);
+        let above = Above::Actor(self.me, self.declared.clone());
         let (refers, carried) = (&config.held, &config.carried);
         let mut keeping = Keeping::default();
         let birth = Birth {
             me,
             path: &path,
-            above,
+            above: &above,
             table: self.table,
             asked: &mut *self.asked,
             instances,
@@ -1172,11 +1182,10 @@ impl Seat<'_> {
     pub(super) fn ask_spawn(&mut self, id: ActorId, segment: &PathSegment, from: Code) -> (Seated, Marks) {
         let seat = self.asked.seats.take();
         let before = self.asked.buffers.marks();
-        let spawn = segment.key().map_or(What::Spawn { from, seat }, |key| What::SpawnInstanced {
-            from,
-            key: key.clone(),
-            seat,
-        });
+        let spawn = match segment.key() {
+            None => What::Spawn { from, seat },
+            Some(key) => What::SpawnInstanced { from, key: key.clone(), seat },
+        };
         self.ask(spawn);
 
         (Seated { id, seat }, before)
@@ -1184,12 +1193,12 @@ impl Seat<'_> {
 
     /// Stands up the child `me`, at `path`, beneath `above`, of the type `declared`, run by `actor` and keeping
     /// `keeping`, once its `begin` succeeded.
-    pub(super) fn stand(
+    pub(crate) fn stand(
         &mut self,
         me: Seated,
         path: ActorPath,
         above: Above,
-        declared: &'static Declared,
+        declared: DeclaredRef,
         actor: Box<dyn Runs>,
         keeping: Keeping,
     ) {

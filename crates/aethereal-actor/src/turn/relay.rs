@@ -15,7 +15,7 @@ use super::{Chain, Logger, Turning};
 use crate::{
     Above, Arena, Asked, Asking, Batch, BlobId, Cancelled, Cancels, Due, Ended, Fault, Gift, Holds, Instances, Item,
     Keeping, Keeps, Kept, Mail, MailId, Mailed, Owed, Owes, Peeked, PinSource, Pinning, Preparing, Puts, Reads, Runs,
-    Seated, Seats, SenderType, Stored, Table, Tie, Tied, Unanswered, What, holders, pins,
+    Seated, Seats, SenderType, SentAs, Stored, Table, Tie, Tied, Unanswered, What, holders, pins,
 };
 use aethereal_data::{ActorPath, Digest, KindId, Plain};
 use alloc::collections::BTreeMap;
@@ -66,7 +66,7 @@ struct Copied {
     bytes: Vec<u8>,
     /// A pin on each blob the bytes refer to, each at where its reference begins in them, in that order.
     pins: Vec<Pinning>,
-    sender_type: SenderType,
+    sent_as: SentAs,
     /// The most bytes a read of it may allocate.
     limit: usize,
 }
@@ -87,7 +87,7 @@ enum Answering {
 pub struct Apart<'a> {
     pub me: Seated,
     pub path: &'a ActorPath,
-    pub above: Above,
+    pub above: &'a Above,
     /// A snapshot of the table as the step its item was handed in began: nothing of the live engine.
     pub table: &'a dyn Table,
     pub keeping: &'a mut Keeping,
@@ -159,8 +159,8 @@ impl<'a> Turning<'a> {
 
     /// What stands above the actor whose turn it is.
     #[must_use]
-    pub const fn above(&self) -> Above {
-        self.above
+    pub fn above(&self) -> Above {
+        self.above.clone()
     }
 
     /// How many pieces of mail the actor had sent before this turn.
@@ -275,7 +275,7 @@ impl<'a> Turning<'a> {
             if let Tied::Asks(count) = mailed.tie.read() {
                 mailed.tie = Tie::asks(count + offset);
             }
-            asked.copy_mail(&apart.arena, mailed);
+            asked.copy_mail(&apart.arena, &mailed);
         }
         for (by, mut awaited) in apart.asks.drain(..) {
             awaited.asking_mut().count += offset;
@@ -398,7 +398,7 @@ impl Copied {
             kind: mail.kind(),
             bytes: mail.bytes().to_vec(),
             pins,
-            sender_type: mail.sender_type(),
+            sent_as: mail.sender_type().stamped().cloned().unwrap_or(SentAs::Engine),
             limit: mail.limit(),
         }
     }
@@ -482,7 +482,7 @@ impl Relayed {
     fn run(
         &self,
         actor: &mut dyn Runs,
-        (me, path, above, table, sent): (Seated, &ActorPath, Above, &dyn Table, u64),
+        (me, path, above, table, sent): (Seated, &ActorPath, &Above, &dyn Table, u64),
         (keeping, instances, cancel): (&mut Keeping, &mut Instances, &dyn Cancels),
         arrived: Vec<(Seated, Kept)>,
         asked: &mut Asked,
@@ -503,7 +503,15 @@ impl Relayed {
                 Carried::Ended(ended) => Item::Ended(ended.clone()),
                 Carried::Mail { mail, answering } => {
                     pins = PinSource::lying(&mail.bytes, &mail.pins);
-                    let sent = Mail::new(mail.kind, &mail.bytes, &pins, *source, mail.sender_type, *chain, mail.limit);
+                    let sent = Mail::new(
+                        mail.kind,
+                        &mail.bytes,
+                        &pins,
+                        *source,
+                        SenderType::Stamped(&mail.sent_as),
+                        *chain,
+                        mail.limit,
+                    );
                     match answering {
                         Answering::Not => Item::Mail(sent),
                         Answering::Answer(asking) => Item::Answer { mail: sent, asking },

@@ -11,7 +11,9 @@
 //! it, which no move of the group alone proves again. The copies of every holder's set are scanned only to name those
 //! holders, once the publish is refused.
 
-use crate::{Bytes, Declared, Dependent, Guests, HeldBy, LiveGuest, Refused, Reliance, Relying, Table, Unkept};
+use crate::{
+    Bytes, Declared, DeclaredRef, Dependent, Guests, HeldBy, LiveGuest, Refused, Reliance, Relying, Table, Unkept,
+};
 use aethereal_data::{ActorId, KindId, KindName};
 use alloc::collections::btree_map::Entry;
 use alloc::collections::{BTreeMap, BTreeSet};
@@ -26,7 +28,7 @@ pub struct Group {
 /// A kind's head as a group would make it: the blob, and what the type the blob makes of the kind declares.
 struct Making {
     blob: Bytes,
-    made: &'static Declared,
+    made: DeclaredRef,
 }
 
 /// A reliance on one guest, by the guest's id and the reliance's order among reliances: what the holders inside a group
@@ -50,10 +52,10 @@ impl Group {
             if types.is_empty() {
                 return Err(Refused::NotMade);
             }
-            for &made in types.iter() {
+            for made in types.iter() {
                 match heads.entry(made.name().clone()) {
                     Entry::Vacant(vacant) => {
-                        vacant.insert(Making { blob: blob.clone(), made });
+                        vacant.insert(Making { blob: blob.clone(), made: made.clone() });
                     }
                     Entry::Occupied(taken) => return Err(Refused::Twice(taken.key().clone())),
                 }
@@ -76,7 +78,7 @@ impl Group {
         for (kind, making) in &self.heads {
             table.guests_of(kind, &mut |guest| {
                 if guest.blob != making.blob.id() {
-                    moving.push((guest, making.made));
+                    moving.push((guest, making.made.as_declared()));
                 }
             });
         }
@@ -109,7 +111,7 @@ impl Group {
 /// hold what they move with. Any other holder is outside the group and took it since the publish was checked, as a
 /// guest stood up on its kind's head since then can: it does not move, so no move of the group proves it again.
 #[must_use]
-pub fn unkept(table: &dyn Table, moving: &[(LiveGuest<'_>, &'static Declared)]) -> Option<(usize, Unkept)> {
+pub fn unkept(table: &dyn Table, moving: &[(LiveGuest<'_>, &Declared)]) -> Option<(usize, Unkept)> {
     let inside: BTreeSet<u64> = moving.iter().map(|(guest, _)| guest.id.bits()).collect();
     let tally = tally(moving, &inside);
 
@@ -149,7 +151,7 @@ fn holder_outside(table: &dyn Table, inside: &BTreeSet<u64>, on: ActorId, relyin
 
 /// How many holders inside the group, the guests `moving`, whose ids are `inside`, hold each reliance on a guest of the
 /// group, as the table's copies of their sets hold them.
-fn tally(moving: &[(LiveGuest<'_>, &'static Declared)], inside: &BTreeSet<u64>) -> BTreeMap<Held, u32> {
+fn tally(moving: &[(LiveGuest<'_>, &Declared)], inside: &BTreeSet<u64>) -> BTreeMap<Held, u32> {
     let mut tally = BTreeMap::new();
     let holding = moving.iter().flat_map(|(guest, _)| guest.holding);
     for &(on, relying) in holding.filter(|(on, _)| inside.contains(&on.bits())) {

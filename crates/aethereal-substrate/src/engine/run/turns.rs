@@ -146,7 +146,7 @@ impl Reading<'_> {
                             let mut turning = Turning::new(
                                 me,
                                 &seat.path,
-                                seat.above,
+                                &seat.above,
                                 &table,
                                 &seat.made,
                                 asked,

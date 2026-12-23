@@ -4,9 +4,11 @@
 #[cfg(feature = "std")]
 use crate::Bytes;
 use crate::{
-    BlobId, Declared, Due, ErasedActorRef, Fault, How, Payload, Relying, SeatNumber, Seated, SentAs, Unreadable,
+    BlobId, Declared, DeclaredRef, Due, ErasedActorRef, Fault, How, Payload, Relying, SeatNumber, Seated, SentAs,
+    Unreadable,
 };
 use aethereal_data::{ActorId, KeyName, KindId, KindName, PathSegment, Plain};
+use alloc::sync::Arc;
 #[cfg(feature = "std")]
 use alloc::vec::Vec;
 
@@ -105,7 +107,7 @@ pub enum What {
     /// The asking actor moved onto its kind's head in the step, and runs the code `made` names, the head's type of its
     /// kind, from now on: its path, seat and place in the table are as they were. Written by the engine as the actor's
     /// group moved between steps (ADR-0054).
-    Moved { made: &'static BlobType },
+    Moved { made: Arc<BlobType> },
     /// The asking actor relies on the guest `on` stands for for `relying` from now on: it proved a reference to the
     /// guest for the reliance's kind, and did not hold the reliance yet (ADR-0054). The table keeps it under the guest's
     /// id, as one more holder of the reliance. Many actors rely on one guest, and a count is a sum, so they fold alike
@@ -146,7 +148,7 @@ impl Effect {
 /// their own, is sent by the actor `by` names, as the type `sent_as` stands for, to the actor `to` names, in its seat,
 /// as the turn resolved the target it was given. `count` is the sender's count of mail sent, which with the sender is
 /// the mail's id.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mailed {
     pub by: Seated,
     /// The type `by` sent it as, stamped as it was sent, while `by` is live in its turn: what a guard reads of the
@@ -270,23 +272,23 @@ pub enum Level {
 }
 
 /// The code an actor is made from (ADR-0009).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Code {
     /// The program's own actor type, as it declares itself (ADR-0013).
     Linked(&'static Declared),
     /// An actor type a blob makes, as its section declares it, kept by the blob's host (ADR-0015).
-    Blob(&'static BlobType),
+    Blob(Arc<BlobType>),
     /// An actor type a blob makes, locked to that exact blob for its lifetime: never joins `Library` head-upgrade
     /// groups and never blocks or moves on a publish.
-    Locked(&'static BlobType),
+    Locked(Arc<BlobType>),
 }
 
-/// An actor type a blob makes: the blob, and what the type declares, as the blob's section says. Its host keeps one
-/// for each type of each blob it takes in, so a [`Code`] names it by one pointer, as it names a linked type.
-#[derive(Debug, PartialEq, Eq)]
+/// An actor type a blob makes: the blob, and what the type declares, as the blob's section says. Its host keeps a
+/// shared handle for each type of each blob it takes in, freed once the blob and its actors unload (ADR-0015).
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BlobType {
     pub blob: BlobId,
-    pub declared: &'static Declared,
+    pub declared: DeclaredRef,
 }
 
 impl BlobType {
@@ -303,20 +305,26 @@ impl BlobType {
 impl Code {
     /// What the actor type the code makes declares (ADR-0013).
     #[must_use]
-    pub const fn declared(&self) -> &'static Declared {
+    pub fn declared(&self) -> &Declared {
         match self {
             Self::Linked(declared) => declared,
-            Self::Blob(made) | Self::Locked(made) => made.declared,
+            Self::Blob(made) | Self::Locked(made) => &made.declared,
+        }
+    }
+
+    /// A reference-counted or static handle to what the actor type the code makes declares (ADR-0013).
+    #[must_use]
+    pub fn declared_ref(&self) -> DeclaredRef {
+        match self {
+            Self::Linked(declared) => DeclaredRef::from_static(declared),
+            Self::Blob(made) | Self::Locked(made) => made.declared.clone(),
         }
     }
 
     /// The kind of actor the code makes: the actor's name in its path.
     #[must_use]
-    pub const fn kind(&self) -> &KindName {
-        match self {
-            Self::Linked(declared) => declared.name(),
-            Self::Blob(made) | Self::Locked(made) => made.declared.name(),
-        }
+    pub fn kind(&self) -> &KindName {
+        self.declared().name()
     }
 
     /// The segment of the singleton this code makes.

@@ -5,12 +5,13 @@ use crate::id::spawned;
 use crate::log::{MOST_RECENT, share};
 use crate::{ByActor, Context, Part, View};
 use aethereal_actor::{
-    Arena, BlobId, BlobType, Code, Declared, Effect, LiveGuest, Relied, Relies, Relying, SeatNumber, What,
+    Arena, BlobId, BlobType, Code, Declared, DeclaredRef, Effect, LiveGuest, Relied, Relies, Relying, SeatNumber, What,
 };
 use aethereal_data::{ActorId, KindName, PathSegment};
 use std::collections::{HashMap, VecDeque};
 use std::hash::BuildHasherDefault;
 use std::num::NonZeroUsize;
+use std::sync::Arc;
 
 /// The view of which actors are live, keyed by an actor's own id (ADR-0011).
 ///
@@ -58,7 +59,7 @@ impl Standing {
         ids.filter_map(move |(&key, &blob)| {
             let entry = self.live.get(&key)?;
             let (id, seat, declared, reliances) =
-                (ActorId::new(key), entry.seat, entry.declared, entry.relies.reliances());
+                (ActorId::new(key), entry.seat, &entry.declared, entry.relies.reliances());
 
             Some(LiveGuest { id, seat, declared, blob, reliances, holding: self.holding(key) })
         })
@@ -138,7 +139,7 @@ pub struct Entry {
     /// The seat the actor sits in, or sat in once it has gone.
     seat: SeatNumber,
     /// What the actor's type declares (ADR-0013).
-    declared: &'static Declared,
+    declared: DeclaredRef,
     /// What the actor is relied on for: written as it is made, by its code, and changed as each holder of a proof of it
     /// relies on it or ends (ADR-0054).
     relies: Relies,
@@ -151,7 +152,7 @@ pub enum Record {
     /// The actor ended.
     Ended,
     /// The actor runs the code `made` names from now on, as it moved onto its kind's head (ADR-0054).
-    Moved { made: &'static BlobType },
+    Moved { made: Arc<BlobType> },
     /// The actor, a guest, is relied on for this by one more holder (ADR-0054).
     Relied(Relying),
     /// The actor, a guest, is relied on for this by one fewer holder, which has ended (ADR-0054).
@@ -183,8 +184,8 @@ impl Entry {
     }
 
     /// What the actor's type declares.
-    pub(super) const fn declared(&self) -> &'static Declared {
-        self.declared
+    pub(crate) fn declared(&self) -> DeclaredRef {
+        self.declared.clone()
     }
 
     /// What the actor is relied on for (ADR-0054).
@@ -217,11 +218,11 @@ impl View for Actors {
     fn fold(shard: &mut Standing, key: u64, record: Record, _: &[Arena]) {
         match record {
             Record::Made { above, segment, seat, from } => {
-                let declared = from.declared();
+                let declared = from.declared_ref();
                 if let Code::Blob(made) = from {
                     shard.guests.entry(declared.name().clone()).or_default().insert(key, made.blob);
                 }
-                let relies = Relies::of(declared);
+                let relies = Relies::of(&declared);
                 let held = shard.live.insert(key, Entry { above, segment, seat, declared, relies });
                 assert!(
                     held.is_none(),
@@ -231,7 +232,7 @@ impl View for Actors {
             Record::Ended => {
                 shard.holding.remove(&key);
                 if let Some(entry) = shard.live.remove(&key) {
-                    shard.unlist(key, entry.declared);
+                    shard.unlist(key, &entry.declared);
                     shard.ended.keep(key, entry.ended());
                 }
             }
@@ -273,7 +274,7 @@ impl View for Actors {
             // An actor that ended in the step it moved in is kept as it was.
             Record::Moved { made } => {
                 if let Some(entry) = shard.live.get_mut(&key) {
-                    entry.declared = made.declared;
+                    entry.declared = made.declared.clone();
                     if let Some(ids) = shard.guests.get_mut(made.declared.name()) {
                         ids.insert(key, made.blob);
                     }
@@ -288,12 +289,12 @@ fn record(effect: &Effect) -> Option<(u64, Record)> {
     let by = effect.by();
     let seat = effect.seated().seat;
     let (id, record) = match effect.what() {
-        What::Root { from } => (by, Record::Made { above: None, segment: from.singleton(), seat, from: *from }),
+        What::Root { from } => (by, Record::Made { above: None, segment: from.singleton(), seat, from: from.clone() }),
         What::RootInstanced { from, key } => {
-            (by, Record::Made { above: None, segment: from.instanced(key), seat, from: *from })
+            (by, Record::Made { above: None, segment: from.instanced(key), seat, from: from.clone() })
         }
         What::Failed(_) | What::Close => (by, Record::Ended),
-        What::Moved { made } => (by, Record::Moved { made }),
+        What::Moved { made } => (by, Record::Moved { made: made.clone() }),
         What::Relied { on, relying } => (*on, Record::Relied(*relying)),
         What::Unrelied { on, relying } => (*on, Record::Unrelied(*relying)),
         What::Holding { on, relying } => (by, Record::Relies { on: *on, relying: *relying }),
@@ -311,9 +312,9 @@ fn record(effect: &Effect) -> Option<(u64, Record)> {
 }
 
 /// The code of the child `effect` stands up, or none for an effect that stands up no child.
-const fn made_from(effect: &Effect) -> Option<Code> {
+fn made_from(effect: &Effect) -> Option<Code> {
     match effect.what() {
-        What::Spawn { from, .. } | What::SpawnInstanced { from, .. } => Some(*from),
+        What::Spawn { from, .. } | What::SpawnInstanced { from, .. } => Some(from.clone()),
         _ => None,
     }
 }

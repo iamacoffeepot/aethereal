@@ -32,8 +32,8 @@ use crate::records::{
 };
 use crate::section;
 use crate::{
-    Above, Actors, ActorsReader, Asked, Asking, BlobId, Bytes, Children, Declared, Due, Ended, EngineStats, Fault, How,
-    Item, Recent, RecentWire, Tie, Tied, Unanswered,
+    Above, Actors, ActorsReader, Asked, Asking, BlobId, Bytes, Children, Declared, DeclaredRef, Due, Ended,
+    EngineStats, Fault, How, Item, Recent, RecentWire, Tie, Tied, Unanswered,
 };
 use crate::{
     Arena, Beginning, Birth, BlobType, Cancels, Closing, CompiledCode, Guests, HostPuts, Instances, Keeps, Mail,
@@ -416,9 +416,7 @@ std::thread_local! {
     static ELSEWHERE: RefCell<Vec<SeatNumber>> = const { RefCell::new(Vec::new()) };
     /// Which of the call under way's turns is running, counted from zero.
     static TURN: Cell<u32> = const { Cell::new(0) };
-    /// The type of each blob's the guest has spawned from, as it holds the type declares: kept for as long as the
-    /// guest runs, as what its own types declare is.
-    static BLOB_TYPES: RefCell<Vec<&'static BlobType>> = const { RefCell::new(Vec::new()) };
+
 }
 
 /// The most bytes of buffers a guest keeps for its actors, the engine's default for each native actor (ADR-0042,
@@ -450,7 +448,7 @@ fn begin<A: Upgrades>(
     let config = A::Config::decode(&mut reader)?;
     let Standing { path, above } = standing;
     // A guest's code keeps no resource, and keeps its buffers in its own memory (ADR-0010, ADR-0015, ADR-0062).
-    let mut beginning = Beginning::beneath(me, path, *above, host, asked, instances, Keeps::Claimed(spares));
+    let mut beginning = Beginning::beneath(me, path, above, host, asked, instances, Keeps::Claimed(spares));
     let actor = A::begin(config, &mut beginning)?;
 
     Ok(Box::new(actor))
@@ -677,7 +675,7 @@ pub fn turns(types: &[Type], calls: &'static Calls, handle: u32, items: u32, len
             let Standing { path, above } = &*standing;
             let keeps = Keeps::Claimed(spares);
             let turning =
-                Turning::new(*me, path, *above, &host, &host, asked, instances, keeps, sent, source, chain, tie, due);
+                Turning::new(*me, path, above, &host, &host, asked, instances, keeps, sent, source, chain, tie, due);
             // Only a blocking turn reads whether it was asked to stop, from its host: a sync turn makes no call out.
             let asked_to_stop = AskedToStop { calls };
             let turning = if runs.declared().is_blocking() {
@@ -725,7 +723,11 @@ enum Inboxed<'a> {
 
 /// One item read from the inbox, its head, and what follows it, its mail sent as `sender_type` and read within
 /// `read_limit` bytes.
-fn read_item(items: &[u8], sender_type: SenderType, read_limit: usize) -> Option<(Inboxed<'_>, ItemHead, &[u8])> {
+fn read_item<'a>(
+    items: &'a [u8],
+    sender_type: SenderType<'a>,
+    read_limit: usize,
+) -> Option<(Inboxed<'a>, ItemHead, &'a [u8])> {
     let head = ItemHead::read(items)?;
     let rest = items.get(ItemHead::BYTES..)?;
     let (bytes, rest) = rest.split_at_checked(head.len as usize)?;
@@ -871,7 +873,8 @@ impl Guest {
     /// bug in the guest's code, never a state to recover from: the panic traps the call, so its host reads none of
     /// what the call asked for, the child's spawn among it, and ends every actor in the instance (ADR-0015).
     fn keep(&mut self, types: &[Type], runs: Box<dyn Runs>, me: Seated, standing: Standing) -> Held {
-        let kind = runs.declared().name();
+        let declared = runs.declared();
+        let kind = declared.name();
         // `guest!` lists every type the guest makes, and a turn begins a child of no type it makes only as a child
         // of other code, which is held elsewhere: so a child of no type here is a bug in the guest's library.
         let Some(actor) = lodged(types, runs) else {
@@ -1366,7 +1369,7 @@ pub fn end_at(types: &[Type], calls: &'static Calls, handle: u32, why: u32) -> u
         let host = Host::new(calls);
         let Guest { asked, instances, out, unread, spares, .. } = &mut *guest;
         let Standing { path, above } = &standing;
-        let ended = runs.end(Closing::new(me, path, *above, &host, asked, instances, Keeps::Claimed(spares), 0, why));
+        let ended = runs.end(Closing::new(me, path, above, &host, asked, instances, Keeps::Claimed(spares), 0, why));
         write_ends(out, asked, (0, unread), &mut Counted::default());
         let last = match ended {
             Ok(()) => Last::Ran,
@@ -1618,35 +1621,26 @@ impl Guests for Calling {
 
     /// The type the guest holds `declared` declares, of the blob `code`: its host checks that the blob makes it as
     /// the guest holds it when it is asked to begin a child of it, and refuses the child otherwise.
-    fn made(&self, code: BlobId, declared: &'static Declared) -> Option<&'static BlobType> {
-        BLOB_TYPES.with_borrow_mut(|types| {
-            let known = types.iter().copied().find(|made| made.is(code, declared));
-            if let Some(made) = known {
-                return Some(made);
-            }
-            let made: &'static BlobType = Box::leak(Box::new(BlobType { blob: code, declared }));
-            types.push(made);
-
-            Some(made)
-        })
+    fn made(&self, code: BlobId, declared: &'static Declared) -> Option<Arc<BlobType>> {
+        Some(Arc::new(BlobType { blob: code, declared: DeclaredRef::from_static(declared) }))
     }
 
     /// Nothing: a guest takes in no code, so it reads no blob's types it does not hold. Its host does not spawn a child
     /// by name for it, and it opens no publisher to publish any blob with.
-    fn named(&self, _: BlobId, _: &KindName) -> Option<&'static BlobType> {
+    fn named(&self, _: BlobId, _: &KindName) -> Option<Arc<BlobType>> {
         None
     }
 
     fn begin(
         &self,
         _: &Bytes,
-        made: &'static BlobType,
+        made: &Arc<BlobType>,
         config: &[u8],
         birth: Birth<'_>,
     ) -> Result<Box<dyn Runs>, Refused> {
         let from = Other::Blob { engine: made.blob.engine(), bits: made.blob.bits() };
 
-        self.spawn(from, made.declared, config, &birth)
+        self.spawn(from, made.declared.clone(), config, &birth)
     }
 
     fn begin_linked(
@@ -1655,7 +1649,7 @@ impl Guests for Calling {
         config: &[u8],
         birth: Birth<'_>,
     ) -> Result<Box<dyn Runs>, Refused> {
-        self.spawn(Other::Linked, declared, config, &birth)
+        self.spawn(Other::Linked, DeclaredRef::from_static(declared), config, &birth)
     }
 }
 
@@ -1665,7 +1659,7 @@ impl Calling {
     fn spawn(
         &self,
         from: Other,
-        declared: &'static Declared,
+        declared: DeclaredRef,
         config: &[u8],
         birth: &Birth<'_>,
     ) -> Result<Box<dyn Runs>, Refused> {
@@ -1682,7 +1676,7 @@ impl Calling {
             path: birth.path.clone(),
             from,
             kind: declared.name().clone(),
-            declared: section::of(declared),
+            declared: section::of(&declared),
             config: config.to_vec(),
             refs: birth.refers.iter().map(|(at, _)| *at).collect(),
             carried: birth.carried.to_vec(),
@@ -1705,12 +1699,12 @@ impl Calling {
 /// A child of other code that the guest's host began, as the guest's turn holds it: the guest keeps nothing of it,
 /// and its host hands it to the engine (ADR-0015).
 struct Begun {
-    declared: &'static Declared,
+    declared: DeclaredRef,
 }
 
 impl Runs for Begun {
-    fn declared(&self) -> &'static Declared {
-        self.declared
+    fn declared(&self) -> DeclaredRef {
+        self.declared.clone()
     }
 
     /// Never: the guest never runs it.
@@ -1888,7 +1882,7 @@ impl Table for Host {
     /// [`Self::proves`] does, for a proof the guest checked itself: of itself, its parent, or a child it stood up,
     /// which its host checks again before it relies on anything, against the type it holds of the actor, not the one
     /// the guest read (ADR-0054).
-    fn rely(&self, by: Seated, on: ActorId, (proving, _): (&Proving, &'static Declared), _: &mut Vec<Effect>) {
+    fn rely(&self, by: Seated, on: ActorId, (proving, _): (&Proving, DeclaredRef), _: &mut Vec<Effect>) {
         let mut written = [MaybeUninit::uninit(); Relying::ROOM];
         let len = Relying::write_all(proving.relying(), &mut written);
 
@@ -1897,7 +1891,7 @@ impl Table for Host {
 
     /// Nothing: the guest holds no other actor's type, and leaves every check of a send to its host, which fails the
     /// turn of a send its declaration does not reach where a native one stops the engine (ADR-0013, ADR-0015).
-    fn declared(&self, _: ActorId) -> Option<&'static Declared> {
+    fn declared(&self, _: ActorId) -> Option<DeclaredRef> {
         None
     }
 

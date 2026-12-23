@@ -15,8 +15,8 @@ use super::since::{Sees, Since};
 use super::{Done, Reading, Room, SLICE_EVERY, Seating, Work};
 use crate::{ByActor, Clock, Context, Envelope, Tying, lives};
 use aethereal_actor::{
-    Asked, Buffers, Carried, Declared, Effect, Fault, Gift, Giver, How, Mailed, SeatNumber, Seated, Seats, Tie, Tied,
-    What, Why, holders, pins,
+    Asked, Buffers, Carried, DeclaredRef, Effect, Fault, Gift, Giver, How, Mailed, SeatNumber, Seated, Seats, Tie,
+    Tied, What, Why, holders, pins,
 };
 use aethereal_data::{ActorId, ActorPath};
 use std::mem;
@@ -25,7 +25,7 @@ impl Reading<'_> {
     /// What actors read from the engine while running a turn or hop, with the step's stood actors and `sees`.
     pub(super) fn since<'b>(
         &'b self,
-        stood: &'b ByActor<(ActorPath, SeatNumber, &'static Declared)>,
+        stood: &'b ByActor<(ActorPath, SeatNumber, DeclaredRef)>,
         sees: Sees<'b>,
     ) -> Since<'b> {
         Since {
@@ -104,9 +104,17 @@ impl Reading<'_> {
             // A hop to an actor that was cut off in the step would overtake what it carries, so it is carried
             // after that.
             if lists.fusing.carries(hop.to.id) {
-                let Hop { to, from, sent_as, count, root, depth, kind, tie, due, .. } = hop;
+                let Hop { to, from, ref sent_as, count, root, depth, kind, tie, due, .. } = hop;
                 let tying = Tying::of(tie, due);
-                let envelope = |bytes| Envelope { sender_seat: from.seat, sent_as, root, depth, kind, bytes, tying };
+                let envelope = |bytes| Envelope {
+                    sender_seat: from.seat,
+                    sent_as: sent_as.clone(),
+                    root,
+                    depth,
+                    kind,
+                    bytes,
+                    tying,
+                };
                 room.streams.carry_hop(
                     to,
                     (from.id.bits(), count),
@@ -116,7 +124,7 @@ impl Reading<'_> {
                 );
                 continue;
             }
-            self.hop(&mut room, hop, clock, tally, asked, lists);
+            self.hop(&mut room, &hop, clock, tally, asked, lists);
         }
         // What each actor kept as the part ran sent is noted once, however many turns it took.
         for (me, stepped) in lists.fusing.kept() {

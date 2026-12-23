@@ -91,10 +91,10 @@ impl Table for Listed {
     }
 
     /// Every actor listed is a leaf.
-    fn declared(&self, id: ActorId) -> Option<&'static Declared> {
+    fn declared(&self, id: ActorId) -> Option<crate::DeclaredRef> {
         let is_listed = self.is_live(id);
 
-        is_listed.then(Declared::of::<Leaf>)
+        is_listed.then(|| crate::DeclaredRef::from_static(Declared::of::<Leaf>()))
     }
 }
 
@@ -263,7 +263,7 @@ const CHAIN: Chain = Chain { root: MailId { sender: ME.id, count: 1 }, depth: 1 
 fn opened<'a, Me: Actor<Mode = SyncTurn>>(
     me: Seated,
     path: &'a ActorPath,
-    above: Above,
+    above: &'a Above,
     table: &'a dyn Table,
     asked: &'a mut Asked,
     source: Seated,
@@ -313,7 +313,7 @@ fn child_begins_inside_its_parents_turn() {
     // under the id, path, and seat its spawn gives it, and two children given one seat.
     let table = Listed::default();
     let mut asked = Asked::new();
-    let mut turn = opened::<Herald>(ME, &ROOT, Above::Chassis, &table, &mut asked, ME);
+    let mut turn = opened::<Herald>(ME, &ROOT, &Above::CHASSIS, &table, &mut asked, ME);
     let Ok(branch) = turn.spawn::<Branch>(&(), BranchConfig { leaves: 2, last_fails: false }) else {
         panic!("the branch and its leaves begin");
     };
@@ -345,7 +345,7 @@ fn a_child_this_turn_stood_up_is_found_beneath_its_actor_and_no_other() {
     // another actor, or one of another kind (ADR-0022).
     let table = Listed::default();
     let mut asked = Asked::new();
-    let mut turn = opened::<Herald>(ME, &ROOT, Above::Chassis, &table, &mut asked, ME);
+    let mut turn = opened::<Herald>(ME, &ROOT, &Above::CHASSIS, &table, &mut asked, ME);
     let Ok(leaf) = turn.spawn::<Leaf>(&0, LeafConfig { fails: false }) else {
         panic!("the leaf begins");
     };
@@ -366,7 +366,7 @@ fn used_key_is_refused_and_asks_for_nothing() {
     let held_id = table.child(ME.id, &held.last());
     let table = Listed(vec![(Seated { id: held_id, seat: SeatNumber::new(7) }, held)]);
     let mut asked = Asked::new();
-    let mut turn = opened::<Herald>(ME, &ROOT, Above::Chassis, &table, &mut asked, ME);
+    let mut turn = opened::<Herald>(ME, &ROOT, &Above::CHASSIS, &table, &mut asked, ME);
 
     assert!(turn.spawn::<Leaf>(&0, LeafConfig { fails: false }).is_ok());
     assert_eq!(turn.spawn::<Leaf>(&0, LeafConfig { fails: false }), Err(Refused::KeyTaken));
@@ -380,7 +380,7 @@ fn failed_begin_leaves_its_fault_and_no_child() {
     // failed begin used up, mail it or a child of it sent kept, and a line it logged lost.
     let table = Listed::default();
     let mut asked = Asked::new();
-    let mut turn = opened::<Herald>(ME, &ROOT, Above::Chassis, &table, &mut asked, ME);
+    let mut turn = opened::<Herald>(ME, &ROOT, &Above::CHASSIS, &table, &mut asked, ME);
     let refused = turn.spawn::<Branch>(&(), BranchConfig { leaves: 2, last_fails: true });
     let Err(Refused::Began(fault)) = refused else {
         panic!("the branch's last leaf fails, and the branch with it");
@@ -392,7 +392,7 @@ fn failed_begin_leaves_its_fault_and_no_child() {
     let lines: Vec<&str> = asked.lines().iter().map(|line| asked.text(line)).collect();
     assert_eq!(lines, ["told to fail"]);
 
-    let mut turn = opened::<Herald>(ME, &ROOT, Above::Chassis, &table, &mut asked, ME);
+    let mut turn = opened::<Herald>(ME, &ROOT, &Above::CHASSIS, &table, &mut asked, ME);
     assert!(turn.spawn::<Branch>(&(), BranchConfig { leaves: 0, last_fails: false }).is_ok());
     let (buffers, stood, _, seats, _) = asked.into_parts();
     assert_eq!(buffers.effects, [Effect::new(ME, branch_spawn(0))]);
@@ -406,15 +406,15 @@ fn begin_and_end_send_as_their_own_actor() {
     // closing turn that does not learn why it runs.
     let table = Listed(vec![(ME, ROOT.clone())]);
     let mut asked = Asked::new();
-    let mut turn = opened::<Leaf>(ME, &ROOT, Above::Chassis, &table, &mut asked, ME);
+    let mut turn = opened::<Leaf>(ME, &ROOT, &Above::CHASSIS, &table, &mut asked, ME);
     let Ok(herald) = turn.spawn::<Herald>(&(), Poke) else {
         panic!("the herald begins");
     };
     // The herald's `begin` sends as the herald: stamped with its type, not its parent's (ADR-0058).
-    let sent_as = SentAs::Actor(Declared::of::<Herald>());
+    let sent_as = SentAs::Actor(crate::DeclaredRef::from_static(Declared::of::<Herald>()));
     let to_parent = |kind| Mailed {
         by: herald.seated(),
-        sent_as,
+        sent_as: sent_as.clone(),
         to: ME,
         count: 1,
         kind,
@@ -431,12 +431,12 @@ fn begin_and_end_send_as_their_own_actor() {
     };
     let end = |why| {
         let mut asked = Asked::new();
-        let above = Above::Actor(ME, Declared::of::<Leaf>());
+        let above = Above::Actor(ME, crate::DeclaredRef::from_static(Declared::of::<Leaf>()));
         let mut instances = Instances::default();
         let closing = Closing::new(
             herald.seated(),
             &path,
-            above,
+            &above,
             &table,
             &mut asked,
             &mut instances,
@@ -462,7 +462,7 @@ fn child_past_the_deepest_path_is_refused() {
     };
     let table = Listed::default();
     let mut asked = Asked::new();
-    let mut turn = opened::<Herald>(ME, &deepest, Above::Chassis, &table, &mut asked, ME);
+    let mut turn = opened::<Herald>(ME, &deepest, &Above::CHASSIS, &table, &mut asked, ME);
 
     assert_eq!(turn.spawn::<Leaf>(&0, LeafConfig { fails: false }), Err(Refused::TooDeep));
     assert!(asked.effects().is_empty());
@@ -481,7 +481,7 @@ fn handler_asks_by_the_kind_of_its_mail() {
         let turning = Turning::new(
             ME,
             &ROOT,
-            Above::Chassis,
+            &Above::CHASSIS,
             table,
             &(),
             &mut asked,
@@ -494,8 +494,7 @@ fn handler_asks_by_the_kind_of_its_mail() {
             Due::Never,
         );
         // The leaf's handlers take mail from anyone, so the type its sender sent it as is never read.
-        let (sent_as, chain) =
-            (SenderType::Stamped(SentAs::Engine), Chain { root: MailId { sender: other.id, count: 1 }, depth: 1 });
+        let (sent_as, chain) = (SenderType::ENGINE, Chain { root: MailId { sender: other.id, count: 1 }, depth: 1 });
         let mail = Mail::new(kind, bytes, &PinSource::NOTHING, other, sent_as, chain, 64);
         let handled = leaf.turn(Item::Mail(mail), turning);
 
@@ -506,7 +505,7 @@ fn handler_asks_by_the_kind_of_its_mail() {
 
     let poked = Mailed {
         by: ME,
-        sent_as: SentAs::Actor(Declared::of::<Leaf>()),
+        sent_as: SentAs::Actor(crate::DeclaredRef::from_static(Declared::of::<Leaf>())),
         to: other,
         count: 1,
         kind: KindId::of::<Poked>(),
@@ -525,7 +524,7 @@ fn handler_asks_by_the_kind_of_its_mail() {
     };
     let poke = Mailed {
         by: ME,
-        sent_as: SentAs::Actor(Declared::of::<Leaf>()),
+        sent_as: SentAs::Actor(crate::DeclaredRef::from_static(Declared::of::<Leaf>())),
         to: other,
         count: 1,
         kind: KindId::of::<Poke>(),
@@ -547,7 +546,7 @@ fn mail_to_a_parent_by_what_it_takes_reaches_it_only_when_its_type_lists_every_k
     };
     let sent = |over: Above| {
         let mut asked = Asked::new();
-        let mut turn = opened::<Leaf>(ME, &path, over, &table, &mut asked, ME);
+        let mut turn = opened::<Leaf>(ME, &path, &over, &table, &mut asked, ME);
         let takes = turn.to(parent::<(Poke,)>()).send(&Poke).is_ok();
         let lacks = turn.to(parent::<(Poke, ToldToFail)>()).send(&Poke).is_ok();
         let to: Vec<Seated> = asked.into_parts().0.mailed.iter().map(|mailed| mailed.to).collect();
@@ -556,7 +555,10 @@ fn mail_to_a_parent_by_what_it_takes_reaches_it_only_when_its_type_lists_every_k
     };
 
     let nowhere = |id| Seated { id: ActorId::new(id), seat: SeatNumber::NOWHERE };
-    assert_eq!(sent(Above::Actor(above, Declared::of::<Leaf>())), (true, vec![above, nowhere(7)]));
+    assert_eq!(
+        sent(Above::Actor(above, crate::DeclaredRef::from_static(Declared::of::<Leaf>()))),
+        (true, vec![above, nowhere(7)])
+    );
     // Above a root is nowhere, for both: one run of two pieces.
     assert_eq!(sent(Above::Chassis), (true, vec![nowhere(0)]));
 }
@@ -571,7 +573,7 @@ fn mail_to_a_child_by_its_type_reaches_it_only_when_it_was_made_and_is_of_that_t
     // The table says every actor it holds is a leaf, so the one at the branch's place is of another type.
     let table = Listed(vec![(leaf, ROOT.clone()), (branch, ROOT.clone())]);
     let mut asked = Asked::new();
-    let mut turn = opened::<Herald>(ME, &ROOT, Above::Chassis, &table, &mut asked, ME);
+    let mut turn = opened::<Herald>(ME, &ROOT, &Above::CHASSIS, &table, &mut asked, ME);
 
     assert!(turn.to(child::<Leaf>(0)).send(&Poke).is_ok());
     assert!(turn.to(child::<Branch>(())).send(&Poked).is_ok());
@@ -599,7 +601,7 @@ fn mail_to_a_place_beneath_a_child_reaches_the_actor_its_types_and_keys_name() {
     let leaf = seated(9, 6);
     let table = Listed(vec![(leaf, beneath)]);
     let mut asked = Asked::new();
-    let mut turn = opened::<Leaf>(ME, &sender, Above::Chassis, &table, &mut asked, ME);
+    let mut turn = opened::<Leaf>(ME, &sender, &Above::CHASSIS, &table, &mut asked, ME);
 
     assert!(turn.to(child::<(Herald, Leaf)>(5)).send(&Poke).is_ok());
     assert!(turn.to(child::<(Herald, Leaf)>(6)).send(&Poke).is_ok());
@@ -615,7 +617,7 @@ fn a_reference_casts_to_a_protocol_only_when_its_type_lists_every_kind() {
     let leaf = seated(7, 3);
     let table = Listed(vec![(leaf, ROOT.clone())]);
     let mut asked = Asked::new();
-    let mut turn = opened::<Leaf>(ME, &ROOT, Above::Chassis, &table, &mut asked, ME);
+    let mut turn = opened::<Leaf>(ME, &ROOT, &Above::CHASSIS, &table, &mut asked, ME);
     let held = ErasedActorRef::new(leaf);
 
     let cast = turn.cast::<(Shut, Poke)>(held);
@@ -651,7 +653,7 @@ fn a_typed_path_is_found_only_where_an_actor_of_its_type_stands() {
     let leaf = seated(7, 3);
     let table = Listed(vec![(ME, crown.names().clone()), (leaf, other.names().clone())]);
     let mut asked = Asked::new();
-    let turn = opened::<Crown>(ME, crown.names(), Above::Chassis, &table, &mut asked, ME);
+    let turn = opened::<Crown>(ME, crown.names(), &Above::CHASSIS, &table, &mut asked, ME);
 
     assert_eq!(turn.found(&crown), Some(ActorRef::new(ME)));
     assert_eq!(turn.found(&other), None);
@@ -665,7 +667,7 @@ fn mail_sent_to_all_is_a_piece_for_each_receiver_with_its_bytes_written_once() {
     let receivers = [seated(9, 5), seated(8, 6), seated(7, 7)];
     let table = Listed(Vec::new());
     let mut asked = Asked::new();
-    let mut turn = opened::<Leaf>(ME, &ROOT, Above::Chassis, &table, &mut asked, ME);
+    let mut turn = opened::<Leaf>(ME, &ROOT, &Above::CHASSIS, &table, &mut asked, ME);
     let references = receivers.map(ActorRef::<Leaf>::new);
     let meeting = Meet { other: ErasedActorRef::new(receivers[0]) };
 
@@ -687,7 +689,7 @@ fn mail_sent_through_a_protocol_reference_reaches_the_actor_it_refers_to() {
     let receivers = [seated(9, 5), seated(8, 6), seated(7, 7)];
     let table = Listed(Vec::new());
     let mut asked = Asked::new();
-    let mut turn = opened::<Leaf>(ME, &ROOT, Above::Chassis, &table, &mut asked, ME);
+    let mut turn = opened::<Leaf>(ME, &ROOT, &Above::CHASSIS, &table, &mut asked, ME);
     let references: [ProtocolRef<(Poke,)>; 3] = receivers.map(|receiver| ActorRef::<Leaf>::new(receiver).protocol());
 
     assert!(turn.to(references[0]).send(&Poke).is_ok());
@@ -711,7 +713,7 @@ fn mail_sent_through_a_named_protocol_reaches_the_actor_it_refers_to() {
     let receivers = [seated(9, 5), seated(8, 6)];
     let table = Listed(Vec::new());
     let mut asked = Asked::new();
-    let mut turn = opened::<Leaf>(ME, &ROOT, Above::Chassis, &table, &mut asked, ME);
+    let mut turn = opened::<Leaf>(ME, &ROOT, &Above::CHASSIS, &table, &mut asked, ME);
     let references: [ProtocolRef<Poking>; 2] = receivers.map(|receiver| ActorRef::<Leaf>::new(receiver).protocol());
 
     assert!(turn.to(references[0]).send(&Poke).is_ok());
@@ -730,7 +732,7 @@ fn subscribers_are_held_once_watched_once_and_leave_by_ending_or_unsubscribing()
     let [first, second, third] = [seated(9, 5), seated(8, 6), seated(7, 7)];
     let table = Listed(Vec::new());
     let mut asked = Asked::new();
-    let mut turn = opened::<Leaf>(ME, &ROOT, Above::Chassis, &table, &mut asked, ME);
+    let mut turn = opened::<Leaf>(ME, &ROOT, &Above::CHASSIS, &table, &mut asked, ME);
     let listener = |at: Seated| -> ProtocolRef<(Poke,)> { ActorRef::<Leaf>::new(at).protocol() };
     let mut subscribers = Subscribers::new();
 
@@ -762,7 +764,7 @@ fn subscribers_kept_in_an_actors_state_are_read_back_in_order_each_found_where_i
     let [first, second, third] = [seated(9, 5), seated(8, 6), seated(7, 7)];
     let table = Listed(Vec::new());
     let mut asked = Asked::new();
-    let mut turn = opened::<Leaf>(ME, &ROOT, Above::Chassis, &table, &mut asked, ME);
+    let mut turn = opened::<Leaf>(ME, &ROOT, &Above::CHASSIS, &table, &mut asked, ME);
     let listener = |at: Seated| -> ProtocolRef<(Poke,)> { ActorRef::<Leaf>::new(at).protocol() };
     let mut subscribers = Subscribers::new();
     for at in [first, second, third] {
@@ -791,7 +793,7 @@ fn back_to_back_mail_of_one_kind_to_one_receiver_is_one_run() {
     let table =
         Listed(vec![(other, ActorPath::new("aether.test.other")), (third, ActorPath::new("aether.test.third"))]);
     let mut asked = Asked::new();
-    let mut turn = opened::<Leaf>(ME, &ROOT, Above::Chassis, &table, &mut asked, ME);
+    let mut turn = opened::<Leaf>(ME, &ROOT, &Above::CHASSIS, &table, &mut asked, ME);
     let meet = |to: Seated| Meet { other: ErasedActorRef::new(to) };
     let sends = [(other, true), (other, true), (other, true), (other, false), (third, true), (other, true)];
     for (to, meets) in sends {
@@ -821,7 +823,7 @@ fn leaf_turn<'a>(asked: &'a mut Asked, table: &'a Listed, source: Seated, tie: T
     let turning = Turning::new(
         ME,
         &ROOT,
-        Above::Chassis,
+        &Above::CHASSIS,
         table,
         &(),
         asked,
@@ -892,7 +894,7 @@ fn a_turn_with_its_guard_set_aside_counts_its_mail_and_its_answer_as_the_turn_it
     let opened = Turning::new(
         ME,
         &ROOT,
-        Above::Chassis,
+        &Above::CHASSIS,
         &table,
         &(),
         &mut asked,
@@ -937,7 +939,7 @@ fn a_host_holds_a_guest_to_what_it_claims_of_resources() {
     let turning = Turning::new(
         ME,
         &ROOT,
-        Above::Chassis,
+        &Above::CHASSIS,
         &table,
         &(),
         &mut asked,
@@ -949,7 +951,7 @@ fn a_host_holds_a_guest_to_what_it_claims_of_resources() {
         Tie::TELL,
         Due::Never,
     );
-    let (mut hosted, _) = turning.hosted(Declared::of::<Leaf>());
+    let (mut hosted, _) = turning.hosted(Declared::of_ref::<Leaf>());
     let claim = |ticket, what| Claim { by: ME, ticket, what };
 
     assert_eq!(hosted.claim(claim(7, Claimed::Took)), Ok(()));
@@ -968,7 +970,7 @@ fn a_hosted_spawn_of_a_type_that_does_not_stand_beneath_its_spawner_fails() {
     let mut asked = Asked::new();
     let mut keeping = Keeping::default();
     let mut hosted =
-        Hosted::beginning(ME, &ROOT, Above::Chassis, &table, &mut asked, Declared::of::<Herald>(), &mut keeping);
+        Hosted::beginning(ME, &ROOT, &Above::CHASSIS, &table, &mut asked, Declared::of_ref::<Herald>(), &mut keeping);
     let branch = || Code::Linked(Declared::of::<Branch>());
     let herald = || Code::Linked(Declared::of::<Herald>());
 
@@ -989,7 +991,7 @@ fn a_hosted_spawn_of_a_type_its_spawner_does_not_list_fails() {
     let mut asked = Asked::new();
     let mut keeping = Keeping::default();
     let mut hosted =
-        Hosted::beginning(ME, &ROOT, Above::Chassis, &table, &mut asked, Declared::of::<Leaf>(), &mut keeping);
+        Hosted::beginning(ME, &ROOT, &Above::CHASSIS, &table, &mut asked, Declared::of_ref::<Leaf>(), &mut keeping);
     let leaf = Code::Linked(Declared::of::<Leaf>());
     let herald = Code::Linked(Declared::of::<Herald>());
 
@@ -1006,7 +1008,7 @@ fn a_hosted_watch_by_an_actor_whose_type_handles_no_ending_fails() {
     let mut asked = Asked::new();
     let mut keeping = Keeping::default();
     let mut hosted =
-        Hosted::beginning(ME, &ROOT, Above::Chassis, &table, &mut asked, Declared::of::<Branch>(), &mut keeping);
+        Hosted::beginning(ME, &ROOT, &Above::CHASSIS, &table, &mut asked, Declared::of_ref::<Branch>(), &mut keeping);
     let leaf = Code::Linked(Declared::of::<Leaf>());
     let Ok(child) = hosted.spawn(ME, leaf, Some(KeyName::new("0")), SeatNumber::new(1)) else {
         panic!("a branch declares its leaves");
@@ -1024,7 +1026,7 @@ fn a_hosted_subscription_to_a_stage_its_actors_type_does_not_handle_fails() {
     let mut asked = Asked::new();
     let mut keeping = Keeping::default();
     let mut hosted =
-        Hosted::beginning(ME, &ROOT, Above::Chassis, &table, &mut asked, Declared::of::<Branch>(), &mut keeping);
+        Hosted::beginning(ME, &ROOT, &Above::CHASSIS, &table, &mut asked, Declared::of_ref::<Branch>(), &mut keeping);
     let leaf = Code::Linked(Declared::of::<Leaf>());
     let Ok(child) = hosted.spawn(ME, leaf, Some(KeyName::new("0")), SeatNumber::new(1)) else {
         panic!("a branch declares its leaves");
@@ -1062,7 +1064,7 @@ fn read_by_fallback<K: Kind + Encode<Actors> + Decode<Actors>>(
     assert_eq!(kind.encode(&mut out), Ok(()), "the mail writes");
     let bytes = out.into_bytes();
     let pins = PinSource::lying(&bytes, &held);
-    let sender_type = SenderType::Stamped(SentAs::Engine);
+    let sender_type = SenderType::ENGINE;
     let mail = Mail::new(KindId::of::<K>(), &bytes, &pins, source, sender_type, CHAIN, 64);
 
     let (mut asked, mut keeping, instances) = (Asked::new(), Keeping::default(), Box::leak(Box::default()));
@@ -1070,7 +1072,7 @@ fn read_by_fallback<K: Kind + Encode<Actors> + Decode<Actors>>(
     let turning = Turning::new(
         ME,
         &ROOT,
-        Above::Chassis,
+        &Above::CHASSIS,
         table,
         &(),
         &mut asked,
@@ -1142,7 +1144,7 @@ fn cancelled_blocking_turn_fails_resource_operations_with_cancelled_fault() {
     let turning = Turning::new(
         ME,
         &ROOT,
-        Above::Chassis,
+        &Above::CHASSIS,
         &table,
         &(),
         &mut asked,

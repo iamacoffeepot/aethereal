@@ -478,6 +478,38 @@ fn code_whose_blob_is_freed_makes_nothing() {
 }
 
 #[test]
+fn unloading_a_guest_blob_frees_its_declared_and_blob_type_metadata() {
+    // Catches guest declarations or `BlobType` descriptors leaking past blob unload across repeated reloads (ADR-0015).
+    let Some(parts) = NonZeroUsize::new(1) else {
+        panic!("one is not zero");
+    };
+    let runtime = Arc::new(Runtime::default());
+    let mut engine =
+        Engine::new(parts, 1024, 0, 1 << 20, 0).with_guests(Arc::clone(&runtime) as Arc<dyn Guests>).ready();
+    let Ok(code) = engine.put_code(ECHO.to_vec()) else {
+        panic!("the echo guest is fit to run");
+    };
+    let id = code.id();
+    let echo = Declared::of::<echo::Echo>();
+    let Some(made) = runtime.made(id, echo) else {
+        panic!("loaded guest exposes Echo BlobType");
+    };
+    let weak_blob_type = Arc::downgrade(&made);
+    let Some(weak_declared) = made.declared.downgrade() else {
+        panic!("guest declaration must be reference-counted, not static");
+    };
+    drop(made);
+    assert!(weak_blob_type.upgrade().is_some(), "BlobType stays alive while blob is loaded");
+    assert!(weak_declared.upgrade().is_some(), "Declared stays alive while blob is loaded");
+
+    drop(code);
+    engine.step(Time::ZERO, WallTime::ZERO, &Monotonic::new());
+
+    assert!(weak_blob_type.upgrade().is_none(), "BlobType must be freed once its guest blob unloads");
+    assert!(weak_declared.upgrade().is_none(), "Declared must be freed once its guest blob unloads");
+}
+
+#[test]
 fn a_guest_types_config_kind_and_handlers_read_back_as_its_native_build_declares_them() {
     // Catches a host that reads a guest type's config kind, a handler's answers, or the kind of context an answer's
     // handler is handed from its section as other kinds, or not at all, and a type built for wasm32 that declares
@@ -508,7 +540,7 @@ fn a_guest_types_config_kind_and_handlers_read_back_as_its_native_build_declares
 
     let read: Vec<_> = native
         .iter()
-        .map(|native| held.and_then(|held| held.of_kind(native.name())).map(|made| declares(made.declared)))
+        .map(|native| held.and_then(|held| held.of_kind(native.name())).map(|made| declares(&made.declared)))
         .collect();
     let expected: Vec<_> = native.iter().map(|native| Some(declares(native))).collect();
 
