@@ -79,7 +79,7 @@ impl Desk {
         if self.active_agent.is_draft() {
             return text!("New chat in {}", self.active_stage_title());
         }
-        self.active_agent_summary().map_or_else(|| text!("{}", self.active_stage_title()), |agent| agent.title.clone())
+        self.active_agent_summary().map_or_else(|| self.active_stage_title(), |agent| agent.title.clone())
     }
 
     /// Empty-state card description tailored to the active project agent or Draft tab.
@@ -426,8 +426,8 @@ impl Desk {
     }
 
     #[must_use]
-    pub fn agent_history_toggle_label(&self) -> String {
-        format!("Agent History ({})", self.history_sidebar_agents().len())
+    pub fn agent_history_toggle_label(&self) -> Str {
+        text!("Agent History ({})", self.history_sidebar_agents().len())
     }
 
     fn sidebar_agent_item(&self, agent: &StageAgentSummary) -> SidebarAgentItem {

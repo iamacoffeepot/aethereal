@@ -315,15 +315,15 @@ impl Desk {
     }
 
     #[must_use]
-    pub fn titlebar_status_label(&self) -> String {
+    pub fn titlebar_status_label(&self) -> Str {
         if self.recording.active {
-            return format!("REC {}f · {}", self.recording.frames.len(), self.active_stage_title());
+            return text!("REC {}f · {}", self.recording.frames.len(), self.active_stage_title());
         }
         if self.state.waits() {
-            return format!("Working · {}", self.active_stage_title());
+            return text!("Working · {}", self.active_stage_title());
         }
         if self.is_on_void() {
-            String::from("Void")
+            Str::from_static("Void")
         } else {
             self.active_stage_title()
         }

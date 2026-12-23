@@ -114,17 +114,20 @@ impl Desk {
 
     /// Inline status or error text inside the Import `.bloom` modal.
     #[must_use]
-    pub fn bloom_import_status(&self) -> String {
+    pub fn bloom_import_status(&self) -> Str {
         match &self.drawer_cache.bloom_modal {
-            BloomModalState::ImportPrompt { status, .. } => status.clone(),
-            _ => String::new(),
+            BloomModalState::ImportPrompt { status, .. } => Str::copy_str(status),
+            _ => Str::empty(),
         }
     }
 
     /// Whether [`Self::bloom_import_status`] is non-empty.
     #[must_use]
     pub fn bloom_import_has_status(&self) -> bool {
-        !self.bloom_import_status().is_empty()
+        matches!(
+            &self.drawer_cache.bloom_modal,
+            BloomModalState::ImportPrompt { status, .. } if !status.is_empty()
+        )
     }
 
     /// Whether [`Self::bloom_import_status`] represents an error.
@@ -153,10 +156,10 @@ impl Desk {
 
     /// Project title shown in the Capability & Trust Review modal header.
     #[must_use]
-    pub fn bloom_trust_title(&self) -> String {
+    pub fn bloom_trust_title(&self) -> Str {
         match &self.drawer_cache.bloom_modal {
-            BloomModalState::TrustReview { inspection, .. } => inspection.manifest.title.as_str().to_owned(),
-            _ => String::new(),
+            BloomModalState::TrustReview { inspection, .. } => inspection.manifest.title.clone(),
+            _ => Str::empty(),
         }
     }
 
@@ -175,60 +178,63 @@ impl Desk {
 
     /// Subtitle line (`id • vX.Y.Z • by Author`) shown in the Trust Review modal.
     #[must_use]
-    pub fn bloom_trust_subtitle(&self) -> String {
+    pub fn bloom_trust_subtitle(&self) -> Str {
         let BloomModalState::TrustReview { inspection, .. } = &self.drawer_cache.bloom_modal else {
-            return String::new();
+            return Str::empty();
         };
         let m = &inspection.manifest;
         if m.author.as_str().is_empty() {
-            format!("{} • v{}", m.id, m.version)
+            text!("{} • v{}", m.id, m.version)
         } else {
-            format!("{} • v{} • by {}", m.id, m.version, m.author)
+            text!("{} • v{} • by {}", m.id, m.version, m.author)
         }
     }
 
     /// Optional description line in the Trust Review modal.
     #[must_use]
-    pub fn bloom_trust_description(&self) -> String {
+    pub fn bloom_trust_description(&self) -> Str {
         match &self.drawer_cache.bloom_modal {
-            BloomModalState::TrustReview { inspection, .. } => inspection.manifest.description.as_str().to_owned(),
-            _ => String::new(),
+            BloomModalState::TrustReview { inspection, .. } => inspection.manifest.description.clone(),
+            _ => Str::empty(),
         }
     }
 
     /// Whether the Trust Review modal has a non-empty description.
     #[must_use]
     pub fn bloom_trust_has_description(&self) -> bool {
-        !self.bloom_trust_description().is_empty()
+        matches!(
+            &self.drawer_cache.bloom_modal,
+            BloomModalState::TrustReview { inspection, .. } if !inspection.manifest.description.is_empty()
+        )
     }
 
     /// Payload summary line (`WASM: ... • Source: ...`).
     #[must_use]
-    pub fn bloom_trust_payload_summary(&self) -> String {
+    pub fn bloom_trust_payload_summary(&self) -> Str {
         let BloomModalState::TrustReview { inspection, .. } = &self.drawer_cache.bloom_modal else {
-            return String::new();
+            return Str::empty();
         };
         let wasm_part = if inspection.wasm_bytes == 0 {
-            String::from("No prebuilt .wasm")
+            Str::from_static("No prebuilt .wasm")
         } else {
-            format!("WASM {}", format_byte_size(inspection.wasm_bytes))
+            text!("WASM {}", format_byte_size(inspection.wasm_bytes))
         };
         let source_part = if inspection.source_file_count == 0 {
-            String::from("No editable source")
+            Str::from_static("No editable source")
         } else {
-            format!("{} source files ({})", inspection.source_file_count, format_byte_size(inspection.source_bytes))
+            text!("{} source files ({})", inspection.source_file_count, format_byte_size(inspection.source_bytes))
         };
-        format!("{wasm_part}  •  {source_part}")
+        text!("{wasm_part}  •  {source_part}")
     }
 
     /// Entry screen summary line (`Entry: pin ... -> kind ...`).
     #[must_use]
-    pub fn bloom_trust_entry_summary(&self) -> String {
+    pub fn bloom_trust_entry_summary(&self) -> Str {
         let BloomModalState::TrustReview { inspection, .. } = &self.drawer_cache.bloom_modal else {
-            return String::new();
+            return Str::empty();
         };
         let entry = &inspection.manifest.entry;
-        format!("Entry pin '{}'  →  {} ({})", entry.pin_name, entry.actor_kind, entry.layer)
+        text!("Entry pin '{}'  →  {} ({})", entry.pin_name, entry.actor_kind, entry.layer)
     }
 
     /// Whether the inspected `.bloom` bundle declares any Elevated host capabilities.
@@ -315,17 +321,20 @@ impl Desk {
 
     /// Error message shown in the Trust Review modal if `import_bloom` fails.
     #[must_use]
-    pub fn bloom_trust_error(&self) -> String {
+    pub fn bloom_trust_error(&self) -> Str {
         match &self.drawer_cache.bloom_modal {
-            BloomModalState::TrustReview { error, .. } => error.clone(),
-            _ => String::new(),
+            BloomModalState::TrustReview { error, .. } => Str::copy_str(error),
+            _ => Str::empty(),
         }
     }
 
     /// Whether [`Self::bloom_trust_error`] is non-empty.
     #[must_use]
     pub fn bloom_trust_has_error(&self) -> bool {
-        !self.bloom_trust_error().is_empty()
+        matches!(
+            &self.drawer_cache.bloom_modal,
+            BloomModalState::TrustReview { error, .. } if !error.is_empty()
+        )
     }
 
     /// Whether the Trust Review modal's `Open & Run` button is enabled.
@@ -348,19 +357,19 @@ impl Desk {
 
     /// Active project heading inside the right-panel Export tab.
     #[must_use]
-    pub fn bloom_export_heading(&self) -> String {
+    pub fn bloom_export_heading(&self) -> Str {
         let title = self.active_export_title();
-        format!("EXPORT {title}").to_uppercase()
+        Str::from_owned(format!("EXPORT {title}").to_uppercase())
     }
 
     /// Helper description inside the `.bloom Bundle` card of the Export tab.
     #[must_use]
-    pub fn bloom_export_subtitle(&self) -> String {
+    pub fn bloom_export_subtitle(&self) -> Str {
         let builtin = self.active_export_builtin();
         if builtin.is_empty() {
-            String::from("Package a bloom.toml project directory as a portable .bloom bundle.")
+            Str::from_static("Package a bloom.toml project directory as a portable .bloom bundle.")
         } else {
-            format!("Built-in '{builtin}' exports Play-Only directly; add a bloom.toml directory for Hybrid.")
+            text!("Built-in '{builtin}' exports Play-Only directly; add a bloom.toml directory for Hybrid.")
         }
     }
 
@@ -408,19 +417,20 @@ impl Desk {
 
     /// Inline feedback or error text inside the Export tab.
     #[must_use]
-    pub fn bloom_export_status(&self) -> String {
+    pub fn bloom_export_status(&self) -> Str {
         let state = &self.drawer_cache.bloom_export;
         if state.synced_stage_id == self.active_stage_id() {
-            state.status.clone()
+            Str::copy_str(&state.status)
         } else {
-            String::new()
+            Str::empty()
         }
     }
 
     /// Whether [`Self::bloom_export_status`] is non-empty.
     #[must_use]
     pub fn bloom_export_has_status(&self) -> bool {
-        !self.bloom_export_status().is_empty()
+        let state = &self.drawer_cache.bloom_export;
+        state.synced_stage_id == self.active_stage_id() && !state.status.is_empty()
     }
 
     /// Whether [`Self::bloom_export_status`] represents an error.
@@ -444,13 +454,13 @@ impl Desk {
 
     /// Primary button label inside the Export tab's `.bloom Bundle` card.
     #[must_use]
-    pub fn bloom_export_submit_label(&self) -> String {
+    pub fn bloom_export_submit_label(&self) -> Str {
         if self.drawer_cache.bloom_export.exporting {
-            String::from("Exporting...")
+            Str::from_static("Exporting...")
         } else {
             let draft = self.bloom_export_output_draft();
             let filename = path_basename(&draft);
-            format!("Export {filename}")
+            text!("Export {filename}")
         }
     }
 
@@ -1091,15 +1101,15 @@ impl Desk {
 }
 
 /// Formats a byte count cleanly in bytes, KB, or MB.
-fn format_byte_size(bytes: u64) -> String {
+fn format_byte_size(bytes: u64) -> Str {
     if bytes < 1024 {
-        format!("{bytes} B")
+        text!("{bytes} B")
     } else if bytes < 1024 * 1024 {
         let kb_tenths = (bytes * 10) / 1024;
-        format!("{}.{} KB", kb_tenths / 10, kb_tenths % 10)
+        text!("{}.{} KB", kb_tenths / 10, kb_tenths % 10)
     } else {
         let mb_tenths = (bytes * 10) / (1024 * 1024);
-        format!("{}.{} MB", mb_tenths / 10, mb_tenths % 10)
+        text!("{}.{} MB", mb_tenths / 10, mb_tenths % 10)
     }
 }
 

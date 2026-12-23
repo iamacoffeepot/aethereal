@@ -92,8 +92,8 @@ impl Desk {
     }
 
     #[must_use]
-    pub fn blank_stage_hint_text(&self) -> String {
-        format!("{} · Empty stage — describe what to build in chat", self.active_stage_title())
+    pub fn blank_stage_hint_text(&self) -> Str {
+        text!("{} · Empty stage — describe what to build in chat", self.active_stage_title())
     }
 
     #[must_use]
@@ -168,7 +168,7 @@ impl Desk {
     }
 
     #[must_use]
-    pub fn active_stage_title(&self) -> String {
+    pub fn active_stage_title(&self) -> Str {
         stage_display_name(self.active_stage_id(), &self.stage_hub.stages)
     }
 
@@ -363,8 +363,8 @@ impl Desk {
     }
 
     #[must_use]
-    pub fn archived_toggle_label(&self) -> String {
-        format!("Archived ({})", self.archived_project_count())
+    pub fn archived_toggle_label(&self) -> Str {
+        text!("Archived ({})", self.archived_project_count())
     }
 
     #[must_use]
