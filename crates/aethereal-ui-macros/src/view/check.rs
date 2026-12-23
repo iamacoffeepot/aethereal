@@ -11,7 +11,7 @@
 //! A method called by two events is one variant, so every call of it copies as many arguments, and is a widget's event
 //! or a drop alike: a drop's method takes the payload after them, and a widget's event's the value its widget hands.
 
-use crate::markup::{Call, Dropping, Element, Embed, Head, Kind, Names, Naming, Scope, variant};
+use crate::markup::{Call, Dropping, Element, Embed, Head, Kind, Mount, Names, Naming, Scope, variant};
 use quote::format_ident;
 use syn::{ExprClosure, Ident};
 
@@ -67,6 +67,8 @@ pub enum Handler<'markup> {
     Closure { closure: &'markup ExprClosure, taking: Taking },
     /// Hands the event of a part `embed` places to the part, then what it hands up to `out`.
     Part { embed: &'markup Embed, out: Out<'markup> },
+    /// Hands the event of a mounted subview to the subview directly on the screen.
+    Subview { mount: &'markup Mount },
 }
 
 /// What takes what a part hands up: its element's `out`.
@@ -112,6 +114,14 @@ pub fn variants(root: &Element) -> syn::Result<Vec<Variant<'_>>> {
                 Some(Call::Raise(_)) | None => Out::Dropped,
             };
             let variant = Variant { name: embed.variant(), handler: Handler::Part { embed, out } };
+            if let Some(known) = variants.iter().find(|known| known.name == variant.name) {
+                known.agrees(&variant)?;
+            }
+            variants.push(variant);
+            continue;
+        }
+        if let Kind::Subview(mount) = &element.kind {
+            let variant = Variant { name: mount.variant(), handler: Handler::Subview { mount } };
             if let Some(known) = variants.iter().find(|known| known.name == variant.name) {
                 known.agrees(&variant)?;
             }
@@ -171,7 +181,7 @@ pub fn closures<'variants, 'markup>(
         .iter()
         .filter_map(|variant| match variant.handler {
             Handler::Closure { closure, .. } => Some((closure, &variant.name)),
-            Handler::Method { .. } | Handler::Part { .. } => None,
+            Handler::Method { .. } | Handler::Part { .. } | Handler::Subview { .. } => None,
         })
         .collect()
 }
@@ -191,6 +201,17 @@ pub fn names(root: &Element) -> syn::Result<()> {
             if given.contains(&named) {
                 let message = format!("`{name}` names a node already: a name finds one node");
                 return Err(syn::Error::new(name.span(), message));
+            }
+            given.push(named);
+        }
+        if let Kind::Subview(mount) = &element.kind {
+            let named = mount.variant();
+            if given.contains(&named) {
+                let message = format!(
+                    "subview `{}` collides with `{named}` in the node enum: each subview and node name is unique",
+                    mount.written()
+                );
+                return Err(syn::Error::new(mount.keyword.span(), message));
             }
             given.push(named);
         }
@@ -217,6 +238,22 @@ impl Variant<'_> {
                 "`{}` names the variant of the part `{}` placed: a method's variant is its own",
                 other.name,
                 embed.written()
+            );
+            return Err(syn::Error::new(other.name.span(), message));
+        }
+        if let Handler::Subview { mount } = &other.handler {
+            let message = format!(
+                "subview `{}` is mounted here and its variant, `{}`, stands before: a subview is mounted once, and its variant is its own",
+                mount.written(),
+                other.name
+            );
+            return Err(syn::Error::new(mount.keyword.span(), message));
+        }
+        if let Handler::Subview { mount } = &self.handler {
+            let message = format!(
+                "`{}` names the variant of the subview `{}` mounted before: each event variant is its own",
+                other.name,
+                mount.written()
             );
             return Err(syn::Error::new(other.name.span(), message));
         }

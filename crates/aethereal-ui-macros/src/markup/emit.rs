@@ -52,8 +52,8 @@
 use super::check::Scope;
 use super::reference::{Head, Reference};
 use super::{
-    Call, CallArg, Condition, Drag, Dropping, Element, Embed, Helper, Kind, Look, Memo, Naming, Raising, Repeat, Rest,
-    Shown, StyleArg, Styled, Value,
+    Call, CallArg, Condition, Drag, Dropping, Element, Embed, Helper, Kind, Look, Memo, Mount, Naming, Raising, Repeat,
+    Rest, Shown, StyleArg, Styled, Value,
 };
 use crate::spans;
 use crate::style;
@@ -86,13 +86,22 @@ pub enum Owner<'markup> {
         screen: &'markup Ident,
         prefix: &'markup Ident,
     },
+    /// A stateless subview of a screen: `self` is the screen, its `Screen` stands at `self.#field`, its events are
+    /// wrapped by `wrap` into the enclosing view's event type `E`, and its paths stand beneath `prefix`.
+    Subview {
+        events: &'markup Ident,
+        field: &'markup Ident,
+        closures: &'markup [(&'markup ExprClosure, &'markup Ident)],
+        wrap: &'markup Ident,
+        prefix: &'markup Ident,
+    },
 }
 
 impl Owner<'_> {
-    /// Its event enum, which a screen and a part have and a composite has not.
+    /// Its event enum, which a screen, a part, and a subview have and a composite has not.
     const fn events(&self) -> Option<&Ident> {
         match self {
-            Self::Screen { events, .. } | Self::Part { events, .. } => Some(events),
+            Self::Screen { events, .. } | Self::Part { events, .. } | Self::Subview { events, .. } => Some(events),
             Self::Composite => None,
         }
     }
@@ -101,26 +110,29 @@ impl Owner<'_> {
     /// screen's own field, or the one a part is handed; none for a composite, which has none to ask.
     fn screen(&self) -> Option<TokenStream> {
         match self {
-            Self::Screen { field, .. } => Some(quote!(self.#field)),
+            Self::Screen { field, .. } | Self::Subview { field, .. } => Some(quote!(self.#field)),
             Self::Part { screen, .. } => Some(quote!((*#screen))),
             Self::Composite => None,
         }
     }
 
-    /// The key path of a node whose segments from this markup's root are `segments`, as a `&[Segment]`: a part's
-    /// after the path of the node it stands within.
+    /// The key path of a node whose segments from this markup's root are `segments`, as a `&[Segment]`: a part's or
+    /// subview's after the path of the node it stands within.
     fn segments(&self, segments: &[TokenStream]) -> TokenStream {
         match self {
-            Self::Part { prefix, .. } if segments.is_empty() => quote!(#prefix),
-            Self::Part { prefix, .. } => quote!(&[#prefix, &[#(#segments),*]].concat()),
+            Self::Part { prefix, .. } | Self::Subview { prefix, .. } if segments.is_empty() => quote!(#prefix),
+            Self::Part { prefix, .. } | Self::Subview { prefix, .. } => {
+                quote!(&[#prefix, &[#(#segments),*]].concat())
+            }
             Self::Screen { .. } | Self::Composite => quote!(&[#(#segments),*]),
         }
     }
 
-    /// `event`, a value of its event enum, as the type its widgets raise: a part's wrapped into its holder's.
+    /// `event`, a value of its event enum, as the type its widgets raise: a part's or subview's wrapped into its
+    /// holder's.
     fn wrapped(&self, event: TokenStream) -> TokenStream {
         match self {
-            Self::Part { wrap, .. } => quote!(#wrap(#event)),
+            Self::Part { wrap, .. } | Self::Subview { wrap, .. } => quote!(#wrap(#event)),
             Self::Screen { .. } | Self::Composite => event,
         }
     }
@@ -136,6 +148,8 @@ pub struct Emitter<'markup> {
     /// Each named node written, in markup order: filled as the expansion is written, which reads the emitter shared
     /// through its many `&self` steps, so a cell rather than a value threaded through every one of them.
     named: RefCell<Vec<Named>>,
+    /// Each mounted subview written, in markup order, for nested `{Screen}Node` / `{Subview}Node` path generation.
+    mounted: RefCell<Vec<Mounted>>,
     /// Outlined `#[inline(never)]` helper methods emitted for large static screen subtrees.
     chunks: RefCell<Vec<(Ident, TokenStream)>>,
 }
@@ -144,6 +158,15 @@ pub struct Emitter<'markup> {
 /// stands within, which its segments read, outermost first.
 pub struct Named {
     pub name: Ident,
+    pub path: Vec<TokenStream>,
+    pub keys: Vec<Ident>,
+}
+
+/// A subview mounted in markup: its variant name, type path, segments from the enclosing root to the mount, and the
+/// locals of any enclosing `items:` keys, outermost first.
+pub struct Mounted {
+    pub variant: Ident,
+    pub subview: Path,
     pub path: Vec<TokenStream>,
     pub keys: Vec<Ident>,
 }
@@ -192,12 +215,17 @@ impl Place {
 impl<'markup> Emitter<'markup> {
     /// Writes out markup as `owner`'s.
     pub const fn new(owner: Owner<'markup>) -> Self {
-        Self { owner, named: RefCell::new(Vec::new()), chunks: RefCell::new(Vec::new()) }
+        Self {
+            owner,
+            named: RefCell::new(Vec::new()),
+            mounted: RefCell::new(Vec::new()),
+            chunks: RefCell::new(Vec::new()),
+        }
     }
 
-    /// The named nodes and outlined `#[inline(never)]` subtree chunks emitted for a screen view.
-    pub fn into_parts(self) -> (Vec<Named>, Vec<(Ident, TokenStream)>) {
-        (self.named.into_inner(), self.chunks.into_inner())
+    /// The named nodes, mounted subviews, and outlined `#[inline(never)]` subtree chunks emitted for a view or subview.
+    pub fn into_parts(self) -> (Vec<Named>, Vec<Mounted>, Vec<(Ident, TokenStream)>) {
+        (self.named.into_inner(), self.mounted.into_inner(), self.chunks.into_inner())
     }
 
     /// The node of a screen's root, at `Segment::Place(0)`.
@@ -228,6 +256,13 @@ impl<'markup> Emitter<'markup> {
         let place = Place { segment: quote!(#segment), path: vec![quote!(#segment)], keys: Vec::new() };
 
         self.node(root, &place, scope, &Styling::Own, &Appended::Nothing)
+    }
+
+    /// The node of a subview's root, at `segment`, reading `&Screen` directly.
+    pub fn subview(&self, root: &Element, segment: &Ident) -> TokenStream {
+        let place = Place { segment: quote!(#segment), path: vec![quote!(#segment)], keys: Vec::new() };
+
+        self.node(root, &place, &Scope::default(), &Styling::Own, &Appended::Nothing)
     }
 
     /// The style `look` names, as an expression of the runtime's `Style`.
@@ -276,6 +311,7 @@ impl<'markup> Emitter<'markup> {
         let built = match &element.kind {
             Kind::Child(keyword) => Self::slot(element, keyword, place, scope),
             Kind::Part(embed) => self.embed(element, embed, place, scope),
+            Kind::Subview(mount) => self.mount(mount, place),
             Kind::Widget(path) => self.widget(element, path, place, scope, styling, appended),
         };
         let body = if let Naming::Named(name) = &element.naming {
@@ -311,6 +347,47 @@ impl<'markup> Emitter<'markup> {
         let style = Self::look(&element.look);
 
         quote_spanned!(spans::at(keyword.span())=> ::aethereal_ui::Node::call(#segment, #actor, #area, #style))
+    }
+
+    /// Keeps the mounted subview at `place`, once: a windowed list writes its template twice, at the one place.
+    fn mounted(&self, mount: &Mount, place: &Place) {
+        let variant = mount.variant();
+        let mut mounted = self.mounted.borrow_mut();
+        let kept = mounted.iter().any(|entry| entry.variant == variant);
+        if !kept {
+            mounted.push(Mounted {
+                variant,
+                subview: mount.subview.clone(),
+                path: place.path.clone(),
+                keys: place.keys.clone(),
+            });
+        }
+    }
+
+    /// The node of the subview `mount` places, at `place`: built by the subview reading `self` directly at `segment`
+    /// beneath the parent path, each of its events wrapped into its variant of this markup's event enum.
+    fn mount(&self, mount: &Mount, place: &Place) -> TokenStream {
+        let subview = &mount.subview;
+        let span = spans::at(span_of(subview));
+        let Some(events) = self.owner.events() else {
+            return quote_spanned!(span=> ::core::compile_error!("a subview is mounted by a screen or a subview"));
+        };
+        self.mounted(mount, place);
+        let parent = &place.path[..place.path.len().saturating_sub(1)];
+        let prefix = self.owner.segments(parent);
+        let event = format_ident!("event", span = spans::hidden());
+        let variant = mount.variant();
+        let wrapped = self.owner.wrapped(quote!(#events::#variant(#event)));
+        let segment = &place.segment;
+
+        quote_spanned!(span=>
+            <#subview as ::aethereal_ui::Subview<Self>>::build(
+                self,
+                #segment,
+                #prefix,
+                move |#event| #wrapped,
+            )
+        )
     }
 
     /// The node of the part `embed` places, at `place`, read in `scope`: built by the part from its props, its element's
@@ -545,7 +622,7 @@ impl<'markup> Emitter<'markup> {
     fn raised(&self) -> TokenStream {
         match &self.owner {
             Owner::Screen { events, .. } => quote!(#events),
-            Owner::Composite | Owner::Part { .. } => quote!(E),
+            Owner::Composite | Owner::Part { .. } | Owner::Subview { .. } => quote!(E),
         }
     }
 
@@ -737,7 +814,7 @@ impl<'markup> Emitter<'markup> {
                     if let ::core::option::Option::Some(#held) = &#place { #pushed }
                 )
             }
-            Kind::Part(_) | Kind::Widget(_) | Kind::Child(_) => push(node),
+            Kind::Part(_) | Kind::Subview(_) | Kind::Widget(_) | Kind::Child(_) => push(node),
         };
         match &child.shown {
             Shown::Always => push(self.node(child, place, scope, &Styling::Own, &Appended::Nothing)),
@@ -765,7 +842,10 @@ impl<'markup> Emitter<'markup> {
     /// arguments copied now; in a composite, the event it passes on.
     fn event(&self, call: &Call) -> TokenStream {
         match (&self.owner, call) {
-            (Owner::Screen { events, .. } | Owner::Part { events, .. }, Call::Method { method, arguments, .. }) => {
+            (
+                Owner::Screen { events, .. } | Owner::Part { events, .. } | Owner::Subview { events, .. },
+                Call::Method { method, arguments, .. },
+            ) => {
                 let variant = variant(method);
                 let span = spans::at(method.span());
                 let event = if arguments.is_empty() {
@@ -779,7 +859,12 @@ impl<'markup> Emitter<'markup> {
                 };
                 self.owner.wrapped(event)
             }
-            (Owner::Screen { events, closures, .. } | Owner::Part { events, closures, .. }, Call::Closure(closure)) => {
+            (
+                Owner::Screen { events, closures, .. }
+                | Owner::Part { events, closures, .. }
+                | Owner::Subview { events, closures, .. },
+                Call::Closure(closure),
+            ) => {
                 let span = spans::at(closure.span());
                 closures.iter().find(|(known, _)| ptr::eq(*known, closure)).map_or_else(
                     || quote_spanned!(span=> ::core::compile_error!("an event's closure has no variant")),
@@ -787,9 +872,11 @@ impl<'markup> Emitter<'markup> {
                 )
             }
             (Owner::Composite, Call::Raise(name)) => quote!(#name),
-            (Owner::Screen { .. } | Owner::Part { .. }, Call::Raise(name)) => quote_spanned!(spans::at(name.span())=>
-                ::core::compile_error!("an event of a screen calls one of its methods")
-            ),
+            (Owner::Screen { .. } | Owner::Part { .. } | Owner::Subview { .. }, Call::Raise(name)) => {
+                quote_spanned!(spans::at(name.span())=>
+                    ::core::compile_error!("an event of a screen calls one of its methods")
+                )
+            }
             (Owner::Composite, Call::Method { method, .. }) => quote_spanned!(spans::at(method.span())=>
                 ::core::compile_error!("a composite has no methods: it passes on one of its `raises`")
             ),

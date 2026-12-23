@@ -12,7 +12,7 @@ use super::text::{Text, Wording};
 use super::{
     Call, Drag, Dropping, Element, Event, Field, Kind, Look, Memo, Naming, Raising, Repeat, Rest, Shown, Value,
 };
-use super::{CallArg, Choice, Condition, Embed, Helper, StyleArg, Styled};
+use super::{CallArg, Choice, Condition, Embed, Helper, Mount, StyleArg, Styled};
 use crate::style::Property;
 use proc_macro2::Span;
 use syn::parse::{Parse, ParseStream};
@@ -37,9 +37,14 @@ fn kind(input: ParseStream<'_>) -> syn::Result<Kind> {
         return embed(input).map(Kind::Part);
     }
     let fork = input.fork();
-    let keyword = fork.parse::<Ident>().is_ok_and(|name| name == "child") && fork.peek(token::Brace);
-    if keyword {
+    let child_keyword = fork.parse::<Ident>().is_ok_and(|name| name == "child") && fork.peek(token::Brace);
+    if child_keyword {
         return input.parse().map(Kind::Child);
+    }
+    let fork = input.fork();
+    let subview_keyword = fork.parse::<Ident>().is_ok_and(|name| name == "subview") && !fork.peek(token::Brace);
+    if subview_keyword {
+        return mount(input).map(Kind::Subview);
     }
     let text = input.peek(LitStr);
     if text {
@@ -50,8 +55,8 @@ fn kind(input: ParseStream<'_>) -> syn::Result<Kind> {
         .map_err(|error| syn::Error::new(error.span(), "an element is a widget's type and its braces: `Text { … }`"))?;
     let capital = path.segments.last().is_some_and(|last| last.ident.to_string().starts_with(char::is_uppercase));
     if !capital {
-        let message = "an element is named by its widget's type, which is capitalized; the one lowercase element is \
-                       `child`";
+        let message = "an element is named by its widget's type, which is capitalized; the lowercase elements are \
+                       `child` and `subview`";
         return Err(syn::Error::new_spanned(&path, message));
     }
     let braced = input.peek(token::Brace);
@@ -60,6 +65,22 @@ fn kind(input: ParseStream<'_>) -> syn::Result<Kind> {
     }
 
     Ok(Kind::Widget(path))
+}
+
+/// What a subview's element names: `subview path::Name` before its braces.
+fn mount(input: ParseStream<'_>) -> syn::Result<Mount> {
+    const MOUNTED: &str = "a subview is mounted by its type path: `subview titlebar::Titlebar { … }`";
+    let keyword: Ident = input.parse()?;
+    let subview = Path::parse_mod_style(input).map_err(|error| syn::Error::new(error.span(), MOUNTED))?;
+    let capital = subview.segments.last().is_some_and(|last| last.ident.to_string().starts_with(char::is_uppercase));
+    if !capital {
+        return Err(syn::Error::new_spanned(&subview, MOUNTED));
+    }
+    if !input.peek(token::Brace) {
+        return Err(input.error(MOUNTED));
+    }
+
+    Ok(Mount { keyword, subview })
 }
 
 /// What a part's element names: the field that holds it, `self.paint` or, for an `Option`, `self.detail?`, then its

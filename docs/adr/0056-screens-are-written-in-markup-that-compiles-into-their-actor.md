@@ -335,6 +335,33 @@ aethereal_ui::view! { TicketBar, ui,
 - **It compiles to `impl Part`:** `build`, which builds its tree at the segment its holder gives it, every path it asks the screen by, a windowed list's rows or a `memo`, after the path of the node it stands in, so two parts of one type in one screen never share a list or a kept composite, and every event wrapped by the function its holder hands, `|event| TicketBarEvent::Tags(event, ticket)`, so its widgets raise the screen's event as any widget does; and `on`, which takes its own events.
 - **A part's methods take no turn, so a part sends no mail:** what its holder should hear, it hands up. A method or closure of a part declared `-> Out` returns `()`, which hands up nothing, `Out`, or `Option<Out>` (`PartResult`); one of a part that hands up nothing returns `()`. The holder's `on` hands the part its event, `raised.with_event(inner)`, then calls `out` with what it handed up.
 
+### Subviews: splitting one screen across modules
+
+A large screen that wants to organize its markup across focused submodules without inventing dummy state structs, cloning props per frame, or losing `Turn` access and named nodes splits into subviews written in `aethereal_ui::subview!`:
+
+```rust
+// view/toolbar.rs
+aethereal_ui::subview! { Toolbar for Editor, ui,
+    Row {
+        name: toolbar_root,
+        Button { name: save_btn, click => self.save(), "Save" }
+    }
+}
+
+// view/mod.rs
+aethereal_ui::view! { Editor, ui,
+    Column {
+        subview toolbar::Toolbar { show: self.show_toolbar }
+    }
+}
+
+self.ui.focus(&EditorNode::Toolbar(toolbar::ToolbarNode::SaveBtn).path());
+```
+
+- **A subview borrows `&Screen` directly:** `subview! { [pub] Name for Screen, field, Root { … } }` expands to a zero-sized marker `struct Name`, `{Name}Event`, `{Name}Node`, and `impl Subview<Screen> for Name`. Its `build` reads `&Screen` with zero prop cloning, and its `on` calls `Screen`'s methods directly with full `Turn<'_, Screen>` access (reusing `#[aethereal_ui::events]`).
+- **A subview is mounted by path: `subview path::Name { show: … }`.** Its mount accepts only a boolean `show:` condition; everything else belongs on the subview's own root element. Subviews compose to arbitrary depth (a subview may mount other subviews, parts, child actors, and drags/drops).
+- **Named nodes compose at compile time:** `{Name}Node` implements `SubviewNode::path_under(prefix)` and mounting `subview toolbar::Toolbar {}` adds `Toolbar(toolbar::ToolbarNode)` to the enclosing `{Screen}Node` (carrying any enclosing `items:` keys outermost first), prepending the exact mount prefix with zero runtime lookup.
+
 ### Widget state is kept by key
 
 - **Game state belongs to the screen.** It is what the game means: the selected item, the open tab, the list of items. Widgets read it through params and change it through events.

@@ -7,7 +7,7 @@
 use super::reference::{Head, Reference};
 use super::text::Wording;
 use super::{
-    Call, CallArg, Condition, Dropping, Element, Embed, Kind, Look, Memo, Naming, Raising, Repeat, Rest, Shown,
+    Call, CallArg, Condition, Dropping, Element, Embed, Kind, Look, Memo, Mount, Naming, Raising, Repeat, Rest, Shown,
     StyleArg, Value,
 };
 use crate::style;
@@ -49,6 +49,13 @@ pub trait Names {
     /// Refuses a part placed by `embed`, where this macro has no `self` to hold one.
     fn part(&self, embed: &Embed) -> syn::Result<()> {
         let _ = embed;
+
+        Ok(())
+    }
+
+    /// Refuses a subview mounted by `mount`, where this macro has no screen to pass to one.
+    fn subview(&self, mount: &Mount) -> syn::Result<()> {
+        let _ = mount;
 
         Ok(())
     }
@@ -131,6 +138,12 @@ pub fn check(root: &Element, names: &impl Names, scope: &Scope) -> syn::Result<(
         Kind::Part(embed) => {
             found.keep(Err(syn::Error::new(embed.this.span, "the root is a widget: a part stands within one")));
         }
+        Kind::Subview(mount) => {
+            found.keep(Err(syn::Error::new(
+                mount.keyword.span(),
+                "the root is a widget: a `subview` stands within one",
+            )));
+        }
         Kind::Widget(_) => {}
     }
     element(root, names, scope, &mut found);
@@ -162,6 +175,10 @@ fn element(element: &Element, names: &impl Names, scope: &Scope, found: &mut Fou
         Kind::Part(embed) => {
             found.keep(names.part(embed));
             part(element, names, &own, found);
+        }
+        Kind::Subview(mount) => {
+            found.keep(names.subview(mount));
+            subview(element, found);
         }
         Kind::Widget(_) => widget(element, names, &own, found),
     }
@@ -199,6 +216,36 @@ fn part(element: &Element, names: &impl Names, scope: &Scope, found: &mut Found)
     let holds = !element.children.is_empty() || element.text.is_some();
     let more = styled || repeated || dragged || dropped || !still || holds;
     if more {
+        refuse(element.span, found);
+    }
+}
+
+/// Checks a subview's mount element: it reads its screen directly, so it accepts only a boolean `show:` condition
+/// and no fields, events, style, name, items, drag, drop, `..`, children, or text.
+fn subview(element: &Element, found: &mut Found) {
+    if let Shown::Bound(_, local) = &element.shown {
+        let message = "a subview reads its screen directly and takes no `as` binding: use a boolean `show:` condition";
+        found.keep(Err(syn::Error::new(local.span(), message)));
+    }
+    let message = "a subview builds its own tree from the screen: its mount takes only `show`";
+    let refuse = |span: Span, found: &mut Found| found.keep(Err(syn::Error::new(span, message)));
+    if let Memo::Kept(span) = element.memo {
+        refuse(span, found);
+    }
+    if let Naming::Named(name) = &element.naming {
+        refuse(name.span(), found);
+    }
+    if let Rest::Defaulted(span) = element.rest {
+        refuse(span, found);
+    }
+    let fields = !element.fields.is_empty() || !element.events.is_empty();
+    let styled = !matches!(element.look, Look::Unstyled);
+    let repeated = matches!(element.repeat, Repeat::Items { .. });
+    let dragged = matches!(element.drag, super::Drag::Carries(_));
+    let dropped = matches!(element.drop, Dropping::Takes(_));
+    let still = matches!(element.accepted, Raising::Nothing) && matches!(element.outside, Raising::Nothing);
+    let holds = !element.children.is_empty() || element.text.is_some();
+    if fields || styled || repeated || dragged || dropped || !still || holds {
         refuse(element.span, found);
     }
 }

@@ -26,7 +26,7 @@ mod reference;
 mod text;
 
 pub use check::{Names, Scope, check};
-pub use emit::{Emitter, Named, Owner, variant};
+pub use emit::{Emitter, Mounted, Named, Owner, variant};
 pub use reference::{Head, Reference};
 
 use crate::style::Property;
@@ -68,6 +68,27 @@ pub enum Kind {
     Child(Ident),
     /// A part the screen, or a part, holds in a field: `self.paint: Paint { … }`.
     Part(Embed),
+    /// A stateless subview of the same screen mounted in markup: `subview titlebar::Titlebar { … }`.
+    Subview(Mount),
+}
+
+/// A subview placed in markup: the `subview` keyword and the subview's type path.
+pub struct Mount {
+    pub keyword: Ident,
+    /// The subview's type, by its path.
+    pub subview: Path,
+}
+
+impl Mount {
+    /// Its variant name in the enclosing event and node enums, from the last segment of its type path.
+    pub fn variant(&self) -> Ident {
+        self.subview.segments.last().map_or_else(|| self.keyword.clone(), |last| last.ident.clone())
+    }
+
+    /// Its type path written as a string for docs and error messages.
+    pub fn written(&self) -> String {
+        self.subview.segments.iter().map(|segment| segment.ident.to_string()).collect::<Vec<_>>().join("::")
+    }
 }
 
 /// A part placed in markup: the field of its holder that holds it, `self.paint`, or holds it while it is `Some`,
@@ -353,7 +374,7 @@ impl Element {
     pub fn is(&self, name: &str) -> bool {
         match &self.kind {
             Kind::Widget(path) => path.segments.last().is_some_and(|last| last.ident == name),
-            Kind::Child(_) | Kind::Part(_) => false,
+            Kind::Child(_) | Kind::Part(_) | Kind::Subview(_) => false,
         }
     }
 

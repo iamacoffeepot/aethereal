@@ -1,0 +1,5 @@
+error: a part mounts no screen subview: a subview reads its screen directly; mount it in the screen's view or another subview
+ --> tests/refusals/subview_in_part.rs:4:9
+  |
+4 |         subview titlebar::Titlebar {}
+  |         ^^^^^^^

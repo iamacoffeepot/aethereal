@@ -9,10 +9,12 @@
 //! ```
 
 mod method;
+mod subview;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
 pub use method::{EventData, Handed, Method, ended, handed, output, plain};
+pub use subview::{Subview, SubviewNode};
 
 use crate::child::Unfocus;
 use crate::drag::{Dropped, Drops};

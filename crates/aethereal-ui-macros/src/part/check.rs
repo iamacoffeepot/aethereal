@@ -2,7 +2,7 @@
 //! but no child actor, drag, drop, or node name, which belong to a screen actor.
 
 use super::Declared;
-use crate::markup::{Call, Embed, Head, Names, Reference, Scope};
+use crate::markup::{Call, Embed, Head, Mount, Names, Reference, Scope};
 use proc_macro2::Span;
 use syn::Ident;
 
@@ -71,5 +71,10 @@ impl Names for Part {
 
     fn part(&self, _: &Embed) -> syn::Result<()> {
         Ok(())
+    }
+
+    fn subview(&self, mount: &Mount) -> syn::Result<()> {
+        let message = "a part mounts no screen subview: a subview reads its screen directly; mount it in the screen's view or another subview";
+        Err(syn::Error::new(mount.keyword.span(), message))
     }
 }
