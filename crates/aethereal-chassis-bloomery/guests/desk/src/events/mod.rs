@@ -1,29 +1,23 @@
 //! Declarative UI event handlers bound by `#[aethereal_ui::events]` for [`Desk`].
 
-use crate::desk_state::{ActiveAgent, HistoryFilter, MergingPatch, OpenAgentStage};
-use crate::desk_state::{OpenReview, PenPreview};
-use crate::items::{
-    CHIP_PAYLOAD_MASK, DrawerTab, EffortLevel, PIN_CHIP_TAG, QueueFilter, QueuedMessage, REC_CHIP_TAG, RailSide,
-    RecordedSequence, RecordingSession, SCRATCHPAD_SUBTAB_SENTINEL, STROKE_CHIP_TAG, StageLens, stage_display_name,
-    strip_token_from_draft,
-};
-use crate::{BloomModalNode, Desk, DeskNode, ProjectsSidebarNode, ReviewStageNode};
-use aethereal_actor::{Fault, Tick, Turn};
+mod canvas;
+mod composer;
+mod projects;
+mod review;
+
+use crate::desk_state::{ActiveAgent, HistoryFilter, OpenAgentStage};
+use crate::items::{DrawerTab, EffortLevel, QueueFilter, RailSide, StageLens};
+use crate::{BloomModalNode, Desk, DeskNode, ReviewStageNode};
+use aethereal_actor::{Fault, Turn};
 use aethereal_bloomery_bundle::BundleMode;
 use aethereal_bloomery_desk_ui::canvas::{
     DragAction, InspectAction, ResizeAction, StageCanvasAction, ToolMode, WindowChromeAction,
 };
-use aethereal_bloomery_desk_ui::review;
-use aethereal_bloomery_desk_ui::state::{Submission, Visibility};
+use aethereal_bloomery_desk_ui::state::Visibility;
 use aethereal_bloomery_desk_ui::styles::WorkbenchTheme;
-use aethereal_bloomery_stage::{
-    AttentionVerdict, StageAgentAction, StageBusCommand, StageHibernationPolicy, SteeringCadence,
-};
-use aethereal_bloomery_views::{DeskRequested, Stroke};
-use aethereal_data::{Str, text};
+use aethereal_bloomery_stage::{AttentionVerdict, StageBusCommand, StageHibernationPolicy, SteeringCadence};
+use aethereal_data::Str;
 use aethereal_ui::EventData;
-use aethereal_ui::markdown::Document;
-use core::mem;
 
 #[aethereal_ui::events]
 impl Desk {
@@ -58,24 +52,7 @@ impl Desk {
     }
 
     pub fn toggle_step_recording(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if !self.is_on_playable_stage() {
-            return Ok(());
-        }
-        if !self.recording.active {
-            let id = self.next_recording_id;
-            self.next_recording_id = self.next_recording_id.saturating_add(1);
-            let stage = Str::copy_str(self.active_stage_id());
-            self.recording = RecordingSession { active: true, id, stage, frames: Vec::new() };
-            turn.subscribe::<Tick>();
-            return Ok(());
-        }
-        if self.recording.frames.is_empty() {
-            self.record_step_frame(Str::from_static("snapshot"), turn)?;
-        }
-        let completed = mem::take(&mut self.recording);
-        self.recordings.push(RecordedSequence { id: completed.id, stage: completed.stage, frames: completed.frames });
-        self.settle_focus();
-        Ok(())
+        self.toggle_step_recording_impl(turn)
     }
 
     pub fn toggle_projects_sidebar(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -187,79 +164,19 @@ impl Desk {
     }
 
     pub fn archive_project(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
-        let entries = self.all_project_entries();
-        let Some((stage_id, _, _)) = entries.get(usize::try_from(index).unwrap_or(usize::MAX)).cloned() else {
-            return Ok(());
-        };
-        if aethereal_bloomery_stage::is_void_stage(stage_id.as_str()) {
-            return Ok(());
-        }
-        if !self.is_stage_archived(stage_id.as_str()) {
-            self.archived_stages.push(stage_id.clone());
-        }
-        if self.active_stage_id() == stage_id.as_str() {
-            let next_active = entries
-                .into_iter()
-                .map(|(id, _, _)| id)
-                .find(|id| !self.is_stage_archived(id.as_str()) && !self.is_stage_deleted(id.as_str()))
-                .unwrap_or_else(|| Str::from_static(aethereal_bloomery_stage::VOID_STAGE_ID));
-            self.select_stage(next_active, turn)?;
-        }
-        Ok(())
+        self.archive_project_impl(turn, index)
     }
 
     pub fn restore_archived_project(&mut self, index: u64) {
-        let Some(stage_id) = self.project_entry_id(index) else {
-            return;
-        };
-        self.archived_stages.retain(|archived| archived != &stage_id);
-        self.deleted_stages.retain(|deleted| deleted != &stage_id);
-        self.ensure_project_expanded(&stage_id);
-        if !self.has_archived_projects() {
-            self.archived_section_open = false;
-        }
+        self.restore_archived_project_impl(index);
     }
 
     pub fn soft_delete_archived_project(&mut self, index: u64) {
-        let Some(stage_id) = self.project_entry_id(index) else {
-            return;
-        };
-        self.archived_stages.retain(|archived| archived != &stage_id);
-        if !self.is_stage_deleted(stage_id.as_str()) {
-            self.deleted_stages.push(stage_id);
-        }
-        if !self.has_archived_projects() {
-            self.archived_section_open = false;
-        }
+        self.soft_delete_archived_project_impl(index);
     }
 
     pub fn select_project_subtab(&mut self, turn: &mut Turn<'_, Self>, key: u64) -> Result<(), Fault> {
-        let stage_index = key >> 32;
-        let patch_id = key & 0xffff_ffff;
-        let Some(stage_id) = self.project_entry_id(stage_index) else {
-            return Ok(());
-        };
-        if patch_id == 0 {
-            self.select_stage(stage_id, turn)?;
-            self.set_active_lens(StageLens::Game, turn)?;
-            self.sync_stage_rect(turn)?;
-            self.settle_focus();
-            return Ok(());
-        }
-        if patch_id == SCRATCHPAD_SUBTAB_SENTINEL {
-            self.select_stage(stage_id, turn)?;
-            self.set_active_lens(StageLens::Scratchpad, turn)?;
-            self.sync_stage_rect(turn)?;
-            self.settle_focus();
-            return Ok(());
-        }
-        self.select_stage(stage_id, turn)?;
-        self.open_review = OpenReview::Patch(patch_id);
-        self.set_active_lens(StageLens::Review { patch_id, live_preview: false }, turn)?;
-        self.refresh_review_view_cache();
-        self.sync_stage_rect(turn)?;
-        self.settle_focus();
-        Ok(())
+        self.select_project_subtab_impl(turn, key)
     }
 
     pub fn toggle_agent_history_section(&mut self) {
@@ -406,19 +323,7 @@ impl Desk {
     }
 
     pub fn toggle_review_file_section(&mut self, file_index: usize) {
-        let Some(patch) = self.open_review_patch() else {
-            return;
-        };
-        let files = review::parse_patch_files(patch);
-        let Some(file) = files.get(file_index) else {
-            return;
-        };
-        if let Some(pos) = self.collapsed_review_files.iter().position(|p| p == &file.path) {
-            self.collapsed_review_files.remove(pos);
-        } else {
-            self.collapsed_review_files.push(file.path.clone());
-        }
-        self.refresh_review_view_cache();
+        self.toggle_review_file_section_impl(file_index);
     }
 
     pub fn set_dock_left(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -609,36 +514,11 @@ impl Desk {
     }
 
     pub fn select_review_lens(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some(patch_id) = self.open_review.patch_id() else {
-            return Ok(());
-        };
-        if self.is_review_live_mode() {
-            return self.set_review_mode_diff(turn);
-        }
-        self.set_active_lens(StageLens::Review { patch_id, live_preview: false }, turn)?;
-        self.sync_stage_rect(turn)?;
-        self.settle_focus();
-        Ok(())
+        self.select_review_lens_impl(turn)
     }
 
     pub fn open_patch_review(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
-        let Some(patch) = self.stage_hub.patches.iter().find(|item| item.id == id).cloned() else {
-            return Ok(());
-        };
-        if self.active_stage_id() != patch.stage.as_str() {
-            self.select_stage(patch.stage, turn)?;
-        }
-        self.open_review = OpenReview::Patch(id);
-        if patch.attention.has_overrides() {
-            self.review_sabi_panel.open_attention();
-        } else {
-            self.review_sabi_panel.close();
-        }
-        self.refresh_review_view_cache();
-        self.set_active_lens(StageLens::Review { patch_id: id, live_preview: false }, turn)?;
-        self.sync_stage_rect(turn)?;
-        self.settle_focus();
-        Ok(())
+        self.open_patch_review_impl(turn, id)
     }
 
     pub fn toggle_review_preview(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -650,35 +530,11 @@ impl Desk {
     }
 
     pub fn set_review_mode_diff(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some(patch_id) = self.open_review.patch_id() else {
-            return Ok(());
-        };
-        if self.stage_hub.patches.iter().any(|item| item.id == patch_id && item.previewing) {
-            self.send_stage_command(&StageBusCommand::TogglePreviewPatch(patch_id), turn)?;
-            if self.is_sandbox() {
-                return self.sync_stage_rect(turn);
-            }
-            return Ok(());
-        }
-        self.set_active_lens(StageLens::Review { patch_id, live_preview: false }, turn)?;
-        self.sync_stage_rect(turn)
+        self.set_review_mode_diff_impl(turn)
     }
 
     pub fn set_review_mode_live(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some(patch_id) = self.open_review.patch_id() else {
-            return Ok(());
-        };
-        if let Some(patch) = self.stage_hub.patches.iter().find(|item| item.id == patch_id) {
-            if patch.previewing {
-                self.set_active_lens(StageLens::Review { patch_id, live_preview: true }, turn)?;
-                return self.sync_stage_rect(turn);
-            }
-            self.send_stage_command(&StageBusCommand::TogglePreviewPatch(patch_id), turn)?;
-            if self.is_sandbox() {
-                return self.sync_stage_rect(turn);
-            }
-        }
-        Ok(())
+        self.set_review_mode_live_impl(turn)
     }
 
     pub fn select_drawer_queue(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -727,14 +583,7 @@ impl Desk {
     }
 
     pub fn file_browser_up(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if self.file_dir_stack.len() <= 1 {
-            return Ok(());
-        }
-        self.file_dir_stack.pop();
-        if let Some((label, tree)) = self.file_dir_stack.last().cloned() {
-            self.request_tree_artifact(label, tree, false, turn)?;
-        }
-        Ok(())
+        self.file_browser_up_impl(turn)
     }
 
     pub fn select_file_lens(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -745,27 +594,11 @@ impl Desk {
     }
 
     pub fn close_file_lens(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.file_open.close();
-        self.file_open_lines.clear();
-        self.refresh_file_view_cache();
-        if self.active_lens == StageLens::File {
-            self.set_active_lens(StageLens::Game, turn)?;
-        }
-        self.sync_stage_rect(turn)
+        self.close_file_lens_impl(turn)
     }
 
     pub fn select_file_branch(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
-        let Ok(idx) = usize::try_from(index) else {
-            return Ok(());
-        };
-        let Some((name, tree)) = self.file_branches.get(idx).cloned() else {
-            return Ok(());
-        };
-        self.file_branch = name;
-        self.file_dir_stack.clear();
-        self.file_search_query = Str::empty();
-        self.request_branch_index(tree, turn)?;
-        self.request_tree_artifact(Str::from_static("root"), tree, true, turn)
+        self.select_file_branch_impl(turn, index)
     }
 
     pub fn typed_file_search(&mut self, value: String) {
@@ -777,86 +610,19 @@ impl Desk {
     }
 
     pub fn toggle_files_drawer(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.close_popovers();
-        if self.state.visibility() == Visibility::Minimized {
-            self.queue_open = true;
-            self.drawer_tab = DrawerTab::Files;
-            if self.file_dir_stack.is_empty() {
-                self.request_file_browser_root(turn)?;
-            }
-            return self.enter_direct_mode(turn);
-        }
-        if self.queue_open && self.drawer_tab == DrawerTab::Files {
-            self.queue_open = false;
-        } else {
-            self.queue_open = true;
-            self.drawer_tab = DrawerTab::Files;
-            if self.file_dir_stack.is_empty() {
-                self.request_file_browser_root(turn)?;
-            }
-        }
-        self.sync_stage_rect(turn)
+        self.toggle_files_drawer_impl(turn)
     }
 
     pub fn file_browser_open(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
-        if let Some(indexed) = self.file_branch_index.iter().find(|item| item.index == index).cloned() {
-            if let Some(blob) = indexed.blob {
-                return self.request_file_artifact(indexed.name, blob, turn);
-            }
-        }
-        let Some(entry) = self.file_entries.iter().find(|item| item.index == index).cloned() else {
-            return Ok(());
-        };
-        if let Some(tree) = entry.tree {
-            self.file_search_query = Str::empty();
-            return self.request_tree_artifact(entry.name, tree, true, turn);
-        }
-        if let Some(blob) = entry.blob {
-            let mut full_path = String::new();
-            for (idx, (seg, _)) in self.file_dir_stack.iter().enumerate() {
-                if idx > 0 {
-                    if !full_path.is_empty() {
-                        full_path.push('/');
-                    }
-                    full_path.push_str(seg.as_str());
-                }
-            }
-            if !full_path.is_empty() {
-                full_path.push('/');
-            }
-            full_path.push_str(entry.name.as_str());
-            return self.request_file_artifact(Str::from_owned(full_path), blob, turn);
-        }
-        Ok(())
+        self.file_browser_open_impl(turn, index)
     }
 
     pub fn close_patch_review(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if let Some(patch_id) = self.open_review.close() {
-            self.review_sabi_panel.close();
-            self.refresh_review_view_cache();
-            if self.stage_hub.patches.iter().any(|item| item.id == patch_id && item.previewing) {
-                self.send_stage_command(&StageBusCommand::TogglePreviewPatch(patch_id), turn)?;
-            }
-            if matches!(self.active_lens, StageLens::Review { .. }) {
-                self.active_lens = StageLens::Game;
-            }
-        }
-        self.sync_stage_rect(turn)
+        self.close_patch_review_impl(turn)
     }
 
     pub fn merge_open_review_patch(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some(patch_id) = self.open_review.patch_id() else {
-            return Ok(());
-        };
-        if self.merging_patch.is_patch(patch_id) {
-            return Ok(());
-        }
-        if self.review_patch_clean() {
-            self.merging_patch = MergingPatch::Merging(patch_id);
-            return self.send_stage_command(&StageBusCommand::CompletePatch(patch_id), turn);
-        }
-        self.ask_main_to_resolve_patch(patch_id);
-        Ok(())
+        self.merge_open_review_patch_impl(turn)
     }
 
     pub fn discard_open_review_patch(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -867,16 +633,7 @@ impl Desk {
     }
 
     pub fn send_queued_message_now(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
-        let Some(pos) = self.queued_messages.iter().position(|item| item.id == id) else {
-            return Ok(());
-        };
-        let queued = self.queued_messages.remove(pos);
-        if self.is_waiting() {
-            self.interrupt_active_turn(turn)?;
-        }
-        self.dispatch_queued_message(queued, turn)?;
-        self.focus_line();
-        Ok(())
+        self.send_queued_message_now_impl(turn, id)
     }
 
     pub fn remove_queued_message(&mut self, id: u64) {
@@ -885,27 +642,7 @@ impl Desk {
     }
 
     pub fn remove_attachment_chip(&mut self, encoded_id: u64) {
-        let tag = encoded_id & !CHIP_PAYLOAD_MASK;
-        let payload = encoded_id & CHIP_PAYLOAD_MASK;
-        if tag == PIN_CHIP_TAG {
-            if let Ok(pin_id) = u32::try_from(payload) {
-                if let Some(pos) = self.pins.iter().position(|held| held.pin.id == pin_id) {
-                    let removed = self.pins.remove(pos);
-                    let cleaned = strip_token_from_draft(self.state.draft(), removed.pin.label.as_str());
-                    self.state.type_line(cleaned);
-                    self.sync_draft_doc();
-                }
-            }
-        } else if tag == STROKE_CHIP_TAG {
-            if let Ok(index) = usize::try_from(payload) {
-                if index < self.strokes.len() {
-                    let _ = self.strokes.remove(index);
-                }
-            }
-        } else if tag == REC_CHIP_TAG {
-            self.recordings.retain(|seq| (seq.id & CHIP_PAYLOAD_MASK) != payload);
-        }
-        self.settle_focus();
+        self.remove_attachment_chip_impl(encoded_id);
     }
 
     pub fn toggle_queue_drawer(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
@@ -929,33 +666,8 @@ impl Desk {
         self.send_stage_command(&StageBusCommand::CancelWorker(id), turn)
     }
 
-    fn ask_main_to_resolve_patch(&mut self, id: u64) {
-        let Some(patch) = self.stage_hub.patches.iter().find(|item| item.id == id) else {
-            return;
-        };
-        let stage = stage_display_name(patch.stage.as_str(), &self.stage_hub.stages);
-        self.state.type_line(format!(
-            "Resolve the overlapping hunks in queued patch '{}' from {} onto {} and prepare it for merge.",
-            patch.title.as_str(),
-            patch.branch.as_str(),
-            stage,
-        ));
-        self.drawer_tab = DrawerTab::Chat;
-        self.sync_draft_doc();
-        self.focus_line();
-    }
-
     pub fn discard_patch(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
-        if self.open_review.is_patch(id) {
-            let _ = self.open_review.close();
-            self.review_sabi_panel.close();
-            if matches!(self.active_lens, StageLens::Review { .. }) {
-                self.active_lens = StageLens::Game;
-            }
-            self.refresh_review_view_cache();
-        }
-        self.send_stage_command(&StageBusCommand::DiscardPatch(id), turn)?;
-        self.sync_stage_rect(turn)
+        self.discard_patch_impl(turn, id)
     }
 
     pub fn typed(&mut self, text: String) {
@@ -965,88 +677,7 @@ impl Desk {
     }
 
     pub fn submitted(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if self.is_active_chat_running() {
-            if !self.ready_to_send() {
-                self.stop_active_turn(turn)?;
-                self.focus_line();
-                return Ok(());
-            }
-            let attachments = self.format_attachments();
-            let text = self.compose_outbound_text();
-            let strokes = mem::take(&mut self.strokes);
-            let pins = self.picked_pins();
-            let media = self.collect_recording_media();
-            let id = self.next_queued_message_id;
-            self.next_queued_message_id = self.next_queued_message_id.saturating_add(1);
-            self.queued_messages.push(QueuedMessage { id, text, attachments, strokes, pins, media });
-            self.state.type_line(String::new());
-            self.draft_doc = Document::default();
-            self.clear_submitted_markup();
-            self.tool = ToolMode::None;
-            return Ok(());
-        }
-
-        if self.try_local_slash_command(turn)? {
-            return Ok(());
-        }
-
-        let attachments = self.format_attachments();
-        let recording_media = self.collect_recording_media();
-        if (!self.state.has_draft() && self.has_attachments()) || !self.recordings.is_empty() {
-            self.state.type_line(String::from(self.compose_outbound_text().as_str()));
-        }
-        let sent_text = Str::copy_str(self.state.draft().trim());
-        if self.state.submit() == Submission::Asked {
-            let now_secs = turn.wall_time().secs();
-            self.wall_now_secs = now_secs;
-            self.draft_doc = Document::default();
-            let user_id = self.thread.asked(sent_text.clone(), attachments.clone(), now_secs);
-            if let ActiveAgent::Draft(draft_id) = self.active_agent {
-                self.chat_open = true;
-                self.sent_attachments = attachments;
-                self.tool = ToolMode::None;
-                self.pen_preview.clear();
-                self.clear_submitted_markup();
-                self.initialize_draft_on_first_send(draft_id, &sent_text, turn)?;
-                turn.subscribe::<Tick>();
-                return Ok(());
-            }
-            if let ActiveAgent::Agent(agent_id) = self.active_agent {
-                self.chat_open = true;
-                self.sent_attachments = attachments;
-                self.tool = ToolMode::None;
-                self.pen_preview.clear();
-                self.clear_submitted_markup();
-                let action = StageAgentAction::Prompt { agent_id, content: self.outbound_request_text(&sent_text) };
-                self.send_stage_command(&StageBusCommand::Agent(action), turn)?;
-                turn.subscribe::<Tick>();
-                return Ok(());
-            }
-            let session = match self.request_session(turn)? {
-                Ok(session) => session,
-                Err(refused) => {
-                    self.thread.notice(text!("**This desk cannot open a session:** {refused}"), now_secs);
-                    self.state.settle();
-                    return Ok(());
-                }
-            };
-            let requested = DeskRequested {
-                session,
-                text: self.outbound_request_text(&sent_text),
-                viewport: self.ui.logical_size(),
-                strokes: self.strokes.clone(),
-                pins: self.picked_pins(),
-                media: recording_media,
-            };
-            self.chat_open = true;
-            self.sent_attachments = attachments;
-            self.tool = ToolMode::None;
-            self.pen_preview.clear();
-            turn.subscribe::<Tick>();
-            self.submit_or_capture(user_id, requested, self.window.id(), turn)?;
-        }
-
-        Ok(())
+        self.submitted_impl(turn)
     }
 
     pub fn settle_focus(&mut self) {
@@ -1224,59 +855,7 @@ impl Desk {
         turn: &mut Turn<'_, Self>,
         action: EventData<StageCanvasAction>,
     ) -> Result<(), Fault> {
-        match action.0 {
-            StageCanvasAction::StageClick => {
-                self.close_popovers();
-                let _ = self.ui.clear_focus();
-                if self.is_on_playable_stage() && self.active_stage_paused() {
-                    self.set_stage_paused(false, turn)?;
-                }
-            }
-            StageCanvasAction::Pin(pt) => {
-                self.drop_spot(pt);
-                if self.recording.active {
-                    let label = self.pins.last().map_or_else(|| Str::from_static("pin"), |h| h.pin.label.clone());
-                    self.record_step_frame(text!("pin {label}"), turn)?;
-                }
-            }
-            StageCanvasAction::StrokeDown(pt) => {
-                self.pen_preview = match self.tool {
-                    ToolMode::Pen => PenPreview::Drawing(Stroke::Pen { ink: self.ink, points: vec![pt] }),
-                    ToolMode::Arrow => PenPreview::Drawing(Stroke::Arrow { ink: self.ink, start: pt, end: pt }),
-                    ToolMode::Box => PenPreview::Drawing(Stroke::Box { ink: self.ink, start: pt, end: pt }),
-                    ToolMode::None | ToolMode::Pick | ToolMode::Inspect => PenPreview::Idle,
-                };
-            }
-            StageCanvasAction::StrokeMove(pt) => match &mut self.pen_preview {
-                PenPreview::Drawing(Stroke::Pen { points, .. }) => points.push(pt),
-                PenPreview::Drawing(Stroke::Arrow { end, .. } | Stroke::Box { end, .. }) => *end = pt,
-                PenPreview::Idle => {}
-            },
-            StageCanvasAction::StrokeUp(pt) => {
-                if let Some(mut done) = self.pen_preview.finish() {
-                    let stroke_kind = match &mut done {
-                        Stroke::Pen { points, .. } => {
-                            points.push(pt);
-                            "Pen"
-                        }
-                        Stroke::Arrow { end, .. } => {
-                            *end = pt;
-                            "Arrow"
-                        }
-                        Stroke::Box { end, .. } => {
-                            *end = pt;
-                            "Box"
-                        }
-                    };
-                    self.strokes.push(done);
-                    self.undone_strokes.clear();
-                    if self.recording.active {
-                        self.record_step_frame(text!("markup {stroke_kind}"), turn)?;
-                    }
-                }
-            }
-        }
-        Ok(())
+        self.on_stage_canvas_impl(turn, action)
     }
 
     pub fn minimize(&mut self) {
@@ -1290,63 +869,22 @@ impl Desk {
         self.focus_line();
     }
 
-    fn project_entry_id(&self, index: u64) -> Option<Str> {
-        let idx = usize::try_from(index).unwrap_or(usize::MAX);
-        self.all_project_entries().into_iter().nth(idx).map(|(stage_id, _, _)| stage_id)
-    }
-
-    #[must_use]
-    pub fn is_renaming_project(&self) -> bool {
-        matches!(self.drawer_cache.project_rename, super::ProjectRenameState::Editing { .. })
-    }
-
-    #[must_use]
-    pub fn project_rename_draft(&self) -> String {
-        match &self.drawer_cache.project_rename {
-            super::ProjectRenameState::Editing { draft, .. } => draft.as_str().to_owned(),
-            super::ProjectRenameState::Idle => String::new(),
-        }
-    }
-
     pub fn start_project_rename(&mut self, index: u64) {
-        let Ok(idx) = usize::try_from(index) else {
-            return;
-        };
-        let Some((stage_id, title, _)) = self.all_project_entries().into_iter().nth(idx) else {
-            return;
-        };
-        if aethereal_bloomery_stage::is_void_stage(stage_id.as_str()) {
-            return;
-        }
-        self.drawer_cache.project_rename = super::ProjectRenameState::Editing { stage_id, draft: title };
-        self.ui.focus(&DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectRenameInput).path());
+        self.start_project_rename_impl(index);
     }
 
     pub fn typed_project_rename(&mut self, value: String) {
-        if let super::ProjectRenameState::Editing { draft, .. } = &mut self.drawer_cache.project_rename {
+        if let crate::ProjectRenameState::Editing { draft, .. } = &mut self.drawer_cache.project_rename {
             *draft = Str::from_owned(value);
         }
     }
 
     pub fn cancel_project_rename(&mut self) {
-        self.drawer_cache.project_rename = super::ProjectRenameState::Idle;
+        self.drawer_cache.project_rename = crate::ProjectRenameState::Idle;
     }
 
     pub fn submit_project_rename(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let state = mem::take(&mut self.drawer_cache.project_rename);
-        let (stage_id, draft) = match state {
-            super::ProjectRenameState::Editing { stage_id, draft } => (stage_id, draft),
-            super::ProjectRenameState::Idle => return Ok(()),
-        };
-        let trimmed = draft.as_str().trim();
-        if trimmed.is_empty() {
-            return Ok(());
-        }
-        let title = Str::copy_str(trimmed);
-        if let Some(stage) = self.stage_hub.stages.iter_mut().find(|item| item.id == stage_id) {
-            stage.title = title.clone();
-        }
-        self.send_stage_command(&StageBusCommand::RenameStage { id: stage_id, title }, turn)
+        self.submit_project_rename_impl(turn)
     }
 
     pub fn open_import_bloom_modal(&mut self) {
