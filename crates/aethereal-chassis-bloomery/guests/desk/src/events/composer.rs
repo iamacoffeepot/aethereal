@@ -1,0 +1,139 @@
+//! Prompt submission, queued message dispatch, and attachment chip handlers for [`Desk`].
+
+use crate::Desk;
+use crate::desk_state::ActiveAgent;
+use crate::items::{
+    CHIP_PAYLOAD_MASK, PIN_CHIP_TAG, QueuedMessage, REC_CHIP_TAG, STROKE_CHIP_TAG, strip_token_from_draft,
+};
+use aethereal_actor::{Fault, Tick, Turn};
+use aethereal_bloomery_desk_ui::canvas::ToolMode;
+use aethereal_bloomery_desk_ui::state::Submission;
+use aethereal_bloomery_stage::{StageAgentAction, StageBusCommand};
+use aethereal_bloomery_views::DeskRequested;
+use aethereal_data::{Str, text};
+use aethereal_ui::markdown::Document;
+use core::mem;
+
+impl Desk {
+    pub fn send_queued_message_now_impl(&mut self, turn: &mut Turn<'_, Self>, id: u64) -> Result<(), Fault> {
+        let Some(pos) = self.queued_messages.iter().position(|item| item.id == id) else {
+            return Ok(());
+        };
+        let queued = self.queued_messages.remove(pos);
+        if self.is_waiting() {
+            self.interrupt_active_turn(turn)?;
+        }
+        self.dispatch_queued_message(queued, turn)?;
+        self.focus_line();
+        Ok(())
+    }
+
+    pub fn remove_attachment_chip_impl(&mut self, encoded_id: u64) {
+        let tag = encoded_id & !CHIP_PAYLOAD_MASK;
+        let payload = encoded_id & CHIP_PAYLOAD_MASK;
+        if tag == PIN_CHIP_TAG {
+            if let Ok(pin_id) = u32::try_from(payload) {
+                if let Some(pos) = self.pins.iter().position(|held| held.pin.id == pin_id) {
+                    let removed = self.pins.remove(pos);
+                    let cleaned = strip_token_from_draft(self.state.draft(), removed.pin.label.as_str());
+                    self.state.type_line(cleaned);
+                    self.sync_draft_doc();
+                }
+            }
+        } else if tag == STROKE_CHIP_TAG {
+            if let Ok(index) = usize::try_from(payload) {
+                if index < self.strokes.len() {
+                    let _ = self.strokes.remove(index);
+                }
+            }
+        } else if tag == REC_CHIP_TAG {
+            self.recordings.retain(|seq| (seq.id & CHIP_PAYLOAD_MASK) != payload);
+        }
+        self.settle_focus();
+    }
+
+    pub fn submitted_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.is_active_chat_running() {
+            if !self.ready_to_send() {
+                self.stop_active_turn(turn)?;
+                self.focus_line();
+                return Ok(());
+            }
+            let attachments = self.format_attachments();
+            let text = self.compose_outbound_text();
+            let strokes = mem::take(&mut self.strokes);
+            let pins = self.picked_pins();
+            let media = self.collect_recording_media();
+            let id = self.next_queued_message_id;
+            self.next_queued_message_id = self.next_queued_message_id.saturating_add(1);
+            self.queued_messages.push(QueuedMessage { id, text, attachments, strokes, pins, media });
+            self.state.type_line(String::new());
+            self.draft_doc = Document::default();
+            self.clear_submitted_markup();
+            self.tool = ToolMode::None;
+            return Ok(());
+        }
+
+        if self.try_local_slash_command(turn)? {
+            return Ok(());
+        }
+
+        let attachments = self.format_attachments();
+        let recording_media = self.collect_recording_media();
+        if (!self.state.has_draft() && self.has_attachments()) || !self.recordings.is_empty() {
+            self.state.type_line(String::from(self.compose_outbound_text().as_str()));
+        }
+        let sent_text = Str::copy_str(self.state.draft().trim());
+        if self.state.submit() == Submission::Asked {
+            let now_secs = turn.wall_time().secs();
+            self.wall_now_secs = now_secs;
+            self.draft_doc = Document::default();
+            let user_id = self.thread.asked(sent_text.clone(), attachments.clone(), now_secs);
+            if let ActiveAgent::Draft(draft_id) = self.active_agent {
+                self.chat_open = true;
+                self.sent_attachments = attachments;
+                self.tool = ToolMode::None;
+                self.pen_preview.clear();
+                self.clear_submitted_markup();
+                self.initialize_draft_on_first_send(draft_id, &sent_text, turn)?;
+                turn.subscribe::<Tick>();
+                return Ok(());
+            }
+            if let ActiveAgent::Agent(agent_id) = self.active_agent {
+                self.chat_open = true;
+                self.sent_attachments = attachments;
+                self.tool = ToolMode::None;
+                self.pen_preview.clear();
+                self.clear_submitted_markup();
+                let action = StageAgentAction::Prompt { agent_id, content: self.outbound_request_text(&sent_text) };
+                self.send_stage_command(&StageBusCommand::Agent(action), turn)?;
+                turn.subscribe::<Tick>();
+                return Ok(());
+            }
+            let session = match self.request_session(turn)? {
+                Ok(session) => session,
+                Err(refused) => {
+                    self.thread.notice(text!("**This desk cannot open a session:** {refused}"), now_secs);
+                    self.state.settle();
+                    return Ok(());
+                }
+            };
+            let requested = DeskRequested {
+                session,
+                text: self.outbound_request_text(&sent_text),
+                viewport: self.ui.logical_size(),
+                strokes: self.strokes.clone(),
+                pins: self.picked_pins(),
+                media: recording_media,
+            };
+            self.chat_open = true;
+            self.sent_attachments = attachments;
+            self.tool = ToolMode::None;
+            self.pen_preview.clear();
+            turn.subscribe::<Tick>();
+            self.submit_or_capture(user_id, requested, self.window.id(), turn)?;
+        }
+
+        Ok(())
+    }
+}
