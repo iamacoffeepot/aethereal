@@ -39,7 +39,7 @@ use history::{EditKind, History, Snapshot, classify_typed};
 use shown::{Set, Shown};
 
 use crate::fonts::{Measuring, Unmeasured};
-use crate::input::{Event, Hears, Input, Key, Pointing, Raised, Raises, Raising, Used};
+use crate::input::{Event, Hears, Input, Key, KeyCode, Pointing, Raised, Raises, Raising, Used};
 use crate::style::Style;
 use crate::widget::{Arrange, Draws, Laid, Offer, Offered, Quad, Sample, TextDraw, Widget};
 use aethereal_data::Plain;
@@ -469,37 +469,37 @@ impl<E: Event> Widget for TextInput<E> {
         let by_word = held.control || held.alt;
         let along = editing.along;
         editing.along = Along::Caret;
-        match key.code.as_str() {
-            "KeyA" if held.command() => edit.all(),
-            "KeyC" if held.command() => {
+        match key.key_code() {
+            Some(KeyCode::KeyA) if held.command() => edit.all(),
+            Some(KeyCode::KeyC) if held.command() => {
                 if edit.selects() {
                     input.copy(String::from(edit.selection()));
                 }
             }
-            "KeyX" if held.command() => {
+            Some(KeyCode::KeyX) if held.command() => {
                 if edit.selects() {
                     input.cut(String::from(edit.selection()));
                 }
             }
-            "KeyV" if held.command() => input.paste(),
-            "KeyZ" if held.command() && held.shift => {
+            Some(KeyCode::KeyV) if held.command() => input.paste(),
+            Some(KeyCode::KeyZ) if held.command() && held.shift => {
                 if let Some(next) = editing.history.redo(Snapshot::of(&edit)) {
                     edit = next.into_edit();
                 }
             }
-            "KeyZ" if held.command() => {
+            Some(KeyCode::KeyZ) if held.command() => {
                 if let Some(previous) = editing.history.undo(Snapshot::of(&edit)) {
                     edit = previous.into_edit();
                 }
             }
-            "KeyY" if held.command() => {
+            Some(KeyCode::KeyY) if held.command() => {
                 if let Some(next) = editing.history.redo(Snapshot::of(&edit)) {
                     edit = next.into_edit();
                 }
             }
-            "Backspace" => delete_toward(&mut edit, editing, Edge::Start, by_word),
-            "Delete" => delete_toward(&mut edit, editing, Edge::End, by_word),
-            "Enter" | "NumpadEnter" => {
+            Some(KeyCode::Backspace) => delete_toward(&mut edit, editing, Edge::Start, by_word),
+            Some(KeyCode::Delete) => delete_toward(&mut edit, editing, Edge::End, by_word),
+            Some(KeyCode::Enter | KeyCode::NumpadEnter) => {
                 let before = Snapshot::of(&edit);
                 self.entered(held.shift, &mut edit, input);
                 editing.history.record(before, &edit.text, EditKind::Atomic);
@@ -570,12 +570,16 @@ fn move_caret(edit: &mut Edit, editing: &mut Editing, key: &Key, along: Along, i
     let (start, end) = edit.selected();
     let collapses = selecting == Selecting::Collapse && edit.selects();
     let caret = edit.caret;
-    match key.code.as_str() {
-        "ArrowLeft" | "Home" if held.meta => edit.move_to(line_end(edit, editing, Edge::Start, input), selecting),
-        "ArrowRight" | "End" if held.meta => edit.move_to(line_end(edit, editing, Edge::End, input), selecting),
-        "ArrowLeft" if collapses => edit.move_to(start, selecting),
-        "ArrowRight" if collapses => edit.move_to(end, selecting),
-        "ArrowLeft" => {
+    match key.key_code() {
+        Some(KeyCode::ArrowLeft | KeyCode::Home) if held.meta => {
+            edit.move_to(line_end(edit, editing, Edge::Start, input), selecting);
+        }
+        Some(KeyCode::ArrowRight | KeyCode::End) if held.meta => {
+            edit.move_to(line_end(edit, editing, Edge::End, input), selecting);
+        }
+        Some(KeyCode::ArrowLeft) if collapses => edit.move_to(start, selecting),
+        Some(KeyCode::ArrowRight) if collapses => edit.move_to(end, selecting),
+        Some(KeyCode::ArrowLeft) => {
             let to = if by_word {
                 edit.word_back(caret)
             } else {
@@ -583,7 +587,7 @@ fn move_caret(edit: &mut Edit, editing: &mut Editing, key: &Key, along: Along, i
             };
             edit.move_to(to, selecting);
         }
-        "ArrowRight" => {
+        Some(KeyCode::ArrowRight) => {
             let to = if by_word {
                 edit.word_forward(caret)
             } else {
@@ -591,14 +595,14 @@ fn move_caret(edit: &mut Edit, editing: &mut Editing, key: &Key, along: Along, i
             };
             edit.move_to(to, selecting);
         }
-        "ArrowUp" if held.meta => edit.move_to(0, selecting),
-        "ArrowDown" if held.meta => edit.move_to(edit.text.len(), selecting),
-        "Home" if held.control => edit.move_to(0, selecting),
-        "End" if held.control => edit.move_to(edit.text.len(), selecting),
-        "Home" => edit.move_to(line_end(edit, editing, Edge::Start, input), selecting),
-        "End" => edit.move_to(line_end(edit, editing, Edge::End, input), selecting),
-        "ArrowUp" | "ArrowDown" => {
-            let toward = if key.code == "ArrowUp" {
+        Some(KeyCode::ArrowUp) if held.meta => edit.move_to(0, selecting),
+        Some(KeyCode::ArrowDown) if held.meta => edit.move_to(edit.text.len(), selecting),
+        Some(KeyCode::Home) if held.control => edit.move_to(0, selecting),
+        Some(KeyCode::End) if held.control => edit.move_to(edit.text.len(), selecting),
+        Some(KeyCode::Home) => edit.move_to(line_end(edit, editing, Edge::Start, input), selecting),
+        Some(KeyCode::End) => edit.move_to(line_end(edit, editing, Edge::End, input), selecting),
+        Some(code @ (KeyCode::ArrowUp | KeyCode::ArrowDown)) => {
+            let toward = if code == KeyCode::ArrowUp {
                 Vertical::Up
             } else {
                 Vertical::Down

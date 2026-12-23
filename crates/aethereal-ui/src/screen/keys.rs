@@ -25,19 +25,19 @@ use crate::table::Focus;
 use crate::tree::{Flat, KeyPath};
 use aethereal_data::{Plain, Str};
 use aethereal_render::frame::Frame;
-use aethereal_window::{AllowIme, KeySet};
+use aethereal_window::{AllowIme, KeyCode, KeySet};
 
 /// The key that moves focus to the next focusable widget, and with Shift to the one before.
-pub(super) const TAB: &str = "Tab";
+pub(super) const TAB: &str = KeyCode::Tab.as_str();
 
 /// The key that clears focus.
-pub(super) const ESCAPE: &str = "Escape";
+pub(super) const ESCAPE: &str = KeyCode::Escape.as_str();
 
 /// Arrow and jump keys that step focus across items inside an open popup menu.
-pub const ARROW_UP: &str = "ArrowUp";
-pub const ARROW_DOWN: &str = "ArrowDown";
-pub const HOME: &str = "Home";
-pub const END: &str = "End";
+pub const ARROW_UP: &str = KeyCode::ArrowUp.as_str();
+pub const ARROW_DOWN: &str = KeyCode::ArrowDown.as_str();
+pub const HOME: &str = KeyCode::Home.as_str();
+pub const END: &str = KeyCode::End.as_str();
 
 /// Direction of keyboard navigation inside an open popup's focusable items.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,20 +49,28 @@ pub enum MenuMove {
 }
 
 /// The Shift keys, by place.
-const SHIFTS: [&str; 2] = ["ShiftLeft", "ShiftRight"];
+const SHIFTS: [&str; 2] = [KeyCode::ShiftLeft.as_str(), KeyCode::ShiftRight.as_str()];
 
 /// The Control keys, by place.
-const CONTROLS: [&str; 2] = ["ControlLeft", "ControlRight"];
+const CONTROLS: [&str; 2] = [KeyCode::ControlLeft.as_str(), KeyCode::ControlRight.as_str()];
 
 /// The Alt keys, by place: Option on a Mac.
-const ALTS: [&str; 2] = ["AltLeft", "AltRight"];
+const ALTS: [&str; 2] = [KeyCode::AltLeft.as_str(), KeyCode::AltRight.as_str()];
 
 /// The Meta keys, by place: Command on a Mac.
-const METAS: [&str; 2] = ["MetaLeft", "MetaRight"];
+const METAS: [&str; 2] = [KeyCode::MetaLeft.as_str(), KeyCode::MetaRight.as_str()];
 
 /// Every modifier the screen watches.
-const WATCHED: [&str; 8] =
-    ["ShiftLeft", "ShiftRight", "ControlLeft", "ControlRight", "AltLeft", "AltRight", "MetaLeft", "MetaRight"];
+const WATCHED: [&str; 8] = [
+    KeyCode::ShiftLeft.as_str(),
+    KeyCode::ShiftRight.as_str(),
+    KeyCode::ControlLeft.as_str(),
+    KeyCode::ControlRight.as_str(),
+    KeyCode::AltLeft.as_str(),
+    KeyCode::AltRight.as_str(),
+    KeyCode::MetaLeft.as_str(),
+    KeyCode::MetaRight.as_str(),
+];
 
 /// Keys a screen declares: the set, whether it blocks them from what is beneath, and what the screen does with them.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]

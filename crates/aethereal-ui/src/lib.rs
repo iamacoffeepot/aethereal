@@ -163,7 +163,8 @@ pub use drag::{
 };
 pub use fonts::{Measuring, Unmeasured};
 pub use input::{
-    Clip, Erased, Event, First, Hears, Held, Input, Key, Pointing, Raised, Raises, Raising, Selecting, Used, raising,
+    Clip, Erased, Event, First, Hears, Held, Input, Key, KeyCode, Pointing, Raised, Raises, Raising, Selecting, Used,
+    raising,
 };
 #[doc(hidden)]
 pub use part::{Given, Maybe, Nothing};
@@ -213,9 +214,9 @@ pub mod prelude {
     };
     pub use crate::{
         Alignment, Border, CallArea, Called, Controls, Distribute, DragSource, DropTarget, Edges, EventData, Gap,
-        Inside, ItemKey, Key, KeyPath, Length, Node, Part, Payload, PinConfig, PinName, Pinned, Placed, Raised, Raises,
-        Resize, Rope, Rows, Screen, Segment, Selects, SelfAlign, Shadow, Shaping, Side, Space, Str, Style, SvgSource,
-        Target, Track, Tree, Unfocus, Unpin, View, Viewport, rgb, rgba, text,
+        Inside, ItemKey, Key, KeyCode, KeyPath, Length, Node, Part, Payload, PinConfig, PinName, Pinned, Placed,
+        Raised, Raises, Resize, Rope, Rows, Screen, Segment, Selects, SelfAlign, Shadow, Shaping, Side, Space, Str,
+        Style, SvgSource, Target, Track, Tree, Unfocus, Unpin, View, Viewport, rgb, rgba, text,
     };
 }
 

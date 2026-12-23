@@ -487,22 +487,29 @@ aethereal_ui::view! { Pong, ui,
 }
 
 impl Controls for Pong {
-    const HOTKEYS: &'static [&'static str] = &["KeyW", "KeyS", "ArrowUp", "ArrowDown", "Space", "Escape"];
+    const HOTKEYS: &'static [&'static str] = &[
+        KeyCode::KeyW.as_str(),
+        KeyCode::KeyS.as_str(),
+        KeyCode::ArrowUp.as_str(),
+        KeyCode::ArrowDown.as_str(),
+        KeyCode::Space.as_str(),
+        KeyCode::Escape.as_str(),
+    ];
 
     fn key(&mut self, turn: &mut Turn<'_, Self>, key: Key) -> Result<(), Fault> {
         if !self.stage_active || self.stage_paused {
             return Ok(());
         }
-        match key.code.as_str() {
-            "KeyW" => self.left_vy = -440.0,
-            "KeyS" => self.left_vy = 440.0,
-            "ArrowUp" if !self.vs_ai => self.right_vy = -440.0,
-            "ArrowDown" if !self.vs_ai => self.right_vy = 440.0,
-            "Space" if matches!(self.screen, PongScreen::Title | PongScreen::GameOver) => {
+        match key.key_code() {
+            Some(KeyCode::KeyW) => self.left_vy = -440.0,
+            Some(KeyCode::KeyS) => self.left_vy = 440.0,
+            Some(KeyCode::ArrowUp) if !self.vs_ai => self.right_vy = -440.0,
+            Some(KeyCode::ArrowDown) if !self.vs_ai => self.right_vy = 440.0,
+            Some(KeyCode::Space) if matches!(self.screen, PongScreen::Title | PongScreen::GameOver) => {
                 self.start_match();
                 self.publish_state(turn)?;
             }
-            "Escape" => match self.screen {
+            Some(KeyCode::Escape) => match self.screen {
                 PongScreen::Playing => {
                     self.screen = PongScreen::Paused;
                     self.publish_state(turn)?;

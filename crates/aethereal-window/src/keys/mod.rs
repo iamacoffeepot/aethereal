@@ -15,6 +15,10 @@
 //! Keys, typed text, and repeats are not sent to a window's raw subscribers: one would hear keys a declaration above
 //! it blocked, and blocking would then mean nothing.
 
+mod code;
+
+pub use code::KeyCode;
+
 use crate::event::Event;
 use crate::window::WindowId;
 use aethereal_actor::ProtocolRef;
@@ -39,6 +43,12 @@ impl KeySet {
         Self::Of(codes.into_iter().map(Str::from_static).collect())
     }
 
+    /// The keys at typed [`KeyCode`]s.
+    #[must_use]
+    pub fn of_codes(codes: impl IntoIterator<Item = KeyCode>) -> Self {
+        Self::Of(codes.into_iter().map(KeyCode::to_wire).collect())
+    }
+
     /// Whether it holds the key at `code`.
     #[must_use]
     pub fn holds(&self, code: &str) -> bool {
@@ -46,6 +56,12 @@ impl KeySet {
             Self::All => true,
             Self::Of(codes) => codes.iter().any(|held| held == code),
         }
+    }
+
+    /// Whether it holds the typed [`KeyCode`].
+    #[must_use]
+    pub fn holds_code(&self, code: KeyCode) -> bool {
+        self.holds(code.as_str())
     }
 }
 
@@ -93,6 +109,17 @@ pub enum KeyEvent {
     Text { text: Str },
     /// What the input method is composing, as [`Event::Composing`] says: sent where typed text goes.
     Composing { text: Str, caret: u32 },
+}
+
+impl KeyEvent {
+    /// Parses the physical [`KeyCode`] of a `KeyDown` or `KeyUp` event (`None` for text/IME or unlisted keys).
+    #[must_use]
+    pub fn key_code(&self) -> Option<KeyCode> {
+        match self {
+            Self::KeyDown { code, .. } | Self::KeyUp { code, .. } => KeyCode::parse(code.as_str()),
+            Self::Text { .. } | Self::Composing { .. } => None,
+        }
+    }
 }
 
 /// The most keys a window keeps a record of as down. Far more than a keyboard has, it bounds what performed keys that

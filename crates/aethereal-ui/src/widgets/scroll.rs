@@ -22,7 +22,7 @@
 
 use super::press::ring;
 use crate::fonts::Measuring;
-use crate::input::{Hears, Input, Key, Pointing, Used};
+use crate::input::{Hears, Input, Key, KeyCode, Pointing, Used};
 use crate::style::{Edges, Style};
 use crate::widget::{Arrange, Axis, Draws, Keeps, Laid, Lines, Quad, Sample, Selects, Stand, Widget};
 use aethereal_data::Plain;
@@ -33,7 +33,14 @@ use aethereal_window::{Button, Cursor};
 
 /// The keys that slide a scroll with focus, or around a focused widget, and those that select all it holds and copy the
 /// selection.
-const HEARS: &[&str] = &["PageUp", "PageDown", "Home", "End", "KeyA", "KeyC"];
+const HEARS: &[&str] = &[
+    KeyCode::PageUp.as_str(),
+    KeyCode::PageDown.as_str(),
+    KeyCode::Home.as_str(),
+    KeyCode::End.as_str(),
+    KeyCode::KeyA.as_str(),
+    KeyCode::KeyC.as_str(),
+];
 
 /// How wide a scroll's bar is, in logical pixels.
 const BAR: f32 = 8.0;
@@ -294,11 +301,11 @@ impl Widget for Scroll {
     /// selection.
     fn key(&self, scrolling: &mut Scrolling, key: &Key, input: &mut Input<'_, '_>) -> Used {
         let page = self.axis.along(input.laid().content.size());
-        scrolling.stand = match key.code.as_str() {
-            "PageDown" => scrolling.stand.slid(page),
-            "PageUp" => scrolling.stand.slid(-page),
-            "Home" => Stand::Item(0),
-            "End" => scrolling.stand.ended(),
+        scrolling.stand = match key.key_code() {
+            Some(KeyCode::PageDown) => scrolling.stand.slid(page),
+            Some(KeyCode::PageUp) => scrolling.stand.slid(-page),
+            Some(KeyCode::Home) => Stand::Item(0),
+            Some(KeyCode::End) => scrolling.stand.ended(),
             _ => return input.selection_key(key),
         };
 

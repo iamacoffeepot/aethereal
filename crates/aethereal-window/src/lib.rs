@@ -55,7 +55,7 @@ pub use file_picker::ScriptedFilePicker;
 pub use file_picker::{FileFilter, FilePicked, FilePicker, FilePickerMode, FilePicking, PickFile, PickedFile};
 #[cfg(feature = "host")]
 pub use host::{CursorUnmade, Hosting, InitialWindow, InitialWindows, MadeCursors, Opening, WindowFeed};
-pub use keys::{KeyEvent, KeyHearer, KeySet, Keyed, KeysEntry, KeysListed};
+pub use keys::{KeyCode, KeyEvent, KeyHearer, KeySet, Keyed, KeysEntry, KeysListed};
 pub use perform::{Input, MOST_INPUTS, MOST_NAME_BYTES, MOST_TEXT_BYTES, Perform, Performed, Unperformed};
 pub use pointing::{Hearer, Hearing, Over, Picked, Pinned, Pointed, PointerEvent, Probed, Reach, SubscribeProbes};
 pub use tool::SendInput;

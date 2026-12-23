@@ -17,7 +17,7 @@
 
 use super::press::{HOVERED, RING, RING_WIDTH};
 use crate::fonts::{Measuring, Unmeasured};
-use crate::input::{Event, Hears, Input, Key, Pointing, Raised, Raising, Used};
+use crate::input::{Event, Hears, Input, Key, KeyCode, Pointing, Raised, Raising, Used};
 use crate::style::{Edges, Style};
 use crate::widget::{Arrange, Axis, Draws, Laid, Quad, Sample, Stateless, TextDraw, Widget};
 use aethereal_data::Str;
@@ -28,7 +28,8 @@ use aethereal_render::text::{Align, Colour, Outline, Run, Wrap};
 use aethereal_window::{Button, Cursor};
 
 /// The keys that choose a tab while the headers have focus.
-const CHOOSES: &[&str] = &["ArrowLeft", "ArrowRight", "Home", "End"];
+const CHOOSES: &[&str] =
+    &[KeyCode::ArrowLeft.as_str(), KeyCode::ArrowRight.as_str(), KeyCode::Home.as_str(), KeyCode::End.as_str()];
 
 /// How far a header's title is inset from its edges, in logical pixels.
 const INSET: f32 = 6.0;
@@ -247,11 +248,11 @@ impl<E: Event> Widget for Tabs<E> {
         if none {
             return Used::Passed;
         }
-        let tab = match key.code.as_str() {
-            "ArrowRight" => (self.selected.min(count - 1) + 1) % count,
-            "ArrowLeft" => (self.selected.min(count - 1) + count - 1) % count,
-            "Home" => 0,
-            "End" => count - 1,
+        let tab = match key.key_code() {
+            Some(KeyCode::ArrowRight) => (self.selected.min(count - 1) + 1) % count,
+            Some(KeyCode::ArrowLeft) => (self.selected.min(count - 1) + count - 1) % count,
+            Some(KeyCode::Home) => 0,
+            Some(KeyCode::End) => count - 1,
             _ => return Used::Passed,
         };
         self.choose(tab, input);

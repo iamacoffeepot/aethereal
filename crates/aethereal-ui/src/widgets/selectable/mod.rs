@@ -16,7 +16,7 @@ mod tests;
 use super::rich::{Flow, Reading, Rich};
 use super::text::read::{self, joined};
 use crate::fonts::Measuring;
-use crate::input::{Hears, Input, Key, Used};
+use crate::input::{Hears, Input, Key, KeyCode, Used};
 use crate::style::Style;
 use crate::widget::{Arrange, Draws, Laid, Offer, Reads, Stateless, Widget};
 use aethereal_math::Vec2;
@@ -75,7 +75,8 @@ impl Widget for Selectable {
     }
 
     fn hears(&self) -> Hears {
-        Hears::Keys(&["KeyA", "KeyC"])
+        const HEARS: &[&str] = &[KeyCode::KeyA.as_str(), KeyCode::KeyC.as_str()];
+        Hears::Keys(HEARS)
     }
 
     /// Control or Command with A selects all the scroll it stands in holds, and with C copies its screen's selection.
