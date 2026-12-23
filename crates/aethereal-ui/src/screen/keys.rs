@@ -33,6 +33,21 @@ pub(super) const TAB: &str = "Tab";
 /// The key that clears focus.
 pub(super) const ESCAPE: &str = "Escape";
 
+/// Arrow and jump keys that step focus across items inside an open popup menu.
+pub const ARROW_UP: &str = "ArrowUp";
+pub const ARROW_DOWN: &str = "ArrowDown";
+pub const HOME: &str = "Home";
+pub const END: &str = "End";
+
+/// Direction of keyboard navigation inside an open popup's focusable items.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuMove {
+    Next,
+    Previous,
+    First,
+    Last,
+}
+
 /// The Shift keys, by place.
 const SHIFTS: [&str; 2] = ["ShiftLeft", "ShiftRight"];
 
@@ -166,8 +181,8 @@ pub(super) fn declared(
     let mut codes: Vec<&'static str> = hotkeys.to_vec();
     match open {
         Open::Nothing => {}
-        Open::Popup => codes.push(ESCAPE),
-        Open::Modal => codes.extend([TAB, ESCAPE]),
+        Open::Popup => codes.extend([ESCAPE, ARROW_UP, ARROW_DOWN, HOME, END]),
+        Open::Modal => codes.extend([TAB, ESCAPE, ARROW_UP, ARROW_DOWN, HOME, END]),
     }
     match heard(flat, focus) {
         Some(Hears::Typing) => return every,
@@ -214,6 +229,29 @@ pub(super) fn tabbed(flat: &[Flat<'_>], reaches: &[bool], focus: &Focus, back: b
         (Some(at), true) => (at + count - 1) % count,
         (None, false) => 0,
         (None, true) => count - 1,
+    };
+
+    Focus::On(focusable[next].clone())
+}
+
+/// The focus `movement` selects among `flat`'s nodes where `reaches` is true (items inside the topmost open popup):
+/// `Next`/`Previous` wrap around, `First`/`Last` jump to the ends, and `Focus::Nowhere` when no items are reachable.
+pub fn stepped(flat: &[Flat<'_>], reaches: &[bool], focus: &Focus, movement: MenuMove) -> Focus {
+    let focusable: Vec<&KeyPath> =
+        flat.iter().zip(reaches).filter(|(_, reached)| **reached).map(|(flat, _)| flat.path).collect();
+    let count = focusable.len();
+    if count == 0 {
+        return Focus::Nowhere;
+    }
+    let at = match focus {
+        Focus::On(path) => focusable.iter().position(|focusable| *focusable == path),
+        Focus::Nowhere => None,
+    };
+    let next = match (movement, at) {
+        (MenuMove::Next, Some(at)) => (at + 1) % count,
+        (MenuMove::Next, None) | (MenuMove::First, _) => 0,
+        (MenuMove::Previous, Some(at)) => (at + count - 1) % count,
+        (MenuMove::Previous, None) | (MenuMove::Last, _) => count - 1,
     };
 
     Focus::On(focusable[next].clone())

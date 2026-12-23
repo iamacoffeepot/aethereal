@@ -36,7 +36,7 @@ pub(super) use presses::Presses;
 
 use super::clipboard::{self, Clipping};
 use super::drags::{Away, Ended};
-use super::keys::{self, ESCAPE, Role, TAB};
+use super::keys::{self, ARROW_DOWN, ARROW_UP, END, ESCAPE, HOME, MenuMove, Role, TAB};
 use super::popups::{self, Pressing};
 use super::selection::Copies;
 use super::{Fresh, Last, Listed, Orders, Screen, Steering, Worked, flat_of};
@@ -509,6 +509,7 @@ impl Screen {
             return Typed::Dropped;
         }
         let focus = self.table.focus().clone();
+        let before = heard.raised.len();
         let (focused, around) = match &focus {
             Focus::On(path) => {
                 let used = self.input(path, heard, |widget, state, input| widget.key(state, &key, input));
@@ -517,6 +518,12 @@ impl Screen {
             Focus::Nowhere => (None, Vec::new()),
         };
         if focused == Some(Used::Used) {
+            let activates = matches!(key.code.as_str(), "Enter" | "NumpadEnter" | "Space");
+            if activates && heard.raised.len() > before {
+                if let Focus::On(path) = &focus {
+                    self.chosen(path);
+                }
+            }
             return Typed::Focus;
         }
         for within in around {
@@ -539,13 +546,46 @@ impl Screen {
 
     /// Takes in `key` as a focus key: Tab moves focus to the next widget it reaches in tree order, and with Shift to
     /// the one before, within the topmost modal popup while one is open, and slides each scroll around it to show it;
+    /// ArrowDown/ArrowUp/Home/End step across focusable items inside the topmost open popup when not typing; and
     /// Escape shuts the topmost open popup, or with none open clears focus while a widget has it.
     fn focus_key(&mut self, key: &Key, heard: &mut Heard) -> Used {
         match key.code.as_str() {
             TAB => self.tab(key.held.shift, heard),
             ESCAPE => self.escape(heard),
+            ARROW_DOWN => self.step_popup(MenuMove::Next, heard),
+            ARROW_UP => self.step_popup(MenuMove::Previous, heard),
+            HOME => self.step_popup(MenuMove::First, heard),
+            END => self.step_popup(MenuMove::Last, heard),
             _ => Used::Passed,
         }
+    }
+
+    /// Moves focus within the topmost open popup's focusable items (skipped while typing or when no items exist).
+    fn step_popup(&mut self, movement: MenuMove, heard: &mut Heard) -> Used {
+        let Worked { last: Last::Built(tree), shape, .. } = &*self.unkept else {
+            return Used::Passed;
+        };
+        let mut fresh = Shape::default();
+        let Some(flat) = flat_of(tree, shape, &mut fresh) else {
+            return Used::Passed;
+        };
+        if keys::typing(&flat, self.table.focus()) {
+            return Used::Passed;
+        }
+        let surfaces = popups::surfaces(&flat, &self.table);
+        let Some(reaches) = popups::topmost_items(&flat, &surfaces, &self.table) else {
+            return Used::Passed;
+        };
+        let to = keys::stepped(&flat, &reaches, self.table.focus(), movement);
+        if to == Focus::Nowhere {
+            return Used::Passed;
+        }
+        self.refocus(to.clone(), heard);
+        if let Focus::On(path) = &to {
+            self.reveal(path);
+        }
+
+        Used::Used
     }
 
     /// Moves focus to the next widget Tab reaches, or with `back` the one before, and brings it into view.

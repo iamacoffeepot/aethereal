@@ -860,3 +860,66 @@ fn non_modal_popup_lists_bottom_pass_through_dismiss_hit_that_shuts_it_on_outsid
         "clicking the outside dismiss hit shuts the popup and removes itself"
     );
 }
+
+#[test]
+fn arrow_home_end_and_enter_navigate_and_close_popup_menu_without_stealing_text_input_keys() {
+    use super::super::input::tests::{screen_with_fonts, text_input};
+
+    let mut screen = screen();
+    let menu =
+        || Node::new(Segment::Place(1), Column, Style::default(), vec![button(0, 10), button(1, 20), button(2, 30)]);
+    let tree = || column(vec![popup(0, Popup::new().closing(), block(0, 40.0, 10.0), vec![menu()])]);
+    let popup_at = child(0);
+    laid(&mut screen, tree(), &[]);
+
+    click(&mut screen, &popup_at);
+    laid(&mut screen, tree(), &[]);
+    assert!(screen.popup_open(&popup_at));
+
+    let declared = keys(&screen, Role::Screen);
+    key_down(&mut screen, declared, "ArrowDown", "ArrowDown");
+    assert_eq!(screen.table.focus(), &Focus::On(path(&[0, 1, 0])));
+
+    key_down(&mut screen, declared, "ArrowDown", "ArrowDown");
+    assert_eq!(screen.table.focus(), &Focus::On(path(&[0, 1, 1])));
+
+    key_down(&mut screen, declared, "End", "End");
+    assert_eq!(screen.table.focus(), &Focus::On(path(&[0, 1, 2])));
+
+    key_down(&mut screen, declared, "ArrowDown", "ArrowDown");
+    assert_eq!(screen.table.focus(), &Focus::On(path(&[0, 1, 0])), "ArrowDown wraps from last item to first");
+
+    key_down(&mut screen, declared, "ArrowUp", "ArrowUp");
+    assert_eq!(screen.table.focus(), &Focus::On(path(&[0, 1, 2])), "ArrowUp wraps from first item to last");
+
+    key_down(&mut screen, declared, "Home", "Home");
+    assert_eq!(screen.table.focus(), &Focus::On(path(&[0, 1, 0])));
+
+    // Pressing Enter activates the focused item and shuts the Inside::Closes popup cleanly.
+    laid(&mut screen, tree(), &[]);
+    let declared = keys(&screen, Role::Screen);
+    let entered = key_down(&mut screen, declared, "Enter", "Enter");
+    assert_eq!(raised(entered), vec![Raised::Event(Ev::Click(10))]);
+    laid(&mut screen, tree(), &[]);
+    assert!(!screen.popup_open(&popup_at), "Enter on a menu item must shut an Inside::Closes popup");
+
+    // A focused TextInput inside a modal popup keeps its own Arrow/Home/End keys.
+    let modal_content =
+        || Node::new(Segment::Place(1), Column, Style::default(), vec![text_input("abc"), button(1, 42)]);
+    let modal_tree = || column(vec![popup(0, Popup::new().modal(), block(0, 40.0, 10.0), vec![modal_content()])]);
+    let mut modal_screen = screen_with_fonts();
+    laid(&mut modal_screen, modal_tree(), &[]);
+    click(&mut modal_screen, &popup_at);
+    laid(&mut modal_screen, modal_tree(), &[]);
+    let input_path = path(&[0, 1, 0]);
+    click(&mut modal_screen, &input_path);
+    laid(&mut modal_screen, modal_tree(), &[]);
+    assert_eq!(modal_screen.table.focus(), &Focus::On(input_path.clone()));
+    let declared = keys(&modal_screen, Role::Screen);
+    key_down(&mut modal_screen, declared, "ArrowDown", "ArrowDown");
+    assert_eq!(
+        modal_screen.table.focus(),
+        &Focus::On(input_path),
+        "ArrowDown must not steal focus from a focused TextInput inside a modal"
+    );
+}
