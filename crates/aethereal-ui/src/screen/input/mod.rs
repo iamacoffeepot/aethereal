@@ -598,7 +598,7 @@ impl Screen {
             return Used::Passed;
         };
         let surfaces = popups::surfaces(&flat, &self.table);
-        let reaches = popups::tabbable(&flat, &surfaces, &self.table);
+        let reaches = popups::tabbable(&flat, &surfaces, &self.table, self.focus_trap());
         let to = keys::tabbed(&flat, &reaches, self.table.focus(), back);
         self.refocus(to.clone(), heard);
         if let Focus::On(path) = &to {

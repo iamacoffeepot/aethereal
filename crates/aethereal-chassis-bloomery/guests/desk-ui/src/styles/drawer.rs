@@ -1,6 +1,8 @@
 //! Slide-out drawer, worker and patch queue cards, X-ray readout, Sabi review cards, and file browser.
 
-use super::theme::{STAGE_LENS_STRIP_HEIGHT_PIXELS, WorkbenchTheme, chrome, worker_phase_dot_colour};
+use super::theme::{
+    STAGE_LENS_STRIP_HEIGHT_PIXELS, WorkbenchTheme, chrome, desk_popover_surface, worker_phase_dot_colour,
+};
 use aethereal_bloomery_stage::WorkerPhase;
 use aethereal_lattice::styles::{gap, pad};
 use aethereal_render::text::{Colour, Font};
@@ -407,14 +409,10 @@ aethereal_ui::style! {
         text_flow: Flow::Ellipsis,
     }
     /// Popup menu panel listing available workspace branches.
-    pub file_branch_panel(theme: WorkbenchTheme) {
+    pub file_branch_panel(theme: WorkbenchTheme): desk_popover_surface(theme) {
         width: Length::Pixels(236.0),
-        radius: 9.0,
         padding: pad(6.0, 6.0, 6.0, 6.0),
         gap: gap(0.0, 2.0),
-        background: chrome(theme).popup_bg,
-        border: Border { width: 1.0, colour: chrome(theme).popup_border },
-        align_items: Alignment::Stretch,
     }
     /// Compact live search box inside the Files drawer sticky header.
     pub file_search_box(theme: WorkbenchTheme) {

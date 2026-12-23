@@ -6,7 +6,7 @@ use crate::tool_group::ToolStatus;
 use aethereal_bloomery_stage::WorkerPhase;
 use aethereal_data::Plain;
 use aethereal_lattice::palette::{Opacity, Palette, Theme};
-use aethereal_lattice::styles::{gap, pad, prose as lattice_prose};
+use aethereal_lattice::styles::{RADIUS_MODAL_PIXELS, RADIUS_POPOVER_PIXELS, gap, pad, prose as lattice_prose};
 use aethereal_math::Vec2;
 use aethereal_render::text::{Colour, Font};
 use aethereal_ui::markdown::{Inks, Prose};
@@ -216,6 +216,36 @@ pub fn rgb(red: u8, green: u8, blue: u8) -> Colour {
         }
     }
     Colour::opaque(channel(red), channel(green), channel(blue))
+}
+
+/// Shared elevated popover container style for Desk popovers, aligned with `aethereal-lattice` (`RADIUS_POPOVER_PIXELS` + `Shadow::POPUP`).
+#[must_use]
+pub fn desk_popover_surface(theme: WorkbenchTheme) -> Style {
+    let palette = chrome(theme);
+    Style {
+        background: palette.popup_bg,
+        border: Border { width: 1.0, colour: palette.popup_border },
+        radius: RADIUS_POPOVER_PIXELS,
+        shadow: Some(Shadow::POPUP),
+        align_items: Alignment::Stretch,
+        shrink: 0.0,
+        ..Style::default()
+    }
+}
+
+/// Shared elevated modal card surface style for Desk dialogs, aligned with `aethereal-lattice` (`RADIUS_MODAL_PIXELS` + `Shadow::POPUP`).
+#[must_use]
+pub fn desk_modal_surface(theme: WorkbenchTheme) -> Style {
+    let palette = chrome(theme);
+    Style {
+        background: palette.popup_bg,
+        border: Border { width: 1.0, colour: palette.popup_border },
+        radius: RADIUS_MODAL_PIXELS,
+        shadow: Some(Shadow::POPUP),
+        align_items: Alignment::Stretch,
+        shrink: 0.0,
+        ..Style::default()
+    }
 }
 
 /// Resolves the active opaque chrome palette tokens for `theme`.
@@ -810,6 +840,36 @@ mod tests {
                 let ratio = contrast_ratio(fg, bg);
                 assert!(ratio >= min_ratio, "{theme:?}: {label} contrast {ratio:.2} < {min_ratio}");
             }
+        }
+    }
+
+    #[test]
+    fn all_desk_popovers_and_modals_share_lattice_radii_and_popup_shadow() {
+        use crate::styles::{
+            agent_dropdown_panel, agent_history_popover_panel, bloom_modal_card, effort_popover_panel,
+            effort_submenu_panel, file_branch_panel, prefs_popover_panel,
+        };
+        use aethereal_lattice::styles::{RADIUS_MODAL_PIXELS, RADIUS_POPOVER_PIXELS};
+        use aethereal_ui::Shadow;
+
+        for theme in ALL_THEMES {
+            let p = chrome(theme);
+            for (name, style) in [
+                ("prefs_popover_panel", prefs_popover_panel(theme)),
+                ("effort_popover_panel", effort_popover_panel(theme)),
+                ("effort_submenu_panel", effort_submenu_panel(theme)),
+                ("agent_dropdown_panel", agent_dropdown_panel(theme)),
+                ("agent_history_popover_panel", agent_history_popover_panel(theme)),
+                ("file_branch_panel", file_branch_panel(theme)),
+            ] {
+                assert_eq!(style.background, p.popup_bg, "{theme:?} {name}: must use popup_bg");
+                assert_eq!(style.radius, RADIUS_POPOVER_PIXELS, "{theme:?} {name}: must use RADIUS_POPOVER_PIXELS");
+                assert_eq!(style.shadow, Some(Shadow::POPUP), "{theme:?} {name}: must carry Shadow::POPUP");
+            }
+            let modal = bloom_modal_card(theme);
+            assert_eq!(modal.background, p.popup_bg, "{theme:?} bloom_modal_card: must use popup_bg");
+            assert_eq!(modal.radius, RADIUS_MODAL_PIXELS, "{theme:?} bloom_modal_card: must use RADIUS_MODAL_PIXELS");
+            assert_eq!(modal.shadow, Some(Shadow::POPUP), "{theme:?} bloom_modal_card: must carry Shadow::POPUP");
         }
     }
 }

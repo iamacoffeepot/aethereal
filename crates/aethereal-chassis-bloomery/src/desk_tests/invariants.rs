@@ -188,6 +188,24 @@ fn desk_composer_popovers_history_popover_and_import_modal_pass_universal_audit(
         "Import .bloom modal card must be visible",
     );
     assert_clean_audit(&modal_report, "Import .bloom modal");
+    let modal_scope = DeskNode::BloomModalOverlay.path();
+    assert_eq!(
+        harness.state(desk)?.ui.focus_trap(),
+        Some(&modal_scope),
+        "Import .bloom modal must activate Screen::trap_focus_within"
+    );
+    for _ in 0..6 {
+        send_sandbox(
+            &mut harness,
+            desk,
+            SandboxAction::Key { code: Str::from_static("Tab"), key: Str::from_static("Tab") },
+        )?;
+        let focus = harness.state(desk)?.ui.table().focus().clone();
+        assert!(
+            matches!(focus, aethereal_ui::Focus::On(ref path) if modal_scope.holds(path)),
+            "Tab inside Import .bloom modal must stay trapped within BloomModalOverlay, got {focus:?}"
+        );
+    }
     send_sandbox(
         &mut harness,
         desk,
@@ -197,6 +215,7 @@ fn desk_composer_popovers_history_popover_and_import_modal_pass_universal_audit(
         !inspect(&mut harness, desk)?.nodes.iter().any(|n| n.path == DeskNode::BloomImportCard.path().format_str()),
         "Escape must close Import .bloom modal",
     );
+    assert_eq!(harness.state(desk)?.ui.focus_trap(), None, "closing modal must clear focus trap");
 
     // Re-open and verify Cancel button also closes it cleanly.
     click_desk_node(&mut harness, desk, DeskNode::ProjectsNewBtn)?;

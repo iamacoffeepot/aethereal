@@ -1,9 +1,9 @@
 //! `.bloom` project bundle import, pre-run static capability trust review, per-project right-panel Export state,
 //! and tool dispatch.
 
-use crate::Desk;
 use crate::items::DrawerTab;
 use crate::live::DeskToolCall;
+use crate::{Desk, DeskNode};
 use aethereal_actor::{Answered, Fault, Level, Turn, path};
 use aethereal_bloomery_bundle::{
     BloomEntry, BloomInspection, BloomLayer, BloomManifest, BloomVersion, BundleMode, CURRENT_FORMAT_VERSION,
@@ -563,19 +563,31 @@ impl Desk {
         self.drawer_tab = DrawerTab::Export;
     }
 
-    /// Opens the Import `.bloom` prompt modal.
+    /// Updates `bloom_modal` and keeps `Screen`'s modal `Tab` focus trap strictly synchronized with it.
+    fn set_bloom_modal(&mut self, next: BloomModalState) {
+        let open = !matches!(next, BloomModalState::Closed);
+        self.drawer_cache.bloom_modal = next;
+        if open {
+            self.ui.trap_focus_within(DeskNode::BloomModalOverlay.path());
+        } else {
+            self.ui.clear_focus_trap();
+        }
+    }
+
+    /// Opens the `.bloom` Import modal with an empty path draft and focuses the path input.
     pub fn show_import_bloom_modal(&mut self) {
-        self.drawer_cache.bloom_modal = BloomModalState::ImportPrompt {
+        self.set_bloom_modal(BloomModalState::ImportPrompt {
             path_draft: String::new(),
             status: String::new(),
             is_error: false,
             loading: false,
-        };
+        });
+        self.ui.focus(&DeskNode::BloomImportPathInput.path());
     }
 
-    /// Closes any open `.bloom` modal.
+    /// Closes the `.bloom` Import / Trust Review modal cleanly.
     pub fn dismiss_bloom_modal(&mut self) {
-        self.drawer_cache.bloom_modal = BloomModalState::Closed;
+        self.set_bloom_modal(BloomModalState::Closed);
     }
 
     /// Updates the path draft inside the Import `.bloom` modal.
@@ -612,39 +624,39 @@ impl Desk {
     /// Calls `inspect_bloom` via `Tools` without compiling or executing any WebAssembly.
     pub fn request_inspect_bloom(&mut self, bundle_path: String, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.is_sandbox() {
-            self.drawer_cache.bloom_modal = BloomModalState::ImportPrompt {
+            self.set_bloom_modal(BloomModalState::ImportPrompt {
                 path_draft: bundle_path,
                 status: String::from("Bundle inspection is unavailable in offscreen UI sandboxes."),
                 is_error: true,
                 loading: false,
-            };
+            });
             return Ok(());
         }
         if !self.link.has_bundle_tools() {
-            self.drawer_cache.bloom_modal = BloomModalState::ImportPrompt {
+            self.set_bloom_modal(BloomModalState::ImportPrompt {
                 path_draft: bundle_path,
                 status: String::from("Bundle tools are still starting — try again in a moment."),
                 is_error: true,
                 loading: false,
-            };
+            });
             return Ok(());
         }
         let req = InspectBloom { path: Str::copy_str(&bundle_path) };
         let Some(input) = Self::put_encoded(&req, turn) else {
-            self.drawer_cache.bloom_modal = BloomModalState::ImportPrompt {
+            self.set_bloom_modal(BloomModalState::ImportPrompt {
                 path_draft: bundle_path,
                 status: String::from("Engine blob store is full — could not send inspect_bloom."),
                 is_error: true,
                 loading: false,
-            };
+            });
             return Ok(());
         };
-        self.drawer_cache.bloom_modal = BloomModalState::ImportPrompt {
+        self.set_bloom_modal(BloomModalState::ImportPrompt {
             path_draft: bundle_path,
             status: String::from("Inspecting bundle manifest and capabilities..."),
             is_error: false,
             loading: true,
-        };
+        });
         let call = CallTool {
             tool: Str::from_static(InspectBloom::NAME),
             revision: self.link.tools_revision(),
@@ -669,7 +681,7 @@ impl Desk {
             _ => return Ok(()),
         };
         if self.is_sandbox() {
-            self.drawer_cache.bloom_modal = BloomModalState::Closed;
+            self.set_bloom_modal(BloomModalState::Closed);
             return Ok(());
         }
         let req = ImportBloom { path: Str::copy_str(&bundle_path), activate: true };
@@ -786,38 +798,38 @@ impl Desk {
                 let bytes = turn.read(&blob);
                 match from_bytes::<BloomInspection>(bytes, &mut Budget::new(BLOOM_REPLY_BUDGET_BYTES)) {
                     Ok(inspection) => {
-                        self.drawer_cache.bloom_modal = BloomModalState::TrustReview {
+                        self.set_bloom_modal(BloomModalState::TrustReview {
                             path: current_path,
                             inspection: Box::new(inspection),
                             importing: false,
                             error: String::new(),
-                        };
+                        });
                     }
                     Err(why) => {
-                        self.drawer_cache.bloom_modal = BloomModalState::ImportPrompt {
+                        self.set_bloom_modal(BloomModalState::ImportPrompt {
                             path_draft: current_path,
                             status: format!("Could not decode bundle inspection: {why}"),
                             is_error: true,
                             loading: false,
-                        };
+                        });
                     }
                 }
             }
             Answered::Yes(Called::Refused(why)) => {
-                self.drawer_cache.bloom_modal = BloomModalState::ImportPrompt {
+                self.set_bloom_modal(BloomModalState::ImportPrompt {
                     path_draft: current_path,
                     status: why.as_str().to_owned(),
                     is_error: true,
                     loading: false,
-                };
+                });
             }
             other => {
-                self.drawer_cache.bloom_modal = BloomModalState::ImportPrompt {
+                self.set_bloom_modal(BloomModalState::ImportPrompt {
                     path_draft: current_path,
                     status: format!("inspect_bloom did not complete: {other:?}"),
                     is_error: true,
                     loading: false,
-                };
+                });
             }
         }
     }
@@ -836,7 +848,7 @@ impl Desk {
                                 outcome.id, outcome.pin_name, outcome.branch
                             ),
                         );
-                        self.drawer_cache.bloom_modal = BloomModalState::Closed;
+                        self.set_bloom_modal(BloomModalState::Closed);
                         if outcome.pinned {
                             self.send_stage_command(&StageBusCommand::SelectStage(outcome.pin_name), turn)?;
                         }
@@ -1069,12 +1081,12 @@ impl Desk {
             ],
             has_elevated_capabilities: true,
         };
-        self.drawer_cache.bloom_modal = BloomModalState::TrustReview {
+        self.set_bloom_modal(BloomModalState::TrustReview {
             path: String::from("/Users/shared/Downloads/synth-pad.bloom"),
             inspection: Box::new(inspection),
             importing: false,
             error: String::new(),
-        };
+        });
     }
 }
 
