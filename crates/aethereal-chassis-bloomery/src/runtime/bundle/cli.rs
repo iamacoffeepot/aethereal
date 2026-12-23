@@ -1,5 +1,5 @@
-//! CLI subcommands for `.bloom` project bundles: `bloomery pack`, `bloomery inspect`, `bloomery unpack`, and
-//! `bloomery open <file.bloom>` (or `bloomery <file.bloom>` for OS file associations).
+//! CLI subcommands for `.bloom` project bundles: `bloomery pack`, `bloomery pack-samples`, `bloomery inspect`,
+//! `bloomery unpack`, and `bloomery open <file.bloom>` (or `bloomery <file.bloom>` for OS file associations).
 
 #![allow(
     clippy::disallowed_methods,
@@ -8,9 +8,9 @@
     reason = "CLI subcommands read/write user-named bundle files and print formatted reports outside the actor runtime"
 )]
 
-use super::jobs::builtin_screen_wasm;
+use super::jobs::{builtin_screen_manifest, builtin_screen_wasm, default_samples_dir};
 use aethereal_bloomery_bundle::fs::{pack_directory, read_bloom_file, unpack_to_directory, write_bloom_file};
-use aethereal_bloomery_bundle::{BloomInspection, BundleMode, CapabilityTier, inspect_bloom};
+use aethereal_bloomery_bundle::{BloomBundle, BloomInspection, BundleMode, CapabilityTier, inspect_bloom};
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -37,6 +37,7 @@ pub fn dispatch(args: &[String]) -> Result<CliAction, String> {
 
     match first {
         "pack" => run_pack(&args[1..]).map(CliAction::Handled),
+        "pack-samples" => run_pack_samples(&args[1..]).map(CliAction::Handled),
         "inspect" => run_inspect(&args[1..]).map(CliAction::Handled),
         "unpack" => run_unpack(&args[1..]).map(CliAction::Handled),
         "open" => {
@@ -133,6 +134,87 @@ fn run_pack(args: &[String]) -> Result<String, String> {
         report.wasm_bytes,
         report.source_file_count,
     ))
+}
+
+/// Built-in standalone sample projects packaged by `bloomery pack-samples`.
+/// Each entry names its `id`, manifest path relative to the workspace root, and manifest path relative to this crate.
+const SAMPLE_PROJECTS: &[(&str, &str, &str)] = &[
+    ("pong", "crates/aethereal-chassis-bloomery/guests/pong/bloom.toml", "guests/pong/bloom.toml"),
+    ("sandbox", "crates/aethereal-chassis-bloomery/guests/sandbox/bloom.toml", "guests/sandbox/bloom.toml"),
+];
+
+/// Resolves a sample project directory containing `bloom.toml` when running inside a workspace checkout.
+fn locate_sample_project_dir(workspace_manifest: &str, crate_manifest: &str) -> Option<PathBuf> {
+    let candidates = [
+        PathBuf::from(workspace_manifest),
+        PathBuf::from(crate_manifest),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join(crate_manifest),
+    ];
+    candidates
+        .into_iter()
+        .find(|manifest| manifest.is_file())
+        .and_then(|manifest| manifest.parent().map(Path::to_path_buf))
+}
+
+/// Executes `bloomery pack-samples [output-dir]` (or `bloomery pack-samples -o <output-dir>`).
+fn run_pack_samples(args: &[String]) -> Result<String, String> {
+    let mut output_dir: Option<PathBuf> = None;
+    let mut index = 0;
+    while index < args.len() {
+        match args[index].as_str() {
+            "-o" | "--output" => {
+                index += 1;
+                let value = args.get(index).ok_or_else(|| String::from("-o/--output requires a directory path"))?;
+                output_dir = Some(PathBuf::from(value));
+            }
+            flag if flag.starts_with('-') => {
+                return Err(format!("unknown option '{flag}' for `bloomery pack-samples`"));
+            }
+            positional => {
+                if output_dir.is_some() {
+                    return Err(format!("unexpected extra argument '{positional}' for `bloomery pack-samples`"));
+                }
+                output_dir = Some(PathBuf::from(positional));
+            }
+        }
+        index += 1;
+    }
+
+    let destination_dir = output_dir.unwrap_or_else(default_samples_dir);
+    fs::create_dir_all(&destination_dir)
+        .map_err(|why| format!("could not create sample directory '{}': {why}", destination_dir.display()))?;
+
+    let mut summary = String::new();
+    for (id, workspace_manifest, crate_manifest) in SAMPLE_PROJECTS {
+        let wasm = builtin_screen_wasm(id)
+            .ok_or_else(|| format!("sample '{id}' requires Bloomery compiled with the 'bundled' feature"))?;
+        let bundle = if let Some(project_dir) = locate_sample_project_dir(workspace_manifest, crate_manifest) {
+            pack_directory(&project_dir, Some(wasm.to_vec()), Some(BundleMode::Hybrid))
+                .map_err(|why| format!("failed to pack sample '{id}' from '{}': {why}", project_dir.display()))?
+        } else {
+            let manifest =
+                builtin_screen_manifest(id).ok_or_else(|| format!("missing built-in manifest for sample '{id}'"))?;
+            BloomBundle::play_only(manifest, wasm.to_vec())
+        };
+        let report = inspect_bloom(&bundle).map_err(|why| format!("sample '{id}' validation failed: {why}"))?;
+        let destination = destination_dir.join(format!("{id}.bloom"));
+        let written = write_bloom_file(&bundle, &destination).map_err(|why| format!("{why}"))?;
+        let _ = writeln!(
+            summary,
+            "Packed '{}' ({}) -> {} ({written} bytes, mode={}, wasm={} bytes, source={} files)",
+            report.manifest.title,
+            report.manifest.id,
+            destination.display(),
+            report.manifest.mode,
+            report.wasm_bytes,
+            report.source_file_count,
+        );
+    }
+    let _ = write!(
+        summary,
+        "Open any sample on demand with `bloomery open <file.bloom>` or `+ New Project -> Import .bloom...`."
+    );
+    Ok(summary)
 }
 
 /// Executes `bloomery inspect <file.bloom>`.

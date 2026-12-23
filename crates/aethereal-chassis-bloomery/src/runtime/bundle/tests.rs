@@ -616,3 +616,135 @@ fn desk_browse_buttons_dispatch_pick_file_and_wire_import_and_export() -> Result
     assert_eq!(recorded[1].filters[0].extensions, vec![text!("bloom")]);
     Ok(())
 }
+
+#[cfg(feature = "bundled")]
+#[test]
+fn pack_samples_cli_produces_valid_hybrid_pong_and_sandbox_bundles() {
+    use aethereal_bloomery_bundle::CapabilityTier;
+    use aethereal_bloomery_bundle::fs::read_bloom_file;
+
+    let tmp = TempDir::new("pack-samples");
+    let out_dir = tmp.0.join("samples");
+    let out_arg = out_dir.to_string_lossy().into_owned();
+    let result = dispatch(&[String::from("pack-samples"), out_arg]).expect("pack-samples succeeds");
+    let CliAction::Handled(summary) = result else {
+        panic!("expected CliAction::Handled from pack-samples");
+    };
+    assert!(summary.contains("pong.bloom"), "summary mentions pong.bloom: {summary}");
+    assert!(summary.contains("sandbox.bloom"), "summary mentions sandbox.bloom: {summary}");
+
+    for (file_name, expected_id, expected_title, expected_kind) in [
+        ("pong.bloom", "pong", "Pong", "bloomery.pong"),
+        ("sandbox.bloom", "sandbox", "Particle Sandbox", "bloomery.sandbox"),
+    ] {
+        let path = out_dir.join(file_name);
+        assert!(path.is_file(), "sample bundle written at {}", path.display());
+        let bundle = read_bloom_file(&path).expect("read packed sample bundle");
+        let report = inspect_bloom(&bundle).expect("inspect packed sample bundle");
+        assert_eq!(report.manifest.id.as_str(), expected_id);
+        assert_eq!(report.manifest.title.as_str(), expected_title);
+        assert_eq!(report.manifest.entry.actor_kind.as_str(), expected_kind);
+        assert_eq!(report.manifest.mode, BundleMode::Hybrid);
+        assert!(report.wasm_bytes > 0, "{file_name} must embed compiled .wasm");
+        assert!(report.source_file_count >= 2, "{file_name} must embed Rust source files");
+        assert!(
+            report.capabilities.iter().all(|cap| cap.tier == CapabilityTier::Standard),
+            "sample {file_name} should only require standard capabilities: {:?}",
+            report.capabilities
+        );
+    }
+}
+
+#[cfg(feature = "bundled")]
+#[test]
+fn clean_void_boot_and_on_demand_sample_bloom_import() -> Result<(), Unheard> {
+    use aethereal_bloomery_stage::{ReadStageSnapshot, VOID_STAGE_ID};
+
+    let tmp = TempDir::new("void-boot-import-samples");
+    let out_dir = tmp.0.join("samples");
+    let _ = dispatch(&[String::from("pack-samples"), out_dir.to_string_lossy().into_owned()])
+        .expect("pack standalone sample bundles");
+
+    let vault: Arc<dyn Vault> = Arc::new(Memory::default());
+    let settings = EngineSettings { read_limit: 1 << 24, mail_bytes: 0, blob_bytes: 1 << 28, ..Default::default() };
+    let built = Bench::program()
+        .with_cycle::<(Tick, Prepare, Render)>()
+        .with_guests(Arc::new(Runtime::default()))
+        .with_engine(settings)
+        .root::<Windows>()
+        .root::<Renderer>()
+        .root::<Files>()
+        .root::<Library>()
+        .root::<Tools>()
+        .root::<Journal>()
+        .root::<StageBus>()
+        .root::<CorkBoard>()
+        .root::<Toolbox<(BundleTools,), Tools>>()
+        .draws::<(CorkBoard,)>()
+        .build()
+        .map_err(|error| Unheard::Program(error.to_string()))?;
+    let mut harness = Harness::over(built)?;
+    let services =
+        Services::none().with::<dyn Storage>(Arc::new(MemoryCode::default())).with::<dyn Vault>(Arc::clone(&vault));
+    Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))));
+    Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
+    run(&mut harness, 16);
+
+    let bus = harness.root::<StageBus>();
+    let initial_ask = harness.ask(bus, &ReadStageSnapshot)?;
+    let Answered::Yes(initial_snap) = harness.answer(initial_ask)? else {
+        return Err(Unheard::Program(String::from("StageBus did not answer initial ReadStageSnapshot")));
+    };
+    assert_eq!(initial_snap.active_stage.as_str(), VOID_STAGE_ID, "Bloomery must boot cleanly on Void");
+    assert_eq!(
+        initial_snap.stages.len(),
+        1,
+        "clean boot must not pre-mount Pong or Sandbox: {:?}",
+        initial_snap.stages
+    );
+    assert_eq!(initial_snap.stages[0].id.as_str(), VOID_STAGE_ID);
+
+    let tools = harness.root::<Tools>();
+    let listed = harness.ask(tools, &ListTools)?;
+    let Answered::Yes(sheets) = harness.answer(listed)? else {
+        return Err(Unheard::Program(String::from("ListTools did not answer")));
+    };
+    let revision = sheets.revision;
+
+    for (file_name, expected_id, expected_branch) in
+        [("pong.bloom", "pong", "project/pong"), ("sandbox.bloom", "sandbox", "project/sandbox")]
+    {
+        let bundle_path = out_dir.join(file_name);
+        let imported: ImportBloomOutcome = call_tool(
+            &mut harness,
+            tools,
+            revision,
+            "import_bloom",
+            &ImportBloom { path: Str::copy_str(&bundle_path.to_string_lossy()), activate: true },
+        )?;
+        assert_eq!(imported.id.as_str(), expected_id);
+        assert!(imported.pinned, "on-demand sample {file_name} should pin live on CorkBoard");
+        assert!(imported.source_imported, "hybrid sample {file_name} should import its source tree");
+        assert_eq!(imported.branch.as_str(), expected_branch);
+
+        let board = harness.root::<CorkBoard>();
+        let screens = harness.state(board)?.screens();
+        assert!(
+            screens.iter().any(|screen| screen.name.key().as_str() == expected_id),
+            "CorkBoard pinned '{expected_id}': {screens:?}"
+        );
+
+        let snap_ask = harness.ask(bus, &ReadStageSnapshot)?;
+        let Answered::Yes(snap) = harness.answer(snap_ask)? else {
+            return Err(Unheard::Program(String::from("StageBus did not answer ReadStageSnapshot after import")));
+        };
+        assert_eq!(snap.active_stage.as_str(), expected_id, "importing {file_name} activates stage '{expected_id}'");
+        assert!(
+            snap.stages.iter().any(|stage| stage.id.as_str() == expected_id),
+            "StageBus registers '{expected_id}': {:?}",
+            snap.stages
+        );
+    }
+
+    Ok(())
+}

@@ -221,21 +221,18 @@ impl Desk {
     #[must_use]
     pub fn all_project_entries(&self) -> Vec<(Str, Str, bool)> {
         let mut entries: Vec<(Str, Str, bool)> = Vec::new();
-        for (builtin_id, fallback_title) in [(VOID_STAGE_ID, "Void"), ("pong", "Pong"), ("sandbox", "Particle Sandbox")]
-        {
-            if let Some(found) = self.stage_hub.stages.iter().find(|item| item.id.as_str() == builtin_id) {
-                let title = if found.title.is_empty() {
-                    Str::from_static(fallback_title)
-                } else {
-                    found.title.clone()
-                };
-                entries.push((found.id.clone(), title, found.is_blank));
+        if let Some(found) = self.stage_hub.stages.iter().find(|item| is_void_stage(item.id.as_str())) {
+            let title = if found.title.is_empty() {
+                Str::from_static("Void")
             } else {
-                entries.push((Str::from_static(builtin_id), Str::from_static(fallback_title), false));
-            }
+                found.title.clone()
+            };
+            entries.push((found.id.clone(), title, found.is_blank));
+        } else {
+            entries.push((Str::from_static(VOID_STAGE_ID), Str::from_static("Void"), false));
         }
         for state in &self.stage_hub.stages {
-            if is_void_stage(state.id.as_str()) || state.id.as_str() == "pong" || state.id.as_str() == "sandbox" {
+            if is_void_stage(state.id.as_str()) {
                 continue;
             }
             entries.push((state.id.clone(), state.title.clone(), state.is_blank));

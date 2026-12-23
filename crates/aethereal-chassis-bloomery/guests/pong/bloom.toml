@@ -1,0 +1,13 @@
+id = "pong"
+title = "Pong"
+description = "Playable multi-screen Pong sample game for Bloomery."
+author = "Bloomery"
+version = "0.1.0"
+min_bloomery_version = "0.1.0"
+mode = "hybrid"
+crate_dir = "."
+
+[entry]
+pin_name = "pong"
+actor_kind = "bloomery.pong"
+layer = "board"
