@@ -280,6 +280,11 @@ fn is_edge_or_splitter_handle(rect: Rect2, viewport_width: f32, viewport_height:
     flush_edge || long >= SPLITTER_MIN_LENGTH_PIXELS
 }
 
+fn is_full_viewport_scrim(rect: Rect2, viewport_width: f32, viewport_height: f32) -> bool {
+    let tol = VIEWPORT_OVERFLOW_TOLERANCE_PIXELS * 2.0;
+    rect_width(rect) >= viewport_width - tol && rect_height(rect) >= viewport_height - tol
+}
+
 fn audit_overlapping_hits(
     targets: &[HitTarget],
     stands_by_path: &HashMap<KeyPath, Stands>,
@@ -288,7 +293,9 @@ fn audit_overlapping_hits(
     focus_filter: Option<&str>,
     findings: &mut Vec<LayoutFinding>,
 ) {
-    let mut layers: Vec<(Stands, Vec<&HitTarget>)> = Vec::new();
+    let mut layers: Vec<(Stands, u32, Vec<&HitTarget>)> = Vec::new();
+    let mut base_stratum: u32 = 0;
+
     for target in targets {
         if target.is_backdrop {
             continue;
@@ -298,14 +305,23 @@ fn audit_overlapping_hits(
             continue;
         }
         let stands = stands_by_path.get(&target.path).copied().unwrap_or(Stands::Base);
-        if let Some((_, hits)) = layers.iter_mut().find(|(layer, _)| *layer == stands) {
+        if stands == Stands::Base && is_full_viewport_scrim(target.screen_rect, viewport_width, viewport_height) {
+            base_stratum = base_stratum.saturating_add(1);
+            continue;
+        }
+        let stratum = if stands == Stands::Base {
+            base_stratum
+        } else {
+            0
+        };
+        if let Some((_, _, hits)) = layers.iter_mut().find(|(layer, s, _)| *layer == stands && *s == stratum) {
             hits.push(target);
         } else {
-            layers.push((stands, vec![target]));
+            layers.push((stands, stratum, vec![target]));
         }
     }
 
-    for (_, layer_hits) in &layers {
+    for (_, _, layer_hits) in &layers {
         check_layer_overlaps(layer_hits, focus_filter, findings);
     }
 }

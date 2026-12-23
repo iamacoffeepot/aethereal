@@ -462,15 +462,29 @@ impl aethereal_ui::DefaultPin for Desk {
 }
 
 impl Controls for Desk {
-    const HOTKEYS: &'static [&'static str] = &["F1", "AltLeft", "AltRight", "Backquote"];
-    const FIRST: &'static [First] =
-        &[First::Key("F1"), First::Alt("Backquote"), First::Key("AltLeft"), First::Key("AltRight")];
+    const HOTKEYS: &'static [&'static str] = &["Escape", "F1", "AltLeft", "AltRight", "Backquote"];
+    const FIRST: &'static [First] = &[
+        First::Key("Escape"),
+        First::Key("F1"),
+        First::Alt("Backquote"),
+        First::Key("AltLeft"),
+        First::Key("AltRight"),
+    ];
 
     fn takes_every_key(&self) -> bool {
         self.tool.captures()
     }
 
     fn key(&mut self, turn: &mut Turn<'_, Self>, key: Key) -> Result<(), Fault> {
+        if key.code == "Escape" {
+            if self.bloom_modal_open() {
+                self.dismiss_bloom_modal();
+                self.settle_focus();
+            } else {
+                self.ui.shut_popups();
+            }
+            return Ok(());
+        }
         if key.code == "F1" || (key.code == "Backquote" && key.held.alt) {
             self.pen_preview.clear();
             if self.any_popover_open() {

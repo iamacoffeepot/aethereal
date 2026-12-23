@@ -1,6 +1,7 @@
 //! The desk driven as a person drives it from the keyboard: its line typed into and entered, each key delivered
 //! through the first keys its screen declares, its own, as the window delivers a key that reaches them.
 
+mod invariants;
 mod marks;
 mod pins;
 mod sandbox;

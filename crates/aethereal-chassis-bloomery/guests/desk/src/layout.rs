@@ -241,18 +241,14 @@ impl Desk {
         marks::reload()
     }
 
-    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
     #[must_use]
-    pub const fn close_hover_bg(&self) -> Colour {
-        // Deep crimson (#941b22 in sRGB, converted to linear RGB) so the white × keeps crisp contrast on hover.
-        Colour::opaque(0.296, 0.011, 0.016)
+    pub fn close_hover_bg(&self) -> Colour {
+        styles::chrome(self.theme).close_hover_bg
     }
 
-    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
     #[must_use]
-    pub const fn close_press_bg(&self) -> Colour {
-        // Darker pressed crimson (#76141a in sRGB, converted to linear RGB).
-        Colour::opaque(0.181, 0.007, 0.010)
+    pub fn close_press_bg(&self) -> Colour {
+        styles::chrome(self.theme).close_press_bg
     }
 
     pub fn handle_void_drawer_drag(&mut self, action: EventData<DragAction>) {
