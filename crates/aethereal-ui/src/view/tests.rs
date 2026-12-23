@@ -1242,3 +1242,259 @@ fn screen_actor_automatically_implements_entry_describer_and_preserves_markup_na
 
     Ok(())
 }
+
+mod subview_tests {
+    use super::{Blank, Desk, unlaid};
+    use crate::prelude::*;
+    use aethereal_actor::{Fault, Prepare, Render, Tick, Turn, actor};
+    use aethereal_data::{Bound, Plain, Str, text};
+    use aethereal_render::Renderer;
+    use aethereal_substrate::harness::{Harness, Unheard};
+    use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
+    use aethereal_window::Windows;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+    #[kind(name = "aether.test.subview_tag")]
+    pub struct Tag {
+        pub id: u32,
+    }
+
+    #[derive(Bound)]
+    #[kind(name = "aether.test.subview_screen")]
+    pub struct SplitScreen {
+        pub count: u32,
+        pub title: String,
+        pub show_extra: bool,
+        pub tags: Vec<Tag>,
+        pub logged: Vec<Str>,
+        pub ui: Screen,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Plain)]
+    #[kind(name = "aether.test.subview_poke")]
+    pub enum SplitPoke {
+        Increment(u32),
+        Rename(Str),
+        ToggleExtra,
+        InnerAction,
+    }
+
+    #[aethereal_ui::events]
+    impl SplitScreen {
+        pub fn increment(&mut self, turn: &mut Turn<'_, Self>, delta: u32) -> Result<(), Fault> {
+            self.count += delta;
+            self.logged.push(text!("inc:{delta}"));
+            let _ = turn;
+            Ok(())
+        }
+
+        pub fn rename(&mut self, turn: &mut Turn<'_, Self>, next: String) -> Result<(), Fault> {
+            self.title = next;
+            let _ = turn;
+            Ok(())
+        }
+    }
+
+    impl Controls for SplitScreen {}
+
+    #[actor(with(crate::screen))]
+    impl SplitScreen {
+        fn begin(_: Blank) -> Result<Self, Fault> {
+            Ok(Self {
+                count: 0,
+                title: String::from("init"),
+                show_extra: false,
+                tags: vec![Tag { id: 10 }, Tag { id: 20 }],
+                logged: Vec::new(),
+                ui: unlaid(),
+            })
+        }
+
+        #[tell]
+        fn poke(&mut self, poke: SplitPoke, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            let raised = match poke {
+                SplitPoke::Increment(delta) => {
+                    Raised::Event(SplitScreenEvent::Header(header::HeaderEvent::Increment(delta)))
+                }
+                SplitPoke::Rename(next) => Raised::Text(
+                    SplitScreenEvent::Outer(outer::OuterEvent::Inner(inner::InnerEvent::Rename)),
+                    next.as_str().to_owned(),
+                ),
+                SplitPoke::ToggleExtra => Raised::Event(SplitScreenEvent::Header(header::HeaderEvent::Action0)),
+                SplitPoke::InnerAction => {
+                    Raised::Event(SplitScreenEvent::Outer(outer::OuterEvent::Inner(inner::InnerEvent::Action0)))
+                }
+            };
+            View::on(self, turn, raised)
+        }
+    }
+
+    impl Bootstrap<Desk> for SplitScreen {
+        const SECTION: &'static str = "split_screen";
+        type Settings = ();
+        type Needs = ();
+        type Provides = ();
+
+        async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, Desk, Self>) -> Result<(), Unbuilt> {
+            cx.begin(&(), Blank)?;
+            Ok(())
+        }
+    }
+
+    mod header {
+        use super::{__SplitScreenEventArgs, SplitScreen};
+        use crate::prelude::*;
+
+        aethereal_ui::subview! { Header for SplitScreen, ui,
+            Row {
+                name: header_root,
+                Button { name: inc_btn, click => self.increment(3), Text { "Inc" } }
+                Button { name: toggle_btn, click => || self.show_extra = !self.show_extra, Text { "Toggle" } }
+            }
+        }
+    }
+
+    mod inner {
+        use super::SplitScreen;
+        use crate::prelude::*;
+
+        aethereal_ui::subview! { Inner for SplitScreen, ui,
+            Column {
+                TextInput { name: title_input, text: self.title, most_lines: 1, enter: Enter::Submits, change => self.rename(), submit: Raises::Nothing, blur: Raises::Nothing }
+                Button { name: inner_btn, click => || self.count += 100, Text { "Boost" } }
+            }
+        }
+    }
+
+    mod outer {
+        use super::{SplitScreen, inner};
+        use crate::prelude::*;
+
+        aethereal_ui::subview! { Outer for SplitScreen, ui,
+            Column {
+                name: outer_shell,
+                Text { "outer" }
+                subview inner::Inner {}
+            }
+        }
+    }
+
+    mod empty_badge {
+        use super::SplitScreen;
+        use crate::prelude::*;
+
+        aethereal_ui::subview! { EmptyBadge for SplitScreen, ui,
+            Text { "static" }
+        }
+    }
+
+    mod extra_row {
+        use super::SplitScreen;
+        use crate::prelude::*;
+
+        aethereal_ui::subview! { ExtraRow for SplitScreen, ui,
+            Row {
+                name: extra_root,
+                Text { name: extra_label, "extra" }
+            }
+        }
+    }
+
+    aethereal_ui::view! { SplitScreen, ui,
+        Column {
+            subview header::Header {}
+            subview outer::Outer {}
+            subview empty_badge::EmptyBadge {}
+            Column { items: self.tags as tag key tag.id,
+                subview extra_row::ExtraRow { show: self.show_extra }
+            }
+        }
+    }
+
+    #[test]
+    fn subviews_compose_paths_nested_and_keyed_and_dispatch_events_with_turn() -> Result<(), Unheard> {
+        let mut screen = SplitScreen {
+            count: 0,
+            title: String::from("hello"),
+            show_extra: false,
+            tags: vec![Tag { id: 10 }, Tag { id: 20 }],
+            logged: Vec::new(),
+            ui: unlaid(),
+        };
+
+        let hidden_tree = View::view(&screen);
+        let header_root = hidden_tree
+            .find(&SplitScreenNode::Header(header::HeaderNode::HeaderRoot).path())
+            .expect("root-named subview node resolves to mounted root path");
+        assert_eq!(header_root.name(), Some("header_root"));
+
+        let inc_btn = hidden_tree
+            .find(&SplitScreenNode::Header(header::HeaderNode::IncBtn).path())
+            .expect("child node inside subview resolves beneath mount prefix");
+        assert_eq!(inc_btn.name(), Some("inc_btn"));
+
+        let toggle_btn = hidden_tree
+            .find(&SplitScreenNode::Header(header::HeaderNode::ToggleBtn).path())
+            .expect("second child node inside subview resolves beneath mount prefix");
+        assert_eq!(toggle_btn.name(), Some("toggle_btn"));
+
+        let outer_shell = hidden_tree
+            .find(&SplitScreenNode::Outer(outer::OuterNode::OuterShell).path())
+            .expect("outer subview root resolves to mount path");
+        assert_eq!(outer_shell.name(), Some("outer_shell"));
+
+        let deep_input = hidden_tree
+            .find(&SplitScreenNode::Outer(outer::OuterNode::Inner(inner::InnerNode::TitleInput)).path())
+            .expect("two-level nested subview node resolves to exact runtime path");
+        assert_eq!(deep_input.name(), Some("title_input"));
+
+        let inner_btn = hidden_tree
+            .find(&SplitScreenNode::Outer(outer::OuterNode::Inner(inner::InnerNode::InnerBtn)).path())
+            .expect("nested sibling node resolves to exact runtime path");
+        assert_eq!(inner_btn.name(), Some("inner_btn"));
+
+        assert!(
+            hidden_tree
+                .find(&SplitScreenNode::ExtraRow(ItemKey::from(10u32), extra_row::ExtraRowNode::ExtraLabel).path())
+                .is_none(),
+            "subview with show: false is omitted from built tree"
+        );
+
+        screen.show_extra = true;
+        let shown_tree = View::view(&screen);
+        for tag in [10u32, 20u32] {
+            let root = shown_tree
+                .find(&SplitScreenNode::ExtraRow(ItemKey::from(tag), extra_row::ExtraRowNode::ExtraRoot).path())
+                .expect("keyed subview root exists when show: true");
+            assert_eq!(root.name(), Some("extra_root"));
+            let label = shown_tree
+                .find(&SplitScreenNode::ExtraRow(ItemKey::from(tag), extra_row::ExtraRowNode::ExtraLabel).path())
+                .expect("keyed subview child resolves beneath outer item key");
+            assert_eq!(label.name(), Some("extra_label"));
+        }
+
+        let program = Desk::program()
+            .with_cycle::<(Tick, Prepare, Render)>()
+            .root::<Windows>()
+            .root::<Renderer>()
+            .root::<SplitScreen>();
+        let mut harness = Harness::of(program)?;
+        let actor = harness.root::<SplitScreen>();
+        for poke in [
+            SplitPoke::Increment(3),
+            SplitPoke::Rename(text!("updated")),
+            SplitPoke::ToggleExtra,
+            SplitPoke::InnerAction,
+        ] {
+            harness.tell(actor, &poke)?;
+        }
+        harness.settle();
+        let state = harness.state(actor)?;
+        assert_eq!(state.count, 103);
+        assert_eq!(state.title, "updated");
+        assert!(state.show_extra);
+        assert_eq!(state.logged, vec![text!("inc:3")]);
+
+        Ok(())
+    }
+}

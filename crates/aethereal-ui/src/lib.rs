@@ -146,7 +146,7 @@ pub mod widgets;
 /// Retained text (ADR-0062), which a text's string, its runs, and markdown hold, and `view!` makes its texts as: named
 /// here so a screen's crate and the markup's macros reach it through the library.
 pub use aethereal_data::{Rope, Str, text};
-pub use aethereal_ui_macros::{events, part, style, view, widget};
+pub use aethereal_ui_macros::{events, part, style, subview, view, widget};
 #[cfg(feature = "board")]
 pub use board::{
     Answering, BoardPinFilter, CorkBoard, CorkBoardConfig, CorkBoardTools, CorkBoardToolsConfig, DefaultPins,
@@ -199,7 +199,10 @@ pub use tree::{
 };
 #[doc(hidden)]
 pub use tree::{Look, same};
-pub use view::{Controls, EventData, Handed, Method, Took, View, ended, handed, output, plain, take_in, unmatched};
+pub use view::{
+    Controls, EventData, Handed, Method, Subview, SubviewNode, Took, View, ended, handed, output, plain, take_in,
+    unmatched,
+};
 pub use widget::{
     Anchor, Arrange, Axis, Capsule, Draws, Inside, Jump, Keeps, Laid, Layer, Lines, MarkDraw, Offer, Offered, Opens,
     Quad, Reads, Sample, Selected, Selects, ShadowDraw, Side, Slices, Span, Stand, Stateless, TextDraw, Tip, Widget,
@@ -216,7 +219,7 @@ pub mod prelude {
         Alignment, Border, CallArea, Called, Controls, Distribute, DragSource, DropTarget, Edges, EventData, Gap,
         Inside, ItemKey, Key, KeyCode, KeyPath, Length, Node, Part, Payload, PinConfig, PinName, Pinned, Placed,
         Raised, Raises, Resize, Rope, Rows, Screen, Segment, Selects, SelfAlign, Shadow, Shaping, Side, Space, Str,
-        Style, SvgSource, Target, Track, Tree, Unfocus, Unpin, View, Viewport, rgb, rgba, text,
+        Style, Subview, SubviewNode, SvgSource, Target, Track, Tree, Unfocus, Unpin, View, Viewport, rgb, rgba, text,
     };
 }
 

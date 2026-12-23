@@ -21,6 +21,7 @@ mod markup;
 mod part;
 mod spans;
 mod style;
+mod subview;
 mod view;
 mod widget;
 
@@ -64,6 +65,15 @@ pub fn widget(input: TokenStream) -> TokenStream {
 #[proc_macro]
 pub fn part(input: TokenStream) -> TokenStream {
     part::expand(input.into()).into()
+}
+
+/// A stateless slice of a screen's markup, written in its own module: `[pub] Name for Screen, field, Root { … }`.
+/// Expands to the zero-sized marker `struct Name`, `{Name}Event`, `{Name}Node`, and `impl Subview<Screen> for Name`,
+/// reading `&Screen` directly and calling `Screen`'s methods with full `Turn` access. Mounted from `view!` or another
+/// `subview!` as `subview path::Name { show: … }`.
+#[proc_macro]
+pub fn subview(input: TokenStream) -> TokenStream {
+    subview::expand(input.into()).into()
 }
 
 /// Declares the types of the arguments of the methods in this impl, after the turn, so a screen's `view!` names them

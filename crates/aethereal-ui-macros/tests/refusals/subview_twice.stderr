@@ -1,0 +1,5 @@
+error: subview `titlebar::Titlebar` is mounted here and its variant, `Titlebar`, stands before: a subview is mounted once, and its variant is its own
+ --> tests/refusals/subview_twice.rs:5:9
+  |
+5 |         subview titlebar::Titlebar {}
+  |         ^^^^^^^

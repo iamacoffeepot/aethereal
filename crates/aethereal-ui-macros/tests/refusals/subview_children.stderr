@@ -1,0 +1,8 @@
+error: a subview builds its own tree from the screen: its mount takes only `show`
+ --> tests/refusals/subview_children.rs:4:36
+  |
+4 |           subview titlebar::Titlebar {
+  |  ____________________________________^
+5 | |             Text { "nope" }
+6 | |         }
+  | |_________^

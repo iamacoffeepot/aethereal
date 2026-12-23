@@ -33,7 +33,7 @@
 use super::View;
 use super::check::{self, Handler, Out, Taking, Variant};
 use crate::events;
-use crate::markup::{Embed, Emitter, Named, Owner, variant};
+use crate::markup::{Embed, Emitter, Mount, Mounted, Named, Owner, variant};
 use crate::spans;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote, quote_spanned};
@@ -55,8 +55,8 @@ pub(super) fn view(view: &View, variants: &[Variant]) -> TokenStream {
     let closures = check::closures(variants);
     let emitter = Emitter::new(Owner::Screen { events: &events, field, closures: &closures });
     let tree = emitter.root(root);
-    let (named, chunks) = emitter.into_parts();
-    let nodes = nodes(screen, &named);
+    let (named, mounted, chunks) = emitter.into_parts();
+    let nodes = nodes(screen, &named, &mounted);
     let view_body = if chunks.is_empty() {
         quote!(::aethereal_ui::Tree::new(#tree))
     } else {
@@ -167,18 +167,28 @@ pub fn definitions(owner: &Ident, variants: &[Variant]) -> Vec<TokenStream> {
                     #name(<#part as ::aethereal_ui::Part>::Event, #(#types),*)
                 )
             }
+            Handler::Subview { mount } => {
+                let subview = &mount.subview;
+                let documented = format!("An event of the subview `{}`.", mount.written());
+                quote_spanned!(spans::at(mount.keyword.span())=>
+                    #[doc = #documented]
+                    #name(<#subview as ::aethereal_ui::Subview<#owner>>::Event)
+                )
+            }
         })
         .collect()
 }
 
-/// The node enum of `screen`, whose markup names `named`: a variant for each, holding the key of each item it stands
-/// within, outermost first, and the key path the view builds it at; nothing when the markup names no node.
-fn nodes(screen: &Ident, named: &[Named]) -> TokenStream {
-    if named.is_empty() {
+/// The node enum of `screen`, whose markup names `named` and mounts `mounted`: a variant for each named node and
+/// mounted subview, holding the key of each item it stands within, outermost first, and resolving to the exact key
+/// path the view builds it at; nothing when the markup names no node and mounts no subview.
+fn nodes(screen: &Ident, named: &[Named], mounted: &[Mounted]) -> TokenStream {
+    if named.is_empty() && mounted.is_empty() {
         return TokenStream::new();
     }
     let nodes = format_ident!("{screen}Node", span = screen.span());
-    let definitions = named.iter().map(|Named { name, keys, .. }| {
+    let inner = format_ident!("inner", span = spans::hidden());
+    let named_defs = named.iter().map(|Named { name, keys, .. }| {
         let variant = variant(name);
         let documented = format!("The node `{screen}`'s markup names `{name}`.");
         let types = keys.iter().map(|_| quote!(::aethereal_ui::ItemKey));
@@ -188,7 +198,12 @@ fn nodes(screen: &Ident, named: &[Named]) -> TokenStream {
             quote!(#[doc = #documented] #variant(#(#types),*))
         }
     });
-    let arms = named.iter().map(|Named { name, path, keys }| {
+    let mounted_defs = mounted.iter().map(|Mounted { variant, subview, keys, .. }| {
+        let documented = format!("A node inside the subview `{variant}` mounted by `{screen}`.");
+        let types = keys.iter().map(|_| quote!(::aethereal_ui::ItemKey));
+        quote!(#[doc = #documented] #variant(#(#types,)* <#subview as ::aethereal_ui::Subview<#screen>>::Node))
+    });
+    let named_arms = named.iter().map(|Named { name, path, keys }| {
         let variant = variant(name);
         let pattern = if keys.is_empty() {
             quote!(Self::#variant)
@@ -197,25 +212,33 @@ fn nodes(screen: &Ident, named: &[Named]) -> TokenStream {
         };
         quote!(#pattern => ::aethereal_ui::KeyPath::of(&[#(#path),*]),)
     });
+    let mounted_arms = mounted.iter().map(|Mounted { variant, path, keys, .. }| {
+        let pattern = quote!(Self::#variant(#(#keys,)* #inner));
+        quote!(#pattern => ::aethereal_ui::SubviewNode::path_under(#inner, &[#(#path),*]),)
+    });
     let documented = format!(
-        "The nodes `{screen}`'s markup names, each the variant of its name, holding the key of each item it stands \
-         within, outermost first, as its `view!` wrote it."
+        "The nodes `{screen}`'s markup names and the subviews it mounts, each resolving to the key path its `view!` \
+         builds it at."
     );
 
     quote! {
         #[doc = #documented]
+        #[allow(dead_code)]
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub enum #nodes {
-            #(#definitions,)*
+            #(#named_defs,)*
+            #(#mounted_defs,)*
         }
 
+        #[allow(dead_code)]
         impl #nodes {
             /// Its key path in the tree the view builds: where the screen lays it out, keeps its state, and gives it
             /// focus, while it is shown.
             #[must_use]
             pub fn path(self) -> ::aethereal_ui::KeyPath {
                 match self {
-                    #(#arms)*
+                    #(#named_arms)*
+                    #(#mounted_arms)*
                 }
             }
         }
@@ -244,6 +267,7 @@ pub fn arm(events: &Ident, variant: &Variant<'_>, taker: Taker) -> TokenStream {
         Handler::Method { method, arguments, taking } => (method, *arguments, *taking),
         Handler::Closure { closure, taking } => return run(events, name, closure, *taking, taker),
         Handler::Part { embed, out } => return part(events, name, embed, out, taker),
+        Handler::Subview { mount } => return subview(events, name, mount, taker),
     };
     let span = spans::at(method.span());
     let copied = copied(arguments);
@@ -273,6 +297,25 @@ pub fn arm(events: &Ident, variant: &Variant<'_>, taker: Taker) -> TokenStream {
         }
         (Taker::Part(_), Taking::Payload) => quote_spanned!(span=>
             #pattern => ::core::compile_error!("a part takes no drops"),
+        ),
+    }
+}
+
+/// The arm of `on` that forwards an event raised inside a mounted subview directly to `Subview::on`.
+fn subview(events: &Ident, name: &Ident, mount: &Mount, taker: Taker) -> TokenStream {
+    let span = spans::at(mount.keyword.span());
+    let ty = &mount.subview;
+    let inner = format_ident!("inner", span = spans::hidden());
+    match taker {
+        Taker::Screen => quote_spanned!(span=>
+            #events::#name(#inner) => <#ty as ::aethereal_ui::Subview<Self>>::on(
+                self,
+                turn,
+                ::aethereal_ui::Raised::with_event(raised, #inner),
+            ),
+        ),
+        Taker::Part(_) => quote_spanned!(span=>
+            #events::#name(_) => ::core::compile_error!("a part mounts no screen subview"),
         ),
     }
 }

@@ -4,7 +4,7 @@
 //! name, says it needs, so that refusal is the type's, as the composite is built (`aethereal_ui::whole`).
 
 use super::Composite;
-use crate::markup::{self, Call, Embed, Head, Names, Scope};
+use crate::markup::{self, Call, Embed, Head, Mount, Names, Scope};
 use syn::{Fields, Ident};
 
 /// What a composite's markup names: its params, its locals, and its `raises`.
@@ -108,5 +108,10 @@ impl Names for Declared<'_> {
     fn part(&self, embed: &Embed) -> syn::Result<()> {
         let message = "a composite holds no part: it has no `self` to keep one in; place the part in the screen's view";
         Err(syn::Error::new(embed.this.span, message))
+    }
+
+    fn subview(&self, mount: &Mount) -> syn::Result<()> {
+        let message = "a composite mounts no screen subview: it has no screen to pass to one; mount the subview in the screen's view";
+        Err(syn::Error::new(mount.keyword.span(), message))
     }
 }

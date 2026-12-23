@@ -21,8 +21,8 @@
 //! [`plain`], or [`handed`] when it takes a parameter, which is the hand by its type, checked as a method's last
 //! parameter is; at a drag's end through [`ended`].
 
-use super::{View, unmatched};
-use crate::input::Raised;
+use super::{Controls, unmatched};
+use crate::input::{Event, Raised};
 use aethereal_actor::{Fault, Turn};
 use aethereal_data::{Kind, Plain};
 use core::marker::PhantomData;
@@ -123,15 +123,15 @@ impl<T: Kind + Plain> Handed for EventData<T> {
 }
 
 /// Runs `action`, an inline closure of a screen's markup that takes no hand, `click => || self.wide = !self.wide`: what a
-/// generated [`View::on`] calls for it, whatever its widget handed, the hand dropped. A drop's payload, which only a
+/// generated [`super::View::on`] calls for it, whatever its widget handed, the hand dropped. A drop's payload, which only a
 /// drop's own method reads, is logged as [`unmatched`](super::unmatched).
 ///
 /// # Errors
 ///
 /// The closure's fault, when it returns a `Result`.
-pub fn plain<A: View, R: EventResult>(
+pub fn plain<A: Controls, E: Event, R: EventResult>(
     turn: &mut Turn<'_, A>,
-    raised: &Raised<A::Event>,
+    raised: &Raised<E>,
     action: impl FnOnce() -> R,
 ) -> Result<(), Fault> {
     match raised {
@@ -148,9 +148,9 @@ pub fn plain<A: View, R: EventResult>(
 /// # Errors
 ///
 /// The closure's fault, when it returns a `Result`.
-pub fn handed<A: View, T: Handed, R: EventResult>(
+pub fn handed<A: Controls, E: Event, T: Handed, R: EventResult>(
     turn: &mut Turn<'_, A>,
-    raised: Raised<A::Event>,
+    raised: Raised<E>,
     action: impl FnOnce(T) -> R,
 ) -> Result<(), Fault> {
     match T::handed(raised) {
@@ -166,9 +166,9 @@ pub fn handed<A: View, T: Handed, R: EventResult>(
 /// # Errors
 ///
 /// The closure's fault, when it returns a `Result`.
-pub fn ended<A: View, R: EventResult>(
+pub fn ended<A: Controls, E: Event, R: EventResult>(
     turn: &mut Turn<'_, A>,
-    raised: &Raised<A::Event>,
+    raised: &Raised<E>,
     action: impl FnOnce() -> R,
 ) -> Result<(), Fault> {
     match raised {
@@ -178,7 +178,7 @@ pub fn ended<A: View, R: EventResult>(
 }
 
 /// Runs `action`, an inline closure of a screen's markup a part it places hands its output to, `out => |tag| self.tag =
-/// tag`, with that output, when the part hands one up: what a generated [`View::on`] calls for it.
+/// tag`, with that output, when the part hands one up: what a generated [`super::View::on`] calls for it.
 ///
 /// # Errors
 ///
@@ -189,20 +189,20 @@ pub fn output<O, R: EventResult>(out: Option<O>, action: impl FnOnce(O) -> R) ->
 
 /// A screen's method an event calls: a function of the screen, optionally its turn, the arguments `Args` the view copied,
 /// and what the widget hands when it takes it. `Marker` is the method's signature, which the compiler infers.
-pub trait Method<A: View, Args, Marker> {
+pub trait Method<A: Controls, E: Event, Args, Marker> {
     /// Calls it with `args`, and with what `raised` hands when it takes a hand.
     ///
     /// # Errors
     ///
     /// The method's fault.
-    fn call(self, screen: &mut A, turn: &mut Turn<'_, A>, args: Args, raised: Raised<A::Event>) -> Result<(), Fault>;
+    fn call(self, screen: &mut A, turn: &mut Turn<'_, A>, args: Args, raised: Raised<E>) -> Result<(), Fault>;
 }
 
 /// A method of each count of copied arguments, taking a turn or not, and taking a hand after them or none: one that takes
 /// none is called with any hand but a drop's payload, the hand dropped.
 macro_rules! methods {
     ($( [$($argument:ident $value:ident)*] )*) => {$(
-        impl<A: View, F, R: EventResult, $($argument,)*> Method<A, ($($argument,)*), WithTurn<fn($($argument,)*) -> R>> for F
+        impl<A: Controls, E: Event, F, R: EventResult, $($argument,)*> Method<A, E, ($($argument,)*), WithTurn<fn($($argument,)*) -> R>> for F
         where
             F: FnOnce(&mut A, &mut Turn<'_, A>, $($argument,)*) -> R,
         {
@@ -211,7 +211,7 @@ macro_rules! methods {
                 screen: &mut A,
                 turn: &mut Turn<'_, A>,
                 ($($value,)*): ($($argument,)*),
-                raised: Raised<A::Event>,
+                raised: Raised<E>,
             ) -> Result<(), Fault> {
                 match raised {
                     Raised::Dropped(..) => unmatched(turn, &raised),
@@ -220,7 +220,7 @@ macro_rules! methods {
             }
         }
 
-        impl<A: View, F, R: EventResult, $($argument,)* H: Handed> Method<A, ($($argument,)*), WithTurn<fn($($argument,)* H) -> R>> for F
+        impl<A: Controls, E: Event, F, R: EventResult, $($argument,)* H: Handed> Method<A, E, ($($argument,)*), WithTurn<fn($($argument,)* H) -> R>> for F
         where
             F: FnOnce(&mut A, &mut Turn<'_, A>, $($argument,)* H) -> R,
         {
@@ -229,7 +229,7 @@ macro_rules! methods {
                 screen: &mut A,
                 turn: &mut Turn<'_, A>,
                 ($($value,)*): ($($argument,)*),
-                raised: Raised<A::Event>,
+                raised: Raised<E>,
             ) -> Result<(), Fault> {
                 match H::handed(raised) {
                     Ok(hand) => self(screen, turn, $($value,)* hand).into_result(),
@@ -238,7 +238,7 @@ macro_rules! methods {
             }
         }
 
-        impl<A: View, F, R: EventResult, $($argument,)*> Method<A, ($($argument,)*), WithoutTurn<fn($($argument,)*) -> R>> for F
+        impl<A: Controls, E: Event, F, R: EventResult, $($argument,)*> Method<A, E, ($($argument,)*), WithoutTurn<fn($($argument,)*) -> R>> for F
         where
             F: FnOnce(&mut A, $($argument,)*) -> R,
         {
@@ -247,7 +247,7 @@ macro_rules! methods {
                 screen: &mut A,
                 turn: &mut Turn<'_, A>,
                 ($($value,)*): ($($argument,)*),
-                raised: Raised<A::Event>,
+                raised: Raised<E>,
             ) -> Result<(), Fault> {
                 match raised {
                     Raised::Dropped(..) => unmatched(turn, &raised),
@@ -256,7 +256,7 @@ macro_rules! methods {
             }
         }
 
-        impl<A: View, F, R: EventResult, $($argument,)* H: Handed> Method<A, ($($argument,)*), WithoutTurn<fn($($argument,)* H) -> R>> for F
+        impl<A: Controls, E: Event, F, R: EventResult, $($argument,)* H: Handed> Method<A, E, ($($argument,)*), WithoutTurn<fn($($argument,)* H) -> R>> for F
         where
             F: FnOnce(&mut A, $($argument,)* H) -> R,
         {
@@ -265,7 +265,7 @@ macro_rules! methods {
                 screen: &mut A,
                 turn: &mut Turn<'_, A>,
                 ($($value,)*): ($($argument,)*),
-                raised: Raised<A::Event>,
+                raised: Raised<E>,
             ) -> Result<(), Fault> {
                 match H::handed(raised) {
                     Ok(hand) => self(screen, $($value,)* hand).into_result(),
