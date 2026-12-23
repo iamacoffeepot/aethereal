@@ -75,7 +75,7 @@ pub(super) fn pipeline(gpu: &Gpu, create: &CreateProgram, wgsl: &str, picking: &
     let mut groups = groups(device, &create.bindings, wgpu::ShaderStages::VERTEX_FRAGMENT);
     // One that reads targets binds them in its first group, where it lists nothing; one that reads none keeps it.
     if !create.reads.is_empty() {
-        first_reads(&mut groups, read_layout(device, &create.reads));
+        first_reads(&mut groups, read_layout(device, &create.reads, wgpu::ShaderStages::FRAGMENT));
     }
     let bound: Vec<Option<&wgpu::BindGroupLayout>> = groups.iter().chain([picking]).map(Some).collect();
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -187,7 +187,7 @@ pub(super) fn effect_pipeline(device: &wgpu::Device, create: &CreateEffect, wgsl
         source: wgpu::ShaderSource::Wgsl(wgsl.into()),
     });
     let mut groups = groups(device, &create.bindings, wgpu::ShaderStages::VERTEX_FRAGMENT);
-    first_reads(&mut groups, read_layout(device, &create.reads));
+    first_reads(&mut groups, read_layout(device, &create.reads, wgpu::ShaderStages::FRAGMENT));
     let bound: Vec<Option<&wgpu::BindGroupLayout>> = groups.iter().map(Some).collect();
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: None,
@@ -242,7 +242,11 @@ pub(super) fn compute_pipeline(
         label: None,
         source: wgpu::ShaderSource::Wgsl(wgsl.into()),
     });
-    let groups = groups(device, &create.bindings, wgpu::ShaderStages::COMPUTE);
+    let mut groups = groups(device, &create.bindings, wgpu::ShaderStages::COMPUTE);
+    // One that reads targets binds them in its first group, as a draw program does.
+    if !create.reads.is_empty() {
+        first_reads(&mut groups, read_layout(device, &create.reads, wgpu::ShaderStages::COMPUTE));
+    }
     let bound: Vec<Option<&wgpu::BindGroupLayout>> = groups.iter().map(Some).collect();
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: None,
@@ -261,21 +265,27 @@ pub(super) fn compute_pipeline(
     Compute {
         pipeline,
         bindings: create.bindings.clone(),
+        reads: create.reads.clone(),
         groups,
         workgroup: checked.workgroup,
         arrays: checked.arrays,
     }
 }
 
-/// The layout of the group a pass's targets are read in, as `reads` says, the first at binding 0, by the fragment
-/// stage: one layout for an effect's reads and a draw program's, and for the group the pass binds them in, so each is
-/// bound through another made alike (ADR-0025).
-pub(super) fn read_layout(device: &wgpu::Device, reads: &[Read]) -> wgpu::BindGroupLayout {
+/// The layout of the group a pass's targets are read in, as `reads` says, the first at binding 0, by the stage
+/// `visibility` names, the fragment stage of an effect or a draw program or the compute stage of a compute program: one
+/// layout for what a program reads and for the group the pass binds it in, so each is bound through another made alike
+/// (ADR-0025, ADR-0026).
+pub(super) fn read_layout(
+    device: &wgpu::Device,
+    reads: &[Read],
+    visibility: wgpu::ShaderStages,
+) -> wgpu::BindGroupLayout {
     let entries: Vec<wgpu::BindGroupLayoutEntry> = (0..)
         .zip(reads)
         .map(|(binding, read)| wgpu::BindGroupLayoutEntry {
             binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
+            visibility,
             ty: wgpu::BindingType::Texture {
                 sample_type: sample_type(*read),
                 view_dimension: wgpu::TextureViewDimension::D2,

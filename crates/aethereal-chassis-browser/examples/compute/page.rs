@@ -306,7 +306,8 @@ impl Simulator {
                 return Ok(());
             }
         };
-        let simulate = CreateCompute { wgsl, entry: text!("simulate"), bindings: vec![field(Access::Write)] };
+        let simulate =
+            CreateCompute { wgsl, entry: text!("simulate"), bindings: vec![field(Access::Write)], reads: Vec::new() };
         turn.to(path::<Renderer>(())).ask(&simulate, &Drawing { mesh, dots })?;
 
         Ok(())

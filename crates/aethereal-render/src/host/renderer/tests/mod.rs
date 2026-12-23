@@ -3,6 +3,7 @@
 
 mod areas;
 mod compute_headless;
+mod compute_reads;
 mod keys;
 pub(super) mod lists;
 mod once;
@@ -355,7 +356,7 @@ fn a_frame_begun_by_an_effect_that_reads_nothing_is_made_and_drawn_from_black() 
         .steps()
         .filter_map(|(_, step)| match step {
             Step::Effect { effect, .. } => Some(effect.load),
-            Step::Draw { .. } | Step::Compute => None,
+            Step::Draw { .. } | Step::Compute { .. } => None,
         })
         .collect();
     assert_eq!(loads, vec![Load::Clear]);
@@ -478,7 +479,7 @@ fn bound_views(walk: &Walk) -> Vec<wgpu::TextureView> {
     walk.steps()
         .filter_map(|(_, step)| match step {
             Step::Effect { effect, .. } => Some(&effect.groups.entries),
-            Step::Draw { .. } | Step::Compute => None,
+            Step::Draw { .. } | Step::Compute { .. } => None,
         })
         .flatten()
         .filter_map(|entry| match &entry.holds {
@@ -597,7 +598,7 @@ fn a_compute_program_binds_as_many_storage_buffers_as_the_adapter_offers() {
         binding,
         kind: BindingKind::Storage { bytes: 4, access: Access::Write },
     });
-    let create = CreateCompute { wgsl: blob(), entry: text!("idle"), bindings: listed.collect() };
+    let create = CreateCompute { wgsl: blob(), entry: text!("idle"), bindings: listed.collect(), reads: Vec::new() };
 
     let checked = match compute::check(&create, wgsl, &device.limits()) {
         Ok(checked) => checked,
@@ -720,7 +721,7 @@ fn a_frame_that_ends_on_one_window_is_that_windows_main_frame_alone_and_drawn_on
     assert!(matches!(framed, Ok(Framed::Made(_))), "the frame is refused: {framed:?}");
 
     assert_eq!((kept.owner(first), kept.owner(second)), (None, Some(MAKER)));
-    let computes = |window| kept.main(window).is_some_and(|main| main.computes(PassName::of::<Compute>()));
+    let computes = |window| kept.main(window).is_some_and(|main| main.computes(PassName::of::<Compute>()).is_some());
     assert!(computes(first), "the first window's main frame is still the renderer's own");
     assert!(!computes(second), "the second window's main frame is the one made for it");
 

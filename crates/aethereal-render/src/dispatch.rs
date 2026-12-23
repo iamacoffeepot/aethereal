@@ -113,6 +113,8 @@ pub enum DispatchRefused {
     Pass,
     /// No compute program is kept under the id: never made, or released.
     Compute,
+    /// The compute program reads targets of other kinds, or another count of them, than the pass reads.
+    Reads,
     /// What it binds is not what the compute program binds.
     Bindings { why: JoinRefused },
     /// It binds storage another actor made at a place the compute program writes: only a storage's maker writes it.

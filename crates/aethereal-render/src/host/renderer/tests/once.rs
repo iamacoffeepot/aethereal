@@ -32,6 +32,7 @@ pub(super) fn counting(gpu: &Gpu, kept: &mut Kept, maker: ActorId) -> (ComputeId
             binding: 0,
             kind: BindingKind::Storage { bytes: 4, access: Access::Write },
         }],
+        reads: Vec::new(),
     };
     let Ok(checked) = compute::check(&create, COUNT, &gpu.device().limits()) else {
         panic!("the counting program is checked");
@@ -129,7 +130,7 @@ fn a_dispatch_run_once_whose_frame_goes_for_good_never_runs_and_one_whose_frame_
     let onto = CreateFrame {
         ends: Ends::Texture { size: Size { width: 4, height: 4 }, format: TextureFormat::Rgba8 },
         targets: Vec::new(),
-        passes: vec![PassSpec::of::<Compute>(Does::Compute), main.clone()],
+        passes: vec![PassSpec::of::<Compute>(Does::Compute { reads: Vec::new() }), main.clone()],
     };
     let Ok(Framed::Texture { frame, .. }) = kept.frame(&device, onto, MAKER) else {
         panic!("the frame onto a texture is made");

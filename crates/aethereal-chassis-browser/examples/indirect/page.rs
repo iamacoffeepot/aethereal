@@ -470,9 +470,9 @@ impl Culler {
                 // The window's main frame: the compaction's three passes, each run after the one before, then the one
                 // that draws what they kept, onto the window with depth, as the renderer's own `Main` is.
                 let mut frame = FrameBuilder::on(Ends::Window(window));
-                frame.compute(Tally);
-                frame.compute(Offsets);
-                frame.compute(Scatter);
+                frame.compute(Tally, ());
+                frame.compute(Offsets, ());
+                frame.compute(Scatter, ());
                 let create = match frame.finish(Main, Onto(depth::Write, ())) {
                     Ok(create) => create,
                     Err(why) => {
@@ -626,7 +626,7 @@ fn cull(entry: &'static str, turn: &mut Turn<'_, Culler>) -> Result<CreateComput
     };
     let wgsl = turn.put(Vec::from(CULL)).map_err(|why| format!("no {entry} asked: {why}"))?;
 
-    Ok(CreateCompute { wgsl, entry: Str::from_static(entry), bindings })
+    Ok(CreateCompute { wgsl, entry: Str::from_static(entry), bindings, reads: Vec::new() })
 }
 
 /// `storage` bound at each of `bindings`, in group 0.

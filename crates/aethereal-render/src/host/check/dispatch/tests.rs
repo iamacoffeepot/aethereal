@@ -55,10 +55,11 @@ const ME: ActorId = ActorId::new(1);
 const OTHER: ActorId = ActorId::new(2);
 
 /// What a test keeps: [`SIMULATE`], [`CLOCK`], [`FIELD`], [`PULL`], and [`THEIRS`]; the window [`window`] `0`, whose
-/// main frame computes in [`Compute`] then [`Settle`] and draws in [`Main`]; [`MAP`] and [`INSET`]; what reads what,
+/// main frame computes in [`Compute`] then [`Settle`], each reading no target, and draws in [`Main`]; [`MAP`] and [`INSET`]; what reads what,
 /// `reads`; and each use of storage, `uses`.
 struct Kept {
     bindings: Vec<Binding>,
+    targets: Vec<Read>,
     arrays: Vec<Array>,
     most: u32,
     reads: Vec<(u64, u64)>,
@@ -77,7 +78,7 @@ impl Kept {
             Array { group: 0, binding: 2, fixed: 0, stride: 16 },
         ];
 
-        Self { bindings, arrays, most: 65_535, reads: Vec::new(), uses: Vec::new() }
+        Self { bindings, targets: Vec::new(), arrays, most: 65_535, reads: Vec::new(), uses: Vec::new() }
     }
 }
 
@@ -128,7 +129,7 @@ impl Finds for Kept {
 }
 
 impl Dispatches for Kept {
-    fn computes(&self, frame: Frame, pass: PassName) -> Result<(), DispatchRefused> {
+    fn computes(&self, frame: Frame, pass: PassName) -> Result<&[Read], DispatchRefused> {
         let passes = match frame {
             Frame::Main(window) if window == self::window(0) => [PassName::of::<Compute>(), PassName::of::<Settle>()],
             Frame::Texture(MAP | INSET) => [PassName::of::<Compute>(); 2],
@@ -138,11 +139,12 @@ impl Dispatches for Kept {
             return Err(DispatchRefused::Pass);
         }
 
-        Ok(())
+        Ok(&[])
     }
 
     fn compute(&self, id: ComputeId) -> Option<Computes<'_>> {
-        let computes = Computes { bindings: &self.bindings, workgroup: [64, 1, 1], arrays: &self.arrays };
+        let computes =
+            Computes { bindings: &self.bindings, targets: &self.targets, workgroup: [64, 1, 1], arrays: &self.arrays };
 
         (id == SIMULATE).then_some(computes)
     }
@@ -227,6 +229,15 @@ fn a_dispatch_naming_what_is_not_kept_or_a_pass_that_is_not_a_compute_pass_is_re
         check(&unbound, ME, &kept),
         Err(DispatchRefused::Bindings { why: JoinRefused::Unbound { group: 0, binding: 0 } })
     );
+}
+
+#[test]
+fn a_dispatch_of_a_compute_program_that_reads_targets_its_pass_does_not_is_refused() {
+    // Catches a dispatch let into a pass that reads other targets than its compute program, which would run with group 0
+    // unbound or bound to another kind of texture, as WebGPU refuses while the frame is recorded.
+    let kept = Kept { targets: vec![Read::Depth], ..Kept::new() };
+
+    assert_eq!(check(&main(), ME, &kept), Err(DispatchRefused::Reads));
 }
 
 #[test]

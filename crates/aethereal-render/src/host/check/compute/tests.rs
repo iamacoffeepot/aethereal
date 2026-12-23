@@ -2,6 +2,7 @@
 //! asked for, and its workgroup size is read from its shader.
 
 use super::*;
+use crate::effect::Read;
 use crate::host::asked::{Asked, blob};
 use crate::program::Binding;
 use crate::program::{Access, BindingKind};
@@ -39,7 +40,7 @@ fn compute() -> Asked<CreateCompute> {
         Binding { group: 0, binding: 2, kind: BindingKind::Storage { bytes: 16, access: Access::Read } },
     ];
 
-    Asked::new(CreateCompute { wgsl: blob(), entry: text!("simulate"), bindings }, WGSL)
+    Asked::new(CreateCompute { wgsl: blob(), entry: text!("simulate"), bindings, reads: Vec::new() }, WGSL)
 }
 
 /// [`compute`] with its WGSL's `from` written as `to`.
@@ -167,5 +168,41 @@ fn more_storage_than_a_stage_binds_is_refused() {
     assert_eq!(
         checked(&many),
         Err(ProgramRefused::Many { kind: BindingKind::Storage { bytes: 0, access: Access::Read } })
+    );
+}
+
+/// A compute program that tells whether a box is hidden from the depth of its frame and a target of whole numbers.
+const HIDDEN: &str = "
+@group(0) @binding(0) var depth: texture_depth_2d;
+@group(0) @binding(1) var ids: texture_2d<u32>;
+@group(1) @binding(0) var<storage, read_write> hidden: array<u32>;
+
+@compute @workgroup_size(1)
+fn cull(@builtin(global_invocation_id) at: vec3<u32>) {
+    let nearer = textureLoad(depth, at.xy, 0) < 0.5;
+    hidden[0] = select(textureLoad(ids, at.xy, 0).x, 0u, nearer);
+}
+";
+
+#[test]
+fn a_compute_program_reads_its_targets_in_group_0_as_it_says_and_lists_nothing_there() {
+    // Catches a compute stage's reads left unchecked, or its group 0 taken for listed bindings: a target of another
+    // kind than the shader declares, one it reads past those it names, or a binding listed where the pass binds what it
+    // reads, each a layout WebGPU refuses as the pipeline is made or the dispatch recorded.
+    let hidden = Binding { group: 1, binding: 0, kind: BindingKind::Storage { bytes: 4, access: Access::Write } };
+    let reading = |reads: Vec<Read>, bindings: Vec<Binding>| {
+        checked(&Asked::new(CreateCompute { wgsl: blob(), entry: text!("cull"), bindings, reads }, HIDDEN))
+    };
+    let listed_there = Binding { group: 0, binding: 2, kind: BindingKind::Texture };
+
+    assert_eq!(reading(vec![Read::Depth, Read::Uint], vec![hidden]), Ok([1, 1, 1]));
+    assert_eq!(
+        reading(vec![Read::Float, Read::Uint], vec![hidden]),
+        Err(ProgramRefused::Mismatch { group: 0, binding: 0 })
+    );
+    assert_eq!(reading(vec![Read::Depth], vec![hidden]), Err(ProgramRefused::Unbound { group: 0, binding: 1 }));
+    assert_eq!(
+        reading(vec![Read::Depth, Read::Uint], vec![hidden, listed_there]),
+        Err(ProgramRefused::Reserved { binding: 2 })
     );
 }

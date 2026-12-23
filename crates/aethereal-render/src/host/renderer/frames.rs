@@ -169,7 +169,8 @@ impl Renderer {
             turn.log(
                 Level::Warn,
                 format_args!(
-                    "dispatch {dispatch} is not run: the main frame of window {window:?} has no compute pass {pass:?}"
+                    "dispatch {dispatch} is not run: the main frame of window {window:?} has no compute pass {pass:?} \
+                     reading what it reads"
                 ),
             );
         }
@@ -569,8 +570,8 @@ impl Kept {
             .collect()
     }
 
-    /// Each dispatch that joins a window's main frame and is not run: one whose compute pass it has not, each as the
-    /// dispatch, the window, and the pass it joined.
+    /// Each dispatch that joins a window's main frame and is not run: one whose compute pass it has not, or has reading
+    /// other targets, each as the dispatch, the window, and the pass it joined.
     pub(super) fn unrun(&self) -> Vec<(u64, WindowId, PassName)> {
         self.dispatches
             .iter()
@@ -578,7 +579,7 @@ impl Kept {
                 let Frame::Main(window) = dispatch.frame else {
                     return None;
                 };
-                let runs = self.main(window)?.computes(dispatch.pass);
+                let runs = self.main(window)?.computes(dispatch.pass).is_some_and(|reads| reads == dispatch.reads);
                 (!runs).then_some((id, window, dispatch.pass))
             })
             .collect()

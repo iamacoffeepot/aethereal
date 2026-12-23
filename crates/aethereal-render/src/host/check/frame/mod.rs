@@ -56,8 +56,8 @@ pub fn may_replace(owner: Option<ActorId>, by: ActorId) -> Result<(), FrameRefus
 
 /// Checks a frame before it is made, whole, as the builder would have built it and more: that it ends on a window
 /// drawn to or on a texture of a size the GPU makes, that it has passes, each of a name of its own and, on a window,
-/// none of the pass the renderer adds there, each reading and
-/// testing only what an earlier pass wrote, never what it writes or tests, and never a depth of four samples, each
+/// none of the pass the renderer adds there, each reading and testing only what an earlier pass wrote, or a compute
+/// pass what any pass of the frame writes, never what it writes or tests, and never a depth of four samples, each
 /// writing colour into colour and depth into depth, of one count of samples, each effect drawing one sample a pixel,
 /// reading and binding what it was made to and made for the shape it writes, no target of whole numbers holding four
 /// samples, and that its last pass writes its end.
@@ -91,22 +91,17 @@ pub fn check(create: &CreateFrame, kept: &impl Holds) -> Result<(), FrameRefused
         Ends::Texture { .. } | Ends::Follows { .. } | Ends::Compute => Vec::new(),
     };
     let mut written = Written { end: false, targets: vec![false; create.targets.len()] };
+    let left = left(create);
     for (pass, at) in create.passes.iter().zip(0..) {
         let repeated = create.passes[..at as usize].iter().chain(&added).any(|before| before.repeats(pass));
         if repeated {
             return Err(FrameRefused::Repeated { pass: at });
         }
-        match end {
-            Some(end) => {
-                check_pass(create, &pass.does, end, &mut written, kept)
-                    .map_err(|why| FrameRefused::Pass { pass: at, why })?;
-            }
-            None => {
-                if !matches!(pass.does, Does::Compute) {
-                    return Err(FrameRefused::Pass { pass: at, why: PassRefused::ComputeOnly });
-                }
-            }
-        }
+        end.map_or_else(
+            || check_compute(create, &pass.does, &left),
+            |end| check_pass(create, &pass.does, end, (&mut written, &left), kept),
+        )
+        .map_err(|why| FrameRefused::Pass { pass: at, why })?;
     }
     if end.is_none() {
         return Ok(());
@@ -124,7 +119,7 @@ pub fn check(create: &CreateFrame, kept: &impl Holds) -> Result<(), FrameRefused
     Ok(())
 }
 
-/// What the passes checked so far wrote: the end, and each target.
+/// What passes wrote, those checked so far or all of the frame's: the end, and each target.
 struct Written {
     end: bool,
     targets: Vec<bool>,
@@ -148,13 +143,21 @@ impl Written {
     }
 }
 
+/// What every pass of `create` writes, its colour and its depth: what each target it names holds as the frame begins,
+/// left by the last `Render` that drew it, which a compute pass may read before a pass writes it again (ADR-0026).
+fn left(create: &CreateFrame) -> Written {
+    let writes = |at: u32| create.passes.iter().any(|pass| pass.does.writes_texture(at));
+
+    Written { end: false, targets: (0..).zip(&create.targets).map(|(at, _)| writes(at)).collect() }
+}
+
 impl Does {
     /// What the pass draws into: none for a compute pass, which draws into nothing.
     #[must_use]
     pub const fn writes(&self) -> Option<Target> {
         match self {
             Self::Draw { into, .. } | Self::Effect { into, .. } => Some(*into),
-            Self::Compute => None,
+            Self::Compute { .. } => None,
         }
     }
 
@@ -164,23 +167,25 @@ impl Does {
     pub fn bindings(&self) -> &[Bind] {
         match self {
             Self::Effect { bindings, .. } => bindings,
-            Self::Draw { .. } | Self::Compute => &[],
+            Self::Draw { .. } | Self::Compute { .. } => &[],
         }
     }
 }
 
-/// Checks one pass of `create`, whose end is of `end`, after the passes that wrote what `written` says, and notes what
-/// it writes.
+/// Checks one pass of `create`, whose end is of `end`, after the passes that wrote what `written` says, in a frame whose
+/// passes write what `left` says, and notes what it writes.
 fn check_pass(
     create: &CreateFrame,
     does: &Does,
     end: ColourFormat,
-    written: &mut Written,
+    (written, left): (&mut Written, &Written),
     kept: &impl Holds,
 ) -> Result<(), PassRefused> {
-    let Some(into) = does.writes() else {
-        // A compute pass reads and writes no target: its dispatches are checked as they join it.
-        return Ok(());
+    let into = match does {
+        Does::Draw { into, .. } | Does::Effect { into, .. } => *into,
+        // A compute pass writes no target, and one it reads that no earlier pass wrote holds what the last `Render`
+        // left. What it reads is checked against each compute program that joins it.
+        Does::Compute { .. } => return check_compute(create, does, left),
     };
     let colour = colour_of(create, into, end)?;
     let samples = create.samples(into);
@@ -228,15 +233,29 @@ fn check_pass(
             }
             placement::check_bindings(bindings, effect.bindings, kept).map_err(|why| PassRefused::Bindings { why })?;
         }
-        Does::Compute => {}
+        Does::Compute { .. } => {}
     }
     written.write(into);
 
     Ok(())
 }
 
+/// Checks that a pass of `create`, whose passes write what `left` says, is a compute pass, as every pass of a frame of
+/// compute passes alone is, that reads each target once, and only what the frame's passes write.
+fn check_compute(create: &CreateFrame, does: &Does, left: &Written) -> Result<(), PassRefused> {
+    let Does::Compute { reads } = does else {
+        return Err(PassRefused::ComputeOnly);
+    };
+    if does.computes_twice() {
+        return Err(PassRefused::ReadsTwice);
+    }
+
+    reads_of(create, reads, &[], left).map(drop)
+}
+
 /// How a pass reads each target of `reads`, in order: refused when one is the end, past the last target, one of `own`,
-/// the pass's own targets, one no earlier pass wrote, or a depth of four samples.
+/// the pass's own targets, one `written` does not hold, what earlier passes wrote, or for a compute pass what any pass of
+/// the frame does, or a depth of four samples.
 fn reads_of(
     create: &CreateFrame,
     reads: &[Target],
