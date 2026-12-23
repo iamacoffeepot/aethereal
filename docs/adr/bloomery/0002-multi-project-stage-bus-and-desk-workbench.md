@@ -35,7 +35,7 @@ We need a single coherent workspace model where:
 ## Consequences
 
 - Adding new project types (blank projects, standalone `.bloom` bundles, or future sample templates) requires no special-case Desk layouts—registering a stage on `StageBus` automatically gives it sidebar presence, `Game`/`Scratchpad` lenses, peer chats, patch queue filtering, and `Export` support.
-- Built-in sample screens (`pong`, `sandbox`) can cleanly transition from always-mounted startup projects to standalone `.bloom` packages without changing `StageBus` or `Desk` layout contracts.
+- Bloomery boots cleanly on `Void` with only `CorkBoard<(VoidBackdrop, Scratchpad, Desk)>` mounted; sample projects (`Pong`, `Particle Sandbox`) are packaged as standalone `.bloom` bundles (`bloomery pack-samples`) and opened dynamically on demand without changing `StageBus` or `Desk` layout contracts.
 - All user-initiated and agent-initiated mutations remain isolated to per-agent branches until reviewed and merged through the Patch Queue (Bloomery ADR-0003).
 
 ## Alternatives considered

@@ -45,7 +45,7 @@ mod native {
         Boot, BuildSandboxTool, BuildTools, BundleTools, MOST_BLOB_BYTES, QueueBridge, RuntimeSettings, SabiSeed,
         SourceTools,
     };
-    use aethereal_chassis_bloomery::{Desk, Pong, Sandbox, Scratchpad, StageBus, VoidBackdrop};
+    use aethereal_chassis_bloomery::{Desk, Scratchpad, StageBus, VoidBackdrop};
     use aethereal_chassis_desktop::{Desktop, WindowSettings, WindowsSettings};
     use aethereal_chassis_headless::Exit;
     use aethereal_chassis_headless::native::{Invocation, Invoked, Launched, NativeLayers};
@@ -103,7 +103,8 @@ mod native {
         }
     }
 
-    type StudioBoard = CorkBoard<(VoidBackdrop, Pong, Sandbox, Scratchpad, Desk)>;
+    type StudioPins = (VoidBackdrop, Scratchpad, Desk);
+    type StudioBoard = CorkBoard<StudioPins>;
 
     #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
     #[kind(name = "bloomery.stage_frame_bridge_config")]
@@ -162,7 +163,7 @@ mod native {
         remaining_args: Vec<String>,
     }
 
-    /// Dispatches offline `.bloom` CLI subcommands (`pack`, `inspect`, `unpack`) or returns desktop launch arguments.
+    /// Dispatches offline `.bloom` CLI subcommands (`pack`, `pack-samples`, `inspect`, `unpack`) or returns desktop launch arguments.
     fn parse_cli_args() -> Result<Option<LaunchArgs>, Box<dyn Error>> {
         let mut argv = env::args();
         let program_name = argv.next().unwrap_or_else(|| String::from("bloomery"));
@@ -238,26 +239,20 @@ mod native {
             .root_with::<AcpStack>(runtime.acp_stack)
             .root_with::<Link>(link)
             .root::<StageBus>()
-            .root::<CorkBoard<(VoidBackdrop, Pong, Sandbox, Scratchpad, Desk)>>()
+            .root::<StudioBoard>()
             .root::<UiSandbox>()
             .root::<StageFrameBridge>()
             .root::<Toolbox<
                 (
                     (LibraryTool, LogsTool, InputTool, WindowTool, PaceTool),
                     (CaptureTool, RecordTool, TargetTool, StatsTool, BuildSandboxTool),
-                    (
-                        BuildTools,
-                        SourceTools,
-                        QueueBridge,
-                        BundleTools<(VoidBackdrop, Pong, Sandbox, Scratchpad, Desk)>,
-                        EngineStatsTool,
-                    ),
+                    (BuildTools, SourceTools, QueueBridge, BundleTools<StudioPins>, EngineStatsTool),
                     (RecentStallsTool,),
                 ),
                 Tools,
             >>()
-            .root_with::<Boot<(VoidBackdrop, Pong, Sandbox, Scratchpad, Desk)>>(runtime.boot)
-            .draws::<(CorkBoard<(VoidBackdrop, Pong, Sandbox, Scratchpad, Desk)>,)>()
+            .root_with::<Boot<StudioPins>>(runtime.boot)
+            .draws::<(StudioBoard,)>()
             .flags(|flags| {
                 flags
                     .flag("size", 's', WindowsSettings::FIRST_SIZE)

@@ -442,8 +442,6 @@ impl GenesisPreparer {
             insert_bundled(&mut programs, TREE_PROGRAMS_KEY, bundled_programs_wasm());
             insert_bundled(&mut screens, DEFAULT_SHELL_SCREEN, bundled_shell_wasm());
             insert_bundled(&mut screens, BACKDROP_SCREEN, bundled_backdrop_wasm());
-            insert_bundled(&mut screens, "pong", bundled_pong_wasm());
-            insert_bundled(&mut screens, "sandbox", bundled_sandbox_wasm());
             insert_bundled(&mut screens, "scratchpad", bundled_scratchpad_wasm());
             (bundled_views_wasm(), bundled_reactors_wasm())
         } else {

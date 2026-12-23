@@ -668,6 +668,7 @@ fn draft_agent_tab_initializes_lazily_on_first_send_and_persists_last_used_confi
     };
     snap.stages.push(void_stage_state(false));
     let bus = harness.root::<aethereal_bloomery_stage::StageBus>();
+    harness.tell(bus, &aethereal_bloomery_stage::StageBusCommand::SelectStage(Str::from_static("pong")))?;
     harness.tell(
         bus,
         &aethereal_bloomery_stage::StageQueueSync {
@@ -1026,9 +1027,10 @@ fn per_project_chats_stop_peer_agent_tool_replay_and_merge_ux() -> Result<(), Un
     };
 
     let mut harness = program()?;
-    super::report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
     let bus = harness.root::<StageBus>();
+    harness.tell(bus, &super::demo_pong_stage_state())?;
+    harness.tell(bus, &super::demo_sandbox_stage_state())?;
 
     let sync = StageQueueSync {
         agents: vec![StageAgentSummary {

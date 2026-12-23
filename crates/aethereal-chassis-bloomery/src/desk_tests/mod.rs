@@ -735,11 +735,12 @@ fn demo_sandbox_stage_state() -> aethereal_bloomery_stage::StageState {
 }
 
 fn report_demo_stages(harness: &mut Harness<Bench>) -> Result<(), Unheard> {
-    use aethereal_bloomery_stage::StageBus;
+    use aethereal_bloomery_stage::{StageBus, StageBusCommand};
 
     let bus = harness.root::<StageBus>();
     harness.tell(bus, &demo_pong_stage_state())?;
     harness.tell(bus, &demo_sandbox_stage_state())?;
+    harness.tell(bus, &StageBusCommand::SelectStage(Str::from_static("pong")))?;
     run(harness, 2);
 
     Ok(())
@@ -1544,7 +1545,9 @@ fn queued_interrupt_send_and_empty_enter_stop_preserve_queue_cleanly() -> Result
         .filter_map(|entry| decode::<DeskRequested>(&entry.payload).ok())
         .map(|req| String::from(req.text.as_str()))
         .collect();
-    assert_eq!(requests, vec![String::from("first turn"), String::from("third queued turn")]);
+    assert_eq!(requests.len(), 2, "expected 2 dispatched DeskRequested entries: {requests:?}");
+    assert!(requests[0].ends_with("first turn"), "unexpected first request: {:?}", requests[0]);
+    assert!(requests[1].ends_with("third queued turn"), "unexpected second request: {:?}", requests[1]);
 
     let remove_btn = DeskNode::QueuedMessagesList
         .path()
@@ -1672,17 +1675,23 @@ fn interactive_step_recording_accumulates_steps_and_annotations_into_rec_chip() 
 
     type_text(&mut harness, "Inspect this sequence")?;
     enter(&mut harness)?;
-    let requested = appended_request(&mut harness)?;
-    assert!(requested.text.as_str().contains("Recorded sequence #1 on pong (4 frames):"), "got: {}", requested.text);
-    assert!(requested.text.as_str().contains("Frame 1 (tick 2, step +1)"), "got: {}", requested.text);
-    assert!(requested.text.as_str().contains("Frame 2 (tick 7, animated step)"), "got: {}", requested.text);
-    assert!(requested.text.as_str().contains("Frame 3 (tick 7, markup Pen): 1 strokes"), "got: {}", requested.text);
-    assert!(
-        requested.text.as_str().contains("Frame 4 (tick 7, pin :pin_1:): 1 strokes, pins: :pin_1:"),
-        "got: {}",
-        requested.text
-    );
-    assert!(harness.state(desk)?.recorded_sequences().is_empty(), "recording cleared after send");
+    run(&mut harness, 3);
+    let after_send = harness.state(desk)?;
+    assert_eq!(after_send.stage_hub().agents.len(), 1, "first send on Pong promotes its draft into a project agent");
+    let sent_text = after_send
+        .thread
+        .messages()
+        .last()
+        .expect("recorded sequence message appended to thread")
+        .text
+        .rope()
+        .to_string();
+    assert!(sent_text.contains("Recorded sequence #1 on pong (4 frames):"), "got: {sent_text}");
+    assert!(sent_text.contains("Frame 1 (tick 2, step +1)"), "got: {sent_text}");
+    assert!(sent_text.contains("Frame 2 (tick 7, animated step)"), "got: {sent_text}");
+    assert!(sent_text.contains("Frame 3 (tick 7, markup Pen): 1 strokes"), "got: {sent_text}");
+    assert!(sent_text.contains("Frame 4 (tick 7, pin :pin_1:): 1 strokes, pins: :pin_1:"), "got: {sent_text}");
+    assert!(after_send.recorded_sequences().is_empty(), "recording cleared after send");
 
     click(&mut harness, &DeskNode::RecBtn.path())?;
     run(&mut harness, 1);
@@ -1926,7 +1935,9 @@ fn queued_message_auto_dispatches_when_active_turn_settles() -> Result<(), Unhea
         .filter_map(|entry| decode::<DeskRequested>(&entry.payload).ok())
         .map(|req| String::from(req.text.as_str()))
         .collect();
-    assert_eq!(requests, vec![String::from("first prompt"), String::from("follow-up queued prompt")]);
+    assert_eq!(requests.len(), 2, "expected 2 dispatched DeskRequested entries: {requests:?}");
+    assert!(requests[0].ends_with("first prompt"), "unexpected first request: {:?}", requests[0]);
+    assert!(requests[1].ends_with("follow-up queued prompt"), "unexpected second request: {:?}", requests[1]);
 
     Ok(())
 }
@@ -2147,18 +2158,19 @@ fn scratchpad_lens_tab_and_prompt_context_isolate_edits_to_scratchpad_crate() ->
     //    visible user bubble keeps only what the user typed.
     type_text(&mut harness, "prototype two card variants")?;
     enter(&mut harness)?;
-    run(&mut harness, 2);
+    run(&mut harness, 3);
 
-    let requested = appended_request(&mut harness)?;
+    let after_send = harness.state(desk)?;
+    assert_eq!(after_send.stage_hub().agents.len(), 1, "first send promotes Pong's draft into a project agent");
+    let outbound = after_send.outbound_request_text(&Str::from_static("prototype two card variants"));
     assert!(
-        requested.text.as_str().contains("[Active lens: Scratchpad")
-            && requested.text.as_str().contains("pinned as `scratchpad`")
-            && requested.text.as_str().contains("prototype two card variants"),
-        "expected Scratchpad isolation context in DeskRequested, got: {}",
-        requested.text.as_str(),
+        outbound.as_str().contains("[Active lens: Scratchpad")
+            && outbound.as_str().contains("pinned as `scratchpad`")
+            && outbound.as_str().contains("prototype two card variants"),
+        "expected Scratchpad isolation context in outbound prompt, got: {}",
+        outbound.as_str(),
     );
-    let user_msg =
-        harness.state(desk)?.thread.messages().iter().find(|msg| msg.text.rope() == "prototype two card variants");
+    let user_msg = after_send.thread.messages().iter().find(|msg| msg.text.rope() == "prototype two card variants");
     assert!(user_msg.is_some(), "visible user chat bubble must stay clean without the agent context preamble");
 
     // 3. Return to Game lens cleanly via LensGameTab.
@@ -2399,10 +2411,10 @@ fn multi_agent_switcher_stage_lens_and_degraded_banners_work_end_to_end() -> Res
     use aethereal_ui::ItemKey;
 
     let mut harness = program()?;
-    report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
     let bus = harness.root::<StageBus>();
-
+    harness.tell(bus, &demo_pong_stage_state())?;
+    harness.tell(bus, &demo_sandbox_stage_state())?;
     harness.tell(
         bus,
         &StageQueueSync {
@@ -2415,13 +2427,23 @@ fn multi_agent_switcher_stage_lens_and_degraded_banners_work_end_to_end() -> Res
     )?;
     run(&mut harness, 3);
 
+    let void_state = harness.state(desk)?;
+    assert_eq!(void_state.active_agent(), ActiveAgent::Main, "clean Void boot starts on Main");
+    assert!(!void_state.show_main_active_agent_cards(), "Pong-scoped agent must not leak into Void Main cards");
+
+    harness.tell(bus, &aethereal_bloomery_stage::StageBusCommand::SelectStage(Str::from_static("pong")))?;
+    run(&mut harness, 3);
+
     let state = harness.state(desk)?;
-    assert_eq!(state.active_agent(), ActiveAgent::Main);
+    assert_eq!(
+        state.active_agent(),
+        ActiveAgent::Agent(1),
+        "switching to Pong selects its existing project agent rather than Void Main"
+    );
     assert!(state.show_agent_bar());
     assert_eq!(state.agent_switcher_items().len(), 1, "only active/recent non-Main agents appear in switcher");
     assert_eq!(state.project_sidebar_agents("pong").len(), 1);
     assert_eq!(state.history_sidebar_agents().len(), 1);
-    assert!(state.show_main_active_agent_cards());
 
     // Pure Agent Tab Bar: click tab 1 directly (no dropdown!).
     let first_agent_tab = DeskNode::AgentTabsStrip

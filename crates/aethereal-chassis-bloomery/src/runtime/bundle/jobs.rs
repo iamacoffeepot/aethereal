@@ -306,10 +306,10 @@ fn run_export(req: &ExportBloom) -> ExportedFile {
 }
 
 /// Synthesizes a valid Play-Only [`BloomManifest`] for one of Bloomery's built-in bundled screens.
-fn builtin_screen_manifest(name: &str) -> Option<BloomManifest> {
+pub fn builtin_screen_manifest(name: &str) -> Option<BloomManifest> {
     let (id, title, pin, kind, layer) = match name {
         "pong" => ("pong", "Pong", "pong", "bloomery.pong", BloomLayer::Board),
-        "sandbox" => ("sandbox", "Sandbox", "sandbox", "bloomery.sandbox", BloomLayer::Board),
+        "sandbox" => ("sandbox", "Particle Sandbox", "sandbox", "bloomery.sandbox", BloomLayer::Board),
         "scratchpad" => ("scratchpad", "Scratchpad", "scratchpad", "bloomery.scratchpad", BloomLayer::Board),
         "void" | "backdrop" => ("void", "Void Backdrop", "void", "bloomery.void_backdrop", BloomLayer::Back),
         "desk" => ("desk", "Studio Desk", "desk", "bloomery.desk", BloomLayer::Top),
@@ -345,4 +345,11 @@ fn resolve_export_path(raw: &str) -> PathBuf {
     Platform::CURRENT
         .data_directory(|var| env::var_os(var))
         .map_or_else(|| PathBuf::from(file_name), |base| base.join("exports").join(file_name))
+}
+
+/// Default output directory for standalone sample `.bloom` bundles (`bloomery pack-samples`).
+pub fn default_samples_dir() -> PathBuf {
+    Platform::CURRENT
+        .data_directory(|var| env::var_os(var))
+        .map_or_else(|| PathBuf::from("samples"), |base| base.join("samples"))
 }

@@ -1,0 +1,13 @@
+id = "sandbox"
+title = "Particle Sandbox"
+description = "Interactive physics particle sandbox sample stage for Bloomery."
+author = "Bloomery"
+version = "0.1.0"
+min_bloomery_version = "0.1.0"
+mode = "hybrid"
+crate_dir = "."
+
+[entry]
+pin_name = "sandbox"
+actor_kind = "bloomery.sandbox"
+layer = "board"

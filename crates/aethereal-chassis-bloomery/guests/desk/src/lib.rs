@@ -67,7 +67,7 @@ use aethereal_actor::{
 use aethereal_bloomery_acp::{AcpSessions, AcpStreamEvent};
 use aethereal_bloomery_journal::{Advanced, Appended, ArtifactRead, HeadIs, Journal, Ref, Staged};
 use aethereal_bloomery_reactor::{Reactors, ViewQueried};
-use aethereal_bloomery_stage::{StageBus, StageBusCommand, StageHubSnapshot, StageRuntimeFault};
+use aethereal_bloomery_stage::{StageBus, StageBusCommand, StageHubSnapshot, StageRuntimeFault, VOID_STAGE_ID};
 use aethereal_bloomery_tree::Tree;
 use aethereal_data::{Bound, Ephemeral};
 use aethereal_math::Vec2;
@@ -533,8 +533,8 @@ impl Desk {
         let target = Target::of::<Interface>(config.frame);
         let ui = Screen::begin(target, config.viewport, turn)?;
         let initial_stage_hub = StageHubSnapshot {
-            active_stage: Str::from_static("pong"),
-            stages: vec![aethereal_bloomery_stage::void_stage_state(false)],
+            active_stage: Str::from_static(VOID_STAGE_ID),
+            stages: vec![aethereal_bloomery_stage::void_stage_state(true)],
             ..StageHubSnapshot::default()
         };
         let theme = WorkbenchTheme::default();
@@ -543,7 +543,7 @@ impl Desk {
             theme,
             rail_side: RailSide::default(),
             projects_sidebar_open: false,
-            expanded_projects: vec![Str::from_static("void"), Str::from_static("pong")],
+            expanded_projects: vec![Str::from_static(VOID_STAGE_ID)],
             archived_stages: Vec::new(),
             deleted_stages: Vec::new(),
             archived_section_open: false,
@@ -951,7 +951,7 @@ impl Upgrades for Desk {
                 .expanded_projects
                 .ok()
                 .flatten()
-                .unwrap_or_else(|| vec![Str::from_static("pong")]),
+                .unwrap_or_else(|| vec![Str::from_static(VOID_STAGE_ID)]),
             archived_stages: old.form.archived_stages.ok().flatten().unwrap_or_default(),
             deleted_stages: old.form.deleted_stages.ok().flatten().unwrap_or_default(),
             archived_section_open: old.form.archived_section_open.ok().flatten().unwrap_or(false),

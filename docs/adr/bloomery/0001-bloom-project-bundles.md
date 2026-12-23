@@ -23,6 +23,7 @@ Bloomery projects are sandboxed WebAssembly guest actors paired with editable Ru
 
 3. **Project directory convention (`bloom.toml`) & branch isolation:**
    - Standalone or exported project directories carry a human-editable `bloom.toml` beside their `Cargo.toml` and `src/`.
+   - Built-in sample projects (`guests/pong`, `guests/sandbox`) include their own `bloom.toml` manifests and can be packaged into standalone `.bloom` files on demand via `bloomery pack-samples [output-dir]` (defaulting to Bloomery's user `samples/` data directory).
    - Importing a `.bloom` project mounts its source tree on its own journal branch (`project/<id>`), isolated from other projects and from Bloomery's Void shell.
 
 ## Consequences
