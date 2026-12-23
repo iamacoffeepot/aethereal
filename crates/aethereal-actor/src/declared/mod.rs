@@ -603,11 +603,7 @@ impl Declared {
     #[allow(clippy::inline_always, reason = "read by every cast, where the protocol's kinds are constants to fold")]
     #[inline(always)]
     fn keeps_listed(&self, relying: Relying) -> bool {
-        match (self.answers_with(relying.kind), relying.answer.is_nothing()) {
-            (None, _) => false,
-            (Some(_), true) => true,
-            (Some(answer), false) => answer == relying.answer,
-        }
+        self.answers_with(relying.kind).is_some_and(|answer| relying.answer.is_nothing() || answer == relying.answer)
     }
 
     /// What its handler that lists `kind` answers it with, one kind or nothing: none when no handler lists the kind,

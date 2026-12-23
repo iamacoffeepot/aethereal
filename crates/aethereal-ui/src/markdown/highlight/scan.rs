@@ -483,10 +483,12 @@ impl<'code> Scan<'code> {
         if self.byte(end) == b'(' {
             return (end, Role::Function);
         }
-        match (css, self.rule) {
-            (true, Rule::Selector) => (end, Role::Tag),
-            (true, Rule::Declaration) => (end, Role::Constant),
-            (false, _) => (end, Role::Plain),
+        if !css {
+            return (end, Role::Plain);
+        }
+        match self.rule {
+            Rule::Selector => (end, Role::Tag),
+            Rule::Declaration => (end, Role::Constant),
         }
     }
 

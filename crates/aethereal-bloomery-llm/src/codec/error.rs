@@ -200,12 +200,14 @@ impl fmt::Display for ToolEncodeError {
             Self::InvalidArgument { name, error, hint } => {
                 let oversized_variant = error.fault() == JsonFault::UnknownVariant
                     && matches!(error.path().steps().last(), Some(JsonStep::Variant(text)) if text.len() > 80);
-                match (oversized_variant, hint) {
-                    (true, Some(hint)) => {
+                if let Some(hint) = hint {
+                    if oversized_variant {
                         write!(f, "the argument {name:?} is invalid: json: unknown variant ({hint})")
+                    } else {
+                        write!(f, "the argument {name:?} is invalid: {error} ({hint})")
                     }
-                    (false, Some(hint)) => write!(f, "the argument {name:?} is invalid: {error} ({hint})"),
-                    (_, None) => write!(f, "the argument {name:?} is invalid: {error}"),
+                } else {
+                    write!(f, "the argument {name:?} is invalid: {error}")
                 }
             }
             Self::UncitedLink => {

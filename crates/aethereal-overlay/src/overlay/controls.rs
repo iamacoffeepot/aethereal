@@ -212,20 +212,16 @@ impl Overlay {
     fn step(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let was = self.stop;
         self.stop = was.next();
-        match (was.draws(), self.stop.draws()) {
-            (false, true) => {
-                turn.subscribe::<Tick>();
-                turn.to(path::<Renderer>(())).send(&SubscribeFrameStats)?;
-                turn.to(path::<Renderer>(())).send(&SubscribeGpuTimes)?;
-                self.figures_due_nanos = 0;
-                self.logs_due_nanos = 0;
-            }
-            (true, false) => {
-                turn.unsubscribe::<Tick>();
-                turn.to(path::<Renderer>(())).send(&UnsubscribeFrameStats)?;
-                turn.to(path::<Renderer>(())).send(&UnsubscribeGpuTimes)?;
-            }
-            (false, false) | (true, true) => {}
+        if !was.draws() && self.stop.draws() {
+            turn.subscribe::<Tick>();
+            turn.to(path::<Renderer>(())).send(&SubscribeFrameStats)?;
+            turn.to(path::<Renderer>(())).send(&SubscribeGpuTimes)?;
+            self.figures_due_nanos = 0;
+            self.logs_due_nanos = 0;
+        } else if was.draws() && !self.stop.draws() {
+            turn.unsubscribe::<Tick>();
+            turn.to(path::<Renderer>(())).send(&UnsubscribeFrameStats)?;
+            turn.to(path::<Renderer>(())).send(&UnsubscribeGpuTimes)?;
         }
         let opened = !was.console() && self.stop.console();
         if opened {

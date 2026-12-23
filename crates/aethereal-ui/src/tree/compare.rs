@@ -190,11 +190,14 @@ fn difference_of(old: &Node, new: &Node) -> (Differs, bool) {
     let dragged = old.drag() == new.drag();
     let dropped = old.drop_target() == new.drop_target();
     let draws_alike = styled && drawn && dragged && dropped;
-    let differs = match (shaped_alike, laid, draws_alike) {
-        (false, _, _) => Differs::Layout,
-        (true, false, _) => Differs::Measure,
-        (true, true, false) => Differs::Drawing,
-        (true, true, true) => Differs::Not,
+    let differs = if !shaped_alike {
+        Differs::Layout
+    } else if !laid {
+        Differs::Measure
+    } else if !draws_alike {
+        Differs::Drawing
+    } else {
+        Differs::Not
     };
 
     (differs, kept)

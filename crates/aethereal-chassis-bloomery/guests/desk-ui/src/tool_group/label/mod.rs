@@ -138,51 +138,39 @@ impl Known {
             ToolStatus::Running => running,
             ToolStatus::Done | ToolStatus::Failed | ToolStatus::Denied => ended,
         };
-        match (self, target.is_empty()) {
-            (Self::ListTree, true) => text!("{verb} workspace files"),
-            (Self::ListTree, false) => text!("{verb} files in {target}"),
-            (Self::SearchTree, true) => text!("{verb} workspace"),
-            (Self::ReadFile | Self::ReadFileAt | Self::EditFile | Self::WriteFile, true) => text!("{verb} a file"),
-            (Self::DiffTrees, true) => text!("{verb} workspace trees"),
-            (
-                Self::SearchTree
-                | Self::ReadFile
-                | Self::ReadFileAt
-                | Self::EditFile
-                | Self::WriteFile
-                | Self::DiffTrees
-                | Self::DeployCrate,
-                false,
-            ) => text!("{verb} {target}"),
-            (Self::CommitLog, true) => text!("{verb} commit history"),
-            (Self::CommitLog, false) => text!("{verb} history of {target}"),
-            (Self::ShowCommit, true) => text!("{verb} commit"),
-            (Self::ShowCommit, false) => text!("{verb} commit {target}"),
-            (Self::ReadRecent, _) => text!("{verb} recent logs"),
-            (Self::ActorLogs, true) => text!("{verb} actor logs"),
-            (Self::ActorLogs, false) => text!("{verb} logs for {target}"),
-            (Self::CaptureFrame, _) => text!("{verb} frame"),
-            (Self::EngineStats, _) => text!("{verb} engine stats"),
-            (Self::RenderStats, _) => text!("{verb} render stats"),
-            (Self::RecentStalls, _) => text!("{verb} recent stalls"),
-            (Self::ListResources, _) => text!("{verb} resources"),
-            (Self::WaitForBuild, _) => text!("{verb} build"),
-            (Self::DeployCrate, true) => text!("{verb} crate"),
-            (Self::SubmitPatch, true) => text!("{verb} patch"),
-            (Self::SubmitPatch, false) => text!("{verb} patch for {target}"),
-            (
-                Self::OpenUiSandbox
-                | Self::InspectUiSandbox
-                | Self::DriveUiSandbox
-                | Self::CaptureUiSandbox
-                | Self::CloseUiSandbox,
-                _,
-            ) => text!("{verb} UI sandbox"),
-            (Self::OpenBuildUiSandbox, _) => text!("{verb} build UI sandbox"),
-            (Self::ListUiSandboxes, _) => text!("{verb} UI sandboxes"),
-            (Self::SpawnWorker, true) => text!("{verb} background worker"),
-            (Self::SpawnWorker, false) => text!("{verb} worker · {target}"),
-            (Self::ListWorkers, _) => text!("{verb} workers"),
+        let target = (!target.is_empty()).then_some(target.as_str());
+        match self {
+            Self::ListTree => target.map_or_else(|| text!("{verb} workspace files"), |t| text!("{verb} files in {t}")),
+            Self::SearchTree => target.map_or_else(|| text!("{verb} workspace"), |t| text!("{verb} {t}")),
+            Self::ReadFile | Self::ReadFileAt | Self::EditFile | Self::WriteFile => {
+                target.map_or_else(|| text!("{verb} a file"), |t| text!("{verb} {t}"))
+            }
+            Self::DiffTrees => target.map_or_else(|| text!("{verb} workspace trees"), |t| text!("{verb} {t}")),
+            Self::CommitLog => {
+                target.map_or_else(|| text!("{verb} commit history"), |t| text!("{verb} history of {t}"))
+            }
+            Self::ShowCommit => target.map_or_else(|| text!("{verb} commit"), |t| text!("{verb} commit {t}")),
+            Self::ReadRecent => text!("{verb} recent logs"),
+            Self::ActorLogs => target.map_or_else(|| text!("{verb} actor logs"), |t| text!("{verb} logs for {t}")),
+            Self::CaptureFrame => text!("{verb} frame"),
+            Self::EngineStats => text!("{verb} engine stats"),
+            Self::RenderStats => text!("{verb} render stats"),
+            Self::RecentStalls => text!("{verb} recent stalls"),
+            Self::ListResources => text!("{verb} resources"),
+            Self::WaitForBuild => text!("{verb} build"),
+            Self::DeployCrate => target.map_or_else(|| text!("{verb} crate"), |t| text!("{verb} {t}")),
+            Self::SubmitPatch => target.map_or_else(|| text!("{verb} patch"), |t| text!("{verb} patch for {t}")),
+            Self::OpenUiSandbox
+            | Self::InspectUiSandbox
+            | Self::DriveUiSandbox
+            | Self::CaptureUiSandbox
+            | Self::CloseUiSandbox => text!("{verb} UI sandbox"),
+            Self::OpenBuildUiSandbox => text!("{verb} build UI sandbox"),
+            Self::ListUiSandboxes => text!("{verb} UI sandboxes"),
+            Self::SpawnWorker => {
+                target.map_or_else(|| text!("{verb} background worker"), |t| text!("{verb} worker · {t}"))
+            }
+            Self::ListWorkers => text!("{verb} workers"),
         }
     }
 }

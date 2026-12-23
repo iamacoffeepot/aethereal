@@ -290,10 +290,13 @@ impl Composer {
 
     /// The label of the button that shows the `Logs` tab, counting those attached, or else the `logs` listed.
     fn logs_label(&self, logs: usize) -> String {
-        match (self.attached_logs.len(), logs) {
-            (0, 0) => String::from("+ Logs"),
-            (0, total) => format!("+ Logs ({total})"),
-            (attached, _) => format!("Logs ({attached} pinned)"),
+        let attached = self.attached_logs.len();
+        if attached > 0 {
+            format!("Logs ({attached} pinned)")
+        } else if logs > 0 {
+            format!("+ Logs ({logs})")
+        } else {
+            String::from("+ Logs")
         }
     }
 

@@ -311,14 +311,15 @@ impl ToolGroup {
             Burst::Settled { .. } => "Worked",
         };
         let worked = worked(self.worked_nanos(now_nanos));
-        let tally = match (failed, denied) {
-            (0, 0) => Str::empty(),
-            (_, 0) => text!(", {failed} failed"),
-            (0, _) => text!(", {denied} denied"),
-            (_, _) => text!(", {failed} failed, {denied} denied"),
-        };
-
-        text!("{works} for {worked} · {made} {calls}{tally}")
+        let failed_part = (failed > 0).then(|| text!("{failed} failed"));
+        let denied_part = (denied > 0).then(|| text!("{denied} denied"));
+        let issues =
+            Str::join_non_empty([failed_part.as_deref().unwrap_or(""), denied_part.as_deref().unwrap_or("")], ", ");
+        if issues.is_empty() {
+            text!("{works} for {worked} · {made} {calls}")
+        } else {
+            text!("{works} for {worked} · {made} {calls}, {issues}")
+        }
     }
 }
 

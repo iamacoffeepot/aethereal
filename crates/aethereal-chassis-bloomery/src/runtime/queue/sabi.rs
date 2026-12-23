@@ -12,7 +12,7 @@ use aethereal_bloomery_stage::{
     AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict, CostEntrySummary,
     CostProofTier, CostSummary, SteeringCadence, TrajectoryPhase,
 };
-use aethereal_data::{Plain, Str};
+use aethereal_data::{Plain, Str, text};
 use sabi_attention::card::{CardItem, render_attention_card};
 use sabi_attention::config::{AttentionConfig, BudgetViolation, SteeringCadence as SabiCadence};
 use sabi_attention::cost_bridge::{CostEvidence, CostProofMethod, apply_cost_evidence};
@@ -671,10 +671,8 @@ fn format_evidence_trail(evidence: &[Attribution]) -> Str {
         return Str::empty();
     }
 
-    let parts: Vec<String> = evidence
-        .iter()
-        .take(4)
-        .map(|entry| {
+    Str::join_non_empty(
+        evidence.iter().take(4).map(|entry| {
             let tag = if entry.head == "objective" {
                 "OBJ"
             } else if entry.head == "proof" {
@@ -684,20 +682,14 @@ fn format_evidence_trail(evidence: &[Attribution]) -> Str {
             } else {
                 entry.scale.as_str()
             };
-            format!("{tag}:{}({:+.2})", entry.feature, entry.contribution)
-        })
-        .collect();
-
-    Str::from_owned(parts.join(", "))
+            text!("{tag}:{}({:+.2})", entry.feature, entry.contribution)
+        }),
+        ", ",
+    )
 }
 
 fn format_budget_notes(breaches: &[BudgetViolation]) -> Str {
-    if breaches.is_empty() {
-        return Str::empty();
-    }
-
-    let parts: Vec<String> = breaches.iter().map(|breach| format!("[{}] {}", breach.pattern, breach.reason)).collect();
-    Str::from_owned(parts.join("; "))
+    Str::join_non_empty(breaches.iter().map(|breach| text!("[{}] {}", breach.pattern, breach.reason)), "; ")
 }
 
 fn strip_frame_prefix(frame_id: &str) -> &str {

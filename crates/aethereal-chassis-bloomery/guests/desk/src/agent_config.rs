@@ -64,17 +64,9 @@ impl Desk {
     /// have been reported yet.
     #[must_use]
     pub fn composer_config_label(&self) -> Str {
-        let effort = self.effort.chip_label();
         let profile = self.effective_profile_name();
         let model = self.effective_model_choice();
-        match (profile.is_empty(), model.as_str()) {
-            (true, None) => Str::from_static(effort),
-            (false, None) => text!("{} · {effort}", profile.as_str()),
-            (true, Some(model_name)) => text!("{} · {effort}", compact_model_label(model_name)),
-            (false, Some(model_name)) => {
-                text!("{} · {} · {effort}", profile.as_str(), compact_model_label(model_name))
-            }
-        }
+        format_config_summary(profile.as_str(), model.as_str(), self.effort)
     }
 
     /// Caption at the top of the composer config popover.
@@ -98,16 +90,8 @@ impl Desk {
         match &self.pending_agent_config {
             PendingAgentConfig::None => Str::empty(),
             PendingAgentConfig::Queued { profile, model, effort } => {
-                let mut parts: Vec<Str> = Vec::new();
-                if !profile.is_empty() {
-                    parts.push(profile.clone());
-                }
-                if let Some(model_name) = model.as_str() {
-                    parts.push(compact_model_label(model_name));
-                }
-                parts.push(Str::from_static(effort.chip_label()));
-                let joined = parts.iter().map(Str::as_str).collect::<Vec<_>>().join(" · ");
-                text!("Next turn: {joined}")
+                let summary = format_config_summary(profile.as_str(), model.as_str(), *effort);
+                text!("Next turn: {summary}")
             }
         }
     }
@@ -678,6 +662,11 @@ const fn effort_to_stage_thought(effort: EffortLevel) -> StageThoughtLevel {
         EffortLevel::Med => StageThoughtLevel::Medium,
         EffortLevel::High => StageThoughtLevel::High,
     }
+}
+
+fn format_config_summary(profile: &str, model: Option<&str>, effort: EffortLevel) -> Str {
+    let model_label = model.map(compact_model_label);
+    Str::join_non_empty([profile, model_label.as_deref().unwrap_or(""), effort.chip_label()], " · ")
 }
 
 fn compact_model_label(raw: &str) -> Str {

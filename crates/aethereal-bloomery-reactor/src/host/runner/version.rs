@@ -135,17 +135,15 @@ impl ViewRunner {
         let needs_fold = at < target;
         if role == Role::Live {
             let has_queries = !self.queries.is_empty();
-            match (has_queries, needs_fold, self.next_turn) {
-                (true, false, _) | (true, true, NextTurn::Query) => {
-                    self.next_turn = NextTurn::Fold;
-                    return self.dispatch_queries(turn);
-                }
-                (true, true, NextTurn::Fold) | (false, true, _) => {
-                    self.next_turn = NextTurn::Query;
-                    return self.page(role, turn);
-                }
-                (false, false, _) => return Ok(()),
+            if has_queries && (!needs_fold || self.next_turn == NextTurn::Query) {
+                self.next_turn = NextTurn::Fold;
+                return self.dispatch_queries(turn);
             }
+            if needs_fold {
+                self.next_turn = NextTurn::Query;
+                return self.page(role, turn);
+            }
+            return Ok(());
         }
 
         if needs_fold {

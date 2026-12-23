@@ -36,10 +36,12 @@ pub fn shown(window: &Window) -> Mode {
 /// The mode of a window winit says is `fullscreen` or not, and `maximized` or not: fullscreen whether or not it is
 /// maximized beneath, as a window maximized, then made fullscreen, is on some platforms.
 pub const fn read(fullscreen: bool, maximized: bool) -> Mode {
-    match (fullscreen, maximized) {
-        (true, _) => Mode::Fullscreen,
-        (false, true) => Mode::Maximized,
-        (false, false) => Mode::Windowed,
+    if fullscreen {
+        Mode::Fullscreen
+    } else if maximized {
+        Mode::Maximized
+    } else {
+        Mode::Windowed
     }
 }
 

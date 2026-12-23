@@ -135,12 +135,9 @@ impl ApiError {
     /// [`DETAIL_BYTES`] on a character's boundary.
     #[must_use]
     pub fn detail(&self, status: u16) -> Str {
-        let detail = match (&self.kind, &self.message) {
-            (Some(kind), Some(message)) => text!("{status} {kind}: {message}"),
-            (Some(kind), None) => text!("{status} {kind}"),
-            (None, Some(message)) => text!("{status}: {message}"),
-            (None, None) => text!("{status}"),
-        };
+        let status_text = text!("{status}");
+        let head = Str::join_non_empty([status_text.as_str(), self.kind.as_deref().unwrap_or("")], " ");
+        let detail = Str::join_non_empty([head.as_str(), self.message.as_deref().unwrap_or("")], ": ");
         let cut = (0..=DETAIL_BYTES.min(detail.len())).rev().find(|at| detail.is_char_boundary(*at)).unwrap_or(0);
 
         detail.slice(0..cut)

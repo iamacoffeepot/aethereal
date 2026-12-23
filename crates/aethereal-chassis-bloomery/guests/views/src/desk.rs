@@ -3,7 +3,6 @@
 use aethereal_bloomery_llm::{IdError, MediaRef, SessionId};
 use aethereal_data::{ActorPath, Evolve, KindName, Plain, Str, text};
 use aethereal_math::{Rect2, Vec2};
-use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write as _;
@@ -173,27 +172,25 @@ pub struct DeskRequested {
     pub media: Vec<MediaRef>,
 }
 
+fn count_badge_part(count: usize, singular: &'static str, plural: &'static str) -> Str {
+    match count {
+        0 => Str::empty(),
+        1 => Str::from_static(singular),
+        n => text!("{n} {plural}"),
+    }
+}
+
 /// Formats a compact human-readable badge summarizing attached strokes, pins, and media for the desk UI.
 #[must_use]
 pub fn format_attachment_badge(strokes: usize, pins: usize, media: usize) -> Str {
-    let mut parts = Vec::new();
-    if strokes == 1 {
-        parts.push(String::from("1 stroke"));
-    } else if strokes > 1 {
-        parts.push(format!("{strokes} strokes"));
-    }
-    if pins == 1 {
-        parts.push(String::from("1 ref"));
-    } else if pins > 1 {
-        parts.push(format!("{pins} refs"));
-    }
-    if media == 1 {
-        parts.push(String::from("1 image"));
-    } else if media > 1 {
-        parts.push(format!("{media} images"));
-    }
-
-    Str::from_owned(parts.join(" · "))
+    Str::join_non_empty(
+        [
+            count_badge_part(strokes, "1 stroke", "strokes"),
+            count_badge_part(pins, "1 ref", "refs"),
+            count_badge_part(media, "1 image", "images"),
+        ],
+        " · ",
+    )
 }
 
 /// Formats `requested` into the text prompt handed to the coding agent, appending a compact `[Viewport markup]`

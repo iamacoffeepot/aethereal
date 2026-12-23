@@ -590,11 +590,11 @@ fn locate(key: Segment, near: u32, count: u32, keyed: &impl Fn(u32) -> Segment) 
 fn into_view(rect: Rect2, view: Rect2, axis: Axis) -> f32 {
     let before = axis.along(rect.min) - axis.along(view.min);
     let past = axis.along(rect.max) - axis.along(view.max);
-    let early = before < 0.0;
-    let late = past > 0.0;
-    match (early, late) {
-        (true, _) => before,
-        (false, true) => past.min(before),
-        (false, false) => 0.0,
+    if before < 0.0 {
+        before
+    } else if past > 0.0 {
+        past.min(before)
+    } else {
+        0.0
     }
 }

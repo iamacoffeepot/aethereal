@@ -120,12 +120,12 @@ pub fn read(svg: &str, field_size: u32) -> Result<Document, MarkRefused> {
     let pixels_per_unit = f64::from(field_size) / view_box.width.max(view_box.height);
     let mut builder = Builder::new(TOLERANCE_TEXELS / pixels_per_unit);
     let filled = resolve(true, read.paint);
-    match (open, read.hidden) {
-        (true, false) => walk(&mut reader, &mut builder, flip, Frame { map: Affine2::IDENTITY, filled, shape: false })?,
-        (true, true) => {
+    if open {
+        if read.hidden {
             reader.read_to_end(root.name()).map_err(|why| malformed(&reader, why))?;
+        } else {
+            walk(&mut reader, &mut builder, flip, Frame { map: Affine2::IDENTITY, filled, shape: false })?;
         }
-        (false, _) => {}
     }
     after(&mut reader)?;
     let outline = builder.finish()?;

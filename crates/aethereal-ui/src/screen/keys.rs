@@ -232,11 +232,10 @@ pub(super) fn tabbed(flat: &[Flat<'_>], reaches: &[bool], focus: &Focus, back: b
         Focus::On(path) => focusable.iter().position(|focusable| *focusable == path),
         Focus::Nowhere => None,
     };
-    let next = match (at, back) {
-        (Some(at), false) => (at + 1) % count,
-        (Some(at), true) => (at + count - 1) % count,
-        (None, false) => 0,
-        (None, true) => count - 1,
+    let next = if back {
+        at.map_or(count - 1, |index| (index + count - 1) % count)
+    } else {
+        at.map_or(0, |index| (index + 1) % count)
     };
 
     Focus::On(focusable[next].clone())
