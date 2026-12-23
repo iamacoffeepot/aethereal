@@ -24,22 +24,43 @@ pub use root_list::{Drawn, RootList};
 pub use settings::{ENGINE, EngineSettings, RUNNING};
 
 use crate::{Engine, Setup};
-use aethereal_actor::{Cycle, Fits, Guests, JobList, Links, Ordered};
+use aethereal_actor::{Cycle, Fits, Guests, JobList, JobType, Links, Ordered};
 use aethereal_data::Budget;
 use aethereal_data::config::{Configuration, FlagTable, Flags, Overlay, Parts, RootSettings};
 use core::marker::PhantomData;
-use core::pin::Pin;
 use core::time::Duration;
 use std::sync::Arc;
 
 /// What decoding a program's layers may hold at once, in bytes (ADR-0028).
 const CONFIGURATION_BYTES: usize = 1 << 24;
 
-/// One of the engine's options, applied to its setup as it is made.
-type EngineOption = Box<dyn FnOnce(Setup<()>) -> Setup<()>>;
+/// One of the engine's options, applied to its setup as it is made without heap-allocating a closure.
+enum EngineOption {
+    Guests(Arc<dyn Guests>),
+    Links(Links),
+    GuestJobs(Vec<JobType>),
+    Cycle(fn(Setup<()>) -> Setup<()>),
+    DeltaLimit(Duration),
+}
 
-/// One root's section, with the program's defaults for it, added to the sections composed so far.
-type Section = Box<dyn Fn(Composing) -> Result<Composing, ProgramError>>;
+impl EngineOption {
+    fn apply(self, setup: Setup<()>) -> Setup<()> {
+        match self {
+            Self::Guests(guests) => setup.with_guests(guests),
+            Self::Links(links) => setup.with_links(links),
+            Self::GuestJobs(types) => setup.with_guest_jobs(types),
+            Self::Cycle(cycle) => cycle(setup),
+            Self::DeltaLimit(limit) => setup.with_delta_limit(limit),
+        }
+    }
+}
+
+/// One root's pre-encoded configuration section and its reader, stored directly without boxing a closure.
+struct RootSection {
+    name: &'static str,
+    reader: Reader,
+    parts: Parts,
+}
 
 /// One change the program makes to the flags its sections suggest (ADR-0028).
 type FlagChange = Box<dyn for<'parts> Fn(Flags<'parts>) -> Flags<'parts>>;
@@ -273,7 +294,7 @@ pub struct Program<H: Host, R, D = ()> {
     /// its own (ADR-0028).
     running: H::Running,
     /// Each root's section, with the program's defaults for it, in the order the roots were listed (ADR-0029).
-    sections: Vec<Section>,
+    sections: Vec<RootSection>,
     /// The layers of the configuration, the first winning, every one above the program's defaults (ADR-0028).
     layers: Vec<Overlay>,
     /// The program's changes to the flags its sections suggest, in the order it made them.
@@ -322,32 +343,30 @@ impl<H: Host> Program<H, ()> {
 
     /// The engine, running the guests' code `guests` holds (ADR-0015), as [`Setup::with_guests`] does.
     pub fn with_guests(self, guests: Arc<dyn Guests>) -> Self {
-        self.with(Box::new(move |setup| setup.with_guests(guests)))
+        self.with(EngineOption::Guests(guests))
     }
 
     /// The engine, keeping the native types `links` by name, for a guest to spawn, as [`Setup::with_links`] does.
     pub fn with_links(self, links: Links) -> Self {
-        self.with(Box::new(move |setup| setup.with_links(links)))
+        self.with(EngineOption::Links(links))
     }
 
     /// The engine, letting its guests run the jobs of the types `J` lists, `.with_guest_jobs::<(Fetch, Decode)>()`, as
     /// [`Setup::with_guest_jobs`] does: a native turn's job carries its own code, so a program lists only what its
     /// guests run (ADR-0015, ADR-0018).
     pub fn with_guest_jobs<J: JobList>(self) -> Self {
-        self.with(Box::new(|setup| setup.with_guest_jobs(J::types())))
+        self.with(EngineOption::GuestJobs(J::types()))
     }
 
     /// The engine, running the cycle `C` between `Start` and `Stop`, as [`Setup::with_cycle`] does: a cycle out of its
     /// order does not build ([`Cycle`]).
     pub fn with_cycle<C: Cycle>(self) -> Self {
-        let cycle: fn(Setup<()>) -> Setup<()> = Setup::with_cycle::<C>;
-
-        self.with(Box::new(cycle))
+        self.with(EngineOption::Cycle(Setup::with_cycle::<C>))
     }
 
     /// The engine, limiting each `Tick`'s delta to `limit`, as [`Setup::with_delta_limit`] does.
     pub fn with_delta_limit(self, limit: Duration) -> Self {
-        self.with(Box::new(move |setup| setup.with_delta_limit(limit)))
+        self.with(EngineOption::DeltaLimit(limit))
     }
 }
 
@@ -418,9 +437,15 @@ impl<H: Host, R, D> Program<H, R, D> {
     /// running it still sets any field (ADR-0028). It builds only when `H` bootstraps `A`.
     ///
     /// `.root_with::<Counter>(Counters { children, ..Default::default() })` gives the fields it has opinions on.
+    #[allow(clippy::needless_pass_by_value, reason = "builder takes owned settings for ergonomic literals")]
     pub fn root_with<A: Bootstrap<H>>(self, settings: A::Settings) -> Program<H, (A, R), D> {
         let Self { options, engine, running, mut sections, layers, flags, listed: _, drawn } = self;
-        sections.push(Box::new(move |composing| composing.add(A::SECTION, Reader::Root(A::NAME), &settings)));
+        if A::Settings::SECTIONED {
+            let Ok(parts) = A::Settings::compose(Parts::new(), A::SECTION, &settings) else {
+                unreachable!("an empty `Parts` never rejects the first section");
+            };
+            sections.push(RootSection { name: A::SECTION, reader: Reader::Root(A::NAME), parts });
+        }
 
         Program { options, engine, running, sections, layers, flags, listed: PhantomData, drawn }
     }
@@ -457,11 +482,13 @@ impl<H: Host, R, D> Program<H, R, D> {
     ///
     /// [`ProgramError::Repeated`] when two sections share a name, naming what reads each.
     pub fn parts(&self) -> Result<Parts, ProgramError> {
-        let host =
+        let mut composing =
             Composing::new().add(ENGINE, Reader::Host, &self.engine)?.add(RUNNING, Reader::Host, &self.running)?;
-        let composed = self.sections.iter().try_fold(host, |composing, section| section(composing))?;
+        for section in &self.sections {
+            composing = composing.merge(section.name, section.reader.clone(), &section.parts)?;
+        }
 
-        Ok(composed.into_parts())
+        Ok(composing.into_parts())
     }
 
     /// The program's flags: what its sections suggest, as it changed them, for a host to read its command line or
@@ -533,19 +560,11 @@ impl<H: Host, R, D> Program<H, R, D> {
         let engine = EngineSettings::take(&mut configuration, ENGINE)?;
         let running = H::Running::take(&mut configuration, RUNNING)?;
 
-        let roots = bootstrap_roots::<H, R, I>;
+        let mut steps = Vec::new();
+        R::collect_steps(&mut steps);
 
-        Ok(Settled { engine, running, options: self.options, configuration, roots, root_list: D::drawn() })
+        Ok(Settled { engine, running, options: self.options, configuration, steps, root_list: D::drawn() })
     }
-}
-
-/// Bootstrapping a program's roots on a stage: a future, awaited on a host whose setup awaits, and blocked on by one
-/// that does not.
-type Booting<'host, H> = Pin<Box<dyn Future<Output = Result<Stage<'host, H>, ProgramError>> + 'host>>;
-
-/// Bootstraps the roots `R` on `stage`, dropping what they provided.
-fn bootstrap_roots<H: Host, R: Bootstraps<H, I> + 'static, I: 'static>(stage: Stage<'_, H>) -> Booting<'_, H> {
-    Box::pin(async move { Ok(R::bootstrap(stage).await?.0) })
 }
 
 /// A program whose settings are read, its engine and roots not yet made: what a host bootstraps when it is ready to,
@@ -555,7 +574,7 @@ pub struct Settled<H: Host> {
     running: H::Running,
     options: Vec<EngineOption>,
     configuration: Configuration,
-    roots: for<'host> fn(Stage<'host, H>) -> Booting<'host, H>,
+    steps: Vec<BootstrapStep<H>>,
     /// The roots the renderer draws, in draw order (ADR-0055).
     root_list: Vec<Drawn>,
 }
@@ -585,11 +604,12 @@ impl<H: Host> Settled<H> {
     pub async fn bootstrap(self, hosting: H::Hosting<'_>) -> Result<(Engine, H::Hosting<'_>), ProgramError> {
         let mut setup = self.engine.setup();
         for option in self.options {
-            setup = option(setup);
+            setup = option.apply(setup);
         }
 
         let stage = Stage::new(setup.ready(), hosting, self.configuration, self.root_list);
+        let (stage, _) = listed::run_steps(self.steps, stage).await?;
 
-        Ok((self.roots)(stage).await?.into_made())
+        Ok(stage.into_made())
     }
 }

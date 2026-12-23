@@ -686,3 +686,31 @@ fn bootstrapping_many_roots_keeps_a_constant_sized_future_and_order() -> Outcome
     assert_eq!(bench.kept().began, expected);
     Ok(())
 }
+
+#[test]
+fn flat_provisions_bag_skips_unit_roots_and_preserves_shadowing_order() -> Outcome {
+    let mut hosted = Served::default();
+    let configuration = Bench::program().configuration()?;
+    let stage: Stage<'_, Bench> =
+        Stage::new(EngineSettings::default().setup().ready(), &mut hosted, configuration, Vec::new());
+    let mut steps = Vec::new();
+    SixteenStepRoots::collect_steps(&mut steps);
+    let (_, provisions) = pollster::block_on(listed::run_steps(steps, stage))?;
+    assert_eq!(
+        provisions.len(),
+        0,
+        "roots whose `Provides` is `()` must store zero entries in the runtime provisions bag"
+    );
+
+    let mut bag = provided::Provisions::default();
+    <(&str, u32) as Provision<()>>::store_into(("first", 1), &mut bag);
+    <(&str,) as Provision<(&str, (u32, ()))>>::store_into(("later",), &mut bag);
+    assert_eq!(bag.len(), 3);
+    assert_eq!((bag.get::<&str>(), bag.get::<u32>()), ("later", 1), "later roots shadow earlier ones of the same type");
+
+    let mut tuple_bag = provided::Provisions::default();
+    <(u32, u32) as Provision<()>>::store_into((10, 20), &mut tuple_bag);
+    assert_eq!(tuple_bag.get::<u32>(), 10, "leftmost element of a tuple shadows later elements of the same type");
+
+    Ok(())
+}

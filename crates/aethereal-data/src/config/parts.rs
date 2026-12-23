@@ -24,6 +24,7 @@ const COMPOSITE: &str = "configuration";
 type DecodeSection = fn(&mut Reader<'_, Bare>) -> Result<Box<dyn Any>, DecodeError>;
 
 /// One section of the composite, its type erased.
+#[derive(Clone)]
 struct Part {
     /// The section's name.
     name: &'static str,
@@ -65,6 +66,7 @@ struct Part {
 /// assert!(configuration.take::<Show>("show").is_err());
 /// # Ok::<(), Box<dyn core::error::Error>>(())
 /// ```
+#[derive(Clone)]
 pub struct Parts {
     sections: Vec<Part>,
 }
@@ -108,6 +110,21 @@ impl Parts {
             decode: decode_of::<S>,
         });
         Ok(self)
+    }
+
+    /// Appends every section of `other` after those already in this composite, refusing any duplicate section name.
+    ///
+    /// # Errors
+    ///
+    /// [`RepeatedSection`] when a section of `other` shares a name with one already in this composite.
+    pub fn extend_from(&mut self, other: &Self) -> Result<(), RepeatedSection> {
+        for part in &other.sections {
+            if let Some(first) = self.sections.iter().find(|existing| existing.name == part.name) {
+                return Err(RepeatedSection { name: part.name, first: first.kind.clone(), second: part.kind.clone() });
+            }
+            self.sections.push(part.clone());
+        }
+        Ok(())
     }
 
     /// The composite's schema: a struct with a field for each section, named for it, holding its kind's schema.
