@@ -4,19 +4,17 @@ use crate::engine::mixer_engine::{MixerConfig, MixerEngine};
 use crate::engine::reverb::ConvolverIr;
 use crate::engine::sfz::SampleBank;
 use crate::engine::smoother::{linear_to_decibels, millis_to_frames};
+use crate::engine::timeline::CompiledScore;
 use crate::ids::TrackId;
 use crate::mail::PedalKind;
 use crate::mixer::{MasterBus, TrackStrip};
-use crate::score::{Score, TempoPoint};
+use crate::score::Score;
 use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 
 /// Default offline render block size in stereo frames.
 const OFFLINE_BLOCK_FRAMES: usize = 256;
-
-/// Default tempo used when a [`Score`] carries an empty tempo map.
-const DEFAULT_BEATS_PER_MINUTE: f64 = 120.0;
 
 /// Result of a deterministic offline score render.
 #[derive(Debug, Clone)]
@@ -96,49 +94,12 @@ pub fn render_score_offline(
     engine.set_master_bus(master_bus);
     engine.set_reverb_ir(reverb_ir, &mut discard);
 
-    let start_seconds = beat_micros_to_seconds(&score.tempo_map, start_beat_micros);
-    let end_seconds = beat_micros_to_seconds(&score.tempo_map, end_beat_micros);
-    let span_seconds = (end_seconds - start_seconds).max(0.0);
-    let score_frames = (span_seconds * f64::from(sample_rate_hertz)).round() as u64;
+    let compiled = CompiledScore::from_score(score);
+    let score_frames =
+        compiled.frames_between_beats(start_beat_micros, end_beat_micros, sample_rate_hertz, 1.0).round() as u64;
     let tail_frames = u64::from(millis_to_frames(tail_millis as f32, sample_rate_hertz));
     let total_frames = score_frames.saturating_add(tail_frames) as usize;
-
-    let mut events = Vec::new();
-    for score_track in &score.tracks {
-        let track = score_track.track;
-        for pedal in &score_track.pedals {
-            if pedal.beat_micros < start_beat_micros || pedal.beat_micros > end_beat_micros {
-                continue;
-            }
-            let frame = relative_frame(&score.tempo_map, start_seconds, pedal.beat_micros, sample_rate_hertz);
-            events.push(OfflineEvent {
-                frame,
-                priority: 0,
-                kind: OfflineEventKind::Pedal { track, kind: pedal.kind, amount: pedal.amount },
-            });
-        }
-        for note in &score_track.notes {
-            if note.start_beat_micros < start_beat_micros || note.start_beat_micros >= end_beat_micros {
-                continue;
-            }
-            let on_frame = relative_frame(&score.tempo_map, start_seconds, note.start_beat_micros, sample_rate_hertz);
-            let note_end_beat = note.start_beat_micros.saturating_add(note.duration_beat_micros).min(end_beat_micros);
-            let off_frame = relative_frame(&score.tempo_map, start_seconds, note_end_beat, sample_rate_hertz)
-                .max(on_frame.saturating_add(1));
-
-            events.push(OfflineEvent {
-                frame: on_frame,
-                priority: 2,
-                kind: OfflineEventKind::NoteOn { track, pitch_midi: note.pitch_midi, velocity: note.velocity },
-            });
-            events.push(OfflineEvent {
-                frame: off_frame,
-                priority: 1,
-                kind: OfflineEventKind::NoteOff { track, pitch_midi: note.pitch_midi },
-            });
-        }
-    }
-    events.sort_by_key(|event| (event.frame, event.priority));
+    let events = collect_offline_events(score, &compiled, start_beat_micros, end_beat_micros, sample_rate_hertz);
 
     let mut pcm_interleaved = vec![0.0_f32; total_frames * 2];
     let mut event_index = 0_usize;
@@ -185,6 +146,60 @@ pub fn render_score_offline(
         peak_decibels: linear_to_decibels(peak_linear),
         duration_millis,
     }
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn collect_offline_events(
+    score: &Score,
+    compiled: &CompiledScore,
+    start_beat_micros: u64,
+    end_beat_micros: u64,
+    sample_rate_hertz: u32,
+) -> Vec<OfflineEvent> {
+    let mut events = Vec::new();
+    for score_track in &score.tracks {
+        let track = score_track.track;
+        for pedal in &score_track.pedals {
+            if pedal.beat_micros < start_beat_micros || pedal.beat_micros > end_beat_micros {
+                continue;
+            }
+            let frame = compiled
+                .frames_between_beats(start_beat_micros, pedal.beat_micros, sample_rate_hertz, 1.0)
+                .round() as u64;
+            events.push(OfflineEvent {
+                frame,
+                priority: 0,
+                kind: OfflineEventKind::Pedal { track, kind: pedal.kind, amount: pedal.amount },
+            });
+        }
+        for note in &score_track.notes {
+            if note.start_beat_micros < start_beat_micros || note.start_beat_micros >= end_beat_micros {
+                continue;
+            }
+            let on_frame = compiled
+                .frames_between_beats(start_beat_micros, note.start_beat_micros, sample_rate_hertz, 1.0)
+                .round() as u64;
+            let note_end_beat = note.start_beat_micros.saturating_add(note.duration_beat_micros).min(end_beat_micros);
+            let off_frame = (compiled
+                .frames_between_beats(start_beat_micros, note_end_beat, sample_rate_hertz, 1.0)
+                .round() as u64)
+                .max(on_frame.saturating_add(1));
+
+            events.push(OfflineEvent {
+                frame: on_frame,
+                priority: 2,
+                kind: OfflineEventKind::NoteOn { track, pitch_midi: note.pitch_midi, velocity: note.velocity },
+            });
+            events.push(OfflineEvent {
+                frame: off_frame,
+                priority: 1,
+                kind: OfflineEventKind::NoteOff { track, pitch_midi: note.pitch_midi },
+            });
+        }
+    }
+    events.sort_by_key(|event| (event.frame, event.priority));
+
+    events
 }
 
 /// Encodes stereo interleaved `f32` samples (`[-1.0, 1.0]`) into a standard 16-bit PCM RIFF/WAVE file.
@@ -267,43 +282,4 @@ pub fn encode_wav_f32(interleaved_stereo: &[f32], sample_rate_hertz: u32) -> Vec
     }
 
     out
-}
-
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn relative_frame(tempo_map: &[TempoPoint], start_seconds: f64, beat_micros: u64, sample_rate_hertz: u32) -> u64 {
-    let seconds = (beat_micros_to_seconds(tempo_map, beat_micros) - start_seconds).max(0.0);
-
-    (seconds * f64::from(sample_rate_hertz)).round() as u64
-}
-
-#[allow(clippy::cast_precision_loss)]
-fn beat_micros_to_seconds(tempo_map: &[TempoPoint], target_beat_micros: u64) -> f64 {
-    if tempo_map.is_empty() {
-        return (target_beat_micros as f64 / 1_000_000.0) * (60.0 / DEFAULT_BEATS_PER_MINUTE);
-    }
-
-    let mut seconds = 0.0_f64;
-    let mut cursor_beat = 0_u64;
-    let mut current_bpm = DEFAULT_BEATS_PER_MINUTE;
-
-    for point in tempo_map {
-        if point.beat_micros >= target_beat_micros {
-            break;
-        }
-        if point.beat_micros > cursor_beat {
-            let delta_beats = (point.beat_micros - cursor_beat) as f64 / 1_000_000.0;
-            seconds += delta_beats * (60.0 / current_bpm);
-            cursor_beat = point.beat_micros;
-        }
-        if point.beats_per_minute.is_finite() && point.beats_per_minute > 1.0 {
-            current_bpm = f64::from(point.beats_per_minute);
-        }
-    }
-
-    if target_beat_micros > cursor_beat {
-        let delta_beats = (target_beat_micros - cursor_beat) as f64 / 1_000_000.0;
-        seconds += delta_beats * (60.0 / current_bpm);
-    }
-
-    seconds
 }

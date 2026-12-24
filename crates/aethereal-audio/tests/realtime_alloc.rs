@@ -1,63 +1,68 @@
 //! Real-time zero-allocation proof for [`AudioSink::process_block`] via a counting global allocator (ADR-0073 §2).
 
 use aethereal_audio::{
-    AudioBridge, AudioCommand, BusCompressor, ConvolverIr, EqBand, MasterBus, MixerConfig, PedalKind, SampleBank,
-    SampleLoadError, ThreeBandEq, TrackId, TrackStrip, TransportCommand, encode_wav_pcm16,
+    AudioBridge, AudioCommand, BusCompressor, CompiledScore, ConvolverIr, EqBand, MasterBus, MixerConfig, PedalKind,
+    SampleBank, SampleLoadError, Score, ScoreNote, ScorePedal, ScoreTrack, TempoPoint, ThreeBandEq, TrackId,
+    TrackStrip, TransportCommand, encode_wav_pcm16,
 };
 use aethereal_data::{Str, text};
 use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
 use std::f32::consts::TAU;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-/// Serializes integration tests in this binary so process-wide `CountingAllocator` counters do not race under
-/// multi-threaded `libtest` execution outside actor mail serialization.
-static ALLOC_TEST_LOCK: Mutex<()> = Mutex::new(());
+thread_local! {
+    static ARMED: Cell<bool> = const { Cell::new(false) };
+    static ALLOC_COUNT: Cell<u64> = const { Cell::new(0) };
+    static DEALLOC_COUNT: Cell<u64> = const { Cell::new(0) };
+}
 
-/// Arms heap counting strictly around `AudioSink::process_block`. Atomics are required because the process-wide
-/// `#[global_allocator]` sits outside actor mail serialization.
-static ARMED: AtomicBool = AtomicBool::new(false);
+fn is_armed() -> bool {
+    ARMED.try_with(Cell::get).unwrap_or(false)
+}
 
-/// Heap allocations observed while [`ARMED`] is true.
-static ALLOC_COUNT: AtomicU64 = AtomicU64::new(0);
+fn record_alloc() {
+    let _ = ALLOC_COUNT.try_with(|count| count.set(count.get().saturating_add(1)));
+}
 
-/// Heap deallocations observed while [`ARMED`] is true.
-static DEALLOC_COUNT: AtomicU64 = AtomicU64::new(0);
+fn record_dealloc() {
+    let _ = DEALLOC_COUNT.try_with(|count| count.set(count.get().saturating_add(1)));
+}
 
-/// Process allocator delegating to [`System`] while counting allocations and deallocations when armed.
+/// Process allocator delegating to [`System`] while counting per-thread allocations and deallocations when armed.
 struct CountingAllocator;
 
-// SAFETY: Every allocation call delegates unchanged to `std::alloc::System`; atomic counter increments perform no heap
-// allocation and preserve the layout/pointer invariants required by `GlobalAlloc`.
+// SAFETY: Every allocation call delegates unchanged to `std::alloc::System`; `const` thread-local `Cell` counters
+// perform zero heap allocation, tolerate thread teardown via `try_with`, and preserve all `GlobalAlloc` invariants.
 unsafe impl GlobalAlloc for CountingAllocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        if ARMED.load(Ordering::Relaxed) {
-            ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
+        if is_armed() {
+            record_alloc();
         }
         // SAFETY: Caller upholds the `GlobalAlloc::alloc` contract; forwarded directly to `System`.
         unsafe { System.alloc(layout) }
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        if ARMED.load(Ordering::Relaxed) {
-            ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
+        if is_armed() {
+            record_alloc();
         }
         // SAFETY: Caller upholds the `GlobalAlloc::alloc_zeroed` contract; forwarded directly to `System`.
         unsafe { System.alloc_zeroed(layout) }
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        if ARMED.load(Ordering::Relaxed) {
-            DEALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
+        if is_armed() {
+            record_dealloc();
         }
         // SAFETY: Caller upholds the `GlobalAlloc::dealloc` contract; forwarded directly to `System`.
         unsafe { System.dealloc(ptr, layout) }
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        if ARMED.load(Ordering::Relaxed) {
-            ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
-            DEALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
+        if is_armed() {
+            record_alloc();
+            record_dealloc();
         }
         // SAFETY: Caller upholds the `GlobalAlloc::realloc` contract; forwarded directly to `System`.
         unsafe { System.realloc(ptr, layout, new_size) }
@@ -66,6 +71,32 @@ unsafe impl GlobalAlloc for CountingAllocator {
 
 #[global_allocator]
 static ALLOCATOR: CountingAllocator = CountingAllocator;
+
+/// Panic-safe RAII guard that always disarms thread-local allocation counting on scope exit.
+struct ArmGuard;
+
+impl Drop for ArmGuard {
+    fn drop(&mut self) {
+        let _ = ARMED.try_with(|armed| armed.set(false));
+    }
+}
+
+fn assert_zero_alloc<R>(context: &str, block_index: u32, f: impl FnOnce() -> R) -> R {
+    ALLOC_COUNT.with(|count| count.set(0));
+    DEALLOC_COUNT.with(|count| count.set(0));
+    ARMED.with(|armed| armed.set(true));
+    let guard = ArmGuard;
+
+    let result = f();
+
+    drop(guard);
+    let allocs = ALLOC_COUNT.with(Cell::get);
+    let deallocs = DEALLOC_COUNT.with(Cell::get);
+    assert_eq!(allocs, 0, "{context} performed {allocs} heap allocations on block {block_index}");
+    assert_eq!(deallocs, 0, "{context} performed {deallocs} heap deallocations on block {block_index}");
+
+    result
+}
 
 #[allow(clippy::cast_precision_loss)]
 fn synthetic_ir(frames: usize, decay: f32) -> Arc<ConvolverIr> {
@@ -232,7 +263,6 @@ fn enqueue_block_activity(
 
 #[test]
 fn process_block_performs_zero_heap_allocations_or_deallocations() {
-    let _guard = ALLOC_TEST_LOCK.lock().expect("allocator test lock not poisoned");
     // Catches any accidental `Vec` growth, `Arc` drop, or temporary heap allocation inside `AudioSink::process_block`
     // under polyphonic voice stealing, pedal transitions, track strip updates, master dynamics, partitioned FFT
     // convolution reverb, and live asset replacement.
@@ -258,22 +288,7 @@ fn process_block_performs_zero_heap_allocations_or_deallocations() {
     for block_index in 0..32_u32 {
         enqueue_block_activity(&bridge, block_index, track_a, track_b, &mut swapped_ir, &mut swapped_bank);
 
-        // Arm the global allocator strictly around the real-time audio callback.
-        ALLOC_COUNT.store(0, Ordering::SeqCst);
-        DEALLOC_COUNT.store(0, Ordering::SeqCst);
-        ARMED.store(true, Ordering::SeqCst);
-
-        sink.process_block(&mut buffer);
-
-        ARMED.store(false, Ordering::SeqCst);
-        let allocs = ALLOC_COUNT.load(Ordering::SeqCst);
-        let deallocs = DEALLOC_COUNT.load(Ordering::SeqCst);
-
-        assert_eq!(allocs, 0, "AudioSink::process_block performed {allocs} heap allocations on block {block_index}");
-        assert_eq!(
-            deallocs, 0,
-            "AudioSink::process_block performed {deallocs} heap deallocations on block {block_index}"
-        );
+        assert_zero_alloc("AudioSink::process_block", block_index, || sink.process_block(&mut buffer));
 
         for &sample in &buffer {
             assert!(sample.is_finite(), "non-finite sample on block {block_index}: {sample}");
@@ -316,7 +331,6 @@ fn synthetic_sfz_bank(name: Str, attack_hertz: f32, release_hertz: f32) -> Arc<S
 
 #[test]
 fn process_block_sfz_multisample_zero_alloc_and_off_thread_retirement() {
-    let _guard = ALLOC_TEST_LOCK.lock().expect("allocator test lock not poisoned");
     // Catches audio-thread heap allocation or `Arc<SampleBank>` drops during multi-sample voice playback, voice
     // stealing past `max_voices`, `trigger=release` spawning, and live mid-note `SetTrackSampleBank` replacement.
     let config = MixerConfig { max_voices: 16, ..MixerConfig::default() };
@@ -389,18 +403,7 @@ fn process_block_sfz_multisample_zero_alloc_and_off_thread_retirement() {
             _ => {}
         }
 
-        ALLOC_COUNT.store(0, Ordering::SeqCst);
-        DEALLOC_COUNT.store(0, Ordering::SeqCst);
-        ARMED.store(true, Ordering::SeqCst);
-
-        sink.process_block(&mut buffer);
-
-        ARMED.store(false, Ordering::SeqCst);
-        let allocs = ALLOC_COUNT.load(Ordering::SeqCst);
-        let deallocs = DEALLOC_COUNT.load(Ordering::SeqCst);
-
-        assert_eq!(allocs, 0, "SFZ process_block performed {allocs} heap allocations on block {block_index}");
-        assert_eq!(deallocs, 0, "SFZ process_block performed {deallocs} heap deallocations on block {block_index}");
+        assert_zero_alloc("SFZ process_block", block_index, || sink.process_block(&mut buffer));
 
         for &sample in &buffer {
             assert!(sample.is_finite(), "non-finite SFZ sample on block {block_index}: {sample}");
@@ -418,4 +421,91 @@ fn process_block_sfz_multisample_zero_alloc_and_off_thread_retirement() {
     let retired = bridge.drain_retired();
     assert!(retired > 1, "track bank and finished/stolen voice references must retire off-thread (got {retired})");
     assert_eq!(weak_one.strong_count(), 0, "off-thread drain_retired must drop the displaced Arc<SampleBank>");
+}
+
+#[test]
+fn process_block_live_compiled_score_loop_and_swap_zero_alloc() {
+    // Catches audio-thread heap allocations or `CompiledScore` deallocations during live score playback, loop wraps,
+    // SeekBeat, and live mid-playback `SetScore` replacement.
+    let (bridge, mut sink) = AudioBridge::pair(MixerConfig::default());
+    let track = TrackId::new(1);
+
+    let score_one = CompiledScore::from_score(&Score {
+        tempo_map: vec![
+            TempoPoint { beat_micros: 0, beats_per_minute: 120.0 },
+            TempoPoint { beat_micros: 25_000, beats_per_minute: 180.0 },
+        ],
+        tracks: vec![ScoreTrack {
+            track,
+            notes: vec![
+                ScoreNote { start_beat_micros: 0, duration_beat_micros: 20_000, pitch_midi: 60, velocity: 0.9 },
+                ScoreNote { start_beat_micros: 25_000, duration_beat_micros: 30_000, pitch_midi: 64, velocity: 0.85 },
+            ],
+            pedals: vec![
+                ScorePedal { beat_micros: 0, kind: PedalKind::Sustain, amount: 1.0 },
+                ScorePedal { beat_micros: 40_000, kind: PedalKind::Sustain, amount: 0.0 },
+            ],
+        }],
+    });
+    let score_two = CompiledScore::from_score(&Score {
+        tempo_map: vec![TempoPoint { beat_micros: 0, beats_per_minute: 150.0 }],
+        tracks: vec![ScoreTrack {
+            track,
+            notes: vec![ScoreNote {
+                start_beat_micros: 0,
+                duration_beat_micros: 40_000,
+                pitch_midi: 67,
+                velocity: 0.85,
+            }],
+            pedals: Vec::new(),
+        }],
+    });
+
+    assert!(bridge.send(AudioCommand::CreateTrack { track, instrument: None }).is_ok());
+    assert!(bridge.send(AudioCommand::SetScore { score: score_one }).is_ok());
+    assert!(
+        bridge
+            .send(AudioCommand::SetTransport {
+                command: TransportCommand::SetLoop { start_beat_micros: 0, end_beat_micros: 50_000, enabled: true },
+            })
+            .is_ok()
+    );
+    assert!(bridge.send(AudioCommand::SetTransport { command: TransportCommand::Play }).is_ok());
+
+    let mut swapped_score = Some(score_two);
+    let mut buffer = vec![0.0_f32; 256 * 2];
+    let mut peak = 0.0_f32;
+
+    for block_index in 0..24_u32 {
+        match block_index {
+            8 => {
+                // Swap CompiledScore mid-playback while looping so score_one must retire off-thread.
+                let next = swapped_score.take().expect("replacement score available on block 8");
+                assert!(bridge.send(AudioCommand::SetScore { score: next }).is_ok());
+            }
+            14 => {
+                assert!(
+                    bridge
+                        .send(AudioCommand::SetTransport { command: TransportCommand::SeekBeat { beat_micros: 0 } })
+                        .is_ok()
+                );
+            }
+            20 => {
+                assert!(bridge.send(AudioCommand::SetTransport { command: TransportCommand::Pause }).is_ok());
+            }
+            _ => {}
+        }
+
+        assert_zero_alloc("live timeline process_block", block_index, || sink.process_block(&mut buffer));
+
+        for &sample in &buffer {
+            assert!(sample.is_finite(), "non-finite live timeline sample on block {block_index}: {sample}");
+            peak = peak.max(sample.abs());
+        }
+    }
+
+    assert!(peak > 0.05, "live CompiledScore playback must render audible signal (peak={peak})");
+    assert_eq!(bridge.pending_retired_count(), 1, "displaced CompiledScore must await off-thread drain");
+    assert_eq!(bridge.drain_retired(), 1, "displaced CompiledScore must retire off-thread");
+    assert_eq!(bridge.pending_retired_count(), 0);
 }

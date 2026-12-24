@@ -17,6 +17,7 @@ mod smoother;
 mod synth;
 #[cfg(test)]
 mod tests;
+mod timeline;
 mod wav;
 
 pub use actor::{AudioState, LoadedInstrument, LoadedReverb};
@@ -35,4 +36,5 @@ pub use sfz::{
     SampleBank, SampleBuffer, SampleLoadError, SampleRegion, SampleTrigger, SfzDocument, SfzParseError, SfzRegionSpec,
     parse_sfz, resolve_sample_path,
 };
+pub use timeline::{CompiledScore, TimelineEvent, TimelineEventKind};
 pub use wav::{DecodedAudio, MAX_WAV_SAMPLE_RATE_HERTZ, WavDecodeError, decode_wav, resample_stereo};

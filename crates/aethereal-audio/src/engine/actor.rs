@@ -6,6 +6,7 @@ use crate::engine::mixer_engine::MixerConfig;
 use crate::engine::offline::{encode_wav_pcm16, render_score_offline};
 use crate::engine::reverb::{ConvolverIr, DEFAULT_MAX_REVERB_PARTITIONS, DEFAULT_REVERB_PARTITION_FRAMES};
 use crate::engine::sfz::{SampleBank, SampleLoadError, parse_sfz, resolve_sample_path};
+use crate::engine::timeline::CompiledScore;
 use crate::ids::{AssetKey, InstrumentId, ReverbId, TrackId};
 use crate::mail::{
     AllNotesOff, AudioRefused, AudioTelemetry, BounceWav, BounceWavOutcome, BouncedWav, CreateTrack, InstrumentLoaded,
@@ -600,16 +601,28 @@ impl Audio {
         Ok(())
     }
 
-    /// Decodes a [`Score`] blob and installs it for scrubbing and offline WAV bounce.
+    /// Decodes a [`Score`] blob, compiles a [`CompiledScore`] off the audio thread, and moves it by value over
+    /// [`AudioBridge`](crate::AudioBridge) for live transport playback, scrubbing, and offline WAV bounce.
     pub fn handle_load_score(&mut self, mail: &LoadScore, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let raw = turn.read(&mail.score);
         let decoded = from_bytes::<Score>(raw, &mut Budget::new(MAX_SCORE_BYTES));
         match decoded {
             Ok(score) => {
-                let state = turn.open(&mut self.state)?;
-                state.score = score;
-                state.last_scrub_beat_micros = None;
-                state.active_scrub_notes.clear();
+                let compiled = CompiledScore::from_score(&score);
+                {
+                    let state = turn.open(&mut self.state)?;
+                    state.score = score;
+                    state.last_scrub_beat_micros = None;
+                    state.active_scrub_notes.clear();
+                }
+
+                let ring_full = {
+                    let bridge = turn.open(&mut self.bridge)?;
+                    bridge.send(AudioCommand::SetScore { score: compiled }).is_err()
+                };
+                if ring_full {
+                    turn.log(Level::Warn, "audio command ring full on LoadScore");
+                }
             }
             Err(_) => {
                 turn.log(Level::Warn, "failed to decode LoadScore payload");

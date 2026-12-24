@@ -38,13 +38,13 @@ mod score;
 pub use engine::FsAudioAssetStore;
 #[cfg(feature = "engine")]
 pub use engine::{
-    AssetStoreError, AudioAssetStore, AudioBridge, AudioCommand, AudioSettings, AudioSink, ConvolverIr,
+    AssetStoreError, AudioAssetStore, AudioBridge, AudioCommand, AudioSettings, AudioSink, CompiledScore, ConvolverIr,
     DEFAULT_MAX_BLOCK_FRAMES, DEFAULT_MAX_REVERB_PARTITIONS, DEFAULT_MAX_TRACKS, DEFAULT_MAX_VOICES,
     DEFAULT_REVERB_PARTITION_FRAMES, DEFAULT_SAMPLE_RATE_HERTZ, DecodedAudio, MAX_WAV_SAMPLE_RATE_HERTZ,
     MemoryAudioAssetStore, MixerConfig, MixerEngine, OfflineRender, RetiredAsset, SampleBank, SampleBuffer,
-    SampleLoadError, SampleRegion, SampleTrigger, SfzDocument, SfzParseError, SfzRegionSpec, WavDecodeError,
-    decode_wav, encode_wav_f32, encode_wav_pcm16, parse_sfz, render_offline, render_score_offline, resample_stereo,
-    resolve_sample_path,
+    SampleLoadError, SampleRegion, SampleTrigger, SfzDocument, SfzParseError, SfzRegionSpec, TimelineEvent,
+    TimelineEventKind, WavDecodeError, decode_wav, encode_wav_f32, encode_wav_pcm16, parse_sfz, render_offline,
+    render_score_offline, resample_stereo, resolve_sample_path,
 };
 pub use ids::{AssetKey, InstrumentId, ReverbId, ScoreId, TrackId};
 pub use mail::{

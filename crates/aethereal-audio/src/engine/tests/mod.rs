@@ -7,3 +7,4 @@ mod dsp;
 mod offline;
 mod sfz;
 mod sfz_playback;
+mod timeline;
