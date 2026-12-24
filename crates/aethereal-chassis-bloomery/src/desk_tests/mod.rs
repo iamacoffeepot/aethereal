@@ -1075,7 +1075,7 @@ fn stage_deck_stepping_prefs_popover_themed_void_and_edge_handle() -> Result<(),
 fn sample_review_snapshot(
     base: &aethereal_bloomery_stage::StageHubSnapshot,
 ) -> aethereal_bloomery_stage::StageHubSnapshot {
-    use aethereal_bloomery_stage::{MergeStatus, QueuedPatch, WorkerJob, WorkerPhase};
+    use aethereal_bloomery_stage::{MergeStatus, PatchDiffStats, QueuedPatch, WorkerJob, WorkerPhase};
     let mut snapshot = base.clone();
     snapshot.workers = vec![WorkerJob {
         id: 1,
@@ -1097,6 +1097,7 @@ fn sample_review_snapshot(
         merge_status: MergeStatus::Clean,
         merge_error: Str::empty(),
         previewing: false,
+        diff_stats: PatchDiffStats::default(),
         diff_lines: vec![
             Str::from_static("--- a/paddle.rs"),
             Str::from_static("+++ b/paddle.rs"),
@@ -2247,7 +2248,7 @@ fn scratchpad_lens_tab_and_prompt_context_isolate_edits_to_scratchpad_crate() ->
 fn sample_sabi_review_patch() -> aethereal_bloomery_stage::QueuedPatch {
     use aethereal_bloomery_stage::{
         AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict, CostEntrySummary,
-        CostProofTier, CostSummary, MergeStatus, QueuedPatch, SteeringCadence, TrajectoryPhase,
+        CostProofTier, CostSummary, MergeStatus, PatchDiffStats, QueuedPatch, SteeringCadence, TrajectoryPhase,
     };
 
     QueuedPatch {
@@ -2260,6 +2261,7 @@ fn sample_sabi_review_patch() -> aethereal_bloomery_stage::QueuedPatch {
         merge_status: MergeStatus::Clean,
         merge_error: Str::empty(),
         previewing: false,
+        diff_stats: PatchDiffStats::default(),
         diff_lines: vec![
             Str::from_static("--- a/trail.rs"),
             Str::from_static("+++ b/trail.rs"),
@@ -2864,5 +2866,47 @@ fn stage_runtime_fault_surfaces_notice_and_unwedges_waiting_desk() -> Result<(),
             && msg.text.source().chunks().collect::<String>().contains("tool_call_settled")
     });
     assert!(has_fault_notice, "runtime fault detail must appear visibly in chat");
+    Ok(())
+}
+
+#[test]
+fn blank_stage_prompt_pins_on_board_and_stage_rect_insets_from_all_open_desk_chrome() -> Result<(), Unheard> {
+    // Catches blank-stage agent prompts asking for `layer: "Back"` (which bypassed `CorkBoard`'s `SetBoardViewport`
+    // framing) and `LensStrip` staying visible over the top of a stage app when collapsing into full-bleed Play Mode.
+    use crate::tests::program_with_guests;
+    use aethereal_bloomery_stage::{StageBus, StageBusCommand, StageRect};
+
+    let mut harness = program_with_guests()?;
+    let desk = desk_of(&mut harness)?;
+    let bus = harness.root::<StageBus>();
+    run(&mut harness, 2);
+
+    harness.tell(bus, &StageBusCommand::CreateBlankStage { title: Str::from_static("Piano") })?;
+    run(&mut harness, 3);
+
+    let outbound = harness.state(desk)?.outbound_request_text(&Str::from_static("Build piano"));
+    assert!(outbound.as_str().contains("layer: \"Board\""), "blank stage must instruct Board layer: {outbound}");
+    assert!(!outbound.as_str().contains("layer: \"Back\""), "blank stage must never instruct Back layer: {outbound}");
+
+    // Open Projects sidebar alongside Right Panel: stage rect is inset below titlebar + lens strip and between panels.
+    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn).path())?;
+    run(&mut harness, 2);
+    let both_open = harness.state(desk)?;
+    assert!(both_open.show_stage_lens_strip());
+    let both_rect = both_open.computed_stage_rect().expect("stage rect with both panels open");
+    assert_eq!(both_rect.x, both_open.projects_sidebar_width_pixels());
+    assert_eq!(both_rect.y, 68.0);
+    assert_eq!(both_rect.width, 1280.0 - both_open.projects_sidebar_width_pixels() - both_open.sidebar_width_pixels());
+    assert_eq!(both_rect.height, 720.0 - 68.0);
+
+    // Close Projects sidebar, then close Right Panel (Play Mode): LensStrip hides and stage expands cleanly below 36px titlebar.
+    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn).path())?;
+    run(&mut harness, 2);
+    click(&mut harness, &DeskNode::Titlebar(TitlebarNode::RightPanelBtn).path())?;
+    run(&mut harness, 2);
+    let play_mode = harness.state(desk)?;
+    assert!(!play_mode.show_stage_lens_strip(), "LensStrip must hide in full-bleed Play Mode");
+    assert_eq!(play_mode.computed_stage_rect(), Some(StageRect { x: 0.0, y: 36.0, width: 1280.0, height: 684.0 }));
+
     Ok(())
 }

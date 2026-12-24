@@ -1279,3 +1279,76 @@ fn bloomery_headless_audio_root_handles_track_note_transport_telemetry_and_rende
 
     Ok(())
 }
+
+#[test]
+fn resolve_agent_program_falls_back_to_user_local_and_cargo_bin_and_preserves_explicit_paths() {
+    // Catches systemd/hub launches lacking `~/.local/bin` or `~/.cargo/bin` in `PATH` failing with `NotFound` for
+    // bare-name ACP binaries (`agy`, `claude`, `codex`), while ensuring `PATH` precedence and explicit paths win.
+    use super::resolve_agent_program;
+    use std::ffi::OsString;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let scratch = env::temp_dir().join(format!("bloomery-resolve-agent-{}", process::id()));
+    let _ = fs::remove_dir_all(&scratch);
+    let local_bin = scratch.join(".local").join("bin");
+    let cargo_bin = scratch.join(".cargo").join("bin");
+    let path_bin = scratch.join("sys-bin");
+    fs::create_dir_all(&local_bin).expect("create .local/bin");
+    fs::create_dir_all(&cargo_bin).expect("create .cargo/bin");
+    fs::create_dir_all(&path_bin).expect("create sys-bin");
+
+    let make_exec = |file: &Path| {
+        fs::write(file, b"#!/bin/sh\nexit 0\n").expect("write stub bin");
+        #[cfg(unix)]
+        fs::set_permissions(file, fs::Permissions::from_mode(0o755)).expect("chmod +x");
+    };
+
+    let local_agy = local_bin.join("agy");
+    make_exec(&local_agy);
+
+    let cargo_codex = cargo_bin.join("codex");
+    make_exec(&cargo_codex);
+
+    // Non-executable file in .local/bin must be skipped in favor of executable in .cargo/bin.
+    let non_exec_codex = local_bin.join("codex");
+    fs::write(&non_exec_codex, b"not executable").expect("write non-exec file");
+    #[cfg(unix)]
+    fs::set_permissions(&non_exec_codex, fs::Permissions::from_mode(0o644)).expect("chmod -x");
+
+    let path_claude = path_bin.join("claude");
+    make_exec(&path_claude);
+    let local_claude = local_bin.join("claude");
+    make_exec(&local_claude);
+
+    let empty_path = OsString::new();
+    let sys_path = OsString::from(path_bin.as_os_str());
+
+    assert_eq!(
+        resolve_agent_program("agy", Some(&empty_path), Some(&scratch)).as_str(),
+        local_agy.to_str().expect("utf8 path"),
+        "absent from PATH resolves to $HOME/.local/bin/<cmd>"
+    );
+    assert_eq!(
+        resolve_agent_program("codex", Some(&empty_path), Some(&scratch)).as_str(),
+        cargo_codex.to_str().expect("utf8 path"),
+        "falls back to $HOME/.cargo/bin/<cmd> and skips non-executable entries"
+    );
+    assert_eq!(
+        resolve_agent_program("claude", Some(&sys_path), Some(&scratch)).as_str(),
+        "claude",
+        "command already executable on PATH stays untouched"
+    );
+    assert_eq!(
+        resolve_agent_program("/opt/custom/agy", Some(&empty_path), Some(&scratch)).as_str(),
+        "/opt/custom/agy",
+        "explicit absolute paths are never rewritten"
+    );
+    assert_eq!(
+        resolve_agent_program("./bin/agy", Some(&empty_path), Some(&scratch)).as_str(),
+        "./bin/agy",
+        "explicit relative paths are never rewritten"
+    );
+
+    let _ = fs::remove_dir_all(&scratch);
+}

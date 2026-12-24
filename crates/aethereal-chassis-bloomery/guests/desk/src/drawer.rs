@@ -9,7 +9,7 @@ use crate::items::{
 use crate::sabi_view::{build_attention_rows, override_count_label, queue_patch_sabi_meta};
 use crate::{DeskNode, FilesPaneNode};
 use aethereal_bloomery_desk_ui::marks;
-use aethereal_bloomery_desk_ui::review::{self, DiffLineKind, classify_diff_line};
+use aethereal_bloomery_desk_ui::review;
 use aethereal_bloomery_desk_ui::styles;
 use aethereal_bloomery_desk_ui::syntax;
 use aethereal_bloomery_stage::{MergeStatus, QueuedPatch, WorkerJob, WorkerPhase};
@@ -647,14 +647,7 @@ impl Desk {
             .map(|patch: &QueuedPatch| {
                 let clean = patch.merge_status == MergeStatus::Clean && patch.merge_error.is_empty();
                 let reviewing = self.open_review.is_patch(patch.id);
-                let (mut added, mut removed) = (0_u32, 0_u32);
-                for line in &patch.diff_lines {
-                    match classify_diff_line(line.as_str()) {
-                        DiffLineKind::Added => added = added.saturating_add(1),
-                        DiffLineKind::Removed => removed = removed.saturating_add(1),
-                        DiffLineKind::Context | DiffLineKind::Hunk => {}
-                    }
-                }
+                let (_, added, removed) = review::patch_diff_totals(patch);
                 let has_override_alert = patch.attention.has_overrides();
                 let override_label = if has_override_alert {
                     override_count_label(patch.attention.discharged_count)

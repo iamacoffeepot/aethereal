@@ -1328,3 +1328,59 @@ fn corkboard_inspect_and_drive_refuse_unknown_non_screen_and_missing_targets() -
 
     Ok(())
 }
+
+#[test]
+fn board_layer_pins_receive_inset_viewport_and_expand_when_chrome_collapses() -> Result<(), Unheard> {
+    // Catches `PinLayer::Board` stage screens rendering full-window under top/side chrome instead of receiving the
+    // inset rect from `SetBoardViewport` and expanding cleanly when panels close.
+    let mut harness = board_harness()?;
+    let board = harness.root::<CorkBoard>();
+
+    harness.tell(board, &Event::Resized(Surface { width: 1440, height: 900, scale: 1.0 }))?;
+    harness.settle();
+
+    let inset = Rect2 { min: Vec2::new(220.0, 68.0), max: Vec2::new(1072.0, 900.0) };
+    harness.tell(board, &SetBoardViewport { rect: Some(inset) })?;
+    harness.settle();
+
+    let _: PinnedScreen = call_tool(
+        &mut harness,
+        "pin_screen",
+        &PinScreen { name: PinName::new("void"), kind: StubScreen::NAME, layer: Some(PinLayer::Back), at: None },
+    )?
+    .expect("pins back layer");
+    let _: PinnedScreen = call_tool(
+        &mut harness,
+        "pin_screen",
+        &PinScreen { name: PinName::new("stage-1"), kind: StubScreen::NAME, layer: Some(PinLayer::Board), at: None },
+    )?
+    .expect("pins board stage");
+
+    let stage_actor = harness
+        .state(board)?
+        .pins
+        .iter()
+        .find(|pin| pin.name == PinName::new("stage-1"))
+        .map(|pin| ActorRef::<StubScreen>::found(pin.actor.seated()))
+        .expect("stage-1 actor");
+    let back_actor = harness
+        .state(board)?
+        .pins
+        .iter()
+        .find(|pin| pin.name == PinName::new("void"))
+        .map(|pin| ActorRef::<StubScreen>::found(pin.actor.seated()))
+        .expect("void actor");
+
+    assert_eq!(harness.state(stage_actor)?.viewports.last().map(|v| v.size), Some(Vec2::new(852.0, 832.0)));
+    assert_eq!(harness.state(back_actor)?.viewports.last().map(|v| v.size), Some(Vec2::new(1440.0, 900.0)));
+    assert_eq!(harness.state(board)?.board_area(), Area::inherit(inset));
+
+    // Closing both sidebars expands the stage cleanly to full width below the 36px titlebar.
+    let expanded = Rect2 { min: Vec2::new(0.0, 36.0), max: Vec2::new(1440.0, 900.0) };
+    harness.tell(board, &SetBoardViewport { rect: Some(expanded) })?;
+    harness.settle();
+    assert_eq!(harness.state(stage_actor)?.viewports.last().map(|v| v.size), Some(Vec2::new(1440.0, 864.0)));
+    assert_eq!(harness.state(board)?.board_area(), Area::inherit(expanded));
+
+    Ok(())
+}

@@ -95,7 +95,7 @@ impl Desk {
         let viewport_width = self.viewport_width_pixels();
         let viewport_height = self.viewport_height_pixels();
         let titlebar_h = self.titlebar_height_pixels();
-        if !self.right_panel_open() && !self.projects_sidebar_open() && !self.has_stage_well_overlay() {
+        if !self.show_stage_lens_strip() {
             if titlebar_h > 0.0 {
                 return Some(StageRect {
                     x: 0.0,

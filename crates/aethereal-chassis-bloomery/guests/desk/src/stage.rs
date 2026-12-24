@@ -16,11 +16,14 @@ use aethereal_render::text::Colour;
 use aethereal_ui::prelude::SvgSource;
 
 impl Desk {
-    /// Always-on 32px Manila Folder Stage Lens Strip on every project, including Void.
-    #[allow(clippy::unused_self, reason = "called via self.method() from view! markup")]
+    /// 32px Manila Folder Stage Lens Strip shown whenever any Desk panel or stage overlay is active, and hidden in
+    /// full-bleed Play Mode so the tab strip never occludes the unobstructed stage canvas.
     #[must_use]
-    pub const fn show_stage_lens_strip(&self) -> bool {
-        true
+    pub fn show_stage_lens_strip(&self) -> bool {
+        self.right_panel_open()
+            || self.projects_sidebar_open()
+            || self.has_stage_well_overlay()
+            || self.is_review_live_mode()
     }
 
     #[must_use]

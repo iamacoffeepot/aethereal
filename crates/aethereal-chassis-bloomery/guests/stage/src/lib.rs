@@ -112,6 +112,23 @@ pub enum MergeStatus {
     Overlaps,
 }
 
+/// Exact pre-truncation file and line diff totals for one [`QueuedPatch`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.patch_diff_stats")]
+pub struct PatchDiffStats {
+    pub files: u32,
+    pub added: u32,
+    pub removed: u32,
+}
+
+impl PatchDiffStats {
+    /// Whether authoritative diff counts were recorded ahead of display truncation.
+    #[must_use]
+    pub const fn is_populated(self) -> bool {
+        self.files > 0 || self.added > 0 || self.removed > 0
+    }
+}
+
 /// One completed worker patch waiting in the Patch Queue for Main to review, merge, and apply.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.stage.queued_patch")]
@@ -125,6 +142,7 @@ pub struct QueuedPatch {
     pub merge_status: MergeStatus,
     pub merge_error: Str,
     pub previewing: bool,
+    pub diff_stats: PatchDiffStats,
     pub diff_lines: Vec<Str>,
     pub cost: CostSummary,
     pub attention: AttentionSummary,
@@ -653,6 +671,7 @@ impl StageBus {
 
     #[tell]
     fn report_state(&mut self, mut state: StageState, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let prev_pin = self.active_board_pin();
         if let Some((_, custom_title)) = self.title_overrides.iter().find(|(id, _)| *id == state.id) {
             state.title = custom_title.clone();
         }
@@ -661,6 +680,10 @@ impl StageBus {
         } else {
             self.stage_states.push(state);
             self.stage_states.sort_by(|left, right| left.id.as_str().cmp(right.id.as_str()));
+        }
+        let next_pin = self.active_board_pin();
+        if next_pin != prev_pin {
+            turn.to(&self.frame_bridges).send(&StageFrameUpdate::SetActivePin(next_pin))?;
         }
         self.broadcast_snapshot(turn)
     }

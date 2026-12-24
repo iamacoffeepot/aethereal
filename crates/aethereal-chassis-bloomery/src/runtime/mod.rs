@@ -99,6 +99,7 @@ use aethereal_data::{Str, text};
 use aethereal_http::stack::StackSettings;
 use aethereal_wasi::WasiSettings;
 use std::env;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -277,17 +278,78 @@ pub fn bloomery_agy_profile() -> AgentProfile {
     profile
 }
 
+/// Resolves a bare-name ACP agent command (`agy`, `claude`, `codex`, ...) by checking `PATH` first and falling back
+/// to `$HOME/.local/bin/<cmd>` and `$HOME/.cargo/bin/<cmd>` when absent from `PATH`.
+///
+/// Commands that already include a path separator are returned unchanged.
+#[must_use]
+pub fn resolve_agent_program(program: &str, path_env: Option<&OsStr>, home_dir: Option<&Path>) -> Str {
+    if program.is_empty() || program.contains('/') || program.contains('\\') {
+        return Str::copy_str(program);
+    }
+
+    if let Some(paths) = path_env {
+        for dir in env::split_paths(paths) {
+            if is_executable_file(&dir.join(program)) {
+                return Str::copy_str(program);
+            }
+        }
+    }
+
+    if let Some(home) = home_dir {
+        let candidates = [home.join(".local").join("bin").join(program), home.join(".cargo").join("bin").join(program)];
+        for candidate in candidates {
+            if is_executable_file(&candidate) {
+                if let Some(resolved) = candidate.to_str() {
+                    return Str::copy_str(resolved);
+                }
+            }
+        }
+    }
+
+    Str::copy_str(program)
+}
+
+#[allow(
+    clippy::disallowed_methods,
+    reason = "host bootstrap probes PATH and user-local bin directories for ACP agent executables"
+)]
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(metadata) = fs::metadata(path) else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
 impl RuntimeSettings {
     /// Writes `<acp_sessions.working_dir>/.agents/agents/bloomery.md` so `agy acp --agent bloomery` strips built-in
-    /// shell and filesystem-mutation tools from the model's tool schema while keeping Bloomery MCP tools active.
+    /// shell and filesystem-mutation tools from the model's tool schema while keeping Bloomery MCP tools active, and
+    /// resolves bare-name ACP profile binaries against `PATH` with fallback to `$HOME/.local/bin` and `$HOME/.cargo/bin`.
     #[allow(
         clippy::disallowed_methods,
         reason = "host bootstrap writes the ACP agent profile before the engine and Files root start"
     )]
-    pub fn ensure_acp_agent_profile(&self) {
+    pub fn ensure_acp_agent_profile(&mut self) {
         let dir = Path::new(self.acp_sessions.working_dir.as_str()).join(".agents").join("agents");
         if fs::create_dir_all(&dir).is_ok() {
             let _ = fs::write(dir.join("bloomery.md"), BLOOMERY_ACP_AGENT_MD);
+        }
+        let path_env = env::var_os("PATH");
+        let home_dir = env::var_os("HOME").map(PathBuf::from);
+        for named in &mut self.acp.profiles {
+            named.profile.program =
+                resolve_agent_program(named.profile.program.as_str(), path_env.as_deref(), home_dir.as_deref());
         }
     }
 }

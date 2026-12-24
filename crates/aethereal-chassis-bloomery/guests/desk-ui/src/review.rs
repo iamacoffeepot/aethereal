@@ -184,6 +184,10 @@ pub fn parse_patch_files(patch: &QueuedPatch) -> Vec<ParsedDiffFile> {
                 old_line = old_start;
                 new_line = new_start;
             }
+            if let Some((summary_added, summary_removed)) = parse_truncated_summary_counts(s) {
+                file.added = file.added.max(summary_added);
+                file.removed = file.removed.max(summary_removed);
+            }
             file.lines.push(ParsedDiffLine {
                 kind: DiffLineKind::Hunk,
                 line_number: None,
@@ -288,12 +292,24 @@ pub fn build_collapsible_diff_rows(patch: &QueuedPatch, collapsed_files: &[Str])
     rows
 }
 
+/// Returns exact `(files_touched, added_lines, removed_lines)` for `patch`, preferring pre-truncation
+/// `patch.diff_stats` and falling back to parsed `patch.diff_lines` for synthetic fixtures without explicit stats.
+#[must_use]
+pub fn patch_diff_totals(patch: &QueuedPatch) -> (u32, u32, u32) {
+    if patch.diff_stats.is_populated() {
+        return (patch.diff_stats.files, patch.diff_stats.added, patch.diff_stats.removed);
+    }
+    let files = parse_patch_files(patch);
+    let file_count = u32::try_from(files.len()).unwrap_or(u32::MAX);
+    let total_add = files.iter().fold(0u32, |total, file| total.saturating_add(file.added));
+    let total_del = files.iter().fold(0u32, |total, file| total.saturating_add(file.removed));
+    (file_count, total_add, total_del)
+}
+
 /// Builds a concise Markdown executive summary for the PR-style Review header.
 #[must_use]
 pub fn build_review_markdown_summary(patch: &QueuedPatch) -> Str {
-    let files = parse_patch_files(patch);
-    let total_add: u32 = files.iter().map(|f| f.added).sum();
-    let total_del: u32 = files.iter().map(|f| f.removed).sum();
+    let (file_count, total_add, total_del) = patch_diff_totals(patch);
     let merge_note = match patch.merge_status {
         MergeStatus::Clean => "Clean merge against active branch",
         MergeStatus::Overlaps => "**Overlaps** another queued patch — Main will reconcile before merge",
@@ -304,7 +320,7 @@ pub fn build_review_markdown_summary(patch: &QueuedPatch) -> Str {
 - **Files:** {} touched (`+{}` / `-{}`)
 - **Merge:** {}",
         patch.summary,
-        files.len(),
+        file_count,
         total_add,
         total_del,
         merge_note
@@ -341,10 +357,19 @@ fn parse_hunk_starts(hunk: &str) -> Option<(u32, u32)> {
     Some((old_start, new_start))
 }
 
+fn parse_truncated_summary_counts(hunk: &str) -> Option<(u32, u32)> {
+    let (_, after_open) = hunk.split_once("@@ (+")?;
+    let (added_str, after_added) = after_open.split_once(" -")?;
+    let removed_str = after_added.split_whitespace().next()?;
+    let added = added_str.parse::<u32>().ok()?;
+    let removed = removed_str.parse::<u32>().ok()?;
+    Some((added, removed))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aethereal_bloomery_stage::{AttentionSummary, CostSummary, MergeStatus};
+    use aethereal_bloomery_stage::{AttentionSummary, CostSummary, MergeStatus, PatchDiffStats};
 
     #[test]
     fn parse_patch_files_drops_empty_directory_entry_when_files_exist() {
@@ -358,6 +383,7 @@ mod tests {
             merge_status: MergeStatus::Clean,
             merge_error: Str::empty(),
             previewing: false,
+            diff_stats: PatchDiffStats::default(),
             diff_lines: vec![
                 Str::from_static("diff --git a/crates/guests/brick_breaker b/crates/guests/brick_breaker"),
                 Str::from_static(
@@ -374,5 +400,57 @@ mod tests {
         assert_eq!(files.len(), 1);
         assert_eq!(files[0].path.as_str(), "crates/guests/brick_breaker/src/lib.rs");
         assert_eq!(files[0].added, 2);
+    }
+
+    #[test]
+    fn review_summary_and_parsed_files_preserve_all_seven_files_when_diff_is_truncated() {
+        // Catches large multi-file patches reporting `Files: 1 touched (+19 / -0)` when files 2..7 had their unified
+        // hunks omitted for size.
+        let mut diff_lines =
+            vec![Str::from_static("diff --git a/Cargo.toml b/Cargo.toml"), Str::from_static("@@ -0,0 +1,19 @@")];
+        for idx in 0..19 {
+            diff_lines.push(text!("+line_{idx} = true"));
+        }
+        let omitted_files = [
+            ("piano/app.rs", 1200_u32, 0_u32),
+            ("piano/audio.rs", 840, 0),
+            ("piano/score.rs", 950, 0),
+            ("piano/render.rs", 710, 0),
+            ("piano/midi.rs", 500, 0),
+            ("piano/theme.rs", 281, 0),
+        ];
+        for (path, added, removed) in omitted_files {
+            diff_lines.push(text!("diff --git a/{path} b/{path}"));
+            diff_lines.push(text!("@@ -0,0 +0,0 @@ (+{added} -{removed} lines — diff omitted for size)"));
+        }
+
+        let patch = QueuedPatch {
+            id: 2,
+            stage: Str::from_static("stage-1"),
+            title: Str::from_static("Add Piano Score Inspector"),
+            summary: Str::from_static("New 7-file piano inspector crate."),
+            branch: Str::from_static("branch/piano"),
+            files_touched: Str::from_static("7 files"),
+            merge_status: MergeStatus::Clean,
+            merge_error: Str::empty(),
+            previewing: false,
+            diff_stats: PatchDiffStats { files: 7, added: 4500, removed: 0 },
+            diff_lines,
+            cost: CostSummary::default(),
+            attention: AttentionSummary::default(),
+        };
+
+        assert_eq!(patch_diff_totals(&patch), (7, 4500, 0));
+        let summary = build_review_markdown_summary(&patch);
+        assert!(
+            summary.as_str().contains("- **Files:** 7 touched (`+4500` / `-0`)"),
+            "got:
+{summary}"
+        );
+        let parsed = parse_patch_files(&patch);
+        assert_eq!(parsed.len(), 7, "all 7 files stay listed in Review");
+        assert_eq!(parsed[0].added, 19);
+        assert_eq!(parsed[1].added, 1200);
+        assert_eq!(parsed.iter().map(|file| file.added).sum::<u32>(), 4500);
     }
 }

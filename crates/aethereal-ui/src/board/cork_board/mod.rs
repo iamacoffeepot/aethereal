@@ -394,6 +394,7 @@ impl<D: DefaultPins> CorkBoard<D> {
         // A screen's scale is a small number that an f32 holds closely enough to lay out by.
         #[allow(clippy::cast_possible_truncation)]
         let viewport = Viewport::window(surface.width, surface.height, surface.scale as f32);
+        let scale_changed = (viewport.scale - self.viewport.scale).abs() > f32::EPSILON;
         self.viewport = viewport;
         let full_resize = Resize { viewport };
         let board_resize = Resize { viewport: self.board_viewport() };
@@ -404,6 +405,9 @@ impl<D: DefaultPins> CorkBoard<D> {
                 &full_resize
             };
             turn.to(pin.actor).send(resize)?;
+        }
+        if scale_changed && self.board_rect.is_some() {
+            self.send_draw_list(turn)?;
         }
 
         Ok(())
@@ -546,9 +550,14 @@ impl<D: DefaultPins> CorkBoard<D> {
             return Ok(BoardReply::Refused(text!("no screen named `{}` is pinned", reorder.name)));
         };
         let mut pin = self.pins.remove(from);
+        let prev_layer = pin.layer;
         if let Some(layer) = reorder.layer {
             pin.layer = layer;
         }
+        let moved_board_boundary =
+            prev_layer != pin.layer && (prev_layer == PinLayer::Board || pin.layer == PinLayer::Board);
+        let moved_actor = pin.actor;
+        let next_layer = pin.layer;
         let range = self.layer_range(pin.layer);
         let len = range.end - range.start;
         let offset = usize::try_from(reorder.index).unwrap_or(usize::MAX).min(len);
@@ -558,6 +567,14 @@ impl<D: DefaultPins> CorkBoard<D> {
             index: u32::try_from(offset).unwrap_or(u32::MAX),
         };
         self.pins.insert(range.start + offset, pin);
+        if moved_board_boundary {
+            let viewport = if next_layer == PinLayer::Board {
+                self.board_viewport()
+            } else {
+                self.viewport
+            };
+            turn.to(moved_actor).send(&Resize { viewport })?;
+        }
         self.send_draw_list(turn)?;
         turn.to(&self.subscribers).send(&reordered)?;
 

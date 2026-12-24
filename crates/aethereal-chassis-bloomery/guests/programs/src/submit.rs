@@ -9,7 +9,7 @@ use aethereal_bloomery_build::BuildStatus;
 use aethereal_bloomery_effects::tools::{CallToolEnv as _, CallToolRequest};
 use aethereal_bloomery_journal::{Ref, Seq};
 use aethereal_bloomery_program::{Env, FaultError, Program, ProgramName, Sampled};
-use aethereal_bloomery_tree::programs::{DiffFile, diff_trees_in};
+use aethereal_bloomery_tree::programs::{DiffFile, EntryKind, diff_trees_in};
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{BranchSnapshot, MAIN_SOURCE};
 use aethereal_data::{Plain, Str, text};
@@ -55,6 +55,12 @@ pub struct EnqueuePatch {
     pub pin: Option<DeployPin>,
     /// Concise touched-file label (for example `2 files`).
     pub files_touched: Str,
+    /// Exact number of touched files computed before display truncation.
+    pub files_changed: u32,
+    /// Exact added line count across all touched files computed before display truncation.
+    pub added_lines: u32,
+    /// Exact removed line count across all touched files computed before display truncation.
+    pub removed_lines: u32,
     /// Unified diff lines (`diff --git ...` + `@@` hunks) against `engine/main`.
     pub diff_lines: Vec<Str>,
     /// Optional `sabi-cost-ledger v1` text emitted by `analyse.wasm`.
@@ -251,8 +257,13 @@ impl Program for SubmitPatchProgram {
         let branches: BranchSnapshot = env.call_typed(&ListBranches).await?;
         let main_tree = branches.heads.iter().find(|head| head.head == MAIN_SOURCE.symbol()).map(|head| head.tree);
         let diff = diff_trees_in(env, main_tree, committed.tree, None, Some(true), Some(3), None).await?;
-        let files_touched = format_files_touched(diff.files.len());
-        let diff_lines = format_unified_diff(&diff.files);
+        let changed_files: Vec<&DiffFile> =
+            diff.files.iter().filter(|file| file.kind != EntryKind::Directory).collect();
+        let files_changed = u32::try_from(changed_files.len()).unwrap_or(u32::MAX);
+        let added_lines = changed_files.iter().fold(0u32, |total, file| total.saturating_add(file.added_lines));
+        let removed_lines = changed_files.iter().fold(0u32, |total, file| total.saturating_add(file.removed_lines));
+        let files_touched = format_files_touched(changed_files.len());
+        let diff_lines = format_unified_diff(&changed_files);
 
         let enqueued: PatchEnqueued = env
             .call_typed(&EnqueuePatch {
@@ -266,6 +277,9 @@ impl Program for SubmitPatchProgram {
                 build,
                 pin: input.pin.clone(),
                 files_touched,
+                files_changed,
+                added_lines,
+                removed_lines,
                 diff_lines,
                 cost_ledger_text: None,
                 cost_survey_text: None,
@@ -336,25 +350,42 @@ fn format_files_touched(count: usize) -> Str {
     }
 }
 
-/// Converts [`DiffFile`] entries from `diff_trees_in` into `diff --git` + unified hunk lines for Review rendering.
-fn format_unified_diff(files: &[DiffFile]) -> Vec<Str> {
+/// Converts [`DiffFile`] entries from `diff_trees_in` into `diff --git` + unified hunk lines for Review rendering,
+/// keeping a header and summary marker for every touched file even when display hunk lines hit the line or byte cap.
+fn format_unified_diff(files: &[&DiffFile]) -> Vec<Str> {
     let mut lines = Vec::new();
+    let mut hunk_lines_used = 0usize;
     for file in files {
-        if lines.len() >= MAX_QUEUED_DIFF_LINES {
-            break;
-        }
         let path = file.path.as_str();
         lines.push(text!("diff --git a/{path} b/{path}"));
-        if let Some(patch) = &file.patch {
+        if file.binary {
+            lines.push(Str::from_static("@@ -0,0 +0,0 @@ binary file changed"));
+            continue;
+        }
+        if let Some(patch) = file.patch.as_ref().filter(|_| hunk_lines_used < MAX_QUEUED_DIFF_LINES) {
+            let mut truncated_file = false;
             for line in patch.as_str().lines() {
-                if lines.len() >= MAX_QUEUED_DIFF_LINES {
+                if hunk_lines_used >= MAX_QUEUED_DIFF_LINES {
+                    truncated_file = true;
                     break;
                 }
                 lines.push(Str::copy_str(line));
+                hunk_lines_used += 1;
             }
-        } else if file.binary {
-            lines.push(Str::from_static("@@ -0,0 +0,0 @@ binary file changed"));
+            if truncated_file {
+                lines.push(text!(
+                    "@@ -0,0 +0,0 @@ (+{} -{} total lines — diff truncated for display)",
+                    file.added_lines,
+                    file.removed_lines
+                ));
+            }
+            continue;
         }
+        lines.push(text!(
+            "@@ -0,0 +0,0 @@ (+{} -{} lines — diff omitted for size)",
+            file.added_lines,
+            file.removed_lines
+        ));
     }
     lines
 }

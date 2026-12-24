@@ -522,7 +522,8 @@ fn scaling_chat_growth_preserves_chrome_shape_and_o_viewport_residency() -> Resu
 fn scaling_high_cardinality_projects_workers_and_patches_stays_within_viewport() -> Result<(), Unheard> {
     // Catches fixed headers, archived footers, or composer getting pushed off-screen when many projects/workers/patches accumulate.
     use aethereal_bloomery_stage::{
-        AttentionSummary, CostSummary, MergeStatus, QueuedPatch, StageHubSnapshot, StageState, WorkerJob, WorkerPhase,
+        AttentionSummary, CostSummary, MergeStatus, PatchDiffStats, QueuedPatch, StageHubSnapshot, StageState,
+        WorkerJob, WorkerPhase,
     };
 
     let mut harness = program()?;
@@ -563,6 +564,7 @@ fn scaling_high_cardinality_projects_workers_and_patches_stays_within_viewport()
             title: text!("Queued patch #{idx} under scaling stress"),
             summary: Str::from_static("Scaling summary"),
             files_touched: Str::from_static("guests/desk/src/view.rs"),
+            diff_stats: PatchDiffStats::default(),
             diff_lines: vec![Str::from_static("+ line")],
             merge_status: MergeStatus::Clean,
             merge_error: Str::empty(),
@@ -1050,8 +1052,8 @@ fn per_project_chats_stop_peer_agent_tool_replay_and_merge_ux() -> Result<(), Un
     use aethereal_bloomery_desk::{ActiveAgent, DrawerTab, StageLens};
     use aethereal_bloomery_llm::SessionId;
     use aethereal_bloomery_stage::{
-        AttentionSummary, CostSummary, MergeStatus, QueuedPatch, StageAgentPhase, StageAgentRole, StageAgentRoster,
-        StageAgentScope, StageAgentSummary, StageBus, StageQueueSync, StageThoughtLevel,
+        AttentionSummary, CostSummary, MergeStatus, PatchDiffStats, QueuedPatch, StageAgentPhase, StageAgentRole,
+        StageAgentRoster, StageAgentScope, StageAgentSummary, StageBus, StageQueueSync, StageThoughtLevel,
     };
 
     let mut harness = program()?;
@@ -1093,6 +1095,7 @@ fn per_project_chats_stop_peer_agent_tool_replay_and_merge_ux() -> Result<(), Un
             merge_status: MergeStatus::Clean,
             merge_error: Str::empty(),
             previewing: false,
+            diff_stats: PatchDiffStats::default(),
             diff_lines: vec![Str::from_static("+++ b/crates/pong/src/lib.rs"), Str::from_static("+let spin = 1.0;")],
             cost: CostSummary::default(),
             attention: AttentionSummary::default(),

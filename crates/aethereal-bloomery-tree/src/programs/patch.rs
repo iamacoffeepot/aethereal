@@ -55,6 +55,34 @@ pub(super) fn unified_diff(old_text: &str, new_text: &str, context_lines: u32) -
     UnifiedPatch { added_lines, removed_lines, patch }
 }
 
+/// Counts inserted and deleted lines between `old_text` and `new_text` without formatting unified hunk text.
+#[must_use]
+pub fn count_diff_lines(old_text: &str, new_text: &str) -> (u32, u32) {
+    let old_spans = line_spans(old_text);
+    let new_spans = line_spans(new_text);
+    if old_spans.is_empty() {
+        return (u32::try_from(new_spans.len()).unwrap_or(u32::MAX), 0);
+    }
+    if new_spans.is_empty() {
+        return (0, u32::try_from(old_spans.len()).unwrap_or(u32::MAX));
+    }
+
+    let old_lines: Vec<&str> = old_spans.iter().map(|span| span.text(old_text)).collect();
+    let new_lines: Vec<&str> = new_spans.iter().map(|span| span.text(new_text)).collect();
+    let ops = diff_lines(&old_lines, &new_lines);
+    let mut added_lines = 0u32;
+    let mut removed_lines = 0u32;
+    for op in &ops {
+        match op {
+            Op::Insert(_) => added_lines = added_lines.saturating_add(1),
+            Op::Delete(_) => removed_lines = removed_lines.saturating_add(1),
+            Op::Equal(_, _) => {}
+        }
+    }
+
+    (added_lines, removed_lines)
+}
+
 /// Computes an edit script from `old` to `new`, trimming common prefix and suffix before running bounded Myers.
 fn diff_lines(old: &[&str], new: &[&str]) -> Vec<Op> {
     let prefix = old.iter().zip(new.iter()).take_while(|(left, right)| left == right).count();

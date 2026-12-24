@@ -17,7 +17,7 @@ use aethereal_bloomery_journal::{
 };
 use aethereal_bloomery_programs::{EnqueuePatch, PatchEnqueued};
 use aethereal_bloomery_reactor::ViewQueried;
-use aethereal_bloomery_stage::{MergeStatus, QueuedPatch, StageBus};
+use aethereal_bloomery_stage::{MergeStatus, PatchDiffStats, QueuedPatch, StageBus};
 use aethereal_bloomery_tree::Commit;
 use aethereal_bloomery_views::{BranchSnapshot, MAIN_SOURCE};
 use aethereal_data::{Budget, Str, from_bytes, to_bytes};
@@ -471,6 +471,11 @@ impl QueueBridge {
             merge_status,
             merge_error: Str::empty(),
             previewing: false,
+            diff_stats: PatchDiffStats {
+                files: request.files_changed,
+                added: request.added_lines,
+                removed: request.removed_lines,
+            },
             diff_lines: request.diff_lines,
             cost,
             attention,
