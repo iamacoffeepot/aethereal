@@ -446,17 +446,26 @@ impl Screen {
 
     /// Turns the wheel by `delta` over the widget at `path`: the innermost scroll at or around it that can still move
     /// that way along its axis moves, and one at its end lets it pass outward, as far as the popup whose content it is
-    /// in: a popup's content does not slide the scroll its anchor stands in.
+    /// in: a popup's content does not slide the scroll its anchor stands in. When a turn carries only vertical delta
+    /// (`delta.x == 0.0`) and no scroll moved along its own axis, falls back to the innermost horizontal (`Axis::Row`)
+    /// scroll along the same chain so vertical mouse wheels scroll horizontal-only strips smoothly.
     pub(super) fn wheel(&mut self, path: &KeyPath, delta: Vec2) -> Used {
         let around: Vec<KeyPath> = iter::once(path.clone()).chain(self.surfaced(path)).collect();
-        for at in around {
-            let Some(axis) = self.scrolls(&at) else {
+        for at in &around {
+            let Some(axis) = self.scrolls(at) else {
                 continue;
             };
-            let moved = self.slide(&at, axis.along(delta));
+            let moved = self.slide(at, axis.along(delta));
             let took = moved != 0.0;
             if took {
                 return Used::Used;
+            }
+        }
+        if delta.x == 0.0 && delta.y != 0.0 {
+            for at in &around {
+                if self.scrolls(at) == Some(Axis::Row) && self.slide(at, delta.y) != 0.0 {
+                    return Used::Used;
+                }
             }
         }
 

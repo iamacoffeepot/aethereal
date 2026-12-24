@@ -1046,7 +1046,7 @@ fn right_click_context_menus_hover_effort_submenu_and_history_popover() -> Resul
 )]
 fn per_project_chats_stop_peer_agent_tool_replay_and_merge_ux() -> Result<(), Unheard> {
     use aethereal_acp::protocol::SessionUpdate;
-    use aethereal_bloomery_acp::{AcpStreamEvent, StreamEvent};
+    use aethereal_bloomery_acp::StreamEvent;
     use aethereal_bloomery_desk::{ActiveAgent, DrawerTab, StageLens};
     use aethereal_bloomery_llm::SessionId;
     use aethereal_bloomery_stage::{
@@ -1204,5 +1204,161 @@ fn per_project_chats_stop_peer_agent_tool_replay_and_merge_ux() -> Result<(), Un
     let failed = harness.state(desk)?;
     assert_eq!(failed.review_merge_action_label(), "Retry Merge");
     assert_eq!(failed.patch_items()[0].merge_label.as_str(), "Merge failed");
+    Ok(())
+}
+
+fn demo_pong_peer_agent(
+    phase: aethereal_bloomery_stage::StageAgentPhase,
+) -> aethereal_bloomery_stage::StageAgentSummary {
+    use aethereal_bloomery_stage::{
+        StageAgentRole, StageAgentRoster, StageAgentScope, StageAgentSummary, StageThoughtLevel,
+    };
+
+    StageAgentSummary {
+        id: 10,
+        role: StageAgentRole::Agent,
+        scope: StageAgentScope::Project(Str::from_static("pong")),
+        title: Str::from_static("Pong Main"),
+        session: Str::from_static("agent-10-g1"),
+        generation: 1,
+        branch: Str::from_static("branch/desk-agent-10"),
+        phase,
+        roster: StageAgentRoster::Active,
+        pinned: false,
+        sticky: false,
+        behind_main: false,
+        open_patch_count: 0,
+        profile: Str::from_static("agy"),
+        model: Str::from_static("gemini-2.5-pro"),
+        thought_level: StageThoughtLevel::High,
+        detail: Str::from_static("Running turn"),
+        recent_steps: Vec::new(),
+        stream_preview: Str::empty(),
+        elapsed_seconds: 1,
+    }
+}
+
+fn stream_chunk(session: &str, text: &'static str) -> AcpStreamEvent {
+    use aethereal_acp::protocol::SessionUpdate;
+    use aethereal_bloomery_acp::{AcpStreamEvent, StreamEvent};
+    use aethereal_bloomery_llm::SessionId;
+
+    AcpStreamEvent {
+        session: SessionId::parse(session).expect("valid test session"),
+        event: StreamEvent::Update(SessionUpdate::AgentMessageChunk {
+            session_id: Str::copy_str(session),
+            text: Str::from_static(text),
+        }),
+    }
+}
+
+#[test]
+fn stopped_peer_agent_recovers_on_followup_streams_next_gen_and_drains_queue() -> Result<(), Unheard> {
+    // Catches a stopped peer agent staying stuck on `Thinking...` after a follow-up prompt, dropping live stream
+    // chunks from the newly opened generation (`agent-10-g2`), or failing to drain queued follow-ups once turn 1
+    // finishes cleanly.
+    use aethereal_bloomery_desk::ActiveAgent;
+    use aethereal_bloomery_llm::SessionId;
+    use aethereal_bloomery_stage::{StageAgentPhase, StageBus, StageQueueSync};
+
+    let mut harness = program()?;
+    let desk = desk_of(&mut harness)?;
+    let bus = harness.root::<StageBus>();
+    harness.tell(bus, &super::demo_pong_stage_state())?;
+
+    let mut agent = demo_pong_peer_agent(StageAgentPhase::Running);
+    let mut sync = StageQueueSync {
+        agents: vec![agent.clone()],
+        available_profiles: vec![Str::from_static("agy")],
+        ..Default::default()
+    };
+    harness.tell(bus, &sync)?;
+    run(&mut harness, 3);
+
+    click_node(&mut harness, DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn))?;
+    run(&mut harness, 2);
+    let pong_btn = DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsSidebarList)
+        .path()
+        .child(Segment::Item(ItemKey::new(1)))
+        .child(Segment::Place(0))
+        .child(Segment::Place(0));
+    super::click(&mut harness, &pong_btn)?;
+    run(&mut harness, 2);
+    assert_eq!(harness.state(desk)?.active_agent(), ActiveAgent::Agent(10));
+    assert!(harness.state(desk)?.is_waiting());
+
+    harness.tell(desk, &stream_chunk("agent-10-g1", "Initial gen-1 progress."))?;
+    run(&mut harness, 2);
+
+    click_node(&mut harness, DeskNode::composer(ComposerNode::SubmitBtn))?;
+    run(&mut harness, 2);
+    agent.phase = StageAgentPhase::Stopped;
+    agent.detail = Str::from_static("Stopped");
+    sync.agents = vec![agent.clone()];
+    harness.tell(bus, &sync)?;
+    run(&mut harness, 2);
+    assert!(!harness.state(desk)?.is_waiting(), "Stop settles active turn cleanly");
+
+    super::type_text(&mut harness, "Follow-up after stop")?;
+    super::enter(&mut harness)?;
+    run(&mut harness, 2);
+    let g2 = SessionId::parse("agent-10-g2").expect("valid g2 session");
+    assert!(harness.state(desk)?.is_waiting(), "follow-up after stop enters waiting");
+    assert!(harness.state(desk)?.followed_agent_session.matches(&g2), "Desk pre-subscribes to `agent-10-g2`");
+
+    // An unrelated snapshot still showing `g1 Stopped` must NOT cancel our in-flight follow-up.
+    harness.tell(bus, &sync)?;
+    run(&mut harness, 2);
+    assert!(harness.state(desk)?.is_waiting());
+    assert!(harness.state(desk)?.followed_agent_session.matches(&g2));
+
+    super::type_text(&mut harness, "Second queued follow-up")?;
+    super::enter(&mut harness)?;
+    run(&mut harness, 2);
+    assert_eq!(harness.state(desk)?.queued_messages().len(), 1);
+
+    agent.generation = 2;
+    agent.session = Str::from_static("agent-10-g2");
+    agent.phase = StageAgentPhase::Running;
+    agent.detail = Str::from_static("Running turn");
+    sync.agents = vec![agent.clone()];
+    harness.tell(bus, &sync)?;
+    run(&mut harness, 2);
+    harness.tell(desk, &stream_chunk("agent-10-g2", "Recovered on gen 2!"))?;
+    run(&mut harness, 2);
+
+    agent.phase = StageAgentPhase::Idle;
+    agent.detail = Str::from_static("Recovered on gen 2!");
+    sync.agents = vec![agent.clone()];
+    harness.tell(bus, &sync)?;
+    run(&mut harness, 2);
+
+    let after_first = harness.state(desk)?;
+    assert!(after_first.queued_messages().is_empty(), "queued follow-up drains once gen-2 turn 1 completes");
+    assert!(after_first.is_waiting(), "drained queued follow-up enters waiting");
+    let chat_texts: Vec<String> = after_first.chat_items().iter().map(|item| item.text.to_string()).collect();
+    assert!(chat_texts.iter().any(|t| t.contains("Initial gen-1 progress.")), "gen-1 history preserved");
+    assert!(chat_texts.iter().any(|t| t.contains("Recovered on gen 2!")), "gen-2 live reply captured");
+    assert!(chat_texts.iter().any(|t| t.contains("Second queued follow-up")), "queued follow-up dispatched");
+
+    agent.phase = StageAgentPhase::Running;
+    sync.agents = vec![agent.clone()];
+    harness.tell(bus, &sync)?;
+    run(&mut harness, 2);
+    agent.phase = StageAgentPhase::Idle;
+    sync.agents = vec![agent.clone()];
+    harness.tell(bus, &sync)?;
+    run(&mut harness, 2);
+    assert!(!harness.state(desk)?.is_waiting(), "after queued follow-up finishes Desk is cleanly idle");
+
+    super::type_text(&mut harness, "Prompt that faults")?;
+    super::enter(&mut harness)?;
+    run(&mut harness, 2);
+    agent.phase = StageAgentPhase::Faulted;
+    agent.detail = Str::from_static("provider exited");
+    sync.agents = vec![agent];
+    harness.tell(bus, &sync)?;
+    run(&mut harness, 2);
+    assert!(!harness.state(desk)?.is_waiting(), "authoritative Faulted phase reconciles waiting state to idle");
     Ok(())
 }

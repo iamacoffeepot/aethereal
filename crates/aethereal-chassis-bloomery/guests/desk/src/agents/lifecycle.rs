@@ -149,7 +149,12 @@ impl Desk {
             })
             .count();
         let cached_turns = self.thread.messages().iter().filter(|msg| !matches!(msg.role, ChatRole::Tools(_))).count();
-        if !detail.timeline.is_empty() && (self.thread.is_empty() || (!is_running && timeline_turns > cached_turns)) {
+        let missing_assistant_reply = !is_running
+            && matches!(detail.timeline.last(), Some(AgentTimelineItem::AssistantTurn { .. }))
+            && !matches!(self.thread.messages().last().map(|msg| &msg.role), Some(ChatRole::Partner));
+        if !detail.timeline.is_empty()
+            && (self.thread.is_empty() || (!is_running && (timeline_turns > cached_turns || missing_assistant_reply)))
+        {
             self.thread = Thread::default();
             super::timeline::restore_thread_from_timeline(
                 &mut self.thread,
@@ -181,7 +186,27 @@ impl Desk {
         Ok(())
     }
 
-    fn subscribe_agent_stream(&mut self, session: SessionId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    /// Pre-subscribes `Desk` to the next generation's ACP stream when sending a follow-up prompt to a stopped or
+    /// faulted peer agent, so live tokens from the recovered generation arrive without a gap.
+    pub fn presubscribe_agent_prompt_session(&mut self, agent_id: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.is_sandbox() {
+            return Ok(());
+        }
+        let next_session = self
+            .stage_hub
+            .agents
+            .iter()
+            .find(|agent| agent.id == agent_id)
+            .filter(|agent| matches!(agent.phase, StageAgentPhase::Stopped | StageAgentPhase::Faulted))
+            .and_then(|agent| AgentId(agent_id).session_id(agent.generation.saturating_add(1)).ok());
+        if let Some(session) = next_session {
+            self.subscribe_agent_stream(session, turn)?;
+        }
+        Ok(())
+    }
+
+    /// Subscribes `Desk` to live `AcpStreamEvent`s for `session`, unsubscribing any previously followed peer session.
+    pub fn subscribe_agent_stream(&mut self, session: SessionId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if self.is_sandbox() {
             return Ok(());
         }

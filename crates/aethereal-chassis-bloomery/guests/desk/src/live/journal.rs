@@ -6,7 +6,7 @@ use crate::desk_state::ActiveAgent;
 use aethereal_actor::{Answered, Fault, Level, Turn, path};
 use aethereal_bloomery_journal::{Append, Appended, Batch, Cause, GetHead, HeadIs, Journal, Seq};
 use aethereal_bloomery_llm::SessionCancelled;
-use aethereal_bloomery_stage::StageBusCommand;
+use aethereal_bloomery_stage::{StageAgentPhase, StageBusCommand};
 use aethereal_bloomery_views::{DeskLife, DeskRequested};
 use aethereal_data::{Str, to_bytes};
 
@@ -66,6 +66,11 @@ impl Desk {
         let was_running = self.is_active_chat_running();
         match self.active_agent {
             ActiveAgent::Agent(agent_id) => {
+                if !self.is_sandbox() {
+                    if let Some(agent) = self.stage_hub.agents.iter_mut().find(|item| item.id == agent_id) {
+                        agent.phase = StageAgentPhase::Stopped;
+                    }
+                }
                 self.send_stage_command(
                     &StageBusCommand::Agent(aethereal_bloomery_stage::StageAgentAction::Stop { agent_id }),
                     turn,

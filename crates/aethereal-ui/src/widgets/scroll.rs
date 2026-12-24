@@ -4,7 +4,8 @@
 //! ([`Stand`]). The library settles it against what it holds as it lays the screen out.
 //!
 //! The wheel slides it while the pointer is over it or what it holds, unless a scroll within it can still move that
-//! way. It keeps room along its far side for its bar, where a thumb as long as the share of what it holds it shows
+//! way; a pure vertical wheel turn (`delta_x == 0`) falls back to a horizontal scroll when no enclosing vertical
+//! scroll takes it. It keeps room along its far side for its bar, where a thumb as long as the share of what it holds it shows
 //! slides as it does: a press on the thumb drags it, wherever the pointer goes while the press is held, as the window
 //! keeps sending moves to what a press reached (ADR-0055: capture), and a press elsewhere on the bar jumps the thumb's
 //! middle there and drags it. With focus, or with a widget within it focused, Page Up and Page Down slide it a box's

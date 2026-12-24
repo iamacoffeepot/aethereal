@@ -6,9 +6,11 @@ use crate::items::{AgentTabItem, DRAFT_TAB_TAG, DrawerTab, HistoryPopoverItem};
 use aethereal_actor::{Fault, Tick, Turn};
 use aethereal_bloomery_desk_ui::styles;
 use aethereal_bloomery_desk_ui::thread::Thread;
+use aethereal_bloomery_llm::SessionId;
 use aethereal_bloomery_stage::{
     StageAgentAction, StageAgentPhase, StageAgentRoster, StageAgentScope, StageBusCommand, is_void_stage,
 };
+use aethereal_bloomery_views::AgentId;
 use aethereal_data::Str;
 use core::mem;
 
@@ -170,29 +172,57 @@ impl Desk {
         self.create_new_agent(turn)
     }
 
-    /// Synchronizes `DeskState` waiting/idle status when the active peer agent's phase changes in `StageHubSnapshot`.
+    /// Synchronizes `DeskState` waiting/idle status and ACP stream subscription when the active peer agent's phase or
+    /// generation changes in `StageHubSnapshot`.
     pub fn sync_active_agent_running_state(
         &mut self,
-        prev_running: bool,
+        prev_phase: Option<StageAgentPhase>,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let ActiveAgent::Agent(agent_id) = self.active_agent else {
             return Ok(());
         };
-        let Some(phase) = self.stage_hub.agents.iter().find(|a| a.id == agent_id).map(|a| a.phase) else {
+        let Some(agent) = self.stage_hub.agents.iter().find(|a| a.id == agent_id).cloned() else {
             return Ok(());
         };
-        if phase == StageAgentPhase::Running {
-            if !self.state.waits() {
-                self.state.begin_waiting(Str::empty());
+        let awaiting_next_generation = self.state.waits()
+            && matches!(agent.phase, StageAgentPhase::Stopped | StageAgentPhase::Faulted)
+            && AgentId(agent_id)
+                .session_id(agent.generation.saturating_add(1))
+                .is_ok_and(|next| self.followed_agent_session.matches(&next));
+        if !awaiting_next_generation {
+            if let Ok(session_id) = SessionId::parse(agent.session.as_str()) {
+                if !self.followed_agent_session.matches(&session_id) {
+                    self.subscribe_agent_stream(session_id, turn)?;
+                }
             }
-            turn.subscribe::<Tick>();
-        } else if prev_running && self.state.waits() {
-            let now_seconds = turn.wall_time().secs();
-            self.end_turn(Str::empty(), now_seconds);
-            if !self.queued_messages.is_empty() {
-                let next = self.queued_messages.remove(0);
-                self.dispatch_queued_message(next, turn)?;
+        }
+
+        let prev_running = prev_phase == Some(StageAgentPhase::Running);
+        match agent.phase {
+            StageAgentPhase::Running => {
+                if !self.state.waits() {
+                    self.state.begin_waiting(Str::empty());
+                }
+                turn.subscribe::<Tick>();
+            }
+            StageAgentPhase::Idle => {
+                if prev_running && self.state.waits() {
+                    let now_seconds = turn.wall_time().secs();
+                    self.end_turn(Str::empty(), now_seconds);
+                    if self.queued_messages.is_empty() {
+                        self.query_agent_detail(agent_id, false, turn)?;
+                    } else {
+                        self.dispatch_next_queued(turn)?;
+                    }
+                }
+            }
+            StageAgentPhase::Stopped | StageAgentPhase::Faulted => {
+                let transitioned = prev_running || (prev_phase.is_some() && prev_phase != Some(agent.phase));
+                if transitioned && self.state.waits() {
+                    let now_seconds = turn.wall_time().secs();
+                    self.end_turn(Str::empty(), now_seconds);
+                }
             }
         }
         Ok(())

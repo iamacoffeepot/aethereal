@@ -1777,3 +1777,178 @@ fn live_reactor_and_view_faults_forward_to_observers() -> Result<(), Unheard> {
     assert_eq!(faults[1].detail.as_str(), "session view faulted");
     Ok(())
 }
+
+fn read_journal_entries_since(
+    harness: &mut Harness<Headless>,
+    journal: ActorRef<Journal>,
+    since: Seq,
+) -> Result<Vec<Entry>, Unheard> {
+    let req = harness.ask(journal, &ReadEntries { since, limit: 16 })?;
+    harness.settle();
+    let Answered::Yes(EntriesRead::Read { entries, .. }) = harness.answer(req)? else {
+        panic!("expected journal entries");
+    };
+    let bytes = harness.read(&entries).map(<[u8]>::to_vec).unwrap_or_default();
+    from_bytes(&bytes, &mut Budget::new(1 << 18)).map_err(|why| Unheard::Program(format!("{why}")))
+}
+
+fn read_transcript_for(
+    harness: &mut Harness<Headless>,
+    tools: ActorRef<Tools>,
+    revision: u64,
+    agent_id: u64,
+) -> Result<aethereal_bloomery_programs::AgentTranscript, Unheard> {
+    use aethereal_bloomery_programs::ReadAgentTranscript;
+
+    let read_input = harness.put(
+        to_bytes(&ReadAgentTranscript { agent_id, max_items: Some(20) })
+            .map_err(|why| Unheard::Program(format!("{why}")))?,
+    )?;
+    let read_call = harness.ask(
+        tools,
+        &CallTool {
+            tool: Str::from_static(<ReadAgentTranscript as ToolSpec>::NAME),
+            revision,
+            input: read_input,
+            caller: Caller::Owner,
+        },
+    )?;
+    harness.settle();
+    let Answered::Yes(Called::Output(handle)) = harness.answer(read_call)? else {
+        panic!("read_agent_transcript must return Output");
+    };
+    let bytes = harness.read(&handle).map(<[u8]>::to_vec).unwrap_or_default();
+    from_bytes(&bytes, &mut Budget::new(1 << 18)).map_err(|why| Unheard::Program(format!("{why}")))
+}
+
+fn seed_gen1_history_before_stop(harness: &mut Harness<Headless>) -> Result<Seq, Unheard> {
+    use aethereal_bloomery_llm::{SessionId, TurnCompleted, TurnStopReason, UserPrompted};
+
+    let g1 = SessionId::parse("agent-1-g1").expect("valid g1 session");
+    let mut seed = Batch::new();
+    seed.event(
+        &UserPrompted {
+            session: g1.clone(),
+            content: Str::from_static("Build piano score inspector"),
+            attachments: Vec::new(),
+        },
+        Cause::Seed,
+    )
+    .map_err(|why| Unheard::Program(format!("{why}")))?;
+    seed.event(
+        &TurnCompleted {
+            session: g1.clone(),
+            stop_reason: TurnStopReason::EndTurn,
+            assistant_text: Str::from_static("Built the grand staff strip."),
+            slots: BTreeMap::new(),
+        },
+        Cause::Seed,
+    )
+    .map_err(|why| Unheard::Program(format!("{why}")))?;
+    seed.event(
+        &UserPrompted { session: g1, content: Str::from_static("Add chord symbols"), attachments: Vec::new() },
+        Cause::Seed,
+    )
+    .map_err(|why| Unheard::Program(format!("{why}")))?;
+    append_batch(harness, Seq::new(1), &seed)
+}
+
+#[test]
+fn stopped_agent_followup_opens_next_generation_preserving_transcript_and_interrupt_recovers() -> Result<(), Unheard> {
+    // Catches `StageAgentAction::Prompt` on a stopped peer agent appending `AgentPrompted` against the dead
+    // cancelled session (which `DeskReactor` silently drops), and catches immediate `Stop` + `Prompt` (queued
+    // interrupt) failing to open the next generation while `SessionCancelled` is still pending in `QueueBridge`.
+    use aethereal_bloomery_llm::SessionCancelled;
+    use aethereal_bloomery_stage::{
+        StageAgentAction, StageAgentPhase, StageAgentScope, StageBusCommand, StageThoughtLevel,
+    };
+    use aethereal_bloomery_views::{AgentGenerationOpened, AgentPrompted};
+
+    let (mut harness, _dir) = harness_with_queue("queue_stop_followup_recovery")?;
+    let bus = harness.root::<StageBus>();
+    let observer = harness.root::<Observer>();
+    let journal = harness.root::<Journal>();
+    let tools = harness.root::<Tools>();
+
+    let listed_tools = harness.ask(tools, &ListTools)?;
+    harness.settle();
+    let Answered::Yes(Sheets { revision, .. }) = harness.answer(listed_tools)? else {
+        panic!("ListTools must answer Sheets");
+    };
+
+    harness.tell(
+        bus,
+        &StageBusCommand::Agent(StageAgentAction::Create {
+            title: Str::from_static("Piano Inspector"),
+            scope: StageAgentScope::Project(Str::from_static("stage-1")),
+            profile: Str::from_static("agy"),
+            model: Str::from_static("gemini-2.5-pro"),
+            thought_level: StageThoughtLevel::High,
+            initial_prompt: Some(Str::from_static("Build piano score inspector")),
+        }),
+    )?;
+    wait_for_journal_head(&mut harness, journal, 1)?;
+    harness.settle();
+    let created = harness.state(observer)?.latest.agents[0].clone();
+    let agent_id = created.id;
+    assert_eq!(created.generation, 1);
+
+    let after_seed = seed_gen1_history_before_stop(&mut harness)?;
+    harness.settle();
+
+    harness.tell(bus, &StageBusCommand::Agent(StageAgentAction::Stop { agent_id }))?;
+    wait_for_journal_head(&mut harness, journal, after_seed.value() + 1)?;
+    harness.settle();
+    assert_eq!(harness.state(observer)?.latest.agents[0].phase, StageAgentPhase::Stopped);
+
+    let before_followup = Seq::new(after_seed.value() + 1);
+    harness.tell(
+        bus,
+        &StageBusCommand::Agent(StageAgentAction::Prompt {
+            agent_id,
+            content: Str::from_static("Continue after stop"),
+        }),
+    )?;
+    wait_for_journal_head(&mut harness, journal, before_followup.value() + 2)?;
+    harness.settle();
+
+    let recovered = harness.state(observer)?.latest.agents[0].clone();
+    assert_eq!(recovered.generation, 2, "follow-up on stopped agent bumps generation");
+    assert_eq!(recovered.session.as_str(), "agent-1-g2");
+    assert_eq!(recovered.branch, created.branch, "same branch preserved across stop recovery");
+    assert_eq!(recovered.model.as_str(), "gemini-2.5-pro");
+    assert_eq!(recovered.thought_level, StageThoughtLevel::High);
+
+    let decoded = read_journal_entries_since(&mut harness, journal, before_followup)?;
+    assert_eq!(decoded.len(), 2);
+    assert_eq!(decoded[0].kind_key, AgentGenerationOpened::KEY, "generation handoff precedes AgentPrompted");
+    assert_eq!(decoded[1].kind_key, AgentPrompted::KEY);
+
+    let transcript = read_transcript_for(&mut harness, tools, revision, agent_id)?;
+    assert!(transcript.items.iter().any(|item| item.text.as_str() == "Built the grand staff strip."));
+    assert!(transcript.items.iter().any(|item| item.kind.as_str() == "status"));
+    assert!(transcript.items.iter().any(|item| item.kind.as_str() == "handoff" && item.generation == 2));
+
+    let before_interrupt = Seq::new(before_followup.value() + 2);
+    harness.tell(bus, &StageBusCommand::Agent(StageAgentAction::Stop { agent_id }))?;
+    harness.tell(
+        bus,
+        &StageBusCommand::Agent(StageAgentAction::Prompt {
+            agent_id,
+            content: Str::from_static("Urgent queued follow-up"),
+        }),
+    )?;
+    wait_for_journal_head(&mut harness, journal, before_interrupt.value() + 3)?;
+    harness.settle();
+
+    let after_interrupt = harness.state(observer)?.latest.agents[0].clone();
+    assert_eq!(after_interrupt.generation, 3, "back-to-back Stop + Prompt bumps cleanly to gen 3");
+    assert_eq!(after_interrupt.session.as_str(), "agent-1-g3");
+
+    let interrupt_decoded = read_journal_entries_since(&mut harness, journal, before_interrupt)?;
+    assert_eq!(interrupt_decoded.len(), 3);
+    assert_eq!(interrupt_decoded[0].kind_key, SessionCancelled::KEY);
+    assert_eq!(interrupt_decoded[1].kind_key, AgentGenerationOpened::KEY);
+    assert_eq!(interrupt_decoded[2].kind_key, AgentPrompted::KEY);
+    Ok(())
+}

@@ -640,6 +640,7 @@ impl Desk {
             self.sent_attachments = next.attachments;
             self.tool = ToolMode::None;
             turn.subscribe::<Tick>();
+            self.presubscribe_agent_prompt_session(agent_id, turn)?;
             let action = aethereal_bloomery_stage::StageAgentAction::Prompt {
                 agent_id,
                 content: self.outbound_request_text(&next.text),
