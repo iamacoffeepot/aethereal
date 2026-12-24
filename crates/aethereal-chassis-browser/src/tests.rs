@@ -3,9 +3,10 @@
 
 use super::*;
 use aethereal_actor::{
-    Actors, Answered, Beginning, Fault, Given, Handle, Render, Seated, Services, Sleep, Slept, Source, Tick, Turn,
+    Actors, Answered, Beginning, Fault, Given, Handle, Render, Seated, Services, Sleep, Slept, Source, Tick, Tie, Turn,
     Unanswered, actor,
 };
+use aethereal_audio::{Audio, AudioBridge, AudioConfig, CreateTrack, MixerConfig, NoteOn, TrackCreated};
 use aethereal_data::{Bound, Encode, Kind, KindId, Plain, text};
 use aethereal_substrate::harness::{Turned, Unheard};
 use aethereal_substrate::{Inline, Jobs};
@@ -233,6 +234,59 @@ fn a_window_asked_to_open_close_or_show_in_a_mode_is_answered_no_host_within_the
     assert_eq!(opened.read::<Opened>()?, Opened::Refused(Unopened::NoHost));
     assert_eq!(moded.read::<ModeSet>()?, ModeSet::Refused(Unset::NoHost));
     assert_eq!(closed.read::<Closed>()?, Closed::Refused(Unclosed::NoHost));
+
+    Ok(())
+}
+
+#[test]
+fn an_audio_root_on_browser_feeds_worklet_chunks_after_frame() -> Result<(), Unheard> {
+    // Catches broken Audio actor -> AudioBridge -> WorkletFeeder flow when driven by Browser::frame().
+    let mut setup = Engine::new(NonZeroUsize::MIN, 1024, 0, 1 << 20, 0).with_cycle::<(Tick,)>();
+    let (bridge, sink) = AudioBridge::pair(MixerConfig::default());
+    let sample_rate_hertz = bridge.sample_rate_hertz();
+    let audio_config = AudioConfig { bridge: setup.hand(bridge), sample_rate_hertz };
+    let mut engine = setup.ready();
+    let Ok(id) = engine.add_root::<Audio>(&(), audio_config) else {
+        panic!("the audio root begins");
+    };
+    engine.record_turns();
+    let Some(seat) = engine.table().seat(id) else {
+        panic!("the audio root is seated");
+    };
+    let audio_root = Seated { id, seat };
+    let (outside, _arrivals) = engine.seat_outside()?;
+    let mut browser = Browser::new(engine, Still, Serving::Nothing, Hosted::Nothing);
+    let mut feeder = WorkletFeeder::new(sink);
+
+    ask::<_, TrackCreated>(&mut browser, outside, audio_root, &CreateTrack { name: text!("piano"), instrument: None });
+    assert_eq!(browser.frame(16.0), Ok(()));
+
+    let turned = browser.engine.take_turned();
+    let created = turned.iter().filter(|turn| turn.actor == outside).find_map(|turn| turn.read::<TrackCreated>().ok());
+    let Some(TrackCreated { track }) = created else {
+        panic!("audio root must create a track: {created:?}");
+    };
+
+    let note = NoteOn { track, pitch_midi: 64, velocity: 0.9, offset_frames: 0 };
+    let Ok(_) = browser.engine.send_outside(outside, audio_root, &note, |_| Tie::TELL) else {
+        panic!("note-on mail encodes");
+    };
+    assert_eq!(browser.frame(32.0), Ok(()));
+
+    let mut total_frames = 0_usize;
+    let mut peak = 0.0_f32;
+    let emitted = feeder.pump_chunks(|left, right| {
+        assert_eq!(left.len(), right.len());
+        total_frames += left.len();
+        for (&l, &r) in left.iter().zip(right.iter()) {
+            assert!(l.is_finite() && r.is_finite());
+            peak = peak.max(l.abs()).max(r.abs());
+        }
+    });
+
+    assert_eq!(emitted, DEFAULT_TARGET_BUFFER_FRAMES);
+    assert_eq!(total_frames, DEFAULT_TARGET_BUFFER_FRAMES);
+    assert!(peak > 0.01, "pumped browser worklet chunks must contain audible note audio, peak={peak}");
 
     Ok(())
 }

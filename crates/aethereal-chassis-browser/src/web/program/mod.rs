@@ -13,14 +13,17 @@ mod windows;
 pub use windows::WindowsSettings;
 
 use super::memory;
+use crate::audio::BrowserAudio;
 use crate::canvas::Shown;
 use crate::serving::{Drawing, Serving};
 use crate::{Browser, Cursors, EventLoop, Hosted, Listening, Performance};
 use aethereal_actor::{Service, Services};
+use aethereal_audio::{AudioAssetStore, AudioSink, MemoryAudioAssetStore};
 use aethereal_data::Plain;
 use aethereal_pace::Clockwork;
 use aethereal_substrate::{Engine, Host, InlineBlocking, ProgramError, Serves, Settled, Unbuilt};
 use aethereal_window::Hosting;
+use core::any::TypeId;
 use core::pin::Pin;
 use std::sync::Arc;
 use wasm_bindgen::{JsCast, JsError, JsValue};
@@ -37,6 +40,12 @@ pub struct RunningSettings {}
 /// root's bootstrap opened as a window, which the renderer's reaches through the host to open WebGPU on, and the ends
 /// the roots give the browser: the window root's, the renderer's, the page's listeners, and what its runner is made
 /// with, the services the roots serve its jobs (ADR-0034).
+/// Whether the `Audio` root actor served its real-time [`AudioSink`] during bootstrap.
+enum ServedAudio {
+    Unserved,
+    Served(Box<AudioSink>),
+}
+
 pub struct Paging {
     canvases: Vec<ShownCanvas>,
     serving: Serving,
@@ -46,6 +55,10 @@ pub struct Paging {
     services: Services,
     /// The pacer's clockwork: one that asks nothing until a root serves the pacer's.
     clockwork: Clockwork,
+    /// The audio root's real-time sink, driven by Web Audio `AudioWorklet` while the page runs (ADR-0073 §6).
+    audio: ServedAudio,
+    /// Whether any root explicitly served a custom `Service<dyn AudioAssetStore>`.
+    audio_asset_store_served: bool,
 }
 
 /// A canvas opened as a window, as the window root's bootstrap opened it.
@@ -64,6 +77,18 @@ impl Paging {
             listening: Vec::new(),
             services: Services::none(),
             clockwork: Clockwork::unlisted(),
+            audio: ServedAudio::Unserved,
+            audio_asset_store_served: false,
+        }
+    }
+
+    /// Registers an empty in-memory [`AudioAssetStore`] when `Audio` bootstrapped without an explicit asset store
+    /// service so browser jobs never touch a host filesystem (ADR-0073 §5–6).
+    fn install_default_audio_assets(&mut self) {
+        if matches!(self.audio, ServedAudio::Served(_)) && !self.audio_asset_store_served {
+            let default_store = Service::<dyn AudioAssetStore>::of(Arc::new(MemoryAudioAssetStore::new()));
+            self.services = default_store.added_to(self.services.clone());
+            self.audio_asset_store_served = true;
         }
     }
 
@@ -85,10 +110,18 @@ impl Paging {
     /// The program of `engine`, started, served as the roots asked, and listening as they did: the canvases are the
     /// page's, which its drawing draws to through their surfaces.
     fn start(self, engine: Engine) -> Started {
-        let Self { serving, hosted, listening, clockwork, .. } = self;
+        let Self { serving, hosted, mut listening, clockwork, audio, .. } = self;
         let browser = Browser::new(engine, Performance, serving, hosted).with_clockwork(clockwork);
+        let audio = match audio {
+            ServedAudio::Served(sink) => {
+                let driver = BrowserAudio::new(*sink);
+                register_audio_gesture_listeners(&driver, &mut listening);
+                driver
+            }
+            ServedAudio::Unserved => BrowserAudio::inactive(),
+        };
 
-        Started { browser, _listening: listening }
+        Started { browser, audio, _listening: listening }
     }
 }
 
@@ -99,12 +132,13 @@ pub type Starting = Pin<Box<dyn Future<Output = Result<Started, ProgramError>>>>
 /// listeners the roots gave it, kept for as long as it runs.
 pub struct Started {
     browser: Browser<Performance>,
+    audio: BrowserAudio,
     _listening: Vec<Listening>,
 }
 
 impl Started {
     /// Runs one frame, at the timestamp `requestAnimationFrame` handed its callback, in milliseconds, as
-    /// [`Browser::frame`] does.
+    /// [`Browser::frame`] does, then pumps rendered audio chunks to the `AudioWorklet` when audio is active.
     ///
     /// # Errors
     ///
@@ -115,7 +149,10 @@ impl Started {
     ///
     /// Panics with a turn's panic, and when a turn makes an actor under an id the table already holds (ADR-0008).
     pub fn frame(&mut self, timestamp_millis: f64) -> Result<(), ProgramError> {
-        self.browser.frame(timestamp_millis).map_err(ProgramError::Unbooted)
+        self.browser.frame(timestamp_millis).map_err(ProgramError::Unbooted)?;
+        let _ = self.audio.pump();
+
+        Ok(())
     }
 
     /// The engine, as of the last frame.
@@ -136,7 +173,8 @@ impl Host for Browser<Performance> {
     /// then starts it: its `Start` runs in the first frame the page calls (ADR-0020).
     fn run(settled: Settled<Self>) -> Result<Starting, ProgramError> {
         Ok(Box::pin(async move {
-            let (mut engine, paging) = settled.bootstrap(Paging::new()).await?;
+            let (mut engine, mut paging) = settled.bootstrap(Paging::new()).await?;
+            paging.install_default_audio_assets();
             engine.set_jobs(Arc::new(paging.runner()));
             // The page has one thread: a blocking actor's turn runs on it between steps (ADR-0072).
             engine.set_blocking(Arc::new(InlineBlocking));
@@ -168,9 +206,19 @@ impl Serves<Drawing> for Browser<Performance> {
     }
 }
 
+/// The audio root's real-time consumer sink, driven by Web Audio `AudioWorklet` while the page runs (ADR-0073 §6).
+impl Serves<AudioSink> for Browser<Performance> {
+    fn serve(paging: &mut Paging, sink: AudioSink) {
+        paging.audio = ServedAudio::Served(Box::new(sink));
+    }
+}
+
 /// Every service of every capability is kept the same way, so the host names none (ADR-0034).
 impl<S: ?Sized + Send + Sync + 'static> Serves<Service<S>> for Browser<Performance> {
     fn serve(paging: &mut Paging, service: Service<S>) {
+        if TypeId::of::<S>() == TypeId::of::<dyn AudioAssetStore>() {
+            paging.audio_asset_store_served = true;
+        }
         paging.services = service.added_to(paging.services.clone());
     }
 }
@@ -181,9 +229,47 @@ impl Serves<Listening> for Browser<Performance> {
     }
 }
 
+/// Registers page-level `pointerdown` and `keydown` listeners that unlock browser autoplay policy for `audio`.
+fn register_audio_gesture_listeners(audio: &BrowserAudio, listening: &mut Vec<Listening>) {
+    let Some(handle) = audio.gesture_handle() else {
+        return;
+    };
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let mut gestures = Listening::new();
+    let pointer_handle = handle.clone();
+    let _ = gestures.on(&window, "pointerdown", move |_| {
+        pointer_handle.resume_on_gesture();
+    });
+    let _ = gestures.on(&window, "keydown", move |_| {
+        handle.resume_on_gesture();
+    });
+    listening.push(gestures);
+}
+
 /// What the page did not open, or would not listen to, as `error` says, as a bootstrap's failure.
 fn unopened(error: JsError) -> Unbuilt {
     let message = JsValue::from(error).unchecked_into::<js_sys::Error>().message();
 
     Unbuilt::Unopened(String::from(message).into())
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Browser, Performance};
+    use aethereal_audio::Audio;
+    use aethereal_render::Renderer;
+    use aethereal_substrate::Host;
+    use aethereal_window::Windows;
+
+    #[test]
+    fn a_browser_program_listing_audio_reads_its_flags() {
+        // Catches missing `Serves<AudioSink>` / `Serves<Service<dyn AudioAssetStore>>` wiring on `Browser` or flag
+        // collisions between `Audio` (`audio.*`), `Windows`, and `Renderer`.
+        let program = Browser::<Performance>::program().root::<Windows>().root::<Renderer>().root::<Audio>();
+        let flags = program.flag_table();
+
+        assert!(flags.is_ok(), "the audio-enabled browser program's flags are read: {flags:?}");
+    }
 }
