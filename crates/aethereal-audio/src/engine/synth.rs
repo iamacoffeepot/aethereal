@@ -2,7 +2,6 @@
 //! velocity-sensitive acoustic/electric piano fallback synthesizer (ADR-0073 §4).
 
 use crate::ids::TrackId;
-use aethereal_data::Str;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::f32::consts::{FRAC_PI_4, LN_10, TAU};
@@ -12,20 +11,6 @@ const PARTIAL_COUNT: usize = 6;
 
 /// Micro-fade duration in milliseconds when stealing an active voice slot.
 const STEAL_FADE_MILLIS: f32 = 5.0;
-
-/// Immutable multi-sample instrument bank placeholder ready for Phase 2 SFZ decoding and Phase 1 off-thread `Arc`
-/// retirement verification.
-#[derive(Debug, Clone)]
-pub struct SampleBank {
-    /// Human-readable bank name.
-    pub name: Str,
-    /// Number of decoded sample regions.
-    pub region_count: u32,
-    /// Distinct velocity layers.
-    pub velocity_layers: u8,
-    /// Approximate resident PCM footprint in bytes.
-    pub memory_bytes: u64,
-}
 
 /// Lifecycle phase of one polyphonic voice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -237,18 +237,8 @@ fn process_block_performs_zero_heap_allocations_or_deallocations() {
 
     let ir_one = synthetic_ir(2_048, 5.0);
     let ir_two = synthetic_ir(2_048, 7.0);
-    let bank_one = Arc::new(SampleBank {
-        name: text!("concert-grand"),
-        region_count: 88,
-        velocity_layers: 8,
-        memory_bytes: 2_097_152,
-    });
-    let bank_two = Arc::new(SampleBank {
-        name: text!("felt-piano"),
-        region_count: 88,
-        velocity_layers: 4,
-        memory_bytes: 1_048_576,
-    });
+    let bank_one = Arc::new(SampleBank::empty_placeholder(text!("concert-grand"), 48_000, 8, 2_097_152));
+    let bank_two = Arc::new(SampleBank::empty_placeholder(text!("felt-piano"), 48_000, 4, 1_048_576));
 
     configure_initial_mix(&bridge, track_a, track_b, ir_one, bank_one);
 

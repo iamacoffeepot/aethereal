@@ -4,3 +4,4 @@ mod actor;
 mod bridge;
 mod dsp;
 mod offline;
+mod sfz;
