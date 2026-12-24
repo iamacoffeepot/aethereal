@@ -7,7 +7,7 @@
 use super::{INPUT_BYTES, PendingJournalEvent, QueueBridge, WorkerOrigin, WorkerRecord, truncate_utf8};
 use aethereal_actor::{Fault, Reply, Turn, path};
 use aethereal_bloomery_acp::{AcpSessions, HibernateSession, SessionConfig, SetSessionConfig, ThoughtLevel};
-use aethereal_bloomery_llm::AgentProfileName;
+use aethereal_bloomery_llm::{AgentProfileName, SessionId};
 use aethereal_bloomery_programs::{
     AgentSnapshotList, AgentSpawned, AgentToolSnapshot, AgentTranscript, AgentTranscriptEntry, ListAgents,
     ReadAgentTranscript, SpawnAgent,
@@ -230,13 +230,9 @@ pub fn handle_stage_agent_action(
         StageAgentAction::SwitchConfig { agent_id, profile, model, thought_level } => {
             return handle_switch_config(bridge, agent_id, &profile, &model, thought_level, turn);
         }
-        StageAgentAction::Prompt { agent_id, content } => (!content.as_str().trim().is_empty()).then(|| {
-            PendingJournalEvent::AgentPrompted(Box::new(AgentPrompted {
-                agent_id: AgentId(agent_id),
-                content,
-                media: Vec::new(),
-            }))
-        }),
+        StageAgentAction::Prompt { agent_id, content } => {
+            return handle_prompt_agent(bridge, agent_id, content, turn);
+        }
         StageAgentAction::OpenGeneration { agent_id, reason } => open_stage_generation_event(bridge, agent_id, reason),
         StageAgentAction::Compact { agent_id } => {
             if let Some(detail) = bridge.agent_view.detail(AgentId(agent_id), 0) {
@@ -255,8 +251,8 @@ pub fn handle_stage_agent_action(
             }
         }
         StageAgentAction::Stop { agent_id } => {
-            if let Some(detail) = bridge.agent_view.detail(AgentId(agent_id), 0) {
-                let session = detail.summary.session;
+            if let Some(state) = effective_agent_state(bridge, AgentId(agent_id)) {
+                let session = state.session;
                 bridge.workers.retain(|worker| !worker.origin.has_session(&session));
                 bridge.sync_stage_bus(turn)?;
                 Some(PendingJournalEvent::SessionCancelled(aethereal_bloomery_llm::SessionCancelled {
@@ -281,6 +277,104 @@ pub fn handle_stage_agent_action(
     Ok(())
 }
 
+struct EffectiveAgentState {
+    generation: u64,
+    session: SessionId,
+    phase: AgentPhase,
+    branch: Str,
+    config: AgentConfig,
+}
+
+fn effective_agent_state(bridge: &QueueBridge, agent_id: AgentId) -> Option<EffectiveAgentState> {
+    let summary = bridge.agent_view.detail(agent_id, 0)?.summary;
+    let mut state = EffectiveAgentState {
+        generation: summary.generation,
+        session: summary.session,
+        phase: summary.phase,
+        branch: summary.branch,
+        config: summary.config,
+    };
+    for pending in &bridge.pending_events {
+        match pending {
+            PendingJournalEvent::AgentGenerationOpened(opened) if opened.agent_id == agent_id => {
+                state.generation = opened.generation;
+                state.session = opened.session.clone();
+                state.branch = opened.branch.clone();
+                state.config = opened.config.clone();
+                state.phase = AgentPhase::Idle;
+            }
+            PendingJournalEvent::SessionCancelled(cancelled) if cancelled.session == state.session => {
+                state.phase = AgentPhase::Stopped;
+            }
+            PendingJournalEvent::AgentConfigChanged(changed) if changed.agent_id == agent_id => {
+                state.config = changed.config.clone();
+            }
+            PendingJournalEvent::AgentPrompted(prompted) if prompted.agent_id == agent_id => {
+                state.phase = AgentPhase::Running;
+            }
+            _ => {}
+        }
+    }
+    Some(state)
+}
+
+fn push_agent_session_config(
+    session: &SessionId,
+    config: &AgentConfig,
+    turn: &mut Turn<'_, QueueBridge>,
+) -> Result<(), Fault> {
+    if let AgentModelChoice::Explicit(model_id) = &config.model {
+        turn.to(path::<AcpSessions>(()))
+            .send(&SetSessionConfig { session: session.clone(), config: SessionConfig::Model(model_id.clone()) })?;
+    }
+    if let Some(level) = agent_thought_to_acp(config.thought_level) {
+        turn.to(path::<AcpSessions>(()))
+            .send(&SetSessionConfig { session: session.clone(), config: SessionConfig::ThoughtLevel(level) })?;
+    }
+    Ok(())
+}
+
+fn handle_prompt_agent(
+    bridge: &mut QueueBridge,
+    agent_id: u64,
+    content: Str,
+    turn: &mut Turn<'_, QueueBridge>,
+) -> Result<(), Fault> {
+    if content.as_str().trim().is_empty() {
+        return Ok(());
+    }
+    let id = AgentId(agent_id);
+    if let Some(state) = effective_agent_state(bridge, id) {
+        if matches!(state.phase, AgentPhase::Stopped | AgentPhase::Faulted) {
+            let next_generation = state.generation.saturating_add(1);
+            if let Ok(next_session) = id.session_id(next_generation) {
+                let reason = if state.phase == AgentPhase::Faulted {
+                    Str::from_static("Resumed after fault")
+                } else {
+                    Str::from_static("Resumed after stop")
+                };
+                push_agent_session_config(&next_session, &state.config, turn)?;
+                bridge.pending_events.push_back(PendingJournalEvent::AgentGenerationOpened(Box::new(
+                    AgentGenerationOpened {
+                        agent_id: id,
+                        session: next_session,
+                        generation: next_generation,
+                        branch: state.branch,
+                        config: state.config,
+                        reason,
+                    },
+                )));
+            }
+        }
+    }
+    bridge.pending_events.push_back(PendingJournalEvent::AgentPrompted(Box::new(AgentPrompted {
+        agent_id: id,
+        content,
+        media: Vec::new(),
+    })));
+    bridge.pump_journal_append(turn)
+}
+
 fn handle_switch_config(
     bridge: &mut QueueBridge,
     agent_id: u64,
@@ -290,33 +384,25 @@ fn handle_switch_config(
     turn: &mut Turn<'_, QueueBridge>,
 ) -> Result<(), Fault> {
     let config = stage_config_to_agent_config(profile, model, thought_level);
-    let existing = bridge.agent_view.detail(AgentId(agent_id), 0).map(|detail| detail.summary);
+    let existing = effective_agent_state(bridge, AgentId(agent_id));
     bridge.pending_events.push_back(PendingJournalEvent::AgentConfigChanged(Box::new(AgentConfigChanged {
         agent_id: AgentId(agent_id),
         config: config.clone(),
     })));
-    if let Some(summary) = existing {
-        if summary.config.profile == config.profile {
-            if let AgentModelChoice::Explicit(model_id) = &config.model {
-                turn.to(path::<AcpSessions>(())).send(&SetSessionConfig {
-                    session: summary.session.clone(),
-                    config: SessionConfig::Model(model_id.clone()),
-                })?;
-            }
-            if let Some(level) = agent_thought_to_acp(config.thought_level) {
-                turn.to(path::<AcpSessions>(()))
-                    .send(&SetSessionConfig { session: summary.session, config: SessionConfig::ThoughtLevel(level) })?;
-            }
+    if let Some(state) = existing {
+        if state.config.profile == config.profile {
+            push_agent_session_config(&state.session, &config, turn)?;
         } else {
-            let next_generation = summary.generation.saturating_add(1);
+            let next_generation = state.generation.saturating_add(1);
             if let Ok(next_session) = AgentId(agent_id).session_id(next_generation) {
                 let reason = text!("Switched provider to {}", config.profile);
+                push_agent_session_config(&next_session, &config, turn)?;
                 bridge.pending_events.push_back(PendingJournalEvent::AgentGenerationOpened(Box::new(
                     AgentGenerationOpened {
                         agent_id: AgentId(agent_id),
                         session: next_session,
                         generation: next_generation,
-                        branch: summary.branch,
+                        branch: state.branch,
                         config,
                         reason,
                     },
@@ -370,15 +456,15 @@ fn create_stage_agent_event(
 }
 
 fn open_stage_generation_event(bridge: &QueueBridge, agent_id: u64, reason: Str) -> Option<PendingJournalEvent> {
-    let detail = bridge.agent_view.detail(AgentId(agent_id), 0)?;
-    let next_generation = detail.summary.generation.saturating_add(1);
+    let state = effective_agent_state(bridge, AgentId(agent_id))?;
+    let next_generation = state.generation.saturating_add(1);
     let session = AgentId(agent_id).session_id(next_generation).ok()?;
     let event = AgentGenerationOpened {
         agent_id: AgentId(agent_id),
         session,
         generation: next_generation,
-        branch: detail.summary.branch,
-        config: detail.summary.config,
+        branch: state.branch,
+        config: state.config,
         reason: if reason.is_empty() {
             Str::from_static("Continued session")
         } else {

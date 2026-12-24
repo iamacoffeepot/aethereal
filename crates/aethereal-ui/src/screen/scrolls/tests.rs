@@ -982,3 +982,58 @@ fn a_short_section_that_grows_builds_the_new_row_beside_those_that_can_show_and_
     assert_eq!(grown, expected);
     assert_eq!(settled, windowed);
 }
+
+#[test]
+fn vertical_wheel_scrolls_horizontal_scroll_while_native_horizontal_and_vertical_stay_direct() {
+    // Catches standard vertical mouse wheels doing nothing over horizontal-only strips (`Scroll::across()`), native
+    // horizontal trackpad gestures being overridden by `delta_y`, or vertical-only scrolls changing behaviour.
+    let mut horizontal = screen();
+    let strip_children: Vec<Node> =
+        (0..10_u64).map(|i| Node::new(Segment::Item(ItemKey::new(i)), Column, sized(40.0, 40.0), vec![])).collect();
+    let strip = Node::new(Segment::Place(0), Scroll::across(), sized(VIEW, 50.0), strip_children);
+    laid(&mut horizontal, Tree::new(Node::new(Segment::Place(0), Column, Style::default(), vec![strip])), &[]);
+    let entry = hit(&horizontal, &list());
+
+    // Vertical-only wheel (`delta_x == 0.0`) slides a horizontal-only `Scroll`.
+    point(&mut horizontal, entry, PointerEvent::Wheel { x: 50.0, y: 25.0, delta_x: 0.0, delta_y: 45.0 });
+    assert_eq!(offset(&horizontal, &list()), 45.0);
+    point(&mut horizontal, entry, PointerEvent::Wheel { x: 50.0, y: 25.0, delta_x: 0.0, delta_y: -15.0 });
+    assert_eq!(offset(&horizontal, &list()), 30.0);
+
+    // Native horizontal wheel (`delta_x != 0.0`) uses `delta_x` directly without applying `delta_y`.
+    point(&mut horizontal, entry, PointerEvent::Wheel { x: 50.0, y: 25.0, delta_x: 25.0, delta_y: 80.0 });
+    assert_eq!(offset(&horizontal, &list()), 55.0);
+
+    // Vertical-only `Scroll` ignores pure horizontal wheel and stays unaffected on vertical wheel.
+    let mut vertical = screen();
+    let rows_children: Vec<Node> =
+        (0..20_u64).map(|i| Node::new(Segment::Item(ItemKey::new(i)), Column, sized(40.0, ROW), vec![])).collect();
+    let vertical_scroll = Node::new(Segment::Place(0), Scroll::down(), sized(50.0, VIEW), rows_children);
+    laid(&mut vertical, Tree::new(Node::new(Segment::Place(0), Column, Style::default(), vec![vertical_scroll])), &[]);
+    let v_entry = hit(&vertical, &list());
+    point(&mut vertical, v_entry, PointerEvent::Wheel { x: 25.0, y: 50.0, delta_x: 40.0, delta_y: 0.0 });
+    assert_eq!(offset(&vertical, &list()), 0.0);
+    point(&mut vertical, v_entry, PointerEvent::Wheel { x: 25.0, y: 50.0, delta_x: 0.0, delta_y: 35.0 });
+    assert_eq!(offset(&vertical, &list()), 35.0);
+
+    // Horizontal `Scroll` nested inside a vertical `Scroll`: vertical wheel scrolls the outer vertical container
+    // first while it has travel, then falls back to the inner horizontal strip once the outer scroll reaches its end.
+    let mut nested_screen = screen();
+    let inner_children: Vec<Node> =
+        (0..8_u64).map(|i| Node::new(Segment::Item(ItemKey::new(i)), Column, sized(40.0, 50.0), vec![])).collect();
+    let inner = Node::new(Segment::Place(0), Scroll::across(), sized(VIEW, 60.0), inner_children);
+    let tail = Node::new(Segment::Place(1), Column, sized(VIEW, 80.0), vec![]);
+    let outer = Node::new(Segment::Place(0), Scroll::down(), sized(VIEW, VIEW), vec![inner, tail]);
+    laid(&mut nested_screen, Tree::new(Node::new(Segment::Place(0), Column, Style::default(), vec![outer])), &[]);
+    let outer_path = list();
+    let inner_path = outer_path.child(Segment::Place(0));
+    let nested_entry = hit(&nested_screen, &inner_path);
+
+    point(&mut nested_screen, nested_entry, PointerEvent::Wheel { x: 25.0, y: 25.0, delta_x: 0.0, delta_y: 40.0 });
+    assert_eq!(offset(&nested_screen, &outer_path), 40.0);
+    assert_eq!(offset(&nested_screen, &inner_path), 0.0);
+
+    point(&mut nested_screen, nested_entry, PointerEvent::Wheel { x: 25.0, y: 25.0, delta_x: 0.0, delta_y: 30.0 });
+    assert_eq!(offset(&nested_screen, &outer_path), 40.0);
+    assert_eq!(offset(&nested_screen, &inner_path), 30.0);
+}

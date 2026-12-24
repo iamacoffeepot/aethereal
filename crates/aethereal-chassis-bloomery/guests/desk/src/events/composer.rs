@@ -105,6 +105,7 @@ impl Desk {
                 self.tool = ToolMode::None;
                 self.pen_preview.clear();
                 self.clear_submitted_markup();
+                self.presubscribe_agent_prompt_session(agent_id, turn)?;
                 let action = StageAgentAction::Prompt { agent_id, content: self.outbound_request_text(&sent_text) };
                 self.send_stage_command(&StageBusCommand::Agent(action), turn)?;
                 turn.subscribe::<Tick>();

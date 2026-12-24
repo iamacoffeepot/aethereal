@@ -754,8 +754,7 @@ impl Desk {
         }
         let prev_stage = self.stage_hub.active_stage.clone();
         let next_stage = snapshot.active_stage.clone();
-        let prev_active_running =
-            self.active_agent_summary().is_some_and(|a| a.phase == aethereal_bloomery_stage::StageAgentPhase::Running);
+        let prev_active_phase = self.active_agent_summary().map(|a| a.phase);
         self.stage_hub = snapshot;
         self.reconcile_pending_draft_bind(turn)?;
         let live_boot_sync = !self.is_sandbox()
@@ -768,7 +767,7 @@ impl Desk {
             self.drawer_cache.boot_stage_synced = true;
             self.sync_active_agent_for_stage(prev_stage.as_str(), next_stage.as_str(), turn)?;
         }
-        self.sync_active_agent_running_state(prev_active_running, turn)?;
+        self.sync_active_agent_running_state(prev_active_phase, turn)?;
         self.refresh_review_view_cache();
 
         if let OpenAgentStage::Agent(agent_id) = self.open_agent_stage {
