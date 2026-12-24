@@ -9,35 +9,44 @@
 //!   out;
 //! - themed chrome, written in markup: buttons, chips, tags, inputs, a grip bar, a tooltip, and rules, each taking the
 //!   [`Palette`](crate::palette::Palette) and, where it is pressed, a [`Tone`];
+//! - semantic actions, structural layout, and communication controls: [`ActionButton`], [`IconButton`], [`HeaderBar`],
+//!   [`ListRow`], [`InlineAlert`], and [`HoverCard`];
 //! - the rows a panel is built from, written in markup: a section's header, a labelled toggle and slider, a name and its
 //!   value, and a disclosure;
 //! - parts (ADR-0056: Parts), with state of their own: [`ConfirmButton`], a danger button that asks before it acts;
 //!   [`Dropdown`], a menu of options; [`TagEditor`], a list of tags with its suggestions and an inline input; and
 //!   [`Lightbox`], a picture magnified over the whole screen.
 
+mod action;
 mod chrome;
 mod confirm;
 mod dropdown;
+mod feedback;
 mod grip;
 mod icon;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod kit_tests;
 mod lightbox;
 mod menu;
 mod meter;
 mod modal;
 mod popover;
 mod rows;
+mod structure;
 mod tab;
 mod tag_editor;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 mod tone;
 
+pub use action::{ActionButton, ActionRole, ActionState, IconButton};
 pub use chrome::{
     ChipButton, ChromeButton, ChromeTab, GripBar, InlineTagInput, InputBox, PrimaryButton, RuleH, RuleV, TagBadge,
     TagChip, TooltipBox, input_box_field,
 };
 pub use confirm::{ConfirmButton, ConfirmButtonProps, Confirmed};
 pub use dropdown::{Choice, Chosen, Dropdown, DropdownProps, Options};
+pub use feedback::{AlertTone, HoverCard, InlineAlert};
 pub use grip::{Grip, Gripping};
 pub use icon::{Shape, StatusIcon, pulse};
 pub use lightbox::{Lightbox, LightboxProps};
@@ -46,6 +55,7 @@ pub use meter::{Budget, MeterBar};
 pub use modal::{ModalAction, ModalDialog, ModalDialogProps};
 pub use popover::{ModalSurface, PopoverSurface};
 pub use rows::{Disclosure, KeyValueRow, LabeledSlider, LabeledToggle, SectionHeader};
+pub use structure::{HeaderBar, ListRow};
 pub use tab::TabButton;
 pub use tag_editor::{TagEditor, TagEditorOut, TagEditorProps, TagSuggestion, tag_key};
 pub use tone::Tone;

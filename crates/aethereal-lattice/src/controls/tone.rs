@@ -169,6 +169,12 @@ impl Tone {
     pub const fn ink(self, palette: &Palette) -> Colour {
         palette.ink(self.label())
     }
+
+    /// Whether this tone represents a disabled control (`Tone::Disabled`).
+    #[must_use]
+    pub const fn is_disabled(self) -> bool {
+        matches!(self, Self::Disabled)
+    }
 }
 
 #[cfg(test)]
