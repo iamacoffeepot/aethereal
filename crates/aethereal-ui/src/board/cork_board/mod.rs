@@ -23,12 +23,16 @@ pub use defaults::{DefaultPins, DefaultSpec, Defaulting};
 pub use tools::{Answering, CorkBoardTools, CorkBoardToolsConfig};
 
 use super::{
-    BoardControl, BoardEvent, BoardReply, BoardSubscribe, ListScreens, PinScreen, PinnedScreen, ReorderScreen,
-    ScreenList, UnpinScreen,
+    BoardControl, BoardDriveReply, BoardEvent, BoardInspectReply, BoardReply, BoardSubscribe, DriveBoardScreen,
+    InspectBoardScreen, ListScreens, PinScreen, PinnedScreen, ReorderScreen, ScreenList, UnpinScreen,
 };
-use crate::{PinConfig, PinLayer, PinName, Pinned, Resize, Unpin, Viewport};
+use crate::{
+    InspectScreen, PinConfig, PinLayer, PinName, Pinned, Resize, SandboxAction, SandboxInput, SandboxInputApplied,
+    Sandboxable, ScreenInspected, Unpin, Viewport,
+};
 use aethereal_actor::{
-    Answered, Beginning, Ended, Fault, How, Level, ProtocolRef, Refused, Spawn, Speaks, Subscribers, Turn, actor, path,
+    Answered, Beginning, Ended, Fault, Held, How, Level, ProtocolRef, Refused, Reply, Spawn, Speaks, Subscribers, Turn,
+    actor, path,
 };
 use aethereal_data::{
     ActorPath, Bound, Boundary, Decode, DecodeError, Encode, EncodeError, Field, Kind, KindName, PathSegment, Plain,
@@ -44,6 +48,7 @@ use aethereal_tools::{Offer, Offered, Tools, Unlisted};
 use aethereal_window::{self as window, Event, InitialWindow, InitialWindows};
 use core::marker::PhantomData;
 use core::ops::Range;
+use std::collections::BTreeMap;
 
 /// What [`CorkBoard`] is configured with: the window it hosts screens on.
 #[derive(Bound)]
@@ -56,6 +61,27 @@ pub struct CorkBoardConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.ui.cork_board_offering")]
 pub struct Offering;
+
+/// Context kept while forwarding [`InspectScreen`] to a live pinned screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.ui.cork_board_inspecting")]
+pub struct BoardInspecting {
+    call: u64,
+}
+
+/// Context kept while forwarding [`SandboxInput`] to a live pinned screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.ui.cork_board_driving")]
+pub struct BoardDriving {
+    call: u64,
+}
+
+/// An in-flight [`DriveBoardScreen`] request awaiting [`SandboxInputApplied`] from a pinned screen.
+#[derive(Bound)]
+struct PendingDrive {
+    held: Held<BoardDriveReply>,
+    refusal_if_unapplied: Option<Str>,
+}
 
 /// Constrains [`PinLayer::Board`] pins to `rect` in logical window pixels (`Area::inherit`), or restores full window
 /// framing when `None`.
@@ -146,6 +172,9 @@ pub struct CorkBoard<D = ()> {
     next: u64,
     defaults: DefaultsState,
     subscribers: Subscribers<Hearing>,
+    inspecting: BTreeMap<u64, Held<BoardInspectReply>>,
+    driving: BTreeMap<u64, PendingDrive>,
+    next_call: u64,
     listed: PhantomData<fn() -> D>,
 }
 
@@ -161,6 +190,9 @@ impl<D> Schema for CorkBoard<D> {
             Field { name: "next", shape: u64::SHAPE },
             Field { name: "defaults", shape: DefaultsState::SHAPE },
             Field { name: "subscribers", shape: Subscribers::<Hearing>::SHAPE },
+            Field { name: "inspecting", shape: BTreeMap::<u64, Held<BoardInspectReply>>::SHAPE },
+            Field { name: "driving", shape: BTreeMap::<u64, PendingDrive>::SHAPE },
+            Field { name: "next_call", shape: u64::SHAPE },
         ],
     };
 }
@@ -180,6 +212,8 @@ where
     u64: Encode<B>,
     DefaultsState: Encode<B>,
     Subscribers<Hearing>: Encode<B>,
+    BTreeMap<u64, Held<BoardInspectReply>>: Encode<B>,
+    BTreeMap<u64, PendingDrive>: Encode<B>,
 {
     fn encode(&self, out: &mut Writer<'_, B>) -> Result<(), EncodeError> {
         self.frame.encode(out)?;
@@ -189,7 +223,10 @@ where
         self.pins.encode(out)?;
         self.next.encode(out)?;
         self.defaults.encode(out)?;
-        self.subscribers.encode(out)
+        self.subscribers.encode(out)?;
+        self.inspecting.encode(out)?;
+        self.driving.encode(out)?;
+        self.next_call.encode(out)
     }
 }
 
@@ -203,6 +240,8 @@ where
     u64: Decode<B>,
     DefaultsState: Decode<B>,
     Subscribers<Hearing>: Decode<B>,
+    BTreeMap<u64, Held<BoardInspectReply>>: Decode<B>,
+    BTreeMap<u64, PendingDrive>: Decode<B>,
 {
     fn decode(input: &mut Reader<'_, B>) -> Result<Self, DecodeError> {
         Ok(Self {
@@ -214,6 +253,9 @@ where
             next: u64::decode(input)?,
             defaults: DefaultsState::decode(input)?,
             subscribers: Subscribers::decode(input)?,
+            inspecting: BTreeMap::decode(input)?,
+            driving: BTreeMap::decode(input)?,
+            next_call: u64::decode(input)?,
             listed: PhantomData,
         })
     }
@@ -290,6 +332,13 @@ impl<D> CorkBoard<D> {
 
     /// The half-open index range in `self.pins` belonging to `layer` (empty at its insertion point when the layer has
     /// no pins).
+    fn allocate_call(&mut self) -> u64 {
+        let call = self.next_call;
+        self.next_call += 1;
+
+        call
+    }
+
     fn layer_range(&self, layer: PinLayer) -> Range<usize> {
         let start = self.pins.iter().position(|pin| pin.layer >= layer).unwrap_or(self.pins.len());
         let end =
@@ -329,6 +378,9 @@ impl<D: DefaultPins> CorkBoard<D> {
             next: 0,
             defaults,
             subscribers: Subscribers::new(),
+            inspecting: BTreeMap::new(),
+            driving: BTreeMap::new(),
+            next_call: 0,
             listed: PhantomData,
         })
     }
@@ -516,6 +568,114 @@ impl<D: DefaultPins> CorkBoard<D> {
     #[request]
     fn list_screens(&mut self, _: ListScreens, turn: &mut Turn<'_, Self>) -> Result<ScreenList, Fault> {
         Ok(ScreenList { board: turn.path().clone(), viewport: self.viewport, screens: self.screens() })
+    }
+
+    /// Forwards [`InspectScreen`] to the live pinned screen named `request.name`.
+    #[request]
+    fn inspect_screen(
+        &mut self,
+        request: InspectBoardScreen,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<BoardInspectReply>, Fault> {
+        let Some(pin) = self.pins.iter().find(|pin| pin.name == request.name) else {
+            return Ok(Reply::Now(BoardInspectReply::Refused(text!("no screen named `{}` is pinned", request.name))));
+        };
+        let Some(screen) = turn.cast::<Sandboxable>(pin.actor) else {
+            return Ok(Reply::Now(BoardInspectReply::Refused(text!(
+                "pinned screen `{}` ({}) does not support UI inspection",
+                pin.name,
+                pin.kind
+            ))));
+        };
+
+        let call = self.allocate_call();
+        let (held, later) = turn.hold();
+        let inspect = InspectScreen {
+            focus_path: request.focus_path,
+            include_non_interactive: request.include_non_interactive.unwrap_or(true),
+        };
+        turn.to(screen).ask(&inspect, &BoardInspecting { call })?;
+        self.inspecting.insert(call, held);
+
+        Ok(Reply::Later(later))
+    }
+
+    /// Relays a pinned screen's [`ScreenInspected`] snapshot back to the caller.
+    #[answer]
+    fn inspected(
+        &mut self,
+        (answered, BoardInspecting { call }): (Answered<ScreenInspected>, BoardInspecting),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(held) = self.inspecting.remove(&call) else {
+            return Ok(());
+        };
+        let reply = match answered {
+            Answered::Yes(snapshot) => BoardInspectReply::Inspected(snapshot),
+            Answered::No(why) => BoardInspectReply::Refused(text!("pinned screen did not answer inspect: {why:?}")),
+        };
+        turn.answer(held, &reply)?;
+
+        Ok(())
+    }
+
+    /// Forwards [`SandboxInput`] to the live pinned screen named `request.name`.
+    #[request]
+    fn drive_screen(
+        &mut self,
+        request: DriveBoardScreen,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<BoardDriveReply>, Fault> {
+        let Some(pin) = self.pins.iter().find(|pin| pin.name == request.name) else {
+            return Ok(Reply::Now(BoardDriveReply::Refused(text!("no screen named `{}` is pinned", request.name))));
+        };
+        let Some(screen) = turn.cast::<Sandboxable>(pin.actor) else {
+            return Ok(Reply::Now(BoardDriveReply::Refused(text!(
+                "pinned screen `{}` ({}) does not support synthetic UI input",
+                pin.name,
+                pin.kind
+            ))));
+        };
+
+        let refusal_if_unapplied = match &request.action {
+            SandboxAction::ClickPath { path } | SandboxAction::HoverPath { path } => {
+                Some(text!("no visible hit target at path `{path}` on screen `{}`", request.name))
+            }
+            SandboxAction::ClickLabel { text: label } => {
+                Some(text!("no visible interactive widget labeled `{label}` on screen `{}`", request.name))
+            }
+            _ => None,
+        };
+
+        let call = self.allocate_call();
+        let (held, later) = turn.hold();
+        let input = SandboxInput { action: request.action };
+        turn.to(screen).ask(&input, &BoardDriving { call })?;
+        self.driving.insert(call, PendingDrive { held, refusal_if_unapplied });
+
+        Ok(Reply::Later(later))
+    }
+
+    /// Relays a pinned screen's [`SandboxInputApplied`] outcome back to the caller.
+    #[answer]
+    fn driven(
+        &mut self,
+        (answered, BoardDriving { call }): (Answered<SandboxInputApplied>, BoardDriving),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(pending) = self.driving.remove(&call) else {
+            return Ok(());
+        };
+        let reply = match answered {
+            Answered::Yes(applied) if !applied.applied => {
+                pending.refusal_if_unapplied.map_or(BoardDriveReply::Applied(applied), BoardDriveReply::Refused)
+            }
+            Answered::Yes(applied) => BoardDriveReply::Applied(applied),
+            Answered::No(why) => BoardDriveReply::Refused(text!("pinned screen did not answer input: {why:?}")),
+        };
+        turn.answer(pending.held, &reply)?;
+
+        Ok(())
     }
 
     /// A subscriber has ended, and is dropped; or a pinned screen ended on its own or trapped, and is dropped from the

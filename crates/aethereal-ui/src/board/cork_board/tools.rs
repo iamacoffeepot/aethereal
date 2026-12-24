@@ -1,14 +1,18 @@
-//! The corkboard's tools (`pin_screen`, `unpin_screen`, `reorder_screen`, `list_screens`), served by one worker
-//! [`CorkBoardTools`] that [`CorkBoard`](super::CorkBoard) spawns and offers to `Tools` as it begins.
+//! The corkboard's tools (`pin_screen`, `unpin_screen`, `reorder_screen`, `list_screens`, `inspect_screen`,
+//! `drive_screen`), served by one worker [`CorkBoardTools`] that [`CorkBoard`](super::CorkBoard) spawns and offers to
+//! `Tools` as it begins.
 
-use super::{BoardControl, BoardReply, ListScreens, PinScreen, ReorderScreen, ScreenList, UnpinScreen};
+use super::{
+    BoardControl, BoardDriveReply, BoardInspectReply, BoardReply, DriveBoardScreen, InspectBoardScreen, ListScreens,
+    PinScreen, ReorderScreen, ScreenList, UnpinScreen,
+};
 use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, ProtocolRef, Reply, Turn, actor};
 use aethereal_data::{Bound, Budget, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_tools::{Call, Called, Done, ToolSheet, ToolSpec, Tooling};
 use std::collections::BTreeMap;
 
 /// The most bytes reading a board tool's input may take.
-const INPUT_BYTES: usize = 8 * 1024;
+const INPUT_BYTES: usize = 16 * 1024;
 
 /// What the worker keeps for its ask of [`CorkBoard`](super::CorkBoard): which call it answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -40,6 +44,8 @@ enum Order {
     Unpin(UnpinScreen),
     Reorder(ReorderScreen),
     List(ListScreens),
+    Inspect(InspectBoardScreen),
+    Drive(DriveBoardScreen),
 }
 
 #[actor(parent = Anywhere)]
@@ -57,6 +63,8 @@ impl CorkBoardTools {
             UnpinScreen::NAME => read::<UnpinScreen>(input).map(Order::Unpin),
             ReorderScreen::NAME => read::<ReorderScreen>(input).map(Order::Reorder),
             ListScreens::NAME => read::<ListScreens>(input).map(Order::List),
+            InspectBoardScreen::NAME => read::<InspectBoardScreen>(input).map(Order::Inspect),
+            DriveBoardScreen::NAME => read::<DriveBoardScreen>(input).map(Order::Drive),
             other => Err(text!("the corkboard has no tool named `{other}`")),
         };
         let order = match order {
@@ -78,6 +86,12 @@ impl CorkBoardTools {
             }
             Order::List(list) => {
                 turn.to(self.board).ask(&list, &answering)?;
+            }
+            Order::Inspect(inspect) => {
+                turn.to(self.board).ask(&inspect, &answering)?;
+            }
+            Order::Drive(drive) => {
+                turn.to(self.board).ask(&drive, &answering)?;
             }
         }
         self.calls.insert(answering.call, held);
@@ -116,6 +130,38 @@ impl CorkBoardTools {
 
         self.answer(answering, &called, turn)
     }
+
+    /// What the board answered to `inspect_screen`.
+    #[answer]
+    fn inspected(
+        &mut self,
+        (answered, answering): (Answered<BoardInspectReply>, Answering),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let called = match answered {
+            Answered::Yes(BoardInspectReply::Inspected(snapshot)) => Called::output(turn, to_bytes(&snapshot)?),
+            Answered::Yes(BoardInspectReply::Refused(why)) => Called::Refused(why),
+            Answered::No(why) => Called::Refused(text!("the corkboard did not answer inspect: {why:?}")),
+        };
+
+        self.answer(answering, &called, turn)
+    }
+
+    /// What the board answered to `drive_screen`.
+    #[answer]
+    fn driven(
+        &mut self,
+        (answered, answering): (Answered<BoardDriveReply>, Answering),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let called = match answered {
+            Answered::Yes(BoardDriveReply::Applied(applied)) => Called::output(turn, to_bytes(&applied)?),
+            Answered::Yes(BoardDriveReply::Refused(why)) => Called::Refused(why),
+            Answered::No(why) => Called::Refused(text!("the corkboard did not answer drive: {why:?}")),
+        };
+
+        self.answer(answering, &called, turn)
+    }
 }
 
 impl CorkBoardTools {
@@ -127,6 +173,8 @@ impl CorkBoardTools {
             ToolSheet::of_spec::<UnpinScreen>(),
             ToolSheet::of_spec::<ReorderScreen>(),
             ToolSheet::json_spec::<ListScreens>(),
+            ToolSheet::of_spec::<InspectBoardScreen>(),
+            ToolSheet::json_spec::<DriveBoardScreen>(),
         ]
     }
 

@@ -2,7 +2,7 @@
 //! data, and each tool's spec, built without the `board` feature, so a program that only calls the board's tools names
 //! them here.
 
-use crate::{PinLayer, PinName, Viewport};
+use crate::{PinLayer, PinName, SandboxAction, SandboxInputApplied, ScreenInspected, Viewport};
 use aethereal_actor::protocol;
 use aethereal_data::{ActorPath, KindName, Plain, Str};
 use aethereal_tools::{Done, ToolSpec};
@@ -14,6 +14,8 @@ use aethereal_tools::{Done, ToolSpec};
     UnpinScreen(answers = BoardReply),
     ReorderScreen(answers = BoardReply),
     ListScreens(answers = ScreenList),
+    InspectBoardScreen(answers = BoardInspectReply),
+    DriveBoardScreen(answers = BoardDriveReply),
 )]
 pub struct BoardControl;
 
@@ -67,6 +69,33 @@ pub struct ReorderScreen {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.ui.list_screens")]
 pub struct ListScreens;
+
+/// Inspects a live pinned screen's laid-out widget tree and deterministic UX/layout audit findings: answered with
+/// [`BoardInspectReply`].
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.ui.inspect_board_screen")]
+pub struct InspectBoardScreen {
+    /// The pinned screen's name on the board (as reported by `list_screens`, e.g. `desk`).
+    #[flag(position)]
+    pub name: PinName,
+    /// Optional canonical `KeyPath` string (as returned by X-ray or a prior inspection) to scope the report.
+    #[flag(short = 'f')]
+    pub focus_path: Option<Str>,
+    /// Whether to include non-interactive nodes in the snapshot (defaults to `true`).
+    pub include_non_interactive: Option<bool>,
+}
+
+/// Dispatches a semantic or synthetic pointer/keyboard action directly into a live pinned screen on the board:
+/// answered with [`BoardDriveReply`].
+#[derive(Debug, Clone, PartialEq, Plain)]
+#[kind(name = "aether.ui.drive_board_screen")]
+pub struct DriveBoardScreen {
+    /// The pinned screen's name on the board (as reported by `list_screens`, e.g. `desk`).
+    pub name: PinName,
+    /// Semantic or synthetic interaction (`ClickPath`, `HoverPath`, `ClickLabel`, `ClickAt`, `HoverAt`, `WheelAt`,
+    /// `Key`, `TypeText`) to dispatch onto the pinned screen.
+    pub action: SandboxAction,
+}
 
 /// One pinned screen on the board, as `list_screens` and `pin_screen` report it.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -125,6 +154,22 @@ pub enum BoardReply {
     Refused(Str),
 }
 
+/// What `CorkBoard` answers to [`InspectBoardScreen`].
+#[derive(Debug, Clone, PartialEq, Plain)]
+#[kind(name = "aether.ui.board_inspect_reply")]
+pub enum BoardInspectReply {
+    Inspected(ScreenInspected),
+    Refused(Str),
+}
+
+/// What `CorkBoard` answers to [`DriveBoardScreen`].
+#[derive(Debug, Clone, PartialEq, Plain)]
+#[kind(name = "aether.ui.board_drive_reply")]
+pub enum BoardDriveReply {
+    Applied(SandboxInputApplied),
+    Refused(Str),
+}
+
 /// `pin_screen`.
 impl ToolSpec for PinScreen {
     const NAME: &'static str = "pin_screen";
@@ -162,4 +207,26 @@ impl ToolSpec for ListScreens {
         with the board's own path and the window `viewport` every screen spans.";
     type Input = Self;
     type Output = ScreenList;
+}
+
+/// `inspect_screen`.
+impl ToolSpec for InspectBoardScreen {
+    const NAME: &'static str = "inspect_screen";
+    const DOC: &'static str = "Returns the laid-out widget tree (path, name, text, bounds, clip visibility, \
+        interactivity) and deterministic UX/layout audit findings (viewport overflow, clipped content, overlapping, \
+        zero-size, or small hit targets, popup surface blend, low-contrast text) for a live pinned screen on the \
+        board. Pass `focus_path` to scope inspection to a widget subtree, or `include_non_interactive: false` for \
+        interactive controls only.";
+    type Input = Self;
+    type Output = ScreenInspected;
+}
+
+/// `drive_screen`.
+impl ToolSpec for DriveBoardScreen {
+    const NAME: &'static str = "drive_screen";
+    const DOC: &'static str = "Dispatches a semantic or synthetic UI action (`ClickPath`, `HoverPath`, `ClickLabel`, \
+        `ClickAt`, `HoverAt`, `WheelAt`, `Key`, `TypeText`) directly into a live pinned screen on the board without \
+        pixel-coordinate guessing. Returns hit target, focus metadata, and raised event count.";
+    type Input = Self;
+    type Output = SandboxInputApplied;
 }

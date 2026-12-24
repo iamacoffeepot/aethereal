@@ -1,10 +1,11 @@
 //! Hit-box resolution and synthetic input dispatch for [`Screen::sandbox_input`].
 
+use super::audit::extract_node_text;
 use super::{SandboxAction, SandboxInput, SandboxInputApplied};
 use crate::input::First;
 use crate::screen::input::Heard;
 use crate::screen::keys::Role;
-use crate::screen::{Listed, Screen};
+use crate::screen::{Last, Listed, Screen};
 use crate::table::Focus;
 use crate::tree::KeyPath;
 use aethereal_actor::{ProtocolRef, Time};
@@ -124,6 +125,8 @@ pub fn apply_sandbox_input(
     match input.action {
         SandboxAction::ClickAt { at } => apply_click_at(screen, at, me, now),
         SandboxAction::ClickPath { path } => apply_click_path(screen, &path, me, now),
+        SandboxAction::HoverPath { path } => apply_hover_path(screen, &path, me, now),
+        SandboxAction::ClickLabel { text } => apply_click_label(screen, &text, me, now),
         SandboxAction::HoverAt { at } => apply_hover_at(screen, at, me, now),
         SandboxAction::WheelAt { at, delta } => apply_wheel_at(screen, at, delta, me, now),
         SandboxAction::Key { code, key } => apply_key(screen, code, key, first),
@@ -192,6 +195,18 @@ fn apply_click_at(
     (applied, steps)
 }
 
+fn find_visible_hit_by_path<'a>(targets: &'a [HitTarget], path: &Str) -> Option<&'a HitTarget> {
+    targets.iter().rev().find(|target| {
+        let matches_path = !target.is_backdrop && target.path_str == *path;
+        let visible = !is_empty_rect(target.screen_rect);
+        matches_path && visible
+    })
+}
+
+fn target_center(target: &HitTarget) -> Vec2 {
+    (target.screen_rect.min + target.screen_rect.max) * 0.5
+}
+
 fn apply_click_path(
     screen: &mut Screen,
     path: &Str,
@@ -199,17 +214,73 @@ fn apply_click_path(
     now: Time,
 ) -> (SandboxInputApplied, Vec<Heard>) {
     let targets = collect_hit_targets(screen);
-    let found = targets.iter().rev().find(|target| {
-        let matches_path = !target.is_backdrop && target.path_str == *path;
-        let visible = !is_empty_rect(target.screen_rect);
-        matches_path && visible
-    });
-
-    let Some(target) = found else {
+    let Some(target) = find_visible_hit_by_path(&targets, path) else {
         return (unapplied_result(screen), Vec::new());
     };
 
-    let center = (target.screen_rect.min + target.screen_rect.max) * 0.5;
+    apply_click_at(screen, target_center(target), me, now)
+}
+
+fn apply_hover_path(
+    screen: &mut Screen,
+    path: &Str,
+    me: ProtocolRef<Hearer>,
+    now: Time,
+) -> (SandboxInputApplied, Vec<Heard>) {
+    let targets = collect_hit_targets(screen);
+    let Some(target) = find_visible_hit_by_path(&targets, path) else {
+        return (unapplied_result(screen), Vec::new());
+    };
+
+    apply_hover_at(screen, target_center(target), me, now)
+}
+
+fn apply_click_label(
+    screen: &mut Screen,
+    label: &Str,
+    me: ProtocolRef<Hearer>,
+    now: Time,
+) -> (SandboxInputApplied, Vec<Heard>) {
+    let needle = label.as_str().trim();
+    if needle.is_empty() {
+        return (unapplied_result(screen), Vec::new());
+    }
+    let Last::Built(tree) = &screen.unkept.last else {
+        return (unapplied_result(screen), Vec::new());
+    };
+
+    let targets = collect_hit_targets(screen);
+    let mut fallback: Option<Vec2> = None;
+    let mut direct: Option<Vec2> = None;
+
+    for target in &targets {
+        if target.is_backdrop || is_empty_rect(target.screen_rect) {
+            continue;
+        }
+        let Some(node) = tree.find(&target.path) else {
+            continue;
+        };
+        if node.widget().disabled() {
+            continue;
+        }
+        let matches_name = node.name().is_some_and(|name| name.trim() == needle);
+        let matches_text = extract_node_text(node).as_str().trim() == needle;
+        if !matches_name && !matches_text {
+            continue;
+        }
+
+        let center = target_center(target);
+        fallback = Some(center);
+        let directly_hittable = top_hit_at(&targets, center).is_some_and(|top| top.entry == target.entry);
+        if directly_hittable && direct.is_none() {
+            direct = Some(center);
+        }
+    }
+
+    let Some(center) = direct.or(fallback) else {
+        return (unapplied_result(screen), Vec::new());
+    };
+
     apply_click_at(screen, center, me, now)
 }
 
