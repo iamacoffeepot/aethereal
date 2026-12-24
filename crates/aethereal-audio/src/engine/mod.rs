@@ -1,7 +1,8 @@
-//! Host DSP engine, lock-free bridge, convolution reverb, offline WAV renderer, and runnable [`Audio`](crate::Audio)
-//! actor handlers (ADR-0073).
+//! Host DSP engine, lock-free bridge, convolution reverb, offline WAV renderer, asset store service, and runnable
+//! [`Audio`](crate::Audio) actor handlers (ADR-0073).
 
 mod actor;
+mod asset_store;
 mod biquad;
 mod bootstrap;
 mod bridge;
@@ -18,7 +19,10 @@ mod synth;
 mod tests;
 mod wav;
 
-pub use actor::AudioState;
+pub use actor::{AudioState, LoadedInstrument, LoadedReverb};
+#[cfg(not(target_arch = "wasm32"))]
+pub use asset_store::FsAudioAssetStore;
+pub use asset_store::{AssetStoreError, AudioAssetStore, MemoryAudioAssetStore};
 pub use bootstrap::AudioSettings;
 pub use bridge::{AudioBridge, AudioCommand, AudioSink};
 pub use mixer_engine::{

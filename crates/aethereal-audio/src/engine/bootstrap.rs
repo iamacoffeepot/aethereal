@@ -1,16 +1,23 @@
-//! Host bootstrap wiring for the [`Audio`] root actor (ADR-0029, ADR-0073 §1).
+//! Host bootstrap wiring for the [`Audio`] root actor (ADR-0029, ADR-0034, ADR-0073 §1, §5).
 
+use crate::engine::asset_store::AudioAssetStore;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::engine::asset_store::FsAudioAssetStore;
 use crate::engine::bridge::{AudioBridge, AudioSink};
 use crate::engine::mixer_engine::{
     DEFAULT_MAX_BLOCK_FRAMES, DEFAULT_MAX_TRACKS, DEFAULT_MAX_VOICES, DEFAULT_SAMPLE_RATE_HERTZ, MixerConfig,
 };
 use crate::engine::reverb::{DEFAULT_MAX_REVERB_PARTITIONS, DEFAULT_REVERB_PARTITION_FRAMES};
 use crate::root::{Audio, AudioConfig};
+use aethereal_actor::Service;
 use aethereal_data::Plain;
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Serves, Unbuilt};
+use alloc::string::String;
+#[cfg(not(target_arch = "wasm32"))]
+use alloc::sync::Arc;
 
 /// Configuration section `audio` for bootstrapping [`Audio`] on any host chassis.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.audio.settings")]
 #[settings]
 pub struct AudioSettings {
@@ -23,6 +30,9 @@ pub struct AudioSettings {
     /// Preallocated mixer track slots (default `32`).
     #[flag]
     pub max_tracks: u32,
+    /// Optional host directory containing `instruments/` and `reverbs/` packs (empty leaves asset store to host).
+    #[flag]
+    pub assets_dir: String,
 }
 
 impl Default for AudioSettings {
@@ -31,6 +41,7 @@ impl Default for AudioSettings {
             sample_rate_hertz: DEFAULT_SAMPLE_RATE_HERTZ,
             max_voices: u32::try_from(DEFAULT_MAX_VOICES).unwrap_or(128),
             max_tracks: u32::try_from(DEFAULT_MAX_TRACKS).unwrap_or(32),
+            assets_dir: String::new(),
         }
     }
 }
@@ -38,7 +49,7 @@ impl Default for AudioSettings {
 impl AudioSettings {
     /// Converts these settings into a [`MixerConfig`].
     #[must_use]
-    pub const fn mixer_config(self) -> MixerConfig {
+    pub const fn mixer_config(&self) -> MixerConfig {
         MixerConfig {
             sample_rate_hertz: self.sample_rate_hertz,
             max_voices: self.max_voices as usize,
@@ -50,7 +61,7 @@ impl AudioSettings {
     }
 }
 
-impl<H: Host + Serves<AudioSink>> Bootstrap<H> for Audio {
+impl<H: Host + Serves<AudioSink> + Serves<Service<dyn AudioAssetStore>>> Bootstrap<H> for Audio {
     const SECTION: &'static str = "audio";
     type Settings = AudioSettings;
     type Needs = ();
@@ -60,6 +71,11 @@ impl<H: Host + Serves<AudioSink>> Bootstrap<H> for Audio {
         let (bridge, sink) = AudioBridge::pair(settings.mixer_config());
         let bridge = cx.hand(bridge);
         let config = AudioConfig { bridge, sample_rate_hertz: settings.sample_rate_hertz };
+        #[cfg(not(target_arch = "wasm32"))]
+        if !settings.assets_dir.is_empty() {
+            let store = FsAudioAssetStore::new(settings.assets_dir);
+            cx.serve(Service::<dyn AudioAssetStore>::of(Arc::new(store)));
+        }
         cx.begin(&(), config)?;
         cx.serve::<AudioSink>(sink);
 
