@@ -1,14 +1,21 @@
 //! Lock-free `AudioBridge` / `AudioSink` verification: commands, telemetry, and off-thread `Arc` retirement
 //! (ADR-0073 §2).
 
-use crate::engine::bridge::{AudioBridge, AudioCommand};
+use crate::engine::bridge::{AudioBridge, AudioCommand, AudioSink};
 use crate::engine::mixer_engine::MixerConfig;
 use crate::engine::reverb::ConvolverIr;
+use crate::engine::smoother::decibels_to_linear;
 use crate::engine::synth::SampleBank;
 use crate::ids::TrackId;
+use crate::mail::PedalKind;
+use crate::mixer::TrackStrip;
 use aethereal_data::text;
-use alloc::sync::Arc;
+use alloc::sync::{Arc, Weak};
 use alloc::vec;
+use alloc::vec::Vec;
+use std::sync::Barrier;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
 
 #[test]
 fn bridge_pushes_commands_publishes_telemetry_and_retires_arcs_off_audio_thread() {
@@ -64,4 +71,197 @@ fn bridge_pushes_commands_publishes_telemetry_and_retires_arcs_off_audio_thread(
     assert_eq!(retired, 2);
     assert_eq!(ir_one_weak.strong_count(), 0, "ConvolverIr must be dropped once producer drains retire queue");
     assert_eq!(bank_one_weak.strong_count(), 0, "SampleBank must be dropped once producer drains retire queue");
+}
+
+fn send_retrying(bridge: &AudioBridge, mut command: AudioCommand) {
+    while let Err(returned) = bridge.send(command) {
+        command = returned;
+        thread::yield_now();
+    }
+}
+
+fn render_checked_blocks(sink: &mut AudioSink, block: &mut [f32], count: usize, limiter_ceiling: f32, phase: &str) {
+    for _ in 0..count {
+        sink.process_block(block);
+        for &sample in block.iter() {
+            assert!(sample.is_finite(), "consumer rendered non-finite sample in {phase}");
+            assert!(sample.abs() <= limiter_ceiling, "consumer exceeded limiter ceiling in {phase}: {sample}");
+        }
+    }
+}
+
+fn enqueue_synchronized_swaps(
+    bridge: &AudioBridge,
+    track: TrackId,
+    count: u32,
+) -> (Vec<Weak<ConvolverIr>>, Vec<Weak<SampleBank>>) {
+    let mut weak_irs = Vec::with_capacity(count as usize);
+    let mut weak_banks = Vec::with_capacity(count as usize);
+    for index in 0..count {
+        let ir = Arc::new(
+            ConvolverIr::from_stereo_ir(&[1.0, 0.25], &[1.0, 0.2], 48_000, 128)
+                .expect("small stereo IR partitions cleanly"),
+        );
+        weak_irs.push(Arc::downgrade(&ir));
+        send_retrying(bridge, AudioCommand::SetReverbIr { ir: Some(ir) });
+
+        let bank = Arc::new(SampleBank {
+            name: text!("stress-piano"),
+            region_count: 88,
+            velocity_layers: 4,
+            memory_bytes: u64::from(index + 1) * 4_096,
+        });
+        weak_banks.push(Arc::downgrade(&bank));
+        send_retrying(bridge, AudioCommand::SetTrackSampleBank { track, bank: Some(bank) });
+    }
+    send_retrying(bridge, AudioCommand::SetReverbIr { ir: None });
+    send_retrying(bridge, AudioCommand::SetTrackSampleBank { track, bank: None });
+
+    (weak_irs, weak_banks)
+}
+
+#[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+fn run_concurrent_stress_producer(
+    bridge: &mut AudioBridge,
+    track: TrackId,
+) -> (Vec<Weak<ConvolverIr>>, Vec<Weak<SampleBank>>, usize) {
+    let mut weak_irs = Vec::with_capacity(100);
+    let mut weak_banks = Vec::with_capacity(100);
+    let mut total_retired = 0_usize;
+
+    for step in 0..300_u32 {
+        let pitch = 48_u8 + (step % 36) as u8;
+        send_retrying(
+            bridge,
+            AudioCommand::NoteOn { track, pitch_midi: pitch, velocity: 0.75, offset_frames: step % 64 },
+        );
+        send_retrying(
+            bridge,
+            AudioCommand::Pedal {
+                track,
+                kind: PedalKind::Sustain,
+                amount: if step % 2 == 0 {
+                    1.0
+                } else {
+                    0.0
+                },
+                offset_frames: 0,
+            },
+        );
+        let pan_ratio = ((step % 21) as f32 / 10.0) - 1.0;
+        send_retrying(
+            bridge,
+            AudioCommand::SetTrackStrip {
+                track,
+                strip: TrackStrip { pan_ratio, reverb_send_decibels: -6.0, ..TrackStrip::default() },
+            },
+        );
+        send_retrying(bridge, AudioCommand::NoteOff { track, pitch_midi: pitch, offset_frames: 64 });
+
+        if step % 3 == 0 {
+            let ir = Arc::new(
+                ConvolverIr::from_stereo_ir(&[0.8, 0.3, 0.1], &[0.8, 0.25, 0.05], 48_000, 128)
+                    .expect("small stereo IR partitions cleanly"),
+            );
+            weak_irs.push(Arc::downgrade(&ir));
+            send_retrying(bridge, AudioCommand::SetReverbIr { ir: Some(ir) });
+
+            let bank = Arc::new(SampleBank {
+                name: text!("concurrent-bank"),
+                region_count: 44,
+                velocity_layers: 2,
+                memory_bytes: u64::from(step + 1) * 1_024,
+            });
+            weak_banks.push(Arc::downgrade(&bank));
+            send_retrying(bridge, AudioCommand::SetTrackSampleBank { track, bank: Some(bank) });
+        }
+
+        total_retired += bridge.drain_retired();
+        let _ = bridge.latest_telemetry();
+    }
+
+    send_retrying(bridge, AudioCommand::SetReverbIr { ir: None });
+    send_retrying(bridge, AudioCommand::SetTrackSampleBank { track, bank: None });
+
+    (weak_irs, weak_banks, total_retired)
+}
+
+#[test]
+fn bridge_two_thread_stress_preserves_finite_output_and_retires_all_arcs_off_audio_thread() {
+    // Catches data races, dropped Arcs on the real-time consumer OS thread, or limiter/NaN violations when the
+    // producer and audio callback execute concurrently across two OS threads.
+    let (mut bridge, mut sink) = AudioBridge::pair(MixerConfig::default());
+    let track = TrackId::new(1);
+    let limiter_ceiling = decibels_to_linear(-1.0) + 1e-4;
+
+    // Two-thread test harness coordination outside actor mail: barriers sequence the strict zero-drop proof phase,
+    // and the atomic flag terminates the free-running concurrent stress phase once the producer finishes.
+    let barrier = Barrier::new(2);
+    let stress_done = AtomicBool::new(false);
+
+    thread::scope(|scope| {
+        let consumer = scope.spawn(|| {
+            let mut block = vec![0.0_f32; 128 * 2];
+
+            // Phase 1: process 64 queued asset swaps on the audio OS thread before producer drains retire ring.
+            barrier.wait();
+            render_checked_blocks(&mut sink, &mut block, 4, limiter_ceiling, "phase 1");
+            barrier.wait();
+
+            // Wait for producer to verify all 64 Weak handles remained alive and drain them off the audio thread.
+            barrier.wait();
+
+            // Phase 2: free-running concurrent stress while producer streams commands and swaps Arc assets.
+            let mut blocks_rendered = 0_usize;
+            while !stress_done.load(Ordering::Acquire) || blocks_rendered < 4 {
+                render_checked_blocks(&mut sink, &mut block, 1, limiter_ceiling, "phase 2");
+                blocks_rendered += 1;
+            }
+
+            // Flush final producer commands after synchronization barrier.
+            barrier.wait();
+            render_checked_blocks(&mut sink, &mut block, 4, limiter_ceiling, "final flush");
+            barrier.wait();
+        });
+
+        let producer = scope.spawn(|| {
+            send_retrying(&bridge, AudioCommand::CreateTrack { track, instrument: None });
+            let (phase1_irs, phase1_banks) = enqueue_synchronized_swaps(&bridge, track, 32);
+
+            barrier.wait();
+            barrier.wait();
+
+            // Strict proof: ZERO assets were dropped on the consumer OS thread before producer drains the retire ring.
+            assert_eq!(bridge.pending_retired_count(), 64, "all 64 swapped assets must await producer drain");
+            for (index, weak_ir) in phase1_irs.iter().enumerate() {
+                assert_eq!(weak_ir.strong_count(), 1, "IR #{index} was dropped on the audio thread");
+            }
+            for (index, weak_bank) in phase1_banks.iter().enumerate() {
+                assert_eq!(weak_bank.strong_count(), 1, "SampleBank #{index} was dropped on the audio thread");
+            }
+
+            assert_eq!(bridge.drain_retired(), 64);
+            assert!(phase1_irs.iter().all(|weak| weak.strong_count() == 0));
+            assert!(phase1_banks.iter().all(|weak| weak.strong_count() == 0));
+
+            barrier.wait();
+
+            let (phase2_irs, phase2_banks, mut total_retired) = run_concurrent_stress_producer(&mut bridge, track);
+            stress_done.store(true, Ordering::Release);
+
+            barrier.wait();
+            barrier.wait();
+
+            total_retired += bridge.drain_retired();
+            let expected_swaps = phase2_irs.len() + phase2_banks.len();
+            assert_eq!(expected_swaps, 200);
+            assert_eq!(total_retired, expected_swaps, "every swapped asset must retire through the producer queue");
+            assert!(phase2_irs.iter().all(|weak| weak.strong_count() == 0), "phase 2 IR leaked");
+            assert!(phase2_banks.iter().all(|weak| weak.strong_count() == 0), "phase 2 SampleBank leaked");
+            assert!(bridge.latest_telemetry().playhead_frames > 0, "consumer thread must advance playhead_frames");
+        });
+
+        producer.join().expect("producer thread panicked");
+        consumer.join().expect("consumer thread panicked");
+    });
 }

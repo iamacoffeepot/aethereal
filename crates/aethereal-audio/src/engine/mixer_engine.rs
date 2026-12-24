@@ -160,6 +160,12 @@ struct ScheduledEvent {
     kind: ScheduledKind,
 }
 
+/// Computes equal-power stereo pan gains `(left, right)` for a pan ratio in `[-1.0, 1.0]`.
+fn equal_power_pan_gains(pan: f32) -> (f32, f32) {
+    let pan_angle = (pan + 1.0) * FRAC_PI_4;
+    (pan_angle.cos() * SQRT_2, pan_angle.sin() * SQRT_2)
+}
+
 /// Preallocated per-track mixer channel slot.
 struct TrackSlot {
     active: bool,
@@ -169,6 +175,9 @@ struct TrackSlot {
     strip: TrackStrip,
     gain_smoother: SmoothedValue,
     pan_smoother: SmoothedValue,
+    cached_pan: f32,
+    cached_pan_left: f32,
+    cached_pan_right: f32,
     width_smoother: SmoothedValue,
     send_smoother: SmoothedValue,
     eq: StereoThreeBandEq,
@@ -177,6 +186,7 @@ struct TrackSlot {
 
 impl TrackSlot {
     fn inactive(sample_rate_hertz: u32) -> Self {
+        let (cached_pan_left, cached_pan_right) = equal_power_pan_gains(0.0);
         Self {
             active: false,
             id: TrackId::new(0),
@@ -185,6 +195,9 @@ impl TrackSlot {
             strip: TrackStrip::default(),
             gain_smoother: SmoothedValue::new(1.0),
             pan_smoother: SmoothedValue::new(0.0),
+            cached_pan: 0.0,
+            cached_pan_left,
+            cached_pan_right,
             width_smoother: SmoothedValue::new(1.0),
             send_smoother: SmoothedValue::new(0.0),
             eq: StereoThreeBandEq::new(sample_rate_hertz),
@@ -193,12 +206,16 @@ impl TrackSlot {
     }
 
     fn activate(&mut self, id: TrackId, instrument: Option<InstrumentId>) {
+        let (cached_pan_left, cached_pan_right) = equal_power_pan_gains(0.0);
         self.active = true;
         self.id = id;
         self.instrument = instrument;
         self.strip = TrackStrip::default();
         self.gain_smoother.snap(1.0);
         self.pan_smoother.snap(0.0);
+        self.cached_pan = 0.0;
+        self.cached_pan_left = cached_pan_left;
+        self.cached_pan_right = cached_pan_right;
         self.width_smoother.snap(1.0);
         self.send_smoother.snap(0.0);
         self.eq.reset();
@@ -725,9 +742,14 @@ impl MixerEngine {
                 let wide_left = mid + side;
                 let wide_right = mid - side;
 
-                let pan_angle = (pan + 1.0) * FRAC_PI_4;
-                let left_pan_gain = pan_angle.cos() * SQRT_2;
-                let right_pan_gain = pan_angle.sin() * SQRT_2;
+                if pan.to_bits() != track_slot.cached_pan.to_bits() {
+                    let (left, right) = equal_power_pan_gains(pan);
+                    track_slot.cached_pan = pan;
+                    track_slot.cached_pan_left = left;
+                    track_slot.cached_pan_right = right;
+                }
+                let left_pan_gain = track_slot.cached_pan_left;
+                let right_pan_gain = track_slot.cached_pan_right;
 
                 let final_left = wide_left * left_pan_gain * gain;
                 let final_right = wide_right * right_pan_gain * gain;

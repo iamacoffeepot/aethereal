@@ -479,3 +479,65 @@ fn mixer_engine_reverb_send_produces_tail_and_mute_solo_isolates_tracks() {
     assert_all_finite(&tail_buf);
     assert!(peak_amplitude(&tail_buf) > 0.01, "reverb send should carry audible wet tail");
 }
+
+#[test]
+fn mixer_engine_pan_routing_constant_and_ramping_stereo_balance() {
+    // Catches stale cached pan gains after smoother movement, inverted left/right pan law, or non-finite samples
+    // during dynamic pan ramps.
+    let mut engine = MixerEngine::new(MixerConfig::default());
+    let track = TrackId::new(1);
+    assert!(engine.create_track(track, None));
+
+    // Collapse voice spread to mono before track panning so equal-power pan balance is exact.
+    engine.set_track_strip(track, TrackStrip { stereo_width: 0.0, pan_ratio: 0.0, ..TrackStrip::default() });
+    engine.note_on(track, 60, 0.9, 0);
+
+    // Let the initial 8 ms width ramp settle, then verify settled center pan produces balanced stereo output.
+    let mut settle = vec![0.0_f32; 512 * 2];
+    engine.render_block(&mut settle);
+    assert_all_finite(&settle);
+
+    let mut center_buf = vec![0.0_f32; 1_024 * 2];
+    engine.render_block(&mut center_buf);
+    assert_all_finite(&center_buf);
+    let center_left: Vec<f32> = center_buf.chunks_exact(2).map(|pair| pair[0]).collect();
+    let center_right: Vec<f32> = center_buf.chunks_exact(2).map(|pair| pair[1]).collect();
+    let center_left_rms = rms_amplitude(&center_left);
+    let center_right_rms = rms_amplitude(&center_right);
+    assert!(center_left_rms > 0.01, "center pan should produce audible signal");
+    assert!(
+        (center_left_rms - center_right_rms).abs() < 1e-5,
+        "center pan should balance left and right (L={center_left_rms}, R={center_right_rms})"
+    );
+
+    // Hard left pan: verify dynamic ramp settles cleanly and isolates signal to the left channel.
+    engine.set_track_strip(track, TrackStrip { stereo_width: 0.0, pan_ratio: -1.0, ..TrackStrip::default() });
+    let mut ramp_left = vec![0.0_f32; 512 * 2];
+    engine.render_block(&mut ramp_left);
+    assert_all_finite(&ramp_left);
+
+    let mut left_buf = vec![0.0_f32; 1_024 * 2];
+    engine.render_block(&mut left_buf);
+    assert_all_finite(&left_buf);
+    let hard_left_l = rms_amplitude(&left_buf.chunks_exact(2).map(|pair| pair[0]).collect::<Vec<_>>());
+    let hard_left_r = rms_amplitude(&left_buf.chunks_exact(2).map(|pair| pair[1]).collect::<Vec<_>>());
+    assert!(hard_left_l > 0.01, "hard-left pan must drive left channel");
+    assert!(hard_left_r < 1e-5, "hard-left pan must silence right channel (got {hard_left_r})");
+
+    // Hard right pan: verify ramp carries both channels smoothly mid-transition and settles to the right channel.
+    engine.set_track_strip(track, TrackStrip { stereo_width: 0.0, pan_ratio: 1.0, ..TrackStrip::default() });
+    let mut ramp_right = vec![0.0_f32; 512 * 2];
+    engine.render_block(&mut ramp_right);
+    assert_all_finite(&ramp_right);
+    let ramp_l = rms_amplitude(&ramp_right.chunks_exact(2).map(|pair| pair[0]).collect::<Vec<_>>());
+    let ramp_r = rms_amplitude(&ramp_right.chunks_exact(2).map(|pair| pair[1]).collect::<Vec<_>>());
+    assert!(ramp_l > 0.005 && ramp_r > 0.005, "pan ramp from -1 to +1 must transition across both channels");
+
+    let mut right_buf = vec![0.0_f32; 1_024 * 2];
+    engine.render_block(&mut right_buf);
+    assert_all_finite(&right_buf);
+    let hard_right_l = rms_amplitude(&right_buf.chunks_exact(2).map(|pair| pair[0]).collect::<Vec<_>>());
+    let hard_right_r = rms_amplitude(&right_buf.chunks_exact(2).map(|pair| pair[1]).collect::<Vec<_>>());
+    assert!(hard_right_r > 0.01, "hard-right pan must drive right channel");
+    assert!(hard_right_l < 1e-5, "hard-right pan must silence left channel (got {hard_right_l})");
+}
