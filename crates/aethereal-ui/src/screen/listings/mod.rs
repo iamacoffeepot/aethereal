@@ -40,11 +40,15 @@ enum Kept {
     /// Nothing: it was hidden, new, or let go.
     #[default]
     Unlisted,
-    Listed {
-        read: Read,
-        listed: Listed,
-        built: u64,
-    },
+    Listed(Box<KeptListing>),
+}
+
+/// The cached listing entry held by [`Kept::Listed`].
+#[derive(Debug)]
+struct KeptListing {
+    read: Read,
+    listed: Listed,
+    built: u64,
 }
 
 /// What a widget's listing reads beside its tree's node: where it is drawn, its state's bytes, how it stands with its
@@ -97,9 +101,9 @@ impl Kept {
     /// did since the build it was listed from, and it reads the same.
     fn holds(&self, stamps: Stamps, reading: Reading<'_>) -> bool {
         match self {
-            Self::Listed { read, built, .. } => {
-                let drawn = stamps.drawn <= *built;
-                drawn && read.is(reading)
+            Self::Listed(entry) => {
+                let drawn = stamps.drawn <= entry.built;
+                drawn && entry.read.is(reading)
             }
             Self::Unlisted => false,
         }
@@ -108,7 +112,7 @@ impl Kept {
     /// What it lists, as a layout reads it: nothing, unlisted.
     fn listing(&self) -> Listing<'_> {
         match self {
-            Self::Listed { listed, .. } => listed.listing(),
+            Self::Listed(entry) => entry.listed.listing(),
             Self::Unlisted => Listing { now: &[], later: &[], blocks: false },
         }
     }
@@ -192,8 +196,15 @@ impl Listings {
         };
         let holds = kept.holds(stamps, reading) && has_layers(kept.listing());
         let kept = match kept {
-            Kept::Listed { read, listed, .. } if holds => Kept::Listed { read, listed, built },
-            Kept::Listed { .. } | Kept::Unlisted => Kept::Listed { read: Read::of(reading), listed: list(), built },
+            Kept::Listed(mut entry) if holds => {
+                entry.built = built;
+                Kept::Listed(entry)
+            }
+            Kept::Listed(mut entry) => {
+                *entry = KeptListing { read: Read::of(reading), listed: list(), built };
+                Kept::Listed(entry)
+            }
+            Kept::Unlisted => Kept::Listed(Box::new(KeptListing { read: Read::of(reading), listed: list(), built })),
         };
         self.next[at] = kept;
 

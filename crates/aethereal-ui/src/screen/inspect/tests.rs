@@ -437,3 +437,42 @@ fn described_element_propagates_style_corner_radius() {
         other => panic!("expected EntryDescribed::Element, got {other:?}"),
     }
 }
+
+#[test]
+fn disabled_button_is_non_interactive_in_inspect_and_blocks_clicks_silently() {
+    // Catches disabled widgets being reported as interactive audit targets (or tripping SmallHitTarget) while still
+    // needing their hit entry to block click-through.
+    let mut s = screen();
+    let tree = column(vec![
+        Node::new(Segment::Place(0), Button::new(Ev::Click(1)).with_disabled(true), sized(12.0, 12.0), vec![]),
+        Node::new(Segment::Place(1), Button::new(Ev::Click(2)), sized(80.0, 24.0), vec![]),
+    ]);
+    let _ = laid(&mut s, tree, &[]);
+
+    let interactive_only = s.inspect(&InspectScreen { include_non_interactive: false, ..InspectScreen::default() });
+    assert!(
+        !interactive_only.nodes.iter().any(|node| node.path.as_str() == "0/0"),
+        "disabled button must not appear as an interactive inspect target",
+    );
+    assert!(
+        interactive_only.findings.is_empty(),
+        "disabled small button must not trigger SmallHitTarget findings: {:?}",
+        interactive_only.findings,
+    );
+
+    let all_nodes = s.inspect(&InspectScreen { include_non_interactive: true, ..InspectScreen::default() });
+    let disabled_node = all_nodes
+        .nodes
+        .iter()
+        .find(|node| node.path.as_str() == "0/0")
+        .expect("disabled node listed when include_non_interactive is true");
+    assert!(!disabled_node.interactive);
+
+    let (_, steps) = s.sandbox_input(
+        SandboxInput { action: SandboxAction::ClickAt { at: Vec2::new(6.0, 6.0) } },
+        &[],
+        mine(),
+        Time::ZERO,
+    );
+    assert!(raised_events(steps).is_empty(), "clicking a disabled button must raise zero events");
+}

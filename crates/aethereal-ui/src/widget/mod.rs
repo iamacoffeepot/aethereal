@@ -229,6 +229,12 @@ pub trait Widget: Debug + PartialEq + Send + 'static {
         false
     }
 
+    /// Whether this widget is currently disabled: inert to pointer and keyboard input, skipped by focus traversal,
+    /// and suppressing hover and press visual states.
+    fn disabled(&self) -> bool {
+        false
+    }
+
     /// Takes in what the pointer did at it.
     fn pointed(&self, state: &mut Self::State, pointing: Pointing, input: &mut Input<'_, '_>) {
         let _ = (state, pointing, input);
@@ -474,6 +480,8 @@ pub trait Built: Debug + Send {
     fn pressed(&self, state: &[u8]) -> bool;
     /// Whether this widget's own drawing reads [`Draws::hovered`].
     fn draws_hover(&self) -> bool;
+    /// Whether this widget is currently disabled.
+    fn disabled(&self) -> bool;
     /// Takes in what the pointer did at it, its state read from and written back to `state`.
     fn pointed(&self, state: &mut Vec<u8>, pointing: Pointing, input: &mut Input<'_, '_>);
     /// Takes in a key, its state read from and written back to `state`, and says whether it used it.
@@ -622,6 +630,10 @@ impl<W: Widget> Built for W {
 
     fn draws_hover(&self) -> bool {
         Widget::draws_hover(self)
+    }
+
+    fn disabled(&self) -> bool {
+        Widget::disabled(self)
     }
 
     fn pointed(&self, state: &mut Vec<u8>, pointing: Pointing, input: &mut Input<'_, '_>) {

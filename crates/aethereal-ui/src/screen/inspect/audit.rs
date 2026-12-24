@@ -82,7 +82,7 @@ pub fn inspect_screen(screen: &Screen, request: &InspectScreen) -> ScreenInspect
         let inside_scroll = has_scroll_ancestor(path_str.as_str(), &scroll_paths);
 
         let state = screen.table.held(path, node.widget().state_kind()).unwrap_or_default();
-        let interactive = node.widget().pointer(state) != Pointer::Ignores;
+        let interactive = !node.widget().disabled() && node.widget().pointer(state) != Pointer::Ignores;
         let visible = laid.rect.intersection(laid.clip);
         let visibility = classify_visibility(laid.rect, visible);
         let node_text = extract_node_text(node);

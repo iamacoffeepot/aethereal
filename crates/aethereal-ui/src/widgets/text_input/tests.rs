@@ -1,7 +1,7 @@
 //! `TextInput`: where typed text and deletions land, how the caret moves by character, word, and line, how it wraps,
 //! grows, and slides through its lines, how the pointer selects, and what Enter does.
 
-use super::{Editing, Enter, TextInput};
+use super::{Composing, Editing, Enter, TextInput};
 use crate::edit::{Edit, Selecting};
 use crate::fonts::{Fonts, Texts};
 use crate::input::{Held, Input, Key, Pointing, Raised, Used};
@@ -9,9 +9,10 @@ use crate::style::Style;
 use crate::widget::{Draws, Focused, Laid, Lit, Offer, Offered, Piece, Span, Widget};
 use aethereal_data::Str;
 use aethereal_math::{Rect2, Vec2};
+use aethereal_render::draw_list::Pointer;
 use aethereal_render::font::{Font as FontFile, Metrics};
 use aethereal_render::text::{Face, Font};
-use aethereal_window::Button;
+use aethereal_window::{Button, Cursor};
 
 /// The renderer's own monospace font, so each character is as wide as the next.
 const MONO: &[u8] = include_bytes!("../../../../aethereal-render/fonts/IBMPlexMono-Regular.ttf");
@@ -443,4 +444,43 @@ fn external_text_reset_clears_undo_history_and_stack_stays_bounded() {
     typing.key("KeyZ", ctrl);
     assert_eq!(typing.input.text, "");
     assert!(typing.editing.history.undo.is_empty());
+}
+
+#[test]
+fn disabled_text_input_ignores_input_clears_transient_state_and_hides_caret() {
+    // Catches a disabled TextInput mutating text on keys, typing/paste, or IME, keeping drag/composing state, or
+    // drawing a blinking caret and selection highlight when focused.
+    let mut typing =
+        Typing::new(TextInput::new("locked", Ev::Changed).submit(Ev::Submitted).with_disabled(true), 20.0, 1.0);
+    typing.editing.dragging = true;
+    typing.editing.anchor = 0;
+    typing.editing.caret = 6;
+    typing.editing.edited = String::from("locked");
+    typing.editing.composing = Composing::Open { text: String::from("pre"), caret: 3 };
+
+    assert_eq!(typing.input.pointer(&typing.editing), Pointer::Blocks(Cursor::Default));
+    assert!(!typing.input.focusable());
+    assert!(!typing.input.draws_hover());
+    assert!(typing.input.disabled());
+
+    typing.click((2.0, 0.0), 1);
+    assert!(!typing.editing.dragging, "pointing a disabled input clears active drag state");
+    assert_eq!(typing.key("Backspace", PLAIN), Used::Passed);
+    assert_eq!(typing.key("Enter", PLAIN), Used::Passed);
+    typing.typed("pasted");
+    typing.reach(|input, editing, reached| input.composing(editing, "ime", 3, reached));
+    assert_eq!(typing.editing.composing, Composing::Closed);
+    assert_eq!(typing.input.text, "locked");
+    assert!(typing.raised.is_empty());
+
+    let fonts = fonts();
+    let mut texts = Texts::default();
+    let mut measuring = fonts.measuring(&mut texts, 1.0);
+    let mut pieces = Vec::new();
+    let mut draws = Draws::new(&mut pieces, &mut measuring, Focused::Visible, Lit::No);
+    typing.input.draw(&typing.editing, &style(), &typing.laid, &mut draws);
+    assert!(
+        pieces.iter().all(|piece| matches!(piece, Piece::Text(_))),
+        "disabled input must draw text only with no caret, selection, or composing quads",
+    );
 }

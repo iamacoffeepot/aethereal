@@ -7,12 +7,14 @@ use super::super::tests::{answered, id, last_list, mono, screen};
 use super::super::{Listed, Outcome, Screen};
 use super::Heard;
 use crate::draw::Content;
-use crate::input::{First, Input, Pointing, Raised};
+use crate::input::{First, Held, Input, Key, Pointing, Raised};
 use crate::style::{Length, Style};
 use crate::table::Focus;
 use crate::tree::{ItemKey, KeyPath, Node, Segment, Tree};
 use crate::widget::{Arrange, Draws, Laid, Stateless, Widget};
-use crate::widgets::{Button, Column, Press, Scroll, Selectable, Slider, Sliding, Tab, Tabs, Text, TextInput, Toggle};
+use crate::widgets::{
+    Button, Column, Editing, Press, Scroll, Selectable, Slider, Sliding, Tab, Tabs, Text, TextInput, Toggle,
+};
 use aethereal_actor::{ProtocolRef, SeatNumber, Seated, Time};
 use aethereal_data::Str;
 use aethereal_data::{ActorId, text};
@@ -929,4 +931,174 @@ fn a_click_focuses_a_button_without_its_ring_and_the_next_key_shows_it() {
     assert_eq!(clicked, 0, "no ring after a click");
     assert_eq!(alt, 0, "no ring after a modifier alone");
     assert!(stepped > 0, "the ring shows once a key steers the screen");
+}
+
+/// Decodes fill and border colours of every quad layer `screen` drew for `path`.
+fn drawn_quad_colours(screen: &Screen, path: &KeyPath) -> Vec<(Colour, Option<Colour>)> {
+    use crate::draw::{Binding, FILL_BYTES, RECORD_BYTES};
+
+    let read_colour = |bytes: &[u8]| Colour {
+        red: f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
+        green: f32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]),
+        blue: f32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]),
+        alpha: f32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]),
+    };
+    let mut out = Vec::new();
+    for layer in screen.layers.iter().filter(|layer| layer.key().path == *path) {
+        let Content::Quads { binding, records, .. } = layer.content() else {
+            continue;
+        };
+        match binding {
+            Binding::Fill => {
+                for record in records.chunks_exact(FILL_BYTES as usize) {
+                    out.push((read_colour(&record[16..32]), None));
+                }
+            }
+            Binding::White => {
+                for record in records.chunks_exact(RECORD_BYTES as usize) {
+                    out.push((read_colour(&record[32..48]), Some(read_colour(&record[48..64]))));
+                }
+            }
+            Binding::Texture(_) | Binding::Picture(_) | Binding::Mark(_) => {}
+        }
+    }
+    out
+}
+
+#[test]
+fn disabled_controls_block_pointer_skip_tab_focus_and_raise_no_events() {
+    // Catches disabled Button, Toggle, Slider, or TextInput still accepting clicks/drags/keys, showing interactive
+    // cursors, or participating in Tab focus traversal.
+    let btn = Button::new(Ev::Click(1)).with_disabled(true);
+    let toggle = Toggle::new(false, Ev::Flipped).with_disabled(true);
+    let slider = Slider::new(0.5, 0.0, 1.0, 0.25, Ev::Slid).with_disabled(true);
+    let input = TextInput::new("locked", Ev::Changed).submit(Ev::Submitted).with_disabled(true);
+
+    let active_press = Press { hovered: true, pressed: true };
+    let active_slide = Sliding { hovered: true, dragging: true };
+    assert_eq!(btn.pointer(&active_press), Pointer::Blocks(Cursor::Default));
+    assert_eq!(toggle.pointer(&active_press), Pointer::Blocks(Cursor::Default));
+    assert_eq!(slider.pointer(&active_slide), Pointer::Blocks(Cursor::Default));
+    assert_eq!(input.pointer(&Editing::default()), Pointer::Blocks(Cursor::Default));
+    assert!(!btn.focusable() && !toggle.focusable() && !slider.focusable() && !input.focusable());
+    assert!(!btn.draws_hover() && !toggle.draws_hover() && !slider.draws_hover() && !input.draws_hover());
+    assert!(!btn.pressed(&active_press) && !toggle.pressed(&active_press));
+
+    let mut screen = screen_with_fonts();
+    let tree = column(vec![
+        Node::new(Segment::Place(0), Button::new(Ev::Click(0)), sized(40.0, 16.0), vec![]),
+        Node::new(Segment::Place(1), btn, sized(40.0, 16.0), vec![]),
+        Node::new(Segment::Place(2), toggle, sized(40.0, 16.0), vec![]),
+        Node::new(Segment::Place(3), slider, sized(40.0, 16.0), vec![]),
+        Node::new(Segment::Place(4), input, sized(40.0, 16.0), vec![]),
+        Node::new(Segment::Place(5), Button::new(Ev::Click(5)), sized(40.0, 16.0), vec![]),
+    ]);
+    laid(&mut screen, tree, &["Tab"]);
+
+    for place in 1..=4_u16 {
+        let entry = hit(&screen, &child(u32::from(place)));
+        let y = 16.0_f32.mul_add(f32::from(place), 8.0);
+        assert!(raised(point(&mut screen, entry, PointerEvent::PointerEntered)).is_empty());
+        assert!(raised(press(&mut screen, entry, 10.0, y)).is_empty());
+        assert!(raised(point(&mut screen, entry, PointerEvent::PointerMoved { x: 30.0, y })).is_empty());
+        assert!(raised(release(&mut screen, entry, 30.0, y, over(entry, 30.0, y))).is_empty());
+        assert_eq!(screen.table().focus(), &Focus::Nowhere, "disabled child {place} must not take focus");
+    }
+
+    let declared = keys(&screen, Role::Screen);
+    key_down(&mut screen, declared, "Tab", "Tab");
+    assert_eq!(screen.table().focus(), &Focus::On(child(0)));
+    key_down(&mut screen, declared, "Tab", "Tab");
+    assert_eq!(screen.table().focus(), &Focus::On(child(5)), "Tab must skip all four disabled controls");
+
+    let key = |code: &'static str| Key {
+        code: Str::from_static(code),
+        key: Str::from_static(code),
+        repeat: false,
+        held: Held::default(),
+    };
+    assert!(raised(screen.press_key(&child(1), &key("Enter"))).is_empty());
+    assert!(raised(screen.press_key(&child(2), &key("Space"))).is_empty());
+    assert!(raised(screen.press_key(&child(3), &key("ArrowRight"))).is_empty());
+    assert!(raised(screen.press_key(&child(4), &key("Enter"))).is_empty());
+}
+
+#[test]
+fn transitioning_hovered_pressed_focused_control_to_disabled_drops_focus_and_clears_state() {
+    // Catches a focused or pressed control that becomes disabled on re-render keeping stale focus, pressed highlight,
+    // or hover tint.
+    let mut screen = screen_with_fonts();
+    let tree = |disabled: bool| {
+        column(vec![
+            Node::new(Segment::Place(0), Button::new(Ev::Click(1)).with_disabled(disabled), sized(40.0, 20.0), vec![]),
+            Node::new(
+                Segment::Place(1),
+                TextInput::new("abc", Ev::Changed).with_disabled(disabled),
+                sized(80.0, 20.0),
+                vec![],
+            ),
+        ])
+    };
+    laid(&mut screen, tree(false), &["Tab"]);
+    let btn_hit = hit(&screen, &child(0));
+    point(&mut screen, btn_hit, PointerEvent::PointerEntered);
+    press(&mut screen, btn_hit, 10.0, 10.0);
+    assert_eq!(screen.table().focus(), &Focus::On(child(0)));
+    assert_eq!(screen.table().state::<Button<Ev>>(&child(0)), Some(Press { hovered: true, pressed: true }));
+
+    // Rebuilding with disabled: true immediately drops active focus and suppresses hover/press/focus drawing.
+    screen.rebuilt(tree(true));
+    assert_eq!(screen.table().focus(), &Focus::Nowhere, "becoming disabled must drop focus cleanly");
+    laid(&mut screen, tree(true), &["Tab"]);
+    assert_eq!(quad_bytes(&screen, &child(0)), 0, "disabled button suppresses hover, press, and focus quads");
+
+    // Releasing the pointer over the now-disabled button clears Press state without raising click.
+    let btn_hit = hit(&screen, &child(0));
+    let released = raised(release(&mut screen, btn_hit, 10.0, 10.0, over(btn_hit, 10.0, 10.0)));
+    assert!(released.is_empty());
+    assert_eq!(screen.table().state::<Button<Ev>>(&child(0)), Some(Press::default()));
+
+    // Focusing an enabled TextInput and then disabling it drops focus cleanly as well.
+    laid(&mut screen, tree(false), &["Tab"]);
+    screen.focus(&child(1));
+    assert_eq!(screen.table().focus(), &Focus::On(child(1)));
+    screen.rebuilt(tree(true));
+    assert_eq!(screen.table().focus(), &Focus::Nowhere);
+}
+
+#[test]
+fn clear_button_inherits_ancestor_backdrop_for_hover_and_focus_ring_contrast() {
+    // Catches transparent buttons on light vs dark containers drawing mismatched hover tint or focus ring colours,
+    // or failing to redraw when the ancestor surface colour switches theme.
+    let mut screen = screen();
+    let light = Colour::opaque(0.95, 0.92, 0.88);
+    let dark = Colour::opaque(0.05, 0.05, 0.06);
+    let clear_btn = Style { background: Colour::CLEAR, ..sized(40.0, 20.0) };
+    let tree = |bg: Colour| {
+        Tree::new(Node::new(
+            Segment::Place(0),
+            Column,
+            Style { background: bg, ..sized(100.0, 60.0) },
+            vec![Node::new(Segment::Place(0), Button::new(Ev::Click(1)), clear_btn.clone(), vec![])],
+        ))
+    };
+
+    laid(&mut screen, tree(light), &["Tab"]);
+    let entry = hit(&screen, &child(0));
+    point(&mut screen, entry, PointerEvent::PointerEntered);
+    screen.focus(&child(0));
+    laid(&mut screen, tree(light), &["Tab"]);
+    let on_light = drawn_quad_colours(&screen, &child(0));
+    assert_eq!(on_light.len(), 2, "expected hover fill and focus ring quads on light surface: {on_light:?}");
+    assert!(on_light[0].0.red < 0.1 && on_light[0].0.alpha > 0.0, "light surface uses dark hover tint: {on_light:?}");
+    let light_ring = on_light[1].1.expect("focus ring border colour");
+    assert!(light_ring.red < 0.1 && light_ring.alpha > 0.3, "light surface uses dark focus ring: {on_light:?}");
+
+    // Switching ancestor container from light to dark invalidates cached listings and flips to light tint & ring.
+    laid(&mut screen, tree(dark), &["Tab"]);
+    let on_dark = drawn_quad_colours(&screen, &child(0));
+    assert_eq!(on_dark.len(), 2, "expected hover fill and focus ring quads on dark surface: {on_dark:?}");
+    assert!(on_dark[0].0.red > 0.9 && on_dark[0].0.alpha > 0.0, "dark surface uses light hover tint: {on_dark:?}");
+    let dark_ring = on_dark[1].1.expect("focus ring border colour");
+    assert!(dark_ring.red > 0.9 && dark_ring.alpha > 0.5, "dark surface uses light focus ring: {on_dark:?}");
 }

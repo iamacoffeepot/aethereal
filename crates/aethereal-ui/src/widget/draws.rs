@@ -20,6 +20,7 @@ pub struct Draws<'draws, 'fonts> {
     lit: Lit,
     selected: Selected,
     hovered: Hovered,
+    backdrop: Colour,
 }
 
 /// Whether a widget being drawn has its screen's focus, and whether its focus ring shows: only for focus the person
@@ -56,7 +57,15 @@ impl<'draws, 'fonts> Draws<'draws, 'fonts> {
         focus: Focused,
         lit: Lit,
     ) -> Self {
-        Self { pieces, measuring, focus, lit, selected: Selected::Nothing, hovered: Hovered::No }
+        Self {
+            pieces,
+            measuring,
+            focus,
+            lit,
+            selected: Selected::Nothing,
+            hovered: Hovered::No,
+            backdrop: Colour::CLEAR,
+        }
     }
 
     /// It, for a widget whose text its screen's selection holds as `selected` says.
@@ -69,6 +78,18 @@ impl<'draws, 'fonts> Draws<'draws, 'fonts> {
     #[must_use]
     pub const fn hovering(self, hovered: Hovered) -> Self {
         Self { hovered, ..self }
+    }
+
+    /// It, for a widget drawn over the composited ancestor surface colour `backdrop`.
+    #[must_use]
+    pub const fn with_backdrop(self, backdrop: Colour) -> Self {
+        Self { backdrop, ..self }
+    }
+
+    /// The composited surface colour of this widget's ancestors behind its own background.
+    #[must_use]
+    pub const fn backdrop(&self) -> Colour {
+        self.backdrop
     }
 
     /// What part of the widget's text its screen's selection holds, which a text that reads draws beneath it.

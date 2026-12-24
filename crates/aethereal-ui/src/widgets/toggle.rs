@@ -2,7 +2,7 @@
 //! raises its `change` with the other of the two; the screen's method keeps it, and the view shows it. It draws a track
 //! in its style's colour, strong when on and faint when off, with a knob at the end it stands at.
 
-use super::press::{Press, shade};
+use super::press::{Press, drop_ring, shade};
 use crate::fonts::Measuring;
 use crate::input::{Event, Hears, Input, Key, Pointing, Raised, Raising, Used};
 use crate::style::Style;
@@ -26,13 +26,20 @@ const OFF_STRENGTH: f32 = 0.35;
 pub struct Toggle<E> {
     pub on: bool,
     pub change: E,
+    pub disabled: bool,
 }
 
 impl<E> Toggle<E> {
     /// A toggle that is `on` or not, raising `change`.
     #[must_use]
     pub const fn new(on: bool, change: E) -> Self {
-        Self { on, change }
+        Self { on, change, disabled: false }
+    }
+
+    /// It, disabled or not, as `disabled` says.
+    #[must_use]
+    pub fn with_disabled(self, disabled: bool) -> Self {
+        Self { on: self.on, change: self.change, disabled }
     }
 }
 
@@ -89,22 +96,50 @@ impl<E: Event> Widget for Toggle<E> {
             radius: side / 2.0,
             sample: Sample::Solid,
         });
+        if self.disabled {
+            drop_ring(style, laid, draws);
+            return;
+        }
         shade(*press, style, laid, draws);
     }
 
     fn pointer(&self, _: &Press) -> Pointer {
-        Pointer::Blocks(Cursor::Hand)
+        if self.disabled {
+            Pointer::Blocks(Cursor::Default)
+        } else {
+            Pointer::Blocks(Cursor::Hand)
+        }
     }
 
     fn focusable(&self) -> bool {
-        true
+        !self.disabled
     }
 
     fn hears(&self) -> Hears {
-        Hears::Keys(FLIPS)
+        if self.disabled {
+            Hears::Keys(&[])
+        } else {
+            Hears::Keys(FLIPS)
+        }
+    }
+
+    fn pressed(&self, press: &Press) -> bool {
+        !self.disabled && press.pressed && press.hovered
+    }
+
+    fn draws_hover(&self) -> bool {
+        !self.disabled
+    }
+
+    fn disabled(&self) -> bool {
+        self.disabled
     }
 
     fn pointed(&self, press: &mut Press, pointing: Pointing, input: &mut Input<'_, '_>) {
+        if self.disabled {
+            *press = Press::default();
+            return;
+        }
         let clicked = press.pointed(pointing);
         if clicked {
             input.raise(Raised::Flag(self.change, !self.on));
@@ -112,6 +147,9 @@ impl<E: Event> Widget for Toggle<E> {
     }
 
     fn key(&self, _: &mut Press, key: &Key, input: &mut Input<'_, '_>) -> Used {
+        if self.disabled {
+            return Used::Passed;
+        }
         let flips = FLIPS.contains(&key.code.as_str());
         if !flips {
             return Used::Passed;
