@@ -373,7 +373,8 @@ fn check_layer_overlaps(hits: &[&HitTarget], focus_filter: Option<&str>, finding
     }
 }
 
-fn extract_node_text(node: &Node) -> Str {
+/// Extracts a widget node's trimmed label text, falling back to concatenated descendant text.
+pub fn extract_node_text(node: &Node) -> Str {
     let raw = node.widget().read();
     let trimmed = raw.trim();
     if !trimmed.is_empty() {

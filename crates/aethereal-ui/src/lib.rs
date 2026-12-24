@@ -149,12 +149,12 @@ pub use aethereal_data::{Rope, Str, text};
 pub use aethereal_ui_macros::{events, part, style, subview, view, widget};
 #[cfg(feature = "board")]
 pub use board::{
-    Answering, BoardPinFilter, CorkBoard, CorkBoardConfig, CorkBoardTools, CorkBoardToolsConfig, DefaultPins,
-    DefaultSpec, Defaulting, Offering, SetActiveBoardPin, SetBoardViewport,
+    Answering, BoardDriving, BoardInspecting, BoardPinFilter, CorkBoard, CorkBoardConfig, CorkBoardTools,
+    CorkBoardToolsConfig, DefaultPins, DefaultSpec, Defaulting, Offering, SetActiveBoardPin, SetBoardViewport,
 };
 pub use board::{
-    BoardControl, BoardEvent, BoardReply, BoardSubscribe, ListScreens, PinScreen, PinnedScreen, ReorderScreen,
-    ScreenList, UnpinScreen,
+    BoardControl, BoardDriveReply, BoardEvent, BoardInspectReply, BoardReply, BoardSubscribe, DriveBoardScreen,
+    InspectBoardScreen, ListScreens, PinScreen, PinnedScreen, ReorderScreen, ScreenList, UnpinScreen,
 };
 pub use child::{CallArea, Called, Resize, Tells, Unfocus};
 pub use drag::{

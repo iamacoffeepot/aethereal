@@ -133,6 +133,11 @@ pub enum SandboxAction {
     ClickAt { at: Vec2 },
     /// Finds the visible hit box for `path`, aims at its center, and clicks through normal top-most hit resolution.
     ClickPath { path: Str },
+    /// Finds the visible hit box for `path`, aims at its center, and hovers through normal top-most hit resolution.
+    HoverPath { path: Str },
+    /// Finds the first visible interactive widget whose `name` or extracted label text matches `text` (trimmed),
+    /// aims at its center, and clicks through normal top-most hit resolution.
+    ClickLabel { text: Str },
     /// Moves the pointer to `at` (in screen pixels) without pressing a button.
     HoverAt { at: Vec2 },
     /// Sends a mouse wheel delta at `at` (in screen pixels), bubbling through stacked hit targets such as scrolls.
@@ -154,8 +159,11 @@ pub struct SandboxInputApplied {
     pub raised_events: u32,
 }
 
-/// Protocol spoken by every [`Screen`] actor for offscreen inspection and synthetic sandbox driving.
-#[protocol(InspectScreen, SandboxInput)]
+/// Protocol spoken by every [`Screen`] actor for live and offscreen inspection and synthetic input driving.
+#[protocol(
+    InspectScreen(answers = ScreenInspected),
+    SandboxInput(answers = SandboxInputApplied),
+)]
 pub struct Sandboxable;
 
 impl Screen {

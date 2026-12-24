@@ -4,6 +4,9 @@
 
 use super::*;
 use crate::desk::Desk;
+use crate::prelude::{Button, Column, Inside, Popup, Raises, Side, Text, TextInput};
+use crate::widgets::{Enter, Trigger};
+use crate::{Controls, LayoutFindingKind, Screen, Target};
 use aethereal_actor::{
     Actor, ActorRef, Anywhere, Birth, BlobId, BlobType, Bytes, Declared, Guests, Held, Links, Prepare, Render, Reply,
     Root, Runs, Service, ServiceFuture, Services, Spares, Tick, Unfit,
@@ -15,10 +18,12 @@ use aethereal_files::{
 };
 use aethereal_library::Library;
 use aethereal_render::Renderer;
+use aethereal_render::pass::Interface;
 use aethereal_substrate::harness::{Askable, Harness, Steps, Unheard};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Inline, InlineBlocking, Jobs, Unbuilt};
 use aethereal_tools::{CallTool, Called, Caller, CommandLine, Done, FlagsFault, ListTools, ToolSheet, Tools};
 use aethereal_window::{Surface, Windows};
+use core::time::Duration;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -83,6 +88,72 @@ impl StubScreen {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.ui.test.trap")]
 struct Trap;
+
+/// A live `#[actor(with(crate::screen))]` pinned screen used to test `inspect_screen` and `drive_screen` end to end
+/// through `CorkBoard` and `Tools`.
+#[derive(Bound)]
+#[kind(name = "aether.ui.test.interactive_screen")]
+struct InteractiveScreen {
+    count: u32,
+    draft: Str,
+    ui: Screen,
+}
+
+crate::style! {
+    live_root { gap: 8, padding: 12 }
+    live_btn { width: 140, height: 32 }
+    live_tiny_btn { width: 8, height: 8 }
+    live_input { width: 200, height: 32 }
+    live_text { width: 120, height: 24 }
+}
+
+crate::view! { InteractiveScreen, ui,
+    Column { style: live_root,
+        Text { style: live_text, "count: {self.count}" }
+        Text { style: live_text, "draft: {self.draft}" }
+        Button { style: live_btn, click => self.increment(),
+            Text { style: live_text, "Increment" }
+        }
+        Button { style: live_tiny_btn, click => self.increment(),
+            Text { style: live_text, "Tiny" }
+        }
+        Popup { side: Side::Below, modal: false, inside: Inside::default(), trigger: Trigger::Hover,
+            Text { style: live_text, "Details" }
+            Text { style: live_text, "Popup Body" }
+        }
+        TextInput { style: live_input, text: String::from(self.draft.as_str()), most_lines: 1, enter: Enter::Submits, change => |v: String| self.draft = Str::from_owned(v), submit: Raises::Nothing, blur: Raises::Nothing }
+    }
+}
+
+impl Controls for InteractiveScreen {}
+
+#[crate::events]
+impl InteractiveScreen {
+    fn increment(&mut self, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.count += 1;
+
+        Ok(())
+    }
+}
+
+#[actor(parent = Anywhere, key = u64, with(crate::screen))]
+impl InteractiveScreen {
+    fn begin(config: PinConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        let target = Target::of::<Interface>(config.frame);
+        let ui = Screen::begin(target, config.viewport, turn)?;
+
+        Ok(Self { count: 0, draft: Str::empty(), ui })
+    }
+
+    #[tell]
+    #[allow(clippy::unnecessary_wraps, reason = "handler returns Result<(), Fault>")]
+    #[allow(clippy::unused_self, reason = "handler takes &mut self")]
+    fn unpin(&mut self, _: Unpin, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        turn.close();
+
+        Ok(())
+    }
+}
 
 /// Tells a listener to send [`BoardSubscribe`] again, as a subscriber that forgot it had does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -317,6 +388,7 @@ impl NativeGuests {
     fn new() -> Self {
         let links = Links::default()
             .with::<StubScreen>()
+            .with::<InteractiveScreen>()
             .with::<BadConfigScreen>()
             .with::<BackDefault>()
             .with::<TopDefault>()
@@ -335,7 +407,7 @@ impl NativeGuests {
             BACK_WASM => vec![BackDefault::NAME],
             TOP_WASM | OVERRIDE_WASM => vec![TopDefault::NAME],
             SHARED_WASM => vec![SharedA::NAME, SharedB::NAME],
-            _ => vec![StubScreen::NAME, BadConfigScreen::NAME],
+            _ => vec![StubScreen::NAME, InteractiveScreen::NAME, BadConfigScreen::NAME],
         }
     }
 }
@@ -640,6 +712,19 @@ fn every_sheet_s_flags_fit_its_input_and_reads_cli_words() {
     let bytes = reorder_cli.input("notes 0 --layer top", &mut Budget::new(1024)).expect("parses reorder CLI");
     let parsed = from_bytes::<ReorderScreen>(&bytes, &mut Budget::new(1024)).expect("decodes ReorderScreen");
     assert_eq!(parsed, ReorderScreen { name: PinName::new("notes"), index: 0, layer: Some(PinLayer::Top) });
+
+    let inspect_sheet = sheets.iter().find(|sheet| sheet.name == "inspect_screen").expect("inspect_screen sheet");
+    let inspect_cli = CommandLine::of(inspect_sheet).expect("inspect_screen CLI");
+    let bytes = inspect_cli.input("desk -f 0/1", &mut Budget::new(1024)).expect("parses inspect_screen CLI");
+    let parsed = from_bytes::<InspectBoardScreen>(&bytes, &mut Budget::new(1024)).expect("decodes InspectBoardScreen");
+    assert_eq!(
+        parsed,
+        InspectBoardScreen {
+            name: PinName::new("desk"),
+            focus_path: Some(Str::from_static("0/1")),
+            include_non_interactive: None,
+        }
+    );
 }
 
 fn pin_stub(
@@ -916,8 +1001,9 @@ fn every_list_sheet_is_bounded() {
     let sheets = CorkBoardTools::sheets();
     let refused: Vec<(&str, aethereal_tools::ListBoundFault)> = sheets
         .iter()
-        // `list_screens` is bounded by the screens pinned to the board.
-        .filter(|sheet| !&["list_screens"].contains(&sheet.name.as_str()))
+        // `list_screens` is bounded by the screens pinned to the board; `inspect_screen` is bounded by the widgets
+        // laid out on the single inspected screen (and optionally scoped by `focus_path`).
+        .filter(|sheet| !&["list_screens", "inspect_screen"].contains(&sheet.name.as_str()))
         .filter_map(|sheet| aethereal_tools::list_bound(sheet).err().map(|fault| (sheet.name.as_str(), fault)))
         .collect();
 
@@ -1058,6 +1144,187 @@ fn a_subscriber_hears_each_screen_pinned_reordered_unpinned_and_ended_and_is_let
     harness.tell(listener, &Leave)?;
     harness.settle();
     assert!(harness.state(board)?.subscribers.references().is_empty(), "the ended listener is let go");
+
+    Ok(())
+}
+
+fn inspect_live(harness: &mut Harness<Desk>, name: &'static str) -> Result<ScreenInspected, Unheard> {
+    Ok(call_tool(
+        harness,
+        "inspect_screen",
+        &InspectBoardScreen { name: PinName::new(name), focus_path: None, include_non_interactive: Some(true) },
+    )?
+    .expect("inspect_screen succeeds"))
+}
+
+fn drive_live(
+    harness: &mut Harness<Desk>,
+    name: &'static str,
+    action: SandboxAction,
+) -> Result<SandboxInputApplied, Unheard> {
+    Ok(call_tool(harness, "drive_screen", &DriveBoardScreen { name: PinName::new(name), action })?
+        .expect("drive_screen succeeds"))
+}
+
+fn step_frames(harness: &mut Harness<Desk>, frames: usize) {
+    for _ in 0..frames {
+        harness.advance(Duration::from_millis(16));
+        harness.settle();
+    }
+}
+
+#[test]
+fn corkboard_inspect_screen_and_drive_screen_navigate_live_pinned_screens_semantically() -> Result<(), Unheard> {
+    // Catches `inspect_screen` or `drive_screen` failing to forward through `CorkBoard` onto a live pinned `Screen`,
+    // missing layout findings, or failing semantic `ClickPath`/`HoverPath`/`ClickLabel`/`TypeText` dispatch without
+    // pixel coordinates.
+    let mut harness = board_harness()?;
+    let _ = pin_stub(&mut harness, "desk", InteractiveScreen::NAME, None)?.expect("pins interactive screen");
+    step_frames(&mut harness, 3);
+
+    let snapshot = inspect_live(&mut harness, "desk")?;
+    assert!(snapshot.nodes.iter().any(|node| node.text.as_str() == "count: 0"), "{:?}", snapshot.nodes);
+    let increment_path = snapshot
+        .nodes
+        .iter()
+        .find(|node| node.interactive && node.text.as_str() == "Increment")
+        .expect("interactive Increment button")
+        .path
+        .clone();
+    let popup_path = snapshot
+        .nodes
+        .iter()
+        .find(|node| node.interactive && node.text.starts_with("Details"))
+        .expect("interactive Details hover trigger")
+        .path
+        .clone();
+    let input_path = snapshot
+        .nodes
+        .iter()
+        .find(|node| node.interactive && node.path != increment_path && node.path != popup_path && node.text.is_empty())
+        .expect("interactive TextInput")
+        .path
+        .clone();
+    assert!(snapshot.findings.iter().any(|finding| finding.kind == LayoutFindingKind::SmallHitTarget));
+
+    let interactive_only: ScreenInspected = call_tool(
+        &mut harness,
+        "inspect_screen",
+        &InspectBoardScreen {
+            name: PinName::new("desk"),
+            focus_path: Some(increment_path.clone()),
+            include_non_interactive: Some(false),
+        },
+    )?
+    .expect("scoped inspect_screen succeeds");
+    assert_eq!(interactive_only.nodes.len(), 1);
+    assert_eq!(interactive_only.nodes[0].path, increment_path);
+
+    let click_path = drive_live(&mut harness, "desk", SandboxAction::ClickPath { path: increment_path.clone() })?;
+    assert!(click_path.applied && click_path.raised_events >= 1);
+    assert_eq!(click_path.hit_path.as_ref(), Some(&increment_path));
+    step_frames(&mut harness, 1);
+    assert!(inspect_live(&mut harness, "desk")?.nodes.iter().any(|node| node.text.as_str() == "count: 1"));
+
+    let click_label =
+        drive_live(&mut harness, "desk", SandboxAction::ClickLabel { text: Str::from_static("Increment") })?;
+    assert!(click_label.applied);
+    assert_eq!(click_label.hit_path.as_ref(), Some(&increment_path));
+    step_frames(&mut harness, 1);
+    assert!(inspect_live(&mut harness, "desk")?.nodes.iter().any(|node| node.text.as_str() == "count: 2"));
+
+    let hover = drive_live(&mut harness, "desk", SandboxAction::HoverPath { path: popup_path.clone() })?;
+    assert!(hover.applied);
+    assert_eq!(hover.hit_path.as_ref(), Some(&popup_path));
+    step_frames(&mut harness, 2);
+    assert!(inspect_live(&mut harness, "desk")?.nodes.iter().any(|node| node.text.as_str() == "Popup Body"));
+
+    let focused = drive_live(&mut harness, "desk", SandboxAction::ClickPath { path: input_path.clone() })?;
+    assert_eq!(focused.focused_path.as_ref(), Some(&input_path));
+    step_frames(&mut harness, 1);
+    let typed = drive_live(&mut harness, "desk", SandboxAction::TypeText { text: Str::from_static("bloom") })?;
+    assert!(typed.applied);
+    step_frames(&mut harness, 1);
+    assert!(inspect_live(&mut harness, "desk")?.nodes.iter().any(|node| node.text.as_str() == "draft: bloom"));
+
+    Ok(())
+}
+
+#[test]
+fn corkboard_inspect_and_drive_refuse_unknown_non_screen_and_missing_targets() -> Result<(), Unheard> {
+    // Catches `inspect_screen` or `drive_screen` failing to refuse unknown screen names, non-`Screen` pinned actors,
+    // or nonexistent semantic paths and labels.
+    let mut harness = board_harness()?;
+    let _ = pin_stub(&mut harness, "backdrop", StubScreen::NAME, None)?.expect("pins non-screen stub");
+    let _ = pin_stub(&mut harness, "desk", InteractiveScreen::NAME, None)?.expect("pins interactive screen");
+    for _ in 0..3 {
+        harness.advance(Duration::from_millis(16));
+        harness.settle();
+    }
+
+    let missing_inspect: Result<ScreenInspected, Str> = call_tool(
+        &mut harness,
+        "inspect_screen",
+        &InspectBoardScreen { name: PinName::new("ghost"), focus_path: None, include_non_interactive: None },
+    )?;
+    assert!(missing_inspect.as_ref().is_err_and(|why| why.contains("no screen named")), "{missing_inspect:?}");
+
+    let missing_drive: Result<SandboxInputApplied, Str> = call_tool(
+        &mut harness,
+        "drive_screen",
+        &DriveBoardScreen {
+            name: PinName::new("ghost"),
+            action: SandboxAction::ClickLabel { text: Str::from_static("Increment") },
+        },
+    )?;
+    assert!(missing_drive.as_ref().is_err_and(|why| why.contains("no screen named")), "{missing_drive:?}");
+
+    let non_screen_inspect: Result<ScreenInspected, Str> = call_tool(
+        &mut harness,
+        "inspect_screen",
+        &InspectBoardScreen { name: PinName::new("backdrop"), focus_path: None, include_non_interactive: None },
+    )?;
+    assert!(non_screen_inspect.as_ref().is_err_and(|why| why.contains("does not support")), "{non_screen_inspect:?}");
+
+    let non_screen_drive: Result<SandboxInputApplied, Str> = call_tool(
+        &mut harness,
+        "drive_screen",
+        &DriveBoardScreen {
+            name: PinName::new("backdrop"),
+            action: SandboxAction::ClickLabel { text: Str::from_static("Increment") },
+        },
+    )?;
+    assert!(non_screen_drive.as_ref().is_err_and(|why| why.contains("does not support")), "{non_screen_drive:?}");
+
+    let bad_path: Result<SandboxInputApplied, Str> = call_tool(
+        &mut harness,
+        "drive_screen",
+        &DriveBoardScreen {
+            name: PinName::new("desk"),
+            action: SandboxAction::ClickPath { path: Str::from_static("0/999") },
+        },
+    )?;
+    assert!(bad_path.as_ref().is_err_and(|why| why.contains("no visible hit target")), "{bad_path:?}");
+
+    let bad_hover: Result<SandboxInputApplied, Str> = call_tool(
+        &mut harness,
+        "drive_screen",
+        &DriveBoardScreen {
+            name: PinName::new("desk"),
+            action: SandboxAction::HoverPath { path: Str::from_static("0/999") },
+        },
+    )?;
+    assert!(bad_hover.as_ref().is_err_and(|why| why.contains("no visible hit target")), "{bad_hover:?}");
+
+    let bad_label: Result<SandboxInputApplied, Str> = call_tool(
+        &mut harness,
+        "drive_screen",
+        &DriveBoardScreen {
+            name: PinName::new("desk"),
+            action: SandboxAction::ClickLabel { text: Str::from_static("No Such Button") },
+        },
+    )?;
+    assert!(bad_label.as_ref().is_err_and(|why| why.contains("no visible interactive widget")), "{bad_label:?}");
 
     Ok(())
 }

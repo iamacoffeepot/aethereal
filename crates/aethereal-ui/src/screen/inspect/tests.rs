@@ -7,7 +7,7 @@ use crate::screen::tests::screen;
 use crate::style::Style;
 use crate::tree::{Node, Segment, Tree};
 use crate::widget::{Arrange, Draws, Laid, Stateless, Widget};
-use crate::widgets::{Button, Column, Popup, Scroll, Stack, Text, TextInput};
+use crate::widgets::{Button, Column, Popup, Scroll, Stack, Text, TextInput, Trigger};
 use aethereal_actor::Time;
 use aethereal_data::Str;
 use aethereal_math::Vec2;
@@ -780,4 +780,144 @@ fn verify_popup_dismisses_covers_escape_outside_click_pointer_leave_and_refusing
         ),
         "expected PopupDidNotDismiss, got: {err:?}",
     );
+}
+
+#[test]
+fn hover_path_and_click_label_dispatch_semantically() {
+    let mut screen = screen_with_fonts();
+    let build = || {
+        let disabled_btn = Node::new(
+            Segment::Place(0),
+            Button::new(Ev::Click(1)).with_disabled(true),
+            sized(90.0, 28.0),
+            vec![Node::new(Segment::Place(0), Text::new(Str::from_static("Merge")), sized(60.0, 18.0), vec![])],
+        );
+        let live_btn = Node::new(
+            Segment::Place(1),
+            Button::new(Ev::Click(2)),
+            sized(90.0, 28.0),
+            vec![Node::new(Segment::Place(0), Text::new(Str::from_static("Merge")), sized(60.0, 18.0), vec![])],
+        );
+        let named_btn = Node::new(
+            Segment::Place(2),
+            Button::new(Ev::Click(3)),
+            sized(110.0, 28.0),
+            vec![Node::new(Segment::Place(0), Text::new(Str::from_static("Projects")), sized(80.0, 18.0), vec![])],
+        )
+        .with_name("projects-nav");
+        let anchor =
+            Node::new(Segment::Place(0), Text::new(Str::from_static("Hover card")), sized(100.0, 24.0), vec![]);
+        let content =
+            Node::new(Segment::Place(1), Text::new(Str::from_static("Card body")), sized(100.0, 24.0), vec![]);
+        let hover_popup =
+            Node::new(Segment::Place(3), Popup::new().trigger(Trigger::Hover), Style::default(), vec![anchor, content]);
+        column(vec![disabled_btn, live_btn, named_btn, hover_popup])
+    };
+    let _ = laid(&mut screen, build(), &[]);
+    let _ = laid(&mut screen, build(), &[]);
+
+    // ClickLabel skips the disabled button and clicks the enabled "Merge" button.
+    let (merged, merge_steps) = screen.sandbox_input(
+        SandboxInput { action: SandboxAction::ClickLabel { text: Str::from_static("Merge") } },
+        &[],
+        mine(),
+        Time::ZERO,
+    );
+    assert!(merged.applied);
+    assert_eq!(merged.hit_path.as_deref(), Some("0/1"));
+    assert_eq!(raised_events(merge_steps), vec![Ev::Click(2)]);
+
+    // ClickLabel also matches explicit node names.
+    let (named, named_steps) = screen.sandbox_input(
+        SandboxInput { action: SandboxAction::ClickLabel { text: Str::from_static("projects-nav") } },
+        &[],
+        mine(),
+        Time::ZERO,
+    );
+    assert!(named.applied);
+    assert_eq!(named.hit_path.as_deref(), Some("0/2"));
+    assert_eq!(raised_events(named_steps), vec![Ev::Click(3)]);
+
+    // Unknown or empty labels return applied = false without raising events.
+    let (missing_label, missing_steps) = screen.sandbox_input(
+        SandboxInput { action: SandboxAction::ClickLabel { text: Str::from_static("Does Not Exist") } },
+        &[],
+        mine(),
+        Time::ZERO,
+    );
+    assert!(!missing_label.applied);
+    assert!(missing_label.hit_path.is_none());
+    assert!(missing_steps.is_empty());
+
+    let (empty_label, _) = screen.sandbox_input(
+        SandboxInput { action: SandboxAction::ClickLabel { text: Str::from_static("   ") } },
+        &[],
+        mine(),
+        Time::ZERO,
+    );
+    assert!(!empty_label.applied);
+
+    // HoverPath opens a hover-triggered popup by canonical path without pixel coordinates.
+    let (hovered, _) = screen.sandbox_input(
+        SandboxInput { action: SandboxAction::HoverPath { path: Str::from_static("0/3") } },
+        &[],
+        mine(),
+        Time::ZERO,
+    );
+    assert!(hovered.applied);
+    assert_eq!(hovered.hit_path.as_deref(), Some("0/3"));
+    let _ = laid(&mut screen, build(), &[]);
+    assert!(screen.inspect(&InspectScreen::default()).nodes.iter().any(|node| node.path.as_str() == "0/3/1"));
+
+    // HoverPath on a nonexistent path returns applied = false.
+    let (missing_hover, _) = screen.sandbox_input(
+        SandboxInput { action: SandboxAction::HoverPath { path: Str::from_static("0/99") } },
+        &[],
+        mine(),
+        Time::ZERO,
+    );
+    assert!(!missing_hover.applied);
+    assert!(missing_hover.hit_path.is_none());
+}
+
+#[test]
+fn click_label_prefers_visible_modal_button_over_covered_base_button() {
+    let mut screen = screen_with_fonts();
+    let build = || {
+        let base_confirm = Node::new(
+            Segment::Place(0),
+            Button::new(Ev::Click(10)),
+            sized(90.0, 28.0),
+            vec![Node::new(Segment::Place(0), Text::new(Str::from_static("Confirm")), sized(70.0, 18.0), vec![])],
+        );
+        let anchor = Node::new(Segment::Place(0), Text::new(Str::from_static("Open")), sized(60.0, 24.0), vec![]);
+        let modal_confirm = Node::new(
+            Segment::Place(1),
+            Button::new(Ev::Click(20)),
+            sized(90.0, 28.0),
+            vec![Node::new(Segment::Place(0), Text::new(Str::from_static("Confirm")), sized(70.0, 18.0), vec![])],
+        );
+        let popup = Node::new(Segment::Place(1), Popup::new().modal(), Style::default(), vec![anchor, modal_confirm]);
+        column(vec![base_confirm, popup])
+    };
+    let _ = laid(&mut screen, build(), &[]);
+    let _ = laid(&mut screen, build(), &[]);
+
+    let _ = screen.sandbox_input(
+        SandboxInput { action: SandboxAction::ClickPath { path: Str::from_static("0/1") } },
+        &[],
+        mine(),
+        Time::ZERO,
+    );
+    let _ = laid(&mut screen, build(), &[]);
+
+    let (clicked, steps) = screen.sandbox_input(
+        SandboxInput { action: SandboxAction::ClickLabel { text: Str::from_static("Confirm") } },
+        &[],
+        mine(),
+        Time::ZERO,
+    );
+    assert!(clicked.applied);
+    assert_eq!(clicked.hit_path.as_deref(), Some("0/1/1"));
+    assert_eq!(raised_events(steps), vec![Ev::Click(20)]);
 }
