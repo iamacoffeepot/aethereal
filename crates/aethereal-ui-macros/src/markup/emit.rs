@@ -514,6 +514,12 @@ impl<'markup> Emitter<'markup> {
             Rest::Defaulted(span) => quote_spanned!(spans::at(span)=> ..::core::default::Default::default()),
         };
         let span = spans::at(span_of(path));
+        if ["Button", "Toggle", "Slider", "TextInput"].iter().any(|name| element.is(name))
+            && matches!(element.rest, Rest::Written)
+            && element.field("disabled").is_none()
+        {
+            entries.push(quote_spanned!(span=> disabled: false));
+        }
         let literal = quote_spanned!(span=> #path { #(#entries,)* #rest });
         let widget = if element.events.is_empty() {
             literal

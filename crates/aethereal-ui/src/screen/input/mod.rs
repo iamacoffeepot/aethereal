@@ -420,9 +420,10 @@ impl Screen {
     /// view builds the tree again, if it stands there then. The next `Prepare` lays the screen out, and allows the
     /// window's input method when the widget types.
     pub fn focus(&mut self, path: &KeyPath) {
-        self.pending = match self.widget(path) {
-            Some(_) => PendingFocus::None,
-            None => PendingFocus::On(path.clone()),
+        self.pending = if self.widget(path).is_some_and(Built::focusable) {
+            PendingFocus::None
+        } else {
+            PendingFocus::On(path.clone())
         };
         self.focus_now(path);
     }
@@ -460,14 +461,20 @@ impl Screen {
 
     /// Gives the focus the screen waits to give, now that its view built the tree again: to the widget it names if it
     /// stands there and can hold it, and to none otherwise, as the screen asked for focus on a widget its view did not
-    /// build.
+    /// build. Also drops active focus if the focused widget left the tree or became non-focusable (such as disabled).
     pub(super) fn settle_focus(&mut self) {
-        let PendingFocus::On(path) = &self.pending else {
-            return;
-        };
-        let path = path.clone();
-        self.pending = PendingFocus::None;
-        self.focus_now(&path);
+        if let PendingFocus::On(path) = &self.pending {
+            let path = path.clone();
+            self.pending = PendingFocus::None;
+            self.focus_now(&path);
+        }
+        if let Focus::On(path) = self.table.focus() {
+            let holds = self.widget(path).is_some_and(Built::focusable);
+            if !holds {
+                self.table.focus_on(Focus::Nowhere);
+                self.fresh = Fresh::Stale;
+            }
+        }
     }
 
     /// Hands `key` to the widget at `path` in the tree it last built as though it had the screen's focus, and answers

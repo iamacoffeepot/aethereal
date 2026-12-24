@@ -101,7 +101,7 @@ use aethereal_render::frame::Shaped;
 use aethereal_render::frame::{Frame, ShapeOf};
 use aethereal_render::inspect::{DescribedElement, ElementKind, EntryDescribed, InspectProperty};
 use aethereal_render::pass::{Pass, PassName};
-use aethereal_render::text::Face;
+use aethereal_render::text::{Colour, Face};
 use aethereal_window::Cursor;
 use around::{Around, Holding, Slid, Stood};
 use children::Told;
@@ -917,7 +917,7 @@ impl Screen {
             }
 
             let reading = reading_of(
-                (at, node, surface, drawing, around.covered(at), elevated_of(surface, at, &parents)),
+                (at, node, surface, drawing, &around, elevated_of(surface, at, &parents)),
                 (&self.table, &focus, self.steering, selected[at], lit.as_ref(), &self.grip, &self.reached),
             );
             let blocks = list_node(
@@ -1253,6 +1253,7 @@ struct Standing {
     dragged: Dragged,
     hovered: Hovered,
     covered: bool,
+    backdrop: Colour,
     elevated: Elevated,
 }
 
@@ -1275,7 +1276,7 @@ impl Standing {
         (focus, steering, selected): (&Focus, Steering, Selected),
         lit: Option<&KeyPath>,
         (grip, reached): (&Grip, &[KeyPath]),
-        covered: bool,
+        (covered, backdrop): (bool, Colour),
         elevated: Elevated,
     ) -> Self {
         let focused = match (focus, steering) {
@@ -1308,7 +1309,7 @@ impl Standing {
             Hovered::No
         };
 
-        Self { focused, selected, lit, dragged, hovered, covered, elevated }
+        Self { focused, selected, lit, dragged, hovered, covered, backdrop, elevated }
     }
 }
 
@@ -1334,12 +1335,14 @@ fn listed<'flat>(
     drawn: &mut Vec<(DrawKey, Content)>,
 ) -> Listing {
     let Reading { laid, state, standing, live } = reading;
-    let Standing { focused, selected, lit, hovered, .. } = standing;
+    let Standing { focused, selected, lit, hovered, backdrop, .. } = standing;
     measuring.at(node.path, Asker::Drawing);
     let widget = node.node.widget();
     let style = node.node.style();
     let over = popper(widget).is_some_and(Popper::over);
-    let background = if widget.pressed(state) {
+    let background = if widget.disabled() {
+        style.background
+    } else if widget.pressed(state) {
         style.press_background.or(style.hover_background).unwrap_or(style.background)
     } else if hovered == Hovered::Yes {
         style.hover_background.unwrap_or(style.background)
@@ -1366,7 +1369,7 @@ fn listed<'flat>(
         state,
         style,
         &laid,
-        &mut Draws::new(pieces, measuring, focused, lit).selecting(selected).hovering(hovered),
+        &mut Draws::new(pieces, measuring, focused, lit).selecting(selected).hovering(hovered).with_backdrop(backdrop),
     );
     let mut above = if over {
         pieces.split_off(beneath)
@@ -1414,7 +1417,7 @@ fn listed<'flat>(
 
 /// Builds the listing [`Reading`] for `node` at `at` on `surface`.
 fn reading_of<'state>(
-    (at, node, surface, laid, covered, elevated): (usize, &Flat<'_>, popups::Surface, Laid, bool, Elevated),
+    (at, node, surface, laid, around, elevated): (usize, &Flat<'_>, popups::Surface, Laid, &Around, Elevated),
     (table, focus, steering, selected, lit, grip, reached): (
         &'state Table,
         &Focus,
@@ -1425,7 +1428,8 @@ fn reading_of<'state>(
         &[KeyPath],
     ),
 ) -> Reading<'state> {
-    let standing = Standing::of(node, (focus, steering, selected), lit, (grip, reached), covered, elevated);
+    let context = (around.covered(at), around.backdrop(at));
+    let standing = Standing::of(node, (focus, steering, selected), lit, (grip, reached), context, elevated);
     let state = table.bytes_at(at, node.path).unwrap_or_default();
     Reading { laid, state, standing, live: surface.touch == Touch::Live }
 }

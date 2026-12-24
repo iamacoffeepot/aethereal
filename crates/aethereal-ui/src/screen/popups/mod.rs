@@ -522,7 +522,7 @@ impl Screen {
             let Some(node) = tree.find(&ancestor) else {
                 continue;
             };
-            if node.style().hover_background.is_some() || node.widget().draws_hover() {
+            if !node.widget().disabled() && (node.style().hover_background.is_some() || node.widget().draws_hover()) {
                 return true;
             }
         }

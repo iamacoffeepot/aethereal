@@ -1498,3 +1498,130 @@ mod subview_tests {
         Ok(())
     }
 }
+
+mod disabled_markup_tests {
+    use super::{Blank, unlaid};
+    use crate::prelude::*;
+    use aethereal_actor::{Fault, Turn, actor};
+    use aethereal_data::Bound;
+
+    #[derive(Bound)]
+    #[kind(name = "aether.test.disabled_form")]
+    pub struct DisabledForm {
+        locked: bool,
+        flag: bool,
+        level: f32,
+        draft: String,
+        ui: Screen,
+    }
+
+    impl Controls for DisabledForm {}
+
+    #[aethereal_ui::events]
+    impl DisabledForm {
+        fn fire(&mut self, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            self.flag = !self.flag;
+            Ok(())
+        }
+
+        fn set_flag(&mut self, _: &mut Turn<'_, Self>, value: bool) -> Result<(), Fault> {
+            self.flag = value;
+            Ok(())
+        }
+
+        fn set_level(&mut self, _: &mut Turn<'_, Self>, value: f32) -> Result<(), Fault> {
+            self.level = value;
+            Ok(())
+        }
+
+        fn set_draft(&mut self, _: &mut Turn<'_, Self>, value: String) -> Result<(), Fault> {
+            self.draft = value;
+            Ok(())
+        }
+    }
+
+    #[actor(with(crate::screen))]
+    impl DisabledForm {
+        fn begin(_: Blank) -> Result<Self, Fault> {
+            Ok(Self { locked: true, flag: false, level: 0.5, draft: String::new(), ui: unlaid() })
+        }
+    }
+
+    aethereal_ui::view! { DisabledForm, ui,
+        Column {
+            Button { name: enabled_btn, click => self.fire(), Text { "Go" } }
+            Button { name: disabled_btn, disabled: true, click => self.fire(), Text { "Stop" } }
+            Toggle { name: enabled_toggle, on: self.flag, change => self.set_flag() }
+            Toggle { name: disabled_toggle, disabled: self.locked, on: self.flag, change => self.set_flag() }
+            Slider {
+                name: enabled_slider,
+                value: self.level,
+                min: 0.0,
+                max: 1.0,
+                step: 0.1,
+                change => self.set_level(),
+            }
+            Slider {
+                name: disabled_slider,
+                disabled: true,
+                value: self.level,
+                min: 0.0,
+                max: 1.0,
+                step: 0.1,
+                change => self.set_level(),
+            }
+            TextInput {
+                name: enabled_input,
+                text: self.draft,
+                most_lines: 1,
+                enter: Enter::Submits,
+                change => self.set_draft(),
+                submit: Raises::Nothing,
+                blur: Raises::Nothing,
+            }
+            TextInput {
+                name: disabled_input,
+                disabled: self.locked,
+                text: self.draft,
+                most_lines: 1,
+                enter: Enter::Submits,
+                change => self.set_draft(),
+                submit: Raises::Nothing,
+                blur: Raises::Nothing,
+            }
+        }
+    }
+
+    #[test]
+    fn markup_defaults_and_sets_disabled_on_stock_controls() {
+        // Catches aethereal-ui-macros failing to default `disabled: false` when omitted or failing to pass through
+        // explicit `disabled: <expr>` on Button, Toggle, Slider, and TextInput.
+        let mut form = DisabledForm { locked: true, flag: false, level: 0.5, draft: String::new(), ui: unlaid() };
+        let tree = View::view(&form);
+        for enabled in [
+            DisabledFormNode::EnabledBtn.path(),
+            DisabledFormNode::EnabledToggle.path(),
+            DisabledFormNode::EnabledSlider.path(),
+            DisabledFormNode::EnabledInput.path(),
+        ] {
+            let widget = tree.find(&enabled).expect("enabled node").widget();
+            assert!(!widget.disabled(), "{enabled:?} should default to enabled");
+            assert!(widget.focusable(), "{enabled:?} should be focusable when enabled");
+        }
+        for disabled in [
+            DisabledFormNode::DisabledBtn.path(),
+            DisabledFormNode::DisabledToggle.path(),
+            DisabledFormNode::DisabledSlider.path(),
+            DisabledFormNode::DisabledInput.path(),
+        ] {
+            let widget = tree.find(&disabled).expect("disabled node").widget();
+            assert!(widget.disabled(), "{disabled:?} should be disabled");
+            assert!(!widget.focusable(), "{disabled:?} should not be focusable when disabled");
+        }
+
+        form.locked = false;
+        let unlocked = View::view(&form);
+        assert!(!unlocked.find(&DisabledFormNode::DisabledToggle.path()).expect("toggle").widget().disabled());
+        assert!(!unlocked.find(&DisabledFormNode::DisabledInput.path()).expect("input").widget().disabled());
+    }
+}

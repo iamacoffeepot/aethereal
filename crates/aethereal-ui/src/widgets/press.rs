@@ -3,7 +3,7 @@
 //! for focus, and for a drag it takes over it. `Button`, `Toggle`, and `Popup` are pressed so.
 
 use crate::input::Pointing;
-use crate::style::Style;
+use crate::style::{Style, composite_over, relative_luminance};
 use crate::widget::{Draws, Laid, Quad, Sample};
 use aethereal_data::Plain;
 use aethereal_render::text::Colour;
@@ -38,9 +38,10 @@ pub(super) const RING_WIDTH: f32 = 2.0;
 /// How wide the focus ring is on a light surface, in logical pixels.
 const RING_WIDTH_LIGHT: f32 = 1.5;
 
-/// Whether `bg` is an opaque light surface (linear luminance >= 0.25) where white overlays would erase borders.
-fn is_light_surface(bg: Colour) -> bool {
-    bg.alpha >= 0.5 && 0.0722_f32.mul_add(bg.blue, 0.2126_f32.mul_add(bg.red, 0.7152 * bg.green)) >= 0.25
+/// Whether `surface` is a predominantly opaque light surface (linear luminance >= 0.25) where white overlays would
+/// wash out borders and hover contrast.
+fn is_light_surface(surface: Colour) -> bool {
+    surface.alpha >= 0.5 && relative_luminance(surface) >= 0.25
 }
 
 /// Whether the pointer is over a widget pressed like a button, and whether a press of the main button on it is held,
@@ -101,7 +102,8 @@ pub fn shade(press: Press, style: &Style, laid: &Laid, draws: &mut Draws<'_, '_>
     }
     let radius = style.radius * laid.scale;
     let effective = Press { hovered: press.hovered || draws.hovered(), pressed: press.pressed };
-    let tint = effective.tint(is_light_surface(style.background));
+    let surface = composite_over(style.background, draws.backdrop());
+    let tint = effective.tint(is_light_surface(surface));
     let tinted = tint.alpha > 0.0;
     if tinted {
         draws.quad(Quad {
@@ -121,13 +123,22 @@ pub fn shade(press: Press, style: &Style, laid: &Laid, draws: &mut Draws<'_, '_>
 /// by keys ([`Draws::focus_visible`]), or while a drag of its screen's carrying a payload it takes is over it, so a
 /// target lights up where a drop would land.
 pub fn ring(style: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
-    let focused = draws.focus_visible();
-    let lit = draws.drop_over();
-    let shows = focused || lit;
+    ring_shown(style, laid, draws, draws.focus_visible() || draws.drop_over());
+}
+
+/// Draws only the drop-target ring inside the edge of a widget `laid` and styled `style` when a compatible drag is
+/// over it, suppressing any keyboard focus ring (used by disabled controls).
+pub fn drop_ring(style: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
+    ring_shown(style, laid, draws, draws.drop_over());
+}
+
+/// Draws a contrast-adapted ring inside the edge of `laid` when `shows` is true.
+fn ring_shown(style: &Style, laid: &Laid, draws: &mut Draws<'_, '_>, shows: bool) {
     if !shows {
         return;
     }
-    let light = is_light_surface(style.background);
+    let surface = composite_over(style.background, draws.backdrop());
+    let light = is_light_surface(surface);
     let ring_width = if light {
         RING_WIDTH_LIGHT
     } else {
@@ -151,8 +162,37 @@ pub fn ring(style: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{HOVERED, HOVERED_LIGHT, PRESSED, PRESSED_LIGHT, Press, is_light_surface};
+    use super::{
+        HOVERED, HOVERED_LIGHT, PRESSED, PRESSED_LIGHT, Press, RING, RING_LIGHT, drop_ring, is_light_surface, shade,
+    };
+    use crate::fonts::{Fonts, Texts};
+    use crate::style::Style;
+    use crate::widget::{Draws, Focused, Hovered, Laid, Lit, Piece, Span};
+    use aethereal_math::{Rect2, Vec2};
     use aethereal_render::text::Colour;
+
+    fn unit_laid() -> Laid {
+        let rect = Rect2::from_origin_size(Vec2::ZERO, Vec2::new(64.0, 28.0));
+        Laid { rect, content: rect, clip: rect, extent: Vec2::ZERO, bar: Span::WHOLE, scale: 1.0 }
+    }
+
+    fn shade_quads(style: &Style, backdrop: Colour) -> Vec<(Colour, Colour)> {
+        let fonts = Fonts::default();
+        let mut texts = Texts::default();
+        let mut measuring = fonts.measuring(&mut texts, 1.0);
+        let mut pieces = Vec::new();
+        let mut draws = Draws::new(&mut pieces, &mut measuring, Focused::Visible, Lit::No)
+            .hovering(Hovered::Yes)
+            .with_backdrop(backdrop);
+        shade(Press::default(), style, &unit_laid(), &mut draws);
+        pieces
+            .into_iter()
+            .filter_map(|piece| match piece {
+                Piece::Quad(quad) => Some((quad.colour, quad.border_colour)),
+                _ => None,
+            })
+            .collect()
+    }
 
     #[test]
     fn light_surface_detection_distinguishes_opaque_light_from_dark_and_transparent() {
@@ -170,5 +210,57 @@ mod tests {
         assert_eq!(hovered.tint(true), HOVERED_LIGHT);
         assert_eq!(pressed.tint(false), PRESSED);
         assert_eq!(pressed.tint(true), PRESSED_LIGHT);
+    }
+
+    #[test]
+    fn shade_and_ring_composite_over_backdrop_for_clear_and_semitransparent_controls() {
+        // Catches transparent or semi-transparent controls ignoring their ancestor surface colour and drawing
+        // low-contrast white hover tints and focus rings over light themes.
+        let light_backdrop = Colour::opaque(0.95, 0.92, 0.88);
+        let dark_backdrop = Colour::opaque(0.05, 0.05, 0.06);
+        let clear = Style { background: Colour::CLEAR, ..Style::default() };
+
+        assert_eq!(
+            shade_quads(&clear, light_backdrop),
+            vec![(HOVERED_LIGHT, HOVERED_LIGHT), (Colour::CLEAR, RING_LIGHT)]
+        );
+        assert_eq!(shade_quads(&clear, dark_backdrop), vec![(HOVERED, HOVERED), (Colour::CLEAR, RING)]);
+
+        let subtle_dark_overlay =
+            Style { background: Colour { red: 0.0, green: 0.0, blue: 0.0, alpha: 0.1 }, ..Style::default() };
+        assert_eq!(
+            shade_quads(&subtle_dark_overlay, light_backdrop),
+            vec![(HOVERED_LIGHT, HOVERED_LIGHT), (Colour::CLEAR, RING_LIGHT)],
+        );
+
+        let heavy_dark_overlay =
+            Style { background: Colour { red: 0.0, green: 0.0, blue: 0.0, alpha: 0.8 }, ..Style::default() };
+        assert_eq!(shade_quads(&heavy_dark_overlay, light_backdrop), vec![(HOVERED, HOVERED), (Colour::CLEAR, RING)],);
+    }
+
+    #[test]
+    fn drop_ring_suppresses_focus_ring_but_keeps_drop_highlight() {
+        // Catches disabled controls drawing a keyboard focus ring while still needing drop-target feedback when lit.
+        let fonts = Fonts::default();
+        let mut texts = Texts::default();
+        let mut measuring = fonts.measuring(&mut texts, 1.0);
+        let style = Style { background: Colour::CLEAR, ..Style::default() };
+        let light_backdrop = Colour::opaque(0.95, 0.92, 0.88);
+
+        let mut unlit = Vec::new();
+        let mut draws_unlit =
+            Draws::new(&mut unlit, &mut measuring, Focused::Visible, Lit::No).with_backdrop(light_backdrop);
+        drop_ring(&style, &unit_laid(), &mut draws_unlit);
+        assert!(unlit.is_empty());
+
+        let mut lit = Vec::new();
+        let mut draws_lit =
+            Draws::new(&mut lit, &mut measuring, Focused::Visible, Lit::Yes).with_backdrop(light_backdrop);
+        drop_ring(&style, &unit_laid(), &mut draws_lit);
+        assert_eq!(lit.len(), 1);
+        let Piece::Quad(quad) = &lit[0] else {
+            panic!("expected drop ring quad");
+        };
+        assert_eq!(quad.border_colour, RING_LIGHT);
     }
 }

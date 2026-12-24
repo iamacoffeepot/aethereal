@@ -69,6 +69,7 @@ pub struct TextInput<E> {
     pub blur: Raises<E>,
     pub most_lines: u32,
     pub enter: Enter,
+    pub disabled: bool,
 }
 
 /// What Enter does in a text input, and Shift-Enter the other.
@@ -163,6 +164,7 @@ impl<E> TextInput<E> {
             blur: Raises::Nothing,
             most_lines: 1,
             enter: Enter::Submits,
+            disabled: false,
         }
     }
 
@@ -188,6 +190,12 @@ impl<E> TextInput<E> {
     #[must_use]
     pub fn enter(self, enter: Enter) -> Self {
         Self { enter, ..self }
+    }
+
+    /// It, disabled or not, as `disabled` says.
+    #[must_use]
+    pub fn with_disabled(self, disabled: bool) -> Self {
+        Self { disabled, ..self }
     }
 
     /// Clears undo/redo history when the screen programmatically replaced the text since the widget's last edit.
@@ -356,10 +364,15 @@ impl<E: Event> Widget for TextInput<E> {
     }
 
     fn draw(&self, editing: &Editing, style: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
-        let focused = draws.focused();
+        let focused = !self.disabled && draws.focused();
         let set = Set::of(style, laid.scale);
         let edit = self.edit(editing);
-        let (written, caret, composing) = composed(&edit, &editing.composing);
+        let active_composing = if self.disabled {
+            &Composing::Closed
+        } else {
+            &editing.composing
+        };
+        let (written, caret, composing) = composed(&edit, active_composing);
         let content = laid.content;
         let clip = laid.clip.intersection(content);
         let Ok(shown) = Shown::of(set, draws.measuring(), &written, content, (editing.top, caret)) else {
@@ -410,15 +423,27 @@ impl<E: Event> Widget for TextInput<E> {
     }
 
     fn pointer(&self, _: &Editing) -> Pointer {
-        Pointer::Blocks(Cursor::Text)
+        if self.disabled {
+            Pointer::Blocks(Cursor::Default)
+        } else {
+            Pointer::Blocks(Cursor::Text)
+        }
     }
 
     fn focusable(&self) -> bool {
-        true
+        !self.disabled
     }
 
     fn hears(&self) -> Hears {
-        Hears::Typing
+        if self.disabled {
+            Hears::Keys(&[])
+        } else {
+            Hears::Typing
+        }
+    }
+
+    fn disabled(&self) -> bool {
+        self.disabled
     }
 
     fn blurred(&self, _: &mut Editing, input: &mut Input<'_, '_>) {
@@ -428,6 +453,10 @@ impl<E: Event> Widget for TextInput<E> {
     }
 
     fn pointed(&self, editing: &mut Editing, pointing: Pointing, input: &mut Input<'_, '_>) {
+        if self.disabled {
+            editing.dragging = false;
+            return;
+        }
         self.sync_external(editing);
         let mut edit = self.edit(editing);
         let Ok(shown) = shown(&edit, editing.top, input) else {
@@ -463,6 +492,9 @@ impl<E: Event> Widget for TextInput<E> {
     }
 
     fn key(&self, editing: &mut Editing, key: &Key, input: &mut Input<'_, '_>) -> Used {
+        if self.disabled {
+            return Used::Passed;
+        }
         self.sync_external(editing);
         let mut edit = self.edit(editing);
         let held = key.held;
@@ -518,6 +550,9 @@ impl<E: Event> Widget for TextInput<E> {
     }
 
     fn typed(&self, editing: &mut Editing, text: &str, input: &mut Input<'_, '_>) {
+        if self.disabled {
+            return;
+        }
         self.sync_external(editing);
         let mut edit = self.edit(editing);
         let before = Snapshot::of(&edit);
@@ -530,6 +565,10 @@ impl<E: Event> Widget for TextInput<E> {
     }
 
     fn composing(&self, editing: &mut Editing, text: &str, caret: u32, _: &mut Input<'_, '_>) {
+        if self.disabled {
+            editing.composing = Composing::Closed;
+            return;
+        }
         editing.composing = if text.is_empty() {
             Composing::Closed
         } else {

@@ -16,9 +16,11 @@
 
 use super::Slot;
 use crate::layout::Boxed;
+use crate::style::composite_over;
 use crate::tree::{ByPath, Flat, Segment};
 use crate::widget::{Arrange, Laid, Span};
 use aethereal_math::{Rect2, Vec2};
+use aethereal_render::text::Colour;
 
 /// Where each node of a tree being listed stands, as its parent hands it on in tree order: how far the scrolls around
 /// it slid it, and what they cut it to, in the screen's own coordinates; how far the coordinates it is listed in are
@@ -32,6 +34,7 @@ pub(super) struct Around {
     culls: Vec<Rect2>,
     lifted: Vec<Vec2>,
     covered: Vec<bool>,
+    backdrops: Vec<Colour>,
 }
 
 /// Where a node stands: laid in the screen's own coordinates, as input and popups find it, and as it is drawn in the
@@ -75,6 +78,7 @@ impl Around {
             culls: vec![grown(screen); count],
             lifted: vec![Vec2::ZERO; count],
             covered: vec![false; count],
+            backdrops: vec![Colour::CLEAR; count],
         }
     }
 
@@ -119,6 +123,7 @@ impl Around {
                 (slide, cut, scrolled(&drawing), window)
             }
         };
+        let surface = composite_over(flat.node.style().background, self.backdrops[at]);
         for child in flat.children {
             self.shifts[*child] = shift + slide;
             self.clips[*child] = cut;
@@ -126,6 +131,7 @@ impl Around {
             self.cuts[*child] = region;
             self.culls[*child] = cull;
             self.lifted[*child] = lifted;
+            self.backdrops[*child] = surface;
         }
 
         Stood { laid, drawing, holding }
@@ -140,6 +146,7 @@ impl Around {
         self.cuts[content] = screen;
         self.culls[content] = grown(screen);
         self.lifted[content] = shift;
+        self.backdrops[content] = Colour::CLEAR;
     }
 
     /// Whether a widget drawn at `rect` (in its listed coordinates) lies within the culling window of the node at
@@ -162,6 +169,11 @@ impl Around {
     /// Whether a widget around the node at `at` blocks the pointer.
     pub(super) fn covered(&self, at: usize) -> bool {
         self.covered[at]
+    }
+
+    /// The composited surface colour of the ancestors behind the node at `at`.
+    pub fn backdrop(&self, at: usize) -> Colour {
+        self.backdrops[at]
     }
 
     /// Hands on to the children of `node`, at `at` among `flat`, whether a widget around them blocks the pointer: one

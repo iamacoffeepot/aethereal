@@ -6,7 +6,7 @@
 //! It draws a track in its style's colour, faint, filled strongly to its value, with a knob at the value that grows
 //! while the pointer is over it or drags it.
 
-use super::press::ring;
+use super::press::{drop_ring, ring};
 use crate::fonts::Measuring;
 use crate::input::{Event, Hears, Input, Key, KeyCode, Pointing, Raised, Raising, Used};
 use crate::style::Style;
@@ -53,6 +53,7 @@ pub struct Slider<E> {
     pub max: f32,
     pub step: f32,
     pub change: E,
+    pub disabled: bool,
 }
 
 /// Whether the pointer is over a slider, and whether a press on it drags it.
@@ -67,7 +68,13 @@ impl<E> Slider<E> {
     /// A slider at `value` between `min` and `max` in steps of `step`, raising `change`.
     #[must_use]
     pub const fn new(value: f32, min: f32, max: f32, step: f32, change: E) -> Self {
-        Self { value, min, max, step, change }
+        Self { value, min, max, step, change, disabled: false }
+    }
+
+    /// It, disabled or not, as `disabled` says.
+    #[must_use]
+    pub fn with_disabled(self, disabled: bool) -> Self {
+        Self { value: self.value, min: self.min, max: self.max, step: self.step, change: self.change, disabled }
     }
 
     /// Its least and its greatest value, whichever way round they were given.
@@ -175,7 +182,7 @@ impl<E: Event> Widget for Slider<E> {
         };
         draws.quad(bar(track, faint));
         draws.quad(bar(filled, style.colour));
-        let lively = sliding.hovered || sliding.dragging;
+        let lively = !self.disabled && (sliding.hovered || sliding.dragging);
         let grown = if lively {
             GROWTH * laid.scale
         } else {
@@ -185,10 +192,17 @@ impl<E: Event> Widget for Slider<E> {
         let middle = Vec2::new(filled.max.x, track.min.y + track.height() / 2.0);
         let knob = Rect2::from_origin_size(middle - Vec2::new(side / 2.0, side / 2.0), Vec2::new(side, side));
         draws.quad(Quad { radius: side / 2.0, ..bar(knob, Colour::WHITE) });
-        ring(style, laid, draws);
+        if self.disabled {
+            drop_ring(style, laid, draws);
+        } else {
+            ring(style, laid, draws);
+        }
     }
 
     fn pointer(&self, sliding: &Sliding) -> Pointer {
+        if self.disabled {
+            return Pointer::Blocks(Cursor::Default);
+        }
         let cursor = if sliding.dragging {
             Cursor::Grabbing
         } else {
@@ -199,14 +213,26 @@ impl<E: Event> Widget for Slider<E> {
     }
 
     fn focusable(&self) -> bool {
-        true
+        !self.disabled
     }
 
     fn hears(&self) -> Hears {
-        Hears::Keys(STEPS)
+        if self.disabled {
+            Hears::Keys(&[])
+        } else {
+            Hears::Keys(STEPS)
+        }
+    }
+
+    fn disabled(&self) -> bool {
+        self.disabled
     }
 
     fn pointed(&self, sliding: &mut Sliding, pointing: Pointing, input: &mut Input<'_, '_>) {
+        if self.disabled {
+            *sliding = Sliding::default();
+            return;
+        }
         match pointing {
             Pointing::Entered => sliding.hovered = true,
             Pointing::Left => sliding.hovered = false,
@@ -221,6 +247,9 @@ impl<E: Event> Widget for Slider<E> {
     }
 
     fn key(&self, _: &mut Sliding, key: &Key, input: &mut Input<'_, '_>) -> Used {
+        if self.disabled {
+            return Used::Passed;
+        }
         let (least, most) = self.ends();
         let stride = self.stride();
         let value = match key.key_code() {
