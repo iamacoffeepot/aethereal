@@ -1,0 +1,305 @@
+//! Live runtime wiring for [`Desk`]: appends [`DeskRequested`] and [`SessionCancelled`] into `Journal`, listens for
+//! journal advances, queries [`GenesisView`] and [`SessionView`](aethereal_bloomery_llm::SessionView) through `Reactors`, subscribes to live
+//! [`AcpStreamEvent`](aethereal_bloomery_acp::AcpStreamEvent)s from `AcpSessions`, and captures viewport/stage snapshots for annotated prompts and interactive
+//! step-recording frames.
+//!
+//! When `Desk` runs inside a standalone UI test bench without `Journal`, `Reactors`, or `AcpSessions` mounted, every
+//! unanswered ask degrades gracefully without faulting so pure UI tests keep working unchanged.
+
+mod capture;
+mod files;
+mod journal;
+mod session;
+mod stream;
+
+use crate::desk_state::StageRectSync;
+use crate::{Desk, Moment};
+use aethereal_actor::{Beginning, Bytes, Fault, Turn, path};
+use aethereal_bloomery_bundle::InspectBloom;
+use aethereal_bloomery_journal::{Journal, Listen, Ref};
+use aethereal_bloomery_llm::{SessionCancelled, SessionId};
+use aethereal_bloomery_reactor::{QueryView, Reactors, View};
+use aethereal_bloomery_stage::{StageBus, StageBusCommand, StageRect, SubscribeObserver};
+use aethereal_bloomery_tree::Tree;
+use aethereal_bloomery_views::{DeskId, DeskLife, DeskRequested, DeskSession, DeskSessions, GenesisQuery, GenesisView};
+use aethereal_data::{Plain, Str, to_bytes};
+use aethereal_render::Capture;
+use aethereal_tools::{Sheets, Subscribe as SubscribeTools, ToolSpec as _, Tools};
+
+/// Context kept while asking `Tools` to run `capture_frame`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.tool_call")]
+pub enum DeskToolCall {
+    /// Annotated viewport PNG capture for a submitted prompt.
+    Capture,
+    /// Snapshot PNG capture for one interactive step-recording frame.
+    RecordFrame { session_id: u64, frame_index: u32 },
+    /// Static inspection of a `.bloom` project bundle before execution.
+    InspectBloom,
+    /// Importing a `.bloom` project bundle after user capability approval.
+    ImportBloom,
+    /// Packing and exporting a project as a portable `.bloom` bundle.
+    ExportBloom,
+}
+
+/// Context kept while staging a captured PNG blob into `Journal`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.stage_media")]
+pub enum DeskStageMedia {
+    /// Staging an annotated viewport PNG for an in-flight prompt submission.
+    Prompt,
+    /// Staging a captured PNG for one interactive step-recording frame.
+    RecordFrame { session_id: u64, frame_index: u32 },
+}
+
+/// Context kept while asking `Journal` for its current head ahead of appending an event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.head")]
+pub struct DeskHead;
+
+/// Context kept while asking `Journal` to append a batch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.append")]
+pub struct DeskAppend;
+
+/// Context kept while asking `Reactors` for a view answer.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.query")]
+pub enum DeskQuery {
+    /// Querying [`GenesisView`] for the desk's sessions.
+    Genesis,
+    /// Querying [`SessionView`](aethereal_bloomery_llm::SessionView) for `session`'s folded state and conversation turns.
+    Session { session: SessionId },
+    /// Querying [`BranchView`](aethereal_bloomery_views::BranchView) to populate the generalized Drawer File Viewer.
+    Branches,
+    /// Querying `AgentView` for one agent's append-only timeline (dock or full-stage `StageLens::Agent`).
+    AgentDetail { agent_id: u64, for_stage: bool },
+}
+
+/// Context kept while asking `Journal` to read a Merkle tree directory or file blob for the Drawer File Viewer.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.artifact_read")]
+pub enum DeskArtifactRead {
+    /// Reading a directory [`Tree`] artifact.
+    Tree { label: Str, tree: Ref<Tree>, push_stack: bool },
+    /// Recursively indexing a branch [`Tree`] artifact for branch-wide file search.
+    IndexTree { branch_root: Ref<Tree>, prefix: Str },
+    /// Reading a file [`Blob`](aethereal_bloomery_journal::Blob) artifact.
+    File { path: Str },
+}
+
+/// Context kept while asking `Windows` to toggle the Studio window's mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.window_mode")]
+pub struct DeskWindowMode;
+
+/// Context kept while asking `Windows` to close the Studio window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.window_close")]
+pub struct DeskWindowClose;
+
+/// Where [`DeskLink`]'s sequential journal-append lane stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
+#[kind(name = "bloomery.desk.append_phase")]
+pub enum AppendPhase {
+    #[default]
+    Idle,
+    ReadingHead,
+    Appending,
+}
+
+/// Where [`Desk`]'s annotated-viewport screenshot capture pipeline stands.
+#[derive(Debug, Clone, PartialEq, Default, Plain)]
+#[kind(name = "bloomery.desk.capture_phase")]
+pub enum CapturePhase {
+    #[default]
+    Idle,
+    Capturing {
+        user_message_id: u64,
+        requested: DeskRequested,
+    },
+    Staging {
+        user_message_id: u64,
+        requested: DeskRequested,
+    },
+}
+
+/// Which session is the desk's.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Plain)]
+#[kind(name = "bloomery.desk.session_link")]
+enum SessionLink {
+    /// [`GenesisView`] has not yet said what sessions the desk has.
+    #[default]
+    Asking,
+    /// The desk has asked for no session yet.
+    Unopened,
+    /// The desk's latest session, `id`, whose stream the desk is subscribed to.
+    Following { sessions: DeskSessions, id: SessionId },
+}
+
+impl SessionLink {
+    /// Whether `session` is the one the desk follows.
+    fn follows(&self, session: &SessionId) -> bool {
+        matches!(self, Self::Following { id, .. } if id == session)
+    }
+
+    /// The session the desk's next request goes to: its latest while that runs, else the one after, else its first.
+    fn next_request(&self, desk: &DeskId) -> DeskSession {
+        match self {
+            Self::Asking | Self::Unopened => DeskSession::first(desk.clone()),
+            Self::Following { sessions, .. } => sessions.next_request(),
+        }
+    }
+
+    /// Whether [`GenesisView`]'s `told` names a later session than the one the desk follows.
+    fn is_behind(&self, told: &DeskSessions) -> bool {
+        match self {
+            Self::Asking | Self::Unopened => true,
+            Self::Following { sessions, .. } => told.last.follows(&sessions.last),
+        }
+    }
+
+    /// Marks the followed session ended, when `told` says it has.
+    fn ended_as(&mut self, told: &DeskSessions) {
+        if let Self::Following { sessions, .. } = self {
+            if sessions.last == told.last && told.life == DeskLife::Ended {
+                sessions.life = DeskLife::Ended;
+            }
+        }
+    }
+}
+
+/// One outbound journal event queued on [`Desk`]'s sequential CAS append lane.
+#[derive(Debug, Clone, PartialEq, Plain)]
+#[kind(name = "bloomery.desk.pending_event")]
+enum PendingJournalEvent {
+    Requested(DeskRequested),
+    Cancelled(SessionCancelled),
+}
+
+/// Live runtime connection state kept inside [`Desk`] (preserved across hot-reloads).
+#[derive(Debug, Clone, PartialEq, Default, Plain)]
+#[kind(name = "bloomery.desk.link")]
+#[allow(clippy::struct_excessive_bools, reason = "independent capability and status flags on DeskLink")]
+pub struct DeskLink {
+    append_phase: AppendPhase,
+    capture_phase: CapturePhase,
+    tools_revision: u64,
+    has_capture_tool: bool,
+    has_bundle_tools: bool,
+    pending: Vec<PendingJournalEvent>,
+    session: SessionLink,
+    settled_turns: u32,
+    auth_notice_shown: bool,
+}
+
+impl DeskLink {
+    /// Latest `Tools` revision received from `SubscribeTools`.
+    #[must_use]
+    pub const fn tools_revision(&self) -> u64 {
+        self.tools_revision
+    }
+
+    /// Whether `BundleTools` (`inspect_bloom` / `import_bloom` / `export_bloom`) are offered by `Tools`.
+    #[must_use]
+    pub const fn has_bundle_tools(&self) -> bool {
+        self.has_bundle_tools
+    }
+}
+
+impl Desk {
+    /// Subscribes to `Journal` advances, `Tools`, and `StageBus`, and asks [`GenesisView`] for `desk`'s sessions.
+    pub fn connect_runtime(
+        desk: &DeskId,
+        initial_stage_rect: Option<StageRect>,
+        theme_dark: bool,
+        turn: &mut Beginning<'_, Self>,
+    ) -> Result<(), Fault> {
+        turn.to(path::<Journal>(())).send(&Listen)?;
+        turn.to(path::<Tools>(())).send(&SubscribeTools)?;
+        turn.to(path::<StageBus>(())).send(&SubscribeObserver)?;
+        turn.to(path::<StageBus>(())).send(&StageBusCommand::SetStageRect(initial_stage_rect))?;
+        turn.to(path::<StageBus>(())).send(&StageBusCommand::SetPaused(false))?;
+        turn.to(path::<StageBus>(())).send(&StageBusCommand::SetThemeDark(theme_dark))?;
+        if let Ok(query_bytes) = to_bytes(&GenesisQuery::ForDesk(desk.clone())) {
+            if let Ok(query) = turn.put(query_bytes) {
+                turn.to(path::<Reactors>(()))
+                    .ask(&QueryView { view: GenesisView::NAME, query }, &DeskQuery::Genesis)?;
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Records the latest `Tools` sheets so [`Desk`] knows whether `capture_frame` is offered and its revision.
+    pub fn on_tools_sheets(&mut self, sheets: &Sheets) {
+        self.link.tools_revision = sheets.revision;
+        self.link.has_capture_tool = sheets.tools.iter().any(|sheet| sheet.name.as_str() == Capture::NAME);
+        self.link.has_bundle_tools = sheets.tools.iter().any(|sheet| sheet.name.as_str() == InspectBloom::NAME);
+    }
+
+    /// Asks `Reactors` for the desk's latest [`GenesisSnapshot`], coalescing overlapping requests.
+    fn query_genesis(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.runtime_sync.genesis_in_flight {
+            self.runtime_sync.genesis_dirty = true;
+            return Ok(());
+        }
+        if let Some(query) = Self::put_encoded(&GenesisQuery::ForDesk(self.id.clone()), turn) {
+            self.runtime_sync.genesis_in_flight = true;
+            turn.to(path::<Reactors>(())).ask(&QueryView { view: GenesisView::NAME, query }, &DeskQuery::Genesis)?;
+        }
+
+        Ok(())
+    }
+
+    /// Ends the turn being worked on, the agent's whole reply `committed`.
+    pub fn end_turn(&mut self, committed: Str, now_seconds: u64) {
+        self.thread.end_turn(committed, self.moment(now_seconds));
+        self.state.settle();
+    }
+
+    /// `now_seconds` on the wall clock, beside the desk's own clock as the latest `Tick` set it.
+    const fn moment(&self, now_seconds: u64) -> Moment {
+        Moment { wall_seconds: now_seconds, nanos: self.now_nanos }
+    }
+
+    /// Sends a [`StageBusCommand`] to live [`StageBus`], or applies it purely locally in sandbox mode.
+    pub fn send_stage_command(&mut self, command: &StageBusCommand, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.is_sandbox() {
+            self.apply_sandbox_stage_command(command);
+            return Ok(());
+        }
+        turn.to(path::<StageBus>(())).send(command)?;
+        Ok(())
+    }
+
+    /// Broadcasts the active Sumi Dark / Washi Light theme flag to [`StageBus`] so `VoidBackdrop` switches immediately.
+    pub fn sync_theme_to_stage_bus(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let is_dark = self.theme.is_dark();
+        self.send_stage_command(&StageBusCommand::SetThemeDark(is_dark), turn)
+    }
+
+    /// Sets the active stage's pause/input-gate state via [`StageBus`].
+    pub fn set_stage_paused(&mut self, paused: bool, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let active = Str::copy_str(self.active_stage_id());
+        if let Some(state) = self.stage_hub.stages.iter_mut().find(|item| item.id == active) {
+            state.paused = paused;
+        }
+        self.send_stage_command(&StageBusCommand::SetPaused(paused), turn)
+    }
+
+    /// Synchronizes the logical-pixel [`StageRect`] with [`StageBus`] whenever framing state or viewport size changes.
+    pub fn sync_stage_rect(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let next = self.computed_stage_rect();
+        if self.stage_rect_sync.matches_rect(next) {
+            return Ok(());
+        }
+        self.stage_rect_sync = StageRectSync::from_rect(next);
+        self.send_stage_command(&StageBusCommand::SetStageRect(next), turn)
+    }
+
+    pub fn put_encoded<T: Plain>(value: &T, turn: &mut Turn<'_, Self>) -> Option<Bytes> {
+        let encoded = to_bytes(value).ok()?;
+        turn.put(encoded).ok()
+    }
+}

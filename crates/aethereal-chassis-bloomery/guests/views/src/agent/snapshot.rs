@@ -1,0 +1,140 @@
+//! Query, answer, and read-model snapshot types projected by [`AgentView`](super::AgentView).
+
+use super::{AgentConfig, AgentId, AgentPhase, AgentRole, AgentRosterState, AgentScope};
+use aethereal_bloomery_journal::{Ref, Seq};
+use aethereal_bloomery_llm::{AgentProfileName, SessionId, ToolCallInput, ToolName, TurnStopReason};
+use aethereal_bloomery_tree::Commit;
+use aethereal_data::{Plain, Str};
+use alloc::vec::Vec;
+
+/// One Ready-to-Review patch linked to an agent.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent_linked_patch")]
+pub struct LinkedPatch {
+    pub patch_id: u64,
+    pub title: Str,
+    pub branch: Str,
+    pub open: bool,
+}
+
+/// One session generation belonging to an agent.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent_generation")]
+pub struct AgentGeneration {
+    pub generation: u64,
+    pub session: SessionId,
+    pub branch: Str,
+    pub profile: AgentProfileName,
+}
+
+/// One append-only display entry in an agent's transcript timeline.
+///
+/// Unlike `SessionState::prompt`, which replaces compacted entries with summary messages, [`AgentView`](super::AgentView) keeps this
+/// timeline strictly append-only across [`SessionCompacted`](aethereal_bloomery_llm::SessionCompacted) and [`AgentGenerationOpened`](super::AgentGenerationOpened) so the user can always
+/// scroll back through earlier turns above compaction and generation dividers.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent_timeline_item")]
+pub enum AgentTimelineItem {
+    UserTurn {
+        seq: Seq,
+        generation: u64,
+        content: Str,
+        attachment_count: u32,
+    },
+    ToolStep {
+        seq: Seq,
+        generation: u64,
+        tool_use_id: Str,
+        tool_name: ToolName,
+        input: ToolCallInput,
+        summary: Str,
+        is_error: bool,
+    },
+    AssistantTurn {
+        seq: Seq,
+        generation: u64,
+        text: Str,
+        stop_reason: TurnStopReason,
+    },
+    CompactionDivider {
+        seq: Seq,
+        generation: u64,
+        through_seq: Seq,
+        summary: Str,
+    },
+    GenerationHandoff {
+        seq: Seq,
+        from_generation: u64,
+        to_generation: u64,
+        reason: Str,
+    },
+    StatusNote {
+        seq: Seq,
+        generation: u64,
+        detail: Str,
+    },
+}
+
+/// Compact roster summary of one agent answered by [`AgentView`](super::AgentView).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent_summary")]
+pub struct AgentSummary {
+    pub agent_id: AgentId,
+    pub role: AgentRole,
+    pub scope: AgentScope,
+    pub title: Str,
+    pub session: SessionId,
+    pub generation: u64,
+    pub branch: Str,
+    pub base_commit: Option<Ref<Commit>>,
+    pub phase: AgentPhase,
+    pub pinned: bool,
+    pub sticky: bool,
+    pub roster_state: AgentRosterState,
+    pub effective_bucket: AgentRosterState,
+    pub config: AgentConfig,
+    pub behind_main: bool,
+    pub open_patch_count: u32,
+    pub last_activity_seq: Seq,
+    pub created_at_seq: Seq,
+    pub updated_at_seq: Seq,
+    pub detail: Str,
+}
+
+/// Full detail snapshot for one agent, including its generation history, linked patches, and append-only timeline.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent_detail")]
+pub struct AgentDetail {
+    pub summary: AgentSummary,
+    pub generations: Vec<AgentGeneration>,
+    pub patches: Vec<LinkedPatch>,
+    pub timeline: Vec<AgentTimelineItem>,
+}
+
+/// Roster snapshot answered by [`AgentQuery::Roster`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent_roster_snapshot")]
+pub struct AgentRosterSnapshot {
+    pub agents: Vec<AgentSummary>,
+}
+
+/// Query asked of [`AgentView`](super::AgentView).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent_query")]
+pub enum AgentQuery {
+    /// Returns all agents with computed Sticky + LRU(`active_lru_cap`) buckets.
+    Roster { active_lru_cap: u32, include_deleted: bool },
+    /// Returns full detail and the last `max_timeline` append-only timeline entries for one agent (`0` = all).
+    ById { agent_id: AgentId, max_timeline: u32 },
+    /// Looks up the owning agent for one session generation.
+    BySession(SessionId),
+}
+
+/// Answer returned by [`AgentView`](super::AgentView).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.agent_answer")]
+pub enum AgentAnswer {
+    Roster(AgentRosterSnapshot),
+    Detail(Option<AgentDetail>),
+    Summary(Option<AgentSummary>),
+}

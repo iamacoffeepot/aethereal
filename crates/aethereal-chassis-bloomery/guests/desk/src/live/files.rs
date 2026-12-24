@@ -1,0 +1,223 @@
+//! Drawer File Viewer Merkle tree loading, file blob reads, and recursive branch indexing for [`Desk`].
+
+use super::{DeskArtifactRead, DeskQuery};
+use crate::desk_state::{FileIndexRoot, OpenFile};
+use crate::{Desk, FileEntry, StageLens};
+use aethereal_actor::{Answered, Fault, Turn, path};
+use aethereal_bloomery_journal::{ArtifactRead, Blob, Journal, ReadArtifact, Ref};
+use aethereal_bloomery_reactor::{QueryView, Reactors, View};
+use aethereal_bloomery_tree::{Node, Tree};
+use aethereal_bloomery_views::{BranchQuery, BranchView};
+use aethereal_data::{Budget, Str, from_bytes, text};
+use core::str;
+
+impl Desk {
+    /// Queries [`BranchView`] to load the root workspace tree into the Drawer File Viewer.
+    pub fn request_file_browser_root(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.file_status = Str::from_static("Loading workspace tree…");
+        if let Some(query) = Self::put_encoded(&BranchQuery::All, turn) {
+            turn.to(path::<Reactors>(())).ask(&QueryView { view: BranchView::NAME, query }, &DeskQuery::Branches)?;
+        }
+        Ok(())
+    }
+
+    /// Starts a bounded recursive Merkle walk of `branch_root` so branch-wide file search resolves nested paths.
+    pub fn request_branch_index(&mut self, branch_root: Ref<Tree>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.file_branch_index.clear();
+        self.file_index_root = FileIndexRoot::Indexing(branch_root);
+        self.file_index_dirs_visited = 0;
+        turn.to(path::<Journal>(())).ask(
+            &ReadArtifact { digest: branch_root.digest() },
+            &DeskArtifactRead::IndexTree { branch_root, prefix: Str::empty() },
+        )?;
+        Ok(())
+    }
+
+    /// Reads one directory [`Tree`] artifact from `Journal` for the Drawer File Viewer.
+    pub fn request_tree_artifact(
+        &mut self,
+        label: Str,
+        tree: Ref<Tree>,
+        push_stack: bool,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.file_status = text!("Reading {label}…");
+        turn.to(path::<Journal>(()))
+            .ask(&ReadArtifact { digest: tree.digest() }, &DeskArtifactRead::Tree { label, tree, push_stack })?;
+        Ok(())
+    }
+
+    /// Reads one file [`Blob`] artifact from `Journal` for the Drawer File Viewer.
+    pub fn request_file_artifact(
+        &mut self,
+        file_path: Str,
+        blob: Ref<Blob>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let short_name = file_path.rsplit_once('/').map_or(file_path.as_str(), |(_, name)| name);
+        self.file_status = text!("Opening {short_name}…");
+        turn.to(path::<Journal>(()))
+            .ask(&ReadArtifact { digest: blob.digest() }, &DeskArtifactRead::File { path: file_path })?;
+        Ok(())
+    }
+
+    /// Handles `Journal::ReadArtifact` responses for the Drawer File Viewer.
+    pub fn on_artifact_read(
+        &mut self,
+        answered: Answered<ArtifactRead>,
+        reading: DeskArtifactRead,
+        turn: &mut Turn<'_, Self>,
+    ) {
+        let Answered::Yes(ArtifactRead::Found { payload, .. }) = answered else {
+            self.file_status = Str::from_static("Artifact unavailable");
+            return;
+        };
+        let bytes = turn.read(&payload);
+        match reading {
+            DeskArtifactRead::Tree { label, tree, push_stack } => {
+                let Ok(dir) = from_bytes::<Tree>(bytes, &mut Budget::new(1 << 21)) else {
+                    self.file_status = Str::from_static("Could not decode directory");
+                    return;
+                };
+                if push_stack {
+                    self.file_dir_stack.push((label, tree));
+                }
+                let mut dirs = Vec::new();
+                let mut files = Vec::new();
+                for (name, node) in dir.entries {
+                    let name_str = Str::copy_str(name.as_str());
+                    match node {
+                        Node::Directory(sub) => dirs.push((name_str, sub)),
+                        Node::File(blob) | Node::Executable(blob) => files.push((name_str, blob)),
+                        Node::Symlink(_) => {}
+                    }
+                }
+                let mut entries = Vec::with_capacity(dirs.len() + files.len());
+                let mut idx = 0_u64;
+                for (name, sub) in dirs {
+                    entries.push(FileEntry {
+                        index: idx,
+                        name,
+                        kind_label: Str::from_static("DIR"),
+                        is_dir: true,
+                        tree: Some(sub),
+                        blob: None,
+                    });
+                    idx += 1;
+                }
+                for (name, blob) in files {
+                    let ext = file_kind_badge_label(name.as_str());
+                    entries.push(FileEntry {
+                        index: idx,
+                        name,
+                        kind_label: Str::from_static(ext),
+                        is_dir: false,
+                        tree: None,
+                        blob: Some(blob),
+                    });
+                    idx += 1;
+                }
+                self.file_status = text!("{} items", entries.len());
+                self.file_entries = entries;
+            }
+            DeskArtifactRead::IndexTree { branch_root, prefix } => {
+                if let Ok(dir) = from_bytes::<Tree>(bytes, &mut Budget::new(1 << 21)) {
+                    self.index_branch_tree_artifact(branch_root, &prefix, dir, turn);
+                }
+            }
+            DeskArtifactRead::File { path: file_path } => {
+                let Ok(blob) = from_bytes::<Blob>(bytes, &mut Budget::new(1 << 22)) else {
+                    self.file_status = Str::from_static("Could not decode file blob");
+                    return;
+                };
+                if let Ok(text_body) = str::from_utf8(&blob.0) {
+                    let max_lines = 400_usize;
+                    let total_lines = text_body.lines().count();
+                    let mut lines: Vec<Str> = text_body.lines().take(max_lines).map(Str::copy_str).collect();
+                    if total_lines > max_lines {
+                        lines.push(text!("… ({} more lines truncated)", total_lines - max_lines));
+                    }
+                    self.file_open = OpenFile::Open(file_path);
+                    self.file_open_lines = lines;
+                    self.refresh_file_view_cache();
+                    self.file_status = text!("{total_lines} lines · {} B", blob.0.len());
+                } else {
+                    self.file_open = OpenFile::Open(file_path);
+                    self.file_open_lines = vec![text!("<binary file · {} bytes>", blob.0.len())];
+                    self.refresh_file_view_cache();
+                    self.file_status = text!("Binary · {} B", blob.0.len());
+                }
+                let _ = self.set_active_lens(StageLens::File, turn);
+                let _ = self.sync_stage_rect(turn);
+            }
+        }
+    }
+}
+
+/// Short monospace file-kind badge shown beside each entry in the Drawer File Viewer.
+fn file_kind_badge_label(name: &str) -> &'static str {
+    let ext = name.rsplit_once('.').map_or("", |(_, ext)| ext);
+    match ext {
+        "rs" => "RS",
+        "toml" => "TOML",
+        "md" => "MD",
+        "json" => "JSON",
+        "svg" => "SVG",
+        "wgsl" => "WGSL",
+        "sh" => "SH",
+        "txt" => "TXT",
+        _ => "FILE",
+    }
+}
+
+const MAX_INDEXED_FILES: usize = 8192;
+const MAX_INDEXED_DIRS: u32 = 2048;
+const INDEX_BIT: u64 = 1_u64 << 63;
+
+impl Desk {
+    fn index_branch_tree_artifact(
+        &mut self,
+        branch_root: Ref<Tree>,
+        prefix: &Str,
+        dir: Tree,
+        turn: &mut Turn<'_, Self>,
+    ) {
+        if !self.file_index_root.matches(branch_root) {
+            return;
+        }
+        for (name, node) in dir.entries {
+            let rel_path = if prefix.is_empty() {
+                Str::copy_str(name.as_str())
+            } else {
+                text!("{}/{}", prefix.as_str(), name.as_str())
+            };
+            match node {
+                Node::Directory(sub) => {
+                    let ignored = matches!(name.as_str(), ".git" | "target" | "node_modules");
+                    if !ignored && self.file_index_dirs_visited < MAX_INDEXED_DIRS {
+                        self.file_index_dirs_visited = self.file_index_dirs_visited.saturating_add(1);
+                        let _ = turn.to(path::<Journal>(())).ask(
+                            &ReadArtifact { digest: sub.digest() },
+                            &DeskArtifactRead::IndexTree { branch_root, prefix: rel_path },
+                        );
+                    }
+                }
+                Node::File(blob) | Node::Executable(blob) => {
+                    if self.file_branch_index.len() < MAX_INDEXED_FILES {
+                        let idx = INDEX_BIT | (self.file_branch_index.len() as u64);
+                        let ext = file_kind_badge_label(rel_path.as_str());
+                        self.file_branch_index.push(FileEntry {
+                            index: idx,
+                            name: rel_path,
+                            kind_label: Str::from_static(ext),
+                            is_dir: false,
+                            tree: None,
+                            blob: Some(blob),
+                        });
+                    }
+                }
+                Node::Symlink(_) => {}
+            }
+        }
+    }
+}
