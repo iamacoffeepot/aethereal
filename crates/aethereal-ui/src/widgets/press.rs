@@ -73,12 +73,20 @@ impl Press {
 
     /// The tint over the widget as it stands: darker while pressed, contrasted on hover, and none otherwise.
     const fn tint(self, light: bool) -> Colour {
-        match (self.pressed, self.hovered, light) {
-            (true, _, true) => PRESSED_LIGHT,
-            (true, _, false) => PRESSED,
-            (false, true, true) => HOVERED_LIGHT,
-            (false, true, false) => HOVERED,
-            (false, false, _) => Colour::CLEAR,
+        if self.pressed {
+            if light {
+                PRESSED_LIGHT
+            } else {
+                PRESSED
+            }
+        } else if self.hovered {
+            if light {
+                HOVERED_LIGHT
+            } else {
+                HOVERED
+            }
+        } else {
+            Colour::CLEAR
         }
     }
 }

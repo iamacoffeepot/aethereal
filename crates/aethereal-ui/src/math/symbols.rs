@@ -519,21 +519,20 @@ pub const fn matrix_delimiters(kind: MatrixKind) -> (Delimiter, Delimiter) {
 /// Glyph string for a delimiter on the `left` or right side.
 #[must_use]
 pub const fn delimiter_str(delimiter: Delimiter, left: bool) -> &'static str {
-    match (delimiter, left) {
-        (Delimiter::None, _) => "",
-        (Delimiter::Paren, true) => "(",
-        (Delimiter::Paren, false) => ")",
-        (Delimiter::Bracket, true) => "[",
-        (Delimiter::Bracket, false) => "]",
-        (Delimiter::Brace, true) => "{",
-        (Delimiter::Brace, false) => "}",
-        (Delimiter::Bar, _) => "|",
-        (Delimiter::DoubleBar, _) => "\u{2016}",
-        (Delimiter::Angle, true) => "\u{27e8}",
-        (Delimiter::Angle, false) => "\u{27e9}",
-        (Delimiter::Ceil, true) => "\u{2308}",
-        (Delimiter::Ceil, false) => "\u{2309}",
-        (Delimiter::Floor, true) => "\u{230a}",
-        (Delimiter::Floor, false) => "\u{230b}",
+    let (open, close) = match delimiter {
+        Delimiter::None => ("", ""),
+        Delimiter::Paren => ("(", ")"),
+        Delimiter::Bracket => ("[", "]"),
+        Delimiter::Brace => ("{", "}"),
+        Delimiter::Bar => ("|", "|"),
+        Delimiter::DoubleBar => ("\u{2016}", "\u{2016}"),
+        Delimiter::Angle => ("\u{27e8}", "\u{27e9}"),
+        Delimiter::Ceil => ("\u{2308}", "\u{2309}"),
+        Delimiter::Floor => ("\u{230a}", "\u{230b}"),
+    };
+    if left {
+        open
+    } else {
+        close
     }
 }

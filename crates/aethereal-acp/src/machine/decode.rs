@@ -123,13 +123,15 @@ fn auth_method(method: JsonView<'_, '_>) -> Option<AuthMethod> {
     let terminal_meta =
         method.field("_meta").and_then(|meta| meta.field("terminal-auth")).filter(|meta| meta.members().is_some());
     let typed_terminal = method.field("type").and_then(|value| value.text()) == Some("terminal");
-    let kind = match (typed_terminal, terminal_meta) {
-        (true, _) => AuthMethodKind::Terminal { args: texts_of(method, "args"), env: variables(method.field("env")) },
-        (false, Some(meta)) => {
-            AuthMethodKind::Terminal { args: texts_of(meta, "args"), env: variables(meta.field("env")) }
-        }
-        (false, None) => AuthMethodKind::Agent,
+    let terminal_source = if typed_terminal {
+        Some(method)
+    } else {
+        terminal_meta
     };
+    let kind = terminal_source.map_or(AuthMethodKind::Agent, |source| AuthMethodKind::Terminal {
+        args: texts_of(source, "args"),
+        env: variables(source.field("env")),
+    });
 
     Some(AuthMethod {
         name: text_of(method, "name").unwrap_or_else(|| id.clone()),

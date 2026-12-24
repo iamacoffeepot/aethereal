@@ -249,3 +249,22 @@ fn text_borrows_a_bare_literal_and_formats_the_rest_inline() {
     assert_eq!(storage(&crate::text!("{}ms", millis)), "inline");
     assert_eq!(crate::text!("{{}}"), "{}");
 }
+
+#[test]
+fn join_non_empty_skips_blanks_and_keeps_short_results_inline() {
+    let empty = Str::join_non_empty(["", ""], " · ");
+    assert_eq!(empty, "");
+    assert_eq!(storage(&empty), "static");
+
+    let single = Str::join_non_empty(["", "High", ""], " · ");
+    assert_eq!(single, "High");
+    assert_eq!(storage(&single), "inline");
+
+    let short = Str::join_non_empty(["agy", "", "High"], " · ");
+    assert_eq!(short, "agy · High");
+    assert_eq!(storage(&short), "inline");
+
+    let long = Str::join_non_empty(["claude-sonnet-4-6", "agy", "High"], " · ");
+    assert_eq!(long, "claude-sonnet-4-6 · agy · High");
+    assert_eq!(storage(&long), "shared");
+}

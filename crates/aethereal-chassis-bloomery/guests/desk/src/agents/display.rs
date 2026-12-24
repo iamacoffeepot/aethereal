@@ -351,17 +351,16 @@ impl Desk {
                     && matches!(agent.roster, StageAgentRoster::Active | StageAgentRoster::Recent)
             })
             .map(|agent| {
-                let meta = match (&agent.scope, agent.open_patch_count) {
-                    (StageAgentScope::Project(proj), count) if count > 0 => text!("{proj} · {count} patch"),
-                    (StageAgentScope::Project(proj), _) => proj.clone(),
-                    (StageAgentScope::General, count) if count > 0 => text!("{count} patch"),
-                    (StageAgentScope::General, _) => {
-                        if agent.roster == StageAgentRoster::Recent {
-                            Str::from_static("recent")
-                        } else {
-                            Str::empty()
-                        }
-                    }
+                let scope_part = match &agent.scope {
+                    StageAgentScope::Project(proj) => proj.as_str(),
+                    StageAgentScope::General => "",
+                };
+                let patch_part = (agent.open_patch_count > 0).then(|| text!("{} patch", agent.open_patch_count));
+                let meta = Str::join_non_empty([scope_part, patch_part.as_deref().unwrap_or("")], " · ");
+                let meta = if meta.is_empty() && agent.roster == StageAgentRoster::Recent {
+                    Str::from_static("recent")
+                } else {
+                    meta
                 };
                 AgentSwitcherItem {
                     id: agent.id,

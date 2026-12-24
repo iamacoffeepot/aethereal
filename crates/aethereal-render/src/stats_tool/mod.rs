@@ -200,13 +200,17 @@ impl StatsTool {
 /// is heard of them: none yet, when it asked, the frame drew, and they are not heard, and it waits on; and none to wait
 /// on when the frame drew nothing, as no pass ran.
 fn answered(asked: bool, drawn: FrameDrawing, times: &TimesHeard) -> Option<PassTimes> {
-    match (asked, drawn, times) {
-        (false, _, _) => Some(PassTimes::Unasked),
-        (true, _, TimesHeard::Heard(GpuTimes::Took { elapsed_nanos, passes })) => {
+    if !asked {
+        return Some(PassTimes::Unasked);
+    }
+    match times {
+        TimesHeard::Heard(GpuTimes::Took { elapsed_nanos, passes }) => {
             Some(PassTimes::Took { elapsed_nanos: *elapsed_nanos, passes: passes.clone() })
         }
-        (true, _, TimesHeard::Heard(GpuTimes::Unsupported)) => Some(PassTimes::Unsupported),
-        (true, FrameDrawing::Undrawn, TimesHeard::Awaited) => Some(PassTimes::Undrawn),
-        (true, FrameDrawing::Drawn(_), TimesHeard::Awaited) => None,
+        TimesHeard::Heard(GpuTimes::Unsupported) => Some(PassTimes::Unsupported),
+        TimesHeard::Awaited => match drawn {
+            FrameDrawing::Undrawn => Some(PassTimes::Undrawn),
+            FrameDrawing::Drawn(_) => None,
+        },
     }
 }

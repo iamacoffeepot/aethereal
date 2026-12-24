@@ -104,6 +104,36 @@ impl Str {
         build.finish()
     }
 
+    /// Joins the non-empty items of `parts` with `separator` into one [`Str`], keeping short results inline with no
+    /// heap allocation.
+    ///
+    /// Empty slices are skipped so optional display fragments compose without Cartesian-product `match` tables.
+    #[must_use]
+    pub fn join_non_empty<I, S>(parts: I, separator: &str) -> Self
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let mut build = Build::default();
+        let mut wrote = false;
+        for part in parts {
+            let text = part.as_ref();
+            if text.is_empty() {
+                continue;
+            }
+            if wrote {
+                let _ = fmt::Write::write_str(&mut build, separator);
+            }
+            let _ = fmt::Write::write_str(&mut build, text);
+            wrote = true;
+        }
+        if !wrote {
+            return Self::empty();
+        }
+
+        build.finish()
+    }
+
     /// The text of `fixed`: inline when it fits, else copied once into a shared buffer.
     #[must_use]
     pub fn from_fixed<const N: usize>(fixed: FixedStr<N>) -> Self {

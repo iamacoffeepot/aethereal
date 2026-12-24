@@ -553,10 +553,12 @@ fn node(
     activated: &Activated,
     deps: Vec<CrateDep>,
 ) -> CrateNode {
-    let crate_type = match (is_target, krate.proc_macro) {
-        (true, _) => CrateType::Cdylib,
-        (false, true) => CrateType::ProcMacro,
-        (false, false) => CrateType::Rlib,
+    let crate_type = if is_target {
+        CrateType::Cdylib
+    } else if krate.proc_macro {
+        CrateType::ProcMacro
+    } else {
+        CrateType::Rlib
     };
     let mut cfgs: Vec<Str> = Vec::new();
     if is_target {
