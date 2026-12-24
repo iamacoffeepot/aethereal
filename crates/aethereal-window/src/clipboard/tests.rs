@@ -2,11 +2,10 @@
 //! what the clipboard holds.
 
 use super::*;
-use aethereal_actor::{Answered, Held, Later, Reply, Services, Turn, actor};
+use aethereal_actor::{Answered, Held, Later, Reply, ServiceFuture, Services, Turn, actor};
 use aethereal_data::{Str, text};
 use aethereal_substrate::harness::{Bench, Harness, Unheard};
 use aethereal_substrate::{Engine, Inline, Jobs};
-use core::future;
 use std::collections::VecDeque;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
@@ -24,7 +23,7 @@ impl Clipboard for Memory {
     fn read(&self) -> ClipboardReading<'_> {
         let read = self.text.lock().map_or(ClipboardRead::Unavailable, |text| ClipboardRead::Text(text.clone()));
 
-        Box::pin(future::ready(read))
+        ServiceFuture::ready(read)
     }
 
     fn write(&self, text: String) -> ClipboardWriting<'_> {
@@ -33,7 +32,7 @@ impl Clipboard for Memory {
             ClipboardWritten::Written
         });
 
-        Box::pin(future::ready(written))
+        ServiceFuture::ready(written)
     }
 }
 

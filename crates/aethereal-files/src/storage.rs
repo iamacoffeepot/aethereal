@@ -2,11 +2,9 @@
 //! the host serves its jobs (ADR-0032, ADR-0034, ADR-0039, ADR-0054).
 
 use crate::FileEntry;
-use aethereal_actor::{Spares, WallTime};
+use aethereal_actor::{ServiceFuture, Spares, WallTime};
 use aethereal_data::{FilePath, Plain};
-use std::future::Future;
 use std::ops::Range;
-use std::pin::Pin;
 
 /// A namespace of files: a name the engine fixes, never a place (ADR-0032). Where each one's files are is the
 /// host's, set by its settings, and an actor never learns it.
@@ -131,7 +129,7 @@ pub struct Read {
 }
 
 /// A read of a file, as its storage does it.
-pub type Reading<'a> = Pin<Box<dyn Future<Output = Read> + 'a>>;
+pub type Reading<'a> = ServiceFuture<'a, Read>;
 
 /// The bytes of a file a ranged read asks for: `bytes` of them from `offset` on, of which it reads those the file holds
 /// (ADR-0032).
@@ -194,7 +192,7 @@ pub struct ReadPart {
 }
 
 /// A ranged read of a file, as its storage does it.
-pub type ReadingPart<'a> = Pin<Box<dyn Future<Output = ReadPart> + 'a>>;
+pub type ReadingPart<'a> = ServiceFuture<'a, ReadPart>;
 
 /// What a storage found of a file without reading it: how many bytes it holds, and when it last changed (ADR-0032).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -207,21 +205,21 @@ pub struct Stat {
 }
 
 /// A stat of a file, as its storage does it: what it found, or why it found no file.
-pub type Stating<'a> = Pin<Box<dyn Future<Output = Result<Stat, Unread>> + 'a>>;
+pub type Stating<'a> = ServiceFuture<'a, Result<Stat, Unread>>;
 
 /// A listing of a namespace, as its storage does it: the paths of the files its listing holds, or why it was not
 /// listed.
-pub type Listing<'a> = Pin<Box<dyn Future<Output = Result<Vec<FilePath>, Unlisted>> + 'a>>;
+pub type Listing<'a> = ServiceFuture<'a, Result<Vec<FilePath>, Unlisted>>;
 
 /// A listing of the files written in a namespace beneath a prefix, as its storage does it: each file's entry, sorted
 /// by path, or why they were not listed.
-pub type ListingEntries<'a> = Pin<Box<dyn Future<Output = Result<Vec<FileEntry>, Unlisted>> + 'a>>;
+pub type ListingEntries<'a> = ServiceFuture<'a, Result<Vec<FileEntry>, Unlisted>>;
 
 /// A write of a file, as its storage does it: done, or why it was not written.
-pub type Writing<'a> = Pin<Box<dyn Future<Output = Result<(), Unwritten>> + 'a>>;
+pub type Writing<'a> = ServiceFuture<'a, Result<(), Unwritten>>;
 
 /// A removal of a file, as its storage does it: done, or why it was not removed.
-pub type Removing<'a> = Pin<Box<dyn Future<Output = Result<(), Unremoved>> + 'a>>;
+pub type Removing<'a> = ServiceFuture<'a, Result<(), Unremoved>>;
 
 /// The host's storage, which the file capability's reads, ranged reads, stats, writes, removals, and listings are done
 /// through

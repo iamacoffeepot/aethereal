@@ -4,6 +4,7 @@
 //! Uses `rfd::AsyncFileDialog` (pure-Rust `xdg-portal` on Linux with no GTK3 dependency, native `AppKit` main-queue
 //! dispatch on macOS, native COM dialogs on Windows).
 
+use aethereal_actor::ServiceFuture;
 use aethereal_chassis_headless::{BlockingPool, Errand};
 use aethereal_window::{FilePicked, FilePicker, FilePickerMode, FilePicking, PickFile};
 use core::num::NonZeroUsize;
@@ -34,7 +35,7 @@ impl FilePicker for SystemFilePicker {
     fn pick(&self, request: &PickFile) -> FilePicking<'_> {
         let req = request.clone();
         let reply = self.pool.ask(move || run_dialog(&req));
-        Box::pin(async move { reply.await.unwrap_or(FilePicked::Unavailable) })
+        ServiceFuture::pending(async move { reply.await.unwrap_or(FilePicked::Unavailable) })
     }
 }
 

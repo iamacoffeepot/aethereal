@@ -143,7 +143,7 @@ pub use resource::{
     Resource, Resources, Was, carry, is_loose_claim, take_claimed, take_loose_ticket,
 };
 pub use seat::{SeatNumber, Seated, Seats};
-pub use services::{Service, Services};
+pub use services::{SendServiceFuture, Service, ServiceFuture, Services};
 pub use sleep::{Never, Sleep, Slept, Timer, Until};
 pub use source::Source;
 pub use spares::Spares;

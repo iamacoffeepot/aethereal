@@ -6,7 +6,7 @@ use crate::prelude::*;
 use crate::{NodeVisibility, SandboxAction, SandboxInputApplied, ScreenInspected};
 use aethereal_actor::{
     Answered, Anywhere, Beginning, Birth, BlobId, BlobType, Bytes, Declared, Fault, Guests, Links, Prepare, Refused,
-    Render, Requests, Runs, Service, Services, Spares, Tick, Turn, Unfit, actor,
+    Render, Requests, Runs, Service, ServiceFuture, Services, Spares, Tick, Turn, Unfit, actor,
 };
 use aethereal_data::{Bound, Budget, FilePath, KindName, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_files::{
@@ -26,7 +26,6 @@ use aethereal_substrate::{
 use aethereal_tools::{CallTool, Called, Caller, Done, ListTools, ToolSpec, Tools};
 use aethereal_window::{Opening, Windows};
 use core::any::Any;
-use core::future;
 use core::time::Duration;
 use std::collections::BTreeMap;
 use std::io::Cursor;
@@ -251,51 +250,51 @@ struct EmptyStorage;
 
 impl Storage for EmptyStorage {
     fn read<'a>(&'a self, _: Namespace, _: &'a FilePath, lent: Spares) -> Reading<'a> {
-        Box::pin(future::ready(Read { bytes: Err(Unread::Missing), lent }))
+        ServiceFuture::ready(Read { bytes: Err(Unread::Missing), lent })
     }
 
     fn read_range<'a>(&'a self, _: Namespace, _: &'a FilePath, _: ByteRange, lent: Spares) -> ReadingPart<'a> {
-        Box::pin(future::ready(ReadPart { part: Err(Unread::Missing), lent }))
+        ServiceFuture::ready(ReadPart { part: Err(Unread::Missing), lent })
     }
 
     fn stat<'a>(&'a self, _: Namespace, _: &'a FilePath) -> Stating<'a> {
-        Box::pin(future::ready(Err(Unread::Missing)))
+        ServiceFuture::ready(Err(Unread::Missing))
     }
 
     fn write<'a>(&'a self, _: Namespace, _: &'a FilePath, _: Vec<u8>) -> Writing<'a> {
-        Box::pin(future::ready(Err(Unwritten::Unavailable)))
+        ServiceFuture::ready(Err(Unwritten::Unavailable))
     }
 
     fn append<'a>(&'a self, _: Namespace, _: &'a FilePath, _: Vec<u8>) -> Writing<'a> {
-        Box::pin(future::ready(Err(Unwritten::Unavailable)))
+        ServiceFuture::ready(Err(Unwritten::Unavailable))
     }
 
     fn remove<'a>(&'a self, _: Namespace, _: &'a FilePath) -> Removing<'a> {
-        Box::pin(future::ready(Err(Unremoved::Missing)))
+        ServiceFuture::ready(Err(Unremoved::Missing))
     }
 
     fn open_staged<'a>(&'a self, _: u64, _: Namespace, _: &'a FilePath) -> Writing<'a> {
-        Box::pin(future::ready(Err(Unwritten::Unavailable)))
+        ServiceFuture::ready(Err(Unwritten::Unavailable))
     }
 
     fn write_staged(&self, _: u64, _: Vec<u8>) -> Writing<'_> {
-        Box::pin(future::ready(Err(Unwritten::Unavailable)))
+        ServiceFuture::ready(Err(Unwritten::Unavailable))
     }
 
     fn commit_staged(&self, _: u64) -> Writing<'_> {
-        Box::pin(future::ready(Err(Unwritten::Unavailable)))
+        ServiceFuture::ready(Err(Unwritten::Unavailable))
     }
 
     fn discard_staged(&self, _: u64) -> Writing<'_> {
-        Box::pin(future::ready(Ok(())))
+        ServiceFuture::ready(Ok(()))
     }
 
     fn list(&self, _: Namespace) -> Listing<'_> {
-        Box::pin(future::ready(Ok(Vec::new())))
+        ServiceFuture::ready(Ok(Vec::new()))
     }
 
     fn list_entries<'a>(&'a self, _: Namespace, _: Option<&'a FilePath>) -> ListingEntries<'a> {
-        Box::pin(future::ready(Ok(Vec::new())))
+        ServiceFuture::ready(Ok(Vec::new()))
     }
 }
 
