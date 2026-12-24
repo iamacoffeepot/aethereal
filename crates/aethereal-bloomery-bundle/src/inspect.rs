@@ -47,7 +47,7 @@ pub const REQUIRED_GUEST_EXPORTS: &[&str] = &[
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Plain)]
 #[kind(name = "bloomery.bundle.capability_tier")]
 pub enum CapabilityTier {
-    /// Standard sandboxed UI, rendering, window input, timing, and stage-bus roots.
+    /// Standard sandboxed UI, rendering, audio playback, window input, timing, and stage-bus roots.
     Standard,
     /// Elevated host capabilities (filesystem, journal, network, secrets, processes, library, ACP/MCP).
     Elevated,
@@ -256,6 +256,7 @@ fn classify_capability(root_kind: KindName) -> DeclaredCapability {
     let name = root_kind.as_str();
     let (label, tier) = match name {
         "aether.render" => ("Renderer (2D/3D GPU drawing)", CapabilityTier::Standard),
+        "aether.audio" => ("Audio playback & synthesis", CapabilityTier::Standard),
         "aether.window" | "aether.windows" => ("Window & input events", CapabilityTier::Standard),
         "aether.pace" | "aether.pacer" => ("Frame clock & pacing", CapabilityTier::Standard),
         "aether.ui.cork_board" => ("CorkBoard screen hosting", CapabilityTier::Standard),

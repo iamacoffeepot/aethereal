@@ -3,7 +3,11 @@
 use super::{DEFAULT_ACP_PROFILE, MOST_LOOP_ITERATIONS, Platform, RuntimeSettings, SabiSeed, bloomery_agy_profile};
 use aethereal_acp::Acp;
 use aethereal_acp::protocol::AgentProfileName;
-use aethereal_actor::Answered;
+use aethereal_actor::{Answered, Fault, Tick, Turn, actor, path};
+use aethereal_audio::{
+    Audio, AudioTelemetry, CreateTrack, NoteOn, SetTransport, SubscribeTelemetry, TrackCreated, TrackId,
+    TransportCommand,
+};
 use aethereal_bloomery_acp::{AcpSessions, AcpStack};
 use aethereal_bloomery_build::BuildDriver;
 use aethereal_bloomery_effects::https::HttpsEffects;
@@ -12,21 +16,25 @@ use aethereal_bloomery_effects::tools::ToolsEffects;
 use aethereal_bloomery_journal::{Append, Appended, Batch, Cause, GetHead, HeadIs, Journal, Seq};
 use aethereal_bloomery_program::Driver;
 use aethereal_bloomery_reactor::Reactors;
+use aethereal_chassis_desktop::{Desktop, WindowSettings, WindowsSettings};
 use aethereal_chassis_headless::{FileRoots, Headless};
-use aethereal_data::{Plain, Str, to_bytes};
+use aethereal_data::{Plain, Str, text, to_bytes};
 use aethereal_files::Files;
 use aethereal_http::{Http, HttpSettings};
 use aethereal_library::Library;
 use aethereal_link::{Link, LinkSettings};
 use aethereal_mcp::Mcp;
+use aethereal_pace::Pacer;
 use aethereal_process::Processes;
+use aethereal_render::Renderer;
 use aethereal_secrets::Secrets;
 use aethereal_substrate::harness::{Harness, Unheard};
-use aethereal_substrate::{EngineSettings, Halted, Host, Lifecycle};
+use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Halted, Host, Lifecycle, Unbuilt};
 use aethereal_tcp::{Interface, Tcp};
 use aethereal_tls::Tls;
 use aethereal_tools::Tools;
 use aethereal_wasi::Wasi;
+use aethereal_window::{Mode, Windows};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::{env, fs, iter, process};
@@ -97,6 +105,7 @@ fn a_program_embedding_the_runtime_reads_its_flags_with_none_renamed() {
     // root's, and the build driver's do, left to collide: Bloomery would then refuse every command line before it opened its window.
     let runtime = RuntimeSettings::kept_in(Path::new("/data"));
     let program = Headless::program()
+        .root::<Audio>()
         .root_with::<Files>(files(Path::new("/data")))
         .root::<Library>()
         .root::<Tools>()
@@ -124,6 +133,10 @@ fn a_program_embedding_the_runtime_reads_its_flags_with_none_renamed() {
         panic!("the program's flags are read: {flags:?}");
     };
     for long in [
+        "audio.sample-rate-hertz",
+        "audio.max-voices",
+        "audio.max-tracks",
+        "audio.assets-dir",
         "journal.root",
         "driver.max-wasm-stack-bytes",
         "reactors.max-wasm-stack-bytes",
@@ -1085,4 +1098,184 @@ mod desk_prompt {
          laid-out element"
         );
     }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "test.bloomery.audio_probe_config")]
+struct AudioProbeConfig;
+
+#[derive(Debug, Clone, Copy, PartialEq, Plain)]
+#[kind(name = "test.bloomery.audio_probe_play")]
+struct PlayProbeNote {
+    pitch_midi: u8,
+    velocity: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Plain)]
+#[kind(name = "test.bloomery.audio_probe_creating")]
+struct CreatingProbeTrack {
+    pitch_midi: u8,
+    velocity: f32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "test.bloomery.audio_probe_state")]
+struct AudioProbe {
+    created_tracks: u32,
+    telemetry_frames: u32,
+    last_active_voices: u16,
+    last_transport_playing: bool,
+    last_track_id: u32,
+}
+
+#[actor(depends(Audio))]
+impl AudioProbe {
+    fn begin(_: AudioProbeConfig) -> Result<Self, Fault> {
+        Ok(Self {
+            created_tracks: 0,
+            telemetry_frames: 0,
+            last_active_voices: 0,
+            last_transport_playing: false,
+            last_track_id: 0,
+        })
+    }
+
+    #[tell]
+    fn play(&mut self, order: PlayProbeNote, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let mut audio = turn.to(path::<Audio>(()));
+        audio.send(&SubscribeTelemetry)?;
+        audio.ask(
+            &CreateTrack { name: text!("Piano"), instrument: None },
+            &CreatingProbeTrack { pitch_midi: order.pitch_midi, velocity: order.velocity },
+        )?;
+
+        Ok(())
+    }
+
+    #[answer]
+    fn track_created(
+        &mut self,
+        (answered, pending): (Answered<TrackCreated>, CreatingProbeTrack),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Answered::Yes(TrackCreated { track }) = answered else {
+            return Ok(());
+        };
+        self.created_tracks += 1;
+        self.last_track_id = track.0;
+
+        let mut audio = turn.to(path::<Audio>(()));
+        audio.send(&SetTransport { state: TransportCommand::Play })?;
+        audio.send(&NoteOn {
+            track: TrackId(track.0),
+            pitch_midi: pending.pitch_midi,
+            velocity: pending.velocity,
+            offset_frames: 0,
+        })?;
+
+        Ok(())
+    }
+
+    #[tell]
+    fn telemetry(&mut self, snapshot: AudioTelemetry) -> Result<(), Fault> {
+        self.telemetry_frames += 1;
+        self.last_active_voices = snapshot.active_voices;
+        self.last_transport_playing = snapshot.transport_playing;
+
+        Ok(())
+    }
+}
+
+impl<H: Host> Bootstrap<H> for AudioProbe {
+    const SECTION: &'static str = "audio_probe";
+    type Settings = ();
+    type Needs = ();
+    type Provides = ();
+
+    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, H, Self>) -> Result<(), Unbuilt> {
+        cx.begin(&(), AudioProbeConfig)?;
+
+        Ok(())
+    }
+}
+
+#[test]
+fn bloomery_desktop_program_includes_audio_root_flags_without_collision() {
+    // Catches missing `Audio` root wiring on Bloomery's `Desktop::program()` or flag collisions between `Audio`
+    // (`audio.*`) and Bloomery's window, renderer, pacer, and embedded runtime roots.
+    let runtime = RuntimeSettings::kept_in(Path::new("/data"));
+    let window =
+        WindowSettings { title: String::from("Bloomery"), size: [1280, 720], mode: Mode::Windowed, decorations: false };
+    let program = Desktop::program()
+        .root_with::<Windows>(WindowsSettings(vec![window]))
+        .root::<Renderer>()
+        .root::<Pacer>()
+        .root::<Audio>()
+        .root_with::<Files>(files(Path::new("/data")))
+        .root::<Library>()
+        .root::<Tools>()
+        .root::<Tcp>()
+        .root::<Tls>()
+        .root::<Http>()
+        .root::<Secrets>()
+        .root_with::<Journal>(runtime.journal)
+        .root_with::<Wasi>(runtime.wasi)
+        .root_with::<BuildDriver>(runtime.build)
+        .root_with::<SabiSeed>(runtime.sabi)
+        .root_with::<Driver>(runtime.driver)
+        .root_with::<Reactors>(runtime.reactors)
+        .root::<HttpsEffects>()
+        .root::<ToolsEffects>()
+        .root::<LibraryEffects>()
+        .root::<Processes>()
+        .root_with::<Acp>(runtime.acp)
+        .root::<Mcp>()
+        .root_with::<AcpSessions>(runtime.acp_sessions)
+        .root_with::<AcpStack>(runtime.acp_stack);
+
+    let flags = program.flag_table();
+    let Ok(flags) = flags else {
+        panic!("Bloomery desktop program flags failed with Audio root: {flags:?}");
+    };
+    assert!(flags.long("audio.sample-rate-hertz").is_some(), "--audio.sample-rate-hertz is exposed");
+    assert!(flags.long("audio.assets-dir").is_some(), "--audio.assets-dir is exposed");
+}
+
+#[test]
+fn bloomery_headless_audio_root_handles_track_note_transport_telemetry_and_renders_stereo() -> Result<(), Unheard> {
+    // Catches `Headless` failing to serve `AudioSink` / `MemoryAudioAssetStore` or `Audio` failing to bridge
+    // `CreateTrack`, `SetTransport`, `NoteOn`, and `AudioTelemetry` from a guest-style actor depending on `Audio`.
+    let mut harness = Harness::of(Headless::program().with_cycle::<(Tick,)>().root::<Audio>().root::<AudioProbe>())?;
+    let probe = harness.root::<AudioProbe>();
+    harness.tell(probe, &PlayProbeNote { pitch_midi: 60, velocity: 0.85 })?;
+
+    harness.wait_until(|harness| {
+        let state = harness.state(probe)?;
+        Ok((state.created_tracks == 1).then_some(()))
+    })?;
+    // Deliver the `SetTransport` and `NoteOn` mail sent from `AudioProbe::track_created` into `Audio`'s bridge.
+    harness.step();
+
+    // Drain audio commands on the real-time sink and verify finite non-silent stereo PCM output.
+    let mut stereo = vec![0.0_f32; 512 * 2];
+    {
+        let Some(sink) = harness.host().audio_sink() else {
+            return Err(Unheard::Program(String::from("Headless did not expose AudioSink")));
+        };
+        sink.process_block(&mut stereo);
+    }
+
+    assert!(stereo.iter().all(|sample| sample.is_finite()), "rendered stereo buffer must be finite");
+    let peak = stereo.iter().map(|sample| sample.abs()).fold(0.0_f32, f32::max);
+    assert!(peak > 1e-4, "NoteOn on Audio root should produce audible non-silent stereo PCM, peak={peak}");
+
+    // Pump another cycle so `Audio` drains the mixer telemetry snapshot and publishes `AudioTelemetry` to `AudioProbe`.
+    let telemetry = harness.wait_until(|harness| {
+        let state = harness.state(probe)?;
+        Ok((state.telemetry_frames > 0 && state.last_transport_playing).then_some(*state))
+    })?;
+    assert!(telemetry.last_active_voices >= 1, "expected active voice in AudioTelemetry: {telemetry:?}");
+    assert!(telemetry.last_transport_playing, "expected playing transport in AudioTelemetry: {telemetry:?}");
+
+    Ok(())
 }

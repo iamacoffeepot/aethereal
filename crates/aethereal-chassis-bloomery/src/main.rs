@@ -31,6 +31,7 @@
 mod native {
     use aethereal_acp::Acp;
     use aethereal_actor::{Beginning, Fault, Prepare, Render, Sleep, Tick, Turn, actor, path};
+    use aethereal_audio::Audio;
     use aethereal_bloomery_acp::{AcpSessions, AcpStack};
     use aethereal_bloomery_build::BuildDriver;
     use aethereal_bloomery_effects::https::HttpsEffects;
@@ -216,6 +217,7 @@ mod native {
             .root_with::<Windows>(WindowsSettings(vec![window]))
             .root::<Renderer>()
             .root::<Pacer>()
+            .root::<Audio>()
             .root::<Files>()
             .root::<Library>()
             .root::<Tools>()

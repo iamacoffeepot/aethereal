@@ -23,6 +23,7 @@ aethereal-guest-build = { path = "../../../aethereal-guest-build" }
 [dependencies]
 aethereal-acp = { path = "../../../aethereal-acp", default-features = false }
 aethereal-actor = { path = "../../../aethereal-actor", features = ["guest"] }
+aethereal-audio = { path = "../../../aethereal-audio", default-features = false }
 aethereal-bloomery-acp = { path = "../../../aethereal-bloomery-acp", default-features = false }
 aethereal-bloomery-bundle = { path = "../../../aethereal-bloomery-bundle" }
 aethereal-bloomery-backdrop = { path = "../backdrop" }

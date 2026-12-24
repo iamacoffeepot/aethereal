@@ -15,6 +15,7 @@ aethereal-guest-build = { path = "../aethereal-guest-build" }
 
 [dependencies]
 aethereal-actor = { path = "../aethereal-actor" }
+aethereal-audio = { path = "../aethereal-audio", features = ["engine"] }
 aethereal-data = { path = "../aethereal-data" }
 # The effects' contracts alone: the bundle of programs the build script builds asks the HTTPS effect, so a change to
 # them rebuilds the chassis, its dependents' builds included (ADR-0064).

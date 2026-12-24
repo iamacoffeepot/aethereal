@@ -5,10 +5,12 @@ mod tests;
 
 use crate::{Exit, Headless, Poller, Runners, WorkerStack};
 use aethereal_actor::{Service, Services};
+use aethereal_audio::{AudioAssetStore, AudioSink, MemoryAudioAssetStore};
 use aethereal_data::Plain;
 use aethereal_pace::Clockwork;
 use aethereal_substrate::{Builds, Host, ProgramError, Serves, Settled};
 use aethereal_tcp::Readiness;
+use core::any::TypeId;
 use core::num::NonZeroUsize;
 use core::time::Duration;
 use std::mem;
@@ -42,6 +44,8 @@ pub struct Serving {
     poller: Arc<Poller>,
     clockwork: Clockwork,
     worker_stack: WorkerStack,
+    audio: Option<AudioSink>,
+    audio_asset_store_served: bool,
 }
 
 impl Serving {
@@ -57,6 +61,8 @@ impl Serving {
             poller: Arc::new(Poller::new()),
             clockwork: Clockwork::unlisted(),
             worker_stack: WorkerStack::Default,
+            audio: None,
+            audio_asset_store_served: false,
         }
     }
 
@@ -75,7 +81,15 @@ impl Serving {
 
     /// Keeps `service`, which a root's bootstrap served.
     pub fn serve<S: ?Sized + Send + Sync + 'static>(&mut self, service: Service<S>) {
+        if TypeId::of::<S>() == TypeId::of::<dyn AudioAssetStore>() {
+            self.audio_asset_store_served = true;
+        }
         self.services = service.added_to(mem::take(&mut self.services));
+    }
+
+    /// Keeps the audio root's real-time sink, in place of any kept before (ADR-0073 §6).
+    pub fn serve_audio(&mut self, sink: AudioSink) {
+        self.audio = Some(sink);
     }
 
     /// Keeps the pacer's clockwork, in place of any kept before.
@@ -135,6 +149,12 @@ impl<S: ?Sized + Send + Sync + 'static> Serves<Service<S>> for Headless {
     }
 }
 
+impl Serves<AudioSink> for Headless {
+    fn serve(serving: &mut Serving, sink: AudioSink) {
+        serving.serve_audio(sink);
+    }
+}
+
 impl Serves<Clockwork> for Headless {
     fn serve(serving: &mut Serving, clockwork: Clockwork) {
         serving.serve_clockwork(clockwork);
@@ -156,10 +176,14 @@ impl Builds for Headless {
 
         let (mut engine, mut serving) = pollster::block_on(settled.bootstrap(Serving::new()))?;
         // Handed on as the runners are made: the runners take what the roots served their jobs, the host the clock.
+        let audio = serving.audio.take();
+        if audio.is_some() && !serving.audio_asset_store_served {
+            serving.serve(Service::<dyn AudioAssetStore>::of(Arc::new(MemoryAudioAssetStore::default())));
+        }
         let clockwork = mem::take(&mut serving.clockwork);
         let worker_stack = serving.worker_stack();
         serving.runners(workers).run_for(&mut engine);
 
-        Ok(Self::with_worker_stack(engine, workers, worker_stack).with_clockwork(clockwork))
+        Ok(Self::with_worker_stack(engine, workers, worker_stack).with_clockwork(clockwork).with_audio_sink(audio))
     }
 }
