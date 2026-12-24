@@ -88,7 +88,7 @@ pub struct SampleRegion {
     pub tune_cents: f32,
     /// Optional choke group identifier (`group=`).
     pub choke_group: Option<u32>,
-    /// Optional choke group silenced when this region triggers (`off_by=`).
+    /// Optional choke group whose trigger silences this voice (`off_by=`).
     pub off_by_group: Option<u32>,
 }
 

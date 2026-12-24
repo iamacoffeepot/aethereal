@@ -19,7 +19,7 @@ use crossbeam_queue::ArrayQueue;
 const COMMAND_RING_CAPACITY: usize = 2_048;
 
 /// Capacity of the audio -> actor lock-free asset retirement ring.
-const RETIRE_RING_CAPACITY: usize = 256;
+const RETIRE_RING_CAPACITY: usize = 1_024;
 
 /// Capacity of the audio -> actor lock-free telemetry snapshot queue.
 const TELEMETRY_SLOT_CAPACITY: usize = 4;
@@ -206,13 +206,23 @@ impl AudioSink {
         &mut self.engine
     }
 
-    /// Drains all queued commands, renders one stereo interleaved block with zero allocations or `Arc` drops, and
-    /// publishes the updated telemetry snapshot.
+    /// Drains all queued commands, renders one stereo interleaved block with zero allocations or `Arc` drops,
+    /// retires displaced or finished voice sample banks off-thread, and publishes the updated telemetry snapshot.
     pub fn process_block(&mut self, interleaved_stereo: &mut [f32]) {
         self.drain_commands();
         self.engine.render_block(interleaved_stereo);
+        self.drain_engine_retired();
         let snap = self.engine.telemetry();
         self.publish_telemetry(&snap);
+    }
+
+    fn drain_engine_retired(&mut self) {
+        let retired_queue = &self.channels.retired;
+        let mut retire = |asset: RetiredAsset| {
+            // Bounded lock-free retirement: if the ring is saturated, leave drop as last resort rather than blocking.
+            let _ = retired_queue.push(asset);
+        };
+        self.engine.drain_retired(&mut retire);
     }
 
     fn drain_commands(&mut self) {
