@@ -1,26 +1,29 @@
-//! Host handlers and offline bounce job for the [`Audio`] root actor (ADR-0073 §1, §3).
+//! Host handlers, async asset-loading jobs, and offline bounce job for the [`Audio`] root actor (ADR-0073 §1, §3–5).
 
+use crate::engine::asset_store::{AssetStoreError, AudioAssetStore};
 use crate::engine::bridge::AudioCommand;
 use crate::engine::mixer_engine::MixerConfig;
 use crate::engine::offline::{encode_wav_pcm16, render_score_offline};
-use crate::engine::reverb::ConvolverIr;
-use crate::ids::{ReverbId, TrackId};
+use crate::engine::reverb::{ConvolverIr, DEFAULT_MAX_REVERB_PARTITIONS, DEFAULT_REVERB_PARTITION_FRAMES};
+use crate::engine::sfz::{SampleBank, SampleLoadError, parse_sfz, resolve_sample_path};
+use crate::ids::{AssetKey, InstrumentId, ReverbId, TrackId};
 use crate::mail::{
-    AllNotesOff, AudioRefused, AudioTelemetry, BounceWav, BounceWavOutcome, BouncedWav, CreateTrack, LoadInstrument,
-    LoadInstrumentOutcome, LoadReverbIr, LoadReverbOutcome, NoteOff, NoteOn, Pedal, RemoveTrack, SubscribeTelemetry,
-    TrackCreated, UnloadInstrument, UnsubscribeTelemetry,
+    AllNotesOff, AudioRefused, AudioTelemetry, BounceWav, BounceWavOutcome, BouncedWav, CreateTrack, InstrumentLoaded,
+    InstrumentSummary, LoadInstrument, LoadInstrumentOutcome, LoadReverbIr, LoadReverbOutcome, NoteOff, NoteOn, Pedal,
+    RemoveTrack, ReverbLoaded, SubscribeTelemetry, TrackCreated, UnloadInstrument, UnsubscribeTelemetry,
 };
 use crate::mixer::{MasterBus, SetMasterBus, SetTrackStrip, TrackStrip};
-use crate::root::{Audio, AudioConfig, Bouncing};
+use crate::root::{Audio, AudioConfig, Bouncing, LoadingInstrument, LoadingReverb};
 use crate::score::{LoadScore, Score, ScrubMode, ScrubSlice, SetTransport};
 use aethereal_actor::{
     Answered, Beginning, Ended, Fault, Given, Job, Later, Level, Resource, Runner, Running, Speaks, Subscribers, Tick,
     Turn,
 };
-use aethereal_data::{Bound, Budget, from_bytes, text};
+use aethereal_data::{Bound, Budget, Str, from_bytes, text};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::str;
 
 /// Maximum serialized score payload budget accepted by [`LoadScore`].
 const MAX_SCORE_BYTES: usize = 4 << 20;
@@ -28,13 +31,24 @@ const MAX_SCORE_BYTES: usize = 4 << 20;
 /// Maximum duration in micro-beats allowed for a single offline WAV bounce (~30 minutes at 120 BPM).
 const MAX_BOUNCE_BEAT_SPAN: u64 = 3_600_000_000;
 
+/// Per-track host state tracked by [`AudioState`].
+#[derive(Debug, Clone, Copy)]
+struct TrackEntry {
+    strip: TrackStrip,
+    instrument: Option<InstrumentId>,
+}
+
 /// Host-side state kept behind a [`Handle`](aethereal_actor::Handle) by [`Audio`].
 pub struct AudioState {
+    sample_rate_hertz: u32,
     next_track_id: u32,
-    next_bounce_serial: u64,
-    tracks: BTreeMap<TrackId, TrackStrip>,
+    next_instrument_id: u32,
+    next_reverb_id: u32,
+    next_job_serial: u64,
+    tracks: BTreeMap<TrackId, TrackEntry>,
     master_bus: MasterBus,
     score: Score,
+    instruments: BTreeMap<InstrumentId, Arc<SampleBank>>,
     reverbs: BTreeMap<ReverbId, Arc<ConvolverIr>>,
     last_scrub_beat_micros: Option<u64>,
     active_scrub_notes: Vec<(TrackId, u8)>,
@@ -43,25 +57,224 @@ pub struct AudioState {
 impl Resource for AudioState {}
 
 impl AudioState {
-    fn new() -> Self {
+    fn new(sample_rate_hertz: u32) -> Self {
         Self {
+            sample_rate_hertz,
             next_track_id: 1,
-            next_bounce_serial: 1,
+            next_instrument_id: 1,
+            next_reverb_id: 1,
+            next_job_serial: 1,
             tracks: BTreeMap::new(),
             master_bus: MasterBus::default(),
             score: Score::default(),
+            instruments: BTreeMap::new(),
             reverbs: BTreeMap::new(),
             last_scrub_beat_micros: None,
             active_scrub_notes: Vec::new(),
         }
     }
+
+    fn allocate_serial(&mut self) -> u64 {
+        let serial = self.next_job_serial;
+        self.next_job_serial = self.next_job_serial.saturating_add(1);
+
+        serial
+    }
+}
+
+/// Resource wrapper transferring a freshly decoded `Arc<SampleBank>` from [`LoadInstrumentJob`] to [`Audio`].
+pub struct LoadedSampleBank(pub Arc<SampleBank>);
+
+impl Resource for LoadedSampleBank {}
+
+/// Resource wrapper transferring a freshly pre-partitioned `Arc<ConvolverIr>` from [`LoadReverbJob`] to [`Audio`].
+pub struct LoadedConvolverIr(pub Arc<ConvolverIr>);
+
+impl Resource for LoadedConvolverIr {}
+
+/// Internal compute-job reply handed from [`LoadInstrumentJob`] back to [`Audio`].
+#[derive(Bound)]
+#[kind(name = "aether.audio.loaded_instrument")]
+pub enum LoadedInstrument {
+    /// SFZ instrument decoded and resampled into a shared immutable [`SampleBank`].
+    Ready {
+        /// Newly decoded bank handed back as a [`Resource`].
+        bank: Given<LoadedSampleBank>,
+        /// Metadata summary forwarded in [`InstrumentLoaded`].
+        summary: InstrumentSummary,
+    },
+    /// Asset store read or SFZ/WAV decode failed cleanly.
+    Refused(AudioRefused),
+}
+
+/// Internal compute-job reply handed from [`LoadReverbJob`] back to [`Audio`].
+#[derive(Bound)]
+#[kind(name = "aether.audio.loaded_reverb")]
+pub enum LoadedReverb {
+    /// Reverb impulse response decoded and pre-partitioned into a shared immutable [`ConvolverIr`].
+    Ready {
+        /// Newly partitioned IR handed back as a [`Resource`].
+        ir: Given<LoadedConvolverIr>,
+        /// Length of the impulse response in milliseconds.
+        duration_millis: u32,
+    },
+    /// Asset store read or WAV decode failed cleanly.
+    Refused(AudioRefused),
+}
+
+/// Compute job that reads an SFZ manifest and its unique sample WAVs via [`AudioAssetStore`] and decodes them into an
+/// immutable [`SampleBank`] off the actor turn thread (ADR-0018, ADR-0034, ADR-0073 §4–5).
+#[derive(Bound)]
+#[kind(name = "aether.audio.load_instrument_job")]
+struct LoadInstrumentJob {
+    asset: AssetKey,
+    sample_rate_hertz: u32,
+}
+
+impl Job for LoadInstrumentJob {
+    type Done = LoadedInstrument;
+    const RUNNER: Runner = Runner::Compute;
+
+    async fn run(self, job: &mut Running) -> Result<LoadedInstrument, Fault> {
+        let loaded = load_instrument_from_store(&self.asset, self.sample_rate_hertz, job).await;
+        match loaded {
+            Ok(bank) => {
+                let summary = InstrumentSummary {
+                    name: bank.name.clone(),
+                    region_count: u32::try_from(bank.regions.len()).unwrap_or(u32::MAX),
+                    velocity_layers: bank.velocity_layers,
+                    memory_bytes: bank.memory_bytes,
+                };
+                let given = job.hand(LoadedSampleBank(Arc::new(bank)));
+
+                Ok(LoadedInstrument::Ready { bank: given, summary })
+            }
+            Err(refused) => Ok(LoadedInstrument::Refused(refused)),
+        }
+    }
+}
+
+/// Compute job that reads a reverb IR WAV via [`AudioAssetStore`] and pre-partitions it into an immutable
+/// [`ConvolverIr`] off the actor turn thread (ADR-0018, ADR-0034, ADR-0073 §4–5).
+#[derive(Bound)]
+#[kind(name = "aether.audio.load_reverb_job")]
+struct LoadReverbJob {
+    asset: AssetKey,
+    sample_rate_hertz: u32,
+}
+
+impl Job for LoadReverbJob {
+    type Done = LoadedReverb;
+    const RUNNER: Runner = Runner::Compute;
+
+    async fn run(self, job: &mut Running) -> Result<LoadedReverb, Fault> {
+        let loaded = load_reverb_from_store(&self.asset, self.sample_rate_hertz, job).await;
+        match loaded {
+            Ok(ir) => {
+                let duration_millis = ir.duration_millis();
+                let given = job.hand(LoadedConvolverIr(Arc::new(ir)));
+
+                Ok(LoadedReverb::Ready { ir: given, duration_millis })
+            }
+            Err(refused) => Ok(LoadedReverb::Refused(refused)),
+        }
+    }
+}
+
+async fn load_instrument_from_store(
+    asset: &AssetKey,
+    sample_rate_hertz: u32,
+    job: &Running,
+) -> Result<SampleBank, AudioRefused> {
+    let Some(store) = job.service::<dyn AudioAssetStore>() else {
+        return Err(AudioRefused::AssetMissing { asset: asset.clone() });
+    };
+
+    let manifest_bytes = match store.read_instrument_manifest(asset).await {
+        Ok(bytes) => bytes,
+        Err(AssetStoreError::Missing) => return Err(AudioRefused::AssetMissing { asset: asset.clone() }),
+        Err(AssetStoreError::InvalidKey) => {
+            return Err(AudioRefused::InvalidRange { reason: text!("invalid instrument asset key") });
+        }
+        Err(AssetStoreError::Io(reason)) => return Err(AudioRefused::DecodeFailed { asset: asset.clone(), reason }),
+    };
+
+    let sfz_source = str::from_utf8(&manifest_bytes).map_err(|error| AudioRefused::DecodeFailed {
+        asset: asset.clone(),
+        reason: text!("SFZ manifest is not valid UTF-8: {error}"),
+    })?;
+
+    let document = parse_sfz(sfz_source)
+        .map_err(|error| AudioRefused::DecodeFailed { asset: asset.clone(), reason: text!("{error}") })?;
+    if document.regions.is_empty() {
+        return Err(AudioRefused::DecodeFailed {
+            asset: asset.clone(),
+            reason: text!("SFZ instrument defines no sample regions"),
+        });
+    }
+
+    let mut unique_paths = BTreeSet::new();
+    for spec in &document.regions {
+        let resolved = resolve_sample_path(document.default_path.as_str(), spec.sample_path.as_str())
+            .map_err(|error| AudioRefused::DecodeFailed { asset: asset.clone(), reason: text!("{error}") })?;
+        unique_paths.insert(resolved);
+    }
+
+    let mut sample_files: BTreeMap<Str, Vec<u8>> = BTreeMap::new();
+    for path in unique_paths {
+        let bytes = match store.read_instrument_file(asset, path.as_str()).await {
+            Ok(bytes) => bytes,
+            Err(AssetStoreError::Missing) => return Err(AudioRefused::AssetMissing { asset: asset.clone() }),
+            Err(AssetStoreError::InvalidKey) => {
+                return Err(AudioRefused::InvalidRange { reason: text!("invalid sample relative path") });
+            }
+            Err(AssetStoreError::Io(reason)) => {
+                return Err(AudioRefused::DecodeFailed { asset: asset.clone(), reason });
+            }
+        };
+        sample_files.insert(path, bytes);
+    }
+
+    SampleBank::from_document(asset.0.clone(), &document, sample_rate_hertz, |path| {
+        sample_files
+            .remove(path)
+            .ok_or_else(|| SampleLoadError::AssetRead { path: Str::copy_str(path), reason: text!("missing sample") })
+    })
+    .map_err(|error| AudioRefused::DecodeFailed { asset: asset.clone(), reason: text!("{error}") })
+}
+
+async fn load_reverb_from_store(
+    asset: &AssetKey,
+    sample_rate_hertz: u32,
+    job: &Running,
+) -> Result<ConvolverIr, AudioRefused> {
+    let Some(store) = job.service::<dyn AudioAssetStore>() else {
+        return Err(AudioRefused::AssetMissing { asset: asset.clone() });
+    };
+
+    let wav_bytes = match store.read_reverb_ir(asset).await {
+        Ok(bytes) => bytes,
+        Err(AssetStoreError::Missing) => return Err(AudioRefused::AssetMissing { asset: asset.clone() }),
+        Err(AssetStoreError::InvalidKey) => {
+            return Err(AudioRefused::InvalidRange { reason: text!("invalid reverb asset key") });
+        }
+        Err(AssetStoreError::Io(reason)) => return Err(AudioRefused::DecodeFailed { asset: asset.clone(), reason }),
+    };
+
+    ConvolverIr::from_wav_bytes(
+        &wav_bytes,
+        sample_rate_hertz,
+        DEFAULT_REVERB_PARTITION_FRAMES,
+        DEFAULT_MAX_REVERB_PARTITIONS,
+    )
+    .map_err(|error| AudioRefused::DecodeFailed { asset: asset.clone(), reason: text!("{error}") })
 }
 
 /// Immutable snapshot handed into a compute [`Job`] to render [`BounceWav`] off the actor turn thread.
 struct BounceSnapshot {
     score: Score,
     master_bus: MasterBus,
-    track_strips: Vec<(TrackId, TrackStrip)>,
+    tracks: Vec<(TrackId, TrackStrip, Option<Arc<SampleBank>>)>,
     reverb_ir: Option<Arc<ConvolverIr>>,
 }
 
@@ -89,7 +302,7 @@ impl Job for BounceJob {
             self.request.end_beat_micros,
             self.request.tail_millis,
             snapshot.master_bus,
-            &snapshot.track_strips,
+            &snapshot.tracks,
             snapshot.reverb_ir,
         );
         let wav_bytes = encode_wav_pcm16(&rendered.pcm_interleaved, rendered.sample_rate_hertz);
@@ -105,10 +318,17 @@ impl Audio {
     /// Initializes [`Audio`], adopting its boot-handed [`AudioBridge`](crate::AudioBridge) and subscribing to [`Tick`].
     pub fn handle_begin(config: AudioConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         let bridge = turn.take(config.bridge)?;
-        let state = turn.keep(AudioState::new())?;
+        let state = turn.keep(AudioState::new(config.sample_rate_hertz))?;
         turn.subscribe::<Tick>();
 
-        Ok(Self { bridge, state, subscribers: Subscribers::new(), pending_bounces: BTreeMap::new() })
+        Ok(Self {
+            bridge,
+            state,
+            subscribers: Subscribers::new(),
+            pending_bounces: BTreeMap::new(),
+            pending_instruments: BTreeMap::new(),
+            pending_reverbs: BTreeMap::new(),
+        })
     }
 
     /// Drains retired `Arc` assets off the audio thread and publishes latest [`AudioTelemetry`] to subscribers.
@@ -126,24 +346,37 @@ impl Audio {
         Ok(())
     }
 
-    /// Creates a new logical mixer track and forwards track activation to [`AudioBridge`](crate::AudioBridge).
+    /// Creates a new logical mixer track, binds any loaded instrument bank, and forwards track setup to
+    /// [`AudioBridge`](crate::AudioBridge).
     pub fn handle_create_track(
         &mut self,
         request: &CreateTrack,
         turn: &mut Turn<'_, Self>,
     ) -> Result<TrackCreated, Fault> {
-        let track = {
+        let (track, bound_instrument, sample_bank) = {
             let state = turn.open(&mut self.state)?;
             let id = TrackId::new(state.next_track_id);
             state.next_track_id = state.next_track_id.saturating_add(1);
-            state.tracks.insert(id, TrackStrip::default());
-            id
+            let found_bank = request.instrument.and_then(|inst_id| state.instruments.get(&inst_id).cloned());
+            let bound = found_bank.as_ref().and(request.instrument);
+            state.tracks.insert(id, TrackEntry { strip: TrackStrip::default(), instrument: bound });
+
+            (id, bound, found_bank)
         };
 
-        let bridge = turn.open(&mut self.bridge)?;
-        let command = AudioCommand::CreateTrack { track, instrument: request.instrument };
-        if bridge.send(command).is_err() {
+        let (create_full, bank_full) = {
+            let bridge = turn.open(&mut self.bridge)?;
+            let create_full = bridge.send(AudioCommand::CreateTrack { track, instrument: bound_instrument }).is_err();
+            let bank_full = sample_bank
+                .is_some_and(|bank| bridge.send(AudioCommand::SetTrackSampleBank { track, bank: Some(bank) }).is_err());
+
+            (create_full, bank_full)
+        };
+        if create_full {
             turn.log(Level::Warn, "audio command ring full while creating track");
+        }
+        if bank_full {
+            turn.log(Level::Warn, "audio command ring full while binding track instrument");
         }
 
         Ok(TrackCreated { track })
@@ -162,36 +395,155 @@ impl Audio {
         Ok(())
     }
 
-    /// Handles [`LoadInstrument`]; Phase 1 reports `AssetMissing` cleanly until Phase 2 adds `AudioAssetStore`.
-    #[allow(clippy::unnecessary_wraps, reason = "actor request handler returns Result")]
+    /// Dispatches an asynchronous [`LoadInstrument`] compute job over the host's [`AudioAssetStore`].
     pub fn handle_load_instrument(
         &mut self,
         request: LoadInstrument,
-        _: &mut Turn<'_, Self>,
-    ) -> Result<LoadInstrumentOutcome, Fault> {
-        let refused = AudioRefused::AssetMissing { asset: request.asset };
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Later<LoadInstrumentOutcome>, Fault> {
+        let (held, later) = turn.hold();
+        let (serial, sample_rate_hertz) = {
+            let state = turn.open(&mut self.state)?;
+            (state.allocate_serial(), state.sample_rate_hertz)
+        };
 
-        Ok(LoadInstrumentOutcome::Refused(refused))
+        let job = LoadInstrumentJob { asset: request.asset, sample_rate_hertz };
+        turn.run(&job, &LoadingInstrument { serial })?;
+        self.pending_instruments.insert(serial, held);
+
+        Ok(later)
     }
 
-    /// Handles [`UnloadInstrument`].
-    pub fn handle_unload_instrument(&mut self, _: UnloadInstrument, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let bridge = turn.open(&mut self.bridge)?;
-        let _ = bridge.drain_retired();
+    /// Installs a freshly decoded [`SampleBank`] from a [`LoadInstrument`] compute job and answers the waiting caller.
+    pub fn handle_instrument_loaded(
+        &mut self,
+        (answered, LoadingInstrument { serial }): (Answered<LoadedInstrument>, LoadingInstrument),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(held) = self.pending_instruments.remove(&serial) else {
+            return Ok(());
+        };
+
+        let outcome = match answered {
+            Answered::Yes(LoadedInstrument::Ready { bank, summary }) => {
+                let bank_handle = turn.take(bank)?;
+                let bank = Arc::clone(&turn.resource(&bank_handle)?.0);
+                let _ = turn.give(bank_handle)?;
+                let instrument = {
+                    let state = turn.open(&mut self.state)?;
+                    let id = InstrumentId::new(state.next_instrument_id);
+                    state.next_instrument_id = state.next_instrument_id.saturating_add(1);
+                    state.instruments.insert(id, bank);
+
+                    id
+                };
+
+                LoadInstrumentOutcome::Loaded(InstrumentLoaded { instrument, summary })
+            }
+            Answered::Yes(LoadedInstrument::Refused(refused)) => LoadInstrumentOutcome::Refused(refused),
+            Answered::No(_) => LoadInstrumentOutcome::Refused(AudioRefused::DecodeFailed {
+                asset: AssetKey::new(text!("")),
+                reason: text!("instrument load job did not complete"),
+            }),
+        };
+
+        turn.answer(held, &outcome)?;
 
         Ok(())
     }
 
-    /// Handles [`LoadReverbIr`]; Phase 1 reports `AssetMissing` cleanly until Phase 2 adds `AudioAssetStore`.
-    #[allow(clippy::unnecessary_wraps, reason = "actor request handler returns Result")]
+    /// Unloads a loaded instrument, unbinds affected tracks on [`AudioBridge`](crate::AudioBridge), and drains retired
+    /// assets off the audio thread.
+    pub fn handle_unload_instrument(&mut self, mail: UnloadInstrument, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let unbound_tracks: Vec<TrackId> = {
+            let state = turn.open(&mut self.state)?;
+            state.instruments.remove(&mail.instrument);
+            let mut affected = Vec::new();
+            for (&track, entry) in &mut state.tracks {
+                if entry.instrument == Some(mail.instrument) {
+                    entry.instrument = None;
+                    affected.push(track);
+                }
+            }
+
+            affected
+        };
+
+        let ring_full = {
+            let bridge = turn.open(&mut self.bridge)?;
+            let mut full = false;
+            for track in unbound_tracks {
+                if bridge.send(AudioCommand::SetTrackSampleBank { track, bank: None }).is_err() {
+                    full = true;
+                    break;
+                }
+            }
+            let _ = bridge.drain_retired();
+
+            full
+        };
+        if ring_full {
+            turn.log(Level::Warn, "audio command ring full while unloading instrument");
+        }
+
+        Ok(())
+    }
+
+    /// Dispatches an asynchronous [`LoadReverbIr`] compute job over the host's [`AudioAssetStore`].
     pub fn handle_load_reverb_ir(
         &mut self,
         request: LoadReverbIr,
-        _: &mut Turn<'_, Self>,
-    ) -> Result<LoadReverbOutcome, Fault> {
-        let refused = AudioRefused::AssetMissing { asset: request.asset };
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Later<LoadReverbOutcome>, Fault> {
+        let (held, later) = turn.hold();
+        let (serial, sample_rate_hertz) = {
+            let state = turn.open(&mut self.state)?;
+            (state.allocate_serial(), state.sample_rate_hertz)
+        };
 
-        Ok(LoadReverbOutcome::Refused(refused))
+        let job = LoadReverbJob { asset: request.asset, sample_rate_hertz };
+        turn.run(&job, &LoadingReverb { serial })?;
+        self.pending_reverbs.insert(serial, held);
+
+        Ok(later)
+    }
+
+    /// Installs a freshly partitioned [`ConvolverIr`] from a [`LoadReverbIr`] compute job and answers the waiting caller.
+    pub fn handle_reverb_loaded(
+        &mut self,
+        (answered, LoadingReverb { serial }): (Answered<LoadedReverb>, LoadingReverb),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(held) = self.pending_reverbs.remove(&serial) else {
+            return Ok(());
+        };
+
+        let outcome = match answered {
+            Answered::Yes(LoadedReverb::Ready { ir, duration_millis }) => {
+                let ir_handle = turn.take(ir)?;
+                let ir = Arc::clone(&turn.resource(&ir_handle)?.0);
+                let _ = turn.give(ir_handle)?;
+                let reverb = {
+                    let state = turn.open(&mut self.state)?;
+                    let id = ReverbId::new(state.next_reverb_id);
+                    state.next_reverb_id = state.next_reverb_id.saturating_add(1);
+                    state.reverbs.insert(id, ir);
+
+                    id
+                };
+
+                LoadReverbOutcome::Loaded(ReverbLoaded { reverb, duration_millis })
+            }
+            Answered::Yes(LoadedReverb::Refused(refused)) => LoadReverbOutcome::Refused(refused),
+            Answered::No(_) => LoadReverbOutcome::Refused(AudioRefused::DecodeFailed {
+                asset: AssetKey::new(text!("")),
+                reason: text!("reverb load job did not complete"),
+            }),
+        };
+
+        turn.answer(held, &outcome)?;
+
+        Ok(())
     }
 
     /// Forwards [`NoteOn`] into the lock-free [`AudioBridge`](crate::AudioBridge).
@@ -277,7 +629,8 @@ impl Audio {
         Ok(())
     }
 
-    /// Resolves interactive harmonic scrubbing against the loaded [`Score`] and sends note events to [`AudioBridge`](crate::AudioBridge).
+    /// Resolves interactive harmonic scrubbing against the loaded [`Score`] and sends note events to
+    /// [`AudioBridge`](crate::AudioBridge).
     pub fn handle_scrub_slice(&mut self, mail: ScrubSlice, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let commands = {
             let state = turn.open(&mut self.state)?;
@@ -305,7 +658,11 @@ impl Audio {
     /// Updates a track's studio channel strip and forwards it to [`AudioBridge`](crate::AudioBridge).
     pub fn handle_set_track_strip(&mut self, mail: SetTrackStrip, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let state = turn.open(&mut self.state)?;
-        state.tracks.insert(mail.track, mail.strip);
+        state
+            .tracks
+            .entry(mail.track)
+            .and_modify(|entry| entry.strip = mail.strip)
+            .or_insert(TrackEntry { strip: mail.strip, instrument: None });
 
         let bridge = turn.open(&mut self.bridge)?;
         if bridge.send(AudioCommand::SetTrackStrip { track: mail.track, strip: mail.strip }).is_err() {
@@ -315,7 +672,8 @@ impl Audio {
         Ok(())
     }
 
-    /// Updates the master bus configuration and forwards it to [`AudioBridge`](crate::AudioBridge).
+    /// Updates the master bus configuration and forwards both bus parameters and resolved reverb IR to
+    /// [`AudioBridge`](crate::AudioBridge).
     pub fn handle_set_master_bus(&mut self, mail: SetMasterBus, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let active_ir = {
             let state = turn.open(&mut self.state)?;
@@ -326,11 +684,8 @@ impl Audio {
         let (bus_full, ir_full) = {
             let bridge = turn.open(&mut self.bridge)?;
             let bus_full = bridge.send(AudioCommand::SetMasterBus { bus: mail.bus }).is_err();
-            let ir_full = if mail.bus.reverb.is_none() || active_ir.is_some() {
-                bridge.send(AudioCommand::SetReverbIr { ir: active_ir }).is_err()
-            } else {
-                false
-            };
+            let ir_full = bridge.send(AudioCommand::SetReverbIr { ir: active_ir }).is_err();
+
             (bus_full, ir_full)
         };
         if bus_full {
@@ -377,7 +732,7 @@ impl Audio {
         Ok(())
     }
 
-    /// Dispatches an offline [`BounceWav`] render onto a compute [`Job`].
+    /// Dispatches an offline [`BounceWav`] render onto a compute [`Job`], capturing loaded SFZ banks and reverb IR.
     pub fn handle_bounce_wav(
         &mut self,
         request: BounceWav,
@@ -404,12 +759,18 @@ impl Audio {
 
         let (serial, snapshot) = {
             let state = turn.open(&mut self.state)?;
-            let serial = state.next_bounce_serial;
-            state.next_bounce_serial = state.next_bounce_serial.saturating_add(1);
-            let track_strips = state.tracks.iter().map(|(&id, &strip)| (id, strip)).collect();
+            let serial = state.allocate_serial();
+            let tracks = state
+                .tracks
+                .iter()
+                .map(|(&id, entry)| {
+                    let bank = entry.instrument.and_then(|inst_id| state.instruments.get(&inst_id).cloned());
+                    (id, entry.strip, bank)
+                })
+                .collect();
             let reverb_ir = state.master_bus.reverb.and_then(|id| state.reverbs.get(&id).cloned());
-            let snap =
-                BounceSnapshot { score: state.score.clone(), master_bus: state.master_bus, track_strips, reverb_ir };
+            let snap = BounceSnapshot { score: state.score.clone(), master_bus: state.master_bus, tracks, reverb_ir };
+
             (serial, snap)
         };
 
@@ -524,6 +885,7 @@ fn collect_scrub_commands(state: &mut AudioState, mail: ScrubSlice) -> Vec<Audio
 mod tests {
     use super::{AudioState, collect_scrub_commands};
     use crate::engine::bridge::AudioCommand;
+    use crate::engine::mixer_engine::DEFAULT_SAMPLE_RATE_HERTZ;
     use crate::ids::TrackId;
     use crate::score::{Score, ScoreNote, ScoreTrack, ScrubMode, ScrubSlice, TempoPoint};
     use alloc::vec;
@@ -546,7 +908,7 @@ mod tests {
         // chords, duplicate active entries on overlapping same-pitch notes, and leaked notes on ScrubMode::Release.
         let track_a = TrackId::new(1);
         let track_b = TrackId::new(2);
-        let mut state = AudioState::new();
+        let mut state = AudioState::new(DEFAULT_SAMPLE_RATE_HERTZ);
         state.score = Score {
             tempo_map: vec![TempoPoint { beat_micros: 0, beats_per_minute: 120.0 }],
             tracks: vec![

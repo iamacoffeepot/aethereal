@@ -2,6 +2,7 @@
 
 use crate::engine::mixer_engine::{MixerConfig, MixerEngine};
 use crate::engine::reverb::ConvolverIr;
+use crate::engine::sfz::SampleBank;
 use crate::engine::smoother::{linear_to_decibels, millis_to_frames};
 use crate::ids::TrackId;
 use crate::mail::PedalKind;
@@ -75,16 +76,19 @@ pub fn render_score_offline(
     end_beat_micros: u64,
     tail_millis: u32,
     master_bus: MasterBus,
-    track_strips: &[(TrackId, TrackStrip)],
+    tracks: &[(TrackId, TrackStrip, Option<Arc<SampleBank>>)],
     reverb_ir: Option<Arc<ConvolverIr>>,
 ) -> OfflineRender {
     let mut engine = MixerEngine::new(config);
     let sample_rate_hertz = engine.sample_rate_hertz();
     let mut discard = |_| {};
 
-    for &(track, strip) in track_strips {
-        let _ = engine.create_track(track, None);
-        engine.set_track_strip(track, strip);
+    for (track, strip, sample_bank) in tracks {
+        let _ = engine.create_track(*track, None);
+        engine.set_track_strip(*track, *strip);
+        if let Some(bank) = sample_bank {
+            engine.set_track_sample_bank(*track, Some(Arc::clone(bank)), &mut discard);
+        }
     }
     for score_track in &score.tracks {
         let _ = engine.create_track(score_track.track, None);

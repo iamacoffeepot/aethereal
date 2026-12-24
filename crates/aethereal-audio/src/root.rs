@@ -16,7 +16,7 @@ use aethereal_data::{Bound, Plain};
 use alloc::collections::BTreeMap;
 #[cfg(feature = "engine")]
 use {
-    crate::engine::{AudioBridge, AudioState},
+    crate::engine::{AudioBridge, AudioState, LoadedInstrument, LoadedReverb},
     aethereal_actor::{Answered, Beginning, Ended, Fault, Tick, Turn},
 };
 
@@ -38,11 +38,28 @@ pub struct Bouncing {
     pub serial: u64,
 }
 
+/// Context kept by [`Audio`] while a [`LoadInstrument`] compute job is reading and decoding an SFZ bank.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.audio.loading_instrument")]
+pub struct LoadingInstrument {
+    /// Monotonic load request serial number.
+    pub serial: u64,
+}
+
+/// Context kept by [`Audio`] while a [`LoadReverbIr`] compute job is reading and partitioning a reverb IR.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.audio.loading_reverb")]
+pub struct LoadingReverb {
+    /// Monotonic load request serial number.
+    pub serial: u64,
+}
+
 /// The audio capability root actor (ADR-0073).
 ///
 /// Guests address `Audio` at `path::<Audio>(())` through [`AudioProtocol`]. The actor itself never runs audio DSP on
 /// actor turns: it forwards real-time musical commands over [`AudioBridge`], drains retired `Arc` assets and publishes
-/// [`AudioTelemetry`] on `Tick`, and dispatches offline [`BounceWav`] renders to compute jobs.
+/// [`AudioTelemetry`] on `Tick`, and dispatches instrument loads, reverb IR partitioning, and offline [`BounceWav`]
+/// renders to compute jobs.
 #[aethereal_data::kind(name = "aether.audio", erase(without = "engine"))]
 #[derive(Bound)]
 pub struct Audio {
@@ -50,6 +67,8 @@ pub struct Audio {
     pub state: Handle<AudioState>,
     pub subscribers: Subscribers<(AudioTelemetry,)>,
     pub pending_bounces: BTreeMap<u64, Held<BounceWavOutcome>>,
+    pub pending_instruments: BTreeMap<u64, Held<LoadInstrumentOutcome>>,
+    pub pending_reverbs: BTreeMap<u64, Held<LoadReverbOutcome>>,
 }
 
 /// Protocol spoken by [`Audio`].
@@ -100,8 +119,17 @@ impl Audio {
         &mut self,
         request: LoadInstrument,
         turn: &mut Turn<'_, Self>,
-    ) -> Result<LoadInstrumentOutcome, Fault> {
+    ) -> Result<Later<LoadInstrumentOutcome>, Fault> {
         self.handle_load_instrument(request, turn)
+    }
+
+    #[answer]
+    fn instrument_loaded(
+        &mut self,
+        mail: (Answered<LoadedInstrument>, LoadingInstrument),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.handle_instrument_loaded(mail, turn)
     }
 
     #[tell]
@@ -110,8 +138,21 @@ impl Audio {
     }
 
     #[request]
-    fn load_reverb_ir(&mut self, request: LoadReverbIr, turn: &mut Turn<'_, Self>) -> Result<LoadReverbOutcome, Fault> {
+    fn load_reverb_ir(
+        &mut self,
+        request: LoadReverbIr,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Later<LoadReverbOutcome>, Fault> {
         self.handle_load_reverb_ir(request, turn)
+    }
+
+    #[answer]
+    fn reverb_loaded(
+        &mut self,
+        mail: (Answered<LoadedReverb>, LoadingReverb),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.handle_reverb_loaded(mail, turn)
     }
 
     #[tell]

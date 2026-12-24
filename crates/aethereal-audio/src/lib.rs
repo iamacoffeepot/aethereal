@@ -9,7 +9,8 @@
 //! - **`engine` feature:** The runnable [`Audio`] root actor, deterministic pure-Rust [`MixerEngine`], lock-free
 //!   [`AudioBridge`] and [`AudioSink`] boundary with off-thread `Arc` retirement, 3-band parametric biquad EQ,
 //!   partitioned FFT overlap-add convolution reverb ([`ConvolverIr`]), stereo bus compressor and true-peak limiter,
-//!   built-in velocity-sensitive fallback piano synthesizer, and deterministic offline WAV bounce.
+//!   built-in velocity-sensitive fallback piano synthesizer, [`AudioAssetStore`] host service, and deterministic offline
+//!   WAV bounce.
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -33,14 +34,17 @@ mod mixer;
 mod root;
 mod score;
 
+#[cfg(all(feature = "engine", not(target_arch = "wasm32")))]
+pub use engine::FsAudioAssetStore;
 #[cfg(feature = "engine")]
 pub use engine::{
-    AudioBridge, AudioCommand, AudioSettings, AudioSink, ConvolverIr, DEFAULT_MAX_BLOCK_FRAMES,
-    DEFAULT_MAX_REVERB_PARTITIONS, DEFAULT_MAX_TRACKS, DEFAULT_MAX_VOICES, DEFAULT_REVERB_PARTITION_FRAMES,
-    DEFAULT_SAMPLE_RATE_HERTZ, DecodedAudio, MAX_WAV_SAMPLE_RATE_HERTZ, MixerConfig, MixerEngine, OfflineRender,
-    RetiredAsset, SampleBank, SampleBuffer, SampleLoadError, SampleRegion, SampleTrigger, SfzDocument, SfzParseError,
-    SfzRegionSpec, WavDecodeError, decode_wav, encode_wav_f32, encode_wav_pcm16, parse_sfz, render_offline,
-    render_score_offline, resample_stereo, resolve_sample_path,
+    AssetStoreError, AudioAssetStore, AudioBridge, AudioCommand, AudioSettings, AudioSink, ConvolverIr,
+    DEFAULT_MAX_BLOCK_FRAMES, DEFAULT_MAX_REVERB_PARTITIONS, DEFAULT_MAX_TRACKS, DEFAULT_MAX_VOICES,
+    DEFAULT_REVERB_PARTITION_FRAMES, DEFAULT_SAMPLE_RATE_HERTZ, DecodedAudio, MAX_WAV_SAMPLE_RATE_HERTZ,
+    MemoryAudioAssetStore, MixerConfig, MixerEngine, OfflineRender, RetiredAsset, SampleBank, SampleBuffer,
+    SampleLoadError, SampleRegion, SampleTrigger, SfzDocument, SfzParseError, SfzRegionSpec, WavDecodeError,
+    decode_wav, encode_wav_f32, encode_wav_pcm16, parse_sfz, render_offline, render_score_offline, resample_stereo,
+    resolve_sample_path,
 };
 pub use ids::{AssetKey, InstrumentId, ReverbId, ScoreId, TrackId};
 pub use mail::{
@@ -50,7 +54,7 @@ pub use mail::{
     UnsubscribeTelemetry,
 };
 pub use mixer::{BusCompressor, EqBand, MasterBus, SetMasterBus, SetTrackStrip, ThreeBandEq, TrackStrip};
-pub use root::{Audio, AudioConfig, AudioProtocol, Bouncing};
+pub use root::{Audio, AudioConfig, AudioProtocol, Bouncing, LoadingInstrument, LoadingReverb};
 pub use score::{
     LoadScore, Score, ScoreNote, ScorePedal, ScoreTrack, ScrubMode, ScrubSlice, SetTransport, TempoPoint,
     TransportCommand,

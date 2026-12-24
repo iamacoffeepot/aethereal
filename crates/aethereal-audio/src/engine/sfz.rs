@@ -641,6 +641,19 @@ impl SampleBank {
         name: Str,
         sfz_source: &str,
         target_sample_rate_hertz: u32,
+        load_file: impl FnMut(&str) -> Result<Vec<u8>, SampleLoadError>,
+    ) -> Result<Self, SampleLoadError> {
+        let document = parse_sfz(sfz_source)?;
+
+        Self::from_document(name, &document, target_sample_rate_hertz, load_file)
+    }
+
+    /// Loads and decodes each unique referenced WAV sample in `document` via `load_file`, resamples to
+    /// `target_sample_rate_hertz`, and builds an immutable [`SampleBank`] off the audio thread.
+    pub fn from_document(
+        name: Str,
+        document: &SfzDocument,
+        target_sample_rate_hertz: u32,
         mut load_file: impl FnMut(&str) -> Result<Vec<u8>, SampleLoadError>,
     ) -> Result<Self, SampleLoadError> {
         let rate_invalid = target_sample_rate_hertz == 0 || target_sample_rate_hertz > MAX_WAV_SAMPLE_RATE_HERTZ;
@@ -648,7 +661,6 @@ impl SampleBank {
             return Err(SampleLoadError::InvalidSampleRate(target_sample_rate_hertz));
         }
 
-        let document = parse_sfz(sfz_source)?;
         if document.regions.is_empty() {
             return Err(SampleLoadError::EmptyBank);
         }

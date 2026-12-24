@@ -31,7 +31,7 @@ fn offline_wav_export_has_valid_riff_headers_and_is_bit_deterministic() {
     // Catches malformed RIFF/WAVE headers or nondeterministic DSP state across repeated offline bounces.
     let score = sample_score();
     let config = MixerConfig { sample_rate_hertz: 48_000, ..MixerConfig::default() };
-    let strips = [(TrackId::new(1), TrackStrip::default())];
+    let strips = [(TrackId::new(1), TrackStrip::default(), None)];
 
     let run_a = render_score_offline(&score, config, 0, 1_000_000, 150, MasterBus::default(), &strips, None);
     let run_b = render_score_offline(&score, config, 0, 1_000_000, 150, MasterBus::default(), &strips, None);

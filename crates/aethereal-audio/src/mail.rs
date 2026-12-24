@@ -118,6 +118,13 @@ pub enum AudioRefused {
         /// Missing asset key.
         asset: AssetKey,
     },
+    /// Asset manifest or audio payload failed UTF-8, SFZ, or WAV decoding.
+    DecodeFailed {
+        /// Asset key that failed to decode.
+        asset: AssetKey,
+        /// Human-readable decode failure reason.
+        reason: Str,
+    },
     /// Feature or format is unsupported in this build.
     Unsupported {
         /// Human-readable reason.
