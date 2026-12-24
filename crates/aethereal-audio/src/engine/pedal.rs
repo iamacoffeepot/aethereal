@@ -154,6 +154,13 @@ impl TrackPedals {
         normalized.clamp(0.0, 1.0)
     }
 
+    /// Current damper sustain pedal depth mapped to MIDI CC64 (`0..=127`).
+    #[must_use]
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    pub fn sustain_cc(&self) -> u8 {
+        (self.sustain_amount * 127.0).round().clamp(0.0, 127.0) as u8
+    }
+
     /// Current una corda (soft pedal) depth in `0.0..=1.0`.
     #[must_use]
     pub const fn soft_amount(&self) -> f32 {

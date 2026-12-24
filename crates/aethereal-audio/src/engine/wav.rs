@@ -351,8 +351,10 @@ pub fn resample_stereo(audio: &DecodedAudio, target_sample_rate_hertz: u32) -> D
     DecodedAudio { sample_rate_hertz: target_sample_rate_hertz, left, right }
 }
 
+/// Evaluates 4-point cubic Hermite (Catmull-Rom) interpolation between `y1` and `y2` at fractional offset `frac`.
 #[inline]
-fn cubic_hermite(y0: f32, y1: f32, y2: f32, y3: f32, frac: f32) -> f32 {
+#[must_use]
+pub fn cubic_hermite(y0: f32, y1: f32, y2: f32, y3: f32, frac: f32) -> f32 {
     let c0 = y1;
     let c1 = 0.5 * (y2 - y0);
     let c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;

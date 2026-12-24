@@ -10,11 +10,11 @@ use crate::engine::pedal::{PedalAction, TrackPedals};
 use crate::engine::reverb::{
     ConvolverIr, DEFAULT_MAX_REVERB_PARTITIONS, DEFAULT_REVERB_PARTITION_FRAMES, PartitionedConvolver,
 };
-use crate::engine::sfz::SampleBank;
+use crate::engine::sfz::{SampleBank, SampleTrigger};
 use crate::engine::smoother::{
     METER_DECIBELS_FLOOR, SmoothedValue, decibels_to_linear, linear_to_decibels, millis_to_frames,
 };
-use crate::engine::synth::{VoiceNoteInfo, VoicePool, VoiceStage};
+use crate::engine::synth::{SampleTriggerParams, VoiceNoteInfo, VoicePool, VoiceStage};
 use crate::ids::{InstrumentId, TrackId};
 use crate::mail::{PedalKind, SoundingNote};
 use crate::mixer::{MasterBus, TrackStrip};
@@ -44,6 +44,12 @@ pub const MAX_TELEMETRY_NOTES: usize = 32;
 
 /// Default parameter smoothing ramp duration in milliseconds.
 const PARAMETER_RAMP_MILLIS: f32 = 8.0;
+
+/// Maximum stacked SFZ regions triggered per single note-on or release event without heap allocation.
+const MAX_MATCHED_REGIONS: usize = 4;
+
+/// Deterministic non-zero xorshift64* seed for reproducible `lorand`/`hirand` round-robin selection.
+const INITIAL_RNG_STATE: u64 = 0x9E37_79B9_7F4A_7C15;
 
 /// Configuration for constructing a [`MixerEngine`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -183,6 +189,7 @@ struct TrackSlot {
     send_smoother: SmoothedValue,
     eq: StereoThreeBandEq,
     pedals: TrackPedals,
+    last_note_velocity: [f32; 128],
 }
 
 impl TrackSlot {
@@ -203,6 +210,7 @@ impl TrackSlot {
             send_smoother: SmoothedValue::new(0.0),
             eq: StereoThreeBandEq::new(sample_rate_hertz),
             pedals: TrackPedals::new(),
+            last_note_velocity: [0.7; 128],
         }
     }
 
@@ -222,6 +230,7 @@ impl TrackSlot {
         self.eq.reset();
         self.eq.configure(self.strip.eq);
         self.pedals.reset();
+        self.last_note_velocity = [0.7; 128];
     }
 
     fn apply_strip(&mut self, strip: TrackStrip, ramp_frames: u32) {
@@ -252,6 +261,8 @@ pub struct MixerEngine {
     tracks: Vec<TrackSlot>,
     voices: VoicePool,
     pending_events: Vec<ScheduledEvent>,
+    pending_retired: Vec<RetiredAsset>,
+    rng_state: u64,
     master_bus: MasterBus,
     master_gain_smoother: SmoothedValue,
     reverb_return_smoother: SmoothedValue,
@@ -287,6 +298,8 @@ impl MixerEngine {
             tracks.push(TrackSlot::inactive(sample_rate_hertz));
         }
 
+        let max_voices = config.max_voices.max(1);
+        let retired_capacity = max_voices.saturating_mul(4).max(256);
         let master_bus = MasterBus::default();
         let convolver =
             PartitionedConvolver::new(sample_rate_hertz, config.reverb_partition_frames, config.max_reverb_partitions);
@@ -298,8 +311,10 @@ impl MixerEngine {
             ramp_frames,
             max_block_frames,
             tracks,
-            voices: VoicePool::new(config.max_voices),
+            voices: VoicePool::new(max_voices),
             pending_events: Vec::with_capacity(MAX_SCHEDULED_EVENTS),
+            pending_retired: Vec::with_capacity(retired_capacity),
+            rng_state: INITIAL_RNG_STATE,
             master_bus,
             master_gain_smoother: SmoothedValue::new(decibels_to_linear(master_bus.gain_decibels)),
             reverb_return_smoother: SmoothedValue::new(decibels_to_linear(master_bus.reverb_return_decibels)),
@@ -351,6 +366,14 @@ impl MixerEngine {
     #[must_use]
     pub const fn telemetry(&self) -> TelemetrySnapshot {
         self.last_telemetry
+    }
+
+    /// Moves all displaced and finished `Arc` assets out of the engine into `retire` so they drop strictly off-thread.
+    pub fn drain_retired(&mut self, retire: &mut impl FnMut(RetiredAsset)) {
+        for asset in self.pending_retired.drain(..) {
+            retire(asset);
+        }
+        self.voices.retire_inactive_banks(retire);
     }
 
     /// Activates a track slot for `track`, returning `false` if all preallocated slots are occupied.
@@ -640,23 +663,28 @@ impl MixerEngine {
                 if !self.tracks.iter().any(|slot| slot.active && slot.id == track) {
                     let _ = self.create_track(track, None);
                 }
-
-                let soft_amount = match self.tracks.iter_mut().find(|slot| slot.active && slot.id == track) {
-                    Some(slot) => {
-                        slot.pedals.key_down(pitch_midi);
-                        slot.pedals.soft_amount()
+                let Some(slot_index) = self.tracks.iter().position(|slot| slot.active && slot.id == track) else {
+                    if let Some(old_bank) =
+                        self.voices.trigger(track, pitch_midi, velocity, 0.0, self.sample_rate_hertz)
+                    {
+                        self.push_pending_retired(RetiredAsset::SampleBank(old_bank));
                     }
-                    None => 0.0,
+                    return;
                 };
-                self.voices.trigger(track, pitch_midi, velocity, soft_amount, self.sample_rate_hertz);
+
+                self.trigger_note_on(slot_index, track, pitch_midi, velocity);
             }
             ScheduledKind::NoteOff { track, pitch_midi } => {
-                let should_release = match self.tracks.iter_mut().find(|slot| slot.active && slot.id == track) {
-                    Some(slot) => slot.pedals.key_up(pitch_midi),
+                let slot_index = self.tracks.iter().position(|slot| slot.active && slot.id == track);
+                let should_release = match slot_index {
+                    Some(index) => self.tracks[index].pedals.key_up(pitch_midi),
                     None => true,
                 };
                 for voice in self.voices.voices_mut() {
-                    let matches = voice.is_active() && voice.track() == track && voice.pitch_midi() == pitch_midi;
+                    let matches = voice.is_active()
+                        && !voice.is_release_voice()
+                        && voice.track() == track
+                        && voice.pitch_midi() == pitch_midi;
                     if !matches {
                         continue;
                     }
@@ -664,6 +692,11 @@ impl MixerEngine {
                         voice.start_release();
                     } else {
                         voice.mark_sustained();
+                    }
+                }
+                if should_release {
+                    if let Some(index) = slot_index {
+                        self.trigger_release_regions(index, track, pitch_midi);
                     }
                 }
             }
@@ -678,8 +711,12 @@ impl MixerEngine {
                 match action {
                     PedalAction::None => {}
                     PedalAction::ReleaseUnheldSustain | PedalAction::ReleaseSostenuto => {
+                        let mut released_pitches = [false; 128];
                         for voice in self.voices.voices_mut() {
-                            if !voice.is_active() || voice.track() != track {
+                            if !voice.is_active() || voice.track() != track || voice.is_release_voice() {
+                                continue;
+                            }
+                            if matches!(voice.stage(), VoiceStage::Releasing) {
                                 continue;
                             }
                             let pitch = voice.pitch_midi();
@@ -687,12 +724,122 @@ impl MixerEngine {
                             let held_by_pedal = self.tracks[slot_index].pedals.is_pitch_held_by_pedal(pitch);
                             if !held_by_key && !held_by_pedal {
                                 voice.start_release();
+                                released_pitches[usize::from(pitch.min(127))] = true;
+                            }
+                        }
+
+                        for (pitch_index, &did_release) in released_pitches.iter().enumerate() {
+                            if did_release {
+                                let pitch_midi = u8::try_from(pitch_index).unwrap_or(127);
+                                self.trigger_release_regions(slot_index, track, pitch_midi);
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    fn trigger_note_on(&mut self, slot_index: usize, track: TrackId, pitch_midi: u8, velocity: f32) {
+        let clamped_velocity = sanitize_note_velocity(velocity);
+        let pitch_index = usize::from(pitch_midi.min(127));
+        self.tracks[slot_index].pedals.key_down(pitch_midi);
+        self.tracks[slot_index].last_note_velocity[pitch_index] = clamped_velocity;
+
+        if self.trigger_bank_regions(slot_index, track, SampleTrigger::Attack, pitch_midi, clamped_velocity) > 0 {
+            return;
+        }
+
+        let soft_amount = self.tracks[slot_index].pedals.soft_amount();
+        if let Some(old_bank) = self.voices.trigger(track, pitch_midi, velocity, soft_amount, self.sample_rate_hertz) {
+            self.push_pending_retired(RetiredAsset::SampleBank(old_bank));
+        }
+    }
+
+    fn trigger_release_regions(&mut self, slot_index: usize, track: TrackId, pitch_midi: u8) {
+        let pitch_index = usize::from(pitch_midi.min(127));
+        let last_velocity = self.tracks[slot_index].last_note_velocity[pitch_index];
+        let _ = self.trigger_bank_regions(slot_index, track, SampleTrigger::Release, pitch_midi, last_velocity);
+    }
+
+    fn trigger_bank_regions(
+        &mut self,
+        slot_index: usize,
+        track: TrackId,
+        trigger: SampleTrigger,
+        pitch_midi: u8,
+        velocity: f32,
+    ) -> usize {
+        if self.tracks[slot_index].sample_bank.is_none() {
+            return 0;
+        }
+
+        let velocity_midi = velocity_to_midi(velocity);
+        let sustain_cc = self.tracks[slot_index].pedals.sustain_cc();
+        let soft_amount = self.tracks[slot_index].pedals.soft_amount();
+        let random_unit = self.next_random_unit();
+
+        let mut matched = [0_usize; MAX_MATCHED_REGIONS];
+        let match_count = self.tracks[slot_index].sample_bank.as_ref().map_or(0, |bank| {
+            bank.select_regions(trigger, pitch_midi, velocity_midi, sustain_cc, random_unit, &mut matched)
+        });
+        if match_count == 0 {
+            return 0;
+        }
+
+        for &region_index in &matched[..match_count] {
+            let choke_group = self.tracks[slot_index]
+                .sample_bank
+                .as_ref()
+                .and_then(|bank| bank.regions.get(region_index))
+                .and_then(|region| region.choke_group);
+            if let Some(group) = choke_group {
+                self.voices.choke_group(track, group, self.sample_rate_hertz);
+            }
+        }
+
+        let is_release_voice = trigger == SampleTrigger::Release;
+        for (layer_index, &region_index) in matched[..match_count].iter().enumerate() {
+            let Some(bank) = self.tracks[slot_index].sample_bank.as_ref().map(Arc::clone) else {
+                break;
+            };
+            let displaced = self.voices.trigger_sample(SampleTriggerParams {
+                track,
+                pitch_midi,
+                velocity,
+                soft_amount,
+                sample_rate_hertz: self.sample_rate_hertz,
+                bank,
+                region_index,
+                is_release_voice,
+                allow_same_pitch_reuse: !is_release_voice && layer_index == 0,
+            });
+            if let Some(old_bank) = displaced {
+                self.push_pending_retired(RetiredAsset::SampleBank(old_bank));
+            }
+        }
+
+        match_count
+    }
+
+    fn push_pending_retired(&mut self, asset: RetiredAsset) {
+        if self.pending_retired.len() < self.pending_retired.capacity() {
+            self.pending_retired.push(asset);
+        }
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    fn next_random_unit(&mut self) -> f32 {
+        // Xorshift64* provides deterministic, well-distributed `[0.0, 1.0)` draws with zero heap or OS entropy.
+        let mut x = self.rng_state;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.rng_state = x;
+        let mixed = x.wrapping_mul(0x2545_F491_4F6C_DD1D);
+        let mantissa_bits = (mixed >> 40) as u32;
+
+        (mantissa_bits as f32) * (1.0 / 16_777_216.0)
     }
 
     fn render_tracks_segment(&mut self, start: usize, end: usize) {
@@ -774,7 +921,8 @@ impl MixerEngine {
                 continue;
             }
             active_voices = active_voices.saturating_add(1);
-            let is_sounding = matches!(voice.stage(), VoiceStage::Held | VoiceStage::SustainedByPedal);
+            let is_sounding =
+                !voice.is_release_voice() && matches!(voice.stage(), VoiceStage::Held | VoiceStage::SustainedByPedal);
             if is_sounding && sounding_count < MAX_TELEMETRY_NOTES {
                 sounding[sounding_count] = voice.note_info();
                 sounding_count += 1;
@@ -792,4 +940,17 @@ impl MixerEngine {
             sounding,
         };
     }
+}
+
+fn sanitize_note_velocity(velocity: f32) -> f32 {
+    if velocity.is_finite() {
+        velocity.clamp(0.01, 1.0)
+    } else {
+        0.7
+    }
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn velocity_to_midi(velocity: f32) -> u8 {
+    (sanitize_note_velocity(velocity) * 127.0).round().clamp(1.0, 127.0) as u8
 }

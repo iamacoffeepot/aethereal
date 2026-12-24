@@ -2,12 +2,17 @@
 
 use aethereal_audio::{
     AudioBridge, AudioCommand, BusCompressor, ConvolverIr, EqBand, MasterBus, MixerConfig, PedalKind, SampleBank,
-    ThreeBandEq, TrackId, TrackStrip, TransportCommand,
+    SampleLoadError, ThreeBandEq, TrackId, TrackStrip, TransportCommand, encode_wav_pcm16,
 };
-use aethereal_data::text;
+use aethereal_data::{Str, text};
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::Arc;
+use std::f32::consts::TAU;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// Serializes integration tests in this binary so process-wide `CountingAllocator` counters do not race under
+/// multi-threaded `libtest` execution outside actor mail serialization.
+static ALLOC_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 /// Arms heap counting strictly around `AudioSink::process_block`. Atomics are required because the process-wide
 /// `#[global_allocator]` sits outside actor mail serialization.
@@ -227,6 +232,7 @@ fn enqueue_block_activity(
 
 #[test]
 fn process_block_performs_zero_heap_allocations_or_deallocations() {
+    let _guard = ALLOC_TEST_LOCK.lock().expect("allocator test lock not poisoned");
     // Catches any accidental `Vec` growth, `Arc` drop, or temporary heap allocation inside `AudioSink::process_block`
     // under polyphonic voice stealing, pedal transitions, track strip updates, master dynamics, partitioned FFT
     // convolution reverb, and live asset replacement.
@@ -277,4 +283,139 @@ fn process_block_performs_zero_heap_allocations_or_deallocations() {
 
     assert!(peak > 0.05, "audio engine must render audible signal during zero-alloc test (peak={peak})");
     assert_eq!(bridge.drain_retired(), 2, "swapped ConvolverIr and SampleBank must retire off the audio thread");
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn synthetic_sine_wav(frequency_hertz: f32, frames: usize) -> Vec<u8> {
+    let mut interleaved = Vec::with_capacity(frames * 2);
+    for frame in 0..frames {
+        let sample = (TAU * frequency_hertz * frame as f32 / 48_000.0).sin() * 0.45;
+        interleaved.push(sample);
+        interleaved.push(sample);
+    }
+
+    encode_wav_pcm16(&interleaved, 48_000)
+}
+
+fn synthetic_sfz_bank(name: Str, attack_hertz: f32, release_hertz: f32) -> Arc<SampleBank> {
+    let attack_wav = synthetic_sine_wav(attack_hertz, 2_048);
+    let release_wav = synthetic_sine_wav(release_hertz, 512);
+    let sfz = "\
+        <region> lokey=0 hikey=127 pitch_keycenter=60 ampeg_release=0.010 sample=attack.wav\n\
+        <region> lokey=0 hikey=127 trigger=release ampeg_release=0.010 sample=release.wav\n\
+    ";
+    let bank = SampleBank::from_sfz(name, sfz, 48_000, |path| match path {
+        "attack.wav" => Ok(attack_wav.clone()),
+        "release.wav" => Ok(release_wav.clone()),
+        other => Err(SampleLoadError::AssetRead { path: Str::copy_str(other), reason: text!("missing") }),
+    })
+    .expect("synthetic SFZ bank loads cleanly");
+
+    Arc::new(bank)
+}
+
+#[test]
+fn process_block_sfz_multisample_zero_alloc_and_off_thread_retirement() {
+    let _guard = ALLOC_TEST_LOCK.lock().expect("allocator test lock not poisoned");
+    // Catches audio-thread heap allocation or `Arc<SampleBank>` drops during multi-sample voice playback, voice
+    // stealing past `max_voices`, `trigger=release` spawning, and live mid-note `SetTrackSampleBank` replacement.
+    let config = MixerConfig { max_voices: 16, ..MixerConfig::default() };
+    let (bridge, mut sink) = AudioBridge::pair(config);
+    let track = TrackId::new(1);
+
+    let bank_one = synthetic_sfz_bank(text!("grand-one"), 440.0, 2_200.0);
+    let bank_two = synthetic_sfz_bank(text!("grand-two"), 554.37, 2_600.0);
+    let weak_one = Arc::downgrade(&bank_one);
+
+    assert!(bridge.send(AudioCommand::CreateTrack { track, instrument: None }).is_ok());
+    assert!(bridge.send(AudioCommand::SetTrackSampleBank { track, bank: Some(bank_one) }).is_ok());
+
+    let mut buffer = vec![0.0_f32; 256 * 2];
+    sink.process_block(&mut buffer);
+
+    let mut swapped_bank = Some(bank_two);
+    let mut peak = 0.0_f32;
+
+    for block_index in 0..24_u32 {
+        match block_index {
+            0 => {
+                // Trigger 24 notes into a 16-voice pool to force 8 immediate voice steals on bank_one.
+                for note_offset in 0..24_u8 {
+                    assert!(
+                        bridge
+                            .send(AudioCommand::NoteOn {
+                                track,
+                                pitch_midi: 48 + note_offset,
+                                velocity: 0.85,
+                                offset_frames: u32::from(note_offset) * 4,
+                            })
+                            .is_ok()
+                    );
+                }
+            }
+            2 => {
+                // Release 12 notes to spawn `trigger=release` voices and force additional voice stealing.
+                for note_offset in 0..12_u8 {
+                    assert!(
+                        bridge
+                            .send(AudioCommand::NoteOff {
+                                track,
+                                pitch_midi: 48 + note_offset,
+                                offset_frames: u32::from(note_offset) * 4,
+                            })
+                            .is_ok()
+                    );
+                }
+            }
+            4 => {
+                // Swap `SampleBank` mid-note while voices from `bank_one` remain active, then trigger new notes.
+                assert!(bridge.send(AudioCommand::SetTrackSampleBank { track, bank: swapped_bank.take() }).is_ok());
+                for note_offset in 0..4_u8 {
+                    assert!(
+                        bridge
+                            .send(AudioCommand::NoteOn {
+                                track,
+                                pitch_midi: 72 + note_offset,
+                                velocity: 0.8,
+                                offset_frames: 16 + u32::from(note_offset) * 8,
+                            })
+                            .is_ok()
+                    );
+                }
+            }
+            6 => {
+                assert!(bridge.send(AudioCommand::AllNotesOff { track: Some(track) }).is_ok());
+            }
+            _ => {}
+        }
+
+        ALLOC_COUNT.store(0, Ordering::SeqCst);
+        DEALLOC_COUNT.store(0, Ordering::SeqCst);
+        ARMED.store(true, Ordering::SeqCst);
+
+        sink.process_block(&mut buffer);
+
+        ARMED.store(false, Ordering::SeqCst);
+        let allocs = ALLOC_COUNT.load(Ordering::SeqCst);
+        let deallocs = DEALLOC_COUNT.load(Ordering::SeqCst);
+
+        assert_eq!(allocs, 0, "SFZ process_block performed {allocs} heap allocations on block {block_index}");
+        assert_eq!(deallocs, 0, "SFZ process_block performed {deallocs} heap deallocations on block {block_index}");
+
+        for &sample in &buffer {
+            assert!(sample.is_finite(), "non-finite SFZ sample on block {block_index}: {sample}");
+            peak = peak.max(sample.abs());
+        }
+    }
+
+    assert!(peak > 0.05, "SFZ playback must produce audible signal (peak={peak})");
+    assert_eq!(sink.engine().active_voices(), 0, "all SFZ voices should finish cleanly before retirement assertion");
+    assert!(
+        weak_one.strong_count() > 0,
+        "replaced Arc<SampleBank> must remain alive in the retire queue until off-thread drain"
+    );
+
+    let retired = bridge.drain_retired();
+    assert!(retired > 1, "track bank and finished/stolen voice references must retire off-thread (got {retired})");
+    assert_eq!(weak_one.strong_count(), 0, "off-thread drain_retired must drop the displaced Arc<SampleBank>");
 }

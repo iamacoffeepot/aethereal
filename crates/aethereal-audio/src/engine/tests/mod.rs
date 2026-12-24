@@ -1,7 +1,8 @@
-//! Deterministic headless test suite for `aethereal-audio` Phase 1 (ADR-0073 §7).
+//! Deterministic headless test suite for `aethereal-audio` (ADR-0073 §7).
 
 mod actor;
 mod bridge;
 mod dsp;
 mod offline;
 mod sfz;
+mod sfz_playback;
