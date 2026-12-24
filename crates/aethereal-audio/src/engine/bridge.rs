@@ -6,7 +6,7 @@
 
 use crate::engine::mixer_engine::{MixerConfig, MixerEngine, RetiredAsset, TelemetrySnapshot};
 use crate::engine::reverb::ConvolverIr;
-use crate::engine::synth::SampleBank;
+use crate::engine::sfz::SampleBank;
 use crate::ids::{InstrumentId, TrackId};
 use crate::mail::{AudioTelemetry, PedalKind};
 use crate::mixer::{MasterBus, TrackStrip};

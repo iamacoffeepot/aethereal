@@ -11,10 +11,12 @@ mod mixer_engine;
 mod offline;
 mod pedal;
 mod reverb;
+mod sfz;
 mod smoother;
 mod synth;
 #[cfg(test)]
 mod tests;
+mod wav;
 
 pub use actor::AudioState;
 pub use bootstrap::AudioSettings;
@@ -25,4 +27,8 @@ pub use mixer_engine::{
 };
 pub use offline::{OfflineRender, encode_wav_f32, encode_wav_pcm16, render_offline, render_score_offline};
 pub use reverb::{ConvolverIr, DEFAULT_MAX_REVERB_PARTITIONS, DEFAULT_REVERB_PARTITION_FRAMES};
-pub use synth::SampleBank;
+pub use sfz::{
+    SampleBank, SampleBuffer, SampleLoadError, SampleRegion, SampleTrigger, SfzDocument, SfzParseError, SfzRegionSpec,
+    parse_sfz, resolve_sample_path,
+};
+pub use wav::{DecodedAudio, MAX_WAV_SAMPLE_RATE_HERTZ, WavDecodeError, decode_wav, resample_stereo};

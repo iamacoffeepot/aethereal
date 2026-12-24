@@ -8,6 +8,7 @@
 
 use crate::engine::fft::{Complex, FftPlan};
 use crate::engine::smoother::millis_to_frames;
+use crate::engine::wav::{MAX_WAV_SAMPLE_RATE_HERTZ, WavDecodeError, decode_wav, resample_stereo};
 use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -79,6 +80,40 @@ impl ConvolverIr {
             left_partitions,
             right_partitions,
         })
+    }
+
+    /// Decodes a RIFF/WAVE impulse response from `wav_bytes`, resamples it to `target_sample_rate_hertz`, truncates it
+    /// to at most `max_partitions` partitions, and pre-transforms it into frequency-domain partitions off the audio
+    /// thread.
+    pub fn from_wav_bytes(
+        wav_bytes: &[u8],
+        target_sample_rate_hertz: u32,
+        partition_frames: usize,
+        max_partitions: usize,
+    ) -> Result<Self, WavDecodeError> {
+        let rate_invalid = target_sample_rate_hertz == 0 || target_sample_rate_hertz > MAX_WAV_SAMPLE_RATE_HERTZ;
+        if rate_invalid {
+            return Err(WavDecodeError::InvalidSampleRate(target_sample_rate_hertz));
+        }
+
+        let partition_invalid = partition_frames < 16 || !partition_frames.is_power_of_two() || max_partitions == 0;
+        if partition_invalid {
+            return Err(WavDecodeError::InvalidPartitionConfig);
+        }
+
+        let decoded = decode_wav(wav_bytes)?;
+        let resampled = resample_stereo(&decoded, target_sample_rate_hertz);
+        let max_frames = max_partitions.saturating_mul(partition_frames);
+        let left_len = resampled.left.len().min(max_frames);
+        let right_len = resampled.right.len().min(max_frames);
+
+        Self::from_stereo_ir(
+            &resampled.left[..left_len],
+            &resampled.right[..right_len],
+            target_sample_rate_hertz,
+            partition_frames,
+        )
+        .ok_or(WavDecodeError::InvalidPartitionConfig)
     }
 
     /// Output sample rate this impulse response was prepared for.

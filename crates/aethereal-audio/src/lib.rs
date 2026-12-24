@@ -37,8 +37,10 @@ mod score;
 pub use engine::{
     AudioBridge, AudioCommand, AudioSettings, AudioSink, ConvolverIr, DEFAULT_MAX_BLOCK_FRAMES,
     DEFAULT_MAX_REVERB_PARTITIONS, DEFAULT_MAX_TRACKS, DEFAULT_MAX_VOICES, DEFAULT_REVERB_PARTITION_FRAMES,
-    DEFAULT_SAMPLE_RATE_HERTZ, MixerConfig, MixerEngine, OfflineRender, RetiredAsset, SampleBank, encode_wav_f32,
-    encode_wav_pcm16, render_offline, render_score_offline,
+    DEFAULT_SAMPLE_RATE_HERTZ, DecodedAudio, MAX_WAV_SAMPLE_RATE_HERTZ, MixerConfig, MixerEngine, OfflineRender,
+    RetiredAsset, SampleBank, SampleBuffer, SampleLoadError, SampleRegion, SampleTrigger, SfzDocument, SfzParseError,
+    SfzRegionSpec, WavDecodeError, decode_wav, encode_wav_f32, encode_wav_pcm16, parse_sfz, render_offline,
+    render_score_offline, resample_stereo, resolve_sample_path,
 };
 pub use ids::{AssetKey, InstrumentId, ReverbId, ScoreId, TrackId};
 pub use mail::{

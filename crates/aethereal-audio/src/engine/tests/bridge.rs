@@ -4,8 +4,8 @@
 use crate::engine::bridge::{AudioBridge, AudioCommand, AudioSink};
 use crate::engine::mixer_engine::MixerConfig;
 use crate::engine::reverb::ConvolverIr;
+use crate::engine::sfz::SampleBank;
 use crate::engine::smoother::decibels_to_linear;
-use crate::engine::synth::SampleBank;
 use crate::ids::TrackId;
 use crate::mail::PedalKind;
 use crate::mixer::TrackStrip;
@@ -31,12 +31,7 @@ fn bridge_pushes_commands_publishes_telemetry_and_retires_arcs_off_audio_thread(
     );
     let ir_one_weak = Arc::downgrade(&ir_one);
 
-    let bank_one = Arc::new(SampleBank {
-        name: text!("test-grand"),
-        region_count: 88,
-        velocity_layers: 8,
-        memory_bytes: 1_048_576,
-    });
+    let bank_one = Arc::new(SampleBank::empty_placeholder(text!("test-grand"), 48_000, 8, 1_048_576));
     let bank_one_weak = Arc::downgrade(&bank_one);
 
     // Install initial Arc assets on the audio thread.
@@ -105,12 +100,8 @@ fn enqueue_synchronized_swaps(
         weak_irs.push(Arc::downgrade(&ir));
         send_retrying(bridge, AudioCommand::SetReverbIr { ir: Some(ir) });
 
-        let bank = Arc::new(SampleBank {
-            name: text!("stress-piano"),
-            region_count: 88,
-            velocity_layers: 4,
-            memory_bytes: u64::from(index + 1) * 4_096,
-        });
+        let bank =
+            Arc::new(SampleBank::empty_placeholder(text!("stress-piano"), 48_000, 4, u64::from(index + 1) * 4_096));
         weak_banks.push(Arc::downgrade(&bank));
         send_retrying(bridge, AudioCommand::SetTrackSampleBank { track, bank: Some(bank) });
     }
@@ -166,12 +157,12 @@ fn run_concurrent_stress_producer(
             weak_irs.push(Arc::downgrade(&ir));
             send_retrying(bridge, AudioCommand::SetReverbIr { ir: Some(ir) });
 
-            let bank = Arc::new(SampleBank {
-                name: text!("concurrent-bank"),
-                region_count: 44,
-                velocity_layers: 2,
-                memory_bytes: u64::from(step + 1) * 1_024,
-            });
+            let bank = Arc::new(SampleBank::empty_placeholder(
+                text!("concurrent-bank"),
+                48_000,
+                2,
+                u64::from(step + 1) * 1_024,
+            ));
             weak_banks.push(Arc::downgrade(&bank));
             send_retrying(bridge, AudioCommand::SetTrackSampleBank { track, bank: Some(bank) });
         }

@@ -10,10 +10,11 @@ use crate::engine::pedal::{PedalAction, TrackPedals};
 use crate::engine::reverb::{
     ConvolverIr, DEFAULT_MAX_REVERB_PARTITIONS, DEFAULT_REVERB_PARTITION_FRAMES, PartitionedConvolver,
 };
+use crate::engine::sfz::SampleBank;
 use crate::engine::smoother::{
     METER_DECIBELS_FLOOR, SmoothedValue, decibels_to_linear, linear_to_decibels, millis_to_frames,
 };
-use crate::engine::synth::{SampleBank, VoiceNoteInfo, VoicePool, VoiceStage};
+use crate::engine::synth::{VoiceNoteInfo, VoicePool, VoiceStage};
 use crate::ids::{InstrumentId, TrackId};
 use crate::mail::{PedalKind, SoundingNote};
 use crate::mixer::{MasterBus, TrackStrip};
