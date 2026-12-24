@@ -18,7 +18,7 @@ Bloomery projects are sandboxed WebAssembly guest actors paired with editable Ru
      - **`SourceOnly`:** carries manifest + `TreeArchive` only (tiny source package compiled by Sabi on open).
 
 2. **Compiler-enforced static capability audit (`aethereal.declared`):**
-   - Before instantiating or executing any code in a `.bloom` bundle, the host validates the `.wasm` binary via `wasmparser`, checks the required Aethereal guest exports, decodes the compiler-generated `aethereal.declared` custom section via `aethereal_actor::section::read`, verifies `manifest.entry.actor_kind` is actually declared, and classifies every declared host dependency (`Depended`) into `CapabilityTier::Standard` (UI/stage/render/window/pace) vs. `CapabilityTier::Elevated` (files, journal, network, secrets, processes, library, ACP/MCP).
+   - Before instantiating or executing any code in a `.bloom` bundle, the host validates the `.wasm` binary via `wasmparser`, checks the required Aethereal guest exports, decodes the compiler-generated `aethereal.declared` custom section via `aethereal_actor::section::read`, verifies `manifest.entry.actor_kind` is actually declared, and classifies every declared host dependency (`Depended`) into `CapabilityTier::Standard` (UI/stage/render/audio/window/pace) vs. `CapabilityTier::Elevated` (files, journal, network, secrets, processes, library, ACP/MCP).
    - Capabilities are never trusted solely from `bloom.toml` or manifest prose.
 
 3. **Project directory convention (`bloom.toml`) & branch isolation:**

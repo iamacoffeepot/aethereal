@@ -111,7 +111,7 @@ impl Desk {
         if self.bloom_trust_has_elevated() {
             "Elevated host capabilities declared — review before running this bundle."
         } else {
-            "Standard UI & stage capabilities only — no host network, filesystem, process, or secret access."
+            "Standard UI, audio & stage capabilities only — no host network, filesystem, process, or secret access."
         }
     }
 

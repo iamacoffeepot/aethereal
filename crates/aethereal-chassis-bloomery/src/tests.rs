@@ -2,8 +2,9 @@
 //! plus a real Wasmtime test proving `CorkBoard<(VoidBackdrop, Desk)>` auto-pins both bundled default guests.
 
 use crate::{Desk, StageBus, VoidBackdrop};
-use aethereal_actor::Requests;
 use aethereal_actor::{ActorRef, Beginning, Fault, Prepare, Render, Services, Tick, Turn, actor, child, path};
+use aethereal_actor::{Requests, Service};
+use aethereal_audio::{AudioAssetStore, AudioSink};
 use aethereal_bloomery_desk::{ComposerNode, DeskNode, RightPanelNode};
 use aethereal_data::Plain;
 use aethereal_data::{ActorPath, Bound, Kind, PathSegment, text};
@@ -17,7 +18,7 @@ use aethereal_render::surface::{Front, Handing, Present, WindowFormat};
 use aethereal_render::{Gpu, Renderer, RendererConfig};
 use aethereal_substrate::Feed;
 use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
-use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Inline, InlineBlocking, Unbuilt};
+use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Inline, InlineBlocking, Serves, Unbuilt};
 use aethereal_tools::Unlisted;
 use aethereal_ui::{KeyPath, PinConfig, PinName, Resize, Segment, Viewport};
 use aethereal_window::{
@@ -25,6 +26,7 @@ use aethereal_window::{
     WindowId, Windows,
 };
 use core::any::Any;
+use core::mem;
 use core::time::Duration;
 use std::env;
 use std::sync::Arc;
@@ -68,12 +70,33 @@ pub struct BenchRendererSettings {
 pub struct Kept {
     windows: Vec<WindowFeed>,
     gpu: Option<Mutex<HeadlessGpu>>,
+    audio: Option<AudioSink>,
+    services: Services,
     ends: Vec<Box<dyn Any>>,
 }
 
 impl Kept {
     pub const fn has_real_gpu(&self) -> bool {
         self.gpu.is_some()
+    }
+
+    pub fn audio_sink(&mut self) -> Option<&mut AudioSink> {
+        self.audio.as_mut()
+    }
+}
+
+impl Serves<AudioSink> for Bench {
+    #[allow(clippy::mut_mut, reason = "desk! Hosting is &mut Kept")]
+    fn serve(kept: &mut &mut Kept, sink: AudioSink) {
+        kept.audio = Some(sink);
+    }
+}
+
+impl Serves<Service<dyn AudioAssetStore>> for Bench {
+    #[allow(clippy::mut_mut, reason = "desk! Hosting is &mut Kept")]
+    fn serve(kept: &mut &mut Kept, service: Service<dyn AudioAssetStore>) {
+        let services = mem::take(&mut kept.services);
+        kept.services = service.added_to(services);
     }
 }
 

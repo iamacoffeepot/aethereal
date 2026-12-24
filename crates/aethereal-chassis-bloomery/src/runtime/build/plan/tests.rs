@@ -112,6 +112,7 @@ fn the_desk_plans_with_its_guest_dependencies_and_none_of_its_native_chassis_s()
     let prebuilt = [
         "aethereal_acp",
         "aethereal_actor",
+        "aethereal_audio",
         "aethereal_bloomery_acp",
         "aethereal_bloomery_backdrop",
         "aethereal_bloomery_bundle",
@@ -145,6 +146,7 @@ fn the_desk_plans_with_its_guest_dependencies_and_none_of_its_native_chassis_s()
     let names: Vec<&str> = desk.deps.iter().map(|dep| dep.extern_name.as_str()).collect();
     for guest in [
         "aethereal_actor",
+        "aethereal_audio",
         "aethereal_ui",
         "aethereal_bloomery_backdrop",
         "aethereal_bloomery_bundle",
@@ -300,4 +302,43 @@ fn small_crates_plan_one_codegen_unit_and_large_crates_plan_four_with_debuginfo_
     let large_root = tree_of(&mut store, &borrowed);
     let large_graph = planned(&store, large_root, "widget", &[]).unwrap_or_else(|why| panic!("large plans: {why}"));
     assert_eq!(node(&large_graph, "widget").extra_args, [text!("-Ccodegen-units=4"), text!("-Cdebuginfo=0")]);
+}
+
+#[test]
+fn a_guest_project_depending_on_aethereal_audio_plans_prebuilt_without_engine_or_substrate() {
+    // Catches a Bloomery guest manifest depending on `aethereal-audio` failing to resolve against the prebuilt SDK
+    // base layer or pulling in host-only `engine` / `aethereal_substrate` dependencies on `wasm32-unknown-unknown`.
+    let manifest = br#"
+[package]
+name = "piano-inspector"
+edition = "2024"
+
+[dependencies]
+aethereal-actor = { path = "../aethereal-actor", features = ["guest"] }
+aethereal-audio = { path = "../aethereal-audio", default-features = false }
+aethereal-data = { path = "../aethereal-data" }
+aethereal-ui = { path = "../aethereal-ui" }
+"#;
+    let mut store = MemoryStore::new();
+    let root = tree_of(&mut store, &[("piano-inspector/Cargo.toml", manifest), ("piano-inspector/src/lib.rs", b"")]);
+    let prebuilt = ["aethereal_actor", "aethereal_audio", "aethereal_data", "aethereal_ui", "aethereal_substrate"];
+
+    let graph = planned(&store, root, "piano-inspector", &prebuilt)
+        .unwrap_or_else(|why| panic!("audio guest project plans: {why}"));
+    assert_eq!(graph.target, text!("piano-inspector"));
+    assert_eq!(graph.crates.len(), 1, "every SDK dependency resolves prebuilt: {graph:?}");
+    let app = node(&graph, "piano-inspector");
+    assert_eq!(app.crate_type, CrateType::Cdylib);
+    let audio_dep = app.deps.iter().find(|dep| dep.extern_name.as_str() == "aethereal_audio");
+    assert_eq!(
+        audio_dep.map(|dep| &dep.target),
+        Some(&DepTarget::Prebuilt(text!("aethereal_audio"))),
+        "aethereal_audio resolves as a prebuilt SDK crate: {:?}",
+        app.deps
+    );
+    assert!(
+        !app.deps.iter().any(|dep| dep.extern_name.as_str() == "aethereal_substrate"),
+        "guest plan never reaches aethereal_substrate: {:?}",
+        app.deps
+    );
 }

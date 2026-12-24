@@ -35,6 +35,7 @@ aethereal-bloomery-stage = { path = "guests/stage" }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 aethereal-acp = { path = "../aethereal-acp" }
 aethereal-actor = { path = "../aethereal-actor", features = ["guest"] }
+aethereal-audio = { path = "../aethereal-audio", features = ["engine"] }
 aethereal-bloomery-acp = { path = "../aethereal-bloomery-acp" }
 # The Sabi build's driver, which follows the journal and runs each step through the WASI root (ADR-0071).
 aethereal-bloomery-build = { path = "../aethereal-bloomery-build" }

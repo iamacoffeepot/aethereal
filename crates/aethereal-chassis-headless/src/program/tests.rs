@@ -193,3 +193,33 @@ fn waiting_until_a_state_holds_parks_while_the_engine_waits_on_a_job() -> Result
 
     Ok(())
 }
+
+#[test]
+fn headless_program_bootstraps_audio_root_and_exposes_audio_sink() -> Result<(), Unheard> {
+    // Catches missing `Serves<AudioSink>` or default `MemoryAudioAssetStore` registration on `Headless`.
+    use aethereal_actor::Tick;
+    use aethereal_audio::{Audio, AudioSettings, CreateTrack, NoteOn, TrackCreated};
+    use aethereal_data::text;
+
+    let mut harness =
+        Harness::of(Headless::program().with_cycle::<(Tick,)>().root_with::<Audio>(AudioSettings::default()))?;
+    let audio = harness.root::<Audio>();
+    let asked = harness.ask(audio, &CreateTrack { name: text!("Lead"), instrument: None })?;
+    let Answered::Yes(TrackCreated { track }) = harness.answer(asked)? else {
+        panic!("Audio root did not answer CreateTrack");
+    };
+    harness.tell(audio, &NoteOn { track, pitch_midi: 69, velocity: 0.85, offset_frames: 0 })?;
+    harness.step();
+
+    let mut stereo = vec![0.0_f32; 256 * 2];
+    let Some(sink) = harness.host().audio_sink() else {
+        return Err(Unheard::Program(String::from("Headless did not keep AudioSink")));
+    };
+    sink.process_block(&mut stereo);
+
+    assert!(stereo.iter().all(|sample| sample.is_finite()), "rendered stereo output must be finite");
+    let peak = stereo.iter().map(|sample| sample.abs()).fold(0.0_f32, f32::max);
+    assert!(peak > 1e-4, "Headless AudioSink should synthesize non-silent stereo audio, peak={peak}");
+
+    Ok(())
+}

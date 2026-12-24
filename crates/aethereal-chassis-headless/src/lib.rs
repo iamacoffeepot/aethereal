@@ -66,6 +66,7 @@ pub use wasi::{MOST_CACHED_MODULES, WasmWasiExecutor, bootstrap_wasi, default_wa
 pub use wasm::{Unstarted, default_wasm_cache_dir};
 
 use aethereal_actor::Time;
+use aethereal_audio::AudioSink;
 use aethereal_pace::Clockwork;
 #[cfg(feature = "harness")]
 use aethereal_substrate::harness::{Budget, Steps};
@@ -107,6 +108,8 @@ pub struct Headless {
     /// The pacer's, which holds the program's clock or lets it run: one that asks nothing unless the program lists a
     /// pacer (ADR-0045).
     clockwork: Clockwork,
+    /// The audio root's real-time consumer sink, when the program lists `Audio` (ADR-0073 §6).
+    audio: Option<AudioSink>,
 }
 
 impl Headless {
@@ -128,7 +131,15 @@ impl Headless {
         let mut pool = Pool::new(workers, &clock, worker_stack);
         let split = rehearsal::split_cost(&engine, &mut pool, clock);
 
-        Self { engine, pool, clock, wall_clock: WallClock::System, split, clockwork: Clockwork::unlisted() }
+        Self {
+            engine,
+            pool,
+            clock,
+            wall_clock: WallClock::System,
+            split,
+            clockwork: Clockwork::unlisted(),
+            audio: None,
+        }
     }
 
     /// The host, its clock held and advanced as the pacer that asks through `clockwork` says (ADR-0045).
@@ -137,6 +148,24 @@ impl Headless {
         self.clockwork = clockwork;
 
         self
+    }
+
+    /// The host, keeping the real-time [`AudioSink`] served when a program lists `Audio` (ADR-0073 §6).
+    #[must_use]
+    pub fn with_audio_sink(mut self, audio: Option<AudioSink>) -> Self {
+        self.audio = audio;
+
+        self
+    }
+
+    /// Mutable access to the [`AudioSink`] served by `Audio`, for deterministic on-demand block stepping in tests.
+    pub fn audio_sink(&mut self) -> Option<&mut AudioSink> {
+        self.audio.as_mut()
+    }
+
+    /// Takes ownership of the [`AudioSink`] served by `Audio`, if the program listed it.
+    pub fn take_audio_sink(&mut self) -> Option<AudioSink> {
+        self.audio.take()
     }
 
     /// Reads each later step's wall time from `wall_clock`: a test fixes it to state the wall time it reasons about.

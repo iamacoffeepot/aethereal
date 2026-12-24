@@ -222,6 +222,22 @@ mod inspect_tests {
     }
 
     #[test]
+    fn static_inspector_classifies_audio_root_as_standard_capability() {
+        let section = declared_bytes("bloomery.neon_pong", &["aether.render", "aether.audio", "bloomery.stage.bus"]);
+        let wasm = build_synthetic_guest_wasm(Some(&section), None);
+
+        let (_, caps) = inspect_wasm(&wasm).expect("valid synthetic audio guest");
+        let audio = caps.iter().find(|cap| cap.root_kind == KindName::new("aether.audio"));
+        let audio = audio.expect("audio capability extracted from aethereal.declared");
+        assert_eq!(audio.tier, CapabilityTier::Standard);
+        assert_eq!(audio.label.as_str(), "Audio playback & synthesis");
+
+        let bundle = BloomBundle::play_only(sample_manifest(BundleMode::PlayOnly), wasm);
+        let report = inspect_bloom(&bundle).expect("inspect audio bundle");
+        assert!(!report.has_elevated_capabilities);
+    }
+
+    #[test]
     fn static_inspector_refuses_missing_export_missing_section_and_wrong_entry_actor() {
         let section = declared_bytes("bloomery.other_actor", &["aether.render"]);
         let wrong_entry = build_synthetic_guest_wasm(Some(&section), None);

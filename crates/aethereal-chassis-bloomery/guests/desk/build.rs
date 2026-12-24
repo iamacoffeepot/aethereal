@@ -11,6 +11,7 @@ fn main() {
         "../views/src",
         "../../../aethereal-acp/src",
         "../../../aethereal-actor/src",
+        "../../../aethereal-audio/src",
         "../../../aethereal-bloomery-acp/src",
         "../../../aethereal-bloomery-journal/src",
         "../../../aethereal-bloomery-llm/src",

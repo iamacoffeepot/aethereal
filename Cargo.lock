@@ -137,6 +137,7 @@ version = "0.1.0"
 dependencies = [
  "aethereal-acp",
  "aethereal-actor",
+ "aethereal-audio",
  "aethereal-bloomery-acp",
  "aethereal-bloomery-backdrop",
  "aethereal-bloomery-bundle",
@@ -373,6 +374,7 @@ version = "0.1.0"
 dependencies = [
  "aethereal-acp",
  "aethereal-actor",
+ "aethereal-audio",
  "aethereal-bloomery-acp",
  "aethereal-bloomery-backdrop",
  "aethereal-bloomery-build",
@@ -484,6 +486,7 @@ version = "0.1.0"
 dependencies = [
  "aethereal-acp",
  "aethereal-actor",
+ "aethereal-audio",
  "aethereal-bloomery-acp",
  "aethereal-bloomery-build",
  "aethereal-bloomery-effects",
