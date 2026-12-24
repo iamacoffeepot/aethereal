@@ -14,10 +14,8 @@
 #[cfg(test)]
 mod tests;
 
-use aethereal_actor::{Bytes, Fault, Job, Runner, Running, Utf8};
+use aethereal_actor::{Bytes, Fault, Job, Runner, Running, ServiceFuture, Utf8};
 use aethereal_data::{Bound, Plain};
-use core::future::Future;
-use core::pin::Pin;
 
 /// What a read of the clipboard comes to, as its host answers it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,10 +42,10 @@ pub enum ClipboardWritten {
 }
 
 /// A read of the clipboard, as its host does it.
-pub type ClipboardReading<'a> = Pin<Box<dyn Future<Output = ClipboardRead> + 'a>>;
+pub type ClipboardReading<'a> = ServiceFuture<'a, ClipboardRead>;
 
 /// A write of the clipboard, as its host does it.
-pub type ClipboardWriting<'a> = Pin<Box<dyn Future<Output = ClipboardWritten> + 'a>>;
+pub type ClipboardWriting<'a> = ServiceFuture<'a, ClipboardWritten>;
 
 /// The host's clipboard (ADR-0024: The clipboard): plain text read from it and written to it. A host serves it into the
 /// services its runners hand every job (ADR-0034) as it bootstraps its windows; one with no clipboard, a headless one,

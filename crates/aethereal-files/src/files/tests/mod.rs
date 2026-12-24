@@ -10,11 +10,10 @@ use crate::{
     ByteRange, FileEntry, Listing, ListingEntries, Namespace, Read, ReadPart, ReadingPart, Removing, Stat, Stating,
     Storage, Unlisted, Unread, Unremoved, Unwritten, Writes, Writing,
 };
-use aethereal_actor::{JobId, JobType, Service, Services, Spares, WallTime};
+use aethereal_actor::{JobId, JobType, Service, ServiceFuture, Services, Spares, WallTime};
 use aethereal_data::{FilePath, KindId};
 use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Inline, Jobs, Taken, Unbuilt};
-use std::future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 desk!(
@@ -77,7 +76,7 @@ impl Memory {
 
     /// Does `done`, and answers with what it came to.
     fn done<'a>(done: Result<(), Unwritten>) -> Writing<'a> {
-        Box::pin(future::ready(done))
+        ServiceFuture::ready(done)
     }
 }
 
@@ -86,7 +85,7 @@ impl Storage for Memory {
         let bytes =
             self.files().get(&(namespace, path.clone())).map(|stored| stored.bytes.clone()).ok_or(Unread::Missing);
 
-        Box::pin(future::ready(Read { bytes, lent }))
+        ServiceFuture::ready(Read { bytes, lent })
     }
 
     /// It does not refuse a range over the engine's budget for blobs, which it does not know: the part it reads is
@@ -104,7 +103,7 @@ impl Storage for Memory {
             .map(|stored| range.part_of(&stored.bytes))
             .ok_or(Unread::Missing);
 
-        Box::pin(future::ready(ReadPart { part, lent }))
+        ServiceFuture::ready(ReadPart { part, lent })
     }
 
     fn write<'a>(&'a self, namespace: Namespace, path: &'a FilePath, bytes: Vec<u8>) -> Writing<'a> {
@@ -117,7 +116,7 @@ impl Storage for Memory {
     fn stat<'a>(&'a self, namespace: Namespace, path: &'a FilePath) -> Stating<'a> {
         let stat = self.files().get(&(namespace, path.clone())).map(Stored::stat).ok_or(Unread::Missing);
 
-        Box::pin(future::ready(stat))
+        ServiceFuture::ready(stat)
     }
 
     fn append<'a>(&'a self, namespace: Namespace, path: &'a FilePath, bytes: Vec<u8>) -> Writing<'a> {
@@ -169,18 +168,18 @@ impl Storage for Memory {
     fn remove<'a>(&'a self, namespace: Namespace, path: &'a FilePath) -> Removing<'a> {
         let removed = self.files().remove(&(namespace, path.clone())).map(drop).ok_or(Unremoved::Missing);
 
-        Box::pin(future::ready(removed))
+        ServiceFuture::ready(removed)
     }
 
     fn list(&self, _: Namespace) -> Listing<'_> {
-        Box::pin(future::ready(Err(Unlisted::NotListed)))
+        ServiceFuture::ready(Err(Unlisted::NotListed))
     }
 
     /// Each file it holds beneath `prefix`, written at [`MODIFIED`]: missing when none is, or `prefix` is a file. It
     /// refuses a namespace not written, as a host's storage does, so only `Files`' own check keeps a job from running.
     fn list_entries<'a>(&'a self, namespace: Namespace, prefix: Option<&'a FilePath>) -> ListingEntries<'a> {
         if !namespace.is_written() {
-            return Box::pin(future::ready(Err(Unlisted::NotListed)));
+            return ServiceFuture::ready(Err(Unlisted::NotListed));
         }
         let beneath = prefix.map(|prefix| format!("{prefix}/"));
         let found: Vec<FileEntry> = self
@@ -201,7 +200,7 @@ impl Storage for Memory {
             Ok(FileEntry::in_order(found))
         };
 
-        Box::pin(future::ready(listed))
+        ServiceFuture::ready(listed)
     }
 }
 

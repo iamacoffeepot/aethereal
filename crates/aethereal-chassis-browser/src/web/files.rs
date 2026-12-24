@@ -2,7 +2,7 @@
 //! time, or stated by a `HEAD` request, the modules listed from a manifest beside them, and its saves in the origin
 //! private file system, listed by walking it (ADR-0032, ADR-0039, ADR-0054).
 
-use aethereal_actor::{Spares, WallTime};
+use aethereal_actor::{ServiceFuture, Spares, WallTime};
 use aethereal_data::{FilePath, Plain};
 use aethereal_files::{
     ByteRange, FileEntry, Listing, ListingEntries, Manifest, Namespace, Part, Read, ReadPart, Reading, ReadingPart,
@@ -11,7 +11,6 @@ use aethereal_files::{
 use js_sys::{AsyncIterator, Date, IteratorNext, Promise, Reflect, Uint8Array};
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::future;
 use std::iter;
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -160,7 +159,7 @@ impl Drop for Fetching {
 
 impl Storage for Fetching {
     fn read<'a>(&'a self, namespace: Namespace, path: &'a FilePath, lent: Spares) -> Reading<'a> {
-        Box::pin(async move {
+        ServiceFuture::pending(async move {
             let array = match namespace {
                 Namespace::Assets => fetch(format!("{}/{path}", self.assets)).await,
                 Namespace::Code => fetch(format!("{}/{path}", self.code)).await,
@@ -180,10 +179,10 @@ impl Storage for Fetching {
         lent: Spares,
     ) -> ReadingPart<'a> {
         if range.is_over(self.most_bytes) {
-            return Box::pin(future::ready(ReadPart { part: Err(Unread::Failed), lent }));
+            return ServiceFuture::ready(ReadPart { part: Err(Unread::Failed), lent });
         }
 
-        Box::pin(async move {
+        ServiceFuture::pending(async move {
             let part = match namespace {
                 Namespace::Assets => fetch_range(format!("{}/{path}", self.assets), range).await,
                 Namespace::Code => fetch_range(format!("{}/{path}", self.code), range).await,
@@ -196,7 +195,7 @@ impl Storage for Fetching {
     }
 
     fn stat<'a>(&'a self, namespace: Namespace, path: &'a FilePath) -> Stating<'a> {
-        Box::pin(async move {
+        ServiceFuture::pending(async move {
             match namespace {
                 Namespace::Assets => stat_fetched(format!("{}/{path}", self.assets)).await,
                 Namespace::Code => stat_fetched(format!("{}/{path}", self.code)).await,
@@ -208,38 +207,38 @@ impl Storage for Fetching {
 
     fn write<'a>(&'a self, namespace: Namespace, path: &'a FilePath, bytes: Vec<u8>) -> Writing<'a> {
         match namespace {
-            Namespace::Assets | Namespace::Code => Box::pin(future::ready(Err(Unwritten::ReadOnly))),
-            Namespace::Save => Box::pin(write_saved(SAVES, path, bytes)),
-            Namespace::Cache => Box::pin(write_saved(CACHE, path, bytes)),
+            Namespace::Assets | Namespace::Code => ServiceFuture::ready(Err(Unwritten::ReadOnly)),
+            Namespace::Save => ServiceFuture::pending(write_saved(SAVES, path, bytes)),
+            Namespace::Cache => ServiceFuture::pending(write_saved(CACHE, path, bytes)),
         }
     }
 
     fn append<'a>(&'a self, namespace: Namespace, path: &'a FilePath, bytes: Vec<u8>) -> Writing<'a> {
         match namespace {
-            Namespace::Assets | Namespace::Code => Box::pin(future::ready(Err(Unwritten::ReadOnly))),
-            Namespace::Save => Box::pin(append_saved(SAVES, path, bytes)),
-            Namespace::Cache => Box::pin(append_saved(CACHE, path, bytes)),
+            Namespace::Assets | Namespace::Code => ServiceFuture::ready(Err(Unwritten::ReadOnly)),
+            Namespace::Save => ServiceFuture::pending(append_saved(SAVES, path, bytes)),
+            Namespace::Cache => ServiceFuture::pending(append_saved(CACHE, path, bytes)),
         }
     }
 
     fn remove<'a>(&'a self, namespace: Namespace, path: &'a FilePath) -> Removing<'a> {
         match namespace {
-            Namespace::Assets | Namespace::Code => Box::pin(future::ready(Err(Unremoved::ReadOnly))),
-            Namespace::Save => Box::pin(remove_saved(SAVES, path)),
-            Namespace::Cache => Box::pin(remove_saved(CACHE, path)),
+            Namespace::Assets | Namespace::Code => ServiceFuture::ready(Err(Unremoved::ReadOnly)),
+            Namespace::Save => ServiceFuture::pending(remove_saved(SAVES, path)),
+            Namespace::Cache => ServiceFuture::pending(remove_saved(CACHE, path)),
         }
     }
 
     fn open_staged<'a>(&'a self, number: u64, namespace: Namespace, path: &'a FilePath) -> Writing<'a> {
         match namespace {
-            Namespace::Assets | Namespace::Code => Box::pin(future::ready(Err(Unwritten::ReadOnly))),
-            Namespace::Save => Box::pin(self.open_staged_in(SAVES, number, path)),
-            Namespace::Cache => Box::pin(self.open_staged_in(CACHE, number, path)),
+            Namespace::Assets | Namespace::Code => ServiceFuture::ready(Err(Unwritten::ReadOnly)),
+            Namespace::Save => ServiceFuture::pending(self.open_staged_in(SAVES, number, path)),
+            Namespace::Cache => ServiceFuture::pending(self.open_staged_in(CACHE, number, path)),
         }
     }
 
     fn write_staged(&self, number: u64, bytes: Vec<u8>) -> Writing<'_> {
-        Box::pin(async move {
+        ServiceFuture::pending(async move {
             let stream = self.stream(number).ok_or(Unwritten::Failed)?;
             let written = match stream.write_with_u8_array(&bytes) {
                 Ok(writing) => JsFuture::from(writing).await.map(drop),
@@ -258,7 +257,7 @@ impl Storage for Fetching {
     }
 
     fn commit_staged(&self, number: u64) -> Writing<'_> {
-        Box::pin(async move {
+        ServiceFuture::pending(async move {
             let open = self.take_staged(number).ok_or(Unwritten::Failed)?;
             let closed = JsFuture::from(open.stream.close()).await;
             if let Err(error) = closed {
@@ -272,7 +271,7 @@ impl Storage for Fetching {
     }
 
     fn discard_staged(&self, number: u64) -> Writing<'_> {
-        Box::pin(async move {
+        ServiceFuture::pending(async move {
             let Some(open) = self.take_staged(number) else {
                 return Ok(());
             };
@@ -283,16 +282,20 @@ impl Storage for Fetching {
 
     fn list(&self, namespace: Namespace) -> Listing<'_> {
         match namespace {
-            Namespace::Code => Box::pin(listed(format!("{}/{}", self.code, Manifest::PATH), namespace)),
-            Namespace::Assets | Namespace::Save | Namespace::Cache => Box::pin(future::ready(Err(Unlisted::NotListed))),
+            Namespace::Code => ServiceFuture::pending(listed(format!("{}/{}", self.code, Manifest::PATH), namespace)),
+            Namespace::Assets | Namespace::Save | Namespace::Cache => ServiceFuture::ready(Err(Unlisted::NotListed)),
         }
     }
 
     fn list_entries<'a>(&'a self, namespace: Namespace, prefix: Option<&'a FilePath>) -> ListingEntries<'a> {
         match namespace {
-            Namespace::Assets | Namespace::Code => Box::pin(future::ready(Err(Unlisted::NotListed))),
-            Namespace::Save => Box::pin(async move { list_saved(SAVES, prefix).await.map_err(Unlisted::from) }),
-            Namespace::Cache => Box::pin(async move { list_saved(CACHE, prefix).await.map_err(Unlisted::from) }),
+            Namespace::Assets | Namespace::Code => ServiceFuture::ready(Err(Unlisted::NotListed)),
+            Namespace::Save => {
+                ServiceFuture::pending(async move { list_saved(SAVES, prefix).await.map_err(Unlisted::from) })
+            }
+            Namespace::Cache => {
+                ServiceFuture::pending(async move { list_saved(CACHE, prefix).await.map_err(Unlisted::from) })
+            }
         }
     }
 }

@@ -9,7 +9,7 @@ mod tests;
 use crate::Headless;
 use crate::blocking::{BlockingPool, Deliver, Oneshot};
 use crate::clock::wall_time_of;
-use aethereal_actor::{Service, Spares, WallTime};
+use aethereal_actor::{Service, ServiceFuture, Spares, WallTime};
 use aethereal_data::{FilePath, Plain};
 use aethereal_files::{
     ByteRange, FileEntry, Files, FilesConfig, Listing, ListingEntries, Namespace, Part, Read, ReadPart, Reading,
@@ -19,7 +19,6 @@ use aethereal_substrate::{Bootstrap, Bootstrapping, Unbuilt};
 use std::collections::HashMap;
 use std::fmt::Display;
 use std::fs::{self, File};
-use std::future;
 use std::io::{self, ErrorKind, Read as _, Seek as _, SeekFrom, Write as _};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -177,9 +176,9 @@ impl Storage for Directories {
         let file = self.root(namespace).join(path.as_str());
         let reading = self.ask(|delivery| Asked::Read { file, lent, delivery });
 
-        Box::pin(
-            async move { reading.await.unwrap_or_else(|_| Read { bytes: Err(Unread::Failed), lent: Spares::new() }) },
-        )
+        ServiceFuture::pending(async move {
+            reading.await.unwrap_or_else(|_| Read { bytes: Err(Unread::Failed), lent: Spares::new() })
+        })
     }
 
     fn read_range<'a>(
@@ -192,7 +191,7 @@ impl Storage for Directories {
         let file = self.root(namespace).join(path.as_str());
         let reading = self.ask(|delivery| Asked::ReadRange { file, range, lent, delivery });
 
-        Box::pin(async move {
+        ServiceFuture::pending(async move {
             reading.await.unwrap_or_else(|_| ReadPart { part: Err(Unread::Failed), lent: Spares::new() })
         })
     }
@@ -201,44 +200,44 @@ impl Storage for Directories {
         let file = self.root(namespace).join(path.as_str());
         let stating = self.ask(|delivery| Asked::Stat { file, delivery });
 
-        Box::pin(async move { stating.await.unwrap_or(Err(Unread::Failed)) })
+        ServiceFuture::pending(async move { stating.await.unwrap_or(Err(Unread::Failed)) })
     }
 
     fn write<'a>(&'a self, namespace: Namespace, path: &'a FilePath, bytes: Vec<u8>) -> Writing<'a> {
         if !namespace.is_written() {
-            return Box::pin(future::ready(Err(Unwritten::ReadOnly)));
+            return ServiceFuture::ready(Err(Unwritten::ReadOnly));
         }
         let file = self.root(namespace).join(path.as_str());
         let number = self.next_sibling.fetch_add(1, Ordering::Relaxed);
         let writing =
             self.ask(|delivery| Asked::Write { sibling: sibling(&file, number, "saving"), file, bytes, delivery });
 
-        Box::pin(async move { writing.await.unwrap_or(Err(Unwritten::Failed)) })
+        ServiceFuture::pending(async move { writing.await.unwrap_or(Err(Unwritten::Failed)) })
     }
 
     fn append<'a>(&'a self, namespace: Namespace, path: &'a FilePath, bytes: Vec<u8>) -> Writing<'a> {
         if !namespace.is_written() {
-            return Box::pin(future::ready(Err(Unwritten::ReadOnly)));
+            return ServiceFuture::ready(Err(Unwritten::ReadOnly));
         }
         let file = self.root(namespace).join(path.as_str());
         let appending = self.ask(|delivery| Asked::Append { file, bytes, delivery });
 
-        Box::pin(async move { appending.await.unwrap_or(Err(Unwritten::Failed)) })
+        ServiceFuture::pending(async move { appending.await.unwrap_or(Err(Unwritten::Failed)) })
     }
 
     fn remove<'a>(&'a self, namespace: Namespace, path: &'a FilePath) -> Removing<'a> {
         if !namespace.is_written() {
-            return Box::pin(future::ready(Err(Unremoved::ReadOnly)));
+            return ServiceFuture::ready(Err(Unremoved::ReadOnly));
         }
         let file = self.root(namespace).join(path.as_str());
         let removing = self.ask(|delivery| Asked::Remove { file, delivery });
 
-        Box::pin(async move { removing.await.unwrap_or(Err(Unremoved::Failed)) })
+        ServiceFuture::pending(async move { removing.await.unwrap_or(Err(Unremoved::Failed)) })
     }
 
     fn open_staged<'a>(&'a self, number: u64, namespace: Namespace, path: &'a FilePath) -> Writing<'a> {
         if !namespace.is_written() {
-            return Box::pin(future::ready(Err(Unwritten::ReadOnly)));
+            return ServiceFuture::ready(Err(Unwritten::ReadOnly));
         }
         let file = self.root(namespace).join(path.as_str());
         let staging = sibling(&file, number, "staging");
@@ -246,7 +245,7 @@ impl Storage for Directories {
         self.staged().insert(number, StagedTarget { file, staging: staging.clone() });
         let opening = self.ask(|delivery| Asked::OpenStaged { staging, delivery });
 
-        Box::pin(async move {
+        ServiceFuture::pending(async move {
             let opened = opening.await.unwrap_or(Err(Unwritten::Failed));
             // A sibling that could not be made may be another's, so it is let go of and not removed.
             if opened.is_err() {
@@ -259,49 +258,49 @@ impl Storage for Directories {
 
     fn write_staged(&self, number: u64, bytes: Vec<u8>) -> Writing<'_> {
         let Some(staging) = self.staged().get(&number).map(|target| target.staging.clone()) else {
-            return Box::pin(future::ready(Err(Unwritten::Failed)));
+            return ServiceFuture::ready(Err(Unwritten::Failed));
         };
         let writing = self.ask(|delivery| Asked::WriteStaged { staging, bytes, delivery });
 
-        Box::pin(async move { writing.await.unwrap_or(Err(Unwritten::Failed)) })
+        ServiceFuture::pending(async move { writing.await.unwrap_or(Err(Unwritten::Failed)) })
     }
 
     fn commit_staged(&self, number: u64) -> Writing<'_> {
         let Some(target) = self.staged().remove(&number) else {
-            return Box::pin(future::ready(Err(Unwritten::Failed)));
+            return ServiceFuture::ready(Err(Unwritten::Failed));
         };
         let committing = self.ask(|delivery| Asked::CommitStaged { target, delivery });
 
-        Box::pin(async move { committing.await.unwrap_or(Err(Unwritten::Failed)) })
+        ServiceFuture::pending(async move { committing.await.unwrap_or(Err(Unwritten::Failed)) })
     }
 
     fn discard_staged(&self, number: u64) -> Writing<'_> {
         let Some(StagedTarget { staging, .. }) = self.staged().remove(&number) else {
-            return Box::pin(future::ready(Ok(())));
+            return ServiceFuture::ready(Ok(()));
         };
         let discarding = self.ask(|delivery| Asked::DiscardStaged { staging, delivery });
 
-        Box::pin(async move { discarding.await.unwrap_or(Err(Unwritten::Failed)) })
+        ServiceFuture::pending(async move { discarding.await.unwrap_or(Err(Unwritten::Failed)) })
     }
 
     fn list(&self, namespace: Namespace) -> Listing<'_> {
         if !namespace.is_listed() {
-            return Box::pin(future::ready(Err(Unlisted::NotListed)));
+            return ServiceFuture::ready(Err(Unlisted::NotListed));
         }
         let directory = self.root(namespace).clone();
         let listing = self.ask(|delivery| Asked::List { directory, namespace, delivery });
 
-        Box::pin(async move { listing.await.unwrap_or(Err(Unlisted::Failed)) })
+        ServiceFuture::pending(async move { listing.await.unwrap_or(Err(Unlisted::Failed)) })
     }
 
     fn list_entries<'a>(&'a self, namespace: Namespace, prefix: Option<&'a FilePath>) -> ListingEntries<'a> {
         if !namespace.is_written() {
-            return Box::pin(future::ready(Err(Unlisted::NotListed)));
+            return ServiceFuture::ready(Err(Unlisted::NotListed));
         }
         let (root, prefix) = (self.root(namespace).clone(), prefix.cloned());
         let listing = self.ask(|delivery| Asked::ListEntries { root, prefix, delivery });
 
-        Box::pin(async move { listing.await.unwrap_or(Err(Unlisted::Failed)) })
+        ServiceFuture::pending(async move { listing.await.unwrap_or(Err(Unlisted::Failed)) })
     }
 }
 

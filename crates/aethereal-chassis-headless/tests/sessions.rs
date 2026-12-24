@@ -5,7 +5,7 @@
 #![allow(clippy::disallowed_methods, reason = "a test lays out and reads back its files, outside the engine")]
 
 use aethereal_actor::{ActorRef, Answered, Entry as Logged, Fault, Level, Turn, path};
-use aethereal_actor::{Service, Spares, actor};
+use aethereal_actor::{Service, ServiceFuture, Spares, actor};
 use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_chassis_headless::{Directories, FileRoots, Headless};
 use aethereal_data::{Bound, Budget, FilePath, Plain, Schema, SchemaNodes, Str, from_bytes, text, to_bytes};
@@ -34,7 +34,7 @@ use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Halted, Host
 use aethereal_tcp::{Interface, Tcp};
 use aethereal_tools::{Call, Called, Caller as By, Offer, Offered, Output, ToolInput, ToolSheet, Toolbox, Tooling};
 use core::fmt::Write as _;
-use core::future::{pending, ready};
+use core::future::pending;
 use core::mem;
 use core::time::Duration;
 use std::collections::BTreeMap;
@@ -2651,7 +2651,7 @@ impl Storage for Recording {
         logged(&self.log, &format!("begun {path}"));
         let writing = self.directories.write(namespace, path, bytes);
 
-        Box::pin(async move {
+        ServiceFuture::pending(async move {
             let written = writing.await;
             logged(&self.log, &format!("done {path}"));
             written
@@ -2662,7 +2662,7 @@ impl Storage for Recording {
         logged(&self.log, &format!("begun {path}"));
         let appending = self.directories.append(namespace, path, bytes);
 
-        Box::pin(async move {
+        ServiceFuture::pending(async move {
             let appended = appending.await;
             Later::by(Duration::from_millis(50)).await;
             logged(&self.log, &format!("done {path}"));
@@ -2887,8 +2887,8 @@ impl Kept {
     fn writing<'a>(self, lands: impl FnOnce() -> Writing<'a>) -> Writing<'a> {
         match self {
             Self::Lands => lands(),
-            Self::Stalled => Box::pin(pending()),
-            Self::Refused => Box::pin(ready(Err(Unwritten::Failed))),
+            Self::Stalled => ServiceFuture::pending(pending()),
+            Self::Refused => ServiceFuture::ready(Err(Unwritten::Failed)),
         }
     }
 }

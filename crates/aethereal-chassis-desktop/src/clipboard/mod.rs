@@ -2,6 +2,7 @@
 //! reads and writes never block the thread that polls a clipboard job and on X11 the clipboard handle lives for the
 //! program's life, keeping text copied available to other programs.
 
+use aethereal_actor::ServiceFuture;
 use aethereal_chassis_headless::{BlockingPool, Deliver, Oneshot};
 use aethereal_window::{Clipboard, ClipboardRead, ClipboardReading, ClipboardWriting, ClipboardWritten};
 use arboard::Error;
@@ -37,13 +38,13 @@ impl Clipboard for SystemClipboard {
     fn read(&self) -> ClipboardReading<'_> {
         let (delivery, oneshot) = Oneshot::pair();
         self.pool.submit(Asked::Read(delivery));
-        Box::pin(async move { oneshot.await.unwrap_or(ClipboardRead::Unavailable) })
+        ServiceFuture::pending(async move { oneshot.await.unwrap_or(ClipboardRead::Unavailable) })
     }
 
     fn write(&self, text: String) -> ClipboardWriting<'_> {
         let (delivery, oneshot) = Oneshot::pair();
         self.pool.submit(Asked::Write(text, delivery));
-        Box::pin(async move { oneshot.await.unwrap_or(ClipboardWritten::Unavailable) })
+        ServiceFuture::pending(async move { oneshot.await.unwrap_or(ClipboardWritten::Unavailable) })
     }
 }
 

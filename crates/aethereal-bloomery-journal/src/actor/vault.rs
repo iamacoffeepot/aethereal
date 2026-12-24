@@ -2,12 +2,9 @@
 //! (ADR-0034, ADR-0063).
 
 use crate::{Entry, ErasedRef, KindSchema, Seq, StagedArtifact, StagedEvent};
+use aethereal_actor::SendServiceFuture;
 use aethereal_data::{Digest, KindId, KindKey};
-use alloc::boxed::Box;
 use alloc::vec::Vec;
-use core::future::Future;
-use core::pin::Pin;
-use core::task::{Context, Poll};
 
 /// The host could not do what was asked of the vault: its storage failed, or is not there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,40 +85,7 @@ pub struct EntryPage {
 /// The future a [`Vault`] method returns: already ready inline with no heap allocation when the vault answered
 /// synchronously (such as an in-memory vault or an immediate refusal), or a boxed `Send` future when disk or worker
 /// I/O completes off the polling thread.
-#[must_use = "futures do nothing unless you `.await` or poll them"]
-pub struct VaultFuture<'a, T>(VaultFutureState<'a, T>);
-
-/// Backing state of [`VaultFuture`].
-enum VaultFutureState<'a, T> {
-    Ready(Option<T>),
-    Pending(Pin<Box<dyn Future<Output = T> + Send + 'a>>),
-}
-
-impl<'a, T> VaultFuture<'a, T> {
-    /// Returns a completed vault operation without allocating on the heap.
-    pub const fn ready(value: T) -> Self {
-        Self(VaultFutureState::Ready(Some(value)))
-    }
-
-    /// Wraps an asynchronous `Send` future whose work completes off the caller's thread.
-    pub fn pending<F>(future: F) -> Self
-    where
-        F: Future<Output = T> + Send + 'a,
-    {
-        Self(VaultFutureState::Pending(Box::pin(future)))
-    }
-}
-
-impl<T: Unpin> Future for VaultFuture<'_, T> {
-    type Output = T;
-
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        match &mut self.get_mut().0 {
-            VaultFutureState::Ready(value) => Poll::Ready(value.take().expect("vault future polled after completion")),
-            VaultFutureState::Pending(future) => future.as_mut().poll(cx),
-        }
-    }
-}
+pub type VaultFuture<'a, T> = SendServiceFuture<'a, T>;
 
 /// An opening of the vault, as it does it: the log's head once it is open.
 pub type VaultOpening<'a> = VaultFuture<'a, Result<Seq, Unkept>>;
@@ -205,7 +169,9 @@ mod tests {
     use crate::Blob;
     use crate::actor::memory::{Broken, Memory};
     use alloc::vec;
-    use core::task::Waker;
+    use core::future::Future;
+    use core::pin::Pin;
+    use core::task::{Context, Poll, Waker};
 
     struct YieldOnce(bool);
 
@@ -234,55 +200,55 @@ mod tests {
         let schema = KindSchema::of::<Blob>();
 
         let mut open = memory.open();
-        assert!(matches!(open.0, VaultFutureState::Ready(_)));
+        assert!(open.is_ready());
         assert_eq!(poll_once(&mut open), Poll::Ready(Ok(Seq::ZERO)));
 
         let mut stage = memory.stage(schema.clone(), b"hello".to_vec(), 0);
-        assert!(matches!(stage.0, VaultFutureState::Ready(_)));
+        assert!(stage.is_ready());
         let Poll::Ready(Ok(kept)) = poll_once(&mut stage) else {
             panic!("in-memory stage must complete on first poll");
         };
 
         let mut append = memory.append(Seq::ZERO, 1, Vec::new(), Vec::new(), vec![schema]);
-        assert!(matches!(append.0, VaultFutureState::Ready(_)));
+        assert!(append.is_ready());
         assert!(matches!(poll_once(&mut append), Poll::Ready(Ok(Decision::Committed { .. }))));
 
         let mut entries = memory.read_entries(Seq::ZERO, 10);
-        assert!(matches!(entries.0, VaultFutureState::Ready(_)));
+        assert!(entries.is_ready());
         assert!(matches!(poll_once(&mut entries), Poll::Ready(Ok(_))));
 
         let mut artifact = memory.read_artifact(kept.digest);
-        assert!(matches!(artifact.0, VaultFutureState::Ready(_)));
+        assert!(artifact.is_ready());
         assert!(matches!(poll_once(&mut artifact), Poll::Ready(Ok(Found::Found(_)))));
 
         let mut artifacts = memory.read_artifacts(vec![kept.digest, Digest::of(b"missing")]);
-        assert!(matches!(artifacts.0, VaultFutureState::Ready(_)));
+        assert!(artifacts.is_ready());
         let Poll::Ready(Ok(batch)) = poll_once(&mut artifacts) else {
             panic!("in-memory read_artifacts must complete on first poll");
         };
         assert!(matches!(batch.as_slice(), [Found::Found(_), Found::Missing]));
 
         let mut citations = memory.read_artifact_citations(kept.digest);
-        assert!(matches!(citations.0, VaultFutureState::Ready(_)));
+        assert!(citations.is_ready());
         assert_eq!(poll_once(&mut citations), Poll::Ready(Ok(Found::Found(Vec::new()))));
 
         let mut described = memory.read_schema(KindId::of::<Blob>());
-        assert!(matches!(described.0, VaultFutureState::Ready(_)));
+        assert!(described.is_ready());
         assert!(matches!(poll_once(&mut described), Poll::Ready(Ok(Found::Found(_)))));
 
         let mut broken_open = Broken.open();
-        assert!(matches!(broken_open.0, VaultFutureState::Ready(_)));
+        assert!(broken_open.is_ready());
         assert_eq!(poll_once(&mut broken_open), Poll::Ready(Err(Unkept)));
 
         let mut broken_batch = Broken.read_artifacts(vec![kept.digest]);
-        assert!(matches!(broken_batch.0, VaultFutureState::Ready(_)));
+        assert!(broken_batch.is_ready());
         assert_eq!(poll_once(&mut broken_batch), Poll::Ready(Err(Unkept)));
     }
 
     #[test]
     fn pending_vault_future_drives_async_polls_to_completion() {
         let mut future = VaultFuture::pending(YieldOnce(false));
-        assert!(matches!(future.0, VaultFutureState::Pending(_)));
+        assert!(!future.is_ready());
         assert_eq!(poll_once(&mut future), Poll::Pending);
         assert_eq!(poll_once(&mut future), Poll::Ready(Ok(Seq::new(7))));
     }

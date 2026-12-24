@@ -9,12 +9,8 @@
 #[cfg(test)]
 mod tests;
 
-use aethereal_actor::{Fault, Job, Runner, Running};
+use aethereal_actor::{Fault, Job, Runner, Running, ServiceFuture};
 use aethereal_data::{Plain, Str};
-#[cfg(feature = "host")]
-use core::future;
-use core::future::Future;
-use core::pin::Pin;
 #[cfg(feature = "host")]
 use std::collections::VecDeque;
 #[cfg(feature = "host")]
@@ -54,7 +50,7 @@ pub enum FilePicked {
 }
 
 /// A native file dialog in flight, as its host runs it.
-pub type FilePicking<'a> = Pin<Box<dyn Future<Output = FilePicked> + 'a>>;
+pub type FilePicking<'a> = ServiceFuture<'a, FilePicked>;
 
 /// The host's native file picker: opens an OS file or folder dialog without blocking the thread that polls it.
 ///
@@ -145,6 +141,6 @@ impl FilePicker for ScriptedFilePicker {
             recorded.push(request.clone());
         }
         let reply = self.answers.lock().ok().and_then(|mut queue| queue.pop_front()).unwrap_or(FilePicked::Cancelled);
-        Box::pin(future::ready(reply))
+        ServiceFuture::ready(reply)
     }
 }

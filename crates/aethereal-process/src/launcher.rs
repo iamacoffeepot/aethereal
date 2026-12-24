@@ -2,10 +2,9 @@
 //! pipes: a service the host serves its jobs (ADR-0034, ADR-0040).
 
 use crate::{Ends, Exited, Invocation};
+use aethereal_actor::ServiceFuture;
 use aethereal_data::{Plain, Str};
 use aethereal_tcp::{Interest, Readying};
-use std::future::Future;
-use std::pin::Pin;
 
 /// A signal a process sends its program's group.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Plain)]
@@ -45,11 +44,11 @@ pub struct Unready;
 
 /// A start, as its launcher does it: the program running, with the launcher's ends of its pipes, or why it is not.
 /// Dropped before it is done, the program it was starting is abandoned.
-pub type Starting<'a> = Pin<Box<dyn Future<Output = Result<Ends, StartError>> + 'a>>;
+pub type Starting<'a> = ServiceFuture<'a, Result<Ends, StartError>>;
 
 /// A wait, as its launcher does it: how the program exited, once it has, and the head and tail of its stderr when the
 /// launcher kept them. Dropped before it is done, the program is abandoned.
-pub type Exiting<'a> = Pin<Box<dyn Future<Output = Result<Exited, Unwaited>> + 'a>>;
+pub type Exiting<'a> = ServiceFuture<'a, Result<Exited, Unwaited>>;
 
 /// The host's launcher (ADR-0040): it starts each program in a process group of its own, in the directory and with
 /// the environment its invocation states, its stdin, its stdout, and its stderr each on a pipe of its own or closed,

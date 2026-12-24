@@ -8,6 +8,7 @@ mod tests;
 
 use super::head_and_tail::HeadAndTail;
 use crate::blocking::{Deliver, Oneshot};
+use aethereal_actor::ServiceFuture;
 use aethereal_data::{Str, text};
 use aethereal_process::{
     Ends, Environment, ExitStatus, Exited, Exiting, Invocation, Launcher, Signal, StartError, Starting, Stderr, Stdio,
@@ -16,7 +17,6 @@ use aethereal_process::{
 use aethereal_tcp::{Interest, Readiness, Readying};
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
-use std::future;
 use std::io::{self, ErrorKind};
 use std::mem::MaybeUninit;
 use std::os::fd::OwnedFd;
@@ -146,7 +146,7 @@ impl Launcher for ProcessGroups {
         let program = Program { group: Group::Starting(Asked::Nothing), claim: Claim::Kept, exit };
         if !self.shared.admit(process, program) {
             let refused = StartError::Failed { detail: text!("program {process} is started already") };
-            return Box::pin(future::ready(Err(refused)));
+            return ServiceFuture::ready(Err(refused));
         }
 
         let shared = Arc::clone(&self.shared);
@@ -158,12 +158,12 @@ impl Launcher for ProcessGroups {
             self.shared.forget(process);
             self.shared.kept();
             let refused = StartError::Failed { detail: text!("the host made no thread to start the program") };
-            return Box::pin(future::ready(Err(refused)));
+            return ServiceFuture::ready(Err(refused));
         }
 
         // Made before the future is first polled, so a start dropped unpolled abandons its program too.
         let pending = Pending { launcher: self, process, unfinished: Unfinished::Abandons };
-        Box::pin(async move {
+        ServiceFuture::pending(async move {
             let lost = || StartError::Failed { detail: text!("the thread that started the program was lost") };
             let started = started.await.unwrap_or_else(|_| Err(lost()));
             pending.done();
@@ -175,11 +175,11 @@ impl Launcher for ProcessGroups {
     fn wait(&self, process: u64) -> Exiting<'_> {
         let found = self.shared.state().programs.get(&process).map(|program| program.exit.clone());
         let Some(exit) = found else {
-            return Box::pin(future::ready(Err(Unwaited)));
+            return ServiceFuture::ready(Err(Unwaited));
         };
 
         let pending = Pending { launcher: self, process, unfinished: Unfinished::Abandons };
-        Box::pin(async move {
+        ServiceFuture::pending(async move {
             let exited = exit.await;
             self.shared.forget(process);
             pending.done();

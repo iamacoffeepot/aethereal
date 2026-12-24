@@ -5,7 +5,7 @@
 
 use super::Overlay;
 use crate::tools::{ChooseOpacity, ChooseTheme, Mark, Memory, MemoryShown, OpacitiesShown, OverlayTools, ThemesShown};
-use aethereal_actor::{Answered, Prepare, Render, Service, Services, Spares, Tick};
+use aethereal_actor::{Answered, Prepare, Render, Service, ServiceFuture, Services, Spares, Tick};
 use aethereal_chassis_headless::guest::Runtime;
 use aethereal_data::{ActorPath, Budget, FilePath, Kind, PathSegment, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_files::{
@@ -24,7 +24,6 @@ use aethereal_tools::{CallTool, Called, Caller, Done, ListTools, Toolbox, Tools}
 use aethereal_ui::{CorkBoard, DefaultPin, ListScreens, PinLayer, PinName, PinnedScreen, ScreenList};
 use aethereal_window::{Event, InitialWindows, Mode, Opening, Surface, WindowFeed, Windows};
 use core::any::Any;
-use core::future;
 use core::time::Duration;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -51,14 +50,14 @@ impl Storage for MemoryCode {
     fn read<'a>(&'a self, _: Namespace, path: &'a FilePath, lent: Spares) -> Reading<'a> {
         let bytes = self.files.lock().unwrap_or_else(PoisonError::into_inner).get(path).cloned().ok_or(Unread::Missing);
 
-        Box::pin(future::ready(Read { bytes, lent }))
+        ServiceFuture::ready(Read { bytes, lent })
     }
 
     fn read_range<'a>(&'a self, _: Namespace, path: &'a FilePath, range: ByteRange, lent: Spares) -> ReadingPart<'a> {
         let part = self.files.lock().unwrap_or_else(PoisonError::into_inner).get(path).map(|file| range.part_of(file));
         let part = part.ok_or(Unread::Missing);
 
-        Box::pin(future::ready(ReadPart { part, lent }))
+        ServiceFuture::ready(ReadPart { part, lent })
     }
 
     fn stat<'a>(&'a self, _: Namespace, path: &'a FilePath) -> Stating<'a> {
@@ -66,52 +65,52 @@ impl Storage for MemoryCode {
         let stat = bytes.map(|bytes| Stat { bytes: u64::try_from(bytes).unwrap_or(u64::MAX), modified: None });
         let stat = stat.ok_or(Unread::Missing);
 
-        Box::pin(future::ready(stat))
+        ServiceFuture::ready(stat)
     }
 
     fn write<'a>(&'a self, _: Namespace, path: &'a FilePath, bytes: Vec<u8>) -> Writing<'a> {
         self.files.lock().unwrap_or_else(PoisonError::into_inner).insert(path.clone(), bytes);
 
-        Box::pin(future::ready(Ok(())))
+        ServiceFuture::ready(Ok(()))
     }
 
     fn append<'a>(&'a self, _: Namespace, path: &'a FilePath, bytes: Vec<u8>) -> Writing<'a> {
         self.files.lock().unwrap_or_else(PoisonError::into_inner).entry(path.clone()).or_default().extend(bytes);
 
-        Box::pin(future::ready(Ok(())))
+        ServiceFuture::ready(Ok(()))
     }
 
     fn remove<'a>(&'a self, _: Namespace, path: &'a FilePath) -> Removing<'a> {
         let removed = self.files.lock().unwrap_or_else(PoisonError::into_inner).remove(path);
 
-        Box::pin(future::ready(removed.map(drop).ok_or(Unremoved::Missing)))
+        ServiceFuture::ready(removed.map(drop).ok_or(Unremoved::Missing))
     }
 
     fn open_staged<'a>(&'a self, _: u64, _: Namespace, _: &'a FilePath) -> Writing<'a> {
-        Box::pin(future::ready(Err(Unwritten::Unavailable)))
+        ServiceFuture::ready(Err(Unwritten::Unavailable))
     }
 
     fn write_staged(&self, _: u64, _: Vec<u8>) -> Writing<'_> {
-        Box::pin(future::ready(Err(Unwritten::Unavailable)))
+        ServiceFuture::ready(Err(Unwritten::Unavailable))
     }
 
     fn commit_staged(&self, _: u64) -> Writing<'_> {
-        Box::pin(future::ready(Err(Unwritten::Unavailable)))
+        ServiceFuture::ready(Err(Unwritten::Unavailable))
     }
 
     fn discard_staged(&self, _: u64) -> Writing<'_> {
-        Box::pin(future::ready(Err(Unwritten::Unavailable)))
+        ServiceFuture::ready(Err(Unwritten::Unavailable))
     }
 
     fn list(&self, _: Namespace) -> Listing<'_> {
         let paths: Vec<FilePath> = self.files.lock().unwrap_or_else(PoisonError::into_inner).keys().cloned().collect();
 
-        Box::pin(future::ready(Ok(paths)))
+        ServiceFuture::ready(Ok(paths))
     }
 
     /// It lists no entries, which nothing here asks for.
     fn list_entries<'a>(&'a self, _: Namespace, _: Option<&'a FilePath>) -> ListingEntries<'a> {
-        Box::pin(future::ready(Err(Unlisted::Unavailable)))
+        ServiceFuture::ready(Err(Unlisted::Unavailable))
     }
 }
 

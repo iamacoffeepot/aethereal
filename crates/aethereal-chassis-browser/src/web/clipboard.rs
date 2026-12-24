@@ -4,6 +4,7 @@
 //! fault. A page served where the browser offers no clipboard, not over HTTPS nor from the local machine, answers that
 //! it has none.
 
+use aethereal_actor::ServiceFuture;
 use aethereal_window::{Clipboard, ClipboardRead, ClipboardReading, ClipboardWriting, ClipboardWritten};
 use js_sys::{Array, Function, Promise, Reflect};
 use wasm_bindgen::{JsCast, JsValue};
@@ -14,7 +15,7 @@ pub struct PageClipboard;
 
 impl Clipboard for PageClipboard {
     fn read(&self) -> ClipboardReading<'_> {
-        Box::pin(async {
+        ServiceFuture::pending(async {
             let Some(promise) = asked("readText", &[]) else {
                 return ClipboardRead::Unavailable;
             };
@@ -27,7 +28,7 @@ impl Clipboard for PageClipboard {
     }
 
     fn write(&self, text: String) -> ClipboardWriting<'_> {
-        Box::pin(async move {
+        ServiceFuture::pending(async move {
             let Some(promise) = asked("writeText", &[JsValue::from_str(&text)]) else {
                 return ClipboardWritten::Unavailable;
             };
