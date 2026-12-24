@@ -26,6 +26,7 @@ use crate::gpu::Screen;
 use crate::running::{Desktop, Failed};
 use crate::serving::Drawing;
 use aethereal_actor::Service;
+use aethereal_audio::AudioSink;
 use aethereal_chassis_headless::{Exit, WorkerStack};
 use aethereal_data::Plain;
 use aethereal_pace::Clockwork;
@@ -88,6 +89,13 @@ impl Serves<Clockwork> for Desktop {
 impl Serves<Drawing> for Desktop {
     fn serve(screen: &mut Screen<'_>, drawing: Drawing) {
         screen.serve_drawing(drawing);
+    }
+}
+
+/// The audio root's real-time consumer sink, driven by `cpal` while the desktop runs (ADR-0073 §6).
+impl Serves<AudioSink> for Desktop {
+    fn serve(screen: &mut Screen<'_>, sink: AudioSink) {
+        screen.serve_audio(sink);
     }
 }
 

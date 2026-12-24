@@ -10,6 +10,7 @@ description = "The desktop chassis: the native host with windows, on winit, draw
 # wasm32 compiles it empty.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 aethereal-actor = { path = "../aethereal-actor" }
+aethereal-audio = { path = "../aethereal-audio", features = ["engine"] }
 aethereal-chassis-headless = { path = "../aethereal-chassis-headless" }
 aethereal-data = { path = "../aethereal-data" }
 aethereal-files = { path = "../aethereal-files" }
@@ -28,6 +29,8 @@ aethereal-tcp = { path = "../aethereal-tcp" }
 aethereal-tls = { path = "../aethereal-tls" }
 aethereal-wasi = { path = "../aethereal-wasi" }
 aethereal-window = { path = "../aethereal-window" }
+# Real-time native audio output stream (CoreAudio, ALSA, WASAPI) driven by `AudioSink` (ADR-0073 §6).
+cpal = { workspace = true }
 pollster = { workspace = true }
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "dx12", "metal", "vulkan"] }
 winit = "0.30.13"

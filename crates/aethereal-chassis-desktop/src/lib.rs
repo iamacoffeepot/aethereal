@@ -49,6 +49,7 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
+mod audio;
 mod budgeting;
 mod clipboard;
 mod file_picker;
@@ -62,6 +63,7 @@ mod running;
 mod serving;
 mod sizing;
 
+pub use audio::{AudioInactiveReason, AudioOutput};
 pub use gpu::{Screen, Unopened};
 pub use presenting::{FrameRate, Presenting, Unoffered, Unrated};
 pub use program::{RendererSettings, RunningSettings, WindowSettings, WindowsSettings};
