@@ -75,6 +75,32 @@ pub struct BuildDeployed {
     pub promoted: bool,
 }
 
+/// Draw layer on `CorkBoard` persisted for a deployed user stage pin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage_pin_layer")]
+pub enum StagePinLayer {
+    Back,
+    Board,
+    Top,
+}
+
+/// Durable record of a user stage pinned onto `CorkBoard` after merge/deploy so cold restarts re-publish its
+/// deployed module `.wasm` blobs into `Library` and re-pin it on `CorkBoard`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
+#[kind(name = "bloomery.stage_pinned")]
+pub struct StagePinned {
+    /// Pin name on `CorkBoard` (for example `stage-1` or `pong`).
+    pub name: Str,
+    /// Actor kind exported by `modules` and pinned under `name`.
+    pub kind: KindName,
+    /// Normalized draw layer on `CorkBoard`.
+    pub layer: StagePinLayer,
+    /// Optional layer index.
+    pub at: Option<u32>,
+    /// Deployed `.wasm` module blobs staged in the journal that provide `kind`.
+    pub modules: Vec<Ref<Blob>>,
+}
+
 /// What is live: the commit `engine/deployed` points at, and what its last deploy published.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.deployment")]

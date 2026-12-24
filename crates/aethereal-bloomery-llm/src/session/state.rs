@@ -15,7 +15,7 @@ use crate::event::progress::{
 };
 use crate::ids::ExternalSessionId;
 use crate::{ProgramDriver, SessionDriver, SlotDecl, SlotName, ToolName, ToolOffer, plan_waves};
-use aethereal_bloomery_journal::{ErasedRef, Seq};
+use aethereal_bloomery_journal::{Blob, ErasedRef, Ref, Seq};
 use aethereal_bloomery_program::{Fault, Memoized, ProgramRef, Transition};
 use aethereal_data::{Json, Plain, Str};
 use alloc::collections::BTreeMap;
@@ -392,6 +392,24 @@ impl SessionState {
     #[must_use]
     pub const fn config(&self) -> &SessionOpened {
         &self.opened
+    }
+
+    /// Rewrites any tool or provider program bundle reference matching `from` to `to` after a host release upgrade.
+    pub fn upgrade_program_bundle(&mut self, from: Ref<Blob>, to: Ref<Blob>) -> bool {
+        let mut changed = false;
+        for offer in &mut self.opened.tools {
+            if offer.program.bundle == from {
+                offer.program.bundle = to;
+                changed = true;
+            }
+        }
+        if let SessionDriver::Program(driver) = &mut self.opened.driver {
+            if driver.provider.bundle == from {
+                driver.provider.bundle = to;
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// What it is doing.

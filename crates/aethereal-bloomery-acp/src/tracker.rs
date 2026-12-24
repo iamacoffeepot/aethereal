@@ -6,8 +6,8 @@
 use crate::mail::RunOutcome;
 use aethereal_bloomery_journal::{Cause, Entry, ErasedRef, Journaled, Seq};
 use aethereal_bloomery_llm::{
-    AcpSessionBound, ExternalSessionId, SessionCancelled, SessionDriver, SessionFaulted, SessionId, SessionOpened,
-    SlotDecl, SlotName, ToolCallSettled, TurnCompleted, UserPrompted,
+    AcpSessionBound, ExternalSessionId, ProgramBundleUpgraded, SessionCancelled, SessionDriver, SessionFaulted,
+    SessionId, SessionOpened, SlotDecl, SlotName, ToolCallSettled, TurnCompleted, UserPrompted,
 };
 use aethereal_bloomery_program::{Fault, Memoized, Requested, Transition, decode};
 use aethereal_data::{Decode, Kind, Plain};
@@ -89,6 +89,8 @@ pub enum Folded {
     Cancelled { session: SessionId },
     /// A run a tool call of the session requested at `request` ended, as `outcome` says.
     RunEnded { session: SessionId, request: Seq, outcome: RunOutcome },
+    /// One or more tracked sessions had a bundled tool program superseded by a host upgrade.
+    BundleUpgraded { sessions: Vec<SessionId> },
 }
 
 /// Every session an agent drives, and the runs their calls requested.
@@ -129,6 +131,9 @@ impl Tracker {
                 tracked.external_session = TrackedExternalSession::Bound(bound.external_session_id);
             }
             return Folded::Nothing;
+        }
+        if let Some(upgraded) = event::<ProgramBundleUpgraded>(entry) {
+            return self.upgrade_bundle(upgraded);
         }
         if let Some(prompted) = event::<UserPrompted>(entry) {
             return self.prompted(entry.seq, prompted);
@@ -198,6 +203,34 @@ impl Tracker {
     /// Every agent-driven session that is currently idle and ready for prompts or pre-warming.
     pub fn idle_sessions(&self) -> impl Iterator<Item = &SessionId> {
         self.sessions.iter().filter_map(|(session, tracked)| (tracked.phase == Phase::Idle).then_some(session))
+    }
+
+    /// Whether `session` is currently idle (neither running a prompt nor ended).
+    #[must_use]
+    pub fn is_idle(&self, session: &SessionId) -> bool {
+        self.sessions.get(session).is_some_and(|tracked| tracked.phase == Phase::Idle)
+    }
+
+    /// Rewrites tool bundle references across open sessions when a host upgrade supersedes a bundled program `.wasm`.
+    fn upgrade_bundle(&mut self, upgraded: ProgramBundleUpgraded) -> Folded {
+        let mut sessions = Vec::new();
+        for (session, tracked) in &mut self.sessions {
+            let mut changed = false;
+            for offer in &mut tracked.opened.tools {
+                if offer.program.bundle == upgraded.from {
+                    offer.program.bundle = upgraded.to;
+                    changed = true;
+                }
+            }
+            if changed {
+                sessions.push(session.clone());
+            }
+        }
+        if sessions.is_empty() {
+            Folded::Nothing
+        } else {
+            Folded::BundleUpgraded { sessions }
+        }
     }
 
     /// A prompt at `seq`: taken when its session is idle, as `SessionView` takes it, and passed over otherwise.
@@ -435,5 +468,29 @@ mod tests {
 
         let done = completed("peer");
         assert_eq!(tracker.fold(&entry(4, &done, Cause::Seed)), Folded::TurnCompleted { session: sid });
+    }
+
+    #[test]
+    fn tracker_folds_program_bundle_upgraded_across_open_sessions() {
+        // Catches an existing open ACP session continuing to invoke a stale pre-upgrade tool bundle after Boot
+        // refreshes RELEASE_HEAD and emits ProgramBundleUpgraded.
+        let mut tracker = Tracker::default();
+        let old_bundle = staged(&Blob(b"old-programs-wasm".to_vec()));
+        let new_bundle = staged(&Blob(b"new-programs-wasm".to_vec()));
+        let mut opened = agent_session("peer");
+        opened.tools = vec![aethereal_bloomery_llm::ToolOffer {
+            tool_name: ToolName::parse("submit_patch").expect("valid tool name"),
+            program: ProgramRef { bundle: old_bundle, name: ProgramName::new("bloomery.submit_patch") },
+            description: None,
+            input_bindings: BTreeMap::new(),
+            output_binding: None,
+        }];
+        let sid = opened.session.clone();
+        tracker.fold(&entry(1, &opened, Cause::Seed));
+
+        let folded = tracker.fold(&entry(2, &ProgramBundleUpgraded { from: old_bundle, to: new_bundle }, Cause::Seed));
+        assert_eq!(folded, Folded::BundleUpgraded { sessions: vec![sid.clone()] });
+        let updated = tracker.session(&sid).expect("session remains tracked");
+        assert_eq!(updated.opened().tools[0].program.bundle, new_bundle);
     }
 }

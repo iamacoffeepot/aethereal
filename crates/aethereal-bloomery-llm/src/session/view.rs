@@ -3,7 +3,8 @@
 
 use super::state::{SessionMetrics, SessionState, Terminal};
 use crate::event::control::{
-    AcpSessionBound, SessionCancelled, SessionCompacted, SessionOpened, SessionRetryRequested, UserPrompted,
+    AcpSessionBound, ProgramBundleUpgraded, SessionCancelled, SessionCompacted, SessionOpened, SessionRetryRequested,
+    UserPrompted,
 };
 use crate::event::progress::{
     LlmTurnDispatched, LlmTurnReceived, SessionFaulted, SessionPaused, ToolCallSettled, ToolWaveDispatched,
@@ -237,6 +238,14 @@ impl SessionView {
     #[on]
     fn acp_session_bound(&mut self, bound: AcpSessionBound) -> Result<(), FaultError> {
         self.with(&bound.session, |state| state.acp_session_bound(&bound));
+        Ok(())
+    }
+
+    #[on]
+    fn program_bundle_upgraded(&mut self, upgraded: ProgramBundleUpgraded) -> Result<(), FaultError> {
+        for state in self.sessions.values_mut() {
+            let _ = state.upgrade_program_bundle(upgraded.from, upgraded.to);
+        }
         Ok(())
     }
 

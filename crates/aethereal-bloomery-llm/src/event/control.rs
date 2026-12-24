@@ -8,7 +8,7 @@ use crate::contract::turn::LlmTurnInput;
 use crate::ids::ExternalSessionId;
 use crate::{AgentProfileName, SessionId, SlotDecl, SlotName, ToolOffer};
 use aethereal_bloomery_effects::https::HttpsAuth;
-use aethereal_bloomery_journal::Seq;
+use aethereal_bloomery_journal::{Blob, Ref, Seq};
 use aethereal_bloomery_program::ProgramRef;
 use aethereal_data::{Evolve, Json, Plain, Str};
 use alloc::collections::BTreeMap;
@@ -193,4 +193,15 @@ pub struct AcpSessionBound {
     pub session: SessionId,
     /// The provider-assigned external session identifier returned by ACP `session/new`.
     pub external_session_id: ExternalSessionId,
+}
+
+/// Supersedes a bundled program `.wasm` artifact across open sessions after a host release upgrade so resumed sessions
+/// invoke the refreshed program bundle rather than a stale pre-upgrade `.wasm` blob (ADR-0069).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, Evolve)]
+#[kind(name = "bloomery.llm.program_bundle_upgraded")]
+pub struct ProgramBundleUpgraded {
+    /// Previous bundled program `.wasm` artifact superseded by this upgrade.
+    pub from: Ref<Blob>,
+    /// Replacement bundled program `.wasm` artifact to invoke for subsequent calls.
+    pub to: Ref<Blob>,
 }

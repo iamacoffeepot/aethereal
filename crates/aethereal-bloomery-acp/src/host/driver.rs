@@ -296,6 +296,19 @@ impl AcpSessions {
                 }
                 Ok(())
             }
+            Folded::BundleUpgraded { sessions } => {
+                for session in sessions {
+                    if !self.tracker.is_idle(&session) {
+                        continue;
+                    }
+                    self.mark_worker_active(&session, turn);
+                    if let Some((_, worker)) = self.workers.iter_mut().find(|(_, worker)| worker.session == session) {
+                        worker.bearer = Bearer::None;
+                        turn.to(worker.actor).send(&StopSession)?;
+                    }
+                }
+                Ok(())
+            }
         }
     }
 

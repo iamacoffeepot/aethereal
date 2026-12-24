@@ -24,6 +24,7 @@ pub use agent::{
 pub use branch::{BranchHead, BranchQuery, BranchSnapshot, BranchView, desk_branch, is_source_head};
 pub use build::{
     BASE_LAYER, BuildDeployed, BuildEntry, BuildQuery, BuildSnapshot, BuildView, Deployment, SABI_TOOLCHAIN,
+    StagePinLayer, StagePinned,
 };
 pub use desk::{
     BASELINE_SLOT, DeskId, DeskLife, DeskPrewarm, DeskRequested, DeskSession, DeskSessions, InspectedElement, PickPin,
