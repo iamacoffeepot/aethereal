@@ -8,6 +8,7 @@ description = "The browser chassis: the engine on a page's one thread, cycled by
 
 [dependencies]
 aethereal-actor = { path = "../aethereal-actor" }
+aethereal-audio = { path = "../aethereal-audio", features = ["engine"] }
 aethereal-data = { path = "../aethereal-data" }
 aethereal-files = { path = "../aethereal-files" }
 aethereal-pace = { path = "../aethereal-pace" }
@@ -26,7 +27,17 @@ web-sys = { version = "0.3.106", features = [
     "AbortController",
     "AbortSignal",
     "AddEventListenerOptions",
+    "AudioContext",
+    "AudioContextOptions",
+    "AudioContextState",
+    "AudioDestinationNode",
+    "AudioNode",
+    "AudioWorklet",
+    "AudioWorkletNode",
+    "AudioWorkletNodeOptions",
+    "BaseAudioContext",
     "Blob",
+    "BlobPropertyBag",
     "CanvasRenderingContext2d",
     "CssStyleDeclaration",
     "DomException",
@@ -53,6 +64,8 @@ web-sys = { version = "0.3.106", features = [
     "HtmlTextAreaElement",
     "ImageData",
     "KeyboardEvent",
+    "MessageEvent",
+    "MessagePort",
     "MouseEvent",
     "Navigator",
     "Node",
@@ -66,9 +79,11 @@ web-sys = { version = "0.3.106", features = [
     "ResizeObserverSize",
     "Response",
     "StorageManager",
+    "Url",
     "WheelEvent",
     "Window",
     "WritableStream",
+    "console",
 ] }
 
 # The build script links the compute and indirect examples' shaders, which import shared pieces from the renderer's

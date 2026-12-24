@@ -428,6 +428,7 @@ name = "aethereal-chassis-browser"
 version = "0.1.0"
 dependencies = [
  "aethereal-actor",
+ "aethereal-audio",
  "aethereal-data",
  "aethereal-files",
  "aethereal-pace",

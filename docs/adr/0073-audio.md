@@ -113,7 +113,7 @@ To achieve genuine studio-piano fidelity out of the box without requiring an ext
 
 - **Headless (`aethereal-chassis-headless`):** Runs `MixerEngine` on demand (no hardware audio thread) for deterministic CI testing and offline `BounceWav`.
 - **Native desktop (`aethereal-chassis-desktop`):** Opens a `cpal` stereo `f32` output stream (CoreAudio on macOS, PipeWire/ALSA on Linux, WASAPI on Windows) at the device's preferred 48 kHz rate (resampling assets at load time to the stream rate), driven by `AudioBridge`.
-- **Browser (`aethereal-chassis-browser`):** Compiles the exact same `MixerEngine` to `wasm32` inside a Web Audio `AudioWorkletProcessor`, bridged to the main thread via message port / `SharedArrayBuffer` when available.
+- **Browser (`aethereal-chassis-browser`):** Compiles the exact same `MixerEngine` into the single browser-host `wasm32` module and streams zero-copy transferable planar stereo `Float32Array` chunks from a deterministic `WorkletFeeder` into a preallocated, zero-allocation `AudioWorkletProcessor` ring buffer over `MessagePort` (requiring no COOP/COEP headers or second WASM module, while keeping a clean seam for a dedicated worklet-side WASM/`SharedArrayBuffer` mode later).
 
 ### 7. Delivery phases
 

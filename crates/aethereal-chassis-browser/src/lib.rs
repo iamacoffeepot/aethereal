@@ -43,6 +43,7 @@
 //! The page still depends on `wasm-bindgen` itself, for the macro, at the
 //! version the chassis pins: the `wasm-bindgen` tool's that writes its glue.
 
+mod audio;
 mod canvas;
 pub mod controls;
 mod hosted;
@@ -61,6 +62,12 @@ mod tests;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
+#[cfg(target_arch = "wasm32")]
+pub use audio::BrowserAudio;
+pub use audio::{
+    AUDIO_WORKLET_PROCESSOR_JS, AUDIO_WORKLET_PROCESSOR_NAME, DEFAULT_CHUNK_FRAMES, DEFAULT_TARGET_BUFFER_FRAMES,
+    WORKLET_QUANTUM_FRAMES, WORKLET_RING_CAPACITY_FRAMES, WorkletFeeder,
+};
 pub use canvas::Cursors;
 pub use hosted::Hosted;
 pub use serving::{Drawing, Serving};
