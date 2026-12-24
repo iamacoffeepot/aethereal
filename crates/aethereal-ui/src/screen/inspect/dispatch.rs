@@ -11,7 +11,7 @@ use aethereal_actor::{ProtocolRef, Time};
 use aethereal_data::Str;
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::draw_list::{Clip, Entry, Pointer};
-use aethereal_window::{Button as MouseButton, Hearer, KeyEvent, Over, PointerEvent};
+use aethereal_window::{Button as MouseButton, Cursor, Hearer, KeyEvent, Over, PointerEvent};
 
 /// One resolved hit-test target in screen-pixel coordinates from the screen's most recent draw list.
 #[derive(Debug, Clone)]
@@ -23,6 +23,7 @@ pub struct HitTarget {
     pub moved: Vec2,
     pub is_backdrop: bool,
     pub blocks_pointer: bool,
+    pub cursor: Cursor,
 }
 
 /// Collects every active hit-test entry in back-to-front draw order with scroll shifts and clip intersections applied.
@@ -58,6 +59,10 @@ pub fn collect_hit_targets(screen: &Screen) -> Vec<HitTarget> {
                 let Ok(entry_id) = u32::try_from(index) else {
                     continue;
                 };
+                let cursor = match pointer {
+                    Pointer::Blocks(cursor) | Pointer::Passes(cursor) => cursor.clone(),
+                    Pointer::Presses | Pointer::Ignores => Cursor::Default,
+                };
                 targets.push(HitTarget {
                     entry: entry_id,
                     path: path.clone(),
@@ -66,6 +71,7 @@ pub fn collect_hit_targets(screen: &Screen) -> Vec<HitTarget> {
                     moved: *moved,
                     is_backdrop: false,
                     blocks_pointer: matches!(pointer, Pointer::Blocks(_)),
+                    cursor,
                 });
             }
             (Entry::Hit { rect, .. }, Listed::Backdrop(path)) => {
@@ -81,6 +87,7 @@ pub fn collect_hit_targets(screen: &Screen) -> Vec<HitTarget> {
                     moved: *moved,
                     is_backdrop: true,
                     blocks_pointer: true,
+                    cursor: Cursor::Default,
                 });
             }
             (Entry::Hit { rect, .. }, Listed::Dismiss) => {
@@ -96,6 +103,7 @@ pub fn collect_hit_targets(screen: &Screen) -> Vec<HitTarget> {
                     moved: *moved,
                     is_backdrop: true,
                     blocks_pointer: false,
+                    cursor: Cursor::Default,
                 });
             }
             _ => {}
@@ -178,6 +186,7 @@ fn apply_click_at(
         hit_point: Some(at),
         focused_path: focused_path_of(screen),
         applied: true,
+        raised_events: count_raised_events(&steps),
     };
 
     (applied, steps)
@@ -232,6 +241,7 @@ fn apply_hover_at(
         hit_point: Some(at),
         focused_path: focused_path_of(screen),
         applied: true,
+        raised_events: count_raised_events(&steps),
     };
 
     (applied, steps)
@@ -265,6 +275,7 @@ fn apply_wheel_at(
         hit_point: Some(at),
         focused_path: focused_path_of(screen),
         applied: true,
+        raised_events: count_raised_events(&steps),
     };
 
     (applied, steps)
@@ -281,8 +292,13 @@ fn apply_key(screen: &mut Screen, code: Str, key: Str, first: &[First]) -> (Sand
     let up_step = screen.keyed_entry(entry, up, first);
     let steps = vec![down_step, up_step];
 
-    let applied =
-        SandboxInputApplied { hit_path: None, hit_point: None, focused_path: focused_path_of(screen), applied: true };
+    let applied = SandboxInputApplied {
+        hit_path: None,
+        hit_point: None,
+        focused_path: focused_path_of(screen),
+        applied: true,
+        raised_events: count_raised_events(&steps),
+    };
 
     (applied, steps)
 }
@@ -294,13 +310,20 @@ fn apply_text(screen: &mut Screen, text: Str, first: &[First]) -> (SandboxInputA
 
     screen.typed = super::super::Typed::Focus;
     let step = screen.keyed_entry(entry, KeyEvent::Text { text }, first);
-    let applied =
-        SandboxInputApplied { hit_path: None, hit_point: None, focused_path: focused_path_of(screen), applied: true };
+    let raised_events = u32::try_from(step.raised.len()).unwrap_or(u32::MAX);
+    let applied = SandboxInputApplied {
+        hit_path: None,
+        hit_point: None,
+        focused_path: focused_path_of(screen),
+        applied: true,
+        raised_events,
+    };
 
     (applied, vec![step])
 }
 
-fn top_hit_at(targets: &[HitTarget], at: Vec2) -> Option<&HitTarget> {
+/// Returns the top-most hit target whose screen-space rectangle contains `at`.
+pub fn top_hit_at(targets: &[HitTarget], at: Vec2) -> Option<&HitTarget> {
     targets.iter().rev().find(|target| rect_contains(target.screen_rect, at))
 }
 
@@ -335,7 +358,18 @@ fn focused_path_of(screen: &Screen) -> Option<Str> {
 }
 
 fn unapplied_result(screen: &Screen) -> SandboxInputApplied {
-    SandboxInputApplied { hit_path: None, hit_point: None, focused_path: focused_path_of(screen), applied: false }
+    SandboxInputApplied {
+        hit_path: None,
+        hit_point: None,
+        focused_path: focused_path_of(screen),
+        applied: false,
+        raised_events: 0,
+    }
+}
+
+fn count_raised_events(steps: &[Heard]) -> u32 {
+    let total: usize = steps.iter().map(|heard| heard.raised.len()).sum();
+    u32::try_from(total).unwrap_or(u32::MAX)
 }
 
 fn offset_rect(rect: Rect2, offset: Vec2) -> Rect2 {

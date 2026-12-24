@@ -1,14 +1,18 @@
 //! Tests for [`Screen::inspect`] layout auditing and [`Screen::sandbox_input`] synthetic hit dispatch.
 
 use super::*;
+use crate::input::{Input, Pointing, Raised};
 use crate::screen::input::tests::{Ev, child, column, laid, mine, raised, screen_with_fonts, sized};
 use crate::screen::tests::screen;
 use crate::style::Style;
 use crate::tree::{Node, Segment, Tree};
+use crate::widget::{Arrange, Draws, Laid, Stateless, Widget};
 use crate::widgets::{Button, Column, Popup, Scroll, Stack, Text, TextInput};
 use aethereal_actor::Time;
 use aethereal_data::Str;
 use aethereal_math::Vec2;
+use aethereal_render::draw_list::Pointer;
+use aethereal_window::Cursor;
 
 fn raised_events(steps: Vec<Heard>) -> Vec<Ev> {
     steps.into_iter().flat_map(raised).map(|entry| entry.event()).collect()
@@ -475,4 +479,305 @@ fn disabled_button_is_non_interactive_in_inspect_and_blocks_clicks_silently() {
         Time::ZERO,
     );
     assert!(raised_events(steps).is_empty(), "clicking a disabled button must raise zero events");
+}
+
+/// Interactive widget that claims pointer hits with `Cursor::Default` and zero hover/draw/state feedback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SilentHitWidget;
+
+impl Widget for SilentHitWidget {
+    type State = Stateless;
+
+    fn arrange(&self) -> Arrange {
+        Arrange::Leaf
+    }
+
+    fn draw(&self, _: &Stateless, _: &Style, _: &Laid, _: &mut Draws<'_, '_>) {}
+
+    fn pointer(&self, _: &Stateless) -> Pointer {
+        Pointer::Blocks(Cursor::Default)
+    }
+}
+
+/// Fault-injected disabled widget that leaks either a hand cursor or click events despite `disabled() == true`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LeakyDisabledWidget {
+    leak_cursor: bool,
+    leak_click: bool,
+}
+
+impl Widget for LeakyDisabledWidget {
+    type State = Stateless;
+
+    fn arrange(&self) -> Arrange {
+        Arrange::Leaf
+    }
+
+    fn draw(&self, _: &Stateless, _: &Style, _: &Laid, _: &mut Draws<'_, '_>) {}
+
+    fn disabled(&self) -> bool {
+        true
+    }
+
+    fn pointer(&self, _: &Stateless) -> Pointer {
+        if self.leak_cursor {
+            Pointer::Blocks(Cursor::Hand)
+        } else {
+            Pointer::Blocks(Cursor::Default)
+        }
+    }
+
+    fn pointed(&self, _: &mut Stateless, pointing: Pointing, input: &mut Input<'_, '_>) {
+        if self.leak_click && matches!(pointing, Pointing::Up { .. }) {
+            input.raise(Raised::Event(Ev::Click(77)));
+        }
+    }
+}
+
+#[test]
+fn verify_screen_clean_passes_on_clean_screen_and_reports_findings_on_defects() {
+    use crate::style::rgb;
+
+    let mut clean = screen();
+    let clean_tree = column(vec![
+        Node::new(Segment::Place(0), Button::new(Ev::Click(1)), sized(80.0, 24.0), vec![]),
+        Node::new(Segment::Place(1), Button::new(Ev::Click(2)), sized(80.0, 24.0), vec![]),
+    ]);
+    let _ = laid(&mut clean, clean_tree, &[]);
+    let snapshot = assert_screen_clean(&clean);
+    assert!(snapshot.findings.is_empty());
+
+    // Warning-only screen (SmallHitTarget) fails Strict but passes ErrorsOnly.
+    let mut warn_only = screen();
+    let warn_tree = column(vec![Node::new(Segment::Place(0), Button::new(Ev::Click(1)), sized(10.0, 10.0), vec![])]);
+    let _ = laid(&mut warn_only, warn_tree, &[]);
+    let strict_err = check_screen_clean(&warn_only, AuditLevel::Strict).expect_err("Strict must fail on warning");
+    assert_eq!(strict_err.len(), 1);
+    assert_eq!(strict_err[0].kind, LayoutFindingKind::SmallHitTarget);
+    assert!(check_screen_clean(&warn_only, AuditLevel::ErrorsOnly).is_ok());
+
+    // Defective screen with overflow, overlap, and low-contrast text returns all error findings.
+    let mut broken = screen_with_fonts();
+    let dark_bg = rgb(20, 24, 32);
+    let broken_tree = Tree::new(Node::new(
+        Segment::Place(0),
+        Stack,
+        Style { background: dark_bg, ..sized(200.0, 100.0) },
+        vec![
+            Node::new(Segment::Place(0), Button::new(Ev::Click(1)), sized(240.0, 24.0), vec![]),
+            Node::new(Segment::Place(1), Button::new(Ev::Click(2)), sized(80.0, 24.0), vec![]),
+            Node::new(
+                Segment::Place(2),
+                Text::new(Str::from_static("dim")),
+                Style { colour: rgb(30, 34, 44), ..sized(60.0, 20.0) },
+                vec![],
+            ),
+        ],
+    ));
+    let _ = laid(&mut broken, broken_tree, &[]);
+    let errors = check_screen_clean(&broken, AuditLevel::ErrorsOnly).expect_err("broken screen must fail audit");
+    assert!(errors.iter().any(|f| f.kind == LayoutFindingKind::ViewportOverflow));
+    assert!(errors.iter().any(|f| f.kind == LayoutFindingKind::OverlappingInteractive));
+    assert!(errors.iter().any(|f| f.kind == LayoutFindingKind::LowContrastText));
+}
+
+#[test]
+fn verify_no_layout_shift_passes_when_stable_and_reports_exact_deltas_on_shift_or_removal() {
+    let mut s = screen();
+    let initial = column(vec![
+        Node::new(Segment::Place(0), Button::new(Ev::Click(1)), sized(80.0, 24.0), vec![]),
+        Node::new(Segment::Place(1), Button::new(Ev::Click(2)), sized(80.0, 24.0), vec![]),
+    ]);
+    let _ = laid(&mut s, initial, &[]);
+    let before = assert_screen_clean(&s);
+
+    // Sub-tolerance 0.4px width nudge passes default 0.5px threshold.
+    let sub_tol = column(vec![
+        Node::new(Segment::Place(0), Button::new(Ev::Click(1)), sized(80.4, 24.0), vec![]),
+        Node::new(Segment::Place(1), Button::new(Ev::Click(2)), sized(80.0, 24.0), vec![]),
+    ]);
+    let _ = laid(&mut s, sub_tol, &[]);
+    let within_tolerance = assert_screen_clean(&s);
+    assert_no_layout_shift(&before, &within_tolerance, &["0/0", "0/1"]);
+
+    // 4px height growth on 0/0 shifts 0/1 down by +4px; removing 0/2 is caught as MissingAfter.
+    let shifted_tree = column(vec![
+        Node::new(Segment::Place(0), Button::new(Ev::Click(1)), sized(80.0, 28.0), vec![]),
+        Node::new(Segment::Place(1), Button::new(Ev::Click(2)), sized(80.0, 24.0), vec![]),
+    ]);
+    let _ = laid(&mut s, shifted_tree, &[]);
+    let after = assert_screen_clean(&s);
+
+    let shifts = check_no_layout_shift(&before, &after, &["0/0", "0/1"], DEFAULT_LAYOUT_SHIFT_TOLERANCE_PIXELS)
+        .expect_err("4px resize and vertical shift must fail");
+    assert_eq!(shifts.len(), 2);
+    match &shifts[0].kind {
+        LayoutShiftKind::Moved { delta_height_pixels, .. } => {
+            assert!((*delta_height_pixels - 4.0).abs() < 0.01, "expected +4px dh, got {delta_height_pixels}");
+        }
+        other => panic!("expected Moved on 0/0, got {other:?}"),
+    }
+    match &shifts[1].kind {
+        LayoutShiftKind::Moved { delta_y_pixels, .. } => {
+            assert!((*delta_y_pixels - 4.0).abs() < 0.01, "expected +4px dy, got {delta_y_pixels}");
+        }
+        other => panic!("expected Moved on 0/1, got {other:?}"),
+    }
+
+    let removed_tree = column(vec![Node::new(Segment::Place(0), Button::new(Ev::Click(1)), sized(80.0, 24.0), vec![])]);
+    let _ = laid(&mut s, removed_tree, &[]);
+    let removed_after = assert_screen_clean(&s);
+    let missing = check_no_layout_shift(&before, &removed_after, &["0/1"], DEFAULT_LAYOUT_SHIFT_TOLERANCE_PIXELS)
+        .expect_err("removed node must fail");
+    assert_eq!(missing.len(), 1);
+    assert_eq!(missing[0].kind, LayoutShiftKind::MissingAfter);
+}
+
+#[test]
+fn verify_interactive_hover_passes_on_button_and_catches_silent_hit_widget() {
+    let mut s = screen();
+    let tree = column(vec![
+        Node::new(Segment::Place(0), Button::new(Ev::Click(1)), sized(80.0, 24.0), vec![]),
+        Node::new(Segment::Place(1), SilentHitWidget, sized(80.0, 24.0), vec![]),
+    ]);
+    let _ = laid(&mut s, tree, &[]);
+
+    assert_interactive_hover(&mut s, "0/0");
+
+    let err = check_interactive_hover(&mut s, "0/1").expect_err("silent hit widget must fail hover check");
+    assert!(
+        matches!(err, UiInvariantError::MissingHoverFeedback { ref path, .. } if path.as_str() == "0/1"),
+        "expected MissingHoverFeedback on 0/1, got: {err:?}",
+    );
+}
+
+#[test]
+fn verify_disabled_inert_passes_on_disabled_button_and_fails_on_enabled_or_leaky_widgets() {
+    let mut s = screen();
+    let tree = column(vec![
+        Node::new(Segment::Place(0), Button::new(Ev::Click(1)).with_disabled(true), sized(80.0, 24.0), vec![]),
+        Node::new(Segment::Place(1), Button::new(Ev::Click(2)), sized(80.0, 24.0), vec![]),
+        Node::new(
+            Segment::Place(2),
+            LeakyDisabledWidget { leak_cursor: true, leak_click: false },
+            sized(80.0, 24.0),
+            vec![],
+        ),
+        Node::new(
+            Segment::Place(3),
+            LeakyDisabledWidget { leak_cursor: false, leak_click: true },
+            sized(80.0, 24.0),
+            vec![],
+        ),
+    ]);
+    let _ = laid(&mut s, tree, &[]);
+
+    assert_disabled_inert(&mut s, "0/0");
+
+    let enabled_err = check_disabled_inert(&mut s, "0/1").expect_err("enabled button must fail disabled check");
+    assert!(
+        matches!(enabled_err, UiInvariantError::DisabledReportedInteractive { ref path } if path.as_str() == "0/1"),
+        "expected DisabledReportedInteractive, got: {enabled_err:?}",
+    );
+
+    let cursor_err = check_disabled_inert(&mut s, "0/2").expect_err("leaky cursor widget must fail disabled check");
+    assert!(
+        matches!(cursor_err, UiInvariantError::DisabledNonDefaultCursor { ref path, .. } if path.as_str() == "0/2"),
+        "expected DisabledNonDefaultCursor, got: {cursor_err:?}",
+    );
+
+    let click_err = check_disabled_inert(&mut s, "0/3").expect_err("leaky click widget must fail disabled check");
+    assert!(
+        matches!(click_err, UiInvariantError::DisabledRaisedEvents { ref path, event_count: 1 } if path.as_str() == "0/3"),
+        "expected DisabledRaisedEvents(1), got: {click_err:?}",
+    );
+}
+
+#[test]
+fn verify_popup_dismisses_covers_escape_outside_click_pointer_leave_and_refusing_popup() {
+    use crate::style::{Border, rgb};
+    use crate::widgets::Trigger;
+
+    let base_bg = rgb(18, 21, 29);
+    let elevated_bg = rgb(40, 46, 64);
+    let border_colour = rgb(120, 134, 170);
+    let ink = rgb(240, 244, 250);
+
+    let build_popup_screen = |trigger: Trigger, content_bg| {
+        let mut s = screen_with_fonts();
+        let anchor = Node::new(
+            Segment::Place(0),
+            Text::new(Str::from_static("open")),
+            Style { colour: ink, ..sized(48.0, 20.0) },
+            vec![],
+        );
+        let content = Node::new(
+            Segment::Place(1),
+            Column,
+            Style { background: content_bg, border: Border { width: 1.0, colour: border_colour }, ..sized(80.0, 32.0) },
+            vec![],
+        );
+        let popup =
+            Node::new(Segment::Place(0), Popup { trigger, ..Popup::new() }, Style::default(), vec![anchor, content]);
+        let tree = Tree::new(Node::new(
+            Segment::Place(0),
+            Column,
+            Style { background: base_bg, ..sized(200.0, 100.0) },
+            vec![popup],
+        ));
+        let _ = laid(&mut s, tree, &[]);
+        s
+    };
+
+    // 1. Click-triggered popup with elevated surface + border dismisses via Escape and OutsideClick.
+    let mut click_screen = build_popup_screen(Trigger::Primary, elevated_bg);
+    let click_open = SandboxAction::ClickPath { path: Str::from_static("0/0") };
+    assert_popup_dismisses(&mut click_screen, click_open.clone(), "0/0/1", PopupDismiss::Escape);
+    assert_popup_dismisses(&mut click_screen, click_open, "0/0/1", PopupDismiss::OutsideClick);
+
+    // 2. Hover-triggered popup dismisses via PointerLeave and Escape.
+    let mut hover_screen = build_popup_screen(Trigger::Hover, elevated_bg);
+    let hover_open = SandboxAction::HoverAt { at: Vec2::new(20.0, 10.0) };
+    assert_popup_dismisses(&mut hover_screen, hover_open.clone(), "0/0/1", PopupDismiss::PointerLeave);
+    assert_popup_dismisses(&mut hover_screen, hover_open, "0/0/1", PopupDismiss::Escape);
+
+    // 2b. Blended popup fails open-state audit with PopupSurfaceBlend.
+    let mut blended = build_popup_screen(Trigger::Primary, base_bg);
+    let blend_err = check_popup_dismisses(
+        &mut blended,
+        SandboxAction::ClickPath { path: Str::from_static("0/0") },
+        "0/0/1",
+        PopupDismiss::Escape,
+    )
+    .expect_err("blended popup must fail open-state audit");
+    assert!(
+        matches!(
+            blend_err,
+            UiInvariantError::AuditFindings { ref findings }
+                if findings.iter().any(|f| f.kind == LayoutFindingKind::PopupSurfaceBlend)
+        ),
+        "expected PopupSurfaceBlend audit failure, got: {blend_err:?}",
+    );
+
+    // 3. Fault injection: an overlay that refuses to close on Escape fails with PopupDidNotDismiss.
+    let mut sticky = screen();
+    let sticky_tree = column(vec![
+        Node::new(Segment::Place(0), Button::new(Ev::Click(1)), sized(60.0, 24.0), vec![]),
+        Node::new(Segment::Place(1), Column, Style { background: elevated_bg, ..sized(80.0, 24.0) }, vec![]),
+    ]);
+    let _ = laid(&mut sticky, sticky_tree, &[]);
+    let err = check_popup_dismisses(
+        &mut sticky,
+        SandboxAction::ClickPath { path: Str::from_static("0/0") },
+        "0/1",
+        PopupDismiss::Escape,
+    )
+    .expect_err("always-visible overlay must fail dismissal check");
+    assert!(
+        matches!(
+            err,
+            UiInvariantError::PopupDidNotDismiss { ref path, dismiss: PopupDismiss::Escape } if path.as_str() == "0/1"
+        ),
+        "expected PopupDidNotDismiss, got: {err:?}",
+    );
 }
