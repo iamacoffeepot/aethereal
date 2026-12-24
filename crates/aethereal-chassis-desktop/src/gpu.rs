@@ -3,10 +3,12 @@
 //! ADR-0029).
 
 use crate::Presenting;
+use crate::audio;
 use crate::moding;
 use crate::presenting::Unoffered;
 use crate::serving::Drawing;
 use aethereal_actor::Service;
+use aethereal_audio::{AudioAssetStore, AudioSink, FsAudioAssetStore};
 use aethereal_chassis_headless::{Serving, WorkerStack};
 use aethereal_data::Str;
 use aethereal_pace::Clockwork;
@@ -14,6 +16,7 @@ use aethereal_render::Gpu;
 use aethereal_substrate::Unbuilt;
 use aethereal_tcp::Readiness;
 use aethereal_window::{Hosting, Mode, Opening, Surface, WindowFeed, WindowId};
+use core::any::TypeId;
 use core::error::Error;
 use core::fmt;
 use std::sync::Arc;
@@ -31,10 +34,23 @@ pub struct Screen<'a> {
     windows: Vec<OnScreen>,
     windowing: Served<Hosting>,
     drawing: Served<Box<Drawing>>,
+    /// The audio root's real-time sink, when the program lists `Audio` (ADR-0073 §6).
+    audio: Served<AudioSink>,
+    /// Whether a root explicitly served `Service<dyn AudioAssetStore>` during bootstrap.
+    audio_asset_store_served: bool,
     /// The pacer's clockwork: one that asks nothing unless the program lists a pacer (ADR-0045).
     clockwork: Clockwork,
     /// What the roots served for the host's runners: the file capability's storage (ADR-0029, ADR-0032).
     runners: Serving,
+}
+
+/// Ends and services collected on [`Screen`] once program bootstrap finishes.
+pub struct ServedScreen {
+    pub drawing: Box<Drawing>,
+    pub windowing: Hosting,
+    pub runners: Serving,
+    pub clockwork: Clockwork,
+    pub audio: Option<AudioSink>,
 }
 
 /// An end the host keeps, as the roots have given it.
@@ -116,6 +132,8 @@ impl<'a> Screen<'a> {
             windows,
             windowing: Served::Unserved,
             drawing: Served::Unserved,
+            audio: Served::Unserved,
+            audio_asset_store_served: false,
             clockwork: Clockwork::unlisted(),
             runners: Serving::new(),
         }
@@ -167,6 +185,11 @@ impl<'a> Screen<'a> {
         self.drawing = Served::Served(Box::new(drawing));
     }
 
+    /// Keeps the audio root's real-time sink, in place of any kept before (ADR-0073 §6).
+    pub fn serve_audio(&mut self, sink: AudioSink) {
+        self.audio = Served::Served(sink);
+    }
+
     /// Keeps the pacer's clockwork, in place of any kept before.
     pub(crate) fn serve_clockwork(&mut self, clockwork: Clockwork) {
         self.clockwork = clockwork;
@@ -192,24 +215,42 @@ impl<'a> Screen<'a> {
 
     /// Keeps a service a root's bootstrap served, for the runners the host makes (ADR-0034).
     pub(crate) fn serve_service<S: ?Sized + Send + Sync + 'static>(&mut self, service: Service<S>) {
+        if TypeId::of::<S>() == TypeId::of::<dyn AudioAssetStore>() {
+            self.audio_asset_store_served = true;
+        }
         self.runners.serve(service);
     }
 
-    /// What the roots served: the renderer's end, the window root's, what the host's runners are made with, and the
-    /// pacer's clockwork.
+    /// What the roots served: the renderer's end, the window root's, what the host's runners are made with, the
+    /// pacer's clockwork, and any real-time audio sink.
+    ///
+    /// When `Audio` was bootstrapped without an explicit [`AudioAssetStore`] service, registers a default
+    /// [`FsAudioAssetStore`] rooted at the platform's per-user audio assets directory (ADR-0073 §5).
     ///
     /// # Errors
     ///
     /// The end no root served, by name: the desktop draws each window it opens through the renderer, and opens and
     /// closes them as the window root asks.
-    pub(crate) fn into_served(self) -> Result<(Box<Drawing>, Hosting, Serving, Clockwork), &'static str> {
-        match (self.drawing, self.windowing) {
-            (Served::Served(drawing), Served::Served(windowing)) => {
-                Ok((drawing, windowing, self.runners, self.clockwork))
+    pub(crate) fn into_served(mut self) -> Result<ServedScreen, &'static str> {
+        let (drawing, windowing) = match (self.drawing, self.windowing) {
+            (Served::Served(drawing), Served::Served(windowing)) => (drawing, windowing),
+            (Served::Unserved, _) => return Err("the renderer's drawing"),
+            (Served::Served(_), Served::Unserved) => return Err("the window root's hosting"),
+        };
+
+        let audio = match self.audio {
+            Served::Served(sink) => {
+                if !self.audio_asset_store_served {
+                    if let Some(dir) = audio::default_audio_assets_dir() {
+                        self.runners.serve(Service::<dyn AudioAssetStore>::of(Arc::new(FsAudioAssetStore::new(dir))));
+                    }
+                }
+                Some(sink)
             }
-            (Served::Unserved, _) => Err("the renderer's drawing"),
-            (Served::Served(_), Served::Unserved) => Err("the window root's hosting"),
-        }
+            Served::Unserved => None,
+        };
+
+        Ok(ServedScreen { drawing, windowing, runners: self.runners, clockwork: self.clockwork, audio })
     }
 }
 

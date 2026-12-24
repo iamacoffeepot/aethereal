@@ -13,7 +13,8 @@ mod pacing;
 mod window;
 mod windowing;
 
-use crate::gpu::Screen;
+use crate::audio::{AudioInactiveReason, AudioOutput};
+use crate::gpu::{Screen, ServedScreen};
 use crate::redrawing::Hold;
 use crate::serving::{Acquired, Drawing};
 use aethereal_chassis_headless::{Exit, Monotonic};
@@ -253,6 +254,8 @@ struct Running {
     engine: EngineRunner,
     drawing: Box<Drawing>,
     windowing: Arc<Hosting>,
+    /// Live native `cpal` audio output stream kept alive for the desktop event loop (ADR-0073 §6).
+    _audio: AudioOutput,
     /// The cursors made of the images the windows showed, each made once (ADR-0055).
     cursors: MadeCursors<CustomCursor>,
     clock: Monotonic,
@@ -399,7 +402,8 @@ impl App {
     /// to the dedicated engine thread, and asks for the first frame.
     fn open(&self, event_loop: &ActiveEventLoop, settled: Settled<Desktop>) -> Result<Running, Failed> {
         let (mut engine, screen) = pollster::block_on(settled.bootstrap(Screen::new(event_loop)))?;
-        let (drawing, windowing, runners, clockwork) = screen.into_served().map_err(Failed::Unserved)?;
+        let ServedScreen { drawing, windowing, runners, clockwork, audio } =
+            screen.into_served().map_err(Failed::Unserved)?;
         let worker_stack = runners.worker_stack();
         runners.runners(self.workers).run_for(&mut engine);
         engine.set_wake(Waker::from(Arc::new(Proxy(Arc::clone(&self.proxy)))));
@@ -420,11 +424,14 @@ impl App {
         );
         let pacing = Pacing::new(drawing.presenting(), self.clock.nanos());
         drawing.ask_next();
+        let audio_output =
+            audio.map_or_else(|| AudioOutput::inactive(AudioInactiveReason::NotConfigured), AudioOutput::open);
 
         Ok(Running {
             engine: engine_runner,
             drawing,
             windowing,
+            _audio: audio_output,
             cursors: MadeCursors::default(),
             clock: self.clock,
             stopping: Stopping::Not,

@@ -92,7 +92,8 @@ jobs:
           tool: sccache@0.19.0
       # OpenH264 builds its assembly only where `nasm` is found (ADR-0045); the cache is keyed apart from the builds
       # made without it, as its build script does not run again when `nasm` appears.
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq nasm
+      # `libasound2-dev` and `pkg-config` provide ALSA development headers for `cpal` on Linux (ADR-0073 §6).
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq nasm libasound2-dev pkg-config
       - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         if: needs.plan.outputs.runner == 'ubuntu-latest'
         with:
@@ -135,7 +136,7 @@ jobs:
       # As in Clippy: OpenH264 with its assembly, in a cache of its own.
       # Mesa's lavapipe (`mesa-vulkan-drivers` and `libvulkan1`) gives the headless runner a software Vulkan
       # adapter so the renderer and UI GPU tests run instead of skipping.
-      - run: sudo apt-get update -qq && sudo apt-get install -y -qq nasm mesa-vulkan-drivers libvulkan1
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq nasm mesa-vulkan-drivers libvulkan1 libasound2-dev pkg-config
       - uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
         if: needs.plan.outputs.runner == 'ubuntu-latest'
         with:
