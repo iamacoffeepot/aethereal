@@ -1,0 +1,28 @@
+[package]
+name = "aethereal-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Real-time audio, studio mixing, partitioned convolution reverb, and offline WAV bounce (ADR-0073)"
+
+[features]
+default = []
+# The host DSP mixer engine, lock-free audio bridge, partitioned convolution reverb, offline WAV renderer, and runnable
+# `Audio` root actor (ADR-0073). Without it, the crate is `#![no_std]` + `alloc` vocabulary, protocol, and erased
+# `Audio` marker for WASM guests.
+engine = ["dep:aethereal-substrate", "dep:crossbeam-queue"]
+
+[dependencies]
+aethereal-actor = { path = "../aethereal-actor" }
+aethereal-data = { path = "../aethereal-data" }
+aethereal-substrate = { path = "../aethereal-substrate", optional = true }
+# Lock-free bounded SPSC/MPMC queues between the actor turn thread and the real-time audio callback (ADR-0073).
+crossbeam-queue = { workspace = true, optional = true }
+
+[dev-dependencies]
+# Tests run the `Audio` root actor on a headless desk with inline jobs (ADR-0036).
+aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
+
+[lints]
+workspace = true
