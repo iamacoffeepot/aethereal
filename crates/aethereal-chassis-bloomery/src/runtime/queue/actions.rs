@@ -16,7 +16,7 @@ use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{BuildQuery, BuildSnapshot, BuildView, MAIN_SOURCE, UPSTREAM_SOURCE};
 use aethereal_data::{Budget, KindName, Plain, Str, from_bytes, to_bytes};
 use aethereal_tools::{CallTool, Called, Caller, ListTools, Sheets, ToolSpec, Tools};
-use aethereal_ui::{ListScreens, PinName, PinScreen, ScreenList, UnpinScreen};
+use aethereal_ui::{ListScreens, PinLayer, PinName, PinScreen, ScreenList, UnpinScreen};
 
 /// Timeout in milliseconds when rebuilding a clean 3-way merge commit before publishing.
 const MERGE_REBUILD_TIMEOUT_MILLIS: u32 = 120_000;
@@ -557,7 +557,8 @@ fn after_list_screens_for_preview(
         return mark_previewing(bridge, ctx.patch_id, turn);
     }
 
-    let req = PinScreen { name: pin_spec.name.clone(), kind, layer: pin_spec.layer, at: pin_spec.at };
+    let layer = resolve_stage_pin_layer(&pin_spec.name, pin_spec.layer);
+    let req = PinScreen { name: pin_spec.name.clone(), kind, layer, at: pin_spec.at };
     bridge.action_state = ActionState::Running {
         revision: ctx.revision,
         action: ActiveAction::EnterPreview {
@@ -816,7 +817,8 @@ fn after_list_screens_for_merge(
         return complete_merged_patch(bridge, ctx.patch_id, merged_commit, turn);
     }
 
-    let req = PinScreen { name: pin_spec.name, kind, layer: pin_spec.layer, at: pin_spec.at };
+    let layer = resolve_stage_pin_layer(&pin_spec.name, pin_spec.layer);
+    let req = PinScreen { name: pin_spec.name, kind, layer, at: pin_spec.at };
     bridge.action_state = ctx.into_running_state(MergePhase::Pinning { merged_commit });
     call_tool(bridge, &req, ActionStep::PinForMerge, turn)
 }
@@ -855,6 +857,15 @@ fn complete_merged_patch(
     bridge.sync_stage_bus(turn)?;
 
     finish_action(bridge, turn)
+}
+
+/// Normalizes the layer used when pinning a patch screen so stage apps never land on `PinLayer::Back` (which is
+/// reserved for the full-window `void` backdrop and bypasses `CorkBoard`'s `SetBoardViewport` framing).
+pub fn resolve_stage_pin_layer(name: &PinName, requested: Option<PinLayer>) -> Option<PinLayer> {
+    if requested == Some(PinLayer::Back) && name.key().as_str() != "void" {
+        return Some(PinLayer::Board);
+    }
+    requested
 }
 
 fn tool_refusal_reason(answered: &Answered<Called>) -> Str {

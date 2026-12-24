@@ -215,6 +215,9 @@ fn queue_bridge_tracks_real_builds_enqueues_clean_patch_and_handles_discard() ->
         build: build_seq,
         pin: None,
         files_touched: Str::from_static("1 file"),
+        files_changed: 0,
+        added_lines: 0,
+        removed_lines: 0,
         diff_lines: vec![
             Str::from_static("diff --git a/lib.rs b/lib.rs"),
             Str::from_static("@@ -1,1 +1,1 @@"),
@@ -486,6 +489,9 @@ fn enqueue_sample_patch(
         build,
         pin: None,
         files_touched: Str::from_static("1 file"),
+        files_changed: 0,
+        added_lines: 0,
+        removed_lines: 0,
         diff_lines: vec![Str::from_static("diff --git a/lib.rs b/lib.rs"), Str::from_static("+x")],
         cost_ledger_text: None,
         cost_survey_text: None,
@@ -755,6 +761,9 @@ fn queue_bridge_sabi_cost_closed_proof_auto_discharges_defect() -> Result<(), Un
         build: Seq::new(3),
         pin: None,
         files_touched: Str::from_static("1 file"),
+        files_changed: 0,
+        added_lines: 0,
+        removed_lines: 0,
         diff_lines: vec![Str::from_static("+fn step() {}")],
         cost_ledger_text: Some(cost_ledger),
         cost_survey_text: None,
@@ -817,6 +826,9 @@ fn queue_bridge_sabi_attention_blocks_defect_until_explicit_discharge_and_record
         build: Seq::new(4),
         pin: None,
         files_touched: Str::from_static("1 file"),
+        files_changed: 0,
+        added_lines: 0,
+        removed_lines: 0,
         diff_lines: vec![Str::from_static("+fn save_replay() {}")],
         cost_ledger_text: None,
         cost_survey_text: None,
@@ -911,6 +923,9 @@ fn queue_bridge_sabi_attention_tracks_addressed_frames_across_baseline_delta() -
         build: Seq::new(5),
         pin: None,
         files_touched: Str::from_static("1 file"),
+        files_changed: 0,
+        added_lines: 0,
+        removed_lines: 0,
         diff_lines: vec![Str::from_static("+sync_dir()?;")],
         cost_ledger_text: None,
         cost_survey_text: None,
@@ -1141,6 +1156,9 @@ fn queue_bridge_auto_extracts_sabi_outputs_from_step_completed_and_evaluates_per
         build: build_seq,
         pin: None,
         files_touched: Str::from_static("1 file"),
+        files_changed: 0,
+        added_lines: 0,
+        removed_lines: 0,
         diff_lines: vec![Str::from_static("+let x = 1;")],
         cost_ledger_text: None,
         cost_survey_text: None,
@@ -1241,6 +1259,9 @@ fn sabi_evaluator_blocks_objective_block_hotspot_and_emits_discharge_keys() {
         build: Seq::new(1),
         pin: None,
         files_touched: Str::from_static("1 file"),
+        files_changed: 0,
+        added_lines: 0,
+        removed_lines: 0,
         diff_lines: vec![Str::from_static("+unsafe { *ptr }")],
         cost_ledger_text: None,
         cost_survey_text: None,
@@ -1692,6 +1713,9 @@ fn multi_commit_branch_descended_from_main_enqueues_clean() -> Result<(), Unhear
         build: build_seq,
         pin: None,
         files_touched: Str::from_static("6 files"),
+        files_changed: 0,
+        added_lines: 0,
+        removed_lines: 0,
         diff_lines: vec![
             Str::from_static("diff --git a/lib.rs b/lib.rs"),
             Str::from_static("@@ -0,0 +1,1 @@"),
@@ -1951,4 +1975,94 @@ fn stopped_agent_followup_opens_next_generation_preserving_transcript_and_interr
     assert_eq!(interrupt_decoded[1].kind_key, AgentGenerationOpened::KEY);
     assert_eq!(interrupt_decoded[2].kind_key, AgentPrompted::KEY);
     Ok(())
+}
+
+#[test]
+fn stage_bus_activates_board_pin_when_blank_stage_reports_live_state() -> Result<(), Unheard> {
+    // Catches `StageBus::report_state` failing to emit `StageFrameUpdate::SetActivePin(Some("stage-1"))` when a
+    // freshly built `PinLayer::Board` stage replaces a blank stage, which would leave the pinned stage invisible.
+    use aethereal_bloomery_stage::{StageFrameUpdate, StageState, SubscribeFrameBridge};
+
+    #[derive(Debug, Default, Plain)]
+    #[kind(name = "bloomery.test.frame_bridge_probe_config")]
+    struct FrameProbeConfig;
+
+    #[derive(Debug, Default, Plain)]
+    #[kind(name = "bloomery.test.frame_bridge_probe")]
+    struct FrameProbe {
+        updates: Vec<StageFrameUpdate>,
+    }
+
+    #[actor(depends(StageBus))]
+    impl FrameProbe {
+        fn begin(_: FrameProbeConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+            turn.to(path::<StageBus>(())).send(&SubscribeFrameBridge)?;
+            Ok(Self::default())
+        }
+
+        #[tell]
+        #[allow(clippy::unnecessary_wraps, reason = "actor handler returns Result")]
+        fn update(&mut self, msg: StageFrameUpdate) -> Result<(), Fault> {
+            self.updates.push(msg);
+            Ok(())
+        }
+    }
+
+    impl<H: Host> Bootstrap<H> for FrameProbe {
+        const SECTION: &'static str = "frame_probe";
+        type Settings = ();
+        type Needs = ();
+        type Provides = ();
+
+        async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, H, Self>) -> Result<(), Unbuilt> {
+            cx.begin(&(), FrameProbeConfig)?;
+            Ok(())
+        }
+    }
+
+    let mut harness = Harness::of(Headless::program().root::<StageBus>().root::<FrameProbe>())?;
+    let bus = harness.root::<StageBus>();
+    let probe = harness.root::<FrameProbe>();
+    harness.settle();
+
+    harness.tell(bus, &StageBusCommand::CreateBlankStage { title: Str::from_static("Piano") })?;
+    harness.settle();
+    assert_eq!(
+        harness.state(probe)?.updates.iter().rev().find(|u| matches!(u, StageFrameUpdate::SetActivePin(_))),
+        Some(&StageFrameUpdate::SetActivePin(None))
+    );
+
+    harness.tell(
+        bus,
+        &StageState {
+            id: Str::from_static("stage-1"),
+            title: Str::from_static("Piano"),
+            summary: Str::from_static("Live"),
+            actions: Vec::new(),
+            paused: false,
+            active: true,
+            tick: 1,
+            is_blank: false,
+        },
+    )?;
+    harness.settle();
+    assert_eq!(
+        harness.state(probe)?.updates.iter().rev().find(|u| matches!(u, StageFrameUpdate::SetActivePin(_))),
+        Some(&StageFrameUpdate::SetActivePin(Some(Str::from_static("stage-1"))))
+    );
+    Ok(())
+}
+
+#[test]
+fn resolve_stage_pin_layer_coerces_non_void_back_pins_to_board() {
+    // Catches an agent submitting a stage patch with `layer: Some(PinLayer::Back)` pinning the stage beneath `Desk`
+    // chrome instead of on `PinLayer::Board` where `CorkBoard` applies `SetBoardViewport`.
+    use super::actions::resolve_stage_pin_layer;
+    use aethereal_ui::{PinLayer, PinName};
+
+    assert_eq!(resolve_stage_pin_layer(&PinName::new("stage-1"), Some(PinLayer::Back)), Some(PinLayer::Board));
+    assert_eq!(resolve_stage_pin_layer(&PinName::new("stage-1"), Some(PinLayer::Board)), Some(PinLayer::Board));
+    assert_eq!(resolve_stage_pin_layer(&PinName::new("stage-1"), None), None);
+    assert_eq!(resolve_stage_pin_layer(&PinName::new("void"), Some(PinLayer::Back)), Some(PinLayer::Back));
+    assert_eq!(resolve_stage_pin_layer(&PinName::new("desk"), Some(PinLayer::Top)), Some(PinLayer::Top));
 }

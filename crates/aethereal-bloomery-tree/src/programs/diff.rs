@@ -1,7 +1,7 @@
 //! `DiffTrees`: Merkle structural diff with bounded unified line patches.
 
 use super::fetched::Fetched;
-use super::patch::unified_diff;
+use super::patch::{count_diff_lines, unified_diff};
 use super::{BLOB_BATCH_SIZE, EntryKind, fault, text_blob};
 use crate::diff::child;
 use crate::{MemoryError, Node, Tree, TreeChange, TreePath, TreeRead, diff, lookup};
@@ -372,12 +372,6 @@ async fn build_patched_output<M: ProgramMode>(
     let mut index = 0usize;
 
     while index < changes.len() {
-        if truncated {
-            files.push(summary_of(&changes[index]));
-            index += 1;
-            continue;
-        }
-
         // Prefetch up to BLOB_BATCH_SIZE unique blobs starting from `index`.
         let mut to_fetch: Vec<Ref<Blob>> = Vec::new();
         let mut lookahead = index;
@@ -405,11 +399,6 @@ async fn build_patched_output<M: ProgramMode>(
                 files.push(file);
                 continue;
             }
-            if truncated {
-                files.push(file);
-                continue;
-            }
-
             let old_text = old_ref.map_or(Some(""), |blob_ref| blobs.get(&blob_ref).and_then(text_blob));
             let new_text = new_ref.map_or(Some(""), |blob_ref| blobs.get(&blob_ref).and_then(text_blob));
             let (Some(old_str), Some(new_str)) = (old_text, new_text) else {
@@ -417,6 +406,14 @@ async fn build_patched_output<M: ProgramMode>(
                 files.push(file);
                 continue;
             };
+
+            if truncated {
+                let (added_lines, removed_lines) = count_diff_lines(old_str, new_str);
+                file.added_lines = added_lines;
+                file.removed_lines = removed_lines;
+                files.push(file);
+                continue;
+            }
 
             let diffed = unified_diff(old_str, new_str, context_lines);
             file.added_lines = diffed.added_lines;

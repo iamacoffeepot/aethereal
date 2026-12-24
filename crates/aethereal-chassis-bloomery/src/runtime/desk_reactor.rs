@@ -1088,3 +1088,116 @@ fn agent_turn_completed_and_cancelled_checkpoint_workspace() {
     let cancel_step = cancel_run.resume(ReactorResume::Answers(vec![ViewQueryReply::Fault(text!("no session"))]));
     assert!(emitted::<HeadMoved>(cancel_step).is_empty());
 }
+
+#[test]
+fn submit_patch_counts_all_seven_files_and_lines_even_when_unified_diff_is_truncated() {
+    // Catches multi-file patches (including nested directories and large files exceeding `DEFAULT_MAX_PATCH_BYTES` and
+    // `MAX_QUEUED_DIFF_LINES`) misreporting `files_touched` or total `+added / -removed` counts.
+    use aethereal_bloomery_tree::{Name, Node};
+    use std::fmt::Write as _;
+
+    let base_tree_val = Tree::new(BTreeMap::new());
+    let base_tree = staged(&base_tree_val);
+
+    let mut artifacts = BTreeMap::new();
+    artifacts.insert(base_tree.digest(), read(&base_tree_val));
+
+    let line_counts: [(&str, u32); 7] = [
+        ("Cargo.toml", 19),
+        ("audio.rs", 900),
+        ("lib.rs", 1100),
+        ("midi.rs", 600),
+        ("render.rs", 750),
+        ("score.rs", 800),
+        ("theme.rs", 331),
+    ];
+    let mut src_entries = BTreeMap::new();
+    let mut root_entries = BTreeMap::new();
+    for (filename, count) in line_counts {
+        let mut body = String::new();
+        for line in 0..count {
+            let _ = writeln!(body, "pub fn entry_{line}() -> u32 {{ {line} }}");
+        }
+        let blob = Blob(body.into_bytes());
+        let blob_ref = staged(&blob);
+        artifacts.insert(blob_ref.digest(), read(&blob));
+        let name = Name::parse(filename).expect("valid filename");
+        if filename == "Cargo.toml" {
+            root_entries.insert(name, Node::File(blob_ref));
+        } else {
+            src_entries.insert(name, Node::File(blob_ref));
+        }
+    }
+    let src_tree_val = Tree::new(src_entries);
+    let src_tree = staged(&src_tree_val);
+    artifacts.insert(src_tree.digest(), read(&src_tree_val));
+    let src_name = Name::parse("src").expect("valid dir name");
+    root_entries.insert(src_name, Node::Directory(src_tree));
+
+    let next_tree_val = Tree::new(root_entries);
+    let next_tree = staged(&next_tree_val);
+    artifacts.insert(next_tree.digest(), read(&next_tree_val));
+
+    let main_commit = staged(&Commit { tree: base_tree, parents: Vec::new(), message: text!("main"), author: None });
+    let patch_commit =
+        staged(&Commit { tree: next_tree, parents: vec![main_commit], message: text!("piano"), author: None });
+    let build_seq = Seq::new(77);
+    let wasm = staged(&Blob(b"wasm".to_vec()));
+    let graph = BuildGraph { target: text!("piano"), crates: Vec::new() };
+
+    let input = SubmitPatch {
+        tree: next_tree,
+        branch: text!("branch/piano"),
+        crate_dir: text!("crates/piano"),
+        title: text!("Add Piano Inspector"),
+        summary: Some(text!("7-file piano inspector crate.")),
+        stage: Some(text!("stage-1")),
+        pin: None,
+        timeout_millis: Some(5000),
+        build: None,
+        attention_discharges: None,
+    };
+
+    let mut captured_enqueue: Option<EnqueuePatch> = None;
+    let outcome = run_submit_patch(&input, &artifacts, |tool, bytes| match tool {
+        "commit_workspace" => tool_ok(&WorkspaceCommitted {
+            head: Symbol::new("branch/piano"),
+            commit: patch_commit,
+            tree: next_tree,
+            changed: true,
+        }),
+        "plan_crate_graph" => tool_ok(&graph),
+        "request_build" => tool_ok(&BuildQueued { build: build_seq }),
+        "wait_for_build" => tool_ok(&snapshot_for(
+            build_seq,
+            next_tree,
+            BuildStatus::Completed { wasm, diagnostics: Str::empty(), cached_steps: 0, ran_steps: 1 },
+        )),
+        "list_branches" => tool_ok(&BranchSnapshot {
+            heads: vec![BranchHead { head: Symbol::new("engine/main"), commit: main_commit, tree: base_tree }],
+        }),
+        "enqueue_patch" => {
+            let req: EnqueuePatch = decode_input(bytes);
+            captured_enqueue = Some(req.clone());
+            tool_ok(&PatchEnqueued::Queued {
+                patch_id: 9,
+                stage: req.stage,
+                files_touched: req.files_touched,
+                clean: true,
+                open_hotspots: 0,
+                discharged_count: 0,
+            })
+        }
+        other => panic!("unexpected tool in submit_patch: {other}"),
+    });
+
+    assert!(matches!(outcome, PatchSubmitted::Queued { patch_id: 9, .. }));
+    let enqueued = captured_enqueue.expect("enqueue_patch was called");
+    let expected_added: u32 = line_counts.iter().map(|(_, count)| *count).sum();
+    assert_eq!(enqueued.files_touched.as_str(), "7 files", "directory entry `src` must not inflate file count");
+    assert_eq!(enqueued.files_changed, 7);
+    assert_eq!(enqueued.added_lines, expected_added);
+    assert_eq!(enqueued.removed_lines, 0);
+    let diff_headers = enqueued.diff_lines.iter().filter(|line| line.as_str().starts_with("diff --git ")).count();
+    assert_eq!(diff_headers, 7, "all 7 files stay present in diff_lines even when truncated");
+}

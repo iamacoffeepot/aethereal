@@ -953,3 +953,47 @@ fn trap_focus_within_rings_tab_inside_controlled_modal_and_releases_on_clear() {
     key_down(&mut screen, declared, "Tab", "Tab");
     assert_eq!(screen.table.focus(), &Focus::On(outside_path), "clearing trap restores full-screen Tab order");
 }
+
+#[test]
+fn pointer_down_dismisses_open_tooltip_and_shut_popups_on_click_never_rearms_it() {
+    // Catches clicking a hovered trigger (such as toggling a sidebar while closing popovers) leaving or re-arming its
+    // tooltip over newly revealed controls beneath the button while the pointer stays stationary.
+    let mut screen = screen();
+    let (tooltip, anchor, tip_box) = (child(0), path(&[0, 0]), path(&[0, 1]));
+    let tree = |tip_width: f32| {
+        let tip = Node::new(
+            Segment::Place(0),
+            Tooltip::new().side(Side::Below),
+            Style::default(),
+            vec![button(0, 1), block(1, tip_width, 20.0)],
+        );
+        column(vec![tip, block(1, 100.0, 40.0)])
+    };
+
+    laid(&mut screen, tree(90.0), &[]);
+    hover(&mut screen, &anchor, true);
+    let (_, armed) = laid(&mut screen, tree(90.0), &[]);
+    for tipping in sleeps(&armed) {
+        wake(&mut screen, tipping);
+    }
+    laid(&mut screen, tree(90.0), &[]);
+    assert_eq!(tip(&screen, &tooltip), Tip::Open);
+    assert!(!draws(&screen, &tip_box).is_empty(), "tooltip draws while open");
+
+    let entry = hit(&screen, &anchor);
+    point(&mut screen, entry, PointerEvent::PointerDown { x: 4.0, y: 4.0, button: MouseButton::Main });
+    assert_eq!(tip(&screen, &tooltip), Tip::Dismissed, "PointerDown dismisses active tooltip immediately");
+
+    // Simulate click handler calling `shut_popups()` and mutating the view (e.g. revealing a sidebar & changing tip)
+    // while the pointer has not left the trigger button.
+    screen.shut_popups();
+    assert_eq!(
+        tip(&screen, &tooltip),
+        Tip::Dismissed,
+        "shut_popups must keep a hovered tooltip dismissed rather than resetting it to Away"
+    );
+    let (_, after_click) = laid(&mut screen, tree(110.0), &[]);
+    assert!(sleeps(&after_click).is_empty(), "stationary pointer after click must not re-arm tooltip sleep");
+    assert_eq!(tip(&screen, &tooltip), Tip::Dismissed);
+    assert!(draws(&screen, &tip_box).is_empty(), "dismissed tooltip must not draw over newly revealed controls");
+}

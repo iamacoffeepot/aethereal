@@ -153,3 +153,49 @@ fn binary_files_are_marked_binary_without_failing_diff() {
     assert_eq!(diffed.files[0].patch, None);
     assert_eq!(diffed.files[0].kind, EntryKind::File);
 }
+
+#[test]
+fn truncated_multi_file_diff_retains_exact_line_counts_for_every_file() {
+    // Catches `build_patched_output` zeroing `added_lines`/`removed_lines` on files past `max_patch_bytes`, which
+    // caused large multi-file patches to undercount touched files and total added/removed lines.
+    use alloc::string::String;
+    use core::array;
+    use core::fmt::Write as _;
+
+    let mut built = Builder::new();
+    let base = built.directory([]);
+
+    let expected_lines: [u32; 7] = [19, 120, 85, 64, 42, 95, 50];
+    let file_names = ["file_0.rs", "file_1.rs", "file_2.rs", "file_3.rs", "file_4.rs", "file_5.rs", "file_6.rs"];
+    let nodes: [Node; 7] = array::from_fn(|idx| {
+        let mut body = String::new();
+        for line in 0..expected_lines[idx] {
+            let _ = writeln!(body, "pub fn f_{idx}_{line}() -> u32 {{ {line} }}");
+        }
+        built.file(body.as_bytes())
+    });
+    let target = built.directory::<7>(array::from_fn(|idx| (file_names[idx], nodes[idx].clone())));
+
+    let mut stock = Stock::of(&built.into_batch());
+    let diffed = match stock.run::<DiffTrees>(&DiffTreesInput {
+        base,
+        target,
+        path: None,
+        include_patch: Some(true),
+        context_lines: Some(3),
+        max_patch_bytes: Some(1024),
+    }) {
+        Ok(diffed) => diffed,
+        Err(error) => panic!("multi-file diff succeeds: {error}"),
+    };
+
+    assert!(diffed.truncated, "tight byte budget must truncate unified patch text");
+    assert_eq!(diffed.files.len(), 7);
+    let total_added: u32 = diffed.files.iter().map(|file| file.added_lines).sum();
+    let total_removed: u32 = diffed.files.iter().map(|file| file.removed_lines).sum();
+    assert_eq!(total_added, expected_lines.iter().sum::<u32>());
+    assert_eq!(total_removed, 0);
+    for (file, expected) in diffed.files.iter().zip(expected_lines) {
+        assert_eq!(file.added_lines, expected, "exact added line count for {}", file.path);
+    }
+}

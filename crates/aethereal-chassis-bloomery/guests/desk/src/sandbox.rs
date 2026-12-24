@@ -8,9 +8,9 @@ use crate::{Desk, DeskWindow, DrawerTab, OpenReview, QueuedMessage, StageLens};
 use aethereal_actor::{Answered, Beginning, Fault, Turn, path};
 use aethereal_bloomery_stage::{
     AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict, CostEntrySummary,
-    CostProofTier, CostSummary, MergeStatus, QueuedPatch, ReadStageSnapshot, StageAction, StageAgentApplyOutcome,
-    StageBus, StageBusCommand, StageHubSnapshot, StageState, SteeringCadence, TrajectoryPhase, WorkerJob, WorkerPhase,
-    apply_stage_agent_action,
+    CostProofTier, CostSummary, MergeStatus, PatchDiffStats, QueuedPatch, ReadStageSnapshot, StageAction,
+    StageAgentApplyOutcome, StageBus, StageBusCommand, StageHubSnapshot, StageState, SteeringCadence, TrajectoryPhase,
+    WorkerJob, WorkerPhase, apply_stage_agent_action,
 };
 use aethereal_bloomery_views::{DeskRequested, PinTarget};
 use aethereal_data::{Plain, Str, text};
@@ -370,6 +370,7 @@ impl Desk {
                 title: text!("Scale patch #{idx}: verify virtualized growth at 1024x720"),
                 summary: Str::from_static("Generated high-cardinality queue stress patch."),
                 files_touched: Str::from_static("guests/desk/src/view.rs"),
+                diff_stats: PatchDiffStats::default(),
                 diff_lines: vec![Str::from_static("+ // scaling stress diff line")],
                 merge_status: MergeStatus::Clean,
                 merge_error: Str::empty(),
@@ -507,6 +508,7 @@ fn stress_patches() -> Vec<QueuedPatch> {
         merge_status: MergeStatus::Clean,
         merge_error: Str::empty(),
         previewing: false,
+        diff_stats: PatchDiffStats::default(),
         diff_lines: vec![
             Str::from_static("diff --git a/guests/desk/src/review.rs b/guests/desk/src/review.rs"),
             Str::from_static("@@ -42,6 +42,7 @@ fn review_header(theme: WorkbenchTheme) {"),

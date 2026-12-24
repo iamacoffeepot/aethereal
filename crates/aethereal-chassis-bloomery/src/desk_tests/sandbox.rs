@@ -16,8 +16,8 @@ use aethereal_bloomery_journal::{Append, Appended, Batch, Blob, Cause, GetHead, 
 use aethereal_bloomery_program::Driver;
 use aethereal_bloomery_reactor::{ReactorSet, Reactors, View, ViewRef};
 use aethereal_bloomery_stage::{
-    AttentionSummary, CostSummary, MergeStatus, QueuedPatch, ReadStageSnapshot, StageBus, StageBusCommand,
-    StageQueueSync, StageState, SteeringCadence,
+    AttentionSummary, CostSummary, MergeStatus, PatchDiffStats, QueuedPatch, ReadStageSnapshot, StageBus,
+    StageBusCommand, StageQueueSync, StageState, SteeringCadence,
 };
 use aethereal_bloomery_tree::Tree;
 use aethereal_bloomery_views::{ACTIVE_REACTORS, BuildView};
@@ -186,6 +186,7 @@ fn sandboxed_desk_clones_live_stage_bus_and_never_mutates_live_state_or_journal(
                 merge_status: MergeStatus::Clean,
                 merge_error: Str::empty(),
                 previewing: false,
+                diff_stats: PatchDiffStats::default(),
                 diff_lines: Vec::new(),
                 cost: CostSummary::default(),
                 attention: AttentionSummary::default(),

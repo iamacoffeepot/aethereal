@@ -486,6 +486,21 @@ impl Screen {
             let Some(popper) = popper(node.node.widget()) else {
                 continue;
             };
+            if matches!(popper.layer.opens, Opens::Rested { .. }) {
+                let current = popper.tip(&self.table, node.path);
+                if current == Tip::Open {
+                    shut_any = true;
+                }
+                let next = if hovered(&self.reached, node.path) {
+                    Tip::Dismissed
+                } else {
+                    Tip::Away
+                };
+                if current != next {
+                    popper.tip_to(&mut self.table, node.path, next);
+                }
+                continue;
+            }
             if popper.shut(&mut self.table, node.path) {
                 shut_any = true;
             }
@@ -629,14 +644,19 @@ impl Screen {
                 }
                 Opens::Rested { .. } => {
                     let on = hovered(&self.reached, path);
-                    if !on {
+                    let current = popper.tip(&self.table, path);
+                    if !on && current == Tip::Away {
                         continue;
                     }
-                    let shown = popper.tip(&self.table, path) == Tip::Open;
-                    if shown {
+                    if current == Tip::Open {
                         self.fresh = Fresh::Stale;
                     }
-                    popper.tip_to(&mut self.table, path, Tip::Dismissed);
+                    let next = if on {
+                        Tip::Dismissed
+                    } else {
+                        Tip::Away
+                    };
+                    popper.tip_to(&mut self.table, path, next);
                 }
             }
         }
