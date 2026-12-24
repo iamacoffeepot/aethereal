@@ -1,0 +1,772 @@
+//! Deterministic pure-Rust studio mixer engine with hard real-time invariants (ADR-0073 §2, §4).
+//!
+//! Inside [`MixerEngine::render_block`], zero heap allocations, zero mutexes, zero syscalls, and zero `Arc` drops
+//! occur. All voices, scratch buses, pending event slots, EQ filters, convolution delay lines, and dynamics state
+//! are preallocated once inside [`MixerEngine::new`].
+
+use crate::engine::biquad::StereoThreeBandEq;
+use crate::engine::dynamics::{StereoBusCompressor, TruePeakLimiter};
+use crate::engine::pedal::{PedalAction, TrackPedals};
+use crate::engine::reverb::{
+    ConvolverIr, DEFAULT_MAX_REVERB_PARTITIONS, DEFAULT_REVERB_PARTITION_FRAMES, PartitionedConvolver,
+};
+use crate::engine::smoother::{
+    METER_DECIBELS_FLOOR, SmoothedValue, decibels_to_linear, linear_to_decibels, millis_to_frames,
+};
+use crate::engine::synth::{SampleBank, VoiceNoteInfo, VoicePool, VoiceStage};
+use crate::ids::{InstrumentId, TrackId};
+use crate::mail::{PedalKind, SoundingNote};
+use crate::mixer::{MasterBus, TrackStrip};
+use crate::score::TransportCommand;
+use alloc::sync::Arc;
+use alloc::vec;
+use alloc::vec::Vec;
+use core::f32::consts::{FRAC_PI_4, SQRT_2};
+
+/// Default engine output sample rate in hertz.
+pub const DEFAULT_SAMPLE_RATE_HERTZ: u32 = 48_000;
+
+/// Default preallocated polyphonic voice count.
+pub const DEFAULT_MAX_VOICES: usize = 128;
+
+/// Default preallocated logical track count.
+pub const DEFAULT_MAX_TRACKS: usize = 32;
+
+/// Default internal scratch block size in stereo frames.
+pub const DEFAULT_MAX_BLOCK_FRAMES: usize = 4_096;
+
+/// Maximum pending sample-accurate events buffered without heap allocation.
+const MAX_SCHEDULED_EVENTS: usize = 1_024;
+
+/// Maximum sounding notes reported per telemetry snapshot without heap allocation.
+pub const MAX_TELEMETRY_NOTES: usize = 32;
+
+/// Default parameter smoothing ramp duration in milliseconds.
+const PARAMETER_RAMP_MILLIS: f32 = 8.0;
+
+/// Configuration for constructing a [`MixerEngine`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MixerConfig {
+    /// Output sample rate in hertz (default `48_000`).
+    pub sample_rate_hertz: u32,
+    /// Preallocated polyphonic voice pool size (default `128`).
+    pub max_voices: usize,
+    /// Preallocated simultaneous track slots (default `32`).
+    pub max_tracks: usize,
+    /// Partitioned FFT convolution block size in frames (default `128`).
+    pub reverb_partition_frames: usize,
+    /// Maximum impulse response partitions stored in the frequency-domain delay line (default `512`).
+    pub max_reverb_partitions: usize,
+    /// Maximum frames processed per internal chunk without allocating (default `4_096`).
+    pub max_block_frames: usize,
+}
+
+impl Default for MixerConfig {
+    fn default() -> Self {
+        Self {
+            sample_rate_hertz: DEFAULT_SAMPLE_RATE_HERTZ,
+            max_voices: DEFAULT_MAX_VOICES,
+            max_tracks: DEFAULT_MAX_TRACKS,
+            reverb_partition_frames: DEFAULT_REVERB_PARTITION_FRAMES,
+            max_reverb_partitions: DEFAULT_MAX_REVERB_PARTITIONS,
+            max_block_frames: DEFAULT_MAX_BLOCK_FRAMES,
+        }
+    }
+}
+
+/// Asset displaced on the audio thread that must be dropped on the actor thread via the retire queue.
+#[derive(Debug)]
+pub enum RetiredAsset {
+    /// Previously active convolution reverb impulse response.
+    ReverbIr(Arc<ConvolverIr>),
+    /// Previously loaded multi-sample instrument bank.
+    SampleBank(Arc<SampleBank>),
+}
+
+/// Fixed-size, `Copy` real-time telemetry record written by [`MixerEngine`] with zero heap allocations.
+#[derive(Debug, Clone, Copy)]
+pub struct TelemetrySnapshot {
+    /// Whether transport playback is active.
+    pub transport_playing: bool,
+    /// Current playhead position in micro-beats.
+    pub playhead_beat_micros: u64,
+    /// Total stereo frames rendered since engine start.
+    pub playhead_frames: u64,
+    /// Number of currently active voices.
+    pub active_voices: u16,
+    /// Master bus peak levels in dBFS `[left, right]`.
+    pub master_peak_decibels: [f32; 2],
+    /// Master bus RMS levels in dBFS `[left, right]`.
+    pub master_rms_decibels: [f32; 2],
+    /// Number of valid entries in `sounding`.
+    pub sounding_count: u8,
+    /// Fixed-capacity snapshot of currently sounding notes.
+    pub sounding: [VoiceNoteInfo; MAX_TELEMETRY_NOTES],
+}
+
+impl Default for TelemetrySnapshot {
+    fn default() -> Self {
+        Self {
+            transport_playing: false,
+            playhead_beat_micros: 0,
+            playhead_frames: 0,
+            active_voices: 0,
+            master_peak_decibels: [METER_DECIBELS_FLOOR, METER_DECIBELS_FLOOR],
+            master_rms_decibels: [METER_DECIBELS_FLOOR, METER_DECIBELS_FLOOR],
+            sounding_count: 0,
+            sounding: [VoiceNoteInfo::default(); MAX_TELEMETRY_NOTES],
+        }
+    }
+}
+
+impl TelemetrySnapshot {
+    /// Converts this fixed-capacity snapshot into the wire [`AudioTelemetry`](crate::AudioTelemetry) message.
+    #[must_use]
+    pub fn as_wire(&self) -> crate::AudioTelemetry {
+        let count = usize::from(self.sounding_count).min(MAX_TELEMETRY_NOTES);
+        let mut sounding_notes = Vec::with_capacity(count);
+        for info in &self.sounding[..count] {
+            sounding_notes.push(SoundingNote {
+                track: TrackId::new(info.track_raw),
+                pitch_midi: info.pitch_midi,
+                velocity: info.velocity,
+                sustained_by_pedal: info.sustained_by_pedal,
+            });
+        }
+
+        crate::AudioTelemetry {
+            transport_playing: self.transport_playing,
+            playhead_beat_micros: self.playhead_beat_micros,
+            playhead_frames: self.playhead_frames,
+            active_voices: self.active_voices,
+            master_peak_decibels: self.master_peak_decibels,
+            master_rms_decibels: self.master_rms_decibels,
+            sounding_notes,
+        }
+    }
+}
+
+/// Sample-accurate scheduled event queued inside [`MixerEngine`] without heap allocation.
+#[derive(Debug, Clone, Copy)]
+enum ScheduledKind {
+    NoteOn { track: TrackId, pitch_midi: u8, velocity: f32 },
+    NoteOff { track: TrackId, pitch_midi: u8 },
+    Pedal { track: TrackId, kind: PedalKind, amount: f32 },
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ScheduledEvent {
+    offset_frames: u32,
+    kind: ScheduledKind,
+}
+
+/// Preallocated per-track mixer channel slot.
+struct TrackSlot {
+    active: bool,
+    id: TrackId,
+    instrument: Option<InstrumentId>,
+    sample_bank: Option<Arc<SampleBank>>,
+    strip: TrackStrip,
+    gain_smoother: SmoothedValue,
+    pan_smoother: SmoothedValue,
+    width_smoother: SmoothedValue,
+    send_smoother: SmoothedValue,
+    eq: StereoThreeBandEq,
+    pedals: TrackPedals,
+}
+
+impl TrackSlot {
+    fn inactive(sample_rate_hertz: u32) -> Self {
+        Self {
+            active: false,
+            id: TrackId::new(0),
+            instrument: None,
+            sample_bank: None,
+            strip: TrackStrip::default(),
+            gain_smoother: SmoothedValue::new(1.0),
+            pan_smoother: SmoothedValue::new(0.0),
+            width_smoother: SmoothedValue::new(1.0),
+            send_smoother: SmoothedValue::new(0.0),
+            eq: StereoThreeBandEq::new(sample_rate_hertz),
+            pedals: TrackPedals::new(),
+        }
+    }
+
+    fn activate(&mut self, id: TrackId, instrument: Option<InstrumentId>) {
+        self.active = true;
+        self.id = id;
+        self.instrument = instrument;
+        self.strip = TrackStrip::default();
+        self.gain_smoother.snap(1.0);
+        self.pan_smoother.snap(0.0);
+        self.width_smoother.snap(1.0);
+        self.send_smoother.snap(0.0);
+        self.eq.reset();
+        self.eq.configure(self.strip.eq);
+        self.pedals.reset();
+    }
+
+    fn apply_strip(&mut self, strip: TrackStrip, ramp_frames: u32) {
+        self.strip = strip;
+        self.gain_smoother.set_target(decibels_to_linear(strip.gain_decibels), ramp_frames);
+        let pan = if strip.pan_ratio.is_finite() {
+            strip.pan_ratio.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+        let width = if strip.stereo_width.is_finite() {
+            strip.stereo_width.clamp(0.0, 2.0)
+        } else {
+            1.0
+        };
+        self.pan_smoother.set_target(pan, ramp_frames);
+        self.width_smoother.set_target(width, ramp_frames);
+        self.send_smoother.set_target(decibels_to_linear(strip.reverb_send_decibels), ramp_frames);
+        self.eq.configure(strip.eq);
+    }
+}
+
+/// Deterministic real-time studio mixer engine (ADR-0073).
+pub struct MixerEngine {
+    sample_rate_hertz: u32,
+    ramp_frames: u32,
+    max_block_frames: usize,
+    tracks: Vec<TrackSlot>,
+    voices: VoicePool,
+    pending_events: Vec<ScheduledEvent>,
+    master_bus: MasterBus,
+    master_gain_smoother: SmoothedValue,
+    reverb_return_smoother: SmoothedValue,
+    convolver: PartitionedConvolver,
+    compressor: StereoBusCompressor,
+    limiter: TruePeakLimiter,
+    track_left: Vec<f32>,
+    track_right: Vec<f32>,
+    reverb_send_left: Vec<f32>,
+    reverb_send_right: Vec<f32>,
+    master_left: Vec<f32>,
+    master_right: Vec<f32>,
+    transport_playing: bool,
+    playhead_beat_micros: u64,
+    playhead_frames: u64,
+    tempo_scale: f32,
+    loop_start_beat_micros: u64,
+    loop_end_beat_micros: u64,
+    loop_enabled: bool,
+    last_telemetry: TelemetrySnapshot,
+}
+
+impl MixerEngine {
+    /// Creates and preallocates a deterministic [`MixerEngine`].
+    #[must_use]
+    pub fn new(config: MixerConfig) -> Self {
+        let sample_rate_hertz = config.sample_rate_hertz.max(8_000);
+        let ramp_frames = millis_to_frames(PARAMETER_RAMP_MILLIS, sample_rate_hertz).max(1);
+        let max_block_frames = config.max_block_frames.max(64);
+        let max_tracks = config.max_tracks.max(1);
+        let mut tracks = Vec::with_capacity(max_tracks);
+        for _ in 0..max_tracks {
+            tracks.push(TrackSlot::inactive(sample_rate_hertz));
+        }
+
+        let master_bus = MasterBus::default();
+        let convolver =
+            PartitionedConvolver::new(sample_rate_hertz, config.reverb_partition_frames, config.max_reverb_partitions);
+        let compressor = StereoBusCompressor::new(sample_rate_hertz);
+        let limiter = TruePeakLimiter::new(sample_rate_hertz, master_bus.limiter_ceiling_decibels);
+
+        Self {
+            sample_rate_hertz,
+            ramp_frames,
+            max_block_frames,
+            tracks,
+            voices: VoicePool::new(config.max_voices),
+            pending_events: Vec::with_capacity(MAX_SCHEDULED_EVENTS),
+            master_bus,
+            master_gain_smoother: SmoothedValue::new(decibels_to_linear(master_bus.gain_decibels)),
+            reverb_return_smoother: SmoothedValue::new(decibels_to_linear(master_bus.reverb_return_decibels)),
+            convolver,
+            compressor,
+            limiter,
+            track_left: vec![0.0; max_block_frames],
+            track_right: vec![0.0; max_block_frames],
+            reverb_send_left: vec![0.0; max_block_frames],
+            reverb_send_right: vec![0.0; max_block_frames],
+            master_left: vec![0.0; max_block_frames],
+            master_right: vec![0.0; max_block_frames],
+            transport_playing: false,
+            playhead_beat_micros: 0,
+            playhead_frames: 0,
+            tempo_scale: 1.0,
+            loop_start_beat_micros: 0,
+            loop_end_beat_micros: 0,
+            loop_enabled: false,
+            last_telemetry: TelemetrySnapshot::default(),
+        }
+    }
+
+    /// Output sample rate in hertz.
+    #[must_use]
+    pub const fn sample_rate_hertz(&self) -> u32 {
+        self.sample_rate_hertz
+    }
+
+    /// Fixed streaming latency in frames of the master convolution reverb.
+    #[must_use]
+    pub const fn reverb_latency_frames(&self) -> usize {
+        self.convolver.latency_frames()
+    }
+
+    /// Maximum simultaneous voice capacity.
+    #[must_use]
+    pub const fn max_voices(&self) -> usize {
+        self.voices.capacity()
+    }
+
+    /// Number of currently sounding voices.
+    #[must_use]
+    pub fn active_voices(&self) -> usize {
+        self.voices.active_count()
+    }
+
+    /// Latest real-time telemetry snapshot produced by [`Self::render_block`].
+    #[must_use]
+    pub const fn telemetry(&self) -> TelemetrySnapshot {
+        self.last_telemetry
+    }
+
+    /// Activates a track slot for `track`, returning `false` if all preallocated slots are occupied.
+    pub fn create_track(&mut self, track: TrackId, instrument: Option<InstrumentId>) -> bool {
+        if let Some(existing) = self.tracks.iter_mut().find(|slot| slot.active && slot.id == track) {
+            existing.instrument = instrument;
+            return true;
+        }
+
+        let Some(free) = self.tracks.iter_mut().find(|slot| !slot.active) else {
+            return false;
+        };
+        free.activate(track, instrument);
+
+        true
+    }
+
+    /// Removes `track`, silencing its voices and pushing any displaced `SampleBank` onto `retire`.
+    pub fn remove_track(&mut self, track: TrackId, retire: &mut impl FnMut(RetiredAsset)) {
+        self.voices.release_all(Some(track));
+        if let Some(slot) = self.tracks.iter_mut().find(|slot| slot.active && slot.id == track) {
+            slot.active = false;
+            slot.pedals.reset();
+            if let Some(bank) = slot.sample_bank.take() {
+                retire(RetiredAsset::SampleBank(bank));
+            }
+        }
+    }
+
+    /// Replaces the sample bank bound to `track`, retiring any previously installed `Arc<SampleBank>` off-thread.
+    pub fn set_track_sample_bank(
+        &mut self,
+        track: TrackId,
+        bank: Option<Arc<SampleBank>>,
+        retire: &mut impl FnMut(RetiredAsset),
+    ) {
+        let Some(slot) = self.tracks.iter_mut().find(|slot| slot.active && slot.id == track) else {
+            if let Some(unused) = bank {
+                retire(RetiredAsset::SampleBank(unused));
+            }
+            return;
+        };
+
+        if let Some(old) = slot.sample_bank.take() {
+            retire(RetiredAsset::SampleBank(old));
+        }
+        slot.sample_bank = bank;
+    }
+
+    /// Updates a track's channel strip with de-clicked parameter ramping.
+    pub fn set_track_strip(&mut self, track: TrackId, strip: TrackStrip) {
+        if let Some(slot) = self.tracks.iter_mut().find(|slot| slot.active && slot.id == track) {
+            slot.apply_strip(strip, self.ramp_frames);
+        }
+    }
+
+    /// Updates the master bus parameters with de-clicked gain and reverb return ramping.
+    pub fn set_master_bus(&mut self, bus: MasterBus) {
+        self.master_bus = bus;
+        self.master_gain_smoother.set_target(decibels_to_linear(bus.gain_decibels), self.ramp_frames);
+        self.reverb_return_smoother.set_target(decibels_to_linear(bus.reverb_return_decibels), self.ramp_frames);
+        self.compressor.configure(bus.compressor);
+        self.limiter.set_ceiling_decibels(bus.limiter_ceiling_decibels);
+    }
+
+    /// Installs or clears the master convolution reverb impulse response, pushing the displaced `Arc<ConvolverIr>`
+    /// onto `retire` so it is never dropped on the audio thread.
+    pub fn set_reverb_ir(&mut self, ir: Option<Arc<ConvolverIr>>, retire: &mut impl FnMut(RetiredAsset)) {
+        if let Some(old) = self.convolver.swap_ir(ir) {
+            retire(RetiredAsset::ReverbIr(old));
+        }
+    }
+
+    /// Queues a sample-accurate note-on event without allocating.
+    pub fn note_on(&mut self, track: TrackId, pitch_midi: u8, velocity: f32, offset_frames: u32) {
+        self.schedule_event(ScheduledEvent {
+            offset_frames,
+            kind: ScheduledKind::NoteOn { track, pitch_midi, velocity },
+        });
+    }
+
+    /// Queues a sample-accurate note-off event without allocating.
+    pub fn note_off(&mut self, track: TrackId, pitch_midi: u8, offset_frames: u32) {
+        self.schedule_event(ScheduledEvent { offset_frames, kind: ScheduledKind::NoteOff { track, pitch_midi } });
+    }
+
+    /// Queues a sample-accurate pedal event without allocating.
+    pub fn pedal(&mut self, track: TrackId, kind: PedalKind, amount: f32, offset_frames: u32) {
+        self.schedule_event(ScheduledEvent { offset_frames, kind: ScheduledKind::Pedal { track, kind, amount } });
+    }
+
+    /// Releases all active notes on `track` (or across all tracks when `None`) and resets pedal holds.
+    pub fn all_notes_off(&mut self, track: Option<TrackId>) {
+        self.voices.release_all(track);
+        for slot in &mut self.tracks {
+            if !slot.active {
+                continue;
+            }
+            let matches_track = match track {
+                Some(target) => slot.id == target,
+                None => true,
+            };
+            if matches_track {
+                slot.pedals.reset();
+            }
+        }
+    }
+
+    /// Applies a transport command to the engine's transport state.
+    pub fn set_transport(&mut self, command: TransportCommand) {
+        match command {
+            TransportCommand::Play => self.transport_playing = true,
+            TransportCommand::Pause => self.transport_playing = false,
+            TransportCommand::Stop => {
+                self.transport_playing = false;
+                self.playhead_beat_micros = 0;
+                self.all_notes_off(None);
+            }
+            TransportCommand::SeekBeat { beat_micros } => self.playhead_beat_micros = beat_micros,
+            TransportCommand::SetLoop { start_beat_micros, end_beat_micros, enabled } => {
+                self.loop_start_beat_micros = start_beat_micros;
+                self.loop_end_beat_micros = end_beat_micros;
+                self.loop_enabled = enabled;
+            }
+            TransportCommand::SetTempoScale { ratio } => {
+                self.tempo_scale = if ratio.is_finite() {
+                    ratio.clamp(0.25, 4.0)
+                } else {
+                    1.0
+                };
+            }
+        }
+    }
+
+    /// Renders stereo interleaved `[L, R, L, R, ...]` samples deterministically with ZERO heap allocations, ZERO
+    /// locks, and ZERO `Arc` drops.
+    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    pub fn render_block(&mut self, interleaved_stereo: &mut [f32]) {
+        let total_frames = interleaved_stereo.len() / 2;
+        if total_frames == 0 {
+            return;
+        }
+
+        let mut peak_left = 0.0_f32;
+        let mut peak_right = 0.0_f32;
+        let mut sum_sq_left = 0.0_f32;
+        let mut sum_sq_right = 0.0_f32;
+
+        let mut rendered = 0_usize;
+        while rendered < total_frames {
+            let chunk_frames = (total_frames - rendered).min(self.max_block_frames);
+            let out_slice = &mut interleaved_stereo[rendered * 2..(rendered + chunk_frames) * 2];
+            self.render_chunk(
+                chunk_frames,
+                out_slice,
+                &mut peak_left,
+                &mut peak_right,
+                &mut sum_sq_left,
+                &mut sum_sq_right,
+            );
+            rendered += chunk_frames;
+        }
+
+        self.playhead_frames = self.playhead_frames.saturating_add(total_frames as u64);
+        if self.transport_playing {
+            // Advance playhead at 120 BPM * tempo_scale as baseline transport clock when playing.
+            let beats_per_second = 2.0 * f64::from(self.tempo_scale);
+            let delta_micros =
+                ((total_frames as f64 / f64::from(self.sample_rate_hertz)) * beats_per_second * 1_000_000.0).round()
+                    as u64;
+            let mut next_beat = self.playhead_beat_micros.saturating_add(delta_micros);
+            let should_wrap = self.loop_enabled
+                && self.loop_end_beat_micros > self.loop_start_beat_micros
+                && next_beat >= self.loop_end_beat_micros;
+            if should_wrap {
+                let span = self.loop_end_beat_micros - self.loop_start_beat_micros;
+                next_beat = self.loop_start_beat_micros + ((next_beat - self.loop_start_beat_micros) % span);
+            }
+            self.playhead_beat_micros = next_beat;
+        }
+
+        let inv_frames = 1.0 / total_frames as f32;
+        let rms_left = (sum_sq_left * inv_frames).sqrt();
+        let rms_right = (sum_sq_right * inv_frames).sqrt();
+        self.update_telemetry(peak_left, peak_right, rms_left, rms_right);
+    }
+
+    fn schedule_event(&mut self, event: ScheduledEvent) {
+        if self.pending_events.len() >= MAX_SCHEDULED_EVENTS {
+            return;
+        }
+        // Maintain ascending offset order in place without heap allocation.
+        let insert_at = self
+            .pending_events
+            .iter()
+            .position(|existing| existing.offset_frames > event.offset_frames)
+            .unwrap_or(self.pending_events.len());
+        self.pending_events.insert(insert_at, event);
+    }
+
+    fn render_chunk(
+        &mut self,
+        chunk_frames: usize,
+        out_interleaved: &mut [f32],
+        peak_left: &mut f32,
+        peak_right: &mut f32,
+        sum_sq_left: &mut f32,
+        sum_sq_right: &mut f32,
+    ) {
+        self.master_left[..chunk_frames].fill(0.0);
+        self.master_right[..chunk_frames].fill(0.0);
+        self.reverb_send_left[..chunk_frames].fill(0.0);
+        self.reverb_send_right[..chunk_frames].fill(0.0);
+
+        let mut cursor = 0_usize;
+        while cursor < chunk_frames {
+            self.dispatch_due_events(cursor);
+
+            let next_boundary = self
+                .pending_events
+                .first()
+                .map_or(chunk_frames, |event| (event.offset_frames as usize).min(chunk_frames));
+            let segment_end = next_boundary.max(cursor + 1).min(chunk_frames);
+            if next_boundary > cursor {
+                self.render_tracks_segment(cursor, segment_end);
+                cursor = segment_end;
+            }
+        }
+
+        // Shift remaining future event offsets down by chunk_frames without allocating.
+        let chunk_u32 = u32::try_from(chunk_frames).unwrap_or(u32::MAX);
+        for event in &mut self.pending_events {
+            event.offset_frames = event.offset_frames.saturating_sub(chunk_u32);
+        }
+
+        self.convolver.process_stereo(
+            &mut self.reverb_send_left[..chunk_frames],
+            &mut self.reverb_send_right[..chunk_frames],
+            self.master_bus.reverb_predelay_millis,
+        );
+
+        for frame in 0..chunk_frames {
+            let wet_gain = self.reverb_return_smoother.next_frame();
+            let master_gain = self.master_gain_smoother.next_frame();
+            let mixed_left = (self.master_left[frame] + self.reverb_send_left[frame] * wet_gain) * master_gain;
+            let mixed_right = (self.master_right[frame] + self.reverb_send_right[frame] * wet_gain) * master_gain;
+
+            let (comp_left, comp_right) = self.compressor.process_frame(mixed_left, mixed_right);
+            let (out_left, out_right) = self.limiter.process_frame(comp_left, comp_right);
+
+            out_interleaved[frame * 2] = out_left;
+            out_interleaved[frame * 2 + 1] = out_right;
+
+            let abs_left = out_left.abs();
+            let abs_right = out_right.abs();
+            if abs_left > *peak_left {
+                *peak_left = abs_left;
+            }
+            if abs_right > *peak_right {
+                *peak_right = abs_right;
+            }
+            *sum_sq_left += out_left * out_left;
+            *sum_sq_right += out_right * out_right;
+        }
+    }
+
+    fn dispatch_due_events(&mut self, current_frame: usize) {
+        let mut consumed = 0_usize;
+        while consumed < self.pending_events.len() {
+            if (self.pending_events[consumed].offset_frames as usize) > current_frame {
+                break;
+            }
+            let kind = self.pending_events[consumed].kind;
+            self.apply_scheduled_kind(kind);
+            consumed += 1;
+        }
+
+        if consumed > 0 {
+            self.pending_events.drain(0..consumed);
+        }
+    }
+
+    fn apply_scheduled_kind(&mut self, kind: ScheduledKind) {
+        match kind {
+            ScheduledKind::NoteOn { track, pitch_midi, velocity } => {
+                // Auto-activate track slot if the caller skipped CreateTrack in low-level DSP tests.
+                if !self.tracks.iter().any(|slot| slot.active && slot.id == track) {
+                    let _ = self.create_track(track, None);
+                }
+
+                let soft_amount = match self.tracks.iter_mut().find(|slot| slot.active && slot.id == track) {
+                    Some(slot) => {
+                        slot.pedals.key_down(pitch_midi);
+                        slot.pedals.soft_amount()
+                    }
+                    None => 0.0,
+                };
+                self.voices.trigger(track, pitch_midi, velocity, soft_amount, self.sample_rate_hertz);
+            }
+            ScheduledKind::NoteOff { track, pitch_midi } => {
+                let should_release = match self.tracks.iter_mut().find(|slot| slot.active && slot.id == track) {
+                    Some(slot) => slot.pedals.key_up(pitch_midi),
+                    None => true,
+                };
+                for voice in self.voices.voices_mut() {
+                    let matches = voice.is_active() && voice.track() == track && voice.pitch_midi() == pitch_midi;
+                    if !matches {
+                        continue;
+                    }
+                    if should_release {
+                        voice.start_release();
+                    } else {
+                        voice.mark_sustained();
+                    }
+                }
+            }
+            ScheduledKind::Pedal { track, kind, amount } => {
+                if !self.tracks.iter().any(|slot| slot.active && slot.id == track) {
+                    let _ = self.create_track(track, None);
+                }
+                let Some(slot_index) = self.tracks.iter().position(|slot| slot.active && slot.id == track) else {
+                    return;
+                };
+                let action = self.tracks[slot_index].pedals.set_pedal(kind, amount);
+                match action {
+                    PedalAction::None => {}
+                    PedalAction::ReleaseUnheldSustain | PedalAction::ReleaseSostenuto => {
+                        for voice in self.voices.voices_mut() {
+                            if !voice.is_active() || voice.track() != track {
+                                continue;
+                            }
+                            let pitch = voice.pitch_midi();
+                            let held_by_key = self.tracks[slot_index].pedals.is_key_held(pitch);
+                            let held_by_pedal = self.tracks[slot_index].pedals.is_pitch_held_by_pedal(pitch);
+                            if !held_by_key && !held_by_pedal {
+                                voice.start_release();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn render_tracks_segment(&mut self, start: usize, end: usize) {
+        let any_solo = self.tracks.iter().any(|slot| slot.active && slot.strip.solo);
+
+        for track_slot in &mut self.tracks {
+            if !track_slot.active {
+                continue;
+            }
+
+            let track_id = track_slot.id;
+            let audible = !track_slot.strip.muted && (!any_solo || track_slot.strip.solo);
+
+            self.track_left[start..end].fill(0.0);
+            self.track_right[start..end].fill(0.0);
+
+            let mut any_voice = false;
+            for voice in self.voices.voices_mut() {
+                if !voice.is_active() || voice.track() != track_id {
+                    continue;
+                }
+                any_voice = true;
+                let half_pedal_damping = track_slot.pedals.half_pedal_damping_for_pitch(voice.pitch_midi());
+                for frame in start..end {
+                    let (v_left, v_right) = voice.render_frame(half_pedal_damping);
+                    self.track_left[frame] += v_left;
+                    self.track_right[frame] += v_right;
+                }
+            }
+
+            for frame in start..end {
+                let gain = track_slot.gain_smoother.next_frame();
+                let pan = track_slot.pan_smoother.next_frame();
+                let width = track_slot.width_smoother.next_frame();
+                let send = track_slot.send_smoother.next_frame();
+
+                if !any_voice && !audible {
+                    continue;
+                }
+
+                let (eq_left, eq_right) = track_slot.eq.process_frame(self.track_left[frame], self.track_right[frame]);
+                if !audible {
+                    continue;
+                }
+
+                let mid = 0.5 * (eq_left + eq_right);
+                let side = 0.5 * (eq_left - eq_right) * width;
+                let wide_left = mid + side;
+                let wide_right = mid - side;
+
+                let pan_angle = (pan + 1.0) * FRAC_PI_4;
+                let left_pan_gain = pan_angle.cos() * SQRT_2;
+                let right_pan_gain = pan_angle.sin() * SQRT_2;
+
+                let final_left = wide_left * left_pan_gain * gain;
+                let final_right = wide_right * right_pan_gain * gain;
+
+                self.master_left[frame] += final_left;
+                self.master_right[frame] += final_right;
+                self.reverb_send_left[frame] += final_left * send;
+                self.reverb_send_right[frame] += final_right * send;
+            }
+        }
+    }
+
+    #[allow(clippy::cast_possible_truncation)]
+    fn update_telemetry(&mut self, peak_left: f32, peak_right: f32, rms_left: f32, rms_right: f32) {
+        let mut active_voices = 0_u16;
+        let mut sounding_count = 0_usize;
+        let mut sounding = [VoiceNoteInfo::default(); MAX_TELEMETRY_NOTES];
+
+        for voice in self.voices.voices() {
+            if !voice.is_active() {
+                continue;
+            }
+            active_voices = active_voices.saturating_add(1);
+            let is_sounding = matches!(voice.stage(), VoiceStage::Held | VoiceStage::SustainedByPedal);
+            if is_sounding && sounding_count < MAX_TELEMETRY_NOTES {
+                sounding[sounding_count] = voice.note_info();
+                sounding_count += 1;
+            }
+        }
+
+        self.last_telemetry = TelemetrySnapshot {
+            transport_playing: self.transport_playing,
+            playhead_beat_micros: self.playhead_beat_micros,
+            playhead_frames: self.playhead_frames,
+            active_voices,
+            master_peak_decibels: [linear_to_decibels(peak_left), linear_to_decibels(peak_right)],
+            master_rms_decibels: [linear_to_decibels(rms_left), linear_to_decibels(rms_right)],
+            sounding_count: sounding_count as u8,
+            sounding,
+        };
+    }
+}
