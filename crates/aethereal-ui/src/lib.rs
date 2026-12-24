@@ -182,11 +182,14 @@ pub use sandbox::{
     ShutdownSandbox, UiSandbox, UiSandboxConfig, UiSandboxTools, UiSandboxToolsConfig,
 };
 pub use screen::{
-    Clipping, Copying, DrawKey, Heard, ImeAsked, InspectScreen, InspectedNode, Instancing, Landing, LayoutFinding,
-    LayoutFindingKind, LayoutSeverity, Marking, Meshing, MetricsAsked, NodeVisibility, Ordering, Orders, Outcome,
-    Pasting, Picturing, Placing, Prepared, Programming, Rows, SandboxAction, SandboxInput, SandboxInputApplied,
-    Sandboxable, Screen, ScreenInspected, Shaping, Target, TextPlacing, TextStats, Texting, Texturing, Tipping,
-    Uniforming, Viewport, Whitening,
+    AuditLevel, Clipping, Copying, DEFAULT_LAYOUT_SHIFT_TOLERANCE_PIXELS, DrawKey, Heard, ImeAsked, InspectScreen,
+    InspectedNode, Instancing, Landing, LayoutFinding, LayoutFindingKind, LayoutSeverity, LayoutShift, LayoutShiftKind,
+    Marking, Meshing, MetricsAsked, NodeVisibility, Ordering, Orders, Outcome, Pasting, Picturing, Placing,
+    PopupDismiss, Prepared, Programming, Rows, SandboxAction, SandboxInput, SandboxInputApplied, Sandboxable, Screen,
+    ScreenDriver, ScreenInspected, Shaping, Target, TextPlacing, TextStats, Texting, Texturing, Tipping,
+    UiInvariantError, Uniforming, Viewport, Whitening, assert_disabled_inert, assert_interactive_hover,
+    assert_no_layout_shift, assert_popup_dismisses, assert_screen_clean, check_disabled_inert, check_interactive_hover,
+    check_no_layout_shift, check_popup_dismisses, check_screen_clean,
 };
 pub use style::{
     Alignment, Border, Distribute, Edges, Gap, Length, Placed, SelfAlign, Shadow, Space, Style, Track, composite_over,

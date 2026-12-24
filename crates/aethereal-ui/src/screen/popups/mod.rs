@@ -511,24 +511,6 @@ impl Screen {
         }
     }
 
-    /// Whether entering or leaving `path` can affect the drawn fill or hover shading of `path` or any ancestor.
-    fn hover_affects_draw(&self, path: &KeyPath) -> bool {
-        let Last::Built(tree) = &self.unkept.last else {
-            return false;
-        };
-        let segments = path.segments();
-        for len in 0..=segments.len() {
-            let ancestor = KeyPath::of(&segments[..len]);
-            let Some(node) = tree.find(&ancestor) else {
-                continue;
-            };
-            if !node.widget().disabled() && (node.style().hover_background.is_some() || node.widget().draws_hover()) {
-                return true;
-            }
-        }
-        false
-    }
-
     /// Looks at each tooltip of the last tree built as the pointer stands: one whose anchor the pointer came onto
     /// begins to wait, numbered by a hover of its own, with a sleep of its delay; one the pointer has left goes away,
     /// and shuts if it was open.

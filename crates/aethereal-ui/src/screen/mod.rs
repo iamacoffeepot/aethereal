@@ -67,8 +67,11 @@ pub use clipboard::{Clipping, Copying, Pasting};
 pub use drags::Landing;
 pub use input::{Heard, ImeAsked};
 pub use inspect::{
-    InspectScreen, InspectedNode, LayoutFinding, LayoutFindingKind, LayoutSeverity, NodeVisibility, SandboxAction,
-    SandboxInput, SandboxInputApplied, Sandboxable, ScreenInspected,
+    AuditLevel, DEFAULT_LAYOUT_SHIFT_TOLERANCE_PIXELS, InspectScreen, InspectedNode, LayoutFinding, LayoutFindingKind,
+    LayoutSeverity, LayoutShift, LayoutShiftKind, NodeVisibility, PopupDismiss, SandboxAction, SandboxInput,
+    SandboxInputApplied, Sandboxable, ScreenDriver, ScreenInspected, UiInvariantError, assert_disabled_inert,
+    assert_interactive_hover, assert_no_layout_shift, assert_popup_dismisses, assert_screen_clean,
+    check_disabled_inert, check_interactive_hover, check_no_layout_shift, check_popup_dismisses, check_screen_clean,
 };
 pub use layers::{DORMANT_TTL, DrawKey, Instancing, MAX_DORMANT_LAYERS, Placing, TextPlacing, Texting};
 pub use orders::{Ordering, Orders};
@@ -778,6 +781,43 @@ impl Screen {
             return false;
         };
         popper.open(&self.table, path)
+    }
+
+    /// Whether entering or leaving `path` can affect the drawn fill or hover shading of `path` or any ancestor.
+    fn hover_affects_draw(&self, path: &KeyPath) -> bool {
+        let Last::Built(tree) = &self.unkept.last else {
+            return false;
+        };
+        let segments = path.segments();
+        for len in 0..=segments.len() {
+            let ancestor = KeyPath::of(&segments[..len]);
+            let Some(node) = tree.find(&ancestor) else {
+                continue;
+            };
+            if !node.widget().disabled() && (node.style().hover_background.is_some() || node.widget().draws_hover()) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Synchronously reconciles hover state, layout rects, and hit/key listings against the last built tree so
+    /// standalone [`Screen`] verification checks observe open/closed popups and hit entries without an actor loop.
+    fn settle_for_verify(&mut self) {
+        let mut orders = Orders::default();
+        if self.hover == Hover::Moved {
+            self.hover(&mut orders);
+        }
+        if self.fresh == Fresh::Stale {
+            let outcome = self.lay_out(&mut orders, &[], aethereal_actor::Time::ZERO);
+            if outcome == Outcome::Laid {
+                self.fresh = Fresh::Current;
+            }
+            if self.sent == Sent::Stale {
+                self.listed_now(&mut orders);
+                self.sent = Sent::Current;
+            }
+        }
     }
 
     /// Sets how big the screen is and what it draws into: a change lays it out at the next `Prepare` though its tree
