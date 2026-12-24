@@ -26,3 +26,7 @@ aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] 
 
 [lints]
 workspace = true
+
+[[test]]
+name = "realtime_alloc"
+required-features = ["engine"]

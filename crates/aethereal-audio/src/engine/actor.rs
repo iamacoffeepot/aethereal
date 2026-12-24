@@ -18,7 +18,7 @@ use aethereal_actor::{
     Turn,
 };
 use aethereal_data::{Bound, Budget, from_bytes, text};
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
@@ -453,29 +453,38 @@ fn collect_scrub_commands(state: &mut AudioState, mail: ScrubSlice) -> Vec<Audio
             state.last_scrub_beat_micros = None;
         }
         ScrubMode::FreezeChord => {
-            for (track, pitch_midi) in state.active_scrub_notes.drain(..) {
-                commands.push(AudioCommand::NoteOff { track, pitch_midi, offset_frames: 0 });
-            }
+            let previous: BTreeSet<(TrackId, u8)> = state.active_scrub_notes.iter().copied().collect();
+            let mut target: BTreeMap<(TrackId, u8), f32> = BTreeMap::new();
             for score_track in &state.score.tracks {
-                if let Some(filter) = mail.solo_track {
-                    if score_track.track != filter {
-                        continue;
-                    }
+                if mail.solo_track.is_some_and(|filter| score_track.track != filter) {
+                    continue;
                 }
                 for note in &score_track.notes {
                     let end = note.start_beat_micros.saturating_add(note.duration_beat_micros);
                     let sounding = note.start_beat_micros <= mail.beat_micros && mail.beat_micros < end;
                     if sounding {
-                        commands.push(AudioCommand::NoteOn {
-                            track: score_track.track,
-                            pitch_midi: note.pitch_midi,
-                            velocity: note.velocity,
-                            offset_frames: 0,
-                        });
-                        state.active_scrub_notes.push((score_track.track, note.pitch_midi));
+                        target
+                            .entry((score_track.track, note.pitch_midi))
+                            .and_modify(|velocity| *velocity = velocity.max(note.velocity))
+                            .or_insert(note.velocity);
                     }
                 }
             }
+
+            for &(track, pitch_midi) in &previous {
+                if !target.contains_key(&(track, pitch_midi)) {
+                    commands.push(AudioCommand::NoteOff { track, pitch_midi, offset_frames: 0 });
+                }
+            }
+
+            for (&(track, pitch_midi), &velocity) in &target {
+                if !previous.contains(&(track, pitch_midi)) {
+                    commands.push(AudioCommand::NoteOn { track, pitch_midi, velocity, offset_frames: 0 });
+                }
+            }
+
+            state.active_scrub_notes.clear();
+            state.active_scrub_notes.extend(target.keys().copied());
             state.last_scrub_beat_micros = Some(mail.beat_micros);
         }
         ScrubMode::Crossed => {
@@ -509,4 +518,123 @@ fn collect_scrub_commands(state: &mut AudioState, mail: ScrubSlice) -> Vec<Audio
     }
 
     commands
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AudioState, collect_scrub_commands};
+    use crate::engine::bridge::AudioCommand;
+    use crate::ids::TrackId;
+    use crate::score::{Score, ScoreNote, ScoreTrack, ScrubMode, ScrubSlice, TempoPoint};
+    use alloc::vec;
+    use alloc::vec::Vec;
+
+    fn extract_note_events(commands: &[AudioCommand]) -> Vec<(bool, TrackId, u8)> {
+        commands
+            .iter()
+            .filter_map(|cmd| match *cmd {
+                AudioCommand::NoteOn { track, pitch_midi, .. } => Some((true, track, pitch_midi)),
+                AudioCommand::NoteOff { track, pitch_midi, .. } => Some((false, track, pitch_midi)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn freeze_chord_scrub_diffs_sounding_notes_without_restriking_held_pitches() {
+        // Catches redundant NoteOff/NoteOn machine-gunning when scrubbing within a held chord or across overlapping
+        // chords, duplicate active entries on overlapping same-pitch notes, and leaked notes on ScrubMode::Release.
+        let track_a = TrackId::new(1);
+        let track_b = TrackId::new(2);
+        let mut state = AudioState::new();
+        state.score = Score {
+            tempo_map: vec![TempoPoint { beat_micros: 0, beats_per_minute: 120.0 }],
+            tracks: vec![
+                ScoreTrack {
+                    track: track_a,
+                    notes: vec![
+                        ScoreNote {
+                            start_beat_micros: 0,
+                            duration_beat_micros: 1_000_000,
+                            pitch_midi: 60,
+                            velocity: 0.8,
+                        },
+                        ScoreNote {
+                            start_beat_micros: 0,
+                            duration_beat_micros: 500_000,
+                            pitch_midi: 60,
+                            velocity: 0.95,
+                        },
+                        ScoreNote {
+                            start_beat_micros: 0,
+                            duration_beat_micros: 500_000,
+                            pitch_midi: 64,
+                            velocity: 0.75,
+                        },
+                        ScoreNote {
+                            start_beat_micros: 500_000,
+                            duration_beat_micros: 500_000,
+                            pitch_midi: 67,
+                            velocity: 0.85,
+                        },
+                    ],
+                    pedals: Vec::new(),
+                },
+                ScoreTrack {
+                    track: track_b,
+                    notes: vec![ScoreNote {
+                        start_beat_micros: 0,
+                        duration_beat_micros: 1_000_000,
+                        pitch_midi: 48,
+                        velocity: 0.7,
+                    }],
+                    pedals: Vec::new(),
+                },
+            ],
+        };
+
+        // Initial FreezeChord on solo track A triggers deduplicated chord {60, 64}.
+        let initial = collect_scrub_commands(
+            &mut state,
+            ScrubSlice { beat_micros: 100_000, mode: ScrubMode::FreezeChord, solo_track: Some(track_a) },
+        );
+        assert_eq!(extract_note_events(&initial), vec![(true, track_a, 60), (true, track_a, 64)]);
+        assert_eq!(state.active_scrub_notes, vec![(track_a, 60), (track_a, 64)]);
+
+        // Scrubbing to another beat inside the same held chord must emit zero redundant commands.
+        let same_chord = collect_scrub_commands(
+            &mut state,
+            ScrubSlice { beat_micros: 250_000, mode: ScrubMode::FreezeChord, solo_track: Some(track_a) },
+        );
+        assert!(same_chord.is_empty(), "scrubbing inside the same held chord must not re-strike notes");
+        assert_eq!(state.active_scrub_notes, vec![(track_a, 60), (track_a, 64)]);
+
+        // Moving into a partially overlapping chord releases only 64, keeps 60 sounding, and triggers only 67.
+        let partial = collect_scrub_commands(
+            &mut state,
+            ScrubSlice { beat_micros: 600_000, mode: ScrubMode::FreezeChord, solo_track: Some(track_a) },
+        );
+        assert_eq!(extract_note_events(&partial), vec![(false, track_a, 64), (true, track_a, 67)]);
+        assert_eq!(state.active_scrub_notes, vec![(track_a, 60), (track_a, 67)]);
+
+        // Clearing solo_track adds track B pitch 48 without disturbing already-sounding track A notes.
+        let unsolo = collect_scrub_commands(
+            &mut state,
+            ScrubSlice { beat_micros: 600_000, mode: ScrubMode::FreezeChord, solo_track: None },
+        );
+        assert_eq!(extract_note_events(&unsolo), vec![(true, track_b, 48)]);
+        assert_eq!(state.active_scrub_notes, vec![(track_a, 60), (track_a, 67), (track_b, 48)]);
+
+        // ScrubMode::Release silences all remaining active scrub notes and resets scrub memory.
+        let release = collect_scrub_commands(
+            &mut state,
+            ScrubSlice { beat_micros: 600_000, mode: ScrubMode::Release, solo_track: None },
+        );
+        assert_eq!(
+            extract_note_events(&release),
+            vec![(false, track_a, 60), (false, track_a, 67), (false, track_b, 48)]
+        );
+        assert!(state.active_scrub_notes.is_empty());
+        assert_eq!(state.last_scrub_beat_micros, None);
+    }
 }
