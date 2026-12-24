@@ -535,3 +535,53 @@ fn audio_bootstrap_serves_fs_asset_store_when_assets_dir_configured() -> Result<
 
     Ok(())
 }
+
+#[test]
+fn audio_root_actor_plays_loaded_score_via_transport_without_manual_note_on() -> Result<(), Unheard> {
+    // Catches broken `LoadScore` -> `CompiledScore` -> `AudioBridge` wiring where transport Play advances silently.
+    let mut harness = audio_harness()?;
+    let audio = harness.root::<Audio>();
+    let subscriber = harness.root::<TelemetrySubscriber>();
+
+    harness.tell(subscriber, &SubscribeNow)?;
+    harness.settle();
+
+    let asked_track = harness.ask(audio, &CreateTrack { name: text!("Live Score Piano"), instrument: None })?;
+    let Answered::Yes(TrackCreated { track }) = harness.answer(asked_track)? else {
+        panic!("CreateTrack must answer TrackCreated");
+    };
+
+    let score = Score {
+        tempo_map: vec![TempoPoint { beat_micros: 0, beats_per_minute: 120.0 }],
+        tracks: vec![ScoreTrack {
+            track,
+            notes: vec![
+                ScoreNote { start_beat_micros: 0, duration_beat_micros: 1_000_000, pitch_midi: 60, velocity: 0.9 },
+                ScoreNote { start_beat_micros: 0, duration_beat_micros: 1_000_000, pitch_midi: 64, velocity: 0.85 },
+            ],
+            pedals: Vec::new(),
+        }],
+    };
+    let score_blob = harness.put(to_bytes(&score)?)?;
+    harness.tell(audio, &LoadScore { score: score_blob })?;
+    harness.tell(audio, &SetTransport { state: TransportCommand::Play })?;
+    harness.settle();
+
+    // Pump audio blocks with zero manual NoteOn commands: live timeline playback must trigger the chord.
+    let pcm = pump_blocks(&mut harness, 2_048);
+    assert!(mono_rms(&pcm) > 0.01, "live score playback must produce audible output without manual NoteOn");
+
+    harness.advance(Duration::from_millis(16));
+    harness.settle();
+
+    let snapshots = &harness.state(subscriber)?.snapshots;
+    let latest = snapshots.last().expect("Audio must publish AudioTelemetry on Tick");
+    assert!(latest.transport_playing);
+    assert!(latest.playhead_beat_micros > 0);
+    assert_eq!(latest.playhead_frames, 2_048);
+    let pitches: Vec<u8> = latest.sounding_notes.iter().map(|note| note.pitch_midi).collect();
+    assert!(pitches.contains(&60), "telemetry must report live score pitch 60, got {pitches:?}");
+    assert!(pitches.contains(&64), "telemetry must report live score pitch 64, got {pitches:?}");
+
+    Ok(())
+}

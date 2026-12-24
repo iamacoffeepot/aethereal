@@ -15,6 +15,7 @@ use crate::engine::smoother::{
     METER_DECIBELS_FLOOR, SmoothedValue, decibels_to_linear, linear_to_decibels, millis_to_frames,
 };
 use crate::engine::synth::{SampleTriggerParams, VoiceNoteInfo, VoicePool, VoiceStage};
+use crate::engine::timeline::{CompiledScore, TimelineEventKind};
 use crate::ids::{InstrumentId, TrackId};
 use crate::mail::{PedalKind, SoundingNote};
 use crate::mixer::{MasterBus, TrackStrip};
@@ -23,6 +24,7 @@ use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::f32::consts::{FRAC_PI_4, SQRT_2};
+use core::mem;
 
 /// Default engine output sample rate in hertz.
 pub const DEFAULT_SAMPLE_RATE_HERTZ: u32 = 48_000;
@@ -88,6 +90,8 @@ pub enum RetiredAsset {
     ReverbIr(Arc<ConvolverIr>),
     /// Previously loaded multi-sample instrument bank.
     SampleBank(Arc<SampleBank>),
+    /// Previously installed compiled musical score.
+    CompiledScore(CompiledScore),
 }
 
 /// Fixed-size, `Copy` real-time telemetry record written by [`MixerEngine`] with zero heap allocations.
@@ -159,6 +163,7 @@ enum ScheduledKind {
     NoteOn { track: TrackId, pitch_midi: u8, velocity: f32 },
     NoteOff { track: TrackId, pitch_midi: u8 },
     Pedal { track: TrackId, kind: PedalKind, amount: f32 },
+    AllNotesOff { track: Option<TrackId> },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -275,8 +280,11 @@ pub struct MixerEngine {
     reverb_send_right: Vec<f32>,
     master_left: Vec<f32>,
     master_right: Vec<f32>,
+    score: CompiledScore,
+    score_cursor: usize,
     transport_playing: bool,
     playhead_beat_micros: u64,
+    playhead_beat_frac: f64,
     playhead_frames: u64,
     tempo_scale: f32,
     loop_start_beat_micros: u64,
@@ -327,8 +335,11 @@ impl MixerEngine {
             reverb_send_right: vec![0.0; max_block_frames],
             master_left: vec![0.0; max_block_frames],
             master_right: vec![0.0; max_block_frames],
+            score: CompiledScore::default(),
+            score_cursor: 0,
             transport_playing: false,
             playhead_beat_micros: 0,
+            playhead_beat_frac: 0.0,
             playhead_frames: 0,
             tempo_scale: 1.0,
             loop_start_beat_micros: 0,
@@ -482,17 +493,40 @@ impl MixerEngine {
         }
     }
 
+    /// Installs a [`CompiledScore`] for live transport playback by value, retiring any previously installed score
+    /// that owns heap allocations off the audio thread.
+    pub fn set_score(&mut self, score: CompiledScore, retire: &mut impl FnMut(RetiredAsset)) {
+        let previous = mem::replace(&mut self.score, score);
+        if previous.has_heap_allocations() {
+            retire(RetiredAsset::CompiledScore(previous));
+        }
+        if self.transport_playing {
+            self.all_notes_off(None);
+        }
+        self.score_cursor = self.score.cursor_for_beat(self.playhead_beat_micros);
+    }
+
     /// Applies a transport command to the engine's transport state.
     pub fn set_transport(&mut self, command: TransportCommand) {
         match command {
             TransportCommand::Play => self.transport_playing = true,
-            TransportCommand::Pause => self.transport_playing = false,
+            TransportCommand::Pause => {
+                self.transport_playing = false;
+                self.all_notes_off(None);
+            }
             TransportCommand::Stop => {
                 self.transport_playing = false;
                 self.playhead_beat_micros = 0;
+                self.playhead_beat_frac = 0.0;
+                self.score_cursor = 0;
                 self.all_notes_off(None);
             }
-            TransportCommand::SeekBeat { beat_micros } => self.playhead_beat_micros = beat_micros,
+            TransportCommand::SeekBeat { beat_micros } => {
+                self.all_notes_off(None);
+                self.playhead_beat_micros = beat_micros;
+                self.playhead_beat_frac = 0.0;
+                self.score_cursor = self.score.cursor_for_beat(beat_micros);
+            }
             TransportCommand::SetLoop { start_beat_micros, end_beat_micros, enabled } => {
                 self.loop_start_beat_micros = start_beat_micros;
                 self.loop_end_beat_micros = end_beat_micros;
@@ -538,22 +572,6 @@ impl MixerEngine {
         }
 
         self.playhead_frames = self.playhead_frames.saturating_add(total_frames as u64);
-        if self.transport_playing {
-            // Advance playhead at 120 BPM * tempo_scale as baseline transport clock when playing.
-            let beats_per_second = 2.0 * f64::from(self.tempo_scale);
-            let delta_micros =
-                ((total_frames as f64 / f64::from(self.sample_rate_hertz)) * beats_per_second * 1_000_000.0).round()
-                    as u64;
-            let mut next_beat = self.playhead_beat_micros.saturating_add(delta_micros);
-            let should_wrap = self.loop_enabled
-                && self.loop_end_beat_micros > self.loop_start_beat_micros
-                && next_beat >= self.loop_end_beat_micros;
-            if should_wrap {
-                let span = self.loop_end_beat_micros - self.loop_start_beat_micros;
-                next_beat = self.loop_start_beat_micros + ((next_beat - self.loop_start_beat_micros) % span);
-            }
-            self.playhead_beat_micros = next_beat;
-        }
 
         let inv_frames = 1.0 / total_frames as f32;
         let rms_left = (sum_sq_left * inv_frames).sqrt();
@@ -562,16 +580,106 @@ impl MixerEngine {
     }
 
     fn schedule_event(&mut self, event: ScheduledEvent) {
-        if self.pending_events.len() >= MAX_SCHEDULED_EVENTS {
-            return;
+        push_scheduled_event(&mut self.pending_events, event);
+    }
+
+    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    fn schedule_transport_for_chunk(&mut self, chunk_frames: usize) {
+        let loop_active = self.loop_enabled && self.loop_end_beat_micros > self.loop_start_beat_micros;
+        let sample_rate_hertz = self.sample_rate_hertz;
+        let tempo_scale = self.tempo_scale;
+        let mut frame_cursor = 0_usize;
+        let mut wrapped_at_cursor = false;
+
+        while frame_cursor < chunk_frames {
+            let remaining_frames = chunk_frames - frame_cursor;
+
+            if loop_active && self.playhead_beat_micros >= self.loop_end_beat_micros {
+                wrap_playhead_to_loop_start(
+                    &self.score,
+                    &mut self.playhead_beat_micros,
+                    &mut self.playhead_beat_frac,
+                    &mut self.score_cursor,
+                    &mut self.pending_events,
+                    self.loop_start_beat_micros,
+                    frame_cursor,
+                );
+                if wrapped_at_cursor {
+                    frame_cursor += 1;
+                    wrapped_at_cursor = false;
+                    continue;
+                }
+                wrapped_at_cursor = true;
+            }
+
+            let frames_to_loop_end = loop_active.then(|| {
+                self.score.frames_between_beats_exact(
+                    self.playhead_beat_micros,
+                    self.playhead_beat_frac,
+                    self.loop_end_beat_micros,
+                    sample_rate_hertz,
+                    tempo_scale,
+                )
+            });
+
+            if let Some(frames_left) = frames_to_loop_end.filter(|&frames| frames <= remaining_frames as f64) {
+                let raw_seg_frames = (frames_left.round() as usize).min(remaining_frames);
+                let tiny_loop =
+                    self.playhead_beat_micros == self.loop_start_beat_micros && self.playhead_beat_frac == 0.0;
+                let seg_frames = if wrapped_at_cursor || tiny_loop {
+                    raw_seg_frames.max(1)
+                } else {
+                    raw_seg_frames
+                };
+                let seg_end_frame = frame_cursor + seg_frames;
+                let window = SegmentWindow {
+                    start_beat_micros: self.playhead_beat_micros,
+                    start_beat_frac: self.playhead_beat_frac,
+                    end_beat_micros: self.loop_end_beat_micros,
+                    end_beat_frac: 0.0,
+                    start_frame: frame_cursor,
+                    end_frame: seg_end_frame.max(frame_cursor + 1).min(chunk_frames),
+                    sample_rate_hertz,
+                    tempo_scale,
+                };
+                schedule_compiled_segment(&self.score, &mut self.score_cursor, &mut self.pending_events, window);
+
+                frame_cursor = seg_end_frame;
+                wrap_playhead_to_loop_start(
+                    &self.score,
+                    &mut self.playhead_beat_micros,
+                    &mut self.playhead_beat_frac,
+                    &mut self.score_cursor,
+                    &mut self.pending_events,
+                    self.loop_start_beat_micros,
+                    frame_cursor,
+                );
+                wrapped_at_cursor = seg_frames == 0;
+            } else {
+                let (next_beat, next_frac) = self.score.advance_beat_exact(
+                    self.playhead_beat_micros,
+                    self.playhead_beat_frac,
+                    remaining_frames,
+                    sample_rate_hertz,
+                    tempo_scale,
+                );
+                let window = SegmentWindow {
+                    start_beat_micros: self.playhead_beat_micros,
+                    start_beat_frac: self.playhead_beat_frac,
+                    end_beat_micros: next_beat,
+                    end_beat_frac: next_frac,
+                    start_frame: frame_cursor,
+                    end_frame: chunk_frames,
+                    sample_rate_hertz,
+                    tempo_scale,
+                };
+                schedule_compiled_segment(&self.score, &mut self.score_cursor, &mut self.pending_events, window);
+
+                self.playhead_beat_micros = next_beat;
+                self.playhead_beat_frac = next_frac;
+                frame_cursor = chunk_frames;
+            }
         }
-        // Maintain ascending offset order in place without heap allocation.
-        let insert_at = self
-            .pending_events
-            .iter()
-            .position(|existing| existing.offset_frames > event.offset_frames)
-            .unwrap_or(self.pending_events.len());
-        self.pending_events.insert(insert_at, event);
     }
 
     fn render_chunk(
@@ -583,6 +691,10 @@ impl MixerEngine {
         sum_sq_left: &mut f32,
         sum_sq_right: &mut f32,
     ) {
+        if self.transport_playing {
+            self.schedule_transport_for_chunk(chunk_frames);
+        }
+
         self.master_left[..chunk_frames].fill(0.0);
         self.master_right[..chunk_frames].fill(0.0);
         self.reverb_send_left[..chunk_frames].fill(0.0);
@@ -737,6 +849,7 @@ impl MixerEngine {
                     }
                 }
             }
+            ScheduledKind::AllNotesOff { track } => self.all_notes_off(track),
         }
     }
 
@@ -953,4 +1066,90 @@ fn sanitize_note_velocity(velocity: f32) -> f32 {
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 fn velocity_to_midi(velocity: f32) -> u8 {
     (sanitize_note_velocity(velocity) * 127.0).round().clamp(1.0, 127.0) as u8
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SegmentWindow {
+    start_beat_micros: u64,
+    start_beat_frac: f64,
+    end_beat_micros: u64,
+    end_beat_frac: f64,
+    start_frame: usize,
+    end_frame: usize,
+    sample_rate_hertz: u32,
+    tempo_scale: f32,
+}
+
+fn push_scheduled_event(pending_events: &mut Vec<ScheduledEvent>, event: ScheduledEvent) {
+    if pending_events.len() >= MAX_SCHEDULED_EVENTS {
+        return;
+    }
+    // Maintain ascending offset order in place without heap allocation.
+    let insert_at = pending_events
+        .iter()
+        .position(|existing| existing.offset_frames > event.offset_frames)
+        .unwrap_or(pending_events.len());
+    pending_events.insert(insert_at, event);
+}
+
+fn wrap_playhead_to_loop_start(
+    score: &CompiledScore,
+    playhead_beat_micros: &mut u64,
+    playhead_beat_frac: &mut f64,
+    score_cursor: &mut usize,
+    pending_events: &mut Vec<ScheduledEvent>,
+    loop_start_beat_micros: u64,
+    frame_cursor: usize,
+) {
+    let offset_frames = u32::try_from(frame_cursor).unwrap_or(u32::MAX);
+    push_scheduled_event(
+        pending_events,
+        ScheduledEvent { offset_frames, kind: ScheduledKind::AllNotesOff { track: None } },
+    );
+    *playhead_beat_micros = loop_start_beat_micros;
+    *playhead_beat_frac = 0.0;
+    *score_cursor = score.cursor_for_beat(loop_start_beat_micros);
+}
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn schedule_compiled_segment(
+    compiled: &CompiledScore,
+    score_cursor: &mut usize,
+    pending_events: &mut Vec<ScheduledEvent>,
+    window: SegmentWindow,
+) {
+    let events = compiled.events();
+    let max_frame = window.end_frame.saturating_sub(1);
+
+    while *score_cursor < events.len() {
+        let event = events[*score_cursor];
+        let in_window = event.beat_micros < window.end_beat_micros
+            || (window.end_beat_frac > 0.0 && event.beat_micros == window.end_beat_micros);
+        if !in_window {
+            break;
+        }
+
+        if event.beat_micros >= window.start_beat_micros {
+            let relative_frames = compiled.frames_between_beats_exact(
+                window.start_beat_micros,
+                window.start_beat_frac,
+                event.beat_micros,
+                window.sample_rate_hertz,
+                window.tempo_scale,
+            );
+            let frame_offset =
+                window.start_frame.saturating_add(relative_frames.max(0.0).round() as usize).min(max_frame);
+            let offset_frames = u32::try_from(frame_offset).unwrap_or(u32::MAX);
+            let kind = match event.kind {
+                TimelineEventKind::NoteOn { track, pitch_midi, velocity } => {
+                    ScheduledKind::NoteOn { track, pitch_midi, velocity }
+                }
+                TimelineEventKind::NoteOff { track, pitch_midi } => ScheduledKind::NoteOff { track, pitch_midi },
+                TimelineEventKind::Pedal { track, kind, amount } => ScheduledKind::Pedal { track, kind, amount },
+            };
+            push_scheduled_event(pending_events, ScheduledEvent { offset_frames, kind });
+        }
+
+        *score_cursor += 1;
+    }
 }

@@ -1,12 +1,14 @@
 //! Lock-free real-time bridge between the [`Audio`](crate::Audio) root actor and [`MixerEngine`] (ADR-0073 §2).
 //!
-//! Commands flow actor -> audio through a bounded lock-free `ArrayQueue`. Replaced `Arc<ConvolverIr>` and
-//! `Arc<SampleBank>` assets flow audio -> actor through a bounded lock-free retire `ArrayQueue` so the real-time
-//! callback never drops large assets. Telemetry snapshots publish audio -> actor through a bounded lock-free slot.
+//! Commands flow actor -> audio through a bounded lock-free `ArrayQueue`. Replaced `Arc<ConvolverIr>`,
+//! `Arc<SampleBank>`, and [`CompiledScore`] assets flow audio -> actor through a bounded lock-free retire
+//! `ArrayQueue` so the real-time callback never drops large assets. Telemetry snapshots publish audio -> actor through
+//! a bounded lock-free slot.
 
 use crate::engine::mixer_engine::{MixerConfig, MixerEngine, RetiredAsset, TelemetrySnapshot};
 use crate::engine::reverb::ConvolverIr;
 use crate::engine::sfz::SampleBank;
+use crate::engine::timeline::CompiledScore;
 use crate::ids::{InstrumentId, TrackId};
 use crate::mail::{AudioTelemetry, PedalKind};
 use crate::mixer::{MasterBus, TrackStrip};
@@ -98,6 +100,11 @@ pub enum AudioCommand {
     SetReverbIr {
         /// Pre-partitioned impulse response, or `None` to disable convolution.
         ir: Option<Arc<ConvolverIr>>,
+    },
+    /// Installs or clears the compiled musical score for live transport playback.
+    SetScore {
+        /// Compiled score moved into [`MixerEngine`] by value ([`CompiledScore::default`] clears live score playback).
+        score: CompiledScore,
     },
     /// Updates transport state.
     SetTransport {
@@ -254,6 +261,7 @@ impl AudioSink {
                 AudioCommand::SetTrackStrip { track, strip } => self.engine.set_track_strip(track, strip),
                 AudioCommand::SetMasterBus { bus } => self.engine.set_master_bus(bus),
                 AudioCommand::SetReverbIr { ir } => self.engine.set_reverb_ir(ir, &mut retire),
+                AudioCommand::SetScore { score } => self.engine.set_score(score, &mut retire),
                 AudioCommand::SetTransport { command } => self.engine.set_transport(command),
             }
         }
