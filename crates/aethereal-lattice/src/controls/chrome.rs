@@ -107,7 +107,7 @@ aethereal_ui::widget! {
     raises click;
 
     Row { style: wrapped,
-        Button { style: button(&palette, tone), click => click,
+        Button { style: button(&palette, tone), disabled: tone.is_disabled(), click => click,
             Text { style: mono_small(&palette, tone.label()), text: text }
         }
     }
@@ -123,7 +123,7 @@ aethereal_ui::widget! {
     raises click;
 
     Row { style: wrapped,
-        Button { style: button(&palette, tone), click => click,
+        Button { style: button(&palette, tone), disabled: tone.is_disabled(), click => click,
             Text { style: mono(&palette, tone.label()), text: text }
         }
     }
@@ -139,7 +139,7 @@ aethereal_ui::widget! {
     raises click;
 
     Row { style: wrapped,
-        Button { style: cta_button(&palette, tone), click => click,
+        Button { style: cta_button(&palette, tone), disabled: tone.is_disabled(), click => click,
             Text { style: mono(&palette, tone.label()), text: text }
         }
     }
@@ -155,7 +155,7 @@ aethereal_ui::widget! {
     raises click;
 
     Row { style: wrapped,
-        Button { style: chip(&palette, tone), click => click,
+        Button { style: chip(&palette, tone), disabled: tone.is_disabled(), click => click,
             Text { style: mono_small(&palette, tone.label()), text: text }
         }
     }

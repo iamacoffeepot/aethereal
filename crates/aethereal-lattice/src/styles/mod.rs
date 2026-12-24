@@ -10,6 +10,7 @@
 //!           panel, inset_panel (palette): a column of content on the sheet, or in a well
 //! controls  button, cta_button, chip                  in (palette, tone)
 //! rules     rule_across, rule_down                    in (palette)
+//! spacing   Spacing (None, Xs, Sm, Md, Lg, Xl) for consistent padding and gaps
 //! layout    full_width, rule_spaced, row_bar, row_wrap, row_between, disclosed
 //! markdown  prose (palette): the style set markdown is built with     syntax (palette): its code's tints
 //! ```
@@ -65,6 +66,65 @@ pub const fn margin(left: f32, right: f32, top: f32, bottom: f32) -> Edges<Lengt
 #[must_use]
 pub const fn gap(columns: f32, rows: f32) -> Gap {
     Gap { rows: Space::Pixels(rows), columns: Space::Pixels(columns) }
+}
+
+/// Typed spacing scale in logical pixels so screens share consistent padding and rhythm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Spacing {
+    /// Zero spacing (`0px`).
+    None,
+    /// Extra-small spacing (`4px`): tight pairs and compact vertical padding.
+    Xs,
+    /// Small spacing (`8px`): control groups, list row padding, and card internals.
+    Sm,
+    /// Medium spacing (`12px`): standard panel padding and section rhythm.
+    Md,
+    /// Large spacing (`16px`): dialog padding and spacious section breaks.
+    Lg,
+    /// Extra-large spacing (`24px`): top-level screen margins and generous separation.
+    Xl,
+}
+
+impl Spacing {
+    /// This spacing step in logical pixels.
+    #[must_use]
+    pub const fn pixels(self) -> f32 {
+        match self {
+            Self::None => 0.0,
+            Self::Xs => 4.0,
+            Self::Sm => 8.0,
+            Self::Md => 12.0,
+            Self::Lg => 16.0,
+            Self::Xl => 24.0,
+        }
+    }
+
+    /// Uniform padding of this step on every side.
+    #[must_use]
+    pub const fn pad_all(self) -> Edges<Space> {
+        let pixels = self.pixels();
+        pad(pixels, pixels, pixels, pixels)
+    }
+
+    /// Symmetric padding of `horizontal` on left and right and `vertical` on top and bottom.
+    #[must_use]
+    pub const fn pad_xy(horizontal: Self, vertical: Self) -> Edges<Space> {
+        let horizontal_pixels = horizontal.pixels();
+        let vertical_pixels = vertical.pixels();
+        pad(horizontal_pixels, horizontal_pixels, vertical_pixels, vertical_pixels)
+    }
+
+    /// Horizontal gap of this step between columns with zero row gap.
+    #[must_use]
+    pub const fn gap_columns(self) -> Gap {
+        gap(self.pixels(), 0.0)
+    }
+
+    /// Vertical gap of this step between rows with zero column gap.
+    #[must_use]
+    pub const fn gap_rows(self) -> Gap {
+        gap(0.0, self.pixels())
+    }
 }
 
 aethereal_ui::style! {
@@ -209,7 +269,7 @@ aethereal_ui::style! {
 
 #[cfg(test)]
 mod tests {
-    use super::{button, chip, cta_button, mono, mono_small, mono_wrap, mono_wrap_small, surfaced};
+    use super::{Spacing, button, chip, cta_button, gap, mono, mono_small, mono_wrap, mono_wrap_small, pad, surfaced};
     use crate::controls::Tone;
     use crate::palette::{Ink, Palette, Surface, Theme};
     use aethereal_ui::Style;
@@ -232,5 +292,25 @@ mod tests {
         assert_eq!(mono_small(&palette, Ink::Dim), Style { font_size: 12.0, ..mono(&palette, Ink::Dim) });
         assert_eq!(mono_wrap_small(&palette, Ink::Mark), Style { font_size: 12.0, ..mono_wrap(&palette, Ink::Mark) });
         assert_eq!(mono(&palette, Ink::Error).colour, palette.ink(Ink::Error));
+    }
+
+    #[test]
+    fn spacing_scale_maps_every_step_to_expected_pixels_padding_and_gaps() {
+        // Catches drifted spacing constants or swapped horizontal/vertical padding and gap axes.
+        let steps = [
+            (Spacing::None, 0.0),
+            (Spacing::Xs, 4.0),
+            (Spacing::Sm, 8.0),
+            (Spacing::Md, 12.0),
+            (Spacing::Lg, 16.0),
+            (Spacing::Xl, 24.0),
+        ];
+        for (spacing, pixels) in steps {
+            assert_eq!(spacing.pixels(), pixels);
+            assert_eq!(spacing.pad_all(), pad(pixels, pixels, pixels, pixels));
+            assert_eq!(spacing.gap_columns(), gap(pixels, 0.0));
+            assert_eq!(spacing.gap_rows(), gap(0.0, pixels));
+        }
+        assert_eq!(Spacing::pad_xy(Spacing::Md, Spacing::Xs), pad(12.0, 12.0, 4.0, 4.0));
     }
 }
