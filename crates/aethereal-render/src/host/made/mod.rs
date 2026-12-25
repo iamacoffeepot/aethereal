@@ -90,6 +90,11 @@ impl<T> Made<T> {
         self.kept.remove(&id);
     }
 
+    /// Removes and returns what is kept under `id`, whoever made it, beside its maker.
+    pub fn take_any(&mut self, id: u64) -> Option<(ActorId, T)> {
+        self.kept.remove(&id)
+    }
+
     /// Releases everything `owner` made, and answers it, each under its id.
     pub fn release_all(&mut self, owner: ActorId) -> Vec<(u64, T)> {
         self.kept.extract_if(|_, (made_by, _)| *made_by == owner).map(|(id, (_, value))| (id, value)).collect()
@@ -191,6 +196,16 @@ impl<T: Weighs> Weighed<T> {
         if let Some((_, value)) = self.made.kept.remove(&id) {
             self.memory.remove(value.memory());
         }
+    }
+
+    /// Removes and returns what is kept under `id`, whoever made it, updating tracked GPU memory.
+    pub fn take_any(&mut self, id: u64) -> Option<(ActorId, T)> {
+        let taken = self.made.take_any(id);
+        if let Some((_, value)) = &taken {
+            self.memory.remove(value.memory());
+        }
+
+        taken
     }
 
     /// Releases everything `owner` made, and answers it, as [`Made::release_all`] does.

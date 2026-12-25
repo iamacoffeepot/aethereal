@@ -2,6 +2,7 @@
 //! does.
 
 mod areas;
+mod bundle;
 mod compute_headless;
 mod compute_reads;
 mod keys;

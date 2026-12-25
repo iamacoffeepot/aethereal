@@ -2,6 +2,7 @@
 //! ask it. Every actor, native or a guest, reaches the GPU through it, and everything it makes is checked as it is made,
 //! so nothing it draws can fail.
 
+pub mod bundle;
 #[cfg(feature = "tools")]
 mod capture;
 pub mod compute;
@@ -18,8 +19,10 @@ mod kerning;
 pub mod mark;
 pub mod mesh;
 mod metrics;
+pub mod pack;
 pub mod pass;
 pub mod placement;
+pub mod prelude;
 pub mod program;
 pub mod readback;
 #[cfg(feature = "tools")]

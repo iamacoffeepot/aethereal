@@ -6,6 +6,7 @@
 #[cfg(test)]
 mod tests;
 
+use crate::bundle::{Bundled, CreateBundle};
 use crate::compute::{ComputeId, Computed, CreateCompute};
 use crate::dispatch::{CreateDispatch, DispatchId, Dispatched};
 use crate::draw_list::DrawList;
@@ -97,6 +98,7 @@ pub struct Renderer {
 
     CreateEffect(answers = Effected),
     CreateFrame(answers = Framed),
+    CreateBundle(answers = Bundled),
 
     Release,
     ReadBack(answers = Pixels),
@@ -254,6 +256,11 @@ impl Renderer {
     #[request]
     fn create_frame(&mut self, create: CreateFrame, turn: &mut Turn<'_, Self>) -> Result<Framed, Fault> {
         self.handle_create_frame(create, turn)
+    }
+
+    #[request]
+    fn create_bundle(&mut self, create: CreateBundle, turn: &mut Turn<'_, Self>) -> Result<Bundled, Fault> {
+        self.handle_create_bundle(create, turn)
     }
 
     #[tell]

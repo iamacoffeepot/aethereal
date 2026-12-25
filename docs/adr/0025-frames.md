@@ -160,6 +160,8 @@ Place {
 
 **A frame keeps what it reads, as a placement does** (ADR-0023). A texture frame's maker ending, or its release, takes back its ids, and the frames and placements that read its texture read it as it was last drawn, until they are released themselves.
 
+**Passes and multi-pass frames may be declared concisely and created atomically.** The `pass!` macro emits `#[derive(Plain)] #[kind(name = "...")]` and `impl Pass` for one or more pass marker types while keeping wire `KindId`s explicit. Inside `CreateBundle` (ADR-0021), a `BundleFrame` step can reference earlier effect and resource slots in the same bundle, a later placement or dispatch can join that frame (`BundleFrameRef::Texture(slot)` or `BundleFrameRef::Compute(slot)`) or bind an `Ends::Texture`/`Ends::Follows` frame's output texture directly by its frame slot, and rolling back a bundle that displaced a window's previous main frame restores that previous main frame intact.
+
 ## Consequences
 
 - A frame is checked when it is made and walked at `Render`: a pass is begun, its placements or its one effect draw recorded, and the next pass begun. Nothing is built, looked up, or refused at `Render`.

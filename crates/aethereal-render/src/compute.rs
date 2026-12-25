@@ -2,7 +2,7 @@
 //! they are made, as programs are, so a dispatch with one cannot fail (ADR-0026).
 
 use crate::effect::Read;
-use crate::program::{Binding, ProgramRefused};
+use crate::program::{Binding, BindingKind, ProgramRefused};
 use aethereal_actor::Bytes;
 use aethereal_data::{Bound, Plain, Str};
 
@@ -21,6 +21,35 @@ pub struct CreateCompute {
     pub entry: Str,
     pub bindings: Vec<Binding>,
     pub reads: Vec<Read>,
+}
+
+impl CreateCompute {
+    /// Starts a compute program from `wgsl` and `entry`, with no bindings or pass reads yet.
+    #[must_use]
+    pub fn new(wgsl: Bytes, entry: Str) -> Self {
+        Self { wgsl, entry, bindings: Vec::new(), reads: Vec::new() }
+    }
+
+    /// Replaces the declared resource bindings with `bindings`.
+    #[must_use]
+    pub fn with_bindings(mut self, bindings: Vec<Binding>) -> Self {
+        self.bindings = bindings;
+        self
+    }
+
+    /// Appends one resource binding at `@group(group) @binding(binding)`.
+    #[must_use]
+    pub fn with_binding(mut self, group: u32, binding: u32, kind: BindingKind) -> Self {
+        self.bindings.push(Binding { group, binding, kind });
+        self
+    }
+
+    /// Sets the frame targets read at group 0.
+    #[must_use]
+    pub fn with_reads(mut self, reads: Vec<Read>) -> Self {
+        self.reads = reads;
+        self
+    }
 }
 
 /// A compute program the renderer made, which any actor handed it may dispatch.

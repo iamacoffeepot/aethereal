@@ -3,7 +3,7 @@
 //! alone; the renderer draws one triangle over the target with a vertex stage of its own.
 
 use crate::frame::builder::{Depth16, Depth32, Float, Rgba8, Uint};
-use crate::program::{Binding, Blend, ProgramId, ProgramRefused};
+use crate::program::{Binding, BindingKind, Blend, ProgramId, ProgramRefused};
 use crate::shape::Shape;
 use aethereal_actor::Bytes;
 use aethereal_data::{
@@ -34,6 +34,43 @@ pub struct CreateEffect {
     pub bindings: Vec<Binding>,
     pub blend: Blend,
     pub shape: Shape,
+}
+
+impl CreateEffect {
+    /// Starts an opaque full-screen effect from `wgsl` and `fragment` targeting `shape`, with no pass reads or extra
+    /// bindings yet.
+    #[must_use]
+    pub fn new(wgsl: Bytes, fragment: Str, shape: Shape) -> Self {
+        Self { wgsl, fragment, reads: Vec::new(), bindings: Vec::new(), blend: Blend::Opaque, shape }
+    }
+
+    /// Sets the frame targets read at group 0.
+    #[must_use]
+    pub fn with_reads(mut self, reads: Vec<Read>) -> Self {
+        self.reads = reads;
+        self
+    }
+
+    /// Replaces the extra bindings (group 1 and above) with `bindings`.
+    #[must_use]
+    pub fn with_bindings(mut self, bindings: Vec<Binding>) -> Self {
+        self.bindings = bindings;
+        self
+    }
+
+    /// Appends one extra binding (group 1 and above).
+    #[must_use]
+    pub fn with_binding(mut self, group: u32, binding: u32, kind: BindingKind) -> Self {
+        self.bindings.push(Binding { group, binding, kind });
+        self
+    }
+
+    /// Sets the effect's blend mode.
+    #[must_use]
+    pub const fn with_blend(mut self, blend: Blend) -> Self {
+        self.blend = blend;
+        self
+    }
 }
 
 /// What an effect, a draw program, or a compute program reads of a target, and how its shader declares it. A target of

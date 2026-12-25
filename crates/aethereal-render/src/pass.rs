@@ -62,3 +62,73 @@ impl Pass for Main {}
 pub struct Interface;
 
 impl Pass for Interface {}
+
+/// Declares one or more [`Pass`] marker types with explicit wire kind names, eliminating per-pass boilerplate.
+///
+/// ```
+/// aethereal_render::pass!(pub struct Surfaces = "aether.doc.surfaces");
+///
+/// aethereal_render::pass! {
+///     /// Shadow depth pass.
+///     pub struct Shadow = "aether.doc.shadow";
+///     /// Main colour pass.
+///     struct Lighting = "aether.doc.lighting";
+/// }
+///
+/// let _ = aethereal_render::pass::PassName::of::<Surfaces>();
+/// let _ = aethereal_render::pass::PassName::of::<Shadow>();
+/// let _ = aethereal_render::pass::PassName::of::<Lighting>();
+/// ```
+#[macro_export]
+macro_rules! pass {
+    (
+        $(#[$meta:meta])*
+        $vis:vis struct $name:ident = $kind:literal
+    ) => {
+        $crate::pass! {
+            $(#[$meta])*
+            $vis struct $name = $kind;
+        }
+    };
+    (
+        $(
+            $(#[$meta:meta])*
+            $vis:vis struct $name:ident = $kind:literal;
+        )+
+    ) => {
+        $(
+            $(#[$meta])*
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, ::aethereal_data::Plain)]
+            #[kind(name = $kind)]
+            $vis struct $name;
+
+            impl $crate::pass::Pass for $name {}
+        )+
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Pass, PassName};
+    use aethereal_data::Plain;
+
+    #[derive(Plain)]
+    #[kind(name = "aether.test.manual_pass")]
+    struct ManualPass;
+
+    impl Pass for ManualPass {}
+
+    crate::pass!(struct MacroSingle = "aether.test.manual_pass");
+
+    crate::pass! {
+        struct MacroFirst = "aether.test.macro_first";
+        struct MacroSecond = "aether.test.macro_second";
+    }
+
+    #[test]
+    fn pass_macro_emits_identical_wire_pass_name_to_manual_derive() {
+        // Catches any divergence in `KindId` hashing or `Pass` trait wiring emitted by `pass!`.
+        assert_eq!(PassName::of::<MacroSingle>(), PassName::of::<ManualPass>());
+        assert_ne!(PassName::of::<MacroFirst>(), PassName::of::<MacroSecond>());
+    }
+}
