@@ -9,6 +9,7 @@ use aethereal_data::{Str, text};
 use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
+use core::f32::consts::TAU;
 
 fn build_wav(chunks: &[(&[u8; 4], &[u8])]) -> Vec<u8> {
     let mut body = Vec::new();
@@ -178,8 +179,10 @@ fn cubic_resampler_preserves_length_ratio_and_linear_ramp() {
 }
 
 #[test]
+#[allow(clippy::cast_possible_truncation)]
 fn convolver_ir_from_wav_bytes_matches_time_domain_impulse_and_respects_partition_cap() {
-    // Catches broken WAV-to-IR decoding, resampling, or partition-cap truncation in `ConvolverIr::from_wav_bytes`.
+    // Catches broken WAV-to-IR decoding, resampling, unit-energy normalization, or partition-cap truncation in
+    // `ConvolverIr::from_wav_bytes`.
     let mut impulse_interleaved = vec![0.0_f32; 64 * 2];
     impulse_interleaved[0] = 0.8;
     impulse_interleaved[1] = 0.4;
@@ -202,14 +205,218 @@ fn convolver_ir_from_wav_bytes_matches_time_domain_impulse_and_respects_partitio
     right[0] = 1.0;
     convolver.process_stereo(&mut left, &mut right, 0.0);
 
-    // Uniform partitioned convolution introduces one partition (32 frames) of block latency.
-    assert!((left[32] - 0.8).abs() < 1e-4);
-    assert!((right[32] - 0.4).abs() < 1e-4);
-    assert!((left[42] - 0.25).abs() < 1e-4);
-    assert!((right[42] + 0.5).abs() < 1e-4);
+    // Uniform partitioned convolution introduces one partition (32 frames) of block latency; `from_wav_bytes` scales
+    // both channels by `1.0 / max(energy_left, energy_right)` (`energy_left = sqrt(0.8^2 + 0.25^2)`).
+    let expected_scale = (1.0 / (0.8_f64 * 0.8 + 0.25 * 0.25).sqrt()) as f32;
+    assert!((left[32] - 0.8 * expected_scale).abs() < 1e-4);
+    assert!((right[32] - 0.4 * expected_scale).abs() < 1e-4);
+    assert!((left[42] - 0.25 * expected_scale).abs() < 1e-4);
+    assert!((right[42] + 0.5 * expected_scale).abs() < 1e-4);
 
     let capped = ConvolverIr::from_wav_bytes(&wav_bytes, 48_000, 32, 1).expect("capped WAV IR builds cleanly");
     assert_eq!(capped.partition_count(), 1);
+}
+
+fn channel_l2_energy(samples: &[f32]) -> f64 {
+    samples.iter().map(|&sample| f64::from(sample) * f64::from(sample)).sum::<f64>().sqrt()
+}
+
+#[allow(clippy::cast_precision_loss)]
+fn channel_rms(samples: &[f32]) -> f64 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+
+    (samples.iter().map(|&sample| f64::from(sample) * f64::from(sample)).sum::<f64>() / samples.len() as f64).sqrt()
+}
+
+#[test]
+#[allow(clippy::cast_precision_loss)]
+fn convolver_ir_from_wav_bytes_normalizes_hall_ir_to_unit_energy_without_clipping() {
+    // Catches peak-normalized real-world hall IR WAV files injecting +20..+28 dB of unintended wet convolution gain.
+    let sample_rate_hertz = 48_000_u32;
+    let hall_frames = 72_000_usize;
+    let partition_frames = 512_usize;
+    let max_partitions = 160_usize;
+
+    let mut raw_left = Vec::with_capacity(hall_frames);
+    let mut raw_right = Vec::with_capacity(hall_frames);
+    let mut state_left = 0x1234_5678_9ABC_DEF1_u64;
+    let mut state_right = 0xCAFE_BABE_DEAD_BEEF_u64;
+    let mut peak = 0.0_f32;
+    for frame in 0..hall_frames {
+        state_left = state_left.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        state_right = state_right.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        let noise_left = ((state_left >> 40) as f32 / (1_u32 << 24) as f32) * 2.0 - 1.0;
+        let noise_right = ((state_right >> 40) as f32 / (1_u32 << 24) as f32) * 2.0 - 1.0;
+        let envelope = (-6.9078 * frame as f32 / hall_frames as f32).exp();
+        let left_sample = noise_left * envelope;
+        let right_sample = noise_right * envelope;
+        peak = peak.max(left_sample.abs()).max(right_sample.abs());
+        raw_left.push(left_sample);
+        raw_right.push(right_sample);
+    }
+
+    let peak_scale = 0.7 / peak;
+    let mut interleaved = Vec::with_capacity(hall_frames * 2);
+    for frame in 0..hall_frames {
+        raw_left[frame] *= peak_scale;
+        raw_right[frame] *= peak_scale;
+        interleaved.push(raw_left[frame]);
+        interleaved.push(raw_right[frame]);
+    }
+    let raw_max_energy = channel_l2_energy(&raw_left).max(channel_l2_energy(&raw_right));
+    assert!(raw_max_energy > 10.0, "test fixture hall IR must exceed 10.0 raw energy, got {raw_max_energy}");
+
+    let wav_bytes = encode_wav_pcm16(&interleaved, sample_rate_hertz);
+    let ir = Arc::new(
+        ConvolverIr::from_wav_bytes(&wav_bytes, sample_rate_hertz, partition_frames, max_partitions)
+            .expect("hall IR WAV decodes and partitions cleanly"),
+    );
+
+    let mut convolver = PartitionedConvolver::new(sample_rate_hertz, partition_frames, max_partitions);
+    let _ = convolver.swap_ir(Some(ir));
+
+    // Verify recovered impulse response energy is unit-normalized.
+    let probe_frames = hall_frames + partition_frames * 2;
+    let mut ir_left = vec![0.0_f32; probe_frames];
+    let mut ir_right = vec![0.0_f32; probe_frames];
+    ir_left[0] = 1.0;
+    ir_right[0] = 1.0;
+    convolver.process_stereo(&mut ir_left, &mut ir_right, 0.0);
+    let normalized_energy = channel_l2_energy(&ir_left).max(channel_l2_energy(&ir_right));
+    assert!(
+        (normalized_energy - 1.0).abs() < 1e-3,
+        "decoded hall IR must normalize to unit L2 energy, got {normalized_energy}"
+    );
+
+    // Convolve a steady multi-harmonic piano chord and verify bounded, unity-calibrated wet output.
+    convolver.reset_state();
+    let signal_frames = 16_384_usize;
+    let mut wet_left = Vec::with_capacity(signal_frames);
+    let mut wet_right = Vec::with_capacity(signal_frames);
+    for frame in 0..signal_frames {
+        let time_seconds = frame as f32 / sample_rate_hertz as f32;
+        let chord = 0.14 * (TAU * 261.63 * time_seconds).sin()
+            + 0.12 * (TAU * 329.63 * time_seconds).sin()
+            + 0.12 * (TAU * 392.00 * time_seconds).sin()
+            + 0.08 * (TAU * 523.25 * time_seconds).sin();
+        wet_left.push(chord);
+        wet_right.push(chord);
+    }
+    let dry_rms = channel_rms(&wet_left);
+    convolver.process_stereo(&mut wet_left, &mut wet_right, 0.0);
+
+    let mut wet_peak = 0.0_f32;
+    for (&left_sample, &right_sample) in wet_left.iter().zip(&wet_right) {
+        assert!(left_sample.is_finite() && right_sample.is_finite(), "hall convolution output must stay finite");
+        wet_peak = wet_peak.max(left_sample.abs()).max(right_sample.abs());
+    }
+    let wet_rms = channel_rms(&wet_left[4_096..]).max(channel_rms(&wet_right[4_096..]));
+    assert!(wet_peak < 1.0, "unit-energy hall IR must not clip wet chord output (wet_peak={wet_peak})");
+    assert!(
+        wet_rms > dry_rms * 0.25 && wet_rms < dry_rms * 2.5,
+        "wet hall RMS must remain unity-calibrated relative to dry RMS (wet_rms={wet_rms}, dry_rms={dry_rms})"
+    );
+}
+
+#[test]
+fn convolver_ir_from_wav_bytes_keeps_unit_dirac_unity_and_silent_ir_zero() {
+    // Catches unit-Dirac gain drift, uncalibrated quiet IRs, or division-by-zero NaNs on silent WAV IRs.
+    let partition_frames = 32_usize;
+
+    let mut dirac = vec![0.0_f32; 64 * 2];
+    dirac[0] = 1.0;
+    dirac[1] = 1.0;
+    let dirac_wav = encode_wav_f32(&dirac, 48_000);
+    let dirac_ir = Arc::new(
+        ConvolverIr::from_wav_bytes(&dirac_wav, 48_000, partition_frames, 4).expect("unit Dirac WAV loads cleanly"),
+    );
+
+    let mut convolver = PartitionedConvolver::new(48_000, partition_frames, 4);
+    let _ = convolver.swap_ir(Some(dirac_ir));
+    let mut left = vec![0.0_f32; 96];
+    let mut right = vec![0.0_f32; 96];
+    left[0] = 1.0;
+    right[0] = 1.0;
+    convolver.process_stereo(&mut left, &mut right, 0.0);
+    assert!((left[partition_frames] - 1.0).abs() < 1e-5);
+    assert!((right[partition_frames] - 1.0).abs() < 1e-5);
+    for frame in 0..left.len() {
+        if frame != partition_frames {
+            assert!(left[frame].abs() < 1e-5 && right[frame].abs() < 1e-5);
+        }
+    }
+
+    // Quiet -18 dB impulse calibrates to the same 0 dB unity reference as a full-scale Dirac.
+    let mut quiet = vec![0.0_f32; 64 * 2];
+    quiet[0] = 0.125;
+    quiet[1] = 0.125;
+    let quiet_wav = encode_wav_f32(&quiet, 48_000);
+    let quiet_ir = Arc::new(
+        ConvolverIr::from_wav_bytes(&quiet_wav, 48_000, partition_frames, 4).expect("quiet WAV IR loads cleanly"),
+    );
+    let _ = convolver.swap_ir(Some(quiet_ir));
+    let mut quiet_left = vec![0.0_f32; 96];
+    let mut quiet_right = vec![0.0_f32; 96];
+    quiet_left[0] = 1.0;
+    quiet_right[0] = 1.0;
+    convolver.process_stereo(&mut quiet_left, &mut quiet_right, 0.0);
+    assert!((quiet_left[partition_frames] - 1.0).abs() < 1e-5);
+    assert!((quiet_right[partition_frames] - 1.0).abs() < 1e-5);
+
+    // All-zero silent WAV IR stays strictly silent with zero NaNs or infinities.
+    let silent = vec![0.0_f32; 64 * 2];
+    let silent_wav = encode_wav_f32(&silent, 48_000);
+    let silent_ir = Arc::new(
+        ConvolverIr::from_wav_bytes(&silent_wav, 48_000, partition_frames, 4).expect("silent WAV IR loads cleanly"),
+    );
+    let _ = convolver.swap_ir(Some(silent_ir));
+    let mut out_left = vec![0.5_f32; 96];
+    let mut out_right = vec![-0.5_f32; 96];
+    convolver.process_stereo(&mut out_left, &mut out_right, 0.0);
+    for (&left_sample, &right_sample) in out_left.iter().zip(&out_right) {
+        assert!(left_sample.is_finite() && right_sample.is_finite());
+        assert_eq!(left_sample, 0.0);
+        assert_eq!(right_sample, 0.0);
+    }
+}
+
+#[test]
+fn convolver_ir_from_wav_bytes_preserves_stereo_balance_ratio() {
+    // Catches independent per-channel normalization destroying the left/right stereo balance of an asymmetric IR.
+    let partition_frames = 32_usize;
+    let tap_frames = [0_usize, 3, 7, 11, 15, 19, 23, 27];
+    let mut asymmetric = vec![0.0_f32; 64 * 2];
+    for &tap in &tap_frames {
+        asymmetric[tap * 2] = 0.5;
+        asymmetric[tap * 2 + 1] = 0.25;
+    }
+    let wav_bytes = encode_wav_f32(&asymmetric, 48_000);
+    let ir = Arc::new(
+        ConvolverIr::from_wav_bytes(&wav_bytes, 48_000, partition_frames, 4).expect("asymmetric WAV IR loads cleanly"),
+    );
+
+    let mut convolver = PartitionedConvolver::new(48_000, partition_frames, 4);
+    let _ = convolver.swap_ir(Some(ir));
+    let mut left = vec![0.0_f32; 96];
+    let mut right = vec![0.0_f32; 96];
+    left[0] = 1.0;
+    right[0] = 1.0;
+    convolver.process_stereo(&mut left, &mut right, 0.0);
+
+    let left_energy = channel_l2_energy(&left);
+    let right_energy = channel_l2_energy(&right);
+    assert!((left_energy - 1.0).abs() < 1e-4, "dominant left channel must normalize to 1.0, got {left_energy}");
+    assert!(
+        (right_energy - 0.5).abs() < 1e-4,
+        "subordinate right channel must preserve 2:1 balance (0.5), got {right_energy}"
+    );
+    for &tap in &tap_frames {
+        let idx = partition_frames + tap;
+        let ratio = left[idx] / right[idx];
+        assert!((ratio - 2.0).abs() < 1e-4, "stereo balance ratio must remain 2.0 at tap {tap}, got {ratio}");
+    }
 }
 
 #[test]
