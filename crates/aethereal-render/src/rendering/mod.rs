@@ -28,7 +28,7 @@ use crate::text::{
     CreateFont, CreateGlyphAtlas, CreateText, FontId, FontMade, FontMetrics, GlyphAtlasMade, MoveText, PlaceText,
     ReadMetrics, RewrapText, TextId, TextMade, TextPlaced, UpdateText, WriteText,
 };
-use crate::texture::{CreateTexture, TextureId, Textured};
+use crate::texture::{CreateTexture, CreateTexture3d, Texture3dId, TextureId, Textured, Textured3d, WriteTexture3d};
 use crate::timing::{TimeFrame, Timed};
 use crate::uniforms::{CreateUniforms, Uniformed, UniformsId, WriteUniforms};
 use aethereal_actor::{Handle, Reply, Subscribers, actor, protocol};
@@ -77,6 +77,8 @@ pub struct Renderer {
 #[protocol(
     CreateMesh(answers = Meshed),
     CreateTexture(answers = Textured),
+    CreateTexture3d(answers = Textured3d),
+    WriteTexture3d,
     CreateProgram(answers = Programmed),
     CreateCompute(answers = Computed),
 
@@ -129,6 +131,7 @@ pub struct Rendering;
 pub enum Release {
     Mesh(MeshId),
     Texture(TextureId),
+    Texture3d(Texture3dId),
     Program(ProgramId),
     Compute(ComputeId),
     Instances(InstancesId),
@@ -162,6 +165,16 @@ impl Renderer {
     #[request]
     fn create_texture(&mut self, create: CreateTexture, turn: &mut Turn<'_, Self>) -> Result<Textured, Fault> {
         self.handle_create_texture(create, turn)
+    }
+
+    #[request]
+    fn create_texture_3d(&mut self, create: CreateTexture3d, turn: &mut Turn<'_, Self>) -> Result<Textured3d, Fault> {
+        self.handle_create_texture_3d(create, turn)
+    }
+
+    #[tell]
+    fn write_texture_3d(&mut self, write: WriteTexture3d, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_write_texture_3d(&write, turn)
     }
 
     #[request]

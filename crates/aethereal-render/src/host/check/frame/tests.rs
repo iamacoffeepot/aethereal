@@ -7,7 +7,7 @@ use crate::frame::builder::FrameBuilder;
 use crate::frame::builder::{Effect, Float, Onto, Uint, depth, samples, scale};
 use crate::frame::{Frame, TargetSpec};
 use crate::host::check::dispatch::Use;
-use crate::host::check::placement::{Fits, Reads};
+use crate::host::check::placement::{Fits, Reads, Texture3dInfo};
 use crate::instances::InstancesId;
 use crate::mesh::{MeshId, VertexLayout};
 use crate::pass::Compute;
@@ -15,7 +15,7 @@ use crate::pass::{Pass, PassName};
 use crate::placement::{Bind, JoinRefused, Resource};
 use crate::program::BindingKind;
 use crate::storage::StorageId;
-use crate::texture::{TextureFormat, TextureId};
+use crate::texture::{Texture3dId, TextureFormat, TextureId};
 use crate::uniforms::UniformsId;
 use aethereal_data::Plain;
 use aethereal_data::{Budget, from_bytes};
@@ -95,6 +95,14 @@ impl Finds for Kept {
 
     fn uses(&self, _: StorageId) -> Vec<Use> {
         Vec::new()
+    }
+
+    fn texture_3d_uses(&self, _: Texture3dId) -> Vec<Use> {
+        Vec::new()
+    }
+
+    fn texture_3d(&self, _: Texture3dId) -> Option<Texture3dInfo> {
+        None
     }
 }
 

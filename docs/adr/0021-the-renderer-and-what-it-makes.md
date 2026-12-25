@@ -66,15 +66,17 @@ surface.present(&asked);           // each window: presents the frame it kept if
 **An actor makes a mesh, a texture, or a program by asking for it.** Each is answered with the resource's id or a refusal that says why (ADR-0017: `turn.to(target).ask`, `Answer`):
 
 ```rust
-CreateMesh    { layout: VertexLayout, vertices: Bytes, indices: Bytes }           -> Made<MeshId> | Refused
-CreateTexture { width: u32, height: u32, format: TextureFormat, pixels: Bytes }     -> Made<TextureId> | Refused
+CreateMesh      { layout: VertexLayout, vertices: Bytes, indices: Bytes }         -> Made<MeshId> | Refused
+CreateTexture   { width: u32, height: u32, format: TextureFormat, pixels: Bytes } -> Made<TextureId> | Refused
+CreateTexture3d { width: u32, height: u32, depth: u32, format: TextureFormat, writable: bool, pixels: Bytes } -> Textured3d
+WriteTexture3d  { texture: Texture3dId, pixels: Bytes }                           // no answer; maker only
 CreateProgram {
     wgsl: Bytes,                      // the WGSL, as UTF-8
     vertex: String,                     // the vertex stage's entry point
     fragment: String,                   // the fragment stage's entry point
     layout: VertexLayout,               // the vertex buffer it reads: stride, and each attribute's location, format, offset
     instances: PerInstance,             // what it reads once per instance: nothing, or a record laid out so (ADR-0023)
-    bindings: Vec<Binding>,             // what it binds, by group and binding: a uniform block or read-only storage of a size, a texture, a sampler
+    bindings: Vec<Binding>,             // what it binds, by group and binding: a uniform block or read-only storage of a size, a 2D or 3D texture, a sampler
     reads: Vec<Read>,                   // the targets of its frame it reads at group 0, most often none (ADR-0025)
     state: Fixed,                       // blending (opaque, alpha, additive, multiply), depth (off, test, test and write), culling, coverage
 }                                                                                     -> Made<ProgramId> | Refused
@@ -89,7 +91,12 @@ Release { id }                                                                  
 **Everything is checked when it is made, and nothing when it is drawn.** A resource that is made can be drawn:
 
 - A mesh's indices are each less than its vertex count, its vertex bytes are a whole number of its layout's stride, and every attribute lies inside the stride.
-- A texture's bytes are its width times its height times its format's size.
+- A 2D texture's bytes are its width times its height times its format's size. A 3D texture's dimensions are each
+  within the GPU's `max_texture_dimension_3d`, its volume fits within the 256 MiB / `max_buffer_size` budget, a
+  `writable: true` volume uses a WebGPU-portable storage format (`Rgba8` or `Rgba16Float`), and its `pixels` blob is
+  either the exact `width * height * depth * format.bytes()` payload or empty when `writable` is `true` (allocating
+  a zero-initialized GPU volume). Sampled 3D float textures (`BindingKind::Texture3d`, WGSL `texture_3d<f32>`) are
+  bound in draw, effect, and compute programs; `WriteTexture3d` replaces a volume's texels for its maker.
 - A program's WGSL is parsed and validated with naga, in the render root's turn, with no capability beyond what every WebGPU device has. Its entry points exist and are a vertex and a fragment stage. Each input of the vertex stage is an attribute of `layout`, at its location and of its kind of number (`f32` or `u32`), of any count of components, as WebGPU fills what a format lacks. Each binding the shader uses is in `bindings`, at its group and binding and of its kind, and a uniform block's or a storage buffer's bytes are at least what the shader reads of it. A storage buffer is one the shader only reads (`var<storage, read>`), from either stage, as WebGPU lets a vertex stage read storage it does not write; one it writes is refused (ADR-0023). Then the pipeline is made. **Before it is, the render root also checks what WebGPU checks as it makes the pipeline**, where natively wgpu stops the program and a browser makes an invalid pipeline:
   - the fragment stage reads each of its locations as the vertex stage writes it, of the same type and interpolation;
   - the fragment stage writes a `vec4<f32>` at location 0, the colour drawn, or a `u32` or a vector of them for a shape of whole numbers, which takes no blend (ADR-0025);

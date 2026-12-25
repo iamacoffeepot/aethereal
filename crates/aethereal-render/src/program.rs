@@ -4,6 +4,7 @@
 use crate::effect::Read;
 use crate::mesh::{MeshRefused, VertexLayout};
 use crate::shape::Shape;
+pub use crate::texture::StorageTexture3dFormat;
 use aethereal_actor::Bytes;
 use aethereal_data::{Bound, Plain, Str};
 
@@ -69,6 +70,11 @@ pub enum BindingKind {
     Storage { bytes: u32, access: Access },
     /// A two-dimensional texture of floats, as every [`TextureFormat`](crate::texture::TextureFormat) is read.
     Texture,
+    /// A three-dimensional texture of floats (`texture_3d<f32>`), sampled from draw, effect, or compute stages.
+    Texture3d,
+    /// A compute-writable three-dimensional storage texture (`texture_storage_3d<..., write>`), valid only in compute
+    /// programs (ADR-0026).
+    StorageTexture3d { format: StorageTexture3dFormat },
     /// A sampler that filters.
     Sampler,
 }
@@ -217,9 +223,11 @@ pub enum ProgramRefused {
     Unbound { group: u32, binding: u32 },
     /// The shader uses a binding as another kind than `bindings` lists, or reads more of a uniform block or a storage
     /// buffer than its bytes, or declares a storage buffer to be written that is listed to be read, or to be read that
-    /// is listed to be written, or binds what a program cannot: a texture that is not two-dimensional floats.
+    /// is listed to be written, or declares a storage texture with another format or access mode, or binds an
+    /// unsupported texture kind.
     Mismatch { group: u32, binding: u32 },
-    /// A draw program or an effect lists storage to write, which only a compute program writes (ADR-0026).
+    /// A draw program or an effect lists writable storage or a storage texture, which only a compute program writes
+    /// (ADR-0026).
     Writes { group: u32, binding: u32 },
     /// `bindings` lists two at one place.
     Repeated { group: u32, binding: u32 },

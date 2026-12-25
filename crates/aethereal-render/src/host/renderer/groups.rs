@@ -20,6 +20,7 @@ pub(super) struct Entry {
 pub(super) enum Binds {
     Buffer(wgpu::Buffer),
     Texture { texture: u64, view: wgpu::TextureView },
+    Texture3d(wgpu::TextureView),
     Sampler(wgpu::Sampler),
 }
 
@@ -69,7 +70,9 @@ fn made(
                 .map(|entry| {
                     let resource = match &entry.holds {
                         Binds::Buffer(buffer) => buffer.as_entire_binding(),
-                        Binds::Texture { view, .. } => wgpu::BindingResource::TextureView(view),
+                        Binds::Texture { view, .. } | Binds::Texture3d(view) => {
+                            wgpu::BindingResource::TextureView(view)
+                        }
                         Binds::Sampler(sampler) => wgpu::BindingResource::Sampler(sampler),
                     };
                     wgpu::BindGroupEntry { binding: entry.binding, resource }

@@ -146,6 +146,14 @@ impl Finds for Kept {
     fn uses(&self, storage: StorageId) -> Vec<Use> {
         self.uses.iter().filter(|(used, _)| *used == storage).map(|(_, used)| *used).collect()
     }
+
+    fn texture_3d_uses(&self, _: Texture3dId) -> Vec<Use> {
+        Vec::new()
+    }
+
+    fn texture_3d(&self, _: Texture3dId) -> Option<Texture3dInfo> {
+        None
+    }
 }
 
 /// A frame that ends on a texture, [`MAPPED`], with one pass, [`Main`].

@@ -53,7 +53,7 @@ use readback::{copy_frame, copy_texture, mapped_bytes};
 #[cfg(test)]
 use render::{Drawable, Issued, MOST_TIMED_PASSES, SPARE_STAMP_READS};
 use render::{StampPool, log_held};
-use resources::{Compute, Instances, Mesh, Origin, Program, Storage, Texture, Uniforms};
+use resources::{Compute, Instances, Mesh, Origin, Program, Storage, Texture, Texture3d, Uniforms};
 
 /// What the renderer is made from: the GPU the chassis opened; the front the chassis hands it each window's frame
 /// through, with a slot for each window's surface it keeps ([`WindowSurface::new`](crate::surface::WindowSurface::new)),
@@ -87,6 +87,7 @@ pub struct Kept {
     makers: Makers,
     meshes: Weighed<Mesh>,
     textures: Weighed<Texture>,
+    textures_3d: Weighed<Texture3d>,
     programs: Made<Program>,
     computes: Made<Compute>,
     instances: Weighed<Instances>,
@@ -225,6 +226,7 @@ impl Kept {
             makers: Makers::default(),
             meshes: Weighed::default(),
             textures: Weighed::default(),
+            textures_3d: Weighed::default(),
             programs: Made::default(),
             computes: Made::default(),
             instances: Weighed::default(),

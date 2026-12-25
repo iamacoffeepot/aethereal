@@ -8,7 +8,7 @@ use crate::mesh::MeshId;
 use crate::pass::{Pass, PassName};
 use crate::program::ProgramId;
 use crate::storage::StorageId;
-use crate::texture::TextureId;
+use crate::texture::{Texture3dId, TextureId};
 use crate::uniforms::UniformsId;
 use aethereal_data::Plain;
 
@@ -65,14 +65,15 @@ pub struct Bind {
     pub to: Resource,
 }
 
-/// What is bound: uniforms to a uniform block, storage to a storage buffer, a texture to a texture, or a way of
-/// sampling to a sampler.
+/// What is bound: uniforms to a uniform block, storage to a storage buffer, a 2D or 3D texture to a texture or
+/// storage-texture slot, or a way of sampling to a sampler.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.render.resource")]
 pub enum Resource {
     Uniforms(UniformsId),
     Storage(StorageId),
     Texture(TextureId),
+    Texture3d(Texture3dId),
     Sampler(Sampling),
 }
 

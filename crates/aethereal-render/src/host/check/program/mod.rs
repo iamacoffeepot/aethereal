@@ -9,6 +9,7 @@ use crate::host::picking;
 use crate::mesh::{VertexFormat, VertexLayout};
 use crate::program::{
     Access, Binding, BindingKind, Blend, Coverage, CreateProgram, Depth, PerInstance, ProgramRefused, Stage,
+    StorageTexture3dFormat,
 };
 use crate::shape::{ColourFormat, DepthFormat, Samples, Shape};
 use aethereal_data::Str;
@@ -148,7 +149,10 @@ pub fn check_bindings(bindings: &[Binding], textures: u32, limits: &wgpu::Limits
         let sized = match listed.kind {
             BindingKind::Uniform { bytes } => Some((bytes, limits.max_uniform_buffer_binding_size)),
             BindingKind::Storage { bytes, .. } => Some((bytes, limits.max_storage_buffer_binding_size)),
-            BindingKind::Texture | BindingKind::Sampler => None,
+            BindingKind::Texture
+            | BindingKind::Texture3d
+            | BindingKind::StorageTexture3d { .. }
+            | BindingKind::Sampler => None,
         };
         if let Some((bytes, most)) = sized {
             let bound = bytes > 0 && u64::from(bytes) <= most;
@@ -161,6 +165,10 @@ pub fn check_bindings(bindings: &[Binding], textures: u32, limits: &wgpu::Limits
         (BindingKind::Uniform { bytes: 0 }, limits.max_uniform_buffers_per_shader_stage),
         (BindingKind::Storage { bytes: 0, access: Access::Read }, limits.max_storage_buffers_per_shader_stage),
         (BindingKind::Texture, limits.max_sampled_textures_per_shader_stage),
+        (
+            BindingKind::StorageTexture3d { format: StorageTexture3dFormat::Rgba8 },
+            limits.max_storage_textures_per_shader_stage,
+        ),
         (BindingKind::Sampler, limits.max_samplers_per_shader_stage),
     ];
     for (kind, most) in most {
@@ -178,10 +186,12 @@ pub fn check_bindings(bindings: &[Binding], textures: u32, limits: &wgpu::Limits
     Ok(())
 }
 
-/// Checks that `bindings` lists no storage to write: what a draw program or an effect binds, which only reads.
+/// Checks that `bindings` lists no storage buffer or storage texture to write: what a draw program or an effect
+/// binds, which only reads.
 pub fn check_reads_only(bindings: &[Binding]) -> Result<(), ProgramRefused> {
-    let writes =
-        bindings.iter().find(|listed| matches!(listed.kind, BindingKind::Storage { access: Access::Write, .. }));
+    let writes = bindings.iter().find(|listed| {
+        matches!(listed.kind, BindingKind::Storage { access: Access::Write, .. } | BindingKind::StorageTexture3d { .. })
+    });
     if let Some(listed) = writes {
         return Err(ProgramRefused::Writes { group: listed.group, binding: listed.binding });
     }
@@ -189,13 +199,14 @@ pub fn check_reads_only(bindings: &[Binding]) -> Result<(), ProgramRefused> {
     Ok(())
 }
 
-/// Whether two kinds of binding are the same kind, whatever their sizes and access.
+/// Whether two kinds of binding share one per-stage WebGPU resource limit, whatever their sizes, access, or format.
 const fn same_kind(one: BindingKind, other: BindingKind) -> bool {
     matches!(
         (one, other),
         (BindingKind::Uniform { .. }, BindingKind::Uniform { .. })
             | (BindingKind::Storage { .. }, BindingKind::Storage { .. })
-            | (BindingKind::Texture, BindingKind::Texture)
+            | (BindingKind::Texture | BindingKind::Texture3d, BindingKind::Texture | BindingKind::Texture3d)
+            | (BindingKind::StorageTexture3d { .. }, BindingKind::StorageTexture3d { .. })
             | (BindingKind::Sampler, BindingKind::Sampler)
     )
 }
@@ -381,6 +392,17 @@ pub fn check_uses<U: Into<Used>>(
             }
             (AddressSpace::Handle, TypeInner::Image { dim, arrayed, class }, Used::Listed(BindingKind::Texture)) => {
                 *dim == ImageDimension::D2 && !*arrayed && *class == float_texture
+            }
+            (AddressSpace::Handle, TypeInner::Image { dim, arrayed, class }, Used::Listed(BindingKind::Texture3d)) => {
+                *dim == ImageDimension::D3 && !*arrayed && *class == float_texture
+            }
+            (
+                AddressSpace::Handle,
+                TypeInner::Image { dim, arrayed, class },
+                Used::Listed(BindingKind::StorageTexture3d { format }),
+            ) => {
+                let expected = ImageClass::Storage { format: format.naga(), access: StorageAccess::STORE };
+                *dim == ImageDimension::D3 && !*arrayed && *class == expected
             }
             (AddressSpace::Handle, TypeInner::Image { dim, arrayed, class }, Used::Read(read)) => {
                 *dim == ImageDimension::D2 && !*arrayed && *class == read

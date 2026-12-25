@@ -4,14 +4,15 @@
 use super::*;
 use crate::dispatch::Runs;
 use crate::frame::FrameId;
-use crate::host::check::placement::{Fits, Reads};
+use crate::host::check::placement::{Fits, Reads, Texture3dInfo};
 use crate::instances::InstancesId;
 use crate::mesh::{MeshId, VertexLayout};
 use crate::pass::Pass;
 use crate::pass::{Compute, Main};
 use crate::placement::JoinRefused;
 use crate::program::ProgramId;
-use crate::texture::TextureId;
+use crate::program::StorageTexture3dFormat;
+use crate::texture::{Texture3dId, TextureFormat, TextureId};
 use crate::uniforms::UniformsId;
 use aethereal_data::Plain;
 use aethereal_data::{Budget, from_bytes};
@@ -64,6 +65,7 @@ struct Kept {
     most: u32,
     reads: Vec<(u64, u64)>,
     uses: Vec<(StorageId, Use)>,
+    texture_3d_uses: Vec<(Texture3dId, Use)>,
 }
 
 impl Kept {
@@ -78,7 +80,15 @@ impl Kept {
             Array { group: 0, binding: 2, fixed: 0, stride: 16 },
         ];
 
-        Self { bindings, targets: Vec::new(), arrays, most: 65_535, reads: Vec::new(), uses: Vec::new() }
+        Self {
+            bindings,
+            targets: Vec::new(),
+            arrays,
+            most: 65_535,
+            reads: Vec::new(),
+            uses: Vec::new(),
+            texture_3d_uses: Vec::new(),
+        }
     }
 }
 
@@ -123,8 +133,21 @@ impl Finds for Kept {
         }
     }
 
+    fn texture_3d_uses(&self, texture: Texture3dId) -> Vec<Use> {
+        self.texture_3d_uses.iter().filter(|(used, _)| *used == texture).map(|(_, used)| *used).collect()
+    }
+
     fn has_texture(&self, _: TextureId) -> bool {
         false
+    }
+
+    fn texture_3d(&self, id: Texture3dId) -> Option<Texture3dInfo> {
+        match id.raw() {
+            90 | 93 => Some(Texture3dInfo { format: TextureFormat::Rgba16Float, writable: true }),
+            91 => Some(Texture3dInfo { format: TextureFormat::Rgba16Float, writable: false }),
+            92 => Some(Texture3dInfo { format: TextureFormat::Rgba8, writable: true }),
+            _ => None,
+        }
     }
 }
 
@@ -153,6 +176,14 @@ impl Dispatches for Kept {
         match id {
             FIELD => Some(ME),
             PULL | THEIRS => Some(OTHER),
+            _ => None,
+        }
+    }
+
+    fn texture_3d_maker(&self, id: Texture3dId) -> Option<ActorId> {
+        match id.raw() {
+            90..=92 => Some(ME),
+            93 => Some(OTHER),
             _ => None,
         }
     }
@@ -421,4 +452,93 @@ fn workgroups_read_from_storage_join_the_order_of_dispatches_and_frames() {
     );
     assert_eq!(check(&in_map, ME, &with(from_inset.clone(), vec![(INSET.id, MAP.id)])), Err(DispatchRefused::Round));
     assert_eq!(check(&in_map, ME, &with(from_inset, Vec::new())), counted);
+}
+
+#[test]
+fn storage_texture_3d_checks_writable_format_owner_and_aliasing() {
+    // Catches a dispatch binding a non-writable 3D texture, wrong format, another actor's volume, or aliasing the
+    // same 3D texture as both sampled and storage-write in one dispatch.
+    let mut kept = Kept::new();
+    kept.bindings = vec![
+        Binding {
+            group: 0,
+            binding: 0,
+            kind: BindingKind::StorageTexture3d { format: StorageTexture3dFormat::Rgba16Float },
+        },
+        Binding { group: 0, binding: 1, kind: BindingKind::Texture3d },
+    ];
+    let writable_f16 = Texture3dId::new(90);
+    let readonly_f16 = Texture3dId::new(91);
+    let writable_u8 = Texture3dId::new(92);
+    let others_f16 = Texture3dId::new(93);
+    let missing = Texture3dId::new(99);
+    let make = |dst: Texture3dId, src: Texture3dId| CreateDispatch {
+        join: Dispatch::to::<Compute>(
+            Frame::Main(window(0)),
+            SIMULATE,
+            vec![
+                Bind { group: 0, binding: 0, to: Resource::Texture3d(dst) },
+                Bind { group: 0, binding: 1, to: Resource::Texture3d(src) },
+            ],
+        ),
+        size: Invocations::Workgroups([1, 1, 1]),
+        runs: Runs::UntilReleased,
+    };
+
+    assert_eq!(check(&make(writable_f16, readonly_f16), ME, &kept), Ok(Grid::Workgroups([1, 1, 1])));
+    assert_eq!(
+        check(&make(readonly_f16, writable_f16), ME, &kept),
+        Err(DispatchRefused::Bindings { why: JoinRefused::Mismatch { group: 0, binding: 0 } })
+    );
+    assert_eq!(
+        check(&make(writable_u8, readonly_f16), ME, &kept),
+        Err(DispatchRefused::Bindings { why: JoinRefused::Mismatch { group: 0, binding: 0 } })
+    );
+    assert_eq!(
+        check(&make(missing, readonly_f16), ME, &kept),
+        Err(DispatchRefused::Bindings { why: JoinRefused::Missing { group: 0, binding: 0 } })
+    );
+    assert_eq!(
+        check(&make(others_f16, readonly_f16), ME, &kept),
+        Err(DispatchRefused::NotOwner { group: 0, binding: 0 })
+    );
+    assert_eq!(
+        check(&make(writable_f16, writable_f16), ME, &kept),
+        Err(DispatchRefused::Aliased { group: 0, binding: 0 })
+    );
+}
+
+#[test]
+fn storage_texture_3d_joins_same_pass_written_and_cross_frame_round_ordering() {
+    // Catches 3D storage textures omitted from same-pass `Written` conflict checks or cross-frame `Round` cycle checks.
+    let mut kept = Kept::new();
+    kept.bindings = vec![Binding {
+        group: 0,
+        binding: 0,
+        kind: BindingKind::StorageTexture3d { format: StorageTexture3dFormat::Rgba16Float },
+    }];
+    let vol = Texture3dId::new(90);
+    let in_map = CreateDispatch {
+        join: Dispatch::to::<Compute>(
+            Frame::Texture(MAP),
+            SIMULATE,
+            vec![Bind { group: 0, binding: 0, to: Resource::Texture3d(vol) }],
+        ),
+        size: Invocations::Workgroups([1, 1, 1]),
+        runs: Runs::UntilReleased,
+    };
+
+    let mut same_pass_reader = Kept::new();
+    same_pass_reader.bindings = kept.bindings.clone();
+    same_pass_reader.texture_3d_uses =
+        vec![(vol, Use { frame: Frame::Texture(MAP), pass: PassName::of::<Compute>(), access: Access::Read })];
+
+    let mut round = Kept::new();
+    round.bindings = kept.bindings;
+    round.reads = vec![(MAP.id, INSET.id)];
+    round.texture_3d_uses =
+        vec![(vol, Use { frame: Frame::Texture(INSET), pass: PassName::of::<Compute>(), access: Access::Read })];
+
+    assert_eq!(check(&in_map, ME, &same_pass_reader), Err(DispatchRefused::Written));
+    assert_eq!(check(&in_map, ME, &round), Err(DispatchRefused::Round));
 }

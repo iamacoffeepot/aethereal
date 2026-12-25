@@ -15,6 +15,7 @@ use crate::pass::PassName;
 use crate::placement::{Bind, Resource};
 use crate::program::{Access, Binding, BindingKind};
 use crate::storage::StorageId;
+use crate::texture::Texture3dId;
 use aethereal_data::ActorId;
 
 impl Invocations {
@@ -86,6 +87,8 @@ pub trait Dispatches: Finds {
     fn compute(&self, id: ComputeId) -> Option<Computes<'_>>;
     /// The actor that made the storage kept under `id`: none when none is.
     fn maker(&self, id: StorageId) -> Option<ActorId>;
+    /// The actor that made the 3D texture kept under `id`: none when none is.
+    fn texture_3d_maker(&self, id: Texture3dId) -> Option<ActorId>;
     /// The most workgroups the GPU dispatches along one dimension.
     fn most_workgroups(&self) -> u32;
 }
@@ -122,6 +125,23 @@ pub fn check(create: &CreateDispatch, by: ActorId, kept: &impl Dispatches) -> Re
             return Err(DispatchRefused::Aliased { group, binding });
         }
     }
+    let textured = textured_3d(&join.bindings, compute.bindings);
+    let textured_access: Vec<(Texture3dId, Access)> =
+        textured.iter().map(|(_, texture, access)| (*texture, *access)).collect();
+    for (bind, texture, access) in &textured {
+        if *access == Access::Read {
+            continue;
+        }
+        let (group, binding) = (bind.group, bind.binding);
+        let mine = kept.texture_3d_maker(*texture) == Some(by);
+        if !mine {
+            return Err(DispatchRefused::NotOwner { group, binding });
+        }
+        let aliased = textured_access.iter().filter(|(other, _)| other == texture).count() > 1;
+        if aliased {
+            return Err(DispatchRefused::Aliased { group, binding });
+        }
+    }
     let grid = grid(create.size, &join.bindings, &compute, kept)?;
     if let Grid::Workgroups(workgroups) = grid {
         let most = kept.most_workgroups();
@@ -130,9 +150,32 @@ pub fn check(create: &CreateDispatch, by: ActorId, kept: &impl Dispatches) -> Re
             return Err(DispatchRefused::Size { workgroups, most });
         }
     }
-    check_order(join, &accessed, kept)?;
+    check_order(join, &accessed, &textured_access, kept)?;
 
     Ok(grid)
+}
+
+/// Each 3D texture `bindings` binds, beside the bind and how the compute program, which binds what `listed` lists, uses
+/// it there (`Read` for sampled `Texture3d`, `Write` for `StorageTexture3d`).
+fn textured_3d<'a>(bindings: &'a [Bind], listed: &[Binding]) -> Vec<(&'a Bind, Texture3dId, Access)> {
+    bindings
+        .iter()
+        .filter_map(|bind| {
+            let Resource::Texture3d(texture) = bind.to else {
+                return None;
+            };
+            let found = listed.iter().find(|listed| listed.group == bind.group && listed.binding == bind.binding)?;
+            let access = match found.kind {
+                BindingKind::Texture3d => Access::Read,
+                BindingKind::StorageTexture3d { .. } => Access::Write,
+                BindingKind::Uniform { .. }
+                | BindingKind::Storage { .. }
+                | BindingKind::Texture
+                | BindingKind::Sampler => return None,
+            };
+            Some((bind, texture, access))
+        })
+        .collect()
 }
 
 /// Each storage `bindings` binds, beside the bind and how the compute program, which binds what `listed` lists, uses
@@ -188,7 +231,12 @@ fn grid(
 /// Checks that `join`, using storage as `accessed` says, has no frames read each other round, with what is read already,
 /// and that what it writes no other dispatch of its pass uses, nor reads what one writes, and no dispatch of a frame
 /// it is in no order with writes.
-fn check_order(join: &Dispatch, accessed: &[(StorageId, Access)], kept: &impl Finds) -> Result<(), DispatchRefused> {
+fn check_order(
+    join: &Dispatch,
+    accessed: &[(StorageId, Access)],
+    textured: &[(Texture3dId, Access)],
+    kept: &impl Finds,
+) -> Result<(), DispatchRefused> {
     let mut reads = kept.reads();
     if let Some(reader) = join.frame.offscreen_id() {
         for bind in &join.bindings {
@@ -204,13 +252,15 @@ fn check_order(join: &Dispatch, accessed: &[(StorageId, Access)], kept: &impl Fi
             reads.push((reader, read));
         }
     }
-    let uses: Vec<(Use, Use)> = accessed
-        .iter()
-        .flat_map(|(storage, access)| {
-            let mine = Use { frame: join.frame, pass: join.pass, access: *access };
-            kept.uses(*storage).into_iter().map(move |theirs| (mine, theirs))
-        })
-        .collect();
+    let storage_uses = accessed.iter().flat_map(|(storage, access)| {
+        let mine = Use { frame: join.frame, pass: join.pass, access: *access };
+        kept.uses(*storage).into_iter().map(move |theirs| (mine, theirs))
+    });
+    let texture_3d_uses = textured.iter().flat_map(|(texture, access)| {
+        let mine = Use { frame: join.frame, pass: join.pass, access: *access };
+        kept.texture_3d_uses(*texture).into_iter().map(move |theirs| (mine, theirs))
+    });
+    let uses: Vec<(Use, Use)> = storage_uses.chain(texture_3d_uses).collect();
     for (mine, theirs) in &uses {
         let Some((reader, read)) = mine.reads_from(*theirs) else {
             continue;

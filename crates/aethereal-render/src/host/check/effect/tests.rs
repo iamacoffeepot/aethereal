@@ -6,7 +6,7 @@ use crate::effect::{EffectId, MadeEffect};
 use crate::frame::builder::{Depth32, Float, Uint};
 use crate::host::asked::{Asked, blob};
 use crate::program::ProgramId;
-use crate::program::{Access, BindingKind};
+use crate::program::{Access, BindingKind, StorageTexture3dFormat};
 use crate::program::{Binding, Blend};
 use crate::shape::ColourFormat;
 use crate::shape::Shape;
@@ -210,4 +210,30 @@ fn an_effect_id_reading_nothing_is_had_only_for_an_effect_that_reads_nothing() {
 
     assert!(EffectId::<()>::of(&alone).is_some());
     assert!(EffectId::<(Float,)>::of(&alone).is_none());
+}
+
+#[test]
+fn an_effect_samples_3d_textures_and_refuses_storage_3d_textures() {
+    // Catches an effect rejecting `texture_3d<f32>` bindings or permitting compute-only `StorageTexture3d` bindings.
+    const VOL_EFFECT: &str = "
+@group(1) @binding(0) var vol: texture_3d<f32>;
+@group(1) @binding(1) var samp: sampler;
+
+@fragment
+fn shade(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
+    return textureSampleLevel(vol, samp, vec3(uv, 0.5), 0.0);
+}
+";
+    let mut valid = sky();
+    valid.wgsl = VOL_EFFECT.into();
+    valid.fragment = text!("shade");
+    valid.bindings = vec![
+        Binding { group: 1, binding: 0, kind: BindingKind::Texture3d },
+        Binding { group: 1, binding: 1, kind: BindingKind::Sampler },
+    ];
+    let mut writes = valid.clone();
+    writes.bindings[0].kind = BindingKind::StorageTexture3d { format: StorageTexture3dFormat::Rgba16Float };
+
+    assert_eq!(checked(&valid), Ok(()));
+    assert_eq!(checked(&writes), Err(ProgramRefused::Writes { group: 1, binding: 0 }));
 }

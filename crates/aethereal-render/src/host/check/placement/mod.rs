@@ -15,7 +15,7 @@ use crate::placement::{Bind, Drawn, Join, JoinRefused, Place, PlacementRefused, 
 use crate::program::{Access, Binding, BindingKind, PerInstance, ProgramId};
 use crate::shape::Shape;
 use crate::storage::StorageId;
-use crate::texture::TextureId;
+use crate::texture::{Texture3dId, TextureFormat, TextureId};
 use crate::uniforms::UniformsId;
 
 impl Drawn {
@@ -46,6 +46,14 @@ pub struct Fits {
     pub reads: Vec<Read>,
 }
 
+/// What a placement or dispatch check needs to know about a kept 3D texture: its format and whether compute shaders
+/// may write it through `STORAGE_BINDING`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Texture3dInfo {
+    pub format: TextureFormat,
+    pub writable: bool,
+}
+
 /// What the renderer keeps, as a placement's check looks it up: each lookup misses when nothing of its sort is kept
 /// under the id.
 pub trait Finds {
@@ -60,11 +68,14 @@ pub trait Finds {
     fn reads(&self) -> Vec<(u64, u64)>;
     /// Each use of the storage `storage` by what is kept: each placement's join, effect, and dispatch that binds it.
     fn uses(&self, storage: StorageId) -> Vec<Use>;
+    /// Each use of the 3D texture `texture` by what is kept: each placement's join, effect, and dispatch that binds it.
+    fn texture_3d_uses(&self, texture: Texture3dId) -> Vec<Use>;
     fn mesh(&self, id: MeshId) -> Option<&VertexLayout>;
     fn instances(&self, id: InstancesId) -> Option<&VertexLayout>;
     fn uniforms(&self, id: UniformsId) -> Option<u32>;
     fn storage(&self, id: StorageId) -> Option<u64>;
     fn has_texture(&self, id: TextureId) -> bool;
+    fn texture_3d(&self, id: Texture3dId) -> Option<Texture3dInfo>;
 }
 
 /// Checks a placement before it is made: that its mesh and instances are kept, that it joins some pass, and that each
@@ -116,6 +127,10 @@ fn check_round(place: &Place, kept: &impl Finds) -> Result<(), PlacementRefused>
                 (_, Resource::Storage(storage)) => {
                     let mine = Use { frame: join.frame, pass: join.pass, access: Access::Read };
                     kept.uses(storage).into_iter().filter_map(|theirs| mine.reads_from(theirs)).collect()
+                }
+                (_, Resource::Texture3d(texture)) => {
+                    let mine = Use { frame: join.frame, pass: join.pass, access: Access::Read };
+                    kept.texture_3d_uses(texture).into_iter().filter_map(|theirs| mine.reads_from(theirs)).collect()
                 }
                 (None, Resource::Texture(_)) | (_, Resource::Uniforms(_) | Resource::Sampler(_)) => Vec::new(),
             };
@@ -198,6 +213,14 @@ pub fn check_bindings(bindings: &[Bind], listed: &[Binding], kept: &impl Finds) 
                     return Err(JoinRefused::Missing { group, binding });
                 }
                 true
+            }
+            (Resource::Texture3d(texture), BindingKind::Texture3d) => {
+                let _ = kept.texture_3d(texture).ok_or(JoinRefused::Missing { group, binding })?;
+                true
+            }
+            (Resource::Texture3d(texture), BindingKind::StorageTexture3d { format }) => {
+                let info = kept.texture_3d(texture).ok_or(JoinRefused::Missing { group, binding })?;
+                info.writable && info.format.storage_3d() == Some(format)
             }
             (Resource::Sampler(_), BindingKind::Sampler) => true,
             _ => false,
