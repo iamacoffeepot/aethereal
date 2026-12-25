@@ -17,10 +17,10 @@ use aethereal_bloomery_effects::lifecycle::Booted;
 use aethereal_bloomery_journal::{Blob, Cause, Entry, ErasedRef, HeadMoved, Journaled, Ref, Seq, Symbol};
 use aethereal_bloomery_llm::{
     AcpDriver, AcpSessionBound, AgentProfileName, ExternalSessionId, LlmTurnDispatched, LlmTurnInput, LlmTurnReceived,
-    LlmTurnResult, MediaRef, Message, PauseReason, Role, SessionAnswer, SessionCancelled, SessionCompacted,
-    SessionDriver, SessionFaulted, SessionId, SessionOpened, SessionPaused, SessionQuery, SessionRetryRequested,
-    SessionView, SlotName, StopReason, ToolCallInput, ToolCallSettled, ToolName, ToolWaveDispatched, TurnCompleted,
-    TurnStopReason, UserPrompted,
+    LlmTurnResult, MediaRef, Message, PauseReason, ProgramBundleUpgraded, Role, SessionAnswer, SessionCancelled,
+    SessionCompacted, SessionDriver, SessionFaulted, SessionId, SessionOpened, SessionPaused, SessionQuery,
+    SessionRetryRequested, SessionView, SlotName, StopReason, ToolCallInput, ToolCallSettled, ToolName,
+    ToolWaveDispatched, TurnCompleted, TurnStopReason, UserPrompted,
 };
 use aethereal_bloomery_program::{Fault, FaultReason, Memoized, ProgramName, ProgramRef, Requested, Transition};
 use aethereal_bloomery_reactor::{
@@ -32,11 +32,12 @@ use aethereal_bloomery_views::{
     AgentConfig, AgentConfigChanged, AgentCreated, AgentGenerationOpened, AgentId, AgentModelChoice, AgentPatchClosed,
     AgentPatchLinked, AgentPinned, AgentPrompted, AgentRenamed, AgentRescoped, AgentRole, AgentRosterChanged,
     AgentRosterState, AgentScope, AgentThoughtLevel, BuildDeployed, DeskId, DeskPrewarm, DeskRequested, DeskSession,
+    StagePinLayer, StagePinned,
 };
 use aethereal_data::base64;
 use aethereal_data::{
-    Budget, Decode, Digest, Evolve, Kind, KindId, NamedSchema, Plain, Schema, SchemaNodes, Str, from_bytes, from_json,
-    text, to_bytes, to_json,
+    Budget, Decode, Digest, Evolve, Kind, KindId, KindName, NamedSchema, Plain, Schema, SchemaNodes, Str, from_bytes,
+    from_json, text, to_bytes, to_json,
 };
 use aethereal_math::Vec2;
 use std::collections::BTreeMap;
@@ -409,6 +410,7 @@ fn verify_desk_and_agent_kinds(ledger: &SchemaLedger, session: &SessionId, profi
         &[],
     );
     verify_and_evolve_kind(ledger, &DeskPrewarm { session: DeskSession::first(DeskId(text!("desk"))) }, &[]);
+    verify_and_evolve_kind(ledger, &ProgramBundleUpgraded { from: dummy_ref::<Blob>(), to: dummy_ref::<Blob>() }, &[]);
     verify_and_evolve_kind(
         ledger,
         &BuildDeployed {
@@ -419,6 +421,17 @@ fn verify_desk_and_agent_kinds(ledger: &SchemaLedger, session: &SessionId, profi
             publish: 1,
             kinds: Vec::new(),
             promoted: false,
+        },
+        &[],
+    );
+    verify_and_evolve_kind(
+        ledger,
+        &StagePinned {
+            name: text!("stage-1"),
+            kind: KindName::new("bloomery.demo"),
+            layer: StagePinLayer::Board,
+            at: None,
+            modules: Vec::new(),
         },
         &[],
     );

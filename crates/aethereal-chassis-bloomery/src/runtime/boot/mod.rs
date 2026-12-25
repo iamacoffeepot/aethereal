@@ -1,19 +1,18 @@
-//! Bloomery's last root, which optionally seeds a fresh journal from a genesis [`Release`](super::Release) and tells
-//! the journal its host has booted (ADR-0064).
-//!
-//! Once the corkboard has pinned its defaults and the engine's tools have settled:
-//! - If no genesis source is configured (`source_pack` and `source_dir` empty, and no compile-time embedded source
-//!   pack), `Boot` appends one [`Booted`] for the launch directly.
-//! - If a genesis source is configured, `Boot` scans the journal for [`RELEASE_HEAD`]:
-//!   - When already set, it skips seeding and appends [`Booted`] at the journal's current head (idempotent).
-//!   - When unset (fresh journal), it runs [`PrepareGenesis`] on `Runner::Compute`, stages the file and `.wasm` blobs in
-//!     a bounded sliding window, and atomically appends the trees, root source commit, [`Release`], initial heads
-//!     (`bloomery/release`, `engine/upstream`, `engine/main`, and `reactors/active` when non-empty), and [`Booted`].
+//! Bloomery's last root: seeds a fresh journal from a genesis [`Release`](super::Release), refreshes stale bundled
+//! guest `.wasm` blobs (`RELEASE_HEAD`, `ACTIVE_REACTORS`, and open-session tool bundles) when an upgraded host boots
+//! against an existing journal, records [`Booted`], and restores deployed user stages onto `Library` and `CorkBoard`
+//! (ADR-0064, ADR-0071).
 
+mod restore;
+mod scan;
+
+use self::restore::ActiveRestore;
+use self::scan::{JournalScanState, ReleaseHead, RestoredStageGroup};
+use super::asked::Asked as _;
 use super::bundle::ImportBloom;
 use super::release::{
-    ACTIVE_REACTORS, GenesisPrepared, GenesisPreparer, GenesisPreparerConfig, GenesisSource, PrepareGenesis,
-    PrepareReactorRefresh, RELEASE_HEAD, ReactorRefreshPrepared, ReleaseVersion, embedded_source_pack,
+    BundledRefreshPrepared, GenesisPrepared, GenesisPreparer, GenesisPreparerConfig, GenesisSource,
+    PrepareBundledRefresh, PrepareGenesis, Release, ReleaseVersion, embedded_source_pack,
 };
 use aethereal_actor::{ActorRef, Answered, Beginning, Bytes, Fault, Level, Turn, actor, path};
 use aethereal_bloomery_effects::https::HttpsEffects;
@@ -21,29 +20,29 @@ use aethereal_bloomery_effects::library::LibraryEffects;
 use aethereal_bloomery_effects::lifecycle::Booted;
 use aethereal_bloomery_effects::tools::ToolsEffects;
 use aethereal_bloomery_journal::{
-    Append, Appended, Batch, Cause, EntriesRead, Entry, HeadMoved, Journal, ReadEntries, Seq, Stage as StageArtifact,
-    StagePayload, Staged,
+    Append, Appended, ArtifactRead, Batch, Cause, EntriesRead, Entry, Journal, ReadArtifact, ReadEntries, Ref, Seq,
+    Stage as StageArtifact, StagePayload, Staged,
 };
 use aethereal_bloomery_program::Driver;
 use aethereal_bloomery_reactor::Reactors;
+use aethereal_bloomery_stage::StageBus;
 use aethereal_bloomery_views::{DeskId, DeskPrewarm, DeskSession};
 use aethereal_data::text;
 use aethereal_data::{
-    Bound, Boundary, Budget, Decode, DecodeError, Digest, Encode, EncodeError, Field, Kind, KindName, Plain, Reader,
-    Schema, Shape, Str, Writer, from_bytes, to_bytes,
+    Bound, Boundary, Budget, Decode, DecodeError, Encode, EncodeError, Field, Kind, KindName, Plain, Reader, Schema,
+    Shape, Str, Writer, from_bytes, to_bytes,
 };
-use aethereal_library::Library;
+use aethereal_library::{BytesPublished, Library};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use aethereal_tools::{CallTool, Called, Caller, ListTools, Sheets, Tools};
-use aethereal_ui::{BoardEvent, BoardSubscribe, CorkBoard, DefaultPins};
+use aethereal_ui::{BoardEvent, BoardReply, BoardSubscribe, CorkBoard, DefaultPins, PinnedScreen};
 use core::marker::PhantomData;
 use core::mem;
-use std::collections::BTreeMap;
 
-/// How many entries each `ReadEntries` page checks while scanning for [`RELEASE_HEAD`].
+/// How many entries each `ReadEntries` page checks while scanning the journal at boot.
 const SCAN_PAGE_ENTRIES: u32 = 128;
 
-/// Maximum number of `Journal::Stage` blob requests kept in flight concurrently during genesis seeding.
+/// Maximum number of `Journal::Stage` blob requests kept in flight concurrently during genesis seeding or refresh.
 const MOST_STAGING_IN_FLIGHT: u32 = 16;
 
 /// Settings for [`Boot`] (section `boot`).
@@ -90,7 +89,7 @@ impl BootSettings {
 #[derive(Debug, Default, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.boot_config")]
 pub struct BootConfig {
-    /// Where to load the genesis source ball from when the journal has no [`RELEASE_HEAD`] yet.
+    /// Where to load the genesis source ball from when the journal has no [`RELEASE_HEAD`](super::RELEASE_HEAD) yet.
     pub genesis: Option<GenesisSource>,
     pub prewarm_desk: bool,
     /// Optional `.bloom` bundle file path to import and activate immediately after boot.
@@ -102,47 +101,57 @@ pub struct BootConfig {
 #[kind(name = "bloomery.boot.listing")]
 pub struct Listing;
 
-/// Context kept for [`Boot`]'s page read of the journal while checking for [`RELEASE_HEAD`].
+/// Context kept for [`Boot`]'s page read of the journal while scanning heads and deployed stages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.boot.reading")]
 pub struct Reading;
+
+/// Context kept while reading an artifact from `Journal` (either the active [`Release`] or a deployed stage `.wasm`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.boot.reading_artifact")]
+pub enum ReadingArtifact {
+    Release,
+    RestoreModule { generation: u32, index: u32 },
+}
 
 /// Context kept while [`PrepareGenesis`] runs on the host CPU runner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.boot.preparing")]
 pub struct Preparing;
 
-/// Context kept while preparing a bundled [`ACTIVE_REACTORS`] refresh batch.
+/// Context kept while preparing a bundled guest refresh batch (`RELEASE_HEAD`, `ACTIVE_REACTORS`, open sessions).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.boot.preparing_refresh")]
 pub struct PreparingRefresh;
 
-/// Latest `ACTIVE_REACTORS` target digest observed while scanning the journal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.boot.active_reactors_head")]
-pub enum ActiveReactorsHead {
-    Unset,
-    At(Digest),
-}
-
-impl ActiveReactorsHead {
-    const fn digest(self) -> Option<Digest> {
-        match self {
-            Self::Unset => None,
-            Self::At(digest) => Some(digest),
-        }
-    }
-}
-
-/// Context kept for each blob staged in the journal during genesis seeding.
+/// Context kept for each blob staged in the journal during genesis seeding or bundled-guest refresh.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.boot.staging")]
 pub struct Staging;
 
-/// Context kept for [`Boot`]'s append of [`Booted`] (or genesis + [`Booted`]).
+/// Context kept for [`Boot`]'s append of [`Booted`] (or genesis / refresh + [`Booted`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.boot.appending")]
 pub struct Appending;
+
+/// Context kept for [`Boot`]'s startup `import_bloom` call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.boot.opening_bloom")]
+pub struct OpeningBloom;
+
+/// Context kept while publishing a restored user-stage module group into `Library`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.boot.restoring_publish")]
+pub struct RestoringPublish {
+    pub generation: u32,
+}
+
+/// Context kept while pinning a restored user stage onto `CorkBoard`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.boot.restoring_pin")]
+pub struct RestoringPin {
+    pub generation: u32,
+}
 
 /// Fault raised when the engine's blob store refuses a batch or payload.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -157,61 +166,35 @@ pub enum Stage {
     WaitingBoard,
     /// Asked the engine's tools for their list, waiting for it.
     SyncingTools,
-    /// Scanning the journal to see whether [`RELEASE_HEAD`] has already been seeded and what `ACTIVE_REACTORS` holds.
-    CheckingRelease {
-        started_millis: u64,
-        since: Seq,
-        has_release: bool,
-        active_reactors: ActiveReactorsHead,
-    },
+    /// Scanning the journal for [`RELEASE_HEAD`](super::RELEASE_HEAD), `ACTIVE_REACTORS`, `DEPLOYED_SOURCE`, and persisted stage pins.
+    ScanningJournal { started_millis: u64, since: Seq },
+    /// Reading the current [`Release`] artifact from `Journal` to compare bundled guest hashes.
+    ReadingRelease { started_millis: u64, head: Seq, release: Ref<Release> },
     /// Preparing the genesis source tree, commit, release, and batch on the host CPU runner.
-    PreparingGenesis {
-        started_millis: u64,
-        head: Seq,
-    },
+    PreparingGenesis { started_millis: u64, head: Seq },
     /// Staging genesis file and `.wasm` blobs in the journal ahead of the atomic genesis append.
-    StagingGenesis {
-        started_millis: u64,
-        head: Seq,
-        in_flight: u32,
-    },
+    StagingGenesis { started_millis: u64, head: Seq, in_flight: u32 },
     /// Appending the atomic genesis batch (including [`Booted`]).
-    AppendingGenesis {
-        started_millis: u64,
-    },
-    /// Hashing the running binary's bundled views and reactors off the step thread to compare against `ACTIVE_REACTORS`.
-    PreparingReactorRefresh {
-        started_millis: u64,
-        head: Seq,
-    },
-    /// Staging refreshed view/reactor `.wasm` blobs ahead of moving `ACTIVE_REACTORS` + [`Booted`].
-    StagingReactorRefresh {
-        started_millis: u64,
-        head: Seq,
-        in_flight: u32,
-    },
-    /// Appending the atomic `ACTIVE_REACTORS` refresh + [`Booted`] batch.
-    AppendingReactorRefresh {
-        started_millis: u64,
-    },
+    AppendingGenesis { started_millis: u64 },
+    /// Hashing the running binary's bundled views, reactors, programs, and screens off the step thread.
+    PreparingBundledRefresh { started_millis: u64, head: Seq },
+    /// Staging refreshed bundled `.wasm` blobs ahead of moving stale heads + [`Booted`].
+    StagingBundledRefresh { started_millis: u64, head: Seq, in_flight: u32 },
+    /// Appending the atomic bundled-guest refresh + [`Booted`] batch.
+    AppendingBundledRefresh { started_millis: u64 },
     /// Appending [`Booted`] of `started_millis` alone.
-    Appending {
-        started_millis: u64,
-    },
+    Appending { started_millis: u64 },
     /// Appending [`DeskPrewarm`] so the default desk ACP session warms in the background.
     Prewarming,
-    /// Importing a `.bloom` project bundle requested on startup (`--boot.open-bloom` / `bloomery open`).
+    /// Re-publishing and re-pinning deployed user stages onto `Library` and `CorkBoard`.
+    RestoringStages,
     /// Listing `Tools` revision before importing a startup `.bloom` bundle.
     ListingToolsForBloom,
+    /// Importing a startup `.bloom` project bundle (`--boot.open-bloom` / `bloomery open`).
     OpeningBloom,
-    /// Appended, or given up on, saying why: nothing more is done this launch.
+    /// Boot finished (or gave up, logging why): nothing more is done this launch.
     Done,
 }
-
-/// Context kept for [`Boot`]'s startup `import_bloom` call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.boot.opening_bloom")]
-pub struct OpeningBloom;
 
 /// Whether a startup `.bloom` bundle was configured to open after boot.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -221,10 +204,6 @@ enum OpenBloomPlan {
     Configured(Str),
 }
 
-/// Seeds a fresh journal with Bloomery's genesis [`Release`](super::Release) (when configured) and appends one
-/// [`Booted`] each launch, once `CorkBoard<D>` has pinned its defaults and the engine's tools have settled.
-///
-/// A program has one, as `Boot<D>` shares one kind name whatever `D` is.
 /// Configured genesis seed state held by [`Boot`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.boot.genesis_plan")]
@@ -233,7 +212,7 @@ enum GenesisPlan {
     Configured(GenesisSource),
 }
 
-/// Prepared atomic genesis batch waiting to be appended by [`Boot`].
+/// Prepared atomic genesis or bundled-refresh batch waiting to be appended by [`Boot`].
 #[derive(Debug, Clone, Bound)]
 #[kind(name = "bloomery.boot.genesis_batch")]
 enum GenesisBatch {
@@ -241,13 +220,23 @@ enum GenesisBatch {
     Prepared(Bytes),
 }
 
+/// Seeds a fresh journal with Bloomery's genesis [`Release`] (when configured), refreshes stale bundled guest `.wasm`
+/// sets when an upgraded binary boots against an existing journal, appends [`Booted`], and restores deployed user
+/// stages onto `Library` and `CorkBoard`.
+///
+/// A program has one, as `Boot<D>` shares one kind name whatever `D` is.
 pub struct Boot<D = ()> {
     stage: Stage,
     genesis: GenesisPlan,
     prewarm_desk: bool,
     open_bloom: OpenBloomPlan,
+    default_screens: Vec<PinnedScreen>,
+    scan: JournalScanState,
     pending_blobs: Vec<Bytes>,
     genesis_batch: GenesisBatch,
+    pending_restores: Vec<RestoredStageGroup>,
+    active_restore: ActiveRestore,
+    restore_generation: u32,
     board: PhantomData<fn() -> D>,
 }
 
@@ -267,8 +256,13 @@ impl<D> Schema for Boot<D> {
             Field { name: "genesis", shape: GenesisPlan::SHAPE },
             Field { name: "prewarm_desk", shape: bool::SHAPE },
             Field { name: "open_bloom", shape: OpenBloomPlan::SHAPE },
+            Field { name: "default_screens", shape: Vec::<PinnedScreen>::SHAPE },
+            Field { name: "scan", shape: JournalScanState::SHAPE },
             Field { name: "pending_blobs", shape: Vec::<Bytes>::SHAPE },
             Field { name: "genesis_batch", shape: GenesisBatch::SHAPE },
+            Field { name: "pending_restores", shape: Vec::<RestoredStageGroup>::SHAPE },
+            Field { name: "active_restore", shape: ActiveRestore::SHAPE },
+            Field { name: "restore_generation", shape: u32::SHAPE },
         ],
     };
 }
@@ -281,26 +275,41 @@ impl<D> Kind for Boot<D> {
 impl<D, B: Boundary> Encode<B> for Boot<D>
 where
     Stage: Encode<B>,
-    Option<GenesisSource>: Encode<B>,
+    GenesisPlan: Encode<B>,
+    OpenBloomPlan: Encode<B>,
+    Vec<PinnedScreen>: Encode<B>,
+    JournalScanState: Encode<B>,
     Vec<Bytes>: Encode<B>,
     GenesisBatch: Encode<B>,
+    Vec<RestoredStageGroup>: Encode<B>,
+    ActiveRestore: Encode<B>,
 {
     fn encode(&self, out: &mut Writer<'_, B>) -> Result<(), EncodeError> {
         self.stage.encode(out)?;
         self.genesis.encode(out)?;
         self.prewarm_desk.encode(out)?;
         self.open_bloom.encode(out)?;
+        self.default_screens.encode(out)?;
+        self.scan.encode(out)?;
         self.pending_blobs.encode(out)?;
-        self.genesis_batch.encode(out)
+        self.genesis_batch.encode(out)?;
+        self.pending_restores.encode(out)?;
+        self.active_restore.encode(out)?;
+        self.restore_generation.encode(out)
     }
 }
 
 impl<D, B: Boundary> Decode<B> for Boot<D>
 where
     Stage: Decode<B>,
-    Option<GenesisSource>: Decode<B>,
+    GenesisPlan: Decode<B>,
+    OpenBloomPlan: Decode<B>,
+    Vec<PinnedScreen>: Decode<B>,
+    JournalScanState: Decode<B>,
     Vec<Bytes>: Decode<B>,
     GenesisBatch: Decode<B>,
+    Vec<RestoredStageGroup>: Decode<B>,
+    ActiveRestore: Decode<B>,
 {
     fn decode(input: &mut Reader<'_, B>) -> Result<Self, DecodeError> {
         Ok(Self {
@@ -308,8 +317,13 @@ where
             genesis: GenesisPlan::decode(input)?,
             prewarm_desk: bool::decode(input)?,
             open_bloom: OpenBloomPlan::decode(input)?,
+            default_screens: Vec::<PinnedScreen>::decode(input)?,
+            scan: JournalScanState::decode(input)?,
             pending_blobs: Vec::<Bytes>::decode(input)?,
             genesis_batch: GenesisBatch::decode(input)?,
+            pending_restores: Vec::<RestoredStageGroup>::decode(input)?,
+            active_restore: ActiveRestore::decode(input)?,
+            restore_generation: u32::decode(input)?,
             board: PhantomData,
         })
     }
@@ -343,7 +357,8 @@ impl<H: Host, D: DefaultPins> Bootstrap<H> for Boot<D> {
         Library,
         HttpsEffects,
         ToolsEffects,
-        LibraryEffects
+        LibraryEffects,
+        StageBus
     ),
     spawns(GenesisPreparer)
 )]
@@ -357,32 +372,39 @@ impl<D: DefaultPins> Boot<D> {
             genesis: config.genesis.map_or(GenesisPlan::Disabled, GenesisPlan::Configured),
             prewarm_desk: config.prewarm_desk,
             open_bloom: config.open_bloom.map_or(OpenBloomPlan::None, OpenBloomPlan::Configured),
+            default_screens: Vec::new(),
+            scan: JournalScanState::default(),
             pending_blobs: Vec::new(),
             genesis_batch: GenesisBatch::Empty,
+            pending_restores: Vec::new(),
+            active_restore: ActiveRestore::Idle,
+            restore_generation: 0,
             board: PhantomData,
         })
     }
 
-    /// The board's word: once it is ready, the engine's tools are asked for their list.
+    /// The board's word: once it is ready, records its default screens and asks the engine's tools for their list.
     #[tell]
     fn board_event(
         &mut self,
         event: BoardEvent,
         turn: &mut Turn<'_, Self, ActorRef<CorkBoard<D>>>,
     ) -> Result<(), Fault> {
-        let is_ready = matches!(event, BoardEvent::Ready { .. });
-        let is_waiting = self.stage == Stage::WaitingBoard;
-        if !(is_ready && is_waiting) {
+        let BoardEvent::Ready { screens } = event else {
+            return Ok(());
+        };
+        if self.stage != Stage::WaitingBoard {
             return Ok(());
         }
+        self.default_screens = screens;
         turn.to(path::<Tools>(())).ask(&ListTools, &Listing)?;
         self.stage = Stage::SyncingTools;
 
         Ok(())
     }
 
-    /// The tools' list, answered after every offer asked before it: checks genesis when configured, or appends
-    /// [`Booted`] directly.
+    /// The tools' list, answered after every offer asked before it: scans the journal for existing release, bundled
+    /// guest heads, and deployed user stages.
     #[answer]
     fn listed(
         &mut self,
@@ -400,25 +422,22 @@ impl<D: DefaultPins> Boot<D> {
                     return Ok(());
                 };
                 let started_millis = turn.wall_time().millis();
-                if matches!(self.genesis, GenesisPlan::Configured(_)) {
-                    self.start_release_check(started_millis, Seq::ZERO, false, ActiveReactorsHead::Unset, turn)
-                } else {
-                    self.append_booted(started_millis, Seq::ZERO, turn)
-                }
+                self.scan = JournalScanState::default();
+                self.start_journal_scan(started_millis, Seq::ZERO, turn)
             }
             Stage::ListingToolsForBloom => self.dispatch_open_bloom(answered, turn),
             _ => Ok(()),
         }
     }
 
-    /// One page of entries while scanning for [`RELEASE_HEAD`].
+    /// One page of entries while scanning the journal at boot.
     #[answer]
     fn read_page(
         &mut self,
         (answered, Reading): (Answered<EntriesRead>, Reading),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Stage::CheckingRelease { started_millis, since, mut has_release, mut active_reactors } = self.stage else {
+        let Stage::ScanningJournal { started_millis, since } = self.stage else {
             return Ok(());
         };
         let (entries, head) = match answered {
@@ -426,47 +445,40 @@ impl<D: DefaultPins> Boot<D> {
             Answered::Yes(EntriesRead::Failed) => {
                 turn.log(
                     Level::Error,
-                    format_args!("genesis release check failed to read journal; falling back to booted"),
+                    format_args!("boot journal scan failed to read journal; falling back to booted"),
                 );
                 return self.append_booted(started_millis, Seq::ZERO, turn);
             }
             Answered::No(why) => {
-                turn.log(
-                    Level::Error,
-                    format_args!("genesis release check unanswered ({why:?}); falling back to booted"),
-                );
+                turn.log(Level::Error, format_args!("boot journal scan unanswered ({why:?}); falling back to booted"));
                 return self.append_booted(started_millis, Seq::ZERO, turn);
             }
         };
         let bytes = turn.read(&entries);
         let mut budget = Budget::new(bytes.len().saturating_mul(4).max(65_536));
         let Ok(page) = from_bytes::<Vec<Entry>>(bytes, &mut budget) else {
-            turn.log(Level::Error, format_args!("genesis release check failed to decode journal page"));
+            turn.log(Level::Error, format_args!("boot journal scan failed to decode journal page"));
             return self.append_booted(started_millis, head, turn);
         };
 
-        scan_page_heads(&page, &mut has_release, &mut active_reactors);
+        self.scan.apply_page(&page);
 
         if let Some(last) = page.last() {
-            let need_more = last.seq < head && (!has_release || cfg!(feature = "bundled"));
-            if need_more {
-                return self.start_release_check(started_millis, last.seq, has_release, active_reactors, turn);
+            if last.seq < head {
+                return self.start_journal_scan(started_millis, last.seq, turn);
             }
         }
 
-        if has_release {
-            let _ = since;
+        let _ = since;
+        self.pending_restores = self.scan.build_restore_plan(&self.default_screens);
+
+        if let ReleaseHead::At(release_ref) = self.scan.release_head {
             self.pending_blobs.clear();
             self.genesis_batch = GenesisBatch::Empty;
             if cfg!(feature = "bundled") {
-                let Ok(preparer) = turn.spawn::<GenesisPreparer>(&(), GenesisPreparerConfig) else {
-                    return self.append_booted(started_millis, head, turn);
-                };
-                turn.to(preparer).ask(
-                    &PrepareReactorRefresh { current_active: active_reactors.digest(), started_millis },
-                    &PreparingRefresh,
-                )?;
-                self.stage = Stage::PreparingReactorRefresh { started_millis, head };
+                turn.to(path::<Journal>(()))
+                    .ask(&ReadArtifact { digest: release_ref.digest() }, &ReadingArtifact::Release)?;
+                self.stage = Stage::ReadingRelease { started_millis, head, release: release_ref };
                 return Ok(());
             }
             return self.append_booted(started_millis, head, turn);
@@ -495,6 +507,46 @@ impl<D: DefaultPins> Boot<D> {
         Ok(())
     }
 
+    /// Result of reading an artifact from `Journal`: either the active [`Release`] or one deployed stage `.wasm` blob.
+    #[answer]
+    fn artifact_read(
+        &mut self,
+        (answered, which): (Answered<ArtifactRead>, ReadingArtifact),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let ReadingArtifact::Release = which else {
+            let ReadingArtifact::RestoreModule { generation, index } = which else {
+                return Ok(());
+            };
+            return self.handle_restore_module_read(generation, index, answered, turn);
+        };
+        let Stage::ReadingRelease { started_millis, head, release } = self.stage else {
+            return Ok(());
+        };
+        let current_release = match turn.artifact::<Release>(release.digest(), answered) {
+            Ok(release_value) => Some(release_value),
+            Err(why) => {
+                turn.log(Level::Warn, format_args!("could not read active Release artifact for refresh check: {why}"));
+                None
+            }
+        };
+        let Ok(preparer) = turn.spawn::<GenesisPreparer>(&(), GenesisPreparerConfig) else {
+            return self.append_booted(started_millis, head, turn);
+        };
+        turn.to(preparer).ask(
+            &PrepareBundledRefresh {
+                current_release,
+                current_active: self.scan.active_reactors.digest(),
+                version: ReleaseVersion::current(),
+                started_millis,
+            },
+            &PreparingRefresh,
+        )?;
+        self.stage = Stage::PreparingBundledRefresh { started_millis, head };
+
+        Ok(())
+    }
+
     /// Result of [`PrepareGenesis`]: begins windowed staging of blobs into the journal.
     #[answer]
     fn prepared(
@@ -515,37 +567,46 @@ impl<D: DefaultPins> Boot<D> {
         self.pump_staging(turn)
     }
 
-    /// Result of [`PrepareReactorRefresh`]: stages refreshed `.wasm` blobs if stale, or appends `Booted` directly.
+    /// Result of [`PrepareBundledRefresh`]: stages refreshed `.wasm` blobs if stale, or appends `Booted` directly.
     #[answer]
     fn refresh_prepared(
         &mut self,
-        (answered, PreparingRefresh): (Answered<ReactorRefreshPrepared>, PreparingRefresh),
+        (answered, PreparingRefresh): (Answered<BundledRefreshPrepared>, PreparingRefresh),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        let Stage::PreparingReactorRefresh { started_millis, head } = self.stage else {
+        let Stage::PreparingBundledRefresh { started_millis, head } = self.stage else {
             return Ok(());
         };
         match answered {
-            Answered::Yes(ReactorRefreshPrepared::UpToDate) => self.append_booted(started_millis, head, turn),
-            Answered::Yes(ReactorRefreshPrepared::Refresh { blobs, batch }) => {
+            Answered::Yes(BundledRefreshPrepared::UpToDate) => self.append_booted(started_millis, head, turn),
+            Answered::Yes(BundledRefreshPrepared::Refresh {
+                blobs,
+                batch,
+                refreshed_release,
+                refreshed_reactors,
+                upgraded_programs,
+            }) => {
                 turn.log(
                     Level::Info,
-                    format_args!("refreshing stale ACTIVE_REACTORS with {} bundled wasm blob(s)", blobs.len()),
+                    format_args!(
+                        "refreshing stale bundled guests (release={refreshed_release}, reactors={refreshed_reactors},                          upgraded_programs={upgraded_programs}) with {} wasm blob(s)",
+                        blobs.len()
+                    ),
                 );
                 self.pending_blobs = blobs;
                 self.genesis_batch = GenesisBatch::Prepared(batch);
-                self.stage = Stage::StagingReactorRefresh { started_millis, head, in_flight: 0 };
+                self.stage = Stage::StagingBundledRefresh { started_millis, head, in_flight: 0 };
                 self.pump_staging(turn)
             }
             other => {
-                turn.log(Level::Warn, format_args!("reactor refresh preparation failed ({other:?}); skipping refresh"));
+                turn.log(Level::Warn, format_args!("bundled guest refresh preparation failed ({other:?}); skipping"));
                 self.append_booted(started_millis, head, turn)
             }
         }
     }
 
-    /// Result of staging one genesis blob: continues the sliding window until all blobs are staged, then appends the
-    /// atomic genesis batch.
+    /// Result of staging one genesis or refresh blob: continues the sliding window until all blobs are staged, then
+    /// appends the atomic batch.
     #[answer]
     fn staged(
         &mut self,
@@ -554,14 +615,14 @@ impl<D: DefaultPins> Boot<D> {
     ) -> Result<(), Fault> {
         let (is_refresh, started_millis, head, in_flight) = match self.stage {
             Stage::StagingGenesis { started_millis, head, in_flight } => (false, started_millis, head, in_flight),
-            Stage::StagingReactorRefresh { started_millis, head, in_flight } => (true, started_millis, head, in_flight),
+            Stage::StagingBundledRefresh { started_millis, head, in_flight } => (true, started_millis, head, in_flight),
             _ => return Ok(()),
         };
         let next_in_flight = in_flight.saturating_sub(1);
         match answered {
             Answered::Yes(Staged::Stored { .. }) => {
                 self.stage = if is_refresh {
-                    Stage::StagingReactorRefresh { started_millis, head, in_flight: next_in_flight }
+                    Stage::StagingBundledRefresh { started_millis, head, in_flight: next_in_flight }
                 } else {
                     Stage::StagingGenesis { started_millis, head, in_flight: next_in_flight }
                 };
@@ -576,8 +637,8 @@ impl<D: DefaultPins> Boot<D> {
         }
     }
 
-    /// What became of the append: done once committed, retried when the journal's head moved, and given up on when
-    /// refused or unanswered.
+    /// What became of the append: restores deployed user stages once committed, retries when the journal's head moved,
+    /// and logs when refused or unanswered.
     #[answer]
     fn appended(
         &mut self,
@@ -591,13 +652,13 @@ impl<D: DefaultPins> Boot<D> {
                     if self.prewarm_desk {
                         self.append_prewarm(head, turn)?;
                     } else {
-                        self.finish_or_open_bloom(turn)?;
+                        self.start_restore_or_finish(turn)?;
                     }
                 }
                 Answered::Yes(Appended::HeadMoved { actual }) => self.append_booted(started_millis, actual, turn)?,
                 refused => {
                     turn.log(Level::Error, format_args!("booted was not appended: {refused:?}"));
-                    self.stage = Stage::Done;
+                    self.start_restore_or_finish(turn)?;
                 }
             },
             Stage::AppendingGenesis { started_millis } => match answered {
@@ -610,12 +671,12 @@ impl<D: DefaultPins> Boot<D> {
                     if self.prewarm_desk {
                         self.append_prewarm(head, turn)?;
                     } else {
-                        self.finish_or_open_bloom(turn)?;
+                        self.start_restore_or_finish(turn)?;
                     }
                 }
                 Answered::Yes(Appended::HeadMoved { .. }) => {
-                    // Re-scan to make sure no concurrent boot seeded `RELEASE_HEAD` while we staged.
-                    self.start_release_check(started_millis, Seq::ZERO, false, ActiveReactorsHead::Unset, turn)?;
+                    self.scan = JournalScanState::default();
+                    self.start_journal_scan(started_millis, Seq::ZERO, turn)?;
                 }
                 refused => {
                     turn.log(
@@ -626,19 +687,18 @@ impl<D: DefaultPins> Boot<D> {
                     self.append_booted(started_millis, Seq::ZERO, turn)?;
                 }
             },
-            Stage::AppendingReactorRefresh { started_millis } => match answered {
+            Stage::AppendingBundledRefresh { started_millis } => match answered {
                 Answered::Yes(Appended::Committed { first, head }) => {
                     turn.log(
                         Level::Info,
-                        format_args!("ACTIVE_REACTORS refreshed and booted committed seq={first:?}..={head:?}"),
+                        format_args!("bundled guests refreshed and booted committed seq={first:?}..={head:?}"),
                     );
                     self.genesis_batch = GenesisBatch::Empty;
-                    // Skip eager DeskPrewarm on the upgrade turn so refreshed views finish warming before any reaction runs.
-                    self.finish_or_open_bloom(turn)?;
+                    self.start_restore_or_finish(turn)?;
                 }
                 Answered::Yes(Appended::HeadMoved { actual }) => {
                     if let GenesisBatch::Prepared(batch) = self.genesis_batch.clone() {
-                        self.append_reactor_refresh_batch(started_millis, actual, batch, turn)?;
+                        self.append_bundled_refresh_batch(started_millis, actual, batch, turn)?;
                     } else {
                         self.append_booted(started_millis, actual, turn)?;
                     }
@@ -646,7 +706,7 @@ impl<D: DefaultPins> Boot<D> {
                 refused => {
                     turn.log(
                         Level::Warn,
-                        format_args!("reactor refresh batch was not appended: {refused:?}; falling back to booted"),
+                        format_args!("bundled refresh batch was not appended: {refused:?}; falling back to booted"),
                     );
                     self.genesis_batch = GenesisBatch::Empty;
                     self.append_booted(started_millis, Seq::ZERO, turn)?;
@@ -655,18 +715,38 @@ impl<D: DefaultPins> Boot<D> {
             Stage::Prewarming => match answered {
                 Answered::Yes(Appended::Committed { first, .. }) => {
                     turn.log(Level::Info, format_args!("desk prewarm appended seq={first:?}"));
-                    self.finish_or_open_bloom(turn)?;
+                    self.start_restore_or_finish(turn)?;
                 }
                 Answered::Yes(Appended::HeadMoved { actual }) => self.append_prewarm(actual, turn)?,
                 refused => {
                     turn.log(Level::Warn, format_args!("desk prewarm was not appended: {refused:?}"));
-                    self.finish_or_open_bloom(turn)?;
+                    self.start_restore_or_finish(turn)?;
                 }
             },
             _ => {}
         }
 
         Ok(())
+    }
+
+    /// Result of publishing one restored stage module group into `Library`.
+    #[answer]
+    fn restore_published(
+        &mut self,
+        (answered, RestoringPublish { generation }): (Answered<BytesPublished>, RestoringPublish),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.handle_restore_published(generation, answered, turn)
+    }
+
+    /// Result of pinning one restored stage onto `CorkBoard`.
+    #[answer]
+    fn restore_pinned(
+        &mut self,
+        (answered, RestoringPin { generation }): (Answered<BoardReply>, RestoringPin),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.handle_restore_pinned(generation, answered, turn)
     }
 
     /// Logs the outcome of a startup `.bloom` bundle import (`--boot.open-bloom` / `bloomery open`).
@@ -692,7 +772,7 @@ impl<D: DefaultPins> Boot<D> {
 
 impl<D: DefaultPins> Boot<D> {
     /// Imports any startup `.bloom` bundle via `import_bloom`, or marks boot complete when none was requested.
-    fn finish_or_open_bloom(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn finish_or_open_bloom(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if matches!(self.open_bloom, OpenBloomPlan::None) {
             self.stage = Stage::Done;
             return Ok(());
@@ -732,27 +812,20 @@ impl<D: DefaultPins> Boot<D> {
         Ok(())
     }
 
-    /// Requests the next page of entries from `Journal` to check for [`RELEASE_HEAD`].
-    fn start_release_check(
-        &mut self,
-        started_millis: u64,
-        since: Seq,
-        has_release: bool,
-        active_reactors: ActiveReactorsHead,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
+    /// Requests the next page of entries from `Journal` during boot scan.
+    fn start_journal_scan(&mut self, started_millis: u64, since: Seq, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         turn.to(path::<Journal>(())).ask(&ReadEntries { since, limit: SCAN_PAGE_ENTRIES }, &Reading)?;
-        self.stage = Stage::CheckingRelease { started_millis, since, has_release, active_reactors };
+        self.stage = Stage::ScanningJournal { started_millis, since };
 
         Ok(())
     }
 
-    /// Sends up to [`MOST_STAGING_IN_FLIGHT`] blob stage asks, or appends the atomic genesis batch once all blobs have
-    /// been staged.
+    /// Sends up to [`MOST_STAGING_IN_FLIGHT`] blob stage asks, or appends the atomic batch once all blobs have been
+    /// staged.
     fn pump_staging(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let (is_refresh, started_millis, head, mut in_flight) = match self.stage {
             Stage::StagingGenesis { started_millis, head, in_flight } => (false, started_millis, head, in_flight),
-            Stage::StagingReactorRefresh { started_millis, head, in_flight } => (true, started_millis, head, in_flight),
+            Stage::StagingBundledRefresh { started_millis, head, in_flight } => (true, started_millis, head, in_flight),
             _ => return Ok(()),
         };
         while in_flight < MOST_STAGING_IN_FLIGHT {
@@ -767,12 +840,12 @@ impl<D: DefaultPins> Boot<D> {
                 return self.append_booted(started_millis, head, turn);
             };
             if is_refresh {
-                return self.append_reactor_refresh_batch(started_millis, head, batch, turn);
+                return self.append_bundled_refresh_batch(started_millis, head, batch, turn);
             }
             return self.append_genesis_batch(started_millis, head, batch, turn);
         }
         self.stage = if is_refresh {
-            Stage::StagingReactorRefresh { started_millis, head, in_flight }
+            Stage::StagingBundledRefresh { started_millis, head, in_flight }
         } else {
             Stage::StagingGenesis { started_millis, head, in_flight }
         };
@@ -780,8 +853,8 @@ impl<D: DefaultPins> Boot<D> {
         Ok(())
     }
 
-    /// Asks the journal to append the prepared `ACTIVE_REACTORS` refresh + `Booted` batch at `expect_head`.
-    fn append_reactor_refresh_batch(
+    /// Asks the journal to append the prepared bundled-guest refresh + `Booted` batch at `expect_head`.
+    fn append_bundled_refresh_batch(
         &mut self,
         started_millis: u64,
         expect_head: Seq,
@@ -789,7 +862,7 @@ impl<D: DefaultPins> Boot<D> {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         turn.to(path::<Journal>(())).ask(&Append { expect_head, batch }, &Appending)?;
-        self.stage = Stage::AppendingReactorRefresh { started_millis };
+        self.stage = Stage::AppendingBundledRefresh { started_millis };
 
         Ok(())
     }
@@ -827,26 +900,11 @@ impl<D: DefaultPins> Boot<D> {
         let prewarm = DeskPrewarm { session: DeskSession::first(DeskId(Str::from_static("desk"))) };
         batch.event(&prewarm, Cause::Seed)?;
         let Ok(batch) = turn.put(to_bytes(&batch)?) else {
-            self.stage = Stage::Done;
-            return Ok(());
+            return self.start_restore_or_finish(turn);
         };
         turn.to(path::<Journal>(())).ask(&Append { expect_head, batch }, &Appending)?;
         self.stage = Stage::Prewarming;
 
         Ok(())
-    }
-}
-
-/// Scans `page` for [`RELEASE_HEAD`] and updates `active_reactors` with the latest [`ACTIVE_REACTORS`] target.
-fn scan_page_heads(page: &[Entry], has_release: &mut bool, active_reactors: &mut ActiveReactorsHead) {
-    let empty = BTreeMap::new();
-    for entry in page {
-        let _ = entry.dispatch(&empty).on(|moved: HeadMoved| {
-            if moved.symbol == RELEASE_HEAD.symbol() {
-                *has_release = true;
-            } else if moved.symbol == ACTIVE_REACTORS.symbol() {
-                *active_reactors = ActiveReactorsHead::At(moved.to.digest());
-            }
-        });
     }
 }

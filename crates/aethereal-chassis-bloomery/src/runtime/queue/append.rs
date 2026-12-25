@@ -128,6 +128,7 @@ impl QueueBridge {
             PendingJournalEvent::AgentPatchLinked(event) => batch.event(event, Cause::Seed),
             PendingJournalEvent::AgentPatchClosed(event) => batch.event(event, Cause::Seed),
             PendingJournalEvent::SessionCancelled(cancelled) => batch.event(cancelled, Cause::Seed),
+            PendingJournalEvent::StagePinned(pinned) => batch.event(pinned, Cause::Seed),
         };
         if staged.is_err() {
             return self.drop_front_journal_event("failed to stage journal event", turn);

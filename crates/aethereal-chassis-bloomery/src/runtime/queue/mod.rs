@@ -13,6 +13,7 @@ mod fold;
 mod journal;
 mod sabi;
 
+pub use actions::resolve_stage_pin_layer;
 pub use fold::truncate_utf8;
 #[cfg(test)]
 mod tests;
@@ -42,7 +43,7 @@ use aethereal_bloomery_stage::{
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{
     AgentConfigChanged, AgentCreated, AgentGenerationOpened, AgentId, AgentPatchClosed, AgentPatchLinked, AgentPinned,
-    AgentPrompted, AgentRenamed, AgentRescoped, AgentRosterChanged, AgentView, BranchQuery, BranchView,
+    AgentPrompted, AgentRenamed, AgentRescoped, AgentRosterChanged, AgentView, BranchQuery, BranchView, StagePinned,
 };
 use aethereal_data::{Bound, Budget, Ephemeral, KindId, Plain, SchemaNodes, Str, from_bytes, text, to_bytes};
 use aethereal_tools::{Call, Called, Sheets, Tool, ToolSheet, ToolSpec, Tooling, Tools};
@@ -130,6 +131,7 @@ pub enum PendingJournalEvent {
     AgentPatchLinked(AgentPatchLinked),
     AgentPatchClosed(AgentPatchClosed),
     SessionCancelled(SessionCancelled),
+    StagePinned(StagePinned),
 }
 
 /// Pending `enqueue_patch` tool call held while `QueueBridge` queries `BranchView` and `Journal`.

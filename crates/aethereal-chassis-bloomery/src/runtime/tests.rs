@@ -568,7 +568,7 @@ pub mod booting {
             let stage = harness.state(boot)?.stage();
             let pinned = harness.state(board)?.screens().len();
 
-            assert!(stage == Stage::WaitingBoard || pinned == 2, "boot left waiting at {stage:?} with {pinned} pinned");
+            assert!(stage == Stage::WaitingBoard || pinned >= 2, "boot left waiting at {stage:?} with {pinned} pinned");
             if seen.last() != Some(&stage) {
                 seen.push(stage);
             }
@@ -616,8 +616,13 @@ pub mod booting {
 
         let stages = booted(&mut harness);
         assert_eq!(stages.last(), Some(&Stage::Done), "boot finished: {stages:?}");
-        let expected =
-            [Stage::WaitingBoard, Stage::SyncingTools, Stage::Appending { started_millis: 1_000 }, Stage::Done];
+        let expected = [
+            Stage::WaitingBoard,
+            Stage::SyncingTools,
+            Stage::ScanningJournal { started_millis: 1_000, since: Seq::ZERO },
+            Stage::Appending { started_millis: 1_000 },
+            Stage::Done,
+        ];
         let mut order = expected.iter();
         assert!(stages.iter().all(|stage| order.any(|next| next == stage)), "stages in order: {stages:?}");
         assert_eq!(boots(&log(&mut harness)?), vec![1_000]);
@@ -982,6 +987,434 @@ pub mod booting {
         let entries_after = log(&mut harness)?;
         assert_eq!(boots(&entries_after), vec![1_000, 2_000]);
         assert_eq!(release_head_moves(&entries_after), 1);
+
+        Ok(())
+    }
+
+    fn seed_stale_programs_journal(
+        vault: &Arc<Memory>,
+    ) -> Result<(Release, Ref<Blob>, aethereal_bloomery_llm::SessionOpened), Unheard> {
+        use super::super::release::prepare_genesis_from_archive;
+        use aethereal_bloomery_journal::{
+            Append, Appended, Batch, Cause, Stage as StageArtifact, StagePayload, Staged,
+        };
+        use aethereal_bloomery_llm::{
+            AcpDriver, AgentProfileName, SessionDriver, SessionId, SessionOpened, ToolName, ToolOffer,
+        };
+        use aethereal_bloomery_program::{Program as _, ProgramRef};
+        use aethereal_bloomery_programs::SubmitPatchProgram;
+        use aethereal_bloomery_tree::archive::TreeArchive;
+        use aethereal_data::{FixedStr, text};
+
+        let key = FixedStr::<64>::try_from(TREE_PROGRAMS_KEY).expect("valid tree key");
+        let stale_programs = BTreeMap::from([(key, b"stale-pre-upgrade-programs-wasm".to_vec())]);
+        let genesis = prepare_genesis_from_archive(
+            &TreeArchive::new(),
+            ReleaseVersion::current(),
+            &stale_programs,
+            &BTreeMap::new(),
+            super::super::release::bundled_views_wasm(),
+            super::super::release::bundled_reactors_wasm(),
+            1_000,
+        )
+        .expect("stale genesis prepares");
+
+        let mut harness = launch(Arc::clone(vault), 1_000)?;
+        assert_eq!(booted(&mut harness).last(), Some(&Stage::Done));
+        let journal = harness.root::<Journal>();
+        for landed in &genesis.blobs {
+            let blob = harness.put(landed.bytes.clone())?;
+            let asked = harness.ask(journal, &StageArtifact { payload: StagePayload::Bytes(blob) })?;
+            assert!(matches!(harness.answer(asked)?, Answered::Yes(Staged::Stored { .. })));
+        }
+        let head = log(&mut harness)?.last().map_or(Seq::ZERO, |entry| entry.seq);
+        let batch_bytes = harness.put(to_bytes(&genesis.batch)?)?;
+        let asked = harness.ask(journal, &Append { expect_head: head, batch: batch_bytes })?;
+        let Answered::Yes(Appended::Committed { head, .. }) = harness.answer(asked)? else {
+            panic!("stale genesis committed");
+        };
+
+        let stale_release: Release = read_artifact(&mut harness, genesis.release)?;
+        let stale_prog_ref = *stale_release.programs.get(&key).expect("stale programs recorded on release");
+        let opened = SessionOpened {
+            session: SessionId::parse("desk-existing").expect("valid session id"),
+            driver: SessionDriver::Acp(AcpDriver {
+                agent: AgentProfileName::parse("agy").expect("valid profile"),
+                model: None,
+                mode: None,
+                external_session_id: None,
+            }),
+            system: text!("desk"),
+            tools: vec![ToolOffer {
+                tool_name: ToolName::parse("submit_patch").expect("valid tool"),
+                program: ProgramRef { bundle: stale_prog_ref, name: SubmitPatchProgram::NAME },
+                description: None,
+                input_bindings: BTreeMap::new(),
+                output_binding: None,
+            }],
+            slots: BTreeMap::new(),
+            max_tool_result_bytes: 8_192,
+        };
+        let mut session_batch = Batch::new();
+        session_batch.event(&opened, Cause::Seed)?;
+        let session_bytes = harness.put(to_bytes(&session_batch)?)?;
+        let asked = harness.ask(journal, &Append { expect_head: head, batch: session_bytes })?;
+        assert!(matches!(harness.answer(asked)?, Answered::Yes(Appended::Committed { .. })));
+
+        Ok((stale_release, stale_prog_ref, opened))
+    }
+
+    #[test]
+    fn boot_refreshes_stale_bundled_programs_on_reboot_without_reappending() -> Result<(), Unheard> {
+        use super::super::release::bundled_programs_wasm;
+        use aethereal_bloomery_journal::{Append, Appended, Batch, Cause};
+        use aethereal_bloomery_llm::ProgramBundleUpgraded;
+        use aethereal_bloomery_program::{
+            BundleDescribed, BundleManifest, DescribeBundle, Program as _, Requested, Transition,
+        };
+        use aethereal_bloomery_programs::{BoardScreens, SubmitPatchProgram};
+        use aethereal_data::{FixedStr, Kind};
+        use aethereal_ui::ListScreens;
+
+        let vault = Arc::new(Memory::default());
+        let key = FixedStr::<64>::try_from(TREE_PROGRAMS_KEY).expect("valid tree key");
+        let (stale_release, stale_prog_ref, opened) = seed_stale_programs_journal(&vault)?;
+
+        // Launch 2: reboot with current bundled programs. Boot must refresh RELEASE_HEAD and emit ProgramBundleUpgraded.
+        let mut harness = launch(Arc::clone(&vault), 2_000)?;
+        assert_eq!(booted(&mut harness).last(), Some(&Stage::Done));
+        let entries_after = log(&mut harness)?;
+        assert_eq!(release_head_moves(&entries_after), 2, "stale Release::programs triggered RELEASE_HEAD refresh");
+
+        let mut heads = Heads::new();
+        let mut upgrades = Vec::new();
+        for entry in &entries_after {
+            heads.apply(entry).expect("fold head");
+            if entry.kind_key == ProgramBundleUpgraded::KEY {
+                if let Ok(upgraded) = decode::<ProgramBundleUpgraded>(&entry.payload) {
+                    upgrades.push(upgraded);
+                }
+            }
+        }
+        let HeadBinding::Current(refreshed_release_ref) = heads.get(&RELEASE_HEAD) else {
+            panic!("RELEASE_HEAD set after refresh");
+        };
+        let refreshed_release: Release = read_artifact(&mut harness, refreshed_release_ref)?;
+        assert_eq!(refreshed_release.source, stale_release.source, "refresh preserves user Release::source");
+        let refreshed_prog_ref = *refreshed_release.programs.get(&key).expect("refreshed programs key set");
+        assert_ne!(refreshed_prog_ref, stale_prog_ref);
+
+        let refreshed_blob: Blob = read_artifact(&mut harness, refreshed_prog_ref)?;
+        let expected_wasm = bundled_programs_wasm().expect("bundled programs wasm compiled");
+        assert_eq!(refreshed_blob.0.as_slice(), expected_wasm, "refreshed blob matches current bundled programs");
+
+        assert_eq!(upgrades, vec![ProgramBundleUpgraded { from: stale_prog_ref, to: refreshed_prog_ref }]);
+        let mut session_state = aethereal_bloomery_llm::SessionState::opened(opened);
+        assert!(session_state.upgrade_program_bundle(stale_prog_ref, refreshed_prog_ref));
+        assert_eq!(
+            session_state.config().tools[0].program.bundle,
+            refreshed_prog_ref,
+            "existing open session tool offer upgraded to refreshed bundle"
+        );
+
+        // Verify Driver describes SubmitPatchProgram and runs BoardScreens directly from the refreshed journal bundle.
+        let driver = harness.root::<Driver>();
+        let asked = harness.ask(driver, &DescribeBundle { bundle: refreshed_prog_ref })?;
+        let Answered::Yes(BundleDescribed::Found { manifest }) = harness.answer(asked)? else {
+            panic!("refreshed programs bundle described by Driver");
+        };
+        let manifest_bytes = harness.read(&manifest).map(<[u8]>::to_vec).unwrap_or_default();
+        let manifest: BundleManifest = from_bytes(&manifest_bytes, &mut Budget::new(1 << 20))?;
+        assert!(
+            manifest.programs.iter().any(|decl| decl.name == SubmitPatchProgram::NAME),
+            "refreshed bundle declares current SubmitPatchProgram"
+        );
+
+        let journal = harness.root::<Journal>();
+        let current_head = entries_after.last().map_or(Seq::ZERO, |entry| entry.seq);
+        let mut run_batch = Batch::new();
+        let input = run_batch.stage(&ListScreens)?;
+        run_batch.event(&Requested::for_program::<BoardScreens>(refreshed_prog_ref, input), Cause::Seed)?;
+        let run_bytes = harness.put(to_bytes(&run_batch)?)?;
+        let asked = harness.ask(journal, &Append { expect_head: current_head, batch: run_bytes })?;
+        assert!(matches!(harness.answer(asked)?, Answered::Yes(Appended::Committed { .. })));
+
+        let ran = harness.wait_until(|harness| {
+            run(harness, 1);
+            let entries = log(harness)?;
+            let result = entries
+                .iter()
+                .filter(|entry| entry.kind_key == Transition::KEY)
+                .filter_map(|entry| decode::<Transition>(&entry.payload).ok())
+                .find_map(|transition| Transition::result_for::<BoardScreens>(&transition));
+            Ok(result)
+        });
+        assert!(ran.is_ok(), "refreshed bundled program executed via Driver: {ran:?}");
+        drop(harness);
+
+        // Launch 3: reboot again with the same binary; must be a clean no-op (zero extra head moves or upgrades).
+        let mut harness = launch(Arc::clone(&vault), 3_000)?;
+        assert_eq!(booted(&mut harness).last(), Some(&Stage::Done));
+        let entries_third = log(&mut harness)?;
+        assert_eq!(
+            release_head_moves(&entries_third),
+            2,
+            "subsequent boot with matching bundled programs appends no redundant RELEASE_HEAD move"
+        );
+        let upgrade_count = entries_third.iter().filter(|entry| entry.kind_key == ProgramBundleUpgraded::KEY).count();
+        assert_eq!(upgrade_count, 1, "subsequent boot emits no duplicate ProgramBundleUpgraded");
+
+        Ok(())
+    }
+
+    #[test]
+    fn boot_restores_deployed_user_stage_and_normalizes_back_layer_on_cold_restart() -> Result<(), Unheard> {
+        use super::super::release::DEPLOYED_SOURCE;
+        use aethereal_bloomery_journal::{
+            Append, Appended, Batch, Cause, Stage as StageArtifact, StagePayload, Staged,
+        };
+        use aethereal_bloomery_tree::{Commit, Tree};
+        use aethereal_bloomery_views::{BuildDeployed, StagePinLayer, StagePinned};
+        use aethereal_data::{KindName, text};
+        use aethereal_ui::{DefaultPin as _, ListScreens, PinLayer, ScreenList};
+
+        let vault = Arc::new(Memory::default());
+        let pong_wasm = crate::Pong::WASM.to_vec();
+
+        // Launch 1: stage a compiled user stage `.wasm`, record BuildDeployed + DEPLOYED_SOURCE + StagePinned (with
+        // legacy Back layer to verify Back -> Board normalization).
+        let mut harness = launch(Arc::clone(&vault), 1_000)?;
+        assert_eq!(booted(&mut harness).last(), Some(&Stage::Done));
+        let journal = harness.root::<Journal>();
+        let staged_blob = harness.put(pong_wasm.clone())?;
+        let asked = harness.ask(journal, &StageArtifact { payload: StagePayload::Bytes(staged_blob) })?;
+        assert!(matches!(harness.answer(asked)?, Answered::Yes(Staged::Stored { .. })));
+
+        let mut batch = Batch::new();
+        let tree = batch.stage(&Tree::new(BTreeMap::new()))?;
+        let commit = batch.stage(&Commit {
+            tree,
+            parents: Vec::new(),
+            message: text!("deploy user stage"),
+            author: Some(text!("bloomery")),
+        })?;
+        let wasm_ref = batch.stage(&Blob(pong_wasm))?;
+        let kind = KindName::new("bloomery.pong");
+        batch.event(
+            &BuildDeployed {
+                commit,
+                tree,
+                builds: vec![Seq::new(42)],
+                modules: vec![wasm_ref],
+                publish: 1,
+                kinds: vec![kind.clone()],
+                promoted: true,
+            },
+            Cause::Seed,
+        )?;
+        batch.event(&DEPLOYED_SOURCE.move_to(commit).into_event(), Cause::Seed)?;
+        batch.event(
+            &StagePinned {
+                name: text!("stage-1"),
+                kind: kind.clone(),
+                layer: StagePinLayer::Back,
+                at: None,
+                modules: vec![wasm_ref],
+            },
+            Cause::Seed,
+        )?;
+        let head = log(&mut harness)?.last().map_or(Seq::ZERO, |entry| entry.seq);
+        let batch_bytes = harness.put(to_bytes(&batch)?)?;
+        let asked = harness.ask(journal, &Append { expect_head: head, batch: batch_bytes })?;
+        assert!(matches!(harness.answer(asked)?, Answered::Yes(Appended::Committed { .. })));
+        drop(harness);
+
+        // Launch 2: fresh host harness against the same persisted journal must publish & pin stage-1 on Board.
+        let mut harness = launch(Arc::clone(&vault), 2_000)?;
+        assert_eq!(booted(&mut harness).last(), Some(&Stage::Done));
+        let board = harness.root::<CorkBoard<Board>>();
+        let asked = harness.ask(board, &ListScreens)?;
+        let Answered::Yes(ScreenList { screens, .. }) = harness.answer(asked)? else {
+            panic!("CorkBoard answers ListScreens");
+        };
+        let restored = screens
+            .iter()
+            .find(|screen| screen.name == PinName::new("stage-1"))
+            .expect("deployed user stage automatically pinned on cold restart");
+        assert_eq!(restored.kind, kind);
+        assert_eq!(
+            restored.layer,
+            PinLayer::Board,
+            "non-void StagePinLayer::Back must normalize to PinLayer::Board on restore"
+        );
+
+        Ok(())
+    }
+
+    #[test]
+    fn boot_recovers_legacy_deployed_user_stage_without_stage_pinned_event() -> Result<(), Unheard> {
+        use super::super::release::DEPLOYED_SOURCE;
+        use aethereal_bloomery_journal::{
+            Append, Appended, Batch, Cause, Stage as StageArtifact, StagePayload, Staged,
+        };
+        use aethereal_bloomery_llm::{AgentProfileName, SessionId};
+        use aethereal_bloomery_tree::{Commit, Tree};
+        use aethereal_bloomery_views::{
+            AgentConfig, AgentCreated, AgentId, AgentModelChoice, AgentRole, AgentScope, AgentThoughtLevel,
+            BuildDeployed,
+        };
+        use aethereal_data::{KindName, text};
+        use aethereal_ui::{DefaultPin as _, ListScreens, PinLayer, ScreenList};
+
+        let vault = Arc::new(Memory::default());
+        let pong_wasm = crate::Pong::WASM.to_vec();
+
+        // Launch 1: populate journal with legacy BuildDeployed + DEPLOYED_SOURCE + AgentCreated scoped to stage-1,
+        // without any StagePinned event.
+        let mut harness = launch(Arc::clone(&vault), 1_000)?;
+        assert_eq!(booted(&mut harness).last(), Some(&Stage::Done));
+        let journal = harness.root::<Journal>();
+        let staged_blob = harness.put(pong_wasm.clone())?;
+        let asked = harness.ask(journal, &StageArtifact { payload: StagePayload::Bytes(staged_blob) })?;
+        assert!(matches!(harness.answer(asked)?, Answered::Yes(Staged::Stored { .. })));
+
+        let mut batch = Batch::new();
+        let tree = batch.stage(&Tree::new(BTreeMap::new()))?;
+        let commit = batch.stage(&Commit {
+            tree,
+            parents: Vec::new(),
+            message: text!("legacy deploy"),
+            author: Some(text!("bloomery")),
+        })?;
+        let wasm_ref = batch.stage(&Blob(pong_wasm))?;
+        let kind = KindName::new("bloomery.pong");
+        batch.event(
+            &AgentCreated {
+                agent_id: AgentId(1),
+                session: SessionId::parse("agent-1").expect("valid session"),
+                generation: 1,
+                branch: text!("branch/agent-1"),
+                role: AgentRole::Agent,
+                scope: AgentScope::Project(text!("stage-1")),
+                title: text!("Pong"),
+                config: AgentConfig {
+                    profile: AgentProfileName::parse("agy").expect("valid profile"),
+                    model: AgentModelChoice::ProviderDefault,
+                    thought_level: AgentThoughtLevel::Medium,
+                },
+                initial_prompt: None,
+            },
+            Cause::Seed,
+        )?;
+        batch.event(
+            &BuildDeployed {
+                commit,
+                tree,
+                builds: vec![Seq::new(425)],
+                modules: vec![wasm_ref],
+                publish: 1,
+                kinds: vec![kind.clone()],
+                promoted: true,
+            },
+            Cause::Seed,
+        )?;
+        batch.event(&DEPLOYED_SOURCE.move_to(commit).into_event(), Cause::Seed)?;
+        let head = log(&mut harness)?.last().map_or(Seq::ZERO, |entry| entry.seq);
+        let batch_bytes = harness.put(to_bytes(&batch)?)?;
+        let asked = harness.ask(journal, &Append { expect_head: head, batch: batch_bytes })?;
+        assert!(matches!(harness.answer(asked)?, Answered::Yes(Appended::Committed { .. })));
+        drop(harness);
+
+        // Launch 2: fresh host harness must recover stage-1 from BuildDeployed + AgentScope::Project.
+        let mut harness = launch(Arc::clone(&vault), 2_000)?;
+        assert_eq!(booted(&mut harness).last(), Some(&Stage::Done));
+        let board = harness.root::<CorkBoard<Board>>();
+        let asked = harness.ask(board, &ListScreens)?;
+        let Answered::Yes(ScreenList { screens, .. }) = harness.answer(asked)? else {
+            panic!("CorkBoard answers ListScreens");
+        };
+        let restored = screens
+            .iter()
+            .find(|screen| screen.name == PinName::new("stage-1"))
+            .expect("legacy BuildDeployed user stage recovered and pinned on cold restart");
+        assert_eq!(restored.kind, kind);
+        assert_eq!(restored.layer, PinLayer::Board);
+
+        Ok(())
+    }
+
+    #[test]
+    fn boot_degrades_gracefully_when_deployed_stage_wasm_fails_to_publish() -> Result<(), Unheard> {
+        use aethereal_bloomery_journal::{
+            Append, Appended, Batch, Cause, Stage as StageArtifact, StagePayload, Staged,
+        };
+        use aethereal_bloomery_views::{StagePinLayer, StagePinned};
+        use aethereal_data::{KindName, text};
+        use aethereal_ui::{DefaultPin as _, ListScreens, PinLayer, ScreenList};
+
+        let vault = Arc::new(Memory::default());
+        let corrupt_wasm = b"not-a-valid-wasm-module".to_vec();
+        let valid_wasm = crate::Pong::WASM.to_vec();
+
+        // Launch 1: persist one corrupt stage ("stage-1") and one healthy stage ("stage-2").
+        let mut harness = launch(Arc::clone(&vault), 1_000)?;
+        assert_eq!(booted(&mut harness).last(), Some(&Stage::Done));
+        let journal = harness.root::<Journal>();
+        for payload in [&corrupt_wasm, &valid_wasm] {
+            let blob = harness.put(payload.clone())?;
+            let asked = harness.ask(journal, &StageArtifact { payload: StagePayload::Bytes(blob) })?;
+            assert!(matches!(harness.answer(asked)?, Answered::Yes(Staged::Stored { .. })));
+        }
+
+        let mut batch = Batch::new();
+        let corrupt_ref = batch.stage(&Blob(corrupt_wasm))?;
+        let valid_ref = batch.stage(&Blob(valid_wasm))?;
+        batch.event(
+            &StagePinned {
+                name: text!("stage-1"),
+                kind: KindName::new("bloomery.broken"),
+                layer: StagePinLayer::Board,
+                at: None,
+                modules: vec![corrupt_ref],
+            },
+            Cause::Seed,
+        )?;
+        batch.event(
+            &StagePinned {
+                name: text!("stage-2"),
+                kind: KindName::new("bloomery.pong"),
+                layer: StagePinLayer::Board,
+                at: None,
+                modules: vec![valid_ref],
+            },
+            Cause::Seed,
+        )?;
+        let head = log(&mut harness)?.last().map_or(Seq::ZERO, |entry| entry.seq);
+        let batch_bytes = harness.put(to_bytes(&batch)?)?;
+        let asked = harness.ask(journal, &Append { expect_head: head, batch: batch_bytes })?;
+        assert!(matches!(harness.answer(asked)?, Answered::Yes(Appended::Committed { .. })));
+        drop(harness);
+
+        // Launch 2: Boot must skip the corrupt stage cleanly, keep Desk healthy, and still restore stage-2.
+        let mut harness = launch(Arc::clone(&vault), 2_000)?;
+        assert_eq!(booted(&mut harness).last(), Some(&Stage::Done));
+        let board = harness.root::<CorkBoard<Board>>();
+        let asked = harness.ask(board, &ListScreens)?;
+        let Answered::Yes(ScreenList { screens, .. }) = harness.answer(asked)? else {
+            panic!("CorkBoard answers ListScreens");
+        };
+        assert!(screens.iter().any(|screen| screen.name == PinName::new("desk")), "Desk remains pinned");
+        assert!(screens.iter().any(|screen| screen.name == PinName::new("void")), "VoidBackdrop remains pinned");
+        assert!(
+            !screens.iter().any(|screen| screen.name == PinName::new("stage-1")),
+            "corrupt stage was skipped gracefully"
+        );
+        let healthy = screens
+            .iter()
+            .find(|screen| screen.name == PinName::new("stage-2"))
+            .expect("healthy sibling stage still restored after corrupt stage failed");
+        assert_eq!(healthy.kind, KindName::new("bloomery.pong"));
+        assert_eq!(healthy.layer, PinLayer::Board);
 
         Ok(())
     }

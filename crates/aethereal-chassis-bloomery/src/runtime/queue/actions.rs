@@ -2,10 +2,10 @@
 //! deterministic `Merge` (`merge_branch` + `publish_build`, rebuilding cleanly on 3-way merge commits), and `Discard`
 //! with automatic Live Preview rollback.
 
-use super::{INPUT_BYTES, QueueBridge, ViewCheck, agents};
+use super::{INPUT_BYTES, PendingJournalEvent, QueueBridge, ViewCheck, agents};
 use aethereal_actor::{Answered, Fault, Turn, path};
 use aethereal_bloomery_build::{BuildGraph, BuildStatus};
-use aethereal_bloomery_journal::{Ref, Seq};
+use aethereal_bloomery_journal::{Blob, Ref, Seq};
 use aethereal_bloomery_programs::{
     BranchMerged, BuildPublished, BuildQueued, DeployPin, DeployTarget, MergeBranch, PlanCrateGraph, PublishBuild,
     RequestBuild, WaitForBuild,
@@ -13,7 +13,9 @@ use aethereal_bloomery_programs::{
 use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewQueried, to_bare};
 use aethereal_bloomery_stage::{MergeStatus, StageQueueAction};
 use aethereal_bloomery_tree::{Commit, Tree};
-use aethereal_bloomery_views::{BuildQuery, BuildSnapshot, BuildView, MAIN_SOURCE, UPSTREAM_SOURCE};
+use aethereal_bloomery_views::{
+    BuildQuery, BuildSnapshot, BuildView, MAIN_SOURCE, StagePinLayer, StagePinned, UPSTREAM_SOURCE,
+};
 use aethereal_data::{Budget, KindName, Plain, Str, from_bytes, to_bytes};
 use aethereal_tools::{CallTool, Called, Caller, ListTools, Sheets, ToolSpec, Tools};
 use aethereal_ui::{ListScreens, PinLayer, PinName, PinScreen, ScreenList, UnpinScreen};
@@ -98,8 +100,8 @@ pub enum MergePhase {
     RequestingRebuild { merged_commit: Ref<Commit> },
     WaitingRebuild { merged_commit: Ref<Commit>, build: Seq },
     Publishing { merged_commit: Ref<Commit> },
-    CheckingPin { merged_commit: Ref<Commit>, published_kinds: Vec<KindName> },
-    Pinning { merged_commit: Ref<Commit> },
+    CheckingPin { merged_commit: Ref<Commit>, published_kinds: Vec<KindName>, published_modules: Vec<Ref<Blob>> },
+    Pinning { merged_commit: Ref<Commit>, stage_pin: StagePinned },
 }
 
 /// Review action waiting for `ListTools` to supply the current `Tools` revision.
@@ -781,7 +783,11 @@ fn after_publish_merged(
 
     if let Some(pin_spec) = &ctx.pin {
         if resolve_pin_kind(pin_spec, &published.kinds).is_some() {
-            let phase = MergePhase::CheckingPin { merged_commit, published_kinds: published.kinds };
+            let phase = MergePhase::CheckingPin {
+                merged_commit,
+                published_kinds: published.kinds,
+                published_modules: published.modules,
+            };
             bridge.action_state = ctx.into_running_state(phase);
             return call_tool(bridge, &ListScreens, ActionStep::ListScreensForMerge, turn);
         }
@@ -803,7 +809,7 @@ fn after_list_screens_for_merge(
         return finish_action(bridge, turn);
     };
 
-    let MergePhase::CheckingPin { merged_commit, published_kinds } = ctx.phase.clone() else {
+    let MergePhase::CheckingPin { merged_commit, published_kinds, published_modules } = ctx.phase.clone() else {
         return finish_action(bridge, turn);
     };
 
@@ -811,15 +817,24 @@ fn after_list_screens_for_merge(
         return complete_merged_patch(bridge, ctx.patch_id, merged_commit, turn);
     };
 
+    let layer = resolve_stage_pin_layer(&pin_spec.name, pin_spec.layer);
+    let persisted = StagePinned {
+        name: Str::copy_str(pin_spec.name.key().as_str()),
+        kind: kind.clone(),
+        layer: to_stage_pin_layer(layer.unwrap_or(PinLayer::Board)),
+        at: pin_spec.at,
+        modules: published_modules,
+    };
+
     let already_pinned = decode_tool_output::<ScreenList>(answered, turn)
         .is_some_and(|list| list.screens.iter().any(|s| s.name == pin_spec.name && s.kind == kind));
     if already_pinned {
+        record_stage_pinned(bridge, persisted, turn)?;
         return complete_merged_patch(bridge, ctx.patch_id, merged_commit, turn);
     }
 
-    let layer = resolve_stage_pin_layer(&pin_spec.name, pin_spec.layer);
     let req = PinScreen { name: pin_spec.name, kind, layer, at: pin_spec.at };
-    bridge.action_state = ctx.into_running_state(MergePhase::Pinning { merged_commit });
+    bridge.action_state = ctx.into_running_state(MergePhase::Pinning { merged_commit, stage_pin: persisted });
     call_tool(bridge, &req, ActionStep::PinForMerge, turn)
 }
 
@@ -828,11 +843,29 @@ fn after_pin_for_merge(bridge: &mut QueueBridge, turn: &mut Turn<'_, QueueBridge
         return finish_action(bridge, turn);
     };
 
-    let MergePhase::Pinning { merged_commit } = ctx.phase else {
+    let MergePhase::Pinning { merged_commit, stage_pin } = ctx.phase.clone() else {
         return finish_action(bridge, turn);
     };
 
+    record_stage_pinned(bridge, stage_pin, turn)?;
     complete_merged_patch(bridge, ctx.patch_id, merged_commit, turn)
+}
+
+fn record_stage_pinned(
+    bridge: &mut QueueBridge,
+    pinned: StagePinned,
+    turn: &mut Turn<'_, QueueBridge>,
+) -> Result<(), Fault> {
+    bridge.pending_events.push_back(PendingJournalEvent::StagePinned(pinned));
+    bridge.pump_journal_append(turn)
+}
+
+const fn to_stage_pin_layer(layer: PinLayer) -> StagePinLayer {
+    match layer {
+        PinLayer::Back => StagePinLayer::Back,
+        PinLayer::Board => StagePinLayer::Board,
+        PinLayer::Top => StagePinLayer::Top,
+    }
 }
 
 fn complete_merged_patch(
@@ -861,6 +894,7 @@ fn complete_merged_patch(
 
 /// Normalizes the layer used when pinning a patch screen so stage apps never land on `PinLayer::Back` (which is
 /// reserved for the full-window `void` backdrop and bypasses `CorkBoard`'s `SetBoardViewport` framing).
+#[must_use]
 pub fn resolve_stage_pin_layer(name: &PinName, requested: Option<PinLayer>) -> Option<PinLayer> {
     if requested == Some(PinLayer::Back) && name.key().as_str() != "void" {
         return Some(PinLayer::Board);
