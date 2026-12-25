@@ -66,7 +66,8 @@ pub struct Bind {
 }
 
 /// What is bound: uniforms to a uniform block, storage to a storage buffer, a 2D or 3D texture to a texture or
-/// storage-texture slot, or a way of sampling to a sampler.
+/// storage-texture slot, a way of sampling to a filtering sampler, or a way of comparing and filtering depth to a
+/// comparison sampler.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.render.resource")]
 pub enum Resource {
@@ -75,6 +76,36 @@ pub enum Resource {
     Texture(TextureId),
     Texture3d(Texture3dId),
     Sampler(Sampling),
+    ComparisonSampler(ComparisonSampling),
+}
+
+/// How a comparison sampler tests and filters a depth texture, such as 2x2 hardware PCF for shadow maps. The renderer
+/// keeps one sampler for each way, so none is made explicitly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Plain)]
+#[kind(name = "aether.render.comparison_sampling")]
+pub struct ComparisonSampling {
+    pub filter: Filter,
+    pub wrap: Wrap,
+    pub compare: Compare,
+}
+
+impl ComparisonSampling {
+    /// Standard 2x2 hardware PCF shadow-map sampling: linear filtering, clamped to edge, `<=` depth compare.
+    pub const SHADOW_PCF: Self = Self { filter: Filter::Linear, wrap: Wrap::Clamp, compare: Compare::LessEqual };
+}
+
+/// How a comparison sampler compares a reference depth against a sampled depth texel.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Plain)]
+#[kind(name = "aether.render.compare")]
+pub enum Compare {
+    /// Passes when the reference is strictly less than the sampled depth (`<`).
+    Less,
+    /// Passes when the reference is less than or equal to the sampled depth (`<=`), standard for shadow maps.
+    LessEqual,
+    /// Passes when the reference is greater than the sampled depth (`>`), for reversed-Z shadow maps.
+    Greater,
+    /// Passes when the reference is greater than or equal to the sampled depth (`>=`), for reversed-Z shadow maps.
+    GreaterEqual,
 }
 
 /// How a sampler reads a texture. The renderer keeps one sampler for each way, so none is made.

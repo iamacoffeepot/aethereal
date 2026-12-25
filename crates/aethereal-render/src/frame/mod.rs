@@ -12,7 +12,7 @@ use crate::effect::Read;
 use crate::pass::{Compute, Main, Pass, PassName};
 use crate::placement::{Bind, JoinRefused};
 use crate::program::ProgramId;
-use crate::shape::{ColourFormat, Samples, Shape};
+use crate::shape::{ColourFormat, DepthFormat, Samples, Shape};
 use crate::texture::{TextureFormat, TextureId};
 use aethereal_data::{ActorId, Plain, Str};
 use aethereal_window::WindowId;
@@ -99,7 +99,7 @@ pub struct TargetSpec {
     pub samples: Samples,
 }
 
-/// What a target holds: floats, whole numbers, or depth.
+/// What a target holds: floats, whole numbers, 32-bit float depth, or 16-bit normalised depth.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.render.target_kind")]
 pub enum TargetKind {
@@ -107,8 +107,10 @@ pub enum TargetKind {
     Float,
     /// One 32-bit whole number a pixel.
     Uint,
-    /// Depth, of the format every program tests against.
+    /// 32-bit float depth (`Depth32Float`).
     Depth,
+    /// 16-bit normalised depth (`Depth16Unorm`), half the bandwidth for shadow maps.
+    Depth16,
 }
 
 /// The size of a target, as a part of its frame's end: each side the end's divided by 1, 2, 4, or 8, and rounded up.
@@ -189,6 +191,9 @@ pub enum Does {
     /// The placements that join it draw into `into`, with `depth`, beginning from what `load` says, reading the
     /// targets `reads` names, in order, at group 0 of each program that joins it, as an effect reads its own.
     Draw { into: Target, depth: DepthUse, load: Load, reads: Vec<Target> },
+    /// The placements that join it draw depth alone into `depth` with no colour target (shadow maps, depth prepasses),
+    /// reading the targets `reads` names, in order, at group 0 of each program that joins it.
+    Depth { depth: DepthUse, reads: Vec<Target> },
     /// The effect `program` draws once over the whole of `into`, reading the targets `reads` names, in order, and
     /// binding what `bindings` names in the groups after the first. It begins from what `into` holds when an earlier
     /// pass wrote it, and from black when none did.
@@ -209,6 +214,7 @@ impl Does {
     pub fn writes_texture(&self, at: u32) -> bool {
         match self {
             Self::Draw { into, depth, .. } => *into == Target::Texture(at) || *depth == DepthUse::Write(at),
+            Self::Depth { depth, .. } => *depth == DepthUse::Write(at),
             Self::Effect { into, .. } => *into == Target::Texture(at),
             Self::Compute { .. } => false,
         }
@@ -219,7 +225,7 @@ impl Does {
     pub fn computes_twice(&self) -> bool {
         match self {
             Self::Compute { reads } => reads.iter().enumerate().any(|(at, read)| reads[..at].contains(read)),
-            Self::Draw { .. } | Self::Effect { .. } => false,
+            Self::Draw { .. } | Self::Depth { .. } | Self::Effect { .. } => false,
         }
     }
 }
@@ -355,8 +361,24 @@ impl TargetSpec {
         match self.kind {
             TargetKind::Float => Some(ColourFormat::Rgba16Float),
             TargetKind::Uint => Some(ColourFormat::R32Uint),
-            TargetKind::Depth => None,
+            TargetKind::Depth | TargetKind::Depth16 => None,
         }
+    }
+
+    /// The depth format a pass tests or writes it in: none for colour.
+    #[must_use]
+    pub const fn depth(self) -> Option<DepthFormat> {
+        match self.kind {
+            TargetKind::Depth => Some(DepthFormat::Depth32Float),
+            TargetKind::Depth16 => Some(DepthFormat::Depth16Unorm),
+            TargetKind::Float | TargetKind::Uint => None,
+        }
+    }
+
+    /// Whether this target holds depth rather than colour.
+    #[must_use]
+    pub const fn is_depth(self) -> bool {
+        matches!(self.kind, TargetKind::Depth | TargetKind::Depth16)
     }
 
     /// How a pass reads it.
@@ -365,7 +387,7 @@ impl TargetSpec {
         match self.kind {
             TargetKind::Float => Read::Float,
             TargetKind::Uint => Read::Uint,
-            TargetKind::Depth => Read::Depth,
+            TargetKind::Depth | TargetKind::Depth16 => Read::Depth,
         }
     }
 }

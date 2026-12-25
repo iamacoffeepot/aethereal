@@ -9,6 +9,7 @@ pub(super) mod lists;
 mod once;
 mod picked;
 mod runs;
+mod shadow_depth;
 mod textures_3d;
 mod told;
 pub(super) mod unshown;
@@ -67,7 +68,7 @@ use crate::program::{Access, Binding, BindingKind, Blend, Coverage, Cull, Depth,
 use crate::host::check::readback::Order;
 use crate::host::check::stats::{self, Ran, Tally};
 use crate::shape::Samples;
-use crate::shape::{ColourFormat, DepthFormat, Shape};
+use crate::shape::{ColourFormat, ColourTarget, DepthFormat, Shape};
 use crate::stats::FrameDrawing;
 
 use crate::host::text::faces::tests::faces;
@@ -820,7 +821,11 @@ fn rim_placed(gpu: &Gpu, kept: &mut Kept) -> u64 {
         bindings: Vec::new(),
         reads: vec![Read::Depth],
         state: Fixed { blend: Blend::Opaque, depth: Depth::TestWrite, cull: Cull::None, coverage: Coverage::Alpha },
-        shape: Shape { colour: ColourFormat::Rgba16Float, samples: Samples::Four, depth: DepthFormat::Depth32Float },
+        shape: Shape {
+            colour: ColourTarget::Format(ColourFormat::Rgba16Float),
+            samples: Samples::Four,
+            depth: DepthFormat::Depth32Float,
+        },
     };
     let Ok(wgsl) = program::check(&create, RIM, &gpu.device().limits()) else {
         panic!("the program is let through");

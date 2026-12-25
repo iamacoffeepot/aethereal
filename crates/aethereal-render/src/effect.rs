@@ -2,7 +2,7 @@
 //! wrote (ADR-0025), or none, as a sky or a ray tracer that begins a frame reads none. An effect is a fragment stage
 //! alone; the renderer draws one triangle over the target with a vertex stage of its own.
 
-use crate::frame::builder::{Depth32, Float, Uint};
+use crate::frame::builder::{Depth16, Depth32, Float, Uint};
 use crate::program::{Binding, Blend, ProgramId, ProgramRefused};
 use crate::shape::Shape;
 use aethereal_actor::Bytes;
@@ -79,9 +79,9 @@ pub enum Effected {
     Refused(ProgramRefused),
 }
 
-/// A kind of target an effect reads: [`Float`], [`Uint`], or [`Depth32`].
+/// A kind of target an effect reads: [`Float`], [`Uint`], [`Depth32`], or [`Depth16`].
 #[diagnostic::on_unimplemented(
-    message = "an effect reads targets of `Float`, `Uint`, or `Depth32`, not `{Self}`",
+    message = "an effect reads targets of `Float`, `Uint`, `Depth32`, or `Depth16`, not `{Self}`",
     label = "not a kind of target"
 )]
 pub trait ReadKind {
@@ -98,6 +98,10 @@ impl ReadKind for Uint {
 }
 
 impl ReadKind for Depth32 {
+    const READ: Read = Read::Depth;
+}
+
+impl ReadKind for Depth16 {
     const READ: Read = Read::Depth;
 }
 

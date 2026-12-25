@@ -132,7 +132,8 @@ fn check_round(place: &Place, kept: &impl Finds) -> Result<(), PlacementRefused>
                     let mine = Use { frame: join.frame, pass: join.pass, access: Access::Read };
                     kept.texture_3d_uses(texture).into_iter().filter_map(|theirs| mine.reads_from(theirs)).collect()
                 }
-                (None, Resource::Texture(_)) | (_, Resource::Uniforms(_) | Resource::Sampler(_)) => Vec::new(),
+                (None, Resource::Texture(_))
+                | (_, Resource::Uniforms(_) | Resource::Sampler(_) | Resource::ComparisonSampler(_)) => Vec::new(),
             };
             for (reader, read) in read {
                 if frame::reaches(&reads, read, reader) {
@@ -222,7 +223,8 @@ pub fn check_bindings(bindings: &[Bind], listed: &[Binding], kept: &impl Finds) 
                 let info = kept.texture_3d(texture).ok_or(JoinRefused::Missing { group, binding })?;
                 info.writable && info.format.storage_3d() == Some(format)
             }
-            (Resource::Sampler(_), BindingKind::Sampler) => true,
+            (Resource::Sampler(_), BindingKind::Sampler)
+            | (Resource::ComparisonSampler(_), BindingKind::ComparisonSampler) => true,
             _ => false,
         };
         if !fits {

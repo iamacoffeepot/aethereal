@@ -127,6 +127,12 @@ fn values(kind: TargetKind, bytes: &[u8]) -> Values {
         ),
         TargetKind::Uint => Values::Uint(words().map(u32::from_le_bytes).collect()),
         TargetKind::Depth => Values::Depth(words().map(f32::from_le_bytes).collect()),
+        TargetKind::Depth16 => Values::Depth(
+            bytes
+                .chunks_exact(2)
+                .map(|half| f32::from(u16::from_le_bytes([half[0], half[1]])) / f32::from(u16::MAX))
+                .collect(),
+        ),
     }
 }
 

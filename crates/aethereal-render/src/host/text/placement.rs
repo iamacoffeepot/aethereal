@@ -40,7 +40,8 @@ pub fn check(
         if !fits.reads.is_empty() {
             return Err(refused(JoinRefused::Reads));
         }
-        if fits.shape.colour.is_whole() {
+        let unblendable = fits.shape.colour.is_whole() || fits.shape.is_depth_only();
+        if unblendable {
             return Err(refused(JoinRefused::Shape));
         }
         fitted.push(fits);

@@ -1,6 +1,6 @@
 //! GPU pipeline, bind-group layout, buffer upload, and validation helpers.
 
-use super::resources::{Compute, Program, Stages};
+use super::resources::{Compute, PickingGroup, Program, Stages};
 use crate::Gpu;
 use crate::compute::CreateCompute;
 use crate::host::check::compute;
@@ -10,7 +10,7 @@ use crate::host::check::effect::{COVER, COVER_ENTRY};
 use crate::host::check::program;
 use crate::mesh::VertexLayout;
 use crate::program::{Access, Binding, BindingKind, Blend, Coverage, CreateProgram, Cull, Depth, PerInstance};
-use crate::shape::DepthFormat;
+use crate::shape::{ColourFormat, DepthFormat};
 #[cfg(not(target_arch = "wasm32"))]
 use core::future::Future;
 #[cfg(not(target_arch = "wasm32"))]
@@ -77,7 +77,11 @@ pub(super) fn pipeline(gpu: &Gpu, create: &CreateProgram, wgsl: &str, picking: &
     if !create.reads.is_empty() {
         first_reads(&mut groups, read_layout(device, &create.reads, wgpu::ShaderStages::FRAGMENT));
     }
-    let bound: Vec<Option<&wgpu::BindGroupLayout>> = groups.iter().chain([picking]).map(Some).collect();
+    let depth_only = create.shape.is_depth_only();
+    let mut bound: Vec<Option<&wgpu::BindGroupLayout>> = groups.iter().map(Some).collect();
+    if !depth_only {
+        bound.push(Some(picking));
+    }
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: None,
         bind_group_layouts: &bound,
@@ -102,29 +106,20 @@ pub(super) fn pipeline(gpu: &Gpu, create: &CreateProgram, wgsl: &str, picking: &
             attributes: &per_instance,
         }),
     };
-    let blend = blending(create.state.blend);
-    let (compare, writes) = match create.state.depth {
-        Depth::Off => (wgpu::CompareFunction::Always, false),
-        Depth::Test => (wgpu::CompareFunction::Less, false),
-        Depth::TestWrite => (wgpu::CompareFunction::Less, true),
+    let colour_target = create.shape.colour.format().map(|format| wgpu::ColorTargetState {
+        format: format.wgpu(),
+        blend: blending(create.state.blend),
+        write_mask: wgpu::ColorWrites::ALL,
+    });
+    let targets_slot = [colour_target];
+    let targets = if targets_slot[0].is_some() {
+        targets_slot.as_slice()
+    } else {
+        &[]
     };
-    let cull = match create.state.cull {
-        Cull::None => None,
-        Cull::Back => Some(wgpu::Face::Back),
-        Cull::Front => Some(wgpu::Face::Front),
-    };
-    let target =
-        wgpu::ColorTargetState { format: create.shape.colour.wgpu(), blend, write_mask: wgpu::ColorWrites::ALL };
-    let depth_stencil = match create.shape.depth {
-        DepthFormat::None => None,
-        DepthFormat::Depth32Float => Some(wgpu::DepthStencilState {
-            format: DEPTH,
-            depth_write_enabled: Some(writes),
-            depth_compare: Some(compare),
-            stencil: wgpu::StencilState::default(),
-            bias: wgpu::DepthBiasState::default(),
-        }),
-    };
+    let depth_stencil = depth_stencil_state(create.shape.depth, create.state.depth);
+    let cull = cull_mode(create.state.cull);
+    let fragment = fragment_state(&module, create, targets);
     let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: None,
         layout: Some(&layout),
@@ -146,15 +141,15 @@ pub(super) fn pipeline(gpu: &Gpu, create: &CreateProgram, wgsl: &str, picking: &
             alpha_to_coverage_enabled: create.state.coverage == Coverage::Alpha,
             ..Default::default()
         },
-        fragment: Some(wgpu::FragmentState {
-            module: &module,
-            entry_point: Some(&create.fragment),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            targets: &[Some(target)],
-        }),
+        fragment,
         multiview_mask: None,
         cache: None,
     });
+    let picking_group = if depth_only {
+        PickingGroup::None
+    } else {
+        PickingGroup::Bound(program::picking_group(create))
+    };
 
     Program {
         pipeline,
@@ -162,7 +157,7 @@ pub(super) fn pipeline(gpu: &Gpu, create: &CreateProgram, wgsl: &str, picking: &
             layout: create.layout.clone(),
             instances: create.instances.clone(),
             reads: create.reads.clone(),
-            picking: program::picking_group(create),
+            picking: picking_group,
         },
         bindings: create.bindings.clone(),
         groups,
@@ -170,8 +165,56 @@ pub(super) fn pipeline(gpu: &Gpu, create: &CreateProgram, wgsl: &str, picking: &
     }
 }
 
-/// The depth a pass holds beside its colour, when its shape holds any.
-pub(super) const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// The fragment stage for `create`, writing `targets`: none for a vertex-only depth pass whose fragment entry is empty.
+fn fragment_state<'a>(
+    module: &'a wgpu::ShaderModule,
+    create: &'a CreateProgram,
+    targets: &'a [Option<wgpu::ColorTargetState>],
+) -> Option<wgpu::FragmentState<'a>> {
+    let omit = create.shape.is_depth_only() && create.fragment.is_empty();
+    if omit {
+        return None;
+    }
+
+    Some(wgpu::FragmentState {
+        module,
+        entry_point: Some(&create.fragment),
+        compilation_options: wgpu::PipelineCompilationOptions::default(),
+        targets,
+    })
+}
+
+/// The depth-stencil state for a pass of `format` with fixed depth behaviour `depth`.
+fn depth_stencil_state(format: DepthFormat, depth: Depth) -> Option<wgpu::DepthStencilState> {
+    let format = format.wgpu()?;
+    let (compare, writes, bias) = match depth {
+        Depth::Off => (wgpu::CompareFunction::Always, false, wgpu::DepthBiasState::default()),
+        Depth::Test => (wgpu::CompareFunction::Less, false, wgpu::DepthBiasState::default()),
+        Depth::TestWrite => (wgpu::CompareFunction::Less, true, wgpu::DepthBiasState::default()),
+        Depth::TestWriteBiased(offset) => (
+            wgpu::CompareFunction::Less,
+            true,
+            wgpu::DepthBiasState { constant: offset.constant, slope_scale: offset.slope_scale(), clamp: 0.0 },
+        ),
+    };
+
+    Some(wgpu::DepthStencilState {
+        format,
+        depth_write_enabled: Some(writes),
+        depth_compare: Some(compare),
+        stencil: wgpu::StencilState::default(),
+        bias,
+    })
+}
+
+/// Which triangle faces `cull` discards, as wgpu names it.
+const fn cull_mode(cull: Cull) -> Option<wgpu::Face> {
+    match cull {
+        Cull::None => None,
+        Cull::Back => Some(wgpu::Face::Back),
+        Cull::Front => Some(wgpu::Face::Front),
+    }
+}
 
 /// The pipeline of the effect `create` asks for: the renderer's vertex stage, one triangle over the whole target, and
 /// its fragment stage, drawing into targets of its shape, reading its targets in its first group, empty when it reads
@@ -194,8 +237,9 @@ pub(super) fn effect_pipeline(device: &wgpu::Device, create: &CreateEffect, wgsl
         bind_group_layouts: &bound,
         immediate_size: 0,
     });
+    let colour_format = create.shape.colour.format().unwrap_or(ColourFormat::Rgba8);
     let target = wgpu::ColorTargetState {
-        format: create.shape.colour.wgpu(),
+        format: colour_format.wgpu(),
         blend: blending(create.blend),
         write_mask: wgpu::ColorWrites::ALL,
     };
@@ -413,5 +457,6 @@ pub(super) fn binding_type(kind: BindingKind) -> wgpu::BindingType {
             view_dimension: wgpu::TextureViewDimension::D3,
         },
         BindingKind::Sampler => wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+        BindingKind::ComparisonSampler => wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
     }
 }

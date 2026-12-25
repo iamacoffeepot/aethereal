@@ -4,7 +4,7 @@ use super::*;
 use crate::host::asked::{Asked, blob};
 use crate::mesh::Attribute;
 use crate::mesh::MeshRefused;
-use crate::program::{Cull, Fixed};
+use crate::program::{Cull, DepthBias, Fixed};
 use crate::shape::ColourFormat;
 use aethereal_data::text;
 
@@ -434,7 +434,11 @@ fn rim() -> Asked<CreateProgram> {
         bindings: vec![Binding { group: 1, binding: 0, kind: BindingKind::Uniform { bytes: 16 } }],
         reads: vec![Read::Depth],
         state: Fixed { blend: Blend::Opaque, depth: Depth::TestWrite, cull: Cull::None, coverage: Coverage::Alpha },
-        shape: Shape { colour: ColourFormat::Rgba16Float, samples: Samples::Four, depth: DepthFormat::Depth32Float },
+        shape: Shape {
+            colour: ColourTarget::Format(ColourFormat::Rgba16Float),
+            samples: Samples::Four,
+            depth: DepthFormat::Depth32Float,
+        },
     };
 
     Asked::new(create, RIM)
@@ -511,4 +515,158 @@ fn shade() -> @location(0) vec4<f32> {
     assert_eq!(checked(&valid), Ok(()));
     assert_eq!(checked(&two_d_for_three_d), Err(ProgramRefused::Mismatch { group: 0, binding: 0 }));
     assert_eq!(checked(&storage_on_draw), Err(ProgramRefused::Writes { group: 0, binding: 0 }));
+}
+
+#[test]
+fn comparison_sampler_matches_wgsl_sampler_comparison_and_refuses_mismatches() {
+    // Catches binding `BindingKind::Sampler` where WGSL declares `sampler_comparison`, or
+    // `BindingKind::ComparisonSampler` where WGSL declares `sampler`, and ensures comparison samplers count toward the
+    // stage's sampler limit.
+    let shadow_wgsl = "
+@group(0) @binding(0) var shadow_map: texture_depth_2d;
+@group(1) @binding(0) var shadow_sampler: sampler_comparison;
+
+@vertex
+fn place(@location(0) corner: vec2<f32>) -> @builtin(position) vec4<f32> {
+    return vec4(corner, 0.0, 1.0);
+}
+
+@fragment
+fn shade(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let lit = textureSampleCompare(shadow_map, shadow_sampler, at.xy * 0.01, 0.5);
+    return vec4(lit, lit, lit, 1.0);
+}
+";
+    let corner = Attribute { location: 0, format: VertexFormat::Float32x2, offset: 0 };
+    let valid = Asked::new(
+        CreateProgram {
+            wgsl: blob(),
+            vertex: text!("place"),
+            fragment: text!("shade"),
+            layout: VertexLayout { stride: 8, attributes: vec![corner] },
+            instances: PerInstance::None,
+            bindings: vec![Binding { group: 1, binding: 0, kind: BindingKind::ComparisonSampler }],
+            reads: vec![Read::Depth],
+            state: Fixed { blend: Blend::Opaque, depth: Depth::Off, cull: Cull::None, coverage: Coverage::Off },
+            shape: Shape::flat(ColourFormat::Rgba8),
+        },
+        shadow_wgsl,
+    );
+    let mut regular_binding = valid.clone();
+    regular_binding.bindings[0].kind = BindingKind::Sampler;
+
+    let mut comparison_for_regular_wgsl = valid.clone();
+    comparison_for_regular_wgsl.wgsl = "
+@group(0) @binding(0) var colour_map: texture_2d<f32>;
+@group(1) @binding(0) var linear_sampler: sampler;
+
+@vertex
+fn place(@location(0) corner: vec2<f32>) -> @builtin(position) vec4<f32> {
+    return vec4(corner, 0.0, 1.0);
+}
+
+@fragment
+fn shade(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    return textureSample(colour_map, linear_sampler, at.xy * 0.01);
+}
+"
+    .to_owned();
+    comparison_for_regular_wgsl.reads = vec![Read::Float];
+
+    assert_eq!(checked(&valid), Ok(()));
+    assert_eq!(checked(&regular_binding), Err(ProgramRefused::Mismatch { group: 1, binding: 0 }));
+    assert_eq!(checked(&comparison_for_regular_wgsl), Err(ProgramRefused::Mismatch { group: 1, binding: 0 }));
+}
+
+#[test]
+fn depth_only_programs_accept_vertex_only_and_alpha_discard_and_refuse_colour_outputs_or_depthless() {
+    // Catches depth-only pipelines missing a depth target, accepting fragment `@location(0)` colour outputs against
+    // zero colour attachments, injecting picking into depth-only shaders, or refusing valid vertex-only and
+    // alpha-discard depth-only shadow casters.
+    let vertex_only_wgsl = "
+@vertex
+fn vs_shadow(@location(0) pos: vec3<f32>) -> @builtin(position) vec4<f32> {
+    return vec4(pos, 1.0);
+}
+";
+    let alpha_discard_wgsl = "
+struct Out {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+}
+
+@vertex
+fn vs_shadow(@location(0) pos: vec3<f32>) -> Out {
+    return Out(vec4(pos, 1.0), pos.xy * 0.5 + vec2(0.5));
+}
+
+@fragment
+fn fs_discard(input: Out) {
+    if (input.uv.y > 0.5) {
+        discard;
+    }
+}
+";
+    let writes_colour_wgsl = "
+@vertex
+fn vs_shadow(@location(0) pos: vec3<f32>) -> @builtin(position) vec4<f32> {
+    return vec4(pos, 1.0);
+}
+
+@fragment
+fn fs_colour() -> @location(0) vec4<f32> {
+    return vec4(1.0);
+}
+";
+    let pos = Attribute { location: 0, format: VertexFormat::Float32x3, offset: 0 };
+    let base = CreateProgram {
+        wgsl: blob(),
+        vertex: text!("vs_shadow"),
+        fragment: text!(""),
+        layout: VertexLayout { stride: 12, attributes: vec![pos] },
+        instances: PerInstance::None,
+        bindings: Vec::new(),
+        reads: Vec::new(),
+        state: Fixed {
+            blend: Blend::Opaque,
+            depth: Depth::TestWriteBiased(DepthBias::SHADOW),
+            cull: Cull::Back,
+            coverage: Coverage::Off,
+        },
+        shape: Shape::depth_only(DepthFormat::Depth16Unorm),
+    };
+
+    let device_limits = wgpu::Limits::default();
+    let vertex_only_out = check(&base, vertex_only_wgsl, &device_limits);
+    let Ok(emitted_vertex_only) = vertex_only_out else {
+        panic!("vertex-only depth pass should validate: {vertex_only_out:?}");
+    };
+    assert!(!emitted_vertex_only.contains("aethereal_pick"));
+
+    let mut discard = base.clone();
+    discard.fragment = text!("fs_discard");
+    discard.shape = Shape::depth_only(DepthFormat::Depth32Float);
+    let discard_out = check(&discard, alpha_discard_wgsl, &device_limits);
+    let Ok(emitted_discard) = discard_out else {
+        panic!("alpha-discard depth pass should validate: {discard_out:?}");
+    };
+    assert!(!emitted_discard.contains("aethereal_pick"));
+
+    let mut writes_colour = base.clone();
+    writes_colour.fragment = text!("fs_colour");
+    assert_eq!(check(&writes_colour, writes_colour_wgsl, &device_limits), Err(ProgramRefused::Output));
+
+    let mut no_depth = base.clone();
+    no_depth.shape = Shape::depth_only(DepthFormat::None);
+    no_depth.state.depth = Depth::Off;
+    assert_eq!(check(&no_depth, vertex_only_wgsl, &device_limits), Err(ProgramRefused::Depthless));
+
+    let mut blended = base.clone();
+    blended.state.blend = Blend::Alpha;
+    assert_eq!(check(&blended, vertex_only_wgsl, &device_limits), Err(ProgramRefused::Blend));
+
+    let mut biased_on_flat = base;
+    biased_on_flat.fragment = text!("fs_colour");
+    biased_on_flat.shape = Shape::flat(ColourFormat::Bgra8);
+    assert_eq!(check(&biased_on_flat, writes_colour_wgsl, &device_limits), Err(ProgramRefused::Depthless));
 }

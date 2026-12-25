@@ -31,13 +31,14 @@ enum Ends { Window(WindowId), Texture { size: Size, format: TextureFormat }, Fol
 struct Size { width: u32, height: u32 }         // the texture's, each side at most the GPU's longest
 enum TextureFormat { Rgba8, Rgba8Srgb, R8, Rgba16Float }   // ADR-0021's, each one a pass draws into and a program filters
 struct TargetSpec { kind: TargetKind, scale: Scale, samples: Samples }
-enum TargetKind { Float, Uint, Depth }          // Rgba16Float, R32Uint, Depth32Float
+enum TargetKind { Float, Uint, Depth, Depth16 } // Rgba16Float, R32Uint, Depth32Float, Depth16Unorm
 enum Scale { Full, Half, Quarter, Eighth }      // each side the end's divided by 1, 2, 4, or 8, rounded up
 enum Samples { One, Four }                      // samples a pixel, as WebGPU multisamples
 
 struct PassSpec { name: PassName, does: Does }   // a type's id, as a kind's is (ADR-0006)
 enum Does {
     Draw   { into: Target, depth: DepthUse, load: Load, reads: Vec<Target> },  // placements that join it draw here
+    Depth  { depth: DepthUse, reads: Vec<Target> },                            // depth-only pass: zero colour targets (shadow maps, depth prepasses)
     Effect { program: ProgramId, reads: Vec<Target>, into: Target, bindings: Vec<Bind> },  // one draw over the whole target
 }
 enum Target { End, Texture(u32) }        // the frame's end, or one of `targets`
@@ -45,7 +46,7 @@ enum DepthUse { Off, Write(u32), Test(u32) }    // one of `targets`, of a depth 
 enum Load { Clear, Keep }
 ```
 
-- A target of floats is four 16-bit floats a pixel, `Rgba16Float`, which WebGPU filters and blends; one of whole numbers is one 32-bit whole number, `R32Uint`; depth is `Depth32Float`, as every program tests. The description's pass is `PassSpec`, as the builder's `Pass` is the trait a pass's type implements.
+- A target of floats is four 16-bit floats a pixel, `Rgba16Float`, which WebGPU filters and blends; one of whole numbers is one 32-bit whole number, `R32Uint`; depth is `Depth32Float` (`TargetKind::Depth`) or `Depth16Unorm` (`TargetKind::Depth16`, half the bandwidth for shadow maps). A depth-only pass (`Does::Depth`, built via `FrameBuilder::depth` and `FrameBuilder::depth_over`) draws into a depth target with zero colour targets (`color_attachments: &[]`), skips picking automatically, and produces a depth target that later draw or effect passes read via `Read::Depth` (`texture_depth_2d`) with `textureLoad` or hardware comparison sampling (`BindingKind::ComparisonSampler`, `Resource::ComparisonSampler`). The description's pass is `PassSpec`, as the builder's `Pass` is the trait a pass's type implements.
 - **An effect binds what it reads and what it lists besides.** Its targets are bound in its first group, the first it reads at binding 0; its `bindings` are bound in the groups after, as a placement binds what its program lists (ADR-0023), so an effect that comes and goes is switched by its uniforms, and an effect reads a texture another frame ends on by binding it. Without bindings an effect would have no way to bind those uniforms.
 - **An effect may read nothing**, as a sky or a ray tracer that begins a frame does. Its first group is then bound empty, and what it lists is bound from group 1 as it is for an effect that reads, so where an effect's shader finds its bindings never hangs on how many targets it reads. A builder that took one to four targets would leave a frame no way to begin with an effect, and a full-screen pass that read nothing would be drawn as a placement.
 - An effect pass begins from what an earlier pass drew into its target, so an effect that blends lays its colour over it, and from black when no earlier pass wrote it: an effect that begins a frame begins from black.
@@ -72,7 +73,7 @@ enum Load { Clear, Keep }
 - A draw pass lists what it reads, `reads`, as an effect pass does, and each target is read as `Read` says (`Float`, `Uint`, `Depth`). Each is one an earlier pass of the frame wrote, of one sample or the resolved texture of four, and none is the target the pass draws into or the depth it tests or writes.
 - **A program is made for what it reads**, `CreateProgram { .., reads: Vec<Read> }`, empty for most. A program that reads binds what it reads at group 0, the first at binding 0, and lists nothing there; one that reads nothing keeps every group. **A draw program does not take an effect's rule that group 0 is always what is read**: one that reads nothing binds from group 0, as every draw program does.
 - **A join's program reads what its pass reads**, kind for kind and in order (`JoinRefused::Reads`), as an effect's reads are checked against its pass. A main frame replaced keeps a placement drawn in a pass of the same type, the same shape, and the same reads.
-- A read is loaded, `textureLoad` at the fragment's pixel, as an effect loads one of its own target's scale; a depth is a `texture_depth_2d`, as an effect reads it. Nothing is filtered.
+- A read is loaded with `textureLoad` at the fragment's pixel or sampled with a sampler; a depth target is a `texture_depth_2d` and may also be filtered with hardware PCF via `textureSampleCompare` and a `BindingKind::ComparisonSampler` (`Resource::ComparisonSampler`).
 - The builder takes a draw's reads as an effect's: a tuple of target handles, `()` for none, so a pass reading what no earlier pass wrote does not compile.
 - The last pass writes the frame's end.
 
@@ -121,7 +122,7 @@ enum Read { Float, Uint, Depth }   // texture_2d<f32>, texture_2d<u32>, texture_
 
 **The render root checks the description again, whole,** as a guest's mail does not come through the builder, and a forged one must fail as the builder would have. Whatever the builder rules out is refused here too, and so is what no type sees: a window that is not there, a program released, an effect program made for another format than the target it writes, an effect's bindings not what the pass reads, more than the device allows. A frame that is made can be drawn: nothing in it fails at `Render`.
 
-**A program is made against the shape of what it draws into: its format, its samples, and its depth.** A pass's targets have a shape, and a program fits every pass whose targets have its shape. So a frame replaced by one that keeps its passes' shapes keeps every program valid, and nothing compiles again. Samples are one or four, as the pass's targets hold, and depth `Depth32Float`, or none for a pass that uses no depth and for an effect; the shape is one type from the start, so that each addition widens it rather than changing every program's, as samples did.
+**A program is made against the shape of what it draws into: its colour target (a format or none for depth-only), its samples, and its depth.** A pass's targets have a shape, and a program fits every pass whose targets have its shape. So a frame replaced by one that keeps its passes' shapes keeps every program valid, and nothing compiles again. Samples are one or four, as the pass's targets hold, and depth is `Depth32Float`, `Depth16Unorm`, or none for a pass that uses no depth and for an effect; `Shape::depth_only(depth)` names a pass with zero colour targets. The shape is one type from the start, so that each addition widens it rather than changing every program's, as samples did.
 
 **A placement joins passes by their type, each with its own program and bindings.** A depth pass and the pass that shades draw the same things, with a program that writes only depth and one that shades:
 

@@ -3,8 +3,9 @@
 use super::picking::{EntrySource, InPass, Picking, Stacks};
 use super::placing::{Dispatching, Drawing, Joined, Length, Placement, Running};
 use super::readback::{FrameTiming, Named, Reading, copy_frame, owed_by, settle_undrawn_frames, take_live_frames};
+use super::resources::PickingGroup;
 use super::text::{PlacedText, TextJoined};
-use super::walk::{ReadGroup, Step, TargetEnd, Walk};
+use super::walk::{DrawTarget, ReadGroup, Step, TargetEnd, Walk};
 use super::watching::Watch;
 use super::{Kept, Renderer};
 use crate::dispatch::{DispatchId, DispatchRan, Runs, Unrun};
@@ -281,7 +282,7 @@ impl Kept {
         for ((at, (pass, step)), draws) in (first..).zip(walk.steps()).zip(steps) {
             let (into, load, depth) = match step {
                 Step::Draw { into, depth, load, .. } => (*into, *load, *depth),
-                Step::Effect { effect, .. } => (effect.into, effect.load, DepthUse::Off),
+                Step::Effect { effect, .. } => (DrawTarget::Colour(effect.into), effect.load, DepthUse::Off),
                 Step::Compute { reads, read } => {
                     let joined = self.computed((frame, pass), reads);
                     let timestamp_writes = stamps.and_then(|passes| self.stamps.compute_writes(at, passes));
@@ -299,21 +300,32 @@ impl Kept {
                 }
             };
             // A target of four samples is drawn into as its four, kept for a later pass that draws over them, and
-            // resolved as the pass ends into the one a later pass reads.
-            let (view, resolve_target) = match (into, end) {
-                (Target::End, TargetEnd::View(view)) => (view, None),
-                (Target::End, TargetEnd::Compute) => continue,
-                (Target::Texture(target), _) => (walk.target(target).drawn(), walk.target(target).resolved()),
-            };
-            let load = match load {
+            // resolved as the pass ends into the one a later pass reads. A depth-only pass has zero colour targets.
+            let colour_load = match load {
                 Load::Clear => wgpu::LoadOp::Clear(wgpu::Color::BLACK),
                 Load::Keep => wgpu::LoadOp::Load,
             };
-            let colour = wgpu::RenderPassColorAttachment {
-                view,
-                depth_slice: None,
-                resolve_target,
-                ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
+            let colour_attachment = match (into, end) {
+                (DrawTarget::Colour(Target::End), TargetEnd::View(view)) => Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: colour_load, store: wgpu::StoreOp::Store },
+                }),
+                (DrawTarget::Colour(Target::End), TargetEnd::Compute) => continue,
+                (DrawTarget::Colour(Target::Texture(target)), _) => Some(wgpu::RenderPassColorAttachment {
+                    view: walk.target(target).drawn(),
+                    depth_slice: None,
+                    resolve_target: walk.target(target).resolved(),
+                    ops: wgpu::Operations { load: colour_load, store: wgpu::StoreOp::Store },
+                }),
+                (DrawTarget::DepthOnly, _) => None,
+            };
+            let colour_slot = [colour_attachment];
+            let color_attachments = if colour_slot[0].is_some() {
+                colour_slot.as_slice()
+            } else {
+                &[]
             };
             let depth_ops = |load| Some(wgpu::Operations { load, store: wgpu::StoreOp::Store });
             let depth = match depth {
@@ -330,7 +342,7 @@ impl Kept {
                 }),
             };
             let mut recording = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                color_attachments: &[Some(colour)],
+                color_attachments,
                 depth_stencil_attachment: depth,
                 timestamp_writes: stamps.and_then(|passes| self.stamps.writes(at, passes)),
                 ..Default::default()
@@ -465,13 +477,24 @@ impl Kept {
                     steps.push(Vec::new());
                     continue;
                 };
-                let attachment = match (into, end) {
-                    (Target::End, TargetEnd::View(view)) => view.texture(),
-                    (Target::End, TargetEnd::Compute) => {
+                let (attachment, scale_target) = match (into, end) {
+                    (DrawTarget::Colour(Target::End), TargetEnd::View(view)) => (view.texture(), Target::End),
+                    (DrawTarget::Colour(Target::End), TargetEnd::Compute) => {
                         steps.push(Vec::new());
                         continue;
                     }
-                    (Target::Texture(target), _) => walk.target(*target).drawn().texture(),
+                    (DrawTarget::Colour(Target::Texture(target)), _) => {
+                        (walk.target(*target).drawn().texture(), Target::Texture(*target))
+                    }
+                    (DrawTarget::DepthOnly, _) => match *depth {
+                        DepthUse::Write(target) | DepthUse::Test(target) => {
+                            (walk.target(target).drawn().texture(), Target::Texture(target))
+                        }
+                        DepthUse::Off => {
+                            steps.push(Vec::new());
+                            continue;
+                        }
+                    },
                 };
                 let picked = *pass_picking == PassPicking::Picked;
                 let pass_index = if picked {
@@ -487,7 +510,7 @@ impl Kept {
                     pass_label: label.clone(),
                     picked,
                     tests_depth: *depth != DepthUse::Off,
-                    scale: walk.scale_of(*into),
+                    scale: walk.scale_of(scale_target),
                     size: [attachment.width(), attachment.height()],
                     per_pixel: walk.per_pixel(),
                 };
@@ -689,7 +712,9 @@ impl Kept {
             for (group, bound) in join.groups.each() {
                 recording.set_bind_group(group, bound, &[]);
             }
-            recording.set_bind_group(join.picking, stepped, &[offset]);
+            if let PickingGroup::Bound(group) = join.picking {
+                recording.set_bind_group(group, stepped, &[offset]);
+            }
             recording.set_vertex_buffer(0, placement.vertices.slice(..));
             if let Drawing::Records { buffer, .. } = &placement.drawing {
                 recording.set_vertex_buffer(1, buffer.slice(..));

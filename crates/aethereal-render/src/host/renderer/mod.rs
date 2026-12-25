@@ -23,7 +23,7 @@ use crate::rendering::{Release, Renderer};
 use crate::host::check::storage;
 use crate::host::made::{Ids, Made, Makers, Weighed, Weighs};
 use crate::mapping::{Mapped, Mapping};
-use crate::placement::Sampling;
+use crate::placement::{ComparisonSampling, Sampling};
 use crate::stats::GpuMemory;
 use crate::storage::{StorageId, Stored};
 
@@ -97,7 +97,7 @@ pub struct Kept {
     dispatches: Made<Dispatching>,
     lists: Lists,
     reads: HashMap<u64, Reading>,
-    samplers: HashMap<Sampling, wgpu::Sampler>,
+    samplers: HashMap<SamplerKey, wgpu::Sampler>,
     frames: Weighed<Walk>,
     order: Vec<u64>,
     /// The dispatches not run: each writes a storage another writes in a frame it is in no order with.
@@ -111,6 +111,13 @@ pub struct Kept {
     text: Texts,
     picker: Picker,
     stamps: StampPool,
+}
+
+/// Cache key for shared GPU samplers: filtering or hardware depth comparison.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum SamplerKey {
+    Filtering(Sampling),
+    Comparison(ComparisonSampling),
 }
 
 impl Resource for Kept {}

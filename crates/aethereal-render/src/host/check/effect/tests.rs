@@ -149,6 +149,40 @@ fn copy(@builtin(position) at: vec4<f32>) -> @location(0) u32 {
 }
 
 #[test]
+fn effect_refuses_depth_only_shape_and_validates_comparison_sampler() {
+    // Catches effects accepted on a depth-only shape or binding a regular sampler to a `sampler_comparison`.
+    let shadow_fx = "
+@group(0) @binding(0) var shadow_map: texture_depth_2d;
+@group(1) @binding(0) var shadow_sampler: sampler_comparison;
+
+@fragment
+fn shade(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
+    let lit = textureSampleCompare(shadow_map, shadow_sampler, uv, 0.5);
+    return vec4(lit, lit, lit, 1.0);
+}
+";
+    let valid = Asked::new(
+        CreateEffect {
+            wgsl: blob(),
+            fragment: text!("shade"),
+            reads: vec![Read::Depth],
+            bindings: vec![Binding { group: 1, binding: 0, kind: BindingKind::ComparisonSampler }],
+            blend: Blend::Opaque,
+            shape: Shape::flat(ColourFormat::Rgba8),
+        },
+        shadow_fx,
+    );
+    let mut wrong_sampler = valid.clone();
+    wrong_sampler.bindings[0].kind = BindingKind::Sampler;
+    let mut depth_only = valid.clone();
+    depth_only.shape = Shape::depth_only(DepthFormat::None);
+
+    assert_eq!(checked(&valid), Ok(()));
+    assert_eq!(checked(&wrong_sampler), Err(ProgramRefused::Mismatch { group: 1, binding: 0 }));
+    assert_eq!(checked(&depth_only), Err(ProgramRefused::Output));
+}
+
+#[test]
 fn an_effect_id_is_had_only_for_what_the_effect_reads() {
     // Catches an effect typed by reads it was not made for, which would let the builder hand it targets of other
     // kinds.

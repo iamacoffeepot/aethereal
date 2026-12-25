@@ -11,7 +11,7 @@ use crate::program::{
     Access, Binding, BindingKind, Blend, Coverage, CreateProgram, Depth, PerInstance, ProgramRefused, Stage,
     StorageTexture3dFormat,
 };
-use crate::shape::{ColourFormat, DepthFormat, Samples, Shape};
+use crate::shape::{ColourTarget, DepthFormat, Samples, Shape};
 use aethereal_data::Str;
 use naga::front::wgsl;
 use naga::valid::{Capabilities, ModuleInfo, ValidationFlags, Validator};
@@ -56,29 +56,42 @@ pub fn check(create: &CreateProgram, wgsl: &str, limits: &wgpu::Limits) -> Resul
     }
     // A program reads a handful of targets, far below what a `u32` counts.
     let textures = u32::try_from(create.reads.len()).unwrap_or(u32::MAX);
-    check_bindings(&create.bindings, textures, &picking::reserved(limits))?;
+    let depth_only = create.shape.is_depth_only();
+    let effective_limits = if depth_only {
+        limits.clone()
+    } else {
+        picking::reserved(limits)
+    };
+    check_bindings(&create.bindings, textures, &effective_limits)?;
     check_reads_only(&create.bindings)?;
     check_fixed(create.state.blend, create.shape)?;
-    let tests_depth = create.state.depth != Depth::Off;
+    let needs_depth = create.state.depth != Depth::Off || depth_only;
     let holds_depth = create.shape.depth != DepthFormat::None;
-    if tests_depth && !holds_depth {
+    if needs_depth && !holds_depth {
         return Err(ProgramRefused::Depthless);
     }
     let covers = create.state.coverage == Coverage::Alpha;
     let sampled = create.shape.samples != Samples::One;
-    if covers && !sampled {
+    if covers && (!sampled || depth_only) {
         return Err(ProgramRefused::Coverage);
     }
 
     let (module, info) = parsed(wgsl)?;
     let vertex = entry(&module, Stage::Vertex, &create.vertex)?;
-    let fragment = entry(&module, Stage::Fragment, &create.fragment)?;
     check_inputs(&module, vertex, &create.layout, &create.instances)?;
-    check_stages((&module, vertex), (&module, fragment), limits)?;
-    check_output(&module, fragment, create.shape.colour)?;
     // The targets it reads are loaded at the fragment's pixel, so only its fragment stage binds them.
     check_uses(&module, &info, vertex, |group, binding| listed(&create.bindings, group, binding))?;
+    if depth_only && create.fragment.is_empty() {
+        check_vertex_outputs(&module, vertex, limits)?;
+        return Ok(wgsl.to_owned());
+    }
+    let fragment = entry(&module, Stage::Fragment, &create.fragment)?;
+    check_stages((&module, vertex), (&module, fragment), limits)?;
+    check_output(&module, fragment, create.shape.colour)?;
     check_uses(&module, &info, fragment, |group, binding| used(&create.bindings, &create.reads, group, binding))?;
+    if depth_only {
+        return Ok(wgsl.to_owned());
+    }
 
     picking::picked(wgsl, (&create.vertex, &create.fragment), picking_group(create))
 }
@@ -118,10 +131,12 @@ pub fn parsed(wgsl: &str) -> Result<(Module, ModuleInfo), ProgramRefused> {
     Ok((module, info))
 }
 
-/// Checks that a program blending by `blend` may draw into `shape`: nothing blends into whole numbers.
+/// Checks that a program blending by `blend` may draw into `shape`: nothing blends into whole numbers or a depth-only
+/// shape.
 pub fn check_fixed(blend: Blend, shape: Shape) -> Result<(), ProgramRefused> {
     let blends = blend != Blend::Opaque;
-    if blends && shape.colour.is_whole() {
+    let unblendable = shape.colour.is_whole() || shape.is_depth_only();
+    if blends && unblendable {
         return Err(ProgramRefused::Blend);
     }
 
@@ -152,7 +167,8 @@ pub fn check_bindings(bindings: &[Binding], textures: u32, limits: &wgpu::Limits
             BindingKind::Texture
             | BindingKind::Texture3d
             | BindingKind::StorageTexture3d { .. }
-            | BindingKind::Sampler => None,
+            | BindingKind::Sampler
+            | BindingKind::ComparisonSampler => None,
         };
         if let Some((bytes, most)) = sized {
             let bound = bytes > 0 && u64::from(bytes) <= most;
@@ -207,7 +223,10 @@ const fn same_kind(one: BindingKind, other: BindingKind) -> bool {
             | (BindingKind::Storage { .. }, BindingKind::Storage { .. })
             | (BindingKind::Texture | BindingKind::Texture3d, BindingKind::Texture | BindingKind::Texture3d)
             | (BindingKind::StorageTexture3d { .. }, BindingKind::StorageTexture3d { .. })
-            | (BindingKind::Sampler, BindingKind::Sampler)
+            | (
+                BindingKind::Sampler | BindingKind::ComparisonSampler,
+                BindingKind::Sampler | BindingKind::ComparisonSampler
+            )
     )
 }
 
@@ -327,10 +346,29 @@ pub fn check_stages(
     Ok(())
 }
 
-/// Checks that the fragment stage writes the colour drawn into `format` at location 0: a `vec4<f32>`, as a target of
-/// fractions or floats is read as four channels and blending by alpha reads the fourth, or a `u32` or a vector of them
-/// into whole numbers, of which WebGPU keeps the channels the format has.
-pub fn check_output(module: &Module, fragment: usize, format: ColourFormat) -> Result<(), ProgramRefused> {
+/// Checks that every vertex output location stays within `limits.max_inter_stage_shader_variables` for a vertex-only
+/// depth pass.
+fn check_vertex_outputs(module: &Module, vertex: usize, limits: &wgpu::Limits) -> Result<(), ProgramRefused> {
+    for output in outputs(module, vertex) {
+        if output.location >= limits.max_inter_stage_shader_variables {
+            return Err(ProgramRefused::Stages { location: output.location });
+        }
+    }
+
+    Ok(())
+}
+
+/// Checks that the fragment stage matches `target`: for a colour format, writes a `vec4<f32>` (or `u32`/vector for
+/// whole numbers) at location 0; for a depth-only pass (`ColourTarget::None`), declares no `@location(...)` colour
+/// outputs (allowing void or `@builtin(frag_depth)` returns).
+pub fn check_output(module: &Module, fragment: usize, target: ColourTarget) -> Result<(), ProgramRefused> {
+    let Some(format) = target.format() else {
+        let has_colour_output = !outputs(module, fragment).is_empty();
+        if has_colour_output {
+            return Err(ProgramRefused::Output);
+        }
+        return Ok(());
+    };
     let colour = TypeInner::Vector { size: naga::VectorSize::Quad, scalar: naga::Scalar::F32 };
     let writes = |output: &Passed<'_>| {
         let whole = scalar(output.ty) == Some(naga::Scalar::U32);
@@ -409,6 +447,9 @@ pub fn check_uses<U: Into<Used>>(
             }
             (AddressSpace::Handle, TypeInner::Sampler { comparison }, Used::Listed(BindingKind::Sampler)) => {
                 !*comparison
+            }
+            (AddressSpace::Handle, TypeInner::Sampler { comparison }, Used::Listed(BindingKind::ComparisonSampler)) => {
+                *comparison
             }
             _ => false,
         };

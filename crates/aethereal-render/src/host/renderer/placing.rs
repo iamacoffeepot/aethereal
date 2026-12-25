@@ -3,9 +3,9 @@
 use super::frames::Main;
 use super::groups::{Binds, Entry, Groups};
 use super::render::Told;
-use super::resources::{Origin, Stages};
+use super::resources::{Origin, PickingGroup, Stages};
 use super::text::PlacedText;
-use super::{Kept, Renderer};
+use super::{Kept, Renderer, SamplerKey};
 use crate::compute::ComputeId;
 use crate::dispatch::{CreateDispatch, DispatchId, DispatchRan, DispatchRefused, Dispatched, Runs};
 use crate::host::check::dispatch::{self, Computes, Dispatches, Grid, Use};
@@ -21,7 +21,8 @@ use crate::instances::InstancesId;
 use crate::mesh::{MeshId, VertexLayout};
 use crate::pass::PassName;
 use crate::placement::{
-    Bind, Drawn, Filter, Join, JoinRefused, Place, Placed, PlacementId, PlacementRefused, Resource, Sampling, Wrap,
+    Bind, Compare, ComparisonSampling, Drawn, Filter, Join, JoinRefused, Place, Placed, PlacementId, PlacementRefused,
+    Resource, Sampling, Wrap,
 };
 
 use crate::host::check::program;
@@ -57,7 +58,7 @@ pub(super) struct Joined {
     pub(super) program: u64,
     pub(super) pipeline: wgpu::RenderPipeline,
     pub(super) groups: Groups,
-    pub(super) picking: u32,
+    pub(super) picking: PickingGroup,
     pub(super) textures: Vec<u64>,
     pub textures_3d: Vec<u64>,
     pub(super) storage: Vec<u64>,
@@ -256,9 +257,11 @@ impl Kept {
                 .iter()
                 .filter_map(|bind| match bind.to {
                     Resource::Storage(storage) => Some(storage.id),
-                    Resource::Uniforms(_) | Resource::Texture(_) | Resource::Texture3d(_) | Resource::Sampler(_) => {
-                        None
-                    }
+                    Resource::Uniforms(_)
+                    | Resource::Texture(_)
+                    | Resource::Texture3d(_)
+                    | Resource::Sampler(_)
+                    | Resource::ComparisonSampler(_) => None,
                 })
                 .chain(drawn.arguments().map(|storage| storage.id))
                 .collect(),
@@ -305,7 +308,8 @@ impl Kept {
                     | BindingKind::Texture
                     | BindingKind::Texture3d
                     | BindingKind::StorageTexture3d { .. }
-                    | BindingKind::Sampler => return None,
+                    | BindingKind::Sampler
+                    | BindingKind::ComparisonSampler => return None,
                 };
                 Some((storage.id, access))
             })
@@ -324,7 +328,8 @@ impl Kept {
                     BindingKind::Uniform { .. }
                     | BindingKind::Storage { .. }
                     | BindingKind::Texture
-                    | BindingKind::Sampler => return None,
+                    | BindingKind::Sampler
+                    | BindingKind::ComparisonSampler => return None,
                 };
                 Some((texture.raw(), access))
             })
@@ -356,8 +361,16 @@ impl Kept {
     /// every placement, dispatch, and effect that samples so.
     pub(super) fn sampled<'a>(&mut self, device: &wgpu::Device, bindings: impl IntoIterator<Item = &'a Bind>) {
         for bind in bindings {
-            if let Resource::Sampler(sampling) = bind.to {
-                self.samplers.entry(sampling).or_insert_with(|| sampler(device, sampling));
+            match bind.to {
+                Resource::Sampler(sampling) => {
+                    self.samplers.entry(SamplerKey::Filtering(sampling)).or_insert_with(|| sampler(device, sampling));
+                }
+                Resource::ComparisonSampler(sampling) => {
+                    self.samplers
+                        .entry(SamplerKey::Comparison(sampling))
+                        .or_insert_with(|| comparison_sampler(device, sampling));
+                }
+                Resource::Uniforms(_) | Resource::Storage(_) | Resource::Texture(_) | Resource::Texture3d(_) => {}
             }
         }
     }
@@ -390,7 +403,14 @@ impl Kept {
                         let view = self.textures_3d.get(texture.raw()).ok_or(missing)?.view.clone();
                         Binds::Texture3d(view)
                     }
-                    Resource::Sampler(sampling) => Binds::Sampler(self.samplers.get(&sampling).ok_or(missing)?.clone()),
+                    Resource::Sampler(sampling) => {
+                        let key = SamplerKey::Filtering(sampling);
+                        Binds::Sampler(self.samplers.get(&key).ok_or(missing)?.clone())
+                    }
+                    Resource::ComparisonSampler(sampling) => {
+                        let key = SamplerKey::Comparison(sampling);
+                        Binds::Sampler(self.samplers.get(&key).ok_or(missing)?.clone())
+                    }
                 };
                 entries.push(Entry { group, binding: bind.binding, holds });
             }
@@ -710,7 +730,11 @@ pub(super) fn textures(bindings: &[Bind]) -> Vec<u64> {
         .iter()
         .filter_map(|bind| match bind.to {
             Resource::Texture(texture) => Some(texture.id),
-            Resource::Uniforms(_) | Resource::Storage(_) | Resource::Texture3d(_) | Resource::Sampler(_) => None,
+            Resource::Uniforms(_)
+            | Resource::Storage(_)
+            | Resource::Texture3d(_)
+            | Resource::Sampler(_)
+            | Resource::ComparisonSampler(_) => None,
         })
         .collect()
 }
@@ -721,7 +745,11 @@ pub fn textures_3d(bindings: &[Bind]) -> Vec<u64> {
         .iter()
         .filter_map(|bind| match bind.to {
             Resource::Texture3d(texture) => Some(texture.raw()),
-            Resource::Uniforms(_) | Resource::Storage(_) | Resource::Texture(_) | Resource::Sampler(_) => None,
+            Resource::Uniforms(_)
+            | Resource::Storage(_)
+            | Resource::Texture(_)
+            | Resource::Sampler(_)
+            | Resource::ComparisonSampler(_) => None,
         })
         .collect()
 }
@@ -743,6 +771,34 @@ pub(super) fn sampler(device: &wgpu::Device, sampling: Sampling) -> wgpu::Sample
         address_mode_w: address,
         mag_filter: filter,
         min_filter: filter,
+        ..Default::default()
+    })
+}
+
+/// A hardware comparison sampler for depth textures (such as 2x2 PCF shadow maps).
+pub fn comparison_sampler(device: &wgpu::Device, sampling: ComparisonSampling) -> wgpu::Sampler {
+    let filter = match sampling.filter {
+        Filter::Linear => wgpu::FilterMode::Linear,
+        Filter::Nearest => wgpu::FilterMode::Nearest,
+    };
+    let address = match sampling.wrap {
+        Wrap::Clamp => wgpu::AddressMode::ClampToEdge,
+        Wrap::Repeat => wgpu::AddressMode::Repeat,
+    };
+    let compare = match sampling.compare {
+        Compare::Less => wgpu::CompareFunction::Less,
+        Compare::LessEqual => wgpu::CompareFunction::LessEqual,
+        Compare::Greater => wgpu::CompareFunction::Greater,
+        Compare::GreaterEqual => wgpu::CompareFunction::GreaterEqual,
+    };
+
+    device.create_sampler(&wgpu::SamplerDescriptor {
+        address_mode_u: address,
+        address_mode_v: address,
+        address_mode_w: address,
+        mag_filter: filter,
+        min_filter: filter,
+        compare: Some(compare),
         ..Default::default()
     })
 }

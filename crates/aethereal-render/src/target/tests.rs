@@ -38,6 +38,8 @@ fn a_target_s_bytes_are_read_as_its_kind_lays_them_out() {
     // Catches depth or an id read big-endian, and a float pixel's channels read out of order.
     let depth = [0.25_f32.to_le_bytes(), 1.0_f32.to_le_bytes()].concat();
     assert_eq!(values(TargetKind::Depth, &depth), Values::Depth(vec![0.25, 1.0]));
+    let depth16: Vec<u8> = [0_u16, u16::MAX].into_iter().flat_map(u16::to_le_bytes).collect();
+    assert_eq!(values(TargetKind::Depth16, &depth16), Values::Depth(vec![0.0, 1.0]));
     let ids = [7_u32.to_le_bytes(), 0x0102_0304_u32.to_le_bytes()].concat();
     assert_eq!(values(TargetKind::Uint, &ids), Values::Uint(vec![7, 0x0102_0304]));
     let float = [0x3c00_u16, 0xc000, 0x3800, 0].iter().flat_map(|half| half.to_le_bytes()).collect::<Vec<u8>>();
