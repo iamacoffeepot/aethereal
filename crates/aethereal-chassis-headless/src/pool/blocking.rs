@@ -148,6 +148,27 @@ impl<W: Send + 'static> BlockingCrew<W> {
         Self::spawn(name, stack, &layout, SPIN_NANOS, run)
     }
 
+    /// A crew named `name` of exactly `workers` threads placed on the spare cache groups `cores` leaves beside a
+    /// step of `step_workers` workers ([`Cores::blocking_layout`]), each with `stack`, passing each piece of work to
+    /// `run` with the group it ran on.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the host cannot make a thread.
+    #[must_use]
+    pub fn beside_sized(
+        name: &str,
+        stack: WorkerStack,
+        cores: &Cores,
+        step_workers: NonZeroUsize,
+        workers: NonZeroUsize,
+        run: impl Fn(W, GroupHint) + Send + Sync + 'static,
+    ) -> Self {
+        let layout = cores::sized(&cores.blocking_layout(step_workers.get()), workers);
+
+        Self::spawn(name, stack, &layout, SPIN_NANOS, run)
+    }
+
     /// A crew named `name` of one group of `threads` threads left to the host's scheduler, each with `stack`, passing
     /// each piece of work to `run`.
     ///

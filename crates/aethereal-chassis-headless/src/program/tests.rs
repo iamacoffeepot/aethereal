@@ -223,3 +223,36 @@ fn headless_program_bootstraps_audio_root_and_exposes_audio_sink() -> Result<(),
 
     Ok(())
 }
+
+#[test]
+fn headless_running_settings_reads_blocking_workers_flag() {
+    // Catches a missing or broken `--running.blocking-workers` flag on `Headless`.
+    use crate::RunningSettings;
+    use crate::native::{Invocation, Invoked, NativeLayers};
+    use aethereal_data::config::RootSettings;
+    use aethereal_substrate::RUNNING;
+    use core::num::NonZeroU32;
+    use std::ffi::OsString;
+    use std::iter;
+
+    let empty_env = iter::empty::<(OsString, OsString)>();
+    let default_read = Headless::program()
+        .read("test", Invocation::new(["test"], empty_env.clone()))
+        .expect("default invocation parses");
+    let Invoked::Run(default_program) = default_read else {
+        panic!("expected Invoked::Run for default invocation");
+    };
+    let mut default_config = default_program.configuration().expect("default config decodes");
+    let default_running = RunningSettings::take(&mut default_config, RUNNING).expect("running section decodes");
+    assert_eq!(default_running.blocking_workers, None);
+
+    let configured_read = Headless::program()
+        .read("test", Invocation::new(["test", "--running.blocking-workers", "12"], empty_env))
+        .expect("blocking-workers invocation parses");
+    let Invoked::Run(configured_program) = configured_read else {
+        panic!("expected Invoked::Run for configured invocation");
+    };
+    let mut configured_config = configured_program.configuration().expect("configured config decodes");
+    let configured_running = RunningSettings::take(&mut configured_config, RUNNING).expect("running section decodes");
+    assert_eq!(configured_running.blocking_workers, NonZeroU32::new(12));
+}

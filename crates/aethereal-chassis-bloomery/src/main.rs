@@ -21,8 +21,10 @@
 //! `--sabi.toolchain-dir` names Sabi's toolchain directory, seeding its programs and base layer into the journal
 //! (`--sabi.programs-dir` and `--sabi.sysroot-bundle` name either apart, raw or gzipped as Sabi releases them), and
 //! `--sabi.libraries-bundle` lays the prebuilt libraries `cargo xtask pack-sabi-base` packs over the sysroot. Each
-//! root's flags are named within its section, as `--driver.max-wasm-stack-bytes` and `--reactors.max-wasm-stack-bytes`
-//! (ADR-0028).
+//! root's flags are named within its section, as `--driver.max-wasm-stack-bytes`, `--reactors.max-wasm-stack-bytes`,
+//! `--engine.workers`, and `--running.blocking-workers` (ADR-0028, ADR-0072). By default step
+//! workers stay within the first L3 cache group while `BlockingCrew` scales across spare physical cores up to
+//! `MOST_BESIDE_THREADS`.
 
 #![recursion_limit = "256"]
 #![allow(clippy::print_stdout, clippy::print_stderr)] // A binary prints how it ended.
@@ -80,8 +82,17 @@ mod native {
     #[global_allocator]
     static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-    /// The most workers the program runs on.
-    const MOST_WORKERS: NonZeroUsize = NonZeroUsize::new(4).expect("4 is not zero");
+    /// The most step workers Bloomery defaults to, keeping sync steps inside the first L3 cache group while leaving
+    /// spare physical cores for `BlockingCrew` blocking actors, rendering, and audio (override with `--engine.workers`
+    /// and `--running.blocking-workers`).
+    const MOST_STEP_WORKERS: NonZeroUsize = NonZeroUsize::new(4).expect("4 is not zero");
+
+    /// Chooses Bloomery's default step-worker count for a host of `parallelism` hardware threads: capped at
+    /// [`MOST_STEP_WORKERS`] so spare cores stay free for `BlockingCrew` workers and real-time audio/rendering.
+    fn default_step_workers(parallelism: NonZeroUsize) -> NonZeroU32 {
+        let clamped = parallelism.min(MOST_STEP_WORKERS);
+        NonZeroU32::try_from(clamped).unwrap_or(NonZeroU32::MAX)
+    }
 
     /// The window's title unless `--title` names another.
     const TITLE: &str = "Bloomery";
@@ -187,9 +198,8 @@ mod native {
         let Some(LaunchArgs { program_name, open_bloom, remaining_args }) = parse_cli_args()? else {
             return Ok(Launched::Printed);
         };
-        let workers = NonZeroU32::try_from(
-            thread::available_parallelism().map_or(NonZeroUsize::MIN, |cores| cores.min(MOST_WORKERS)),
-        )?;
+        let parallelism = thread::available_parallelism().unwrap_or(NonZeroUsize::MIN);
+        let workers = default_step_workers(parallelism);
         let link = LinkSettings { optional: true, most_bytes: MOST_LINK_BYTES, ..LinkSettings::default() };
         let engine = EngineSettings {
             workers,
@@ -271,6 +281,59 @@ mod native {
         };
 
         Ok(launched)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use std::ffi::OsString;
+
+        #[test]
+        fn default_step_workers_clamps_to_most_step_workers_for_high_core_hosts() {
+            // Catches step workers grabbing every core on 16- to 32-core machines, which would starve BlockingCrew
+            // caches, rendering, and audio, or clamping below available cores on small hosts.
+            let cases = [(1, 1), (2, 2), (4, 4), (16, 4), (32, 4)];
+
+            for (parallelism, expected) in cases {
+                let cores = NonZeroUsize::new(parallelism).expect("test parallelism is non-zero");
+                assert_eq!(default_step_workers(cores).get(), expected, "parallelism={parallelism}");
+            }
+        }
+
+        #[test]
+        fn bloomery_flags_accept_engine_workers_and_blocking_workers() {
+            // Catches CLI flag collisions or parsing regressions for `--engine.workers` and `--running.blocking-workers` on
+            // Bloomery's desktop configuration.
+            use aethereal_chassis_desktop::RunningSettings;
+            use aethereal_data::config::RootSettings;
+            use aethereal_substrate::{ENGINE, RUNNING};
+
+            let engine = EngineSettings {
+                workers: default_step_workers(NonZeroUsize::new(32).expect("32 is non-zero")),
+                ..Default::default()
+            };
+            let invoked = Desktop::program()
+                .with_engine(engine)
+                .root::<Windows>()
+                .root::<Renderer>()
+                .read(
+                    "bloomery",
+                    Invocation::new(
+                        ["bloomery", "--engine.workers", "6", "--running.blocking-workers", "14"],
+                        iter::empty::<(OsString, OsString)>(),
+                    ),
+                )
+                .expect("worker flags parse cleanly");
+            let Invoked::Run(program) = invoked else {
+                panic!("expected Invoked::Run");
+            };
+            let mut config = program.configuration().expect("bloomery config decodes");
+            let engine = EngineSettings::take(&mut config, ENGINE).expect("engine section decodes");
+            let running = RunningSettings::take(&mut config, RUNNING).expect("running section decodes");
+
+            assert_eq!(engine.workers.get(), 6);
+            assert_eq!(running.blocking_workers.map(NonZeroU32::get), Some(14));
+        }
     }
 }
 

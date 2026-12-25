@@ -16,6 +16,11 @@ impl VertexFormat {
             Self::Float32x4 => wgpu::VertexFormat::Float32x4,
             Self::Uint32 => wgpu::VertexFormat::Uint32,
             Self::Unorm8x4 => wgpu::VertexFormat::Unorm8x4,
+            Self::Snorm8x4 => wgpu::VertexFormat::Snorm8x4,
+            Self::Unorm16x2 => wgpu::VertexFormat::Unorm16x2,
+            Self::Snorm16x2 => wgpu::VertexFormat::Snorm16x2,
+            Self::Float16x2 => wgpu::VertexFormat::Float16x2,
+            Self::Float16x4 => wgpu::VertexFormat::Float16x4,
         }
     }
 }

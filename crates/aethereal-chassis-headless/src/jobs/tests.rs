@@ -435,3 +435,20 @@ fn a_blocking_turn_runs_on_the_job_crew_beside_the_steps_until_its_parent_stops_
 
     Ok(())
 }
+
+#[test]
+fn beside_configured_honours_default_cap_and_explicit_blocking_worker_count() {
+    // Catches Runners::beside_configured ignoring an explicit blocking_workers count or exceeding MOST_BESIDE_THREADS
+    // when using the automatic default.
+    let services = Arc::new(Services::none());
+    let poller = Arc::new(Poller::new());
+    let step_workers = NonZeroUsize::new(2).expect("2 is non-zero");
+
+    let automatic =
+        Runners::beside_configured(step_workers, None, Arc::clone(&services), Arc::clone(&poller), MIN_JOB_STACK_BYTES);
+    let custom_count = NonZeroUsize::new(5).expect("5 is non-zero");
+    let custom = Runners::beside_configured(step_workers, Some(custom_count), services, poller, MIN_JOB_STACK_BYTES);
+
+    assert!((1..=MOST_BESIDE_THREADS).contains(&automatic.worker_count()));
+    assert_eq!(custom.worker_count(), 5);
+}

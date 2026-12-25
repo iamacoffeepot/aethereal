@@ -32,6 +32,7 @@ use aethereal_data::Plain;
 use aethereal_pace::Clockwork;
 use aethereal_substrate::{Host, Serves, Settled};
 use aethereal_window::Hosting;
+use core::num::{NonZeroU32, NonZeroUsize};
 
 /// How the desktop runs a program: its section, `running` (ADR-0028).
 #[derive(Plain, Debug, Clone, PartialEq, Eq)]
@@ -41,11 +42,24 @@ pub struct RunningSettings {
     /// The milliseconds `Stop` is given to finish once the program is asked to stop.
     #[flag]
     pub stop_within_millis: u64,
+    /// The compute and blocking-actor crew threads to run beside the step workers (ADR-0072). When unset, takes the
+    /// physical cores the step workers leave free across spare caches, up to
+    /// [`aethereal_chassis_headless::MOST_BESIDE_THREADS`].
+    #[flag]
+    pub blocking_workers: Option<NonZeroU32>,
 }
 
 impl Default for RunningSettings {
     fn default() -> Self {
-        Self { stop_within_millis: 1000 }
+        Self { stop_within_millis: 1000, blocking_workers: None }
+    }
+}
+
+impl RunningSettings {
+    /// The configured blocking-worker count, as the host counts threads.
+    #[must_use]
+    pub fn blocking_worker_threads(&self) -> Option<NonZeroUsize> {
+        self.blocking_workers.map(|count| NonZeroUsize::try_from(count).unwrap_or(NonZeroUsize::MAX))
     }
 }
 

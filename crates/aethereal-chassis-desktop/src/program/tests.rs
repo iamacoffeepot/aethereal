@@ -39,3 +39,36 @@ fn a_desktop_program_listing_audio_reads_its_flags() {
 
     assert!(flags.is_ok(), "the audio-enabled desktop program's flags are read: {flags:?}");
 }
+
+#[test]
+fn a_desktop_program_reads_blocking_workers_flag() {
+    // Catches a flag collision or parse failure for `--running.blocking-workers` on `Desktop`.
+    use crate::RunningSettings;
+    use aethereal_chassis_headless::native::{Invocation, Invoked, NativeLayers};
+    use aethereal_data::config::RootSettings;
+    use aethereal_substrate::{ENGINE, EngineSettings, RUNNING};
+    use core::num::NonZeroU32;
+    use std::ffi::OsString;
+    use std::iter;
+
+    let invoked = Desktop::program()
+        .root::<Windows>()
+        .root::<Renderer>()
+        .read(
+            "desktop",
+            Invocation::new(
+                ["desktop", "--engine.workers", "4", "--running.blocking-workers", "16"],
+                iter::empty::<(OsString, OsString)>(),
+            ),
+        )
+        .expect("desktop worker flags parse");
+    let Invoked::Run(program) = invoked else {
+        panic!("expected Invoked::Run");
+    };
+    let mut config = program.configuration().expect("desktop config decodes");
+    let engine = EngineSettings::take(&mut config, ENGINE).expect("engine section decodes");
+    let running = RunningSettings::take(&mut config, RUNNING).expect("running section decodes");
+
+    assert_eq!(engine.workers, NonZeroU32::new(4).expect("4 is non-zero"));
+    assert_eq!(running.blocking_workers, NonZeroU32::new(16));
+}
