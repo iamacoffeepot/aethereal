@@ -137,6 +137,8 @@ publish = false
 
 [workspace.dependencies]
 blake3 = { version = "1.8", default-features = false }
+# Pure-Rust zero-dependency MPEG-1 Layer III (CBR) MP3 encoder for offline audio bounce (ADR-0073 §3).
+audio2mp3-core = "0.2.0"
 # Native cross-platform real-time audio output streams for the desktop chassis (ADR-0073 §6).
 cpal = "0.18.2"
 crossbeam-queue = "0.3"

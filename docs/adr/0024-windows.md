@@ -163,15 +163,20 @@ turn.run(&WriteClipboard { text: blob }, &context)?;    // answered Copied::{Cop
 ```rust
 pub trait FilePicker: Send + Sync {                                 // a host service (ADR-0034)
     fn pick(&self, request: &PickFile) -> FilePicking<'_>;          // FilePicked::{Chosen(String), Cancelled, Unavailable}
+    fn save(&self, request: &SaveFileMetadata, contents: Vec<u8>) -> FileSaving<'_>;
 }
 
 turn.run(&PickFile { mode, title, filters, default_name, default_directory }, &context)?;
 // answered PickedFile::{Chosen { path: Str }, Cancelled, Unavailable}
+
+turn.run(&SaveFile { title, filters, default_name, default_directory, contents }, &context)?;
+// answered SavedFile::{Saved { path: Str, bytes_written: u64 }, Cancelled, Unavailable, Failed { message: Str }}
 ```
 
-- **Native file dialogs follow the same service-and-job seam as the clipboard:** opening a file, picking a save destination, or selecting a directory is a single job (`PickFile`, `Runner::Io`) through `dyn FilePicker` (ADR-0034), defined in `aethereal-window` and served by the desktop chassis when bootstrapping windows. A headless host or test harness without a display session serves none, and `PickFile` answers `PickedFile::Unavailable`.
-- **The desktop** runs `rfd::AsyncFileDialog` on a dedicated `aethereal-file-picker` thread (pure-Rust `xdg-portal` on Linux with no GTK3 C dependency, native `AppKit` main-queue dispatch on macOS, native COM dialogs on Windows) so neither winit's event loop nor the engine's I/O runner blocks while the person browses files. On Linux without `WAYLAND_DISPLAY` or `DISPLAY`, it answers `Unavailable` without touching D-Bus.
-- **A guest that opens native dialogs** runs `PickFile` through `with_guest_jobs::<(..., PickFile)>()`, and its string fields cross as `Str` (ADR-0062).
+- **Native file dialogs follow the same service-and-job seam as the clipboard:** opening a file, picking a save destination, or selecting a directory is `PickFile` (`Runner::Io`), and user-consented single-file export is `SaveFile` (`Runner::Io`), both through `dyn FilePicker` (ADR-0034), defined in `aethereal-window` and served by the desktop chassis when bootstrapping windows. A headless host or test harness without a display session serves none, and both jobs answer `Unavailable`.
+- **User-consented single-file export without elevated filesystem capability:** `SaveFile` carries its payload as a `Bytes` blob (ADR-0014), opens the native OS save dialog, and writes the bytes on the host only to the destination the person explicitly chose (`rfd::FileHandle::write`). This lets sandboxed `Standard`-tier guests export audio bounces, MIDI, MusicXML, or other artifacts without requesting elevated `aether.files` access.
+- **The desktop** runs `rfd::AsyncFileDialog` on a dedicated `aethereal-file-picker` thread (pure-Rust `xdg-portal` on Linux with no GTK3 C dependency, native `AppKit` main-queue dispatch on macOS, native COM dialogs on Windows) so neither winit's event loop nor the engine's I/O runner blocks while the person browses files or writes the exported file. On Linux without `WAYLAND_DISPLAY` or `DISPLAY`, it answers `Unavailable` without touching D-Bus.
+- **A guest that opens native dialogs or exports single files** runs `PickFile` and `SaveFile` through `with_guest_jobs::<(..., PickFile, SaveFile)>()`, and their string fields cross as `Str` (ADR-0062).
 
 ## Consequences
 

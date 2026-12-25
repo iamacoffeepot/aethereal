@@ -3,11 +3,12 @@
 #[cfg(not(target_arch = "wasm32"))]
 use super::asset_store::TempAssetDir;
 use crate::{
-    AllNotesOff, AssetKey, Audio, AudioAssetStore, AudioRefused, AudioSettings, AudioSink, AudioTelemetry, BounceWav,
-    BounceWavOutcome, CreateTrack, LoadInstrument, LoadInstrumentOutcome, LoadReverbIr, LoadReverbOutcome, LoadScore,
-    MasterBus, MemoryAudioAssetStore, NoteOff, NoteOn, Pedal, PedalKind, Score, ScoreNote, ScoreTrack, ScrubMode,
-    ScrubSlice, SetMasterBus, SetTrackStrip, SetTransport, SubscribeTelemetry, TempoPoint, TrackCreated, TrackStrip,
-    TransportCommand, UnloadInstrument, decode_wav, encode_wav_pcm16,
+    AllNotesOff, AssetKey, Audio, AudioAssetStore, AudioExportFormat, AudioRefused, AudioSettings, AudioSink,
+    AudioTelemetry, BounceAudio, BounceAudioOutcome, BounceWav, BounceWavOutcome, CreateTrack, LoadInstrument,
+    LoadInstrumentOutcome, LoadReverbIr, LoadReverbOutcome, LoadScore, MasterBus, MemoryAudioAssetStore, Mp3Bitrate,
+    NoteOff, NoteOn, Pedal, PedalKind, Score, ScoreNote, ScoreTrack, ScrubMode, ScrubSlice, SetMasterBus,
+    SetTrackStrip, SetTransport, SubscribeTelemetry, TempoPoint, TrackCreated, TrackId, TrackStrip, TransportCommand,
+    UnloadInstrument, decode_wav, encode_wav_pcm16,
 };
 use aethereal_actor::{Answered, Fault, Service, Services, Tick, Turn, actor, path};
 use aethereal_data::{Plain, Str, text, to_bytes};
@@ -582,6 +583,223 @@ fn audio_root_actor_plays_loaded_score_via_transport_without_manual_note_on() ->
     let pitches: Vec<u8> = latest.sounding_notes.iter().map(|note| note.pitch_midi).collect();
     assert!(pitches.contains(&60), "telemetry must report live score pitch 60, got {pitches:?}");
     assert!(pitches.contains(&64), "telemetry must report live score pitch 64, got {pitches:?}");
+
+    Ok(())
+}
+
+fn setup_multi_track_bounce_score(harness: &mut Harness<AudioDesk>) -> Result<(TrackId, TrackId, TrackId), Unheard> {
+    let audio = harness.root::<Audio>();
+    let asked_a = harness.ask(audio, &CreateTrack { name: text!("Lead"), instrument: None })?;
+    let Answered::Yes(TrackCreated { track: track_a }) = harness.answer(asked_a)? else {
+        panic!("CreateTrack A must answer TrackCreated");
+    };
+    let asked_b = harness.ask(audio, &CreateTrack { name: text!("Bass"), instrument: None })?;
+    let Answered::Yes(TrackCreated { track: track_b }) = harness.answer(asked_b)? else {
+        panic!("CreateTrack B must answer TrackCreated");
+    };
+    let asked_silent = harness.ask(audio, &CreateTrack { name: text!("Silent"), instrument: None })?;
+    let Answered::Yes(TrackCreated { track: track_silent }) = harness.answer(asked_silent)? else {
+        panic!("CreateTrack Silent must answer TrackCreated");
+    };
+
+    let score = Score {
+        tempo_map: vec![TempoPoint { beat_micros: 0, beats_per_minute: 120.0 }],
+        tracks: vec![
+            ScoreTrack {
+                track: track_a,
+                notes: vec![ScoreNote {
+                    start_beat_micros: 0,
+                    duration_beat_micros: 500_000,
+                    pitch_midi: 64,
+                    velocity: 0.85,
+                }],
+                pedals: Vec::new(),
+            },
+            ScoreTrack {
+                track: track_b,
+                notes: vec![ScoreNote {
+                    start_beat_micros: 0,
+                    duration_beat_micros: 500_000,
+                    pitch_midi: 48,
+                    velocity: 0.85,
+                }],
+                pedals: Vec::new(),
+            },
+            ScoreTrack { track: track_silent, notes: Vec::new(), pedals: Vec::new() },
+        ],
+    };
+    let score_blob = harness.put(to_bytes(&score)?)?;
+    harness.tell(audio, &LoadScore { score: score_blob })?;
+    harness.settle();
+
+    Ok((track_a, track_b, track_silent))
+}
+
+#[test]
+fn audio_root_actor_bounces_wav_pcm16_wav_float32_and_deterministic_mp3() -> Result<(), Unheard> {
+    // Catches broken BounceAudio format dispatch, malformed WAV/MP3 headers, or nondeterministic MP3 output.
+    let mut harness = audio_harness()?;
+    let _ = setup_multi_track_bounce_score(&mut harness)?;
+    let audio = harness.root::<Audio>();
+
+    let wav16_req = BounceAudio {
+        start_beat_micros: 0,
+        end_beat_micros: 500_000,
+        sample_rate_hertz: 48_000,
+        tail_millis: 100,
+        format: AudioExportFormat::WavPcm16,
+        tracks: Vec::new(),
+    };
+    let asked_wav16 = harness.ask(audio, &wav16_req)?;
+    let Answered::Yes(BounceAudioOutcome::Bounced(wav16)) = harness.answer(asked_wav16)? else {
+        panic!("WavPcm16 BounceAudio must succeed");
+    };
+    let wav16_bytes = harness.read(&wav16.bytes).expect("WavPcm16 blob readable").to_vec();
+    assert_eq!(wav16.format, AudioExportFormat::WavPcm16);
+    assert_eq!(&wav16_bytes[0..4], b"RIFF");
+    assert_eq!(u16::from_le_bytes([wav16_bytes[20], wav16_bytes[21]]), 1);
+    assert!(wav16.peak_decibels > -40.0);
+    assert_eq!(wav16.duration_millis, 350);
+
+    let wav32_req = BounceAudio { format: AudioExportFormat::WavFloat32, ..wav16_req.clone() };
+    let asked_wav32 = harness.ask(audio, &wav32_req)?;
+    let Answered::Yes(BounceAudioOutcome::Bounced(wav32)) = harness.answer(asked_wav32)? else {
+        panic!("WavFloat32 BounceAudio must succeed");
+    };
+    let wav32_bytes = harness.read(&wav32.bytes).expect("WavFloat32 blob readable").to_vec();
+    assert_eq!(wav32.format, AudioExportFormat::WavFloat32);
+    assert_eq!(&wav32_bytes[0..4], b"RIFF");
+    assert_eq!(u16::from_le_bytes([wav32_bytes[20], wav32_bytes[21]]), 3);
+    assert_eq!(wav32.duration_millis, wav16.duration_millis);
+    assert!((wav32.peak_decibels - wav16.peak_decibels).abs() < 1e-4);
+
+    let mp3_req = BounceAudio { format: AudioExportFormat::Mp3 { bitrate: Mp3Bitrate::Kilobits320 }, ..wav16_req };
+    let asked_mp3_a = harness.ask(audio, &mp3_req)?;
+    let Answered::Yes(BounceAudioOutcome::Bounced(mp3_a)) = harness.answer(asked_mp3_a)? else {
+        panic!("MP3 BounceAudio run A must succeed");
+    };
+    let mp3_bytes_a = harness.read(&mp3_a.bytes).expect("MP3 blob A readable").to_vec();
+    let asked_mp3_b = harness.ask(audio, &mp3_req)?;
+    let Answered::Yes(BounceAudioOutcome::Bounced(mp3_b)) = harness.answer(asked_mp3_b)? else {
+        panic!("MP3 BounceAudio run B must succeed");
+    };
+    let mp3_bytes_b = harness.read(&mp3_b.bytes).expect("MP3 blob B readable").to_vec();
+
+    assert_eq!(mp3_bytes_a, mp3_bytes_b, "MP3 BounceAudio must be deterministic across runs");
+    assert_eq!(mp3_a.format, AudioExportFormat::Mp3 { bitrate: Mp3Bitrate::Kilobits320 });
+    assert_eq!(mp3_a.duration_millis, wav16.duration_millis);
+    assert!((mp3_a.peak_decibels - wav16.peak_decibels).abs() < 1e-4);
+    assert!(mp3_bytes_a.len() > 1_024);
+    assert_eq!(mp3_bytes_a[0], 0xFF);
+    assert_eq!(mp3_bytes_a[1] & 0xFE, 0xFA);
+
+    Ok(())
+}
+
+#[test]
+fn audio_root_actor_bounces_isolated_track_stems_and_silent_tracks() -> Result<(), Unheard> {
+    // Catches leaked unselected tracks during stem bounce or broken silent-track isolation.
+    let mut harness = audio_harness()?;
+    let (track_a, _track_b, track_silent) = setup_multi_track_bounce_score(&mut harness)?;
+    let audio = harness.root::<Audio>();
+
+    let full_req = BounceAudio {
+        start_beat_micros: 0,
+        end_beat_micros: 500_000,
+        sample_rate_hertz: 48_000,
+        tail_millis: 100,
+        format: AudioExportFormat::WavPcm16,
+        tracks: Vec::new(),
+    };
+    let asked_full = harness.ask(audio, &full_req)?;
+    let Answered::Yes(BounceAudioOutcome::Bounced(full)) = harness.answer(asked_full)? else {
+        panic!("Full mix BounceAudio must succeed");
+    };
+    let full_bytes = harness.read(&full.bytes).expect("full mix blob readable").to_vec();
+
+    let stem_a_req = BounceAudio { tracks: vec![track_a], ..full_req.clone() };
+    let asked_stem_a = harness.ask(audio, &stem_a_req)?;
+    let Answered::Yes(BounceAudioOutcome::Bounced(stem_a)) = harness.answer(asked_stem_a)? else {
+        panic!("Track A stem BounceAudio must succeed");
+    };
+    let stem_a_bytes = harness.read(&stem_a.bytes).expect("stem A blob readable").to_vec();
+    assert!(stem_a.peak_decibels > -40.0);
+    assert_ne!(stem_a_bytes, full_bytes, "single-track stem must differ from full mix");
+
+    let stem_silent_req = BounceAudio { tracks: vec![track_silent], ..full_req };
+    let asked_stem_silent = harness.ask(audio, &stem_silent_req)?;
+    let Answered::Yes(BounceAudioOutcome::Bounced(stem_silent)) = harness.answer(asked_stem_silent)? else {
+        panic!("Silent stem BounceAudio must succeed");
+    };
+    assert!(stem_silent.peak_decibels < -100.0, "silent track stem must be silent, got {}", stem_silent.peak_decibels);
+
+    Ok(())
+}
+
+#[test]
+fn audio_root_actor_refuses_invalid_bounce_audio_requests() -> Result<(), Unheard> {
+    // Catches missing validation for empty scores, invalid ranges, unsupported MP3 rates, and unknown stem tracks.
+    let mut harness = audio_harness()?;
+    let audio = harness.root::<Audio>();
+
+    let no_score = BounceAudio {
+        start_beat_micros: 0,
+        end_beat_micros: 500_000,
+        sample_rate_hertz: 48_000,
+        tail_millis: 100,
+        format: AudioExportFormat::WavPcm16,
+        tracks: Vec::new(),
+    };
+    let asked_empty = harness.ask(audio, &no_score)?;
+    assert!(
+        matches!(
+            harness.answer(asked_empty)?,
+            Answered::Yes(BounceAudioOutcome::Refused(AudioRefused::InvalidRange { .. }))
+        ),
+        "BounceAudio without a loaded score must be refused"
+    );
+
+    let score = Score {
+        tempo_map: vec![TempoPoint { beat_micros: 0, beats_per_minute: 120.0 }],
+        tracks: vec![ScoreTrack {
+            track: TrackId::new(1),
+            notes: vec![ScoreNote {
+                start_beat_micros: 0,
+                duration_beat_micros: 500_000,
+                pitch_midi: 60,
+                velocity: 0.8,
+            }],
+            pedals: Vec::new(),
+        }],
+    };
+    let score_blob = harness.put(to_bytes(&score)?)?;
+    harness.tell(audio, &LoadScore { score: score_blob })?;
+    harness.settle();
+
+    let bad_range = BounceAudio { start_beat_micros: 500_000, end_beat_micros: 500_000, ..no_score.clone() };
+    let asked_range = harness.ask(audio, &bad_range)?;
+    assert!(matches!(
+        harness.answer(asked_range)?,
+        Answered::Yes(BounceAudioOutcome::Refused(AudioRefused::InvalidRange { .. }))
+    ));
+
+    let bad_mp3_rate = BounceAudio {
+        sample_rate_hertz: 96_000,
+        format: AudioExportFormat::Mp3 { bitrate: Mp3Bitrate::Kilobits192 },
+        ..no_score.clone()
+    };
+    let asked_rate = harness.ask(audio, &bad_mp3_rate)?;
+    assert!(matches!(
+        harness.answer(asked_rate)?,
+        Answered::Yes(BounceAudioOutcome::Refused(AudioRefused::InvalidRange { .. }))
+    ));
+
+    let unknown_track = BounceAudio { tracks: vec![TrackId::new(999)], ..no_score };
+    let asked_unknown = harness.ask(audio, &unknown_track)?;
+    assert!(matches!(
+        harness.answer(asked_unknown)?,
+        Answered::Yes(BounceAudioOutcome::Refused(AudioRefused::InvalidRange { .. }))
+    ));
 
     Ok(())
 }

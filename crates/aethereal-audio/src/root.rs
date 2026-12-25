@@ -5,9 +5,9 @@
 //! with `engine` compile the actor handlers and DSP resources (ADR-0006, ADR-0059).
 
 use crate::mail::{
-    AllNotesOff, AudioTelemetry, BounceWav, BounceWavOutcome, CreateTrack, LoadInstrument, LoadInstrumentOutcome,
-    LoadReverbIr, LoadReverbOutcome, NoteOff, NoteOn, Pedal, RemoveTrack, SubscribeTelemetry, TrackCreated,
-    UnloadInstrument, UnsubscribeTelemetry,
+    AllNotesOff, AudioTelemetry, BounceAudio, BounceAudioOutcome, BounceWav, BounceWavOutcome, CreateTrack,
+    LoadInstrument, LoadInstrumentOutcome, LoadReverbIr, LoadReverbOutcome, NoteOff, NoteOn, Pedal, RemoveTrack,
+    SubscribeTelemetry, TrackCreated, UnloadInstrument, UnsubscribeTelemetry,
 };
 use crate::mixer::{SetMasterBus, SetTrackStrip};
 use crate::score::{LoadScore, ScrubSlice, SetTransport};
@@ -34,6 +34,14 @@ pub struct AudioConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.audio.bouncing")]
 pub struct Bouncing {
+    /// Monotonic bounce request serial number.
+    pub serial: u64,
+}
+
+/// Context kept by [`Audio`] while an offline [`BounceAudio`] job is computing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.audio.bouncing_audio")]
+pub struct BouncingAudio {
     /// Monotonic bounce request serial number.
     pub serial: u64,
 }
@@ -67,6 +75,7 @@ pub struct Audio {
     pub state: Handle<AudioState>,
     pub subscribers: Subscribers<(AudioTelemetry,)>,
     pub pending_bounces: BTreeMap<u64, Held<BounceWavOutcome>>,
+    pub pending_audio_bounces: BTreeMap<u64, Held<BounceAudioOutcome>>,
     pub pending_instruments: BTreeMap<u64, Held<LoadInstrumentOutcome>>,
     pub pending_reverbs: BTreeMap<u64, Held<LoadReverbOutcome>>,
 }
@@ -90,6 +99,7 @@ pub struct Audio {
     SubscribeTelemetry,
     UnsubscribeTelemetry,
     BounceWav(answers = BounceWavOutcome),
+    BounceAudio(answers = BounceAudioOutcome),
 )]
 pub struct AudioProtocol;
 
@@ -231,5 +241,23 @@ impl Audio {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         self.handle_bounced(mail, turn)
+    }
+
+    #[request]
+    fn bounce_audio(
+        &mut self,
+        request: BounceAudio,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Later<BounceAudioOutcome>, Fault> {
+        self.handle_bounce_audio(request, turn)
+    }
+
+    #[answer]
+    fn bounced_audio(
+        &mut self,
+        mail: (Answered<BounceAudioOutcome>, BouncingAudio),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.handle_bounced_audio(mail, turn)
     }
 }

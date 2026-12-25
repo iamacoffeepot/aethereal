@@ -50,9 +50,12 @@ pub use clipboard::{
 };
 pub use cursor::{Cursor, CursorImage, CursorUnfit, MOST_CURSOR_SIDE, ShowCursor};
 pub use event::{Button, Event, Mode, Subscribe, Surface, Unsubscribe};
+pub use file_picker::{
+    FileFilter, FilePicked, FilePicker, FilePickerMode, FilePicking, FileSaved, FileSaving, PickFile, PickedFile,
+    SaveFile, SaveFileMetadata, SavedFile,
+};
 #[cfg(feature = "host")]
-pub use file_picker::ScriptedFilePicker;
-pub use file_picker::{FileFilter, FilePicked, FilePicker, FilePickerMode, FilePicking, PickFile, PickedFile};
+pub use file_picker::{RecordedSave, ScriptedFilePicker};
 #[cfg(feature = "host")]
 pub use host::{CursorUnmade, Hosting, InitialWindow, InitialWindows, MadeCursors, Opening, WindowFeed};
 pub use keys::{KeyCode, KeyEvent, KeyHearer, KeySet, Keyed, KeysEntry, KeysListed};

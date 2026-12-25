@@ -59,14 +59,9 @@ struct OfflineEvent {
 }
 
 /// Renders a [`Score`] deterministically over `[start_beat_micros, end_beat_micros]` plus `tail_millis` of release and
-/// convolution reverb tail.
+/// convolution reverb tail across every track in the score.
 #[must_use]
-#[allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    clippy::cast_precision_loss,
-    clippy::too_many_arguments
-)]
+#[allow(clippy::too_many_arguments)]
 pub fn render_score_offline(
     score: &Score,
     config: MixerConfig,
@@ -77,11 +72,47 @@ pub fn render_score_offline(
     tracks: &[(TrackId, TrackStrip, Option<Arc<SampleBank>>)],
     reverb_ir: Option<Arc<ConvolverIr>>,
 ) -> OfflineRender {
+    render_score_tracks_offline(
+        score,
+        config,
+        start_beat_micros,
+        end_beat_micros,
+        tail_millis,
+        master_bus,
+        tracks,
+        reverb_ir,
+        &[],
+    )
+}
+
+/// Renders a [`Score`] deterministically over `[start_beat_micros, end_beat_micros]` plus `tail_millis` of release and
+/// convolution reverb tail, optionally filtering to only the tracks listed in `track_filter` (empty renders all tracks).
+#[must_use]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    clippy::too_many_arguments
+)]
+pub fn render_score_tracks_offline(
+    score: &Score,
+    config: MixerConfig,
+    start_beat_micros: u64,
+    end_beat_micros: u64,
+    tail_millis: u32,
+    master_bus: MasterBus,
+    tracks: &[(TrackId, TrackStrip, Option<Arc<SampleBank>>)],
+    reverb_ir: Option<Arc<ConvolverIr>>,
+    track_filter: &[TrackId],
+) -> OfflineRender {
     let mut engine = MixerEngine::new(config);
     let sample_rate_hertz = engine.sample_rate_hertz();
     let mut discard = |_| {};
 
     for (track, strip, sample_bank) in tracks {
+        if !track_filter.is_empty() && !track_filter.contains(track) {
+            continue;
+        }
         let _ = engine.create_track(*track, None);
         engine.set_track_strip(*track, *strip);
         if let Some(bank) = sample_bank {
@@ -89,6 +120,9 @@ pub fn render_score_offline(
         }
     }
     for score_track in &score.tracks {
+        if !track_filter.is_empty() && !track_filter.contains(&score_track.track) {
+            continue;
+        }
         let _ = engine.create_track(score_track.track, None);
     }
     engine.set_master_bus(master_bus);
@@ -99,7 +133,8 @@ pub fn render_score_offline(
         compiled.frames_between_beats(start_beat_micros, end_beat_micros, sample_rate_hertz, 1.0).round() as u64;
     let tail_frames = u64::from(millis_to_frames(tail_millis as f32, sample_rate_hertz));
     let total_frames = score_frames.saturating_add(tail_frames) as usize;
-    let events = collect_offline_events(score, &compiled, start_beat_micros, end_beat_micros, sample_rate_hertz);
+    let events =
+        collect_offline_events(score, &compiled, start_beat_micros, end_beat_micros, sample_rate_hertz, track_filter);
 
     let mut pcm_interleaved = vec![0.0_f32; total_frames * 2];
     let mut event_index = 0_usize;
@@ -155,9 +190,13 @@ fn collect_offline_events(
     start_beat_micros: u64,
     end_beat_micros: u64,
     sample_rate_hertz: u32,
+    track_filter: &[TrackId],
 ) -> Vec<OfflineEvent> {
     let mut events = Vec::new();
     for score_track in &score.tracks {
+        if !track_filter.is_empty() && !track_filter.contains(&score_track.track) {
+            continue;
+        }
         let track = score_track.track;
         for pedal in &score_track.pedals {
             if pedal.beat_micros < start_beat_micros || pedal.beat_micros > end_beat_micros {
@@ -231,17 +270,25 @@ pub fn encode_wav_pcm16(interleaved_stereo: &[f32], sample_rate_hertz: u32) -> V
     out.extend_from_slice(&data_bytes.to_le_bytes());
 
     for &sample in &interleaved_stereo[..sample_count] {
-        let clamped = if sample.is_finite() {
-            sample.clamp(-1.0, 1.0)
-        } else {
-            0.0
-        };
-        let scaled = (clamped * 32_767.0).round();
-        let quantized = scaled.clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16;
+        let quantized = quantize_pcm16(sample);
         out.extend_from_slice(&quantized.to_le_bytes());
     }
 
     out
+}
+
+/// Clamps and quantizes one normalized `f32` audio sample into signed 16-bit PCM.
+#[must_use]
+#[allow(clippy::cast_possible_truncation)]
+pub fn quantize_pcm16(sample: f32) -> i16 {
+    let clamped = if sample.is_finite() {
+        sample.clamp(-1.0, 1.0)
+    } else {
+        0.0
+    };
+    let scaled = (clamped * 32_767.0).round();
+
+    scaled.clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16
 }
 
 /// Encodes stereo interleaved `f32` samples into a standard 32-bit IEEE float RIFF/WAVE file.
