@@ -645,7 +645,7 @@ fn surface_beneath(base_surfaces: &[(Rect2, Colour)], popup_rect: Rect2, popup_a
 
 fn resolve_popup_surface_index(screen: &Screen, flat: &[Flat<'_>], root_idx: usize, popup_area: f32) -> usize {
     let root_style = flat[root_idx].node.style();
-    if root_style.background.alpha > 0.01 || root_style.border.width > 0.0 {
+    if root_style.background.alpha > 0.01 || root_style.has_border() {
         return root_idx;
     }
     if flat[root_idx].children.len() == 1 {

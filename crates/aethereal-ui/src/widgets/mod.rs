@@ -29,7 +29,7 @@ pub use picture::{Picture, PictureFit};
 pub use popup::{Opened, Popped, Popup, Trigger};
 pub use press::Press;
 pub use rich::{AtLink, Flow, Link, Reading, Rich};
-pub use scroll::{Drag, Scroll, Scrolling};
+pub use scroll::{Drag, Scroll, Scrollbar, Scrolling};
 pub use selectable::{SELECTION_STRENGTH, Selectable};
 pub use slider::{Slider, Sliding};
 pub use svg::Svg;

@@ -1037,3 +1037,39 @@ fn vertical_wheel_scrolls_horizontal_scroll_while_native_horizontal_and_vertical
     assert_eq!(offset(&nested_screen, &outer_path), 40.0);
     assert_eq!(offset(&nested_screen, &inner_path), 30.0);
 }
+
+#[test]
+fn scrollbar_modes_control_layout_gutter_and_bar_rendering() {
+    use crate::widgets::Scrollbar;
+    // Catches Overlay or Hidden still wasting the 8px scrollbar gutter, or Hidden drawing a bar / blocking wheel scroll.
+    let make = |mode: Scrollbar, count: u64| {
+        let mut s = screen();
+        let rows: Vec<Node> =
+            (0..count).map(|i| Node::new(Segment::Item(ItemKey::new(i)), Column, sized(200.0, ROW), vec![])).collect();
+        let scroll = Node::new(Segment::Place(0), Scroll::down().scrollbar(mode), sized(200.0, VIEW), rows);
+        laid(&mut s, Tree::new(Node::new(Segment::Place(0), Column, Style::default(), vec![scroll])), &[]);
+        s
+    };
+
+    let reserve_fit = make(Scrollbar::Reserve, 2);
+    let overlay_fit = make(Scrollbar::Overlay, 2);
+    let hidden_fit = make(Scrollbar::Hidden, 2);
+
+    assert_eq!(placed(&reserve_fit, &list()).content.width(), 192.0, "Reserve keeps 8px gutter");
+    assert_eq!(placed(&overlay_fit, &list()).content.width(), 200.0, "Overlay wastes 0px");
+    assert_eq!(placed(&hidden_fit, &list()).content.width(), 200.0, "Hidden wastes 0px");
+
+    let overlay_overflow = make(Scrollbar::Overlay, 20);
+    let mut hidden_overflow = make(Scrollbar::Hidden, 20);
+    assert_eq!(placed(&overlay_overflow, &list()).content.width(), 200.0);
+
+    let has_draws =
+        |s: &Screen| s.listing.iter().any(|item| matches!(item, super::super::Listed::Draw(key) if key.path == list()));
+    assert!(!has_draws(&overlay_fit), "Overlay draws no bar when content fits");
+    assert!(has_draws(&overlay_overflow), "Overlay draws bar when content overflows");
+    assert!(!has_draws(&hidden_overflow), "Hidden never draws a scrollbar even when overflowing");
+
+    let entry = hit(&hidden_overflow, &list());
+    point(&mut hidden_overflow, entry, PointerEvent::Wheel { x: 25.0, y: 25.0, delta_x: 0.0, delta_y: 40.0 });
+    assert_eq!(offset(&hidden_overflow, &list()), 40.0, "wheel scrolling remains active with Scrollbar::Hidden");
+}

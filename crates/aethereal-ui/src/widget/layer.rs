@@ -53,6 +53,8 @@ pub enum Side {
     Above,
     Right,
     Left,
+    /// Centred within the screen's viewport, clamped to viewport bounds.
+    Center,
 }
 
 /// What a click within a popup's content does to it.

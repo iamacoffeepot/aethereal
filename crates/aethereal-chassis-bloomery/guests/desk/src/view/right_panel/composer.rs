@@ -7,13 +7,13 @@ use crate::styles::{
     card_halo, card_rim, chip_glyph_slot, compact_glyph_slot, composer_bar, composer_card, composer_config_cluster,
     composer_dock, composer_dock_inner, composer_markup_row, composer_rec_dot_btn, composer_step_btn,
     composer_transport_row, composer_utility_bar, drawer_sep, drawer_tool_style, dropdown_caption, dropdown_list,
-    effort_muted_text, effort_option_btn, effort_popover_panel, effort_submenu_panel, field, full_width_popup,
-    glyph_slot, grip_slot, horizontal_rim, input_well, markup_chip, markup_chip_label, markup_chip_remove_btn,
-    markup_chips_row, md_body, md_label, md_preview, md_preview_scroll, md_style, model_effort_btn, model_primary_text,
-    paint_drawer, pending_config_badge_text, placeholder, prefs_option_text, project_row_inner, prompt_input,
-    provider_chip_btn, provider_chip_text, remove_x_text, spacer, stage_picker_row, status_dot, stop_square_icon,
-    submit_style, swatch_btn, tiny_glyph_slot, tip_box, tip_detail, tip_text, tool_chevron, tool_style, tool_tip,
-    transport_icon_btn, transport_text, well_body,
+    effort_muted_text, effort_option_btn, effort_popover_panel, effort_submenu_panel, full_width_popup, glyph_slot,
+    grip_slot, horizontal_rim, input_well, markup_chip, markup_chip_label, markup_chip_remove_btn, markup_chips_row,
+    md_body, md_label, md_preview, md_preview_scroll, md_style, model_effort_btn, model_primary_text, paint_drawer,
+    pending_config_badge_text, placeholder, prefs_option_text, project_row_inner, prompt_input, provider_chip_btn,
+    provider_chip_text, remove_x_text, spacer, stage_picker_row, status_dot, stop_square_icon, submit_style,
+    swatch_btn, tiny_glyph_slot, tip_box, tip_detail, tip_text, tool_chevron, tool_style, tool_tip, transport_icon_btn,
+    transport_text, well_body,
 };
 use aethereal_lattice::icons::Icon;
 use aethereal_ui::markdown::Markdown;
@@ -211,22 +211,15 @@ aethereal_ui::subview! { Composer for Desk, ui,
                     Column { style: horizontal_rim(self.deck_rim()) }
                     Row { name: input_well, style: input_well(self.theme),
                         Column { style: well_body,
-                            Stack { show: self.is_markdown_raw(), style: field,
-                                TextInput {
-                                    name: prompt,
-                                    style: prompt_input(self.theme),
-                                    text: String::from(self.state.draft()),
-                                    most_lines: 6,
-                                    enter: Enter::Submits,
-                                    change => self.typed(),
-                                    submit => self.submitted(),
-                                    blur: Raises::Nothing,
-                                }
-                                Text {
-                                    show: self.state.draft().is_empty(),
-                                    style: placeholder(self.theme),
-                                    "{self.prompt_placeholder()}"
-                                }
+                            TextInput { ..,
+                                name: prompt,
+                                show: self.is_markdown_raw(),
+                                style: prompt_input(self.theme),
+                                text: String::from(self.state.draft()),
+                                placeholder: self.prompt_placeholder(),
+                                most_lines: 6,
+                                change => self.typed(),
+                                submit => self.submitted(),
                             }
                             Scroll { .., show: self.is_markdown_rendered(), style: md_preview_scroll(self.theme),
                                 Button { style: md_preview, click => self.edit_markdown(),

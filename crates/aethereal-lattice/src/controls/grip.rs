@@ -82,10 +82,10 @@ impl<E: Event> Widget for Grip<E> {
         paint(draws, fills, laid.clip);
     }
 
-    fn pointer(&self, gripping: &Gripping) -> Pointer {
-        let cursor = match gripping {
-            Gripping::Loose => Cursor::Grab,
-            Gripping::Held { .. } => Cursor::Grabbing,
+    fn pointer(&self, _: &Gripping) -> Pointer {
+        let cursor = match self.axis {
+            Axis::Row => Cursor::EwResize,
+            Axis::Column => Cursor::NsResize,
         };
 
         Pointer::Blocks(cursor)
@@ -131,5 +131,22 @@ mod tests {
 
         assert_eq!(shadow, Rect2::from_origin_size(rect.min, Vec2::new(800.0, 1.0)));
         assert_eq!(handle, Rect2::from_origin_size(Vec2::new(386.0, 504.0), Vec2::new(28.0, 3.0)));
+    }
+
+    #[test]
+    fn grip_uses_directional_resize_cursors_for_row_and_column_splits() {
+        // Catches Grip reverting to Grab/Grabbing or swapping EwResize and NsResize across split axes.
+        use super::{Grip, Gripping};
+        use aethereal_render::draw_list::Pointer;
+        use aethereal_ui::Widget;
+        use aethereal_window::Cursor;
+
+        let row_grip = Grip { axis: Axis::Row, change: 0_u8 };
+        let col_grip = Grip { axis: Axis::Column, change: 0_u8 };
+
+        assert_eq!(row_grip.pointer(&Gripping::Loose), Pointer::Blocks(Cursor::EwResize));
+        assert_eq!(row_grip.pointer(&Gripping::Held { at: 10.0 }), Pointer::Blocks(Cursor::EwResize));
+        assert_eq!(col_grip.pointer(&Gripping::Loose), Pointer::Blocks(Cursor::NsResize));
+        assert_eq!(col_grip.pointer(&Gripping::Held { at: 10.0 }), Pointer::Blocks(Cursor::NsResize));
     }
 }

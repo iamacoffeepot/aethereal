@@ -34,6 +34,7 @@ use crate::widget::{Arrange, Built, Inside, Layer, Opens, Side, Tip, anchor, anc
 use aethereal_actor::{Answered, Level, Slept};
 use aethereal_data::Plain;
 use aethereal_math::Vec2;
+use aethereal_render::text::Colour;
 use core::iter;
 
 /// What a screen's sleep job is run for: a tooltip's hover delay, or sweeping expired dormant GPU layers.
@@ -184,6 +185,11 @@ impl Popper<'_> {
             Opens::Pressed { modal, .. } => modal,
             Opens::Secondary { .. } | Opens::Hovered { .. } | Opens::Rested { .. } => false,
         }
+    }
+
+    /// Optional full-viewport scrim tint drawn behind this modal popup's content.
+    pub fn scrim(self) -> Option<Colour> {
+        self.widget.scrim()
     }
 
     /// Whether its own drawing and hit are listed over its anchor's: one opened by a primary press is its anchor's

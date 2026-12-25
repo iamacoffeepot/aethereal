@@ -23,6 +23,7 @@ use crate::widget::{Arrange, Draws, Inside, Laid, Layer, Opens, Side, Widget};
 use aethereal_data::Plain;
 use aethereal_math::Vec2;
 use aethereal_render::draw_list::Pointer;
+use aethereal_render::text::Colour;
 use aethereal_window::Cursor;
 
 /// What user interaction opens a [`Popup`].
@@ -41,12 +42,13 @@ pub enum Trigger {
 
 /// Content shown over its screen while it is open, placed on `side` of its anchor: blocking the rest of its screen when
 /// `modal`, opened as `trigger` says, and shut by a click within it as `inside` says.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Popup {
     pub side: Side,
     pub modal: bool,
     pub inside: Inside,
     pub trigger: Trigger,
+    pub scrim: Option<Colour>,
 }
 
 /// Whether a popup is open, its anchor's press state, and an optional cursor coordinate (in physical screen pixels) for
@@ -82,19 +84,19 @@ impl Popup {
     /// A popup whose content is placed below its anchor, blocks nothing beneath it, and stays open while it is clicked.
     #[must_use]
     pub const fn new() -> Self {
-        Self { side: Side::Below, modal: false, inside: Inside::Stays, trigger: Trigger::Primary }
+        Self { side: Side::Below, modal: false, inside: Inside::Stays, trigger: Trigger::Primary, scrim: None }
     }
 
     /// A secondary-click (right-click) context menu anchored at the cursor that closes once a choice raises an event.
     #[must_use]
     pub const fn context_menu() -> Self {
-        Self { side: Side::Below, modal: false, inside: Inside::Closes, trigger: Trigger::Secondary }
+        Self { side: Side::Below, modal: false, inside: Inside::Closes, trigger: Trigger::Secondary, scrim: None }
     }
 
     /// A hover-opened interactive submenu placed to the right of its anchor that closes once a choice raises an event.
     #[must_use]
     pub const fn submenu() -> Self {
-        Self { side: Side::Right, modal: false, inside: Inside::Closes, trigger: Trigger::Hover }
+        Self { side: Side::Right, modal: false, inside: Inside::Closes, trigger: Trigger::Hover, scrim: None }
     }
 
     /// It, its content placed on `side` of its anchor.
@@ -120,6 +122,12 @@ impl Popup {
     pub const fn trigger(self, trigger: Trigger) -> Self {
         Self { trigger, ..self }
     }
+
+    /// It, tinting the viewport behind its modal content with `colour` while open.
+    #[must_use]
+    pub const fn scrim(self, colour: Colour) -> Self {
+        Self { scrim: Some(colour), ..self }
+    }
 }
 
 impl Default for Popup {
@@ -132,7 +140,7 @@ impl Widget for Popup {
     type State = Popped;
 
     fn arrange(&self) -> Arrange {
-        let Self { side, modal, inside, trigger } = *self;
+        let Self { side, modal, inside, trigger, scrim: _ } = *self;
         let opens = match trigger {
             Trigger::Primary => Opens::Pressed { modal, inside },
             Trigger::Secondary => Opens::Secondary { inside },
@@ -161,6 +169,10 @@ impl Widget for Popup {
     fn shut(&self, popped: &mut Popped) {
         popped.open = Opened::Shut;
         popped.at = None;
+    }
+
+    fn scrim(&self) -> Option<Colour> {
+        self.scrim
     }
 
     fn draw(&self, popped: &Popped, style: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {

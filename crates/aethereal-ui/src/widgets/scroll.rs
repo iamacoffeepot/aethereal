@@ -56,6 +56,18 @@ const TRACK_STRENGTH: f32 = 0.15;
 const THUMB_STRENGTH: f32 = 0.5;
 const DRAGGED_STRENGTH: f32 = 0.8;
 
+/// How a [`Scroll`] allocates layout room for and paints its scrollbar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Scrollbar {
+    /// Reserves a fixed gutter along the far edge for the scrollbar so content never sits beneath it.
+    #[default]
+    Reserve,
+    /// Reserves no layout gutter; paints the scrollbar along the far edge only while content overflows.
+    Overlay,
+    /// Reserves no layout gutter and paints no scrollbar (wheel and keyboard scrolling remain active).
+    Hidden,
+}
+
 /// What it holds, along `axis`, slid through: its children, or, as `lines` says, the items of a list it built; where it
 /// keeps to as what it holds grows, as `keeps` says; and what its reader selects of what it holds, as `selects` says.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,6 +76,7 @@ pub struct Scroll {
     pub lines: Lines,
     pub keeps: Keeps,
     pub selects: Selects,
+    pub scrollbar: Scrollbar,
 }
 
 /// Where a scroll stands among what it holds, and whether a press on its bar drags its thumb.
@@ -94,13 +107,31 @@ impl Scroll {
     /// A scroll down through its children.
     #[must_use]
     pub const fn down() -> Self {
-        Self { axis: Axis::Column, lines: Lines::Whole, keeps: Keeps::Offset, selects: Selects::Selectables }
+        Self {
+            axis: Axis::Column,
+            lines: Lines::Whole,
+            keeps: Keeps::Offset,
+            selects: Selects::Selectables,
+            scrollbar: Scrollbar::Reserve,
+        }
     }
 
     /// A scroll across through its children.
     #[must_use]
     pub const fn across() -> Self {
-        Self { axis: Axis::Row, lines: Lines::Whole, keeps: Keeps::Offset, selects: Selects::Selectables }
+        Self {
+            axis: Axis::Row,
+            lines: Lines::Whole,
+            keeps: Keeps::Offset,
+            selects: Selects::Selectables,
+            scrollbar: Scrollbar::Reserve,
+        }
+    }
+
+    /// It, allocating and drawing its scrollbar as `scrollbar` says.
+    #[must_use]
+    pub fn scrollbar(self, scrollbar: Scrollbar) -> Self {
+        Self { scrollbar, ..self }
     }
 
     /// It, keeping to its end while it stands there.
@@ -118,7 +149,11 @@ impl Scroll {
     /// Its bar, laid at `laid` and styled `style`, with its thumb where the view stands within what it holds.
     fn bar(&self, style: &Style, laid: &Laid) -> Bar {
         let axis = self.axis;
-        let edge = style.border.width * laid.scale;
+        let borders = style.border_edges();
+        let edge = match axis {
+            Axis::Column => borders.right.width * laid.scale,
+            Axis::Row => borders.bottom.width * laid.scale,
+        };
         let room = BAR * laid.scale;
         let view = laid.content;
         let track = match axis {
@@ -191,6 +226,9 @@ impl Widget for Scroll {
 
     /// Its bar's width along its far side: the right of a scroll down, the bottom of one across.
     fn room(&self, _: &Style, measuring: &mut Measuring<'_>) -> Edges<f32> {
+        if self.scrollbar != Scrollbar::Reserve {
+            return Edges::all(0.0);
+        }
         let room = BAR * measuring.scale();
         match self.axis {
             Axis::Column => Edges { right: room, ..Edges::all(0.0) },
@@ -225,7 +263,8 @@ impl Widget for Scroll {
     /// Its bar, faint, and its thumb over it, while it holds more than it shows; and its focus ring.
     fn draw(&self, scrolling: &Scrolling, style: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
         let bar = self.bar(style, laid);
-        let scrolls = bar.rest > 0.0;
+        let shows_bar = self.scrollbar != Scrollbar::Hidden;
+        let scrolls = shows_bar && bar.rest > 0.0;
         if scrolls {
             let strength = match scrolling.drag {
                 Drag::Idle => THUMB_STRENGTH,
@@ -246,7 +285,7 @@ impl Widget for Scroll {
             draws.quad(quad(bar.track, faint));
             draws.quad(quad(bar.thumb, strong));
         }
-        if style.background.alpha > 0.0 || style.border.width > 0.0 {
+        if style.background.alpha > 0.0 || style.has_border() {
             ring(style, laid, draws);
         }
     }
@@ -269,10 +308,15 @@ impl Widget for Scroll {
     }
 
     fn pointed(&self, scrolling: &mut Scrolling, pointing: Pointing, input: &mut Input<'_, '_>) {
+        if self.scrollbar == Scrollbar::Hidden {
+            scrolling.drag = Drag::Idle;
+            return;
+        }
         let bar = self.bar(input.style(), input.laid());
         let axis = self.axis;
+        let can_drag = bar.rest > 0.0;
         match (pointing, scrolling.drag) {
-            (Pointing::Down { at, button: Button::Main, .. }, _) if bar.track.contains_point(at) => {
+            (Pointing::Down { at, button: Button::Main, .. }, _) if can_drag && bar.track.contains_point(at) => {
                 let on_thumb = bar.thumb.contains_point(at);
                 let grip = if on_thumb {
                     axis.along(at - bar.thumb.min)

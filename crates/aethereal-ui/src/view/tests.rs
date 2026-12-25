@@ -10,7 +10,7 @@
 use crate::desk::Desk;
 use crate::prelude::*;
 use crate::widget::{Arrange, Axis, Draws, Jump, Laid, Lines, Stateless, Widget};
-use crate::widgets::{Keeps, Text};
+use crate::widgets::Text;
 use aethereal_actor::{ActorRef, Beginning, Fault, Prepare, Render, Tick, Turn, actor};
 use aethereal_data::{Bound, Budget, Plain, from_bytes};
 use aethereal_data::{Str, text};
@@ -259,8 +259,7 @@ fn by_hand() -> Tree {
     let tabs = Tabs { titles: vec![text!("Wares"), text!("Sold (2)")], selected: 1, change: ShopEvent::OpenTab };
     let sold = node(Segment::Place(1), Tab { title: text!("Sold (2)") }, vec![text(Segment::Place(0), "sold")]);
     let window = Lines::Window { count: 2, at: vec![0] };
-    let scroll =
-        Scroll { axis: Axis::Column, lines: window.clone(), keeps: Keeps::Offset, selects: Selects::Selectables };
+    let scroll = Scroll { lines: window.clone(), ..Scroll::down() };
     let input = TextInput::new("pe", ShopEvent::Search).submit(ShopEvent::Buy);
     let first = || text(Segment::Item(ItemKey::from(WareId(1))), "Apple");
     let children = vec![
@@ -1080,12 +1079,7 @@ fn tally_node(segment: Segment, title: &str, tally: &Tally, wrap: fn(TallyEvent)
         node(Segment::Place(at), Button::new(wrap(event)), vec![text(Segment::Place(0), label)])
     };
     let input = TextInput::new("", wrap(TallyEvent::Action1)).submit(wrap(TallyEvent::Bump));
-    let scroll = Scroll {
-        axis: Axis::Column,
-        lines: Lines::Window { count, at: vec![0] },
-        keeps: Keeps::Offset,
-        selects: Selects::Selectables,
-    };
+    let scroll = Scroll { lines: Lines::Window { count, at: vec![0] }, ..Scroll::down() };
     let key = Segment::Item(ItemKey::from(first.id));
     let row = node(key, Button::new(wrap(TallyEvent::Pick(first.id))), vec![text(Segment::Place(0), &first.name)]);
     let children = vec![
@@ -1623,5 +1617,99 @@ mod disabled_markup_tests {
         let unlocked = View::view(&form);
         assert!(!unlocked.find(&DisabledFormNode::DisabledToggle.path()).expect("toggle").widget().disabled());
         assert!(!unlocked.find(&DisabledFormNode::DisabledInput.path()).expect("input").widget().disabled());
+    }
+}
+
+mod generalized_defaults {
+    use super::*;
+
+    #[derive(Bound)]
+    #[kind(name = "aether.ui.test.compact_form")]
+    struct CompactForm {
+        flag: bool,
+        level: f32,
+        draft: String,
+        tab: u32,
+        ui: Screen,
+    }
+
+    impl Controls for CompactForm {}
+
+    #[aethereal_ui::events]
+    impl CompactForm {
+        fn click(&mut self, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            self.flag = !self.flag;
+            Ok(())
+        }
+
+        fn toggle(&mut self, _: &mut Turn<'_, Self>, on: bool) -> Result<(), Fault> {
+            self.flag = on;
+            Ok(())
+        }
+
+        fn slide(&mut self, _: &mut Turn<'_, Self>, value: f32) -> Result<(), Fault> {
+            self.level = value;
+            Ok(())
+        }
+
+        fn commit(&mut self, _: &mut Turn<'_, Self>, value: f32) -> Result<(), Fault> {
+            self.level = value;
+            Ok(())
+        }
+
+        fn edit(&mut self, _: &mut Turn<'_, Self>, text: String) -> Result<(), Fault> {
+            self.draft = text;
+            Ok(())
+        }
+
+        fn open_tab(&mut self, _: &mut Turn<'_, Self>, tab: u32) -> Result<(), Fault> {
+            self.tab = tab;
+            Ok(())
+        }
+    }
+
+    #[actor(with(crate::screen))]
+    impl CompactForm {
+        fn begin(_: Blank) -> Result<Self, Fault> {
+            Ok(Self { flag: false, level: 0.4, draft: String::new(), tab: 0, ui: unlaid() })
+        }
+    }
+
+    aethereal_ui::view! { CompactForm, ui,
+        Column {
+            Button { .., name: btn, click => self.click(), Text { "Go" } }
+            Toggle { .., name: toggle, on: self.flag, change => self.toggle() }
+            Slider { .., name: slider, value: self.level, change => self.slide(), commit => self.commit() }
+            TextInput { .., name: input, text: self.draft, placeholder: "Search", change => self.edit() }
+            Tabs { .., name: tabs, selected: self.tab, change => self.open_tab(),
+                Tab { title: "One", Text { "1" } }
+            }
+            Popup { .., name: popup,
+                Text { "Open" }
+                Text { "Body" }
+            }
+            Scroll { .., name: scroll,
+                Text { "Line" }
+            }
+        }
+    }
+
+    #[test]
+    fn view_macro_rest_defaults_work_on_generic_and_plain_stock_widgets() {
+        // Catches `..` in view! failing on generic event widgets (whose screen event enum is not Default) or
+        // duplicating event fields written with `=>`.
+        let form = CompactForm { flag: false, level: 0.4, draft: String::new(), tab: 0, ui: unlaid() };
+        let tree = View::view(&form);
+        for path in [
+            CompactFormNode::Btn.path(),
+            CompactFormNode::Toggle.path(),
+            CompactFormNode::Slider.path(),
+            CompactFormNode::Input.path(),
+            CompactFormNode::Tabs.path(),
+            CompactFormNode::Popup.path(),
+            CompactFormNode::Scroll.path(),
+        ] {
+            assert!(tree.find(&path).is_some(), "expected node at {path:?}");
+        }
     }
 }

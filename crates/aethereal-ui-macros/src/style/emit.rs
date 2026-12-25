@@ -14,8 +14,9 @@ use super::{Base, Definition, Property};
 use crate::spans;
 use proc_macro2::{Literal, Span, TokenStream};
 use quote::{quote, quote_spanned};
+use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
-use syn::{Expr, ExprCall, ExprLit, ExprUnary, Lit, LitStr, UnOp};
+use syn::{Expr, ExprCall, ExprLit, ExprUnary, Lit, LitStr, Token, UnOp};
 
 /// Each of `definitions`, a function.
 pub fn definitions(definitions: &[Definition]) -> TokenStream {
@@ -24,7 +25,7 @@ pub fn definitions(definitions: &[Definition]) -> TokenStream {
 
 /// `definition`, a function that builds its style.
 fn definition(definition: &Definition) -> TokenStream {
-    let Definition { attributes, visibility, name, parameters, base, properties } = definition;
+    let Definition { attributes, visibility, name, parameters, base, lets, properties } = definition;
     let base = match base {
         Base::Default => quote!(<::aethereal_ui::Style as ::core::default::Default>::default()),
         Base::Style(path, arguments) => quote_spanned!(spans::at(path.span())=> #path(#arguments)),
@@ -35,6 +36,7 @@ fn definition(definition: &Definition) -> TokenStream {
         #(#attributes)*
         #[must_use]
         #visibility fn #name(#parameters) -> ::aethereal_ui::Style {
+            #(#lets)*
             #body
         }
     )
@@ -61,6 +63,9 @@ fn value(property: &Property) -> TokenStream {
     let Some(shape) = shape(&property.name.to_string()) else {
         return quote_spanned!(span=> ::core::compile_error!("a style has no such property"));
     };
+    if let Some(sugar) = shorthand(expression, shape) {
+        return sugar;
+    }
     if let Some(colour) = colour(expression, shape) {
         return colour;
     }
@@ -85,7 +90,12 @@ fn value(property: &Property) -> TokenStream {
             let line = number.whole(span);
             quote_spanned!(span=> ::aethereal_ui::Placed::At { line: #line, span: 1 })
         }
-        Shape::Colour | Shape::OptionalColour | Shape::Own => {
+        Shape::Colour
+        | Shape::OptionalColour
+        | Shape::Border
+        | Shape::OptionalBorder
+        | Shape::Overflow
+        | Shape::Own => {
             quote_spanned!(span=> ::core::convert::Into::into(#expression))
         }
     }
@@ -206,4 +216,144 @@ fn hexed(hex: &LitStr) -> TokenStream {
     let channels = channels.into_iter().map(Literal::u8_unsuffixed);
 
     quote_spanned!(span=> ::aethereal_ui::rgba(#(#channels),*))
+}
+
+/// Shorthand expressions recognized by `style!`: `fill`, `px(expr)`, `share(expr)`, `xy(x, y)`, `border(w, colour)`,
+/// and bare `Clip` / `Visible` for `overflow`.
+fn shorthand(expression: &Expr, shape: Shape) -> Option<TokenStream> {
+    let span = spans::at(expression.span());
+    if let Expr::Path(path) = expression {
+        let plain = path.qself.is_none();
+        if plain {
+            if let Some(ident) = path.path.get_ident() {
+                return path_shorthand(&ident.to_string(), shape, span);
+            }
+        }
+    }
+    let Expr::Call(ExprCall { func, args, .. }) = expression else {
+        return None;
+    };
+    let Expr::Path(path) = &**func else {
+        return None;
+    };
+    if path.qself.is_some() {
+        return None;
+    }
+    let named = path.path.get_ident()?.to_string();
+
+    call_shorthand(&named, args, shape, span)
+}
+
+/// Bare-identifier shorthands (`fill`, `Clip`, `Visible`).
+fn path_shorthand(name: &str, shape: Shape, span: Span) -> Option<TokenStream> {
+    match (shape, name) {
+        (Shape::Length, "fill") => Some(quote_spanned!(span=> ::aethereal_ui::Length::Share(1.0))),
+        (Shape::Overflow, "Clip") => Some(quote_spanned!(span=> ::aethereal_ui::Overflow::Clip)),
+        (Shape::Overflow, "Visible") => Some(quote_spanned!(span=> ::aethereal_ui::Overflow::Visible)),
+        _ => None,
+    }
+}
+
+/// Call-form shorthands (`px(expr)`, `share(expr)`, `xy(x, y)`, `border(width, colour)`).
+fn call_shorthand(name: &str, args: &Punctuated<Expr, Token![,]>, shape: Shape, span: Span) -> Option<TokenStream> {
+    match name {
+        "px" => {
+            if args.len() != 1 {
+                return Some(quote_spanned!(span=> ::core::compile_error!("`px(...)` takes one argument")));
+            }
+            let pixels = float_expr(&args[0]);
+            match shape {
+                Shape::Length => Some(quote_spanned!(span=> ::aethereal_ui::Length::Pixels(#pixels))),
+                Shape::Margin => {
+                    Some(quote_spanned!(span=> ::aethereal_ui::Edges::all(::aethereal_ui::Length::Pixels(#pixels))))
+                }
+                Shape::Padding => {
+                    Some(quote_spanned!(span=> ::aethereal_ui::Edges::all(::aethereal_ui::Space::Pixels(#pixels))))
+                }
+                Shape::Gap => Some(quote_spanned!(span=> ::aethereal_ui::Gap {
+                    rows: ::aethereal_ui::Space::Pixels(#pixels),
+                    columns: ::aethereal_ui::Space::Pixels(#pixels),
+                })),
+                _ => None,
+            }
+        }
+        "share" => {
+            if args.len() != 1 {
+                return Some(quote_spanned!(span=> ::core::compile_error!("`share(...)` takes one argument")));
+            }
+            let ratio = float_expr(&args[0]);
+            match shape {
+                Shape::Length => Some(quote_spanned!(span=> ::aethereal_ui::Length::Share(#ratio))),
+                Shape::Margin => {
+                    Some(quote_spanned!(span=> ::aethereal_ui::Edges::all(::aethereal_ui::Length::Share(#ratio))))
+                }
+                Shape::Padding => {
+                    Some(quote_spanned!(span=> ::aethereal_ui::Edges::all(::aethereal_ui::Space::Share(#ratio))))
+                }
+                Shape::Gap => Some(quote_spanned!(span=> ::aethereal_ui::Gap {
+                    rows: ::aethereal_ui::Space::Share(#ratio),
+                    columns: ::aethereal_ui::Space::Share(#ratio),
+                })),
+                _ => None,
+            }
+        }
+        "xy" => {
+            if args.len() != 2 {
+                return Some(quote_spanned!(span=> ::core::compile_error!("`xy(x, y)` takes two arguments")));
+            }
+            let x = float_expr(&args[0]);
+            let y = float_expr(&args[1]);
+            match shape {
+                Shape::Padding => Some(quote_spanned!(span=> ::aethereal_ui::Edges {
+                    left: ::aethereal_ui::Space::Pixels(#x),
+                    right: ::aethereal_ui::Space::Pixels(#x),
+                    top: ::aethereal_ui::Space::Pixels(#y),
+                    bottom: ::aethereal_ui::Space::Pixels(#y),
+                })),
+                Shape::Margin => Some(quote_spanned!(span=> ::aethereal_ui::Edges {
+                    left: ::aethereal_ui::Length::Pixels(#x),
+                    right: ::aethereal_ui::Length::Pixels(#x),
+                    top: ::aethereal_ui::Length::Pixels(#y),
+                    bottom: ::aethereal_ui::Length::Pixels(#y),
+                })),
+                Shape::Gap => Some(quote_spanned!(span=> ::aethereal_ui::Gap {
+                    columns: ::aethereal_ui::Space::Pixels(#x),
+                    rows: ::aethereal_ui::Space::Pixels(#y),
+                })),
+                _ => None,
+            }
+        }
+        "border" if matches!(shape, Shape::Border | Shape::OptionalBorder) => {
+            if args.len() != 2 {
+                return Some(
+                    quote_spanned!(span=> ::core::compile_error!("`border(width, colour)` takes two arguments")),
+                );
+            }
+            let width = float_expr(&args[0]);
+            let colour_arg = &args[1];
+            let colour_span = spans::at(colour_arg.span());
+            let tint = colour(colour_arg, Shape::Colour)
+                .unwrap_or_else(|| quote_spanned!(colour_span=> ::core::convert::Into::into(#colour_arg)));
+            let built = quote_spanned!(span=> ::aethereal_ui::Border { width: #width, colour: #tint });
+            if shape == Shape::OptionalBorder {
+                Some(quote_spanned!(span=> ::core::option::Option::Some(#built)))
+            } else {
+                Some(built)
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Converts a numeric literal or arbitrary numeric expression into an `f32` value without triggering cast lints.
+fn float_expr(expression: &Expr) -> TokenStream {
+    let span = spans::at(expression.span());
+    if let Some(num) = number(expression) {
+        return num.float(span);
+    }
+
+    quote_spanned!(span=> {
+        #[allow(clippy::unnecessary_cast, clippy::cast_lossless, clippy::cast_precision_loss)]
+        { (#expression) as f32 }
+    })
 }

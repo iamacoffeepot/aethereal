@@ -192,8 +192,8 @@ pub use screen::{
     check_no_layout_shift, check_popup_dismisses, check_screen_clean,
 };
 pub use style::{
-    Alignment, Border, Distribute, Edges, Gap, Length, Placed, SelfAlign, Shadow, Space, Style, Track, composite_over,
-    contrast_ratio, perceptual_distance, relative_luminance, rgb, rgba,
+    Alignment, Border, Distribute, Edges, Gap, Length, Overflow, Placed, SelfAlign, Shadow, Space, Style, Track,
+    composite_over, contrast_ratio, perceptual_distance, relative_luminance, rgb, rgba,
 };
 pub use svg::{SvgId, SvgSource};
 pub use table::{Dragging, Focus, Made, Mark, Selection, Table};
@@ -216,13 +216,15 @@ pub use widget::{
 pub mod prelude {
     pub use crate::widgets::{
         Bar, Button, Column, Enter, Fill, Flow, Grid, Image, Keeps, Picture, PictureFit, Popup, Region, RopeText, Row,
-        Scroll, Selectable, Slider, Stack, Svg, Tab, Tabs, Text, TextInput, Texture, Toggle, Tooltip, Trigger,
+        Scroll, Scrollbar, Selectable, Slider, Stack, Svg, Tab, Tabs, Text, TextInput, Texture, Toggle, Tooltip,
+        Trigger,
     };
     pub use crate::{
         Alignment, Border, CallArea, Called, Controls, Distribute, DragSource, DropTarget, Edges, EventData, Gap,
-        Inside, ItemKey, Key, KeyCode, KeyPath, Length, Node, Part, Payload, PinConfig, PinName, Pinned, Placed,
-        Raised, Raises, Resize, Rope, Rows, Screen, Segment, Selects, SelfAlign, Shadow, Shaping, Side, Space, Str,
-        Style, Subview, SubviewNode, SvgSource, Target, Track, Tree, Unfocus, Unpin, View, Viewport, rgb, rgba, text,
+        Inside, ItemKey, Key, KeyCode, KeyPath, Length, Node, Overflow, Part, Payload, PinConfig, PinName, Pinned,
+        Placed, Raised, Raises, Resize, Rope, Rows, Screen, Segment, Selects, SelfAlign, Shadow, Shaping, Side, Space,
+        Str, Style, Subview, SubviewNode, SvgSource, Target, Track, Tree, Unfocus, Unpin, View, Viewport, rgb, rgba,
+        text,
     };
 }
 

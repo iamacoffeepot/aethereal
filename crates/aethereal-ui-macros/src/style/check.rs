@@ -25,7 +25,13 @@ pub enum Shape {
     Colour,
     /// An `Option<Colour>`: accepts `rgb(…)`, `rgba(…)`, `"#rrggbb"`, `"#rrggbbaa"`, `Colour`, or `Option<Colour>`.
     OptionalColour,
-    /// The field's own type: a `bool`, an alignment, a border, a font, an outline.
+    /// A `Border`: accepts `border(width, colour)` or a `Border`.
+    Border,
+    /// An `Option<Border>`: accepts `border(width, colour)`, `Border`, or `Option<Border>`.
+    OptionalBorder,
+    /// An `Overflow`: accepts `Clip`, `Visible`, or an `Overflow`.
+    Overflow,
+    /// The field's own type: a `bool`, an alignment, a font, an outline.
     Own,
 }
 
@@ -40,9 +46,14 @@ pub fn shape(name: &str) -> Option<Shape> {
         "columns" | "rows" => Shape::Tracks,
         "column" | "row" => Shape::Placed,
         "background" | "colour" => Shape::Colour,
-        "hover_background" | "press_background" => Shape::OptionalColour,
+        "hover_background" | "press_background" | "hover_colour" | "press_colour" => Shape::OptionalColour,
+        "border" => Shape::Border,
+        "border_top" | "border_right" | "border_bottom" | "border_left" | "hover_border" | "press_border" => {
+            Shape::OptionalBorder
+        }
+        "overflow" => Shape::Overflow,
         "wrap" | "justify_content" | "align_content" | "align_items" | "justify_items" | "align_self"
-        | "justify_self" | "border" | "shadow" | "font" | "text_align" | "text_flow" | "outline" => Shape::Own,
+        | "justify_self" | "shadow" | "font" | "text_align" | "text_flow" | "outline" => Shape::Own,
         _ => return None,
     };
 

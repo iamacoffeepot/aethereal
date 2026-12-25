@@ -48,7 +48,7 @@ aethereal_ui::part! { ModalDialog, (
     confirm_label: Str,
     confirm_tone: Tone
 ) -> ModalAction,
-    Popup { .., side: Side::Below, modal: true, inside: Inside::Closes,
+    Popup { .., side: Side::Center, modal: true, inside: Inside::Closes, scrim: palette.modal_scrim(),
         Row { style: button(&palette, trigger_tone),
             Text { style: mono_small(&palette, trigger_tone.label()), text: trigger_label }
         }

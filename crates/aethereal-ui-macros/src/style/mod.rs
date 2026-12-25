@@ -19,7 +19,7 @@ pub use emit::extended;
 use proc_macro2::TokenStream;
 use syn::parse::Parser;
 use syn::punctuated::Punctuated;
-use syn::{Attribute, Expr, Ident, PatType, Path, Token, Visibility};
+use syn::{Attribute, Expr, Ident, Local, PatType, Path, Token, Visibility};
 
 /// One style a `style!` defines.
 struct Definition {
@@ -29,6 +29,7 @@ struct Definition {
     /// What it takes, none for a style that takes nothing: `(p: &Palette)`.
     parameters: Punctuated<PatType, Token![,]>,
     base: Base,
+    lets: Vec<Local>,
     properties: Vec<Property>,
 }
 

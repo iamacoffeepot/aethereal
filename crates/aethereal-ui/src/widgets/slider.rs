@@ -8,7 +8,7 @@
 
 use super::press::{drop_ring, ring};
 use crate::fonts::Measuring;
-use crate::input::{Event, Hears, Input, Key, KeyCode, Pointing, Raised, Raising, Used};
+use crate::input::{Event, Hears, Input, Key, KeyCode, Pointing, Raised, Raises, Raising, Used};
 use crate::style::Style;
 use crate::widget::{Arrange, Draws, Laid, Offer, Offered, Quad, Sample, Widget};
 use aethereal_data::Plain;
@@ -53,6 +53,7 @@ pub struct Slider<E> {
     pub max: f32,
     pub step: f32,
     pub change: E,
+    pub commit: Raises<E>,
     pub disabled: bool,
 }
 
@@ -68,13 +69,19 @@ impl<E> Slider<E> {
     /// A slider at `value` between `min` and `max` in steps of `step`, raising `change`.
     #[must_use]
     pub const fn new(value: f32, min: f32, max: f32, step: f32, change: E) -> Self {
-        Self { value, min, max, step, change, disabled: false }
+        Self { value, min, max, step, change, commit: Raises::Nothing, disabled: false }
+    }
+
+    /// It, raising `commit` once when a pointer drag finishes or a keyboard step commits.
+    #[must_use]
+    pub fn commit(self, commit: E) -> Self {
+        Self { commit: Raises::Event(commit), ..self }
     }
 
     /// It, disabled or not, as `disabled` says.
     #[must_use]
     pub fn with_disabled(self, disabled: bool) -> Self {
-        Self { value: self.value, min: self.min, max: self.max, step: self.step, change: self.change, disabled }
+        Self { disabled, ..self }
     }
 
     /// Its least and its greatest value, whichever way round they were given.
@@ -120,17 +127,27 @@ impl<E> Slider<E> {
 }
 
 impl<E: Event> Slider<E> {
-    /// Raises `change` with `value`, fitted to the range, when it is not the value shown.
-    fn set(&self, value: f32, input: &mut Input<'_, '_>) {
+    /// Raises `change` with `value`, fitted to the range, when it is not the value shown, returning the fitted value
+    /// and whether it moved.
+    fn set(&self, value: f32, input: &mut Input<'_, '_>) -> (f32, bool) {
         let value = self.fitted(value);
         let moved = value.to_bits() != self.value.to_bits();
         if moved {
             input.raise(Raised::Number(self.change, value));
         }
+
+        (value, moved)
     }
 
-    /// Sets the value under `at`, across its content box, the pointer's place in its own coordinates.
-    fn dragged(&self, at: Vec2, input: &mut Input<'_, '_>) {
+    /// Raises `commit` with `value` when configured.
+    fn committed(&self, value: f32, input: &mut Input<'_, '_>) {
+        if let Raises::Event(commit) = self.commit {
+            input.raise(Raised::Number(commit, value));
+        }
+    }
+
+    /// The fitted value under `at`, across its content box, the pointer's place in its own coordinates.
+    fn value_at(&self, at: Vec2, input: &Input<'_, '_>) -> f32 {
         let content = input.laid().content;
         let across = content.width();
         let narrow = across <= 0.0;
@@ -140,7 +157,14 @@ impl<E: Event> Slider<E> {
             ((at.x - content.min.x) / across).clamp(0.0, 1.0)
         };
         let (least, most) = self.ends();
-        self.set(fraction.mul_add(most - least, least), input);
+
+        self.fitted(fraction.mul_add(most - least, least))
+    }
+
+    /// Sets the value under `at`, across its content box, the pointer's place in its own coordinates.
+    fn dragged(&self, at: Vec2, input: &mut Input<'_, '_>) {
+        let value = self.value_at(at, input);
+        self.set(value, input);
     }
 }
 
@@ -241,7 +265,15 @@ impl<E: Event> Widget for Slider<E> {
                 self.dragged(at, input);
             }
             Pointing::Moved { at } if sliding.dragging => self.dragged(at, input),
-            Pointing::Up { button: Button::Main, .. } => sliding.dragging = false,
+            Pointing::Up { at, button: Button::Main, .. } => {
+                let was_dragging = sliding.dragging;
+                sliding.dragging = false;
+                if was_dragging {
+                    let value = self.value_at(at, input);
+                    self.set(value, input);
+                    self.committed(value, input);
+                }
+            }
             Pointing::Moved { .. } | Pointing::Down { .. } | Pointing::Up { .. } => {}
         }
     }
@@ -261,7 +293,10 @@ impl<E: Event> Widget for Slider<E> {
             Some(KeyCode::End) => most,
             _ => return Used::Passed,
         };
-        self.set(value, input);
+        let (fitted, moved) = self.set(value, input);
+        if moved {
+            self.committed(fitted, input);
+        }
 
         Used::Used
     }

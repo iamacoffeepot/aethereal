@@ -409,6 +409,17 @@ impl Palette {
         Border { width: 1.0, colour: self.ink(ink) }
     }
 
+    /// Restrained modal scrim tint behind blocking modal dialogs, tuned for this theme's dark or light ground.
+    #[must_use]
+    pub const fn modal_scrim(&self) -> Option<Colour> {
+        let alpha = match self.theme.ground() {
+            Ground::Dark => 0.48,
+            Ground::Light => 0.28,
+        };
+
+        Some(Colour { red: 0.0, green: 0.0, blue: 0.0, alpha })
+    }
+
     /// A run of `text` in `ink`.
     #[must_use]
     pub const fn run(&self, text: Str, ink: Ink) -> Run {

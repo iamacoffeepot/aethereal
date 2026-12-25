@@ -4,7 +4,7 @@
 use super::{Composing, Editing, Enter, TextInput};
 use crate::edit::{Edit, Selecting};
 use crate::fonts::{Fonts, Texts};
-use crate::input::{Held, Input, Key, Pointing, Raised, Used};
+use crate::input::{Clip, Held, Input, Key, Pointing, Raised, Used};
 use crate::style::Style;
 use crate::widget::{Draws, Focused, Laid, Lit, Offer, Offered, Piece, Span, Widget};
 use aethereal_data::Str;
@@ -77,12 +77,13 @@ struct Typing {
     editing: Editing,
     laid: Laid,
     raised: Vec<Raised<Ev>>,
+    clips: Vec<Clip>,
 }
 
 impl Typing {
     /// `input`, laid out `columns` characters wide and `rows` lines tall, its state as first made.
     fn new(input: TextInput<Ev>, columns: f32, rows: f32) -> Self {
-        Self { input, editing: Editing::default(), laid: laid(columns, rows), raised: Vec::new() }
+        Self { input, editing: Editing::default(), laid: laid(columns, rows), raised: Vec::new(), clips: Vec::new() }
     }
 
     /// Hands it what `take` does with it, and takes in each change it raised as its screen does, keeping the text.
@@ -95,6 +96,7 @@ impl Typing {
         let (mut clips, mut selecting) = (Vec::new(), Vec::new());
         let mut input = Input::new(&style, self.laid, &mut measuring, (&mut raised, &mut clips, &mut selecting));
         let took = take(&self.input, &mut self.editing, &mut input);
+        self.clips.extend(clips);
         for event in raised.into_iter().filter_map(|event| event.typed::<Ev>().ok()) {
             if let Raised::Text(Ev::Changed, text) = &event {
                 self.input.text.clone_from(text);
@@ -483,4 +485,76 @@ fn disabled_text_input_ignores_input_clears_transient_state_and_hides_caret() {
         pieces.iter().all(|piece| matches!(piece, Piece::Text(_))),
         "disabled input must draw text only with no caret, selection, or composing quads",
     );
+}
+
+#[test]
+fn placeholder_draws_muted_when_empty_and_hides_when_text_or_composition_is_present() {
+    // Catches placeholder text failing to appear in muted ink when empty, or remaining visible over typed or IME text.
+    let draw_runs = |input: &TextInput<Ev>, editing: &Editing| {
+        let fonts = fonts();
+        let mut texts = Texts::default();
+        let mut measuring = fonts.measuring(&mut texts, 1.0);
+        let mut pieces = Vec::new();
+        let mut draws = Draws::new(&mut pieces, &mut measuring, Focused::No, Lit::No);
+        let rect = Rect2::from_origin_size(Vec2::ZERO, Vec2::new(200.0, 24.0));
+        let laid = Laid { rect, content: rect, clip: rect, extent: Vec2::ZERO, bar: Span::WHOLE, scale: 1.0 };
+        input.draw(editing, &style(), &laid, &mut draws);
+        pieces
+            .into_iter()
+            .find_map(|piece| match piece {
+                Piece::Text(draw) => Some(draw.runs),
+                _ => None,
+            })
+            .expect("text draw emitted")
+    };
+
+    let empty = TextInput::new("", Ev::Changed).placeholder(Str::from_static("Ask anything..."));
+    let empty_runs = draw_runs(&empty, &Editing::default());
+    assert_eq!(empty_runs.len(), 1);
+    assert_eq!(empty_runs[0].text.as_str(), "Ask anything...");
+    assert!(
+        empty_runs[0].colour.alpha < style().colour.alpha * 0.6,
+        "placeholder should render in muted ink: {:?}",
+        empty_runs[0].colour
+    );
+
+    let composing = Editing { composing: Composing::Open { text: String::from("ni"), caret: 2 }, ..Editing::default() };
+    let composing_runs = draw_runs(&empty, &composing);
+    assert_eq!(composing_runs[0].text.as_str(), "ni");
+
+    let filled = TextInput::new("hello", Ev::Changed).placeholder(Str::from_static("Ask anything..."));
+    let filled_runs = draw_runs(&filled, &Editing::default());
+    assert_eq!(filled_runs[0].text.as_str(), "hello");
+    assert_eq!(filled_runs[0].colour, style().colour);
+}
+
+#[test]
+fn read_only_text_input_allows_selection_and_copy_while_blocking_edits() {
+    // Catches read_only either breaking focus/selection/copy or leaking edits via typing, delete, cut, paste, or IME.
+    let mut typing =
+        Typing::new(TextInput::new("secret-token", Ev::Changed).submit(Ev::Submitted).with_read_only(true), 200.0, 1.0);
+
+    assert_eq!(typing.input.pointer(&typing.editing), Pointer::Blocks(Cursor::Text));
+    assert!(typing.input.focusable());
+
+    let command = Held { control: true, ..PLAIN };
+    // Select all and copy must still work on a read-only field.
+    assert_eq!(typing.key("KeyA", command), Used::Used);
+    assert_eq!(typing.key("KeyC", command), Used::Used);
+    assert_eq!(typing.clips, vec![Clip::Copy(String::from("secret-token"))]);
+
+    // Cut, paste, backspace, delete, enter, typed text, and IME composition must not mutate or raise events.
+    typing.clips.clear();
+    assert_eq!(typing.key("KeyX", command), Used::Used);
+    assert_eq!(typing.key("KeyV", command), Used::Used);
+    assert_eq!(typing.key("Backspace", PLAIN), Used::Used);
+    assert_eq!(typing.key("Delete", PLAIN), Used::Used);
+    assert_eq!(typing.key("Enter", PLAIN), Used::Used);
+    typing.typed("injected");
+    typing.reach(|input, editing, reached| input.composing(editing, "ime", 3, reached));
+
+    assert!(typing.clips.is_empty(), "read_only must not emit cut or paste clipboard asks: {:?}", typing.clips);
+    assert!(typing.raised.is_empty(), "read_only must not raise change or submit events: {:?}", typing.raised);
+    assert_eq!(typing.editing.composing, Composing::Closed);
+    assert_eq!(typing.input.text, "secret-token");
 }
