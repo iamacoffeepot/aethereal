@@ -1,9 +1,11 @@
 //! What the peer driver's actors tell and ask each other (ADR-0070).
 
 use crate::Token;
+use aethereal_actor::ProtocolRef;
 use aethereal_bloomery_journal::{ErasedRef, Seq};
 use aethereal_bloomery_llm::{ModeId, ModelId, SessionId, UserPrompted};
-use aethereal_data::{Plain, Str};
+use aethereal_data::{Bound, Plain, Str};
+use aethereal_tools::{ToolSheet, Tooling};
 
 /// How a run a tool call requested ended, as its terminal entry, at `at`, says.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -207,4 +209,119 @@ pub struct ApplySessionConfig {
 #[kind(name = "bloomery.acp.hibernate_session")]
 pub struct HibernateSession {
     pub session: SessionId,
+}
+
+/// Name of the built-in stage-scoped discovery tool exposed to project-scoped ACP sessions.
+pub const LIST_STAGE_TOOLS_NAME: &str = "list_stage_tools";
+
+/// Name of the built-in stage-scoped dispatch tool exposed to project-scoped ACP sessions.
+pub const CALL_STAGE_TOOL_NAME: &str = "call_stage_tool";
+
+/// Built-in Void stage id, which never receives project stage tools.
+const VOID_STAGE_ID: &str = "void";
+
+/// Which Bloomery stage an ACP session is bound to for live stage tool visibility.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.session_stage")]
+pub enum SessionStage {
+    /// Not bound to an interactive stage (General, Void, or standalone sessions).
+    #[default]
+    Unscoped,
+    /// Bound strictly to the interactive stage identified by this `stage_id`.
+    Project(Str),
+}
+
+impl SessionStage {
+    /// Normalizes an optional stage id, mapping empty strings and `"void"` to [`Self::Unscoped`].
+    #[must_use]
+    pub fn from_option(stage_id: Option<Str>) -> Self {
+        let Some(raw) = stage_id else {
+            return Self::Unscoped;
+        };
+        let trimmed = raw.as_str().trim();
+        if trimmed.is_empty() || trimmed == VOID_STAGE_ID {
+            return Self::Unscoped;
+        }
+        Self::Project(Str::copy_str(trimmed))
+    }
+
+    /// Normalizes a stage binding, ensuring empty strings and `"void"` collapse to [`Self::Unscoped`].
+    #[must_use]
+    pub fn normalized(self) -> Self {
+        match self {
+            Self::Unscoped => Self::Unscoped,
+            Self::Project(stage_id) => Self::from_option(Some(stage_id)),
+        }
+    }
+
+    /// Whether this session is bound to an interactive project stage.
+    #[must_use]
+    pub const fn is_project(&self) -> bool {
+        matches!(self, Self::Project(_))
+    }
+
+    /// Bound `stage_id` when [`Self::Project`].
+    #[must_use]
+    pub fn stage_id(&self) -> Option<&str> {
+        match self {
+            Self::Unscoped => None,
+            Self::Project(stage_id) => Some(stage_id.as_str()),
+        }
+    }
+}
+
+/// Active [`Tooling`] actor endpoint backing one stage's dynamic tools.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Bound)]
+#[kind(name = "bloomery.acp.stage_tools_worker")]
+pub enum StageToolsWorker {
+    /// No active stage actor is serving tools.
+    #[default]
+    Absent,
+    /// Live stage actor serving [`Tooling`] calls.
+    Active(ProtocolRef<Tooling>),
+}
+
+/// Current live tool snapshot registered for one stage.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Bound)]
+#[kind(name = "bloomery.acp.stage_tool_snapshot")]
+pub struct StageToolSnapshot {
+    pub revision: u64,
+    pub tools: Vec<ToolSheet>,
+    pub worker: StageToolsWorker,
+}
+
+/// Associates `session` with `stage` inside [`AcpSessions`](crate::AcpSessions) so the session's scoped MCP server
+/// mirrors only that stage's live tools (or clears them when [`SessionStage::Unscoped`]).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.bind_session_stage")]
+pub struct BindSessionStage {
+    pub session: SessionId,
+    pub stage: SessionStage,
+}
+
+/// Pushes an updated live tool snapshot for `stage_id` into [`AcpSessions`](crate::AcpSessions), which fans it out
+/// strictly to active workers bound to `stage_id`.
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
+#[kind(name = "bloomery.acp.update_stage_tools")]
+pub struct UpdateStageTools {
+    pub stage_id: Str,
+    pub revision: u64,
+    pub tools: Vec<ToolSheet>,
+    pub worker: StageToolsWorker,
+}
+
+/// Internal worker command updating a running `AcpSession`'s bound stage and its initial live tool snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
+#[kind(name = "bloomery.acp.apply_session_stage")]
+pub struct ApplySessionStage {
+    pub stage: SessionStage,
+    pub snapshot: StageToolSnapshot,
+}
+
+/// Internal worker command pushing an updated live tool snapshot for `stage_id` into a running `AcpSession`.
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
+#[kind(name = "bloomery.acp.apply_stage_tools")]
+pub struct ApplyStageTools {
+    pub stage_id: Str,
+    pub snapshot: StageToolSnapshot,
 }

@@ -6,7 +6,9 @@
 
 use super::{INPUT_BYTES, PendingJournalEvent, QueueBridge, WorkerOrigin, WorkerRecord, truncate_utf8};
 use aethereal_actor::{Fault, Reply, Turn, path};
-use aethereal_bloomery_acp::{AcpSessions, HibernateSession, SessionConfig, SetSessionConfig, ThoughtLevel};
+use aethereal_bloomery_acp::{
+    AcpSessions, BindSessionStage, HibernateSession, SessionConfig, SessionStage, SetSessionConfig, ThoughtLevel,
+};
 use aethereal_bloomery_llm::{AgentProfileName, SessionId};
 use aethereal_bloomery_programs::{
     AgentSnapshotList, AgentSpawned, AgentToolSnapshot, AgentTranscript, AgentTranscriptEntry, ListAgents,
@@ -14,7 +16,7 @@ use aethereal_bloomery_programs::{
 };
 use aethereal_bloomery_stage::{
     StageAgentAction, StageAgentPhase, StageAgentRole, StageAgentRoster, StageAgentScope, StageAgentSummary,
-    StageThoughtLevel, WorkerJob, WorkerPhase,
+    StageThoughtLevel, WorkerJob, WorkerPhase, is_void_stage,
 };
 use aethereal_bloomery_views::{
     AgentConfig, AgentConfigChanged, AgentCreated, AgentGenerationOpened, AgentId, AgentModelChoice, AgentPatchClosed,
@@ -88,6 +90,7 @@ pub fn handle_spawn_agent(
     });
     bridge.sync_stage_bus(turn)?;
 
+    bind_session_stage(bridge, &session, agent_scope_to_session_stage(&scope), turn)?;
     let event = AgentCreated {
         agent_id,
         session: session.clone(),
@@ -271,6 +274,7 @@ pub fn handle_stage_agent_action(
         }
     };
     if let Some(event) = pending {
+        bind_pending_event_stage(bridge, &event, turn)?;
         bridge.pending_events.push_back(event);
         bridge.pump_journal_append(turn)?;
     }
@@ -681,5 +685,67 @@ const fn from_stage_thought_level(level: StageThoughtLevel) -> AgentThoughtLevel
         StageThoughtLevel::Low => AgentThoughtLevel::Low,
         StageThoughtLevel::Medium => AgentThoughtLevel::Medium,
         StageThoughtLevel::High => AgentThoughtLevel::High,
+    }
+}
+
+/// Synchronizes every tracked agent session's stage scope binding into [`AcpSessions`] so project-scoped chats see
+/// only their own stage's live tools.
+pub fn sync_agent_stage_bindings(bridge: &mut QueueBridge, turn: &mut Turn<'_, QueueBridge>) -> Result<(), Fault> {
+    let roster = bridge.agent_view.roster(u32::MAX, true);
+    for summary in roster.agents {
+        let desired = agent_scope_to_session_stage(&summary.scope);
+        bind_session_stage(bridge, &summary.session, desired, turn)?;
+    }
+    Ok(())
+}
+
+/// Sends [`BindSessionStage`] to [`AcpSessions`] whenever `session`'s bound [`SessionStage`] changes.
+pub fn bind_session_stage(
+    bridge: &mut QueueBridge,
+    session: &SessionId,
+    stage: SessionStage,
+    turn: &mut Turn<'_, QueueBridge>,
+) -> Result<(), Fault> {
+    let normalized = stage.normalized();
+    if bridge.bound_session_stages.get(session) == Some(&normalized) {
+        return Ok(());
+    }
+    bridge.bound_session_stages.insert(session.clone(), normalized.clone());
+    turn.to(path::<AcpSessions>(())).send(&BindSessionStage { session: session.clone(), stage: normalized })?;
+    Ok(())
+}
+
+fn bind_pending_event_stage(
+    bridge: &mut QueueBridge,
+    event: &PendingJournalEvent,
+    turn: &mut Turn<'_, QueueBridge>,
+) -> Result<(), Fault> {
+    match event {
+        PendingJournalEvent::AgentCreated { event, .. } => {
+            let stage = agent_scope_to_session_stage(&event.scope);
+            bind_session_stage(bridge, &event.session, stage, turn)
+        }
+        PendingJournalEvent::AgentRescoped(rescoped) => {
+            if let Some(state) = effective_agent_state(bridge, rescoped.agent_id) {
+                let stage = agent_scope_to_session_stage(&rescoped.scope);
+                bind_session_stage(bridge, &state.session, stage, turn)?;
+            }
+            Ok(())
+        }
+        PendingJournalEvent::AgentGenerationOpened(opened) => {
+            if let Some(detail) = bridge.agent_view.detail(opened.agent_id, 0) {
+                let stage = agent_scope_to_session_stage(&detail.summary.scope);
+                bind_session_stage(bridge, &opened.session, stage, turn)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+fn agent_scope_to_session_stage(scope: &AgentScope) -> SessionStage {
+    match scope {
+        AgentScope::Project(stage_id) if !is_void_stage(stage_id.as_str()) => SessionStage::Project(stage_id.clone()),
+        AgentScope::General | AgentScope::Project(_) => SessionStage::Unscoped,
     }
 }

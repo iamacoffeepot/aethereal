@@ -5,10 +5,13 @@
 mod calls;
 mod link;
 mod prompt;
+mod stage_tools;
 
 use crate::host::locks::SlotLocks;
 use crate::mail::{
-    ApplySessionConfig, Prewarm, Registered, RunEnded, RunOutcome, RunPrompt, SessionConfig, StopSession, Undriven,
+    ApplySessionConfig, ApplySessionStage, ApplyStageTools, CALL_STAGE_TOOL_NAME, LIST_STAGE_TOOLS_NAME, Prewarm,
+    Registered, RunEnded, RunOutcome, RunPrompt, SessionConfig, SessionStage, StageToolSnapshot, StageToolsWorker,
+    StopSession, Undriven,
 };
 use crate::root::Appending;
 use crate::telemetry::TurnTrace;
@@ -30,6 +33,7 @@ use aethereal_mcp::Mcp;
 use aethereal_tools::{Call, Called, Offered, ToolScope};
 use calls::Pending;
 use core::mem;
+use stage_tools::{BridgeToolsState, PendingStageCall, StageSyncState};
 use std::collections::BTreeMap;
 
 /// What a session's worker is made from: its key beneath the root, the root, the scope the root minted for its tools,
@@ -40,6 +44,8 @@ pub struct WorkerConfig {
     pub key: u64,
     pub root: ActorRef<AcpSessions>,
     pub scope: ToolScope,
+    pub stage: SessionStage,
+    pub stage_tools: StageToolSnapshot,
     pub opened: SessionOpened,
     pub bound_external_session: Option<ExternalSessionId>,
     pub slots: BTreeMap<SlotName, SlotDecl>,
@@ -219,10 +225,20 @@ pub struct Minting;
 #[kind(name = "bloomery.acp.registering")]
 pub struct Registering;
 
-/// What the worker keeps for its offer of the session's tools to `Mcp`: nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+/// What the worker keeps for an offer of tools to `Mcp` (initial session setup or mid-session stage hot-reload).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.acp.offering")]
-pub struct Offering;
+pub enum Offering {
+    Initial { stage_names: Vec<Str>, offered_bridge: bool },
+    StageSync { names: Vec<Str>, offered_bridge: bool },
+}
+
+/// What the worker keeps for an in-flight proxied call to the bound stage's [`Tooling`] actor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.stage_tool_calling")]
+pub struct StageToolCalling {
+    pub number: u64,
+}
 
 /// What the worker keeps for its ask of the ACP capability, and of the agent: which step it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -271,11 +287,17 @@ pub struct AcpSession {
     desired_mode: DesiredMode,
     prewarming: bool,
     tools_offered: bool,
+    stage_scope: SessionStage,
+    stage_tools: StageToolSnapshot,
+    offered_stage_tools: Vec<Str>,
+    bridge_tools: BridgeToolsState,
+    stage_sync: StageSyncState,
     slots: BTreeMap<SlotName, SlotDecl>,
     toolbox: Toolbox,
     link: Link,
     turning: Turning,
     calls: BTreeMap<u64, Pending>,
+    stage_calls: BTreeMap<u64, PendingStageCall>,
     locks: SlotLocks,
     /// The ends of runs told before their requests' appends were answered.
     early: BTreeMap<Seq, RunOutcome>,
@@ -318,11 +340,17 @@ impl AcpSession {
             desired_mode,
             prewarming: false,
             tools_offered: false,
+            stage_scope: config.stage.normalized(),
+            stage_tools: config.stage_tools,
+            offered_stage_tools: Vec::new(),
+            bridge_tools: BridgeToolsState::Unoffered,
+            stage_sync: StageSyncState::Idle,
             slots: config.slots,
             toolbox: Toolbox::Unread,
             link: Link::Closed,
             turning: Turning::Idle,
             calls: BTreeMap::new(),
+            stage_calls: BTreeMap::new(),
             locks: SlotLocks::default(),
             early: BTreeMap::new(),
             lane: Lane::default(),
@@ -340,6 +368,18 @@ impl AcpSession {
     #[tell]
     fn apply_session_config(&mut self, apply: ApplySessionConfig, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.apply_config(&apply.config, turn)
+    }
+
+    /// Updates this worker's bound stage and live stage tool snapshot.
+    #[tell]
+    fn apply_session_stage_msg(&mut self, apply: ApplySessionStage, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.apply_session_stage(apply, turn)
+    }
+
+    /// Pushes an updated live stage tool snapshot for this worker's bound stage.
+    #[tell]
+    fn apply_stage_tools_msg(&mut self, apply: ApplyStageTools, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.apply_stage_tools(apply, turn)
     }
 
     /// Runs the prompt its session took.
@@ -402,14 +442,31 @@ impl AcpSession {
         self.take_registration(answered, turn)
     }
 
-    /// `Mcp` holds the session's tools, or refused them.
+    /// `Mcp` holds the session's initial or hot-reloaded stage tools, or refused them.
     #[answer]
     fn offered(
         &mut self,
-        (answered, Offering): (Answered<Offered>, Offering),
+        (answered, offering): (Answered<Offered>, Offering),
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
-        self.take_offered(&answered, turn)
+        match offering {
+            Offering::Initial { stage_names, offered_bridge } => {
+                self.take_offered(&answered, stage_names, offered_bridge, turn)
+            }
+            Offering::StageSync { names, offered_bridge } => {
+                self.take_stage_sync_offered(&answered, names, offered_bridge, turn)
+            }
+        }
+    }
+
+    /// A live stage actor answered a proxied stage tool call.
+    #[answer]
+    fn stage_tool_answered(
+        &mut self,
+        (answered, StageToolCalling { number }): (Answered<Called>, StageToolCalling),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.take_stage_tool_answered(number, answered, turn)
     }
 
     /// The agent's connection opened, or did not.
@@ -552,9 +609,25 @@ impl AcpSession {
         }
     }
 
-    /// The tools the session offers, by name.
+    /// The tools the session offers, by name (static program tools plus live stage-scoped tools).
     fn offered(&self) -> Vec<ToolName> {
-        self.opened.tools.iter().map(|offer| offer.tool_name.clone()).collect()
+        let mut names: Vec<ToolName> = self.opened.tools.iter().map(|offer| offer.tool_name.clone()).collect();
+        if self.stage_scope.is_project() {
+            if let Ok(list_name) = ToolName::parse(LIST_STAGE_TOOLS_NAME) {
+                names.push(list_name);
+            }
+            if let Ok(call_name) = ToolName::parse(CALL_STAGE_TOOL_NAME) {
+                names.push(call_name);
+            }
+            if matches!(self.stage_tools.worker, StageToolsWorker::Active(_)) {
+                for sheet in &self.stage_tools.tools {
+                    if let Ok(name) = ToolName::parse(sheet.name.as_str()) {
+                        names.push(name);
+                    }
+                }
+            }
+        }
+        names
     }
 
     /// Refuses each held call with `text`, and forgets it: the session ends, and no call of it settles.
@@ -563,6 +636,7 @@ impl AcpSession {
             let held: Held<Called> = call.into_held();
             turn.answer(held, &Called::Refused(text.clone()))?;
         }
+        self.fail_stage_calls(text, turn)?;
         self.locks = SlotLocks::default();
 
         Ok(())

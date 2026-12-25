@@ -11,8 +11,8 @@ use aethereal_http::Status;
 use aethereal_http::stack::{FromStack, Gathered, Request, Response};
 use aethereal_substrate::Bootstrap;
 use aethereal_tools::{
-    Call, Called, Caller, HeldTool, Holder, Offer, OfferScoped, Offered, Output, ScopedTables, Table, Withdraw,
-    WithdrawScoped,
+    Call, Called, Caller, HeldTool, Holder, Offer, OfferScoped, Offered, Output, ScopedTables, Table, ToolScope,
+    ToolSheet, Withdraw, WithdrawScoped,
 };
 use core::time::Duration;
 use std::collections::BTreeMap;
@@ -254,6 +254,12 @@ impl Mcp {
 static EMPTY: Table = Table::new();
 
 impl Mcp {
+    /// The tool sheets currently held for `scope`, in name order (empty when `scope` holds no tools).
+    #[must_use]
+    pub fn scoped_tools(&self, scope: ToolScope) -> Vec<ToolSheet> {
+        self.scoped.table(scope).map_or_else(Vec::new, Table::sheets)
+    }
+
     /// The table `caller` sees: the global one for the owner and each session, and its scope's alone for a scoped
     /// caller, empty when its scope holds no tool.
     fn table_of(&self, caller: Caller) -> &Table {

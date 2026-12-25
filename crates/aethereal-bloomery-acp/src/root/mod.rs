@@ -11,7 +11,8 @@
 mod tests;
 
 use crate::mail::{
-    HibernateSession, McpListening, Register, Registered, SessionConfig, SetSessionConfig, SetThoughtLevel,
+    BindSessionStage, HibernateSession, McpListening, Register, Registered, SessionConfig, SetSessionConfig,
+    SetThoughtLevel, StageToolSnapshot, UpdateStageTools,
 };
 use crate::stream::{AcpStreamEvent, AcpStreamEvents, SubscribeStream, UnsubscribeStream};
 use crate::tracker::Tracker;
@@ -167,6 +168,8 @@ pub struct AcpSessions {
     pub(crate) waiting: Vec<Waiting>,
     pub(crate) subscribers: Vec<Subscriber>,
     pub desired_configs: BTreeMap<SessionId, Vec<SessionConfig>>,
+    pub session_stages: BTreeMap<SessionId, Str>,
+    pub stage_tools: BTreeMap<Str, StageToolSnapshot>,
     pub(crate) next: u64,
 }
 
@@ -259,12 +262,23 @@ impl AcpSessions {
         self.handle_stream(&event, turn)
     }
 
-    /// A worker ended, which revokes its session's bearer; or a subscriber did, which is forgotten.
-    #[ended]
-    fn ended(&mut self, ended: Ended) -> Result<(), Fault> {
-        self.handle_ended(&ended);
+    /// Associates `bind.session` with `bind.stage` for live stage tool visibility.
+    #[tell]
+    fn bind_session_stage(&mut self, bind: BindSessionStage, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_bind_session_stage(bind, turn)
+    }
 
-        Ok(())
+    /// Updates the live stage tool snapshot for `update.stage_id` and pushes it strictly to bound session workers.
+    #[tell]
+    fn update_stage_tools(&mut self, update: UpdateStageTools, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_update_stage_tools(update, turn)
+    }
+
+    /// A worker ended, which revokes its session's bearer; a subscriber did, which is forgotten; or a stage tool
+    /// worker did, which withdraws its tools from bound sessions.
+    #[ended]
+    fn ended(&mut self, ended: Ended, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_ended(&ended, turn)
     }
 
     /// The root's append was answered.

@@ -222,6 +222,40 @@ mod inspect_tests {
     }
 
     #[test]
+    fn static_inspector_keeps_stage_bus_tool_offering_guest_at_standard_tier() {
+        // Catches a stage screen offering live stage tools through StageBus (without depending on `aether.tools` or
+        // `aether.mcp`) being misclassified as Elevated instead of Standard.
+        let stage_declared = declared_bytes(
+            "bloomery.piano",
+            &["aether.render", "aether.audio", "aether.window", "aether.pace", "bloomery.stage.bus"],
+        );
+        let stage_wasm = build_synthetic_guest_wasm(Some(&stage_declared), None);
+        let mut stage_manifest = sample_manifest(BundleMode::PlayOnly);
+        stage_manifest.entry.actor_kind = KindName::new("bloomery.piano");
+        let stage_bundle = BloomBundle::play_only(stage_manifest, stage_wasm);
+
+        let stage_report = inspect_bloom(&stage_bundle).expect("inspect stage bundle");
+        assert!(
+            !stage_report.has_elevated_capabilities,
+            "stage depending on StageBus alone must remain CapabilityTier::Standard"
+        );
+        assert!(
+            stage_report
+                .capabilities
+                .iter()
+                .any(|cap| cap.root_kind.as_str() == "bloomery.stage.bus" && cap.tier == CapabilityTier::Standard)
+        );
+
+        let elevated_declared = declared_bytes("bloomery.piano", &["bloomery.stage.bus", "aether.tools"]);
+        let elevated_wasm = build_synthetic_guest_wasm(Some(&elevated_declared), None);
+        let mut elevated_manifest = sample_manifest(BundleMode::PlayOnly);
+        elevated_manifest.entry.actor_kind = KindName::new("bloomery.piano");
+        let elevated_bundle = BloomBundle::play_only(elevated_manifest, elevated_wasm);
+        let elevated_report = inspect_bloom(&elevated_bundle).expect("inspect elevated bundle");
+        assert!(elevated_report.has_elevated_capabilities, "aether.tools dependency must remain Elevated");
+    }
+
+    #[test]
     fn static_inspector_classifies_audio_root_as_standard_capability() {
         let section = declared_bytes("bloomery.neon_pong", &["aether.render", "aether.audio", "bloomery.stage.bus"]);
         let wasm = build_synthetic_guest_wasm(Some(&section), None);

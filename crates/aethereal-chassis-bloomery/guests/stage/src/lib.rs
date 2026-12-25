@@ -6,6 +6,7 @@
 
 mod agent;
 mod sabi;
+mod tools;
 
 pub use agent::{
     StageAgentAction, StageAgentApplyOutcome, StageAgentPhase, StageAgentRole, StageAgentRoster,
@@ -15,6 +16,11 @@ pub use agent::{
 pub use sabi::{
     AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict, CostEntrySummary,
     CostProofTier, CostSummary, SteeringCadence, TrajectoryPhase,
+};
+pub use tools::{
+    MAX_STAGE_TOOLS_PER_STAGE, OfferStageTools, RESERVED_STAGE_TOOL_NAMES, StageToolWorker, StageToolsChanged,
+    StageToolsHearing, StageToolsOffered, SubscribeAllStageTools, SubscribeStageTools, UnsubscribeAllStageTools,
+    UnsubscribeStageTools, WithdrawStageTools,
 };
 
 use aethereal_actor::{Beginning, Ended, Fault, Speaks, Subscribers, Turn, actor};
@@ -367,6 +373,7 @@ pub struct StageBus {
     observers: Subscribers<ObserverHearing>,
     frame_bridges: Subscribers<FrameBridgeHearing>,
     queue_bridges: Subscribers<QueueBridgeHearing>,
+    stage_tools: tools::StageToolsRegistry,
     active_stage: Str,
     lens_pin: LensPinOverride,
     stage_rect: StageRectState,
@@ -578,6 +585,7 @@ impl StageBus {
             observers: Subscribers::new(),
             frame_bridges: Subscribers::new(),
             queue_bridges: Subscribers::new(),
+            stage_tools: tools::StageToolsRegistry::new(),
             active_stage: Str::from_static(VOID_STAGE_ID),
             lens_pin: LensPinOverride::None,
             stage_rect: StageRectState::Unlaid,
@@ -784,14 +792,65 @@ impl StageBus {
         Ok(())
     }
 
+    #[request]
+    fn offer_stage_tools(
+        &mut self,
+        offer: OfferStageTools,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<StageToolsOffered, Fault> {
+        self.stage_tools.offer(offer, turn)
+    }
+
+    #[tell]
+    fn withdraw_stage_tools(&mut self, withdraw: WithdrawStageTools, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.stage_tools.withdraw(withdraw.stage_id.as_str(), turn)
+    }
+
+    #[tell]
+    fn subscribe_stage_tools(
+        &mut self,
+        subscribe: SubscribeStageTools,
+        turn: &mut Turn<'_, Self, Speaks<StageToolsHearing>>,
+    ) -> Result<(), Fault> {
+        self.stage_tools.subscribe_stage(subscribe.stage_id.as_str(), turn)
+    }
+
+    #[tell]
+    fn unsubscribe_stage_tools(
+        &mut self,
+        unsubscribe: UnsubscribeStageTools,
+        turn: &mut Turn<'_, Self, Speaks<StageToolsHearing>>,
+    ) -> Result<(), Fault> {
+        self.stage_tools.unsubscribe_stage(unsubscribe.stage_id.as_str(), turn);
+        Ok(())
+    }
+
+    #[tell]
+    fn subscribe_all_stage_tools(
+        &mut self,
+        _: SubscribeAllStageTools,
+        turn: &mut Turn<'_, Self, Speaks<StageToolsHearing>>,
+    ) -> Result<(), Fault> {
+        self.stage_tools.subscribe_all(turn)
+    }
+
+    #[tell]
+    fn unsubscribe_all_stage_tools(
+        &mut self,
+        _: UnsubscribeAllStageTools,
+        turn: &mut Turn<'_, Self, Speaks<StageToolsHearing>>,
+    ) -> Result<(), Fault> {
+        self.stage_tools.unsubscribe_all(turn);
+        Ok(())
+    }
+
     #[ended]
-    #[allow(clippy::unnecessary_wraps, reason = "actor ended returns Result")]
-    fn ended(&mut self, ended: Ended, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn ended(&mut self, ended: Ended, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.stages.ended(&ended);
         self.observers.ended(&ended);
         self.frame_bridges.ended(&ended);
         self.queue_bridges.ended(&ended);
-        Ok(())
+        self.stage_tools.ended(&ended, turn)
     }
 }
 

@@ -4,8 +4,9 @@
 
 use super::worker::{AcpSession, WorkerConfig};
 use crate::mail::{
-    ApplySessionConfig, McpListening, Prewarm, Register, Registered, RunEnded, RunPrompt, SessionConfig,
-    SetSessionConfig, SetThoughtLevel, StopSession, ThoughtLevel, Unscoped, Unspawned, Untracked,
+    ApplySessionConfig, ApplySessionStage, ApplyStageTools, BindSessionStage, McpListening, Prewarm, Register,
+    Registered, RunEnded, RunPrompt, SessionConfig, SessionStage, SetSessionConfig, SetThoughtLevel, StageToolSnapshot,
+    StageToolsWorker, StopSession, ThoughtLevel, Unscoped, Unspawned, Untracked, UpdateStageTools,
 };
 use crate::root::{
     AcpSessions, Appending, Bearer, Booting, Following, IdleCheck, Page, Paging, Port, Subscriber, Waiting, Worker,
@@ -21,7 +22,7 @@ use aethereal_bloomery_journal::{
 };
 use aethereal_bloomery_llm::{SessionFaulted, SessionId};
 use aethereal_bloomery_program::unpack;
-use aethereal_data::{FixedStr, text, to_bytes};
+use aethereal_data::{FixedStr, Str, text, to_bytes};
 use aethereal_tools::ToolScope;
 use core::mem;
 use core::time::Duration;
@@ -48,6 +49,8 @@ impl AcpSessions {
             waiting: Vec::new(),
             subscribers: Vec::new(),
             desired_configs: BTreeMap::new(),
+            session_stages: BTreeMap::new(),
+            stage_tools: BTreeMap::new(),
             next: 0,
         })
     }
@@ -169,10 +172,88 @@ impl AcpSessions {
     }
 
     /// A worker ended, which revokes its session's bearer; or a subscriber did, which is forgotten.
-    pub(crate) fn handle_ended(&mut self, ended: &Ended) {
+    pub fn handle_bind_session_stage(
+        &mut self,
+        bind: BindSessionStage,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let stage = bind.stage.normalized();
+        let snapshot = match &stage {
+            SessionStage::Project(stage_id) => {
+                self.session_stages.insert(bind.session.clone(), stage_id.clone());
+                self.stage_tools.get(stage_id).cloned().unwrap_or_default()
+            }
+            SessionStage::Unscoped => {
+                self.session_stages.remove(&bind.session);
+                StageToolSnapshot::default()
+            }
+        };
+        let worker_actor = self.workers.values().find(|worker| worker.session == bind.session).map(|w| w.actor);
+        if let Some(actor) = worker_actor {
+            turn.to(actor).send(&ApplySessionStage { stage, snapshot })?;
+        }
+        Ok(())
+    }
+
+    pub fn handle_update_stage_tools(
+        &mut self,
+        update: UpdateStageTools,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let SessionStage::Project(stage_id) = SessionStage::from_option(Some(update.stage_id)) else {
+            return Ok(());
+        };
+        if let Some(existing) = self.stage_tools.get(&stage_id) {
+            if update.revision < existing.revision {
+                return Ok(());
+            }
+        }
+        if let StageToolsWorker::Active(worker) = update.worker {
+            turn.watch(worker);
+        }
+        let snapshot = StageToolSnapshot { revision: update.revision, tools: update.tools, worker: update.worker };
+        self.stage_tools.insert(stage_id.clone(), snapshot.clone());
+        self.fan_out_stage_tools(&stage_id, &snapshot, turn)
+    }
+
+    fn fan_out_stage_tools(
+        &self,
+        stage_id: &Str,
+        snapshot: &StageToolSnapshot,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let update = ApplyStageTools { stage_id: stage_id.clone(), snapshot: snapshot.clone() };
+        for worker in self.workers.values() {
+            let matches_stage = self.session_stages.get(&worker.session).is_some_and(|bound| bound == stage_id);
+            if matches_stage {
+                turn.to(worker.actor).send(&update)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn handle_ended(&mut self, ended: &Ended, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         let id = ended.actor().id();
         self.workers.retain(|_, worker| worker.actor.id() != id);
         self.subscribers.retain(|subscriber| subscriber.listener.id() != id);
+
+        let mut cleared = Vec::new();
+        for (stage_id, snapshot) in &mut self.stage_tools {
+            let matches_worker = match snapshot.worker {
+                StageToolsWorker::Active(worker) => worker.id() == id,
+                StageToolsWorker::Absent => false,
+            };
+            if matches_worker {
+                snapshot.revision = snapshot.revision.saturating_add(1);
+                snapshot.tools.clear();
+                snapshot.worker = StageToolsWorker::Absent;
+                cleared.push((stage_id.clone(), snapshot.clone()));
+            }
+        }
+        for (stage_id, snapshot) in cleared {
+            self.fan_out_stage_tools(&stage_id, &snapshot, turn)?;
+        }
+        Ok(())
     }
 
     /// The root's append was answered.
@@ -414,10 +495,20 @@ impl AcpSessions {
             return Err(Fault::new(&Unscoped { key })?);
         };
         let scope = ToolScope::of(turn, name);
+        let stage = self
+            .session_stages
+            .get(session)
+            .map_or(SessionStage::Unscoped, |stage_id| SessionStage::Project(stage_id.clone()));
+        let stage_tools = match &stage {
+            SessionStage::Project(stage_id) => self.stage_tools.get(stage_id).cloned().unwrap_or_default(),
+            SessionStage::Unscoped => StageToolSnapshot::default(),
+        };
         let config = WorkerConfig {
             key,
             root: turn.me(),
             scope,
+            stage,
+            stage_tools,
             opened: tracked.opened().clone(),
             bound_external_session: tracked.external_session_id().cloned(),
             slots: tracked.slots().clone(),
@@ -447,5 +538,19 @@ impl AcpSessions {
             Port::Unavailable(detail) => Registered::Unavailable { detail: detail.clone() },
             Port::Waiting => Registered::Unavailable { detail: text!("the sessions' MCP stack does not listen yet") },
         }
+    }
+}
+
+impl AcpSessions {
+    /// The [`ToolScope`] currently minted for `session`'s active worker, if spawned.
+    #[must_use]
+    pub fn session_scope(&self, session: &SessionId) -> Option<ToolScope> {
+        self.workers.values().find(|worker| worker.session == *session).map(|worker| worker.scope)
+    }
+
+    /// The active [`AcpSession`] worker actor spawned for `session`, if any.
+    #[must_use]
+    pub fn session_worker(&self, session: &SessionId) -> Option<ActorRef<AcpSession>> {
+        self.workers.values().find(|worker| worker.session == *session).map(|worker| worker.actor)
     }
 }

@@ -16,6 +16,8 @@ mod sabi;
 pub use actions::resolve_stage_pin_layer;
 pub use fold::truncate_utf8;
 #[cfg(test)]
+mod stage_tools_tests;
+#[cfg(test)]
 mod tests;
 
 pub use sabi::AttentionVerdictRecorded;
@@ -26,7 +28,7 @@ use sabi::SabiEvaluator;
 
 use aethereal_acp::{Acp, ListProfiles, ProfileList};
 use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, ProtocolRef, Reply, Turn, actor, path};
-use aethereal_bloomery_acp::AcpSessions;
+use aethereal_bloomery_acp::{AcpSessions, SessionStage, StageToolsWorker, UpdateStageTools};
 use aethereal_bloomery_journal::{
     Advanced, Appended, ArtifactRead, EntriesRead, Entry, HeadIs, Journal, Listen, ReadEntries, Ref, SchemaRead, Seq,
 };
@@ -37,8 +39,8 @@ use aethereal_bloomery_programs::{
 };
 use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewQueried, to_bare};
 use aethereal_bloomery_stage::{
-    QueuedPatch, StageAgentRuntimeSettings, StageBus, StageQueueAction, SteeringCadence, SubscribeQueueBridge,
-    WorkerJob,
+    QueuedPatch, StageAgentRuntimeSettings, StageBus, StageQueueAction, StageToolWorker, StageToolsChanged,
+    SteeringCadence, SubscribeAllStageTools, SubscribeQueueBridge, WorkerJob,
 };
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{
@@ -302,6 +304,7 @@ pub struct QueueBridge {
     pub pending_events: VecDeque<PendingJournalEvent>,
     pub available_profiles: Vec<Str>,
     pub runtime_settings: StageAgentRuntimeSettings,
+    pub bound_session_stages: BTreeMap<SessionId, SessionStage>,
 }
 
 #[actor(parent = Anywhere, depends(Acp, AcpSessions, Journal, Reactors, StageBus, Tools))]
@@ -311,6 +314,7 @@ impl QueueBridge {
         turn.to(path::<Journal>(()))
             .ask(&ReadEntries { since: Seq::ZERO, limit: SCAN_PAGE_ENTRIES }, &Scanning::Live)?;
         turn.to(path::<StageBus>(())).send(&SubscribeQueueBridge)?;
+        turn.to(path::<StageBus>(())).send(&SubscribeAllStageTools)?;
         turn.to(path::<Acp>(())).ask(&ListProfiles, &ProfilesQuery)?;
         Ok(Self {
             scan_cursor: Seq::ZERO,
@@ -334,6 +338,7 @@ impl QueueBridge {
             pending_events: VecDeque::new(),
             available_profiles: Vec::new(),
             runtime_settings: StageAgentRuntimeSettings::default(),
+            bound_session_stages: BTreeMap::new(),
         })
     }
 
@@ -407,6 +412,18 @@ impl QueueBridge {
     #[tell]
     fn queue_action(&mut self, action: StageQueueAction, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         actions::handle_queue_action(self, action, turn)
+    }
+
+    #[tell]
+    fn stage_tools_changed(&mut self, changed: StageToolsChanged, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let worker = match changed.worker {
+            StageToolWorker::Absent => StageToolsWorker::Absent,
+            StageToolWorker::Active(endpoint) => StageToolsWorker::Active(endpoint),
+        };
+        let update =
+            UpdateStageTools { stage_id: changed.stage_id, revision: changed.revision, tools: changed.tools, worker };
+        turn.to(path::<AcpSessions>(())).send(&update)?;
+        Ok(())
     }
 
     #[answer]

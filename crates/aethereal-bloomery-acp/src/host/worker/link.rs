@@ -2,6 +2,7 @@
 //! drawn and registered with the root, the tools offered to `Mcp` in the session's scope, and the agent started,
 //! initialized, and its session opened (ADR-0070).
 
+use super::stage_tools::{BridgeToolsState, StageSyncState};
 use super::{
     AcpSession, Commit, Describing, DesiredMode, DesiredModel, JoinAttempt, Link, Linking, Minting, Offering,
     Registering, Toolbox, Turning, WorkerExternalSession,
@@ -107,7 +108,7 @@ impl AcpSession {
     /// Draws the session's bearer, to offer its tools and open its agent once they are declared; a session that offers
     /// no tools opens its agent at once, told of no server.
     pub(super) fn connect(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if self.opened.tools.is_empty() {
+        if self.opened.tools.is_empty() && !self.stage_scope.is_project() {
             return self.open(Vec::new(), turn);
         }
         turn.run(&Draw, &Minting)?;
@@ -164,7 +165,7 @@ impl AcpSession {
         let Toolbox::Ready { manifests, declarations } = &self.toolbox else {
             return Ok(());
         };
-        let tools = declarations
+        let mut tools: Vec<ToolSheet> = declarations
             .iter()
             .map(|declaration| {
                 let output = self
@@ -178,8 +179,10 @@ impl AcpSession {
                 sheet(declaration, output)
             })
             .collect();
+        let (stage_sheets, stage_names, offered_bridge) = self.initial_stage_tool_sheets(turn);
+        tools.extend(stage_sheets);
         let offer = OfferScoped { scope: self.scope, tools, worker: turn.me().protocol::<Tooling>() };
-        turn.to(path::<Mcp>(())).ask(&offer, &Offering)?;
+        turn.to(path::<Mcp>(())).ask(&offer, &Offering::Initial { stage_names, offered_bridge })?;
         self.link = Link::Offering { url, bearer };
 
         Ok(())
@@ -190,13 +193,28 @@ impl AcpSession {
     pub(super) fn take_offered(
         &mut self,
         answered: &Answered<Offered>,
+        stage_names: Vec<Str>,
+        offered_bridge: bool,
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         let Link::Offering { url, bearer } = &self.link else {
             return Ok(());
         };
+        let url = url.clone();
+        let bearer = bearer.clone();
         match answered {
-            Answered::Yes(Offered::Yes) => self.tools_offered = true,
+            Answered::Yes(Offered::Yes) => {
+                self.tools_offered = true;
+                self.offered_stage_tools = stage_names;
+                self.bridge_tools = if offered_bridge {
+                    BridgeToolsState::Offered
+                } else {
+                    BridgeToolsState::Unoffered
+                };
+                if self.stage_sync == StageSyncState::Dirty {
+                    self.sync_stage_tools_to_mcp(turn)?;
+                }
+            }
             Answered::Yes(refused) => {
                 return self.fault(text!("the MCP root refused the session's tools: {refused:?}"), turn);
             }
@@ -206,7 +224,7 @@ impl AcpSession {
         }
         let server = McpServer::Http {
             name: text!("{SERVER_NAME}"),
-            url: url.clone(),
+            url,
             headers: vec![McpHeader { name: text!("Authorization"), value: text!("Bearer {bearer}") }],
         };
 
