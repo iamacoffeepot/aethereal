@@ -64,8 +64,12 @@ impl BlockingRunner for CrewTurns {
 /// overflow Rust's 2 MiB default thread stack.
 pub const MIN_JOB_STACK_BYTES: usize = 8 << 20;
 
-/// The most compute threads [`Runners::beside`] makes, however many cores the engine leaves free.
-pub const MOST_BESIDE_THREADS: usize = 8;
+/// The most compute threads [`Runners::beside`] makes by default, however many cores the engine leaves free.
+///
+/// Sized for 16- to 32-core workstations so multi-core `#[actor(blocking)]` workers fill spare L3 cache groups
+/// cleanly without standing up unbounded allocator arenas on larger servers; callers can override the exact count
+/// via [`Runners::beside_configured`] or `--running.blocking-workers`.
+pub const MOST_BESIDE_THREADS: usize = 32;
 
 /// The native host's job runners: threads for computing, each taking the next computation handed out and running it
 /// with [`Inline`], and one thread for waiting, sleeping in a poller over every job that waits for a clock
@@ -133,6 +137,12 @@ impl Runners {
         Self { crew: Arc::new(crew), io, io_threads: vec![waiting] }
     }
 
+    /// How many compute and blocking-actor worker threads this crew runs.
+    #[must_use]
+    pub fn worker_count(&self) -> usize {
+        self.crew.worker_count()
+    }
+
     /// What runs blocking actors' turns on its compute crew, beside its jobs, each handed first to the cache group its
     /// actor's last turn ran on (ADR-0011, ADR-0072).
     #[must_use]
@@ -179,16 +189,47 @@ impl Runners {
         poller: Arc<Poller>,
         stack_size_bytes: usize,
     ) -> Self {
+        Self::beside_configured(workers, None, services, poller, stack_size_bytes)
+    }
+
+    /// Runners beside an engine of `workers` step workers with an optional explicit `blocking_workers` count and at
+    /// least `stack_size_bytes` bytes of OS stack per compute thread.
+    ///
+    /// When `blocking_workers` is `None`, takes the spare physical cores across spare cache groups up to
+    /// [`MOST_BESIDE_THREADS`]. When `Some(count)`, spawns exactly `count` compute threads distributed across those
+    /// spare cache groups so step workers' cache stays isolated.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the host cannot make a thread.
+    #[must_use]
+    pub fn beside_configured(
+        workers: NonZeroUsize,
+        blocking_workers: Option<NonZeroUsize>,
+        services: Arc<Services>,
+        poller: Arc<Poller>,
+        stack_size_bytes: usize,
+    ) -> Self {
         let inline = Inline::new(Arc::clone(&services));
         let stack = job_stack(stack_size_bytes);
-        let crew = BlockingCrew::beside(
-            "aethereal-job",
-            stack,
-            &Cores::of_host(),
-            workers,
-            MOST_BESIDE_THREADS,
-            move |task, ran_on| BlockingTask::run(task, &inline, ran_on),
-        );
+        let cores = Cores::of_host();
+        let crew = match blocking_workers {
+            Some(count) => {
+                BlockingCrew::beside_sized("aethereal-job", stack, &cores, workers, count, move |task, ran_on| {
+                    BlockingTask::run(task, &inline, ran_on);
+                })
+            }
+            None => BlockingCrew::beside(
+                "aethereal-job",
+                stack,
+                &cores,
+                workers,
+                MOST_BESIDE_THREADS,
+                move |task, ran_on| {
+                    BlockingTask::run(task, &inline, ran_on);
+                },
+            ),
+        };
 
         Self::with_crew(crew, services, poller)
     }

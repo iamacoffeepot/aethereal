@@ -51,6 +51,16 @@ pub enum VertexFormat {
     Uint32,
     /// Four bytes, each read as a fraction from zero to one: a colour.
     Unorm8x4,
+    /// Four signed bytes, each read as a fraction from minus one to one.
+    Snorm8x4,
+    /// Two unsigned 16-bit integers, each read as a fraction from zero to one.
+    Unorm16x2,
+    /// Two signed 16-bit integers, each read as a fraction from minus one to one: an oct-encoded normal.
+    Snorm16x2,
+    /// Two 16-bit IEEE 754 floating-point values, unpacked to `vec2<f32>`.
+    Float16x2,
+    /// Four 16-bit IEEE 754 floating-point values, unpacked to `vec4<f32>`.
+    Float16x4,
 }
 
 impl VertexFormat {
@@ -58,8 +68,14 @@ impl VertexFormat {
     #[must_use]
     pub const fn bytes(self) -> u32 {
         match self {
-            Self::Float32 | Self::Uint32 | Self::Unorm8x4 => 4,
-            Self::Float32x2 => 8,
+            Self::Float32
+            | Self::Uint32
+            | Self::Unorm8x4
+            | Self::Snorm8x4
+            | Self::Unorm16x2
+            | Self::Snorm16x2
+            | Self::Float16x2 => 4,
+            Self::Float32x2 | Self::Float16x4 => 8,
             Self::Float32x3 => 12,
             Self::Float32x4 => 16,
         }

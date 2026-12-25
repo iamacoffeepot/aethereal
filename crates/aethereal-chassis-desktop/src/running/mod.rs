@@ -102,11 +102,13 @@ impl Desktop {
     /// Runs the program `settled` on winit's event loop, as the desktop's [`run`](aethereal_substrate::Host::run) says.
     pub(crate) fn run_settled(settled: Settled<Self>) -> Result<Exit, Failed> {
         let workers = settled.engine().worker_threads();
+        let blocking_workers = settled.running().blocking_worker_threads();
         let stop_within = Duration::from_millis(settled.running().stop_within_millis);
         let event_loop = EventLoop::<Woken>::with_user_event().build().map_err(Failed::EventLoop)?;
         let proxy = Arc::new(Mutex::new(event_loop.create_proxy()));
         let mut app = App {
             workers,
+            blocking_workers,
             stop_within,
             clock: Monotonic::new(),
             proxy,
@@ -151,6 +153,7 @@ enum FinishedEngine {
 /// The host, as winit's event loop calls it.
 struct App {
     workers: NonZeroUsize,
+    blocking_workers: Option<NonZeroUsize>,
     stop_within: Duration,
     clock: Monotonic,
     /// Shared winit event-loop proxy used by the engine waker and the engine thread (`EventLoopProxy` is `Send` but
@@ -405,7 +408,7 @@ impl App {
         let ServedScreen { drawing, windowing, runners, clockwork, audio } =
             screen.into_served().map_err(Failed::Unserved)?;
         let worker_stack = runners.worker_stack();
-        runners.runners(self.workers).run_for(&mut engine);
+        runners.runners_with_blocking(self.workers, self.blocking_workers).run_for(&mut engine);
         engine.set_wake(Waker::from(Arc::new(Proxy(Arc::clone(&self.proxy)))));
         let windowing = Arc::new(windowing);
         let snapshot = EngineSnapshot {

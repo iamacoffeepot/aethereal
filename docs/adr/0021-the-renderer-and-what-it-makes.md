@@ -90,7 +90,7 @@ Release { id }                                                                  
 
 **Everything is checked when it is made, and nothing when it is drawn.** A resource that is made can be drawn:
 
-- A mesh's indices are each less than its vertex count, its vertex bytes are a whole number of its layout's stride, and every attribute lies inside the stride.
+- A mesh's indices are each less than its vertex count, its vertex bytes are a whole number of its layout's stride, and every attribute lies inside the stride on a four-byte boundary. `VertexFormat` includes both full-width (`Float32`..`Float32x4`, `Uint32`) and WebGPU-standard packed formats (`Unorm8x4`, `Snorm8x4`, `Unorm16x2`, `Snorm16x2`, `Float16x2`, `Float16x4`), all of which are four or eight bytes and unpack to `f32` scalars or vectors in WGSL.
 - A 2D texture's bytes are its width times its height times its format's size. A 3D texture's dimensions are each
   within the GPU's `max_texture_dimension_3d`, its volume fits within the 256 MiB / `max_buffer_size` budget, a
   `writable: true` volume uses a WebGPU-portable storage format (`Rgba8` or `Rgba16Float`), and its `pixels` blob is

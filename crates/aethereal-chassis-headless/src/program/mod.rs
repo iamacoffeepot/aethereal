@@ -11,7 +11,7 @@ use aethereal_pace::Clockwork;
 use aethereal_substrate::{Builds, Host, ProgramError, Serves, Settled};
 use aethereal_tcp::Readiness;
 use core::any::TypeId;
-use core::num::NonZeroUsize;
+use core::num::{NonZeroU32, NonZeroUsize};
 use core::time::Duration;
 use std::mem;
 use std::sync::Arc;
@@ -27,11 +27,23 @@ pub struct RunningSettings {
     /// The milliseconds `Stop` is given to finish once the program is asked to stop.
     #[flag]
     pub stop_within_millis: u64,
+    /// The compute and blocking-actor crew threads to run beside the step workers (ADR-0072). When unset, takes the
+    /// physical cores the step workers leave free across spare caches, up to [`crate::MOST_BESIDE_THREADS`].
+    #[flag]
+    pub blocking_workers: Option<NonZeroU32>,
 }
 
 impl Default for RunningSettings {
     fn default() -> Self {
-        Self { every_millis: 16, stop_within_millis: 1000 }
+        Self { every_millis: 16, stop_within_millis: 1000, blocking_workers: None }
+    }
+}
+
+impl RunningSettings {
+    /// The configured blocking-worker count, as the host counts threads.
+    #[must_use]
+    pub fn blocking_worker_threads(&self) -> Option<NonZeroUsize> {
+        self.blocking_workers.map(|count| NonZeroUsize::try_from(count).unwrap_or(NonZeroUsize::MAX))
     }
 }
 
@@ -112,7 +124,20 @@ impl Serving {
     /// their thread for waiting sleeping in the poller.
     #[must_use]
     pub fn runners(self, workers: NonZeroUsize) -> Runners {
-        Runners::beside_with_stack(workers, Arc::new(self.services), self.poller, self.worker_stack.min_bytes())
+        self.runners_with_blocking(workers, None)
+    }
+
+    /// The runners beside an engine on `workers` step workers, with an optional explicit `blocking_workers` count,
+    /// their jobs reaching the services served and their thread for waiting sleeping in the poller.
+    #[must_use]
+    pub fn runners_with_blocking(self, workers: NonZeroUsize, blocking_workers: Option<NonZeroUsize>) -> Runners {
+        Runners::beside_configured(
+            workers,
+            blocking_workers,
+            Arc::new(self.services),
+            self.poller,
+            self.worker_stack.min_bytes(),
+        )
     }
 }
 
@@ -173,6 +198,7 @@ impl Builds for Headless {
     /// its settings say.
     fn build(settled: Settled<Self>) -> Result<Self, ProgramError> {
         let workers = settled.engine().worker_threads();
+        let blocking_workers = settled.running().blocking_worker_threads();
 
         let (mut engine, mut serving) = pollster::block_on(settled.bootstrap(Serving::new()))?;
         // Handed on as the runners are made: the runners take what the roots served their jobs, the host the clock.
@@ -182,7 +208,7 @@ impl Builds for Headless {
         }
         let clockwork = mem::take(&mut serving.clockwork);
         let worker_stack = serving.worker_stack();
-        serving.runners(workers).run_for(&mut engine);
+        serving.runners_with_blocking(workers, blocking_workers).run_for(&mut engine);
 
         Ok(Self::with_worker_stack(engine, workers, worker_stack).with_clockwork(clockwork).with_audio_sink(audio))
     }

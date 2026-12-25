@@ -291,7 +291,12 @@ fn check_inputs(
             | VertexFormat::Float32x2
             | VertexFormat::Float32x3
             | VertexFormat::Float32x4
-            | VertexFormat::Unorm8x4 => naga::Scalar::F32,
+            | VertexFormat::Unorm8x4
+            | VertexFormat::Snorm8x4
+            | VertexFormat::Unorm16x2
+            | VertexFormat::Snorm16x2
+            | VertexFormat::Float16x2
+            | VertexFormat::Float16x4 => naga::Scalar::F32,
         };
         let as_format = scalar(input.ty) == Some(read);
         if !as_format {

@@ -243,6 +243,43 @@ pub(super) fn capped(layout: &[BlockingGroup], most: usize) -> BlockingLayout {
     kept
 }
 
+/// `layout` sized to `count` workers in total, preserving each spare cache group's CPU affinity.
+///
+/// Deals one worker from each group in turn up to each group's natural core count first (matching [`capped`]), and
+/// when `count` exceeds the natural total, deals the remaining workers round-robin across the groups so extra
+/// threads still stay off the step workers' cache.
+pub fn sized(layout: &[BlockingGroup], count: NonZeroUsize) -> BlockingLayout {
+    if layout.is_empty() {
+        return vec![BlockingGroup { workers: count.get(), cpus: Vec::new() }];
+    }
+
+    let mut left = count.get();
+    let mut kept: BlockingLayout =
+        layout.iter().map(|group| BlockingGroup { workers: 0, cpus: group.cpus.clone() }).collect();
+    let deepest = layout.iter().map(|group| group.workers).max().unwrap_or(0);
+    for round in 0..deepest {
+        for (group, kept_group) in layout.iter().zip(&mut kept) {
+            if left == 0 {
+                break;
+            }
+            if round < group.workers {
+                kept_group.workers += 1;
+                left -= 1;
+            }
+        }
+    }
+    let group_count = kept.len();
+    let mut index = 0;
+    while left > 0 {
+        kept[index].workers += 1;
+        left -= 1;
+        index = (index + 1) % group_count;
+    }
+    kept.retain(|group| group.workers > 0);
+
+    kept
+}
+
 /// Where the stepping thread was put for as long as a pool lives.
 ///
 /// It is let back onto the cores it could run on before when dropped, so a
@@ -295,8 +332,9 @@ impl Drop for Kept {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::num::NonZeroUsize;
 
-    use super::{BlockingGroup, BlockingLayout, CacheGroup, Cores, capped};
+    use super::{BlockingGroup, BlockingLayout, CacheGroup, Cores, capped, sized};
 
     /// A host of `caches` groups of `cores` cores each, of two hardware threads each, numbered as Linux numbers them:
     /// each core's first threads, group by group, then their seconds.
@@ -485,5 +523,24 @@ mod tests {
                 vec![(1, vec![4, 5, 6])],
             ]
         );
+    }
+
+    #[test]
+    fn a_sized_layout_scales_down_and_up_while_keeping_every_group_off_the_step() {
+        // Catches an explicit blocking-worker count that truncates to physical cores when asked for more, or drops
+        // spare cache groups when scaling down, or spills onto step workers' cores.
+        let cores = caches(4, 4);
+        let natural = cores.blocking_layout_within(4, 32);
+
+        let smaller = sized(&natural, NonZeroUsize::new(6).expect("6 is non-zero"));
+        let exact = sized(&natural, NonZeroUsize::new(12).expect("12 is non-zero"));
+        let larger = sized(&natural, NonZeroUsize::new(18).expect("18 is non-zero"));
+
+        assert_eq!(smaller.iter().map(|group| group.workers).collect::<Vec<_>>(), [2, 2, 2]);
+        assert_eq!(exact.iter().map(|group| group.workers).collect::<Vec<_>>(), [4, 4, 4]);
+        assert_eq!(larger.iter().map(|group| group.workers).collect::<Vec<_>>(), [6, 6, 6]);
+        keeps_off_the_step(&cores, 4, &smaller);
+        keeps_off_the_step(&cores, 4, &exact);
+        keeps_off_the_step(&cores, 4, &larger);
     }
 }

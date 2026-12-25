@@ -159,6 +159,38 @@ fn a_vertex_stage_that_reads_what_the_layout_does_not_give_is_refused() {
 }
 
 #[test]
+fn packed_vertex_formats_match_float_inputs_and_refuse_integer_inputs() {
+    // Catches a packed format mapped to the wrong WGSL scalar kind: all five packed formats unpack to f32 vectors
+    // in WebGPU and must be refused when a vertex stage declares an integer input at that location.
+    let packed = [
+        (VertexFormat::Snorm16x2, "vec2<f32>", "vec2<u32>"),
+        (VertexFormat::Unorm16x2, "vec2<f32>", "vec2<u32>"),
+        (VertexFormat::Float16x2, "vec2<f32>", "u32"),
+        (VertexFormat::Snorm8x4, "vec4<f32>", "vec4<i32>"),
+        (VertexFormat::Float16x4, "vec4<f32>", "vec4<u32>"),
+    ];
+
+    for (format, float_ty, int_ty) in packed {
+        let mut accepted = rewritten("@location(1) uv: vec2<f32>)", &format!("@location(1) uv: {float_ty})"));
+        accepted.wgsl = accepted.wgsl.replace(", uv);", ", uv.xy);");
+        accepted.layout.stride = 12 + format.bytes();
+        accepted.layout.attributes[1].format = format;
+
+        let mut refused = rewritten("@location(1) uv: vec2<f32>)", &format!("@location(1) uv: {int_ty})"));
+        refused.wgsl = refused.wgsl.replace(", uv);", ", vec2<f32>(0.0, 0.0));");
+        refused.layout.stride = 12 + format.bytes();
+        refused.layout.attributes[1].format = format;
+
+        assert_eq!(checked(&accepted), Ok(()), "packed format {format:?} accepts {float_ty}");
+        assert_eq!(
+            checked(&refused),
+            Err(ProgramRefused::InputFormat { location: 1 }),
+            "packed format {format:?} refuses {int_ty}",
+        );
+    }
+}
+
+#[test]
 fn a_vertex_stage_reads_per_instance_what_the_instance_layout_gives_at_locations_of_its_own() {
     // Catches inputs checked against the vertex layout alone, which refuses every program drawn per instance, or
     // instance attributes left unchecked, or two layouts read at one location, which WebGPU refuses as the pipeline

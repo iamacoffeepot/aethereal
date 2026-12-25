@@ -7,6 +7,7 @@ mod compute_reads;
 mod keys;
 pub(super) mod lists;
 mod once;
+mod packed_vertices;
 mod picked;
 mod runs;
 mod textures_3d;

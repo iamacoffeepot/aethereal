@@ -83,3 +83,41 @@ fn a_layout_webgpu_would_refuse_is_refused() {
         ]
     );
 }
+
+#[test]
+fn packed_vertex_formats_are_sized_and_bounds_checked() {
+    // Catches a packed format whose byte size is misreported: Float16x4 (8 bytes) would silently read past a 16-byte
+    // stride at offset 12, or a 4-byte packed format would be wrongly refused inside a tight vertex layout.
+    let limits = wgpu::Limits::default();
+    let packed = VertexLayout {
+        stride: 36,
+        attributes: vec![
+            Attribute { location: 0, format: VertexFormat::Float32x3, offset: 0 },
+            Attribute { location: 1, format: VertexFormat::Snorm16x2, offset: 12 },
+            Attribute { location: 2, format: VertexFormat::Snorm8x4, offset: 16 },
+            Attribute { location: 3, format: VertexFormat::Unorm16x2, offset: 20 },
+            Attribute { location: 4, format: VertexFormat::Float16x2, offset: 24 },
+            Attribute { location: 5, format: VertexFormat::Float16x4, offset: 28 },
+        ],
+    };
+    let counted = check(&packed, &[0; 108], &indices(&[0, 1, 2]), &limits);
+
+    let past_end = VertexLayout {
+        stride: 16,
+        attributes: vec![
+            Attribute { location: 0, format: VertexFormat::Float32x3, offset: 0 },
+            Attribute { location: 1, format: VertexFormat::Float16x4, offset: 12 },
+        ],
+    };
+    let unaligned = VertexLayout {
+        stride: 16,
+        attributes: vec![
+            Attribute { location: 0, format: VertexFormat::Float32x2, offset: 0 },
+            Attribute { location: 1, format: VertexFormat::Snorm16x2, offset: 10 },
+        ],
+    };
+
+    assert_eq!(counted, Ok(Counted { vertices: 3, indices: 3 }));
+    assert_eq!(check_layout(&past_end, &limits), Err(MeshRefused::Attribute { location: 1 }));
+    assert_eq!(check_layout(&unaligned, &limits), Err(MeshRefused::Attribute { location: 1 }));
+}
