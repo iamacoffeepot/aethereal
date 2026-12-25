@@ -12,7 +12,7 @@ use crate::host::check::placement::{self, Finds};
 use crate::pass::Interface;
 use crate::placement::Bind;
 use crate::program::{Binding, ProgramId};
-use crate::shape::{ColourFormat, DepthFormat, Samples, Shape};
+use crate::shape::{ColourFormat, ColourTarget, DepthFormat, Samples, Shape};
 use aethereal_data::ActorId;
 use aethereal_window::WindowId;
 
@@ -157,17 +157,17 @@ impl Does {
     pub const fn writes(&self) -> Option<Target> {
         match self {
             Self::Draw { into, .. } | Self::Effect { into, .. } => Some(*into),
-            Self::Compute { .. } => None,
+            Self::Depth { .. } | Self::Compute { .. } => None,
         }
     }
 
-    /// What the pass binds: an effect's bindings, and nothing for a draw or a compute pass, whose placements and
-    /// dispatches bind their own.
+    /// What the pass binds: an effect's bindings, and nothing for a draw, depth-only, or compute pass, whose placements
+    /// and dispatches bind their own.
     #[must_use]
     pub fn bindings(&self) -> &[Bind] {
         match self {
             Self::Effect { bindings, .. } => bindings,
-            Self::Draw { .. } | Self::Compute { .. } => &[],
+            Self::Draw { .. } | Self::Depth { .. } | Self::Compute { .. } => &[],
         }
     }
 }
@@ -183,6 +183,7 @@ fn check_pass(
 ) -> Result<(), PassRefused> {
     let into = match does {
         Does::Draw { into, .. } | Does::Effect { into, .. } => *into,
+        Does::Depth { depth, reads } => return check_depth_pass(create, *depth, reads, written),
         // A compute pass writes no target, and one it reads that no earlier pass wrote holds what the last `Render`
         // left. What it reads is checked against each compute program that joins it.
         Does::Compute { .. } => return check_compute(create, does, left),
@@ -233,9 +234,41 @@ fn check_pass(
             }
             placement::check_bindings(bindings, effect.bindings, kept).map_err(|why| PassRefused::Bindings { why })?;
         }
-        Does::Compute { .. } => {}
+        Does::Depth { .. } | Does::Compute { .. } => {}
     }
     written.write(into);
+
+    Ok(())
+}
+
+/// Checks a depth-only draw pass of `create`: it must name a depth target (never [`DepthUse::Off`] or a colour target),
+/// cannot read the depth target it writes or tests, and on [`DepthUse::Test`] requires an earlier pass to have written
+/// that depth target.
+fn check_depth_pass(
+    create: &CreateFrame,
+    depth: DepthUse,
+    reads: &[Target],
+    written: &mut Written,
+) -> Result<(), PassRefused> {
+    let at = match depth {
+        DepthUse::Off => return Err(PassRefused::Depth),
+        DepthUse::Write(at) | DepthUse::Test(at) => at,
+    };
+    let spec = create.targets.get(at as usize).ok_or(PassRefused::Target)?;
+    if !spec.is_depth() {
+        return Err(PassRefused::Depth);
+    }
+    let own = [Target::Texture(at)];
+    reads_of(create, reads, &own, written)?;
+    match depth {
+        DepthUse::Off => {}
+        DepthUse::Write(at) => written.write(Target::Texture(at)),
+        DepthUse::Test(at) => {
+            if !written.wrote(Target::Texture(at)) {
+                return Err(PassRefused::Unwritten);
+            }
+        }
+    }
 
     Ok(())
 }
@@ -274,7 +307,7 @@ fn reads_of(
         if !written.wrote(*target) {
             return Err(PassRefused::Unwritten);
         }
-        let resolves = spec.kind != TargetKind::Depth || spec.samples == Samples::One;
+        let resolves = !spec.is_depth() || spec.samples == Samples::One;
         if !resolves {
             return Err(PassRefused::ReadsSamples);
         }
@@ -306,7 +339,7 @@ fn scale_of(create: &CreateFrame, target: Target) -> Scale {
 /// pass draws into: a pass's targets are all of one size and one count of samples, as WebGPU draws it.
 fn depth_of(create: &CreateFrame, at: u32, drawn: Scale, samples: Samples) -> Result<(), PassRefused> {
     let spec = create.targets.get(at as usize).ok_or(PassRefused::Target)?;
-    if spec.kind != TargetKind::Depth {
+    if !spec.is_depth() {
         return Err(PassRefused::Depth);
     }
     if spec.scale != drawn {
@@ -330,12 +363,30 @@ impl CreateFrame {
     /// The shape of a pass that draws into `into`, using depth as `depth` says, in a frame whose end is of `end`, as
     /// its check let through: of the samples its colour holds, as its depth holds the same. An effect uses no depth.
     pub(crate) fn shape(&self, into: Target, depth: DepthUse, end: ColourFormat) -> Shape {
-        let depth = match depth {
-            DepthUse::Off => DepthFormat::None,
-            DepthUse::Write(_) | DepthUse::Test(_) => DepthFormat::Depth32Float,
+        let format = self.colour(into, end).unwrap_or(end);
+
+        Shape { colour: ColourTarget::Format(format), samples: self.samples(into), depth: self.depth_format(depth) }
+    }
+
+    /// The shape of a depth-only pass writing or testing `depth` with no colour target.
+    #[must_use]
+    pub fn depth_only_shape(&self, depth: DepthUse) -> Shape {
+        let samples = match depth {
+            DepthUse::Off => Samples::One,
+            DepthUse::Write(at) | DepthUse::Test(at) => self.samples(Target::Texture(at)),
         };
 
-        Shape { colour: self.colour(into, end).unwrap_or(end), samples: self.samples(into), depth }
+        Shape { colour: ColourTarget::None, samples, depth: self.depth_format(depth) }
+    }
+
+    /// The depth format of `depth`: [`DepthFormat::None`] when off, or the target's depth format.
+    fn depth_format(&self, depth: DepthUse) -> DepthFormat {
+        match depth {
+            DepthUse::Off => DepthFormat::None,
+            DepthUse::Write(at) | DepthUse::Test(at) => {
+                self.targets.get(at as usize).and_then(|spec| spec.depth()).unwrap_or(DepthFormat::None)
+            }
+        }
     }
 
     /// How many samples `target` holds of each pixel: the end holds one.

@@ -20,9 +20,11 @@ use aethereal_data::{Bound, Plain, Str};
 /// The WGSL travels as a blob, as a mesh's vertices do, so a shader longer than the engine reads of one piece of mail
 /// can still be asked for.
 ///
-/// The renderer adds the picking step to its fragment stage, in a group of its own after the program's last, with a
-/// uniform block and a storage buffer, so a program binds one group, one uniform block, and one storage buffer fewer
-/// than the GPU has; names beginning `aethereal_pick` and `AetherealPick` are the step's (ADR-0055).
+/// On colour shapes, the renderer adds the picking step to its fragment stage, in a group of its own after the
+/// program's last, with a uniform block and a storage buffer, so a colour program binds one group, one uniform block,
+/// and one storage buffer fewer than the GPU has; names beginning `aethereal_pick` and `AetherealPick` are the step's
+/// (ADR-0055). Depth-only shapes skip picking injection and allow an empty `fragment` entry point (vertex-only depth
+/// pass) or a fragment stage with no `@location(...)` outputs (such as an alpha-discard shadow caster).
 #[derive(Debug, Clone, PartialEq, Eq, Bound)]
 #[kind(name = "aether.render.create_program")]
 pub struct CreateProgram {
@@ -75,8 +77,11 @@ pub enum BindingKind {
     /// A compute-writable three-dimensional storage texture (`texture_storage_3d<..., write>`), valid only in compute
     /// programs (ADR-0026).
     StorageTexture3d { format: StorageTexture3dFormat },
-    /// A sampler that filters.
+    /// A sampler that filters (`sampler` in WGSL).
     Sampler,
+    /// A hardware comparison sampler for depth textures (`sampler_comparison` in WGSL, used with
+    /// `textureSampleCompare`).
+    ComparisonSampler,
 }
 
 /// How a shader binds a storage buffer: what a program says it does with it is what its shader declares (ADR-0026).
@@ -125,6 +130,47 @@ pub enum Blend {
     Multiply,
 }
 
+/// Hardware polygon depth bias applied when rasterising into a depth target, such as a shadow map to avoid shadow
+/// acne.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.render.depth_bias")]
+pub struct DepthBias {
+    /// Constant depth offset added to each fragment in units of the depth format's minimum resolvable difference.
+    pub constant: i32,
+    /// Slope-scaled depth offset in thousandths (for example `2000` for `2.0`), multiplied by the maximum depth slope
+    /// of the polygon.
+    pub slope_scale_thousandths: i32,
+}
+
+impl DepthBias {
+    /// No depth bias.
+    pub const NONE: Self = Self { constant: 0, slope_scale_thousandths: 0 };
+
+    /// A standard shadow-map polygon offset (`constant: 2`, `slope_scale: 2.0`).
+    pub const SHADOW: Self = Self { constant: 2, slope_scale_thousandths: 2000 };
+
+    /// Constructs a depth bias from a constant offset and a `slope_scale` factor rounded to thousandths.
+    #[must_use]
+    pub fn new(constant: i32, slope_scale: f32) -> Self {
+        let clamped = if slope_scale.is_finite() {
+            slope_scale.clamp(-1_000_000.0, 1_000_000.0)
+        } else {
+            0.0
+        };
+        #[allow(clippy::cast_possible_truncation)]
+        let slope_scale_thousandths = (clamped * 1000.0).round() as i32;
+
+        Self { constant, slope_scale_thousandths }
+    }
+
+    /// The slope scale factor as a float for GPU rasterisation.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)]
+    pub const fn slope_scale(self) -> f32 {
+        self.slope_scale_thousandths as f32 / 1000.0
+    }
+}
+
 /// How a program tests and writes depth.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.render.depth")]
@@ -135,6 +181,8 @@ pub enum Depth {
     Test,
     /// It draws only what is nearer, and writes its own depth.
     TestWrite,
+    /// It draws only what is nearer, writes its own depth, and applies hardware polygon depth bias.
+    TestWriteBiased(DepthBias),
 }
 
 /// Which faces of its triangles a program does not draw.
@@ -206,12 +254,13 @@ pub enum ProgramRefused {
     /// The fragment stage reads a location the vertex stage does not write, or writes as another type or
     /// interpolation.
     Stages { location: u32 },
-    /// The fragment stage does not write the colour drawn at location 0: a `vec4<f32>`, or for a shape of whole
-    /// numbers a `u32` or a vector of them.
+    /// The fragment stage does not match the shape's colour target: for a colour shape, it does not write a
+    /// `vec4<f32>` (or `u32`/vector for whole numbers) at location 0; for a depth-only shape, it declares a
+    /// `@location(...)` colour output.
     Output,
     /// It blends into a shape of whole numbers, which nothing blends.
     Blend,
-    /// It tests or writes depth, and its shape holds none.
+    /// It tests or writes depth, or has a depth-only shape, and its shape holds no depth target.
     Depthless,
     /// It turns its alpha into coverage on a shape of one sample, which has nothing to cover.
     Coverage,

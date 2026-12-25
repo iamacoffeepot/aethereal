@@ -451,13 +451,17 @@ impl Scene {
                 Binding { group: 1, binding: 1, kind: BindingKind::Texture },
                 Binding { group: 1, binding: 2, kind: BindingKind::Sampler },
             ];
+            let Some(colour) = shape.colour.format() else {
+                turn.log(Level::Error, "the window's main pass has no colour target");
+                return Ok(());
+            };
             let lay = CreateEffect {
                 wgsl,
                 fragment: text!("lay"),
                 reads: Vec::new(),
                 bindings,
                 blend: Blend::Opaque,
-                shape: Shape::flat(shape.colour),
+                shape: Shape::flat(colour),
             };
             turn.to(path::<Renderer>(())).ask(&lay, &Nothing)?;
             return Ok(());

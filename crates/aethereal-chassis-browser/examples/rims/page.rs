@@ -18,7 +18,7 @@ use aethereal_render::placement::{Drawn, Join, Place, Placed, PlacementId};
 use aethereal_render::program::{
     Blend, Coverage, CreateProgram, Cull, Depth, Fixed, PerInstance, ProgramId, Programmed,
 };
-use aethereal_render::shape::{ColourFormat, DepthFormat, Samples, Shape};
+use aethereal_render::shape::{ColourFormat, ColourTarget, DepthFormat, Samples, Shape};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Unbuilt};
 use aethereal_window::{InitialWindows, WindowId, Windows};
 use wasm_bindgen::JsError;
@@ -254,8 +254,12 @@ impl Rimmer {
                 return Ok(());
             }
         };
+        let Some(window) = shape.colour.format() else {
+            say("the window's main pass has no colour target".to_owned());
+            return Ok(());
+        };
         let quad = CreateMesh { layout: corners(), vertices, indices };
-        turn.to(path::<Renderer>(())).ask(&quad, &Learned { window: shape.colour })?;
+        turn.to(path::<Renderer>(())).ask(&quad, &Learned { window })?;
 
         Ok(())
     }
@@ -337,7 +341,7 @@ impl Rimmer {
                     }
                 };
                 let four = Shape {
-                    colour: ColourFormat::Rgba16Float,
+                    colour: ColourTarget::Format(ColourFormat::Rgba16Float),
                     samples: Samples::Four,
                     depth: DepthFormat::Depth32Float,
                 };

@@ -319,7 +319,7 @@ impl Kept {
     ) -> Result<(TargetKind, Region, wgpu::Texture), ReadRefused> {
         let walk = self.walk(frame).ok_or(ReadRefused::Frame)?;
         let (spec, texture) = walk.copied(target).ok_or(ReadRefused::Target)?;
-        let is_multisampled = spec.samples == Samples::Four && spec.kind == TargetKind::Depth;
+        let is_multisampled = spec.samples == Samples::Four && spec.is_depth();
         if is_multisampled {
             return Err(ReadRefused::Multisampled);
         }

@@ -88,12 +88,21 @@ pub(super) struct Compute {
     pub(super) arrays: Vec<Array>,
 }
 
+/// Whether a draw program binds the renderer's picking step, and at which group index (ADR-0055).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickingGroup {
+    /// Colour draw programs bind the picking step at this bind group index.
+    Bound(u32),
+    /// Depth-only draw programs skip picking injection and bind no picking group.
+    None,
+}
+
 /// What a program's stages read.
 pub(super) enum Stages {
     /// It draws placements: vertices laid out as `layout`, what `instances` says once per instance, and the targets of
-    /// the pass it joins as `reads` says, bound in its first group when it reads any, binding the picking step in the
-    /// group `picking`, after its own (ADR-0055).
-    Draws { layout: VertexLayout, instances: PerInstance, reads: Vec<Read>, picking: u32 },
+    /// the pass it joins as `reads` says, bound in its first group when it reads any, binding the picking step as
+    /// `picking` says (ADR-0055).
+    Draws { layout: VertexLayout, instances: PerInstance, reads: Vec<Read>, picking: PickingGroup },
     /// It is an effect, drawn over a whole target, reading targets as `reads` says, bound in its first group, which is
     /// empty when it reads none.
     Effect { reads: Vec<Read> },

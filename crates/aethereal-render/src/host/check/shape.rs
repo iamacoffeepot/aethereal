@@ -1,6 +1,29 @@
-//! Host-side `wgpu::TextureFormat` conversions for [`ColourFormat`] (ADR-0021).
+//! Host-side `wgpu::TextureFormat` conversions for [`ColourFormat`], [`ColourTarget`], and [`DepthFormat`] (ADR-0021).
 
-use crate::shape::ColourFormat;
+use crate::shape::{ColourFormat, ColourTarget, DepthFormat};
+
+impl ColourTarget {
+    /// Whether this colour target holds whole numbers, which a fragment stage writes as `u32` and nothing blends.
+    #[must_use]
+    pub const fn is_whole(self) -> bool {
+        match self {
+            Self::None => false,
+            Self::Format(format) => format.is_whole(),
+        }
+    }
+}
+
+impl DepthFormat {
+    /// The format, as wgpu names it: none when the pass holds no depth.
+    #[must_use]
+    pub const fn wgpu(self) -> Option<wgpu::TextureFormat> {
+        match self {
+            Self::None => None,
+            Self::Depth16Unorm => Some(wgpu::TextureFormat::Depth16Unorm),
+            Self::Depth32Float => Some(wgpu::TextureFormat::Depth32Float),
+        }
+    }
+}
 
 impl ColourFormat {
     /// The format, as wgpu names it.

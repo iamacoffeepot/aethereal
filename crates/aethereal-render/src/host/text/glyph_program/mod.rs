@@ -14,7 +14,7 @@ use super::generate::Ink;
 use crate::font::msdf::{BASE_PIXELS_PER_EM, DEFAULT_PADDING};
 use crate::frame::{DepthUse, Size};
 use crate::host::picking;
-use crate::shape::{DepthFormat, Shape};
+use crate::shape::{ColourFormat, DepthFormat, Shape};
 use crate::text::LaidGlyph;
 use crate::text::{Clip, Colour, Layer, Outline};
 use aethereal_math::Vec2;
@@ -238,7 +238,7 @@ impl Pipelines {
         let made = |depthed| pipeline(device, layouts, shape, depthed);
         match shape.depth {
             DepthFormat::None => Self::Flat { over: made(Depthed::Flat) },
-            DepthFormat::Depth32Float => Self::Deep {
+            DepthFormat::Depth16Unorm | DepthFormat::Depth32Float => Self::Deep {
                 over: made(Depthed::Deep { compare: wgpu::CompareFunction::Always, writes: false }),
                 test: made(Depthed::Deep { compare: wgpu::CompareFunction::Less, writes: false }),
                 write: made(Depthed::Deep { compare: wgpu::CompareFunction::Less, writes: true }),
@@ -273,18 +273,20 @@ fn pipeline(device: &wgpu::Device, layouts: &Layouts, shape: Shape, depthed: Dep
         step_mode: wgpu::VertexStepMode::Instance,
         attributes: &attributes,
     };
+    let depth_format = shape.depth.wgpu().unwrap_or(wgpu::TextureFormat::Depth32Float);
     let depth_stencil = match depthed {
         Depthed::Flat => None,
         Depthed::Deep { compare, writes } => Some(wgpu::DepthStencilState {
-            format: wgpu::TextureFormat::Depth32Float,
+            format: depth_format,
             depth_write_enabled: Some(writes),
             depth_compare: Some(compare),
             stencil: wgpu::StencilState::default(),
             bias: wgpu::DepthBiasState::default(),
         }),
     };
+    let colour_format = shape.colour.format().unwrap_or(ColourFormat::Rgba8);
     let target = wgpu::ColorTargetState {
-        format: shape.colour.wgpu(),
+        format: colour_format.wgpu(),
         blend: Some(wgpu::BlendState::ALPHA_BLENDING),
         write_mask: wgpu::ColorWrites::ALL,
     };

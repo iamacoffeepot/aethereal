@@ -52,6 +52,9 @@ pub fn check(create: &CreateEffect, wgsl: &str, limits: &wgpu::Limits) -> Result
     if create.shape.depth != DepthFormat::None {
         return Err(ProgramRefused::EffectDepth);
     }
+    if create.shape.is_depth_only() {
+        return Err(ProgramRefused::Output);
+    }
     check_fixed(create.blend, create.shape)?;
     let reserved = create.bindings.iter().find(|listed| listed.group == 0);
     if let Some(listed) = reserved {

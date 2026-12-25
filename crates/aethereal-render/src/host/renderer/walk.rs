@@ -90,11 +90,26 @@ pub(super) enum TargetEnd<'a> {
     Compute,
 }
 
+/// What a draw step renders into: a colour target (window end or texture), or depth alone with no colour target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrawTarget {
+    Colour(Target),
+    DepthOnly,
+}
+
 /// What one pass does, made, with the shape of a pass that draws.
 pub(super) enum Step {
     /// The placements that join it draw into `into`, using depth as `depth` says, beginning from what `load` says, each
     /// with a program made against `fits`, binding the targets it reads in `read`, bound at group 0 when it reads any.
-    Draw { into: Target, depth: DepthUse, load: Load, fits: Fits, read: ReadGroup, picking: PassPicking, label: Str },
+    Draw {
+        into: DrawTarget,
+        depth: DepthUse,
+        load: Load,
+        fits: Fits,
+        read: ReadGroup,
+        picking: PassPicking,
+        label: Str,
+    },
     /// An effect drawn over the whole of its target.
     Effect { effect: Effected, shape: Shape },
     /// The dispatches that join it run, each of a compute program that reads the targets it reads as `reads` says,
@@ -185,12 +200,26 @@ impl Walk {
                         pass.picking
                     };
                     Step::Draw {
-                        into: *into,
+                        into: DrawTarget::Colour(*into),
                         depth: *depth,
                         load: *load,
                         fits,
                         read,
                         picking,
+                        label: pass.label.clone(),
+                    }
+                }
+                Does::Depth { depth, reads } => {
+                    let _ = format.ok_or((at, PassRefused::ComputeOnly))?;
+                    let (kinds, read) = ReadGroup::of(device, (&create, &targets), reads, wgpu::ShaderStages::FRAGMENT);
+                    let fits = Fits { shape: create.depth_only_shape(*depth), reads: kinds };
+                    Step::Draw {
+                        into: DrawTarget::DepthOnly,
+                        depth: *depth,
+                        load: Load::Clear,
+                        fits,
+                        read,
+                        picking: PassPicking::Skipped,
                         label: pass.label.clone(),
                     }
                 }
@@ -208,35 +237,7 @@ impl Walk {
             steps.push(step);
             written.extend(pass.does.writes());
         }
-        let bound: Vec<(PassName, Resource)> = create
-            .passes
-            .iter()
-            .flat_map(|pass| match &pass.does {
-                Does::Effect { bindings, .. } => bindings.iter().map(|bind| (pass.name, bind.to)).collect(),
-                Does::Draw { .. } | Does::Compute { .. } => Vec::new(),
-            })
-            .collect();
-        let binds = bound
-            .iter()
-            .filter_map(|(_, to)| match to {
-                Resource::Texture(texture) => Some(texture.id),
-                Resource::Uniforms(_) | Resource::Storage(_) | Resource::Texture3d(_) | Resource::Sampler(_) => None,
-            })
-            .collect();
-        let stored = bound
-            .iter()
-            .filter_map(|(pass, to)| match to {
-                Resource::Storage(storage) => Some((*pass, storage.id)),
-                Resource::Uniforms(_) | Resource::Texture(_) | Resource::Texture3d(_) | Resource::Sampler(_) => None,
-            })
-            .collect();
-        let textures_3d = bound
-            .iter()
-            .filter_map(|(pass, to)| match to {
-                Resource::Texture3d(texture) => Some((*pass, texture.raw())),
-                Resource::Uniforms(_) | Resource::Storage(_) | Resource::Texture(_) | Resource::Sampler(_) => None,
-            })
-            .collect();
+        let EffectBindings { binds, stored, textures_3d } = effect_bindings(&create.passes);
 
         let targets_bytes = bytes_of(&targets);
 
@@ -435,6 +436,35 @@ impl Walk {
     }
 }
 
+/// Resources bound by effect passes of a frame: 2D textures, storage buffers, and 3D textures.
+struct EffectBindings {
+    binds: Vec<u64>,
+    stored: Vec<(PassName, u64)>,
+    textures_3d: Vec<(PassName, u64)>,
+}
+
+/// Collects the 2D textures, storage buffers, and 3D textures bound by effect passes of a frame.
+fn effect_bindings(passes: &[PassSpec]) -> EffectBindings {
+    let mut binds = Vec::new();
+    let mut stored = Vec::new();
+    let mut textures_3d = Vec::new();
+    for pass in passes {
+        let Does::Effect { bindings, .. } = &pass.does else {
+            continue;
+        };
+        for bind in bindings {
+            match bind.to {
+                Resource::Texture(texture) => binds.push(texture.id),
+                Resource::Storage(storage) => stored.push((pass.name, storage.id)),
+                Resource::Texture3d(texture) => textures_3d.push((pass.name, texture.raw())),
+                Resource::Uniforms(_) | Resource::Sampler(_) | Resource::ComparisonSampler(_) => {}
+            }
+        }
+    }
+
+    EffectBindings { binds, stored, textures_3d }
+}
+
 /// The bytes of `targets`, each texture of each (ADR-0053).
 fn bytes_of(targets: &[Image]) -> u64 {
     targets.iter().map(Image::bytes).sum()
@@ -473,7 +503,12 @@ fn made(device: &wgpu::Device, targets: &[TargetSpec], end: Size) -> Vec<Image> 
     targets
         .iter()
         .map(|target| {
-            let format = target.colour().map_or(wgpu::TextureFormat::Depth32Float, ColourFormat::wgpu);
+            let format = match target.kind {
+                TargetKind::Float => ColourFormat::Rgba16Float.wgpu(),
+                TargetKind::Uint => ColourFormat::R32Uint.wgpu(),
+                TargetKind::Depth => wgpu::TextureFormat::Depth32Float,
+                TargetKind::Depth16 => wgpu::TextureFormat::Depth16Unorm,
+            };
             let Size { width, height } = end.scaled(target.scale);
             let texture = |sample_count, usage| {
                 device

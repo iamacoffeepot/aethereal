@@ -459,7 +459,7 @@ pub(super) fn copy_region(
     kind: TargetKind,
 ) -> Reading {
     let (copy, within) = match kind {
-        TargetKind::Depth => {
+        TargetKind::Depth | TargetKind::Depth16 => {
             let whole = Region { x: 0, y: 0, width: texture.width(), height: texture.height() };
             (whole, region)
         }
@@ -475,7 +475,7 @@ pub(super) fn copy_region(
     let layout =
         wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(copied.row), rows_per_image: Some(copied.height) };
     let aspect = match kind {
-        TargetKind::Depth => wgpu::TextureAspect::DepthOnly,
+        TargetKind::Depth | TargetKind::Depth16 => wgpu::TextureAspect::DepthOnly,
         TargetKind::Float | TargetKind::Uint => wgpu::TextureAspect::All,
     };
     let origin = wgpu::Origin3d { x: copy.x, y: copy.y, z: 0 };

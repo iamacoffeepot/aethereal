@@ -171,7 +171,8 @@ fn textured_3d<'a>(bindings: &'a [Bind], listed: &[Binding]) -> Vec<(&'a Bind, T
                 BindingKind::Uniform { .. }
                 | BindingKind::Storage { .. }
                 | BindingKind::Texture
-                | BindingKind::Sampler => return None,
+                | BindingKind::Sampler
+                | BindingKind::ComparisonSampler => return None,
             };
             Some((bind, texture, access))
         })

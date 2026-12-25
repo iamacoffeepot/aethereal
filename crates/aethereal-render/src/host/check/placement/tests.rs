@@ -8,7 +8,7 @@ use crate::pass::Main;
 use crate::pass::Pass;
 use crate::placement::{Filter, Sampling, Wrap};
 use crate::program::Access;
-use crate::shape::ColourFormat;
+use crate::shape::{ColourFormat, ColourTarget};
 use crate::storage::StorageId;
 use aethereal_data::Plain;
 use aethereal_data::{Budget, from_bytes};
@@ -280,7 +280,7 @@ fn a_join_of_a_pass_the_frame_has_not_or_of_another_shape_is_refused() {
     let mut other_window = place();
     other_window.joins[0].frame = Frame::Main(window(1));
     let mut srgb = Kept::new();
-    srgb.shape.colour = ColourFormat::Bgra8Srgb;
+    srgb.shape.colour = ColourTarget::Format(ColourFormat::Bgra8Srgb);
     let kept = Kept::new();
 
     assert_eq!(check(&elsewhere, &kept), first(JoinRefused::Pass));
@@ -446,4 +446,31 @@ fn counts_read_from_storage_a_frame_that_reads_the_placement_s_frame_writes_are_
     assert_eq!(check(&indirect(Frame::Texture(MAP), 0), &inset_reads_map), first(JoinRefused::Round));
     assert_eq!(check(&indirect(Frame::Main(window(0)), 0), &inset_reads_map), Ok(()));
     assert_eq!(check(&indirect(Frame::Texture(MAP), 0), &written_by_main), Ok(()));
+}
+
+#[test]
+fn comparison_sampler_binding_matches_only_comparison_sampler() {
+    // Catches binding a filtering sampler where a program declares `BindingKind::ComparisonSampler`, or binding a
+    // comparison sampler where a program declares `BindingKind::Sampler`, which WebGPU refuses at bind-group creation.
+    use crate::placement::ComparisonSampling;
+
+    let mut kept = Kept::new();
+    kept.bindings = vec![
+        Binding { group: 0, binding: 0, kind: BindingKind::Sampler },
+        Binding { group: 0, binding: 1, kind: BindingKind::ComparisonSampler },
+    ];
+    let mut valid = place();
+    valid.joins[0].bindings = vec![
+        Bind { group: 0, binding: 0, to: Resource::Sampler(Sampling { filter: Filter::Linear, wrap: Wrap::Clamp }) },
+        Bind { group: 0, binding: 1, to: Resource::ComparisonSampler(ComparisonSampling::SHADOW_PCF) },
+    ];
+    let mut swapped_to_filtering = valid.clone();
+    swapped_to_filtering.joins[0].bindings[1].to =
+        Resource::Sampler(Sampling { filter: Filter::Linear, wrap: Wrap::Clamp });
+    let mut swapped_to_comparison = valid.clone();
+    swapped_to_comparison.joins[0].bindings[0].to = Resource::ComparisonSampler(ComparisonSampling::SHADOW_PCF);
+
+    assert_eq!(check(&valid, &kept), Ok(()));
+    assert_eq!(check(&swapped_to_filtering, &kept), first(JoinRefused::Mismatch { group: 0, binding: 1 }));
+    assert_eq!(check(&swapped_to_comparison, &kept), first(JoinRefused::Mismatch { group: 0, binding: 0 }));
 }

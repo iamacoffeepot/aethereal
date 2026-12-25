@@ -852,3 +852,42 @@ fn compute_only_frame_accepts_compute_passes_and_refuses_targets_or_draw_passes(
     };
     assert_eq!(check(&with_draw, &kept), Err(FrameRefused::Pass { pass: 1, why: PassRefused::ComputeOnly }));
 }
+
+#[test]
+fn depth_only_pass_writes_depth16_and_refuses_missing_or_colour_target() {
+    // Catches depth-only passes missing a depth target (`DepthUse::Off`), targeting a colour target, testing an
+    // unwritten depth target, or reading their own depth target, and verifies `Depth16` produces a `Depth16Unorm`
+    // depth-only shape.
+    use crate::frame::builder::Depth16;
+    use crate::shape::DepthFormat;
+
+    let mut kept = Kept::new();
+    kept.glaze = (vec![Read::Depth], Vec::new());
+    let lit = EffectId::<(Depth16,)>::of(&MadeEffect { program: GLAZE, reads: vec![Read::Depth] })
+        .unwrap_or_else(|| panic!("depth effect id"));
+
+    let mut builder = FrameBuilder::on(Ends::Window(window(0)));
+    let shadow = builder.depth(Surfaces, Depth16, scale::Full, samples::One, ());
+    let built = builder.finish(Glaze, Effect::new(&lit, (shadow,)));
+    let Ok(create) = built else {
+        panic!("depth-only shadow frame builds: {built:?}");
+    };
+    assert_eq!(check(&create, &kept), Ok(()));
+    assert_eq!(create.depth_only_shape(DepthUse::Write(0)), Shape::depth_only(DepthFormat::Depth16Unorm));
+
+    let mut no_depth = create.clone();
+    no_depth.passes[0].does = Does::Depth { depth: DepthUse::Off, reads: Vec::new() };
+    assert_eq!(check(&no_depth, &kept), refused(0, PassRefused::Depth));
+
+    let mut colour_as_depth = create.clone();
+    colour_as_depth.targets[0].kind = TargetKind::Float;
+    assert_eq!(check(&colour_as_depth, &kept), refused(0, PassRefused::Depth));
+
+    let mut unwritten = create.clone();
+    unwritten.passes[0].does = Does::Depth { depth: DepthUse::Test(0), reads: Vec::new() };
+    assert_eq!(check(&unwritten, &kept), refused(0, PassRefused::Unwritten));
+
+    let mut reads_self = create;
+    reads_self.passes[0].does = Does::Depth { depth: DepthUse::Write(0), reads: vec![Target::Texture(0)] };
+    assert_eq!(check(&reads_self, &kept), refused(0, PassRefused::Itself));
+}

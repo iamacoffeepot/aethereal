@@ -250,9 +250,31 @@ pub struct Float;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Uint;
 
-/// Depth targets.
+/// 32-bit float depth targets (`Depth32Float`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Depth32;
+
+/// 16-bit normalised depth targets (`Depth16Unorm`), half the bandwidth of [`Depth32`] for shadow maps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Depth16;
+
+/// A kind of depth target a pass writes or tests: [`Depth32`] or [`Depth16`].
+#[diagnostic::on_unimplemented(
+    message = "a depth target is of `Depth32` or `Depth16`, not `{Self}`",
+    label = "not a kind of depth target"
+)]
+pub trait DepthKind: ReadKind {
+    /// What the target holds.
+    const KIND: TargetKind;
+}
+
+impl DepthKind for Depth32 {
+    const KIND: TargetKind = TargetKind::Depth;
+}
+
+impl DepthKind for Depth16 {
+    const KIND: TargetKind = TargetKind::Depth16;
+}
 
 /// A kind of target a pass draws colour into: [`Float`] or [`Uint`].
 #[diagnostic::on_unimplemented(
@@ -378,8 +400,9 @@ pub struct Target<K, S = scale::Full, N = samples::One> {
 /// What a target's handle is typed by, holding none of it.
 type Typed<K, S, N> = PhantomData<fn() -> (K, S, N)>;
 
-/// A depth target of the scale `S` and `N` samples, written by the pass that returned it.
-pub type DepthTarget<S = scale::Full, N = samples::One> = Target<Depth32, S, N>;
+/// A depth target of the kind `K` ([`Depth32`] by default, or [`Depth16`]), scale `S`, and `N` samples, written by
+/// the pass that returned it.
+pub type DepthTarget<S = scale::Full, N = samples::One, K = Depth32> = Target<K, S, N>;
 
 impl<K, S, N> Clone for Target<K, S, N> {
     fn clone(&self) -> Self {
@@ -407,21 +430,26 @@ impl<K, S, N> Target<K, S, N> {
     }
 }
 
-/// How a draw pass uses depth: [`depth::Off`], [`depth::Write`], or [`depth::Test`].
+/// How a draw pass uses depth: [`depth::Off`], [`depth::Write`], [`depth::Write16`], or [`depth::Test`].
 pub mod depth {
-    use super::{DepthTarget, samples, scale};
+    use super::{Depth32, DepthTarget, samples, scale};
 
     /// It uses none.
     #[derive(Debug, Clone, Copy)]
     pub struct Off;
 
-    /// It writes a depth target of its own, cleared to the far plane, which it returns beside its colour.
+    /// It writes a 32-bit float depth target of its own, cleared to the far plane, which it returns beside its colour.
     #[derive(Debug, Clone, Copy)]
     pub struct Write;
 
+    /// It writes a 16-bit normalised depth target of its own, cleared to the far plane, which it returns beside its
+    /// colour.
+    #[derive(Debug, Clone, Copy)]
+    pub struct Write16;
+
     /// It tests the depth an earlier pass wrote, of the scale and the samples of the target it draws into.
     #[derive(Debug, Clone, Copy)]
-    pub struct Test<'a, S = scale::Full, N = samples::One>(pub &'a DepthTarget<S, N>);
+    pub struct Test<'a, S = scale::Full, N = samples::One, K = Depth32>(pub &'a DepthTarget<S, N, K>);
 }
 
 /// Keeps [`DepthArg`] to the three uses this module gives, [`Scaled`] to its four scales, and [`Sampled`] to its two
@@ -431,8 +459,12 @@ mod sealed {
 }
 
 impl sealed::Sealed for depth::Off {}
+
 impl sealed::Sealed for depth::Write {}
-impl<S, N> sealed::Sealed for depth::Test<'_, S, N> {}
+
+impl sealed::Sealed for depth::Write16 {}
+
+impl<S, N, K> sealed::Sealed for depth::Test<'_, S, N, K> {}
 
 /// How a draw pass into a target of the scale `S` and `N` samples uses depth, and what it returns: its colour target,
 /// and with [`depth::Write`] the depth target it wrote, of the same scale and samples, as a pass's targets are all of
@@ -469,7 +501,17 @@ impl<S: Scaled, N: Sampled> DepthArg<S, N> for depth::Write {
     }
 }
 
-impl<S: Scaled, N: Sampled> DepthArg<S, N> for depth::Test<'_, S, N> {
+impl<S: Scaled, N: Sampled> DepthArg<S, N> for depth::Write16 {
+    type Out<K> = (Target<K, S, N>, DepthTarget<S, N, Depth16>);
+
+    fn drawn<K>(self, colour: Target<K, S, N>, targets: &mut Vec<TargetSpec>) -> (DepthUse, Self::Out<K>) {
+        let at = next(targets, TargetSpec { kind: TargetKind::Depth16, scale: S::SCALE, samples: N::SAMPLES });
+
+        (DepthUse::Write(at), (colour, Target::at(at)))
+    }
+}
+
+impl<S: Scaled, N: Sampled, D: DepthKind> DepthArg<S, N> for depth::Test<'_, S, N, D> {
     type Out<K> = Target<K, S, N>;
 
     fn drawn<K>(self, colour: Target<K, S, N>, _: &mut Vec<TargetSpec>) -> (DepthUse, Target<K, S, N>) {
@@ -519,6 +561,14 @@ impl<S> Readable for Target<Uint, S, samples::One> {
 
 impl<S> Readable for Target<Depth32, S, samples::One> {
     type Kind = Depth32;
+
+    fn named(self) -> super::Target {
+        Self::named(self)
+    }
+}
+
+impl<S> Readable for Target<Depth16, S, samples::One> {
+    type Kind = Depth16;
 
     fn named(self) -> super::Target {
         Self::named(self)
@@ -726,6 +776,40 @@ impl FrameBuilder {
         self.add::<P>(Does::Draw { into: target.named(), depth: used, load: Load::Keep, reads: reads.named() });
 
         out
+    }
+
+    /// A depth-only pass, `P`, writing into a new depth target of `K` ([`Depth32`] or [`Depth16`]) at the scale `S`
+    /// holding `N` samples of each pixel, cleared to the far plane, with no colour target, and reading `reads`.
+    /// Suitable for shadow maps and depth prepasses; picking is skipped automatically. Answers the depth target.
+    pub fn depth<P: Pass, K: DepthKind, S: Scaled, N: Sampled>(
+        &mut self,
+        _: P,
+        _: K,
+        _: S,
+        _: N,
+        reads: impl ReadTargets,
+    ) -> Target<K, S, N> {
+        let at = next(&mut self.targets, TargetSpec { kind: K::KIND, scale: S::SCALE, samples: N::SAMPLES });
+        let mut pass = PassSpec::of::<P>(Does::Depth { depth: DepthUse::Write(at), reads: reads.named() });
+        pass.picking = super::PassPicking::Skipped;
+        self.passes.push(pass);
+
+        Target::at(at)
+    }
+
+    /// A depth-only pass, `P`, drawing further geometry into an existing depth target `target` without clearing it,
+    /// with no colour target, and reading `reads`. Picking is skipped automatically. Answers the depth target.
+    pub fn depth_over<P: Pass, K: DepthKind, S: Scaled, N: Sampled>(
+        &mut self,
+        _: P,
+        target: Target<K, S, N>,
+        reads: impl ReadTargets,
+    ) -> Target<K, S, N> {
+        let mut pass = PassSpec::of::<P>(Does::Depth { depth: DepthUse::Test(target.at), reads: reads.named() });
+        pass.picking = super::PassPicking::Skipped;
+        self.passes.push(pass);
+
+        target
     }
 
     /// A compute pass, `P`, which runs every dispatch that joins it and draws into nothing: what they write is read by

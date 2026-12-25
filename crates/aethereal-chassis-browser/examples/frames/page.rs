@@ -301,8 +301,12 @@ impl Framer {
                 return Ok(());
             }
         };
+        let Some(window) = shape.colour.format() else {
+            say("the window's main pass has no colour target".to_owned());
+            return Ok(());
+        };
         let quad = CreateMesh { layout: corners(), vertices, indices };
-        turn.to(path::<Renderer>(())).ask(&quad, &Learned { window: shape.colour })?;
+        turn.to(path::<Renderer>(())).ask(&quad, &Learned { window })?;
 
         Ok(())
     }
