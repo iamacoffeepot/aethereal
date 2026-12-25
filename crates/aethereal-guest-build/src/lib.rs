@@ -2,10 +2,18 @@
 //! shared `guest-wasm` target directory so host crates can embed guest and Bloomery bundles via `include_bytes!`
 //! (ADR-0015, ADR-0054, ADR-0064, ADR-0065).
 //!
+//! Automatically walks each guest crate's `Cargo.toml` (and enclosing `[workspace]` manifest when `workspace = true`
+//! is used) to emit `cargo::rerun-if-changed` directives for every transitive local path dependency's `Cargo.toml` and
+//! `src/` directory without invoking `cargo metadata` recursively.
+//!
 //! **A native-only build helper**: compiles empty on `wasm32`.
 
 #![cfg(not(target_arch = "wasm32"))]
 #![allow(clippy::print_stdout, reason = "build scripts emit cargo:: directives to stdout")]
+
+mod deps;
+
+pub use deps::{collect_transitive_watch_paths, watch_transitive_path_deps};
 
 use std::env;
 use std::fs;
@@ -23,14 +31,15 @@ const STUB_WASM: &[u8] = b"\0asm\x01\0\0\0";
 /// Always emits `cargo::rustc-check-cfg=cfg(aethereal_guest)` so `#[cfg(aethereal_guest)]` in the crate never triggers
 /// `unexpected_cfgs` warnings.
 ///
-/// `watch_dirs` lists any additional directories (relative to `CARGO_MANIFEST_DIR`) beyond `"src"` whose changes
-/// should re-run the build script, such as sibling workspace crate `src` directories.
+/// Automatically emits `cargo::rerun-if-changed` directives for this crate and all of its transitive local path
+/// dependencies (`Cargo.toml` and `src/`). `extra_watch_dirs` lists any additional paths (relative to
+/// `CARGO_MANIFEST_DIR`) beyond Rust crate sources, such as shader or asset directories.
 ///
 /// # Panics
 ///
 /// Panics if Cargo's expected build-script environment variables are missing or if the nested wasm32 build fails.
 #[must_use]
-pub fn build_self_if_bundled(watch_dirs: &[&str]) -> Option<PathBuf> {
+pub fn build_self_if_bundled(extra_watch_dirs: &[&str]) -> Option<PathBuf> {
     println!("cargo::rustc-check-cfg=cfg(aethereal_guest)");
     if !should_build_bundled() {
         return None;
@@ -39,11 +48,7 @@ pub fn build_self_if_bundled(watch_dirs: &[&str]) -> Option<PathBuf> {
     let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set"));
     let package = env::var("CARGO_PKG_NAME").expect("CARGO_PKG_NAME is set");
     let manifest = manifest_dir.join("Cargo.toml");
-    println!("cargo::rerun-if-changed=src");
-    println!("cargo::rerun-if-changed=Cargo.toml");
-    for dir in watch_dirs {
-        println!("cargo::rerun-if-changed={dir}");
-    }
+    watch_transitive_path_deps(&manifest_dir, extra_watch_dirs);
 
     if let Some(stub) = stub_wasm_if_requested(&package) {
         return Some(stub);
@@ -76,23 +81,22 @@ pub fn build_self_if_bundled(watch_dirs: &[&str]) -> Option<PathBuf> {
 /// Compiles a nested guest or Bloomery bundle crate at `manifest_rel` (relative to `CARGO_MANIFEST_DIR`) for
 /// `wasm32-unknown-unknown` on native targets, returning `None` when targeting `wasm32`.
 ///
-/// Shares the `guest-wasm` target directory so common `wasm32` dependencies compile once across all guest modules.
+/// Shares the `guest-wasm` target directory so common `wasm32` dependencies compile once across all guest modules, and
+/// automatically watches all transitive local path dependencies of `manifest_rel` plus `extra_watch_dirs`.
 ///
 /// # Panics
 ///
 /// Panics if Cargo's expected build-script environment variables are missing or if the nested wasm32 build fails.
 #[must_use]
-pub fn build_crate(manifest_rel: &str, library: &str, watch_dirs: &[&str]) -> Option<PathBuf> {
+pub fn build_crate(manifest_rel: &str, library: &str, extra_watch_dirs: &[&str]) -> Option<PathBuf> {
     if !is_native_target() {
         return None;
     }
 
     let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set"));
     let manifest = manifest_dir.join(manifest_rel);
-    println!("cargo::rerun-if-changed={manifest_rel}");
-    for dir in watch_dirs {
-        println!("cargo::rerun-if-changed={dir}");
-    }
+    let target_crate_dir = manifest.parent().unwrap_or(&manifest_dir);
+    deps::watch_transitive_path_deps_from(&manifest_dir, target_crate_dir, extra_watch_dirs);
 
     if let Some(stub) = stub_wasm_if_requested(library) {
         return Some(stub);
@@ -118,12 +122,12 @@ pub fn build_crate(manifest_rel: &str, library: &str, watch_dirs: &[&str]) -> Op
 ///
 /// Panics if Cargo's expected build-script environment variables are missing or if the nested wasm32 build fails.
 #[must_use]
-pub fn build_crate_if_bundled(manifest_rel: &str, library: &str, watch_dirs: &[&str]) -> Option<PathBuf> {
+pub fn build_crate_if_bundled(manifest_rel: &str, library: &str, extra_watch_dirs: &[&str]) -> Option<PathBuf> {
     if !should_build_bundled() {
         return None;
     }
 
-    build_crate(manifest_rel, library, watch_dirs)
+    build_crate(manifest_rel, library, extra_watch_dirs)
 }
 
 /// Compiles the guest crate at `manifest_rel` (relative to `CARGO_MANIFEST_DIR`) as a `wasm32-unknown-unknown`
@@ -145,7 +149,7 @@ pub fn build_crate_variant(
     library: &str,
     cfgs: &[&str],
     variant: &str,
-    watch_dirs: &[&str],
+    extra_watch_dirs: &[&str],
 ) -> Option<PathBuf> {
     if !is_native_target() {
         return None;
@@ -154,10 +158,8 @@ pub fn build_crate_variant(
     let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set"));
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR is set"));
     let manifest = manifest_dir.join(manifest_rel);
-    println!("cargo::rerun-if-changed={manifest_rel}");
-    for dir in watch_dirs {
-        println!("cargo::rerun-if-changed={dir}");
-    }
+    let target_crate_dir = manifest.parent().unwrap_or(&manifest_dir);
+    deps::watch_transitive_path_deps_from(&manifest_dir, target_crate_dir, extra_watch_dirs);
 
     if let Some(stub) = stub_wasm_if_requested(variant) {
         return Some(stub);
@@ -206,13 +208,13 @@ pub fn build_crate_variant_if_bundled(
     library: &str,
     cfgs: &[&str],
     variant: &str,
-    watch_dirs: &[&str],
+    extra_watch_dirs: &[&str],
 ) -> Option<PathBuf> {
     if !should_build_bundled() {
         return None;
     }
 
-    build_crate_variant(manifest_rel, library, cfgs, variant, watch_dirs)
+    build_crate_variant(manifest_rel, library, cfgs, variant, extra_watch_dirs)
 }
 
 /// Compiles a guest crate whose `rustflags` must apply across both the crate and its workspace dependencies (such as a
@@ -228,7 +230,7 @@ pub fn build_crate_with_rustflags(
     library: &str,
     bucket: &str,
     rustflags: &str,
-    watch_dirs: &[&str],
+    extra_watch_dirs: &[&str],
 ) -> Option<PathBuf> {
     if !is_native_target() {
         return None;
@@ -236,10 +238,8 @@ pub fn build_crate_with_rustflags(
 
     let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR is set"));
     let manifest = manifest_dir.join(manifest_rel);
-    println!("cargo::rerun-if-changed={manifest_rel}");
-    for dir in watch_dirs {
-        println!("cargo::rerun-if-changed={dir}");
-    }
+    let target_crate_dir = manifest.parent().unwrap_or(&manifest_dir);
+    deps::watch_transitive_path_deps_from(&manifest_dir, target_crate_dir, extra_watch_dirs);
 
     if let Some(stub) = stub_wasm_if_requested(&format!("{library}-{bucket}")) {
         return Some(stub);
@@ -349,5 +349,6 @@ fn guest_target_dir(manifest_dir: &Path, subdir: &str) -> PathBuf {
             }
         }
     }
+
     manifest_dir.join("target").join(subdir)
 }
