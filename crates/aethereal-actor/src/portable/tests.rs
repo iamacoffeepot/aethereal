@@ -1,5 +1,7 @@
 use super::*;
-use crate::{BlobId, Bytes, ErasedActorRef, Portability, ProtocolRef, SeatNumber, Seated, pins};
+use crate::{
+    BlobId, Bytes, ErasedActorRef, Portability, ProtocolRef, SeatNumber, Seated, Upgrade, Upgrades, actor, pins,
+};
 use aethereal_data::{
     ActorId, Bound, DEPTH_LIMIT, Encode, FieldNode, Plain, SchemaFault, SchemaNode, from_bytes, to_bytes,
 };
@@ -658,4 +660,228 @@ fn a_reference_read_as_json_is_written_as_its_bytes_and_pins_nothing() {
     assert_eq!(model, Ok(Some(String::from("{\"id\":\"1\",\"seat\":\"6\"}"))));
     assert_eq!(icon_json, Ok(Some(String::from("{\"engine\":23,\"id\":\"5\"}"))));
     assert_eq!(net(&changes, icon), 0);
+}
+
+#[derive(Plain)]
+struct UpgradeOld {
+    required_id: u32,
+    bad_default: String,
+    clamped: i32,
+    scaled: u32,
+    stale_reset: String,
+    base: u32,
+}
+
+#[derive(Plain)]
+struct UpgradeMissingRequired {
+    base: u32,
+}
+
+#[derive(Plain)]
+struct UpgradeMismatchedRequired {
+    required_id: String,
+}
+
+#[derive(Debug, PartialEq, Eq, Plain, Portability, Upgrades)]
+#[kind("aether.test.derived_upgrade")]
+#[upgrade(now, after = "Self::after_upgrade")]
+struct DerivedUpgrade {
+    #[upgrade(required)]
+    required_id: u32,
+    missing_default: u32,
+    bad_default: u32,
+    #[upgrade(default = 5, map = |v| v.clamp(10, 50))]
+    clamped: i32,
+    #[upgrade(default = 3, map = Self::double)]
+    scaled: u32,
+    #[upgrade(reset)]
+    stale_reset: u32,
+    #[upgrade(reset = 99)]
+    explicit_reset: u32,
+    #[upgrade(default = 7)]
+    base: u32,
+    #[upgrade(default = base + 10)]
+    derived_from_base: u32,
+    #[upgrade(reset)]
+    post_hook_total: u32,
+}
+
+impl DerivedUpgrade {
+    const fn double(value: u32) -> u32 {
+        value * 2
+    }
+
+    fn after_upgrade(&mut self) {
+        self.post_hook_total = self.required_id + self.derived_from_base;
+    }
+}
+
+#[actor]
+impl DerivedUpgrade {
+    fn begin(state: Self) -> Self {
+        state
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, Plain, Portability, Upgrades)]
+#[kind("aether.test.guarded_upgrade")]
+#[upgrade(when = Self::readiness, after = Self::validate)]
+struct GuardedUpgrade {
+    busy: bool,
+    #[upgrade(required)]
+    slot: u32,
+}
+
+impl GuardedUpgrade {
+    const fn readiness(&self) -> Upgrade {
+        if self.busy {
+            Upgrade::Later
+        } else {
+            Upgrade::Now
+        }
+    }
+
+    const fn validate(&mut self) -> Result<(), TakeOverError> {
+        if self.slot == 0 {
+            return Err(TakeOverError::missing("slot"));
+        }
+
+        Ok(())
+    }
+}
+
+#[actor]
+impl GuardedUpgrade {
+    fn begin(state: Self) -> Self {
+        state
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, Plain, Portability, Upgrades)]
+#[kind("aether.test.tuple_upgrade")]
+struct TupleUpgrade(#[upgrade(required)] u32, #[upgrade(default = 42)] u32);
+
+#[actor]
+impl TupleUpgrade {
+    fn begin(state: Self) -> Self {
+        state
+    }
+}
+
+#[derive(Plain)]
+struct TupleOld(u32);
+
+#[derive(Debug, PartialEq, Eq, Plain, Portability, Upgrades)]
+#[kind("aether.test.unit_upgrade")]
+struct UnitUpgrade;
+
+#[actor]
+impl UnitUpgrade {
+    fn begin(state: Self) -> Self {
+        state
+    }
+}
+
+#[test]
+fn derived_upgrades_applies_required_defaults_maps_resets_and_after_hook() {
+    // Catches derived `take_over` dropping required fields, failing on mismatched optional fields, ignoring `map` or
+    // `reset`, failing to evaluate `default` against earlier fields, or skipping the `after` hook.
+    let old = Old::of(&UpgradeOld {
+        required_id: 11,
+        bad_default: String::from("wrong type"),
+        clamped: 120,
+        scaled: 4,
+        stale_reset: String::from("mismatched reset"),
+        base: 20,
+    });
+    let state = old.state(1024);
+    let Ok(portable) = DerivedUpgrade::read(&state) else {
+        panic!("old state reads into portable form");
+    };
+    let upgraded = <DerivedUpgrade as Upgrades>::take_over(portable);
+
+    assert_eq!(
+        upgraded,
+        Ok(DerivedUpgrade {
+            required_id: 11,
+            missing_default: 0,
+            bad_default: 0,
+            clamped: 50,
+            scaled: 8,
+            stale_reset: 0,
+            explicit_reset: 99,
+            base: 20,
+            derived_from_base: 30,
+            post_hook_total: 41,
+        })
+    );
+    let Ok(actor) = upgraded else {
+        panic!("upgraded");
+    };
+    assert_eq!(Upgrades::upgrade(&actor), Upgrade::Now);
+}
+
+#[test]
+fn derived_upgrades_refuses_missing_or_mismatched_required_field() {
+    // Catches `#[upgrade(required)]` silently falling back to a default when the field is absent or changed layout.
+    let missing_old = Old::of(&UpgradeMissingRequired { base: 1 });
+    let missing_state = missing_old.state(1024);
+    let Ok(missing_portable) = DerivedUpgrade::read(&missing_state) else {
+        panic!("missing state reads");
+    };
+    assert_eq!(
+        <DerivedUpgrade as Upgrades>::take_over(missing_portable),
+        Err(TakeOverError::Missing { field: "required_id" })
+    );
+
+    let bad_old = Old::of(&UpgradeMismatchedRequired { required_id: String::from("not a u32") });
+    let bad_state = bad_old.state(1024);
+    let Ok(bad_portable) = DerivedUpgrade::read(&bad_state) else {
+        panic!("mismatched state reads");
+    };
+    assert_eq!(
+        <DerivedUpgrade as Upgrades>::take_over(bad_portable),
+        Err(TakeOverError::Mismatch { field: "required_id" })
+    );
+}
+
+#[test]
+fn derived_upgrades_supports_custom_when_and_fallible_after_hook() {
+    // Catches `#[upgrade(when = …)]` ignoring custom readiness or a fallible `#[upgrade(after = …)]` discarding errors.
+    let busy = GuardedUpgrade { busy: true, slot: 1 };
+    let idle = GuardedUpgrade { busy: false, slot: 1 };
+    assert_eq!(Upgrades::upgrade(&busy), Upgrade::Later);
+    assert_eq!(Upgrades::upgrade(&idle), Upgrade::Now);
+
+    let zero = Old::of(&GuardedUpgrade { busy: false, slot: 0 });
+    let zero_state = zero.state(1024);
+    let Ok(zero_portable) = GuardedUpgrade::read(&zero_state) else {
+        panic!("zero state reads");
+    };
+    assert_eq!(<GuardedUpgrade as Upgrades>::take_over(zero_portable), Err(TakeOverError::Missing { field: "slot" }));
+
+    let good = Old::of(&GuardedUpgrade { busy: true, slot: 9 });
+    let good_state = good.state(1024);
+    let Ok(good_portable) = GuardedUpgrade::read(&good_state) else {
+        panic!("good state reads");
+    };
+    assert_eq!(<GuardedUpgrade as Upgrades>::take_over(good_portable), Ok(GuardedUpgrade { busy: true, slot: 9 }));
+}
+
+#[test]
+fn derived_upgrades_handles_tuple_and_unit_structs() {
+    // Catches tuple-struct positional indexing or unit-struct unused-parameter handling in `#[derive(Upgrades)]`.
+    let old_tuple = Old::of(&TupleOld(7));
+    let tuple_state = old_tuple.state(1024);
+    let Ok(tuple_portable) = TupleUpgrade::read(&tuple_state) else {
+        panic!("tuple reads");
+    };
+    assert_eq!(<TupleUpgrade as Upgrades>::take_over(tuple_portable), Ok(TupleUpgrade(7, 42)));
+
+    let old_unit = Old::of(&UnitUpgrade);
+    let unit_state = old_unit.state(1024);
+    let Ok(unit_portable) = UnitUpgrade::read(&unit_state) else {
+        panic!("unit reads");
+    };
+    assert_eq!(<UnitUpgrade as Upgrades>::take_over(unit_portable), Ok(UnitUpgrade));
 }

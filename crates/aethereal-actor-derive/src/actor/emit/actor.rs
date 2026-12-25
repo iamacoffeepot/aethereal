@@ -5,7 +5,7 @@ use super::super::block::{Block, End};
 use super::super::handler::Handler;
 use super::super::lists;
 use super::super::options::{Library, Options};
-use super::as_trait_method;
+use super::{ReturnForm, as_trait_method};
 use proc_macro2::TokenStream;
 use quote::quote;
 
@@ -27,10 +27,16 @@ pub fn emit(block: &Block, options: &Options) -> TokenStream {
     let spawns = lists::types(spawns, generics);
     let (mode, deadline) = (color.mode(), color.deadline());
     let config = &begin.config;
-    let begin = as_trait_method(&begin.method, "begin");
+    let begin_form = begin.infallible.as_ref().map_or(ReturnForm::Fallible, ReturnForm::InfallibleValue);
+    let begin = as_trait_method(&begin.method, "begin", begin_form);
     let end = match end {
-        End::Written(method) => {
-            let method = as_trait_method(method, "end");
+        End::Written { method, infallible } => {
+            let form = if *infallible {
+                ReturnForm::InfallibleUnit
+            } else {
+                ReturnForm::Fallible
+            };
+            let method = as_trait_method(method, "end", form);
             quote!(#method)
         }
         End::Default => quote! {

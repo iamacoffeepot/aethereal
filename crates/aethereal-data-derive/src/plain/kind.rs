@@ -1,12 +1,15 @@
-//! `#[kind(name = "…")]`: a derived type named as a kind (ADR-0006).
+//! `#[kind("…")]` and `#[kind(name = "…")]`: a derived type named as a kind (ADR-0006).
 
 use proc_macro2::TokenStream as TokenStream2;
 use quote::{quote, quote_spanned};
-use syn::{Attribute, Data, DeriveInput, Expr, ExprLit, Generics, Lit, LitStr};
+use syn::meta;
+use syn::parse::{ParseStream, Parser as _};
+use syn::token::Group;
+use syn::{Attribute, Data, DeriveInput, Expr, ExprLit, Generics, Lit, LitStr, Meta};
 
 /// Whether the derived type is a kind, read from its attributes.
 pub enum Declaration {
-    /// `#[kind(name = …)]` names it, with this literal.
+    /// `#[kind("…")]` or `#[kind(name = "…")]` names it, with this literal.
     Named(LitStr),
     /// No `#[kind]` is written: the derive implements no `Kind`.
     Unnamed,
@@ -76,35 +79,63 @@ fn is_kind(attr: &Attribute) -> bool {
     attr.path().is_ident("kind")
 }
 
-/// The name literal of one `#[kind(name = "…")]`, refusing any other key, a value that is not a string literal, and
-/// a missing name.
+/// The name literal of one `#[kind("…")]` or `#[kind(name = "…")]`, refusing any other key, a value that is not a
+/// string literal, and a missing name.
 fn name_of(attr: &Attribute) -> syn::Result<LitStr> {
-    let mut found: Vec<LitStr> = Vec::new();
+    let Meta::List(_) = &attr.meta else {
+        let message = "`kind` needs its name: `#[kind(\"…\")]` or `#[kind(name = \"…\")]`";
+        return Err(syn::Error::new_spanned(attr, message));
+    };
 
-    attr.parse_nested_meta(|meta| {
+    attr.parse_args_with(parse_name)
+}
+
+/// Parses either a bare string literal (`"…"`) or `name = "…"` inside `#[kind(…)]`.
+fn parse_name(input: ParseStream<'_>) -> syn::Result<LitStr> {
+    if input.is_empty() {
+        return Err(input.error("`kind` needs its name: `#[kind(\"…\")]` or `#[kind(name = \"…\")]`"));
+    }
+
+    let is_literal = input.peek(Lit) || input.peek(Group);
+    if is_literal {
+        let literal = string_literal(input.parse()?)?;
+        if !input.is_empty() {
+            return Err(input.error("`kind` holds `\"…\"` or `name = \"…\"` and nothing else"));
+        }
+
+        return Ok(literal);
+    }
+
+    let mut found: Vec<LitStr> = Vec::new();
+    meta::parser(|meta| {
         let is_name = meta.path.is_ident("name");
         if !is_name {
-            let message = "`kind` holds `name = \"…\"` and nothing else";
+            let message = "`kind` holds `\"…\"` or `name = \"…\"` and nothing else";
             return Err(meta.error(message));
         }
         let already = !found.is_empty();
         if already {
             return Err(meta.error("`name` is written once"));
         }
-        let mut value: Expr = meta.value()?.parse()?;
-        // A `macro_rules!` fragment such as `$name:literal` reaches the derive wrapped in invisible groups.
-        while let Expr::Group(group) = value {
-            value = *group.expr;
-        }
-        let Expr::Lit(ExprLit { lit: Lit::Str(literal), .. }) = value else {
-            return Err(syn::Error::new_spanned(value, "a kind's name is a string literal"));
-        };
-        found.push(literal);
+        found.push(string_literal(meta.value()?.parse()?)?);
 
         Ok(())
-    })?;
+    })
+    .parse2(input.parse()?)?;
 
-    found.pop().ok_or_else(|| syn::Error::new_spanned(attr, "`kind` needs its name: `#[kind(name = \"…\")]`"))
+    found.pop().ok_or_else(|| input.error("`kind` needs its name: `#[kind(\"…\")]` or `#[kind(name = \"…\")]`"))
+}
+
+/// The string literal `value` is, unwrapping invisible groups a `macro_rules!` fragment wraps it in.
+fn string_literal(mut value: Expr) -> syn::Result<LitStr> {
+    while let Expr::Group(group) = value {
+        value = *group.expr;
+    }
+    let Expr::Lit(ExprLit { lit: Lit::Str(literal), .. }) = value else {
+        return Err(syn::Error::new_spanned(value, "a kind's name is a string literal"));
+    };
+
+    Ok(literal)
 }
 
 /// Refuses `#[kind]` on a field or a variant; it names the type and is written on the type.

@@ -90,6 +90,14 @@ use core::marker::PhantomData;
 /// ```
 pub struct Answer<A, C>(PhantomData<fn() -> (A, C)>);
 
+/// Context kept by an ask that needs no data of its own while waiting for its answer (ADR-0017).
+///
+/// Passed implicitly by [`Toward::ask_bare`](crate::Toward::ask_bare) and matched by a contextless `#[answer]` handler
+/// taking [`Answered<A>`] alone (ADR-0059).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.actor.no_context")]
+pub struct NoContext;
+
 /// What became of a request: its answer, or why none came (ADR-0017).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Answered<A> {

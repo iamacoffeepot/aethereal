@@ -88,16 +88,6 @@ pub enum DeskArtifactRead {
     File { path: Str },
 }
 
-/// Context kept while asking `Windows` to toggle the Studio window's mode.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.desk.window_mode")]
-pub struct DeskWindowMode;
-
-/// Context kept while asking `Windows` to close the Studio window.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
-#[kind(name = "bloomery.desk.window_close")]
-pub struct DeskWindowClose;
-
 /// Where [`DeskLink`]'s sequential journal-append lane stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
 #[kind(name = "bloomery.desk.append_phase")]

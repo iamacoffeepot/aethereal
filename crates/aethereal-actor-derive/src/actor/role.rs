@@ -81,7 +81,7 @@ impl Role {
         match self {
             Self::Request => "`Result<A, Fault>`, `Result<Later<A>, Fault>`, or `Result<Reply<A>, Fault>`",
             Self::Refused => "what its handler returns",
-            Self::Tell | Self::Answer | Self::On | Self::Ended | Self::Others => "`Result<(), Fault>`",
+            Self::Tell | Self::Answer | Self::On | Self::Ended | Self::Others => "`Result<(), Fault>` or `()`",
         }
     }
 

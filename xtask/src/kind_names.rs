@@ -27,7 +27,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use syn::parse::ParseBuffer;
+use syn::parse::ParseStream;
 use syn::visit::{self, Visit};
 use syn::{Attribute, Expr, ExprLit, Fields, Generics, Item, ItemEnum, ItemStruct, Lit, LitStr, Meta};
 
@@ -326,19 +326,39 @@ fn is_kind(attr: &Attribute) -> bool {
     path.is_ident("kind") || segments == ["aethereal_data", "kind"]
 }
 
-/// The name literal of a `#[kind(name = "…")]`, beside an `erase(without = "…")` when the attribute writes one.
+/// The name literal of a `#[kind("…")]` or `#[kind(name = "…")]`, beside an `erase(without = "…")` when the attribute
+/// writes one.
 fn name_of(attr: &Attribute) -> Option<LitStr> {
-    let mut name = None;
-    let parsed = attr.parse_nested_meta(|meta| {
-        if meta.path.is_ident("name") {
-            name = Some(meta.value()?.parse::<LitStr>()?);
-            return Ok(());
-        }
-        // What `erase` holds names a feature, not the kind.
-        meta.parse_nested_meta(|inner| inner.value().and_then(ParseBuffer::parse::<LitStr>).map(|_| ()))
-    });
+    attr.parse_args_with(parse_kind_name).ok().flatten()
+}
 
-    parsed.ok().and(name)
+/// Parses the name literal out of `#[kind(…)]` arguments, ignoring any `erase(without = "…")` clause.
+fn parse_kind_name(input: ParseStream<'_>) -> syn::Result<Option<LitStr>> {
+    let mut name = None;
+
+    while !input.is_empty() {
+        if input.peek(LitStr) {
+            name = Some(input.parse::<LitStr>()?);
+        } else {
+            let ident: syn::Ident = input.parse()?;
+            if ident == "name" {
+                let _eq: syn::Token![=] = input.parse()?;
+                name = Some(input.parse::<LitStr>()?);
+            } else {
+                // What `erase` holds names a feature, not the kind.
+                let content;
+                syn::parenthesized!(content in input);
+                let _inner: syn::Ident = content.parse()?;
+                let _eq: syn::Token![=] = content.parse()?;
+                let _feature: LitStr = content.parse()?;
+            }
+        }
+        if !input.is_empty() {
+            let _comma: syn::Token![,] = input.parse()?;
+        }
+    }
+
+    Ok(name)
 }
 
 /// Whether `attrs` hold `#[cfg(test)]` or `#[cfg(all(test, …))]`: the item is built for tests alone.
@@ -367,6 +387,33 @@ fn an_erased_kind_is_read_by_its_name() {
 
     assert_eq!(found, Some((String::from("aether.render"), String::from("rendering.rs (Renderer)"))));
     assert!(Declared::Struct(declared).is_data());
+}
+
+#[test]
+fn shorthand_kind_names_are_read_with_and_without_erase() {
+    // Catches `#[kind("…")]` and `#[aethereal_data::kind("…", erase(without = "…"))]` slipping past the workspace
+    // kind-name uniqueness scanner.
+    let plain: ItemStruct = syn::parse_quote! {
+        #[derive(Plain)]
+        #[kind("aether.short")]
+        pub struct Short;
+    };
+    let erased: ItemStruct = syn::parse_quote! {
+        #[aethereal_data::kind("aether.short.erased", erase(without = "host"))]
+        #[derive(Bound)]
+        pub struct ShortErased {
+            gpu: Handle<Gpu>,
+        }
+    };
+
+    assert_eq!(
+        kind_of(&plain.attrs, &plain.generics, &plain.ident, "short.rs"),
+        Some((String::from("aether.short"), String::from("short.rs (Short)")))
+    );
+    assert_eq!(
+        kind_of(&erased.attrs, &erased.generics, &erased.ident, "short.rs"),
+        Some((String::from("aether.short.erased"), String::from("short.rs (ShortErased)")))
+    );
 }
 
 #[test]

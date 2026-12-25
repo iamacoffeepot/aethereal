@@ -6,9 +6,7 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::suboptimal_flops, reason = "readable 2D arcade physics math")]
 
-use aethereal_actor::{
-    Anywhere, Beginning, Fault, Portability, Portable, TakeOverError, Tick, Turn, Upgrade, Upgrades, actor, path,
-};
+use aethereal_actor::{Anywhere, Beginning, Fault, Portability, Tick, Turn, Upgrades, actor, path};
 use aethereal_bloomery_stage::{StageAction, StageBus, StageControl, StageState, SubscribeStage};
 use aethereal_data::{Bound, Plain};
 use aethereal_render::pass::Interface;
@@ -59,23 +57,32 @@ impl PongScreen {
 }
 
 /// Interactive multi-screen Pong guest actor pinned on Bloomery `Board` layer.
-#[derive(Bound, Portability)]
+#[derive(Bound, Portability, Upgrades)]
 #[kind(name = "bloomery.pong")]
 pub struct Pong {
+    #[upgrade(required)]
     ui: Screen,
     screen: PongScreen,
+    #[upgrade(default = true)]
     vs_ai: bool,
+    #[upgrade(default = (COURT_HEIGHT - PADDLE_HEIGHT) * 0.5)]
     left_y: f32,
     left_vy: f32,
+    #[upgrade(default = (COURT_HEIGHT - PADDLE_HEIGHT) * 0.5)]
     right_y: f32,
     right_vy: f32,
+    #[upgrade(default = (COURT_WIDTH - BALL_SIZE) * 0.5)]
     ball_x: f32,
+    #[upgrade(default = (COURT_HEIGHT - BALL_SIZE) * 0.5)]
     ball_y: f32,
+    #[upgrade(default = 310.0)]
     ball_vx: f32,
+    #[upgrade(default = 145.0)]
     ball_vy: f32,
     left_score: u32,
     right_score: u32,
     rally: u32,
+    #[upgrade(default = true)]
     stage_active: bool,
     stage_paused: bool,
     sim_tick: u64,
@@ -651,36 +658,7 @@ impl Pong {
     }
 
     #[tell]
-    fn unpin(&mut self, _: Unpin, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn unpin(&mut self, _: Unpin, turn: &mut Turn<'_, Self>) {
         turn.close();
-        Ok(())
-    }
-}
-
-impl Upgrades for Pong {
-    fn upgrade(&self) -> Upgrade {
-        Upgrade::Now
-    }
-
-    fn take_over(old: Portable<Self>) -> Result<Self, TakeOverError> {
-        Ok(Self {
-            ui: old.form.ui?.ok_or_else(|| TakeOverError::missing("ui"))?,
-            screen: old.form.screen.ok().flatten().unwrap_or_default(),
-            vs_ai: old.form.vs_ai.ok().flatten().unwrap_or(true),
-            left_y: old.form.left_y.ok().flatten().unwrap_or((COURT_HEIGHT - PADDLE_HEIGHT) * 0.5),
-            left_vy: old.form.left_vy.ok().flatten().unwrap_or(0.0),
-            right_y: old.form.right_y.ok().flatten().unwrap_or((COURT_HEIGHT - PADDLE_HEIGHT) * 0.5),
-            right_vy: old.form.right_vy.ok().flatten().unwrap_or(0.0),
-            ball_x: old.form.ball_x.ok().flatten().unwrap_or((COURT_WIDTH - BALL_SIZE) * 0.5),
-            ball_y: old.form.ball_y.ok().flatten().unwrap_or((COURT_HEIGHT - BALL_SIZE) * 0.5),
-            ball_vx: old.form.ball_vx.ok().flatten().unwrap_or(310.0),
-            ball_vy: old.form.ball_vy.ok().flatten().unwrap_or(145.0),
-            left_score: old.form.left_score.ok().flatten().unwrap_or(0),
-            right_score: old.form.right_score.ok().flatten().unwrap_or(0),
-            rally: old.form.rally.ok().flatten().unwrap_or(0),
-            stage_active: old.form.stage_active.ok().flatten().unwrap_or(true),
-            stage_paused: old.form.stage_paused.ok().flatten().unwrap_or(false),
-            sim_tick: old.form.sim_tick.ok().flatten().unwrap_or(0),
-        })
     }
 }

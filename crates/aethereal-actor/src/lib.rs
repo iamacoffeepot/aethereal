@@ -79,7 +79,7 @@ pub use answering::{Answering, Answers, Later, Refusal, Reply};
 pub use arena::{ARENA_BYTES, Arena, CARRIED, Payload};
 #[cfg(feature = "std")]
 pub use arena::{PinSource, Pinned};
-pub use ask::{Answer, Answered, AnswersByType, Askable, AskedByType, Asking, Awaited, Unanswered};
+pub use ask::{Answer, Answered, AnswersByType, Askable, AskedByType, Asking, Awaited, NoContext, Unanswered};
 pub use blob::{BlobId, HostPuts, Maker, Puts, Stored};
 #[cfg(feature = "std")]
 pub use blob::{Bytes, Pinning, Utf8, pins, within};
@@ -216,6 +216,52 @@ pub use written::Written;
 /// ```
 pub use aethereal_data_derive::Portability;
 
+/// Derives `Upgrades` for an actor struct that also derives `Portability` (ADR-0054).
+///
+/// Container `#[upgrade(…)]` accepts `now` (the default), `when = <path>` for custom readiness, and `after = <path>`
+/// for a post-construction hook returning `()` or `Result<(), TakeOverError>`. Field `#[upgrade(…)]` accepts
+/// `required`, `default = <expr>`, `reset`, `reset = <expr>`, and `map = <expr>`; unmarked fields fall back to
+/// `Default::default()` when absent or mismatched.
+///
+/// Only structs have a single field list to take over, so an enum or union is a compile error:
+///
+/// ```compile_fail
+/// use aethereal_actor::Upgrades;
+///
+/// #[derive(Upgrades)]
+/// enum Mode {
+///     A,
+///     B,
+/// }
+/// ```
+///
+/// `required`, `default`, and `reset` are mutually exclusive on a field:
+///
+/// ```compile_fail
+/// use aethereal_actor::{Portability, Upgrades};
+/// use aethereal_data::Plain;
+///
+/// #[derive(Plain, Portability, Upgrades)]
+/// struct Bad {
+///     #[upgrade(required, default = 1)]
+///     count: u32,
+/// }
+/// ```
+///
+/// `map` cannot be combined with `reset`:
+///
+/// ```compile_fail
+/// use aethereal_actor::{Portability, Upgrades};
+/// use aethereal_data::Plain;
+///
+/// #[derive(Plain, Portability, Upgrades)]
+/// struct BadResetMap {
+///     #[upgrade(reset = 1, map = |v| v + 1)]
+///     count: u32,
+/// }
+/// ```
+pub use aethereal_data_derive::Upgrades;
+
 /// Items the derives expand to; not part of the public interface.
 #[doc(hidden)]
 pub mod __derive {
@@ -225,4 +271,36 @@ pub mod __derive {
     pub use aethereal_data::KindId;
     /// The codec a field of a portable form is read with.
     pub use aethereal_data::{Decode, Schema};
+
+    /// Runs an infallible `#[actor]` handler or `begin`/`end` body and wraps its value in `Ok` (ADR-0059).
+    #[inline]
+    pub fn infallible<T>(body: impl FnOnce() -> T) -> Result<T, crate::Fault> {
+        Ok(body())
+    }
+
+    /// Maps one field's value inside a derived `Upgrades::take_over` (ADR-0054).
+    #[inline]
+    pub fn map_field<T, U>(value: T, f: impl FnOnce(T) -> U) -> U {
+        f(value)
+    }
+
+    /// Converts the return value of a `#[upgrade(after = …)]` hook (`()` or `Result<(), TakeOverError>`) into
+    /// `Result<(), TakeOverError>` (ADR-0054).
+    pub trait AfterUpgrade {
+        fn into_take_over(self) -> Result<(), crate::TakeOverError>;
+    }
+
+    impl AfterUpgrade for () {
+        #[inline]
+        fn into_take_over(self) -> Result<(), crate::TakeOverError> {
+            Ok(())
+        }
+    }
+
+    impl AfterUpgrade for Result<(), crate::TakeOverError> {
+        #[inline]
+        fn into_take_over(self) -> Result<(), crate::TakeOverError> {
+            self
+        }
+    }
 }

@@ -46,10 +46,7 @@ pub use items::{
     ProjectSidebarItem, ProjectSubtabItem, QueueFilter, QueuedMessage, QueuedMessageItem, RailSide, RecordedFrame,
     RecordedSequence, RecordingSession, StageLens, ThinkingDot, ToolCallItem, WorkerItem, WorkerStepItem,
 };
-pub use live::{
-    DeskAppend, DeskArtifactRead, DeskHead, DeskLink, DeskQuery, DeskStageMedia, DeskToolCall, DeskWindowClose,
-    DeskWindowMode,
-};
+pub use live::{DeskAppend, DeskArtifactRead, DeskHead, DeskLink, DeskQuery, DeskStageMedia, DeskToolCall};
 pub use pins::HeldPin;
 pub use sandbox::DeskStageSnapshot;
 pub use state::{Activity, DeskState, Placement, Submission, Visibility};
@@ -63,10 +60,7 @@ pub use view::{
 };
 use xray::{DeskDescribeEntry, DeskInspectPixel, XrayRuntime};
 
-use aethereal_actor::{
-    Answered, Anywhere, Beginning, Fault, Portability, Portable, TakeOverError, Tick, Turn, Upgrade, Upgrades, actor,
-    path,
-};
+use aethereal_actor::{Answered, Anywhere, Beginning, Fault, Portability, Tick, Turn, Upgrades, actor, path};
 use aethereal_bloomery_acp::{AcpSessions, AcpStreamEvent};
 use aethereal_bloomery_journal::{Advanced, Appended, ArtifactRead, HeadIs, Journal, Ref, Staged};
 use aethereal_bloomery_reactor::{Reactors, ViewQueried};
@@ -128,14 +122,17 @@ struct RuntimeSync {
 }
 
 /// Bloomery Studio v5 workbench actor.
-#[derive(Bound, Portability)]
+#[derive(Bound, Portability, Upgrades)]
 #[kind(name = "bloomery.desk")]
+#[upgrade(now, after = "Self::after_upgrade")]
 #[allow(clippy::struct_excessive_bools, reason = "independent workspace toggle flags on the Desk actor")]
 pub struct Desk {
+    #[upgrade(required)]
     pub ui: Screen,
     pub theme: WorkbenchTheme,
     pub rail_side: RailSide,
     pub projects_sidebar_open: bool,
+    #[upgrade(default = vec![Str::from_static(VOID_STAGE_ID)])]
     expanded_projects: Vec<Str>,
     pub archived_stages: Vec<Str>,
     pub deleted_stages: Vec<Str>,
@@ -143,15 +140,26 @@ pub struct Desk {
     pub queue_open: bool,
     pub drawer_tab: DrawerTab,
     pub queue_filter: QueueFilter,
+    #[upgrade(default = true)]
     workers_section_open: bool,
+    #[upgrade(default = true)]
     patches_section_open: bool,
     pub drawer_expanded: bool,
+    #[upgrade(
+        default = styles::PROJECTS_SIDEBAR_WIDTH_PIXELS,
+        map = |w| w.clamp(styles::PROJECTS_SIDEBAR_MIN_WIDTH_PIXELS, styles::PROJECTS_SIDEBAR_MAX_WIDTH_PIXELS),
+    )]
     projects_sidebar_width: f32,
+    #[upgrade(default = styles::QUEUE_PANE_WIDTH_PIXELS, map = |w| w.max(260.0))]
     drawer_width: f32,
+    #[upgrade(default = styles::SIDEBAR_WIDTH_PIXELS, map = |w| w.max(styles::SIDEBAR_WIDTH_PIXELS))]
     sidebar_width: f32,
+    #[upgrade(default = 100)]
     pub ui_scale_percent: u16,
     collapsed_review_files: Vec<Str>,
+    #[upgrade(reset = StepPending::Idle)]
     step_pending: StepPending,
+    #[upgrade(default = Str::from_static("engine/deployed"))]
     file_branch: Str,
     file_branches: Vec<(Str, Ref<Tree>)>,
     file_search_query: Str,
@@ -162,15 +170,19 @@ pub struct Desk {
     file_index_dirs_visited: u32,
     file_open: OpenFile,
     file_open_lines: Vec<Str>,
+    #[upgrade(default = true)]
     file_markdown_rendered: bool,
+    #[upgrade(default = Str::from_static("Ready"))]
     file_status: Str,
     pub effort: EffortLevel,
     pub anchor: DockAnchor,
     open_review: OpenReview,
+    #[upgrade(reset = MergingPatch::Idle)]
     merging_patch: MergingPatch,
     pub review_sabi_panel: ReviewSabiPanel,
     pub active_lens: StageLens,
     expanded_worker: ExpandedWorker,
+    #[upgrade(reset = StageRectSync::Unsynced)]
     stage_rect_sync: StageRectSync,
     pub state: DeskState,
     pub now_nanos: u64,
@@ -179,47 +191,68 @@ pub struct Desk {
     ink: u8,
     strokes: Vec<Stroke>,
     undone_strokes: Vec<Stroke>,
+    #[upgrade(reset = PenPreview::Idle)]
     pen_preview: PenPreview,
     pub pins: Vec<HeldPin>,
     pub recording: RecordingSession,
     recordings: Vec<RecordedSequence>,
+    #[upgrade(default = 1)]
     next_recording_id: u64,
+    #[upgrade(default = 1)]
     next_pin: u32,
     pub sent_attachments: Str,
+    #[upgrade(default = true)]
     markdown_raw: bool,
     pub thread: Thread,
+    #[upgrade(default = Document::new(state.draft()))]
     draft_doc: Document,
+    #[upgrade(default = true)]
     chat_open: bool,
+    #[upgrade(reset = DockDrag::Idle)]
     dock_drag: DockDrag,
+    #[upgrade(reset)]
     drawer_cache: Ephemeral<DrawerViewCache>,
+    #[upgrade(reset)]
     runtime_sync: Ephemeral<RuntimeSync>,
+    #[upgrade(reset)]
     xray: Ephemeral<XrayRuntime>,
     void_drawer_pos: VoidDrawerPos,
+    #[upgrade(reset = VoidDrawerDrag::Idle)]
     void_drawer_drag: VoidDrawerDrag,
     window: DeskWindow,
+    #[upgrade(default = Mode::Windowed)]
     window_mode: Mode,
+    #[upgrade(default = true)]
     window_focused: bool,
+    #[upgrade(default = DeskId(text!("desk")))]
     pub id: DeskId,
     link: DeskLink,
     pub stage_hub: StageHubSnapshot,
     pub queued_messages: Vec<QueuedMessage>,
+    #[upgrade(default = 1)]
     next_queued_message_id: u64,
     pub active_agent: ActiveAgent,
     pub open_agent_stage: OpenAgentStage,
+    #[upgrade(reset = AgentConnectionNotice::Healthy)]
     pub agent_notice: AgentConnectionNotice,
+    #[upgrade(reset = InlineAgentRename::Idle)]
     pub agent_rename: InlineAgentRename,
+    #[upgrade(reset = FollowedAgentSession::None)]
     pub followed_agent_session: FollowedAgentSession,
     pub agent_history_open: bool,
     pub stage_agent_timeline: Vec<AgentStageTimelineItem>,
     pub selected_profile: Str,
     pub selected_model: SessionModelChoice,
     pub session_capabilities: SessionCapabilities,
+    #[upgrade(reset = PendingAgentConfig::None)]
     pub pending_agent_config: PendingAgentConfig,
     pub history_filter: HistoryFilter,
     pub history_search: Str,
     pub draft_agent_tabs: Vec<DraftAgentTab>,
     pub open_agent_tabs: Vec<OpenAgentTab>,
+    #[upgrade(reset)]
     project_active_agent: Vec<(Str, ActiveAgent)>,
+    #[upgrade(default = 1)]
     next_draft_agent_id: u64,
     pub last_used_agent_config: LastUsedAgentConfig,
     pending_draft_bind: PendingDraftBind,
@@ -511,6 +544,12 @@ impl Controls for Desk {
 }
 
 impl Desk {
+    /// Rebuilds ephemeral file and review view caches after live-upgrade state takeover.
+    fn after_upgrade(&mut self) {
+        self.refresh_file_view_cache();
+        self.refresh_review_view_cache();
+    }
+
     /// Toggles Desk focus/play mode or dismisses open popovers/markup tools on `F1` / `Alt+Backquote`.
     fn toggle_desk_mode(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.pen_preview.clear();
@@ -699,19 +738,12 @@ impl Desk {
     }
 
     #[answer]
-    #[allow(clippy::unnecessary_wraps, reason = "actor answer handler returns Result<(), Fault>")]
-    fn stage_snapshot_read(
-        &mut self,
-        (answered, _): (Answered<StageHubSnapshot>, DeskStageSnapshot),
-    ) -> Result<(), Fault> {
+    fn stage_snapshot_read(&mut self, (answered, _): (Answered<StageHubSnapshot>, DeskStageSnapshot)) {
         self.on_sandbox_stage_snapshot(answered);
-
-        Ok(())
     }
 
     #[tell]
-    #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result<(), Fault>")]
-    fn stage_runtime_fault(&mut self, fault: StageRuntimeFault, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn stage_runtime_fault(&mut self, fault: StageRuntimeFault, turn: &mut Turn<'_, Self>) {
         let now_seconds = turn.wall_time().millis() / 1000;
         let reason = text!("{}: {}", fault.source, fault.detail);
         self.agent_notice = AgentConnectionNotice::Detached { reason };
@@ -719,7 +751,6 @@ impl Desk {
         if self.is_waiting() {
             self.end_turn(Str::empty(), now_seconds);
         }
-        Ok(())
     }
 
     #[tell]
@@ -777,10 +808,8 @@ impl Desk {
     }
 
     #[tell]
-    fn unpin(&mut self, _: Unpin, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn unpin(&mut self, _: Unpin, turn: &mut Turn<'_, Self>) {
         turn.close();
-
-        Ok(())
     }
 
     #[tell]
@@ -789,11 +818,8 @@ impl Desk {
     }
 
     #[tell]
-    #[allow(clippy::unnecessary_wraps, reason = "actor handler signature returns Result")]
-    fn stream_event(&mut self, event: AcpStreamEvent, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn stream_event(&mut self, event: AcpStreamEvent, turn: &mut Turn<'_, Self>) {
         self.on_stream_event(event, turn);
-
-        Ok(())
     }
 
     #[answer]
@@ -811,11 +837,8 @@ impl Desk {
     }
 
     #[tell]
-    #[allow(clippy::unnecessary_wraps, reason = "actor handler signature returns Result")]
-    fn tools_sheets(&mut self, sheets: Sheets, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn tools_sheets(&mut self, sheets: Sheets) {
         self.on_tools_sheets(&sheets);
-
-        Ok(())
     }
 
     #[answer]
@@ -866,14 +889,12 @@ impl Desk {
     }
 
     #[answer]
-    #[allow(clippy::unnecessary_wraps, reason = "actor answer handler returns Result")]
     fn artifact_read(
         &mut self,
         (answered, reading): (Answered<ArtifactRead>, DeskArtifactRead),
         turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
+    ) {
         self.on_artifact_read(answered, reading, turn);
-        Ok(())
     }
 
     #[tell]
@@ -894,24 +915,10 @@ impl Desk {
     }
 
     #[answer]
-    #[allow(clippy::unnecessary_wraps, reason = "actor answer handler returns Result")]
-    fn window_mode_set(
-        &mut self,
-        _: (Answered<ModeSet>, DeskWindowMode),
-        _turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        Ok(())
-    }
+    fn window_mode_set(&mut self, _: Answered<ModeSet>) {}
 
     #[answer]
-    #[allow(clippy::unnecessary_wraps, reason = "actor answer handler returns Result")]
-    fn window_closed(
-        &mut self,
-        _: (Answered<Closed>, DeskWindowClose),
-        _turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        Ok(())
-    }
+    fn window_closed(&mut self, _: Answered<Closed>) {}
 
     #[answer]
     fn inspected_pixel(
@@ -938,133 +945,6 @@ impl Desk {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         self.on_bloom_file_picked(answered, target, turn)
-    }
-}
-
-impl Upgrades for Desk {
-    fn upgrade(&self) -> Upgrade {
-        Upgrade::Now
-    }
-
-    #[allow(clippy::too_many_lines, reason = "flat field-by-field Portable<Desk> live-upgrade constructor")]
-    fn take_over(old: Portable<Self>) -> Result<Self, TakeOverError> {
-        let state: DeskState = old.form.state.ok().flatten().unwrap_or_default();
-        let draft_doc = old.form.draft_doc.ok().flatten().unwrap_or_else(|| Document::new(state.draft()));
-        let thread = old.form.thread.ok().flatten().unwrap_or_default();
-
-        let mut desk = Self {
-            ui: old.form.ui?.ok_or_else(|| TakeOverError::missing("ui"))?,
-            theme: old.form.theme.ok().flatten().unwrap_or_default(),
-            rail_side: old.form.rail_side.ok().flatten().unwrap_or_default(),
-            projects_sidebar_open: old.form.projects_sidebar_open.ok().flatten().unwrap_or(false),
-            expanded_projects: old
-                .form
-                .expanded_projects
-                .ok()
-                .flatten()
-                .unwrap_or_else(|| vec![Str::from_static(VOID_STAGE_ID)]),
-            archived_stages: old.form.archived_stages.ok().flatten().unwrap_or_default(),
-            deleted_stages: old.form.deleted_stages.ok().flatten().unwrap_or_default(),
-            archived_section_open: old.form.archived_section_open.ok().flatten().unwrap_or(false),
-            queue_open: old.form.queue_open.ok().flatten().unwrap_or(false),
-            drawer_tab: old.form.drawer_tab.ok().flatten().unwrap_or_default(),
-            queue_filter: old.form.queue_filter.ok().flatten().unwrap_or_default(),
-            workers_section_open: old.form.workers_section_open.ok().flatten().unwrap_or(true),
-            patches_section_open: old.form.patches_section_open.ok().flatten().unwrap_or(true),
-            drawer_expanded: old.form.drawer_expanded.ok().flatten().unwrap_or(false),
-            projects_sidebar_width: old
-                .form
-                .projects_sidebar_width
-                .ok()
-                .flatten()
-                .unwrap_or(styles::PROJECTS_SIDEBAR_WIDTH_PIXELS)
-                .clamp(styles::PROJECTS_SIDEBAR_MIN_WIDTH_PIXELS, styles::PROJECTS_SIDEBAR_MAX_WIDTH_PIXELS),
-            drawer_width: old.form.drawer_width.ok().flatten().unwrap_or(styles::QUEUE_PANE_WIDTH_PIXELS).max(260.0),
-            sidebar_width: old
-                .form
-                .sidebar_width
-                .ok()
-                .flatten()
-                .unwrap_or(styles::SIDEBAR_WIDTH_PIXELS)
-                .max(styles::SIDEBAR_WIDTH_PIXELS),
-            ui_scale_percent: old.form.ui_scale_percent.ok().flatten().unwrap_or(100),
-            collapsed_review_files: old.form.collapsed_review_files.ok().flatten().unwrap_or_default(),
-            step_pending: StepPending::Idle,
-            file_branch: old.form.file_branch.ok().flatten().unwrap_or_else(|| Str::from_static("engine/deployed")),
-            file_branches: old.form.file_branches.ok().flatten().unwrap_or_default(),
-            file_search_query: old.form.file_search_query.ok().flatten().unwrap_or_else(Str::empty),
-            file_dir_stack: old.form.file_dir_stack.ok().flatten().unwrap_or_default(),
-            file_entries: old.form.file_entries.ok().flatten().unwrap_or_default(),
-            file_branch_index: old.form.file_branch_index.ok().flatten().unwrap_or_default(),
-            file_index_root: old.form.file_index_root.ok().flatten().unwrap_or_default(),
-            file_index_dirs_visited: old.form.file_index_dirs_visited.ok().flatten().unwrap_or(0),
-            file_open: old.form.file_open.ok().flatten().unwrap_or_default(),
-            file_open_lines: old.form.file_open_lines.ok().flatten().unwrap_or_default(),
-            file_markdown_rendered: old.form.file_markdown_rendered.ok().flatten().unwrap_or(true),
-            file_status: old.form.file_status.ok().flatten().unwrap_or_else(|| Str::from_static("Ready")),
-            effort: old.form.effort.ok().flatten().unwrap_or_default(),
-            anchor: old.form.anchor.ok().flatten().unwrap_or_default(),
-            open_review: old.form.open_review.ok().flatten().unwrap_or_default(),
-            merging_patch: MergingPatch::Idle,
-            review_sabi_panel: old.form.review_sabi_panel.ok().flatten().unwrap_or_default(),
-            active_lens: old.form.active_lens.ok().flatten().unwrap_or_default(),
-            expanded_worker: old.form.expanded_worker.ok().flatten().unwrap_or_default(),
-            stage_rect_sync: StageRectSync::Unsynced,
-            state,
-            now_nanos: old.form.now_nanos.ok().flatten().unwrap_or(0),
-            wall_now_secs: old.form.wall_now_secs.ok().flatten().unwrap_or(0),
-            tool: old.form.tool.ok().flatten().unwrap_or_default(),
-            ink: old.form.ink.ok().flatten().unwrap_or(0),
-            strokes: old.form.strokes.ok().flatten().unwrap_or_default(),
-            undone_strokes: old.form.undone_strokes.ok().flatten().unwrap_or_default(),
-            pen_preview: PenPreview::Idle,
-            pins: old.form.pins.ok().flatten().unwrap_or_default(),
-            recording: old.form.recording.ok().flatten().unwrap_or_default(),
-            recordings: old.form.recordings.ok().flatten().unwrap_or_default(),
-            next_recording_id: old.form.next_recording_id.ok().flatten().unwrap_or(1),
-            next_pin: old.form.next_pin.ok().flatten().unwrap_or(1),
-            sent_attachments: old.form.sent_attachments.ok().flatten().unwrap_or_default(),
-            markdown_raw: old.form.markdown_raw.ok().flatten().unwrap_or(true),
-            thread,
-            draft_doc,
-            chat_open: old.form.chat_open.ok().flatten().unwrap_or(true),
-            dock_drag: DockDrag::Idle,
-            drawer_cache: Ephemeral::default(),
-            runtime_sync: Ephemeral::default(),
-            xray: Ephemeral::default(),
-            void_drawer_pos: old.form.void_drawer_pos.ok().flatten().unwrap_or_default(),
-            void_drawer_drag: VoidDrawerDrag::Idle,
-            window: old.form.window.ok().flatten().unwrap_or_default(),
-            window_mode: old.form.window_mode.ok().flatten().unwrap_or(Mode::Windowed),
-            window_focused: old.form.window_focused.ok().flatten().unwrap_or(true),
-            id: old.form.id.ok().flatten().unwrap_or_else(|| DeskId(text!("desk"))),
-            link: old.form.link.ok().flatten().unwrap_or_default(),
-            stage_hub: old.form.stage_hub.ok().flatten().unwrap_or_default(),
-            queued_messages: old.form.queued_messages.ok().flatten().unwrap_or_default(),
-            next_queued_message_id: old.form.next_queued_message_id.ok().flatten().unwrap_or(1),
-            active_agent: old.form.active_agent.ok().flatten().unwrap_or_default(),
-            open_agent_stage: old.form.open_agent_stage.ok().flatten().unwrap_or_default(),
-            agent_notice: AgentConnectionNotice::Healthy,
-            agent_rename: InlineAgentRename::Idle,
-            followed_agent_session: FollowedAgentSession::None,
-            agent_history_open: old.form.agent_history_open.ok().flatten().unwrap_or(false),
-            stage_agent_timeline: old.form.stage_agent_timeline.ok().flatten().unwrap_or_default(),
-            selected_profile: old.form.selected_profile.ok().flatten().unwrap_or_else(Str::empty),
-            selected_model: old.form.selected_model.ok().flatten().unwrap_or_default(),
-            session_capabilities: old.form.session_capabilities.ok().flatten().unwrap_or_default(),
-            pending_agent_config: PendingAgentConfig::None,
-            history_filter: old.form.history_filter.ok().flatten().unwrap_or_default(),
-            history_search: old.form.history_search.ok().flatten().unwrap_or_else(Str::empty),
-            draft_agent_tabs: old.form.draft_agent_tabs.ok().flatten().unwrap_or_default(),
-            open_agent_tabs: old.form.open_agent_tabs.ok().flatten().unwrap_or_default(),
-            project_active_agent: Vec::new(),
-            next_draft_agent_id: old.form.next_draft_agent_id.ok().flatten().unwrap_or(1),
-            last_used_agent_config: old.form.last_used_agent_config.ok().flatten().unwrap_or_default(),
-            pending_draft_bind: old.form.pending_draft_bind.ok().flatten().unwrap_or_default(),
-        };
-        desk.refresh_file_view_cache();
-        desk.refresh_review_view_cache();
-        Ok(desk)
     }
 }
 
