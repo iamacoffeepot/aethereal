@@ -129,6 +129,19 @@ pub(super) enum Main {
     Made(u64),
 }
 
+/// A window's previous main frame displaced by a frame step, held until a [`CreateBundle`](crate::bundle::CreateBundle)
+/// commits or rolls back.
+pub struct ReplacedMain {
+    window: WindowId,
+    previous: PreviousMain,
+}
+
+/// What a window's main frame was before a frame step replaced it.
+enum PreviousMain {
+    Own,
+    Made { id: u64, owner: ActorId, walk: Box<Walk> },
+}
+
 impl Renderer {
     pub(crate) fn handle_shape_of(&mut self, of: ShapeOf, turn: &mut Turn<'_, Self>) -> Result<Shaped, Fault> {
         let kept = turn.open(&mut self.kept)?;
@@ -450,6 +463,17 @@ impl Kept {
         create: CreateFrame,
         maker: ActorId,
     ) -> Result<Framed, FrameRefused> {
+        self.frame_replacing(device, create, maker).map(|(framed, _)| framed)
+    }
+
+    /// Makes the frame `create` for `maker`, returning any displaced window main frame so an atomic bundle can restore
+    /// it on rollback.
+    pub fn frame_replacing(
+        &mut self,
+        device: &wgpu::Device,
+        create: CreateFrame,
+        maker: ActorId,
+    ) -> Result<(Framed, Option<ReplacedMain>), FrameRefused> {
         let id = self.ids.next();
         let (end, format, size) = match create.ends {
             Ends::Window(window) => {
@@ -483,22 +507,45 @@ impl Kept {
         let made = walk.frame(id);
         self.frames.keep(id, maker, walk);
 
+        let mut displaced = None;
         let framed = if let Some(texture) = texture {
             Framed::Texture { frame: FrameId { id }, texture: TextureId { id: texture } }
         } else {
-            // The frame it replaces is the window's no longer, and is dropped: a window has one main frame.
+            // The frame it replaces is the window's no longer: a window has one main frame.
             let shown = self.windows.iter_mut().find(|windowed| made == Frame::Main(windowed.window));
             if let Some(windowed) = shown {
+                let window = windowed.window;
                 let replaced = mem::replace(&mut windowed.main, Main::Made(id));
-                if let Main::Made(replaced) = replaced {
-                    self.frames.forget(replaced);
-                }
+                let previous = match replaced {
+                    Main::Own => PreviousMain::Own,
+                    Main::Made(old_id) => match self.frames.take_any(old_id) {
+                        Some((owner, walk)) => PreviousMain::Made { id: old_id, owner, walk: Box::new(walk) },
+                        None => PreviousMain::Own,
+                    },
+                };
+                displaced = Some(ReplacedMain { window, previous });
             }
             Framed::Made(FrameId { id })
         };
         self.reorder();
 
-        Ok(framed)
+        Ok((framed, displaced))
+    }
+
+    /// Restores a window's previous main frame displaced during a rolled-back
+    /// [`CreateBundle`](crate::bundle::CreateBundle).
+    pub fn restore_main(&mut self, replaced: ReplacedMain) {
+        let ReplacedMain { window, previous } = replaced;
+        let restored = match previous {
+            PreviousMain::Own => Main::Own,
+            PreviousMain::Made { id, owner, walk } => {
+                self.frames.keep(id, owner, *walk);
+                Main::Made(id)
+            }
+        };
+        if let Some(windowed) = self.windowed_mut(window) {
+            windowed.main = restored;
+        }
     }
 
     /// Orders offscreen frames (`Texture` and `Compute`) to run each after the frames it reads.

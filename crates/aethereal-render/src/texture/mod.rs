@@ -140,7 +140,7 @@ impl Texture3dId {
     }
 }
 
-#[cfg(feature = "host")]
+#[cfg(any(feature = "host", test))]
 impl Texture3dId {
     /// Constructs a 3D texture identifier for host-side renderer internals.
     #[doc(hidden)]

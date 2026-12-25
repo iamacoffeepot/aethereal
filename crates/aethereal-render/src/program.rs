@@ -39,6 +39,95 @@ pub struct CreateProgram {
     pub shape: Shape,
 }
 
+impl CreateProgram {
+    /// Starts a draw program from `wgsl`, `vertex`, `fragment`, `layout`, and `shape`, defaulting to opaque blending,
+    /// depth off, no culling, no alpha-to-coverage, no per-instance records, and no bindings or pass reads.
+    #[must_use]
+    pub fn new(wgsl: Bytes, vertex: Str, fragment: Str, layout: VertexLayout, shape: Shape) -> Self {
+        Self {
+            wgsl,
+            vertex,
+            fragment,
+            layout,
+            instances: PerInstance::None,
+            bindings: Vec::new(),
+            reads: Vec::new(),
+            state: Fixed::uniform(Blend::Opaque, Depth::Off, Cull::None, Coverage::Off),
+            shape,
+        }
+    }
+
+    /// Sets per-instance vertex records with `layout`.
+    #[must_use]
+    pub fn with_instances(mut self, layout: VertexLayout) -> Self {
+        self.instances = PerInstance::Records(layout);
+        self
+    }
+
+    /// Replaces the declared resource bindings with `bindings`.
+    #[must_use]
+    pub fn with_bindings(mut self, bindings: Vec<Binding>) -> Self {
+        self.bindings = bindings;
+        self
+    }
+
+    /// Appends one resource binding at `@group(group) @binding(binding)`.
+    #[must_use]
+    pub fn with_binding(mut self, group: u32, binding: u32, kind: BindingKind) -> Self {
+        self.bindings.push(Binding { group, binding, kind });
+        self
+    }
+
+    /// Sets the frame targets read at group 0.
+    #[must_use]
+    pub fn with_reads(mut self, reads: Vec<Read>) -> Self {
+        self.reads = reads;
+        self
+    }
+
+    /// Replaces the fixed pipeline state.
+    #[must_use]
+    pub const fn with_state(mut self, state: Fixed) -> Self {
+        self.state = state;
+        self
+    }
+
+    /// Sets uniform blending across all colour targets with all colour channels written.
+    #[must_use]
+    pub const fn with_blend(mut self, blend: Blend) -> Self {
+        self.state.targets = TargetStates::uniform(blend);
+        self
+    }
+
+    /// Sets explicit per-target blend and write-mask states.
+    #[must_use]
+    pub const fn with_targets(mut self, targets: TargetStates) -> Self {
+        self.state.targets = targets;
+        self
+    }
+
+    /// Sets fixed depth testing and writing state.
+    #[must_use]
+    pub const fn with_depth(mut self, depth: Depth) -> Self {
+        self.state.depth = depth;
+        self
+    }
+
+    /// Sets triangle face culling mode.
+    #[must_use]
+    pub const fn with_cull(mut self, cull: Cull) -> Self {
+        self.state.cull = cull;
+        self
+    }
+
+    /// Sets alpha-to-coverage mode.
+    #[must_use]
+    pub const fn with_coverage(mut self, coverage: Coverage) -> Self {
+        self.state.coverage = coverage;
+        self
+    }
+}
+
 /// What a program's vertex stage reads once per instance (ADR-0023).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.render.per_instance")]
@@ -57,6 +146,62 @@ pub struct Binding {
     pub group: u32,
     pub binding: u32,
     pub kind: BindingKind,
+}
+
+impl Binding {
+    /// Declares a binding of `kind` at `@group(group) @binding(binding)`.
+    #[must_use]
+    pub const fn new(group: u32, binding: u32, kind: BindingKind) -> Self {
+        Self { group, binding, kind }
+    }
+
+    /// Declares a uniform buffer binding of `bytes` bytes.
+    #[must_use]
+    pub const fn uniform(group: u32, binding: u32, bytes: u32) -> Self {
+        Self { group, binding, kind: BindingKind::Uniform { bytes } }
+    }
+
+    /// Declares a read-only storage buffer binding of at least `bytes` bytes.
+    #[must_use]
+    pub const fn storage_read(group: u32, binding: u32, bytes: u32) -> Self {
+        Self { group, binding, kind: BindingKind::Storage { bytes, access: Access::Read } }
+    }
+
+    /// Declares a read-write storage buffer binding of at least `bytes` bytes.
+    #[must_use]
+    pub const fn storage_write(group: u32, binding: u32, bytes: u32) -> Self {
+        Self { group, binding, kind: BindingKind::Storage { bytes, access: Access::Write } }
+    }
+
+    /// Declares a 2D sampled float texture binding.
+    #[must_use]
+    pub const fn texture(group: u32, binding: u32) -> Self {
+        Self { group, binding, kind: BindingKind::Texture }
+    }
+
+    /// Declares a 3D sampled float texture binding.
+    #[must_use]
+    pub const fn texture_3d(group: u32, binding: u32) -> Self {
+        Self { group, binding, kind: BindingKind::Texture3d }
+    }
+
+    /// Declares a compute-writable 3D storage texture binding.
+    #[must_use]
+    pub const fn storage_texture_3d(group: u32, binding: u32, format: StorageTexture3dFormat) -> Self {
+        Self { group, binding, kind: BindingKind::StorageTexture3d { format } }
+    }
+
+    /// Declares a filtering sampler binding.
+    #[must_use]
+    pub const fn sampler(group: u32, binding: u32) -> Self {
+        Self { group, binding, kind: BindingKind::Sampler }
+    }
+
+    /// Declares a hardware comparison sampler binding.
+    #[must_use]
+    pub const fn comparison_sampler(group: u32, binding: u32) -> Self {
+        Self { group, binding, kind: BindingKind::ComparisonSampler }
+    }
 }
 
 /// What a program binds at one place.

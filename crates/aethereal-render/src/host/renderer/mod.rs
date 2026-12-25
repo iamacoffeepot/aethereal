@@ -1,5 +1,6 @@
 //! The renderer: the root that owns the GPU, makes what actors ask it for, and draws each frame (ADR-0021).
 
+mod bundle;
 mod frames;
 mod groups;
 mod marks;
