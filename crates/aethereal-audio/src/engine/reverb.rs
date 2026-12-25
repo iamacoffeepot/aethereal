@@ -22,6 +22,9 @@ pub const DEFAULT_MAX_REVERB_PARTITIONS: usize = 512;
 /// Maximum reverb predelay supported in milliseconds.
 const MAX_PREDELAY_MILLIS: f32 = 250.0;
 
+/// Minimum stereo channel L2 energy required before scaling a decoded WAV impulse response to unit energy.
+const MIN_NORMALIZATION_ENERGY: f64 = 1e-9;
+
 /// Pre-partitioned, immutable stereo impulse response ready for lock-free real-time convolution.
 #[derive(Debug)]
 pub struct ConvolverIr {
@@ -34,11 +37,11 @@ pub struct ConvolverIr {
 }
 
 impl ConvolverIr {
-    /// Pre-transforms a stereo time-domain impulse response into frequency-domain partitions off the audio thread.
+    /// Pre-transforms a raw stereo time-domain impulse response into frequency-domain partitions off the audio thread.
     ///
-    /// `partition_frames` must be a power of two (`>= 16`). If `left` and `right` differ in length, the shorter
-    /// channel is zero-padded to match the longer channel. Returns `None` if `partition_frames` is invalid or both
-    /// slices are empty.
+    /// Impulse samples keep their exact input gain without energy normalization. `partition_frames` must be a power of
+    /// two (`>= 16`). If `left` and `right` differ in length, the shorter channel is zero-padded to match the longer
+    /// channel. Returns `None` if `partition_frames` is invalid or both slices are empty.
     #[must_use]
     #[allow(clippy::cast_possible_truncation)]
     pub fn from_stereo_ir(
@@ -83,8 +86,9 @@ impl ConvolverIr {
     }
 
     /// Decodes a RIFF/WAVE impulse response from `wav_bytes`, resamples it to `target_sample_rate_hertz`, truncates it
-    /// to at most `max_partitions` partitions, and pre-transforms it into frequency-domain partitions off the audio
-    /// thread.
+    /// to at most `max_partitions` partitions, normalizes non-silent impulse responses to unit stereo L2 energy
+    /// (`max(sqrt(sum(left^2)), sqrt(sum(right^2))) == 1.0`, preserving left/right balance), and pre-transforms it into
+    /// frequency-domain partitions off the audio thread.
     pub fn from_wav_bytes(
         wav_bytes: &[u8],
         target_sample_rate_hertz: u32,
@@ -102,10 +106,11 @@ impl ConvolverIr {
         }
 
         let decoded = decode_wav(wav_bytes)?;
-        let resampled = resample_stereo(&decoded, target_sample_rate_hertz);
+        let mut resampled = resample_stereo(&decoded, target_sample_rate_hertz);
         let max_frames = max_partitions.saturating_mul(partition_frames);
         let left_len = resampled.left.len().min(max_frames);
         let right_len = resampled.right.len().min(max_frames);
+        normalize_stereo_ir_unit_energy(&mut resampled.left[..left_len], &mut resampled.right[..right_len]);
 
         Self::from_stereo_ir(
             &resampled.left[..left_len],
@@ -138,6 +143,42 @@ impl ConvolverIr {
     #[must_use]
     pub const fn duration_millis(&self) -> u32 {
         self.duration_millis
+    }
+}
+
+#[allow(clippy::cast_possible_truncation)]
+fn normalize_stereo_ir_unit_energy(left: &mut [f32], right: &mut [f32]) {
+    let max_energy = channel_energy(left).max(channel_energy(right));
+    if !max_energy.is_finite() || max_energy <= MIN_NORMALIZATION_ENERGY {
+        left.fill(0.0);
+        right.fill(0.0);
+        return;
+    }
+
+    let scale = (1.0 / max_energy) as f32;
+    scale_finite_samples(left, scale);
+    scale_finite_samples(right, scale);
+}
+
+fn channel_energy(samples: &[f32]) -> f64 {
+    let mut sum_squares = 0.0_f64;
+    for &sample in samples {
+        if sample.is_finite() {
+            let value = f64::from(sample);
+            sum_squares += value * value;
+        }
+    }
+
+    sum_squares.sqrt()
+}
+
+fn scale_finite_samples(samples: &mut [f32], scale: f32) {
+    for sample in samples {
+        *sample = if sample.is_finite() {
+            *sample * scale
+        } else {
+            0.0
+        };
     }
 }
 
