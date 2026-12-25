@@ -473,3 +473,42 @@ fn a_program_turning_its_alpha_into_coverage_on_one_sample_is_refused() {
     assert_eq!(checked(&single), Err(ProgramRefused::Coverage));
     assert_eq!(checked(&uncovered), Ok(()));
 }
+
+#[test]
+fn a_draw_program_checks_3d_sampled_textures_and_refuses_storage_3d_textures() {
+    // Catches a 2D `Texture` binding accepted for WGSL `texture_3d<f32>`, a 3D `Texture3d` binding accepted for
+    // `texture_2d<f32>`, or a `StorageTexture3d` binding allowed on a fragment draw program.
+    const VOLUME_DRAW: &str = "
+@group(0) @binding(0) var vol: texture_3d<f32>;
+@group(0) @binding(1) var samp: sampler;
+
+@vertex
+fn place(@location(0) pos: vec3<f32>) -> @builtin(position) vec4<f32> {
+    return vec4(pos, 1.0);
+}
+
+@fragment
+fn shade() -> @location(0) vec4<f32> {
+    return textureSampleLevel(vol, samp, vec3(0.5, 0.5, 0.5), 0.0);
+}
+";
+    let mut valid = program();
+    valid.wgsl = VOLUME_DRAW.into();
+    valid.vertex = text!("place");
+    valid.layout = VertexLayout {
+        stride: 12,
+        attributes: vec![Attribute { location: 0, format: VertexFormat::Float32x3, offset: 0 }],
+    };
+    valid.bindings = vec![
+        Binding { group: 0, binding: 0, kind: BindingKind::Texture3d },
+        Binding { group: 0, binding: 1, kind: BindingKind::Sampler },
+    ];
+    let mut two_d_for_three_d = valid.clone();
+    two_d_for_three_d.bindings[0].kind = BindingKind::Texture;
+    let mut storage_on_draw = valid.clone();
+    storage_on_draw.bindings[0].kind = BindingKind::StorageTexture3d { format: StorageTexture3dFormat::Rgba16Float };
+
+    assert_eq!(checked(&valid), Ok(()));
+    assert_eq!(checked(&two_d_for_three_d), Err(ProgramRefused::Mismatch { group: 0, binding: 0 }));
+    assert_eq!(checked(&storage_on_draw), Err(ProgramRefused::Writes { group: 0, binding: 0 }));
+}

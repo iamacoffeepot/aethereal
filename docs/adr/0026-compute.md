@@ -67,6 +67,7 @@ enum Access { Read, Write }   // var<storage, read>, var<storage, read_write>
 
 - A compute program binds storage either way. A draw program or an effect binds it only to read, and one whose shader writes storage is refused, as ADR-0023 refused it.
 - A binding listed `Write` that the shader only reads is refused, as is one listed `Read` that it writes: what a program says it writes is what it writes.
+- **Compute programs may also write 3D storage textures** (`BindingKind::StorageTexture3d { format }`, matching WGSL `texture_storage_3d<rgba8unorm, write>` or `texture_storage_3d<rgba16float, write>` with `WriteOnly` access for WebGPU portability). Draw programs and effects refuse `StorageTexture3d` (`ProgramRefused::Writes`), and per-stage storage-texture counts are checked against `max_storage_textures_per_shader_stage`. Binding a `Texture3dId` to a `StorageTexture3d` slot requires `writable == true` and a matching format (`JoinRefused::Mismatch`), is restricted to the volume's maker (`DispatchRefused::NotOwner`), refuses same-dispatch aliasing with sampled or other storage bindings (`DispatchRefused::Aliased`), and participates in the same-pass `Written` rule and cross-frame topological ordering / `Round` cycle checks as writable storage buffers.
 
 **A dispatch is one compute program, run in one compute pass, with what it binds, over a count of invocations:**
 
@@ -164,7 +165,7 @@ enum Invocations {
 - The render root handles two more kinds, `CreateCompute` and `CreateDispatch`, within an actor's 64 (ADR-0013: `HandledList`). A dispatch run once is a `CreateDispatch` too, and its maker handles one kind more, `DispatchRan`.
 - A dispatch made until released does no work while its frame is not drawn, so a simulation stepped by one stops while its window is covered or its program's cycles run undrawn, and resumes with the next cycle that draws it. Work that must be done, such as seeding or clearing storage before it is read, is a dispatch that runs once, listed where it must run, and `DispatchRan` is what says it is done.
 - What is decided separately, each when it is needed:
-  - **Compute that writes textures**, storage textures.
+  - **2D storage textures and read-write storage textures** (3D write-only storage textures are covered above).
   - **Many draws from one storage, and a count of draws the GPU writes**: multi-draw indirect, which WebGPU does not have (ADR-0021), and how many draws a storage holds.
   - **Storage another actor writes.**
   - **Workgroup memory and subgroups beyond what WGSL gives every device.**

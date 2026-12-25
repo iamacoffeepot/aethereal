@@ -23,7 +23,9 @@ use crate::shape::Shape;
 use crate::storage::{CreateStorage, CreateZeroedStorage, Stored, WriteStorage};
 
 use crate::host::check::uniforms;
-use crate::texture::{self, CreateTexture, TextureFormat, TextureId, Textured};
+use crate::texture::{
+    self, CreateTexture, CreateTexture3d, Texture3dId, TextureFormat, TextureId, Textured, Textured3d, WriteTexture3d,
+};
 use crate::uniforms::{CreateUniforms, Uniformed, UniformsId, WriteUniforms};
 use aethereal_actor::{Fault, Level, Turn};
 use aethereal_data::{ActorId, Str};
@@ -42,6 +44,18 @@ pub(super) struct Texture {
     pub(super) view: wgpu::TextureView,
     pub(super) format: TextureFormat,
     pub(super) origin: Origin,
+}
+
+/// A 3D texture on the GPU, the view a program samples or compute writes through, its dimensions and format, and
+/// whether it was created with `STORAGE_BINDING`.
+pub struct Texture3d {
+    pub made: wgpu::Texture,
+    pub view: wgpu::TextureView,
+    pub width: u32,
+    pub height: u32,
+    pub depth: u32,
+    pub format: TextureFormat,
+    pub writable: bool,
 }
 
 /// What a texture holds: the pixels it was made of, or what the frame of this id draws into it at each `Render`.
@@ -134,6 +148,44 @@ pub(super) fn uploaded(
     Texture { made, view, format, origin: Origin::Pixels }
 }
 
+/// A 3D texture made on `device` and optionally written through `queue` when `pixels` is non-empty, checked before:
+/// sampled, writable by compute when `writable` is `true`, and updatable by its maker.
+pub fn uploaded_3d(
+    (device, queue): Opened<'_>,
+    (width, height, depth): (u32, u32, u32),
+    format: TextureFormat,
+    writable: bool,
+    pixels: &[u8],
+) -> Texture3d {
+    let size = wgpu::Extent3d { width, height, depth_or_array_layers: depth };
+    let mut usage =
+        wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC;
+    if writable {
+        usage |= wgpu::TextureUsages::STORAGE_BINDING;
+    }
+    let made = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D3,
+        format: format.wgpu(),
+        usage,
+        view_formats: &[],
+    });
+    if !pixels.is_empty() {
+        let layout = wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(width * format.bytes()),
+            rows_per_image: Some(height),
+        };
+        queue.write_texture(made.as_image_copy(), pixels, layout, size);
+    }
+    let view = made.create_view(&wgpu::TextureViewDescriptor::default());
+
+    Texture3d { made, view, width, height, depth, format, writable }
+}
+
 // The renderer is a root, made by the chassis that opened the GPU (ADR-0021, ADR-0022).
 
 impl Renderer {
@@ -182,6 +234,71 @@ impl Renderer {
         let id = self.made(turn, |kept, id, maker| kept.textures.keep(id, maker, texture))?;
 
         Ok(Textured::Made(TextureId { id }))
+    }
+
+    pub fn handle_create_texture_3d(
+        &mut self,
+        create: CreateTexture3d,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Textured3d, Fault> {
+        let CreateTexture3d { width, height, depth, format, writable, pixels } = create;
+        let pixels = turn.read(&pixels).to_vec();
+        let limits = turn.open(&mut self.gpu)?.device().limits();
+        let most = limits.max_texture_dimension_3d;
+        let most_bytes = texture::MAX_TEXTURE_3D_BYTES.min(limits.max_buffer_size);
+        if let Err(why) = texture::check_3d((width, height, depth), format, writable, &pixels, (most, most_bytes)) {
+            return Ok(Textured3d::Refused(why));
+        }
+
+        let gpu = turn.open(&mut self.gpu)?;
+        let made = uploaded_3d((gpu.device(), gpu.queue()), (width, height, depth), format, writable, &pixels);
+        if !pixels.is_empty() {
+            self.watch.uploaded(pixels.len());
+        }
+        let id = self.made(turn, |kept, id, maker| kept.textures_3d.keep(id, maker, made))?;
+
+        Ok(Textured3d::Made(Texture3dId::new(id)))
+    }
+
+    pub fn handle_write_texture_3d(&mut self, write: &WriteTexture3d, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let by = turn.sender().id();
+        let pixels = turn.read(&write.pixels).to_vec();
+        let kept = turn.open(&mut self.kept)?;
+        let written = kept.textures_3d.owned(write.texture.raw(), by, |texture| {
+            let expected = texture::volume_bytes((texture.width, texture.height, texture.depth), texture.format);
+            let fits = pixels.len() as u64 == expected;
+            let desc = (texture.made.clone(), (texture.width, texture.height, texture.depth), texture.format);
+            (fits, desc)
+        });
+        let (made, (width, height, depth), format) = match written {
+            Owned::Mine((true, desc)) => desc,
+            Owned::Mine((false, _)) => {
+                turn.log(
+                    Level::Warn,
+                    format_args!("{:?} was not written: pixel bytes do not match volume", write.texture),
+                );
+                return Ok(());
+            }
+            Owned::NotOwner => {
+                turn.log(Level::Warn, format_args!("{:?} was not written: another made it", write.texture));
+                return Ok(());
+            }
+            Owned::Unknown => {
+                turn.log(Level::Warn, format_args!("{:?} was not written: no such thing", write.texture));
+                return Ok(());
+            }
+        };
+
+        let size = wgpu::Extent3d { width, height, depth_or_array_layers: depth };
+        let layout = wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(width * format.bytes()),
+            rows_per_image: Some(height),
+        };
+        turn.open(&mut self.gpu)?.queue().write_texture(made.as_image_copy(), &pixels, layout, size);
+        self.watch.uploaded(pixels.len());
+
+        Ok(())
     }
 
     pub(crate) fn handle_create_program(
@@ -473,6 +590,7 @@ impl Kept {
         match release {
             Release::Mesh(mesh) => self.meshes.release(mesh.id, by).map(drop),
             Release::Texture(texture) => self.textures.release(texture.id, by).map(drop),
+            Release::Texture3d(texture) => self.textures_3d.release(texture.raw(), by).map(drop),
             Release::Program(program) => self.programs.release(program.id, by).map(drop),
             Release::Compute(compute) => self.computes.release(compute.id, by).map(drop),
             Release::Instances(instances) => {
@@ -524,6 +642,7 @@ impl Kept {
     pub(super) fn ended(&mut self, maker: ActorId) -> Vec<u64> {
         self.meshes.release_all(maker);
         self.textures.release_all(maker);
+        self.textures_3d.release_all(maker);
         self.programs.release_all(maker);
         self.computes.release_all(maker);
         for (id, made) in self.instances.release_all(maker) {

@@ -26,3 +26,52 @@ fn a_side_of_nothing_or_past_the_gpus_longest_is_refused() {
     assert_eq!(longest, Ok(()));
     assert_eq!(past, Err(TextureRefused::Size { width: 1, height: 8193, most: 8192 }));
 }
+
+#[test]
+fn a_3d_texture_validates_dimensions_storage_format_budget_and_pixel_bytes() {
+    // Catches 3D texture creation accepting zero or oversized dimensions, unsupported storage formats (`Rgba8Srgb`,
+    // `R8`) when `writable` is true, volumes past the byte budget, or wrong payload sizes (including empty pixels on
+    // non-writable volumes).
+    let limits = (2048, MAX_TEXTURE_3D_BYTES);
+    let rgba8_2x2x2 = vec![0_u8; 2 * 2 * 2 * 4];
+    let f16_2x2x2 = vec![0_u8; 2 * 2 * 2 * 8];
+    let r8_2x2x2 = vec![0_u8; 2 * 2 * 2];
+
+    assert_eq!(check_3d((2, 2, 2), TextureFormat::Rgba8, false, &rgba8_2x2x2, limits), Ok(()));
+    assert_eq!(check_3d((2, 2, 2), TextureFormat::Rgba8Srgb, false, &rgba8_2x2x2, limits), Ok(()));
+    assert_eq!(check_3d((2, 2, 2), TextureFormat::R8, false, &r8_2x2x2, limits), Ok(()));
+    assert_eq!(check_3d((2, 2, 2), TextureFormat::Rgba16Float, false, &f16_2x2x2, limits), Ok(()));
+
+    assert_eq!(check_3d((2, 2, 2), TextureFormat::Rgba8, true, &[], limits), Ok(()));
+    assert_eq!(check_3d((2, 2, 2), TextureFormat::Rgba16Float, true, &[], limits), Ok(()));
+    assert_eq!(check_3d((2, 2, 2), TextureFormat::Rgba16Float, true, &f16_2x2x2, limits), Ok(()));
+
+    assert_eq!(
+        check_3d((2, 2, 0), TextureFormat::Rgba8, false, &[], limits),
+        Err(Texture3dRefused::Size { width: 2, height: 2, depth: 0, most: 2048 })
+    );
+    assert_eq!(
+        check_3d((2, 2, 2049), TextureFormat::R8, false, &[], limits),
+        Err(Texture3dRefused::Size { width: 2, height: 2, depth: 2049, most: 2048 })
+    );
+    assert_eq!(
+        check_3d((2, 2, 2), TextureFormat::Rgba8Srgb, true, &[], limits),
+        Err(Texture3dRefused::Format { format: TextureFormat::Rgba8Srgb })
+    );
+    assert_eq!(
+        check_3d((2, 2, 2), TextureFormat::R8, true, &[], limits),
+        Err(Texture3dRefused::Format { format: TextureFormat::R8 })
+    );
+    assert_eq!(
+        check_3d((512, 512, 512), TextureFormat::Rgba16Float, true, &[], limits),
+        Err(Texture3dRefused::Volume { bytes: 512_u64 * 512 * 512 * 8, most_bytes: MAX_TEXTURE_3D_BYTES })
+    );
+    assert_eq!(
+        check_3d((2, 2, 2), TextureFormat::Rgba8, false, &[], limits),
+        Err(Texture3dRefused::Pixels { bytes: 0, expected: 32 })
+    );
+    assert_eq!(
+        check_3d((2, 2, 2), TextureFormat::Rgba16Float, true, &[0; 16], limits),
+        Err(Texture3dRefused::Pixels { bytes: 16, expected: 64 })
+    );
+}

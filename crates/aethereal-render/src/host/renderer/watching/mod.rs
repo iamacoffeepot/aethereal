@@ -7,7 +7,7 @@
 mod tests;
 
 use super::walk::Walk;
-use super::{Instances, Kept, Last, Mesh, Origin, Renderer, Storage, Texture, Uniforms, Windowed};
+use super::{Instances, Kept, Last, Mesh, Origin, Renderer, Storage, Texture, Texture3d, Uniforms, Windowed};
 use crate::host::check::stats::{self, Tally};
 use crate::host::made::Weighs;
 use crate::stats::{
@@ -80,6 +80,7 @@ impl Kept {
         for made in [
             self.meshes.memory(),
             self.textures.memory(),
+            self.textures_3d.memory(),
             self.instances.memory(),
             self.uniforms.memory(),
             self.storage.memory(),
@@ -89,7 +90,7 @@ impl Kept {
         }
         let alive = Alive {
             meshes: self.meshes.alive(),
-            textures: self.textures.alive(),
+            textures: self.textures.alive().saturating_add(self.textures_3d.alive()),
             programs: self.programs.alive(),
             placements: self.placements.alive().saturating_add(self.text.placed().alive()),
             texts: self.text.made().alive(),
@@ -114,6 +115,13 @@ impl Weighs for Texture {
             Origin::Pixels => GpuMemory { textures_bytes: bytes, ..GpuMemory::default() },
             Origin::Frame(_) => GpuMemory { targets_bytes: bytes, ..GpuMemory::default() },
         }
+    }
+}
+
+/// A 3D texture is counted under textures memory across all its depth slices.
+impl Weighs for Texture3d {
+    fn memory(&self) -> GpuMemory {
+        GpuMemory { textures_bytes: stats::texture_bytes(&self.made), ..GpuMemory::default() }
     }
 }
 

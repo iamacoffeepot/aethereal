@@ -27,6 +27,7 @@ pub(super) struct Walk {
     steps: Vec<Step>,
     binds: Vec<u64>,
     stored: Vec<(PassName, u64)>,
+    textures_3d: Vec<(PassName, u64)>,
     targets: Vec<Image>,
     targets_bytes: u64,
     size: Size,
@@ -219,20 +220,27 @@ impl Walk {
             .iter()
             .filter_map(|(_, to)| match to {
                 Resource::Texture(texture) => Some(texture.id),
-                Resource::Uniforms(_) | Resource::Storage(_) | Resource::Sampler(_) => None,
+                Resource::Uniforms(_) | Resource::Storage(_) | Resource::Texture3d(_) | Resource::Sampler(_) => None,
             })
             .collect();
         let stored = bound
             .iter()
             .filter_map(|(pass, to)| match to {
                 Resource::Storage(storage) => Some((*pass, storage.id)),
-                Resource::Uniforms(_) | Resource::Texture(_) | Resource::Sampler(_) => None,
+                Resource::Uniforms(_) | Resource::Texture(_) | Resource::Texture3d(_) | Resource::Sampler(_) => None,
+            })
+            .collect();
+        let textures_3d = bound
+            .iter()
+            .filter_map(|(pass, to)| match to {
+                Resource::Texture3d(texture) => Some((*pass, texture.raw())),
+                Resource::Uniforms(_) | Resource::Storage(_) | Resource::Texture(_) | Resource::Sampler(_) => None,
             })
             .collect();
 
         let targets_bytes = bytes_of(&targets);
 
-        Ok(Self { create, end, steps, binds, stored, targets, targets_bytes, size })
+        Ok(Self { create, end, steps, binds, stored, textures_3d, targets, targets_bytes, size })
     }
 
     /// The texture it ends on, by its id: none for a window's main frame or a compute-only frame.
@@ -283,6 +291,11 @@ impl Walk {
     /// The storage its effects bind, by its id, each beside the pass that binds it, which reads it.
     pub fn stored(&self) -> &[(PassName, u64)] {
         &self.stored
+    }
+
+    /// The 3D textures its effects bind, by id, each beside the pass that binds it, which reads it.
+    pub fn textures_3d(&self) -> &[(PassName, u64)] {
+        &self.textures_3d
     }
 
     /// How many passes it runs.

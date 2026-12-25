@@ -14,7 +14,7 @@ use crate::draw_list::DrawList;
 use crate::effect::Read;
 use crate::frame::{Frame, FrameId};
 use crate::host::check::draw_list::{ListRefused, Listables, Listed};
-use crate::host::check::placement::{self, Finds, Fits, Reads};
+use crate::host::check::placement::{self, Finds, Fits, Reads, Texture3dInfo};
 use crate::host::made::Made;
 use crate::inspect::EntryDescriber;
 use crate::instances::InstancesId;
@@ -28,7 +28,7 @@ use crate::host::check::program;
 use crate::program::{Access, BindingKind, ProgramId};
 
 use crate::storage::StorageId;
-use crate::texture::TextureId;
+use crate::texture::{Texture3dId, TextureId};
 use crate::uniforms::UniformsId;
 use aethereal_actor::{Bytes, Fault, Level, Turn};
 use aethereal_data::{ActorId, PathSegment};
@@ -59,6 +59,7 @@ pub(super) struct Joined {
     pub(super) groups: Groups,
     pub(super) picking: u32,
     pub(super) textures: Vec<u64>,
+    pub textures_3d: Vec<u64>,
     pub(super) storage: Vec<u64>,
 }
 
@@ -77,6 +78,7 @@ pub(super) struct Dispatching {
     pub(super) groups: Groups,
     pub(super) running: Running,
     pub(super) textures: Vec<u64>,
+    pub textures_3d: Vec<(u64, Access)>,
     pub(super) storage: Vec<(u64, Access)>,
 }
 
@@ -248,12 +250,15 @@ impl Kept {
             groups: self.bind_groups(device, &program.groups[first as usize..], &join.bindings, first)?,
             picking: *picking,
             textures: textures(&join.bindings),
+            textures_3d: textures_3d(&join.bindings),
             storage: join
                 .bindings
                 .iter()
                 .filter_map(|bind| match bind.to {
                     Resource::Storage(storage) => Some(storage.id),
-                    Resource::Uniforms(_) | Resource::Texture(_) | Resource::Sampler(_) => None,
+                    Resource::Uniforms(_) | Resource::Texture(_) | Resource::Texture3d(_) | Resource::Sampler(_) => {
+                        None
+                    }
                 })
                 .chain(drawn.arguments().map(|storage| storage.id))
                 .collect(),
@@ -296,11 +301,33 @@ impl Kept {
                 };
                 let access = match program::listed(&compute.bindings, bind.group, bind.binding)? {
                     BindingKind::Storage { access, .. } => access,
-                    BindingKind::Uniform { .. } | BindingKind::Texture | BindingKind::Sampler => return None,
+                    BindingKind::Uniform { .. }
+                    | BindingKind::Texture
+                    | BindingKind::Texture3d
+                    | BindingKind::StorageTexture3d { .. }
+                    | BindingKind::Sampler => return None,
                 };
                 Some((storage.id, access))
             })
             .chain(create.size.arguments().map(|storage| (storage.id, Access::Read)))
+            .collect();
+        let textures_3d = join
+            .bindings
+            .iter()
+            .filter_map(|bind| {
+                let Resource::Texture3d(texture) = bind.to else {
+                    return None;
+                };
+                let access = match program::listed(&compute.bindings, bind.group, bind.binding)? {
+                    BindingKind::Texture3d => Access::Read,
+                    BindingKind::StorageTexture3d { .. } => Access::Write,
+                    BindingKind::Uniform { .. }
+                    | BindingKind::Storage { .. }
+                    | BindingKind::Texture
+                    | BindingKind::Sampler => return None,
+                };
+                Some((texture.raw(), access))
+            })
             .collect();
         let running = match grid {
             Grid::Workgroups(workgroups) => Running::Workgroups(workgroups),
@@ -320,6 +347,7 @@ impl Kept {
             groups,
             running,
             textures: textures(&join.bindings),
+            textures_3d,
             storage,
         })
     }
@@ -357,6 +385,10 @@ impl Kept {
                     Resource::Texture(texture) => {
                         let view = self.textures.get(texture.id).ok_or(missing)?.view.clone();
                         Binds::Texture { texture: texture.id, view }
+                    }
+                    Resource::Texture3d(texture) => {
+                        let view = self.textures_3d.get(texture.raw()).ok_or(missing)?.view.clone();
+                        Binds::Texture3d(view)
                     }
                     Resource::Sampler(sampling) => Binds::Sampler(self.samplers.get(&sampling).ok_or(missing)?.clone()),
                 };
@@ -520,8 +552,10 @@ impl Finds for Kept {
         // writers there are paired, not every use with every other, which a storage bound by every placement of a
         // window's frame would make millions of.
         let mut uses: FxHashMap<u64, (Vec<Use>, Vec<Use>)> = FxHashMap::default();
-        for (storage, used) in self.storage_uses().filter(|(_, used)| used.frame.offscreen_id().is_some()) {
-            let (readers, writers) = uses.entry(storage).or_default();
+        for (resource, used) in
+            self.storage_uses().chain(self.texture_3d_uses()).filter(|(_, used)| used.frame.offscreen_id().is_some())
+        {
+            let (readers, writers) = uses.entry(resource).or_default();
             match used.access {
                 Access::Read => readers.push(used),
                 Access::Write => writers.push(used),
@@ -542,6 +576,10 @@ impl Finds for Kept {
 
     fn uses(&self, storage: StorageId) -> Vec<Use> {
         self.storage_uses().filter(|(used, _)| *used == storage.id).map(|(_, used)| used).collect()
+    }
+
+    fn texture_3d_uses(&self, texture: Texture3dId) -> Vec<Use> {
+        self.texture_3d_uses().filter(|(used, _)| *used == texture.raw()).map(|(_, used)| used).collect()
     }
 
     fn program(&self, id: ProgramId) -> Option<Reads<'_>> {
@@ -572,6 +610,12 @@ impl Finds for Kept {
     fn has_texture(&self, id: TextureId) -> bool {
         self.textures.get(id.id).is_some()
     }
+
+    fn texture_3d(&self, id: Texture3dId) -> Option<Texture3dInfo> {
+        self.textures_3d
+            .get(id.raw())
+            .map(|texture| Texture3dInfo { format: texture.format, writable: texture.writable })
+    }
 }
 
 impl Kept {
@@ -591,6 +635,28 @@ impl Kept {
         let dispatched = self.dispatches.iter().flat_map(|(_, dispatch)| {
             dispatch.storage.iter().map(|(storage, access)| {
                 (*storage, Use { frame: dispatch.frame, pass: dispatch.pass, access: *access })
+            })
+        });
+
+        joined.chain(bound).chain(dispatched)
+    }
+
+    /// Each use of a 3D texture by what is kept, beside the texture's id: each placement's join that binds it, each
+    /// effect of a frame, and each dispatch, in no order.
+    pub fn texture_3d_uses(&self) -> impl Iterator<Item = (u64, Use)> {
+        let joined = self.placements.values().flat_map(|placement| &placement.joins).flat_map(|join| {
+            let used = Use { frame: join.frame, pass: join.pass, access: Access::Read };
+            join.textures_3d.iter().map(move |texture| (*texture, used))
+        });
+        let bound = self.frames.iter().flat_map(|(id, walk)| {
+            let frame = walk.frame(id);
+            walk.textures_3d()
+                .iter()
+                .map(move |(pass, texture)| (*texture, Use { frame, pass: *pass, access: Access::Read }))
+        });
+        let dispatched = self.dispatches.iter().flat_map(|(_, dispatch)| {
+            dispatch.textures_3d.iter().map(|(texture, access)| {
+                (*texture, Use { frame: dispatch.frame, pass: dispatch.pass, access: *access })
             })
         });
 
@@ -629,6 +695,10 @@ impl Dispatches for Kept {
         self.storage.maker(id.id)
     }
 
+    fn texture_3d_maker(&self, id: Texture3dId) -> Option<ActorId> {
+        self.textures_3d.maker(id.raw())
+    }
+
     fn most_workgroups(&self) -> u32 {
         self.most_workgroups
     }
@@ -640,7 +710,18 @@ pub(super) fn textures(bindings: &[Bind]) -> Vec<u64> {
         .iter()
         .filter_map(|bind| match bind.to {
             Resource::Texture(texture) => Some(texture.id),
-            Resource::Uniforms(_) | Resource::Storage(_) | Resource::Sampler(_) => None,
+            Resource::Uniforms(_) | Resource::Storage(_) | Resource::Texture3d(_) | Resource::Sampler(_) => None,
+        })
+        .collect()
+}
+
+/// The 3D textures `bindings` binds, by their ids.
+pub fn textures_3d(bindings: &[Bind]) -> Vec<u64> {
+    bindings
+        .iter()
+        .filter_map(|bind| match bind.to {
+            Resource::Texture3d(texture) => Some(texture.raw()),
+            Resource::Uniforms(_) | Resource::Storage(_) | Resource::Texture(_) | Resource::Sampler(_) => None,
         })
         .collect()
 }

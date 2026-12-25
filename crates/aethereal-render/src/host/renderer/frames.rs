@@ -510,8 +510,9 @@ impl Kept {
             .dispatches
             .iter()
             .flat_map(|(id, dispatch)| {
-                let written = dispatch.storage.iter().filter(|(_, access)| *access == Access::Write);
-                written.map(move |(storage, _)| (id, dispatch.frame, *storage))
+                let storage = dispatch.storage.iter().filter(|(_, access)| *access == Access::Write);
+                let textures = dispatch.textures_3d.iter().filter(|(_, access)| *access == Access::Write);
+                storage.chain(textures).map(move |(resource, _)| (id, dispatch.frame, *resource))
             })
             .collect();
         self.held = dispatch::unordered(&writers, &reads);

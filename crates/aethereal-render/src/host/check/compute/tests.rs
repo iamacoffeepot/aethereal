@@ -5,6 +5,7 @@ use super::*;
 use crate::effect::Read;
 use crate::host::asked::{Asked, blob};
 use crate::program::Binding;
+use crate::program::StorageTexture3dFormat;
 use crate::program::{Access, BindingKind};
 use aethereal_data::text;
 
@@ -204,5 +205,101 @@ fn a_compute_program_reads_its_targets_in_group_0_as_it_says_and_lists_nothing_t
     assert_eq!(
         reading(vec![Read::Depth, Read::Uint], vec![hidden, listed_there]),
         Err(ProgramRefused::Reserved { binding: 2 })
+    );
+}
+
+#[test]
+fn a_compute_program_validates_3d_storage_and_sampled_texture_bindings() {
+    // Catches compute reflection mismatching `texture_storage_3d` format/dimension or `texture_3d<f32>`, or allowing
+    // more storage textures than the device's per-stage limit.
+    const VOLUME_WRITE: &str = "
+@group(0) @binding(0) var src: texture_3d<f32>;
+@group(0) @binding(1) var dst: texture_storage_3d<rgba16float, write>;
+
+@compute @workgroup_size(1, 1, 1)
+fn copy(@builtin(global_invocation_id) id: vec3<u32>) {
+    let val = textureLoad(src, vec3<i32>(id), 0);
+    textureStore(dst, vec3<i32>(id), val);
+}
+";
+    const STORAGE_2D: &str = "
+@group(0) @binding(0) var dst: texture_storage_2d<rgba8unorm, write>;
+
+@compute @workgroup_size(1, 1, 1)
+fn write2d(@builtin(global_invocation_id) id: vec3<u32>) {
+    textureStore(dst, vec2<i32>(id.xy), vec4(1.0));
+}
+";
+    let valid_bindings = vec![
+        Binding { group: 0, binding: 0, kind: BindingKind::Texture3d },
+        Binding {
+            group: 0,
+            binding: 1,
+            kind: BindingKind::StorageTexture3d { format: StorageTexture3dFormat::Rgba16Float },
+        },
+    ];
+    let wrong_format = vec![
+        Binding { group: 0, binding: 0, kind: BindingKind::Texture3d },
+        Binding { group: 0, binding: 1, kind: BindingKind::StorageTexture3d { format: StorageTexture3dFormat::Rgba8 } },
+    ];
+    let two_d_for_src = vec![
+        Binding { group: 0, binding: 0, kind: BindingKind::Texture },
+        Binding {
+            group: 0,
+            binding: 1,
+            kind: BindingKind::StorageTexture3d { format: StorageTexture3dFormat::Rgba16Float },
+        },
+    ];
+    let too_many_storage: Vec<Binding> = (0..5)
+        .map(|binding| Binding {
+            group: 0,
+            binding,
+            kind: BindingKind::StorageTexture3d { format: StorageTexture3dFormat::Rgba8 },
+        })
+        .collect();
+
+    assert_eq!(
+        checked(&Asked::new(
+            CreateCompute { wgsl: blob(), entry: text!("copy"), bindings: valid_bindings, reads: Vec::new() },
+            VOLUME_WRITE
+        )),
+        Ok([1, 1, 1])
+    );
+    assert_eq!(
+        checked(&Asked::new(
+            CreateCompute { wgsl: blob(), entry: text!("copy"), bindings: wrong_format, reads: Vec::new() },
+            VOLUME_WRITE
+        )),
+        Err(ProgramRefused::Mismatch { group: 0, binding: 1 })
+    );
+    assert_eq!(
+        checked(&Asked::new(
+            CreateCompute { wgsl: blob(), entry: text!("copy"), bindings: two_d_for_src, reads: Vec::new() },
+            VOLUME_WRITE
+        )),
+        Err(ProgramRefused::Mismatch { group: 0, binding: 0 })
+    );
+    assert_eq!(
+        checked(&Asked::new(
+            CreateCompute {
+                wgsl: blob(),
+                entry: text!("write2d"),
+                bindings: vec![Binding {
+                    group: 0,
+                    binding: 0,
+                    kind: BindingKind::StorageTexture3d { format: StorageTexture3dFormat::Rgba8 },
+                }],
+                reads: Vec::new(),
+            },
+            STORAGE_2D
+        )),
+        Err(ProgramRefused::Mismatch { group: 0, binding: 0 })
+    );
+    assert_eq!(
+        checked(&Asked::new(
+            CreateCompute { wgsl: blob(), entry: text!("copy"), bindings: too_many_storage, reads: Vec::new() },
+            VOLUME_WRITE
+        )),
+        Err(ProgramRefused::Many { kind: BindingKind::StorageTexture3d { format: StorageTexture3dFormat::Rgba8 } })
     );
 }

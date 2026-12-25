@@ -9,6 +9,7 @@ pub(super) mod lists;
 mod once;
 mod picked;
 mod runs;
+mod textures_3d;
 mod told;
 pub(super) mod unshown;
 
@@ -484,7 +485,7 @@ fn bound_views(walk: &Walk) -> Vec<wgpu::TextureView> {
         .flatten()
         .filter_map(|entry| match &entry.holds {
             Binds::Texture { view, .. } => Some(view.clone()),
-            Binds::Buffer(_) | Binds::Sampler(_) => None,
+            Binds::Buffer(_) | Binds::Texture3d(_) | Binds::Sampler(_) => None,
         })
         .collect()
 }
