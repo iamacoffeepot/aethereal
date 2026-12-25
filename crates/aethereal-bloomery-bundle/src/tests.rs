@@ -272,6 +272,18 @@ mod inspect_tests {
     }
 
     #[test]
+    fn static_inspector_keeps_audio_and_window_export_guest_strictly_standard() {
+        // Catches regressions where an audio app using BounceAudio + SaveFile (no aether.files) is flagged Elevated.
+        let section = declared_bytes("bloomery.neon_pong", &["aether.render", "aether.audio", "aether.window"]);
+        let wasm = build_synthetic_guest_wasm(Some(&section), None);
+
+        let bundle = BloomBundle::play_only(sample_manifest(BundleMode::PlayOnly), wasm);
+        let report = inspect_bloom(&bundle).expect("inspect standard audio export bundle");
+        assert!(!report.has_elevated_capabilities, "audio + window export guest must stay Standard tier");
+        assert!(report.capabilities.iter().all(|cap| cap.tier == CapabilityTier::Standard));
+    }
+
+    #[test]
     fn static_inspector_refuses_missing_export_missing_section_and_wrong_entry_actor() {
         let section = declared_bytes("bloomery.other_actor", &["aether.render"]);
         let wrong_entry = build_synthetic_guest_wasm(Some(&section), None);

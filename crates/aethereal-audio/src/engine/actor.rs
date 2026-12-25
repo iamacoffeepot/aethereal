@@ -3,18 +3,20 @@
 use crate::engine::asset_store::{AssetStoreError, AudioAssetStore};
 use crate::engine::bridge::AudioCommand;
 use crate::engine::mixer_engine::MixerConfig;
-use crate::engine::offline::{encode_wav_pcm16, render_score_offline};
+use crate::engine::mp3::{encode_mp3, is_supported_mp3_sample_rate};
+use crate::engine::offline::{encode_wav_f32, encode_wav_pcm16, render_score_offline, render_score_tracks_offline};
 use crate::engine::reverb::{ConvolverIr, DEFAULT_MAX_REVERB_PARTITIONS, DEFAULT_REVERB_PARTITION_FRAMES};
 use crate::engine::sfz::{SampleBank, SampleLoadError, parse_sfz, resolve_sample_path};
 use crate::engine::timeline::CompiledScore;
 use crate::ids::{AssetKey, InstrumentId, ReverbId, TrackId};
 use crate::mail::{
-    AllNotesOff, AudioRefused, AudioTelemetry, BounceWav, BounceWavOutcome, BouncedWav, CreateTrack, InstrumentLoaded,
-    InstrumentSummary, LoadInstrument, LoadInstrumentOutcome, LoadReverbIr, LoadReverbOutcome, NoteOff, NoteOn, Pedal,
-    RemoveTrack, ReverbLoaded, SubscribeTelemetry, TrackCreated, UnloadInstrument, UnsubscribeTelemetry,
+    AllNotesOff, AudioExportFormat, AudioRefused, AudioTelemetry, BounceAudio, BounceAudioOutcome, BounceWav,
+    BounceWavOutcome, BouncedAudio, BouncedWav, CreateTrack, InstrumentLoaded, InstrumentSummary, LoadInstrument,
+    LoadInstrumentOutcome, LoadReverbIr, LoadReverbOutcome, NoteOff, NoteOn, Pedal, RemoveTrack, ReverbLoaded,
+    SubscribeTelemetry, TrackCreated, UnloadInstrument, UnsubscribeTelemetry,
 };
 use crate::mixer::{MasterBus, SetMasterBus, SetTrackStrip, TrackStrip};
-use crate::root::{Audio, AudioConfig, Bouncing, LoadingInstrument, LoadingReverb};
+use crate::root::{Audio, AudioConfig, Bouncing, BouncingAudio, LoadingInstrument, LoadingReverb};
 use crate::score::{LoadScore, Score, ScrubMode, ScrubSlice, SetTransport};
 use aethereal_actor::{
     Answered, Beginning, Ended, Fault, Given, Job, Later, Level, Resource, Runner, Running, Speaks, Subscribers, Tick,
@@ -315,6 +317,61 @@ impl Job for BounceJob {
     }
 }
 
+/// Compute job that renders a [`Score`] snapshot deterministically to WAV PCM16, WAV Float32, or CBR MP3, with
+/// optional track filtering for stem export (ADR-0018, ADR-0073 §3).
+#[derive(Bound)]
+#[kind(name = "aether.audio.bounce_audio_job")]
+struct BounceAudioJob {
+    snapshot: Given<BounceSnapshot>,
+    request: BounceAudio,
+}
+
+impl Job for BounceAudioJob {
+    type Done = BounceAudioOutcome;
+    const RUNNER: Runner = Runner::Compute;
+
+    async fn run(self, job: &mut Running) -> Result<BounceAudioOutcome, Fault> {
+        let snapshot = job.take(self.snapshot)?;
+        let config = MixerConfig { sample_rate_hertz: self.request.sample_rate_hertz, ..MixerConfig::default() };
+        let rendered = render_score_tracks_offline(
+            &snapshot.score,
+            config,
+            self.request.start_beat_micros,
+            self.request.end_beat_micros,
+            self.request.tail_millis,
+            snapshot.master_bus,
+            &snapshot.tracks,
+            snapshot.reverb_ir,
+            &self.request.tracks,
+        );
+
+        let encoded = match self.request.format {
+            AudioExportFormat::WavPcm16 => Ok(encode_wav_pcm16(&rendered.pcm_interleaved, rendered.sample_rate_hertz)),
+            AudioExportFormat::WavFloat32 => Ok(encode_wav_f32(&rendered.pcm_interleaved, rendered.sample_rate_hertz)),
+            AudioExportFormat::Mp3 { bitrate } => {
+                encode_mp3(&rendered.pcm_interleaved, rendered.sample_rate_hertz, bitrate)
+            }
+        };
+
+        let outcome = match encoded {
+            Ok(raw) => {
+                let bytes = job.put(raw);
+                let bounced = BouncedAudio {
+                    bytes,
+                    format: self.request.format,
+                    peak_decibels: rendered.peak_decibels,
+                    duration_millis: rendered.duration_millis,
+                };
+
+                BounceAudioOutcome::Bounced(bounced)
+            }
+            Err(error) => BounceAudioOutcome::Refused(AudioRefused::BounceFailed { reason: text!("{error}") }),
+        };
+
+        Ok(outcome)
+    }
+}
+
 impl Audio {
     /// Initializes [`Audio`], adopting its boot-handed [`AudioBridge`](crate::AudioBridge) and subscribing to [`Tick`].
     pub fn handle_begin(config: AudioConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
@@ -327,6 +384,7 @@ impl Audio {
             state,
             subscribers: Subscribers::new(),
             pending_bounces: BTreeMap::new(),
+            pending_audio_bounces: BTreeMap::new(),
             pending_instruments: BTreeMap::new(),
             pending_reverbs: BTreeMap::new(),
         })
@@ -809,6 +867,110 @@ impl Audio {
             Answered::Yes(done) => done,
             Answered::No(_) => BounceWavOutcome::Refused(AudioRefused::BounceFailed {
                 reason: text!("offline bounce job did not complete"),
+            }),
+        };
+        turn.answer(held, &outcome)?;
+
+        Ok(())
+    }
+
+    /// Dispatches a multi-format, optionally stem-filtered offline [`BounceAudio`] render onto a compute [`Job`].
+    pub fn handle_bounce_audio(
+        &mut self,
+        request: BounceAudio,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Later<BounceAudioOutcome>, Fault> {
+        let (held, later) = turn.hold();
+
+        let valid_range = request.end_beat_micros > request.start_beat_micros
+            && request.end_beat_micros.saturating_sub(request.start_beat_micros) <= MAX_BOUNCE_BEAT_SPAN;
+        if !valid_range {
+            let refused =
+                AudioRefused::InvalidRange { reason: text!("bounce beat range must be positive and bounded") };
+            turn.answer(held, &BounceAudioOutcome::Refused(refused))?;
+            return Ok(later);
+        }
+
+        let valid_rate = match request.format {
+            AudioExportFormat::WavPcm16 | AudioExportFormat::WavFloat32 => {
+                (8_000..=192_000).contains(&request.sample_rate_hertz)
+            }
+            AudioExportFormat::Mp3 { .. } => is_supported_mp3_sample_rate(request.sample_rate_hertz),
+        };
+        if !valid_rate {
+            let reason = match request.format {
+                AudioExportFormat::WavPcm16 | AudioExportFormat::WavFloat32 => {
+                    text!("bounce sample_rate_hertz must be within 8000..=192000")
+                }
+                AudioExportFormat::Mp3 { .. } => {
+                    text!("MP3 bounce requires sample_rate_hertz of 32000, 44100, or 48000")
+                }
+            };
+            let refused = AudioRefused::InvalidRange { reason };
+            turn.answer(held, &BounceAudioOutcome::Refused(refused))?;
+            return Ok(later);
+        }
+
+        let snapshot_result = {
+            let state = turn.open(&mut self.state)?;
+            if state.score.tracks.is_empty() {
+                Err(AudioRefused::InvalidRange { reason: text!("no score loaded to bounce") })
+            } else {
+                let unknown_track = request.tracks.iter().any(|track_id| {
+                    !state.tracks.contains_key(track_id)
+                        && !state.score.tracks.iter().any(|entry| entry.track == *track_id)
+                });
+                if unknown_track {
+                    Err(AudioRefused::InvalidRange { reason: text!("requested stem track does not exist") })
+                } else {
+                    let serial = state.allocate_serial();
+                    let tracks = state
+                        .tracks
+                        .iter()
+                        .map(|(&id, entry)| {
+                            let bank = entry.instrument.and_then(|inst_id| state.instruments.get(&inst_id).cloned());
+                            (id, entry.strip, bank)
+                        })
+                        .collect();
+                    let reverb_ir = state.master_bus.reverb.and_then(|id| state.reverbs.get(&id).cloned());
+                    let snap =
+                        BounceSnapshot { score: state.score.clone(), master_bus: state.master_bus, tracks, reverb_ir };
+
+                    Ok((serial, snap))
+                }
+            }
+        };
+
+        let (serial, snapshot) = match snapshot_result {
+            Ok(ready) => ready,
+            Err(refused) => {
+                turn.answer(held, &BounceAudioOutcome::Refused(refused))?;
+                return Ok(later);
+            }
+        };
+
+        let snapshot_handle = turn.keep(snapshot)?;
+        let snapshot_given = turn.give(snapshot_handle)?;
+        let job = BounceAudioJob { snapshot: snapshot_given, request };
+        turn.run(&job, &BouncingAudio { serial })?;
+        self.pending_audio_bounces.insert(serial, held);
+
+        Ok(later)
+    }
+
+    /// Completes a pending [`BounceAudio`] request when its compute [`Job`] finishes.
+    pub fn handle_bounced_audio(
+        &mut self,
+        (answered, BouncingAudio { serial }): (Answered<BounceAudioOutcome>, BouncingAudio),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(held) = self.pending_audio_bounces.remove(&serial) else {
+            return Ok(());
+        };
+        let outcome = match answered {
+            Answered::Yes(done) => done,
+            Answered::No(_) => BounceAudioOutcome::Refused(AudioRefused::BounceFailed {
+                reason: text!("offline audio bounce job did not complete"),
             }),
         };
         turn.answer(held, &outcome)?;

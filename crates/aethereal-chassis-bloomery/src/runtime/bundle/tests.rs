@@ -750,3 +750,200 @@ fn clean_void_boot_and_on_demand_sample_bloom_import() -> Result<(), Unheard> {
 
     Ok(())
 }
+
+mod audio_export_e2e {
+    use super::*;
+    use aethereal_actor::{Fault, Held, Later, Reply, Service, Services, Tick, Turn, actor, path};
+    use aethereal_audio::{
+        Audio, AudioAssetStore, AudioExportFormat, AudioSettings, AudioSink, BounceAudio, BounceAudioOutcome,
+        LoadScore, Mp3Bitrate, Score, ScoreNote, ScoreTrack, TempoPoint, TrackId,
+    };
+    use aethereal_data::{Bound, Plain, to_bytes};
+    use aethereal_substrate::harness::{Harness, Steps, Unheard, desk};
+    use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Inline, Serves, Unbuilt};
+    use aethereal_window::{FileFilter, FilePicker, FileSaved, SaveFile, SavedFile, ScriptedFilePicker};
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+    use std::mem;
+
+    #[derive(Default)]
+    struct ExportDeskState {
+        sink: RefCell<Option<AudioSink>>,
+        services: RefCell<Services>,
+    }
+
+    desk!(
+        /// Headless desk hosting [`Audio`] and [`AudioExportScreen`] with a scripted [`FilePicker`].
+        struct ExportDesk(ExportDeskState);
+    );
+
+    impl Serves<AudioSink> for ExportDesk {
+        #[allow(clippy::mut_mut, reason = "Desk::Hosting is &mut ExportDeskState")]
+        fn serve(hosting: &mut &mut ExportDeskState, sink: AudioSink) {
+            *hosting.sink.borrow_mut() = Some(sink);
+        }
+    }
+
+    impl Serves<Service<dyn AudioAssetStore>> for ExportDesk {
+        #[allow(clippy::mut_mut, reason = "Desk::Hosting is &mut ExportDeskState")]
+        fn serve(hosting: &mut &mut ExportDeskState, service: Service<dyn AudioAssetStore>) {
+            let mut guard = hosting.services.borrow_mut();
+            let next = service.added_to(mem::take(&mut *guard));
+            *guard = next;
+        }
+    }
+
+    /// Context tag while bouncing audio off the [`Audio`] root.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+    #[kind(name = "bloomery.test.export_bouncing")]
+    struct ExportBouncing;
+
+    /// Context tag while saving a bounced audio blob via [`SaveFile`].
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+    #[kind(name = "bloomery.test.export_saving")]
+    struct ExportSaving;
+
+    /// Request asking [`AudioExportScreen`] to bounce a score to MP3 and export it via user-consented [`SaveFile`].
+    #[derive(Debug, Clone, PartialEq, Eq, Plain)]
+    #[kind(name = "bloomery.test.export_mp3")]
+    struct ExportMp3 {
+        default_name: Str,
+    }
+
+    /// Minimal Standard-tier screen actor depending only on [`Audio`] and running [`SaveFile`] without `aether.files`.
+    #[derive(Bound)]
+    #[kind(name = "bloomery.test.audio_export_screen")]
+    struct AudioExportScreen {
+        pending: VecDeque<Held<SavedFile>>,
+        default_name: Str,
+    }
+
+    #[actor(depends(Audio))]
+    impl AudioExportScreen {
+        fn begin(_: ExportBouncing) -> Result<Self, Fault> {
+            Ok(Self { pending: VecDeque::new(), default_name: text!("") })
+        }
+
+        #[request]
+        fn export_mp3(&mut self, request: ExportMp3, turn: &mut Turn<'_, Self>) -> Result<Reply<SavedFile>, Fault> {
+            self.default_name = request.default_name;
+            let bounce = BounceAudio {
+                start_beat_micros: 0,
+                end_beat_micros: 500_000,
+                sample_rate_hertz: 48_000,
+                tail_millis: 100,
+                format: AudioExportFormat::Mp3 { bitrate: Mp3Bitrate::Kilobits320 },
+                tracks: Vec::new(),
+            };
+            turn.to(path::<Audio>(())).ask(&bounce, &ExportBouncing)?;
+            let (held, later): (Held<SavedFile>, Later<SavedFile>) = turn.hold();
+            self.pending.push_back(held);
+
+            Ok(Reply::Later(later))
+        }
+
+        #[answer]
+        fn bounced(
+            &mut self,
+            (answered, _): (Answered<BounceAudioOutcome>, ExportBouncing),
+            turn: &mut Turn<'_, Self>,
+        ) -> Result<(), Fault> {
+            match answered {
+                Answered::Yes(BounceAudioOutcome::Bounced(audio)) => {
+                    let save = SaveFile {
+                        title: text!("Export MP3"),
+                        filters: vec![FileFilter { name: text!("MP3 Audio"), extensions: vec![text!("mp3")] }],
+                        default_name: self.default_name.clone(),
+                        default_directory: text!(""),
+                        contents: audio.bytes,
+                    };
+                    turn.run(&save, &ExportSaving)?;
+                }
+                Answered::Yes(BounceAudioOutcome::Refused(_)) | Answered::No(_) => {
+                    if let Some(held) = self.pending.pop_front() {
+                        let failed = SavedFile::Failed { message: text!("audio bounce failed") };
+                        turn.answer(held, &failed)?;
+                    }
+                }
+            }
+
+            Ok(())
+        }
+
+        #[answer]
+        fn saved(
+            &mut self,
+            (answered, _): (Answered<SavedFile>, ExportSaving),
+            turn: &mut Turn<'_, Self>,
+        ) -> Result<(), Fault> {
+            let (Some(held), Answered::Yes(saved)) = (self.pending.pop_front(), answered) else {
+                return Ok(());
+            };
+            turn.answer(held, &saved)?;
+
+            Ok(())
+        }
+    }
+
+    impl Bootstrap<ExportDesk> for AudioExportScreen {
+        const SECTION: &'static str = "audio_export_screen";
+        type Settings = ();
+        type Needs = ();
+        type Provides = ();
+
+        async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, ExportDesk, Self>) -> Result<(), Unbuilt> {
+            cx.begin(&(), ExportBouncing)?;
+
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn bounce_audio_to_save_file_exports_mp3_without_files_capability() -> Result<(), Unheard> {
+        // Catches broken BounceAudio -> SaveFile blob handoff when exporting without elevated `aether.files`.
+        let picker = Arc::new(ScriptedFilePicker::with_save_answers([FileSaved::Saved {
+            path: String::from("/tmp/etude.mp3"),
+            bytes_written: 1_024,
+        }]));
+
+        let program = ExportDesk::program()
+            .with_cycle::<(Tick,)>()
+            .root_with::<Audio>(AudioSettings::default())
+            .root::<AudioExportScreen>();
+        let mut harness = Harness::of(program)?;
+        let services = Services::none().with::<dyn FilePicker>(Arc::clone(&picker) as Arc<dyn FilePicker>);
+        Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(services))));
+
+        let audio = harness.root::<Audio>();
+        let screen = harness.root::<AudioExportScreen>();
+        let score = Score {
+            tempo_map: vec![TempoPoint { beat_micros: 0, beats_per_minute: 120.0 }],
+            tracks: vec![ScoreTrack {
+                track: TrackId::new(1),
+                notes: vec![ScoreNote {
+                    start_beat_micros: 0,
+                    duration_beat_micros: 500_000,
+                    pitch_midi: 60,
+                    velocity: 0.85,
+                }],
+                pedals: Vec::new(),
+            }],
+        };
+        let score_blob = harness.put(to_bytes(&score)?)?;
+        harness.tell(audio, &LoadScore { score: score_blob })?;
+        harness.settle();
+
+        let asked = harness.ask(screen, &ExportMp3 { default_name: text!("etude.mp3") })?;
+        let outcome = harness.answer(asked)?;
+        assert_eq!(outcome, Answered::Yes(SavedFile::Saved { path: text!("/tmp/etude.mp3"), bytes_written: 1_024 }));
+
+        let saves = picker.recorded_saves();
+        assert_eq!(saves.len(), 1);
+        assert_eq!(saves[0].metadata.default_name, text!("etude.mp3"));
+        assert!(saves[0].contents.len() > 1_024, "exported MP3 bytes must contain valid frames");
+        assert_eq!(saves[0].contents[0], 0xFF);
+        assert_eq!(saves[0].contents[1] & 0xFE, 0xFA);
+
+        Ok(())
+    }
+}

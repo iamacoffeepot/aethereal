@@ -9,6 +9,7 @@ mod bridge;
 mod dynamics;
 mod fft;
 mod mixer_engine;
+mod mp3;
 mod offline;
 mod pedal;
 mod reverb;
@@ -30,7 +31,10 @@ pub use mixer_engine::{
     DEFAULT_MAX_BLOCK_FRAMES, DEFAULT_MAX_TRACKS, DEFAULT_MAX_VOICES, DEFAULT_SAMPLE_RATE_HERTZ, MixerConfig,
     MixerEngine, RetiredAsset,
 };
-pub use offline::{OfflineRender, encode_wav_f32, encode_wav_pcm16, render_offline, render_score_offline};
+pub use mp3::{Mp3EncodeError, encode_mp3};
+pub use offline::{
+    OfflineRender, encode_wav_f32, encode_wav_pcm16, render_offline, render_score_offline, render_score_tracks_offline,
+};
 pub use reverb::{ConvolverIr, DEFAULT_MAX_REVERB_PARTITIONS, DEFAULT_REVERB_PARTITION_FRAMES};
 pub use sfz::{
     SampleBank, SampleBuffer, SampleLoadError, SampleRegion, SampleTrigger, SfzDocument, SfzParseError, SfzRegionSpec,

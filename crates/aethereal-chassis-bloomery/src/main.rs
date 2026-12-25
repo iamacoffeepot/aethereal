@@ -67,7 +67,7 @@ mod native {
     use aethereal_tools::{EngineStatsTool, LogsTool, RecentStallsTool, Toolbox, Tools};
     use aethereal_ui::{BoardPinFilter, CorkBoard, SetActiveBoardPin, SetBoardViewport, UiSandbox};
     use aethereal_wasi::Wasi;
-    use aethereal_window::{InputTool, Mode, PickFile, ReadClipboard, WindowTool, Windows, WriteClipboard};
+    use aethereal_window::{InputTool, Mode, PickFile, ReadClipboard, SaveFile, WindowTool, Windows, WriteClipboard};
     use core::error::Error;
     use core::num::{NonZeroU32, NonZeroUsize};
     use std::env;
@@ -212,7 +212,7 @@ mod native {
         let program = Desktop::program()
             .with_cycle::<(Tick, Prepare, Render)>()
             .with_guests(Arc::new(runtime.guest_runtime()))
-            .with_guest_jobs::<(Sleep, ReadClipboard, WriteClipboard, PickFile)>()
+            .with_guest_jobs::<(Sleep, ReadClipboard, WriteClipboard, PickFile, SaveFile)>()
             .with_engine(engine)
             .root_with::<Windows>(WindowsSettings(vec![window]))
             .root::<Renderer>()

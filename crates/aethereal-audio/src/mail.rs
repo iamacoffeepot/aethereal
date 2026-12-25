@@ -140,7 +140,7 @@ pub enum AudioRefused {
         /// Maximum simultaneous tracks supported.
         limit: u32,
     },
-    /// Offline bounce failed to render or store its WAV blob.
+    /// Offline bounce failed to render, encode, or store its audio blob.
     BounceFailed {
         /// Human-readable reason.
         reason: Str,
@@ -299,6 +299,80 @@ pub struct BouncedWav {
 pub enum BounceWavOutcome {
     /// Offline bounce completed deterministically.
     Bounced(BouncedWav),
+    /// Offline bounce was refused.
+    Refused(AudioRefused),
+}
+
+/// Constant bitrates (CBR) supported for MPEG-1 Layer III offline bounce.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.audio.mp3_bitrate")]
+pub enum Mp3Bitrate {
+    /// 128 kilobits per second.
+    Kilobits128,
+    /// 192 kilobits per second.
+    Kilobits192,
+    /// 256 kilobits per second.
+    Kilobits256,
+    /// 320 kilobits per second.
+    Kilobits320,
+}
+
+/// Output container and codec selected for [`BounceAudio`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.audio.export_format")]
+pub enum AudioExportFormat {
+    /// Uncompressed stereo 16-bit signed integer RIFF/WAVE.
+    WavPcm16,
+    /// Uncompressed stereo 32-bit IEEE float RIFF/WAVE.
+    WavFloat32,
+    /// Stereo constant-bitrate MPEG-1 Layer III (MP3).
+    Mp3 {
+        /// Target constant bitrate.
+        bitrate: Mp3Bitrate,
+    },
+}
+
+/// Request to render the loaded score deterministically offline into WAV or MP3, optionally filtered to a subset of
+/// tracks for stem export.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "aether.audio.bounce_audio")]
+pub struct BounceAudio {
+    /// Start position in micro-beats (`1_000_000` per quarter-note beat).
+    pub start_beat_micros: u64,
+    /// Exclusive end position in micro-beats.
+    pub end_beat_micros: u64,
+    /// Target output sample rate in hertz (for example `44_100` or `48_000`; MP3 accepts `32_000`, `44_100`, or
+    /// `48_000`).
+    pub sample_rate_hertz: u32,
+    /// Extra release and reverb tail rendered after `end_beat_micros`, in milliseconds.
+    pub tail_millis: u32,
+    /// Output audio format and encoding parameters.
+    pub format: AudioExportFormat,
+    /// Optional track filter for stem export. Empty renders the full mix of all tracks; non-empty renders only the
+    /// listed tracks through their strips, SFZ banks, reverb send, and master bus.
+    pub tracks: Vec<TrackId>,
+}
+
+/// Rendered stereo audio payload returned when [`BounceAudio`] succeeds.
+#[derive(Debug, Bound)]
+#[kind(name = "aether.audio.bounced_audio")]
+pub struct BouncedAudio {
+    /// Encoded audio file bytes stored in the engine's blob arena.
+    pub bytes: Bytes,
+    /// Format the bytes were encoded in.
+    pub format: AudioExportFormat,
+    /// Peak sample amplitude across both channels in decibels full scale (dBFS).
+    pub peak_decibels: f32,
+    /// Total rendered audio duration including tail, in milliseconds.
+    pub duration_millis: u64,
+}
+
+/// Structured reply to [`BounceAudio`].
+#[derive(Debug, Bound)]
+#[kind(name = "aether.audio.bounce_audio_outcome")]
+pub enum BounceAudioOutcome {
+    /// Offline bounce completed deterministically.
+    Bounced(BouncedAudio),
     /// Offline bounce was refused.
     Refused(AudioRefused),
 }

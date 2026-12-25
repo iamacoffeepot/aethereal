@@ -41,20 +41,20 @@ pub use engine::{
     AssetStoreError, AudioAssetStore, AudioBridge, AudioCommand, AudioSettings, AudioSink, CompiledScore, ConvolverIr,
     DEFAULT_MAX_BLOCK_FRAMES, DEFAULT_MAX_REVERB_PARTITIONS, DEFAULT_MAX_TRACKS, DEFAULT_MAX_VOICES,
     DEFAULT_REVERB_PARTITION_FRAMES, DEFAULT_SAMPLE_RATE_HERTZ, DecodedAudio, MAX_WAV_SAMPLE_RATE_HERTZ,
-    MemoryAudioAssetStore, MixerConfig, MixerEngine, OfflineRender, RetiredAsset, SampleBank, SampleBuffer,
-    SampleLoadError, SampleRegion, SampleTrigger, SfzDocument, SfzParseError, SfzRegionSpec, TimelineEvent,
-    TimelineEventKind, WavDecodeError, decode_wav, encode_wav_f32, encode_wav_pcm16, parse_sfz, render_offline,
-    render_score_offline, resample_stereo, resolve_sample_path,
+    MemoryAudioAssetStore, MixerConfig, MixerEngine, Mp3EncodeError, OfflineRender, RetiredAsset, SampleBank,
+    SampleBuffer, SampleLoadError, SampleRegion, SampleTrigger, SfzDocument, SfzParseError, SfzRegionSpec,
+    TimelineEvent, TimelineEventKind, WavDecodeError, decode_wav, encode_mp3, encode_wav_f32, encode_wav_pcm16,
+    parse_sfz, render_offline, render_score_offline, render_score_tracks_offline, resample_stereo, resolve_sample_path,
 };
 pub use ids::{AssetKey, InstrumentId, ReverbId, ScoreId, TrackId};
 pub use mail::{
-    AllNotesOff, AudioRefused, AudioTelemetry, BounceWav, BounceWavOutcome, BouncedWav, CreateTrack, InstrumentLoaded,
-    InstrumentSummary, LoadInstrument, LoadInstrumentOutcome, LoadReverbIr, LoadReverbOutcome, NoteOff, NoteOn, Pedal,
-    PedalKind, RemoveTrack, ReverbLoaded, SoundingNote, SubscribeTelemetry, TrackCreated, UnloadInstrument,
-    UnsubscribeTelemetry,
+    AllNotesOff, AudioExportFormat, AudioRefused, AudioTelemetry, BounceAudio, BounceAudioOutcome, BounceWav,
+    BounceWavOutcome, BouncedAudio, BouncedWav, CreateTrack, InstrumentLoaded, InstrumentSummary, LoadInstrument,
+    LoadInstrumentOutcome, LoadReverbIr, LoadReverbOutcome, Mp3Bitrate, NoteOff, NoteOn, Pedal, PedalKind, RemoveTrack,
+    ReverbLoaded, SoundingNote, SubscribeTelemetry, TrackCreated, UnloadInstrument, UnsubscribeTelemetry,
 };
 pub use mixer::{BusCompressor, EqBand, MasterBus, SetMasterBus, SetTrackStrip, ThreeBandEq, TrackStrip};
-pub use root::{Audio, AudioConfig, AudioProtocol, Bouncing, LoadingInstrument, LoadingReverb};
+pub use root::{Audio, AudioConfig, AudioProtocol, Bouncing, BouncingAudio, LoadingInstrument, LoadingReverb};
 pub use score::{
     LoadScore, Score, ScoreNote, ScorePedal, ScoreTrack, ScrubMode, ScrubSlice, SetTransport, TempoPoint,
     TransportCommand,
