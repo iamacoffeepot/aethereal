@@ -154,7 +154,8 @@ impl QueueBridge {
         self.pump_journal_append(turn)
     }
 
-    pub fn sync_stage_bus(&self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    pub fn sync_stage_bus(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        agents::sync_agent_stage_bindings(self, turn)?;
         let sync = StageQueueSync {
             agents: agents::project_stage_agents(self),
             workers: self.workers.iter().map(|record| record.job.clone()).collect(),

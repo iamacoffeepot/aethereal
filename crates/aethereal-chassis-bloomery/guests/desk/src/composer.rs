@@ -121,7 +121,7 @@ impl Desk {
             let stage_id = self.active_stage_id();
             let stage_title = self.active_stage_title();
             text!(
-                "[Active project: Blank stage \"{stage_title}\" (id: `{stage_id}`). To build a new playable game/app here: create a crate under `crates/aethereal-chassis-bloomery/guests/<slug>/` (matching `guests/pong/Cargo.toml` and `src/lib.rs`, subscribing to `StageBus` with `SubscribeStage`/`StageControl` and reporting `StageState {{ id: \"{stage_id}\", title: \"<Game Name>\", is_blank: false, .. }}`), compile with `plan_crate_graph` + `request_build` + `wait_for_build`, verify in `open_build_ui_sandbox`, and submit via `submit_patch` with `pin: {{ name: \"{stage_id}\", kind: \"bloomery.<slug>\", layer: \"Board\" }}`.]\n\n{}",
+                "[Active project: Blank stage \"{stage_title}\" (id: `{stage_id}`). To build a new playable game/app here: create a crate under `crates/aethereal-chassis-bloomery/guests/<slug>/` (matching `guests/pong/Cargo.toml` and `src/lib.rs`, subscribing to `StageBus` with `SubscribeStage`/`StageControl` and reporting `StageState {{ id: \"{stage_id}\", title: \"<Game Name>\", is_blank: false, .. }}`), compile with `plan_crate_graph` + `request_build` + `wait_for_build`, verify in `open_build_ui_sandbox`, and submit via `submit_patch` with `pin: {{ name: \"{stage_id}\", kind: \"bloomery.<slug>\", layer: \"Board\" }}`. Interactive stage screens can also implement `Tooling` and ask `StageBus` with `OfferStageTools` from `begin` and `upgrade` to expose live hot-reloadable tools scoped strictly to this project's chat (`list_stage_tools` / `call_stage_tool`) without recompiling for every state edit.]\n\n{}",
                 prompt.as_str()
             )
         } else {

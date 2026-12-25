@@ -80,6 +80,9 @@ impl AcpSession {
         if call.caller != (Caller::Scoped { scope: self.scope }) {
             return Ok(Reply::Now(Called::Refused(text!("the call is not of the session's scope"))));
         }
+        if let Some(reply) = self.try_take_stage_call(call, turn)? {
+            return Ok(reply);
+        }
         let running = matches!(self.turning, Turning::Running { .. } | Turning::Finishing { .. });
         if !running {
             return Ok(Reply::Now(Called::Refused(text!("no prompt of the session runs"))));
