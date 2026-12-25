@@ -9,16 +9,22 @@ use super::canvas::HoveredInspect;
 use super::items::clamp_chip_label;
 use super::pins::Anchor;
 use super::{Desk, DeskNode};
-use aethereal_actor::{Answered, Fault, Turn, path};
+use aethereal_actor::{Answered, Fault, ProtocolRef, Turn, path};
 use aethereal_data::{ActorPath, Plain, Str, text};
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::Renderer;
 use aethereal_render::inspect::{
-    DescribeEntry, DescribedElement, DescribedScene, ElementKind, EntryDescribed, InspectHit, InspectHitKind,
-    InspectPixel, InspectProperty, Inspected,
+    DescribeEntry, DescribedElement, DescribedScene, ElementKind, EntryDescribed, EntryDescriber, InspectHit,
+    InspectHitKind, InspectPixel, InspectProperty, Inspected,
 };
 use aethereal_render::pass::{Interface, PassName};
 use aethereal_ui::{ItemKey, KeyPath, Segment};
+
+/// Minimum logical cursor move before firing another GPU `InspectPixel` probe while a target is hovered.
+const XRAY_HOVER_DEADBAND_PIXELS: f32 = 2.5;
+
+/// Maximum logical distance between a click and the last resolved hover sample to reuse it immediately.
+const XRAY_PICK_REUSE_RADIUS_PIXELS: f32 = 3.0;
 
 /// Context carried across an in-flight `Renderer::InspectPixel` ask.
 #[derive(Debug, Clone, Copy, PartialEq, Plain)]
@@ -42,6 +48,35 @@ pub struct DeskDescribeEntry {
     pub pick_immediately: bool,
 }
 
+/// Identity of a GPU-picked draw-list entry in a specific actor coordinate frame.
+#[derive(Debug, Clone, PartialEq)]
+struct XrayTarget {
+    actor: ActorPath,
+    entry: u32,
+    origin: Vec2,
+}
+
+impl XrayTarget {
+    fn from_hit(hit: &InspectHit) -> Self {
+        Self { actor: hit.actor.clone(), entry: hit.entry, origin: hit.origin }
+    }
+}
+
+/// Action produced by [`XrayRuntime::request_pick`].
+enum XrayPickRequest {
+    Reuse(Box<HoveredInspect>),
+    Dispatch(DeskInspectPixel),
+    Queued,
+}
+
+/// Action produced by [`XrayRuntime::resolve_inspected_hits`].
+enum XrayPixelAction {
+    None,
+    Describe { describer: ProtocolRef<EntryDescriber>, request: DeskDescribeEntry },
+    CommitPick { at: Vec2, hovered: Box<HoveredInspect> },
+    PinBackdrop { at: Vec2 },
+}
+
 /// Ephemeral runtime state for universal GPU-picking X-ray on [`Desk`].
 #[derive(Debug, Default)]
 pub struct XrayRuntime {
@@ -50,145 +85,176 @@ pub struct XrayRuntime {
     pub pending_pick: Option<Vec2>,
     pub hovered: Option<HoveredInspect>,
     pub hovered_at: Option<Vec2>,
-    pub generation: u64,
+    pub last_probed_at: Option<Vec2>,
+    pub inspect_generation: u64,
+    pub describe_generation: u64,
+    resolved_target: Option<XrayTarget>,
+    pending_describe_target: Option<XrayTarget>,
 }
 
-impl Desk {
-    /// Current GPU-picked hover target for `InspectOverlay`.
-    #[must_use]
-    pub fn hovered_inspect(&self) -> Option<HoveredInspect> {
-        if !self.is_inspect() {
+impl XrayRuntime {
+    /// Clears live X-ray hover, pending pick, and target tracking state while invalidating in-flight replies.
+    fn leave(&mut self) {
+        self.inspect_generation = self.inspect_generation.wrapping_add(1);
+        self.describe_generation = self.describe_generation.wrapping_add(1);
+        self.hovered = None;
+        self.hovered_at = None;
+        self.last_probed_at = None;
+        self.pending_cursor = None;
+        self.pending_pick = None;
+        self.resolved_target = None;
+        self.pending_describe_target = None;
+    }
+
+    /// Returns `true` when `at` falls inside the hover deadband around the last probed point for an active target.
+    fn should_skip_hover_probe(&self, at: Vec2) -> bool {
+        self.hovered.is_some()
+            && self.pending_pick.is_none()
+            && self.last_probed_at.is_some_and(|prev| (prev - at).length() < XRAY_HOVER_DEADBAND_PIXELS)
+    }
+
+    /// Starts one `InspectPixel` probe cycle and returns its generation context.
+    fn begin_probe(&mut self, at: Vec2) -> DeskInspectPixel {
+        self.inspect_generation = self.inspect_generation.wrapping_add(1);
+        let generation = self.inspect_generation;
+        self.in_flight = true;
+        self.last_probed_at = Some(at);
+        DeskInspectPixel { at, generation }
+    }
+
+    /// Schedules a hover probe at `at`, returning `Some(ctx)` when a GPU `InspectPixel` should be dispatched now.
+    fn request_hover(&mut self, at: Vec2) -> Option<DeskInspectPixel> {
+        if self.should_skip_hover_probe(at) {
             return None;
         }
-        self.xray.hovered.clone()
-    }
-
-    /// Clears live X-ray hover and pending pick state (called on pointer leave or exiting inspect mode).
-    pub fn xray_leave(&mut self) {
-        self.xray.generation = self.xray.generation.wrapping_add(1);
-        self.xray.hovered = None;
-        self.xray.hovered_at = None;
-        self.xray.pending_cursor = None;
-        self.xray.pending_pick = None;
-    }
-
-    /// Schedules a rate-limited GPU `InspectPixel` probe at logical coordinate `at`.
-    pub fn xray_hover(&mut self, at: Vec2, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        if !self.is_inspect() {
-            return Ok(());
+        if self.in_flight {
+            self.pending_cursor = Some(at);
+            return None;
         }
-        if self.xray.in_flight {
-            self.xray.pending_cursor = Some(at);
-            return Ok(());
-        }
-        self.dispatch_inspect_pixel(at, turn)
+        Some(self.begin_probe(at))
     }
 
-    /// Pins the GPU-picked actor/element under logical coordinate `at`.
-    pub fn xray_pick(&mut self, at: Vec2, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let reusable = self.xray.hovered_at.is_some_and(|prev| (prev - at).length() <= 3.0);
+    /// Resolves a click pick at `at`, reusing a settled hover target nearby or scheduling a fresh probe.
+    fn request_pick(&mut self, at: Vec2) -> XrayPickRequest {
+        let reusable = !self.in_flight
+            && self.pending_describe_target.is_none()
+            && self.hovered_at.is_some_and(|prev| (prev - at).length() <= XRAY_PICK_REUSE_RADIUS_PIXELS);
         if reusable {
-            if let Some(hovered) = self.xray.hovered.clone() {
-                self.commit_xray_pick(at, &hovered, turn)?;
-                return Ok(());
+            if let Some(hovered) = self.hovered.clone() {
+                return XrayPickRequest::Reuse(Box::new(hovered));
             }
         }
-        self.xray.pending_pick = Some(at);
-        if self.xray.in_flight {
-            self.xray.pending_cursor = Some(at);
-            return Ok(());
+        self.pending_pick = Some(at);
+        if self.in_flight {
+            self.pending_cursor = Some(at);
+            return XrayPickRequest::Queued;
         }
-        self.dispatch_inspect_pixel(at, turn)
+        XrayPickRequest::Dispatch(self.begin_probe(at))
     }
 
-    /// Dispatches one `Renderer::InspectPixel` ask for logical coordinate `at`.
-    fn dispatch_inspect_pixel(&mut self, at: Vec2, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        let Some(window) = self.window.id() else {
-            return Ok(());
-        };
-        let scale = self.ui.scale().max(0.001);
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let x = (at.x * scale).max(0.0).floor() as u32;
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let y = (at.y * scale).max(0.0).floor() as u32;
-        self.xray.generation = self.xray.generation.wrapping_add(1);
-        let generation = self.xray.generation;
-        self.xray.in_flight = true;
-        let ctx = DeskInspectPixel { at, generation };
-        turn.to(path::<Renderer>(())).ask(&InspectPixel { window, x, y }, &ctx)?;
-
-        Ok(())
+    /// Drains any queued hover cursor into a fresh probe context when still active and outside the deadband.
+    fn take_pending_probe(&mut self) -> Option<DeskInspectPixel> {
+        let next_at = self.pending_cursor.take()?;
+        if self.should_skip_hover_probe(next_at) {
+            return None;
+        }
+        Some(self.begin_probe(next_at))
     }
 
-    /// Handles the GPU picking stack returned by `Renderer::InspectPixel`.
-    pub fn handle_inspected_pixel(
+    /// Updates hover state from a filtered `InspectPixel` hit stack and returns any follow-up actor action.
+    fn resolve_inspected_hits(
         &mut self,
-        answered: &Answered<Inspected>,
+        active: bool,
         ctx: DeskInspectPixel,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
-        self.xray.in_flight = false;
-        let pick_now = self.xray.pending_pick.take();
+        own_path: &ActorPath,
+        hits: Option<&[&InspectHit]>,
+        describe_own: impl FnOnce(u32) -> EntryDescribed,
+    ) -> XrayPixelAction {
+        self.in_flight = false;
+        if !active || ctx.generation != self.inspect_generation {
+            return XrayPixelAction::None;
+        }
 
-        if let Answered::Yes(Inspected::Hits(hits)) = answered {
-            let own_path = turn.path().clone();
-            let filtered: Vec<&InspectHit> =
-                hits.iter().filter(|hit| !self.is_own_xray_chrome_hit(&own_path, hit)).collect();
-            let layer_count = u32::try_from(filtered.len()).unwrap_or(u32::MAX);
-            if let Some(top) = filtered.first().copied() {
-                if top.actor == own_path {
-                    let described = self.ui.describe_entry(top.entry);
-                    let hovered = build_described_hover(top, &described, layer_count);
-                    self.xray.hovered = Some(hovered.clone());
-                    self.xray.hovered_at = Some(ctx.at);
-                    if let Some(pick_at) = pick_now {
-                        self.commit_xray_pick(pick_at, &hovered, turn)?;
-                    }
-                } else {
-                    let provisional = build_actor_hover(top, layer_count);
-                    self.xray.hovered = Some(provisional.clone());
-                    self.xray.hovered_at = Some(ctx.at);
-                    if let Some(describer) = top.describer {
-                        let req = DeskDescribeEntry {
-                            generation: ctx.generation,
-                            at: pick_now.unwrap_or(ctx.at),
-                            actor: top.actor.clone(),
-                            entry: top.entry,
-                            pass_label: top.pass_label.clone(),
-                            origin: top.origin,
-                            layer_count,
-                            pick_immediately: pick_now.is_some(),
-                        };
-                        turn.to(describer).ask(&DescribeEntry { entry: top.entry }, &req)?;
-                    } else if let Some(pick_at) = pick_now {
-                        self.commit_xray_pick(pick_at, &provisional, turn)?;
-                    }
-                }
-            } else {
-                self.xray.hovered = None;
-                self.xray.hovered_at = None;
+        let pick_now =
+            self.pending_pick.take_if(|pick_at| (*pick_at - ctx.at).length() <= XRAY_PICK_REUSE_RADIUS_PIXELS);
+        let Some(filtered) = hits else {
+            return XrayPixelAction::None;
+        };
+
+        let layer_count = u32::try_from(filtered.len()).unwrap_or(u32::MAX);
+        let Some(top) = filtered.first().copied() else {
+            self.describe_generation = self.describe_generation.wrapping_add(1);
+            self.pending_describe_target = None;
+            self.resolved_target = None;
+            self.hovered = None;
+            self.hovered_at = None;
+            return pick_now.map_or(XrayPixelAction::None, |at| XrayPixelAction::PinBackdrop { at });
+        };
+
+        let target = XrayTarget::from_hit(top);
+        if self.resolved_target.as_ref() == Some(&target) && self.hovered.is_some() {
+            if self.pending_describe_target.take().is_some() {
+                self.describe_generation = self.describe_generation.wrapping_add(1);
+            }
+            if let Some(hovered) = self.hovered.as_mut() {
+                hovered.layer_count = layer_count;
+                self.hovered_at = Some(ctx.at);
                 if let Some(pick_at) = pick_now {
-                    self.pin_backdrop_fallback(pick_at);
+                    return XrayPixelAction::CommitPick { at: pick_at, hovered: Box::new(hovered.clone()) };
                 }
             }
+            return XrayPixelAction::None;
         }
 
-        if self.is_inspect() {
-            if let Some(next_at) = self.xray.pending_cursor.take() {
-                self.dispatch_inspect_pixel(next_at, turn)?;
+        if top.actor == *own_path {
+            self.describe_generation = self.describe_generation.wrapping_add(1);
+            self.pending_describe_target = None;
+            let described = describe_own(top.entry);
+            let hovered = build_described_hover(top, &described, layer_count);
+            self.hovered = Some(hovered.clone());
+            self.hovered_at = Some(ctx.at);
+            self.resolved_target = Some(target);
+            return pick_now
+                .map_or(XrayPixelAction::None, |at| XrayPixelAction::CommitPick { at, hovered: Box::new(hovered) });
+        }
+
+        if let Some(describer) = top.describer {
+            let already_describing = self.pending_describe_target.as_ref() == Some(&target) && pick_now.is_none();
+            if already_describing {
+                return XrayPixelAction::None;
             }
+            self.describe_generation = self.describe_generation.wrapping_add(1);
+            let describe_generation = self.describe_generation;
+            self.pending_describe_target = Some(target);
+            let request = DeskDescribeEntry {
+                generation: describe_generation,
+                at: pick_now.unwrap_or(ctx.at),
+                actor: top.actor.clone(),
+                entry: top.entry,
+                pass_label: top.pass_label.clone(),
+                origin: top.origin,
+                layer_count,
+                pick_immediately: pick_now.is_some(),
+            };
+            return XrayPixelAction::Describe { describer, request };
         }
 
-        Ok(())
+        self.describe_generation = self.describe_generation.wrapping_add(1);
+        self.pending_describe_target = None;
+        let hovered = build_actor_hover(top, layer_count);
+        self.hovered = Some(hovered.clone());
+        self.hovered_at = Some(ctx.at);
+        self.resolved_target = Some(target);
+        pick_now.map_or(XrayPixelAction::None, |at| XrayPixelAction::CommitPick { at, hovered: Box::new(hovered) })
     }
 
-    /// Refines a remote `Screen` or scene actor hover target once its `EntryDescriber::DescribeEntry` answers.
-    pub fn handle_described_entry(
+    /// Applies an `EntryDescriber::DescribeEntry` reply, returning a pick to commit when requested.
+    fn apply_described_entry(
         &mut self,
+        active: bool,
         answered: &Answered<EntryDescribed>,
         ctx: &DeskDescribeEntry,
-        turn: &mut Turn<'_, Self>,
-    ) -> Result<(), Fault> {
+    ) -> Option<(Vec2, HoveredInspect)> {
         let refined = if let Answered::Yes(described) = answered {
             let synth = InspectHit {
                 actor: ctx.actor.clone(),
@@ -215,12 +281,125 @@ impl Desk {
             build_actor_hover(&synth, ctx.layer_count)
         };
 
-        if ctx.generation == self.xray.generation {
-            self.xray.hovered = Some(refined.clone());
-            self.xray.hovered_at = Some(ctx.at);
+        if active && ctx.generation == self.describe_generation {
+            self.hovered = Some(refined.clone());
+            self.hovered_at = Some(ctx.at);
+            self.resolved_target = Some(XrayTarget { actor: ctx.actor.clone(), entry: ctx.entry, origin: ctx.origin });
+            self.pending_describe_target = None;
         }
-        if ctx.pick_immediately {
-            self.commit_xray_pick(ctx.at, &refined, turn)?;
+        if active && ctx.pick_immediately {
+            return Some((ctx.at, refined));
+        }
+
+        None
+    }
+}
+
+impl Desk {
+    /// Current GPU-picked hover target for `InspectOverlay`.
+    #[must_use]
+    pub fn hovered_inspect(&self) -> Option<HoveredInspect> {
+        if !self.is_inspect() {
+            return None;
+        }
+        self.xray.hovered.clone()
+    }
+
+    /// Clears live X-ray hover and pending pick state (called on pointer leave or exiting inspect mode).
+    pub fn xray_leave(&mut self) {
+        self.xray.leave();
+    }
+
+    /// Schedules a rate-limited GPU `InspectPixel` probe at logical coordinate `at`.
+    pub fn xray_hover(&mut self, at: Vec2, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if !self.is_inspect() || self.window.id().is_none() {
+            return Ok(());
+        }
+        if let Some(ctx) = self.xray.request_hover(at) {
+            self.send_inspect_pixel(ctx, turn)?;
+        }
+        Ok(())
+    }
+
+    /// Pins the GPU-picked actor/element under logical coordinate `at`.
+    pub fn xray_pick(&mut self, at: Vec2, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.window.id().is_none() {
+            return Ok(());
+        }
+        match self.xray.request_pick(at) {
+            XrayPickRequest::Reuse(hovered) => self.commit_xray_pick(at, &hovered, turn),
+            XrayPickRequest::Dispatch(ctx) => self.send_inspect_pixel(ctx, turn),
+            XrayPickRequest::Queued => Ok(()),
+        }
+    }
+
+    /// Sends one `Renderer::InspectPixel` ask for `ctx`.
+    fn send_inspect_pixel(&self, ctx: DeskInspectPixel, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(window) = self.window.id() else {
+            return Ok(());
+        };
+        let scale = self.ui.scale().max(0.001);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let x = (ctx.at.x * scale).max(0.0).floor() as u32;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let y = (ctx.at.y * scale).max(0.0).floor() as u32;
+        turn.to(path::<Renderer>(())).ask(&InspectPixel { window, x, y }, &ctx)?;
+
+        Ok(())
+    }
+
+    /// Handles the GPU picking stack returned by `Renderer::InspectPixel`.
+    pub fn handle_inspected_pixel(
+        &mut self,
+        answered: &Answered<Inspected>,
+        ctx: DeskInspectPixel,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let active = self.is_inspect();
+        let own_path = turn.path().clone();
+        let filtered: Option<Vec<&InspectHit>> = match answered {
+            Answered::Yes(Inspected::Hits(hits)) => {
+                Some(hits.iter().filter(|hit| !self.is_own_xray_chrome_hit(&own_path, hit)).collect())
+            }
+            Answered::Yes(Inspected::Unshown) | Answered::No(_) => None,
+        };
+        let ui = &self.ui;
+        let action = self
+            .xray
+            .resolve_inspected_hits(active, ctx, &own_path, filtered.as_deref(), |entry| ui.describe_entry(entry));
+
+        match action {
+            XrayPixelAction::None => {}
+            XrayPixelAction::Describe { describer, request } => {
+                turn.to(describer).ask(&DescribeEntry { entry: request.entry }, &request)?;
+            }
+            XrayPixelAction::CommitPick { at, hovered } => {
+                self.commit_xray_pick(at, &hovered, turn)?;
+            }
+            XrayPixelAction::PinBackdrop { at } => {
+                self.pin_backdrop_fallback(at);
+            }
+        }
+
+        if self.is_inspect() {
+            if let Some(next_ctx) = self.xray.take_pending_probe() {
+                self.send_inspect_pixel(next_ctx, turn)?;
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Refines a remote `Screen` or scene actor hover target once its `EntryDescriber::DescribeEntry` answers.
+    pub fn handle_described_entry(
+        &mut self,
+        answered: &Answered<EntryDescribed>,
+        ctx: &DeskDescribeEntry,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let active = self.is_inspect();
+        if let Some((at, refined)) = self.xray.apply_described_entry(active, answered, ctx) {
+            self.commit_xray_pick(at, &refined, turn)?;
         }
 
         Ok(())
@@ -243,7 +422,8 @@ impl Desk {
         Ok(())
     }
 
-    /// Returns `true` when `hit` belongs to `Desk`'s own X-ray / highlight overlay chrome so X-ray never picks itself.
+    /// Returns `true` when `hit` belongs to `Desk`'s own X-ray / highlight overlay chrome or a stale entry so X-ray
+    /// never picks itself or flashes an unresolved `desk#N` box.
     fn is_own_xray_chrome_hit(&self, own_path: &ActorPath, hit: &InspectHit) -> bool {
         if hit.actor != *own_path {
             return false;
@@ -253,10 +433,13 @@ impl Desk {
         if ignored_paths.iter().any(|p| self.ui.hit_entry(p) == Some(hit.entry)) {
             return true;
         }
-        let EntryDescribed::Element(el) = self.ui.describe_entry(hit.entry) else {
-            return false;
-        };
-        matches!(el.name.as_deref(), Some("inspect_overlay" | "target_highlight" | "markup_canvas"))
+        match self.ui.describe_entry(hit.entry) {
+            EntryDescribed::Element(el) => {
+                matches!(el.name.as_deref(), Some("inspect_overlay" | "target_highlight" | "markup_canvas"))
+            }
+            EntryDescribed::Unknown => true,
+            EntryDescribed::Scene(_) | EntryDescribed::Child { .. } => false,
+        }
     }
 }
 
@@ -464,7 +647,45 @@ impl Desk {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aethereal_actor::{SeatNumber, Seated};
+    use aethereal_data::ActorId;
     use aethereal_render::pass::Main;
+
+    fn remote_screen_hit(actor: &'static str, entry: u32, describer_id: u64) -> InspectHit {
+        InspectHit {
+            actor: ActorPath::new(actor),
+            describer: Some(ProtocolRef::found(Seated { id: ActorId::new(describer_id), seat: SeatNumber::new(1) })),
+            entry,
+            pass: PassName::of::<Interface>(),
+            pass_label: Str::from_static("aether.render.interface"),
+            origin: Vec2::new(368.0, 68.0),
+            kind: InspectHitKind::Hit,
+            interactive: true,
+        }
+    }
+
+    fn element_reply(name: &'static str, rect: Rect2) -> EntryDescribed {
+        EntryDescribed::Element(DescribedElement {
+            kind: ElementKind::Control,
+            path: Str::from_static("0/2/1"),
+            name: Some(Str::from_static(name)),
+            text: Str::from_static(name),
+            rect: Some(rect),
+            visible: Some(rect),
+            radius: 10.0,
+            interactive: true,
+            properties: vec![InspectProperty::bool("interactive", true)],
+        })
+    }
+
+    fn expect_describe(action: XrayPixelAction) -> DeskDescribeEntry {
+        match action {
+            XrayPixelAction::Describe { request, .. } => request,
+            XrayPixelAction::None | XrayPixelAction::CommitPick { .. } | XrayPixelAction::PinBackdrop { .. } => {
+                panic!("expected DescribeEntry dispatch")
+            }
+        }
+    }
 
     #[test]
     fn key_path_round_trips_places_and_items() {
@@ -560,5 +781,148 @@ mod tests {
         assert_eq!(hovered.properties.len(), 1);
         assert!(hovered.format_summary().as_str().contains("[MESH]"));
         assert!(hovered.format_summary().as_str().contains("world=(3.50,1.00,-4.25)"));
+    }
+
+    #[test]
+    fn hovering_same_remote_widget_never_flashes_none_rect_or_redispatches_describe() {
+        // Catches clobbering a resolved remote widget with a `rect: None` provisional or spamming `DescribeEntry`
+        // while moving across pixels of the same `(actor, entry, origin)`.
+        let own = ActorPath::new("aether.ui.cork_board/bloomery.desk");
+        let hit = remote_screen_hit("aether.ui.cork_board/sabi.cost_card:0", 12, 77);
+        let rect_a = Rect2 { min: Vec2::new(10.0, 20.0), max: Vec2::new(140.0, 60.0) };
+        let mut rt = XrayRuntime::default();
+
+        let ctx1 = rt.request_hover(Vec2::new(400.0, 100.0)).expect("initial probe dispatches");
+        let request =
+            expect_describe(rt.resolve_inspected_hits(true, ctx1, &own, Some(&[&hit]), |_| EntryDescribed::Unknown));
+        assert!(rt.hovered.is_none(), "pending first DescribeEntry must not flash a rect: None provisional");
+        assert!(rt.apply_described_entry(true, &Answered::Yes(element_reply("btn_a", rect_a)), &request).is_none());
+        let expected_rect = Some(shift_rect(rect_a, hit.origin));
+        assert_eq!(rt.hovered.as_ref().and_then(|h| h.rect), expected_rect);
+
+        // Micro-jitter inside the 2.5px deadband skips GPU probing completely.
+        assert!(rt.request_hover(Vec2::new(401.5, 101.0)).is_none());
+
+        // Moving 20px inside the SAME remote widget triggers a probe, hits the same `(actor, entry)`, and keeps
+        // the resolved `rect` intact without re-dispatching `DescribeEntry`.
+        let ctx2 = rt.request_hover(Vec2::new(420.0, 105.0)).expect("probe beyond deadband dispatches");
+        let action = rt.resolve_inspected_hits(true, ctx2, &own, Some(&[&hit, &hit]), |_| EntryDescribed::Unknown);
+        assert!(matches!(action, XrayPixelAction::None), "same target must not re-dispatch DescribeEntry");
+        let hovered = rt.hovered.as_ref().expect("hovered stays populated");
+        assert_eq!(hovered.rect, expected_rect);
+        assert_eq!(hovered.layer_count, 2);
+    }
+
+    #[test]
+    fn continuous_pointer_motion_does_not_drop_in_flight_describe_entry() {
+        // Catches `dispatch_inspect_pixel` bumping a shared generation counter and causing in-flight `DescribeEntry`
+        // replies to be silently discarded whenever `pending_cursor` triggers the next `InspectPixel`.
+        let own = ActorPath::new("aether.ui.cork_board/bloomery.desk");
+        let hit_a = remote_screen_hit("aether.ui.cork_board/sabi.cost_card:0", 12, 77);
+        let rect_a = Rect2 { min: Vec2::new(10.0, 20.0), max: Vec2::new(140.0, 60.0) };
+        let mut rt = XrayRuntime::default();
+
+        let ctx1 = rt.request_hover(Vec2::new(400.0, 100.0)).expect("first probe");
+        // Smooth cursor movement arrives while the first `InspectPixel` is still in flight.
+        assert!(rt.request_hover(Vec2::new(412.0, 104.0)).is_none());
+        assert_eq!(rt.pending_cursor, Some(Vec2::new(412.0, 104.0)));
+
+        let request =
+            expect_describe(rt.resolve_inspected_hits(true, ctx1, &own, Some(&[&hit_a]), |_| EntryDescribed::Unknown));
+        // Immediately drain `pending_cursor` -> bumps `inspect_generation` while `DescribeEntry` is still in flight!
+        let ctx2 = rt.take_pending_probe().expect("queued cursor immediately dispatches next InspectPixel");
+        assert_ne!(ctx2.generation, ctx1.generation);
+        assert_eq!(request.generation, rt.describe_generation);
+
+        // `DescribeEntry` now answers AFTER `InspectPixel` #2 has already advanced `inspect_generation`.
+        assert!(rt.apply_described_entry(true, &Answered::Yes(element_reply("btn_a", rect_a)), &request).is_none());
+        let hovered = rt.hovered.as_ref().expect("DescribeEntry reply must be applied, not dropped");
+        assert_eq!(hovered.title.as_str(), "btn_a");
+        assert_eq!(hovered.rect, Some(shift_rect(rect_a, hit_a.origin)));
+
+        // `InspectPixel` #2 completes on the same widget -> short-circuits cleanly.
+        let action = rt.resolve_inspected_hits(true, ctx2, &own, Some(&[&hit_a]), |_| EntryDescribed::Unknown);
+        assert!(matches!(action, XrayPixelAction::None));
+        assert_eq!(rt.hovered.as_ref().and_then(|h| h.rect), Some(shift_rect(rect_a, hit_a.origin)));
+    }
+
+    #[test]
+    fn switching_between_remote_widgets_transitions_rect_without_provisional_flash() {
+        // Catches snapping to a `rect: None` cursor box between Remote Widget A and Remote Widget B, and verifies
+        // stale in-flight `DescribeEntry` replies are rejected if the cursor bounces back before they arrive.
+        let own = ActorPath::new("aether.ui.cork_board/bloomery.desk");
+        let hit_a = remote_screen_hit("aether.ui.cork_board/sabi.cost_card:0", 12, 77);
+        let hit_b = remote_screen_hit("aether.ui.cork_board/sabi.cost_card:0", 19, 77);
+        let rect_a = Rect2 { min: Vec2::new(10.0, 20.0), max: Vec2::new(120.0, 56.0) };
+        let rect_b = Rect2 { min: Vec2::new(10.0, 80.0), max: Vec2::new(160.0, 120.0) };
+        let mut rt = XrayRuntime::default();
+
+        // Settle on Widget A.
+        let ctx_a = rt.request_hover(Vec2::new(400.0, 100.0)).expect("probe A");
+        let req_a =
+            expect_describe(rt.resolve_inspected_hits(true, ctx_a, &own, Some(&[&hit_a]), |_| EntryDescribed::Unknown));
+        let _ = rt.apply_described_entry(true, &Answered::Yes(element_reply("btn_a", rect_a)), &req_a);
+        let expected_a = Some(shift_rect(rect_a, hit_a.origin));
+        assert_eq!(rt.hovered.as_ref().and_then(|h| h.rect), expected_a);
+
+        // Move onto Widget B -> dispatches `DescribeEntry` for B while keeping Widget A's rect cleanly displayed.
+        let ctx_b = rt.request_hover(Vec2::new(400.0, 160.0)).expect("probe B");
+        let req_b =
+            expect_describe(rt.resolve_inspected_hits(true, ctx_b, &own, Some(&[&hit_b]), |_| EntryDescribed::Unknown));
+        assert_eq!(
+            rt.hovered.as_ref().and_then(|h| h.rect),
+            expected_a,
+            "previous resolved rect must stay visible until Widget B's DescribeEntry answers"
+        );
+
+        // Widget B's DescribeEntry arrives -> transitions straight from rect_a to rect_b with zero rect: None frame.
+        let _ = rt.apply_described_entry(true, &Answered::Yes(element_reply("btn_b", rect_b)), &req_b);
+        let expected_b = Some(shift_rect(rect_b, hit_b.origin));
+        assert_eq!(rt.hovered.as_ref().map(|h| h.title.as_str()), Some("btn_b"));
+        assert_eq!(rt.hovered.as_ref().and_then(|h| h.rect), expected_b);
+
+        // Move back to A, start DescribeEntry for A, then immediately bounce back to B before A answers.
+        let ctx_back_a = rt.request_hover(Vec2::new(400.0, 100.0)).expect("probe back to A");
+        let stale_req_a = expect_describe(
+            rt.resolve_inspected_hits(true, ctx_back_a, &own, Some(&[&hit_a]), |_| EntryDescribed::Unknown),
+        );
+        let ctx_back_b = rt.request_hover(Vec2::new(400.0, 160.0)).expect("probe back to B");
+        let action = rt.resolve_inspected_hits(true, ctx_back_b, &own, Some(&[&hit_b]), |_| EntryDescribed::Unknown);
+        assert!(matches!(action, XrayPixelAction::None));
+
+        // Stale A reply arrives late -> MUST NOT overwrite B!
+        let _ = rt.apply_described_entry(true, &Answered::Yes(element_reply("btn_a", rect_a)), &stale_req_a);
+        assert_eq!(rt.hovered.as_ref().map(|h| h.title.as_str()), Some("btn_b"));
+        assert_eq!(rt.hovered.as_ref().and_then(|h| h.rect), expected_b);
+    }
+
+    #[test]
+    fn clicking_during_in_flight_probe_at_different_pixel_waits_for_click_pixel() {
+        // Catches a click at pixel B committing the hit of an earlier in-flight hover probe at pixel A.
+        let own = ActorPath::new("aether.ui.cork_board/bloomery.desk");
+        let hit_a = remote_screen_hit("aether.ui.cork_board/sabi.cost_card:0", 12, 77);
+        let hit_b = remote_screen_hit("aether.ui.cork_board/sabi.cost_card:0", 19, 77);
+        let rect_b = Rect2 { min: Vec2::new(10.0, 80.0), max: Vec2::new(160.0, 120.0) };
+        let mut rt = XrayRuntime::default();
+
+        let ctx_a = rt.request_hover(Vec2::new(400.0, 100.0)).expect("hover probe A");
+        assert!(matches!(rt.request_pick(Vec2::new(400.0, 160.0)), XrayPickRequest::Queued));
+
+        // Probe A returns: must NOT consume the pending pick at (400, 160).
+        let req_a =
+            expect_describe(rt.resolve_inspected_hits(true, ctx_a, &own, Some(&[&hit_a]), |_| EntryDescribed::Unknown));
+        assert!(!req_a.pick_immediately, "earlier hover probe must not commit click at a different pixel");
+        assert_eq!(rt.pending_pick, Some(Vec2::new(400.0, 160.0)));
+
+        // Queued click pixel B dispatches and commits cleanly when its DescribeEntry returns.
+        let ctx_b = rt.take_pending_probe().expect("click pixel B dispatches next");
+        let req_b =
+            expect_describe(rt.resolve_inspected_hits(true, ctx_b, &own, Some(&[&hit_b]), |_| EntryDescribed::Unknown));
+        assert!(req_b.pick_immediately);
+        let picked = rt
+            .apply_described_entry(true, &Answered::Yes(element_reply("btn_b", rect_b)), &req_b)
+            .expect("click pick commits once described");
+        assert_eq!(picked.0, Vec2::new(400.0, 160.0));
+        assert_eq!(picked.1.title.as_str(), "btn_b");
     }
 }

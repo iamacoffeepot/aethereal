@@ -323,3 +323,103 @@ fn sending_the_draft_takes_the_highlight_down_at_once() -> Result<(), Unheard> {
 
     Ok(())
 }
+
+#[test]
+fn xray_hover_keeps_inspect_overlay_hit_entry_constant_and_never_self_picks() -> Result<(), Unheard> {
+    // Catches `InspectOverlay` changing its draw-layer count across Idle/Hovering/row-count transitions (which shifts
+    // `Slot::Hit(inspect_overlay)` and makes `Window` fire spurious `PointerLeft` -> `xray_leave()`), and verifies
+    // GPU `InspectPixel` never self-picks `inspect_overlay`, `target_highlight`, or `markup_canvas` draw layers.
+    let Some(mut harness) = program_gpu()? else {
+        return Ok(());
+    };
+    ask_and_answer(&mut harness, text!("first bubble to inspect"))?;
+    let first_msg = last_request(&mut harness)?;
+    ask_and_answer(&mut harness, text!("second bubble to inspect"))?;
+    let second_msg = last_request(&mut harness)?;
+
+    click_node(&mut harness, DeskNode::composer(ComposerNode::InspectBtn))?;
+    run(&mut harness, 3);
+
+    let window = window_of(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+    let own_path = desk_path();
+    let initial_entry = harness
+        .state(desk)?
+        .ui
+        .hit_entry(&inspector())
+        .ok_or_else(|| Unheard::Program(String::from("inspect overlay has no hit entry")))?;
+
+    let Some(first_box) = shown_bubble(&mut harness, first_msg)? else {
+        return Err(Unheard::Program(String::from("first bubble is not shown")));
+    };
+    let Some(second_box) = shown_bubble(&mut harness, second_msg)? else {
+        return Err(Unheard::Program(String::from("second bubble is not shown")));
+    };
+
+    // Hover several points inside the first bubble: hit entry index must never shift and highlight rect stays steady.
+    let mut first_rect = None;
+    for offset in [Vec2::ZERO, Vec2::new(6.0, 2.0), Vec2::new(-5.0, -2.0)] {
+        let pt = first_box.center() + offset;
+        harness.tell(
+            desk,
+            &Pointed { window, entry: initial_entry, event: PointerEvent::PointerMoved { x: pt.x, y: pt.y } },
+        )?;
+        run(&mut harness, 3);
+        let state = harness.state(desk)?;
+        assert_eq!(
+            state.ui.hit_entry(&inspector()),
+            Some(initial_entry),
+            "InspectOverlay Slot::Hit entry must not shift while hovering"
+        );
+        let hovered = state
+            .hovered_inspect()
+            .ok_or_else(|| Unheard::Program(String::from("expected hovered target over first bubble")))?;
+        assert_eq!(hovered.actor, own_path);
+        assert!(
+            !matches!(hovered.title.as_str(), "inspect_overlay" | "target_highlight" | "markup_canvas"),
+            "X-ray must never self-pick its own chrome: {hovered:?}"
+        );
+        assert!(hovered.rect.is_some(), "described UI bubble must carry a highlight rect");
+        if let Some(prev_rect) = first_rect {
+            assert_eq!(hovered.rect, Some(prev_rect), "highlight rect must stay stationary inside the same widget");
+        } else {
+            first_rect = hovered.rect;
+        }
+    }
+
+    // Move to the second bubble: hit entry stays identical and highlight moves cleanly to the second bubble's rect.
+    let second_center = second_box.center();
+    harness.tell(
+        desk,
+        &Pointed {
+            window,
+            entry: initial_entry,
+            event: PointerEvent::PointerMoved { x: second_center.x, y: second_center.y },
+        },
+    )?;
+    run(&mut harness, 3);
+    let state = harness.state(desk)?;
+    assert_eq!(state.ui.hit_entry(&inspector()), Some(initial_entry));
+    let second_hovered = state
+        .hovered_inspect()
+        .ok_or_else(|| Unheard::Program(String::from("expected hovered target over second bubble")))?;
+    assert_eq!(second_hovered.actor, own_path);
+    assert!(second_hovered.rect.is_some());
+    assert_ne!(second_hovered.rect, first_rect);
+
+    // Move into the unobstructed stage area over the remote VoidBackdrop actor: hit entry stays identical and X-ray
+    // picks the remote actor rather than `InspectOverlay`'s frame border or callout card.
+    harness.tell(
+        desk,
+        &Pointed { window, entry: initial_entry, event: PointerEvent::PointerMoved { x: 260.0, y: 260.0 } },
+    )?;
+    run(&mut harness, 3);
+    let state = harness.state(desk)?;
+    assert_eq!(state.ui.hit_entry(&inspector()), Some(initial_entry));
+    let stage_hovered = state
+        .hovered_inspect()
+        .ok_or_else(|| Unheard::Program(String::from("expected hovered target over remote VoidBackdrop")))?;
+    assert_ne!(stage_hovered.actor, own_path, "stage hover must pick remote actor, not Desk chrome: {stage_hovered:?}");
+
+    Ok(())
+}

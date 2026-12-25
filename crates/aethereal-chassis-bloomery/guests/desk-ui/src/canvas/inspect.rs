@@ -13,6 +13,9 @@ use aethereal_ui::{
 use aethereal_window::{Button as MouseButton, Cursor};
 use core::fmt::Write as _;
 
+/// Minimum logical cursor move before updating `CanvasState::Hovering` while anchored to a resolved element rect.
+const HOVER_STATE_DEADBAND_PIXELS: f32 = 2.5;
+
 /// Live GPU-picked X-ray target under the cursor, resolved via `Renderer::InspectPixel` and optional
 /// `EntryDescriber` across UI screens, WASM guest screens, and 2D/3D game/scene actors.
 #[derive(Debug, Clone, PartialEq)]
@@ -68,6 +71,155 @@ fn kind_badge_colour(kind: ElementKind) -> Colour {
         ElementKind::Scene3d | ElementKind::Mesh | ElementKind::Scene2d => INKS[1],
         ElementKind::Light | ElementKind::Effect | ElementKind::Camera => INKS[3],
         ElementKind::Container | ElementKind::Slot | ElementKind::Unknown => INKS[0],
+    }
+}
+
+/// Precomputed geometry and text runs for the X-ray hover highlight and callout card.
+#[derive(Debug, Clone, PartialEq)]
+struct HoverCallout {
+    highlight_rect: Rect2,
+    highlight_radius: f32,
+    badge_colour: Colour,
+    card_rect: Rect2,
+    badge_rect: Rect2,
+    badge_at: Vec2,
+    badge_runs: Vec<Run>,
+    title_at: Vec2,
+    title_runs: Vec<Run>,
+    rows_at: Vec2,
+    rows_runs: Vec<Run>,
+}
+
+impl HoverCallout {
+    #[allow(clippy::too_many_lines, reason = "computes highlight box, card placement, and styled runs together")]
+    fn build(
+        at: Vec2,
+        hovered: Option<&HoveredInspect>,
+        content: Rect2,
+        hud_bottom: f32,
+        scale: f32,
+        ivory: Colour,
+    ) -> Self {
+        let mint = INKS[2];
+        let muted = Colour::opaque(0.56, 0.61, 0.72);
+        let p = at * scale;
+
+        let (highlight_rect, highlight_radius, badge_text, badge_colour, title_text, rows, anchor_above) = hovered
+            .map_or_else(
+                || {
+                    let r = 14.0 * scale;
+                    let box_rect = Rect2 { min: Vec2::new(p.x - r, p.y - r), max: Vec2::new(p.x + r, p.y + r) };
+                    let title = text!("probing ({:.0}, {:.0})…", at.x, at.y);
+                    (box_rect, 5.0 * scale, "PROBE", mint, title, Vec::new(), false)
+                },
+                |target| {
+                    let colour = kind_badge_colour(target.kind);
+                    let mut rows: Vec<(Str, Str)> = Vec::new();
+                    rows.push((Str::from_static("actor"), text!("{}#{}", target.actor, target.entry)));
+                    if let Some(rect) = target.rect {
+                        let w = (rect.width() / scale).round();
+                        let h = (rect.height() / scale).round();
+                        rows.push((Str::from_static("bounds"), text!("{w:.0}x{h:.0} px")));
+                    }
+                    if let Some(pos) = target.world_position {
+                        rows.push((Str::from_static("world"), text!("({:.2}, {:.2}, {:.2})", pos.x, pos.y, pos.z)));
+                    }
+                    for prop in target.properties.iter().take(4) {
+                        rows.push((prop.key.clone(), Str::from_owned(prop.value.format_display())));
+                    }
+                    if target.layer_count > 1 {
+                        rows.push((Str::from_static("layers"), text!("{} stacked", target.layer_count)));
+                    }
+                    let pad = 2.0 * scale;
+                    let (box_rect, box_radius, above) = target.rect.map_or_else(
+                        || {
+                            let r = 16.0 * scale;
+                            (
+                                Rect2 { min: Vec2::new(p.x - r, p.y - r), max: Vec2::new(p.x + r, p.y + r) },
+                                5.0 * scale,
+                                false,
+                            )
+                        },
+                        |rect| {
+                            let expanded = Rect2 {
+                                min: Vec2::new(rect.min.x - pad, rect.min.y - pad),
+                                max: Vec2::new(rect.max.x + pad, rect.max.y + pad),
+                            };
+                            let radius = if target.radius > 0.0 {
+                                target.radius + pad
+                            } else {
+                                3.0 * scale
+                            };
+                            (expanded, radius, true)
+                        },
+                    );
+                    (box_rect, box_radius, target.kind.badge(), colour, target.title.clone(), rows, above)
+                },
+            );
+
+        #[allow(clippy::cast_precision_loss)]
+        let badge_w = (badge_text.len() as f32).mul_add(6.8, 12.0) * scale;
+        let badge_h = 17.0 * scale;
+        #[allow(clippy::cast_precision_loss)]
+        let header_w = (title_text.len() as f32).mul_add(6.8 * scale, 8.0_f32.mul_add(scale, badge_w));
+        let mut max_row_chars = 0_usize;
+        for (k, v) in &rows {
+            max_row_chars = max_row_chars.max(k.len() + 2 + v.len());
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let rows_w = (max_row_chars as f32) * 6.4 * scale;
+        let card_pad = 8.0 * scale;
+        let row_h = 16.0 * scale;
+        let card_w = card_pad.mul_add(2.0, header_w.max(rows_w).clamp(160.0 * scale, 420.0 * scale));
+        #[allow(clippy::cast_precision_loss)]
+        let card_h = if rows.is_empty() {
+            card_pad.mul_add(1.5, badge_h)
+        } else {
+            (rows.len() as f32).mul_add(row_h, card_pad.mul_add(1.8, 6.0_f32.mul_add(scale, badge_h)))
+        };
+
+        let tx = if anchor_above {
+            highlight_rect.min.x.min(content.max.x - card_w - 12.0 * scale).max(12.0 * scale)
+        } else {
+            (p.x + 22.0 * scale).min(content.max.x - card_w - 12.0 * scale).max(12.0 * scale)
+        };
+        let min_y = hud_bottom + 6.0 * scale;
+        let max_y = (content.max.y - card_h - 8.0 * scale).max(min_y);
+        let ty = if anchor_above {
+            let above = highlight_rect.min.y - card_h - 8.0 * scale;
+            if above >= min_y {
+                above
+            } else {
+                (highlight_rect.max.y + 8.0 * scale).clamp(min_y, max_y)
+            }
+        } else {
+            (p.y - 12.0 * scale).clamp(min_y, max_y)
+        };
+
+        let bx = tx + card_pad;
+        let by = card_pad.mul_add(0.75, ty);
+        let mut rows_runs = Vec::with_capacity(rows.len() * 3);
+        for (index, (key, value)) in rows.into_iter().enumerate() {
+            if index > 0 {
+                rows_runs.push(Run::new(Str::from_static("\n"), muted));
+            }
+            rows_runs.push(Run::new(text!("{key}: "), muted));
+            rows_runs.push(Run::new(value, ivory));
+        }
+
+        Self {
+            highlight_rect,
+            highlight_radius,
+            badge_colour,
+            card_rect: Rect2 { min: Vec2::new(tx, ty), max: Vec2::new(tx + card_w, ty + card_h) },
+            badge_rect: Rect2 { min: Vec2::new(bx, by), max: Vec2::new(bx + badge_w, by + badge_h) },
+            badge_at: Vec2::new(6.0_f32.mul_add(scale, bx), 2.5_f32.mul_add(scale, by)),
+            badge_runs: vec![Run::new(Str::from_static(badge_text), badge_colour)],
+            title_at: Vec2::new(8.0_f32.mul_add(scale, bx + badge_w), 2.0_f32.mul_add(scale, by)),
+            title_runs: vec![Run::new(title_text, ivory)],
+            rows_at: Vec2::new(bx, 6.0_f32.mul_add(scale, by + badge_h)),
+            rows_runs,
+        }
     }
 }
 
@@ -210,16 +362,6 @@ impl<E: Event> Widget for InspectOverlay<E> {
             min: Vec2::new(laid.content.min.x + inset, laid.content.min.y + inset),
             max: Vec2::new(laid.content.max.x - inset, laid.content.max.y - inset),
         };
-        draws.quad(Quad {
-            rect: frame_rect,
-            clip,
-            colour: Colour { alpha: 0.02, ..mint },
-            border_width: 1.5 * scale,
-            border_colour: Colour { alpha: 0.55, ..mint },
-            radius: 4.0 * scale,
-            sample: Sample::Solid,
-        });
-
         let w_log = (laid.content.width() / scale).round();
         let h_log = (laid.content.height() / scale).round();
         let hud = text!(
@@ -231,6 +373,25 @@ impl<E: Event> Widget for InspectOverlay<E> {
         let hud_h = 22.0 * scale;
         let hx = laid.content.min.x + (self.left_inset + 12.0) * scale;
         let hy = laid.content.min.y + (self.top_inset + 38.0) * scale;
+
+        let callout = match *state {
+            CanvasState::Hovering { at } => {
+                Some(HoverCallout::build(at, self.hovered.as_ref(), laid.content, hy + hud_h, scale, ivory))
+            }
+            CanvasState::Idle | CanvasState::Drawing { .. } => None,
+        };
+
+        // Emit all solid quads in one contiguous run followed by a fixed set of 4 text layers so the overlay's
+        // draw-layer count (and therefore its `Slot::Hit` entry index) never changes across hover transitions.
+        draws.quad(Quad {
+            rect: frame_rect,
+            clip,
+            colour: Colour { alpha: 0.02, ..mint },
+            border_width: 1.5 * scale,
+            border_colour: Colour { alpha: 0.55, ..mint },
+            radius: 4.0 * scale,
+            sample: Sample::Solid,
+        });
         draws.quad(Quad {
             rect: Rect2 { min: Vec2::new(hx, hy), max: Vec2::new(hx + hud_w, hy + hud_h) },
             clip,
@@ -240,6 +401,36 @@ impl<E: Event> Widget for InspectOverlay<E> {
             radius: 4.0 * scale,
             sample: Sample::Solid,
         });
+        if let Some(callout) = &callout {
+            draws.quad(Quad {
+                rect: callout.highlight_rect,
+                clip,
+                colour: Colour { alpha: 0.16, ..callout.badge_colour },
+                border_width: 2.0 * scale,
+                border_colour: callout.badge_colour,
+                radius: callout.highlight_radius,
+                sample: Sample::Solid,
+            });
+            draws.quad(Quad {
+                rect: callout.card_rect,
+                clip,
+                colour: Colour { alpha: 0.96, ..badge_bg },
+                border_width: 1.0 * scale,
+                border_colour: callout.badge_colour,
+                radius: 7.0 * scale,
+                sample: Sample::Solid,
+            });
+            draws.quad(Quad {
+                rect: callout.badge_rect,
+                clip,
+                colour: Colour { alpha: 0.22, ..callout.badge_colour },
+                border_width: 1.0 * scale,
+                border_colour: Colour { alpha: 0.75, ..callout.badge_colour },
+                radius: 4.0 * scale,
+                sample: Sample::Solid,
+            });
+        }
+
         draws.text(TextDraw {
             at: Vec2::new(hx + 8.0 * scale, hy + 4.0 * scale),
             clip,
@@ -251,165 +442,49 @@ impl<E: Event> Widget for InspectOverlay<E> {
             runs: vec![Run::new(hud, ivory)],
         });
 
-        if let CanvasState::Hovering { at } = *state {
-            let p = at * scale;
-            let muted = Colour::opaque(0.56, 0.61, 0.72);
-            let (hl_rect, hl_radius, badge_text, badge_colour, title_text, rows, anchor_above) =
-                self.hovered.as_ref().map_or_else(
-                    || {
-                        let r = 14.0 * scale;
-                        let box_rect = Rect2 { min: Vec2::new(p.x - r, p.y - r), max: Vec2::new(p.x + r, p.y + r) };
-                        let title = text!("probing ({:.0}, {:.0})…", at.x, at.y);
-                        (box_rect, 5.0 * scale, "PROBE", mint, title, Vec::new(), false)
-                    },
-                    |target| {
-                        let colour = kind_badge_colour(target.kind);
-                        let mut rows: Vec<(Str, Str)> = Vec::new();
-                        rows.push((Str::from_static("actor"), text!("{}#{}", target.actor, target.entry)));
-                        if let Some(rect) = target.rect {
-                            let w = (rect.width() / scale).round();
-                            let h = (rect.height() / scale).round();
-                            rows.push((Str::from_static("bounds"), text!("{w:.0}x{h:.0} px")));
-                        }
-                        if let Some(pos) = target.world_position {
-                            rows.push((Str::from_static("world"), text!("({:.2}, {:.2}, {:.2})", pos.x, pos.y, pos.z)));
-                        }
-                        for prop in target.properties.iter().take(4) {
-                            rows.push((prop.key.clone(), Str::from_owned(prop.value.format_display())));
-                        }
-                        if target.layer_count > 1 {
-                            rows.push((Str::from_static("layers"), text!("{} stacked", target.layer_count)));
-                        }
-                        let pad = 2.0 * scale;
-                        let (box_rect, box_radius, above) = target.rect.map_or_else(
-                            || {
-                                let r = 16.0 * scale;
-                                (
-                                    Rect2 { min: Vec2::new(p.x - r, p.y - r), max: Vec2::new(p.x + r, p.y + r) },
-                                    5.0 * scale,
-                                    false,
-                                )
-                            },
-                            |rect| {
-                                let expanded = Rect2 {
-                                    min: Vec2::new(rect.min.x - pad, rect.min.y - pad),
-                                    max: Vec2::new(rect.max.x + pad, rect.max.y + pad),
-                                };
-                                let radius = if target.radius > 0.0 {
-                                    target.radius + pad
-                                } else {
-                                    3.0 * scale
-                                };
-                                (expanded, radius, true)
-                            },
-                        );
-                        (box_rect, box_radius, target.kind.badge(), colour, target.title.clone(), rows, above)
-                    },
-                );
-
-            draws.quad(Quad {
-                rect: hl_rect,
-                clip,
-                colour: Colour { alpha: 0.16, ..badge_colour },
-                border_width: 2.0 * scale,
-                border_colour: badge_colour,
-                radius: hl_radius,
-                sample: Sample::Solid,
-            });
-
-            #[allow(clippy::cast_precision_loss)]
-            let badge_w = (badge_text.len() as f32).mul_add(6.8, 12.0) * scale;
-            let badge_h = 17.0 * scale;
-            #[allow(clippy::cast_precision_loss)]
-            let header_w = (title_text.len() as f32).mul_add(6.8 * scale, 8.0_f32.mul_add(scale, badge_w));
-            let mut max_row_chars = 0_usize;
-            for (k, v) in &rows {
-                max_row_chars = max_row_chars.max(k.len() + 2 + v.len());
-            }
-            #[allow(clippy::cast_precision_loss)]
-            let rows_w = (max_row_chars as f32) * 6.4 * scale;
-            let card_pad = 8.0 * scale;
-            let row_h = 15.0 * scale;
-            let card_w = card_pad.mul_add(2.0, header_w.max(rows_w).clamp(160.0 * scale, 420.0 * scale));
-            #[allow(clippy::cast_precision_loss)]
-            let card_h = if rows.is_empty() {
-                card_pad.mul_add(1.5, badge_h)
-            } else {
-                (rows.len() as f32).mul_add(row_h, card_pad.mul_add(1.8, 6.0_f32.mul_add(scale, badge_h)))
-            };
-            let tx = if anchor_above {
-                (hl_rect.min.x).min(laid.content.max.x - card_w - 12.0 * scale).max(12.0 * scale)
-            } else {
-                (p.x + 22.0 * scale).min(laid.content.max.x - card_w - 12.0 * scale).max(12.0 * scale)
-            };
-            let ty = if anchor_above {
-                let above = hl_rect.min.y - card_h - 8.0 * scale;
-                if above > hy + hud_h + 6.0 * scale {
-                    above
-                } else {
-                    (hl_rect.max.y + 8.0 * scale).min(laid.content.max.y - card_h - 8.0 * scale)
-                }
-            } else {
-                (p.y - 12.0 * scale).clamp(
-                    hy + hud_h + 8.0 * scale,
-                    (laid.content.max.y - card_h - 8.0 * scale).max(hy + hud_h + 8.0 * scale),
-                )
-            };
-            draws.quad(Quad {
-                rect: Rect2 { min: Vec2::new(tx, ty), max: Vec2::new(tx + card_w, ty + card_h) },
-                clip,
-                colour: Colour { alpha: 0.96, ..badge_bg },
-                border_width: 1.0 * scale,
-                border_colour: badge_colour,
-                radius: 7.0 * scale,
-                sample: Sample::Solid,
-            });
-            let bx = tx + card_pad;
-            let by = card_pad.mul_add(0.75, ty);
-            draws.quad(Quad {
-                rect: Rect2 { min: Vec2::new(bx, by), max: Vec2::new(bx + badge_w, by + badge_h) },
-                clip,
-                colour: Colour { alpha: 0.22, ..badge_colour },
-                border_width: 1.0 * scale,
-                border_colour: Colour { alpha: 0.75, ..badge_colour },
-                radius: 4.0 * scale,
-                sample: Sample::Solid,
-            });
-            draws.text(TextDraw {
-                at: Vec2::new(6.0_f32.mul_add(scale, bx), 2.5_f32.mul_add(scale, by)),
-                clip,
-                font: Font::Mono,
-                size: 10.0 * scale,
-                wrap: Wrap::None,
-                align: Align::Left,
-                outline: Outline::None,
-                runs: vec![Run::new(Str::from_static(badge_text), badge_colour)],
-            });
-            draws.text(TextDraw {
-                at: Vec2::new(8.0_f32.mul_add(scale, bx + badge_w), 2.0_f32.mul_add(scale, by)),
-                clip,
-                font: Font::Mono,
-                size: 11.0 * scale,
-                wrap: Wrap::None,
-                align: Align::Left,
-                outline: Outline::None,
-                runs: vec![Run::new(title_text, ivory)],
-            });
-            let mut ry = 6.0_f32.mul_add(scale, by + badge_h);
-            for (key, value) in rows {
-                draws.text(TextDraw {
-                    at: Vec2::new(bx, ry),
-                    clip,
-                    font: Font::Mono,
-                    size: 10.5 * scale,
-                    wrap: Wrap::None,
-                    align: Align::Left,
-                    outline: Outline::None,
-                    runs: vec![Run::new(text!("{key}: "), muted), Run::new(value, ivory)],
-                });
-                ry += row_h;
-            }
-        }
+        let (badge_at, badge_runs, title_at, title_runs, rows_at, rows_runs) = if let Some(callout) = callout {
+            (
+                callout.badge_at,
+                callout.badge_runs,
+                callout.title_at,
+                callout.title_runs,
+                callout.rows_at,
+                callout.rows_runs,
+            )
+        } else {
+            let anchor = Vec2::new(hx, hy);
+            (anchor, Vec::new(), anchor, Vec::new(), anchor, Vec::new())
+        };
+        draws.text(TextDraw {
+            at: badge_at,
+            clip,
+            font: Font::Mono,
+            size: 10.0 * scale,
+            wrap: Wrap::None,
+            align: Align::Left,
+            outline: Outline::None,
+            runs: badge_runs,
+        });
+        draws.text(TextDraw {
+            at: title_at,
+            clip,
+            font: Font::Mono,
+            size: 11.0 * scale,
+            wrap: Wrap::None,
+            align: Align::Left,
+            outline: Outline::None,
+            runs: title_runs,
+        });
+        draws.text(TextDraw {
+            at: rows_at,
+            clip,
+            font: Font::Mono,
+            size: 10.5 * scale,
+            wrap: Wrap::None,
+            align: Align::Left,
+            outline: Outline::None,
+            runs: rows_runs,
+        });
     }
 
     fn pointer(&self, _: &CanvasState) -> Pointer {
@@ -430,7 +505,16 @@ impl<E: Event> Widget for InspectOverlay<E> {
         match pointing {
             Pointing::Moved { at } => {
                 let pt = Vec2::new(at.x / scale, at.y / scale);
-                *state = CanvasState::Hovering { at: pt };
+                let anchored = self.hovered.as_ref().is_some_and(|hovered| hovered.rect.is_some());
+                let should_update = match *state {
+                    CanvasState::Hovering { at: prev } if anchored => {
+                        (prev - pt).length() >= HOVER_STATE_DEADBAND_PIXELS
+                    }
+                    CanvasState::Hovering { .. } | CanvasState::Idle | CanvasState::Drawing { .. } => true,
+                };
+                if should_update {
+                    *state = CanvasState::Hovering { at: pt };
+                }
                 input.raise(Raised::data(self.action, &InspectAction::Hover(pt)));
             }
             Pointing::Left => {
@@ -444,5 +528,59 @@ impl<E: Event> Widget for InspectOverlay<E> {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_hovered_widget(rect: Rect2) -> HoveredInspect {
+        HoveredInspect {
+            kind: ElementKind::Control,
+            title: Str::from_static("send_btn"),
+            chip: Str::from_static("send_btn"),
+            actor: ActorPath::new("aether.ui.cork_board/sabi.cost_card:0"),
+            entry: 12,
+            pass_label: Str::from_static("aether.render.interface"),
+            element_path: Some(Str::from_static("0/2/1")),
+            world_position: None,
+            properties: vec![
+                InspectProperty::text("path", Str::from_static("0/2/1")),
+                InspectProperty::bool("interactive", true),
+            ],
+            rect: Some(rect),
+            radius: 8.0,
+            layer_count: 3,
+        }
+    }
+
+    #[test]
+    fn anchored_callout_is_invariant_to_cursor_position_inside_element() {
+        let content = Rect2 { min: Vec2::ZERO, max: Vec2::new(1440.0, 900.0) };
+        let widget_rect = Rect2 { min: Vec2::new(400.0, 260.0), max: Vec2::new(560.0, 310.0) };
+        let hovered = sample_hovered_widget(widget_rect);
+        let ivory = Colour::opaque(0.955, 0.900, 0.840);
+
+        let first = HoverCallout::build(Vec2::new(405.0, 265.0), Some(&hovered), content, 96.0, 1.0, ivory);
+        let second = HoverCallout::build(Vec2::new(555.0, 305.0), Some(&hovered), content, 96.0, 1.0, ivory);
+
+        assert_eq!(first, second);
+        assert!(first.card_rect.max.y < first.highlight_rect.min.y);
+        assert!(first.card_rect.min.y >= 96.0 + 6.0);
+        assert!(first.rows_runs.iter().any(|run| run.text.as_str() == "\n"));
+    }
+
+    #[test]
+    fn anchored_callout_flips_below_highlight_when_near_hud_bar() {
+        let content = Rect2 { min: Vec2::ZERO, max: Vec2::new(1440.0, 900.0) };
+        let widget_rect = Rect2 { min: Vec2::new(200.0, 108.0), max: Vec2::new(360.0, 144.0) };
+        let hovered = sample_hovered_widget(widget_rect);
+        let ivory = Colour::opaque(0.955, 0.900, 0.840);
+
+        let callout = HoverCallout::build(Vec2::new(240.0, 120.0), Some(&hovered), content, 96.0, 1.0, ivory);
+
+        assert!(callout.card_rect.min.y > callout.highlight_rect.max.y);
+        assert!(callout.card_rect.min.y >= 96.0 + 6.0);
     }
 }
