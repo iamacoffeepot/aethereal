@@ -31,22 +31,24 @@ enum Ends { Window(WindowId), Texture { size: Size, format: TextureFormat }, Fol
 struct Size { width: u32, height: u32 }         // the texture's, each side at most the GPU's longest
 enum TextureFormat { Rgba8, Rgba8Srgb, R8, Rgba16Float }   // ADR-0021's, each one a pass draws into and a program filters
 struct TargetSpec { kind: TargetKind, scale: Scale, samples: Samples }
-enum TargetKind { Float, Uint, Depth, Depth16 } // Rgba16Float, R32Uint, Depth32Float, Depth16Unorm
+enum TargetKind { Float, Rgba8, Uint, Depth, Depth16 } // Rgba16Float, Rgba8Unorm, R32Uint, Depth32Float, Depth16Unorm
 enum Scale { Full, Half, Quarter, Eighth }      // each side the end's divided by 1, 2, 4, or 8, rounded up
 enum Samples { One, Four }                      // samples a pixel, as WebGPU multisamples
 
 struct PassSpec { name: PassName, does: Does }   // a type's id, as a kind's is (ADR-0006)
+struct Attachment { target: Target, load: Load } // one colour target and how the pass loads it
 enum Does {
-    Draw   { into: Target, depth: DepthUse, load: Load, reads: Vec<Target> },  // placements that join it draw here
-    Depth  { depth: DepthUse, reads: Vec<Target> },                            // depth-only pass: zero colour targets (shadow maps, depth prepasses)
+    Draw   { into: Vec<Attachment>, depth: DepthUse, reads: Vec<Target> },  // 1..=4 colour attachments (MRT)
+    Depth  { depth: DepthUse, reads: Vec<Target> },                         // depth-only pass: zero colour targets (shadow maps, depth prepasses)
     Effect { program: ProgramId, reads: Vec<Target>, into: Target, bindings: Vec<Bind> },  // one draw over the whole target
 }
 enum Target { End, Texture(u32) }        // the frame's end, or one of `targets`
 enum DepthUse { Off, Write(u32), Test(u32) }    // one of `targets`, of a depth format
-enum Load { Clear, Keep }
+enum Load { Clear, ClearZero, Keep }     // (0,0,0,1), (0,0,0,0), or Load
 ```
 
-- A target of floats is four 16-bit floats a pixel, `Rgba16Float`, which WebGPU filters and blends; one of whole numbers is one 32-bit whole number, `R32Uint`; depth is `Depth32Float` (`TargetKind::Depth`) or `Depth16Unorm` (`TargetKind::Depth16`, half the bandwidth for shadow maps). A depth-only pass (`Does::Depth`, built via `FrameBuilder::depth` and `FrameBuilder::depth_over`) draws into a depth target with zero colour targets (`color_attachments: &[]`), skips picking automatically, and produces a depth target that later draw or effect passes read via `Read::Depth` (`texture_depth_2d`) with `textureLoad` or hardware comparison sampling (`BindingKind::ComparisonSampler`, `Resource::ComparisonSampler`). The description's pass is `PassSpec`, as the builder's `Pass` is the trait a pass's type implements.
+- A target of floats is four 16-bit floats a pixel, `Rgba16Float`, and one of normalised bytes is `Rgba8` (`Rgba8Unorm`), both filtered and blended by WebGPU and read as `texture_2d<f32>`; one of whole numbers is one 32-bit whole number, `R32Uint`; depth is `Depth32Float` (`TargetKind::Depth`) or `Depth16Unorm` (`TargetKind::Depth16`, half the bandwidth for shadow maps). A depth-only pass (`Does::Depth`, built via `FrameBuilder::depth` and `FrameBuilder::depth_over`) draws into a depth target with zero colour targets (`color_attachments: &[]`), skips picking automatically, and produces a depth target that later draw or effect passes read via `Read::Depth` (`texture_depth_2d`) with `textureLoad` or hardware comparison sampling (`BindingKind::ComparisonSampler`, `Resource::ComparisonSampler`). The description's pass is `PassSpec`, as the builder's `Pass` is the trait a pass's type implements.
+- **A draw pass writes 1..=4 colour attachments (MRT),** capped at `MAX_COLOUR_TARGETS = 4` (and the adapter's `max_color_attachments`), each distinct (`PassRefused::DuplicateTarget`) and sharing one `Scale` (`PassRefused::TargetScale`) and one sample count (`PassRefused::Samples`) with the pass's depth target. Each attachment carries its own `Load`: `Load::Clear` clears to black `(0, 0, 0, 1)`, `Load::ClearZero` clears to all zeros `(0, 0, 0, 0)` (needed alongside `Load::Clear` in weighted-blended OIT passes where accumulation starts at zero alpha and revealage starts at unit alpha), and `Load::Keep` preserves prior contents. `FrameBuilder::draw_mrt` and `draw_over_mrt` build multi-target passes with compile-time scale and sample matching (`Zero(Float)` marks `Load::ClearZero`), while `draw` and `draw_over` remain ergonomic single-target shortcuts.
 - **An effect binds what it reads and what it lists besides.** Its targets are bound in its first group, the first it reads at binding 0; its `bindings` are bound in the groups after, as a placement binds what its program lists (ADR-0023), so an effect that comes and goes is switched by its uniforms, and an effect reads a texture another frame ends on by binding it. Without bindings an effect would have no way to bind those uniforms.
 - **An effect may read nothing**, as a sky or a ray tracer that begins a frame does. Its first group is then bound empty, and what it lists is bound from group 1 as it is for an effect that reads, so where an effect's shader finds its bindings never hangs on how many targets it reads. A builder that took one to four targets would leave a frame no way to begin with an effect, and a full-screen pass that read nothing would be drawn as a placement.
 - An effect pass begins from what an earlier pass drew into its target, so an effect that blends lays its colour over it, and from black when no earlier pass wrote it: an effect that begins a frame begins from black.
@@ -170,7 +172,6 @@ Place {
 - ADR-0021 and ADR-0023 are edited to match: a program is made against a shape rather than the surface's format, a placement joins passes, and what ADR-0023 drew in one pass is the render root's own main frame.
 - What is decided separately, each when it is needed:
   - **Compute passes**, and the storage they write (ADR-0026). Then **draws whose count a buffer holds**, as counts a storage holds (ADR-0026).
-  - **Several colour targets in one pass.** Targets of other sizes are decided here, as a scale of the end.
   - **An end of four samples**, resolved into the window, and **multisampled depth read sample by sample.**
   - **A viewport for each draw**, for shadows drawn into tiles of one texture.
   - **Shared memory for targets never alive at once.**

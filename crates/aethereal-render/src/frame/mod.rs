@@ -39,8 +39,8 @@ impl Frame {
 }
 
 /// Asks the renderer for a frame: its passes in the order they run, over its end and `targets`, each the size of its
-/// end or a part of it that its scale says. One that ends on a window is the window's main frame from the next `Render`, in place of the one before.
-/// Answered with [`Framed`].
+/// end or a part of it that its scale says. One that ends on a window is the window's main frame from the next
+/// `Render`, in place of the one before. Answered with [`Framed`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.render.create_frame")]
 pub struct CreateFrame {
@@ -88,9 +88,9 @@ impl Size {
 }
 
 /// A target of a frame besides its end: what it holds, its size, a part of the end's, and how many samples it holds of
-/// each pixel. One of floats of four samples is two textures, the four a pass draws into and the one they are resolved
-/// into as each pass that draws into it ends, which is what any later pass or frame reads; one of depth of four is
-/// tested and written, and never read; one of whole numbers holds one (ADR-0025).
+/// each pixel. One of floats or normalised bytes of four samples is two textures, the four a pass draws into and the
+/// one they are resolved into as each pass that draws into it ends, which is what any later pass or frame reads; one
+/// of depth of four is tested and written, and never read; one of whole numbers holds one (ADR-0025).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.render.target_spec")]
 pub struct TargetSpec {
@@ -99,13 +99,15 @@ pub struct TargetSpec {
     pub samples: Samples,
 }
 
-/// What a target holds: floats, whole numbers, 32-bit float depth, or 16-bit normalised depth.
+/// What a target holds: floats, normalised bytes, whole numbers, 32-bit float depth, or 16-bit normalised depth.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.render.target_kind")]
 pub enum TargetKind {
-    /// Four 16-bit floats a pixel.
+    /// Four 16-bit floats a pixel (`Rgba16Float`).
     Float,
-    /// One 32-bit whole number a pixel.
+    /// Four 8-bit normalised bytes a pixel (`Rgba8`).
+    Rgba8,
+    /// One 32-bit whole number a pixel (`R32Uint`).
     Uint,
     /// 32-bit float depth (`Depth32Float`).
     Depth,
@@ -138,9 +140,9 @@ impl Scale {
 
 /// Whether a draw pass contributes to GPU picking and pixel inspection (ADR-0055).
 ///
-/// Post-processing [`Does::Effect`] passes (motion blur, bloom, tone mapping) and [`Does::Compute`] passes never
-/// participate in picking. Marking an auxiliary or visual-FX [`Does::Draw`] pass [`Self::Skipped`] keeps it from
-/// shadowing or polluting pointer picking and X-ray inspection.
+/// Post-processing [`Does::Effect`] passes (motion blur, bloom, tone mapping), depth-only [`Does::Depth`] passes, and
+/// [`Does::Compute`] passes never participate in picking. Marking an auxiliary or visual-FX [`Does::Draw`] pass
+/// [`Self::Skipped`] keeps it from shadowing or polluting pointer picking and X-ray inspection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
 #[kind(name = "aether.render.pass_picking")]
 pub enum PassPicking {
@@ -184,13 +186,42 @@ impl PassSpec {
     }
 }
 
+/// One colour attachment of a [`Does::Draw`] pass: which target it writes, and what it begins from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.render.attachment")]
+pub struct Attachment {
+    pub target: Target,
+    pub load: Load,
+}
+
+impl Attachment {
+    /// Writes `target`, cleared to black `(0, 0, 0, 1)`.
+    #[must_use]
+    pub const fn clear(target: Target) -> Self {
+        Self { target, load: Load::Clear }
+    }
+
+    /// Writes `target`, cleared to all zeros `(0, 0, 0, 0)`.
+    #[must_use]
+    pub const fn clear_zero(target: Target) -> Self {
+        Self { target, load: Load::ClearZero }
+    }
+
+    /// Writes `target`, keeping what an earlier pass drew there.
+    #[must_use]
+    pub const fn keep(target: Target) -> Self {
+        Self { target, load: Load::Keep }
+    }
+}
+
 /// What a pass does.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.render.does")]
 pub enum Does {
-    /// The placements that join it draw into `into`, with `depth`, beginning from what `load` says, reading the
-    /// targets `reads` names, in order, at group 0 of each program that joins it, as an effect reads its own.
-    Draw { into: Target, depth: DepthUse, load: Load, reads: Vec<Target> },
+    /// The placements that join it draw into 1..=[`MAX_COLOUR_TARGETS`](crate::shape::MAX_COLOUR_TARGETS) colour
+    /// attachments `into`, with `depth`, reading the targets `reads` names, in order, at group 0 of each program that
+    /// joins it, as an effect reads its own.
+    Draw { into: Vec<Attachment>, depth: DepthUse, reads: Vec<Target> },
     /// The placements that join it draw depth alone into `depth` with no colour target (shadow maps, depth prepasses),
     /// reading the targets `reads` names, in order, at group 0 of each program that joins it.
     Depth { depth: DepthUse, reads: Vec<Target> },
@@ -213,10 +244,24 @@ impl Does {
     #[must_use]
     pub fn writes_texture(&self, at: u32) -> bool {
         match self {
-            Self::Draw { into, depth, .. } => *into == Target::Texture(at) || *depth == DepthUse::Write(at),
+            Self::Draw { into, depth, .. } => {
+                let writes_colour = into.iter().any(|attachment| attachment.target == Target::Texture(at));
+                let writes_depth = *depth == DepthUse::Write(at);
+                writes_colour || writes_depth
+            }
             Self::Depth { depth, .. } => *depth == DepthUse::Write(at),
             Self::Effect { into, .. } => *into == Target::Texture(at),
             Self::Compute { .. } => false,
+        }
+    }
+
+    /// Whether the pass writes the frame's end (`Target::End`).
+    #[must_use]
+    pub fn writes_end(&self) -> bool {
+        match self {
+            Self::Draw { into, .. } => into.iter().any(|attachment| attachment.target == Target::End),
+            Self::Effect { into, .. } => *into == Target::End,
+            Self::Depth { .. } | Self::Compute { .. } => false,
         }
     }
 
@@ -248,11 +293,13 @@ pub enum DepthUse {
     Test(u32),
 }
 
-/// What a draw pass begins from in what it draws into: black, or what an earlier pass of the frame drew there.
+/// What a draw pass begins from in a colour target: black `(0, 0, 0, 1)`, all zeros `(0, 0, 0, 0)`, or what an earlier
+/// pass of the frame drew there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.render.load")]
 pub enum Load {
     Clear,
+    ClearZero,
     Keep,
 }
 
@@ -316,11 +363,17 @@ pub enum FrameRefused {
 pub enum PassRefused {
     /// It names a target past the frame's last.
     Target,
+    /// A draw pass writes zero colour targets, or more than the GPU's limit (`MAX_COLOUR_TARGETS`).
+    Targets,
+    /// A draw pass names the same colour target more than once in `into`.
+    DuplicateTarget,
+    /// Colour targets in one multi-target draw pass hold different scales.
+    TargetScale,
     /// It draws or writes colour into a depth target.
     Colour,
     /// It uses a colour target as depth.
     Depth,
-    /// Its depth target is of another scale than the target it draws into, and so of another size.
+    /// Its depth target is of another scale than the targets it draws into, and so of another size.
     DepthScale,
     /// It reads, keeps, or tests a target no earlier pass wrote, or, a compute pass, reads one no pass of the frame
     /// writes.
@@ -334,11 +387,12 @@ pub enum PassRefused {
     NotCompute,
     /// It reads the frame's end, which nothing reads.
     End,
-    /// It reads the target it writes, or the depth it tests or writes.
+    /// It reads a target it writes, or the depth it tests or writes.
     Itself,
-    /// Its colour and its depth hold other counts of samples, as WebGPU draws a pass; it is an effect drawing into a
-    /// target of four, as an effect draws one sample a pixel; or the frame has a target of whole numbers of four, which
-    /// WebGPU does not multisample, refused at the first pass that names it, or at the first pass when none does.
+    /// Its colour attachments and depth hold other counts of samples, as WebGPU draws a pass; it is an effect drawing
+    /// into a target of four, as an effect draws one sample a pixel; or the frame has a target of whole numbers of
+    /// four, which WebGPU does not multisample, refused at the first pass that names it, or at the first pass when none
+    /// does.
     Samples,
     /// It reads a depth of four samples, which WebGPU resolves to none.
     ReadsSamples,
@@ -360,6 +414,7 @@ impl TargetSpec {
     pub const fn colour(self) -> Option<ColourFormat> {
         match self.kind {
             TargetKind::Float => Some(ColourFormat::Rgba16Float),
+            TargetKind::Rgba8 => Some(ColourFormat::Rgba8),
             TargetKind::Uint => Some(ColourFormat::R32Uint),
             TargetKind::Depth | TargetKind::Depth16 => None,
         }
@@ -371,7 +426,7 @@ impl TargetSpec {
         match self.kind {
             TargetKind::Depth => Some(DepthFormat::Depth32Float),
             TargetKind::Depth16 => Some(DepthFormat::Depth16Unorm),
-            TargetKind::Float | TargetKind::Uint => None,
+            TargetKind::Float | TargetKind::Rgba8 | TargetKind::Uint => None,
         }
     }
 
@@ -385,7 +440,7 @@ impl TargetSpec {
     #[must_use]
     pub const fn read(self) -> Read {
         match self.kind {
-            TargetKind::Float => Read::Float,
+            TargetKind::Float | TargetKind::Rgba8 => Read::Float,
             TargetKind::Uint => Read::Uint,
             TargetKind::Depth | TargetKind::Depth16 => Read::Depth,
         }
@@ -400,9 +455,8 @@ impl CreateFrame {
     pub fn own(window: WindowId) -> Self {
         let compute = PassSpec::of::<Compute>(Does::Compute { reads: Vec::new() });
         let main = PassSpec::of::<Main>(Does::Draw {
-            into: Target::End,
+            into: vec![Attachment::clear(Target::End)],
             depth: DepthUse::Write(0),
-            load: Load::Clear,
             reads: Vec::new(),
         });
 

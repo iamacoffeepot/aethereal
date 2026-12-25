@@ -2,7 +2,7 @@
 //! wrote (ADR-0025), or none, as a sky or a ray tracer that begins a frame reads none. An effect is a fragment stage
 //! alone; the renderer draws one triangle over the target with a vertex stage of its own.
 
-use crate::frame::builder::{Depth16, Depth32, Float, Uint};
+use crate::frame::builder::{Depth16, Depth32, Float, Rgba8, Uint};
 use crate::program::{Binding, Blend, ProgramId, ProgramRefused};
 use crate::shape::Shape;
 use aethereal_actor::Bytes;
@@ -13,10 +13,10 @@ use core::fmt::{self, Debug, Formatter};
 use core::marker::PhantomData;
 
 /// Asks the renderer for an effect: the fragment stage `fragment` of the WGSL the blob `wgsl` holds as UTF-8, drawn
-/// over the whole of a target of the shape `shape`, which holds no depth, blending by `blend`. It reads the targets
-/// `reads` names, the first at `@group(0) @binding(0)`, the next at binding 1, and binds what `bindings` lists in the
-/// groups after. Group 0 is its reads' whatever their count: one that reads none binds nothing there, and what it
-/// lists still begins at group 1. Answered with [`Effected`].
+/// over the whole of a target of the shape `shape`, which holds no depth and one colour target, blending by `blend`. It
+/// reads the targets `reads` names, the first at `@group(0) @binding(0)`, the next at binding 1, and binds what
+/// `bindings` lists in the groups after. Group 0 is its reads' whatever their count: one that reads none binds
+/// nothing there, and what it lists still begins at group 1. Answered with [`Effected`].
 ///
 /// Its fragment stage may read the target's pixel, `@builtin(position)`, and where it is across the target from its
 /// top left, `@location(0) uv: vec2<f32>`, from zero to one. Targets of a frame may be of other sizes (ADR-0025:
@@ -36,12 +36,12 @@ pub struct CreateEffect {
     pub shape: Shape,
 }
 
-/// What an effect, a draw program, or a compute program reads of a target, and how its shader declares it. A target of four samples is
-/// read as its resolved one, and a depth of four samples is never read (ADR-0025).
+/// What an effect, a draw program, or a compute program reads of a target, and how its shader declares it. A target of
+/// four samples is read as its resolved one, and a depth of four samples is never read (ADR-0025).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.render.read")]
 pub enum Read {
-    /// A target of floats, `texture_2d<f32>`.
+    /// A target of floats or normalised bytes, `texture_2d<f32>`.
     Float,
     /// A target of whole numbers, `texture_2d<u32>`.
     Uint,
@@ -79,9 +79,9 @@ pub enum Effected {
     Refused(ProgramRefused),
 }
 
-/// A kind of target an effect reads: [`Float`], [`Uint`], [`Depth32`], or [`Depth16`].
+/// A kind of target an effect reads: [`Float`], [`Rgba8`], [`Uint`], [`Depth32`], or [`Depth16`].
 #[diagnostic::on_unimplemented(
-    message = "an effect reads targets of `Float`, `Uint`, `Depth32`, or `Depth16`, not `{Self}`",
+    message = "an effect reads targets of `Float`, `Rgba8`, `Uint`, `Depth32`, or `Depth16`, not `{Self}`",
     label = "not a kind of target"
 )]
 pub trait ReadKind {
@@ -90,6 +90,10 @@ pub trait ReadKind {
 }
 
 impl ReadKind for Float {
+    const READ: Read = Read::Float;
+}
+
+impl ReadKind for Rgba8 {
     const READ: Read = Read::Float;
 }
 
@@ -108,8 +112,8 @@ impl ReadKind for Depth16 {
 /// What an effect reads, in order, as a tuple of the kinds of its targets: `(Float, Uint)`.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not what an effect reads",
-    label = "an effect reads a tuple of up to four kinds of target",
-    note = "write what it reads as a tuple of `Float`, `Uint`, and `Depth32`: `()`, `(Float,)`, `(Float, Uint)`"
+    label = "an effect reads a tuple of up to eight kinds of target",
+    note = "use a tuple of `Float`, `Rgba8`, `Uint`, `Depth32`, `Depth16`: `()`, `(Float,)`, `(Float, Uint)`"
 )]
 pub trait Reads: 'static {
     /// How each is read, in order.
@@ -137,6 +141,51 @@ impl<A: ReadKind + 'static, B: ReadKind + 'static, C: ReadKind + 'static, D: Rea
     for (A, B, C, D)
 {
     const READS: &'static [Read] = &[A::READ, B::READ, C::READ, D::READ];
+}
+
+impl<A: ReadKind + 'static, B: ReadKind + 'static, C: ReadKind + 'static, D: ReadKind + 'static, E: ReadKind + 'static>
+    Reads for (A, B, C, D, E)
+{
+    const READS: &'static [Read] = &[A::READ, B::READ, C::READ, D::READ, E::READ];
+}
+
+impl<
+    A: ReadKind + 'static,
+    B: ReadKind + 'static,
+    C: ReadKind + 'static,
+    D: ReadKind + 'static,
+    E: ReadKind + 'static,
+    F: ReadKind + 'static,
+> Reads for (A, B, C, D, E, F)
+{
+    const READS: &'static [Read] = &[A::READ, B::READ, C::READ, D::READ, E::READ, F::READ];
+}
+
+impl<
+    A: ReadKind + 'static,
+    B: ReadKind + 'static,
+    C: ReadKind + 'static,
+    D: ReadKind + 'static,
+    E: ReadKind + 'static,
+    F: ReadKind + 'static,
+    G: ReadKind + 'static,
+> Reads for (A, B, C, D, E, F, G)
+{
+    const READS: &'static [Read] = &[A::READ, B::READ, C::READ, D::READ, E::READ, F::READ, G::READ];
+}
+
+impl<
+    A: ReadKind + 'static,
+    B: ReadKind + 'static,
+    C: ReadKind + 'static,
+    D: ReadKind + 'static,
+    E: ReadKind + 'static,
+    F: ReadKind + 'static,
+    G: ReadKind + 'static,
+    H: ReadKind + 'static,
+> Reads for (A, B, C, D, E, F, G, H)
+{
+    const READS: &'static [Read] = &[A::READ, B::READ, C::READ, D::READ, E::READ, F::READ, G::READ, H::READ];
 }
 
 /// An effect, typed by what it reads, `EffectId<(Float, Uint)>`: what a frame's builder takes targets of those kinds

@@ -8,7 +8,7 @@ use crate::pass::Main;
 use crate::pass::Pass;
 use crate::placement::{Filter, Sampling, Wrap};
 use crate::program::Access;
-use crate::shape::{ColourFormat, ColourTarget};
+use crate::shape::ColourFormat;
 use crate::storage::StorageId;
 use aethereal_data::Plain;
 use aethereal_data::{Budget, from_bytes};
@@ -280,7 +280,7 @@ fn a_join_of_a_pass_the_frame_has_not_or_of_another_shape_is_refused() {
     let mut other_window = place();
     other_window.joins[0].frame = Frame::Main(window(1));
     let mut srgb = Kept::new();
-    srgb.shape.colour = ColourTarget::Format(ColourFormat::Bgra8Srgb);
+    srgb.shape = Shape::with_depth(ColourFormat::Bgra8Srgb);
     let kept = Kept::new();
 
     assert_eq!(check(&elsewhere, &kept), first(JoinRefused::Pass));

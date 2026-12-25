@@ -53,7 +53,7 @@ pub(in crate::host::renderer) fn quads(gpu: &Gpu, kept: &mut Kept, wgsl: &str, d
         instances: PerInstance::None,
         bindings: vec![Binding { group: 0, binding: 0, kind: BindingKind::Uniform { bytes: 16 } }],
         reads: Vec::new(),
-        state: Fixed { blend: Blend::Alpha, depth, cull: Cull::None, coverage: Coverage::Off },
+        state: Fixed::uniform(Blend::Alpha, depth, Cull::None, Coverage::Off),
         shape: Shape::with_depth(ColourFormat::Bgra8),
     };
     let Ok(wgsl) = program::check(&create, wgsl, &gpu.device().limits()) else {
@@ -247,9 +247,8 @@ fn a_pass_draws_the_lists_walked_from_the_root_list_each_child_where_its_parent_
 /// A frame onto a texture 4 by 4 of `Rgba8`, of one pass, [`Main`], drawing with depth.
 fn onto_texture() -> CreateFrame {
     let main = PassSpec::of::<Main>(Does::Draw {
-        into: Target::End,
+        into: vec![Attachment::clear(Target::End)],
         depth: DepthUse::Write(0),
-        load: Load::Clear,
         reads: Vec::new(),
     });
 
@@ -276,9 +275,8 @@ fn a_texture_frame_is_walked_from_its_maker_and_a_main_frame_replaced_from_the_r
     assert_eq!(kept.listed(main_list(&[listed]), MAKER), Ok(()));
 
     let main = PassSpec::of::<Main>(Does::Draw {
-        into: Target::End,
+        into: vec![Attachment::clear(Target::End)],
         depth: DepthUse::Write(0),
-        load: Load::Clear,
         reads: Vec::new(),
     });
     let depth = TargetSpec { kind: TargetKind::Depth, scale: Scale::Full, samples: Samples::One };
@@ -402,7 +400,7 @@ pub(in crate::host::renderer) fn quads_with_shape(
         instances: PerInstance::None,
         bindings: vec![Binding { group: 0, binding: 0, kind: BindingKind::Uniform { bytes: 16 } }],
         reads: Vec::new(),
-        state: Fixed { blend: Blend::Alpha, depth, cull: Cull::None, coverage: Coverage::Off },
+        state: Fixed::uniform(Blend::Alpha, depth, Cull::None, Coverage::Off),
         shape,
     };
     let Ok(wgsl) = program::check(&create, wgsl, &gpu.device().limits()) else {

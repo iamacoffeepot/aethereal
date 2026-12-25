@@ -6,7 +6,7 @@
 #![allow(clippy::print_stderr)]
 
 use super::*;
-use crate::frame::{CreateFrame, Does, Ends, FrameId, Framed, Load, PassSpec, Target, TargetKind, TargetSpec};
+use crate::frame::{Attachment, CreateFrame, Does, Ends, FrameId, Framed, PassSpec, Target, TargetKind, TargetSpec};
 use crate::host::check::frame as frame_check;
 use crate::host::renderer::tests::lists::{OTHER, adapter_device, drawn_in_main, main_list, placed as mesh, tinted};
 use crate::host::renderer::tests::{MAKER, kept, window};
@@ -351,15 +351,13 @@ fn a_placement_is_refused_a_pass_that_reads_targets_a_pass_twice_and_a_text_or_f
     let (device, _) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
     let mut kept = kept(&device);
     let glow = PassSpec::of::<Main>(Does::Draw {
-        into: Target::Texture(0),
+        into: vec![Attachment::clear(Target::Texture(0))],
         depth: DepthUse::Off,
-        load: Load::Clear,
         reads: Vec::new(),
     });
     let over = PassSpec::of::<Overlay>(Does::Draw {
-        into: Target::End,
+        into: vec![Attachment::clear(Target::End)],
         depth: DepthUse::Off,
-        load: Load::Clear,
         reads: vec![Target::Texture(0)],
     });
     let create = CreateFrame {

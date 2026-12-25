@@ -596,6 +596,10 @@ impl Holds for Kept {
         self.longest
     }
 
+    fn max_colour_targets(&self) -> u32 {
+        self.max_colour_targets
+    }
+
     fn effect(&self, id: ProgramId) -> Option<EffectReads<'_>> {
         let program = self.programs.get(id.id)?;
         let Stages::Effect { reads } = &program.stages else {

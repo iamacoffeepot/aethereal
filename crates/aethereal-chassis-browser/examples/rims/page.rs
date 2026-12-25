@@ -18,7 +18,7 @@ use aethereal_render::placement::{Drawn, Join, Place, Placed, PlacementId};
 use aethereal_render::program::{
     Blend, Coverage, CreateProgram, Cull, Depth, Fixed, PerInstance, ProgramId, Programmed,
 };
-use aethereal_render::shape::{ColourFormat, ColourTarget, DepthFormat, Samples, Shape};
+use aethereal_render::shape::{ColourFormat, Samples, Shape};
 use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Unbuilt};
 use aethereal_window::{InitialWindows, WindowId, Windows};
 use wasm_bindgen::JsError;
@@ -254,7 +254,7 @@ impl Rimmer {
                 return Ok(());
             }
         };
-        let Some(window) = shape.colour.format() else {
+        let Some(window) = shape.colour() else {
             say("the window's main pass has no colour target".to_owned());
             return Ok(());
         };
@@ -340,11 +340,7 @@ impl Rimmer {
                         return Ok(());
                     }
                 };
-                let four = Shape {
-                    colour: ColourTarget::Format(ColourFormat::Rgba16Float),
-                    samples: Samples::Four,
-                    depth: DepthFormat::Depth32Float,
-                };
+                let four = Shape::with_depth(ColourFormat::Rgba16Float).with_samples(Samples::Four);
                 let rims = program(wgsl, vec![Read::Depth], Coverage::Alpha, four);
                 turn.to(path::<Renderer>(())).ask(&rims, &Making::Rims { mesh, lay, floor: made })?;
                 return Ok(());
@@ -445,7 +441,7 @@ fn program(wgsl: Bytes, reads: Vec<Read>, coverage: Coverage, shape: Shape) -> C
         instances: PerInstance::None,
         bindings: Vec::new(),
         reads,
-        state: Fixed { blend: Blend::Opaque, depth: Depth::TestWrite, cull: Cull::None, coverage },
+        state: Fixed::uniform(Blend::Opaque, Depth::TestWrite, Cull::None, coverage),
         shape,
     }
 }

@@ -408,7 +408,7 @@ fn program(wgsl: aethereal_actor::Bytes, shape: Shape, asked: Asked) -> CreatePr
         instances: PerInstance::Records(records),
         bindings,
         reads: Vec::new(),
-        state: Fixed { blend: Blend::Alpha, depth: Depth::Off, cull: Cull::None, coverage: Coverage::Off },
+        state: Fixed::uniform(Blend::Alpha, Depth::Off, Cull::None, Coverage::Off),
         shape,
     }
 }

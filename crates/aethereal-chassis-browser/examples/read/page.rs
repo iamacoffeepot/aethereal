@@ -481,7 +481,7 @@ fn program(
         instances: PerInstance::None,
         bindings,
         reads: Vec::new(),
-        state: Fixed { blend, depth: Depth::Off, cull: Cull::None, coverage: Coverage::Off },
+        state: Fixed::uniform(blend, Depth::Off, Cull::None, Coverage::Off),
         shape,
     }
 }

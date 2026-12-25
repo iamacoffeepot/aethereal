@@ -1,17 +1,6 @@
-//! Host-side `wgpu::TextureFormat` conversions for [`ColourFormat`], [`ColourTarget`], and [`DepthFormat`] (ADR-0021).
+//! Host-side `wgpu::TextureFormat` conversions for [`ColourFormat`] and [`DepthFormat`] (ADR-0021).
 
-use crate::shape::{ColourFormat, ColourTarget, DepthFormat};
-
-impl ColourTarget {
-    /// Whether this colour target holds whole numbers, which a fragment stage writes as `u32` and nothing blends.
-    #[must_use]
-    pub const fn is_whole(self) -> bool {
-        match self {
-            Self::None => false,
-            Self::Format(format) => format.is_whole(),
-        }
-    }
-}
+use crate::shape::{ColourFormat, DepthFormat};
 
 impl DepthFormat {
     /// The format, as wgpu names it: none when the pass holds no depth.
@@ -46,6 +35,26 @@ impl ColourFormat {
         matches!(self, Self::R32Uint)
     }
 
+    /// Bytes per sample counted against WebGPU `max_color_attachment_bytes_per_sample`.
+    #[must_use]
+    pub const fn target_bytes_per_sample(self) -> u32 {
+        match self {
+            Self::R8 => 1,
+            Self::Rgba8 | Self::Rgba8Srgb | Self::Bgra8 | Self::Bgra8Srgb | Self::R32Uint => 4,
+            Self::Rgba16Float => 8,
+        }
+    }
+
+    /// Component alignment in bytes counted against WebGPU `max_color_attachment_bytes_per_sample`.
+    #[must_use]
+    pub const fn target_alignment_bytes(self) -> u32 {
+        match self {
+            Self::R8 | Self::Rgba8 | Self::Rgba8Srgb | Self::Bgra8 | Self::Bgra8Srgb => 1,
+            Self::Rgba16Float => 2,
+            Self::R32Uint => 4,
+        }
+    }
+
     /// The format wgpu names `format`: none for one no pass draws into.
     #[must_use]
     pub const fn of(format: wgpu::TextureFormat) -> Option<Self> {
@@ -60,4 +69,18 @@ impl ColourFormat {
             _ => None,
         }
     }
+}
+
+/// Total colour attachment bytes per sample across `formats` as WebGPU computes it against
+/// `limits.max_color_attachment_bytes_per_sample`.
+#[must_use]
+pub fn colour_attachment_bytes_per_sample(formats: &[ColourFormat]) -> u32 {
+    let mut total = 0_u32;
+    for format in formats {
+        let alignment = format.target_alignment_bytes();
+        let aligned = total.next_multiple_of(alignment);
+        total = aligned.saturating_add(format.target_bytes_per_sample());
+    }
+
+    total
 }

@@ -5,12 +5,12 @@ use super::placing::{Dispatching, Drawing, Joined, Length, Placement, Running};
 use super::readback::{FrameTiming, Named, Reading, copy_frame, owed_by, settle_undrawn_frames, take_live_frames};
 use super::resources::PickingGroup;
 use super::text::{PlacedText, TextJoined};
-use super::walk::{DrawTarget, ReadGroup, Step, TargetEnd, Walk};
+use super::walk::{ReadGroup, Step, TargetEnd, Walk};
 use super::watching::Watch;
 use super::{Kept, Renderer};
 use crate::dispatch::{DispatchId, DispatchRan, Runs, Unrun};
 use crate::effect::Read;
-use crate::frame::{DepthUse, Frame, Load, PassPicking, Size, Target};
+use crate::frame::{Attachment, DepthUse, Frame, Load, PassPicking, Size, Target};
 use crate::host::check::draw_list::{Cut, Listed, Picks, Walking, Within};
 use crate::host::check::placement::Fits;
 use crate::pass::PassName;
@@ -280,9 +280,13 @@ impl Kept {
         let FrameIssued { frame, walk, end, first, steps } = issued;
         let mut once = Vec::new();
         for ((at, (pass, step)), draws) in (first..).zip(walk.steps()).zip(steps) {
-            let (into, load, depth) = match step {
-                Step::Draw { into, depth, load, .. } => (*into, *load, *depth),
-                Step::Effect { effect, .. } => (DrawTarget::Colour(effect.into), effect.load, DepthUse::Off),
+            let single_effect;
+            let (into, depth): (&[Attachment], DepthUse) = match step {
+                Step::Draw { into, depth, .. } => (into.as_slice(), *depth),
+                Step::Effect { effect, .. } => {
+                    single_effect = [Attachment { target: effect.into, load: effect.load }];
+                    (&single_effect, DepthUse::Off)
+                }
                 Step::Compute { reads, read } => {
                     let joined = self.computed((frame, pass), reads);
                     let timestamp_writes = stamps.and_then(|passes| self.stamps.compute_writes(at, passes));
@@ -300,33 +304,33 @@ impl Kept {
                 }
             };
             // A target of four samples is drawn into as its four, kept for a later pass that draws over them, and
-            // resolved as the pass ends into the one a later pass reads. A depth-only pass has zero colour targets.
-            let colour_load = match load {
-                Load::Clear => wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                Load::Keep => wgpu::LoadOp::Load,
-            };
-            let colour_attachment = match (into, end) {
-                (DrawTarget::Colour(Target::End), TargetEnd::View(view)) => Some(wgpu::RenderPassColorAttachment {
+            // resolved as the pass ends into the one a later pass reads.
+            let mut colours = Vec::with_capacity(into.len());
+            let mut compute_end = false;
+            for attachment in into {
+                let (view, resolve_target) = match (attachment.target, end) {
+                    (Target::End, TargetEnd::View(view)) => (view, None),
+                    (Target::End, TargetEnd::Compute) => {
+                        compute_end = true;
+                        break;
+                    }
+                    (Target::Texture(target), _) => (walk.target(target).drawn(), walk.target(target).resolved()),
+                };
+                let load = match attachment.load {
+                    Load::Clear => wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    Load::ClearZero => wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    Load::Keep => wgpu::LoadOp::Load,
+                };
+                colours.push(Some(wgpu::RenderPassColorAttachment {
                     view,
                     depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations { load: colour_load, store: wgpu::StoreOp::Store },
-                }),
-                (DrawTarget::Colour(Target::End), TargetEnd::Compute) => continue,
-                (DrawTarget::Colour(Target::Texture(target)), _) => Some(wgpu::RenderPassColorAttachment {
-                    view: walk.target(target).drawn(),
-                    depth_slice: None,
-                    resolve_target: walk.target(target).resolved(),
-                    ops: wgpu::Operations { load: colour_load, store: wgpu::StoreOp::Store },
-                }),
-                (DrawTarget::DepthOnly, _) => None,
-            };
-            let colour_slot = [colour_attachment];
-            let color_attachments = if colour_slot[0].is_some() {
-                colour_slot.as_slice()
-            } else {
-                &[]
-            };
+                    resolve_target,
+                    ops: wgpu::Operations { load, store: wgpu::StoreOp::Store },
+                }));
+            }
+            if compute_end {
+                continue;
+            }
             let depth_ops = |load| Some(wgpu::Operations { load, store: wgpu::StoreOp::Store });
             let depth = match depth {
                 DepthUse::Off => None,
@@ -342,7 +346,7 @@ impl Kept {
                 }),
             };
             let mut recording = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                color_attachments,
+                color_attachments: &colours,
                 depth_stencil_attachment: depth,
                 timestamp_writes: stamps.and_then(|passes| self.stamps.writes(at, passes)),
                 ..Default::default()
@@ -477,16 +481,19 @@ impl Kept {
                     steps.push(Vec::new());
                     continue;
                 };
-                let (attachment, scale_target) = match (into, end) {
-                    (DrawTarget::Colour(Target::End), TargetEnd::View(view)) => (view.texture(), Target::End),
-                    (DrawTarget::Colour(Target::End), TargetEnd::Compute) => {
-                        steps.push(Vec::new());
-                        continue;
+                let (attachment, scale_target) = if let Some(first) = into.first() {
+                    match (first.target, end) {
+                        (Target::End, TargetEnd::View(view)) => (view.texture(), Target::End),
+                        (Target::End, TargetEnd::Compute) => {
+                            steps.push(Vec::new());
+                            continue;
+                        }
+                        (Target::Texture(target), _) => {
+                            (walk.target(target).drawn().texture(), Target::Texture(target))
+                        }
                     }
-                    (DrawTarget::Colour(Target::Texture(target)), _) => {
-                        (walk.target(*target).drawn().texture(), Target::Texture(*target))
-                    }
-                    (DrawTarget::DepthOnly, _) => match *depth {
+                } else {
+                    match *depth {
                         DepthUse::Write(target) | DepthUse::Test(target) => {
                             (walk.target(target).drawn().texture(), Target::Texture(target))
                         }
@@ -494,7 +501,7 @@ impl Kept {
                             steps.push(Vec::new());
                             continue;
                         }
-                    },
+                    }
                 };
                 let picked = *pass_picking == PassPicking::Picked;
                 let pass_index = if picked {

@@ -259,3 +259,53 @@ fn the_probes_bytes_hold_empty_stacks_the_count_and_each_pixel_where_the_step_re
     assert_eq!([word(points_off), word(points_off + 4), word(points_off + 8), word(points_off + 12)], [3, 4, 5, 6]);
     assert_eq!([word(modes_off), word(modes_off + 4)], [0, 1]);
 }
+
+#[test]
+fn an_mrt_struct_fragment_stage_is_picked_cleanly_with_and_without_frag_depth() {
+    // Catches picking injection breaking multi-target struct fragment returns or missing frag_depth member extraction.
+    let mrt_plain = "
+struct Out {
+    @location(0) albedo: vec4<f32>,
+    @location(1) normal: vec4<f32>,
+    @location(2) material: vec4<f32>,
+}
+
+@vertex
+fn lift(@location(0) at: vec2<f32>) -> @builtin(position) vec4<f32> {
+    return vec4(at, 0.5, 1.0);
+}
+
+@fragment
+fn shade() -> Out {
+    return Out(vec4(1.0), vec4(0.5), vec4(0.25));
+}
+";
+    let Ok(out) = picked(mrt_plain, ("lift", "shade"), 0) else {
+        panic!("MRT picking injection succeeded");
+    };
+    assert_eq!((calls(&out), calls_at(&out)), (1, 0), "{out}");
+    assert!(program::parsed(&out).is_ok(), "valid WGSL: {out}");
+
+    let mrt_depth = "
+struct Out {
+    @location(0) albedo: vec4<f32>,
+    @location(1) normal: vec4<f32>,
+    @builtin(frag_depth) depth: f32,
+}
+
+@vertex
+fn lift(@location(0) at: vec2<f32>) -> @builtin(position) vec4<f32> {
+    return vec4(at, 0.5, 1.0);
+}
+
+@fragment
+fn shade() -> Out {
+    return Out(vec4(1.0), vec4(0.5), 0.25);
+}
+";
+    let Ok(out_depth) = picked(mrt_depth, ("lift", "shade"), 0) else {
+        panic!("MRT+depth picking injection succeeded");
+    };
+    assert_eq!((calls(&out_depth), calls_at(&out_depth)), (0, 1), "{out_depth}");
+    assert!(program::parsed(&out_depth).is_ok(), "valid WGSL: {out_depth}");
+}

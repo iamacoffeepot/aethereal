@@ -182,7 +182,7 @@ impl Requests {
             instances: PerInstance::None,
             bindings: Vec::new(),
             reads: Vec::new(),
-            state: Fixed { blend: Blend::Opaque, depth: Depth::Off, cull: Cull::None, coverage: Coverage::Off },
+            state: Fixed::uniform(Blend::Opaque, Depth::Off, Cull::None, Coverage::Off),
             // Made against a shape of its own, as it is drawn in no pass: a program is made for any shape.
             shape: Shape::with_depth(ColourFormat::Rgba8),
         };

@@ -104,6 +104,7 @@ pub struct Kept {
     held: Vec<u64>,
     longest: u32,
     most_workgroups: u32,
+    max_colour_targets: u32,
     windows: Vec<Windowed>,
     /// The GPU memory of each window's own main frame's targets and the copy of its last frame, counted as each window
     /// is opened, fitted, drawn, and closed.
@@ -249,6 +250,7 @@ impl Kept {
             held: Vec::new(),
             longest,
             most_workgroups: device.limits().max_compute_workgroups_per_dimension,
+            max_colour_targets: device.limits().max_color_attachments.min(4),
             windows,
             windows_memory,
             text: Texts::new(device, longest, picker.layout(), faces),

@@ -283,7 +283,7 @@ impl Mapper {
                 return Ok(());
             }
         };
-        let Some(window) = shape.colour.format() else {
+        let Some(window) = shape.colour() else {
             say("the window's main pass has no colour target".to_owned());
             return Ok(());
         };
@@ -476,7 +476,7 @@ fn program(wgsl: Bytes, shape: Shape, bindings: Vec<Binding>) -> CreateProgram {
         instances: PerInstance::None,
         bindings,
         reads: Vec::new(),
-        state: Fixed { blend: Blend::Opaque, depth: Depth::Off, cull: Cull::None, coverage: Coverage::Off },
+        state: Fixed::uniform(Blend::Opaque, Depth::Off, Cull::None, Coverage::Off),
         shape,
     }
 }

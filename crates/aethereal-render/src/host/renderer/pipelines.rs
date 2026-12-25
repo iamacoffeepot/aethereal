@@ -9,8 +9,11 @@ use crate::effect::{CreateEffect, Read};
 use crate::host::check::effect::{COVER, COVER_ENTRY};
 use crate::host::check::program;
 use crate::mesh::VertexLayout;
-use crate::program::{Access, Binding, BindingKind, Blend, Coverage, CreateProgram, Cull, Depth, PerInstance};
-use crate::shape::{ColourFormat, DepthFormat};
+use crate::program::{
+    Access, Binding, BindingKind, Blend, ColourWriteMask, Coverage, CreateProgram, Cull, Depth, DepthCompare,
+    PerInstance, TargetState, TargetStates,
+};
+use crate::shape::{ColourFormat, DepthFormat, Shape};
 #[cfg(not(target_arch = "wasm32"))]
 use core::future::Future;
 #[cfg(not(target_arch = "wasm32"))]
@@ -106,20 +109,10 @@ pub(super) fn pipeline(gpu: &Gpu, create: &CreateProgram, wgsl: &str, picking: &
             attributes: &per_instance,
         }),
     };
-    let colour_target = create.shape.colour.format().map(|format| wgpu::ColorTargetState {
-        format: format.wgpu(),
-        blend: blending(create.state.blend),
-        write_mask: wgpu::ColorWrites::ALL,
-    });
-    let targets_slot = [colour_target];
-    let targets = if targets_slot[0].is_some() {
-        targets_slot.as_slice()
-    } else {
-        &[]
-    };
+    let targets = colour_targets(create.shape, create.state.targets);
     let depth_stencil = depth_stencil_state(create.shape.depth, create.state.depth);
     let cull = cull_mode(create.state.cull);
-    let fragment = fragment_state(&module, create, targets);
+    let fragment = fragment_state(&module, create, &targets);
     let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: None,
         layout: Some(&layout),
@@ -187,16 +180,10 @@ fn fragment_state<'a>(
 /// The depth-stencil state for a pass of `format` with fixed depth behaviour `depth`.
 fn depth_stencil_state(format: DepthFormat, depth: Depth) -> Option<wgpu::DepthStencilState> {
     let format = format.wgpu()?;
-    let (compare, writes, bias) = match depth {
-        Depth::Off => (wgpu::CompareFunction::Always, false, wgpu::DepthBiasState::default()),
-        Depth::Test => (wgpu::CompareFunction::Less, false, wgpu::DepthBiasState::default()),
-        Depth::TestWrite => (wgpu::CompareFunction::Less, true, wgpu::DepthBiasState::default()),
-        Depth::TestWriteBiased(offset) => (
-            wgpu::CompareFunction::Less,
-            true,
-            wgpu::DepthBiasState { constant: offset.constant, slope_scale: offset.slope_scale(), clamp: 0.0 },
-        ),
-    };
+    let compare = depth_compare(depth.compare());
+    let writes = depth.writes();
+    let offset = depth.bias();
+    let bias = wgpu::DepthBiasState { constant: offset.constant, slope_scale: offset.slope_scale(), clamp: 0.0 };
 
     Some(wgpu::DepthStencilState {
         format,
@@ -237,7 +224,7 @@ pub(super) fn effect_pipeline(device: &wgpu::Device, create: &CreateEffect, wgsl
         bind_group_layouts: &bound,
         immediate_size: 0,
     });
-    let colour_format = create.shape.colour.format().unwrap_or(ColourFormat::Rgba8);
+    let colour_format = create.shape.colour().unwrap_or(ColourFormat::Rgba8);
     let target = wgpu::ColorTargetState {
         format: colour_format.wgpu(),
         blend: blending(create.blend),
@@ -386,6 +373,55 @@ pub(super) fn blending(blend: Blend) -> Option<wgpu::BlendState> {
             };
             Some(wgpu::BlendState { color: multiply, alpha: kept })
         }
+        Blend::Reveal => {
+            let add = wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            };
+            let reveal = wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Zero,
+                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                operation: wgpu::BlendOperation::Add,
+            };
+            Some(wgpu::BlendState { color: add, alpha: reveal })
+        }
+    }
+}
+
+/// Per-target `wgpu::ColorTargetState` entries for `shape` and `target_states`.
+fn colour_targets(shape: Shape, target_states: TargetStates) -> Vec<Option<wgpu::ColorTargetState>> {
+    let colours = shape.colours();
+    let states = target_states.resolve(colours.len()).unwrap_or_else(|| vec![TargetState::OPAQUE; colours.len()]);
+
+    colours
+        .iter()
+        .zip(&states)
+        .map(|(format, state)| {
+            Some(wgpu::ColorTargetState {
+                format: format.wgpu(),
+                blend: blending(state.blend),
+                write_mask: colour_writes(state.write_mask),
+            })
+        })
+        .collect()
+}
+
+/// Colour channels written for `mask`, as wgpu names them.
+const fn colour_writes(mask: ColourWriteMask) -> wgpu::ColorWrites {
+    match mask {
+        ColourWriteMask::All => wgpu::ColorWrites::ALL,
+        ColourWriteMask::None => wgpu::ColorWrites::empty(),
+    }
+}
+
+/// Depth comparison function for `compare`, as wgpu names it.
+const fn depth_compare(compare: DepthCompare) -> wgpu::CompareFunction {
+    match compare {
+        DepthCompare::Less => wgpu::CompareFunction::Less,
+        DepthCompare::LessEqual => wgpu::CompareFunction::LessEqual,
+        DepthCompare::Equal => wgpu::CompareFunction::Equal,
+        DepthCompare::Always => wgpu::CompareFunction::Always,
     }
 }
 

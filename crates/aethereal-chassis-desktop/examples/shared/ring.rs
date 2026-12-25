@@ -13,7 +13,7 @@ use aethereal_render::Renderer;
 use aethereal_render::draw_list::{DrawList, Entry, Pointer};
 use aethereal_render::effect::{CreateEffect, Effected};
 use aethereal_render::frame::{
-    CreateFrame, DepthUse, Does, Ends, Frame, FrameId, Framed, Load, PassSpec, Scale, ShapeOf, Shaped, Target,
+    Attachment, CreateFrame, DepthUse, Does, Ends, Frame, FrameId, Framed, PassSpec, Scale, ShapeOf, Shaped, Target,
 };
 use aethereal_render::instances::{CreateInstances, Instanced, InstancesId, WriteInstances};
 use aethereal_render::mesh::{Attribute, CreateMesh, MeshId, Meshed, VertexFormat, VertexLayout};
@@ -451,7 +451,7 @@ impl Scene {
                 Binding { group: 1, binding: 1, kind: BindingKind::Texture },
                 Binding { group: 1, binding: 2, kind: BindingKind::Sampler },
             ];
-            let Some(colour) = shape.colour.format() else {
+            let Some(colour) = shape.colour() else {
                 turn.log(Level::Error, "the window's main pass has no colour target");
                 return Ok(());
             };
@@ -554,7 +554,7 @@ impl Scene {
             instances: PerInstance::Records(record()),
             bindings: vec![Binding { group: 0, binding: 0, kind: BindingKind::Uniform { bytes: 16 } }],
             reads: Vec::new(),
-            state: Fixed { blend: Blend::Opaque, depth: Depth::Off, cull: Cull::None, coverage: Coverage::Off },
+            state: Fixed::uniform(Blend::Opaque, Depth::Off, Cull::None, Coverage::Off),
             shape: learned.shape,
         };
         turn.to(path::<Renderer>(())).ask(&shade, &MadeMesh { shape: learned.shape, mesh })?;
@@ -720,7 +720,7 @@ impl Scene {
 /// A view of the ring: a frame that follows half the window, drawing the ring onto its texture in its one pass,
 /// `Main`, from black.
 fn view(window: WindowId) -> CreateFrame {
-    let ring = Does::Draw { into: Target::End, depth: DepthUse::Off, load: Load::Clear, reads: Vec::new() };
+    let ring = Does::Draw { into: vec![Attachment::clear(Target::End)], depth: DepthUse::Off, reads: Vec::new() };
 
     CreateFrame {
         ends: Ends::Follows { window, width: Scale::Half, height: Scale::Full, format: TextureFormat::Rgba8 },

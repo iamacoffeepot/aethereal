@@ -152,7 +152,7 @@ impl Backdrop {
             instances: PerInstance::None,
             bindings: Vec::new(),
             reads: Vec::new(),
-            state: Fixed { blend: Blend::Opaque, depth: Depth::Off, cull: Cull::None, coverage: Coverage::Off },
+            state: Fixed::uniform(Blend::Opaque, Depth::Off, Cull::None, Coverage::Off),
             shape: shaped.shape,
         };
         turn.to(path::<Renderer>(())).ask(&program, &BackdropMeshed { mesh })?;

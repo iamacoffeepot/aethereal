@@ -9,7 +9,7 @@ use crate::program::ProgramId;
 use crate::program::{Access, BindingKind, StorageTexture3dFormat};
 use crate::program::{Binding, Blend};
 use crate::shape::ColourFormat;
-use crate::shape::Shape;
+use crate::shape::{Colours, Shape};
 use aethereal_data::text;
 
 /// An effect that reads a target of floats, one of whole numbers, and a depth, by the pixel it shades, and tints
@@ -270,4 +270,13 @@ fn shade(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
 
     assert_eq!(checked(&valid), Ok(()));
     assert_eq!(checked(&writes), Err(ProgramRefused::Writes { group: 1, binding: 0 }));
+}
+
+#[test]
+fn an_effect_with_multiple_colour_targets_is_refused() {
+    // Catches an effect asked for against an MRT shape, which no effect pass draws into.
+    let mut multi = sky();
+    multi.shape = Shape::mrt(Colours::Two([ColourFormat::Rgba16Float, ColourFormat::Rgba8]), DepthFormat::None);
+
+    assert_eq!(checked(&multi), Err(ProgramRefused::Targets));
 }

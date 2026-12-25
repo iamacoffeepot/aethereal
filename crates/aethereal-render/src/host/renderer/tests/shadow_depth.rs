@@ -364,12 +364,7 @@ impl ShadowDriver {
                         instances: PerInstance::None,
                         bindings: vec![Binding { group: 1, binding: 0, kind: BindingKind::ComparisonSampler }],
                         reads: vec![Read::Depth],
-                        state: Fixed {
-                            blend: Blend::Opaque,
-                            depth: Depth::Off,
-                            cull: Cull::None,
-                            coverage: Coverage::Off,
-                        },
+                        state: Fixed::uniform(Blend::Opaque, Depth::Off, Cull::None, Coverage::Off),
                         shape: Shape::flat(ColourFormat::Rgba8),
                     };
                     self.phase = Phase::MakingLitDrawProgram { shadow_mesh, full_mesh, shadow_program: program };
@@ -553,7 +548,7 @@ impl ShadowDriver {
             instances: PerInstance::None,
             bindings: Vec::new(),
             reads: Vec::new(),
-            state: Fixed { blend: Blend::Opaque, depth: depth_state, cull: Cull::None, coverage: Coverage::Off },
+            state: Fixed::uniform(Blend::Opaque, depth_state, Cull::None, Coverage::Off),
             shape: Shape::depth_only(depth_format),
         };
         self.phase = Phase::MakingShadowProgram { shadow_mesh, full_mesh };

@@ -5,7 +5,7 @@ use super::*;
 use crate::effect::{EffectId, MadeEffect};
 use crate::frame::builder::FrameBuilder;
 use crate::frame::builder::{Effect, Float, Onto, Uint, depth, samples, scale};
-use crate::frame::{Frame, TargetSpec};
+use crate::frame::{Attachment, Frame, TargetSpec};
 use crate::host::check::dispatch::Use;
 use crate::host::check::placement::{Fits, Reads, Texture3dInfo};
 use crate::instances::InstancesId;
@@ -183,15 +183,13 @@ fn the_builder_describes_each_pass_over_the_targets_it_returned() {
         targets: vec![full(TargetKind::Uint), full(TargetKind::Depth), full(TargetKind::Float)],
         passes: vec![
             PassSpec::of::<Surfaces>(Does::Draw {
-                into: Target::Texture(0),
+                into: vec![Attachment::clear(Target::Texture(0))],
                 depth: DepthUse::Write(1),
-                load: Load::Clear,
                 reads: Vec::new(),
             }),
             PassSpec::of::<Splats>(Does::Draw {
-                into: Target::Texture(2),
+                into: vec![Attachment::clear(Target::Texture(2))],
                 depth: DepthUse::Test(1),
-                load: Load::Clear,
                 reads: Vec::new(),
             }),
             PassSpec::of::<Glaze>(Does::Effect {
@@ -233,7 +231,8 @@ fn a_frame_drawing_over_kept_targets_keeps_what_its_draws_left() {
         panic!("the frame's passes are of types of their own");
     };
 
-    let over = Does::Draw { into: Target::Texture(0), depth: DepthUse::Test(1), load: Load::Keep, reads: Vec::new() };
+    let over =
+        Does::Draw { into: vec![Attachment::keep(Target::Texture(0))], depth: DepthUse::Test(1), reads: Vec::new() };
     assert_eq!(create.passes[1].does, over);
     assert_eq!(check(&create, &Kept::new()), Ok(()));
 }
@@ -303,19 +302,25 @@ fn a_pass_using_a_target_the_frame_has_not_or_of_the_other_sort_is_refused() {
     let kept = Kept::new();
     let past = changed(|frame| {
         frame.passes[0].does =
-            Does::Draw { into: Target::Texture(9), depth: DepthUse::Off, load: Load::Clear, reads: Vec::new() }
+            Does::Draw { into: vec![Attachment::clear(Target::Texture(9))], depth: DepthUse::Off, reads: Vec::new() }
     });
     let into_depth = changed(|frame| {
         frame.passes[0].does =
-            Does::Draw { into: Target::Texture(1), depth: DepthUse::Off, load: Load::Clear, reads: Vec::new() }
+            Does::Draw { into: vec![Attachment::clear(Target::Texture(1))], depth: DepthUse::Off, reads: Vec::new() }
     });
     let colour_depth = changed(|frame| {
-        frame.passes[0].does =
-            Does::Draw { into: Target::Texture(0), depth: DepthUse::Write(2), load: Load::Clear, reads: Vec::new() };
+        frame.passes[0].does = Does::Draw {
+            into: vec![Attachment::clear(Target::Texture(0))],
+            depth: DepthUse::Write(2),
+            reads: Vec::new(),
+        };
     });
     let depth_past = changed(|frame| {
-        frame.passes[0].does =
-            Does::Draw { into: Target::Texture(0), depth: DepthUse::Write(9), load: Load::Clear, reads: Vec::new() };
+        frame.passes[0].does = Does::Draw {
+            into: vec![Attachment::clear(Target::Texture(0))],
+            depth: DepthUse::Write(9),
+            reads: Vec::new(),
+        };
     });
 
     assert_eq!(check(&past, &kept), refused(0, PassRefused::Target));
@@ -331,8 +336,11 @@ fn a_pass_reading_keeping_or_testing_what_no_earlier_pass_wrote_is_refused() {
     let kept = Kept::new();
     let tests_first = changed(|frame| frame.passes.swap(0, 1));
     let keeps_first = changed(|frame| {
-        frame.passes[0].does =
-            Does::Draw { into: Target::Texture(0), depth: DepthUse::Write(1), load: Load::Keep, reads: Vec::new() };
+        frame.passes[0].does = Does::Draw {
+            into: vec![Attachment::keep(Target::Texture(0))],
+            depth: DepthUse::Write(1),
+            reads: Vec::new(),
+        };
     });
     let reads_unwritten = changed(|frame| {
         frame.passes.remove(1);
@@ -442,8 +450,11 @@ fn a_compute_pass_draws_into_nothing_and_never_ends_a_frame() {
     let last = changed(|frame| frame.passes.push(compute.clone()));
     let kept_over_compute = changed(|frame| {
         frame.passes.insert(0, compute.clone());
-        frame.passes[1].does =
-            Does::Draw { into: Target::Texture(0), depth: DepthUse::Write(1), load: Load::Keep, reads: Vec::new() };
+        frame.passes[1].does = Does::Draw {
+            into: vec![Attachment::keep(Target::Texture(0))],
+            depth: DepthUse::Write(1),
+            reads: Vec::new(),
+        };
     });
     let kept = Kept::new();
 
@@ -473,8 +484,11 @@ fn a_compute_pass_reads_what_any_pass_of_its_frame_writes_and_no_other_target() 
     let sampled = |frame: &mut CreateFrame| {
         frame.targets.push(TargetSpec { kind: TargetKind::Depth, scale: Scale::Full, samples: Samples::Four });
         frame.targets.push(TargetSpec { kind: TargetKind::Float, scale: Scale::Full, samples: Samples::Four });
-        let rims =
-            Does::Draw { into: Target::Texture(4), depth: DepthUse::Write(3), load: Load::Clear, reads: Vec::new() };
+        let rims = Does::Draw {
+            into: vec![Attachment::clear(Target::Texture(4))],
+            depth: DepthUse::Write(3),
+            reads: Vec::new(),
+        };
         frame.passes.insert(1, PassSpec::of::<Compute>(rims));
     };
 
@@ -672,13 +686,17 @@ fn a_pass_whose_depth_is_of_another_scale_than_its_colour_is_refused() {
     let tests_quarter_depth = {
         let mut frame = reduced();
         frame.targets.push(TargetSpec { kind: TargetKind::Depth, scale: Scale::Quarter, samples: Samples::One });
-        frame.passes[1].does =
-            Does::Draw { into: Target::Texture(0), depth: DepthUse::Test(4), load: Load::Keep, reads: Vec::new() };
+        frame.passes[1].does = Does::Draw {
+            into: vec![Attachment::keep(Target::Texture(0))],
+            depth: DepthUse::Test(4),
+            reads: Vec::new(),
+        };
         frame
     };
     let onto_end_at_half = {
         let mut frame = reduced();
-        let onto = Does::Draw { into: Target::End, depth: DepthUse::Test(1), load: Load::Clear, reads: Vec::new() };
+        let onto =
+            Does::Draw { into: vec![Attachment::clear(Target::End)], depth: DepthUse::Test(1), reads: Vec::new() };
         frame.passes.push(PassSpec::of::<Sky>(onto));
         frame
     };
@@ -721,9 +739,8 @@ fn the_builder_describes_a_draw_into_four_samples_reading_a_depth_an_earlier_pas
     let targets =
         vec![full(TargetKind::Float), full(TargetKind::Depth), four(TargetKind::Float), four(TargetKind::Depth)];
     let drawn = Does::Draw {
-        into: Target::Texture(2),
+        into: vec![Attachment::clear(Target::Texture(2))],
         depth: DepthUse::Write(3),
-        load: Load::Clear,
         reads: vec![Target::Texture(1)],
     };
 
@@ -762,9 +779,8 @@ fn a_pass_reading_a_depth_of_four_samples_is_refused() {
     let kept = Kept::new();
     let drawn = rims_changed(|frame| {
         let over = PassSpec::of::<Splats>(Does::Draw {
-            into: Target::Texture(0),
+            into: vec![Attachment::keep(Target::Texture(0))],
             depth: DepthUse::Off,
-            load: Load::Keep,
             reads: vec![Target::Texture(3)],
         });
         frame.passes.insert(2, over);
@@ -843,9 +859,8 @@ fn compute_only_frame_accepts_compute_passes_and_refuses_targets_or_draw_passes(
         passes: vec![
             PassSpec::of::<Compute>(Does::Compute { reads: Vec::new() }),
             PassSpec::of::<Splats>(Does::Draw {
-                into: Target::End,
+                into: vec![Attachment::clear(Target::End)],
                 depth: DepthUse::Off,
-                load: Load::Clear,
                 reads: Vec::new(),
             }),
         ],
@@ -890,4 +905,94 @@ fn depth_only_pass_writes_depth16_and_refuses_missing_or_colour_target() {
     let mut reads_self = create;
     reads_self.passes[0].does = Does::Depth { depth: DepthUse::Write(0), reads: vec![Target::Texture(0)] };
     assert_eq!(check(&reads_self, &kept), refused(0, PassRefused::Itself));
+}
+
+#[test]
+fn mrt_draw_pass_refuses_out_of_range_duplicate_mismatched_scale_or_mismatched_samples_targets() {
+    // Catches empty or >4 MRT attachment lists, duplicate attachment targets in one pass, mixed target scales, and
+    // mixed sample counts slipping past frame::check into WebGPU render-pass validation.
+    let kept = Kept::new();
+    let end_only = PassSpec::of::<Splats>(Does::Draw {
+        into: vec![Attachment::clear(Target::End)],
+        depth: DepthUse::Off,
+        reads: Vec::new(),
+    });
+
+    // 0 targets refused.
+    let empty_into = CreateFrame {
+        ends: Ends::Window(window(0)),
+        targets: Vec::new(),
+        passes: vec![
+            PassSpec::of::<Surfaces>(Does::Draw { into: Vec::new(), depth: DepthUse::Off, reads: Vec::new() }),
+            end_only.clone(),
+        ],
+    };
+    assert_eq!(check(&empty_into, &kept), refused(0, PassRefused::Targets));
+
+    // 5 targets (> MAX_COLOUR_TARGETS) refused.
+    let five_targets = vec![full(TargetKind::Float); 5];
+    let five_into = CreateFrame {
+        ends: Ends::Window(window(0)),
+        targets: five_targets,
+        passes: vec![
+            PassSpec::of::<Surfaces>(Does::Draw {
+                into: (0..5).map(|i| Attachment::clear(Target::Texture(i))).collect(),
+                depth: DepthUse::Off,
+                reads: Vec::new(),
+            }),
+            end_only.clone(),
+        ],
+    };
+    assert_eq!(check(&five_into, &kept), refused(0, PassRefused::Targets));
+
+    // Duplicate colour target in one pass refused.
+    let dup = CreateFrame {
+        ends: Ends::Window(window(0)),
+        targets: vec![full(TargetKind::Float)],
+        passes: vec![
+            PassSpec::of::<Surfaces>(Does::Draw {
+                into: vec![Attachment::clear(Target::Texture(0)), Attachment::clear(Target::Texture(0))],
+                depth: DepthUse::Off,
+                reads: Vec::new(),
+            }),
+            end_only.clone(),
+        ],
+    };
+    assert_eq!(check(&dup, &kept), refused(0, PassRefused::DuplicateTarget));
+
+    // Mixed scale across colour targets in one pass refused.
+    let mixed_scale = CreateFrame {
+        ends: Ends::Window(window(0)),
+        targets: vec![
+            TargetSpec { kind: TargetKind::Float, scale: Scale::Full, samples: Samples::One },
+            TargetSpec { kind: TargetKind::Rgba8, scale: Scale::Half, samples: Samples::One },
+        ],
+        passes: vec![
+            PassSpec::of::<Surfaces>(Does::Draw {
+                into: vec![Attachment::clear(Target::Texture(0)), Attachment::clear(Target::Texture(1))],
+                depth: DepthUse::Off,
+                reads: Vec::new(),
+            }),
+            end_only.clone(),
+        ],
+    };
+    assert_eq!(check(&mixed_scale, &kept), refused(0, PassRefused::TargetScale));
+
+    // Mixed sample count across colour targets in one pass refused.
+    let mixed_samples = CreateFrame {
+        ends: Ends::Window(window(0)),
+        targets: vec![
+            TargetSpec { kind: TargetKind::Float, scale: Scale::Full, samples: Samples::One },
+            TargetSpec { kind: TargetKind::Rgba8, scale: Scale::Full, samples: Samples::Four },
+        ],
+        passes: vec![
+            PassSpec::of::<Surfaces>(Does::Draw {
+                into: vec![Attachment::clear(Target::Texture(0)), Attachment::clear(Target::Texture(1))],
+                depth: DepthUse::Off,
+                reads: Vec::new(),
+            }),
+            end_only,
+        ],
+    };
+    assert_eq!(check(&mixed_samples, &kept), refused(0, PassRefused::Samples));
 }

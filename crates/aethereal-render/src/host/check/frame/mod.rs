@@ -6,13 +6,14 @@ mod tests;
 pub use super::frame_order::{ordered, reaches};
 use crate::effect::Read;
 use crate::frame::{
-    CreateFrame, DepthUse, Does, Ends, FrameRefused, Load, PassRefused, PassSpec, Scale, Size, Target, TargetKind,
+    Attachment, CreateFrame, DepthUse, Does, Ends, FrameRefused, Load, PassRefused, PassSpec, Scale, Size, Target,
+    TargetKind,
 };
 use crate::host::check::placement::{self, Finds};
 use crate::pass::Interface;
 use crate::placement::Bind;
 use crate::program::{Binding, ProgramId};
-use crate::shape::{ColourFormat, ColourTarget, DepthFormat, Samples, Shape};
+use crate::shape::{ColourFormat, Colours, DepthFormat, MAX_COLOUR_TARGETS, Samples, Shape};
 use aethereal_data::ActorId;
 use aethereal_window::WindowId;
 
@@ -20,9 +21,8 @@ use aethereal_window::WindowId;
 /// with no depth, beginning from what the frame drew there (ADR-0055).
 fn interface() -> PassSpec {
     PassSpec::of::<Interface>(Does::Draw {
-        into: Target::End,
+        into: vec![Attachment::keep(Target::End)],
         depth: DepthUse::Off,
-        load: Load::Keep,
         reads: Vec::new(),
     })
 }
@@ -39,8 +39,16 @@ pub struct EffectReads<'a> {
 pub trait Holds: Finds {
     /// The format of the surface of `window`: none when the renderer does not draw to it.
     fn window(&self, window: WindowId) -> Option<ColourFormat>;
+
     /// The longest side of a texture the GPU makes.
     fn longest(&self) -> u32;
+
+    /// The most colour attachments one draw pass may target (at most [`MAX_COLOUR_TARGETS`]).
+    fn max_colour_targets(&self) -> u32 {
+        // MAX_COLOUR_TARGETS is 4, always fits in u32.
+        u32::try_from(MAX_COLOUR_TARGETS).unwrap_or(4)
+    }
+
     /// The effect kept under `id`: none when there is no program under it, or it is not an effect.
     fn effect(&self, id: ProgramId) -> Option<EffectReads<'_>>;
 }
@@ -58,7 +66,8 @@ pub fn may_replace(owner: Option<ActorId>, by: ActorId) -> Result<(), FrameRefus
 /// drawn to or on a texture of a size the GPU makes, that it has passes, each of a name of its own and, on a window,
 /// none of the pass the renderer adds there, each reading and testing only what an earlier pass wrote, or a compute
 /// pass what any pass of the frame writes, never what it writes or tests, and never a depth of four samples, each
-/// writing colour into colour and depth into depth, of one count of samples, each effect drawing one sample a pixel,
+/// writing colour into 1..=4 unique colour targets of one scale and one sample count and depth into depth of the same
+/// scale and samples, each depth-only pass writing or testing a depth target, each effect drawing one sample a pixel,
 /// reading and binding what it was made to and made for the shape it writes, no target of whole numbers holding four
 /// samples, and that its last pass writes its end.
 pub fn check(create: &CreateFrame, kept: &impl Holds) -> Result<(), FrameRefused> {
@@ -111,7 +120,7 @@ pub fn check(create: &CreateFrame, kept: &impl Holds) -> Result<(), FrameRefused
     if unsampled {
         return Err(FrameRefused::Pass { pass: 0, why: PassRefused::Samples });
     }
-    let ends = create.passes.last().is_some_and(|last| last.does.writes() == Some(Target::End));
+    let ends = create.passes.last().is_some_and(|last| last.does.writes_end());
     if !ends {
         return Err(FrameRefused::Unended);
     }
@@ -152,12 +161,13 @@ fn left(create: &CreateFrame) -> Written {
 }
 
 impl Does {
-    /// What the pass draws into: none for a compute pass, which draws into nothing.
+    /// Every colour target this pass writes.
     #[must_use]
-    pub const fn writes(&self) -> Option<Target> {
+    pub fn written_targets(&self) -> Vec<Target> {
         match self {
-            Self::Draw { into, .. } | Self::Effect { into, .. } => Some(*into),
-            Self::Depth { .. } | Self::Compute { .. } => None,
+            Self::Draw { into, .. } => into.iter().map(|attachment| attachment.target).collect(),
+            Self::Effect { into, .. } => vec![*into],
+            Self::Depth { .. } | Self::Compute { .. } => Vec::new(),
         }
     }
 
@@ -181,62 +191,84 @@ fn check_pass(
     (written, left): (&mut Written, &Written),
     kept: &impl Holds,
 ) -> Result<(), PassRefused> {
-    let into = match does {
-        Does::Draw { into, .. } | Does::Effect { into, .. } => *into,
-        Does::Depth { depth, reads } => return check_depth_pass(create, *depth, reads, written),
+    match does {
+        Does::Draw { into, depth, reads } => check_draw(create, (into, *depth, reads), end, written, kept),
+        Does::Depth { depth, reads } => check_depth_pass(create, *depth, reads, written),
+        Does::Effect { program, reads, into, bindings } => {
+            check_effect(create, (*program, reads, *into, bindings), end, written, kept)
+        }
         // A compute pass writes no target, and one it reads that no earlier pass wrote holds what the last `Render`
         // left. What it reads is checked against each compute program that joins it.
-        Does::Compute { .. } => return check_compute(create, does, left),
-    };
-    let colour = colour_of(create, into, end)?;
-    let samples = create.samples(into);
-    let resolves = samples != Samples::One;
-    if resolves && colour.is_whole() {
+        Does::Compute { .. } => check_compute(create, does, left),
+    }
+}
+
+/// Checks a [`Does::Draw`] pass with 1..=N colour attachments, depth usage, and target reads.
+fn check_draw(
+    create: &CreateFrame,
+    (into, depth, reads): (&[Attachment], DepthUse, &[Target]),
+    end: ColourFormat,
+    written: &mut Written,
+    kept: &impl Holds,
+) -> Result<(), PassRefused> {
+    let limit = (kept.max_colour_targets() as usize).min(MAX_COLOUR_TARGETS);
+    if into.is_empty() || into.len() > limit {
+        return Err(PassRefused::Targets);
+    }
+    for (at, attachment) in into.iter().enumerate() {
+        let duplicate = into[..at].iter().any(|before| before.target == attachment.target);
+        if duplicate {
+            return Err(PassRefused::DuplicateTarget);
+        }
+    }
+
+    let first_colour = colour_of(create, into[0].target, end)?;
+    let drawn = scale_of(create, into[0].target);
+    let samples = create.samples(into[0].target);
+    if samples != Samples::One && first_colour.is_whole() {
         return Err(PassRefused::Samples);
     }
-    match does {
-        Does::Draw { depth, load, reads, .. } => {
-            let keeps = *load == Load::Keep;
-            if keeps && !written.wrote(into) {
+    for attachment in into {
+        let colour = colour_of(create, attachment.target, end)?;
+        let target_samples = create.samples(attachment.target);
+        let target_scale = scale_of(create, attachment.target);
+        if target_samples != Samples::One && colour.is_whole() {
+            return Err(PassRefused::Samples);
+        }
+        if target_samples != samples {
+            return Err(PassRefused::Samples);
+        }
+        if target_scale != drawn {
+            return Err(PassRefused::TargetScale);
+        }
+        let keeps = attachment.load == Load::Keep;
+        if keeps && !written.wrote(attachment.target) {
+            return Err(PassRefused::Unwritten);
+        }
+    }
+
+    let mut own: Vec<Target> = into.iter().map(|attachment| attachment.target).collect();
+    match depth {
+        DepthUse::Off => {}
+        DepthUse::Write(at) | DepthUse::Test(at) => {
+            depth_of(create, at, drawn, samples)?;
+            own.push(Target::Texture(at));
+        }
+    }
+    // What a draw reads is checked against each program that joins it, as the program is made to read it.
+    reads_of(create, reads, &own, written)?;
+    match depth {
+        DepthUse::Off => {}
+        DepthUse::Write(at) => written.write(Target::Texture(at)),
+        DepthUse::Test(at) => {
+            if !written.wrote(Target::Texture(at)) {
                 return Err(PassRefused::Unwritten);
             }
-            let drawn = scale_of(create, into);
-            let own = match *depth {
-                DepthUse::Off => vec![into],
-                DepthUse::Write(at) | DepthUse::Test(at) => {
-                    depth_of(create, at, drawn, samples)?;
-                    vec![into, Target::Texture(at)]
-                }
-            };
-            // What a draw reads is checked against each program that joins it, as the program is made to read it.
-            reads_of(create, reads, &own, written)?;
-            match *depth {
-                DepthUse::Off => {}
-                DepthUse::Write(at) => written.write(Target::Texture(at)),
-                DepthUse::Test(at) => {
-                    if !written.wrote(Target::Texture(at)) {
-                        return Err(PassRefused::Unwritten);
-                    }
-                }
-            }
         }
-        Does::Effect { program, reads, bindings, .. } => {
-            let effect = kept.effect(*program).ok_or(PassRefused::Effect)?;
-            if resolves {
-                return Err(PassRefused::Samples);
-            }
-            let read = reads_of(create, reads, &[into], written)?;
-            if read != effect.reads {
-                return Err(PassRefused::Reads);
-            }
-            if effect.shape != Shape::flat(colour) {
-                return Err(PassRefused::Shape);
-            }
-            placement::check_bindings(bindings, effect.bindings, kept).map_err(|why| PassRefused::Bindings { why })?;
-        }
-        Does::Depth { .. } | Does::Compute { .. } => {}
     }
-    written.write(into);
+    for attachment in into {
+        written.write(attachment.target);
+    }
 
     Ok(())
 }
@@ -269,6 +301,33 @@ fn check_depth_pass(
             }
         }
     }
+
+    Ok(())
+}
+
+/// Checks a [`Does::Effect`] pass drawing into a single colour target.
+fn check_effect(
+    create: &CreateFrame,
+    (program, reads, into, bindings): (ProgramId, &[Target], Target, &[Bind]),
+    end: ColourFormat,
+    written: &mut Written,
+    kept: &impl Holds,
+) -> Result<(), PassRefused> {
+    let colour = colour_of(create, into, end)?;
+    let samples = create.samples(into);
+    if samples != Samples::One {
+        return Err(PassRefused::Samples);
+    }
+    let effect = kept.effect(program).ok_or(PassRefused::Effect)?;
+    let read = reads_of(create, reads, &[into], written)?;
+    if read != effect.reads {
+        return Err(PassRefused::Reads);
+    }
+    if effect.shape != Shape::flat(colour) {
+        return Err(PassRefused::Shape);
+    }
+    placement::check_bindings(bindings, effect.bindings, kept).map_err(|why| PassRefused::Bindings { why })?;
+    written.write(into);
 
     Ok(())
 }
@@ -335,7 +394,7 @@ fn scale_of(create: &CreateFrame, target: Target) -> Scale {
     }
 }
 
-/// Checks that the target at `at` is one of depth, of the scale `drawn` and the samples `samples` of the target its
+/// Checks that the target at `at` is one of depth, of the scale `drawn` and the samples `samples` of the targets its
 /// pass draws into: a pass's targets are all of one size and one count of samples, as WebGPU draws it.
 fn depth_of(create: &CreateFrame, at: u32, drawn: Scale, samples: Samples) -> Result<(), PassRefused> {
     let spec = create.targets.get(at as usize).ok_or(PassRefused::Target)?;
@@ -360,12 +419,25 @@ impl CreateFrame {
         self
     }
 
-    /// The shape of a pass that draws into `into`, using depth as `depth` says, in a frame whose end is of `end`, as
-    /// its check let through: of the samples its colour holds, as its depth holds the same. An effect uses no depth.
+    /// The shape of a single-target pass that draws into `into`, using depth as `depth` says, in a frame whose end is
+    /// of `end`, as its check let through: of the samples its colour holds, as its depth holds the same. An effect uses
+    /// no depth.
     pub(crate) fn shape(&self, into: Target, depth: DepthUse, end: ColourFormat) -> Shape {
-        let format = self.colour(into, end).unwrap_or(end);
+        let colour = self.colour(into, end).unwrap_or(end);
 
-        Shape { colour: ColourTarget::Format(format), samples: self.samples(into), depth: self.depth_format(depth) }
+        Shape { colours: Colours::One(colour), samples: self.samples(into), depth: self.depth_format(depth) }
+    }
+
+    /// The shape of a draw pass writing `into` colour attachments, using depth as `depth` says, in a frame whose end is
+    /// of `end`, as its check let through.
+    #[must_use]
+    pub fn draw_shape(&self, into: &[Attachment], depth: DepthUse, end: ColourFormat) -> Shape {
+        let formats: Vec<ColourFormat> =
+            into.iter().map(|attachment| self.colour(attachment.target, end).unwrap_or(end)).collect();
+        let colours = Colours::from_slice(&formats).unwrap_or(Colours::One(end));
+        let samples = into.first().map_or(Samples::One, |attachment| self.samples(attachment.target));
+
+        Shape { colours, samples, depth: self.depth_format(depth) }
     }
 
     /// The shape of a depth-only pass writing or testing `depth` with no colour target.
@@ -376,7 +448,7 @@ impl CreateFrame {
             DepthUse::Write(at) | DepthUse::Test(at) => self.samples(Target::Texture(at)),
         };
 
-        Shape { colour: ColourTarget::None, samples, depth: self.depth_format(depth) }
+        Shape { colours: Colours::None, samples, depth: self.depth_format(depth) }
     }
 
     /// The depth format of `depth`: [`DepthFormat::None`] when off, or the target's depth format.

@@ -5,9 +5,9 @@ mod tests;
 
 use crate::effect::{CreateEffect, Read};
 use crate::host::check::program::{
-    check_bindings, check_fixed, check_output, check_reads_only, check_stages, check_uses, entry, parsed, used,
+    check_bindings, check_fixed, check_outputs, check_reads_only, check_stages, check_uses, entry, parsed, used,
 };
-use crate::program::{ProgramRefused, Stage};
+use crate::program::{ProgramRefused, Stage, TargetStates};
 use crate::shape::DepthFormat;
 use naga::{ImageClass, ScalarKind};
 
@@ -40,10 +40,11 @@ fn cover(@builtin(vertex_index) corner: u32) -> Covered {
 /// The entry point of [`COVER`].
 pub const COVER_ENTRY: &str = "cover";
 
-/// Checks an effect before it is made, with `wgsl` the WGSL its blob holds: that its shape holds no depth and takes
-/// its blend, that it binds nothing in group 0 and what it binds after within `limits`, storage only to read, and that
-/// the WGSL is a valid module whose fragment stage reads what the renderer's vertex stage writes, writes the colour
-/// its shape draws, reads each target in group 0 as `reads` says, and binds only what `bindings` lists.
+/// Checks an effect before it is made, with `wgsl` the WGSL its blob holds: that its shape holds no depth, targets
+/// one colour attachment, and takes its blend, that it binds nothing in group 0 and what it binds after within
+/// `limits`, storage only to read, and that the WGSL is a valid module whose fragment stage reads what the renderer's
+/// vertex stage writes, writes the colour its shape draws, reads each target in group 0 as `reads` says, and binds only
+/// what `bindings` lists.
 ///
 /// # Errors
 ///
@@ -55,7 +56,10 @@ pub fn check(create: &CreateEffect, wgsl: &str, limits: &wgpu::Limits) -> Result
     if create.shape.is_depth_only() {
         return Err(ProgramRefused::Output);
     }
-    check_fixed(create.blend, create.shape)?;
+    if create.shape.single_colour().is_none() {
+        return Err(ProgramRefused::Targets);
+    }
+    let states = check_fixed(TargetStates::uniform(create.blend), create.shape)?;
     let reserved = create.bindings.iter().find(|listed| listed.group == 0);
     if let Some(listed) = reserved {
         return Err(ProgramRefused::Reserved { binding: listed.binding });
@@ -70,7 +74,7 @@ pub fn check(create: &CreateEffect, wgsl: &str, limits: &wgpu::Limits) -> Result
     let vertex = entry(&cover, Stage::Vertex, COVER_ENTRY)?;
     let fragment = entry(&module, Stage::Fragment, &create.fragment)?;
     check_stages((&cover, vertex), (&module, fragment), limits)?;
-    check_output(&module, fragment, create.shape.colour)?;
+    check_outputs(&module, fragment, create.shape, &states)?;
     // Group 0 is its reads' whatever their count, and it lists nothing there, so one that reads none binds nothing
     // there.
     check_uses(&module, &info, fragment, |group, binding| used(&create.bindings, &create.reads, group, binding))

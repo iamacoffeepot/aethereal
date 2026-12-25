@@ -232,7 +232,8 @@
 //! ```
 
 use super::{
-    CreateFrame, DepthUse, Does, Ends, FrameRefused, Load, PassRefused, PassSpec, Scale, TargetKind, TargetSpec,
+    Attachment, CreateFrame, DepthUse, Does, Ends, FrameRefused, Load, PassRefused, PassSpec, Scale, TargetKind,
+    TargetSpec,
 };
 use crate::effect::{EffectId, ReadKind, Reads};
 use crate::pass::{Pass, PassName};
@@ -242,11 +243,15 @@ use core::fmt::{self, Debug, Formatter};
 use core::marker::PhantomData;
 use core::mem;
 
-/// Targets of floats: four 16-bit floats a pixel.
+/// Targets of floats: four 16-bit floats a pixel (`Rgba16Float`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Float;
 
-/// Targets of whole numbers: one 32-bit whole number a pixel, which nothing blends.
+/// Targets of normalised bytes: four 8-bit normalised channels a pixel (`Rgba8`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rgba8;
+
+/// Targets of whole numbers: one 32-bit whole number a pixel, which nothing blends (`R32Uint`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Uint;
 
@@ -276,9 +281,14 @@ impl DepthKind for Depth16 {
     const KIND: TargetKind = TargetKind::Depth16;
 }
 
-/// A kind of target a pass draws colour into: [`Float`] or [`Uint`].
+/// Marks a colour target kind in [`FrameBuilder::draw_mrt`] to clear to all zeros `(0, 0, 0, 0)` instead of black
+/// `(0, 0, 0, 1)`, as WBOIT accumulation buffers require.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Zero<K>(pub K);
+
+/// A kind of target a pass draws colour into: [`Float`], [`Rgba8`], or [`Uint`].
 #[diagnostic::on_unimplemented(
-    message = "a pass draws colour into a target of `Float` or `Uint`, not `{Self}`",
+    message = "a pass draws colour into a target of `Float`, `Rgba8`, or `Uint`, not `{Self}`",
     label = "not a kind of colour target"
 )]
 pub trait Colour: ReadKind {
@@ -288,6 +298,10 @@ pub trait Colour: ReadKind {
 
 impl Colour for Float {
     const KIND: TargetKind = TargetKind::Float;
+}
+
+impl Colour for Rgba8 {
+    const KIND: TargetKind = TargetKind::Rgba8;
 }
 
 impl Colour for Uint {
@@ -377,8 +391,8 @@ impl Sampled for samples::Four {
     const SAMPLES: Samples = Samples::Four;
 }
 
-/// A kind of colour target that holds `N` samples of each pixel: floats hold one or four, and whole numbers one, as
-/// WebGPU multisamples none.
+/// A kind of colour target that holds `N` samples of each pixel: floats and `Rgba8` hold one or four, and whole
+/// numbers one, as WebGPU multisamples none.
 #[diagnostic::on_unimplemented(
     message = "a target of `{Self}` does not hold `{N}`",
     label = "not a count of samples this kind of target holds",
@@ -388,7 +402,141 @@ pub trait HoldsSamples<N: Sampled>: Colour {}
 
 impl<N: Sampled> HoldsSamples<N> for Float {}
 
+impl<N: Sampled> HoldsSamples<N> for Rgba8 {}
+
 impl HoldsSamples<samples::One> for Uint {}
+
+/// One colour attachment specification for [`FrameBuilder::draw_mrt`]: a colour kind (cleared to black) or [`Zero`]
+/// wrapping a colour kind (cleared to all zeros).
+pub trait MrtColour<N: Sampled> {
+    /// The underlying colour target kind.
+    type Kind: HoldsSamples<N>;
+
+    /// The clear load operation for this attachment.
+    const LOAD: Load;
+}
+
+impl<N: Sampled, K: HoldsSamples<N>> MrtColour<N> for K {
+    type Kind = K;
+
+    const LOAD: Load = Load::Clear;
+}
+
+impl<N: Sampled, K: HoldsSamples<N>> MrtColour<N> for Zero<K> {
+    type Kind = K;
+
+    const LOAD: Load = Load::ClearZero;
+}
+
+/// A tuple of 1..=4 colour attachment specs for [`FrameBuilder::draw_mrt`].
+pub trait MrtSpec<S: Scaled, N: Sampled> {
+    /// The tuple of typed target handles returned by the pass.
+    type Targets;
+
+    /// Appends the targets to `targets` and returns their attachments and typed handles.
+    fn make(self, targets: &mut Vec<TargetSpec>) -> (Vec<Attachment>, Self::Targets);
+}
+
+impl<S: Scaled, N: Sampled, A: MrtColour<N>> MrtSpec<S, N> for (A,) {
+    type Targets = (Target<A::Kind, S, N>,);
+
+    fn make(self, targets: &mut Vec<TargetSpec>) -> (Vec<Attachment>, Self::Targets) {
+        let a = Target::at(next(targets, TargetSpec { kind: A::Kind::KIND, scale: S::SCALE, samples: N::SAMPLES }));
+        let into = vec![Attachment { target: a.named(), load: A::LOAD }];
+
+        (into, (a,))
+    }
+}
+
+impl<S: Scaled, N: Sampled, A: MrtColour<N>, B: MrtColour<N>> MrtSpec<S, N> for (A, B) {
+    type Targets = (Target<A::Kind, S, N>, Target<B::Kind, S, N>);
+
+    fn make(self, targets: &mut Vec<TargetSpec>) -> (Vec<Attachment>, Self::Targets) {
+        let a = Target::at(next(targets, TargetSpec { kind: A::Kind::KIND, scale: S::SCALE, samples: N::SAMPLES }));
+        let b = Target::at(next(targets, TargetSpec { kind: B::Kind::KIND, scale: S::SCALE, samples: N::SAMPLES }));
+        let into =
+            vec![Attachment { target: a.named(), load: A::LOAD }, Attachment { target: b.named(), load: B::LOAD }];
+
+        (into, (a, b))
+    }
+}
+
+impl<S: Scaled, N: Sampled, A: MrtColour<N>, B: MrtColour<N>, C: MrtColour<N>> MrtSpec<S, N> for (A, B, C) {
+    type Targets = (Target<A::Kind, S, N>, Target<B::Kind, S, N>, Target<C::Kind, S, N>);
+
+    fn make(self, targets: &mut Vec<TargetSpec>) -> (Vec<Attachment>, Self::Targets) {
+        let a = Target::at(next(targets, TargetSpec { kind: A::Kind::KIND, scale: S::SCALE, samples: N::SAMPLES }));
+        let b = Target::at(next(targets, TargetSpec { kind: B::Kind::KIND, scale: S::SCALE, samples: N::SAMPLES }));
+        let c = Target::at(next(targets, TargetSpec { kind: C::Kind::KIND, scale: S::SCALE, samples: N::SAMPLES }));
+        let into = vec![
+            Attachment { target: a.named(), load: A::LOAD },
+            Attachment { target: b.named(), load: B::LOAD },
+            Attachment { target: c.named(), load: C::LOAD },
+        ];
+
+        (into, (a, b, c))
+    }
+}
+
+impl<S: Scaled, N: Sampled, A: MrtColour<N>, B: MrtColour<N>, C: MrtColour<N>, D: MrtColour<N>> MrtSpec<S, N>
+    for (A, B, C, D)
+{
+    type Targets = (Target<A::Kind, S, N>, Target<B::Kind, S, N>, Target<C::Kind, S, N>, Target<D::Kind, S, N>);
+
+    fn make(self, targets: &mut Vec<TargetSpec>) -> (Vec<Attachment>, Self::Targets) {
+        let a = Target::at(next(targets, TargetSpec { kind: A::Kind::KIND, scale: S::SCALE, samples: N::SAMPLES }));
+        let b = Target::at(next(targets, TargetSpec { kind: B::Kind::KIND, scale: S::SCALE, samples: N::SAMPLES }));
+        let c = Target::at(next(targets, TargetSpec { kind: C::Kind::KIND, scale: S::SCALE, samples: N::SAMPLES }));
+        let d = Target::at(next(targets, TargetSpec { kind: D::Kind::KIND, scale: S::SCALE, samples: N::SAMPLES }));
+        let into = vec![
+            Attachment { target: a.named(), load: A::LOAD },
+            Attachment { target: b.named(), load: B::LOAD },
+            Attachment { target: c.named(), load: C::LOAD },
+            Attachment { target: d.named(), load: D::LOAD },
+        ];
+
+        (into, (a, b, c, d))
+    }
+}
+
+/// A tuple of 1..=4 existing colour targets of one scale `S` and sample count `N` for [`FrameBuilder::draw_over_mrt`].
+pub trait MrtExisting<S: Scaled, N: Sampled>: Copy {
+    /// The attachments naming these targets with [`Load::Keep`].
+    fn keep_attachments(self) -> Vec<Attachment>;
+}
+
+impl<S: Scaled, N: Sampled, A: Colour> MrtExisting<S, N> for (Target<A, S, N>,) {
+    fn keep_attachments(self) -> Vec<Attachment> {
+        vec![Attachment::keep(self.0.named())]
+    }
+}
+
+impl<S: Scaled, N: Sampled, A: Colour, B: Colour> MrtExisting<S, N> for (Target<A, S, N>, Target<B, S, N>) {
+    fn keep_attachments(self) -> Vec<Attachment> {
+        vec![Attachment::keep(self.0.named()), Attachment::keep(self.1.named())]
+    }
+}
+
+impl<S: Scaled, N: Sampled, A: Colour, B: Colour, C: Colour> MrtExisting<S, N>
+    for (Target<A, S, N>, Target<B, S, N>, Target<C, S, N>)
+{
+    fn keep_attachments(self) -> Vec<Attachment> {
+        vec![Attachment::keep(self.0.named()), Attachment::keep(self.1.named()), Attachment::keep(self.2.named())]
+    }
+}
+
+impl<S: Scaled, N: Sampled, A: Colour, B: Colour, C: Colour, D: Colour> MrtExisting<S, N>
+    for (Target<A, S, N>, Target<B, S, N>, Target<C, S, N>, Target<D, S, N>)
+{
+    fn keep_attachments(self) -> Vec<Attachment> {
+        vec![
+            Attachment::keep(self.0.named()),
+            Attachment::keep(self.1.named()),
+            Attachment::keep(self.2.named()),
+            Attachment::keep(self.3.named()),
+        ]
+    }
+}
 
 /// A target of the frame being built, of the kind `K`, the scale `S`, and `N` samples of each pixel: the output of the
 /// pass that drew it, which a later pass reads, tests, or draws over.
@@ -428,6 +576,12 @@ impl<K, S, N> Target<K, S, N> {
     const fn named(self) -> super::Target {
         super::Target::Texture(self.at)
     }
+
+    /// The target's index in `CreateFrame::targets`.
+    #[must_use]
+    pub const fn index(self) -> u32 {
+        self.at
+    }
 }
 
 /// How a draw pass uses depth: [`depth::Off`], [`depth::Write`], [`depth::Write16`], or [`depth::Test`].
@@ -452,8 +606,8 @@ pub mod depth {
     pub struct Test<'a, S = scale::Full, N = samples::One, K = Depth32>(pub &'a DepthTarget<S, N, K>);
 }
 
-/// Keeps [`DepthArg`] to the three uses this module gives, [`Scaled`] to its four scales, and [`Sampled`] to its two
-/// counts of samples.
+/// Keeps [`DepthArg`] to the uses this module gives, [`Scaled`] to its four scales, and [`Sampled`] to its two counts
+/// of samples.
 mod sealed {
     pub trait Sealed {}
 }
@@ -467,55 +621,89 @@ impl sealed::Sealed for depth::Write16 {}
 impl<S, N, K> sealed::Sealed for depth::Test<'_, S, N, K> {}
 
 /// How a draw pass into a target of the scale `S` and `N` samples uses depth, and what it returns: its colour target,
-/// and with [`depth::Write`] the depth target it wrote, of the same scale and samples, as a pass's targets are all of
-/// one size and one count of samples.
+/// and with [`depth::Write`] or [`depth::Write16`] the depth target it wrote, of the same scale and samples, as a
+/// pass's targets are all of one size and one count of samples.
 #[diagnostic::on_unimplemented(
-    message = "a pass into a target of `{S}` and `{N}` uses depth as `depth::Off`, `depth::Write`, or \
-               `depth::Test(&depth)` of a depth target of `{S}` and `{N}`, not `{Self}`",
+    message = "a pass into a target of `{S}` and `{N}` uses depth as `depth::Off`, `depth::Write`, `depth::Write16`, \
+               or `depth::Test(&depth)` of a depth target of `{S}` and `{N}`, not `{Self}`",
     label = "not a use of depth at this target's scale and samples"
 )]
 pub trait DepthArg<S: Scaled, N: Sampled>: sealed::Sealed {
     /// What the pass returns of a colour target of the kind `K`.
     type Out<K>;
 
+    /// What a multi-target pass returns of its colour targets `T`.
+    type ManyOut<T>;
+
     /// The use, adding the depth target it writes to the frame's `targets`, and what the pass that drew `colour`
     /// returns.
     fn drawn<K>(self, colour: Target<K, S, N>, targets: &mut Vec<TargetSpec>) -> (DepthUse, Self::Out<K>);
+
+    /// The use for a multi-target pass, adding any written depth target and returning `colours` (or `(colours, depth)`).
+    fn drawn_many<T>(self, colours: T, targets: &mut Vec<TargetSpec>) -> (DepthUse, Self::ManyOut<T>);
 }
 
 impl<S: Scaled, N: Sampled> DepthArg<S, N> for depth::Off {
     type Out<K> = Target<K, S, N>;
 
+    type ManyOut<T> = T;
+
     fn drawn<K>(self, colour: Target<K, S, N>, _: &mut Vec<TargetSpec>) -> (DepthUse, Target<K, S, N>) {
         (DepthUse::Off, colour)
+    }
+
+    fn drawn_many<T>(self, colours: T, _: &mut Vec<TargetSpec>) -> (DepthUse, T) {
+        (DepthUse::Off, colours)
     }
 }
 
 impl<S: Scaled, N: Sampled> DepthArg<S, N> for depth::Write {
     type Out<K> = (Target<K, S, N>, DepthTarget<S, N>);
 
+    type ManyOut<T> = (T, DepthTarget<S, N>);
+
     fn drawn<K>(self, colour: Target<K, S, N>, targets: &mut Vec<TargetSpec>) -> (DepthUse, Self::Out<K>) {
         let at = next(targets, TargetSpec { kind: TargetKind::Depth, scale: S::SCALE, samples: N::SAMPLES });
 
         (DepthUse::Write(at), (colour, Target::at(at)))
+    }
+
+    fn drawn_many<T>(self, colours: T, targets: &mut Vec<TargetSpec>) -> (DepthUse, Self::ManyOut<T>) {
+        let at = next(targets, TargetSpec { kind: TargetKind::Depth, scale: S::SCALE, samples: N::SAMPLES });
+
+        (DepthUse::Write(at), (colours, Target::at(at)))
     }
 }
 
 impl<S: Scaled, N: Sampled> DepthArg<S, N> for depth::Write16 {
     type Out<K> = (Target<K, S, N>, DepthTarget<S, N, Depth16>);
 
+    type ManyOut<T> = (T, DepthTarget<S, N, Depth16>);
+
     fn drawn<K>(self, colour: Target<K, S, N>, targets: &mut Vec<TargetSpec>) -> (DepthUse, Self::Out<K>) {
         let at = next(targets, TargetSpec { kind: TargetKind::Depth16, scale: S::SCALE, samples: N::SAMPLES });
 
         (DepthUse::Write(at), (colour, Target::at(at)))
+    }
+
+    fn drawn_many<T>(self, colours: T, targets: &mut Vec<TargetSpec>) -> (DepthUse, Self::ManyOut<T>) {
+        let at = next(targets, TargetSpec { kind: TargetKind::Depth16, scale: S::SCALE, samples: N::SAMPLES });
+
+        (DepthUse::Write(at), (colours, Target::at(at)))
     }
 }
 
 impl<S: Scaled, N: Sampled, D: DepthKind> DepthArg<S, N> for depth::Test<'_, S, N, D> {
     type Out<K> = Target<K, S, N>;
 
+    type ManyOut<T> = T;
+
     fn drawn<K>(self, colour: Target<K, S, N>, _: &mut Vec<TargetSpec>) -> (DepthUse, Target<K, S, N>) {
         (DepthUse::Test(self.0.at), colour)
+    }
+
+    fn drawn_many<T>(self, colours: T, _: &mut Vec<TargetSpec>) -> (DepthUse, T) {
+        (DepthUse::Test(self.0.at), colours)
     }
 }
 
@@ -528,8 +716,8 @@ fn next(targets: &mut Vec<TargetSpec>, spec: TargetSpec) -> u32 {
     at
 }
 
-/// A target a pass may read: one of floats of any samples, read as the one they were resolved to, or one of whole
-/// numbers or of depth of one sample, as a depth of four is never read.
+/// A target a pass may read: one of floats or normalised bytes of any samples, read as the one they were resolved to,
+/// or one of whole numbers or of depth of one sample, as a depth of four is never read.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a target a pass reads",
     label = "a depth of four samples is tested and written, and never read",
@@ -544,6 +732,14 @@ pub trait Readable {
 }
 
 impl<S, N> Readable for Target<Float, S, N> {
+    type Kind = Float;
+
+    fn named(self) -> super::Target {
+        Self::named(self)
+    }
+}
+
+impl<S, N> Readable for Target<Rgba8, S, N> {
     type Kind = Float;
 
     fn named(self) -> super::Target {
@@ -575,11 +771,11 @@ impl<S> Readable for Target<Depth16, S, samples::One> {
     }
 }
 
-/// Targets a pass reads, in order, as a tuple of up to four, `()` for none: what earlier passes returned, so a pass
+/// Targets a pass reads, in order, as a tuple of up to eight, `()` for none: what earlier passes returned, so a pass
 /// reads only what an earlier pass wrote.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not targets a pass reads",
-    label = "a pass reads a tuple of up to four targets earlier passes returned",
+    label = "a pass reads a tuple of up to eight targets earlier passes returned",
     note = "write what it reads as a tuple: `()`, `(scene,)`, `(scene, depth)`"
 )]
 pub trait ReadTargets {
@@ -627,6 +823,59 @@ impl<A: Readable, B: Readable, C: Readable, D: Readable> ReadTargets for (A, B, 
 
     fn named(self) -> Vec<super::Target> {
         vec![self.0.named(), self.1.named(), self.2.named(), self.3.named()]
+    }
+}
+
+impl<A: Readable, B: Readable, C: Readable, D: Readable, E: Readable> ReadTargets for (A, B, C, D, E) {
+    type Kinds = (A::Kind, B::Kind, C::Kind, D::Kind, E::Kind);
+
+    fn named(self) -> Vec<super::Target> {
+        vec![self.0.named(), self.1.named(), self.2.named(), self.3.named(), self.4.named()]
+    }
+}
+
+impl<A: Readable, B: Readable, C: Readable, D: Readable, E: Readable, F: Readable> ReadTargets for (A, B, C, D, E, F) {
+    type Kinds = (A::Kind, B::Kind, C::Kind, D::Kind, E::Kind, F::Kind);
+
+    fn named(self) -> Vec<super::Target> {
+        vec![self.0.named(), self.1.named(), self.2.named(), self.3.named(), self.4.named(), self.5.named()]
+    }
+}
+
+impl<A: Readable, B: Readable, C: Readable, D: Readable, E: Readable, F: Readable, G: Readable> ReadTargets
+    for (A, B, C, D, E, F, G)
+{
+    type Kinds = (A::Kind, B::Kind, C::Kind, D::Kind, E::Kind, F::Kind, G::Kind);
+
+    fn named(self) -> Vec<super::Target> {
+        vec![
+            self.0.named(),
+            self.1.named(),
+            self.2.named(),
+            self.3.named(),
+            self.4.named(),
+            self.5.named(),
+            self.6.named(),
+        ]
+    }
+}
+
+impl<A: Readable, B: Readable, C: Readable, D: Readable, E: Readable, F: Readable, G: Readable, H: Readable> ReadTargets
+    for (A, B, C, D, E, F, G, H)
+{
+    type Kinds = (A::Kind, B::Kind, C::Kind, D::Kind, E::Kind, F::Kind, G::Kind, H::Kind);
+
+    fn named(self) -> Vec<super::Target> {
+        vec![
+            self.0.named(),
+            self.1.named(),
+            self.2.named(),
+            self.3.named(),
+            self.4.named(),
+            self.5.named(),
+            self.6.named(),
+            self.7.named(),
+        ]
     }
 }
 
@@ -700,7 +949,7 @@ impl<D: DepthArg<scale::Full, samples::One>, T: ReadTargets> Last for Onto<D, T>
         // The end is no target of the frame's, and nothing reads what the last pass returns.
         let (depth, _) = self.0.drawn(Target::<Float, scale::Full, samples::One>::at(u32::MAX), targets);
 
-        Does::Draw { into: super::Target::End, depth, load: Load::Clear, reads: self.1.named() }
+        Does::Draw { into: vec![Attachment::clear(super::Target::End)], depth, reads: self.1.named() }
     }
 }
 
@@ -757,7 +1006,27 @@ impl FrameBuilder {
         let spec = TargetSpec { kind: K::KIND, scale: S::SCALE, samples: N::SAMPLES };
         let colour = Target::at(next(&mut self.targets, spec));
         let (used, out) = depth.drawn(colour, &mut self.targets);
-        self.add::<P>(Does::Draw { into: colour.named(), depth: used, load: Load::Clear, reads: reads.named() });
+        let into = vec![Attachment::clear(colour.named())];
+        self.add::<P>(Does::Draw { into, depth: used, reads: reads.named() });
+
+        out
+    }
+
+    /// A pass, `P`, the placements that join it drawing into 1..=4 new colour targets specified by `colours` (for
+    /// example `(Float, Rgba8, Rgba8)` or `(Zero(Float), Float)`) at scale `S` and sample count `N`, using `depth` and
+    /// reading `reads`. Answers the tuple of targets, and with [`depth::Write`] the depth it wrote beside them.
+    pub fn draw_mrt<P: Pass, S: Scaled, N: Sampled, C: MrtSpec<S, N>, D: DepthArg<S, N>>(
+        &mut self,
+        _: P,
+        colours: C,
+        _: S,
+        _: N,
+        depth: D,
+        reads: impl ReadTargets,
+    ) -> D::ManyOut<C::Targets> {
+        let (into, made) = colours.make(&mut self.targets);
+        let (used, out) = depth.drawn_many(made, &mut self.targets);
+        self.add::<P>(Does::Draw { into, depth: used, reads: reads.named() });
 
         out
     }
@@ -773,7 +1042,25 @@ impl FrameBuilder {
         reads: impl ReadTargets,
     ) -> D::Out<K> {
         let (used, out) = depth.drawn(target, &mut self.targets);
-        self.add::<P>(Does::Draw { into: target.named(), depth: used, load: Load::Keep, reads: reads.named() });
+        let into = vec![Attachment::keep(target.named())];
+        self.add::<P>(Does::Draw { into, depth: used, reads: reads.named() });
+
+        out
+    }
+
+    /// A pass, `P`, the placements that join it drawing over 1..=4 existing colour targets `targets` of the same scale
+    /// `S` and sample count `N` (preserving their prior contents with [`Load::Keep`]), using `depth` and reading
+    /// `reads`.
+    pub fn draw_over_mrt<P: Pass, S: Scaled, N: Sampled, C: MrtExisting<S, N>, D: DepthArg<S, N>>(
+        &mut self,
+        _: P,
+        targets: C,
+        depth: D,
+        reads: impl ReadTargets,
+    ) -> D::ManyOut<C> {
+        let into = targets.keep_attachments();
+        let (used, out) = depth.drawn_many(targets, &mut self.targets);
+        self.add::<P>(Does::Draw { into, depth: used, reads: reads.named() });
 
         out
     }

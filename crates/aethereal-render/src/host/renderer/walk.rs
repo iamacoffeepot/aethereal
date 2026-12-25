@@ -5,8 +5,8 @@ use super::groups::Groups;
 use super::read_layout;
 use crate::effect::Read;
 use crate::frame::{
-    CreateFrame, DepthUse, Does, Ends, Frame, FrameId, Load, PassPicking, PassRefused, PassSpec, Scale, Size, Target,
-    TargetKind, TargetSpec,
+    Attachment, CreateFrame, DepthUse, Does, Ends, Frame, FrameId, Load, PassPicking, PassRefused, PassSpec, Scale,
+    Size, Target, TargetKind, TargetSpec,
 };
 use crate::host::check::placement::Fits;
 use crate::pass::PassName;
@@ -90,26 +90,11 @@ pub(super) enum TargetEnd<'a> {
     Compute,
 }
 
-/// What a draw step renders into: a colour target (window end or texture), or depth alone with no colour target.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DrawTarget {
-    Colour(Target),
-    DepthOnly,
-}
-
 /// What one pass does, made, with the shape of a pass that draws.
 pub(super) enum Step {
-    /// The placements that join it draw into `into`, using depth as `depth` says, beginning from what `load` says, each
-    /// with a program made against `fits`, binding the targets it reads in `read`, bound at group 0 when it reads any.
-    Draw {
-        into: DrawTarget,
-        depth: DepthUse,
-        load: Load,
-        fits: Fits,
-        read: ReadGroup,
-        picking: PassPicking,
-        label: Str,
-    },
+    /// The placements that join it draw into `into`, using depth as `depth` says, each with a program made against
+    /// `fits`, binding the targets it reads in `read`, bound at group 0 when it reads any.
+    Draw { into: Vec<Attachment>, depth: DepthUse, fits: Fits, read: ReadGroup, picking: PassPicking, label: Str },
     /// An effect drawn over the whole of its target.
     Effect { effect: Effected, shape: Shape },
     /// The dispatches that join it run, each of a compute program that reads the targets it reads as `reads` says,
@@ -188,35 +173,31 @@ impl Walk {
         let mut steps = Vec::with_capacity(create.passes.len());
         for (pass, at) in create.passes.iter().zip(0..) {
             let step = match &pass.does {
-                Does::Draw { into, depth, load, reads } => {
+                Does::Draw { into, depth, reads } => {
                     let format = format.ok_or((at, PassRefused::ComputeOnly))?;
                     let (kinds, read) = ReadGroup::of(device, (&create, &targets), reads, wgpu::ShaderStages::FRAGMENT);
-                    let fits = Fits { shape: create.shape(*into, *depth, format), reads: kinds };
-                    let uint_target =
-                        matches!(into, Target::Texture(idx) if create.targets[*idx as usize].kind == TargetKind::Uint);
-                    let picking = if uint_target {
+                    let fits = Fits { shape: create.draw_shape(into, *depth, format), reads: kinds };
+                    let all_uint = !into.is_empty()
+                        && into.iter().all(|attachment| {
+                            matches!(
+                                attachment.target,
+                                Target::Texture(idx) if create.targets[idx as usize].kind == TargetKind::Uint
+                            )
+                        });
+                    let picking = if all_uint {
                         PassPicking::Skipped
                     } else {
                         pass.picking
                     };
-                    Step::Draw {
-                        into: DrawTarget::Colour(*into),
-                        depth: *depth,
-                        load: *load,
-                        fits,
-                        read,
-                        picking,
-                        label: pass.label.clone(),
-                    }
+                    Step::Draw { into: into.clone(), depth: *depth, fits, read, picking, label: pass.label.clone() }
                 }
                 Does::Depth { depth, reads } => {
                     let _ = format.ok_or((at, PassRefused::ComputeOnly))?;
                     let (kinds, read) = ReadGroup::of(device, (&create, &targets), reads, wgpu::ShaderStages::FRAGMENT);
                     let fits = Fits { shape: create.depth_only_shape(*depth), reads: kinds };
                     Step::Draw {
-                        into: DrawTarget::DepthOnly,
+                        into: Vec::new(),
                         depth: *depth,
-                        load: Load::Clear,
                         fits,
                         read,
                         picking: PassPicking::Skipped,
@@ -235,7 +216,7 @@ impl Walk {
                 }
             };
             steps.push(step);
-            written.extend(pass.does.writes());
+            written.extend(pass.does.written_targets());
         }
         let EffectBindings { binds, stored, textures_3d } = effect_bindings(&create.passes);
 
@@ -505,6 +486,7 @@ fn made(device: &wgpu::Device, targets: &[TargetSpec], end: Size) -> Vec<Image> 
         .map(|target| {
             let format = match target.kind {
                 TargetKind::Float => ColourFormat::Rgba16Float.wgpu(),
+                TargetKind::Rgba8 => ColourFormat::Rgba8.wgpu(),
                 TargetKind::Uint => ColourFormat::R32Uint.wgpu(),
                 TargetKind::Depth => wgpu::TextureFormat::Depth32Float,
                 TargetKind::Depth16 => wgpu::TextureFormat::Depth16Unorm,
