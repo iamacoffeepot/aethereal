@@ -463,7 +463,7 @@ pub(super) fn copy_region(
             let whole = Region { x: 0, y: 0, width: texture.width(), height: texture.height() };
             (whole, region)
         }
-        TargetKind::Float | TargetKind::Uint => (region, Region { x: 0, y: 0, ..region }),
+        TargetKind::Float | TargetKind::Rgba8 | TargetKind::Uint => (region, Region { x: 0, y: 0, ..region }),
     };
     let copied = Copied::new(copy.width, copy.height, readback::target_bytes(kind));
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -476,7 +476,7 @@ pub(super) fn copy_region(
         wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(copied.row), rows_per_image: Some(copied.height) };
     let aspect = match kind {
         TargetKind::Depth | TargetKind::Depth16 => wgpu::TextureAspect::DepthOnly,
-        TargetKind::Float | TargetKind::Uint => wgpu::TextureAspect::All,
+        TargetKind::Float | TargetKind::Rgba8 | TargetKind::Uint => wgpu::TextureAspect::All,
     };
     let origin = wgpu::Origin3d { x: copy.x, y: copy.y, z: 0 };
     let size = wgpu::Extent3d { width: copy.width, height: copy.height, depth_or_array_layers: 1 };

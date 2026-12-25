@@ -8,7 +8,7 @@ use crate::compute::{ComputeId, Computed, CreateCompute};
 use crate::dispatch::{CreateDispatch, Dispatch, DispatchId, DispatchRan, Dispatched, Invocations, Runs, Unrun};
 use crate::draw_list::{DrawList, Entry};
 use crate::frame::builder::FrameBuilder;
-use crate::frame::{CreateFrame, Does, Ends, Frame, FrameId, Framed, Load, PassSpec, Size, Target};
+use crate::frame::{Attachment, CreateFrame, Does, Ends, Frame, FrameId, Framed, PassSpec, Size, Target};
 use crate::host::mapping::Mapping;
 use crate::host::renderer::{Renderer, RendererConfig};
 use crate::host::surface::Front;
@@ -250,9 +250,8 @@ impl ComputeDriver {
             passes: vec![
                 PassSpec::of::<Compute>(Does::Compute { reads: Vec::new() }),
                 PassSpec::of::<Main>(Does::Draw {
-                    into: Target::End,
+                    into: vec![Attachment::clear(Target::End)],
                     depth: DepthUse::Off,
-                    load: Load::Clear,
                     reads: Vec::new(),
                 }),
             ],

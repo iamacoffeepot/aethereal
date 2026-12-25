@@ -11,9 +11,8 @@ use crate::stats::{Alive, FrameBudget, FrameDrawn};
 /// A frame onto a texture 4 by 4 of `Rgba8`, of one pass, [`Main`], drawing with no depth.
 fn onto_texture() -> CreateFrame {
     let main = PassSpec::of::<Main>(Does::Draw {
-        into: Target::End,
+        into: vec![Attachment::clear(Target::End)],
         depth: DepthUse::Off,
-        load: Load::Clear,
         reads: Vec::new(),
     });
 
@@ -121,9 +120,8 @@ fn totals(kept: &Kept) -> (GpuMemory, Alive) {
 /// with a depth of its own.
 fn following() -> CreateFrame {
     let main = PassSpec::of::<Main>(Does::Draw {
-        into: Target::End,
+        into: vec![Attachment::clear(Target::End)],
         depth: DepthUse::Write(0),
-        load: Load::Clear,
         reads: Vec::new(),
     });
 

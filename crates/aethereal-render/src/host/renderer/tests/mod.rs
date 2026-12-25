@@ -6,6 +6,7 @@ mod compute_headless;
 mod compute_reads;
 mod keys;
 pub(super) mod lists;
+mod mrt;
 mod once;
 mod packed_vertices;
 mod picked;
@@ -48,7 +49,7 @@ use crate::host::check::draw_list::{ListRefused, Listed, Picks};
 use crate::effect::Read;
 use crate::host::check::effect;
 
-use crate::frame::{DepthUse, Does, Ends, Frame, FrameRefused, Load, Size, Target};
+use crate::frame::{Attachment, DepthUse, Does, Ends, Frame, FrameRefused, Load, Size, Target};
 use crate::host::check::frame;
 
 use crate::frame::{PassSpec, Scale, TargetKind, TargetSpec};
@@ -69,7 +70,7 @@ use crate::program::{Access, Binding, BindingKind, Blend, Coverage, Cull, Depth,
 use crate::host::check::readback::Order;
 use crate::host::check::stats::{self, Ran, Tally};
 use crate::shape::Samples;
-use crate::shape::{ColourFormat, ColourTarget, DepthFormat, Shape};
+use crate::shape::{ColourFormat, Shape};
 use crate::stats::FrameDrawing;
 
 use crate::host::text::faces::tests::faces;
@@ -203,9 +204,8 @@ fn an_effect_binding_a_sampler_none_has_made_is_made_and_drawn() {
 
     let smooth = Sampling { filter: Filter::Linear, wrap: Wrap::Clamp };
     let glow = PassSpec::of::<Main>(Does::Draw {
-        into: Target::Texture(0),
+        into: vec![Attachment::clear(Target::Texture(0))],
         depth: DepthUse::Off,
-        load: Load::Clear,
         reads: Vec::new(),
     });
     let composite = PassSpec::of::<Composite>(Does::Effect {
@@ -249,9 +249,8 @@ fn a_frame_that_ends_on_the_window_follows_its_surface_to_each_new_size() {
     drawn_at(&device, &queue, &mut kept, (8, 6));
 
     let onto = PassSpec::of::<Main>(Does::Draw {
-        into: Target::End,
+        into: vec![Attachment::clear(Target::End)],
         depth: DepthUse::Write(0),
-        load: Load::Clear,
         reads: Vec::new(),
     });
     let frame = CreateFrame {
@@ -279,9 +278,8 @@ fn every_window_s_main_frame_ends_with_the_interface_pass_the_renderer_s_own_and
     assert_eq!(interface(&kept), flat);
 
     let onto = PassSpec::of::<Main>(Does::Draw {
-        into: Target::End,
+        into: vec![Attachment::clear(Target::End)],
         depth: DepthUse::Off,
-        load: Load::Clear,
         reads: Vec::new(),
     });
     let replacing = CreateFrame { ends: Ends::Window(window()), targets: Vec::new(), passes: vec![onto] };
@@ -568,7 +566,7 @@ fn pipeline_validation_errors_are_captured_by_error_scope_and_uncaptured_errors_
         instances: PerInstance::None,
         bindings: Vec::new(),
         reads: Vec::new(),
-        state: Fixed { blend: Blend::Opaque, depth: Depth::Off, cull: Cull::None, coverage: Coverage::Off },
+        state: Fixed::uniform(Blend::Opaque, Depth::Off, Cull::None, Coverage::Off),
         shape: Shape::flat(ColourFormat::Bgra8),
     };
 
@@ -663,9 +661,8 @@ fn a_frame_of_half_and_quarter_size_targets_is_drawn_at_each_size_its_window_is_
     let composite = reading(&mut kept, Shape::flat(ColourFormat::Bgra8));
 
     let scene = PassSpec::of::<Main>(Does::Draw {
-        into: Target::Texture(0),
+        into: vec![Attachment::clear(Target::Texture(0))],
         depth: DepthUse::Write(1),
-        load: Load::Clear,
         reads: Vec::new(),
     });
     let downsampled = PassSpec::of::<Downsample>(Does::Effect {
@@ -713,9 +710,8 @@ fn a_frame_that_ends_on_one_window_is_that_windows_main_frame_alone_and_drawn_on
     let mut kept = kept_for(&device, &[first, second]);
 
     let onto = PassSpec::of::<Main>(Does::Draw {
-        into: Target::End,
+        into: vec![Attachment::clear(Target::End)],
         depth: DepthUse::Off,
-        load: Load::Clear,
         reads: Vec::new(),
     });
     let frame = CreateFrame { ends: Ends::Window(second), targets: Vec::new(), passes: vec![onto] };
@@ -745,9 +741,8 @@ fn a_window_closed_drops_the_main_frame_made_for_it_and_takes_none_after() {
     let (first, second) = (nth_window(0), nth_window(1));
     let mut kept = kept_for(&device, &[first, second]);
     let onto = PassSpec::of::<Main>(Does::Draw {
-        into: Target::End,
+        into: vec![Attachment::clear(Target::End)],
         depth: DepthUse::Off,
-        load: Load::Clear,
         reads: Vec::new(),
     });
     let frame = CreateFrame { ends: Ends::Window(first), targets: Vec::new(), passes: vec![onto] };
@@ -821,12 +816,8 @@ fn rim_placed(gpu: &Gpu, kept: &mut Kept) -> u64 {
         instances: PerInstance::None,
         bindings: Vec::new(),
         reads: vec![Read::Depth],
-        state: Fixed { blend: Blend::Opaque, depth: Depth::TestWrite, cull: Cull::None, coverage: Coverage::Alpha },
-        shape: Shape {
-            colour: ColourTarget::Format(ColourFormat::Rgba16Float),
-            samples: Samples::Four,
-            depth: DepthFormat::Depth32Float,
-        },
+        state: Fixed::uniform(Blend::Opaque, Depth::TestWrite, Cull::None, Coverage::Alpha),
+        shape: Shape::with_depth(ColourFormat::Rgba16Float).with_samples(Samples::Four),
     };
     let Ok(wgsl) = program::check(&create, RIM, &gpu.device().limits()) else {
         panic!("the program is let through");
@@ -854,15 +845,13 @@ fn rim_placed(gpu: &Gpu, kept: &mut Kept) -> u64 {
 fn rims_frame(lay: ProgramId, reads: Vec<Target>) -> CreateFrame {
     let sampled = |kind, samples| TargetSpec { kind, scale: Scale::Full, samples };
     let floor = PassSpec::of::<Main>(Does::Draw {
-        into: Target::Texture(0),
+        into: vec![Attachment::clear(Target::Texture(0))],
         depth: DepthUse::Write(1),
-        load: Load::Clear,
         reads: Vec::new(),
     });
     let rims = PassSpec::of::<Rims>(Does::Draw {
-        into: Target::Texture(2),
+        into: vec![Attachment::clear(Target::Texture(2))],
         depth: DepthUse::Write(3),
-        load: Load::Clear,
         reads,
     });
     let laid = PassSpec::of::<Composite>(Does::Effect {

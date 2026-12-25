@@ -131,7 +131,7 @@ fn draw_packed_quad(gpu: &Gpu, wgsl: &str) -> [u8; 4] {
         instances: PerInstance::None,
         bindings: Vec::new(),
         reads: Vec::new(),
-        state: Fixed { blend: Blend::Opaque, depth: Depth::Off, cull: Cull::None, coverage: Coverage::Off },
+        state: Fixed::uniform(Blend::Opaque, Depth::Off, Cull::None, Coverage::Off),
         shape: Shape::with_depth(ColourFormat::Bgra8),
     };
     let Ok(checked) = program::check(&create, wgsl, &limits) else {

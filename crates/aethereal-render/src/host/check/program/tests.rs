@@ -4,8 +4,8 @@ use super::*;
 use crate::host::asked::{Asked, blob};
 use crate::mesh::Attribute;
 use crate::mesh::MeshRefused;
-use crate::program::{Cull, DepthBias, Fixed};
-use crate::shape::ColourFormat;
+use crate::program::{Cull, Depth, DepthBias, Fixed};
+use crate::shape::{ColourFormat, Colours};
 use aethereal_data::text;
 
 /// A program that lifts each vertex by a camera and shades it from a texture through a sampler.
@@ -49,7 +49,7 @@ fn program() -> Asked<CreateProgram> {
         instances: PerInstance::None,
         bindings,
         reads: Vec::new(),
-        state: Fixed { blend: Blend::Opaque, depth: Depth::TestWrite, cull: Cull::Back, coverage: Coverage::Off },
+        state: Fixed::uniform(Blend::Opaque, Depth::TestWrite, Cull::Back, Coverage::Off),
         shape: Shape::with_depth(ColourFormat::Bgra8),
     };
 
@@ -414,7 +414,7 @@ fn a_program_into_whole_numbers_writes_them_and_blends_nothing() {
     let mut floats = program();
     floats.shape = whole;
     let mut blended = ids.clone();
-    blended.state.blend = Blend::Alpha;
+    blended.state.targets = TargetStates::uniform(Blend::Alpha);
 
     assert_eq!(checked(&ids), Ok(()));
     assert_eq!(checked(&floats), Err(ProgramRefused::Output));
@@ -465,12 +465,8 @@ fn rim() -> Asked<CreateProgram> {
         instances: PerInstance::None,
         bindings: vec![Binding { group: 1, binding: 0, kind: BindingKind::Uniform { bytes: 16 } }],
         reads: vec![Read::Depth],
-        state: Fixed { blend: Blend::Opaque, depth: Depth::TestWrite, cull: Cull::None, coverage: Coverage::Alpha },
-        shape: Shape {
-            colour: ColourTarget::Format(ColourFormat::Rgba16Float),
-            samples: Samples::Four,
-            depth: DepthFormat::Depth32Float,
-        },
+        state: Fixed::uniform(Blend::Opaque, Depth::TestWrite, Cull::None, Coverage::Alpha),
+        shape: Shape::with_depth(ColourFormat::Rgba16Float).with_samples(Samples::Four),
     };
 
     Asked::new(create, RIM)
@@ -579,7 +575,7 @@ fn shade(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
             instances: PerInstance::None,
             bindings: vec![Binding { group: 1, binding: 0, kind: BindingKind::ComparisonSampler }],
             reads: vec![Read::Depth],
-            state: Fixed { blend: Blend::Opaque, depth: Depth::Off, cull: Cull::None, coverage: Coverage::Off },
+            state: Fixed::uniform(Blend::Opaque, Depth::Off, Cull::None, Coverage::Off),
             shape: Shape::flat(ColourFormat::Rgba8),
         },
         shadow_wgsl,
@@ -659,12 +655,7 @@ fn fs_colour() -> @location(0) vec4<f32> {
         instances: PerInstance::None,
         bindings: Vec::new(),
         reads: Vec::new(),
-        state: Fixed {
-            blend: Blend::Opaque,
-            depth: Depth::TestWriteBiased(DepthBias::SHADOW),
-            cull: Cull::Back,
-            coverage: Coverage::Off,
-        },
+        state: Fixed::uniform(Blend::Opaque, Depth::TestWriteBiased(DepthBias::SHADOW), Cull::Back, Coverage::Off),
         shape: Shape::depth_only(DepthFormat::Depth16Unorm),
     };
 
@@ -694,11 +685,148 @@ fn fs_colour() -> @location(0) vec4<f32> {
     assert_eq!(check(&no_depth, vertex_only_wgsl, &device_limits), Err(ProgramRefused::Depthless));
 
     let mut blended = base.clone();
-    blended.state.blend = Blend::Alpha;
+    blended.state.targets = TargetStates::Uniform(TargetState::ALPHA);
     assert_eq!(check(&blended, vertex_only_wgsl, &device_limits), Err(ProgramRefused::Blend));
 
     let mut biased_on_flat = base;
     biased_on_flat.fragment = text!("fs_colour");
     biased_on_flat.shape = Shape::flat(ColourFormat::Bgra8);
     assert_eq!(check(&biased_on_flat, writes_colour_wgsl, &device_limits), Err(ProgramRefused::Depthless));
+}
+
+/// A 3-target MRT fragment shader outputting float, normalised byte, and uint targets.
+const MRT_WGSL: &str = "
+struct Out {
+    @location(0) a: vec4<f32>,
+    @location(1) b: vec4<f32>,
+    @location(2) c: u32,
+}
+
+@vertex
+fn place(@location(0) corner: vec2<f32>) -> @builtin(position) vec4<f32> {
+    return vec4(corner, 0.5, 1.0);
+}
+
+@fragment
+fn shade() -> Out {
+    return Out(vec4(1.0), vec4(0.5), 7u);
+}
+";
+
+fn mrt_program(wgsl: &str, shape: Shape, state: Fixed) -> Asked<CreateProgram> {
+    let corner = Attribute { location: 0, format: VertexFormat::Float32x2, offset: 0 };
+    let create = CreateProgram {
+        wgsl: blob(),
+        vertex: text!("place"),
+        fragment: text!("shade"),
+        layout: VertexLayout { stride: 8, attributes: vec![corner] },
+        instances: PerInstance::None,
+        bindings: Vec::new(),
+        reads: Vec::new(),
+        state,
+        shape,
+    };
+
+    Asked::new(create, wgsl)
+}
+
+#[test]
+fn mrt_fragment_outputs_must_match_shape_count_and_format_and_refuse_blending_on_uint() {
+    // Catches fragment output count mismatches (too few or too many locations), float/uint format mismatches on
+    // secondary MRT targets, blending enabled on a whole-number MRT slot, and per-target state count mismatches.
+    let gbuf = Shape::mrt(
+        Colours::Three([ColourFormat::Rgba16Float, ColourFormat::Rgba8, ColourFormat::R32Uint]),
+        DepthFormat::Depth32Float,
+    );
+    let opaque = Fixed::uniform(Blend::Opaque, Depth::TestWrite, Cull::None, Coverage::Off);
+    assert_eq!(checked(&mrt_program(MRT_WGSL, gbuf, opaque)), Ok(()));
+
+    // Too many fragment outputs for a 2-target shape.
+    let two = Shape::mrt(Colours::Two([ColourFormat::Rgba16Float, ColourFormat::Rgba8]), DepthFormat::Depth32Float);
+    assert_eq!(checked(&mrt_program(MRT_WGSL, two, opaque)), Err(ProgramRefused::Output));
+
+    // Too few fragment outputs for a 3-target shape.
+    let one_out = "
+@vertex
+fn place(@location(0) corner: vec2<f32>) -> @builtin(position) vec4<f32> {
+    return vec4(corner, 0.5, 1.0);
+}
+
+@fragment
+fn shade() -> @location(0) vec4<f32> {
+    return vec4(1.0);
+}
+";
+    assert_eq!(checked(&mrt_program(one_out, gbuf, opaque)), Err(ProgramRefused::Output));
+
+    // Type mismatch on @location(2): float target given u32 output.
+    let all_float = Shape::mrt(
+        Colours::Three([ColourFormat::Rgba16Float, ColourFormat::Rgba8, ColourFormat::Rgba8]),
+        DepthFormat::Depth32Float,
+    );
+    assert_eq!(checked(&mrt_program(MRT_WGSL, all_float, opaque)), Err(ProgramRefused::Output));
+
+    // Blending on R32Uint target (uniform and per-target) is refused; blending only float targets is allowed.
+    let uniform_add = Fixed::uniform(Blend::Additive, Depth::TestWrite, Cull::None, Coverage::Off);
+    assert_eq!(checked(&mrt_program(MRT_WGSL, gbuf, uniform_add)), Err(ProgramRefused::Blend));
+
+    let bad_per_target = Fixed {
+        targets: TargetStates::Three([TargetState::ADDITIVE, TargetState::REVEAL, TargetState::ALPHA]),
+        depth: Depth::TestWrite,
+        cull: Cull::None,
+        coverage: Coverage::Off,
+    };
+    assert_eq!(checked(&mrt_program(MRT_WGSL, gbuf, bad_per_target)), Err(ProgramRefused::Blend));
+
+    let ok_per_target = Fixed {
+        targets: TargetStates::Three([TargetState::ADDITIVE, TargetState::REVEAL, TargetState::OPAQUE]),
+        depth: Depth::TestWrite,
+        cull: Cull::None,
+        coverage: Coverage::Off,
+    };
+    assert_eq!(checked(&mrt_program(MRT_WGSL, gbuf, ok_per_target)), Ok(()));
+
+    // Per-target states count mismatch with shape.
+    let wrong_states = Fixed {
+        targets: TargetStates::Two([TargetState::ADDITIVE, TargetState::REVEAL]),
+        depth: Depth::TestWrite,
+        cull: Cull::None,
+        coverage: Coverage::Off,
+    };
+    assert_eq!(checked(&mrt_program(MRT_WGSL, gbuf, wrong_states)), Err(ProgramRefused::TargetStates));
+}
+
+#[test]
+fn mrt_targets_past_device_limits_are_refused_and_depth_prepass_accepts_empty_fragment_output() {
+    // Catches MRT shapes exceeding max_color_attachments or max_color_attachment_bytes_per_sample, depth-equal
+    // testing on depthless shapes, and depth-only pre-passes (ColourWriteMask::None) rejecting empty fragment outputs.
+    let gbuf = Shape::mrt(
+        Colours::Three([ColourFormat::Rgba16Float, ColourFormat::Rgba8, ColourFormat::Rgba8]),
+        DepthFormat::Depth32Float,
+    );
+    let opaque = Fixed::uniform(Blend::Opaque, Depth::EQUAL, Cull::None, Coverage::Off);
+    let empty_frag = "
+@vertex
+fn place(@location(0) corner: vec2<f32>) -> @builtin(position) vec4<f32> {
+    return vec4(corner, 0.5, 1.0);
+}
+
+@fragment
+fn shade() {}
+";
+
+    let prepass = mrt_program(empty_frag, gbuf, Fixed::depth_prepass(Cull::Back));
+    assert_eq!(checked(&prepass), Ok(()));
+
+    // Depth::EQUAL on a depthless shape is refused.
+    let flat_mrt = Shape::mrt(Colours::Two([ColourFormat::Rgba16Float, ColourFormat::Rgba8]), DepthFormat::None);
+    assert_eq!(checked(&mrt_program(empty_frag, flat_mrt, opaque)), Err(ProgramRefused::Depthless));
+
+    // Adapter limit max_color_attachments = 2 refuses a 3-target shape.
+    let low_count = wgpu::Limits { max_color_attachments: 2, ..wgpu::Limits::default() };
+    assert_eq!(check(&prepass, &prepass.wgsl, &low_count), Err(ProgramRefused::Targets));
+
+    // Adapter limit max_color_attachment_bytes_per_sample = 12 refuses [Rgba16Float (8), Rgba8 (4), Rgba8 (4)] = 16.
+    let low_bytes = wgpu::Limits { max_color_attachment_bytes_per_sample: 12, ..wgpu::Limits::default() };
+    assert_eq!(check(&prepass, &prepass.wgsl, &low_bytes), Err(ProgramRefused::Targets));
 }

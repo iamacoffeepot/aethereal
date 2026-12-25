@@ -122,9 +122,8 @@ fn a_dispatch_run_once_whose_frame_goes_for_good_never_runs_and_one_whose_frame_
     let mut kept = kept(&device);
     let counting = counting(&gpu, &mut kept, MAKER);
     let main = PassSpec::of::<Main>(Does::Draw {
-        into: Target::End,
+        into: vec![Attachment::clear(Target::End)],
         depth: DepthUse::Off,
-        load: Load::Clear,
         reads: Vec::new(),
     });
     let onto = CreateFrame {

@@ -383,7 +383,7 @@ fn program(turn: &mut Turn<'_, Prober>, wgsl: String, shape: Shape) -> Result<Cr
         instances: PerInstance::None,
         bindings: Vec::new(),
         reads: Vec::new(),
-        state: Fixed { blend: Blend::Opaque, depth: Depth::Off, cull: Cull::None, coverage: Coverage::Off },
+        state: Fixed::uniform(Blend::Opaque, Depth::Off, Cull::None, Coverage::Off),
         shape,
     };
 

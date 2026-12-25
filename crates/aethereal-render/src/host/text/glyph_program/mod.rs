@@ -284,7 +284,7 @@ fn pipeline(device: &wgpu::Device, layouts: &Layouts, shape: Shape, depthed: Dep
             bias: wgpu::DepthBiasState::default(),
         }),
     };
-    let colour_format = shape.colour.format().unwrap_or(ColourFormat::Rgba8);
+    let colour_format = shape.colour().unwrap_or(ColourFormat::Rgba8);
     let target = wgpu::ColorTargetState {
         format: colour_format.wgpu(),
         blend: Some(wgpu::BlendState::ALPHA_BLENDING),

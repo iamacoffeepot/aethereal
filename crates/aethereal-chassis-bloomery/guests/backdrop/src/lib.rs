@@ -582,7 +582,7 @@ impl VoidBackdrop {
             instances: PerInstance::None,
             bindings,
             reads: Vec::new(),
-            state: Fixed { blend: Blend::Opaque, depth: Depth::Off, cull: Cull::None, coverage: Coverage::Off },
+            state: Fixed::uniform(Blend::Opaque, Depth::Off, Cull::None, Coverage::Off),
             shape: interface_shape,
         };
         let next = MakeStage::MapperProgram { field, mesh };

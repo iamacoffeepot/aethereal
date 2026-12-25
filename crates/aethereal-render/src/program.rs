@@ -72,7 +72,7 @@ pub enum BindingKind {
     Storage { bytes: u32, access: Access },
     /// A two-dimensional texture of floats, as every [`TextureFormat`](crate::texture::TextureFormat) is read.
     Texture,
-    /// A three-dimensional texture of floats (`texture_3d<f32>`), sampled from draw, effect, or compute stages.
+    /// A three-dimensional sampled texture of floats (`texture_3d<f32>`), readable from any stage.
     Texture3d,
     /// A compute-writable three-dimensional storage texture (`texture_storage_3d<..., write>`), valid only in compute
     /// programs (ADR-0026).
@@ -94,15 +94,125 @@ pub enum Access {
     Write,
 }
 
-/// What a program fixes as it is made: how it blends, how it tests depth, which faces it culls, and whether its alpha
-/// is its coverage. It draws triangles, counter-clockwise in front.
+/// What a program fixes as it is made: how each colour target blends and writes, how it tests depth, which faces it
+/// culls, and whether its alpha is its coverage. It draws triangles, counter-clockwise in front.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.render.fixed")]
 pub struct Fixed {
-    pub blend: Blend,
+    pub targets: TargetStates,
     pub depth: Depth,
     pub cull: Cull,
     pub coverage: Coverage,
+}
+
+impl Fixed {
+    /// Uniform `blend` across every colour target with all colour channels written.
+    #[must_use]
+    pub const fn uniform(blend: Blend, depth: Depth, cull: Cull, coverage: Coverage) -> Self {
+        Self { targets: TargetStates::uniform(blend), depth, cull, coverage }
+    }
+
+    /// Depth pre-pass fixed state: tests and writes depth (`Less`), writes no colour channels across any target.
+    #[must_use]
+    pub const fn depth_prepass(cull: Cull) -> Self {
+        Self {
+            targets: TargetStates::Uniform(TargetState::NONE),
+            depth: Depth::TestWrite,
+            cull,
+            coverage: Coverage::Off,
+        }
+    }
+}
+
+/// Which colour channels a fragment stage writes to a colour target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
+#[kind(name = "aether.render.colour_write_mask")]
+pub enum ColourWriteMask {
+    /// Writes red, green, blue, and alpha (`wgpu::ColorWrites::ALL`).
+    #[default]
+    All,
+    /// Writes no colour channels (`wgpu::ColorWrites::empty()`), as a depth pre-pass does.
+    None,
+}
+
+/// Blend mode and colour-write mask for one colour target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.render.target_state")]
+pub struct TargetState {
+    pub blend: Blend,
+    pub write_mask: ColourWriteMask,
+}
+
+impl TargetState {
+    /// Opaque replacement writing all four colour channels.
+    pub const OPAQUE: Self = Self::blend(Blend::Opaque);
+
+    /// Standard alpha blending writing all four colour channels.
+    pub const ALPHA: Self = Self::blend(Blend::Alpha);
+
+    /// Additive blending (`One + One` for colour and alpha) writing all four colour channels.
+    pub const ADDITIVE: Self = Self::blend(Blend::Additive);
+
+    /// Multiplicative blending writing all four colour channels.
+    pub const MULTIPLY: Self = Self::blend(Blend::Multiply);
+
+    /// Weighted-blended OIT revealage (`rgb: One + One`, `a: Zero + OneMinusSrcAlpha`) writing all four channels.
+    pub const REVEAL: Self = Self::blend(Blend::Reveal);
+
+    /// No colour writes (`ColourWriteMask::None`), for depth pre-passes.
+    pub const NONE: Self = Self { blend: Blend::Opaque, write_mask: ColourWriteMask::None };
+
+    /// Writes all four colour channels using `blend`.
+    #[must_use]
+    pub const fn blend(blend: Blend) -> Self {
+        Self { blend, write_mask: ColourWriteMask::All }
+    }
+}
+
+/// Per-target blend modes and colour-write masks for a program's colour attachments (ADR-0021, ADR-0025).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.render.target_states")]
+pub enum TargetStates {
+    /// Applies one [`TargetState`] uniformly to every colour target in the pass's [`Shape`].
+    Uniform(TargetState),
+    /// Explicit per-target states for a 2-target pass.
+    Two([TargetState; 2]),
+    /// Explicit per-target states for a 3-target pass.
+    Three([TargetState; 3]),
+    /// Explicit per-target states for a 4-target pass.
+    Four([TargetState; 4]),
+}
+
+impl TargetStates {
+    /// Applies `blend` with [`ColourWriteMask::All`] uniformly to every target.
+    #[must_use]
+    pub const fn uniform(blend: Blend) -> Self {
+        Self::Uniform(TargetState::blend(blend))
+    }
+
+    /// Builds target states from a slice of 1..=4 states, returning `None` if empty or over the limit.
+    #[must_use]
+    pub const fn from_slice(states: &[TargetState]) -> Option<Self> {
+        match states {
+            [a] => Some(Self::Uniform(*a)),
+            [a, b] => Some(Self::Two([*a, *b])),
+            [a, b, c] => Some(Self::Three([*a, *b, *c])),
+            [a, b, c, d] => Some(Self::Four([*a, *b, *c, *d])),
+            _ => None,
+        }
+    }
+
+    /// Resolves per-target states for `count` colour targets, returning `None` if explicit states do not match `count`.
+    #[must_use]
+    pub fn resolve(self, count: usize) -> Option<Vec<TargetState>> {
+        match self {
+            Self::Uniform(state) => Some(vec![state; count]),
+            Self::Two(states) if count == 2 => Some(states.to_vec()),
+            Self::Three(states) if count == 3 => Some(states.to_vec()),
+            Self::Four(states) if count == 4 => Some(states.to_vec()),
+            Self::Two(_) | Self::Three(_) | Self::Four(_) => None,
+        }
+    }
 }
 
 /// What share of a pixel's samples a program's fragment covers (ADR-0021).
@@ -124,10 +234,13 @@ pub enum Blend {
     Opaque,
     /// It is laid over it by its alpha.
     Alpha,
-    /// It is added to it.
+    /// It is added to it: `One + One` for both colour and alpha.
     Additive,
     /// It multiplies it, channel by channel, darkening it as a tint or a shadow does; the alpha drawn already is kept.
     Multiply,
+    /// Weighted-blended OIT revealage: colour adds (`One + One`), while alpha multiplies destination by
+    /// `1 - src_alpha` (`Zero + OneMinusSrcAlpha`).
+    Reveal,
 }
 
 /// Hardware polygon depth bias applied when rasterising into a depth target, such as a shadow map to avoid shadow
@@ -171,18 +284,83 @@ impl DepthBias {
     }
 }
 
+/// How a fragment's depth is compared against what is already in the depth target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.render.depth_compare")]
+pub enum DepthCompare {
+    /// Passes when the fragment is strictly nearer (`<`).
+    Less,
+    /// Passes when the fragment is nearer or equal (`<=`).
+    LessEqual,
+    /// Passes only when the fragment matches the stored depth (`==`), as a shading pass after a depth pre-pass does.
+    Equal,
+    /// Passes regardless of stored depth.
+    Always,
+}
+
 /// How a program tests and writes depth.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
 #[kind(name = "aether.render.depth")]
 pub enum Depth {
-    /// It neither tests nor writes it.
+    /// It neither tests nor writes it (`Always`, no write).
     Off,
-    /// It draws only what is nearer than what is drawn, and writes nothing.
+    /// It draws only what is nearer than what is drawn, and writes nothing (`Less`, no write).
     Test,
-    /// It draws only what is nearer, and writes its own depth.
+    /// It draws only what is nearer, and writes its own depth (`Less`, write).
     TestWrite,
     /// It draws only what is nearer, writes its own depth, and applies hardware polygon depth bias.
     TestWriteBiased(DepthBias),
+    /// Explicit depth comparison function and write toggle.
+    Custom { compare: DepthCompare, write: bool },
+}
+
+impl Depth {
+    /// Draws only fragments matching the pre-pass depth (`Equal`), writing nothing.
+    pub const EQUAL: Self = Self::Custom { compare: DepthCompare::Equal, write: false };
+
+    /// Draws fragments nearer or equal (`LessEqual`), writing nothing.
+    pub const LESS_EQUAL: Self = Self::Custom { compare: DepthCompare::LessEqual, write: false };
+
+    /// Draws fragments nearer or equal (`LessEqual`), writing depth.
+    pub const LESS_EQUAL_WRITE: Self = Self::Custom { compare: DepthCompare::LessEqual, write: true };
+
+    /// Draws all fragments (`Always`), writing depth.
+    pub const ALWAYS_WRITE: Self = Self::Custom { compare: DepthCompare::Always, write: true };
+
+    /// The depth comparison function for this state.
+    #[must_use]
+    pub const fn compare(self) -> DepthCompare {
+        match self {
+            Self::Off => DepthCompare::Always,
+            Self::Test | Self::TestWrite | Self::TestWriteBiased(_) => DepthCompare::Less,
+            Self::Custom { compare, .. } => compare,
+        }
+    }
+
+    /// Whether this state writes depth values to the depth target.
+    #[must_use]
+    pub const fn writes(self) -> bool {
+        match self {
+            Self::Off | Self::Test => false,
+            Self::TestWrite | Self::TestWriteBiased(_) => true,
+            Self::Custom { write, .. } => write,
+        }
+    }
+
+    /// The hardware polygon depth bias applied during rasterisation.
+    #[must_use]
+    pub const fn bias(self) -> DepthBias {
+        match self {
+            Self::TestWriteBiased(bias) => bias,
+            Self::Off | Self::Test | Self::TestWrite | Self::Custom { .. } => DepthBias::NONE,
+        }
+    }
+
+    /// Whether this state requires a depth target on its pass [`Shape`].
+    #[must_use]
+    pub const fn uses_depth(self) -> bool {
+        !matches!(self, Self::Off)
+    }
 }
 
 /// Which faces of its triangles a program does not draw.
@@ -254,15 +432,21 @@ pub enum ProgramRefused {
     /// The fragment stage reads a location the vertex stage does not write, or writes as another type or
     /// interpolation.
     Stages { location: u32 },
-    /// The fragment stage does not match the shape's colour target: for a colour shape, it does not write a
-    /// `vec4<f32>` (or `u32`/vector for whole numbers) at location 0; for a depth-only shape, it declares a
+    /// The fragment stage outputs do not match the pass shape's colour targets: for a colour shape, `@location(0..N)`
+    /// is missing a written target, writes past `N`, or writes an incompatible type (`vec4<f32>` for float/normalised
+    /// targets, `u32` or vector of `u32` for whole-number targets); for a depth-only shape, it declares a
     /// `@location(...)` colour output.
     Output,
-    /// It blends into a shape of whole numbers, which nothing blends.
+    /// It blends into a target of whole numbers (`R32Uint`) or a depth-only shape, which nothing blends.
     Blend,
+    /// Its colour targets exceed the GPU's attachment count or bytes-per-sample limit, or an effect asks for more
+    /// than one colour target.
+    Targets,
+    /// Its explicit per-target blend/write states do not match the number of colour targets in its [`Shape`].
+    TargetStates,
     /// It tests or writes depth, or has a depth-only shape, and its shape holds no depth target.
     Depthless,
-    /// It turns its alpha into coverage on a shape of one sample, which has nothing to cover.
+    /// It turns its alpha into coverage on a shape of one sample, a depth-only shape, or a whole-number primary target.
     Coverage,
     /// An effect's shape holds depth: an effect draws over a whole target, and tests none.
     EffectDepth,
@@ -272,11 +456,9 @@ pub enum ProgramRefused {
     Unbound { group: u32, binding: u32 },
     /// The shader uses a binding as another kind than `bindings` lists, or reads more of a uniform block or a storage
     /// buffer than its bytes, or declares a storage buffer to be written that is listed to be read, or to be read that
-    /// is listed to be written, or declares a storage texture with another format or access mode, or binds an
-    /// unsupported texture kind.
+    /// is listed to be written, or binds what a program cannot: a texture that is not two-dimensional floats.
     Mismatch { group: u32, binding: u32 },
-    /// A draw program or an effect lists writable storage or a storage texture, which only a compute program writes
-    /// (ADR-0026).
+    /// A draw program or an effect lists storage to write, which only a compute program writes (ADR-0026).
     Writes { group: u32, binding: u32 },
     /// `bindings` lists two at one place.
     Repeated { group: u32, binding: u32 },

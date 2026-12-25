@@ -11,7 +11,7 @@ use crate::texture::TextureFormat;
 pub const fn target_bytes(kind: TargetKind) -> u32 {
     match kind {
         TargetKind::Float => 8,
-        TargetKind::Uint | TargetKind::Depth => 4,
+        TargetKind::Rgba8 | TargetKind::Uint | TargetKind::Depth => 4,
         TargetKind::Depth16 => 2,
     }
 }

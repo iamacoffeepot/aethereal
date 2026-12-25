@@ -301,7 +301,7 @@ impl Framer {
                 return Ok(());
             }
         };
-        let Some(window) = shape.colour.format() else {
+        let Some(window) = shape.colour() else {
             say("the window's main pass has no colour target".to_owned());
             return Ok(());
         };
@@ -577,7 +577,7 @@ fn program(wgsl: Bytes, depth: Depth) -> CreateProgram {
         instances: PerInstance::None,
         bindings: Vec::new(),
         reads: Vec::new(),
-        state: Fixed { blend: Blend::Opaque, depth, cull: Cull::None, coverage: Coverage::Off },
+        state: Fixed::uniform(Blend::Opaque, depth, Cull::None, Coverage::Off),
         shape: Shape::with_depth(ColourFormat::Rgba16Float),
     }
 }

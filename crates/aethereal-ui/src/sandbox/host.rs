@@ -11,7 +11,7 @@ use aethereal_actor::{Answered, Bytes, Ended, Fault, Held, Origin, ProtocolRef, 
 use aethereal_data::{ActorPath, Bound, KindName, PathSegment, Plain, Str, text};
 use aethereal_render::draw_list::{Area, DrawList, Entry};
 use aethereal_render::frame::{
-    CreateFrame, DepthUse, Does, Ends, Frame, FrameId, Framed, Load, PassSpec, Scale, Size, Target, TargetKind,
+    Attachment, CreateFrame, DepthUse, Does, Ends, Frame, FrameId, Framed, PassSpec, Scale, Size, Target, TargetKind,
     TargetSpec,
 };
 use aethereal_render::pass::{Interface, Main};
@@ -333,15 +333,13 @@ impl SandboxHost {
 /// (preserving color, no depth) onto an `Rgba8Srgb` texture of `width` by `height` pixels.
 fn offscreen_frame(width: u32, height: u32) -> CreateFrame {
     let main = PassSpec::of::<Main>(Does::Draw {
-        into: Target::End,
+        into: vec![Attachment::clear(Target::End)],
         depth: DepthUse::Write(0),
-        load: Load::Clear,
         reads: Vec::new(),
     });
     let interface = PassSpec::of::<Interface>(Does::Draw {
-        into: Target::End,
+        into: vec![Attachment::keep(Target::End)],
         depth: DepthUse::Off,
-        load: Load::Keep,
         reads: Vec::new(),
     });
     let depth = TargetSpec { kind: TargetKind::Depth, scale: Scale::Full, samples: Samples::One };

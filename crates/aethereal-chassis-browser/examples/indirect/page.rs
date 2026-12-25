@@ -364,7 +364,7 @@ impl Culler {
             instances: PerInstance::None,
             bindings: vec![stored(0, 8, Access::Read), stored(1, 4, Access::Read)],
             reads: Vec::new(),
-            state: Fixed { blend: Blend::Opaque, depth: Depth::Off, cull: Cull::None, coverage: Coverage::Off },
+            state: Fixed::uniform(Blend::Opaque, Depth::Off, Cull::None, Coverage::Off),
             shape: learned.shape,
         };
         turn.to(path::<Renderer>(())).ask(&dots, &mesh)?;

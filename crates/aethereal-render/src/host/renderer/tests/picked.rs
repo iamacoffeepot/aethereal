@@ -382,7 +382,7 @@ fn on_a_gpu_inspect_pixel_sees_all_actors_and_ignored_draws_without_polluting_po
 #[test]
 #[allow(clippy::too_many_lines, reason = "end-to-end GPU multi-pass post-processing frame setup and assertions")]
 fn on_a_gpu_inspect_pixel_is_unaffected_by_post_processing_effects_and_unpicked_fx_passes() {
-    use crate::frame::{CreateFrame, TargetSpec};
+    use crate::frame::{Attachment, CreateFrame, TargetSpec};
     use crate::pass::Pass;
     use aethereal_data::text;
 
@@ -463,15 +463,13 @@ fn shade(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
         ],
         passes: vec![
             PassSpec::of::<ScenePass>(Does::Draw {
-                into: Target::Texture(0),
+                into: vec![Attachment::clear(Target::Texture(0))],
                 depth: DepthUse::Write(1),
-                load: Load::Clear,
                 reads: Vec::new(),
             }),
             PassSpec::of::<FxGlowPass>(Does::Draw {
-                into: Target::Texture(0),
+                into: vec![Attachment::keep(Target::Texture(0))],
                 depth: DepthUse::Off,
-                load: Load::Keep,
                 reads: Vec::new(),
             })
             .unpicked(),

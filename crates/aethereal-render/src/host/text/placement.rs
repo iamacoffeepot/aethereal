@@ -7,6 +7,7 @@ use crate::frame::Frame;
 use crate::host::check::placement::Fits;
 use crate::pass::PassName;
 use crate::placement::JoinRefused;
+use crate::shape::ColourFormat;
 use crate::text::{Clip, Layer, PlaceText, TextPlacementRefused};
 
 /// Checks a text's placement before it is made: that `has_text`, its text is kept; that it is drawn as a placement
@@ -40,8 +41,8 @@ pub fn check(
         if !fits.reads.is_empty() {
             return Err(refused(JoinRefused::Reads));
         }
-        let unblendable = fits.shape.colour.is_whole() || fits.shape.is_depth_only();
-        if unblendable {
+        let single_colour = fits.shape.single_colour();
+        if single_colour.is_none_or(ColourFormat::is_whole) {
             return Err(refused(JoinRefused::Shape));
         }
         fitted.push(fits);

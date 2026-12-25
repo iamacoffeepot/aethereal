@@ -5,13 +5,14 @@ mod tests;
 
 use crate::effect::Read;
 use crate::host::check::mesh;
+use crate::host::check::shape::colour_attachment_bytes_per_sample;
 use crate::host::picking;
 use crate::mesh::{VertexFormat, VertexLayout};
 use crate::program::{
-    Access, Binding, BindingKind, Blend, Coverage, CreateProgram, Depth, PerInstance, ProgramRefused, Stage,
-    StorageTexture3dFormat,
+    Access, Binding, BindingKind, Blend, ColourWriteMask, Coverage, CreateProgram, PerInstance, ProgramRefused, Stage,
+    StorageTexture3dFormat, TargetState, TargetStates,
 };
-use crate::shape::{ColourTarget, DepthFormat, Samples, Shape};
+use crate::shape::{ColourFormat, DepthFormat, MAX_COLOUR_TARGETS, Samples, Shape};
 use aethereal_data::Str;
 use naga::front::wgsl;
 use naga::valid::{Capabilities, ModuleInfo, ValidationFlags, Validator};
@@ -31,11 +32,12 @@ pub fn source(bytes: &[u8]) -> Result<&str, ProgramRefused> {
 }
 
 /// Checks a program before it is made, with `wgsl` the WGSL its blob holds: that the WGSL is a valid module, whose
-/// entry points are a vertex and a fragment stage, that read what its layouts give, pass between them what each reads,
-/// write the colour drawn, and bind only what `bindings` lists, storage only to read, and in its fragment stage the
-/// targets `reads` names in group 0, within `limits` less what the picking step binds: what WebGPU would refuse as the
-/// pipeline is made. Answers the WGSL the pipeline is made from, with the picking step added, which also moves what
-/// the vertex stage places by its call's shift (ADR-0055).
+/// entry points are a vertex and (unless depth-only with an empty fragment name) a fragment stage, that read what its
+/// layouts give, pass between them what each reads, write the colours drawn at `@location(0..N)` (or zero locations on
+/// depth-only shapes), and bind only what `bindings` lists, storage only to read, and in its fragment stage the
+/// targets `reads` names in group 0, within `limits` (less what the picking step binds on colour shapes): what WebGPU
+/// would refuse as the pipeline is made. Answers the WGSL the pipeline is made from, with the picking step added on
+/// colour shapes (ADR-0055).
 ///
 /// # Errors
 ///
@@ -64,15 +66,17 @@ pub fn check(create: &CreateProgram, wgsl: &str, limits: &wgpu::Limits) -> Resul
     };
     check_bindings(&create.bindings, textures, &effective_limits)?;
     check_reads_only(&create.bindings)?;
-    check_fixed(create.state.blend, create.shape)?;
-    let needs_depth = create.state.depth != Depth::Off || depth_only;
+    check_targets(create.shape, limits)?;
+    let states = check_fixed(create.state.targets, create.shape)?;
+    let needs_depth = create.state.depth.uses_depth() || depth_only;
     let holds_depth = create.shape.depth != DepthFormat::None;
     if needs_depth && !holds_depth {
         return Err(ProgramRefused::Depthless);
     }
     let covers = create.state.coverage == Coverage::Alpha;
     let sampled = create.shape.samples != Samples::One;
-    if covers && (!sampled || depth_only) {
+    let whole_primary = create.shape.colour().is_some_and(ColourFormat::is_whole);
+    if covers && (!sampled || depth_only || whole_primary) {
         return Err(ProgramRefused::Coverage);
     }
 
@@ -87,13 +91,28 @@ pub fn check(create: &CreateProgram, wgsl: &str, limits: &wgpu::Limits) -> Resul
     }
     let fragment = entry(&module, Stage::Fragment, &create.fragment)?;
     check_stages((&module, vertex), (&module, fragment), limits)?;
-    check_output(&module, fragment, create.shape.colour)?;
+    check_outputs(&module, fragment, create.shape, &states)?;
     check_uses(&module, &info, fragment, |group, binding| used(&create.bindings, &create.reads, group, binding))?;
     if depth_only {
         return Ok(wgsl.to_owned());
     }
 
     picking::picked(wgsl, (&create.vertex, &create.fragment), picking_group(create))
+}
+
+/// Checks that `shape`'s colour attachments fit within `limits.max_color_attachments` and
+/// `limits.max_color_attachment_bytes_per_sample`.
+pub fn check_targets(shape: Shape, limits: &wgpu::Limits) -> Result<(), ProgramRefused> {
+    let colours = shape.colours();
+    if colours.len() > limits.max_color_attachments as usize {
+        return Err(ProgramRefused::Targets);
+    }
+    let bytes = colour_attachment_bytes_per_sample(colours);
+    if bytes > limits.max_color_attachment_bytes_per_sample {
+        return Err(ProgramRefused::Targets);
+    }
+
+    Ok(())
 }
 
 /// The group a program binds the picking step in: the one after its last, which is its targets' when it reads any and
@@ -131,16 +150,30 @@ pub fn parsed(wgsl: &str) -> Result<(Module, ModuleInfo), ProgramRefused> {
     Ok((module, info))
 }
 
-/// Checks that a program blending by `blend` may draw into `shape`: nothing blends into whole numbers or a depth-only
-/// shape.
-pub fn check_fixed(blend: Blend, shape: Shape) -> Result<(), ProgramRefused> {
-    let blends = blend != Blend::Opaque;
-    let unblendable = shape.colour.is_whole() || shape.is_depth_only();
-    if blends && unblendable {
-        return Err(ProgramRefused::Blend);
+/// Checks that `targets` matches `shape`'s colour target count and that no target blends into whole numbers (`R32Uint`)
+/// or a depth-only shape.
+pub fn check_fixed(targets: TargetStates, shape: Shape) -> Result<Vec<TargetState>, ProgramRefused> {
+    if shape.is_depth_only() {
+        match targets {
+            TargetStates::Uniform(state) if state.blend == Blend::Opaque => return Ok(Vec::new()),
+            TargetStates::Uniform(_) => return Err(ProgramRefused::Blend),
+            TargetStates::Two(_) | TargetStates::Three(_) | TargetStates::Four(_) => {
+                return Err(ProgramRefused::TargetStates);
+            }
+        }
+    }
+    let colours = shape.colours();
+    let Some(states) = targets.resolve(colours.len()) else {
+        return Err(ProgramRefused::TargetStates);
+    };
+    for (state, format) in states.iter().zip(colours) {
+        let blends = state.blend != Blend::Opaque;
+        if blends && format.is_whole() {
+            return Err(ProgramRefused::Blend);
+        }
     }
 
-    Ok(())
+    Ok(states)
 }
 
 /// The kind `bindings` lists at `group`, `binding`: none when it lists nothing there.
@@ -202,8 +235,8 @@ pub fn check_bindings(bindings: &[Binding], textures: u32, limits: &wgpu::Limits
     Ok(())
 }
 
-/// Checks that `bindings` lists no storage buffer or storage texture to write: what a draw program or an effect
-/// binds, which only reads.
+/// Checks that `bindings` lists no writable storage buffer or writable storage texture: what a draw program or an
+/// effect binds, which only reads.
 pub fn check_reads_only(bindings: &[Binding]) -> Result<(), ProgramRefused> {
     let writes = bindings.iter().find(|listed| {
         matches!(listed.kind, BindingKind::Storage { access: Access::Write, .. } | BindingKind::StorageTexture3d { .. })
@@ -215,7 +248,7 @@ pub fn check_reads_only(bindings: &[Binding]) -> Result<(), ProgramRefused> {
     Ok(())
 }
 
-/// Whether two kinds of binding share one per-stage WebGPU resource limit, whatever their sizes, access, or format.
+/// Whether two kinds of binding are the same kind, whatever their sizes and access.
 const fn same_kind(one: BindingKind, other: BindingKind) -> bool {
     matches!(
         (one, other),
@@ -363,30 +396,39 @@ fn check_vertex_outputs(module: &Module, vertex: usize, limits: &wgpu::Limits) -
     Ok(())
 }
 
-/// Checks that the fragment stage matches `target`: for a colour format, writes a `vec4<f32>` (or `u32`/vector for
-/// whole numbers) at location 0; for a depth-only pass (`ColourTarget::None`), declares no `@location(...)` colour
-/// outputs (allowing void or `@builtin(frag_depth)` returns).
-pub fn check_output(module: &Module, fragment: usize, target: ColourTarget) -> Result<(), ProgramRefused> {
-    let Some(format) = target.format() else {
-        let has_colour_output = !outputs(module, fragment).is_empty();
-        if has_colour_output {
-            return Err(ProgramRefused::Output);
-        }
-        return Ok(());
-    };
+/// Checks that the fragment stage's `@location(0..N)` outputs match `shape`'s colour targets and per-target `states`:
+/// on a depth-only shape (`N == 0`), refuses any `@location(...)` output; on a colour shape, refuses outputs past `N`,
+/// requires each written output's type to match its target format (`vec4<f32>` for float/normalised targets, `u32` or a
+/// vector of `u32` for whole-number targets), and requires every target with [`ColourWriteMask::All`] to be written.
+pub fn check_outputs(
+    module: &Module,
+    fragment: usize,
+    shape: Shape,
+    states: &[TargetState],
+) -> Result<(), ProgramRefused> {
+    let colours = shape.colours();
     let colour = TypeInner::Vector { size: naga::VectorSize::Quad, scalar: naga::Scalar::F32 };
-    let writes = |output: &Passed<'_>| {
-        let whole = scalar(output.ty) == Some(naga::Scalar::U32);
+    let written = outputs(module, fragment);
+    let mut covered = [false; MAX_COLOUR_TARGETS];
+    for output in &written {
+        let Some(&format) = colours.get(output.location as usize) else {
+            return Err(ProgramRefused::Output);
+        };
         let fits = if format.is_whole() {
-            whole
+            scalar(output.ty) == Some(naga::Scalar::U32)
         } else {
             *output.ty == colour
         };
-        output.location == 0 && fits
-    };
-    let written = outputs(module, fragment).iter().any(writes);
-    if !written {
-        return Err(ProgramRefused::Output);
+        if !fits {
+            return Err(ProgramRefused::Output);
+        }
+        covered[output.location as usize] = true;
+    }
+    for (at, state) in states.iter().enumerate() {
+        let required = state.write_mask == ColourWriteMask::All;
+        if required && !covered[at] {
+            return Err(ProgramRefused::Output);
+        }
     }
 
     Ok(())

@@ -125,6 +125,19 @@ fn values(kind: TargetKind, bytes: &[u8]) -> Values {
                 })
                 .collect(),
         ),
+        TargetKind::Rgba8 => Values::Float(
+            bytes
+                .chunks_exact(4)
+                .map(|pixel| {
+                    [
+                        f32::from(pixel[0]) / 255.0,
+                        f32::from(pixel[1]) / 255.0,
+                        f32::from(pixel[2]) / 255.0,
+                        f32::from(pixel[3]) / 255.0,
+                    ]
+                })
+                .collect(),
+        ),
         TargetKind::Uint => Values::Uint(words().map(u32::from_le_bytes).collect()),
         TargetKind::Depth => Values::Depth(words().map(f32::from_le_bytes).collect()),
         TargetKind::Depth16 => Values::Depth(
