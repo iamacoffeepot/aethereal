@@ -16,7 +16,7 @@ use super::options::Options;
 use super::role::Role;
 use proc_macro2::TokenStream;
 use quote::quote;
-use syn::{ImplItem, ImplItemFn, Visibility, parse_quote};
+use syn::{ImplItem, ImplItemFn, Type, Visibility, parse_quote};
 
 /// Everything `block` writes, with `options`.
 pub fn emit(block: &Block, options: &Options) -> TokenStream {
@@ -67,11 +67,50 @@ fn ordinary(block: &Block, gate: &TokenStream) -> TokenStream {
     }
 }
 
-/// `method`, written as a trait's: named `name`, with no visibility of its own, and spawning.
-fn as_trait_method(method: &ImplItemFn, name: &str) -> ImplItemFn {
-    let mut method = spawning(method.clone());
+/// Whether a trait method returns `Result<_, Fault>` directly or is wrapped from an infallible body.
+#[derive(Clone, Copy)]
+pub enum ReturnForm<'a> {
+    /// Written returning `Result<_, Fault>`.
+    Fallible,
+    /// Written returning `()` (or no return type), wrapped into `Result<(), Fault>`.
+    InfallibleUnit,
+    /// Written returning a value of `Type` (such as `Self` in `begin`), wrapped into `Result<Self, Fault>`.
+    InfallibleValue(&'a Type),
+}
+
+/// `method`, written as a trait's: named `name`, with no visibility of its own, `Spawn` in scope, and wrapped in `Ok`
+/// when `form` is infallible.
+fn as_trait_method(method: &ImplItemFn, name: &str, form: ReturnForm<'_>) -> ImplItemFn {
+    let mut method = method.clone();
     method.vis = Visibility::Inherited;
     method.sig.ident = syn::Ident::new(name, method.sig.ident.span());
+    let stmts = method.block.stmts;
+    match form {
+        ReturnForm::Fallible => {
+            method.block.stmts = stmts;
+            return spawning(method);
+        }
+        ReturnForm::InfallibleUnit => {
+            method.sig.output = parse_quote!(-> ::core::result::Result<(), ::aethereal_actor::Fault>);
+            method.block = parse_quote!({
+                #[allow(unused_imports)]
+                use ::aethereal_actor::Spawn as _;
+                ::aethereal_actor::__derive::infallible(|| {
+                    #(#stmts)*
+                })
+            });
+        }
+        ReturnForm::InfallibleValue(returned) => {
+            method.sig.output = parse_quote!(-> ::core::result::Result<Self, ::aethereal_actor::Fault>);
+            method.block = parse_quote!({
+                #[allow(unused_imports)]
+                use ::aethereal_actor::Spawn as _;
+                ::aethereal_actor::__derive::infallible(|| -> #returned {
+                    #(#stmts)*
+                })
+            });
+        }
+    }
 
     method
 }

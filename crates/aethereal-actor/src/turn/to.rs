@@ -1,7 +1,7 @@
 //! What a turn's `to` hands back: a target, found once, that sends and asks chain on (ADR-0016, ADR-0022).
 
 use super::Seat;
-use crate::{Actors, Askable, Due, Kinds, Proven, Reaches, SeatNumber, Seated, Table, Within};
+use crate::{Actors, Askable, Due, Kinds, NoContext, Proven, Reaches, SeatNumber, Seated, Table, Within};
 use aethereal_data::{ActorId, Encode, EncodeError, Kind, KindId, PathSegment};
 use core::marker::PhantomData;
 
@@ -97,6 +97,19 @@ impl<Me, R> Toward<'_, '_, Me, R, Seated, Lives> {
         self.seat.request(self.at, mail, KindId::of::<R::Answer>(), context, self.due)?;
 
         Ok(self)
+    }
+
+    /// Asks `mail` of the actor without keeping per-request context, using [`NoContext`] until the answer arrives
+    /// (ADR-0017).
+    ///
+    /// Builds when the target is [`Askable`] with [`NoContext`], matched by a contextless `#[answer]` handler taking
+    /// [`Answered<A>`](crate::Answered) alone (or `(Answered<A>, NoContext)`).
+    pub fn ask_bare<K, I>(&mut self, mail: &K) -> Result<&mut Self, EncodeError>
+    where
+        R: Askable<Me, K, NoContext, I>,
+        K: Kind + Encode<Actors>,
+    {
+        self.ask(mail, &NoContext)
     }
 }
 

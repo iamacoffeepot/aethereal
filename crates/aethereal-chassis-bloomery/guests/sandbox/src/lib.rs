@@ -7,9 +7,7 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::suboptimal_flops, reason = "readable 2D physics math")]
 
-use aethereal_actor::{
-    Anywhere, Beginning, Fault, Portability, Portable, TakeOverError, Tick, Turn, Upgrade, Upgrades, actor, path,
-};
+use aethereal_actor::{Anywhere, Beginning, Fault, Portability, Tick, Turn, Upgrades, actor, path};
 use aethereal_bloomery_stage::{StageAction, StageBus, StageControl, StageState, SubscribeStage};
 use aethereal_data::{Bound, Plain};
 use aethereal_render::pass::Interface;
@@ -46,13 +44,17 @@ struct OrbView {
 }
 
 /// Interactive non-FSM particle arena actor pinned on Bloomery `Board` layer.
-#[derive(Bound, Portability)]
+#[derive(Bound, Portability, Upgrades)]
 #[kind(name = "bloomery.sandbox")]
 pub struct Sandbox {
+    #[upgrade(required)]
     ui: Screen,
     orbs: Vec<Orb>,
+    #[upgrade(default = 1)]
     next_id: u64,
+    #[upgrade(default = 0x51a7_9f3c_d21b_04e9)]
     rng_state: u64,
+    #[upgrade(default = true)]
     gravity_enabled: bool,
     stage_active: bool,
     stage_paused: bool,
@@ -425,27 +427,7 @@ impl Sandbox {
     }
 
     #[tell]
-    fn unpin(&mut self, _: Unpin, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+    fn unpin(&mut self, _: Unpin, turn: &mut Turn<'_, Self>) {
         turn.close();
-        Ok(())
-    }
-}
-
-impl Upgrades for Sandbox {
-    fn upgrade(&self) -> Upgrade {
-        Upgrade::Now
-    }
-
-    fn take_over(old: Portable<Self>) -> Result<Self, TakeOverError> {
-        Ok(Self {
-            ui: old.form.ui?.ok_or_else(|| TakeOverError::missing("ui"))?,
-            orbs: old.form.orbs.ok().flatten().unwrap_or_default(),
-            next_id: old.form.next_id.ok().flatten().unwrap_or(1),
-            rng_state: old.form.rng_state.ok().flatten().unwrap_or(0x51a7_9f3c_d21b_04e9),
-            gravity_enabled: old.form.gravity_enabled.ok().flatten().unwrap_or(true),
-            stage_active: old.form.stage_active.ok().flatten().unwrap_or(false),
-            stage_paused: old.form.stage_paused.ok().flatten().unwrap_or(false),
-            sim_tick: old.form.sim_tick.ok().flatten().unwrap_or(0),
-        })
     }
 }

@@ -73,3 +73,15 @@ fn erase_refuses_a_type_with_nothing_to_erase() {
 
     assert!(expand(quote!(erase(without = "host")), item).is_err());
 }
+
+#[test]
+fn shorthand_kind_attribute_expands_with_and_without_erase() {
+    // Catches `#[aethereal_data::kind("…")]` failing to expand or allowing duplicate names alongside `name = "…"`.
+    let plain = quote! { struct Plainly { count: u64 } };
+    let erased = quote! { struct Renderer { gpu: Handle<Gpu> } };
+
+    assert!(expand(quote!("aether.plainly"), plain.clone()).is_ok());
+    assert!(expand(quote!("aether.render", erase(without = "host")), erased).is_ok());
+    assert!(expand(quote!("aether.a", name = "aether.b"), plain.clone()).is_err());
+    assert!(expand(quote!("aether.a", "aether.b"), plain).is_err());
+}

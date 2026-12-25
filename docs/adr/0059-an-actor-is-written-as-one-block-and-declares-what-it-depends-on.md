@@ -130,7 +130,7 @@ Each handler carries one word, which says what the item is:
 |---|---|---|
 | `#[request]` | `Handles<K>`, for mail of a kind that is answered | the kind `K` |
 | `#[tell]` | `Handles<K>`, for mail of a kind that is not answered | the kind `K` |
-| `#[answer]` | `Receives<Answer<R, C>>` | `(Answered<R>, C)` |
+| `#[answer]` | `Receives<Answer<R, C>>` | `(Answered<R>, C)`, or `Answered<R>` (implicit `NoContext`) |
 | `#[on]` | `Receives<On<S>>` | the stage's item `S` |
 | `#[ended]` | `Receives<Ended>` | `Ended` |
 | `#[others]` | `Receives<Others>` | `Mail<'_>` |
@@ -164,7 +164,8 @@ fn inbound(&mut self, inbound: Inbound<Seen>, turn: &mut Turn<'_, Self, FromStac
 
 - **A `#[request]` returns one of three forms:** `Result<A, Fault>` answers now; `Result<Later<A>, Fault>` answers later; `Result<Reply<A>, Fault>` is `Reply::Now(a)` or `Reply::Later(later)`, as the body decides. On `Ok` the macro sends the answer, or sends nothing for a `Later`.
 - **`turn.hold()` answers `(Held<A>, Later<A>)`, and cannot fail.** A `Later<A>` is made only by a hold, so returning one proves the request was held. The `Held<A>` is kept, as before, and answered in a later turn with `turn.answer(held, &a)` (ADR-0017).
-- **A `#[tell]` returns `Result<(), Fault>`.** A `#[request]` that returns `()`, and a `#[tell]` that returns anything else, do not build.
+- **A `#[tell]`, `#[on]`, `#[answer]`, `#[ended]`, `#[others]`, or `end` returns `Result<(), Fault>` or `()` (infallible), and `begin` returns `Result<Self, Fault>` or `Self`.** An infallible handler omits `Result` and is wrapped in `Ok(…)` by the macro so handlers that cannot fault need no trailing `Ok(())`. A `#[request]` still returns `Result<A, Fault>`, `Result<Later<A>, Fault>`, or `Result<Reply<A>, Fault>`: a `#[request]` that returns `()`, and a `#[tell]` that returns a non-unit value, do not build.
+- **A contextless `#[answer]` takes `Answered<R>` alone** (with or without `&mut Turn`), binding `Receives<Answer<R, NoContext>>` for `Toward::ask_bare` (ADR-0017), so fire-and-forget asks need no per-ask unit struct.
 - **The request's return type is the actor's answer to its kind:** the macro writes `Carries<K>` for it, which an asker reads by type (ADR-0022) and a stack reads to answer through (ADR-0035). There is no `impl Carries` to write by hand for an actor's own kinds.
 - **The turn has no `reply`.** A helper that replied returns the answer to its handler instead. A tell that talks back to its sender states a typed guard, such as `ActorRef<Pinger>` above (`guard/library.rs`), and sends to the sender it is handed, `*turn.from()`, a send checked at its call as any is. A tell whose senders can be anything states the protocol of what it sends back, `Speaks<(Pong,)>`.
 - **Beneath the macro, the form is `Handles<K>::Returns`,** `type Returns: Answering`, and `handle` returns `Result<Self::Returns, Fault>`. `Answering` is implemented for `()`, for every kind, for `Later<A>`, and for `Reply<A>`, and says what the kind is answered with, `Answers`: `()` for none, `(A,)` for one kind. It is sealed, and sends through a token only the actor crate makes, so nothing but the engine sends a handler's answer. One trait cannot be written in the actor crate for both `()` and every kind, as the data crate could make `()` a kind, so the data crate, which owns `Kind`, writes `IntoKinds`: a kind is `(K,)`, `()` is `()`, and `Answering` is written over it.

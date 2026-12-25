@@ -4,7 +4,7 @@
 
 use super::super::block::Block;
 use super::super::handler::Handler;
-use super::as_trait_method;
+use super::{ReturnForm, as_trait_method};
 use proc_macro2::TokenStream;
 use quote::{quote, quote_spanned};
 use syn::spanned::Spanned;
@@ -16,7 +16,12 @@ pub fn emit(block: &Block, handler: &Handler, gate: &TokenStream) -> TokenStream
     let kind = handler.listed();
     let guard = handler.guard();
     let answer = &handler.answer;
-    let mut method = as_trait_method(&handler.method, "handle");
+    let form = if handler.infallible {
+        ReturnForm::InfallibleUnit
+    } else {
+        ReturnForm::Fallible
+    };
+    let mut method = as_trait_method(&handler.method, "handle", form);
     if !handler.takes_turn() {
         method.sig.inputs.push(syn::parse_quote!(_: &mut ::aethereal_actor::Turn<'_, Self, ::aethereal_actor::Anyone, <Self as ::aethereal_actor::Actor>::Mode>));
     }

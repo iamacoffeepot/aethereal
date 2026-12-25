@@ -245,3 +245,56 @@ fn named_bound_type_is_a_kind_over_a_value_that_is_not_plain() {
     assert_eq!(Holding::<Held>::NAME, HoldingByHand::<Held>::NAME);
     assert_eq!(KindId::of::<Holding<Held>>(), KindId::of::<HoldingByHand<Held>>());
 }
+
+#[derive(Plain)]
+#[kind("test.derive.note_on")]
+struct NoteOnShort {
+    pitch: u8,
+    velocity: u8,
+}
+
+#[derive(Plain)]
+#[kind("test.derive.signal")]
+enum SignalShort {
+    Stop,
+    #[plain(selector = 4)]
+    Go(u8),
+}
+
+#[derive(Plain)]
+#[kind("test.derive.carried")]
+struct CarriedShort<T> {
+    inner: T,
+}
+
+#[derive(Bound)]
+#[kind("test.derive.holding")]
+struct HoldingShort<T> {
+    held: T,
+    count: u8,
+}
+
+#[aethereal_data::kind("test.derive.attr_short")]
+#[derive(Plain)]
+struct AttrShort {
+    count: u32,
+}
+
+#[aethereal_data::kind(name = "test.derive.attr_short")]
+#[derive(Plain)]
+struct AttrNamed {
+    count: u32,
+}
+
+#[test]
+fn shorthand_kind_attribute_produces_identical_name_and_id() {
+    // Catches `#[kind("…")]` or `#[aethereal_data::kind("…")]` diverging in KindName or KindId from `name = "…"`.
+    assert_eq!(NoteOnShort::NAME, NoteOn::NAME);
+    assert_eq!(KindId::of::<NoteOnShort>(), KindId::of::<NoteOn>());
+    assert_eq!(SignalShort::NAME, Signal::NAME);
+    assert_eq!(KindId::of::<SignalShort>(), KindId::of::<Signal>());
+    assert_eq!(KindId::of::<CarriedShort<u32>>(), KindId::of::<Carried<u32>>());
+    assert_eq!(KindId::of::<HoldingShort<Held>>(), KindId::of::<Holding<Held>>());
+    assert_eq!(AttrShort::NAME, AttrNamed::NAME);
+    assert_eq!(KindId::of::<AttrShort>(), KindId::of::<AttrNamed>());
+}

@@ -6,7 +6,7 @@ use crate::Actor;
 use crate::PinSource;
 use crate::decoded::Refs;
 use crate::records::Staging;
-use crate::{ActorsWriter, Code, Mailed, Runs, SeatNumber, SentAs, SyncTurn, Written};
+use crate::{ActorsWriter, Answered, Code, Mailed, NoContext, Runs, SeatNumber, SentAs, SyncTurn, Written};
 use crate::{
     Anyone, Anywhere, Beginning, Claim, Claimed, Ended, Ending, Fault, Hosted, How, Item, Itself, Keeping, Kept, Mail,
     MailId, NotHeld, Payload, Resource, Subscribers, Tick, Unspawned, actor, child, parent, path, protocol,
@@ -1174,4 +1174,197 @@ fn cancelled_blocking_turn_fails_resource_operations_with_cancelled_fault() {
     };
     assert_eq!(keep_err.kind(), KindId::of::<Cancelled>());
     assert_eq!(open_err.kind(), KindId::of::<Cancelled>());
+}
+
+#[derive(Plain)]
+#[kind("aether.test.bare_ping")]
+struct BarePing;
+
+#[derive(Plain)]
+#[kind("aether.test.bare_pong")]
+struct BarePong(u32);
+
+#[derive(Plain)]
+#[kind("aether.test.bare_fire")]
+struct BareFire;
+
+#[derive(Plain)]
+#[kind("aether.test.bare_done")]
+struct BareDone;
+
+#[derive(Plain)]
+#[kind("aether.test.bare_responder")]
+struct BareResponder;
+
+#[actor]
+impl BareResponder {
+    fn begin(responder: Self) -> Self {
+        responder
+    }
+
+    #[request]
+    fn ping(&mut self, _: BarePing) -> Result<BarePong, Fault> {
+        Ok(BarePong(7))
+    }
+
+    #[request]
+    fn fire(&mut self, _: BareFire) -> Result<BareDone, Fault> {
+        Ok(BareDone)
+    }
+}
+
+#[derive(Plain)]
+#[kind("aether.test.infallible_actor")]
+struct InfallibleActor {
+    ticks: u32,
+    last_pong: u32,
+    ended_seen: u32,
+    others_seen: u32,
+}
+
+#[actor(depends(BareResponder))]
+impl InfallibleActor {
+    fn begin(initial: Self) -> Self {
+        initial
+    }
+
+    fn end(self) {}
+
+    #[tell]
+    fn nudge(&mut self, _: BarePing) {
+        if self.ticks == 99 {
+            return;
+        }
+        self.ticks += 1;
+    }
+
+    #[on]
+    fn tick(&mut self, _: Tick) {
+        self.ticks += 10;
+    }
+
+    #[answer]
+    fn pong(&mut self, answered: Answered<BarePong>) {
+        if let Answered::Yes(BarePong(value)) = answered {
+            self.last_pong = value;
+        }
+    }
+
+    #[answer]
+    fn done(&mut self, _: Answered<BareDone>) {}
+
+    #[ended]
+    fn watched_ended(&mut self, _: Ended) {
+        self.ended_seen += 1;
+    }
+
+    #[others]
+    fn fallback(&mut self, _: Mail<'_>) {
+        self.others_seen += 1;
+    }
+}
+
+#[test]
+fn ask_bare_and_infallible_actor_handlers_work_end_to_end() {
+    // Catches `Toward::ask_bare` writing a mismatched context, contextless `#[answer]` failing to decode `NoContext`,
+    // or infallible `#[actor]` handlers breaking early returns and trait dispatch.
+    let target = seated(5, 2);
+    let table = Listed(vec![(target, ActorPath::new("aether.test.bare_responder"))]);
+    let (mut asked, mut keeping, mut instances) = (Asked::new(), Keeping::default(), Instances::default());
+    let keeps = keeping.keeps();
+    let source = seated(2, 1);
+    let turning = Turning::new(
+        ME,
+        &ROOT,
+        &Above::CHASSIS,
+        &table,
+        &(),
+        &mut asked,
+        &mut instances,
+        keeps,
+        0,
+        source,
+        CHAIN,
+        Tie::TELL,
+        Due::Never,
+    );
+    let mut turn =
+        turning.declaring::<InfallibleActor, Anyone>(Declared::of::<InfallibleActor>(), ErasedActorRef::new(source));
+    assert!(turn.to(ActorRef::<BareResponder>::new(target)).ask_bare(&BarePing).is_ok());
+    assert!(turn.to(ActorRef::<BareResponder>::new(target)).ask_bare(&BareFire).is_ok());
+
+    let asks: Vec<_> = asked.asks_mut().iter().map(|(_, awaited)| awaited.asking().clone()).collect();
+    assert_eq!(asks.len(), 2);
+    let ping_asking = &asks[0];
+    let fire_asking = &asks[1];
+    assert_eq!(ping_asking.answer, KindId::of::<BarePong>());
+    assert_eq!(fire_asking.answer, KindId::of::<BareDone>());
+    assert_eq!(ping_asking.context.read::<NoContext>(64), Ok(NoContext));
+    assert_eq!(fire_asking.context.read::<NoContext>(64), Ok(NoContext));
+
+    let mut actor = InfallibleActor { ticks: 0, last_pong: 0, ended_seen: 0, others_seen: 0 };
+    let chain = Chain { root: MailId { sender: target.id, count: 1 }, depth: 1 };
+    let run_item = |actor: &mut InfallibleActor, item: Item<'_>| {
+        let mut asked = Asked::new();
+        let mut instances = Instances::default();
+        let turning = Turning::new(
+            ME,
+            &ROOT,
+            &Above::CHASSIS,
+            &table,
+            &(),
+            &mut asked,
+            &mut instances,
+            Keeps::Claimed(Box::leak(Box::default())),
+            0,
+            target,
+            CHAIN,
+            Tie::TELL,
+            Due::Never,
+        );
+        Runs::turn(actor, item, turning)
+    };
+
+    let ping_mail =
+        Mail::new(KindId::of::<BarePing>(), &[], &PinSource::NOTHING, target, SenderType::ENGINE, chain, 64);
+    assert_eq!(run_item(&mut actor, Item::Mail(ping_mail)), Ok(()));
+    assert_eq!(actor.ticks, 1);
+
+    actor.ticks = 99;
+    let ping_early =
+        Mail::new(KindId::of::<BarePing>(), &[], &PinSource::NOTHING, target, SenderType::ENGINE, chain, 64);
+    assert_eq!(run_item(&mut actor, Item::Mail(ping_early)), Ok(()));
+    assert_eq!(actor.ticks, 99);
+
+    let tick_bytes = Written::of(&Tick { elapsed_nanos: 1, delta_nanos: 1 }).expect("tick bytes");
+    let tick_mail =
+        Mail::new(KindId::of::<Tick>(), tick_bytes.bytes(), &PinSource::NOTHING, target, SenderType::ENGINE, chain, 64);
+    assert_eq!(run_item(&mut actor, Item::Mail(tick_mail)), Ok(()));
+    assert_eq!(actor.ticks, 109);
+
+    let pong_bytes = Written::of(&BarePong(7)).expect("pong bytes");
+    let reply_mail = Mail::new(
+        KindId::of::<BarePong>(),
+        pong_bytes.bytes(),
+        &PinSource::NOTHING,
+        target,
+        SenderType::ENGINE,
+        chain,
+        64,
+    );
+    assert_eq!(run_item(&mut actor, Item::Answer { mail: reply_mail, asking: ping_asking }), Ok(()));
+    assert_eq!(actor.last_pong, 7);
+
+    let done_mail =
+        Mail::new(KindId::of::<BareDone>(), &[], &PinSource::NOTHING, target, SenderType::ENGINE, chain, 64);
+    assert_eq!(run_item(&mut actor, Item::Answer { mail: done_mail, asking: fire_asking }), Ok(()));
+
+    let ended = Ended::new(target, How::Closed);
+    assert_eq!(run_item(&mut actor, Item::Ended(ended)), Ok(()));
+    assert_eq!(actor.ended_seen, 1);
+
+    let other_mail =
+        Mail::new(KindId::of::<BareFire>(), &[], &PinSource::NOTHING, target, SenderType::ENGINE, chain, 64);
+    assert_eq!(run_item(&mut actor, Item::Mail(other_mail)), Ok(()));
+    assert_eq!(actor.others_seen, 1);
 }

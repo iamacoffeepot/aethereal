@@ -27,7 +27,7 @@ pub trait Kind: Schema {
 struct NoteOn { pitch: u8, velocity: u8 }
 ```
 
-The name is all an author writes. A kind is declared by `#[kind(name = "…")]` on its `Plain` or `Bound` derive, and the derive writes the implementation beside the schema and the codec:
+The name is all an author writes. A kind is declared by `#[kind("…")]` or `#[kind(name = "…")]` on its `Plain` or `Bound` derive (and equivalently on `#[aethereal_data::kind("…", …)]`), keeping the explicit wire literal mandatory so `KindId`s never drift, and the derive writes the implementation beside the schema and the codec:
 
 ```rust
 impl Kind for NoteOn {

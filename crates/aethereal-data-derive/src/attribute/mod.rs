@@ -3,7 +3,7 @@
 //! (ADR-0006).
 //!
 //! ```text
-//! #[kind(name = "…", erase(without = "host"))] #[derive(Bound)] struct S { gpu: Handle<Gpu>, … }
+//! #[kind("…", erase(without = "host"))] #[derive(Bound)] struct S { gpu: Handle<Gpu>, … }
 //!     ──> #[cfg(feature = "host")] #[derive(Bound)] struct S { gpu: Handle<Gpu>, … }
 //!         #[cfg(not(feature = "host"))] #[derive(Bound)] struct S { gpu: Handle<::aethereal_actor::Erased>, … }
 //!         impl Kind for S, once for each
@@ -21,10 +21,10 @@ use crate::plain::with_field_bounds;
 use erase::Erasures;
 use proc_macro2::{Span, TokenStream as TokenStream2};
 use quote::quote;
-use syn::meta::{self, ParseNestedMeta};
-use syn::parse::Parser;
-use syn::token::Paren;
-use syn::{Data, DeriveInput, Expr, ExprLit, Fields, Lit, LitStr, Type};
+use syn::meta;
+use syn::parse::{ParseStream, Parser};
+use syn::token::{Group, Paren};
+use syn::{Data, DeriveInput, Expr, ExprLit, Fields, Lit, LitStr, Path, Token, Type, parenthesized};
 
 /// What `#[kind(…)]` written as an attribute says.
 struct Options {
@@ -85,31 +85,12 @@ impl Options {
     /// The options `attribute` writes, refusing an unknown or repeated one, an `erase` with no `without`, and a
     /// `#[kind]` that says nothing.
     fn parse(attribute: TokenStream2) -> syn::Result<Self> {
-        let mut options = Self { name: None, erase: None };
-        meta::parser(|meta| {
-            if meta.path.is_ident("name") {
-                if options.name.is_some() {
-                    return Err(meta.error("`name` is written once"));
-                }
-                options.name = Some(literal(meta.value()?.parse()?)?);
-                return Ok(());
-            }
-            if meta.path.is_ident("erase") {
-                if options.erase.is_some() {
-                    return Err(meta.error("`erase` is written once"));
-                }
-                options.erase = Some(without(&meta)?);
-                return Ok(());
-            }
-
-            Err(meta.error("`kind` holds `name = \"…\"` and `erase(without = \"…\")`"))
-        })
-        .parse2(attribute)?;
+        let options = parse_options.parse2(attribute)?;
 
         let says_nothing = options.name.is_none() && options.erase.is_none();
         if says_nothing {
-            let message = "`kind` needs its name, `#[kind(name = \"…\")]`, or what it erases, `#[kind(erase(without = \
-                           \"…\"))]`";
+            let message = "`kind` needs its name, `#[kind(\"…\")]` or `#[kind(name = \"…\")]`, or what it erases, \
+                           `#[kind(erase(without = \"…\"))]`";
             return Err(syn::Error::new(Span::call_site(), message));
         }
 
@@ -117,15 +98,56 @@ impl Options {
     }
 }
 
+/// Parses `#[kind(…)]` attribute options, accepting bare `"…"`, `name = "…"`, and `erase(without = "…")`.
+fn parse_options(input: ParseStream<'_>) -> syn::Result<Options> {
+    let mut options = Options { name: None, erase: None };
+
+    while !input.is_empty() {
+        let is_literal = input.peek(Lit) || input.peek(Group);
+        if is_literal {
+            let expr: Expr = input.parse()?;
+            if options.name.is_some() {
+                return Err(syn::Error::new_spanned(expr, "`name` is written once"));
+            }
+            options.name = Some(literal(expr)?);
+        } else {
+            let path: Path = input.parse()?;
+            if path.is_ident("name") {
+                if options.name.is_some() {
+                    return Err(syn::Error::new_spanned(path, "`name` is written once"));
+                }
+                let _eq: Token![=] = input.parse()?;
+                options.name = Some(literal(input.parse()?)?);
+            } else if path.is_ident("erase") {
+                if options.erase.is_some() {
+                    return Err(syn::Error::new_spanned(path, "`erase` is written once"));
+                }
+                options.erase = Some(without(&path, input)?);
+            } else {
+                let message = "`kind` holds `\"…\"` (or `name = \"…\"`) and `erase(without = \"…\")`";
+                return Err(syn::Error::new_spanned(path, message));
+            }
+        }
+
+        if !input.is_empty() {
+            let _comma: Token![,] = input.parse()?;
+        }
+    }
+
+    Ok(options)
+}
+
 /// The feature of `erase(without = "…")`: written out, as which builds hold the type as written is the crate's to
 /// choose, never a default.
-fn without(meta: &ParseNestedMeta<'_>) -> syn::Result<LitStr> {
+fn without(erase: &Path, input: ParseStream<'_>) -> syn::Result<LitStr> {
     let message = "`erase` names the feature whose builds hold the type as written: `erase(without = \"…\")`";
-    if !meta.input.peek(Paren) {
-        return Err(meta.error(message));
+    if !input.peek(Paren) {
+        return Err(syn::Error::new_spanned(erase, message));
     }
+    let content;
+    parenthesized!(content in input);
     let mut found: Option<LitStr> = None;
-    meta.parse_nested_meta(|inner| {
+    meta::parser(|inner| {
         if !inner.path.is_ident("without") {
             return Err(inner.error(message));
         }
@@ -135,9 +157,10 @@ fn without(meta: &ParseNestedMeta<'_>) -> syn::Result<LitStr> {
         found = Some(literal(inner.value()?.parse()?)?);
 
         Ok(())
-    })?;
+    })
+    .parse2(content.parse()?)?;
 
-    found.ok_or_else(|| meta.error(message))
+    found.ok_or_else(|| syn::Error::new_spanned(erase, message))
 }
 
 /// The string literal `value` is, through the invisible groups a `macro_rules!` fragment wraps it in.

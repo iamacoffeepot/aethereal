@@ -1,10 +1,10 @@
 //! An actor block, read: its `begin` and `end`, its handlers by their role words, and its other items, checked as a
 //! whole (ADR-0059).
 
-use super::handler::{Handed, Handler};
+use super::handler::{Handed, Handler, is_unit_type, only_argument};
 use super::role::{self, Marked, Role};
 use quote::ToTokens;
-use syn::{Attribute, FnArg, Generics, ImplItem, ImplItemFn, ItemImpl, Type, parse_quote};
+use syn::{Attribute, FnArg, Generics, ImplItem, ImplItemFn, ItemImpl, ReturnType, Type, parse_quote};
 
 /// An actor block, read and checked.
 pub struct Block {
@@ -27,12 +27,14 @@ pub struct Begin {
     pub method: ImplItemFn,
     /// The actor's config: the type of `begin`'s first parameter.
     pub config: Type,
+    /// The written return type when `begin` returns `Self` directly instead of `Result<Self, Fault>`.
+    pub infallible: Option<Type>,
 }
 
 /// The actor's `end`.
 pub enum End {
     /// Written in the block, with an `Ending` it takes when it was written with none.
-    Written(Box<ImplItemFn>),
+    Written { method: Box<ImplItemFn>, infallible: bool },
     /// Left out: it ends with `Ok(())`.
     Default,
 }
@@ -104,8 +106,16 @@ impl Begin {
         if method.sig.inputs.len() == 1 {
             method.sig.inputs.push(parse_quote!(_: &mut ::aethereal_actor::Beginning<'_, Self>));
         }
+        let infallible = match &method.sig.output {
+            ReturnType::Default => {
+                let message = "`begin` returns `Result<Self, Fault>` or `Self`";
+                return Err(syn::Error::new_spanned(&method.sig.ident, message));
+            }
+            ReturnType::Type(_, returned) if only_argument(returned, "Result").is_some() => None,
+            ReturnType::Type(_, returned) => Some((**returned).clone()),
+        };
 
-        Ok(Self { method, config })
+        Ok(Self { method, config, infallible })
     }
 }
 
@@ -128,8 +138,12 @@ impl End {
         if method.sig.inputs.len() == 1 {
             method.sig.inputs.push(parse_quote!(_: &mut ::aethereal_actor::Ending<'_, Self>));
         }
+        let infallible = match &method.sig.output {
+            ReturnType::Default => true,
+            ReturnType::Type(_, returned) => is_unit_type(returned),
+        };
 
-        Ok(Self::Written(Box::new(method)))
+        Ok(Self::Written { method: Box::new(method), infallible })
     }
 }
 

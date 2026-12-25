@@ -485,3 +485,25 @@
 //! #[protocol(Ping(answer = Pong))]
 //! struct Pinging;
 //! ```
+
+//! A `#[request]` with no return type (infallible unit), at its name: a request must still answer its asker.
+//!
+//! ```compile_fail
+//! # use aethereal_actor::actor;
+//! # use aethereal_data::Plain;
+//! # #[derive(Plain)]
+//! # #[kind("aether.example.ping")]
+//! # struct Ping;
+//! # #[derive(Plain)]
+//! # #[kind("aether.example.bell")]
+//! # struct Bell;
+//! #[actor]
+//! impl Bell {
+//!     fn begin(bell: Self) -> Self {
+//!         bell
+//!     }
+//!
+//!     #[request]
+//!     fn ping(&mut self, _: Ping) {}
+//! }
+//! ```

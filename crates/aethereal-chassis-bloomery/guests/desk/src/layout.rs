@@ -2,7 +2,6 @@
 
 use crate::desk_state::{DockDrag, VoidDrawerDrag, VoidDrawerPos};
 use crate::items::RailSide;
-use crate::live::{DeskWindowClose, DeskWindowMode};
 use crate::{Desk, TIP_DELAY_MILLIS};
 use aethereal_actor::{Fault, Turn, path};
 use aethereal_bloomery_desk_ui::canvas::{DockAnchor, DragAction, ResizeAction, ToolMode, WindowChromeAction};
@@ -964,14 +963,14 @@ impl Desk {
         };
         self.window_mode = next;
         if let Some(window) = self.window.id() {
-            turn.to(path::<Windows>(())).ask(&SetMode { window, mode: next }, &DeskWindowMode)?;
+            turn.to(path::<Windows>(())).ask_bare(&SetMode { window, mode: next })?;
         }
         self.sync_stage_rect(turn)
     }
 
     pub fn window_close(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         if let Some(window) = self.window.id() {
-            turn.to(path::<Windows>(())).ask(&CloseWindow { window }, &DeskWindowClose)?;
+            turn.to(path::<Windows>(())).ask_bare(&CloseWindow { window })?;
         }
         Ok(())
     }

@@ -4,7 +4,7 @@
 use super::role::Role;
 use proc_macro2::TokenStream;
 use quote::{ToTokens, quote};
-use syn::{FnArg, GenericArgument, ImplItemFn, PathArguments, ReturnType, Signature, Type, TypePath};
+use syn::{FnArg, GenericArgument, ImplItemFn, PathArguments, ReturnType, Signature, Type, TypePath, parse_quote};
 
 /// A method that carries a role word.
 pub struct Handler {
@@ -17,14 +17,17 @@ pub struct Handler {
     pub turn: Turn,
     /// What it returns on `Ok`.
     pub answer: Type,
+    /// Whether the written signature returns `()` directly instead of `Result<(), Fault>`.
+    pub infallible: bool,
 }
 
 /// What a handler is handed, as its role reads its second parameter.
 pub enum Handed {
     /// A kind of mail, of a `#[request]`, a `#[tell]`, or a `#[refused]`, or the item of a stage, of an `#[on]`.
     Kind(Box<Type>),
-    /// The answer to an ask of `answer`, with the context the ask kept, of an `#[answer]`.
-    Answer { answer: Box<Type>, context: Box<Type> },
+    /// The answer to an ask of `answer`, with the context the ask kept, of an `#[answer]`. When `bare` is true, the
+    /// handler wrote `Answered<R>` alone and `context` defaults to `NoContext`.
+    Answer { answer: Box<Type>, context: Box<Type>, bare: bool },
     /// What the engine hands as it is, of an `#[ended]` or an `#[others]`.
     Item,
 }
@@ -67,9 +70,9 @@ impl Handler {
             let message = format!("{named} takes `&mut self`, what it handles, and its turn, and nothing more");
             return Err(syn::Error::new_spanned(extra, message));
         }
-        let answer = answer(role, sig)?;
+        let (answer, infallible) = answer(role, sig)?;
 
-        Ok(Self { role, method, handed, turn, answer })
+        Ok(Self { role, method, handed, turn, answer, infallible })
     }
 
     /// The kind it handles, for a role handed one.
@@ -86,7 +89,7 @@ impl Handler {
         match (&self.handed, self.role) {
             (Handed::Kind(kind), Role::Request | Role::Tell | Role::Refused) => kind.to_token_stream(),
             (Handed::Kind(stage), _) => quote!(::aethereal_actor::On<#stage>),
-            (Handed::Answer { answer, context }, _) => quote!(::aethereal_actor::Answer<#answer, #context>),
+            (Handed::Answer { answer, context, .. }, _) => quote!(::aethereal_actor::Answer<#answer, #context>),
             (Handed::Item, Role::Ended) => quote!(::aethereal_actor::Ended),
             (Handed::Item, _) => quote!(::aethereal_actor::Others),
         }
@@ -140,6 +143,15 @@ impl Handed {
                 Ok(Self::Kind(Box::new(ty.clone())))
             }
             Role::Answer => {
+                if let Some(answer) = only_argument(ty, "Answered") {
+                    let context: Type = parse_quote!(::aethereal_actor::NoContext);
+                    return Ok(Self::Answer {
+                        answer: Box::new(answer.clone()),
+                        context: Box::new(context),
+                        bare: true,
+                    });
+                }
+
                 let Type::Tuple(tuple) = ty else {
                     return Err(unanswered(ty));
                 };
@@ -151,7 +163,7 @@ impl Handed {
                     return Err(unanswered(answered));
                 };
 
-                Ok(Self::Answer { answer: Box::new(answer.clone()), context: Box::new(context.clone()) })
+                Ok(Self::Answer { answer: Box::new(answer.clone()), context: Box::new(context.clone()), bare: false })
             }
             Role::Ended | Role::Others => Ok(Self::Item),
         }
@@ -185,41 +197,55 @@ impl Turn {
     }
 }
 
-/// What a handler of `role` with the signature `sig` returns on `Ok`, refusing a return type its role cannot take: a
-/// `#[request]` answers, so returns no `()`, and a handler of any other role but `#[refused]` answers nothing.
-fn answer(role: Role, sig: &Signature) -> syn::Result<Type> {
+/// What a handler of `role` with the signature `sig` returns on `Ok`, and whether it is written infallibly, refusing a
+/// return type its role cannot take: a `#[request]` answers, so returns no `()`, and a handler of any other role but
+/// `#[refused]` answers nothing (returning `Result<(), Fault>` or `()`).
+fn answer(role: Role, sig: &Signature) -> syn::Result<(Type, bool)> {
     let named = role.named();
+    let allows_infallible_unit = matches!(role, Role::Tell | Role::Answer | Role::On | Role::Ended | Role::Others);
     let ReturnType::Type(_, returned) = &sig.output else {
+        if allows_infallible_unit {
+            return Ok((parse_quote!(()), true));
+        }
         let message = format!("{named} returns {}", role.returns());
         return Err(syn::Error::new_spanned(&sig.ident, message));
     };
+
+    if allows_infallible_unit && is_unit_type(returned) {
+        return Ok((parse_quote!(()), true));
+    }
+
     let Some(answer) = only_argument(returned, "Result") else {
         let message = format!("{named} returns {}", role.returns());
         return Err(syn::Error::new_spanned(returned, message));
     };
-    let is_unit = matches!(answer, Type::Tuple(tuple) if tuple.elems.is_empty());
+    let is_unit = is_unit_type(answer);
 
     match role {
         Role::Request if is_unit => {
-            let message = "a `#[request]` answers its asker, and returns `Result<A, Fault>`, `Result<Later<A>, \
-                           Fault>`, or `Result<Reply<A>, Fault>`: a handler that answers nothing is a `#[tell]`";
+            let message = "a `#[request]` answers its asker, and returns `Result<A, Fault>`, `Result<Later<A>,                            Fault>`, or `Result<Reply<A>, Fault>`: a handler that answers nothing is a `#[tell]`";
             Err(syn::Error::new_spanned(returned, message))
         }
         Role::Tell if !is_unit => {
-            let message = "a `#[tell]` answers nothing, and returns `Result<(), Fault>`: a handler that answers is a \
-                           `#[request]`";
+            let message = "a `#[tell]` answers nothing, and returns `Result<(), Fault>` or `()`: a handler that                            answers is a `#[request]`";
             Err(syn::Error::new_spanned(returned, message))
         }
         Role::Answer | Role::On | Role::Ended | Role::Others if !is_unit => {
-            let message = format!("{named} returns `Result<(), Fault>`: what the engine brings is not answered");
+            let message =
+                format!("{named} returns `Result<(), Fault>` or `()`: what the engine brings is not answered");
             Err(syn::Error::new_spanned(returned, message))
         }
-        _ => Ok(answer.clone()),
+        _ => Ok((answer.clone(), false)),
     }
 }
 
+/// Whether `ty` is the unit tuple `()`.
+pub fn is_unit_type(ty: &Type) -> bool {
+    matches!(ty, Type::Tuple(tuple) if tuple.elems.is_empty())
+}
+
 /// The first type argument of `ty` when it is a path whose last segment is `name`.
-fn only_argument<'a>(ty: &'a Type, name: &str) -> Option<&'a Type> {
+pub fn only_argument<'a>(ty: &'a Type, name: &str) -> Option<&'a Type> {
     let Type::Path(TypePath { path, .. }) = ty else {
         return None;
     };
@@ -241,10 +267,9 @@ const fn is_mut_reference(receiver: &syn::Receiver) -> bool {
     receiver.reference.is_some() && receiver.mutability.is_some()
 }
 
-/// The refusal of a second parameter of an `#[answer]` that is not `(Answered<R>, C)`.
+/// The refusal of a second parameter of an `#[answer]` that is not `(Answered<R>, C)` or `Answered<R>`.
 fn unanswered(ty: impl ToTokens) -> syn::Error {
-    let message = "an `#[answer]` is handed `(Answered<R>, C)`: the answer to an ask of `R`, and the context the ask \
-                   kept";
+    let message = "an `#[answer]` is handed `(Answered<R>, C)` or `Answered<R>`: the answer to an ask of `R`, with or                    without the context the ask kept";
 
     syn::Error::new_spanned(ty, message)
 }
