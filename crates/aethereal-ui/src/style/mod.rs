@@ -69,8 +69,22 @@ pub struct Style {
     /// Optional fill drawn in place of `background` while a main-button press is held on this widget. `None` falls
     /// back to `hover_background` or the widget's own press shading.
     pub press_background: Option<Colour>,
+    /// Whether children extending past this box are clipped to its content box.
+    pub overflow: Overflow,
     /// A line around its box, inside it: it takes room from the content as padding does.
     pub border: Border,
+    /// Optional border along the top edge, overriding `border` on that side when `Some`.
+    pub border_top: Option<Border>,
+    /// Optional border along the right edge, overriding `border` on that side when `Some`.
+    pub border_right: Option<Border>,
+    /// Optional border along the bottom edge, overriding `border` on that side when `Some`.
+    pub border_bottom: Option<Border>,
+    /// Optional border along the left edge, overriding `border` on that side when `Some`.
+    pub border_left: Option<Border>,
+    /// Optional border drawn while the pointer is over this widget or its subtree.
+    pub hover_border: Option<Border>,
+    /// Optional border drawn while a main-button press is held on this widget.
+    pub press_border: Option<Border>,
     /// How far each corner of its box is rounded, in logical pixels.
     pub radius: f32,
     /// Optional drop shadow cast behind the box: `None` uses the screen's default (no shadow in normal flow, automatic
@@ -82,6 +96,12 @@ pub struct Style {
     pub font_size: f32,
     /// What it draws its content in: its text, a bar's fill, and the tint of an image.
     pub colour: Colour,
+    /// Optional content colour drawn in place of `colour` while the pointer is over this widget or an interactive
+    /// ancestor covering it.
+    pub hover_colour: Option<Colour>,
+    /// Optional content colour drawn in place of `colour` while a main-button press is held on this widget or an
+    /// interactive ancestor covering it.
+    pub press_colour: Option<Colour>,
     /// Where each line of its text is set within its box.
     pub text_align: Align,
     /// Whether its text wraps at spaces to fit its box or stays unbroken on one line.
@@ -119,19 +139,30 @@ impl Style {
             rows,
             column,
             row,
+            overflow,
             background: _,
             hover_background: _,
             press_background: _,
-            border,
+            border: _,
+            border_top: _,
+            border_right: _,
+            border_bottom: _,
+            border_left: _,
+            hover_border: _,
+            press_border: _,
             radius: _,
             shadow: _,
             font,
             font_size,
             colour: _,
+            hover_colour: _,
+            press_colour: _,
             text_align: _,
             text_flow,
             outline,
         } = self;
+        let borders = self.border_edges();
+        let other_borders = other.border_edges();
 
         let outline_width = |rim: Outline| match rim {
             Outline::None => 0.0_f32,
@@ -161,11 +192,52 @@ impl Style {
             && rows == &other.rows
             && column == &other.column
             && row == &other.row
-            && border.width.to_bits() == other.border.width.to_bits()
+            && overflow == &other.overflow
+            && borders.left.width.to_bits() == other_borders.left.width.to_bits()
+            && borders.right.width.to_bits() == other_borders.right.width.to_bits()
+            && borders.top.width.to_bits() == other_borders.top.width.to_bits()
+            && borders.bottom.width.to_bits() == other_borders.bottom.width.to_bits()
             && font == &other.font
             && font_size.to_bits() == other.font_size.to_bits()
             && text_flow == &other.text_flow
             && outline_width(*outline).to_bits() == outline_width(other.outline).to_bits()
+    }
+
+    /// Resolved border on each side, with any per-side `border_*` overriding the uniform `border`.
+    #[must_use]
+    pub const fn border_edges(&self) -> Edges<Border> {
+        let left = match self.border_left {
+            Some(border) => border,
+            None => self.border,
+        };
+        let right = match self.border_right {
+            Some(border) => border,
+            None => self.border,
+        };
+        let top = match self.border_top {
+            Some(border) => border,
+            None => self.border,
+        };
+        let bottom = match self.border_bottom {
+            Some(border) => border,
+            None => self.border,
+        };
+
+        Edges { left, right, top, bottom }
+    }
+
+    /// Whether any side of this box has a non-zero border width.
+    #[must_use]
+    pub fn has_border(&self) -> bool {
+        let edges = self.border_edges();
+
+        edges.left.width > 0.0 || edges.right.width > 0.0 || edges.top.width > 0.0 || edges.bottom.width > 0.0
+    }
+
+    /// Whether this style specifies any hover-triggered paint override.
+    #[must_use]
+    pub const fn has_hover_style(&self) -> bool {
+        self.hover_background.is_some() || self.hover_border.is_some() || self.hover_colour.is_some()
     }
 }
 
@@ -198,15 +270,24 @@ impl Default for Style {
             rows: Vec::new(),
             column: Placed::Auto,
             row: Placed::Auto,
+            overflow: Overflow::Visible,
             background: Colour::CLEAR,
             hover_background: None,
             press_background: None,
-            border: Border { width: 0.0, colour: Colour::CLEAR },
+            border: Border::NONE,
+            border_top: None,
+            border_right: None,
+            border_bottom: None,
+            border_left: None,
+            hover_border: None,
+            press_border: None,
             radius: 0.0,
             shadow: None,
             font: Font::Sans,
             font_size: 16.0,
             colour: Colour::WHITE,
+            hover_colour: None,
+            press_colour: None,
             text_align: Align::Left,
             text_flow: Flow::Wraps,
             outline: Outline::None,
@@ -317,12 +398,39 @@ pub enum Placed {
     Span(u16),
 }
 
+/// Whether a container's children may draw and receive hits outside its box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Overflow {
+    /// Children are not clipped to this box.
+    #[default]
+    Visible,
+    /// Children are clipped to this box's content area for both drawing and pointer hits.
+    Clip,
+}
+
 /// A line around a box, inside it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Border {
     /// Logical pixels.
     pub width: f32,
     pub colour: Colour,
+}
+
+impl Border {
+    /// No border.
+    pub const NONE: Self = Self { width: 0.0, colour: Colour::CLEAR };
+
+    /// A border `width` logical pixels wide in `colour`.
+    #[must_use]
+    pub const fn new(width: f32, colour: Colour) -> Self {
+        Self { width, colour }
+    }
+}
+
+impl Default for Border {
+    fn default() -> Self {
+        Self::NONE
+    }
 }
 
 /// Analytical drop shadow cast behind a widget's box, in logical pixels.

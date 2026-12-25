@@ -182,7 +182,7 @@ impl Element for HoverCard {
             ));
         }
 
-        let popup = Popup { side, modal: false, inside: Inside::Stays, trigger: Trigger::Hover };
+        let popup = Popup { side, modal: false, inside: Inside::Stays, trigger: Trigger::Hover, ..Popup::new() };
         Element::styled(popup, segment, style, popup_children)
     }
 }

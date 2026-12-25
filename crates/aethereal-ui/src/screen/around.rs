@@ -14,12 +14,13 @@
 //!          else:     each where it stands
 //! ```
 
-use super::Slot;
+use super::{Slot, Standing};
 use crate::layout::Boxed;
-use crate::style::composite_over;
+use crate::style::{Overflow, composite_over};
 use crate::tree::{ByPath, Flat, Segment};
-use crate::widget::{Arrange, Laid, Span};
+use crate::widget::{Arrange, Hovered, Laid, Span};
 use aethereal_math::{Rect2, Vec2};
+use aethereal_render::draw_list::Pointer;
 use aethereal_render::text::Colour;
 
 /// Where each node of a tree being listed stands, as its parent hands it on in tree order: how far the scrolls around
@@ -35,6 +36,8 @@ pub(super) struct Around {
     lifted: Vec<Vec2>,
     covered: Vec<bool>,
     backdrops: Vec<Colour>,
+    parent_hovered: Vec<bool>,
+    parent_pressed: Vec<bool>,
 }
 
 /// Where a node stands: laid in the screen's own coordinates, as input and popups find it, and as it is drawn in the
@@ -79,6 +82,8 @@ impl Around {
             lifted: vec![Vec2::ZERO; count],
             covered: vec![false; count],
             backdrops: vec![Colour::CLEAR; count],
+            parent_hovered: vec![false; count],
+            parent_pressed: vec![false; count],
         }
     }
 
@@ -108,7 +113,18 @@ impl Around {
         let drawn = |rect: Rect2| Rect2 { min: rect.min - lifted, max: rect.max - lifted };
         let drawing = Laid { rect: drawn(boxed.rect), content: drawn(boxed.content), clip: self.cuts[at], ..laid };
         let (slide, cut, region, cull) = match holding {
-            Holding::Flows => (Vec2::ZERO, clip, self.cuts[at], self.culls[at]),
+            Holding::Flows => {
+                if flat.node.style().overflow == Overflow::Clip {
+                    (
+                        Vec2::ZERO,
+                        clip.intersection(content),
+                        self.cuts[at].intersection(drawing.content),
+                        self.culls[at],
+                    )
+                } else {
+                    (Vec2::ZERO, clip, self.cuts[at], self.culls[at])
+                }
+            }
             Holding::Slides { slide, cut } => {
                 let child_moved = self.moved[at] + slide;
                 let has_area = cut.max.x > cut.min.x && cut.max.y > cut.min.y;
@@ -147,6 +163,8 @@ impl Around {
         self.culls[content] = grown(screen);
         self.lifted[content] = shift;
         self.backdrops[content] = Colour::CLEAR;
+        self.parent_hovered[content] = false;
+        self.parent_pressed[content] = false;
     }
 
     /// Whether a widget drawn at `rect` (in its listed coordinates) lies within the culling window of the node at
@@ -174,6 +192,42 @@ impl Around {
     /// The composited surface colour of the ancestors behind the node at `at`.
     pub fn backdrop(&self, at: usize) -> Colour {
         self.backdrops[at]
+    }
+
+    /// Whether an enclosing interactive widget covering the node at `at` is hovered or pressed.
+    pub fn parent_interaction(&self, at: usize) -> (bool, bool) {
+        (self.parent_hovered[at], self.parent_pressed[at])
+    }
+
+    /// Hands on interactive hover and press state from `node` to its passive descendants (so `hover_colour` and
+    /// `press_colour` on a `Button`'s child `Text` or `Svg` respond to the `Button`'s hover and press).
+    pub fn propagate_interaction(
+        &mut self,
+        (node, at): (&Flat<'_>, usize),
+        flat: &[Flat<'_>],
+        state: &[u8],
+        standing: Standing,
+        open: bool,
+    ) {
+        let widget = node.node.widget();
+        let (hovered, pressed) = if widget.draws_hover() && !widget.disabled() {
+            (standing.hovered == Hovered::Yes, standing.pressed)
+        } else if widget.pointer(state) != Pointer::Ignores {
+            (false, false)
+        } else {
+            (self.parent_hovered[at], self.parent_pressed[at])
+        };
+        for child in node.children {
+            let held = flat[*child].path.segments().last() == Some(&Segment::Place(0));
+            let lifted = open && !held;
+            if lifted {
+                self.parent_hovered[*child] = false;
+                self.parent_pressed[*child] = false;
+            } else {
+                self.parent_hovered[*child] = hovered;
+                self.parent_pressed[*child] = pressed;
+            }
+        }
     }
 
     /// Hands on to the children of `node`, at `at` among `flat`, whether a widget around them blocks the pointer: one

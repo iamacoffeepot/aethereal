@@ -2,7 +2,7 @@
 //! how the widget arranges its children, the room it keeps for its own drawing inside its border; under a `Stack`, its
 //! cell the stack's one, and under a scroll, never shrunk to fit.
 
-use super::{Alignment, Distribute, Edges, Length, Placed, SelfAlign, Space, Style, Track};
+use super::{Alignment, Distribute, Edges, Length, Overflow as StyleOverflow, Placed, SelfAlign, Space, Style, Track};
 use crate::widget::{Arrange, Axis};
 use taffy::{
     AlignContent, AlignItems, Dimension, Display, FlexDirection, FlexWrap, GridPlacement, GridTemplateComponent,
@@ -40,9 +40,10 @@ pub fn flow(style: &Style, arrange: Arrange, parent: Parent, room: Edges<f32>, s
         Arrange::Flex(Axis::Column) | Arrange::Scroll(Axis::Column) => (Display::Flex, FlexDirection::Column),
         Arrange::Grid | Arrange::Stack | Arrange::Popup(_) => (Display::Grid, FlexDirection::Row),
     };
-    let overflow = match arrange {
-        Arrange::Scroll(_) => Overflow::Hidden,
-        Arrange::Flex(_) | Arrange::Grid | Arrange::Stack | Arrange::Leaf | Arrange::Popup(_) => Overflow::Visible,
+    let overflow = match (arrange, style.overflow) {
+        (Arrange::Scroll(_), _) => Overflow::Hidden,
+        (_, StyleOverflow::Clip) => Overflow::Clip,
+        (_, StyleOverflow::Visible) => Overflow::Visible,
     };
     let flex_shrink = match parent {
         Parent::Scroll => 0.0,
@@ -57,8 +58,13 @@ pub fn flow(style: &Style, arrange: Arrange, parent: Parent, room: Edges<f32>, s
     } else {
         FlexWrap::NoWrap
     };
-    let border = style.border.width * scale;
-    let bordered = |room: f32| LengthPercentage::length(border + room);
+    let borders = style.border_edges();
+    let border_rect = Rect {
+        left: LengthPercentage::length(borders.left.width.mul_add(scale, room.left)),
+        right: LengthPercentage::length(borders.right.width.mul_add(scale, room.right)),
+        top: LengthPercentage::length(borders.top.width.mul_add(scale, room.top)),
+        bottom: LengthPercentage::length(borders.bottom.width.mul_add(scale, room.bottom)),
+    };
 
     taffy::Style {
         display,
@@ -69,7 +75,7 @@ pub fn flow(style: &Style, arrange: Arrange, parent: Parent, room: Edges<f32>, s
         max_size: Size { width: length(style.max_width, scale), height: length(style.max_height, scale) },
         margin: edges(style.margin, |side| length(side, scale)),
         padding: edges(style.padding, |side| space(side, scale)),
-        border: edges(room, bordered),
+        border: border_rect,
         overflow: Point { x: overflow, y: overflow },
         gap: Size { width: space(style.gap.columns, scale), height: space(style.gap.rows, scale) },
         flex_grow: style.grow,

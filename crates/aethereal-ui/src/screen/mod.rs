@@ -85,7 +85,7 @@ use crate::draw::{Content, layered};
 use crate::fonts::{Asker, Fonts, Measuring, Texts};
 use crate::layout::{Boxed, Laidout, Layouts, Placement};
 use crate::marks::Marks;
-use crate::style::{Shadow, Style};
+use crate::style::{Border, Edges, Shadow, Style};
 use crate::table::{Focus, Table};
 use crate::tree::{
     ByPath, Composite, Difference, Flat, Flattened, KeyPath, Look, Memos, Node, Segment, Shape, Tree, TreeRefused,
@@ -794,7 +794,7 @@ impl Screen {
             let Some(node) = tree.find(&ancestor) else {
                 continue;
             };
-            if !node.widget().disabled() && (node.style().hover_background.is_some() || node.widget().draws_hover()) {
+            if !node.widget().disabled() && (node.style().has_hover_style() || node.widget().draws_hover()) {
                 return true;
             }
         }
@@ -953,7 +953,7 @@ impl Screen {
             if let Some(popper) = opens {
                 let anchor_at = popper.anchor_at(&self.table, node.path);
                 let placing = (at, popper, &laid, anchor_at, viewport.rect());
-                lift((&mut out.layers, &mut surfaces, &mut around), (flat, &boxes, &ends), placing);
+                lift((&mut out, &mut surfaces, &mut around), (flat, &boxes, &ends), placing);
             }
 
             let reading = reading_of(
@@ -967,6 +967,7 @@ impl Screen {
                 &mut out,
             );
             around.cover((node, at), flat, blocks, opens.is_some());
+            around.propagate_interaction((node, at), flat, reading.state, reading.standing, opens.is_some());
             laid_out.push((node.path.clone(), laid));
         }
         out.layers.settle(&mut out.pending, usize::MAX);
@@ -1292,6 +1293,7 @@ struct Standing {
     lit: Lit,
     dragged: Dragged,
     hovered: Hovered,
+    pressed: bool,
     covered: bool,
     backdrop: Colour,
     elevated: Elevated,
@@ -1313,10 +1315,11 @@ impl Standing {
     /// and its popup elevation surface kind `elevated`.
     fn of(
         node: &Flat<'_>,
+        state: &[u8],
         (focus, steering, selected): (&Focus, Steering, Selected),
         lit: Option<&KeyPath>,
         (grip, reached): (&Grip, &[KeyPath]),
-        (covered, backdrop): (bool, Colour),
+        (covered, backdrop, (parent_hovered, parent_pressed)): (bool, Colour, (bool, bool)),
         elevated: Elevated,
     ) -> Self {
         let focused = match (focus, steering) {
@@ -1334,8 +1337,10 @@ impl Standing {
             }
             Grip::Dragging { .. } | Grip::Pressed { .. } | Grip::Loose => Dragged::Not,
         };
-        let is_popup = popper(node.node.widget()).is_some();
-        let on = reached.iter().any(|hit| {
+        let widget = node.node.widget();
+        let is_popup = popper(widget).is_some();
+        let passive = widget.pointer(state) == Pointer::Ignores;
+        let on_self = reached.iter().any(|hit| {
             *hit == *node.path
                 || if is_popup {
                     anchors(node.path, hit)
@@ -1343,13 +1348,15 @@ impl Standing {
                     node.path.holds(hit)
                 }
         });
+        let on = on_self || (passive && parent_hovered);
         let hovered = if on {
             Hovered::Yes
         } else {
             Hovered::No
         };
+        let pressed = !widget.disabled() && (widget.pressed(state) || (passive && parent_pressed));
 
-        Self { focused, selected, lit, dragged, hovered, covered, backdrop, elevated }
+        Self { focused, selected, lit, dragged, hovered, pressed, covered, backdrop, elevated }
     }
 }
 
@@ -1380,34 +1387,28 @@ fn listed<'flat>(
     let widget = node.node.widget();
     let style = node.node.style();
     let over = popper(widget).is_some_and(Popper::over);
-    let background = if widget.disabled() {
-        style.background
-    } else if widget.pressed(state) {
-        style.press_background.or(style.hover_background).unwrap_or(style.background)
-    } else if hovered == Hovered::Yes {
-        style.hover_background.unwrap_or(style.background)
+    let disabled = widget.disabled();
+    let active_press = !disabled && standing.pressed;
+    let active_hover = !disabled && hovered == Hovered::Yes;
+    draw_box_surface(
+        style,
+        &laid,
+        (active_hover, active_press, standing.elevated),
+        &mut Draws::new(pieces, measuring, focused, lit),
+    );
+    let colour = if active_press {
+        style.press_colour.or(style.hover_colour).unwrap_or(style.colour)
+    } else if active_hover {
+        style.hover_colour.unwrap_or(style.colour)
     } else {
-        style.background
+        style.colour
     };
-    let has_box = background.alpha > 0.0 || style.border.width > 0.0;
-    if let Some(draw) = shadow_draw_of(style, &laid, standing.elevated, has_box) {
-        Draws::new(pieces, measuring, focused, lit).shadow(draw);
-    }
-    if has_box {
-        Draws::new(pieces, measuring, focused, lit).quad(Quad {
-            rect: laid.rect,
-            clip: laid.clip,
-            colour: background,
-            border_width: style.border.width * laid.scale,
-            border_colour: style.border.colour,
-            radius: style.radius * laid.scale,
-            sample: Sample::Solid,
-        });
-    }
+    let tinted = (colour != style.colour).then(|| Style { colour, ..style.clone() });
+    let drawn_style = tinted.as_ref().unwrap_or(style);
     let beneath = pieces.len();
     widget.draw(
         state,
-        style,
+        drawn_style,
         &laid,
         &mut Draws::new(pieces, measuring, focused, lit).selecting(selected).hovering(hovered).with_backdrop(backdrop),
     );
@@ -1468,9 +1469,9 @@ fn reading_of<'state>(
         &[KeyPath],
     ),
 ) -> Reading<'state> {
-    let context = (around.covered(at), around.backdrop(at));
-    let standing = Standing::of(node, (focus, steering, selected), lit, (grip, reached), context, elevated);
     let state = table.bytes_at(at, node.path).unwrap_or_default();
+    let context = (around.covered(at), around.backdrop(at), around.parent_interaction(at));
+    let standing = Standing::of(node, state, (focus, steering, selected), lit, (grip, reached), context, elevated);
     Reading { laid, state, standing, live: surface.touch == Touch::Live }
 }
 
@@ -1487,9 +1488,110 @@ fn prune_reached(reached: &mut Vec<KeyPath>, hover: &mut Hover, flat: &[Flat<'_>
     }
 }
 
+/// Draws a widget's resolved shadow, background fill, and uniform or per-side borders beneath its own content.
+fn draw_box_surface(
+    style: &Style,
+    laid: &Laid,
+    (active_hover, active_press, elevated): (bool, bool, Elevated),
+    draws: &mut Draws<'_, '_>,
+) {
+    let background = if active_press {
+        style.press_background.or(style.hover_background).unwrap_or(style.background)
+    } else if active_hover {
+        style.hover_background.unwrap_or(style.background)
+    } else {
+        style.background
+    };
+    let border_override = if active_press {
+        style.press_border.or(style.hover_border)
+    } else if active_hover {
+        style.hover_border
+    } else {
+        None
+    };
+    let borders = border_override.map_or_else(|| style.border_edges(), Edges::all);
+    let any_border =
+        borders.left.width > 0.0 || borders.right.width > 0.0 || borders.top.width > 0.0 || borders.bottom.width > 0.0;
+    let has_box = background.alpha > 0.0 || any_border;
+    if let Some(draw) = shadow_draw_of(style, laid, elevated, has_box) {
+        draws.shadow(draw);
+    }
+    if !has_box {
+        return;
+    }
+    let uniform = borders.left == borders.right && borders.left == borders.top && borders.left == borders.bottom;
+    if uniform {
+        draws.quad(Quad {
+            rect: laid.rect,
+            clip: laid.clip,
+            colour: background,
+            border_width: borders.left.width * laid.scale,
+            border_colour: borders.left.colour,
+            radius: style.radius * laid.scale,
+            sample: Sample::Solid,
+        });
+    } else {
+        if background.alpha > 0.0 {
+            draws.quad(Quad {
+                rect: laid.rect,
+                clip: laid.clip,
+                colour: background,
+                border_width: 0.0,
+                border_colour: Colour::CLEAR,
+                radius: style.radius * laid.scale,
+                sample: Sample::Solid,
+            });
+        }
+        draw_border_edges(draws, laid.rect, laid.clip, borders, laid.scale);
+    }
+}
+
+/// Draws non-uniform per-side border strips inside `rect`, avoiding corner double-blending between horizontal and
+/// vertical edges.
+fn draw_border_edges(draws: &mut Draws<'_, '_>, rect: Rect2, clip: Rect2, borders: Edges<Border>, scale: f32) {
+    let top_width = (borders.top.width * scale).max(0.0);
+    let bottom_width = (borders.bottom.width * scale).max(0.0);
+    let left_width = (borders.left.width * scale).max(0.0);
+    let right_width = (borders.right.width * scale).max(0.0);
+    let mut strip = |area: Rect2, colour: Colour| {
+        if area.is_empty() || colour.alpha <= 0.0 {
+            return;
+        }
+        draws.quad(Quad {
+            rect: area,
+            clip,
+            colour,
+            border_width: 0.0,
+            border_colour: colour,
+            radius: 0.0,
+            sample: Sample::Solid,
+        });
+    };
+    if top_width > 0.0 {
+        let max_y = (rect.min.y + top_width).min(rect.max.y);
+        strip(Rect2 { min: rect.min, max: Vec2::new(rect.max.x, max_y) }, borders.top.colour);
+    }
+    if bottom_width > 0.0 {
+        let min_y = (rect.max.y - bottom_width).max(rect.min.y);
+        strip(Rect2 { min: Vec2::new(rect.min.x, min_y), max: rect.max }, borders.bottom.colour);
+    }
+    let inner_top = (rect.min.y + top_width).min(rect.max.y);
+    let inner_bottom = (rect.max.y - bottom_width).max(inner_top);
+    if left_width > 0.0 {
+        let max_x = (rect.min.x + left_width).min(rect.max.x);
+        let area = Rect2 { min: Vec2::new(rect.min.x, inner_top), max: Vec2::new(max_x, inner_bottom) };
+        strip(area, borders.left.colour);
+    }
+    if right_width > 0.0 {
+        let min_x = (rect.max.x - right_width).max(rect.min.x);
+        let area = Rect2 { min: Vec2::new(min_x, inner_top), max: Vec2::new(rect.max.x, inner_bottom) };
+        strip(area, borders.right.colour);
+    }
+}
+
 /// Whether `style` fills its box: a background or a border, drawn beneath its widget.
 fn fills(style: &Style) -> bool {
-    style.background.alpha > 0.0 || style.border.width > 0.0
+    style.background.alpha > 0.0 || style.has_border()
 }
 
 /// How the pointer reaches the widget of `node`, its state `state`, standing as `standing` says: as it says; or, when it
@@ -1500,7 +1602,7 @@ fn fills(style: &Style) -> bool {
 fn reach(node: &Node, state: &[u8], standing: Standing) -> Pointer {
     let pointer = node.widget().pointer(state);
     let drags = node.drag().is_some();
-    let solid = (fills(node.style()) || node.style().hover_background.is_some()) && !standing.covered;
+    let solid = (fills(node.style()) || node.style().has_hover_style()) && !standing.covered;
     let takes = node.drop_target().is_some();
     let reached = match pointer {
         Pointer::Ignores if drags => Pointer::Blocks(Cursor::Grab),

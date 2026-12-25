@@ -1102,3 +1102,207 @@ fn clear_button_inherits_ancestor_backdrop_for_hover_and_focus_ring_contrast() {
     let dark_ring = on_dark[1].1.expect("focus ring border colour");
     assert!(dark_ring.red > 0.9 && dark_ring.alpha > 0.5, "dark surface uses light focus ring: {on_dark:?}");
 }
+
+#[test]
+fn slider_raises_change_while_dragging_and_commit_once_on_release_and_keyboard_step() {
+    use aethereal_window::Button as MouseButton;
+    // Catches Slider::commit firing on every intermediate move (polluting undo history), failing to fire on release,
+    // or failing to commit on keyboard step changes.
+    let mut screen = screen();
+    let slider = |value: f32| {
+        Tree::new(Node::new(
+            Segment::Place(0),
+            Column,
+            Style::default(),
+            vec![Node::new(
+                Segment::Place(0),
+                Slider::new(value, 0.0, 10.0, 1.0, Ev::Slid).commit(Ev::Click(99)),
+                sized(100.0, 10.0),
+                vec![],
+            )],
+        ))
+    };
+    let slider_path = child(0);
+
+    laid(&mut screen, slider(0.0), &[]);
+    let entry = hit(&screen, &slider_path);
+
+    let down = point(&mut screen, entry, PointerEvent::PointerDown { x: 20.0, y: 5.0, button: MouseButton::Main });
+    assert_eq!(raised(down), vec![Raised::Number(Ev::Slid, 2.0)]);
+
+    laid(&mut screen, slider(2.0), &[]);
+    let mid = point(&mut screen, entry, PointerEvent::PointerMoved { x: 60.0, y: 5.0 });
+    assert_eq!(raised(mid), vec![Raised::Number(Ev::Slid, 6.0)], "intermediate drag move raises change only");
+
+    laid(&mut screen, slider(6.0), &[]);
+    let up = point(
+        &mut screen,
+        entry,
+        PointerEvent::PointerUp { x: 60.0, y: 5.0, button: MouseButton::Main, over: over(entry, 60.0, 5.0) },
+    );
+    assert_eq!(raised(up), vec![Raised::Number(Ev::Click(99), 6.0)], "pointer release commits once with final value");
+
+    // A stray pointer-up without an active drag must not fire commit.
+    let stray = point(
+        &mut screen,
+        entry,
+        PointerEvent::PointerUp { x: 60.0, y: 5.0, button: MouseButton::Main, over: over(entry, 60.0, 5.0) },
+    );
+    assert!(raised(stray).is_empty());
+
+    // Keyboard step raises both change and commit.
+    laid(&mut screen, slider(6.0), &[]);
+    let declared = keys(&screen, Role::Screen);
+    let stepped = key_down(&mut screen, declared, "ArrowRight", "ArrowRight");
+    assert_eq!(raised(stepped), vec![Raised::Number(Ev::Slid, 7.0), Raised::Number(Ev::Click(99), 7.0)]);
+}
+
+#[test]
+fn per_side_borders_inset_layout_and_draw_edge_strips_without_uniform_quad_border() {
+    use crate::Border;
+    use aethereal_math::Rect2;
+    // Catches per-side borders failing to contribute to Taffy border layout or drawing on the wrong edges.
+    let mut screen = screen();
+    let bottom_colour = Colour::opaque(0.8, 0.2, 0.2);
+    let right_colour = Colour::opaque(0.2, 0.8, 0.2);
+    let style = Style {
+        width: Length::Pixels(100.0),
+        height: Length::Pixels(40.0),
+        border_bottom: Some(Border::new(2.0, bottom_colour)),
+        border_right: Some(Border::new(4.0, right_colour)),
+        ..Style::default()
+    };
+    let tree = Tree::new(Node::new(
+        Segment::Place(0),
+        Column,
+        Style::default(),
+        vec![Node::new(Segment::Place(0), Column, style, vec![])],
+    ));
+    let target = child(0);
+
+    laid(&mut screen, tree, &[]);
+    let box_laid = screen.laid(&target).expect("bordered child laid out");
+    assert_eq!(box_laid.rect, Rect2::from_origin_size(Vec2::ZERO, Vec2::new(100.0, 40.0)));
+    assert_eq!(box_laid.content, Rect2::from_origin_size(Vec2::ZERO, Vec2::new(96.0, 38.0)));
+
+    let quads = drawn_quad_colours(&screen, &target);
+    assert_eq!(quads.len(), 2, "expected one strip for bottom and one for right border: {quads:?}");
+    assert_eq!(quads[0].0, bottom_colour);
+    assert_eq!(quads[1].0, right_colour);
+}
+
+#[test]
+fn overflow_clip_clips_child_draws_and_hits_to_container_bounds() {
+    use crate::Overflow;
+    use crate::widgets::Row;
+    use aethereal_math::Rect2;
+    // Catches plain containers with Overflow::Clip leaking child visual clips or pointer hit regions past their bounds.
+    let mut screen = screen();
+    let clip_style = Style {
+        width: Length::Pixels(50.0),
+        height: Length::Pixels(30.0),
+        overflow: Overflow::Clip,
+        ..Style::default()
+    };
+    let wide_child = Style {
+        width: Length::Pixels(120.0),
+        height: Length::Pixels(30.0),
+        shrink: 0.0,
+        background: Colour::opaque(0.4, 0.5, 0.6),
+        ..Style::default()
+    };
+    let tree = Tree::new(Node::new(
+        Segment::Place(0),
+        Column,
+        Style::default(),
+        vec![Node::new(
+            Segment::Place(0),
+            Row,
+            clip_style,
+            vec![Node::new(Segment::Place(0), Button::new(Ev::Click(7)), wide_child, vec![])],
+        )],
+    ));
+    let clipped_child = child(0).child(Segment::Place(0));
+
+    let (_, orders) = laid(&mut screen, tree, &[]);
+    let child_laid = screen.laid(&clipped_child).expect("child laid out");
+    assert_eq!(child_laid.rect.width(), 120.0, "child keeps its laid-out width");
+    assert_eq!(child_laid.clip, Rect2::from_origin_size(Vec2::ZERO, Vec2::new(50.0, 30.0)));
+
+    let hit_entry = hit(&screen, &clipped_child);
+    let entries = orders
+        .iter()
+        .rev()
+        .find_map(|order| match order {
+            Order::List(entries) => Some(entries),
+            _ => None,
+        })
+        .expect("draw list emitted");
+    let listed_hit = entries.get(hit_entry as usize).expect("child hit entry in draw list");
+    let Entry::Hit { rect, .. } = listed_hit else {
+        panic!("expected hit entry, got {listed_hit:?}");
+    };
+    assert_eq!(*rect, Rect2::from_origin_size(Vec2::ZERO, Vec2::new(50.0, 30.0)));
+}
+
+#[test]
+fn hover_border_and_hover_colour_update_button_and_passive_child_on_hover_and_press() {
+    use crate::Border;
+    use crate::widgets::{Bar, Fill};
+    use aethereal_window::Button as MouseButton;
+    // Catches hover_border/press_border or passive child hover_colour/press_colour failing to repaint on Button hover.
+    let mut screen = screen();
+    let rest_border = Colour::opaque(0.2, 0.2, 0.2);
+    let hover_border = Colour::opaque(0.9, 0.7, 0.2);
+    let press_border = Colour::opaque(0.9, 0.2, 0.2);
+    let rest_ink = Colour::opaque(0.5, 0.5, 0.5);
+    let hover_ink = Colour::opaque(1.0, 1.0, 1.0);
+    let press_ink = Colour::opaque(0.3, 0.8, 1.0);
+    let btn_style = Style {
+        width: Length::Pixels(80.0),
+        height: Length::Pixels(28.0),
+        background: Colour::opaque(0.1, 0.1, 0.12),
+        border: Border::new(1.0, rest_border),
+        hover_border: Some(Border::new(1.0, hover_border)),
+        press_border: Some(Border::new(1.0, press_border)),
+        ..Style::default()
+    };
+    let bar_style = Style {
+        width: Length::Pixels(40.0),
+        height: Length::Pixels(10.0),
+        colour: rest_ink,
+        hover_colour: Some(hover_ink),
+        press_colour: Some(press_ink),
+        ..Style::default()
+    };
+    let build = || {
+        Tree::new(Node::new(
+            Segment::Place(0),
+            Column,
+            sized(100.0, 60.0),
+            vec![Node::new(
+                Segment::Place(0),
+                Button::new(Ev::Click(1)),
+                btn_style.clone(),
+                vec![Node::new(Segment::Place(0), Bar { fraction: 1.0, fill: Fill::Right }, bar_style.clone(), vec![])],
+            )],
+        ))
+    };
+    let btn_path = child(0);
+    let bar_path = btn_path.child(Segment::Place(0));
+
+    laid(&mut screen, build(), &[]);
+    assert_eq!(drawn_quad_colours(&screen, &btn_path)[0].1, Some(rest_border));
+    assert_eq!(drawn_quad_colours(&screen, &bar_path)[0].0, rest_ink);
+
+    let entry = hit(&screen, &btn_path);
+    point(&mut screen, entry, PointerEvent::PointerEntered);
+    laid(&mut screen, build(), &[]);
+    assert_eq!(drawn_quad_colours(&screen, &btn_path)[0].1, Some(hover_border));
+    assert_eq!(drawn_quad_colours(&screen, &bar_path)[0].0, hover_ink);
+
+    point(&mut screen, entry, PointerEvent::PointerDown { x: 10.0, y: 10.0, button: MouseButton::Main });
+    laid(&mut screen, build(), &[]);
+    assert_eq!(drawn_quad_colours(&screen, &btn_path)[0].1, Some(press_border));
+    assert_eq!(drawn_quad_colours(&screen, &bar_path)[0].0, press_ink);
+}

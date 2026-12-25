@@ -29,6 +29,7 @@ use crate::style::{Edges, Style};
 use aethereal_data::{Budget, Kind, KindId, Plain, from_bytes, to_bytes};
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::draw_list::Pointer;
+use aethereal_render::text::Colour;
 use core::any::Any;
 use core::fmt::Debug;
 
@@ -163,6 +164,11 @@ pub trait Widget: Debug + PartialEq + Send + 'static {
     /// for a press outside it, Escape, its anchor going, or a choice made within it.
     fn shut(&self, state: &mut Self::State) {
         let _ = state;
+    }
+
+    /// Optional full-viewport scrim tint drawn behind an open modal popup's content.
+    fn scrim(&self) -> Option<Colour> {
+        None
     }
 
     /// Where it stands with the pointer, as `state` stands: for a widget that arranges its children as a popup opened
@@ -454,6 +460,8 @@ pub trait Built: Debug + Send {
     fn anchor_at(&self, state: &[u8]) -> Option<Vec2>;
     /// Shuts its content, its state read from and written back to `state`.
     fn shut(&self, state: &mut Vec<u8>);
+    /// Optional full-viewport scrim tint drawn behind an open modal popup's content.
+    fn scrim(&self) -> Option<Colour>;
     /// Where it stands with the pointer, its state read from `state`.
     fn tip(&self, state: &[u8]) -> Tip;
     /// Keeps `tip` as where it stands with the pointer, its state read from and written back to `state`.
@@ -580,6 +588,10 @@ impl<W: Widget> Built for W {
 
     fn shut(&self, state: &mut Vec<u8>) {
         changed::<W, ()>(state, |state| Widget::shut(self, state));
+    }
+
+    fn scrim(&self) -> Option<Colour> {
+        Widget::scrim(self)
     }
 
     fn tip(&self, state: &[u8]) -> Tip {

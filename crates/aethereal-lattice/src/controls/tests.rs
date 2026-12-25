@@ -470,7 +470,14 @@ fn verify_menus_and_modal_contract(
     send_action(harness, actor, SandboxAction::ClickPath { path: modal_trigger })?;
     let modal_open = inspect(harness, actor)?;
     assert_no_audit_errors(&modal_open, &format!("{theme:?} modal open"));
-    assert!(modal_open.nodes.iter().any(|n| n.text.as_str() == "Confirm Action"));
+    let modal_title =
+        modal_open.nodes.iter().find(|n| n.text.as_str() == "Confirm Action").expect("modal dialog title visible");
+    let modal_center_x = (modal_title.rect.min.x + modal_title.rect.max.x) * 0.5;
+    let modal_center_y = (modal_title.rect.min.y + modal_title.rect.max.y) * 0.5;
+    assert!(
+        (modal_center_x - 450.0).abs() < 120.0 && (modal_center_y - 350.0).abs() < 120.0,
+        "{theme:?}: ModalDialog should open centered in viewport, got ({modal_center_x}, {modal_center_y})"
+    );
 
     let behind_pt = find_node_center(&base, "Behind Target");
     send_action(harness, actor, SandboxAction::ClickAt { at: behind_pt })?;

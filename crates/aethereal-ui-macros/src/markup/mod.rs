@@ -382,6 +382,11 @@ impl Element {
     pub fn field(&self, name: &str) -> Option<&Field> {
         self.fields.iter().find(|field| field.name == name)
     }
+
+    /// Whether `name` was written either as a field (`name: value`) or as an event (`name => call`).
+    pub fn has_setting(&self, name: &str) -> bool {
+        self.field(name).is_some() || self.events.iter().any(|event| event.name == name)
+    }
 }
 
 impl Call {

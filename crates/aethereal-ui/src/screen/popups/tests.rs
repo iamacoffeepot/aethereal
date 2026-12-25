@@ -997,3 +997,58 @@ fn pointer_down_dismisses_open_tooltip_and_shut_popups_on_click_never_rearms_it(
     assert_eq!(tip(&screen, &tooltip), Tip::Dismissed);
     assert!(draws(&screen, &tip_box).is_empty(), "dismissed tooltip must not draw over newly revealed controls");
 }
+
+#[test]
+fn side_center_centers_popup_within_viewport_and_clamps_oversized_content() {
+    // Catches Side::Center anchoring against the trigger button or overflowing the viewport when content is oversized.
+    let bounds = Rect2::from_origin_size(Vec2::ZERO, Vec2::new(800.0, 600.0));
+    let anchor = Rect2::from_origin_size(Vec2::new(10.0, 10.0), Vec2::new(40.0, 24.0));
+
+    let centered = place(anchor, Vec2::new(200.0, 120.0), Side::Center, bounds);
+    assert_eq!(centered, Vec2::new(300.0, 240.0));
+
+    let oversized = place(anchor, Vec2::new(1000.0, 900.0), Side::Center, bounds);
+    assert_eq!(oversized, Vec2::ZERO);
+}
+
+#[test]
+fn modal_popup_with_scrim_draws_viewport_scrim_and_clears_it_on_dismiss() {
+    // Catches modal scrim failing to emit a draw layer beneath modal content or leaking after Escape dismissal.
+    let mut screen = screen();
+    let scrim = Colour { red: 0.0, green: 0.0, blue: 0.0, alpha: 0.5 };
+    let build = || {
+        let popup = Node::new(
+            Segment::Place(0),
+            Popup::new().side(Side::Center).modal().scrim(scrim),
+            Style { width: Length::Pixels(40.0), height: Length::Pixels(24.0), ..Style::default() },
+            vec![block(0, 40.0, 24.0), block(1, 100.0, 60.0)],
+        );
+        column(vec![popup])
+    };
+    let popup_path = path(&[0]);
+    let content_path = path(&[0, 1]);
+
+    laid(&mut screen, build(), &[]);
+    assert!(!screen.popup_open(&popup_path));
+    assert!(draws(&screen, &popup_path).is_empty());
+
+    click(&mut screen, &popup_path);
+    laid(&mut screen, build(), &[]);
+    assert!(screen.popup_open(&popup_path));
+
+    let content_laid = screen.laid(&content_path).expect("centered modal content laid out");
+    assert_eq!(content_laid.rect.min, Vec2::new(50.0, 20.0), "100x60 content centered in 200x100 screen");
+
+    let has_scrim = |s: &Screen| {
+        s.listing
+            .iter()
+            .any(|item| matches!(item, Listed::Draw(key) if key.path == popup_path && key.layer == u32::MAX))
+    };
+    assert!(has_scrim(&screen), "modal scrim must draw while modal is open");
+
+    let declared = keys(&screen, Role::Screen);
+    key_down(&mut screen, declared, "Escape", "Escape");
+    laid(&mut screen, build(), &[]);
+    assert!(!screen.popup_open(&popup_path));
+    assert!(!has_scrim(&screen), "modal scrim must clear once dismissed");
+}

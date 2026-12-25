@@ -5,7 +5,7 @@
 use super::{Base, Definition, Property};
 use syn::parse::{Parse, ParseStream};
 use syn::punctuated::{Pair, Punctuated};
-use syn::{Attribute, Expr, FnArg, PatType, Path, Token, braced, parenthesized, token};
+use syn::{Attribute, Expr, FnArg, PatType, Path, Stmt, Token, braced, parenthesized, token};
 
 /// Every style of a `style!`.
 pub fn definitions(input: ParseStream<'_>) -> syn::Result<Vec<Definition>> {
@@ -42,9 +42,17 @@ impl Parse for Definition {
         };
         let content;
         braced!(content in input);
+        let mut lets = Vec::new();
+        while content.peek(Token![let]) {
+            let statement: Stmt = content.parse()?;
+            match statement {
+                Stmt::Local(local) => lets.push(local),
+                other => return Err(syn::Error::new_spanned(other, "expected a `let` binding")),
+            }
+        }
         let properties = Punctuated::<Property, Token![,]>::parse_terminated(&content)?;
 
-        Ok(Self { attributes, visibility, name, parameters, base, properties: properties.into_iter().collect() })
+        Ok(Self { attributes, visibility, name, parameters, base, lets, properties: properties.into_iter().collect() })
     }
 }
 

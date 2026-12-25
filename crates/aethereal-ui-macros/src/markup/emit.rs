@@ -509,17 +509,8 @@ impl<'markup> Emitter<'markup> {
             quote_spanned!(spans::at(text.span())=> text: #string)
         }));
         entries.extend(extra);
-        let rest = match element.rest {
-            Rest::Written => quote!(),
-            Rest::Defaulted(span) => quote_spanned!(spans::at(span)=> ..::core::default::Default::default()),
-        };
         let span = spans::at(span_of(path));
-        if ["Button", "Toggle", "Slider", "TextInput"].iter().any(|name| element.is(name))
-            && matches!(element.rest, Rest::Written)
-            && element.field("disabled").is_none()
-        {
-            entries.push(quote_spanned!(span=> disabled: false));
-        }
+        let rest = fill_stock_defaults(element, &mut entries, span);
         let literal = quote_spanned!(span=> #path { #(#entries,)* #rest });
         let widget = if element.events.is_empty() {
             literal
@@ -1083,4 +1074,67 @@ fn span_of(path: &Path) -> proc_macro2::Span {
 /// Total number of markup elements rooted at `element` (inclusive).
 fn subtree_elements(element: &Element) -> usize {
     1 + element.children.iter().map(subtree_elements).sum::<usize>()
+}
+
+/// Fills omitted defaultable fields on stock widgets and returns the struct-update `..Default::default()` tail when
+/// applicable. Generic event widgets (`Button`, `Toggle`, `Slider`, `TextInput`, `Tabs`) and `Picture` expand their
+/// optional fields explicitly on `..` so their screen event enum `E` never needs `Default`.
+fn fill_stock_defaults(element: &Element, entries: &mut Vec<TokenStream>, span: proc_macro2::Span) -> TokenStream {
+    let defaulted = matches!(element.rest, Rest::Defaulted(_));
+    let mut add = |name: &str, value: TokenStream| {
+        if !element.has_setting(name) {
+            let ident = Ident::new(name, span);
+            entries.push(quote_spanned!(span=> #ident: #value));
+        }
+    };
+    if element.is("Button") || element.is("Toggle") {
+        add("disabled", quote_spanned!(span=> false));
+        return quote!();
+    }
+    if element.is("Slider") {
+        add("commit", quote_spanned!(span=> ::aethereal_ui::Raises::Nothing));
+        add("disabled", quote_spanned!(span=> false));
+        if defaulted {
+            add("min", quote_spanned!(span=> 0.0));
+            add("max", quote_spanned!(span=> 1.0));
+            add("step", quote_spanned!(span=> 0.0));
+        }
+        return quote!();
+    }
+    if element.is("TextInput") {
+        add("placeholder", quote_spanned!(span=> ::aethereal_ui::Str::empty()));
+        add("read_only", quote_spanned!(span=> false));
+        add("disabled", quote_spanned!(span=> false));
+        if defaulted {
+            add("submit", quote_spanned!(span=> ::aethereal_ui::Raises::Nothing));
+            add("blur", quote_spanned!(span=> ::aethereal_ui::Raises::Nothing));
+            add("most_lines", quote_spanned!(span=> 1));
+            add("enter", quote_spanned!(span=> ::aethereal_ui::widgets::Enter::Submits));
+        }
+        return quote!();
+    }
+    if element.is("Tabs") {
+        if defaulted {
+            add("selected", quote_spanned!(span=> 0));
+        }
+        return quote!();
+    }
+    if element.is("Picture") {
+        if defaulted {
+            add("fit", quote_spanned!(span=> ::aethereal_ui::widgets::PictureFit::ScaleDown));
+        }
+        return quote!();
+    }
+    if !defaulted {
+        if element.is("Popup") {
+            add("scrim", quote_spanned!(span=> ::core::option::Option::None));
+        } else if element.is("Scroll") {
+            add("scrollbar", quote_spanned!(span=> ::aethereal_ui::widgets::Scrollbar::Reserve));
+        }
+        return quote!();
+    }
+    match element.rest {
+        Rest::Written => quote!(),
+        Rest::Defaulted(rest_span) => quote_spanned!(spans::at(rest_span)=> ..::core::default::Default::default()),
+    }
 }

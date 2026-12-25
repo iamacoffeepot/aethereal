@@ -58,17 +58,22 @@ const CARET_WIDTH: f32 = 1.0;
 /// How strong its selection is, of its style's colour's alpha.
 const SELECTION_STRENGTH: f32 = 0.3;
 
+/// How strong its placeholder text is, of its style's colour's alpha.
+const PLACEHOLDER_STRENGTH: f32 = 0.45;
+
 /// Text typed into, raising `change` with each edit and, when it raises one, `submit` as `enter` says, and `blur` as it
 /// loses its screen's focus: markup's `submit => …` and `blur => …` set them, and markup that leaves them out with `..`
 /// raises nothing. It grows to `most_lines` lines, at least one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextInput<E> {
     pub text: String,
+    pub placeholder: Str,
     pub change: E,
     pub submit: Raises<E>,
     pub blur: Raises<E>,
     pub most_lines: u32,
     pub enter: Enter,
+    pub read_only: bool,
     pub disabled: bool,
 }
 
@@ -159,13 +164,27 @@ impl<E> TextInput<E> {
     pub fn new(text: &str, change: E) -> Self {
         Self {
             text: String::from(text),
+            placeholder: Str::empty(),
             change,
             submit: Raises::Nothing,
             blur: Raises::Nothing,
             most_lines: 1,
             enter: Enter::Submits,
+            read_only: false,
             disabled: false,
         }
+    }
+
+    /// It, showing `placeholder` in muted ink while its text is empty.
+    #[must_use]
+    pub fn placeholder(self, placeholder: Str) -> Self {
+        Self { placeholder, ..self }
+    }
+
+    /// It, read-only or editable, as `read_only` says: read-only allows selection and copy while blocking edits.
+    #[must_use]
+    pub fn with_read_only(self, read_only: bool) -> Self {
+        Self { read_only, ..self }
     }
 
     /// It, raising `submit` as its `enter` says.
@@ -405,6 +424,13 @@ impl<E: Event> Widget for TextInput<E> {
                 draws.quad(bar(under, clip, set.colour));
             }
         }
+        let show_placeholder = written.is_empty() && !self.placeholder.is_empty();
+        let (shown_text, ink) = if show_placeholder {
+            let muted = Colour { alpha: set.colour.alpha * PLACEHOLDER_STRENGTH, ..set.colour };
+            (self.placeholder.clone(), muted)
+        } else {
+            (Str::from_owned(written), set.colour)
+        };
         draws.text(TextDraw {
             at: Vec2::new(left, shown.y_of(0)),
             clip,
@@ -413,7 +439,7 @@ impl<E: Event> Widget for TextInput<E> {
             wrap: Set::wrap(content.width()),
             align: Align::Left,
             outline: Outline::None,
-            runs: vec![Run::new(Str::from_owned(written), set.colour)],
+            runs: vec![Run::new(shown_text, ink)],
         });
         if focused {
             let (line, x) = shown.carets.place_of(caret);
@@ -509,33 +535,38 @@ impl<E: Event> Widget for TextInput<E> {
                 }
             }
             Some(KeyCode::KeyX) if held.command() => {
-                if edit.selects() {
+                if !self.read_only && edit.selects() {
                     input.cut(String::from(edit.selection()));
                 }
             }
-            Some(KeyCode::KeyV) if held.command() => input.paste(),
-            Some(KeyCode::KeyZ) if held.command() && held.shift => {
+            Some(KeyCode::KeyV) if held.command() => {
+                if !self.read_only {
+                    input.paste();
+                }
+            }
+            Some(KeyCode::KeyZ) if held.command() && held.shift && !self.read_only => {
                 if let Some(next) = editing.history.redo(Snapshot::of(&edit)) {
                     edit = next.into_edit();
                 }
             }
-            Some(KeyCode::KeyZ) if held.command() => {
+            Some(KeyCode::KeyZ) if held.command() && !self.read_only => {
                 if let Some(previous) = editing.history.undo(Snapshot::of(&edit)) {
                     edit = previous.into_edit();
                 }
             }
-            Some(KeyCode::KeyY) if held.command() => {
+            Some(KeyCode::KeyY) if held.command() && !self.read_only => {
                 if let Some(next) = editing.history.redo(Snapshot::of(&edit)) {
                     edit = next.into_edit();
                 }
             }
-            Some(KeyCode::Backspace) => delete_toward(&mut edit, editing, Edge::Start, by_word),
-            Some(KeyCode::Delete) => delete_toward(&mut edit, editing, Edge::End, by_word),
-            Some(KeyCode::Enter | KeyCode::NumpadEnter) => {
+            Some(KeyCode::Backspace) if !self.read_only => delete_toward(&mut edit, editing, Edge::Start, by_word),
+            Some(KeyCode::Delete) if !self.read_only => delete_toward(&mut edit, editing, Edge::End, by_word),
+            Some(KeyCode::Enter | KeyCode::NumpadEnter) if !self.read_only => {
                 let before = Snapshot::of(&edit);
                 self.entered(held.shift, &mut edit, input);
                 editing.history.record(before, &edit.text, EditKind::Atomic);
             }
+            Some(KeyCode::Backspace | KeyCode::Delete | KeyCode::Enter | KeyCode::NumpadEnter) => {}
             _ => {
                 let moved = move_caret(&mut edit, editing, key, along, input);
                 if moved == Used::Passed && !key.types() {
@@ -550,7 +581,7 @@ impl<E: Event> Widget for TextInput<E> {
     }
 
     fn typed(&self, editing: &mut Editing, text: &str, input: &mut Input<'_, '_>) {
-        if self.disabled {
+        if self.disabled || self.read_only {
             return;
         }
         self.sync_external(editing);
@@ -565,7 +596,7 @@ impl<E: Event> Widget for TextInput<E> {
     }
 
     fn composing(&self, editing: &mut Editing, text: &str, caret: u32, _: &mut Input<'_, '_>) {
-        if self.disabled {
+        if self.disabled || self.read_only {
             editing.composing = Composing::Closed;
             return;
         }

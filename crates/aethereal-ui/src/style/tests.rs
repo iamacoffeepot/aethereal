@@ -80,3 +80,84 @@ fn contrast_ratio_compositing_and_perceptual_distance_follow_wcag_and_srgb() {
     assert!((blended.alpha - 1.0).abs() < 0.001);
     assert!((blended.red - 0.5).abs() < 0.01);
 }
+
+#[test]
+fn style_macro_supports_lets_length_spacing_border_and_overflow_shorthands() {
+    use super::{Border, Length, Overflow};
+    // Catches style! macro regressions in `let` bindings, `fill`, `px(expr)`, `share(expr)`, `xy(x, y)`,
+    // `border(width, colour)`, per-side borders, `overflow: Clip`, and `hover_border` / `hover_colour`.
+    const HEADER_HEIGHT_PIXELS: f32 = 36.0;
+
+    #[derive(Clone, Copy)]
+    struct Tokens {
+        rim: Colour,
+        accent: Colour,
+        ink: Colour,
+    }
+
+    crate::style! {
+        header(tokens: Tokens) {
+            let rim = tokens.rim;
+            let accent = tokens.accent;
+            width: fill,
+            height: px(HEADER_HEIGHT_PIXELS - 1.0),
+            max_width: share(0.75),
+            padding: xy(12, 4),
+            gap: xy(8, 2),
+            overflow: Clip,
+            border_bottom: border(1, rim),
+            hover_border: border(1.5, accent),
+            hover_colour: "#ddeeff",
+            colour: tokens.ink,
+        }
+
+        plain_visible {
+            overflow: Visible,
+            border: border(2, rgb(10, 20, 30)),
+        }
+    }
+
+    let tokens = Tokens { rim: rgb(40, 44, 52), accent: rgb(90, 160, 240), ink: rgb(220, 224, 230) };
+    let built = header(tokens);
+
+    assert_eq!(built.width, Length::Share(1.0));
+    assert_eq!(built.height, Length::Pixels(35.0));
+    assert_eq!(built.max_width, Length::Share(0.75));
+    assert_eq!(
+        built.padding,
+        Edges {
+            left: Space::Pixels(12.0),
+            right: Space::Pixels(12.0),
+            top: Space::Pixels(4.0),
+            bottom: Space::Pixels(4.0),
+        }
+    );
+    assert_eq!(built.gap, Gap { columns: Space::Pixels(8.0), rows: Space::Pixels(2.0) });
+    assert_eq!(built.overflow, Overflow::Clip);
+    assert_eq!(built.border, Border::NONE);
+    assert_eq!(built.border_bottom, Some(Border::new(1.0, tokens.rim)));
+    assert_eq!(built.border_top, None);
+    assert_eq!(built.hover_border, Some(Border::new(1.5, tokens.accent)));
+    assert_eq!(built.hover_colour, Some(rgba(0xdd, 0xee, 0xff, 0xff)));
+    assert!(built.has_border());
+    assert!(built.has_hover_style());
+
+    let visible = plain_visible();
+    assert_eq!(visible.overflow, Overflow::Visible);
+    assert_eq!(visible.border, Border::new(2.0, rgb(10, 20, 30)));
+
+    let paint_only = Style {
+        hover_border: Some(Border::new(3.0, tokens.accent)),
+        press_border: Some(Border::new(3.0, tokens.rim)),
+        hover_colour: Some(tokens.accent),
+        press_colour: Some(tokens.rim),
+        ..built.clone()
+    };
+    assert!(built.same_layout(&paint_only), "hover/press border and colour overrides must not invalidate layout");
+
+    let changed_side = Style { border_right: Some(Border::new(1.0, tokens.rim)), ..built.clone() };
+    assert!(!built.same_layout(&changed_side), "changing a per-side border width must invalidate layout");
+
+    let changed_overflow = Style { overflow: Overflow::Visible, ..built.clone() };
+    assert!(!built.same_layout(&changed_overflow), "changing overflow must invalidate layout");
+}

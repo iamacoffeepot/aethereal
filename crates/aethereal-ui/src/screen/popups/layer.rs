@@ -1,13 +1,18 @@
 //! The top layer as a screen lists it: what it lists beneath the top layer, then each open popup's layer in tree order,
 //! the markup's; a popup's own draws and hit listed over its anchor's; and where a popup's content is placed.
 
-use super::super::Slot;
 use super::super::around::Around;
+use super::super::layers::DrawKey;
+use super::super::{ListedOut, Slot};
 use super::{Popper, Stands, Surface, conceal};
+use crate::draw::layered;
 use crate::layout::Boxed;
 use crate::tree::Flat;
-use crate::widget::{Axis, Laid, Opens, Side, anchor};
+use crate::widget::{Axis, Laid, Opens, Piece, Quad, Sample, Side, anchor};
 use aethereal_math::{Rect2, Vec2};
+
+/// Reserved [`DrawKey::layer`] index for a modal popup's full-viewport scrim quad.
+const SCRIM_LAYER: u32 = u32::MAX;
 
 /// What a screen lists of its widgets as a layout walks them: beneath its top layer, then the layer of each open popup,
 /// in the order the walk opened them, which is tree order.
@@ -100,11 +105,19 @@ pub fn spans(flat: &[Flat<'_>]) -> Vec<usize> {
 /// within `bounds`, its start at the bounds' start when it is longer than they are. Content below or above the anchor
 /// starts at the anchor's left edge, and content right or left of it at its top edge.
 pub fn place(anchor: Rect2, extent: Vec2, side: Side, bounds: Rect2) -> Vec2 {
+    if side == Side::Center {
+        let desired = bounds.min + (bounds.size() - extent) * 0.5;
+        let x = shifted(desired.x, extent.x, bounds.min.x, bounds.max.x);
+        let y = shifted(desired.y, extent.y, bounds.min.y, bounds.max.y);
+
+        return Vec2::new(x, y);
+    }
     let (axis, across, forward) = match side {
         Side::Below => (Axis::Column, Axis::Row, true),
         Side::Above => (Axis::Column, Axis::Row, false),
         Side::Right => (Axis::Row, Axis::Column, true),
         Side::Left => (Axis::Row, Axis::Column, false),
+        Side::Center => unreachable!(),
     };
 
     let length = axis.along(extent);
@@ -148,7 +161,7 @@ fn in_view(laid: &Laid) -> Option<Rect2> {
 /// cut the popup wholly out of view its content stands hidden in `surfaces`, `ends` the first place past each node's
 /// descendants, and nothing is opened.
 pub fn lift(
-    (layers, surfaces, around): (&mut Layers, &mut [Surface], &mut Around),
+    (out, surfaces, around): (&mut ListedOut, &mut [Surface], &mut Around),
     (flat, boxes, ends): (&[Flat<'_>], &[Boxed], &[usize]),
     (at, popper, laid, anchor_at, screen): (usize, Popper<'_>, &Laid, Option<Vec2>, Rect2),
 ) {
@@ -158,12 +171,31 @@ pub fn lift(
         return;
     };
     let placed_against = anchor_at.map_or(shown, |point| Rect2 { min: point, max: point });
-    layers.open(at);
+    out.layers.open(at);
     if popper.modal() {
-        let backdrop = Slot::Backdrop { path: node.path.clone(), rect: screen };
-        layers.list(Stands::Top { popup: at }, vec![backdrop]);
+        let mut slots = Vec::new();
+        if let Some(colour) = popper.scrim().filter(|colour| colour.alpha > 0.0) {
+            let scrim_key = DrawKey { path: node.path.clone(), layer: SCRIM_LAYER };
+            let scrim_quad = Quad {
+                rect: screen,
+                clip: screen,
+                colour,
+                border_width: 0.0,
+                border_colour: colour,
+                radius: 0.0,
+                sample: Sample::Solid,
+            };
+            let mut pieces = vec![Piece::Quad(scrim_quad)];
+            for content in layered(&mut pieces) {
+                out.drawn.push((scrim_key.clone(), content));
+                out.active_draws.push(scrim_key.clone());
+                slots.push(Slot::Draw(scrim_key.clone()));
+            }
+        }
+        slots.push(Slot::Backdrop { path: node.path.clone(), rect: screen });
+        out.layers.list(Stands::Top { popup: at }, slots);
     } else if matches!(popper.layer.opens, Opens::Pressed { .. } | Opens::Secondary { .. } | Opens::Hovered { .. }) {
-        layers.dismiss_outside(screen);
+        out.layers.dismiss_outside(screen);
     }
     let first = anchor(node.path);
     for child in node.children.iter().filter(|child| *flat[**child].path != first) {
