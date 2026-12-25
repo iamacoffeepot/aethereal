@@ -1,9 +1,11 @@
 //! What runs over the actor runtime alone, the `mail` feature's: [`Tooling`] and its kinds, the [`Holder`]s'
-//! [`Table`] and its scopes, the [`CommandLine`] a tool's input is read by, and [`Tools`], the engine's root of them.
+//! [`Table`] and its scopes, the [`ToolRouter`] typed dispatcher, the [`CommandLine`] a tool's input is read by, and
+//! [`Tools`], the engine's root of them.
 
 mod command;
 mod holder;
 mod input;
+mod router;
 mod scoped;
 mod table;
 mod tooling;
@@ -14,6 +16,7 @@ pub use command::{
 };
 pub use holder::Holder;
 pub use input::ToolInput;
+pub use router::{DEFAULT_DECODE_BUDGET_BYTES, ToolError, ToolHandler, ToolResponse, ToolRouter};
 pub use scoped::{ScopedTables, ToolScope};
 pub use table::{HeldOutput, HeldTool, Table};
 pub use tooling::{

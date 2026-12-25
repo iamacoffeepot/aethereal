@@ -19,15 +19,14 @@ use aethereal_bloomery_views::{
 use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_data::{
-    ActorPath, Bound, Budget, JsonView, PathSegment, Plain, Schema, SchemaNodes, Str, from_bytes, read_json, text,
-    to_bytes,
+    ActorPath, Bound, Budget, JsonView, PathSegment, Plain, Str, from_bytes, read_json, text, to_bytes,
 };
 use aethereal_mcp::Mcp;
 use aethereal_process::Processes;
 use aethereal_substrate::harness::{Harness, Steps, Unheard};
 use aethereal_substrate::{EngineSettings, Host as _};
 use aethereal_tcp::Tcp;
-use aethereal_tools::{Call, Called, Caller, Output, ToolSheet, Toolbox, Tools};
+use aethereal_tools::{Call, Called, Caller, ToolError, ToolRouter, Toolbox, Tools};
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
@@ -103,6 +102,39 @@ struct LivePianoStage {
     total_transpose: i32,
 }
 
+impl LivePianoStage {
+    fn router_for_version(version: u32) -> ToolRouter<Self> {
+        if version == 1 {
+            ToolRouter::<Self>::new().tool::<InsertNote, NoteInserted>(
+                Str::from_static("piano_insert_note"),
+                Str::from_static("Insert a MIDI note into the live piano score."),
+                |stage, input, _| {
+                    if input.pitch > 127 {
+                        return Err(ToolError::refused(Str::from_static("MIDI pitch must be <= 127")));
+                    }
+                    stage.notes.push((input.pitch, input.beat));
+
+                    Ok(NoteInserted {
+                        count: u32::try_from(stage.notes.len()).unwrap_or(u32::MAX),
+                        pitch: input.pitch,
+                        beat: input.beat,
+                    })
+                },
+            )
+        } else {
+            ToolRouter::<Self>::new().tool::<TransposeInput, TransposeOutput>(
+                Str::from_static("piano_transpose"),
+                Str::from_static("Transpose the live piano score by semitones."),
+                |stage, input, _| {
+                    stage.total_transpose = stage.total_transpose.saturating_add(input.semitones);
+
+                    Ok(TransposeOutput { version: stage.version, shifted_by: stage.total_transpose })
+                },
+            )
+        }
+    }
+}
+
 #[actor(key = u64, depends(StageBus))]
 impl LivePianoStage {
     #[allow(clippy::unnecessary_wraps, reason = "actor begin returns Result")]
@@ -112,29 +144,7 @@ impl LivePianoStage {
 
     #[request]
     fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Called, Fault> {
-        match call.tool.as_str() {
-            "piano_insert_note" => {
-                let Ok(input) = from_bytes::<InsertNote>(turn.read(&call.input), &mut Budget::new(1 << 16)) else {
-                    return Ok(Called::Refused(Str::from_static("invalid InsertNote payload")));
-                };
-                self.notes.push((input.pitch, input.beat));
-                let out = NoteInserted {
-                    count: u32::try_from(self.notes.len()).unwrap_or(u32::MAX),
-                    pitch: input.pitch,
-                    beat: input.beat,
-                };
-                Ok(Called::output(turn, to_bytes(&out)?))
-            }
-            "piano_transpose" => {
-                let Ok(input) = from_bytes::<TransposeInput>(turn.read(&call.input), &mut Budget::new(1 << 16)) else {
-                    return Ok(Called::Refused(Str::from_static("invalid TransposeInput payload")));
-                };
-                self.total_transpose = self.total_transpose.saturating_add(input.semitones);
-                let out = TransposeOutput { version: self.version, shifted_by: self.total_transpose };
-                Ok(Called::output(turn, to_bytes(&out)?))
-            }
-            other => Ok(Called::Refused(text!("LivePianoStage has no tool `{other}`"))),
-        }
+        Self::router_for_version(self.version).dispatch(self, &call, turn)
     }
 
     #[tell]
@@ -143,22 +153,6 @@ impl LivePianoStage {
         turn.close();
         Ok(())
     }
-}
-
-fn insert_note_sheet() -> ToolSheet {
-    ToolSheet::json::<InsertNote>(
-        Str::from_static("piano_insert_note"),
-        Str::from_static("Insert a MIDI note into the live piano score."),
-        Output::Value(SchemaNodes::of(&NoteInserted::SHAPE)),
-    )
-}
-
-fn transpose_sheet() -> ToolSheet {
-    ToolSheet::json::<TransposeInput>(
-        Str::from_static("piano_transpose"),
-        Str::from_static("Transpose the live piano score by semitones."),
-        Output::Value(SchemaNodes::of(&TransposeOutput::SHAPE)),
-    )
 }
 
 fn keyed_root<T: Actor<Key = u64> + Root>(harness: &mut Harness<Headless>, key: u64) -> ActorRef<T> {
@@ -337,7 +331,7 @@ fn stage_tools_are_strictly_scoped_per_chat_and_callable_directly_and_via_bridge
     // 1. stage-1 offers piano_insert_note on StageBus.
     let offer = OfferStageTools {
         stage_id: Str::from_static("stage-1"),
-        tools: vec![insert_note_sheet()],
+        tools: LivePianoStage::router_for_version(1).sheets(),
         worker: stage1_actor.protocol(),
     };
     let offered = harness.ask(bus, &offer)?;
@@ -400,6 +394,15 @@ fn stage_tools_are_strictly_scoped_per_chat_and_callable_directly_and_via_bridge
     assert_eq!(JsonView::root(&bridge_tree).field("pitch").and_then(|v| v.i64()), Some(64));
     assert_eq!(harness.state(stage1_actor)?.notes, vec![(60, 1), (64, 2)]);
 
+    // ToolRouter domain refusal propagates through call_stage_tool as Called::Refused without faulting the stage.
+    let invalid_pitch = call_session_tool(
+        &mut harness,
+        &stage1_session,
+        CALL_STAGE_TOOL_NAME,
+        br#"{"tool":"piano_insert_note","input":{"pitch":200,"beat":3}}"#.to_vec(),
+    )?;
+    assert!(matches!(invalid_pitch, Called::Refused(_)), "out-of-range pitch must be refused: {invalid_pitch:?}");
+
     // stage-2 calls list_stage_tools -> empty tools for stage-2; call_stage_tool refuses piano_insert_note.
     let s2_listed = call_session_tool(&mut harness, &stage2_session, LIST_STAGE_TOOLS_NAME, b"{}".to_vec())?;
     let s2_listed_json = decode_called_json(&mut harness, &s2_listed);
@@ -437,7 +440,7 @@ fn stage_tools_hot_reload_and_withdraw_mid_session_without_chat_restart() -> Res
     // 1. Register v1 (`piano_insert_note`) and open stage-1 chat session.
     let offer_v1 = OfferStageTools {
         stage_id: Str::from_static("stage-1"),
-        tools: vec![insert_note_sheet()],
+        tools: LivePianoStage::router_for_version(1).sheets(),
         worker: stage_v1.protocol(),
     };
     let offered = harness.ask(bus, &offer_v1)?;
@@ -452,7 +455,7 @@ fn stage_tools_hot_reload_and_withdraw_mid_session_without_chat_restart() -> Res
     // 2. Hot-reload stage-1 mid-session onto stage_v2 with a brand-new tool (`piano_transpose`), zero chat restart!
     let offer_v2 = OfferStageTools {
         stage_id: Str::from_static("stage-1"),
-        tools: vec![transpose_sheet()],
+        tools: LivePianoStage::router_for_version(2).sheets(),
         worker: stage_v2.protocol(),
     };
     let offered_v2 = harness.ask(bus, &offer_v2)?;
@@ -525,7 +528,7 @@ fn stage_tools_hot_reload_and_withdraw_mid_session_without_chat_restart() -> Res
     // 4. Re-register on stage_v1 and verify AgentRescoped to General immediately revokes stage tools from Mcp.
     let reoffer = OfferStageTools {
         stage_id: Str::from_static("stage-1"),
-        tools: vec![insert_note_sheet()],
+        tools: LivePianoStage::router_for_version(1).sheets(),
         worker: stage_v1.protocol(),
     };
     let reoffered = harness.ask(bus, &reoffer)?;

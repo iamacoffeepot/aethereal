@@ -4,7 +4,7 @@ use super::{BloomFilePickTarget, BloomModalState};
 use crate::Desk;
 use aethereal_actor::{Answered, Fault, Turn};
 use aethereal_data::{Str, text};
-use aethereal_window::{FileFilter, FilePickerMode, PickFile, PickedFile};
+use aethereal_window::{PickFile, PickedFile};
 
 impl Desk {
     /// Whether the Import modal `Browse...` button is currently enabled.
@@ -66,13 +66,9 @@ impl Desk {
             status.clear();
             *is_error = false;
         }
-        let req = PickFile {
-            mode: FilePickerMode::OpenFile,
-            title: text!("Import .bloom Project"),
-            filters: vec![FileFilter { name: text!("Bloomery Bundle"), extensions: vec![text!("bloom")] }],
-            default_name: text!(""),
-            default_directory: Str::from_owned(default_directory),
-        };
+        let req = PickFile::open(text!("Import .bloom Project"))
+            .filter(text!("Bloomery Bundle"), [text!("bloom")])
+            .in_dir(Str::from_owned(default_directory));
         turn.run(&req, &BloomFilePickTarget::ImportBundle)?;
         Ok(())
     }
@@ -85,13 +81,8 @@ impl Desk {
         }
         let default_directory = self.drawer_cache.bloom_export.project_dir_draft.trim().to_owned();
         self.drawer_cache.bloom_picker.export_dir_open = true;
-        let req = PickFile {
-            mode: FilePickerMode::PickDirectory,
-            title: text!("Select Bloomery Project Directory"),
-            filters: Vec::new(),
-            default_name: text!(""),
-            default_directory: Str::from_owned(default_directory),
-        };
+        let req =
+            PickFile::directory(text!("Select Bloomery Project Directory")).in_dir(Str::from_owned(default_directory));
         turn.run(&req, &BloomFilePickTarget::ExportProjectDir)?;
         Ok(())
     }
@@ -106,13 +97,10 @@ impl Desk {
         let default_name = super::ensure_bloom_extension(super::path_basename(&current));
         let default_directory = super::path_parent(&current).to_owned();
         self.drawer_cache.bloom_picker.export_output_open = true;
-        let req = PickFile {
-            mode: FilePickerMode::SaveFile,
-            title: text!("Export .bloom Bundle"),
-            filters: vec![FileFilter { name: text!("Bloomery Bundle"), extensions: vec![text!("bloom")] }],
-            default_name: Str::from_owned(default_name),
-            default_directory: Str::from_owned(default_directory),
-        };
+        let req = PickFile::save(text!("Export .bloom Bundle"))
+            .filter(text!("Bloomery Bundle"), [text!("bloom")])
+            .default_name(Str::from_owned(default_name))
+            .in_dir(Str::from_owned(default_directory));
         turn.run(&req, &BloomFilePickTarget::ExportOutputFile)?;
         Ok(())
     }

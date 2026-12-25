@@ -118,6 +118,54 @@ pub struct PickFile {
     pub default_directory: Str,
 }
 
+impl PickFile {
+    /// Creates an Open File dialog request with window `title`.
+    #[must_use]
+    pub const fn open(title: Str) -> Self {
+        Self::new(FilePickerMode::OpenFile, title)
+    }
+
+    /// Creates a Save File dialog request with window `title`.
+    #[must_use]
+    pub const fn save(title: Str) -> Self {
+        Self::new(FilePickerMode::SaveFile, title)
+    }
+
+    /// Creates a Pick Directory dialog request with window `title`.
+    #[must_use]
+    pub const fn directory(title: Str) -> Self {
+        Self::new(FilePickerMode::PickDirectory, title)
+    }
+
+    const fn new(mode: FilePickerMode, title: Str) -> Self {
+        Self { mode, title, filters: Vec::new(), default_name: Str::empty(), default_directory: Str::empty() }
+    }
+
+    /// Appends one filename extension filter (`name` shown in the dialog, `extensions` without leading dots).
+    #[must_use]
+    pub fn filter(mut self, name: Str, extensions: impl IntoIterator<Item = Str>) -> Self {
+        self.filters.push(FileFilter { name, extensions: extensions.into_iter().collect() });
+
+        self
+    }
+
+    /// Sets the suggested initial filename (`name`) for save dialogs.
+    #[must_use]
+    pub fn default_name(mut self, name: Str) -> Self {
+        self.default_name = name;
+
+        self
+    }
+
+    /// Sets the suggested starting directory (`dir`).
+    #[must_use]
+    pub fn in_dir(mut self, dir: Str) -> Self {
+        self.default_directory = dir;
+
+        self
+    }
+}
+
 /// What a [`PickFile`] job came to.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "aether.window.picked_file")]
@@ -150,6 +198,38 @@ pub struct SaveFile {
     pub default_directory: Str,
     /// File bytes stored in the engine's blob arena to write when the person confirms the dialog.
     pub contents: Bytes,
+}
+
+impl SaveFile {
+    /// Creates a Save File dialog request with suggested filename `default_name` and payload blob `contents`.
+    #[must_use]
+    pub const fn new(default_name: Str, contents: Bytes) -> Self {
+        Self { title: Str::empty(), filters: Vec::new(), default_name, default_directory: Str::empty(), contents }
+    }
+
+    /// Sets the dialog window `title`.
+    #[must_use]
+    pub fn title(mut self, title: Str) -> Self {
+        self.title = title;
+
+        self
+    }
+
+    /// Appends one filename extension filter (`name` shown in the dialog, `extensions` without leading dots).
+    #[must_use]
+    pub fn filter(mut self, name: Str, extensions: impl IntoIterator<Item = Str>) -> Self {
+        self.filters.push(FileFilter { name, extensions: extensions.into_iter().collect() });
+
+        self
+    }
+
+    /// Sets the suggested starting directory (`dir`).
+    #[must_use]
+    pub fn in_dir(mut self, dir: Str) -> Self {
+        self.default_directory = dir;
+
+        self
+    }
 }
 
 /// What a [`SaveFile`] job came to.

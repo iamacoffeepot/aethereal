@@ -255,3 +255,85 @@ fn save_file_reads_blob_forwards_metadata_and_translates_all_outcomes() -> Resul
 
     Ok(())
 }
+
+#[test]
+fn fluent_builders_populate_pick_file_and_save_file_fields() -> Result<(), Unheard> {
+    // Catches swapped mode/title/name/directory fields or dropped filters in PickFile and SaveFile fluent builders.
+    let open = PickFile::open(text!("Import Project"))
+        .filter(text!("Bloomery Bundle"), [text!("bloom")])
+        .filter(text!("All Files"), [text!("*")])
+        .in_dir(text!("/tmp/projects"));
+    assert_eq!(
+        open,
+        PickFile {
+            mode: FilePickerMode::OpenFile,
+            title: text!("Import Project"),
+            filters: vec![
+                FileFilter { name: text!("Bloomery Bundle"), extensions: vec![text!("bloom")] },
+                FileFilter { name: text!("All Files"), extensions: vec![text!("*")] },
+            ],
+            default_name: text!(""),
+            default_directory: text!("/tmp/projects"),
+        }
+    );
+
+    let save = PickFile::save(text!("Export Bundle"))
+        .filter(text!("Bloomery Bundle"), [text!("bloom")])
+        .default_name(text!("game.bloom"))
+        .in_dir(text!("/tmp/out"));
+    assert_eq!(
+        save,
+        PickFile {
+            mode: FilePickerMode::SaveFile,
+            title: text!("Export Bundle"),
+            filters: vec![FileFilter { name: text!("Bloomery Bundle"), extensions: vec![text!("bloom")] }],
+            default_name: text!("game.bloom"),
+            default_directory: text!("/tmp/out"),
+        }
+    );
+
+    let dir = PickFile::directory(text!("Choose Folder")).in_dir(text!("/tmp"));
+    assert_eq!(
+        dir,
+        PickFile {
+            mode: FilePickerMode::PickDirectory,
+            title: text!("Choose Folder"),
+            filters: Vec::new(),
+            default_name: text!(""),
+            default_directory: text!("/tmp"),
+        }
+    );
+
+    let picker = Arc::new(ScriptedFilePicker::with_save_answers([FileSaved::Saved {
+        path: String::from("/tmp/export/song.mid"),
+        bytes_written: 4,
+    }]));
+    let services = Services::none().with::<dyn FilePicker>(Arc::clone(&picker) as Arc<dyn FilePicker>);
+    let mut harness = harness_with_services(services)?;
+    let actor = harness.root::<PickerClient>();
+    let blob = harness.put(b"MThd".to_vec())?;
+    let save_file = SaveFile::new(text!("song.mid"), blob)
+        .title(text!("Export MIDI"))
+        .filter(text!("Standard MIDI"), [text!("mid"), text!("midi")])
+        .in_dir(text!("/tmp/export"));
+    let reply = harness.ask(actor, &save_file)?;
+    assert_eq!(
+        harness.answer(reply)?,
+        Answered::Yes(SavedFile::Saved { path: text!("/tmp/export/song.mid"), bytes_written: 4 })
+    );
+
+    let recorded = picker.recorded_saves();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(
+        recorded[0].metadata,
+        SaveFileMetadata {
+            title: text!("Export MIDI"),
+            filters: vec![FileFilter { name: text!("Standard MIDI"), extensions: vec![text!("mid"), text!("midi")] }],
+            default_name: text!("song.mid"),
+            default_directory: text!("/tmp/export"),
+        }
+    );
+    assert_eq!(recorded[0].contents, b"MThd");
+
+    Ok(())
+}
