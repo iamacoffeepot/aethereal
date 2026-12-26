@@ -5,7 +5,7 @@ use super::glob::matches_glob;
 use super::lines::{iter_lines, line_spans};
 use super::{BLOB_BATCH_SIZE, fault, text_blob};
 use crate::diff::child;
-use crate::{MemoryError, Node, Tree, TreePath, TreeRead, list, lookup};
+use crate::{LinkTarget, MemoryError, Node, Tree, TreePath, TreeRead, list, lookup};
 use aethereal_bloomery_journal::{Blob, Ref};
 use aethereal_bloomery_program::{Env, FaultError, Program, ProgramName, Pure};
 use aethereal_data::{Plain, Str, text};
@@ -288,6 +288,18 @@ async fn collect_candidates(
                 fetched.fetch(env, dir).await?;
                 level.push((Some(target_path.clone()), dir));
             }
+            Some(Node::Link(link)) => match link.target {
+                LinkTarget::Blob(blob) => {
+                    if glob.is_none_or(|pattern| matches_glob(pattern, target_path)) {
+                        candidates.push((target_path.clone(), blob));
+                    }
+                    return Ok(candidates);
+                }
+                LinkTarget::Tree(dir) => {
+                    fetched.fetch(env, dir).await?;
+                    level.push((Some(target_path.clone()), dir));
+                }
+            },
         }
     } else {
         fetched.fetch(env, root).await?;
@@ -308,6 +320,14 @@ async fn collect_candidates(
                         }
                     }
                     Node::Directory(sub) => next_dirs.push((Some(entry_path), sub)),
+                    Node::Link(link) => match link.target {
+                        LinkTarget::Blob(blob) => {
+                            if glob.is_none_or(|pattern| matches_glob(pattern, &entry_path)) {
+                                candidates.push((entry_path, blob));
+                            }
+                        }
+                        LinkTarget::Tree(sub) => next_dirs.push((Some(entry_path), sub)),
+                    },
                     Node::Symlink(_) => {}
                 }
             }

@@ -38,6 +38,22 @@ pub struct Tree {
     pub entries: BTreeMap<Name, Node>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Plain)]
+#[kind(name = "bloomery.tree.link_target")]
+pub enum LinkTarget {
+    Tree(Ref<Tree>),
+    Blob(Ref<Blob>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Plain)]
+#[kind(name = "bloomery.tree.branch_link")]
+pub struct BranchLink {
+    pub target: LinkTarget,
+    pub head: Symbol,
+    pub source_path: Option<TreePath>,
+    pub follow: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.tree.node")]
 pub enum Node {
@@ -45,11 +61,16 @@ pub enum Node {
     Executable(Ref<Blob>),
     Symlink(SymlinkTarget),
     Directory(Ref<Tree>),
+    Link(BranchLink),
 }
 ```
 
 - **Reuse of `aethereal_bloomery_journal::Blob`:** regular files and executables cite `Ref<Blob>` directly. Large imports stage blobs ahead of a `Batch` via `Journal::Stage(StagePayload::Bytes)` with automatic content deduplication across trees and branches.
-- **Four node kinds, no ambient metadata:** `Directory(Ref<Tree>)` preserves typed Journal citation checks (`Journaled` / `Cite`); `Executable(Ref<Blob>)` preserves the single portable mode bit; `Symlink(SymlinkTarget)` stores its relative target inline so a symlink never aliases a regular file containing the same bytes. Owner, group, timestamps, and other permission bits are dropped by design. Git submodules (`160000` gitlinks) are refused at the Git import edge rather than introducing an uncitable external reference into `Tree`.
+- **Five node kinds, no ambient metadata:** `Directory(Ref<Tree>)` preserves typed Journal citation checks (`Journaled` / `Cite`); `Executable(Ref<Blob>)` preserves the single portable mode bit; `Symlink(SymlinkTarget)` stores its relative target inline so a symlink never aliases a regular file containing the same bytes; `Link(BranchLink)` mounts a read-only cross-branch Merkle reference (`LinkTarget::Tree(Ref<Tree>)` for a branch root or subdirectory, or `LinkTarget::Blob(Ref<Blob>)` for a single file) whose pinned target is atomically validated by `Journal::Append` (`Cite`) so links can never dangle. Owner, group, timestamps, and other permission bits are dropped by design. Git submodules (`160000` gitlinks) remain refused at the Git import edge rather than introducing an uncitable external reference into `Tree`, while Git export handles `Node::Link` via an explicit `GitLinkPolicy` (`Refuse` by default, or `Materialize` / `Skip`).
+- **Cross-branch link semantics:**
+  - **Transparent reads:** `lookup`, `list`, `ReadFile`, `ListTree`, `SearchTree`, Sabi build loading, and Desk's File Viewer read through `Node::Link` transparently (`LinkTarget::Tree` behaves like a directory, `LinkTarget::Blob` like a file).
+  - **Read-only write fence:** `write`, `remove`, `move_entry`, and `EditFile` refuse any mutation at or inside a `Node::Link` with `TreeError::ReadOnlyLink { path, link_path, head }` (`"path '...' is inside read-only link '...' from '...'"`). Links are managed exclusively through `put_link` and `remove_link` (and the runtime `link_branch`, `sync_link`, `unlink_branch`, `list_links` tools), which refuse to descend through an existing ancestor link.
+  - **Atomic diff, merge, and archive policies:** `diff` and `merge_trees` treat `Node::Link` as a single atomic leaf entry rather than expanding linked subtrees. `TreeArchive` supports slim (`ArchiveLinks::PreserveLinks`, default, preserving `ArchiveEntry::Link` metadata without duplicating linked blobs) and self-contained (`ArchiveLinks::MaterializeLinks`, inlining linked files) export policies.
 - **Entry names (`Name(BoundedStr<255>)`):** 1 to 255 UTF-8 bytes, NFC-normalized (`unicode_normalization::is_nfc`), implementing `Plain`, `Element<B>`, and `Key` (ADR-0062: 32 bytes, zero heap allocation up to 30 bytes). Refuses `/`, NUL, C0/DEL/C1/line-separator control characters, invisible/bidi format characters, `.`, `..`, and `.git` (case-insensitively). Names are unique byte-for-byte; host case-insensitivity and Windows filename restrictions are not imposed because trees are never required to materialize on a host filesystem to be used by Bloomery.
 - **Paths (`TreePath(BoundedStr<1024>)` and `SymlinkTarget(BoundedStr<1024>)`):** relative, `/`-separated, non-empty, at most 1024 UTF-8 bytes, with no leading `/`, trailing `/`, or `//`. Every `TreePath` segment is a valid `Name` (no `.` or `..`); `SymlinkTarget` allows `.` and `..` segments in addition to `Name`. Both validate at construction and on decode (`DecodeError::Refused`).
 - **Empty tree:** `Tree::empty()` is a valid artifact with a deterministic digest.

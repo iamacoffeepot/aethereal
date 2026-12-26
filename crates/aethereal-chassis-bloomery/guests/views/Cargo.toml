@@ -28,3 +28,4 @@ aethereal-bloomery-program = { path = "../../../aethereal-bloomery-program", def
 aethereal-bloomery-reactor = { path = "../../../aethereal-bloomery-reactor", default-features = false, features = ["guest"] }
 aethereal-bloomery-swarm = { path = "../../../aethereal-bloomery-swarm", default-features = false }
 aethereal-bloomery-tree = { path = "../../../aethereal-bloomery-tree", default-features = false }
+aethereal-tools = { path = "../../../aethereal-tools", default-features = false }

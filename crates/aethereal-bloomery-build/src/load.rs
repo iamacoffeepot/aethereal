@@ -174,10 +174,10 @@ fn files_under(
         let Some(directory) = artifact::<Tree>(at.digest(), read, need)? else {
             return Ok(None);
         };
-        let Some(Node::Directory(below)) = directory.get(name) else {
+        let Some(below) = directory.get(name).and_then(Node::readable_tree) else {
             return Err(text!("`{name}` is no directory of the tree"));
         };
-        at = *below;
+        at = below;
     }
 
     let mut files: Vec<(String, Ref<Blob>)> = Vec::new();
@@ -197,6 +197,10 @@ fn files_under(
             match node {
                 Node::File(blob) | Node::Executable(blob) => files.push((path, *blob)),
                 Node::Directory(below) => stack.push((path, *below)),
+                Node::Link(link) => match link.target {
+                    aethereal_bloomery_tree::LinkTarget::Tree(below) => stack.push((path, below)),
+                    aethereal_bloomery_tree::LinkTarget::Blob(blob) => files.push((path, blob)),
+                },
                 Node::Symlink(_) => return Err(text!("`{path}` is a symbolic link, which a build does not follow")),
             }
         }

@@ -33,8 +33,8 @@ pub use list::{ListTree, ListTreeInput, ListTreeOutput, ListedEntry};
 pub use read::{ReadFile, ReadFileInput, ReadFileOutput, read_file_in_tree};
 pub use search::{SearchMatch, SearchTree, SearchTreeInput, SearchTreeOutput};
 
-use crate::{Node, SymlinkTarget, TreePath};
-use aethereal_bloomery_journal::{Blob, Ref};
+use crate::{LinkTarget, Node, SymlinkTarget, TreePath};
+use aethereal_bloomery_journal::{Blob, Ref, Symbol};
 use aethereal_bloomery_program::FaultError;
 use aethereal_data::{Plain, Str, text};
 use alloc::string::String;
@@ -61,6 +61,15 @@ pub enum EntryKind {
     },
     /// A directory.
     Directory,
+    /// A read-only cross-branch Merkle link.
+    Link {
+        /// Upstream Journal head mounted at this path.
+        head: Symbol,
+        /// Optional subpath inside `head`'s root tree.
+        source_path: Option<TreePath>,
+        /// Whether auto-follow is enabled for this link.
+        follow: bool,
+    },
 }
 
 impl EntryKind {
@@ -72,6 +81,9 @@ impl EntryKind {
             Node::Executable(_) => Self::Executable,
             Node::Symlink(target) => Self::Symlink { target: target.clone() },
             Node::Directory(_) => Self::Directory,
+            Node::Link(link) => {
+                Self::Link { head: link.head, source_path: link.source_path.clone(), follow: link.follow }
+            }
         }
     }
 }
@@ -86,10 +98,14 @@ fn present(path: &TreePath, node: Option<Node>) -> Result<Node, FaultError> {
     node.ok_or_else(|| fault(format_args!("nothing is at {path}")))
 }
 
-/// The contents of the file `node` at `path`, refused when it is a directory or a symbolic link.
+/// The contents of the file `node` at `path`, refused when it is a directory, a tree link, or a symbolic link.
 fn file_contents(path: &TreePath, node: &Node) -> Result<Ref<Blob>, FaultError> {
     match node {
         Node::File(blob) | Node::Executable(blob) => Ok(*blob),
+        Node::Link(link) => match link.target {
+            LinkTarget::Blob(blob) => Ok(blob),
+            LinkTarget::Tree(_) => Err(fault(format_args!("{path} is a linked directory from '{}'", link.head))),
+        },
         Node::Directory(_) => Err(fault(format_args!("{path} is a directory"))),
         Node::Symlink(target) => Err(fault(format_args!("{path} is a symbolic link to {target}"))),
     }

@@ -10,7 +10,10 @@ mod tests;
 #[cfg(feature = "archive-fs")]
 pub use fs::{default_workspace_filter, materialize_archive, snapshot_directory};
 
-use crate::{BlobRead, BlobWrite, Name, Node, PathError, SymlinkTarget, Tree, TreePath, TreeRead, TreeWrite};
+use crate::{
+    BlobRead, BlobWrite, BranchLink, LinkTarget, Name, Node, PathError, SymlinkTarget, Tree, TreePath, TreeRead,
+    TreeWrite,
+};
 use aethereal_bloomery_journal::{Blob, Ref};
 use aethereal_data::{Budget, DecodeError, EncodeError, Plain, Str, from_bytes, text, to_bytes};
 use alloc::collections::BTreeMap;
@@ -30,7 +33,18 @@ pub const DEFAULT_MAX_ARCHIVE_BYTES: usize = 256 << 20;
 /// Zlib compression level used by [`pack_archive`].
 const COMPRESSION_LEVEL: u8 = 6;
 
-/// One leaf entry in a [`TreeArchive`]: a regular file, an executable file, or a relative symbolic link.
+/// How [`export_archive_with_links`] handles [`Node::Link`] entries when building a [`TreeArchive`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ArchiveLinks {
+    /// Slim mode (default): preserve [`Node::Link`] metadata without duplicating linked blobs.
+    #[default]
+    PreserveLinks,
+    /// Self-contained mode: materialize each linked tree or blob as regular files inside the archive.
+    MaterializeLinks,
+}
+
+/// One leaf entry in a [`TreeArchive`]: a regular file, an executable file, a relative symbolic link, or a preserved
+/// cross-branch Merkle link.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.tree.archive_entry")]
 pub enum ArchiveEntry {
@@ -40,6 +54,8 @@ pub enum ArchiveEntry {
     Executable(Vec<u8>),
     /// Relative symbolic link target.
     Symlink(SymlinkTarget),
+    /// Preserved cross-branch Merkle link metadata (slim archive mode).
+    Link(BranchLink),
 }
 
 /// A flat, self-contained directory tree snapshot keyed by validated [`TreePath`].
@@ -239,6 +255,7 @@ where
                     Node::Executable(blob)
                 }
                 TrieNode::Leaf(ArchiveEntry::Symlink(target)) => Node::Symlink(target.clone()),
+                TrieNode::Leaf(ArchiveEntry::Link(link)) => Node::Link(link.clone()),
                 TrieNode::Directory(child) => Node::Directory(flush_dir(child, store)?),
             };
             entries.insert(name.clone(), tree_node);
@@ -256,7 +273,8 @@ where
     flush_dir(&root, store)
 }
 
-/// Exports the tree rooted at `root` in `store` into a flat [`TreeArchive`].
+/// Exports the tree rooted at `root` in `store` into a flat [`TreeArchive`] using the default slim link policy
+/// ([`ArchiveLinks::PreserveLinks`]).
 ///
 /// # Errors
 ///
@@ -267,10 +285,30 @@ where
     S: BlobRead<Error = E> + TreeRead<Error = E>,
     E: fmt::Display,
 {
+    export_archive_with_links(store, root, ArchiveLinks::PreserveLinks)
+}
+
+/// Exports the tree rooted at `root` in `store` into a flat [`TreeArchive`], handling [`Node::Link`] entries
+/// according to `links` (slim link preservation vs. self-contained blob materialization).
+///
+/// # Errors
+///
+/// [`ArchiveError::Store`] when `store` misses a cited tree or blob, or [`ArchiveError::InvalidPath`] if joining a
+/// nested path exceeds [`TreePath`]'s length limit.
+pub fn export_archive_with_links<S, E>(
+    store: &S,
+    root: Ref<Tree>,
+    links: ArchiveLinks,
+) -> Result<TreeArchive, ArchiveError>
+where
+    S: BlobRead<Error = E> + TreeRead<Error = E>,
+    E: fmt::Display,
+{
     fn walk<S, E>(
         store: &S,
         tree_ref: Ref<Tree>,
         prefix: Option<&TreePath>,
+        links: ArchiveLinks,
         entries: &mut BTreeMap<TreePath, ArchiveEntry>,
     ) -> Result<(), ArchiveError>
     where
@@ -296,15 +334,29 @@ where
                     entries.insert(path, ArchiveEntry::Symlink(target.clone()));
                 }
                 Node::Directory(child) => {
-                    walk(store, *child, Some(&path), entries)?;
+                    walk(store, *child, Some(&path), links, entries)?;
                 }
+                Node::Link(link) => match links {
+                    ArchiveLinks::PreserveLinks => {
+                        entries.insert(path, ArchiveEntry::Link(link.clone()));
+                    }
+                    ArchiveLinks::MaterializeLinks => match link.target {
+                        LinkTarget::Tree(child) => {
+                            walk(store, child, Some(&path), links, entries)?;
+                        }
+                        LinkTarget::Blob(blob) => {
+                            let data = store.read_blob(blob).map_err(|error| ArchiveError::Store(text!("{error}")))?;
+                            entries.insert(path, ArchiveEntry::File(data.0));
+                        }
+                    },
+                },
             }
         }
         Ok(())
     }
 
     let mut entries = BTreeMap::new();
-    walk(store, root, None, &mut entries)?;
+    walk(store, root, None, links, &mut entries)?;
 
     Ok(TreeArchive { entries })
 }

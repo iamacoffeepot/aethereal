@@ -1,7 +1,7 @@
 //! [`BranchView`]: pure view of Bloomery's source heads (ADR-0071): `engine/main`, `engine/upstream`,
 //! `engine/deployed`, and each named `branch/<name>`, every one with the commit it points at and that commit's tree.
 
-use crate::{BRANCH_PREFIX, DEPLOYED_SOURCE, MAIN_SOURCE, UPSTREAM_SOURCE};
+use crate::{BRANCH_PREFIX, DEPLOYED_SOURCE, MAIN_SOURCE, PROJECT_PREFIX, UPSTREAM_SOURCE};
 use aethereal_bloomery_journal::{Head, HeadMoved, Ref, Symbol, SymbolError};
 use aethereal_bloomery_llm::SessionId;
 use aethereal_bloomery_program::FaultError;
@@ -20,12 +20,16 @@ pub fn desk_branch(session: &SessionId) -> Result<Head<Commit>, SymbolError> {
     Symbol::parse(&text!("{BRANCH_PREFIX}desk-{}", session.as_str())).map(Head::new)
 }
 
-/// Whether `symbol` names a source head [`BranchView`] follows: one of the engine's three, or a named branch.
+/// Whether `symbol` names a source head [`BranchView`] follows: one of the engine's three, a named `branch/*`, or a
+/// standalone `project/*` head.
 #[must_use]
 pub fn is_source_head(symbol: Symbol) -> bool {
     let engine = [MAIN_SOURCE, UPSTREAM_SOURCE, DEPLOYED_SOURCE].map(|head| head.symbol());
+    let is_engine = engine.contains(&symbol);
+    let is_branch = symbol.as_str().starts_with(BRANCH_PREFIX);
+    let is_project = symbol.as_str().starts_with(PROJECT_PREFIX);
 
-    engine.contains(&symbol) || symbol.as_str().starts_with(BRANCH_PREFIX)
+    is_engine || is_branch || is_project
 }
 
 /// One source head: its symbol, the commit it points at, and that commit's tree.

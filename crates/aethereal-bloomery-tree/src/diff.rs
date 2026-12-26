@@ -3,6 +3,7 @@
 use crate::{Name, Node, Tree, TreeError, TreePath, TreeRead};
 use aethereal_bloomery_journal::Ref;
 use aethereal_data::Plain;
+use alloc::boxed::Box;
 use alloc::collections::btree_map;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
@@ -63,7 +64,7 @@ enum Side {
 /// What is left to do, on the diff's work stack.
 enum Work {
     /// Reports a change.
-    Report(TreeChange),
+    Report(Box<TreeChange>),
     /// Compares two different directories at a path: the root when it has none.
     Compare { path: Option<TreePath>, from: Ref<Tree>, to: Ref<Tree> },
     /// Reports every entry beneath a directory only one tree holds.
@@ -95,7 +96,7 @@ pub fn diff<S: TreeRead>(store: &S, from: Ref<Tree>, to: Ref<Tree>) -> Result<Ve
     while let Some(work) = stack.pop() {
         let found = match work {
             Work::Report(change) => {
-                changes.push(change);
+                changes.push(*change);
                 continue;
             }
             Work::Compare { path, from, to } => compare(store, path.as_ref(), from, to)?,
@@ -170,7 +171,7 @@ fn one_side(found: &mut Vec<Work>, path: TreePath, node: Node, side: Side) {
         Side::Added => TreeChange::Added { path, node },
         Side::Removed => TreeChange::Removed { path, node },
     };
-    found.push(Work::Report(change));
+    found.push(Work::Report(Box::new(change)));
     found.extend(beneath);
 }
 
@@ -185,7 +186,7 @@ fn both_sides(found: &mut Vec<Work>, path: TreePath, was: Node, is: Node) {
     // beneath it is new.
     let removed = was.directory().map(|tree| Work::Expand { path: path.clone(), tree, side: Side::Removed });
     let added = is.directory().map(|tree| Work::Expand { path: path.clone(), tree, side: Side::Added });
-    found.push(Work::Report(TreeChange::Modified { path, from: was, to: is }));
+    found.push(Work::Report(Box::new(TreeChange::Modified { path, from: was, to: is })));
     found.extend(removed);
     found.extend(added);
 }
@@ -315,5 +316,50 @@ mod tests {
             TreeChange::Removed { path: path("src/text/name.rs"), node: file(b"name") },
         ];
         assert_eq!(diff(&store, sample.root, empty), Ok(removed));
+    }
+
+    #[test]
+    fn a_branch_link_diffs_as_one_atomic_entry_without_reading_its_target_tree() {
+        // Catches a diff that expands a linked subtree into hundreds of file diffs instead of reporting one atomic
+        // link addition, modification, or removal.
+        use crate::{BranchLink, LinkTarget, lookup, put_link};
+        use aethereal_bloomery_journal::Symbol;
+
+        let mut sample = Sample::new();
+        let head = Symbol::new("project/character-atelier");
+        let pack_v1 = directory(&mut sample.store, [("a.sculpt", file(b"v1-a")), ("b.wgsl", file(b"v1-b"))]);
+        let pack_v2 = directory(&mut sample.store, [("a.sculpt", file(b"v2-a")), ("b.wgsl", file(b"v2-b"))]);
+
+        let link_v1 = BranchLink {
+            target: LinkTarget::Tree(pack_v1),
+            head,
+            source_path: Some(path("exports/wren")),
+            follow: true,
+        };
+        let link_v2 = link_v1.with_target(LinkTarget::Tree(pack_v2));
+
+        let with_v1 = put_link(&mut sample.store, sample.root, &path("assets/wren"), link_v1.clone()).expect("link v1");
+        let with_v2 = put_link(&mut sample.store, with_v1, &path("assets/wren"), link_v2.clone()).expect("link v2");
+
+        // Hide `pack_v1` to prove `diff` never even reads the linked subtree when adding or modifying the link.
+        let hiding = Hiding { inner: &sample.store, hidden: pack_v1 };
+        assert_eq!(
+            diff(&hiding, sample.root, with_v1),
+            Ok(vec![
+                TreeChange::Added {
+                    path: path("assets"),
+                    node: lookup(&sample.store, with_v1, &path("assets")).expect("lookup").expect("assets"),
+                },
+                TreeChange::Added { path: path("assets/wren"), node: Node::Link(link_v1.clone()) },
+            ])
+        );
+        assert_eq!(
+            diff(&hiding, with_v1, with_v2),
+            Ok(vec![TreeChange::Modified {
+                path: path("assets/wren"),
+                from: Node::Link(link_v1),
+                to: Node::Link(link_v2),
+            }])
+        );
     }
 }

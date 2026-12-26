@@ -585,6 +585,14 @@ impl Desk {
         self.file_search_query = Str::empty();
     }
 
+    pub fn sync_file_link(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
+        self.request_sync_branch_link(index, turn)
+    }
+
+    pub fn toggle_file_link_follow(&mut self, turn: &mut Turn<'_, Self>, index: u64) -> Result<(), Fault> {
+        self.request_toggle_branch_link_follow(index, turn)
+    }
+
     pub fn toggle_files_drawer(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.toggle_files_drawer_impl(turn)
     }

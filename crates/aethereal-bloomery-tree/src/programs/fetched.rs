@@ -68,7 +68,7 @@ impl Fetched {
         let mut next = Some(root);
         while let Some(tree) = next {
             let fetched = self.fetch(env, tree).await?;
-            next = names.next().and_then(|name| fetched.get(&name).and_then(Node::directory));
+            next = names.next().and_then(|name| fetched.get(&name).and_then(Node::readable_tree));
         }
 
         Ok(())

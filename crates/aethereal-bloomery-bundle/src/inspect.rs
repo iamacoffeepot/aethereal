@@ -231,6 +231,10 @@ pub fn inspect_bloom(bundle: &BloomBundle) -> Result<BloomInspection, InspectErr
                     u64::try_from(data.len()).unwrap_or(u64::MAX)
                 }
                 ArchiveEntry::Symlink(target) => u64::try_from(target.as_str().len()).unwrap_or(u64::MAX),
+                ArchiveEntry::Link(link) => {
+                    let path_len = link.source_path.as_ref().map_or(0, |path| path.len());
+                    u64::try_from(link.head.as_str().len() + path_len).unwrap_or(u64::MAX)
+                }
             })
             .sum();
         (count, total)

@@ -40,6 +40,12 @@ pub enum DeskToolCall {
     ImportBloom,
     /// Packing and exporting a project as a portable `.bloom` bundle.
     ExportBloom,
+    /// Listing mounted cross-branch Merkle links and their live freshness status for the active Files branch.
+    ListLinks,
+    /// Syncing a stale cross-branch link to its upstream head's current Merkle hash.
+    SyncLink,
+    /// Toggling `follow` mode on a mounted cross-branch link.
+    ToggleLinkFollow,
 }
 
 /// Context kept while staging a captured PNG blob into `Journal`.

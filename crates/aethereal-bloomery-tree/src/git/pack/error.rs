@@ -2,8 +2,9 @@
 //! (ADR-0068).
 
 use crate::git::{GitObjectError, GitOid, ObjectKind};
-use crate::{Commit, PathError, Tree};
-use aethereal_bloomery_journal::Ref;
+use crate::{Commit, Name, PathError, Tree};
+use aethereal_bloomery_journal::{Ref, Symbol};
+use alloc::boxed::Box;
 use core::error::Error;
 use core::fmt;
 
@@ -273,6 +274,15 @@ pub enum PackError<E> {
         /// The parent.
         commit: Ref<Commit>,
     },
+    /// A Bloomery tree holds a cross-branch link while exporting under [`GitLinkPolicy::Refuse`](crate::git::pack::GitLinkPolicy::Refuse).
+    BranchLink {
+        /// The tree holding the link.
+        tree: Ref<Tree>,
+        /// The entry name of the link.
+        name: Name,
+        /// The upstream head the link mounts from.
+        head: Box<Symbol>,
+    },
 }
 
 impl<E> From<PackFormatError> for PackError<E> {
@@ -296,6 +306,9 @@ impl<E: fmt::Display> fmt::Display for PackError<E> {
             Self::BaseMismatch => f.write_str("an export's base and its Git name must be given together"),
             Self::Unexported { commit } => {
                 write!(f, "the parent {} is neither the base nor exported", commit.digest())
+            }
+            Self::BranchLink { tree, name, head } => {
+                write!(f, "the tree {} holds cross-branch link `{name}` from `{head}`", tree.digest())
             }
         }
     }

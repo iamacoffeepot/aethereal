@@ -23,6 +23,9 @@ pub const DEPLOYED_SOURCE: Head<Commit> = Head::new(Symbol::new("engine/deployed
 /// What every named branch head's symbol begins with: `branch/<name>`, each a [`Head<Commit>`].
 pub const BRANCH_PREFIX: &str = "branch/";
 
+/// What every standalone project head's symbol begins with: `project/<id>`, each a [`Head<Commit>`].
+pub const PROJECT_PREFIX: &str = "project/";
+
 /// The head pointing at the active [`ReactorSet`] (ADR-0065).
 pub const ACTIVE_REACTORS: Head<ReactorSet> = Head::new(Symbol::new("reactors/active"));
 

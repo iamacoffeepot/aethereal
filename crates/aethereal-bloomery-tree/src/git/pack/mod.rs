@@ -22,7 +22,8 @@ mod inflate;
 mod limits;
 
 pub use bridge::{
-    ExportedPack, ImportedPackCommit, ImportedPackHistory, export_pack_range, export_pack_tree, import_pack_commit,
+    ExportedPack, GitLinkPolicy, ImportedPackCommit, ImportedPackHistory, export_pack_range,
+    export_pack_range_with_policy, export_pack_tree, export_pack_tree_with_policy, import_pack_commit,
     import_pack_history, import_pack_tree,
 };
 pub use decode::{DecodedPack, decode_pack};

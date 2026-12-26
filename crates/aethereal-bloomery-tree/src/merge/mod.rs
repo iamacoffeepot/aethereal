@@ -9,6 +9,7 @@ use crate::diff::child;
 use crate::{Name, Node, Tree, TreeError, TreePath, TreeRead, TreeWrite};
 use aethereal_bloomery_journal::Ref;
 use aethereal_data::Plain;
+use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 use core::fmt;
@@ -100,7 +101,7 @@ enum Resolution {
     /// Two directories each side changed, merged entry by entry.
     Descend(MergeStep),
     /// Both sides changed it differently.
-    Conflict(ConflictKind),
+    Conflict(Box<ConflictKind>),
 }
 
 /// How one entry holding `base`, `ours`, and `theirs` merges.
@@ -121,26 +122,26 @@ fn resolve_existing(base: &Node, ours: Option<&Node>, theirs: Option<&Node>) -> 
     }
     match (ours, theirs) {
         (None, Some(theirs)) => {
-            Resolution::Conflict(ConflictKind::RemovedByOurs { base: base.clone(), theirs: theirs.clone() })
+            Resolution::Conflict(Box::new(ConflictKind::RemovedByOurs { base: base.clone(), theirs: theirs.clone() }))
         }
         (Some(ours), None) => {
-            Resolution::Conflict(ConflictKind::RemovedByTheirs { base: base.clone(), ours: ours.clone() })
+            Resolution::Conflict(Box::new(ConflictKind::RemovedByTheirs { base: base.clone(), ours: ours.clone() }))
         }
         (Some(Node::Directory(ours)), Some(Node::Directory(theirs))) => {
             Resolution::Descend(MergeStep { base: base.directory(), ours: *ours, theirs: *theirs })
         }
         (Some(ours @ Node::Directory(_)), Some(theirs)) | (Some(ours), Some(theirs @ Node::Directory(_))) => {
-            Resolution::Conflict(ConflictKind::FileAndDirectory {
+            Resolution::Conflict(Box::new(ConflictKind::FileAndDirectory {
                 base: Some(base.clone()),
                 ours: ours.clone(),
                 theirs: theirs.clone(),
-            })
+            }))
         }
-        (Some(ours), Some(theirs)) => Resolution::Conflict(ConflictKind::BothModified {
+        (Some(ours), Some(theirs)) => Resolution::Conflict(Box::new(ConflictKind::BothModified {
             base: base.clone(),
             ours: ours.clone(),
             theirs: theirs.clone(),
-        }),
+        })),
         (None, None) => Resolution::Keep(None),
     }
 }
@@ -154,14 +155,14 @@ fn resolve_added(ours: Option<&Node>, theirs: Option<&Node>) -> Resolution {
             Resolution::Descend(MergeStep { base: None, ours: *ours, theirs: *theirs })
         }
         (Some(ours @ Node::Directory(_)), Some(theirs)) | (Some(ours), Some(theirs @ Node::Directory(_))) => {
-            Resolution::Conflict(ConflictKind::FileAndDirectory {
+            Resolution::Conflict(Box::new(ConflictKind::FileAndDirectory {
                 base: None,
                 ours: ours.clone(),
                 theirs: theirs.clone(),
-            })
+            }))
         }
         (Some(ours), Some(theirs)) => {
-            Resolution::Conflict(ConflictKind::BothAdded { ours: ours.clone(), theirs: theirs.clone() })
+            Resolution::Conflict(Box::new(ConflictKind::BothAdded { ours: ours.clone(), theirs: theirs.clone() }))
         }
         (None, None) => Resolution::Keep(None),
     }
@@ -253,7 +254,7 @@ pub fn merge_trees<S: TreeWrite>(
                         }
                         Resolution::Conflict(kind) => {
                             let path = child(path.as_ref(), &name)?;
-                            conflicts.push(MergeConflict { path, kind });
+                            conflicts.push(MergeConflict { path, kind: *kind });
                         }
                     }
                 }

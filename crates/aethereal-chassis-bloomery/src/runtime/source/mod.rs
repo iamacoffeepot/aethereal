@@ -42,6 +42,7 @@
 
 mod cache;
 mod deploy;
+mod links;
 
 pub use deploy::linked as linked_build;
 
@@ -60,13 +61,15 @@ use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewName, ViewQuerie
 use aethereal_bloomery_tree::{Commit, MergeStep, Tree, TreeMerge, is_ancestor, merge_base, merge_trees};
 use aethereal_bloomery_views::{
     BRANCH_PREFIX, BranchHead, BranchQuery, BranchSnapshot, BranchView, BuildDeployed, BuildQuery, BuildView,
-    DEPLOYED_SOURCE, GenesisQuery, GenesisView, MAIN_SOURCE, Release, UPSTREAM_SOURCE,
+    DEPLOYED_SOURCE, GenesisQuery, GenesisView, LinkBranch, ListLinks, MAIN_SOURCE, PROJECT_PREFIX, Release, SyncLink,
+    UPSTREAM_SOURCE, UnlinkBranch,
 };
 use aethereal_data::{Bare, Bound, Budget, Encode, KindName, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_library::{BytesPublished, Library, PublishBytes};
 use aethereal_tools::{Call, Called, Tool, ToolSheet, ToolSpec, Tooling};
 use core::fmt::{Display, Write as _};
 use core::mem;
+use links::{LinkStage, ListLinksStage, SyncLinksStage, UnlinkStage};
 use std::collections::BTreeMap;
 
 /// The value `result` holds, or a refusal of the call stepped, telling its error.
@@ -150,15 +153,39 @@ enum Work {
     Merging { from: Symbol, into: Symbol, stage: Box<MergeStage> },
     /// `publish_build`.
     Deploying { request: PublishBuild, stage: DeployStage },
+    /// `link_branch`.
+    Linking {
+        branch: Symbol,
+        local_path: aethereal_bloomery_tree::TreePath,
+        upstream: Symbol,
+        source_path: Option<aethereal_bloomery_tree::TreePath>,
+        follow: bool,
+        stage: Box<LinkStage>,
+    },
+    /// `unlink_branch`.
+    Unlinking { branch: Symbol, local_path: aethereal_bloomery_tree::TreePath, stage: Box<UnlinkStage> },
+    /// `list_links`.
+    ListingLinks { branch: Symbol, stage: Box<ListLinksStage> },
+    /// `sync_link`.
+    SyncingLinks {
+        branch: Symbol,
+        local_path: Option<aethereal_bloomery_tree::TreePath>,
+        follow_only: bool,
+        stage: Box<SyncLinksStage>,
+    },
     /// Appending `batch`, to answer `output` once committed.
     Appending { batch: Bytes, output: Vec<u8> },
 }
 
 impl Work {
     /// The commits and trees the call reads, while it reads them.
-    const fn cache_mut(&mut self) -> Option<&mut Cache> {
+    fn cache_mut(&mut self) -> Option<&mut Cache> {
         match self {
             Self::Merging { stage, .. } => stage.cache_mut(),
+            Self::Linking { stage, .. } => stage.cache_mut(),
+            Self::Unlinking { stage, .. } => stage.cache_mut(),
+            Self::ListingLinks { stage, .. } => stage.cache_mut(),
+            Self::SyncingLinks { stage, .. } => stage.cache_mut(),
             Self::Deploying {
                 stage: DeployStage::Tracing { cache, .. } | DeployStage::Sourcing { cache, .. }, ..
             } => Some(cache),
@@ -281,6 +308,34 @@ impl SourceTools {
             PublishBuild::NAME => {
                 read::<PublishBuild>(input).map(|request| Work::Deploying { request, stage: DeployStage::Heads })
             }
+            ListLinks::NAME => read::<ListLinks>(input).and_then(|ListLinks { branch }| {
+                Ok(Work::ListingLinks { branch: symbol(&branch)?, stage: Box::new(ListLinksStage::Heads) })
+            }),
+            LinkBranch::NAME => {
+                read::<LinkBranch>(input).and_then(|LinkBranch { branch, local_path, head, source_path, follow }| {
+                    let branch = symbol(&branch)?;
+                    committable(branch)?;
+                    let upstream = symbol(&head)?;
+                    Ok(Work::Linking {
+                        branch,
+                        local_path,
+                        upstream,
+                        source_path,
+                        follow,
+                        stage: Box::new(LinkStage::Heads),
+                    })
+                })
+            }
+            SyncLink::NAME => read::<SyncLink>(input).and_then(|SyncLink { branch, local_path, follow_only }| {
+                let branch = symbol(&branch)?;
+                committable(branch)?;
+                Ok(Work::SyncingLinks { branch, local_path, follow_only, stage: Box::new(SyncLinksStage::Heads) })
+            }),
+            UnlinkBranch::NAME => read::<UnlinkBranch>(input).and_then(|UnlinkBranch { branch, local_path }| {
+                let branch = symbol(&branch)?;
+                committable(branch)?;
+                Ok(Work::Unlinking { branch, local_path, stage: Box::new(UnlinkStage::Heads) })
+            }),
             other => Err(text!("Bloomery's source has no tool named `{other}`")),
         };
         let work = match work {
@@ -342,7 +397,11 @@ impl SourceTools {
             | Work::Creating { .. }
             | Work::Committing { .. }
             | Work::Merging { .. }
-            | Work::Deploying { .. } => {
+            | Work::Deploying { .. }
+            | Work::Linking { .. }
+            | Work::Unlinking { .. }
+            | Work::ListingLinks { .. }
+            | Work::SyncingLinks { .. } => {
                 let heads = match turn.view_answer::<BranchView>(answered) {
                     Ok(heads) => heads,
                     Err(why) => return refuse(held, &why, turn),
@@ -620,6 +679,10 @@ impl Tool for SourceTools {
             ToolSheet::json_spec::<CommitWorkspace>(),
             ToolSheet::json_spec::<MergeBranch>(),
             ToolSheet::json_spec::<PublishBuild>(),
+            ToolSheet::json_spec::<ListLinks>(),
+            ToolSheet::json_spec::<LinkBranch>(),
+            ToolSheet::json_spec::<SyncLink>(),
+            ToolSheet::json_spec::<UnlinkBranch>(),
         ]
     }
 
@@ -703,6 +766,31 @@ fn headed(work: Work, heads: &BranchSnapshot, call: u64, turn: &mut Turn<'_, Sou
             ask_view(call, BuildView::NAME, &BuildQuery::Builds(builds), turn).map_err(deploy_refused)?;
             Ok(Headed::Work(Box::new(Work::Deploying { request, stage: DeployStage::Builds { commit, main } })))
         }
+        Work::Linking { branch, local_path, upstream, source_path, follow, stage }
+            if matches!(*stage, LinkStage::Heads) =>
+        {
+            let next = links::start_link(branch, local_path.clone(), upstream, source_path.clone(), follow, heads)?;
+            Ok(Headed::Work(Box::new(Work::Linking {
+                branch,
+                local_path,
+                upstream,
+                source_path,
+                follow,
+                stage: Box::new(next),
+            })))
+        }
+        Work::Unlinking { branch, local_path, stage } if matches!(*stage, UnlinkStage::Heads) => {
+            let next = links::start_unlink(branch, local_path.clone(), heads)?;
+            Ok(Headed::Work(Box::new(Work::Unlinking { branch, local_path, stage: Box::new(next) })))
+        }
+        Work::ListingLinks { branch, stage } if matches!(*stage, ListLinksStage::Heads) => {
+            let next = links::start_list_links(branch, heads)?;
+            Ok(Headed::Work(Box::new(Work::ListingLinks { branch, stage: Box::new(next) })))
+        }
+        Work::SyncingLinks { branch, local_path, follow_only, stage } if matches!(*stage, SyncLinksStage::Heads) => {
+            let next = links::start_sync_links(branch, local_path.clone(), follow_only, heads)?;
+            Ok(Headed::Work(Box::new(Work::SyncingLinks { branch, local_path, follow_only, stage: Box::new(next) })))
+        }
         other => Ok(Headed::Work(Box::new(other))),
     }
 }
@@ -712,6 +800,10 @@ fn step(work: &mut Work, call: u64, turn: &mut Turn<'_, SourceTools>) -> Result<
     match work {
         Work::Merging { stage, .. } => step_merge(stage, call, turn),
         Work::Deploying { request, stage } => step_deploy(stage, request.promote, call, turn),
+        Work::Linking { stage, .. } => links::step_link(stage, call, turn),
+        Work::Unlinking { stage, .. } => links::step_unlink(stage, call, turn),
+        Work::ListingLinks { stage, .. } => links::step_list_links(stage, call, turn),
+        Work::SyncingLinks { stage, .. } => links::step_sync_links(stage, call, turn),
         Work::Listing | Work::Creating { .. } | Work::Committing { .. } | Work::Appending { .. } => Ok(Next::Wait),
     }
 }
@@ -1008,17 +1100,21 @@ fn head(heads: &BranchSnapshot, symbol: Symbol) -> Result<BranchHead, Str> {
 /// Why `branch` cannot be committed onto, if it cannot: only a named branch moves by a commit, never one of the
 /// engine's own heads.
 fn committable(branch: Symbol) -> Result<(), Str> {
-    if !branch.as_str().starts_with(BRANCH_PREFIX) {
+    let is_branch = branch.as_str().starts_with(BRANCH_PREFIX);
+    let is_project = branch.as_str().starts_with(PROJECT_PREFIX);
+    if !(is_branch || is_project) {
         return Err(text!(
-            "`{branch}` is not committed onto: commit onto a `{BRANCH_PREFIX}<name>`, then merge it or deploy it with \
-             `promote` to move `engine/main`; `engine/deployed` moves only by a deploy, and `engine/upstream` never"
+            "`{branch}` is not committed onto: commit onto a `{BRANCH_PREFIX}<name>` or `{PROJECT_PREFIX}<id>`, then \
+             merge it or deploy it with `promote` to move `engine/main`; `engine/deployed` moves only by a deploy, and \
+             `engine/upstream` never"
         ));
     }
 
     Ok(())
 }
 
-/// Why `into` cannot be merged into, if it cannot: only `engine/main` and a named branch move by a merge.
+/// Why `into` cannot be merged into, if it cannot: only `engine/main`, a named `branch/*`, or a `project/*` head move
+/// by a merge.
 fn mergeable_into(into: Symbol) -> Result<(), Str> {
     if into == DEPLOYED_SOURCE.symbol() {
         return Err(text!("`engine/deployed` moves only as `publish_build` deploys a commit, never by a merge"));
@@ -1026,8 +1122,14 @@ fn mergeable_into(into: Symbol) -> Result<(), Str> {
     if into == UPSTREAM_SOURCE.symbol() {
         return Err(text!("`engine/upstream` is the source the release shipped, never merged into"));
     }
-    if into != MAIN_SOURCE.symbol() && !into.as_str().starts_with(BRANCH_PREFIX) {
-        return Err(text!("`{into}` is no head a merge moves: merge into `engine/main` or a `{BRANCH_PREFIX}<name>`"));
+    let is_main = into == MAIN_SOURCE.symbol();
+    let is_branch = into.as_str().starts_with(BRANCH_PREFIX);
+    let is_project = into.as_str().starts_with(PROJECT_PREFIX);
+    if !(is_main || is_branch || is_project) {
+        return Err(text!(
+            "`{into}` is no head a merge moves: merge into `engine/main`, a `{BRANCH_PREFIX}<name>`, or a \
+             `{PROJECT_PREFIX}<id>`"
+        ));
     }
 
     Ok(())

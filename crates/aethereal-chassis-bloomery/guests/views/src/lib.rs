@@ -10,6 +10,7 @@ mod agent;
 mod branch;
 mod build;
 mod desk;
+mod links;
 mod release;
 mod swarm;
 mod version;
@@ -31,9 +32,13 @@ pub use desk::{
     BASELINE_SLOT, DeskId, DeskLife, DeskPrewarm, DeskRequested, DeskSession, DeskSessions, InspectedElement, PickPin,
     PinTarget, ScreenOf, Stroke, WORKSPACE_SLOT, format_attachment_badge, format_desk_prompt,
 };
+pub use links::{
+    BranchLinks, LinkBranch, LinkRemoved, LinkStatus, LinkUpdated, ListLinks, ListedLink, SyncLink, SyncLinksOutcome,
+    SyncedLink, UnlinkBranch,
+};
 pub use release::{
-    ACTIVE_REACTORS, BACKDROP_SCREEN, BRANCH_PREFIX, DEFAULT_SHELL_SCREEN, DEPLOYED_SOURCE, MAIN_SOURCE, RELEASE_HEAD,
-    Release, TREE_PROGRAMS_KEY, UPSTREAM_SOURCE,
+    ACTIVE_REACTORS, BACKDROP_SCREEN, BRANCH_PREFIX, DEFAULT_SHELL_SCREEN, DEPLOYED_SOURCE, MAIN_SOURCE,
+    PROJECT_PREFIX, RELEASE_HEAD, Release, TREE_PROGRAMS_KEY, UPSTREAM_SOURCE,
 };
 pub use swarm::{SwarmAnswer, SwarmQuery, SwarmRunSnapshot, SwarmRunSummary, SwarmView};
 pub use version::{ReleaseVersion, VersionError};

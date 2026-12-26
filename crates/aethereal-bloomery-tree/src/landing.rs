@@ -2,7 +2,7 @@
 //! after its subtrees, every commit after its parents, and the head move to the tip, alongside the blobs the trees
 //! cite, which are staged ahead of it.
 
-use crate::{BlobRead, Commit, CommitRead, MemoryError, MemoryStore, Node, Tree, TreeRead, commit_range};
+use crate::{BlobRead, Commit, CommitRead, LinkTarget, MemoryError, MemoryStore, Node, Tree, TreeRead, commit_range};
 use aethereal_bloomery_journal::{Batch, Blob, Cause, Head, Ref, Symbol};
 use aethereal_data::EncodeError;
 use alloc::collections::BTreeSet;
@@ -71,9 +71,12 @@ impl fmt::Display for LandingError {
 /// Stages every tree (bottom-up) and commit (after its parents) reachable from `tip` in `store` into `batch`,
 /// returning each cited blob once alongside the tip commit's tree.
 ///
+/// For [`Node::Link`] entries, any pinned target also present in `store` is staged ahead of the referring tree; a
+/// target absent from `store` is assumed to exist already in the journal (validated atomically on append).
+///
 /// # Errors
 ///
-/// [`LandingError::Store`] when `store` misses a cited artifact, or [`LandingError::Encode`] when staging fails.
+/// [`LandingError::Store`] when `store` misses a cited local artifact, or [`LandingError::Encode`] when staging fails.
 pub fn land_tree_and_commits(
     store: &MemoryStore,
     tip: Ref<Commit>,
@@ -95,16 +98,35 @@ pub fn land_tree_and_commits(
                 Visit::Enter(reference) => {
                     if trees.insert(reference) {
                         let tree = store.read_tree(reference)?;
-                        for reference in tree.entries.values().filter_map(Node::blob) {
-                            if cited.insert(reference) {
-                                blobs.push(LandedBlob { reference, bytes: store.read_blob(reference)?.0 });
+                        let mut subtrees = Vec::new();
+                        for node in tree.entries.values() {
+                            match node {
+                                Node::File(blob_ref) | Node::Executable(blob_ref) => {
+                                    if cited.insert(*blob_ref) {
+                                        blobs.push(LandedBlob {
+                                            reference: *blob_ref,
+                                            bytes: store.read_blob(*blob_ref)?.0,
+                                        });
+                                    }
+                                }
+                                Node::Directory(sub) => subtrees.push(*sub),
+                                Node::Link(link) => match link.target {
+                                    LinkTarget::Blob(blob_ref) => {
+                                        if let Ok(blob) = store.read_blob(blob_ref) {
+                                            if cited.insert(blob_ref) {
+                                                blobs.push(LandedBlob { reference: blob_ref, bytes: blob.0 });
+                                            }
+                                        }
+                                    }
+                                    LinkTarget::Tree(sub) => {
+                                        if store.read_tree(sub).is_ok() {
+                                            subtrees.push(sub);
+                                        }
+                                    }
+                                },
+                                Node::Symlink(_) => {}
                             }
                         }
-                        #[allow(
-                            clippy::needless_collect,
-                            reason = "read before the tree moves into the step beneath them"
-                        )]
-                        let subtrees: Vec<Ref<Tree>> = tree.entries.values().filter_map(Node::directory).collect();
                         stack.push(Visit::Leave(tree));
                         stack.extend(subtrees.into_iter().map(Visit::Enter));
                     }

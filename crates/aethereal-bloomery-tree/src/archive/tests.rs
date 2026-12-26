@@ -1,10 +1,11 @@
 #![allow(clippy::disallowed_methods, reason = "unit tests create temporary directories to verify fs round-trips")]
 
 use super::{
-    ArchiveEntry, ArchiveError, DEFAULT_MAX_ARCHIVE_BYTES, TreeArchive, export_archive, import_archive, pack_archive,
-    unpack_archive,
+    ArchiveEntry, ArchiveError, ArchiveLinks, DEFAULT_MAX_ARCHIVE_BYTES, TreeArchive, export_archive,
+    export_archive_with_links, import_archive, pack_archive, unpack_archive,
 };
-use crate::{MemoryStore, SymlinkTarget, TreePath};
+use crate::{BlobWrite, BranchLink, LinkTarget, MemoryStore, Node, SymlinkTarget, Tree, TreePath, TreeWrite, put_link};
+use aethereal_bloomery_journal::{Blob, Symbol};
 use alloc::vec;
 
 fn path(text: &str) -> TreePath {
@@ -110,4 +111,64 @@ fn snapshot_and_materialize_round_trip_skipping_target_and_git() {
     assert_eq!(re_snapped, sample);
 
     let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn slim_and_materialized_archives_handle_branch_links_distinctly() {
+    // Catches slim export duplicating linked blobs or losing link metadata on round-trip, and catches materialized
+    // export failing to inline linked subtrees and leaf blobs as standalone files.
+    let mut store = MemoryStore::new();
+    let head = Symbol::new("project/character-atelier");
+    let big_mesh = vec![0xAB_u8; 4096];
+    let mesh_blob = store.write_blob(&Blob(big_mesh.clone())).expect("write mesh blob");
+    let shader_blob = store.write_blob(&Blob(b"fn fs_main() {}".to_vec())).expect("write shader blob");
+    let local_blob = store.write_blob(&Blob(b"fn main() {}".to_vec())).expect("write local blob");
+
+    let empty = store.write_tree(&Tree::empty()).expect("empty tree");
+    let upstream_wren = crate::write(&mut store, empty, &path("wren.sculpt"), Node::File(mesh_blob)).expect("write");
+    let upstream_wren =
+        crate::write(&mut store, upstream_wren, &path("shader.wgsl"), Node::File(shader_blob)).expect("write");
+
+    let dir_link = BranchLink {
+        target: LinkTarget::Tree(upstream_wren),
+        head,
+        source_path: Some(path("exports/wren")),
+        follow: true,
+    };
+    let file_link = BranchLink {
+        target: LinkTarget::Blob(mesh_blob),
+        head,
+        source_path: Some(path("exports/wren/wren.sculpt")),
+        follow: false,
+    };
+
+    let root = crate::write(&mut store, empty, &path("src/main.rs"), Node::File(local_blob)).expect("write local");
+    let root = put_link(&mut store, root, &path("assets/wren"), dir_link.clone()).expect("put dir link");
+    let root = put_link(&mut store, root, &path("assets/hero.sculpt"), file_link.clone()).expect("put file link");
+
+    // Slim default preserves link metadata without embedding the 4 KiB mesh twice.
+    let slim = export_archive(&store, root).expect("slim export");
+    assert_eq!(slim.entries.get(&path("assets/wren")), Some(&ArchiveEntry::Link(dir_link)));
+    assert_eq!(slim.entries.get(&path("assets/hero.sculpt")), Some(&ArchiveEntry::Link(file_link)));
+    assert!(!slim.entries.contains_key(&path("assets/wren/wren.sculpt")));
+
+    let slim_packed = pack_archive(&slim).expect("pack slim");
+    let slim_unpacked = unpack_archive(&slim_packed, DEFAULT_MAX_ARCHIVE_BYTES).expect("unpack slim");
+    let mut fresh = MemoryStore::new();
+    let reimported_root = import_archive(&slim_unpacked, &mut fresh).expect("import slim");
+    assert_eq!(reimported_root, root);
+
+    // Self-contained mode materializes linked files directly and removes link metadata.
+    let self_contained =
+        export_archive_with_links(&store, root, ArchiveLinks::MaterializeLinks).expect("materialized export");
+    assert_eq!(
+        self_contained.entries.get(&path("assets/wren/wren.sculpt")),
+        Some(&ArchiveEntry::File(big_mesh.clone()))
+    );
+    assert_eq!(
+        self_contained.entries.get(&path("assets/wren/shader.wgsl")),
+        Some(&ArchiveEntry::File(b"fn fs_main() {}".to_vec()))
+    );
+    assert_eq!(self_contained.entries.get(&path("assets/hero.sculpt")), Some(&ArchiveEntry::File(big_mesh)));
+    assert!(!self_contained.entries.contains_key(&path("assets/wren")));
 }

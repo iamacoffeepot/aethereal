@@ -3,7 +3,7 @@
 use crate::Desk;
 use crate::desk_state::OpenFile;
 use crate::items::{
-    DrawerTab, FileBranchItem, FileEntryRow, FileLineItem, PatchItem, QueueFilter, StageLens, WorkerItem,
+    DrawerTab, FileBranchItem, FileEntryRow, FileLineItem, FileLinkRow, PatchItem, QueueFilter, StageLens, WorkerItem,
     worker_phase_label, worker_step_items,
 };
 use crate::sabi_view::{build_attention_rows, override_count_label, queue_patch_sabi_meta};
@@ -13,6 +13,7 @@ use aethereal_bloomery_desk_ui::review;
 use aethereal_bloomery_desk_ui::styles;
 use aethereal_bloomery_desk_ui::syntax;
 use aethereal_bloomery_stage::{MergeStatus, QueuedPatch, WorkerJob, WorkerPhase};
+use aethereal_bloomery_views::LinkStatus;
 use aethereal_data::{Str, text};
 use aethereal_render::text::Colour;
 use aethereal_ui::markdown::{Blocks, Document};
@@ -401,6 +402,46 @@ impl Desk {
     #[must_use]
     pub fn file_line_items(&self) -> Vec<FileLineItem> {
         self.drawer_cache.file_line_items.clone()
+    }
+
+    #[must_use]
+    pub fn has_file_branch_links(&self) -> bool {
+        !self.drawer_cache.file_branch_links.is_empty()
+    }
+
+    #[must_use]
+    pub fn file_links_heading(&self) -> Str {
+        text!("LINKS · {}", self.drawer_cache.file_branch_links.len())
+    }
+
+    #[must_use]
+    pub fn file_link_items(&self) -> Vec<FileLinkRow> {
+        self.drawer_cache
+            .file_branch_links
+            .iter()
+            .enumerate()
+            .map(|(idx, listed)| {
+                let name = listed.local_path.file_name();
+                let (status_text, needs_update) = match listed.status {
+                    LinkStatus::UpToDate => (text!("{} · Up to date", listed.link.head), false),
+                    LinkStatus::UpdateAvailable { .. } => (text!("{} · Update available", listed.link.head), true),
+                    LinkStatus::UpstreamMissing => (text!("{} · Upstream missing", listed.link.head), false),
+                };
+                let follow_label = if listed.link.follow {
+                    Str::from_static("Follow")
+                } else {
+                    Str::from_static("Pinned")
+                };
+                FileLinkRow {
+                    index: idx as u64,
+                    label: Str::copy_str(name.as_str()),
+                    status_text,
+                    needs_update,
+                    follow: listed.link.follow,
+                    follow_label,
+                }
+            })
+            .collect()
     }
 
     #[must_use]

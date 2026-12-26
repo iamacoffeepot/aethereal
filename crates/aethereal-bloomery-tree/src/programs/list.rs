@@ -131,7 +131,7 @@ fn listed(
     let mut directories = Vec::new();
     for (name, node) in directory.entries {
         let entry_path = child(path, &name)?;
-        if let Some(tree) = node.directory() {
+        if let Some(tree) = node.readable_tree() {
             directories.push((entry_path.clone(), tree));
         }
         if glob.is_none_or(|pattern| matches_glob(pattern, &entry_path)) {

@@ -166,6 +166,17 @@ pub struct FileEntryRow {
     pub icon_colour: Colour,
 }
 
+/// View projection for one mounted cross-branch link row in the Files pane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileLinkRow {
+    pub index: u64,
+    pub label: Str,
+    pub status_text: Str,
+    pub needs_update: bool,
+    pub follow: bool,
+    pub follow_label: Str,
+}
+
 /// View projection for one numbered line of an open file in the Main-Stage File Viewer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FileLineItem {

@@ -65,6 +65,7 @@ fn build_genesis_guests() {
             "../aethereal-bloomery-program/src",
             "../aethereal-bloomery-reactor/src",
             "../aethereal-bloomery-tree/src",
+            "../aethereal-tools/src",
         ],
     ) {
         println!("cargo::rustc-env=AETHEREAL_BLOOMERY_VIEWS_WASM={}", wasm.display());

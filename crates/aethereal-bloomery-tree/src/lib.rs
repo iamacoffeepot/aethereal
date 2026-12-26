@@ -2,18 +2,20 @@
 //! and the pure operations over them.
 //!
 //! A [`Tree`] is a canonical map from validated entry [`Name`] to typed [`Node`]: a file or executable citing a
-//! [`Blob`](aethereal_bloomery_journal::Blob), a symlink holding its [`SymlinkTarget`] inline, or a directory citing
-//! another `Tree`. A [`Commit`] names a tree, its parent commits, a message, and an optional author, and publishing one
-//! is moving a [`Head<Commit>`](aethereal_bloomery_journal::Head). Every reference either holds is cited as it is
-//! written, so a [`Batch`](aethereal_bloomery_journal::Batch) checks them with nothing added here.
+//! [`Blob`](aethereal_bloomery_journal::Blob), a symlink holding its [`SymlinkTarget`] inline, a directory citing
+//! another `Tree`, or a read-only cross-branch [`BranchLink`] citing a pinned [`LinkTarget`]. A [`Commit`] names a
+//! tree, its parent commits, a message, and an optional author, and publishing one is moving a
+//! [`Head<Commit>`](aethereal_bloomery_journal::Head). Every reference either holds is cited as it is written, so a
+//! [`Batch`](aethereal_bloomery_journal::Batch) checks them with nothing added here.
 //!
 //! The operations are pure and generic over a store: [`BlobRead`] and [`BlobWrite`] read and write file contents,
 //! [`TreeRead`] and [`TreeWrite`] trees, and [`CommitRead`] and [`CommitWrite`] commits, so a host actor, a tool, and a
-//! program guest share one implementation. [`lookup`] and [`list`] navigate a tree; [`write()`], [`remove`], and
-//! [`move_entry`] copy the spine of the path they change and keep every other subtree's reference; [`diff`] walks two
-//! trees, skipping equal subtrees without reading them; [`merge_trees`] merges two trees three ways from their base,
-//! naming every [`MergeConflict`]; and [`is_ancestor`], [`merge_base`], and [`commit_range`] walk
-//! commit history. [`MemoryStore`] keeps all three in memory.
+//! program guest share one implementation. [`lookup`] and [`list`] navigate a tree (reading transparently through
+//! [`Node::Link`]); [`write()`], [`remove`], and [`move_entry`] copy the spine of the path they change while refusing
+//! mutations inside read-only links, and [`put_link`] / [`remove_link`] manage links explicitly; [`diff`] walks two
+//! trees, skipping equal subtrees without reading them and treating links as atomic leaves; [`merge_trees`] merges two
+//! trees three ways from their base, naming every [`MergeConflict`]; and [`is_ancestor`], [`merge_base`], and
+//! [`commit_range`] walk commit history. [`MemoryStore`] keeps all three in memory.
 //!
 //! The `git` feature adds the `git` module: Git's object names and formats in pure Rust, the edge where trees and
 //! commits are read from and written to Git, holding every Git type so the core holds none. The `git-http` feature
@@ -41,6 +43,7 @@ mod error;
 pub mod git;
 mod history;
 pub mod landing;
+mod link;
 mod merge;
 mod navigate;
 mod node;
@@ -55,12 +58,13 @@ mod tree;
 
 pub use commit::Commit;
 pub use diff::{TreeChange, diff};
-pub use edit::{Removed, move_entry, remove, write};
+pub use edit::{Removed, move_entry, put_link, remove, remove_link, write};
 pub use error::TreeError;
 pub use history::{commit_range, is_ancestor, merge_base};
 pub use landing::{LandedBlob, LandedHistory, Landing, LandingError, land, land_tree_and_commits};
+pub use link::{BranchLink, LinkTarget};
 pub use merge::{ConflictKind, MergeConflict, MergeStep, TreeMerge, merge_trees};
-pub use navigate::{list, lookup};
+pub use navigate::{find_enclosing_link, list, list_links, lookup, lookup_raw, resolve_link_target};
 pub use node::Node;
 pub use store::{BlobRead, BlobWrite, CommitRead, CommitWrite, MemoryError, MemoryStore, TreeRead, TreeWrite};
 pub use text::{Name, NameError, PathError, SymlinkTarget, TreePath};

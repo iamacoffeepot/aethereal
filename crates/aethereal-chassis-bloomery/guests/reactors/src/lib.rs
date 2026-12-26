@@ -32,12 +32,12 @@ use aethereal_bloomery_program::{FaultError, Program as _};
 use aethereal_bloomery_programs::{
     ActorLogsProgram, BoardScreens, BuildStatusProgram, CaptureFrameProgram, CaptureUiSandboxProgram,
     CloseUiSandboxProgram, CommitLogProgram, CommitWorkspace, CommitWorkspaceProgram, CreateBranchProgram,
-    DriveUiSandboxProgram, EngineStatsProgram, InspectUiSandboxProgram, ListAgentsProgram, ListBranchesProgram,
-    ListUiSandboxesProgram, OpenBuildUiSandboxProgram, OpenUiSandboxProgram, PinScreenProgram, PlanCrateGraph,
-    PlanCrateGraphProgram, ReadAgentTranscriptProgram, ReadFileAtProgram, ReadRecentProgram, RecentStallsProgram,
-    RenderStatsProgram, ReorderScreenProgram, RequestBuild, RequestBuildProgram, ShowCommitProgram, SpawnAgentProgram,
-    SteeredEditFileOutput, SteeredEditFileProgram, SubmitPatch, SubmitPatchProgram, UnpinScreenProgram,
-    WaitForBuildProgram,
+    DriveUiSandboxProgram, EngineStatsProgram, InspectUiSandboxProgram, LinkBranchProgram, ListAgentsProgram,
+    ListBranchesProgram, ListLinksProgram, ListUiSandboxesProgram, OpenBuildUiSandboxProgram, OpenUiSandboxProgram,
+    PinScreenProgram, PlanCrateGraph, PlanCrateGraphProgram, ReadAgentTranscriptProgram, ReadFileAtProgram,
+    ReadRecentProgram, RecentStallsProgram, RenderStatsProgram, ReorderScreenProgram, RequestBuild,
+    RequestBuildProgram, ShowCommitProgram, SpawnAgentProgram, SteeredEditFileOutput, SteeredEditFileProgram,
+    SubmitPatch, SubmitPatchProgram, SyncLinkProgram, UnlinkBranchProgram, UnpinScreenProgram, WaitForBuildProgram,
 };
 use aethereal_bloomery_reactor::{Event, Queries, ReactorEnv, reactor};
 use aethereal_bloomery_tree::programs::{
@@ -649,6 +649,9 @@ fn build_acp_session(
         .offer::<ListBranchesProgram>(tool("list_branches")?, programs)
         .map_err(|error| FaultError::new(text!("failed to offer list_branches: {error:?}")))?;
     builder
+        .offer::<ListLinksProgram>(tool("list_links")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer list_links: {error:?}")))?;
+    builder
         .offer::<CommitLogProgram>(tool("commit_log")?, programs)
         .map_err(|error| FaultError::new(text!("failed to offer commit_log: {error:?}")))?;
     builder
@@ -746,6 +749,18 @@ fn build_acp_session(
         ))
         .bind_input(field!(CommitWorkspace::tree), &workspace)
         .map_err(|error| FaultError::new(text!("failed to bind commit_workspace input: {error:?}")))?;
+    builder
+        .offer::<LinkBranchProgram>(tool("link_branch")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer link_branch: {error:?}")))?
+        .description(text!("{} Your feature branch is `{branch}`.", LinkBranchProgram::DOC));
+    builder
+        .offer::<SyncLinkProgram>(tool("sync_link")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer sync_link: {error:?}")))?
+        .description(text!("{} Your feature branch is `{branch}`.", SyncLinkProgram::DOC));
+    builder
+        .offer::<UnlinkBranchProgram>(tool("unlink_branch")?, programs)
+        .map_err(|error| FaultError::new(text!("failed to offer unlink_branch: {error:?}")))?
+        .description(text!("{} Your feature branch is `{branch}`.", UnlinkBranchProgram::DOC));
 
     if mode == SessionTools::Main {
         builder

@@ -4,7 +4,7 @@ use super::fetched::Fetched;
 use super::lines::{apply_batch, count_lines, replace_lines};
 use super::{byte_count, fault, file_contents, present, text_of};
 use crate::store::reference_of;
-use crate::{Node, Tree, TreePath, lookup, remove, write};
+use crate::{MemoryError, Node, Tree, TreeError, TreePath, find_enclosing_link, lookup, remove, write};
 use aethereal_bloomery_journal::{Blob, Ref};
 use aethereal_bloomery_program::{Env, FaultError, Program, ProgramMode, ProgramName, Pure};
 use aethereal_data::{Plain, Str, text};
@@ -148,6 +148,10 @@ pub async fn edit_file_in<M: ProgramMode>(
     let path = &input.path;
     let mut fetched = Fetched::new();
     fetched.fetch_path(env, input.tree, path.parent().as_ref()).await?;
+    if let Some((link_path, link)) = find_enclosing_link(&fetched, input.tree, path).map_err(fault)? {
+        let error = TreeError::<MemoryError>::read_only_link(path.clone(), link_path, link.head);
+        return Err(fault(error));
+    }
     let existing = lookup(&fetched, input.tree, path).map_err(fault)?;
 
     let (new_tree, bytes_written, total_lines) = match &input.edit {
@@ -196,6 +200,10 @@ pub async fn edit_file_in<M: ProgramMode>(
                 return Ok(EditFileOutput { new_tree: input.tree, bytes_written: 0, total_lines: 0 });
             }
             fetched.fetch_path(env, input.tree, to.parent().as_ref()).await?;
+            if let Some((link_path, link)) = find_enclosing_link(&fetched, input.tree, to).map_err(fault)? {
+                let error = TreeError::<MemoryError>::read_only_link(to.clone(), link_path, link.head);
+                return Err(fault(error));
+            }
             if let Some(Node::Directory(_)) = lookup(&fetched, input.tree, to).map_err(fault)? {
                 return Err(fault(format_args!("{to} is a directory")));
             }
