@@ -2,7 +2,7 @@
 //! `PermissionPolicy::OfferedToolsOnly`), deterministic multi-panel verdict aggregation, and the starter Critique
 //! Library (Bloomery ADR-0006).
 
-use aethereal_data::{Plain, Str, text};
+use aethereal_data::{Evolve, Plain, Str, text};
 use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -11,7 +11,7 @@ use alloc::vec::Vec;
 pub const MAX_MUST_FIX_ITEMS: usize = 5;
 
 /// Host-enforced MCP tool fence mapped to `PermissionPolicy::OfferedToolsOnly` (ADR-0070).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Plain, Evolve)]
 #[kind(name = "bloomery.swarm.info_fence")]
 pub enum InfoFence {
     /// Picture-only visual evaluator: receives image/capture tools and verdict submission only; zero source tools.
@@ -78,7 +78,7 @@ pub const fn offered_tools(fence: InfoFence) -> &'static [&'static str] {
 }
 
 /// How an evaluator carries context across rework rounds.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.swarm.round_memory_mode")]
 pub enum RoundMemoryMode {
     /// Fresh, zero-prior evaluation on every round.
@@ -89,7 +89,7 @@ pub enum RoundMemoryMode {
 }
 
 /// Deterministic rule combining multiple blind panelists' verdicts into one edge transition.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.swarm.quorum_rule")]
 pub enum QuorumRule {
     /// Unanimous `Pass` advances; any `Rework` loops back prioritizing overlapping faults; split raises `TasteFork`.
@@ -102,7 +102,7 @@ pub enum QuorumRule {
 }
 
 /// Six-part typed critique specification driving an `ExpertGate` or `Watcher` node.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.swarm.critique_card")]
 pub struct CritiqueCard {
     /// Stable identifier (for example, `"portrait-autopsy"`).
@@ -124,7 +124,7 @@ pub struct CritiqueCard {
 }
 
 /// Machine-routable verdict kind returned by an `ExpertGate`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.swarm.verdict_kind")]
 pub enum VerdictKind {
     /// Gate passed; advance baton along the `Pass` edge.
@@ -138,7 +138,7 @@ pub enum VerdictKind {
 }
 
 /// One concrete, bounded defect entry inside a [`Verdict`].
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.swarm.must_fix_item")]
 pub struct MustFixItem {
     /// Normalized location key used for overlap detection across panelists.
@@ -166,7 +166,7 @@ pub struct Verdict {
 }
 
 /// Aggregated routing result produced by [`aggregate_panel_verdicts`].
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.swarm.panel_verdict")]
 pub struct PanelVerdict {
     /// Final routing outcome after applying the [`QuorumRule`].

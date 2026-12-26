@@ -27,12 +27,19 @@ use aethereal_bloomery_reactor::{
     ReactorFault, ReactorFaultReason, ReactorName, ViewFault, ViewFaultReason, ViewFoldResume, ViewFoldStep, ViewName,
     ViewQueryReply, ViewRun,
 };
+use aethereal_bloomery_swarm::{
+    NodeId, NodePhase, OracleRef, PanelVerdict, PauseReason as SwarmPauseReason, SuggestionCategory,
+    SuggestionResolution, SwarmArtifactRequested, SwarmBoardPosted, SwarmGraphMutated, SwarmGraphOp, SwarmHeadAdvanced,
+    SwarmNodeTransitioned, SwarmRunCompleted, SwarmRunPaused, SwarmRunResumed, SwarmRunStarted,
+    SwarmSuggestionProposed, SwarmSuggestionResolved, SwarmTasteForkAnswered, SwarmTasteForkRaised,
+    SwarmVerdictRecorded, VerdictKind, foundry,
+};
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{
     AgentConfig, AgentConfigChanged, AgentCreated, AgentGenerationOpened, AgentId, AgentModelChoice, AgentPatchClosed,
     AgentPatchLinked, AgentPinned, AgentPrompted, AgentRenamed, AgentRescoped, AgentRole, AgentRosterChanged,
     AgentRosterState, AgentScope, AgentThoughtLevel, BuildDeployed, DeskId, DeskPrewarm, DeskRequested, DeskSession,
-    StagePinLayer, StagePinned,
+    StagePinLayer, StagePinned, SwarmAnswer, SwarmQuery, SwarmView,
 };
 use aethereal_data::base64;
 use aethereal_data::{
@@ -495,6 +502,7 @@ fn all_journal_event_kinds_match_ledger_and_evolve_from_every_historical_layout(
     verify_llm_lifecycle_kinds(&ledger, &session, &profile);
     verify_llm_turn_kinds(&ledger, &session);
     verify_desk_and_agent_kinds(&ledger, &session, &profile);
+    verify_swarm_kinds(&ledger);
 }
 
 #[test]
@@ -569,4 +577,244 @@ fn session_view_folds_historical_pre_input_tool_call_settled_without_faulting() 
         panic!("expected SessionAnswer::Session");
     };
     assert!(!state.messages().is_empty(), "evolved historical ToolCallSettledV0 must fold into SessionView transcript");
+}
+
+fn verify_swarm_kinds(ledger: &SchemaLedger) {
+    verify_swarm_execution_kinds(ledger);
+    verify_swarm_coordination_kinds(ledger);
+}
+
+fn verify_swarm_execution_kinds(ledger: &SchemaLedger) {
+    let graph = foundry(text!("crates/example"), vec![OracleRef::labeled(text!("tests pass"))]);
+    verify_and_evolve_kind(
+        ledger,
+        &SwarmRunStarted { run_id: text!("run-1"), project_id: text!("project-1"), goal: text!("Build crate"), graph },
+        &[],
+    );
+    verify_and_evolve_kind(
+        ledger,
+        &SwarmGraphMutated {
+            run_id: text!("run-1"),
+            ops: vec![SwarmGraphOp::AttachOracle {
+                oracle_node: NodeId::from_static("oracle"),
+                oracle: OracleRef::labeled(text!("frame_budget_millis = 1.0")),
+            }],
+            interrupt: false,
+        },
+        &[],
+    );
+    verify_and_evolve_kind(
+        ledger,
+        &SwarmNodeTransitioned {
+            run_id: text!("run-1"),
+            node_id: NodeId::from_static("builder"),
+            phase: NodePhase::Done,
+            branch: Some(text!("branch/swarm-1")),
+            summary: text!("Built cleanly"),
+            artifact_digests: Vec::new(),
+        },
+        &[],
+    );
+    verify_and_evolve_kind(
+        ledger,
+        &SwarmBoardPosted {
+            run_id: text!("run-1"),
+            seq: 1,
+            author: text!("director"),
+            kind: text!("handoff"),
+            body: text!("Builder completed stage"),
+            artifact_digests: Vec::new(),
+        },
+        &[],
+    );
+    verify_and_evolve_kind(
+        ledger,
+        &SwarmVerdictRecorded {
+            run_id: text!("run-1"),
+            gate_id: NodeId::from_static("adversarial-reviewer"),
+            verdict: PanelVerdict {
+                kind: VerdictKind::Pass,
+                pass_votes: 1,
+                rework_votes: 0,
+                taste_fork_votes: 0,
+                must_fix: Vec::new(),
+                do_not_regress: Vec::new(),
+            },
+        },
+        &[],
+    );
+}
+
+fn verify_swarm_coordination_kinds(ledger: &SchemaLedger) {
+    verify_and_evolve_kind(
+        ledger,
+        &SwarmSuggestionProposed {
+            run_id: text!("run-1"),
+            suggestion_id: text!("sug-1"),
+            category: SuggestionCategory::Perf,
+            dedupe_key: text!("bake::tree"),
+            title: text!("Build tree once"),
+            location: text!("src/bake.rs"),
+            rationale: text!("Avoid rebuilding per level"),
+        },
+        &[],
+    );
+    verify_and_evolve_kind(
+        ledger,
+        &SwarmSuggestionResolved {
+            run_id: text!("run-1"),
+            suggestion_id: text!("sug-1"),
+            action: SuggestionResolution::Promoted,
+            target_worker: Some(NodeId::from_static("builder")),
+        },
+        &[],
+    );
+    verify_and_evolve_kind(
+        ledger,
+        &SwarmTasteForkRaised {
+            run_id: text!("run-1"),
+            fork_id: text!("fork-1"),
+            gate_id: NodeId::from_static("adversarial-reviewer"),
+            prompt: text!("Option A or Option B?"),
+            options: vec![text!("Option A"), text!("Option B")],
+            artifact_digests: Vec::new(),
+        },
+        &[],
+    );
+    verify_and_evolve_kind(
+        ledger,
+        &SwarmTasteForkAnswered {
+            run_id: text!("run-1"),
+            fork_id: text!("fork-1"),
+            choice: text!("Option A"),
+            approve_advance: true,
+        },
+        &[],
+    );
+    verify_and_evolve_kind(
+        ledger,
+        &SwarmArtifactRequested {
+            run_id: text!("run-1"),
+            request_id: text!("req-1"),
+            requesting_node: NodeId::from_static("builder"),
+            target_project: text!("proj-kits"),
+            specification: text!("Stone bell tower kit"),
+            fulfilled_digest: None,
+        },
+        &[],
+    );
+    verify_and_evolve_kind(
+        ledger,
+        &SwarmRunPaused { run_id: text!("run-1"), reason: SwarmPauseReason::OwnerRequested },
+        &[],
+    );
+    verify_and_evolve_kind(ledger, &SwarmRunResumed { run_id: text!("run-1") }, &[]);
+    verify_and_evolve_kind(
+        ledger,
+        &SwarmRunCompleted { run_id: text!("run-1"), summary: text!("Merged cleanly") },
+        &[],
+    );
+    verify_and_evolve_kind(
+        ledger,
+        &SwarmHeadAdvanced { run_id: text!("run-1"), head_ref: text!("abc1234"), now_millis: 1_000_000 },
+        &[],
+    );
+}
+
+#[test]
+fn swarm_view_folds_journal_events_and_answers_overview_run_and_board_queries() {
+    // Catches SwarmView event-folding or query-serialization drift against `aethereal-bloomery-swarm::advance`.
+    let graph = foundry(text!("crates/example-render"), vec![OracleRef::labeled(text!("tests pass"))]);
+    let started = SwarmRunStarted {
+        run_id: text!("run-42"),
+        project_id: text!("proj-engine"),
+        goal: text!("Port renderer"),
+        graph,
+    };
+    let posted = SwarmBoardPosted {
+        run_id: text!("run-42"),
+        seq: 1,
+        author: text!("director"),
+        kind: text!("handoff"),
+        body: text!("Architect started"),
+        artifact_digests: Vec::new(),
+    };
+    let suggested = SwarmSuggestionProposed {
+        run_id: text!("run-42"),
+        suggestion_id: text!("sug-1"),
+        category: SuggestionCategory::Simplify,
+        dedupe_key: text!("math::smoothstep"),
+        title: text!("Unify smoothstep helpers"),
+        location: text!("src/math.rs"),
+        rationale: text!("Four duplicate copies"),
+    };
+
+    let e1 = Entry {
+        seq: Seq::new(1),
+        kind_key: SwarmRunStarted::KEY,
+        kind_id: KindId::of::<SwarmRunStarted>(),
+        cause: Cause::Seed,
+        recorded_at_millis: 0,
+        payload: to_bytes(&started).expect("encode started"),
+        citations: Vec::new(),
+    };
+    let e2 = Entry {
+        seq: Seq::new(2),
+        kind_key: SwarmBoardPosted::KEY,
+        kind_id: KindId::of::<SwarmBoardPosted>(),
+        cause: Cause::Seed,
+        recorded_at_millis: 1,
+        payload: to_bytes(&posted).expect("encode posted"),
+        citations: Vec::new(),
+    };
+    let e3 = Entry {
+        seq: Seq::new(3),
+        kind_key: SwarmSuggestionProposed::KEY,
+        kind_id: KindId::of::<SwarmSuggestionProposed>(),
+        cause: Cause::Seed,
+        recorded_at_millis: 2,
+        payload: to_bytes(&suggested).expect("encode suggested"),
+        citations: Vec::new(),
+    };
+
+    let mut run = ViewRun::new::<SwarmView>();
+    assert_eq!(run.fold_batch(vec![e1, e2, e3]), ViewFoldStep::Done);
+
+    let overview_reply = run.query(
+        &to_bytes(&SwarmQuery::Overview { project_id: Some(text!("proj-engine")) }).expect("encode overview query"),
+    );
+    let ViewQueryReply::Answer { payload, .. } = overview_reply else {
+        panic!("SwarmView overview query failed: {overview_reply:?}");
+    };
+    let overview = from_bytes::<SwarmAnswer>(&payload, &mut Budget::new(1 << 20)).expect("decode overview answer");
+    let SwarmAnswer::Overview(rows) = overview else {
+        panic!("expected SwarmAnswer::Overview");
+    };
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].run_id.as_str(), "run-42");
+    assert_eq!(rows[0].open_suggestions, 1);
+
+    let board_reply = run.query(
+        &to_bytes(&SwarmQuery::Board { run_id: text!("run-42"), since_seq: 0, limit: 10 }).expect("encode board query"),
+    );
+    let ViewQueryReply::Answer { payload, .. } = board_reply else {
+        panic!("SwarmView board query failed: {board_reply:?}");
+    };
+    let board = from_bytes::<SwarmAnswer>(&payload, &mut Budget::new(1 << 20)).expect("decode board answer");
+    let SwarmAnswer::Board(posts) = board else {
+        panic!("expected SwarmAnswer::Board");
+    };
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].body.as_str(), "Architect started");
+
+    let run_reply = run.query(&to_bytes(&SwarmQuery::Run { run_id: text!("run-42") }).expect("encode run query"));
+    let ViewQueryReply::Answer { payload, .. } = run_reply else {
+        panic!("SwarmView run query failed: {run_reply:?}");
+    };
+    let run_answer = from_bytes::<SwarmAnswer>(&payload, &mut Budget::new(1 << 20)).expect("decode run answer");
+    let SwarmAnswer::Run(Some(snapshot)) = run_answer else {
+        panic!("expected SwarmAnswer::Run(Some(_))");
+    };
+    assert_eq!(snapshot.run_id.as_str(), "run-42");
+    assert_eq!(snapshot.suggestions.len(), 1);
 }

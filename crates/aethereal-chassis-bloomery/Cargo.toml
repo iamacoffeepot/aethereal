@@ -51,6 +51,7 @@ aethereal-bloomery-reactors = { path = "guests/reactors", default-features = fal
 aethereal-bloomery-sandbox = { path = "guests/sandbox" }
 aethereal-bloomery-scratchpad = { path = "guests/scratchpad" }
 aethereal-bloomery-stage = { path = "guests/stage", features = ["host"] }
+aethereal-bloomery-swarm = { path = "../aethereal-bloomery-swarm" }
 aethereal-bloomery-tree = { path = "../aethereal-bloomery-tree", features = ["archive-fs", "programs"] }
 aethereal-bloomery-views = { path = "guests/views", default-features = false }
 aethereal-chassis-desktop = { path = "../aethereal-chassis-desktop" }
