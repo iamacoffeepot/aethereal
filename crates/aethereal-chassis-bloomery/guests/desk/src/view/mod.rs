@@ -30,7 +30,7 @@ use crate::styles::{
     edge_handle_btn, edge_handle_content, edge_handle_dock, spacer, tip_box, tip_text, whole, win_corner_cap,
     win_edge_horiz, win_edge_vert, win_perimeter_cap_row, win_perimeter_mid_row, workspace_body, workspace_frame,
 };
-use aethereal_lattice::controls::{Lightbox, LightboxProps};
+use aethereal_lattice::controls::Lightbox;
 use aethereal_ui::prelude::*;
 use aethereal_window::ResizeDirection;
 
@@ -105,12 +105,10 @@ aethereal_ui::view! { Desk, ui,
             click => self.close_bloom_modal(),
         }
         subview bloom_modal::BloomModal { show: self.bloom_modal_open() }
-        self.review_lightbox: Lightbox {
-            show: self.review_lightbox.is_open(),
+        Lightbox {
             palette: self.lattice_palette(),
-            title: self.review_lightbox_title(),
-            picture: self.review_lightbox_pixels(),
-            viewport: self.ui.logical_size(),
+            state: self.review_lightbox_state(),
+            action => self.on_review_lightbox(),
         }
         TargetHighlight { name: target_highlight, style: whole, targets: self.pin_highlights() }
         InspectOverlay {

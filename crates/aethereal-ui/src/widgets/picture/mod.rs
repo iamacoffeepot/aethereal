@@ -108,6 +108,10 @@ impl Widget for Picture {
         Arrange::Leaf
     }
 
+    fn picture(&self) -> Option<&Pixels> {
+        Some(&self.pixels)
+    }
+
     /// Its image's size, shrunk to the width offered with its height in proportion, never shorter than its least;
     /// when [`PictureFit::Contain`] is offered an exact box, it claims that box so draw can fill it proportionally.
     fn measure(&self, _: &Style, measuring: &mut Measuring<'_>, offer: Offer) -> Vec2 {

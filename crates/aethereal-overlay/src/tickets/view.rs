@@ -11,8 +11,8 @@ use super::styles::{
     tray_shell, whole,
 };
 use super::{BarTab, PaintCanvas, TicketBar, TicketsFilter};
+use aethereal_lattice::controls::Lightbox;
 use aethereal_lattice::controls::{ChipButton, ChromeButton, ChromeTab, GripBar, RuleH, RuleV, TagBadge, Tone};
-use aethereal_lattice::controls::{Lightbox, LightboxProps};
 use aethereal_lattice::palette::Ink;
 use aethereal_lattice::styles::{gap, mono, mono_small, mono_wrap, mono_wrap_small, row_bar, row_between, row_wrap};
 use aethereal_ui::Axis;
@@ -185,12 +185,10 @@ aethereal_ui::view! { TicketBar, ui,
         }
 
         // Full-screen Magnified Preview Lightbox
-        self.lightbox: Lightbox {
-            show: self.lightbox.is_open(),
+        Lightbox {
             palette: self.palette,
-            title: self.selected_header(),
-            picture: self.selected_picture(),
-            viewport: self.ui.logical_size(),
+            state: self.lightbox.clone(),
+            action => self.on_lightbox(),
         }
     }
 }

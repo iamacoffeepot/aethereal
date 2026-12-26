@@ -29,7 +29,7 @@ use aethereal_actor::{
     Upgrade, Upgrades, actor, path,
 };
 use aethereal_data::{ActorPath, Bound, Budget, Ephemeral, Kind, PathSegment, Plain, Str, from_bytes, to_json};
-use aethereal_lattice::controls::{Lightbox, TagSuggestion};
+use aethereal_lattice::controls::{LightboxState, TagSuggestion};
 use aethereal_lattice::palette::{Ink, Palette, Theme};
 use aethereal_link::{TicketAction, TicketContext, TicketEvent, TicketRow};
 use aethereal_render::pass::Interface;
@@ -137,7 +137,7 @@ pub struct TicketBar {
     pub(super) saved_tags: Vec<String>,
     /// The ticket selected, shown and edited, while one is.
     pub(super) detail: Option<DetailCard>,
-    pub(super) lightbox: Lightbox,
+    pub(super) lightbox: LightboxState,
     capture: CaptureStage,
     next_capture_id: u64,
     pub(super) toast: String,
@@ -180,7 +180,7 @@ impl TicketBar {
             filter_tag: String::new(),
             saved_tags: Vec::new(),
             detail: None,
-            lightbox: Lightbox::default(),
+            lightbox: LightboxState::default(),
             capture: CaptureStage::Idle,
             next_capture_id: 1,
             toast: String::from("File a ticket, attach console logs, or open Paint / F10 Snap UI to annotate"),
@@ -429,7 +429,7 @@ impl Upgrades for TicketBar {
             filter_tag: form.filter_tag?.unwrap_or_default(),
             saved_tags: form.saved_tags?.unwrap_or_default(),
             detail: form.detail.ok().flatten().flatten().map(DetailCard::settled),
-            lightbox: Lightbox::default(),
+            lightbox: LightboxState::default(),
             capture: CaptureStage::Idle,
             next_capture_id: form.next_capture_id?.unwrap_or(1),
             toast: form.toast?.unwrap_or_default(),

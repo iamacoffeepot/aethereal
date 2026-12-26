@@ -151,7 +151,7 @@ where
         + Receives<Answer<ImeAllowed, ImeAsked>>,
 {
     // A copy of the selection is taken in before, where the view is built again to copy it (`screen!`).
-    let Heard { mut raised, keys, imes, away, unfocused, clips, lines, copies: _ } = heard;
+    let Heard { mut raised, keys, imes, away, unfocused, clips, lines, .. } = heard;
     for (level, line) in lines {
         turn.log(level, line);
     }

@@ -10,7 +10,7 @@ use aethereal_bloomery_stage::{
     CritiqueVerdict, DomainReviewCard, MetricStatus, QueuedPatch, ReviewAudioCommand, ReviewDomain, StageBusCommand,
 };
 use aethereal_data::{Budget, Digest, Str, from_bytes, text};
-use aethereal_lattice::controls::{SegmentItem, SegmentItems};
+use aethereal_lattice::controls::{LightboxAction, LightboxItem, LightboxState, SegmentItem, SegmentItems};
 use aethereal_lattice::palette::Palette;
 use aethereal_ui::pixels::Pixels;
 use std::collections::BTreeMap;
@@ -41,8 +41,6 @@ pub struct DomainReviewState {
     pub images: BTreeMap<Digest, Pixels>,
     pub in_flight_images: Vec<Digest>,
     pub open_critiques: Vec<u64>,
-    pub lightbox_title: Str,
-    pub lightbox_pixels: Option<Pixels>,
     pub audio_state: ReviewAudioPlayState,
 }
 
@@ -51,8 +49,6 @@ impl DomainReviewState {
     pub fn reset_for_patch(&mut self) {
         self.surface_mode = REVIEW_SURFACE_MODE_REVIEW;
         self.open_critiques.clear();
-        self.lightbox_title = Str::empty();
-        self.lightbox_pixels = None;
         self.audio_state = ReviewAudioPlayState::Idle;
     }
 }
@@ -144,7 +140,8 @@ impl Desk {
         self.drawer_cache.domain_review.surface_mode = mode;
     }
 
-    /// Magnifies one Before or After comparison image inside the full-screen `Lightbox`.
+    /// Magnifies one Before or After comparison image inside Desk's unified zoom/pan/stepping `Lightbox`, populating
+    /// the deck with every loaded visual comparison on that card so the reviewer can step across Before/After sheets.
     pub fn open_review_visual_lightbox(&mut self, frame_key: u64) {
         let Some((card_index, comp_index, is_after)) = decode_frame_key(frame_key) else {
             return;
@@ -155,32 +152,55 @@ impl Desk {
         let Some(card) = patch.review_cards.get(card_index) else {
             return;
         };
-        let Some(comp) = card.comparisons.get(comp_index) else {
+
+        let mut items = Vec::new();
+        let mut clicked_index = None;
+        for (idx, comp) in card.comparisons.iter().enumerate() {
+            let base = if comp.label.as_str().trim().is_empty() {
+                card.title.as_str()
+            } else {
+                comp.label.as_str()
+            };
+            let dims = comp.dimensions_label();
+            let diff = comp.diff_note.as_str().trim();
+            let badge = if !dims.is_empty() && !diff.is_empty() {
+                text!("{} · {diff}", dims.as_str())
+            } else if !dims.is_empty() {
+                dims
+            } else if !diff.is_empty() {
+                Str::copy_str(diff)
+            } else {
+                Str::empty()
+            };
+
+            if let Some(before) = comp.before_blob {
+                if let Some(pixels) = self.drawer_cache.domain_review.images.get(&before.digest()).cloned() {
+                    if idx == comp_index && !is_after {
+                        clicked_index = Some(items.len());
+                    }
+                    items.push(LightboxItem::new(pixels, text!("{base} — Before")).with_badge(badge.clone()));
+                }
+            }
+            if let Some(pixels) = self.drawer_cache.domain_review.images.get(&comp.after_blob.digest()).cloned() {
+                if idx == comp_index && is_after {
+                    clicked_index = Some(items.len());
+                }
+                items.push(LightboxItem::new(pixels, text!("{base} — After")).with_badge(badge));
+            }
+        }
+        let Some(start_index) = clicked_index else {
             return;
         };
-        let digest = if is_after {
-            comp.after_blob.digest()
-        } else if let Some(before) = comp.before_blob {
-            before.digest()
-        } else {
-            return;
-        };
-        let Some(pixels) = self.drawer_cache.domain_review.images.get(&digest).cloned() else {
-            return;
-        };
-        let side = if is_after {
-            "After"
-        } else {
-            "Before"
-        };
-        let title = if comp.label.as_str().trim().is_empty() {
-            text!("{} — {side}", card.title.as_str())
-        } else {
-            text!("{} — {side}", comp.label.as_str())
-        };
-        self.drawer_cache.domain_review.lightbox_title = title;
-        self.drawer_cache.domain_review.lightbox_pixels = Some(pixels);
-        self.review_lightbox.open();
+        self.review_lightbox.open_at(items, start_index);
+    }
+
+    /// Applies zoom, pan, fit-mode, stepping, or dismissal actions raised by Desk's review `Lightbox`.
+    pub fn on_review_lightbox(&mut self, action: LightboxAction) {
+        let closing = matches!(action, LightboxAction::Closed);
+        self.review_lightbox.apply(action);
+        if closing {
+            self.settle_focus();
+        }
     }
 
     /// Toggles expansion of one critic `Disclosure` row inside the open Review card.
@@ -288,20 +308,10 @@ impl Desk {
         self.drawer_cache.domain_review.cards.clone()
     }
 
-    /// Title shown in the top bar of Desk's full-screen visual `Lightbox`.
+    /// Current modal state for Desk's full-screen visual `Lightbox`.
     #[must_use]
-    pub fn review_lightbox_title(&self) -> Str {
-        if self.drawer_cache.domain_review.lightbox_title.is_empty() {
-            Str::from_static("Review Preview")
-        } else {
-            self.drawer_cache.domain_review.lightbox_title.clone()
-        }
-    }
-
-    /// Decoded `Pixels` displayed inside Desk's full-screen visual `Lightbox`.
-    #[must_use]
-    pub fn review_lightbox_pixels(&self) -> Pixels {
-        self.drawer_cache.domain_review.lightbox_pixels.clone().unwrap_or_else(placeholder_pixels)
+    pub fn review_lightbox_state(&self) -> LightboxState {
+        self.review_lightbox.clone()
     }
 
     /// Requests any uncached `Journal` PNG/JPEG blobs for the currently selected Review patch only.

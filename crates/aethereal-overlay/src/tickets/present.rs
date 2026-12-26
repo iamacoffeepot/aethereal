@@ -8,7 +8,6 @@ use aethereal_lattice::controls::tag_key;
 use aethereal_lattice::palette::{Ink, Surface};
 use aethereal_link::{TicketRow, TicketStatus};
 use aethereal_render::text::Run;
-use aethereal_ui::pixels::Pixels;
 use aethereal_ui::prelude::*;
 
 /// Whether `row` has an agent/session reply that the owner has not replied to yet.
@@ -118,12 +117,6 @@ impl TicketBar {
     }
     pub(super) fn shows_preview(&self) -> bool {
         self.prefs.shows(BarTab::Tickets) && self.selected_ticket().is_some()
-    }
-    pub(super) fn has_selected_picture(&self) -> bool {
-        self.selected_id().is_some_and(|id| self.has_cached_preview(id))
-    }
-    pub(super) fn selected_picture(&self) -> Pixels {
-        self.selected_id().and_then(|id| self.cached_preview(id)).unwrap_or_else(detail::blank)
     }
     pub(super) fn selected_header(&self) -> Str {
         self.selected_ticket().map(detail::header).unwrap_or_default()
