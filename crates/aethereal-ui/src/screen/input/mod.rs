@@ -694,6 +694,7 @@ impl Screen {
         take: impl FnOnce(&dyn Built, &mut Vec<u8>, &mut Input<'_, '_>) -> T,
     ) -> Option<T> {
         let scale = self.scale();
+        let held = self.modifiers.held();
         let Worked { last: Last::Built(tree), fonts, texts, placed, local_clipboard, .. } = &mut *self.unkept else {
             return None;
         };
@@ -706,7 +707,8 @@ impl Screen {
         measuring.at(path, Asker::Drawing);
         let (mut clips, mut selecting) = (Vec::new(), Vec::new());
         let mut input =
-            Input::new(node.style(), *laid, &mut measuring, (&mut heard.raised, &mut clips, &mut selecting));
+            Input::new(node.style(), *laid, &mut measuring, (&mut heard.raised, &mut clips, &mut selecting))
+                .with_held(held);
         let took = take(widget, &mut state, &mut input);
         for clip in clipboard::clippings(clips, path) {
             if let Clipping::Copy(text) | Clipping::Cut(text, _) = &clip {

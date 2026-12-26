@@ -25,6 +25,7 @@ use super::{Controls, unmatched};
 use crate::input::{Event, Raised};
 use aethereal_actor::{Fault, Turn};
 use aethereal_data::{Kind, Plain};
+use aethereal_math::{Vec2, Vec3};
 use core::marker::PhantomData;
 
 /// What an event handler returns: either `()` (infallible) or `Result<(), Fault>`.
@@ -139,6 +140,36 @@ impl Handed for u32 {
 
     fn raise<E>(self, event: E) -> Raised<E> {
         Raised::Index(event, self)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Plain)]
+#[kind(name = "aether.ui.handed_vec2")]
+struct HandedVec2(Vec2);
+
+#[derive(Debug, Clone, Copy, PartialEq, Plain)]
+#[kind(name = "aether.ui.handed_vec3")]
+struct HandedVec3(Vec3);
+
+/// A 2D vector handed by a studio control such as `Vec2Field`.
+impl Handed for Vec2 {
+    fn handed<E>(raised: Raised<E>) -> Result<Self, Raised<E>> {
+        EventData::<HandedVec2>::handed(raised).map(|data| data.0.0)
+    }
+
+    fn raise<E>(self, event: E) -> Raised<E> {
+        EventData(HandedVec2(self)).raise(event)
+    }
+}
+
+/// A 3D vector handed by a studio control such as `Vec3Field`.
+impl Handed for Vec3 {
+    fn handed<E>(raised: Raised<E>) -> Result<Self, Raised<E>> {
+        EventData::<HandedVec3>::handed(raised).map(|data| data.0.0)
+    }
+
+    fn raise<E>(self, event: E) -> Raised<E> {
+        EventData(HandedVec3(self)).raise(event)
     }
 }
 

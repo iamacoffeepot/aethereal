@@ -403,6 +403,13 @@ impl Node {
     }
 
     /// Tags this node with its author-declared markup name (`as Name` in `view!`).
+    /// Transforms this node's resolved [`Style`] in place without altering its [`Segment`] key or children.
+    #[must_use]
+    pub fn map_style(mut self, map: impl FnOnce(Style) -> Style) -> Self {
+        self.style = map(self.style);
+        self
+    }
+
     #[must_use]
     pub fn with_name(mut self, name: &'static str) -> Self {
         self.extras.carried().name = Some(name);

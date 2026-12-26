@@ -182,6 +182,7 @@ pub struct Input<'input, 'fonts> {
     style: &'input Style,
     laid: Laid,
     origin: Vec2,
+    held: Held,
     measuring: &'input mut Measuring<'fonts>,
     raised: &'input mut Vec<Raised<Erased>>,
     clips: &'input mut Vec<Clip>,
@@ -202,7 +203,29 @@ impl<'input, 'fonts> Input<'input, 'fonts> {
         ),
     ) -> Self {
         let origin = laid.rect.min;
-        Self { style, laid: laid.relative_to(origin), origin, measuring, raised, clips, selecting }
+        Self {
+            style,
+            laid: laid.relative_to(origin),
+            origin,
+            held: Held::default(),
+            measuring,
+            raised,
+            clips,
+            selecting,
+        }
+    }
+
+    /// Attaches the keyboard modifiers currently held on the screen.
+    #[must_use]
+    pub const fn with_held(mut self, held: Held) -> Self {
+        self.held = held;
+        self
+    }
+
+    /// The keyboard modifiers currently held on the screen (Shift, Control, Alt, Meta).
+    #[must_use]
+    pub const fn held(&self) -> Held {
+        self.held
     }
 
     /// Its style, resolved from the style its markup names.

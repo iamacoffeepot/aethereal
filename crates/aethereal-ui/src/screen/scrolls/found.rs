@@ -18,7 +18,7 @@ use super::measures::Measures;
 use super::window::{Failed, Lined, Window, Windowing};
 use crate::fonts::{Asker, Measuring};
 use crate::layout::Boxed;
-use crate::style::{Alignment, Distribute, Length, SelfAlign, Space, Style};
+use crate::style::{Alignment, Distribute, Length, Overflow, SelfAlign, Space, Style};
 use crate::tree::{Flat, Segment};
 use crate::widget::{Arrange, Axis, Lines};
 
@@ -213,7 +213,10 @@ impl<'flat> Checking<'_, 'flat> {
             let parent = &self.flat[self.parents[node]];
             let shared = matches!(across, Length::Share(_));
             let stretched = stretches(parent.node.style(), parent.node.widget().arrange(), style, axis);
-            let carried = shared || stretched;
+            let flex_across = matches!(parent.node.widget().arrange(), Arrange::Flex(along) if along != axis)
+                && !matches!(style.basis, Length::Auto)
+                && style.overflow == Overflow::Clip;
+            let carried = shared || stretched || flex_across;
             if !carried {
                 return false;
             }
