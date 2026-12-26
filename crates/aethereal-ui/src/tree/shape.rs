@@ -64,6 +64,36 @@ impl Shape {
     pub fn position(&self, path: &KeyPath) -> Option<usize> {
         self.entries.iter().position(|entry| entry.path == *path)
     }
+
+    /// The generation number of the last flattening stored in this shape.
+    pub const fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Number of nodes in the last flattening.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// The [`KeyPath`] of the node at `at` in the last flattening, if in bounds.
+    pub fn path(&self, at: usize) -> Option<&KeyPath> {
+        self.entries.get(at).map(|entry| &entry.path)
+    }
+
+    /// The flat indices of the direct children of the node at `at` in the last flattening.
+    pub fn children(&self, at: usize) -> &[usize] {
+        self.entries.get(at).map_or(&[], |entry| entry.children.as_slice())
+    }
+
+    /// The exclusive end flat index of the subtree rooted at `at` in preorder traversal.
+    pub fn subtree_end(&self, at: usize) -> usize {
+        let mut cursor = at;
+        while let Some(&last_child) = self.children(cursor).last() {
+            cursor = last_child;
+        }
+
+        cursor + 1
+    }
 }
 
 /// A node being walked, with what it was met as, and where it stood in the last flattening.

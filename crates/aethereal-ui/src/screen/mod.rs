@@ -61,6 +61,7 @@ mod selection;
 mod shown;
 #[cfg(test)]
 mod streaming;
+mod targeted;
 #[cfg(test)]
 mod tests;
 
@@ -443,6 +444,8 @@ struct Worked {
     hovered: Vec<(u32, Listed, Vec2)>,
     /// Ephemeral declarative animator holding active interpolation tracks, settled baselines, and [`MotionPolicy`].
     animator: Animator,
+    /// Cumulative number of targeted `O(dirty)` animation-only repaint fast-path hits.
+    targeted_repaints: u64,
 }
 
 impl Worked {
@@ -703,6 +706,13 @@ impl Screen {
         self.unkept.layouts.runs()
     }
 
+    /// Cumulative number of animation ticks handled by the targeted `O(dirty)` repaint fast path without running full
+    /// `lay_out`.
+    #[must_use]
+    pub fn targeted_animation_repaints(&self) -> u64 {
+        self.unkept.targeted_repaints
+    }
+
     /// Cumulative text lifecycle and measurement cache telemetry recorded since construction or the last
     /// [`reset_text_stats`](Self::reset_text_stats).
     #[must_use]
@@ -942,7 +952,12 @@ impl Screen {
         if unchanged {
             return Prepared { outcome: Outcome::Unchanged, orders };
         }
-        let outcome = self.lay_out(&mut orders, hotkeys, (now, !same || stale));
+        let outcome = if same && !stale && animated {
+            targeted::try_repaint(self, &mut orders, now)
+                .unwrap_or_else(|| self.lay_out(&mut orders, hotkeys, (now, false)))
+        } else {
+            self.lay_out(&mut orders, hotkeys, (now, !same || stale))
+        };
         let sections_stale = mem::take(&mut self.unkept.sections_stale);
         self.fresh = match outcome {
             Outcome::Laid if sections_stale => Fresh::Stale,
@@ -965,7 +980,12 @@ impl Screen {
         if !stale && !animated {
             return Prepared { outcome: Outcome::Unchanged, orders };
         }
-        let outcome = self.lay_out(&mut orders, hotkeys, (now, stale));
+        let outcome = if !stale && animated {
+            targeted::try_repaint(self, &mut orders, now)
+                .unwrap_or_else(|| self.lay_out(&mut orders, hotkeys, (now, false)))
+        } else {
+            self.lay_out(&mut orders, hotkeys, (now, stale))
+        };
         let sections_stale = mem::take(&mut self.unkept.sections_stale);
         self.fresh = match outcome {
             Outcome::Laid if sections_stale => Fresh::Stale,
@@ -1076,7 +1096,7 @@ impl Screen {
 
         let (waited, unmet) = (measuring.waited() || shown.waits(), measuring.into_unmet());
         finish_layout_pass(
-            (waited, unmet, prune),
+            (waited, unmet, prune, flattened.generation),
             (fonts, texts, listings, culls, next_culls, sections_stale, sections, animator),
             (flat, &parents, &boxes, viewport.scale),
             orders,
@@ -1254,7 +1274,7 @@ fn propagate_node(
 /// Finalizes font metrics, listing caches, scroll sections, and animator pruning after walking `flat`.
 #[allow(clippy::type_complexity, reason = "grouped pass state tuple keeps lay_out readable")]
 fn finish_layout_pass(
-    (waited, unmet, prune_animator): (bool, Vec<Face>, bool),
+    (waited, unmet, prune_animator, shape_generation): (bool, Vec<Face>, bool, u64),
     (fonts, texts, listings, culls, next_culls, sections_stale, sections, animator): (
         &mut Fonts,
         &mut Texts,
@@ -1277,6 +1297,7 @@ fn finish_layout_pass(
         if prune_animator {
             animator.prune_unseen();
         }
+        animator.set_shape_generation(shape_generation);
         animator.finish_frame();
     }
 }
@@ -1554,13 +1575,14 @@ enum Dragged {
 /// call, where the child shows, a hit that hears presses alone. A popup's own drawing and hit are listed over its
 /// anchor, as it is the anchor's button.
 fn listed<'flat>(
+    at: usize,
     node: &'flat Flat<'flat>,
     reading: Reading<'_>,
     placed: &Laid,
     (measuring, pieces, animator, now): (&mut Measuring<'flat>, &mut Vec<Piece>, &mut Animator, Time),
     drawn: &mut Vec<(DrawKey, Content)>,
 ) -> Listing {
-    let Reading { laid, state, standing, live, visual } = reading;
+    let Reading { laid, state, standing, live, visual, .. } = reading;
     let Standing { focused, selected, lit, hovered, backdrop, .. } = standing;
     measuring.at(node.path, Asker::Drawing);
     let widget = node.node.widget();
@@ -1583,7 +1605,7 @@ fn listed<'flat>(
         .with_backdrop(backdrop)
         .with_opacity(visual.opacity)
         .with_visual_transform(visual.transform.scale, visual.transform.offset, visual.outer_clip)
-        .with_animator(animator, node.path, now);
+        .with_animator(animator, node.path, at, now);
     widget.draw(state, drawn_style, &laid, &mut widget_draws);
     let mut above = if over {
         pieces.split_off(beneath)
@@ -1629,6 +1651,65 @@ fn listed<'flat>(
     Listing { now, later, blocks }
 }
 
+/// Resolves the settled animation targets for a node from its `style`, `standing`, and `disabled` flag.
+fn resolve_node_targets(style: &Style, standing: Standing, disabled: bool) -> NodeTargets {
+    let active_press = !disabled && standing.pressed;
+    let active_hover = !disabled && standing.hovered == Hovered::Yes;
+
+    let background = if active_press {
+        style.press_background.or(style.hover_background).unwrap_or(style.background)
+    } else if active_hover {
+        style.hover_background.unwrap_or(style.background)
+    } else {
+        style.background
+    };
+    let border_override = if active_press {
+        style.press_border.or(style.hover_border)
+    } else if active_hover {
+        style.hover_border
+    } else {
+        None
+    };
+    let borders = border_override.map_or_else(|| style.border_edges(), Edges::all);
+    let uniform_border = borders.left == borders.right && borders.left == borders.top && borders.left == borders.bottom;
+    let border_colour = (uniform_border && borders.left.width > 0.0).then_some(borders.left.colour);
+    let foreground = if active_press {
+        style.press_colour.or(style.hover_colour).unwrap_or(style.colour)
+    } else if active_hover {
+        style.hover_colour.unwrap_or(style.colour)
+    } else {
+        style.colour
+    };
+    let opacity = if style.opacity.is_finite() {
+        style.opacity.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let base_scale = if style.scale.is_finite() {
+        style.scale.max(0.0)
+    } else {
+        1.0
+    };
+    let scale = if active_press {
+        match style.press_scale {
+            Some(press) if press.is_finite() => base_scale * press.max(0.0),
+            _ => base_scale,
+        }
+    } else {
+        base_scale
+    };
+
+    NodeTargets {
+        background,
+        border_colour,
+        foreground,
+        opacity,
+        translate_x: style.translate.x,
+        translate_y: style.translate.y,
+        scale,
+    }
+}
+
 /// Builds the listing [`Reading`] and physical pixel translation for `node` at `at` on `surface`.
 fn reading_of<'state>(
     (at, node, surface, laid, around, elevated): (usize, &Flat<'_>, popups::Surface, Laid, &Around, Elevated),
@@ -1649,67 +1730,14 @@ fn reading_of<'state>(
     let standing = Standing::of(node, state, (focus, steering, selected), lit, (grip, reached), context, elevated);
     let style = node.node.style();
     let disabled = node.node.widget().disabled();
-    let active_press = !disabled && standing.pressed;
-    let active_hover = !disabled && standing.hovered == Hovered::Yes;
-    let motion = style.transition;
-
-    let target_background = if active_press {
-        style.press_background.or(style.hover_background).unwrap_or(style.background)
-    } else if active_hover {
-        style.hover_background.unwrap_or(style.background)
-    } else {
-        style.background
-    };
-    let border_override = if active_press {
-        style.press_border.or(style.hover_border)
-    } else if active_hover {
-        style.hover_border
-    } else {
-        None
-    };
-    let borders = border_override.map_or_else(|| style.border_edges(), Edges::all);
-    let uniform_border = borders.left == borders.right && borders.left == borders.top && borders.left == borders.bottom;
-    let target_border_colour = (uniform_border && borders.left.width > 0.0).then_some(borders.left.colour);
-    let target_foreground = if active_press {
-        style.press_colour.or(style.hover_colour).unwrap_or(style.colour)
-    } else if active_hover {
-        style.hover_colour.unwrap_or(style.colour)
-    } else {
-        style.colour
-    };
-    let target_opacity = if style.opacity.is_finite() {
-        style.opacity.clamp(0.0, 1.0)
-    } else {
-        1.0
-    };
-    let base_scale = if style.scale.is_finite() {
-        style.scale.max(0.0)
-    } else {
-        1.0
-    };
-    let target_scale = if active_press {
-        match style.press_scale {
-            Some(press) if press.is_finite() => base_scale * press.max(0.0),
-            _ => base_scale,
-        }
-    } else {
-        base_scale
-    };
-
-    let targets = NodeTargets {
-        background: target_background,
-        border_colour: target_border_colour,
-        foreground: target_foreground,
-        opacity: target_opacity,
-        translate_x: style.translate.x,
-        translate_y: style.translate.y,
-        scale: target_scale,
-    };
-    let sampled = animator.sample_node(node.path, targets, motion, now);
+    let targets = resolve_node_targets(style, standing, disabled);
+    let sampled = animator.sample_node(node.path, at, targets, style.transition, now);
     let local_opacity = sampled.opacity.clamp(0.0, 1.0);
     let local_scale = sampled.scale.max(0.0);
 
-    let opacity = (around.opacity(at) * local_opacity).clamp(0.0, 1.0);
+    let parent_opacity = around.opacity(at);
+    let parent_transform = around.transform(at);
+    let opacity = (parent_opacity * local_opacity).clamp(0.0, 1.0);
     let local_transform = if (local_scale - 1.0).abs() > 1e-5 {
         let size = laid.rect.size();
         let origin = laid.rect.min + Vec2::new(size.x * style.transform_origin.x, size.y * style.transform_origin.y);
@@ -1717,9 +1745,10 @@ fn reading_of<'state>(
     } else {
         VisualTransform::IDENTITY
     };
-    let transform = around.transform(at).compose(local_transform);
+    let transform = parent_transform.compose(local_transform);
     let outer_clip = around.cut(at);
     let translate_px = Vec2::new(sampled.translate_x, sampled.translate_y) * laid.scale;
+    let has_translate_shift = translate_px.x.abs() > 1e-4 || translate_px.y.abs() > 1e-4;
 
     let visual = Visual {
         background: sampled.background,
@@ -1730,7 +1759,16 @@ fn reading_of<'state>(
         outer_clip,
         custom_animating: sampled.custom_animating,
     };
-    let reading = Reading { laid, state, standing, live: surface.touch == Touch::Live, visual };
+    let reading = Reading {
+        laid,
+        state,
+        standing,
+        live: surface.touch == Touch::Live,
+        visual,
+        parent_opacity,
+        parent_transform,
+        has_translate_shift,
+    };
 
     (reading, translate_px)
 }
@@ -1937,7 +1975,8 @@ fn list_node<'a>(
     let blocks = if let Some(slot) = calling(node.node.widget()) {
         out.told.push(Told::of(slot, laid, viewport));
         if in_margin {
-            let called = listed(node, reading, laid, (&mut *measuring, &mut *pieces, animator, now), &mut out.drawn);
+            let called =
+                listed(at, node, reading, laid, (&mut *measuring, &mut *pieces, animator, now), &mut out.drawn);
             let listing = called.listing();
             out.active_draws.extend(listing.now.iter().filter_map(Slot::draws).cloned());
             out.active_draws.extend(listing.later.iter().filter_map(Slot::draws).cloned());
@@ -1954,7 +1993,7 @@ fn list_node<'a>(
             matches!(reach(node.node, reading.state, reading.standing), Pointer::Blocks(_))
         }
     } else if in_margin {
-        let anew = || listed(node, reading, laid, (&mut *measuring, &mut *pieces, animator, now), &mut out.drawn);
+        let anew = || listed(at, node, reading, laid, (&mut *measuring, &mut *pieces, animator, now), &mut out.drawn);
         let has_layers = |listing: listings::Listing<'_>| {
             listing.now.iter().chain(listing.later).filter_map(Slot::draws).all(|key| kept.holds(key))
         };

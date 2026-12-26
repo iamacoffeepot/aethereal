@@ -20,7 +20,7 @@
 mod tests;
 
 use super::{Slot, Standing};
-use crate::tree::{Flattened, Stamps, Was};
+use crate::tree::{Flattened, Shape, Stamps, Was};
 use crate::widget::{Laid, VisualTransform};
 use aethereal_math::Rect2;
 use aethereal_render::text::Colour;
@@ -93,6 +93,9 @@ struct Read {
     standing: Standing,
     live: bool,
     visual: Visual,
+    parent_opacity: f32,
+    parent_transform: VisualTransform,
+    has_translate_shift: bool,
 }
 
 /// What a widget's listing reads beside its tree's node, as a layout finds it: where it is drawn, its state's bytes as
@@ -104,6 +107,23 @@ pub(super) struct Reading<'state> {
     pub standing: Standing,
     pub live: bool,
     pub visual: Visual,
+    pub parent_opacity: f32,
+    pub parent_transform: VisualTransform,
+    pub has_translate_shift: bool,
+}
+
+/// Read-only snapshot of a previously listed node used by the targeted animation-only repaint fast path.
+#[derive(Debug, Clone, Copy)]
+pub struct ListingSnapshot<'state> {
+    pub laid: Laid,
+    pub state: &'state [u8],
+    pub standing: Standing,
+    pub visual: Visual,
+    pub parent_opacity: f32,
+    pub parent_transform: VisualTransform,
+    pub has_translate_shift: bool,
+    pub draw_count: usize,
+    pub has_later: bool,
 }
 
 /// What a widget lists: its places in its screen's list, those listed where it stands and those listed over its anchor,
@@ -156,9 +176,19 @@ impl Kept {
 impl Read {
     /// What a listing reads as `reading` finds it, kept.
     fn of(reading: Reading<'_>) -> Self {
-        let Reading { laid, state, standing, live, visual } = reading;
+        let Reading { laid, state, standing, live, visual, parent_opacity, parent_transform, has_translate_shift } =
+            reading;
 
-        Self { laid, state: state.to_vec(), standing, live, visual }
+        Self {
+            laid,
+            state: state.to_vec(),
+            standing,
+            live,
+            visual,
+            parent_opacity,
+            parent_transform,
+            has_translate_shift,
+        }
     }
 
     /// Whether it is what a listing reads as `reading` finds it: where it is drawn compared to the bit, so a widget is
@@ -172,8 +202,11 @@ impl Read {
         let stood = self.standing == reading.standing;
         let surfaced = self.live == reading.live;
         let visual = self.visual.same_bits(&reading.visual);
+        let parent_visual = self.parent_opacity.to_bits() == reading.parent_opacity.to_bits()
+            && self.parent_transform.bits() == reading.parent_transform.bits()
+            && self.has_translate_shift == reading.has_translate_shift;
 
-        placed && stated && stood && surfaced && visual
+        placed && stated && stood && surfaced && visual && parent_visual
     }
 }
 
@@ -204,6 +237,40 @@ fn bits(laid: &Laid) -> [u32; 17] {
 }
 
 impl Listings {
+    /// Whether this cache's entries align 1-to-1 with `shape`.
+    pub fn matches_shape(&self, shape: &Shape) -> bool {
+        self.generation == shape.generation() && self.by.len() == shape.len()
+    }
+
+    /// Returns a read-only snapshot of the previously listed node at flat index `at`, if currently listed.
+    pub fn snapshot(&self, at: usize) -> Option<ListingSnapshot<'_>> {
+        let Kept::Listed(entry) = self.by.get(at)? else {
+            return None;
+        };
+        let draw_count = entry.listed.now.iter().filter(|slot| slot.draws().is_some()).count();
+
+        Some(ListingSnapshot {
+            laid: entry.read.laid,
+            state: entry.read.state.as_slice(),
+            standing: entry.read.standing,
+            visual: entry.read.visual,
+            parent_opacity: entry.read.parent_opacity,
+            parent_transform: entry.read.parent_transform,
+            has_translate_shift: entry.read.has_translate_shift,
+            draw_count,
+            has_later: !entry.listed.later.is_empty(),
+        })
+    }
+
+    /// Updates cached visual state for the listed node at `at` after an in-place targeted animation repaint.
+    pub fn update_visual(&mut self, at: usize, visual: Visual, parent_opacity: f32, parent_transform: VisualTransform) {
+        if let Some(Kept::Listed(entry)) = self.by.get_mut(at) {
+            entry.read.visual = visual;
+            entry.read.parent_opacity = parent_opacity;
+            entry.read.parent_transform = parent_transform;
+        }
+    }
+
     /// Begins a layout's pass over `flattened`: what each widget kept follows it to where it stands, and what was kept
     /// in the order of any flattening but the last is let go.
     pub(super) fn begin(&mut self, flattened: &Flattened<'_>) {

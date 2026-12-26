@@ -547,7 +547,6 @@ impl Node {
     }
 
     /// Its segment among its parent's children.
-    #[cfg(test)]
     pub(crate) const fn segment(&self) -> Segment {
         self.segment
     }

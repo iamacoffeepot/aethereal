@@ -3,6 +3,7 @@
 //! subtree `translate` via `Entry::Shift`, visual `scale` around `transform_origin`, zero-reflow invariant, zero-idle
 //! cost, unmount pruning, custom widget scalar channels, and `MotionPolicy` modes.
 
+use super::input::tests::{Ev, point, press};
 use super::orders::Order;
 use super::program::{Made, Program};
 use super::tests::{answered, id, last_list, mono, screen};
@@ -13,7 +14,7 @@ use crate::style::{
 };
 use crate::tree::{KeyPath, Node, Segment, Tree};
 use crate::widget::{Arrange, Draws, Laid, Quad, Sample, Stateless, Widget};
-use crate::widgets::{Column, Stack, Text};
+use crate::widgets::{Button, Column, Stack, Text};
 use aethereal_actor::Time;
 use aethereal_data::Str;
 use aethereal_math::{Rect2, Vec2};
@@ -548,6 +549,379 @@ fn custom_widget_channel_and_explicit_enter_seed_animate_and_settle_cleanly() {
     assert!(idle.orders.orders().is_empty());
 }
 
+fn assert_screens_equivalent(fast: &Screen, full: &Screen, fast_orders: &[Order], full_orders: &[Order], label: &str) {
+    assert_eq!(fast_orders, full_orders, "{label}: emitted GPU orders diverged from full lay_out");
+    assert_eq!(
+        fast.has_active_animations(),
+        full.has_active_animations(),
+        "{label}: active animation state diverged from full lay_out"
+    );
+    assert_eq!(fast.layers.len(), full.layers.len(), "{label}: layer count diverged from full lay_out");
+    for (fast_layer, full_layer) in fast.layers.iter().zip(&full.layers) {
+        assert_eq!(fast_layer.key(), full_layer.key(), "{label}: layer key diverged");
+        assert_eq!(fast_layer.content(), full_layer.content(), "{label}: layer content diverged");
+    }
+}
+
+fn step_pair_advance(fast: &mut Screen, full: &mut Screen, delta_millis: u64, label: &str) -> Prepared {
+    let fast_step = fast.advance_time_millis(delta_millis);
+    if full.has_active_animations() {
+        full.fresh = Fresh::Stale;
+    }
+    let full_step = full.advance_time_millis(delta_millis);
+    assert_eq!(fast_step.outcome, full_step.outcome, "{label}: outcome diverged");
+    assert_screens_equivalent(fast, full, fast_step.orders.orders(), full_step.orders.orders(), label);
+
+    fast_step
+}
+
+fn step_pair_prepare(
+    fast: &mut Screen,
+    full: &mut Screen,
+    build: impl Fn() -> Tree,
+    now: Time,
+    label: &str,
+) -> Prepared {
+    let fast_step = fast.prepare_at(build(), &[], now);
+    if full.has_active_animations() {
+        full.fresh = Fresh::Stale;
+    }
+    let full_step = full.prepare_at(build(), &[], now);
+    assert_eq!(fast_step.outcome, full_step.outcome, "{label}: outcome diverged");
+    assert_screens_equivalent(fast, full, fast_step.orders.orders(), full_step.orders.orders(), label);
+
+    fast_step
+}
+
+fn mount_pair(build: impl Fn() -> Tree) -> (Screen, Screen) {
+    let mut fast = screen_with_mono();
+    let mut full = screen_with_mono();
+    let m_fast = fast.prepare_at(build(), &[], millis(0));
+    let _ = answered(&mut fast, &m_fast.orders, false);
+    let m_full = full.prepare_at(build(), &[], millis(0));
+    let _ = answered(&mut full, &m_full.orders, false);
+
+    (fast, full)
+}
+
+#[test]
+fn targeted_repaint_matches_full_layout_for_leaf_and_button_text_hover() {
+    use aethereal_window::PointerEvent;
+
+    let build_tree = || {
+        let leaf_style = Style {
+            width: Length::Pixels(80.0),
+            height: Length::Pixels(28.0),
+            background: rgb(20, 30, 50),
+            hover_background: Some(rgb(40, 90, 180)),
+            border: Border::new(1.0, rgb(60, 70, 90)),
+            hover_border: Some(Border::new(1.0, rgb(120, 180, 240))),
+            transition: Transition::fast().into(),
+            ..Style::default()
+        };
+        let btn_style = Style {
+            width: Length::Pixels(120.0),
+            height: Length::Pixels(32.0),
+            background: rgb(24, 28, 40),
+            hover_background: Some(rgb(50, 90, 160)),
+            transition: Transition::fast().into(),
+            ..Style::default()
+        };
+        let label_style = Style {
+            font: Font::Mono,
+            font_size: 12.0,
+            colour: rgb(180, 190, 210),
+            hover_colour: Some(rgb(255, 255, 255)),
+            transition: Transition::fast().into(),
+            ..Style::default()
+        };
+        let leaf_btn = Node::new(Segment::Place(0), Button::new(Ev::Click(1)), leaf_style, Vec::new());
+        let label = Node::new(Segment::Place(0), Text::new(Str::from_static("Save")), label_style, Vec::new());
+        let text_btn = Node::new(Segment::Place(1), Button::new(Ev::Click(2)), btn_style, vec![label]);
+        Tree::new(Node::new(Segment::Place(0), Column, Style::default(), vec![leaf_btn, text_btn]))
+    };
+
+    let (mut fast, mut full) = mount_pair(build_tree);
+    let leaf_hit = fast.hit_entry(&KeyPath::of(&[Segment::Place(0), Segment::Place(0)])).expect("leaf hit");
+    let text_btn_hit = fast.hit_entry(&KeyPath::of(&[Segment::Place(0), Segment::Place(1)])).expect("button hit");
+
+    // Hover leaf button and step via advance_time_millis through settle and idle.
+    let _ = point(&mut fast, leaf_hit, PointerEvent::PointerEntered);
+    let _ = point(&mut full, leaf_hit, PointerEvent::PointerEntered);
+    let _ = step_pair_prepare(&mut fast, &mut full, build_tree, millis(10), "leaf hover enter");
+    let runs_before = fast.layout_runs();
+    let repaints_before = fast.targeted_animation_repaints();
+    for step_index in 0..7 {
+        let label = format!("leaf hover tick {step_index}");
+        let _ = step_pair_advance(&mut fast, &mut full, 16, &label);
+    }
+    assert_eq!(fast.layout_runs(), runs_before, "targeted hover ticks must run zero Taffy layout");
+    assert_eq!(
+        fast.targeted_animation_repaints(),
+        repaints_before + 6,
+        "all 6 mid-flight ticks plus settle frame must hit targeted repaint fast path"
+    );
+    assert!(!fast.has_active_animations(), "leaf hover animation must settle cleanly");
+    let idle = fast.advance_time_millis(16);
+    assert_eq!(idle.outcome, Outcome::Unchanged);
+    assert!(idle.orders.orders().is_empty());
+
+    // Hover Button { Text } (background + hover_colour) and step via live prepare_at(same_tree).
+    let _ = point(&mut fast, leaf_hit, PointerEvent::PointerLeft);
+    let _ = point(&mut full, leaf_hit, PointerEvent::PointerLeft);
+    let _ = point(&mut fast, text_btn_hit, PointerEvent::PointerEntered);
+    let _ = point(&mut full, text_btn_hit, PointerEvent::PointerEntered);
+    let _ = step_pair_prepare(&mut fast, &mut full, build_tree, millis(200), "button text hover enter");
+    let live_repaints_before = fast.targeted_animation_repaints();
+    for tick in 1..=7_u64 {
+        let label = format!("button text live prepare_at tick {tick}");
+        let _ = step_pair_prepare(&mut fast, &mut full, build_tree, millis(200 + tick * 16), &label);
+    }
+    assert_eq!(
+        fast.targeted_animation_repaints(),
+        live_repaints_before + 6,
+        "live prepare_at with identical tree must also hit targeted repaint fast path"
+    );
+    assert!(!fast.has_active_animations());
+}
+
+#[test]
+fn targeted_repaint_matches_full_layout_for_container_opacity_and_press_scale() {
+    use aethereal_window::PointerEvent;
+
+    let build_tree = |opacity: f32| {
+        let card_style = Style {
+            width: Length::Pixels(120.0),
+            height: Length::Pixels(40.0),
+            background: rgb(30, 40, 60),
+            opacity,
+            press_scale: Some(0.95),
+            transform_origin: Vec2::new(0.5, 0.5),
+            transition: Transition::fast().into(),
+            ..Style::default()
+        };
+        let quad_btn_style = Style {
+            width: Length::Pixels(120.0),
+            height: Length::Pixels(40.0),
+            background: rgb(40, 60, 90),
+            press_scale: Some(0.95),
+            transform_origin: Vec2::new(0.5, 0.5),
+            transition: Transition::fast().into(),
+            ..Style::default()
+        };
+        let badge_style = Style {
+            width: Length::Pixels(24.0),
+            height: Length::Pixels(12.0),
+            background: rgb(220, 140, 60),
+            ..Style::default()
+        };
+        let text_style = Style { font: Font::Mono, font_size: 12.0, colour: Colour::WHITE, ..Style::default() };
+        let label = Node::new(Segment::Place(0), Text::new(Str::from_static("Fade")), text_style, Vec::new());
+        let text_btn = Node::new(Segment::Place(0), Button::new(Ev::Click(1)), card_style, vec![label]);
+        let badge = Node::new(Segment::Place(0), Stack, badge_style, Vec::new());
+        let quad_btn = Node::new(Segment::Place(1), Button::new(Ev::Click(2)), quad_btn_style, vec![badge]);
+        Tree::new(Node::new(Segment::Place(0), Column, Style::default(), vec![text_btn, quad_btn]))
+    };
+
+    let (mut fast, mut full) = mount_pair(|| build_tree(1.0));
+
+    // Container opacity fade cascading to child MoveText { opacity }.
+    let _ = step_pair_prepare(&mut fast, &mut full, || build_tree(0.25), millis(10), "opacity start");
+    let before = fast.targeted_animation_repaints();
+    let mut saw_move_text = false;
+    for tick in 0..7 {
+        let label = format!("opacity cascade tick {tick}");
+        let step = step_pair_advance(&mut fast, &mut full, 16, &label);
+        if step.orders.orders().iter().any(|order| matches!(order, Order::MoveText { .. })) {
+            saw_move_text = true;
+        }
+    }
+    assert!(saw_move_text, "container opacity cascade must emit MoveText orders on targeted path");
+    assert_eq!(fast.targeted_animation_repaints(), before + 6);
+    assert!(!fast.has_active_animations());
+
+    // Press quad-child button: press_scale cascades in place through WriteInstances on the targeted fast path.
+    let quad_hit = fast.hit_entry(&KeyPath::of(&[Segment::Place(0), Segment::Place(1)])).expect("quad btn hit");
+    let _ = point(&mut fast, quad_hit, PointerEvent::PointerEntered);
+    let _ = point(&mut full, quad_hit, PointerEvent::PointerEntered);
+    let _ = press(&mut fast, quad_hit, 20.0, 60.0);
+    let _ = press(&mut full, quad_hit, 20.0, 60.0);
+    let quad_start =
+        step_pair_prepare(&mut fast, &mut full, || build_tree(0.25), millis(200), "quad press_scale start");
+    let _ = answered(&mut fast, &quad_start.orders, false);
+    let _ = answered(&mut full, &quad_start.orders, false);
+    assert!(fast.has_active_animations(), "pressing hovered button must start press_scale animation");
+    let quad_scale_before = fast.targeted_animation_repaints();
+    for tick in 0..7 {
+        let label = format!("quad press_scale tick {tick}");
+        let _ = step_pair_advance(&mut fast, &mut full, 16, &label);
+    }
+    assert_eq!(fast.targeted_animation_repaints(), quad_scale_before + 5);
+    assert!(!fast.has_active_animations());
+
+    // Press text-child button: press_scale cascades to child Text cleanly with bit-identical output.
+    let text_hit = fast.hit_entry(&KeyPath::of(&[Segment::Place(0), Segment::Place(0)])).expect("text btn hit");
+    let _ = point(&mut fast, text_hit, PointerEvent::PointerEntered);
+    let _ = point(&mut full, text_hit, PointerEvent::PointerEntered);
+    let _ = press(&mut fast, text_hit, 20.0, 20.0);
+    let _ = press(&mut full, text_hit, 20.0, 20.0);
+    let text_start =
+        step_pair_prepare(&mut fast, &mut full, || build_tree(0.25), millis(400), "text press_scale start");
+    let _ = answered(&mut fast, &text_start.orders, false);
+    let _ = answered(&mut full, &text_start.orders, false);
+    assert!(fast.has_active_animations(), "pressing text button must start press_scale animation");
+    let text_scale_before = fast.targeted_animation_repaints();
+    for tick in 0..7 {
+        let label = format!("text press_scale tick {tick}");
+        let step = step_pair_advance(&mut fast, &mut full, 16, &label);
+        let _ = answered(&mut fast, &step.orders, false);
+        let _ = answered(&mut full, &step.orders, false);
+    }
+    assert_eq!(fast.targeted_animation_repaints(), text_scale_before + 5);
+    assert!(!fast.has_active_animations());
+}
+
+#[test]
+fn targeted_repaint_matches_full_layout_for_custom_widget_scalar() {
+    let build_tree = |ratio: f32| {
+        let style = Style { width: Length::Pixels(80.0), height: Length::Pixels(20.0), ..Style::default() };
+        let gauge = Node::new(
+            Segment::Place(0),
+            CustomAnimBox { target_ratio: ratio, motion: Transition::fast().into() },
+            style,
+            Vec::new(),
+        );
+        Tree::new(Node::new(Segment::Place(0), Column, Style::default(), vec![gauge]))
+    };
+
+    let (mut fast, mut full) = mount_pair(|| build_tree(0.0));
+    let _ = step_pair_prepare(&mut fast, &mut full, || build_tree(1.0), millis(10), "custom start");
+    let before = fast.targeted_animation_repaints();
+    for tick in 0..7 {
+        let label = format!("custom scalar tick {tick}");
+        let _ = step_pair_advance(&mut fast, &mut full, 16, &label);
+    }
+    assert_eq!(fast.targeted_animation_repaints(), before + 6);
+    assert!(!fast.has_active_animations());
+    let idle = fast.advance_time_millis(16);
+    assert_eq!(idle.outcome, Outcome::Unchanged);
+    assert!(idle.orders.orders().is_empty());
+}
+
+#[test]
+fn targeted_repaint_falls_back_cleanly_on_translate_and_layer_count() {
+    // 1. Translate emits Entry::Shift -> must fall back cleanly to full lay_out both while shifting and when returning to 0.
+    let build_translate = |dx: f32| {
+        let style = Style {
+            width: Length::Pixels(60.0),
+            height: Length::Pixels(20.0),
+            background: rgb(80, 120, 200),
+            translate: Vec2::new(dx, 0.0),
+            transition: Transition::fast().into(),
+            ..Style::default()
+        };
+        Tree::new(Node::new(
+            Segment::Place(0),
+            Column,
+            Style::default(),
+            vec![Node::new(Segment::Place(0), Stack, style, Vec::new())],
+        ))
+    };
+    let (mut fast, mut full) = mount_pair(|| build_translate(0.0));
+    let _ = step_pair_prepare(&mut fast, &mut full, || build_translate(24.0), millis(10), "translate start");
+    let before = fast.targeted_animation_repaints();
+    for tick in 0..7 {
+        let label = format!("translate shift tick {tick}");
+        let _ = step_pair_advance(&mut fast, &mut full, 16, &label);
+    }
+    assert_eq!(fast.targeted_animation_repaints(), before, "translate must fall back to full lay_out");
+    let _ = step_pair_prepare(&mut fast, &mut full, || build_translate(0.0), millis(200), "translate back start");
+    for tick in 0..7 {
+        let label = format!("translate return tick {tick}");
+        let _ = step_pair_advance(&mut fast, &mut full, 16, &label);
+    }
+    assert_eq!(fast.targeted_animation_repaints(), before, "translate return must fall back cleanly");
+    assert!(!fast.has_active_animations());
+
+    // 2. Background Colour::CLEAR -> opaque changes layer count (0 -> 1) -> must fall back cleanly.
+    let build_appear = |bg: Colour| {
+        let style = Style {
+            width: Length::Pixels(60.0),
+            height: Length::Pixels(20.0),
+            background: bg,
+            transition: Transition::fast().into(),
+            ..Style::default()
+        };
+        Tree::new(Node::new(
+            Segment::Place(0),
+            Column,
+            Style::default(),
+            vec![Node::new(Segment::Place(0), Stack, style, Vec::new())],
+        ))
+    };
+    let (mut fast_a, mut full_a) = mount_pair(|| build_appear(Colour::CLEAR));
+    let _ = step_pair_prepare(&mut fast_a, &mut full_a, || build_appear(rgb(200, 80, 60)), millis(10), "appear start");
+    let before_a = fast_a.targeted_animation_repaints();
+    let step_0 = step_pair_advance(&mut fast_a, &mut full_a, 16, "appear tick 0 (0->1 layer)");
+    let _ = answered(&mut fast_a, &step_0.orders, false);
+    let _ = answered(&mut full_a, &step_0.orders, false);
+    assert_eq!(fast_a.targeted_animation_repaints(), before_a, "0->1 layer count change must fall back");
+    for tick in 1..7 {
+        let label = format!("appear tick {tick}");
+        let _ = step_pair_advance(&mut fast_a, &mut full_a, 16, &label);
+    }
+    assert!(fast_a.targeted_animation_repaints() > before_a, "subsequent frames after layer exists hit fast path");
+}
+
+#[test]
+fn targeted_repaint_falls_back_cleanly_on_policy_switch() {
+    // Policy switch Full -> Reduced mid-flight while node A animates scale and node B animates background.
+    let build_policy = |active: bool| {
+        let scale_style = Style {
+            width: Length::Pixels(50.0),
+            height: Length::Pixels(20.0),
+            background: rgb(40, 80, 120),
+            scale: if active {
+                1.15
+            } else {
+                1.0
+            },
+            transition: Transition::fast().into(),
+            ..Style::default()
+        };
+        let bg_style = Style {
+            width: Length::Pixels(50.0),
+            height: Length::Pixels(20.0),
+            background: if active {
+                rgb(200, 100, 50)
+            } else {
+                rgb(40, 80, 120)
+            },
+            transition: Transition::fast().into(),
+            ..Style::default()
+        };
+        Tree::new(Node::new(
+            Segment::Place(0),
+            Column,
+            Style::default(),
+            vec![
+                Node::new(Segment::Place(0), Stack, scale_style, Vec::new()),
+                Node::new(Segment::Place(1), Stack, bg_style, Vec::new()),
+            ],
+        ))
+    };
+    let (mut fast_p, mut full_p) = mount_pair(|| build_policy(false));
+    let _ = step_pair_prepare(&mut fast_p, &mut full_p, || build_policy(true), millis(10), "policy start");
+    let _ = step_pair_advance(&mut fast_p, &mut full_p, 16, "policy tick 0");
+    fast_p.set_motion_policy(MotionPolicy::Reduced);
+    full_p.set_motion_policy(MotionPolicy::Reduced);
+    let before_p = fast_p.targeted_animation_repaints();
+    let _ = step_pair_advance(&mut fast_p, &mut full_p, 16, "policy tick after Reduced switch");
+    assert_eq!(fast_p.targeted_animation_repaints(), before_p, "external settle from policy switch must fall back");
+    let _ = step_pair_advance(&mut fast_p, &mut full_p, 16, "policy tick after Reduced settled");
+    assert_eq!(fast_p.targeted_animation_repaints(), before_p + 1, "remaining colour track resumes targeted path");
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn bench_screen() -> Screen {
     let mut screen = Screen::new(Target::of::<Interface>(Frame::Main(id(0))), Viewport::window(1600, 1200, 1.0));
@@ -698,22 +1072,26 @@ fn bench_static_paint_pass() {
 #[cfg(not(target_arch = "wasm32"))]
 #[allow(clippy::print_stdout, clippy::disallowed_methods, clippy::cast_precision_loss)]
 fn bench_single_hover_anim() {
-    use std::time::Instant;
+    use std::time::{Duration, Instant};
 
     let mut screen = bench_screen();
     let mount = screen.prepare_at(build_2000_node_tree("A000", false), &[], millis(0));
     let _ = answered(&mut screen, &mount.orders, false);
     let initial_runs = screen.layout_runs();
+    let initial_targeted = screen.targeted_animation_repaints();
     let mut total_orders = 0_usize;
     let mut active_frames = 0_u64;
     let mut max_tracks = 0_usize;
+    let mut tick_elapsed = Duration::ZERO;
     let started = Instant::now();
     for cycle in 0..20_u64 {
         let hovered = cycle % 2 == 0;
         let trigger = screen.prepare_at(build_2000_node_tree("A000", hovered), &[], millis(cycle * 200));
         total_orders += trigger.orders.orders().len();
         for _ in 0..6 {
+            let tick_start = Instant::now();
             let step = screen.advance_time_millis(16);
+            tick_elapsed += tick_start.elapsed();
             total_orders += step.orders.orders().len();
             max_tracks = max_tracks.max(screen.unkept.animator.active_track_count());
             active_frames += 1;
@@ -721,10 +1099,92 @@ fn bench_single_hover_anim() {
     }
     let total_frames = active_frames + 20;
     let avg_us = started.elapsed().as_secs_f64() * 1e6 / (total_frames as f64);
+    let tick_us = tick_elapsed.as_secs_f64() * 1e6 / (active_frames as f64);
     println!(
-        "Scenario C (1 active hover anim in 2000+ node tree): avg={avg_us:.1} us/frame | max_tracks={max_tracks} | taffy_delta={} | avg_orders={:.2}",
+        "Scenario C (1 active hover anim in 2000+ node tree): avg={avg_us:.1} us/frame | tick_avg={tick_us:.1} us/frame | targeted={} | max_tracks={max_tracks} | taffy_delta={} | avg_orders={:.2}",
+        screen.targeted_animation_repaints() - initial_targeted,
         screen.layout_runs() - initial_runs,
         (total_orders as f64) / (total_frames as f64),
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::print_stdout, clippy::disallowed_methods, clippy::cast_precision_loss)]
+fn bench_button_text_hover_anim() {
+    use crate::widgets::Row;
+    use aethereal_window::PointerEvent;
+    use std::time::{Duration, Instant};
+
+    let build_tree = || {
+        let btn_style = Style {
+            width: Length::Pixels(48.0),
+            height: Length::Pixels(18.0),
+            background: Colour::opaque(0.15, 0.2, 0.3),
+            hover_background: Some(Colour::opaque(0.3, 0.5, 0.85)),
+            transition: Transition::fast().into(),
+            ..Style::default()
+        };
+        let label_style = Style {
+            font: Font::Mono,
+            font_size: 10.0,
+            colour: Colour::opaque(0.75, 0.8, 0.88),
+            hover_colour: Some(Colour::WHITE),
+            transition: Transition::fast().into(),
+            ..Style::default()
+        };
+        let static_style = Style {
+            width: Length::Pixels(20.0),
+            height: Length::Pixels(8.0),
+            background: Colour::opaque(0.12, 0.14, 0.18),
+            ..Style::default()
+        };
+        let mut rows = Vec::with_capacity(101);
+        let btn_label = Node::new(Segment::Place(0), Text::new(Str::from_static("OK")), label_style, Vec::new());
+        let btn = Node::new(Segment::Place(0), Button::new(Ev::Click(0)), btn_style, vec![btn_label]);
+        rows.push(btn);
+        for row_index in 0..100_u32 {
+            let mut cells = Vec::with_capacity(20);
+            for col_index in 0..20_u32 {
+                cells.push(Node::new(Segment::Place(col_index), Stack, static_style.clone(), Vec::new()));
+            }
+            rows.push(Node::new(Segment::Place(row_index + 1), Row, Style::default(), cells));
+        }
+
+        Tree::new(Node::new(Segment::Place(0), Column, Style::default(), rows))
+    };
+
+    let mut screen = bench_screen();
+    let mount = screen.prepare_at(build_tree(), &[], millis(0));
+    let _ = answered(&mut screen, &mount.orders, false);
+    let btn_hit = screen.hit_entry(&KeyPath::of(&[Segment::Place(0), Segment::Place(0)])).expect("btn hit");
+    let initial_runs = screen.layout_runs();
+    let initial_targeted = screen.targeted_animation_repaints();
+    let mut total_orders = 0_usize;
+    let mut tick_frames = 0_u64;
+    let mut tick_elapsed = Duration::ZERO;
+    for cycle in 0..20_u64 {
+        let ev = if cycle % 2 == 0 {
+            PointerEvent::PointerEntered
+        } else {
+            PointerEvent::PointerLeft
+        };
+        let _ = point(&mut screen, btn_hit, ev);
+        let trigger = screen.prepare_last_at(&[], millis(cycle * 200));
+        total_orders += trigger.orders.orders().len();
+        for _ in 0..6 {
+            let tick_start = Instant::now();
+            let step = screen.advance_time_millis(16);
+            tick_elapsed += tick_start.elapsed();
+            total_orders += step.orders.orders().len();
+            tick_frames += 1;
+        }
+    }
+    let tick_us = tick_elapsed.as_secs_f64() * 1e6 / (tick_frames as f64);
+    println!(
+        "Scenario C-btn (Button {{ Text }} hover in 2000+ node tree): tick_avg={tick_us:.1} us/frame | targeted={} | taffy_delta={} | avg_orders={:.2}",
+        screen.targeted_animation_repaints() - initial_targeted,
+        screen.layout_runs() - initial_runs,
+        (total_orders as f64) / ((tick_frames + 20) as f64),
     );
 }
 
@@ -803,6 +1263,7 @@ fn animate_stress_bench() {
     bench_idle_at_rest();
     bench_static_paint_pass();
     bench_single_hover_anim();
+    bench_button_text_hover_anim();
     bench_1000_animating_ease();
     bench_1000_animating_spring();
 }

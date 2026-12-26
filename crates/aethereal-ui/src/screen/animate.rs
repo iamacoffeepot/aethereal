@@ -405,7 +405,7 @@ impl ColourSlot {
 }
 
 /// All animation channels, baselines, and generation metadata for a single keyed widget.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct NodeAnim {
     background: ColourSlot,
     border_colour: ColourSlot,
@@ -419,6 +419,27 @@ struct NodeAnim {
     active_custom: usize,
     just_settled_custom: bool,
     seen_generation: u64,
+    flat_index: usize,
+}
+
+impl Default for NodeAnim {
+    fn default() -> Self {
+        Self {
+            background: ColourSlot::default(),
+            border_colour: ColourSlot::default(),
+            foreground: ColourSlot::default(),
+            opacity: ScalarSlot::default(),
+            translate_x: ScalarSlot::default(),
+            translate_y: ScalarSlot::default(),
+            scale: ScalarSlot::default(),
+            custom: Vec::new(),
+            active_tracks: 0,
+            active_custom: 0,
+            just_settled_custom: false,
+            seen_generation: 0,
+            flat_index: usize::MAX,
+        }
+    }
 }
 
 impl NodeAnim {
@@ -549,8 +570,11 @@ pub struct Animator {
     active_track_count: usize,
     active_custom_count: usize,
     settled_custom_paths: Vec<KeyPath>,
+    dirty_indices: Vec<usize>,
+    dirty_unmapped: bool,
     just_settled: bool,
     generation: u64,
+    shape_generation: u64,
 }
 
 impl Animator {
@@ -600,6 +624,28 @@ impl Animator {
     /// Advances the internal layout generation counter at the start of a layout walk for zero-allocation pruning.
     pub const fn begin_layout_pass(&mut self) {
         self.generation = self.generation.wrapping_add(1);
+    }
+
+    /// Records the `Shape` generation matching all stamped `flat_index` entries after a full layout pass.
+    pub const fn set_shape_generation(&mut self, generation: u64) {
+        self.shape_generation = generation;
+    }
+
+    /// The `Shape` generation matching this animator's stamped `flat_index` entries.
+    #[must_use]
+    pub const fn shape_generation(&self) -> u64 {
+        self.shape_generation
+    }
+
+    /// Sorted, deduplicated flat indices of all nodes stepped (or settled) during the latest [`Self::advance`], or
+    /// `None` when any stepped node lacks a valid flat index or nothing is dirty.
+    #[must_use]
+    pub fn dirty_indices(&self) -> Option<&[usize]> {
+        if self.dirty_unmapped || self.dirty_indices.is_empty() {
+            return None;
+        }
+
+        Some(self.dirty_indices.as_slice())
     }
 
     /// Whether `path` has an active or just-settled [`AnimChannel::Custom`] track requiring a redraw this frame.
@@ -763,8 +809,11 @@ impl Animator {
         self.last_nanos = Some(now_nanos);
         self.last_time = now;
 
+        let had_external_settle = self.just_settled;
+        self.dirty_indices.clear();
+        self.dirty_unmapped = had_external_settle;
         if self.active_paths.is_empty() {
-            return self.just_settled;
+            return had_external_settle;
         }
 
         let (chunks, chunk_seconds) = spring_chunks(dt_seconds);
@@ -772,10 +821,18 @@ impl Animator {
         let mut custom_settled = 0_usize;
         let nodes = &mut self.nodes;
         let settled_custom_paths = &mut self.settled_custom_paths;
+        let dirty_indices = &mut self.dirty_indices;
+        let mut dirty_unmapped = false;
         self.active_paths.retain(|path| {
             let Some(node) = nodes.get_mut(path) else {
+                dirty_unmapped = true;
                 return false;
             };
+            if node.flat_index == usize::MAX {
+                dirty_unmapped = true;
+            } else {
+                dirty_indices.push(node.flat_index);
+            }
             let (settled, custom) = node.step_active(chunks, chunk_seconds, now_nanos);
             total_settled += settled;
             custom_settled += custom;
@@ -784,6 +841,9 @@ impl Animator {
             }
             node.active_tracks > 0
         });
+        dirty_indices.sort_unstable();
+        dirty_indices.dedup();
+        self.dirty_unmapped = dirty_unmapped || had_external_settle;
         self.active_track_count = self.active_track_count.saturating_sub(total_settled);
         self.active_custom_count = self.active_custom_count.saturating_sub(custom_settled);
         self.just_settled = true;
@@ -794,6 +854,8 @@ impl Animator {
     /// Clears single-frame settle flags once a frame has finished painting.
     pub fn finish_frame(&mut self) {
         self.just_settled = false;
+        self.dirty_indices.clear();
+        self.dirty_unmapped = false;
         for path in self.settled_custom_paths.drain(..) {
             if let Some(node) = self.nodes.get_mut(&path) {
                 node.just_settled_custom = false;
@@ -829,7 +891,14 @@ impl Animator {
     ///
     /// Performs zero `KeyPath::clone()` allocations for already-known nodes and at most one borrowed hash probe
     /// (zero probes when `self.nodes.is_empty()`) for static `Motion::Instant` nodes.
-    pub fn sample_node(&mut self, path: &KeyPath, targets: NodeTargets, motion: Motion, now: Time) -> SampledNode {
+    pub fn sample_node(
+        &mut self,
+        path: &KeyPath,
+        flat_index: usize,
+        targets: NodeTargets,
+        motion: Motion,
+        now: Time,
+    ) -> SampledNode {
         let generation = self.generation;
         if motion.is_instant() {
             if self.nodes.is_empty() {
@@ -839,6 +908,7 @@ impl Animator {
                 return SampledNode::from_targets(targets, false);
             };
             node.seen_generation = generation;
+            node.flat_index = flat_index;
             let removed = node.clear_standard_channels();
             let custom_animating = node.active_custom > 0 || node.just_settled_custom;
             let empty = node.is_empty();
@@ -865,9 +935,10 @@ impl Animator {
         let spatial_instant = matches!(self.policy, MotionPolicy::Instant | MotionPolicy::Reduced);
 
         let (sampled, delta, was_active, is_active) = if let Some(node) = self.nodes.get_mut(path) {
+            node.flat_index = flat_index;
             sample_node_slots(node, targets, motion, (non_spatial_instant, spatial_instant), generation, now_nanos)
         } else {
-            let mut fresh = NodeAnim { seen_generation: generation, ..NodeAnim::default() };
+            let mut fresh = NodeAnim { seen_generation: generation, flat_index, ..NodeAnim::default() };
             let outcome = sample_node_slots(
                 &mut fresh,
                 targets,
@@ -887,6 +958,25 @@ impl Animator {
         }
 
         sampled
+    }
+
+    /// Samples or starts/retargets a widget-internal [`AnimChannel::Custom`] slot while stamping `flat_index` for
+    /// targeted animation repaints.
+    pub fn sample_custom_at(
+        &mut self,
+        path: &KeyPath,
+        flat_index: usize,
+        slot: u16,
+        target: f32,
+        motion: Motion,
+        now: Time,
+    ) -> f32 {
+        let value = self.sample_scalar(path, AnimChannel::Custom(slot), target, motion, now);
+        if let Some(node) = self.nodes.get_mut(path) {
+            node.flat_index = flat_index;
+        }
+
+        value
     }
 
     /// Samples or starts/retargets a single scalar animation channel (including [`AnimChannel::Custom`]) for `path`

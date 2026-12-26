@@ -167,6 +167,19 @@ impl Layer {
         }
     }
 
+    /// Whether this active, placed layer can be updated in place with `content` without reallocating or changing the
+    /// draw list.
+    pub fn can_update_in_place(&self, content: &Content) -> bool {
+        self.is_active() && !self.is_making() && self.holds(content)
+    }
+
+    /// Updates this layer's content in place and emits any minimal GPU update orders (`WriteInstances` / `MoveText` /
+    /// `WriteText` / `UpdateText`).
+    pub fn update_in_place(&mut self, content: Content, orders: &mut Orders) {
+        self.content = content;
+        self.settle(orders);
+    }
+
     /// Releases what the renderer made of it and holds: what an answer still to come makes is released as it comes.
     pub(super) fn release(&self, orders: &mut Orders) {
         match self.stage {
