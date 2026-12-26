@@ -41,7 +41,7 @@ pub fn subview(declared: &Declared, variants: &[Variant<'_>]) -> TokenStream {
 
         #[doc = #documented_events]
         #[derive(Debug, Clone, Copy, PartialEq)]
-        #[allow(clippy::derive_partial_eq_without_eq)]
+        #[allow(clippy::derive_partial_eq_without_eq, clippy::enum_variant_names)]
         #visibility enum #events {
             #(#definitions,)*
         }

@@ -1,35 +1,38 @@
-//! `#[events]`: the types of the arguments a screen's methods take, declared for its `view!`. A variant of the event
-//! enum holds the arguments its event copies, so it is written with their types; the markup writes only their values,
-//! `self.select(item.id)`, and one macro cannot read another's input, so the impl that holds the methods declares
-//! them, as a hidden trait `view!` names by the screen's type.
+//! `#[events]`: the types of the arguments a screen's or part's methods take, declared for its `view!`, `subview!`,
+//! and `part!`. A variant of the event enum holds the arguments its event copies, so it is written with their types;
+//! the markup writes only their values, `self.select(item.id)`, and one macro cannot read another's input.
+//!
+//! Each `#[events]` impl emits per-method `EventArg<HASH, INDEX>` impls on the screen or part type, keyed by the
+//! 128-bit FNV-1a hash of the method name. Multiple `#[events] impl Screen` blocks can live across any number of
+//! modules, and `view!`, `subview!`, and `part!` resolve argument types through `aethereal_ui::__private::EventArg`
+//! with zero extra imports.
 //!
 //! ```text
 //! #[events] impl Inventory { fn select(&mut self, turn: &mut Turn<…>, item: ItemId) -> Result<(), Fault> }
-//!     ──> trait __InventoryEventArgs { type select_0; }  impl __InventoryEventArgs for Inventory { type select_0 = ItemId; }
+//!     ──> impl EventArg<HASH("select"), 0> for Inventory { type Type = ItemId; }
 //! ```
-//!
-//! Each method that takes `&mut self` and a turn declares each parameter after them, whether the view copies it or a
-//! widget hands it: the markup says how many it copies.
 
 mod check;
 mod emit;
 
-use proc_macro2::{Ident, TokenStream};
-use quote::format_ident;
+use proc_macro2::TokenStream;
 
-/// Expands `#[events]` on `item`, an inherent impl of a screen.
+/// Expands `#[events]` on `item`, an inherent impl of a screen or part.
 pub fn expand(attribute: TokenStream, item: TokenStream) -> TokenStream {
     let expanded = check::methods(attribute, item).map(|methods| emit::events(&methods));
 
     expanded.unwrap_or_else(syn::Error::into_compile_error)
 }
 
-/// The hidden trait that declares `screen`'s methods' arguments.
-pub fn arguments(screen: &Ident) -> Ident {
-    format_ident!("__{screen}EventArgs")
-}
+/// 128-bit FNV-1a hash of `method` name used as the const-generic key for `aethereal_ui::__private::EventArg`.
+pub fn method_hash(name: &str) -> u128 {
+    const OFFSET: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
+    const PRIME: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;
+    let mut hash = OFFSET;
+    for byte in name.as_bytes() {
+        hash ^= u128::from(*byte);
+        hash = hash.wrapping_mul(PRIME);
+    }
 
-/// The associated type of the argument at `at` of `method`, counted from the first after the turn.
-pub fn alias(method: &Ident, at: usize) -> Ident {
-    format_ident!("{method}_{at}", span = method.span())
+    hash
 }

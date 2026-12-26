@@ -13,8 +13,10 @@
 //! ```
 
 use super::{Node, Segment};
+use crate::input::{CarryTag, Erased, Raised};
 use crate::style::Style;
 use crate::widget::{Axis, Keeps, Lines, Widget};
+use core::fmt;
 
 /// An element of a view's markup: a widget, or a composite that builds its own tree.
 pub trait Element {
@@ -48,6 +50,34 @@ pub trait Element {
         let _ = lines;
 
         self
+    }
+
+    /// Builds this element while wrapping ONLY its own [`CarryTag`]-bearing widgets with `map`, never walking or
+    /// wrapping caller-supplied `children`. Primitives inherit the O(1) root-only default; `widget!` composites
+    /// override this to splice caller `children` after relaying their own template.
+    #[doc(hidden)]
+    fn build_relayed<Out, E, V, F>(
+        self,
+        segment: Segment,
+        style: Option<Style>,
+        children: Vec<Node>,
+        events: &E,
+        values: &V,
+        map: F,
+    ) -> Node
+    where
+        Self: Sized,
+        Out: 'static,
+        E: fmt::Debug + PartialEq + Clone + Send + 'static,
+        V: fmt::Debug + PartialEq + Clone + Send + 'static,
+        F: Fn(&E, &V, Raised<CarryTag>) -> Raised<Erased> + Copy + Send + 'static,
+    {
+        let node = match style {
+            Some(style) => self.styled(segment, style, children),
+            None => self.node(segment, children),
+        };
+
+        node.relay_self::<Out, E, V, F>(events, values, map)
     }
 }
 

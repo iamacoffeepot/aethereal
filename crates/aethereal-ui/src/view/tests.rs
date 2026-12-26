@@ -1336,7 +1336,7 @@ mod subview_tests {
     }
 
     mod header {
-        use super::{__SplitScreenEventArgs, SplitScreen};
+        use super::SplitScreen;
         use crate::prelude::*;
 
         aethereal_ui::subview! { Header for SplitScreen, ui,
@@ -1711,5 +1711,1005 @@ mod generalized_defaults {
         ] {
             assert!(tree.find(&path).is_some(), "expected node at {path:?}");
         }
+    }
+}
+
+mod widget_v2_and_ergonomics {
+    use super::*;
+    use crate::fonts::{Fonts, Texts};
+    use crate::input::{Input, Pointing};
+    use crate::widget::Laid;
+    use aethereal_math::{Rect2, Vec2};
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
+    #[kind(name = "aether.ui.test.mode")]
+    enum Mode {
+        #[default]
+        Light,
+        Dark,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct ChoiceRow {
+        id: u32,
+        label: Str,
+    }
+
+    aethereal_ui::style! {
+        root_box {
+            width: Length::Share(1.0),
+            height: Length::Share(1.0),
+            padding: Edges::all(Space::Pixels(16.0)),
+            gap: Gap { columns: Space::Pixels(8.0), rows: Space::Pixels(8.0) },
+            background: rgb(20, 22, 28),
+        }
+        card_shell(active: bool) {
+            padding: Edges::all(Space::Pixels(6.0)),
+            background: if active { rgb(48, 56, 72) } else { rgb(30, 34, 42) },
+            border: Border { width: 1.0, colour: rgb(90, 96, 112) },
+        }
+        plain_btn {
+            min_width: Length::Pixels(80.0),
+            min_height: Length::Pixels(28.0),
+            padding: Edges::all(Space::Pixels(6.0)),
+            background: rgb(42, 48, 60),
+            border: Border { width: 1.0, colour: rgb(100, 110, 130) },
+        }
+        light_text(muted: bool) {
+            font_size: 13.0,
+            colour: if muted { rgb(175, 182, 196) } else { rgb(240, 242, 246) },
+        }
+    }
+
+    aethereal_ui::widget! {
+        /// Composite proving `children` slot, conditional visibility on `open`, and default prop values without `raises`.
+        struct CollapsibleCard {
+            title: Str,
+            open: bool = false,
+            highlighted: bool = false,
+        }
+
+        Column { style: card_shell(highlighted),
+            Text { style: light_text(false), text: title }
+            Column { show: open && !children.is_empty(), children }
+        }
+    }
+
+    aethereal_ui::widget! {
+        /// Composite proving parameterized `raises choose(u32);`, forwarded `raises slide(f32);`, `children` slot,
+        /// and default prop values (`DefaultWith<E>`) with `raises`.
+        struct OptionPicker {
+            rows: Vec<ChoiceRow>,
+            value: f32 = 0.5,
+            disabled: bool = false,
+        }
+        raises choose(u32), slide(f32);
+
+        Column {
+            Row { show: !children.is_empty(), children }
+            Column { items: rows as row key row.id,
+                Button { style: plain_btn, disabled: disabled, click => choose(row.id),
+                    Text { style: light_text(disabled), text: row.label }
+                }
+            }
+            Slider { .., value: value, change => slide }
+        }
+    }
+
+    #[derive(Debug, Clone, PartialEq, Plain)]
+    #[kind(name = "aether.ui.test.ergo_poke")]
+    enum ErgoPoke {
+        Pick(u32),
+        Slide(f32),
+        SetDark,
+        Bump(u32),
+    }
+
+    #[derive(Bound)]
+    #[kind(name = "aether.ui.test.ergonomics_screen")]
+    struct ErgonomicsScreen {
+        mode: Mode,
+        open: bool,
+        ready: bool,
+        locked: bool,
+        picked: u32,
+        slid: f32,
+        tip_text: String,
+        clicks: u32,
+        ui: Screen,
+    }
+
+    impl Controls for ErgonomicsScreen {}
+
+    impl Bootstrap<Desk> for ErgonomicsScreen {
+        const SECTION: &'static str = "ergonomics";
+        type Settings = ();
+        type Needs = ();
+        type Provides = ();
+
+        async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, Desk, Self>) -> Result<(), Unbuilt> {
+            cx.begin(&(), Blank)?;
+            Ok(())
+        }
+    }
+
+    mod handlers_a {
+        use super::{ErgonomicsScreen, Mode};
+
+        #[aethereal_ui::events]
+        impl ErgonomicsScreen {
+            pub const fn set_mode(&mut self, mode: Mode) {
+                self.mode = mode;
+            }
+
+            pub const fn on_pick(&mut self, id: u32) {
+                self.picked = id;
+            }
+        }
+    }
+
+    mod handlers_b {
+        use super::ErgonomicsScreen;
+
+        #[aethereal_ui::events]
+        impl ErgonomicsScreen {
+            pub const fn on_slide(&mut self, value: f32) {
+                self.slid = value;
+            }
+
+            pub const fn bump(&mut self, delta: u32) {
+                self.clicks += delta;
+            }
+        }
+    }
+
+    mod toolbar_subview {
+        use super::{ErgonomicsScreen, Mode, light_text, plain_btn};
+        use crate::prelude::*;
+
+        aethereal_ui::subview! { Toolbar for ErgonomicsScreen, ui,
+            Row {
+                Button {
+                    name: mode_btn,
+                    style: plain_btn,
+                    click => self.set_mode(Mode::Dark),
+                    Text { style: light_text(self.mode != Mode::Dark), "Dark" }
+                }
+                Button {
+                    name: bump_btn,
+                    style: plain_btn,
+                    disabled: self.locked || !self.ready,
+                    tooltip: if self.tip_text.is_empty() { "" } else { "Increment counter" },
+                    tooltip_side: Side::Below,
+                    click => self.bump(3),
+                    Text { style: light_text(false), "Bump" }
+                }
+            }
+        }
+    }
+
+    impl ErgonomicsScreen {
+        #[allow(clippy::unused_self, reason = "called via self.rows() in view! markup")]
+        fn rows(&self) -> Vec<ChoiceRow> {
+            vec![
+                ChoiceRow { id: 10, label: Str::from_static("Alpha") },
+                ChoiceRow { id: 20, label: Str::from_static("Beta") },
+            ]
+        }
+    }
+
+    #[actor(with(crate::screen))]
+    impl ErgonomicsScreen {
+        fn begin(_: Blank) -> Result<Self, Fault> {
+            Ok(Self {
+                mode: Mode::Light,
+                open: false,
+                ready: true,
+                locked: false,
+                picked: 0,
+                slid: 0.0,
+                tip_text: "Increment counter".to_owned(),
+                clicks: 0,
+                ui: unlaid(),
+            })
+        }
+
+        #[tell]
+        fn poke(&mut self, msg: ErgoPoke, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            let raised = match msg {
+                ErgoPoke::Pick(id) => Raised::Index(ErgonomicsScreenEvent::OnPick, id),
+                ErgoPoke::Slide(value) => Raised::Number(ErgonomicsScreenEvent::OnSlide, value),
+                ErgoPoke::SetDark => {
+                    Raised::Event(ErgonomicsScreenEvent::Toolbar(toolbar_subview::ToolbarEvent::SetMode(Mode::Dark)))
+                }
+                ErgoPoke::Bump(delta) => {
+                    Raised::Event(ErgonomicsScreenEvent::Toolbar(toolbar_subview::ToolbarEvent::Bump(delta)))
+                }
+            };
+
+            View::on(self, turn, raised)
+        }
+    }
+
+    aethereal_ui::view! { ErgonomicsScreen, ui,
+        Column { style: root_box,
+            subview toolbar_subview::Toolbar {}
+            CollapsibleCard { .., name: closed_card, title: "Default Closed",
+                Text { style: light_text(false), "Hidden Body" }
+            }
+            CollapsibleCard { name: open_card, title: "Open Card", open: self.open, highlighted: self.mode == Mode::Dark,
+                Text { style: light_text(false), "Visible Body" }
+            }
+            OptionPicker { .., name: picker, rows: self.rows(), choose => self.on_pick(), slide => self.on_slide(),
+                Text { style: light_text(false), "Pick one" }
+            }
+            Text {
+                name: compound_shown,
+                show: (self.open || self.mode == Mode::Dark) && !self.locked,
+                style: light_text(if self.locked { true } else { false }),
+                "Compound Visible"
+            }
+        }
+    }
+
+    #[test]
+    fn widget_v2_children_defaults_conditions_relay_and_multi_impl_events_work() -> Result<(), Unheard> {
+        // Catches broken `children` slot gating, `Default`/`DefaultWith` rest expansion on custom `widget!`,
+        // parameterized `raises choose(u32)` relay rewriting, compound `&&`/`||`/`!` conditions, `StyleArg`
+        // `==`/`if`, `tooltip:` path stability, and multi-impl `#[events]` dispatch without `__*EventArgs`.
+        let mut screen = ErgonomicsScreen {
+            mode: Mode::Light,
+            open: false,
+            ready: true,
+            locked: false,
+            picked: 0,
+            slid: 0.0,
+            tip_text: "Increment counter".to_owned(),
+            clicks: 0,
+            ui: unlaid(),
+        };
+
+        let closed_tree = View::view(&screen);
+        let closed_node = closed_tree.find(&ErgonomicsScreenNode::ClosedCard.path()).expect("closed card");
+        assert_eq!(closed_node.children().len(), 1, "default open=false must hide slotted children column");
+        assert!(closed_tree.find(&ErgonomicsScreenNode::CompoundShown.path()).is_none());
+
+        let bump_path = ErgonomicsScreenNode::Toolbar(toolbar_subview::ToolbarNode::BumpBtn).path();
+        assert!(closed_tree.find(&bump_path).is_some(), "named button inside tooltip shorthand keeps exact path");
+        assert!(!closed_tree.find(&bump_path).expect("bump").widget().disabled());
+
+        // Trigger the second Button ("Beta", id = 20) inside OptionPicker directly and verify Relay emits
+        // `Raised::Index(ErgonomicsScreenEvent::OnPick, 20)`.
+        let picker_node = closed_tree.find(&ErgonomicsScreenNode::Picker.path()).expect("picker");
+        let list_col = &picker_node.children()[1];
+        let beta_button = &list_col.children()[1];
+        let mut state = beta_button.widget().first_state();
+        let mut raised = Vec::new();
+        let mut clips = Vec::new();
+        let mut selecting = Vec::new();
+        let fonts = Fonts::default();
+        let mut texts = Texts::default();
+        let mut measuring = fonts.measuring(&mut texts, 1.0);
+        let rect = Rect2::from_origin_size(Vec2::ZERO, Vec2::new(80.0, 28.0));
+        let laid = Laid { rect, content: rect, clip: rect, scale: 1.0, bar: crate::Span::WHOLE, extent: Vec2::ZERO };
+        let style = Style::default();
+        let mut input = Input::new(&style, laid, &mut measuring, (&mut raised, &mut clips, &mut selecting));
+        beta_button.widget().pointed(&mut state, Pointing::Entered, &mut input);
+        beta_button.widget().pointed(
+            &mut state,
+            Pointing::Down { at: Vec2::new(10.0, 10.0), button: aethereal_window::Button::Main, presses: 1 },
+            &mut input,
+        );
+        beta_button.widget().pointed(
+            &mut state,
+            Pointing::Up { at: Vec2::new(10.0, 10.0), button: aethereal_window::Button::Main, over: true },
+            &mut input,
+        );
+        let typed: Vec<_> = raised.into_iter().filter_map(|r| r.typed::<ErgonomicsScreenEvent>().ok()).collect();
+        assert_eq!(typed, vec![Raised::Index(ErgonomicsScreenEvent::OnPick, 20)]);
+
+        // Flip locked -> compound `self.locked || !self.ready` disables bump_btn, and empty tooltip preserves path.
+        screen.locked = true;
+        screen.tip_text.clear();
+        screen.open = true;
+        let open_tree = View::view(&screen);
+        let open_node = open_tree.find(&ErgonomicsScreenNode::OpenCard.path()).expect("open card");
+        assert_eq!(open_node.children().len(), 2, "open=true reveals slotted children column");
+        assert!(open_tree.find(&ErgonomicsScreenNode::CompoundShown.path()).is_none(), "&& !self.locked hides node");
+        assert!(open_tree.find(&bump_path).expect("bump with empty tip").widget().disabled());
+
+        screen.locked = false;
+        let visible_tree = View::view(&screen);
+        assert!(visible_tree.find(&ErgonomicsScreenNode::CompoundShown.path()).is_some());
+
+        // Exercise full actor View::on dispatch across both #[events] impl modules.
+        let program = Desk::program()
+            .with_cycle::<(Tick, Prepare, Render)>()
+            .root::<Windows>()
+            .root::<Renderer>()
+            .root::<ErgonomicsScreen>();
+        let mut harness = Harness::of(program)?;
+        let actor = harness.root::<ErgonomicsScreen>();
+        for poke in [ErgoPoke::Pick(20), ErgoPoke::Slide(0.75), ErgoPoke::SetDark, ErgoPoke::Bump(3)] {
+            harness.tell(actor, &poke)?;
+        }
+        harness.settle();
+
+        let state = harness.state(actor)?;
+        assert_eq!(state.picked, 20);
+        assert!((state.slid - 0.75).abs() < f32::EPSILON);
+        assert_eq!(state.mode, Mode::Dark);
+        assert_eq!(state.clicks, 3);
+        Ok(())
+    }
+}
+
+mod nested_relay_isolation {
+    use super::*;
+    use crate::fonts::{Fonts, Texts};
+    use crate::input::Input;
+    use crate::view::View;
+    use crate::{Laid, Pointing};
+    use aethereal_math::{Rect2, Vec2};
+    use aethereal_window::Button as MouseButton;
+
+    fn box_style() -> Style {
+        Style { width: Length::Pixels(120.0), height: Length::Pixels(30.0), ..Style::default() }
+    }
+
+    fn text_style() -> Style {
+        Style { colour: Colour::opaque(0.9, 0.9, 0.9), ..Style::default() }
+    }
+
+    aethereal_ui::widget! {
+        struct OuterSlotWidget {}
+        raises outer(u32);
+
+        Column {
+            Button { style: box_style, click => outer(10),
+                Text { style: text_style, "Outer Own" }
+            }
+            // Deliberately place caller `children` directly inside an element with parameterized `raises`.
+            Button { style: box_style, click => outer(20),
+                children
+            }
+        }
+    }
+
+    aethereal_ui::widget! {
+        struct InnerParamWidget {}
+        raises inner_outer(u32), inner_child(u32);
+
+        OuterSlotWidget {
+            outer => inner_outer(99),
+            Button { style: box_style, click => inner_child(77),
+                Text { style: text_style, "Inner Param" }
+            }
+        }
+    }
+
+    aethereal_ui::widget! {
+        struct InnerUnitWidget {}
+        raises unit_outer, unit_child;
+
+        OuterSlotWidget {
+            outer => unit_outer,
+            Button { style: box_style, click => unit_child,
+                Text { style: text_style, "Inner Unit" }
+            }
+        }
+    }
+
+    aethereal_ui::widget! {
+        struct WrapperWidget {}
+        raises wrapped_outer(u32), wrapped_child(u32);
+
+        InnerUnitWidget {
+            unit_outer => wrapped_outer(44),
+            unit_child => wrapped_child(55),
+        }
+    }
+
+    #[derive(Bound)]
+    #[kind(name = "aether.ui.test.nested_relay_screen")]
+    struct NestedRelayScreen {
+        outer_events: Vec<u32>,
+        direct_child_events: Vec<u32>,
+        inner_outer_events: Vec<u32>,
+        inner_child_events: Vec<u32>,
+        wrapped_outer_events: Vec<u32>,
+        wrapped_child_events: Vec<u32>,
+        ui: Screen,
+    }
+
+    impl Controls for NestedRelayScreen {}
+
+    #[aethereal_ui::events]
+    impl NestedRelayScreen {
+        fn on_outer(&mut self, value: u32) {
+            self.outer_events.push(value);
+        }
+
+        fn on_direct_child(&mut self, value: u32) {
+            self.direct_child_events.push(value);
+        }
+
+        fn on_inner_outer(&mut self, value: u32) {
+            self.inner_outer_events.push(value);
+        }
+
+        fn on_inner_child(&mut self, value: u32) {
+            self.inner_child_events.push(value);
+        }
+
+        fn on_wrapped_outer(&mut self, value: u32) {
+            self.wrapped_outer_events.push(value);
+        }
+
+        fn on_wrapped_child(&mut self, value: u32) {
+            self.wrapped_child_events.push(value);
+        }
+    }
+
+    #[actor(with(crate::screen))]
+    impl NestedRelayScreen {
+        fn begin(_: Blank) -> Result<Self, Fault> {
+            Ok(Self {
+                outer_events: Vec::new(),
+                direct_child_events: Vec::new(),
+                inner_outer_events: Vec::new(),
+                inner_child_events: Vec::new(),
+                wrapped_outer_events: Vec::new(),
+                wrapped_child_events: Vec::new(),
+                ui: unlaid(),
+            })
+        }
+    }
+
+    aethereal_ui::view! { NestedRelayScreen, ui,
+        Column {
+            // 1. Direct OuterSlotWidget wrapping a direct Button child.
+            OuterSlotWidget { name: direct_outer, outer => self.on_outer(),
+                Button { style: box_style, click => self.on_direct_child(123),
+                    Text { style: text_style, "Direct Child" }
+                }
+            }
+            // 2. InnerParamWidget passing a parameterized Button through OuterSlotWidget's `children` slot.
+            InnerParamWidget {
+                name: nested_param,
+                inner_outer => self.on_inner_outer(),
+                inner_child => self.on_inner_child(),
+            }
+            // 3. 3-level CarryTag collision test: WrapperWidget instantiates InnerUnitWidget<CarryTag>, whose
+            //    own Button<CarryTag(0)> passes through OuterSlotWidget's `children` slot.
+            WrapperWidget {
+                name: nested_unit_wrapper,
+                wrapped_outer => self.on_wrapped_outer(),
+                wrapped_child => self.on_wrapped_child(),
+            }
+        }
+    }
+
+    fn click_node(node: &Node) -> Vec<Raised<NestedRelayScreenEvent>> {
+        let fonts = Fonts::default();
+        let mut texts = Texts::default();
+        let mut measuring = fonts.measuring(&mut texts, 1.0);
+        let style = Style::default();
+        let rect = Rect2::from_origin_size(Vec2::ZERO, Vec2::new(120.0, 30.0));
+        let laid = Laid { rect, content: rect, clip: rect, scale: 1.0, bar: crate::Span::WHOLE, extent: Vec2::ZERO };
+        let mut state = node.widget().first_state();
+        let mut raised = Vec::new();
+        let mut clips = Vec::new();
+        let mut selecting = Vec::new();
+        let mut input = Input::new(&style, laid, &mut measuring, (&mut raised, &mut clips, &mut selecting));
+        node.widget().pointed(&mut state, Pointing::Entered, &mut input);
+        node.widget().pointed(
+            &mut state,
+            Pointing::Down { at: Vec2::new(10.0, 10.0), button: MouseButton::Main, presses: 1 },
+            &mut input,
+        );
+        node.widget().pointed(
+            &mut state,
+            Pointing::Up { at: Vec2::new(10.0, 10.0), button: MouseButton::Main, over: true },
+            &mut input,
+        );
+        raised.into_iter().map(|item| item.typed::<NestedRelayScreenEvent>().expect("typed screen event")).collect()
+    }
+
+    #[test]
+    fn nested_widget_in_children_does_not_steal_carry_tag_or_wrap_caller_children() {
+        // Catches OuterSlotWidget's relay walking into caller `children` and either:
+        // (a) stealing InnerUnitWidget's `Button<CarryTag(0)>`, or
+        // (b) wrapping caller buttons/passive nodes in redundant `Relay` boxes.
+        let screen = NestedRelayScreen {
+            outer_events: Vec::new(),
+            direct_child_events: Vec::new(),
+            inner_outer_events: Vec::new(),
+            inner_child_events: Vec::new(),
+            wrapped_outer_events: Vec::new(),
+            wrapped_child_events: Vec::new(),
+            ui: unlaid(),
+        };
+        let tree = View::view(&screen);
+
+        // 1. Direct OuterSlotWidget: ONLY its 2 internal buttons have Relays; direct_child_btn has 0.
+        let direct_outer = tree.find(&NestedRelayScreenNode::DirectOuter.path()).expect("direct outer");
+        assert_eq!(direct_outer.relay_count(), 2, "only OuterSlotWidget's 2 internal buttons should be relayed");
+        let direct_child = &direct_outer.children()[1].children()[0];
+        assert!(!direct_child.widget().is_relay(), "caller child Button must never be wrapped in Relay");
+        let direct_own_events = click_node(&direct_outer.children()[0]);
+        assert_eq!(direct_own_events, vec![Raised::Index(NestedRelayScreenEvent::OnOuter, 10)]);
+        let direct_child_events = click_node(direct_child);
+        assert_eq!(direct_child_events, vec![Raised::Event(NestedRelayScreenEvent::OnDirectChild(123))]);
+
+        // 2. InnerParamWidget -> OuterSlotWidget: 2 outer buttons + 1 inner button = 3 relays total.
+        let nested_param = tree.find(&NestedRelayScreenNode::NestedParam.path()).expect("nested param");
+        assert_eq!(nested_param.relay_count(), 3, "only the 2 outer buttons and 1 inner button should be relayed");
+        let param_outer_own = &nested_param.children()[0];
+        let param_inner_btn = &nested_param.children()[1].children()[0];
+        assert_eq!(click_node(param_outer_own), vec![Raised::Index(NestedRelayScreenEvent::OnInnerOuter, 99)]);
+        assert_eq!(click_node(param_inner_btn), vec![Raised::Index(NestedRelayScreenEvent::OnInnerChild, 77)]);
+
+        // 3. 3-level CarryTag collision: WrapperWidget -> InnerUnitWidget<CarryTag> -> OuterSlotWidget{children}.
+        //    OuterSlotWidget's own buttons must fire wrapped_outer(44), while InnerUnitWidget's Button<CarryTag(0)>
+        //    passed through OuterSlotWidget's `children` slot must fire wrapped_child(55) — NEVER stolen as outer(10/20)!
+        let wrapped = tree.find(&NestedRelayScreenNode::NestedUnitWrapper.path()).expect("nested unit wrapper");
+        assert_eq!(wrapped.relay_count(), 3, "2 outer buttons + 1 inner unit button = 3 relays total");
+        let wrapped_outer_own = &wrapped.children()[0];
+        let wrapped_outer_wrap = &wrapped.children()[1];
+        let wrapped_inner_btn = &wrapped.children()[1].children()[0];
+        assert_eq!(click_node(wrapped_outer_own), vec![Raised::Index(NestedRelayScreenEvent::OnWrappedOuter, 44)]);
+        assert_eq!(click_node(wrapped_outer_wrap), vec![Raised::Index(NestedRelayScreenEvent::OnWrappedOuter, 44)]);
+        assert_eq!(
+            click_node(wrapped_inner_btn),
+            vec![Raised::Index(NestedRelayScreenEvent::OnWrappedChild, 55)],
+            "OuterSlotWidget must never steal InnerUnitWidget's CarryTag(0) passed through `children`"
+        );
+    }
+}
+
+#[allow(clippy::disallowed_methods, clippy::print_stdout, clippy::cast_precision_loss)]
+mod relay_stress_bench {
+    use super::*;
+    use crate::screen::Outcome;
+    use crate::widgets::{Popup, Trigger};
+    use aethereal_actor::{Services, Time};
+    use aethereal_substrate::harness::Steps;
+    use aethereal_substrate::{Inline, InlineBlocking, Jobs};
+    use aethereal_window::InitialWindows;
+    use core::hint::black_box;
+    use core::time::Duration;
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    fn count_nodes_and_relays(node: &Node) -> (usize, usize) {
+        let mut total = 0_usize;
+        let mut relays = 0_usize;
+        let mut stack = vec![node];
+        while let Some(current) = stack.pop() {
+            total += 1;
+            if current.widget().is_relay() {
+                relays += 1;
+            }
+            for child in current.children() {
+                stack.push(child);
+            }
+        }
+        (total, relays)
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq, Plain)]
+    #[kind(name = "aether.ui.test.bench_entry")]
+    struct BenchEntry {
+        id: u32,
+        label: Str,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+    #[kind(name = "aether.ui.test.bench_cmd")]
+    enum BenchCmd {
+        MeasureTreeAndUnchanged,
+        StepOneChange(u32),
+    }
+
+    #[derive(Debug, Default, Clone, PartialEq, Plain)]
+    #[kind(name = "aether.ui.test.bench_stats")]
+    struct BenchStats {
+        total_nodes: u32,
+        relay_count: u32,
+        build_total_nanos: u64,
+        build_iters: u32,
+        unchanged_total_nanos: u64,
+        unchanged_iters: u32,
+        unchanged_layouts: u32,
+        unchanged_nonempty_orders: u32,
+        change_total_nanos: u64,
+        change_iters: u32,
+        change_layouts: u32,
+        change_text_writes: u32,
+        change_text_creates: u32,
+        change_inst_writes: u32,
+        change_inst_creates: u32,
+        change_lists: u32,
+        change_total_orders: u32,
+    }
+
+    fn panel_style() -> Style {
+        Style { width: Length::Pixels(400.0), background: Colour::opaque(0.1, 0.1, 0.12), ..Style::default() }
+    }
+
+    fn row_style() -> Style {
+        Style {
+            width: Length::Pixels(380.0),
+            height: Length::Pixels(24.0),
+            padding: Edges::all(Space::Pixels(2.0)),
+            ..Style::default()
+        }
+    }
+
+    fn label_style() -> Style {
+        Style { colour: Colour::opaque(0.92, 0.92, 0.95), ..Style::default() }
+    }
+
+    fn make_entries() -> Vec<BenchEntry> {
+        (0..5_u32).map(|id| BenchEntry { id, label: Str::copy_str(&format!("Action {id}")) }).collect()
+    }
+
+    fn make_rows(count: u32) -> Vec<BenchEntry> {
+        (0..count).map(|id| BenchEntry { id, label: Str::copy_str(&format!("Item {id:04}")) }).collect()
+    }
+
+    fn record_order_counts(stats: &mut BenchStats, debug: &str) {
+        let writes = debug.matches("WriteText(").count()
+            + debug.matches("UpdateText(").count()
+            + debug.matches("MoveText(").count()
+            + debug.matches("RewrapText(").count();
+        let creates = debug.matches("Text(CreateText").count();
+        let inst_writes = debug.matches("WriteInstances {").count();
+        let inst_creates = debug.matches("Instances {").count();
+        let lists = debug.matches("List([").count();
+        stats.change_text_writes += u32::try_from(writes).unwrap_or(0);
+        stats.change_text_creates += u32::try_from(creates).unwrap_or(0);
+        stats.change_inst_writes += u32::try_from(inst_writes).unwrap_or(0);
+        stats.change_inst_creates += u32::try_from(inst_creates).unwrap_or(0);
+        stats.change_lists += u32::try_from(lists).unwrap_or(0);
+        stats.change_total_orders += u32::try_from(writes + creates + inst_writes + inst_creates + lists).unwrap_or(0);
+    }
+
+    aethereal_ui::widget! {
+        struct BenchContextMenu {
+            entries: Vec<BenchEntry>,
+        }
+        raises choose(u32);
+
+        Popup { .., trigger: Trigger::Secondary, side: Side::Below, modal: false, inside: Inside::Closes,
+            Stack { children }
+            Column { style: panel_style, items: entries as entry key entry.id,
+                Button { style: row_style, click => choose(entry.id),
+                    Text { style: label_style, text: entry.label }
+                }
+            }
+        }
+    }
+
+    aethereal_ui::widget! {
+        struct BenchStudioPane {
+            entries: Vec<BenchEntry>,
+        }
+        raises pane_choose(u32);
+
+        BenchContextMenu {
+            entries: entries,
+            choose => pane_choose(7),
+            children
+        }
+    }
+
+    aethereal_ui::widget! {
+        struct BenchRows {
+            rows: Vec<BenchEntry>,
+        }
+        raises row_click;
+
+        Column { style: panel_style, items: rows as row key row.id,
+            Button {
+                style: row_style,
+                tooltip: "Row tooltip",
+                click => row_click,
+                Text { style: label_style, text: row.label }
+            }
+        }
+    }
+
+    #[derive(Bound)]
+    #[kind(name = "aether.ui.test.bench_direct_screen")]
+    struct DirectBenchScreen {
+        entries: Vec<BenchEntry>,
+        rows: Vec<BenchEntry>,
+        last: u32,
+        stats: BenchStats,
+        ui: Screen,
+    }
+
+    impl Controls for DirectBenchScreen {}
+
+    impl Bootstrap<Desk> for DirectBenchScreen {
+        const SECTION: &'static str = "bench_direct";
+        type Settings = ();
+        type Needs = (InitialWindows,);
+        type Provides = ();
+
+        async fn bootstrap(
+            (): (),
+            (windows,): (InitialWindows,),
+            cx: &mut Bootstrapping<'_, Desk, Self>,
+        ) -> Result<(), Unbuilt> {
+            cx.begin(&(), Frame::Main(windows.first().id()))?;
+            Ok(())
+        }
+    }
+
+    #[aethereal_ui::events]
+    impl DirectBenchScreen {
+        fn on_choose(&mut self, id: u32) {
+            self.last = id;
+        }
+
+        fn on_row(&mut self) {
+            self.last = self.last.wrapping_add(1);
+        }
+    }
+
+    #[actor(with(crate::screen))]
+    impl DirectBenchScreen {
+        fn begin(frame: Frame, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+            let ui = Screen::begin(Target::of::<Interface>(frame), Viewport::window(1280, 900, 1.0), turn)?;
+            Ok(Self { entries: make_entries(), rows: make_rows(250), last: 0, stats: BenchStats::default(), ui })
+        }
+
+        #[tell]
+        fn cmd(&mut self, cmd: BenchCmd, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            let now = Time::from_nanos(1_000_000_000);
+            match cmd {
+                BenchCmd::MeasureTreeAndUnchanged => {
+                    let sample = View::view(self);
+                    let root = sample.find(&KeyPath::of(&[Segment::Place(0)])).expect("root node");
+                    let (total, relays) = count_nodes_and_relays(root);
+                    self.stats.total_nodes = u32::try_from(total).unwrap_or(u32::MAX);
+                    self.stats.relay_count = u32::try_from(relays).unwrap_or(u32::MAX);
+
+                    for _ in 0..10 {
+                        let _ = black_box(View::view(self));
+                    }
+                    let build_iters = 100_u32;
+                    let t0 = Instant::now();
+                    for _ in 0..build_iters {
+                        let _ = black_box(View::view(self));
+                    }
+                    self.stats.build_total_nanos = u64::try_from(t0.elapsed().as_nanos()).unwrap_or(u64::MAX);
+                    self.stats.build_iters = build_iters;
+
+                    let unchanged_iters = 100_u32;
+                    let t1 = Instant::now();
+                    for _ in 0..unchanged_iters {
+                        let tree = View::view(self);
+                        let prepared = self.ui.prepare_at(tree, &[], now);
+                        if prepared.outcome == Outcome::Laid {
+                            self.stats.unchanged_layouts += 1;
+                        }
+                        if !prepared.orders.is_empty() {
+                            self.stats.unchanged_nonempty_orders += 1;
+                        }
+                    }
+                    self.stats.unchanged_total_nanos = u64::try_from(t1.elapsed().as_nanos()).unwrap_or(u64::MAX);
+                    self.stats.unchanged_iters = unchanged_iters;
+                }
+                BenchCmd::StepOneChange(step) => {
+                    self.rows[5].label = Str::copy_str(&format!("Item 0005 v{step}"));
+                    let t0 = Instant::now();
+                    let tree = View::view(self);
+                    let prepared = self.ui.prepare_at(tree, &[], now);
+                    self.stats.change_total_nanos += u64::try_from(t0.elapsed().as_nanos()).unwrap_or(0);
+                    self.stats.change_iters += 1;
+                    if prepared.outcome == Outcome::Laid {
+                        self.stats.change_layouts += 1;
+                    }
+                    let debug = format!("{:?}", prepared.orders);
+                    record_order_counts(&mut self.stats, &debug);
+                    prepared.orders.send(turn)?;
+                }
+            }
+            Ok(())
+        }
+    }
+
+    aethereal_ui::view! { DirectBenchScreen, ui,
+        BenchContextMenu { entries: self.entries.clone(), choose => self.on_choose(),
+            BenchRows { rows: self.rows.clone(), row_click => self.on_row() }
+        }
+    }
+
+    #[derive(Bound)]
+    #[kind(name = "aether.ui.test.bench_nested_screen")]
+    struct NestedBenchScreen {
+        entries: Vec<BenchEntry>,
+        rows: Vec<BenchEntry>,
+        last: u32,
+        stats: BenchStats,
+        ui: Screen,
+    }
+
+    impl Controls for NestedBenchScreen {}
+
+    impl Bootstrap<Desk> for NestedBenchScreen {
+        const SECTION: &'static str = "bench_nested";
+        type Settings = ();
+        type Needs = (InitialWindows,);
+        type Provides = ();
+
+        async fn bootstrap(
+            (): (),
+            (windows,): (InitialWindows,),
+            cx: &mut Bootstrapping<'_, Desk, Self>,
+        ) -> Result<(), Unbuilt> {
+            cx.begin(&(), Frame::Main(windows.first().id()))?;
+            Ok(())
+        }
+    }
+
+    #[aethereal_ui::events]
+    impl NestedBenchScreen {
+        fn on_pane_choose(&mut self, id: u32) {
+            self.last = id;
+        }
+
+        fn on_row(&mut self) {
+            self.last = self.last.wrapping_add(1);
+        }
+    }
+
+    #[actor(with(crate::screen))]
+    impl NestedBenchScreen {
+        fn begin(frame: Frame, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+            let ui = Screen::begin(Target::of::<Interface>(frame), Viewport::window(1280, 900, 1.0), turn)?;
+            Ok(Self { entries: make_entries(), rows: make_rows(250), last: 0, stats: BenchStats::default(), ui })
+        }
+
+        #[tell]
+        fn cmd(&mut self, cmd: BenchCmd, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            let now = Time::from_nanos(1_000_000_000);
+            match cmd {
+                BenchCmd::MeasureTreeAndUnchanged => {
+                    let sample = View::view(self);
+                    let root = sample.find(&KeyPath::of(&[Segment::Place(0)])).expect("root node");
+                    let (total, relays) = count_nodes_and_relays(root);
+                    self.stats.total_nodes = u32::try_from(total).unwrap_or(u32::MAX);
+                    self.stats.relay_count = u32::try_from(relays).unwrap_or(u32::MAX);
+
+                    for _ in 0..10 {
+                        let _ = black_box(View::view(self));
+                    }
+                    let build_iters = 100_u32;
+                    let t0 = Instant::now();
+                    for _ in 0..build_iters {
+                        let _ = black_box(View::view(self));
+                    }
+                    self.stats.build_total_nanos = u64::try_from(t0.elapsed().as_nanos()).unwrap_or(u64::MAX);
+                    self.stats.build_iters = build_iters;
+
+                    let unchanged_iters = 100_u32;
+                    let t1 = Instant::now();
+                    for _ in 0..unchanged_iters {
+                        let tree = View::view(self);
+                        let prepared = self.ui.prepare_at(tree, &[], now);
+                        if prepared.outcome == Outcome::Laid {
+                            self.stats.unchanged_layouts += 1;
+                        }
+                        if !prepared.orders.is_empty() {
+                            self.stats.unchanged_nonempty_orders += 1;
+                        }
+                    }
+                    self.stats.unchanged_total_nanos = u64::try_from(t1.elapsed().as_nanos()).unwrap_or(u64::MAX);
+                    self.stats.unchanged_iters = unchanged_iters;
+                }
+                BenchCmd::StepOneChange(step) => {
+                    self.rows[5].label = Str::copy_str(&format!("Item 0005 v{step}"));
+                    let t0 = Instant::now();
+                    let tree = View::view(self);
+                    let prepared = self.ui.prepare_at(tree, &[], now);
+                    self.stats.change_total_nanos += u64::try_from(t0.elapsed().as_nanos()).unwrap_or(0);
+                    self.stats.change_iters += 1;
+                    if prepared.outcome == Outcome::Laid {
+                        self.stats.change_layouts += 1;
+                    }
+                    let debug = format!("{:?}", prepared.orders);
+                    record_order_counts(&mut self.stats, &debug);
+                    prepared.orders.send(turn)?;
+                }
+            }
+            Ok(())
+        }
+    }
+
+    aethereal_ui::view! { NestedBenchScreen, ui,
+        BenchStudioPane { entries: self.entries.clone(), pane_choose => self.on_pane_choose(),
+            BenchRows { rows: self.rows.clone(), row_click => self.on_row() }
+        }
+    }
+
+    fn print_stats(name: &str, stats: &BenchStats) {
+        let build_us = (stats.build_total_nanos as f64) / 1_000.0 / f64::from(stats.build_iters.max(1));
+        let unchanged_us = (stats.unchanged_total_nanos as f64) / 1_000.0 / f64::from(stats.unchanged_iters.max(1));
+        let change_us = (stats.change_total_nanos as f64) / 1_000.0 / f64::from(stats.change_iters.max(1));
+        let denom = f64::from(stats.change_iters.max(1));
+        println!(
+            "BENCH [{name}]: nodes={}, relays={}, tree_build={build_us:.1}us/frame, \
+             prepare_unchanged={unchanged_us:.1}us/frame (layouts={}/{}, nonempty_orders={}), \
+             prepare_1item={change_us:.1}us/frame (layouts={}/{}, orders={:.1}/f [text_writes={:.1}, \
+             text_creates={:.1}, inst_writes={:.1}, inst_creates={:.1}, lists={:.1}])",
+            stats.total_nodes,
+            stats.relay_count,
+            stats.unchanged_layouts,
+            stats.unchanged_iters,
+            stats.unchanged_nonempty_orders,
+            stats.change_layouts,
+            stats.change_iters,
+            f64::from(stats.change_total_orders) / denom,
+            f64::from(stats.change_text_writes) / denom,
+            f64::from(stats.change_text_creates) / denom,
+            f64::from(stats.change_inst_writes) / denom,
+            f64::from(stats.change_inst_creates) / denom,
+            f64::from(stats.change_lists) / denom,
+        );
+    }
+
+    #[test]
+    #[ignore = "stress benchmark run explicitly with --profile fast -- --ignored --nocapture"]
+    fn bench_widget_v2_relay_and_tooltip_1000_nodes() {
+        let program_direct = Desk::program()
+            .with_cycle::<(Tick, Prepare, Render)>()
+            .root::<Windows>()
+            .root::<Renderer>()
+            .root::<DirectBenchScreen>();
+        let mut harness_direct = Harness::of(program_direct).expect("direct harness");
+        Steps::engine(harness_direct.host())
+            .set_jobs(Arc::new(Inline::new(Arc::new(Services::none()))) as Arc<dyn Jobs>);
+        Steps::engine(harness_direct.host()).set_blocking(Arc::new(InlineBlocking));
+        let direct = harness_direct.root::<DirectBenchScreen>();
+        for _ in 0..4 {
+            harness_direct.advance(Duration::from_millis(16));
+            harness_direct.settle();
+        }
+        harness_direct.tell(direct, &BenchCmd::MeasureTreeAndUnchanged).expect("measure direct");
+        harness_direct.settle();
+        for step in 0..50_u32 {
+            harness_direct.tell(direct, &BenchCmd::StepOneChange(step)).expect("step direct");
+            harness_direct.settle();
+        }
+        let direct_stats = harness_direct.state(direct).expect("direct state").stats.clone();
+        print_stats("direct_context_menu_1264_nodes", &direct_stats);
+
+        let program_nested = Desk::program()
+            .with_cycle::<(Tick, Prepare, Render)>()
+            .root::<Windows>()
+            .root::<Renderer>()
+            .root::<NestedBenchScreen>();
+        let mut harness_nested = Harness::of(program_nested).expect("nested harness");
+        Steps::engine(harness_nested.host())
+            .set_jobs(Arc::new(Inline::new(Arc::new(Services::none()))) as Arc<dyn Jobs>);
+        Steps::engine(harness_nested.host()).set_blocking(Arc::new(InlineBlocking));
+        let nested = harness_nested.root::<NestedBenchScreen>();
+        for _ in 0..4 {
+            harness_nested.advance(Duration::from_millis(16));
+            harness_nested.settle();
+        }
+        harness_nested.tell(nested, &BenchCmd::MeasureTreeAndUnchanged).expect("measure nested");
+        harness_nested.settle();
+        for step in 0..50_u32 {
+            harness_nested.tell(nested, &BenchCmd::StepOneChange(step)).expect("step nested");
+            harness_nested.settle();
+        }
+        let nested_stats = harness_nested.state(nested).expect("nested state").stats.clone();
+        print_stats("nested_widget_context_menu_1264_nodes", &nested_stats);
     }
 }

@@ -1,7 +1,6 @@
 //! Full-stage code review diff, Sabi cost/attention cards, and live-preview action bar subviews.
 
 use crate::Desk;
-use crate::events::__DeskEventArgs;
 use crate::styles::{
     STAGE_LENS_STRIP_HEIGHT_PIXELS, SabiTone, WorkbenchTheme, chrome, horizontal_rim, merge_status_dot,
     patch_diff_add_text, patch_diff_del_text, queue_card_top_row, queue_filter_meta, queue_list, review_badge,

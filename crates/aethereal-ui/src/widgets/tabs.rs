@@ -17,7 +17,7 @@
 
 use super::press::{HOVERED, RING, RING_WIDTH};
 use crate::fonts::{Measuring, Unmeasured};
-use crate::input::{Event, Hears, Input, Key, KeyCode, Pointing, Raised, Raising, Used};
+use crate::input::{Event, Hears, Input, Key, KeyCode, Pointing, Raised, Raising, Used, is_carry_tag};
 use crate::style::{Edges, Style};
 use crate::widget::{Arrange, Axis, Draws, Laid, Quad, Sample, Stateless, TextDraw, Widget};
 use aethereal_data::Str;
@@ -138,6 +138,10 @@ impl<E: Event> Raising for Tabs<E> {
 
 impl<E: Event> Widget for Tabs<E> {
     type State = Tabbing;
+
+    fn carries_tag(&self) -> bool {
+        is_carry_tag::<E>()
+    }
 
     fn arrange(&self) -> Arrange {
         Arrange::Flex(Axis::Column)

@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! view! { Inventory, ui, Column { … Button { click => self.equip(item.id) } … TextInput { name: search, … } } }
-//!     ──> pub enum InventoryEvent { Equip(<Inventory as __InventoryEventArgs>::equip_0) }
+//!     ──> pub enum InventoryEvent { Equip(<Inventory as EventArg<{hash("equip")}, 0>>::Type) }
 //!     ──> pub enum InventoryNode { Search }, whose `path()` is the key path the view builds it at
 //!     ──> impl View for Inventory { type Event; fn view(&self) -> Tree; fn on(&mut self, turn, raised) }
 //!     ──> aethereal_ui::screen!(Inventory, ui);

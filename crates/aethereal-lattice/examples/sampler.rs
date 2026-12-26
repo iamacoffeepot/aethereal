@@ -28,15 +28,15 @@ use aethereal_data::{Bound, Plain, text};
 use aethereal_files::Files;
 use aethereal_lattice::controls::{
     Budget, ChipButton, Chosen, ChromeButton, ConfirmButton, ConfirmButtonProps, Confirmed, Disclosure, Dropdown,
-    DropdownProps, GripBar, InputBox, KeyValueRow, LabeledSlider, LabeledToggle, MeterBar, Options, PrimaryButton,
-    RuleH, RuleV, SectionHeader, Shape, StatusIcon, TabButton, TagBadge, TagEditor, TagEditorOut, TagEditorProps,
-    TagSuggestion, Tone, TooltipBox,
+    GripBar, InputBox, KeyValueRow, LabeledSlider, LabeledToggle, MeterBar, Options, PrimaryButton, RuleH, RuleV,
+    SectionHeader, Shape, StatusIcon, TabButton, TagBadge, TagEditor, TagEditorOut, TagEditorProps, TagSuggestion,
+    Tone, TooltipBox,
 };
 use aethereal_lattice::icons::Icon;
 use aethereal_lattice::palette::{Ink, Opacity, Palette, Surface, Theme};
 use aethereal_lattice::styles::{
-    body_small, caption, disclosed, figure, gap, heading, inset_panel, mono_small, pad, panel, prose, row_bar,
-    row_between, row_wrap, surfaced, title,
+    body_small, caption, figure, gap, heading, inset_panel, mono_small, pad, panel, prose, row_bar, row_between,
+    row_wrap, surfaced, title,
 };
 use aethereal_link::{Link, LinkSettings};
 use aethereal_pace::Pacer;
@@ -226,7 +226,6 @@ pub struct Sampler {
     page: Page,
     confirm: ConfirmButton,
     tags: TagEditor,
-    dropdown: Dropdown,
     density: u32,
     draft: String,
     log: Vec<String>,
@@ -463,11 +462,11 @@ aethereal_ui::view! { Sampler, ui,
                     }
                     Row { style: row_between,
                         Text { style: mono_small(&self.palette, Ink::Text), "Density" }
-                        self.dropdown: Dropdown {
+                        Dropdown {
                             palette: self.palette,
                             options: self.densities(),
                             chosen: self.density,
-                            out => self.chose_density(),
+                            choose => self.chose_density(),
                         }
                     }
                     Row { style: row_between,
@@ -505,23 +504,17 @@ aethereal_ui::view! { Sampler, ui,
                     Column { style: upper_body,
                         Text { style: heading(&self.palette, Ink::Text), "{self.selected_name()}" }
                         Disclosure { palette: self.palette, label: "Frame", open: self.opened(Disclosed::Frame), toggle => self.flip(Disclosed::Frame),
-                            Column { show: self.opened(Disclosed::Frame), style: disclosed,
-                                KeyValueRow { palette: self.palette, label: "Size", value: "1280 × 860" }
-                                KeyValueRow { palette: self.palette, label: "Scale", value: "1.25" }
-                                KeyValueRow { palette: self.palette, label: "Format", value: "Bgra8UnormSrgb" }
-                            }
+                            KeyValueRow { palette: self.palette, label: "Size", value: "1280 × 860" }
+                            KeyValueRow { palette: self.palette, label: "Scale", value: "1.25" }
+                            KeyValueRow { palette: self.palette, label: "Format", value: "Bgra8UnormSrgb" }
                         }
                         Disclosure { palette: self.palette, label: "Passes", open: self.opened(Disclosed::Passes), toggle => self.flip(Disclosed::Passes),
-                            Column { show: self.opened(Disclosed::Passes), style: disclosed,
-                                KeyValueRow { palette: self.palette, label: "shadow", value: "0.42 ms" }
-                                KeyValueRow { palette: self.palette, label: "opaque", value: "2.10 ms" }
-                                KeyValueRow { palette: self.palette, label: "transparent", value: "0.37 ms" }
-                                Disclosure { palette: self.palette, label: "interface", open: self.opened(Disclosed::Interface), toggle => self.flip(Disclosed::Interface),
-                                    Column { show: self.opened(Disclosed::Interface), style: disclosed,
-                                        KeyValueRow { palette: self.palette, label: "quads", value: "1 482" }
-                                        KeyValueRow { palette: self.palette, label: "glyphs", value: "6 019" }
-                                    }
-                                }
+                            KeyValueRow { palette: self.palette, label: "shadow", value: "0.42 ms" }
+                            KeyValueRow { palette: self.palette, label: "opaque", value: "2.10 ms" }
+                            KeyValueRow { palette: self.palette, label: "transparent", value: "0.37 ms" }
+                            Disclosure { palette: self.palette, label: "interface", open: self.opened(Disclosed::Interface), toggle => self.flip(Disclosed::Interface),
+                                KeyValueRow { palette: self.palette, label: "quads", value: "1 482" }
+                                KeyValueRow { palette: self.palette, label: "glyphs", value: "6 019" }
                             }
                         }
                     }
@@ -965,7 +958,6 @@ impl Sampler {
             page: Page::default(),
             confirm: ConfirmButton::default(),
             tags,
-            dropdown: Dropdown,
             density: 1,
             draft: String::new(),
             log: Vec::new(),

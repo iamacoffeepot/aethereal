@@ -26,21 +26,6 @@
 //! never walked whole; any other builds every item. A composite has no screen to ask, so it builds every item, and
 //! one whose type windows them is refused as the composite is built.
 //!
-//! ```text
-//! Scroll { .., items: self.items as item key item.id, Text { "{item.name}" } }
-//!     ──> let (widget, items) = {
-//!             let widget = Scroll { ..Default::default() };
-//!             if windows(&widget) {
-//!                 let (lines, rows) = { self.ui.rows(&KeyPath::of(&[…]), &widget, len, key of item at) …
-//!                                       for at in rows.places() { push(at, item at) } … rows.finish() };
-//!                 (Element::window(widget, lines), rows)
-//!             } else {
-//!                 (widget, { every item })
-//!             }
-//!         };
-//!         Element::node(widget, Segment::Place(2), items)
-//! ```
-//!
 //! An element the markup names, `name: prompt`, is kept as it is written out, with the segments of its path and the
 //! locals of the keys of the items it stands within, so the screen's node enum names the path this expansion builds
 //! it at, never one counted again apart from it.
@@ -52,17 +37,17 @@
 use super::check::Scope;
 use super::reference::{Head, Reference};
 use super::{
-    Call, CallArg, Condition, Drag, Dropping, Element, Embed, Helper, Kind, Look, Memo, Mount, Naming, Raising, Repeat,
-    Rest, Shown, StyleArg, Styled, Value,
+    Call, CallArg, Drag, Dropping, Element, Embed, Helper, Kind, Look, Memo, Mount, Naming, Raising, Repeat, Rest,
+    Shown, StyleArg, Styled, Value,
 };
 use crate::spans;
 use crate::style;
 use core::cell::RefCell;
 use core::ptr;
-use proc_macro2::{Literal, TokenStream};
+use proc_macro2::{Literal, Span, TokenStream};
 use quote::{format_ident, quote, quote_spanned};
 use syn::spanned::Spanned;
-use syn::{ExprClosure, Ident, Path};
+use syn::{ExprClosure, Ident, Index, Path, Type};
 
 /// Whose markup is written: what its events compile into, and whom its lists ask which rows they show.
 pub enum Owner<'markup> {
@@ -73,8 +58,9 @@ pub enum Owner<'markup> {
         field: &'markup Ident,
         closures: &'markup [(&'markup ExprClosure, &'markup Ident)],
     },
-    /// A composite's tree, built from its params: each event one of its `raises`, passed on.
-    Composite,
+    /// A composite's tree, built from its params: each event one of its `raises`, passed on or carrying a typed
+    /// payload, and optionally the local holding caller-supplied children when the composite uses a `children` slot.
+    Composite { appended: Option<&'markup Ident>, raises: &'markup [(Ident, Option<Type>)] },
     /// A part's tree, built from the part and its props: its event enum, each event a variant of it wrapped by the
     /// function in `wrap` into its holder's event type; each inline closure's variant; the `&Screen` in `screen`, which
     /// its lists ask which rows they show and which keeps its composites marked `memo`; and the segments in `prefix`
@@ -102,7 +88,7 @@ impl Owner<'_> {
     const fn events(&self) -> Option<&Ident> {
         match self {
             Self::Screen { events, .. } | Self::Part { events, .. } | Self::Subview { events, .. } => Some(events),
-            Self::Composite => None,
+            Self::Composite { .. } => None,
         }
     }
 
@@ -112,7 +98,7 @@ impl Owner<'_> {
         match self {
             Self::Screen { field, .. } | Self::Subview { field, .. } => Some(quote!(self.#field)),
             Self::Part { screen, .. } => Some(quote!((*#screen))),
-            Self::Composite => None,
+            Self::Composite { .. } => None,
         }
     }
 
@@ -124,7 +110,7 @@ impl Owner<'_> {
             Self::Part { prefix, .. } | Self::Subview { prefix, .. } => {
                 quote!(&[#prefix, &[#(#segments),*]].concat())
             }
-            Self::Screen { .. } | Self::Composite => quote!(&[#(#segments),*]),
+            Self::Screen { .. } | Self::Composite { .. } => quote!(&[#(#segments),*]),
         }
     }
 
@@ -133,7 +119,25 @@ impl Owner<'_> {
     fn wrapped(&self, event: TokenStream) -> TokenStream {
         match self {
             Self::Part { wrap, .. } | Self::Subview { wrap, .. } => quote!(#wrap(#event)),
-            Self::Screen { .. } | Self::Composite => event,
+            Self::Screen { .. } | Self::Composite { .. } => event,
+        }
+    }
+
+    /// Local holding caller children when emitting a composite with an explicit `children` placement slot.
+    const fn slot_children(&self) -> Option<&Ident> {
+        match self {
+            Self::Composite { appended, .. } => *appended,
+            Self::Screen { .. } | Self::Part { .. } | Self::Subview { .. } => None,
+        }
+    }
+
+    /// Declared payload type for a composite's `raises` event `name`, if any.
+    fn raise_payload(&self, name: &Ident) -> Option<&Type> {
+        match self {
+            Self::Composite { raises, .. } => {
+                raises.iter().find(|(declared, _)| declared == name).and_then(|(_, payload)| payload.as_ref())
+            }
+            Self::Screen { .. } | Self::Part { .. } | Self::Subview { .. } => None,
         }
     }
 }
@@ -236,8 +240,8 @@ impl<'markup> Emitter<'markup> {
         self.node(root, &place, &Scope::default(), &Styling::Own, &Appended::Nothing)
     }
 
-    /// The node of a composite's root: at `segment`, styled `style`, its own children followed by `appended`, its
-    /// references read in `scope`, its params.
+    /// The node of a composite's root: at `segment`, styled `style`, its own children followed by `appended` when it
+    /// has no explicit `children` placement slot, its references read in `scope`, its params.
     pub fn composite(
         &self,
         root: &Element,
@@ -247,8 +251,13 @@ impl<'markup> Emitter<'markup> {
         appended: &Ident,
     ) -> TokenStream {
         let place = Place { segment: quote!(#segment), path: Vec::new(), keys: Vec::new() };
+        let trailing = if self.owner.slot_children().is_some() {
+            Appended::Nothing
+        } else {
+            Appended::After(quote!(#appended))
+        };
 
-        self.node(root, &place, scope, &Styling::Given(quote!(#style)), &Appended::After(quote!(#appended)))
+        self.node(root, &place, scope, &Styling::Given(quote!(#style)), &trailing)
     }
 
     /// The node of a part's root: at `segment`, its references read in `scope`, its props.
@@ -299,8 +308,65 @@ impl<'markup> Emitter<'markup> {
         subtree_elements(element) >= OUTLINE_MIN_ELEMENTS
     }
 
-    /// The node of `element` at `place`, read in `scope`, kept by its name when the markup names it.
+    /// The node of `element` at `place`, read in `scope`, kept by its name when the markup names it, and wrapped in
+    /// a `Tooltip` when the `tooltip:` shorthand is written on it.
     fn node(
+        &self,
+        element: &Element,
+        place: &Place,
+        scope: &Scope,
+        styling: &Styling,
+        appended: &Appended,
+    ) -> TokenStream {
+        let body = if let Some((tip_span, tip_value)) = &element.tooltip.tip {
+            let inner_place = place.within(quote!(::aethereal_ui::Segment::Place(0)));
+            let anchor = self.node_inner(element, &inner_place, scope, styling, appended);
+            let outer_segment = &place.segment;
+            let tip = value(tip_value, scope);
+            let side = element
+                .tooltip
+                .side
+                .as_ref()
+                .map_or_else(|| quote!(::aethereal_ui::Side::Below), |(_, side_val)| value(side_val, scope));
+            let delay = element
+                .tooltip
+                .delay
+                .as_ref()
+                .map_or_else(|| quote!(::aethereal_ui::widgets::DELAY), |(_, delay_val)| value(delay_val, scope));
+            let box_style = element.tooltip.box_style.as_ref().map_or_else(
+                || quote!(::aethereal_ui::widgets::Tooltip::default_box_style()),
+                |(_, look)| Self::look(look),
+            );
+            let text_style = element.tooltip.text_style.as_ref().map_or_else(
+                || quote!(::aethereal_ui::widgets::Tooltip::default_text_style()),
+                |(_, look)| Self::look(look),
+            );
+            quote_spanned!(spans::at(*tip_span)=>
+                ::aethereal_ui::widgets::Tooltip::wrap(
+                    #outer_segment,
+                    #side,
+                    #delay,
+                    #box_style,
+                    #text_style,
+                    #anchor,
+                    #tip,
+                )
+            )
+        } else {
+            self.node_inner(element, place, scope, styling, appended)
+        };
+        if !self.should_outline(element, place, scope, styling, appended) {
+            return body;
+        }
+        let mut chunks = self.chunks.borrow_mut();
+        let chunk = format_ident!("__aethereal_view_chunk_{}", chunks.len(), span = spans::hidden());
+        chunks.push((chunk.clone(), body));
+        quote!(self.#chunk())
+    }
+
+    /// Builds `element`'s own node at `place` with its `name:` attached, prior to any outer `tooltip:` wrapper or
+    /// chunk outlining.
+    fn node_inner(
         &self,
         element: &Element,
         place: &Place,
@@ -312,22 +378,18 @@ impl<'markup> Emitter<'markup> {
             Kind::Child(keyword) => Self::slot(element, keyword, place, scope),
             Kind::Part(embed) => self.embed(element, embed, place, scope),
             Kind::Subview(mount) => self.mount(mount, place),
+            Kind::Children(keyword) => quote_spanned!(spans::at(keyword.span())=>
+                ::core::compile_error!("`children` stands within a container element in `widget!`")
+            ),
             Kind::Widget(path) => self.widget(element, path, place, scope, styling, appended),
         };
-        let body = if let Naming::Named(name) = &element.naming {
+        if let Naming::Named(name) = &element.naming {
             self.name(name, place);
             let label = name.to_string();
             quote!((#built).with_name(#label))
         } else {
             built
-        };
-        if !self.should_outline(element, place, scope, styling, appended) {
-            return body;
         }
-        let mut chunks = self.chunks.borrow_mut();
-        let chunk = format_ident!("__aethereal_view_chunk_{}", chunks.len(), span = spans::hidden());
-        chunks.push((chunk.clone(), body));
-        quote!(self.#chunk())
     }
 
     /// Keeps the node named `name` at `place`, once: a windowed list writes its template twice, at the one place.
@@ -394,13 +456,6 @@ impl<'markup> Emitter<'markup> {
     /// settings, at its segment within the path of the node it stands in, each of its events wrapped into its variant
     /// of this markup's event enum with the arguments its `out`'s method copies now. A part held in an `Option` is
     /// named by the local [`shown`](Self::shown) binds while it is `Some`.
-    ///
-    /// ```text
-    /// self.paint: Paint { palette: self.palette, out => self.painted(item.id) }
-    ///     ──> { let a0 = item.id;
-    ///           <Paint as Part>::build(&self.paint, PaintProps { palette: self.palette.clone() }, Segment::Place(1),
-    ///               &[Segment::Place(0)], &self.ui, move |event| BarEvent::Paint(event, a0)) }
-    /// ```
     fn embed(&self, element: &Element, embed: &Embed, place: &Place, scope: &Scope) -> TokenStream {
         let part = &embed.part;
         let span = spans::at(span_of(part));
@@ -427,14 +482,8 @@ impl<'markup> Emitter<'markup> {
         let parent = &place.path[..place.path.len().saturating_sub(1)];
         let prefix = self.owner.segments(parent);
         let arguments: Vec<TokenStream> = match element.events.first().map(|event| &event.call) {
-            Some(Call::Method { arguments, .. }) => arguments
-                .iter()
-                .map(|argument| match argument {
-                    CallArg::Literal(literal) => literal.clone(),
-                    CallArg::Reference(read) => quote!(#read),
-                })
-                .collect(),
-            Some(Call::Raise(_) | Call::Closure(_)) | None => Vec::new(),
+            Some(Call::Method { arguments, .. }) => arguments.iter().map(call_arg).collect(),
+            Some(Call::Raise { .. } | Call::Closure(_)) | None => Vec::new(),
         };
         let copied: Vec<Ident> =
             (0..arguments.len()).map(|at| format_ident!("a{at}", span = spans::hidden())).collect();
@@ -456,8 +505,8 @@ impl<'markup> Emitter<'markup> {
         })
     }
 
-    /// The node of a widget's element: its widget built from its fields and events, its children, and its drag and
-    /// drop.
+    /// The node of a widget's element: its widget built from its fields and events, its children, its drag and drop,
+    /// and any parameterized-raise relay inside a `widget!` composite.
     fn widget(
         &self,
         element: &Element,
@@ -499,21 +548,22 @@ impl<'markup> Emitter<'markup> {
                 quote!(#name: #value)
             })
             .collect();
-        entries.extend(element.events.iter().map(|event| {
-            let name = &event.name;
-            let value = self.event(&event.call);
-            quote_spanned!(spans::at(event.call.span())=> #name: ::core::convert::Into::into(#value))
-        }));
+        let carries_payload = matches!(self.owner, Owner::Composite { .. })
+            && element.events.iter().any(|event| matches!(event.call, Call::Raise { argument: Some(_), .. }));
+        let span = spans::at(span_of(path));
+        let (event_setup, first_event_local) = self.widget_events(element, carries_payload, &mut entries);
         entries.extend(element.text.iter().map(|text| {
             let string = text.string();
             quote_spanned!(spans::at(text.span())=> text: #string)
         }));
         entries.extend(extra);
-        let span = spans::at(span_of(path));
-        let rest = fill_stock_defaults(element, &mut entries, span);
+        let rest_fallback = fill_stock_defaults(element, &mut entries, span);
+        let rest = widget_rest(rest_fallback, carries_payload, first_event_local.as_ref());
         let literal = quote_spanned!(span=> #path { #(#entries,)* #rest });
         let widget = if element.events.is_empty() {
             literal
+        } else if carries_payload {
+            quote_spanned!(span=> ::aethereal_ui::raising::<::aethereal_ui::__private::CarryTag, _>(#literal))
         } else {
             let raised = self.raised();
             quote_spanned!(span=> ::aethereal_ui::raising::<#raised, _>(#literal))
@@ -522,19 +572,8 @@ impl<'markup> Emitter<'markup> {
             return self.memo(element, path, place, scope, &screen, &widget);
         }
         let Listing { widget, children, built, lines } = listing(widget, children, listed, span);
-        let segment = &place.segment;
-        let base_node = match (styling, &element.look) {
-            (Styling::Own, Look::Unstyled) => {
-                quote_spanned!(span=> ::aethereal_ui::Element::node(#widget, #segment, #children))
-            }
-            (Styling::Own, look) => {
-                let style = Self::look(look);
-                quote_spanned!(span=> ::aethereal_ui::Element::styled(#widget, #segment, #style, #children))
-            }
-            (Styling::Given(style), _) => {
-                quote_spanned!(span=> ::aethereal_ui::Element::styled(#widget, #segment, #style, #children))
-            }
-        };
+        let (relay_setup, base_node) =
+            self.widget_node(element, &widget, &place.segment, &children, styling, scope, carries_payload, span);
         let node = match lines {
             Some(lines) => quote_spanned!(span=> (#base_node).with_lines(#lines)),
             None => base_node,
@@ -542,20 +581,157 @@ impl<'markup> Emitter<'markup> {
         let drag = self.drag(element);
         let drop = self.drop(element);
 
-        quote!({ #before #built #node #drag #drop })
+        quote!({ #before #event_setup #relay_setup #built #node #drag #drop })
+    }
+
+    /// Emits event field entries and an optional setup binding for `DefaultWith` rest defaults.
+    fn widget_events(
+        &self,
+        element: &Element,
+        carries_payload: bool,
+        entries: &mut Vec<TokenStream>,
+    ) -> (TokenStream, Option<Ident>) {
+        let mut event_setup = TokenStream::new();
+        let mut first_event_local = None;
+        if carries_payload {
+            for (at, event) in element.events.iter().enumerate() {
+                let name = &event.name;
+                let tag = Literal::u8_unsuffixed(u8::try_from(at).unwrap_or(u8::MAX));
+                entries.push(quote_spanned!(spans::at(event.call.span())=>
+                    #name: ::core::convert::Into::into(::aethereal_ui::__private::CarryTag(#tag))
+                ));
+            }
+            return (event_setup, first_event_local);
+        }
+        for (at, event) in element.events.iter().enumerate() {
+            let name = &event.name;
+            let expr = self.event(&event.call);
+            if at == 0 && matches!(element.rest, Rest::Defaulted(_)) {
+                let ev0 = format_ident!("__ev_default", span = spans::hidden());
+                event_setup = quote_spanned!(spans::at(event.call.span())=> let #ev0 = #expr;);
+                entries.push(quote_spanned!(spans::at(event.call.span())=> #name: ::core::convert::Into::into(#ev0)));
+                first_event_local = Some(ev0);
+            } else {
+                entries.push(quote_spanned!(spans::at(event.call.span())=> #name: ::core::convert::Into::into(#expr)));
+            }
+        }
+        (event_setup, first_event_local)
+    }
+
+    /// Builds the `Element::node`, `Element::styled`, or `Element::build_relayed` expression for a widget element.
+    #[allow(clippy::too_many_arguments)]
+    fn widget_node(
+        &self,
+        element: &Element,
+        widget: &TokenStream,
+        segment: &TokenStream,
+        children: &TokenStream,
+        styling: &Styling,
+        scope: &Scope,
+        carries_payload: bool,
+        span: Span,
+    ) -> (TokenStream, TokenStream) {
+        if !carries_payload {
+            let node = match (styling, &element.look) {
+                (Styling::Own, Look::Unstyled) => {
+                    quote_spanned!(span=> ::aethereal_ui::Element::node(#widget, #segment, #children))
+                }
+                (Styling::Own, look) => {
+                    let style = Self::look(look);
+                    quote_spanned!(span=> ::aethereal_ui::Element::styled(#widget, #segment, #style, #children))
+                }
+                (Styling::Given(style), _) => {
+                    quote_spanned!(span=> ::aethereal_ui::Element::styled(#widget, #segment, #style, #children))
+                }
+            };
+            return (TokenStream::new(), node);
+        }
+        let outer_event = self.raised();
+        let opt_style = match (styling, &element.look) {
+            (Styling::Own, Look::Unstyled) => quote!(::core::option::Option::None),
+            (Styling::Own, look) => {
+                let style = Self::look(look);
+                quote!(::core::option::Option::Some(#style))
+            }
+            (Styling::Given(style), _) => quote!(::core::option::Option::Some(#style)),
+        };
+        let (setup, events_arg, values_arg, map_arg) = self.relay_args(element, scope);
+        let node = quote_spanned!(span=>
+            ::aethereal_ui::Element::build_relayed::<#outer_event, _, _, _>(
+                #widget,
+                #segment,
+                #opt_style,
+                #children,
+                #events_arg,
+                #values_arg,
+                #map_arg,
+            )
+        );
+        (setup, node)
+    }
+
+    /// Emits value bindings and `Element::build_relayed` arguments for a `widget!` element with parameterized `raises`.
+    fn relay_args(&self, element: &Element, scope: &Scope) -> (TokenStream, TokenStream, TokenStream, TokenStream) {
+        let mut setup = Vec::new();
+        let mut event_exprs = Vec::new();
+        let mut val_idents = Vec::new();
+        let mut arms = Vec::new();
+        let [events_param, values_param, raised_param] =
+            ["events", "values", "raised"].map(|name| format_ident!("{name}", span = spans::hidden()));
+        for (at, event) in element.events.iter().enumerate() {
+            let tag = Literal::u8_unsuffixed(u8::try_from(at).unwrap_or(u8::MAX));
+            let tuple_index = Index::from(at);
+            let val_ident = format_ident!("carry_val_{at}", span = spans::hidden());
+            match &event.call {
+                Call::Raise { name, argument: Some(arg) } => {
+                    let arg_expr = value(arg, scope);
+                    let arg_span = spans::at(event.call.span());
+                    if let Some(payload_ty) = self.owner.raise_payload(name) {
+                        setup.push(quote_spanned!(arg_span=> let #val_ident: #payload_ty = #arg_expr;));
+                    } else {
+                        setup.push(quote_spanned!(arg_span=> let #val_ident = #arg_expr;));
+                    }
+                    event_exprs.push(quote!(#name));
+                    val_idents.push(val_ident);
+                    arms.push(quote_spanned!(arg_span=>
+                        ::aethereal_ui::__private::CarryTag(#tag) => ::aethereal_ui::__private::erase_raised(
+                            ::aethereal_ui::Handed::raise(
+                                ::core::clone::Clone::clone(&#values_param.#tuple_index),
+                                #events_param.#tuple_index,
+                            )
+                        ),
+                    ));
+                }
+                Call::Raise { name, argument: None } => {
+                    setup.push(quote!(let #val_ident = ();));
+                    event_exprs.push(quote!(#name));
+                    val_idents.push(val_ident);
+                    arms.push(quote!(
+                        ::aethereal_ui::__private::CarryTag(#tag) => ::aethereal_ui::__private::erase_raised(
+                            ::aethereal_ui::Raised::with_event(#raised_param, #events_param.#tuple_index)
+                        ),
+                    ));
+                }
+                Call::Method { .. } | Call::Closure(_) => {}
+            }
+        }
+        let setup_tokens = quote!(#(#setup)*);
+        let events_tokens = quote!(&(#(#event_exprs,)*));
+        let values_tokens = quote!(&(#(#val_idents,)*));
+        let map_tokens = quote!(|#events_param, #values_param, #raised_param| {
+            match ::aethereal_ui::Raised::event(&#raised_param) {
+                #(#arms)*
+                _ => ::aethereal_ui::__private::erase_raised(#raised_param),
+            }
+        });
+
+        (setup_tokens, events_tokens, values_tokens, map_tokens)
     }
 
     /// The node of `element`, a composite of the type at `path` marked `memo` in a screen's view, at `place`, read in
     /// `scope`, its screen's library `screen`, built as `widget`: the screen keeps it while each input its markup
     /// writes, a field read from the screen or a local, an event, and its text, is the same as the one it was last built
-    /// from at its key path, and its style is too. A literal, and a field left at its default, is the same at each build
-    /// of one place in the markup, which the key path names, so it is not compared.
-    ///
-    /// ```text
-    /// Message { memo, message: message, click => self.open(message.id) }
-    ///     ──> self.ui.memo(&[…path], Look::Own, || Message { message: message.clone(), click: … },
-    ///             |&Message { message: ref a0, click: ref a1, .. }| same(a0, Borrow::borrow(&message)) && same(a1, &…))
-    /// ```
+    /// from at its key path, and its style is too.
     fn memo(
         &self,
         element: &Element,
@@ -588,7 +764,7 @@ impl<'markup> Emitter<'markup> {
                 Value::Reference(read) => {
                     bind(&field.name, quote_spanned!(spans::at(read.span())=> ::core::borrow::Borrow::borrow(&#read)));
                 }
-                computed @ (Value::Template(_) | Value::Helper(_) | Value::Choice(_)) => {
+                computed @ (Value::Template(_) | Value::Condition(_) | Value::Helper(_) | Value::Choice(_)) => {
                     let now = value(computed, scope);
                     bind(&field.name, quote!(&#now));
                 }
@@ -619,7 +795,7 @@ impl<'markup> Emitter<'markup> {
     fn raised(&self) -> TokenStream {
         match &self.owner {
             Owner::Screen { events, .. } => quote!(#events),
-            Owner::Composite | Owner::Part { .. } | Owner::Subview { .. } => quote!(E),
+            Owner::Composite { .. } | Owner::Part { .. } | Owner::Subview { .. } => quote!(E),
         }
     }
 
@@ -658,7 +834,7 @@ impl<'markup> Emitter<'markup> {
         let event = self.event(call);
         let method = match call {
             Call::Method { method, .. } => quote_spanned!(spans::at(method.span())=> Self::#method),
-            Call::Raise(name) => quote_spanned!(spans::at(name.span())=>
+            Call::Raise { name, .. } => quote_spanned!(spans::at(name.span())=>
                 ::core::compile_error!("a composite takes no drops: a drop calls a screen's method")
             ),
             Call::Closure(closure) => quote_spanned!(spans::at(closure.span())=>
@@ -674,14 +850,24 @@ impl<'markup> Emitter<'markup> {
         if element.children.is_empty() {
             return Built::children(quote!(::std::vec::Vec::new()));
         }
+        let only_slot = matches!(element.children.as_slice(), [only] if matches!(only.kind, Kind::Children(_)));
+        if let (true, Some(slot_ident)) = (only_slot, self.owner.slot_children()) {
+            return Built::children(quote!(#slot_ident));
+        }
         let children = format_ident!("children", span = spans::hidden());
         let pushes = element.children.iter().zip(0_u32..).map(|(child, at)| {
+            if let Kind::Children(_) = &child.kind {
+                return self.owner.slot_children().map_or_else(
+                    || quote!(::core::compile_error!("`children` is only valid inside `widget!`");),
+                    |slot_ident| quote!(#children.extend(#slot_ident);),
+                );
+            }
             let at = Literal::u32_unsuffixed(at);
             let place = place.within(quote!(::aethereal_ui::Segment::Place(#at)));
             self.shown(child, &place, scope, |node| quote!(#children.push(#node);))
         });
 
-        // Each child pushes at most one node, so their count bounds the vector and it never grows.
+        // Each non-slot child pushes at most one node, so their count bounds the vector before any slot extension.
         let most = Literal::usize_unsuffixed(element.children.len());
 
         Built::children(quote!({
@@ -811,7 +997,7 @@ impl<'markup> Emitter<'markup> {
                     if let ::core::option::Option::Some(#held) = &#place { #pushed }
                 )
             }
-            Kind::Part(_) | Kind::Subview(_) | Kind::Widget(_) | Kind::Child(_) => push(node),
+            Kind::Part(_) | Kind::Subview(_) | Kind::Widget(_) | Kind::Child(_) | Kind::Children(_) => push(node),
         };
         match &child.shown {
             Shown::Always => push(self.node(child, place, scope, &Styling::Own, &Appended::Nothing)),
@@ -848,10 +1034,7 @@ impl<'markup> Emitter<'markup> {
                 let event = if arguments.is_empty() {
                     quote_spanned!(span=> #events::#variant)
                 } else {
-                    let args = arguments.iter().map(|arg| match arg {
-                        CallArg::Literal(lit) => lit.clone(),
-                        CallArg::Reference(read) => quote!(#read),
-                    });
+                    let args = arguments.iter().map(call_arg);
                     quote_spanned!(span=> #events::#variant(#(#args),*))
                 };
                 self.owner.wrapped(event)
@@ -868,19 +1051,28 @@ impl<'markup> Emitter<'markup> {
                     |(_, variant)| self.owner.wrapped(quote_spanned!(span=> #events::#variant)),
                 )
             }
-            (Owner::Composite, Call::Raise(name)) => quote!(#name),
-            (Owner::Screen { .. } | Owner::Part { .. } | Owner::Subview { .. }, Call::Raise(name)) => {
+            (Owner::Composite { .. }, Call::Raise { name, .. }) => quote!(#name),
+            (Owner::Screen { .. } | Owner::Part { .. } | Owner::Subview { .. }, Call::Raise { name, .. }) => {
                 quote_spanned!(spans::at(name.span())=>
                     ::core::compile_error!("an event of a screen calls one of its methods")
                 )
             }
-            (Owner::Composite, Call::Method { method, .. }) => quote_spanned!(spans::at(method.span())=>
+            (Owner::Composite { .. }, Call::Method { method, .. }) => quote_spanned!(spans::at(method.span())=>
                 ::core::compile_error!("a composite has no methods: it passes on one of its `raises`")
             ),
-            (Owner::Composite, Call::Closure(closure)) => quote_spanned!(spans::at(closure.span())=>
+            (Owner::Composite { .. }, Call::Closure(closure)) => quote_spanned!(spans::at(closure.span())=>
                 ::core::compile_error!("a composite has no `self` a closure runs in: it passes on one of its `raises`")
             ),
         }
+    }
+}
+
+/// Emits one argument of an event method call.
+fn call_arg(argument: &CallArg) -> TokenStream {
+    match argument {
+        CallArg::Literal(lit) => lit.clone(),
+        CallArg::Reference(read) => quote!(#read),
+        CallArg::Helper(helper) => helper_call(helper),
     }
 }
 
@@ -892,7 +1084,7 @@ fn field(element: &Element, name: &str, scope: &Scope) -> TokenStream {
     )
 }
 
-/// A comparison's right-hand side, `show: lhs == rhs` or `lhs != rhs`: written as it is, without cloning.
+/// A comparison's right-hand side, `show: lhs == rhs` or `lhs != rhs`, or a helper argument: written without cloning.
 pub(super) fn compared(value: &Value) -> TokenStream {
     match value {
         Value::Text(literal) => quote!(#literal),
@@ -900,6 +1092,7 @@ pub(super) fn compared(value: &Value) -> TokenStream {
         Value::Template(text) => text.string(),
         Value::Literal(literal) => literal.clone(),
         Value::Reference(read) => quote!(#read),
+        Value::Condition(cond) => cond.expression(),
         Value::Helper(helper) => helper_call(helper),
         Value::Choice(choice) => {
             let condition = choice.condition.expression();
@@ -911,8 +1104,8 @@ pub(super) fn compared(value: &Value) -> TokenStream {
 }
 
 /// A setting's value as its field takes it: a string literal turned into the field's type, another literal as it is,
-/// a Rust item as it is, a reference into the screen or a local cloned, so the widget holds its own, a helper called
-/// with its arguments copied, and a choice of two such values.
+/// a Rust item as it is, a reference into the screen or a local cloned, so the widget holds its own, a condition,
+/// a helper called with its arguments copied, and a choice of two such values.
 fn value(value: &Value, scope: &Scope) -> TokenStream {
     match value {
         Value::Text(literal) => {
@@ -927,6 +1120,7 @@ fn value(value: &Value, scope: &Scope) -> TokenStream {
         Value::Literal(literal) => literal.clone(),
         Value::Reference(read) if item(read, scope) => quote!(#read),
         Value::Reference(read) => quote_spanned!(spans::at(read.span())=> #read.clone()),
+        Value::Condition(cond) => cond.expression(),
         Value::Helper(helper) => helper_call(helper),
         Value::Choice(choice) => {
             let condition = choice.condition.expression();
@@ -937,22 +1131,34 @@ fn value(value: &Value, scope: &Scope) -> TokenStream {
     }
 }
 
-/// The call of a style function, each argument written as it is, or borrowed as the markup borrows it.
+/// The call of a style function, each argument written as it is, borrowed, evaluated as a condition, or chosen by `if`.
 fn called(styled: &Styled) -> TokenStream {
     let path = &styled.path;
-    let arguments = styled.arguments.iter().map(|argument| match argument {
-        StyleArg::Literal(literal) => literal.clone(),
-        StyleArg::Reference(read) => quote!(#read),
-        StyleArg::Borrowed(and, read) => quote!(#and #read),
-    });
+    let arguments = styled.arguments.iter().map(style_arg);
 
     quote_spanned!(spans::at(span_of(path))=> #path(#(#arguments),*))
 }
 
-/// A helper's call, each argument the value its condition computes.
+/// Emits one argument of a style function call.
+fn style_arg(argument: &StyleArg) -> TokenStream {
+    match argument {
+        StyleArg::Literal(literal) => literal.clone(),
+        StyleArg::Reference(read) => quote!(#read),
+        StyleArg::Borrowed(and, read) => quote!(#and #read),
+        StyleArg::Condition(cond) => cond.expression(),
+        StyleArg::Choice(choice) => {
+            let cond = choice.condition.expression();
+            let then = style_arg(&choice.then);
+            let otherwise = style_arg(&choice.otherwise);
+            quote_spanned!(spans::at(choice.condition.span())=> if #cond { #then } else { #otherwise })
+        }
+    }
+}
+
+/// A helper's or tuple constructor's call, each argument written without cloning.
 fn helper_call(helper: &Helper) -> TokenStream {
     let path = &helper.path;
-    let arguments = helper.arguments.iter().map(Condition::expression);
+    let arguments = helper.arguments.iter().map(compared);
 
     quote_spanned!(spans::at(span_of(path))=> #path(#(#arguments),*))
 }
@@ -1000,7 +1206,7 @@ struct Listing {
 /// `widget` and `children` finished as `listed` says, written at `span`: a screen's list asks the widget's type
 /// whether it windows directly (`Scroll`) or slices as a flex section (`Column` / `Row`), and the compiler folds the
 /// unused branch away at compile time.
-fn listing(widget: TokenStream, children: TokenStream, listed: Listed, span: proc_macro2::Span) -> Listing {
+fn listing(widget: TokenStream, children: TokenStream, listed: Listed, span: Span) -> Listing {
     match listed {
         Listed::Fixed => Listing { widget, children, built: TokenStream::new(), lines: None },
         Listed::Whole => {
@@ -1067,8 +1273,8 @@ pub fn variant(method: &Ident) -> Ident {
 }
 
 /// Where a path is written, by its last segment, the widget's or style's own name.
-fn span_of(path: &Path) -> proc_macro2::Span {
-    path.segments.last().map_or_else(proc_macro2::Span::call_site, |last| last.ident.span())
+fn span_of(path: &Path) -> Span {
+    path.segments.last().map_or_else(Span::call_site, |last| last.ident.span())
 }
 
 /// Total number of markup elements rooted at `element` (inclusive).
@@ -1076,10 +1282,35 @@ fn subtree_elements(element: &Element) -> usize {
     1 + element.children.iter().map(subtree_elements).sum::<usize>()
 }
 
-/// Fills omitted defaultable fields on stock widgets and returns the struct-update `..Default::default()` tail when
-/// applicable. Generic event widgets (`Button`, `Toggle`, `Slider`, `TextInput`, `Tabs`) and `Picture` expand their
+/// Whether `fill_stock_defaults` fully resolved `..` or left `..` for `Default` / `DefaultWith`.
+/// Emits the struct-update `..` tail for a widget literal after stock defaults have been handled.
+fn widget_rest(rest_fallback: RestFallback, carries_payload: bool, first_event_local: Option<&Ident>) -> TokenStream {
+    match rest_fallback {
+        RestFallback::Done => quote!(),
+        RestFallback::Default(rest_span) => {
+            if carries_payload {
+                quote_spanned!(spans::at(rest_span)=>
+                    ..::aethereal_ui::DefaultWith::default_with(::aethereal_ui::__private::CarryTag(0))
+                )
+            } else if let Some(ev0) = first_event_local {
+                quote_spanned!(spans::at(rest_span)=> ..::aethereal_ui::DefaultWith::default_with(#ev0))
+            } else {
+                quote_spanned!(spans::at(rest_span)=> ..::core::default::Default::default())
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum RestFallback {
+    Done,
+    Default(Span),
+}
+
+/// Fills omitted defaultable fields on stock widgets and reports whether `..` still needs a `Default` / `DefaultWith`
+/// struct tail. Generic event widgets (`Button`, `Toggle`, `Slider`, `TextInput`, `Tabs`) and `Picture` expand their
 /// optional fields explicitly on `..` so their screen event enum `E` never needs `Default`.
-fn fill_stock_defaults(element: &Element, entries: &mut Vec<TokenStream>, span: proc_macro2::Span) -> TokenStream {
+fn fill_stock_defaults(element: &Element, entries: &mut Vec<TokenStream>, span: Span) -> RestFallback {
     let defaulted = matches!(element.rest, Rest::Defaulted(_));
     let mut add = |name: &str, value: TokenStream| {
         if !element.has_setting(name) {
@@ -1089,7 +1320,7 @@ fn fill_stock_defaults(element: &Element, entries: &mut Vec<TokenStream>, span: 
     };
     if element.is("Button") || element.is("Toggle") {
         add("disabled", quote_spanned!(span=> false));
-        return quote!();
+        return RestFallback::Done;
     }
     if element.is("Slider") {
         add("commit", quote_spanned!(span=> ::aethereal_ui::Raises::Nothing));
@@ -1099,7 +1330,7 @@ fn fill_stock_defaults(element: &Element, entries: &mut Vec<TokenStream>, span: 
             add("max", quote_spanned!(span=> 1.0));
             add("step", quote_spanned!(span=> 0.0));
         }
-        return quote!();
+        return RestFallback::Done;
     }
     if element.is("TextInput") {
         add("placeholder", quote_spanned!(span=> ::aethereal_ui::Str::empty()));
@@ -1111,19 +1342,19 @@ fn fill_stock_defaults(element: &Element, entries: &mut Vec<TokenStream>, span: 
             add("most_lines", quote_spanned!(span=> 1));
             add("enter", quote_spanned!(span=> ::aethereal_ui::widgets::Enter::Submits));
         }
-        return quote!();
+        return RestFallback::Done;
     }
     if element.is("Tabs") {
         if defaulted {
             add("selected", quote_spanned!(span=> 0));
         }
-        return quote!();
+        return RestFallback::Done;
     }
     if element.is("Picture") {
         if defaulted {
             add("fit", quote_spanned!(span=> ::aethereal_ui::widgets::PictureFit::ScaleDown));
         }
-        return quote!();
+        return RestFallback::Done;
     }
     if !defaulted {
         if element.is("Popup") {
@@ -1131,10 +1362,10 @@ fn fill_stock_defaults(element: &Element, entries: &mut Vec<TokenStream>, span: 
         } else if element.is("Scroll") {
             add("scrollbar", quote_spanned!(span=> ::aethereal_ui::widgets::Scrollbar::Reserve));
         }
-        return quote!();
+        return RestFallback::Done;
     }
     match element.rest {
-        Rest::Written => quote!(),
-        Rest::Defaulted(rest_span) => quote_spanned!(spans::at(rest_span)=> ..::core::default::Default::default()),
+        Rest::Written => RestFallback::Done,
+        Rest::Defaulted(rest_span) => RestFallback::Default(rest_span),
     }
 }

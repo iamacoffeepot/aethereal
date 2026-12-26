@@ -17,9 +17,13 @@
 //! }
 //! ```
 
-use crate::style::Style;
+use crate::style::{Border, Edges, Length, Shadow, Space, Style, rgb};
+use crate::tree::{Element, Node, Segment};
 use crate::widget::{Arrange, Draws, Laid, Layer, Opens, Side, Tip, Widget};
+use crate::widgets::{Column, Flow, Stack, Text};
+use aethereal_data::Str;
 use aethereal_render::draw_list::Pointer;
+use aethereal_render::text::Font;
 use aethereal_window::Cursor;
 use core::time::Duration;
 
@@ -51,6 +55,60 @@ impl Tooltip {
     #[must_use]
     pub const fn delay(self, delay: Duration) -> Self {
         Self { delay, ..self }
+    }
+
+    /// Default elevated high-contrast box style used by the `tooltip:` markup shorthand.
+    #[must_use]
+    pub fn default_box_style() -> Style {
+        Style {
+            radius: 6.0,
+            padding: Edges {
+                left: Space::Pixels(8.0),
+                right: Space::Pixels(8.0),
+                top: Space::Pixels(4.0),
+                bottom: Space::Pixels(4.0),
+            },
+            background: rgb(28, 30, 36),
+            border: Border { width: 1.0, colour: rgb(86, 92, 108) },
+            shadow: Some(Shadow::TOOLTIP),
+            max_width: Length::Pixels(300.0),
+            shrink: 0.0,
+            ..Style::default()
+        }
+    }
+
+    /// Default high-contrast text style paired with [`Self::default_box_style`].
+    #[must_use]
+    pub fn default_text_style() -> Style {
+        Style {
+            font: Font::Mono,
+            font_size: 12.0,
+            colour: rgb(240, 242, 246),
+            text_flow: Flow::Wraps,
+            ..Style::default()
+        }
+    }
+
+    /// Wraps `anchor` (already placed at `Segment::Place(0)`) in a [`Tooltip`] when `tip` is non-empty, or a
+    /// transparent [`Stack`] when `tip` is empty so the anchor keeps its exact key path and layout without opening an
+    /// empty popup.
+    #[must_use]
+    pub fn wrap(
+        segment: Segment,
+        side: Side,
+        delay: Duration,
+        box_style: Style,
+        text_style: Style,
+        anchor: Node,
+        tip: Str,
+    ) -> Node {
+        if tip.is_empty() {
+            return Element::node(Stack, segment, vec![anchor]);
+        }
+        let label = Element::styled(Text::new(tip), Segment::Place(0), text_style, Vec::new());
+        let popup = Element::styled(Column, Segment::Place(1), box_style, vec![label]);
+
+        Element::node(Self { side, delay }, segment, vec![anchor, popup])
     }
 }
 

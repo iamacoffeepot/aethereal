@@ -1,7 +1,7 @@
 //! A part written out: its event enum, its props, and its `impl Part`.
 //!
 //! ```text
-//! pub enum TagEditorEvent { Add, Remove(<TagEditor as __TagEditorEventArgs>::remove_0), Action0 }
+//! pub enum TagEditorEvent { Add, Remove(<TagEditor as EventArg<{hash("remove")}, 0>>::Type), Action0 }
 //! pub struct TagEditorProps { pub palette: Palette }
 //!
 //! impl Part for TagEditor {
@@ -69,7 +69,7 @@ pub fn part(declared: &Declared, scope: &Scope, variants: &[Variant]) -> TokenSt
     quote! {
         #[doc = #documented_events]
         #[derive(Debug, Clone, Copy, PartialEq)]
-        #[allow(clippy::derive_partial_eq_without_eq)]
+        #[allow(clippy::derive_partial_eq_without_eq, clippy::enum_variant_names)]
         #visibility enum #events {
             #(#definitions,)*
         }

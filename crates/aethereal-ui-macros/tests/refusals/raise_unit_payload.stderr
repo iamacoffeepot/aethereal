@@ -1,0 +1,5 @@
+error: `toggle` takes no payload: write `toggle` or declare `raises toggle(Type);`
+ --> tests/refusals/raise_unit_payload.rs:6:23
+  |
+6 |     Button { click => toggle(id) }
+  |                       ^^^^^^

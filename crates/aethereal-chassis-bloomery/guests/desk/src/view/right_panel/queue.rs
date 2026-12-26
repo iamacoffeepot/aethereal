@@ -1,7 +1,6 @@
 //! Right panel Queue tab subview: patch filters and reviewable patch list.
 
 use crate::Desk;
-use crate::events::__DeskEventArgs;
 use crate::styles::{
     files_drawer_pane, horizontal_rim, merge_status_dot, patch_diff_add_text, patch_diff_del_text, patch_override_pill,
     patch_override_pill_text, patch_previewing_style, patch_row_card_style, patch_sabi_meta, patch_status_pill,

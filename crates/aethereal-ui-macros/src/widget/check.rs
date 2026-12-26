@@ -1,49 +1,82 @@
 //! What a composite may name (ADR-0056: Expanded by a macro): it sees its own declarations, so it refuses a name it
-//! does not declare. Its references read its params and its locals, and Rust items; its events pass on its `raises`;
-//! and it has no `self` and no methods. It has no screen to ask which rows a list shows either, which its type, not its
-//! name, says it needs, so that refusal is the type's, as the composite is built (`aethereal_ui::whole`).
+//! does not declare. Its references read its params, its locals, `children` (when it declares a `children` slot), and
+//! Rust items; its events pass on or parameterize its `raises`; and it has no `self` and no methods.
 
-use super::Composite;
-use crate::markup::{self, Call, Embed, Head, Mount, Names, Scope};
-use syn::{Fields, Ident};
+use super::{Checked, Composite, ParamKind, RaisedDecl};
+use crate::markup::{self, Call, Element, Embed, Head, Kind, Mount, Names, Repeat, Scope};
+use proc_macro2::Span;
+use syn::Ident;
 
-/// What a composite's markup names: its params, its locals, and its `raises`.
+/// What a composite's markup names: its params, its locals, `children` (when slotted), and its `raises`.
 struct Declared<'composite> {
-    raises: &'composite [Ident],
+    raises: &'composite [RaisedDecl],
+    has_children_slot: bool,
 }
 
-/// The params of `composite`, once its declarations and its markup are checked.
+/// Checks `composite`'s declarations, `children` slot placement, and markup.
 ///
 /// # Errors
 ///
-/// Generics, unnamed fields, a raise declared twice or named as a param, and each refusal of its markup.
-pub fn composite(composite: &Composite) -> syn::Result<Vec<Ident>> {
-    let item = &composite.item;
-    let generic = !item.generics.params.is_empty();
+/// Generics, unnamed fields, duplicate raises or params, repeated or looped `children` slots, and markup refusals.
+pub fn composite(composite: &Composite) -> syn::Result<Checked> {
+    let generic = !composite.generics.params.is_empty();
     if generic {
         let message = "a composite takes no generics: the screen's event type is added by the macro";
-        return Err(syn::Error::new_spanned(&item.generics, message));
+        return Err(syn::Error::new_spanned(&composite.generics, message));
     }
-    let params: Vec<Ident> = match &item.fields {
-        Fields::Named(named) => named.named.iter().filter_map(|field| field.ident.clone()).collect(),
-        Fields::Unit => Vec::new(),
-        Fields::Unnamed(unnamed) => {
+    let params: Vec<Ident> = match &composite.params {
+        ParamKind::Named(named) => named.iter().map(|field| field.ident.clone()).collect(),
+        ParamKind::Unit => Vec::new(),
+        ParamKind::Unnamed(unnamed) => {
             return Err(syn::Error::new_spanned(
                 unnamed,
                 "a composite's params are named: `struct Slot { item: Item }`",
             ));
         }
     };
+    let children_slot = find_children_slot(&composite.root)?;
+    if let (true, Some(param)) = (children_slot.is_some(), params.iter().find(|param| *param == "children")) {
+        let message = "a composite with a `children` slot cannot also declare a param named `children`";
+        return Err(syn::Error::new(param.span(), message));
+    }
     for (at, raise) in composite.raises.iter().enumerate() {
-        let twice = composite.raises[..at].contains(raise);
-        let param = params.contains(raise);
+        let twice = composite.raises[..at].iter().any(|prior| prior.name == raise.name);
+        let param = params.contains(&raise.name);
         if twice || param {
-            return Err(syn::Error::new(raise.span(), format!("`{raise}` is declared twice")));
+            return Err(syn::Error::new(raise.name.span(), format!("`{}` is declared twice", raise.name)));
         }
     }
-    markup::check(&composite.root, &Declared { raises: &composite.raises }, &Scope::of(&params))?;
+    let declared = Declared { raises: &composite.raises, has_children_slot: children_slot.is_some() };
+    markup::check(&composite.root, &declared, &Scope::of(&params))?;
 
-    Ok(params)
+    Ok(Checked { params, children_slot })
+}
+
+/// Finds the single `children` placement slot inside `root`, refusing duplicate slots or slots inside `items:` loops.
+fn find_children_slot(root: &Element) -> syn::Result<Option<Span>> {
+    let mut found: Option<Span> = None;
+    let mut stack = vec![(root, false)];
+    while let Some((element, in_items)) = stack.pop() {
+        if let Kind::Children(keyword) = &element.kind {
+            if in_items {
+                let message = "`children` cannot stand inside an `items` loop: a composite's children can only be \
+                               placed once";
+                return Err(syn::Error::new(keyword.span(), message));
+            }
+            if found.is_some() {
+                let message = "`children` can appear at most once in a `widget!`";
+                return Err(syn::Error::new(keyword.span(), message));
+            }
+            found = Some(keyword.span());
+            continue;
+        }
+        let next_items = in_items || matches!(element.repeat, Repeat::Items { .. });
+        for child in element.children.iter().rev() {
+            stack.push((child, next_items));
+        }
+    }
+
+    Ok(found)
 }
 
 impl Names for Declared<'_> {
@@ -56,7 +89,8 @@ impl Names for Declared<'_> {
             Head::Name(name) => {
                 let declared = scope.holds(name);
                 let item = name.to_string().starts_with(char::is_uppercase);
-                if declared || item {
+                let slotted = self.has_children_slot && name == "children";
+                if declared || item || slotted {
                     return Ok(());
                 }
                 let message =
@@ -67,12 +101,23 @@ impl Names for Declared<'_> {
         }
     }
 
+    fn children_slot(&self, _keyword: &Ident) -> syn::Result<()> {
+        Ok(())
+    }
+
     fn event(&self, call: &Call) -> syn::Result<()> {
         match call {
-            Call::Raise(name) if self.raises.contains(name) => Ok(()),
-            Call::Raise(name) => {
-                let message = format!("the composite raises no `{name}`: declare it, `raises {name};`");
-                Err(syn::Error::new(name.span(), message))
+            Call::Raise { name, argument } => {
+                let Some(declared) = self.raises.iter().find(|raise| raise.name == *name) else {
+                    let message = format!("the composite raises no `{name}`: declare it, `raises {name};`");
+                    return Err(syn::Error::new(name.span(), message));
+                };
+                if argument.is_some() && declared.payload.is_none() {
+                    let message =
+                        format!("`{name}` takes no payload: write `{name}` or declare `raises {name}(Type);`");
+                    return Err(syn::Error::new(name.span(), message));
+                }
+                Ok(())
             }
             Call::Method { this, .. } => {
                 let message =
@@ -93,7 +138,7 @@ impl Names for Declared<'_> {
         Err(syn::Error::new(call.span(), message))
     }
 
-    fn memo(&self, span: proc_macro2::Span) -> syn::Result<()> {
+    fn memo(&self, span: Span) -> syn::Result<()> {
         let message = "`memo` keeps a composite placed in a screen's view: a composite builds its own tree whole each \
                        time it is built";
         Err(syn::Error::new(span, message))

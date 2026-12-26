@@ -2,7 +2,6 @@
 
 use super::composer;
 use crate::Desk;
-use crate::events::__DeskEventArgs;
 use crate::styles::{
     MINI_STAMP, THINKING_STAMP, VOID_HERO_STAMP, active_agent_card, active_agent_card_meta, active_agent_card_title,
     active_agents_strip, agent_bar, agent_bar_icon_btn, agent_bar_icon_text, agent_context_branch_header,

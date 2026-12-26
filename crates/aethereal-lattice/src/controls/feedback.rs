@@ -11,7 +11,6 @@ use crate::palette::{Ink, Palette, Surface};
 use crate::styles::{RADIUS_PANEL_PIXELS, Spacing, body, body_small, gap, popover_surface, surfaced};
 use aethereal_ui::prelude::*;
 use aethereal_ui::widgets::PictureFit;
-use aethereal_ui::{Composite, Element, Node, Segment, Style};
 
 /// Icon size inside an [`InlineAlert`], in logical pixels.
 const ALERT_ICON_PIXELS: f32 = 16.0;
@@ -107,10 +106,10 @@ aethereal_ui::widget! {
     /// detail, and an optional dismiss button raising `dismiss`.
     pub struct InlineAlert {
         palette: Palette,
-        tone: AlertTone,
+        tone: AlertTone = AlertTone::Info,
         title: Str,
-        detail: Str,
-        dismissible: bool,
+        detail: Str = Str::empty(),
+        dismissible: bool = false,
     }
     raises dismiss;
 
@@ -132,57 +131,23 @@ aethereal_ui::widget! {
     }
 }
 
-/// Hover-triggered elevated card that reveals structured context (`title` and `detail`) on [`Surface::Popover`] when the
-/// pointer enters its trigger children, closing on pointer leave or `Escape` without clipping or stealing clicks.
-#[derive(Debug, Clone, PartialEq)]
-pub struct HoverCard {
-    pub palette: Palette,
-    pub side: Side,
-    pub title: Str,
-    pub detail: Str,
-}
-
-impl Composite for HoverCard {}
-
-impl Element for HoverCard {
-    fn node(self, segment: Segment, children: Vec<Node>) -> Node {
-        Element::styled(self, segment, hover_card_anchor(), children)
+aethereal_ui::widget! {
+    /// Hover-triggered elevated card that reveals structured context (`title` and `detail`) on [`Surface::Popover`]
+    /// when the pointer enters its trigger children, closing on pointer leave or `Escape` without clipping or stealing
+    /// clicks.
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct HoverCard {
+        palette: Palette,
+        side: Side = Side::Below,
+        title: Str,
+        detail: Str = Str::empty(),
     }
 
-    fn styled(self, segment: Segment, style: Style, children: Vec<Node>) -> Node {
-        let Self { palette, side, title, detail } = self;
-
-        let trigger = Element::styled(Row, Segment::Place(0), hover_card_trigger(), children);
-        let mut popup_children = Vec::with_capacity(2);
-        popup_children.push(trigger);
-
-        if !title.is_empty() || !detail.is_empty() {
-            let mut card_children = Vec::with_capacity(2);
-            if !title.is_empty() {
-                card_children.push(Element::styled(
-                    Text::new(title),
-                    Segment::Place(0),
-                    body(&palette, Ink::Text),
-                    Vec::new(),
-                ));
-            }
-            if !detail.is_empty() {
-                card_children.push(Element::styled(
-                    Text::new(detail),
-                    Segment::Place(1),
-                    body_small(&palette, Ink::Dim),
-                    Vec::new(),
-                ));
-            }
-            popup_children.push(Element::styled(
-                Column,
-                Segment::Place(1),
-                hover_card_surface(&palette),
-                card_children,
-            ));
+    Popup { .., style: hover_card_anchor, side: side, modal: false, inside: Inside::Stays, trigger: Trigger::Hover,
+        Row { style: hover_card_trigger, children }
+        Column { show: !title.is_empty() || !detail.is_empty(), style: hover_card_surface(&palette),
+            Text { show: !title.is_empty(), style: body(&palette, Ink::Text), text: title }
+            Text { show: !detail.is_empty(), style: body_small(&palette, Ink::Dim), text: detail }
         }
-
-        let popup = Popup { side, modal: false, inside: Inside::Stays, trigger: Trigger::Hover, ..Popup::new() };
-        Element::styled(popup, segment, style, popup_children)
     }
 }

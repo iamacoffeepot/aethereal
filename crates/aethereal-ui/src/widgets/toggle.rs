@@ -4,7 +4,7 @@
 
 use super::press::{Press, drop_ring, shade};
 use crate::fonts::Measuring;
-use crate::input::{Event, Hears, Input, Key, Pointing, Raised, Raising, Used};
+use crate::input::{Event, Hears, Input, Key, Pointing, Raised, Raising, Used, is_carry_tag};
 use crate::style::Style;
 use crate::widget::{Arrange, Draws, Laid, Offer, Quad, Sample, Widget};
 use aethereal_math::{Rect2, Vec2};
@@ -49,6 +49,10 @@ impl<E: Event> Raising for Toggle<E> {
 
 impl<E: Event> Widget for Toggle<E> {
     type State = Press;
+
+    fn carries_tag(&self) -> bool {
+        is_carry_tag::<E>()
+    }
 
     fn arrange(&self) -> Arrange {
         Arrange::Leaf

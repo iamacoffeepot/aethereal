@@ -1,25 +1,30 @@
-//! [`Dropdown`], a part (ADR-0056: Parts) that chooses one of a list of options: a button showing the option chosen,
-//! which opens a menu of them all below it in its screen's top layer, the one chosen marked, and hands up [`Chosen`]
-//! when one is pressed, the menu shutting as it does.
+//! [`Dropdown`], a composite widget (ADR-0056: Your own widgets) that chooses one of a list of options: a button
+//! showing the option chosen, which opens a menu of them all below it in its screen's top layer, the one chosen
+//! marked, and raises `choose` with [`Chosen`] when one is pressed, the menu shutting as it does.
 //!
 //! It is the library's [`Popup`] with its content shut by a choice (`Inside::Closes`): the popup is the button of its
 //! anchor, so the anchor is a box styled as a button, not a button of its own beneath it. The choice is its holder's,
-//! handed in as `chosen` each time it is placed, with its [`Options`], so the dropdown holds none.
+//! handed in as `chosen` each time it is placed, with its [`Options`], so the dropdown holds no actor state.
 
 use super::Tone;
 use crate::palette::{Ink, Palette};
 use crate::styles::{button, menu_item, mono_small, popover_surface};
-use aethereal_data::Plain;
+use aethereal_ui::Handed;
 use aethereal_ui::prelude::*;
 
 /// What a [`Dropdown`] hands up when an option is pressed: its place in the options.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Chosen(pub u32);
 
-/// A button that opens a menu of options and hands up the one pressed.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
-#[kind(name = "lattice.dropdown")]
-pub struct Dropdown;
+impl Handed for Chosen {
+    fn handed<E>(raised: Raised<E>) -> Result<Self, Raised<E>> {
+        u32::handed(raised).map(Self)
+    }
+
+    fn raise<E>(self, event: E) -> Raised<E> {
+        self.0.raise(event)
+    }
+}
 
 /// The options a [`Dropdown`] chooses among, in order, each its label, which its menu shares (ADR-0062).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -75,25 +80,24 @@ aethereal_ui::style! {
     item(p: &Palette, tone: Tone): menu_item(p, tone) {}
 }
 
-aethereal_ui::part! { Dropdown, (palette: Palette, options: Options, chosen: u32) -> Chosen,
+aethereal_ui::widget! {
+    /// A button that opens a menu of options and raises `choose` with the [`Chosen`] option index.
+    pub struct Dropdown {
+        palette: Palette,
+        options: Options,
+        chosen: u32 = 0,
+    }
+    raises choose(Chosen);
+
     Popup { .., side: Side::Below, modal: false, inside: Inside::Closes,
         Row { style: button(&palette, Tone::Neutral),
             Text { style: mono_small(&palette, Ink::Text), "{options.label(chosen)} ↓" }
         }
         Column { style: menu(&palette), items: options.choices(chosen) as choice key choice.index,
-            Button { style: item(&palette, choice.tone), click => self.choose(choice.index),
+            Button { style: item(&palette, choice.tone), click => choose(Chosen(choice.index)),
                 Text { style: mono_small(&palette, choice.tone.label()), text: choice.label }
             }
         }
-    }
-}
-
-#[aethereal_ui::events]
-#[allow(clippy::unused_self, reason = "a method a part's event calls takes the part")]
-impl Dropdown {
-    /// Chooses the option at `index`: what it hands up.
-    const fn choose(&mut self, index: u32) -> Chosen {
-        Chosen(index)
     }
 }
 

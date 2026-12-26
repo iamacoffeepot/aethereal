@@ -1,0 +1,5 @@
+error: `tooltip_side` belongs to an element with `tooltip`
+ --> tests/refusals/tooltip_side_without_tooltip.rs:3:14
+  |
+3 |     Button { tooltip_side: Side::Above, click => self.go() }
+  |              ^^^^^^^^^^^^

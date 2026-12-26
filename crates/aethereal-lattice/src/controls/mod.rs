@@ -45,14 +45,14 @@ pub use chrome::{
     TagChip, TooltipBox, input_box_field,
 };
 pub use confirm::{ConfirmButton, ConfirmButtonProps, Confirmed};
-pub use dropdown::{Choice, Chosen, Dropdown, DropdownProps, Options};
+pub use dropdown::{Choice, Chosen, Dropdown, Options};
 pub use feedback::{AlertTone, HoverCard, InlineAlert};
 pub use grip::{Grip, Gripping};
 pub use icon::{Shape, StatusIcon, pulse};
 pub use lightbox::{Lightbox, LightboxProps};
-pub use menu::{ActionMenu, ActionMenuProps, ContextMenu, ContextMenuProps, MenuChosen, MenuItemSpec, MenuItems};
+pub use menu::{ActionMenu, ContextMenu, MenuChosen, MenuItemSpec, MenuItems};
 pub use meter::{Budget, MeterBar};
-pub use modal::{ModalAction, ModalDialog, ModalDialogProps};
+pub use modal::{ModalAction, ModalDialog};
 pub use popover::{ModalSurface, PopoverSurface};
 pub use rows::{Disclosure, KeyValueRow, LabeledSlider, LabeledToggle, SectionHeader};
 pub use structure::{HeaderBar, ListRow};

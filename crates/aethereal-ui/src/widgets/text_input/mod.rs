@@ -39,7 +39,7 @@ use history::{EditKind, History, Snapshot, classify_typed};
 use shown::{Set, Shown};
 
 use crate::fonts::{Measuring, Unmeasured};
-use crate::input::{Event, Hears, Input, Key, KeyCode, Pointing, Raised, Raises, Raising, Used};
+use crate::input::{Event, Hears, Input, Key, KeyCode, Pointing, Raised, Raises, Raising, Used, is_carry_tag};
 use crate::style::Style;
 use crate::widget::{Arrange, Draws, Laid, Offer, Offered, Quad, Sample, TextDraw, Widget};
 use aethereal_data::Plain;
@@ -356,6 +356,10 @@ impl<E: Event> Raising for TextInput<E> {
 
 impl<E: Event> Widget for TextInput<E> {
     type State = Editing;
+
+    fn carries_tag(&self) -> bool {
+        is_carry_tag::<E>()
+    }
 
     fn arrange(&self) -> Arrange {
         Arrange::Leaf

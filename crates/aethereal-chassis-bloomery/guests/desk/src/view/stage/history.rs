@@ -1,7 +1,6 @@
 //! Full-stage agent history browser subview.
 
 use crate::Desk;
-use crate::events::__DeskEventArgs;
 use crate::styles::{
     agent_dropdown_label, agent_dropdown_meta, agent_meta_chip, agent_meta_chip_text, agent_stage_header,
     agent_stage_scroll, agent_stage_shell, agent_timeline_body, archived_restore_btn, archived_restore_text,

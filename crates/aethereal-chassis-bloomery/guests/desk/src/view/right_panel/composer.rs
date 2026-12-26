@@ -2,7 +2,6 @@
 
 use crate::Desk;
 use crate::canvas::GripHandle;
-use crate::events::__DeskEventArgs;
 use crate::styles::{
     card_halo, card_rim, chip_glyph_slot, compact_glyph_slot, composer_bar, composer_card, composer_config_cluster,
     composer_dock, composer_dock_inner, composer_markup_row, composer_rec_dot_btn, composer_step_btn,
@@ -61,35 +60,51 @@ aethereal_ui::subview! { Composer for Desk, ui,
                     }
                     Row { style: composer_utility_bar,
                         Row { style: composer_markup_row,
-                            Tooltip { show: !self.paint_open(), side: Side::Above, delay: self.tip_delay(),
-                                Button {
-                                    name: pen_trigger,
-                                    style: tool_style(self.theme, false),
-                                    click => self.toggle_paint(),
-                                    Svg { .., style: glyph_slot(self.pen_colour()), source: self.icon(Icon::Pen), fit: PictureFit::Contain }
-                                }
-                                Column { style: tip_box(self.theme),
-                                    Text { style: tip_text(self.theme), "Paint (Pen, Arrow, Box)" }
-                                }
+                            Button {
+                                name: pen_trigger,
+                                show: !self.paint_open(),
+                                style: tool_style(self.theme, false),
+                                tooltip: "Paint (Pen, Arrow, Box)",
+                                tooltip_side: Side::Above,
+                                tooltip_delay: self.tip_delay(),
+                                tooltip_style: tip_box(self.theme),
+                                tooltip_text_style: tip_text(self.theme),
+                                click => self.toggle_paint(),
+                                Svg { .., style: glyph_slot(self.pen_colour()), source: self.icon(Icon::Pen), fit: PictureFit::Contain }
                             }
                             Row { show: self.paint_open(), style: paint_drawer(self.theme),
-                                Tooltip { side: Side::Above, delay: self.tip_delay(),
-                                    Button { name: pen_btn, style: drawer_tool_style(self.theme, self.is_pen()), click => self.select_pen(),
-                                        Svg { .., style: compact_glyph_slot(self.pen_colour()), source: self.icon(Icon::Pen), fit: PictureFit::Contain }
-                                    }
-                                    Column { style: tip_box(self.theme), Text { style: tip_text(self.theme), "Pen (click again to close)" } }
+                                Button {
+                                    name: pen_btn,
+                                    style: drawer_tool_style(self.theme, self.is_pen()),
+                                    tooltip: "Pen (click again to close)",
+                                    tooltip_side: Side::Above,
+                                    tooltip_delay: self.tip_delay(),
+                                    tooltip_style: tip_box(self.theme),
+                                    tooltip_text_style: tip_text(self.theme),
+                                    click => self.select_pen(),
+                                    Svg { .., style: compact_glyph_slot(self.pen_colour()), source: self.icon(Icon::Pen), fit: PictureFit::Contain }
                                 }
-                                Tooltip { side: Side::Above, delay: self.tip_delay(),
-                                    Button { name: arrow_btn, style: drawer_tool_style(self.theme, self.is_arrow()), click => self.select_arrow(),
-                                        Svg { .., style: compact_glyph_slot(self.arrow_colour()), source: self.icon(Icon::Arrow), fit: PictureFit::Contain }
-                                    }
-                                    Column { style: tip_box(self.theme), Text { style: tip_text(self.theme), "Arrow" } }
+                                Button {
+                                    name: arrow_btn,
+                                    style: drawer_tool_style(self.theme, self.is_arrow()),
+                                    tooltip: "Arrow",
+                                    tooltip_side: Side::Above,
+                                    tooltip_delay: self.tip_delay(),
+                                    tooltip_style: tip_box(self.theme),
+                                    tooltip_text_style: tip_text(self.theme),
+                                    click => self.select_arrow(),
+                                    Svg { .., style: compact_glyph_slot(self.arrow_colour()), source: self.icon(Icon::Arrow), fit: PictureFit::Contain }
                                 }
-                                Tooltip { side: Side::Above, delay: self.tip_delay(),
-                                    Button { name: box_btn, style: drawer_tool_style(self.theme, self.is_box()), click => self.select_box(),
-                                        Svg { .., style: compact_glyph_slot(self.box_colour()), source: self.icon(Icon::Box), fit: PictureFit::Contain }
-                                    }
-                                    Column { style: tip_box(self.theme), Text { style: tip_text(self.theme), "Box" } }
+                                Button {
+                                    name: box_btn,
+                                    style: drawer_tool_style(self.theme, self.is_box()),
+                                    tooltip: "Box",
+                                    tooltip_side: Side::Above,
+                                    tooltip_delay: self.tip_delay(),
+                                    tooltip_style: tip_box(self.theme),
+                                    tooltip_text_style: tip_text(self.theme),
+                                    click => self.select_box(),
+                                    Svg { .., style: compact_glyph_slot(self.box_colour()), source: self.icon(Icon::Box), fit: PictureFit::Contain }
                                 }
                                 Column { style: drawer_sep(self.theme) }
                                 Button { style: swatch_btn(self.theme, 0, self.ink_is_0()), click => self.pick_ink_0() }
@@ -97,49 +112,51 @@ aethereal_ui::subview! { Composer for Desk, ui,
                                 Button { style: swatch_btn(self.theme, 2, self.ink_is_2()), click => self.pick_ink_2() }
                                 Button { style: swatch_btn(self.theme, 3, self.ink_is_3()), click => self.pick_ink_3() }
                             }
-                            Tooltip { side: Side::Above, delay: self.tip_delay(),
-                                Button {
-                                    name: pin_btn,
-                                    style: tool_style(self.theme, self.is_pick()),
-                                    click => self.toggle_pick(),
-                                    Svg { .., style: glyph_slot(self.pick_colour()), source: self.icon(Icon::Pin), fit: PictureFit::Contain }
-                                }
-                                Column { style: tip_box(self.theme),
-                                    Text { style: tip_text(self.theme), "Drop spatial pin (:pin_N:)" }
-                                }
+                            Button {
+                                name: pin_btn,
+                                style: tool_style(self.theme, self.is_pick()),
+                                tooltip: "Drop spatial pin (:pin_N:)",
+                                tooltip_side: Side::Above,
+                                tooltip_delay: self.tip_delay(),
+                                tooltip_style: tip_box(self.theme),
+                                tooltip_text_style: tip_text(self.theme),
+                                click => self.toggle_pick(),
+                                Svg { .., style: glyph_slot(self.pick_colour()), source: self.icon(Icon::Pin), fit: PictureFit::Contain }
                             }
-                            Tooltip { side: Side::Above, delay: self.tip_delay(),
-                                Button {
-                                    name: inspect_btn,
-                                    style: tool_style(self.theme, self.is_inspect()),
-                                    click => self.toggle_inspect(),
-                                    Svg { .., style: glyph_slot(self.inspect_colour()), source: self.icon(Icon::Inspect), fit: PictureFit::Contain }
-                                }
-                                Column { style: tip_box(self.theme),
-                                    Text { style: tip_text(self.theme), "UI X-Ray (or hold Alt anywhere)" }
-                                }
+                            Button {
+                                name: inspect_btn,
+                                style: tool_style(self.theme, self.is_inspect()),
+                                tooltip: "UI X-Ray (or hold Alt anywhere)",
+                                tooltip_side: Side::Above,
+                                tooltip_delay: self.tip_delay(),
+                                tooltip_style: tip_box(self.theme),
+                                tooltip_text_style: tip_text(self.theme),
+                                click => self.toggle_inspect(),
+                                Svg { .., style: glyph_slot(self.inspect_colour()), source: self.icon(Icon::Inspect), fit: PictureFit::Contain }
                             }
-                            Tooltip { show: self.show_inline_undo_btn(), side: Side::Above, delay: self.tip_delay(),
-                                Button {
-                                    name: undo_btn,
-                                    style: tool_style(self.theme, false),
-                                    click => self.undo_last_stroke(),
-                                    Svg { .., style: glyph_slot(self.clear_icon_colour()), source: self.icon(Icon::ArrowLeft), fit: PictureFit::Contain }
-                                }
-                                Column { style: tip_box(self.theme),
-                                    Text { style: tip_text(self.theme), "Undo last stroke (Cmd+Z)" }
-                                }
+                            Button {
+                                name: undo_btn,
+                                show: self.show_inline_undo_btn(),
+                                style: tool_style(self.theme, false),
+                                tooltip: "Undo last stroke (Cmd+Z)",
+                                tooltip_side: Side::Above,
+                                tooltip_delay: self.tip_delay(),
+                                tooltip_style: tip_box(self.theme),
+                                tooltip_text_style: tip_text(self.theme),
+                                click => self.undo_last_stroke(),
+                                Svg { .., style: glyph_slot(self.clear_icon_colour()), source: self.icon(Icon::ArrowLeft), fit: PictureFit::Contain }
                             }
-                            Tooltip { show: self.show_inline_clear_btn(), side: Side::Above, delay: self.tip_delay(),
-                                Button {
-                                    name: clear_btn,
-                                    style: tool_style(self.theme, false),
-                                    click => self.clear_markup(),
-                                    Svg { .., style: glyph_slot(self.clear_icon_colour()), source: self.icon(Icon::Clear), fit: PictureFit::Contain }
-                                }
-                                Column { style: tip_box(self.theme),
-                                    Text { style: tip_text(self.theme), "Clear paint, pins, and recordings" }
-                                }
+                            Button {
+                                name: clear_btn,
+                                show: self.show_inline_clear_btn(),
+                                style: tool_style(self.theme, false),
+                                tooltip: "Clear paint, pins, and recordings",
+                                tooltip_side: Side::Above,
+                                tooltip_delay: self.tip_delay(),
+                                tooltip_style: tip_box(self.theme),
+                                tooltip_text_style: tip_text(self.theme),
+                                click => self.clear_markup(),
+                                Svg { .., style: glyph_slot(self.clear_icon_colour()), source: self.icon(Icon::Clear), fit: PictureFit::Contain }
                             }
                         }
                         Column { style: spacer }

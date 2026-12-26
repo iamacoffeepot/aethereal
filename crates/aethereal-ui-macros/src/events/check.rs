@@ -8,7 +8,6 @@ use syn::{FnArg, Ident, ImplItem, ItemImpl, Type};
 /// An impl, and the methods of it whose arguments `#[events]` declares.
 pub struct Methods {
     pub block: ItemImpl,
-    pub screen: Ident,
     pub declared: Vec<Declared>,
 }
 
@@ -45,15 +44,15 @@ pub fn methods(attribute: TokenStream, item: TokenStream) -> syn::Result<Methods
             "`#[events]` declares the methods of a screen, by its type",
         ));
     };
-    let Some(screen) = named.path.segments.last().map(|last| last.ident.clone()) else {
+    if named.path.segments.is_empty() {
         return Err(syn::Error::new_spanned(
             &block.self_ty,
             "`#[events]` declares the methods of a screen, by its type",
         ));
-    };
+    }
     let declared = block.items.iter().filter_map(declared).collect();
 
-    Ok(Methods { block, screen, declared })
+    Ok(Methods { block, declared })
 }
 
 /// Whether `input` is a `&mut ...Turn<...>` parameter, which event handlers may accept or omit.

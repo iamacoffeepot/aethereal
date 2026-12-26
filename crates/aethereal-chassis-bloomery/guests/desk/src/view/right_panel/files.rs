@@ -1,7 +1,6 @@
 //! Right panel Files tab subview: branch selector, search box, breadcrumbs, and file tree list.
 
 use crate::Desk;
-use crate::events::__DeskEventArgs;
 use crate::styles::{
     agent_dropdown_label, agent_dropdown_row, compact_glyph_slot, dropdown_caption, dropdown_list, file_branch_btn,
     file_branch_label, file_branch_panel, file_branch_row, file_breadcrumb_row, file_breadcrumb_text, file_entry_btn,

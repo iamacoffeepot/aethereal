@@ -26,7 +26,7 @@ impl Names for Screen {
     fn event(&self, call: &Call) -> syn::Result<()> {
         match call {
             Call::Method { .. } | Call::Closure(_) => Ok(()),
-            Call::Raise(name) => {
+            Call::Raise { name, .. } => {
                 let message = "an event of a screen calls one of its methods: `click => self.select(item.id)`";
                 Err(syn::Error::new(name.span(), message))
             }
@@ -40,7 +40,7 @@ impl Names for Screen {
                                widget hands";
                 Err(syn::Error::new(call.span(), message))
             }
-            Call::Method { .. } | Call::Raise(_) => self.event(call),
+            Call::Method { .. } | Call::Raise { .. } => self.event(call),
         }
     }
 
@@ -111,7 +111,7 @@ pub fn variants(root: &Element) -> syn::Result<Vec<Variant<'_>>> {
                     Out::Method { method: method.clone(), arguments: arguments.len() }
                 }
                 Some(Call::Closure(closure)) => Out::Closure(closure),
-                Some(Call::Raise(_)) | None => Out::Dropped,
+                Some(Call::Raise { .. }) | None => Out::Dropped,
             };
             let variant = Variant { name: embed.variant(), handler: Handler::Part { embed, out } };
             if let Some(known) = variants.iter().find(|known| known.name == variant.name) {
@@ -154,7 +154,7 @@ pub fn variants(root: &Element) -> syn::Result<Vec<Variant<'_>>> {
                     }
                     closures.push((closure, taking));
                 }
-                Call::Raise(_) => {}
+                Call::Raise { .. } => {}
             }
         }
         stack.extend(element.children.iter().rev());

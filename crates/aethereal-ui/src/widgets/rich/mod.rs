@@ -20,7 +20,7 @@ mod tests;
 use super::text::read::{self, joined};
 use super::text::{Width, fitted, rim, scaled};
 use crate::fonts::{Measuring, Unmeasured};
-use crate::input::{Event, Input, Pointing, Raised, Raises, Raising};
+use crate::input::{DefaultWith, Event, Input, Pointing, Raised, Raises, Raising, is_carry_tag};
 use crate::style::Style;
 use crate::widget::{Arrange, Draws, Laid, Offer, Offered, Reads, TextDraw, Widget};
 use aethereal_data::Plain;
@@ -83,6 +83,12 @@ pub enum AtLink {
 /// on; one with links is written whole, its event the screen's.
 impl Default for Rich<()> {
     fn default() -> Self {
+        Self { runs: Vec::new(), links: Vec::new(), flow: Flow::Wraps, link: Raises::Nothing }
+    }
+}
+
+impl<E> DefaultWith<E> for Rich<E> {
+    fn default_with(_: E) -> Self {
         Self { runs: Vec::new(), links: Vec::new(), flow: Flow::Wraps, link: Raises::Nothing }
     }
 }
@@ -167,6 +173,10 @@ fn shift(style: &Style, width: f32, set: f32, wrap: Wrap) -> f32 {
 
 impl<E: Event> Widget for Rich<E> {
     type State = Reading;
+
+    fn carries_tag(&self) -> bool {
+        is_carry_tag::<E>()
+    }
 
     fn arrange(&self) -> Arrange {
         Arrange::Leaf

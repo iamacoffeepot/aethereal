@@ -13,7 +13,7 @@ mod subview;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
-pub use method::{EventData, Handed, Method, ended, handed, output, plain};
+pub use method::{EventArg, EventData, Handed, Method, assert_handed, ended, handed, output, plain};
 pub use subview::{Subview, SubviewNode};
 
 use crate::child::Unfocus;
@@ -77,8 +77,8 @@ pub trait Controls: Actor {
 /// ```text
 /// // what view! { Inventory, ui, … } in inventory.rs expands to
 /// pub enum InventoryEvent {
-///     Select(<Inventory as __InventoryEventArgs>::select_0),   // ItemSlot { click => self.select(item.id) }
-///     Rename(<Inventory as __InventoryEventArgs>::rename_0),   // TextInput { change => self.rename(item.id) }
+///     Select(<Inventory as EventArg<HASH, 0>>::Type),   // ItemSlot { click => self.select(item.id) }
+///     Rename(<Inventory as EventArg<HASH, 0>>::Type),   // TextInput { change => self.rename(item.id) }
 /// }                                                            //   each argument's type, as #[events] declares it
 ///
 /// impl aethereal_ui::View for Inventory {
