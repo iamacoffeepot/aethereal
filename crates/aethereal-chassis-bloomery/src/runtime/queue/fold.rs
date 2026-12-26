@@ -1,7 +1,7 @@
 //! Pure journal entry folding into [`QueueBridge`] worker/patch state and preview formatting helpers.
 
 use super::artifacts::BuildAnalyseStep;
-use super::{MAX_RECENT_STEPS, QueueBridge, WorkerOrigin, WorkerRecord};
+use super::{MAX_RECENT_STEPS, QueueBridge, WorkerOrigin, WorkerRecord, review};
 use aethereal_bloomery_build::{BuildCompleted, BuildFailed, BuildRequested, BuildStage, StepCompleted, StepFailed};
 use aethereal_bloomery_journal::{DispatchOutcome, Entry, HeadMoved, Ref};
 use aethereal_bloomery_llm::{
@@ -9,7 +9,8 @@ use aethereal_bloomery_llm::{
 };
 use aethereal_bloomery_programs::EnqueuePatch;
 use aethereal_bloomery_reactor::{ReactorFault, ViewFault};
-use aethereal_bloomery_stage::{MergeStatus, StageRuntimeFault, WorkerJob, WorkerPhase};
+use aethereal_bloomery_stage::{DomainReviewAttached, MergeStatus, StageRuntimeFault, WorkerJob, WorkerPhase};
+use aethereal_bloomery_swarm::{SwarmGraphMutated, SwarmNodeTransitioned, SwarmRunStarted, SwarmVerdictRecorded};
 use aethereal_bloomery_tree::Commit;
 use aethereal_bloomery_views::{AgentCreated, MAIN_SOURCE, is_agent_session};
 use aethereal_data::{KindId, SchemaNodes, Str, text};
@@ -39,6 +40,20 @@ impl QueueBridge {
             .on(|event: BuildCompleted| self.on_build_completed(entry, &event))
             .on(|event: BuildFailed| self.on_build_failed(entry, &event))
             .on(|event: HeadMoved| self.on_head_moved(&event))
+            .on(|event: DomainReviewAttached| review::apply_domain_review_attached(self, &event))
+            .on(|event: SwarmRunStarted| {
+                self.review_store.record_swarm_run(&event);
+                false
+            })
+            .on(|event: SwarmGraphMutated| {
+                self.review_store.record_swarm_mutation(&event);
+                false
+            })
+            .on(|event: SwarmNodeTransitioned| {
+                self.review_store.record_swarm_transition(&event);
+                false
+            })
+            .on(|event: SwarmVerdictRecorded| review::apply_swarm_verdict_recorded(self, &event))
             .finish();
         let missing = agent_missing.or_else(|| worker_outcome.needs_schema());
         let worker_changed = worker_outcome.into_handled().unwrap_or(false);

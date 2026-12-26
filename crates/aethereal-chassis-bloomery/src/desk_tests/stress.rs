@@ -571,6 +571,7 @@ fn scaling_high_cardinality_projects_workers_and_patches_stays_within_viewport()
             previewing: false,
             cost: CostSummary::default(),
             attention: AttentionSummary::default(),
+            review_cards: Vec::new(),
         });
     }
     harness.tell(
@@ -1099,6 +1100,7 @@ fn per_project_chats_stop_peer_agent_tool_replay_and_merge_ux() -> Result<(), Un
             diff_lines: vec![Str::from_static("+++ b/crates/pong/src/lib.rs"), Str::from_static("+let spin = 1.0;")],
             cost: CostSummary::default(),
             attention: AttentionSummary::default(),
+            review_cards: Vec::new(),
         }],
         available_profiles: vec![Str::from_static("agy")],
         ..Default::default()

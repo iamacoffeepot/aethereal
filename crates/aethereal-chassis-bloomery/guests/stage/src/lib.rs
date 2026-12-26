@@ -5,6 +5,7 @@
 //! and worker/patch queue visibility routed through the Main orchestrator.
 
 mod agent;
+mod review;
 mod sabi;
 mod tools;
 
@@ -12,6 +13,11 @@ pub use agent::{
     StageAgentAction, StageAgentApplyOutcome, StageAgentPhase, StageAgentRole, StageAgentRoster,
     StageAgentRuntimeSettings, StageAgentScope, StageAgentSummary, StageHibernationPolicy, StageThoughtLevel,
     apply_stage_agent_action,
+};
+pub use review::{
+    AttachReviewCard, AudioComparison, AudioComparisonInput, CritiqueVerdict, DomainReviewAttached, DomainReviewCard,
+    MetricStatus, ReviewAudioCommand, ReviewCardAttached, ReviewCritique, ReviewDomain, ReviewMetric, VisualComparison,
+    VisualComparisonInput,
 };
 pub use sabi::{
     AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict, CostEntrySummary,
@@ -136,7 +142,7 @@ impl PatchDiffStats {
 }
 
 /// One completed worker patch waiting in the Patch Queue for Main to review, merge, and apply.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Plain)]
 #[kind(name = "bloomery.stage.queued_patch")]
 pub struct QueuedPatch {
     pub id: u64,
@@ -152,10 +158,11 @@ pub struct QueuedPatch {
     pub diff_lines: Vec<Str>,
     pub cost: CostSummary,
     pub attention: AttentionSummary,
+    pub review_cards: Vec<DomainReviewCard>,
 }
 
 /// Aggregated multi-stage and worker/patch queue snapshot pushed from [`StageBus`] to `Desk`.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Plain)]
 #[kind(name = "bloomery.stage.hub_snapshot")]
 pub struct StageHubSnapshot {
     pub active_stage: Str,
@@ -240,6 +247,7 @@ pub enum StageBusCommand {
         fingerprint: Str,
         verdict: AttentionVerdict,
     },
+    ReviewAudioPreview(ReviewAudioCommand),
     SetThemeDark(bool),
     Agent(StageAgentAction),
 }
@@ -262,11 +270,12 @@ pub enum StageQueueAction {
     CompletePatch(u64),
     SetSteeringCadence(SteeringCadence),
     RecordAttentionVerdict { patch_id: u64, frame_id: Str, fingerprint: Str, verdict: AttentionVerdict },
+    ReviewAudioPreview(ReviewAudioCommand),
     Agent(StageAgentAction),
 }
 
 /// Authoritative worker and patch queue projection pushed from the host `QueueBridge` into [`StageBus`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Default, PartialEq, Plain)]
 #[kind(name = "bloomery.stage.queue_sync")]
 pub struct StageQueueSync {
     pub agents: Vec<StageAgentSummary>,
@@ -469,6 +478,7 @@ impl StageBus {
                 }
                 updated
             }
+            StageQueueAction::ReviewAudioPreview(_) => false,
             StageQueueAction::Agent(agent_action) => self.apply_standalone_agent_action(&agent_action),
         };
         if changed {
@@ -780,6 +790,9 @@ impl StageBus {
             StageBusCommand::RecordAttentionVerdict { patch_id, frame_id, fingerprint, verdict } => {
                 let action = StageQueueAction::RecordAttentionVerdict { patch_id, frame_id, fingerprint, verdict };
                 self.dispatch_queue_action(action, turn)?;
+            }
+            StageBusCommand::ReviewAudioPreview(audio_command) => {
+                self.dispatch_queue_action(StageQueueAction::ReviewAudioPreview(audio_command), turn)?;
             }
             StageBusCommand::SetThemeDark(dark) => {
                 self.theme_dark = dark;

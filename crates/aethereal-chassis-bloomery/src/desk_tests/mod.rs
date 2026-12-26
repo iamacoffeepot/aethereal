@@ -4,6 +4,7 @@
 mod invariants;
 mod marks;
 mod pins;
+mod review;
 mod sandbox;
 mod stress;
 
@@ -1115,6 +1116,7 @@ fn sample_review_snapshot(
         ],
         cost: aethereal_bloomery_stage::CostSummary::default(),
         attention: aethereal_bloomery_stage::AttentionSummary::default(),
+        review_cards: Vec::new(),
     }];
     snapshot
 }
@@ -2328,6 +2330,7 @@ fn sample_sabi_review_patch() -> aethereal_bloomery_stage::QueuedPatch {
             balloon_squeeze: false,
             taste_calibrated: false,
         },
+        review_cards: Vec::new(),
     }
 }
 

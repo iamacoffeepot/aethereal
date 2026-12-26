@@ -112,6 +112,17 @@ impl WorkbenchTheme {
             Self::Washi => "Washi",
         }
     }
+
+    /// Resolves the matching opaque `aethereal-lattice` [`Palette`] for shared widgets (`SegmentedControl`, `Disclosure`, `Lightbox`).
+    #[must_use]
+    pub fn lattice_palette(self) -> Palette {
+        let lattice_theme = if self.is_dark() {
+            Theme::Slate
+        } else {
+            Theme::Bloom
+        };
+        Palette::of(lattice_theme, Opacity::Solid)
+    }
 }
 
 /// Resolved opaque surface, border, and ink tokens for a [`WorkbenchTheme`].
@@ -679,12 +690,7 @@ pub const fn void_row_alignment(
 #[must_use]
 pub fn bloom_prose(theme: WorkbenchTheme) -> Prose {
     let palette = chrome(theme);
-    let lattice_theme = if theme.is_dark() {
-        Theme::Slate
-    } else {
-        Theme::Bloom
-    };
-    let base = lattice_prose(&Palette::of(lattice_theme, Opacity::Solid)).inks().clone();
+    let base = lattice_prose(&theme.lattice_palette()).inks().clone();
     let body = Style {
         font: Font::Sans,
         font_size: 12.5,

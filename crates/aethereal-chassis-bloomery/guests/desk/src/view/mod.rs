@@ -16,7 +16,9 @@ pub use right_panel::composer::ComposerNode;
 pub use right_panel::export::ExportPaneNode;
 pub use right_panel::files::FilesPaneNode;
 pub use right_panel::queue::QueuePaneNode;
-pub use stage::{AgentStageNode, FileStageNode, HistoryStageNode, ReviewPreviewBarNode, ReviewStageNode};
+pub use stage::{
+    AgentStageNode, FileStageNode, HistoryStageNode, ReviewDomainCardsNode, ReviewPreviewBarNode, ReviewStageNode,
+};
 pub use titlebar::TitlebarNode;
 
 use crate::Desk;
@@ -28,6 +30,7 @@ use crate::styles::{
     edge_handle_btn, edge_handle_content, edge_handle_dock, spacer, tip_box, tip_text, whole, win_corner_cap,
     win_edge_horiz, win_edge_vert, win_perimeter_cap_row, win_perimeter_mid_row, workspace_body, workspace_frame,
 };
+use aethereal_lattice::controls::{Lightbox, LightboxProps};
 use aethereal_ui::prelude::*;
 use aethereal_window::ResizeDirection;
 
@@ -102,6 +105,13 @@ aethereal_ui::view! { Desk, ui,
             click => self.close_bloom_modal(),
         }
         subview bloom_modal::BloomModal { show: self.bloom_modal_open() }
+        self.review_lightbox: Lightbox {
+            show: self.review_lightbox.is_open(),
+            palette: self.lattice_palette(),
+            title: self.review_lightbox_title(),
+            picture: self.review_lightbox_pixels(),
+            viewport: self.ui.logical_size(),
+        }
         TargetHighlight { name: target_highlight, style: whole, targets: self.pin_highlights() }
         InspectOverlay {
             name: inspect_overlay,

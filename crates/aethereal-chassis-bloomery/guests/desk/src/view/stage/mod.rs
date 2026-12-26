@@ -8,4 +8,4 @@ pub mod review;
 pub use agent::{AgentStage, AgentStageNode};
 pub use file::{FileStage, FileStageNode};
 pub use history::{HistoryStage, HistoryStageNode};
-pub use review::{ReviewPreviewBar, ReviewPreviewBarNode, ReviewStage, ReviewStageNode};
+pub use review::{ReviewDomainCardsNode, ReviewPreviewBar, ReviewPreviewBarNode, ReviewStage, ReviewStageNode};

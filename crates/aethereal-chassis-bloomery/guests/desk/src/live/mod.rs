@@ -92,6 +92,8 @@ pub enum DeskArtifactRead {
     IndexTree { branch_root: Ref<Tree>, prefix: Str },
     /// Reading a file [`Blob`](aethereal_bloomery_journal::Blob) artifact.
     File { path: Str },
+    /// Reading a selected patch's Domain Review Card PNG/JPEG [`Blob`](aethereal_bloomery_journal::Blob) artifact.
+    ReviewImage { digest: aethereal_data::Digest },
 }
 
 /// Where [`DeskLink`]'s sequential journal-append lane stands.

@@ -190,6 +190,7 @@ fn sandboxed_desk_clones_live_stage_bus_and_never_mutates_live_state_or_journal(
                 diff_lines: Vec::new(),
                 cost: CostSummary::default(),
                 attention: AttentionSummary::default(),
+                review_cards: Vec::new(),
             }],
             steering_cadence: SteeringCadence::PerCompile,
             ..Default::default()

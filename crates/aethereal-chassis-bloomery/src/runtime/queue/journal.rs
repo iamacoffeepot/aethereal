@@ -7,7 +7,7 @@ use super::fold::{extract_runtime_fault, needs_build_sabi_artifacts};
 use super::sabi::SabiEvaluation;
 use super::{
     ArtifactContext, INPUT_BYTES, MAX_ANCESTRY_HOPS, PatchRecord, PendingEnqueue, ProfilesQuery, QueueBridge,
-    ReadingQueueSchema, SCAN_PAGE_ENTRIES, Scanning, ViewCheck, actions, agents,
+    ReadingQueueSchema, SCAN_PAGE_ENTRIES, Scanning, ViewCheck, actions, agents, review,
 };
 use aethereal_acp::ProfileList;
 use aethereal_actor::{Answered, Fault, Held, Turn, path};
@@ -179,6 +179,10 @@ impl QueueBridge {
             }
             ArtifactContext::OutputBlob { call, slot } => {
                 return self.on_output_blob_read(answered, call, slot, turn);
+            }
+            ArtifactContext::ReviewAudio { blob } => {
+                review::on_review_audio_blob_read(self, answered, blob, turn);
+                return Ok(());
             }
         };
         if let Some(PendingEnqueue::ReadingCommit {
@@ -461,6 +465,7 @@ impl QueueBridge {
 
         let open_hotspots = attention.open_hotspots;
         let discharged_count = attention.discharged_count;
+        let review_cards = self.review_store.cards_for(&request.branch, Some(patch_id));
         let patch = QueuedPatch {
             id: patch_id,
             stage: request.stage.clone(),
@@ -479,6 +484,7 @@ impl QueueBridge {
             diff_lines: request.diff_lines,
             cost,
             attention,
+            review_cards,
         };
         self.sabi.register_patch_frames(patch_id, tracked_frames);
         self.sabi.register_patch_attention_report(patch_id, request.stage.clone(), request.attention_report_json);
