@@ -1,0 +1,19 @@
+[package]
+name = "aethereal-bloomery-swarm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Sans-I/O composable multi-stage SwarmGraph, CritiqueCard, and ACP orchestration state machine for Bloomery"
+
+[dependencies]
+aethereal-data = { path = "../aethereal-data" }
+toml = { version = "1", default-features = false, features = ["std", "parse", "serde"], optional = true }
+
+[features]
+default = []
+# Host `swarm.toml` manifest parsing via `toml`.
+manifest = ["dep:toml"]
+
+[lints]
+workspace = true
