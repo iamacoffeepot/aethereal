@@ -24,6 +24,7 @@ aethereal-bloomery-journal = { path = "../../../aethereal-bloomery-journal", def
 # `MediaResult` / `MediaRef` / `MediaType` for multimodal tool outputs such as `capture_frame` (ADR-0069).
 aethereal-bloomery-llm = { path = "../../../aethereal-bloomery-llm" }
 aethereal-bloomery-program = { path = "../../../aethereal-bloomery-program", default-features = false, features = ["guest"] }
+aethereal-bloomery-swarm = { path = "../../../aethereal-bloomery-swarm", default-features = false }
 aethereal-bloomery-tree = { path = "../../../aethereal-bloomery-tree", default-features = false, features = ["programs"] }
 # What `build_status` asks and answers: `BuildView`'s query and snapshot (ADR-0071).
 aethereal-bloomery-views = { path = "../views", default-features = false }

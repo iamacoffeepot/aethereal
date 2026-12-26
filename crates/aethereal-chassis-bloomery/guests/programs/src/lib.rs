@@ -24,6 +24,7 @@ mod inspect;
 mod sandbox;
 mod steer;
 mod submit;
+mod swarm;
 
 pub use agent::{
     AgentSnapshotList, AgentSpawned, AgentToolSnapshot, AgentTranscript, AgentTranscriptEntry, ListAgents,
@@ -57,6 +58,12 @@ pub use steer::{
 };
 pub use submit::{
     AttentionDischargeInput, EnqueuePatch, PatchEnqueued, PatchSubmitted, SubmitPatch, SubmitPatchProgram,
+};
+pub use swarm::{
+    SwarmBoardAck, SwarmBoardSlice, SwarmPostBoard, SwarmPostBoardProgram, SwarmProposeSuggestion,
+    SwarmProposeSuggestionProgram, SwarmPublishReport, SwarmPublishReportProgram, SwarmReadBoard,
+    SwarmReadBoardProgram, SwarmReportAck, SwarmSubmissionAck, SwarmSubmitArtifact, SwarmSubmitArtifactProgram,
+    SwarmSubmitVerdict, SwarmSubmitVerdictProgram, SwarmSuggestionAck, SwarmVerdictAck,
 };
 
 #[cfg(feature = "bundle")]
@@ -100,5 +107,11 @@ aethereal_bloomery_program::bundle!(
     ListUiSandboxesProgram,
     SpawnAgentProgram,
     ListAgentsProgram,
-    ReadAgentTranscriptProgram
+    ReadAgentTranscriptProgram,
+    SwarmReadBoardProgram,
+    SwarmPostBoardProgram,
+    SwarmSubmitArtifactProgram,
+    SwarmSubmitVerdictProgram,
+    SwarmProposeSuggestionProgram,
+    SwarmPublishReportProgram
 );

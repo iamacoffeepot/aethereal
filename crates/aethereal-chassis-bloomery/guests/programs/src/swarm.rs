@@ -1,0 +1,316 @@
+//! Role-fenced Swarm MCP tool programs offered to ACP swarm slots via `PermissionPolicy::OfferedToolsOnly`
+//! (`swarm_read_board`, `swarm_post_board`, `swarm_submit_artifact`, `swarm_submit_verdict`,
+//! `swarm_propose_suggestion`, and `swarm_publish_report`; Bloomery ADR-0006, ADR-0070).
+
+use aethereal_bloomery_effects::tools::{CallToolEnv as _, CallToolRequest};
+use aethereal_bloomery_program::{Env, FaultError, Program, ProgramName, Sampled};
+use aethereal_bloomery_swarm::{MustFixItem, NodeId, SuggestionCategory, SwarmBoardPosted, VerdictKind};
+use aethereal_data::{Digest, Plain, Str};
+use aethereal_tools::ToolSpec;
+use alloc::vec::Vec;
+
+/// Input for `swarm_read_board`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.swarm.read_board")]
+pub struct SwarmReadBoard {
+    /// Target swarm run identifier.
+    pub run_id: Str,
+    /// Return posts with sequence number strictly greater than `since_seq`.
+    pub since_seq: u64,
+    /// Maximum number of posts returned.
+    pub limit: u32,
+}
+
+/// Output of `swarm_read_board`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.swarm.board_slice")]
+pub struct SwarmBoardSlice {
+    /// Matching posts ordered oldest-first.
+    pub posts: Vec<SwarmBoardPosted>,
+    /// Highest sequence number observed in this slice (or `since_seq` when empty).
+    pub head_seq: u64,
+}
+
+impl ToolSpec for SwarmReadBoard {
+    const NAME: &'static str = "swarm_read_board";
+    const DOC: &'static str =
+        "Reads chronological posts from the active project's Swarm Board after `since_seq` up to `limit`.";
+    type Input = Self;
+    type Output = SwarmBoardSlice;
+}
+
+/// Input for `swarm_post_board`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.swarm.post_board")]
+pub struct SwarmPostBoard {
+    /// Target swarm run identifier.
+    pub run_id: Str,
+    /// Message kind tag (`"handoff"`, `"note"`, `"analysis"`).
+    pub kind: Str,
+    /// Concise board post body.
+    pub body: Str,
+    /// Optional artifact or render digests attached to the post.
+    pub artifact_digests: Vec<Digest>,
+}
+
+/// Output of `swarm_post_board`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.swarm.board_ack")]
+pub struct SwarmBoardAck {
+    /// Assigned monotonic sequence number on the Swarm Board.
+    pub seq: u64,
+}
+
+impl ToolSpec for SwarmPostBoard {
+    const NAME: &'static str = "swarm_post_board";
+    const DOC: &'static str = "Appends a durable status note or handoff post onto the active project's Swarm Board.";
+    type Input = Self;
+    type Output = SwarmBoardAck;
+}
+
+/// Input for `swarm_submit_artifact`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.swarm.submit_artifact")]
+pub struct SwarmSubmitArtifact {
+    /// Target swarm run identifier.
+    pub run_id: Str,
+    /// Submitting worker node id.
+    pub node_id: NodeId,
+    /// Isolated branch containing the worker's committed changes, if any.
+    pub branch: Option<Str>,
+    /// Short metric/outcome summary for the Stage Receipt.
+    pub summary: Str,
+    /// Emitted visual or build artifact digests.
+    pub artifact_digests: Vec<Digest>,
+}
+
+/// Output of `swarm_submit_artifact`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.swarm.submission_ack")]
+pub struct SwarmSubmissionAck {
+    /// Whether the submission was recorded and handed to the next graph edge.
+    pub accepted: bool,
+    /// Resulting routing summary.
+    pub note: Str,
+}
+
+impl ToolSpec for SwarmSubmitArtifact {
+    const NAME: &'static str = "swarm_submit_artifact";
+    const DOC: &'static str =
+        "Marks a Worker turn complete and submits its branch and artifact digests to downstream ExpertGates.";
+    type Input = Self;
+    type Output = SwarmSubmissionAck;
+}
+
+/// Input for `swarm_submit_verdict`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.swarm.submit_verdict")]
+pub struct SwarmSubmitVerdict {
+    /// Target swarm run identifier.
+    pub run_id: Str,
+    /// Evaluating `ExpertGate` node id.
+    pub gate_id: NodeId,
+    /// Panelist identifier (blinded to sibling panelists during evaluation).
+    pub judge_id: Str,
+    /// Machine-routable verdict kind (`Pass`, `Rework`, `Analysis`, or `TasteFork`).
+    pub kind: VerdictKind,
+    /// Concise evidence-backed summary.
+    pub summary: Str,
+    /// Bounded actionable defects (capped at 5 on aggregation).
+    pub must_fix: Vec<MustFixItem>,
+    /// Verified traits that downstream rework rounds must preserve.
+    pub do_not_regress: Vec<Str>,
+}
+
+/// Output of `swarm_submit_verdict`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.swarm.verdict_ack")]
+pub struct SwarmVerdictAck {
+    /// Whether panel quorum has been reached and routed.
+    pub quorum_reached: bool,
+    /// Resulting routing summary.
+    pub note: Str,
+}
+
+impl ToolSpec for SwarmSubmitVerdict {
+    const NAME: &'static str = "swarm_submit_verdict";
+    const DOC: &'static str =
+        "Submits a structured Pass, Rework, Analysis, or TasteFork verdict from a blind or adversarial ExpertGate.";
+    type Input = Self;
+    type Output = SwarmVerdictAck;
+}
+
+/// Input for `swarm_propose_suggestion`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.swarm.propose_suggestion")]
+pub struct SwarmProposeSuggestion {
+    /// Target swarm run identifier.
+    pub run_id: Str,
+    /// Category column (`Perf`, `Boilerplate`, `Simplify`, `Consistency`).
+    pub category: SuggestionCategory,
+    /// Normalized deduplication key paired with `category`.
+    pub dedupe_key: Str,
+    /// Concise suggestion title.
+    pub title: Str,
+    /// File path or symbol location.
+    pub location: Str,
+    /// Short rationale explaining the expected improvement.
+    pub rationale: Str,
+}
+
+/// Output of `swarm_propose_suggestion`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.swarm.suggestion_ack")]
+pub struct SwarmSuggestionAck {
+    /// Assigned or deduplicated suggestion identifier.
+    pub suggestion_id: Str,
+    /// True when merged into an existing deduplicated row rather than creating a new one.
+    pub deduplicated: bool,
+}
+
+impl ToolSpec for SwarmProposeSuggestion {
+    const NAME: &'static str = "swarm_propose_suggestion";
+    const DOC: &'static str =
+        "Proposes a read-only hygiene suggestion into the project's deduplicated Advisor Table without mutating code.";
+    type Input = Self;
+    type Output = SwarmSuggestionAck;
+}
+
+/// Input for `swarm_publish_report`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.swarm.publish_report")]
+pub struct SwarmPublishReport {
+    /// Target swarm run identifier.
+    pub run_id: Str,
+    /// Synthesizing `Council` node id.
+    pub node_id: NodeId,
+    /// Concise report title.
+    pub title: Str,
+    /// Markdown report body or ranked decision table.
+    pub body: Str,
+}
+
+/// Output of `swarm_publish_report`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.swarm.report_ack")]
+pub struct SwarmReportAck {
+    /// Sequence number of the board entry recording the published report.
+    pub seq: u64,
+}
+
+impl ToolSpec for SwarmPublishReport {
+    const NAME: &'static str = "swarm_publish_report";
+    const DOC: &'static str = "Publishes a synthesized read-only Council decision table or audit report to the Owner.";
+    type Input = Self;
+    type Output = SwarmReportAck;
+}
+
+/// Program wrapper forwarding `swarm_read_board` to the host `SwarmDirector`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SwarmReadBoardProgram;
+
+impl Program for SwarmReadBoardProgram {
+    const NAME: ProgramName = ProgramName::new("bloomery.swarm.read_board");
+    const DOC: &'static str = SwarmReadBoard::DOC;
+
+    type Mode = Sampled<(CallToolRequest,)>;
+    type Input = SwarmReadBoard;
+    type Result = SwarmBoardSlice;
+
+    async fn run(&self, input: &SwarmReadBoard, env: &mut Env<Self::Mode>) -> Result<SwarmBoardSlice, FaultError> {
+        Ok(env.call_typed(input).await?)
+    }
+}
+
+/// Program wrapper forwarding `swarm_post_board` to the host `SwarmDirector`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SwarmPostBoardProgram;
+
+impl Program for SwarmPostBoardProgram {
+    const NAME: ProgramName = ProgramName::new("bloomery.swarm.post_board");
+    const DOC: &'static str = SwarmPostBoard::DOC;
+
+    type Mode = Sampled<(CallToolRequest,)>;
+    type Input = SwarmPostBoard;
+    type Result = SwarmBoardAck;
+
+    async fn run(&self, input: &SwarmPostBoard, env: &mut Env<Self::Mode>) -> Result<SwarmBoardAck, FaultError> {
+        Ok(env.call_typed(input).await?)
+    }
+}
+
+/// Program wrapper forwarding `swarm_submit_artifact` to the host `SwarmDirector`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SwarmSubmitArtifactProgram;
+
+impl Program for SwarmSubmitArtifactProgram {
+    const NAME: ProgramName = ProgramName::new("bloomery.swarm.submit_artifact");
+    const DOC: &'static str = SwarmSubmitArtifact::DOC;
+
+    type Mode = Sampled<(CallToolRequest,)>;
+    type Input = SwarmSubmitArtifact;
+    type Result = SwarmSubmissionAck;
+
+    async fn run(
+        &self,
+        input: &SwarmSubmitArtifact,
+        env: &mut Env<Self::Mode>,
+    ) -> Result<SwarmSubmissionAck, FaultError> {
+        Ok(env.call_typed(input).await?)
+    }
+}
+
+/// Program wrapper forwarding `swarm_submit_verdict` to the host `SwarmDirector`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SwarmSubmitVerdictProgram;
+
+impl Program for SwarmSubmitVerdictProgram {
+    const NAME: ProgramName = ProgramName::new("bloomery.swarm.submit_verdict");
+    const DOC: &'static str = SwarmSubmitVerdict::DOC;
+
+    type Mode = Sampled<(CallToolRequest,)>;
+    type Input = SwarmSubmitVerdict;
+    type Result = SwarmVerdictAck;
+
+    async fn run(&self, input: &SwarmSubmitVerdict, env: &mut Env<Self::Mode>) -> Result<SwarmVerdictAck, FaultError> {
+        Ok(env.call_typed(input).await?)
+    }
+}
+
+/// Program wrapper forwarding `swarm_propose_suggestion` to the host `SwarmDirector`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SwarmProposeSuggestionProgram;
+
+impl Program for SwarmProposeSuggestionProgram {
+    const NAME: ProgramName = ProgramName::new("bloomery.swarm.propose_suggestion");
+    const DOC: &'static str = SwarmProposeSuggestion::DOC;
+
+    type Mode = Sampled<(CallToolRequest,)>;
+    type Input = SwarmProposeSuggestion;
+    type Result = SwarmSuggestionAck;
+
+    async fn run(
+        &self,
+        input: &SwarmProposeSuggestion,
+        env: &mut Env<Self::Mode>,
+    ) -> Result<SwarmSuggestionAck, FaultError> {
+        Ok(env.call_typed(input).await?)
+    }
+}
+
+/// Program wrapper forwarding `swarm_publish_report` to the host `SwarmDirector`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SwarmPublishReportProgram;
+
+impl Program for SwarmPublishReportProgram {
+    const NAME: ProgramName = ProgramName::new("bloomery.swarm.publish_report");
+    const DOC: &'static str = SwarmPublishReport::DOC;
+
+    type Mode = Sampled<(CallToolRequest,)>;
+    type Input = SwarmPublishReport;
+    type Result = SwarmReportAck;
+
+    async fn run(&self, input: &SwarmPublishReport, env: &mut Env<Self::Mode>) -> Result<SwarmReportAck, FaultError> {
+        Ok(env.call_typed(input).await?)
+    }
+}

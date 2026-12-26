@@ -27,10 +27,10 @@ pub use critique::{
     offered_tools, painterly_medium_panel, pixel_parity_gate, portrait_autopsy_panel,
 };
 pub use events::{
-    PauseReason, SuggestionCategory, SuggestionResolution, SuggestionStatus, SwarmArtifactRequested, SwarmBoardPosted,
-    SwarmEffect, SwarmEvent, SwarmGraphMutated, SwarmNodeTransitioned, SwarmRunCompleted, SwarmRunPaused,
-    SwarmRunResumed, SwarmRunStarted, SwarmSuggestionProposed, SwarmSuggestionResolved, SwarmTasteForkAnswered,
-    SwarmTasteForkRaised, SwarmVerdictRecorded,
+    NodePhase, PauseReason, SuggestionCategory, SuggestionResolution, SuggestionStatus, SwarmArtifactRequested,
+    SwarmBoardPosted, SwarmEffect, SwarmEvent, SwarmGraphMutated, SwarmHeadAdvanced, SwarmNodeTransitioned,
+    SwarmRunCompleted, SwarmRunPaused, SwarmRunResumed, SwarmRunStarted, SwarmSuggestionProposed,
+    SwarmSuggestionResolved, SwarmTasteForkAnswered, SwarmTasteForkRaised, SwarmVerdictRecorded,
 };
 pub use graph::{
     DEFAULT_MAX_CONCURRENT_SESSIONS, DEFAULT_MAX_REWORK_ROUNDS, DEFAULT_MAX_TURNS, DEFAULT_TURN_TIMEOUT_MILLIS,

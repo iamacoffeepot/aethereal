@@ -3,11 +3,11 @@
 
 use crate::critique::{InfoFence, PanelVerdict};
 use crate::graph::{NodeId, SlotConfig, StageId, SwarmGraph, SwarmGraphOp};
-use aethereal_data::{Digest, Plain, Str};
+use aethereal_data::{Digest, Evolve, Plain, Str};
 use alloc::vec::Vec;
 
 /// Lifecycle phase of a single node inside a running swarm.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.swarm.node_phase")]
 pub enum NodePhase {
     /// Node is idle and waiting for an incoming baton.
@@ -26,7 +26,7 @@ pub enum NodePhase {
 }
 
 /// Category column for background `Watcher` suggestions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Plain, Evolve)]
 #[kind(name = "bloomery.swarm.suggestion_category")]
 pub enum SuggestionCategory {
     /// Performance optimization opportunity.
@@ -40,7 +40,7 @@ pub enum SuggestionCategory {
 }
 
 /// Current lifecycle state of a suggestion row in the Advisor Table.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.swarm.suggestion_status")]
 pub enum SuggestionStatus {
     /// Active suggestion awaiting owner triage.
@@ -53,7 +53,7 @@ pub enum SuggestionStatus {
 }
 
 /// Owner action resolving an open suggestion.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.swarm.suggestion_resolution")]
 pub enum SuggestionResolution {
     /// Convert the suggestion into an actionable task on the active swarm.
@@ -63,7 +63,7 @@ pub enum SuggestionResolution {
 }
 
 /// Why a swarm run entered `Paused`.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.swarm.pause_reason")]
 pub enum PauseReason {
     /// Owner clicked `Pause`.
@@ -93,7 +93,7 @@ pub enum PauseReason {
 }
 
 /// Journal event 1: a new swarm run was launched inside a single isolated project.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.swarm.run_started")]
 pub struct SwarmRunStarted {
     /// Unique run identifier.
@@ -107,7 +107,7 @@ pub struct SwarmRunStarted {
 }
 
 /// Journal event 2: live topology mutation recorded against `run_id`.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.swarm.graph_mutated")]
 pub struct SwarmGraphMutated {
     /// Target run identifier.
@@ -119,7 +119,7 @@ pub struct SwarmGraphMutated {
 }
 
 /// Journal event 3: a node transitioned lifecycle phase (including ACP turn completion).
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.swarm.node_transitioned")]
 pub struct SwarmNodeTransitioned {
     /// Target run identifier.
@@ -137,7 +137,7 @@ pub struct SwarmNodeTransitioned {
 }
 
 /// Journal event 4: a message, handoff, or owner directive was posted to the shared Swarm Board.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.swarm.board_posted")]
 pub struct SwarmBoardPosted {
     /// Target run identifier.
@@ -155,7 +155,7 @@ pub struct SwarmBoardPosted {
 }
 
 /// Journal event 5: an `ExpertGate` recorded an aggregated [`PanelVerdict`].
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.swarm.verdict_recorded")]
 pub struct SwarmVerdictRecorded {
     /// Target run identifier.
@@ -167,7 +167,7 @@ pub struct SwarmVerdictRecorded {
 }
 
 /// Journal event 6: a read-only `Watcher` proposed a suggestion row for the Advisor Table.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.swarm.suggestion_proposed")]
 pub struct SwarmSuggestionProposed {
     /// Target run identifier.
@@ -187,7 +187,7 @@ pub struct SwarmSuggestionProposed {
 }
 
 /// Journal event 7: the owner promoted or dismissed an Advisor suggestion.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.swarm.suggestion_resolved")]
 pub struct SwarmSuggestionResolved {
     /// Target run identifier.
@@ -201,7 +201,7 @@ pub struct SwarmSuggestionResolved {
 }
 
 /// Journal event 8: a subjective or split decision escalated to the Owner Inbox.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.swarm.taste_fork_raised")]
 pub struct SwarmTasteForkRaised {
     /// Target run identifier.
@@ -219,7 +219,7 @@ pub struct SwarmTasteForkRaised {
 }
 
 /// Journal event 9: the owner answered a waiting `TasteFork`.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.swarm.taste_fork_answered")]
 pub struct SwarmTasteForkAnswered {
     /// Target run identifier.
@@ -233,7 +233,7 @@ pub struct SwarmTasteForkAnswered {
 }
 
 /// Journal event 10: a worker requested a read-only pinned artifact from another isolated Bloomery project.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.swarm.artifact_requested")]
 pub struct SwarmArtifactRequested {
     /// Requesting run identifier.
@@ -251,7 +251,7 @@ pub struct SwarmArtifactRequested {
 }
 
 /// Journal event 11: the swarm paused and hibernated active sessions.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.swarm.run_paused")]
 pub struct SwarmRunPaused {
     /// Target run identifier.
@@ -261,7 +261,7 @@ pub struct SwarmRunPaused {
 }
 
 /// Journal event 12: the owner resumed a paused swarm.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.swarm.run_resumed")]
 pub struct SwarmRunResumed {
     /// Target run identifier.
@@ -269,7 +269,7 @@ pub struct SwarmRunResumed {
 }
 
 /// Journal event 13: the swarm completed cleanly (or was stopped permanently).
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.swarm.run_completed")]
 pub struct SwarmRunCompleted {
     /// Target run identifier.
@@ -279,7 +279,7 @@ pub struct SwarmRunCompleted {
 }
 
 /// Canonical head advancement notification triggering deduplicated read-only `Watcher` waves past cooldown.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.swarm.head_advanced")]
 pub struct SwarmHeadAdvanced {
     /// Target run identifier.
@@ -291,7 +291,7 @@ pub struct SwarmHeadAdvanced {
 }
 
 /// Input event fed into [`crate::machine::advance`].
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.swarm.event")]
 pub enum SwarmEvent {
     /// Launch a new swarm run.
@@ -325,7 +325,7 @@ pub enum SwarmEvent {
 }
 
 /// Host effect emitted by [`crate::machine::advance`] for `SwarmDirector` to execute over ACP, Queue, or `StageBus`.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.swarm.effect")]
 pub enum SwarmEffect {
     /// Ensure an ACP session exists for `node_id` with its host-enforced [`InfoFence`].

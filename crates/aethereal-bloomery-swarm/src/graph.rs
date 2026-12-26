@@ -2,7 +2,7 @@
 //! journal-versioned live mutation operations (Bloomery ADR-0006).
 
 use crate::critique::{CritiqueCard, InfoFence};
-use aethereal_data::{Digest, Plain, Str, text};
+use aethereal_data::{Digest, Evolve, Plain, Str, text};
 use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 use core::error::Error;
@@ -24,7 +24,7 @@ pub const DEFAULT_TURN_TIMEOUT_MILLIS: u64 = 1_800_000;
 pub const DEFAULT_WATCHER_COOLDOWN_MILLIS: u64 = 900_000;
 
 /// Stable identifier of a [`Stage`] inside a [`SwarmGraph`].
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Plain, Evolve)]
 #[kind(name = "bloomery.swarm.stage_id")]
 pub struct StageId(pub Str);
 
@@ -43,7 +43,7 @@ impl StageId {
 }
 
 /// Stable identifier of a [`Node`] inside a [`SwarmGraph`].
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Plain, Evolve)]
 #[kind(name = "bloomery.swarm.node_id")]
 pub struct NodeId(pub Str);
 
@@ -62,7 +62,7 @@ impl NodeId {
 }
 
 /// Stable identifier of an [`Edge`] inside a [`SwarmGraph`].
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Plain, Evolve)]
 #[kind(name = "bloomery.swarm.edge_id")]
 pub struct EdgeId(pub Str);
 
@@ -81,7 +81,7 @@ impl EdgeId {
 }
 
 /// Where an ACP slot runs: a local trusted profile or a remote Streamable HTTP/WebSocket ACP worker endpoint.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.swarm.slot_transport")]
 pub enum SlotTransport {
     /// Trusted local stdio ACP profile registered with `aethereal-acp` (for example, `"agy"`).
@@ -103,7 +103,7 @@ impl Default for SlotTransport {
 }
 
 /// Model, transport, and tool-fence configuration bound to a `Worker`, `ExpertGate`, or `Watcher` node.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.swarm.slot_config")]
 pub struct SlotConfig {
     /// Local profile or remote ACP endpoint.
@@ -125,7 +125,7 @@ impl SlotConfig {
 }
 
 /// Locked ground-truth oracle attached to a stage or node before execution begins.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.swarm.oracle_ref")]
 pub struct OracleRef {
     /// Human-readable label (for example, `"refs/cast_reference_sheet.png"` or `"frame_budget_millis = 1.0"`).
@@ -151,7 +151,7 @@ impl OracleRef {
 }
 
 /// One of the six typed node kinds in a [`SwarmGraph`].
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.swarm.node_kind")]
 pub enum NodeKind {
     /// Immutable locked ground truth wired into downstream stages or gates.
@@ -190,7 +190,7 @@ pub enum NodeKind {
 }
 
 /// One typed node placed inside a [`Stage`] of a [`SwarmGraph`].
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.swarm.node")]
 pub struct Node {
     /// Stable unique node identifier.
@@ -204,7 +204,7 @@ pub struct Node {
 }
 
 /// Logical grouping of nodes forming one step of a multi-stage [`SwarmGraph`].
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.swarm.stage")]
 pub struct Stage {
     /// Stable unique stage identifier.
@@ -216,7 +216,7 @@ pub struct Stage {
 }
 
 /// Condition under which an [`Edge`] routes the baton from `from` to `to`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.swarm.edge_condition")]
 pub enum EdgeCondition {
     /// Unconditional handoff (for example, `Oracle -> Worker` or `Worker -> ExpertGate`).
@@ -232,7 +232,7 @@ pub enum EdgeCondition {
 }
 
 /// Directed baton edge between two nodes inside a [`SwarmGraph`].
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.swarm.edge")]
 pub struct Edge {
     /// Stable unique edge identifier.
@@ -246,7 +246,7 @@ pub struct Edge {
 }
 
 /// When the swarm pauses to ask for human input.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.swarm.pause_policy")]
 pub enum PausePolicy {
     /// Run autonomously until completion or stability limits.
@@ -259,7 +259,7 @@ pub enum PausePolicy {
 }
 
 /// Hard stability bounds protecting CPU, API quota, and rework loops.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.swarm.limits")]
 pub struct SwarmLimits {
     /// Maximum ACP sessions executing simultaneously.
@@ -287,7 +287,7 @@ impl Default for SwarmLimits {
 }
 
 /// Complete, versioned, project-isolated swarm topology.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.swarm.graph")]
 pub struct SwarmGraph {
     /// Monotonic version incremented on every `SwarmGraphMutated` batch.
@@ -513,7 +513,7 @@ fn dfs_forward(
 }
 
 /// One atomic live topology mutation operation carried inside `SwarmGraphMutated`.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Eq, Plain, Evolve)]
 #[kind(name = "bloomery.swarm.graph_op")]
 pub enum SwarmGraphOp {
     /// Adds a new stage to the graph.
