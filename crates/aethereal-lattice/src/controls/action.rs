@@ -4,7 +4,8 @@
 //! across `Ready` and `Disabled` states (zero layout shift), blocks clicks/keys/focus/hover via `Button::disabled` when
 //! `Busy` or `Disabled`, and attaches a high-contrast [`Tooltip`] whenever a hint, icon label, or disabled reason is set.
 
-use super::{Shape, StatusIcon, Tone};
+use super::Tone;
+use super::icon::BusySpinner;
 use crate::icons::Icon;
 use crate::palette::{Ink, Palette, Surface};
 use crate::styles::{RADIUS_CONTROL_PIXELS, Spacing, button, mono_small, mono_wrap_small, surfaced};
@@ -22,8 +23,11 @@ const ICON_BUTTON_PIXELS: f32 = 28.0;
 /// Visual size of the icon rendered inside an [`IconButton`], in logical pixels.
 const ICON_GLYPH_PIXELS: f32 = 14.0;
 
-/// Visual size of the busy status mark inside [`ActionButton`] and [`IconButton`], in logical pixels.
-const BUSY_MARK_PIXELS: f32 = 10.0;
+/// Visual size of the busy spinner icon inside [`ActionButton`], in logical pixels.
+const BUSY_MARK_PIXELS: f32 = 12.0;
+
+/// Restrained tactile press scale applied to interactive [`ActionButton`] controls.
+const ACTION_PRESS_SCALE: f32 = 0.985;
 
 /// Maximum width of action and icon hover tooltips, in logical pixels.
 const TOOLTIP_MAX_WIDTH_PIXELS: f32 = 280.0;
@@ -117,9 +121,10 @@ aethereal_ui::style! {
         gap: Spacing::Xs.gap_columns(),
         shrink: 0.0,
     }
-    busy_slot {
+    busy_slot(p: &Palette, ink: Ink) {
         width: Length::Pixels(BUSY_MARK_PIXELS),
         height: Length::Pixels(BUSY_MARK_PIXELS),
+        colour: p.ink(ink),
         shrink: 0.0,
     }
     icon_glyph(p: &Palette, ink: Ink) {
@@ -148,6 +153,9 @@ fn action_button_style(palette: &Palette, role: ActionRole, state: &ActionState)
     style.radius = RADIUS_CONTROL_PIXELS;
     style.padding = Spacing::pad_xy(Spacing::Md, Spacing::Xs);
     style.justify_content = Distribute::Center;
+    if !state.is_disabled() {
+        style.press_scale = Some(ACTION_PRESS_SCALE);
+    }
     if matches!(state, ActionState::Disabled(_)) {
         style.border = Border { width: role.tone().border(palette).width, colour: Colour::CLEAR };
     }
@@ -240,9 +248,9 @@ impl<E: Event> Element for ActionButton<E> {
         let mut row_children = Vec::with_capacity(2);
         if state.is_busy() {
             row_children.push(Element::styled(
-                StatusIcon { shape: Shape::HalfRing, colour: palette.ink(label_ink) },
+                BusySpinner::new(Icon::Refresh.source()),
                 Segment::Place(0),
-                busy_slot(),
+                busy_slot(&palette, label_ink),
                 Vec::new(),
             ));
         }
@@ -304,9 +312,9 @@ impl<E: Event> Element for IconButton<E> {
 
         let glyph = if state.is_busy() {
             Element::styled(
-                StatusIcon { shape: Shape::HalfRing, colour: palette.ink(ink) },
+                BusySpinner::new(Icon::Refresh.source()),
                 Segment::Place(0),
-                busy_slot(),
+                icon_glyph(&palette, ink),
                 Vec::new(),
             )
         } else {
@@ -331,9 +339,12 @@ impl<E: Event> Element for IconButton<E> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ActionRole, ActionState};
+    use super::{ACTION_PRESS_SCALE, ActionRole, ActionState, action_button_style, icon_button_style};
     use crate::controls::Tone;
+    use crate::palette::{Palette, Theme};
+    use crate::styles::{button, chip, cta_button, menu_item, toned};
     use aethereal_data::text;
+    use aethereal_ui::{Motion, Transition};
 
     #[test]
     fn action_role_and_state_map_to_expected_tones_and_availability() {
@@ -358,5 +369,33 @@ mod tests {
 
         assert_eq!(ActionState::enabled(true, text!("Unused")), ActionState::Ready);
         assert_eq!(ActionState::enabled(false, text!("Locked")), ActionState::Disabled(text!("Locked")));
+    }
+
+    #[test]
+    fn lattice_button_styles_bake_fast_transition_and_restrained_press_scale() {
+        // Catches dropped hover/press transition curves on shared tones or missing/over-eager press_scale on primary
+        // and action buttons (and ensures disabled actions stay static with press_scale = None).
+        let palette = Palette::new(Theme::Lichen);
+        let fast = Motion::Ease(Transition::fast());
+        for tone in [Tone::Neutral, Tone::Active, Tone::Ghost, Tone::Danger, Tone::Chip] {
+            assert_eq!(toned(&palette, tone).transition, fast);
+            assert_eq!(button(&palette, tone).transition, fast);
+            assert_eq!(cta_button(&palette, tone).transition, fast);
+            assert_eq!(chip(&palette, tone).transition, fast);
+            assert_eq!(menu_item(&palette, tone).transition, fast);
+            assert_eq!(cta_button(&palette, tone).press_scale, Some(ACTION_PRESS_SCALE));
+        }
+
+        let ready_action = action_button_style(&palette, ActionRole::Primary, &ActionState::Ready);
+        assert_eq!(ready_action.transition, fast);
+        assert_eq!(ready_action.press_scale, Some(ACTION_PRESS_SCALE));
+
+        let disabled_action =
+            action_button_style(&palette, ActionRole::Primary, &ActionState::disabled(text!("Locked")));
+        assert_eq!(disabled_action.press_scale, None);
+
+        let ready_icon = icon_button_style(&palette, ActionRole::Ghost, &ActionState::Ready);
+        assert_eq!(ready_icon.transition, fast);
+        assert_eq!(ready_icon.press_scale, None);
     }
 }

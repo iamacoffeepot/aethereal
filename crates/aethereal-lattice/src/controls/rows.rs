@@ -11,16 +11,25 @@
 //! }
 //! ```
 
+use crate::icons::Icon;
 use crate::palette::{Ink, Palette};
-use crate::styles::{disclosed, full_width, gap, heading, margin, mono, mono_small, pad, row_between, rule_across};
+use crate::styles::{disclosed, full_width, gap, heading, margin, mono_small, pad, row_between, rule_across};
 use aethereal_render::text::{Align, Colour};
 use aethereal_ui::prelude::*;
+use aethereal_ui::widgets::PictureFit;
+use core::f32::consts::FRAC_PI_2;
 
 /// How wide a [`LabeledSlider`]'s label is, in logical pixels, so the sliders of a panel line up.
 const SLIDER_LABEL_PIXELS: f32 = 110.0;
 
 /// How wide a [`LabeledSlider`]'s readout is, in logical pixels: room for a figure and its unit.
 const READOUT_PIXELS: f32 = 64.0;
+
+/// Side length of a [`Disclosure`]'s rotating chevron icon, in logical pixels.
+const DISCLOSURE_CHEVRON_PIXELS: f32 = 12.0;
+
+/// Duration of a [`Disclosure`]'s chevron rotation transition, in milliseconds.
+const DISCLOSURE_CHEVRON_TRANSITION_MILLIS: u32 = 120;
 
 aethereal_ui::style! {
     switch(p: &Palette) { font_size: 12.0, shrink: 0.0, colour: p.ink(Ink::Lichen) }
@@ -37,8 +46,15 @@ aethereal_ui::style! {
         align_items: Alignment::Center,
         shrink: 0.0,
         background: Colour::CLEAR,
+        transition: Transition::fast(),
     }
-    mark(p: &Palette): mono(p, Ink::Dim) { width: Length::Pixels(10.0) }
+    disclosure_chevron(p: &Palette) {
+        width: Length::Pixels(DISCLOSURE_CHEVRON_PIXELS),
+        height: Length::Pixels(DISCLOSURE_CHEVRON_PIXELS),
+        colour: p.ink(Ink::Dim),
+        shrink: 0.0,
+        transition: Transition::ease(DISCLOSURE_CHEVRON_TRANSITION_MILLIS, Easing::EaseOutCubic),
+    }
 }
 
 aethereal_ui::widget! {
@@ -105,8 +121,8 @@ aethereal_ui::widget! {
 }
 
 aethereal_ui::widget! {
-    /// A collapsible disclosure section whose header toggles its caller-supplied `children`, marked with a minus
-    /// while `open` and a plus while shut, as the engine's fonts hold no triangles, raising `toggle` when pressed.
+    /// A collapsible disclosure section whose header toggles its caller-supplied `children`, marked with a chevron
+    /// that rotates smoothly between `0°` (shut) and `90°` (`open`), raising `toggle` when pressed.
     pub struct Disclosure {
         palette: Palette,
         label: Str,
@@ -116,8 +132,12 @@ aethereal_ui::widget! {
 
     Column { style: disclosure,
         Button { style: disclosure_head, click => toggle,
-            Text { show: open, style: mark(&palette), "−" }
-            Text { show: !open, style: mark(&palette), "+" }
+            Svg {
+                style: disclosure_chevron(&palette),
+                source: Icon::ChevronRight.source(),
+                fit: PictureFit::Contain,
+                angle: if open { FRAC_PI_2 } else { 0.0 },
+            }
             Text { style: mono_small(&palette, Ink::Text), text: label }
         }
         Column { show: open, style: disclosed, children }

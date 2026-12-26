@@ -9,7 +9,7 @@
 use super::press::{drop_ring, ring};
 use crate::fonts::Measuring;
 use crate::input::{Event, Hears, Input, Key, KeyCode, Pointing, Raised, Raises, Raising, Used, is_carry_tag};
-use crate::style::Style;
+use crate::style::{Easing, Motion, Style, Transition};
 use crate::widget::{Arrange, Draws, Laid, Offer, Offered, Quad, Sample, Widget};
 use aethereal_data::Plain;
 use aethereal_math::{Rect2, Vec2};
@@ -43,6 +43,18 @@ const TRACK_STRENGTH: f32 = 0.35;
 
 /// How much a slider's knob grows while the pointer is over it or drags it, in logical pixels.
 const GROWTH: f32 = 2.0;
+
+/// Extra soft ring expansion around a hovered or dragged slider knob, in logical pixels.
+const RING_HALO_PIXELS: f32 = 3.0;
+
+/// Peak alpha multiplier of the hover/drag accent halo ring around the slider knob.
+const RING_HALO_ALPHA: f32 = 0.28;
+
+/// Duration of the slider knob hover/drag growth transition, in milliseconds.
+const KNOB_TRANSITION_MILLIS: u32 = 110;
+
+/// Custom animation channel slot for smooth slider knob radius and halo growth (`0.0 = rest`, `1.0 = active`).
+const KNOB_GROWTH_SLOT: u16 = 0;
 
 /// A value between `min` and `max`, set along the slider's box from left to right, raising `change` with each new
 /// value; each a whole number of `step`s from `min`, or any value with a step of zero.
@@ -183,6 +195,10 @@ impl<E: Event> Widget for Slider<E> {
         Arrange::Leaf
     }
 
+    fn same_layout(&self, _: &Self) -> bool {
+        true
+    }
+
     /// The width it is offered, or ten ems with none, and one em down, at its style's font size.
     fn measure(&self, style: &Style, measuring: &mut Measuring<'_>, offer: Offer) -> Vec2 {
         let em = style.font_size * measuring.scale();
@@ -211,13 +227,26 @@ impl<E: Event> Widget for Slider<E> {
         draws.quad(bar(track, faint));
         draws.quad(bar(filled, style.colour));
         let lively = !self.disabled && (sliding.hovered || sliding.dragging);
-        let grown = if lively {
-            GROWTH * laid.scale
+        let target = if lively {
+            1.0
         } else {
             0.0
         };
+        let motion = Motion::Ease(Transition::ease(KNOB_TRANSITION_MILLIS, Easing::EaseOutCubic));
+        let growth_factor = draws.animate_scalar(KNOB_GROWTH_SLOT, target, motion).clamp(0.0, 1.0);
+        let grown = GROWTH * laid.scale * growth_factor;
         let side = track.height() + grown * 2.0;
         let middle = Vec2::new(filled.max.x, track.min.y + track.height() / 2.0);
+        if lively || growth_factor > 0.0 {
+            let halo_pad = RING_HALO_PIXELS * laid.scale * growth_factor;
+            let halo_side = side + halo_pad * 2.0;
+            let halo_rect = Rect2::from_origin_size(
+                middle - Vec2::new(halo_side / 2.0, halo_side / 2.0),
+                Vec2::new(halo_side, halo_side),
+            );
+            let halo_colour = Colour { alpha: style.colour.alpha * RING_HALO_ALPHA * growth_factor, ..style.colour };
+            draws.quad(Quad { radius: halo_side / 2.0, ..bar(halo_rect, halo_colour) });
+        }
         let knob = Rect2::from_origin_size(middle - Vec2::new(side / 2.0, side / 2.0), Vec2::new(side, side));
         draws.quad(Quad { radius: side / 2.0, ..bar(knob, Colour::WHITE) });
         if self.disabled {

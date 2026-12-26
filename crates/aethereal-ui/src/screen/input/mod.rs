@@ -238,6 +238,9 @@ impl Screen {
         {
             self.press_main(&path, entry, (Vec2::new(x, y), presses), &mut heard);
         }
+        if matches!(pointing, Pointing::Down { .. }) {
+            self.unkept.animator.note_activity(&path);
+        }
         let before = heard.raised.len();
         self.input(&path, &mut heard, |widget, state, input| widget.pointed(state, pointing, input));
         let clicked = matches!(pointing, Pointing::Up { button: Button::Main, over: true, .. });
@@ -399,12 +402,14 @@ impl Screen {
             KeyEvent::Text { text } if screen => {
                 let focused = self.table.focus().clone();
                 if let (Focus::On(path), Typed::Focus) = (focused, self.typed) {
+                    self.unkept.animator.note_activity(&path);
                     self.input(&path, &mut heard, |widget, state, input| widget.typed(state, &text, input));
                 }
             }
             KeyEvent::Composing { text, caret } if screen => {
                 let focused = self.table.focus().clone();
                 if let Focus::On(path) = focused {
+                    self.unkept.animator.note_activity(&path);
                     self.input(&path, &mut heard, |widget, state, input| widget.composing(state, &text, caret, input));
                 }
             }
@@ -525,6 +530,9 @@ impl Screen {
             Focus::Nowhere => (None, Vec::new()),
         };
         if focused == Some(Used::Used) {
+            if let Focus::On(path) = &focus {
+                self.unkept.animator.note_activity(path);
+            }
             let activates = matches!(key.key_code(), Some(KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Space));
             if activates && heard.raised.len() > before {
                 if let Focus::On(path) = &focus {

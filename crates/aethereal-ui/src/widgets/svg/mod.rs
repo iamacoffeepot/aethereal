@@ -17,6 +17,9 @@ use crate::svg::SvgSource;
 use crate::widget::{Arrange, Draws, Laid, MarkDraw, Offer, Stateless, Widget};
 use aethereal_math::{Rect2, Vec2};
 
+/// Custom animation channel slot for smooth [`Svg::angle`] transitions when `style.transition` is active.
+const ANGLE_SLOT: u16 = 0;
+
 /// The mark `source`, tinted by its style's colour, fitted as `fit` says, and turned by `angle` radians clockwise
 /// about its middle. By default it shows nothing, fits as a picture does, and is not turned.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -46,6 +49,42 @@ impl Svg {
     #[must_use]
     pub fn turned(self, angle: f32) -> Self {
         Self { angle, ..self }
+    }
+
+    /// Draws `source` fitted as `fit` says and turned clockwise by `angle` radians in `style.colour` into `draws`.
+    ///
+    /// Shared by [`Svg`] and custom mark widgets (such as spinning status icons) so mark fitting and UV projection stay
+    /// in one place.
+    pub fn draw_mark(
+        source: &SvgSource,
+        fit: PictureFit,
+        angle: f32,
+        style: &Style,
+        laid: &Laid,
+        draws: &mut Draws<'_, '_>,
+    ) {
+        let Some(mark) = draws.measuring().mark(source.id()) else {
+            return;
+        };
+        let content = laid.content;
+        let shown = fitted(mark.size * laid.scale, content.size(), fit);
+        let boxed = fitted(mark.view_box, shown, PictureFit::Contain);
+        let at = content.min + (content.size() - boxed) * 0.5;
+        let uv = mark.view_box_uv();
+        let reach = uv.size();
+        let per_uv = Vec2::new(boxed.x / reach.x.max(f32::MIN_POSITIVE), boxed.y / reach.y.max(f32::MIN_POSITIVE));
+        let before = Vec2::new(uv.min.x * per_uv.x, uv.min.y * per_uv.y);
+        let after = Vec2::new((1.0 - uv.max.x) * per_uv.x, (1.0 - uv.max.y) * per_uv.y);
+        draws.mark(MarkDraw {
+            svg: source.id(),
+            rect: Rect2 { min: at - before, max: at + boxed + after },
+            view_box: uv,
+            pivot: at + boxed * 0.5,
+            angle,
+            span: mark.range * 2.0,
+            clip: laid.clip,
+            colour: style.colour,
+        });
     }
 
     /// The size its document asks to be drawn at, in pixels at `measuring`'s scale: nothing while its mark is not
@@ -78,30 +117,18 @@ impl Widget for Svg {
         Vec2::new(0.0, self.natural(measuring).y.min(Self::LEAST * measuring.scale()))
     }
 
+    fn svg_source(&self) -> Option<&SvgSource> {
+        Some(&self.source)
+    }
+
     /// The `viewBox` within its content box, fitted as its size asks and then into the `viewBox`'s own proportions,
     /// centred, the field's quad reaching past it as far as the field does.
     fn draw(&self, _: &Stateless, style: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
-        let Some(mark) = draws.measuring().mark(self.source.id()) else {
-            return;
+        let angle = if style.transition.is_instant() {
+            self.angle
+        } else {
+            draws.animate_scalar(ANGLE_SLOT, self.angle, style.transition)
         };
-        let content = laid.content;
-        let shown = fitted(mark.size * laid.scale, content.size(), self.fit);
-        let boxed = fitted(mark.view_box, shown, PictureFit::Contain);
-        let at = content.min + (content.size() - boxed) * 0.5;
-        let uv = mark.view_box_uv();
-        let reach = uv.size();
-        let per_uv = Vec2::new(boxed.x / reach.x.max(f32::MIN_POSITIVE), boxed.y / reach.y.max(f32::MIN_POSITIVE));
-        let before = Vec2::new(uv.min.x * per_uv.x, uv.min.y * per_uv.y);
-        let after = Vec2::new((1.0 - uv.max.x) * per_uv.x, (1.0 - uv.max.y) * per_uv.y);
-        draws.mark(MarkDraw {
-            svg: self.source.id(),
-            rect: Rect2 { min: at - before, max: at + boxed + after },
-            view_box: uv,
-            pivot: at + boxed * 0.5,
-            angle: self.angle,
-            span: mark.range * 2.0,
-            clip: laid.clip,
-            colour: style.colour,
-        });
+        Self::draw_mark(&self.source, self.fit, angle, style, laid, draws);
     }
 }

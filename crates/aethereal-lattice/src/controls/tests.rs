@@ -6,11 +6,12 @@
 //! [`Theme`].
 
 use super::{
-    ActionMenu, Chosen, ChromeButton, ContextMenu, Dropdown, MenuChosen, MenuItemSpec, MenuItems, ModalAction,
-    ModalDialog, Options, Tone,
+    ActionButton, ActionMenu, ActionRole, ActionState, Chosen, ChromeButton, ContextMenu, Disclosure, Dropdown,
+    IconButton, MenuChosen, MenuItemSpec, MenuItems, ModalAction, ModalDialog, Options, Tone,
 };
+use crate::icons::Icon;
 use crate::palette::{Ink, Opacity, Palette, Surface, Theme};
-use crate::styles::{gap, pad, surfaced};
+use crate::styles::{gap, mono_small, pad, surfaced};
 use aethereal_actor::{ActorRef, Answered, Beginning, Fault, Prepare, Render, Services, Tick, actor};
 use aethereal_data::{Bound, Plain, Str, text};
 use aethereal_math::Vec2;
@@ -760,4 +761,217 @@ fn context_menu_children_slot_1000_nodes_allocates_only_o_menu_items_relays() {
         4,
         "nested parameterized widget! wrapping ContextMenu + 1,000+ caller children must allocate ONLY O(enabled_menu_items) Relays"
     );
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.lattice.test.set_busy")]
+struct SetBusy(bool);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.lattice.test.set_disclosure")]
+struct SetDisclosure(bool);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.lattice.test.set_policy")]
+struct SetPolicy(u8);
+
+#[derive(Bound)]
+#[kind(name = "aether.lattice.test.motion_screen")]
+struct MotionScreen {
+    palette: Palette,
+    busy: bool,
+    disclosure_open: bool,
+    ui: Screen,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.lattice.test.motion_config")]
+struct MotionConfig {
+    window: WindowId,
+}
+
+aethereal_ui::view! { MotionScreen, ui,
+Column { style: surfaced(&self.palette, Surface::Sheet, Ink::Divider) { padding: pad(12.0, 12.0, 12.0, 12.0), gap: gap(0.0, 10.0) },
+        ActionButton {
+            palette: self.palette,
+            role: ActionRole::Primary,
+            label: "Deploy",
+            state: self.action_state(),
+            hint: "Deploy release",
+            click => self.noop(),
+        }
+        IconButton {
+            palette: self.palette,
+            role: ActionRole::Secondary,
+            icon: Icon::Refresh,
+            label: "Sync",
+            state: self.icon_state(),
+            click => self.noop(),
+        }
+        Disclosure {
+            palette: self.palette,
+            label: "Details",
+            open: self.disclosure_open,
+            toggle => self.flip_disclosure(),
+            Text { style: mono_small(&self.palette, Ink::Dim), "Expanded body" }
+        }
+    }
+}
+
+impl Controls for MotionScreen {}
+
+#[aethereal_ui::events]
+impl MotionScreen {
+    #[allow(clippy::unused_self, reason = "called via self.noop() in view! event handler")]
+    const fn noop(&mut self) {}
+
+    const fn flip_disclosure(&mut self) {
+        self.disclosure_open = !self.disclosure_open;
+    }
+}
+
+impl MotionScreen {
+    fn action_state(&self) -> ActionState {
+        if self.busy {
+            ActionState::Busy(text!("Deploying"))
+        } else {
+            ActionState::Ready
+        }
+    }
+
+    fn icon_state(&self) -> ActionState {
+        if self.busy {
+            ActionState::Busy(text!("Syncing"))
+        } else {
+            ActionState::Ready
+        }
+    }
+}
+
+#[actor(with(aethereal_ui::screen))]
+impl MotionScreen {
+    fn begin(config: MotionConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        let ui = Screen::begin(
+            Target::of::<Interface>(Frame::Main(config.window)),
+            Viewport::window(WIDTH, HEIGHT, 1.0),
+            turn,
+        )?;
+        Ok(Self { palette: Palette::of(Theme::Lichen, Opacity::Solid), busy: false, disclosure_open: false, ui })
+    }
+
+    #[tell]
+    fn set_busy(&mut self, msg: SetBusy) -> Result<(), Fault> {
+        self.busy = msg.0;
+        Ok(())
+    }
+
+    #[tell]
+    fn set_disclosure(&mut self, msg: SetDisclosure) -> Result<(), Fault> {
+        self.disclosure_open = msg.0;
+        Ok(())
+    }
+
+    #[tell]
+    fn set_policy(&mut self, msg: SetPolicy) -> Result<(), Fault> {
+        let policy = match msg.0 {
+            1 => MotionPolicy::Reduced,
+            2 => MotionPolicy::Instant,
+            _ => MotionPolicy::Full,
+        };
+        self.ui.set_motion_policy(policy);
+        Ok(())
+    }
+}
+
+impl Bootstrap<Bench> for MotionScreen {
+    const SECTION: &'static str = "motion";
+    type Settings = ();
+    type Needs = (InitialWindows,);
+    type Provides = ();
+
+    async fn bootstrap(
+        (): (),
+        (windows,): (InitialWindows,),
+        cx: &mut Bootstrapping<'_, Bench, Self>,
+    ) -> Result<(), Unbuilt> {
+        cx.begin(&(), MotionConfig { window: windows.first().id() })?;
+        Ok(())
+    }
+}
+
+#[test]
+fn busy_spinner_cycle_and_disclosure_chevron_rotate_smoothly_under_full_and_stop_under_reduced_and_instant()
+-> Result<(), Unheard> {
+    // Catches ActionButton/IconButton busy spinners needing an actor Tick subscription, failing to rotate on the
+    // targeted fast path under Full, leaking ticks under Reduced/Instant or Ready, or Disclosure chevron failing to
+    // animate smoothly over 120 ms EaseOutCubic under Full and snapping under Instant.
+    let settings = EngineSettings { blob_bytes: 1 << 24, ..Default::default() };
+    let program = Bench::program()
+        .with_cycle::<(Tick, Prepare, Render)>()
+        .with_engine(settings)
+        .root::<Windows>()
+        .root::<Renderer>()
+        .root::<MotionScreen>();
+    let built = program.build().map_err(|error| Unheard::Program(error.to_string()))?;
+    let mut harness = Harness::over(built)?;
+    Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(Services::none()))));
+    Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
+    let actor = harness.root::<MotionScreen>();
+    run_frames(&mut harness, 4);
+
+    assert!(!harness.state(actor)?.ui.has_active_animations(), "idle Ready screen must have zero active animations");
+
+    // 1. Busy ActionButton and IconButton spin via Cycle under Full on the targeted fast path with zero actor Tick.
+    harness.tell(actor, &SetBusy(true))?;
+    run_frames(&mut harness, 3);
+    assert!(harness.state(actor)?.ui.has_active_animations(), "Busy spinner must animate continuously under Full");
+    let targeted_before = harness.state(actor)?.ui.targeted_animation_repaints();
+    let layouts_before = harness.state(actor)?.ui.layout_runs();
+    run_frames(&mut harness, 4);
+    assert!(
+        harness.state(actor)?.ui.targeted_animation_repaints() >= targeted_before + 4,
+        "Busy spinner Cycle ticks must hit targeted fast path"
+    );
+    assert_eq!(harness.state(actor)?.ui.layout_runs(), layouts_before, "Busy spinner must trigger zero Taffy reflows");
+
+    // 2. Reduced and Instant keep busy spinner static at angle 0.0 with zero ticks.
+    harness.tell(actor, &SetPolicy(1))?;
+    run_frames(&mut harness, 2);
+    assert!(!harness.state(actor)?.ui.has_active_animations(), "Reduced policy must stop busy spinner Cycle ticks");
+
+    harness.tell(actor, &SetPolicy(2))?;
+    run_frames(&mut harness, 2);
+    assert!(!harness.state(actor)?.ui.has_active_animations(), "Instant policy must stop busy spinner Cycle ticks");
+
+    // 3. Returning to Full + Ready leaves zero active animations.
+    harness.tell(actor, &SetPolicy(0))?;
+    harness.tell(actor, &SetBusy(false))?;
+    run_frames(&mut harness, 2);
+    assert!(!harness.state(actor)?.ui.has_active_animations(), "leaving Busy must stop spinner Cycle immediately");
+
+    // 4. Disclosure toggles smoothly over 120 ms EaseOutCubic under Full on targeted fast path, then settles.
+    harness.tell(actor, &SetDisclosure(true))?;
+    run_frames(&mut harness, 2);
+    assert!(harness.state(actor)?.ui.has_active_animations(), "Disclosure toggle must animate chevron rotation");
+    let chevron_targeted_before = harness.state(actor)?.ui.targeted_animation_repaints();
+    let chevron_layouts_before = harness.state(actor)?.ui.layout_runs();
+    run_frames(&mut harness, 10);
+    assert!(
+        harness.state(actor)?.ui.targeted_animation_repaints() > chevron_targeted_before,
+        "Disclosure chevron rotation must hit targeted fast path"
+    );
+    assert_eq!(
+        harness.state(actor)?.ui.layout_runs(),
+        chevron_layouts_before,
+        "Disclosure chevron rotation must trigger zero Taffy reflows"
+    );
+    assert!(!harness.state(actor)?.ui.has_active_animations(), "Disclosure chevron must settle cleanly after 120 ms");
+
+    // 5. Under Instant, Disclosure snaps immediately with zero in-flight frames.
+    harness.tell(actor, &SetPolicy(2))?;
+    harness.tell(actor, &SetDisclosure(false))?;
+    run_frames(&mut harness, 2);
+    assert!(!harness.state(actor)?.ui.has_active_animations(), "Instant Disclosure must snap immediately");
+
+    Ok(())
 }

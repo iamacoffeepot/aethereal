@@ -11,7 +11,7 @@ use super::super::tests::screen;
 use super::super::{Listed, Screen};
 use super::{Tipping, place};
 use crate::input::Raised;
-use crate::style::{Length, Style};
+use crate::style::{Length, MotionPolicy, Style};
 use crate::table::Focus;
 use crate::tree::{KeyPath, Node, Segment, Tree};
 use crate::widget::{Arrange, Draws, Inside, Laid, Layer, Opens, Side, Tip, Widget};
@@ -375,6 +375,7 @@ fn a_program_s_own_primitive_opens_a_layer_and_is_shut_through_its_widget_method
     // primitive that arranges its children as a popup would have its content laid out in its box and listed in tree
     // order, beneath what follows it, and a press outside it would leave it open.
     let mut screen = screen();
+    screen.set_motion_policy(MotionPolicy::Instant);
     let tree = || {
         let content = vec![block(0, 40.0, 10.0), block(1, 60.0, 30.0)];
         column(vec![Node::new(Segment::Place(0), Disclosure, Style::default(), content), button(1, 1)])
@@ -601,6 +602,7 @@ fn subtree_hover_keeps_parent_highlighted_over_child_button_and_prunes_on_remova
 #[test]
 fn popup_open_and_shut_popups_work_when_popup_is_nested_inside_tooltip() {
     let mut screen = screen();
+    screen.set_motion_policy(MotionPolicy::Instant);
     let tree = || {
         let popup = Node::new(
             Segment::Place(0),
@@ -959,6 +961,7 @@ fn pointer_down_dismisses_open_tooltip_and_shut_popups_on_click_never_rearms_it(
     // Catches clicking a hovered trigger (such as toggling a sidebar while closing popovers) leaving or re-arming its
     // tooltip over newly revealed controls beneath the button while the pointer stays stationary.
     let mut screen = screen();
+    screen.set_motion_policy(MotionPolicy::Instant);
     let (tooltip, anchor, tip_box) = (child(0), path(&[0, 0]), path(&[0, 1]));
     let tree = |tip_width: f32| {
         let tip = Node::new(
@@ -1015,6 +1018,7 @@ fn side_center_centers_popup_within_viewport_and_clamps_oversized_content() {
 fn modal_popup_with_scrim_draws_viewport_scrim_and_clears_it_on_dismiss() {
     // Catches modal scrim failing to emit a draw layer beneath modal content or leaking after Escape dismissal.
     let mut screen = screen();
+    screen.set_motion_policy(MotionPolicy::Instant);
     let scrim = Colour { red: 0.0, green: 0.0, blue: 0.0, alpha: 0.5 };
     let build = || {
         let popup = Node::new(

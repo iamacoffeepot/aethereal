@@ -6,7 +6,7 @@
 //! active tracks in `O(active_nodes)`, and unmount pruning uses generation stamps in place without allocating a live-set
 //! `HashSet`.
 
-use crate::style::{MAX_SPRING_STEP_SECONDS, Motion, MotionPolicy, Spring, Transition, lerp_colour, lerp_f32};
+use crate::style::{Cycle, MAX_SPRING_STEP_SECONDS, Motion, MotionPolicy, Spring, Transition, lerp_colour, lerp_f32};
 use crate::tree::{ByPath, KeyPath};
 use aethereal_actor::Time;
 use aethereal_render::text::Colour;
@@ -404,6 +404,23 @@ impl ColourSlot {
     }
 }
 
+/// Lifecycle state of a continuous periodic cycle on one keyed widget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum CycleState {
+    #[default]
+    Idle,
+    /// Cycle was active on a previous frame, awaiting touch during the current layout pass.
+    PendingSweep,
+    /// Cycle was requested during the current frame.
+    Touched,
+}
+
+impl CycleState {
+    const fn is_active(self) -> bool {
+        !matches!(self, Self::Idle)
+    }
+}
+
 /// All animation channels, baselines, and generation metadata for a single keyed widget.
 #[derive(Debug)]
 struct NodeAnim {
@@ -418,6 +435,9 @@ struct NodeAnim {
     active_tracks: usize,
     active_custom: usize,
     just_settled_custom: bool,
+    cycle: CycleState,
+    activity_nanos: Option<u64>,
+    activity_dirty: bool,
     seen_generation: u64,
     flat_index: usize,
 }
@@ -436,6 +456,9 @@ impl Default for NodeAnim {
             active_tracks: 0,
             active_custom: 0,
             just_settled_custom: false,
+            cycle: CycleState::Idle,
+            activity_nanos: None,
+            activity_dirty: false,
             seen_generation: 0,
             flat_index: usize::MAX,
         }
@@ -455,7 +478,7 @@ impl NodeAnim {
     }
 
     fn is_empty(&self) -> bool {
-        self.active_tracks == 0 && !self.just_settled_custom && !self.has_any_baseline()
+        self.active_tracks == 0 && !self.just_settled_custom && !self.cycle.is_active() && !self.has_any_baseline()
     }
 
     #[cfg(test)]
@@ -567,6 +590,7 @@ pub struct Animator {
     last_time: Time,
     nodes: ByPath<NodeAnim>,
     active_paths: Vec<KeyPath>,
+    cycling_paths: Vec<KeyPath>,
     active_track_count: usize,
     active_custom_count: usize,
     settled_custom_paths: Vec<KeyPath>,
@@ -596,10 +620,10 @@ impl Animator {
         self.last_time
     }
 
-    /// Whether any track is currently in flight.
+    /// Whether any track or continuous periodic cycle is currently active.
     #[must_use]
     pub const fn has_active(&self) -> bool {
-        self.active_track_count > 0
+        self.active_track_count > 0 || !self.cycling_paths.is_empty()
     }
 
     /// Whether no node tracks or baselines are retained (fast-path idle check).
@@ -621,9 +645,39 @@ impl Animator {
         self.nodes.values().map(NodeAnim::baseline_count).sum()
     }
 
-    /// Advances the internal layout generation counter at the start of a layout walk for zero-allocation pruning.
-    pub const fn begin_layout_pass(&mut self) {
+    /// Advances the internal layout generation counter at the start of a layout walk for zero-allocation pruning, and
+    /// resets per-frame cycle touch flags so widgets that stopped cycling are swept at pass end.
+    pub fn begin_layout_pass(&mut self) {
         self.generation = self.generation.wrapping_add(1);
+        for path in &self.cycling_paths {
+            if let Some(node) = self.nodes.get_mut(path) {
+                node.cycle = CycleState::PendingSweep;
+            }
+        }
+    }
+
+    /// Drops continuous cycles for any widget that did not request a cycle during the completed layout pass.
+    pub fn sweep_cycles(&mut self) {
+        if self.cycling_paths.is_empty() {
+            return;
+        }
+        let nodes = &mut self.nodes;
+        self.cycling_paths.retain(|path| {
+            let Some(node) = nodes.get_mut(path) else {
+                return false;
+            };
+            if node.cycle == CycleState::Touched {
+                return true;
+            }
+            node.cycle = CycleState::Idle;
+            node.activity_nanos = None;
+            node.activity_dirty = false;
+            if node.is_empty() {
+                nodes.remove(path);
+            }
+
+            false
+        });
     }
 
     /// Records the `Shape` generation matching all stamped `flat_index` entries after a full layout pass.
@@ -648,14 +702,17 @@ impl Animator {
         Some(self.dirty_indices.as_slice())
     }
 
-    /// Whether `path` has an active or just-settled [`AnimChannel::Custom`] track requiring a redraw this frame.
+    /// Whether `path` has an active or just-settled [`AnimChannel::Custom`] track or active periodic cycle requiring
+    /// a redraw this frame.
     #[must_use]
     pub fn has_custom_activity(&self, path: &KeyPath) -> bool {
-        if self.active_custom_count == 0 && self.settled_custom_paths.is_empty() {
+        if self.active_custom_count == 0 && self.settled_custom_paths.is_empty() && self.cycling_paths.is_empty() {
             return false;
         }
 
-        self.nodes.get(path).is_some_and(|node| node.active_custom > 0 || node.just_settled_custom)
+        self.nodes
+            .get(path)
+            .is_some_and(|node| node.active_custom > 0 || node.just_settled_custom || node.cycle.is_active())
     }
 
     /// Sets this screen's [`MotionPolicy`], immediately snapping any tracks disallowed under the new policy and
@@ -666,7 +723,12 @@ impl Animator {
         }
         self.policy = policy;
         match policy {
-            MotionPolicy::Instant => self.settle_all(),
+            MotionPolicy::Instant => {
+                let settled = self.settle_all();
+                let cleared = self.clear_cycles();
+
+                settled || cleared
+            }
             MotionPolicy::Reduced => {
                 let mut removed_any = false;
                 let mut active_removed = 0_usize;
@@ -686,9 +748,11 @@ impl Animator {
                 if removed_any {
                     self.just_settled = true;
                 }
-                removed_any
+                let cleared_cycles = self.clear_cycles();
+
+                removed_any || cleared_cycles
             }
-            MotionPolicy::Full => false,
+            MotionPolicy::Full => true,
         }
     }
 
@@ -707,6 +771,25 @@ impl Animator {
         }
         self.active_track_count = 0;
         self.active_custom_count = 0;
+        self.just_settled = true;
+
+        true
+    }
+
+    /// Stops every continuous periodic cycle and marks affected nodes for one final static repaint.
+    fn clear_cycles(&mut self) -> bool {
+        if self.cycling_paths.is_empty() {
+            return false;
+        }
+        for path in self.cycling_paths.drain(..) {
+            if let Some(node) = self.nodes.get_mut(&path) {
+                node.cycle = CycleState::Idle;
+                node.activity_nanos = None;
+                node.activity_dirty = false;
+                node.just_settled_custom = true;
+                self.settled_custom_paths.push(path);
+            }
+        }
         self.just_settled = true;
 
         true
@@ -812,7 +895,7 @@ impl Animator {
         let had_external_settle = self.just_settled;
         self.dirty_indices.clear();
         self.dirty_unmapped = had_external_settle;
-        if self.active_paths.is_empty() {
+        if self.active_paths.is_empty() && self.cycling_paths.is_empty() {
             return had_external_settle;
         }
 
@@ -841,6 +924,17 @@ impl Animator {
             }
             node.active_tracks > 0
         });
+        for path in &self.cycling_paths {
+            let Some(node) = nodes.get(path) else {
+                dirty_unmapped = true;
+                continue;
+            };
+            if node.flat_index == usize::MAX {
+                dirty_unmapped = true;
+            } else {
+                dirty_indices.push(node.flat_index);
+            }
+        }
         dirty_indices.sort_unstable();
         dirty_indices.dedup();
         self.dirty_unmapped = dirty_unmapped || had_external_settle;
@@ -885,6 +979,10 @@ impl Animator {
             let nodes = &self.nodes;
             self.active_paths.retain(|path| nodes.contains_key(path));
         }
+        if !self.cycling_paths.is_empty() {
+            let nodes = &self.nodes;
+            self.cycling_paths.retain(|path| nodes.contains_key(path));
+        }
     }
 
     /// Batched single-lookup sampler for all seven standard style channels of `path` at `now`.
@@ -910,7 +1008,7 @@ impl Animator {
             node.seen_generation = generation;
             node.flat_index = flat_index;
             let removed = node.clear_standard_channels();
-            let custom_animating = node.active_custom > 0 || node.just_settled_custom;
+            let custom_animating = node.active_custom > 0 || node.just_settled_custom || node.cycle.is_active();
             let empty = node.is_empty();
             let became_inactive = removed > 0 && node.active_tracks == 0;
             if removed > 0 {
@@ -958,6 +1056,81 @@ impl Animator {
         }
 
         sampled
+    }
+
+    /// Requests continuous per-frame ticks for `path` (at `flat_index`) driven by `cycle` under
+    /// [`MotionPolicy::Full`], returning `Some(phase)` in `0.0..1.0` once `hold_nanos` have elapsed since the node's
+    /// most recent activity (or `None` during the hold window, or under `Reduced`/`Instant` with zero ticks).
+    pub fn sample_cycle_at(
+        &mut self,
+        path: &KeyPath,
+        flat_index: usize,
+        cycle: Cycle,
+        hold_nanos: u64,
+        now: Time,
+    ) -> Option<f32> {
+        if !matches!(self.policy, MotionPolicy::Full) {
+            return None;
+        }
+        let now_nanos = now.nanos();
+        if self.last_nanos.is_none() {
+            self.last_nanos = Some(now_nanos);
+            self.last_time = now;
+        }
+        let generation = self.generation;
+        let (was_cycling, origin_nanos) = if let Some(node) = self.nodes.get_mut(path) {
+            node.seen_generation = generation;
+            node.flat_index = flat_index;
+            let was_cycling = node.cycle.is_active();
+            node.cycle = CycleState::Touched;
+            let origin = if hold_nanos > 0 {
+                if node.activity_dirty || node.activity_nanos.is_none() {
+                    node.activity_nanos = Some(now_nanos);
+                    node.activity_dirty = false;
+                }
+                node.activity_nanos.unwrap_or(now_nanos)
+            } else {
+                0
+            };
+            (was_cycling, origin)
+        } else {
+            let origin = if hold_nanos > 0 {
+                now_nanos
+            } else {
+                0
+            };
+            let fresh = NodeAnim {
+                seen_generation: generation,
+                flat_index,
+                cycle: CycleState::Touched,
+                activity_nanos: (hold_nanos > 0).then_some(now_nanos),
+                activity_dirty: false,
+                ..NodeAnim::default()
+            };
+            self.nodes.insert(path.clone(), fresh);
+            (false, origin)
+        };
+        if !was_cycling {
+            self.cycling_paths.push(path.clone());
+        }
+        if hold_nanos > 0 {
+            let elapsed = now_nanos.saturating_sub(origin_nanos);
+            if elapsed < hold_nanos {
+                return None;
+            }
+
+            return Some(cycle.phase(elapsed - hold_nanos));
+        }
+
+        Some(cycle.phase(now_nanos))
+    }
+
+    /// Marks user input activity on `path` so any hold-gated periodic cycle resets its solid hold window on the next
+    /// paint pass without allocating for untracked widgets.
+    pub fn note_activity(&mut self, path: &KeyPath) {
+        if let Some(node) = self.nodes.get_mut(path) {
+            node.activity_dirty = true;
+        }
     }
 
     /// Samples or starts/retargets a widget-internal [`AnimChannel::Custom`] slot while stamping `flat_index` for
@@ -1139,7 +1312,7 @@ fn sample_node_slots(
     let (scale, zoom_delta) = node.scale.sample(targets.scale, motion, spatial_instant, now_nanos);
     delta += zoom_delta;
 
-    let custom_animating = node.active_custom > 0 || node.just_settled_custom;
+    let custom_animating = node.active_custom > 0 || node.just_settled_custom || node.cycle.is_active();
     apply_delta(&mut node.active_tracks, delta);
     let is_active = node.active_tracks > 0;
     let sampled = SampledNode {

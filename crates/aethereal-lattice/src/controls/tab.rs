@@ -11,7 +11,7 @@ use crate::palette::{Ink, Palette, Surface};
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::draw_list::Pointer;
 use aethereal_ui::widgets::Press;
-use aethereal_ui::{Arrange, Draws, Event, Input, Laid, Pointing, Raised, Raising, Style, Widget};
+use aethereal_ui::{Arrange, Draws, Event, Input, Laid, Motion, Pointing, Raised, Raising, Style, Transition, Widget};
 use aethereal_window::Cursor;
 
 /// How far in from either side of the open tab the line along its bottom edge stops, in logical pixels, so the lines of
@@ -21,6 +21,9 @@ const ACCENT_INSET_PIXELS: f32 = 10.0;
 /// How thick the line along the open tab's bottom edge is, in logical pixels: over the tab's own space beneath its
 /// title, so an open tab stands as tall as the others.
 const ACCENT_PIXELS: f32 = 2.0;
+
+/// Custom animation channel slot for smooth closed-tab hover fill crossfades.
+const TAB_HOVER_SLOT: u16 = 0;
 
 /// A tab that raises `click` when pressed, open or not, drawn in `palette`.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -43,6 +46,13 @@ impl<E: Event> Widget for TabButton<E> {
 
     fn draw(&self, press: &Press, _: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
         let rect = laid.rect;
+        let hover_target = if !self.open && press.hovered {
+            1.0
+        } else {
+            0.0
+        };
+        let hover_mix =
+            draws.animate_scalar(TAB_HOVER_SLOT, hover_target, Motion::Ease(Transition::fast())).clamp(0.0, 1.0);
         if self.open {
             let inset = (ACCENT_INSET_PIXELS * laid.scale).round();
             let thick = (ACCENT_PIXELS * laid.scale).round().max(1.0);
@@ -51,8 +61,10 @@ impl<E: Event> Widget for TabButton<E> {
                 max: Vec2::new(rect.max.x - inset, rect.max.y),
             };
             paint(draws, [Fill { area: accent, colour: self.palette.ink(Ink::Lichen) }], laid.clip);
-        } else if press.hovered {
-            paint(draws, [Fill { area: rect, colour: self.palette.surface(Surface::Hover) }], laid.clip);
+        } else if hover_mix > 0.0 || press.hovered {
+            let mut hover_colour = self.palette.surface(Surface::Hover);
+            hover_colour.alpha *= hover_mix;
+            paint(draws, [Fill { area: rect, colour: hover_colour }], laid.clip);
         }
     }
 

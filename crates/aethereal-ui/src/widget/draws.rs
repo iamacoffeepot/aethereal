@@ -5,7 +5,7 @@
 use crate::fonts::Measuring;
 use crate::pixels::PictureId;
 use crate::screen::Animator;
-use crate::style::{Edges, Motion};
+use crate::style::{Cycle, Edges, Motion};
 use crate::svg::SvgId;
 use crate::tree::KeyPath;
 use crate::widget::Selected;
@@ -224,6 +224,21 @@ impl<'draws, 'fonts> Draws<'draws, 'fonts> {
         };
 
         animator.sample_custom_at(path, *flat_index, slot, target, motion, *now)
+    }
+
+    /// Samples a continuous periodic [`Cycle`] in `0.0..1.0` under [`MotionPolicy::Full`](crate::MotionPolicy::Full)
+    /// while scheduling targeted repaint ticks for this widget, returning `None` (with zero ticks) when running without
+    /// an animator or under `Reduced`/`Instant`.
+    pub fn animate_cycle(&mut self, cycle: Cycle) -> Option<f32> {
+        self.animate_cycle_after_hold(cycle, 0)
+    }
+
+    /// Like [`Self::animate_cycle`], holding `None` (solid/static) for `hold_nanos` after recent input activity on this
+    /// widget before starting the periodic phase at `0.0`.
+    pub fn animate_cycle_after_hold(&mut self, cycle: Cycle, hold_nanos: u64) -> Option<f32> {
+        let (animator, path, flat_index, now) = self.animator.as_mut()?;
+
+        animator.sample_cycle_at(path, *flat_index, cycle, hold_nanos, *now)
     }
 
     /// What part of the widget's text its screen's selection holds, which a text that reads draws beneath it.

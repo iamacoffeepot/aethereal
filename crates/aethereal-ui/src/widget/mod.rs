@@ -29,6 +29,7 @@ pub use stand::{Anchor, Jump, Keeps, Span, Stand};
 use crate::fonts::Measuring;
 use crate::input::{Hears, Input, Key, Pointing, Used};
 use crate::style::{Edges, Style};
+use crate::svg::SvgSource;
 use aethereal_data::{Budget, Kind, KindId, Plain, from_bytes, to_bytes};
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::draw_list::Pointer;
@@ -242,6 +243,11 @@ pub trait Widget: Debug + PartialEq + Send + 'static {
     /// and suppressing hover and press visual states.
     fn disabled(&self) -> bool {
         false
+    }
+
+    /// Optional SVG document rendered as an MSDF mark by this widget so the screen builds and retains its texture.
+    fn svg_source(&self) -> Option<&SvgSource> {
+        None
     }
 
     /// Takes in what the pointer did at it.
@@ -499,6 +505,8 @@ pub trait Built: Debug + Send {
     fn draws_hover(&self) -> bool;
     /// Whether this widget is currently disabled.
     fn disabled(&self) -> bool;
+    /// Optional SVG document rendered as an MSDF mark by this widget.
+    fn svg_source(&self) -> Option<&SvgSource>;
     /// Takes in what the pointer did at it, its state read from and written back to `state`.
     fn pointed(&self, state: &mut Vec<u8>, pointing: Pointing, input: &mut Input<'_, '_>);
     /// Takes in a key, its state read from and written back to `state`, and says whether it used it.
@@ -665,6 +673,10 @@ impl<W: Widget> Built for W {
 
     fn disabled(&self) -> bool {
         Widget::disabled(self)
+    }
+
+    fn svg_source(&self) -> Option<&SvgSource> {
+        Widget::svg_source(self)
     }
 
     fn pointed(&self, state: &mut Vec<u8>, pointing: Pointing, input: &mut Input<'_, '_>) {

@@ -5,7 +5,7 @@
 use super::press::{Press, drop_ring, shade};
 use crate::fonts::Measuring;
 use crate::input::{Event, Hears, Input, Key, Pointing, Raised, Raising, Used, is_carry_tag};
-use crate::style::Style;
+use crate::style::{Motion, Spring, Style, lerp_colour, lerp_f32};
 use crate::widget::{Arrange, Draws, Laid, Offer, Quad, Sample, Widget};
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::draw_list::Pointer;
@@ -20,6 +20,9 @@ const INSET: f32 = 2.0;
 
 /// How strong a toggle's track is while it is off, of its colour's alpha.
 const OFF_STRENGTH: f32 = 0.35;
+
+/// Custom animation channel slot for a toggle's thumb travel and track crossfade (`0.0 = off`, `1.0 = on`).
+const THUMB_SLOT: u16 = 0;
 
 /// A switch that is `on` or not, raising `change` with the other when pressed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +61,10 @@ impl<E: Event> Widget for Toggle<E> {
         Arrange::Leaf
     }
 
+    fn same_layout(&self, _: &Self) -> bool {
+        true
+    }
+
     /// Two ems across and one down, at its style's font size.
     fn measure(&self, style: &Style, measuring: &mut Measuring<'_>, _: Offer) -> Vec2 {
         let em = style.font_size * measuring.scale();
@@ -67,12 +74,14 @@ impl<E: Event> Widget for Toggle<E> {
 
     fn draw(&self, press: &Press, style: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
         let track = laid.content;
-        let strength = if self.on {
+        let target = if self.on {
             1.0
         } else {
-            OFF_STRENGTH
+            0.0
         };
-        let colour = Colour { alpha: style.colour.alpha * strength, ..style.colour };
+        let progress = draws.animate_scalar(THUMB_SLOT, target, Motion::Spring(Spring::snappy())).clamp(0.0, 1.0);
+        let off_colour = Colour { alpha: style.colour.alpha * OFF_STRENGTH, ..style.colour };
+        let colour = lerp_colour(off_colour, style.colour, progress);
         let round = track.height() / 2.0;
         draws.quad(Quad {
             rect: track,
@@ -85,11 +94,9 @@ impl<E: Event> Widget for Toggle<E> {
         });
         let inset = INSET * laid.scale;
         let side = inset.mul_add(-2.0, track.height()).max(0.0);
-        let x = if self.on {
-            track.max.x - inset - side
-        } else {
-            track.min.x + inset
-        };
+        let off_x = track.min.x + inset;
+        let on_x = track.max.x - inset - side;
+        let x = lerp_f32(off_x, on_x, progress);
         let knob = Rect2::from_origin_size(Vec2::new(x, track.min.y + inset), Vec2::new(side, side));
         draws.quad(Quad {
             rect: knob,

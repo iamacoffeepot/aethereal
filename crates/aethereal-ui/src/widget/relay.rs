@@ -8,6 +8,7 @@ use super::{Arrange, Built, Draws, Keeps, Laid, Lines, Offer, Reads, Selects, St
 use crate::fonts::Measuring;
 use crate::input::{CarryTag, Erased, Hears, Input, Key, Pointing, Raised, Used, is_carry_tag};
 use crate::style::{Edges, Style};
+use crate::svg::SvgSource;
 use aethereal_data::KindId;
 use aethereal_math::Vec2;
 use aethereal_render::draw_list::Pointer;
@@ -199,6 +200,10 @@ where
 
     fn disabled(&self) -> bool {
         self.inner.disabled()
+    }
+
+    fn svg_source(&self) -> Option<&SvgSource> {
+        self.inner.svg_source()
     }
 
     fn pointed(&self, state: &mut Vec<u8>, pointing: Pointing, input: &mut Input<'_, '_>) {
