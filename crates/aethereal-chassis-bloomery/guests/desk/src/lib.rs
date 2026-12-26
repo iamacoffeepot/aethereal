@@ -18,14 +18,16 @@ mod items;
 mod layout;
 mod live;
 pub mod pins;
+mod review;
 mod sabi_view;
 mod sandbox;
 mod stage;
 mod view;
 mod xray;
 
+use aethereal_bloomery_desk_ui::review::ReviewDiffRow;
 pub use aethereal_bloomery_desk_ui::{DiffLineKind, marks, styles, syntax, tool_group};
-use aethereal_bloomery_desk_ui::{canvas, review, state, thread};
+use aethereal_bloomery_desk_ui::{canvas, state, thread};
 use aethereal_bloomery_views::ListedLink;
 pub use aethereal_bloomery_views::{DeskId, DeskRequested, PickPin, Stroke, format_attachment_badge};
 pub use bloom::{
@@ -56,8 +58,8 @@ pub use thread::{ChatMessage, ChatRole, Moment, Thread};
 pub use tool_group::{Reported, ToolGroup, ToolStatus};
 pub use view::{
     AgentStageNode, BloomModalNode, ChatPaneNode, ComposerNode, DeskNode, ExportPaneNode, FileStageNode, FilesPaneNode,
-    HistoryStageNode, LensStripNode, ProjectsSidebarNode, QueuePaneNode, ReviewPreviewBarNode, ReviewStageNode,
-    RightPanelNode, TitlebarNode,
+    HistoryStageNode, LensStripNode, ProjectsSidebarNode, QueuePaneNode, ReviewDomainCardsNode, ReviewPreviewBarNode,
+    ReviewStageNode, RightPanelNode, TitlebarNode,
 };
 use xray::{DeskDescribeEntry, DeskInspectPixel, XrayRuntime};
 
@@ -68,6 +70,7 @@ use aethereal_bloomery_reactor::{Reactors, ViewQueried};
 use aethereal_bloomery_stage::{StageBus, StageBusCommand, StageHubSnapshot, StageRuntimeFault, VOID_STAGE_ID};
 use aethereal_bloomery_tree::Tree;
 use aethereal_data::{Bound, Ephemeral};
+use aethereal_lattice::controls::Lightbox;
 use aethereal_math::Vec2;
 use aethereal_render::frame::Frame;
 use aethereal_render::inspect::{EntryDescribed, Inspected};
@@ -104,7 +107,8 @@ struct DrawerViewCache {
     file_branch_links: Vec<ListedLink>,
     review_markdown_blocks: Blocks,
     review_attention_rows: Vec<items::ReviewAttentionRow>,
-    review_collapsible_rows: Vec<review::ReviewDiffRow>,
+    review_collapsible_rows: Vec<ReviewDiffRow>,
+    domain_review: review::DomainReviewState,
     chat_threads: Vec<(ActiveAgent, Thread)>,
     agent_capabilities: Vec<(ActiveAgent, SessionCapabilities)>,
     agent_queued_messages: Vec<(ActiveAgent, Vec<QueuedMessage>)>,
@@ -258,6 +262,8 @@ pub struct Desk {
     next_draft_agent_id: u64,
     pub last_used_agent_config: LastUsedAgentConfig,
     pending_draft_bind: PendingDraftBind,
+    #[upgrade(reset)]
+    pub review_lightbox: Lightbox,
 }
 
 impl Desk {
@@ -522,7 +528,10 @@ impl Controls for Desk {
     fn key(&mut self, turn: &mut Turn<'_, Self>, key: Key) -> Result<(), Fault> {
         match key.key_code() {
             Some(KeyCode::Escape) => {
-                if self.bloom_modal_open() {
+                if self.review_lightbox.is_open() {
+                    self.review_lightbox.close();
+                    self.settle_focus();
+                } else if self.bloom_modal_open() {
                     self.dismiss_bloom_modal();
                     self.settle_focus();
                 } else {
@@ -683,6 +692,7 @@ impl Desk {
             next_draft_agent_id: 1,
             last_used_agent_config: LastUsedAgentConfig::default(),
             pending_draft_bind: PendingDraftBind::None,
+            review_lightbox: Lightbox::default(),
         };
         let initial_rect = desk.computed_stage_rect();
         desk.stage_rect_sync = StageRectSync::from_rect(initial_rect);
@@ -802,6 +812,9 @@ impl Desk {
         }
         self.sync_active_agent_running_state(prev_active_phase, turn)?;
         self.refresh_review_view_cache();
+        if self.open_review.patch_id().is_some() {
+            self.request_open_review_images(turn);
+        }
 
         if let OpenAgentStage::Agent(agent_id) = self.open_agent_stage {
             self.query_agent_detail(agent_id, true, turn)?;

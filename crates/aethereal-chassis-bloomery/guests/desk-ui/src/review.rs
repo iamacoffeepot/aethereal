@@ -395,6 +395,7 @@ mod tests {
             ],
             cost: CostSummary::default(),
             attention: AttentionSummary::default(),
+            review_cards: Vec::new(),
         };
         let files = parse_patch_files(&patch);
         assert_eq!(files.len(), 1);
@@ -438,6 +439,7 @@ mod tests {
             diff_lines,
             cost: CostSummary::default(),
             attention: AttentionSummary::default(),
+            review_cards: Vec::new(),
         };
 
         assert_eq!(patch_diff_totals(&patch), (7, 4500, 0));

@@ -6,6 +6,7 @@ mod chat;
 mod chrome;
 mod composer;
 mod drawer;
+mod review;
 mod sabi;
 mod stage;
 mod theme;
@@ -16,6 +17,7 @@ pub use chat::*;
 pub use chrome::*;
 pub use composer::*;
 pub use drawer::*;
+pub use review::*;
 pub use sabi::*;
 pub use stage::*;
 pub use theme::{

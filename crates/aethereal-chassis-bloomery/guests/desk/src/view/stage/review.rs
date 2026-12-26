@@ -1,19 +1,26 @@
-//! Full-stage code review diff, Sabi cost/attention cards, and live-preview action bar subviews.
+//! Full-stage code review diff, Domain Review Cards (visual comparisons + Lightbox zoom, metric deltas,
+//! collapsible `CritiqueCard` verdicts, audio A/B controls), Sabi cost/attention cards, and live-preview action bar.
 
 use crate::Desk;
 use crate::styles::{
     STAGE_LENS_STRIP_HEIGHT_PIXELS, SabiTone, WorkbenchTheme, chrome, horizontal_rim, merge_status_dot,
-    patch_diff_add_text, patch_diff_del_text, queue_card_top_row, queue_filter_meta, queue_list, review_badge,
-    review_badge_text, review_diff_card, review_diff_gutter, review_diff_header, review_diff_line, review_diff_pin_btn,
-    review_diff_pin_spacer, review_diff_pin_text, review_diff_text, review_discard_btn, review_discard_text,
-    review_file_header_btn, review_file_header_text, review_header, review_header_stack, review_header_title_row,
-    review_md_card, review_merge_btn, review_merge_text, review_sabi_bar, review_sabi_bounds, review_sabi_cadence_text,
-    review_sabi_card, review_sabi_card_header, review_sabi_cert, review_sabi_fn_name, review_sabi_list,
-    review_sabi_note, review_sabi_override_btn, review_sabi_override_callout, review_sabi_override_text,
-    review_sabi_pill, review_sabi_pill_text, review_sabi_row, review_sabi_row_top, review_sabi_toggle_btn,
-    review_sabi_toggle_text, review_scroll_body, review_section_label, review_verdict_btn, review_verdict_row,
-    review_verdict_text, spacer, stage_well_overlay, tool_chevron, xray_headline, xray_mono,
+    patch_diff_add_text, patch_diff_del_text, queue_card_top_row, queue_filter_meta, queue_list, review_audio_btn,
+    review_audio_btn_text, review_audio_strip, review_badge, review_badge_text, review_critique_body,
+    review_critique_finding, review_critique_list, review_diff_card, review_diff_gutter, review_diff_header,
+    review_diff_line, review_diff_pin_btn, review_diff_pin_spacer, review_diff_pin_text, review_diff_text,
+    review_discard_btn, review_discard_text, review_domain_card, review_domain_card_body, review_domain_card_header,
+    review_domain_list, review_domain_note, review_domain_sublabel, review_file_header_btn, review_file_header_text,
+    review_header, review_header_stack, review_header_title_row, review_md_card, review_merge_btn, review_merge_text,
+    review_metric_name, review_metric_pill, review_metric_strip, review_metric_value, review_sabi_bar,
+    review_sabi_bounds, review_sabi_cadence_text, review_sabi_card, review_sabi_card_header, review_sabi_cert,
+    review_sabi_fn_name, review_sabi_list, review_sabi_note, review_sabi_override_btn, review_sabi_override_callout,
+    review_sabi_override_text, review_sabi_pill, review_sabi_pill_text, review_sabi_row, review_sabi_row_top,
+    review_sabi_toggle_btn, review_sabi_toggle_text, review_scroll_body, review_section_label, review_verdict_btn,
+    review_verdict_row, review_verdict_text, review_visual_block, review_visual_frame_btn, review_visual_frame_header,
+    review_visual_frames_row, review_visual_list, review_visual_picture, review_visual_placeholder, spacer,
+    stage_well_overlay, tool_chevron, xray_headline, xray_mono,
 };
+use aethereal_lattice::controls::{Disclosure, SegmentedControl};
 use aethereal_lattice::icons::Icon;
 use aethereal_lattice::styles::{gap, pad};
 use aethereal_render::text::Font;
@@ -93,6 +100,19 @@ aethereal_ui::style! {
         shrink: 1.0,
         min_width: Length::Pixels(0.0),
     }
+    /// Wrapper column around `SegmentedControl` inside `review_sabi_bar`.
+    review_surface_mode_slot {
+        shrink: 0.0,
+        align_items: Alignment::Center,
+    }
+    /// Wrapper around visual frame inner column inside `review_visual_frame_btn`.
+    review_visual_frame_inner {
+        width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
+        gap: gap(0.0, 4.0),
+        align_items: Alignment::Stretch,
+        shrink: 0.0,
+    }
 }
 
 aethereal_ui::subview! { ReviewPreviewBar for Desk, ui,
@@ -124,6 +144,161 @@ aethereal_ui::subview! { ReviewPreviewBar for Desk, ui,
             style: review_merge_btn(self.theme, self.review_patch_clean()),
             click => self.merge_open_review_patch(),
             Text { style: review_merge_text(self.theme, self.review_patch_clean()), "{self.review_merge_action_label()}" }
+        }
+    }
+}
+
+aethereal_ui::subview! { ReviewDomainCards for Desk, ui,
+    Column {
+        name: review_domain_cards,
+        style: review_domain_list,
+        items: self.review_domain_card_items() as card key card.id,
+        Column { style: review_domain_card(self.theme),
+            Row { style: review_domain_card_header(self.theme),
+                Column { style: review_sabi_pill(self.theme, card.domain_tone),
+                    Text { style: review_sabi_pill_text(self.theme, card.domain_tone), text: card.domain_label }
+                }
+                Text { style: xray_headline(self.theme), text: card.title }
+                Column { style: spacer }
+                Text { style: review_domain_sublabel(self.theme), text: card.badge_text }
+            }
+            Column { style: horizontal_rim(self.deck_rim()) }
+            Column { style: review_domain_card_body,
+                Text { show: card.has_summary, style: review_domain_note(self.theme), text: card.summary }
+                Column {
+                    show: card.has_visuals,
+                    style: review_visual_list,
+                    items: card.comparisons as comp key comp.id,
+                    Column { style: review_visual_block(self.theme),
+                        Row { style: review_sabi_row_top,
+                            Text { style: review_sabi_fn_name(self.theme), text: comp.label }
+                            Column { style: spacer }
+                            Text { show: comp.has_dimensions, style: review_domain_sublabel(self.theme), text: comp.dimensions }
+                        }
+                        Text { show: comp.has_diff_note, style: review_domain_note(self.theme), text: comp.diff_note }
+                        Row { style: review_visual_frames_row,
+                            Button {
+                                show: comp.has_before,
+                                style: review_visual_frame_btn(self.theme) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                                click => self.open_review_visual_lightbox(comp.before_zoom_key),
+                                Column { style: review_visual_frame_inner,
+                                    Row { style: review_visual_frame_header,
+                                        Text { style: review_domain_sublabel(self.theme), "Before" }
+                                        Column { style: spacer }
+                                        Text { show: comp.before_ready, style: review_domain_sublabel(self.theme), "Zoom" }
+                                    }
+                                    Picture {
+                                        show: comp.before_ready,
+                                        style: review_visual_picture,
+                                        pixels: comp.before_pixels,
+                                        fit: PictureFit::Contain,
+                                    }
+                                    Column {
+                                        show: !comp.before_ready,
+                                        style: review_visual_placeholder(self.theme),
+                                        Text { style: review_domain_sublabel(self.theme), "Loading preview…" }
+                                    }
+                                }
+                            }
+                            Button {
+                                style: review_visual_frame_btn(self.theme) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                                click => self.open_review_visual_lightbox(comp.after_zoom_key),
+                                Column { style: review_visual_frame_inner,
+                                    Row { style: review_visual_frame_header,
+                                        Text { style: review_domain_sublabel(self.theme), "After" }
+                                        Column { style: spacer }
+                                        Text { show: comp.after_ready, style: review_domain_sublabel(self.theme), "Zoom" }
+                                    }
+                                    Picture {
+                                        show: comp.after_ready,
+                                        style: review_visual_picture,
+                                        pixels: comp.after_pixels,
+                                        fit: PictureFit::Contain,
+                                    }
+                                    Column {
+                                        show: !comp.after_ready,
+                                        style: review_visual_placeholder(self.theme),
+                                        Text { style: review_domain_sublabel(self.theme), "Loading preview…" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Row {
+                    show: card.has_metrics,
+                    style: review_metric_strip,
+                    items: card.metrics as metric key metric.id,
+                    Row { style: review_metric_pill(self.theme),
+                        Text { style: review_metric_name(self.theme), text: metric.name }
+                        Text { style: review_metric_value(self.theme, metric.tone), text: metric.value_delta }
+                        Column { style: review_sabi_pill(self.theme, metric.tone),
+                            Text { style: review_sabi_pill_text(self.theme, metric.tone), text: metric.status_label }
+                        }
+                    }
+                }
+                Column {
+                    show: card.has_critiques,
+                    style: review_critique_list,
+                    items: card.critiques as critique key critique.id,
+                    Column { style: review_sabi_row(self.theme),
+                        Disclosure {
+                            palette: self.lattice_palette(),
+                            label: critique.header,
+                            open: critique.open,
+                            toggle => self.toggle_review_critique(critique.id),
+                            Column { style: review_critique_body,
+                                Row { style: review_sabi_row_top,
+                                    Column { style: review_sabi_pill(self.theme, critique.verdict_tone),
+                                        Text { style: review_sabi_pill_text(self.theme, critique.verdict_tone), text: critique.verdict_label }
+                                    }
+                                    Text { show: critique.has_score, style: review_sabi_cert(self.theme), text: critique.score_label }
+                                }
+                                Text { show: critique.has_summary, style: review_domain_note(self.theme), text: critique.summary }
+                                Column {
+                                    show: critique.has_findings,
+                                    style: review_critique_body,
+                                    items: critique.findings as finding key finding.id,
+                                    Text { style: review_critique_finding(self.theme), text: finding.text }
+                                }
+                            }
+                        }
+                    }
+                }
+                Row {
+                    show: card.has_audio,
+                    style: review_audio_strip(self.theme),
+                    Text { style: review_sabi_fn_name(self.theme), text: card.audio_label }
+                    Text { style: review_domain_sublabel(self.theme), text: card.audio_meta }
+                    Column { style: spacer }
+                    Button {
+                        disabled: !card.audio_has_before,
+                        style: review_audio_btn(self.theme, card.audio_playing_before) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                        click => self.play_review_audio_before(card.card_index),
+                        Text {
+                            style: review_audio_btn_text(self.theme, card.audio_playing_before, !card.audio_has_before),
+                            "Play A (Before)"
+                        }
+                    }
+                    Button {
+                        style: review_audio_btn(self.theme, card.audio_playing_after) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                        click => self.play_review_audio_after(card.card_index),
+                        Text {
+                            style: review_audio_btn_text(self.theme, card.audio_playing_after, false),
+                            "Play B (After)"
+                        }
+                    }
+                    Button {
+                        disabled: !card.audio_playing_any,
+                        style: review_audio_btn(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                        click => self.stop_review_audio(),
+                        Text {
+                            style: review_audio_btn_text(self.theme, false, !card.audio_playing_any),
+                            "Stop"
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -174,6 +349,18 @@ aethereal_ui::subview! { ReviewStage for Desk, ui,
         }
         Column { style: horizontal_rim(self.header_rim()) }
         Row { name: review_sabi_bar, style: review_sabi_bar(self.theme),
+            Column {
+                name: review_surface_mode_switch,
+                show: self.review_has_domain_cards(),
+                style: review_surface_mode_slot,
+                SegmentedControl {
+                    ..,
+                    palette: self.lattice_palette(),
+                    options: self.review_surface_mode_items(),
+                    selected: self.review_surface_mode(),
+                    choose => self.select_review_surface_mode(),
+                }
+            }
             Button {
                 name: review_sabi_cost_btn,
                 style: review_sabi_toggle_btn(self.theme, self.is_review_cost_open()) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
@@ -211,6 +398,7 @@ aethereal_ui::subview! { ReviewStage for Desk, ui,
         Scroll { ..,
             name: review_diff_scroll,
             style: review_scroll_body(self.theme, self.stage_well_width_pixels()),
+            subview ReviewDomainCards { show: self.show_review_domain_cards() }
             Column {
                 name: review_cost_panel,
                 show: self.is_review_cost_open(),

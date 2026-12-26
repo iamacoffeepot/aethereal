@@ -6,6 +6,7 @@ use crate::items::{
     DrawerTab, FileBranchItem, FileEntryRow, FileLineItem, FileLinkRow, PatchItem, QueueFilter, StageLens, WorkerItem,
     worker_phase_label, worker_step_items,
 };
+use crate::review::queue_patch_domain_badge;
 use crate::sabi_view::{build_attention_rows, override_count_label, queue_patch_sabi_meta};
 use crate::{DeskNode, FilesPaneNode};
 use aethereal_bloomery_desk_ui::marks;
@@ -91,6 +92,7 @@ impl Desk {
         self.drawer_cache.review_collapsible_rows = self
             .open_review_patch()
             .map_or_else(Vec::new, |patch| review::build_collapsible_diff_rows(patch, &self.collapsed_review_files));
+        self.refresh_review_domain_cache();
     }
 
     #[must_use]
@@ -695,7 +697,13 @@ impl Desk {
                 } else {
                     Str::empty()
                 };
-                let sabi_meta = queue_patch_sabi_meta(&patch.cost, &patch.attention);
+                let sabi_only = queue_patch_sabi_meta(&patch.cost, &patch.attention);
+                let domain_badge = queue_patch_domain_badge(patch);
+                let sabi_meta = match (domain_badge.is_empty(), sabi_only.is_empty()) {
+                    (true, _) => sabi_only,
+                    (false, true) => domain_badge,
+                    (false, false) => text!("{} · {}", domain_badge.as_str(), sabi_only.as_str()),
+                };
                 let has_sabi_meta = !sabi_meta.is_empty();
                 let has_sabi_row = has_override_alert || has_sabi_meta;
                 PatchItem {

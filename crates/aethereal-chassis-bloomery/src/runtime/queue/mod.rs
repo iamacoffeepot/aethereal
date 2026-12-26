@@ -11,10 +11,13 @@ mod append;
 mod artifacts;
 mod fold;
 mod journal;
+mod review;
 mod sabi;
 
 pub use actions::resolve_stage_pin_layer;
 pub use fold::truncate_utf8;
+#[cfg(test)]
+mod review_tests;
 #[cfg(test)]
 mod stage_tools_tests;
 #[cfg(test)]
@@ -24,13 +27,15 @@ pub use sabi::AttentionVerdictRecorded;
 
 use actions::{ActionState, ActionStep, ListingTools, PreviewState};
 use artifacts::SabiOutputSlot;
+use review::ReviewCardStore;
 use sabi::SabiEvaluator;
 
 use aethereal_acp::{Acp, ListProfiles, ProfileList};
 use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, ProtocolRef, Reply, Turn, actor, path};
 use aethereal_bloomery_acp::{AcpSessions, SessionStage, StageToolsWorker, UpdateStageTools};
 use aethereal_bloomery_journal::{
-    Advanced, Appended, ArtifactRead, EntriesRead, Entry, HeadIs, Journal, Listen, ReadEntries, Ref, SchemaRead, Seq,
+    Advanced, Appended, ArtifactRead, Batch, Blob, EntriesRead, Entry, HeadIs, Journal, Listen, ReadEntries, Ref,
+    SchemaRead, Seq,
 };
 use aethereal_bloomery_llm::{SessionCancelled, SessionId};
 use aethereal_bloomery_programs::{
@@ -39,8 +44,9 @@ use aethereal_bloomery_programs::{
 };
 use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewQueried, to_bare};
 use aethereal_bloomery_stage::{
-    QueuedPatch, StageAgentRuntimeSettings, StageBus, StageQueueAction, StageToolWorker, StageToolsChanged,
-    SteeringCadence, SubscribeAllStageTools, SubscribeQueueBridge, WorkerJob,
+    AttachReviewCard, DomainReviewAttached, QueuedPatch, ReviewCardAttached, StageAgentRuntimeSettings, StageBus,
+    StageQueueAction, StageToolWorker, StageToolsChanged, SteeringCadence, SubscribeAllStageTools,
+    SubscribeQueueBridge, WorkerJob,
 };
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{
@@ -90,6 +96,7 @@ pub enum ArtifactContext {
     Commit { call: u64 },
     AnalyseResult { call: u64 },
     OutputBlob { call: u64, slot: SabiOutputSlot },
+    ReviewAudio { blob: Ref<Blob> },
 }
 
 /// Ask context for reading the journal head before appending a queued journal event.
@@ -122,7 +129,11 @@ pub enum JournalAppendState {
 #[kind(name = "bloomery.queue_bridge.pending_journal_event")]
 pub enum PendingJournalEvent {
     AttentionVerdict(AttentionVerdictRecorded),
-    AgentCreated { event: Box<AgentCreated>, held: Option<Held<Called>>, output: Option<Box<AgentSpawned>> },
+    AgentCreated {
+        event: Box<AgentCreated>,
+        held: Option<Held<Called>>,
+        output: Option<Box<AgentSpawned>>,
+    },
     AgentRenamed(AgentRenamed),
     AgentRescoped(AgentRescoped),
     AgentPinned(AgentPinned),
@@ -134,6 +145,12 @@ pub enum PendingJournalEvent {
     AgentPatchClosed(AgentPatchClosed),
     SessionCancelled(SessionCancelled),
     StagePinned(StagePinned),
+    DomainReviewAttached {
+        batch: Box<Batch>,
+        attached: Box<DomainReviewAttached>,
+        held: Option<Held<Called>>,
+        output: Box<ReviewCardAttached>,
+    },
 }
 
 /// Pending `enqueue_patch` tool call held while `QueueBridge` queries `BranchView` and `Journal`.
@@ -260,7 +277,7 @@ pub struct WorkerRecord {
 }
 
 /// Full metadata for one queued patch awaiting review, preview, merge, or discard.
-#[derive(Debug, Clone, PartialEq, Eq, Bound)]
+#[derive(Debug, Clone, PartialEq, Bound)]
 #[kind(name = "bloomery.queue_bridge.patch_record")]
 pub struct PatchRecord {
     pub patch: QueuedPatch,
@@ -297,6 +314,7 @@ pub struct QueueBridge {
     action_state: ActionState,
     pending_actions: VecDeque<StageQueueAction>,
     sabi: Ephemeral<SabiEvaluator>,
+    pub review_store: Ephemeral<ReviewCardStore>,
     pub agent_view: Ephemeral<AgentView>,
     schemas: Ephemeral<BTreeMap<KindId, SchemaNodes>>,
     pending_schema_entries: Ephemeral<BTreeMap<KindId, Vec<(Entry, bool)>>>,
@@ -331,6 +349,7 @@ impl QueueBridge {
             action_state: ActionState::Idle,
             pending_actions: VecDeque::new(),
             sabi: Ephemeral::default(),
+            review_store: Ephemeral::default(),
             agent_view: Ephemeral::default(),
             schemas: Ephemeral::default(),
             pending_schema_entries: Ephemeral::default(),
@@ -399,6 +418,9 @@ impl QueueBridge {
             name if name == <ListAgents as ToolSpec>::NAME => agents::handle_list_agents(self, &call, turn),
             name if name == <ReadAgentTranscript as ToolSpec>::NAME => {
                 agents::handle_read_agent_transcript(self, &call, turn)
+            }
+            name if name == <AttachReviewCard as ToolSpec>::NAME => {
+                review::handle_attach_review_card(self, &call, turn)
             }
             _ => Ok(Reply::Now(Called::Refused(text!("QueueBridge has no tool named `{}`", call.tool)))),
         }
@@ -533,6 +555,7 @@ impl Tool for QueueBridge {
             ToolSheet::json_spec::<SpawnAgent>(),
             ToolSheet::json_spec::<ListAgents>(),
             ToolSheet::json_spec::<ReadAgentTranscript>(),
+            ToolSheet::json_spec::<AttachReviewCard>(),
         ]
     }
 

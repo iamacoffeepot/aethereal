@@ -70,7 +70,11 @@ impl Desk {
         turn: &mut Turn<'_, Self>,
     ) {
         let Answered::Yes(ArtifactRead::Found { payload, .. }) = answered else {
-            self.file_status = Str::from_static("Artifact unavailable");
+            if let DeskArtifactRead::ReviewImage { digest } = reading {
+                self.on_review_image_blob_failed(digest);
+            } else {
+                self.file_status = Str::from_static("Artifact unavailable");
+            }
             return;
         };
         let bytes = turn.read(&payload);
@@ -154,6 +158,9 @@ impl Desk {
                 }
                 let _ = self.set_active_lens(StageLens::File, turn);
                 let _ = self.sync_stage_rect(turn);
+            }
+            DeskArtifactRead::ReviewImage { digest } => {
+                self.on_review_image_blob_loaded(digest, bytes);
             }
         }
     }

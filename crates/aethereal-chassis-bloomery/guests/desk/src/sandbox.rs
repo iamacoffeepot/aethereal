@@ -200,7 +200,10 @@ impl Desk {
                     self.thread = aethereal_bloomery_desk_ui::Thread::default();
                 }
             }
-            StageBusCommand::SetLensPin(_) | StageBusCommand::SetStageRect(_) | StageBusCommand::SetThemeDark(_) => {}
+            StageBusCommand::ReviewAudioPreview(_)
+            | StageBusCommand::SetLensPin(_)
+            | StageBusCommand::SetStageRect(_)
+            | StageBusCommand::SetThemeDark(_) => {}
         }
     }
 
@@ -377,6 +380,7 @@ impl Desk {
                 previewing: false,
                 cost: CostSummary::default(),
                 attention: AttentionSummary::default(),
+                review_cards: Vec::new(),
             });
         }
         self.stage_hub = hub;
@@ -593,5 +597,6 @@ fn stress_patches() -> Vec<QueuedPatch> {
             balloon_squeeze: false,
             taste_calibrated: false,
         },
+        review_cards: Vec::new(),
     }]
 }

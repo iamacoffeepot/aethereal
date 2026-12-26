@@ -2,7 +2,7 @@
 //! deterministic `Merge` (`merge_branch` + `publish_build`, rebuilding cleanly on 3-way merge commits), and `Discard`
 //! with automatic Live Preview rollback.
 
-use super::{INPUT_BYTES, PendingJournalEvent, QueueBridge, ViewCheck, agents};
+use super::{INPUT_BYTES, PendingJournalEvent, QueueBridge, ViewCheck, agents, review};
 use aethereal_actor::{Answered, Fault, Turn, path};
 use aethereal_bloomery_build::{BuildGraph, BuildStatus};
 use aethereal_bloomery_journal::{Blob, Ref, Seq};
@@ -192,6 +192,9 @@ pub fn handle_queue_action(
         StageQueueAction::RecordAttentionVerdict { patch_id, frame_id, fingerprint, verdict } => {
             return bridge.record_attention_verdict(patch_id, &frame_id, &fingerprint, verdict, turn);
         }
+        StageQueueAction::ReviewAudioPreview(command) => {
+            return review::handle_audio_preview_command(bridge, command, turn);
+        }
         StageQueueAction::Agent(agent_action) => {
             return agents::handle_stage_agent_action(bridge, agent_action, turn);
         }
@@ -225,6 +228,10 @@ pub fn pump_next_action(bridge: &mut QueueBridge, turn: &mut Turn<'_, QueueBridg
             }
             StageQueueAction::RecordAttentionVerdict { patch_id, frame_id, fingerprint, verdict } => {
                 bridge.record_attention_verdict(patch_id, &frame_id, &fingerprint, verdict, turn)?;
+                false
+            }
+            StageQueueAction::ReviewAudioPreview(command) => {
+                review::handle_audio_preview_command(bridge, command, turn)?;
                 false
             }
             StageQueueAction::Agent(agent_action) => {
