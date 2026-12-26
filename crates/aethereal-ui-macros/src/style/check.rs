@@ -17,6 +17,10 @@ pub enum Shape {
     Gap,
     /// An `f32`.
     Number,
+    /// An `Option<f32>`: accepts a number literal as `Some(...)`, an `f32`, or an `Option<f32>`.
+    OptionalNumber,
+    /// A `Vec2`: accepts `xy(x, y)` or a `Vec2` expression.
+    Vec2,
     /// A grid's `Vec<Track>`: a number is that many equal columns or rows.
     Tracks,
     /// A grid's `Placed`: a number is the line its child starts at, one track across.
@@ -42,7 +46,9 @@ pub fn shape(name: &str) -> Option<Shape> {
         "margin" => Shape::Margin,
         "padding" => Shape::Padding,
         "gap" => Shape::Gap,
-        "grow" | "shrink" | "radius" | "font_size" => Shape::Number,
+        "grow" | "shrink" | "radius" | "font_size" | "opacity" | "scale" => Shape::Number,
+        "press_scale" => Shape::OptionalNumber,
+        "translate" | "transform_origin" => Shape::Vec2,
         "columns" | "rows" => Shape::Tracks,
         "column" | "row" => Shape::Placed,
         "background" | "colour" => Shape::Colour,
@@ -53,7 +59,7 @@ pub fn shape(name: &str) -> Option<Shape> {
         }
         "overflow" => Shape::Overflow,
         "wrap" | "justify_content" | "align_content" | "align_items" | "justify_items" | "align_self"
-        | "justify_self" | "shadow" | "font" | "text_align" | "text_flow" | "outline" => Shape::Own,
+        | "justify_self" | "shadow" | "font" | "text_align" | "text_flow" | "outline" | "transition" => Shape::Own,
         _ => return None,
     };
 

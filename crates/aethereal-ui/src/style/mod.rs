@@ -8,11 +8,14 @@
 
 mod colour;
 mod convert;
+mod motion;
 #[cfg(test)]
 mod tests;
 
 pub use colour::{composite_over, contrast_ratio, perceptual_distance, relative_luminance, rgb, rgba};
 pub use convert::{Parent, flow};
+pub use motion::lerp_f32;
+pub use motion::{Cycle, Easing, MAX_SPRING_STEP_SECONDS, Motion, MotionPolicy, Spring, Transition, lerp_colour};
 
 use crate::widgets::Flow;
 use aethereal_math::Vec2;
@@ -108,11 +111,24 @@ pub struct Style {
     pub text_flow: Flow,
     /// A rim around each glyph of its text, or none: it draws outside the glyphs, so the text's box grows by its width.
     pub outline: Outline,
+    /// Opacity multiplier cascaded multiplicatively onto this widget and its entire subtree (`0.0..=1.0`, default `1.0`).
+    pub opacity: f32,
+    /// Visual translation offset applied to this widget and its subtree in logical pixels without re-running layout.
+    pub translate: Vec2,
+    /// Visual uniform scale factor applied around `transform_origin` without affecting layout or hit-testing.
+    pub scale: f32,
+    /// Normalized anchor point inside this widget's box (`Vec2::new(0.5, 0.5)` = center) used for visual `scale`.
+    pub transform_origin: Vec2,
+    /// Optional visual scale multiplier applied while a main-button press is held on this widget (e.g. `Some(0.98)`).
+    pub press_scale: Option<f32>,
+    /// Declarative timing curve used to animate paint and transform changes on this widget (default [`Motion::Instant`]).
+    pub transition: Motion,
 }
 
 impl Style {
-    /// Whether `self` and `other` lay out identically (ignoring paint-only properties: `background`, `border.colour`,
-    /// `radius`, `colour`, `text_align`, and `outline` colour).
+    /// Whether `self` and `other` lay out identically (ignoring paint- and transform-only properties: `background`,
+    /// `border.colour`, `radius`, `shadow`, `colour`, `text_align`, `outline` colour, `opacity`, `translate`, `scale`,
+    /// `transform_origin`, `press_scale`, and `transition`).
     #[must_use]
     pub fn same_layout(&self, other: &Self) -> bool {
         let Self {
@@ -160,6 +176,12 @@ impl Style {
             text_align: _,
             text_flow,
             outline,
+            opacity: _,
+            translate: _,
+            scale: _,
+            transform_origin: _,
+            press_scale: _,
+            transition: _,
         } = self;
         let borders = self.border_edges();
         let other_borders = other.border_edges();
@@ -291,6 +313,12 @@ impl Default for Style {
             text_align: Align::Left,
             text_flow: Flow::Wraps,
             outline: Outline::None,
+            opacity: 1.0,
+            translate: Vec2::ZERO,
+            scale: 1.0,
+            transform_origin: Vec2::new(0.5, 0.5),
+            press_scale: None,
+            transition: Motion::Instant,
         }
     }
 }

@@ -18,7 +18,7 @@ use super::{Slot, Standing};
 use crate::layout::Boxed;
 use crate::style::{Overflow, composite_over};
 use crate::tree::{ByPath, Flat, Segment};
-use crate::widget::{Arrange, Hovered, Laid, Span};
+use crate::widget::{Arrange, Hovered, Laid, Span, VisualTransform};
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::draw_list::Pointer;
 use aethereal_render::text::Colour;
@@ -38,6 +38,8 @@ pub(super) struct Around {
     backdrops: Vec<Colour>,
     parent_hovered: Vec<bool>,
     parent_pressed: Vec<bool>,
+    opacities: Vec<f32>,
+    transforms: Vec<VisualTransform>,
 }
 
 /// Where a node stands: laid in the screen's own coordinates, as input and popups find it, and as it is drawn in the
@@ -84,6 +86,8 @@ impl Around {
             backdrops: vec![Colour::CLEAR; count],
             parent_hovered: vec![false; count],
             parent_pressed: vec![false; count],
+            opacities: vec![1.0; count],
+            transforms: vec![VisualTransform::IDENTITY; count],
         }
     }
 
@@ -165,6 +169,46 @@ impl Around {
         self.backdrops[content] = Colour::CLEAR;
         self.parent_hovered[content] = false;
         self.parent_pressed[content] = false;
+        self.opacities[content] = 1.0;
+        self.transforms[content] = VisualTransform::IDENTITY;
+    }
+
+    /// The clip rectangle for `at` in listed coordinates (used as the outer clip for visual scale and translate shifts).
+    pub fn cut(&self, at: usize) -> Rect2 {
+        self.cuts[at]
+    }
+
+    /// The cascaded opacity inherited by the node at `at` from its ancestors (`1.0` at the root).
+    pub fn opacity(&self, at: usize) -> f32 {
+        self.opacities[at]
+    }
+
+    /// The cascaded visual uniform-scale transform inherited by the node at `at` from its ancestors.
+    pub fn transform(&self, at: usize) -> VisualTransform {
+        self.transforms[at]
+    }
+
+    /// Propagates effective `opacity` and `transform` from `node` to its non-lifted children.
+    pub fn propagate_visual(
+        &mut self,
+        (node, at): (&Flat<'_>, usize),
+        flat: &[Flat<'_>],
+        opacity: f32,
+        transform: VisualTransform,
+        open: bool,
+    ) {
+        let _ = at;
+        for child in node.children {
+            let held = flat[*child].path.segments().last() == Some(&Segment::Place(0));
+            let lifted = open && !held;
+            if lifted {
+                self.opacities[*child] = 1.0;
+                self.transforms[*child] = VisualTransform::IDENTITY;
+            } else {
+                self.opacities[*child] = opacity;
+                self.transforms[*child] = transform;
+            }
+        }
     }
 
     /// Whether a widget drawn at `rect` (in its listed coordinates) lies within the culling window of the node at

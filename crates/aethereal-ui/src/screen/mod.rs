@@ -40,6 +40,9 @@
 
 #[cfg(test)]
 mod again;
+mod animate;
+#[cfg(test)]
+mod animate_tests;
 mod around;
 mod children;
 mod clipboard;
@@ -63,6 +66,7 @@ mod tests;
 
 pub use crate::marks::Marking;
 pub use crate::{depends, handles};
+pub use animate::{AnimChannel, Animator, NodeTargets, SETTLE_EPSILON, SampledNode};
 pub use clipboard::{Clipping, Copying, Pasting};
 pub use drags::Landing;
 pub use input::{Heard, ImeAsked};
@@ -81,19 +85,20 @@ pub use program::{Meshing, MetricsAsked, Programming, Shaping, Uniforming, White
 pub use scrolls::Rows;
 
 use crate::child::{self, calling};
-use crate::draw::{Content, layered};
+use crate::draw::{Content, layered_with_opacity};
 use crate::fonts::{Asker, Fonts, Measuring, Texts};
 use crate::layout::{Boxed, Laidout, Layouts, Placement};
 use crate::marks::Marks;
-use crate::style::{Border, Edges, Shadow, Style};
+use crate::style::{Border, Edges, MotionPolicy, Shadow, Style};
 use crate::table::{Focus, Table};
 use crate::tree::{
     ByPath, Composite, Difference, Flat, Flattened, KeyPath, Look, Memos, Node, Segment, Shape, Tree, TreeRefused,
 };
 use crate::widget::{
-    Arrange, Draws, Focused, Hovered, Laid, Lit, Piece, Quad, Sample, Selected, ShadowDraw, anchor, anchors,
+    Arrange, Draws, Focused, Hovered, Laid, Lit, Piece, Quad, Sample, Selected, ShadowDraw, VisualTransform, anchor,
+    anchors,
 };
-use aethereal_actor::{Answer, Beginning, DependsOn, Fault, Level, On, Prepare, Receives, path};
+use aethereal_actor::{Answer, Beginning, DependsOn, Fault, Level, On, Prepare, Receives, Time, path};
 use aethereal_data::{Bound, Ephemeral, Plain, Str};
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::Release;
@@ -109,11 +114,12 @@ use aethereal_window::Cursor;
 use around::{Around, Holding, Slid, Stood};
 use children::Told;
 use core::mem::{self, discriminant};
+use core::time::Duration;
 use drags::Grip;
 use input::{Hold, PendingFocus, Presses, Typed};
 use keys::{Declared, Ime, Modifiers, Role, Taking};
 use layers::{DormantSweep, Layer};
-use listings::{Listed as Listing, Listings, Reading};
+use listings::{Listed as Listing, Listings, Reading, Visual};
 use pictures::Pictures;
 use popups::{Hover, Layers, Pending, Popper, Stands, Touch, lift, past_anchor, popper, spans};
 use program::Program;
@@ -435,6 +441,8 @@ struct Worked {
     /// Entries currently hovered by the window, keeping what each entry number named when `PointerEntered` arrived so a
     /// later `PointerLeft` still reaches the same widget after intermediate redraws renumber the draw list.
     hovered: Vec<(u32, Listed, Vec2)>,
+    /// Ephemeral declarative animator holding active interpolation tracks, settled baselines, and [`MotionPolicy`].
+    animator: Animator,
 }
 
 impl Worked {
@@ -523,6 +531,13 @@ impl Screen {
     /// A screen drawing into `target`, `viewport` big, whose program is being made.
     #[must_use]
     pub(crate) fn new(target: Target, viewport: Viewport) -> Self {
+        let policy = if target.frame.offscreen_id().is_some() {
+            MotionPolicy::Instant
+        } else {
+            MotionPolicy::Full
+        };
+        let worked = Worked { animator: Animator::with_policy(policy), ..Worked::default() };
+
         Self {
             target,
             viewport,
@@ -558,7 +573,7 @@ impl Screen {
             presses: Presses::Unpressed,
             building: Building::Shown,
             sent: Sent::Stale,
-            unkept: Ephemeral::default(),
+            unkept: Ephemeral::new(worked),
         }
     }
 
@@ -632,6 +647,60 @@ impl Screen {
     /// The screen's size in its own logical pixels (`viewport.size / scale()`).
     pub fn logical_size(&self) -> Vec2 {
         self.viewport.size / self.scale().max(f32::MIN_POSITIVE)
+    }
+
+    /// Whether any declarative animation track is currently active on this screen.
+    #[must_use]
+    pub fn has_active_animations(&self) -> bool {
+        self.unkept.animator.has_active()
+    }
+
+    /// Active [`MotionPolicy`] governing transitions and springs on this screen.
+    #[must_use]
+    pub fn motion_policy(&self) -> MotionPolicy {
+        self.unkept.animator.policy()
+    }
+
+    /// Sets this screen's [`MotionPolicy`], immediately settling any tracks disallowed by the new policy.
+    pub fn set_motion_policy(&mut self, policy: MotionPolicy) {
+        if self.unkept.animator.set_policy(policy) {
+            self.fresh = Fresh::Stale;
+        }
+    }
+
+    /// Immediately snaps all active animation tracks to their target values and removes them.
+    pub fn settle_animations(&mut self) {
+        if self.unkept.animator.settle_all() {
+            self.fresh = Fresh::Stale;
+        }
+    }
+
+    /// Explicitly seeds a scalar animation baseline for `(path, channel)` so the next mount targeting another value
+    /// runs an enter animation from `value`.
+    pub fn seed_animation_scalar(&mut self, path: KeyPath, channel: AnimChannel, value: f32) {
+        self.unkept.animator.seed_scalar(path, channel, value);
+        self.fresh = Fresh::Stale;
+    }
+
+    /// Explicitly seeds a colour animation baseline for `(path, channel)` so the next mount targeting another colour
+    /// runs an enter animation from `value`.
+    pub fn seed_animation_colour(&mut self, path: KeyPath, channel: AnimChannel, value: Colour) {
+        self.unkept.animator.seed_colour(path, channel, value);
+        self.fresh = Fresh::Stale;
+    }
+
+    /// Advances deterministic animation time by `millis` on the screen's most recently prepared tree without
+    /// rebuilding the tree, returning the resulting [`Prepared`] frame.
+    pub fn advance_time_millis(&mut self, millis: u64) -> Prepared {
+        let next = self.unkept.animator.last_time() + Duration::from_millis(millis);
+
+        self.prepare_last_at(&[], next)
+    }
+
+    /// Cumulative number of Taffy layout passes executed by this screen (excludes cached layout fast-path hits).
+    #[must_use]
+    pub fn layout_runs(&self) -> u64 {
+        self.unkept.layouts.runs()
     }
 
     /// Cumulative text lifecycle and measurement cache telemetry recorded since construction or the last
@@ -808,8 +877,11 @@ impl Screen {
         if self.hover == Hover::Moved {
             self.hover(&mut orders);
         }
+        self.settle_animations();
+        let saved_policy = self.motion_policy();
+        let _ = self.unkept.animator.set_policy(MotionPolicy::Instant);
         if self.fresh == Fresh::Stale {
-            let outcome = self.lay_out(&mut orders, &[], aethereal_actor::Time::ZERO);
+            let outcome = self.lay_out(&mut orders, &[], (Time::ZERO, true));
             if outcome == Outcome::Laid {
                 self.fresh = Fresh::Current;
             }
@@ -818,6 +890,7 @@ impl Screen {
                 self.sent = Sent::Current;
             }
         }
+        let _ = self.unkept.animator.set_policy(saved_policy);
     }
 
     /// Sets how big the screen is and what it draws into: a change lays it out at the next `Prepare` though its tree
@@ -844,13 +917,14 @@ impl Screen {
     /// tree changed or the pointer moved onto or off a hit, its tooltips are looked at first: one newly hovered sleeps
     /// for its delay, and one left shuts. Focus the screen waits to give a widget it did not hold is given in it now.
     pub fn prepare(&mut self, tree: Tree, hotkeys: &[&'static str]) -> Prepared {
-        self.prepare_at(tree, hotkeys, aethereal_actor::Time::ZERO)
+        self.prepare_at(tree, hotkeys, Time::ZERO)
     }
 
     /// Prepares what the screen draws from `tree` at chassis timestamp `now` (used to age dormant off-screen GPU
     /// layers toward eviction).
-    pub fn prepare_at(&mut self, tree: Tree, hotkeys: &[&'static str], now: aethereal_actor::Time) -> Prepared {
+    pub fn prepare_at(&mut self, tree: Tree, hotkeys: &[&'static str], now: Time) -> Prepared {
         let mut orders = Orders::default();
+        let animated = self.unkept.animator.advance(now);
         let same = self.unkept.built(tree) == Difference::Same;
         self.settle_focus();
         // A changed tree can change a tooltip's state only while the pointer is on some hit: on none, every tooltip
@@ -864,11 +938,34 @@ impl Screen {
         }
         self.follow_drag();
         let stale = self.fresh == Fresh::Stale;
-        let unchanged = same && !stale;
+        let unchanged = same && !stale && !animated;
         if unchanged {
             return Prepared { outcome: Outcome::Unchanged, orders };
         }
-        let outcome = self.lay_out(&mut orders, hotkeys, now);
+        let outcome = self.lay_out(&mut orders, hotkeys, (now, !same || stale));
+        let sections_stale = mem::take(&mut self.unkept.sections_stale);
+        self.fresh = match outcome {
+            Outcome::Laid if sections_stale => Fresh::Stale,
+            Outcome::Laid | Outcome::Refused | Outcome::Unchanged => Fresh::Current,
+            Outcome::Waiting => Fresh::Waiting,
+        };
+        self.redrag();
+
+        Prepared { outcome, orders }
+    }
+
+    /// Re-prepares the last built tree at deterministic timestamp `now` without rebuilding the tree.
+    fn prepare_last_at(&mut self, hotkeys: &[&'static str], now: Time) -> Prepared {
+        let mut orders = Orders::default();
+        if matches!(self.unkept.last, Last::Unbuilt) {
+            return Prepared { outcome: Outcome::Unchanged, orders };
+        }
+        let animated = self.unkept.animator.advance(now);
+        let stale = self.fresh == Fresh::Stale;
+        if !stale && !animated {
+            return Prepared { outcome: Outcome::Unchanged, orders };
+        }
+        let outcome = self.lay_out(&mut orders, hotkeys, (now, stale));
         let sections_stale = mem::take(&mut self.unkept.sections_stale);
         self.fresh = match outcome {
             Outcome::Laid if sections_stale => Fresh::Stale,
@@ -891,7 +988,7 @@ impl Screen {
     /// view; and a popup's own draws and hit are listed over its anchor's. A child placed in a slot shown is called
     /// there, and told its size when it changed. The source of a drag under way lists its hit with the drag's cursor,
     /// and the target the drag is over draws lit.
-    fn lay_out(&mut self, orders: &mut Orders, hotkeys: &[&'static str], now: aethereal_actor::Time) -> Outcome {
+    fn lay_out(&mut self, orders: &mut Orders, hotkeys: &[&'static str], (now, prune): (Time, bool)) -> Outcome {
         let unmade = self.program.made().is_none();
         if unmade {
             return Outcome::Waiting;
@@ -912,6 +1009,7 @@ impl Screen {
             sections,
             sections_stale,
             culls,
+            animator,
             ..
         } = &mut *self.unkept
         else {
@@ -941,6 +1039,7 @@ impl Screen {
         next_culls.reserve(culls.len());
         let (mut laid_out, mut kept) = (Vec::with_capacity(flat.len()), KeptLayers { layers: &self.layers, next: 0 });
         listings.begin(&flattened);
+        animator.begin_layout_pass();
         for (at, (node, boxed)) in flat.iter().zip(&boxes).enumerate() {
             out.layers.settle(&mut out.pending, at);
             let surface = surfaces[at];
@@ -949,25 +1048,24 @@ impl Screen {
             if surface.stands == Stands::Hidden {
                 continue;
             }
-            let opens = popper(node.node.widget()).filter(|popper| popper.open(&self.table, node.path));
-            if let Some(popper) = opens {
-                let anchor_at = popper.anchor_at(&self.table, node.path);
-                let placing = (at, popper, &laid, anchor_at, viewport.rect());
-                lift((&mut out, &mut surfaces, &mut around), (flat, &boxes, &ends), placing);
-            }
-
-            let reading = reading_of(
+            let open = lift_if_open(
+                (&mut out, &mut surfaces, &mut around),
+                (&self.table, flat, &boxes, &ends),
+                (at, node, &laid, viewport.rect()),
+            );
+            let (reading, translate_px) = reading_of(
                 (at, node, surface, drawing, &around, elevated_of(surface, at, &parents)),
                 (&self.table, &focus, self.steering, selected[at], lit.as_ref(), &self.grip, &self.reached),
+                animator,
+                now,
             );
-            let blocks = list_node(
+            let blocks = list_translated_node(
                 (at, node, &flattened, &ends),
-                (reading, &laid, viewport, builds.0, surface.stands, holding),
-                (&around, &mut measuring, pieces, listings, &mut kept),
+                (reading, &laid, viewport, builds.0, surface.stands, holding, translate_px, now),
+                (&around, &mut measuring, pieces, listings, &mut kept, animator),
                 &mut out,
             );
-            around.cover((node, at), flat, blocks, opens.is_some());
-            around.propagate_interaction((node, at), flat, reading.state, reading.standing, opens.is_some());
+            propagate_node(&mut around, (node, at), flat, reading, blocks, open);
             laid_out.push((node.path.clone(), laid));
         }
         out.layers.settle(&mut out.pending, usize::MAX);
@@ -976,14 +1074,13 @@ impl Screen {
         let typing = keys::typing(flat, &focus);
         declare(&mut self.keys, &mut self.sent, keys::declared(flat, &focus, hotkeys, open, self.taking));
 
-        let waited = measuring.waited() || shown.waits();
-        ask_unmet_metrics(measuring.into_unmet(), fonts, orders);
-        texts.sweep();
-        listings.end(waited);
-        if !waited {
-            *culls = next_culls;
-            *sections_stale = scrolls::update_sections(flat, &parents, &boxes, culls, viewport.scale, sections);
-        }
+        let (waited, unmet) = (measuring.waited() || shown.waits(), measuring.into_unmet());
+        finish_layout_pass(
+            (waited, unmet, prune),
+            (fonts, texts, listings, culls, next_culls, sections_stale, sections, animator),
+            (flat, &parents, &boxes, viewport.scale),
+            orders,
+        );
         for allow in self.typing(typing) {
             orders.allow_ime(allow);
         }
@@ -1099,6 +1196,88 @@ impl Screen {
         if self.reached.len() < reached {
             self.hover = Hover::Moved;
         }
+    }
+}
+
+/// Lifts `node`'s open popup layer if `node` is an open popup, returning whether it opened.
+fn lift_if_open(
+    (out, surfaces, around): (&mut ListedOut, &mut [popups::Surface], &mut Around),
+    (table, flat, boxes, ends): (&Table, &[Flat<'_>], &[Boxed], &[usize]),
+    (at, node, laid, screen): (usize, &Flat<'_>, &Laid, Rect2),
+) -> bool {
+    popper(node.node.widget()).filter(|popper| popper.open(table, node.path)).is_some_and(|popper| {
+        let anchor_at = popper.anchor_at(table, node.path);
+        lift((out, surfaces, around), (flat, boxes, ends), (at, popper, laid, anchor_at, screen));
+        true
+    })
+}
+
+/// Emits a GPU `Slot::Shift` / `Slot::Unshift` pair when `translate_px` is non-zero, then lists `node`.
+fn list_translated_node<'a>(
+    (at, node, flattened, ends): (usize, &'a Flat<'a>, &Flattened<'_>, &[usize]),
+    (reading, laid, viewport, build, stands, holding, translate_px, now): (
+        Reading<'_>,
+        &Laid,
+        Viewport,
+        u64,
+        Stands,
+        Holding,
+        Vec2,
+        Time,
+    ),
+    context: (&Around, &mut Measuring<'a>, &mut Vec<Piece>, &mut Listings, &mut KeptLayers<'_>, &mut Animator),
+    out: &mut ListedOut,
+) -> bool {
+    let translates = translate_px.x.abs() > 1e-4 || translate_px.y.abs() > 1e-4;
+    if translates {
+        out.layers.list(stands, [Slot::Shift { origin: translate_px, clip: reading.visual.outer_clip }]);
+        out.pending.push(Pending { until: ends[at], stands, slots: vec![Slot::Unshift] });
+    }
+
+    list_node((at, node, flattened, ends), (reading, laid, viewport, build, stands, holding, now), context, out)
+}
+
+/// Propagates pointer cover, interaction hover/press, and visual opacity/scale from `node` to its children.
+fn propagate_node(
+    around: &mut Around,
+    (node, at): (&Flat<'_>, usize),
+    flat: &[Flat<'_>],
+    reading: Reading<'_>,
+    blocks: bool,
+    open: bool,
+) {
+    around.cover((node, at), flat, blocks, open);
+    around.propagate_interaction((node, at), flat, reading.state, reading.standing, open);
+    around.propagate_visual((node, at), flat, reading.visual.opacity, reading.visual.transform, open);
+}
+
+/// Finalizes font metrics, listing caches, scroll sections, and animator pruning after walking `flat`.
+#[allow(clippy::type_complexity, reason = "grouped pass state tuple keeps lay_out readable")]
+fn finish_layout_pass(
+    (waited, unmet, prune_animator): (bool, Vec<Face>, bool),
+    (fonts, texts, listings, culls, next_culls, sections_stale, sections, animator): (
+        &mut Fonts,
+        &mut Texts,
+        &mut Listings,
+        &mut ByPath<Rect2>,
+        ByPath<Rect2>,
+        &mut bool,
+        &mut Sections,
+        &mut Animator,
+    ),
+    (flat, parents, boxes, scale): (&[Flat<'_>], &[usize], &[Boxed], f32),
+    orders: &mut Orders,
+) {
+    ask_unmet_metrics(unmet, fonts, orders);
+    texts.sweep();
+    listings.end(waited);
+    if !waited {
+        *culls = next_culls;
+        *sections_stale = scrolls::update_sections(flat, parents, boxes, culls, scale, sections);
+        if prune_animator {
+            animator.prune_unseen();
+        }
+        animator.finish_frame();
     }
 }
 
@@ -1378,10 +1557,10 @@ fn listed<'flat>(
     node: &'flat Flat<'flat>,
     reading: Reading<'_>,
     placed: &Laid,
-    (measuring, pieces): (&mut Measuring<'flat>, &mut Vec<Piece>),
+    (measuring, pieces, animator, now): (&mut Measuring<'flat>, &mut Vec<Piece>, &mut Animator, Time),
     drawn: &mut Vec<(DrawKey, Content)>,
 ) -> Listing {
-    let Reading { laid, state, standing, live } = reading;
+    let Reading { laid, state, standing, live, visual } = reading;
     let Standing { focused, selected, lit, hovered, backdrop, .. } = standing;
     measuring.at(node.path, Asker::Drawing);
     let widget = node.node.widget();
@@ -1390,28 +1569,22 @@ fn listed<'flat>(
     let disabled = widget.disabled();
     let active_press = !disabled && standing.pressed;
     let active_hover = !disabled && hovered == Hovered::Yes;
-    draw_box_surface(
-        style,
-        &laid,
-        (active_hover, active_press, standing.elevated),
-        &mut Draws::new(pieces, measuring, focused, lit),
-    );
-    let colour = if active_press {
-        style.press_colour.or(style.hover_colour).unwrap_or(style.colour)
-    } else if active_hover {
-        style.hover_colour.unwrap_or(style.colour)
-    } else {
-        style.colour
-    };
+    let mut surface_draws = Draws::new(pieces, measuring, focused, lit)
+        .with_opacity(visual.opacity)
+        .with_visual_transform(visual.transform.scale, visual.transform.offset, visual.outer_clip);
+    draw_box_surface(style, &laid, (active_hover, active_press, standing.elevated), &visual, &mut surface_draws);
+    let colour = visual.foreground;
     let tinted = (colour != style.colour).then(|| Style { colour, ..style.clone() });
     let drawn_style = tinted.as_ref().unwrap_or(style);
     let beneath = pieces.len();
-    widget.draw(
-        state,
-        drawn_style,
-        &laid,
-        &mut Draws::new(pieces, measuring, focused, lit).selecting(selected).hovering(hovered).with_backdrop(backdrop),
-    );
+    let mut widget_draws = Draws::new(pieces, measuring, focused, lit)
+        .selecting(selected)
+        .hovering(hovered)
+        .with_backdrop(backdrop)
+        .with_opacity(visual.opacity)
+        .with_visual_transform(visual.transform.scale, visual.transform.offset, visual.outer_clip)
+        .with_animator(animator, node.path, now);
+    widget.draw(state, drawn_style, &laid, &mut widget_draws);
     let mut above = if over {
         pieces.split_off(beneath)
     } else {
@@ -1422,7 +1595,7 @@ fn listed<'flat>(
     let mut later = Vec::new();
     let mut number = 0;
     for (pieces, into) in [(pieces, &mut now), (&mut above, &mut later)] {
-        for content in layered(pieces) {
+        for content in layered_with_opacity(pieces, visual.opacity) {
             let key = DrawKey { path: node.path.clone(), layer: number };
             number += 1;
             drawn.push((key.clone(), content));
@@ -1456,7 +1629,7 @@ fn listed<'flat>(
     Listing { now, later, blocks }
 }
 
-/// Builds the listing [`Reading`] for `node` at `at` on `surface`.
+/// Builds the listing [`Reading`] and physical pixel translation for `node` at `at` on `surface`.
 fn reading_of<'state>(
     (at, node, surface, laid, around, elevated): (usize, &Flat<'_>, popups::Surface, Laid, &Around, Elevated),
     (table, focus, steering, selected, lit, grip, reached): (
@@ -1468,11 +1641,98 @@ fn reading_of<'state>(
         &Grip,
         &[KeyPath],
     ),
-) -> Reading<'state> {
+    animator: &mut Animator,
+    now: Time,
+) -> (Reading<'state>, Vec2) {
     let state = table.bytes_at(at, node.path).unwrap_or_default();
     let context = (around.covered(at), around.backdrop(at), around.parent_interaction(at));
     let standing = Standing::of(node, state, (focus, steering, selected), lit, (grip, reached), context, elevated);
-    Reading { laid, state, standing, live: surface.touch == Touch::Live }
+    let style = node.node.style();
+    let disabled = node.node.widget().disabled();
+    let active_press = !disabled && standing.pressed;
+    let active_hover = !disabled && standing.hovered == Hovered::Yes;
+    let motion = style.transition;
+
+    let target_background = if active_press {
+        style.press_background.or(style.hover_background).unwrap_or(style.background)
+    } else if active_hover {
+        style.hover_background.unwrap_or(style.background)
+    } else {
+        style.background
+    };
+    let border_override = if active_press {
+        style.press_border.or(style.hover_border)
+    } else if active_hover {
+        style.hover_border
+    } else {
+        None
+    };
+    let borders = border_override.map_or_else(|| style.border_edges(), Edges::all);
+    let uniform_border = borders.left == borders.right && borders.left == borders.top && borders.left == borders.bottom;
+    let target_border_colour = (uniform_border && borders.left.width > 0.0).then_some(borders.left.colour);
+    let target_foreground = if active_press {
+        style.press_colour.or(style.hover_colour).unwrap_or(style.colour)
+    } else if active_hover {
+        style.hover_colour.unwrap_or(style.colour)
+    } else {
+        style.colour
+    };
+    let target_opacity = if style.opacity.is_finite() {
+        style.opacity.clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    let base_scale = if style.scale.is_finite() {
+        style.scale.max(0.0)
+    } else {
+        1.0
+    };
+    let target_scale = if active_press {
+        match style.press_scale {
+            Some(press) if press.is_finite() => base_scale * press.max(0.0),
+            _ => base_scale,
+        }
+    } else {
+        base_scale
+    };
+
+    let targets = NodeTargets {
+        background: target_background,
+        border_colour: target_border_colour,
+        foreground: target_foreground,
+        opacity: target_opacity,
+        translate_x: style.translate.x,
+        translate_y: style.translate.y,
+        scale: target_scale,
+    };
+    let sampled = animator.sample_node(node.path, targets, motion, now);
+    let local_opacity = sampled.opacity.clamp(0.0, 1.0);
+    let local_scale = sampled.scale.max(0.0);
+
+    let opacity = (around.opacity(at) * local_opacity).clamp(0.0, 1.0);
+    let local_transform = if (local_scale - 1.0).abs() > 1e-5 {
+        let size = laid.rect.size();
+        let origin = laid.rect.min + Vec2::new(size.x * style.transform_origin.x, size.y * style.transform_origin.y);
+        VisualTransform::around(local_scale, origin)
+    } else {
+        VisualTransform::IDENTITY
+    };
+    let transform = around.transform(at).compose(local_transform);
+    let outer_clip = around.cut(at);
+    let translate_px = Vec2::new(sampled.translate_x, sampled.translate_y) * laid.scale;
+
+    let visual = Visual {
+        background: sampled.background,
+        border_colour: sampled.border_colour,
+        foreground: sampled.foreground,
+        opacity,
+        transform,
+        outer_clip,
+        custom_animating: sampled.custom_animating,
+    };
+    let reading = Reading { laid, state, standing, live: surface.touch == Touch::Live, visual };
+
+    (reading, translate_px)
 }
 
 /// Drops any previously reached hit paths whose widget is no longer in a live surface of `flat`, marking `hover` moved
@@ -1493,15 +1753,10 @@ fn draw_box_surface(
     style: &Style,
     laid: &Laid,
     (active_hover, active_press, elevated): (bool, bool, Elevated),
+    visual: &Visual,
     draws: &mut Draws<'_, '_>,
 ) {
-    let background = if active_press {
-        style.press_background.or(style.hover_background).unwrap_or(style.background)
-    } else if active_hover {
-        style.hover_background.unwrap_or(style.background)
-    } else {
-        style.background
-    };
+    let background = visual.background;
     let border_override = if active_press {
         style.press_border.or(style.hover_border)
     } else if active_hover {
@@ -1521,12 +1776,13 @@ fn draw_box_surface(
     }
     let uniform = borders.left == borders.right && borders.left == borders.top && borders.left == borders.bottom;
     if uniform {
+        let border_colour = visual.border_colour.unwrap_or(borders.left.colour);
         draws.quad(Quad {
             rect: laid.rect,
             clip: laid.clip,
             colour: background,
             border_width: borders.left.width * laid.scale,
-            border_colour: borders.left.colour,
+            border_colour,
             radius: style.radius * laid.scale,
             sample: Sample::Solid,
         });
@@ -1666,13 +1922,14 @@ impl<'a> KeptLayers<'a> {
 /// scroll `Shift`/`Unshift` intact, and returns whether the node blocks pointer reach beneath it.
 fn list_node<'a>(
     (at, node, flattened, ends): (usize, &'a Flat<'a>, &Flattened<'_>, &[usize]),
-    (reading, laid, viewport, build, stands, holding): (Reading<'_>, &Laid, Viewport, u64, Stands, Holding),
-    (around, measuring, pieces, listings, kept): (
+    (reading, laid, viewport, build, stands, holding, now): (Reading<'_>, &Laid, Viewport, u64, Stands, Holding, Time),
+    (around, measuring, pieces, listings, kept, animator): (
         &Around,
         &mut Measuring<'a>,
         &mut Vec<Piece>,
         &mut Listings,
         &mut KeptLayers<'_>,
+        &mut Animator,
     ),
     out: &mut ListedOut,
 ) -> bool {
@@ -1680,7 +1937,7 @@ fn list_node<'a>(
     let blocks = if let Some(slot) = calling(node.node.widget()) {
         out.told.push(Told::of(slot, laid, viewport));
         if in_margin {
-            let called = listed(node, reading, laid, (&mut *measuring, &mut *pieces), &mut out.drawn);
+            let called = listed(node, reading, laid, (&mut *measuring, &mut *pieces, animator, now), &mut out.drawn);
             let listing = called.listing();
             out.active_draws.extend(listing.now.iter().filter_map(Slot::draws).cloned());
             out.active_draws.extend(listing.later.iter().filter_map(Slot::draws).cloned());
@@ -1697,7 +1954,7 @@ fn list_node<'a>(
             matches!(reach(node.node, reading.state, reading.standing), Pointer::Blocks(_))
         }
     } else if in_margin {
-        let anew = || listed(node, reading, laid, (&mut *measuring, &mut *pieces), &mut out.drawn);
+        let anew = || listed(node, reading, laid, (&mut *measuring, &mut *pieces, animator, now), &mut out.drawn);
         let has_layers = |listing: listings::Listing<'_>| {
             listing.now.iter().chain(listing.later).filter_map(Slot::draws).all(|key| kept.holds(key))
         };

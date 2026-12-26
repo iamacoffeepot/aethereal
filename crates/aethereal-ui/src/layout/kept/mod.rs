@@ -39,6 +39,8 @@ pub struct Layouts {
     /// The boxes the last layout gave.
     laidout: Laidout,
     holds: Holds,
+    /// Cumulative number of Taffy layout passes executed (excludes cached `holds` fast-path hits).
+    runs: u64,
 }
 
 /// Whether the boxes a screen's last layout gave hold for the tree it lays out next.
@@ -239,6 +241,12 @@ fn remeasured<'flat>(laying: &Laying<'flat>, stamps: Stamps, measuring: &mut Mea
 }
 
 impl Layouts {
+    /// Cumulative number of Taffy layout passes executed by this screen.
+    #[must_use]
+    pub const fn runs(&self) -> u64 {
+        self.runs
+    }
+
     /// Lays `flattened`, a tree's nodes in tree order, of the build `built`, which last laid out otherwise at the build
     /// `relaid`, out in a screen `size` pixels across and down at `scale` pixels to the logical pixel, measuring text
     /// with `measuring`, and then each node at a place among `tops` as a root of its own, out of flow in the screen's
@@ -286,6 +294,7 @@ impl Layouts {
         scale: f32,
         built: u64,
     ) -> Laidout {
+        self.runs += 1;
         let flat = flattened.nodes.as_slice();
         let rescaled = self.scale.to_bits() != scale.to_bits();
         let following = self.generation + 1 == flattened.generation;

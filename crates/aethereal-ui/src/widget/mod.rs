@@ -17,6 +17,7 @@ mod layer;
 mod reads;
 mod stand;
 
+pub use draws::VisualTransform;
 pub use draws::{Capsule, Draws, MarkDraw, Quad, Sample, ShadowDraw, Slices, TextDraw};
 pub use draws::{Focused, Hovered, Lit, Piece};
 pub use layer::{Inside, Layer, Opens, Side, Tip, anchor, anchors, contains};

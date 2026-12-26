@@ -4,12 +4,94 @@
 
 use crate::fonts::Measuring;
 use crate::pixels::PictureId;
-use crate::style::Edges;
+use crate::screen::{AnimChannel, Animator};
+use crate::style::{Edges, Motion};
 use crate::svg::SvgId;
+use crate::tree::KeyPath;
 use crate::widget::Selected;
+use aethereal_actor::Time;
 use aethereal_math::{Rect2, Vec2};
-use aethereal_render::text::{Align, Colour, Font, Outline, Run, Wrap};
+use aethereal_render::text::{Align, Colour, Font, Outline, Run, SIZES, Wrap};
 use aethereal_render::texture::TextureId;
+
+/// Visual uniform-scale transform applied around an anchor point during draw emission without touching layout or hits.
+///
+/// Maps any point `p` to `p * scale + offset`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VisualTransform {
+    pub scale: f32,
+    pub offset: Vec2,
+}
+
+impl VisualTransform {
+    /// Identity transform (`scale = 1.0`, `offset = Vec2::ZERO`).
+    pub const IDENTITY: Self = Self { scale: 1.0, offset: Vec2::ZERO };
+
+    /// Uniform scale `scale` centered on `origin`.
+    #[must_use]
+    pub fn around(scale: f32, origin: Vec2) -> Self {
+        Self { scale, offset: origin * (1.0 - scale) }
+    }
+
+    /// Composes `self` (outer) after `inner` (local): `self(inner(p))`.
+    #[must_use]
+    pub fn compose(self, inner: Self) -> Self {
+        Self { scale: self.scale * inner.scale, offset: inner.offset * self.scale + self.offset }
+    }
+
+    /// Whether this transform leaves coordinates unchanged.
+    #[must_use]
+    pub fn is_identity(self) -> bool {
+        self.scale.to_bits() == 1.0_f32.to_bits()
+            && self.offset.x.to_bits() == 0.0_f32.to_bits()
+            && self.offset.y.to_bits() == 0.0_f32.to_bits()
+    }
+
+    /// Bit representation for exact listing-cache comparisons.
+    #[must_use]
+    pub fn bits(self) -> [u32; 3] {
+        [self.scale.to_bits(), self.offset.x.to_bits(), self.offset.y.to_bits()]
+    }
+
+    /// Applies this transform to a point `p`.
+    pub fn point(self, p: Vec2) -> Vec2 {
+        p * self.scale + self.offset
+    }
+
+    /// Applies this transform to a rectangle `rect`.
+    pub fn rect(self, rect: Rect2) -> Rect2 {
+        Rect2 { min: self.point(rect.min), max: self.point(rect.max) }
+    }
+
+    /// Scales a clip rectangle while keeping it contained inside `outer_clip`.
+    fn clip(self, clip: Rect2, outer_clip: Option<Rect2>) -> Rect2 {
+        let scaled = self.rect(clip);
+
+        outer_clip.map_or(scaled, |outer| scaled.intersection(outer))
+    }
+
+    /// Scales a text wrap width so scaled text does not rewrap unexpectedly.
+    #[must_use]
+    fn wrap(self, wrap: Wrap) -> Wrap {
+        let factor = self.scale.max(0.0);
+        match wrap {
+            Wrap::None => Wrap::None,
+            Wrap::At { width } => Wrap::At { width: (width * factor).max(f32::MIN_POSITIVE) },
+            Wrap::BreakWord { width } => Wrap::BreakWord { width: (width * factor).max(f32::MIN_POSITIVE) },
+            Wrap::Ellipsis { width } => Wrap::Ellipsis { width: (width * factor).max(f32::MIN_POSITIVE) },
+            Wrap::MiddleEllipsis { width } => Wrap::MiddleEllipsis { width: (width * factor).max(f32::MIN_POSITIVE) },
+        }
+    }
+
+    /// Scales a text outline width proportionally with this transform.
+    #[must_use]
+    fn outline(self, outline: Outline) -> Outline {
+        match outline {
+            Outline::None => Outline::None,
+            Outline::Of { width, colour } => Outline::Of { width: (width * self.scale).max(0.0), colour },
+        }
+    }
+}
 
 /// Where a widget's draws go, in order, with the fonts it measures its text by, whether it has its screen's focus,
 /// whether a drag its screen can drop on it is over it, and what part of its text its screen's selection holds.
@@ -21,6 +103,10 @@ pub struct Draws<'draws, 'fonts> {
     selected: Selected,
     hovered: Hovered,
     backdrop: Colour,
+    opacity: f32,
+    transform: VisualTransform,
+    outer_clip: Option<Rect2>,
+    animator: Option<(&'draws mut Animator, &'draws KeyPath, Time)>,
 }
 
 /// Whether a widget being drawn has its screen's focus, and whether its focus ring shows: only for focus the person
@@ -65,6 +151,10 @@ impl<'draws, 'fonts> Draws<'draws, 'fonts> {
             selected: Selected::Nothing,
             hovered: Hovered::No,
             backdrop: Colour::CLEAR,
+            opacity: 1.0,
+            transform: VisualTransform::IDENTITY,
+            outer_clip: None,
+            animator: None,
         }
     }
 
@@ -90,6 +180,44 @@ impl<'draws, 'fonts> Draws<'draws, 'fonts> {
     #[must_use]
     pub const fn backdrop(&self) -> Colour {
         self.backdrop
+    }
+
+    /// It, for a widget drawn with cascaded opacity multiplier `opacity` (`0.0..=1.0`).
+    #[must_use]
+    pub fn with_opacity(self, opacity: f32) -> Self {
+        Self { opacity: opacity.clamp(0.0, 1.0), ..self }
+    }
+
+    /// The effective cascaded opacity multiplier (`0.0..=1.0`) applied to this widget's draws.
+    #[must_use]
+    pub const fn opacity(&self) -> f32 {
+        self.opacity
+    }
+
+    /// It, for a widget drawn under visual uniform-scale `(scale, offset)` bounded by `outer_clip`.
+    #[doc(hidden)]
+    #[must_use]
+    pub const fn with_visual_transform(self, scale: f32, offset: Vec2, outer_clip: Rect2) -> Self {
+        Self { transform: VisualTransform { scale, offset }, outer_clip: Some(outer_clip), ..self }
+    }
+
+    /// Attaches the screen's ephemeral [`Animator`] so this widget can animate custom scalar slots via
+    /// [`Self::animate_scalar`].
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_animator(self, animator: &'draws mut Animator, path: &'draws KeyPath, now: Time) -> Self {
+        Self { animator: Some((animator, path, now)), ..self }
+    }
+
+    /// Animates a widget-internal scalar channel (`AnimChannel::Custom(slot)`) toward `target` using `motion`,
+    /// returning the current interpolated scalar (or `target` immediately when running without an animator or under
+    /// [`MotionPolicy::Instant`](crate::MotionPolicy::Instant)).
+    pub fn animate_scalar(&mut self, slot: u16, target: f32, motion: Motion) -> f32 {
+        let Some((animator, path, now)) = self.animator.as_mut() else {
+            return target;
+        };
+
+        animator.sample_scalar(path, AnimChannel::Custom(slot), target, motion, *now)
     }
 
     /// What part of the widget's text its screen's selection holds, which a text that reads draws beneath it.
@@ -127,27 +255,70 @@ impl<'draws, 'fonts> Draws<'draws, 'fonts> {
     }
 
     /// Draws `quad` over what was drawn before it.
-    pub fn quad(&mut self, quad: Quad) {
+    pub fn quad(&mut self, mut quad: Quad) {
+        if self.opacity < 1.0 {
+            quad.colour.alpha *= self.opacity;
+            quad.border_colour.alpha *= self.opacity;
+        }
+        if !self.transform.is_identity() {
+            quad.rect = self.transform.rect(quad.rect);
+            quad.clip = self.transform.clip(quad.clip, self.outer_clip);
+            quad.border_width = (quad.border_width * self.transform.scale).max(0.0);
+            quad.radius = (quad.radius * self.transform.scale).max(0.0);
+        }
         self.pieces.push(Piece::Quad(quad));
     }
 
     /// Draws `text` over what was drawn before it.
-    pub fn text(&mut self, text: TextDraw) {
+    pub fn text(&mut self, mut text: TextDraw) {
+        if !self.transform.is_identity() {
+            text.at = self.transform.point(text.at);
+            text.clip = self.transform.clip(text.clip, self.outer_clip);
+            text.size = (text.size * self.transform.scale).clamp(SIZES.0, SIZES.1);
+            text.wrap = self.transform.wrap(text.wrap);
+            text.outline = self.transform.outline(text.outline);
+        }
         self.pieces.push(Piece::Text(text));
     }
 
     /// Draws `mark` over what was drawn before it.
-    pub fn mark(&mut self, mark: MarkDraw) {
+    pub fn mark(&mut self, mut mark: MarkDraw) {
+        if self.opacity < 1.0 {
+            mark.colour.alpha *= self.opacity;
+        }
+        if !self.transform.is_identity() {
+            mark.rect = self.transform.rect(mark.rect);
+            mark.pivot = self.transform.point(mark.pivot);
+            mark.clip = self.transform.clip(mark.clip, self.outer_clip);
+        }
         self.pieces.push(Piece::Mark(mark));
     }
 
     /// Draws an analytical anti-aliased rounded line segment `capsule` over what was drawn before it.
-    pub fn capsule(&mut self, capsule: Capsule) {
+    pub fn capsule(&mut self, mut capsule: Capsule) {
+        if self.opacity < 1.0 {
+            capsule.colour.alpha *= self.opacity;
+        }
+        if !self.transform.is_identity() {
+            capsule.start = self.transform.point(capsule.start);
+            capsule.end = self.transform.point(capsule.end);
+            capsule.radius = (capsule.radius * self.transform.scale).max(0.0);
+            capsule.clip = self.transform.clip(capsule.clip, self.outer_clip);
+        }
         self.pieces.push(Piece::Capsule(capsule));
     }
 
     /// Draws an analytical soft drop shadow behind a rounded box.
-    pub fn shadow(&mut self, shadow: ShadowDraw) {
+    pub fn shadow(&mut self, mut shadow: ShadowDraw) {
+        if self.opacity < 1.0 {
+            shadow.colour.alpha *= self.opacity;
+        }
+        if !self.transform.is_identity() {
+            shadow.rect = self.transform.rect(shadow.rect);
+            shadow.clip = self.transform.clip(shadow.clip, self.outer_clip);
+            shadow.radius = (shadow.radius * self.transform.scale).max(0.0);
+            shadow.blur = (shadow.blur * self.transform.scale).max(0.0);
+        }
         self.pieces.push(Piece::Shadow(shadow));
     }
 

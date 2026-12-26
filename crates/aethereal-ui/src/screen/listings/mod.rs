@@ -21,8 +21,41 @@ mod tests;
 
 use super::{Slot, Standing};
 use crate::tree::{Flattened, Stamps, Was};
-use crate::widget::Laid;
+use crate::widget::{Laid, VisualTransform};
+use aethereal_math::Rect2;
+use aethereal_render::text::Colour;
 use core::mem;
+
+/// Resolved animated paint and visual-transform parameters read when drawing one widget.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Visual {
+    pub background: Colour,
+    pub border_colour: Option<Colour>,
+    pub foreground: Colour,
+    pub opacity: f32,
+    pub transform: VisualTransform,
+    pub outer_clip: Rect2,
+    pub custom_animating: bool,
+}
+
+impl Visual {
+    fn same_bits(&self, other: &Self) -> bool {
+        let colour_bits = |c: Colour| [c.red.to_bits(), c.green.to_bits(), c.blue.to_bits(), c.alpha.to_bits()];
+        let rect_bits = |r: Rect2| [r.min.x.to_bits(), r.min.y.to_bits(), r.max.x.to_bits(), r.max.y.to_bits()];
+        let same_border = match (self.border_colour, other.border_colour) {
+            (Some(a), Some(b)) => colour_bits(a) == colour_bits(b),
+            (None, None) => true,
+            _ => false,
+        };
+
+        colour_bits(self.background) == colour_bits(other.background)
+            && same_border
+            && colour_bits(self.foreground) == colour_bits(other.foreground)
+            && self.opacity.to_bits() == other.opacity.to_bits()
+            && self.transform.bits() == other.transform.bits()
+            && rect_bits(self.outer_clip) == rect_bits(other.outer_clip)
+    }
+}
 
 /// What each widget listed as its screen last laid it out, in the tree order of the flattening numbered `generation`,
 /// with what its listing read; and what is listed in the layout under way, in its flattening's order.
@@ -59,6 +92,7 @@ struct Read {
     state: Vec<u8>,
     standing: Standing,
     live: bool,
+    visual: Visual,
 }
 
 /// What a widget's listing reads beside its tree's node, as a layout finds it: where it is drawn, its state's bytes as
@@ -69,6 +103,7 @@ pub(super) struct Reading<'state> {
     pub state: &'state [u8],
     pub standing: Standing,
     pub live: bool,
+    pub visual: Visual,
 }
 
 /// What a widget lists: its places in its screen's list, those listed where it stands and those listed over its anchor,
@@ -121,20 +156,24 @@ impl Kept {
 impl Read {
     /// What a listing reads as `reading` finds it, kept.
     fn of(reading: Reading<'_>) -> Self {
-        let Reading { laid, state, standing, live } = reading;
+        let Reading { laid, state, standing, live, visual } = reading;
 
-        Self { laid, state: state.to_vec(), standing, live }
+        Self { laid, state: state.to_vec(), standing, live, visual }
     }
 
     /// Whether it is what a listing reads as `reading` finds it: where it is drawn compared to the bit, so a widget is
     /// never drawn as it was at a place a fresh drawing would write otherwise.
     fn is(&self, reading: Reading<'_>) -> bool {
+        if reading.visual.custom_animating {
+            return false;
+        }
         let placed = bits(&self.laid) == bits(&reading.laid);
         let stated = self.state == reading.state;
         let stood = self.standing == reading.standing;
         let surfaced = self.live == reading.live;
+        let visual = self.visual.same_bits(&reading.visual);
 
-        placed && stated && stood && surfaced
+        placed && stated && stood && surfaced && visual
     }
 }
 
