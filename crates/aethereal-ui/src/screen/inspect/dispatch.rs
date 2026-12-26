@@ -338,7 +338,12 @@ fn apply_wheel_at(
     for target in stacked {
         let local = at - target.moved;
         let event = PointerEvent::Wheel { x: local.x, y: local.y, delta_x: delta.x, delta_y: delta.y };
-        steps.push(screen.pointed_entry(target.entry, event, me_id, now));
+        let step = screen.pointed_entry(target.entry, event, me_id, now);
+        let raised = !step.raised.is_empty();
+        steps.push(step);
+        if raised {
+            break;
+        }
     }
 
     let applied = SandboxInputApplied {

@@ -15,7 +15,6 @@ use super::program::Whitening;
 use super::{Fresh, Screen};
 use crate::pixels::{PictureId, Pixels};
 use crate::tree::Flat;
-use crate::widgets::Picture;
 use aethereal_actor::{Answered, Level};
 use aethereal_data::Plain;
 use aethereal_render::Release;
@@ -76,11 +75,7 @@ pub(super) enum Making {
 impl Pictures {
     /// The pictures `flat` shows, each once, in the order of their ids.
     fn shown<'flat>(flat: &[Flat<'flat>]) -> Vec<&'flat Pixels> {
-        let mut shown: Vec<&Pixels> = flat
-            .iter()
-            .filter_map(|node| node.node.widget().as_any().downcast_ref::<Picture>())
-            .map(|picture| &picture.pixels)
-            .collect();
+        let mut shown: Vec<&Pixels> = flat.iter().filter_map(|node| node.node.widget().picture()).collect();
         shown.sort_unstable_by_key(|pixels| pixels.id());
         shown.dedup_by_key(|pixels| pixels.id());
 

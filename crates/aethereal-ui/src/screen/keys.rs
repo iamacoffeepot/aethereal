@@ -179,7 +179,7 @@ pub(super) fn declared(
     flat: &[Flat<'_>],
     focus: &Focus,
     hotkeys: &[&'static str],
-    open: Open,
+    (open, modal_hears): (Open, Option<Hears>),
     taking: Taking,
 ) -> Vec<Declared> {
     let every = vec![Declared { keys: KeySet::All, blocks: true, role: Role::Screen }];
@@ -191,6 +191,12 @@ pub(super) fn declared(
         Open::Nothing => {}
         Open::Popup => codes.extend([ESCAPE, ARROW_UP, ARROW_DOWN, HOME, END]),
         Open::Modal => codes.extend([TAB, ESCAPE, ARROW_UP, ARROW_DOWN, HOME, END]),
+    }
+    if let Some(hears) = modal_hears {
+        match hears {
+            Hears::Typing => return every,
+            Hears::Keys(modal_codes) => codes.extend(modal_codes),
+        }
     }
     match heard(flat, focus) {
         Some(Hears::Typing) => return every,

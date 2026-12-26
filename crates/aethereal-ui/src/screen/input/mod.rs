@@ -51,6 +51,7 @@ use aethereal_data::{ActorId, Plain};
 use aethereal_math::Vec2;
 use aethereal_render::draw_list::{Entry, Pointer};
 use aethereal_window::{AllowIme, Button, Cursor, ImeAllowed, KeyCode, KeyEvent, Keyed, Over, Pointed, PointerEvent};
+use core::iter;
 
 /// The window's input method was asked to compose, or to stop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -177,13 +178,13 @@ impl Screen {
             Listed::Hit(path) => path,
             Listed::Backdrop(popup) => {
                 if let PointerEvent::PointerDown { .. } = event {
-                    self.pressed_in(&Pressing::Behind(popup));
+                    self.pressed_in(&Pressing::Behind(popup), &mut heard);
                 }
                 return heard;
             }
             Listed::Dismiss => {
                 if let PointerEvent::PointerDown { .. } = event {
-                    self.pressed_in(&Pressing::Outside);
+                    self.pressed_in(&Pressing::Outside, &mut heard);
                 }
                 return heard;
             }
@@ -229,7 +230,19 @@ impl Screen {
                 Pointing::Up { at: at(x, y), button, over: clicks }
             }
             PointerEvent::Wheel { delta_x, delta_y, .. } => {
-                self.wheel(&path, Vec2::new(delta_x, delta_y));
+                let delta = Vec2::new(delta_x, delta_y);
+                let mut consumed = false;
+                let chain: Vec<KeyPath> = iter::once(path.clone()).chain(self.surfaced(&path)).collect();
+                for at in &chain {
+                    let used = self.input(at, &mut heard, |widget, state, input| widget.wheel(state, delta, input));
+                    if used == Some(Used::Used) {
+                        consumed = true;
+                        break;
+                    }
+                }
+                if !consumed {
+                    self.wheel(&path, delta);
+                }
                 return heard;
             }
         };
@@ -289,7 +302,7 @@ impl Screen {
     /// other child shown an `Unfocus`; and any button shuts each open popup it lands outside of. The child hears the
     /// press itself, so the screen raises nothing of its own.
     fn pressed_into(&mut self, slot: &KeyPath, button: Button, heard: &mut Heard) {
-        self.pressed_in(&Pressing::At(slot.clone()));
+        self.pressed_in(&Pressing::At(slot.clone()), heard);
         if button == Button::Main {
             self.refocus(Focus::Nowhere, heard);
             self.table.select(Selection::Nothing);
@@ -328,7 +341,7 @@ impl Screen {
                 Ended::Press
             }
             PointerEvent::PointerDown { x, y, button } => {
-                self.pressed_in(&Pressing::At(path.clone()));
+                self.pressed_in(&Pressing::At(path.clone()), heard);
                 if button == Button::Secondary {
                     self.open_secondary(path, Vec2::new(x, y));
                 }
@@ -551,12 +564,39 @@ impl Screen {
                 return Typed::Focus;
             }
         }
+        if self.modal_key(&key, heard) == Used::Used {
+            return Typed::Focus;
+        }
         if self.focus_key(&key, heard) == Used::Used {
             return Typed::Focus;
         }
         heard.keys.push(key);
 
         Typed::Dropped
+    }
+
+    /// Delivers `key` to the topmost open modal popup if it hears the key code.
+    fn modal_key(&mut self, key: &Key, heard: &mut Heard) -> Used {
+        let modal = {
+            let Worked { last: Last::Built(tree), shape, .. } = &*self.unkept else {
+                return Used::Passed;
+            };
+            let mut fresh = Shape::default();
+            let Some(flat) = flat_of(tree, shape, &mut fresh) else {
+                return Used::Passed;
+            };
+            let surfaces = popups::surfaces(&flat, &self.table);
+            popups::topmost_modal_keys(&flat, &surfaces, &self.table)
+        };
+        let Some((modal_path, listened)) = modal else {
+            return Used::Passed;
+        };
+        if !listened.holds(&key.code) {
+            return Used::Passed;
+        }
+        let used = self.input(&modal_path, heard, |widget, state, input| widget.key(state, key, input));
+
+        used.unwrap_or(Used::Passed)
     }
 
     /// Takes in `key` as a focus key: Tab moves focus to the next widget it reaches in tree order, and with Shift to

@@ -222,9 +222,10 @@ pub use widget::{
 /// controls are written as.
 pub mod prelude {
     pub use crate::widgets::{
-        Bar, Button, Column, Enter, Fill, Flow, Grid, Image, Keeps, Picture, PictureFit, Popup, Region, RopeText, Row,
-        Scroll, Scrollbar, ScrubField, Selectable, Slider, Stack, Svg, Tab, Tabs, Text, TextInput, Texture, Toggle,
-        Tooltip, Trigger,
+        Bar, Button, Column, Enter, Fill, Flow, Grid, Image, Keeps, Lightbox, LightboxAction, LightboxFitMode,
+        LightboxItem, LightboxState, LightboxTheme, Picture, PictureFit, Popup, Region, RopeText, Row, Scroll,
+        Scrollbar, ScrubField, Selectable, Slider, Stack, Svg, Tab, Tabs, Text, TextInput, Texture, Toggle, Tooltip,
+        Trigger,
     };
     pub use crate::{
         Alignment, AnimChannel, Border, CallArea, Called, Controls, Cycle, DefaultWith, Distribute, DragSource,

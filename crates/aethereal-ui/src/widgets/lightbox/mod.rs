@@ -1,0 +1,513 @@
+//! Shared modal image [`Lightbox`] widget (ADR-0056, Bloomery ADR-0006 Section 7): a dimmed full-viewport
+//! `Arrange::Popup` modal scrim with centered zoom-and-pan picture stage, keyboard shortcuts (`Escape`, `ArrowLeft`,
+//! `ArrowRight`, `0`, `1`, `+`, `-`), wheel zoom, bounded drag-to-pan, and restrained top/bottom chrome bars.
+//!
+//! Screens hold [`LightboxState`] in their actor state, mount [`Lightbox`] in `view!`, and handle raised
+//! [`LightboxAction`] values (often in one line via [`LightboxState::apply`]).
+
+mod canvas;
+mod layer;
+mod state;
+#[cfg(test)]
+mod tests;
+mod theme;
+
+pub use state::{
+    LIGHTBOX_MAX_PAN_PIXELS, LIGHTBOX_MAX_ZOOM, LIGHTBOX_MIN_ZOOM, LIGHTBOX_ZOOM_STEP_FACTOR, LightboxAction,
+    LightboxFitMode, LightboxItem, LightboxState,
+};
+pub use theme::LightboxTheme;
+
+use canvas::LightboxCanvas;
+use layer::{LightboxButton, LightboxFrame, LightboxLayer};
+use state::{LIGHTBOX_ZOOM_EPSILON, clamp_zoom as clamped_zoom};
+
+use crate::input::{CarryTag, DefaultWith, Erased, Event, Raised, Raises, Raising};
+use crate::style::{Alignment, Border, Distribute, Edges, Gap, Length, Overflow, Shadow, Space, Style};
+use crate::tree::{Element, Node, Segment, next_slot_token};
+use crate::widgets::{Flow, Row, Stack, Text};
+use aethereal_data::Str;
+use aethereal_render::text::{Align, Colour};
+use core::fmt;
+
+/// Maximum logical width of the centered lightbox frame in logical pixels.
+const FRAME_MAX_WIDTH_PIXELS: f32 = 1200.0;
+
+/// Maximum logical height of the centered lightbox frame in logical pixels.
+const FRAME_MAX_HEIGHT_PIXELS: f32 = 820.0;
+
+/// Fraction of the viewport width occupied by the centered lightbox frame, leaving clickable scrim around it.
+const FRAME_WIDTH_SHARE: f32 = 0.84;
+
+/// Fraction of the viewport height occupied by the centered lightbox frame, leaving clickable scrim around it.
+const FRAME_HEIGHT_SHARE: f32 = 0.84;
+
+/// Corner radius of the lightbox modal frame in logical pixels.
+const FRAME_RADIUS_PIXELS: f32 = 8.0;
+
+/// Corner radius of toolbar buttons and metadata chips in logical pixels.
+const CONTROL_RADIUS_PIXELS: f32 = 4.0;
+
+/// Minimum height of the image stage inside the lightbox frame in logical pixels.
+const STAGE_MIN_HEIGHT_PIXELS: f32 = 120.0;
+
+/// Fixed minimum width of the item counter label so stepping never shifts adjacent buttons, in logical pixels.
+const COUNTER_MIN_WIDTH_PIXELS: f32 = 44.0;
+
+/// Fixed minimum width of the zoom percentage readout so zooming never shifts adjacent buttons, in logical pixels.
+const ZOOM_LABEL_MIN_WIDTH_PIXELS: f32 = 46.0;
+
+/// Shared modal image lightbox widget backed by `Arrange::Popup` (`Side::Center`, `modal: true`, dimmed scrim).
+///
+/// May either wrap the screen's base content as children (anchoring directly over the viewport) or be placed as a
+/// standalone sibling inside a root `Stack`/`Column`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Lightbox<E> {
+    /// Current open state, active item deck, zoom multiplier, pan offset, and fit mode.
+    pub state: LightboxState,
+    /// Semantic colour tokens styling the scrim, modal frame, stage, and controls.
+    pub theme: LightboxTheme,
+    /// Optional event raised with [`LightboxAction`] when the user steps, zooms, pans, toggles fit, or closes.
+    pub action: Raises<E>,
+}
+
+impl<E> Default for Lightbox<E> {
+    fn default() -> Self {
+        Self { state: LightboxState::default(), theme: LightboxTheme::default(), action: Raises::Nothing }
+    }
+}
+
+impl<E> Lightbox<E> {
+    /// Creates a lightbox presenting `state` with the default dark [`LightboxTheme`] and raising `action`.
+    #[must_use]
+    pub fn new(state: LightboxState, action: E) -> Self {
+        Self { state, theme: LightboxTheme::default(), action: Raises::Event(action) }
+    }
+
+    /// Applies a custom [`LightboxTheme`] (for example populated from `aethereal-lattice::Palette`).
+    #[must_use]
+    pub const fn with_theme(mut self, theme: LightboxTheme) -> Self {
+        self.theme = theme;
+        self
+    }
+
+    fn build_node(self, segment: Segment, root_style: Option<Style>, children: Vec<Node>) -> Node
+    where
+        E: Event,
+    {
+        let open = self.state.is_open();
+        let item_count = u32::try_from(self.state.len()).unwrap_or(u32::MAX);
+        let layer_widget = LightboxLayer {
+            open,
+            scrim: self.theme.scrim,
+            item_count,
+            active_index: self.state.active_index,
+            zoom: self.state.zoom,
+            action: self.action,
+        };
+
+        let anchor_style = if children.is_empty() {
+            Style::default()
+        } else {
+            Style { width: Length::Share(1.0), height: Length::Share(1.0), ..Style::default() }
+        };
+        let anchor_node = Node::new(Segment::Place(0), Stack, anchor_style, children);
+
+        let mut layer_children = Vec::with_capacity(2);
+        layer_children.push(anchor_node);
+        if let Some(item) = self.state.active_item() {
+            if self.state.open {
+                let modal = build_modal_frame(&self.state, item, self.theme, self.action);
+                layer_children.push(modal);
+            }
+        }
+
+        let style = root_style.unwrap_or_else(|| {
+            if layer_children[0].children().is_empty() {
+                Style::default()
+            } else {
+                Style { width: Length::Share(1.0), height: Length::Share(1.0), ..Style::default() }
+            }
+        });
+
+        Node::new(segment, layer_widget, style, layer_children)
+    }
+}
+
+impl<E: Event> DefaultWith<E> for Lightbox<E> {
+    fn default_with(_: E) -> Self {
+        Self::default()
+    }
+}
+
+impl<E: Event> Raising for Lightbox<E> {
+    type Event = E;
+}
+
+impl<E: Event> Element for Lightbox<E> {
+    fn node(self, segment: Segment, children: Vec<Node>) -> Node {
+        self.build_node(segment, None, children)
+    }
+
+    fn styled(self, segment: Segment, style: Style, children: Vec<Node>) -> Node {
+        self.build_node(segment, Some(style), children)
+    }
+
+    fn build_relayed<Out, Ev, V, F>(
+        self,
+        segment: Segment,
+        style: Option<Style>,
+        children: Vec<Node>,
+        events: &Ev,
+        values: &V,
+        map: F,
+    ) -> Node
+    where
+        Self: Sized,
+        Out: 'static,
+        Ev: fmt::Debug + PartialEq + Clone + Send + 'static,
+        V: fmt::Debug + PartialEq + Clone + Send + 'static,
+        F: Fn(&Ev, &V, Raised<CarryTag>) -> Raised<Erased> + Copy + Send + 'static,
+    {
+        let token = next_slot_token();
+        let placeholder = vec![Node::slot_sentinel(token)];
+        let built = self.build_node(segment, style, placeholder);
+        let mut relayed = built.relay_carrying::<Out, Ev, V, F>(events, values, map);
+        relayed.splice_slot(token, children);
+
+        relayed
+    }
+}
+
+fn build_modal_frame<E: Event>(
+    state: &LightboxState,
+    item: &LightboxItem,
+    theme: LightboxTheme,
+    action: Raises<E>,
+) -> Node {
+    let frame_style = Style {
+        width: Length::Share(FRAME_WIDTH_SHARE),
+        height: Length::Share(FRAME_HEIGHT_SHARE),
+        max_width: Length::Pixels(FRAME_MAX_WIDTH_PIXELS),
+        max_height: Length::Pixels(FRAME_MAX_HEIGHT_PIXELS),
+        background: theme.surface,
+        border: Border { width: 1.0, colour: theme.border },
+        radius: FRAME_RADIUS_PIXELS,
+        shadow: Some(Shadow::POPUP),
+        overflow: Overflow::Clip,
+        ..Style::default()
+    };
+
+    let top_bar = build_top_bar(item, theme, action);
+    let top_divider = hairline_divider(Segment::Place(1), theme.border);
+    let viewport = build_stage(state, item, theme, action);
+    let bottom_divider = hairline_divider(Segment::Place(3), theme.border);
+    let bottom_bar = build_bottom_bar(state, theme, action);
+
+    Node::new(
+        Segment::Place(1),
+        LightboxFrame,
+        frame_style,
+        vec![top_bar, top_divider, viewport, bottom_divider, bottom_bar],
+    )
+    .with_name("lightbox-frame")
+}
+
+fn build_top_bar<E: Event>(item: &LightboxItem, theme: LightboxTheme, action: Raises<E>) -> Node {
+    let bar_style = Style {
+        width: Length::Share(1.0),
+        padding: Edges {
+            top: Space::Pixels(8.0),
+            right: Space::Pixels(12.0),
+            bottom: Space::Pixels(8.0),
+            left: Space::Pixels(14.0),
+        },
+        gap: Gap { rows: Space::Pixels(0.0), columns: Space::Pixels(10.0) },
+        align_items: Alignment::Center,
+        justify_content: Distribute::SpaceBetween,
+        shrink: 0.0,
+        ..Style::default()
+    };
+
+    let caption_style = Style {
+        grow: 1.0,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        font_size: 13.0,
+        colour: theme.ink_primary,
+        text_flow: Flow::Ellipsis,
+        ..Style::default()
+    };
+    let caption_node = Node::new(Segment::Place(0), Text::new(item.caption.clone()), caption_style, Vec::new())
+        .with_name("lightbox-caption");
+
+    let mut right_children = Vec::with_capacity(2);
+    if !item.badge.is_empty() {
+        let badge_chip_style = Style {
+            background: theme.badge_surface,
+            radius: CONTROL_RADIUS_PIXELS,
+            padding: Edges {
+                top: Space::Pixels(3.0),
+                right: Space::Pixels(8.0),
+                bottom: Space::Pixels(3.0),
+                left: Space::Pixels(8.0),
+            },
+            align_items: Alignment::Center,
+            shrink: 0.0,
+            ..Style::default()
+        };
+        let badge_text_style =
+            Style { font_size: 11.0, colour: theme.ink_muted, text_flow: Flow::Unbroken, ..Style::default() };
+        let badge_text = Node::new(Segment::Place(0), Text::new(item.badge.clone()), badge_text_style, Vec::new());
+        let badge_chip =
+            Node::new(Segment::Place(0), Row, badge_chip_style, vec![badge_text]).with_name("lightbox-badge");
+        right_children.push(badge_chip);
+    }
+
+    let close_button = control_button(
+        Segment::Place(1),
+        "lightbox-close",
+        Str::from_static("Close"),
+        LightboxAction::Closed,
+        action,
+        false,
+        false,
+        theme,
+    );
+    right_children.push(close_button);
+
+    let right_style = Style {
+        gap: Gap { rows: Space::Pixels(0.0), columns: Space::Pixels(8.0) },
+        align_items: Alignment::Center,
+        shrink: 0.0,
+        ..Style::default()
+    };
+    let right_group = Node::new(Segment::Place(1), Row, right_style, right_children);
+
+    Node::new(Segment::Place(0), Row, bar_style, vec![caption_node, right_group]).with_name("lightbox-top-bar")
+}
+
+fn build_stage<E: Event>(state: &LightboxState, item: &LightboxItem, theme: LightboxTheme, action: Raises<E>) -> Node {
+    let stage_style = Style {
+        width: Length::Share(1.0),
+        grow: 1.0,
+        shrink: 1.0,
+        min_height: Length::Pixels(STAGE_MIN_HEIGHT_PIXELS),
+        background: theme.stage_surface,
+        overflow: Overflow::Clip,
+        ..Style::default()
+    };
+    let canvas_style = Style { width: Length::Share(1.0), height: Length::Share(1.0), ..Style::default() };
+    let canvas = LightboxCanvas {
+        pixels: item.pixels.clone(),
+        zoom: state.zoom,
+        pan: state.pan,
+        fit_mode: state.fit_mode,
+        action,
+    };
+    let canvas_node = Node::new(Segment::Place(0), canvas, canvas_style, Vec::new()).with_name("lightbox-canvas");
+
+    Node::new(Segment::Place(2), Stack, stage_style, vec![canvas_node]).with_name("lightbox-stage")
+}
+
+fn build_bottom_bar<E: Event>(state: &LightboxState, theme: LightboxTheme, action: Raises<E>) -> Node {
+    let bar_style = Style {
+        width: Length::Share(1.0),
+        padding: Edges {
+            top: Space::Pixels(8.0),
+            right: Space::Pixels(12.0),
+            bottom: Space::Pixels(8.0),
+            left: Space::Pixels(12.0),
+        },
+        gap: Gap { rows: Space::Pixels(0.0), columns: Space::Pixels(12.0) },
+        align_items: Alignment::Center,
+        justify_content: Distribute::SpaceBetween,
+        shrink: 0.0,
+        ..Style::default()
+    };
+
+    let nav_group = build_nav_group(state, theme, action);
+    let view_group = build_view_group(state, theme, action);
+
+    Node::new(Segment::Place(4), Row, bar_style, vec![nav_group, view_group]).with_name("lightbox-bottom-bar")
+}
+
+fn build_nav_group<E: Event>(state: &LightboxState, theme: LightboxTheme, action: Raises<E>) -> Node {
+    let prev_disabled = !state.can_step_prev();
+    let next_disabled = !state.can_step_next();
+    let prev_target = state.active_index.saturating_sub(1);
+    let max_index = u32::try_from(state.len().saturating_sub(1)).unwrap_or(u32::MAX);
+    let next_target = state.active_index.saturating_add(1).min(max_index);
+
+    let prev_button = control_button(
+        Segment::Place(0),
+        "lightbox-prev",
+        Str::from_static("Prev"),
+        LightboxAction::Stepped(prev_target),
+        action,
+        prev_disabled,
+        false,
+        theme,
+    );
+    let counter_style = Style {
+        min_width: Length::Pixels(COUNTER_MIN_WIDTH_PIXELS),
+        font_size: 12.0,
+        colour: theme.ink_muted,
+        text_align: Align::Centre,
+        text_flow: Flow::Unbroken,
+        shrink: 0.0,
+        ..Style::default()
+    };
+    let counter = Node::new(Segment::Place(1), Text::new(state.counter_label()), counter_style, Vec::new())
+        .with_name("lightbox-counter");
+    let next_button = control_button(
+        Segment::Place(2),
+        "lightbox-next",
+        Str::from_static("Next"),
+        LightboxAction::Stepped(next_target),
+        action,
+        next_disabled,
+        false,
+        theme,
+    );
+
+    let group_style = Style {
+        gap: Gap { rows: Space::Pixels(0.0), columns: Space::Pixels(6.0) },
+        align_items: Alignment::Center,
+        shrink: 0.0,
+        ..Style::default()
+    };
+
+    Node::new(Segment::Place(0), Row, group_style, vec![prev_button, counter, next_button])
+}
+
+fn build_view_group<E: Event>(state: &LightboxState, theme: LightboxTheme, action: Raises<E>) -> Node {
+    let zoom_out_disabled = state.zoom <= LIGHTBOX_MIN_ZOOM + LIGHTBOX_ZOOM_EPSILON;
+    let zoom_in_disabled = state.zoom >= LIGHTBOX_MAX_ZOOM - LIGHTBOX_ZOOM_EPSILON;
+    let zoom_out_value = clamped_zoom(state.zoom / LIGHTBOX_ZOOM_STEP_FACTOR);
+    let zoom_in_value = clamped_zoom(state.zoom * LIGHTBOX_ZOOM_STEP_FACTOR);
+    let fit_active = state.fit_mode == LightboxFitMode::Fit;
+    let actual_active = state.fit_mode == LightboxFitMode::ActualPixels;
+
+    let zoom_out_button = control_button(
+        Segment::Place(0),
+        "lightbox-zoom-out",
+        Str::from_static("-"),
+        LightboxAction::ZoomChanged(zoom_out_value),
+        action,
+        zoom_out_disabled,
+        false,
+        theme,
+    );
+    let zoom_label_style = Style {
+        min_width: Length::Pixels(ZOOM_LABEL_MIN_WIDTH_PIXELS),
+        font_size: 12.0,
+        colour: theme.ink_muted,
+        text_align: Align::Centre,
+        text_flow: Flow::Unbroken,
+        shrink: 0.0,
+        ..Style::default()
+    };
+    let zoom_label = Node::new(Segment::Place(1), Text::new(state.zoom_label()), zoom_label_style, Vec::new())
+        .with_name("lightbox-zoom");
+    let zoom_in_button = control_button(
+        Segment::Place(2),
+        "lightbox-zoom-in",
+        Str::from_static("+"),
+        LightboxAction::ZoomChanged(zoom_in_value),
+        action,
+        zoom_in_disabled,
+        false,
+        theme,
+    );
+    let fit_button = control_button(
+        Segment::Place(3),
+        "lightbox-fit",
+        Str::from_static("Fit"),
+        LightboxAction::FitToggled(LightboxFitMode::Fit),
+        action,
+        false,
+        fit_active,
+        theme,
+    );
+    let actual_button = control_button(
+        Segment::Place(4),
+        "lightbox-actual",
+        Str::from_static("1:1"),
+        LightboxAction::FitToggled(LightboxFitMode::ActualPixels),
+        action,
+        false,
+        actual_active,
+        theme,
+    );
+
+    let group_style = Style {
+        gap: Gap { rows: Space::Pixels(0.0), columns: Space::Pixels(6.0) },
+        align_items: Alignment::Center,
+        shrink: 0.0,
+        ..Style::default()
+    };
+
+    Node::new(
+        Segment::Place(1),
+        Row,
+        group_style,
+        vec![zoom_out_button, zoom_label, zoom_in_button, fit_button, actual_button],
+    )
+}
+
+#[allow(clippy::too_many_arguments, reason = "internal helper constructing uniform lightbox toolbar buttons")]
+fn control_button<E: Event>(
+    segment: Segment,
+    name: &'static str,
+    label: Str,
+    payload: LightboxAction,
+    action: Raises<E>,
+    disabled: bool,
+    active: bool,
+    theme: LightboxTheme,
+) -> Node {
+    let background = if active {
+        theme.active_surface
+    } else {
+        Colour::CLEAR
+    };
+    let ink = if disabled {
+        theme.ink_muted
+    } else if active {
+        theme.active_ink
+    } else {
+        theme.ink_primary
+    };
+    let button_style = Style {
+        background,
+        radius: CONTROL_RADIUS_PIXELS,
+        padding: Edges {
+            top: Space::Pixels(4.0),
+            right: Space::Pixels(10.0),
+            bottom: Space::Pixels(4.0),
+            left: Space::Pixels(10.0),
+        },
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        shrink: 0.0,
+        ..Style::default()
+    };
+    let label_style = Style { font_size: 12.0, colour: ink, text_flow: Flow::Unbroken, ..Style::default() };
+    let label_node = Node::new(Segment::Place(0), Text::new(label), label_style, Vec::new());
+    let widget = LightboxButton { action, payload, disabled };
+
+    Node::new(segment, widget, button_style, vec![label_node]).with_name(name)
+}
+
+fn hairline_divider(segment: Segment, border: Colour) -> Node {
+    let style = Style {
+        width: Length::Share(1.0),
+        height: Length::Pixels(1.0),
+        background: border,
+        shrink: 0.0,
+        ..Style::default()
+    };
+
+    Node::new(segment, Row, style, Vec::new())
+}

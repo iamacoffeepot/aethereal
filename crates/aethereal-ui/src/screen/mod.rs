@@ -113,6 +113,8 @@ use aethereal_render::frame::{Frame, ShapeOf};
 use aethereal_render::inspect::{DescribedElement, ElementKind, EntryDescribed, InspectProperty};
 use aethereal_render::pass::{Pass, PassName};
 use aethereal_render::text::{Colour, Face};
+#[cfg(test)]
+use aethereal_render::texture::TextureId;
 use aethereal_window::Cursor;
 use around::{Around, Holding, Slid, Stood};
 use children::Told;
@@ -867,7 +869,71 @@ impl Screen {
         self.listing.iter().position(|entry| *entry == listed).and_then(|at| u32::try_from(at).ok())
     }
 
-    /// Whether the popup widget at `path` (such as a stock [`Popup`](crate::widgets::Popup)) is currently open.
+    /// Creates a pre-initialized offscreen [`Screen`] at `width` by `height` logical pixels (scale 1.0) with its
+    /// draw program ready, for deterministic widget tests inside this crate.
+    #[cfg(test)]
+    #[must_use]
+    pub fn new_for_test(width: u32, height: u32) -> Self {
+        use aethereal_render::pass::Interface;
+
+        let mut screen =
+            Self::new(Target::of::<Interface>(Frame::Main(tests::id(0))), Viewport::window(width, height, 1.0));
+        let made = program::Made {
+            mesh: tests::id(1),
+            program: tests::id(2),
+            fills: tests::id(5),
+            marks: tests::id(6),
+            uniforms: tests::id(3),
+            white: tests::id(4),
+        };
+        screen.program = Program::Made(made);
+
+        screen
+    }
+
+    /// Answers pending draw-list and picture orders with synthetic renderer ids so the screen commits its hits, keys,
+    /// and texture releases, returning `(pictures_requested, textures_released)`.
+    #[cfg(test)]
+    pub fn answer_test_orders(&mut self, orders: &Orders, next_texture_id: &mut u64) -> (usize, Vec<TextureId>) {
+        use aethereal_actor::Answered;
+        use aethereal_render::texture::Textured;
+
+        let every = tests::answered(self, orders, false);
+        let mut requested = 0;
+        let mut released = Vec::new();
+        for order in &every {
+            match order {
+                orders::Order::Picture(context, _) => {
+                    *next_texture_id += 1;
+                    let id = tests::id(*next_texture_id);
+                    let _ = self.pictured(Answered::Yes(Textured::Made(id)), *context);
+                    requested += 1;
+                }
+                orders::Order::Release(Release::Texture(texture)) => {
+                    released.push(*texture);
+                }
+                _ => {}
+            }
+        }
+
+        (requested, released)
+    }
+
+    /// Whether a full-viewport modal scrim draw layer is currently listed for the popup at `path`.
+    #[cfg(test)]
+    #[must_use]
+    pub fn has_modal_scrim(&self, path: &KeyPath) -> bool {
+        self.listing.iter().any(|item| matches!(item, Listed::Draw(key) if key.path == *path && key.layer == u32::MAX))
+    }
+
+    /// Whether a modal backdrop hit entry is currently listed for the popup at `path`.
+    #[cfg(test)]
+    #[must_use]
+    pub fn has_modal_backdrop(&self, path: &KeyPath) -> bool {
+        self.listing.iter().any(|item| *item == Listed::Backdrop(path.clone()))
+    }
+
+    /// Whether the popup at `path` is currently open.
     #[must_use]
     pub fn popup_open(&self, path: &KeyPath) -> bool {
         let Some(widget) = self.widget(path) else {
@@ -1106,7 +1172,7 @@ impl Screen {
         }
         out.layers.settle(&mut out.pending, usize::MAX);
         *placed = laid_out;
-        let open = popups::open(flat, &surfaces, &self.table, self.focus_trap.scope());
+        let open = popups::open_keys(flat, &surfaces, &self.table, self.focus_trap.scope());
         let typing = keys::typing(flat, &focus);
         declare(&mut self.keys, &mut self.sent, keys::declared(flat, &focus, hotkeys, open, self.taking));
 
