@@ -319,9 +319,15 @@ fn merge(layers: &mut Vec<Layer>, mut fresh: Vec<Layer>) {
     }
 }
 
-/// The move that places `placement` as `placing` says, over what was drawn, opaque.
+/// The move that places `placement` as `placing` says, over what was drawn, with its cascaded opacity.
 const fn moved(placement: PlacementId, placing: Placed) -> MoveText {
-    MoveText { placement, at: placing.at, layer: TextLayer::Over, opacity: 1.0, clip: Clip::To(placing.clip) }
+    MoveText {
+        placement,
+        at: placing.at,
+        layer: TextLayer::Over,
+        opacity: placing.opacity,
+        clip: Clip::To(placing.clip),
+    }
 }
 
 impl Screen {
@@ -649,7 +655,7 @@ impl Screen {
             text,
             at: placed.at,
             layer: TextLayer::Over,
-            opacity: 1.0,
+            opacity: placed.opacity,
             clip: Clip::To(placed.clip),
             joins: vec![TextJoin { frame: target.frame, pass: target.pass }],
         };

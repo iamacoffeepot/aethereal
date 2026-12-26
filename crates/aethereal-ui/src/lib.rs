@@ -182,18 +182,19 @@ pub use sandbox::{
     ShutdownSandbox, UiSandbox, UiSandboxConfig, UiSandboxTools, UiSandboxToolsConfig,
 };
 pub use screen::{
-    AuditLevel, Clipping, Copying, DEFAULT_LAYOUT_SHIFT_TOLERANCE_PIXELS, DrawKey, Heard, ImeAsked, InspectScreen,
-    InspectedNode, Instancing, Landing, LayoutFinding, LayoutFindingKind, LayoutSeverity, LayoutShift, LayoutShiftKind,
-    Marking, Meshing, MetricsAsked, NodeVisibility, Ordering, Orders, Outcome, Pasting, Picturing, Placing,
-    PopupDismiss, Prepared, Programming, Rows, SandboxAction, SandboxInput, SandboxInputApplied, Sandboxable, Screen,
-    ScreenDriver, ScreenInspected, Shaping, Target, TextPlacing, TextStats, Texting, Texturing, Tipping,
+    AnimChannel, AuditLevel, Clipping, Copying, DEFAULT_LAYOUT_SHIFT_TOLERANCE_PIXELS, DrawKey, Heard, ImeAsked,
+    InspectScreen, InspectedNode, Instancing, Landing, LayoutFinding, LayoutFindingKind, LayoutSeverity, LayoutShift,
+    LayoutShiftKind, Marking, Meshing, MetricsAsked, NodeVisibility, Ordering, Orders, Outcome, Pasting, Picturing,
+    Placing, PopupDismiss, Prepared, Programming, Rows, SandboxAction, SandboxInput, SandboxInputApplied, Sandboxable,
+    Screen, ScreenDriver, ScreenInspected, Shaping, Target, TextPlacing, TextStats, Texting, Texturing, Tipping,
     UiInvariantError, Uniforming, Viewport, Whitening, assert_disabled_inert, assert_interactive_hover,
     assert_no_layout_shift, assert_popup_dismisses, assert_screen_clean, check_disabled_inert, check_interactive_hover,
     check_no_layout_shift, check_popup_dismisses, check_screen_clean,
 };
 pub use style::{
-    Alignment, Border, Distribute, Edges, Gap, Length, Overflow, Placed, SelfAlign, Shadow, Space, Style, Track,
-    composite_over, contrast_ratio, perceptual_distance, relative_luminance, rgb, rgba,
+    Alignment, Border, Cycle, Distribute, Easing, Edges, Gap, Length, MAX_SPRING_STEP_SECONDS, Motion, MotionPolicy,
+    Overflow, Placed, SelfAlign, Shadow, Space, Spring, Style, Track, Transition, composite_over, contrast_ratio,
+    lerp_colour, perceptual_distance, relative_luminance, rgb, rgba,
 };
 pub use svg::{SvgId, SvgSource};
 pub use table::{Dragging, Focus, Made, Mark, Selection, Table};
@@ -220,11 +221,11 @@ pub mod prelude {
         Trigger,
     };
     pub use crate::{
-        Alignment, Border, CallArea, Called, Controls, Distribute, DragSource, DropTarget, Edges, EventData, Gap,
-        Inside, ItemKey, Key, KeyCode, KeyPath, Length, Node, Overflow, Part, Payload, PinConfig, PinName, Pinned,
-        Placed, Raised, Raises, Resize, Rope, Rows, Screen, Segment, Selects, SelfAlign, Shadow, Shaping, Side, Space,
-        Str, Style, Subview, SubviewNode, SvgSource, Target, Track, Tree, Unfocus, Unpin, View, Viewport, rgb, rgba,
-        text,
+        Alignment, AnimChannel, Border, CallArea, Called, Controls, Cycle, Distribute, DragSource, DropTarget, Easing,
+        Edges, EventData, Gap, Inside, ItemKey, Key, KeyCode, KeyPath, Length, Motion, MotionPolicy, Node, Overflow,
+        Part, Payload, PinConfig, PinName, Pinned, Placed, Raised, Raises, Resize, Rope, Rows, Screen, Segment,
+        Selects, SelfAlign, Shadow, Shaping, Side, Space, Spring, Str, Style, Subview, SubviewNode, SvgSource, Target,
+        Track, Transition, Tree, Unfocus, Unpin, View, Viewport, rgb, rgba, text,
     };
 }
 
@@ -237,6 +238,7 @@ pub mod __private {
         Answer, Answered, Anyone, Carries, Fault, Handles, On, Path, Prepare, ProtocolRef, Receives, Slept, Speaks,
         Takes, Turn,
     };
+    pub use aethereal_math::Vec2;
     pub use aethereal_render::Renderer;
     pub use aethereal_render::frame::Shaped;
     pub use aethereal_render::inspect::{DescribeEntry, EntryDescribed};

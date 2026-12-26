@@ -82,6 +82,7 @@ fn value(property: &Property) -> TokenStream {
             columns: ::aethereal_ui::Space::Pixels(#pixels),
         }),
         Shape::Number => pixels,
+        Shape::OptionalNumber => quote_spanned!(span=> ::core::option::Option::Some(#pixels)),
         Shape::Tracks => {
             let count = number.whole(span);
             quote_spanned!(span=> ::std::vec![::aethereal_ui::Track::Fraction(1.0); #count])
@@ -95,6 +96,7 @@ fn value(property: &Property) -> TokenStream {
         | Shape::Border
         | Shape::OptionalBorder
         | Shape::Overflow
+        | Shape::Vec2
         | Shape::Own => {
             quote_spanned!(span=> ::core::convert::Into::into(#expression))
         }
@@ -320,6 +322,7 @@ fn call_shorthand(name: &str, args: &Punctuated<Expr, Token![,]>, shape: Shape, 
                     columns: ::aethereal_ui::Space::Pixels(#x),
                     rows: ::aethereal_ui::Space::Pixels(#y),
                 })),
+                Shape::Vec2 => Some(quote_spanned!(span=> ::aethereal_ui::__private::Vec2::new(#x, #y))),
                 _ => None,
             }
         }

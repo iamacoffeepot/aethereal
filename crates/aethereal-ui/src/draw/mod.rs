@@ -508,11 +508,12 @@ pub struct Shape {
     pub outline: Outline,
 }
 
-/// Where a text is placed: its first line's top left, and what it is cut to, in its screen's pixels.
+/// Where a text is placed: its first line's top left, what it is cut to, and its cascaded opacity multiplier.
 #[derive(Debug, Clone, Copy, PartialEq, Plain)]
 pub struct Placing {
     pub at: Vec2,
     pub clip: Rect2,
+    pub opacity: f32,
 }
 
 /// A widget's draws, `pieces`, in its layers, taken out of `pieces`: each run of quads that sample one texture, a solid
@@ -528,6 +529,12 @@ enum QuadItem {
 }
 
 pub fn layered(pieces: &mut Vec<Piece>) -> Vec<Content> {
+    layered_with_opacity(pieces, 1.0)
+}
+
+/// Like [`layered`], tagging emitted text layers with cascaded `text_opacity` (`0.0..=1.0`) for `PlaceText` /
+/// `MoveText`.
+pub fn layered_with_opacity(pieces: &mut Vec<Piece>, text_opacity: f32) -> Vec<Content> {
     let mut quads: Vec<QuadItem> = Vec::with_capacity(pieces.len());
     let mut marks: Vec<MarkDraw> = Vec::new();
     let mut runs: Vec<Gathered> = Vec::new();
@@ -582,7 +589,9 @@ pub fn layered(pieces: &mut Vec<Piece>) -> Vec<Content> {
         }
     }
 
-    runs.into_iter().map(|run| run.content(&quads, &marks)).collect()
+    let clamped_opacity = text_opacity.clamp(0.0, 1.0);
+
+    runs.into_iter().map(|run| run.content(&quads, &marks, clamped_opacity)).collect()
 }
 
 /// A run of a widget's draws that one layer draws: quads/capsules of one binding, the span of them among the widget's
@@ -596,7 +605,7 @@ enum Gathered {
 impl Gathered {
     /// The layer that draws it, its quads among `quads` and its marks among `marks`: their records, quads' as fills
     /// when they are all plain fills; or its text.
-    fn content(self, quads: &[QuadItem], marks: &[MarkDraw]) -> Content {
+    fn content(self, quads: &[QuadItem], marks: &[MarkDraw], text_opacity: f32) -> Content {
         match self {
             Self::Quads { binding, span } => {
                 let items = &quads[span];
@@ -635,7 +644,7 @@ impl Gathered {
                     align: text.align,
                     outline: text.outline,
                 };
-                let placing = Placing { at: text.at, clip: text.clip };
+                let placing = Placing { at: text.at, clip: text.clip, opacity: text_opacity };
 
                 Content::Text { shape, runs: text.runs, placing }
             }

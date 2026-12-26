@@ -161,3 +161,45 @@ fn style_macro_supports_lets_length_spacing_border_and_overflow_shorthands() {
     let changed_overflow = Style { overflow: Overflow::Visible, ..built.clone() };
     assert!(!built.same_layout(&changed_overflow), "changing overflow must invalidate layout");
 }
+
+#[test]
+fn style_macro_parses_motion_and_transform_properties_without_layout_invalidation() {
+    use super::{Length, Motion, Spring, Transition};
+    use aethereal_math::Vec2;
+
+    // Catches style! macro parsing regressions for opacity, translate, scale, transform_origin, press_scale, and
+    // transition, and verifies none of them invalidate Style::same_layout.
+    crate::style! {
+        animated_card {
+            width: 120,
+            height: 64,
+            opacity: 0.75,
+            translate: xy(4, -8),
+            scale: 0.96,
+            transform_origin: xy(0.25, 0.75),
+            press_scale: 0.98,
+            transition: Transition::fast(),
+        }
+
+        spring_chip: animated_card {
+            press_scale: None,
+            transition: Spring::snappy(),
+        }
+    }
+
+    let card = animated_card();
+    assert_eq!(card.opacity, 0.75);
+    assert_eq!(card.translate, Vec2::new(4.0, -8.0));
+    assert_eq!(card.scale, 0.96);
+    assert_eq!(card.transform_origin, Vec2::new(0.25, 0.75));
+    assert_eq!(card.press_scale, Some(0.98));
+    assert_eq!(card.transition, Motion::Ease(Transition::fast()));
+
+    let chip = spring_chip();
+    assert_eq!(chip.press_scale, None);
+    assert_eq!(chip.transition, Motion::Spring(Spring::snappy()));
+
+    let plain = Style { width: Length::Pixels(120.0), height: Length::Pixels(64.0), ..Style::default() };
+    assert!(plain.same_layout(&card), "motion/transform properties must never invalidate layout");
+    assert!(card.same_layout(&chip), "changing transition or press_scale must never invalidate layout");
+}
