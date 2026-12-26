@@ -9,9 +9,13 @@
 
 mod raised;
 mod raises;
+mod shortcut;
 
 pub use raised::{Erased, Event, Raised, erase_raised};
 pub use raises::{CarryTag, DefaultWith, Raises, Raising, is_carry_tag, raising};
+pub use shortcut::{
+    MAX_SHORTCUT_CODE_BYTES, Shortcut, ShortcutBinding, ShortcutConflict, ShortcutMap, ShortcutModifiers, ShortcutStyle,
+};
 
 use crate::fonts::Measuring;
 use crate::style::Style;
