@@ -149,6 +149,12 @@ impl Orders {
         self.orders.is_empty()
     }
 
+    /// Number of renderer and window orders queued in this batch.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.orders.len()
+    }
+
     pub(super) fn ask_mesh(&mut self, context: Meshing) {
         self.orders.push(Order::Mesh(context));
     }

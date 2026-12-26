@@ -18,6 +18,7 @@
 //!   [`Lightbox`], a picture magnified over the whole screen.
 
 mod action;
+mod checkbox;
 mod chrome;
 mod confirm;
 mod dropdown;
@@ -30,16 +31,23 @@ mod lightbox;
 mod menu;
 mod meter;
 mod modal;
+mod number;
 mod popover;
 mod rows;
+mod segmented;
+mod split_pane;
 mod structure;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod studio_tests;
 mod tab;
 mod tag_editor;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 mod tone;
+mod tree;
 
 pub use action::{ActionButton, ActionRole, ActionState, IconButton};
+pub use checkbox::Checkbox;
 pub use chrome::{
     ChipButton, ChromeButton, ChromeTab, GripBar, InlineTagInput, InputBox, PrimaryButton, RuleH, RuleV, TagBadge,
     TagChip, TooltipBox, input_box_field,
@@ -53,12 +61,21 @@ pub use lightbox::{Lightbox, LightboxProps};
 pub use menu::{ActionMenu, ContextMenu, MenuChosen, MenuItemSpec, MenuItems};
 pub use meter::{Budget, MeterBar};
 pub use modal::{ModalAction, ModalDialog};
+pub use number::{NumberField, Vec2Field, Vec3Field};
 pub use popover::{ModalSurface, PopoverSurface};
 pub use rows::{Disclosure, KeyValueRow, LabeledSlider, LabeledToggle, SectionHeader};
+pub use segmented::{SegmentItem, SegmentItems, SegmentedControl};
+pub use split_pane::{
+    SPLITTER_THICKNESS_PIXELS, SplitCollapse, SplitDrag, SplitPane, SplitterHandle, Splitting, clamp_split_ratio,
+};
 pub use structure::{HeaderBar, ListRow};
 pub use tab::TabButton;
 pub use tag_editor::{TagEditor, TagEditorOut, TagEditorProps, TagSuggestion, tag_key};
 pub use tone::Tone;
+pub use tree::{
+    TREE_INDENT_PIXELS, TREE_ROW_HEIGHT_PIXELS, TreeItem, TreeNavKey, TreeNavOutcome, TreeRow, TreeSelect, TreeView,
+    tree_navigate, tree_scroll_style,
+};
 
 use aethereal_math::Rect2;
 use aethereal_render::text::Colour;

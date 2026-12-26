@@ -140,6 +140,7 @@ pub mod svg;
 mod table;
 mod tree;
 mod view;
+mod viewport;
 mod widget;
 pub mod widgets;
 
@@ -207,6 +208,10 @@ pub use view::{
     Controls, EventData, Handed, Method, Subview, SubviewNode, Took, View, ended, handed, output, plain, take_in,
     unmatched,
 };
+pub use viewport::{
+    ActiveViewport, DEFAULT_MAX_VIEWPORT_PIXELS, LogicalViewportSize, OffscreenViewport, PendingViewport,
+    ViewportAction, ViewportPixels, ViewportReply,
+};
 pub use widget::{
     Anchor, Arrange, Axis, Capsule, Draws, Inside, Jump, Keeps, Laid, Layer, Lines, MarkDraw, Offer, Offered, Opens,
     Quad, Reads, Sample, Selected, Selects, ShadowDraw, Side, Slices, Span, Stand, Stateless, TextDraw, Tip, Widget,
@@ -217,8 +222,8 @@ pub use widget::{
 pub mod prelude {
     pub use crate::widgets::{
         Bar, Button, Column, Enter, Fill, Flow, Grid, Image, Keeps, Picture, PictureFit, Popup, Region, RopeText, Row,
-        Scroll, Scrollbar, Selectable, Slider, Stack, Svg, Tab, Tabs, Text, TextInput, Texture, Toggle, Tooltip,
-        Trigger,
+        Scroll, Scrollbar, ScrubField, Selectable, Slider, Stack, Svg, Tab, Tabs, Text, TextInput, Texture, Toggle,
+        Tooltip, Trigger,
     };
     pub use crate::{
         Alignment, AnimChannel, Border, CallArea, Called, Controls, Cycle, DefaultWith, Distribute, DragSource,
