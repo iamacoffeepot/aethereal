@@ -3,7 +3,7 @@
 
 use crate::svg::{SvgId, SvgSource};
 use crate::tree::Flat;
-use crate::widgets::Svg;
+
 use aethereal_actor::Answered;
 use aethereal_data::Plain;
 use aethereal_render::mark::{MarkMade, Marked};
@@ -81,8 +81,7 @@ impl Marks {
     fn shown<'flat>(flat: &[Flat<'flat>]) -> Vec<&'flat SvgSource> {
         let mut shown: Vec<&SvgSource> = flat
             .iter()
-            .filter_map(|node| node.node.widget().as_any().downcast_ref::<Svg>())
-            .map(|svg| &svg.source)
+            .filter_map(|node| node.node.widget().svg_source())
             .filter(|source| !source.is_empty())
             .collect();
         shown.sort_unstable_by_key(|source| source.id());

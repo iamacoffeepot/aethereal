@@ -18,7 +18,7 @@
 use super::press::{HOVERED, RING, RING_WIDTH};
 use crate::fonts::{Measuring, Unmeasured};
 use crate::input::{Event, Hears, Input, Key, KeyCode, Pointing, Raised, Raising, Used, is_carry_tag};
-use crate::style::{Edges, Style};
+use crate::style::{Edges, Motion, Spring, Style};
 use crate::widget::{Arrange, Axis, Draws, Laid, Quad, Sample, Stateless, TextDraw, Widget};
 use aethereal_data::Str;
 use aethereal_data::{Plain, text};
@@ -39,6 +39,12 @@ const UNDERLINE: f32 = 2.0;
 
 /// How strong the open header's fill is, of its style's colour's alpha.
 const OPEN_STRENGTH: f32 = 0.15;
+
+/// Custom animation channel slot for the active tab indicator's horizontal offset relative to `laid.rect.min.x`.
+const INDICATOR_LEFT_SLOT: u16 = 0;
+
+/// Custom animation channel slot for the active tab indicator's width in physical pixels.
+const INDICATOR_WIDTH_SLOT: u16 = 1;
 
 /// Headers titled `titles`, the one at `selected` open, raising `change` with the tab chosen; its child the open tab's
 /// panel.
@@ -168,28 +174,40 @@ impl<E: Event> Widget for Tabs<E> {
             radius: 0.0,
             sample: Sample::Solid,
         };
+        if let Some(selected_header) = headers.get(self.selected as usize) {
+            let spring = Motion::Spring(Spring::snappy());
+            let target_left = selected_header.min.x - laid.rect.min.x;
+            let target_width = selected_header.width();
+            let left = laid.rect.min.x + draws.animate_scalar(INDICATOR_LEFT_SLOT, target_left, spring);
+            let width = draws.animate_scalar(INDICATOR_WIDTH_SLOT, target_width, spring).max(0.0);
+            let active_box = Rect2::from_origin_size(
+                Vec2::new(left, selected_header.min.y),
+                Vec2::new(width, selected_header.height()),
+            );
+            let underline = Rect2 {
+                min: Vec2::new(active_box.min.x, UNDERLINE.mul_add(-laid.scale, active_box.max.y)),
+                ..active_box
+            };
+            draws.quad(quad(active_box, Colour { alpha: style.colour.alpha * OPEN_STRENGTH, ..style.colour }));
+            draws.quad(quad(underline, style.colour));
+        }
         for (at, header) in headers.iter().enumerate() {
             let tab = index(at);
             let open = tab == self.selected;
             let hovered = tabbing.hovered == Header::At(tab);
-            if open {
-                let underline =
-                    Rect2 { min: Vec2::new(header.min.x, UNDERLINE.mul_add(-laid.scale, header.max.y)), ..*header };
-                draws.quad(quad(*header, Colour { alpha: style.colour.alpha * OPEN_STRENGTH, ..style.colour }));
-                draws.quad(quad(underline, style.colour));
-            }
             if hovered {
                 draws.quad(quad(*header, HOVERED));
             }
-            let ringed = open && focused;
-            if ringed {
+            if open && focused {
                 draws.quad(Quad {
                     border_width: RING_WIDTH * laid.scale,
                     border_colour: RING,
                     ..quad(*header, Colour::CLEAR)
                 });
             }
-            let inset = INSET * laid.scale;
+        }
+        let inset = INSET * laid.scale;
+        for (at, header) in headers.iter().enumerate() {
             draws.text(TextDraw {
                 at: header.min + Vec2::new(inset, inset),
                 clip: laid.clip.intersection(*header),

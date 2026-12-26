@@ -756,7 +756,7 @@ fn targeted_repaint_matches_full_layout_for_container_opacity_and_press_scale() 
         let label = format!("quad press_scale tick {tick}");
         let _ = step_pair_advance(&mut fast, &mut full, 16, &label);
     }
-    assert_eq!(fast.targeted_animation_repaints(), quad_scale_before + 5);
+    assert_eq!(fast.targeted_animation_repaints(), quad_scale_before + 6);
     assert!(!fast.has_active_animations());
 
     // Press text-child button: press_scale cascades to child Text cleanly with bit-identical output.
@@ -777,7 +777,7 @@ fn targeted_repaint_matches_full_layout_for_container_opacity_and_press_scale() 
         let _ = answered(&mut fast, &step.orders, false);
         let _ = answered(&mut full, &step.orders, false);
     }
-    assert_eq!(fast.targeted_animation_repaints(), text_scale_before + 5);
+    assert_eq!(fast.targeted_animation_repaints(), text_scale_before + 6);
     assert!(!fast.has_active_animations());
 }
 

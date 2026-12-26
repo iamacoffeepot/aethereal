@@ -58,6 +58,7 @@ fn list_row_style(palette: &Palette, selected: bool, disabled: bool) -> Style {
         shrink: 0.0,
         background,
         border,
+        transition: Motion::Ease(Transition::fast()),
         ..Style::default()
     }
 }

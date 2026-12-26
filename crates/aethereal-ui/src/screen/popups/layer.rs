@@ -1,14 +1,18 @@
 //! The top layer as a screen lists it: what it lists beneath the top layer, then each open popup's layer in tree order,
 //! the markup's; a popup's own draws and hit listed over its anchor's; and where a popup's content is placed.
 
+use super::super::animate::{AnimChannel, Animator};
 use super::super::around::Around;
 use super::super::layers::DrawKey;
 use super::super::{ListedOut, Slot};
+use super::exit::{POPUP_ENTER_MOTION, SCRIM_OPACITY_SLOT, enter_offset_pixels};
 use super::{Popper, Stands, Surface, conceal};
 use crate::draw::layered;
 use crate::layout::Boxed;
+use crate::style::MotionPolicy;
 use crate::tree::Flat;
 use crate::widget::{Axis, Laid, Opens, Piece, Quad, Sample, Side, anchor};
+use aethereal_actor::Time;
 use aethereal_math::{Rect2, Vec2};
 
 /// Reserved [`DrawKey::layer`] index for a modal popup's full-viewport scrim quad.
@@ -63,14 +67,20 @@ impl Layers {
         }
     }
 
+    /// Open popup layers currently queued above the base layer, paired with each popup's flat tree index.
+    pub fn tops(&self) -> &[(usize, Vec<Slot>)] {
+        &self.tops
+    }
+
     /// Everything listed, with any pass-through outside-dismiss hit at the bottom, then beneath the top layer, then
-    /// each popup's layer in turn.
-    pub fn order(self) -> Vec<Slot> {
-        let mut order = Vec::with_capacity(self.base.len() + usize::from(self.dismiss.is_some()));
+    /// any ephemeral visual-only exiting popup snapshots, then each live open popup's layer in turn.
+    pub fn order_with_exiting(self, exiting_slots: Vec<Slot>) -> Vec<Slot> {
+        let mut order = Vec::with_capacity(self.base.len() + exiting_slots.len() + usize::from(self.dismiss.is_some()));
         if let Some(rect) = self.dismiss {
             order.push(Slot::Dismiss { rect });
         }
         order.extend(self.base);
+        order.extend(exiting_slots);
         for (_, layer) in self.tops {
             order.extend(layer);
         }
@@ -160,21 +170,43 @@ fn in_view(laid: &Laid) -> Option<Rect2> {
 /// `boxes`, to where it is placed within `screen` against the part of the popup in view. While the scrolls around it
 /// cut the popup wholly out of view its content stands hidden in `surfaces`, `ends` the first place past each node's
 /// descendants, and nothing is opened.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "lift wires popup placement, modal scrim fade, and enter animation seeding"
+)]
 pub fn lift(
-    (out, surfaces, around): (&mut ListedOut, &mut [Surface], &mut Around),
+    (out, surfaces, around, animator): (&mut ListedOut, &mut [Surface], &mut Around, &mut Animator),
     (flat, boxes, ends): (&[Flat<'_>], &[Boxed], &[usize]),
-    (at, popper, laid, anchor_at, screen): (usize, Popper<'_>, &Laid, Option<Vec2>, Rect2),
-) {
+    (at, popper, laid, anchor_at, screen, already_open, now): (
+        usize,
+        Popper<'_>,
+        &Laid,
+        Option<Vec2>,
+        Rect2,
+        bool,
+        Time,
+    ),
+) -> bool {
     let node = &flat[at];
     let Some(shown) = in_view(laid) else {
         conceal((node, flat), ends, surfaces);
-        return;
+        return false;
     };
     let placed_against = anchor_at.map_or(shown, |point| Rect2 { min: point, max: point });
+    let policy = animator.policy();
     out.layers.open(at);
     if popper.modal() {
         let mut slots = Vec::new();
-        if let Some(colour) = popper.scrim().filter(|colour| colour.alpha > 0.0) {
+        if let Some(mut colour) = popper.scrim().filter(|colour| colour.alpha > 0.0) {
+            if policy != MotionPolicy::Instant {
+                if !already_open {
+                    animator.seed_scalar(node.path.clone(), AnimChannel::Custom(SCRIM_OPACITY_SLOT), 0.0);
+                }
+                let scrim_opacity = animator
+                    .sample_custom_at(node.path, at, SCRIM_OPACITY_SLOT, 1.0, POPUP_ENTER_MOTION, now)
+                    .clamp(0.0, 1.0);
+                colour.alpha *= scrim_opacity;
+            }
             let scrim_key = DrawKey { path: node.path.clone(), layer: SCRIM_LAYER };
             let scrim_quad = Quad {
                 rect: screen,
@@ -202,7 +234,18 @@ pub fn lift(
         let laid = boxes[*child].rect;
         let placed = place(placed_against, laid.size(), popper.side(), screen);
         around.lift(*child, laid.min - placed, screen);
+        if !already_open && policy != MotionPolicy::Instant {
+            let child_path = flat[*child].path;
+            animator.seed_scalar(child_path.clone(), AnimChannel::Opacity, 0.0);
+            if policy == MotionPolicy::Full {
+                let offset = enter_offset_pixels(placed_against, placed, laid.size(), popper.side());
+                animator.seed_scalar(child_path.clone(), AnimChannel::TranslateX, offset.x);
+                animator.seed_scalar(child_path.clone(), AnimChannel::TranslateY, offset.y);
+            }
+        }
     }
+
+    true
 }
 
 /// The first place in `flat` past the anchor of the popup `node` at `at`, `ends` the first place past each node's

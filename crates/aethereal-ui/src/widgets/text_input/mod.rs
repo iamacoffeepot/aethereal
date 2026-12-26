@@ -40,7 +40,7 @@ use shown::{Set, Shown};
 
 use crate::fonts::{Measuring, Unmeasured};
 use crate::input::{Event, Hears, Input, Key, KeyCode, Pointing, Raised, Raises, Raising, Used, is_carry_tag};
-use crate::style::Style;
+use crate::style::{Cycle, Style};
 use crate::widget::{Arrange, Draws, Laid, Offer, Offered, Quad, Sample, TextDraw, Widget};
 use aethereal_data::Plain;
 use aethereal_data::Str;
@@ -60,6 +60,13 @@ const SELECTION_STRENGTH: f32 = 0.3;
 
 /// How strong its placeholder text is, of its style's colour's alpha.
 const PLACEHOLDER_STRENGTH: f32 = 0.45;
+
+/// Stateless periodic blink cycle for a focused idle caret (`1060 ms` period).
+const CARET_BLINK_CYCLE: Cycle = Cycle::new(1060);
+
+/// Duration after recent keystroke or pointer activity during which the focused caret stays solid, in nanoseconds
+/// (`450 ms`).
+const CARET_SOLID_HOLD_NANOS: u64 = 450_000_000;
 
 /// Text typed into, raising `change` with each edit and, when it raises one, `submit` as `enter` says, and `blur` as it
 /// loses its screen's focus: markup's `submit => …` and `blur => …` set them, and markup that leaves them out with `..`
@@ -446,9 +453,14 @@ impl<E: Event> Widget for TextInput<E> {
             runs: vec![Run::new(shown_text, ink)],
         });
         if focused {
+            let caret_alpha = match draws.animate_cycle_after_hold(CARET_BLINK_CYCLE, CARET_SOLID_HOLD_NANOS) {
+                Some(phase) if phase < 0.5 => 0.0,
+                Some(_) | None => 1.0,
+            };
+            let caret_colour = Colour { alpha: set.colour.alpha * caret_alpha, ..set.colour };
             let (line, x) = shown.carets.place_of(caret);
             let rect = Rect2::from_origin_size(Vec2::new(left + x, shown.y_of(line)), Vec2::new(thickness, height));
-            draws.quad(bar(rect, clip, set.colour));
+            draws.quad(bar(rect, clip, caret_colour));
         }
     }
 

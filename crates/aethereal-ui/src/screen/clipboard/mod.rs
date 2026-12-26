@@ -108,6 +108,7 @@ impl Screen {
             return heard;
         }
         let text = pasteable(text);
+        self.unkept.animator.note_activity(path);
         self.input(path, &mut heard, |widget, state, input| widget.typed(state, &text, input));
 
         heard
@@ -133,6 +134,7 @@ impl Screen {
             return heard;
         };
         if *self.table.focus() == Focus::On(path.clone()) {
+            self.unkept.animator.note_activity(&path);
             self.input(&path, &mut heard, |widget, state, input| widget.typed(state, "", input));
         }
 

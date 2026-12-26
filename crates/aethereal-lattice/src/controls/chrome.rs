@@ -52,6 +52,7 @@ aethereal_ui::style! {
         align_items: Alignment::Center,
         shrink: 0.0,
         background: Colour::CLEAR,
+        transition: Transition::fast(),
     }
     chip_group(p: &Palette): surfaced(p, Surface::Deepest, Ink::Divider) {
         radius: 10.0,

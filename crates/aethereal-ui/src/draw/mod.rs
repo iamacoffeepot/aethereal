@@ -497,6 +497,44 @@ pub enum Content {
     Text { shape: Shape, runs: Vec<Run>, placing: Placing },
 }
 
+impl Content {
+    /// Returns a copy of this draw layer with every fill, border, mark, or text alpha multiplied by `factor`
+    /// (`0.0..=1.0`), used by ephemeral popup and tooltip exit fades without re-laying out or re-shaping glyphs.
+    #[must_use]
+    pub fn scaled_opacity(&self, factor: f32) -> Self {
+        let factor = factor.clamp(0.0, 1.0);
+        match self {
+            Self::Quads { binding, records } => {
+                let mut scaled = records.clone();
+                let stride = binding.record_bytes() as usize;
+                let alpha_offsets: &[usize] = match binding {
+                    Binding::Fill => &[28],
+                    Binding::White | Binding::Texture(_) | Binding::Picture(_) => &[44, 60],
+                    Binding::Mark(_) => &[44],
+                };
+                if stride > 0 {
+                    for chunk in scaled.chunks_exact_mut(stride) {
+                        for &offset in alpha_offsets {
+                            if let Some(slice) = chunk.get_mut(offset..offset + 4) {
+                                let bytes: [u8; 4] = [slice[0], slice[1], slice[2], slice[3]];
+                                let alpha = (f32::from_le_bytes(bytes) * factor).clamp(0.0, 1.0);
+                                slice.copy_from_slice(&alpha.to_le_bytes());
+                            }
+                        }
+                    }
+                }
+
+                Self::Quads { binding: *binding, records: scaled }
+            }
+            Self::Text { shape, runs, placing } => Self::Text {
+                shape: *shape,
+                runs: runs.clone(),
+                placing: Placing { opacity: (placing.opacity * factor).clamp(0.0, 1.0), ..*placing },
+            },
+        }
+    }
+}
+
 /// What a text is made with: changes to `size`, `wrap`, `align`, or `outline` update the text in place via
 /// `RewrapText` / `UpdateText`, while only a change to `font` makes the text anew.
 #[derive(Debug, Clone, Copy, PartialEq, Plain)]

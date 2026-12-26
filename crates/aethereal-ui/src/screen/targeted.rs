@@ -14,7 +14,7 @@ use super::animate::{Animator, NodeTargets};
 use super::listings::{ListingSnapshot, Listings, Visual};
 use super::orders::Orders;
 use super::popups::popper;
-use super::{Fresh, Last, Outcome, Screen, Sent, draw_box_surface, resolve_node_targets};
+use super::{Fresh, Last, Outcome, Screen, Sent, draw_box_surface, effective_transition, resolve_node_targets};
 use crate::child::calling;
 use crate::draw::{Content, layered_with_opacity};
 use crate::fonts::{Asker, Measuring};
@@ -59,6 +59,9 @@ pub fn try_repaint(screen: &mut Screen, orders: &mut Orders, now: Time) -> Optio
     }
     let scale = screen.scale();
     let worked = &mut *screen.unkept;
+    if worked.popup_exits.has_active() {
+        return None;
+    }
     let Last::Built(tree) = &worked.last else {
         return None;
     };
@@ -197,7 +200,8 @@ impl<'a> TargetedPass<'a, '_> {
         let standing = snapshot.standing;
         let laid = snapshot.laid;
         let targets: NodeTargets = resolve_node_targets(style, standing, disabled);
-        let sampled = self.animator.sample_node(path, at, targets, style.transition, self.now);
+        let motion = effective_transition(style, standing.elevated);
+        let sampled = self.animator.sample_node(path, at, targets, motion, self.now);
 
         let translate_px = Vec2::new(sampled.translate_x, sampled.translate_y) * laid.scale;
         let translates = translate_px.x.abs() > 1e-4 || translate_px.y.abs() > 1e-4;

@@ -131,7 +131,6 @@ impl Layer {
     }
 
     /// What it should be.
-    #[cfg(test)]
     pub(super) const fn content(&self) -> &Content {
         &self.content
     }

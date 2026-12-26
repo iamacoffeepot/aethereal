@@ -16,10 +16,12 @@
 //! a `Tooltip`, keeps where it stands with the pointer through `tip` and `tip_to`. So a program's own primitive claims a
 //! layer as a stock one does.
 
+mod exit;
 mod layer;
 #[cfg(test)]
 mod tests;
 
+pub(super) use exit::{POPUP_ENTER_MOTION, PopupExits};
 #[cfg(test)]
 pub(super) use layer::place;
 pub(super) use layer::{Layers, Pending, lift, past_anchor, spans};

@@ -3,7 +3,7 @@
 //! for focus, and for a drag it takes over it. `Button`, `Toggle`, and `Popup` are pressed so.
 
 use crate::input::Pointing;
-use crate::style::{Style, composite_over, relative_luminance};
+use crate::style::{Style, composite_over, lerp_colour, relative_luminance};
 use crate::widget::{Draws, Laid, Quad, Sample};
 use aethereal_data::Plain;
 use aethereal_render::text::Colour;
@@ -37,6 +37,10 @@ pub(super) const RING_WIDTH: f32 = 2.0;
 
 /// How wide the focus ring is on a light surface, in logical pixels.
 const RING_WIDTH_LIGHT: f32 = 1.5;
+
+/// High-numbered custom animation slots for hover/press overlay tint crossfades (never colliding with widget slots).
+const SHADE_HOVER_SLOT: u16 = 0xFF01;
+const SHADE_PRESS_SLOT: u16 = 0xFF02;
 
 /// Whether `surface` is a predominantly opaque light surface (linear luminance >= 0.25) where white overlays would
 /// wash out borders and hover contrast.
@@ -103,9 +107,38 @@ pub fn shade(press: Press, style: &Style, laid: &Laid, draws: &mut Draws<'_, '_>
     let radius = style.radius * laid.scale;
     let effective = Press { hovered: press.hovered || draws.hovered(), pressed: press.pressed };
     let surface = composite_over(style.background, draws.backdrop());
-    let tint = effective.tint(is_light_surface(surface));
-    let tinted = tint.alpha > 0.0;
-    if tinted {
+    let light = is_light_surface(surface);
+    let (tint, keep_layer) = if style.transition.is_instant() {
+        let settled = effective.tint(light);
+        (settled, settled.alpha > 0.0)
+    } else {
+        let hover_target = if effective.hovered && !effective.pressed {
+            1.0
+        } else {
+            0.0
+        };
+        let press_target = if effective.pressed {
+            1.0
+        } else {
+            0.0
+        };
+        let hover_mix = draws.animate_scalar(SHADE_HOVER_SLOT, hover_target, style.transition).clamp(0.0, 1.0);
+        let press_mix = draws.animate_scalar(SHADE_PRESS_SLOT, press_target, style.transition).clamp(0.0, 1.0);
+        let hover_colour = if light {
+            HOVERED_LIGHT
+        } else {
+            HOVERED
+        };
+        let press_colour = if light {
+            PRESSED_LIGHT
+        } else {
+            PRESSED
+        };
+        let hovered_tint = lerp_colour(Colour::CLEAR, hover_colour, hover_mix);
+        let blended = lerp_colour(hovered_tint, press_colour, press_mix);
+        (blended, blended.alpha > 0.0 || effective.hovered || effective.pressed)
+    };
+    if keep_layer {
         draws.quad(Quad {
             rect: laid.rect,
             clip: laid.clip,

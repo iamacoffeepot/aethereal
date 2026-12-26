@@ -52,6 +52,8 @@ mod inspect;
 mod keys;
 mod layers;
 mod listings;
+#[cfg(test)]
+mod micro_tests;
 mod orders;
 mod pictures;
 mod popups;
@@ -90,7 +92,7 @@ use crate::draw::{Content, layered_with_opacity};
 use crate::fonts::{Asker, Fonts, Measuring, Texts};
 use crate::layout::{Boxed, Laidout, Layouts, Placement};
 use crate::marks::Marks;
-use crate::style::{Border, Edges, MotionPolicy, Shadow, Style};
+use crate::style::{Border, Edges, Motion, MotionPolicy, Shadow, Style};
 use crate::table::{Focus, Table};
 use crate::tree::{
     ByPath, Composite, Difference, Flat, Flattened, KeyPath, Look, Memos, Node, Segment, Shape, Tree, TreeRefused,
@@ -122,7 +124,9 @@ use keys::{Declared, Ime, Modifiers, Role, Taking};
 use layers::{DormantSweep, Layer};
 use listings::{Listed as Listing, Listings, Reading, Visual};
 use pictures::Pictures;
-use popups::{Hover, Layers, Pending, Popper, Stands, Touch, lift, past_anchor, popper, spans};
+use popups::{
+    Hover, Layers, POPUP_ENTER_MOTION, Pending, Popper, PopupExits, Stands, Touch, lift, past_anchor, popper, spans,
+};
 use program::Program;
 use scrolls::{Sections, Window, Windowing};
 use selection::Building;
@@ -444,6 +448,8 @@ struct Worked {
     hovered: Vec<(u32, Listed, Vec2)>,
     /// Ephemeral declarative animator holding active interpolation tracks, settled baselines, and [`MotionPolicy`].
     animator: Animator,
+    /// Ephemeral visual-only popup and tooltip exit fade snapshots (zero hit/focus blocking on close).
+    popup_exits: PopupExits,
     /// Cumulative number of targeted `O(dirty)` animation-only repaint fast-path hits.
     targeted_repaints: u64,
 }
@@ -652,10 +658,10 @@ impl Screen {
         self.viewport.size / self.scale().max(f32::MIN_POSITIVE)
     }
 
-    /// Whether any declarative animation track is currently active on this screen.
+    /// Whether any declarative animation track, continuous cycle, or popup exit fade is currently active on this screen.
     #[must_use]
     pub fn has_active_animations(&self) -> bool {
-        self.unkept.animator.has_active()
+        self.unkept.animator.has_active() || self.unkept.popup_exits.has_active()
     }
 
     /// Active [`MotionPolicy`] governing transitions and springs on this screen.
@@ -666,14 +672,25 @@ impl Screen {
 
     /// Sets this screen's [`MotionPolicy`], immediately settling any tracks disallowed by the new policy.
     pub fn set_motion_policy(&mut self, policy: MotionPolicy) {
-        if self.unkept.animator.set_policy(policy) {
+        let changed = self.unkept.animator.set_policy(policy);
+        let cleared_exits = if policy == MotionPolicy::Instant {
+            self.unkept.popup_exits.clear()
+        } else {
+            false
+        };
+        if changed && policy == MotionPolicy::Full {
+            self.unkept.listings.end(true);
+        }
+        if changed || cleared_exits {
             self.fresh = Fresh::Stale;
         }
     }
 
-    /// Immediately snaps all active animation tracks to their target values and removes them.
+    /// Immediately snaps all active animation tracks and ephemeral popup exit fades to their settled state.
     pub fn settle_animations(&mut self) {
-        if self.unkept.animator.settle_all() {
+        let settled = self.unkept.animator.settle_all();
+        let cleared_exits = self.unkept.popup_exits.clear();
+        if settled || cleared_exits {
             self.fresh = Fresh::Stale;
         }
     }
@@ -934,7 +951,7 @@ impl Screen {
     /// layers toward eviction).
     pub fn prepare_at(&mut self, tree: Tree, hotkeys: &[&'static str], now: Time) -> Prepared {
         let mut orders = Orders::default();
-        let animated = self.unkept.animator.advance(now);
+        let animated = self.unkept.animator.advance(now) | self.unkept.popup_exits.advance(now);
         let same = self.unkept.built(tree) == Difference::Same;
         self.settle_focus();
         // A changed tree can change a tooltip's state only while the pointer is on some hit: on none, every tooltip
@@ -975,7 +992,7 @@ impl Screen {
         if matches!(self.unkept.last, Last::Unbuilt) {
             return Prepared { outcome: Outcome::Unchanged, orders };
         }
-        let animated = self.unkept.animator.advance(now);
+        let animated = self.unkept.animator.advance(now) | self.unkept.popup_exits.advance(now);
         let stale = self.fresh == Fresh::Stale;
         if !stale && !animated {
             return Prepared { outcome: Outcome::Unchanged, orders };
@@ -1016,25 +1033,20 @@ impl Screen {
         let scale = self.scale();
         let lit = self.lit();
         let builds = (self.unkept.builds, self.unkept.relaid);
-        let Worked {
-            last: Last::Built(tree),
-            shape,
-            fonts,
-            texts,
-            layouts,
-            listings,
-            pieces,
-            placed,
-            windows,
-            sections,
-            sections_stale,
-            culls,
-            animator,
-            ..
-        } = &mut *self.unkept
-        else {
+        let worked = &mut *self.unkept;
+        let Last::Built(tree) = &worked.last else {
             return Outcome::Waiting;
         };
+        let (shape, fonts, texts, layouts, listings) =
+            (&mut worked.shape, &mut worked.fonts, &mut worked.texts, &mut worked.layouts, &mut worked.listings);
+        let (pieces, placed, windows, sections, sections_stale) = (
+            &mut worked.pieces,
+            &mut worked.placed,
+            &mut worked.windows,
+            &mut worked.sections,
+            &mut worked.sections_stale,
+        );
+        let (culls, animator, popup_exits) = (&mut worked.culls, &mut worked.animator, &mut worked.popup_exits);
         let Ok(flattened) = flattened(tree, shape, orders) else {
             return Outcome::Refused;
         };
@@ -1057,7 +1069,8 @@ impl Screen {
         let (mut out, mut around) = (ListedOut::default(), Around::new(flat.len(), viewport.rect()));
         let mut next_culls = ByPath::default();
         next_culls.reserve(culls.len());
-        let (mut laid_out, mut kept) = (Vec::with_capacity(flat.len()), KeptLayers { layers: &self.layers, next: 0 });
+        let (mut laid_out, mut kept, mut concealed_popups) =
+            (Vec::with_capacity(flat.len()), KeptLayers { layers: &self.layers, next: 0 }, Vec::new());
         listings.begin(&flattened);
         animator.begin_layout_pass();
         for (at, (node, boxed)) in flat.iter().zip(&boxes).enumerate() {
@@ -1069,20 +1082,23 @@ impl Screen {
                 continue;
             }
             let open = lift_if_open(
-                (&mut out, &mut surfaces, &mut around),
-                (&self.table, flat, &boxes, &ends),
-                (at, node, &laid, viewport.rect()),
+                (&mut out, &mut surfaces, &mut around, animator, &mut concealed_popups),
+                (&self.table, flat, &boxes, &ends, popup_exits),
+                (at, node, &laid, viewport.rect(), now),
             );
+            let state_ctx =
+                (&self.table, &focus, self.steering, selected[at], lit.as_ref(), &self.grip, self.reached.as_slice());
             let (reading, translate_px) = reading_of(
                 (at, node, surface, drawing, &around, elevated_of(surface, at, &parents)),
-                (&self.table, &focus, self.steering, selected[at], lit.as_ref(), &self.grip, &self.reached),
+                state_ctx,
                 animator,
                 now,
             );
+            let list_ctx = (&around, &mut measuring, &mut *pieces, &mut *listings, &mut kept, &mut *animator);
             let blocks = list_translated_node(
                 (at, node, &flattened, &ends),
                 (reading, &laid, viewport, builds.0, surface.stands, holding, translate_px, now),
-                (&around, &mut measuring, pieces, listings, &mut kept, animator),
+                list_ctx,
                 &mut out,
             );
             propagate_node(&mut around, (node, at), flat, reading, blocks, open);
@@ -1094,13 +1110,15 @@ impl Screen {
         let typing = keys::typing(flat, &focus);
         declare(&mut self.keys, &mut self.sent, keys::declared(flat, &focus, hotkeys, open, self.taking));
 
-        let (waited, unmet) = (measuring.waited() || shown.waits(), measuring.into_unmet());
+        let (waited, unmet, policy) = (measuring.waited() || shown.waits(), measuring.into_unmet(), animator.policy());
+        let pass_ctx = (fonts, texts, listings, culls, next_culls, sections_stale, sections, animator);
         finish_layout_pass(
             (waited, unmet, prune, flattened.generation),
-            (fonts, texts, listings, culls, next_culls, sections_stale, sections, animator),
+            pass_ctx,
             (flat, &parents, &boxes, viewport.scale),
             orders,
         );
+        let live_tops = collect_live_tops(out.layers.tops(), flat);
         for allow in self.typing(typing) {
             orders.allow_ime(allow);
         }
@@ -1108,10 +1126,37 @@ impl Screen {
             return Outcome::Waiting;
         }
         shown.unshow(&mut self.pictures, &mut self.marks);
-        self.draw(out.drawn, out.layers.order(), out.active_draws, out.dormant_paths, now, orders);
-        self.tell(out.told, orders);
+        self.commit_layout_draws(out, &live_tops, &concealed_popups, policy, now, orders);
 
         Outcome::Laid
+    }
+
+    /// Reconciles ephemeral popup exit fades, submits draw layers, captures live popup slot layouts, and tells children.
+    fn commit_layout_draws(
+        &mut self,
+        mut out: ListedOut,
+        live_tops: &[(KeyPath, Vec<Slot>)],
+        concealed_popups: &[KeyPath],
+        policy: MotionPolicy,
+        now: Time,
+        orders: &mut Orders,
+    ) {
+        let open_paths: Vec<KeyPath> = live_tops.iter().map(|(path, _)| path.clone()).collect();
+        let exiting_slots = self.unkept.popup_exits.reconcile_and_emit(
+            policy,
+            now,
+            &open_paths,
+            concealed_popups,
+            &mut out.active_draws,
+            &mut out.drawn,
+            &self.layers,
+            &self.marks,
+            &self.pictures,
+        );
+        let order = out.layers.order_with_exiting(exiting_slots);
+        self.draw(out.drawn, order, out.active_draws, out.dormant_paths, now, orders);
+        self.unkept.popup_exits.capture_open(policy, live_tops);
+        self.tell(out.told, orders);
     }
 
     /// Keeps `face`'s metrics, its own and its fallbacks', as the renderer answered them: the next `Prepare` lays the
@@ -1219,15 +1264,34 @@ impl Screen {
     }
 }
 
+/// Pairs each open popup layer with its flattened widget [`KeyPath`] for ephemeral exit tracking.
+fn collect_live_tops(tops: &[(usize, Vec<Slot>)], flat: &[Flat<'_>]) -> Vec<(KeyPath, Vec<Slot>)> {
+    tops.iter().map(|(popup_at, slots)| (flat[*popup_at].path.clone(), slots.clone())).collect()
+}
+
 /// Lifts `node`'s open popup layer if `node` is an open popup, returning whether it opened.
 fn lift_if_open(
-    (out, surfaces, around): (&mut ListedOut, &mut [popups::Surface], &mut Around),
-    (table, flat, boxes, ends): (&Table, &[Flat<'_>], &[Boxed], &[usize]),
-    (at, node, laid, screen): (usize, &Flat<'_>, &Laid, Rect2),
+    (out, surfaces, around, animator, concealed): (
+        &mut ListedOut,
+        &mut [popups::Surface],
+        &mut Around,
+        &mut Animator,
+        &mut Vec<KeyPath>,
+    ),
+    (table, flat, boxes, ends, popup_exits): (&Table, &[Flat<'_>], &[Boxed], &[usize], &PopupExits),
+    (at, node, laid, screen, now): (usize, &Flat<'_>, &Laid, Rect2, Time),
 ) -> bool {
     popper(node.node.widget()).filter(|popper| popper.open(table, node.path)).is_some_and(|popper| {
         let anchor_at = popper.anchor_at(table, node.path);
-        lift((out, surfaces, around), (flat, boxes, ends), (at, popper, laid, anchor_at, screen));
+        let already_open = popup_exits.was_open(node.path);
+        let lifted = lift(
+            (out, surfaces, around, animator),
+            (flat, boxes, ends),
+            (at, popper, laid, anchor_at, screen, already_open, now),
+        );
+        if !lifted {
+            concealed.push(node.path.clone());
+        }
         true
     })
 }
@@ -1297,6 +1361,7 @@ fn finish_layout_pass(
         if prune_animator {
             animator.prune_unseen();
         }
+        animator.sweep_cycles();
         animator.set_shape_generation(shape_generation);
         animator.finish_frame();
     }
@@ -1502,7 +1567,7 @@ struct Standing {
 /// Whether a widget is the root floating surface of an open popup or tooltip layer, which receives an automatic
 /// elevation drop shadow unless its style explicitly specifies `shadow`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Elevated {
+pub enum Elevated {
     None,
     Popup,
     Tooltip,
@@ -1651,6 +1716,19 @@ fn listed<'flat>(
     Listing { now, later, blocks }
 }
 
+/// Resolves the effective declarative motion curve for a node, applying `POPUP_ENTER_MOTION` to elevated popup and
+/// tooltip root surfaces when the caller did not specify an explicit `style.transition`.
+#[must_use]
+pub const fn effective_transition(style: &Style, elevated: Elevated) -> Motion {
+    if !style.transition.is_instant() {
+        style.transition
+    } else if !matches!(elevated, Elevated::None) {
+        POPUP_ENTER_MOTION
+    } else {
+        Motion::Instant
+    }
+}
+
 /// Resolves the settled animation targets for a node from its `style`, `standing`, and `disabled` flag.
 fn resolve_node_targets(style: &Style, standing: Standing, disabled: bool) -> NodeTargets {
     let active_press = !disabled && standing.pressed;
@@ -1731,7 +1809,8 @@ fn reading_of<'state>(
     let style = node.node.style();
     let disabled = node.node.widget().disabled();
     let targets = resolve_node_targets(style, standing, disabled);
-    let sampled = animator.sample_node(node.path, at, targets, style.transition, now);
+    let motion = effective_transition(style, standing.elevated);
+    let sampled = animator.sample_node(node.path, at, targets, motion, now);
     let local_opacity = sampled.opacity.clamp(0.0, 1.0);
     let local_scale = sampled.scale.max(0.0);
 

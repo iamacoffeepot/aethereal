@@ -7,7 +7,10 @@
 use super::{Fill, paint};
 use aethereal_math::{Rect2, Vec2};
 use aethereal_render::text::Colour;
-use aethereal_ui::{Arrange, Draws, Laid, Quad, Sample, Stateless, Style, Widget};
+use aethereal_ui::svg::SvgSource;
+use aethereal_ui::widgets::{PictureFit, Svg};
+use aethereal_ui::{Arrange, Cycle, Draws, Laid, Quad, Sample, Stateless, Style, Widget};
+use core::f32::consts::TAU as TAU_F32;
 use core::f64::consts::TAU;
 
 /// How wide a ring's line is, in logical pixels.
@@ -116,6 +119,44 @@ impl Widget for StatusIcon {
                 });
             }
         }
+    }
+}
+
+/// Full revolution period of a busy spinner icon, in milliseconds.
+pub const BUSY_SPINNER_PERIOD_MILLIS: u32 = 900;
+
+/// Stateless periodic cycle driving [`BusySpinner`] rotation with zero actor `Tick` subscription.
+const BUSY_SPINNER_CYCLE: Cycle = Cycle::new(BUSY_SPINNER_PERIOD_MILLIS);
+
+/// Self-animating SVG mark spinner driven by [`Draws::animate_cycle`] (`900 ms` period under `MotionPolicy::Full`,
+/// static at angle `0.0` under `Reduced` and `Instant`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct BusySpinner {
+    pub source: SvgSource,
+}
+
+impl BusySpinner {
+    /// A spinning mark rendering `source` fitted with [`PictureFit::Contain`].
+    #[must_use]
+    pub const fn new(source: SvgSource) -> Self {
+        Self { source }
+    }
+}
+
+impl Widget for BusySpinner {
+    type State = Stateless;
+
+    fn arrange(&self) -> Arrange {
+        Arrange::Leaf
+    }
+
+    fn svg_source(&self) -> Option<&SvgSource> {
+        Some(&self.source)
+    }
+
+    fn draw(&self, _: &Stateless, style: &Style, laid: &Laid, draws: &mut Draws<'_, '_>) {
+        let angle = draws.animate_cycle(BUSY_SPINNER_CYCLE).map_or(0.0, |phase| phase * TAU_F32);
+        Svg::draw_mark(&self.source, PictureFit::Contain, angle, style, laid, draws);
     }
 }
 

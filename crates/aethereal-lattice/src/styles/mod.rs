@@ -177,12 +177,13 @@ aethereal_ui::style! {
         padding: pad(8.0, 8.0, 6.0, 6.0),
         gap: gap(0.0, 6.0),
     }
-    /// A control's face and edge, as `tone` colours them.
+    /// A control's face and edge, as `tone` colours them, with snappy hover/press crossfade motion.
     pub toned(p: &Palette, tone: Tone) {
         background: tone.background(p),
         hover_background: tone.hover_background(p),
         press_background: tone.press_background(p),
         border: tone.border(p),
+        transition: Transition::fast(),
     }
 
     /// Elevated floating popover/menu surface: always opaque `Surface::Popover`, crisp `Ink::Faint` border,
@@ -223,8 +224,11 @@ aethereal_ui::style! {
         align_items: Alignment::Center,
         shrink: 0.0,
     }
-    /// A primary call to action: a button wider about its label.
-    pub cta_button(p: &Palette, tone: Tone): button(p, tone) { padding: pad(14.0, 14.0, 5.0, 5.0) }
+    /// A primary call to action: a button wider about its label, with subtle tactile press scale.
+    pub cta_button(p: &Palette, tone: Tone): button(p, tone) {
+        padding: pad(14.0, 14.0, 5.0, 5.0),
+        press_scale: 0.985,
+    }
     /// A rounded chip: a tag, a filter, an inline `+`.
     pub chip(p: &Palette, tone: Tone): toned(p, tone) {
         radius: 10.0,
