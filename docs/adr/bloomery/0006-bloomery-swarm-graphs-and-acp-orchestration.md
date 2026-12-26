@@ -30,9 +30,9 @@ Following Bloomery's crate boundary pattern (`aethereal-acp`, `aethereal-bloomer
   - Owns all `Plain` wire types (`Str` / `BoundedStr` per ADR-0062, single-layout kinds per ADR-0006), `SwarmGraph` DAG model, safe live-mutation operations (`SwarmGraphMutated`), `CritiqueCard` definitions, quorum/routing logic, advisor deduplication, starter blueprint constructors (`Foundry`, `Atelier`, `Crystallize`, `Council`), and a pure deterministic state machine (`advance(&SwarmState, SwarmEvent) -> Vec<SwarmEffect>`).
   - Compiled directly into `wasm32` **Desk UI** (for rendering and live-editing the Center Topology Map) and native hosts with zero duplicated vocabulary.
   - Exhaustively unit-testable in milliseconds without spawning ACP processes or external models.
-- **Optional `host` feature (`aethereal-bloomery-swarm::host`):**
-  - Exposes the `SwarmDirector` actor (`#[aethereal_data::kind(..., erase(without = "host"))]` and `run(with = "host")` per ADR-0006) that subscribes to journal/view events and executes `SwarmEffect`s over `AcpSessions`, `Mcp`, and `Journal`.
-  - Usable both inside **`aethereal-chassis-bloomery`** (wired thinly to `QueueBridge`, `UiSandbox`, and `StageBus`) and inside standalone headless remote runners without dragging in desktop UI dependencies.
+- **Host runtime (`aethereal-chassis-bloomery::runtime::swarm::SwarmDirector`):**
+  - Mirrors `QueueBridge` inside `aethereal-chassis-bloomery::runtime` so `aethereal-bloomery-swarm` stays zero-chassis and acyclic with `aethereal-bloomery-programs` and `aethereal-bloomery-views`.
+  - Folds all 14 `bloomery.swarm.*` journal events via `aethereal_bloomery_swarm::advance`, registers and serves the six role-fenced Swarm MCP tools on `Tools`, enforces `PermissionPolicy::OfferedToolsOnly` + `offered_tools(fence)` when spawning `AcpSessions`, and exposes typed control requests for Desk UI and headless runners.
 
 ### 2. Composable Multi-Stage `SwarmGraph` (6 Node Kinds + 4 Starter Blueprints)
 
