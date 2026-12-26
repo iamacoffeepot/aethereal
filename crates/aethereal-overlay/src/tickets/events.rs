@@ -7,6 +7,7 @@ use super::paint::PaintOut;
 use super::{BarTab, TicketBar};
 use aethereal_actor::{Fault, Turn};
 use aethereal_data::Str;
+use aethereal_lattice::controls::LightboxAction;
 use aethereal_lattice::controls::TagEditorOut;
 use aethereal_link::{TicketAction, TicketContext, TicketStatus};
 
@@ -15,6 +16,10 @@ impl TicketBar {
     pub(super) fn expand(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.prefs.expanded = true;
         self.request_recent_logs(turn)
+    }
+
+    pub fn on_lightbox(&mut self, action: LightboxAction) {
+        self.lightbox.apply(action);
     }
 
     pub(super) fn collapse(&mut self) {
@@ -137,8 +142,8 @@ impl TicketBar {
         match out {
             DetailOut::Resize(by) => self.prefs.resize_preview(by),
             DetailOut::Magnify => {
-                if self.has_selected_picture() {
-                    self.lightbox.open();
+                if let Some(pixels) = self.selected_id().and_then(|id| self.cached_preview(id)) {
+                    self.lightbox.open_single(self.selected_header(), pixels);
                 }
             }
             DetailOut::Close => self.close_detail(),

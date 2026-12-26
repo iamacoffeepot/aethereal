@@ -587,9 +587,15 @@ fn audit_popup_surfaces(
         if popup_area <= 0.0 {
             continue;
         }
-        let Some(beneath) = surface_beneath(&base_surfaces, popup_rect, popup_area) else {
+        let Some(raw_beneath) = surface_beneath(&base_surfaces, popup_rect, popup_area) else {
             continue;
         };
+        let mut beneath = raw_beneath;
+        if let Some(scrim) = popup_scrim(flat, root_idx) {
+            if scrim.alpha > 0.0 {
+                beneath = composite_over(scrim, beneath);
+            }
+        }
         let surface_idx = resolve_popup_surface_index(screen, flat, root_idx, popup_area);
         let style = flat[surface_idx].node.style();
         let resolved_fill = composite_over(style.background, beneath);
@@ -641,6 +647,10 @@ fn surface_beneath(base_surfaces: &[(Rect2, Colour)], popup_rect: Rect2, popup_a
         }
     }
     None
+}
+
+fn popup_scrim(flat: &[Flat<'_>], root_idx: usize) -> Option<Colour> {
+    flat.iter().find(|parent| parent.children.contains(&root_idx)).and_then(|parent| parent.node.widget().scrim())
 }
 
 fn resolve_popup_surface_index(screen: &Screen, flat: &[Flat<'_>], root_idx: usize, popup_area: f32) -> usize {

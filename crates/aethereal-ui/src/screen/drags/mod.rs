@@ -175,7 +175,7 @@ impl Screen {
             return Landing::Refused;
         };
 
-        Landing::Taken(Heard { raised: vec![raised], ..Heard::default() })
+        Landing::Taken(Heard::with_raised(vec![raised]))
     }
 
     /// Takes in `payload`, which the screen dropped from the widget at `source` on another actor, answered with

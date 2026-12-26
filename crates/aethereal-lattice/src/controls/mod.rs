@@ -15,7 +15,7 @@
 //!   value, and a disclosure;
 //! - parts (ADR-0056: Parts), with state of their own: [`ConfirmButton`], a danger button that asks before it acts;
 //!   [`Dropdown`], a menu of options; [`TagEditor`], a list of tags with its suggestions and an inline input; and
-//!   [`Lightbox`], a picture magnified over the whole screen.
+//!   and [`Lightbox`], a modal zoom-and-pan picture viewer with deck stepping.
 
 mod action;
 mod checkbox;
@@ -71,7 +71,7 @@ pub use dropdown::{Choice, Chosen, Dropdown, Options};
 pub use feedback::{AlertTone, HoverCard, InlineAlert};
 pub use grip::{Grip, Gripping};
 pub use icon::{Shape, StatusIcon, pulse};
-pub use lightbox::{Lightbox, LightboxProps};
+pub use lightbox::{Lightbox, LightboxAction, LightboxFitMode, LightboxItem, LightboxState};
 pub use menu::{ActionMenu, ContextMenu, MenuChosen, MenuItemSpec, MenuItems};
 pub use meter::{Budget, MeterBar};
 pub use modal::{ModalAction, ModalDialog};

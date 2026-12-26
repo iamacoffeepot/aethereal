@@ -70,7 +70,7 @@ use aethereal_bloomery_reactor::{Reactors, ViewQueried};
 use aethereal_bloomery_stage::{StageBus, StageBusCommand, StageHubSnapshot, StageRuntimeFault, VOID_STAGE_ID};
 use aethereal_bloomery_tree::Tree;
 use aethereal_data::{Bound, Ephemeral};
-use aethereal_lattice::controls::Lightbox;
+use aethereal_lattice::controls::LightboxState;
 use aethereal_math::Vec2;
 use aethereal_render::frame::Frame;
 use aethereal_render::inspect::{EntryDescribed, Inspected};
@@ -263,7 +263,7 @@ pub struct Desk {
     pub last_used_agent_config: LastUsedAgentConfig,
     pending_draft_bind: PendingDraftBind,
     #[upgrade(reset)]
-    pub review_lightbox: Lightbox,
+    pub review_lightbox: LightboxState,
 }
 
 impl Desk {
@@ -692,7 +692,7 @@ impl Desk {
             next_draft_agent_id: 1,
             last_used_agent_config: LastUsedAgentConfig::default(),
             pending_draft_bind: PendingDraftBind::None,
-            review_lightbox: Lightbox::default(),
+            review_lightbox: LightboxState::default(),
         };
         let initial_rect = desk.computed_stage_rect();
         desk.stage_rect_sync = StageRectSync::from_rect(initial_rect);

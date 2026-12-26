@@ -326,11 +326,30 @@ fn verify_all_workbench_themes_audit_cleanly(
 }
 
 fn verify_domain_review_interactions(harness: &mut Harness<Bench>, desk: ActorRef<Desk>) -> Result<(), Unheard> {
-    // 1. Click After visual frame (near top of card) -> opens full-screen Lightbox, audits cleanly, Escape closes it.
+    // 1. Click After visual frame -> opens unified Lightbox with Before/After deck, supports zoom & stepping, audits cleanly, Escape closes it.
     let zoom_applied = click_button_containing(harness, desk, "After")?;
     assert!(zoom_applied.applied, "After visual frame click must apply: {zoom_applied:?}");
-    assert!(harness.state(desk)?.review_lightbox.is_open(), "Clicking visual frame must open Lightbox");
+    {
+        let lb = &harness.state(desk)?.review_lightbox;
+        assert!(lb.is_open(), "Clicking visual frame must open Lightbox");
+        assert!(lb.len() >= 2, "Review Lightbox must load both Before and After sheets for stepping");
+        assert_eq!(lb.active_index, 1, "Clicking After must open on the After sheet");
+    }
     assert_clean_audit(&inspect(harness, desk)?, "ReviewStage with Lightbox open");
+
+    let _ = send_sandbox(
+        harness,
+        desk,
+        SandboxAction::Key { code: Str::from_static("Equal"), key: Str::from_static("+") },
+    )?;
+    assert!(harness.state(desk)?.review_lightbox.zoom > 1.0, "+ shortcut must zoom in inside Review Lightbox");
+
+    let _ = send_sandbox(
+        harness,
+        desk,
+        SandboxAction::Key { code: Str::from_static("ArrowLeft"), key: Str::from_static("ArrowLeft") },
+    )?;
+    assert_eq!(harness.state(desk)?.review_lightbox.active_index, 0, "ArrowLeft must step from After to Before sheet");
 
     key(
         harness,
