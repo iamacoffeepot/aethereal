@@ -547,3 +547,262 @@ fn custom_widget_channel_and_explicit_enter_seed_animate_and_settle_cleanly() {
     assert_eq!(idle.outcome, Outcome::Unchanged);
     assert!(idle.orders.orders().is_empty());
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+fn bench_screen() -> Screen {
+    let mut screen = Screen::new(Target::of::<Interface>(Frame::Main(id(0))), Viewport::window(1600, 1200, 1.0));
+    let made = Made { mesh: id(1), program: id(2), fills: id(5), marks: id(6), uniforms: id(3), white: id(4) };
+    screen.program = Program::Made(made);
+    screen.metrics_read(Face::regular(Font::Mono), mono(), Vec::new());
+
+    screen
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn build_2000_node_tree(label_text: &'static str, hovered_button_zero: bool) -> Tree {
+    use crate::widgets::Row;
+
+    let animated_style = Style {
+        width: Length::Pixels(20.0),
+        height: Length::Pixels(8.0),
+        background: Colour::opaque(0.15, 0.2, 0.3),
+        hover_background: Some(Colour::opaque(0.3, 0.5, 0.85)),
+        transition: Transition::fast().into(),
+        ..Style::default()
+    };
+    let hovered_style = Style { background: Colour::opaque(0.3, 0.5, 0.85), ..animated_style.clone() };
+    let static_style = Style {
+        width: Length::Pixels(20.0),
+        height: Length::Pixels(8.0),
+        background: Colour::opaque(0.12, 0.14, 0.18),
+        ..Style::default()
+    };
+    let label_style = Style { font: Font::Mono, font_size: 12.0, colour: Colour::WHITE, ..Style::default() };
+
+    let mut rows = Vec::with_capacity(101);
+    rows.push(Node::new(Segment::Place(0), Text::new(Str::from_static(label_text)), label_style, Vec::new()));
+    let mut leaf_index = 0_usize;
+    for row_index in 0..100_u32 {
+        let mut cells = Vec::with_capacity(20);
+        for col_index in 0..20_u32 {
+            let style = if leaf_index == 0 && hovered_button_zero {
+                hovered_style.clone()
+            } else if leaf_index < 200 {
+                animated_style.clone()
+            } else {
+                static_style.clone()
+            };
+            cells.push(Node::new(Segment::Place(col_index), Stack, style, Vec::new()));
+            leaf_index += 1;
+        }
+        rows.push(Node::new(Segment::Place(row_index + 1), Row, Style::default(), cells));
+    }
+
+    Tree::new(Node::new(Segment::Place(0), Column, Style::default(), rows))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn build_1000_animating_tree(phase_a: bool, motion: Motion) -> Tree {
+    use crate::widgets::Row;
+
+    let style = if phase_a {
+        Style {
+            width: Length::Pixels(18.0),
+            height: Length::Pixels(10.0),
+            background: Colour::opaque(0.18, 0.28, 0.48),
+            opacity: 1.0,
+            translate: Vec2::new(0.0, 0.0),
+            scale: 1.0,
+            transition: motion,
+            ..Style::default()
+        }
+    } else {
+        Style {
+            width: Length::Pixels(18.0),
+            height: Length::Pixels(10.0),
+            background: Colour::opaque(0.72, 0.35, 0.22),
+            opacity: 0.45,
+            translate: Vec2::new(6.0, -4.0),
+            scale: 0.92,
+            transition: motion,
+            ..Style::default()
+        }
+    };
+
+    let mut rows = Vec::with_capacity(50);
+    for row_index in 0..50_u32 {
+        let mut cells = Vec::with_capacity(20);
+        for col_index in 0..20_u32 {
+            cells.push(Node::new(Segment::Place(col_index), Stack, style.clone(), Vec::new()));
+        }
+        rows.push(Node::new(Segment::Place(row_index), Row, Style::default(), cells));
+    }
+
+    Tree::new(Node::new(Segment::Place(0), Column, Style::default(), rows))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::print_stdout, clippy::disallowed_methods, clippy::cast_precision_loss)]
+fn bench_idle_at_rest() {
+    use std::time::Instant;
+
+    let mut screen = bench_screen();
+    let mount = screen.prepare_at(build_2000_node_tree("A000", false), &[], millis(0));
+    let _ = answered(&mut screen, &mount.orders, false);
+    assert!(!screen.has_active_animations());
+    let initial_runs = screen.layout_runs();
+    let mut total_orders = 0_usize;
+    let frames = 200_u64;
+    let started = Instant::now();
+    for frame in 1..=frames {
+        let prepared = screen.prepare_at(build_2000_node_tree("A000", false), &[], millis(frame * 16));
+        total_orders += prepared.orders.orders().len();
+    }
+    let avg_us = started.elapsed().as_secs_f64() * 1e6 / (frames as f64);
+    println!(
+        "Scenario A (Idle at rest, 2000+ nodes, 200 transition-capable): avg={avg_us:.1} us/frame | active_tracks={} | taffy_delta={} | total_orders={total_orders}",
+        screen.unkept.animator.active_track_count(),
+        screen.layout_runs() - initial_runs,
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::print_stdout, clippy::disallowed_methods, clippy::cast_precision_loss)]
+fn bench_static_paint_pass() {
+    use std::time::Instant;
+
+    let mut screen = bench_screen();
+    let mount = screen.prepare_at(build_2000_node_tree("A000", false), &[], millis(0));
+    let _ = answered(&mut screen, &mount.orders, false);
+    let initial_runs = screen.layout_runs();
+    let mut total_orders = 0_usize;
+    let frames = 100_u64;
+    let started = Instant::now();
+    for frame in 1..=frames {
+        let label = if frame % 2 == 0 {
+            "A000"
+        } else {
+            "B000"
+        };
+        let prepared = screen.prepare_at(build_2000_node_tree(label, false), &[], millis(frame * 16));
+        total_orders += prepared.orders.orders().len();
+    }
+    let avg_us = started.elapsed().as_secs_f64() * 1e6 / (frames as f64);
+    println!(
+        "Scenario B (Static paint pass, 2000+ nodes + 200 settled buttons + 1 text changing): avg={avg_us:.1} us/frame | taffy_delta={} | avg_orders={:.1}",
+        screen.layout_runs() - initial_runs,
+        (total_orders as f64) / (frames as f64),
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::print_stdout, clippy::disallowed_methods, clippy::cast_precision_loss)]
+fn bench_single_hover_anim() {
+    use std::time::Instant;
+
+    let mut screen = bench_screen();
+    let mount = screen.prepare_at(build_2000_node_tree("A000", false), &[], millis(0));
+    let _ = answered(&mut screen, &mount.orders, false);
+    let initial_runs = screen.layout_runs();
+    let mut total_orders = 0_usize;
+    let mut active_frames = 0_u64;
+    let mut max_tracks = 0_usize;
+    let started = Instant::now();
+    for cycle in 0..20_u64 {
+        let hovered = cycle % 2 == 0;
+        let trigger = screen.prepare_at(build_2000_node_tree("A000", hovered), &[], millis(cycle * 200));
+        total_orders += trigger.orders.orders().len();
+        for _ in 0..6 {
+            let step = screen.advance_time_millis(16);
+            total_orders += step.orders.orders().len();
+            max_tracks = max_tracks.max(screen.unkept.animator.active_track_count());
+            active_frames += 1;
+        }
+    }
+    let total_frames = active_frames + 20;
+    let avg_us = started.elapsed().as_secs_f64() * 1e6 / (total_frames as f64);
+    println!(
+        "Scenario C (1 active hover anim in 2000+ node tree): avg={avg_us:.1} us/frame | max_tracks={max_tracks} | taffy_delta={} | avg_orders={:.2}",
+        screen.layout_runs() - initial_runs,
+        (total_orders as f64) / (total_frames as f64),
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::print_stdout, clippy::disallowed_methods, clippy::cast_precision_loss)]
+fn bench_1000_animating_ease() {
+    use std::time::Instant;
+
+    let mut screen = bench_screen();
+    let mount = screen.prepare_at(build_1000_animating_tree(true, Transition::fast().into()), &[], millis(0));
+    let _ = answered(&mut screen, &mount.orders, false);
+    let initial_runs = screen.layout_runs();
+    let mut total_orders = 0_usize;
+    let mut max_tracks = 0_usize;
+    let mut total_frames = 0_u64;
+    let started = Instant::now();
+    for cycle in 0..10_u64 {
+        let phase_a = cycle % 2 == 1;
+        let trigger =
+            screen.prepare_at(build_1000_animating_tree(phase_a, Transition::fast().into()), &[], millis(cycle * 200));
+        total_orders += trigger.orders.orders().len();
+        max_tracks = max_tracks.max(screen.unkept.animator.active_track_count());
+        total_frames += 1;
+        for _ in 0..6 {
+            let step = screen.advance_time_millis(16);
+            total_orders += step.orders.orders().len();
+            max_tracks = max_tracks.max(screen.unkept.animator.active_track_count());
+            total_frames += 1;
+        }
+    }
+    let avg_us = started.elapsed().as_secs_f64() * 1e6 / (total_frames as f64);
+    println!(
+        "Scenario D1 (1000 animating nodes, Transition::fast): avg={avg_us:.1} us/frame | max_tracks={max_tracks} | taffy_delta={} | avg_orders={:.1}",
+        screen.layout_runs() - initial_runs,
+        (total_orders as f64) / (total_frames as f64),
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::print_stdout, clippy::disallowed_methods, clippy::cast_precision_loss)]
+fn bench_1000_animating_spring() {
+    use std::time::Instant;
+
+    let mut screen = bench_screen();
+    let mount = screen.prepare_at(build_1000_animating_tree(true, Spring::snappy().into()), &[], millis(0));
+    let _ = answered(&mut screen, &mount.orders, false);
+    let initial_runs = screen.layout_runs();
+    let mut total_orders = 0_usize;
+    let mut max_tracks = 0_usize;
+    let frames = 60_u64;
+    let mut phase_a = true;
+    let started = Instant::now();
+    for frame in 0..frames {
+        let now = millis((frame + 1) * 16);
+        let prepared = if frame % 3 == 0 {
+            phase_a = !phase_a;
+            screen.prepare_at(build_1000_animating_tree(phase_a, Spring::snappy().into()), &[], now)
+        } else {
+            screen.advance_time_millis(16)
+        };
+        total_orders += prepared.orders.orders().len();
+        max_tracks = max_tracks.max(screen.unkept.animator.active_track_count());
+    }
+    let avg_us = started.elapsed().as_secs_f64() * 1e6 / (frames as f64);
+    println!(
+        "Scenario D2 (1000 animating nodes, Spring::snappy retarget/3f): avg={avg_us:.1} us/frame | max_tracks={max_tracks} | taffy_delta={} | avg_orders={:.1}",
+        screen.layout_runs() - initial_runs,
+        (total_orders as f64) / (frames as f64),
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+#[ignore = "a performance measurement, run by hand with --profile fast"]
+fn animate_stress_bench() {
+    bench_idle_at_rest();
+    bench_static_paint_pass();
+    bench_single_hover_anim();
+    bench_1000_animating_ease();
+    bench_1000_animating_spring();
+}
