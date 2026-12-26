@@ -1,6 +1,6 @@
 //! The directories a path walks through, from the root down, and the new spine written back up them (ADR-0068).
 
-use crate::{Name, Node, Tree, TreeError, TreePath, TreeRead, TreeWrite};
+use crate::{LinkTarget, Name, Node, Tree, TreeError, TreePath, TreeRead, TreeWrite};
 use aethereal_bloomery_journal::Ref;
 use alloc::vec::Vec;
 use core::mem;
@@ -12,6 +12,15 @@ pub enum Absent {
     Stop,
     /// Goes on into a new, empty directory.
     Create,
+}
+
+/// How a walk handles a [`Node::Link`] encountered as an intermediate directory segment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkMode {
+    /// Descends through tree-targeted links transparently (for read-only navigation).
+    Follow,
+    /// Refuses to descend through any link with [`TreeError::ReadOnlyLink`] (for mutations).
+    Refuse,
 }
 
 /// The directories from the root down to the one that holds a path's entry.
@@ -41,6 +50,7 @@ pub fn walk<S: TreeRead>(
     root: Ref<Tree>,
     path: &TreePath,
     absent: Absent,
+    link_mode: LinkMode,
 ) -> Result<Walk, TreeError<S::Error>> {
     let mut holder = store.read_tree(root).map_err(TreeError::Store)?;
     let mut ancestors = Vec::new();
@@ -51,6 +61,15 @@ pub fn walk<S: TreeRead>(
     for (index, name) in parent.names().enumerate() {
         let child = match holder.get(&name) {
             Some(Node::Directory(tree)) => store.read_tree(*tree).map_err(TreeError::Store)?,
+            Some(Node::Link(link)) => match link_mode {
+                LinkMode::Refuse => {
+                    return Err(TreeError::read_only_link(path.clone(), path.ancestor(index + 1), link.head));
+                }
+                LinkMode::Follow => match link.target {
+                    LinkTarget::Tree(tree) => store.read_tree(tree).map_err(TreeError::Store)?,
+                    LinkTarget::Blob(_) => return Err(TreeError::NotADirectory { path: path.ancestor(index + 1) }),
+                },
+            },
             None if absent == Absent::Create => Tree::empty(),
             None => return Ok(Walk::Absent { depth: index + 1 }),
             Some(Node::File(_) | Node::Executable(_) | Node::Symlink(_)) => {

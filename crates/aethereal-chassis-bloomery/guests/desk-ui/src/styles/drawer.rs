@@ -486,6 +486,75 @@ aethereal_ui::style! {
         min_width: Length::Pixels(0.0),
         text_flow: Flow::Ellipsis,
     }
+    /// Quiet cross-branch links section displayed above the file tree when a branch mounts links.
+    pub files_links_section {
+        width: Length::Share(1.0),
+        padding: pad(0.0, 0.0, 2.0, 8.0),
+        gap: gap(0.0, 4.0),
+        align_items: Alignment::Stretch,
+        shrink: 0.0,
+    }
+    /// Vertical list of mounted cross-branch link rows.
+    pub files_links_list {
+        width: Length::Share(1.0),
+        gap: gap(0.0, 2.0),
+        align_items: Alignment::Stretch,
+        shrink: 0.0,
+    }
+    /// One cross-branch link row with path/status on the left and quiet hover-fill actions on the right.
+    pub file_link_row {
+        width: Length::Share(1.0),
+        padding: pad(6.0, 4.0, 4.0, 4.0),
+        gap: gap(6.0, 0.0),
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+    /// Left text stack (mounted path + freshness status) inside a cross-branch link row.
+    pub file_link_info {
+        grow: 1.0,
+        shrink: 1.0,
+        min_width: Length::Pixels(0.0),
+        gap: gap(0.0, 1.0),
+        align_items: Alignment::Stretch,
+    }
+    /// Mounted link path label.
+    pub file_link_path_text(theme: WorkbenchTheme) {
+        font: Font::Mono,
+        font_size: 11.5,
+        colour: chrome(theme).ink_primary,
+        text_flow: Flow::Ellipsis,
+    }
+    /// Freshness status caption (`Up to date`, `Update available`, or `Upstream missing`).
+    pub file_link_meta_text(theme: WorkbenchTheme, needs_update: bool) {
+        font: Font::Sans,
+        font_size: 11.0,
+        colour: if needs_update { chrome(theme).ink_primary } else { chrome(theme).ink_muted },
+        text_flow: Flow::Ellipsis,
+    }
+    /// Restrained borderless action control (`Update` / `Follow` / `Pinned`) filling cleanly on hover.
+    pub file_link_action_btn {
+        height: Length::Pixels(22.0),
+        radius: 5.0,
+        padding: pad(6.0, 6.0, 0.0, 0.0),
+        background: Colour::CLEAR,
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        shrink: 0.0,
+    }
+    /// Label inside the `Update` link sync button.
+    pub file_link_action_text(theme: WorkbenchTheme) {
+        font: Font::Mono,
+        font_size: 11.0,
+        colour: chrome(theme).ink_primary,
+        text_flow: Flow::Unbroken,
+    }
+    /// Label inside the `Follow` / `Pinned` toggle control.
+    pub file_link_toggle_text(theme: WorkbenchTheme, follow: bool) {
+        font: Font::Mono,
+        font_size: 11.0,
+        colour: if follow { chrome(theme).ink_secondary } else { chrome(theme).ink_muted },
+        text_flow: Flow::Unbroken,
+    }
     /// Full-stage File Viewer header bar above the scrolled file content.
     pub file_stage_header(theme: WorkbenchTheme) {
         width: Length::Share(1.0),

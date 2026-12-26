@@ -1140,3 +1140,310 @@ fn wait_for_build_blocks_until_the_build_completes_without_polling() -> Result<(
 
     Ok(())
 }
+
+/// Stages a flat set of `(path, bytes)` files bottom-up into `Journal` and moves `target_head` to a new commit.
+#[cfg(feature = "bundled")]
+fn commit_project_files(
+    harness: &mut Harness<Headless>,
+    target_head: Head<Commit>,
+    parent: Option<Ref<Commit>>,
+    files: &[(&str, &[u8])],
+) -> Result<(Ref<Commit>, Ref<Tree>), Unheard> {
+    use aethereal_bloomery_tree::{MemoryStore, TreePath, TreeRead, TreeWrite, write};
+    use std::collections::BTreeSet;
+
+    let mut store = MemoryStore::new();
+    let mut root = store.write_tree(&Tree::empty()).expect("empty tree");
+    let mut batch = Batch::new();
+    for (raw_path, bytes) in files {
+        let blob_ref = batch.stage(&Blob(bytes.to_vec()))?;
+        let parsed = TreePath::parse(raw_path).unwrap_or_else(|error| panic!("valid path {raw_path}: {error}"));
+        root = write(&mut store, root, &parsed, Node::File(blob_ref)).expect("write file");
+    }
+    let mut stack = vec![(root, false)];
+    let mut seen = BTreeSet::new();
+    while let Some((tree_ref, ready)) = stack.pop() {
+        if ready {
+            let tree = store.read_tree(tree_ref).expect("tree in memory store");
+            batch.stage(&tree)?;
+            continue;
+        }
+        if !seen.insert(tree_ref) {
+            continue;
+        }
+        stack.push((tree_ref, true));
+        let tree = store.read_tree(tree_ref).expect("tree in memory store");
+        for node in tree.entries.values() {
+            if let Some(sub) = node.directory() {
+                stack.push((sub, false));
+            }
+        }
+    }
+    let parents: Vec<Ref<Commit>> = parent.into_iter().collect();
+    let commit_ref = stage_commit(&mut batch, root, &parents, &[target_head])?;
+    commit(harness, &batch)?;
+    listed(harness, |snap| snap.get(target_head.symbol()).is_some_and(|head| head.commit == commit_ref))?;
+
+    Ok((commit_ref, root))
+}
+
+/// Reads `root` and every tree reachable through directories or tree links from `Journal` into a [`MemoryStore`].
+#[cfg(feature = "bundled")]
+fn read_tree_into_memory(
+    harness: &mut Harness<Headless>,
+    root: Ref<Tree>,
+) -> Result<aethereal_bloomery_tree::MemoryStore, Unheard> {
+    use aethereal_bloomery_journal::{ArtifactRead, ReadArtifact};
+    use aethereal_bloomery_tree::{MemoryStore, TreeWrite};
+    use std::collections::BTreeSet;
+
+    let journal = harness.root::<Journal>();
+    let mut store = MemoryStore::new();
+    let mut stack = vec![root];
+    let mut seen = BTreeSet::new();
+    while let Some(tree_ref) = stack.pop() {
+        if !seen.insert(tree_ref) {
+            continue;
+        }
+        let asked = harness.ask(journal, &ReadArtifact { digest: tree_ref.digest() })?;
+        let Answered::Yes(ArtifactRead::Found { payload, .. }) = harness.answer(asked)? else {
+            panic!("tree missing in journal");
+        };
+        let tree: Tree = from_bytes(harness.read(&payload).expect("payload bytes"), &mut Budget::new(1 << 20))?;
+        store.write_tree(&tree).expect("cache tree");
+        for node in tree.entries.values() {
+            if let Some(sub) = node.readable_tree() {
+                stack.push(sub);
+            }
+        }
+    }
+
+    Ok(store)
+}
+
+/// Reads raw bytes of `blob_ref` from `Journal`.
+#[cfg(feature = "bundled")]
+fn read_journal_blob(harness: &mut Harness<Headless>, blob_ref: Ref<Blob>) -> Result<Vec<u8>, Unheard> {
+    use aethereal_bloomery_journal::{ArtifactRead, ReadArtifact};
+
+    let journal = harness.root::<Journal>();
+    let asked = harness.ask(journal, &ReadArtifact { digest: blob_ref.digest() })?;
+    let Answered::Yes(ArtifactRead::Found { payload, .. }) = harness.answer(asked)? else {
+        panic!("blob missing in journal");
+    };
+    let Blob(bytes) = from_bytes(harness.read(&payload).expect("payload bytes"), &mut Budget::new(1 << 20))?;
+
+    Ok(bytes)
+}
+
+/// Mounts a cross-branch link via `link_branch` and waits until `BranchView` reflects the new commit.
+#[cfg(feature = "bundled")]
+fn mount_link_and_wait(
+    harness: &mut Harness<Headless>,
+    target: Head<Commit>,
+    local_path: &str,
+    upstream: &str,
+    source_path: Option<&str>,
+    follow: bool,
+) -> Result<aethereal_bloomery_views::LinkUpdated, Unheard> {
+    use aethereal_bloomery_tree::TreePath;
+    use aethereal_bloomery_views::LinkBranch;
+
+    let tp = |raw: &str| TreePath::parse(raw).unwrap_or_else(|error| panic!("valid path {raw}: {error}"));
+    let updated = call(
+        harness,
+        &LinkBranch {
+            branch: Str::copy_str(target.symbol().as_str()),
+            local_path: tp(local_path),
+            head: Str::copy_str(upstream),
+            source_path: source_path.map(tp),
+            follow,
+        },
+    )?
+    .unwrap_or_else(|why| panic!("link {local_path}: {why}"));
+    listed(harness, |snap| snap.get(target.symbol()).is_some_and(|head| head.commit == updated.commit))?;
+
+    Ok(updated)
+}
+
+/// Returns `links`'s reported status for `path`.
+#[cfg(feature = "bundled")]
+fn link_status_of(links: &aethereal_bloomery_views::BranchLinks, path: &str) -> aethereal_bloomery_views::LinkStatus {
+    links.links.iter().find(|item| item.local_path.as_str() == path).expect("link present").status
+}
+
+/// Verifies transparent read-through of `path` and `ReadOnlyLink` refusal on writes inside `link_path`.
+#[cfg(feature = "bundled")]
+fn assert_link_read_and_write_fence(
+    harness: &mut Harness<Headless>,
+    tree: Ref<Tree>,
+    file_path: &str,
+    link_path: &str,
+    upstream_head: Symbol,
+    expected_bytes: &[u8],
+) -> Result<(), Unheard> {
+    use aethereal_bloomery_tree::{TreeError, TreePath, lookup, write};
+
+    let file = TreePath::parse(file_path).expect("valid file path");
+    let link = TreePath::parse(link_path).expect("valid link path");
+    let mut store = read_tree_into_memory(harness, tree)?;
+    let blob_ref = lookup(&store, tree, &file)
+        .expect("transparent lookup")
+        .expect("file exists")
+        .readable_blob()
+        .expect("entry is blob");
+    assert_eq!(read_journal_blob(harness, blob_ref)?, expected_bytes);
+
+    let refused = write(&mut store, tree, &file, Node::File(blob_ref));
+    assert_eq!(refused, Err(TreeError::read_only_link(file, link, upstream_head)));
+    assert_eq!(
+        format!("{}", refused.expect_err("write inside link refused")),
+        format!("path '{file_path}' is inside read-only link '{link_path}' from '{upstream_head}'")
+    );
+
+    Ok(())
+}
+
+/// Commits one revision of `project/character-atelier` with configurable shader and scratch notes bytes.
+#[cfg(feature = "bundled")]
+fn commit_atelier_revision(
+    harness: &mut Harness<Headless>,
+    atelier: Head<Commit>,
+    parent: Option<Ref<Commit>>,
+    shader: &[u8],
+    notes: &[u8],
+) -> Result<Ref<Commit>, Unheard> {
+    let (commit_ref, _) = commit_project_files(
+        harness,
+        atelier,
+        parent,
+        &[
+            ("exports/wren/wren.sculpt", b"wren-mesh-v1"),
+            ("exports/wren/shader.wgsl", shader),
+            ("exports/hero.sculpt", b"hero-mesh-v1"),
+            ("scratch/notes.md", notes),
+        ],
+    )?;
+
+    Ok(commit_ref)
+}
+
+#[test]
+#[cfg(feature = "bundled")]
+fn cross_branch_links_end_to_end_across_two_projects() -> Result<(), Unheard> {
+    // End-to-end two-project Studio Arc S1 test (`project/character-atelier` -> `project/world-director`).
+    use aethereal_bloomery_tree::{LinkTarget, TreePath};
+    use aethereal_bloomery_views::{LinkStatus, ListLinks, SyncLink, UnlinkBranch};
+
+    let dir = Dir::new("cross-branch-links");
+    let mut harness = engine(&dir, SabiSeedSettings::default())?;
+    let _ = deploy_and_stage_app(&mut harness)?;
+
+    let atelier = Head::<Commit>::new(Symbol::new("project/character-atelier"));
+    let world = Head::<Commit>::new(Symbol::new("project/world-director"));
+    let world_name = Str::from_static("project/world-director");
+    let tp = |raw: &str| TreePath::parse(raw).unwrap_or_else(|error| panic!("valid path {raw}: {error}"));
+
+    let atelier_c1 = commit_atelier_revision(&mut harness, atelier, None, b"fn fs_main() { /* v1 */ }", b"draft 1")?;
+    let _ = commit_project_files(&mut harness, world, None, &[("src/world.rs", b"pub fn run() {}")])?;
+
+    let linked_wren = mount_link_and_wait(
+        &mut harness,
+        world,
+        "assets/wren",
+        "project/character-atelier",
+        Some("exports/wren"),
+        true,
+    )?;
+    let linked_hero = mount_link_and_wait(
+        &mut harness,
+        world,
+        "assets/hero.sculpt",
+        "project/character-atelier",
+        Some("exports/hero.sculpt"),
+        false,
+    )?;
+    let linked_whole =
+        mount_link_and_wait(&mut harness, world, "vendor/atelier", "project/character-atelier", None, false)?;
+    assert!(linked_wren.changed && matches!(linked_wren.link.target, LinkTarget::Tree(_)));
+    assert!(linked_hero.changed && matches!(linked_hero.link.target, LinkTarget::Blob(_)));
+
+    let initial = call(&mut harness, &ListLinks { branch: world_name.clone() })?
+        .unwrap_or_else(|why| panic!("list_links: {why}"));
+    assert_eq!(initial.links.len(), 3);
+    assert!(initial.links.iter().all(|item| item.status == LinkStatus::UpToDate));
+
+    assert_link_read_and_write_fence(
+        &mut harness,
+        linked_whole.tree,
+        "assets/wren/shader.wgsl",
+        "assets/wren",
+        atelier.symbol(),
+        b"fn fs_main() { /* v1 */ }",
+    )?;
+
+    let atelier_c2 = commit_atelier_revision(
+        &mut harness,
+        atelier,
+        Some(atelier_c1),
+        b"fn fs_main() { /* v1 */ }",
+        b"draft 2 - unrelated",
+    )?;
+    let after_unrelated = call(&mut harness, &ListLinks { branch: world_name.clone() })?
+        .unwrap_or_else(|why| panic!("list_links: {why}"));
+    assert_eq!(link_status_of(&after_unrelated, "assets/wren"), LinkStatus::UpToDate);
+    assert_eq!(link_status_of(&after_unrelated, "assets/hero.sculpt"), LinkStatus::UpToDate);
+    assert!(matches!(link_status_of(&after_unrelated, "vendor/atelier"), LinkStatus::UpdateAvailable { .. }));
+
+    let noop = call(&mut harness, &SyncLink { branch: world_name.clone(), local_path: None, follow_only: true })?
+        .unwrap_or_else(|why| panic!("noop sync: {why}"));
+    assert!(!noop.changed && noop.commit == linked_whole.commit && noop.unchanged == vec![tp("assets/wren")]);
+
+    let _ = commit_atelier_revision(
+        &mut harness,
+        atelier,
+        Some(atelier_c2),
+        b"fn fs_main() { /* v2 */ }",
+        b"draft 2 - unrelated",
+    )?;
+    let after_real = call(&mut harness, &ListLinks { branch: world_name.clone() })?
+        .unwrap_or_else(|why| panic!("list_links: {why}"));
+    assert!(matches!(link_status_of(&after_real, "assets/wren"), LinkStatus::UpdateAvailable { .. }));
+
+    let synced_follow =
+        call(&mut harness, &SyncLink { branch: world_name.clone(), local_path: None, follow_only: true })?
+            .unwrap_or_else(|why| panic!("sync followed: {why}"));
+    assert!(synced_follow.changed && synced_follow.updated.len() == 1);
+    assert_eq!(synced_follow.updated[0].local_path, tp("assets/wren"));
+    listed(&mut harness, |snap| snap.get(world.symbol()).is_some_and(|head| head.commit == synced_follow.commit))?;
+
+    assert_link_read_and_write_fence(
+        &mut harness,
+        synced_follow.tree,
+        "assets/wren/shader.wgsl",
+        "assets/wren",
+        atelier.symbol(),
+        b"fn fs_main() { /* v2 */ }",
+    )?;
+
+    let synced_pinned = call(
+        &mut harness,
+        &SyncLink { branch: world_name.clone(), local_path: Some(tp("vendor/atelier")), follow_only: false },
+    )?
+    .unwrap_or_else(|why| panic!("sync pinned: {why}"));
+    assert!(synced_pinned.changed && synced_pinned.updated.len() == 1);
+    listed(&mut harness, |snap| snap.get(world.symbol()).is_some_and(|head| head.commit == synced_pinned.commit))?;
+
+    let unlinked =
+        call(&mut harness, &UnlinkBranch { branch: world_name.clone(), local_path: tp("assets/hero.sculpt") })?
+            .unwrap_or_else(|why| panic!("unlink: {why}"));
+    assert_eq!(unlinked.local_path, tp("assets/hero.sculpt"));
+    listed(&mut harness, |snap| snap.get(world.symbol()).is_some_and(|head| head.commit == unlinked.commit))?;
+
+    let final_links =
+        call(&mut harness, &ListLinks { branch: world_name })?.unwrap_or_else(|why| panic!("final list_links: {why}"));
+    assert_eq!(final_links.links.len(), 2);
+    assert!(final_links.links.iter().all(|item| item.status == LinkStatus::UpToDate));
+
+    Ok(())
+}

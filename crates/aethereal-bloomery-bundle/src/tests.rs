@@ -361,3 +361,67 @@ mod fs_tests {
         let _ = fs::remove_dir_all(&root);
     }
 }
+
+#[test]
+fn bloom_bundle_round_trips_trees_containing_branch_links_in_slim_and_materialized_modes() {
+    // Catches .bloom packing, unpacking, or inspection breaking when a project source archive preserves Node::Link
+    // metadata (slim mode) or materializes linked files (self-contained mode).
+    use aethereal_bloomery_journal::{Blob, Symbol};
+    use aethereal_bloomery_tree::archive::{ArchiveLinks, export_archive, export_archive_with_links, import_archive};
+    use aethereal_bloomery_tree::{
+        BlobWrite, BranchLink, LinkTarget, MemoryStore, Node, Tree, TreeWrite, put_link, write,
+    };
+
+    let mut store = MemoryStore::new();
+    let empty = store.write_tree(&Tree::empty()).expect("empty tree");
+    let head = Symbol::new("project/character-atelier");
+    let mesh = store.write_blob(&Blob(vec![0xCD_u8; 2048])).expect("mesh blob");
+    let world_rs = store
+        .write_blob(&Blob(
+            b"pub fn world() {}
+"
+            .to_vec(),
+        ))
+        .expect("world blob");
+
+    let upstream_wren = write(&mut store, empty, &TreePath::parse("wren.sculpt").expect("path"), Node::File(mesh))
+        .expect("write upstream");
+    let link = BranchLink {
+        target: LinkTarget::Tree(upstream_wren),
+        head,
+        source_path: Some(TreePath::parse("exports/wren").expect("path")),
+        follow: true,
+    };
+    let root = write(&mut store, empty, &TreePath::parse("src/lib.rs").expect("path"), Node::File(world_rs))
+        .expect("write local");
+    let root = put_link(&mut store, root, &TreePath::parse("assets/wren").expect("path"), link).expect("link");
+
+    let slim_archive = export_archive(&store, root).expect("slim export");
+    let slim_bundle = BloomBundle {
+        manifest: sample_manifest(BundleMode::SourceOnly),
+        wasm: None,
+        wasm_digest: None,
+        source: Some(slim_archive),
+    };
+    let packed_slim = pack_bloom(&slim_bundle).expect("pack slim .bloom");
+    let unpacked_slim = unpack_bloom(&packed_slim, DEFAULT_MAX_BLOOM_BYTES).expect("unpack slim .bloom");
+    assert_eq!(unpacked_slim, slim_bundle);
+
+    let mut fresh = MemoryStore::new();
+    let reimported = import_archive(unpacked_slim.source.as_ref().expect("source"), &mut fresh).expect("import slim");
+    assert_eq!(reimported, root);
+
+    let materialized =
+        export_archive_with_links(&store, root, ArchiveLinks::MaterializeLinks).expect("materialized export");
+    assert!(materialized.entries.contains_key(&TreePath::parse("assets/wren/wren.sculpt").expect("path")));
+    let standalone_bundle = BloomBundle {
+        manifest: sample_manifest(BundleMode::SourceOnly),
+        wasm: None,
+        wasm_digest: None,
+        source: Some(materialized),
+    };
+    let packed_standalone = pack_bloom(&standalone_bundle).expect("pack standalone .bloom");
+    let unpacked_standalone =
+        unpack_bloom(&packed_standalone, DEFAULT_MAX_BLOOM_BYTES).expect("unpack standalone .bloom");
+    assert_eq!(unpacked_standalone, standalone_bundle);
+}

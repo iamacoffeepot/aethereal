@@ -1,14 +1,15 @@
 //! Drawer File Viewer Merkle tree loading, file blob reads, and recursive branch indexing for [`Desk`].
 
-use super::{DeskArtifactRead, DeskQuery};
+use super::{DeskArtifactRead, DeskQuery, DeskToolCall};
 use crate::desk_state::{FileIndexRoot, OpenFile};
 use crate::{Desk, FileEntry, StageLens};
 use aethereal_actor::{Answered, Fault, Turn, path};
 use aethereal_bloomery_journal::{ArtifactRead, Blob, Journal, ReadArtifact, Ref};
 use aethereal_bloomery_reactor::{QueryView, Reactors, View};
-use aethereal_bloomery_tree::{Node, Tree};
-use aethereal_bloomery_views::{BranchQuery, BranchView};
+use aethereal_bloomery_tree::{LinkTarget, Node, Tree};
+use aethereal_bloomery_views::{BranchLinks, BranchQuery, BranchView, LinkBranch, ListLinks, SyncLink};
 use aethereal_data::{Budget, Str, from_bytes, text};
+use aethereal_tools::{CallTool, Called, Caller, ToolSpec as _, Tools};
 use core::str;
 
 impl Desk {
@@ -89,6 +90,10 @@ impl Desk {
                     match node {
                         Node::Directory(sub) => dirs.push((name_str, sub)),
                         Node::File(blob) | Node::Executable(blob) => files.push((name_str, blob)),
+                        Node::Link(link) => match link.target {
+                            LinkTarget::Tree(sub) => dirs.push((name_str, sub)),
+                            LinkTarget::Blob(blob) => files.push((name_str, blob)),
+                        },
                         Node::Symlink(_) => {}
                     }
                 }
@@ -216,8 +221,135 @@ impl Desk {
                         });
                     }
                 }
+                Node::Link(link) => match link.target {
+                    LinkTarget::Tree(sub) => {
+                        if self.file_index_dirs_visited < MAX_INDEXED_DIRS {
+                            self.file_index_dirs_visited = self.file_index_dirs_visited.saturating_add(1);
+                            let _ = turn.to(path::<Journal>(())).ask(
+                                &ReadArtifact { digest: sub.digest() },
+                                &DeskArtifactRead::IndexTree { branch_root, prefix: rel_path },
+                            );
+                        }
+                    }
+                    LinkTarget::Blob(blob) => {
+                        if self.file_branch_index.len() < MAX_INDEXED_FILES {
+                            let idx = INDEX_BIT | (self.file_branch_index.len() as u64);
+                            let ext = file_kind_badge_label(rel_path.as_str());
+                            self.file_branch_index.push(FileEntry {
+                                index: idx,
+                                name: rel_path,
+                                kind_label: Str::from_static(ext),
+                                is_dir: false,
+                                tree: None,
+                                blob: Some(blob),
+                            });
+                        }
+                    }
+                },
                 Node::Symlink(_) => {}
             }
+        }
+    }
+
+    /// Calls `list_links` for `self.file_branch` so the Files pane surfaces live link freshness status.
+    pub fn request_branch_links(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let request = ListLinks { branch: self.file_branch.clone() };
+        let Some(input) = Self::put_encoded(&request, turn) else {
+            return Ok(());
+        };
+        let call = CallTool {
+            tool: Str::from_static(ListLinks::NAME),
+            revision: self.link.tools_revision(),
+            input,
+            caller: Caller::Owner,
+        };
+        turn.to(path::<Tools>(())).ask(&call, &DeskToolCall::ListLinks)?;
+
+        Ok(())
+    }
+
+    /// Calls `sync_link` for the mounted link at `index` in `self.drawer_cache.file_branch_links`.
+    pub fn request_sync_branch_link(&mut self, index: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Ok(idx) = usize::try_from(index) else {
+            return Ok(());
+        };
+        let Some(listed) = self.drawer_cache.file_branch_links.get(idx) else {
+            return Ok(());
+        };
+        let request = SyncLink {
+            branch: self.file_branch.clone(),
+            local_path: Some(listed.local_path.clone()),
+            follow_only: false,
+        };
+        let Some(input) = Self::put_encoded(&request, turn) else {
+            return Ok(());
+        };
+        let call = CallTool {
+            tool: Str::from_static(SyncLink::NAME),
+            revision: self.link.tools_revision(),
+            input,
+            caller: Caller::Owner,
+        };
+        turn.to(path::<Tools>(())).ask(&call, &DeskToolCall::SyncLink)?;
+
+        Ok(())
+    }
+
+    /// Toggles `follow` on the mounted link at `index` in `self.drawer_cache.file_branch_links`.
+    pub fn request_toggle_branch_link_follow(&mut self, index: u64, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Ok(idx) = usize::try_from(index) else {
+            return Ok(());
+        };
+        let Some(listed) = self.drawer_cache.file_branch_links.get(idx) else {
+            return Ok(());
+        };
+        let request = LinkBranch {
+            branch: self.file_branch.clone(),
+            local_path: listed.local_path.clone(),
+            head: Str::copy_str(listed.link.head.as_str()),
+            source_path: listed.link.source_path.clone(),
+            follow: !listed.link.follow,
+        };
+        let Some(input) = Self::put_encoded(&request, turn) else {
+            return Ok(());
+        };
+        let call = CallTool {
+            tool: Str::from_static(LinkBranch::NAME),
+            revision: self.link.tools_revision(),
+            input,
+            caller: Caller::Owner,
+        };
+        turn.to(path::<Tools>(())).ask(&call, &DeskToolCall::ToggleLinkFollow)?;
+
+        Ok(())
+    }
+
+    /// Stores the latest `list_links` response in `self.drawer_cache.file_branch_links`.
+    pub fn on_branch_links_listed(&mut self, answered: Answered<Called>, turn: &mut Turn<'_, Self>) {
+        let Answered::Yes(Called::Output(bytes)) = answered else {
+            return;
+        };
+        let raw = turn.read(&bytes);
+        if let Ok(snapshot) = from_bytes::<BranchLinks>(raw, &mut Budget::new(1 << 20)) {
+            if snapshot.branch.as_str() == self.file_branch.as_str() {
+                self.drawer_cache.file_branch_links = snapshot.links;
+            }
+        }
+    }
+
+    /// Refreshes the Files tree and link list after `sync_link` or `link_branch` finishes.
+    pub fn on_branch_link_mutated(
+        &mut self,
+        answered: Answered<Called>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        match answered {
+            Answered::Yes(Called::Output(_)) => self.request_file_browser_root(turn),
+            Answered::Yes(Called::Refused(why)) => {
+                self.file_status = why;
+                Ok(())
+            }
+            _ => Ok(()),
         }
     }
 }

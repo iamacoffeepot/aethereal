@@ -308,3 +308,148 @@ fn deleting_the_last_file_prunes_its_directories_and_stages_the_empty_root() {
     });
     assert_eq!(diffed.map(|diffed| diffed.files), Ok(Vec::new()));
 }
+
+mod link_tests {
+    use super::*;
+    use crate::programs::{SearchTree, SearchTreeInput};
+    use crate::{BranchLink, LinkTarget, Node, Tree};
+    use aethereal_bloomery_journal::{Ref, Symbol};
+
+    /// Builds a stock holding `assets/wren` (tree link), `assets/hero.sculpt` (blob link), and local `world.rs`.
+    fn linked_stock() -> (Stock, Ref<Tree>, Symbol) {
+        let head = Symbol::new("project/character-atelier");
+        let mut built = Builder::new();
+        let shader = built.file(b"fn fs_main() -> vec4<f32> {\n    return vec4<f32>(1.0);\n}\n");
+        let sculpt = built.file(b"wren-sculpt-v1\n");
+        let wren_dir = built.directory([("shader.wgsl", shader), ("wren.sculpt", sculpt.clone())]);
+        let Node::File(sculpt_blob) = sculpt else {
+            panic!("sculpt is a file");
+        };
+
+        let dir_link = BranchLink {
+            target: LinkTarget::Tree(wren_dir),
+            head,
+            source_path: Some(path("exports/wren")),
+            follow: true,
+        };
+        let file_link = BranchLink {
+            target: LinkTarget::Blob(sculpt_blob),
+            head,
+            source_path: Some(path("exports/wren/wren.sculpt")),
+            follow: false,
+        };
+        let assets = built.directory([("hero.sculpt", Node::Link(file_link)), ("wren", Node::Link(dir_link))]);
+        let world_rs = built.file(b"pub fn tick() {}\n");
+        let root = built.directory([("assets", Node::Directory(assets)), ("world.rs", world_rs)]);
+
+        (Stock::of(&built.into_batch()), root, head)
+    }
+
+    #[test]
+    fn programs_read_list_and_search_through_branch_links() {
+        // Catches ReadFile, ListTree, and SearchTree failing to traverse LinkTarget::Tree or LinkTarget::Blob links.
+        let (mut stock, root, head) = linked_stock();
+
+        let read_shader = stock.run::<ReadFile>(&ReadFileInput {
+            tree: root,
+            path: path("assets/wren/shader.wgsl"),
+            start_line: None,
+            end_line: None,
+        });
+        assert!(read_shader.as_ref().is_ok_and(|out| out.content.contains("fn fs_main()")));
+
+        let read_hero = stock.run::<ReadFile>(&ReadFileInput {
+            tree: root,
+            path: path("assets/hero.sculpt"),
+            start_line: None,
+            end_line: None,
+        });
+        assert!(read_hero.as_ref().is_ok_and(|out| out.content.contains("wren-sculpt-v1")));
+
+        let listed_wren = stock
+            .run::<ListTree>(&ListTreeInput {
+                tree: root,
+                path: Some(path("assets/wren")),
+                recursive: false,
+                max_depth: None,
+                glob: None,
+                max_entries: None,
+            })
+            .expect("list inside linked directory");
+        assert_eq!(
+            listed_wren.entries.iter().map(|entry| entry.path.clone()).collect::<Vec<_>>(),
+            vec![path("assets/wren/shader.wgsl"), path("assets/wren/wren.sculpt")]
+        );
+
+        let listed_assets = stock
+            .run::<ListTree>(&ListTreeInput {
+                tree: root,
+                path: Some(path("assets")),
+                recursive: false,
+                max_depth: None,
+                glob: None,
+                max_entries: None,
+            })
+            .expect("list mount parent");
+        assert!(matches!(listed_assets.entries[1].kind, EntryKind::Link { head: h, follow: true, .. } if h == head));
+
+        let searched = stock
+            .run::<SearchTree>(&SearchTreeInput {
+                tree: root,
+                query: Str::from_static("wren-sculpt-v1"),
+                path: None,
+                glob: None,
+                regex: None,
+                case_insensitive: None,
+                context_lines: None,
+                max_matches: None,
+            })
+            .expect("search through links");
+        assert_eq!(
+            searched.matches.iter().map(|hit| hit.path.clone()).collect::<Vec<_>>(),
+            vec![path("assets/hero.sculpt"), path("assets/wren/wren.sculpt")]
+        );
+    }
+
+    #[test]
+    fn edit_file_refuses_mutations_at_or_inside_branch_links() {
+        // Catches EditFile allowing Write, Replace, Delete, or Move into or over a read-only cross-branch link.
+        let (mut stock, root, _) = linked_stock();
+
+        let expected =
+            "path 'assets/wren/shader.wgsl' is inside read-only link 'assets/wren' from 'project/character-atelier'";
+        for edit in [
+            FileEdit::Write { content: Str::from_static("hacked") },
+            FileEdit::Replace { old: Str::from_static("1.0"), new: Str::from_static("0.0"), replace_all: false },
+            FileEdit::Delete,
+        ] {
+            let refused =
+                stock.run::<EditFile>(&EditFileInput { tree: root, path: path("assets/wren/shader.wgsl"), edit });
+            assert_eq!(refused, Err(Str::from_static(expected)));
+        }
+
+        let refused_leaf = stock.run::<EditFile>(&EditFileInput {
+            tree: root,
+            path: path("assets/hero.sculpt"),
+            edit: FileEdit::Write { content: Str::from_static("overwrite") },
+        });
+        assert_eq!(
+            refused_leaf,
+            Err(Str::from_static(
+                "path 'assets/hero.sculpt' is inside read-only link 'assets/hero.sculpt' from 'project/character-atelier'"
+            ))
+        );
+
+        let refused_move_into = stock.run::<EditFile>(&EditFileInput {
+            tree: root,
+            path: path("world.rs"),
+            edit: FileEdit::Move { to: path("assets/wren/world.rs") },
+        });
+        assert_eq!(
+            refused_move_into,
+            Err(Str::from_static(
+                "path 'assets/wren/world.rs' is inside read-only link 'assets/wren' from 'project/character-atelier'"
+            ))
+        );
+    }
+}

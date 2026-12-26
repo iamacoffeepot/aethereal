@@ -4,10 +4,12 @@ use crate::Desk;
 use crate::styles::{
     agent_dropdown_label, agent_dropdown_row, compact_glyph_slot, dropdown_caption, dropdown_list, file_branch_btn,
     file_branch_label, file_branch_panel, file_branch_row, file_breadcrumb_row, file_breadcrumb_text, file_entry_btn,
-    file_entry_name, file_entry_row, file_header_controls_row, file_reload_btn, file_search_box,
-    file_search_field_wrap, file_search_input, file_search_placeholder, files_body_scroll, files_drawer_pane,
-    files_sticky_header, horizontal_rim, project_row_inner, queue_inline_x_btn, queue_list, queue_section_label,
-    remove_x_text, tiny_glyph_slot, tip_box, tip_text, tool_chevron,
+    file_entry_name, file_entry_row, file_header_controls_row, file_link_action_btn, file_link_action_text,
+    file_link_info, file_link_meta_text, file_link_path_text, file_link_row, file_link_toggle_text, file_reload_btn,
+    file_search_box, file_search_field_wrap, file_search_input, file_search_placeholder, files_body_scroll,
+    files_drawer_pane, files_links_list, files_links_section, files_sticky_header, horizontal_rim, project_row_inner,
+    queue_inline_x_btn, queue_list, queue_section_label, remove_x_text, tiny_glyph_slot, tip_box, tip_text,
+    tool_chevron,
 };
 use aethereal_lattice::icons::Icon;
 use aethereal_ui::prelude::*;
@@ -129,6 +131,40 @@ aethereal_ui::subview! { FilesPane for Desk, ui,
         Column { style: horizontal_rim(self.deck_rim()) }
         Scroll { ..,
             style: files_body_scroll(self.theme, self.queue_pane_width_pixels()),
+            Column {
+                name: files_links_section,
+                show: self.has_file_branch_links(),
+                style: files_links_section,
+                Text { style: queue_section_label(self.theme), "{self.file_links_heading()}" }
+                Column {
+                    name: files_links_list,
+                    style: files_links_list,
+                    items: self.file_link_items() as link key link.index,
+                    Row { style: file_link_row,
+                        Column { style: file_link_info,
+                            Text { style: file_link_path_text(self.theme), text: link.label }
+                            Text { style: file_link_meta_text(self.theme, link.needs_update), text: link.status_text }
+                        }
+                        Button {
+                            show: link.needs_update,
+                            style: file_link_action_btn {
+                                hover_background: self.sidebar_hover_bg(),
+                                press_background: self.sidebar_press_bg(),
+                            },
+                            click => self.sync_file_link(link.index),
+                            Text { style: file_link_action_text(self.theme), "Update" }
+                        }
+                        Button {
+                            style: file_link_action_btn {
+                                hover_background: self.sidebar_hover_bg(),
+                                press_background: self.sidebar_press_bg(),
+                            },
+                            click => self.toggle_file_link_follow(link.index),
+                            Text { style: file_link_toggle_text(self.theme, link.follow), text: link.follow_label }
+                        }
+                    }
+                }
+            }
             Column {
                 name: files_tree_list,
                 style: queue_list,

@@ -37,6 +37,9 @@ pub fn run(request: &Request) -> Result<(), Failure> {
         .map(|entry| match entry {
             ArchiveEntry::File(bytes) | ArchiveEntry::Executable(bytes) => bytes.len(),
             ArchiveEntry::Symlink(target) => target.as_str().len(),
+            ArchiveEntry::Link(link) => {
+                link.head.as_str().len() + link.source_path.as_ref().map_or(0, |path| path.len())
+            }
         })
         .sum();
     let packed =

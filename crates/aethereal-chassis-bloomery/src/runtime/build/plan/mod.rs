@@ -447,8 +447,10 @@ impl Planner<'_> {
             None => TreePath::from_name(name),
         };
         let blob = match lookup(self.sources, self.tree, &path) {
-            Ok(Some(Node::File(blob) | Node::Executable(blob))) => blob,
-            Ok(Some(_)) => return Err(Halt::Refused(text!("`{path}` is not a file"))),
+            Ok(Some(node)) => match node.readable_blob() {
+                Some(blob) => blob,
+                None => return Err(Halt::Refused(text!("`{path}` is not a file"))),
+            },
             Ok(None) => return Err(Halt::Refused(text!("the tree holds no `{path}`: name a crate's directory"))),
             Err(TreeError::Store(unread)) => return Err(Halt::Read(unread)),
             Err(error) => return Err(Halt::Refused(text!("`{path}`: {error}"))),
@@ -469,7 +471,10 @@ impl Planner<'_> {
         };
         let tree_ref = match start {
             Some(path) => match lookup(self.sources, self.tree, &path) {
-                Ok(Some(Node::Directory(tree))) => tree,
+                Ok(Some(node)) => match node.readable_tree() {
+                    Some(tree) => tree,
+                    None => return Ok(false),
+                },
                 Err(TreeError::Store(unread)) => return Err(Halt::Read(unread)),
                 Ok(_) | Err(_) => return Ok(false),
             },
@@ -490,6 +495,17 @@ impl Planner<'_> {
                         }
                     }
                     Node::Directory(child) => stack.push(*child),
+                    Node::Link(link) => match link.target {
+                        aethereal_bloomery_tree::LinkTarget::Tree(child) => stack.push(child),
+                        aethereal_bloomery_tree::LinkTarget::Blob(_) => {
+                            if name.as_str().rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("rs")) {
+                                count += 1;
+                                if count > SMALL_CRATE_SOURCE_FILES {
+                                    return Ok(true);
+                                }
+                            }
+                        }
+                    },
                     Node::File(_) | Node::Executable(_) | Node::Symlink(_) => {}
                 }
             }

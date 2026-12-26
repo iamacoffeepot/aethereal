@@ -292,3 +292,53 @@ fn the_steps_beneath_a_merge_fetch_exactly_what_it_reads() {
     let root = merged(&mut fetched, Some(sample.root), ours, theirs);
     assert_eq!(merge_trees(&mut sample.store, Some(sample.root), ours, theirs), Ok(TreeMerge::Merged(root)));
 }
+
+#[test]
+fn non_conflicting_branch_link_updates_merge_cleanly_and_diverging_ones_conflict() {
+    // Catches a three-way merge that fails to merge parallel updates to different links, fails to fast-forward a
+    // single-side link update, or silently picks a winner when both sides re-pin the same link differently.
+    use crate::{BranchLink, LinkTarget, put_link};
+    use aethereal_bloomery_journal::Symbol;
+
+    let mut store = MemoryStore::new();
+    let head = Symbol::new("project/character-atelier");
+    let wren_v1 = directory(&mut store, [("wren.sculpt", file(b"w1"))]);
+    let wren_v2 = directory(&mut store, [("wren.sculpt", file(b"w2"))]);
+    let wren_v3 = directory(&mut store, [("wren.sculpt", file(b"w3"))]);
+    let fox_v1 = directory(&mut store, [("fox.sculpt", file(b"f1"))]);
+    let fox_v2 = directory(&mut store, [("fox.sculpt", file(b"f2"))]);
+
+    let wren_link_1 =
+        BranchLink { target: LinkTarget::Tree(wren_v1), head, source_path: Some(path("exports/wren")), follow: true };
+    let wren_link_2 = wren_link_1.with_target(LinkTarget::Tree(wren_v2));
+    let wren_link_3 = wren_link_1.with_target(LinkTarget::Tree(wren_v3));
+    let fox_link_1 =
+        BranchLink { target: LinkTarget::Tree(fox_v1), head, source_path: Some(path("exports/fox")), follow: false };
+    let fox_link_2 = fox_link_1.with_target(LinkTarget::Tree(fox_v2));
+
+    let empty = directory(&mut store, []);
+    let base = put_link(&mut store, empty, &path("assets/wren"), wren_link_1.clone()).expect("base wren");
+    let base = put_link(&mut store, base, &path("assets/fox"), fox_link_1).expect("base fox");
+
+    let ours = put_link(&mut store, base, &path("assets/wren"), wren_link_2.clone()).expect("ours wren");
+    let theirs = put_link(&mut store, base, &path("assets/fox"), fox_link_2.clone()).expect("theirs fox");
+
+    let merged_root = merged(&mut store, Some(base), ours, theirs);
+    assert_eq!(lookup(&store, merged_root, &path("assets/wren")), Ok(Some(Node::Link(wren_link_2.clone()))));
+    assert_eq!(lookup(&store, merged_root, &path("assets/fox")), Ok(Some(Node::Link(fox_link_2))));
+
+    // Diverging updates to the same link conflict cleanly as BothModified.
+    let theirs_conflict = put_link(&mut store, base, &path("assets/wren"), wren_link_3.clone()).expect("theirs wren");
+    let conflicted = merge_trees(&mut store, Some(base), ours, theirs_conflict);
+    assert_eq!(
+        conflicted,
+        Ok(TreeMerge::Conflicted(vec![MergeConflict {
+            path: path("assets/wren"),
+            kind: ConflictKind::BothModified {
+                base: Node::Link(wren_link_1),
+                ours: Node::Link(wren_link_2),
+                theirs: Node::Link(wren_link_3),
+            },
+        }]))
+    );
+}

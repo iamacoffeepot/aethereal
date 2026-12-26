@@ -26,6 +26,7 @@ mod xray;
 
 pub use aethereal_bloomery_desk_ui::{DiffLineKind, marks, styles, syntax, tool_group};
 use aethereal_bloomery_desk_ui::{canvas, review, state, thread};
+use aethereal_bloomery_views::ListedLink;
 pub use aethereal_bloomery_views::{DeskId, DeskRequested, PickPin, Stroke, format_attachment_badge};
 pub use bloom::{
     BloomActorItem, BloomCapabilityItem, BloomExportState, BloomFilePickTarget, BloomModalState, BloomPickerState,
@@ -100,6 +101,7 @@ enum ProjectRenameState {
 struct DrawerViewCache {
     file_markdown_blocks: Blocks,
     file_line_items: Vec<FileLineItem>,
+    file_branch_links: Vec<ListedLink>,
     review_markdown_blocks: Blocks,
     review_attention_rows: Vec<items::ReviewAttentionRow>,
     review_collapsible_rows: Vec<review::ReviewDiffRow>,
@@ -861,6 +863,11 @@ impl Desk {
                 self.on_bloom_exported(answered, turn);
                 Ok(())
             }
+            DeskToolCall::ListLinks => {
+                self.on_branch_links_listed(answered, turn);
+                Ok(())
+            }
+            DeskToolCall::SyncLink | DeskToolCall::ToggleLinkFollow => self.on_branch_link_mutated(answered, turn),
         }
     }
 

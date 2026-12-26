@@ -130,6 +130,12 @@ pub fn materialize_archive(archive: &TreeArchive, destination: &Path) -> Result<
             ArchiveEntry::Symlink(link_target) => {
                 create_symlink(link_target.as_str(), &target)?;
             }
+            ArchiveEntry::Link(link) => {
+                return Err(ArchiveError::Io(text!(
+                    "cannot materialize unmaterialized cross-branch link `{tree_path}` from `{}`; export with                      ArchiveLinks::MaterializeLinks first",
+                    link.head
+                )));
+            }
         }
     }
 

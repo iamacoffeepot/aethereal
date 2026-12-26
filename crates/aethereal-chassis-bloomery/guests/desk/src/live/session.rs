@@ -215,6 +215,7 @@ impl Desk {
                 self.file_branch = Str::copy_str(head.head.as_str());
                 self.file_dir_stack.clear();
                 self.request_branch_index(head.tree, turn)?;
+                self.request_branch_links(turn)?;
                 self.request_tree_artifact(Str::from_static("root"), head.tree, true, turn)?;
             }
         }

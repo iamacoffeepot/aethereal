@@ -21,11 +21,16 @@ mod build;
 mod deploy;
 mod history;
 mod inspect;
+mod links;
 mod sandbox;
 mod steer;
 mod submit;
 mod swarm;
 
+pub use aethereal_bloomery_views::{
+    BranchLinks, LinkBranch, LinkRemoved, LinkStatus, LinkUpdated, ListLinks, ListedLink, SyncLink, SyncLinksOutcome,
+    SyncedLink, UnlinkBranch,
+};
 pub use agent::{
     AgentSnapshotList, AgentSpawned, AgentToolSnapshot, AgentTranscript, AgentTranscriptEntry, ListAgents,
     ListAgentsProgram, ReadAgentTranscript, ReadAgentTranscriptProgram, SpawnAgent, SpawnAgentProgram,
@@ -48,6 +53,7 @@ pub use inspect::{
     ActorLogsProgram, CaptureFrameProgram, EngineStatsProgram, ReadRecentProgram, RecentStallsProgram,
     RenderStatsProgram,
 };
+pub use links::{LinkBranchProgram, ListLinksProgram, SyncLinkProgram, UnlinkBranchProgram};
 pub use sandbox::{
     CaptureUiSandboxProgram, CloseUiSandboxProgram, DriveUiSandboxProgram, InspectUiSandboxProgram,
     ListUiSandboxesProgram, OpenBuildUiSandbox, OpenBuildUiSandboxProgram, OpenUiSandboxProgram,
@@ -89,6 +95,10 @@ aethereal_bloomery_program::bundle!(
     CreateBranchProgram,
     CommitWorkspaceProgram,
     MergeBranchProgram,
+    ListLinksProgram,
+    LinkBranchProgram,
+    SyncLinkProgram,
+    UnlinkBranchProgram,
     CommitLogProgram,
     ShowCommitProgram,
     ReadFileAtProgram,

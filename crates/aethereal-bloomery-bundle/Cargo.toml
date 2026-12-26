@@ -23,6 +23,7 @@ inspect = ["dep:aethereal-actor", "dep:wasmparser"]
 fs = ["aethereal-bloomery-tree/archive-fs", "dep:toml"]
 
 [dev-dependencies]
+aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal", default-features = false }
 aethereal-actor = { path = "../aethereal-actor" }
 
 [lints]

@@ -2,10 +2,25 @@
 
 use crate::git::pack::{PackError, PackObject, encode_pack};
 use crate::git::{GitCommit, GitMode, GitOid, GitTreeEntry, ObjectKind, encode_commit, encode_tree};
-use crate::{BlobRead, Commit, CommitRead, Node, Tree, TreeRead, commit_range};
+use crate::{BlobRead, Commit, CommitRead, LinkTarget, Node, Tree, TreeRead, commit_range};
 use aethereal_bloomery_journal::{Blob, Ref};
+use aethereal_data::Plain;
+use alloc::boxed::Box;
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
+
+/// How Git pack export handles [`Node::Link`] entries (ADR-0068).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.tree.git.link_policy")]
+pub enum GitLinkPolicy {
+    /// Refuse any tree containing a cross-branch link (default, matching Git submodule refusal in ADR-0068).
+    #[default]
+    Refuse,
+    /// Materialize each link's pinned target as a normal Git directory or regular file blob.
+    Materialize,
+    /// Omit cross-branch link entries from the exported Git tree.
+    Skip,
+}
 
 /// A range of Bloomery commits exported as a pack (ADR-0068).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,14 +34,26 @@ pub struct ExportedPack {
 }
 
 /// The name Git gives the Bloomery tree `root` of `store`, and a pack of it and everything beneath it, each blob and
-/// tree once.
+/// tree once, using [`GitLinkPolicy::Refuse`].
 ///
 /// A symlink is a blob of its target's bytes.
 pub fn export_pack_tree<S, E>(root: Ref<Tree>, store: &S) -> Result<(GitOid, Vec<u8>), PackError<E>>
 where
     S: BlobRead<Error = E> + TreeRead<Error = E>,
 {
-    let mut exporter = Exporter::new(store);
+    export_pack_tree_with_policy(root, store, GitLinkPolicy::Refuse)
+}
+
+/// Exports the Bloomery tree `root` as a Git pack using `policy` for any [`Node::Link`] entries.
+pub fn export_pack_tree_with_policy<S, E>(
+    root: Ref<Tree>,
+    store: &S,
+    policy: GitLinkPolicy,
+) -> Result<(GitOid, Vec<u8>), PackError<E>>
+where
+    S: BlobRead<Error = E> + TreeRead<Error = E>,
+{
+    let mut exporter = Exporter::new(store, policy);
     let oid = exporter.tree(root)?;
     Ok((oid, encode_pack(&exporter.objects)?))
 }
@@ -48,13 +75,28 @@ pub fn export_pack_range<S, E>(
 where
     S: BlobRead<Error = E> + TreeRead<Error = E> + CommitRead<Error = E>,
 {
+    export_pack_range_with_policy(base, tip, git_base_oid, recorded_at_millis, store, GitLinkPolicy::Refuse)
+}
+
+/// Exports a commit range as a Git pack using `policy` for any [`Node::Link`] entries.
+pub fn export_pack_range_with_policy<S, E>(
+    base: Option<Ref<Commit>>,
+    tip: Ref<Commit>,
+    git_base_oid: Option<GitOid>,
+    recorded_at_millis: u64,
+    store: &S,
+    policy: GitLinkPolicy,
+) -> Result<ExportedPack, PackError<E>>
+where
+    S: BlobRead<Error = E> + TreeRead<Error = E> + CommitRead<Error = E>,
+{
     if base.is_some() != git_base_oid.is_some() {
         return Err(PackError::BaseMismatch);
     }
 
     let mut names: BTreeMap<Ref<Commit>, GitOid> = base.zip(git_base_oid).into_iter().collect();
     let range = commit_range(store, base, tip).map_err(PackError::Store)?;
-    let mut exporter = Exporter::new(store);
+    let mut exporter = Exporter::new(store, policy);
     let mut commits = Vec::with_capacity(range.len());
     for reference in range {
         let commit = store.read_commit(reference).map_err(PackError::Store)?;
@@ -77,6 +119,7 @@ where
 /// Collects a store's trees and blobs as Git objects, each once.
 struct Exporter<'a, S> {
     store: &'a S,
+    policy: GitLinkPolicy,
     trees: BTreeMap<Ref<Tree>, GitOid>,
     blobs: BTreeMap<Ref<Blob>, GitOid>,
     /// The objects collected, in the order they were first met.
@@ -90,8 +133,15 @@ where
     S: BlobRead<Error = E> + TreeRead<Error = E>,
 {
     /// An exporter from `store` that has collected nothing.
-    const fn new(store: &'a S) -> Self {
-        Self { store, trees: BTreeMap::new(), blobs: BTreeMap::new(), objects: Vec::new(), collected: BTreeSet::new() }
+    const fn new(store: &'a S, policy: GitLinkPolicy) -> Self {
+        Self {
+            store,
+            policy,
+            trees: BTreeMap::new(),
+            blobs: BTreeMap::new(),
+            objects: Vec::new(),
+            collected: BTreeSet::new(),
+        }
     }
 
     /// Collects the object of `kind` whose body is `body`, unless it is collected, and returns its name.
@@ -126,12 +176,34 @@ where
                             clippy::needless_collect,
                             reason = "read before the tree moves into the step beneath them"
                         )]
-                        let subtrees: Vec<Ref<Tree>> = tree
-                            .entries
-                            .values()
-                            .filter_map(Node::directory)
-                            .filter(|subtree| !self.trees.contains_key(subtree))
-                            .collect();
+                        let mut subtrees = Vec::new();
+                        for (name, node) in &tree.entries {
+                            match node {
+                                Node::Directory(subtree) => {
+                                    if !self.trees.contains_key(subtree) {
+                                        subtrees.push(*subtree);
+                                    }
+                                }
+                                Node::Link(link) => match self.policy {
+                                    GitLinkPolicy::Refuse => {
+                                        return Err(PackError::BranchLink {
+                                            tree: reference,
+                                            name: name.clone(),
+                                            head: Box::new(link.head),
+                                        });
+                                    }
+                                    GitLinkPolicy::Materialize => {
+                                        if let LinkTarget::Tree(subtree) = link.target {
+                                            if !self.trees.contains_key(&subtree) {
+                                                subtrees.push(subtree);
+                                            }
+                                        }
+                                    }
+                                    GitLinkPolicy::Skip => {}
+                                },
+                                Node::File(_) | Node::Executable(_) | Node::Symlink(_) => {}
+                            }
+                        }
                         stack.push(Visit::Leave(reference, tree));
                         stack.extend(subtrees.into_iter().map(Visit::Enter));
                     }
@@ -139,8 +211,9 @@ where
                 Visit::Leave(reference, tree) => {
                     let mut entries = Vec::with_capacity(tree.entries.len());
                     for (name, node) in tree.entries {
-                        let (mode, oid) = self.entry(node)?;
-                        entries.push(GitTreeEntry { mode, name, oid });
+                        if let Some((mode, oid)) = self.entry(reference, &name, node)? {
+                            entries.push(GitTreeEntry { mode, name, oid });
+                        }
                     }
                     let body = encode_tree(&entries).map_err(|error| PackError::Tree { tree: reference, error })?;
                     let oid = self.add(ObjectKind::Tree, body);
@@ -152,13 +225,37 @@ where
         self.trees.get(&root).copied().ok_or(PackError::Cyclic)
     }
 
-    /// The mode and name of the entry `node`, its blob collected; a directory's tree already is.
-    fn entry(&mut self, node: Node) -> Result<(GitMode, GitOid), PackError<E>> {
+    /// The mode and name of the entry `node`, its blob collected; a directory's tree already is. Returns `None` when
+    /// a [`Node::Link`] is omitted under [`GitLinkPolicy::Skip`].
+    fn entry(
+        &mut self,
+        enclosing: Ref<Tree>,
+        name: &crate::Name,
+        node: Node,
+    ) -> Result<Option<(GitMode, GitOid)>, PackError<E>> {
         let entry = match node {
-            Node::File(blob) => (GitMode::File, self.blob(blob)?),
-            Node::Executable(blob) => (GitMode::Executable, self.blob(blob)?),
-            Node::Symlink(target) => (GitMode::Symlink, self.add(ObjectKind::Blob, target.as_bytes().to_vec())),
-            Node::Directory(tree) => (GitMode::Directory, self.trees.get(&tree).copied().ok_or(PackError::Cyclic)?),
+            Node::File(blob) => Some((GitMode::File, self.blob(blob)?)),
+            Node::Executable(blob) => Some((GitMode::Executable, self.blob(blob)?)),
+            Node::Symlink(target) => Some((GitMode::Symlink, self.add(ObjectKind::Blob, target.as_bytes().to_vec()))),
+            Node::Directory(tree) => {
+                Some((GitMode::Directory, self.trees.get(&tree).copied().ok_or(PackError::Cyclic)?))
+            }
+            Node::Link(link) => match self.policy {
+                GitLinkPolicy::Refuse => {
+                    return Err(PackError::BranchLink {
+                        tree: enclosing,
+                        name: name.clone(),
+                        head: Box::new(link.head),
+                    });
+                }
+                GitLinkPolicy::Skip => None,
+                GitLinkPolicy::Materialize => match link.target {
+                    LinkTarget::Tree(tree) => {
+                        Some((GitMode::Directory, self.trees.get(&tree).copied().ok_or(PackError::Cyclic)?))
+                    }
+                    LinkTarget::Blob(blob) => Some((GitMode::File, self.blob(blob)?)),
+                },
+            },
         };
         Ok(entry)
     }
@@ -276,5 +373,56 @@ mod tests {
             panic!("the tip is exported");
         };
         assert_eq!(one.commits, [(tip, one.tip_oid)]);
+    }
+
+    #[test]
+    fn git_link_policy_controls_refusal_materialization_and_skipping() {
+        // Catches a Git export that silently drops links under Refuse, fails to materialize linked subtrees/blobs under
+        // Materialize, or keeps link entries under Skip.
+        use crate::BranchLink;
+        use crate::git::decode_tree;
+        use crate::samples::name;
+        use aethereal_bloomery_journal::Symbol;
+
+        let mut store = MemoryStore::new();
+        let head = Symbol::new("project/character-atelier");
+        let main = store
+            .write_blob(&Blob(
+                b"fn main() {}
+"
+                .to_vec(),
+            ))
+            .expect("blob");
+        let mesh = store.write_blob(&Blob(b"mesh-bytes".to_vec())).expect("blob");
+        let wren_dir = directory(&mut store, [("wren.sculpt", Node::File(mesh))]);
+
+        let dir_link = BranchLink { target: LinkTarget::Tree(wren_dir), head, source_path: None, follow: true };
+        let file_link = BranchLink { target: LinkTarget::Blob(mesh), head, source_path: None, follow: false };
+        let root = directory(
+            &mut store,
+            [("main.rs", Node::File(main)), ("wren", Node::Link(dir_link)), ("hero.sculpt", Node::Link(file_link))],
+        );
+
+        let refused = export_pack_tree(root, &store);
+        assert!(matches!(refused, Err(PackError::BranchLink { tree, head: h, .. }) if tree == root && *h == head));
+
+        let (skip_oid, skip_pack) =
+            export_pack_tree_with_policy(root, &store, GitLinkPolicy::Skip).expect("skip export");
+        let skip_decoded = decode_pack(&skip_pack, &PackLimits::default()).expect("decode skip pack");
+        let skip_tree = decode_tree(&skip_decoded.get(skip_oid).expect("root tree").body).expect("parse root");
+        assert_eq!(skip_tree.iter().map(|entry| entry.name.clone()).collect::<Vec<_>>(), vec![name("main.rs")]);
+
+        let (mat_oid, mat_pack) =
+            export_pack_tree_with_policy(root, &store, GitLinkPolicy::Materialize).expect("materialize export");
+        let mat_decoded = decode_pack(&mat_pack, &PackLimits::default()).expect("decode mat pack");
+        let mat_tree = decode_tree(&mat_decoded.get(mat_oid).expect("root tree").body).expect("parse root");
+        assert_eq!(
+            mat_tree.iter().map(|entry| (entry.name.clone(), entry.mode)).collect::<Vec<_>>(),
+            vec![
+                (name("hero.sculpt"), GitMode::File),
+                (name("main.rs"), GitMode::File),
+                (name("wren"), GitMode::Directory),
+            ]
+        );
     }
 }

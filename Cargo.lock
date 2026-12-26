@@ -124,6 +124,7 @@ name = "aethereal-bloomery-bundle"
 version = "0.1.0"
 dependencies = [
  "aethereal-actor",
+ "aethereal-bloomery-journal",
  "aethereal-bloomery-tree",
  "aethereal-data",
  "aethereal-tools",
@@ -378,6 +379,7 @@ dependencies = [
  "aethereal-bloomery-tree",
  "aethereal-data",
  "aethereal-math",
+ "aethereal-tools",
 ]
 
 [[package]]

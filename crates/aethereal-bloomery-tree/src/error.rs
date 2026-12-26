@@ -1,6 +1,8 @@
 //! Why a tree operation failed (ADR-0068).
 
 use crate::TreePath;
+use aethereal_bloomery_journal::Symbol;
+use alloc::boxed::Box;
 use core::error::Error;
 use core::fmt;
 
@@ -36,6 +38,33 @@ pub enum TreeError<E> {
         /// The bytes of the path.
         length: usize,
     },
+    /// A mutation tried to write, edit, move, or delete at or beneath a read-only cross-branch link.
+    ReadOnlyLink {
+        /// The path the operation tried to mutate.
+        path: TreePath,
+        /// The path of the [`Node::Link`](crate::Node::Link) guarding that subtree.
+        link_path: TreePath,
+        /// The upstream Journal head mounted by the link.
+        head: Box<Symbol>,
+    },
+    /// An unlink operation targeted an entry that is not a [`Node::Link`](crate::Node::Link).
+    NotALink {
+        /// The path of the entry.
+        path: TreePath,
+    },
+    /// A link target resolution reached a node kind (such as a symbolic link) that cannot be pinned by [`LinkTarget`](crate::LinkTarget).
+    UnsupportedLinkTarget {
+        /// The upstream path that could not be linked.
+        path: TreePath,
+    },
+}
+
+impl<E> TreeError<E> {
+    /// Builds [`Self::ReadOnlyLink`] with `head` boxed to keep [`TreeError`] compact.
+    #[must_use]
+    pub fn read_only_link(path: TreePath, link_path: TreePath, head: Symbol) -> Self {
+        Self::ReadOnlyLink { path, link_path, head: Box::new(head) }
+    }
 }
 
 impl<E: fmt::Display> fmt::Display for TreeError<E> {
@@ -47,6 +76,13 @@ impl<E: fmt::Display> fmt::Display for TreeError<E> {
             Self::Exists { path } => write!(f, "something is already at {path}"),
             Self::MoveIntoItself { from, to } => write!(f, "{from} cannot be moved to {to}, at or beneath itself"),
             Self::PathTooLong { length } => write!(f, "a path of {length} bytes is longer than 1024"),
+            Self::ReadOnlyLink { path, link_path, head } => {
+                write!(f, "path '{path}' is inside read-only link '{link_path}' from '{head}'")
+            }
+            Self::NotALink { path } => write!(f, "{path} is not a cross-branch link"),
+            Self::UnsupportedLinkTarget { path } => {
+                write!(f, "{path} cannot be linked: only directories and files are supported")
+            }
         }
     }
 }

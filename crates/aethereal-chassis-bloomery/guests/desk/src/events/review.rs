@@ -122,7 +122,9 @@ impl Desk {
         self.file_branch = name;
         self.file_dir_stack.clear();
         self.file_search_query = Str::empty();
+        self.drawer_cache.file_branch_links.clear();
         self.request_branch_index(tree, turn)?;
+        self.request_branch_links(turn)?;
         self.request_tree_artifact(Str::from_static("root"), tree, true, turn)
     }
 
