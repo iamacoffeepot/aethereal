@@ -46,7 +46,7 @@ mod native {
     use aethereal_chassis_bloomery::runtime::bundle::cli::{self, CliAction};
     use aethereal_chassis_bloomery::runtime::{
         Boot, BuildSandboxTool, BuildTools, BundleTools, MOST_BLOB_BYTES, QueueBridge, RuntimeSettings, SabiSeed,
-        SourceTools,
+        SourceTools, SwarmDirector,
     };
     use aethereal_chassis_bloomery::{Desk, Scratchpad, StageBus, VoidBackdrop};
     use aethereal_chassis_desktop::{Desktop, WindowSettings, WindowsSettings};
@@ -263,6 +263,7 @@ mod native {
                 ),
                 Tools,
             >>()
+            .root::<SwarmDirector>()
             .root_with::<Boot<StudioPins>>(runtime.boot)
             .draws::<(StudioBoard,)>()
             .flags(|flags| {
