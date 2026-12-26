@@ -23,7 +23,7 @@ pub use draws::{Capsule, Draws, MarkDraw, Quad, Sample, ShadowDraw, Slices, Text
 pub use draws::{Focused, Hovered, Lit, Piece};
 pub use layer::{Inside, Layer, Opens, Side, Tip, anchor, anchors, contains};
 pub use reads::{Reads, Selected, Selects};
-pub use relay::{needs_relay, wrap_built};
+pub use relay::wrap_built;
 pub use stand::{Anchor, Jump, Keeps, Span, Stand};
 
 use crate::fonts::Measuring;
@@ -298,6 +298,12 @@ pub trait Widget: Debug + PartialEq + Send + 'static {
     fn selects(&self) -> Selects {
         Selects::Selectables
     }
+
+    /// Whether this widget's raised events use [`CarryTag`](crate::input::CarryTag) awaiting relay.
+    #[doc(hidden)]
+    fn carries_tag(&self) -> bool {
+        false
+    }
 }
 
 /// How a widget lays its children out.
@@ -512,6 +518,16 @@ pub trait Built: Debug + Send {
     fn boundary(&self, at: Vec2, style: &Style, laid: &Laid, measuring: &mut Measuring<'_>) -> u32;
     /// What its reader selects of what it holds.
     fn selects(&self) -> Selects;
+
+    /// Whether this built widget raises [`CarryTag`](crate::input::CarryTag) events awaiting relay.
+    #[doc(hidden)]
+    fn carries_tag(&self) -> bool;
+
+    /// Whether this built widget is wrapped in a `Relay` event adapter.
+    #[doc(hidden)]
+    fn is_relay(&self) -> bool {
+        false
+    }
 }
 
 /// `W`'s state read from `state`, the bytes its table keeps: one that does not read, which only a table not kept by
@@ -685,5 +701,9 @@ impl<W: Widget> Built for W {
 
     fn selects(&self) -> Selects {
         Widget::selects(self)
+    }
+
+    fn carries_tag(&self) -> bool {
+        Widget::carries_tag(self)
     }
 }

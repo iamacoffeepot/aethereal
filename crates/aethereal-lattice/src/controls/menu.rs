@@ -116,18 +116,22 @@ aethereal_ui::widget! {
 
 aethereal_ui::widget! {
     /// Right-click (`Trigger::Secondary`) cursor-anchored context menu that closes on selection, outside click, or
-    /// `Escape`.
+    /// `Escape`. Wraps caller-supplied `children` as the right-click target when provided, or renders a labelled
+    /// fallback anchor when `children` is empty.
     pub struct ContextMenu {
         palette: Palette,
-        label: Str,
+        label: Str = Str::from_static(""),
         tone: Tone = Tone::Ghost,
         entries: MenuItems,
     }
     raises choose(MenuChosen);
 
     Popup { .., trigger: Trigger::Secondary, side: Side::Below, modal: false, inside: Inside::Closes,
-        Row { style: context_anchor(&palette, tone),
-            Text { style: mono_small(&palette, tone.label()), text: label }
+        Stack {
+            Row { show: children.is_empty(), style: context_anchor(&palette, tone),
+                Text { style: mono_small(&palette, tone.label()), text: label }
+            }
+            Column { show: !children.is_empty(), children }
         }
         Column { style: menu_panel(&palette), items: entries.0 as item key item.id,
             Column {

@@ -11,7 +11,7 @@ mod raised;
 mod raises;
 
 pub use raised::{Erased, Event, Raised, erase_raised};
-pub use raises::{CarryTag, DefaultWith, Raises, Raising, raising};
+pub use raises::{CarryTag, DefaultWith, Raises, Raising, is_carry_tag, raising};
 
 use crate::fonts::Measuring;
 use crate::style::Style;

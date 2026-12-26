@@ -44,7 +44,7 @@ use crate::spans;
 use crate::style;
 use core::cell::RefCell;
 use core::ptr;
-use proc_macro2::{Literal, TokenStream};
+use proc_macro2::{Literal, Span, TokenStream};
 use quote::{format_ident, quote, quote_spanned};
 use syn::spanned::Spanned;
 use syn::{ExprClosure, Ident, Index, Path, Type};
@@ -572,32 +572,16 @@ impl<'markup> Emitter<'markup> {
             return self.memo(element, path, place, scope, &screen, &widget);
         }
         let Listing { widget, children, built, lines } = listing(widget, children, listed, span);
-        let segment = &place.segment;
-        let base_node = match (styling, &element.look) {
-            (Styling::Own, Look::Unstyled) => {
-                quote_spanned!(span=> ::aethereal_ui::Element::node(#widget, #segment, #children))
-            }
-            (Styling::Own, look) => {
-                let style = Self::look(look);
-                quote_spanned!(span=> ::aethereal_ui::Element::styled(#widget, #segment, #style, #children))
-            }
-            (Styling::Given(style), _) => {
-                quote_spanned!(span=> ::aethereal_ui::Element::styled(#widget, #segment, #style, #children))
-            }
-        };
+        let (relay_setup, base_node) =
+            self.widget_node(element, &widget, &place.segment, &children, styling, scope, carries_payload, span);
         let node = match lines {
             Some(lines) => quote_spanned!(span=> (#base_node).with_lines(#lines)),
             None => base_node,
         };
         let drag = self.drag(element);
         let drop = self.drop(element);
-        let (relay_setup, relay_tail) = if carries_payload {
-            self.relay(element, scope)
-        } else {
-            (TokenStream::new(), TokenStream::new())
-        };
 
-        quote!({ #before #event_setup #relay_setup #built #node #drag #drop #relay_tail })
+        quote!({ #before #event_setup #relay_setup #built #node #drag #drop })
     }
 
     /// Emits event field entries and an optional setup binding for `DefaultWith` rest defaults.
@@ -634,8 +618,60 @@ impl<'markup> Emitter<'markup> {
         (event_setup, first_event_local)
     }
 
-    /// Emits value bindings and `.relay(...)` tail for a `widget!` element with one or more parameterized `raises`.
-    fn relay(&self, element: &Element, scope: &Scope) -> (TokenStream, TokenStream) {
+    /// Builds the `Element::node`, `Element::styled`, or `Element::build_relayed` expression for a widget element.
+    #[allow(clippy::too_many_arguments)]
+    fn widget_node(
+        &self,
+        element: &Element,
+        widget: &TokenStream,
+        segment: &TokenStream,
+        children: &TokenStream,
+        styling: &Styling,
+        scope: &Scope,
+        carries_payload: bool,
+        span: Span,
+    ) -> (TokenStream, TokenStream) {
+        if !carries_payload {
+            let node = match (styling, &element.look) {
+                (Styling::Own, Look::Unstyled) => {
+                    quote_spanned!(span=> ::aethereal_ui::Element::node(#widget, #segment, #children))
+                }
+                (Styling::Own, look) => {
+                    let style = Self::look(look);
+                    quote_spanned!(span=> ::aethereal_ui::Element::styled(#widget, #segment, #style, #children))
+                }
+                (Styling::Given(style), _) => {
+                    quote_spanned!(span=> ::aethereal_ui::Element::styled(#widget, #segment, #style, #children))
+                }
+            };
+            return (TokenStream::new(), node);
+        }
+        let outer_event = self.raised();
+        let opt_style = match (styling, &element.look) {
+            (Styling::Own, Look::Unstyled) => quote!(::core::option::Option::None),
+            (Styling::Own, look) => {
+                let style = Self::look(look);
+                quote!(::core::option::Option::Some(#style))
+            }
+            (Styling::Given(style), _) => quote!(::core::option::Option::Some(#style)),
+        };
+        let (setup, events_arg, values_arg, map_arg) = self.relay_args(element, scope);
+        let node = quote_spanned!(span=>
+            ::aethereal_ui::Element::build_relayed::<#outer_event, _, _, _>(
+                #widget,
+                #segment,
+                #opt_style,
+                #children,
+                #events_arg,
+                #values_arg,
+                #map_arg,
+            )
+        );
+        (setup, node)
+    }
+
+    /// Emits value bindings and `Element::build_relayed` arguments for a `widget!` element with parameterized `raises`.
+    fn relay_args(&self, element: &Element, scope: &Scope) -> (TokenStream, TokenStream, TokenStream, TokenStream) {
         let mut setup = Vec::new();
         let mut event_exprs = Vec::new();
         let mut val_idents = Vec::new();
@@ -680,20 +716,16 @@ impl<'markup> Emitter<'markup> {
             }
         }
         let setup_tokens = quote!(#(#setup)*);
-        let tail_tokens = quote!(
-            .relay(
-                &(#(#event_exprs,)*),
-                &(#(#val_idents,)*),
-                |#events_param, #values_param, #raised_param| {
-                    match ::aethereal_ui::Raised::event(&#raised_param) {
-                        #(#arms)*
-                        _ => ::aethereal_ui::__private::erase_raised(#raised_param),
-                    }
-                },
-            )
-        );
+        let events_tokens = quote!(&(#(#event_exprs,)*));
+        let values_tokens = quote!(&(#(#val_idents,)*));
+        let map_tokens = quote!(|#events_param, #values_param, #raised_param| {
+            match ::aethereal_ui::Raised::event(&#raised_param) {
+                #(#arms)*
+                _ => ::aethereal_ui::__private::erase_raised(#raised_param),
+            }
+        });
 
-        (setup_tokens, tail_tokens)
+        (setup_tokens, events_tokens, values_tokens, map_tokens)
     }
 
     /// The node of `element`, a composite of the type at `path` marked `memo` in a screen's view, at `place`, read in
@@ -1174,7 +1206,7 @@ struct Listing {
 /// `widget` and `children` finished as `listed` says, written at `span`: a screen's list asks the widget's type
 /// whether it windows directly (`Scroll`) or slices as a flex section (`Column` / `Row`), and the compiler folds the
 /// unused branch away at compile time.
-fn listing(widget: TokenStream, children: TokenStream, listed: Listed, span: proc_macro2::Span) -> Listing {
+fn listing(widget: TokenStream, children: TokenStream, listed: Listed, span: Span) -> Listing {
     match listed {
         Listed::Fixed => Listing { widget, children, built: TokenStream::new(), lines: None },
         Listed::Whole => {
@@ -1241,8 +1273,8 @@ pub fn variant(method: &Ident) -> Ident {
 }
 
 /// Where a path is written, by its last segment, the widget's or style's own name.
-fn span_of(path: &Path) -> proc_macro2::Span {
-    path.segments.last().map_or_else(proc_macro2::Span::call_site, |last| last.ident.span())
+fn span_of(path: &Path) -> Span {
+    path.segments.last().map_or_else(Span::call_site, |last| last.ident.span())
 }
 
 /// Total number of markup elements rooted at `element` (inclusive).
@@ -1272,13 +1304,13 @@ fn widget_rest(rest_fallback: RestFallback, carries_payload: bool, first_event_l
 #[derive(Clone, Copy)]
 enum RestFallback {
     Done,
-    Default(proc_macro2::Span),
+    Default(Span),
 }
 
 /// Fills omitted defaultable fields on stock widgets and reports whether `..` still needs a `Default` / `DefaultWith`
 /// struct tail. Generic event widgets (`Button`, `Toggle`, `Slider`, `TextInput`, `Tabs`) and `Picture` expand their
 /// optional fields explicitly on `..` so their screen event enum `E` never needs `Default`.
-fn fill_stock_defaults(element: &Element, entries: &mut Vec<TokenStream>, span: proc_macro2::Span) -> RestFallback {
+fn fill_stock_defaults(element: &Element, entries: &mut Vec<TokenStream>, span: Span) -> RestFallback {
     let defaulted = matches!(element.rest, Rest::Defaulted(_));
     let mut add = |name: &str, value: TokenStream| {
         if !element.has_setting(name) {

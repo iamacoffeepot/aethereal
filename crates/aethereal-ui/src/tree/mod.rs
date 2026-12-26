@@ -23,11 +23,12 @@ pub use shape::{Reshaped, Shape, Was};
 use crate::drag::{DragSource, DropTarget};
 use crate::input::{CarryTag, Erased, Raised};
 use crate::style::Style;
-use crate::widget::{Built, Lines, Widget, needs_relay, wrap_built};
+use crate::widget::{Arrange, Built, Draws, Laid, Lines, Stateless, Widget, wrap_built};
 use crate::widgets::Stack;
 use aethereal_data::{Bare, Boundary, Decode, DecodeError, Encode, EncodeError, Plain, Reader, Schema, Str, Writer};
 use core::borrow::Borrow;
 use core::ops::Deref;
+use core::sync::atomic::{AtomicUsize, Ordering};
 use core::{fmt, mem};
 use std::sync::Arc;
 
@@ -413,21 +414,79 @@ impl Node {
         self.extras.name()
     }
 
-    /// Wraps every interactive widget in this subtree so any [`CarryTag`] event it raises is translated into an outer
-    /// screen event by `map`. Used by `widget!` composites emitting parameterized `raises` events.
+    /// A temporary placeholder node marking a `widget!` composite's `children` slot while [`Self::relay_carrying`]
+    /// walks only the composite's own template before caller `children` are spliced back in via [`Self::splice_slot`].
     #[doc(hidden)]
     #[must_use]
-    pub fn relay<E, V, F>(mut self, events: &E, values: &V, map: F) -> Self
+    pub fn slot_sentinel(token: usize) -> Self {
+        Self::new(Segment::Place(0), SlotSentinel { token }, Style::default(), Vec::new())
+    }
+
+    /// Replaces the [`Self::slot_sentinel`] identified by `token` inside this template with caller-supplied `children`,
+    /// never descending into `children` themselves.
+    #[doc(hidden)]
+    pub fn splice_slot(&mut self, token: usize, children: Vec<Self>) {
+        let mut stack = vec![self];
+        while let Some(node) = stack.pop() {
+            let found = node.children.iter().position(|child| {
+                child.widget.as_any().downcast_ref::<SlotSentinel>().is_some_and(|slot| slot.token == token)
+            });
+            if let Some(index) = found {
+                if node.children.len() == 1 {
+                    node.children = children;
+                } else {
+                    node.children.splice(index..=index, children);
+                }
+                return;
+            }
+            for child in &mut node.children {
+                stack.push(child);
+            }
+        }
+    }
+
+    /// Appends caller-supplied `children` to this node's child list after [`Self::relay_carrying`] has run on a
+    /// composite without an explicit `children` slot.
+    #[doc(hidden)]
+    pub fn append_children(&mut self, children: Vec<Self>) {
+        self.children.extend(children);
+    }
+
+    /// Wraps this node's own widget in a `Relay` if and only if it carries [`CarryTag`] events, without touching its
+    /// children. Used in O(1) for primitive widgets inside `widget!` composites with parameterized `raises`.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn relay_self<Out, E, V, F>(mut self, events: &E, values: &V, map: F) -> Self
     where
+        Out: 'static,
+        E: fmt::Debug + PartialEq + Clone + Send + 'static,
+        V: fmt::Debug + PartialEq + Clone + Send + 'static,
+        F: Fn(&E, &V, Raised<CarryTag>) -> Raised<Erased> + Copy + Send + 'static,
+    {
+        if self.widget.carries_tag() {
+            let inner = mem::replace(&mut self.widget, Box::new(Stack));
+            self.widget = wrap_built::<Out, E, V, F>(inner, events.clone(), values.clone(), map);
+        }
+
+        self
+    }
+
+    /// Walks this composite's own template subtree (before caller `children` are spliced in) and wraps ONLY widgets
+    /// whose [`Built::carries_tag`] is `true`.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn relay_carrying<Out, E, V, F>(mut self, events: &E, values: &V, map: F) -> Self
+    where
+        Out: 'static,
         E: fmt::Debug + PartialEq + Clone + Send + 'static,
         V: fmt::Debug + PartialEq + Clone + Send + 'static,
         F: Fn(&E, &V, Raised<CarryTag>) -> Raised<Erased> + Copy + Send + 'static,
     {
         let mut stack = vec![&mut self];
         while let Some(node) = stack.pop() {
-            if needs_relay(&*node.widget) {
+            if node.widget.carries_tag() {
                 let inner = mem::replace(&mut node.widget, Box::new(Stack));
-                node.widget = wrap_built(inner, events.clone(), values.clone(), map);
+                node.widget = wrap_built::<Out, E, V, F>(inner, events.clone(), values.clone(), map);
             }
             for child in &mut node.children {
                 stack.push(child);
@@ -435,6 +494,38 @@ impl Node {
         }
 
         self
+    }
+
+    /// Counts total nodes in this subtree (including `self`).
+    #[must_use]
+    pub fn node_count(&self) -> usize {
+        let mut count = 0;
+        let mut stack = vec![self];
+        while let Some(node) = stack.pop() {
+            count += 1;
+            for child in &node.children {
+                stack.push(child);
+            }
+        }
+
+        count
+    }
+
+    /// Counts how many nodes in this subtree are wrapped in an event `Relay` adapter.
+    #[must_use]
+    pub fn relay_count(&self) -> usize {
+        let mut count = 0;
+        let mut stack = vec![self];
+        while let Some(node) = stack.pop() {
+            if node.widget.is_relay() {
+                count += 1;
+            }
+            for child in &node.children {
+                stack.push(child);
+            }
+        }
+
+        count
     }
 
     /// Tags this node with its flex section's windowed `lines` metadata (emitted by `view!` / `part!` for `Column`
@@ -550,6 +641,37 @@ impl Tree {
 
         rest.iter().try_fold(&self.root, |node, segment| node.child(*segment))
     }
+
+    /// Counts how many nodes in this tree are wrapped in an event `Relay` adapter.
+    #[must_use]
+    pub fn relay_count(&self) -> usize {
+        self.root.relay_count()
+    }
+}
+
+static NEXT_SLOT_TOKEN: AtomicUsize = AtomicUsize::new(1);
+
+/// Allocates a unique token identifying a `widget!` composite's `children` slot across nested `build_relayed` calls.
+#[doc(hidden)]
+#[must_use]
+pub fn next_slot_token() -> usize {
+    NEXT_SLOT_TOKEN.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Internal sentinel placeholder kept only during `Element::build_relayed` and replaced before the tree is returned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SlotSentinel {
+    token: usize,
+}
+
+impl Widget for SlotSentinel {
+    type State = Stateless;
+
+    fn arrange(&self) -> Arrange {
+        Arrange::Leaf
+    }
+
+    fn draw(&self, _: &Stateless, _: &Style, _: &Laid, _: &mut Draws<'_, '_>) {}
 }
 
 /// A tree's nodes in tree order, and the items left out because a sibling before each had its key; where each node

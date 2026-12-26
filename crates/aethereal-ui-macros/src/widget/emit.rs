@@ -58,6 +58,7 @@ pub fn composite(composite: &Composite, checked: &Checked) -> TokenStream {
     let own = Emitter::look(&root.look);
     let emitter = Emitter::new(Owner::Composite { appended: slot_ident.as_ref(), raises: &raise_specs });
     let tree = emitter.composite(root, &Scope::of(params), &segment, &style, &appended);
+    let build_relayed = build_relayed_method(raises, children_slot.is_some(), &segment, &appended);
 
     quote! {
         #(#attrs)*
@@ -96,6 +97,8 @@ pub fn composite(composite: &Composite, checked: &Checked) -> TokenStream {
                 #slot_binding
                 #tree
             }
+
+            #build_relayed
         }
     }
 }
@@ -172,4 +175,85 @@ fn derives_default(attrs: &[Attribute]) -> bool {
         });
         found
     })
+}
+
+/// Emits `Element::build_relayed` for composites declaring `raises`, keeping caller-supplied `children` out of
+/// `relay_carrying` so caller subtrees are never walked or wrapped.
+fn build_relayed_method(
+    raises: &[RaisedDecl],
+    has_children_slot: bool,
+    segment: &Ident,
+    appended: &Ident,
+) -> TokenStream {
+    if raises.is_empty() {
+        return TokenStream::new();
+    }
+    let body = if has_children_slot {
+        quote! {
+            if #appended.is_empty() {
+                let __node = match __style {
+                    ::core::option::Option::Some(__s) => {
+                        ::aethereal_ui::Element::styled(self, #segment, __s, #appended)
+                    }
+                    ::core::option::Option::None => ::aethereal_ui::Element::node(self, #segment, #appended),
+                };
+                return __node.relay_carrying::<__Out, _, _, _>(__events, __values, __map);
+            }
+            let __token = ::aethereal_ui::__private::next_slot_token();
+            let __placeholder = ::std::vec![::aethereal_ui::Node::slot_sentinel(__token)];
+            let __node = match __style {
+                ::core::option::Option::Some(__s) => {
+                    ::aethereal_ui::Element::styled(self, #segment, __s, __placeholder)
+                }
+                ::core::option::Option::None => ::aethereal_ui::Element::node(self, #segment, __placeholder),
+            };
+            let mut __relayed = __node.relay_carrying::<__Out, _, _, _>(__events, __values, __map);
+            __relayed.splice_slot(__token, #appended);
+
+            __relayed
+        }
+    } else {
+        quote! {
+            let __empty = ::std::vec::Vec::new();
+            let __node = match __style {
+                ::core::option::Option::Some(__s) => {
+                    ::aethereal_ui::Element::styled(self, #segment, __s, __empty)
+                }
+                ::core::option::Option::None => ::aethereal_ui::Element::node(self, #segment, __empty),
+            };
+            let mut __relayed = __node.relay_carrying::<__Out, _, _, _>(__events, __values, __map);
+            if !#appended.is_empty() {
+                __relayed.append_children(#appended);
+            }
+
+            __relayed
+        }
+    };
+
+    quote! {
+        fn build_relayed<__Out, __Ev, __Val, __Map>(
+            self,
+            #segment: ::aethereal_ui::Segment,
+            __style: ::core::option::Option<::aethereal_ui::Style>,
+            #appended: ::std::vec::Vec<::aethereal_ui::Node>,
+            __events: &__Ev,
+            __values: &__Val,
+            __map: __Map,
+        ) -> ::aethereal_ui::Node
+        where
+            __Out: 'static,
+            __Ev: ::core::fmt::Debug + ::core::cmp::PartialEq + ::core::clone::Clone + ::core::marker::Send + 'static,
+            __Val: ::core::fmt::Debug + ::core::cmp::PartialEq + ::core::clone::Clone + ::core::marker::Send + 'static,
+            __Map: ::core::ops::Fn(
+                &__Ev,
+                &__Val,
+                ::aethereal_ui::Raised<::aethereal_ui::__private::CarryTag>,
+            ) -> ::aethereal_ui::Raised<::aethereal_ui::__private::Erased>
+                + ::core::marker::Copy
+                + ::core::marker::Send
+                + 'static,
+        {
+            #body
+        }
+    }
 }

@@ -13,6 +13,7 @@
 //! event type or a composite's `E`, through [`Raising`].
 
 use super::Event;
+use core::any::TypeId;
 
 /// An event a widget may raise, set where markup writes it and raising nothing where markup leaves it out: a text
 /// input's `submit`. An event a widget must raise is its event type itself, `E`.
@@ -67,7 +68,13 @@ pub trait DefaultWith<E> {
 }
 
 /// Internal event tag passed to child elements inside a `widget!` composite when attaching typed payloads to
-/// parameterized `raises` events via [`Node::relay`](crate::Node::relay).
+/// parameterized `raises` events via [`Element::build_relayed`](crate::Element::build_relayed).
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CarryTag(pub u8);
+
+/// Whether `E` is the internal [`CarryTag`] placeholder event awaiting relay.
+#[must_use]
+pub fn is_carry_tag<E: 'static>() -> bool {
+    TypeId::of::<E>() == TypeId::of::<CarryTag>()
+}

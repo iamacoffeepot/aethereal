@@ -235,6 +235,7 @@ pub mod __private {
     pub use crate::drag::Lent;
     pub use crate::input::{CarryTag, Erased, erase_raised};
     pub use crate::literal::{Literal, Template};
+    pub use crate::tree::next_slot_token;
     pub use crate::view::{EventArg, assert_handed};
     pub use aethereal_actor::{
         Answer, Answered, Anyone, Carries, Fault, Handles, On, Path, Prepare, ProtocolRef, Receives, Slept, Speaks,

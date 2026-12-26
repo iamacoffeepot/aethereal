@@ -677,3 +677,87 @@ fn tooltip_shorthand_reveals_on_hover_with_zero_contrast_or_layout_findings() ->
 
     Ok(())
 }
+
+#[test]
+fn context_menu_children_slot_1000_nodes_allocates_only_o_menu_items_relays() {
+    // Catches `Node::relay` walking caller `children` or wrapping passive/tooltip/button descendants when a 1,000+ node
+    // subtree is wrapped in `ContextMenu` (both directly and inside an outer parameterized `widget!`).
+    use aethereal_ui::widgets::{Button, Column, Text};
+    use aethereal_ui::{DefaultWith, Element, Node, Segment};
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Ev {
+        Menu,
+        Pane,
+        Row,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct CtxRow {
+        id: u32,
+        label: Str,
+    }
+
+    aethereal_ui::widget! {
+        struct StudioOutlinerRows {
+            rows: Vec<CtxRow>,
+        }
+        raises select_row;
+
+        Column { items: rows as row key row.id,
+            Button { tooltip: "Inspect node", click => select_row,
+                Text { text: row.label }
+            }
+        }
+    }
+
+    aethereal_ui::widget! {
+        struct StudioContextPane {
+            palette: Palette,
+            entries: MenuItems,
+        }
+        raises pane_action(u32);
+
+        ContextMenu { .., palette: palette, entries: entries, choose => pane_action(7),
+            children
+        }
+    }
+
+    fn count_nodes(root: &Node) -> usize {
+        root.node_count()
+    }
+
+    let palette = Palette::of(Theme::Lichen, Opacity::Solid);
+    // 5 menu entries: 4 enabled (each builds 1 raising Button) + 1 disabled (Row, 0 relays).
+    let entries = MenuItems::from_iter([
+        MenuItemSpec::action(1, "Rename"),
+        MenuItemSpec::action(2, "Duplicate"),
+        MenuItemSpec::action(3, "Archive"),
+        MenuItemSpec { enabled: false, ..MenuItemSpec::action(4, "Locked") },
+        MenuItemSpec::danger(5, "Delete"),
+    ]);
+    // 250 rows * 4+ nodes/row (Tooltip + Button + Text + tip Text) = 1,000+ caller child nodes.
+    let rows: Vec<CtxRow> =
+        (0..250_u32).map(|id| CtxRow { id, label: Str::copy_str(&format!("Node {id:04}")) }).collect();
+
+    let outliner_a = StudioOutlinerRows { rows: rows.clone(), select_row: Ev::Row }.node(Segment::Place(0), Vec::new());
+    let direct_ctx =
+        ContextMenu { palette, entries: entries.clone(), choose: Ev::Menu, ..DefaultWith::default_with(Ev::Menu) }
+            .node(Segment::Place(0), vec![outliner_a]);
+    assert!(count_nodes(&direct_ctx) >= 1_000, "direct ContextMenu subtree must contain >= 1,000 nodes");
+    assert_eq!(
+        direct_ctx.relay_count(),
+        4,
+        "direct ContextMenu with 1,000+ caller children must allocate ONLY O(enabled_menu_items) Relays"
+    );
+
+    let outliner_b = StudioOutlinerRows { rows, select_row: Ev::Row }.node(Segment::Place(0), Vec::new());
+    let nested_pane =
+        StudioContextPane { palette, entries, pane_action: Ev::Pane }.node(Segment::Place(0), vec![outliner_b]);
+    assert!(count_nodes(&nested_pane) >= 1_000, "nested ContextMenu subtree must contain >= 1,000 nodes");
+    assert_eq!(
+        nested_pane.relay_count(),
+        4,
+        "nested parameterized widget! wrapping ContextMenu + 1,000+ caller children must allocate ONLY O(enabled_menu_items) Relays"
+    );
+}

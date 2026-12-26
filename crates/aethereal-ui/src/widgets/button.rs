@@ -4,7 +4,7 @@
 //! the hand.
 
 use super::press::{PRESSES, Press, drop_ring, shade};
-use crate::input::{Event, Hears, Input, Key, Pointing, Raised, Raising, Used};
+use crate::input::{Event, Hears, Input, Key, Pointing, Raised, Raising, Used, is_carry_tag};
 use crate::style::Style;
 use crate::widget::{Arrange, Draws, Laid, Widget};
 use aethereal_render::draw_list::Pointer;
@@ -37,6 +37,10 @@ impl<E: Event> Raising for Button<E> {
 
 impl<E: Event> Widget for Button<E> {
     type State = Press;
+
+    fn carries_tag(&self) -> bool {
+        is_carry_tag::<E>()
+    }
 
     fn arrange(&self) -> Arrange {
         Arrange::Stack

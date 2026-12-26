@@ -8,7 +8,7 @@
 
 use super::press::{drop_ring, ring};
 use crate::fonts::Measuring;
-use crate::input::{Event, Hears, Input, Key, KeyCode, Pointing, Raised, Raises, Raising, Used};
+use crate::input::{Event, Hears, Input, Key, KeyCode, Pointing, Raised, Raises, Raising, Used, is_carry_tag};
 use crate::style::Style;
 use crate::widget::{Arrange, Draws, Laid, Offer, Offered, Quad, Sample, Widget};
 use aethereal_data::Plain;
@@ -174,6 +174,10 @@ impl<E: Event> Raising for Slider<E> {
 
 impl<E: Event> Widget for Slider<E> {
     type State = Sliding;
+
+    fn carries_tag(&self) -> bool {
+        is_carry_tag::<E>()
+    }
 
     fn arrange(&self) -> Arrange {
         Arrange::Leaf

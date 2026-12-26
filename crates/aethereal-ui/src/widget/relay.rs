@@ -1,59 +1,44 @@
 //! Event-rewriting [`Built`] adapter used by `widget!` composites with parameterized `raises` events.
 //!
 //! Wraps a child widget's [`Built`] object so every method delegates identically (layout, measurement, drawing, focus,
-//! state kind, and pointer cursor are unchanged) while any [`CarryTag`](crate::input::CarryTag) event raised during
-//! input is rewritten into the enclosing composite's typed [`Raised`] event.
+//! state kind, and pointer cursor are unchanged) while any [`CarryTag`] event raised during input is rewritten into
+//! the enclosing composite's typed [`Raised`] event.
 
 use super::{Arrange, Built, Draws, Keeps, Laid, Lines, Offer, Reads, Selects, Stand, Tip};
-use crate::child::Calling;
 use crate::fonts::Measuring;
-use crate::input::{CarryTag, Erased, Hears, Input, Key, Pointing, Raised, Used};
+use crate::input::{CarryTag, Erased, Hears, Input, Key, Pointing, Raised, Used, is_carry_tag};
 use crate::style::{Edges, Style};
-use crate::widgets::{Column, Picture, Row, Stack, Svg, Text};
 use aethereal_data::KindId;
 use aethereal_math::Vec2;
 use aethereal_render::draw_list::Pointer;
 use aethereal_render::text::Colour;
 use core::any::Any;
 use core::fmt;
+use core::marker::PhantomData;
 
-/// Wraps `inner` with an event-rewriting relay that translates [`CarryTag`] events into outer screen events using
+/// Wraps `inner` with an event-rewriting relay that translates [`CarryTag`] events into outer `Out` events using
 /// `events`, `values`, and `map`.
-pub fn wrap_built<E, V, F>(inner: Box<dyn Built>, events: E, values: V, map: F) -> Box<dyn Built>
+pub fn wrap_built<Out, E, V, F>(inner: Box<dyn Built>, events: E, values: V, map: F) -> Box<dyn Built>
 where
+    Out: 'static,
     E: fmt::Debug + PartialEq + Clone + Send + 'static,
     V: fmt::Debug + PartialEq + Clone + Send + 'static,
     F: Fn(&E, &V, Raised<CarryTag>) -> Raised<Erased> + Copy + Send + 'static,
 {
-    Box::new(Relay { inner, events, values, map })
-}
-
-/// Whether `widget` may raise events and therefore needs a [`Relay`] wrapper when inside a parameterized-`raises`
-/// subtree. Skips passive/downcast primitives (`Svg`, `Picture`, `Calling`, `Text`, `Column`, `Row`, `Stack`) so
-/// renderer resource collection and child-actor slots keep direct downcasts untouched.
-pub fn needs_relay(widget: &dyn Built) -> bool {
-    let any = widget.as_any();
-    let passive = any.is::<Svg>()
-        || any.is::<Picture>()
-        || any.is::<Calling>()
-        || any.is::<Text>()
-        || any.is::<Column>()
-        || any.is::<Row>()
-        || any.is::<Stack>();
-
-    !passive
+    Box::new(Relay { inner, events, values, map, output: PhantomData::<fn() -> Out> })
 }
 
 /// Transparent [`Built`] wrapper that rewrites [`CarryTag`] events raised by `inner` while forwarding every other
 /// operation unchanged.
-struct Relay<E, V, F> {
+struct Relay<Out, E, V, F> {
     inner: Box<dyn Built>,
     events: E,
     values: V,
     map: F,
+    output: PhantomData<fn() -> Out>,
 }
 
-impl<E, V, F> fmt::Debug for Relay<E, V, F>
+impl<Out, E, V, F> fmt::Debug for Relay<Out, E, V, F>
 where
     E: fmt::Debug,
     V: fmt::Debug,
@@ -68,7 +53,7 @@ where
     }
 }
 
-impl<E, V, F> Relay<E, V, F>
+impl<Out, E, V, F> Relay<Out, E, V, F>
 where
     F: Fn(&E, &V, Raised<CarryTag>) -> Raised<Erased> + Copy + Send + 'static,
 {
@@ -83,14 +68,23 @@ where
     }
 }
 
-impl<E, V, F> Built for Relay<E, V, F>
+impl<Out, E, V, F> Built for Relay<Out, E, V, F>
 where
+    Out: 'static,
     E: fmt::Debug + PartialEq + Clone + Send + 'static,
     V: fmt::Debug + PartialEq + Clone + Send + 'static,
     F: Fn(&E, &V, Raised<CarryTag>) -> Raised<Erased> + Copy + Send + 'static,
 {
     fn as_any(&self) -> &dyn Any {
         self
+    }
+
+    fn carries_tag(&self) -> bool {
+        is_carry_tag::<Out>()
+    }
+
+    fn is_relay(&self) -> bool {
+        true
     }
 
     fn same(&self, other: &dyn Built) -> bool {
