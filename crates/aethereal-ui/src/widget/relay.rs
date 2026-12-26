@@ -7,6 +7,7 @@
 use super::{Arrange, Built, Draws, Keeps, Laid, Lines, Offer, Reads, Selects, Stand, Tip};
 use crate::fonts::Measuring;
 use crate::input::{CarryTag, Erased, Hears, Input, Key, Pointing, Raised, Used, is_carry_tag};
+use crate::pixels::Pixels;
 use crate::style::{Edges, Style};
 use crate::svg::SvgSource;
 use aethereal_data::KindId;
@@ -186,6 +187,10 @@ where
         self.inner.hears()
     }
 
+    fn modal_hears(&self) -> Hears {
+        self.inner.modal_hears()
+    }
+
     fn presses_within(&self) -> bool {
         self.inner.presses_within()
     }
@@ -206,9 +211,27 @@ where
         self.inner.svg_source()
     }
 
+    fn picture(&self) -> Option<&Pixels> {
+        self.inner.picture()
+    }
+
     fn pointed(&self, state: &mut Vec<u8>, pointing: Pointing, input: &mut Input<'_, '_>) {
         let start = input.raised_len();
         self.inner.pointed(state, pointing, input);
+        self.rewrite(input, start);
+    }
+
+    fn wheel(&self, state: &mut Vec<u8>, delta: Vec2, input: &mut Input<'_, '_>) -> Used {
+        let start = input.raised_len();
+        let used = self.inner.wheel(state, delta, input);
+        self.rewrite(input, start);
+
+        used
+    }
+
+    fn dismissed(&self, state: &mut Vec<u8>, input: &mut Input<'_, '_>) {
+        let start = input.raised_len();
+        self.inner.dismissed(state, input);
         self.rewrite(input, start);
     }
 

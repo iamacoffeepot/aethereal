@@ -28,6 +28,7 @@ pub use stand::{Anchor, Jump, Keeps, Span, Stand};
 
 use crate::fonts::Measuring;
 use crate::input::{Hears, Input, Key, Pointing, Used};
+use crate::pixels::Pixels;
 use crate::style::{Edges, Style};
 use crate::svg::SvgSource;
 use aethereal_data::{Budget, Kind, KindId, Plain, from_bytes, to_bytes};
@@ -218,6 +219,11 @@ pub trait Widget: Debug + PartialEq + Send + 'static {
         Hears::Keys(&[])
     }
 
+    /// What keys an open modal popup hears while it is the topmost modal, even when no widget inside it holds focus.
+    fn modal_hears(&self) -> Hears {
+        Hears::Keys(&[])
+    }
+
     /// Whether a press on a widget within it that cannot hold focus focuses it: its children are its own face, as a
     /// button's label and the panel behind it are, rather than content of their own, as a scroll's rows and a tab's
     /// panel are, which a press reaches past them. By default, they are content.
@@ -250,9 +256,28 @@ pub trait Widget: Debug + PartialEq + Send + 'static {
         None
     }
 
+    /// Optional decoded [`Pixels`] drawn by this widget so the screen makes and retains its GPU texture.
+    fn picture(&self) -> Option<&Pixels> {
+        None
+    }
+
     /// Takes in what the pointer did at it.
     fn pointed(&self, state: &mut Self::State, pointing: Pointing, input: &mut Input<'_, '_>) {
         let _ = (state, pointing, input);
+    }
+
+    /// Takes in a pointer wheel turn of `delta` in surface pixels over this widget or its descendants, returning
+    /// [`Used::Used`] when consumed so surrounding scrolls do not also scroll.
+    fn wheel(&self, state: &mut Self::State, delta: Vec2, input: &mut Input<'_, '_>) -> Used {
+        let _ = (state, delta, input);
+
+        Used::Passed
+    }
+
+    /// Called when the screen dismisses this open popup via `Escape` or a press outside its content, allowing
+    /// controlled popups to raise a close event to their owning screen.
+    fn dismissed(&self, state: &mut Self::State, input: &mut Input<'_, '_>) {
+        let _ = (state, input);
     }
 
     /// Takes in a key pressed while it has its screen's focus, and says whether it used it.
@@ -497,6 +522,8 @@ pub trait Built: Debug + Send {
     fn tabbable(&self) -> bool;
     /// What it hears while it has its screen's focus.
     fn hears(&self) -> Hears;
+    /// What it hears while it is the topmost open modal popup.
+    fn modal_hears(&self) -> Hears;
     /// Whether a press on a widget within it that cannot hold focus focuses it.
     fn presses_within(&self) -> bool;
     /// Whether this widget is currently held down by a main-button press while hovered, its state read from `state`.
@@ -507,8 +534,14 @@ pub trait Built: Debug + Send {
     fn disabled(&self) -> bool;
     /// Optional SVG document rendered as an MSDF mark by this widget.
     fn svg_source(&self) -> Option<&SvgSource>;
+    /// Optional decoded [`Pixels`] drawn by this widget.
+    fn picture(&self) -> Option<&Pixels>;
     /// Takes in what the pointer did at it, its state read from and written back to `state`.
     fn pointed(&self, state: &mut Vec<u8>, pointing: Pointing, input: &mut Input<'_, '_>);
+    /// Takes in a pointer wheel turn of `delta`, returning whether it was consumed.
+    fn wheel(&self, state: &mut Vec<u8>, delta: Vec2, input: &mut Input<'_, '_>) -> Used;
+    /// Called when the screen dismisses this open popup.
+    fn dismissed(&self, state: &mut Vec<u8>, input: &mut Input<'_, '_>);
     /// Takes in a key, its state read from and written back to `state`, and says whether it used it.
     fn key(&self, state: &mut Vec<u8>, key: &Key, input: &mut Input<'_, '_>) -> Used;
     /// Takes in typed text, its state read from and written back to `state`.
@@ -659,6 +692,10 @@ impl<W: Widget> Built for W {
         Widget::hears(self)
     }
 
+    fn modal_hears(&self) -> Hears {
+        Widget::modal_hears(self)
+    }
+
     fn presses_within(&self) -> bool {
         Widget::presses_within(self)
     }
@@ -679,8 +716,20 @@ impl<W: Widget> Built for W {
         Widget::svg_source(self)
     }
 
+    fn picture(&self) -> Option<&Pixels> {
+        Widget::picture(self)
+    }
+
     fn pointed(&self, state: &mut Vec<u8>, pointing: Pointing, input: &mut Input<'_, '_>) {
         changed::<W, ()>(state, |state| Widget::pointed(self, state, pointing, input));
+    }
+
+    fn wheel(&self, state: &mut Vec<u8>, delta: Vec2, input: &mut Input<'_, '_>) -> Used {
+        changed::<W, Used>(state, |state| Widget::wheel(self, state, delta, input))
+    }
+
+    fn dismissed(&self, state: &mut Vec<u8>, input: &mut Input<'_, '_>) {
+        changed::<W, ()>(state, |state| Widget::dismissed(self, state, input));
     }
 
     fn key(&self, state: &mut Vec<u8>, key: &Key, input: &mut Input<'_, '_>) -> Used {

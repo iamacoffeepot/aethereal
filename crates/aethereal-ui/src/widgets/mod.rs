@@ -6,6 +6,7 @@ mod bar;
 mod button;
 mod containers;
 mod image;
+mod lightbox;
 mod picture;
 mod popup;
 mod press;
@@ -26,6 +27,10 @@ pub use bar::{Bar, Fill};
 pub use button::Button;
 pub use containers::{Column, Grid, Row, Stack};
 pub use image::{Image, Region, Texture};
+pub use lightbox::{
+    LIGHTBOX_MAX_PAN_PIXELS, LIGHTBOX_MAX_ZOOM, LIGHTBOX_MIN_ZOOM, LIGHTBOX_ZOOM_STEP_FACTOR, Lightbox, LightboxAction,
+    LightboxFitMode, LightboxItem, LightboxState, LightboxTheme,
+};
 pub use picture::{Picture, PictureFit};
 pub use popup::{Opened, Popped, Popup, Trigger};
 pub use press::Press;

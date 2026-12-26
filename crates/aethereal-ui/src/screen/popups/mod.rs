@@ -29,7 +29,7 @@ pub(super) use layer::{Layers, Pending, lift, past_anchor, spans};
 use super::input::Heard;
 use super::orders::Orders;
 use super::{Fresh, Last, Screen, Worked, flat_of};
-use crate::input::Used;
+use crate::input::{Hears, Used};
 use crate::table::{Focus, Table};
 use crate::tree::{Flat, KeyPath, Node, Shape};
 use crate::widget::{Arrange, Built, Inside, Layer, Opens, Side, Tip, anchor, anchors, contains};
@@ -397,14 +397,39 @@ pub(super) fn boundary<'tree>(flat: &[Flat<'tree>], path: &KeyPath) -> Option<&'
         .rfind(|popup| contains(popup, path))
 }
 
+/// The path and keys heard by the topmost open modal popup among `flat`, if any.
+pub fn topmost_modal_keys(flat: &[Flat<'_>], surfaces: &[Surface], table: &Table) -> Option<(KeyPath, Hears)> {
+    let (at, popper) = topmost(flat, surfaces, table, |modal| modal)?;
+
+    Some((flat[at].path.clone(), popper.widget.modal_hears()))
+}
+
+/// Combined open popup state and topmost modal popup shortcut keys for key declaration.
+pub fn open_keys(
+    flat: &[Flat<'_>],
+    surfaces: &[Surface],
+    table: &Table,
+    focus_trap: Option<&KeyPath>,
+) -> (Open, Option<Hears>) {
+    let open = open(flat, surfaces, table, focus_trap);
+    let modal = topmost_modal_keys(flat, surfaces, table).map(|(_, listened)| listened);
+
+    (open, modal)
+}
+
 /// Keeps a state in `table` for each of `flat`, a tree's nodes in tree order, shuts each popup whose anchor has gone,
-/// and clears focus held by a widget that is hidden or inert; and answers where each node stands.
+/// and clears focus held by a widget that is hidden, inert, or behind an open modal; and answers where each node stands.
 pub(super) fn stood(flat: &[Flat<'_>], table: &mut Table) -> Vec<Surface> {
     table.refresh(flat);
     unanchored(flat, table);
     let surfaces = surfaces(flat, table);
+    let modal = topmost(flat, &surfaces, table, |modal| modal).map(|(at, _)| flat[at].path);
     let reachable = match table.focus() {
-        Focus::On(path) => flat.iter().zip(&surfaces).any(|(node, surface)| node.path == path && surface.reaches()),
+        Focus::On(path) => {
+            let live = flat.iter().zip(&surfaces).any(|(node, surface)| node.path == path && surface.reaches());
+            let in_modal = modal.is_none_or(|modal_path| path == modal_path || contains(modal_path, path));
+            live && in_modal
+        }
         Focus::Nowhere => true,
     };
     if !reachable {
@@ -617,15 +642,16 @@ impl Screen {
         orders
     }
 
-    /// Takes in a press `pressing` of any button: each open popup it landed outside of shuts, and each tooltip the
-    /// pointer is on is dismissed.
-    pub(super) fn pressed_in(&mut self, pressing: &Pressing) {
+    /// Takes in a press `pressing` of any button: each open popup it landed outside of shuts (notifying controlled
+    /// popups through `dismissed`), and each tooltip the pointer is on is dismissed.
+    pub(super) fn pressed_in(&mut self, pressing: &Pressing, heard: &mut Heard) {
         let Worked { last: Last::Built(tree), .. } = &*self.unkept else {
             return;
         };
         let Ok(poppers) = tree.picked(pops) else {
             return;
         };
+        let mut dismissed = Vec::new();
         for (path, node) in &poppers {
             let Some(popper) = popper(node.widget()) else {
                 continue;
@@ -639,6 +665,7 @@ impl Screen {
                     let was_open = popper.shut(&mut self.table, path);
                     if was_open {
                         self.fresh = Fresh::Stale;
+                        dismissed.push(path.clone());
                     }
                 }
                 Opens::Secondary { .. } | Opens::Hovered { .. } => {
@@ -648,6 +675,7 @@ impl Screen {
                     let was_open = popper.shut(&mut self.table, path);
                     if was_open {
                         self.fresh = Fresh::Stale;
+                        dismissed.push(path.clone());
                     }
                 }
                 Opens::Rested { .. } => {
@@ -667,6 +695,9 @@ impl Screen {
                     popper.tip_to(&mut self.table, path, next);
                 }
             }
+        }
+        for path in dismissed {
+            self.input(&path, heard, |widget, state, input| widget.dismissed(state, input));
         }
     }
 
@@ -736,7 +767,7 @@ impl Screen {
             return Used::Passed;
         };
         let popup = flat[at].path.clone();
-        popper.shut(&mut self.table, &popup);
+        let was_open = popper.shut(&mut self.table, &popup);
         self.fresh = Fresh::Stale;
         let within = match self.table.focus() {
             Focus::On(path) => contains(&popup, path),
@@ -744,11 +775,14 @@ impl Screen {
         };
         if within {
             let back = if self.widget(&popup).is_some_and(Built::focusable) {
-                Focus::On(popup)
+                Focus::On(popup.clone())
             } else {
                 Focus::Nowhere
             };
             self.refocus(back, heard);
+        }
+        if was_open {
+            self.input(&popup, heard, |widget, state, input| widget.dismissed(state, input));
         }
 
         Used::Used

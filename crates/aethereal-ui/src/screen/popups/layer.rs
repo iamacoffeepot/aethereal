@@ -188,11 +188,15 @@ pub fn lift(
     ),
 ) -> bool {
     let node = &flat[at];
-    let Some(shown) = in_view(laid) else {
-        conceal((node, flat), ends, surfaces);
-        return false;
+    let placed_against = if popper.side() == Side::Center {
+        screen
+    } else {
+        let Some(shown) = in_view(laid) else {
+            conceal((node, flat), ends, surfaces);
+            return false;
+        };
+        anchor_at.map_or(shown, |point| Rect2 { min: point, max: point })
     };
-    let placed_against = anchor_at.map_or(shown, |point| Rect2 { min: point, max: point });
     let policy = animator.policy();
     out.layers.open(at);
     if popper.modal() {
