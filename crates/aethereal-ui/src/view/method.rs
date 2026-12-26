@@ -26,6 +26,7 @@ use crate::input::{Event, Raised};
 use aethereal_actor::{Fault, Turn};
 use aethereal_data::{Kind, Plain};
 use aethereal_math::{Vec2, Vec3};
+use aethereal_render::text::Colour;
 use core::marker::PhantomData;
 
 /// What an event handler returns: either `()` (infallible) or `Result<(), Fault>`.
@@ -189,6 +190,33 @@ impl<T: Kind + Plain> Handed for EventData<T> {
 
     fn raise<E>(self, event: E) -> Raised<E> {
         Raised::data(event, &self.0)
+    }
+}
+
+/// Wire envelope for a 64-bit identifier handed via [`Raised::Data`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.ui.handed_u64")]
+struct HandedU64(u64);
+
+/// A 64-bit identifier handed by a widget (such as a toast notification or item key).
+impl Handed for u64 {
+    fn handed<E>(raised: Raised<E>) -> Result<Self, Raised<E>> {
+        EventData::<HandedU64>::handed(raised).map(|EventData(HandedU64(value))| value)
+    }
+
+    fn raise<E>(self, event: E) -> Raised<E> {
+        Raised::data(event, &HandedU64(self))
+    }
+}
+
+/// A linear-light colour handed by a colour picker widget.
+impl Handed for Colour {
+    fn handed<E>(raised: Raised<E>) -> Result<Self, Raised<E>> {
+        EventData::<Self>::handed(raised).map(|EventData(colour)| colour)
+    }
+
+    fn raise<E>(self, event: E) -> Raised<E> {
+        Raised::data(event, &self)
     }
 }
 

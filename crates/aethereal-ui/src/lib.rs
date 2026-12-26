@@ -164,8 +164,9 @@ pub use drag::{
 };
 pub use fonts::{Measuring, Unmeasured};
 pub use input::{
-    Clip, DefaultWith, Erased, Event, First, Hears, Held, Input, Key, KeyCode, Pointing, Raised, Raises, Raising,
-    Selecting, Used, raising,
+    Clip, DefaultWith, Erased, Event, First, Hears, Held, Input, Key, KeyCode, MAX_SHORTCUT_CODE_BYTES, Pointing,
+    Raised, Raises, Raising, Selecting, Shortcut, ShortcutBinding, ShortcutConflict, ShortcutMap, ShortcutModifiers,
+    ShortcutStyle, Used, is_carry_tag, raising,
 };
 #[doc(hidden)]
 pub use part::{Given, Maybe, Nothing};
@@ -229,8 +230,9 @@ pub mod prelude {
         Alignment, AnimChannel, Border, CallArea, Called, Controls, Cycle, DefaultWith, Distribute, DragSource,
         DropTarget, Easing, Edges, EventData, Gap, Inside, ItemKey, Key, KeyCode, KeyPath, Length, Motion,
         MotionPolicy, Node, Overflow, Part, Payload, PinConfig, PinName, Pinned, Placed, Raised, Raises, Resize, Rope,
-        Rows, Screen, Segment, Selects, SelfAlign, Shadow, Shaping, Side, Space, Spring, Str, Style, Subview,
-        SubviewNode, SvgSource, Target, Track, Transition, Tree, Unfocus, Unpin, View, Viewport, rgb, rgba, text,
+        Rows, Screen, Segment, Selects, SelfAlign, Shadow, Shaping, Shortcut, ShortcutBinding, ShortcutConflict,
+        ShortcutMap, ShortcutModifiers, ShortcutStyle, Side, Space, Spring, Str, Style, Subview, SubviewNode,
+        SvgSource, Target, Track, Transition, Tree, Unfocus, Unpin, View, Viewport, rgb, rgba, text,
     };
 }
 

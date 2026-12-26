@@ -20,6 +20,8 @@
 mod action;
 mod checkbox;
 mod chrome;
+mod color_picker;
+mod combobox;
 mod confirm;
 mod dropdown;
 mod feedback;
@@ -33,6 +35,8 @@ mod meter;
 mod modal;
 mod number;
 mod popover;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod power_tests;
 mod rows;
 mod segmented;
 mod split_pane;
@@ -43,6 +47,7 @@ mod tab;
 mod tag_editor;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
+mod toast;
 mod tone;
 mod tree;
 
@@ -51,6 +56,15 @@ pub use checkbox::Checkbox;
 pub use chrome::{
     ChipButton, ChromeButton, ChromeTab, GripBar, InlineTagInput, InputBox, PrimaryButton, RuleH, RuleV, TagBadge,
     TagChip, TooltipBox, input_box_field,
+};
+pub use color_picker::{
+    ColorAlphaBar, ColorDragging, ColorHueBar, ColorPicker, ColorPickerState, ColorPlane, ColorPresets, ColorSwatch,
+    ColorSwatchPicker, Hsva, colour_to_hsv, colour_to_srgb_bytes, format_hex_colour, hsv_to_colour, parse_hex_colour,
+};
+pub use combobox::{
+    Combobox, ComboboxEntries, ComboboxEntry, ComboboxState, CommandEntries, CommandEntry, CommandPalette,
+    CommandPaletteState, DEFAULT_MAX_VISIBLE_RESULTS, ListNav, SearchInput, filter_commands, filter_entries,
+    fuzzy_score,
 };
 pub use confirm::{ConfirmButton, ConfirmButtonProps, Confirmed};
 pub use dropdown::{Choice, Chosen, Dropdown, Options};
@@ -71,6 +85,9 @@ pub use split_pane::{
 pub use structure::{HeaderBar, ListRow};
 pub use tab::TabButton;
 pub use tag_editor::{TagEditor, TagEditorOut, TagEditorProps, TagSuggestion, tag_key};
+pub use toast::{
+    DEFAULT_MAX_VISIBLE_TOASTS, DEFAULT_TOAST_DURATION_MILLIS, ToastItem, ToastQueue, ToastStack, ToastTone,
+};
 pub use tone::Tone;
 pub use tree::{
     TREE_INDENT_PIXELS, TREE_ROW_HEIGHT_PIXELS, TreeItem, TreeNavKey, TreeNavOutcome, TreeRow, TreeSelect, TreeView,
