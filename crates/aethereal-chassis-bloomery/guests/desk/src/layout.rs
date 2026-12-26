@@ -174,26 +174,6 @@ impl Desk {
     }
 
     #[must_use]
-    pub fn is_sumi(&self) -> bool {
-        self.theme == WorkbenchTheme::Sumi
-    }
-
-    #[must_use]
-    pub fn is_obsidian(&self) -> bool {
-        self.theme == WorkbenchTheme::Obsidian
-    }
-
-    #[must_use]
-    pub fn is_kuro(&self) -> bool {
-        self.theme == WorkbenchTheme::Kuro
-    }
-
-    #[must_use]
-    pub fn is_washi(&self) -> bool {
-        self.theme == WorkbenchTheme::Washi
-    }
-
-    #[must_use]
     pub fn is_ui_scale_100(&self) -> bool {
         self.ui_scale_percent == 100
     }

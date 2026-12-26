@@ -34,7 +34,7 @@ impl Names for Part {
     fn event(&self, call: &Call) -> syn::Result<()> {
         match call {
             Call::Method { .. } | Call::Closure(_) => Ok(()),
-            Call::Raise(name) => {
+            Call::Raise { name, .. } => {
                 let message = "an event of a part calls one of its methods: `click => self.add()`";
                 Err(syn::Error::new(name.span(), message))
             }

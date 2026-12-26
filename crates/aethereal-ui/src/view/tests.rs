@@ -1336,7 +1336,7 @@ mod subview_tests {
     }
 
     mod header {
-        use super::{__SplitScreenEventArgs, SplitScreen};
+        use super::SplitScreen;
         use crate::prelude::*;
 
         aethereal_ui::subview! { Header for SplitScreen, ui,
@@ -1711,5 +1711,335 @@ mod generalized_defaults {
         ] {
             assert!(tree.find(&path).is_some(), "expected node at {path:?}");
         }
+    }
+}
+
+mod widget_v2_and_ergonomics {
+    use super::*;
+    use crate::fonts::{Fonts, Texts};
+    use crate::input::{Input, Pointing};
+    use crate::widget::Laid;
+    use aethereal_math::{Rect2, Vec2};
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Plain)]
+    #[kind(name = "aether.ui.test.mode")]
+    enum Mode {
+        #[default]
+        Light,
+        Dark,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct ChoiceRow {
+        id: u32,
+        label: Str,
+    }
+
+    aethereal_ui::style! {
+        root_box {
+            width: Length::Share(1.0),
+            height: Length::Share(1.0),
+            padding: Edges::all(Space::Pixels(16.0)),
+            gap: Gap { columns: Space::Pixels(8.0), rows: Space::Pixels(8.0) },
+            background: rgb(20, 22, 28),
+        }
+        card_shell(active: bool) {
+            padding: Edges::all(Space::Pixels(6.0)),
+            background: if active { rgb(48, 56, 72) } else { rgb(30, 34, 42) },
+            border: Border { width: 1.0, colour: rgb(90, 96, 112) },
+        }
+        plain_btn {
+            min_width: Length::Pixels(80.0),
+            min_height: Length::Pixels(28.0),
+            padding: Edges::all(Space::Pixels(6.0)),
+            background: rgb(42, 48, 60),
+            border: Border { width: 1.0, colour: rgb(100, 110, 130) },
+        }
+        light_text(muted: bool) {
+            font_size: 13.0,
+            colour: if muted { rgb(175, 182, 196) } else { rgb(240, 242, 246) },
+        }
+    }
+
+    aethereal_ui::widget! {
+        /// Composite proving `children` slot, conditional visibility on `open`, and default prop values without `raises`.
+        struct CollapsibleCard {
+            title: Str,
+            open: bool = false,
+            highlighted: bool = false,
+        }
+
+        Column { style: card_shell(highlighted),
+            Text { style: light_text(false), text: title }
+            Column { show: open && !children.is_empty(), children }
+        }
+    }
+
+    aethereal_ui::widget! {
+        /// Composite proving parameterized `raises choose(u32);`, forwarded `raises slide(f32);`, `children` slot,
+        /// and default prop values (`DefaultWith<E>`) with `raises`.
+        struct OptionPicker {
+            rows: Vec<ChoiceRow>,
+            value: f32 = 0.5,
+            disabled: bool = false,
+        }
+        raises choose(u32), slide(f32);
+
+        Column {
+            Row { show: !children.is_empty(), children }
+            Column { items: rows as row key row.id,
+                Button { style: plain_btn, disabled: disabled, click => choose(row.id),
+                    Text { style: light_text(disabled), text: row.label }
+                }
+            }
+            Slider { .., value: value, change => slide }
+        }
+    }
+
+    #[derive(Debug, Clone, PartialEq, Plain)]
+    #[kind(name = "aether.ui.test.ergo_poke")]
+    enum ErgoPoke {
+        Pick(u32),
+        Slide(f32),
+        SetDark,
+        Bump(u32),
+    }
+
+    #[derive(Bound)]
+    #[kind(name = "aether.ui.test.ergonomics_screen")]
+    struct ErgonomicsScreen {
+        mode: Mode,
+        open: bool,
+        ready: bool,
+        locked: bool,
+        picked: u32,
+        slid: f32,
+        tip_text: String,
+        clicks: u32,
+        ui: Screen,
+    }
+
+    impl Controls for ErgonomicsScreen {}
+
+    impl Bootstrap<Desk> for ErgonomicsScreen {
+        const SECTION: &'static str = "ergonomics";
+        type Settings = ();
+        type Needs = ();
+        type Provides = ();
+
+        async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, Desk, Self>) -> Result<(), Unbuilt> {
+            cx.begin(&(), Blank)?;
+            Ok(())
+        }
+    }
+
+    mod handlers_a {
+        use super::{ErgonomicsScreen, Mode};
+
+        #[aethereal_ui::events]
+        impl ErgonomicsScreen {
+            pub const fn set_mode(&mut self, mode: Mode) {
+                self.mode = mode;
+            }
+
+            pub const fn on_pick(&mut self, id: u32) {
+                self.picked = id;
+            }
+        }
+    }
+
+    mod handlers_b {
+        use super::ErgonomicsScreen;
+
+        #[aethereal_ui::events]
+        impl ErgonomicsScreen {
+            pub const fn on_slide(&mut self, value: f32) {
+                self.slid = value;
+            }
+
+            pub const fn bump(&mut self, delta: u32) {
+                self.clicks += delta;
+            }
+        }
+    }
+
+    mod toolbar_subview {
+        use super::{ErgonomicsScreen, Mode, light_text, plain_btn};
+        use crate::prelude::*;
+
+        aethereal_ui::subview! { Toolbar for ErgonomicsScreen, ui,
+            Row {
+                Button {
+                    name: mode_btn,
+                    style: plain_btn,
+                    click => self.set_mode(Mode::Dark),
+                    Text { style: light_text(self.mode != Mode::Dark), "Dark" }
+                }
+                Button {
+                    name: bump_btn,
+                    style: plain_btn,
+                    disabled: self.locked || !self.ready,
+                    tooltip: if self.tip_text.is_empty() { "" } else { "Increment counter" },
+                    tooltip_side: Side::Below,
+                    click => self.bump(3),
+                    Text { style: light_text(false), "Bump" }
+                }
+            }
+        }
+    }
+
+    impl ErgonomicsScreen {
+        #[allow(clippy::unused_self, reason = "called via self.rows() in view! markup")]
+        fn rows(&self) -> Vec<ChoiceRow> {
+            vec![
+                ChoiceRow { id: 10, label: Str::from_static("Alpha") },
+                ChoiceRow { id: 20, label: Str::from_static("Beta") },
+            ]
+        }
+    }
+
+    #[actor(with(crate::screen))]
+    impl ErgonomicsScreen {
+        fn begin(_: Blank) -> Result<Self, Fault> {
+            Ok(Self {
+                mode: Mode::Light,
+                open: false,
+                ready: true,
+                locked: false,
+                picked: 0,
+                slid: 0.0,
+                tip_text: "Increment counter".to_owned(),
+                clicks: 0,
+                ui: unlaid(),
+            })
+        }
+
+        #[tell]
+        fn poke(&mut self, msg: ErgoPoke, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            let raised = match msg {
+                ErgoPoke::Pick(id) => Raised::Index(ErgonomicsScreenEvent::OnPick, id),
+                ErgoPoke::Slide(value) => Raised::Number(ErgonomicsScreenEvent::OnSlide, value),
+                ErgoPoke::SetDark => {
+                    Raised::Event(ErgonomicsScreenEvent::Toolbar(toolbar_subview::ToolbarEvent::SetMode(Mode::Dark)))
+                }
+                ErgoPoke::Bump(delta) => {
+                    Raised::Event(ErgonomicsScreenEvent::Toolbar(toolbar_subview::ToolbarEvent::Bump(delta)))
+                }
+            };
+
+            View::on(self, turn, raised)
+        }
+    }
+
+    aethereal_ui::view! { ErgonomicsScreen, ui,
+        Column { style: root_box,
+            subview toolbar_subview::Toolbar {}
+            CollapsibleCard { .., name: closed_card, title: "Default Closed",
+                Text { style: light_text(false), "Hidden Body" }
+            }
+            CollapsibleCard { name: open_card, title: "Open Card", open: self.open, highlighted: self.mode == Mode::Dark,
+                Text { style: light_text(false), "Visible Body" }
+            }
+            OptionPicker { .., name: picker, rows: self.rows(), choose => self.on_pick(), slide => self.on_slide(),
+                Text { style: light_text(false), "Pick one" }
+            }
+            Text {
+                name: compound_shown,
+                show: (self.open || self.mode == Mode::Dark) && !self.locked,
+                style: light_text(if self.locked { true } else { false }),
+                "Compound Visible"
+            }
+        }
+    }
+
+    #[test]
+    fn widget_v2_children_defaults_conditions_relay_and_multi_impl_events_work() -> Result<(), Unheard> {
+        // Catches broken `children` slot gating, `Default`/`DefaultWith` rest expansion on custom `widget!`,
+        // parameterized `raises choose(u32)` relay rewriting, compound `&&`/`||`/`!` conditions, `StyleArg`
+        // `==`/`if`, `tooltip:` path stability, and multi-impl `#[events]` dispatch without `__*EventArgs`.
+        let mut screen = ErgonomicsScreen {
+            mode: Mode::Light,
+            open: false,
+            ready: true,
+            locked: false,
+            picked: 0,
+            slid: 0.0,
+            tip_text: "Increment counter".to_owned(),
+            clicks: 0,
+            ui: unlaid(),
+        };
+
+        let closed_tree = View::view(&screen);
+        let closed_node = closed_tree.find(&ErgonomicsScreenNode::ClosedCard.path()).expect("closed card");
+        assert_eq!(closed_node.children().len(), 1, "default open=false must hide slotted children column");
+        assert!(closed_tree.find(&ErgonomicsScreenNode::CompoundShown.path()).is_none());
+
+        let bump_path = ErgonomicsScreenNode::Toolbar(toolbar_subview::ToolbarNode::BumpBtn).path();
+        assert!(closed_tree.find(&bump_path).is_some(), "named button inside tooltip shorthand keeps exact path");
+        assert!(!closed_tree.find(&bump_path).expect("bump").widget().disabled());
+
+        // Trigger the second Button ("Beta", id = 20) inside OptionPicker directly and verify Relay emits
+        // `Raised::Index(ErgonomicsScreenEvent::OnPick, 20)`.
+        let picker_node = closed_tree.find(&ErgonomicsScreenNode::Picker.path()).expect("picker");
+        let list_col = &picker_node.children()[1];
+        let beta_button = &list_col.children()[1];
+        let mut state = beta_button.widget().first_state();
+        let mut raised = Vec::new();
+        let mut clips = Vec::new();
+        let mut selecting = Vec::new();
+        let fonts = Fonts::default();
+        let mut texts = Texts::default();
+        let mut measuring = fonts.measuring(&mut texts, 1.0);
+        let rect = Rect2::from_origin_size(Vec2::ZERO, Vec2::new(80.0, 28.0));
+        let laid = Laid { rect, content: rect, clip: rect, scale: 1.0, bar: crate::Span::WHOLE, extent: Vec2::ZERO };
+        let style = Style::default();
+        let mut input = Input::new(&style, laid, &mut measuring, (&mut raised, &mut clips, &mut selecting));
+        beta_button.widget().pointed(&mut state, Pointing::Entered, &mut input);
+        beta_button.widget().pointed(
+            &mut state,
+            Pointing::Down { at: Vec2::new(10.0, 10.0), button: aethereal_window::Button::Main, presses: 1 },
+            &mut input,
+        );
+        beta_button.widget().pointed(
+            &mut state,
+            Pointing::Up { at: Vec2::new(10.0, 10.0), button: aethereal_window::Button::Main, over: true },
+            &mut input,
+        );
+        let typed: Vec<_> = raised.into_iter().filter_map(|r| r.typed::<ErgonomicsScreenEvent>().ok()).collect();
+        assert_eq!(typed, vec![Raised::Index(ErgonomicsScreenEvent::OnPick, 20)]);
+
+        // Flip locked -> compound `self.locked || !self.ready` disables bump_btn, and empty tooltip preserves path.
+        screen.locked = true;
+        screen.tip_text.clear();
+        screen.open = true;
+        let open_tree = View::view(&screen);
+        let open_node = open_tree.find(&ErgonomicsScreenNode::OpenCard.path()).expect("open card");
+        assert_eq!(open_node.children().len(), 2, "open=true reveals slotted children column");
+        assert!(open_tree.find(&ErgonomicsScreenNode::CompoundShown.path()).is_none(), "&& !self.locked hides node");
+        assert!(open_tree.find(&bump_path).expect("bump with empty tip").widget().disabled());
+
+        screen.locked = false;
+        let visible_tree = View::view(&screen);
+        assert!(visible_tree.find(&ErgonomicsScreenNode::CompoundShown.path()).is_some());
+
+        // Exercise full actor View::on dispatch across both #[events] impl modules.
+        let program = Desk::program()
+            .with_cycle::<(Tick, Prepare, Render)>()
+            .root::<Windows>()
+            .root::<Renderer>()
+            .root::<ErgonomicsScreen>();
+        let mut harness = Harness::of(program)?;
+        let actor = harness.root::<ErgonomicsScreen>();
+        for poke in [ErgoPoke::Pick(20), ErgoPoke::Slide(0.75), ErgoPoke::SetDark, ErgoPoke::Bump(3)] {
+            harness.tell(actor, &poke)?;
+        }
+        harness.settle();
+
+        let state = harness.state(actor)?;
+        assert_eq!(state.picked, 20);
+        assert!((state.slid - 0.75).abs() < f32::EPSILON);
+        assert_eq!(state.mode, Mode::Dark);
+        assert_eq!(state.clicks, 3);
+        Ok(())
     }
 }

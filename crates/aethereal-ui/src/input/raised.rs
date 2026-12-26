@@ -75,6 +75,12 @@ impl<E> Raised<E> {
 #[derive(Debug)]
 pub struct Erased(Box<dyn Any + Send>);
 
+/// Erases `raised`'s event type into [`Erased`]: used by `widget!` composites relaying parameterized `raises` events.
+#[doc(hidden)]
+pub fn erase_raised<E: Event>(raised: Raised<E>) -> Raised<Erased> {
+    raised.erase()
+}
+
 impl<E: Event> Raised<E> {
     /// It, its event held without its type.
     pub(crate) fn erase(self) -> Raised<Erased> {

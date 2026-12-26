@@ -1,5 +1,6 @@
-//! The markup `view!` and `widget!` share (ADR-0056: Markup): an element is a widget's type and its braces, holding
-//! its settings, `name: value`, and its events, `name => call`, separated by commas, then its children and its text.
+//! The markup `view!`, `subview!`, `part!`, and `widget!` share (ADR-0056: Markup): an element is a widget's type and
+//! its braces, holding its settings, `name: value`, and its events, `name => call`, separated by commas, then its
+//! children and its text.
 //!
 //! ```text
 //! tokens ──parse──> Element ──check (Names: what a reference may name in this macro)──> errors at their tokens
@@ -14,10 +15,11 @@
 //! self.palette, out => self.painted() }`: its settings are the part's props, and its one event, `out`, takes what the
 //! part hands up.
 //!
-//! A lowercase name is a keyword: the element `child`, and the settings `style`, `show`, `items`, `drag`, and `name`,
-//! and the events `drop`, `drop_accepted`, and `drop_outside`, which belong to the node rather than the widget; and
-//! `memo`, written alone among the settings, which keeps a composite while what the markup writes into it stands. Every
-//! other name is a field of the widget's type.
+//! A lowercase name is a keyword: the elements `child`, `subview`, and `children` (inside `widget!`), the settings
+//! `style`, `show`, `items`, `drag`, `name`, `tooltip`, `tooltip_side`, `tooltip_delay`, `tooltip_style`, and
+//! `tooltip_text_style`, and the events `drop`, `drop_accepted`, and `drop_outside`, which belong to the node rather
+//! than the widget; and `memo`, written alone among the settings, which keeps a composite while what the markup writes
+//! into it stands. Every other name is a field of the widget's type.
 
 mod check;
 mod emit;
@@ -35,7 +37,7 @@ use syn::spanned::Spanned;
 use syn::{ExprClosure, Ident, LitStr, Path, Token};
 use text::{Text, Wording};
 
-/// One element of markup: a widget, or the slot of a child actor, with what its markup gives it.
+/// One element of markup: a widget, a child actor slot, a part, a subview, or a composite's `children` slot.
 pub struct Element {
     pub kind: Kind,
     /// The whole element, for an error about it as a whole.
@@ -52,12 +54,45 @@ pub struct Element {
     pub drop: Dropping,
     pub accepted: Raising,
     pub outside: Raising,
+    pub tooltip: TooltipSettings,
     pub rest: Rest,
     pub memo: Memo,
     pub children: Vec<Self>,
     /// Its text, the string literal among its children or a choice of two: none for an element whose markup writes
     /// none.
     pub text: Option<Wording>,
+}
+
+/// Optional `tooltip:` shorthand settings written directly on an element.
+#[derive(Default)]
+pub struct TooltipSettings {
+    pub tip: Option<(Span, Value)>,
+    pub side: Option<(Span, Value)>,
+    pub delay: Option<(Span, Value)>,
+    pub box_style: Option<(Span, Look)>,
+    pub text_style: Option<(Span, Look)>,
+}
+
+impl TooltipSettings {
+    /// Whether no tooltip shorthand settings were written on this element.
+    pub const fn is_empty(&self) -> bool {
+        self.tip.is_none()
+            && self.side.is_none()
+            && self.delay.is_none()
+            && self.box_style.is_none()
+            && self.text_style.is_none()
+    }
+
+    /// The first span of any tooltip shorthand setting present on this element.
+    pub fn first_span(&self) -> Option<Span> {
+        self.tip
+            .as_ref()
+            .map(|(span, _)| *span)
+            .or_else(|| self.side.as_ref().map(|(span, _)| *span))
+            .or_else(|| self.delay.as_ref().map(|(span, _)| *span))
+            .or_else(|| self.box_style.as_ref().map(|(span, _)| *span))
+            .or_else(|| self.text_style.as_ref().map(|(span, _)| *span))
+    }
 }
 
 /// What an element is.
@@ -70,6 +105,8 @@ pub enum Kind {
     Part(Embed),
     /// A stateless subview of the same screen mounted in markup: `subview titlebar::Titlebar { … }`.
     Subview(Mount),
+    /// The bare keyword `children`: places caller-supplied children inside a `widget!` template.
+    Children(Ident),
 }
 
 /// A subview placed in markup: the `subview` keyword and the subview's type path.
@@ -145,7 +182,8 @@ pub struct Field {
     pub value: Value,
 }
 
-/// A setting's value: a literal, parsed by the field's type, a reference, a pure helper, or a choice of two.
+/// A setting's value: a literal, parsed by the field's type, a reference, a boolean condition, a pure helper, or a
+/// choice of two.
 pub enum Value {
     /// A string literal, turned into the field's type as it is set.
     Text(LitStr),
@@ -155,19 +193,20 @@ pub enum Value {
     /// Any other literal, a number or a flag, written as it is.
     Literal(TokenStream),
     Reference(Reference),
-    /// An associated function of a Rust type, called with conditions: `Tone::raised_if(self.wide)`. It computes from
-    /// what it is handed alone, so the view's logic stays in Rust and the markup names it.
+    /// A boolean condition: `!self.ready`, `self.busy || !self.valid`, `self.tab == Tab::Settings`.
+    Condition(Box<Condition>),
+    /// An associated function or tuple-struct constructor called with values: `Tone::when(self.paused, Tone::Mark,
+    /// Tone::Neutral)`, `Chosen(choice.index)`.
     Helper(Helper),
     /// One of two values, as a condition holds: `if self.wide { Tone::Raised } else { Tone::Neutral }`.
     Choice(Box<Choice<Self>>),
 }
 
-/// An associated function of a Rust type and the conditions it is called with: `Tone::when(self.paused, Tone::Mark,
-/// Tone::Neutral)`. Each argument is copied, as an event's are.
+/// An associated function or tuple-struct constructor and its value arguments: `Tone::when(self.paused, Tone::Mark,
+/// Tone::Neutral)`, `Chosen(choice.index)`.
 pub struct Helper {
-    /// Its path, of more than one segment: the type, then the function.
     pub path: Path,
-    pub arguments: Vec<Condition>,
+    pub arguments: Vec<Value>,
 }
 
 /// One of two things, as a condition holds: `if condition { then } else { otherwise }`.
@@ -183,18 +222,20 @@ pub struct Event {
     pub call: Call,
 }
 
-/// One copied argument passed in an event binding: a literal (`0`, `true`) or a reference (`item.id`, `Tool::Pen`).
+/// One copied argument passed in an event binding: a literal (`0`, `true`), a path/field reference (`item.id`,
+/// `Tool::Pen`), or a tuple constructor / helper (`Some(0)`).
 pub enum CallArg {
     Literal(TokenStream),
     Reference(Reference),
+    Helper(Helper),
 }
 
 /// What an event names.
 pub enum Call {
     /// A method of the screen, and the arguments the view copies: `self.select(item.id)` or `self.pick_size(0)`.
     Method { this: Token![self], method: Ident, arguments: Vec<CallArg> },
-    /// One of a composite's `raises`, passed on: `click`.
-    Raise(Ident),
+    /// One of a composite's `raises`, passed on directly (`click`) or emitting a typed payload (`choose(item.id)`).
+    Raise { name: Ident, argument: Option<Box<Value>> },
     /// An inline closure, run in the screen's place when the event is taken: `|| self.wide = !self.wide`, or with what
     /// the widget hands, `|v| self.body = v`.
     Closure(ExprClosure),
@@ -225,16 +266,10 @@ pub enum StyleArg {
     Reference(Reference),
     /// `&self.palette`, `&palette`.
     Borrowed(Token![&], Reference),
-}
-
-impl StyleArg {
-    /// The reference it reads, if it reads one.
-    pub const fn reference(&self) -> Option<&Reference> {
-        match self {
-            Self::Literal(_) => None,
-            Self::Reference(read) | Self::Borrowed(_, read) => Some(read),
-        }
-    }
+    /// `self.theme == WorkbenchTheme::Sumi`, `!self.open`, `a && b`.
+    Condition(Box<Condition>),
+    /// `if disabled { Ink::Dim } else { Ink::Text }`.
+    Choice(Box<Choice<Self>>),
 }
 
 /// Whether a screen's code finds an element by a name.
@@ -244,17 +279,22 @@ pub enum Naming {
     Named(Ident),
 }
 
-/// A boolean condition in `show:`, an inline `if`, or a helper's argument: a reference, its negation, or
-/// equality/inequality against a value.
+/// A boolean condition in `show:`, `disabled:`, an inline `if`, a style argument, or a helper's argument.
 pub enum Condition {
     /// `show: self.unlocked()`
     True(Reference),
-    /// `show: !self.expanded`
-    Not(Token![!], Reference),
+    /// `show: !self.expanded`, `!(a || b)`
+    Not(Token![!], Box<Self>),
     /// `show: self.tab == BarTab::New`
     Equal(Reference, Value),
     /// `show: self.tab != BarTab::New`
     NotEqual(Reference, Value),
+    /// `show: self.open && !self.archived`
+    And(Box<Self>, Box<Self>),
+    /// `show: !title.is_empty() || !detail.is_empty()`
+    Or(Box<Self>, Box<Self>),
+    /// `show: (self.a || self.b) && self.c`
+    Group(Span, Box<Self>),
 }
 
 impl Condition {
@@ -263,6 +303,8 @@ impl Condition {
         match self {
             Self::True(reference) | Self::Equal(reference, ..) | Self::NotEqual(reference, ..) => reference.span(),
             Self::Not(bang, _) => bang.span,
+            Self::And(lhs, _) | Self::Or(lhs, _) => lhs.span(),
+            Self::Group(span, _) => *span,
         }
     }
 
@@ -270,7 +312,10 @@ impl Condition {
     pub fn expression(&self) -> TokenStream {
         match self {
             Self::True(read) => quote::quote!(#read),
-            Self::Not(_, read) => quote::quote!(!(#read)),
+            Self::Not(_, inner) => {
+                let expr = inner.expression();
+                quote::quote!(!(#expr))
+            }
             Self::Equal(lhs, rhs) => {
                 let rhs = emit::compared(rhs);
                 quote::quote!(#lhs == #rhs)
@@ -279,6 +324,20 @@ impl Condition {
                 let rhs = emit::compared(rhs);
                 quote::quote!(#lhs != #rhs)
             }
+            Self::And(lhs, rhs) => {
+                let left = lhs.expression();
+                let right = rhs.expression();
+                quote::quote!((#left) && (#right))
+            }
+            Self::Or(lhs, rhs) => {
+                let left = lhs.expression();
+                let right = rhs.expression();
+                quote::quote!((#left) || (#right))
+            }
+            Self::Group(_, inner) => {
+                let expr = inner.expression();
+                quote::quote!((#expr))
+            }
         }
     }
 }
@@ -286,7 +345,7 @@ impl Condition {
 /// When an element is in the tree.
 pub enum Shown {
     Always,
-    /// While a condition holds: `show: self.unlocked()`, `show: !self.expanded`, or `show: self.tab == Tab::New`.
+    /// While a condition holds: `show: self.unlocked()`, `show: !self.expanded && self.ready`, etc.
     While(Condition),
     /// While an `Option` is `Some`, its value named by a local: `show: self.selected_item() as item`.
     Bound(Reference, Ident),
@@ -343,7 +402,7 @@ pub enum Memo {
 pub enum Rest {
     /// None is left out: the markup writes every field, as a struct literal does.
     Written,
-    /// `..`: the rest are its type's `Default`, as a struct literal's `..Default::default()`.
+    /// `..`: the rest are its type's `Default` or `DefaultWith`, as a struct literal's `..Default::default()`.
     Defaulted(Span),
 }
 
@@ -363,6 +422,7 @@ impl Element {
             drop: Dropping::Refuses,
             accepted: Raising::Nothing,
             outside: Raising::Nothing,
+            tooltip: TooltipSettings::default(),
             rest: Rest::Written,
             memo: Memo::Built,
             children: Vec::new(),
@@ -374,7 +434,7 @@ impl Element {
     pub fn is(&self, name: &str) -> bool {
         match &self.kind {
             Kind::Widget(path) => path.segments.last().is_some_and(|last| last.ident == name),
-            Kind::Child(_) | Kind::Part(_) | Kind::Subview(_) => false,
+            Kind::Child(_) | Kind::Part(_) | Kind::Subview(_) | Kind::Children(_) => false,
         }
     }
 
@@ -394,7 +454,7 @@ impl Call {
     pub fn span(&self) -> Span {
         match self {
             Self::Method { method, .. } => method.span(),
-            Self::Raise(name) => name.span(),
+            Self::Raise { name, .. } => name.span(),
             Self::Closure(closure) => closure.span(),
         }
     }

@@ -1,0 +1,5 @@
+error: `children` places a composite's children and is only valid inside `widget!`
+ --> tests/refusals/children_in_view.rs:3:14
+  |
+3 |     Column { children }
+  |              ^^^^^^^^

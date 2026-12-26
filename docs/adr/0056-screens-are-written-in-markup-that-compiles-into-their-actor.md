@@ -95,15 +95,16 @@ impl Inventory {
 
 - **A screen's markup is one call of `aethereal_ui::view!` in the screen's own `.rs` file:** the screen's type, the field that holds its library, as `screen!(Inventory, ui)` names it, then the root of its tree. Its styles and its methods sit in the same file or beside it, as ordinary Rust.
 - **An element is written `TypeName { settings, children, text }`, and its name is the widget's Rust type name, exactly:** `ItemSlot { … }` is `ItemSlot`, so a search finds the type and every use. Element names are capitalized because types are. That is the shape of Dioxus's `rsx!`.
-- **A lowercase element is a markup keyword, not a type.** One is left, `child` (see Child actors), so a reader tells a widget from a keyword on sight.
+- **A lowercase element is a markup keyword, not a type.** The lowercase elements are `child` (see Child actors), `subview` (stateless screen slices), and `children` (caller-children placement slot inside `widget!`), so a reader tells a widget from a keyword on sight.
 - **`name: prompt` names a node for the screen's own code**, which finds it by that name, never by counting places in the markup (see Named nodes).
 - **A `name: value` pair is one of the widget's settings, and a `name => call` pair one of its events,** each in snake_case as its Rust field is. A literal value is parsed by the setting's type: `6`, `"Equip"`, `true`. Settings and events are separated by commas, as a struct's fields are, and come before children and text.
-- **`style:` names the style an element is built in, called with arguments when it takes them**: `style: title`, `style: kit::btn(&self.palette)`, `style: kit::sheet(self.palette()) { width: 120 }`. Each argument is a literal, a reference, or a reference borrowed, `&palette`, checked as any reference in the markup is (see Styles are Rust items).
+- **`style:` names the style an element is built in, called with arguments when it takes them**: `style: title`, `style: kit::btn(&self.palette)`, `style: prefs_option_btn(self.theme, self.theme == WorkbenchTheme::Sumi)`, `style: body(&palette, if disabled { Ink::Dim } else { Ink::Text })`. Each argument is a literal, a reference, a borrowed reference (`&palette`), a boolean condition, or an `if cond { a } else { b }` choice, checked as any reference in the markup is (see Styles are Rust items).
+- **`tooltip:` attaches a hover tooltip directly to an element** without wrapping it in boilerplate `Tooltip { … Column { Text { … } } }`: `tooltip: "Save"` (with optional `tooltip_side:`, `tooltip_delay:`, `tooltip_style:`, and `tooltip_text_style:`) desugars to a `Tooltip` (or transparent `Stack` when the tip text is empty) placing the element and its `name:` at `Segment::Place(0)` so named `KeyPath`s stay exact.
 - **A nested element is a child, and children are both layout order and draw order.** A later child draws over an earlier one.
 - **A string literal is the widget's text,** and may hold references, as a `format!` string does: `"Gold: {self.gold}"`.
 - **A string literal sets the widget's `text` field, so a widget with no `text` holds a `Text` child for its label**: `Button { click => self.equip(item.id), Text { "Equip" } }`. The macro cannot see a widget's fields, so it cannot tell a label to go into a child.
-- **`..` among an element's settings leaves the fields the markup does not write at their defaults**: it is written `..Default::default()`, Rust's rest of a struct, so `Popup { .., side: Side::Above }` and `Scroll { .., items: … }` set what they name and the rest is the widget's `Default`. Without it, every field is written, as in a struct literal, so a field added to a widget is a build error in each screen that does not write it.
-- **The impl that holds a screen's methods carries `#[aethereal_ui::events]`**. A variant of the event enum holds the arguments the view copies, `Select(ItemId)`, but the markup writes only their values, `item.id`, and stable Rust gives a macro no way to name the type of an expression or of another item's parameter. So the attribute reads each method's signature and declares the type of each parameter after the turn on a hidden trait of the screen, and the enum's variants name them there: `Select(<Inventory as __InventoryEventArgs>::select_0)`. A screen whose events copy no arguments can leave it off. Its methods' argument types are owned types, never references or `impl`, and a screen has one such impl.
+- **`..` among an element's settings leaves the fields the markup does not write at their defaults**: for non-event widgets it expands to `..Default::default()`, and for `widget!` composites that declare both `raises` and default prop values (`open: bool = false`) it expands via `DefaultWith<E>` so the screen event enum `E` never needs `Default`. Without `..`, every field is written, as in a struct literal, so a field added to a widget is a build error in each screen that does not write it.
+- **Any inherent impl holding a screen's or part's event methods carries `#[aethereal_ui::events]`**. A variant of the event enum holds the arguments the view copies, `Select(ItemId)`, while the markup writes only their values (`item.id`, literals, or enum variants). Each `#[aethereal_ui::events]` impl emits per-method `aethereal_ui::__private::EventArg<HASH, INDEX>` impls on the screen or part type, keyed by the 128-bit FNV-1a hash of the method name. Event handlers can therefore be split cleanly across any number of `#[aethereal_ui::events] impl Screen` blocks in any module, and `view!`, `subview!`, and `part!` resolve argument types directly without importing any generated trait.
 - **Markup is Rust tokens laid out as the tree it builds,** so its structure shows at a glance, it diffs and merges as text, and an agent writes it as it writes the Rust around it.
 
 ### References are a small subset of Rust
@@ -112,7 +113,7 @@ impl Inventory {
 - **`self` is the screen.** A field reads as `self.gold`, and a method call as `self.selected_item()`: the parentheses show it is a call. A name without `self` is a local made by `as`: `item.name`.
 - **Any other path names a Rust item, such as an enum variant or a constant, and rustc checks it:** `side: Side::Below`, `inside: Inside::Closes`, `area: CallArea::Inherit`. So a fixed choice is a path, never a string, and a misspelled one is a build error.
 - **Only paths, field access, and method calls whose arguments are paths are allowed.** No operators, literals inside calls, closures, or blocks. A view that needs a computed value calls a `&self` method that computes it, so a negation is a method such as `unlocked()`. Logic lives in Rust, never in the view.
-- **A condition is a reference, its negation, or one comparison:** `self.open`, `!self.toast.is_empty()`, `self.tab == Tab::New`, `self.tab != Tab::New`. A field's zero-argument predicate reads as it does in Rust, so a negation needs no method of its own. `show` takes one, and so do an inline choice and a helper's arguments.
+- **A condition combines references, negations, equality/inequality, `&&`, `||`, and parentheses:** `self.open && !self.archived`, `(self.a || self.b) && self.tab != Tab::New`. `show:`, boolean widget fields such as `disabled:`, style arguments, inline `if` choices, and helper arguments all accept conditions.
 - **A value may be a pure helper or a choice of two, so a trivial getter need not be written to name one:** `tone: Tone::raised_if(self.wide)` calls an associated function of a Rust type, its path more than one segment, with conditions as its arguments, each copied as an event's are; `tone: if self.wide { Tone::Raised } else { Tone::Neutral }` picks one of two values, and an element's text may be `if self.paused { "Unfreeze" } else { "Freeze" }`, each branch a text as any other. The helper holds the logic, in Rust; the markup names it, and still holds no further operator, no literal inside a method call, no closure, and no block but a branch.
 - **A text interpolates as a `format!` string does:** `Text { "Gold: {self.gold}" }`, each part in braces held to the same subset. `{{` and `}}` write a brace.
 - **`style` is the one setting whose bare name names a Rust item rather than reading the screen:** `style: title` names a style, and `style: grid { columns: 6 }` extends one in place (see Styles are Rust items).
@@ -182,8 +183,8 @@ fn rename(&mut self, turn: &mut Turn<'_, Self>, item: ItemId, text: String) -> R
 // what view! { Inventory, ui, … } in inventory.rs expands to
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum InventoryEvent {
-    Select(<Inventory as __InventoryEventArgs>::select_0),   // ItemSlot { click => self.select(item.id) }: an ItemId
-    Rename(<Inventory as __InventoryEventArgs>::rename_0),   // TextInput { change => self.rename(item.id) }
+    Select(<Inventory as EventArg<HASH, 0>>::Type),          // ItemSlot { click => self.select(item.id) }: an ItemId
+    Rename(<Inventory as EventArg<HASH, 0>>::Type),          // TextInput { change => self.rename(item.id) }
 }
 
 impl View for Inventory {
@@ -607,7 +608,7 @@ let panels = match self.tab { 0 => vec![items_panel], 1 => vec![skills_panel], _
 Node::new(Segment::Place(3), Tabs::new(&["Items", "Skills"], self.tab, InventoryEvent::Open), tabs_style(), panels)
 ```
 
-Dropdowns, trees, and colour pickers are left out. A dropdown can later be a composite of `Popup` and `Button`: a `Popup` with `inside: Inside::Closes`, its anchor what shows the choice and its content a `Button` for each option, raising the composite's `change`. Opening and shutting it are the popup's own, so it needs no method of the screen's.
+Dropdowns, action menus, context menus, and modal dialogs are written as `widget!` composites over `Popup` and `Button` using `widget!` 2.0's `children` placement slot, default prop values (`open: bool = false`), and parameterized `raises choose(T);` (which relays a typed `Handed` payload without requiring a stateful `part!`).
 
 ### Markdown
 

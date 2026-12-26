@@ -5,12 +5,13 @@ use crate::palette::{Ink, Palette, Surface};
 use crate::styles::{RADIUS_CONTROL_PIXELS, Spacing, body, body_small, full_width, gap, heading, rule_across};
 use aethereal_render::text::Colour;
 use aethereal_ui::prelude::*;
-use aethereal_ui::{Border, Composite, Element, Event, Node, Raising, Segment, Style};
+use aethereal_ui::{Border, Style};
 
 /// Minimum height of a [`ListRow`] in logical pixels, keeping rows comfortable to scan and click.
 const LIST_ROW_MIN_HEIGHT_PIXELS: f32 = 32.0;
 
 aethereal_ui::style! {
+    header_bar_root: full_width { shrink: 0.0 }
     header_bar_row {
         width: Length::Share(1.0),
         padding: Spacing::pad_xy(Spacing::Md, Spacing::Sm),
@@ -61,99 +62,48 @@ fn list_row_style(palette: &Palette, selected: bool, disabled: bool) -> Style {
     }
 }
 
-/// Standardized header bar with left-aligned title and optional muted subtitle, a right-aligned trailing action slot
-/// populated from its children, and a bottom divider rule.
-#[derive(Debug, Clone, PartialEq)]
-pub struct HeaderBar {
-    pub palette: Palette,
-    pub title: Str,
-    pub subtitle: Str,
-}
-
-impl Composite for HeaderBar {}
-
-impl Element for HeaderBar {
-    fn node(self, segment: Segment, children: Vec<Node>) -> Node {
-        Element::styled(self, segment, Style { shrink: 0.0, ..full_width() }, children)
+aethereal_ui::widget! {
+    /// Standardized header bar with left-aligned title and optional muted subtitle, a right-aligned trailing action
+    /// slot populated from its children, and a bottom divider rule.
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct HeaderBar {
+        palette: Palette,
+        title: Str,
+        subtitle: Str = Str::empty(),
     }
 
-    fn styled(self, segment: Segment, style: Style, children: Vec<Node>) -> Node {
-        let Self { palette, title, subtitle } = self;
-
-        let mut titles = Vec::with_capacity(2);
-        titles.push(Element::styled(Text::new(title), Segment::Place(0), heading(&palette, Ink::Text), Vec::new()));
-        if !subtitle.is_empty() {
-            titles.push(Element::styled(
-                Text::new(subtitle),
-                Segment::Place(1),
-                body_small(&palette, Ink::Dim),
-                Vec::new(),
-            ));
+    Column { style: header_bar_root,
+        Row { style: header_bar_row,
+            Column { style: text_stack,
+                Text { style: heading(&palette, Ink::Text), text: title }
+                Text { show: !subtitle.is_empty(), style: body_small(&palette, Ink::Dim), text: subtitle }
+            }
+            Row { show: !children.is_empty(), style: header_trailing, children }
         }
-
-        let mut bar_children = Vec::with_capacity(2);
-        bar_children.push(Element::styled(Column, Segment::Place(0), text_stack(), titles));
-        if !children.is_empty() {
-            bar_children.push(Element::styled(Row, Segment::Place(1), header_trailing(), children));
-        }
-
-        let top_row = Element::styled(Row, Segment::Place(0), header_bar_row(), bar_children);
-        let divider = Element::styled(Row, Segment::Place(1), rule_across(&palette), Vec::new());
-
-        Element::styled(Column, segment, style, vec![top_row, divider])
+        Row { style: rule_across(&palette) }
     }
 }
 
-/// Full-width interactive list row with left-aligned title, optional muted subtitle, trailing children slot,
-/// selection highlight, and first-class disabled support.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ListRow<E> {
-    pub palette: Palette,
-    pub title: Str,
-    pub subtitle: Str,
-    pub selected: bool,
-    pub disabled: bool,
-    pub click: E,
-}
-
-impl<E: Event> Raising for ListRow<E> {
-    type Event = E;
-}
-
-impl<E: Event> Composite for ListRow<E> {}
-
-impl<E: Event> Element for ListRow<E> {
-    fn node(self, segment: Segment, children: Vec<Node>) -> Node {
-        let style = list_row_style(&self.palette, self.selected, self.disabled);
-        Element::styled(self, segment, style, children)
+aethereal_ui::widget! {
+    /// Full-width interactive list row with left-aligned title, optional muted subtitle, trailing children slot,
+    /// selection highlight, and first-class disabled support.
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct ListRow {
+        palette: Palette,
+        title: Str,
+        subtitle: Str = Str::empty(),
+        selected: bool = false,
+        disabled: bool = false,
     }
+    raises click;
 
-    fn styled(self, segment: Segment, style: Style, children: Vec<Node>) -> Node {
-        let Self { palette, title, subtitle, selected: _, disabled, click } = self;
-        let title_ink = if disabled {
-            Ink::Dim
-        } else {
-            Ink::Text
-        };
-
-        let mut copy = Vec::with_capacity(2);
-        copy.push(Element::styled(Text::new(title), Segment::Place(0), body(&palette, title_ink), Vec::new()));
-        if !subtitle.is_empty() {
-            copy.push(Element::styled(
-                Text::new(subtitle),
-                Segment::Place(1),
-                body_small(&palette, Ink::Dim),
-                Vec::new(),
-            ));
+    Button { style: list_row_style(&palette, selected, disabled), click => click, disabled: disabled,
+        Row { style: row_inner,
+            Column { style: text_stack,
+                Text { style: body(&palette, if disabled { Ink::Dim } else { Ink::Text }), text: title }
+                Text { show: !subtitle.is_empty(), style: body_small(&palette, Ink::Dim), text: subtitle }
+            }
+            Row { show: !children.is_empty(), style: row_trailing, children }
         }
-
-        let mut inner_children = Vec::with_capacity(2);
-        inner_children.push(Element::styled(Column, Segment::Place(0), text_stack(), copy));
-        if !children.is_empty() {
-            inner_children.push(Element::styled(Row, Segment::Place(1), row_trailing(), children));
-        }
-
-        let inner = Element::styled(Row, Segment::Place(0), row_inner(), inner_children);
-        Element::styled(Button { click, disabled }, segment, style, vec![inner])
     }
 }

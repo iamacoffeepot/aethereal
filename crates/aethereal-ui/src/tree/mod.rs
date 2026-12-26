@@ -21,13 +21,14 @@ pub use memo::{ByPath, Composite, Folding, Inputs, Look, Memos, same};
 pub use shape::{Reshaped, Shape, Was};
 
 use crate::drag::{DragSource, DropTarget};
+use crate::input::{CarryTag, Erased, Raised};
 use crate::style::Style;
-use crate::widget::{Built, Lines, Widget};
+use crate::widget::{Built, Lines, Widget, needs_relay, wrap_built};
 use crate::widgets::Stack;
 use aethereal_data::{Bare, Boundary, Decode, DecodeError, Encode, EncodeError, Plain, Reader, Schema, Str, Writer};
 use core::borrow::Borrow;
-use core::fmt;
 use core::ops::Deref;
+use core::{fmt, mem};
 use std::sync::Arc;
 
 /// How deep a tree may be, the root at one: a view is written by hand, as markup, and stands far shallower.
@@ -410,6 +411,30 @@ impl Node {
     /// Its author-declared markup name (`as Name` in `view!`), when named.
     pub(crate) fn name(&self) -> Option<&'static str> {
         self.extras.name()
+    }
+
+    /// Wraps every interactive widget in this subtree so any [`CarryTag`] event it raises is translated into an outer
+    /// screen event by `map`. Used by `widget!` composites emitting parameterized `raises` events.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn relay<E, V, F>(mut self, events: &E, values: &V, map: F) -> Self
+    where
+        E: fmt::Debug + PartialEq + Clone + Send + 'static,
+        V: fmt::Debug + PartialEq + Clone + Send + 'static,
+        F: Fn(&E, &V, Raised<CarryTag>) -> Raised<Erased> + Copy + Send + 'static,
+    {
+        let mut stack = vec![&mut self];
+        while let Some(node) = stack.pop() {
+            if needs_relay(&*node.widget) {
+                let inner = mem::replace(&mut node.widget, Box::new(Stack));
+                node.widget = wrap_built(inner, events.clone(), values.clone(), map);
+            }
+            for child in &mut node.children {
+                stack.push(child);
+            }
+        }
+
+        self
     }
 
     /// Tags this node with its flex section's windowed `lines` metadata (emitted by `view!` / `part!` for `Column`

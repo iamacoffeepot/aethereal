@@ -11,12 +11,22 @@
 use super::Tone;
 use crate::palette::Palette;
 use crate::styles::{button, menu_item, mono_small, popover_surface};
-use aethereal_data::Plain;
+use aethereal_ui::Handed;
 use aethereal_ui::prelude::*;
 
 /// Identifier handed up when an enabled item in an [`ActionMenu`] or [`ContextMenu`] is chosen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MenuChosen(pub u32);
+
+impl Handed for MenuChosen {
+    fn handed<E>(raised: Raised<E>) -> Result<Self, Raised<E>> {
+        u32::handed(raised).map(Self)
+    }
+
+    fn raise<E>(self, event: E) -> Raised<E> {
+        self.0.raise(event)
+    }
+}
 
 /// One entry inside a [`MenuItems`] list.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,16 +78,6 @@ impl FromIterator<MenuItemSpec> for MenuItems {
     }
 }
 
-/// Primary-click button opening an elevated action menu that closes on selection, outside click, or `Escape`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
-#[kind(name = "lattice.action_menu")]
-pub struct ActionMenu;
-
-/// Right-click (`Trigger::Secondary`) cursor-anchored context menu that closes on selection, outside click, or `Escape`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
-#[kind(name = "lattice.context_menu")]
-pub struct ContextMenu;
-
 aethereal_ui::style! {
     menu_panel(p: &Palette): popover_surface(p) {
         min_width: Length::Pixels(156.0),
@@ -86,14 +86,24 @@ aethereal_ui::style! {
     context_anchor(p: &Palette, tone: Tone): button(p, tone) {}
 }
 
-aethereal_ui::part! { ActionMenu, (palette: Palette, label: Str, tone: Tone, side: Side, entries: MenuItems) -> MenuChosen,
+aethereal_ui::widget! {
+    /// Primary-click button opening an elevated action menu that closes on selection, outside click, or `Escape`.
+    pub struct ActionMenu {
+        palette: Palette,
+        label: Str,
+        tone: Tone = Tone::Ghost,
+        side: Side = Side::Below,
+        entries: MenuItems,
+    }
+    raises choose(MenuChosen);
+
     Popup { .., side: side, modal: false, inside: Inside::Closes,
         Row { style: button(&palette, tone),
             Text { style: mono_small(&palette, tone.label()), text: label }
         }
         Column { style: menu_panel(&palette), items: entries.0 as item key item.id,
             Column {
-                Button { show: item.enabled, style: menu_row(&palette, item.resolved_tone()), click => self.choose(item.id),
+                Button { show: item.enabled, style: menu_row(&palette, item.resolved_tone()), click => choose(MenuChosen(item.id)),
                     Text { style: mono_small(&palette, item.resolved_tone().label()), text: item.label.clone() }
                 }
                 Row { show: !item.enabled, style: menu_row(&palette, Tone::Disabled),
@@ -104,22 +114,24 @@ aethereal_ui::part! { ActionMenu, (palette: Palette, label: Str, tone: Tone, sid
     }
 }
 
-#[aethereal_ui::events]
-#[allow(clippy::unused_self, reason = "a method a part's event calls takes the part")]
-impl ActionMenu {
-    const fn choose(&mut self, id: u32) -> MenuChosen {
-        MenuChosen(id)
+aethereal_ui::widget! {
+    /// Right-click (`Trigger::Secondary`) cursor-anchored context menu that closes on selection, outside click, or
+    /// `Escape`.
+    pub struct ContextMenu {
+        palette: Palette,
+        label: Str,
+        tone: Tone = Tone::Ghost,
+        entries: MenuItems,
     }
-}
+    raises choose(MenuChosen);
 
-aethereal_ui::part! { ContextMenu, (palette: Palette, label: Str, tone: Tone, entries: MenuItems) -> MenuChosen,
-    Popup { trigger: Trigger::Secondary, side: Side::Below, modal: false, inside: Inside::Closes,
+    Popup { .., trigger: Trigger::Secondary, side: Side::Below, modal: false, inside: Inside::Closes,
         Row { style: context_anchor(&palette, tone),
             Text { style: mono_small(&palette, tone.label()), text: label }
         }
         Column { style: menu_panel(&palette), items: entries.0 as item key item.id,
             Column {
-                Button { show: item.enabled, style: menu_row(&palette, item.resolved_tone()), click => self.choose(item.id),
+                Button { show: item.enabled, style: menu_row(&palette, item.resolved_tone()), click => choose(MenuChosen(item.id)),
                     Text { style: mono_small(&palette, item.resolved_tone().label()), text: item.label.clone() }
                 }
                 Row { show: !item.enabled, style: menu_row(&palette, Tone::Disabled),
@@ -127,13 +139,5 @@ aethereal_ui::part! { ContextMenu, (palette: Palette, label: Str, tone: Tone, en
                 }
             }
         }
-    }
-}
-
-#[aethereal_ui::events]
-#[allow(clippy::unused_self, reason = "a method a part's event calls takes the part")]
-impl ContextMenu {
-    const fn choose(&mut self, id: u32) -> MenuChosen {
-        MenuChosen(id)
     }
 }

@@ -2,18 +2,17 @@
 //! the [`Palette`]: a section's header; a setting named on its left and switched or slid on its right; a label and its
 //! value; and a disclosure, a label that shows or hides what follows it.
 //!
-//! A [`Disclosure`] is its label alone, a button that raises `toggle`: what it discloses is the children placed in it,
-//! laid out after its label in its column, which its holder shows while it is open, styled `disclosed` to indent them
-//! under it, as a composite cannot hide the children placed in it:
+//! A [`Disclosure`] wraps its caller-supplied `children` inside an indented [`disclosed`] column gated by `open`,
+//! raising `toggle` when its header button is pressed (ADR-0060).
 //!
 //! ```text
 //! Disclosure { palette: self.palette, label: "Passes", open: self.open, toggle => self.flip(),
-//!     Column { show: self.open, style: disclosed, … }
+//!     KeyValueRow { … }
 //! }
 //! ```
 
 use crate::palette::{Ink, Palette};
-use crate::styles::{full_width, gap, heading, margin, mono, mono_small, pad, row_between, rule_across};
+use crate::styles::{disclosed, full_width, gap, heading, margin, mono, mono_small, pad, row_between, rule_across};
 use aethereal_render::text::{Align, Colour};
 use aethereal_ui::prelude::*;
 
@@ -106,12 +105,12 @@ aethereal_ui::widget! {
 }
 
 aethereal_ui::widget! {
-    /// A label that shows or hides what follows it, marked with whether it is `open`, a minus while it is and a plus
-    /// while it is shut, as the engine's fonts hold no triangles, raising `toggle` when pressed.
+    /// A collapsible disclosure section whose header toggles its caller-supplied `children`, marked with a minus
+    /// while `open` and a plus while shut, as the engine's fonts hold no triangles, raising `toggle` when pressed.
     pub struct Disclosure {
         palette: Palette,
         label: Str,
-        open: bool,
+        open: bool = false,
     }
     raises toggle;
 
@@ -121,5 +120,6 @@ aethereal_ui::widget! {
             Text { show: !open, style: mark(&palette), "+" }
             Text { style: mono_small(&palette, Ink::Text), text: label }
         }
+        Column { show: open, style: disclosed, children }
     }
 }

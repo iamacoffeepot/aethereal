@@ -56,3 +56,18 @@ pub trait Raising {
 pub const fn raising<E: Event, W: Raising<Event = E>>(widget: W) -> W {
     widget
 }
+
+/// Default values for a widget's optional fields when its event type `E` does not implement `Default` (such as a
+/// `widget!` composite declaring both `raises` and default prop values).
+pub trait DefaultWith<E> {
+    /// Builds default field values using `event` as placeholder for event fields (overwritten by the call site's
+    /// explicit `=>` bindings).
+    #[must_use]
+    fn default_with(event: E) -> Self;
+}
+
+/// Internal event tag passed to child elements inside a `widget!` composite when attaching typed payloads to
+/// parameterized `raises` events via [`Node::relay`](crate::Node::relay).
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CarryTag(pub u8);

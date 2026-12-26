@@ -8,7 +8,7 @@ use super::reference::{Head, Reference};
 use super::text::Wording;
 use super::{
     Call, CallArg, Condition, Dropping, Element, Embed, Kind, Look, Memo, Mount, Naming, Raising, Repeat, Rest, Shown,
-    StyleArg, Value,
+    StyleArg, TooltipSettings, Value,
 };
 use crate::style;
 use proc_macro2::{Span, TokenStream, TokenTree};
@@ -37,6 +37,12 @@ pub trait Names {
         let _ = keyword;
 
         Ok(())
+    }
+
+    /// Refuses a `children` slot, its keyword `keyword`, outside `widget!`.
+    fn children_slot(&self, keyword: &Ident) -> syn::Result<()> {
+        let message = "`children` places a composite's children and is only valid inside `widget!`";
+        Err(syn::Error::new(keyword.span(), message))
     }
 
     /// Refuses `drag`, its payload `payload`, where this macro cannot carry a drag to its end.
@@ -144,6 +150,9 @@ pub fn check(root: &Element, names: &impl Names, scope: &Scope) -> syn::Result<(
                 "the root is a widget: a `subview` stands within one",
             )));
         }
+        Kind::Children(keyword) => {
+            found.keep(Err(syn::Error::new(keyword.span(), "the root is a widget: `children` stands within one")));
+        }
         Kind::Widget(_) => {}
     }
     element(root, names, scope, &mut found);
@@ -180,6 +189,9 @@ fn element(element: &Element, names: &impl Names, scope: &Scope, found: &mut Fou
             found.keep(names.subview(mount));
             subview(element, found);
         }
+        Kind::Children(keyword) => {
+            found.keep(names.children_slot(keyword));
+        }
         Kind::Widget(_) => widget(element, names, &own, found),
     }
 }
@@ -207,6 +219,9 @@ fn part(element: &Element, names: &impl Names, scope: &Scope, found: &mut Found)
     }
     if let Naming::Named(name) = &element.naming {
         refuse(name.span(), found);
+    }
+    if let Some(span) = element.tooltip.first_span() {
+        refuse(span, found);
     }
     let styled = !matches!(element.look, Look::Unstyled);
     let repeated = matches!(element.repeat, Repeat::Items { .. });
@@ -236,6 +251,9 @@ fn subview(element: &Element, found: &mut Found) {
         refuse(name.span(), found);
     }
     if let Rest::Defaulted(span) = element.rest {
+        refuse(span, found);
+    }
+    if let Some(span) = element.tooltip.first_span() {
         refuse(span, found);
     }
     let fields = !element.fields.is_empty() || !element.events.is_empty();
@@ -283,6 +301,7 @@ fn widget(element: &Element, names: &impl Names, scope: &Scope, found: &mut Foun
         memo(element, span, names, found);
     }
     look(&element.look, names, scope, found);
+    tooltip(&element.tooltip, names, scope, found);
     for field in &element.fields {
         value(&field.value, names, scope, found);
     }
@@ -337,6 +356,41 @@ fn widget(element: &Element, names: &impl Names, scope: &Scope, found: &mut Foun
     }
     for child in &element.children {
         self::element(child, names, &within, found);
+    }
+}
+
+/// Checks optional `tooltip:` shorthand settings on a widget element.
+fn tooltip(settings: &TooltipSettings, names: &impl Names, scope: &Scope, found: &mut Found) {
+    if settings.is_empty() {
+        return;
+    }
+    if let Some((_, tip)) = &settings.tip {
+        value(tip, names, scope, found);
+    } else {
+        let extras = [
+            ("tooltip_side", settings.side.as_ref().map(|(span, _)| *span)),
+            ("tooltip_delay", settings.delay.as_ref().map(|(span, _)| *span)),
+            ("tooltip_style", settings.box_style.as_ref().map(|(span, _)| *span)),
+            ("tooltip_text_style", settings.text_style.as_ref().map(|(span, _)| *span)),
+        ];
+        for (name, span) in extras {
+            if let Some(span) = span {
+                let message = format!("`{name}` belongs to an element with `tooltip`");
+                found.keep(Err(syn::Error::new(span, message)));
+            }
+        }
+    }
+    if let Some((_, side)) = &settings.side {
+        value(side, names, scope, found);
+    }
+    if let Some((_, delay)) = &settings.delay {
+        value(delay, names, scope, found);
+    }
+    if let Some((_, box_style)) = &settings.box_style {
+        look(box_style, names, scope, found);
+    }
+    if let Some((_, text_style)) = &settings.text_style {
+        look(text_style, names, scope, found);
     }
 }
 
@@ -397,28 +451,43 @@ fn slot(element: &Element, names: &impl Names, scope: &Scope, found: &mut Found)
     let dragged = matches!(element.drag, super::Drag::Carries(_));
     let dropped = matches!(element.drop, Dropping::Takes(_));
     let defaulted = matches!(element.rest, Rest::Defaulted(_));
+    let tipped = !element.tooltip.is_empty();
     let holds = !element.children.is_empty() || element.text.is_some();
-    let more = repeated || dragged || dropped || defaulted || holds;
+    let more = repeated || dragged || dropped || defaulted || tipped || holds;
     if more {
         let message = "a `child` slot holds nothing, and takes only `actor`, `area`, `style`, and `show`";
         found.keep(Err(syn::Error::new(element.span, message)));
     }
 }
 
-/// Checks the references a style is called with, and the properties of a style an element extends for itself.
+/// Checks the arguments a style is called with, and the properties of a style an element extends for itself.
 fn look(look: &Look, names: &impl Names, scope: &Scope, found: &mut Found) {
     let (styled, properties) = match look {
         Look::Unstyled => return,
         Look::Named(styled) => (styled, [].as_slice()),
         Look::Extended(styled, properties) => (styled, properties.as_slice()),
     };
-    for read in styled.arguments.iter().filter_map(StyleArg::reference) {
-        reference(read, names, scope, found);
+    for argument in &styled.arguments {
+        style_arg(argument, names, scope, found);
     }
     found.keep(style::properties(properties));
 }
 
-/// Checks a setting's value: its references, a helper's arguments, and both branches of a choice.
+/// Checks one argument passed to a style function.
+fn style_arg(argument: &StyleArg, names: &impl Names, scope: &Scope, found: &mut Found) {
+    match argument {
+        StyleArg::Literal(_) => {}
+        StyleArg::Reference(read) | StyleArg::Borrowed(_, read) => reference(read, names, scope, found),
+        StyleArg::Condition(cond) => condition(cond, names, scope, found),
+        StyleArg::Choice(choice) => {
+            condition(&choice.condition, names, scope, found);
+            style_arg(&choice.then, names, scope, found);
+            style_arg(&choice.otherwise, names, scope, found);
+        }
+    }
+}
+
+/// Checks a setting's value: its references, conditions, helper arguments, and both branches of a choice.
 fn value(value: &Value, names: &impl Names, scope: &Scope, found: &mut Found) {
     match value {
         Value::Text(_) | Value::Literal(_) => {}
@@ -428,9 +497,10 @@ fn value(value: &Value, names: &impl Names, scope: &Scope, found: &mut Found) {
             }
         }
         Value::Reference(read) => reference(read, names, scope, found),
+        Value::Condition(cond) => condition(cond, names, scope, found),
         Value::Helper(helper) => {
             for argument in &helper.arguments {
-                condition(argument, names, scope, found);
+                self::value(argument, names, scope, found);
             }
         }
         Value::Choice(choice) => {
@@ -441,10 +511,15 @@ fn value(value: &Value, names: &impl Names, scope: &Scope, found: &mut Found) {
     }
 }
 
-/// Checks a condition's references, and the value it compares with.
-fn condition(condition: &Condition, names: &impl Names, scope: &Scope, found: &mut Found) {
-    match condition {
-        Condition::True(read) | Condition::Not(_, read) => reference(read, names, scope, found),
+/// Checks a condition's references, nested boolean operations, and compared values.
+fn condition(cond: &Condition, names: &impl Names, scope: &Scope, found: &mut Found) {
+    match cond {
+        Condition::True(read) => reference(read, names, scope, found),
+        Condition::Not(_, inner) | Condition::Group(_, inner) => condition(inner, names, scope, found),
+        Condition::And(lhs, rhs) | Condition::Or(lhs, rhs) => {
+            condition(lhs, names, scope, found);
+            condition(rhs, names, scope, found);
+        }
         Condition::Equal(lhs, rhs) | Condition::NotEqual(lhs, rhs) => {
             reference(lhs, names, scope, found);
             if let Value::Template(text) = rhs {
@@ -526,14 +601,24 @@ fn pattern_names(pattern: &Pat, name: &Ident) -> bool {
     pattern.to_token_stream().into_iter().any(|tree| matches!(tree, TokenTree::Ident(bound) if bound == *name))
 }
 
-/// Checks the arguments a call copies.
+/// Checks the arguments a call copies or passes as a composite raise payload.
 fn arguments(called: &Call, names: &impl Names, scope: &Scope, found: &mut Found) {
-    if let Call::Method { arguments, .. } = called {
-        for argument in arguments {
-            if let CallArg::Reference(read) = argument {
-                reference(read, names, scope, found);
+    match called {
+        Call::Method { arguments, .. } => {
+            for argument in arguments {
+                match argument {
+                    CallArg::Literal(_) => {}
+                    CallArg::Reference(read) => reference(read, names, scope, found),
+                    CallArg::Helper(helper) => {
+                        for arg in &helper.arguments {
+                            value(arg, names, scope, found);
+                        }
+                    }
+                }
             }
         }
+        Call::Raise { argument: Some(arg), .. } => value(arg, names, scope, found),
+        Call::Raise { argument: None, .. } | Call::Closure(_) => {}
     }
 }
 

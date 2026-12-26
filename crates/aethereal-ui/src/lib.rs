@@ -163,8 +163,8 @@ pub use drag::{
 };
 pub use fonts::{Measuring, Unmeasured};
 pub use input::{
-    Clip, Erased, Event, First, Hears, Held, Input, Key, KeyCode, Pointing, Raised, Raises, Raising, Selecting, Used,
-    raising,
+    Clip, DefaultWith, Erased, Event, First, Hears, Held, Input, Key, KeyCode, Pointing, Raised, Raises, Raising,
+    Selecting, Used, raising,
 };
 #[doc(hidden)]
 pub use part::{Given, Maybe, Nothing};
@@ -221,11 +221,11 @@ pub mod prelude {
         Trigger,
     };
     pub use crate::{
-        Alignment, AnimChannel, Border, CallArea, Called, Controls, Cycle, Distribute, DragSource, DropTarget, Easing,
-        Edges, EventData, Gap, Inside, ItemKey, Key, KeyCode, KeyPath, Length, Motion, MotionPolicy, Node, Overflow,
-        Part, Payload, PinConfig, PinName, Pinned, Placed, Raised, Raises, Resize, Rope, Rows, Screen, Segment,
-        Selects, SelfAlign, Shadow, Shaping, Side, Space, Spring, Str, Style, Subview, SubviewNode, SvgSource, Target,
-        Track, Transition, Tree, Unfocus, Unpin, View, Viewport, rgb, rgba, text,
+        Alignment, AnimChannel, Border, CallArea, Called, Controls, Cycle, DefaultWith, Distribute, DragSource,
+        DropTarget, Easing, Edges, EventData, Gap, Inside, ItemKey, Key, KeyCode, KeyPath, Length, Motion,
+        MotionPolicy, Node, Overflow, Part, Payload, PinConfig, PinName, Pinned, Placed, Raised, Raises, Resize, Rope,
+        Rows, Screen, Segment, Selects, SelfAlign, Shadow, Shaping, Side, Space, Spring, Str, Style, Subview,
+        SubviewNode, SvgSource, Target, Track, Transition, Tree, Unfocus, Unpin, View, Viewport, rgb, rgba, text,
     };
 }
 
@@ -233,7 +233,9 @@ pub mod prelude {
 #[doc(hidden)]
 pub mod __private {
     pub use crate::drag::Lent;
+    pub use crate::input::{CarryTag, Erased, erase_raised};
     pub use crate::literal::{Literal, Template};
+    pub use crate::view::{EventArg, assert_handed};
     pub use aethereal_actor::{
         Answer, Answered, Anyone, Carries, Fault, Handles, On, Path, Prepare, ProtocolRef, Receives, Slept, Speaks,
         Takes, Turn,

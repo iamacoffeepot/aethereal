@@ -2,7 +2,6 @@
 
 use crate::Desk;
 use crate::canvas::ResizeHandle;
-use crate::events::__DeskEventArgs;
 use crate::styles::{
     agent_dropdown_label, agent_dropdown_meta, agent_dropdown_panel, agent_dropdown_row, agent_notice_action_btn,
     agent_rename_bar, agent_rename_input, archived_project_row, archived_project_title, archived_restore_btn,

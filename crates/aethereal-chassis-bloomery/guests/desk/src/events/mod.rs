@@ -280,30 +280,6 @@ impl Desk {
         Ok(())
     }
 
-    pub fn set_theme_sumi(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.theme = WorkbenchTheme::Sumi;
-        self.refresh_file_view_cache();
-        self.sync_theme_to_stage_bus(turn)
-    }
-
-    pub fn set_theme_obsidian(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.theme = WorkbenchTheme::Obsidian;
-        self.refresh_file_view_cache();
-        self.sync_theme_to_stage_bus(turn)
-    }
-
-    pub fn set_theme_kuro(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.theme = WorkbenchTheme::Kuro;
-        self.refresh_file_view_cache();
-        self.sync_theme_to_stage_bus(turn)
-    }
-
-    pub fn set_theme_washi(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.theme = WorkbenchTheme::Washi;
-        self.refresh_file_view_cache();
-        self.sync_theme_to_stage_bus(turn)
-    }
-
     pub fn set_ui_scale_percent(&mut self, percent: u16, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.ui_scale_percent = percent.clamp(85, 160);
         self.ui.set_ui_scale(f32::from(self.ui_scale_percent) / 100.0);
@@ -955,5 +931,14 @@ impl Desk {
 
     pub fn browse_export_bloom_output(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.request_browse_export_output(turn)
+    }
+}
+
+#[aethereal_ui::events]
+impl Desk {
+    pub fn set_theme(&mut self, turn: &mut Turn<'_, Self>, theme: WorkbenchTheme) -> Result<(), Fault> {
+        self.theme = theme;
+        self.refresh_file_view_cache();
+        self.sync_theme_to_stage_bus(turn)
     }
 }

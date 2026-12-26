@@ -57,7 +57,23 @@ pub struct WithTurn<M>(PhantomData<M>);
 #[doc(hidden)]
 pub struct WithoutTurn<M>(PhantomData<M>);
 
-/// What a widget hands with its event, read from what it raised.
+/// Argument type at `INDEX` (after `&mut self` and optional `&mut Turn`) of an event handler method on `Self`,
+/// keyed by the 128-bit FNV-1a hash of the method name. Implemented by `#[events]` so any `view!`, `subview!`, or
+/// `part!` in any module resolves copied argument types without importing a generated trait.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "event handler argument type is not declared on `{Self}`",
+    label = "add `#[aethereal_ui::events]` to the `impl {Self}` block containing this method"
+)]
+pub trait EventArg<const METHOD: u128, const INDEX: usize> {
+    type Type;
+}
+
+/// Static assertion helper emitted by `widget!` for parameterized `raises name(Type);` declarations.
+#[doc(hidden)]
+pub const fn assert_handed<T: Handed>() {}
+
+/// What a widget hands with its event, read from and written into what it raises.
 pub trait Handed: Sized {
     /// The value `raised` hands, or `raised` as it was when it hands none of this type.
     ///
@@ -65,6 +81,9 @@ pub trait Handed: Sized {
     ///
     /// `raised`, when it hands something else or nothing.
     fn handed<E>(raised: Raised<E>) -> Result<Self, Raised<E>>;
+
+    /// Packages `self` as the hand carried with `event`.
+    fn raise<E>(self, event: E) -> Raised<E>;
 }
 
 /// A text input's text.
@@ -74,6 +93,10 @@ impl Handed for String {
             Raised::Text(_, text) => Ok(text),
             other => Err(other),
         }
+    }
+
+    fn raise<E>(self, event: E) -> Raised<E> {
+        Raised::Text(event, self)
     }
 }
 
@@ -85,6 +108,10 @@ impl Handed for bool {
             other => Err(other),
         }
     }
+
+    fn raise<E>(self, event: E) -> Raised<E> {
+        Raised::Flag(event, self)
+    }
 }
 
 /// A slider's value.
@@ -95,6 +122,10 @@ impl Handed for f32 {
             other => Err(other),
         }
     }
+
+    fn raise<E>(self, event: E) -> Raised<E> {
+        Raised::Number(event, self)
+    }
 }
 
 /// Tabs' choice, counted from zero.
@@ -104,6 +135,10 @@ impl Handed for u32 {
             Raised::Index(_, index) => Ok(index),
             other => Err(other),
         }
+    }
+
+    fn raise<E>(self, event: E) -> Raised<E> {
+        Raised::Index(event, self)
     }
 }
 
@@ -119,6 +154,10 @@ impl<T: Kind + Plain> Handed for EventData<T> {
             }
             other => Err(other),
         }
+    }
+
+    fn raise<E>(self, event: E) -> Raised<E> {
+        Raised::data(event, &self.0)
     }
 }
 

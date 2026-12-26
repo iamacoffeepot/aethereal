@@ -3,7 +3,7 @@
 //! hands up.
 //!
 //! ```text
-//! pub enum InventoryEvent { Select(<Inventory as __InventoryEventArgs>::select_0), Place(…), Discard }
+//! pub enum InventoryEvent { Select(<Inventory as EventArg<HASH, 0>>::Type), Place(…), Discard }
 //!
 //! fn on(&mut self, turn, raised) {
 //!     match raised.event() {
@@ -93,7 +93,7 @@ pub(super) fn view(view: &View, variants: &[Variant]) -> TokenStream {
     quote! {
         #[doc = #documented]
         #[derive(Debug, Clone, Copy, PartialEq)]
-        #[allow(clippy::derive_partial_eq_without_eq)]
+        #[allow(clippy::derive_partial_eq_without_eq, clippy::enum_variant_names)]
         pub enum #events {
             #(#definitions,)*
         }
@@ -133,12 +133,14 @@ pub(super) fn view(view: &View, variants: &[Variant]) -> TokenStream {
 /// arguments its view copies, each typed as `#[events]` declares it on `owner`; a part's holds the part's event, then
 /// the arguments its `out`'s method copies; and a closure's holds nothing.
 pub fn definitions(owner: &Ident, variants: &[Variant]) -> Vec<TokenStream> {
-    let arguments = events::arguments(owner);
     let copied = |method: &Ident, count: usize| {
+        let hash = proc_macro2::Literal::u128_suffixed(events::method_hash(&method.to_string()));
         (0..count)
             .map(|at| {
-                let alias = events::alias(method, at);
-                quote_spanned!(spans::at(method.span())=> <#owner as #arguments>::#alias)
+                let index = proc_macro2::Literal::usize_unsuffixed(at);
+                quote_spanned!(spans::at(method.span())=>
+                    <#owner as ::aethereal_ui::__private::EventArg<#hash, #index>>::Type
+                )
             })
             .collect::<Vec<_>>()
     };

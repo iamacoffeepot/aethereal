@@ -10,8 +10,8 @@
 mod raised;
 mod raises;
 
-pub use raised::{Erased, Event, Raised};
-pub use raises::{Raises, Raising, raising};
+pub use raised::{Erased, Event, Raised, erase_raised};
+pub use raises::{CarryTag, DefaultWith, Raises, Raising, raising};
 
 use crate::fonts::Measuring;
 use crate::style::Style;
@@ -237,6 +237,22 @@ impl<'input, 'fonts> Input<'input, 'fonts> {
     /// Raises `raised`, which calls its screen's method once the input is taken in.
     pub fn raise<E: Event>(&mut self, raised: Raised<E>) {
         self.raised.push(raised.erase());
+    }
+
+    /// Number of events already raised during this input pass.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn raised_len(&self) -> usize {
+        self.raised.len()
+    }
+
+    /// Rewrites events raised at or after `start` using `map`.
+    #[doc(hidden)]
+    pub fn rewrite_raised_from(&mut self, start: usize, mut map: impl FnMut(Raised<Erased>) -> Raised<Erased>) {
+        let tail = self.raised.split_off(start);
+        for item in tail {
+            self.raised.push(map(item));
+        }
     }
 
     /// Writes `text` to the host's clipboard, once the input is taken in.

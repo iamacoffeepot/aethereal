@@ -1,14 +1,15 @@
-//! The impl `#[events]` marks, as it was written but for a lint each method it declares is spared, and the hidden trait
-//! that declares its methods' arguments.
+//! The impl `#[events]` marks, as it was written but for a lint each method it declares is spared, and the per-method
+//! `EventArg` impls that declare its methods' copied argument types across any number of inherent impl blocks.
 
 use super::check::Methods;
-use super::{alias, arguments};
+use super::method_hash;
+use proc_macro2::Literal;
 use quote::quote;
 use syn::{ImplItem, parse_quote};
 
-/// `methods`' impl, and the trait that declares their arguments, implemented for the screen.
+/// `methods`' impl, and the `EventArg` impls that declare their argument types on the screen or part.
 pub fn events(methods: &Methods) -> proc_macro2::TokenStream {
-    let Methods { block, screen, declared } = methods;
+    let Methods { block, declared, .. } = methods;
     let mut block = block.clone();
     for item in &mut block.items {
         let ImplItem::Fn(function) = item else {
@@ -25,23 +26,22 @@ pub fn events(methods: &Methods) -> proc_macro2::TokenStream {
             ));
         }
     }
-    let trait_name = arguments(screen);
     let self_type = &block.self_ty;
-    let aliases: Vec<_> =
-        declared.iter().flat_map(|declared| (0..declared.types.len()).map(|at| alias(&declared.method, at))).collect();
-    let types = declared.iter().flat_map(|declared| &declared.types);
+    let arg_impls = declared.iter().flat_map(|declared| {
+        let hash = Literal::u128_suffixed(method_hash(&declared.method.to_string()));
+        declared.types.iter().enumerate().map(move |(at, ty)| {
+            let index = Literal::usize_unsuffixed(at);
+            quote! {
+                impl ::aethereal_ui::__private::EventArg<#hash, #index> for #self_type {
+                    type Type = #ty;
+                }
+            }
+        })
+    });
 
     quote! {
         #block
 
-        #[doc(hidden)]
-        #[allow(non_camel_case_types)]
-        pub trait #trait_name {
-            #(type #aliases;)*
-        }
-
-        impl #trait_name for #self_type {
-            #(type #aliases = #types;)*
-        }
+        #(#arg_impls)*
     }
 }

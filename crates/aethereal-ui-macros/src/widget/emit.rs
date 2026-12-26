@@ -1,61 +1,39 @@
-//! A composite written out: its type, its `Element` impl, which builds its root where its screen places it, and, when
-//! it raises events, its `Raising` impl, which names the type its events convert to.
-//!
-//! ```text
-//! pub struct ItemSlot<E> { pub item: Item, pub click: E }
-//!
-//! impl<E: Event> Raising for ItemSlot<E> { type Event = E; }
-//!
-//! impl<E: Event> Element for ItemSlot<E> {
-//!     fn node(self, segment, children) -> Node {
-//!         let Self { item, click } = self;
-//!         let own = <its root's style>;
-//!         Element::styled(Self { item, click }, segment, own, children)
-//!     }
-//!     fn styled(self, segment, style, appended) -> Node {
-//!         let Self { item, click } = self;
-//!         <its root, at `segment`, styled `style`, its own children and then `appended`>
-//!     }
-//! }
-//! ```
-//!
-//! A composite's event type is the screen's, `E`, as a stock widget's is (`Button<E>`): the screen's view sets each of
-//! its `raises` to a variant of the screen's event enum, and the composite passes it on unchanged, so what its widget
-//! raises is the screen's own event. It builds every item of a list it holds, as it has no screen to ask which rows
-//! one shows, so `Element::WINDOWS` is left `false`. Its params are unpacked as its root's own style is called, as they
-//! are as its tree is built, so a style its root calls with a param reads it as any other element's does.
+//! A composite written out: its type, its `Element` impl, its `Raising` impl when it raises events, and its `Default`
+//! or `DefaultWith<E>` impl when any parameter declares a default value.
 
-use super::Composite;
+use super::{Checked, Composite, Param, ParamKind, RaisedDecl};
 use crate::markup::{Emitter, Owner, Scope};
 use crate::spans;
 use proc_macro2::TokenStream;
-use quote::{format_ident, quote};
-use syn::{Fields, Ident, Visibility};
+use quote::{format_ident, quote, quote_spanned};
+use syn::spanned::Spanned;
+use syn::{Attribute, Ident, Type, Visibility};
 
-/// The expansion of `composite`, whose params are `params`.
-pub fn composite(composite: &Composite, params: &[Ident]) -> TokenStream {
-    let Composite { item, raises, root } = composite;
-    let name = &item.ident;
-    let attributes = &item.attrs;
-    let visibility = &item.vis;
-    let fields: Vec<TokenStream> = match &item.fields {
-        Fields::Named(named) => named
-            .named
-            .iter()
-            .map(|field| {
-                let attributes = &field.attrs;
-                let ident = &field.ident;
-                let kind = &field.ty;
-                let visibility = match &field.vis {
-                    Visibility::Inherited => quote!(pub),
-                    written => quote!(#written),
-                };
-                quote!(#(#attributes)* #visibility #ident: #kind)
-            })
-            .collect(),
-        Fields::Unit | Fields::Unnamed(_) => Vec::new(),
+/// The expansion of `composite`, once checked.
+pub fn composite(composite: &Composite, checked: &Checked) -> TokenStream {
+    let Composite { attrs, vis, name, params: param_kind, raises, root, .. } = composite;
+    let Checked { params, children_slot } = checked;
+    let named_params: &[Param] = match param_kind {
+        ParamKind::Named(named) => named,
+        ParamKind::Unit | ParamKind::Unnamed(_) => &[],
     };
-    let raised = raises.iter().map(|raise| quote!(pub #raise: E));
+    let fields: Vec<TokenStream> = named_params
+        .iter()
+        .map(|field| {
+            let attributes = &field.attrs;
+            let ident = &field.ident;
+            let kind = &field.ty;
+            let visibility = match &field.vis {
+                Visibility::Inherited => quote!(pub),
+                written => quote!(#written),
+            };
+            quote!(#(#attributes)* #visibility #ident: #kind)
+        })
+        .collect();
+    let raise_names: Vec<Ident> = raises.iter().map(|raise| raise.name.clone()).collect();
+    let raise_specs: Vec<(Ident, Option<Type>)> =
+        raises.iter().map(|raise| (raise.name.clone(), raise.payload.clone())).collect();
+    let raised = raise_names.iter().map(|raise| quote!(pub #raise: E));
     let (declared, implemented, applied, raising) = if raises.is_empty() {
         (quote!(), quote!(), quote!(), quote!())
     } else {
@@ -66,19 +44,31 @@ pub fn composite(composite: &Composite, params: &[Ident]) -> TokenStream {
         };
         (quote!(<E>), quote!(<E: ::aethereal_ui::Event>), quote!(<E>), raising)
     };
+    let defaults = default_impl(name, attrs, named_params, raises);
+    let handed_checks = raises.iter().filter_map(|RaisedDecl { payload, .. }| {
+        let ty = payload.as_ref()?;
+        Some(quote_spanned!(spans::at(ty.span())=>
+            ::aethereal_ui::__private::assert_handed::<#ty>();
+        ))
+    });
     let [segment, style, appended, children, own_style] =
         ["segment", "style", "appended", "children", "own"].map(|name| format_ident!("{name}", span = spans::hidden()));
+    let slot_ident = children_slot.map(|span| Ident::new("children", span));
+    let slot_binding = slot_ident.as_ref().map(|slot| quote!(let #slot = #appended;));
     let own = Emitter::look(&root.look);
-    let tree = Emitter::new(Owner::Composite).composite(root, &Scope::of(params), &segment, &style, &appended);
+    let emitter = Emitter::new(Owner::Composite { appended: slot_ident.as_ref(), raises: &raise_specs });
+    let tree = emitter.composite(root, &Scope::of(params), &segment, &style, &appended);
 
     quote! {
-        #(#attributes)*
-        #visibility struct #name #declared {
+        #(#attrs)*
+        #vis struct #name #declared {
             #(#fields,)*
             #(#raised,)*
         }
 
         #raising
+
+        #defaults
 
         impl #implemented ::aethereal_ui::Composite for #name #applied {}
 
@@ -88,9 +78,9 @@ pub fn composite(composite: &Composite, params: &[Ident]) -> TokenStream {
                 #segment: ::aethereal_ui::Segment,
                 #children: ::std::vec::Vec<::aethereal_ui::Node>,
             ) -> ::aethereal_ui::Node {
-                let Self { #(#params,)* #(#raises,)* } = self;
+                let Self { #(#params,)* #(#raise_names,)* } = self;
                 let #own_style = #own;
-                ::aethereal_ui::Element::styled(Self { #(#params,)* #(#raises,)* }, #segment, #own_style, #children)
+                ::aethereal_ui::Element::styled(Self { #(#params,)* #(#raise_names,)* }, #segment, #own_style, #children)
             }
 
             #[allow(clippy::clone_on_copy, clippy::redundant_clone, clippy::vec_init_then_push)]
@@ -100,10 +90,86 @@ pub fn composite(composite: &Composite, params: &[Ident]) -> TokenStream {
                 #style: ::aethereal_ui::Style,
                 #appended: ::std::vec::Vec<::aethereal_ui::Node>,
             ) -> ::aethereal_ui::Node {
+                #(#handed_checks)*
                 #[allow(unused_variables)]
-                let Self { #(#params,)* #(#raises,)* } = self;
+                let Self { #(#params,)* #(#raise_names,)* } = self;
+                #slot_binding
                 #tree
             }
         }
     }
+}
+
+/// Emits `impl Default` (when `raises` is empty) or `impl<E: Event> DefaultWith<E>` (when `raises` is non-empty)
+/// whenever at least one parameter declares a default value (`= expr`) and `#[derive(Default)]` is not already present.
+fn default_impl(name: &Ident, attrs: &[Attribute], params: &[Param], raises: &[RaisedDecl]) -> TokenStream {
+    let has_default = params.iter().any(|param| param.default.is_some());
+    if !has_default {
+        return TokenStream::new();
+    }
+    let bounds: Vec<TokenStream> = params
+        .iter()
+        .filter(|param| param.default.is_none())
+        .map(|param| {
+            let ty = &param.ty;
+            quote!(#ty: ::core::default::Default)
+        })
+        .collect();
+    let where_clause = if bounds.is_empty() {
+        quote!()
+    } else {
+        quote!(where #(#bounds,)*)
+    };
+    let inits = params.iter().map(|param| {
+        let ident = &param.ident;
+        param
+            .default
+            .as_ref()
+            .map_or_else(|| quote!(#ident: ::core::default::Default::default()), |expr| quote!(#ident: #expr))
+    });
+    if raises.is_empty() {
+        if derives_default(attrs) {
+            return TokenStream::new();
+        }
+        return quote! {
+            impl ::core::default::Default for #name #where_clause {
+                fn default() -> Self {
+                    Self { #(#inits,)* }
+                }
+            }
+        };
+    }
+    let event = format_ident!("event", span = spans::hidden());
+    let raise_inits = raises.iter().map(|raise| {
+        let ident = &raise.name;
+        quote!(#ident: #event)
+    });
+
+    quote! {
+        impl<E: ::aethereal_ui::Event> ::aethereal_ui::DefaultWith<E> for #name<E> #where_clause {
+            fn default_with(#event: E) -> Self {
+                Self {
+                    #(#inits,)*
+                    #(#raise_inits,)*
+                }
+            }
+        }
+    }
+}
+
+/// Whether `attrs` already contains `#[derive(..., Default, ...)]`.
+fn derives_default(attrs: &[Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        if !attr.path().is_ident("derive") {
+            return false;
+        }
+        let mut found = false;
+        let _ = attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("Default") {
+                found = true;
+            }
+            Ok(())
+        });
+        found
+    })
 }

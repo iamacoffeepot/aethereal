@@ -10,9 +10,9 @@
 use super::reference::{Reference, SUBSET};
 use super::text::{Text, Wording};
 use super::{
-    Call, Drag, Dropping, Element, Event, Field, Kind, Look, Memo, Naming, Raising, Repeat, Rest, Shown, Value,
+    Call, CallArg, Choice, Condition, Drag, Dropping, Element, Embed, Event, Field, Helper, Kind, Look, Memo, Mount,
+    Naming, Raising, Repeat, Rest, Shown, StyleArg, Styled, Value,
 };
-use super::{CallArg, Choice, Condition, Embed, Helper, Mount, StyleArg, Styled};
 use crate::style::Property;
 use proc_macro2::Span;
 use syn::parse::{Parse, ParseStream};
@@ -31,7 +31,8 @@ impl Parse for Element {
     }
 }
 
-/// What an element is: the keyword `child`, a part its holder keeps in a field, or a widget's type, capitalized.
+/// What an element is: the keyword `child`, `subview`, a part its holder keeps in a field, or a widget's type,
+/// capitalized.
 fn kind(input: ParseStream<'_>) -> syn::Result<Kind> {
     if input.peek(Token![self]) {
         return embed(input).map(Kind::Part);
@@ -125,6 +126,11 @@ fn contents(input: ParseStream<'_>, element: &mut Element) -> syn::Result<()> {
         let event = named && input.peek2(Token![=>]);
         let text = input.peek(LitStr) || input.peek(Token![if]);
         let kept = memo_alone(input);
+        let children_slot = children_alone(input);
+        let braced_children = input.peek(kw::children) && input.peek2(token::Brace);
+        if braced_children {
+            return Err(input.error("`children` takes no braces: write `children` where the composite's children go"));
+        }
         if kept {
             settled(stage, input.span())?;
             let keyword: kw::memo = input.parse()?;
@@ -151,6 +157,12 @@ fn contents(input: ParseStream<'_>, element: &mut Element) -> syn::Result<()> {
             input.parse::<Token![=>]>()?;
             raise(input, name, element)?;
             separated(input)?;
+        } else if children_slot {
+            stage = Stage::Content;
+            let keyword: kw::children = input.parse()?;
+            let ident = Ident::new("children", keyword.span);
+            element.children.push(Element::bare(Kind::Children(ident), keyword.span));
+            input.parse::<Option<Token![,]>>()?;
         } else if text {
             stage = Stage::Content;
             let wording: Wording = input.parse()?;
@@ -173,6 +185,7 @@ fn contents(input: ParseStream<'_>, element: &mut Element) -> syn::Result<()> {
 /// The keywords markup writes alone, with no value.
 mod kw {
     syn::custom_keyword!(memo);
+    syn::custom_keyword!(children);
 }
 
 /// Whether the next setting is `memo` written alone: the keyword, then a comma or the end of the braces.
@@ -181,6 +194,16 @@ fn memo_alone(input: ParseStream<'_>) -> bool {
     let keyword = ahead.parse::<kw::memo>().is_ok();
 
     keyword && (ahead.is_empty() || ahead.peek(Token![,]))
+}
+
+/// Whether the next content item is the bare `children` slot keyword (not a `children:` field, `children =>` event,
+/// or braced `children { ... }`).
+fn children_alone(input: ParseStream<'_>) -> bool {
+    let ahead = input.fork();
+    let keyword = ahead.parse::<kw::children>().is_ok();
+    let follow = !ahead.peek(Token![:]) && !ahead.peek(Token![=>]) && !ahead.peek(token::Brace);
+
+    keyword && follow
 }
 
 /// Refuses a setting, an event, or a rest after an element's children or text.
@@ -245,6 +268,36 @@ fn set(input: ParseStream<'_>, name: Ident, element: &mut Element) -> syn::Resul
             }
             let named = input.parse().map_err(|error| syn::Error::new(error.span(), NAME))?;
             element.naming = Naming::Named(named);
+        }
+        "tooltip" => {
+            if element.tooltip.tip.is_some() {
+                return Err(twice());
+            }
+            element.tooltip.tip = Some((name.span(), input.parse()?));
+        }
+        "tooltip_side" => {
+            if element.tooltip.side.is_some() {
+                return Err(twice());
+            }
+            element.tooltip.side = Some((name.span(), input.parse()?));
+        }
+        "tooltip_delay" => {
+            if element.tooltip.delay.is_some() {
+                return Err(twice());
+            }
+            element.tooltip.delay = Some((name.span(), input.parse()?));
+        }
+        "tooltip_style" => {
+            if element.tooltip.box_style.is_some() {
+                return Err(twice());
+            }
+            element.tooltip.box_style = Some((name.span(), look(input)?));
+        }
+        "tooltip_text_style" => {
+            if element.tooltip.text_style.is_some() {
+                return Err(twice());
+            }
+            element.tooltip.text_style = Some((name.span(), look(input)?));
         }
         _ => element.fields.push(Field { name, value: input.parse()? }),
     }
@@ -325,49 +378,139 @@ fn choice<T>(input: ParseStream<'_>, branch: impl Fn(ParseStream<'_>) -> syn::Re
 }
 
 impl Parse for Condition {
-    /// `reference`, `!reference`, `reference == value`, or `reference != value`.
+    /// Boolean expression with `||`, `&&`, `!`, parentheses, `==`, `!=`, and references.
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
-        if input.peek(Token![!]) {
-            let bang = input.parse()?;
-            return Ok(Self::Not(bang, input.parse()?));
-        }
-        let reference = input.parse()?;
+        let first = parse_and(input)?;
 
-        compared(input, reference)
+        parse_or_tail(input, first)
     }
 }
 
-/// The condition `reference` starts: compared with a value after `==` or `!=`, or the reference alone.
+/// Continues an `||` chain after `first`.
+fn parse_or_tail(input: ParseStream<'_>, mut current: Condition) -> syn::Result<Condition> {
+    while input.peek(Token![||]) {
+        input.parse::<Token![||]>()?;
+        let right = parse_and(input)?;
+        current = Condition::Or(Box::new(current), Box::new(right));
+    }
+
+    Ok(current)
+}
+
+/// Parses an `&&` chain.
+fn parse_and(input: ParseStream<'_>) -> syn::Result<Condition> {
+    let first = parse_unary(input)?;
+
+    parse_and_tail(input, first)
+}
+
+/// Continues an `&&` chain after `first`.
+fn parse_and_tail(input: ParseStream<'_>, mut current: Condition) -> syn::Result<Condition> {
+    while input.peek(Token![&&]) {
+        input.parse::<Token![&&]>()?;
+        let right = parse_unary(input)?;
+        current = Condition::And(Box::new(current), Box::new(right));
+    }
+
+    Ok(current)
+}
+
+/// Parses `!cond`, `(cond)`, or `reference [== | != operand]`.
+fn parse_unary(input: ParseStream<'_>) -> syn::Result<Condition> {
+    if input.peek(Token![!]) {
+        let bang = input.parse()?;
+        let inner = parse_unary(input)?;
+        return Ok(Condition::Not(bang, Box::new(inner)));
+    }
+    if input.peek(token::Paren) {
+        let content;
+        let parens = parenthesized!(content in input);
+        let inner: Condition = content.parse()?;
+        if !content.is_empty() {
+            return Err(content.error("unexpected tokens inside parenthesized condition"));
+        }
+        return Ok(Condition::Group(parens.span.join(), Box::new(inner)));
+    }
+    let reference = input.parse()?;
+
+    compared(input, reference)
+}
+
+/// Finishes parsing a condition that began with `reference` (optional `==`/`!=`, then `&&`, then `||`).
+fn condition_from(input: ParseStream<'_>, reference: Reference) -> syn::Result<Condition> {
+    let primary = compared(input, reference)?;
+    let anded = parse_and_tail(input, primary)?;
+
+    parse_or_tail(input, anded)
+}
+
+/// Whether the next token continues a condition (`==`, `!=`, `&&`, or `||`).
+fn condition_follows(input: ParseStream<'_>) -> bool {
+    input.peek(Token![==]) || input.peek(Token![!=]) || input.peek(Token![&&]) || input.peek(Token![||])
+}
+
+/// The condition `reference` starts: compared with an operand after `==` or `!=`, or the reference alone.
 fn compared(input: ParseStream<'_>, reference: Reference) -> syn::Result<Condition> {
     if input.peek(Token![==]) {
         input.parse::<Token![==]>()?;
-        return Ok(Condition::Equal(reference, input.parse()?));
+        return Ok(Condition::Equal(reference, Value::parse_operand(input)?));
     }
     if input.peek(Token![!=]) {
         input.parse::<Token![!=]>()?;
-        return Ok(Condition::NotEqual(reference, input.parse()?));
+        return Ok(Condition::NotEqual(reference, Value::parse_operand(input)?));
     }
 
     Ok(Condition::True(reference))
 }
 
-/// Whether a helper follows: a path of more than one segment, then its parenthesized arguments.
+/// Whether a helper or tuple-struct constructor follows: `Type::func(…)` or `TupleStruct(…)`.
 fn helper_ahead(input: ParseStream<'_>) -> bool {
     let ahead = input.fork();
     let path = Path::parse_mod_style(&ahead);
 
-    path.is_ok_and(|path| path.segments.len() > 1 && ahead.peek(token::Paren))
+    path.is_ok_and(|path| {
+        let multi = path.segments.len() > 1;
+        let ctor = path.segments.last().is_some_and(|last| last.ident.to_string().starts_with(char::is_uppercase));
+        (multi || ctor) && ahead.peek(token::Paren)
+    })
 }
 
 impl Parse for Helper {
-    /// `Type::function(condition, …)`.
+    /// `Type::function(value, …)` or `TupleCtor(value, …)`.
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         let path = Path::parse_mod_style(input)?;
         let content;
         parenthesized!(content in input);
-        let arguments = Punctuated::<Condition, Token![,]>::parse_terminated(&content)?;
+        let arguments = Punctuated::<Value, Token![,]>::parse_terminated(&content)?;
 
         Ok(Self { path, arguments: arguments.into_iter().collect() })
+    }
+}
+
+impl Value {
+    /// Parses a single value operand without consuming trailing `&&` / `||` / `==` / `!=` operators (used on the
+    /// right-hand side of `==` and `!=`).
+    fn parse_operand(input: ParseStream<'_>) -> syn::Result<Self> {
+        if input.peek(Token![if]) {
+            return choice(input, Self::parse).map(|choice| Self::Choice(Box::new(choice)));
+        }
+        if helper_ahead(input) {
+            return input.parse().map(Self::Helper);
+        }
+        if input.peek(LitStr) {
+            let text = Text::parse(input.parse()?)?;
+            let value = if text.holes().next().is_none() {
+                Self::Text(text.unescaped())
+            } else {
+                Self::Template(text)
+            };
+            return Ok(value);
+        }
+        if literal_ahead(input) {
+            return signed(input).map(Self::Literal);
+        }
+
+        input.parse().map(Self::Reference)
     }
 }
 
@@ -392,8 +535,15 @@ impl Parse for Value {
         if literal_ahead(input) {
             return signed(input).map(Self::Literal);
         }
+        if input.peek(Token![!]) || input.peek(token::Paren) {
+            return input.parse::<Condition>().map(|cond| Self::Condition(Box::new(cond)));
+        }
+        let reference: Reference = input.parse()?;
+        if condition_follows(input) {
+            return condition_from(input, reference).map(|cond| Self::Condition(Box::new(cond)));
+        }
 
-        input.parse().map(Self::Reference)
+        Ok(Self::Reference(reference))
     }
 }
 
@@ -422,8 +572,30 @@ impl Parse for Call {
                            `click => click`";
             return Err(input.error(message));
         }
+        let name: Ident = input.parse()?;
+        let argument = if input.peek(token::Paren) {
+            let content;
+            parenthesized!(content in input);
+            let args = Punctuated::<Value, Token![,]>::parse_terminated(&content)?;
+            let mut iter = args.into_iter();
+            let first = iter.next();
+            let second = iter.next();
+            match (first, second) {
+                (None, _) => {
+                    let message = format!("`{name}()` needs a payload value, or write `{name}` with no parentheses");
+                    return Err(syn::Error::new(name.span(), message));
+                }
+                (Some(value), None) => Some(Box::new(value)),
+                (Some(_), Some(_)) => {
+                    let message = format!("`{name}` takes at most one payload value");
+                    return Err(syn::Error::new(name.span(), message));
+                }
+            }
+        } else {
+            None
+        };
 
-        input.parse().map(Self::Raise)
+        Ok(Self::Raise { name, argument })
     }
 }
 
@@ -450,9 +622,12 @@ fn look(input: ParseStream<'_>) -> syn::Result<Look> {
     Ok(Look::Extended(styled, properties.into_iter().collect()))
 }
 
-/// One argument of a style's call: a literal (`0`, `true`), a reference (`self.palette()`, `tint`), or a reference
-/// borrowed (`&self.palette`).
+/// One argument of a style's call: `if cond { a } else { b }`, a literal (`0`, `true`), a borrowed reference
+/// (`&self.palette`), a boolean condition (`self.theme == WorkbenchTheme::Sumi`, `!open`, `a && b`), or a reference.
 fn style_argument(input: ParseStream<'_>) -> syn::Result<StyleArg> {
+    if input.peek(Token![if]) {
+        return choice(input, style_argument).map(|chosen| StyleArg::Choice(Box::new(chosen)));
+    }
     if literal_ahead(input) {
         return signed(input).map(StyleArg::Literal);
     }
@@ -460,15 +635,26 @@ fn style_argument(input: ParseStream<'_>) -> syn::Result<StyleArg> {
         let and = input.parse()?;
         return Ok(StyleArg::Borrowed(and, input.parse()?));
     }
+    if input.peek(Token![!]) || input.peek(token::Paren) {
+        return input.parse::<Condition>().map(|cond| StyleArg::Condition(Box::new(cond)));
+    }
+    let reference: Reference = input.parse()?;
+    if condition_follows(input) {
+        return condition_from(input, reference).map(|cond| StyleArg::Condition(Box::new(cond)));
+    }
 
-    input.parse().map(StyleArg::Reference)
+    Ok(StyleArg::Reference(reference))
 }
 
-/// One argument of an event call: a literal (`0`, `-1`, `true`) or a path/field reference (`item.id`, `Tool::Pen`).
+/// One argument of an event call: a literal (`0`, `-1`, `true`), a tuple constructor (`Some(0)`), or a path/field
+/// reference (`item.id`, `Tool::Pen`).
 fn call_argument(input: ParseStream<'_>) -> syn::Result<CallArg> {
     let is_lit = literal_ahead(input) && !input.peek(LitStr);
     if is_lit {
         return signed(input).map(CallArg::Literal);
+    }
+    if helper_ahead(input) {
+        return input.parse().map(CallArg::Helper);
     }
 
     Reference::argument(input).map(CallArg::Reference)
@@ -489,10 +675,10 @@ fn signed(input: ParseStream<'_>) -> syn::Result<proc_macro2::TokenStream> {
     Ok(quote::quote!(#sign #literal))
 }
 
-/// A `show` setting: a condition (`self.flag`, `!self.flag`, `self.tab == Tab::New`, `self.tab != Tab::New`), or an
-/// `Option` and the local `as` names its value.
+/// A `show` setting: a boolean condition (`self.flag`, `!self.flag`, `self.tab == Tab::New && self.ready`, etc.), or
+/// an `Option` and the local `as` names its value.
 fn shown(input: ParseStream<'_>) -> syn::Result<Shown> {
-    if input.peek(Token![!]) {
+    if input.peek(Token![!]) || input.peek(token::Paren) {
         return input.parse().map(Shown::While);
     }
     let reference = input.parse()?;
@@ -501,7 +687,7 @@ fn shown(input: ParseStream<'_>) -> syn::Result<Shown> {
         return Ok(Shown::Bound(reference, input.parse()?));
     }
 
-    compared(input, reference).map(Shown::While)
+    condition_from(input, reference).map(Shown::While)
 }
 
 /// What a `name` setting names.

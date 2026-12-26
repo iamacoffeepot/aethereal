@@ -6,8 +6,8 @@
 //! [`Theme`].
 
 use super::{
-    ActionMenu, ActionMenuProps, Chosen, ChromeButton, ContextMenu, ContextMenuProps, Dropdown, DropdownProps,
-    MenuChosen, MenuItemSpec, MenuItems, ModalAction, ModalDialog, ModalDialogProps, Options, Tone,
+    ActionMenu, Chosen, ChromeButton, ContextMenu, Dropdown, MenuChosen, MenuItemSpec, MenuItems, ModalAction,
+    ModalDialog, Options, Tone,
 };
 use crate::palette::{Ink, Opacity, Palette, Surface, Theme};
 use crate::styles::{gap, pad, surfaced};
@@ -105,6 +105,13 @@ impl Bootstrap<Bench> for Renderer {
 #[kind(name = "lattice.test.set_theme")]
 struct SetTheme(Theme);
 
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "lattice.test.wake_tooltip")]
+struct WakeTooltip {
+    path: KeyPath,
+    hover: u64,
+}
+
 #[derive(Debug, Clone, Plain)]
 #[kind(name = "lattice.test.contract_config")]
 struct ContractConfig {
@@ -120,10 +127,6 @@ struct ContractScreen {
     chosen_context: u32,
     modal_action: u32,
     behind_clicks: u32,
-    dropdown: Dropdown,
-    action_menu: ActionMenu,
-    context_menu: ContextMenu,
-    modal_dialog: ModalDialog,
     ui: Screen,
 }
 
@@ -148,6 +151,7 @@ aethereal_ui::view! { ContractScreen, ui,
             ChromeButton {
                 palette: self.palette,
                 tone: Tone::Neutral,
+                tooltip: "Trigger behind target",
                 click => self.on_behind_click(),
                 "Behind Target"
             }
@@ -157,28 +161,28 @@ aethereal_ui::view! { ContractScreen, ui,
                 click => self.on_behind_click(),
                 "Quiet Ghost"
             }
-            self.dropdown: Dropdown {
+            Dropdown {
                 palette: self.palette,
                 options: self.dropdown_options(),
                 chosen: self.chosen_dropdown,
-                out => self.on_dropdown(),
+                choose => self.on_dropdown(),
             }
-            self.action_menu: ActionMenu {
+            ActionMenu {
                 palette: self.palette,
                 label: "Actions",
                 tone: Tone::Ghost,
                 side: Side::Below,
                 entries: self.menu_items(),
-                out => self.on_action_menu(),
+                choose => self.on_action_menu(),
             }
-            self.context_menu: ContextMenu {
+            ContextMenu {
                 palette: self.palette,
                 label: "Right Click Target",
                 tone: Tone::Raised,
                 entries: self.menu_items(),
-                out => self.on_context_menu(),
+                choose => self.on_context_menu(),
             }
-            self.modal_dialog: ModalDialog {
+            ModalDialog {
                 palette: self.palette,
                 trigger_label: "Open Modal",
                 trigger_tone: Tone::Danger,
@@ -186,7 +190,7 @@ aethereal_ui::view! { ContractScreen, ui,
                 body: "This modal blocks background clicks and closes on Escape.",
                 confirm_label: "Confirm",
                 confirm_tone: Tone::Danger,
-                out => self.on_modal(),
+                action => self.on_modal(),
             }
         }
     }
@@ -251,10 +255,6 @@ impl ContractScreen {
             chosen_context: 0,
             modal_action: 0,
             behind_clicks: 0,
-            dropdown: Dropdown,
-            action_menu: ActionMenu,
-            context_menu: ContextMenu,
-            modal_dialog: ModalDialog,
             ui,
         })
     }
@@ -262,6 +262,15 @@ impl ContractScreen {
     #[tell]
     fn set_theme(&mut self, msg: SetTheme) -> Result<(), Fault> {
         self.palette = Palette::of(msg.0, Opacity::Solid);
+        Ok(())
+    }
+
+    #[tell]
+    fn wake_tooltip(&mut self, msg: WakeTooltip) -> Result<(), Fault> {
+        let _ = self.ui.slept(
+            Answered::Yes(aethereal_actor::Slept),
+            aethereal_ui::Tipping::Tooltip { path: msg.path, hover: msg.hover },
+        );
         Ok(())
     }
 }
@@ -617,5 +626,54 @@ fn lattice_menus_and_dropdown_support_arrow_home_end_and_enter_keyboard_selectio
         !inspect(&mut harness, actor)?.nodes.iter().any(|n| n.text.as_str() == "Delete"),
         "Enter closes ContextMenu after selection"
     );
+    Ok(())
+}
+
+#[test]
+fn tooltip_shorthand_reveals_on_hover_with_zero_contrast_or_layout_findings() -> Result<(), Unheard> {
+    // Catches default `tooltip:` shorthand failing to enter Tip::Waiting on hover, failing to reveal its popup box
+    // when the hover sleep completes, or emitting PopupSurfaceBlend/LowContrastText audit findings across themes.
+    let (mut harness, actor, _window) = boot_contract()?;
+
+    for (index, theme) in Theme::ALL.into_iter().enumerate() {
+        harness.tell(actor, &SetTheme(theme))?;
+        run_frames(&mut harness, 3);
+
+        // Move pointer away first so each theme starts a fresh hover sequence.
+        send_action(&mut harness, actor, SandboxAction::HoverAt { at: Vec2::new(1.0, 1.0) })?;
+        let baseline = inspect(&mut harness, actor)?;
+        let target = baseline
+            .nodes
+            .iter()
+            .find(|node| node.text.as_str() == "Behind Target")
+            .expect("Behind Target button in contract screen");
+        let center =
+            Vec2::new((target.rect.min.x + target.rect.max.x) * 0.5, (target.rect.min.y + target.rect.max.y) * 0.5);
+
+        send_action(&mut harness, actor, SandboxAction::HoverAt { at: center })?;
+        let tooltip_path = KeyPath::of(&[Segment::Place(0), Segment::Place(0), Segment::Place(0)]);
+        let hover = u64::try_from(index + 1).expect("hover counter fits in u64");
+        harness.tell(actor, &WakeTooltip { path: tooltip_path, hover })?;
+        run_frames(&mut harness, 3);
+
+        let report = inspect(&mut harness, actor)?;
+        assert!(
+            report.nodes.iter().any(|node| node.text.as_str() == "Trigger behind target"),
+            "{theme:?}: expected tooltip: shorthand text to reveal on hover, got texts: {:?}",
+            report.nodes.iter().map(|node| node.text.as_str()).collect::<Vec<_>>()
+        );
+        let errors: Vec<_> = report.findings.iter().filter(|f| f.severity == LayoutSeverity::Error).collect();
+        assert!(errors.is_empty(), "{theme:?}: tooltip: shorthand must have zero audit errors, got: {errors:?}");
+        let contrast_or_blend: Vec<_> = report
+            .findings
+            .iter()
+            .filter(|f| matches!(f.kind, LayoutFindingKind::LowContrastText | LayoutFindingKind::PopupSurfaceBlend))
+            .collect();
+        assert!(
+            contrast_or_blend.is_empty(),
+            "{theme:?}: tooltip: shorthand must have zero contrast or blend warnings, got: {contrast_or_blend:?}"
+        );
+    }
+
     Ok(())
 }

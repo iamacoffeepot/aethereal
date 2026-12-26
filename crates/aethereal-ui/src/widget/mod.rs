@@ -15,6 +15,7 @@
 mod draws;
 mod layer;
 mod reads;
+mod relay;
 mod stand;
 
 pub use draws::VisualTransform;
@@ -22,6 +23,7 @@ pub use draws::{Capsule, Draws, MarkDraw, Quad, Sample, ShadowDraw, Slices, Text
 pub use draws::{Focused, Hovered, Lit, Piece};
 pub use layer::{Inside, Layer, Opens, Side, Tip, anchor, anchors, contains};
 pub use reads::{Reads, Selected, Selects};
+pub use relay::{needs_relay, wrap_built};
 pub use stand::{Anchor, Jump, Keeps, Span, Stand};
 
 use crate::fonts::Measuring;

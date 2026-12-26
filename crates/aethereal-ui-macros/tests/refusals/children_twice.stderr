@@ -1,0 +1,5 @@
+error: `children` can appear at most once in a `widget!`
+ --> tests/refusals/children_twice.rs:7:18
+  |
+7 |         Column { children }
+  |                  ^^^^^^^^

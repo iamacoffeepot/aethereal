@@ -4,7 +4,6 @@
 
 use super::composer::{Composer, ComposerProps};
 use super::detail::{DetailCard, DetailCardProps};
-use super::events::__TicketBarEventArgs;
 use super::logs::{LogsTab, LogsTabProps};
 use super::paint::{Paint, PaintProps};
 use super::styles::{
