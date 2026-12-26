@@ -4,7 +4,7 @@
 
 use crate::fonts::Measuring;
 use crate::pixels::PictureId;
-use crate::screen::{AnimChannel, Animator};
+use crate::screen::Animator;
 use crate::style::{Edges, Motion};
 use crate::svg::SvgId;
 use crate::tree::KeyPath;
@@ -106,7 +106,7 @@ pub struct Draws<'draws, 'fonts> {
     opacity: f32,
     transform: VisualTransform,
     outer_clip: Option<Rect2>,
-    animator: Option<(&'draws mut Animator, &'draws KeyPath, Time)>,
+    animator: Option<(&'draws mut Animator, &'draws KeyPath, usize, Time)>,
 }
 
 /// Whether a widget being drawn has its screen's focus, and whether its focus ring shows: only for focus the person
@@ -205,19 +205,25 @@ impl<'draws, 'fonts> Draws<'draws, 'fonts> {
     /// [`Self::animate_scalar`].
     #[doc(hidden)]
     #[must_use]
-    pub fn with_animator(self, animator: &'draws mut Animator, path: &'draws KeyPath, now: Time) -> Self {
-        Self { animator: Some((animator, path, now)), ..self }
+    pub fn with_animator(
+        self,
+        animator: &'draws mut Animator,
+        path: &'draws KeyPath,
+        flat_index: usize,
+        now: Time,
+    ) -> Self {
+        Self { animator: Some((animator, path, flat_index, now)), ..self }
     }
 
     /// Animates a widget-internal scalar channel (`AnimChannel::Custom(slot)`) toward `target` using `motion`,
     /// returning the current interpolated scalar (or `target` immediately when running without an animator or under
     /// [`MotionPolicy::Instant`](crate::MotionPolicy::Instant)).
     pub fn animate_scalar(&mut self, slot: u16, target: f32, motion: Motion) -> f32 {
-        let Some((animator, path, now)) = self.animator.as_mut() else {
+        let Some((animator, path, flat_index, now)) = self.animator.as_mut() else {
             return target;
         };
 
-        animator.sample_scalar(path, AnimChannel::Custom(slot), target, motion, *now)
+        animator.sample_custom_at(path, *flat_index, slot, target, motion, *now)
     }
 
     /// What part of the widget's text its screen's selection holds, which a text that reads draws beneath it.
