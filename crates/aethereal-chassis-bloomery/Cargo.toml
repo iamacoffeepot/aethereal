@@ -22,6 +22,10 @@ bundled = [
 name = "bloomery"
 path = "src/main.rs"
 
+[[bin]]
+name = "bloomery-swarm"
+path = "src/bin/swarm.rs"
+
 [build-dependencies]
 aethereal-guest-build = { path = "../aethereal-guest-build" }
 
@@ -51,11 +55,11 @@ aethereal-bloomery-reactors = { path = "guests/reactors", default-features = fal
 aethereal-bloomery-sandbox = { path = "guests/sandbox" }
 aethereal-bloomery-scratchpad = { path = "guests/scratchpad" }
 aethereal-bloomery-stage = { path = "guests/stage", features = ["host"] }
-aethereal-bloomery-swarm = { path = "../aethereal-bloomery-swarm" }
+aethereal-bloomery-swarm = { path = "../aethereal-bloomery-swarm", features = ["manifest"] }
 aethereal-bloomery-tree = { path = "../aethereal-bloomery-tree", features = ["archive-fs", "git-http", "programs"] }
 aethereal-bloomery-views = { path = "guests/views", default-features = false }
 aethereal-chassis-desktop = { path = "../aethereal-chassis-desktop" }
-aethereal-chassis-headless = { path = "../aethereal-chassis-headless" }
+aethereal-chassis-headless = { path = "../aethereal-chassis-headless", features = ["harness"] }
 aethereal-data = { path = "../aethereal-data" }
 aethereal-files = { path = "../aethereal-files" }
 aethereal-http = { path = "../aethereal-http" }
@@ -68,7 +72,7 @@ aethereal-pace = { path = "../aethereal-pace", features = ["tools"] }
 aethereal-process = { path = "../aethereal-process" }
 aethereal-render = { path = "../aethereal-render", features = ["tools"] }
 aethereal-secrets = { path = "../aethereal-secrets" }
-aethereal-substrate = { path = "../aethereal-substrate" }
+aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
 aethereal-tcp = { path = "../aethereal-tcp" }
 aethereal-tls = { path = "../aethereal-tls" }
 aethereal-tools = { path = "../aethereal-tools" }

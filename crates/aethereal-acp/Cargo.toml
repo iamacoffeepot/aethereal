@@ -7,19 +7,33 @@ publish.workspace = true
 description = "The Agent Client Protocol client: a sans-I/O JSON-RPC 2.0 machine and its vocabulary, and a capability that runs trusted agent profiles over their stdio (ADR-0070)"
 
 [features]
-default = ["stdio"]
-# The capability that starts an agent as a program and speaks to it over its stdin and stdout, or over any connection
-# that reads and writes as one does (ADR-0070, ADR-0040, ADR-0033). Without it the crate is the machine and its
-# vocabulary alone, over `aethereal-data`.
-stdio = ["dep:aethereal-actor", "dep:aethereal-process", "dep:aethereal-substrate", "dep:aethereal-tcp"]
+default = ["stdio", "remote"]
+# The capability that starts an agent as a program and speaks to it over its stdin and stdout, over any connection
+# that reads and writes as one does, or over a remote Streamable HTTP/SSE ACP endpoint (ADR-0070, ADR-0040, ADR-0033).
+# Without it the crate is the machine and its vocabulary alone, over `aethereal-data`.
+stdio = [
+    "dep:aethereal-actor",
+    "dep:aethereal-http",
+    "dep:aethereal-process",
+    "dep:aethereal-secrets",
+    "dep:aethereal-substrate",
+    "dep:aethereal-tcp",
+]
+# Remote Streamable HTTP/SSE/NDJSON ACP transport built on the shared sans-I/O `AcpMachine`.
+remote = ["stdio"]
 
 [dependencies]
 aethereal-data = { path = "../aethereal-data", features = ["json"] }
 aethereal-actor = { path = "../aethereal-actor", optional = true }
+aethereal-http = { path = "../aethereal-http", optional = true }
 aethereal-process = { path = "../aethereal-process", optional = true }
+aethereal-secrets = { path = "../aethereal-secrets", optional = true }
 # The root bootstraps itself from its settings on every host (ADR-0029).
 aethereal-substrate = { path = "../aethereal-substrate", optional = true }
 aethereal-tcp = { path = "../aethereal-tcp", optional = true }
+
+[dev-dependencies]
+aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
 
 [lints]
 workspace = true

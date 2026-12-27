@@ -7,12 +7,17 @@ use crate::protocol::{
     NewSessionParams, PermissionDecision, PromptParams, Prompted, RequestFailure, RpcId, SessionOpened,
     SetSessionConfigOptionParams,
 };
+use crate::remote::{ConnectingRemote, RemoteChannel, RemoteEndpoint, RemoteStreamFramer, ResponseFraming};
 use crate::{AcpMachine, Answer, FrameError, MachineEvent, NdjsonFramer, RequestId};
 use aethereal_actor::{
     ActorRef, Answered, Beginning, Ended, Fault, Held, Later, Level, Number, Part, ProtocolRef, Streams, Taken, Turn,
     actor, path,
 };
-use aethereal_data::{Bound, Plain, Str, text};
+use aethereal_data::{ActorPath, Bound, Ephemeral, Kind, PathSegment, Plain, Str, bounded, text};
+use aethereal_http::{
+    Client, Connect as HttpConnect, Connected as HttpConnected, Finished, Follow, Header, Http, HttpConnecting, Method,
+    Outgoing, Received, Receiving, Switch,
+};
 use aethereal_process::{
     Environment, ExitStatus, Exited, Pipe, Piped, Process, Processes, Start, Started, Stderr, Stdio, Stop,
 };
@@ -97,6 +102,8 @@ pub enum Plan {
     Launch { launch: Launch, root: ActorRef<Acp> },
     /// It reads and writes this transport.
     Attach(Transport),
+    /// It speaks Streamable HTTP/SSE/NDJSON over `Http` to a remote ACP worker endpoint.
+    Remote { endpoint: RemoteEndpoint, root: ActorRef<Acp> },
 }
 
 /// What a connection is made from: its key beneath the root, how it reaches its agent, its listener, and the longest
@@ -217,13 +224,36 @@ struct Wires {
     output: Output,
 }
 
+/// Lifecycle state of one remote HTTP client channel inside [`RemoteWires`].
+#[derive(Debug, Default, Bound)]
+struct RemoteChannelState {
+    client: Option<ActorRef<Client>>,
+    connecting: bool,
+    in_flight: bool,
+    queue: VecDeque<Str>,
+}
+
+/// Active remote Streamable HTTP connection state held by [`AcpConnection`].
+#[derive(Debug, Bound)]
+struct RemoteWires {
+    endpoint: RemoteEndpoint,
+    primary: RemoteChannelState,
+    sidecar: RemoteChannelState,
+    session_header: Option<Str>,
+    max_line_bytes: u32,
+}
+
 /// Where a connection stands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Bound)]
+#[derive(Debug, Bound)]
 enum Link {
     /// It has asked `Processes` to start its program, and tells `root` once it has.
     Starting { root: ActorRef<Acp> },
-    /// It reads and writes its agent.
+    /// It reads and writes its agent over stdio/byte-stream.
     Running(Wires),
+    /// It is dialing the remote ACP HTTP endpoint and will tell `root` once open.
+    ConnectingRemote { endpoint: RemoteEndpoint, root: ActorRef<Acp>, max_line_bytes: u32 },
+    /// It speaks Streamable HTTP/SSE/NDJSON to its remote ACP endpoint.
+    Remote(Box<RemoteWires>),
 }
 
 /// One agent, spoken to over a byte stream, beneath the root, keyed by the root's count (ADR-0070): it is asked to
@@ -244,6 +274,9 @@ pub struct AcpConnection {
     output: NdjsonFramer,
     errors: NdjsonFramer,
     reading: Streams<Reading, Source>,
+    http_streams: Streams<Receiving, RemoteChannel>,
+    primary_framer: Ephemeral<Option<RemoteStreamFramer>>,
+    sidecar_framer: Ephemeral<Option<RemoteStreamFramer>>,
     asking: BTreeMap<RequestId, Asking>,
     /// Bytes of frames not yet written, each at most [`WRITE_BYTES`].
     unsent: VecDeque<Vec<u8>>,
@@ -256,6 +289,7 @@ impl AcpConnection {
         turn.watch(config.listener);
         let window = NonZeroU32::new(WINDOW).unwrap_or(NonZeroU32::MIN);
         let mut reading = Streams::new(window);
+        let http_streams = Streams::new(window);
         let link = match config.plan {
             Plan::Launch { launch, root } => {
                 let start = Start {
@@ -280,6 +314,18 @@ impl AcpConnection {
                     output: Output::Open,
                 })
             }
+            Plan::Remote { endpoint, root } => {
+                if let Some(http) = find_http_in_beginning(turn) {
+                    let connect = HttpConnect { peer: endpoint.peer() };
+                    turn.to(http).ask(&connect, &ConnectingRemote { channel: RemoteChannel::Primary })?;
+                    Link::ConnectingRemote { endpoint, root, max_line_bytes: config.max_line_bytes }
+                } else {
+                    let refused =
+                        AcpStartError::Failed { detail: text!("no Http root is available for remote ACP endpoint") };
+                    turn.to(root).send(&Launched { key: config.key, outcome: LaunchOutcome::Refused(refused) })?;
+                    Link::Starting { root }
+                }
+            }
         };
         let framer = || NdjsonFramer::new(u64::from(config.max_line_bytes));
 
@@ -290,6 +336,9 @@ impl AcpConnection {
             output: framer(),
             errors: framer(),
             reading,
+            http_streams,
+            primary_framer: Ephemeral::default(),
+            sidecar_framer: Ephemeral::default(),
             asking: BTreeMap::new(),
             unsent: VecDeque::new(),
             link,
@@ -526,6 +575,171 @@ impl AcpConnection {
 
         self.disconnect(turn, DisconnectReason::HungUp { how: HungUp::Reset })
     }
+
+    /// The `Http` client dial for a remote ACP endpoint finished.
+    #[answer]
+    fn remote_connected(
+        &mut self,
+        (answered, ctx): (Answered<HttpConnected>, ConnectingRemote),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let client = match answered {
+            Answered::Yes(HttpConnected::Open { client }) => Ok(client),
+            Answered::Yes(other) => Err(text!("remote ACP HTTP connect failed: {other:?}")),
+            Answered::No(unanswered) => Err(text!("remote ACP HTTP connect unanswered: {unanswered:?}")),
+        };
+
+        if let Link::ConnectingRemote { endpoint, root, max_line_bytes } = &self.link {
+            let (endpoint, root, max_line_bytes) = (endpoint.clone(), *root, *max_line_bytes);
+            match client {
+                Ok(client) => {
+                    self.link = Link::Remote(Box::new(RemoteWires {
+                        endpoint,
+                        primary: RemoteChannelState { client: Some(client), ..RemoteChannelState::default() },
+                        sidecar: RemoteChannelState::default(),
+                        session_header: None,
+                        max_line_bytes,
+                    }));
+                    turn.to(root).send(&Launched { key: self.key, outcome: LaunchOutcome::Running })?;
+                    return self.flush(turn);
+                }
+                Err(detail) => {
+                    turn.to(root).send(&Launched {
+                        key: self.key,
+                        outcome: LaunchOutcome::Refused(AcpStartError::Failed { detail }),
+                    })?;
+                    turn.close();
+                    return Ok(());
+                }
+            }
+        }
+
+        let Link::Remote(remote) = &mut self.link else {
+            return Ok(());
+        };
+        match (ctx.channel, client) {
+            (RemoteChannel::Primary, Ok(client)) => {
+                remote.primary.client = Some(client);
+                remote.primary.connecting = false;
+                self.pump_remote(turn)
+            }
+            (RemoteChannel::Sidecar, Ok(client)) => {
+                remote.sidecar.client = Some(client);
+                remote.sidecar.connecting = false;
+                self.pump_remote(turn)
+            }
+            (RemoteChannel::Primary, Err(detail)) => {
+                remote.primary.connecting = false;
+                turn.log(Level::Warn, format_args!("remote ACP primary reconnect failed: {detail}"));
+                self.disconnect(turn, DisconnectReason::HungUp { how: HungUp::Reset })
+            }
+            (RemoteChannel::Sidecar, Err(detail)) => {
+                remote.sidecar.connecting = false;
+                turn.log(Level::Warn, format_args!("remote ACP sidecar connect failed: {detail}"));
+                Ok(())
+            }
+        }
+    }
+
+    /// One streamed part of a remote Streamable HTTP ACP response (head or chunk of JSON/SSE/NDJSON bytes).
+    #[tell]
+    fn remote_part(&mut self, part: Part<Receiving>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(Taken { value, kept, .. }) = self.http_streams.part(turn, part)? else {
+            return Ok(());
+        };
+        let channel = *kept;
+        let max_line_bytes = match &self.link {
+            Link::Remote(remote) => remote.max_line_bytes,
+            _ => return Ok(()),
+        };
+        match value {
+            Received::Head(head) => {
+                if let Link::Remote(remote) = &mut self.link {
+                    for header in &head.headers {
+                        if header.name.as_str().eq_ignore_ascii_case("acp-session-id")
+                            || header.name.as_str().eq_ignore_ascii_case("mcp-session-id")
+                        {
+                            remote.session_header = Some(header.value.clone());
+                        }
+                    }
+                }
+                if !(200..300).contains(&head.status) {
+                    turn.log(Level::Warn, format_args!("remote ACP HTTP endpoint answered status {}", head.status));
+                }
+                let mode = ResponseFraming::from_response(head.status, &head.headers);
+                let framer = RemoteStreamFramer::new(mode, max_line_bytes);
+                match channel {
+                    RemoteChannel::Primary => *self.primary_framer = Some(framer),
+                    RemoteChannel::Sidecar => *self.sidecar_framer = Some(framer),
+                }
+            }
+            Received::Bytes(bytes) => {
+                let raw = turn.read(&bytes);
+                let decoded = match channel {
+                    RemoteChannel::Primary => {
+                        self.primary_framer.as_mut().map_or_else(Vec::new, |framer| framer.push(raw))
+                    }
+                    RemoteChannel::Sidecar => {
+                        self.sidecar_framer.as_mut().map_or_else(Vec::new, |framer| framer.push(raw))
+                    }
+                };
+                self.deliver_remote_frames(turn, decoded)?;
+            }
+            Received::Switched { .. } => {}
+        }
+        Ok(())
+    }
+
+    /// One Streamable HTTP response finished on `Primary` or `Sidecar`.
+    #[answer]
+    fn remote_finished(
+        &mut self,
+        (answered, number): (Answered<Finished>, Number),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        let Some(channel) = self.http_streams.answered(turn, &answered, number)? else {
+            return Ok(());
+        };
+        let trailing = match channel {
+            RemoteChannel::Primary => self.primary_framer.take().map_or_else(Vec::new, |mut framer| framer.finish()),
+            RemoteChannel::Sidecar => self.sidecar_framer.take().map_or_else(Vec::new, |mut framer| framer.finish()),
+        };
+        self.deliver_remote_frames(turn, trailing)?;
+
+        let mut fatal = false;
+        if let Link::Remote(remote) = &mut self.link {
+            match channel {
+                RemoteChannel::Primary => {
+                    remote.primary.in_flight = false;
+                    match answered {
+                        Answered::Yes(Finished::Whole) => {}
+                        Answered::Yes(Finished::Closed(_)) => {
+                            remote.primary.client = None;
+                        }
+                        Answered::Yes(Finished::Failed(failure)) => {
+                            remote.primary.client = None;
+                            turn.log(Level::Warn, format_args!("remote ACP HTTP request failed: {failure:?}"));
+                            fatal = true;
+                        }
+                        Answered::No(_) => {
+                            remote.primary.client = None;
+                            fatal = true;
+                        }
+                    }
+                }
+                RemoteChannel::Sidecar => {
+                    remote.sidecar.in_flight = false;
+                    if !matches!(answered, Answered::Yes(Finished::Whole)) {
+                        remote.sidecar.client = None;
+                    }
+                }
+            }
+        }
+        if fatal {
+            return self.disconnect(turn, DisconnectReason::HungUp { how: HungUp::Reset });
+        }
+        self.pump_remote(turn)
+    }
 }
 
 impl AcpConnection {
@@ -587,6 +801,19 @@ impl AcpConnection {
 
     /// Takes the machine's frames into what is unsent, each ended by `\n`, and sends the next write when none is out.
     fn flush(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if let Link::Remote(remote) = &mut self.link {
+            for frame in self.machine.take_frames() {
+                if remote.primary.in_flight {
+                    remote.sidecar.queue.push_back(frame);
+                } else {
+                    remote.primary.queue.push_back(frame);
+                }
+            }
+            return self.pump_remote(turn);
+        }
+        if matches!(self.link, Link::ConnectingRemote { .. }) {
+            return Ok(());
+        }
         for frame in self.machine.take_frames() {
             queue(&mut self.unsent, frame.as_bytes());
             queue(&mut self.unsent, b"\n");
@@ -646,6 +873,113 @@ impl AcpConnection {
 
         Ok(())
     }
+
+    fn deliver_remote_frames(
+        &mut self,
+        turn: &mut Turn<'_, Self>,
+        frames: Vec<Result<Str, FrameError>>,
+    ) -> Result<(), Fault> {
+        for item in frames {
+            match item {
+                Ok(frame) => self.frame(turn, &frame)?,
+                Err(error) => {
+                    turn.log(Level::Warn, format_args!("remote ACP frame dropped: {error:?}"));
+                }
+            }
+        }
+        self.flush(turn)
+    }
+
+    fn pump_remote(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.pump_remote_channel(turn, RemoteChannel::Primary)?;
+        self.pump_remote_channel(turn, RemoteChannel::Sidecar)
+    }
+
+    fn pump_remote_channel(&mut self, turn: &mut Turn<'_, Self>, channel: RemoteChannel) -> Result<(), Fault> {
+        let Link::Remote(remote) = &mut self.link else {
+            return Ok(());
+        };
+        let (in_flight, queue_empty, client_opt, connecting, peer) = match channel {
+            RemoteChannel::Primary => (
+                remote.primary.in_flight,
+                remote.primary.queue.is_empty(),
+                remote.primary.client,
+                remote.primary.connecting,
+                remote.endpoint.peer(),
+            ),
+            RemoteChannel::Sidecar => (
+                remote.sidecar.in_flight,
+                remote.sidecar.queue.is_empty(),
+                remote.sidecar.client,
+                remote.sidecar.connecting,
+                remote.endpoint.peer(),
+            ),
+        };
+        if in_flight || queue_empty {
+            return Ok(());
+        }
+        let Some(client) = client_opt else {
+            if !connecting {
+                let Some(http) = find_http(turn) else {
+                    return self.disconnect(turn, DisconnectReason::HungUp { how: HungUp::Reset });
+                };
+                match channel {
+                    RemoteChannel::Primary => remote.primary.connecting = true,
+                    RemoteChannel::Sidecar => remote.sidecar.connecting = true,
+                }
+                turn.to(http).ask(&HttpConnect { peer }, &ConnectingRemote { channel })?;
+            }
+            return Ok(());
+        };
+
+        let next_frame = match channel {
+            RemoteChannel::Primary => remote.primary.queue.pop_front(),
+            RemoteChannel::Sidecar => remote.sidecar.queue.pop_front(),
+        };
+        let Some(frame) = next_frame else {
+            return Ok(());
+        };
+        let path = remote.endpoint.path.clone();
+        let query = remote.endpoint.query.clone();
+        let auth = remote.endpoint.secret_auth();
+        let session_header = remote.session_header.clone();
+        match channel {
+            RemoteChannel::Primary => remote.primary.in_flight = true,
+            RemoteChannel::Sidecar => remote.sidecar.in_flight = true,
+        }
+
+        let Ok(body) = turn.put(frame.as_bytes().to_vec()) else {
+            turn.log(Level::Error, "the engine had no room for a remote ACP JSON-RPC request");
+            return self.disconnect(turn, DisconnectReason::HungUp { how: HungUp::NoRoom });
+        };
+        let mut headers = vec![
+            Header::new(bounded!("content-type"), Str::from_static("application/json")),
+            Header::new(
+                bounded!("accept"),
+                Str::from_static("text/event-stream, application/x-ndjson, application/json"),
+            ),
+        ];
+        if let Some(session_id) = session_header {
+            headers.push(Header::new(bounded!("acp-session-id"), session_id));
+        }
+        let request = Outgoing { method: Method::Post, path, query, headers, body };
+        let follow = match auth {
+            Some(auth) => Follow::authenticated(request, Switch::Stay, auth),
+            None => Follow::new(request, Switch::Stay),
+        };
+        self.http_streams.open(turn, client.protocol(), follow, channel)?;
+        Ok(())
+    }
+}
+
+fn find_http(turn: &mut Turn<'_, AcpConnection>) -> Option<ProtocolRef<HttpConnecting>> {
+    let found = turn.resolve(&ActorPath::from_root(&PathSegment::new(Http::NAME, &())))?;
+    turn.cast::<HttpConnecting>(found)
+}
+
+fn find_http_in_beginning(turn: &mut Beginning<'_, AcpConnection>) -> Option<ProtocolRef<HttpConnecting>> {
+    let found = turn.resolve(&ActorPath::from_root(&PathSegment::new(Http::NAME, &())))?;
+    turn.cast::<HttpConnecting>(found)
 }
 
 /// Hangs up the byte stream `wires`: a program's stdin finished, its pipes shut, and the program stopped; or a

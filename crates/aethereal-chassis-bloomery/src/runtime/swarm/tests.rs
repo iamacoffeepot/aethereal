@@ -46,6 +46,7 @@ use aethereal_tools::{CallTool, Called, Caller, ListTools, ToolSpec, Tools};
 use std::collections::BTreeMap;
 use std::env::temp_dir;
 use std::fs;
+use std::path::Path;
 use std::path::PathBuf;
 use std::process;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1772,4 +1773,427 @@ fn crystallize_visual_gatekeeping_auto_captures_ui_sandbox_and_attaches_review_c
     assert_eq!(crys_card.critiques.len(), 1);
     assert_eq!(crys_card.critiques[0].verdict, CritiqueVerdict::Approve);
     Ok(())
+}
+
+#[test]
+fn pinned_cross_project_branch_links_read_through_and_enforce_read_only_write_fence() {
+    // Catches broken #1162 BranchLink composition, `follow` accidentally set to true, or writes succeeding inside a
+    // read-only cross-project pinned mount.
+    use super::federation::{mount_fulfilled_artifact_link, mount_pinned_links_in_tree};
+    use aethereal_bloomery_swarm::{PinnedMount, PinnedMountKind};
+    use aethereal_bloomery_tree::{
+        BlobWrite as _, MemoryStore, Name, Node, Tree, TreeError, TreePath, TreeWrite as _, lookup, write,
+    };
+
+    let mut store = MemoryStore::new();
+    let upstream_blob = store.write_blob(&Blob(b"wren-sculpt-mesh-v1".to_vec())).expect("write upstream blob");
+    let exports_tree = store
+        .write_tree(&Tree::new(BTreeMap::from([(
+            Name::parse("wren.sculpt").expect("valid name"),
+            Node::File(upstream_blob),
+        )])))
+        .expect("write upstream exports tree");
+    let upstream_root = store
+        .write_tree(&Tree::new(BTreeMap::from([(
+            Name::parse("exports").expect("valid name"),
+            Node::Directory(exports_tree),
+        )])))
+        .expect("write upstream root");
+    let upstream_digest_before = upstream_root.digest();
+
+    let base_tree = store.write_tree(&Tree::empty()).expect("write requesting base tree");
+    let mount = PinnedMount::tree(
+        text!("mounts/character-a"),
+        text!("project/character-atelier"),
+        Some(text!("exports")),
+        exports_tree.digest(),
+    );
+    let mounted_tree = mount_pinned_links_in_tree(&mut store, base_tree, &[mount]).expect("mount pinned tree");
+
+    let read_path = TreePath::parse("mounts/character-a/wren.sculpt").expect("valid path");
+    assert_eq!(lookup(&store, mounted_tree, &read_path).expect("lookup succeeds"), Some(Node::File(upstream_blob)));
+
+    let rogue_blob = store.write_blob(&Blob(b"mutated-from-other-project".to_vec())).expect("write rogue blob");
+    let write_attempt = write(&mut store, mounted_tree, &read_path, Node::File(rogue_blob));
+    assert!(matches!(write_attempt, Err(TreeError::ReadOnlyLink { .. })));
+
+    let (with_fulfilled, link) = mount_fulfilled_artifact_link(
+        &mut store,
+        mounted_tree,
+        "mounts/bell-tower.bin",
+        "proj-kits",
+        Some("exports/bell-tower.bin"),
+        upstream_blob.digest(),
+        PinnedMountKind::Blob,
+    )
+    .expect("mount fulfilled blob link");
+    assert!(!link.follow, "pinned federated mounts must always keep follow = false");
+    let blob_mount_path = TreePath::parse("mounts/bell-tower.bin").expect("valid blob mount path");
+    assert!(matches!(
+        write(&mut store, with_fulfilled, &blob_mount_path, Node::File(rogue_blob)),
+        Err(TreeError::ReadOnlyLink { .. })
+    ));
+    assert_eq!(upstream_root.digest(), upstream_digest_before, "upstream project tree must never be mutated");
+}
+
+fn assert_request_artifact_fence_isolation() {
+    assert!(expected_session_tool_names(InfoFence::ScopedWorker).contains(&"swarm_request_artifact"));
+    assert!(!expected_session_tool_names(InfoFence::VisualOnly).contains(&"swarm_request_artifact"));
+    assert!(!expected_session_tool_names(InfoFence::CodeReadOnly).contains(&"swarm_request_artifact"));
+    assert!(!expected_session_tool_names(InfoFence::ReadOnlyWatcher).contains(&"swarm_request_artifact"));
+    assert!(!expected_session_tool_names(InfoFence::CouncilSynthesizer).contains(&"swarm_request_artifact"));
+}
+
+fn verify_declined_federated_request(harness: &mut Harness<Headless>) -> Result<(), Unheard> {
+    use super::DeclineSwarmArtifactRequest;
+    use aethereal_bloomery_programs::{SwarmRequestArtifact, SwarmRequestArtifactAck};
+    use aethereal_bloomery_stage::StageArtifactRequestStatus;
+
+    let director = harness.root::<SwarmDirector>();
+    let ack2: SwarmRequestArtifactAck = call_swarm_tool::<SwarmRequestArtifact>(
+        harness,
+        &SwarmRequestArtifact {
+            run_id: text!("run-world"),
+            node_id: NodeId::from_static("builder"),
+            target_project: text!("proj-audio"),
+            specification: text!("Church bell sound bank"),
+            oracle_constraints: Vec::new(),
+            mount_path: Some(text!("mounts/bell-audio")),
+        },
+    )?;
+    let decline_asked = harness.ask(
+        director,
+        &DeclineSwarmArtifactRequest {
+            request_id: ack2.request_id.clone(),
+            reason: text!("Out of scope for milestone"),
+        },
+    )?;
+    settle_swarm(harness);
+    assert!(matches!(harness.answer(decline_asked)?, Answered::Yes(SwarmCommandAck::Accepted { .. })));
+
+    let stage_snap = read_stage_snapshot(harness)?;
+    let req2 = stage_snap
+        .swarm
+        .artifact_requests
+        .iter()
+        .find(|r| r.request_id == ack2.request_id)
+        .expect("declined request projected");
+    assert_eq!(req2.status, StageArtifactRequestStatus::Declined);
+    assert_eq!(stage_snap.swarm.inbound_pending_requests_for_project("proj-audio"), 0);
+    Ok(())
+}
+
+#[test]
+fn federated_artifact_request_full_cycle_parks_routes_fulfills_declines_and_pins_branch_link() -> Result<(), Unheard> {
+    // Catches broken `swarm_request_artifact` tool fencing, missing cross-project inbox routing, failure to unpark
+    // Project A upon Project B fulfillment, or missing read-only BranchLink pin recording.
+    use super::{FederatedArtifactStatus, FulfillSwarmArtifactRequest, LaunchFulfillmentSwarm};
+    use aethereal_bloomery_programs::{SwarmRequestArtifact, SwarmRequestArtifactAck};
+    use aethereal_bloomery_swarm::SwarmBlueprint;
+
+    assert_request_artifact_fence_isolation();
+
+    let (mut harness, _dir) = build_swarm_harness("federation-cycle")?;
+    seed_genesis_heads(&mut harness)?;
+
+    let director = harness.root::<SwarmDirector>();
+    let graph = foundry(text!("crates/world-scene"), vec![OracleRef::labeled(text!("tests pass"))]);
+    let start_asked = harness.ask(
+        director,
+        &StartSwarmRun {
+            run_id: text!("run-world"),
+            project_id: text!("proj-world"),
+            goal: text!("Assemble village square with bell tower"),
+            graph,
+        },
+    )?;
+    settle_swarm(&mut harness);
+    assert_eq!(harness.answer(start_asked)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: text!("run-world") }));
+
+    let ack: SwarmRequestArtifactAck = call_swarm_tool::<SwarmRequestArtifact>(
+        &mut harness,
+        &SwarmRequestArtifact {
+            run_id: text!("run-world"),
+            node_id: NodeId::from_static("architect"),
+            target_project: text!("proj-kits"),
+            specification: text!("Stone bell tower kit"),
+            oracle_constraints: vec![text!("max_triangles = 120000"), text!("pbr_materials = true")],
+            mount_path: Some(text!("mounts/bell-tower")),
+        },
+    )?;
+    assert!(ack.parked);
+
+    let snap = query_director(&mut harness)?;
+    let world_run = snap.runs.iter().find(|r| r.run_id.as_str() == "run-world").expect("world run present");
+    assert_eq!(
+        world_run.status,
+        RunStatus::Paused(PauseReason::AwaitingFederatedArtifact { request_id: ack.request_id.clone() })
+    );
+    assert_eq!(read_stage_snapshot(&mut harness)?.swarm.inbound_pending_requests_for_project("proj-kits"), 1);
+
+    let launch_asked = harness.ask(
+        director,
+        &LaunchFulfillmentSwarm { request_id: ack.request_id.clone(), blueprint: SwarmBlueprint::Foundry },
+    )?;
+    settle_swarm(&mut harness);
+    let Answered::Yes(SwarmCommandAck::Accepted { run_id: fulfillment_run_id }) = harness.answer(launch_asked)? else {
+        panic!("expected fulfillment swarm Accepted");
+    };
+    let mid_snap = query_director(&mut harness)?;
+    assert_eq!(
+        mid_snap.federated_requests.iter().find(|r| r.request_id == ack.request_id).map(|r| &r.status),
+        Some(&FederatedArtifactStatus::InProgress { fulfillment_run_id })
+    );
+
+    let artifact_digest = Digest::of(b"bell-tower-tree-v1");
+    let fulfill_asked = harness.ask(
+        director,
+        &FulfillSwarmArtifactRequest {
+            request_id: ack.request_id,
+            digest: artifact_digest,
+            source_head: Some(text!("project/proj-kits")),
+        },
+    )?;
+    settle_swarm(&mut harness);
+    assert!(matches!(harness.answer(fulfill_asked)?, Answered::Yes(SwarmCommandAck::Accepted { .. })));
+
+    let final_snap = query_director(&mut harness)?;
+    let unparked = final_snap.runs.iter().find(|r| r.run_id.as_str() == "run-world").expect("world run");
+    assert_eq!(unparked.status, RunStatus::Running, "fulfillment must unpark Project A's swarm");
+    assert!(final_snap.pinned_branch_links.iter().any(|rec| {
+        rec.run_id.as_str() == "run-world"
+            && rec.mount_path.as_str() == "mounts/bell-tower"
+            && !rec.link.follow
+            && rec.link.target.tree().map(|r| r.digest()) == Some(artifact_digest)
+    }));
+
+    verify_declined_federated_request(&mut harness)
+}
+
+fn seed_bundled_programs_genesis(harness: &mut Harness<Headless>) -> Result<(), Unheard> {
+    use crate::runtime::release::bundled_programs_wasm;
+
+    let mut batch = Batch::new();
+    let tree = batch.stage(&Tree::empty()).expect("stage empty tree");
+    let commit = batch
+        .stage(&Commit { parents: Vec::new(), tree, message: Str::from_static("seed remote"), author: None })
+        .expect("stage seed commit");
+    let wasm = bundled_programs_wasm().expect("bundled programs wasm required for live AcpSessions test").to_vec();
+    let programs_blob = batch.stage(&Blob(wasm)).expect("stage real programs bundle");
+    let reactors_ref = batch
+        .stage(&aethereal_bloomery_reactor::ReactorSet {
+            views: BTreeMap::new(),
+            reactors: BTreeMap::new(),
+            loop_budgets: BTreeMap::new(),
+        })
+        .expect("stage reactor set");
+    let mut programs = BTreeMap::new();
+    programs.insert(FixedStr::<64>::try_from_str(TREE_PROGRAMS_KEY).expect("valid key"), programs_blob);
+    let release = batch
+        .stage(&Release {
+            version: ReleaseVersion::new(0, 1, 0),
+            source: commit,
+            programs,
+            screens: BTreeMap::new(),
+            reactors: reactors_ref,
+        })
+        .expect("stage release");
+    batch.event(&HeadMoved { symbol: RELEASE_HEAD.symbol(), to: release.erase() }, Cause::Seed).expect("release");
+    batch.event(&HeadMoved { symbol: MAIN_SOURCE.symbol(), to: commit.erase() }, Cause::Seed).expect("main");
+    let handle = harness.put(to_bytes(&batch).expect("encode"))?;
+    let journal = harness.root::<Journal>();
+    let asked = harness.ask(journal, &Append { expect_head: Seq::ZERO, batch: handle })?;
+    settle_swarm(harness);
+    assert!(matches!(harness.answer(asked)?, Answered::Yes(Appended::Committed { .. })));
+    Ok(())
+}
+
+fn build_remote_acp_harness(dir: &TempSwarmDir) -> Result<Harness<Headless>, Unheard> {
+    use aethereal_acp::{LoopbackRemoteAcp, LoopbackRemoteAcpStack, LoopbackRemoteConfig};
+    use aethereal_bloomery_acp::{AcpSessionsSettings, AcpStack};
+    use aethereal_http::Http;
+    use aethereal_secrets::Secrets;
+    use aethereal_substrate::EngineSettings;
+    use aethereal_tcp::Tcp;
+    use aethereal_tls::Tls;
+
+    let journal = JournalSettings { root: dir.0.join("journal").display().to_string(), ..JournalSettings::default() };
+    let acp_sessions_settings = AcpSessionsSettings {
+        working_dir: Str::from_owned(dir.0.display().to_string()),
+        permission_policy: PermissionPolicy::OfferedToolsOnly,
+        ..AcpSessionsSettings::default()
+    };
+    let loopback_cfg = LoopbackRemoteConfig {
+        agent_name: text!("remote-worker-pool"),
+        reply_text: text!("Implemented remote parity patch"),
+        request_permission_tool: Some(text!("shell_exec")),
+        expected_bearer: None,
+    };
+    let engine = EngineSettings { read_limit: 4 << 20, blob_bytes: 16 << 20, ..EngineSettings::default() };
+
+    Harness::of(
+        Headless::program()
+            .with_engine(engine)
+            .root::<Tools>()
+            .root::<Tcp>()
+            .root::<Tls>()
+            .root::<Secrets>()
+            .root::<Http>()
+            .root::<Processes>()
+            .root_with::<Journal>(journal)
+            .root::<Driver>()
+            .root::<Mcp>()
+            .root_with::<Acp>(AcpSettings::default())
+            .root_with::<AcpSessions>(acp_sessions_settings)
+            .root::<AcpStack>()
+            .root::<StageBus>()
+            .root::<SwarmDirector>()
+            .root_with::<LoopbackRemoteAcp>(loopback_cfg)
+            .root::<LoopbackRemoteAcpStack>(),
+    )
+}
+
+#[test]
+fn remote_http_acp_loopback_achieves_full_parity_with_permission_fence_and_journal_replay() -> Result<(), Unheard> {
+    // Catches broken SlotTransport::RemoteHttp wiring, missing BindSessionRemote, SSE framing defects, or bypassed
+    // PermissionPolicy::OfferedToolsOnly enforcement over remote Streamable HTTP ACP endpoints.
+    use aethereal_acp::{LoopbackRemoteAcp, LoopbackRemoteSnapshot, QueryLoopbackRemote};
+
+    let dir = TempSwarmDir::new("remote-acp-parity");
+    let mut harness = build_remote_acp_harness(&dir)?;
+    settle_swarm(&mut harness);
+    seed_bundled_programs_genesis(&mut harness)?;
+
+    let loopback = harness.root::<LoopbackRemoteAcp>();
+    let mut endpoint = Str::empty();
+    waiting::until(BUDGET, || {
+        harness.settle_blocking();
+        if let Ok(asked) = harness.ask(loopback, &QueryLoopbackRemote) {
+            harness.settle_blocking();
+            if let Ok(Answered::Yes(snap)) = harness.answer(asked) {
+                if !snap.endpoint_url.is_empty() {
+                    endpoint = snap.endpoint_url;
+                    return true;
+                }
+            }
+        }
+        false
+    });
+    assert!(endpoint.as_str().starts_with("http://127.0.0.1:"));
+
+    let mut graph = foundry(text!("crates/remote-parity"), vec![OracleRef::labeled(text!("tests pass"))]);
+    graph.apply_remote_transport(&endpoint, None);
+    let director = harness.root::<SwarmDirector>();
+    let start_asked = harness.ask(
+        director,
+        &StartSwarmRun {
+            run_id: text!("run-remote"),
+            project_id: text!("proj-remote"),
+            goal: text!("Verify remote ACP transport parity"),
+            graph,
+        },
+    )?;
+    settle_swarm(&mut harness);
+    assert_eq!(harness.answer(start_asked)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: text!("run-remote") }));
+
+    let mut final_loopback = LoopbackRemoteSnapshot::default();
+    waiting::until(BUDGET, || {
+        harness.settle_blocking();
+        if let Ok(asked) = harness.ask(loopback, &QueryLoopbackRemote) {
+            harness.settle_blocking();
+            if let Ok(Answered::Yes(snap)) = harness.answer(asked) {
+                if snap.prompts_received >= 1 && !snap.permission_answers.is_empty() {
+                    final_loopback = snap;
+                    return true;
+                }
+            }
+        }
+        false
+    });
+    assert!(final_loopback.initialized_count >= 1);
+    assert!(final_loopback.sessions_created >= 1);
+    assert!(final_loopback.last_mcp_url.as_str().starts_with("http://127.0.0.1:"));
+    assert!(final_loopback.permission_answers.iter().any(|ans| ans.as_str() == "selected:reject-once"));
+
+    let mut director_snap = SwarmDirectorSnapshot::default();
+    waiting::until(BUDGET, || {
+        harness.settle_blocking();
+        if let Ok(snap) = query_director(&mut harness) {
+            if snap.slots.iter().any(|s| s.remote_endpoint.as_ref() == Some(&endpoint))
+                && snap.runs.iter().any(|r| r.run_id.as_str() == "run-remote" && r.total_turns >= 1)
+            {
+                director_snap = snap;
+                return true;
+            }
+        }
+        false
+    });
+    assert!(director_snap.slots.iter().any(|slot| slot.remote_endpoint.as_ref() == Some(&endpoint)));
+    Ok(())
+}
+
+#[allow(clippy::disallowed_methods, reason = "test fixture writes temporary swarm.toml manifest")]
+fn write_temp_manifest(path: &Path, content: &str) {
+    fs::write(path, content).expect("write swarm.toml");
+}
+
+#[test]
+fn headless_swarm_runner_validates_swarm_toml_and_executes_loopback_run() {
+    // Catches broken `bloomery-swarm` CLI parsing, invalid pinned mount verification, or failing headless loopback run.
+    use super::runner::{parse_cli_args, run_headless};
+
+    let dir = TempSwarmDir::new("headless-runner");
+    let manifest_path = dir.0.join("swarm.toml");
+    let journal_dir = dir.0.join("journal");
+    let pin_digest = Digest::of(b"canon-pack-headless");
+
+    let toml_text = format!(
+        r#"
+blueprint = "foundry"
+target = "crates/headless-demo"
+oracle = ["tests pass"]
+
+[remote]
+endpoint = "https://acp.example.invalid/v1/rpc"
+auth_secret = "remote_acp_key"
+
+[[mounts]]
+mount_path = "mounts/canon"
+source_project = "project/character-atelier"
+digest = "{pin_digest}"
+kind = "tree"
+"#
+    );
+    write_temp_manifest(&manifest_path, &toml_text);
+
+    let dry_opts = parse_cli_args([
+        "--manifest",
+        manifest_path.to_str().expect("utf8 path"),
+        "--journal",
+        journal_dir.to_str().expect("utf8 path"),
+        "--dry-run",
+    ])
+    .expect("parse dry-run args");
+    let dry_outcome = run_headless(&dry_opts).expect("dry-run succeeds");
+    assert!(dry_outcome.report.contains("blueprint=Foundry"));
+    assert!(dry_outcome.report.contains("mounts/canon"));
+    assert!(dry_outcome.report.contains("secret:remote_acp_key"));
+    assert!(dry_outcome.final_status.is_none());
+
+    let live_opts = parse_cli_args([
+        "--manifest",
+        manifest_path.to_str().expect("utf8 path"),
+        "--journal",
+        journal_dir.to_str().expect("utf8 path"),
+        "--run-id",
+        "headless-smoke",
+        "--loopback-acp",
+        "--max-steps",
+        "120",
+    ])
+    .expect("parse live args");
+    let live_outcome = run_headless(&live_opts).expect("headless loopback run succeeds");
+    assert!(live_outcome.total_turns >= 1);
+    assert!(live_outcome.loopback_prompts >= 1);
+    assert!(journal_dir.exists());
 }

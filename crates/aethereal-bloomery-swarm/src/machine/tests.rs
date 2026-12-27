@@ -503,6 +503,9 @@ fn taste_fork_and_federated_artifact_request_pause_and_resume_cleanly() {
             target_project: text!("proj-canon"),
             specification: text!("Canon palette pack"),
             fulfilled_digest: None,
+            oracle_constraints: vec![text!("palette_colors <= 16")],
+            mount_path: Some(text!("mounts/canon-palette")),
+            source_head: None,
         }),
     );
     assert!(req_effects.iter().any(|e| matches!(
@@ -522,6 +525,9 @@ fn taste_fork_and_federated_artifact_request_pause_and_resume_cleanly() {
             target_project: text!("proj-canon"),
             specification: text!("Canon palette pack"),
             fulfilled_digest: Some(pinned_digest),
+            oracle_constraints: vec![text!("palette_colors <= 16")],
+            mount_path: Some(text!("mounts/canon-palette")),
+            source_head: Some(text!("project/proj-canon")),
         }),
     );
     assert_eq!(state.status, RunStatus::Running);

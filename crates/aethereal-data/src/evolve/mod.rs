@@ -4,6 +4,7 @@
 mod tests;
 
 use crate::{Boundary, Budget, Decode, DecodeError, FieldBytes, NamedFields, NamedSchema, NamedValue, Reader, Schema};
+use alloc::vec::Vec;
 use core::error::Error;
 use core::fmt;
 
@@ -146,5 +147,21 @@ where
             Err(EvolveError::Mismatch { field: name })
         }
         Err(error) => Err(error),
+    }
+}
+
+impl<B: Boundary, T: Evolve<B>> Evolve<B> for Vec<T>
+where
+    for<'a> B::ReaderOffers<'a>: Default,
+{
+    fn evolve_value(value: NamedValue<'_>, budget: &mut Budget) -> Result<Self, EvolveError> {
+        let NamedValue::Sequence(elements) = value else {
+            return Err(EvolveError::Decode(DecodeError::NotAStruct));
+        };
+        let mut out = Self::with_capacity(elements.len());
+        for item in elements.iter() {
+            out.push(T::evolve_value(item?, budget)?);
+        }
+        Ok(out)
     }
 }

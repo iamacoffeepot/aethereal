@@ -1,6 +1,6 @@
 # Bloomery ADR-0006: `aethereal-bloomery-swarm` — Composable Multi-Stage Swarm Graphs & ACP Orchestration
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-26
 - **Scope:** Bloomery (`aethereal-bloomery-swarm`, `aethereal-bloomery-acp`, `aethereal-bloomery-stage`, `aethereal-bloomery-desk`, `aethereal-ui`, `aethereal-chassis-bloomery`)
 - **Depends on:** ADR-0006, ADR-0056, ADR-0062, ADR-0068, ADR-0069, ADR-0070, Bloomery ADR-0001, Bloomery ADR-0002, Bloomery ADR-0003, Bloomery ADR-0004, Bloomery ADR-0005
@@ -199,5 +199,7 @@ Synchronous single-agent **`Chat`** (human-directed pair-programming) and asynch
    - **Phase 2B *(Complete)*:** Add `StageBus` Swarm bridge (`StageSwarmSnapshot`, `StageSwarmAction`, `SwarmDirector` live sync), `Game | Scratchpad | Swarm` and `Chat | Swarm | Queue | Files | Export` tabs in `aethereal-bloomery-desk`, 2-row Swarm tab strip (`+` lazy `DraftSwarmTab` + persistent `Archived (0)`), interactive Topology Map with `+` edge `ExpertGate` injection, inline Stage Outcome & Board `Picture` thumbnails opening the unified `Lightbox`, read-only `Files` branch + `Diff vs. main` switcher (`SourceTools::diff_branch`), and quiet Projects sidebar active-swarm badges.
 3. **Phase 3 *(Complete)* — Visual Gatekeeping (`Atelier` + `Crystallize`):**
    - Wire host-fenced `read_artifact_image` (`ReadArtifactImageProgram`, strict PNG/JPEG/WebP validation by `Digest` only) and `capture_ui_sandbox` captures for `VisualOnly` / parity `VisualGate` nodes with `BlindFresh` (R1) vs. `ChecklistDelta` (R2+) prompt evidence binding, inline GPU-viewport-resident node thumbnails on the Center Topology Map opening the unified `#1161` `Lightbox` across rounds (`R1 -> R2 -> R3`), and side-by-side Visual Review Cards in Desk's Center `Review` surface reusing `#1163` `DomainReviewCard`.
-4. **Phase 4 — Cross-Project Pinned Mounts, Federated Requests & Remote ACP Parity:**
-   - Add read-only BLAKE3-pinned cross-project mounts, `ArtifactRequest` routing between isolated projects, and remote Streamable HTTP/WebSocket ACP worker endpoints (plus a standalone headless runner built directly on `aethereal-bloomery-swarm`).
+4. **Phase 4 *(Complete)* — Cross-Project Pinned Mounts, Federated Requests & Remote ACP Parity:**
+   - Compose read-only BLAKE3-pinned cross-project mounts (`PinnedMount` on `SwarmGraph` and `[[mounts]]` in `swarm.toml`) directly onto `#1162`'s first-class `Node::Link(BranchLink { follow: false })` with `ReadOnlyLink` write-fencing intact.
+   - Add `swarm_request_artifact` (`SwarmRequestArtifactProgram`, `ScopedWorker` fence only), cross-project durable inbox routing (`runtime/swarm/federation.rs`), automatic and explicit fulfillment/decline actions (`LaunchFulfillmentSwarm`, `FulfillArtifactRequest`, `DeclineArtifactRequest`), quiet Left Projects Sidebar badges, and compact `Artifact Requests` cards inside Desk's Right `Swarm` Tab.
+   - Add remote Streamable HTTP/SSE/NDJSON ACP transport parity (`aethereal_acp::remote` + `BindSessionRemote` in `aethereal-bloomery-acp`) reusing the shared sans-I/O `AcpMachine` with TLS-only `SecretAuth` bearer names, deterministic `LoopbackRemoteAcp` server, Desk Node Inspector remote badge, and standalone headless runner binary `bloomery-swarm`.

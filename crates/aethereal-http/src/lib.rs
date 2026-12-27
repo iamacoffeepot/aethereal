@@ -34,8 +34,9 @@ pub mod stack;
 pub use aethereal_data::base64;
 pub use client::{
     Client, ClientConfig, ClientLimits, Connect, Connected, Failure, Fetch, Fetched, Finished, Follow, HOST_NAME_BYTES,
-    HostName, Http, HttpSettings, Limit, Outgoing, PROTOCOL_NAME_BYTES, Peer, ProtocolName, Reaching, ReachingTls,
-    ReachingUnix, Received, Receiving, Reply, ReplyHead, Requesting, SecretAuth, Switch, Unreached, Unwritable,
+    HostName, Http, HttpConnecting, HttpSettings, Limit, Outgoing, PROTOCOL_NAME_BYTES, Peer, ProtocolName, Reaching,
+    ReachingTls, ReachingUnix, Received, Receiving, Reply, ReplyHead, Requesting, SecretAuth, Switch, Unreached,
+    Unwritable,
 };
 pub use http1::fit::{BlobBytesTooLow, ReadLimitTooLow};
 pub use http1::{HEADER_NAME_BYTES, Header, HeaderName, Method, Status};

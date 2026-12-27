@@ -9,7 +9,7 @@ use super::DEPTH_LIMIT;
 use super::same_layout::NodeLayouts;
 #[cfg(feature = "json")]
 use crate::json::to_json_at;
-use crate::plain::read_selector;
+use crate::plain::{read_count, read_selector};
 #[cfg(feature = "json")]
 use crate::{Budget, Json, JsonError, JsonFault};
 use crate::{DecodeError, FieldNode, FieldsNode, SchemaFault, SchemaNode, SchemaNodes, Shape};
@@ -83,8 +83,36 @@ pub enum NamedValue<'a> {
         /// The variant's fields.
         fields: NamedFields<'a>,
     },
+    /// A sequence of values, each walked by its element schema.
+    Sequence(NamedElements<'a>),
     /// A value of any other shape, which has no fields to name.
     Other,
+}
+
+/// Elements of a sequence value walked by their stored element schema (ADR-0054, ADR-0063).
+pub struct NamedElements<'a> {
+    schema: &'a NamedSchema<'a>,
+    element: u32,
+    items: Vec<&'a [u8]>,
+}
+
+impl<'a> NamedElements<'a> {
+    /// Number of elements in the sequence.
+    #[must_use]
+    pub const fn len(&self) -> usize {
+        self.items.len()
+    }
+
+    /// Whether the sequence holds no elements.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// Resolves each element into a [`NamedValue`] using the sequence's stored element schema.
+    pub fn iter(&self) -> impl Iterator<Item = Result<NamedValue<'a>, DecodeError>> + '_ {
+        self.items.iter().map(|bytes| NamedValue::at(self.schema, self.element, bytes))
+    }
 }
 
 impl<'a> NamedValue<'a> {
@@ -122,6 +150,18 @@ impl<'a> NamedValue<'a> {
                 let fields = NamedFields::walked(schema, held, input)?;
 
                 Self::Variant { name: &variant.name, selector, fields }
+            }
+            Some(SchemaNode::Sequence(element)) => {
+                let mut input = bytes;
+                let count = read_count(&mut input)?;
+                let mut extents = Extents::of(schema.nodes, &schema.sizes, input);
+                let mut items = Vec::new();
+                for _ in 0..count {
+                    items.push(extents.step_over(*element)?);
+                }
+                extents.finish()?;
+
+                Self::Sequence(NamedElements { schema, element: *element, items })
             }
             _ => Self::Other,
         };

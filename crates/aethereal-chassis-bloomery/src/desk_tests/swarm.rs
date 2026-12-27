@@ -198,6 +198,7 @@ fn stage_swarm_png(harness: &mut Harness<Bench>, rgba: [u8; 4]) -> Result<Ref<Bl
     Ok(blob)
 }
 
+#[allow(clippy::too_many_lines, reason = "fixture builds 4 sample StageSwarmNode cards")]
 fn sample_swarm_nodes(stage_png: Ref<Blob>) -> Vec<StageSwarmNode> {
     let s1 = StageId::from_static("stage-authoring");
     let s2 = StageId::from_static("stage-gate");
@@ -228,6 +229,8 @@ fn sample_swarm_nodes(stage_png: Ref<Blob>) -> Vec<StageSwarmNode> {
             rework_count: 0,
             artifact_digests: Vec::new(),
             visual_rounds: Vec::new(),
+            transport_label: Str::from_static("Local · agy"),
+            is_remote_transport: false,
         },
         StageSwarmNode {
             id: NodeId::from_static("worker-render"),
@@ -250,6 +253,8 @@ fn sample_swarm_nodes(stage_png: Ref<Blob>) -> Vec<StageSwarmNode> {
             rework_count: 1,
             artifact_digests: vec![stage_png.digest()],
             visual_rounds: Vec::new(),
+            transport_label: Str::from_static("Local · agy"),
+            is_remote_transport: false,
         },
         StageSwarmNode {
             id: NodeId::from_static("gate-code"),
@@ -275,6 +280,8 @@ fn sample_swarm_nodes(stage_png: Ref<Blob>) -> Vec<StageSwarmNode> {
             rework_count: 0,
             artifact_digests: Vec::new(),
             visual_rounds: Vec::new(),
+            transport_label: Str::from_static("Local · agy"),
+            is_remote_transport: false,
         },
         StageSwarmNode {
             id: NodeId::from_static("watcher-advisor"),
@@ -297,6 +304,8 @@ fn sample_swarm_nodes(stage_png: Ref<Blob>) -> Vec<StageSwarmNode> {
             rework_count: 0,
             artifact_digests: Vec::new(),
             visual_rounds: Vec::new(),
+            transport_label: Str::from_static("Local · agy"),
+            is_remote_transport: false,
         },
     ]
 }
@@ -411,6 +420,7 @@ fn sample_active_swarm(project_id: Str, stage_png: Ref<Blob>, board_png: Ref<Blo
         }],
         visual_rounds: Vec::new(),
         review_card: None,
+        pinned_mounts: Vec::new(),
     }
 }
 
@@ -481,7 +491,10 @@ fn desk_swarm_topology_board_lightbox_inspectors_and_files_branch_jump_audit_cle
     let board_png = stage_swarm_png(&mut harness, [210, 120, 90, 255])?;
     let active_project = Str::copy_str(harness.state(desk)?.active_stage_id());
     let run_summary = sample_active_swarm(active_project, stage_png, board_png);
-    harness.tell(bus, &StageSwarmSync { snapshot: StageSwarmSnapshot { runs: vec![run_summary] } })?;
+    harness.tell(
+        bus,
+        &StageSwarmSync { snapshot: StageSwarmSnapshot { runs: vec![run_summary], artifact_requests: Vec::new() } },
+    )?;
     run(&mut harness, 3);
 
     // 1. Open Center Swarm lens & Right Swarm tab -> verify Projects Sidebar badge + default Board feed + thumbnails.
@@ -738,7 +751,10 @@ fn desk_swarm_visual_gatekeeping_node_thumbnails_lightbox_rounds_and_center_visu
     let bus = harness.root::<StageBus>();
     let active_project = Str::copy_str(harness.state(desk)?.active_stage_id());
     let summary = build_visual_gatekeeping_atelier_summary(&mut harness, active_project)?;
-    harness.tell(bus, &StageSwarmSync { snapshot: StageSwarmSnapshot { runs: vec![summary] } })?;
+    harness.tell(
+        bus,
+        &StageSwarmSync { snapshot: StageSwarmSnapshot { runs: vec![summary], artifact_requests: Vec::new() } },
+    )?;
     harness.settle();
     run(&mut harness, 2);
 
@@ -837,5 +853,112 @@ fn desk_swarm_visual_gatekeeping_node_thumbnails_lightbox_rounds_and_center_visu
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.active_lens(), StageLens::Swarm, "Approving TasteFork must return to Swarm lens");
     assert!(!harness.state(desk)?.has_swarm_forks(), "Approved TasteFork must clear from active forks");
+    Ok(())
+}
+
+fn sample_federated_requests(
+    active_project: &Str,
+    run_id: &Str,
+) -> Vec<aethereal_bloomery_stage::StageArtifactRequest> {
+    use aethereal_bloomery_stage::{StageArtifactRequest, StageArtifactRequestStatus};
+
+    vec![
+        StageArtifactRequest {
+            request_id: Str::from_static("req-inbound-1"),
+            source_run_id: Str::from_static("swarm-world-7"),
+            source_project: Str::from_static("project/world-village"),
+            requesting_node: NodeId::from_static("builder"),
+            target_project: active_project.clone(),
+            specification: Str::from_static("Stone bell tower kit"),
+            oracle_constraints: vec![Str::from_static("max_triangles = 120000")],
+            mount_path: Some(Str::from_static("mounts/bell-tower")),
+            status: StageArtifactRequestStatus::Pending,
+            fulfillment_run_id: None,
+            fulfilled_digest: None,
+            source_head: None,
+            decline_reason: None,
+        },
+        StageArtifactRequest {
+            request_id: Str::from_static("req-outbound-2"),
+            source_run_id: run_id.clone(),
+            source_project: active_project.clone(),
+            requesting_node: NodeId::from_static("builder"),
+            target_project: Str::from_static("project/audio-atelier"),
+            specification: Str::from_static("Bell chime impulse pack"),
+            oracle_constraints: Vec::new(),
+            mount_path: Some(Str::from_static("mounts/bell-chime")),
+            status: StageArtifactRequestStatus::Pending,
+            fulfillment_run_id: None,
+            fulfilled_digest: None,
+            source_head: None,
+            decline_reason: None,
+        },
+    ]
+}
+
+#[test]
+fn desk_swarm_federated_artifact_requests_sidebar_badge_and_remote_acp_inspector_audit_all_four_themes()
+-> Result<(), Unheard> {
+    // Catches layout defects, 2-row chrome regressions, missing Projects sidebar inbound request badges, broken
+    // Fulfill/Decline actions, or missing Remote ACP endpoint indicator across Sumi, Obsidian, Kuro, and Washi.
+    use aethereal_bloomery_swarm::PinnedMount;
+
+    let mut harness = program()?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+    let bus = harness.root::<StageBus>();
+    let active_project = Str::copy_str(harness.state(desk)?.active_stage_id());
+    let stage_png = stage_swarm_png(&mut harness, [95, 165, 195, 255])?;
+    let board_png = stage_swarm_png(&mut harness, [185, 130, 95, 255])?;
+
+    let mut run_summary = sample_active_swarm(active_project.clone(), stage_png, board_png);
+    if let Some(worker) = run_summary.nodes.iter_mut().find(|n| n.kind == StageSwarmNodeKind::Worker) {
+        worker.is_remote_transport = true;
+        worker.provider = Str::from_static("https://acp.example.invalid/v1/rpc");
+        worker.transport_label =
+            Str::from_static("Remote HTTP · https://acp.example.invalid/v1/rpc (secret: acp_token)");
+    }
+    run_summary.pinned_mounts.push(PinnedMount::tree(
+        Str::from_static("mounts/wren"),
+        Str::from_static("project/character-atelier"),
+        Some(Str::from_static("exports/wren")),
+        aethereal_data::Digest::of(b"wren-sculpt-pinned"),
+    ));
+    let artifact_requests = sample_federated_requests(&active_project, &run_summary.run_id);
+
+    harness
+        .tell(bus, &StageSwarmSync { snapshot: StageSwarmSnapshot { runs: vec![run_summary], artifact_requests } })?;
+    harness.settle();
+    run(&mut harness, 2);
+
+    if !harness.state(desk)?.projects_sidebar_open {
+        click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::ProjectsSidebarBtn))?;
+    }
+    click_desk_node(&mut harness, desk, DeskNode::LensStrip(LensStripNode::LensSwarmTab))?;
+    click_desk_node(&mut harness, desk, DeskNode::RightPanel(RightPanelNode::PanelTabSwarm))?;
+    harness.settle();
+    run(&mut harness, 3);
+
+    let badge = harness.state(desk)?.project_swarm_badge(active_project.as_str());
+    assert!(badge.as_str().contains("● 1") && badge.as_str().contains("1 req"), "sidebar badge: {badge}");
+    let report = inspect(&mut harness, desk)?;
+    assert!(report.nodes.iter().any(|n| n.text.contains("ARTIFACT REQUESTS")));
+    assert!(report.nodes.iter().any(|n| n.text.contains("Stone bell tower kit")));
+    assert!(report.nodes.iter().any(|n| n.text.contains("Bell chime impulse pack")));
+    audit_all_four_themes(&mut harness, desk, "Right Swarm Tab with inbound & outbound ArtifactRequests")?;
+
+    let _ = click_button_containing(&mut harness, desk, "Fulfill")?;
+    harness.settle();
+    run(&mut harness, 2);
+    assert!(!harness.state(desk)?.project_swarm_badge(active_project.as_str()).as_str().contains("req"));
+
+    let _ = click_button_containing(&mut harness, desk, "Render Worker")?;
+    harness.settle();
+    run(&mut harness, 2);
+    assert!(harness.state(desk)?.swarm_focus_is_remote_transport());
+    let focus_report = inspect(&mut harness, desk)?;
+    assert!(focus_report.nodes.iter().any(|n| n.text.contains("REMOTE ACP")));
+    assert!(focus_report.nodes.iter().any(|n| n.text.contains("acp.example.invalid")));
+    audit_all_four_themes(&mut harness, desk, "Focused Node Inspector with REMOTE ACP endpoint badge")?;
     Ok(())
 }

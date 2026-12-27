@@ -374,3 +374,64 @@ impl Program for ReadArtifactImageProgram {
         Ok(MediaResult { text: image.text, attachments: vec![MediaRef { media_type: image.media_type, data }] })
     }
 }
+
+/// Input for `swarm_request_artifact`: emits a typed federated cross-project artifact request without touching the
+/// target project's Merkle tree (Bloomery ADR-0006 Phase 4).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.swarm.request_artifact")]
+pub struct SwarmRequestArtifact {
+    /// Requesting swarm run identifier.
+    pub run_id: Str,
+    /// Requesting worker node id parked on this dependency.
+    pub node_id: NodeId,
+    /// Target isolated project identifier whose inbox receives this request (never mutated directly).
+    pub target_project: Str,
+    /// Human-readable specification of the requested artifact.
+    pub specification: Str,
+    /// Structured oracle constraints (budgets, schemas, visual anchors) forwarded to the target project.
+    pub oracle_constraints: Vec<Str>,
+    /// Optional relative mount path inside this worker's isolated branch where the fulfilled read-only `BranchLink`
+    /// will be pinned (`follow: false`).
+    pub mount_path: Option<Str>,
+}
+
+/// Output of `swarm_request_artifact`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.swarm.request_artifact_ack")]
+pub struct SwarmRequestArtifactAck {
+    /// Assigned unique federated request identifier.
+    pub request_id: Str,
+    /// Whether the requesting worker is now parked waiting on the target project's fulfillment digest.
+    pub parked: bool,
+    /// Short status summary.
+    pub note: Str,
+}
+
+impl ToolSpec for SwarmRequestArtifact {
+    const NAME: &'static str = "swarm_request_artifact";
+    const DOC: &'static str = "Emits a typed cross-project ArtifactRequest into another isolated project's inbox and \
+                               parks this worker until a read-only BLAKE3-pinned BranchLink is fulfilled.";
+    type Input = Self;
+    type Output = SwarmRequestArtifactAck;
+}
+
+/// Program wrapper forwarding `swarm_request_artifact` to the host `SwarmDirector`.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SwarmRequestArtifactProgram;
+
+impl Program for SwarmRequestArtifactProgram {
+    const NAME: ProgramName = ProgramName::new("bloomery.swarm.request_artifact");
+    const DOC: &'static str = SwarmRequestArtifact::DOC;
+
+    type Mode = Sampled<(CallToolRequest,)>;
+    type Input = SwarmRequestArtifact;
+    type Result = SwarmRequestArtifactAck;
+
+    async fn run(
+        &self,
+        input: &SwarmRequestArtifact,
+        env: &mut Env<Self::Mode>,
+    ) -> Result<SwarmRequestArtifactAck, FaultError> {
+        Ok(env.call_typed(input).await?)
+    }
+}

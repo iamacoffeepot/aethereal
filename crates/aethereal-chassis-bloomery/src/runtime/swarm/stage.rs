@@ -1,6 +1,6 @@
 //! `StageBus` bridge handlers and live snapshot publishing for [`SwarmDirector`] (Bloomery ADR-0006 Phase 2B).
 
-use crate::runtime::swarm::{AppendAck, PendingAppend, PendingEvent, SwarmDirector};
+use crate::runtime::swarm::{AppendAck, PendingAppend, PendingEvent, SwarmDirector, federation};
 use aethereal_actor::{Fault, Turn, path};
 use aethereal_bloomery_llm::{SessionCancelled, SessionId, UserPrompted};
 use aethereal_bloomery_stage::{
@@ -23,7 +23,9 @@ impl SwarmDirector {
             let archived = self.archived_runs.contains(&state.run_id);
             runs.push(project_swarm_state(state, title, archived));
         }
-        let sync = StageSwarmSync { snapshot: StageSwarmSnapshot { runs } };
+        let artifact_requests =
+            self.federated_requests.values().map(federation::FederatedArtifactRecord::to_stage_request).collect();
+        let sync = StageSwarmSync { snapshot: StageSwarmSnapshot { runs, artifact_requests } };
         turn.to(path::<StageBus>(())).send(&sync)?;
         Ok(())
     }
@@ -48,7 +50,7 @@ impl SwarmDirector {
                 self.inject_gate_from_stage(run_id, stage_id, after_node, &role, turn)
             }
             StageSwarmAction::UpdateNodeModel { run_id, node_id, provider, model, effort } => {
-                self.update_node_model_from_stage(run_id, node_id, provider, model, effort, turn)
+                self.update_node_model_from_stage(run_id, node_id, &provider, model, effort, turn)
             }
             StageSwarmAction::ResolveSuggestion { run_id, suggestion_id, resolution } => {
                 self.resolve_suggestion_from_stage(run_id, suggestion_id, resolution, turn)
@@ -68,10 +70,22 @@ impl SwarmDirector {
                 }
                 Ok(())
             }
+            StageSwarmAction::LaunchFulfillmentSwarm { request_id, blueprint } => {
+                let _ = federation::launch_fulfillment_swarm(self, &request_id, blueprint, None, turn)?;
+                self.publish_stage_swarm_snapshot(turn)
+            }
+            StageSwarmAction::FulfillArtifactRequest { request_id, digest, source_head } => {
+                federation::fulfill_artifact_request(self, &request_id, digest, source_head, None, turn)?;
+                self.publish_stage_swarm_snapshot(turn)
+            }
+            StageSwarmAction::DeclineArtifactRequest { request_id, reason } => {
+                federation::decline_artifact_request(self, &request_id, reason, None, turn)?;
+                self.publish_stage_swarm_snapshot(turn)
+            }
         }
     }
 
-    fn alloc_run_id(&mut self) -> Str {
+    pub fn alloc_run_id(&mut self) -> Str {
         loop {
             let candidate = text!("swarm-{}", self.next_run_seq);
             self.next_run_seq = self.next_run_seq.saturating_add(1);
@@ -267,7 +281,7 @@ impl SwarmDirector {
         &mut self,
         run_id: Str,
         node_id: NodeId,
-        provider: Str,
+        provider: &Str,
         model: Str,
         effort: Str,
         turn: &mut Turn<'_, Self>,
@@ -284,17 +298,26 @@ impl SwarmDirector {
             }
             NodeKind::Oracle { .. } | NodeKind::OwnerGate { .. } | NodeKind::Board => return Ok(()),
         };
-        let resolved_provider = if provider.as_str().trim().is_empty() {
-            self.config.default_profile.clone()
+        let trimmed_provider = provider.as_str().trim();
+        let transport = if trimmed_provider.starts_with("http://")
+            || trimmed_provider.starts_with("https://")
+            || trimmed_provider.starts_with("ws://")
+            || trimmed_provider.starts_with("wss://")
+        {
+            let existing_secret = match &current_slot.transport {
+                SlotTransport::RemoteHttp { auth_secret, .. } => auth_secret.clone(),
+                SlotTransport::LocalProfile { .. } => None,
+            };
+            SlotTransport::RemoteHttp { endpoint: Str::copy_str(trimmed_provider), auth_secret: existing_secret }
         } else {
-            provider
+            let resolved_provider = if trimmed_provider.is_empty() {
+                self.config.default_profile.clone()
+            } else {
+                Str::copy_str(trimmed_provider)
+            };
+            SlotTransport::LocalProfile { profile: resolved_provider }
         };
-        let updated_slot = SlotConfig {
-            transport: SlotTransport::LocalProfile { profile: resolved_provider },
-            model,
-            effort,
-            fence: current_slot.fence,
-        };
+        let updated_slot = SlotConfig { transport, model, effort, fence: current_slot.fence };
         let mutated = SwarmGraphMutated {
             run_id,
             ops: vec![SwarmGraphOp::UpdateNodeConfig { node: node_id, slot: updated_slot }],

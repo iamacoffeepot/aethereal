@@ -17,10 +17,18 @@ mod machine;
 mod ndjson;
 pub mod protocol;
 #[cfg(feature = "stdio")]
+pub mod remote;
+#[cfg(feature = "stdio")]
 mod stdio;
 
 pub use machine::{AcpMachine, Answer, MachineEvent, PROTOCOL_VERSION, ProtocolError, RequestId, SUPPORTED_VERSIONS};
 pub use ndjson::{DEFAULT_MAX_LINE_BYTES, FrameError, NdjsonFramer};
+#[cfg(feature = "stdio")]
+pub use remote::{
+    ConnectingRemote, LoopbackBound, LoopbackRemoteAcp, LoopbackRemoteAcpStack, LoopbackRemoteConfig,
+    LoopbackRemoteSnapshot, NamedRemoteProfile, OpenRemoteConnection, QueryLoopbackRemote, RemoteAgentProfile,
+    RemoteChannel, RemoteEndpoint, RemoteEndpointError, RemoteScheme,
+};
 #[cfg(feature = "stdio")]
 pub use stdio::{
     Acp, AcpConnection, AcpEvent, AcpEvents, AcpSettings, AcpStartError, AgentProfile, AnswerPermission,

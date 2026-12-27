@@ -8,7 +8,7 @@ mod same_layout;
 mod tests;
 mod validate;
 
-pub use named_fields::{FieldBytes, NamedFields, NamedSchema, NamedValue};
+pub use named_fields::{FieldBytes, NamedElements, NamedFields, NamedSchema, NamedValue};
 pub use nodes::{FieldNode, FieldsNode, SchemaFault, SchemaNode, SchemaNodes, VariantNode};
 pub use protocol::{AnswerKey, Answered, ProtocolSet};
 

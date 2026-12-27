@@ -67,8 +67,9 @@ pub use path::{
 pub use plain::{Plain, from_bytes, read_text, to_bytes};
 pub use rope::{Chunks as RopeChunks, Rope, Strs as RopeStrs};
 pub use schema::{
-    AnswerKey, Answered, DEPTH_LIMIT, Field, FieldBytes, FieldNode, Fields, FieldsNode, Float, Integer, NamedFields,
-    NamedSchema, NamedValue, ProtocolSet, Schema, SchemaFault, SchemaNode, SchemaNodes, Shape, Variant, VariantNode,
+    AnswerKey, Answered, DEPTH_LIMIT, Field, FieldBytes, FieldNode, Fields, FieldsNode, Float, Integer, NamedElements,
+    NamedFields, NamedSchema, NamedValue, ProtocolSet, Schema, SchemaFault, SchemaNode, SchemaNodes, Shape, Variant,
+    VariantNode,
 };
 pub use shared_str::Str;
 

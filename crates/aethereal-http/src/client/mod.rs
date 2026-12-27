@@ -22,7 +22,8 @@ pub use message::{
     Reply, ReplyHead, Switch, Unwritable,
 };
 pub use root::{
-    Connect, Connected, HOST_NAME_BYTES, HostName, Http, Peer, Reaching, ReachingTls, ReachingUnix, Unreached,
+    Connect, Connected, HOST_NAME_BYTES, HostName, Http, HttpConnecting, Peer, Reaching, ReachingTls, ReachingUnix,
+    Unreached,
 };
 pub use settings::{ClientLimits, HttpSettings};
 

@@ -10,12 +10,14 @@ use aethereal_actor::{Answered, Fault, Turn, path};
 use aethereal_bloomery_desk_ui::styles::{SabiTone, chrome};
 use aethereal_bloomery_journal::{Journal, ReadArtifact};
 use aethereal_bloomery_stage::{
-    BranchDiff, BranchDiffStatus, DiffBranch, DomainReviewCard, ReviewDomain, StageBusCommand, StageSwarmAction,
-    StageSwarmNode, StageSwarmNodeKind, StageSwarmStage, StageSwarmStatus, StageSwarmSummary, VisualComparison,
-    blob_ref_from_digest, blueprint_display_label, project_blueprint_preview, suggestion_category_label,
+    BranchDiff, BranchDiffStatus, DiffBranch, DomainReviewCard, ReviewDomain, StageArtifactRequest,
+    StageArtifactRequestStatus, StageBusCommand, StageSwarmAction, StageSwarmNode, StageSwarmNodeKind, StageSwarmStage,
+    StageSwarmStatus, StageSwarmSummary, VisualComparison, blob_ref_from_digest, blueprint_display_label,
+    project_blueprint_preview, suggestion_category_label,
 };
 use aethereal_bloomery_swarm::{
     NodeId, NodePhase, StageId, SuggestionCategory, SuggestionResolution, SuggestionStatus, SwarmBlueprint,
+    short_digest_hex,
 };
 use aethereal_data::{Budget, Digest, Str, from_bytes, text};
 use aethereal_lattice::controls::{LightboxItem, SegmentItem, SegmentItems};
@@ -192,6 +194,20 @@ pub struct SwarmForkItem {
     pub approve_label: Str,
     pub rework_label: Str,
     pub has_visual_review: bool,
+}
+
+/// View projection of one inbound or outbound federated `ArtifactRequest` row in Desk's Right `Swarm` Tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwarmArtifactRequestItem {
+    pub key: u64,
+    pub header: Str,
+    pub specification: Str,
+    pub meta: Str,
+    pub has_meta: bool,
+    pub status_label: Str,
+    pub status_tone: SabiTone,
+    pub can_launch: bool,
+    pub can_resolve: bool,
 }
 
 /// View projection of one Advisor Suggestion Table row inside the focused `Watcher` inspector.
@@ -775,6 +791,59 @@ impl Desk {
         self.answer_swarm_fork_by_key(key, false, turn)
     }
 
+    /// Launches an isolated fulfillment swarm in the active project for inbound request `key`.
+    pub fn launch_fulfillment_swarm_for_request(&mut self, turn: &mut Turn<'_, Self>, key: u64) -> Result<(), Fault> {
+        let idx = usize::try_from(key).unwrap_or(usize::MAX);
+        let request_id = self
+            .stage_hub
+            .swarm
+            .inbound_requests_for_project(self.active_stage_id())
+            .get(idx)
+            .map(|req| req.request_id.clone());
+        let Some(request_id) = request_id else {
+            return Ok(());
+        };
+        let action = StageSwarmAction::LaunchFulfillmentSwarm { request_id, blueprint: SwarmBlueprint::Foundry };
+        self.send_stage_command(&StageBusCommand::Swarm(action), turn)
+    }
+
+    /// Fulfills inbound request `key` with an immutable BLAKE3 digest, unparking the requesting project's worker.
+    pub fn fulfill_inbound_artifact_request(&mut self, turn: &mut Turn<'_, Self>, key: u64) -> Result<(), Fault> {
+        let idx = usize::try_from(key).unwrap_or(usize::MAX);
+        let target = self
+            .stage_hub
+            .swarm
+            .inbound_requests_for_project(self.active_stage_id())
+            .get(idx)
+            .map(|req| (req.request_id.clone(), req.specification.clone(), req.target_project.clone()));
+        let Some((request_id, specification, target_project)) = target else {
+            return Ok(());
+        };
+        let digest = Digest::of(specification.as_bytes());
+        let source_head = Some(text!("project/{}", target_project.as_str()));
+        let action = StageSwarmAction::FulfillArtifactRequest { request_id, digest, source_head };
+        self.send_stage_command(&StageBusCommand::Swarm(action), turn)
+    }
+
+    /// Declines inbound request `key` without mutating any other project's workspace.
+    pub fn decline_inbound_artifact_request(&mut self, turn: &mut Turn<'_, Self>, key: u64) -> Result<(), Fault> {
+        let idx = usize::try_from(key).unwrap_or(usize::MAX);
+        let request_id = self
+            .stage_hub
+            .swarm
+            .inbound_requests_for_project(self.active_stage_id())
+            .get(idx)
+            .map(|req| req.request_id.clone());
+        let Some(request_id) = request_id else {
+            return Ok(());
+        };
+        let action = StageSwarmAction::DeclineArtifactRequest {
+            request_id,
+            reason: Str::from_static("Declined from project inbox"),
+        };
+        self.send_stage_command(&StageBusCommand::Swarm(action), turn)
+    }
+
     #[allow(clippy::needless_pass_by_value, reason = "aethereal_ui::events passes owned String payload")]
     pub fn typed_swarm_steering(&mut self, value: String) {
         self.drawer_cache.swarm.steering_draft = value;
@@ -876,12 +945,23 @@ impl Desk {
     /// Active swarm indicator badge rendered next to `project_id` in the left Projects Sidebar (`● N`).
     #[must_use]
     pub fn project_swarm_badge(&self, project_id: &str) -> Str {
-        let count = self.stage_hub.swarm.active_count_for_project(project_id);
-        if count == 0 {
-            Str::empty()
-        } else {
-            text!("● {count}")
+        let active = self.stage_hub.swarm.active_count_for_project(project_id);
+        let forks = self.stage_hub.swarm.waiting_taste_forks_for_project(project_id);
+        let inbound = self.stage_hub.swarm.inbound_pending_requests_for_project(project_id);
+        if active == 0 && forks == 0 && inbound == 0 {
+            return Str::empty();
         }
+        let mut parts: Vec<String> = Vec::new();
+        if active > 0 {
+            parts.push(format!("● {active}"));
+        }
+        if forks > 0 {
+            parts.push(format!("{forks} fork"));
+        }
+        if inbound > 0 {
+            parts.push(format!("{inbound} req"));
+        }
+        Str::from_owned(parts.join(" · "))
     }
 
     /// Called whenever a fresh `StageHubSnapshot` arrives from `StageBus` so newly launched drafts bind cleanly and
@@ -1418,6 +1498,64 @@ impl Desk {
     #[must_use]
     pub fn swarm_focus_fence_label(&self) -> Str {
         self.selected_swarm_node().map_or_else(Str::empty, |node| node.fence_label)
+    }
+
+    /// Whether the focused node executes over a remote Streamable HTTP/WebSocket ACP endpoint.
+    #[must_use]
+    pub fn swarm_focus_is_remote_transport(&self) -> bool {
+        self.selected_swarm_node().is_some_and(|node| node.is_remote_transport)
+    }
+
+    /// Redacted transport label for the focused node (shows endpoint and secret name only, never raw secret bytes).
+    #[must_use]
+    pub fn swarm_focus_transport_label(&self) -> Str {
+        self.selected_swarm_node().map_or_else(Str::empty, |node| node.transport_label)
+    }
+
+    /// Whether the active project has inbound federated `ArtifactRequest`s in its inbox.
+    #[must_use]
+    pub fn has_swarm_inbound_requests(&self) -> bool {
+        !self.stage_hub.swarm.inbound_requests_for_project(self.active_stage_id()).is_empty()
+    }
+
+    /// Whether the active swarm run has outbound parked or fulfilled `ArtifactRequest`s.
+    #[must_use]
+    pub fn has_swarm_outbound_requests(&self) -> bool {
+        self.active_real_swarm_run()
+            .is_some_and(|run| !self.stage_hub.swarm.outbound_requests_for_run(run.run_id.as_str()).is_empty())
+    }
+
+    /// Whether the compact `ARTIFACT REQUESTS` section should display in the Right `Swarm` Tab body.
+    #[must_use]
+    pub fn has_swarm_artifact_requests(&self) -> bool {
+        self.has_swarm_inbound_requests() || self.has_swarm_outbound_requests()
+    }
+
+    /// Inbound federated `ArtifactRequest` rows targeting the active isolated project.
+    #[must_use]
+    pub fn swarm_inbound_request_items(&self) -> Vec<SwarmArtifactRequestItem> {
+        self.stage_hub
+            .swarm
+            .inbound_requests_for_project(self.active_stage_id())
+            .into_iter()
+            .enumerate()
+            .map(|(idx, req)| project_artifact_request_item(idx, req, true))
+            .collect()
+    }
+
+    /// Outbound federated `ArtifactRequest` rows emitted by the active swarm run.
+    #[must_use]
+    pub fn swarm_outbound_request_items(&self) -> Vec<SwarmArtifactRequestItem> {
+        let Some(run) = self.active_real_swarm_run() else {
+            return Vec::new();
+        };
+        self.stage_hub
+            .swarm
+            .outbound_requests_for_run(run.run_id.as_str())
+            .into_iter()
+            .enumerate()
+            .map(|(idx, req)| project_artifact_request_item(idx, req, false))
+            .collect()
     }
 
     /// Provider button label inside `<Provider> <Model> <Effort>`.
@@ -1983,16 +2121,20 @@ fn build_node_card_item(
         StageSwarmNodeKind::OwnerGate => SabiTone::Danger,
         StageSwarmNodeKind::Oracle | StageSwarmNodeKind::Watcher | StageSwarmNodeKind::Board => SabiTone::Muted,
     };
-    let meta = node.branch.as_ref().map_or_else(
-        || {
-            if node.provider.is_empty() {
-                Str::empty()
-            } else {
-                text!("{} · {} · {}", node.provider.as_str(), node.model.as_str(), node.effort.as_str())
-            }
-        },
-        Clone::clone,
-    );
+    let meta = if node.is_remote_transport {
+        node.transport_label.clone()
+    } else {
+        node.branch.as_ref().map_or_else(
+            || {
+                if node.provider.is_empty() {
+                    Str::empty()
+                } else {
+                    text!("{} · {} · {}", node.provider.as_str(), node.model.as_str(), node.effort.as_str())
+                }
+            },
+            Clone::clone,
+        )
+    };
     let has_meta = !meta.is_empty();
 
     let is_visual_node =
@@ -2089,4 +2231,52 @@ fn matches_advisor_filter(category: SuggestionCategory, status: SuggestionStatus
 
 fn swarm_placeholder_pixels() -> Pixels {
     Pixels::new(1, 1, vec![0, 0, 0, 0]).unwrap_or_else(|_| unreachable!("1x1 transparent RGBA buffer is always valid"))
+}
+
+fn project_artifact_request_item(idx: usize, req: &StageArtifactRequest, inbound: bool) -> SwarmArtifactRequestItem {
+    let header = if inbound {
+        text!("Inbound · {} (from {})", req.request_id.as_str(), req.source_project.as_str())
+    } else {
+        text!("Outbound · {} (to {})", req.request_id.as_str(), req.target_project.as_str())
+    };
+    let (status_label, status_tone) = match req.status {
+        StageArtifactRequestStatus::Pending => (Str::from_static("Pending"), SabiTone::Warn),
+        StageArtifactRequestStatus::InProgress => (Str::from_static("In Progress"), SabiTone::Clean),
+        StageArtifactRequestStatus::Fulfilled => {
+            let label = req.fulfilled_digest.map_or_else(
+                || Str::from_static("Fulfilled"),
+                |digest| text!("Pinned · {}", short_digest_hex(digest).as_str()),
+            );
+            (label, SabiTone::Clean)
+        }
+        StageArtifactRequestStatus::Declined => (Str::from_static("Declined"), SabiTone::Danger),
+    };
+    let mut meta_parts: Vec<String> = Vec::new();
+    if let Some(mount) = &req.mount_path {
+        meta_parts.push(format!("mount: {}", mount.as_str()));
+    }
+    if !req.oracle_constraints.is_empty() {
+        let joined = req.oracle_constraints.iter().map(Str::as_str).collect::<Vec<_>>().join(", ");
+        meta_parts.push(format!("oracles: {joined}"));
+    }
+    if let Some(reason) = &req.decline_reason {
+        meta_parts.push(format!("reason: {}", reason.as_str()));
+    }
+    let meta = Str::from_owned(meta_parts.join(" · "));
+    let has_meta = !meta.is_empty();
+    let can_launch = inbound && req.status == StageArtifactRequestStatus::Pending;
+    let can_resolve =
+        inbound && matches!(req.status, StageArtifactRequestStatus::Pending | StageArtifactRequestStatus::InProgress);
+
+    SwarmArtifactRequestItem {
+        key: u64::try_from(idx).unwrap_or(0),
+        header,
+        specification: req.specification.clone(),
+        meta,
+        has_meta,
+        status_label,
+        status_tone,
+        can_launch,
+        can_resolve,
+    }
 }

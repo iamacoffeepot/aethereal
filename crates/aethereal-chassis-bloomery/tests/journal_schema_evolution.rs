@@ -730,6 +730,9 @@ fn verify_swarm_coordination_kinds(ledger: &SchemaLedger) {
             target_project: text!("proj-kits"),
             specification: text!("Stone bell tower kit"),
             fulfilled_digest: None,
+            oracle_constraints: vec![text!("max_triangles = 120000")],
+            mount_path: Some(text!("mounts/bell-tower")),
+            source_head: None,
         },
         &[],
     );

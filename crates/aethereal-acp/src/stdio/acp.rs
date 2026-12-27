@@ -6,6 +6,7 @@ use super::{AcpEvent, AcpEvents, AcpSettings, AgentProfile, Close, Initialize};
 use crate::protocol::{
     AgentCapabilities, AgentProfileName, AuthMethod, ClientCapabilities, InitializeParams, Initialized,
 };
+use crate::remote::{OpenRemoteConnection, RemoteEndpoint};
 use aethereal_actor::{ActorRef, Answered, Ended, Fault, Held, Level, ProtocolRef, Reply, Spawn, Turn, actor};
 use aethereal_data::{Bound, Plain, Str, text};
 use aethereal_process::{Environment, StartError, Variable};
@@ -182,25 +183,50 @@ impl Acp {
     #[request]
     #[allow(clippy::unnecessary_wraps, reason = "actor request handler returns Result")]
     fn list_profiles(&mut self, _: ListProfiles) -> Result<ProfileList, Fault> {
-        let profiles = self.settings.profiles.iter().map(|named| named.name.clone()).collect();
+        let mut profiles: Vec<AgentProfileName> =
+            self.settings.profiles.iter().map(|named| named.name.clone()).collect();
+        for named in &self.settings.remote_profiles {
+            if !profiles.contains(&named.name) {
+                profiles.push(named.name.clone());
+            }
+        }
         Ok(ProfileList { profiles })
     }
 
     /// Starts the profile's agent beneath a new connection, and answers once its program runs.
     #[request]
     fn open_connection(&mut self, open: OpenConnection, turn: &mut Turn<'_, Self>) -> Result<Reply<Opened>, Fault> {
-        let Some(profile) = self.settings.profile(&open.profile) else {
-            return Ok(Reply::Now(Opened::Refused(AcpStartError::UnknownProfile)));
-        };
-        let launch = launch(profile, open.working_dir);
-        let (key, connection) = match self.spawn(turn, launch, open.listener) {
-            Ok(spawned) => spawned,
-            Err(refused) => return Ok(Reply::Now(Opened::Refused(refused))),
-        };
-        let (held, later) = turn.hold();
-        self.waiting.insert(key, Waiting::Opening { held, connection });
+        if let Some(profile) = self.settings.profile(&open.profile) {
+            let launch = launch(profile, open.working_dir);
+            let (key, connection) = match self.spawn(turn, launch, open.listener) {
+                Ok(spawned) => spawned,
+                Err(refused) => return Ok(Reply::Now(Opened::Refused(refused))),
+            };
+            let (held, later) = turn.hold();
+            self.waiting.insert(key, Waiting::Opening { held, connection });
 
-        Ok(Reply::Later(later))
+            return Ok(Reply::Later(later));
+        }
+        if let Some(remote) = self.settings.remote_profile(&open.profile).cloned() {
+            return Ok(self.spawn_remote_opening(
+                turn,
+                remote.endpoint.as_str(),
+                remote.auth_secret.as_deref(),
+                open.listener,
+            ));
+        }
+        Ok(Reply::Now(Opened::Refused(AcpStartError::UnknownProfile)))
+    }
+
+    /// Opens a remote Streamable HTTP/WebSocket ACP connection directly using the shared sans-I/O `AcpMachine`.
+    #[request]
+    #[allow(clippy::unnecessary_wraps, reason = "actor request handler returns Result")]
+    fn open_remote_connection(
+        &mut self,
+        open: OpenRemoteConnection,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<Opened>, Fault> {
+        Ok(self.spawn_remote_opening(turn, open.endpoint.as_str(), open.auth_secret.as_deref(), open.listener))
     }
 
     /// Stands a connection up over `transport`, at once.
@@ -357,6 +383,40 @@ impl Acp {
         turn.watch(connection);
 
         Ok((key, connection))
+    }
+
+    fn spawn_remote_opening(
+        &mut self,
+        turn: &mut Turn<'_, Self>,
+        endpoint_raw: &str,
+        auth_secret: Option<&str>,
+        listener: ProtocolRef<AcpEvents>,
+    ) -> Reply<Opened> {
+        let endpoint = match RemoteEndpoint::parse(endpoint_raw, auth_secret) {
+            Ok(endpoint) => endpoint,
+            Err(error) => {
+                return Reply::Now(Opened::Refused(AcpStartError::Failed { detail: text!("{error}") }));
+            }
+        };
+        let key = self.next;
+        self.next += 1;
+        let config = ConnectionConfig {
+            key,
+            plan: Plan::Remote { endpoint, root: turn.me() },
+            listener,
+            max_line_bytes: self.settings.max_line_bytes,
+        };
+        let connection = match turn.spawn::<AcpConnection>(&key, config) {
+            Ok(connection) => connection,
+            Err(refused) => {
+                return Reply::Now(Opened::Refused(AcpStartError::Failed { detail: text!("{refused:?}") }));
+            }
+        };
+        turn.watch(connection);
+        let (held, later) = turn.hold();
+        self.waiting.insert(key, Waiting::Opening { held, connection });
+
+        Reply::Later(later)
     }
 }
 
