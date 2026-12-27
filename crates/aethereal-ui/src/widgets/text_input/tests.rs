@@ -436,8 +436,8 @@ fn external_text_reset_clears_undo_history_and_stack_stays_bounded() {
     let mut typing = Typing::new(TextInput::new("", Ev::Changed), 40.0, 1.0);
     let ctrl = Held { control: true, ..PLAIN };
 
-    for idx in 0..(super::history::MAX_HISTORY_ENTRIES + 24) {
-        typing.typed(&format!("w{idx} "));
+    for _ in 0..(super::history::MAX_HISTORY_ENTRIES + 24) {
+        typing.typed("a ");
     }
     assert_eq!(typing.editing.history.undo.len(), super::history::MAX_HISTORY_ENTRIES);
 
@@ -446,6 +446,57 @@ fn external_text_reset_clears_undo_history_and_stack_stays_bounded() {
     typing.key("KeyZ", ctrl);
     assert_eq!(typing.input.text, "");
     assert!(typing.editing.history.undo.is_empty());
+}
+
+#[test]
+fn large_prompt_undo_history_stays_within_widget_state_byte_budget() {
+    // Catches long prompts overflowing `MOST_STATE_BYTES` (64 KiB) across undo/redo snapshots and silently resetting
+    // `Editing` state back to `Default`.
+    use crate::widget::MOST_STATE_BYTES;
+    use aethereal_data::{Budget, from_bytes, to_bytes};
+
+    let seed = "x".repeat(1024);
+    let mut typing = Typing::new(TextInput::new(&seed, Ev::Changed), 80.0, 1.0);
+    let ctrl = Held { control: true, ..PLAIN };
+    let ctrl_shift = Held { control: true, shift: true, ..PLAIN };
+
+    for idx in 0..150_u32 {
+        typing.typed(&format!("edit-{idx} "));
+    }
+    assert!(
+        typing.editing.history.retained_bytes() <= super::history::MAX_HISTORY_BYTES,
+        "undo history exceeded byte budget: {} > {}",
+        typing.editing.history.retained_bytes(),
+        super::history::MAX_HISTORY_BYTES,
+    );
+
+    let encoded = to_bytes(&typing.editing).expect("Editing encodes cleanly");
+    assert!(
+        encoded.len() <= MOST_STATE_BYTES,
+        "serialized Editing ({} bytes) must fit within MOST_STATE_BYTES ({MOST_STATE_BYTES})",
+        encoded.len(),
+    );
+    let decoded: Editing =
+        from_bytes(&encoded, &mut Budget::new(MOST_STATE_BYTES)).expect("Editing must decode within MOST_STATE_BYTES");
+    assert_eq!(decoded, typing.editing);
+
+    // Undo and redo must stay within the combined byte budget and restore recent edits accurately.
+    let latest = typing.input.text.clone();
+    typing.key("KeyZ", ctrl);
+    assert_ne!(typing.input.text, latest);
+    assert!(typing.editing.history.retained_bytes() <= super::history::MAX_HISTORY_BYTES);
+    typing.key("KeyZ", ctrl_shift);
+    assert_eq!(typing.input.text, latest);
+    assert!(typing.editing.history.retained_bytes() <= super::history::MAX_HISTORY_BYTES);
+
+    // A single snapshot exceeding MAX_HISTORY_BYTES must not breach the budget.
+    let huge = "y".repeat(super::history::MAX_HISTORY_BYTES + 1024);
+    typing.editing.history.record(
+        super::history::Snapshot { text: huge, caret: 0, anchor: 0 },
+        "small",
+        super::history::EditKind::Atomic,
+    );
+    assert!(typing.editing.history.retained_bytes() <= super::history::MAX_HISTORY_BYTES);
 }
 
 #[test]

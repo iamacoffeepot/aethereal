@@ -39,7 +39,7 @@ use core::any::Any;
 use core::fmt::Debug;
 
 /// The most bytes a widget's state may decode into: far past a widget's hover, scroll offset, or caret.
-const MOST_STATE_BYTES: usize = 64 * 1024;
+pub const MOST_STATE_BYTES: usize = 64 * 1024;
 
 /// A primitive widget: its settings, as the view builds them each `Prepare`, compared with the last by value.
 ///

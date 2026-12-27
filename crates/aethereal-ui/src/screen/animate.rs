@@ -421,6 +421,14 @@ impl CycleState {
     }
 }
 
+/// One widget-internal custom scalar animation slot with the layout generation in which it was last touched.
+#[derive(Debug)]
+struct CustomSlot {
+    id: u16,
+    slot: ScalarSlot,
+    touched_generation: u64,
+}
+
 /// All animation channels, baselines, and generation metadata for a single keyed widget.
 #[derive(Debug)]
 struct NodeAnim {
@@ -431,7 +439,7 @@ struct NodeAnim {
     translate_x: ScalarSlot,
     translate_y: ScalarSlot,
     scale: ScalarSlot,
-    custom: Vec<(u16, ScalarSlot)>,
+    custom: Vec<CustomSlot>,
     active_tracks: usize,
     active_custom: usize,
     just_settled_custom: bool,
@@ -474,7 +482,7 @@ impl NodeAnim {
             || self.translate_x.baseline.is_some()
             || self.translate_y.baseline.is_some()
             || self.scale.baseline.is_some()
-            || self.custom.iter().any(|(_, slot)| slot.baseline.is_some())
+            || self.custom.iter().any(|entry| entry.slot.baseline.is_some())
     }
 
     fn is_empty(&self) -> bool {
@@ -490,17 +498,18 @@ impl NodeAnim {
             + usize::from(self.translate_x.baseline.is_some())
             + usize::from(self.translate_y.baseline.is_some())
             + usize::from(self.scale.baseline.is_some())
-            + self.custom.iter().filter(|(_, slot)| slot.baseline.is_some()).count()
+            + self.custom.iter().filter(|entry| entry.slot.baseline.is_some()).count()
     }
 
-    fn custom_slot_mut(&mut self, id: u16) -> &mut ScalarSlot {
-        if let Some(index) = self.custom.iter().position(|(slot_id, _)| *slot_id == id) {
-            return &mut self.custom[index].1;
+    fn custom_slot_mut(&mut self, id: u16, generation: u64) -> &mut ScalarSlot {
+        if let Some(index) = self.custom.iter().position(|entry| entry.id == id) {
+            self.custom[index].touched_generation = generation;
+            return &mut self.custom[index].slot;
         }
-        self.custom.push((id, ScalarSlot::default()));
+        self.custom.push(CustomSlot { id, slot: ScalarSlot::default(), touched_generation: generation });
         let last = self.custom.len() - 1;
 
-        &mut self.custom[last].1
+        &mut self.custom[last].slot
     }
 
     fn clear_standard_channels(&mut self) -> usize {
@@ -543,8 +552,8 @@ impl NodeAnim {
         let _ = self.translate_x.clear_active();
         let _ = self.translate_y.clear_active();
         let _ = self.scale.clear_active();
-        for (_, slot) in &mut self.custom {
-            let _ = slot.clear_active();
+        for entry in &mut self.custom {
+            let _ = entry.slot.clear_active();
         }
         self.active_tracks = 0;
         self.active_custom = 0;
@@ -566,8 +575,8 @@ impl NodeAnim {
         settled_total += usize::from(self.scale.step(chunks, chunk_seconds, now_nanos));
 
         let mut settled_custom = 0_usize;
-        for (_, slot) in &mut self.custom {
-            if slot.step(chunks, chunk_seconds, now_nanos) {
+        for entry in &mut self.custom {
+            if entry.slot.step(chunks, chunk_seconds, now_nanos) {
                 settled_custom += 1;
             }
         }
@@ -653,6 +662,81 @@ impl Animator {
             if let Some(node) = self.nodes.get_mut(path) {
                 node.cycle = CycleState::PendingSweep;
             }
+        }
+    }
+
+    /// Removes one [`AnimChannel::Custom`] slot `id` from `path` (e.g. a closed popup's scrim opacity), dropping the
+    /// `NodeAnim` entry when no other channels remain.
+    pub fn clear_custom_slot(&mut self, path: &KeyPath, id: u16) {
+        if self.nodes.is_empty() {
+            return;
+        }
+        let Some(node) = self.nodes.get_mut(path) else {
+            return;
+        };
+        let Some(index) = node.custom.iter().position(|entry| entry.id == id) else {
+            return;
+        };
+        let was_active = node.active_tracks > 0;
+        let removed = node.custom.swap_remove(index);
+        if removed.slot.active.is_some() {
+            node.active_tracks = node.active_tracks.saturating_sub(1);
+            node.active_custom = node.active_custom.saturating_sub(1);
+            self.active_track_count = self.active_track_count.saturating_sub(1);
+            self.active_custom_count = self.active_custom_count.saturating_sub(1);
+        }
+        if node.custom.is_empty() {
+            node.just_settled_custom = false;
+        }
+        let is_active = node.active_tracks > 0;
+        if node.is_empty() {
+            self.nodes.remove(path);
+        }
+        if was_active && !is_active {
+            self.active_paths.retain(|active| active != path);
+        }
+    }
+
+    /// Sweeps any [`AnimChannel::Custom`] slots on `path` that were not touched during the current layout pass (after
+    /// `widget.draw` ran for `path`), dropping the `NodeAnim` entry when no channels or cycles remain so reused
+    /// static paths never leak animation state.
+    pub fn sweep_untouched_custom(&mut self, path: &KeyPath) {
+        if self.nodes.is_empty() {
+            return;
+        }
+        let Some(node) = self.nodes.get_mut(path) else {
+            return;
+        };
+        if node.custom.is_empty() {
+            return;
+        }
+        let generation = self.generation;
+        let was_active = node.active_tracks > 0;
+        let mut removed_active = 0_usize;
+        node.custom.retain(|entry| {
+            if entry.touched_generation == generation {
+                return true;
+            }
+            if entry.slot.active.is_some() {
+                removed_active += 1;
+            }
+            false
+        });
+        if removed_active > 0 {
+            node.active_tracks = node.active_tracks.saturating_sub(removed_active);
+            node.active_custom = node.active_custom.saturating_sub(removed_active);
+            self.active_track_count = self.active_track_count.saturating_sub(removed_active);
+            self.active_custom_count = self.active_custom_count.saturating_sub(removed_active);
+        }
+        if node.custom.is_empty() {
+            node.just_settled_custom = false;
+        }
+        let is_active = node.active_tracks > 0;
+        if node.is_empty() {
+            self.nodes.remove(path);
+        }
+        if was_active && !is_active {
+            self.active_paths.retain(|active| active != path);
         }
     }
 
@@ -805,7 +889,7 @@ impl Animator {
                 AnimChannel::TranslateX => &mut node.translate_x,
                 AnimChannel::TranslateY => &mut node.translate_y,
                 AnimChannel::Scale => &mut node.scale,
-                AnimChannel::Custom(id) => node.custom_slot_mut(id),
+                AnimChannel::Custom(id) => node.custom_slot_mut(id, generation),
                 AnimChannel::Background | AnimChannel::BorderColour | AnimChannel::Foreground => return,
             };
             let was_active = slot.clear_active();
@@ -828,7 +912,7 @@ impl Animator {
                 AnimChannel::TranslateX => fresh.translate_x.baseline = Some(value),
                 AnimChannel::TranslateY => fresh.translate_y.baseline = Some(value),
                 AnimChannel::Scale => fresh.scale.baseline = Some(value),
-                AnimChannel::Custom(id) => fresh.custom_slot_mut(id).baseline = Some(value),
+                AnimChannel::Custom(id) => fresh.custom_slot_mut(id, generation).baseline = Some(value),
                 AnimChannel::Background | AnimChannel::BorderColour | AnimChannel::Foreground => return,
             }
             self.nodes.insert(path, fresh);
@@ -1263,7 +1347,7 @@ impl Animator {
     }
 }
 
-/// Result of sampling one scalar or colour slot inside a [`NodeAnim`].
+/// Result of sampling one scalar or colour slot inside a `NodeAnim`.
 struct SlotOutcome<T> {
     value: T,
     delta: isize,
@@ -1346,7 +1430,7 @@ fn sample_scalar_in_node(
         AnimChannel::TranslateX => &mut node.translate_x,
         AnimChannel::TranslateY => &mut node.translate_y,
         AnimChannel::Scale => &mut node.scale,
-        AnimChannel::Custom(id) => node.custom_slot_mut(id),
+        AnimChannel::Custom(id) => node.custom_slot_mut(id, generation),
         AnimChannel::Background | AnimChannel::BorderColour | AnimChannel::Foreground => {
             return SlotOutcome { value: target, delta: 0, was_active, is_active: was_active, empty: node.is_empty() };
         }

@@ -132,7 +132,9 @@ impl Texts {
     fn clear(&mut self) {
         self.by.clear();
         self.slots.clear();
+        self.slots.shrink_to(64);
         self.free.clear();
+        self.free.shrink_to(64);
         self.drawn.clear();
     }
 
@@ -149,11 +151,17 @@ impl Texts {
         *by.entry(path.clone()).or_insert_with(anew)
     }
 
-    /// Lets go of every text kept by the widget at `path` alone, freeing its slot.
+    /// Lets go of every text kept by the widget at `path` alone, freeing its slot and dropping its inner buffer.
     fn remove(&mut self, path: &[Segment]) {
         if let Some(slot) = self.by.remove(path) {
-            self.slots[slot].clear();
+            self.slots[slot] = Vec::new();
             self.free.push(slot);
+            if self.by.is_empty() && self.slots.len() > 64 {
+                self.slots.clear();
+                self.slots.shrink_to(64);
+                self.free.clear();
+                self.free.shrink_to(64);
+            }
         }
         self.drawn.remove(path);
     }
@@ -173,12 +181,19 @@ impl Texts {
             kept.retain(|entry| asked_since(entry.held, *pass));
             let has_drawn = kept.iter().any(|entry| matches!(entry.held, Held::Drawn(_)));
             if kept.is_empty() {
+                *kept = Vec::new();
                 by.remove(path);
                 free.push(slot);
             }
 
             has_drawn
         });
+        if self.by.is_empty() && self.slots.len() > 64 {
+            self.slots.clear();
+            self.slots.shrink_to(64);
+            self.free.clear();
+            self.free.shrink_to(64);
+        }
     }
 
     /// The box `asked` measures as, asked by `asker` for the widget at `path`, whose texts `slot` holds: what was kept
@@ -285,6 +300,9 @@ impl<'texts> Asking<'texts> {
     /// An asking of `texts` that has found nothing yet.
     pub fn new(texts: &'texts mut Texts) -> Self {
         texts.found.clear();
+        if texts.found.capacity() > 256 && texts.found.capacity() > texts.by.len().saturating_mul(4) {
+            texts.found.shrink_to(texts.by.len().saturating_mul(2).max(64));
+        }
 
         Self { texts }
     }
@@ -543,5 +561,44 @@ mod tests {
         let bolded = [Run::new(text!("hover me"), Colour::WHITE).bold()];
         assert!(entry.is(Font::Sans, 14.0, &recoloured), "colour-only changes must reuse cached shaping");
         assert!(!entry.is(Font::Sans, 14.0, &bolded), "weight changes must not match cached shaping");
+    }
+
+    #[test]
+    fn removing_texts_after_large_spike_drops_slot_buffers_and_shrinks_tables() {
+        // Catches `Texts::remove` keeping freed inner `Vec<Measures>` allocations alive forever and `slots`/`free`
+        // retaining peak-water-mark capacities after tearing down a large view.
+        let Ok(sans) = FontFile::read(include_bytes!("../../../aethereal-render/fonts/IBMPlexSans-Regular.ttf")) else {
+            panic!("the renderer's font reads");
+        };
+        let mut fonts = Fonts::default();
+        fonts.read(Face::regular(Font::Sans), sans.metrics().clone(), Vec::new());
+
+        let mut texts = Texts::default();
+        texts.begin(1.0);
+        let mut unmet = Unmet::default();
+        let keys: Vec<KeyPath> = (0..500_u64).map(|idx| path(&[Segment::Item(ItemKey::new(idx))])).collect();
+        let runs = [Run::new(text!("row label"), Colour::WHITE)];
+        let asked = Asked { font: Font::Sans, size: 14.0, runs: &runs, wrap: Wrap::None };
+        {
+            let mut asking = Asking::new(&mut texts);
+            for key in &keys {
+                assert!(asking.measure(key, asked, Asker::Layout, &fonts, &mut unmet).is_ok());
+            }
+        }
+        assert_eq!(texts.by.len(), 500);
+        assert!(texts.slots.len() >= 500);
+
+        for key in &keys[..499] {
+            texts.remove(key.segments());
+        }
+        assert_eq!(texts.by.len(), 1);
+        let freed_with_capacity = texts.free.iter().filter(|&&slot| texts.slots[slot].capacity() > 0).count();
+        assert_eq!(freed_with_capacity, 0, "every freed slot must drop its inner Vec<Measures> allocation");
+
+        texts.remove(keys[499].segments());
+        assert!(texts.by.is_empty());
+        assert!(texts.slots.is_empty(), "empty post-spike slots table must clear");
+        assert!(texts.slots.capacity() <= 64, "slots table must shrink after teardown: {}", texts.slots.capacity());
+        assert!(texts.free.capacity() <= 64, "free list must shrink after teardown: {}", texts.free.capacity());
     }
 }

@@ -28,6 +28,14 @@ pub struct Picturing {
     serial: u64,
 }
 
+#[cfg(test)]
+impl Picturing {
+    #[must_use]
+    pub const fn new(picture: PictureId, serial: u64) -> Self {
+        Self { picture, serial }
+    }
+}
+
 /// A texture was asked for: the white pixel every solid quad samples, as the screen's program is made, or a picture's.
 /// One context for both, as an actor answers one kind of answer with one kind of context.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
@@ -73,19 +81,30 @@ pub(super) enum Making {
 }
 
 impl Pictures {
-    /// The pictures `flat` shows, each once, in the order of their ids.
-    fn shown<'flat>(flat: &[Flat<'flat>]) -> Vec<&'flat Pixels> {
-        let mut shown: Vec<&Pixels> = flat.iter().filter_map(|node| node.node.widget().picture()).collect();
+    /// The pictures `flat` shows for nodes passing `include`, each once, in the order of their ids.
+    fn shown<'flat>(flat: &[Flat<'flat>], include: impl Fn(usize) -> bool) -> Vec<&'flat Pixels> {
+        let mut shown: Vec<&Pixels> = flat
+            .iter()
+            .enumerate()
+            .filter(|(at, _)| include(*at))
+            .filter_map(|(_, node)| node.node.widget().picture())
+            .collect();
         shown.sort_unstable_by_key(|pixels| pixels.id());
         shown.dedup_by_key(|pixels| pixels.id());
 
         shown
     }
 
-    /// Asks for a texture of each picture `flat` shows that is not kept, each making numbered from `serial` on: whether
-    /// any is still being made, and the ids of every picture shown, in order.
-    pub(super) fn ask(&mut self, flat: &[Flat<'_>], serial: &mut u64, orders: &mut Orders) -> (Making, Vec<PictureId>) {
-        let shown = Self::shown(flat);
+    /// Asks for a texture of each picture shown by nodes in `flat` matching `include` that is not kept, each making
+    /// numbered from `serial` on: whether any is still being made, and the ids of every picture shown, in order.
+    pub(super) fn ask(
+        &mut self,
+        flat: &[Flat<'_>],
+        include: impl Fn(usize) -> bool,
+        serial: &mut u64,
+        orders: &mut Orders,
+    ) -> (Making, Vec<PictureId>) {
+        let shown = Self::shown(flat, include);
         let mut making = Making::Done;
         for pixels in &shown {
             let picture = pixels.id();

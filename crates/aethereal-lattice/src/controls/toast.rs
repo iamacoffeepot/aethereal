@@ -17,6 +17,9 @@ pub const DEFAULT_TOAST_DURATION_MILLIS: u64 = 4_000;
 /// Default maximum number of visible toast cards rendered simultaneously in a [`ToastStack`].
 pub const DEFAULT_MAX_VISIBLE_TOASTS: usize = 4;
 
+/// Default hard cap on total queued toasts retained in a [`ToastQueue`] before evicting oldest overflow entries.
+pub const DEFAULT_MAX_QUEUED_TOASTS: usize = 32;
+
 /// Nanoseconds per millisecond for converting `duration_millis` against `now_nanos`.
 const NANOS_PER_MILLI: u64 = 1_000_000;
 
@@ -170,6 +173,7 @@ impl ToastQueue {
     pub fn with_max_visible(mut self, max_visible: usize) -> Self {
         let clamped = max_visible.max(1);
         self.max_visible = u32::try_from(clamped).unwrap_or(u32::MAX);
+        self.evict_overflow();
         self
     }
 
@@ -177,6 +181,27 @@ impl ToastQueue {
     #[must_use]
     pub const fn max_visible(&self) -> usize {
         self.max_visible as usize
+    }
+
+    /// Hard cap on total queued toasts retained before oldest entries are evicted.
+    #[must_use]
+    pub const fn max_queued(&self) -> usize {
+        let scaled = (self.max_visible as usize).saturating_mul(4);
+        if scaled > DEFAULT_MAX_QUEUED_TOASTS {
+            scaled
+        } else {
+            DEFAULT_MAX_QUEUED_TOASTS
+        }
+    }
+
+    /// Evicts oldest queued entries past [`ToastQueue::max_queued`] so sticky or paused toasts cannot accumulate
+    /// unboundedly behind [`ToastQueue::max_visible`].
+    fn evict_overflow(&mut self) {
+        let cap = self.max_queued();
+        if self.entries.len() > cap {
+            let excess = self.entries.len() - cap;
+            self.entries.drain(..excess);
+        }
     }
 
     /// Pushes `item` into the queue, replacing any existing item with the same `id`, and returns its `id`.
@@ -194,6 +219,7 @@ impl ToastQueue {
         let last_tick_nanos = item.created_nanos;
         self.entries.retain(|entry| entry.item.id != id);
         self.entries.push(ToastEntry { item, remaining_nanos, last_tick_nanos, pause_state: ToastPauseState::Running });
+        self.evict_overflow();
 
         id
     }
@@ -429,5 +455,31 @@ mod tests {
         assert_eq!(queue.visible()[0].id, persistent);
         assert!(queue.dismiss(persistent));
         assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn toast_queue_caps_sticky_and_paused_overflow_toasts() {
+        // Catches sticky (`duration_millis == 0`) or paused toasts accumulating invisibly behind `max_visible`.
+        let mut queue = ToastQueue::new();
+        let cap = queue.max_queued();
+        assert_eq!(cap, super::DEFAULT_MAX_QUEUED_TOASTS);
+
+        for index in 1..=5_000_u64 {
+            let id = queue.push(
+                ToastItem::new(0, ToastTone::Danger, text!("Sticky {index}"), index * MILLI).with_duration_millis(0),
+            );
+            if index % 7 == 0 {
+                let _ = queue.pause(id);
+            }
+        }
+
+        assert_eq!(queue.len(), cap, "queue must never exceed max_queued under sticky overflow");
+        let visible = queue.visible();
+        assert_eq!(visible.len(), DEFAULT_MAX_VISIBLE_TOASTS);
+        assert_eq!(visible[0].title, "Sticky 4997");
+        assert_eq!(visible[3].title, "Sticky 5000");
+
+        let custom = ToastQueue::new().with_max_visible(12);
+        assert_eq!(custom.max_queued(), 48);
     }
 }

@@ -6,6 +6,13 @@ use aethereal_data::Plain;
 /// Maximum undo or redo snapshots kept per [`super::TextInput`] so long editing sessions stay memory-bounded.
 pub const MAX_HISTORY_ENTRIES: usize = 128;
 
+/// Maximum total serialized-equivalent bytes retained across undo and redo snapshots so [`super::Editing`] stays
+/// safely under the per-widget state budget (`MOST_STATE_BYTES = 64 KiB`).
+pub const MAX_HISTORY_BYTES: usize = 32 * 1024;
+
+/// Conservative per-snapshot framing overhead in bytes (`caret`, `anchor`, and length prefix).
+const SNAPSHOT_OVERHEAD_BYTES: usize = 16;
+
 /// One reversible text-input snapshot: its text and caret/selection byte offsets.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Plain)]
 pub struct Snapshot {
@@ -83,24 +90,24 @@ impl History {
         match kind {
             EditKind::InsertWordChar => {
                 if self.group != EditGroup::Insert {
-                    push_bounded(&mut self.undo, before);
+                    push_bounded(&mut self.undo, &mut self.redo, before);
                     self.group = EditGroup::Insert;
                 }
             }
             EditKind::InsertSeparator => {
                 if self.group != EditGroup::Insert {
-                    push_bounded(&mut self.undo, before);
+                    push_bounded(&mut self.undo, &mut self.redo, before);
                 }
                 self.group = EditGroup::None;
             }
             EditKind::DeleteChar => {
                 if self.group != EditGroup::Delete {
-                    push_bounded(&mut self.undo, before);
+                    push_bounded(&mut self.undo, &mut self.redo, before);
                     self.group = EditGroup::Delete;
                 }
             }
             EditKind::Atomic => {
-                push_bounded(&mut self.undo, before);
+                push_bounded(&mut self.undo, &mut self.redo, before);
                 self.group = EditGroup::None;
             }
         }
@@ -110,7 +117,7 @@ impl History {
     #[must_use]
     pub fn undo(&mut self, current: Snapshot) -> Option<Snapshot> {
         let previous = self.undo.pop()?;
-        push_bounded(&mut self.redo, current);
+        push_bounded(&mut self.redo, &mut self.undo, current);
         self.group = EditGroup::None;
         Some(previous)
     }
@@ -119,9 +126,15 @@ impl History {
     #[must_use]
     pub fn redo(&mut self, current: Snapshot) -> Option<Snapshot> {
         let next = self.redo.pop()?;
-        push_bounded(&mut self.undo, current);
+        push_bounded(&mut self.undo, &mut self.redo, current);
         self.group = EditGroup::None;
         Some(next)
+    }
+
+    /// Total estimated serialized byte size across both undo and redo stacks.
+    #[must_use]
+    pub fn retained_bytes(&self) -> usize {
+        stack_bytes(&self.undo).saturating_add(stack_bytes(&self.redo))
     }
 }
 
@@ -145,11 +158,47 @@ pub fn classify_typed(text: &str, had_selection: bool) -> EditKind {
     }
 }
 
-/// Pushes `snapshot` onto `stack`, evicting the oldest entry past [`MAX_HISTORY_ENTRIES`].
-fn push_bounded(stack: &mut Vec<Snapshot>, snapshot: Snapshot) {
-    if stack.len() >= MAX_HISTORY_ENTRIES {
-        let excess = stack.len() + 1 - MAX_HISTORY_ENTRIES;
-        stack.drain(..excess);
+/// Estimated serialized byte footprint of one [`Snapshot`].
+const fn snapshot_bytes(snapshot: &Snapshot) -> usize {
+    snapshot.text.len().saturating_add(SNAPSHOT_OVERHEAD_BYTES)
+}
+
+/// Sum of estimated serialized byte footprints across all snapshots in `stack`.
+fn stack_bytes(stack: &[Snapshot]) -> usize {
+    stack.iter().map(snapshot_bytes).fold(0_usize, usize::saturating_add)
+}
+
+/// Pushes `snapshot` onto `target`, enforcing both [`MAX_HISTORY_ENTRIES`] and the combined [`MAX_HISTORY_BYTES`]
+/// budget across `target` and `other` by evicting oldest snapshots first.
+fn push_bounded(target: &mut Vec<Snapshot>, other: &mut Vec<Snapshot>, snapshot: Snapshot) {
+    let incoming = snapshot_bytes(&snapshot);
+    if incoming > MAX_HISTORY_BYTES {
+        target.clear();
+        other.clear();
+        return;
     }
-    stack.push(snapshot);
+    if target.len() >= MAX_HISTORY_ENTRIES {
+        let excess = target.len() + 1 - MAX_HISTORY_ENTRIES;
+        target.drain(..excess);
+    }
+    let mut total = stack_bytes(target).saturating_add(stack_bytes(other));
+    if total.saturating_add(incoming) > MAX_HISTORY_BYTES {
+        let mut drop_other = 0_usize;
+        while drop_other < other.len() && total.saturating_add(incoming) > MAX_HISTORY_BYTES {
+            total = total.saturating_sub(snapshot_bytes(&other[drop_other]));
+            drop_other += 1;
+        }
+        if drop_other > 0 {
+            other.drain(..drop_other);
+        }
+        let mut drop_target = 0_usize;
+        while drop_target < target.len() && total.saturating_add(incoming) > MAX_HISTORY_BYTES {
+            total = total.saturating_sub(snapshot_bytes(&target[drop_target]));
+            drop_target += 1;
+        }
+        if drop_target > 0 {
+            target.drain(..drop_target);
+        }
+    }
+    target.push(snapshot);
 }

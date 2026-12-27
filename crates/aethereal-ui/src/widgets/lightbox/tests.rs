@@ -637,3 +637,26 @@ fn wheel_at_zoom_limit_does_not_fall_through_to_stacked_scroll_in_sandbox() {
         "wheeling down at min zoom over LightboxCanvas must NOT scroll Scroll behind it",
     );
 }
+
+#[test]
+fn close_releases_retained_pixels_deck_and_resets_active_index() {
+    // Catches `LightboxState::close()` pinning decoded RGBA `Pixels` decks in actor state after closing.
+    let mut state = LightboxState::default();
+    state.open_at(multi_round_items(), 2);
+    assert!(state.is_open());
+    assert_eq!(state.len(), 3);
+    assert_eq!(state.active_index, 2);
+
+    state.close();
+    assert!(!state.is_open());
+    assert!(state.is_empty(), "closing lightbox must drop retained items");
+    assert_eq!(state.items.capacity(), 0, "closing lightbox must release backing vector capacity");
+    assert_eq!(state.active_index, 0);
+    assert!(state.active_item().is_none());
+    assert_eq!(state.counter_label().as_str(), "0 / 0");
+
+    state.open_at(multi_round_items(), 1);
+    state.apply(LightboxAction::Closed);
+    assert!(state.is_empty(), "LightboxAction::Closed must also drop retained items");
+    assert_eq!(state.active_index, 0);
+}

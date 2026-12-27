@@ -68,6 +68,7 @@ impl Renderer {
         let frames = kept.ordered(handed);
         let has_headless_work = kept.windows.is_empty() && !kept.order.is_empty();
         if frames.is_empty() && !has_headless_work {
+            kept.flush_undrawn_queue(&device, &queue);
             return self.handle_undrawn_cycle(render.elapsed_nanos, budget, now, turn);
         }
         let views: Vec<(WindowId, wgpu::TextureView)> = frames
@@ -100,6 +101,7 @@ impl Renderer {
             FrameTiming::Untimed | FrameTiming::Empty => None,
         };
         queue.submit([encoder.finish()]);
+        kept.queue_work = super::QueueWork::NeedsPoll;
         kept.ran_once(&once);
         let stats = match tally {
             Tally::On(drawn) => Some(kept.frame_stats(render.elapsed_nanos, budget, FrameDrawing::Drawn(drawn))),

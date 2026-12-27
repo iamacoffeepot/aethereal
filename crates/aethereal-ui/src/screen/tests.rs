@@ -658,3 +658,37 @@ fn text_stats_tracks_measure_hits_shaped_hits_and_hover_recolor() {
     assert_eq!(resize_stats.rewrapped, 1);
     assert_eq!(resize_stats.created, 0);
 }
+
+#[test]
+fn screen_teardown_after_large_tree_shrinks_oversized_backing_buffers() {
+    // Catches `Screen` retaining peak-water-mark capacities across `layers`, `order`, `listed`, `listing`, and
+    // `unkept.placed` after tearing down a large view to an empty screen.
+    use crate::tree::ItemKey;
+    use aethereal_render::text::Colour;
+
+    let mut screen = screen();
+    screen.metrics_read(Face::regular(Font::Sans), mono(), Vec::new());
+    let row_style = Style {
+        width: Length::Pixels(200.0),
+        height: Length::Pixels(1.5),
+        background: Colour::opaque(0.2, 0.2, 0.25),
+        ..Style::default()
+    };
+    let rows: Vec<Node> = (0..350_u64)
+        .map(|idx| Node::new(Segment::Item(ItemKey::new(idx)), Column, row_style.clone(), Vec::new()))
+        .collect();
+    let big = stack(rows);
+    let mounted = screen.prepare(big, &[]);
+    let _ = answered(&mut screen, &mounted.orders, false);
+    assert!(screen.order.capacity() > 256);
+    assert!(screen.layers.capacity() > 256);
+
+    let tiny = stack(Vec::new());
+    let torn_down = screen.prepare(tiny, &[]);
+    let _ = answered(&mut screen, &torn_down.orders, false);
+    assert!(screen.layers.capacity() <= 256, "layers cap remained {}", screen.layers.capacity());
+    assert!(screen.order.capacity() <= 256, "order cap remained {}", screen.order.capacity());
+    assert!(screen.listed.capacity() <= 256, "listed cap remained {}", screen.listed.capacity());
+    assert!(screen.listing.capacity() <= 256, "listing cap remained {}", screen.listing.capacity());
+    assert!(screen.unkept.placed.capacity() <= 256, "placed cap remained {}", screen.unkept.placed.capacity());
+}

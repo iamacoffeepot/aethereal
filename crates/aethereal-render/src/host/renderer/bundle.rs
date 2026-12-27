@@ -195,6 +195,7 @@ impl Renderer {
         let made = Uniforms { buffer, size };
         let kept = turn.open(&mut self.kept)?;
         let id = kept.ids.next();
+        kept.mark_queue_write();
         kept.uniforms.keep(id, maker, made);
 
         let handle = UniformsId { id };
@@ -223,6 +224,7 @@ impl Renderer {
         let made = super::resources::Storage { buffer, size };
         let kept = turn.open(&mut self.kept)?;
         let id = kept.ids.next();
+        kept.mark_queue_write();
         kept.storage.keep(id, maker, made);
 
         let handle = StorageId { id };
@@ -287,6 +289,7 @@ impl Renderer {
         };
         let kept = turn.open(&mut self.kept)?;
         let id = kept.ids.next();
+        kept.mark_queue_write();
         kept.meshes.keep(id, maker, made);
 
         let handle = MeshId { id };
@@ -325,6 +328,7 @@ impl Renderer {
         let made = Instances { buffer, held, layout };
         let kept = turn.open(&mut self.kept)?;
         let id = kept.ids.next();
+        kept.mark_queue_write();
         kept.instances.keep(id, maker, made);
 
         let handle = InstancesId { id };
@@ -352,6 +356,7 @@ impl Renderer {
         let made = uploaded((gpu.device(), gpu.queue()), (width, height), format, &pixels);
         let kept = turn.open(&mut self.kept)?;
         let id = kept.ids.next();
+        kept.mark_queue_write();
         kept.textures.keep(id, maker, made);
 
         let handle = TextureId { id };
@@ -381,6 +386,9 @@ impl Renderer {
         let made = uploaded_3d((gpu.device(), gpu.queue()), (width, height, depth), format, writable, &pixels);
         let kept = turn.open(&mut self.kept)?;
         let id = kept.ids.next();
+        if !pixels.is_empty() {
+            kept.mark_queue_write();
+        }
         kept.textures_3d.keep(id, maker, made);
 
         let handle = Texture3dId::new(id);

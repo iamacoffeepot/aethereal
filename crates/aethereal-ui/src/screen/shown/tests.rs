@@ -141,3 +141,87 @@ fn a_document_refused_is_logged_naming_why_draws_nothing_and_is_not_asked_for_ag
     assert_eq!(outcomes, vec![Outcome::Waiting, Outcome::Laid]);
     assert_eq!(bound(&orders), Vec::new());
 }
+
+#[test]
+fn closed_popup_skips_picture_and_svg_uploads_and_releases_on_close() {
+    // Catches closed `Popup` subtrees eagerly uploading and pinning `Picture` and `Svg` GPU textures while hidden.
+    use crate::pixels::Pixels;
+    use crate::screen::input::tests::{hit, over, press, release};
+    use crate::style::Length;
+    use crate::tree::KeyPath;
+    use crate::widgets::{Picture, Popup};
+    use aethereal_render::texture::Textured;
+
+    let mut screen = screen();
+    let source = square();
+    let pixels = Pixels::new(4, 4, vec![255; 4 * 4 * 4]).expect("valid 4x4 rgba pixels");
+    let anchor_style = Style { width: Length::Pixels(40.0), height: Length::Pixels(24.0), ..Style::default() };
+    let build = || {
+        let anchor = Node::new(Segment::Place(0), Column, anchor_style.clone(), Vec::new());
+        let content = Node::new(
+            Segment::Place(1),
+            Column,
+            Style::default(),
+            vec![
+                Node::new(Segment::Place(0), Picture::new(pixels.clone()), Style::default(), Vec::new()),
+                Node::new(Segment::Place(1), Svg::new(source.clone()), Style::default(), Vec::new()),
+            ],
+        );
+        Tree::new(Node::new(
+            Segment::Place(0),
+            Column,
+            Style::default(),
+            vec![Node::new(Segment::Place(0), Popup::new(), Style::default(), vec![anchor, content])],
+        ))
+    };
+
+    // While the popup is closed, neither Picture nor Svg may ask for GPU texture uploads.
+    let (outcome, closed_orders) = laid(&mut screen, build(), &[]);
+    assert_eq!(outcome, Outcome::Laid);
+    assert!(
+        !closed_orders.iter().any(|order| matches!(order, Order::Picture(..) | Order::Mark(..))),
+        "closed popup must not upload hidden Picture or Svg textures: {closed_orders:?}",
+    );
+
+    // Click the popup anchor to open it: both Picture and Svg must now ask for textures.
+    let popup_path = KeyPath::of(&[Segment::Place(0), Segment::Place(0)]);
+    let entry = hit(&screen, &popup_path);
+    press(&mut screen, entry, 2.0, 2.0);
+    let _ = release(&mut screen, entry, 2.0, 2.0, over(entry, 2.0, 2.0));
+
+    let (open_outcome, open_orders) = laid(&mut screen, build(), &[]);
+    assert_eq!(open_outcome, Outcome::Waiting);
+    let mut pic_asked = 0_usize;
+    let mut mark_asked = 0_usize;
+    for order in &open_orders {
+        match order {
+            Order::Picture(context, _) => {
+                pic_asked += 1;
+                let _ = screen.pictured(Answered::Yes(Textured::Made(id(601))), *context);
+            }
+            Order::Mark(context, _) => {
+                mark_asked += 1;
+                let _ = screen.marked(Answered::Yes(Marked::Made(made(id(602)))), *context);
+            }
+            _ => {}
+        }
+    }
+    assert_eq!((pic_asked, mark_asked), (1, 1), "opening popup must upload both Picture and Svg once");
+    let (ready_outcome, _) = laid(&mut screen, build(), &[]);
+    assert_eq!(ready_outcome, Outcome::Laid);
+
+    // Click the popup anchor again to close it: both hidden textures must be released.
+    let entry = hit(&screen, &popup_path);
+    press(&mut screen, entry, 2.0, 2.0);
+    let _ = release(&mut screen, entry, 2.0, 2.0, over(entry, 2.0, 2.0));
+    let (reclosed_outcome, reclosed_orders) = laid(&mut screen, build(), &[]);
+    assert_eq!(reclosed_outcome, Outcome::Laid);
+    assert!(
+        reclosed_orders.contains(&Order::Release(Release::Texture(id(601)))),
+        "closing popup must release hidden Picture texture: {reclosed_orders:?}",
+    );
+    assert!(
+        reclosed_orders.contains(&Order::Release(Release::Texture(id(602)))),
+        "closing popup must release hidden Svg mark texture: {reclosed_orders:?}",
+    );
+}

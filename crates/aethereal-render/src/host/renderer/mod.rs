@@ -113,6 +113,21 @@ pub struct Kept {
     text: Texts,
     picker: Picker,
     stamps: StampPool,
+    /// Tracks whether `wgpu::Queue` has unflushed staging writes or deferred resource drops waiting for a submit/poll
+    /// during undrawn window cycles.
+    queue_work: QueueWork,
+}
+
+/// Pending `wgpu::Queue` flush state across undrawn window cycles.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum QueueWork {
+    /// No pending staging writes or unpolled submissions.
+    #[default]
+    Clean,
+    /// At least one `queue.write_buffer` or `queue.write_texture` occurred since the last `queue.submit`.
+    NeedsSubmit,
+    /// Work was submitted or GPU resources were dropped and have not yet observed `PollStatus::QueueEmpty`.
+    NeedsPoll,
 }
 
 /// Cache key for shared GPU samplers: filtering or hardware depth comparison.
@@ -257,6 +272,35 @@ impl Kept {
             text: Texts::new(device, longest, picker.layout(), faces),
             picker,
             stamps: StampPool::Unmade,
+            queue_work: QueueWork::Clean,
+        }
+    }
+
+    /// Marks that a `queue.write_buffer` or `queue.write_texture` staged data awaiting submission.
+    fn mark_queue_write(&mut self) {
+        self.queue_work = QueueWork::NeedsSubmit;
+    }
+
+    /// Marks that GPU resources were dropped or submitted and should be polled for reclamation.
+    fn mark_queue_release(&mut self) {
+        if self.queue_work == QueueWork::Clean {
+            self.queue_work = QueueWork::NeedsPoll;
+        }
+    }
+
+    /// Flushes any pending `wgpu::Queue` staging uploads and polls deferred resource destruction during an undrawn
+    /// window cycle so minimized or occluded windows do not accumulate staging buffers unboundedly.
+    fn flush_undrawn_queue(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        match self.queue_work {
+            QueueWork::Clean => return,
+            QueueWork::NeedsSubmit => {
+                queue.submit([]);
+                self.queue_work = QueueWork::NeedsPoll;
+            }
+            QueueWork::NeedsPoll => {}
+        }
+        if matches!(device.poll(wgpu::PollType::Poll), Ok(wgpu::PollStatus::QueueEmpty) | Err(_)) {
+            self.queue_work = QueueWork::Clean;
         }
     }
 }

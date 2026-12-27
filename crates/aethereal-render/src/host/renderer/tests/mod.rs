@@ -947,3 +947,28 @@ fn a_main_frame_replaced_by_one_whose_pass_reads_otherwise_stops_drawing_the_pla
     assert_eq!(kept.undrawn(), Vec::new());
     drawn_at(&device, &queue, &mut kept, (8, 6));
 }
+
+#[test]
+fn undrawn_cycle_flushes_pending_queue_writes_and_releases() {
+    // Catches `wgpu::Queue` staging buffers and deferred texture destructions accumulating unboundedly during
+    // minimized or occluded undrawn window cycles.
+    let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+    let mut kept = kept(&device);
+    assert_eq!(kept.queue_work, QueueWork::Clean);
+
+    let pixels = vec![0x7f_u8; 64 * 64 * 4];
+    for _ in 0..20 {
+        let texture = resources::uploaded((&device, &queue), (64, 64), TextureFormat::Rgba8Srgb, &pixels);
+        let id = kept.ids.next();
+        kept.mark_queue_write();
+        kept.textures.keep(id, MAKER, texture);
+        assert_eq!(kept.queue_work, QueueWork::NeedsSubmit);
+
+        let released = kept.release(Release::Texture(TextureId { id }), MAKER);
+        assert_eq!(released, Owned::Mine(()));
+        kept.mark_queue_release();
+
+        kept.flush_undrawn_queue(&device, &queue);
+        assert_eq!(kept.queue_work, QueueWork::Clean);
+    }
+}
