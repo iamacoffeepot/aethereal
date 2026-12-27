@@ -195,6 +195,19 @@ pub fn describe(name: &Str, title: &Str, target: &Str, status: ToolStatus) -> St
 
 /// `name` with its MCP server's prefix cut: `mcp__<server>__<tool>` and `mcp_<server>_<tool>` are both `<tool>`, and
 /// any other name is itself.
+#[must_use]
+pub fn bare_name(name: &str) -> &str {
+    bare(name)
+}
+
+/// `bare` as human-readable words with underscores/hyphens spaced and leading capital.
+#[must_use]
+pub fn readable_name(bare: &str) -> Str {
+    readable(bare)
+}
+
+/// `name` with its MCP server's prefix cut: `mcp__<server>__<tool>` and `mcp_<server>_<tool>` are both `<tool>`, and
+/// any other name is itself.
 fn bare(name: &str) -> &str {
     if let Some(rest) = name.strip_prefix("mcp__") {
         return rest.rsplit_once("__").map_or(rest, |(_, tool)| tool);

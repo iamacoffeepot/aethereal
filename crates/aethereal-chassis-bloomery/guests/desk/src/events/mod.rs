@@ -5,6 +5,8 @@ mod composer;
 mod projects;
 mod review;
 
+use crate::CopiedCodeBlock;
+use crate::code::unpack_code_block_key;
 use crate::desk_state::{ActiveAgent, HistoryFilter, OpenAgentStage};
 use crate::items::{DrawerTab, EffortLevel, QueueFilter, RailSide, StageLens};
 use crate::{BloomModalNode, Desk, DeskNode, ReviewStageNode};
@@ -17,7 +19,9 @@ use aethereal_bloomery_desk_ui::state::Visibility;
 use aethereal_bloomery_desk_ui::styles::WorkbenchTheme;
 use aethereal_bloomery_stage::{AttentionVerdict, StageBusCommand, StageHibernationPolicy, SteeringCadence};
 use aethereal_data::Str;
+use aethereal_ui::Copying;
 use aethereal_ui::EventData;
+use aethereal_window::WriteClipboard;
 
 #[aethereal_ui::events]
 impl Desk {
@@ -783,6 +787,31 @@ impl Desk {
 
     pub fn toggle_tools(&mut self, id: u64) {
         self.thread.toggle_tools(id);
+    }
+
+    /// Expands or collapses one oversized fenced code block inside a chat bubble.
+    pub fn toggle_code_block(&mut self, key: u64) {
+        let target = unpack_code_block_key(key);
+        if let Some(pos) = self.drawer_cache.expanded_code_blocks.iter().position(|pair| *pair == target) {
+            self.drawer_cache.expanded_code_blocks.swap_remove(pos);
+        } else {
+            self.drawer_cache.expanded_code_blocks.push(target);
+        }
+    }
+
+    /// Copies the verbatim source of an oversized chat code block to the host clipboard via `WriteClipboard`.
+    pub fn copy_code_block(&mut self, turn: &mut Turn<'_, Self>, key: u64) -> Result<(), Fault> {
+        let (message_id, block_index) = unpack_code_block_key(key);
+        let Some(code) = self.code_block_source(message_id, block_index) else {
+            return Ok(());
+        };
+        let Ok(text) = turn.put_utf8_owned(String::from(code.as_str())) else {
+            return Ok(());
+        };
+        turn.run(&WriteClipboard { text }, &Copying::Copy)?;
+        self.drawer_cache.copied_code_block = CopiedCodeBlock::Block { message_id, block_index };
+
+        Ok(())
     }
 
     pub fn on_void_drawer_drag(&mut self, action: EventData<DragAction>) {

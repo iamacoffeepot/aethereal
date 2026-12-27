@@ -9,21 +9,166 @@ use crate::styles::{
     agent_history_popover_panel, agent_history_popover_scroll, agent_notice_action_btn, agent_notice_banner,
     agent_notice_text, agent_readonly_footer, agent_rename_bar, agent_rename_input, agent_tab_inline_btn,
     agent_tab_select_btn, agent_tab_shell, agent_tab_title, agent_tabs_row, aside_slot, attach_badge, attach_text,
-    bubble_meta, chat_row, chat_scroll, chat_zone, compact_glyph_slot, dropdown_caption, dropdown_list,
-    empty_state_body, empty_state_card, empty_state_hint, empty_state_title, empty_state_wrap, file_search_box,
-    file_search_field_wrap, file_search_input, file_search_placeholder, horizontal_rim, md_bubble_body, mini_blossom,
+    bubble_meta, chat_row, chat_scroll, chat_zone, code_action_btn, code_action_text, code_card, code_card_divider,
+    code_card_header, code_card_line, code_card_scroll, code_card_toggle, code_card_toggle_row, code_lang_pill,
+    code_lang_text, code_stats_text, compact_glyph_slot, dropdown_caption, dropdown_list, empty_state_body,
+    empty_state_card, empty_state_hint, empty_state_title, empty_state_wrap, file_search_box, file_search_field_wrap,
+    file_search_input, file_search_placeholder, horizontal_rim, md_bubble_body, md_bubble_segments, mini_blossom,
     msg_bubble, note_text, preview_banner, preview_banner_text, preview_stop_btn, preview_stop_text, project_row_inner,
     queue_card_top_row, queue_empty_text, queue_inline_x_btn, queue_row_stack, queue_row_trigger, queued_message_body,
     queued_message_index, queued_message_remove_btn, queued_message_row, queued_messages_caption,
     queued_messages_thread, queued_send_btn, remove_x_text, review_merge_btn, review_merge_text, right_panel_tab_body,
     spacer, stamp_layer, stamp_slot, status_dot, thinking_blossom, thinking_bubble, thinking_dot, thinking_dots,
     thinking_row, thinking_text, time_label, time_label_hit, tiny_glyph_slot, tip_box, tip_detail, tip_text,
-    tool_chevron, tool_dot, tool_group, tool_header, tool_header_row, tool_header_text, tool_list, tool_name, tool_row,
-    tool_row_slot, tool_tip, tool_word, void_hero_blossom,
+    tool_chevron, tool_dot, tool_group, tool_header, tool_header_row, tool_header_stack, tool_header_text, tool_list,
+    tool_name, tool_outcome_pill, tool_outcome_text, tool_pill, tool_pill_arrow, tool_pill_item, tool_pill_text,
+    tool_pill_trail, tool_row, tool_row_slot, tool_status_dot, tool_tip, tool_word, void_hero_blossom,
 };
 use aethereal_lattice::icons::Icon;
-use aethereal_ui::markdown::Markdown;
+use aethereal_ui::markdown::{Markdown, MarkdownBlock};
 use aethereal_ui::prelude::*;
+
+aethereal_ui::subview! { ChatThread for Desk, ui,
+    Scroll { ..,
+        name: chat_col,
+        style: chat_scroll(self.theme, false, self.sidebar_width_pixels(), self.void_chat_max_height()),
+        keeps: Keeps::End,
+        selects: Selects::Texts,
+        items: self.chat_items() as msg key msg.id,
+        Row { style: chat_row(msg.is_user),
+            Column { show: msg.is_partner, style: stamp_slot,
+                Stack { style: mini_blossom,
+                    Svg { .., style: stamp_layer(MINI_STAMP, self.stamp_frame_colour()), source: self.mini_seal(), fit: PictureFit::Contain }
+                    Svg { style: stamp_layer(MINI_STAMP, self.stamp_blossom_colour()), source: self.blossom(), fit: PictureFit::Contain, angle: self.msg_bloom_angle(msg.swirling) }
+                    Svg { style: stamp_layer(MINI_STAMP, self.stamp_heart_colour()), source: self.stamens(), fit: PictureFit::Contain, angle: self.msg_heart_angle(msg.swirling) }
+                }
+            }
+            Column { show: msg.is_prose, style: msg_bubble(self.theme, msg.is_user, self.card_width()),
+                Column { show: !msg.has_oversized_code, style: md_bubble_body,
+                    Markdown {
+                        blocks: msg.blocks,
+                        prose: self.prose_style(),
+                        images: self.empty_images(),
+                        link => self.link_clicked(),
+                    }
+                }
+                Column { show: msg.has_oversized_code, style: md_bubble_segments, items: msg.segments.clone() as seg key seg.key,
+                    Column { style: md_bubble_body,
+                        Column { show: seg.prose_block.clone() as block, style: md_bubble_body,
+                            MarkdownBlock {
+                                memo,
+                                block: block,
+                                prose: self.prose_style(),
+                                images: self.empty_images(),
+                                link => self.link_clicked(),
+                            }
+                        }
+                        Column { show: seg.is_code, style: code_card(self.theme),
+                            Row { style: code_card_header,
+                                Button {
+                                    style: code_card_toggle {
+                                        hover_background: self.sidebar_hover_bg(),
+                                        press_background: self.sidebar_press_bg(),
+                                    },
+                                    click => self.toggle_code_block(seg.code_key),
+                                    Row { style: code_card_toggle_row,
+                                        Svg { .., style: tool_chevron(self.chevron_colour()), source: self.fold_chevron(seg.expanded), fit: PictureFit::Contain }
+                                        Row { style: code_lang_pill(self.theme),
+                                            Text { style: code_lang_text(self.theme), text: seg.language_label }
+                                        }
+                                        Text { style: code_stats_text(self.theme), text: seg.stats_label }
+                                    }
+                                }
+                                Button {
+                                    style: code_action_btn {
+                                        hover_background: self.sidebar_hover_bg(),
+                                        press_background: self.sidebar_press_bg(),
+                                    },
+                                    click => self.toggle_code_block(seg.code_key),
+                                    Text { style: code_action_text(self.theme), text: seg.toggle_label }
+                                }
+                                Button {
+                                    style: code_action_btn {
+                                        hover_background: self.sidebar_hover_bg(),
+                                        press_background: self.sidebar_press_bg(),
+                                    },
+                                    click => self.copy_code_block(seg.code_key),
+                                    Text { style: code_action_text(self.theme), text: seg.copy_label }
+                                }
+                            }
+                            Column { show: seg.expanded, style: code_card_divider(self.theme) }
+                            Scroll { ..,
+                                show: seg.expanded,
+                                style: code_card_scroll(self.theme),
+                                selects: Selects::Texts,
+                                items: seg.code_lines.clone() as line key line.index,
+                                Text { style: code_card_line(self.theme), text: line.text }
+                            }
+                        }
+                    }
+                }
+                Row { style: bubble_meta,
+                    Column { show: msg.has_attachments, style: attach_badge(self.theme),
+                        Text { style: attach_text(self.theme), text: msg.attachments }
+                    }
+                    Tooltip { side: Side::Above, delay: self.tip_delay(),
+                        Row { style: time_label_hit,
+                            Text { style: time_label(self.theme), text: msg.time_ago }
+                        }
+                        Column { style: tip_box(self.theme),
+                            Text { style: tip_text(self.theme), text: msg.exact_time }
+                        }
+                    }
+                }
+            }
+            Column { show: msg.is_tools, style: aside_slot(self.card_width()),
+                Column { style: tool_group(self.theme),
+                    Button {
+                        style: tool_header {
+                            hover_background: self.sidebar_hover_bg(),
+                            press_background: self.sidebar_press_bg(),
+                        },
+                        click => self.toggle_tools(msg.id),
+                        Column { style: tool_header_stack,
+                            Row { style: tool_header_row,
+                                Svg { .., style: tool_chevron(self.chevron_colour()), source: self.fold_chevron(msg.tools_open), fit: PictureFit::Contain }
+                                Column { style: tool_status_dot(msg.tools_tone, self.theme) }
+                                Text { style: tool_header_text(self.theme), text: msg.tools_title }
+                                Row { show: msg.tools_has_outcome, style: tool_outcome_pill(msg.tools_outcome_tone, self.theme),
+                                    Text { style: tool_outcome_text(msg.tools_outcome_tone, self.theme), text: msg.tools_outcome }
+                                }
+                            }
+                            Row { style: tool_pill_trail, items: msg.tools_pills.clone() as pill key pill.index,
+                                Row { style: tool_pill_item,
+                                    Text { show: pill.has_arrow, style: tool_pill_arrow(self.theme), "→" }
+                                    Row { style: tool_pill(pill.tone, self.theme),
+                                        Text { style: tool_pill_text(pill.tone, self.theme), text: pill.label }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Column { show: msg.tools_open, style: tool_list, items: msg.calls.clone() as call key call.place,
+                        Tooltip { style: tool_row_slot, side: Side::Above, delay: self.tip_delay(),
+                            Row { style: tool_row,
+                                Column { style: tool_dot(call.status, self.theme) }
+                                Text { style: tool_name(self.theme), text: call.label }
+                                Text { style: tool_word(call.status, self.theme), text: call.word }
+                            }
+                            Column { style: tool_tip(self.theme),
+                                Text { style: tip_text(self.theme), text: call.raw }
+                                Text { show: call.has_input, style: tip_detail(self.theme), text: call.input }
+                            }
+                        }
+                    }
+                }
+            }
+            Column { show: msg.is_note, style: aside_slot(self.card_width()),
+                RopeText { style: note_text(self.theme), text: msg.text }
+            }
+        }
+    }
+}
 
 aethereal_ui::subview! { ChatPane for Desk, ui,
     Column {
@@ -297,72 +442,7 @@ aethereal_ui::subview! { ChatPane for Desk, ui,
                 }
             }
         }
-        Scroll { ..,
-            name: chat_col,
-            show: !self.thread.is_empty(),
-            style: chat_scroll(self.theme, false, self.sidebar_width_pixels(), self.void_chat_max_height()),
-            keeps: Keeps::End,
-            selects: Selects::Texts,
-            items: self.chat_items() as msg key msg.id,
-            Row { style: chat_row(msg.is_user),
-                Column { show: msg.is_partner, style: stamp_slot,
-                    Stack { style: mini_blossom,
-                        Svg { .., style: stamp_layer(MINI_STAMP, self.stamp_frame_colour()), source: self.mini_seal(), fit: PictureFit::Contain }
-                        Svg { style: stamp_layer(MINI_STAMP, self.stamp_blossom_colour()), source: self.blossom(), fit: PictureFit::Contain, angle: self.msg_bloom_angle(msg.swirling) }
-                        Svg { style: stamp_layer(MINI_STAMP, self.stamp_heart_colour()), source: self.stamens(), fit: PictureFit::Contain, angle: self.msg_heart_angle(msg.swirling) }
-                    }
-                }
-                Column { show: msg.is_prose, style: msg_bubble(self.theme, msg.is_user, self.card_width()),
-                    Column { style: md_bubble_body,
-                        Markdown {
-                            blocks: msg.blocks,
-                            prose: self.prose_style(),
-                            images: self.empty_images(),
-                            link => self.link_clicked(),
-                        }
-                    }
-                    Row { style: bubble_meta,
-                        Column { show: msg.has_attachments, style: attach_badge(self.theme),
-                            Text { style: attach_text(self.theme), text: msg.attachments }
-                        }
-                        Tooltip { side: Side::Above, delay: self.tip_delay(),
-                            Row { style: time_label_hit,
-                                Text { style: time_label(self.theme), text: msg.time_ago }
-                            }
-                            Column { style: tip_box(self.theme),
-                                Text { style: tip_text(self.theme), text: msg.exact_time }
-                            }
-                        }
-                    }
-                }
-                Column { show: msg.is_tools, style: aside_slot(self.card_width()),
-                    Column { style: tool_group(self.theme),
-                        Button { style: tool_header, click => self.toggle_tools(msg.id),
-                            Row { style: tool_header_row,
-                                Svg { .., style: tool_chevron(self.chevron_colour()), source: self.fold_chevron(msg.tools_open), fit: PictureFit::Contain }
-                                Text { style: tool_header_text(self.theme), text: msg.tools_title }
-                            }
-                        }
-                        Column { show: msg.tools_open, style: tool_list, items: msg.calls.clone() as call key call.place,
-                            Tooltip { style: tool_row_slot, side: Side::Above, delay: self.tip_delay(),
-                                Row { style: tool_row,
-                                    Column { style: tool_dot(call.status, self.theme) }
-                                    Text { style: tool_name(self.theme), text: call.label }
-                                    Text { style: tool_word(call.status, self.theme), text: call.word }
-                                }
-                                Column { style: tool_tip(self.theme),
-                                    Text { style: tip_text(self.theme), text: call.raw }
-                                    Text { show: call.has_input, style: tip_detail(self.theme), text: call.input }
-                                }
-                            }
-                        }
-                    }
-                }
-                Column { show: msg.is_note, style: aside_slot(self.card_width()),
-                    RopeText { style: note_text(self.theme), text: msg.text }
-                }
-            }
-        }
+        subview ChatThread { show: !self.thread.is_empty() }
         Row { name: thinking, show: self.shows_thinking(), style: thinking_row,
             Stack { style: thinking_blossom,
                 Svg { .., style: stamp_layer(THINKING_STAMP, self.stamp_frame_colour()), source: self.mini_seal(), fit: PictureFit::Contain }

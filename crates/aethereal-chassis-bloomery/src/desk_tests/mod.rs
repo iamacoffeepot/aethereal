@@ -1,6 +1,7 @@
 //! The desk driven as a person drives it from the keyboard: its line typed into and entered, each key delivered
 //! through the first keys its screen declares, its own, as the window delivers a key that reaches them.
 
+mod chat;
 mod git;
 mod invariants;
 mod marks;
@@ -469,7 +470,7 @@ fn pressing_a_tool_group_s_header_folds_and_opens_it_while_its_turn_runs() -> Re
     let (id, open) = group_of(&mut harness)?;
     assert!(open, "a running group is open");
 
-    let header = DeskNode::chat(ChatPaneNode::ChatCol)
+    let header = DeskNode::chat_col()
         .path()
         .child(Segment::Item(ItemKey::new(id)))
         .child(Segment::Place(2))
@@ -517,7 +518,7 @@ fn a_tool_group_is_its_own_inspect_target_named_by_its_message() -> Result<(), U
     let ChatRole::Tools(_) = &message.role else {
         return Err(Unheard::Program(format!("the latest message is no tool group: {:?}", message.role)));
     };
-    let row = DeskNode::chat(ChatPaneNode::ChatCol).path().child(Segment::Item(ItemKey::new(message.id)));
+    let row = DeskNode::chat_col().path().child(Segment::Item(ItemKey::new(message.id)));
     let sheet = row.child(Segment::Place(2)).child(Segment::Place(0));
     let Some(laid) = state.ui.laid(&sheet) else {
         return Err(Unheard::Program(String::from("the tool group was not laid out")));
@@ -529,7 +530,7 @@ fn a_tool_group_is_its_own_inspect_target_named_by_its_message() -> Result<(), U
         return Err(Unheard::Program(String::from("tool group draw-list entry must describe an element")));
     };
     assert_eq!(described.visible, Some(laid.rect.intersection(laid.clip)));
-    assert!(described.text.as_str().contains("Working for"), "its text says what it does: {}", described.text);
+    assert!(described.text.as_str().contains("Working"), "its text says what it does: {}", described.text);
 
     Ok(())
 }
@@ -1550,7 +1551,7 @@ fn queued_interrupt_send_and_empty_enter_stop_preserve_queue_cleanly() -> Result
     let items = queued.queued_message_items();
     assert_eq!(items[0].ordinal.as_str(), "1.");
     assert_eq!(items[1].ordinal.as_str(), "2.");
-    let chat_col = queued.ui.laid(&DeskNode::chat(ChatPaneNode::ChatCol).path()).expect("chat scroll laid out");
+    let chat_col = queued.ui.laid(&DeskNode::chat_col().path()).expect("chat scroll laid out");
     let queue_strip =
         queued.ui.laid(&DeskNode::chat(ChatPaneNode::QueuedMessagesStrip).path()).expect("queued strip laid out");
     let card = queued.ui.laid(&DeskNode::composer(ComposerNode::Card).path()).expect("composer dock laid out");
@@ -2790,13 +2791,13 @@ fn expanded_tool_box_rows_survive_queue_tab_roundtrip() -> Result<(), Unheard> {
         .find(|m| matches!(m.role, aethereal_bloomery_desk::ChatRole::Tools(_)))
         .expect("tools msg")
         .id;
-    let header = DeskNode::chat(ChatPaneNode::ChatCol)
+    let header = DeskNode::chat_col()
         .path()
         .child(Segment::Item(ItemKey::new(msg_id)))
         .child(Segment::Place(2))
         .child(Segment::Place(0))
         .child(Segment::Place(0));
-    let tlist = DeskNode::chat(ChatPaneNode::ChatCol)
+    let tlist = DeskNode::chat_col()
         .path()
         .child(Segment::Item(ItemKey::new(msg_id)))
         .child(Segment::Place(2))

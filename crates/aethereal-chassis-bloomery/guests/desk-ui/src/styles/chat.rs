@@ -4,7 +4,8 @@ use super::theme::{
     ASIDE_INDENT_PIXELS, CHEVRON_SIDE, MINI_STAMP, THINKING_BUBBLE, THINKING_STAMP, VOID_CARD_WIDTH_PIXELS,
     WorkbenchTheme, chrome, tool_status_colour,
 };
-use crate::tool_group::ToolStatus;
+use crate::code::CODE_BLOCK_MAX_HEIGHT_PIXELS;
+use crate::tool_group::{PillTone, ToolStatus};
 use aethereal_lattice::styles::{gap, pad};
 use aethereal_render::text::{Align, Colour, Font};
 use aethereal_ui::prelude::*;
@@ -136,18 +137,34 @@ aethereal_ui::style! {
         border: Border { width: 1.0, colour: chrome(theme).tool_group_border },
         align_items: Alignment::Stretch,
     }
-    /// Clickable header button folding or unfolding a tool call group.
+    /// Clickable header button folding or unfolding a scannable 2-line activity bubble.
     pub tool_header {
         width: Length::Share(1.0),
+        min_height: Length::Pixels(26.0),
         radius: 8.0,
-        padding: pad(8.0, 10.0, 5.0, 5.0),
+        padding: pad(8.0, 9.0, 6.0, 6.0),
     }
-    /// Inner row of a tool group header (chevron + summary title).
+    /// Vertical 2-line stack inside `tool_header` (Line 1 headline + Line 2 wrapping pill trail).
+    pub tool_header_stack {
+        width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
+        gap: gap(0.0, 5.0),
+        align_items: Alignment::Stretch,
+    }
+    /// Inner Line-1 row of a tool group header (chevron + status dot + headline + optional outcome pill).
     pub tool_header_row {
         width: Length::Share(1.0),
         min_width: Length::Pixels(0.0),
         gap: gap(6.0, 0.0),
         align_items: Alignment::Center,
+    }
+    /// 7px semantic status indicator dot leading a scannable activity headline.
+    pub tool_status_dot(tone: PillTone, theme: WorkbenchTheme) {
+        width: Length::Pixels(7.0),
+        height: Length::Pixels(7.0),
+        radius: 3.5,
+        background: pill_indicator_colour(tone, theme),
+        shrink: 0.0,
     }
     /// Chevron icon leading a tool group header or dropdown trigger.
     pub tool_chevron(colour: Colour) {
@@ -156,15 +173,182 @@ aethereal_ui::style! {
         colour: colour,
         shrink: 0.0,
     }
-    /// Title text of a collapsible tool group.
+    /// Concise Line-1 headline of a collapsible activity group.
     pub tool_header_text(theme: WorkbenchTheme) {
-        font: Font::Mono,
+        font: Font::Sans,
         font_size: 12.0,
+        colour: chrome(theme).ink_primary,
+        grow: 1.0,
+        shrink: 1.0,
+        basis: Length::Pixels(0.0),
+        min_width: Length::Pixels(0.0),
+        text_flow: Flow::Ellipsis,
+    }
+    /// Compact semantic outcome/duration badge trailing Line 1 of an activity header.
+    pub tool_outcome_pill(tone: PillTone, theme: WorkbenchTheme) {
+        radius: 4.0,
+        padding: pad(5.0, 5.0, 1.5, 1.5),
+        background: pill_bg_colour(tone, theme),
+        border: Border { width: 1.0, colour: pill_border_colour(tone, theme) },
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+    /// Label inside `tool_outcome_pill`.
+    pub tool_outcome_text(tone: PillTone, theme: WorkbenchTheme) {
+        font: Font::Mono,
+        font_size: 11.0,
+        colour: pill_ink_colour(tone, theme),
+        text_flow: Flow::Unbroken,
+    }
+    /// Wrapping Line-2 inline trail of coalesced phase pills, always visible even when collapsed.
+    pub tool_pill_trail {
+        width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
+        padding: pad(16.0, 0.0, 0.0, 0.0),
+        gap: gap(4.0, 4.0),
+        wrap: true,
+        align_items: Alignment::Center,
+    }
+    /// One `[→] [pill]` pair inside `tool_pill_trail`.
+    pub tool_pill_item {
+        gap: gap(4.0, 0.0),
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+    /// Quiet arrow separator between consecutive phase pills.
+    pub tool_pill_arrow(theme: WorkbenchTheme) {
+        font: Font::Sans,
+        font_size: 11.0,
+        colour: chrome(theme).ink_secondary,
+        text_flow: Flow::Unbroken,
+        shrink: 0.0,
+    }
+    /// One coalesced phase pill (`Read 3 files`, `Build #13 err → fixed`, `Queued patch`).
+    pub tool_pill(tone: PillTone, theme: WorkbenchTheme) {
+        radius: 4.0,
+        padding: pad(5.0, 5.0, 1.5, 1.5),
+        background: pill_bg_colour(tone, theme),
+        border: Border { width: 1.0, colour: pill_border_colour(tone, theme) },
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+    /// Label inside `tool_pill`.
+    pub tool_pill_text(tone: PillTone, theme: WorkbenchTheme) {
+        font: Font::Mono,
+        font_size: 11.0,
+        colour: pill_ink_colour(tone, theme),
+        text_flow: Flow::Unbroken,
+    }
+    /// Vertical container interleaving normal Markdown blocks and collapsible oversized code cards inside a bubble.
+    pub md_bubble_segments {
+        width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
+        gap: gap(0.0, 5.0),
+        align_items: Alignment::Stretch,
+    }
+    /// Collapsible card wrapping an oversized fenced code or JSON block (`>20` lines or `>2,048` bytes).
+    pub code_card(theme: WorkbenchTheme) {
+        width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
+        radius: 7.0,
+        background: chrome(theme).code_bg,
+        border: Border { width: 1.0, colour: chrome(theme).code_border },
+        align_items: Alignment::Stretch,
+    }
+    /// Compact top header bar of an oversized code card (`[▸ LANG stats] [Expand] [Copy]`).
+    pub code_card_header {
+        width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
+        padding: pad(4.0, 4.0, 3.0, 3.0),
+        gap: gap(4.0, 0.0),
+        align_items: Alignment::Center,
+    }
+    /// Borderless quiet toggle button holding the chevron, language pill, and line/byte stats.
+    pub code_card_toggle {
+        grow: 1.0,
+        shrink: 1.0,
+        basis: Length::Pixels(0.0),
+        min_width: Length::Pixels(0.0),
+        min_height: Length::Pixels(24.0),
+        radius: 5.0,
+        padding: pad(5.0, 5.0, 3.0, 3.0),
+    }
+    /// Inner row of `code_card_toggle`.
+    pub code_card_toggle_row {
+        width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
+        gap: gap(5.0, 0.0),
+        align_items: Alignment::Center,
+    }
+    /// Compact uppercase language pill (`JSON`, `RUST`, `CODE`) inside an oversized code header.
+    pub code_lang_pill(theme: WorkbenchTheme) {
+        radius: 4.0,
+        padding: pad(5.0, 5.0, 1.0, 1.0),
+        background: chrome(theme).chip_bg,
+        border: Border { width: 1.0, colour: chrome(theme).chip_border },
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+    /// Language label inside `code_lang_pill`.
+    pub code_lang_text(theme: WorkbenchTheme) {
+        font: Font::Mono,
+        font_size: 11.0,
+        colour: chrome(theme).ink_primary,
+        text_flow: Flow::Unbroken,
+    }
+    /// Compact line and byte count readout inside an oversized code header.
+    pub code_stats_text(theme: WorkbenchTheme) {
+        font: Font::Sans,
+        font_size: 11.5,
         colour: chrome(theme).ink_secondary,
         grow: 1.0,
         shrink: 1.0,
+        basis: Length::Pixels(0.0),
         min_width: Length::Pixels(0.0),
         text_flow: Flow::Ellipsis,
+    }
+    /// Borderless quiet secondary action button (`Expand`/`Collapse` and `Copy`) inside an oversized code header.
+    pub code_action_btn {
+        min_width: Length::Pixels(24.0),
+        min_height: Length::Pixels(24.0),
+        radius: 5.0,
+        padding: pad(6.0, 6.0, 3.0, 3.0),
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        shrink: 0.0,
+    }
+    /// Label inside `code_action_btn`.
+    pub code_action_text(theme: WorkbenchTheme) {
+        font: Font::Sans,
+        font_size: 11.5,
+        colour: chrome(theme).ink_secondary,
+        text_flow: Flow::Unbroken,
+    }
+    /// 1px divider separating an expanded code header from its capped scrollable body.
+    pub code_card_divider(theme: WorkbenchTheme) {
+        width: Length::Share(1.0),
+        height: Length::Pixels(1.0),
+        background: chrome(theme).code_border,
+    }
+    /// Capped `220px` vertical windowed `Scroll` container for an expanded oversized code block.
+    pub code_card_scroll(theme: WorkbenchTheme) {
+        width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
+        height: Length::Pixels(CODE_BLOCK_MAX_HEIGHT_PIXELS),
+        max_height: Length::Pixels(CODE_BLOCK_MAX_HEIGHT_PIXELS),
+        padding: pad(8.0, 8.0, 6.0, 6.0),
+        gap: gap(0.0, 1.0),
+        align_items: Alignment::Stretch,
+        colour: chrome(theme).scroll_thumb,
+    }
+    /// Monospace line rendered inside an expanded oversized code block's windowed scroll viewport.
+    pub code_card_line(theme: WorkbenchTheme) {
+        width: Length::Share(1.0),
+        min_width: Length::Pixels(0.0),
+        font: Font::Mono,
+        font_size: 11.5,
+        colour: chrome(theme).ink_primary,
+        text_flow: Flow::BreakWord,
     }
     /// Expanded list of tool calls inside a tool group.
     pub tool_list {
@@ -373,5 +557,53 @@ aethereal_ui::style! {
         font_size: 11.5,
         colour: chrome(theme).ink_secondary,
         text_flow: Flow::Unbroken,
+    }
+}
+
+/// Resolves the background fill for an activity pill or outcome badge of `tone` on `theme`.
+fn pill_bg_colour(tone: PillTone, theme: WorkbenchTheme) -> Colour {
+    let palette = chrome(theme);
+    match tone {
+        PillTone::Neutral => palette.chip_bg,
+        PillTone::Active => palette.diff_hunk_bg,
+        PillTone::Success => palette.diff_add_bg,
+        PillTone::Warning => palette.banner_bg,
+        PillTone::Danger => palette.diff_del_bg,
+    }
+}
+
+/// Resolves the subtle border colour for an activity pill or outcome badge of `tone` on `theme`.
+fn pill_border_colour(tone: PillTone, theme: WorkbenchTheme) -> Colour {
+    let palette = chrome(theme);
+    match tone {
+        PillTone::Neutral => palette.chip_border,
+        PillTone::Active => Colour { alpha: 0.50, ..palette.accent_border },
+        PillTone::Success => Colour { alpha: 0.45, ..palette.dot_ready },
+        PillTone::Warning => Colour { alpha: 0.55, ..palette.banner_border },
+        PillTone::Danger => Colour { alpha: 0.45, ..palette.dot_danger },
+    }
+}
+
+/// Resolves the high-contrast text colour for an activity pill or outcome badge of `tone` on `theme`.
+fn pill_ink_colour(tone: PillTone, theme: WorkbenchTheme) -> Colour {
+    let palette = chrome(theme);
+    match tone {
+        PillTone::Neutral => palette.ink_secondary,
+        PillTone::Active => palette.diff_hunk_ink,
+        PillTone::Success => palette.diff_add_ink,
+        PillTone::Warning => palette.banner_ink,
+        PillTone::Danger => palette.diff_del_ink,
+    }
+}
+
+/// Resolves the 7px header status dot colour for an activity burst of `tone` on `theme`.
+fn pill_indicator_colour(tone: PillTone, theme: WorkbenchTheme) -> Colour {
+    let palette = chrome(theme);
+    match tone {
+        PillTone::Neutral => palette.ink_muted,
+        PillTone::Active => palette.dot_active,
+        PillTone::Success => palette.dot_ready,
+        PillTone::Warning => palette.dot_working,
+        PillTone::Danger => palette.dot_danger,
     }
 }

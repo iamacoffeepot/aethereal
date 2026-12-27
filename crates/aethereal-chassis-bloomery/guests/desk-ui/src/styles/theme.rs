@@ -622,7 +622,7 @@ fn washi_chrome() -> ChromePalette {
         xray_bg: rgb(237, 231, 222),
         xray_border: rgb(202, 192, 180),
         dot_active: plum,
-        dot_working: rgb(190, 130, 38),
+        dot_working: rgb(154, 98, 18),
         dot_ready: rgb(52, 138, 102),
         dot_danger: rgb(186, 58, 72),
         banner_bg: rgb(250, 239, 214),

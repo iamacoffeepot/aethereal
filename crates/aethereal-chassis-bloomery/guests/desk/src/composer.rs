@@ -1,11 +1,16 @@
 //! Chat thread view-model, prompt composer, markdown preview, attachment chips, and queued turns for [`Desk`].
 
-use crate::items::{
-    AttachmentChipItem, CHIP_PAYLOAD_MASK, ChatItem, EffortLevel, PIN_CHIP_TAG, QueuedMessage, QueuedMessageItem,
-    REC_CHIP_TAG, STROKE_CHIP_TAG, ThinkingDot, clamp_chip_label, format_exact_utc, format_time_ago, pin_chip_preview,
-    recording_chip_preview, stroke_chip_preview, tool_call_items,
+use crate::code::{
+    code_display_lines, code_line_count, format_code_stats, has_oversized_code, is_oversized_code, language_pill_label,
+    pack_code_block_key,
 };
-use crate::{ComposerNode, Desk, DeskNode};
+use crate::items::{
+    AttachmentChipItem, CHIP_PAYLOAD_MASK, ChatItem, ChatSegmentItem, EffortLevel, PIN_CHIP_TAG, QueuedMessage,
+    QueuedMessageItem, REC_CHIP_TAG, STROKE_CHIP_TAG, ThinkingDot, clamp_chip_label, format_exact_utc, format_time_ago,
+    pin_chip_preview, recording_chip_preview, stroke_chip_preview, tool_call_items,
+};
+use crate::tool_group::PillTone;
+use crate::{ComposerNode, CopiedCodeBlock, Desk, DeskNode};
 use aethereal_actor::{Fault, Tick, Turn};
 use aethereal_bloomery_desk_ui::canvas::{self, ToolMode};
 use aethereal_bloomery_desk_ui::styles;
@@ -16,7 +21,7 @@ use aethereal_bloomery_views::{DeskRequested, PinTarget, Stroke, format_attachme
 use aethereal_data::{Str, text};
 use aethereal_lattice::icons::Icon;
 use aethereal_render::text::Colour;
-use aethereal_ui::markdown::{Blocks, Document, Prose};
+use aethereal_ui::markdown::{Blocks, Body, Document, Prose};
 use aethereal_ui::prelude::*;
 use core::fmt::Write as _;
 
@@ -377,39 +382,141 @@ impl Desk {
         self.thread.messages().iter().map(|msg| self.chat_item(msg, reply)).collect()
     }
 
+    /// Whether the oversized code block `(message_id, block_index)` is currently expanded in chat.
+    #[must_use]
+    pub fn is_code_block_expanded(&self, message_id: u64, block_index: u32) -> bool {
+        self.drawer_cache.expanded_code_blocks.contains(&(message_id, block_index))
+    }
+
+    /// Whether the oversized code block `(message_id, block_index)` was most recently copied to the clipboard.
+    #[must_use]
+    pub fn is_code_block_copied(&self, message_id: u64, block_index: u32) -> bool {
+        self.drawer_cache.copied_code_block == CopiedCodeBlock::Block { message_id, block_index }
+    }
+
+    /// Looks up the verbatim code string of block `block_index` inside chat message `message_id`.
+    #[must_use]
+    pub fn code_block_source(&self, message_id: u64, block_index: u32) -> Option<Str> {
+        let msg = self.thread.messages().iter().find(|msg| msg.id == message_id)?;
+        let blocks = msg.text.blocks();
+        let block = blocks.iter().find(|block| block.index == block_index)?;
+        match &*block.body {
+            Body::Code { code, .. } => Some(code.clone()),
+            _ => None,
+        }
+    }
+
+    /// Projects `blocks` into interleaved Markdown prose blocks and collapsible oversized code-card segments.
+    fn chat_code_segments(&self, message_id: u64, blocks: &Blocks) -> Vec<ChatSegmentItem> {
+        blocks
+            .iter()
+            .map(|block| {
+                let key = u64::from(block.index);
+                if let Body::Code { language, code, .. } = &*block.body {
+                    if is_oversized_code(code.as_str()) {
+                        let expanded = self.is_code_block_expanded(message_id, block.index);
+                        let copied = self.is_code_block_copied(message_id, block.index);
+                        let lines = code_line_count(code.as_str());
+                        let toggle_label = if expanded {
+                            Str::from_static("Collapse")
+                        } else {
+                            Str::from_static("Expand")
+                        };
+                        let copy_label = if copied {
+                            Str::from_static("Copied")
+                        } else {
+                            Str::from_static("Copy")
+                        };
+                        let code_lines = if expanded {
+                            code_display_lines(code)
+                        } else {
+                            Vec::new()
+                        };
+                        return ChatSegmentItem {
+                            key,
+                            prose_block: None,
+                            is_code: true,
+                            code_key: pack_code_block_key(message_id, block.index),
+                            language_label: language_pill_label(language.as_str()),
+                            stats_label: format_code_stats(lines, code.len()),
+                            expanded,
+                            toggle_label,
+                            copy_label,
+                            code_lines,
+                        };
+                    }
+                }
+                ChatSegmentItem {
+                    key,
+                    prose_block: Some(block.clone()),
+                    is_code: false,
+                    code_key: 0,
+                    language_label: Str::empty(),
+                    stats_label: Str::empty(),
+                    expanded: false,
+                    toggle_label: Str::empty(),
+                    copy_label: Str::empty(),
+                    code_lines: Vec::new(),
+                }
+            })
+            .collect()
+    }
+
     #[must_use]
     pub fn chat_item(&self, msg: &ChatMessage, reply: Option<u64>) -> ChatItem {
         let is_user = msg.role == ChatRole::User;
         let is_partner = msg.role == ChatRole::Partner;
+        let is_prose = is_user || is_partner;
         let swirling = is_partner && self.state.waits() && Some(msg.id) == reply;
-        let (tools_open, tools_title, calls) = match &msg.role {
+        let blocks = msg.text.blocks();
+        let oversized = is_prose && has_oversized_code(&blocks);
+        let segments = if oversized {
+            self.chat_code_segments(msg.id, &blocks)
+        } else {
+            Vec::new()
+        };
+        let (tools_open, tools_title, tools_tone, tools_outcome, tools_outcome_tone, tools_pills, calls) = match &msg
+            .role
+        {
             ChatRole::Tools(group) => {
                 let expanded = group.is_expanded();
+                let summary = group.activity_summary(self.now_nanos);
                 let calls = if expanded {
                     tool_call_items(group)
                 } else {
                     Vec::new()
                 };
-                (expanded, group.title(self.now_nanos), calls)
+                (expanded, summary.headline, summary.tone, summary.outcome, summary.outcome_tone, summary.pills, calls)
             }
-            ChatRole::User | ChatRole::Partner | ChatRole::Note => (false, Str::empty(), Vec::new()),
+            ChatRole::User | ChatRole::Partner | ChatRole::Note => {
+                (false, Str::empty(), PillTone::Neutral, Str::empty(), PillTone::Neutral, Vec::new(), Vec::new())
+            }
         };
+        let tools_has_outcome = !tools_outcome.is_empty();
+
         ChatItem {
             id: msg.id,
             is_user,
             is_partner,
             swirling,
-            blocks: msg.text.blocks(),
+            blocks,
+            has_oversized_code: oversized,
+            segments,
             text: msg.text.rope(),
             attachments: msg.attachments.clone(),
             has_attachments: !msg.attachments.is_empty(),
             time_ago: format_time_ago(msg.sent_wall_secs, self.wall_now_secs),
             exact_time: format_exact_utc(msg.sent_wall_secs),
-            is_prose: is_user || is_partner,
+            is_prose,
             is_tools: matches!(msg.role, ChatRole::Tools(_)),
             is_note: msg.role == ChatRole::Note,
             tools_open,
             tools_title,
+            tools_tone,
+            tools_outcome,
+            tools_has_outcome,
+            tools_outcome_tone,
+            tools_pills,
             calls,
         }
     }

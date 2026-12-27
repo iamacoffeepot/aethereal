@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 pub mod canvas;
+pub mod code;
 pub mod highlight;
 pub mod marks;
 pub mod review;
@@ -19,4 +20,4 @@ pub use review::{DiffLineKind, classify_diff_line};
 pub use state::{Activity, DeskState, Placement, Submission, Visibility};
 pub use styles::WorkbenchTheme;
 pub use thread::{ChatMessage, ChatRole, Moment, Thread};
-pub use tool_group::{Reported, ToolGroup, ToolStatus};
+pub use tool_group::{ActivityPill, ActivitySummary, PillTone, Reported, ToolGroup, ToolStatus};

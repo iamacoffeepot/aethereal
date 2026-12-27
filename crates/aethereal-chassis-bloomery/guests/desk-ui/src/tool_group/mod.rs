@@ -6,9 +6,11 @@
 //! its row says in a person's words (`label`) and its tooltip as the agent sent it.
 
 mod label;
+mod summary;
 
 use aethereal_data::{Json, Plain, Str, text};
 pub use label::fit_label;
+pub use summary::{ActivityPill, ActivitySummary, PillTone};
 
 #[cfg(test)]
 mod tests;
@@ -320,6 +322,12 @@ impl ToolGroup {
         } else {
             text!("{works} for {worked} · {made} {calls}, {issues}")
         }
+    }
+
+    /// Deterministic 2-line scannable activity summary (headline, outcome pill, and inline phase trail) at `now_nanos`.
+    #[must_use]
+    pub fn activity_summary(&self, now_nanos: u64) -> ActivitySummary {
+        summary::summarize(self, now_nanos)
     }
 }
 
