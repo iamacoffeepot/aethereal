@@ -4,9 +4,10 @@
 
 use super::worker::{AcpSession, WorkerConfig};
 use crate::mail::{
-    ApplySessionConfig, ApplySessionStage, ApplyStageTools, BindSessionStage, McpListening, Prewarm, Register,
-    Registered, RunEnded, RunPrompt, SessionConfig, SessionStage, SetSessionConfig, SetThoughtLevel, StageToolSnapshot,
-    StageToolsWorker, StopSession, ThoughtLevel, Unscoped, Unspawned, Untracked, UpdateStageTools,
+    ApplySessionConfig, ApplySessionRemote, ApplySessionStage, ApplyStageTools, BindSessionRemote, BindSessionStage,
+    McpListening, Prewarm, Register, Registered, RunEnded, RunPrompt, SessionConfig, SessionStage, SetSessionConfig,
+    SetThoughtLevel, StageToolSnapshot, StageToolsWorker, StopSession, ThoughtLevel, Unscoped, Unspawned, Untracked,
+    UpdateStageTools,
 };
 use crate::root::{
     AcpSessions, Appending, Bearer, Booting, Following, IdleCheck, Page, Paging, Port, Subscriber, Waiting, Worker,
@@ -50,6 +51,7 @@ impl AcpSessions {
             subscribers: Vec::new(),
             desired_configs: BTreeMap::new(),
             session_stages: BTreeMap::new(),
+            session_remotes: BTreeMap::new(),
             stage_tools: BTreeMap::new(),
             next: 0,
         })
@@ -191,6 +193,26 @@ impl AcpSessions {
         let worker_actor = self.workers.values().find(|worker| worker.session == bind.session).map(|w| w.actor);
         if let Some(actor) = worker_actor {
             turn.to(actor).send(&ApplySessionStage { stage, snapshot })?;
+        }
+        Ok(())
+    }
+
+    pub fn handle_bind_session_remote(
+        &mut self,
+        bind: BindSessionRemote,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        match &bind.remote {
+            Some(target) => {
+                self.session_remotes.insert(bind.session.clone(), target.clone());
+            }
+            None => {
+                self.session_remotes.remove(&bind.session);
+            }
+        }
+        let worker_actor = self.workers.values().find(|worker| worker.session == bind.session).map(|w| w.actor);
+        if let Some(actor) = worker_actor {
+            turn.to(actor).send(&ApplySessionRemote { remote: bind.remote })?;
         }
         Ok(())
     }
@@ -514,6 +536,7 @@ impl AcpSessions {
             slots: tracked.slots().clone(),
             settings: self.settings.clone(),
             desired_configs: self.desired_configs.get(session).cloned().unwrap_or_default(),
+            remote: self.session_remotes.get(session).cloned(),
         };
         let actor = match turn.spawn::<AcpSession>(&key, config) {
             Ok(actor) => actor,

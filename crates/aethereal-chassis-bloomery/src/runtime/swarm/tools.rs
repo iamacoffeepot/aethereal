@@ -13,12 +13,12 @@ use aethereal_bloomery_journal::{ArtifactRead, Blob, Journal, ReadArtifact};
 use aethereal_bloomery_program::unpack;
 use aethereal_bloomery_programs::{
     ReadArtifactImage, ReadArtifactImageOutput, SwarmBoardAck, SwarmBoardSlice, SwarmPostBoard, SwarmProposeSuggestion,
-    SwarmPublishReport, SwarmReadBoard, SwarmReportAck, SwarmSubmissionAck, SwarmSubmitArtifact, SwarmSubmitVerdict,
-    SwarmSuggestionAck, SwarmVerdictAck,
+    SwarmPublishReport, SwarmReadBoard, SwarmReportAck, SwarmRequestArtifact, SwarmRequestArtifactAck,
+    SwarmSubmissionAck, SwarmSubmitArtifact, SwarmSubmitVerdict, SwarmSuggestionAck, SwarmVerdictAck,
 };
 use aethereal_bloomery_swarm::{
-    NodeId, NodeKind, NodePhase, QuorumRule, SwarmBoardPosted, SwarmNodeTransitioned, SwarmRunCompleted,
-    SwarmSuggestionProposed, SwarmTasteForkRaised, SwarmVerdictRecorded, Verdict, VerdictKind,
+    NodeId, NodeKind, NodePhase, QuorumRule, SwarmArtifactRequested, SwarmBoardPosted, SwarmNodeTransitioned,
+    SwarmRunCompleted, SwarmSuggestionProposed, SwarmTasteForkRaised, SwarmVerdictRecorded, Verdict, VerdictKind,
     aggregate_panel_verdicts, format_summary_with_metrics, select_gate_visual_rounds,
 };
 use aethereal_data::{Budget, Digest, Str, from_bytes, text, to_bytes};
@@ -37,6 +37,7 @@ pub fn handle_tool_call(
         name if name == <SwarmSubmitVerdict as ToolSpec>::NAME => handle_submit_verdict(director, call, turn),
         name if name == <SwarmProposeSuggestion as ToolSpec>::NAME => handle_propose_suggestion(director, call, turn),
         name if name == <SwarmPublishReport as ToolSpec>::NAME => handle_publish_report(director, call, turn),
+        name if name == <SwarmRequestArtifact as ToolSpec>::NAME => handle_request_artifact(director, call, turn),
         name if name == <ReadArtifactImage as ToolSpec>::NAME => handle_read_artifact_image(director, call, turn),
         _ => Ok(Reply::Now(Called::Refused(text!("SwarmDirector has no tool named `{}`", call.tool)))),
     }
@@ -516,4 +517,71 @@ pub fn finish_read_artifact_image(
     let called = Called::output(turn, encoded);
     turn.answer(pending.held, &called)?;
     Ok(())
+}
+
+fn handle_request_artifact(
+    director: &mut SwarmDirector,
+    call: &Call,
+    turn: &mut Turn<'_, SwarmDirector>,
+) -> Result<Reply<Called>, Fault> {
+    let input = turn.read(&call.input);
+    let request = match from_bytes::<SwarmRequestArtifact>(input, &mut Budget::new(INPUT_BYTES)) {
+        Ok(request) => request,
+        Err(fault) => {
+            return Ok(Reply::Now(Called::Refused(text!("invalid `swarm_request_artifact` input: {fault}"))));
+        }
+    };
+    let Some(state) = director.runs.get(&request.run_id) else {
+        return Ok(Reply::Now(Called::Refused(text!("unknown swarm run `{}`", request.run_id.as_str()))));
+    };
+    if request.target_project.as_str().trim().is_empty() {
+        return Ok(Reply::Now(Called::Refused(Str::from_static("`target_project` must not be empty"))));
+    }
+    if request.specification.as_str().trim().is_empty() {
+        return Ok(Reply::Now(Called::Refused(Str::from_static("`specification` must not be empty"))));
+    }
+    if state.graph.node(&request.node_id).is_none() {
+        return Ok(Reply::Now(Called::Refused(text!(
+            "unknown node `{}` in run `{}`",
+            request.node_id.as_str(),
+            request.run_id.as_str()
+        ))));
+    }
+    if let Some(mount_path) = &request.mount_path {
+        if let Err(why) = aethereal_bloomery_swarm::validate_relative_mount_path(mount_path.as_str(), "mount_path") {
+            return Ok(Reply::Now(Called::Refused(why)));
+        }
+    }
+
+    let request_id = director.alloc_request_id(&request.run_id);
+    let event = SwarmArtifactRequested {
+        run_id: request.run_id,
+        request_id: request_id.clone(),
+        requesting_node: request.node_id,
+        target_project: request.target_project.clone(),
+        specification: request.specification,
+        fulfilled_digest: None,
+        oracle_constraints: request.oracle_constraints,
+        mount_path: request.mount_path,
+        source_head: None,
+    };
+    let ack = SwarmRequestArtifactAck {
+        request_id: request_id.clone(),
+        parked: true,
+        note: text!(
+            "Routed federated request `{}` to `{}` inbox",
+            request_id.as_str(),
+            request.target_project.as_str()
+        ),
+    };
+    let output_bytes = to_bytes(&ack)?;
+    let (held, later) = turn.hold();
+    director.enqueue_append(
+        PendingAppend {
+            events: vec![PendingEvent::ArtifactRequested(event)],
+            ack: AppendAck::ToolCall { held, output_bytes },
+        },
+        turn,
+    )?;
+    Ok(Reply::Later(later))
 }

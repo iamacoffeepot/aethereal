@@ -2,6 +2,7 @@
 //! journal-versioned live mutation operations (Bloomery ADR-0006).
 
 use crate::critique::{CritiqueCard, InfoFence};
+use crate::mounts::PinnedMount;
 use aethereal_data::{Digest, Evolve, Plain, Str, text};
 use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
@@ -91,8 +92,11 @@ pub enum SlotTransport {
     },
     /// Remote Streamable HTTP or WebSocket ACP worker endpoint.
     RemoteHttp {
-        /// Endpoint URL.
+        /// Endpoint URL (`http://`, `https://`, `ws://`, or `wss://`).
         endpoint: Str,
+        /// Optional secret name resolved by the host secret store for Bearer authentication (never a raw secret).
+        #[evolve(default)]
+        auth_secret: Option<Str>,
     },
 }
 
@@ -107,6 +111,7 @@ impl Default for SlotTransport {
 #[kind(name = "bloomery.swarm.slot_config")]
 pub struct SlotConfig {
     /// Local profile or remote ACP endpoint.
+    #[evolve(nested)]
     pub transport: SlotTransport,
     /// Optional provider/model override (empty uses project default).
     pub model: Str,
@@ -121,6 +126,17 @@ impl SlotConfig {
     #[must_use]
     pub fn local(fence: InfoFence) -> Self {
         Self { transport: SlotTransport::default(), model: Str::from_static(""), effort: text!("high"), fence }
+    }
+
+    /// Remote Streamable HTTP/WebSocket ACP configuration with an explicit [`InfoFence`].
+    #[must_use]
+    pub fn remote(endpoint: Str, auth_secret: Option<Str>, fence: InfoFence) -> Self {
+        Self {
+            transport: SlotTransport::RemoteHttp { endpoint, auth_secret },
+            model: Str::from_static(""),
+            effort: text!("high"),
+            fence,
+        }
     }
 }
 
@@ -164,6 +180,7 @@ pub enum NodeKind {
         /// Scoped workspace target slice (crate path, asset lane, or subsystem).
         target_slice: Str,
         /// ACP slot configuration.
+        #[evolve(nested)]
         slot: SlotConfig,
     },
     /// Blocking gate or injected specialist panel emitting `Pass`, `Rework`, `Analysis`, or `TasteFork`.
@@ -171,6 +188,7 @@ pub enum NodeKind {
         /// Six-part critique specification.
         card: CritiqueCard,
         /// ACP slot configuration.
+        #[evolve(nested)]
         slot: SlotConfig,
     },
     /// Non-blocking, strictly read-only background reviewer populating the Suggestion Table.
@@ -178,6 +196,7 @@ pub enum NodeKind {
         /// Diagnostic card governing what the watcher flags.
         card: CritiqueCard,
         /// ACP slot configuration (must carry [`InfoFence::ReadOnlyWatcher`]).
+        #[evolve(nested)]
         slot: SlotConfig,
     },
     /// Explicit human checkpoint (`TasteFork`, stage sign-off, or Patch Queue merge).
@@ -200,6 +219,7 @@ pub struct Node {
     /// Concise display title.
     pub title: Str,
     /// Node role and configuration.
+    #[evolve(nested)]
     pub kind: NodeKind,
 }
 
@@ -297,6 +317,7 @@ pub struct SwarmGraph {
     /// Declared stages.
     pub stages: Vec<Stage>,
     /// Declared nodes across all stages.
+    #[evolve(nested)]
     pub nodes: Vec<Node>,
     /// Directed edges connecting nodes.
     pub edges: Vec<Edge>,
@@ -304,6 +325,9 @@ pub struct SwarmGraph {
     pub limits: SwarmLimits,
     /// Human escalation policy.
     pub pause_policy: PausePolicy,
+    /// Read-only BLAKE3-pinned cross-project mounts resolved as `Node::Link(BranchLink { follow: false })`.
+    #[evolve(default)]
+    pub pinned_mounts: Vec<PinnedMount>,
 }
 
 /// Why [`SwarmGraph::validate`] rejected a topology.
@@ -345,6 +369,8 @@ pub enum GraphValidationError {
     ZeroLimit,
     /// Non-rework edges contain a cycle (only `EdgeCondition::Rework` edges may form feedback loops).
     ForwardCycleDetected,
+    /// A declared read-only cross-project [`PinnedMount`] failed validation or duplicated a mount path.
+    InvalidPinnedMount(Str),
 }
 
 impl fmt::Display for GraphValidationError {
@@ -375,6 +401,7 @@ impl fmt::Display for GraphValidationError {
             Self::ForwardCycleDetected => {
                 write!(f, "forward edges contain a cycle; only EdgeCondition::Rework may loop back")
             }
+            Self::InvalidPinnedMount(detail) => write!(f, "invalid pinned mount: {}", detail.as_str()),
         }
     }
 }
@@ -452,7 +479,32 @@ impl SwarmGraph {
             }
         }
 
+        let mut mount_paths = BTreeSet::new();
+        for mount in &self.pinned_mounts {
+            mount.validate().map_err(GraphValidationError::InvalidPinnedMount)?;
+            if !mount_paths.insert(mount.mount_path.clone()) {
+                return Err(GraphValidationError::InvalidPinnedMount(text!(
+                    "duplicate mount path `{}`",
+                    mount.mount_path.as_str()
+                )));
+            }
+        }
+
         check_forward_acyclic(&node_ids, &self.edges)
+    }
+
+    /// Rewrites every `Worker`, `ExpertGate`, and `Watcher` slot in this graph to use a remote ACP endpoint while
+    /// preserving each node's [`InfoFence`], model, and effort configuration.
+    pub fn apply_remote_transport(&mut self, endpoint: &Str, auth_secret: Option<&Str>) {
+        for node in &mut self.nodes {
+            match &mut node.kind {
+                NodeKind::Worker { slot, .. } | NodeKind::ExpertGate { slot, .. } | NodeKind::Watcher { slot, .. } => {
+                    slot.transport =
+                        SlotTransport::RemoteHttp { endpoint: endpoint.clone(), auth_secret: auth_secret.cloned() };
+                }
+                NodeKind::Oracle { .. } | NodeKind::OwnerGate { .. } | NodeKind::Board => {}
+            }
+        }
     }
 }
 
@@ -519,7 +571,7 @@ pub enum SwarmGraphOp {
     /// Adds a new stage to the graph.
     AddStage(Stage),
     /// Adds a new node to an existing stage.
-    AddNode(Node),
+    AddNode(#[evolve(nested)] Node),
     /// Removes a node and all incident edges.
     RemoveNode(NodeId),
     /// Connects two existing nodes with a directed edge.
@@ -538,6 +590,7 @@ pub enum SwarmGraphOp {
         /// Target node identifier.
         node: NodeId,
         /// Replacement slot configuration (must satisfy fence invariants).
+        #[evolve(nested)]
         slot: SlotConfig,
     },
     /// Splits an existing edge `target_edge` (`A -> B`) into `A -> gate -> B` (with `outgoing_condition`).
@@ -545,6 +598,7 @@ pub enum SwarmGraphOp {
         /// Existing edge to split.
         target_edge: EdgeId,
         /// New `ExpertGate` or `OwnerGate` node to insert.
+        #[evolve(nested)]
         gate: Node,
         /// Edge id for `A -> gate`.
         incoming_edge_id: EdgeId,

@@ -10,6 +10,7 @@ use crate::styles::{
     swarm_section_card, swarm_tab_btn, swarm_tab_inner, swarm_tab_items_row, swarm_tab_label, swarm_tab_strip,
     swarm_thumb_btn, swarm_thumb_picture, swarm_wrap_row,
 };
+use aethereal_bloomery_desk_ui::styles::SabiTone;
 use aethereal_lattice::controls::{Disclosure, SegmentedControl};
 use aethereal_ui::prelude::*;
 
@@ -95,6 +96,75 @@ aethereal_ui::subview! { SwarmPane for Desk, ui,
         Scroll { ..,
             name: swarm_body_scroll,
             style: swarm_body_scroll(self.theme),
+            Column {
+                name: swarm_artifact_requests_section,
+                show: self.has_swarm_artifact_requests(),
+                style: swarm_column,
+                Text { style: queue_section_label(self.theme), "ARTIFACT REQUESTS" }
+                Column {
+                    name: swarm_inbound_requests_list,
+                    show: self.has_swarm_inbound_requests(),
+                    style: swarm_column,
+                    items: self.swarm_inbound_request_items() as req key req.key,
+                    Column { style: swarm_section_card(self.theme),
+                        Row { style: swarm_wrap_row,
+                            Text { style: agent_dropdown_meta(self.theme), text: req.header }
+                            Column { style: spacer }
+                            Column { style: swarm_pill(self.theme, req.status_tone),
+                                Text { style: swarm_pill_text(self.theme, req.status_tone), text: req.status_label }
+                            }
+                        }
+                        Text { style: swarm_body_text(self.theme), text: req.specification }
+                        Text { show: req.has_meta, style: swarm_muted_text(self.theme), text: req.meta }
+                        Row {
+                            show: req.can_resolve,
+                            style: swarm_wrap_row,
+                            Button {
+                                show: req.can_launch,
+                                style: swarm_action_btn {
+                                    hover_background: self.sidebar_hover_bg(),
+                                    press_background: self.sidebar_press_bg(),
+                                },
+                                click => self.launch_fulfillment_swarm_for_request(req.key),
+                                Text { style: swarm_action_btn_text(self.theme, true), "Launch Swarm" }
+                            }
+                            Button {
+                                style: swarm_action_btn {
+                                    hover_background: self.sidebar_hover_bg(),
+                                    press_background: self.sidebar_press_bg(),
+                                },
+                                click => self.fulfill_inbound_artifact_request(req.key),
+                                Text { style: swarm_action_btn_text(self.theme, true), "Fulfill" }
+                            }
+                            Button {
+                                style: swarm_action_btn {
+                                    hover_background: self.sidebar_hover_bg(),
+                                    press_background: self.sidebar_press_bg(),
+                                },
+                                click => self.decline_inbound_artifact_request(req.key),
+                                Text { style: swarm_action_btn_text(self.theme, true), "Decline" }
+                            }
+                        }
+                    }
+                }
+                Column {
+                    name: swarm_outbound_requests_list,
+                    show: self.has_swarm_outbound_requests(),
+                    style: swarm_column,
+                    items: self.swarm_outbound_request_items() as req key req.key,
+                    Column { style: swarm_section_card(self.theme),
+                        Row { style: swarm_wrap_row,
+                            Text { style: agent_dropdown_meta(self.theme), text: req.header }
+                            Column { style: spacer }
+                            Column { style: swarm_pill(self.theme, req.status_tone),
+                                Text { style: swarm_pill_text(self.theme, req.status_tone), text: req.status_label }
+                            }
+                        }
+                        Text { style: swarm_body_text(self.theme), text: req.specification }
+                        Text { show: req.has_meta, style: swarm_muted_text(self.theme), text: req.meta }
+                    }
+                }
+            }
             Column {
                 name: swarm_empty_launch_card,
                 show: self.show_swarm_empty_launch_prompt(),
@@ -388,6 +458,15 @@ aethereal_ui::subview! { SwarmPane for Desk, ui,
                     show: self.swarm_focus_has_slot_controls(),
                     style: swarm_section_card(self.theme),
                     Text { style: queue_section_label(self.theme), "ROLE FENCE & MODEL" }
+                    Row {
+                        name: swarm_focus_remote_badge,
+                        show: self.swarm_focus_is_remote_transport(),
+                        style: swarm_wrap_row,
+                        Column { style: swarm_pill(self.theme, SabiTone::Clean),
+                            Text { style: swarm_pill_text(self.theme, SabiTone::Clean), "REMOTE ACP" }
+                        }
+                        Text { style: agent_dropdown_meta(self.theme), "{self.swarm_focus_transport_label()}" }
+                    }
                     Text { style: swarm_muted_text(self.theme), "{self.swarm_focus_fence_label()}" }
                     Row { style: swarm_wrap_row,
                         Button {

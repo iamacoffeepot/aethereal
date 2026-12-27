@@ -9,9 +9,9 @@ mod stage_tools;
 
 use crate::host::locks::SlotLocks;
 use crate::mail::{
-    ApplySessionConfig, ApplySessionStage, ApplyStageTools, CALL_STAGE_TOOL_NAME, LIST_STAGE_TOOLS_NAME, Prewarm,
-    Registered, RunEnded, RunOutcome, RunPrompt, SessionConfig, SessionStage, StageToolSnapshot, StageToolsWorker,
-    StopSession, Undriven,
+    ApplySessionConfig, ApplySessionRemote, ApplySessionStage, ApplyStageTools, CALL_STAGE_TOOL_NAME,
+    LIST_STAGE_TOOLS_NAME, Prewarm, Registered, RemoteEndpointTarget, RunEnded, RunOutcome, RunPrompt, SessionConfig,
+    SessionStage, StageToolSnapshot, StageToolsWorker, StopSession, Undriven,
 };
 use crate::root::Appending;
 use crate::telemetry::TurnTrace;
@@ -51,6 +51,7 @@ pub struct WorkerConfig {
     pub slots: BTreeMap<SlotName, SlotDecl>,
     pub settings: AcpSessionsSettings,
     pub desired_configs: Vec<SessionConfig>,
+    pub remote: Option<RemoteEndpointTarget>,
 }
 
 /// Whether `AcpSession` attempted `session/new` or `session/load` during linking.
@@ -280,6 +281,7 @@ pub struct AcpSession {
     scope: ToolScope,
     opened: SessionOpened,
     agent: AcpDriver,
+    remote: Option<RemoteEndpointTarget>,
     settings: AcpSessionsSettings,
     bound_external_session: WorkerExternalSession,
     desired_thought_level: ConfiguredThoughtLevel,
@@ -333,6 +335,7 @@ impl AcpSession {
             scope: config.scope,
             opened: config.opened,
             agent,
+            remote: config.remote,
             settings: config.settings,
             bound_external_session,
             desired_thought_level,
@@ -371,6 +374,13 @@ impl AcpSession {
     }
 
     /// Updates this worker's bound stage and live stage tool snapshot.
+    #[tell]
+    #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
+    fn apply_session_remote(&mut self, apply: ApplySessionRemote) -> Result<(), Fault> {
+        self.remote = apply.remote;
+        Ok(())
+    }
+
     #[tell]
     fn apply_session_stage_msg(&mut self, apply: ApplySessionStage, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.apply_session_stage(apply, turn)

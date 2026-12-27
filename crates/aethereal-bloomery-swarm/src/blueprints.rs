@@ -144,6 +144,7 @@ pub fn foundry(target_slice: Str, oracles: Vec<OracleRef>) -> SwarmGraph {
         ],
         limits: SwarmLimits::default(),
         pause_policy: PausePolicy::TasteForkOnly,
+        pinned_mounts: Vec::new(),
     }
 }
 
@@ -243,6 +244,7 @@ pub fn atelier(target_slice: Str, oracles: Vec<OracleRef>) -> SwarmGraph {
         ],
         limits: SwarmLimits::default(),
         pause_policy: PausePolicy::TasteForkOnly,
+        pinned_mounts: Vec::new(),
     }
 }
 
@@ -328,6 +330,7 @@ pub fn crystallize(target_slice: Str, oracles: Vec<OracleRef>) -> SwarmGraph {
         ],
         limits: SwarmLimits::default(),
         pause_policy: PausePolicy::TasteForkOnly,
+        pinned_mounts: Vec::new(),
     }
 }
 
@@ -409,5 +412,6 @@ pub fn council(oracles: Vec<OracleRef>) -> SwarmGraph {
         ],
         limits: SwarmLimits::default(),
         pause_policy: PausePolicy::Never,
+        pinned_mounts: Vec::new(),
     }
 }

@@ -103,6 +103,7 @@ pub struct SwarmRunStarted {
     /// Human-readable run goal.
     pub goal: Str,
     /// Initial validated graph topology.
+    #[evolve(nested)]
     pub graph: SwarmGraph,
 }
 
@@ -113,6 +114,7 @@ pub struct SwarmGraphMutated {
     /// Target run identifier.
     pub run_id: Str,
     /// Atomic mutation operations to apply.
+    #[evolve(nested)]
     pub ops: Vec<SwarmGraphOp>,
     /// When true, actively running affected workers are cancelled immediately (`CancelSlot`) before applying.
     pub interrupt: bool,
@@ -248,6 +250,15 @@ pub struct SwarmArtifactRequested {
     pub specification: Str,
     /// Optional fulfilled BLAKE3 digest; `None` parks the worker, `Some(digest)` wakes it with the pinned mount.
     pub fulfilled_digest: Option<Digest>,
+    /// Optional structured oracle constraints attached to the federated request (budgets, schemas, visual anchors).
+    #[evolve(default)]
+    pub oracle_constraints: Vec<Str>,
+    /// Optional destination mount path inside the requesting swarm's isolated branch (read-only `BranchLink`).
+    #[evolve(default)]
+    pub mount_path: Option<Str>,
+    /// Optional upstream Journal head symbol recorded on fulfillment (for read-only `BranchLink` attribution).
+    #[evolve(default)]
+    pub source_head: Option<Str>,
 }
 
 /// Journal event 11: the swarm paused and hibernated active sessions.
@@ -376,9 +387,15 @@ pub enum SwarmEffect {
     EmitArtifactRequest {
         /// Unique request identifier.
         request_id: Str,
+        /// Requesting worker node parked on this dependency.
+        requesting_node: NodeId,
         /// Target isolated project id.
         target_project: Str,
         /// Requested artifact specification and oracle bounds.
         specification: Str,
+        /// Structured oracle constraints forwarded to the target project's inbox.
+        oracle_constraints: Vec<Str>,
+        /// Optional local mount path where the fulfilled `BranchLink` will be pinned read-only.
+        mount_path: Option<Str>,
     },
 }

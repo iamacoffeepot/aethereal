@@ -1,6 +1,7 @@
 //! The ACP capability's settings: the agents the host trusts it to start, each a profile under a name (ADR-0070).
 
 use crate::protocol::{AgentProfileName, ClientCapabilities, EnvVar};
+use crate::remote::{NamedRemoteProfile, RemoteAgentProfile};
 use aethereal_data::{Plain, Str, text};
 
 /// An agent the host trusts the capability to start: its program and arguments, the directory it runs in unless a
@@ -53,6 +54,8 @@ pub struct NamedProfile {
 pub struct AcpSettings {
     /// The agents it may start, each under its name; the first of a name is the one taken.
     pub profiles: Vec<NamedProfile>,
+    /// Remote Streamable HTTP/WebSocket ACP agent profiles trusted by this host.
+    pub remote_profiles: Vec<NamedRemoteProfile>,
     /// The most bytes of one line an agent writes, past which the line is dropped: room for an image in Base64.
     #[flag]
     pub max_line_bytes: u32,
@@ -60,7 +63,7 @@ pub struct AcpSettings {
 
 impl Default for AcpSettings {
     fn default() -> Self {
-        Self { profiles: Vec::new(), max_line_bytes: 16 * 1024 * 1024 }
+        Self { profiles: Vec::new(), remote_profiles: Vec::new(), max_line_bytes: 16 * 1024 * 1024 }
     }
 }
 
@@ -73,9 +76,23 @@ impl AcpSettings {
         self
     }
 
-    /// The profile listed under `name`: none when no profile is.
+    /// These settings, with remote `profile` listed under `name` after those already listed.
+    #[must_use]
+    pub fn with_remote_profile(mut self, name: AgentProfileName, profile: RemoteAgentProfile) -> Self {
+        self.remote_profiles.push(NamedRemoteProfile { name, profile });
+
+        self
+    }
+
+    /// The local stdio profile listed under `name`: none when no profile is.
     #[must_use]
     pub fn profile(&self, name: &AgentProfileName) -> Option<&AgentProfile> {
         self.profiles.iter().find(|named| named.name == *name).map(|named| &named.profile)
+    }
+
+    /// The remote HTTP/WebSocket profile listed under `name`: none when none is configured.
+    #[must_use]
+    pub fn remote_profile(&self, name: &AgentProfileName) -> Option<&RemoteAgentProfile> {
+        self.remote_profiles.iter().find(|named| named.name == *name).map(|named| &named.profile)
     }
 }

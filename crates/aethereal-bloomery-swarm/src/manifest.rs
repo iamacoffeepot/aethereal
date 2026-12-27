@@ -1,7 +1,8 @@
 //! Declarative `swarm.toml` manifest parser and validator (behind the `manifest` feature, Bloomery ADR-0006).
 
 use crate::blueprints::{SwarmBlueprint, atelier, council, crystallize, foundry};
-use crate::graph::{GraphValidationError, OracleRef, PausePolicy, SwarmGraph, SwarmLimits};
+use crate::graph::{GraphValidationError, NodeKind, OracleRef, PausePolicy, SlotTransport, SwarmGraph, SwarmLimits};
+use crate::mounts::{PinnedMount, PinnedMountKind, parse_hex_digest};
 use aethereal_data::{Str, text};
 use alloc::vec::Vec;
 use core::error::Error;
@@ -23,6 +24,10 @@ pub struct SwarmManifest {
     pub pause_policy: PausePolicy,
     /// Hard stability limits.
     pub limits: SwarmLimits,
+    /// Read-only BLAKE3-pinned cross-project mounts resolved as `Node::Link(BranchLink { follow: false })`.
+    pub mounts: Vec<PinnedMount>,
+    /// Optional remote Streamable HTTP/WebSocket ACP endpoint applied to all slots in the graph.
+    pub remote_transport: Option<SlotTransport>,
 }
 
 /// Why parsing or converting a `swarm.toml` manifest failed.
@@ -69,6 +74,22 @@ impl SwarmManifest {
         };
         graph.limits = self.limits;
         graph.pause_policy = self.pause_policy;
+        for mount in &self.mounts {
+            for node in &mut graph.nodes {
+                if let NodeKind::Oracle { oracles } = &mut node.kind {
+                    oracles.push(OracleRef::pinned(
+                        mount.mount_path.clone(),
+                        mount.source_project.clone(),
+                        mount.pinned_digest,
+                    ));
+                    break;
+                }
+            }
+        }
+        graph.pinned_mounts = self.mounts;
+        if let Some(SlotTransport::RemoteHttp { endpoint, auth_secret }) = self.remote_transport {
+            graph.apply_remote_transport(&endpoint, auth_secret.as_ref());
+        }
         graph.validate().map_err(SwarmManifestError::InvalidGraph)?;
         Ok(graph)
     }
@@ -131,7 +152,109 @@ pub fn parse_swarm_toml(input: &str) -> Result<SwarmManifest, SwarmManifestError
         parse_limits(limits_table, &mut limits)?;
     }
 
-    Ok(SwarmManifest { blueprint, target, oracles, pause_policy, limits })
+    let mounts = parse_mounts(&table)?;
+    let remote_transport = parse_remote(&table)?;
+
+    Ok(SwarmManifest { blueprint, target, oracles, pause_policy, limits, mounts, remote_transport })
+}
+
+fn parse_mounts(table: &toml::Table) -> Result<Vec<PinnedMount>, SwarmManifestError> {
+    let Some(value) = table.get("mounts") else {
+        return Ok(Vec::new());
+    };
+    let Some(items) = value.as_array() else {
+        return Err(SwarmManifestError::InvalidField {
+            field: "mounts",
+            detail: text!("expected [[mounts]] array of tables"),
+        });
+    };
+    let mut mounts = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(entry) = item.as_table() else {
+            return Err(SwarmManifestError::InvalidField {
+                field: "mounts",
+                detail: text!("each [[mounts]] entry must be a table"),
+            });
+        };
+        let mount_path = entry
+            .get("mount_path")
+            .and_then(toml::Value::as_str)
+            .ok_or(SwarmManifestError::MissingField("mounts.mount_path"))?;
+        let source_project = entry
+            .get("source_project")
+            .and_then(toml::Value::as_str)
+            .ok_or(SwarmManifestError::MissingField("mounts.source_project"))?;
+        let digest_raw = entry
+            .get("digest")
+            .and_then(toml::Value::as_str)
+            .ok_or(SwarmManifestError::MissingField("mounts.digest"))?;
+        let pinned_digest = parse_hex_digest(digest_raw)
+            .map_err(|detail| SwarmManifestError::InvalidField { field: "mounts.digest", detail })?;
+        let source_path = match entry.get("source_path") {
+            None => None,
+            Some(val) => {
+                let raw = val.as_str().ok_or_else(|| SwarmManifestError::InvalidField {
+                    field: "mounts.source_path",
+                    detail: text!("expected string"),
+                })?;
+                if raw.trim().is_empty() {
+                    None
+                } else {
+                    Some(Str::copy_str(raw.trim()))
+                }
+            }
+        };
+        let kind = match entry.get("kind").and_then(toml::Value::as_str) {
+            None | Some("tree") => PinnedMountKind::Tree,
+            Some("blob") => PinnedMountKind::Blob,
+            Some(_) => {
+                return Err(SwarmManifestError::InvalidField {
+                    field: "mounts.kind",
+                    detail: text!("expected `tree` or `blob`"),
+                });
+            }
+        };
+        let mount = PinnedMount {
+            mount_path: Str::copy_str(mount_path.trim()),
+            source_project: Str::copy_str(source_project.trim()),
+            source_path,
+            pinned_digest,
+            kind,
+        };
+        mount.validate().map_err(|detail| SwarmManifestError::InvalidField { field: "mounts", detail })?;
+        mounts.push(mount);
+    }
+    Ok(mounts)
+}
+
+fn parse_remote(table: &toml::Table) -> Result<Option<SlotTransport>, SwarmManifestError> {
+    let Some(value) = table.get("remote") else {
+        return Ok(None);
+    };
+    let Some(remote_table) = value.as_table() else {
+        return Err(SwarmManifestError::InvalidField { field: "remote", detail: text!("expected [remote] table") });
+    };
+    let endpoint = remote_table
+        .get("endpoint")
+        .and_then(toml::Value::as_str)
+        .map(str::trim)
+        .filter(|raw| !raw.is_empty())
+        .ok_or(SwarmManifestError::MissingField("remote.endpoint"))?;
+    let auth_secret = match remote_table.get("auth_secret") {
+        None => None,
+        Some(val) => {
+            let raw = val.as_str().ok_or_else(|| SwarmManifestError::InvalidField {
+                field: "remote.auth_secret",
+                detail: text!("expected secret name string"),
+            })?;
+            if raw.trim().is_empty() {
+                None
+            } else {
+                Some(Str::copy_str(raw.trim()))
+            }
+        }
+    };
+    Ok(Some(SlotTransport::RemoteHttp { endpoint: Str::copy_str(endpoint), auth_secret }))
 }
 
 fn parse_limits(table: &toml::Table, limits: &mut SwarmLimits) -> Result<(), SwarmManifestError> {
@@ -229,5 +352,43 @@ watcher_cooldown_millis = 300000
             manifest.into_graph(),
             Err(SwarmManifestError::InvalidGraph(GraphValidationError::ZeroLimit))
         ));
+    }
+
+    #[test]
+    fn parses_pinned_mounts_and_remote_acp_endpoint_from_swarm_toml() {
+        let digest = aethereal_data::Digest::of(b"wren-sculpt-tree");
+        let toml_text = alloc::format!(
+            r#"
+blueprint = "foundry"
+target = "crates/world-scene"
+oracle = ["tests pass"]
+
+[remote]
+endpoint = "https://acp.example.invalid/v1/rpc"
+auth_secret = "remote_acp_token"
+
+[[mounts]]
+mount_path = "mounts/wren"
+source_project = "project/character-atelier"
+source_path = "exports/wren"
+digest = "{digest}"
+kind = "tree"
+"#
+        );
+        let manifest = parse_swarm_toml(&toml_text).expect("manifest with mounts and remote must parse");
+        assert_eq!(manifest.mounts.len(), 1);
+        assert_eq!(manifest.mounts[0].pinned_digest, digest);
+        let graph = manifest.into_graph().expect("graph with mounts and remote must validate");
+        assert_eq!(graph.pinned_mounts.len(), 1);
+        assert!(graph.nodes.iter().any(|node| matches!(
+            &node.kind,
+            NodeKind::Worker { slot, .. }
+                if matches!(
+                    &slot.transport,
+                    SlotTransport::RemoteHttp { endpoint, auth_secret }
+                        if endpoint.as_str() == "https://acp.example.invalid/v1/rpc"
+                            && auth_secret.as_deref() == Some("remote_acp_token")
+                )
+        )));
     }
 }

@@ -63,6 +63,7 @@ pub const fn offered_tools(fence: InfoFence) -> &'static [&'static str] {
             "bloomery.swarm_read_board",
             "bloomery.swarm_post_board",
             "bloomery.swarm_submit_artifact",
+            "bloomery.swarm_request_artifact",
             "bloomery.enqueue_patch",
         ],
         InfoFence::CouncilSynthesizer => &[

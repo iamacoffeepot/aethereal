@@ -2,6 +2,7 @@
 //! [`SwarmDirector`](crate::runtime::swarm::SwarmDirector) (Bloomery ADR-0006).
 
 use crate::runtime::swarm::effects::{execute_effects, flush_deferred_effects};
+use crate::runtime::swarm::federation;
 use crate::runtime::swarm::fences::swarm_slot_session_id;
 use crate::runtime::swarm::tools::finish_read_artifact_image;
 use crate::runtime::swarm::{
@@ -34,6 +35,7 @@ struct FoldBatch {
     commit_reads: Vec<Ref<Commit>>,
     watcher_head_refs: Vec<Str>,
     turn_completions: Vec<SwarmNodeTransitioned>,
+    completed_runs: Vec<(Str, Str)>,
     missing_schemas: Vec<(KindId, Entry, bool)>,
 }
 
@@ -45,6 +47,7 @@ impl FoldBatch {
             commit_reads: Vec::new(),
             watcher_head_refs: Vec::new(),
             turn_completions: Vec::new(),
+            completed_runs: Vec::new(),
             missing_schemas: Vec::new(),
         }
     }
@@ -238,6 +241,9 @@ impl SwarmDirector {
                 turn,
             )?;
         }
+        for (completed_run_id, summary) in batch.completed_runs {
+            federation::maybe_auto_fulfill_completed_run(self, &completed_run_id, &summary, turn)?;
+        }
 
         if !batch.watcher_head_refs.is_empty() {
             let now_millis = turn.wall_time().secs().saturating_mul(1000);
@@ -320,6 +326,7 @@ impl SwarmDirector {
             })
             .on(|event: SwarmArtifactRequested| {
                 let run_id = event.run_id.clone();
+                federation::fold_artifact_requested(self, &event);
                 self.fold_swarm_event(&run_id, &SwarmEvent::ArtifactRequested(event), live, batch);
             })
             .on(|event: SwarmRunPaused| {
@@ -332,7 +339,11 @@ impl SwarmDirector {
             })
             .on(|event: SwarmRunCompleted| {
                 let run_id = event.run_id.clone();
+                let summary = event.summary.clone();
                 self.fold_swarm_event(&run_id, &SwarmEvent::RunCompleted(event), live, batch);
+                if live {
+                    batch.completed_runs.push((run_id, summary));
+                }
             })
             .on(|event: SwarmHeadAdvanced| {
                 let run_id = event.run_id.clone();
@@ -455,12 +466,22 @@ impl SwarmDirector {
             if let Ok(session) = swarm_slot_session_id(run_id.as_str(), node_id) {
                 let branch = state.nodes.get(node_id).and_then(|runtime| runtime.branch.clone());
                 let key = (run_id.clone(), node_id.clone());
+                let remote_endpoint = match &node.kind {
+                    NodeKind::Worker { slot, .. }
+                    | NodeKind::ExpertGate { slot, .. }
+                    | NodeKind::Watcher { slot, .. } => match &slot.transport {
+                        aethereal_bloomery_swarm::SlotTransport::RemoteHttp { endpoint, .. } => Some(endpoint.clone()),
+                        aethereal_bloomery_swarm::SlotTransport::LocalProfile { .. } => None,
+                    },
+                    NodeKind::Oracle { .. } | NodeKind::OwnerGate { .. } | NodeKind::Board => None,
+                };
                 self.slot_sessions.entry(key).or_insert_with(|| SwarmSlotBinding {
                     run_id: run_id.clone(),
                     node_id: node_id.clone(),
                     session: session.clone(),
                     fence,
                     branch,
+                    remote_endpoint,
                 });
                 self.session_to_slot.entry(session).or_insert_with(|| (run_id.clone(), node_id.clone()));
             }

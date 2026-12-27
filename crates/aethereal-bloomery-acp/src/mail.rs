@@ -325,3 +325,28 @@ pub struct ApplyStageTools {
     pub stage_id: Str,
     pub snapshot: StageToolSnapshot,
 }
+
+/// Remote Streamable HTTP/WebSocket ACP endpoint bound to a session (Bloomery ADR-0006 Phase 4).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.remote_endpoint_target")]
+pub struct RemoteEndpointTarget {
+    /// Endpoint URL (`http://`, `https://`, `ws://`, or `wss://`).
+    pub endpoint: Str,
+    /// Optional secret name resolved by the host `SecretStore` for Bearer authentication over TLS.
+    pub auth_secret: Option<Str>,
+}
+
+/// Binds `session` to a remote Streamable HTTP/WebSocket ACP endpoint (or clears it back to local profile when `None`).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.bind_session_remote")]
+pub struct BindSessionRemote {
+    pub session: SessionId,
+    pub remote: Option<RemoteEndpointTarget>,
+}
+
+/// Internal worker command updating a running `AcpSession`'s remote ACP transport target.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.apply_session_remote")]
+pub struct ApplySessionRemote {
+    pub remote: Option<RemoteEndpointTarget>,
+}

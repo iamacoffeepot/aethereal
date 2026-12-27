@@ -5,10 +5,10 @@ use crate::review::{DomainReviewCard, build_swarm_visual_review_card};
 use aethereal_bloomery_journal::{Blob, Ref};
 use aethereal_bloomery_swarm::{
     CritiqueCard, EdgeCondition, EdgeId, InfoFence, Node, NodeId, NodeKind, NodePhase, OracleRef, PauseReason,
-    QuorumRule, RoundMemoryMode, RunStatus, SlotConfig, SlotTransport, StageId, SuggestionCategory, SuggestionRecord,
-    SuggestionResolution, SuggestionStatus, SwarmBlueprint, SwarmGraph, SwarmState, VerdictKind,
+    PinnedMount, QuorumRule, RoundMemoryMode, RunStatus, SlotConfig, SlotTransport, StageId, SuggestionCategory,
+    SuggestionRecord, SuggestionResolution, SuggestionStatus, SwarmBlueprint, SwarmGraph, SwarmState, VerdictKind,
     adversarial_code_reviewer, atelier, council, creature_silhouette_panel, crystallize, foundry, offered_tools,
-    painterly_medium_panel, pixel_parity_gate, portrait_autopsy_panel, select_gate_visual_rounds,
+    painterly_medium_panel, pixel_parity_gate, portrait_autopsy_panel, select_gate_visual_rounds, short_digest_hex,
 };
 use aethereal_data::{Digest, Plain, Str, text};
 
@@ -128,6 +128,8 @@ pub struct StageSwarmNode {
     pub rework_count: u16,
     pub artifact_digests: Vec<Digest>,
     pub visual_rounds: Vec<StageSwarmVisualRound>,
+    pub transport_label: Str,
+    pub is_remote_transport: bool,
 }
 
 /// Directed baton edge between two projected nodes.
@@ -196,6 +198,7 @@ pub struct StageSwarmSummary {
     pub active_forks: Vec<StageSwarmFork>,
     pub visual_rounds: Vec<StageSwarmVisualRound>,
     pub review_card: Option<DomainReviewCard>,
+    pub pinned_mounts: Vec<PinnedMount>,
 }
 
 impl StageSwarmSummary {
@@ -218,11 +221,60 @@ impl StageSwarmSummary {
     }
 }
 
+/// Lifecycle status of a federated cross-project `ArtifactRequest` projected to `Desk`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.swarm_artifact_request_status")]
+pub enum StageArtifactRequestStatus {
+    /// Waiting in the target project's inbox for action.
+    #[default]
+    Pending,
+    /// Target project launched an isolated fulfillment swarm.
+    InProgress,
+    /// Fulfilled with an immutable BLAKE3 digest and mounted read-only into the requester's branch.
+    Fulfilled,
+    /// Declined by the target project owner.
+    Declined,
+}
+
+impl StageArtifactRequestStatus {
+    /// Short status label rendered in Desk's Artifact Requests pills.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Pending => "Pending",
+            Self::InProgress => "In Progress",
+            Self::Fulfilled => "Fulfilled",
+            Self::Declined => "Declined",
+        }
+    }
+}
+
+/// Federated cross-project `ArtifactRequest` projected for both the requesting swarm (outbound) and target project
+/// inbox (inbound) without mixing project workspaces (Bloomery ADR-0006 Phase 4).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.swarm_artifact_request")]
+pub struct StageArtifactRequest {
+    pub request_id: Str,
+    pub source_run_id: Str,
+    pub source_project: Str,
+    pub requesting_node: NodeId,
+    pub target_project: Str,
+    pub specification: Str,
+    pub oracle_constraints: Vec<Str>,
+    pub mount_path: Option<Str>,
+    pub status: StageArtifactRequestStatus,
+    pub fulfillment_run_id: Option<Str>,
+    pub fulfilled_digest: Option<Digest>,
+    pub source_head: Option<Str>,
+    pub decline_reason: Option<Str>,
+}
+
 /// All projected swarm runs pushed from `SwarmDirector` into [`StageBus`](crate::StageBus) and observed by `Desk`.
 #[derive(Debug, Clone, Default, PartialEq, Plain)]
 #[kind(name = "bloomery.stage.swarm_snapshot")]
 pub struct StageSwarmSnapshot {
     pub runs: Vec<StageSwarmSummary>,
+    pub artifact_requests: Vec<StageArtifactRequest>,
 }
 
 impl StageSwarmSnapshot {
@@ -236,6 +288,43 @@ impl StageSwarmSnapshot {
     #[must_use]
     pub fn archived_count_for_project(&self, project_id: &str) -> usize {
         self.runs.iter().filter(|run| run.project_id.as_str() == project_id && run.archived).count()
+    }
+
+    /// Count of waiting `TasteFork` checkpoints across non-archived runs owned by `project_id`.
+    #[must_use]
+    pub fn waiting_taste_forks_for_project(&self, project_id: &str) -> usize {
+        self.runs
+            .iter()
+            .filter(|run| run.project_id.as_str() == project_id && !run.archived)
+            .map(|run| run.active_forks.len())
+            .sum()
+    }
+
+    /// Count of actionable (`Pending` or `InProgress`) inbound `ArtifactRequest`s targeting `project_id`.
+    #[must_use]
+    pub fn inbound_pending_requests_for_project(&self, project_id: &str) -> usize {
+        self.artifact_requests
+            .iter()
+            .filter(|req| {
+                req.target_project.as_str() == project_id
+                    && matches!(
+                        req.status,
+                        StageArtifactRequestStatus::Pending | StageArtifactRequestStatus::InProgress
+                    )
+            })
+            .count()
+    }
+
+    /// All inbound `ArtifactRequest`s routed into `project_id`'s inbox.
+    #[must_use]
+    pub fn inbound_requests_for_project(&self, project_id: &str) -> Vec<&StageArtifactRequest> {
+        self.artifact_requests.iter().filter(|req| req.target_project.as_str() == project_id).collect()
+    }
+
+    /// All outbound `ArtifactRequest`s emitted by `run_id`.
+    #[must_use]
+    pub fn outbound_requests_for_run(&self, run_id: &str) -> Vec<&StageArtifactRequest> {
+        self.artifact_requests.iter().filter(|req| req.source_run_id.as_str() == run_id).collect()
     }
 }
 
@@ -266,6 +355,13 @@ pub enum StageSwarmAction {
     ArchiveRun { run_id: Str },
     /// Restores an archived run to the active Swarm tab strip.
     UnarchiveRun { run_id: Str },
+    /// Launches an isolated fulfillment swarm inside the target project for an inbound `ArtifactRequest`.
+    LaunchFulfillmentSwarm { request_id: Str, blueprint: SwarmBlueprint },
+    /// Fulfills an inbound `ArtifactRequest` with an immutable BLAKE3 `digest`, unparking the requester with a
+    /// read-only pinned `BranchLink`.
+    FulfillArtifactRequest { request_id: Str, digest: Digest, source_head: Option<Str> },
+    /// Declines an inbound `ArtifactRequest` with a human-readable `reason`.
+    DeclineArtifactRequest { request_id: Str, reason: Str },
 }
 
 /// Sent by host `SwarmDirector` on startup so [`StageBus`](crate::StageBus) forwards [`StageSwarmAction`] commands.
@@ -482,6 +578,7 @@ pub fn project_swarm_state(state: &SwarmState, title: Str, archived: bool) -> St
         active_forks,
         visual_rounds,
         review_card,
+        pinned_mounts: state.graph.pinned_mounts.clone(),
     }
 }
 
@@ -550,8 +647,10 @@ fn project_node(node: &Node, state: &SwarmState) -> StageSwarmNode {
         NodeKind::Board => (StageSwarmNodeKind::Board, Str::empty(), None, None, Vec::new()),
     };
 
-    let (provider, model, effort, fence_label) =
-        slot_opt.map_or_else(|| (Str::empty(), Str::empty(), Str::empty(), Str::empty()), extract_slot_fields);
+    let (provider, model, effort, fence_label, transport_label, is_remote_transport) = slot_opt.map_or_else(
+        || (Str::empty(), Str::empty(), Str::empty(), Str::empty(), Str::empty(), false),
+        extract_slot_fields,
+    );
     let (critique_title, critique_checklist) =
         critique_opt.map_or_else(|| (Str::empty(), Vec::new()), |card| (card.title.clone(), card.checklist.clone()));
     let last_verdict = if kind == StageSwarmNodeKind::ExpertGate {
@@ -581,6 +680,8 @@ fn project_node(node: &Node, state: &SwarmState) -> StageSwarmNode {
         rework_count,
         artifact_digests: artifact_digests.into_iter().take(MAX_NODE_VISUAL_ROUNDS).collect(),
         visual_rounds: project_node_visual_rounds(node, state),
+        transport_label,
+        is_remote_transport,
     }
 }
 
@@ -727,10 +828,16 @@ fn verdict_badge_and_note(round: u16, verdict: Option<&aethereal_bloomery_swarm:
     (text!("R{round} · {label}"), note)
 }
 
-fn extract_slot_fields(slot: &SlotConfig) -> (Str, Str, Str, Str) {
-    let provider = match &slot.transport {
-        SlotTransport::LocalProfile { profile } => profile.clone(),
-        SlotTransport::RemoteHttp { endpoint } => endpoint.clone(),
+fn extract_slot_fields(slot: &SlotConfig) -> (Str, Str, Str, Str, Str, bool) {
+    let (provider, transport_label, is_remote) = match &slot.transport {
+        SlotTransport::LocalProfile { profile } => (profile.clone(), text!("Local · {}", profile.as_str()), false),
+        SlotTransport::RemoteHttp { endpoint, auth_secret } => {
+            let label = auth_secret.as_ref().map_or_else(
+                || text!("Remote HTTP · {}", endpoint.as_str()),
+                |secret| text!("Remote HTTP · {} (secret: {})", endpoint.as_str(), secret.as_str()),
+            );
+            (endpoint.clone(), label, true)
+        }
     };
     let model = if slot.model.as_str().trim().is_empty() {
         Str::from_static("default")
@@ -743,7 +850,7 @@ fn extract_slot_fields(slot: &SlotConfig) -> (Str, Str, Str, Str) {
         slot.effort.clone()
     };
     let fence = fence_summary(slot.fence);
-    (provider, model, effort, fence)
+    (provider, model, effort, fence, transport_label, is_remote)
 }
 
 fn infer_verdict_label(summary: &Str) -> Str {
@@ -788,6 +895,15 @@ pub fn apply_stage_swarm_action(snapshot: &mut StageSwarmSnapshot, action: &Stag
         }
         StageSwarmAction::ArchiveRun { run_id } => apply_archive_flag(snapshot, run_id, true),
         StageSwarmAction::UnarchiveRun { run_id } => apply_archive_flag(snapshot, run_id, false),
+        StageSwarmAction::LaunchFulfillmentSwarm { request_id, blueprint } => {
+            apply_launch_fulfillment_action(snapshot, request_id, *blueprint)
+        }
+        StageSwarmAction::FulfillArtifactRequest { request_id, digest, source_head } => {
+            apply_fulfill_request_action(snapshot, request_id, *digest, source_head.as_ref())
+        }
+        StageSwarmAction::DeclineArtifactRequest { request_id, reason } => {
+            apply_decline_request_action(snapshot, request_id, reason)
+        }
     }
 }
 
@@ -937,7 +1053,7 @@ fn apply_inject_gate_action(
         effort: Str::from_static("high"),
         fence: card.fence,
     };
-    let (provider, model, effort, fence_label) = extract_slot_fields(&slot);
+    let (provider, model, effort, fence_label, transport_label, is_remote_transport) = extract_slot_fields(&slot);
     run.graph_version = run.graph_version.saturating_add(1);
     run.nodes.push(StageSwarmNode {
         id: gate_id.clone(),
@@ -960,6 +1076,8 @@ fn apply_inject_gate_action(
         rework_count: 0,
         artifact_digests: Vec::new(),
         visual_rounds: Vec::new(),
+        transport_label,
+        is_remote_transport,
     });
 
     let split_edge =
@@ -1089,4 +1207,104 @@ pub const fn suggestion_category_label(category: SuggestionCategory) -> &'static
         SuggestionCategory::Simplify => "Simplify",
         SuggestionCategory::Consistency => "Consistency",
     }
+}
+
+fn apply_launch_fulfillment_action(
+    snapshot: &mut StageSwarmSnapshot,
+    request_id: &Str,
+    blueprint: SwarmBlueprint,
+) -> bool {
+    let Some(req_idx) = snapshot.artifact_requests.iter().position(|r| r.request_id == *request_id) else {
+        return false;
+    };
+    let req = snapshot.artifact_requests[req_idx].clone();
+    if req.status != StageArtifactRequestStatus::Pending {
+        return false;
+    }
+    let title = text!("Fulfill · {}", req.request_id.as_str());
+    let goal = req.specification.clone();
+    let launched = apply_launch_action(snapshot, &req.target_project, blueprint, &title, &goal, &Str::empty());
+    if !launched {
+        return false;
+    }
+    let run_id = snapshot.runs.last().map(|r| r.run_id.clone());
+    if let Some(entry) = snapshot.artifact_requests.get_mut(req_idx) {
+        entry.status = StageArtifactRequestStatus::InProgress;
+        entry.fulfillment_run_id = run_id;
+    }
+    true
+}
+
+fn apply_fulfill_request_action(
+    snapshot: &mut StageSwarmSnapshot,
+    request_id: &Str,
+    digest: Digest,
+    source_head: Option<&Str>,
+) -> bool {
+    let Some(req) = snapshot.artifact_requests.iter_mut().find(|r| r.request_id == *request_id) else {
+        return false;
+    };
+    req.status = StageArtifactRequestStatus::Fulfilled;
+    req.fulfilled_digest = Some(digest);
+    if let Some(head) = source_head {
+        req.source_head = Some(head.clone());
+    }
+    let source_run_id = req.source_run_id.clone();
+    let target_project = req.target_project.clone();
+    let mount_path = req.mount_path.clone().unwrap_or_else(|| text!("mounts/{}", req.request_id.as_str()));
+    let short = short_digest_hex(digest);
+    if let Some(run) = snapshot.runs.iter_mut().find(|r| r.run_id == source_run_id) {
+        run.status = StageSwarmStatus::Running;
+        run.pause_reason = Str::empty();
+        run.pinned_mounts.retain(|m| m.mount_path != mount_path);
+        run.pinned_mounts.push(PinnedMount::tree(
+            mount_path.clone(),
+            source_head.cloned().unwrap_or_else(|| target_project.clone()),
+            None,
+            digest,
+        ));
+        let seq = run.board.last().map_or(1, |p| p.seq.saturating_add(1));
+        run.board.push(StageSwarmBoardPost {
+            seq,
+            author: Str::from_static("director"),
+            kind: Str::from_static("artifact"),
+            body: text!(
+                "Fulfilled federated artifact {} from {} (pinned {} at {})",
+                request_id.as_str(),
+                target_project.as_str(),
+                short.as_str(),
+                mount_path.as_str()
+            ),
+            image_blob: None,
+            artifact_digests: Vec::new(),
+        });
+    }
+    true
+}
+
+fn apply_decline_request_action(snapshot: &mut StageSwarmSnapshot, request_id: &Str, reason: &Str) -> bool {
+    let Some(req) = snapshot.artifact_requests.iter_mut().find(|r| r.request_id == *request_id) else {
+        return false;
+    };
+    req.status = StageArtifactRequestStatus::Declined;
+    req.decline_reason = Some(reason.clone());
+    let source_run_id = req.source_run_id.clone();
+    let target_project = req.target_project.clone();
+    if let Some(run) = snapshot.runs.iter_mut().find(|r| r.run_id == source_run_id) {
+        let seq = run.board.last().map_or(1, |p| p.seq.saturating_add(1));
+        run.board.push(StageSwarmBoardPost {
+            seq,
+            author: Str::from_static("director"),
+            kind: Str::from_static("artifact"),
+            body: text!(
+                "Declined federated artifact {} from {}: {}",
+                request_id.as_str(),
+                target_project.as_str(),
+                reason.as_str()
+            ),
+            image_blob: None,
+            artifact_digests: Vec::new(),
+        });
+    }
+    true
 }

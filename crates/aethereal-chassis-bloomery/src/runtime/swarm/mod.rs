@@ -8,36 +8,42 @@
 //! and exposes typed control requests ready for Phase 2 Desk UI.
 
 mod effects;
+pub mod federation;
 pub mod fences;
 pub mod images;
 mod journal;
+pub mod runner;
 mod stage;
 #[cfg(test)]
 mod tests;
 mod tools;
 
+pub use federation::{
+    FederatedArtifactRecord, FederatedArtifactStatus, PinnedBranchLinkRecord, mount_fulfilled_artifact_link,
+    mount_pinned_links_in_tree, pinned_mount_to_branch_link,
+};
 pub use fences::{
     build_slot_system_prompt, build_swarm_session_opened, expected_session_tool_names, session_stage_for_fence,
     slot_session_configs, swarm_slot_session_id, swarm_worker_branch,
 };
 
 use aethereal_actor::{Answered, Beginning, Ending, Fault, Held, Level, Reply, Turn, actor, path};
-use aethereal_bloomery_acp::{AcpSessions, SessionStage};
+use aethereal_bloomery_acp::{AcpSessions, RemoteEndpointTarget, SessionStage};
 use aethereal_bloomery_journal::{
     Advanced, Append, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Entry, GetHead, HeadIs, HeadMoved,
     Journal, Listen, Ref, SchemaRead, Seq, Symbol,
 };
 use aethereal_bloomery_llm::{AgentProfileName, SessionCancelled, SessionId, UserPrompted};
 use aethereal_bloomery_programs::{
-    ReadArtifactImage, SwarmPostBoard, SwarmProposeSuggestion, SwarmPublishReport, SwarmReadBoard, SwarmSubmitArtifact,
-    SwarmSubmitVerdict,
+    ReadArtifactImage, SwarmPostBoard, SwarmProposeSuggestion, SwarmPublishReport, SwarmReadBoard,
+    SwarmRequestArtifact, SwarmSubmitArtifact, SwarmSubmitVerdict,
 };
 use aethereal_bloomery_stage::{DomainReviewCard, StageBus, StageSwarmAction, SubscribeSwarmBridge};
 use aethereal_bloomery_swarm::{
     InfoFence, NodeId, PauseReason, RunStatus, SlotConfig, StageId, SuggestionCategory, SuggestionResolution,
-    SwarmBoardPosted, SwarmEffect, SwarmGraph, SwarmGraphMutated, SwarmGraphOp, SwarmHeadAdvanced,
-    SwarmNodeTransitioned, SwarmRunCompleted, SwarmRunPaused, SwarmRunResumed, SwarmRunStarted, SwarmState,
-    SwarmSuggestionProposed, SwarmSuggestionResolved, SwarmTasteForkAnswered, SwarmTasteForkRaised,
+    SwarmArtifactRequested, SwarmBlueprint, SwarmBoardPosted, SwarmEffect, SwarmGraph, SwarmGraphMutated, SwarmGraphOp,
+    SwarmHeadAdvanced, SwarmNodeTransitioned, SwarmRunCompleted, SwarmRunPaused, SwarmRunResumed, SwarmRunStarted,
+    SwarmState, SwarmSuggestionProposed, SwarmSuggestionResolved, SwarmTasteForkAnswered, SwarmTasteForkRaised,
     SwarmVerdictRecorded, Verdict,
 };
 use aethereal_bloomery_tree::{Commit, Tree};
@@ -153,6 +159,31 @@ pub struct StopSwarmRun {
     pub summary: Str,
 }
 
+/// Control request: launch an isolated fulfillment swarm inside the target project for a pending federated request.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.swarm_director.launch_fulfillment_swarm")]
+pub struct LaunchFulfillmentSwarm {
+    pub request_id: Str,
+    pub blueprint: SwarmBlueprint,
+}
+
+/// Control request: fulfill a federated cross-project artifact request with an immutable BLAKE3 digest.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.swarm_director.fulfill_artifact_request")]
+pub struct FulfillSwarmArtifactRequest {
+    pub request_id: Str,
+    pub digest: Digest,
+    pub source_head: Option<Str>,
+}
+
+/// Control request: decline a federated cross-project artifact request with a human-readable reason.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.swarm_director.decline_artifact_request")]
+pub struct DeclineSwarmArtifactRequest {
+    pub request_id: Str,
+    pub reason: Str,
+}
+
 /// Reply returned by every [`SwarmDirector`] control request once committed or rejected.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.swarm_director.command_ack")]
@@ -188,6 +219,8 @@ pub struct SwarmSlotBinding {
     pub fence: InfoFence,
     /// Isolated feature branch assigned to `Worker` slots, if any.
     pub branch: Option<Str>,
+    /// Remote Streamable HTTP/WebSocket ACP endpoint URL when running remotely, `None` for local stdio profiles.
+    pub remote_endpoint: Option<Str>,
 }
 
 /// Owner notification emitted by `SwarmEffect::NotifyOwner` or slot fault events.
@@ -284,6 +317,10 @@ pub struct SwarmDirectorSnapshot {
     pub queued_patches: Vec<SwarmQueuedPatch>,
     /// Outbound federated artifact requests emitted via `SwarmEffect::EmitArtifactRequest`.
     pub outbound_artifact_requests: Vec<SwarmOutboundArtifactRequest>,
+    /// Durable federated cross-project artifact requests (inbound + outbound status across projects).
+    pub federated_requests: Vec<FederatedArtifactRecord>,
+    /// Read-only pinned cross-project `BranchLink`s recorded for fulfilled federated requests.
+    pub pinned_branch_links: Vec<PinnedBranchLinkRecord>,
 }
 
 /// Ask context for offering the six Swarm MCP tools to `Tools`.
@@ -403,6 +440,7 @@ enum PendingEvent {
     SuggestionResolved(SwarmSuggestionResolved),
     TasteForkRaised(SwarmTasteForkRaised),
     TasteForkAnswered(SwarmTasteForkAnswered),
+    ArtifactRequested(SwarmArtifactRequested),
     RunPaused(SwarmRunPaused),
     RunResumed(SwarmRunResumed),
     RunCompleted(SwarmRunCompleted),
@@ -467,15 +505,20 @@ pub struct SwarmDirector {
     next_run_seq: u64,
     next_board_seq: BTreeMap<Str, u64>,
     next_suggestion_seq: BTreeMap<Str, u64>,
+    next_request_seq: BTreeMap<Str, u64>,
     pending_panel_verdicts: Ephemeral<BTreeMap<(Str, NodeId), Vec<Verdict>>>,
     slot_sessions: Ephemeral<BTreeMap<(Str, NodeId), SwarmSlotBinding>>,
     session_to_slot: BTreeMap<SessionId, (Str, NodeId)>,
     bound_session_stages: BTreeMap<SessionId, SessionStage>,
+    bound_session_remotes: BTreeMap<SessionId, RemoteEndpointTarget>,
     hibernated_sessions: Vec<SessionId>,
     cancelled_sessions: Vec<SessionId>,
     notifications: Vec<SwarmNotification>,
     queued_patches: Vec<SwarmQueuedPatch>,
     outbound_artifact_requests: Vec<SwarmOutboundArtifactRequest>,
+    federated_requests: BTreeMap<Str, FederatedArtifactRecord>,
+    fulfillment_run_to_request: BTreeMap<Str, Str>,
+    pinned_branch_links: Vec<PinnedBranchLinkRecord>,
     pending_image_reads: Ephemeral<BTreeMap<u64, PendingImageRead>>,
     next_image_read_id: u64,
     session_captured_digests: BTreeMap<SessionId, Vec<Digest>>,
@@ -494,6 +537,7 @@ impl SwarmDirector {
             ToolSheet::json_spec::<SwarmSubmitVerdict>(),
             ToolSheet::json_spec::<SwarmProposeSuggestion>(),
             ToolSheet::json_spec::<SwarmPublishReport>(),
+            ToolSheet::json_spec::<SwarmRequestArtifact>(),
             ToolSheet::json_spec::<ReadArtifactImage>(),
         ]
     }
@@ -520,6 +564,13 @@ impl SwarmDirector {
         let assigned = *entry;
         *entry = entry.saturating_add(1);
         text!("sug-{}-{assigned}", run_id.as_str())
+    }
+
+    pub fn alloc_request_id(&mut self, run_id: &Str) -> Str {
+        let entry = self.next_request_seq.entry(run_id.clone()).or_insert(1);
+        let assigned = *entry;
+        *entry = entry.saturating_add(1);
+        text!("req-{}-{assigned}", run_id.as_str())
     }
 
     fn find_pending_suggestion_id(
@@ -626,6 +677,8 @@ impl SwarmDirector {
             notifications: self.notifications.clone(),
             queued_patches: self.queued_patches.clone(),
             outbound_artifact_requests: self.outbound_artifact_requests.clone(),
+            federated_requests: self.federated_requests.values().cloned().collect(),
+            pinned_branch_links: self.pinned_branch_links.clone(),
         }
     }
 }
@@ -646,6 +699,7 @@ fn stage_pending_event(
         PendingEvent::SuggestionResolved(resolved) => batch.event(resolved, Cause::Seed),
         PendingEvent::TasteForkRaised(raised) => batch.event(raised, Cause::Seed),
         PendingEvent::TasteForkAnswered(answered) => batch.event(answered, Cause::Seed),
+        PendingEvent::ArtifactRequested(requested) => batch.event(requested, Cause::Seed),
         PendingEvent::RunPaused(paused) => batch.event(paused, Cause::Seed),
         PendingEvent::RunResumed(resumed) => batch.event(resumed, Cause::Seed),
         PendingEvent::RunCompleted(completed) => batch.event(completed, Cause::Seed),
@@ -745,15 +799,20 @@ impl SwarmDirector {
             next_run_seq: 1,
             next_board_seq: BTreeMap::new(),
             next_suggestion_seq: BTreeMap::new(),
+            next_request_seq: BTreeMap::new(),
             pending_panel_verdicts: Ephemeral::default(),
             slot_sessions: Ephemeral::default(),
             session_to_slot: BTreeMap::new(),
             bound_session_stages: BTreeMap::new(),
+            bound_session_remotes: BTreeMap::new(),
             hibernated_sessions: Vec::new(),
             cancelled_sessions: Vec::new(),
             notifications: Vec::new(),
             queued_patches: Vec::new(),
             outbound_artifact_requests: Vec::new(),
+            federated_requests: BTreeMap::new(),
+            fulfillment_run_to_request: BTreeMap::new(),
+            pinned_branch_links: Vec::new(),
             pending_image_reads: Ephemeral::default(),
             next_image_read_id: 1,
             session_captured_digests: BTreeMap::new(),
@@ -982,6 +1041,49 @@ impl SwarmDirector {
         events.push(PendingEvent::RunCompleted(SwarmRunCompleted { run_id: request.run_id, summary: request.summary }));
         let (held, later) = turn.hold();
         self.enqueue_append(PendingAppend { events, ack: AppendAck::Command { held, run_id } }, turn)?;
+        Ok(Reply::Later(later))
+    }
+
+    #[request]
+    fn launch_fulfillment(
+        &mut self,
+        request: LaunchFulfillmentSwarm,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<SwarmCommandAck>, Fault> {
+        let (held, later) = turn.hold();
+        let _ = federation::launch_fulfillment_swarm(self, &request.request_id, request.blueprint, Some(held), turn)?;
+        self.publish_stage_swarm_snapshot(turn)?;
+        Ok(Reply::Later(later))
+    }
+
+    #[request]
+    fn fulfill_artifact(
+        &mut self,
+        request: FulfillSwarmArtifactRequest,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<SwarmCommandAck>, Fault> {
+        let (held, later) = turn.hold();
+        federation::fulfill_artifact_request(
+            self,
+            &request.request_id,
+            request.digest,
+            request.source_head,
+            Some(held),
+            turn,
+        )?;
+        self.publish_stage_swarm_snapshot(turn)?;
+        Ok(Reply::Later(later))
+    }
+
+    #[request]
+    fn decline_artifact(
+        &mut self,
+        request: DeclineSwarmArtifactRequest,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<SwarmCommandAck>, Fault> {
+        let (held, later) = turn.hold();
+        federation::decline_artifact_request(self, &request.request_id, request.reason, Some(held), turn)?;
+        self.publish_stage_swarm_snapshot(turn)?;
         Ok(Reply::Later(later))
     }
 

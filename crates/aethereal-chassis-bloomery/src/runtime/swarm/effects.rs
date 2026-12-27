@@ -4,15 +4,18 @@
 //! `Journal`, and owner-telemetry operations while strictly preserving role-fenced `InfoFence` tool allowlists and
 //! FIFO ordering between `SpawnAcpSlot` (`SessionOpened`) and `PromptSlot` (`UserPrompted`).
 
+use crate::runtime::swarm::federation;
 use crate::runtime::swarm::fences::{
     build_slot_system_prompt, session_stage_for_fence, slot_session_configs, swarm_slot_session_id, swarm_worker_branch,
 };
 use crate::runtime::swarm::{
     AppendAck, DEFAULT_ACP_PROFILE, MainSourceState, PendingAppend, PendingEffect, PendingEvent, ReleaseState,
-    SpawnSlotBatch, SwarmDirector, SwarmNotification, SwarmOutboundArtifactRequest, SwarmQueuedPatch, SwarmSlotBinding,
+    SpawnSlotBatch, SwarmDirector, SwarmNotification, SwarmQueuedPatch, SwarmSlotBinding,
 };
 use aethereal_actor::{Fault, Level, Turn, path};
-use aethereal_bloomery_acp::{AcpSessions, BindSessionStage, HibernateSession, SetSessionConfig};
+use aethereal_bloomery_acp::{
+    AcpSessions, BindSessionRemote, BindSessionStage, HibernateSession, RemoteEndpointTarget, SetSessionConfig,
+};
 use aethereal_bloomery_llm::{AgentProfileName, SessionCancelled, SessionId, UserPrompted};
 use aethereal_bloomery_stage::build_swarm_visual_review_card;
 use aethereal_bloomery_swarm::{NodeId, NodeKind, SlotConfig, SlotTransport, SwarmEffect};
@@ -123,14 +126,26 @@ fn execute_one_effect(
             director.notifications.push(SwarmNotification { run_id: run_id.clone(), project_id, title, detail });
             Ok(())
         }
-        SwarmEffect::EmitArtifactRequest { request_id, target_project, specification } => {
-            director.outbound_artifact_requests.push(SwarmOutboundArtifactRequest {
-                run_id: run_id.clone(),
-                source_project: project_id,
+        SwarmEffect::EmitArtifactRequest {
+            request_id,
+            requesting_node,
+            target_project,
+            specification,
+            oracle_constraints,
+            mount_path,
+        } => {
+            federation::route_outbound_request(
+                director,
+                run_id.clone(),
+                project_id,
+                requesting_node,
                 request_id,
                 target_project,
                 specification,
-            });
+                oracle_constraints,
+                mount_path,
+            );
+            director.publish_stage_swarm_snapshot(turn)?;
             Ok(())
         }
     }
@@ -174,7 +189,7 @@ fn execute_spawn_slot(
         None => (false, text!("Swarm slot `{}`", node_id.as_str()), None, None),
     };
 
-    let profile = resolve_profile(&slot.transport, director.config.default_profile.as_str());
+    let (profile, remote_target) = resolve_transport(&slot.transport, director.config.default_profile.as_str());
     let slot_key = (run_id.clone(), node_id.clone());
     let binding = SwarmSlotBinding {
         run_id: run_id.clone(),
@@ -182,12 +197,14 @@ fn execute_spawn_slot(
         session: session.clone(),
         fence: slot.fence,
         branch: branch_label.clone(),
+        remote_endpoint: remote_target.as_ref().map(|target| target.endpoint.clone()),
     };
     director.slot_sessions.insert(slot_key, binding);
     director.session_to_slot.insert(session.clone(), (run_id.clone(), node_id.clone()));
 
     let stage = session_stage_for_fence(project_id, slot.fence);
     director.bind_session_stage(&session, stage, turn)?;
+    director.bind_session_remote(&session, remote_target, turn)?;
 
     for config in slot_session_configs(&slot) {
         turn.to(path::<AcpSessions>(())).send(&SetSessionConfig { session: session.clone(), config })?;
@@ -229,19 +246,29 @@ fn resolve_slot_session(
     }
 }
 
-fn resolve_profile(transport: &SlotTransport, default_profile: &str) -> AgentProfileName {
-    let candidate = match transport {
-        SlotTransport::LocalProfile { profile } => profile.as_str().trim(),
-        SlotTransport::RemoteHttp { .. } => default_profile.trim(),
-    };
-    if let Ok(parsed) = AgentProfileName::parse(candidate) {
-        return parsed;
+fn resolve_transport(
+    transport: &SlotTransport,
+    default_profile: &str,
+) -> (AgentProfileName, Option<RemoteEndpointTarget>) {
+    match transport {
+        SlotTransport::LocalProfile { profile } => {
+            let parsed = AgentProfileName::parse(profile.as_str().trim())
+                .or_else(|_| AgentProfileName::parse(default_profile.trim()))
+                .unwrap_or_else(|_| {
+                    AgentProfileName::parse(DEFAULT_ACP_PROFILE)
+                        .unwrap_or_else(|_| unreachable!("DEFAULT_ACP_PROFILE is a valid AgentProfileName"))
+                });
+            (parsed, None)
+        }
+        SlotTransport::RemoteHttp { endpoint, auth_secret } => {
+            let fallback = AgentProfileName::parse(default_profile.trim()).unwrap_or_else(|_| {
+                AgentProfileName::parse(DEFAULT_ACP_PROFILE)
+                    .unwrap_or_else(|_| unreachable!("DEFAULT_ACP_PROFILE is a valid AgentProfileName"))
+            });
+            let remote = RemoteEndpointTarget { endpoint: endpoint.clone(), auth_secret: auth_secret.clone() };
+            (fallback, Some(remote))
+        }
     }
-    if let Ok(parsed) = AgentProfileName::parse(default_profile.trim()) {
-        return parsed;
-    }
-    AgentProfileName::parse(DEFAULT_ACP_PROFILE)
-        .unwrap_or_else(|_| unreachable!("DEFAULT_ACP_PROFILE is a valid AgentProfileName"))
 }
 
 impl SwarmDirector {
@@ -264,6 +291,27 @@ impl SwarmDirector {
         }
         self.bound_session_stages.insert(session.clone(), normalized.clone());
         turn.to(path::<AcpSessions>(())).send(&BindSessionStage { session: session.clone(), stage: normalized })?;
+        Ok(())
+    }
+
+    pub fn bind_session_remote(
+        &mut self,
+        session: &SessionId,
+        remote: Option<RemoteEndpointTarget>,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if self.bound_session_remotes.get(session) == remote.as_ref() {
+            return Ok(());
+        }
+        match &remote {
+            Some(target) => {
+                self.bound_session_remotes.insert(session.clone(), target.clone());
+            }
+            None => {
+                self.bound_session_remotes.remove(session);
+            }
+        }
+        turn.to(path::<AcpSessions>(())).send(&BindSessionRemote { session: session.clone(), remote })?;
         Ok(())
     }
 }

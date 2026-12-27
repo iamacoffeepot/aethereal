@@ -15,8 +15,8 @@ use aethereal_bloomery_programs::{
     BuildStatusProgram, CaptureUiSandboxProgram, CommitWorkspace, CommitWorkspaceProgram, InspectUiSandboxProgram,
     OpenBuildUiSandboxProgram, ReadArtifactImageProgram, RequestBuild, RequestBuildProgram, SteeredEditFileOutput,
     SteeredEditFileProgram, SubmitPatch, SubmitPatchProgram, SwarmPostBoardProgram, SwarmProposeSuggestionProgram,
-    SwarmPublishReportProgram, SwarmReadBoardProgram, SwarmSubmitArtifactProgram, SwarmSubmitVerdictProgram,
-    WaitForBuildProgram,
+    SwarmPublishReportProgram, SwarmReadBoardProgram, SwarmRequestArtifactProgram, SwarmSubmitArtifactProgram,
+    SwarmSubmitVerdictProgram, WaitForBuildProgram,
 };
 use aethereal_bloomery_swarm::{InfoFence, Node, NodeId, NodeKind, SlotConfig, SwarmGraph, offered_tools};
 use aethereal_bloomery_tree::Tree;
@@ -45,6 +45,7 @@ fn capability_tool_name(capability: &'static str) -> Result<Option<&'static str>
         "bloomery.swarm_submit_verdict" => Ok(Some("swarm_submit_verdict")),
         "bloomery.swarm_propose_suggestion" => Ok(Some("swarm_propose_suggestion")),
         "bloomery.swarm_publish_report" => Ok(Some("swarm_publish_report")),
+        "bloomery.swarm_request_artifact" => Ok(Some("swarm_request_artifact")),
         "bloomery.enqueue_patch" => Ok(Some("submit_patch")),
         "bloomery.read_artifact_image" => Ok(Some("read_artifact_image")),
         other => Err(text!("unmapped swarm capability `{other}`")),
@@ -181,16 +182,28 @@ pub fn build_slot_system_prompt(
     match &node.kind {
         NodeKind::Worker { target_slice, .. } => {
             let branch_note = branch.unwrap_or("isolated-branch");
+            let mount_summary = if graph.pinned_mounts.is_empty() {
+                String::from("none")
+            } else {
+                graph
+                    .pinned_mounts
+                    .iter()
+                    .map(|m| format!("{} (from {}, read-only)", m.mount_path.as_str(), m.source_project.as_str()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
             text!(
                 "You are Swarm Worker `{}` (`{}`) for run `{}`. Goal: {}. Target slice: `{}`. Isolated branch: `{}`. \
-                 Oracles: {}. Use only offered Bloomery MCP tools; call `swarm_submit_artifact` when your turn is ready.",
+                 Oracles: {}. Pinned cross-project mounts: {}. Use only offered Bloomery MCP tools; call \
+                 `swarm_submit_artifact` when your turn is ready or `swarm_request_artifact` for cross-project inputs.",
                 node.id.as_str(),
                 node.title.as_str(),
                 run_id.as_str(),
                 goal.as_str(),
                 target_slice.as_str(),
                 branch_note,
-                oracle_summary
+                oracle_summary,
+                mount_summary
             )
         }
         NodeKind::ExpertGate { card, slot } => {
@@ -367,6 +380,12 @@ fn offer_capability(
             builder
                 .offer::<SwarmPublishReportProgram>(name, programs)
                 .map_err(|error| text!("failed to offer swarm_publish_report: {error:?}"))?;
+            Ok(())
+        }
+        "bloomery.swarm_request_artifact" => {
+            builder
+                .offer::<SwarmRequestArtifactProgram>(name, programs)
+                .map_err(|error| text!("failed to offer swarm_request_artifact: {error:?}"))?;
             Ok(())
         }
         other => Err(text!("unhandled swarm capability `{other}`")),

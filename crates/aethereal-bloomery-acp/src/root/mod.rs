@@ -11,8 +11,8 @@
 mod tests;
 
 use crate::mail::{
-    BindSessionStage, HibernateSession, McpListening, Register, Registered, SessionConfig, SetSessionConfig,
-    SetThoughtLevel, StageToolSnapshot, UpdateStageTools,
+    BindSessionRemote, BindSessionStage, HibernateSession, McpListening, Register, Registered, RemoteEndpointTarget,
+    SessionConfig, SetSessionConfig, SetThoughtLevel, StageToolSnapshot, UpdateStageTools,
 };
 use crate::stream::{AcpStreamEvent, AcpStreamEvents, SubscribeStream, UnsubscribeStream};
 use crate::tracker::Tracker;
@@ -169,6 +169,7 @@ pub struct AcpSessions {
     pub(crate) subscribers: Vec<Subscriber>,
     pub desired_configs: BTreeMap<SessionId, Vec<SessionConfig>>,
     pub session_stages: BTreeMap<SessionId, Str>,
+    pub session_remotes: BTreeMap<SessionId, RemoteEndpointTarget>,
     pub stage_tools: BTreeMap<Str, StageToolSnapshot>,
     pub(crate) next: u64,
 }
@@ -266,6 +267,12 @@ impl AcpSessions {
     #[tell]
     fn bind_session_stage(&mut self, bind: BindSessionStage, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.handle_bind_session_stage(bind, turn)
+    }
+
+    /// Binds `bind.session` to a remote Streamable HTTP/WebSocket ACP endpoint (or clears it back to local stdio).
+    #[tell]
+    fn bind_session_remote(&mut self, bind: BindSessionRemote, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_bind_session_remote(bind, turn)
     }
 
     /// Updates the live stage tool snapshot for `update.stage_id` and pushes it strictly to bound session workers.

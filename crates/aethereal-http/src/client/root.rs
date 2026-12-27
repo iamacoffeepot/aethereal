@@ -3,7 +3,7 @@
 
 use crate::http1::fit::{BlobBytesTooLow, ReadLimitTooLow};
 use crate::{Client, ClientConfig, HttpSettings};
-use aethereal_actor::{ActorRef, Answered, Ended, Fault, Held, ProtocolRef, Spawn, Turn, actor, path};
+use aethereal_actor::{ActorRef, Answered, Ended, Fault, Held, ProtocolRef, Spawn, Turn, actor, path, protocol};
 use aethereal_data::{ActorPath, Bound, Kind, PathSegment, Plain, bounded, text};
 use aethereal_secrets::SecretScope;
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
@@ -69,6 +69,11 @@ pub enum Unreached {
     /// The connection was made, and its TLS handshake failed, as this says.
     Tls(TlsFailure),
 }
+
+/// What an actor that reaches [`Http`] without statically depending on it asks it through, having found it at its
+/// path (mirroring `TlsConnecting`): e.g. `AcpConnection` opening a remote ACP endpoint in programs with `Http`.
+#[protocol(Connect(answers = Connected))]
+pub struct HttpConnecting;
 
 /// What the root keeps for a connect over TCP it asked of `Tcp`: which connect it was asked for.
 #[derive(Debug, PartialEq, Eq, Plain)]

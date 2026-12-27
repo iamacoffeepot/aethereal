@@ -15,7 +15,9 @@ use aethereal_acp::protocol::{
     AgentProfileName, ClientCapabilities, ConfigOptionSet, InitializeParams, Initialized, LoadSessionParams, McpHeader,
     McpServer, NewSessionParams, RequestFailure, SessionOpened as AcpSessionOpened, SetSessionConfigOptionParams,
 };
-use aethereal_acp::{Acp, Initialize, LoadSession, NewSession, OpenConnection, Opened, SetSessionConfigOption};
+use aethereal_acp::{
+    Acp, Initialize, LoadSession, NewSession, OpenConnection, OpenRemoteConnection, Opened, SetSessionConfigOption,
+};
 use aethereal_actor::{Answered, Draw, Drawn, Fault, Turn, path};
 use aethereal_bloomery_journal::{Batch, Blob, Cause, Ref};
 use aethereal_bloomery_llm::codec::{is_media_result, tool_declarations, validate_offer};
@@ -231,8 +233,18 @@ impl AcpSession {
         self.open(vec![server], turn)
     }
 
-    /// Starts the agent by its profile, to be told of `servers`.
+    /// Starts the agent by its remote endpoint (if bound) or local profile, to be told of `servers`.
     fn open(&mut self, servers: Vec<McpServer>, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if let Some(remote) = &self.remote {
+            let open = OpenRemoteConnection {
+                endpoint: remote.endpoint.clone(),
+                auth_secret: remote.auth_secret.clone(),
+                listener: turn.me().protocol(),
+            };
+            turn.to(path::<Acp>(())).ask(&open, &Linking)?;
+            self.link = Link::Opening { servers };
+            return Ok(());
+        }
         let Ok(profile) = AgentProfileName::parse(Str::copy_str(self.agent.agent.as_str())) else {
             return self.fault(text!("the session's agent {} is no profile's name", self.agent.agent), turn);
         };

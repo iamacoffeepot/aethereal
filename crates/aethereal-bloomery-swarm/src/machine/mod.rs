@@ -16,6 +16,7 @@ use crate::events::{
 use crate::graph::{
     EdgeCondition, NodeId, NodeKind, OracleRef, PausePolicy, SlotConfig, StageId, SwarmGraph, SwarmGraphOp,
 };
+use crate::mounts::PinnedMount;
 use crate::visual::{
     VisualRound, build_parity_gate_directive, build_visual_gate_directive, graph_has_visual_or_metric_oracles,
     parse_metric_readouts, select_gate_visual_rounds,
@@ -120,6 +121,12 @@ pub struct ArtifactWait {
     pub specification: Str,
     /// Fulfilled BLAKE3 digest once published by the target project.
     pub fulfilled_digest: Option<Digest>,
+    /// Structured oracle constraints requested from the target project.
+    pub oracle_constraints: Vec<Str>,
+    /// Optional local mount path for the read-only pinned `BranchLink`.
+    pub mount_path: Option<Str>,
+    /// Optional upstream Journal head symbol reported on fulfillment.
+    pub source_head: Option<Str>,
 }
 
 /// Complete foldable state of one project-scoped swarm run.
@@ -648,14 +655,28 @@ fn on_taste_fork_answered(state: &mut SwarmState, answered: &SwarmTasteForkAnswe
 
 fn on_artifact_requested(state: &mut SwarmState, request: &SwarmArtifactRequested, effects: &mut Vec<SwarmEffect>) {
     if let Some(digest) = request.fulfilled_digest {
+        let mut resolved_mount = request.mount_path.clone();
         if let Some(wait) = state.artifact_waits.get_mut(&request.request_id) {
             wait.fulfilled_digest = Some(digest);
+            if request.source_head.is_some() {
+                wait.source_head.clone_from(&request.source_head);
+            }
+            if resolved_mount.is_none() {
+                resolved_mount.clone_from(&wait.mount_path);
+            }
         }
         for node in &mut state.graph.nodes {
             if let NodeKind::Oracle { oracles } = &mut node.kind {
                 oracles.push(OracleRef::pinned(request.specification.clone(), request.target_project.clone(), digest));
                 break;
             }
+        }
+        let mount_path = resolved_mount.unwrap_or_else(|| text!("mounts/{}", request.request_id.as_str()));
+        let source_head = request.source_head.clone().unwrap_or_else(|| request.target_project.clone());
+        let mount = PinnedMount::tree(mount_path.clone(), source_head, None, digest);
+        if mount.validate().is_ok() {
+            state.graph.pinned_mounts.retain(|existing| existing.mount_path != mount_path);
+            state.graph.pinned_mounts.push(mount);
         }
         if matches!(
             &state.status,
@@ -664,9 +685,10 @@ fn on_artifact_requested(state: &mut SwarmState, request: &SwarmArtifactRequeste
             state.status = RunStatus::Running;
         }
         let directive = text!(
-            "Federated artifact {} fulfilled from {} (pinned read-only)",
+            "Federated artifact {} fulfilled from {} (pinned read-only at {})",
             request.request_id.as_str(),
-            request.target_project.as_str()
+            request.target_project.as_str(),
+            mount_path.as_str()
         );
         dispatch_or_queue_node(state, &request.requesting_node, directive, effects);
         return;
@@ -680,6 +702,9 @@ fn on_artifact_requested(state: &mut SwarmState, request: &SwarmArtifactRequeste
             target_project: request.target_project.clone(),
             specification: request.specification.clone(),
             fulfilled_digest: None,
+            oracle_constraints: request.oracle_constraints.clone(),
+            mount_path: request.mount_path.clone(),
+            source_head: None,
         },
     );
     if let Some(runtime) = state.nodes.get_mut(&request.requesting_node) {
@@ -687,8 +712,11 @@ fn on_artifact_requested(state: &mut SwarmState, request: &SwarmArtifactRequeste
     }
     effects.push(SwarmEffect::EmitArtifactRequest {
         request_id: request.request_id.clone(),
+        requesting_node: request.requesting_node.clone(),
         target_project: request.target_project.clone(),
         specification: request.specification.clone(),
+        oracle_constraints: request.oracle_constraints.clone(),
+        mount_path: request.mount_path.clone(),
     });
     if state.active_session_count() == 0 {
         state.status =
