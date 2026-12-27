@@ -177,8 +177,7 @@ fn streaming_long_markdown_reply_keeps_finished_blocks_shared_and_bounded() -> R
     assert!(prior_finished_block.is_some(), "expected multiple Markdown blocks during stream");
 
     // Verify rendered chat scroll stays within its layout bounds and toggles cleanly to raw Markdown and back.
-    let scroll_laid =
-        harness.state(desk)?.ui.laid(&DeskNode::chat(ChatPaneNode::ChatCol).path()).expect("chat scroll laid out");
+    let scroll_laid = harness.state(desk)?.ui.laid(&DeskNode::chat_col().path()).expect("chat scroll laid out");
     let card_laid =
         harness.state(desk)?.ui.laid(&DeskNode::composer(ComposerNode::Card).path()).expect("composer card laid out");
     assert!(
@@ -249,7 +248,7 @@ Checked `module_{turn_index:02}` with digest `{turn_index:064x}`.
     assert!(state.thread.len() >= 80);
 
     // Count how many item keys inside `chat_col` were actually laid out by the virtualized Scroll window.
-    let scroll_path = DeskNode::chat(ChatPaneNode::ChatCol).path();
+    let scroll_path = DeskNode::chat_col().path();
     let laid_items = state
         .thread
         .messages()
@@ -482,7 +481,7 @@ fn scaling_chat_growth_preserves_chrome_shape_and_o_viewport_residency() -> Resu
         let titlebar =
             state.ui.laid(&DeskNode::Titlebar(TitlebarNode::StudioTitlebar).path()).expect("titlebar laid out").rect;
         let card = state.ui.laid(&DeskNode::composer(ComposerNode::Card).path()).expect("composer card laid out").rect;
-        let scroll_path = DeskNode::chat(ChatPaneNode::ChatCol).path();
+        let scroll_path = DeskNode::chat_col().path();
         let scroll = state.ui.laid(&scroll_path).expect("chat scroll laid out").rect;
 
         assert_eq!(titlebar, baseline_titlebar, "titlebar geometry must not shift at {total_messages} messages");

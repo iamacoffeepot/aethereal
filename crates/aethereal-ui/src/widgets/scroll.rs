@@ -43,18 +43,22 @@ const HEARS: &[&str] = &[
     KeyCode::KeyC.as_str(),
 ];
 
-/// How wide a scroll's bar is, in logical pixels.
+/// How wide a scroll's painted bar and reserved layout gutter are, in logical pixels.
 const BAR: f32 = 8.0;
 
+/// How wide a scroll's clickable and hoverable scrollbar hit strip reaches inward from its far edge, in logical pixels.
+const HIT_BAR: f32 = 14.0;
+
 /// How short a scroll's thumb may get, in logical pixels.
-const LEAST_THUMB: f32 = 16.0;
+const LEAST_THUMB: f32 = 28.0;
 
 /// How strong a scroll's bar is, of its style's colour's alpha.
 const TRACK_STRENGTH: f32 = 0.15;
 
-/// How strong a scroll's thumb is, of its style's colour's alpha, at rest and while dragged.
-const THUMB_STRENGTH: f32 = 0.5;
-const DRAGGED_STRENGTH: f32 = 0.8;
+/// How strong a scroll's thumb is, of its style's colour's alpha, at rest, hovered, and while dragged.
+const THUMB_STRENGTH: f32 = 0.50;
+const HOVER_STRENGTH: f32 = 0.72;
+const DRAGGED_STRENGTH: f32 = 0.85;
 
 /// How a [`Scroll`] allocates layout room for and paints its scrollbar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -87,11 +91,13 @@ pub struct Scrolling {
     pub drag: Drag,
 }
 
-/// Whether a press drags a scroll's thumb.
+/// Whether the pointer hovers or drags a scroll's bar.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Plain)]
 pub enum Drag {
     #[default]
     Idle,
+    /// The pointer hovers over the scrollbar's widened hit strip.
+    Hover,
     /// The thumb is dragged, held `grip` pixels along it from its start.
     Thumb { grip: f32 },
 }
@@ -155,16 +161,32 @@ impl Scroll {
             Axis::Row => borders.bottom.width * laid.scale,
         };
         let room = BAR * laid.scale;
+        let hit_room = match axis {
+            Axis::Column => (HIT_BAR * laid.scale).min((laid.rect.width() - edge).max(room)),
+            Axis::Row => (HIT_BAR * laid.scale).min((laid.rect.height() - edge).max(room)),
+        };
         let view = laid.content;
-        let track = match axis {
-            Axis::Column => Rect2 {
-                min: Vec2::new(laid.rect.max.x - edge - room, view.min.y),
-                max: Vec2::new(laid.rect.max.x - edge, view.max.y),
-            },
-            Axis::Row => Rect2 {
-                min: Vec2::new(view.min.x, laid.rect.max.y - edge - room),
-                max: Vec2::new(view.max.x, laid.rect.max.y - edge),
-            },
+        let (track, hit_track) = match axis {
+            Axis::Column => (
+                Rect2 {
+                    min: Vec2::new(laid.rect.max.x - edge - room, view.min.y),
+                    max: Vec2::new(laid.rect.max.x - edge, view.max.y),
+                },
+                Rect2 {
+                    min: Vec2::new(laid.rect.max.x - edge - hit_room, view.min.y),
+                    max: Vec2::new(laid.rect.max.x - edge, view.max.y),
+                },
+            ),
+            Axis::Row => (
+                Rect2 {
+                    min: Vec2::new(view.min.x, laid.rect.max.y - edge - room),
+                    max: Vec2::new(view.max.x, laid.rect.max.y - edge),
+                },
+                Rect2 {
+                    min: Vec2::new(view.min.x, laid.rect.max.y - edge - hit_room),
+                    max: Vec2::new(view.max.x, laid.rect.max.y - edge),
+                },
+            ),
         };
         let long = axis.along(track.size());
         let shown = laid.bar.shown.clamp(0.0, 1.0);
@@ -177,22 +199,36 @@ impl Scroll {
             0.0
         };
         let start = track.min + axis.vector(along);
-        let thumb_size = match axis {
-            Axis::Column => Vec2::new(track.width(), thumb_length),
-            Axis::Row => Vec2::new(thumb_length, track.height()),
+        let (thumb_size, hit_thumb) = match axis {
+            Axis::Column => (
+                Vec2::new(track.width(), thumb_length),
+                Rect2 {
+                    min: Vec2::new(hit_track.min.x, start.y),
+                    max: Vec2::new(hit_track.max.x, start.y + thumb_length),
+                },
+            ),
+            Axis::Row => (
+                Vec2::new(thumb_length, track.height()),
+                Rect2 {
+                    min: Vec2::new(start.x, hit_track.min.y),
+                    max: Vec2::new(start.x + thumb_length, hit_track.max.y),
+                },
+            ),
         };
         let thumb = Rect2::from_origin_size(start, thumb_size);
 
-        Bar { axis, track, thumb, slack, rest }
+        Bar { axis, track, hit_track, thumb, hit_thumb, slack, rest }
     }
 }
 
-/// A scroll's bar: its track along its far side, its thumb, how far the thumb can move along the track, and the share
-/// of what the scroll holds that it does not show.
+/// A scroll's bar: its painted track and widened hit strip along its far side, its painted and hit thumbs, how far the
+/// thumb can move along the track, and the share of what the scroll holds that it does not show.
 struct Bar {
     axis: Axis,
     track: Rect2,
+    hit_track: Rect2,
     thumb: Rect2,
+    hit_thumb: Rect2,
     slack: f32,
     rest: f32,
 }
@@ -268,6 +304,7 @@ impl Widget for Scroll {
         if scrolls {
             let strength = match scrolling.drag {
                 Drag::Idle => THUMB_STRENGTH,
+                Drag::Hover => HOVER_STRENGTH,
                 Drag::Thumb { .. } => DRAGGED_STRENGTH,
             };
             let faint = Colour { alpha: style.colour.alpha * TRACK_STRENGTH, ..style.colour };
@@ -293,6 +330,7 @@ impl Widget for Scroll {
     fn pointer(&self, scrolling: &Scrolling) -> Pointer {
         let cursor = match scrolling.drag {
             Drag::Idle => Cursor::Default,
+            Drag::Hover => Cursor::Grab,
             Drag::Thumb { .. } => Cursor::Grabbing,
         };
 
@@ -316,8 +354,8 @@ impl Widget for Scroll {
         let axis = self.axis;
         let can_drag = bar.rest > 0.0;
         match (pointing, scrolling.drag) {
-            (Pointing::Down { at, button: Button::Main, .. }, _) if can_drag && bar.track.contains_point(at) => {
-                let on_thumb = bar.thumb.contains_point(at);
+            (Pointing::Down { at, button: Button::Main, .. }, _) if can_drag && bar.hit_track.contains_point(at) => {
+                let on_thumb = bar.hit_thumb.contains_point(at);
                 let grip = if on_thumb {
                     axis.along(at - bar.thumb.min)
                 } else {
@@ -329,15 +367,24 @@ impl Widget for Scroll {
             (Pointing::Moved { at }, Drag::Thumb { grip }) => {
                 scrolling.stand = bar.stand_at(axis.along(at) - grip, scrolling.stand);
             }
-            (Pointing::Up { button: Button::Main, .. }, _) => scrolling.drag = Drag::Idle,
-            (
-                Pointing::Entered
-                | Pointing::Left
-                | Pointing::Moved { .. }
-                | Pointing::Down { .. }
-                | Pointing::Up { .. },
-                _,
-            ) => {}
+            (Pointing::Moved { at }, Drag::Idle | Drag::Hover) => {
+                let over_bar = can_drag && bar.hit_track.contains_point(at);
+                scrolling.drag = if over_bar {
+                    Drag::Hover
+                } else {
+                    Drag::Idle
+                };
+            }
+            (Pointing::Up { at, button: Button::Main, over }, _) => {
+                let over_bar = over && can_drag && bar.hit_track.contains_point(at);
+                scrolling.drag = if over_bar {
+                    Drag::Hover
+                } else {
+                    Drag::Idle
+                };
+            }
+            (Pointing::Left, Drag::Hover) => scrolling.drag = Drag::Idle,
+            (Pointing::Entered | Pointing::Left | Pointing::Down { .. } | Pointing::Up { .. }, _) => {}
         }
     }
 

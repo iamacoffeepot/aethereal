@@ -1,8 +1,9 @@
 //! View-model item types, attachment chip previews, and pure formatting helpers for [`Desk`](crate::Desk).
 
 use crate::pins::HeldPin;
+use aethereal_bloomery_desk_ui::code::CodeLineItem;
 use aethereal_bloomery_desk_ui::styles::SabiTone;
-use aethereal_bloomery_desk_ui::tool_group::{ToolGroup, ToolStatus};
+use aethereal_bloomery_desk_ui::tool_group::{ActivityPill, PillTone, ToolGroup, ToolStatus};
 use aethereal_bloomery_journal::{Blob, Ref};
 use aethereal_bloomery_llm::MediaRef;
 use aethereal_bloomery_stage::{StageState, WorkerJob, WorkerPhase};
@@ -11,7 +12,7 @@ use aethereal_bloomery_views::{PickPin, PinTarget, Stroke};
 use aethereal_data::{Plain, Rope, Str, text};
 use aethereal_lattice::icons::Icon;
 use aethereal_render::text::{Colour, Run};
-use aethereal_ui::markdown::Blocks;
+use aethereal_ui::markdown::{Block, Blocks};
 use aethereal_ui::prelude::SvgSource;
 
 /// Bit tag encoding a pin chip id inside [`AttachmentChipItem::id`].
@@ -432,6 +433,21 @@ pub struct ToolCallItem {
 }
 
 /// View projection of one message in the chat scroll column.
+/// One interleaved segment inside a chat message bubble containing at least one oversized fenced code block.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChatSegmentItem {
+    pub key: u64,
+    pub prose_block: Option<Block>,
+    pub is_code: bool,
+    pub code_key: u64,
+    pub language_label: Str,
+    pub stats_label: Str,
+    pub expanded: bool,
+    pub toggle_label: Str,
+    pub copy_label: Str,
+    pub code_lines: Vec<CodeLineItem>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 #[allow(clippy::struct_excessive_bools, reason = "independent view-model flags for declarative markup")]
 pub struct ChatItem {
@@ -441,6 +457,8 @@ pub struct ChatItem {
     pub swirling: bool,
     pub text: Rope,
     pub blocks: Blocks,
+    pub has_oversized_code: bool,
+    pub segments: Vec<ChatSegmentItem>,
     pub attachments: Str,
     pub has_attachments: bool,
     pub time_ago: Str,
@@ -450,6 +468,11 @@ pub struct ChatItem {
     pub is_note: bool,
     pub tools_open: bool,
     pub tools_title: Str,
+    pub tools_tone: PillTone,
+    pub tools_outcome: Str,
+    pub tools_has_outcome: bool,
+    pub tools_outcome_tone: PillTone,
+    pub tools_pills: Vec<ActivityPill>,
     pub calls: Vec<ToolCallItem>,
 }
 

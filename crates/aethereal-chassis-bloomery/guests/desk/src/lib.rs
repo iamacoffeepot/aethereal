@@ -27,7 +27,7 @@ mod view;
 mod xray;
 
 use aethereal_bloomery_desk_ui::review::ReviewDiffRow;
-pub use aethereal_bloomery_desk_ui::{DiffLineKind, marks, styles, syntax, tool_group};
+pub use aethereal_bloomery_desk_ui::{DiffLineKind, code, marks, styles, syntax, tool_group};
 use aethereal_bloomery_desk_ui::{canvas, state, thread};
 use aethereal_bloomery_views::ListedLink;
 pub use aethereal_bloomery_views::{DeskId, DeskRequested, PickPin, Stroke, format_attachment_badge};
@@ -45,10 +45,11 @@ use desk_state::{
     VoidDrawerPos,
 };
 pub use items::{
-    AgentStageTimelineItem, AgentTabItem, ArchivedProjectItem, AttachmentChipItem, ChatItem, ConfigOptionItem,
-    DrawerTab, EffortLevel, FileEntry, FileLineItem, HistoryAgentItem, HistoryPopoverItem, ModelSubmenuItem, PatchItem,
-    ProjectSidebarItem, ProjectSubtabItem, QueueFilter, QueuedMessage, QueuedMessageItem, RailSide, RecordedFrame,
-    RecordedSequence, RecordingSession, StageLens, ThinkingDot, ToolCallItem, WorkerItem, WorkerStepItem,
+    AgentStageTimelineItem, AgentTabItem, ArchivedProjectItem, AttachmentChipItem, ChatItem, ChatSegmentItem,
+    ConfigOptionItem, DrawerTab, EffortLevel, FileEntry, FileLineItem, HistoryAgentItem, HistoryPopoverItem,
+    ModelSubmenuItem, PatchItem, ProjectSidebarItem, ProjectSubtabItem, QueueFilter, QueuedMessage, QueuedMessageItem,
+    RailSide, RecordedFrame, RecordedSequence, RecordingSession, StageLens, ThinkingDot, ToolCallItem, WorkerItem,
+    WorkerStepItem,
 };
 pub use live::{DeskAppend, DeskArtifactRead, DeskHead, DeskLink, DeskQuery, DeskStageMedia, DeskToolCall};
 pub use pins::HeldPin;
@@ -56,7 +57,7 @@ pub use sandbox::DeskStageSnapshot;
 pub use state::{Activity, DeskState, Placement, Submission, Visibility};
 pub use styles::WorkbenchTheme;
 pub use thread::{ChatMessage, ChatRole, Moment, Thread};
-pub use tool_group::{Reported, ToolGroup, ToolStatus};
+pub use tool_group::{ActivityPill, ActivitySummary, PillTone, Reported, ToolGroup, ToolStatus};
 pub use view::{
     AgentStageNode, BloomModalNode, ChatPaneNode, ComposerNode, DeskNode, ExportPaneNode, FileStageNode, FilesPaneNode,
     HistoryStageNode, LensStripNode, ProjectsSidebarNode, QueuePaneNode, ReviewDomainCardsNode, ReviewPreviewBarNode,
@@ -101,6 +102,17 @@ enum ProjectRenameState {
     },
 }
 
+/// Ephemeral copy confirmation badge state for chat oversized code blocks.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum CopiedCodeBlock {
+    #[default]
+    None,
+    Block {
+        message_id: u64,
+        block_index: u32,
+    },
+}
+
 #[derive(Debug, Default)]
 struct DrawerViewCache {
     file_markdown_blocks: Blocks,
@@ -118,6 +130,8 @@ struct DrawerViewCache {
     bloom_export: BloomExportState,
     bloom_picker: BloomPickerState,
     git_editor: git::GitRemoteEditor,
+    expanded_code_blocks: Vec<(u64, u32)>,
+    copied_code_block: CopiedCodeBlock,
     boot_stage_synced: bool,
 }
 

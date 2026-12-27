@@ -11,7 +11,7 @@ pub use bloom_modal::BloomModalNode;
 pub use lens_strip::LensStripNode;
 pub use projects_sidebar::ProjectsSidebarNode;
 pub use right_panel::RightPanelNode;
-pub use right_panel::chat::ChatPaneNode;
+pub use right_panel::chat::{ChatPaneNode, ChatThreadNode};
 pub use right_panel::composer::ComposerNode;
 pub use right_panel::export::ExportPaneNode;
 pub use right_panel::files::FilesPaneNode;
@@ -150,6 +150,11 @@ impl DeskNode {
     #[must_use]
     pub const fn chat(node: ChatPaneNode) -> Self {
         Self::RightPanel(RightPanelNode::ChatPane(node))
+    }
+
+    #[must_use]
+    pub const fn chat_col() -> Self {
+        Self::RightPanel(RightPanelNode::ChatPane(ChatPaneNode::ChatThread(ChatThreadNode::ChatCol)))
     }
 
     /// Constructs a [`DeskNode`] inside the Right Panel's docked Composer.

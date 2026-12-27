@@ -2,7 +2,7 @@
 //! wheel, its thumb, its keys, a jump, and Tab move it and as its list changes, and where what it holds stands and is
 //! cut, read from the trees its view builds, its table, and where its layouts put each widget.
 
-use super::super::input::tests::{Ev, hit, key_down, keys, laid, point, press, release, sized};
+use super::super::input::tests::{Ev, hit, key_down, keys, laid, over, point, press, release, sized};
 use super::super::keys::Role;
 use super::super::orders::Order;
 use super::super::tests::{mono, screen};
@@ -508,8 +508,8 @@ fn the_thumb_dragged_goes_to_the_item_at_its_share_and_to_the_end_past_it() {
     frame(&mut screen, &list_keys);
     let entry = hit(&screen, &list());
 
-    // The bar is the 8 pixels at the right; its thumb, 16 pixels at least, has 84 pixels to travel.
-    press(&mut screen, entry, 196.0, 8.0);
+    // The bar is painted in the 8 pixels at the right (14px hit strip); its thumb, 28 pixels at least, has 72 pixels to travel.
+    press(&mut screen, entry, 196.0, 14.0);
     point(&mut screen, entry, PointerEvent::PointerMoved { x: 196.0, y: 50.0 });
     let halfway = stand(&screen, &list());
     point(&mut screen, entry, PointerEvent::PointerMoved { x: 500.0, y: 400.0 });
@@ -851,9 +851,9 @@ fn the_thumb_dragged_over_a_mixed_list_lands_on_the_pixel_at_its_share_and_holds
     }
     let entry = hit(&screen, &list());
 
-    // The bar is the 8 pixels at the right; its thumb, 16 pixels at least, has 84 pixels to travel. Gripped 8 pixels
-    // into it and moved to 50, its start is halfway along that travel.
-    press(&mut screen, entry, 196.0, 8.0);
+    // The bar is painted in the 8 pixels at the right; its thumb, 28 pixels at least, has 72 pixels to travel.
+    // Gripped 14 pixels into it and moved to 50, its start is halfway along that travel.
+    press(&mut screen, entry, 196.0, 14.0);
     point(&mut screen, entry, PointerEvent::PointerMoved { x: 196.0, y: 50.0 });
     let share = 0.5 * (1.0 - VIEW / whole);
     let mut landed = Vec::new();
@@ -1072,4 +1072,73 @@ fn scrollbar_modes_control_layout_gutter_and_bar_rendering() {
     let entry = hit(&hidden_overflow, &list());
     point(&mut hidden_overflow, entry, PointerEvent::Wheel { x: 25.0, y: 25.0, delta_x: 0.0, delta_y: 40.0 });
     assert_eq!(offset(&hidden_overflow, &list()), 40.0, "wheel scrolling remains active with Scrollbar::Hidden");
+}
+
+#[test]
+fn scrollbar_widened_hit_strip_grabs_and_drags_outside_painted_8px_bar() {
+    // Catches clicks landing in the 14px inward edge/gutter strip (outside the 8px painted track) failing to grab the
+    // scrollbar thumb, or hover over that strip failing to highlight and switch to Cursor::Grab without breaking
+    // resting Cursor::Default inside the content area.
+    use crate::widgets::{Drag, Scrolling};
+    use aethereal_render::draw_list::{Entry, Pointer};
+    use aethereal_window::Cursor;
+
+    let mut screen = screen();
+    let list_keys = counted(500);
+    frame(&mut screen, &list_keys);
+    frame(&mut screen, &list_keys);
+    let entry = hit(&screen, &list());
+
+    // 12px from the right edge (x = 188 on a 200px viewport) is outside the 8px painted track (192..200)
+    // but inside the 14px hit strip (186..200).
+    point(&mut screen, entry, PointerEvent::PointerMoved { x: 188.0, y: 14.0 });
+    let hovered = screen.table().state::<Scroll>(&list()).unwrap_or_default().drag;
+    assert_eq!(hovered, Drag::Hover, "moving into 14px hit strip enters hover");
+
+    frame(&mut screen, &list_keys);
+    let hit_pointer = screen.listed.get(usize::try_from(entry).unwrap_or(0)).and_then(|listed| match listed {
+        Entry::Hit { pointer, .. } => Some(pointer.clone()),
+        _ => None,
+    });
+    assert_eq!(hit_pointer, Some(Pointer::Blocks(Cursor::Grab)), "hovered scrollbar exposes Cursor::Grab");
+
+    // Pressing at x = 188 (12px from right edge) grabs and drags the thumb smoothly past halfway.
+    press(&mut screen, entry, 188.0, 14.0);
+    point(&mut screen, entry, PointerEvent::PointerMoved { x: 188.0, y: 50.0 });
+    let dragged = screen.table().state::<Scroll>(&list()).unwrap_or_default();
+    assert!(matches!(dragged, Scrolling { drag: Drag::Thumb { .. }, stand: Stand::Share(share) } if share > 0.45));
+
+    // Releasing inside the hit strip returns to Hover, and moving back into the content area returns to Idle.
+    release(&mut screen, entry, 188.0, 50.0, over(entry, 188.0, 50.0));
+    assert_eq!(screen.table().state::<Scroll>(&list()).unwrap_or_default().drag, Drag::Hover);
+    point(&mut screen, entry, PointerEvent::PointerMoved { x: 120.0, y: 50.0 });
+    assert_eq!(screen.table().state::<Scroll>(&list()).unwrap_or_default().drag, Drag::Idle);
+    frame(&mut screen, &list_keys);
+    let entry_after = hit(&screen, &list());
+    let content_pointer =
+        screen.listed.get(usize::try_from(entry_after).unwrap_or(0)).and_then(|listed| match listed {
+            Entry::Hit { pointer, .. } => Some(pointer.clone()),
+            _ => None,
+        });
+    assert_eq!(content_pointer, Some(Pointer::Blocks(Cursor::Default)), "content area keeps Cursor::Default");
+}
+
+#[test]
+fn scrollbar_thumb_keeps_at_least_28px_height_on_very_long_content() {
+    // Catches LEAST_THUMB shrinking below 28 logical pixels on a 50,000px transcript (5,000 rows x 10px):
+    // pressing at y = 26.0 lands inside a 28px thumb (keeping stand at 0.0 with grip = 26.0) rather than jumping.
+    use crate::widgets::{Drag, Scrolling};
+
+    let mut screen = screen();
+    let list_keys = counted(5_000);
+    frame(&mut screen, &list_keys);
+    frame(&mut screen, &list_keys);
+    let entry = hit(&screen, &list());
+
+    press(&mut screen, entry, 196.0, 26.0);
+    let state = screen.table().state::<Scroll>(&list()).unwrap_or_default();
+    assert!(
+        matches!(state, Scrolling { drag: Drag::Thumb { grip }, stand: Stand::Share(share) } if (grip - 26.0).abs() < 0.01 && share.abs() < 0.001),
+        "pressing at y = 26.0 on 50,000px content must grab the >=28px thumb in place without jumping, got {state:?}"
+    );
 }
