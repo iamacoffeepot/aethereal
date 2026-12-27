@@ -13,9 +13,10 @@ use aethereal_bloomery_llm::{
 use aethereal_bloomery_program::Program as _;
 use aethereal_bloomery_programs::{
     BuildStatusProgram, CaptureUiSandboxProgram, CommitWorkspace, CommitWorkspaceProgram, InspectUiSandboxProgram,
-    OpenBuildUiSandboxProgram, RequestBuild, RequestBuildProgram, SteeredEditFileOutput, SteeredEditFileProgram,
-    SubmitPatch, SubmitPatchProgram, SwarmPostBoardProgram, SwarmProposeSuggestionProgram, SwarmPublishReportProgram,
-    SwarmReadBoardProgram, SwarmSubmitArtifactProgram, SwarmSubmitVerdictProgram, WaitForBuildProgram,
+    OpenBuildUiSandboxProgram, ReadArtifactImageProgram, RequestBuild, RequestBuildProgram, SteeredEditFileOutput,
+    SteeredEditFileProgram, SubmitPatch, SubmitPatchProgram, SwarmPostBoardProgram, SwarmProposeSuggestionProgram,
+    SwarmPublishReportProgram, SwarmReadBoardProgram, SwarmSubmitArtifactProgram, SwarmSubmitVerdictProgram,
+    WaitForBuildProgram,
 };
 use aethereal_bloomery_swarm::{InfoFence, Node, NodeId, NodeKind, SlotConfig, SwarmGraph, offered_tools};
 use aethereal_bloomery_tree::Tree;
@@ -25,8 +26,7 @@ use aethereal_data::{Str, text};
 
 /// Canonical capability identifier mapped to a live Bloomery MCP program tool name.
 ///
-/// Returns `Ok(None)` only for planned capabilities whose guest program lands in a later phase
-/// (`"bloomery.read_artifact_image"`, Phase 3), and `Err` for any unrecognized capability so fencing fails closed.
+/// Fails closed (`Err`) for any unrecognized capability so fencing never silently drops or escalates tools.
 fn capability_tool_name(capability: &'static str) -> Result<Option<&'static str>, Str> {
     match capability {
         "bloomery.source_read_file" => Ok(Some("read_file")),
@@ -46,7 +46,7 @@ fn capability_tool_name(capability: &'static str) -> Result<Option<&'static str>
         "bloomery.swarm_propose_suggestion" => Ok(Some("swarm_propose_suggestion")),
         "bloomery.swarm_publish_report" => Ok(Some("swarm_publish_report")),
         "bloomery.enqueue_patch" => Ok(Some("submit_patch")),
-        "bloomery.read_artifact_image" => Ok(None),
+        "bloomery.read_artifact_image" => Ok(Some("read_artifact_image")),
         other => Err(text!("unmapped swarm capability `{other}`")),
     }
 }
@@ -325,6 +325,12 @@ fn offer_capability(
             builder
                 .offer::<CaptureUiSandboxProgram>(name, programs)
                 .map_err(|error| text!("failed to offer capture_ui_sandbox: {error:?}"))?;
+            Ok(())
+        }
+        "bloomery.read_artifact_image" => {
+            builder
+                .offer::<ReadArtifactImageProgram>(name, programs)
+                .map_err(|error| text!("failed to offer read_artifact_image: {error:?}"))?;
             Ok(())
         }
         "bloomery.swarm_read_board" => {

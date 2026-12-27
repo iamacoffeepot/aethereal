@@ -66,10 +66,11 @@ pub use submit::{
     AttentionDischargeInput, EnqueuePatch, PatchEnqueued, PatchSubmitted, SubmitPatch, SubmitPatchProgram,
 };
 pub use swarm::{
-    SwarmBoardAck, SwarmBoardSlice, SwarmPostBoard, SwarmPostBoardProgram, SwarmProposeSuggestion,
-    SwarmProposeSuggestionProgram, SwarmPublishReport, SwarmPublishReportProgram, SwarmReadBoard,
-    SwarmReadBoardProgram, SwarmReportAck, SwarmSubmissionAck, SwarmSubmitArtifact, SwarmSubmitArtifactProgram,
-    SwarmSubmitVerdict, SwarmSubmitVerdictProgram, SwarmSuggestionAck, SwarmVerdictAck,
+    ReadArtifactImage, ReadArtifactImageOutput, ReadArtifactImageProgram, SwarmBoardAck, SwarmBoardSlice,
+    SwarmPostBoard, SwarmPostBoardProgram, SwarmProposeSuggestion, SwarmProposeSuggestionProgram, SwarmPublishReport,
+    SwarmPublishReportProgram, SwarmReadBoard, SwarmReadBoardProgram, SwarmReportAck, SwarmSubmissionAck,
+    SwarmSubmitArtifact, SwarmSubmitArtifactProgram, SwarmSubmitVerdict, SwarmSubmitVerdictProgram, SwarmSuggestionAck,
+    SwarmVerdictAck,
 };
 
 #[cfg(feature = "bundle")]
@@ -123,5 +124,6 @@ aethereal_bloomery_program::bundle!(
     SwarmSubmitArtifactProgram,
     SwarmSubmitVerdictProgram,
     SwarmProposeSuggestionProgram,
-    SwarmPublishReportProgram
+    SwarmPublishReportProgram,
+    ReadArtifactImageProgram
 );

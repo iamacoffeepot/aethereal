@@ -3,6 +3,7 @@
 //! handling, and invalid payload rejection.
 
 use super::QueueBridge;
+use super::ReviewCardStore;
 use aethereal_acp::Acp;
 use aethereal_actor::{Answered, Anywhere, Beginning, Fault, Turn, actor, path};
 use aethereal_bloomery_acp::AcpSessions;
@@ -618,4 +619,105 @@ fn attach_review_card_refuses_invalid_inputs() -> Result<(), Unheard> {
     assert!(matches!(call_tool_raw::<AttachReviewCard>(&mut harness, &missing_target)?, Called::Refused(_)));
 
     Ok(())
+}
+
+#[test]
+fn atelier_visual_rounds_and_verdict_auto_attach_side_by_side_domain_review_card() {
+    // Catches QueueBridge failing to assemble Oracle reference vs. candidate visual comparisons, metric deltas, and
+    // blind panel CritiqueCard verdicts when folding an Atelier Swarm run.
+    let mut store = ReviewCardStore::default();
+    let ref_digest = aethereal_data::Digest::of(b"oracle-ref-png");
+    let r1_digest = aethereal_data::Digest::of(b"round-1-png");
+    let r2_digest = aethereal_data::Digest::of(b"round-2-png");
+    let branch = Str::from_static("branch/swarm-atelier-card-lookdev");
+    let graph = aethereal_bloomery_swarm::atelier(
+        Str::from_static("assets/hero"),
+        vec![
+            aethereal_bloomery_swarm::OracleRef::pinned(
+                Str::from_static("refs/canon.png"),
+                Str::from_static("canon"),
+                ref_digest,
+            ),
+            aethereal_bloomery_swarm::OracleRef::labeled(Str::from_static("max_triangles = 260000")),
+            aethereal_bloomery_swarm::OracleRef::labeled(Str::from_static("frame_budget_millis = 1.0")),
+        ],
+    );
+    store.record_swarm_run(&SwarmRunStarted {
+        run_id: Str::from_static("atelier-card"),
+        project_id: Str::from_static("hero"),
+        goal: Str::from_static("Hero portrait lookdev"),
+        graph,
+    });
+    store.record_swarm_transition(&SwarmNodeTransitioned {
+        run_id: Str::from_static("atelier-card"),
+        node_id: NodeId::from_static("lookdev-lane"),
+        phase: NodePhase::Done,
+        branch: Some(branch.clone()),
+        summary: aethereal_bloomery_swarm::format_summary_with_metrics(
+            "Round 1",
+            &[
+                aethereal_bloomery_swarm::MetricReadout::lower_is_better(
+                    Str::from_static("triangles"),
+                    Str::from_static("tris"),
+                    Str::from_static("274000"),
+                ),
+                aethereal_bloomery_swarm::MetricReadout::lower_is_better(
+                    Str::from_static("frame_millis"),
+                    Str::from_static("millis"),
+                    Str::from_static("1.15"),
+                ),
+            ],
+        ),
+        artifact_digests: vec![r1_digest],
+    });
+    store.record_swarm_transition(&SwarmNodeTransitioned {
+        run_id: Str::from_static("atelier-card"),
+        node_id: NodeId::from_static("lookdev-lane"),
+        phase: NodePhase::Done,
+        branch: Some(branch.clone()),
+        summary: aethereal_bloomery_swarm::format_summary_with_metrics(
+            "Round 2",
+            &[
+                aethereal_bloomery_swarm::MetricReadout::lower_is_better(
+                    Str::from_static("triangles"),
+                    Str::from_static("tris"),
+                    Str::from_static("248000"),
+                ),
+                aethereal_bloomery_swarm::MetricReadout::lower_is_better(
+                    Str::from_static("frame_millis"),
+                    Str::from_static("millis"),
+                    Str::from_static("0.82"),
+                ),
+            ],
+        ),
+        artifact_digests: vec![r2_digest],
+    });
+
+    let recorded = SwarmVerdictRecorded {
+        run_id: Str::from_static("atelier-card"),
+        gate_id: NodeId::from_static("blind-visual-panel"),
+        verdict: PanelVerdict {
+            kind: VerdictKind::Pass,
+            pass_votes: 3,
+            rework_votes: 0,
+            taste_fork_votes: 0,
+            must_fix: Vec::new(),
+            do_not_regress: vec![Str::from_static("Warm jawline shadow plane")],
+        },
+    };
+    let (resolved_branch, card) = store.record_swarm_verdict(&recorded).expect("visual domain review card");
+    assert_eq!(resolved_branch, branch);
+    assert_eq!(card.domain, ReviewDomain::Visual);
+    assert_eq!(card.comparisons.len(), 1);
+    assert_eq!(card.comparisons[0].before_blob.map(|b| b.digest()), Some(ref_digest));
+    assert_eq!(card.comparisons[0].after_blob.digest(), r2_digest);
+    assert_eq!(card.metrics.len(), 2);
+    assert_eq!(card.metrics[0].before, Some(274_000.0));
+    assert_eq!(card.metrics[0].after, 248_000.0);
+    assert_eq!(card.metrics[0].budget_limit, Some(260_000.0));
+    assert_eq!(card.metrics[0].status(), MetricStatus::Pass);
+    assert_eq!(card.metrics[1].status(), MetricStatus::Pass);
+    assert_eq!(card.critiques.len(), 1);
+    assert_eq!(card.critiques[0].verdict, CritiqueVerdict::Approve);
+    assert!(card.critiques[0].findings.iter().any(|f| f.as_str().contains("Warm jawline shadow plane")));
 }

@@ -14,6 +14,7 @@ use crate::runtime::swarm::{
 use aethereal_actor::{Fault, Level, Turn, path};
 use aethereal_bloomery_acp::{AcpSessions, BindSessionStage, HibernateSession, SetSessionConfig};
 use aethereal_bloomery_llm::{AgentProfileName, SessionCancelled, SessionId, UserPrompted};
+use aethereal_bloomery_stage::build_swarm_visual_review_card;
 use aethereal_bloomery_swarm::{NodeId, NodeKind, SlotConfig, SlotTransport, SwarmEffect};
 use aethereal_data::{Str, text};
 use core::mem;
@@ -104,12 +105,17 @@ fn execute_one_effect(
             Ok(())
         }
         SwarmEffect::EnqueuePatch { stage_id, branch, summary } => {
+            let review_card = director
+                .runs
+                .get(run_id)
+                .and_then(|state| build_swarm_visual_review_card(state, None, Some(&stage_id), None));
             director.queued_patches.push(SwarmQueuedPatch {
                 run_id: run_id.clone(),
                 project_id,
                 stage_id,
                 branch,
                 summary,
+                review_card,
             });
             Ok(())
         }

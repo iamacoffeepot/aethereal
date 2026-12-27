@@ -227,6 +227,7 @@ fn sample_swarm_nodes(stage_png: Ref<Blob>) -> Vec<StageSwarmNode> {
             turns_run: 0,
             rework_count: 0,
             artifact_digests: Vec::new(),
+            visual_rounds: Vec::new(),
         },
         StageSwarmNode {
             id: NodeId::from_static("worker-render"),
@@ -248,6 +249,7 @@ fn sample_swarm_nodes(stage_png: Ref<Blob>) -> Vec<StageSwarmNode> {
             turns_run: 4,
             rework_count: 1,
             artifact_digests: vec![stage_png.digest()],
+            visual_rounds: Vec::new(),
         },
         StageSwarmNode {
             id: NodeId::from_static("gate-code"),
@@ -272,6 +274,7 @@ fn sample_swarm_nodes(stage_png: Ref<Blob>) -> Vec<StageSwarmNode> {
             turns_run: 2,
             rework_count: 0,
             artifact_digests: Vec::new(),
+            visual_rounds: Vec::new(),
         },
         StageSwarmNode {
             id: NodeId::from_static("watcher-advisor"),
@@ -293,6 +296,7 @@ fn sample_swarm_nodes(stage_png: Ref<Blob>) -> Vec<StageSwarmNode> {
             turns_run: 1,
             rework_count: 0,
             artifact_digests: Vec::new(),
+            visual_rounds: Vec::new(),
         },
     ]
 }
@@ -348,6 +352,7 @@ fn sample_active_swarm(project_id: Str, stage_png: Ref<Blob>, board_png: Ref<Blo
                 summary: Str::from_static("Produced branch/swarm-1-worker with 2 updated shaders."),
                 rework_rounds: 1,
                 artifact_digests: vec![stage_png.digest()],
+                review_card: None,
             },
             StageSwarmStage {
                 id: StageId::from_static("stage-gate"),
@@ -358,6 +363,7 @@ fn sample_active_swarm(project_id: Str, stage_png: Ref<Blob>, board_png: Ref<Blo
                 summary: Str::from_static("Adversarial reviewer flagged one clippy warning."),
                 rework_rounds: 1,
                 artifact_digests: Vec::new(),
+                review_card: None,
             },
             StageSwarmStage {
                 id: StageId::from_static("stage-watch"),
@@ -368,6 +374,7 @@ fn sample_active_swarm(project_id: Str, stage_png: Ref<Blob>, board_png: Ref<Blo
                 summary: Str::from_static("Background read-only hygiene advisor active."),
                 rework_rounds: 0,
                 artifact_digests: Vec::new(),
+                review_card: None,
             },
         ],
         nodes: sample_swarm_nodes(stage_png),
@@ -400,7 +407,10 @@ fn sample_active_swarm(project_id: Str, stage_png: Ref<Blob>, board_png: Ref<Blo
             prompt: Str::from_static("Prefer crisp pixel outline or soft anti-aliased edge?"),
             options: vec![Str::from_static("Crisp Outline"), Str::from_static("Soft Edge")],
             artifact_digests: Vec::new(),
+            review_card: None,
         }],
+        visual_rounds: Vec::new(),
+        review_card: None,
     }
 }
 
@@ -589,5 +599,243 @@ fn verify_focused_inspectors_and_files_jump(harness: &mut Harness<Bench>, desk: 
     harness.settle();
     run(harness, 2);
     assert_eq!(harness.state(desk)?.swarm_pause_btn_label(), "Resume", "Pause must flip pill button to Resume");
+    Ok(())
+}
+
+fn submit_desk_atelier_round(
+    state: &mut aethereal_bloomery_swarm::SwarmState,
+    label: &str,
+    tris: &'static str,
+    millis: &'static str,
+    digest: aethereal_data::Digest,
+) {
+    use aethereal_bloomery_swarm::{
+        MetricReadout, SwarmEvent, SwarmNodeTransitioned, advance, format_summary_with_metrics,
+    };
+    let _ = advance(
+        state,
+        &SwarmEvent::NodeTransitioned(SwarmNodeTransitioned {
+            run_id: Str::from_static("atelier-desk"),
+            node_id: NodeId::from_static("lookdev-lane"),
+            phase: NodePhase::Done,
+            branch: Some(Str::from_static("branch/swarm-atelier-desk-lookdev")),
+            summary: format_summary_with_metrics(
+                label,
+                &[
+                    MetricReadout::lower_is_better(
+                        Str::from_static("triangles"),
+                        Str::from_static("tris"),
+                        Str::from_static(tris),
+                    ),
+                    MetricReadout::lower_is_better(
+                        Str::from_static("frame_millis"),
+                        Str::from_static("millis"),
+                        Str::from_static(millis),
+                    ),
+                ],
+            ),
+            artifact_digests: vec![digest],
+        }),
+    );
+}
+
+fn build_visual_gatekeeping_atelier_summary(
+    harness: &mut Harness<Bench>,
+    active_project: Str,
+) -> Result<StageSwarmSummary, Unheard> {
+    use aethereal_bloomery_stage::project_swarm_state;
+    use aethereal_bloomery_swarm::{
+        MustFixItem, OracleRef, PanelVerdict, SwarmEvent, SwarmRunStarted, SwarmState, SwarmTasteForkRaised,
+        SwarmVerdictRecorded, VerdictKind, advance, atelier,
+    };
+
+    let oracle_png = stage_swarm_png(harness, [82, 118, 210, 255])?;
+    let r1_png = stage_swarm_png(harness, [205, 88, 72, 255])?;
+    let r2_png = stage_swarm_png(harness, [72, 188, 126, 255])?;
+    let graph = atelier(
+        Str::from_static("assets/hero"),
+        vec![
+            OracleRef::pinned(Str::from_static("refs/hero_canon.png"), Str::from_static("canon"), oracle_png.digest()),
+            OracleRef::labeled(Str::from_static("max_triangles = 260000")),
+            OracleRef::labeled(Str::from_static("frame_budget_millis = 1.0")),
+        ],
+    );
+    let mut state = SwarmState::new(graph.clone());
+    let _ = advance(
+        &mut state,
+        &SwarmEvent::RunStarted(SwarmRunStarted {
+            run_id: Str::from_static("atelier-desk"),
+            project_id: active_project,
+            goal: Str::from_static("Hero portrait visual gatekeeping"),
+            graph,
+        }),
+    );
+    submit_desk_atelier_round(&mut state, "Round 1 render", "274000", "1.15", r1_png.digest());
+    let record_verdict = |state: &mut SwarmState, verdict: PanelVerdict| {
+        let _ = advance(
+            state,
+            &SwarmEvent::VerdictRecorded(SwarmVerdictRecorded {
+                run_id: Str::from_static("atelier-desk"),
+                gate_id: NodeId::from_static("blind-visual-panel"),
+                verdict,
+            }),
+        );
+    };
+    record_verdict(
+        &mut state,
+        PanelVerdict {
+            kind: VerdictKind::Rework,
+            pass_votes: 0,
+            rework_votes: 3,
+            taste_fork_votes: 0,
+            must_fix: vec![MustFixItem {
+                location: Str::from_static("view:three-quarter"),
+                observable_defect: Str::from_static("Jawline cast shadow too faint"),
+                concrete_fix_target: Str::from_static("Deepen chin AO by 15%"),
+            }],
+            do_not_regress: vec![Str::from_static("Eye binocular convergence")],
+        },
+    );
+    submit_desk_atelier_round(&mut state, "Round 2 render", "248000", "0.82", r2_png.digest());
+    record_verdict(
+        &mut state,
+        PanelVerdict {
+            kind: VerdictKind::TasteFork,
+            pass_votes: 2,
+            rework_votes: 0,
+            taste_fork_votes: 1,
+            must_fix: Vec::new(),
+            do_not_regress: vec![Str::from_static("Eye binocular convergence")],
+        },
+    );
+    let _ = advance(
+        &mut state,
+        &SwarmEvent::TasteForkRaised(SwarmTasteForkRaised {
+            run_id: Str::from_static("atelier-desk"),
+            fork_id: Str::from_static("fork-visual-1"),
+            gate_id: NodeId::from_static("blind-visual-panel"),
+            prompt: Str::from_static("Warm sunset rim light vs. neutral studio key?"),
+            options: vec![Str::from_static("Approve Warm Rim"), Str::from_static("Request Cool Pass")],
+            artifact_digests: vec![r2_png.digest()],
+        }),
+    );
+    Ok(project_swarm_state(&state, Str::from_static("Atelier Lookdev"), false))
+}
+
+#[test]
+fn desk_swarm_visual_gatekeeping_node_thumbnails_lightbox_rounds_and_center_visual_review_across_four_themes()
+-> Result<(), Unheard> {
+    // Catches missing inline node thumbnails on Oracle/Worker/VisualGate Topology Map nodes, broken multi-round
+    // Lightbox stepping (Oracle -> R1 -> R2) when clicking a node thumbnail, broken `Open Visual Review` handoff to
+    // Desk's Center Review surface (`DomainReviewCard` with Before/After sheets, Oracle metric deltas, blind panel
+    // CritiqueCard verdicts, and Approve & Advance -> SwarmDirector), or any layout/contrast error across all 4
+    // WorkbenchThemes (`Sumi`, `Obsidian`, `Kuro`, `Washi`).
+    use aethereal_bloomery_desk::ReviewStageNode;
+
+    let mut harness = program()?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+    let bus = harness.root::<StageBus>();
+    let active_project = Str::copy_str(harness.state(desk)?.active_stage_id());
+    let summary = build_visual_gatekeeping_atelier_summary(&mut harness, active_project)?;
+    harness.tell(bus, &StageSwarmSync { snapshot: StageSwarmSnapshot { runs: vec![summary] } })?;
+    harness.settle();
+    run(&mut harness, 2);
+
+    click_desk_node(&mut harness, desk, DeskNode::LensStrip(LensStripNode::LensSwarmTab))?;
+    click_desk_node(&mut harness, desk, DeskNode::RightPanel(RightPanelNode::PanelTabSwarm))?;
+    harness.settle();
+    run(&mut harness, 4);
+
+    // 1. Verify inline node thumbnails appear on Topology Map (Oracle, Worker, VisualGate) and audit all 4 themes.
+    let map_report = inspect(&mut harness, desk)?;
+    let topo_prefix = DeskNode::swarm_stage(SwarmStageNode::SwarmTopologyFlow).path().format_str();
+    let inline_thumb_buttons: Vec<_> = map_report
+        .nodes
+        .iter()
+        .filter(|n| n.interactive && n.path.starts_with(topo_prefix.as_str()) && n.text.contains("Inspect"))
+        .collect();
+    assert!(
+        inline_thumb_buttons.len() >= 3,
+        "expected inline node thumbnails on Oracle, Worker, and VisualGate nodes, found {}",
+        inline_thumb_buttons.len()
+    );
+    audit_all_four_themes(&mut harness, desk, "Swarm Topology Map with inline node thumbnails")?;
+
+    // 2. Click an inline node thumbnail on the Topology Map -> opens unified #1161 Lightbox with multi-round deck.
+    let thumb_path = inline_thumb_buttons[1].path.clone();
+    let _ = send_sandbox(&mut harness, desk, SandboxAction::ClickPath { path: thumb_path })?;
+    let lb_state = harness.state(desk)?.review_lightbox_state();
+    assert!(lb_state.open, "Clicking Topology Map inline node thumbnail must open unified Lightbox");
+    assert!(lb_state.items.len() >= 3, "Lightbox must load Oracle + R1 + R2 rounds for scrubbing");
+    let start_idx = lb_state.active_index;
+    key(
+        &mut harness,
+        KeyEvent::KeyDown { code: Str::from_static("ArrowLeft"), key: Str::from_static("ArrowLeft"), repeat: false },
+    )?;
+    run(&mut harness, 2);
+    assert_ne!(
+        harness.state(desk)?.review_lightbox_state().active_index,
+        start_idx,
+        "ArrowLeft must step to prior round"
+    );
+    key(
+        &mut harness,
+        KeyEvent::KeyDown { code: Str::from_static("Escape"), key: Str::from_static("Escape"), repeat: false },
+    )?;
+    run(&mut harness, 2);
+    assert!(!harness.state(desk)?.review_lightbox_state().open, "Escape must close Lightbox");
+
+    // 3. Click `Open Visual Review` on the waiting TasteFork card -> opens Desk Center Review (`StageLens::SwarmReview`)
+    //    showing #1163 DomainReviewCard (Before/After sheets, Oracle metrics, blind panel CritiqueCard verdict).
+    let fork_prefix = DeskNode::swarm(SwarmPaneNode::SwarmForksSection).path().format_str();
+    let fork_review_path = map_report
+        .nodes
+        .iter()
+        .find(|n| n.interactive && n.path.starts_with(fork_prefix.as_str()) && n.text.contains("Open Visual Review"))
+        .expect("waiting TasteFork card must render Open Visual Review button")
+        .path
+        .clone();
+    let _ = send_sandbox(&mut harness, desk, SandboxAction::ClickPath { path: fork_review_path })?;
+    assert_eq!(harness.state(desk)?.active_lens(), StageLens::SwarmReview);
+    let rev_report = inspect(&mut harness, desk)?;
+    assert!(
+        rev_report.nodes.iter().any(|n| n.text.contains("Reference vs. R2")),
+        "Center Review shows Before/After comparison"
+    );
+    assert!(rev_report.nodes.iter().any(|n| n.text.contains("Triangles")), "Center Review shows Triangles metric");
+    assert!(rev_report.nodes.iter().any(|n| n.text.contains("Frame Time")), "Center Review shows Frame Time metric");
+    assert!(
+        rev_report.nodes.iter().any(|n| n.text.contains("Portrait Autopsy Panel")),
+        "Center Review shows blind panel CritiqueCard verdict"
+    );
+    audit_all_four_themes(&mut harness, desk, "Center Visual Review DomainReviewCard for Atelier TasteFork")?;
+
+    // 4. Click a visual sheet inside Center Review -> opens unified #1161 Lightbox, then close with Escape.
+    let _ = click_button_containing(&mut harness, desk, "Before")?;
+    assert!(harness.state(desk)?.review_lightbox_state().open, "Clicking Before sheet must open unified Lightbox");
+    key(
+        &mut harness,
+        KeyEvent::KeyDown { code: Str::from_static("Escape"), key: Str::from_static("Escape"), repeat: false },
+    )?;
+    run(&mut harness, 2);
+
+    assert!(
+        !harness.state(desk)?.review_lightbox_state().open,
+        "Escape must close Review Lightbox before clicking Approve"
+    );
+    // 5. Click `Approve Warm Rim` inside Center Review -> answers TasteFork and returns to Swarm Topology Map.
+    let approve_applied = send_sandbox(
+        &mut harness,
+        desk,
+        SandboxAction::ClickPath {
+            path: DeskNode::ReviewStage(ReviewStageNode::ReviewSwarmApproveBtn).path().format_str(),
+        },
+    )?;
+    assert!(approve_applied.applied, "Approve button click must hit: {approve_applied:?}");
+    harness.settle();
+    run(&mut harness, 2);
+    assert_eq!(harness.state(desk)?.active_lens(), StageLens::Swarm, "Approving TasteFork must return to Swarm lens");
+    assert!(!harness.state(desk)?.has_swarm_forks(), "Approved TasteFork must clear from active forks");
     Ok(())
 }

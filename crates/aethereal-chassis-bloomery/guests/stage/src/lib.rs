@@ -28,7 +28,7 @@ pub use git::{
 pub use review::{
     AttachReviewCard, AudioComparison, AudioComparisonInput, CritiqueVerdict, DomainReviewAttached, DomainReviewCard,
     MetricStatus, ReviewAudioCommand, ReviewCardAttached, ReviewCritique, ReviewDomain, ReviewMetric, VisualComparison,
-    VisualComparisonInput,
+    VisualComparisonInput, blob_ref_from_digest, build_swarm_visual_review_card,
 };
 pub use sabi::{
     AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict, CostEntrySummary,
@@ -36,9 +36,10 @@ pub use sabi::{
 };
 pub use swarm::{
     StageSwarmAction, StageSwarmBoardPost, StageSwarmEdge, StageSwarmFork, StageSwarmNode, StageSwarmNodeKind,
-    StageSwarmSnapshot, StageSwarmStage, StageSwarmStatus, StageSwarmSummary, StageSwarmSync, SubscribeSwarmBridge,
-    apply_stage_swarm_action, blueprint_display_label, build_blueprint_graph, critique_card_for_role, fence_summary,
-    pause_reason_label, project_blueprint_preview, project_swarm_state, suggestion_category_label,
+    StageSwarmSnapshot, StageSwarmStage, StageSwarmStatus, StageSwarmSummary, StageSwarmSync, StageSwarmVisualRound,
+    SubscribeSwarmBridge, apply_stage_swarm_action, blueprint_display_label, build_blueprint_graph,
+    critique_card_for_role, fence_summary, pause_reason_label, project_blueprint_preview, project_swarm_state,
+    suggestion_category_label,
 };
 pub use tools::{
     MAX_STAGE_TOOLS_PER_STAGE, OfferStageTools, RESERVED_STAGE_TOOL_NAMES, StageToolWorker, StageToolsChanged,

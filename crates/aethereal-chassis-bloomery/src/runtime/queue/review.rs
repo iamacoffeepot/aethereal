@@ -7,10 +7,11 @@ use aethereal_bloomery_journal::{ArtifactRead, Batch, Blob, Cause, Journal, Read
 use aethereal_bloomery_stage::{
     AttachReviewCard, AudioComparison, AudioComparisonInput, DomainReviewAttached, DomainReviewCard,
     ReviewAudioCommand, ReviewCardAttached, ReviewCritique, ReviewDomain, VisualComparison, VisualComparisonInput,
+    build_swarm_visual_review_card,
 };
 use aethereal_bloomery_swarm::{
-    CritiqueCard, NodeKind, SwarmGraph, SwarmGraphMutated, SwarmGraphOp, SwarmNodeTransitioned, SwarmRunStarted,
-    SwarmVerdictRecorded,
+    CritiqueCard, NodeKind, SwarmEvent, SwarmGraph, SwarmGraphMutated, SwarmGraphOp, SwarmNodeTransitioned,
+    SwarmRunStarted, SwarmState, SwarmTasteForkAnswered, SwarmTasteForkRaised, SwarmVerdictRecorded, advance,
 };
 use aethereal_data::{Budget, Str, from_bytes, text};
 use aethereal_tools::{Call, Called};
@@ -30,6 +31,7 @@ const JPEG_MAGIC: &[u8] = &[0xff, 0xd8, 0xff];
 pub struct ReviewCardStore {
     branch_cards: BTreeMap<Str, Vec<DomainReviewCard>>,
     patch_cards: BTreeMap<u64, Vec<DomainReviewCard>>,
+    swarm_states: BTreeMap<Str, SwarmState>,
     swarm_gates: BTreeMap<(Str, Str), (Str, CritiqueCard)>,
     swarm_stage_branches: BTreeMap<(Str, Str), Str>,
     swarm_run_branches: BTreeMap<Str, Str>,
@@ -64,13 +66,19 @@ impl ReviewCardStore {
         combined
     }
 
-    /// Indexes every `ExpertGate` [`CritiqueCard`] from a newly started swarm run.
+    /// Indexes every `ExpertGate` [`CritiqueCard`] and initializes folded [`SwarmState`] for visual review assembly.
     pub fn record_swarm_run(&mut self, started: &SwarmRunStarted) {
         self.index_graph_gates(&started.run_id, &started.graph);
+        let mut state = SwarmState::new(started.graph.clone());
+        let _ = advance(&mut state, &SwarmEvent::RunStarted(started.clone()));
+        self.swarm_states.insert(started.run_id.clone(), state);
     }
 
     /// Applies live graph mutations so newly added or updated `ExpertGate` critique cards stay indexed.
     pub fn record_swarm_mutation(&mut self, mutated: &SwarmGraphMutated) {
+        if let Some(state) = self.swarm_states.get_mut(&mutated.run_id) {
+            let _ = advance(state, &SwarmEvent::GraphMutated(mutated.clone()));
+        }
         for op in &mutated.ops {
             match op {
                 SwarmGraphOp::AddNode(node) | SwarmGraphOp::InsertGateOnEdge { gate: node, .. } => {
@@ -93,8 +101,11 @@ impl ReviewCardStore {
         }
     }
 
-    /// Records the latest worker branch emitted by a swarm node transition so downstream gate verdicts resolve it.
+    /// Records the latest worker branch, visual artifacts, and metrics emitted by a swarm node transition.
     pub fn record_swarm_transition(&mut self, transitioned: &SwarmNodeTransitioned) {
+        if let Some(state) = self.swarm_states.get_mut(&transitioned.run_id) {
+            let _ = advance(state, &SwarmEvent::NodeTransitioned(transitioned.clone()));
+        }
         let Some(branch) = &transitioned.branch else {
             return;
         };
@@ -106,12 +117,44 @@ impl ReviewCardStore {
         if let Some((stage_id, _)) = self.swarm_gates.get(&node_key).cloned() {
             self.swarm_stage_branches.insert((transitioned.run_id.clone(), stage_id), branch.clone());
         }
+        if let Some(state) = self.swarm_states.get(&transitioned.run_id) {
+            if !state.visual_rounds.is_empty() {
+                let title = Str::from_static("Swarm Critique");
+                if let Some(assembled) = build_swarm_visual_review_card(state, Some(&title), None, None) {
+                    let list = self.branch_cards.entry(branch.clone()).or_default();
+                    upsert_swarm_review_card(list, assembled);
+                }
+            }
+        }
     }
 
-    /// Converts a `SwarmVerdictRecorded` into a [`ReviewCritique`] on the branch's Swarm Critique card.
+    /// Folds a `SwarmTasteForkRaised` event and updates the branch's visual [`DomainReviewCard`].
+    pub fn record_swarm_taste_fork_raised(&mut self, raised: &SwarmTasteForkRaised) -> Option<(Str, DomainReviewCard)> {
+        let state = self.swarm_states.get_mut(&raised.run_id)?;
+        let _ = advance(state, &SwarmEvent::TasteForkRaised(raised.clone()));
+        let branch = self.swarm_run_branches.get(&raised.run_id)?.clone();
+        let title = Str::from_static("Swarm Critique");
+        let assembled = build_swarm_visual_review_card(state, Some(&title), None, Some(raised))?;
+        let list = self.branch_cards.entry(branch.clone()).or_default();
+        upsert_swarm_review_card(list, assembled.clone());
+        Some((branch, assembled))
+    }
+
+    /// Folds a `SwarmTasteForkAnswered` event into the run's tracked [`SwarmState`].
+    pub fn record_swarm_taste_fork_answered(&mut self, answered: &SwarmTasteForkAnswered) {
+        if let Some(state) = self.swarm_states.get_mut(&answered.run_id) {
+            let _ = advance(state, &SwarmEvent::TasteForkAnswered(answered.clone()));
+        }
+    }
+
+    /// Converts a `SwarmVerdictRecorded` into a [`DomainReviewCard`] on the branch carrying visual comparisons,
+    /// Oracle metric deltas, and blind panel [`ReviewCritique`] verdicts.
     ///
     /// Returns `(branch, card)` when a branch was resolved for this swarm run.
     pub fn record_swarm_verdict(&mut self, recorded: &SwarmVerdictRecorded) -> Option<(Str, DomainReviewCard)> {
+        if let Some(state) = self.swarm_states.get_mut(&recorded.run_id) {
+            let _ = advance(state, &SwarmEvent::VerdictRecorded(recorded.clone()));
+        }
         let gate_key = (recorded.run_id.clone(), Str::copy_str(recorded.gate_id.as_str()));
         let (stage_id, card) = self.swarm_gates.get(&gate_key).cloned()?;
         let branch = self
@@ -119,6 +162,14 @@ impl ReviewCardStore {
             .get(&(recorded.run_id.clone(), stage_id))
             .or_else(|| self.swarm_run_branches.get(&recorded.run_id))
             .cloned()?;
+        if let Some(state) = self.swarm_states.get(&recorded.run_id) {
+            let title = Str::from_static("Swarm Critique");
+            if let Some(assembled) = build_swarm_visual_review_card(state, Some(&title), None, None) {
+                let list = self.branch_cards.entry(branch.clone()).or_default();
+                upsert_swarm_review_card(list, assembled.clone());
+                return Some((branch, assembled));
+            }
+        }
         let domain = ReviewDomain::infer_from_critique_card(&card);
         let critique = ReviewCritique::from_panel_verdict(&card, &recorded.verdict);
         let list = self.branch_cards.entry(branch.clone()).or_default();
@@ -260,6 +311,21 @@ pub fn apply_domain_review_attached(bridge: &mut QueueBridge, attached: &DomainR
         }
     }
     applied_to_patch
+}
+
+/// Applies one `SwarmTasteForkRaised` into [`QueueBridge`]'s review store and any matching queued patch.
+pub fn apply_swarm_taste_fork_raised(bridge: &mut QueueBridge, raised: &SwarmTasteForkRaised) -> bool {
+    let Some((branch, card)) = bridge.review_store.record_swarm_taste_fork_raised(raised) else {
+        return false;
+    };
+    let mut changed = false;
+    for record in &mut bridge.patches {
+        if record.patch.branch == branch {
+            upsert_swarm_review_card(&mut record.patch.review_cards, card.clone());
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// Applies one `SwarmVerdictRecorded` into [`QueueBridge`]'s review store and any matching queued patch.
@@ -436,6 +502,14 @@ fn parse_image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
 
 fn upsert_domain_card(list: &mut Vec<DomainReviewCard>, card: DomainReviewCard) {
     if let Some(existing) = list.iter_mut().find(|item| item.title == card.title && item.domain == card.domain) {
+        *existing = card;
+    } else {
+        list.push(card);
+    }
+}
+
+fn upsert_swarm_review_card(list: &mut Vec<DomainReviewCard>, card: DomainReviewCard) {
+    if let Some(existing) = list.iter_mut().find(|item| item.title == card.title) {
         *existing = card;
     } else {
         list.push(card);

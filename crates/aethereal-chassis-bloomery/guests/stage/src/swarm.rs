@@ -1,15 +1,22 @@
 //! `StageBus` projection and command vocabulary connecting host `SwarmDirector` and `Desk`'s Swarm Topology Map
 //! and Right Swarm Inspector (Bloomery ADR-0006 Phase 2B).
 
+use crate::review::{DomainReviewCard, build_swarm_visual_review_card};
 use aethereal_bloomery_journal::{Blob, Ref};
 use aethereal_bloomery_swarm::{
     CritiqueCard, EdgeCondition, EdgeId, InfoFence, Node, NodeId, NodeKind, NodePhase, OracleRef, PauseReason,
     QuorumRule, RoundMemoryMode, RunStatus, SlotConfig, SlotTransport, StageId, SuggestionCategory, SuggestionRecord,
-    SuggestionResolution, SuggestionStatus, SwarmBlueprint, SwarmGraph, SwarmState, adversarial_code_reviewer, atelier,
-    council, creature_silhouette_panel, crystallize, foundry, offered_tools, painterly_medium_panel, pixel_parity_gate,
-    portrait_autopsy_panel,
+    SuggestionResolution, SuggestionStatus, SwarmBlueprint, SwarmGraph, SwarmState, VerdictKind,
+    adversarial_code_reviewer, atelier, council, creature_silhouette_panel, crystallize, foundry, offered_tools,
+    painterly_medium_panel, pixel_parity_gate, portrait_autopsy_panel, select_gate_visual_rounds,
 };
 use aethereal_data::{Digest, Plain, Str, text};
+
+/// Cap on visual artifact thumbnails projected per node to keep `StageSwarmSnapshot` lean.
+const MAX_NODE_VISUAL_ROUNDS: usize = 6;
+
+/// Cap on visual artifact rounds projected across one swarm run for unified `Lightbox` stepping.
+const MAX_RUN_VISUAL_ROUNDS: usize = 16;
 
 /// High-level lifecycle status of one swarm run projected onto [`StageSwarmSummary`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
@@ -63,9 +70,27 @@ impl StageSwarmNodeKind {
     }
 }
 
+/// One visual artifact round projected for inline node thumbnails and multi-round `Lightbox` stepping (`R1 -> R2 -> R3`).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.swarm_visual_round")]
+pub struct StageSwarmVisualRound {
+    /// 1-based round number (`0` for locked Oracle reference sheets, `1` -> `R1`, `2` -> `R2`, ...).
+    pub round: u16,
+    /// Emitting or evaluating node id.
+    pub node_id: NodeId,
+    /// Owning stage id.
+    pub stage_id: StageId,
+    /// Content-addressed BLAKE3 image blob digest.
+    pub digest: Digest,
+    /// Caption displayed inside Desk's unified `Lightbox` (stage/node + round + verdict note).
+    pub caption: Str,
+    /// Compact verdict or role badge (`"Oracle"`, `"R1"`, `"Rework"`, `"Pass"`, `"TasteFork"`).
+    pub badge: Str,
+}
+
 /// Projected stage rollup rendered as both a spatial Stage container on the Topology Map and a collapsible Stage
 /// Outcome card in the Right Swarm Inspector.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Plain)]
 #[kind(name = "bloomery.stage.swarm_stage")]
 pub struct StageSwarmStage {
     pub id: StageId,
@@ -76,6 +101,7 @@ pub struct StageSwarmStage {
     pub summary: Str,
     pub rework_rounds: u16,
     pub artifact_digests: Vec<Digest>,
+    pub review_card: Option<DomainReviewCard>,
 }
 
 /// Projected node state rendered on the Topology Map and inside focused node inspectors.
@@ -101,6 +127,7 @@ pub struct StageSwarmNode {
     pub turns_run: u32,
     pub rework_count: u16,
     pub artifact_digests: Vec<Digest>,
+    pub visual_rounds: Vec<StageSwarmVisualRound>,
 }
 
 /// Directed baton edge between two projected nodes.
@@ -133,8 +160,8 @@ impl StageSwarmBoardPost {
     }
 }
 
-/// Waiting `TasteFork` owner decision projected for inline Swarm Board buttons.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+/// Waiting `TasteFork` owner decision projected for inline Swarm Board buttons and Center Visual Review.
+#[derive(Debug, Clone, PartialEq, Plain)]
 #[kind(name = "bloomery.stage.swarm_fork")]
 pub struct StageSwarmFork {
     pub fork_id: Str,
@@ -142,10 +169,11 @@ pub struct StageSwarmFork {
     pub prompt: Str,
     pub options: Vec<Str>,
     pub artifact_digests: Vec<Digest>,
+    pub review_card: Option<DomainReviewCard>,
 }
 
 /// Complete projected view of one swarm run carried inside [`StageSwarmSnapshot`].
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Plain)]
 #[kind(name = "bloomery.stage.swarm_summary")]
 pub struct StageSwarmSummary {
     pub run_id: Str,
@@ -166,6 +194,8 @@ pub struct StageSwarmSummary {
     pub board: Vec<StageSwarmBoardPost>,
     pub suggestions: Vec<SuggestionRecord>,
     pub active_forks: Vec<StageSwarmFork>,
+    pub visual_rounds: Vec<StageSwarmVisualRound>,
+    pub review_card: Option<DomainReviewCard>,
 }
 
 impl StageSwarmSummary {
@@ -189,7 +219,7 @@ impl StageSwarmSummary {
 }
 
 /// All projected swarm runs pushed from `SwarmDirector` into [`StageBus`](crate::StageBus) and observed by `Desk`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Default, PartialEq, Plain)]
 #[kind(name = "bloomery.stage.swarm_snapshot")]
 pub struct StageSwarmSnapshot {
     pub runs: Vec<StageSwarmSummary>,
@@ -244,7 +274,7 @@ pub enum StageSwarmAction {
 pub struct SubscribeSwarmBridge;
 
 /// Authoritative swarm snapshot pushed from host `SwarmDirector` into [`StageBus`](crate::StageBus).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Default, PartialEq, Plain)]
 #[kind(name = "bloomery.stage.swarm_sync")]
 pub struct StageSwarmSync {
     pub snapshot: StageSwarmSnapshot,
@@ -377,29 +407,7 @@ pub fn project_swarm_state(state: &SwarmState, title: Str, archived: bool) -> St
         RunStatus::Completed => (StageSwarmStatus::Completed, Str::empty()),
     };
 
-    let mut stages: Vec<StageSwarmStage> = state
-        .graph
-        .stages
-        .iter()
-        .map(|stage| {
-            let receipt = state.stage_receipts.get(&stage.id);
-            let status_text = receipt.map_or_else(|| Str::from_static("idle"), |r| r.status.clone());
-            let branch = receipt.and_then(|r| r.branch.clone());
-            let summary = receipt.map_or_else(Str::empty, |r| r.summary.clone());
-            let rework_rounds = receipt.map_or(0, |r| r.rework_rounds);
-            let artifact_digests = receipt.map_or_else(Vec::new, |r| r.artifact_digests.clone());
-            StageSwarmStage {
-                id: stage.id.clone(),
-                title: stage.title.clone(),
-                order: stage.order,
-                status: status_text,
-                branch,
-                summary,
-                rework_rounds,
-                artifact_digests,
-            }
-        })
-        .collect();
+    let mut stages: Vec<StageSwarmStage> = state.graph.stages.iter().map(|stage| project_stage(stage, state)).collect();
     stages.sort_by_key(|stage| stage.order);
 
     let rework_rounds = stages.iter().map(|stage| stage.rework_rounds).max().unwrap_or(0);
@@ -430,14 +438,21 @@ pub fn project_swarm_state(state: &SwarmState, title: Str, archived: bool) -> St
     let active_forks: Vec<StageSwarmFork> = state
         .active_forks
         .values()
-        .map(|fork| StageSwarmFork {
-            fork_id: fork.fork_id.clone(),
-            gate_id: fork.gate_id.clone(),
-            prompt: fork.prompt.clone(),
-            options: fork.options.clone(),
-            artifact_digests: fork.artifact_digests.clone(),
+        .map(|fork| {
+            let fork_title = text!("TasteFork · {}", fork.gate_id.as_str());
+            let review_card = build_swarm_visual_review_card(state, Some(&fork_title), None, Some(fork));
+            StageSwarmFork {
+                fork_id: fork.fork_id.clone(),
+                gate_id: fork.gate_id.clone(),
+                prompt: fork.prompt.clone(),
+                options: fork.options.clone(),
+                artifact_digests: fork.artifact_digests.clone(),
+                review_card,
+            }
         })
         .collect();
+    let visual_rounds = project_run_visual_rounds(state);
+    let review_card = build_swarm_visual_review_card(state, None, None, None);
 
     let blueprint = SwarmBlueprint::parse(state.graph.blueprint_name.as_str()).unwrap_or(SwarmBlueprint::Custom);
     let resolved_title = if title.as_str().trim().is_empty() {
@@ -465,6 +480,39 @@ pub fn project_swarm_state(state: &SwarmState, title: Str, archived: bool) -> St
         board,
         suggestions: state.suggestions.clone(),
         active_forks,
+        visual_rounds,
+        review_card,
+    }
+}
+
+fn project_stage(stage: &aethereal_bloomery_swarm::Stage, swarm: &SwarmState) -> StageSwarmStage {
+    let receipt = swarm.stage_receipts.get(&stage.id);
+    let status_text = receipt.map_or_else(|| Str::from_static("idle"), |r| r.status.clone());
+    let branch = receipt.and_then(|r| r.branch.clone());
+    let summary = receipt.map_or_else(Str::empty, |r| r.summary.clone());
+    let rework_rounds = receipt.map_or(0, |r| r.rework_rounds);
+    let artifact_digests = receipt.map_or_else(Vec::new, |r| r.artifact_digests.clone());
+    let stage_title = text!("{} · Visual Review", stage.title.as_str());
+    let has_gate_verdict = swarm.graph.nodes.iter().any(|node| {
+        node.stage_id == stage.id
+            && matches!(node.kind, NodeKind::ExpertGate { .. })
+            && swarm.gate_verdicts.contains_key(&node.id)
+    });
+    let review_card = if artifact_digests.is_empty() && !has_gate_verdict {
+        None
+    } else {
+        build_swarm_visual_review_card(swarm, Some(&stage_title), Some(&stage.id), None)
+    };
+    StageSwarmStage {
+        id: stage.id.clone(),
+        title: stage.title.clone(),
+        order: stage.order,
+        status: status_text,
+        branch,
+        summary,
+        rework_rounds,
+        artifact_digests,
+        review_card,
     }
 }
 
@@ -475,11 +523,18 @@ fn project_node(node: &Node, state: &SwarmState) -> StageSwarmNode {
     let last_summary = runtime.map_or_else(Str::empty, |rt| rt.last_summary.clone());
     let turns_run = runtime.map_or(0, |rt| rt.turns_run);
     let rework_count = runtime.map_or(0, |rt| rt.rework_count);
-    let artifact_digests = runtime.map_or_else(Vec::new, |rt| rt.artifact_digests.clone());
+    let mut artifact_digests = runtime.map_or_else(Vec::new, |rt| rt.artifact_digests.clone());
 
     let (kind, target_slice, slot_opt, critique_opt, oracles) = match &node.kind {
         NodeKind::Oracle { oracles } => {
             let labels = oracles.iter().map(|oracle| oracle.label.clone()).collect();
+            for oracle in oracles {
+                if let Some(digest) = oracle.pinned_digest {
+                    if !artifact_digests.contains(&digest) {
+                        artifact_digests.push(digest);
+                    }
+                }
+            }
             (StageSwarmNodeKind::Oracle, Str::empty(), None, None, labels)
         }
         NodeKind::Worker { target_slice, slot } => {
@@ -524,8 +579,152 @@ fn project_node(node: &Node, state: &SwarmState) -> StageSwarmNode {
         oracles,
         turns_run,
         rework_count,
-        artifact_digests,
+        artifact_digests: artifact_digests.into_iter().take(MAX_NODE_VISUAL_ROUNDS).collect(),
+        visual_rounds: project_node_visual_rounds(node, state),
     }
+}
+
+fn project_node_visual_rounds(node: &Node, state: &SwarmState) -> Vec<StageSwarmVisualRound> {
+    let mut out = Vec::new();
+    match &node.kind {
+        NodeKind::Oracle { oracles } => {
+            for oracle in oracles {
+                if let Some(digest) = oracle.pinned_digest {
+                    out.push(StageSwarmVisualRound {
+                        round: 0,
+                        node_id: node.id.clone(),
+                        stage_id: node.stage_id.clone(),
+                        digest,
+                        caption: text!("Oracle · {}", oracle.label.as_str()),
+                        badge: Str::from_static("Oracle"),
+                    });
+                }
+            }
+        }
+        NodeKind::Worker { .. } => {
+            let downstream_verdicts: Vec<&aethereal_bloomery_swarm::PanelVerdict> = state
+                .graph
+                .edges
+                .iter()
+                .filter(|edge| edge.from == node.id)
+                .filter_map(|edge| state.gate_verdicts.get(&edge.to))
+                .flatten()
+                .collect();
+            for (idx, round) in state
+                .visual_rounds
+                .iter()
+                .filter(|round| round.node_id == node.id && !round.artifact_digests.is_empty())
+                .enumerate()
+            {
+                let verdict_opt = downstream_verdicts.get(idx).copied();
+                let (badge, verdict_note) = verdict_badge_and_note(round.round, verdict_opt);
+                if let Some(digest) = round.artifact_digests.first().copied() {
+                    out.push(StageSwarmVisualRound {
+                        round: round.round,
+                        node_id: node.id.clone(),
+                        stage_id: node.stage_id.clone(),
+                        digest,
+                        caption: text!("{} · R{}{}", node.title.as_str(), round.round, verdict_note.as_str()),
+                        badge,
+                    });
+                }
+            }
+        }
+        NodeKind::ExpertGate { .. } => {
+            let history = state.gate_verdicts.get(&node.id).map_or(&[][..], Vec::as_slice);
+            let (current_round, prev_round) = select_gate_visual_rounds(state, &node.id);
+            for (idx, round) in prev_round.into_iter().chain(current_round).enumerate() {
+                let verdict_opt = history.get(idx).or_else(|| history.last());
+                let (badge, verdict_note) = verdict_badge_and_note(round.round, verdict_opt);
+                if let Some(digest) = round.artifact_digests.first().copied() {
+                    out.push(StageSwarmVisualRound {
+                        round: round.round,
+                        node_id: node.id.clone(),
+                        stage_id: node.stage_id.clone(),
+                        digest,
+                        caption: text!("{} · R{}{}", node.title.as_str(), round.round, verdict_note.as_str()),
+                        badge,
+                    });
+                }
+            }
+        }
+        NodeKind::Watcher { .. } | NodeKind::OwnerGate { .. } | NodeKind::Board => {}
+    }
+    if out.len() > MAX_NODE_VISUAL_ROUNDS {
+        let start = out.len() - MAX_NODE_VISUAL_ROUNDS;
+        out.drain(0..start);
+    }
+    out
+}
+
+fn project_run_visual_rounds(state: &SwarmState) -> Vec<StageSwarmVisualRound> {
+    let mut out = Vec::new();
+    for node in &state.graph.nodes {
+        if let NodeKind::Oracle { oracles } = &node.kind {
+            for oracle in oracles {
+                if let Some(digest) = oracle.pinned_digest {
+                    out.push(StageSwarmVisualRound {
+                        round: 0,
+                        node_id: node.id.clone(),
+                        stage_id: node.stage_id.clone(),
+                        digest,
+                        caption: text!("Oracle Reference · {}", oracle.label.as_str()),
+                        badge: Str::from_static("Oracle"),
+                    });
+                }
+            }
+        }
+    }
+
+    let all_verdicts: Vec<&aethereal_bloomery_swarm::PanelVerdict> =
+        state.gate_verdicts.values().flat_map(|list| list.iter()).collect();
+    for (round_idx, round) in state.visual_rounds.iter().enumerate() {
+        let verdict_opt = all_verdicts.get(round_idx).copied().or_else(|| all_verdicts.last().copied());
+        let (badge, verdict_note) = verdict_badge_and_note(round.round, verdict_opt);
+        let stage_title = state
+            .graph
+            .stages
+            .iter()
+            .find(|stage| stage.id == round.stage_id)
+            .map_or(round.stage_id.as_str(), |stage| stage.title.as_str());
+        for (view_idx, digest) in round.artifact_digests.iter().enumerate() {
+            let caption = if round.artifact_digests.len() > 1 {
+                text!("{stage_title} · R{} · View {}{}", round.round, view_idx + 1, verdict_note.as_str())
+            } else {
+                text!("{stage_title} · R{}{}", round.round, verdict_note.as_str())
+            };
+            out.push(StageSwarmVisualRound {
+                round: round.round,
+                node_id: round.node_id.clone(),
+                stage_id: round.stage_id.clone(),
+                digest: *digest,
+                caption,
+                badge: badge.clone(),
+            });
+        }
+    }
+    if out.len() > MAX_RUN_VISUAL_ROUNDS {
+        let start = out.len() - MAX_RUN_VISUAL_ROUNDS;
+        out.drain(0..start);
+    }
+    out
+}
+
+fn verdict_badge_and_note(round: u16, verdict: Option<&aethereal_bloomery_swarm::PanelVerdict>) -> (Str, Str) {
+    let Some(panel) = verdict else {
+        return (text!("R{round}"), Str::empty());
+    };
+    let label = match panel.kind {
+        VerdictKind::Pass => "Pass",
+        VerdictKind::Rework => "Rework",
+        VerdictKind::Analysis => "Analysis",
+        VerdictKind::TasteFork => "TasteFork",
+    };
+    let note = panel.must_fix.first().map_or_else(
+        || text!(" · {label} ({} pass)", panel.pass_votes),
+        |first| text!(" · {label}: {}", first.observable_defect.as_str()),
+    );
+    (text!("R{round} · {label}"), note)
 }
 
 fn extract_slot_fields(slot: &SlotConfig) -> (Str, Str, Str, Str) {
@@ -760,6 +959,7 @@ fn apply_inject_gate_action(
         turns_run: 0,
         rework_count: 0,
         artifact_digests: Vec::new(),
+        visual_rounds: Vec::new(),
     });
 
     let split_edge =

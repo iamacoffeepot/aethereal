@@ -27,6 +27,12 @@ impl Desk {
     }
 
     pub fn select_review_lens_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.drawer_cache.domain_review.swarm_review.is_some() && self.open_review.patch_id().is_none() {
+            self.set_active_lens(StageLens::SwarmReview, turn)?;
+            self.sync_stage_rect(turn)?;
+            self.settle_focus();
+            return Ok(());
+        }
         let Some(patch_id) = self.open_review.patch_id() else {
             return Ok(());
         };
@@ -201,6 +207,13 @@ impl Desk {
     }
 
     pub fn close_patch_review_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if self.is_swarm_review_active() {
+            self.review_lightbox.close();
+            self.drawer_cache.domain_review.swarm_review = None;
+            self.refresh_review_domain_cache();
+            self.active_lens = StageLens::Swarm;
+            return self.sync_stage_rect(turn);
+        }
         if let Some(patch_id) = self.open_review.close() {
             self.review_lightbox.close();
             self.drawer_cache.domain_review.reset_for_patch();
@@ -211,6 +224,12 @@ impl Desk {
             }
             if matches!(self.active_lens, StageLens::Review { .. }) {
                 self.active_lens = StageLens::Game;
+            }
+        } else if self.drawer_cache.domain_review.swarm_review.take().is_some() {
+            self.review_lightbox.close();
+            self.refresh_review_domain_cache();
+            if self.active_lens == StageLens::SwarmReview {
+                self.active_lens = StageLens::Swarm;
             }
         }
         self.sync_stage_rect(turn)

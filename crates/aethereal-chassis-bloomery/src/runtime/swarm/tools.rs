@@ -4,16 +4,22 @@
 //! `swarm_submit_verdict`, `swarm_propose_suggestion`, and `swarm_publish_report`) backed by durable
 //! `bloomery.swarm.*` journal appends.
 
-use crate::runtime::swarm::{AppendAck, INPUT_BYTES, PendingAppend, PendingEvent, SwarmDirector};
-use aethereal_actor::{Fault, Reply, Turn};
+use crate::runtime::swarm::images::{MAX_ARTIFACT_IMAGE_BYTES, validate_artifact_image};
+use crate::runtime::swarm::{
+    AppendAck, ArtifactReadContext, INPUT_BYTES, PendingAppend, PendingEvent, PendingImageRead, SwarmDirector,
+};
+use aethereal_actor::{Answered, Fault, Reply, Turn, path};
+use aethereal_bloomery_journal::{ArtifactRead, Blob, Journal, ReadArtifact};
+use aethereal_bloomery_program::unpack;
 use aethereal_bloomery_programs::{
-    SwarmBoardAck, SwarmBoardSlice, SwarmPostBoard, SwarmProposeSuggestion, SwarmPublishReport, SwarmReadBoard,
-    SwarmReportAck, SwarmSubmissionAck, SwarmSubmitArtifact, SwarmSubmitVerdict, SwarmSuggestionAck, SwarmVerdictAck,
+    ReadArtifactImage, ReadArtifactImageOutput, SwarmBoardAck, SwarmBoardSlice, SwarmPostBoard, SwarmProposeSuggestion,
+    SwarmPublishReport, SwarmReadBoard, SwarmReportAck, SwarmSubmissionAck, SwarmSubmitArtifact, SwarmSubmitVerdict,
+    SwarmSuggestionAck, SwarmVerdictAck,
 };
 use aethereal_bloomery_swarm::{
     NodeId, NodeKind, NodePhase, QuorumRule, SwarmBoardPosted, SwarmNodeTransitioned, SwarmRunCompleted,
     SwarmSuggestionProposed, SwarmTasteForkRaised, SwarmVerdictRecorded, Verdict, VerdictKind,
-    aggregate_panel_verdicts,
+    aggregate_panel_verdicts, format_summary_with_metrics, select_gate_visual_rounds,
 };
 use aethereal_data::{Budget, Digest, Str, from_bytes, text, to_bytes};
 use aethereal_tools::{Call, Called, ToolSpec};
@@ -31,6 +37,7 @@ pub fn handle_tool_call(
         name if name == <SwarmSubmitVerdict as ToolSpec>::NAME => handle_submit_verdict(director, call, turn),
         name if name == <SwarmProposeSuggestion as ToolSpec>::NAME => handle_propose_suggestion(director, call, turn),
         name if name == <SwarmPublishReport as ToolSpec>::NAME => handle_publish_report(director, call, turn),
+        name if name == <ReadArtifactImage as ToolSpec>::NAME => handle_read_artifact_image(director, call, turn),
         _ => Ok(Reply::Now(Called::Refused(text!("SwarmDirector has no tool named `{}`", call.tool)))),
     }
 }
@@ -124,14 +131,25 @@ fn handle_submit_artifact(
         ))));
     }
 
+    let mut artifact_digests = request.artifact_digests;
+    let slot_session =
+        director.slot_sessions.get(&(request.run_id.clone(), request.node_id.clone())).map(|b| b.session.clone());
+    if let Some(session) = slot_session {
+        for captured in director.take_session_captured_digests(&session) {
+            if !artifact_digests.contains(&captured) {
+                artifact_digests.push(captured);
+            }
+        }
+    }
+    let summary = format_summary_with_metrics(request.summary.as_str(), &request.metrics);
     let note = text!("Recorded artifact submission for node `{}`", request.node_id.as_str());
     let event = SwarmNodeTransitioned {
         run_id: request.run_id,
         node_id: request.node_id,
         phase: NodePhase::Done,
         branch: request.branch,
-        summary: request.summary,
-        artifact_digests: request.artifact_digests,
+        summary,
+        artifact_digests,
     };
     let output_bytes = to_bytes(&SwarmSubmissionAck { accepted: true, note })?;
     let (held, later) = turn.hold();
@@ -183,8 +201,13 @@ fn handle_submit_verdict(
         }
     };
     let total_turns = state.total_turns;
-    let stage_digests =
-        state.stage_receipts.get(&node.stage_id).map_or_else(Vec::new, |receipt| receipt.artifact_digests.clone());
+    let mut stage_digests = select_gate_visual_rounds(state, &request.gate_id)
+        .0
+        .map_or_else(Vec::new, |round| round.artifact_digests.clone());
+    if stage_digests.is_empty() {
+        stage_digests =
+            state.stage_receipts.get(&node.stage_id).map_or_else(Vec::new, |receipt| receipt.artifact_digests.clone());
+    }
 
     let verdict = Verdict {
         judge_id: request.judge_id.clone(),
@@ -383,4 +406,114 @@ fn handle_publish_report(
         turn,
     )?;
     Ok(Reply::Later(later))
+}
+
+fn handle_read_artifact_image(
+    director: &mut SwarmDirector,
+    call: &Call,
+    turn: &mut Turn<'_, SwarmDirector>,
+) -> Result<Reply<Called>, Fault> {
+    let input = turn.read(&call.input);
+    let request = match from_bytes::<ReadArtifactImage>(input, &mut Budget::new(INPUT_BYTES)) {
+        Ok(request) => request,
+        Err(fault) => {
+            return Ok(Reply::Now(Called::Refused(text!("invalid `read_artifact_image` input: {fault}"))));
+        }
+    };
+
+    let read_id = director.alloc_image_read_id();
+    let (held, later) = turn.hold();
+    director.pending_image_reads.insert(read_id, PendingImageRead { held, digest: request.digest });
+    turn.to(path::<Journal>(())).ask(
+        &ReadArtifact { digest: request.digest },
+        &ArtifactReadContext::ImageTool { read_id, digest: request.digest },
+    )?;
+    Ok(Reply::Later(later))
+}
+
+/// Resolves a pending `read_artifact_image` tool call once `Journal` returns the content-addressed blob.
+pub fn finish_read_artifact_image(
+    director: &mut SwarmDirector,
+    read_id: u64,
+    digest: Digest,
+    answered: Answered<ArtifactRead>,
+    turn: &mut Turn<'_, SwarmDirector>,
+) -> Result<(), Fault> {
+    let Some(pending) = director.pending_image_reads.remove(&read_id) else {
+        return Ok(());
+    };
+
+    let payload = match answered {
+        Answered::Yes(ArtifactRead::Found { payload, .. }) => payload,
+        Answered::Yes(ArtifactRead::Missing) => {
+            turn.answer(
+                pending.held,
+                &Called::Refused(text!("artifact image digest `{digest}` not found in Journal")),
+            )?;
+            return Ok(());
+        }
+        Answered::Yes(ArtifactRead::Corrupt | ArtifactRead::Failed) => {
+            turn.answer(
+                pending.held,
+                &Called::Refused(text!("artifact image digest `{digest}` could not be read cleanly from Journal")),
+            )?;
+            return Ok(());
+        }
+        Answered::No(why) => {
+            turn.answer(
+                pending.held,
+                &Called::Refused(text!("Journal did not answer ReadArtifact for `{digest}`: {why:?}")),
+            )?;
+            return Ok(());
+        }
+    };
+
+    let raw_payload = turn.read(&payload);
+    if raw_payload.len() > MAX_ARTIFACT_IMAGE_BYTES.saturating_add(4096) {
+        turn.answer(
+            pending.held,
+            &Called::Refused(text!("artifact image blob exceeds maximum cap of {} bytes", MAX_ARTIFACT_IMAGE_BYTES)),
+        )?;
+        return Ok(());
+    }
+
+    let Ok(Blob(image_bytes)) = unpack::<Blob>(raw_payload) else {
+        turn.answer(
+            pending.held,
+            &Called::Refused(text!(
+                "artifact `{digest}` is not a binary image Blob (source/event artifacts are blocked)"
+            )),
+        )?;
+        return Ok(());
+    };
+
+    let validated = match validate_artifact_image(&image_bytes) {
+        Ok(validated) => validated,
+        Err(reason) => {
+            turn.answer(pending.held, &Called::Refused(reason))?;
+            return Ok(());
+        }
+    };
+
+    let bytes_length = u64::try_from(image_bytes.len()).unwrap_or(u64::MAX);
+    let digest_text = text!("{digest}");
+    let short_digest = &digest_text.as_str()[..digest_text.len().min(12)];
+    let caption = text!(
+        "Visual artifact {short_digest} ({}, {}x{} pixels, {bytes_length} bytes)",
+        validated.media_type.mime_str(),
+        validated.width_pixels,
+        validated.height_pixels
+    );
+    let output = ReadArtifactImageOutput {
+        media_type: validated.media_type,
+        width_pixels: validated.width_pixels,
+        height_pixels: validated.height_pixels,
+        bytes_length,
+        text: caption,
+        bytes: image_bytes,
+    };
+    let encoded = to_bytes(&output)?;
+    let called = Called::output(turn, encoded);
+    turn.answer(pending.held, &called)?;
+    Ok(())
 }

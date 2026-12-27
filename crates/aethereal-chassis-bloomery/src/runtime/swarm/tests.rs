@@ -13,9 +13,12 @@ use aethereal_actor::{ActorRef, Answered};
 use aethereal_bloomery_acp::{AcpSessions, PermissionPolicy, SessionStage};
 use aethereal_bloomery_journal::{
     Append, Appended, Batch, Blob, Cause, EntriesRead, Entry, GetHead, HeadIs, HeadMoved, Journal, JournalSettings,
-    ReadEntries, Seq,
+    ReadEntries, Ref, Seq,
 };
-use aethereal_bloomery_llm::{SessionCancelled, SessionOpened, UserPrompted};
+use aethereal_bloomery_llm::{
+    MediaRef, MediaType, SessionCancelled, SessionId, SessionOpened, ToolCallInput, ToolCallSettled, ToolName,
+    UserPrompted,
+};
 use aethereal_bloomery_program::Driver;
 use aethereal_bloomery_programs::{
     SwarmPostBoard, SwarmProposeSuggestion, SwarmPublishReport, SwarmReadBoard, SwarmSubmitArtifact, SwarmSubmitVerdict,
@@ -33,6 +36,7 @@ use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{MAIN_SOURCE, RELEASE_HEAD, Release, ReleaseVersion, TREE_PROGRAMS_KEY};
 use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::waiting::{self, BUDGET};
+use aethereal_data::Digest;
 use aethereal_data::{Budget, FixedStr, Kind, Plain, Str, from_bytes, text, to_bytes};
 use aethereal_mcp::Mcp;
 use aethereal_process::Processes;
@@ -455,6 +459,7 @@ fn tool_round_trips_board_artifact_multipanel_verdict_and_dedupe() -> Result<(),
             branch: Some(text!("branch/swarm-atelier-1-lookdev-lane")),
             summary: text!("Hero turnaround v1"),
             artifact_digests: Vec::new(),
+            metrics: Vec::new(),
         },
     )?;
     assert!(submitted.accepted);
@@ -842,6 +847,7 @@ fn visual_only_and_read_only_watcher_enforce_strict_tool_fences() -> Result<(), 
             branch: Some(text!("branch/swarm-atelier-fence-lookdev-lane")),
             summary: text!("Rendered 3 views"),
             artifact_digests: Vec::new(),
+            metrics: Vec::new(),
         },
     )?;
 
@@ -861,13 +867,15 @@ fn visual_only_and_read_only_watcher_enforce_strict_tool_fences() -> Result<(), 
     assert_permission_fence(
         visual_opened,
         InfoFence::VisualOnly,
-        "mcp__bloomery__swarm_submit_verdict",
+        "mcp__bloomery__read_artifact_image",
         &[
             "mcp__bloomery__read_file",
             "mcp__bloomery__edit_file",
             "mcp__bloomery__search_tree",
             "mcp__bloomery__commit_workspace",
             "mcp__bloomery__submit_patch",
+            "mcp__bloomery__swarm_read_board",
+            "mcp__bloomery__swarm_post_board",
         ],
     );
     assert_permission_fence(
@@ -1232,5 +1240,536 @@ fn assert_diff_branch_output_and_readonly(harness: &mut Harness<Headless>, head_
         panic!("GetHead failed");
     };
     assert_eq!(head_after, head_before, "diff_branch must be strictly read-only and never append to Journal");
+    Ok(())
+}
+
+const TEST_JPEG_4X2: &[u8] = &[
+    255, 216, 255, 224, 0, 16, 74, 70, 73, 70, 0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 255, 219, 0, 67, 0, 2, 1, 1, 1, 1, 1, 2,
+    1, 1, 1, 2, 2, 2, 2, 2, 4, 3, 2, 2, 2, 2, 5, 4, 4, 3, 4, 6, 5, 6, 6, 6, 5, 6, 6, 6, 7, 9, 8, 6, 7, 9, 7, 6, 6, 8,
+    11, 8, 9, 10, 10, 10, 10, 10, 6, 8, 11, 12, 11, 10, 12, 9, 10, 10, 10, 255, 219, 0, 67, 1, 2, 2, 2, 2, 2, 2, 5, 3,
+    3, 5, 10, 7, 6, 7, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10,
+    10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 10, 255, 192,
+    0, 17, 8, 0, 2, 0, 4, 3, 1, 34, 0, 2, 17, 1, 3, 17, 1, 255, 196, 0, 31, 0, 0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0,
+    0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 255, 196, 0, 181, 16, 0, 2, 1, 3, 3, 2, 4, 3, 5, 5, 4, 4, 0, 0, 1,
+    125, 1, 2, 3, 0, 4, 17, 5, 18, 33, 49, 65, 6, 19, 81, 97, 7, 34, 113, 20, 50, 129, 145, 161, 8, 35, 66, 177, 193,
+    21, 82, 209, 240, 36, 51, 98, 114, 130, 9, 10, 22, 23, 24, 25, 26, 37, 38, 39, 40, 41, 42, 52, 53, 54, 55, 56, 57,
+    58, 67, 68, 69, 70, 71, 72, 73, 74, 83, 84, 85, 86, 87, 88, 89, 90, 99, 100, 101, 102, 103, 104, 105, 106, 115,
+    116, 117, 118, 119, 120, 121, 122, 131, 132, 133, 134, 135, 136, 137, 138, 146, 147, 148, 149, 150, 151, 152, 153,
+    154, 162, 163, 164, 165, 166, 167, 168, 169, 170, 178, 179, 180, 181, 182, 183, 184, 185, 186, 194, 195, 196, 197,
+    198, 199, 200, 201, 202, 210, 211, 212, 213, 214, 215, 216, 217, 218, 225, 226, 227, 228, 229, 230, 231, 232, 233,
+    234, 241, 242, 243, 244, 245, 246, 247, 248, 249, 250, 255, 196, 0, 31, 1, 0, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0,
+    0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 255, 196, 0, 181, 17, 0, 2, 1, 2, 4, 4, 3, 4, 7, 5, 4, 4, 0, 1, 2,
+    119, 0, 1, 2, 3, 17, 4, 5, 33, 49, 6, 18, 65, 81, 7, 97, 113, 19, 34, 50, 129, 8, 20, 66, 145, 161, 177, 193, 9,
+    35, 51, 82, 240, 21, 98, 114, 209, 10, 22, 36, 52, 225, 37, 241, 23, 24, 25, 26, 38, 39, 40, 41, 42, 53, 54, 55,
+    56, 57, 58, 67, 68, 69, 70, 71, 72, 73, 74, 83, 84, 85, 86, 87, 88, 89, 90, 99, 100, 101, 102, 103, 104, 105, 106,
+    115, 116, 117, 118, 119, 120, 121, 122, 130, 131, 132, 133, 134, 135, 136, 137, 138, 146, 147, 148, 149, 150, 151,
+    152, 153, 154, 162, 163, 164, 165, 166, 167, 168, 169, 170, 178, 179, 180, 181, 182, 183, 184, 185, 186, 194, 195,
+    196, 197, 198, 199, 200, 201, 202, 210, 211, 212, 213, 214, 215, 216, 217, 218, 226, 227, 228, 229, 230, 231, 232,
+    233, 234, 242, 243, 244, 245, 246, 247, 248, 249, 250, 255, 218, 0, 12, 3, 1, 0, 2, 17, 3, 17, 0, 63, 0, 249, 126,
+    138, 40, 175, 196, 207, 245, 0, 255, 217,
+];
+
+fn encode_test_png_rgba(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc: u32 = 0xffff_ffff;
+        for &byte in data {
+            crc ^= u32::from(byte);
+            for _ in 0..8 {
+                if (crc & 1) != 0 {
+                    crc = (crc >> 1) ^ 0xedb8_8320;
+                } else {
+                    crc >>= 1;
+                }
+            }
+        }
+        !crc
+    }
+    fn push_chunk(out: &mut Vec<u8>, chunk_type: [u8; 4], payload: &[u8]) {
+        out.extend_from_slice(&u32::try_from(payload.len()).unwrap_or(0).to_be_bytes());
+        out.extend_from_slice(&chunk_type);
+        out.extend_from_slice(payload);
+        let mut crc_buf = Vec::with_capacity(4 + payload.len());
+        crc_buf.extend_from_slice(&chunk_type);
+        crc_buf.extend_from_slice(payload);
+        out.extend_from_slice(&crc32(&crc_buf).to_be_bytes());
+    }
+    fn adler32(data: &[u8]) -> u32 {
+        let mut s1: u32 = 1;
+        let mut s2: u32 = 0;
+        for &b in data {
+            s1 = (s1 + u32::from(b)) % 65_521;
+            s2 = (s2 + s1) % 65_521;
+        }
+        (s2 << 16) | s1
+    }
+
+    let mut png = Vec::new();
+    png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    let mut ihdr = Vec::with_capacity(13);
+    ihdr.extend_from_slice(&width.to_be_bytes());
+    ihdr.extend_from_slice(&height.to_be_bytes());
+    ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+    push_chunk(&mut png, *b"IHDR", &ihdr);
+
+    let row_bytes = usize::try_from(width).unwrap_or(0) * 4;
+    let mut raw = Vec::with_capacity((row_bytes + 1) * usize::try_from(height).unwrap_or(0));
+    for _ in 0..height {
+        raw.extend_from_slice(&[0]);
+        for _ in 0..width {
+            raw.extend_from_slice(&rgba);
+        }
+    }
+    let mut zlib = Vec::with_capacity(raw.len() + 11);
+    zlib.extend_from_slice(&[0x78, 0x01, 0x01]);
+    let len16 = u16::try_from(raw.len()).unwrap_or(0);
+    zlib.extend_from_slice(&len16.to_le_bytes());
+    zlib.extend_from_slice(&(!len16).to_le_bytes());
+    zlib.extend_from_slice(&raw);
+    zlib.extend_from_slice(&adler32(&raw).to_be_bytes());
+    push_chunk(&mut png, *b"IDAT", &zlib);
+    push_chunk(&mut png, *b"IEND", &[]);
+    png
+}
+
+fn encode_test_webp_vp8l(width: u32, height: u32) -> Vec<u8> {
+    let w_minus = (width - 1) & 0x3fff;
+    let h_minus = (height - 1) & 0x3fff;
+    let bits: u32 = w_minus | (h_minus << 14);
+    let mut chunk = vec![0x2f];
+    chunk.extend_from_slice(&bits.to_le_bytes());
+    chunk.extend_from_slice(&[0x00, 0x00, 0x00]);
+    let riff_size = u32::try_from(4 + 8 + chunk.len()).unwrap_or(0);
+    let mut webp = Vec::new();
+    webp.extend_from_slice(b"RIFF");
+    webp.extend_from_slice(&riff_size.to_le_bytes());
+    webp.extend_from_slice(b"WEBP");
+    webp.extend_from_slice(b"VP8L");
+    webp.extend_from_slice(&u32::try_from(chunk.len()).unwrap_or(0).to_le_bytes());
+    webp.extend_from_slice(&chunk);
+    webp
+}
+
+fn stage_journal_blob(harness: &mut Harness<Headless>, bytes: Vec<u8>) -> Result<Ref<Blob>, Unheard> {
+    let journal = harness.root::<Journal>();
+    let mut batch = Batch::new();
+    let blob_ref = batch.stage(&Blob(bytes)).expect("stage blob");
+    let anchor = aethereal_bloomery_stage::StageSwarmBoardPost {
+        seq: 0,
+        author: Str::from_static("test-seed"),
+        kind: Str::from_static("artifact"),
+        body: Str::from_static("staged test blob"),
+        image_blob: Some(blob_ref),
+        artifact_digests: vec![blob_ref.digest()],
+    };
+    batch.event(&anchor, Cause::Seed).expect("stage anchor event");
+    let encoded = to_bytes(&batch).expect("encode blob batch");
+
+    let head_asked = harness.ask(journal, &GetHead)?;
+    harness.settle_blocking();
+    let Answered::Yes(HeadIs { head }) = harness.answer(head_asked)? else {
+        panic!("GetHead failed");
+    };
+    let mut expect_head = head;
+    for _ in 0..8 {
+        let handle = harness.put(encoded.clone())?;
+        let asked = harness.ask(journal, &Append { expect_head, batch: handle })?;
+        settle_swarm(harness);
+        match harness.answer(asked)? {
+            Answered::Yes(Appended::Committed { .. }) => return Ok(blob_ref),
+            Answered::Yes(Appended::HeadMoved { actual }) => expect_head = actual,
+            other => panic!("unexpected Append reply: {other:?}"),
+        }
+    }
+    panic!("could not commit staged blob");
+}
+
+fn call_tool_raw<T: ToolSpec<Input = T> + Plain>(
+    harness: &mut Harness<Headless>,
+    input: &T,
+) -> Result<Called, Unheard> {
+    let tools = harness.root::<Tools>();
+    let list_asked = harness.ask(tools, &ListTools)?;
+    harness.settle_blocking();
+    let Answered::Yes(listed) = harness.answer(list_asked)? else {
+        panic!("ListTools failed");
+    };
+    let encoded = to_bytes(input).expect("encode tool input");
+    let handle = harness.put(encoded)?;
+    let asked = harness.ask(
+        tools,
+        &CallTool { tool: Str::from_static(T::NAME), revision: listed.revision, input: handle, caller: Caller::Owner },
+    )?;
+    settle_swarm(harness);
+    let Answered::Yes(called) = harness.answer(asked)? else {
+        panic!("CallTool unanswered for `{}`", T::NAME);
+    };
+    Ok(called)
+}
+
+#[test]
+fn read_artifact_image_validates_png_jpeg_webp_and_rejects_non_image_and_oversized_blobs() -> Result<(), Unheard> {
+    // Catches `read_artifact_image` failing to load real PNG/JPEG/WebP blobs by Digest, failing to extract
+    // dimensions, or leaking non-image text/source or oversized blobs past the host VisualOnly fence.
+    use aethereal_bloomery_llm::MediaType;
+    use aethereal_bloomery_programs::{ReadArtifactImage, ReadArtifactImageOutput};
+
+    let (mut harness, _dir) = build_swarm_harness("read-artifact-image")?;
+    let _head = seed_genesis_heads(&mut harness)?;
+
+    let png_bytes = encode_test_png_rgba(12, 8, [44, 180, 120, 255]);
+    let png_ref = stage_journal_blob(&mut harness, png_bytes.clone())?;
+    let jpeg_ref = stage_journal_blob(&mut harness, TEST_JPEG_4X2.to_vec())?;
+    let webp_bytes = encode_test_webp_vp8l(16, 10);
+    let webp_ref = stage_journal_blob(&mut harness, webp_bytes.clone())?;
+    let source_ref = stage_journal_blob(&mut harness, b"fn secret_source() -> u32 { 42 }".to_vec())?;
+    let bad_png_ref = stage_journal_blob(&mut harness, b"\x89PNG\r\n\x1a\ncorrupted".to_vec())?;
+    let oversized_ref = stage_journal_blob(&mut harness, vec![0u8; super::images::MAX_ARTIFACT_IMAGE_BYTES + 64])?;
+
+    let png_out: ReadArtifactImageOutput =
+        call_swarm_tool::<ReadArtifactImage>(&mut harness, &ReadArtifactImage { digest: png_ref.digest() })?;
+    assert_eq!(png_out.media_type, MediaType::ImagePng);
+    assert_eq!((png_out.width_pixels, png_out.height_pixels), (12, 8));
+    assert_eq!(png_out.bytes, png_bytes);
+
+    let jpeg_out: ReadArtifactImageOutput =
+        call_swarm_tool::<ReadArtifactImage>(&mut harness, &ReadArtifactImage { digest: jpeg_ref.digest() })?;
+    assert_eq!(jpeg_out.media_type, MediaType::ImageJpeg);
+    assert_eq!((jpeg_out.width_pixels, jpeg_out.height_pixels), (4, 2));
+
+    let webp_out: ReadArtifactImageOutput =
+        call_swarm_tool::<ReadArtifactImage>(&mut harness, &ReadArtifactImage { digest: webp_ref.digest() })?;
+    assert_eq!(webp_out.media_type, MediaType::ImageWebp);
+    assert_eq!((webp_out.width_pixels, webp_out.height_pixels), (16, 10));
+    assert_eq!(webp_out.bytes, webp_bytes);
+
+    for (label, digest) in [
+        ("source text", source_ref.digest()),
+        ("corrupted PNG", bad_png_ref.digest()),
+        ("oversized blob", oversized_ref.digest()),
+        ("missing digest", Digest::of(b"missing-blob")),
+    ] {
+        let reply = call_tool_raw(&mut harness, &ReadArtifactImage { digest })?;
+        assert!(matches!(reply, Called::Refused(_)), "read_artifact_image must refuse {label}, got: {reply:?}");
+    }
+
+    Ok(())
+}
+
+fn submit_atelier_lookdev_round(
+    harness: &mut Harness<Headless>,
+    summary: &str,
+    digest: Digest,
+    triangles: &str,
+    frame_millis: &str,
+) -> Result<(), Unheard> {
+    use aethereal_bloomery_swarm::MetricReadout;
+    let _ = call_swarm_tool::<SwarmSubmitArtifact>(
+        harness,
+        &SwarmSubmitArtifact {
+            run_id: text!("atelier-v3"),
+            node_id: NodeId::from_static("lookdev-lane"),
+            branch: Some(text!("branch/swarm-atelier-v3-lookdev")),
+            summary: text!("{summary}"),
+            artifact_digests: vec![digest],
+            metrics: vec![
+                MetricReadout::lower_is_better(text!("triangles"), text!("tris"), text!("{triangles}")),
+                MetricReadout::lower_is_better(text!("frame_millis"), text!("millis"), text!("{frame_millis}")),
+            ],
+        },
+    )?;
+    Ok(())
+}
+
+fn append_captured_sandbox_png(
+    harness: &mut Harness<Headless>,
+    session: SessionId,
+    png_ref: Ref<Blob>,
+) -> Result<(), Unheard> {
+    let journal = harness.root::<Journal>();
+    let mut cap_batch = Batch::new();
+    cap_batch
+        .event(
+            &ToolCallSettled {
+                session,
+                tool_use_id: text!("cap-1"),
+                tool_name: ToolName::parse("capture_ui_sandbox").expect("tool name"),
+                input: ToolCallInput::Omitted,
+                content: text!("Captured 16x12"),
+                attachments: vec![MediaRef { media_type: MediaType::ImagePng, data: png_ref }],
+                is_error: false,
+                slot_updates: BTreeMap::new(),
+            },
+            Cause::Seed,
+        )
+        .expect("stage ToolCallSettled");
+    let cap_bytes = to_bytes(&cap_batch).expect("encode ToolCallSettled");
+    let head_asked = harness.ask(journal, &GetHead)?;
+    harness.settle_blocking();
+    let Answered::Yes(HeadIs { head }) = harness.answer(head_asked)? else {
+        panic!("GetHead failed");
+    };
+    let mut expect_head = head;
+    for _ in 0..8 {
+        let cap_handle = harness.put(cap_bytes.clone())?;
+        let cap_asked = harness.ask(journal, &Append { expect_head, batch: cap_handle })?;
+        settle_swarm(harness);
+        match harness.answer(cap_asked)? {
+            Answered::Yes(Appended::Committed { .. }) => return Ok(()),
+            Answered::Yes(Appended::HeadMoved { actual }) => expect_head = actual,
+            other => panic!("ToolCallSettled batch unexpected reply: {other:?}"),
+        }
+    }
+    panic!("ToolCallSettled batch must commit");
+}
+
+fn submit_atelier_panel_votes(
+    harness: &mut Harness<Headless>,
+    votes: &[(&'static str, VerdictKind)],
+    summary: &str,
+    must_fix: Option<(&str, &str, &str)>,
+) -> Result<(), Unheard> {
+    use aethereal_bloomery_swarm::MustFixItem;
+    let items = must_fix.map_or_else(Vec::new, |(loc, defect, target)| {
+        vec![MustFixItem {
+            location: text!("{loc}"),
+            observable_defect: text!("{defect}"),
+            concrete_fix_target: text!("{target}"),
+        }]
+    });
+    for &(judge, kind) in votes {
+        let _ = call_swarm_tool::<SwarmSubmitVerdict>(
+            harness,
+            &SwarmSubmitVerdict {
+                run_id: text!("atelier-v3"),
+                gate_id: NodeId::from_static("blind-visual-panel"),
+                judge_id: Str::from_static(judge),
+                kind,
+                summary: text!("{summary}"),
+                must_fix: items.clone(),
+                do_not_regress: vec![text!("Crisp binocular eye gaze")],
+            },
+        )?;
+    }
+    Ok(())
+}
+
+fn assert_atelier_stage_projection(
+    harness: &mut Harness<Headless>,
+    oracle_digest: Digest,
+    r2_digest: Digest,
+) -> Result<Str, Unheard> {
+    use aethereal_bloomery_stage::{CritiqueVerdict, MetricStatus, ReviewDomain};
+    let stage_snap = read_stage_snapshot(harness)?;
+    let run_view =
+        stage_snap.swarm.runs.iter().find(|r| r.run_id.as_str() == "atelier-v3").expect("atelier-v3 projected");
+    assert!(run_view.visual_rounds.len() >= 3, "expected Oracle + R1 + R2 visual rounds");
+    let oracle_node = run_view.nodes.iter().find(|n| n.id.as_str() == "oracle").expect("oracle node");
+    assert_eq!(oracle_node.artifact_digests, vec![oracle_digest]);
+    let worker_node = run_view.nodes.iter().find(|n| n.id.as_str() == "lookdev-lane").expect("worker node");
+    assert_eq!(worker_node.visual_rounds.len(), 2);
+    let gate_node = run_view.nodes.iter().find(|n| n.id.as_str() == "blind-visual-panel").expect("gate node");
+    assert!(!gate_node.visual_rounds.is_empty(), "VisualGate node must project evaluated visual rounds");
+    assert_eq!(run_view.active_forks.len(), 1);
+    let fork_card = run_view.active_forks[0].review_card.as_ref().expect("TasteFork must carry DomainReviewCard");
+    assert_eq!(fork_card.domain, ReviewDomain::Visual);
+    assert_eq!(fork_card.comparisons.len(), 1);
+    assert_eq!(fork_card.comparisons[0].before_blob.map(|b| b.digest()), Some(oracle_digest));
+    assert_eq!(fork_card.comparisons[0].after_blob.digest(), r2_digest);
+    assert_eq!(fork_card.metrics.len(), 2);
+    assert_eq!(fork_card.metrics[0].status(), MetricStatus::Pass);
+    assert_eq!(fork_card.metrics[1].status(), MetricStatus::Pass);
+    assert_eq!(fork_card.critiques.len(), 1);
+    assert_eq!(fork_card.critiques[0].verdict, CritiqueVerdict::NeedsWork);
+    Ok(run_view.active_forks[0].fork_id.clone())
+}
+
+#[test]
+fn atelier_visual_gatekeeping_rounds_taste_fork_and_domain_review_card() -> Result<(), Unheard> {
+    // Catches broken end-to-end Phase 3 Atelier visual gatekeeping (BlindFresh R1 -> Rework ->
+    // ChecklistDelta R2 -> TasteFork -> DomainReviewCard -> AnswerTasteFork -> EnqueuePatch).
+
+    let (mut harness, _dir) = build_swarm_harness("visual-gatekeeping-e2e")?;
+    let _head = seed_genesis_heads(&mut harness)?;
+    let director = harness.root::<SwarmDirector>();
+
+    let oracle_png = stage_journal_blob(&mut harness, encode_test_png_rgba(16, 12, [90, 120, 210, 255]))?;
+    let r1_png = stage_journal_blob(&mut harness, encode_test_png_rgba(16, 12, [190, 90, 90, 255]))?;
+    let r2_png = stage_journal_blob(&mut harness, encode_test_png_rgba(16, 12, [80, 190, 130, 255]))?;
+
+    let started = harness.ask(
+        director,
+        &StartSwarmRun {
+            run_id: text!("atelier-v3"),
+            project_id: text!("sculpt"),
+            goal: text!("Hero portrait lookdev"),
+            graph: atelier(
+                text!("assets/hero"),
+                vec![
+                    OracleRef::pinned(text!("refs/hero_canon.png"), text!("canon"), oracle_png.digest()),
+                    OracleRef::labeled(text!("max_triangles = 260000")),
+                    OracleRef::labeled(text!("frame_budget_millis = 1.0")),
+                ],
+            ),
+        },
+    )?;
+    settle_swarm(&mut harness);
+    assert_eq!(harness.answer(started)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: text!("atelier-v3") }));
+
+    submit_atelier_lookdev_round(&mut harness, "SECRET_R1_PROSE_MUST_NOT_LEAK", r1_png.digest(), "274000", "1.15")?;
+
+    let gate_session =
+        swarm_slot_session_id("atelier-v3", &NodeId::from_static("blind-visual-panel")).expect("gate session");
+    let entries_r1 = read_all_journal_entries(&mut harness)?;
+    let r1_prompts: Vec<UserPrompted> = decoded_events::<UserPrompted>(&entries_r1)
+        .into_iter()
+        .filter(|prompt| prompt.session == gate_session)
+        .collect();
+    assert_eq!(r1_prompts.len(), 1);
+    let r1_text = r1_prompts[0].content.as_str();
+    assert!(r1_text.contains("Round 1 · BlindFresh"));
+    assert!(r1_text.contains(&format!("{}", r1_png.digest())));
+    assert!(r1_text.contains(&format!("{}", oracle_png.digest())));
+    assert!(r1_text.contains("Triangles <= 260000"));
+    assert!(!r1_text.contains("SECRET_R1_PROSE_MUST_NOT_LEAK"));
+
+    submit_atelier_panel_votes(
+        &mut harness,
+        &[("panel-a", VerdictKind::Rework), ("panel-b", VerdictKind::Rework), ("panel-c", VerdictKind::Rework)],
+        "Chin shadow flat",
+        Some(("view:three-quarter", "Chin cast shadow too faint", "Deepen chin ambient occlusion by 15%")),
+    )?;
+
+    submit_atelier_lookdev_round(&mut harness, "SECRET_R2_PROSE_MUST_NOT_LEAK", r2_png.digest(), "248000", "0.82")?;
+
+    let entries_r2 = read_all_journal_entries(&mut harness)?;
+    let r2_prompts: Vec<UserPrompted> = decoded_events::<UserPrompted>(&entries_r2)
+        .into_iter()
+        .filter(|prompt| prompt.session == gate_session)
+        .collect();
+    assert_eq!(r2_prompts.len(), 2);
+    let r2_text = r2_prompts[1].content.as_str();
+    assert!(r2_text.contains("Round 2 · ChecklistDelta"));
+    assert!(r2_text.contains(&format!("{}", r2_png.digest())));
+    assert!(r2_text.contains(&format!("{}", r1_png.digest())));
+    assert!(r2_text.contains("Chin cast shadow too faint"));
+    assert!(r2_text.contains("Crisp binocular eye gaze"));
+    assert!(!r2_text.contains("SECRET_R2_PROSE_MUST_NOT_LEAK"));
+
+    submit_atelier_panel_votes(
+        &mut harness,
+        &[("panel-a", VerdictKind::Pass), ("panel-b", VerdictKind::Pass), ("panel-c", VerdictKind::TasteFork)],
+        "Warm vs cool rim split",
+        None,
+    )?;
+
+    let fork_id = assert_atelier_stage_projection(&mut harness, oracle_png.digest(), r2_png.digest())?;
+    let answered = harness.ask(
+        director,
+        &AnswerSwarmTasteFork {
+            run_id: text!("atelier-v3"),
+            fork_id,
+            choice: text!("Approve warm rim"),
+            approve_advance: true,
+        },
+    )?;
+    settle_swarm(&mut harness);
+    assert!(matches!(harness.answer(answered)?, Answered::Yes(SwarmCommandAck::Accepted { .. })));
+
+    let dir_snap = query_director(&mut harness)?;
+    let atelier_patch = dir_snap
+        .queued_patches
+        .iter()
+        .find(|p| p.run_id.as_str() == "atelier-v3")
+        .expect("approved TasteFork must enqueue patch");
+    assert!(atelier_patch.review_card.is_some(), "Atelier EnqueuePatch must carry assembled DomainReviewCard");
+    Ok(())
+}
+
+#[test]
+fn crystallize_visual_gatekeeping_auto_captures_ui_sandbox_and_attaches_review_card() -> Result<(), Unheard> {
+    // Catches broken Crystallize visual gatekeeping (`capture_ui_sandbox` auto-association + Oracle numeric bounds
+    // + Parity Gate Pass -> EnqueuePatch with attached DomainReviewCard).
+    use aethereal_bloomery_stage::{CritiqueVerdict, MetricStatus};
+    use aethereal_bloomery_swarm::{MetricReadout, crystallize};
+
+    let (mut harness, _dir) = build_swarm_harness("visual-gatekeeping-crystallize")?;
+    let _head = seed_genesis_heads(&mut harness)?;
+    let director = harness.root::<SwarmDirector>();
+    let oracle_png = stage_journal_blob(&mut harness, encode_test_png_rgba(16, 12, [90, 120, 210, 255]))?;
+    let crys_png = stage_journal_blob(&mut harness, encode_test_png_rgba(16, 12, [100, 140, 200, 255]))?;
+    let crys_started = harness.ask(
+        director,
+        &StartSwarmRun {
+            run_id: text!("crys-v1"),
+            project_id: text!("sculpt"),
+            goal: text!("Port prototype to runtime"),
+            graph: crystallize(
+                text!("crates/runtime-hero"),
+                vec![
+                    OracleRef::pinned(text!("refs/prototype_lock.png"), text!("proto"), oracle_png.digest()),
+                    OracleRef::labeled(text!("max_pixel_diff = 0.02")),
+                ],
+            ),
+        },
+    )?;
+    settle_swarm(&mut harness);
+    assert!(matches!(harness.answer(crys_started)?, Answered::Yes(SwarmCommandAck::Accepted { .. })));
+
+    let _ = call_swarm_tool::<SwarmSubmitArtifact>(
+        &mut harness,
+        &SwarmSubmitArtifact {
+            run_id: text!("crys-v1"),
+            node_id: NodeId::from_static("converter"),
+            branch: Some(text!("branch/swarm-crys-v1-converter")),
+            summary: text!("Converted mesh"),
+            artifact_digests: Vec::new(),
+            metrics: Vec::new(),
+        },
+    )?;
+
+    let builder_session =
+        swarm_slot_session_id("crys-v1", &NodeId::from_static("parity-builder")).expect("parity-builder session");
+    append_captured_sandbox_png(&mut harness, builder_session, crys_png)?;
+
+    // Submit with empty artifact_digests -> SwarmDirector merges auto-captured `crys_png` digest!
+    let _ = call_swarm_tool::<SwarmSubmitArtifact>(
+        &mut harness,
+        &SwarmSubmitArtifact {
+            run_id: text!("crys-v1"),
+            node_id: NodeId::from_static("parity-builder"),
+            branch: Some(text!("branch/swarm-crys-v1-parity")),
+            summary: text!("Built wasm32 parity runtime"),
+            artifact_digests: Vec::new(),
+            metrics: vec![MetricReadout::lower_is_better(text!("pixel_diff"), text!("%"), text!("0.01"))],
+        },
+    )?;
+
+    let _ = call_swarm_tool::<SwarmSubmitVerdict>(
+        &mut harness,
+        &SwarmSubmitVerdict {
+            run_id: text!("crys-v1"),
+            gate_id: NodeId::from_static("parity-gate"),
+            judge_id: text!("parity-judge"),
+            kind: VerdictKind::Pass,
+            summary: text!("All parity bounds pass"),
+            must_fix: Vec::new(),
+            do_not_regress: vec![text!("Bit-identical wasm32 output")],
+        },
+    )?;
+
+    let final_snap = query_director(&mut harness)?;
+    let crys_patch = final_snap
+        .queued_patches
+        .iter()
+        .find(|p| p.run_id.as_str() == "crys-v1")
+        .expect("Crystallize pass must enqueue patch");
+    let crys_card = crys_patch.review_card.as_ref().expect("Crystallize patch must carry DomainReviewCard");
+    assert_eq!(crys_card.comparisons.len(), 1);
+    assert_eq!(crys_card.comparisons[0].before_blob.map(|b| b.digest()), Some(oracle_png.digest()));
+    assert_eq!(crys_card.comparisons[0].after_blob.digest(), crys_png.digest());
+    assert_eq!(crys_card.metrics.len(), 1);
+    assert_eq!(crys_card.metrics[0].status(), MetricStatus::Pass);
+    assert_eq!(crys_card.critiques.len(), 1);
+    assert_eq!(crys_card.critiques[0].verdict, CritiqueVerdict::Approve);
     Ok(())
 }

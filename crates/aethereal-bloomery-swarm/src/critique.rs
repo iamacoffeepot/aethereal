@@ -30,12 +30,9 @@ pub enum InfoFence {
 #[must_use]
 pub const fn offered_tools(fence: InfoFence) -> &'static [&'static str] {
     match fence {
-        InfoFence::VisualOnly => &[
-            "bloomery.read_artifact_image",
-            "bloomery.capture_ui_sandbox",
-            "bloomery.swarm_read_board",
-            "bloomery.swarm_submit_verdict",
-        ],
+        InfoFence::VisualOnly => {
+            &["bloomery.read_artifact_image", "bloomery.capture_ui_sandbox", "bloomery.swarm_submit_verdict"]
+        }
         InfoFence::CodeReadOnly => &[
             "bloomery.source_read_file",
             "bloomery.source_search_tree",
@@ -45,6 +42,7 @@ pub const fn offered_tools(fence: InfoFence) -> &'static [&'static str] {
             "bloomery.open_build_ui_sandbox",
             "bloomery.inspect_ui_sandbox",
             "bloomery.capture_ui_sandbox",
+            "bloomery.read_artifact_image",
             "bloomery.swarm_read_board",
             "bloomery.swarm_submit_verdict",
         ],

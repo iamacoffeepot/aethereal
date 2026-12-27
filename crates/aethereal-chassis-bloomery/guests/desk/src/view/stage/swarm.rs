@@ -5,7 +5,8 @@ use crate::styles::{
     agent_dropdown_label, agent_dropdown_row, agent_stage_shell, dropdown_caption, horizontal_rim, spacer,
     swarm_action_btn, swarm_action_btn_text, swarm_canvas_scroll, swarm_control_caption, swarm_control_meta,
     swarm_control_pill, swarm_edge_arrow, swarm_edge_connector, swarm_edge_plus_btn, swarm_edge_plus_text,
-    swarm_gate_popup, swarm_node_card, swarm_node_list, swarm_node_meta, swarm_node_title, swarm_node_top_row,
+    swarm_gate_popup, swarm_node_card, swarm_node_header_btn, swarm_node_list, swarm_node_meta, swarm_node_thumb_btn,
+    swarm_node_thumb_caption, swarm_node_thumb_footer, swarm_node_thumb_picture, swarm_node_title, swarm_node_top_row,
     swarm_pill, swarm_pill_text, swarm_stage_card, swarm_stage_header_btn, swarm_stage_header_row, swarm_stage_title,
     swarm_stage_top_bar, swarm_topology_flow,
 };
@@ -95,27 +96,56 @@ aethereal_ui::subview! { SwarmStage for Desk, ui,
                         Column {
                             style: swarm_node_list,
                             items: stage.nodes as node key node.key,
-                            Button {
-                                style: swarm_node_card(self.theme, node.selected) {
-                                    hover_background: self.sidebar_hover_bg(),
-                                    press_background: self.sidebar_press_bg(),
-                                },
-                                click => self.select_swarm_node(node.key),
-                                Column { style: swarm_node_list,
-                                    Row { style: swarm_node_top_row,
-                                        Column { style: swarm_pill(self.theme, node.kind_tone),
-                                            Text { style: swarm_pill_text(self.theme, node.kind_tone), text: node.kind_label }
+                            Column {
+                                style: swarm_node_card(self.theme, node.selected),
+                                Button {
+                                    style: swarm_node_header_btn {
+                                        hover_background: self.sidebar_hover_bg(),
+                                        press_background: self.sidebar_press_bg(),
+                                    },
+                                    click => self.select_swarm_node(node.key),
+                                    Column { style: swarm_node_list,
+                                        Row { style: swarm_node_top_row,
+                                            Column { style: swarm_pill(self.theme, node.kind_tone),
+                                                Text { style: swarm_pill_text(self.theme, node.kind_tone), text: node.kind_label }
+                                            }
+                                            Column { style: spacer }
+                                            Column { style: swarm_pill(self.theme, node.phase_tone),
+                                                Text { style: swarm_pill_text(self.theme, node.phase_tone), text: node.phase_label }
+                                            }
                                         }
-                                        Column { style: spacer }
-                                        Column { style: swarm_pill(self.theme, node.phase_tone),
-                                            Text { style: swarm_pill_text(self.theme, node.phase_tone), text: node.phase_label }
+                                        Text { style: swarm_node_title(self.theme), text: node.title }
+                                        Text {
+                                            show: node.has_meta,
+                                            style: swarm_node_meta(self.theme),
+                                            text: node.meta
                                         }
                                     }
-                                    Text { style: swarm_node_title(self.theme), text: node.title }
+                                }
+                                Button {
+                                    show: node.has_thumb,
+                                    style: swarm_node_thumb_btn(self.theme) {
+                                        hover_background: self.sidebar_hover_bg(),
+                                        press_background: self.sidebar_press_bg(),
+                                    },
+                                    click => self.open_swarm_lightbox(node.thumb_key),
+                                    Picture {
+                                        show: node.thumb_ready,
+                                        style: swarm_node_thumb_picture,
+                                        pixels: node.thumb_pixels,
+                                        fit: PictureFit::Contain,
+                                    }
                                     Text {
-                                        show: node.has_meta,
-                                        style: swarm_node_meta(self.theme),
-                                        text: node.meta
+                                        show: !node.thumb_ready,
+                                        style: swarm_node_thumb_caption(self.theme),
+                                        "Loading preview…"
+                                    }
+                                    Row {
+                                        show: node.has_round_badge,
+                                        style: swarm_node_thumb_footer,
+                                        Text { style: swarm_node_thumb_caption(self.theme), text: node.round_badge }
+                                        Column { style: spacer }
+                                        Text { style: swarm_node_thumb_caption(self.theme), "Inspect" }
                                     }
                                 }
                             }

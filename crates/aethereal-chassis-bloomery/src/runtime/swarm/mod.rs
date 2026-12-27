@@ -9,6 +9,7 @@
 
 mod effects;
 pub mod fences;
+pub mod images;
 mod journal;
 mod stage;
 #[cfg(test)]
@@ -28,9 +29,10 @@ use aethereal_bloomery_journal::{
 };
 use aethereal_bloomery_llm::{AgentProfileName, SessionCancelled, SessionId, UserPrompted};
 use aethereal_bloomery_programs::{
-    SwarmPostBoard, SwarmProposeSuggestion, SwarmPublishReport, SwarmReadBoard, SwarmSubmitArtifact, SwarmSubmitVerdict,
+    ReadArtifactImage, SwarmPostBoard, SwarmProposeSuggestion, SwarmPublishReport, SwarmReadBoard, SwarmSubmitArtifact,
+    SwarmSubmitVerdict,
 };
-use aethereal_bloomery_stage::{StageBus, StageSwarmAction, SubscribeSwarmBridge};
+use aethereal_bloomery_stage::{DomainReviewCard, StageBus, StageSwarmAction, SubscribeSwarmBridge};
 use aethereal_bloomery_swarm::{
     InfoFence, NodeId, PauseReason, RunStatus, SlotConfig, StageId, SuggestionCategory, SuggestionResolution,
     SwarmBoardPosted, SwarmEffect, SwarmGraph, SwarmGraphMutated, SwarmGraphOp, SwarmHeadAdvanced,
@@ -40,7 +42,7 @@ use aethereal_bloomery_swarm::{
 };
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::Release;
-use aethereal_data::{Bound, Ephemeral, KindId, Plain, SchemaNodes, Str, text, to_bytes};
+use aethereal_data::{Bound, Digest, Ephemeral, KindId, Plain, SchemaNodes, Str, text, to_bytes};
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use aethereal_tools::{Call, Called, Offer, Offered, ToolSheet, Tools, Withdraw};
 use core::mem;
@@ -203,7 +205,7 @@ pub struct SwarmNotification {
 }
 
 /// Verified stage output queued via `SwarmEffect::EnqueuePatch`.
-#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, PartialEq, Plain)]
 #[kind(name = "bloomery.swarm_director.queued_patch")]
 pub struct SwarmQueuedPatch {
     /// Originating run identifier.
@@ -216,6 +218,8 @@ pub struct SwarmQueuedPatch {
     pub branch: Option<Str>,
     /// Concise review summary.
     pub summary: Str,
+    /// Optional visual/metric/critique Domain Review Card assembled for `Atelier` / `Crystallize` runs.
+    pub review_card: Option<DomainReviewCard>,
 }
 
 /// Outbound federated cross-project artifact request emitted via `SwarmEffect::EmitArtifactRequest`.
@@ -263,7 +267,7 @@ pub struct SwarmRunViewState {
 }
 
 /// Complete read-only snapshot answered to [`QuerySwarmDirector`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[derive(Debug, Clone, Default, PartialEq, Plain)]
 #[kind(name = "bloomery.swarm_director.snapshot")]
 pub struct SwarmDirectorSnapshot {
     /// Folded swarm run summaries.
@@ -318,6 +322,7 @@ pub struct ReadingSwarmSchema {
 pub enum ArtifactReadContext {
     Release(Ref<Release>),
     MainCommit(Ref<Commit>),
+    ImageTool { read_id: u64, digest: Digest },
 }
 
 /// Replay boundary separating historical journal entries from live effect execution.
@@ -433,6 +438,14 @@ struct WaitingAck {
     ack: AppendAck,
 }
 
+/// Pending `read_artifact_image` MCP tool call waiting on `Journal::ReadArtifact`.
+#[derive(Debug, Bound)]
+#[kind(name = "bloomery.swarm_director.pending_image_read")]
+struct PendingImageRead {
+    pub held: Held<Called>,
+    pub digest: Digest,
+}
+
 /// Host actor executing Bloomery's multi-stage swarm graphs over `Journal`, `AcpSessions`, and `Tools`.
 #[derive(Bound)]
 #[kind(name = "bloomery.swarm_director")]
@@ -463,6 +476,9 @@ pub struct SwarmDirector {
     notifications: Vec<SwarmNotification>,
     queued_patches: Vec<SwarmQueuedPatch>,
     outbound_artifact_requests: Vec<SwarmOutboundArtifactRequest>,
+    pending_image_reads: Ephemeral<BTreeMap<u64, PendingImageRead>>,
+    next_image_read_id: u64,
+    session_captured_digests: BTreeMap<SessionId, Vec<Digest>>,
     schemas: Ephemeral<BTreeMap<KindId, SchemaNodes>>,
     pending_schema_entries: Ephemeral<BTreeMap<KindId, Vec<(Entry, bool)>>>,
 }
@@ -478,6 +494,7 @@ impl SwarmDirector {
             ToolSheet::json_spec::<SwarmSubmitVerdict>(),
             ToolSheet::json_spec::<SwarmProposeSuggestion>(),
             ToolSheet::json_spec::<SwarmPublishReport>(),
+            ToolSheet::json_spec::<ReadArtifactImage>(),
         ]
     }
 
@@ -486,6 +503,16 @@ impl SwarmDirector {
         let assigned = *entry;
         *entry = entry.saturating_add(1);
         assigned
+    }
+
+    fn alloc_image_read_id(&mut self) -> u64 {
+        let id = self.next_image_read_id;
+        self.next_image_read_id = self.next_image_read_id.saturating_add(1);
+        id
+    }
+
+    fn take_session_captured_digests(&mut self, session: &SessionId) -> Vec<Digest> {
+        self.session_captured_digests.remove(session).unwrap_or_default()
     }
 
     fn alloc_suggestion_id(&mut self, run_id: &Str) -> Str {
@@ -727,6 +754,9 @@ impl SwarmDirector {
             notifications: Vec::new(),
             queued_patches: Vec::new(),
             outbound_artifact_requests: Vec::new(),
+            pending_image_reads: Ephemeral::default(),
+            next_image_read_id: 1,
+            session_captured_digests: BTreeMap::new(),
             schemas: Ephemeral::default(),
             pending_schema_entries: Ephemeral::default(),
         })
