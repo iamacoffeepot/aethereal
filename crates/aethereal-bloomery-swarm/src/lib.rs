@@ -25,8 +25,8 @@ pub mod visual;
 pub use blueprints::{SwarmBlueprint, atelier, council, crystallize, foundry};
 pub use critique::{
     CritiqueCard, InfoFence, MAX_MUST_FIX_ITEMS, MustFixItem, PanelVerdict, QuorumRule, RoundMemoryMode, Verdict,
-    VerdictKind, adversarial_code_reviewer, aggregate_panel_verdicts, code_advisor_watchers, creature_silhouette_panel,
-    offered_tools, painterly_medium_panel, pixel_parity_gate, portrait_autopsy_panel,
+    VerdictKind, adversarial_code_reviewer, aggregate_panel_verdicts, code_advisor_watchers, council_lenses_panel,
+    creature_silhouette_panel, offered_tools, painterly_medium_panel, pixel_parity_gate, portrait_autopsy_panel,
 };
 pub use events::{
     NodePhase, PauseReason, SuggestionCategory, SuggestionResolution, SuggestionStatus, SwarmArtifactRequested,

@@ -153,6 +153,13 @@ aethereal_ui::style! {
         shrink: 0.0,
     }
 
+    /// Intrinsic-width wrapper pairing one Stage container with its trailing baton connector inside [`swarm_topology_flow`].
+    pub swarm_stage_slot_row {
+        gap: xy(10, 0),
+        align_items: Alignment::Start,
+        shrink: 0.0,
+    }
+
     /// Row layout inside [`swarm_stage_header_btn`].
     pub swarm_stage_header_row {
         width: fill,
@@ -445,6 +452,43 @@ aethereal_ui::style! {
         gap: xy(0, 6),
         align_items: Alignment::Stretch,
         shrink: 0.0,
+    }
+
+    /// Compact wrapping segmented control track that fits 4 starter blueprints cleanly inside a 360px Right Panel.
+    pub swarm_segment_bar(theme: WorkbenchTheme) {
+        let palette = chrome(theme);
+        width: fill,
+        min_width: px(0),
+        padding: xy(2, 2),
+        gap: xy(2, 2),
+        radius: 6.0,
+        background: palette.sidebar_bg,
+        border: border(1, palette.deck_rim),
+        align_items: Alignment::Center,
+        wrap: true,
+        shrink: 0.0,
+    }
+
+    /// Compact option button inside [`swarm_segment_bar`].
+    pub swarm_segment_btn(theme: WorkbenchTheme, active: bool) {
+        let palette = chrome(theme);
+        height: px(24),
+        padding: xy(7, 0),
+        radius: 4.5,
+        background: if active { palette.drawer_card_bg } else { Colour::CLEAR },
+        border: border(1, if active { palette.card_border } else { Colour::CLEAR }),
+        align_items: Alignment::Center,
+        justify_content: Distribute::Center,
+        shrink: 0.0,
+    }
+
+    /// Label inside [`swarm_segment_btn`].
+    pub swarm_segment_btn_text(theme: WorkbenchTheme, active: bool) {
+        let palette = chrome(theme);
+        font: Font::Sans,
+        font_size: 11.5,
+        colour: if active { palette.ink_primary } else { palette.ink_secondary },
+        text_flow: Flow::Unbroken,
     }
 
     /// Wrapping row for pills, actions, and metadata chips inside Swarm inspector cards.

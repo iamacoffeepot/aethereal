@@ -117,6 +117,14 @@ pub struct SwarmTabItem {
     pub dot_colour: Colour,
 }
 
+/// One compact blueprint option button inside the `DraftSwarmTab` selector bar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SwarmSegmentItem {
+    pub key: u64,
+    pub label: Str,
+    pub active: bool,
+}
+
 /// One archived swarm entry listed inside the `Archived (N)` popover.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SwarmArchivedItem {
@@ -137,6 +145,8 @@ pub struct SwarmNodeCardItem {
     pub phase_tone: SabiTone,
     pub meta: Str,
     pub has_meta: bool,
+    pub activity: Str,
+    pub has_activity: bool,
     pub selected: bool,
     pub has_thumb: bool,
     pub thumb_ready: bool,
@@ -321,6 +331,11 @@ impl Desk {
         if let Some(draft) = self.active_draft_swarm_mut() {
             draft.blueprint = blueprint;
         }
+    }
+
+    /// Switches the active `DraftSwarmTab`'s starter blueprint from a keyed compact segment button.
+    pub fn select_draft_blueprint_key(&mut self, key: u64) {
+        self.select_draft_blueprint(u32::try_from(key).unwrap_or(DRAFT_BLUEPRINT_FOUNDRY));
     }
 
     #[allow(clippy::needless_pass_by_value, reason = "aethereal_ui::events passes owned String payload")]
@@ -1293,7 +1308,7 @@ impl Desk {
                 let summary = stage.summary.clone();
                 let has_summary = !summary.as_str().trim().is_empty();
                 let tone = stage_status_tone(stage.status.as_str());
-                let edge_active = matches!(stage.status.as_str(), "working" | "pass");
+                let edge_active = matches!(stage.status.as_str(), "working" | "running" | "pass" | "done");
                 let outcome_header = text!("{} · {}", stage.title.as_str(), stage.status.as_str());
 
                 SwarmStageCardItem {
@@ -1576,6 +1591,64 @@ impl Desk {
         self.selected_swarm_node().map_or_else(Str::empty, |node| text!("Effort: {}", node.effort.as_str()))
     }
 
+    /// Whether the focused node displays a `LIVE ACTIVITY & OUTPUT` card.
+    #[must_use]
+    pub fn swarm_focus_has_activity_card(&self) -> bool {
+        self.selected_swarm_node().is_some_and(|node| {
+            let has_tool_activity =
+                node.tool_calls_count > 0 || !node.active_tool.is_empty() || !node.recent_activity.is_empty();
+            let has_output_excerpt = matches!(node.kind, StageSwarmNodeKind::Worker | StageSwarmNodeKind::ExpertGate)
+                && !node.last_summary.as_str().trim().is_empty();
+            matches!(
+                node.kind,
+                StageSwarmNodeKind::Worker | StageSwarmNodeKind::ExpertGate | StageSwarmNodeKind::Watcher
+            ) && (has_tool_activity || has_output_excerpt)
+        })
+    }
+
+    /// Whether the focused node has a live tool-count / active-tool metadata line.
+    #[must_use]
+    pub fn swarm_focus_has_activity_meta(&self) -> bool {
+        !self.swarm_focus_activity_meta().is_empty()
+    }
+
+    /// Compact live tool-count and active-tool line for the focused node inspector.
+    #[must_use]
+    pub fn swarm_focus_activity_meta(&self) -> Str {
+        let Some(node) = self.selected_swarm_node() else {
+            return Str::empty();
+        };
+        format_node_activity_caption(&node)
+    }
+
+    /// Recent settled tool call lines displayed inside `LIVE ACTIVITY & OUTPUT`.
+    #[must_use]
+    pub fn swarm_focus_activity_rows(&self) -> Vec<SwarmTextRowItem> {
+        let Some(node) = self.selected_swarm_node() else {
+            return Vec::new();
+        };
+        node.recent_activity
+            .iter()
+            .enumerate()
+            .map(|(idx, line)| SwarmTextRowItem {
+                key: u64::try_from(idx).unwrap_or(0),
+                text: text!("• {}", line.as_str()),
+            })
+            .collect()
+    }
+
+    /// Whether the focused node has non-empty output or fault summary text.
+    #[must_use]
+    pub fn swarm_focus_has_output_excerpt(&self) -> bool {
+        self.selected_swarm_node().is_some_and(|node| !node.last_summary.as_str().trim().is_empty())
+    }
+
+    /// Latest assistant output or fault excerpt rendered inside `LIVE ACTIVITY & OUTPUT`.
+    #[must_use]
+    pub fn swarm_focus_output_excerpt(&self) -> Str {
+        self.selected_swarm_node().map_or_else(Str::empty, |node| node.last_summary)
+    }
+
     /// Whether the focused item is an `ExpertGate` with `CritiqueCard` details.
     #[must_use]
     pub fn swarm_focus_is_expert_gate(&self) -> bool {
@@ -1637,6 +1710,34 @@ impl Desk {
                 text: text!("• {}", line.as_str()),
             })
             .collect()
+    }
+
+    /// Compact option buttons for the `DraftSwarmTab` starter blueprint picker.
+    #[must_use]
+    pub fn swarm_draft_blueprint_items(&self) -> Vec<SwarmSegmentItem> {
+        let selected = self.swarm_draft_blueprint_selected();
+        vec![
+            SwarmSegmentItem {
+                key: u64::from(DRAFT_BLUEPRINT_FOUNDRY),
+                label: Str::from_static("Foundry"),
+                active: selected == DRAFT_BLUEPRINT_FOUNDRY,
+            },
+            SwarmSegmentItem {
+                key: u64::from(DRAFT_BLUEPRINT_COUNCIL),
+                label: Str::from_static("Council"),
+                active: selected == DRAFT_BLUEPRINT_COUNCIL,
+            },
+            SwarmSegmentItem {
+                key: u64::from(DRAFT_BLUEPRINT_ATELIER),
+                label: Str::from_static("Atelier"),
+                active: selected == DRAFT_BLUEPRINT_ATELIER,
+            },
+            SwarmSegmentItem {
+                key: u64::from(DRAFT_BLUEPRINT_CRYSTALLIZE),
+                label: Str::from_static("Crystallize"),
+                active: selected == DRAFT_BLUEPRINT_CRYSTALLIZE,
+            },
+        ]
     }
 
     /// `SegmentedControl` options for the `DraftSwarmTab` starter blueprint picker.
@@ -2136,6 +2237,8 @@ fn build_node_card_item(
         )
     };
     let has_meta = !meta.is_empty();
+    let activity = format_node_activity_caption(node);
+    let has_activity = !activity.is_empty();
 
     let is_visual_node =
         matches!(node.kind, StageSwarmNodeKind::Worker | StageSwarmNodeKind::ExpertGate | StageSwarmNodeKind::Oracle);
@@ -2170,6 +2273,8 @@ fn build_node_card_item(
         phase_tone: node_phase_tone(node.phase),
         meta,
         has_meta,
+        activity,
+        has_activity,
         selected,
         has_thumb: thumb_digest.is_some(),
         thumb_ready: thumb_pixels_opt.is_some(),
@@ -2189,6 +2294,17 @@ const fn blueprint_for_segment(segment: u32) -> SwarmBlueprint {
     }
 }
 
+fn format_node_activity_caption(node: &StageSwarmNode) -> Str {
+    let active = node.active_tool.as_str().trim();
+    match (node.tool_calls_count, active.is_empty()) {
+        (0, true) => Str::empty(),
+        (0, false) => text!("{active}…"),
+        (1, true) => Str::from_static("1 tool"),
+        (count, true) => text!("{count} tools"),
+        (count, false) => text!("{count} tools · {active}…"),
+    }
+}
+
 const fn node_phase_label(phase: NodePhase) -> &'static str {
     match phase {
         NodePhase::Idle => "idle",
@@ -2197,6 +2313,7 @@ const fn node_phase_label(phase: NodePhase) -> &'static str {
         NodePhase::Hibernated => "hibernated",
         NodePhase::Waiting => "blocked",
         NodePhase::Done => "passed",
+        NodePhase::Failed => "failed",
     }
 }
 
@@ -2205,13 +2322,14 @@ const fn node_phase_tone(phase: NodePhase) -> SabiTone {
         NodePhase::Idle | NodePhase::Queued => SabiTone::Muted,
         NodePhase::Working | NodePhase::Done => SabiTone::Clean,
         NodePhase::Hibernated | NodePhase::Waiting => SabiTone::Warn,
+        NodePhase::Failed => SabiTone::Danger,
     }
 }
 
 fn stage_status_tone(status: &str) -> SabiTone {
     match status {
-        "pass" | "working" => SabiTone::Clean,
-        "rework" | "taste-fork" => SabiTone::Warn,
+        "pass" | "working" | "running" | "done" => SabiTone::Clean,
+        "rework" | "taste-fork" | "waiting" | "paused" => SabiTone::Warn,
         "failed" => SabiTone::Danger,
         _ => SabiTone::Muted,
     }

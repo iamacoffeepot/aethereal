@@ -347,6 +347,7 @@ fn on_node_transitioned(state: &mut SwarmState, transition: &SwarmNodeTransition
                 NodePhase::Done => text!("done"),
                 NodePhase::Waiting => text!("waiting"),
                 NodePhase::Hibernated => text!("hibernated"),
+                NodePhase::Failed => text!("failed"),
                 NodePhase::Idle | NodePhase::Queued => receipt.status.clone(),
             };
             if transition.branch.is_some() {

@@ -373,6 +373,27 @@ pub fn pixel_parity_gate() -> CritiqueCard {
     }
 }
 
+/// Starter Critique Library: strictly read-only diagnostic audit lenses for the `Council` blueprint.
+#[must_use]
+pub fn council_lenses_panel() -> CritiqueCard {
+    CritiqueCard {
+        id: text!("council-lenses"),
+        title: text!("Orthogonal Lenses"),
+        checklist: vec![
+            text!("Inspect architecture, invariants, and failure modes strictly read-only across the target slice"),
+            text!("Identify concrete defects, edge cases, and design trade-offs with exact file locations"),
+            text!("Submit a structured diagnostic Analysis verdict for the downstream Council Synthesizer"),
+        ],
+        calibration_anchor: text!(
+            "Read-only diagnostic analysis only: ground every finding in source or tests and emit VerdictKind::Analysis"
+        ),
+        fence: InfoFence::CodeReadOnly,
+        panel_size: 1,
+        quorum: QuorumRule::DiagnosticAnalysisOnly,
+        round_memory: RoundMemoryMode::BlindFresh,
+    }
+}
+
 /// Starter Critique Library: read-only background code advisor watchers (`Perf`, `Boilerplate`, `Simplify`).
 #[must_use]
 pub fn code_advisor_watchers() -> CritiqueCard {

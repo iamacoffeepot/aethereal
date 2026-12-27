@@ -130,6 +130,9 @@ pub struct StageSwarmNode {
     pub visual_rounds: Vec<StageSwarmVisualRound>,
     pub transport_label: Str,
     pub is_remote_transport: bool,
+    pub tool_calls_count: u32,
+    pub active_tool: Str,
+    pub recent_activity: Vec<Str>,
 }
 
 /// Directed baton edge between two projected nodes.
@@ -582,9 +585,59 @@ pub fn project_swarm_state(state: &SwarmState, title: Str, archived: bool) -> St
     }
 }
 
+fn derive_live_stage_status(
+    stage_id: &StageId,
+    swarm: &SwarmState,
+    receipt: Option<&aethereal_bloomery_swarm::StageReceipt>,
+) -> Str {
+    let mut has_failed = false;
+    let mut has_running = false;
+    let mut has_waiting = false;
+    let mut has_hibernated = false;
+    let mut executable_count: usize = 0;
+    let mut executable_done: usize = 0;
+
+    for node in &swarm.graph.nodes {
+        if node.stage_id != *stage_id {
+            continue;
+        }
+        let phase = swarm.nodes.get(&node.id).map_or(NodePhase::Idle, |rt| rt.phase);
+        match phase {
+            NodePhase::Failed => has_failed = true,
+            NodePhase::Working => has_running = true,
+            NodePhase::Waiting => has_waiting = true,
+            NodePhase::Hibernated => has_hibernated = true,
+            NodePhase::Idle | NodePhase::Queued | NodePhase::Done => {}
+        }
+        if matches!(node.kind, NodeKind::Worker { .. } | NodeKind::ExpertGate { .. } | NodeKind::Watcher { .. }) {
+            executable_count += 1;
+            if phase == NodePhase::Done {
+                executable_done += 1;
+            }
+        }
+    }
+
+    if has_failed {
+        return Str::from_static("failed");
+    }
+    if has_running {
+        return Str::from_static("running");
+    }
+    if has_waiting {
+        return Str::from_static("waiting");
+    }
+    if has_hibernated {
+        return Str::from_static("paused");
+    }
+    if executable_count > 0 && executable_done == executable_count {
+        return Str::from_static("done");
+    }
+    receipt.map_or_else(|| Str::from_static("idle"), |r| r.status.clone())
+}
+
 fn project_stage(stage: &aethereal_bloomery_swarm::Stage, swarm: &SwarmState) -> StageSwarmStage {
     let receipt = swarm.stage_receipts.get(&stage.id);
-    let status_text = receipt.map_or_else(|| Str::from_static("idle"), |r| r.status.clone());
+    let status_text = derive_live_stage_status(&stage.id, swarm, receipt);
     let branch = receipt.and_then(|r| r.branch.clone());
     let summary = receipt.map_or_else(Str::empty, |r| r.summary.clone());
     let rework_rounds = receipt.map_or(0, |r| r.rework_rounds);
@@ -682,6 +735,9 @@ fn project_node(node: &Node, state: &SwarmState) -> StageSwarmNode {
         visual_rounds: project_node_visual_rounds(node, state),
         transport_label,
         is_remote_transport,
+        tool_calls_count: 0,
+        active_tool: Str::empty(),
+        recent_activity: Vec::new(),
     }
 }
 
@@ -1045,8 +1101,18 @@ fn apply_inject_gate_action(
         return false;
     };
     let card = critique_card_for_role(role.as_str());
-    let gate_num = run.nodes.len() + 1;
-    let gate_id = NodeId(text!("injected-gate-{gate_num}"));
+    let mut gate_num = u64::from(run.graph_version).saturating_add(1);
+    let (gate_id, edge_in_id, edge_out_id) = loop {
+        let candidate_gate = NodeId(text!("injected-gate-{gate_num}"));
+        let candidate_in = EdgeId(text!("edge-in-{gate_num}"));
+        let candidate_out = EdgeId(text!("edge-out-{gate_num}"));
+        let node_taken = run.nodes.iter().any(|node| node.id == candidate_gate);
+        let edge_taken = run.edges.iter().any(|edge| edge.id == candidate_in || edge.id == candidate_out);
+        if !node_taken && !edge_taken {
+            break (candidate_gate, candidate_in, candidate_out);
+        }
+        gate_num = gate_num.saturating_add(1);
+    };
     let slot = SlotConfig {
         transport: SlotTransport::default(),
         model: Str::from_static("default"),
@@ -1078,6 +1144,9 @@ fn apply_inject_gate_action(
         visual_rounds: Vec::new(),
         transport_label,
         is_remote_transport,
+        tool_calls_count: 0,
+        active_tool: Str::empty(),
+        recent_activity: Vec::new(),
     });
 
     let split_edge =
@@ -1085,20 +1154,20 @@ fn apply_inject_gate_action(
     if let Some(pos) = split_edge {
         let existing = run.edges.remove(pos);
         run.edges.push(StageSwarmEdge {
-            id: EdgeId(text!("edge-in-{gate_num}")),
+            id: edge_in_id,
             from: existing.from,
             to: gate_id.clone(),
             condition: existing.condition,
         });
         run.edges.push(StageSwarmEdge {
-            id: EdgeId(text!("edge-out-{gate_num}")),
+            id: edge_out_id,
             from: gate_id,
             to: existing.to,
             condition: EdgeCondition::Pass,
         });
     } else {
         run.edges.push(StageSwarmEdge {
-            id: EdgeId(text!("edge-in-{gate_num}")),
+            id: edge_in_id,
             from: after_node.clone(),
             to: gate_id,
             condition: EdgeCondition::Always,
@@ -1307,4 +1376,48 @@ fn apply_decline_request_action(snapshot: &mut StageSwarmSnapshot, request_id: &
         });
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aethereal_bloomery_swarm::{SwarmEvent, SwarmRunStarted, advance};
+
+    #[test]
+    fn project_stage_derives_live_status_from_child_node_phases_and_preserves_blueprint() {
+        // Catches Stage headers staying stuck at `idle` while child nodes are running/failed/waiting/paused/done,
+        // and starter blueprints projecting as `Custom` due to capitalized `blueprint_name`.
+        let graph = council(Vec::new());
+        let mut state = SwarmState::new(graph.clone());
+        let _ = advance(
+            &mut state,
+            &SwarmEvent::RunStarted(SwarmRunStarted {
+                run_id: Str::from_static("council-live"),
+                project_id: Str::from_static("audit"),
+                goal: Str::from_static("Audit swarm runtime"),
+                graph,
+            }),
+        );
+
+        let running_proj = project_swarm_state(&state, Str::empty(), false);
+        assert_eq!(running_proj.blueprint, SwarmBlueprint::Council);
+        assert_eq!(running_proj.stages[0].status.as_str(), "running");
+        assert_eq!(running_proj.stages[1].status.as_str(), "idle");
+
+        state.nodes.get_mut(&NodeId::from_static("read-only-lenses")).expect("lenses").phase = NodePhase::Waiting;
+        let waiting_proj = project_swarm_state(&state, Str::empty(), false);
+        assert_eq!(waiting_proj.stages[0].status.as_str(), "waiting");
+
+        state.nodes.get_mut(&NodeId::from_static("read-only-lenses")).expect("lenses").phase = NodePhase::Hibernated;
+        let paused_proj = project_swarm_state(&state, Str::empty(), false);
+        assert_eq!(paused_proj.stages[0].status.as_str(), "paused");
+
+        state.nodes.get_mut(&NodeId::from_static("read-only-lenses")).expect("lenses").phase = NodePhase::Failed;
+        let failed_proj = project_swarm_state(&state, Str::empty(), false);
+        assert_eq!(failed_proj.stages[0].status.as_str(), "failed");
+
+        state.nodes.get_mut(&NodeId::from_static("read-only-lenses")).expect("lenses").phase = NodePhase::Done;
+        let done_proj = project_swarm_state(&state, Str::empty(), false);
+        assert_eq!(done_proj.stages[0].status.as_str(), "done");
+    }
 }

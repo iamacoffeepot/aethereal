@@ -7,8 +7,8 @@ use crate::styles::{
     swarm_control_pill, swarm_edge_arrow, swarm_edge_connector, swarm_edge_plus_btn, swarm_edge_plus_text,
     swarm_gate_popup, swarm_node_card, swarm_node_header_btn, swarm_node_list, swarm_node_meta, swarm_node_thumb_btn,
     swarm_node_thumb_caption, swarm_node_thumb_footer, swarm_node_thumb_picture, swarm_node_title, swarm_node_top_row,
-    swarm_pill, swarm_pill_text, swarm_stage_card, swarm_stage_header_btn, swarm_stage_header_row, swarm_stage_title,
-    swarm_stage_top_bar, swarm_topology_flow,
+    swarm_pill, swarm_pill_text, swarm_stage_card, swarm_stage_header_btn, swarm_stage_header_row,
+    swarm_stage_slot_row, swarm_stage_title, swarm_stage_top_bar, swarm_topology_flow,
 };
 use aethereal_ui::prelude::*;
 
@@ -76,7 +76,7 @@ aethereal_ui::subview! { SwarmStage for Desk, ui,
                 name: swarm_topology_flow,
                 style: swarm_topology_flow,
                 items: self.swarm_stage_cards() as stage key stage.key,
-                Row { style: swarm_stage_header_row,
+                Row { style: swarm_stage_slot_row,
                     Column {
                         style: swarm_stage_card(self.theme, stage.selected),
                         Button {
@@ -119,6 +119,11 @@ aethereal_ui::subview! { SwarmStage for Desk, ui,
                                             show: node.has_meta,
                                             style: swarm_node_meta(self.theme),
                                             text: node.meta
+                                        }
+                                        Text {
+                                            show: node.has_activity,
+                                            style: swarm_node_meta(self.theme),
+                                            text: node.activity
                                         }
                                     }
                                 }

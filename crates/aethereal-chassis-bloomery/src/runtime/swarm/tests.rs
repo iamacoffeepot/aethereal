@@ -7,6 +7,7 @@ use super::{
     ResumeSwarmRun, ScanState, StartSwarmRun, StopSwarmRun, SwarmCommandAck, SwarmDirector, SwarmDirectorSnapshot,
     expected_session_tool_names, swarm_slot_session_id,
 };
+use crate::runtime::release::bundled_programs_wasm;
 use aethereal_acp::protocol::{PermissionDecision, PermissionOption, PermissionRequest, RpcId};
 use aethereal_acp::{Acp, AcpSettings};
 use aethereal_actor::{ActorRef, Answered};
@@ -116,7 +117,8 @@ fn seed_genesis_heads(harness: &mut Harness<Headless>) -> Result<Seq, Unheard> {
     let commit = batch
         .stage(&Commit { parents: Vec::new(), tree, message: Str::from_static("seed main"), author: None })
         .expect("stage seed commit");
-    let programs_blob = batch.stage(&Blob(b"swarm-programs".to_vec())).expect("stage programs blob");
+    let programs_bytes = bundled_programs_wasm().map_or_else(|| b"swarm-programs".to_vec(), <[u8]>::to_vec);
+    let programs_blob = batch.stage(&Blob(programs_bytes)).expect("stage programs blob");
     let reactors_ref = batch
         .stage(&aethereal_bloomery_reactor::ReactorSet {
             views: BTreeMap::new(),
@@ -2140,7 +2142,7 @@ fn write_temp_manifest(path: &Path, content: &str) {
 #[test]
 fn headless_swarm_runner_validates_swarm_toml_and_executes_loopback_run() {
     // Catches broken `bloomery-swarm` CLI parsing, invalid pinned mount verification, or failing headless loopback run.
-    use super::runner::{parse_cli_args, run_headless};
+    use super::runner::{CliCommand, parse_cli_args, run_headless};
 
     let dir = TempSwarmDir::new("headless-runner");
     let manifest_path = dir.0.join("swarm.toml");
@@ -2166,7 +2168,7 @@ kind = "tree"
     );
     write_temp_manifest(&manifest_path, &toml_text);
 
-    let dry_opts = parse_cli_args([
+    let dry_cmd = parse_cli_args([
         "--manifest",
         manifest_path.to_str().expect("utf8 path"),
         "--journal",
@@ -2174,13 +2176,16 @@ kind = "tree"
         "--dry-run",
     ])
     .expect("parse dry-run args");
+    let CliCommand::Run(dry_opts) = dry_cmd else {
+        panic!("expected CliCommand::Run for --dry-run");
+    };
     let dry_outcome = run_headless(&dry_opts).expect("dry-run succeeds");
     assert!(dry_outcome.report.contains("blueprint=Foundry"));
     assert!(dry_outcome.report.contains("mounts/canon"));
     assert!(dry_outcome.report.contains("secret:remote_acp_key"));
     assert!(dry_outcome.final_status.is_none());
 
-    let live_opts = parse_cli_args([
+    let live_cmd = parse_cli_args([
         "--manifest",
         manifest_path.to_str().expect("utf8 path"),
         "--journal",
@@ -2189,11 +2194,415 @@ kind = "tree"
         "headless-smoke",
         "--loopback-acp",
         "--max-steps",
-        "120",
+        "240",
     ])
     .expect("parse live args");
+    let CliCommand::Run(live_opts) = live_cmd else {
+        panic!("expected CliCommand::Run for --loopback-acp");
+    };
     let live_outcome = run_headless(&live_opts).expect("headless loopback run succeeds");
     assert!(live_outcome.total_turns >= 1);
     assert!(live_outcome.loopback_prompts >= 1);
     assert!(journal_dir.exists());
+}
+
+fn append_journal_event<T: Kind + aethereal_data::Encode<aethereal_bloomery_journal::Journaled>>(
+    harness: &mut Harness<Headless>,
+    event: &T,
+) -> Result<(), Unheard> {
+    let journal = harness.root::<Journal>();
+    loop {
+        let head_ask = harness.ask(journal, &GetHead)?;
+        settle_swarm(harness);
+        let Answered::Yes(HeadIs { head }) = harness.answer(head_ask)? else {
+            return Err(Unheard::Program(String::from("GetHead failed")));
+        };
+        let mut batch = Batch::new();
+        batch.event(event, Cause::Seed).expect("stage test journal event");
+        let bytes = to_bytes(&batch).expect("encode test journal batch");
+        let handle = harness.put(bytes)?;
+        let ask = harness.ask(journal, &Append { expect_head: head, batch: handle })?;
+        settle_swarm(harness);
+        match harness.answer(ask)? {
+            Answered::Yes(Appended::Committed { .. }) => {
+                settle_swarm(harness);
+                return Ok(());
+            }
+            Answered::Yes(Appended::HeadMoved { .. }) => {}
+            other => return Err(Unheard::Program(format!("append test event failed: {other:?}"))),
+        }
+    }
+}
+
+fn append_settled_tool(
+    harness: &mut Harness<Headless>,
+    session: &SessionId,
+    call_id: &'static str,
+    tool: &'static str,
+    content: &'static str,
+) -> Result<(), Unheard> {
+    append_journal_event(
+        harness,
+        &ToolCallSettled {
+            session: session.clone(),
+            tool_use_id: Str::from_static(call_id),
+            tool_name: ToolName::parse(tool).expect("tool name"),
+            input: ToolCallInput::Omitted,
+            content: Str::from_static(content),
+            attachments: Vec::new(),
+            is_error: false,
+            slot_updates: BTreeMap::new(),
+        },
+    )
+}
+
+#[test]
+fn council_completes_two_stages_on_turn_completed_with_live_tool_activity_and_prompt_guidance() -> Result<(), Unheard> {
+    // Catches Council deadlocking at Orthogonal Lenses, TurnCompleted dropping ExpertGate prose output, missing live
+    // tool activity projection onto StageSwarmNode, and missing tool instructions in build_slot_system_prompt.
+    use aethereal_bloomery_llm::{ToolCallDispatch, ToolWaveDispatched, TurnCompleted, TurnStopReason};
+    use aethereal_bloomery_swarm::NodePhase;
+
+    let (mut harness, _dir) = build_swarm_harness("council-e2e")?;
+    let _ = seed_genesis_heads(&mut harness)?;
+    let director = harness.root::<SwarmDirector>();
+    let bus = harness.root::<StageBus>();
+
+    let graph = council(vec![OracleRef::labeled(text!("ADR-0006"))]);
+    let lenses_node = graph.node(&NodeId::from_static("read-only-lenses")).expect("lenses node");
+    let synth_node = graph.node(&NodeId::from_static("synthesizer")).expect("synth node");
+    let lenses_prompt =
+        super::build_slot_system_prompt(&text!("council-e2e"), &text!("Audit swarm"), lenses_node, &graph, None);
+    let synth_prompt =
+        super::build_slot_system_prompt(&text!("council-e2e"), &text!("Audit swarm"), synth_node, &graph, None);
+    assert!(lenses_prompt.as_str().contains("swarm_submit_verdict"));
+    assert!(lenses_prompt.as_str().contains("council-e2e"));
+    assert!(synth_prompt.as_str().contains("swarm_publish_report"));
+    assert!(synth_prompt.as_str().contains("synthesizer"));
+
+    let started = harness.ask(
+        director,
+        &StartSwarmRun {
+            run_id: text!("council-e2e"),
+            project_id: text!("audit"),
+            goal: text!("Audit swarm stabilization"),
+            graph,
+        },
+    )?;
+    settle_swarm(&mut harness);
+    assert_eq!(harness.answer(started)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: text!("council-e2e") }));
+
+    let lenses_session =
+        swarm_slot_session_id("council-e2e", &NodeId::from_static("read-only-lenses")).expect("lenses session");
+    append_journal_event(
+        &mut harness,
+        &ToolWaveDispatched {
+            session: lenses_session.clone(),
+            turn_index: 0,
+            wave_index: 0,
+            calls: vec![ToolCallDispatch {
+                tool_use_id: Str::from_static("call-1"),
+                tool_name: ToolName::parse("read_file").expect("tool name"),
+            }],
+            immediate_errors: Vec::new(),
+        },
+    )?;
+    append_settled_tool(&mut harness, &lenses_session, "call-1", "read_file", "fn main() {}")?;
+    append_settled_tool(&mut harness, &lenses_session, "call-2", "search_tree", "3 matches")?;
+
+    let mid_ask = harness.ask(bus, &ReadStageSnapshot)?;
+    settle_swarm(&mut harness);
+    let Answered::Yes(mid_snap) = harness.answer(mid_ask)? else {
+        return Err(Unheard::Program(String::from("mid ReadStageSnapshot unanswered")));
+    };
+    let mid_run = mid_snap.swarm.runs.iter().find(|r| r.run_id.as_str() == "council-e2e").expect("council stage run");
+    assert_eq!(mid_run.stages[0].status.as_str(), "running");
+    let mid_lenses = mid_run.nodes.iter().find(|n| n.id.as_str() == "read-only-lenses").expect("lenses stage node");
+    assert_eq!(mid_lenses.tool_calls_count, 2);
+    assert_eq!(mid_lenses.recent_activity, vec![text!("read_file · ok"), text!("search_tree · ok")]);
+
+    append_journal_event(
+        &mut harness,
+        &TurnCompleted {
+            session: lenses_session,
+            stop_reason: TurnStopReason::EndTurn,
+            assistant_text: text!("Lens findings: two layout seams verified."),
+            slots: BTreeMap::new(),
+        },
+    )?;
+
+    let synth_session =
+        swarm_slot_session_id("council-e2e", &NodeId::from_static("synthesizer")).expect("synth session");
+    let after_lenses_entries = read_all_journal_entries(&mut harness)?;
+    let opened = decoded_events::<SessionOpened>(&after_lenses_entries);
+    assert!(
+        opened.iter().any(|ev| ev.session == synth_session),
+        "DiagnosticAnalysisOnly TurnCompleted must advance Council to Synthesizer"
+    );
+
+    append_journal_event(
+        &mut harness,
+        &TurnCompleted {
+            session: synth_session,
+            stop_reason: TurnStopReason::EndTurn,
+            assistant_text: text!("Final Council Report: prioritize seam A and seam B."),
+            slots: BTreeMap::new(),
+        },
+    )?;
+
+    let final_snap = query_director(&mut harness)?;
+    let run = final_snap.runs.iter().find(|r| r.run_id.as_str() == "council-e2e").expect("council final run");
+    assert_eq!(run.status, RunStatus::Completed);
+
+    let stage_ask = harness.ask(bus, &ReadStageSnapshot)?;
+    settle_swarm(&mut harness);
+    let Answered::Yes(stage_snap) = harness.answer(stage_ask)? else {
+        return Err(Unheard::Program(String::from("final ReadStageSnapshot unanswered")));
+    };
+    let stage_run = stage_snap.swarm.runs.iter().find(|r| r.run_id.as_str() == "council-e2e").expect("stage run");
+    assert!(stage_run.board.iter().any(|p| p.kind.as_str() == "analysis" && p.body.as_str().contains("Lens findings")));
+    assert!(
+        stage_run.board.iter().any(|p| p.kind.as_str() == "report" && p.body.as_str().contains("Final Council Report"))
+    );
+    let synth_node_view = stage_run.nodes.iter().find(|n| n.id.as_str() == "synthesizer").expect("synth node view");
+    assert_eq!(synth_node_view.phase, NodePhase::Done);
+    Ok(())
+}
+
+#[test]
+fn turn_completed_posts_worker_handoff_raises_blocking_gate_taste_fork_and_completes_watcher() -> Result<(), Unheard> {
+    // Catches Worker TurnCompleted dropping Board handoffs, blocking ExpertGate TurnCompleted hanging in Working
+    // instead of raising a TasteFork, and Watcher TurnCompleted not transitioning cleanly to Done.
+    use aethereal_bloomery_llm::{TurnCompleted, TurnStopReason};
+    use aethereal_bloomery_swarm::NodePhase;
+
+    let (mut harness, _dir) = build_swarm_harness("turn-completed-kinds")?;
+    let _ = seed_genesis_heads(&mut harness)?;
+    let director = harness.root::<SwarmDirector>();
+    let bus = harness.root::<StageBus>();
+
+    let started = harness.ask(
+        director,
+        &StartSwarmRun {
+            run_id: text!("foundry-tc"),
+            project_id: text!("engine"),
+            goal: text!("Ship stabilization fixes"),
+            graph: foundry(text!("swarm"), Vec::new()),
+        },
+    )?;
+    settle_swarm(&mut harness);
+    assert_eq!(harness.answer(started)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: text!("foundry-tc") }));
+
+    let arch_session = swarm_slot_session_id("foundry-tc", &NodeId::from_static("architect")).expect("arch session");
+    append_journal_event(
+        &mut harness,
+        &TurnCompleted {
+            session: arch_session,
+            stop_reason: TurnStopReason::EndTurn,
+            assistant_text: text!("Architecture plan ready for builder."),
+            slots: BTreeMap::new(),
+        },
+    )?;
+
+    let builder_session =
+        swarm_slot_session_id("foundry-tc", &NodeId::from_static("builder")).expect("builder session");
+    append_journal_event(
+        &mut harness,
+        &TurnCompleted {
+            session: builder_session,
+            stop_reason: TurnStopReason::EndTurn,
+            assistant_text: text!("Implemented fixes and verified build."),
+            slots: BTreeMap::new(),
+        },
+    )?;
+
+    let reviewer_session =
+        swarm_slot_session_id("foundry-tc", &NodeId::from_static("adversarial-reviewer")).expect("reviewer session");
+    append_journal_event(
+        &mut harness,
+        &TurnCompleted {
+            session: reviewer_session,
+            stop_reason: TurnStopReason::EndTurn,
+            assistant_text: text!("Found minor naming question without explicit verdict tool call."),
+            slots: BTreeMap::new(),
+        },
+    )?;
+
+    let ask = harness.ask(bus, &ReadStageSnapshot)?;
+    settle_swarm(&mut harness);
+    let Answered::Yes(snap) = harness.answer(ask)? else {
+        return Err(Unheard::Program(String::from("ReadStageSnapshot unanswered")));
+    };
+    let run = snap.swarm.runs.iter().find(|r| r.run_id.as_str() == "foundry-tc").expect("foundry run");
+    assert!(run.board.iter().any(|p| p.kind.as_str() == "handoff" && p.body.as_str().contains("Architecture plan")));
+    assert!(
+        run.board.iter().any(|p| p.kind.as_str() == "gate-note" && p.body.as_str().contains("minor naming question"))
+    );
+    let reviewer = run.nodes.iter().find(|n| n.id.as_str() == "adversarial-reviewer").expect("reviewer");
+    assert_eq!(reviewer.phase, NodePhase::Waiting);
+    assert_eq!(run.active_forks.len(), 1);
+    assert_eq!(run.active_forks[0].options, vec![text!("Pass & Advance"), text!("Request Rework")]);
+
+    let resume = harness.ask(director, &ResumeSwarmRun { run_id: text!("foundry-tc") })?;
+    settle_swarm(&mut harness);
+    assert_eq!(harness.answer(resume)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: text!("foundry-tc") }));
+
+    advance_main_head_cas(&mut harness)?;
+    let watcher_session =
+        swarm_slot_session_id("foundry-tc", &NodeId::from_static("code-advisor")).expect("watcher session");
+    append_journal_event(
+        &mut harness,
+        &TurnCompleted {
+            session: watcher_session,
+            stop_reason: TurnStopReason::EndTurn,
+            assistant_text: text!("Hygiene check: zero redundant allocations."),
+            slots: BTreeMap::new(),
+        },
+    )?;
+
+    let final_ask = harness.ask(bus, &ReadStageSnapshot)?;
+    settle_swarm(&mut harness);
+    let Answered::Yes(final_snap) = harness.answer(final_ask)? else {
+        return Err(Unheard::Program(String::from("final ReadStageSnapshot unanswered")));
+    };
+    let final_run = final_snap.swarm.runs.iter().find(|r| r.run_id.as_str() == "foundry-tc").expect("final run");
+    let watcher = final_run.nodes.iter().find(|n| n.id.as_str() == "code-advisor").expect("watcher");
+    assert_eq!(watcher.phase, NodePhase::Done);
+    assert!(final_run.board.iter().any(|p| p.kind.as_str() == "watcher" && p.body.as_str().contains("Hygiene check")));
+    Ok(())
+}
+
+#[test]
+fn session_faulted_marks_node_failed_posts_board_fault_and_pauses_run() -> Result<(), Unheard> {
+    // Catches SessionFaulted leaving crashed nodes stuck in green Working instead of flipping red Failed, posting to
+    // the Board, and pausing the run.
+    use aethereal_bloomery_llm::SessionFaulted;
+    use aethereal_bloomery_swarm::NodePhase;
+
+    let (mut harness, _dir) = build_swarm_harness("session-faulted")?;
+    let _ = seed_genesis_heads(&mut harness)?;
+    let director = harness.root::<SwarmDirector>();
+    let bus = harness.root::<StageBus>();
+
+    let started = harness.ask(
+        director,
+        &StartSwarmRun {
+            run_id: text!("foundry-fault"),
+            project_id: text!("engine"),
+            goal: text!("Verify fault recovery"),
+            graph: foundry(text!("runtime"), Vec::new()),
+        },
+    )?;
+    settle_swarm(&mut harness);
+    assert_eq!(harness.answer(started)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: text!("foundry-fault") }));
+
+    let arch_session = swarm_slot_session_id("foundry-fault", &NodeId::from_static("architect")).expect("arch session");
+    append_journal_event(
+        &mut harness,
+        &SessionFaulted { session: arch_session, detail: text!("ACP child exited with code 1") },
+    )?;
+
+    let dir_snap = query_director(&mut harness)?;
+    let run = dir_snap.runs.iter().find(|r| r.run_id.as_str() == "foundry-fault").expect("fault run");
+    assert_eq!(run.status, RunStatus::Paused(PauseReason::OwnerRequested));
+
+    let ask = harness.ask(bus, &ReadStageSnapshot)?;
+    settle_swarm(&mut harness);
+    let Answered::Yes(stage_snap) = harness.answer(ask)? else {
+        return Err(Unheard::Program(String::from("ReadStageSnapshot unanswered")));
+    };
+    let stage_run = stage_snap.swarm.runs.iter().find(|r| r.run_id.as_str() == "foundry-fault").expect("stage run");
+    assert_eq!(stage_run.status, StageSwarmStatus::Paused);
+    assert_eq!(stage_run.stages[0].status.as_str(), "failed");
+    let arch = stage_run.nodes.iter().find(|n| n.id.as_str() == "architect").expect("architect node");
+    assert_eq!(arch.phase, NodePhase::Failed);
+    assert!(arch.last_summary.as_str().contains("ACP child exited with code 1"));
+    assert!(arch.recent_activity.iter().any(|line| line.as_str().contains("fault · ACP child exited")));
+    assert!(
+        stage_run
+            .board
+            .iter()
+            .any(|post| post.kind.as_str() == "fault" && post.body.as_str().contains("ACP child exited with code 1"))
+    );
+    Ok(())
+}
+
+#[test]
+fn inject_gate_from_stage_uses_monotonic_ids_without_collision_after_removal() -> Result<(), Unheard> {
+    // Catches `inject_gate_from_stage` computing `nodes.len() + 1` and colliding after a node removal shrinks the graph.
+    let (mut harness, _dir) = build_swarm_harness("inject-gate-monotonic")?;
+    let _ = seed_genesis_heads(&mut harness)?;
+    let director = harness.root::<SwarmDirector>();
+    let bus = harness.root::<StageBus>();
+
+    let started = harness.ask(
+        director,
+        &StartSwarmRun {
+            run_id: text!("foundry-inject"),
+            project_id: text!("engine"),
+            goal: text!("Verify unique gate IDs"),
+            graph: foundry(text!("ui"), Vec::new()),
+        },
+    )?;
+    settle_swarm(&mut harness);
+    assert_eq!(harness.answer(started)?, Answered::Yes(SwarmCommandAck::Accepted { run_id: text!("foundry-inject") }));
+
+    harness.tell(
+        bus,
+        &StageBusCommand::Swarm(StageSwarmAction::InjectExpertGate {
+            run_id: text!("foundry-inject"),
+            stage_id: StageId::from_static("stage-build"),
+            after_node: NodeId::from_static("builder"),
+            role: text!("Adversarial Code Reviewer"),
+        }),
+    )?;
+    settle_swarm(&mut harness);
+
+    let remove_ack = harness.ask(
+        director,
+        &MutateSwarmGraph {
+            run_id: text!("foundry-inject"),
+            ops: vec![SwarmGraphOp::RemoveNode(NodeId::from_static("code-advisor"))],
+            interrupt: false,
+        },
+    )?;
+    settle_swarm(&mut harness);
+    assert_eq!(
+        harness.answer(remove_ack)?,
+        Answered::Yes(SwarmCommandAck::Accepted { run_id: text!("foundry-inject") })
+    );
+
+    harness.tell(
+        bus,
+        &StageBusCommand::Swarm(StageSwarmAction::InjectExpertGate {
+            run_id: text!("foundry-inject"),
+            stage_id: StageId::from_static("stage-build"),
+            after_node: NodeId::from_static("builder"),
+            role: text!("Pixel-Parity Gate"),
+        }),
+    )?;
+    settle_swarm(&mut harness);
+
+    let ask = harness.ask(bus, &ReadStageSnapshot)?;
+    settle_swarm(&mut harness);
+    let Answered::Yes(snap) = harness.answer(ask)? else {
+        return Err(Unheard::Program(String::from("ReadStageSnapshot unanswered")));
+    };
+    let run = snap.swarm.runs.iter().find(|r| r.run_id.as_str() == "foundry-inject").expect("run");
+    let injected_ids: Vec<&str> =
+        run.nodes.iter().map(|n| n.id.as_str()).filter(|id| id.starts_with("gate-injected-")).collect();
+    assert_eq!(injected_ids.len(), 2, "both injected gates must coexist without ID collision: {injected_ids:?}");
+    assert_ne!(injected_ids[0], injected_ids[1]);
+    Ok(())
+}
+
+#[test]
+fn bloomery_swarm_cli_help_exits_cleanly_and_default_max_steps_handles_loopback_load() {
+    // Catches `--help` / `-h` returning an error exit code instead of CliCommand::Help and default max_steps being too
+    // low for loopback ACP under CPU load.
+    use super::runner::{CliCommand, RunnerOptions, USAGE_TEXT, parse_cli_args};
+
+    assert_eq!(parse_cli_args(["--help"]), Ok(CliCommand::Help(USAGE_TEXT)));
+    assert_eq!(parse_cli_args(["-h"]), Ok(CliCommand::Help(USAGE_TEXT)));
+    assert!(RunnerOptions::default().max_steps >= 200);
 }

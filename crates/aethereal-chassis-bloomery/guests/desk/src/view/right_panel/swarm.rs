@@ -7,8 +7,8 @@ use crate::styles::{
     git_field_input, git_field_label, horizontal_rim, queue_section_label, spacer, status_dot, swarm_action_btn,
     swarm_action_btn_text, swarm_body_scroll, swarm_body_text, swarm_column, swarm_composer_bar, swarm_composer_input,
     swarm_drawer_pane, swarm_muted_text, swarm_pill, swarm_pill_text, swarm_primary_btn, swarm_primary_btn_text,
-    swarm_section_card, swarm_tab_btn, swarm_tab_inner, swarm_tab_items_row, swarm_tab_label, swarm_tab_strip,
-    swarm_thumb_btn, swarm_thumb_picture, swarm_wrap_row,
+    swarm_section_card, swarm_segment_bar, swarm_segment_btn, swarm_segment_btn_text, swarm_tab_btn, swarm_tab_inner,
+    swarm_tab_items_row, swarm_tab_label, swarm_tab_strip, swarm_thumb_btn, swarm_thumb_picture, swarm_wrap_row,
 };
 use aethereal_bloomery_desk_ui::styles::SabiTone;
 use aethereal_lattice::controls::{Disclosure, SegmentedControl};
@@ -193,13 +193,21 @@ aethereal_ui::subview! { SwarmPane for Desk, ui,
                 Text { style: queue_section_label(self.theme), "DRAFT SWARM · 0 SESSIONS" }
                 Column { style: git_field_group,
                     Text { style: git_field_label(self.theme), "BLUEPRINT" }
-                    SegmentedControl {
+                    Row {
                         name: swarm_draft_blueprint_segment,
-                        palette: self.lattice_palette(),
-                        options: self.swarm_draft_blueprint_options(),
-                        selected: self.swarm_draft_blueprint_selected(),
-                        disabled: false,
-                        choose => self.select_draft_blueprint(),
+                        style: swarm_segment_bar(self.theme),
+                        items: self.swarm_draft_blueprint_items() as opt key opt.key,
+                        Button {
+                            style: swarm_segment_btn(self.theme, opt.active) {
+                                hover_background: self.sidebar_hover_bg(),
+                                press_background: self.sidebar_press_bg(),
+                            },
+                            click => self.select_draft_blueprint_key(opt.key),
+                            Text {
+                                style: swarm_segment_btn_text(self.theme, opt.active),
+                                text: opt.label
+                            }
+                        }
                     }
                 }
                 Column { style: git_field_group,
@@ -496,6 +504,27 @@ aethereal_ui::subview! { SwarmPane for Desk, ui,
                             click => self.cycle_selected_node_effort(),
                             Text { style: swarm_action_btn_text(self.theme, true), "{self.swarm_focus_effort_label()}" }
                         }
+                    }
+                }
+                Column {
+                    name: swarm_focus_activity_card,
+                    show: self.swarm_focus_has_activity_card(),
+                    style: swarm_section_card(self.theme),
+                    Text { style: queue_section_label(self.theme), "LIVE ACTIVITY & OUTPUT" }
+                    Text {
+                        show: self.swarm_focus_has_activity_meta(),
+                        style: agent_dropdown_meta(self.theme),
+                        "{self.swarm_focus_activity_meta()}"
+                    }
+                    Column {
+                        style: swarm_column,
+                        items: self.swarm_focus_activity_rows() as row key row.key,
+                        Text { style: swarm_muted_text(self.theme), text: row.text }
+                    }
+                    Text {
+                        show: self.swarm_focus_has_output_excerpt(),
+                        style: swarm_body_text(self.theme),
+                        "{self.swarm_focus_output_excerpt()}"
                     }
                 }
                 Column {

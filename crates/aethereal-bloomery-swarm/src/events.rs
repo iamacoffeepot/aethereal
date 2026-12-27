@@ -23,6 +23,8 @@ pub enum NodePhase {
     Waiting,
     /// Node completed its stage work cleanly.
     Done,
+    /// Node's ACP session faulted and requires intervention.
+    Failed,
 }
 
 /// Category column for background `Watcher` suggestions.
@@ -129,6 +131,7 @@ pub struct SwarmNodeTransitioned {
     /// Node that changed phase.
     pub node_id: NodeId,
     /// New phase.
+    #[evolve(nested)]
     pub phase: NodePhase,
     /// Optional branch ref produced by this node (for Stage Receipts and `Files` jump links).
     pub branch: Option<Str>,

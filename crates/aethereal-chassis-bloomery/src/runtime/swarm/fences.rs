@@ -18,7 +18,9 @@ use aethereal_bloomery_programs::{
     SwarmPublishReportProgram, SwarmReadBoardProgram, SwarmRequestArtifactProgram, SwarmSubmitArtifactProgram,
     SwarmSubmitVerdictProgram, WaitForBuildProgram,
 };
-use aethereal_bloomery_swarm::{InfoFence, Node, NodeId, NodeKind, SlotConfig, SwarmGraph, offered_tools};
+use aethereal_bloomery_swarm::{
+    CritiqueCard, InfoFence, Node, NodeId, NodeKind, QuorumRule, SlotConfig, SwarmGraph, offered_tools,
+};
 use aethereal_bloomery_tree::Tree;
 use aethereal_bloomery_tree::programs::{EditFileInput, ReadFile, ReadFileInput, SearchTree, SearchTreeInput};
 use aethereal_bloomery_views::{BRANCH_PREFIX, WORKSPACE_SLOT};
@@ -207,31 +209,7 @@ pub fn build_slot_system_prompt(
             )
         }
         NodeKind::ExpertGate { card, slot } => {
-            let checklist = card.checklist.iter().map(Str::as_str).collect::<Vec<_>>().join("; ");
-            if slot.fence == InfoFence::VisualOnly {
-                text!(
-                    "You are a blind Visual Gate evaluator (`{}`) for run `{}`. Evaluate only the rendered visual \
-                     artifacts using offered visual tools. Checklist: {}. Calibration: {}. Oracles: {}. Submit your \
-                     structured verdict via `swarm_submit_verdict`.",
-                    node.id.as_str(),
-                    run_id.as_str(),
-                    checklist,
-                    card.calibration_anchor.as_str(),
-                    oracle_summary
-                )
-            } else {
-                text!(
-                    "You are Expert Gate `{}` (`{}`) for run `{}`. Goal: {}. Checklist: {}. Calibration: {}. \
-                     Oracles: {}. Submit findings via offered Swarm MCP tools only.",
-                    node.id.as_str(),
-                    card.title.as_str(),
-                    run_id.as_str(),
-                    goal.as_str(),
-                    checklist,
-                    card.calibration_anchor.as_str(),
-                    oracle_summary
-                )
-            }
+            build_expert_gate_prompt(run_id, goal, &node.id, card, slot.fence, &oracle_summary)
         }
         NodeKind::Watcher { card, .. } => {
             let checklist = card.checklist.iter().map(Str::as_str).collect::<Vec<_>>().join("; ");
@@ -249,6 +227,80 @@ pub fn build_slot_system_prompt(
             text!("Swarm slot `{}` for run `{}`", node.id.as_str(), run_id.as_str())
         }
     }
+}
+
+fn build_expert_gate_prompt(
+    run_id: &Str,
+    goal: &Str,
+    node_id: &NodeId,
+    card: &CritiqueCard,
+    fence: InfoFence,
+    oracle_summary: &str,
+) -> Str {
+    let checklist = card.checklist.iter().map(Str::as_str).collect::<Vec<_>>().join("; ");
+    if fence == InfoFence::CouncilSynthesizer {
+        return text!(
+            "You are Council Synthesizer `{}` (`{}`) for run `{}`. Goal: {}. Checklist: {}. Calibration: {}. \
+             Oracles: {}. First call `swarm_read_board` with `run_id = \"{}\"` to review prior lens findings, \
+             then when finished call `swarm_publish_report(run_id = \"{}\", node_id = \"{}\", title, body)`.",
+            node_id.as_str(),
+            card.title.as_str(),
+            run_id.as_str(),
+            goal.as_str(),
+            checklist,
+            card.calibration_anchor.as_str(),
+            oracle_summary,
+            run_id.as_str(),
+            run_id.as_str(),
+            node_id.as_str()
+        );
+    }
+    if card.quorum == QuorumRule::DiagnosticAnalysisOnly {
+        return text!(
+            "You are read-only Diagnostic Expert Gate `{}` (`{}`) for run `{}`. Goal: {}. Checklist: {}. \
+             Calibration: {}. Oracles: {}. Never mutate code. When finished, call \
+             `swarm_submit_verdict(run_id = \"{}\", gate_id = \"{}\", judge_id = \"{}\", kind = Analysis, summary, must_fix, do_not_regress)`.",
+            node_id.as_str(),
+            card.title.as_str(),
+            run_id.as_str(),
+            goal.as_str(),
+            checklist,
+            card.calibration_anchor.as_str(),
+            oracle_summary,
+            run_id.as_str(),
+            node_id.as_str(),
+            node_id.as_str()
+        );
+    }
+    if fence == InfoFence::VisualOnly {
+        return text!(
+            "You are a blind Visual Gate evaluator (`{}`) for run `{}`. Evaluate only the rendered visual \
+             artifacts using offered visual tools. Checklist: {}. Calibration: {}. Oracles: {}. When finished, \
+             call `swarm_submit_verdict(run_id = \"{}\", gate_id = \"{}\", judge_id = \"{}\", kind = Pass | Rework | TasteFork, summary, must_fix, do_not_regress)`.",
+            node_id.as_str(),
+            run_id.as_str(),
+            checklist,
+            card.calibration_anchor.as_str(),
+            oracle_summary,
+            run_id.as_str(),
+            node_id.as_str(),
+            node_id.as_str()
+        );
+    }
+    text!(
+        "You are Expert Gate `{}` (`{}`) for run `{}`. Goal: {}. Checklist: {}. Calibration: {}. \
+         Oracles: {}. When finished, call `swarm_submit_verdict(run_id = \"{}\", gate_id = \"{}\", judge_id = \"{}\", kind = Pass | Rework | TasteFork, summary, must_fix, do_not_regress)`.",
+        node_id.as_str(),
+        card.title.as_str(),
+        run_id.as_str(),
+        goal.as_str(),
+        checklist,
+        card.calibration_anchor.as_str(),
+        oracle_summary,
+        run_id.as_str(),
+        node_id.as_str(),
+        node_id.as_str()
+    )
 }
 
 /// Builds a role-fenced [`SessionOpened`] event for an ACP swarm slot offering strictly the programs authorized by

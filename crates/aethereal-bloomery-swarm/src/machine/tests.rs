@@ -689,3 +689,34 @@ fn visual_gate_binds_blind_fresh_r1_and_checklist_delta_r2_without_builder_prose
     assert_eq!(state.visual_rounds[1].round, 2);
     assert_eq!(state.visual_rounds[1].metrics.len(), 2);
 }
+
+#[test]
+fn council_lenses_fence_avoids_deadlock_and_blueprint_parse_is_case_insensitive() {
+    // Catches Council Orthogonal Lenses missing swarm_submit_verdict (structural deadlock) and SwarmBlueprint::parse
+    // rejecting capitalized starter blueprint names.
+    let graph = council(sample_oracles());
+    assert!(graph.validate().is_ok());
+
+    let lenses = graph.node(&NodeId::from_static("read-only-lenses")).expect("Orthogonal Lenses node");
+    let NodeKind::ExpertGate { card, slot } = &lenses.kind else {
+        panic!("Orthogonal Lenses must be an ExpertGate");
+    };
+    assert_eq!(card.id.as_str(), "council-lenses");
+    assert_eq!(card.quorum, QuorumRule::DiagnosticAnalysisOnly);
+    assert_eq!(card.panel_size, 1);
+    assert_eq!(slot.fence, InfoFence::CodeReadOnly);
+
+    let tools = offered_tools(slot.fence);
+    assert!(tools.contains(&"bloomery.swarm_submit_verdict"));
+    assert!(tools.contains(&"bloomery.swarm_read_board"));
+    assert!(!tools.contains(&"bloomery.source_write_file"));
+    assert!(!tools.contains(&"bloomery.commit_workspace"));
+    assert!(!tools.contains(&"bloomery.enqueue_patch"));
+
+    assert_eq!(crate::SwarmBlueprint::parse("Foundry"), Some(crate::SwarmBlueprint::Foundry));
+    assert_eq!(crate::SwarmBlueprint::parse("COUNCIL"), Some(crate::SwarmBlueprint::Council));
+    assert_eq!(crate::SwarmBlueprint::parse("  Atelier "), Some(crate::SwarmBlueprint::Atelier));
+    assert_eq!(crate::SwarmBlueprint::parse("Crystallize"), Some(crate::SwarmBlueprint::Crystallize));
+    assert_eq!(crate::SwarmBlueprint::parse("Custom"), Some(crate::SwarmBlueprint::Custom));
+    assert_eq!(crate::SwarmBlueprint::parse("unknown"), None);
+}

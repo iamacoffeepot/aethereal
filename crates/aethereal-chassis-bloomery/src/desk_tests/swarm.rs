@@ -231,6 +231,9 @@ fn sample_swarm_nodes(stage_png: Ref<Blob>) -> Vec<StageSwarmNode> {
             visual_rounds: Vec::new(),
             transport_label: Str::from_static("Local · agy"),
             is_remote_transport: false,
+            tool_calls_count: 0,
+            active_tool: Str::empty(),
+            recent_activity: Vec::new(),
         },
         StageSwarmNode {
             id: NodeId::from_static("worker-render"),
@@ -255,6 +258,9 @@ fn sample_swarm_nodes(stage_png: Ref<Blob>) -> Vec<StageSwarmNode> {
             visual_rounds: Vec::new(),
             transport_label: Str::from_static("Local · agy"),
             is_remote_transport: false,
+            tool_calls_count: 0,
+            active_tool: Str::empty(),
+            recent_activity: Vec::new(),
         },
         StageSwarmNode {
             id: NodeId::from_static("gate-code"),
@@ -282,6 +288,9 @@ fn sample_swarm_nodes(stage_png: Ref<Blob>) -> Vec<StageSwarmNode> {
             visual_rounds: Vec::new(),
             transport_label: Str::from_static("Local · agy"),
             is_remote_transport: false,
+            tool_calls_count: 0,
+            active_tool: Str::empty(),
+            recent_activity: Vec::new(),
         },
         StageSwarmNode {
             id: NodeId::from_static("watcher-advisor"),
@@ -306,6 +315,9 @@ fn sample_swarm_nodes(stage_png: Ref<Blob>) -> Vec<StageSwarmNode> {
             visual_rounds: Vec::new(),
             transport_label: Str::from_static("Local · agy"),
             is_remote_transport: false,
+            tool_calls_count: 0,
+            active_tool: Str::empty(),
+            recent_activity: Vec::new(),
         },
     ]
 }
@@ -960,5 +972,133 @@ fn desk_swarm_federated_artifact_requests_sidebar_badge_and_remote_acp_inspector
     assert!(focus_report.nodes.iter().any(|n| n.text.contains("REMOTE ACP")));
     assert!(focus_report.nodes.iter().any(|n| n.text.contains("acp.example.invalid")));
     audit_all_four_themes(&mut harness, desk, "Focused Node Inspector with REMOTE ACP endpoint badge")?;
+    Ok(())
+}
+
+fn assert_draft_blueprints_and_horizontal_stages(draft_report: &ScreenInspected) {
+    use aethereal_ui::NodeVisibility;
+
+    for label in ["Foundry", "Council", "Atelier", "Crystallize"] {
+        let btn = draft_report
+            .nodes
+            .iter()
+            .filter(|node| node.interactive && node.text.as_str() == label)
+            .max_by_key(|node| node.path.len())
+            .unwrap_or_else(|| panic!("expected Draft blueprint button `{label}`"));
+        assert_eq!(
+            btn.visibility,
+            NodeVisibility::Full,
+            "Draft blueprint button `{label}` must not clip at 1440x900: rect={:?} visible={:?}",
+            btn.rect,
+            btn.visible
+        );
+        assert!(
+            btn.rect.max.x <= btn.visible.max.x + 0.5,
+            "Draft blueprint button `{label}` overflowed right edge: rect={:?} visible={:?}",
+            btn.rect,
+            btn.visible
+        );
+    }
+
+    let stage1 = draft_report
+        .nodes
+        .iter()
+        .find(|node| node.text.as_str() == "Stage 1: Architecture")
+        .expect("Stage 1 heading in Foundry preview");
+    let stage2 = draft_report
+        .nodes
+        .iter()
+        .find(|node| node.text.as_str() == "Stage 2: Implementation")
+        .expect("Stage 2 heading in Foundry preview");
+    assert!(
+        stage2.rect.min.x > stage1.rect.max.x,
+        "Stage 2 must sit to the right of Stage 1 in horizontal pipeline: s1={:?} s2={:?}",
+        stage1.rect,
+        stage2.rect
+    );
+    assert!(
+        (stage2.rect.min.y - stage1.rect.min.y).abs() < 1.0,
+        "Stage 1 and Stage 2 must share the same horizontal row: s1={:?} s2={:?}",
+        stage1.rect,
+        stage2.rect
+    );
+}
+
+#[test]
+fn desk_swarm_horizontal_pipeline_unclipped_draft_blueprints_and_live_activity_audit_four_themes() -> Result<(), Unheard>
+{
+    // Catches vertical stage stacking in Center Topology Map, right-edge clipping on the Draft `Crystallize` blueprint
+    // button at 1440x900, idle stage pills on running/failed nodes, and missing LIVE ACTIVITY & OUTPUT inspector rows.
+    use aethereal_ui::{Resize, Viewport};
+
+    let mut harness = program()?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+    let bus = harness.root::<StageBus>();
+
+    harness.tell(desk, &Resize { viewport: Viewport::window(1440, 900, 1.0) })?;
+    harness.settle();
+    run(&mut harness, 3);
+
+    click_desk_node(&mut harness, desk, DeskNode::RightPanel(RightPanelNode::PanelTabSwarm))?;
+    click_desk_node(&mut harness, desk, DeskNode::swarm(SwarmPaneNode::SwarmNewDraftBtn))?;
+    harness.settle();
+    run(&mut harness, 3);
+
+    let draft_report = inspect(&mut harness, desk)?;
+    assert_draft_blueprints_and_horizontal_stages(&draft_report);
+    audit_all_four_themes(&mut harness, desk, "Swarm Draft blueprint bar & horizontal pipeline")?;
+
+    let active_project = harness.state(desk)?.active_stage_id().to_owned();
+    let png_ref = stage_swarm_png(&mut harness, [64, 180, 120, 255])?;
+    let mut run_summary = sample_active_swarm(Str::from_owned(active_project), png_ref, png_ref);
+    run_summary.stages[0].status = Str::from_static("running");
+    run_summary.stages[1].status = Str::from_static("failed");
+    run_summary.nodes[1].phase = NodePhase::Working;
+    run_summary.nodes[1].tool_calls_count = 5;
+    run_summary.nodes[1].active_tool = Str::from_static("search_tree");
+    run_summary.nodes[1].recent_activity =
+        vec![Str::from_static("read_file · ok"), Str::from_static("search_tree · ok")];
+    run_summary.nodes[1].last_summary = Str::from_static("Found 2 rendering seams.");
+    run_summary.nodes[2].phase = NodePhase::Failed;
+    run_summary.nodes[2].last_summary = Str::from_static("ACP child exited with code 1");
+
+    harness.tell(
+        bus,
+        &StageSwarmSync { snapshot: StageSwarmSnapshot { runs: vec![run_summary], artifact_requests: Vec::new() } },
+    )?;
+    harness.settle();
+    run(&mut harness, 3);
+    click_desk_node(&mut harness, desk, DeskNode::swarm(SwarmPaneNode::SwarmDiscardDraftBtn))?;
+    harness.settle();
+    run(&mut harness, 3);
+
+    let live_report = inspect(&mut harness, desk)?;
+    assert!(
+        live_report.nodes.iter().any(|n| n.text.contains("5 tools · search_tree")),
+        "Running topology node must show live tool count and active tool",
+    );
+    assert!(
+        live_report.nodes.iter().any(|n| n.text.as_str() == "failed"),
+        "Faulted node and stage must display failed status",
+    );
+
+    let _ = click_button_containing(&mut harness, desk, "Render Worker")?;
+    harness.settle();
+    run(&mut harness, 3);
+    let focus_report = inspect(&mut harness, desk)?;
+    assert!(
+        focus_report.nodes.iter().any(|n| n.text.contains("LIVE ACTIVITY & OUTPUT")),
+        "Focused node inspector must render LIVE ACTIVITY & OUTPUT card",
+    );
+    assert!(
+        focus_report.nodes.iter().any(|n| n.text.contains("read_file · ok")),
+        "Focused node inspector must show recent settled tool steps",
+    );
+    assert!(
+        focus_report.nodes.iter().any(|n| n.text.contains("Found 2 rendering seams.")),
+        "Focused node inspector must show node output summary",
+    );
+    audit_all_four_themes(&mut harness, desk, "Swarm live activity card and failed stage rendering")?;
     Ok(())
 }
