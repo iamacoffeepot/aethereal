@@ -10,6 +10,7 @@ use aethereal_actor::{ActorRef, Beginning, Ended, ErasedActorRef, Fault, Held, N
 use aethereal_bloomery_journal::Journal;
 use aethereal_data::{Bound, Plain};
 use aethereal_http::Http;
+use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use alloc::collections::BTreeMap;
 
 /// What [`GitRemote`] is made from: the bounds a fetched pack is read within, and how often a fetch's append is
@@ -222,6 +223,18 @@ impl GitRemote {
         self.next += 1;
 
         key
+    }
+}
+
+impl<H: Host> Bootstrap<H> for GitRemote {
+    const SECTION: &'static str = "git_remote";
+    type Settings = ();
+    type Needs = ();
+    type Provides = ();
+
+    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, H, Self>) -> Result<(), Unbuilt> {
+        cx.begin(&(), GitRemoteConfig::default())?;
+        Ok(())
     }
 }
 

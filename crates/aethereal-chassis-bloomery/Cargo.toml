@@ -52,7 +52,7 @@ aethereal-bloomery-sandbox = { path = "guests/sandbox" }
 aethereal-bloomery-scratchpad = { path = "guests/scratchpad" }
 aethereal-bloomery-stage = { path = "guests/stage", features = ["host"] }
 aethereal-bloomery-swarm = { path = "../aethereal-bloomery-swarm" }
-aethereal-bloomery-tree = { path = "../aethereal-bloomery-tree", features = ["archive-fs", "programs"] }
+aethereal-bloomery-tree = { path = "../aethereal-bloomery-tree", features = ["archive-fs", "git-http", "programs"] }
 aethereal-bloomery-views = { path = "guests/views", default-features = false }
 aethereal-chassis-desktop = { path = "../aethereal-chassis-desktop" }
 aethereal-chassis-headless = { path = "../aethereal-chassis-headless" }
@@ -90,7 +90,9 @@ toml = { version = "1", default-features = false, features = ["std", "parse", "s
 aethereal-chassis-headless = { path = "../aethereal-chassis-headless", features = ["harness"] }
 # `Boot`'s tests run the journal over a vault in memory, which a second launch is handed what the first kept (ADR-0063).
 aethereal-bloomery-journal = { path = "../aethereal-bloomery-journal", features = ["memory"] }
+aethereal-secrets = { path = "../aethereal-secrets", features = ["memory"] }
 aethereal-substrate = { path = "../aethereal-substrate", features = ["harness"] }
+aethereal-tls = { path = "../aethereal-tls", features = ["scripted"] }
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "wgsl", "noop"] }
 # The build's tests write their stand-in Sabi programs as text (ADR-0071).
 wat = "1"

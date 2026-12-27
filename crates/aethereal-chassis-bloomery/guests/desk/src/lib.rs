@@ -14,6 +14,7 @@ mod composer;
 mod desk_state;
 mod drawer;
 mod events;
+mod git;
 mod items;
 mod layout;
 mod live;
@@ -116,6 +117,7 @@ struct DrawerViewCache {
     bloom_modal: BloomModalState,
     bloom_export: BloomExportState,
     bloom_picker: BloomPickerState,
+    git_editor: git::GitRemoteEditor,
     boot_stage_synced: bool,
 }
 
@@ -798,7 +800,15 @@ impl Desk {
         let prev_stage = self.stage_hub.active_stage.clone();
         let next_stage = snapshot.active_stage.clone();
         let prev_active_phase = self.active_agent_summary().map(|a| a.phase);
+        let prev_git_commit = self.active_git_remote().and_then(|remote| remote.last_bloomery_commit);
         self.stage_hub = snapshot;
+        let next_git_pull = self.active_git_remote().filter(|remote| {
+            remote.last_direction == Some(aethereal_bloomery_stage::GitSyncDirection::Pull)
+                && remote.last_bloomery_commit != prev_git_commit
+        });
+        if !self.is_sandbox() && next_git_pull.is_some() {
+            self.request_file_browser_root(turn)?;
+        }
         self.reconcile_pending_draft_bind(turn)?;
         let live_boot_sync = !self.is_sandbox()
             && !self.drawer_cache.boot_stage_synced

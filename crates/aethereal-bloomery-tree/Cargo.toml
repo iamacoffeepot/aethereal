@@ -18,6 +18,7 @@ miniz_oxide = { version = "0.9", default-features = false, features = ["with-all
 # connections are shut through the TCP capability's mail.
 aethereal-actor = { path = "../aethereal-actor", optional = true }
 aethereal-http = { path = "../aethereal-http", optional = true }
+aethereal-substrate = { path = "../aethereal-substrate", optional = true }
 aethereal-tcp = { path = "../aethereal-tcp", optional = true }
 # The tree programs (ADR-0068, §6): the program vocabulary alone, without the driver, so they build into a guest.
 aethereal-bloomery-program = { path = "../aethereal-bloomery-program", default-features = false, optional = true }
@@ -33,7 +34,7 @@ archive-fs = ["archive"]
 git = ["dep:miniz_oxide"]
 # Fetching from and pushing to Git remotes over Smart HTTP (ADR-0068, §5): the `git::remote` actors, over the HTTP
 # capability and the journal's root. Off by default, so a program guest builds the Git edge without the actor runtime.
-git-http = ["git", "dep:aethereal-actor", "dep:aethereal-http", "dep:aethereal-tcp", "aethereal-bloomery-journal/actor"]
+git-http = ["git", "dep:aethereal-actor", "dep:aethereal-http", "dep:aethereal-substrate", "dep:aethereal-tcp", "aethereal-bloomery-journal/actor"]
 # The tree programs (ADR-0068, §6): reading, listing, editing, and diffing trees as pure programs, offered to sessions
 # and run by the driver. Off by default, so the core depends on the journal's vocabulary alone.
 programs = ["dep:aethereal-bloomery-program", "dep:regex-automata"]

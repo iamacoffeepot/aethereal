@@ -7,10 +7,14 @@ use crate::styles::{
     file_entry_name, file_entry_row, file_header_controls_row, file_link_action_btn, file_link_action_text,
     file_link_info, file_link_meta_text, file_link_path_text, file_link_row, file_link_toggle_text, file_reload_btn,
     file_search_box, file_search_field_wrap, file_search_input, file_search_placeholder, files_body_scroll,
-    files_drawer_pane, files_links_list, files_links_section, files_sticky_header, horizontal_rim, project_row_inner,
-    queue_inline_x_btn, queue_list, queue_section_label, remove_x_text, tiny_glyph_slot, tip_box, tip_text,
+    files_drawer_pane, files_links_list, files_links_section, files_sticky_header, git_action_btn, git_action_btn_text,
+    git_action_row, git_config_form, git_field_group, git_field_input, git_field_label, git_form_footer_row,
+    git_policy_badge, git_policy_badge_text, git_policy_segment_wrap, git_remote_header_row, git_remote_section,
+    git_remote_status_text, git_remote_summary, git_remote_target_text, horizontal_rim, project_row_inner,
+    queue_inline_x_btn, queue_list, queue_section_label, remove_x_text, spacer, tiny_glyph_slot, tip_box, tip_text,
     tool_chevron,
 };
+use aethereal_lattice::controls::{AlertTone, InlineAlert, SegmentedControl};
 use aethereal_lattice::icons::Icon;
 use aethereal_ui::prelude::*;
 
@@ -131,6 +135,183 @@ aethereal_ui::subview! { FilesPane for Desk, ui,
         Column { style: horizontal_rim(self.deck_rim()) }
         Scroll { ..,
             style: files_body_scroll(self.theme, self.queue_pane_width_pixels()),
+            Column {
+                name: git_remote_section,
+                style: git_remote_section,
+                Row { style: git_remote_header_row,
+                    Text { style: queue_section_label(self.theme), "GIT REMOTE" }
+                    Column {
+                        name: git_policy_badge,
+                        show: self.git_is_configured(),
+                        style: git_policy_badge(self.theme),
+                        Text { style: git_policy_badge_text(self.theme), "{self.git_policy_badge_label()}" }
+                    }
+                    Column { style: spacer }
+                    Button {
+                        name: git_configure_btn,
+                        style: git_action_btn {
+                            hover_background: self.sidebar_hover_bg(),
+                            press_background: self.sidebar_press_bg(),
+                        },
+                        click => self.toggle_git_config(),
+                        Text { style: git_action_btn_text(self.theme, true), "{self.git_configure_toggle_label()}" }
+                    }
+                }
+                Column { style: git_remote_summary,
+                    Text { style: git_remote_target_text(self.theme, self.git_is_configured()), "{self.git_target_label()}" }
+                    Text {
+                        show: self.git_is_configured(),
+                        style: git_remote_status_text(self.theme),
+                        "{self.git_status_label()}"
+                    }
+                }
+                Row { style: git_action_row,
+                    Button {
+                        name: git_pull_btn,
+                        disabled: !self.git_can_sync(),
+                        style: git_action_btn {
+                            hover_background: self.git_sync_hover_bg(),
+                            press_background: self.git_sync_press_bg(),
+                        },
+                        click => self.trigger_git_pull(),
+                        Text { style: git_action_btn_text(self.theme, self.git_can_sync()), "{self.git_pull_label()}" }
+                    }
+                    Button {
+                        name: git_push_btn,
+                        disabled: !self.git_can_sync(),
+                        style: git_action_btn {
+                            hover_background: self.git_sync_hover_bg(),
+                            press_background: self.git_sync_press_bg(),
+                        },
+                        click => self.trigger_git_push(),
+                        Text { style: git_action_btn_text(self.theme, self.git_can_sync()), "{self.git_push_label()}" }
+                    }
+                    Button {
+                        name: git_remove_btn,
+                        disabled: !self.git_can_remove(),
+                        style: git_action_btn {
+                            hover_background: self.git_sync_hover_bg(),
+                            press_background: self.git_sync_press_bg(),
+                        },
+                        click => self.trigger_git_remove(),
+                        Text { style: git_action_btn_text(self.theme, self.git_can_remove()), "Remove" }
+                    }
+                }
+                InlineAlert {
+                    name: git_error_alert,
+                    show: self.git_has_error(),
+                    palette: self.lattice_palette(),
+                    tone: AlertTone::Error,
+                    title: self.git_error_title(),
+                    detail: self.git_error_detail(),
+                    dismissible: true,
+                    dismiss => self.dismiss_git_error(),
+                }
+                Column {
+                    name: git_config_form,
+                    show: self.git_config_open(),
+                    style: git_config_form(self.theme),
+                    Column { style: git_field_group,
+                        Text { style: git_field_label(self.theme), "REMOTE URL" }
+                        TextInput { ..,
+                            name: git_url_input,
+                            style: git_field_input(self.theme),
+                            text: self.git_url_draft(),
+                            placeholder: "https://github.com/owner/repo.git",
+                            most_lines: 1,
+                            enter: Enter::Submits,
+                            change => self.typed_git_url(),
+                            submit => self.save_git_config(),
+                        }
+                    }
+                    Column { style: git_field_group,
+                        Text { style: git_field_label(self.theme), "BRANCH" }
+                        TextInput { ..,
+                            name: git_branch_input,
+                            style: git_field_input(self.theme),
+                            text: self.git_branch_draft(),
+                            placeholder: "main",
+                            most_lines: 1,
+                            enter: Enter::Submits,
+                            change => self.typed_git_branch(),
+                            submit => self.save_git_config(),
+                        }
+                    }
+                    Column { style: git_field_group,
+                        Text { style: git_field_label(self.theme), "SECRET NAME" }
+                        TextInput { ..,
+                            name: git_secret_input,
+                            style: git_field_input(self.theme),
+                            text: self.git_secret_draft(),
+                            placeholder: "git/github (optional)",
+                            most_lines: 1,
+                            enter: Enter::Submits,
+                            change => self.typed_git_secret(),
+                            submit => self.save_git_config(),
+                        }
+                    }
+                    Column { style: git_field_group,
+                        Text { style: git_field_label(self.theme), "AUTHOR NAME" }
+                        TextInput { ..,
+                            name: git_author_name_input,
+                            style: git_field_input(self.theme),
+                            text: self.git_author_name_draft(),
+                            placeholder: "Ada Lovelace",
+                            most_lines: 1,
+                            enter: Enter::Submits,
+                            change => self.typed_git_author_name(),
+                            submit => self.save_git_config(),
+                        }
+                    }
+                    Column { style: git_field_group,
+                        Text { style: git_field_label(self.theme), "AUTHOR EMAIL" }
+                        TextInput { ..,
+                            name: git_author_email_input,
+                            style: git_field_input(self.theme),
+                            text: self.git_author_email_draft(),
+                            placeholder: "ada@example.com",
+                            most_lines: 1,
+                            enter: Enter::Submits,
+                            change => self.typed_git_author_email(),
+                            submit => self.save_git_config(),
+                        }
+                    }
+                    Column { style: git_field_group,
+                        Text { style: git_field_label(self.theme), "LINK POLICY" }
+                        Column { style: git_policy_segment_wrap,
+                            SegmentedControl {
+                                name: git_link_policy_segment,
+                                palette: self.lattice_palette(),
+                                options: self.git_link_policy_items(),
+                                selected: self.git_link_policy_selected(),
+                                disabled: false,
+                                choose => self.select_git_link_policy(),
+                            }
+                        }
+                    }
+                    Row { style: git_form_footer_row,
+                        Button {
+                            name: git_save_btn,
+                            style: git_action_btn {
+                                hover_background: self.sidebar_hover_bg(),
+                                press_background: self.sidebar_press_bg(),
+                            },
+                            click => self.save_git_config(),
+                            Text { style: git_action_btn_text(self.theme, true), "Save" }
+                        }
+                        Button {
+                            name: git_cancel_btn,
+                            style: git_action_btn {
+                                hover_background: self.sidebar_hover_bg(),
+                                press_background: self.sidebar_press_bg(),
+                            },
+                            click => self.close_git_config(),
+                            Text { style: git_action_btn_text(self.theme, true), "Cancel" }
+                        }
+                    }
+                }
+            }
+            Column { style: horizontal_rim(self.deck_rim()) }
             Column {
                 name: files_links_section,
                 show: self.has_file_branch_links(),

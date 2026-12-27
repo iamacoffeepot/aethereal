@@ -27,6 +27,11 @@ Bloomery projects are sandboxed WebAssembly guest actors paired with editable Ru
    - Built-in sample projects (`guests/pong`, `guests/sandbox`) include their own `bloom.toml` manifests and can be packaged into standalone `.bloom` files on demand via `bloomery pack-samples [output-dir]` (defaulting to Bloomery's user `samples/` data directory).
    - Importing a `.bloom` project mounts its source tree on its own journal branch (`project/<id>`), isolated from other projects and from Bloomery's Void shell.
 
+4. **Per-project Git Smart HTTP remote edge (`GitBridge` & Desk Files panel):**
+   - Any syncable project or branch head (`project/*`, `branch/*`, `engine/main`) can optionally bind to a Smart HTTP Git remote (`GitRemoteConfig`, persisted via `GitRemoteConfigured` / `GitRemoteRemoved` / `GitSynced`) and pull/push directly through `aethereal-bloomery-tree::git::remote` (`git-http`) with zero external `git` binary.
+   - Remote URLs carrying embedded credentials (`user:token@`) and unattributed session identities (`session N` / `@aethereal.invalid`) are refused; authentication references an `aethereal-secrets` key name over HTTPS alone (`SecretAuth`).
+   - Each remote configures an explicit `GitLinkPolicy` (`Refuse`, `Materialize`, or `Skip`) governing how cross-branch `Node::Link(BranchLink)` entries export to Git, surfaced alongside quiet `Pull` / `Push` / `Configure` controls in Desk's `Files` panel.
+
 ## Consequences
 
 - `aethereal-bloomery-bundle` compiles cleanly for both `wasm32` (vocabulary & wire types for Desk UI) and native hosts (`inspect` and `fs` features) with zero new third-party dependencies.

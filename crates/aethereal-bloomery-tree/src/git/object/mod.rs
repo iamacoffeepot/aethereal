@@ -13,5 +13,5 @@ pub use error::GitObjectError;
 pub(in crate::git) use frame::ObjectHeader;
 pub use frame::{frame_object, unframe_object};
 pub use mode::GitMode;
-pub use signature::GitSignature;
+pub use signature::{GitIdentity, GitSignature};
 pub use tree::{GitTreeEntry, decode_tree, encode_tree, git_tree_name_cmp};

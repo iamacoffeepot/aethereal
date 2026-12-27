@@ -6,12 +6,12 @@ use super::run::{GitDialing, GitReading, GitReadingBatch, GitRequesting, Halt};
 use super::target::{check_reply, client_of, reply_of};
 use super::{GitRemoteError, PushGit, PushedGit};
 use crate::git::GitOid;
-use crate::git::pack::export_pack_range;
+use crate::git::pack::{GitExportOptions, GitLinkPolicy, export_pack_range_with_options};
 use crate::git::wire::{
     ReceivePackRequest, RefStatus, RefUpdate, ReportStatus, Service, UnpackStatus, encode_receive_pack_request,
     parse_receive_pack_response, parse_ref_advertisement,
 };
-use crate::{BlobWrite, Commit, CommitWrite, MemoryStore, Tree, TreeWrite, commit_range};
+use crate::{BlobWrite, Commit, CommitWrite, LinkTarget, MemoryStore, Node, Tree, TreeWrite, commit_range};
 use aethereal_actor::{ActorRef, Answered, Beginning, BlockingTurn, Fault, actor, path};
 use aethereal_bloomery_journal::framing::BYTES_PER_WRITTEN;
 use aethereal_bloomery_journal::{ArtifactRead, ArtifactsRead, Blob, Journal, ReadArtifacts, Ref};
@@ -256,6 +256,14 @@ impl PushRun {
                         if let Some(blob) = node.blob() {
                             enqueue(&mut read, GitReading::Blob(blob));
                         }
+                        if self.push.link_policy == GitLinkPolicy::Materialize {
+                            if let Node::Link(link) = node {
+                                match link.target {
+                                    LinkTarget::Tree(subtree) => enqueue(&mut read, GitReading::Tree(subtree)),
+                                    LinkTarget::Blob(blob) => enqueue(&mut read, GitReading::Blob(blob)),
+                                }
+                            }
+                        }
                     }
                     read.trees.insert(reference, tree);
                 }
@@ -287,8 +295,9 @@ impl PushRun {
         for blob in read.blobs.values() {
             store.write_blob(blob).map_err(convert)?;
         }
-        let PushGit { base, tip, git_base_oid, recorded_at_millis, .. } = self.push;
-        let exported = export_pack_range(base, tip, git_base_oid, recorded_at_millis, &store)
+        let PushGit { base, tip, git_base_oid, recorded_at_millis, link_policy, .. } = self.push;
+        let options = GitExportOptions { link_policy, identity_override: self.push.identity_override.clone() };
+        let exported = export_pack_range_with_options(base, tip, git_base_oid, recorded_at_millis, &store, &options)
             .map_err(|error| GitRemoteError::convert(&error))?;
         turn.to(path::<Http>(())).ask(&Connect { peer: self.push.remote.peer.clone() }, &GitDialing)?;
 

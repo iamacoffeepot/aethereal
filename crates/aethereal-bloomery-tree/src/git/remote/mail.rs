@@ -1,7 +1,8 @@
 //! What an actor asks [`GitRemote`](super::GitRemote), and what it is answered (ADR-0068, §5).
 
 use super::GitRemoteError;
-use crate::git::GitOid;
+use crate::git::pack::GitLinkPolicy;
+use crate::git::{GitIdentity, GitOid};
 use crate::{Commit, Tree};
 use aethereal_bloomery_journal::{Cause, Ref, Seq, Symbol};
 use aethereal_data::{Plain, Str};
@@ -93,6 +94,10 @@ pub struct PushGit {
     pub recorded_at_millis: u64,
     /// Move the remote's ref whatever it names now.
     pub force: bool,
+    /// How [`Node::Link`](crate::Node::Link) entries are handled when exporting the pack.
+    pub link_policy: GitLinkPolicy,
+    /// Optional explicit Git author and committer identity applied to every exported commit.
+    pub identity_override: Option<GitIdentity>,
 }
 
 /// What became of a [`PushGit`].

@@ -940,6 +940,58 @@ impl Desk {
     pub fn browse_export_bloom_output(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.request_browse_export_output(turn)
     }
+
+    pub fn toggle_git_config(&mut self) {
+        self.toggle_git_config_impl();
+    }
+
+    pub fn close_git_config(&mut self) {
+        self.close_git_config_impl();
+    }
+
+    pub fn dismiss_git_error(&mut self) {
+        self.dismiss_git_error_impl();
+    }
+
+    pub fn typed_git_url(&mut self, value: String) {
+        self.drawer_cache.git_editor.url_draft = value;
+    }
+
+    pub fn typed_git_branch(&mut self, value: String) {
+        self.drawer_cache.git_editor.branch_draft = value;
+    }
+
+    pub fn typed_git_secret(&mut self, value: String) {
+        self.drawer_cache.git_editor.secret_name_draft = value;
+    }
+
+    pub fn typed_git_author_name(&mut self, value: String) {
+        self.drawer_cache.git_editor.author_name_draft = value;
+    }
+
+    pub fn typed_git_author_email(&mut self, value: String) {
+        self.drawer_cache.git_editor.author_email_draft = value;
+    }
+
+    pub fn select_git_link_policy(&mut self, id: u32) {
+        self.select_git_link_policy_impl(id);
+    }
+
+    pub fn save_git_config(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.save_git_config_impl(turn)
+    }
+
+    pub fn trigger_git_pull(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.trigger_git_pull_impl(turn)
+    }
+
+    pub fn trigger_git_push(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.trigger_git_push_impl(turn)
+    }
+
+    pub fn trigger_git_remove(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.trigger_git_remove_impl(turn)
+    }
 }
 
 #[aethereal_ui::events]

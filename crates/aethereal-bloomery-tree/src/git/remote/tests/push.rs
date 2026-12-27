@@ -2,12 +2,17 @@
 //! server decodes, and the ways a push is refused.
 
 use super::{Rig, Server, advertisement, oid, pkt_lines, side_band, target};
-use crate::git::pack::{DecodedPack, ExportedPack, PackLimits, decode_pack, export_pack_range};
+use crate::git::pack::{
+    DecodedPack, ExportedPack, GitExportOptions, GitLinkPolicy, PackLimits, decode_pack, export_pack_range,
+    export_pack_range_with_options,
+};
 use crate::git::remote::{GitRemoteConfig, GitRemoteError, PushGit, PushedGit};
 use crate::git::wire::{Service, write_flush, write_pkt_line};
-use crate::git::{GitOid, ObjectKind, decode_commit};
+use crate::git::{GitIdentity, GitOid, ObjectKind, decode_commit, decode_tree};
 use crate::samples::name;
-use crate::{BlobWrite, Commit, CommitWrite, MemoryStore, Node, SymlinkTarget, Tree, TreeWrite};
+use crate::{
+    BlobWrite, BranchLink, Commit, CommitWrite, LinkTarget, MemoryStore, Node, SymlinkTarget, Tree, TreeWrite,
+};
 use aethereal_actor::Answered;
 use aethereal_bloomery_journal::{Batch, Blob, Cause, Head, Ref, Symbol};
 use aethereal_data::Str;
@@ -117,6 +122,8 @@ fn push(base: Option<(Ref<Commit>, GitOid)>, tip: Ref<Commit>, force: bool) -> P
         git_base_oid: base.map(|(_, oid)| oid),
         recorded_at_millis: RECORDED_AT_MILLIS,
         force,
+        link_policy: GitLinkPolicy::Refuse,
+        identity_override: None,
     }
 }
 
@@ -307,6 +314,60 @@ fn a_large_tree_pushes_on_blocking_run_via_batched_reads() -> Result<(), Unheard
     assert_eq!(pack, oracle.pack);
     let blobs = decoded.iter().filter(|(_, object)| object.kind == ObjectKind::Blob).count();
     assert_eq!(blobs, 300);
+
+    server.respond(&mut rig, Service::ReceivePack.result_content_type(), &report(&format!("ok {MAIN}")))?;
+    let pushed = PushedGit::Ok { old_oid: GitOid::ZERO, new_oid: oracle.tip_oid };
+    assert_eq!(rig.harness.answer(asked)?, Answered::Yes(pushed));
+
+    Ok(())
+}
+
+#[test]
+fn a_push_applies_link_policy_and_explicit_identity_override() -> Result<(), Unheard> {
+    // Catches `PushRun` dropping `GitLinkPolicy::Materialize` link targets when reading journal artifacts, refusing to
+    // honor `GitLinkPolicy::Refuse`, or ignoring an explicit `GitIdentity` override on exported commits.
+    let mut rig = Rig::new(GitRemoteConfig::default())?;
+    let mut seeder = Seeder { store: MemoryStore::new(), batch: Batch::new() };
+    let main_blob = seeder.blob(b"fn main() {}\n");
+    let asset_blob = seeder.blob(b"linked-mesh-bytes");
+    let linked_dir = seeder.tree([("hero.sculpt", Node::File(asset_blob))]);
+    let link = BranchLink {
+        target: LinkTarget::Tree(linked_dir),
+        head: Symbol::new("project/atelier"),
+        source_path: None,
+        follow: true,
+    };
+    let root_tree = seeder.tree([("main.rs", Node::File(main_blob)), ("assets", Node::Link(link))]);
+    let tip = seeder.commit(root_tree, &[], "Commit with link\n");
+    let moved = Head::<Commit>::new(Symbol::new("main")).move_to(tip).into_event();
+    assert_eq!(seeder.batch.event(&moved, Cause::Seed), Ok(()));
+    rig.commit(&seeder.batch)?;
+
+    // 1. Refuse policy fails before dialing.
+    let refused_ask = rig.harness.ask(rig.remote, &push(None, tip, false))?;
+    rig.settle();
+    assert!(matches!(rig.harness.answer(refused_ask)?, Answered::Yes(PushedGit::Err(GitRemoteError::Convert { .. }))));
+
+    // 2. Materialize policy + explicit identity override succeeds and exports linked subtree + attributed commit.
+    let identity = GitIdentity { name: Str::from_static("Grace Hopper"), email: Str::from_static("grace@example.com") };
+    let mut req = push(None, tip, false);
+    req.link_policy = GitLinkPolicy::Materialize;
+    req.identity_override = Some(identity.clone());
+    let asked = rig.harness.ask(rig.remote, &req)?;
+    let mut server = advertise(&mut rig, None)?;
+    let (_, pack, decoded) = received(&mut server, &mut rig)?;
+    let options = GitExportOptions { link_policy: GitLinkPolicy::Materialize, identity_override: Some(identity) };
+    let oracle = export_pack_range_with_options(None, tip, None, RECORDED_AT_MILLIS, &seeder.store, &options)
+        .unwrap_or_else(|error| panic!("materialized pack exports: {error}"));
+    assert_eq!(pack, oracle.pack);
+
+    let commit_obj = decoded.get(oracle.tip_oid).expect("pushed commit in pack");
+    let parsed_commit = decode_commit(&commit_obj.body).expect("parse pushed commit");
+    assert_eq!(parsed_commit.author.name.as_str(), "Grace Hopper");
+    assert_eq!(parsed_commit.author.email.as_str(), "grace@example.com");
+    let root_obj = decoded.get(parsed_commit.tree).expect("pushed root tree");
+    let parsed_root = decode_tree(&root_obj.body).expect("parse pushed root tree");
+    assert!(parsed_root.iter().any(|entry| entry.name.as_str() == "assets"));
 
     server.respond(&mut rig, Service::ReceivePack.result_content_type(), &report(&format!("ok {MAIN}")))?;
     let pushed = PushedGit::Ok { old_oid: GitOid::ZERO, new_oid: oracle.tip_oid };

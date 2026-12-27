@@ -1,7 +1,7 @@
 //! Exporting a Bloomery tree, or a range of commits, from a store as a pack (ADR-0068).
 
 use crate::git::pack::{PackError, PackObject, encode_pack};
-use crate::git::{GitCommit, GitMode, GitOid, GitTreeEntry, ObjectKind, encode_commit, encode_tree};
+use crate::git::{GitCommit, GitIdentity, GitMode, GitOid, GitTreeEntry, ObjectKind, encode_commit, encode_tree};
 use crate::{BlobRead, Commit, CommitRead, LinkTarget, Node, Tree, TreeRead, commit_range};
 use aethereal_bloomery_journal::{Blob, Ref};
 use aethereal_data::Plain;
@@ -20,6 +20,16 @@ pub enum GitLinkPolicy {
     Materialize,
     /// Omit cross-branch link entries from the exported Git tree.
     Skip,
+}
+
+/// Options controlling how Bloomery commits and trees are exported into a Git pack (ADR-0068).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.tree.git.export_options")]
+pub struct GitExportOptions {
+    /// How [`Node::Link`] entries are handled during export.
+    pub link_policy: GitLinkPolicy,
+    /// Optional explicit Git author and committer identity applied to every exported commit.
+    pub identity_override: Option<GitIdentity>,
 }
 
 /// A range of Bloomery commits exported as a pack (ADR-0068).
@@ -90,13 +100,35 @@ pub fn export_pack_range_with_policy<S, E>(
 where
     S: BlobRead<Error = E> + TreeRead<Error = E> + CommitRead<Error = E>,
 {
+    export_pack_range_with_options(
+        base,
+        tip,
+        git_base_oid,
+        recorded_at_millis,
+        store,
+        &GitExportOptions { link_policy: policy, identity_override: None },
+    )
+}
+
+/// Exports a commit range as a Git pack using [`GitExportOptions`] (`link_policy` and optional `identity_override`).
+pub fn export_pack_range_with_options<S, E>(
+    base: Option<Ref<Commit>>,
+    tip: Ref<Commit>,
+    git_base_oid: Option<GitOid>,
+    recorded_at_millis: u64,
+    store: &S,
+    options: &GitExportOptions,
+) -> Result<ExportedPack, PackError<E>>
+where
+    S: BlobRead<Error = E> + TreeRead<Error = E> + CommitRead<Error = E>,
+{
     if base.is_some() != git_base_oid.is_some() {
         return Err(PackError::BaseMismatch);
     }
 
     let mut names: BTreeMap<Ref<Commit>, GitOid> = base.zip(git_base_oid).into_iter().collect();
     let range = commit_range(store, base, tip).map_err(PackError::Store)?;
-    let mut exporter = Exporter::new(store, policy);
+    let mut exporter = Exporter::new(store, options.link_policy);
     let mut commits = Vec::with_capacity(range.len());
     for reference in range {
         let commit = store.read_commit(reference).map_err(PackError::Store)?;
@@ -106,7 +138,13 @@ where
             .iter()
             .map(|parent| names.get(parent).copied().ok_or(PackError::Unexported { commit: *parent }))
             .collect::<Result<Vec<GitOid>, _>>()?;
-        let git = GitCommit::from_bloomery(&commit, tree_oid, parent_oids, recorded_at_millis);
+        let git = GitCommit::from_bloomery_with_identity(
+            &commit,
+            tree_oid,
+            parent_oids,
+            recorded_at_millis,
+            options.identity_override.as_ref(),
+        );
         let oid = exporter.add(ObjectKind::Commit, encode_commit(&git));
         names.insert(reference, oid);
         commits.push((reference, oid));

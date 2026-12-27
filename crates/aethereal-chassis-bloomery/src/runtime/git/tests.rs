@@ -1,0 +1,916 @@
+//! End-to-end integration tests for [`GitBridge`] over real `GitRemote`, `Http`, `Tls` (`ScriptedConnector`),
+//! `Secrets` (`MemorySecretStore`), `Journal` (`Memory`), `StageBus`, and `Tools` — zero external `git` binary and
+//! zero external network.
+
+use super::GitBridge;
+use aethereal_actor::{Actor, ActorRef, Answered, Declared, Root, Services, Table};
+use aethereal_bloomery_journal::framing::BYTES_PER_WRITTEN;
+use aethereal_bloomery_journal::memory::Memory;
+use aethereal_bloomery_journal::{
+    Append, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Entry, Head, Journal, JournalConfig, ReadArtifact,
+    ReadEntries, Ref, Seq, Symbol, Vault,
+};
+use aethereal_bloomery_stage::{
+    ConfigureGitRemote, GitPullOutcome, GitPushOutcome, GitRemoteConfig, GitRemoteStatus, GitSyncDirection,
+    PullGitRemote, PushGitRemote, ReadStageSnapshot, RemoveGitRemote, StageBus, StageBusCommand, StageBusConfig,
+    StageGitAction, StageGitPhase, StageHubSnapshot,
+};
+use aethereal_bloomery_tree::git::pack::{GitLinkPolicy, PackLimits, decode_pack, export_pack_range};
+use aethereal_bloomery_tree::git::remote::{GitRemote, GitRemoteConfig as RemoteActorConfig};
+use aethereal_bloomery_tree::git::wire::{
+    MAX_DATA_BYTES, PktLine, Service, read_pkt_line, write_flush, write_pkt_line,
+};
+use aethereal_bloomery_tree::git::{GitOid, ObjectKind, decode_commit, decode_tree};
+use aethereal_bloomery_tree::{
+    BlobWrite, BranchLink, Commit, CommitWrite, LinkTarget, MemoryStore, Name, Node, Tree, TreeWrite,
+};
+use aethereal_data::{ActorPath, Budget, Kind, KindId, PathSegment, Plain, Str, bounded, from_bytes, to_bytes};
+use aethereal_http::{Http, HttpSettings};
+use aethereal_secrets::{
+    MemorySecretStore, SecretInput, SecretName, SecretPolicy, SecretRetention, SecretScope, SecretStore,
+};
+use aethereal_substrate::harness::{Asked, Bench, Harness, Jobbed, Requested, Steps, Unheard};
+use aethereal_substrate::{Engine, Inline, Jobs};
+use aethereal_tcp::{Connect as TcpConnect, SocketAddress, Tcp, TcpConfig};
+use aethereal_tls::scripted::{Carrying, Deliver, RECORD_BYTES, Record, ScriptedConnector, Wire, WireConfig};
+use aethereal_tls::{Carried, Tls, TlsConfig, TlsConnector, TlsSettings};
+use aethereal_tools::{
+    CallTool, Called, Caller, ListTools, Sheets, ToolSpec, Toolbox, ToolboxConfig, Tools, ToolsSettings,
+};
+use core::num::NonZeroUsize;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+const HOST: &str = "example.test";
+const REPO_URL: &str = "https://example.test/owner/ichor.git";
+const MAIN_REF: &str = "refs/heads/main";
+const SECRET_NAME: &str = "git/ichor";
+const SECRET_VALUE: &[u8] = b"ghp_ichor_secret_token_987654";
+const PEER_ADDR: SocketAddress = SocketAddress::V4 { octets: [192, 0, 2, 11], port: 443 };
+const UPLOAD_CAPS: &str = "side-band-64k ofs-delta no-progress shallow agent=git/2";
+const RECEIVE_CAPS: &str = "report-status delete-refs side-band-64k ofs-delta agent=git/2";
+const RECORDED_AT_MILLIS: u64 = 1_700_000_000_000;
+
+fn name(text: &str) -> Name {
+    Name::parse(text).expect("valid tree entry name")
+}
+
+fn secret_store() -> MemorySecretStore {
+    let store = MemorySecretStore::new();
+    let secret_name = SecretName::new(SECRET_NAME).expect("valid secret name");
+    let scope = SecretScope::new("https:example.test").expect("valid secret scope");
+    let policy = SecretPolicy { allowed_scopes: vec![scope], description: Str::empty() };
+    let input = SecretInput::new(SECRET_VALUE.to_vec()).expect("valid secret bytes");
+    assert!(store.put(secret_name, input, policy, SecretRetention::Ephemeral).is_ok());
+    store
+}
+
+fn keyed<T: Actor<Key = u64> + Root>(harness: &mut Harness<Bench>, key: u64) -> ActorRef<T> {
+    let path = ActorPath::from_root(&PathSegment::new(T::NAME, &key));
+    let Some(seated) = Steps::engine(harness.host()).table().found(&path, Declared::of::<T>().id()) else {
+        panic!("the root {} keyed {key} stands", T::NAME);
+    };
+    ActorRef::found(seated)
+}
+
+struct GitRig {
+    harness: Harness<Bench>,
+    vault: Arc<Memory>,
+    tools: ActorRef<Tools>,
+    bus: ActorRef<StageBus>,
+    wires: u64,
+}
+
+impl GitRig {
+    fn new() -> Result<Self, Unheard> {
+        Self::with_vault(Arc::new(Memory::default()))
+    }
+
+    fn with_vault(vault: Arc<Memory>) -> Result<Self, Unheard> {
+        let secrets: Arc<dyn SecretStore> = Arc::new(secret_store());
+        let vault_dyn: Arc<dyn Vault> = vault.clone();
+        let connector: Arc<dyn TlsConnector> = Arc::new(ScriptedConnector::new());
+        let services = Services::none()
+            .with::<dyn SecretStore>(secrets)
+            .with::<dyn Vault>(vault_dyn)
+            .with::<dyn TlsConnector>(connector);
+        let jobs: Arc<dyn Jobs> = Arc::new(Inline::new(Arc::new(services)));
+        let tcp = TcpConfig {
+            interface: bounded!("127.0.0.1"),
+            most_listeners: 1,
+            most_connections: 8,
+            most_unsent_bytes: 1 << 20,
+        };
+        let setup = Engine::new(NonZeroUsize::MIN, 1 << 20, 0, 1 << 26, 0)
+            .with_jobs(jobs)
+            .add_root::<Tcp>(&(), tcp)
+            .and_then(|s| s.add_root::<Http>(&(), HttpSettings::default()))
+            .and_then(|s| s.add_root::<Tools>(&(), ToolsSettings::default()))
+            .and_then(|s| s.add_root::<StageBus>(&(), StageBusConfig))
+            .expect("core roots register");
+        let mut harness = Harness::bare(setup.ready())?;
+        harness.add_root::<Tls>(&(), TlsConfig::carried(TlsSettings::default(), harness.protocol::<Carrying>()))?;
+        let journal = JournalConfig { most_artifact_bytes: 1 << 20, most_batch_events: 64, most_read_entries: 256 };
+        harness.add_root::<Journal>(&(), journal)?;
+        harness.add_root::<GitRemote>(&(), RemoteActorConfig::default())?;
+        harness.add_root::<Toolbox<(GitBridge,), Tools>>(&(), ToolboxConfig)?;
+        Steps::engine(harness.host()).record_jobs();
+
+        let tools = harness.root::<Tools>();
+        let bus = harness.root::<StageBus>();
+        let mut rig = Self { harness, vault, tools, bus, wires: 0 };
+        rig.settle();
+        Ok(rig)
+    }
+
+    fn settle(&mut self) {
+        loop {
+            self.harness.settle_blocking();
+            if !self.jobs_started() {
+                return;
+            }
+        }
+    }
+
+    fn jobs_started(&mut self) -> bool {
+        Steps::engine(self.harness.host())
+            .take_jobbed()
+            .into_iter()
+            .any(|jobbed| matches!(jobbed, Jobbed::Started { .. }))
+    }
+
+    fn tools_revision(&mut self) -> Result<u64, Unheard> {
+        let asked = self.harness.ask(self.tools, &ListTools)?;
+        self.settle();
+        let Answered::Yes(Sheets { revision, .. }) = self.harness.answer(asked)? else {
+            panic!("Tools did not answer ListTools");
+        };
+        Ok(revision)
+    }
+
+    fn ask_tool<T: ToolSpec<Input = T> + Plain>(&mut self, input: &T) -> Result<Asked<Called>, Unheard> {
+        let revision = self.tools_revision()?;
+        let payload = self.harness.put(to_bytes(input).expect("tool input encodes"))?;
+        self.harness.ask(
+            self.tools,
+            &CallTool { tool: Str::from_static(T::NAME), revision, input: payload, caller: Caller::Owner },
+        )
+    }
+
+    fn call_tool<T: ToolSpec<Input = T> + Plain>(&mut self, input: &T) -> Result<Result<T::Output, Str>, Unheard>
+    where
+        T::Output: Plain,
+    {
+        let asked = self.ask_tool(input)?;
+        self.settle();
+        self.decode_tool_answer::<T>(asked)
+    }
+
+    fn decode_tool_answer<T: ToolSpec>(&mut self, asked: Asked<Called>) -> Result<Result<T::Output, Str>, Unheard>
+    where
+        T::Output: Plain,
+    {
+        match self.harness.answer(asked)? {
+            Answered::Yes(Called::Output(blob)) => {
+                let bytes = self.harness.read(&blob).map(<[u8]>::to_vec).unwrap_or_default();
+                let decoded =
+                    from_bytes::<T::Output>(&bytes, &mut Budget::new(bytes.len().saturating_mul(8).max(4096)))
+                        .expect("tool output decodes");
+                Ok(Ok(decoded))
+            }
+            Answered::Yes(Called::Refused(reason)) => Ok(Err(reason)),
+            other => panic!("unexpected tool answer: {other:?}"),
+        }
+    }
+
+    fn stage_snapshot(&mut self) -> Result<StageHubSnapshot, Unheard> {
+        let asked = self.harness.ask(self.bus, &ReadStageSnapshot)?;
+        self.settle();
+        let Answered::Yes(snap) = self.harness.answer(asked)? else {
+            panic!("StageBus did not answer ReadStageSnapshot");
+        };
+        Ok(snap)
+    }
+
+    fn commit_batch(&mut self, batch: &Batch) -> Result<Seq, Unheard> {
+        let journal = self.harness.root::<Journal>();
+        let head = self.journal_head()?;
+        let payload = self.harness.put(to_bytes(batch).expect("batch encodes"))?;
+        let asked = self.harness.ask(journal, &Append { expect_head: head, batch: payload })?;
+        self.settle();
+        match self.harness.answer(asked)? {
+            Answered::Yes(Appended::Committed { head, .. }) => Ok(head),
+            other => panic!("journal append failed: {other:?}"),
+        }
+    }
+
+    fn journal_head(&mut self) -> Result<Seq, Unheard> {
+        let journal = self.harness.root::<Journal>();
+        let asked = self.harness.ask(journal, &ReadEntries { since: Seq::ZERO, limit: 1 })?;
+        self.settle();
+        match self.harness.answer(asked)? {
+            Answered::Yes(EntriesRead::Read { head, .. }) => Ok(head),
+            _ => panic!("ReadEntries failed"),
+        }
+    }
+
+    fn read_all_entries(&mut self) -> Result<Vec<Entry>, Unheard> {
+        let journal = self.harness.root::<Journal>();
+        let mut cursor = Seq::ZERO;
+        let mut all = Vec::new();
+        loop {
+            let asked = self.harness.ask(journal, &ReadEntries { since: cursor, limit: 64 })?;
+            self.settle();
+            let Answered::Yes(EntriesRead::Read { entries, head }) = self.harness.answer(asked)? else {
+                panic!("ReadEntries failed");
+            };
+            let bytes = self.harness.read(&entries).map(<[u8]>::to_vec).unwrap_or_default();
+            let page = from_bytes::<Vec<Entry>>(&bytes, &mut Budget::new(bytes.len().saturating_mul(8).max(65_536)))
+                .expect("entries decode");
+            for entry in page {
+                cursor = cursor.max(entry.seq);
+                all.push(entry);
+            }
+            if cursor >= head {
+                break;
+            }
+        }
+        Ok(all)
+    }
+
+    fn read_artifact<K: Kind + Plain>(&mut self, reference: Ref<K>) -> Result<K, Unheard> {
+        let journal = self.harness.root::<Journal>();
+        let asked = self.harness.ask(journal, &ReadArtifact { digest: reference.digest() })?;
+        self.settle();
+        let Answered::Yes(ArtifactRead::Found { kind_key, kind_id, payload }) = self.harness.answer(asked)? else {
+            panic!("artifact {} missing", reference.digest());
+        };
+        assert_eq!((kind_key, kind_id), (K::KEY, KindId::of::<K>()));
+        let bytes = self.harness.read(&payload).map(<[u8]>::to_vec).unwrap_or_default();
+        Ok(from_bytes::<K>(&bytes, &mut Budget::new(bytes.len().saturating_mul(BYTES_PER_WRITTEN).max(4096)))
+            .expect("artifact decodes"))
+    }
+
+    fn accept(&mut self) -> Result<ScriptedServer, Unheard> {
+        self.settle();
+        let dial: Requested<TcpConnect> = self.harness.asked()?;
+        assert_eq!((dial.request.host.as_str(), dial.request.port), (HOST, 443));
+        let key = self.wires;
+        self.wires += 1;
+        self.harness.add_root::<Wire>(&key, WireConfig)?;
+        let wire = keyed::<Wire>(&mut self.harness, key);
+        self.harness.reply(dial, &Carried { transport: Wire::transport(wire), peer: PEER_ADDR })?;
+        self.settle();
+        let mut server = ScriptedServer { wire, read: 0 };
+        server.deliver(self, &[Record::ServerDone { alpn: String::from("http/1.1") }])?;
+        Ok(server)
+    }
+}
+
+struct ParsedHttpRequest {
+    line: String,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+impl ParsedHttpRequest {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(key, _)| key == name).map(|(_, value)| value.as_str())
+    }
+}
+
+struct ScriptedServer {
+    wire: ActorRef<Wire>,
+    read: usize,
+}
+
+impl ScriptedServer {
+    fn deliver(&mut self, rig: &mut GitRig, records: &[Record]) -> Result<(), Unheard> {
+        let bytes = rig.harness.put(Record::encode_all(records))?;
+        rig.harness.tell(self.wire, &Deliver { bytes })?;
+        rig.settle();
+        Ok(())
+    }
+
+    fn written(&mut self, rig: &mut GitRig) -> Result<Vec<u8>, Unheard> {
+        rig.settle();
+        let written = rig.harness.state(self.wire)?.written().to_vec();
+        let records = Record::decode_all(&written[self.read..]).expect("whole TLS records written");
+        self.read = written.len();
+        Ok(records
+            .into_iter()
+            .flat_map(|record| match record {
+                Record::Data(bytes) => bytes,
+                _ => Vec::new(),
+            })
+            .collect())
+    }
+
+    fn request(&mut self, rig: &mut GitRig) -> Result<ParsedHttpRequest, Unheard> {
+        let written = self.written(rig)?;
+        let end = written.windows(4).position(|window| window == b"\r\n\r\n").expect("complete HTTP head");
+        let head = String::from_utf8_lossy(&written[..end]).into_owned();
+        let mut lines = head.split("\r\n");
+        let line = lines.next().map(String::from).unwrap_or_default();
+        let headers: Vec<(String, String)> = lines
+            .filter_map(|header| header.split_once(':'))
+            .map(|(k, v)| (k.to_ascii_lowercase(), String::from(v.trim())))
+            .collect();
+        let body = written[end + 4..].to_vec();
+        Ok(ParsedHttpRequest { line, headers, body })
+    }
+
+    fn respond(&mut self, rig: &mut GitRig, content_type: &str, body: &[u8]) -> Result<(), Unheard> {
+        let head = format!("HTTP/1.1 200 OK\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\n\r\n", body.len());
+        let response = [head.as_bytes(), body].concat();
+        let records: Vec<Record> = response.chunks(RECORD_BYTES).map(|chunk| Record::Data(chunk.to_vec())).collect();
+        self.deliver(rig, &records)
+    }
+}
+
+fn advertisement(service: Service, refs: &[(GitOid, &str)], capabilities: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    write_pkt_line(&mut out, format!("# service={}\n", service.as_str()).as_bytes()).expect("pkt-line");
+    write_flush(&mut out);
+    let placeholder = [(GitOid::ZERO, "capabilities^{}")];
+    let advertised = if refs.is_empty() {
+        &placeholder[..]
+    } else {
+        refs
+    };
+    for (index, (oid, ref_name)) in advertised.iter().enumerate() {
+        let carried = if index == 0 {
+            format!("\0{capabilities}")
+        } else {
+            String::new()
+        };
+        write_pkt_line(&mut out, format!("{oid} {ref_name}{carried}\n").as_bytes()).expect("pkt-line");
+    }
+    write_flush(&mut out);
+    out
+}
+
+fn side_band(payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for chunk in payload.chunks(MAX_DATA_BYTES - 1) {
+        write_pkt_line(&mut out, &[&[1], chunk].concat()).expect("side-band chunk");
+    }
+    write_flush(&mut out);
+    out
+}
+
+fn upload_pack_body(pack: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    write_pkt_line(&mut out, b"NAK\n").expect("NAK pkt-line");
+    out.extend_from_slice(&side_band(pack));
+    out
+}
+
+fn receive_report(ref_line: &str) -> Vec<u8> {
+    let mut inner = Vec::new();
+    write_pkt_line(&mut inner, b"unpack ok\n").expect("unpack ok");
+    write_pkt_line(&mut inner, format!("{ref_line}\n").as_bytes()).expect("ref status");
+    write_flush(&mut inner);
+    side_band(&inner)
+}
+
+fn pkt_lines(mut bytes: &[u8]) -> (Vec<Vec<u8>>, &[u8]) {
+    let mut lines = Vec::new();
+    loop {
+        let (line, rest) = read_pkt_line(bytes).expect("valid pkt-line");
+        bytes = rest;
+        match line {
+            PktLine::Data(data) => lines.push(data.to_vec()),
+            PktLine::Flush => return (lines, bytes),
+            PktLine::Delim | PktLine::ResponseEnd => panic!("unexpected v2 delimiter"),
+        }
+    }
+}
+
+fn serve_upload(rig: &mut GitRig, ref_name: &str, tip_oid: GitOid, pack: &[u8]) -> Result<(), Unheard> {
+    let mut server = rig.accept()?;
+    let get = server.request(rig)?;
+    assert_eq!(get.line, "GET /owner/ichor.git/info/refs?service=git-upload-pack HTTP/1.1");
+    assert_eq!(get.header("authorization"), Some("Bearer ghp_ichor_secret_token_987654"));
+    let adv = advertisement(Service::UploadPack, &[(tip_oid, ref_name)], UPLOAD_CAPS);
+    server.respond(rig, Service::UploadPack.advertisement_content_type(), &adv)?;
+
+    let post = server.request(rig)?;
+    assert_eq!(post.line, "POST /owner/ichor.git/git-upload-pack HTTP/1.1");
+    assert_eq!(post.header("authorization"), Some("Bearer ghp_ichor_secret_token_987654"));
+    server.respond(rig, Service::UploadPack.result_content_type(), &upload_pack_body(pack))?;
+    Ok(())
+}
+
+fn serve_receive(rig: &mut GitRig, ref_name: &str, existing_oid: Option<GitOid>) -> Result<(String, Vec<u8>), Unheard> {
+    let mut server = rig.accept()?;
+    let get = server.request(rig)?;
+    assert_eq!(get.line, "GET /owner/ichor.git/info/refs?service=git-receive-pack HTTP/1.1");
+    assert_eq!(get.header("authorization"), Some("Bearer ghp_ichor_secret_token_987654"));
+    let refs: Vec<(GitOid, &str)> = existing_oid.map(|oid| (oid, ref_name)).into_iter().collect();
+    let adv = advertisement(Service::ReceivePack, &refs, RECEIVE_CAPS);
+    server.respond(rig, Service::ReceivePack.advertisement_content_type(), &adv)?;
+
+    let post = server.request(rig)?;
+    assert_eq!(post.line, "POST /owner/ichor.git/git-receive-pack HTTP/1.1");
+    assert_eq!(post.header("authorization"), Some("Bearer ghp_ichor_secret_token_987654"));
+    let (lines, pack) = pkt_lines(&post.body);
+    let update = String::from_utf8(lines[0].clone()).expect("UTF-8 update command");
+    let pack = pack.to_vec();
+    server.respond(rig, Service::ReceivePack.result_content_type(), &receive_report(&format!("ok {ref_name}")))?;
+    Ok((update, pack))
+}
+
+fn make_single_commit_pack(
+    files: &[(&str, &[u8])],
+    message: &'static str,
+) -> (MemoryStore, Ref<Commit>, GitOid, Vec<u8>) {
+    let mut store = MemoryStore::new();
+    let mut entries = BTreeMap::new();
+    for (file_name, bytes) in files {
+        let blob = store.write_blob(&Blob(bytes.to_vec())).expect("blob");
+        entries.insert(name(file_name), Node::File(blob));
+    }
+    let tree = store.write_tree(&Tree::new(entries)).expect("tree");
+    let commit = store
+        .write_commit(&Commit {
+            tree,
+            parents: Vec::new(),
+            message: Str::from_static(message),
+            author: Some(Str::from_static("Ada Lovelace <ada@example.com>")),
+        })
+        .expect("commit");
+    let exported = export_pack_range(None, commit, None, RECORDED_AT_MILLIS, &store).expect("pack exports");
+    (store, commit, exported.tip_oid, exported.pack)
+}
+
+#[test]
+fn configure_git_remote_rejects_embedded_credentials_plaintext_secret_and_unattributed_author() -> Result<(), Unheard> {
+    // Catches validation regressions that could persist embedded URL tokens, allow plaintext secret auth, or emit
+    // unattributed hub session identities on pushed Git commits.
+    let mut rig = GitRig::new()?;
+
+    let embedded_cred = rig.call_tool(&ConfigureGitRemote {
+        head: Str::from_static("project/ichor"),
+        url: Str::from_static("https://user:ghp_leaked@example.test/owner/ichor.git"),
+        remote_branch: Str::from_static("main"),
+        secret_name: None,
+        author_name: Str::from_static("Ada Lovelace"),
+        author_email: Str::from_static("ada@example.com"),
+        link_policy: GitLinkPolicy::Refuse,
+    })?;
+    assert!(embedded_cred.is_err(), "embedded credentials must be refused");
+
+    let unattributed_author = rig.call_tool(&ConfigureGitRemote {
+        head: Str::from_static("project/ichor"),
+        url: Str::from_static(REPO_URL),
+        remote_branch: Str::from_static("main"),
+        secret_name: Some(Str::from_static(SECRET_NAME)),
+        author_name: Str::from_static("session 42"),
+        author_email: Str::from_static("session-42@aethereal.invalid"),
+        link_policy: GitLinkPolicy::Refuse,
+    })?;
+    assert!(unattributed_author.is_err(), "unattributed session identity must be refused");
+
+    let plaintext_secret = rig.call_tool(&ConfigureGitRemote {
+        head: Str::from_static("project/ichor"),
+        url: Str::from_static("http://example.test/owner/ichor.git"),
+        remote_branch: Str::from_static("main"),
+        secret_name: Some(Str::from_static(SECRET_NAME)),
+        author_name: Str::from_static("Ada Lovelace"),
+        author_email: Str::from_static("ada@example.com"),
+        link_policy: GitLinkPolicy::Refuse,
+    })?;
+    assert!(plaintext_secret.is_err(), "plaintext http with secret must be refused");
+
+    let deployed_head = rig.call_tool(&ConfigureGitRemote {
+        head: Str::from_static("engine/deployed"),
+        url: Str::from_static(REPO_URL),
+        remote_branch: Str::from_static("main"),
+        secret_name: None,
+        author_name: Str::from_static("Ada Lovelace"),
+        author_email: Str::from_static("ada@example.com"),
+        link_policy: GitLinkPolicy::Refuse,
+    })?;
+    assert!(deployed_head.is_err(), "engine/deployed must not bind to a Git remote");
+
+    let ok = rig.call_tool(&ConfigureGitRemote {
+        head: Str::from_static("project/ichor"),
+        url: Str::from_static(REPO_URL),
+        remote_branch: Str::from_static("main"),
+        secret_name: Some(Str::from_static(SECRET_NAME)),
+        author_name: Str::from_static("Ada Lovelace"),
+        author_email: Str::from_static("ada@example.com"),
+        link_policy: GitLinkPolicy::Refuse,
+    })?;
+    let outcome = ok.expect("valid remote configures cleanly");
+    let status = outcome.remote.expect("remote status returned");
+    assert_eq!(status.remote_branch.as_str(), MAIN_REF);
+    assert!(status.has_secret);
+    assert_eq!(status.secret_name.as_deref(), Some(SECRET_NAME));
+
+    let snap = rig.stage_snapshot()?;
+    let encoded_snap = to_bytes(&snap).expect("snapshot encodes");
+    assert!(
+        !encoded_snap.windows(SECRET_VALUE.len()).any(|window| window == SECRET_VALUE),
+        "raw secret bytes must never appear in StageBus snapshot"
+    );
+
+    Ok(())
+}
+
+fn commit_linked_ichor_edit(rig: &mut GitRig, initial_commit: Ref<Commit>) -> Result<Ref<Commit>, Unheard> {
+    let pulled_commit_obj = rig.read_artifact::<Commit>(initial_commit)?;
+    let mut edited_tree = rig.read_artifact::<Tree>(pulled_commit_obj.tree)?;
+    let mut batch = Batch::new();
+    let readme_v2 = batch.stage(&Blob(b"ichor v2 with linked asset\n".to_vec())).expect("stage readme");
+    let sculpt_blob = batch.stage(&Blob(b"mesh-bytes-v1".to_vec())).expect("stage sculpt");
+    let linked_subtree = batch
+        .stage(&Tree::new(BTreeMap::from([(name("hero.sculpt"), Node::File(sculpt_blob))])))
+        .expect("stage linked tree");
+    let branch_link = BranchLink {
+        target: LinkTarget::Tree(linked_subtree),
+        head: Symbol::new("project/atelier"),
+        source_path: None,
+        follow: true,
+    };
+    edited_tree.entries.insert(name("README.md"), Node::File(readme_v2));
+    edited_tree.entries.insert(name("assets"), Node::Link(branch_link));
+    let edited_tree_ref = batch.stage(&edited_tree).expect("stage edited tree");
+    let local_commit = batch
+        .stage(&Commit {
+            tree: edited_tree_ref,
+            parents: vec![initial_commit],
+            message: Str::from_static("Add linked character sculpt\n"),
+            author: None,
+        })
+        .expect("stage local commit");
+    batch
+        .event(&Head::<Commit>::new(Symbol::new("project/ichor")).move_to(local_commit).into_event(), Cause::Seed)
+        .expect("stage head move");
+    rig.commit_batch(&batch)?;
+    Ok(local_commit)
+}
+
+fn verify_refetch_and_restart_fold(
+    rig: &mut GitRig,
+    pushed_oid: GitOid,
+    local_commit: Ref<Commit>,
+) -> Result<(), Unheard> {
+    let mut combined_store = MemoryStore::new();
+    let b_readme = combined_store.write_blob(&Blob(b"ichor v2 with linked asset\n".to_vec())).expect("blob");
+    let b_lib = combined_store.write_blob(&Blob(b"pub fn ichor() {}\n".to_vec())).expect("blob");
+    let b_sculpt = combined_store.write_blob(&Blob(b"mesh-bytes-v1".to_vec())).expect("blob");
+    let t_assets = combined_store
+        .write_tree(&Tree::new(BTreeMap::from([(name("hero.sculpt"), Node::File(b_sculpt))])))
+        .expect("t");
+    let t_root = combined_store
+        .write_tree(&Tree::new(BTreeMap::from([
+            (name("README.md"), Node::File(b_readme)),
+            (name("assets"), Node::Directory(t_assets)),
+            (name("lib.rs"), Node::File(b_lib)),
+        ])))
+        .expect("root");
+    let c_verify = combined_store
+        .write_commit(&Commit {
+            tree: t_root,
+            parents: Vec::new(),
+            message: Str::from_static("Add linked character sculpt\n"),
+            author: Some(Str::from_static("Grace Hopper <grace@example.com>")),
+        })
+        .expect("commit");
+    let verify_pack = export_pack_range(None, c_verify, None, RECORDED_AT_MILLIS, &combined_store).expect("pack");
+
+    let _ = rig.call_tool(&ConfigureGitRemote {
+        head: Str::from_static("project/ichor-verify"),
+        url: Str::from_static(REPO_URL),
+        remote_branch: Str::from_static("main"),
+        secret_name: Some(Str::from_static(SECRET_NAME)),
+        author_name: Str::from_static("Grace Hopper"),
+        author_email: Str::from_static("grace@example.com"),
+        link_policy: GitLinkPolicy::Refuse,
+    })?;
+    let refetch_ask =
+        rig.ask_tool(&PullGitRemote { head: Str::from_static("project/ichor-verify"), fast_forward_only: true })?;
+    serve_upload(rig, MAIN_REF, verify_pack.tip_oid, &verify_pack.pack)?;
+    rig.settle();
+    let refetched = rig.decode_tool_answer::<PullGitRemote>(refetch_ask)?.expect("refetch succeeds");
+    let refetched_commit = rig.read_artifact::<Commit>(refetched.bloomery_commit)?;
+    assert_eq!(refetched_commit.author.as_deref(), Some("Grace Hopper <grace@example.com>"));
+    let refetched_root = rig.read_artifact::<Tree>(refetched_commit.tree)?;
+    let Node::Directory(assets_dir_ref) = refetched_root.entries[&name("assets")] else {
+        panic!("materialized assets directory expected");
+    };
+    let assets_dir = rig.read_artifact::<Tree>(assets_dir_ref)?;
+    let Node::File(hero_blob_ref) = assets_dir.entries[&name("hero.sculpt")] else {
+        panic!("hero.sculpt file expected");
+    };
+    assert_eq!(rig.read_artifact::<Blob>(hero_blob_ref)?.0, b"mesh-bytes-v1");
+
+    for entry in &rig.read_all_entries()? {
+        assert!(
+            !entry.payload.windows(SECRET_VALUE.len()).any(|window| window == SECRET_VALUE),
+            "raw secret token must never be persisted in Journal entry seq={:?}",
+            entry.seq
+        );
+    }
+
+    let restarted = &mut GitRig::with_vault(rig.vault.clone())?;
+    let status_out = restarted
+        .call_tool(&GitRemoteStatus { head: Str::from_static("project/ichor") })?
+        .expect("status after restart succeeds");
+    let restored = status_out.remote.expect("remote config restored from Journal");
+    assert_eq!(restored.url.as_str(), REPO_URL);
+    assert_eq!(restored.remote_branch.as_str(), MAIN_REF);
+    assert_eq!(restored.link_policy, GitLinkPolicy::Materialize);
+    assert!(restored.has_secret);
+    assert_eq!(restored.secret_name.as_deref(), Some(SECRET_NAME));
+    assert_eq!(restored.last_direction, Some(GitSyncDirection::Push));
+    assert_eq!(restored.last_remote_oid, Some(pushed_oid));
+    assert_eq!(restored.last_bloomery_commit, Some(local_commit));
+    assert_eq!(restored.phase, StageGitPhase::Idle);
+    Ok(())
+}
+
+#[test]
+fn end_to_end_pull_link_policy_push_refetch_and_restart_fold() -> Result<(), Unheard> {
+    // Catches broken Smart HTTP pull/push integration, failure to enforce `GitLinkPolicy::Refuse` vs.
+    // `GitLinkPolicy::Materialize` on `Node::Link(BranchLink)`, loss of explicit author attribution, secret leakage
+    // into Journal entries, or inability to fold remote config and sync state across a restart.
+    let mut rig = GitRig::new()?;
+    let (_, initial_commit, initial_oid, initial_pack) =
+        make_single_commit_pack(&[("README.md", b"ichor v1\n"), ("lib.rs", b"pub fn ichor() {}\n")], "Initial ichor\n");
+
+    let configured = rig.call_tool(&ConfigureGitRemote {
+        head: Str::from_static("project/ichor"),
+        url: Str::from_static(REPO_URL),
+        remote_branch: Str::from_static("main"),
+        secret_name: Some(Str::from_static(SECRET_NAME)),
+        author_name: Str::from_static("Grace Hopper"),
+        author_email: Str::from_static("grace@example.com"),
+        link_policy: GitLinkPolicy::Refuse,
+    })?;
+    assert!(configured.is_ok());
+
+    let pull_ask = rig.ask_tool(&PullGitRemote { head: Str::from_static("project/ichor"), fast_forward_only: true })?;
+    serve_upload(&mut rig, MAIN_REF, initial_oid, &initial_pack)?;
+    rig.settle();
+    let pulled: GitPullOutcome = rig.decode_tool_answer::<PullGitRemote>(pull_ask)?.expect("initial pull succeeds");
+    assert_eq!(
+        (pulled.head, pulled.remote_oid, pulled.bloomery_commit),
+        (Symbol::new("project/ichor"), initial_oid, initial_commit)
+    );
+    assert!(pulled.updated && !pulled.merged);
+
+    let local_commit = commit_linked_ichor_edit(&mut rig, initial_commit)?;
+
+    let refused_push = rig.call_tool(&PushGitRemote { head: Str::from_static("project/ichor"), force: false })?;
+    assert!(refused_push.is_err(), "push with Refuse link policy must refuse Node::Link");
+
+    let reconfigured = rig.call_tool(&ConfigureGitRemote {
+        head: Str::from_static("project/ichor"),
+        url: Str::from_static(REPO_URL),
+        remote_branch: Str::from_static("main"),
+        secret_name: Some(Str::from_static(SECRET_NAME)),
+        author_name: Str::from_static("Grace Hopper"),
+        author_email: Str::from_static("grace@example.com"),
+        link_policy: GitLinkPolicy::Materialize,
+    })?;
+    assert!(reconfigured.is_ok());
+
+    let push_ask = rig.ask_tool(&PushGitRemote { head: Str::from_static("project/ichor"), force: false })?;
+    let (update_line, pushed_pack) = serve_receive(&mut rig, MAIN_REF, Some(initial_oid))?;
+    rig.settle();
+    let pushed: GitPushOutcome =
+        rig.decode_tool_answer::<PushGitRemote>(push_ask)?.expect("materialized push succeeds");
+    assert_eq!((pushed.old_oid, pushed.bloomery_commit), (initial_oid, local_commit));
+    assert_ne!(pushed.new_oid, initial_oid);
+    assert!(pushed.updated && update_line.starts_with(&format!("{initial_oid} {} {MAIN_REF}", pushed.new_oid)));
+
+    let decoded_pack = decode_pack(&pushed_pack, &PackLimits::default()).expect("pushed pack decodes");
+    let git_commit_obj = decoded_pack.get(pushed.new_oid).expect("pushed commit in pack");
+    assert_eq!(git_commit_obj.kind, ObjectKind::Commit);
+    let parsed_git_commit = decode_commit(&git_commit_obj.body).expect("parse pushed commit");
+    assert_eq!(
+        (parsed_git_commit.author.name.as_str(), parsed_git_commit.author.email.as_str()),
+        ("Grace Hopper", "grace@example.com")
+    );
+    assert_eq!(parsed_git_commit.parents, vec![initial_oid]);
+    let root_tree = decode_tree(&decoded_pack.get(parsed_git_commit.tree).expect("root tree").body).expect("root");
+    assert!(root_tree.iter().any(|entry| entry.name.as_str() == "assets"));
+
+    verify_refetch_and_restart_fold(&mut rig, pushed.new_oid, local_commit)
+}
+
+struct MergeFixture {
+    store: MemoryStore,
+    base_commit: Ref<Commit>,
+    base_shared: Ref<Blob>,
+    remote_file: Ref<Blob>,
+    remote_clean_commit: Ref<Commit>,
+    base_pack: (GitOid, Vec<u8>),
+    remote_clean_pack: (GitOid, Vec<u8>),
+}
+
+fn build_merge_fixture() -> MergeFixture {
+    let mut store = MemoryStore::new();
+    let base_shared = store.write_blob(&Blob(b"base\n".to_vec())).expect("blob");
+    let base_tree =
+        store.write_tree(&Tree::new(BTreeMap::from([(name("shared.txt"), Node::File(base_shared))]))).expect("t");
+    let base_commit = store
+        .write_commit(&Commit {
+            tree: base_tree,
+            parents: Vec::new(),
+            message: Str::from_static("Base\n"),
+            author: Some(Str::from_static("Ada Lovelace <ada@example.com>")),
+        })
+        .expect("base commit");
+    let base_pack = export_pack_range(None, base_commit, None, RECORDED_AT_MILLIS, &store).expect("base pack");
+
+    let remote_file = store.write_blob(&Blob(b"from remote\n".to_vec())).expect("blob");
+    let remote_clean_tree = store
+        .write_tree(&Tree::new(BTreeMap::from([
+            (name("remote.txt"), Node::File(remote_file)),
+            (name("shared.txt"), Node::File(base_shared)),
+        ])))
+        .expect("remote tree");
+    let remote_clean_commit = store
+        .write_commit(&Commit {
+            tree: remote_clean_tree,
+            parents: vec![base_commit],
+            message: Str::from_static("Remote adds remote.txt\n"),
+            author: Some(Str::from_static("Ada Lovelace <ada@example.com>")),
+        })
+        .expect("remote commit");
+    let remote_clean_pack =
+        export_pack_range(None, remote_clean_commit, None, RECORDED_AT_MILLIS, &store).expect("remote clean pack");
+    MergeFixture {
+        store,
+        base_commit,
+        base_shared,
+        remote_file,
+        remote_clean_commit,
+        base_pack: (base_pack.tip_oid, base_pack.pack),
+        remote_clean_pack: (remote_clean_pack.tip_oid, remote_clean_pack.pack),
+    }
+}
+
+fn verify_conflicting_pull_refused(
+    rig: &mut GitRig,
+    fixture: &mut MergeFixture,
+    merged_commit: Ref<Commit>,
+    local_blob: Ref<Blob>,
+) -> Result<(), Unheard> {
+    let mut conflict_batch = Batch::new();
+    let local_conflict_blob = conflict_batch.stage(&Blob(b"ours\n".to_vec())).expect("ours blob");
+    let local_conflict_tree = conflict_batch
+        .stage(&Tree::new(BTreeMap::from([
+            (name("local.txt"), Node::File(local_blob)),
+            (name("remote.txt"), Node::File(fixture.remote_file)),
+            (name("shared.txt"), Node::File(local_conflict_blob)),
+        ])))
+        .expect("local conflict tree");
+    let local_conflict_commit = conflict_batch
+        .stage(&Commit {
+            tree: local_conflict_tree,
+            parents: vec![merged_commit],
+            message: Str::from_static("Local edits shared.txt\n"),
+            author: Some(Str::from_static("Ada Lovelace <ada@example.com>")),
+        })
+        .expect("local conflict commit");
+    conflict_batch
+        .event(
+            &Head::<Commit>::new(Symbol::new("project/merge-test")).move_to(local_conflict_commit).into_event(),
+            Cause::Seed,
+        )
+        .expect("head move");
+    rig.commit_batch(&conflict_batch)?;
+
+    let remote_conflict_blob = fixture.store.write_blob(&Blob(b"theirs\n".to_vec())).expect("theirs blob");
+    let remote_conflict_tree = fixture
+        .store
+        .write_tree(&Tree::new(BTreeMap::from([
+            (name("remote.txt"), Node::File(fixture.remote_file)),
+            (name("shared.txt"), Node::File(remote_conflict_blob)),
+        ])))
+        .expect("remote conflict tree");
+    let remote_conflict_commit = fixture
+        .store
+        .write_commit(&Commit {
+            tree: remote_conflict_tree,
+            parents: vec![fixture.remote_clean_commit],
+            message: Str::from_static("Remote edits shared.txt\n"),
+            author: Some(Str::from_static("Ada Lovelace <ada@example.com>")),
+        })
+        .expect("remote conflict commit");
+    let conflict_pack =
+        export_pack_range(None, remote_conflict_commit, None, RECORDED_AT_MILLIS, &fixture.store).expect("pack");
+
+    let conflict_ask =
+        rig.ask_tool(&PullGitRemote { head: Str::from_static("project/merge-test"), fast_forward_only: false })?;
+    serve_upload(rig, MAIN_REF, conflict_pack.tip_oid, &conflict_pack.pack)?;
+    rig.settle();
+    let conflict_err = rig
+        .decode_tool_answer::<PullGitRemote>(conflict_ask)?
+        .expect_err("conflicting three-way merge must refuse cleanly");
+    assert!(conflict_err.as_str().contains("shared.txt"), "conflict error must name shared.txt: {conflict_err}");
+    Ok(())
+}
+
+#[test]
+fn pull_supports_three_way_merge_and_refuses_conflicts_or_non_ff() -> Result<(), Unheard> {
+    // Catches pulls that clobber local commits on divergence, fail to run three-way merge when `fast_forward_only` is
+    // false, or silently overwrite conflicting edits instead of naming conflicting paths.
+    let mut rig = GitRig::new()?;
+    let mut fixture = build_merge_fixture();
+
+    let _ = rig.call_tool(&ConfigureGitRemote {
+        head: Str::from_static("project/merge-test"),
+        url: Str::from_static(REPO_URL),
+        remote_branch: Str::from_static("main"),
+        secret_name: Some(Str::from_static(SECRET_NAME)),
+        author_name: Str::from_static("Ada Lovelace"),
+        author_email: Str::from_static("ada@example.com"),
+        link_policy: GitLinkPolicy::Refuse,
+    })?;
+
+    let pull_base =
+        rig.ask_tool(&PullGitRemote { head: Str::from_static("project/merge-test"), fast_forward_only: true })?;
+    serve_upload(&mut rig, MAIN_REF, fixture.base_pack.0, &fixture.base_pack.1)?;
+    rig.settle();
+    let _ = rig.decode_tool_answer::<PullGitRemote>(pull_base)?.expect("base pull");
+
+    let mut batch = Batch::new();
+    let local_blob = batch.stage(&Blob(b"from local\n".to_vec())).expect("local blob");
+    let local_tree = batch
+        .stage(&Tree::new(BTreeMap::from([
+            (name("local.txt"), Node::File(local_blob)),
+            (name("shared.txt"), Node::File(fixture.base_shared)),
+        ])))
+        .expect("local tree");
+    let local_commit = batch
+        .stage(&Commit {
+            tree: local_tree,
+            parents: vec![fixture.base_commit],
+            message: Str::from_static("Local adds local.txt\n"),
+            author: Some(Str::from_static("Ada Lovelace <ada@example.com>")),
+        })
+        .expect("local commit");
+    batch
+        .event(&Head::<Commit>::new(Symbol::new("project/merge-test")).move_to(local_commit).into_event(), Cause::Seed)
+        .expect("head move");
+    rig.commit_batch(&batch)?;
+
+    let ff_only =
+        rig.ask_tool(&PullGitRemote { head: Str::from_static("project/merge-test"), fast_forward_only: true })?;
+    serve_upload(&mut rig, MAIN_REF, fixture.remote_clean_pack.0, &fixture.remote_clean_pack.1)?;
+    rig.settle();
+    assert!(rig.decode_tool_answer::<PullGitRemote>(ff_only)?.is_err(), "ff-only must refuse diverged pull");
+
+    let merged_ask =
+        rig.ask_tool(&PullGitRemote { head: Str::from_static("project/merge-test"), fast_forward_only: false })?;
+    serve_upload(&mut rig, MAIN_REF, fixture.remote_clean_pack.0, &fixture.remote_clean_pack.1)?;
+    rig.settle();
+    let merged = rig.decode_tool_answer::<PullGitRemote>(merged_ask)?.expect("three-way merge succeeds");
+    assert!(merged.updated && merged.merged);
+    let merge_commit_obj = rig.read_artifact::<Commit>(merged.bloomery_commit)?;
+    assert_eq!(merge_commit_obj.parents.len(), 2);
+    let merged_tree_obj = rig.read_artifact::<Tree>(merge_commit_obj.tree)?;
+    assert!(merged_tree_obj.entries.contains_key(&name("local.txt")));
+    assert!(merged_tree_obj.entries.contains_key(&name("remote.txt")));
+
+    verify_conflicting_pull_refused(&mut rig, &mut fixture, merged.bloomery_commit, local_blob)
+}
+
+#[test]
+fn stage_bus_git_actions_configure_and_remove_live() -> Result<(), Unheard> {
+    // Catches broken wiring between Desk's `StageBusCommand::Git(StageGitAction)` and host `GitBridge`.
+    let mut rig = GitRig::new()?;
+    let head = Symbol::new("project/stage-flow");
+    let config = GitRemoteConfig {
+        head,
+        url: Str::from_static(REPO_URL),
+        remote_branch: Str::from_static("main"),
+        secret_name: Some(Str::from_static(SECRET_NAME)),
+        author_name: Str::from_static("Ada Lovelace"),
+        author_email: Str::from_static("ada@example.com"),
+        link_policy: GitLinkPolicy::Skip,
+    };
+
+    rig.harness.tell(rig.bus, &StageBusCommand::Git(StageGitAction::Configure(config)))?;
+    rig.settle();
+    let snap = rig.stage_snapshot()?;
+    let remote = snap.git_remotes.iter().find(|item| item.head == head).expect("StageBus reflects configured remote");
+    assert_eq!(remote.link_policy, GitLinkPolicy::Skip);
+    assert_eq!(remote.remote_branch.as_str(), MAIN_REF);
+
+    rig.harness.tell(rig.bus, &StageBusCommand::Git(StageGitAction::Remove { head }))?;
+    rig.settle();
+    let after_remove = rig.stage_snapshot()?;
+    assert!(after_remove.git_remotes.iter().all(|item| item.head != head), "StageBus reflects remote removal");
+
+    let removed_tool = rig.call_tool(&RemoveGitRemote { head: Str::from_static("project/stage-flow") })?.expect("ok");
+    assert!(!removed_tool.removed);
+
+    Ok(())
+}

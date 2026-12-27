@@ -10,7 +10,7 @@ use aethereal_bloomery_stage::{
     AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict, CostEntrySummary,
     CostProofTier, CostSummary, MergeStatus, PatchDiffStats, QueuedPatch, ReadStageSnapshot, StageAction,
     StageAgentApplyOutcome, StageBus, StageBusCommand, StageHubSnapshot, StageState, SteeringCadence, TrajectoryPhase,
-    WorkerJob, WorkerPhase, apply_stage_agent_action,
+    WorkerJob, WorkerPhase, apply_stage_agent_action, apply_stage_git_action,
 };
 use aethereal_bloomery_views::{DeskRequested, PinTarget};
 use aethereal_data::{Plain, Str, text};
@@ -189,21 +189,26 @@ impl Desk {
                     }
                 }
             }
-            StageBusCommand::Agent(agent_action) => {
-                if let StageAgentApplyOutcome::Created(new_id) = apply_stage_agent_action(
-                    &mut self.stage_hub.agents,
-                    &mut self.stage_hub.runtime_settings,
-                    &self.stage_hub.available_profiles,
-                    agent_action,
-                ) {
-                    self.active_agent = crate::ActiveAgent::Agent(new_id);
-                    self.thread = aethereal_bloomery_desk_ui::Thread::default();
-                }
+            StageBusCommand::Agent(agent_action) => self.apply_sandbox_agent_action(agent_action),
+            StageBusCommand::Git(git_action) => {
+                let _ = apply_stage_git_action(&mut self.stage_hub.git_remotes, git_action);
             }
             StageBusCommand::ReviewAudioPreview(_)
             | StageBusCommand::SetLensPin(_)
             | StageBusCommand::SetStageRect(_)
             | StageBusCommand::SetThemeDark(_) => {}
+        }
+    }
+
+    fn apply_sandbox_agent_action(&mut self, agent_action: &aethereal_bloomery_stage::StageAgentAction) {
+        if let StageAgentApplyOutcome::Created(new_id) = apply_stage_agent_action(
+            &mut self.stage_hub.agents,
+            &mut self.stage_hub.runtime_settings,
+            &self.stage_hub.available_profiles,
+            agent_action,
+        ) {
+            self.active_agent = crate::ActiveAgent::Agent(new_id);
+            self.thread = aethereal_bloomery_desk_ui::Thread::default();
         }
     }
 
