@@ -122,6 +122,7 @@ fn the_desk_plans_with_its_guest_dependencies_and_none_of_its_native_chassis_s()
         "aethereal_bloomery_program",
         "aethereal_bloomery_reactor",
         "aethereal_bloomery_stage",
+        "aethereal_bloomery_swarm",
         "aethereal_bloomery_tree",
         "aethereal_bloomery_views",
         "aethereal_data",

@@ -10,6 +10,7 @@ mod git;
 mod review;
 mod sabi;
 mod stage;
+mod swarm;
 mod theme;
 
 pub use agent::*;
@@ -22,6 +23,7 @@ pub use git::*;
 pub use review::*;
 pub use sabi::*;
 pub use stage::*;
+pub use swarm::*;
 pub use theme::{
     CHEVRON_SIDE, ChromePalette, EDGE_HANDLE_HEIGHT_PIXELS, EDGE_HANDLE_WIDTH_PIXELS, EXPANDED_DOCK_WIDTH_PIXELS,
     HANKO_VERMILION, HERO_STAMP, MINI_STAMP, PREFS_POPOVER_WIDTH_PIXELS, PROJECTS_SIDEBAR_MAX_WIDTH_PIXELS,

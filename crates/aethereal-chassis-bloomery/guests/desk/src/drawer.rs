@@ -291,16 +291,36 @@ impl Desk {
 
     #[must_use]
     pub fn file_branch_items(&self) -> Vec<FileBranchItem> {
-        if self.file_branches.is_empty() {
-            return vec![FileBranchItem { index: 0, name: self.file_branch.clone(), active: true }];
+        let mut names: Vec<Str> = self.file_branches.iter().map(|(name, _)| name.clone()).collect();
+        if !names.iter().any(|name| name.as_str() == "engine/main") {
+            names.push(Str::from_static("engine/main"));
         }
-        self.file_branches
-            .iter()
+        for run in &self.stage_hub.swarm.runs {
+            for stage in &run.stages {
+                if let Some(branch) = &stage.branch {
+                    if !names.contains(branch) {
+                        names.push(branch.clone());
+                    }
+                }
+            }
+            for node in &run.nodes {
+                if let Some(branch) = &node.branch {
+                    if !names.contains(branch) {
+                        names.push(branch.clone());
+                    }
+                }
+            }
+        }
+        if !self.file_branch.is_empty() && !names.contains(&self.file_branch) {
+            names.push(self.file_branch.clone());
+        }
+        names
+            .into_iter()
             .enumerate()
-            .map(|(index, (name, _))| FileBranchItem {
+            .map(|(index, name)| FileBranchItem {
                 index: index as u64,
-                name: name.clone(),
                 active: name.as_str() == self.file_branch.as_str(),
+                name,
             })
             .collect()
     }

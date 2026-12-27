@@ -23,6 +23,7 @@ mod review;
 mod sabi_view;
 mod sandbox;
 mod stage;
+mod swarm;
 mod view;
 mod xray;
 
@@ -61,7 +62,7 @@ pub use tool_group::{ActivityPill, ActivitySummary, PillTone, Reported, ToolGrou
 pub use view::{
     AgentStageNode, BloomModalNode, ChatPaneNode, ComposerNode, DeskNode, ExportPaneNode, FileStageNode, FilesPaneNode,
     HistoryStageNode, LensStripNode, ProjectsSidebarNode, QueuePaneNode, ReviewDomainCardsNode, ReviewPreviewBarNode,
-    ReviewStageNode, RightPanelNode, TitlebarNode,
+    ReviewStageNode, RightPanelNode, SwarmPaneNode, SwarmStageNode, TitlebarNode,
 };
 use xray::{DeskDescribeEntry, DeskInspectPixel, XrayRuntime};
 
@@ -132,6 +133,7 @@ struct DrawerViewCache {
     git_editor: git::GitRemoteEditor,
     expanded_code_blocks: Vec<(u64, u32)>,
     copied_code_block: CopiedCodeBlock,
+    swarm: swarm::SwarmWorkbenchState,
     boot_stage_synced: bool,
 }
 
@@ -839,6 +841,7 @@ impl Desk {
         if self.open_review.patch_id().is_some() {
             self.request_open_review_images(turn);
         }
+        self.on_swarm_stage_synced(turn);
 
         if let OpenAgentStage::Agent(agent_id) = self.open_agent_stage {
             self.query_agent_detail(agent_id, true, turn)?;
@@ -905,6 +908,10 @@ impl Desk {
                 Ok(())
             }
             DeskToolCall::SyncLink | DeskToolCall::ToggleLinkFollow => self.on_branch_link_mutated(answered, turn),
+            DeskToolCall::DiffBranch => {
+                self.on_branch_diff_loaded(answered, turn);
+                Ok(())
+            }
         }
     }
 

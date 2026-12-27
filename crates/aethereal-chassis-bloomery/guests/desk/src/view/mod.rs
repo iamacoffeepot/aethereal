@@ -16,8 +16,10 @@ pub use right_panel::composer::ComposerNode;
 pub use right_panel::export::ExportPaneNode;
 pub use right_panel::files::FilesPaneNode;
 pub use right_panel::queue::QueuePaneNode;
+pub use right_panel::swarm::SwarmPaneNode;
 pub use stage::{
     AgentStageNode, FileStageNode, HistoryStageNode, ReviewDomainCardsNode, ReviewPreviewBarNode, ReviewStageNode,
+    SwarmStageNode,
 };
 pub use titlebar::TitlebarNode;
 
@@ -72,6 +74,7 @@ aethereal_ui::view! { Desk, ui,
             subview stage::AgentStage { show: self.show_agent_stage_surface() }
             subview stage::ReviewPreviewBar { show: self.is_review_live_mode() }
             subview stage::ReviewStage { show: self.show_review_diff_surface() }
+            subview stage::SwarmStage { show: self.show_swarm_stage_surface() }
             subview right_panel::RightPanel { show: self.right_panel_open() }
             subview projects_sidebar::ProjectsSidebar { show: self.projects_sidebar_open() }
                 }
@@ -173,6 +176,18 @@ impl DeskNode {
     #[must_use]
     pub const fn files(node: FilesPaneNode) -> Self {
         Self::RightPanel(RightPanelNode::FilesPane(node))
+    }
+
+    /// Constructs a [`DeskNode`] inside the Right Panel's Swarm pane.
+    #[must_use]
+    pub const fn swarm(node: SwarmPaneNode) -> Self {
+        Self::RightPanel(RightPanelNode::SwarmPane(node))
+    }
+
+    /// Constructs a [`DeskNode`] inside the Center Stage's Swarm Topology Map.
+    #[must_use]
+    pub const fn swarm_stage(node: SwarmStageNode) -> Self {
+        Self::SwarmStage(node)
     }
 
     /// Constructs a [`DeskNode`] inside the Right Panel's Export pane.

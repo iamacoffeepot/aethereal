@@ -119,16 +119,31 @@ impl Desk {
         let Ok(idx) = usize::try_from(index) else {
             return Ok(());
         };
-        let Some((name, tree)) = self.file_branches.get(idx).cloned() else {
+        let items = self.file_branch_items();
+        let Some(selected) = items.get(idx) else {
             return Ok(());
         };
-        self.file_branch = name;
+        let name = selected.name.clone();
+        self.file_branch = name.clone();
         self.file_dir_stack.clear();
         self.file_search_query = Str::empty();
         self.drawer_cache.file_branch_links.clear();
-        self.request_branch_index(tree, turn)?;
-        self.request_branch_links(turn)?;
-        self.request_tree_artifact(Str::from_static("root"), tree, true, turn)
+        self.drawer_cache.swarm.file_branch_diff = None;
+        if !self.file_can_diff_vs_main() {
+            self.drawer_cache.swarm.file_diff_vs_main = false;
+            self.drawer_cache.swarm.file_diff_status = Str::empty();
+        } else if self.drawer_cache.swarm.file_diff_vs_main {
+            self.request_branch_diff(turn)?;
+        }
+        if let Some((_, tree)) = self.file_branches.iter().find(|(b, _)| b == &name).cloned() {
+            self.request_branch_index(tree, turn)?;
+            self.request_branch_links(turn)?;
+            return self.request_tree_artifact(Str::from_static("root"), tree, true, turn);
+        }
+        if !self.is_sandbox() {
+            return self.request_file_browser_root(turn);
+        }
+        Ok(())
     }
 
     pub fn toggle_files_drawer_impl(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {

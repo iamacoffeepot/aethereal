@@ -10,6 +10,7 @@
 mod effects;
 pub mod fences;
 mod journal;
+mod stage;
 #[cfg(test)]
 mod tests;
 mod tools;
@@ -29,6 +30,7 @@ use aethereal_bloomery_llm::{AgentProfileName, SessionCancelled, SessionId, User
 use aethereal_bloomery_programs::{
     SwarmPostBoard, SwarmProposeSuggestion, SwarmPublishReport, SwarmReadBoard, SwarmSubmitArtifact, SwarmSubmitVerdict,
 };
+use aethereal_bloomery_stage::{StageBus, StageSwarmAction, SubscribeSwarmBridge};
 use aethereal_bloomery_swarm::{
     InfoFence, NodeId, PauseReason, RunStatus, SlotConfig, StageId, SuggestionCategory, SuggestionResolution,
     SwarmBoardPosted, SwarmEffect, SwarmGraph, SwarmGraphMutated, SwarmGraphOp, SwarmHeadAdvanced,
@@ -42,7 +44,7 @@ use aethereal_data::{Bound, Ephemeral, KindId, Plain, SchemaNodes, Str, text, to
 use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Unbuilt};
 use aethereal_tools::{Call, Called, Offer, Offered, ToolSheet, Tools, Withdraw};
 use core::mem;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Maximum input payload bytes accepted for Swarm MCP tool calls.
 const INPUT_BYTES: usize = 1 << 20;
@@ -447,6 +449,9 @@ pub struct SwarmDirector {
     deferred_effects: Vec<PendingEffect>,
     offered_tools: Vec<Withdraw>,
     runs: Ephemeral<BTreeMap<Str, SwarmState>>,
+    run_titles: BTreeMap<Str, Str>,
+    archived_runs: BTreeSet<Str>,
+    next_run_seq: u64,
     next_board_seq: BTreeMap<Str, u64>,
     next_suggestion_seq: BTreeMap<Str, u64>,
     pending_panel_verdicts: Ephemeral<BTreeMap<(Str, NodeId), Vec<Verdict>>>,
@@ -683,7 +688,7 @@ fn answer_failed_ack(ack: AppendAck, reason: Str, turn: &mut Turn<'_, SwarmDirec
     }
 }
 
-#[actor(depends(AcpSessions, Journal, Tools))]
+#[actor(depends(AcpSessions, Journal, StageBus, Tools))]
 impl SwarmDirector {
     fn begin(config: SwarmDirectorConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
         let sheets = Self::tool_sheets();
@@ -693,6 +698,7 @@ impl SwarmDirector {
         turn.to(path::<Tools>(())).ask(&Offer { tools: sheets, worker }, &OfferingTools)?;
         turn.to(path::<Journal>(())).send(&Listen)?;
         turn.to(path::<Journal>(())).ask(&GetHead, &HeadQuery::Startup)?;
+        turn.to(path::<StageBus>(())).send(&SubscribeSwarmBridge)?;
 
         Ok(Self {
             config,
@@ -707,6 +713,9 @@ impl SwarmDirector {
             deferred_effects: Vec::new(),
             offered_tools,
             runs: Ephemeral::default(),
+            run_titles: BTreeMap::new(),
+            archived_runs: BTreeSet::new(),
+            next_run_seq: 1,
             next_board_seq: BTreeMap::new(),
             next_suggestion_seq: BTreeMap::new(),
             pending_panel_verdicts: Ephemeral::default(),
@@ -954,6 +963,11 @@ impl SwarmDirector {
         _: &mut Turn<'_, Self>,
     ) -> Result<SwarmDirectorSnapshot, Fault> {
         Ok(self.snapshot())
+    }
+
+    #[tell]
+    fn on_stage_swarm_action(&mut self, action: StageSwarmAction, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.handle_stage_swarm_action(action, turn)
     }
 
     #[tell]

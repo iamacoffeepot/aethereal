@@ -114,7 +114,11 @@ impl SwarmDirector {
             }
         }
 
+        let had_entries = !page.is_empty();
         self.apply_fold_batch(batch, turn)?;
+        if had_entries {
+            self.publish_stage_swarm_snapshot(turn)?;
+        }
         self.flush_waiting_acks(turn)?;
 
         let has_more = self.scan_cursor < head || needs_rescan;
@@ -144,7 +148,8 @@ impl SwarmDirector {
         }
         *self.schemas = schemas;
 
-        self.apply_fold_batch(batch, turn)
+        self.apply_fold_batch(batch, turn)?;
+        self.publish_stage_swarm_snapshot(turn)
     }
 
     pub fn handle_artifact_read(

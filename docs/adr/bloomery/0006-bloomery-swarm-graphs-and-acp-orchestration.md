@@ -191,12 +191,12 @@ Synchronous single-agent **`Chat`** (human-directed pair-programming) and asynch
 
 ## Phased implementation roadmap
 
-1. **Phase 1 — `crates/aethereal-bloomery-swarm` Sans-I/O Core & `SwarmDirector` (`Foundry` + `Council`):**
+1. **Phase 1 *(Complete)* — `crates/aethereal-bloomery-swarm` Sans-I/O Core & `SwarmDirector` (`Foundry` + `Council`):**
    - Create `crates/aethereal-bloomery-swarm` with `SwarmGraph`, `CritiqueCard`, `SwarmGraphMutated`, starter blueprints, quorum aggregation, advisor deduplication, and exhaustive deterministic state-machine tests (`wasm32-unknown-unknown` + native).
-   - Implement `aethereal-bloomery-swarm::host::SwarmDirector` wired to `AcpSessions` and `PermissionPolicy::OfferedToolsOnly` role-fenced MCP toolsets.
-2. **Phase 2 — Desk Center Topology Map, Right `Swarm` Tab, `Lightbox` & `Files` Branch Switcher:**
-   - Add `Lightbox` (dimmed `Arrange::Popup` scrim + zoom/pan/round-scrub `Picture`) in `aethereal-ui`.
-   - Add `Game | Scratchpad | Swarm` and `Chat | Swarm | Queue | Files | Export` tabs in `aethereal-bloomery-desk`, 2-row Swarm tab strip (`+` lazy `DraftSwarmTab` + `Archived (0)`), interactive Topology Map with `+` edge `ExpertGate` injection, inline timeline `Picture` thumbnails, `Files` branch/diff switcher, and quiet Projects sidebar badges.
+   - Implement `aethereal-chassis-bloomery::runtime::swarm::SwarmDirector` wired to `AcpSessions` and `PermissionPolicy::OfferedToolsOnly` role-fenced MCP toolsets.
+2. **Phase 2 *(Complete — Phase 2A `#1161` + Phase 2B)* — Desk Center Topology Map, Right `Swarm` Tab, `Lightbox` & `Files` Branch Switcher:**
+   - **Phase 2A *(Complete, `#1161`)*:** Add unified modal `Lightbox` (dimmed `Arrange::Popup` scrim + zoom/pan/round-scrub `Picture`) in `aethereal-ui` / `aethereal-lattice`.
+   - **Phase 2B *(Complete)*:** Add `StageBus` Swarm bridge (`StageSwarmSnapshot`, `StageSwarmAction`, `SwarmDirector` live sync), `Game | Scratchpad | Swarm` and `Chat | Swarm | Queue | Files | Export` tabs in `aethereal-bloomery-desk`, 2-row Swarm tab strip (`+` lazy `DraftSwarmTab` + persistent `Archived (0)`), interactive Topology Map with `+` edge `ExpertGate` injection, inline Stage Outcome & Board `Picture` thumbnails opening the unified `Lightbox`, read-only `Files` branch + `Diff vs. main` switcher (`SourceTools::diff_branch`), and quiet Projects sidebar active-swarm badges.
 3. **Phase 3 — Visual Gatekeeping (`Atelier` + `Crystallize`):**
    - Wire `read_artifact_image` / `UiSandbox` captures for `VisualGate` nodes, inline node thumbnails on the Topology Map, and side-by-side Visual Review Cards in Desk's center `Review` surface.
 4. **Phase 4 — Cross-Project Pinned Mounts, Federated Requests & Remote ACP Parity:**

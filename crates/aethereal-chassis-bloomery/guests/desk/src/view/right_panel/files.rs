@@ -3,15 +3,16 @@
 use crate::Desk;
 use crate::styles::{
     agent_dropdown_label, agent_dropdown_row, compact_glyph_slot, dropdown_caption, dropdown_list, file_branch_btn,
-    file_branch_label, file_branch_panel, file_branch_row, file_breadcrumb_row, file_breadcrumb_text, file_entry_btn,
-    file_entry_name, file_entry_row, file_header_controls_row, file_link_action_btn, file_link_action_text,
-    file_link_info, file_link_meta_text, file_link_path_text, file_link_row, file_link_toggle_text, file_reload_btn,
-    file_search_box, file_search_field_wrap, file_search_input, file_search_placeholder, files_body_scroll,
-    files_drawer_pane, files_links_list, files_links_section, files_sticky_header, git_action_btn, git_action_btn_text,
-    git_action_row, git_config_form, git_field_group, git_field_input, git_field_label, git_form_footer_row,
-    git_policy_badge, git_policy_badge_text, git_policy_segment_wrap, git_remote_header_row, git_remote_section,
-    git_remote_status_text, git_remote_summary, git_remote_target_text, horizontal_rim, project_row_inner,
-    queue_inline_x_btn, queue_list, queue_section_label, remove_x_text, spacer, tiny_glyph_slot, tip_box, tip_text,
+    file_branch_label, file_branch_panel, file_branch_row, file_breadcrumb_row, file_breadcrumb_text,
+    file_diff_entry_row, file_diff_toggle_btn, file_diff_toggle_text, file_entry_btn, file_entry_name, file_entry_row,
+    file_header_controls_row, file_link_action_btn, file_link_action_text, file_link_info, file_link_meta_text,
+    file_link_path_text, file_link_row, file_link_toggle_text, file_reload_btn, file_search_box,
+    file_search_field_wrap, file_search_input, file_search_placeholder, files_body_scroll, files_drawer_pane,
+    files_links_list, files_links_section, files_sticky_header, git_action_btn, git_action_btn_text, git_action_row,
+    git_config_form, git_field_group, git_field_input, git_field_label, git_form_footer_row, git_policy_badge,
+    git_policy_badge_text, git_policy_segment_wrap, git_remote_header_row, git_remote_section, git_remote_status_text,
+    git_remote_summary, git_remote_target_text, horizontal_rim, project_row_inner, queue_inline_x_btn, queue_list,
+    queue_section_label, remove_x_text, spacer, swarm_pill, swarm_pill_text, tiny_glyph_slot, tip_box, tip_text,
     tool_chevron,
 };
 use aethereal_lattice::controls::{AlertTone, InlineAlert, SegmentedControl};
@@ -63,6 +64,19 @@ aethereal_ui::subview! { FilesPane for Desk, ui,
                                 }
                             }
                         }
+                    }
+                }
+                Button {
+                    name: file_diff_vs_main_btn,
+                    disabled: !self.file_can_diff_vs_main(),
+                    style: file_diff_toggle_btn(self.theme, self.file_diff_vs_main_active()) {
+                        hover_background: self.sidebar_hover_bg(),
+                        press_background: self.sidebar_press_bg(),
+                    },
+                    click => self.toggle_file_diff_vs_main(),
+                    Text {
+                        style: file_diff_toggle_text(self.theme, self.file_diff_vs_main_active(), self.file_can_diff_vs_main()),
+                        "Diff vs. main"
                     }
                 }
                 Tooltip { show: self.file_can_go_up(), side: Side::Below, delay: self.tip_delay(),
@@ -347,7 +361,34 @@ aethereal_ui::subview! { FilesPane for Desk, ui,
                 }
             }
             Column {
+                name: files_diff_section,
+                show: self.file_diff_vs_main_active(),
+                style: files_links_section,
+                Text { style: queue_section_label(self.theme), "{self.file_diff_summary_label()}" }
+                Column {
+                    name: files_diff_list,
+                    style: queue_list,
+                    items: self.file_diff_entries() as diff_entry key diff_entry.key,
+                    Button {
+                        style: file_entry_btn(self.theme, false) {
+                            hover_background: self.sidebar_hover_bg(),
+                            press_background: self.sidebar_press_bg(),
+                        },
+                        click => self.open_file_diff_entry(diff_entry.key),
+                        Row { style: file_diff_entry_row,
+                            Column { style: swarm_pill(self.theme, diff_entry.tone),
+                                Text { style: swarm_pill_text(self.theme, diff_entry.tone), text: diff_entry.badge }
+                            }
+                            Text { style: file_entry_name(self.theme, false), text: diff_entry.path }
+                            Column { style: spacer }
+                            Text { style: queue_section_label(self.theme), text: diff_entry.stats_label }
+                        }
+                    }
+                }
+            }
+            Column {
                 name: files_tree_list,
+                show: !self.file_diff_vs_main_active(),
                 style: queue_list,
                 items: self.file_entries_view() as entry key entry.index,
                 Button {

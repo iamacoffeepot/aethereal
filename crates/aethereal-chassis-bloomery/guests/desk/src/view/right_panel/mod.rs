@@ -12,6 +12,7 @@ pub mod composer;
 pub mod export;
 pub mod files;
 pub mod queue;
+pub mod swarm;
 
 aethereal_ui::subview! { RightPanel for Desk, ui,
     Row {
@@ -44,6 +45,20 @@ aethereal_ui::subview! { RightPanel for Desk, ui,
                         },
                         click => self.select_drawer_chat(),
                         Text { style: drawer_tab_text(self.theme, self.is_drawer_chat()), "Chat" }
+                    }
+                    Button {
+                        name: panel_tab_swarm,
+                        style: drawer_tab_btn(self.theme, self.is_drawer_swarm()) {
+                            hover_background: self.sidebar_hover_bg(),
+                            press_background: self.sidebar_press_bg(),
+                        },
+                        click => self.select_drawer_swarm(),
+                        Row { style: queue_card_top_row,
+                            Text { style: drawer_tab_text(self.theme, self.is_drawer_swarm()), "Swarm" }
+                            Column { show: self.show_swarm_count_badge(), style: queue_drawer_tab_badge(self.theme),
+                                Text { style: queue_drawer_tab_badge_text(self.theme), "{self.swarm_count_badge_text()}" }
+                            }
+                        }
                     }
                     Button {
                         name: panel_tab_queue,
@@ -82,6 +97,7 @@ aethereal_ui::subview! { RightPanel for Desk, ui,
             }
             Column { style: horizontal_rim(self.header_rim()) }
             subview chat::ChatPane { show: self.is_drawer_chat() }
+            subview swarm::SwarmPane { show: self.is_drawer_swarm() }
 
             subview queue::QueuePane { show: self.is_drawer_queue() }
             subview files::FilesPane { show: self.is_drawer_files() }

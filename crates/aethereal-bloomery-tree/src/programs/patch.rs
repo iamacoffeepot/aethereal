@@ -11,7 +11,7 @@ const MAX_DIFF_DISTANCE: usize = 1024;
 
 /// Line counts and unified diff text between two UTF-8 files.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct UnifiedPatch {
+pub struct UnifiedPatch {
     /// Total inserted lines.
     pub added_lines: u32,
     /// Total deleted lines.
@@ -33,7 +33,7 @@ enum Op {
 
 /// Computes unified diff hunks and line counts from `old_text` to `new_text` with `context_lines` of context.
 #[must_use]
-pub(super) fn unified_diff(old_text: &str, new_text: &str, context_lines: u32) -> UnifiedPatch {
+pub fn unified_diff(old_text: &str, new_text: &str, context_lines: u32) -> UnifiedPatch {
     let old_spans = line_spans(old_text);
     let new_spans = line_spans(new_text);
     let old_lines: Vec<&str> = old_spans.iter().map(|span| span.text(old_text)).collect();

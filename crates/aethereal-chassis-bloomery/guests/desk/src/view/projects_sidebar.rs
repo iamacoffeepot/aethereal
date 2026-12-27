@@ -8,10 +8,11 @@ use crate::styles::{
     archived_restore_text, full_width_popup, horizontal_rim, project_action_btn, project_chevron_btn, project_group,
     project_meta_text, project_row_content, project_row_inner, project_row_shell, project_select_btn,
     project_subtab_btn, project_subtab_guide, project_subtab_text, project_subtabs_col, project_subtabs_wrap,
-    project_title_text, projects_archived_footer, projects_archived_label, projects_archived_list,
-    projects_archived_toggle, projects_new_btn, projects_new_menu_caption, projects_new_text, projects_sidebar_body,
-    projects_sidebar_header, projects_sidebar_list, projects_sidebar_scroll, projects_sidebar_shell,
-    queue_inline_x_btn, rail_resize_handle, remove_x_text, spacer, status_dot, tiny_glyph_slot, tip_box, tip_text,
+    project_swarm_badge, project_swarm_badge_text, project_title_text, projects_archived_footer,
+    projects_archived_label, projects_archived_list, projects_archived_toggle, projects_new_btn,
+    projects_new_menu_caption, projects_new_text, projects_sidebar_body, projects_sidebar_header,
+    projects_sidebar_list, projects_sidebar_scroll, projects_sidebar_shell, queue_inline_x_btn, rail_resize_handle,
+    remove_x_text, spacer, status_dot, tiny_glyph_slot, tip_box, tip_text,
 };
 use aethereal_render::text::Colour;
 use aethereal_ui::prelude::*;
@@ -113,6 +114,9 @@ aethereal_ui::subview! { ProjectsSidebar for Desk, ui,
                                             Column { style: status_dot(project.dot_colour) }
                                             Text { style: project_title_text(self.theme, project.active), text: project.title }
                                             Column { style: spacer }
+                                            Column { show: project.has_swarm_badge, style: project_swarm_badge(self.theme),
+                                                Text { style: project_swarm_badge_text(self.theme), text: project.swarm_badge }
+                                            }
                                             Text { show: project.has_meta, style: project_meta_text(self.theme), text: project.meta }
                                         }
                                     }

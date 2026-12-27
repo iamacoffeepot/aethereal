@@ -46,6 +46,8 @@ pub enum DeskToolCall {
     SyncLink,
     /// Toggling `follow` mode on a mounted cross-branch link.
     ToggleLinkFollow,
+    /// Computing a read-only unified diff of the inspected Files branch against `engine/main`.
+    DiffBranch,
 }
 
 /// Context kept while staging a captured PNG blob into `Journal`.

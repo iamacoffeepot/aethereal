@@ -1,8 +1,8 @@
 //! `Cache`: the commits and trees a source tool has read from the journal, as the store the tree crate's operations
 //! run over, and the trees a merge wrote, to stage.
 
-use aethereal_bloomery_journal::{Batch, Ref};
-use aethereal_bloomery_tree::{Commit, CommitRead, MemoryError, Tree, TreeRead, TreeWrite};
+use aethereal_bloomery_journal::{Batch, Blob, Ref};
+use aethereal_bloomery_tree::{BlobRead, Commit, CommitRead, MemoryError, Tree, TreeRead, TreeWrite};
 use aethereal_data::Plain;
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
@@ -13,6 +13,7 @@ use std::collections::btree_map::Entry;
 pub struct Cache {
     commits: BTreeMap<Ref<Commit>, Commit>,
     trees: BTreeMap<Ref<Tree>, Tree>,
+    blobs: BTreeMap<Ref<Blob>, Blob>,
     /// Each tree written, in the order written: a directory after every directory beneath it.
     written: Vec<Tree>,
     /// How many reads are unanswered.
@@ -32,6 +33,18 @@ impl Cache {
         self.trees.contains_key(&tree)
     }
 
+    /// Whether it holds the blob `blob`.
+    #[must_use]
+    pub fn has_blob(&self, blob: Ref<Blob>) -> bool {
+        self.blobs.contains_key(&blob)
+    }
+
+    /// The blob `blob`, when read.
+    #[must_use]
+    pub fn blob(&self, blob: Ref<Blob>) -> Option<&Blob> {
+        self.blobs.get(&blob)
+    }
+
     /// The commit `commit`, when read.
     #[must_use]
     pub fn commit(&self, commit: Ref<Commit>) -> Option<&Commit> {
@@ -46,6 +59,11 @@ impl Cache {
     /// Keeps the tree read as `tree`.
     pub fn keep_tree(&mut self, reference: Ref<Tree>, tree: Tree) {
         self.trees.insert(reference, tree);
+    }
+
+    /// Keeps the blob read as `blob`.
+    pub fn keep_blob(&mut self, reference: Ref<Blob>, blob: Blob) {
+        self.blobs.insert(reference, blob);
     }
 
     /// Counts a read asked.
@@ -98,5 +116,13 @@ impl TreeWrite for Cache {
         }
 
         Ok(reference)
+    }
+}
+
+impl BlobRead for Cache {
+    type Error = MemoryError;
+
+    fn read_blob(&self, blob: Ref<Blob>) -> Result<Blob, MemoryError> {
+        self.blobs.get(&blob).cloned().ok_or_else(|| MemoryError::Missing { digest: blob.digest() })
     }
 }

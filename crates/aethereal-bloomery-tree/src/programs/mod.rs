@@ -30,6 +30,7 @@ pub use history::{
     ShowCommitInput, ShowCommitOutput, commit_log_from, commit_ref_from_digest, read_commit_file, show_commit_in,
 };
 pub use list::{ListTree, ListTreeInput, ListTreeOutput, ListedEntry};
+pub use patch::{UnifiedPatch, unified_diff};
 pub use read::{ReadFile, ReadFileInput, ReadFileOutput, read_file_in_tree};
 pub use search::{SearchMatch, SearchTree, SearchTreeInput, SearchTreeOutput};
 

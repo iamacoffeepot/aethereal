@@ -32,6 +32,7 @@ impl Desk {
             || self.show_agent_stage_surface()
             || self.show_history_stage_surface()
             || self.show_file_stage_surface()
+            || self.show_swarm_stage_surface()
     }
 
     #[must_use]
@@ -288,6 +289,8 @@ impl Desk {
                     Str::empty()
                 };
                 let has_meta = !meta.is_empty();
+                let swarm_badge = self.project_swarm_badge(id.as_str());
+                let has_swarm_badge = !swarm_badge.is_empty();
                 let mut subtabs = Vec::new();
                 if expanded {
                     let primary_label = if is_void_stage(id.as_str()) {
@@ -333,6 +336,8 @@ impl Desk {
                     dot_colour,
                     meta,
                     has_meta,
+                    swarm_badge,
+                    has_swarm_badge,
                     subtabs,
                     agents,
                 }
