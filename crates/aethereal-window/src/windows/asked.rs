@@ -256,3 +256,28 @@ pub struct DragResize {
 pub struct MinimizeWindow {
     pub window: WindowId,
 }
+
+/// Which side of a client-side titlebar the host operating system places window controls on.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "aether.windows.controls_placement")]
+pub enum ControlsPlacement {
+    /// Top-right in `Minimize · Maximize/Restore · Close` order (Linux, Windows, and browser default).
+    #[default]
+    Right,
+    /// Top-left in `Close · Minimize · Maximize/Restore` order (macOS).
+    Left,
+}
+
+impl ControlsPlacement {
+    /// Whether window controls render on the top-left of a client-side titlebar (macOS convention).
+    #[must_use]
+    pub const fn is_left(self) -> bool {
+        matches!(self, Self::Left)
+    }
+}
+
+/// Asks the window root which side of a client-side titlebar the host operating system places window controls on,
+/// answered with [`ControlsPlacement`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "aether.windows.read_controls_placement")]
+pub struct ReadControlsPlacement;

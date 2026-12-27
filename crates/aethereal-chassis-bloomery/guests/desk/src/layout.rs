@@ -15,7 +15,9 @@ use aethereal_math::Vec2;
 use aethereal_render::text::Colour;
 use aethereal_ui::markdown::Images;
 use aethereal_ui::prelude::*;
-use aethereal_window::{CloseWindow, DragResize, DragWindow, MinimizeWindow, Mode, ResizeDirection, SetMode, Windows};
+use aethereal_window::{
+    CloseWindow, ControlsPlacement, DragResize, DragWindow, MinimizeWindow, Mode, ResizeDirection, SetMode, Windows,
+};
 use core::time::Duration;
 
 impl Desk {
@@ -80,6 +82,129 @@ impl Desk {
     #[must_use]
     pub const fn show_titlebar(&self) -> bool {
         !matches!(self.window_mode, Mode::Fullscreen)
+    }
+
+    /// Which side of the Studio Titlebar hosts the window controls (`Left` on macOS, `Right` on Linux/Windows).
+    #[must_use]
+    pub const fn window_controls(&self) -> ControlsPlacement {
+        self.window_controls
+    }
+
+    /// Whether window controls render on the top-left in macOS order (`Close`, `Minimize`, `Maximize/Restore`).
+    #[must_use]
+    pub const fn window_controls_on_left(&self) -> bool {
+        self.window_controls.is_left()
+    }
+
+    /// Horizontal padding for the Studio Titlebar grid, keeping tighter outer padding beside the window controls.
+    #[must_use]
+    pub const fn titlebar_row_padding(&self) -> Edges<Space> {
+        if self.window_controls_on_left() {
+            Edges {
+                left: Space::Pixels(6.0),
+                right: Space::Pixels(10.0),
+                top: Space::Pixels(0.0),
+                bottom: Space::Pixels(0.0),
+            }
+        } else {
+            Edges {
+                left: Space::Pixels(10.0),
+                right: Space::Pixels(6.0),
+                top: Space::Pixels(0.0),
+                bottom: Space::Pixels(0.0),
+            }
+        }
+    }
+
+    /// Column tracks for the 5-slot Studio Titlebar grid (`controls · sep · left · drag · right` on macOS;
+    /// `left · drag · right · sep · controls` on Linux/Windows).
+    #[must_use]
+    pub fn titlebar_row_columns(&self) -> Vec<Track> {
+        if self.window_controls_on_left() {
+            vec![Track::Auto, Track::Auto, Track::Auto, Track::Fraction(1.0), Track::Auto]
+        } else {
+            vec![Track::Auto, Track::Fraction(1.0), Track::Auto, Track::Auto, Track::Auto]
+        }
+    }
+
+    /// Grid column for the left brand and `Projects` cluster inside the Studio Titlebar.
+    #[must_use]
+    pub const fn titlebar_left_cluster_column(&self) -> Placed {
+        if self.window_controls_on_left() {
+            Placed::At { line: 3, span: 1 }
+        } else {
+            Placed::At { line: 1, span: 1 }
+        }
+    }
+
+    /// Grid column for the expandable center drag and status slot inside the Studio Titlebar.
+    #[must_use]
+    pub const fn titlebar_drag_slot_column(&self) -> Placed {
+        if self.window_controls_on_left() {
+            Placed::At { line: 4, span: 1 }
+        } else {
+            Placed::At { line: 2, span: 1 }
+        }
+    }
+
+    /// Grid column for the right Preferences and `Panel` cluster inside the Studio Titlebar.
+    #[must_use]
+    pub const fn titlebar_right_cluster_column(&self) -> Placed {
+        if self.window_controls_on_left() {
+            Placed::At { line: 5, span: 1 }
+        } else {
+            Placed::At { line: 3, span: 1 }
+        }
+    }
+
+    /// Grid column for the 1px vertical separator between window controls and studio tools.
+    #[must_use]
+    pub const fn titlebar_sep_column(&self) -> Placed {
+        if self.window_controls_on_left() {
+            Placed::At { line: 2, span: 1 }
+        } else {
+            Placed::At { line: 4, span: 1 }
+        }
+    }
+
+    /// Grid column for the window controls cluster inside the Studio Titlebar.
+    #[must_use]
+    pub const fn titlebar_win_cluster_column(&self) -> Placed {
+        if self.window_controls_on_left() {
+            Placed::At { line: 1, span: 1 }
+        } else {
+            Placed::At { line: 5, span: 1 }
+        }
+    }
+
+    /// Grid column for the `Close` button inside the window controls cluster (`1` on macOS, `3` on Linux/Windows).
+    #[must_use]
+    pub const fn win_close_btn_column(&self) -> Placed {
+        if self.window_controls_on_left() {
+            Placed::At { line: 1, span: 1 }
+        } else {
+            Placed::At { line: 3, span: 1 }
+        }
+    }
+
+    /// Grid column for the `Minimize` button inside the window controls cluster (`2` on macOS, `1` on Linux/Windows).
+    #[must_use]
+    pub const fn win_min_btn_column(&self) -> Placed {
+        if self.window_controls_on_left() {
+            Placed::At { line: 2, span: 1 }
+        } else {
+            Placed::At { line: 1, span: 1 }
+        }
+    }
+
+    /// Grid column for the `Maximize/Restore` button inside the window controls cluster (`3` on macOS, `2` on Linux/Windows).
+    #[must_use]
+    pub const fn win_max_btn_column(&self) -> Placed {
+        if self.window_controls_on_left() {
+            Placed::At { line: 3, span: 1 }
+        } else {
+            Placed::At { line: 2, span: 1 }
+        }
     }
 
     /// Whether the invisible borderless outer resize hit strips and crisp 1px rim are active.

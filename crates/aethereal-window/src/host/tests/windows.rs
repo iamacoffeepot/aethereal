@@ -686,3 +686,27 @@ fn a_cursor_another_actor_than_the_window_s_own_asks_for_is_not_shown() -> Resul
 
     Ok(())
 }
+
+#[test]
+fn read_controls_placement_defaults_to_right_and_honours_left_config() -> Result<(), Unheard> {
+    // Catches a window root ignoring host controls placement so macOS guests would render controls on the wrong side.
+    let surface = Surface { width: 640, height: 480, scale: 1.0 };
+    let (mut default_harness, _hosting, _feeds) = windowed(1, surface, Closing::ByButton)?;
+    let default_windows = default_harness.root::<Windows>();
+    let asked_default = default_harness.ask(default_windows, &ReadControlsPlacement)?;
+    default_harness.settle();
+    assert_eq!(default_harness.answer(asked_default)?, Answered::Yes(ControlsPlacement::Right));
+
+    let mut made = setup();
+    let mut opening = Opening::new(made.source::<Heard>(), made.controller::<Windowing>());
+    let _feed = opening.open(text!("window"), surface, Mode::Windowed, true);
+    let (mut config, _left_hosting) = opening.config();
+    config.controls = ControlsPlacement::Left;
+    let mut left_harness = Harness::bare(made.add_root::<Windows>(&(), config)?.ready())?;
+    let left_windows = left_harness.root::<Windows>();
+    let asked_left = left_harness.ask(left_windows, &ReadControlsPlacement)?;
+    left_harness.settle();
+    assert_eq!(left_harness.answer(asked_left)?, Answered::Yes(ControlsPlacement::Left));
+
+    Ok(())
+}

@@ -22,8 +22,8 @@ use aethereal_substrate::{Bootstrap, Bootstrapping, EngineSettings, Host, Inline
 use aethereal_tools::Unlisted;
 use aethereal_ui::{KeyPath, PinConfig, PinName, Resize, Segment, Viewport};
 use aethereal_window::{
-    self as window, Event, InitialWindow, InitialWindows, Mode, Opening, Surface as WindowSurface, WindowFeed,
-    WindowId, Windows,
+    self as window, ControlsPlacement, Event, InitialWindow, InitialWindows, Mode, Opening, Surface as WindowSurface,
+    WindowFeed, WindowId, Windows,
 };
 use core::any::Any;
 use core::mem;
@@ -54,6 +54,14 @@ struct HeadlessGpu {
     presents: Requests<Present>,
     mapping_requests: Requests<Mapping>,
     mapped: Feed<Mapped>,
+}
+
+/// Settings for [`Bench`]'s window root bootstrap, defaulting to right-side controls unless overridden for macOS tests.
+#[derive(Plain, Debug, Clone, Default)]
+#[kind(name = "bloomery.test.bench_windows_settings")]
+#[settings]
+pub struct BenchWindowsSettings {
+    pub controls: ControlsPlacement,
 }
 
 /// Settings for [`Bench`]'s renderer bootstrap: `Device::noop` by default, or a real headless GPU when `real_gpu` is set.
@@ -102,14 +110,19 @@ impl Serves<Service<dyn AudioAssetStore>> for Bench {
 
 impl Bootstrap<Bench> for Windows {
     const SECTION: &'static str = "windows";
-    type Settings = ();
+    type Settings = BenchWindowsSettings;
     type Needs = ();
     type Provides = (InitialWindows,);
 
-    async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, Bench, Self>) -> Result<(InitialWindows,), Unbuilt> {
+    async fn bootstrap(
+        settings: BenchWindowsSettings,
+        (): (),
+        cx: &mut Bootstrapping<'_, Bench, Self>,
+    ) -> Result<(InitialWindows,), Unbuilt> {
         let mut opening = Opening::new(cx.source(), cx.controller());
         let window = opening.open(text!("bloomery"), SURFACE, Mode::Windowed, true);
-        let (config, hosting) = opening.config();
+        let (mut config, hosting) = opening.config();
+        config.controls = settings.controls;
         cx.begin(&(), config)?;
 
         let windows = InitialWindows::found(cx, window.window(), &[])?;
@@ -412,14 +425,19 @@ impl TestHost {
 
 /// Boots the native test host with `VoidBackdrop` and `Desk` laid out to `SURFACE`.
 pub fn program() -> Result<Harness<Bench>, Unheard> {
-    boot_bench(false, false)
+    boot_bench(false, false, ControlsPlacement::Right)
+}
+
+/// Boots the native test host with an explicit host OS window-control placement (`Left` for macOS, `Right` elsewhere).
+pub fn program_with_controls(controls: ControlsPlacement) -> Result<Harness<Bench>, Unheard> {
+    boot_bench(false, false, controls)
 }
 
 /// Boots the native test host with a real headless GPU adapter so `Renderer` executes real WGSL shaders and
 /// GPU-picking `InspectPixel` readbacks. Returns `Ok(None)` only when no GPU adapter exists and
 /// `AETHEREAL_REQUIRE_GPU` is unset.
 pub fn program_gpu() -> Result<Option<Harness<Bench>>, Unheard> {
-    let mut harness = boot_bench(false, true)?;
+    let mut harness = boot_bench(false, true, ControlsPlacement::Right)?;
     if harness.host().kept().gpu.is_none() {
         assert!(
             env::var_os("AETHEREAL_REQUIRE_GPU").is_none(),
@@ -432,10 +450,10 @@ pub fn program_gpu() -> Result<Option<Harness<Bench>>, Unheard> {
 
 /// Boots the native test host with a Wasmtime guest runtime so `Reactors` can execute real WASM views.
 pub fn program_with_guests() -> Result<Harness<Bench>, Unheard> {
-    boot_bench(true, false)
+    boot_bench(true, false, ControlsPlacement::Right)
 }
 
-fn boot_bench(with_guests: bool, real_gpu: bool) -> Result<Harness<Bench>, Unheard> {
+fn boot_bench(with_guests: bool, real_gpu: bool, controls: ControlsPlacement) -> Result<Harness<Bench>, Unheard> {
     use aethereal_acp::Acp;
     use aethereal_bloomery_acp::AcpSessions;
     use aethereal_bloomery_journal::memory::Memory;
@@ -453,7 +471,7 @@ fn boot_bench(with_guests: bool, real_gpu: bool) -> Result<Harness<Bench>, Unhea
         builder = builder.with_guests(Arc::new(Runtime::default()));
     }
     let program = builder
-        .root::<Windows>()
+        .root_with::<Windows>(BenchWindowsSettings { controls })
         .root_with::<Renderer>(BenchRendererSettings { real_gpu })
         .root::<Tools>()
         .root::<Journal>()

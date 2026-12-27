@@ -10,7 +10,9 @@ pub use cursors::{CursorUnmade, MadeCursors};
 
 use crate::event::{Event, Mode, Surface};
 use crate::window::{Window, WindowConfig, WindowId};
-use crate::windows::{Closing, Heard, Initial, Unclosed, Unopened, Unplaced, Unset, Windowing, Windows, WindowsConfig};
+use crate::windows::{
+    Closing, ControlsPlacement, Heard, Initial, Unclosed, Unopened, Unplaced, Unset, Windowing, Windows, WindowsConfig,
+};
 use aethereal_actor::{ActorRef, Controller, Given, Requests, Source, path};
 use aethereal_data::{Bound, Str};
 use aethereal_substrate::{Bootstrapping, Closed, Feed, Host, Unbuilt};
@@ -55,7 +57,8 @@ impl Opening {
     #[must_use]
     pub fn config(self) -> (WindowsConfig, Hosting) {
         let Self { source, feed, control, requests, windows } = self;
-        let config = WindowsConfig { source, control, windows, closing: Closing::ByButton };
+        let config =
+            WindowsConfig { source, control, windows, closing: Closing::ByButton, controls: ControlsPlacement::Right };
 
         (config, Hosting { requests, feed })
     }
