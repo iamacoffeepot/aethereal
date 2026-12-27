@@ -2796,3 +2796,154 @@ fn submit_verdict_posts_to_board_after_quorum_and_publish_report_marks_done_and_
     verify_atelier_blind_quorum_board_and_stop_reap(&mut harness)?;
     Ok(())
 }
+
+fn build_swarm_harness_at(
+    journal_root: &Path,
+    acp_sessions: aethereal_bloomery_acp::AcpSessionsSettings,
+) -> Result<Harness<Headless>, Unheard> {
+    let journal = JournalSettings { root: journal_root.display().to_string(), ..JournalSettings::default() };
+    let mut harness = Harness::of(
+        Headless::program()
+            .root::<Tools>()
+            .root_with::<Journal>(journal)
+            .root::<Driver>()
+            .root::<Processes>()
+            .root_with::<Acp>(AcpSettings::default())
+            .root::<Mcp>()
+            .root_with::<AcpSessions>(acp_sessions)
+            .root::<StageBus>()
+            .root::<SwarmDirector>(),
+    )?;
+    settle_swarm(&mut harness);
+    Ok(harness)
+}
+
+fn seed_completed_council_and_paused_foundry(journal_root: &Path) -> Result<(), Unheard> {
+    use aethereal_bloomery_acp::AcpSessionsSettings;
+    use aethereal_bloomery_swarm::MustFixItem;
+
+    let mut boot_one = build_swarm_harness_at(journal_root, AcpSessionsSettings::default())?;
+    let _ = seed_genesis_heads(&mut boot_one)?;
+    let director = boot_one.root::<SwarmDirector>();
+
+    let start_council = boot_one.ask(
+        director,
+        &StartSwarmRun {
+            run_id: text!("council-replay"),
+            project_id: text!("app"),
+            goal: text!("Verify two-stage completed run replay reap"),
+            graph: council(vec![OracleRef::labeled(text!("zero-leaked-acp"))]),
+        },
+    )?;
+    settle_swarm(&mut boot_one);
+    assert_eq!(
+        boot_one.answer(start_council)?,
+        Answered::Yes(SwarmCommandAck::Accepted { run_id: text!("council-replay") })
+    );
+
+    let verdict_ack = call_swarm_tool::<SwarmSubmitVerdict>(
+        &mut boot_one,
+        &SwarmSubmitVerdict {
+            run_id: text!("council-replay"),
+            gate_id: NodeId::from_static("read-only-lenses"),
+            judge_id: text!("lens-1"),
+            kind: VerdictKind::Analysis,
+            summary: text!("Stage 1 complete"),
+            must_fix: vec![MustFixItem {
+                location: text!("journal.rs"),
+                observable_defect: text!("Historical slots not reaped on restart"),
+                concrete_fix_target: text!("Hibernate inactive replayed slots on startup settle"),
+            }],
+            do_not_regress: vec![text!("Active running swarms stay live")],
+        },
+    )?;
+    assert!(verdict_ack.quorum_reached);
+
+    let _ = call_swarm_tool::<SwarmPublishReport>(
+        &mut boot_one,
+        &SwarmPublishReport {
+            run_id: text!("council-replay"),
+            node_id: NodeId::from_static("synthesizer"),
+            title: text!("Replay Reap Report"),
+            body: text!("Completed cleanly before restart."),
+        },
+    )?;
+
+    let start_paused = boot_one.ask(
+        director,
+        &StartSwarmRun {
+            run_id: text!("foundry-paused"),
+            project_id: text!("app"),
+            goal: text!("Verify paused run replay reap"),
+            graph: foundry(text!("src/"), vec![OracleRef::labeled(text!("pause-reap"))]),
+        },
+    )?;
+    settle_swarm(&mut boot_one);
+    assert_eq!(
+        boot_one.answer(start_paused)?,
+        Answered::Yes(SwarmCommandAck::Accepted { run_id: text!("foundry-paused") })
+    );
+
+    let pause_ask = boot_one
+        .ask(director, &PauseSwarmRun { run_id: text!("foundry-paused"), reason: PauseReason::OwnerRequested })?;
+    settle_swarm(&mut boot_one);
+    assert_eq!(
+        boot_one.answer(pause_ask)?,
+        Answered::Yes(SwarmCommandAck::Accepted { run_id: text!("foundry-paused") })
+    );
+    Ok(())
+}
+
+#[test]
+fn startup_journal_replay_reaps_historical_completed_and_paused_swarm_slots() -> Result<(), Unheard> {
+    // Catches Bloomery restart replaying historical Completed/Paused Swarm runs without binding Stage 2+ slots
+    // or sending HibernateSession to AcpSessions once startup catch-up settles.
+    use aethereal_bloomery_acp::AcpSessionsSettings;
+
+    let dir = TempSwarmDir::new("r3-replay-reap");
+    let journal_root = dir.0.join("journal");
+    seed_completed_council_and_paused_foundry(&journal_root)?;
+
+    let mut boot_two =
+        build_swarm_harness_at(&journal_root, AcpSessionsSettings { prewarm: true, ..AcpSessionsSettings::default() })?;
+    settle_swarm(&mut boot_two);
+
+    let lenses_session =
+        swarm_slot_session_id("council-replay", &NodeId::from_static("read-only-lenses")).expect("lenses session");
+    let synth_session =
+        swarm_slot_session_id("council-replay", &NodeId::from_static("synthesizer")).expect("synth session");
+    let paused_worker_session =
+        swarm_slot_session_id("foundry-paused", &NodeId::from_static("architect")).expect("architect session");
+
+    let snap = query_director(&mut boot_two)?;
+    let council_run = snap.runs.iter().find(|r| r.run_id.as_str() == "council-replay").expect("replayed council run");
+    assert_eq!(council_run.status, RunStatus::Completed);
+    let paused_run = snap.runs.iter().find(|r| r.run_id.as_str() == "foundry-paused").expect("replayed paused run");
+    assert_eq!(paused_run.status, RunStatus::Paused(PauseReason::OwnerRequested));
+
+    assert!(
+        snap.slots.iter().any(|slot| slot.session == lenses_session),
+        "startup replay must populate slot_sessions for Stage 1 slot"
+    );
+    assert!(
+        snap.slots.iter().any(|slot| slot.session == synth_session),
+        "startup replay must populate slot_sessions for Stage 2 slot"
+    );
+    assert!(
+        snap.slots.iter().any(|slot| slot.session == paused_worker_session),
+        "startup replay must populate slot_sessions for paused run slot"
+    );
+    assert!(
+        snap.hibernated_sessions.contains(&lenses_session),
+        "startup settle must send HibernateSession for historical Completed Stage 1 slot"
+    );
+    assert!(
+        snap.hibernated_sessions.contains(&synth_session),
+        "startup settle must send HibernateSession for historical Completed Stage 2 slot"
+    );
+    assert!(
+        snap.hibernated_sessions.contains(&paused_worker_session),
+        "startup settle must send HibernateSession for historical Paused run slot"
+    );
+    Ok(())
+}

@@ -576,6 +576,33 @@ impl SwarmDirector {
         Ok(())
     }
 
+    /// Sends `HibernateSession` once per replayed slot belonging to a historical `Completed`, `Paused`, or `Failed`
+    /// run after startup journal replay settles, ensuring zero idle child ACP processes survive restart.
+    fn reap_inactive_replayed_slots(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let inactive_runs: BTreeSet<Str> = self
+            .runs
+            .iter()
+            .filter(|(_, state)| matches!(state.status, RunStatus::Completed | RunStatus::Paused(_)))
+            .map(|(run_id, _)| run_id.clone())
+            .collect();
+        if inactive_runs.is_empty() {
+            return Ok(());
+        }
+        let sessions: Vec<SessionId> = self
+            .slot_sessions
+            .values()
+            .filter(|binding| inactive_runs.contains(&binding.run_id))
+            .map(|binding| binding.session.clone())
+            .collect();
+        for session in sessions {
+            if !self.hibernated_sessions.contains(&session) {
+                self.hibernated_sessions.push(session.clone());
+                turn.to(path::<AcpSessions>(())).send(&HibernateSession { session })?;
+            }
+        }
+        Ok(())
+    }
+
     fn alloc_board_seq(&mut self, run_id: &Str) -> u64 {
         let entry = self.next_board_seq.entry(run_id.clone()).or_insert(1);
         let assigned = *entry;

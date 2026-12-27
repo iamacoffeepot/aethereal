@@ -113,6 +113,10 @@ impl SwarmDirector {
         }
         *self.schemas = schemas;
 
+        let just_caught_up = matches!(
+            self.startup_phase,
+            StartupPhase::CatchingUp { startup } if self.scan_cursor >= startup
+        );
         if let StartupPhase::CatchingUp { startup } = self.startup_phase {
             if self.scan_cursor >= startup {
                 self.startup_phase = StartupPhase::Live { startup };
@@ -121,6 +125,9 @@ impl SwarmDirector {
 
         let had_entries = !page.is_empty();
         self.apply_fold_batch(batch, turn)?;
+        if just_caught_up {
+            self.reap_inactive_replayed_slots(turn)?;
+        }
         if had_entries {
             self.publish_stage_swarm_snapshot(turn)?;
         }
@@ -146,6 +153,7 @@ impl SwarmDirector {
         };
         self.schemas.insert(kind_id, found.schema);
 
+        let had_historical = buffered.iter().any(|(_, live)| !*live);
         let mut batch = FoldBatch::new();
         let schemas = mem::take(&mut *self.schemas);
         for (entry, live) in &buffered {
@@ -154,6 +162,9 @@ impl SwarmDirector {
         *self.schemas = schemas;
 
         self.apply_fold_batch(batch, turn)?;
+        if had_historical && matches!(self.startup_phase, StartupPhase::Live { .. }) {
+            self.reap_inactive_replayed_slots(turn)?;
+        }
         self.publish_stage_swarm_snapshot(turn)
     }
 
@@ -365,7 +376,10 @@ impl SwarmDirector {
         let run_id = started.run_id.clone();
         let mut state = SwarmState::new(started.graph.clone());
         let effects = advance(&mut state, &SwarmEvent::RunStarted(started));
-        self.register_replayed_slots(&run_id, &state);
+        let bindings = collect_replayed_slot_bindings(&run_id, &state);
+        for binding in bindings {
+            self.record_replayed_slot_binding(binding);
+        }
         self.runs.insert(run_id.clone(), state);
         self.next_board_seq.entry(run_id.clone()).or_insert(1);
         self.next_suggestion_seq.entry(run_id.clone()).or_insert(1);
@@ -379,6 +393,10 @@ impl SwarmDirector {
             return;
         };
         let effects = advance(state, event);
+        let bindings = collect_replayed_slot_bindings(run_id, state);
+        for binding in bindings {
+            self.record_replayed_slot_binding(binding);
+        }
         if live && !effects.is_empty() {
             batch.effects.push((run_id.clone(), effects));
         }
@@ -697,40 +715,15 @@ impl SwarmDirector {
         batch.follow_up_batches.push(events);
     }
 
-    fn register_replayed_slots(&mut self, run_id: &Str, state: &SwarmState) {
-        for node_id in &state.spawned_slots {
-            let Some(node) = state.graph.node(node_id) else {
-                continue;
-            };
-            let fence = match &node.kind {
-                NodeKind::Worker { slot, .. } | NodeKind::ExpertGate { slot, .. } | NodeKind::Watcher { slot, .. } => {
-                    slot.fence
-                }
-                NodeKind::Oracle { .. } | NodeKind::OwnerGate { .. } | NodeKind::Board => continue,
-            };
-            if let Ok(session) = swarm_slot_session_id(run_id.as_str(), node_id) {
-                let branch = state.nodes.get(node_id).and_then(|runtime| runtime.branch.clone());
-                let key = (run_id.clone(), node_id.clone());
-                let remote_endpoint = match &node.kind {
-                    NodeKind::Worker { slot, .. }
-                    | NodeKind::ExpertGate { slot, .. }
-                    | NodeKind::Watcher { slot, .. } => match &slot.transport {
-                        aethereal_bloomery_swarm::SlotTransport::RemoteHttp { endpoint, .. } => Some(endpoint.clone()),
-                        aethereal_bloomery_swarm::SlotTransport::LocalProfile { .. } => None,
-                    },
-                    NodeKind::Oracle { .. } | NodeKind::OwnerGate { .. } | NodeKind::Board => None,
-                };
-                self.slot_sessions.entry(key).or_insert_with(|| SwarmSlotBinding {
-                    run_id: run_id.clone(),
-                    node_id: node_id.clone(),
-                    session: session.clone(),
-                    fence,
-                    branch,
-                    remote_endpoint,
-                });
-                self.session_to_slot.entry(session).or_insert_with(|| (run_id.clone(), node_id.clone()));
-            }
+    fn record_replayed_slot_binding(&mut self, binding: SwarmSlotBinding) {
+        let key = (binding.run_id.clone(), binding.node_id.clone());
+        let session = binding.session.clone();
+        let branch = binding.branch.clone();
+        let entry = self.slot_sessions.entry(key.clone()).or_insert(binding);
+        if entry.branch.is_none() && branch.is_some() {
+            entry.branch = branch;
         }
+        self.session_to_slot.entry(session).or_insert(key);
     }
 }
 
@@ -768,4 +761,38 @@ fn fold_head_moved(moved: &HeadMoved, live: bool, batch: &mut FoldBatch) {
             }
         }
     }
+}
+
+fn collect_replayed_slot_bindings(run_id: &Str, state: &SwarmState) -> Vec<SwarmSlotBinding> {
+    let mut bindings = Vec::new();
+    for node in &state.graph.nodes {
+        let (fence, remote_endpoint) = match &node.kind {
+            NodeKind::Worker { slot, .. } | NodeKind::ExpertGate { slot, .. } | NodeKind::Watcher { slot, .. } => {
+                let remote = match &slot.transport {
+                    aethereal_bloomery_swarm::SlotTransport::RemoteHttp { endpoint, .. } => Some(endpoint.clone()),
+                    aethereal_bloomery_swarm::SlotTransport::LocalProfile { .. } => None,
+                };
+                (slot.fence, remote)
+            }
+            NodeKind::Oracle { .. } | NodeKind::OwnerGate { .. } | NodeKind::Board => continue,
+        };
+        let runtime = state.nodes.get(&node.id);
+        let was_spawned = state.spawned_slots.contains(&node.id)
+            || runtime.is_some_and(|rt| rt.turns_run > 0 || !matches!(rt.phase, NodePhase::Idle | NodePhase::Queued));
+        if !was_spawned {
+            continue;
+        }
+        if let Ok(session) = swarm_slot_session_id(run_id.as_str(), &node.id) {
+            let branch = runtime.and_then(|rt| rt.branch.clone());
+            bindings.push(SwarmSlotBinding {
+                run_id: run_id.clone(),
+                node_id: node.id.clone(),
+                session,
+                fence,
+                branch,
+                remote_endpoint,
+            });
+        }
+    }
+    bindings
 }

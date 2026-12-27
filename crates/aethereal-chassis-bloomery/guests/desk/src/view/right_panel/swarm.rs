@@ -46,7 +46,6 @@ aethereal_ui::subview! { SwarmPane for Desk, ui,
                 click => self.create_draft_swarm_tab(),
                 Text { style: swarm_action_btn_text(self.theme, true), "+" }
             }
-            Column { style: spacer }
             Button {
                 name: swarm_archived_disabled_btn,
                 show: !self.swarm_has_archived(),

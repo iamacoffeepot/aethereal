@@ -386,28 +386,34 @@ aethereal_ui::style! {
 
     /// Horizontal row of active swarm tabs inside [`swarm_tab_strip`].
     pub swarm_tab_items_row {
+        grow: 1.0,
+        shrink: 1.0,
+        basis: px(0),
+        min_width: px(0),
         gap: xy(4, 0),
         align_items: Alignment::Center,
-        shrink: 1.0,
-        min_width: px(0),
     }
 
     /// One swarm tab button inside Row 2 (`[● Swarm 1]`).
     pub swarm_tab_btn(theme: WorkbenchTheme, active: bool) {
         let palette = chrome(theme);
         height: px(24),
-        padding: xy(8, 0),
+        padding: xy(6, 0),
         radius: 5.0,
         background: if active { palette.drawer_card_bg } else { Colour::CLEAR },
         align_items: Alignment::Center,
-        justify_content: Distribute::Center,
-        shrink: 0.0,
+        justify_content: Distribute::Start,
+        shrink: 1.0,
+        min_width: px(0),
+        max_width: px(156),
     }
 
     /// Inner row pairing status dot and swarm title inside [`swarm_tab_btn`].
     pub swarm_tab_inner {
         gap: xy(5, 0),
         align_items: Alignment::Center,
+        shrink: 1.0,
+        min_width: px(0),
     }
 
     /// Label inside [`swarm_tab_btn`].
@@ -416,7 +422,9 @@ aethereal_ui::style! {
         font: Font::Sans,
         font_size: 11.5,
         colour: if active { palette.ink_primary } else { palette.ink_secondary },
-        text_flow: Flow::Unbroken,
+        shrink: 1.0,
+        min_width: px(0),
+        text_flow: Flow::Ellipsis,
     }
 
     /// Scrollable body of the Right Swarm Inspector.

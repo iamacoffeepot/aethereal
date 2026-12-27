@@ -91,6 +91,13 @@ pub enum SwarmSelection {
     Node(NodeId),
 }
 
+/// Pending swarm launch waiting for a newly created run id to appear in `StageSwarmSnapshot`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingSwarmLaunch {
+    pub project_id: Str,
+    pub known_run_ids: Vec<Str>,
+}
+
 /// Ephemeral Swarm workbench and Files `Diff vs. main` state held inside `DrawerViewCache`.
 #[derive(Debug, Default)]
 pub struct SwarmWorkbenchState {
@@ -102,7 +109,7 @@ pub struct SwarmWorkbenchState {
     pub steering_draft: String,
     pub open_stage_outcomes: Vec<StageId>,
     pub stage_outcomes_initialized: bool,
-    pub awaiting_launch_project: Option<Str>,
+    pub pending_launch: Option<PendingSwarmLaunch>,
     pub file_diff_vs_main: bool,
     pub file_branch_diff: Option<BranchDiff>,
     pub file_diff_status: Str,
@@ -286,6 +293,7 @@ impl Desk {
                 self.drawer_cache.swarm.active_tab = SwarmActiveTab::Run(id);
             }
         }
+        self.drawer_cache.swarm.pending_launch = None;
         self.drawer_cache.swarm.selection = SwarmSelection::Board;
         self.drawer_cache.swarm.stage_outcomes_initialized = false;
         self.request_active_swarm_images(turn);
@@ -306,6 +314,7 @@ impl Desk {
             goal: String::new(),
             branch: String::new(),
         });
+        self.drawer_cache.swarm.pending_launch = None;
         self.drawer_cache.swarm.active_tab = SwarmActiveTab::Draft(next_id);
         self.drawer_cache.swarm.selection = SwarmSelection::Board;
         if self.drawer_tab != DrawerTab::Swarm {
@@ -379,7 +388,7 @@ impl Desk {
         let branch_text = Str::copy_str(draft.branch.trim());
         self.drawer_cache.swarm.active_tab = SwarmActiveTab::Auto;
         self.drawer_cache.swarm.selection = SwarmSelection::Board;
-        self.drawer_cache.swarm.awaiting_launch_project = Some(draft.project_id.clone());
+        self.arm_pending_launch(draft.project_id.clone());
 
         let action = StageSwarmAction::Launch {
             project_id: draft.project_id,
@@ -389,7 +398,8 @@ impl Desk {
             branch: branch_text,
         };
         self.send_stage_command(&StageBusCommand::Swarm(action), turn)?;
-        self.select_newest_project_swarm_if_waiting();
+        self.select_newly_launched_swarm_if_waiting();
+        self.ensure_swarm_tab_selected();
         Ok(())
     }
 
@@ -824,6 +834,7 @@ impl Desk {
         let Some(request_id) = request_id else {
             return Ok(());
         };
+        self.arm_pending_launch(Str::copy_str(self.active_stage_id()));
         let action = StageSwarmAction::LaunchFulfillmentSwarm { request_id, blueprint: SwarmBlueprint::Foundry };
         self.send_stage_command(&StageBusCommand::Swarm(action), turn)
     }
@@ -988,28 +999,45 @@ impl Desk {
     /// Called whenever a fresh `StageHubSnapshot` arrives from `StageBus` so newly launched drafts bind cleanly and
     /// visual artifact thumbnails start loading on demand.
     pub fn on_swarm_stage_synced(&mut self, turn: &mut Turn<'_, Self>) {
-        self.select_newest_project_swarm_if_waiting();
+        self.select_newly_launched_swarm_if_waiting();
         self.ensure_swarm_tab_selected();
         if self.active_lens == StageLens::Swarm || self.drawer_tab == DrawerTab::Swarm {
             self.request_active_swarm_images(turn);
         }
     }
 
-    fn select_newest_project_swarm_if_waiting(&mut self) {
-        let Some(project) = self.drawer_cache.swarm.awaiting_launch_project.clone() else {
+    fn arm_pending_launch(&mut self, project_id: Str) {
+        let known_run_ids = self
+            .stage_hub
+            .swarm
+            .runs
+            .iter()
+            .filter(|run| run.project_id == project_id)
+            .map(|run| run.run_id.clone())
+            .collect();
+        self.drawer_cache.swarm.pending_launch = Some(PendingSwarmLaunch { project_id, known_run_ids });
+    }
+
+    fn select_newly_launched_swarm_if_waiting(&mut self) {
+        let Some(pending) = &self.drawer_cache.swarm.pending_launch else {
             return;
         };
-        let newest = self
+        let launched = self
             .stage_hub
             .swarm
             .runs
             .iter()
             .rev()
-            .find(|run| run.project_id == project && !run.archived)
+            .find(|run| {
+                run.project_id == pending.project_id
+                    && !run.archived
+                    && !pending.known_run_ids.iter().any(|known| known == &run.run_id)
+            })
             .map(|run| run.run_id.clone());
-        if let Some(run_id) = newest {
+        if let Some(run_id) = launched {
             self.drawer_cache.swarm.active_tab = SwarmActiveTab::Run(run_id);
-            self.drawer_cache.swarm.awaiting_launch_project = None;
+            self.drawer_cache.swarm.pending_launch = None;
+            self.drawer_cache.swarm.selection = SwarmSelection::Board;
             self.drawer_cache.swarm.stage_outcomes_initialized = false;
         }
     }
