@@ -17,8 +17,8 @@ use aethereal_render::text::Colour;
 use aethereal_ui::__private::CarryTag;
 use aethereal_ui::prelude::*;
 use aethereal_ui::{
-    Arrange, Axis, Draws, Element, Event, Handed, Hears, Input, ItemKey, Key, KeyCode, Laid, Node, Pointing, Raised,
-    Raises, Raising, Segment, Stateless, Style, Used, Widget,
+    Arrange, Axis, Draws, Element, Event, Handed, Hears, Input, ItemKey, Key, KeyCode, KeyPath, Laid, Node, Pointing,
+    Raised, Raises, Raising, Screen, Segment, Stateless, Style, Used, Widget,
 };
 use aethereal_window::{Button as MouseButton, Cursor};
 use core::any::TypeId;
@@ -674,9 +674,9 @@ fn trailing_badge<E: Event>(
 
 /// Complete scrollable studio hierarchy outliner over pre-flattened [`TreeItem`] rows.
 ///
-/// For 1,000+ node hierarchies where O(log N) windowed virtualization is desired in `view!`, pair
-/// `Scroll { .., style: tree_scroll_style(&self.palette), items: self.rows as item key item.id, TreeRow { ... } }`
-/// directly so `Screen::rows` only builds the visible window.
+/// Inside a screen's `view!`, [`TreeView`] automatically windows its rows through [`Screen::rows`] so only the
+/// visible viewport rows plus overscan margin are constructed each frame. Outside `view!`, callers with a borrowed
+/// slice can call [`TreeView::build_windowed`] directly to avoid cloning `rows`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TreeView<E> {
     pub palette: Palette,
@@ -686,6 +686,59 @@ pub struct TreeView<E> {
     pub toggle_expand: Raises<E>,
     pub toggle_visible: Raises<E>,
     pub toggle_lock: Raises<E>,
+}
+
+impl<E: Event> TreeView<E> {
+    /// Builds a windowed [`Scroll`] tree node from a borrowed slice of flattened [`TreeItem`] rows using `screen` and
+    /// `path`, constructing [`TreeRow`] subtrees only for rows inside the visible window and overscan margin.
+    #[must_use]
+    pub fn build_windowed(
+        &self,
+        segment: Segment,
+        style: Option<Style>,
+        items: &[TreeItem],
+        screen: &Screen,
+        path: &KeyPath,
+    ) -> Node {
+        let scroll_style = match style {
+            Some(style) if style != Style::default() => style,
+            Some(_) | None => tree_scroll_style(&self.palette),
+        };
+        let scroll = Scroll { scrollbar: Scrollbar::Overlay, ..Scroll::down() };
+        if items.is_empty() {
+            let children = if self.empty_label.is_empty() {
+                Vec::new()
+            } else {
+                vec![Node::new(
+                    Segment::Place(0),
+                    Text::new(self.empty_label.clone()),
+                    empty_state(&self.palette),
+                    Vec::new(),
+                )]
+            };
+
+            return Node::new(segment, scroll, scroll_style, children);
+        }
+
+        let mut rows = screen.rows(path, &scroll, items.len(), |at| ItemKey::new(u64::from(items[at].id)));
+        for at in rows.places() {
+            let item = items[at].clone();
+            let key = ItemKey::new(u64::from(item.id));
+            let row = TreeRow {
+                palette: self.palette,
+                item,
+                select: self.select,
+                toggle_expand: self.toggle_expand,
+                toggle_visible: self.toggle_visible,
+                toggle_lock: self.toggle_lock,
+            }
+            .node(Segment::Item(key), Vec::new());
+            rows.push(at, row);
+        }
+        let (lines, children) = rows.finish();
+
+        Node::new(segment, scroll.list(lines), scroll_style, children)
+    }
 }
 
 impl<E: Event> DefaultWith<E> for TreeView<E> {
@@ -707,6 +760,8 @@ impl<E: Event> Raising for TreeView<E> {
 }
 
 impl<E: Event> Element for TreeView<E> {
+    const SCREEN_WINDOWED: bool = true;
+
     fn node(self, segment: Segment, children: Vec<Node>) -> Node {
         self.styled(segment, Style::default(), children)
     }
@@ -738,6 +793,17 @@ impl<E: Event> Element for TreeView<E> {
         };
 
         Node::new(segment, Scroll { scrollbar: Scrollbar::Overlay, ..Scroll::down() }, scroll_style, children)
+    }
+
+    fn node_in_screen(
+        self,
+        segment: Segment,
+        style: Option<Style>,
+        _: Vec<Node>,
+        screen: &Screen,
+        path: &KeyPath,
+    ) -> Node {
+        self.build_windowed(segment, style, &self.rows, screen, path)
     }
 }
 

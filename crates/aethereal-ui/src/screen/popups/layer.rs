@@ -72,20 +72,36 @@ impl Layers {
         &self.tops
     }
 
-    /// Everything listed, with any pass-through outside-dismiss hit at the bottom, then beneath the top layer, then
-    /// any ephemeral visual-only exiting popup snapshots, then each live open popup's layer in turn.
-    pub fn order_with_exiting(self, exiting_slots: Vec<Slot>) -> Vec<Slot> {
-        let mut order = Vec::with_capacity(self.base.len() + exiting_slots.len() + usize::from(self.dismiss.is_some()));
-        if let Some(rect) = self.dismiss {
+    /// Clears queued base and popup slots while retaining the base buffer's heap allocation.
+    pub fn clear(&mut self) {
+        self.dismiss = None;
+        self.base.clear();
+        self.tops.clear();
+    }
+
+    /// Shrinks retained slot storage toward `min_capacity`.
+    pub fn shrink_to(&mut self, min_capacity: usize) {
+        self.dismiss = None;
+        self.base.clear();
+        self.base.shrink_to(min_capacity);
+        self.tops.clear();
+        self.tops.shrink_to(16);
+    }
+
+    /// Writes everything listed into `order`, reusing both `self.base` and `order` capacities across frames.
+    pub fn write_order_with_exiting(&mut self, exiting_slots: Vec<Slot>, order: &mut Vec<Slot>) {
+        let extra = exiting_slots.len() + usize::from(self.dismiss.is_some());
+        let top_total: usize = self.tops.iter().map(|(_, layer)| layer.len()).sum();
+        order.clear();
+        order.reserve(self.base.len() + extra + top_total);
+        if let Some(rect) = self.dismiss.take() {
             order.push(Slot::Dismiss { rect });
         }
-        order.extend(self.base);
+        order.append(&mut self.base);
         order.extend(exiting_slots);
-        for (_, layer) in self.tops {
-            order.extend(layer);
+        for (_, mut layer) in self.tops.drain(..) {
+            order.append(&mut layer);
         }
-
-        order
     }
 }
 
@@ -100,14 +116,21 @@ pub struct Pending {
 
 /// The first place in `flat`, a tree's nodes in tree order, past each node's descendants.
 pub fn spans(flat: &[Flat<'_>]) -> Vec<usize> {
-    let mut ends: Vec<usize> = (1..=flat.len()).collect();
+    let mut ends = Vec::with_capacity(flat.len());
+    spans_into(flat, &mut ends);
+
+    ends
+}
+
+/// Fills `ends` with the first place in `flat` past each node's descendants, reusing `ends`'s allocation.
+pub fn spans_into(flat: &[Flat<'_>], ends: &mut Vec<usize>) {
+    ends.clear();
+    ends.extend(1..=flat.len());
     for (at, node) in flat.iter().enumerate().rev() {
         if let Some(last) = node.children.iter().map(|child| ends[*child]).max() {
             ends[at] = last;
         }
     }
-
-    ends
 }
 
 /// Where content `extent` big is placed against an anchor at `anchor`, its top left: on `side` of the anchor, or on the

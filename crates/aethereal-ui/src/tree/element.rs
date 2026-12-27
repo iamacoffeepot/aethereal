@@ -12,8 +12,9 @@
 //!         else { (widget, every item) }
 //! ```
 
-use super::{Node, Segment};
+use super::{KeyPath, Node, Segment};
 use crate::input::{CarryTag, Erased, Raised};
+use crate::screen::Screen;
 use crate::style::Style;
 use crate::widget::{Axis, Keeps, Lines, Widget};
 use core::fmt;
@@ -28,11 +29,35 @@ pub trait Element {
     /// `Scroll`: a primitive's [`Widget::SECTION_AXIS`]. A composite never does.
     const SECTION_AXIS: Option<Axis> = None;
 
+    /// Whether this element builds a windowed subtree from its own fields using the enclosing [`Screen`] and
+    /// [`KeyPath`] when placed inside a screen's `view!`.
+    const SCREEN_WINDOWED: bool = false;
+
     /// Its node at `segment`, styled as its own markup styles it, the default style for a primitive, over `children`.
     fn node(self, segment: Segment, children: Vec<Node>) -> Node;
 
     /// Its node at `segment`, styled `style`, over `children`: a composite's root styled where it is placed.
     fn styled(self, segment: Segment, style: Style, children: Vec<Node>) -> Node;
+
+    /// Builds this element with access to the enclosing [`Screen`] and its [`KeyPath`] when [`Self::SCREEN_WINDOWED`]
+    /// is `true`. Types that do not override this fall back to [`Self::styled`] or [`Self::node`].
+    fn node_in_screen(
+        self,
+        segment: Segment,
+        style: Option<Style>,
+        children: Vec<Node>,
+        screen: &Screen,
+        path: &KeyPath,
+    ) -> Node
+    where
+        Self: Sized,
+    {
+        let _ = (screen, path);
+        match style {
+            Some(style) => self.styled(segment, style, children),
+            None => self.node(segment, children),
+        }
+    }
 
     /// Where it keeps to as what it holds grows or shrinks, which its screen reads to choose the items it builds before
     /// it was laid out: a primitive's [`Widget::keeps`]. A composite, which never windows, keeps the item at its view's start.
@@ -116,6 +141,45 @@ pub const fn windows<T: Element>(_: &T) -> bool {
 #[must_use]
 pub const fn section_axis<T: Element>(_: &T) -> Option<Axis> {
     T::SECTION_AXIS
+}
+
+/// Builds an unstyled `element` in `screen`, dispatching to [`Element::node_in_screen`] only when
+/// [`Element::SCREEN_WINDOWED`] is `true` so callers avoid extra stack locals or path construction for normal widgets.
+#[inline]
+#[must_use]
+pub fn node_in_screen<T: Element>(
+    element: T,
+    segment: Segment,
+    children: Vec<Node>,
+    screen: &Screen,
+    path: impl FnOnce() -> KeyPath,
+) -> Node {
+    if T::SCREEN_WINDOWED {
+        let key_path = path();
+        element.node_in_screen(segment, None, children, screen, &key_path)
+    } else {
+        element.node(segment, children)
+    }
+}
+
+/// Builds a styled `element` in `screen`, dispatching to [`Element::node_in_screen`] only when
+/// [`Element::SCREEN_WINDOWED`] is `true` so callers avoid extra stack locals or path construction for normal widgets.
+#[inline]
+#[must_use]
+pub fn styled_in_screen<T: Element>(
+    element: T,
+    segment: Segment,
+    style: Style,
+    children: Vec<Node>,
+    screen: &Screen,
+    path: impl FnOnce() -> KeyPath,
+) -> Node {
+    if T::SCREEN_WINDOWED {
+        let key_path = path();
+        element.node_in_screen(segment, Some(style), children, screen, &key_path)
+    } else {
+        element.styled(segment, style, children)
+    }
 }
 
 /// `element`, whose items a composite's markup builds whole: refused as the composite is built for a screen when its

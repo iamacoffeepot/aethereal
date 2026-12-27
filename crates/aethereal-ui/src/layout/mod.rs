@@ -96,13 +96,23 @@ pub struct Laidout {
     pub placements: Vec<Placement>,
 }
 
-/// Where each of `flat`, laid out as `layouts` with its children laid out in its box `flowing` and `tops` rooted on
-/// their own, stands: its boxes, from the screen's top left, and where it was placed within its parent.
-fn boxed(flat: &[Flat<'_>], tops: &[usize], flowing: &[&[usize]], layouts: &[Layout]) -> Laidout {
-    let placements: Vec<Placement> = layouts.iter().map(Placement::of).collect();
-    let mut boxes: Vec<Boxed> = Vec::with_capacity(flat.len());
-    let mut origins = vec![Vec2::ZERO; flat.len()];
-    for (at, placement) in placements.iter().enumerate() {
+/// Writes into `out` where each of `flat`, laid out as `layouts` with its children laid out in its box `flowing` and
+/// `tops` rooted on their own, stands, reusing `out` and `origins` allocations across passes.
+fn boxed_into(
+    flat: &[Flat<'_>],
+    tops: &[usize],
+    flowing: &[&[usize]],
+    layouts: &[Layout],
+    origins: &mut Vec<Vec2>,
+    out: &mut Laidout,
+) {
+    out.placements.clear();
+    out.placements.extend(layouts.iter().map(Placement::of));
+    out.boxes.clear();
+    out.boxes.reserve(flat.len());
+    origins.clear();
+    origins.resize(flat.len(), Vec2::ZERO);
+    for (at, placement) in out.placements.iter().enumerate() {
         let rooted = tops.contains(&at);
         let origin = if rooted {
             Vec2::ZERO
@@ -115,12 +125,10 @@ fn boxed(flat: &[Flat<'_>], tops: &[usize], flowing: &[&[usize]], layouts: &[Lay
         }
         let mut extent = Vec2::ZERO;
         for child in flowing[at] {
-            extent = extent.max(placements[*child].local + placements[*child].size - placement.inset_min);
+            extent = extent.max(out.placements[*child].local + out.placements[*child].size - placement.inset_min);
         }
-        boxes.push(Boxed { rect, content, extent });
+        out.boxes.push(Boxed { rect, content, extent });
     }
-
-    Laidout { boxes, placements }
 }
 
 /// The places in `flat` of the children of `node` laid out in its box: a popup's anchor alone, and every other node's

@@ -20,10 +20,22 @@ use std::collections::BTreeSet;
 /// What a screen keeps of its tree's last flattening for the next: each node's path, its place among its parent's
 /// children as the view built them, and the places of its children, in tree order; and the number of the flattening,
 /// counted from one, by which what else is kept in tree order knows whether it stands in this order.
+/// Minimum retained capacity floor below which flattening scratch buffers are never shrunk.
+const SHAPE_SHRINK_MIN_CAPACITY: usize = 256;
+
+/// Shrink threshold factor for flattening scratch buffers.
+const SHAPE_SHRINK_FACTOR: usize = 4;
+
+/// Consecutive oversized flatten passes required before shrinking scratch buffers.
+const SHAPE_SHRINK_HYSTERESIS_PASSES: u32 = 64;
+
 #[derive(Debug, Default)]
 pub struct Shape {
     entries: Vec<Shaped>,
+    prev_entries: Vec<Shaped>,
+    was: Vec<Was>,
     generation: u64,
+    oversized_passes: u32,
 }
 
 /// One node of a tree's last flattening.
@@ -94,6 +106,26 @@ impl Shape {
 
         cursor + 1
     }
+
+    /// Shrinks flattening scratch vectors after sustained post-spike downsizing.
+    fn apply_shrink_hysteresis(&mut self) {
+        let node_count = self.entries.len();
+        let capacity = self.entries.capacity().max(self.prev_entries.capacity());
+        let oversized =
+            capacity > node_count.saturating_mul(SHAPE_SHRINK_FACTOR) && capacity > SHAPE_SHRINK_MIN_CAPACITY;
+        if oversized {
+            self.oversized_passes = self.oversized_passes.saturating_add(1);
+            if self.oversized_passes >= SHAPE_SHRINK_HYSTERESIS_PASSES {
+                let target = node_count.max(SHAPE_SHRINK_MIN_CAPACITY);
+                self.entries.shrink_to(target);
+                self.prev_entries.shrink_to(target);
+                self.was.shrink_to(target);
+                self.oversized_passes = 0;
+            }
+        } else {
+            self.oversized_passes = 0;
+        }
+    }
 }
 
 /// A node being walked, with what it was met as, and where it stood in the last flattening.
@@ -125,10 +157,15 @@ impl Tree {
     /// the markup, which only a tree built by hand can hold. `shape` then keeps nothing.
     pub(crate) fn flat<'tree>(&'tree self, shape: &'tree mut Shape) -> Result<Flattened<'tree>, TreeRefused> {
         shape.generation += 1;
-        let mut olds = mem::take(&mut shape.entries);
-        let mut entries: Vec<Shaped> = Vec::with_capacity(olds.len());
+        mem::swap(&mut shape.entries, &mut shape.prev_entries);
+        shape.entries.clear();
+        shape.was.clear();
+        let olds = &mut shape.prev_entries;
+        let entries = &mut shape.entries;
+        let was = &mut shape.was;
+        entries.reserve(olds.len());
+        was.reserve(olds.len());
         let mut nodes: Vec<&Node> = Vec::with_capacity(olds.len());
-        let mut was: Vec<Was> = Vec::with_capacity(olds.len());
         let mut twice = Vec::new();
         let mut matched: Vec<(usize, &Node, Was)> = Vec::new();
         let rooted = olds.first().and_then(Shaped::segment) == Some(self.root.segment);
@@ -154,6 +191,9 @@ impl Tree {
             };
             let deep = path.segments().len() > MOST_DEPTH;
             if deep {
+                entries.clear();
+                olds.clear();
+                was.clear();
                 return Err(TreeRefused::Deep { path });
             }
             let mut children = match stood {
@@ -165,7 +205,7 @@ impl Tree {
             let mut cursor = 0;
             if ordered {
                 for (born, child) in node.children.iter().enumerate() {
-                    let was = beside(&olds, &children, &mut cursor, child.segment);
+                    let was = beside(olds, &children, &mut cursor, child.segment);
                     matched.push((born, child, was));
                 }
             } else {
@@ -174,10 +214,15 @@ impl Tree {
                     let fresh = seen.insert(child.segment);
                     match child.segment {
                         _ if fresh => {
-                            let was = beside(&olds, &children, &mut cursor, child.segment);
+                            let was = beside(olds, &children, &mut cursor, child.segment);
                             matched.push((born, child, was));
                         }
-                        Segment::Place(_) => return Err(TreeRefused::Twice { path: path.child(child.segment) }),
+                        Segment::Place(_) => {
+                            entries.clear();
+                            olds.clear();
+                            was.clear();
+                            return Err(TreeRefused::Twice { path: path.child(child.segment) });
+                        }
                         Segment::Item(_) => twice.push(path.child(child.segment)),
                     }
                 }
@@ -190,14 +235,18 @@ impl Tree {
             nodes.push(node);
             was.push(stood);
         }
-        let counted = entries.len() == olds.len();
+        let old_count = olds.len();
+        olds.clear();
+        let counted = entries.len() == old_count;
         let stood = was.iter().enumerate().all(|(at, was)| *was == Was::At(at));
         let reshaped = if counted && stood {
             Reshaped::Same
         } else {
             Reshaped::Changed
         };
-        shape.entries = entries;
+
+        shape.apply_shrink_hysteresis();
+
         let generation = shape.generation;
         let nodes = shape
             .entries
@@ -206,7 +255,7 @@ impl Tree {
             .map(|(entry, node)| Flat { path: &entry.path, node, born: entry.born, children: &entry.children })
             .collect();
 
-        Ok(Flattened { nodes, twice, was, reshaped, generation })
+        Ok(Flattened { nodes, twice, was: shape.was.as_slice(), reshaped, generation })
     }
 }
 

@@ -5,7 +5,7 @@
 #[cfg(test)]
 mod tests;
 
-use super::{Converting, Heard, Laidout, Laying, Stands, Tree, boxed, in_flow, remeasure};
+use super::{Converting, Heard, Laidout, Laying, Stands, Tree, boxed_into, in_flow, remeasure};
 use crate::fonts::{Asker, Measuring};
 use crate::style::Parent;
 use crate::tree::{Flattened, Reshaped, Stamps, Was};
@@ -29,6 +29,64 @@ use taffy::{AvailableSpace, Cache, Layout, LayoutInput, LayoutOutput, NodeId, Si
 /// which every length and measure reads, and after a layout that met a font whose metrics had not come. A node's style
 /// is converted to Taffy's only as Taffy first reads it, so a node within one that answers from its cache is never
 /// converted: Taffy's style holds a pointer, so it is not kept in a screen, which moves between threads.
+/// Minimum retained capacity floor below which Taffy layout scratch buffers are never shrunk.
+const LAYOUT_SHRINK_MIN_CAPACITY: usize = 256;
+
+/// Shrink threshold factor for Taffy layout scratch buffers.
+const LAYOUT_SHRINK_FACTOR: usize = 4;
+
+/// Consecutive oversized Taffy passes required before shrinking scratch buffers.
+const LAYOUT_SHRINK_HYSTERESIS_PASSES: u32 = 64;
+
+/// Reusable scratch buffers for Taffy layout passes in [`Layouts`].
+#[derive(Debug, Default)]
+struct LayoutBuffers {
+    prev_nodes: Vec<Kept>,
+    parents: Vec<Parent>,
+    anew: Vec<bool>,
+    reached: Vec<bool>,
+    reached_stack: Vec<usize>,
+    layouts: Vec<Layout>,
+    origins: Vec<Vec2>,
+    oversized_passes: u32,
+}
+
+impl LayoutBuffers {
+    /// Applies post-spike shrink hysteresis to Taffy scratch buffers before a pass over `node_count` nodes.
+    fn prepare(&mut self, node_count: usize, laidout: &mut Laidout) {
+        let capacity = self.layouts.capacity();
+        let oversized =
+            capacity > node_count.saturating_mul(LAYOUT_SHRINK_FACTOR) && capacity > LAYOUT_SHRINK_MIN_CAPACITY;
+        if oversized {
+            self.oversized_passes = self.oversized_passes.saturating_add(1);
+            if self.oversized_passes >= LAYOUT_SHRINK_HYSTERESIS_PASSES {
+                let target = node_count.max(LAYOUT_SHRINK_MIN_CAPACITY);
+                self.prev_nodes.clear();
+                self.prev_nodes.shrink_to(target);
+                self.parents.clear();
+                self.parents.shrink_to(target);
+                self.anew.clear();
+                self.anew.shrink_to(target);
+                self.reached.clear();
+                self.reached.shrink_to(target);
+                self.reached_stack.clear();
+                self.reached_stack.shrink_to(target);
+                self.layouts.clear();
+                self.layouts.shrink_to(target);
+                self.origins.clear();
+                self.origins.shrink_to(target);
+                laidout.boxes.clear();
+                laidout.boxes.shrink_to(target);
+                laidout.placements.clear();
+                laidout.placements.shrink_to(target);
+                self.oversized_passes = 0;
+            }
+        } else {
+            self.oversized_passes = 0;
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Layouts {
     /// What Taffy kept of each node, in the tree order of the flattening numbered `generation`.
@@ -41,6 +99,8 @@ pub struct Layouts {
     holds: Holds,
     /// Cumulative number of Taffy layout passes executed (excludes cached `holds` fast-path hits).
     runs: u64,
+    /// Reusable per-pass scratch buffers for Taffy layout computation.
+    buffers: LayoutBuffers,
 }
 
 /// Whether the boxes a screen's last layout gave hold for the tree it lays out next.
@@ -271,7 +331,7 @@ impl Layouts {
             self.generation = flattened.generation;
             return &self.laidout;
         }
-        self.laidout = self.laid(flattened, tops, measuring, size, scale, built);
+        self.laid(flattened, tops, measuring, size, scale, built);
         let waited = measuring.waited();
         self.holds = if waited {
             self.nodes.clear();
@@ -284,7 +344,7 @@ impl Layouts {
     }
 
     /// Lays `flattened` out with Taffy, as [`Self::lay_out`] says, from what was kept of each node that lays out as it
-    /// did, and keeps what Taffy kept of each.
+    /// did, keeps what Taffy kept of each, and writes the boxes into `self.laidout`.
     fn laid<'flat>(
         &mut self,
         flattened: &'flat Flattened<'flat>,
@@ -293,28 +353,38 @@ impl Layouts {
         size: Vec2,
         scale: f32,
         built: u64,
-    ) -> Laidout {
+    ) {
         self.runs += 1;
         let flat = flattened.nodes.as_slice();
         let rescaled = self.scale.to_bits() != scale.to_bits();
         let following = self.generation + 1 == flattened.generation;
-        let mut was = mem::take(&mut self.nodes);
+        self.buffers.prepare(flat.len(), &mut self.laidout);
+
+        mem::swap(&mut self.nodes, &mut self.buffers.prev_nodes);
+        self.nodes.clear();
+        let was = &mut self.buffers.prev_nodes;
         if rescaled || !following {
             was.clear();
             self.scale = scale;
         }
         self.generation = flattened.generation;
-        let mut parents = vec![Parent::Other; flat.len()];
+
+        let parents = &mut self.buffers.parents;
+        parents.clear();
+        parents.resize(flat.len(), Parent::Other);
         for flat in flat {
             let parent = Parent::of(flat.node.widget().arrange());
             for child in flat.children {
                 parents[*child] = parent;
             }
         }
+
         let flowing: Vec<&[usize]> = flat.iter().map(|node| in_flow(node, flat)).collect();
-        let mut anew = vec![false; flat.len()];
+        let anew = &mut self.buffers.anew;
+        anew.clear();
+        anew.resize(flat.len(), false);
         let mut nodes: Vec<Laying<'_>> = Vec::with_capacity(flat.len());
-        for (at, ((node, parent), children)) in flat.iter().zip(parents).zip(&flowing).enumerate() {
+        for (at, ((node, parent), children)) in flat.iter().zip(parents.iter().copied()).zip(&flowing).enumerate() {
             let widget = node.node.widget();
             let arrange = widget.arrange();
             measuring.at(node.path, Asker::Layout);
@@ -341,8 +411,10 @@ impl Layouts {
             anew[at] = laying.kept.cache.is_empty();
             nodes.push(laying);
         }
-        let reached = reached(&flowing, tops);
-        for (at, reached) in reached.iter().enumerate().rev() {
+        was.clear();
+
+        mark_reached(&flowing, tops, &mut self.buffers.reached, &mut self.buffers.reached_stack);
+        for (at, reached) in self.buffers.reached.iter().enumerate().rev() {
             let holds = flowing[at].iter().any(|child| anew[*child]);
             let unreached = !*reached;
             let relaid = anew[at] || holds || unreached;
@@ -361,26 +433,27 @@ impl Layouts {
             compute_root_layout(&mut tree, NodeId::from(*top), space);
         }
 
-        let layouts: Vec<Layout> = tree.nodes.iter().map(|laying| laying.kept.layout).collect();
-        self.nodes = tree
-            .nodes
-            .into_iter()
-            .map(|laying| {
-                let mut kept = laying.kept;
-                kept.built = built;
-                kept
-            })
-            .collect();
+        let layouts = &mut self.buffers.layouts;
+        layouts.clear();
+        layouts.extend(tree.nodes.iter().map(|laying| laying.kept.layout));
+        self.nodes.reserve(tree.nodes.len());
+        self.nodes.extend(tree.nodes.into_iter().map(|laying| {
+            let mut kept = laying.kept;
+            kept.built = built;
+            kept
+        }));
 
-        boxed(flat, tops, &flowing, &layouts)
+        boxed_into(flat, tops, &flowing, layouts, &mut self.buffers.origins, &mut self.laidout);
     }
 }
 
-/// Which of the nodes whose children laid out in their boxes are `flowing` are laid out: the root and each of `tops`,
-/// and every node within one laid out in its box.
-fn reached(flowing: &[&[usize]], tops: &[usize]) -> Vec<bool> {
-    let mut reached = vec![false; flowing.len()];
-    let mut stack: Vec<usize> = tops.to_vec();
+/// Marks in `reached` which nodes whose children laid out in their boxes are `flowing` are laid out: the root and each
+/// of `tops`, and every node within one laid out in its box, reusing `reached` and `stack`.
+fn mark_reached(flowing: &[&[usize]], tops: &[usize], reached: &mut Vec<bool>, stack: &mut Vec<usize>) {
+    reached.clear();
+    reached.resize(flowing.len(), false);
+    stack.clear();
+    stack.extend_from_slice(tops);
     stack.push(0);
     while let Some(at) = stack.pop() {
         let Some(node) = reached.get_mut(at) else {
@@ -389,6 +462,4 @@ fn reached(flowing: &[&[usize]], tops: &[usize]) -> Vec<bool> {
         *node = true;
         stack.extend_from_slice(flowing[at]);
     }
-
-    reached
 }

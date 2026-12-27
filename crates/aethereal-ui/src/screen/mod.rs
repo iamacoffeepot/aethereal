@@ -58,6 +58,7 @@ mod orders;
 mod pictures;
 mod popups;
 mod program;
+mod scratch;
 mod scrolls;
 mod selection;
 mod shown;
@@ -85,7 +86,7 @@ pub use orders::{Ordering, Orders};
 pub use pictures::{Picturing, Texturing};
 pub use popups::Tipping;
 pub use program::{Meshing, MetricsAsked, Programming, Shaping, Uniforming, Whitening};
-pub use scrolls::Rows;
+pub use scrolls::{RowPlaces, Rows};
 
 use crate::child::{self, calling};
 use crate::draw::{Content, layered_with_opacity};
@@ -127,9 +128,11 @@ use layers::{DormantSweep, Layer};
 use listings::{Listed as Listing, Listings, Reading, Visual};
 use pictures::Pictures;
 use popups::{
-    Hover, Layers, POPUP_ENTER_MOTION, Pending, Popper, PopupExits, Stands, Touch, lift, past_anchor, popper, spans,
+    Hover, Layers, POPUP_ENTER_MOTION, Pending, Popper, PopupExits, Stands, Touch, lift, past_anchor, popper,
+    spans_into,
 };
 use program::Program;
+use scratch::LayoutScratch;
 use scrolls::{Sections, Window, Windowing};
 use selection::Building;
 use shown::Shown;
@@ -454,6 +457,8 @@ struct Worked {
     popup_exits: PopupExits,
     /// Cumulative number of targeted `O(dirty)` animation-only repaint fast-path hits.
     targeted_repaints: u64,
+    /// Reusable per-frame layout and listing scratch buffers with post-spike shrink hysteresis.
+    scratch: LayoutScratch,
 }
 
 impl Worked {
@@ -1109,8 +1114,13 @@ impl Screen {
             &mut worked.sections,
             &mut worked.sections_stale,
         );
-        let (culls, hovered, animator, popup_exits) =
-            (&mut worked.culls, &mut worked.hovered, &mut worked.animator, &mut worked.popup_exits);
+        let (culls, hovered, animator, popup_exits, scratch) = (
+            &mut worked.culls,
+            &mut worked.hovered,
+            &mut worked.animator,
+            &mut worked.popup_exits,
+            &mut worked.scratch,
+        );
         let Ok(flattened) = flattened(tree, shape, orders) else {
             return Outcome::Refused;
         };
@@ -1118,71 +1128,48 @@ impl Screen {
         let mut surfaces = popups::stood(flat, &mut self.table);
         let shown = Shown::ask((&mut self.pictures, &mut self.marks), flat, &surfaces, &mut self.serial, orders);
         prune_reached(&mut self.reached, hovered, &mut self.hover, flat, &surfaces);
-        let (focus, selected) = (self.table.focus().clone(), selection::parts(flat, self.table.selection()));
-        let tops = popups::tops(flat, &surfaces);
         let viewport = Viewport { scale, ..self.viewport };
+        scratch.begin_pass(flat.len(), viewport.rect());
+
+        let focus = self.table.focus().clone();
+        selection::parts_into(flat, self.table.selection(), &mut scratch.selected);
+        popups::tops_into(flat, &surfaces, &mut scratch.tops);
         texts.begin(viewport.scale);
         let mut measuring = fonts.measuring_with_marks(texts, &self.marks, viewport.scale);
-        let Laidout { boxes, placements } =
-            layouts.lay_out(&flattened, &tops, &mut measuring, (viewport.size, viewport.scale), builds);
-        let (ends, parents) = (spans(flat), parents(flat));
-        let found = scrolls::windows(flat, boxes, (&ends, &parents), &mut measuring, viewport.scale);
-        scrolls::compensate_anchors(&mut self.table, flat, &parents, boxes, sections);
-        let (boxes, slids) = scrolled(&mut self.table, (flat, placements), found, (boxes.clone(), windows), orders);
+        let laidout =
+            layouts.lay_out(&flattened, &scratch.tops, &mut measuring, (viewport.size, viewport.scale), builds);
+        settle_scrolls(
+            &mut self.table,
+            flat,
+            laidout,
+            (scratch, windows, sections),
+            &mut measuring,
+            viewport.scale,
+            orders,
+        );
 
-        let (mut out, mut around) = (ListedOut::default(), Around::new(flat.len(), viewport.rect()));
-        let mut next_culls = ByPath::default();
-        next_culls.reserve(culls.len());
-        let (mut laid_out, mut kept, mut concealed_popups) =
-            (Vec::with_capacity(flat.len()), KeptLayers { layers: &self.layers, next: 0 }, Vec::new());
-        listings.begin(&flattened);
-        animator.begin_layout_pass();
-        for (at, (node, boxed)) in flat.iter().zip(&boxes).enumerate() {
-            out.layers.settle(&mut out.pending, at);
-            let surface = surfaces[at];
-            let Stood { laid, drawing, holding } =
-                around.stand(node, at, boxed, (slids[at], viewport.scale), (culls, &mut next_culls));
-            if surface.stands == Stands::Hidden {
-                continue;
-            }
-            let open = lift_if_open(
-                (&mut out, &mut surfaces, &mut around, animator, &mut concealed_popups),
-                (&self.table, flat, &boxes, &ends, popup_exits),
-                (at, node, &laid, viewport.rect(), now),
-            );
-            let state_ctx =
-                (&self.table, &focus, self.steering, selected[at], lit.as_ref(), &self.grip, self.reached.as_slice());
-            let (reading, translate_px) = reading_of(
-                (at, node, surface, drawing, &around, elevated_of(surface, at, &parents)),
-                state_ctx,
-                animator,
-                now,
-            );
-            let list_ctx = (&around, &mut measuring, &mut *pieces, &mut *listings, &mut kept, &mut *animator);
-            let blocks = list_translated_node(
-                (at, node, &flattened, &ends),
-                (reading, &laid, viewport, builds.0, surface.stands, holding, translate_px, now),
-                list_ctx,
-                &mut out,
-            );
-            propagate_node(&mut around, (node, at), flat, reading, blocks, open);
-            laid_out.push((node.path.clone(), laid));
-        }
-        out.layers.settle(&mut out.pending, usize::MAX);
-        *placed = laid_out;
+        let mut kept = KeptLayers { layers: &self.layers, next: 0 };
+        let screen_ctx = (&self.table, &focus, self.steering, lit.as_ref(), &self.grip, self.reached.as_slice());
+        walk_and_list_nodes(
+            (&flattened, &mut surfaces, culls, popup_exits),
+            screen_ctx,
+            (viewport, builds.0, now),
+            (&mut measuring, pieces, listings, &mut kept, animator, placed, scratch),
+        );
+
         let open = popups::open_keys(flat, &surfaces, &self.table, self.focus_trap.scope());
         let typing = keys::typing(flat, &focus);
         declare(&mut self.keys, &mut self.sent, keys::declared(flat, &focus, hotkeys, open, self.taking));
 
         let (waited, unmet, policy) = (measuring.waited() || shown.waits(), measuring.into_unmet(), animator.policy());
-        let pass_ctx = (fonts, texts, listings, culls, next_culls, sections_stale, sections, animator);
+        let pass_ctx = (fonts, texts, listings, culls, &mut scratch.next_culls, sections_stale, sections, animator);
         finish_layout_pass(
             (waited, unmet, prune, flattened.generation),
             pass_ctx,
-            (flat, &parents, &boxes, viewport.scale),
+            (flat, &scratch.parents, &scratch.boxes, viewport.scale),
             orders,
         );
-        let live_tops = collect_live_tops(out.layers.tops(), flat);
+        collect_live_tops_into(scratch.out.layers.tops(), flat, &mut scratch.live_tops);
         for allow in self.typing(typing) {
             orders.allow_ime(allow);
         }
@@ -1190,37 +1177,38 @@ impl Screen {
             return Outcome::Waiting;
         }
         shown.unshow(&mut self.pictures, &mut self.marks);
-        self.commit_layout_draws(out, &live_tops, &concealed_popups, policy, now, orders);
+        self.commit_layout_draws(policy, now, orders);
 
         Outcome::Laid
     }
 
     /// Reconciles ephemeral popup exit fades, submits draw layers, captures live popup slot layouts, and tells children.
-    fn commit_layout_draws(
-        &mut self,
-        mut out: ListedOut,
-        live_tops: &[(KeyPath, Vec<Slot>)],
-        concealed_popups: &[KeyPath],
-        policy: MotionPolicy,
-        now: Time,
-        orders: &mut Orders,
-    ) {
-        let open_paths: Vec<KeyPath> = live_tops.iter().map(|(path, _)| path.clone()).collect();
+    fn commit_layout_draws(&mut self, policy: MotionPolicy, now: Time, orders: &mut Orders) {
+        let mut scratch = mem::take(&mut self.unkept.scratch);
+        scratch.open_paths.extend(scratch.live_tops.iter().map(|(path, _)| path.clone()));
         let exiting_slots = self.unkept.popup_exits.reconcile_and_emit(
             policy,
             now,
-            &open_paths,
-            concealed_popups,
-            &mut out.active_draws,
-            &mut out.drawn,
+            &scratch.open_paths,
+            &scratch.concealed_popups,
+            &mut scratch.out.active_draws,
+            &mut scratch.out.drawn,
             &self.layers,
             &self.marks,
             &self.pictures,
         );
-        let order = out.layers.order_with_exiting(exiting_slots);
-        self.draw(out.drawn, order, out.active_draws, out.dormant_paths, now, orders);
-        self.unkept.popup_exits.capture_open(policy, live_tops);
-        self.tell(out.told, orders);
+        scratch.out.layers.write_order_with_exiting(exiting_slots, &mut scratch.order);
+        self.draw(
+            &mut scratch.out.drawn,
+            &mut scratch.order,
+            &mut scratch.out.active_draws,
+            &mut scratch.out.dormant_paths,
+            now,
+            orders,
+        );
+        self.unkept.popup_exits.capture_open(policy, &scratch.live_tops);
+        self.tell(&mut scratch.out.told, orders);
+        self.unkept.scratch = scratch;
     }
 
     /// Keeps `face`'s metrics, its own and its fallbacks', as the renderer answered them: the next `Prepare` lays the
@@ -1347,9 +1335,10 @@ impl Screen {
     }
 }
 
-/// Pairs each open popup layer with its flattened widget [`KeyPath`] for ephemeral exit tracking.
-fn collect_live_tops(tops: &[(usize, Vec<Slot>)], flat: &[Flat<'_>]) -> Vec<(KeyPath, Vec<Slot>)> {
-    tops.iter().map(|(popup_at, slots)| (flat[*popup_at].path.clone(), slots.clone())).collect()
+/// Pairs each open popup layer with its flattened widget [`KeyPath`] in `out`, reusing its allocation.
+fn collect_live_tops_into(tops: &[(usize, Vec<Slot>)], flat: &[Flat<'_>], out: &mut Vec<(KeyPath, Vec<Slot>)>) {
+    out.clear();
+    out.extend(tops.iter().map(|(popup_at, slots)| (flat[*popup_at].path.clone(), slots.clone())));
 }
 
 /// Lifts `node`'s open popup layer if `node` is an open popup, returning whether it opened.
@@ -1433,7 +1422,7 @@ fn finish_layout_pass(
         &mut Texts,
         &mut Listings,
         &mut ByPath<Rect2>,
-        ByPath<Rect2>,
+        &mut ByPath<Rect2>,
         &mut bool,
         &mut Sections,
         &mut Animator,
@@ -1445,7 +1434,7 @@ fn finish_layout_pass(
     texts.sweep();
     listings.end(waited);
     if !waited {
-        *culls = next_culls;
+        mem::swap(culls, next_culls);
         *sections_stale = scrolls::update_sections(flat, parents, boxes, culls, scale, sections);
         if prune_animator {
             animator.prune_unseen();
@@ -1458,38 +1447,140 @@ fn finish_layout_pass(
 
 /// The place in tree order of the parent of each of `flat`, the root its own.
 fn parents(flat: &[Flat<'_>]) -> Vec<usize> {
-    let mut parents = vec![0; flat.len()];
+    let mut out = Vec::with_capacity(flat.len());
+    parents_into(flat, &mut out);
+
+    out
+}
+
+/// Fills `parents` with the tree-order index of each node's parent in `flat` (the root its own), reusing its buffer.
+fn parents_into(flat: &[Flat<'_>], parents: &mut Vec<usize>) {
+    parents.clear();
+    parents.resize(flat.len(), 0);
     for (at, node) in flat.iter().enumerate() {
         for child in node.children {
             parents[*child] = at;
         }
     }
+}
 
-    parents
+/// Walks the flattened tree in order, lifting open popups, listing visible nodes into `scratch.out`, and populating
+/// `placed`.
+#[allow(clippy::type_complexity, reason = "grouped pass context tuples keep lay_out modular")]
+fn walk_and_list_nodes<'flat>(
+    (flattened, surfaces, culls, popup_exits): (
+        &'flat Flattened<'flat>,
+        &mut [popups::Surface],
+        &ByPath<Rect2>,
+        &PopupExits,
+    ),
+    (table, focus, steering, lit, grip, reached): (&Table, &Focus, Steering, Option<&KeyPath>, &Grip, &[KeyPath]),
+    (viewport, build, now): (Viewport, u64, Time),
+    (measuring, pieces, listings, kept, animator, placed, scratch): (
+        &mut Measuring<'flat>,
+        &mut Vec<Piece>,
+        &mut Listings,
+        &mut KeptLayers<'_>,
+        &mut Animator,
+        &mut Vec<(KeyPath, Laid)>,
+        &mut LayoutScratch,
+    ),
+) {
+    let flat = flattened.nodes.as_slice();
+    placed.clear();
+    placed.reserve(flat.len());
+    listings.begin(flattened);
+    animator.begin_layout_pass();
+    for (at, (node, boxed)) in flat.iter().zip(&scratch.boxes).enumerate() {
+        scratch.out.layers.settle(&mut scratch.out.pending, at);
+        let surface = surfaces[at];
+        let Stood { laid, drawing, holding } = scratch.around.stand(
+            node,
+            at,
+            boxed,
+            (scratch.slids[at], viewport.scale),
+            (culls, &mut scratch.next_culls),
+        );
+        if surface.stands == Stands::Hidden {
+            continue;
+        }
+        let open = lift_if_open(
+            (&mut scratch.out, surfaces, &mut scratch.around, animator, &mut scratch.concealed_popups),
+            (table, flat, &scratch.boxes, &scratch.ends, popup_exits),
+            (at, node, &laid, viewport.rect(), now),
+        );
+        let state_ctx = (table, focus, steering, scratch.selected[at], lit, grip, reached);
+        let (reading, translate_px) = reading_of(
+            (at, node, surface, drawing, &scratch.around, elevated_of(surface, at, &scratch.parents)),
+            state_ctx,
+            animator,
+            now,
+        );
+        let list_ctx = (&scratch.around, &mut *measuring, &mut *pieces, &mut *listings, &mut *kept, &mut *animator);
+        let blocks = list_translated_node(
+            (at, node, flattened, &scratch.ends),
+            (reading, &laid, viewport, build, surface.stands, holding, translate_px, now),
+            list_ctx,
+            &mut scratch.out,
+        );
+        propagate_node(&mut scratch.around, (node, at), flat, reading, blocks, open);
+        placed.push((node.path.clone(), laid));
+    }
+    scratch.out.layers.settle(&mut scratch.out.pending, usize::MAX);
+}
+
+/// Computes node spans, parent indices, scroll windows, section anchor compensation, and settled scroll boxes in place.
+#[allow(clippy::too_many_arguments, reason = "grouped pass state keeps lay_out readable and concise")]
+fn settle_scrolls<'flat>(
+    table: &mut Table,
+    flat: &'flat [Flat<'flat>],
+    laidout: &Laidout,
+    (scratch, windows, sections): (&mut LayoutScratch, &mut Vec<Window>, &mut Sections),
+    measuring: &mut Measuring<'flat>,
+    scale: f32,
+    orders: &mut Orders,
+) {
+    spans_into(flat, &mut scratch.ends);
+    parents_into(flat, &mut scratch.parents);
+    let found = scrolls::windows(flat, &laidout.boxes, (&scratch.ends, &scratch.parents), measuring, scale);
+    scrolls::compensate_anchors(table, flat, &scratch.parents, &laidout.boxes, sections);
+    scratch.boxes.extend_from_slice(&laidout.boxes);
+    scrolled(
+        table,
+        (flat, &laidout.placements),
+        found,
+        (&mut scratch.boxes, &mut scratch.slids, &mut scratch.scroll_stack, windows),
+        orders,
+    );
 }
 
 /// Settles each scroll of `flat`, placed in their parents as `placements` says, in `table` as `found`, what the layout
 /// found of each by its place, says, `windows` what the layout before found, which `found` then takes the place of;
-/// logging into `orders` each that starts to build every item: `boxes`, the layout's, with each scroll's children
-/// where it keeps them in what it holds, and how far each node slides what it holds, by its place.
+/// logging into `orders` each that starts to build every item, updating `boxes` and `slids` in place.
+#[allow(clippy::type_complexity, reason = "grouped scratch tuple keeps scrolled call sites readable")]
 fn scrolled(
     table: &mut Table,
     (flat, placements): (&[Flat<'_>], &[Placement]),
     mut found: Vec<(usize, Window)>,
-    (mut boxes, windows): (Vec<Boxed>, &mut Vec<Window>),
+    (boxes, slids, stack, windows): (
+        &mut [Boxed],
+        &mut Vec<Slid>,
+        &mut Vec<(usize, Placement, Vec2)>,
+        &mut Vec<Window>,
+    ),
     orders: &mut Orders,
-) -> (Vec<Boxed>, Vec<Slid>) {
-    let mut slids = vec![Slid::NONE; flat.len()];
+) {
+    slids.clear();
+    slids.resize(flat.len(), Slid::NONE);
     for (at, window) in &mut found {
         let mut was = windows.iter_mut().find(|kept| kept.path() == window.path());
         window.measure(was.as_deref_mut());
         slids[*at] = settle(table, &flat[*at], window, was.as_deref());
         warn(window, was.as_deref().map(Window::windowing), orders);
-        placed(flat, *at, window, placements, &mut boxes);
+        placed(flat, *at, window, placements, boxes, stack);
     }
-    *windows = found.into_iter().map(|(_, window)| window).collect();
-
-    (boxes, slids)
+    windows.clear();
+    windows.extend(found.into_iter().map(|(_, window)| window));
 }
 
 /// Settles the scroll of `node` in `table` as `window`, what its layout found of it, says, `was` what the layout
@@ -1497,15 +1588,17 @@ fn scrolled(
 /// key; and how far it slides what it holds and where its bar shows its view.
 fn settle(table: &mut Table, node: &Flat<'_>, window: &mut Window, was: Option<&Window>) -> Slid {
     let widget = node.node.widget();
-    let kept = table.bytes(node.path).map_or_else(|| widget.first_state(), <[u8]>::to_vec);
-    let stood = widget.stand(&kept);
+    let existing = table.bytes(node.path);
+    let stood = existing.map_or_else(|| widget.stand(&widget.first_state()), |bytes| widget.stand(bytes));
     window.rebase(was, stood);
     let (stand, offset) = window.settle(stood, widget.keeps());
-    let mut state = kept.clone();
-    widget.stand_at(&mut state, stand);
-    let changed = state != kept;
-    if changed {
-        table.write(node.path, widget.state_kind(), state);
+    if stand != stood {
+        let mut state = existing.map_or_else(|| widget.first_state(), <[u8]>::to_vec);
+        widget.stand_at(&mut state, stand);
+        let changed = existing.map_or_else(|| state != widget.first_state(), |kept| state.as_slice() != kept);
+        if changed {
+            table.write(node.path, widget.state_kind(), state);
+        }
     }
 
     Slid { offset: window.slid(offset), bar: window.bar(offset) }
@@ -1515,9 +1608,16 @@ fn settle(table: &mut Table, node: &Flat<'_>, window: &mut Window, was: Option<&
 /// what it holds, each node placed in its parent as `placements` says, worked out as the layout works a box out, so a
 /// child that stands where it stood has the boxes it had to the bit: a popup's content, laid out on its own, is left
 /// where it is.
-fn placed(flat: &[Flat<'_>], at: usize, window: &Window, placements: &[Placement], boxes: &mut [Boxed]) {
+fn placed(
+    flat: &[Flat<'_>],
+    at: usize,
+    window: &Window,
+    placements: &[Placement],
+    boxes: &mut [Boxed],
+    stack: &mut Vec<(usize, Placement, Vec2)>,
+) {
     let origin = boxes[at].rect.min;
-    let mut stack: Vec<(usize, Placement, Vec2)> = Vec::new();
+    stack.clear();
     for (child, place) in flat[at].children.iter().zip(window.placed()) {
         stack.push((*child, placements[*child].along(window.axis(), place, &placements[at]), origin));
     }
@@ -2108,7 +2208,7 @@ fn reach(node: &Node, state: &[u8], standing: Standing) -> Pointer {
 }
 
 /// Outputs accumulated while walking the flattened tree to list widgets for a frame.
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct ListedOut {
     drawn: Vec<(DrawKey, Content)>,
     active_draws: Vec<DrawKey>,
@@ -2116,6 +2216,33 @@ struct ListedOut {
     layers: Layers,
     pending: Vec<Pending>,
     told: Vec<Told>,
+}
+
+impl ListedOut {
+    /// Clears all per-frame output lists while retaining their heap capacities.
+    fn clear(&mut self) {
+        self.drawn.clear();
+        self.active_draws.clear();
+        self.dormant_paths.clear();
+        self.layers.clear();
+        self.pending.clear();
+        self.told.clear();
+    }
+
+    /// Shrinks retained output buffers toward `min_capacity`.
+    fn shrink_to(&mut self, min_capacity: usize) {
+        self.drawn.clear();
+        self.drawn.shrink_to(min_capacity);
+        self.active_draws.clear();
+        self.active_draws.shrink_to(min_capacity);
+        self.dormant_paths.clear();
+        self.dormant_paths.shrink_to(min_capacity);
+        self.layers.shrink_to(min_capacity);
+        self.pending.clear();
+        self.pending.shrink_to(16);
+        self.told.clear();
+        self.told.shrink_to(16);
+    }
 }
 
 /// The screen's layers, kept sorted by [`DrawKey`], as one walk over the tree or its list asks after them: the walk

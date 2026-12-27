@@ -187,9 +187,9 @@ pub use screen::{
     AnimChannel, AuditLevel, Clipping, Copying, DEFAULT_LAYOUT_SHIFT_TOLERANCE_PIXELS, DrawKey, Heard, ImeAsked,
     InspectScreen, InspectedNode, Instancing, Landing, LayoutFinding, LayoutFindingKind, LayoutSeverity, LayoutShift,
     LayoutShiftKind, Marking, Meshing, MetricsAsked, NodeVisibility, Ordering, Orders, Outcome, Pasting, Picturing,
-    Placing, PopupDismiss, Prepared, Programming, Rows, SandboxAction, SandboxInput, SandboxInputApplied, Sandboxable,
-    Screen, ScreenDriver, ScreenInspected, Shaping, Target, TextPlacing, TextStats, Texting, Texturing, Tipping,
-    UiInvariantError, Uniforming, Viewport, Whitening, assert_disabled_inert, assert_interactive_hover,
+    Placing, PopupDismiss, Prepared, Programming, RowPlaces, Rows, SandboxAction, SandboxInput, SandboxInputApplied,
+    Sandboxable, Screen, ScreenDriver, ScreenInspected, Shaping, Target, TextPlacing, TextStats, Texting, Texturing,
+    Tipping, UiInvariantError, Uniforming, Viewport, Whitening, assert_disabled_inert, assert_interactive_hover,
     assert_no_layout_shift, assert_popup_dismisses, assert_screen_clean, check_disabled_inert, check_interactive_hover,
     check_no_layout_shift, check_popup_dismisses, check_screen_clean,
 };
@@ -201,7 +201,8 @@ pub use style::{
 pub use svg::{SvgId, SvgSource};
 pub use table::{Dragging, Focus, Made, Mark, Selection, Table};
 pub use tree::{
-    Composite, Element, ItemKey, KeyPath, MOST_DEPTH, Node, Segment, Tree, TreeRefused, section_axis, whole, windows,
+    Composite, Element, ItemKey, KeyPath, MOST_DEPTH, Node, Segment, Tree, TreeRefused, node_in_screen, section_axis,
+    styled_in_screen, whole, windows,
 };
 #[doc(hidden)]
 pub use tree::{Look, same};

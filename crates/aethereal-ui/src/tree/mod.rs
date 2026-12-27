@@ -16,7 +16,7 @@ mod shape;
 mod tests;
 
 pub use compare::{Difference, Relaid};
-pub use element::{Element, section_axis, whole, windows};
+pub use element::{Element, node_in_screen, section_axis, styled_in_screen, whole, windows};
 pub use memo::{ByPath, Composite, Folding, Inputs, Look, Memos, same};
 pub use shape::{Reshaped, Shape, Was};
 
@@ -685,7 +685,7 @@ impl Widget for SlotSentinel {
 pub struct Flattened<'tree> {
     pub nodes: Vec<Flat<'tree>>,
     pub twice: Vec<KeyPath>,
-    pub was: Vec<Was>,
+    pub was: &'tree [Was],
     pub reshaped: Reshaped,
     pub generation: u64,
 }
