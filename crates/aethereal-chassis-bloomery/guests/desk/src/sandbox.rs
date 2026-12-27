@@ -10,7 +10,7 @@ use aethereal_bloomery_stage::{
     AttentionFrameRole, AttentionItem, AttentionResolution, AttentionSummary, AttentionVerdict, CostEntrySummary,
     CostProofTier, CostSummary, MergeStatus, PatchDiffStats, QueuedPatch, ReadStageSnapshot, StageAction,
     StageAgentApplyOutcome, StageBus, StageBusCommand, StageHubSnapshot, StageState, SteeringCadence, TrajectoryPhase,
-    WorkerJob, WorkerPhase, apply_stage_agent_action, apply_stage_git_action,
+    WorkerJob, WorkerPhase, apply_stage_agent_action, apply_stage_git_action, apply_stage_swarm_action,
 };
 use aethereal_bloomery_views::{DeskRequested, PinTarget};
 use aethereal_data::{Plain, Str, text};
@@ -192,6 +192,9 @@ impl Desk {
             StageBusCommand::Agent(agent_action) => self.apply_sandbox_agent_action(agent_action),
             StageBusCommand::Git(git_action) => {
                 let _ = apply_stage_git_action(&mut self.stage_hub.git_remotes, git_action);
+            }
+            StageBusCommand::Swarm(swarm_action) => {
+                let _ = apply_stage_swarm_action(&mut self.stage_hub.swarm, swarm_action);
             }
             StageBusCommand::ReviewAudioPreview(_)
             | StageBusCommand::SetLensPin(_)

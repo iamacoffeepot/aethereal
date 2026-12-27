@@ -9,6 +9,7 @@ mod pins;
 mod review;
 mod sandbox;
 mod stress;
+mod swarm;
 
 use crate::Desk;
 use crate::tests::{Bench, desk_of, pin_desk, program, run, void_of, window_of};

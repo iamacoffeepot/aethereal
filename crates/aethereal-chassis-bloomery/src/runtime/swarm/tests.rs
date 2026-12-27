@@ -9,7 +9,7 @@ use super::{
 };
 use aethereal_acp::protocol::{PermissionDecision, PermissionOption, PermissionRequest, RpcId};
 use aethereal_acp::{Acp, AcpSettings};
-use aethereal_actor::Answered;
+use aethereal_actor::{ActorRef, Answered};
 use aethereal_bloomery_acp::{AcpSessions, PermissionPolicy, SessionStage};
 use aethereal_bloomery_journal::{
     Append, Appended, Batch, Blob, Cause, EntriesRead, Entry, GetHead, HeadIs, HeadMoved, Journal, JournalSettings,
@@ -19,6 +19,10 @@ use aethereal_bloomery_llm::{SessionCancelled, SessionOpened, UserPrompted};
 use aethereal_bloomery_program::Driver;
 use aethereal_bloomery_programs::{
     SwarmPostBoard, SwarmProposeSuggestion, SwarmPublishReport, SwarmReadBoard, SwarmSubmitArtifact, SwarmSubmitVerdict,
+};
+use aethereal_bloomery_stage::{
+    BranchDiffStatus, DiffBranch, ReadStageSnapshot, StageBus, StageBusCommand, StageSwarmAction, StageSwarmNodeKind,
+    StageSwarmStatus,
 };
 use aethereal_bloomery_swarm::{
     InfoFence, Node, NodeId, NodeKind, OracleRef, PauseReason, RunStatus, SlotConfig, StageId, SuggestionCategory,
@@ -94,6 +98,7 @@ fn build_swarm_harness(label: &str) -> Result<(Harness<Headless>, TempSwarmDir),
             .root_with::<Acp>(AcpSettings::default())
             .root::<Mcp>()
             .root::<AcpSessions>()
+            .root::<StageBus>()
             .root::<SwarmDirector>(),
     )?;
     settle_swarm(&mut harness);
@@ -882,5 +887,350 @@ fn visual_only_and_read_only_watcher_enforce_strict_tool_fences() -> Result<(), 
     assert_eq!(director_state.bound_session_stages.get(&visual_session), Some(&SessionStage::Unscoped));
     assert_eq!(director_state.bound_session_stages.get(&watcher_session), Some(&SessionStage::Unscoped));
 
+    Ok(())
+}
+
+fn read_stage_snapshot(harness: &mut Harness<Headless>) -> Result<aethereal_bloomery_stage::StageHubSnapshot, Unheard> {
+    let bus = harness.root::<StageBus>();
+    let asked = harness.ask(bus, &ReadStageSnapshot)?;
+    harness.settle();
+    match harness.answer(asked)? {
+        Answered::Yes(snapshot) => Ok(snapshot),
+        other @ Answered::No(_) => Err(Unheard::Program(format!("ReadStageSnapshot failed: {other:?}"))),
+    }
+}
+
+#[test]
+fn stage_bus_swarm_bridge_launch_pause_resume_directive_gate_suggestion_and_stop() -> Result<(), Unheard> {
+    // Catches broken StageBus <-> SwarmDirector wiring for Launch, Pause, Resume, PostDirective, InjectExpertGate,
+    // ResolveSuggestion, ArchiveRun/UnarchiveRun, and Stop, or missing StageSwarmSnapshot republication.
+    let (mut harness, _dir) = build_swarm_harness("stage-bus-bridge")?;
+    seed_genesis_heads(&mut harness)?;
+    let bus = harness.root::<StageBus>();
+
+    // Before Launch, StageBus holds zero swarms (lazy DraftSwarmTab allocates zero sessions).
+    let before = read_stage_snapshot(&mut harness)?;
+    assert!(before.swarm.runs.is_empty(), "zero swarm runs must exist before Launch");
+
+    // 1. Launch via StageBusCommand::Swarm -> SwarmDirector starts real run & publishes StageSwarmSnapshot.
+    harness.tell(
+        bus,
+        &StageBusCommand::Swarm(StageSwarmAction::Launch {
+            project_id: Str::from_static("pong"),
+            blueprint: aethereal_bloomery_swarm::SwarmBlueprint::Foundry,
+            title: Str::from_static("Pong Polish"),
+            goal: Str::from_static("Tighten paddle physics and add audio"),
+            branch: Str::from_static("engine/main"),
+        }),
+    )?;
+    settle_swarm(&mut harness);
+
+    let after_launch = read_stage_snapshot(&mut harness)?;
+    assert_eq!(after_launch.swarm.runs.len(), 1, "Launch must publish one active swarm run onto StageBus");
+    let run = &after_launch.swarm.runs[0];
+    let run_id = run.run_id.clone();
+    assert_eq!(run.project_id.as_str(), "pong");
+    assert_eq!(run.title.as_str(), "Pong Polish");
+    assert_eq!(run.status, StageSwarmStatus::Running);
+    assert_eq!(after_launch.swarm.active_count_for_project("pong"), 1);
+
+    // 2. Pause -> Resume via StageBusCommand::Swarm.
+    harness.tell(bus, &StageBusCommand::Swarm(StageSwarmAction::Pause { run_id: run_id.clone() }))?;
+    settle_swarm(&mut harness);
+    let paused_snap = read_stage_snapshot(&mut harness)?;
+    assert_eq!(paused_snap.swarm.runs[0].status, StageSwarmStatus::Paused, "Pause must project Paused status");
+
+    harness.tell(bus, &StageBusCommand::Swarm(StageSwarmAction::Resume { run_id: run_id.clone() }))?;
+    settle_swarm(&mut harness);
+    let resumed_snap = read_stage_snapshot(&mut harness)?;
+    assert_eq!(resumed_snap.swarm.runs[0].status, StageSwarmStatus::Running, "Resume must project Running status");
+
+    // 3. PostDirective -> appears on Board stream in StageSwarmSnapshot.
+    harness.tell(
+        bus,
+        &StageBusCommand::Swarm(StageSwarmAction::PostDirective {
+            run_id: run_id.clone(),
+            target_node: None,
+            message: Str::from_static("Keep frame budget under 1.0ms"),
+        }),
+    )?;
+    settle_swarm(&mut harness);
+    let board_snap = read_stage_snapshot(&mut harness)?;
+    assert!(
+        board_snap.swarm.runs[0].board.iter().any(|post| post.body.as_str().contains("Keep frame budget under 1.0ms")),
+        "Owner directive must appear in StageSwarmSnapshot board stream",
+    );
+
+    // 4. InjectExpertGate -> live topology mutation increments graph_version & inserts new ExpertGate node.
+    let before_version = board_snap.swarm.runs[0].graph_version;
+    let worker_node = board_snap.swarm.runs[0]
+        .nodes
+        .iter()
+        .find(|node| node.kind == StageSwarmNodeKind::Worker && node.id.as_str() == "builder")
+        .or_else(|| board_snap.swarm.runs[0].nodes.iter().find(|node| node.kind == StageSwarmNodeKind::Worker))
+        .expect("foundry graph has a worker node");
+    let worker_stage_id = worker_node.stage_id.clone();
+    let worker_node_id = worker_node.id.clone();
+    harness.tell(
+        bus,
+        &StageBusCommand::Swarm(StageSwarmAction::InjectExpertGate {
+            run_id: run_id.clone(),
+            stage_id: worker_stage_id,
+            after_node: worker_node_id,
+            role: Str::from_static("Pixel-Parity Gate"),
+        }),
+    )?;
+    settle_swarm(&mut harness);
+    let gate_snap = read_stage_snapshot(&mut harness)?;
+    assert!(
+        gate_snap.swarm.runs[0].graph_version > before_version,
+        "InjectExpertGate must advance graph_version via SwarmGraphMutated",
+    );
+    assert!(
+        gate_snap.swarm.runs[0]
+            .nodes
+            .iter()
+            .any(|node| node.kind == StageSwarmNodeKind::ExpertGate && node.title.as_str().contains("Parity Gate")),
+        "Injected ExpertGate must appear in projected topology nodes",
+    );
+
+    verify_stage_bus_suggestions_archive_and_stop(&mut harness, bus, run_id)
+}
+
+fn verify_stage_bus_suggestions_archive_and_stop(
+    harness: &mut Harness<Headless>,
+    bus: ActorRef<StageBus>,
+    run_id: Str,
+) -> Result<(), Unheard> {
+    // 5. Propose two suggestions via MCP tool, then Promote one and Dismiss the other via StageBusCommand::Swarm.
+    let ack_a = call_swarm_tool::<SwarmProposeSuggestion>(
+        harness,
+        &SwarmProposeSuggestion {
+            run_id: run_id.clone(),
+            category: SuggestionCategory::Perf,
+            dedupe_key: Str::from_static("hot-loop-alloc"),
+            title: Str::from_static("Hoist Vec allocation out of render loop"),
+            location: Str::from_static("src/render.rs:42"),
+            rationale: Str::from_static("Avoids per-frame heap allocation"),
+        },
+    )?;
+    let ack_b = call_swarm_tool::<SwarmProposeSuggestion>(
+        harness,
+        &SwarmProposeSuggestion {
+            run_id: run_id.clone(),
+            category: SuggestionCategory::Simplify,
+            dedupe_key: Str::from_static("unused-helper"),
+            title: Str::from_static("Inline single-call helper"),
+            location: Str::from_static("src/util.rs:12"),
+            rationale: Str::from_static("Removes indirection"),
+        },
+    )?;
+    settle_swarm(harness);
+
+    harness.tell(
+        bus,
+        &StageBusCommand::Swarm(StageSwarmAction::ResolveSuggestion {
+            run_id: run_id.clone(),
+            suggestion_id: ack_a.suggestion_id,
+            resolution: SuggestionResolution::Promoted,
+        }),
+    )?;
+    harness.tell(
+        bus,
+        &StageBusCommand::Swarm(StageSwarmAction::ResolveSuggestion {
+            run_id: run_id.clone(),
+            suggestion_id: ack_b.suggestion_id,
+            resolution: SuggestionResolution::Dismissed,
+        }),
+    )?;
+    settle_swarm(harness);
+    let sug_snap = read_stage_snapshot(harness)?;
+    assert_eq!(sug_snap.swarm.runs[0].open_suggestion_count(), 0);
+    assert_eq!(sug_snap.swarm.runs[0].dismissed_suggestion_count(), 1);
+
+    // 6. Archive -> Unarchive -> Stop via StageBusCommand::Swarm.
+    harness.tell(bus, &StageBusCommand::Swarm(StageSwarmAction::ArchiveRun { run_id: run_id.clone() }))?;
+    settle_swarm(harness);
+    let archived_snap = read_stage_snapshot(harness)?;
+    assert_eq!(archived_snap.swarm.archived_count_for_project("pong"), 1);
+    assert_eq!(archived_snap.swarm.active_count_for_project("pong"), 0);
+
+    harness.tell(bus, &StageBusCommand::Swarm(StageSwarmAction::UnarchiveRun { run_id: run_id.clone() }))?;
+    settle_swarm(harness);
+    let unarchived_snap = read_stage_snapshot(harness)?;
+    assert_eq!(unarchived_snap.swarm.archived_count_for_project("pong"), 0);
+    assert_eq!(unarchived_snap.swarm.active_count_for_project("pong"), 1);
+
+    harness.tell(bus, &StageBusCommand::Swarm(StageSwarmAction::Stop { run_id }))?;
+    settle_swarm(harness);
+    let stopped_snap = read_stage_snapshot(harness)?;
+    assert_eq!(stopped_snap.swarm.runs[0].status, StageSwarmStatus::Completed, "Stop must complete the swarm run");
+    assert_eq!(stopped_snap.swarm.active_count_for_project("pong"), 0);
+    Ok(())
+}
+
+#[cfg(feature = "bundled")]
+#[test]
+fn source_tools_diff_branch_inspects_swarm_branch_read_only_without_mutating_main() -> Result<(), Unheard> {
+    // Catches `diff_branch` mutating `engine/main` or failing to compute read-only added/modified unified diffs
+    // against `engine/main` for an isolated `branch/swarm-*` branch.
+    use crate::runtime::SourceTools;
+    use crate::runtime::release::bundled_views_wasm;
+    use aethereal_bloomery_journal::{Head, Symbol};
+    use aethereal_bloomery_reactor::{ReactorSet, ReactorSettings, Reactors, View as _, ViewRef};
+    use aethereal_bloomery_tree::{Name, Node as TreeNode};
+    use aethereal_bloomery_views::{ACTIVE_REACTORS, BranchView};
+    use aethereal_chassis_headless::FileRoots;
+    use aethereal_chassis_headless::guest::Runtime;
+    use aethereal_files::Files;
+    use aethereal_library::Library;
+    use aethereal_substrate::EngineSettings;
+    use aethereal_tools::Toolbox;
+    use std::sync::Arc;
+
+    let dir = TempSwarmDir::new("diff-branch-readonly");
+    let journal_cfg = JournalSettings {
+        root: dir.0.join("journal").display().to_string(),
+        most_artifact_bytes: 1 << 26,
+        ..JournalSettings::default()
+    };
+    let reactors_cfg = ReactorSettings {
+        view_snapshot_dir: dir.0.join("snapshots").display().to_string(),
+        ..ReactorSettings::default()
+    };
+    let at = |name: &str| dir.0.join(name).display().to_string();
+    let roots = FileRoots { assets: at("assets"), save: at("save"), code: at("code"), cache: at("cache"), readers: 2 };
+
+    let mut harness = Harness::of(
+        Headless::program()
+            .with_engine(EngineSettings { read_limit: 1 << 26, blob_bytes: 1 << 28, ..EngineSettings::default() })
+            .with_guests(Arc::new(Runtime::default()))
+            .root_with::<Files>(roots)
+            .root::<Library>()
+            .root_with::<Journal>(journal_cfg)
+            .root_with::<Reactors>(reactors_cfg)
+            .root::<Tools>()
+            .root::<Toolbox<(SourceTools,), Tools>>(),
+    )?;
+
+    let views_bytes = bundled_views_wasm().expect("bundled views wasm present");
+    let journal = harness.root::<Journal>();
+
+    // Stage BranchView + engine/main commit + isolated branch/swarm-1-worker commit.
+    let mut batch = Batch::new();
+    let views_blob = batch.stage(&Blob(views_bytes.to_vec()))?;
+    let mut set = ReactorSet::default();
+    set.views.insert(BranchView::NAME, ViewRef { bundle: views_blob, name: BranchView::NAME });
+    let set_ref = batch.stage(&set)?;
+    batch.event(&ACTIVE_REACTORS.move_to(set_ref).into_event(), Cause::Seed)?;
+
+    let main_lib = batch.stage(&Blob(
+        b"pub fn speed() -> u32 { 4 }
+"
+        .to_vec(),
+    ))?;
+    let main_tree = batch
+        .stage(&Tree::new(BTreeMap::from([(Name::parse("lib.rs").expect("valid name"), TreeNode::File(main_lib))])))?;
+    let main_commit = batch.stage(&Commit {
+        tree: main_tree,
+        parents: Vec::new(),
+        message: Str::from_static("main"),
+        author: Some(Str::from_static("owner")),
+    })?;
+    batch.event(&MAIN_SOURCE.move_to(main_commit).into_event(), Cause::Seed)?;
+
+    let swarm_lib = batch.stage(&Blob(
+        b"pub fn speed() -> u32 { 8 }
+"
+        .to_vec(),
+    ))?;
+    let swarm_extra = batch.stage(&Blob(
+        b"pub fn boost() -> bool { true }
+"
+        .to_vec(),
+    ))?;
+    let swarm_tree = batch.stage(&Tree::new(BTreeMap::from([
+        (Name::parse("lib.rs").expect("valid name"), TreeNode::File(swarm_lib)),
+        (Name::parse("swarm.rs").expect("valid name"), TreeNode::File(swarm_extra)),
+    ])))?;
+    let swarm_commit = batch.stage(&Commit {
+        tree: swarm_tree,
+        parents: vec![main_commit],
+        message: Str::from_static("swarm worker commit"),
+        author: Some(Str::from_static("swarm")),
+    })?;
+    let swarm_head = Symbol::new("branch/swarm-1-worker");
+    batch.event(&Head::<Commit>::new(swarm_head).move_to(swarm_commit).into_event(), Cause::Seed)?;
+
+    let head_before = {
+        let ask = harness.ask(journal, &GetHead)?;
+        let Answered::Yes(HeadIs { head }) = harness.answer(ask)? else {
+            panic!("GetHead failed");
+        };
+        let bytes = harness.put(to_bytes(&batch)?)?;
+        let app = harness.ask(journal, &Append { expect_head: head, batch: bytes })?;
+        let Answered::Yes(Appended::Committed { head: committed, .. }) = harness.answer(app)? else {
+            panic!("Append failed");
+        };
+        committed
+    };
+
+    assert_diff_branch_output_and_readonly(&mut harness, head_before)
+}
+
+#[cfg(feature = "bundled")]
+fn assert_diff_branch_output_and_readonly(harness: &mut Harness<Headless>, head_before: Seq) -> Result<(), Unheard> {
+    let journal = harness.root::<Journal>();
+    // Wait until BranchView has folded both heads and `diff_branch` answers cleanly.
+    let tools = harness.root::<Tools>();
+    let diff = harness.wait_until(|harness| {
+        let listed = harness.ask(tools, &ListTools)?;
+        let Answered::Yes(sheets) = harness.answer(listed)? else {
+            return Ok(None);
+        };
+        if !sheets.tools.iter().any(|sheet| sheet.name.as_str() == <DiffBranch as ToolSpec>::NAME) {
+            return Ok(None);
+        }
+        let req = DiffBranch { branch: Str::from_static("branch/swarm-1-worker"), base: None };
+        let input = harness.put(to_bytes(&req)?)?;
+        let asked = harness.ask(
+            tools,
+            &CallTool {
+                tool: Str::from_static(<DiffBranch as ToolSpec>::NAME),
+                revision: sheets.revision,
+                input,
+                caller: Caller::Owner,
+            },
+        )?;
+        let Answered::Yes(called) = harness.answer(asked)? else {
+            return Ok(None);
+        };
+        match called {
+            Called::Output(bytes) => {
+                let decoded: aethereal_bloomery_stage::BranchDiff =
+                    from_bytes(harness.read(&bytes).expect("diff_branch output bytes"), &mut Budget::new(1 << 20))?;
+                Ok(Some(decoded))
+            }
+            Called::Refused(_) | Called::Image { .. } => Ok(None),
+        }
+    })?;
+
+    assert_eq!(diff.branch.as_str(), "branch/swarm-1-worker");
+    assert_eq!(diff.base.as_str(), "engine/main");
+    assert_eq!(diff.files.len(), 2, "expected modified lib.rs + added swarm.rs");
+    assert_eq!(diff.files[0].path.as_str(), "lib.rs");
+    assert_eq!(diff.files[0].status, BranchDiffStatus::Modified);
+    assert_eq!(diff.files[0].added_lines, 1);
+    assert_eq!(diff.files[0].removed_lines, 1);
+    assert_eq!(diff.files[1].path.as_str(), "swarm.rs");
+    assert_eq!(diff.files[1].status, BranchDiffStatus::Added);
+    assert_eq!(diff.files[1].added_lines, 1);
+
+    // Verify journal head did NOT move at all (strictly read-only inspection, engine/main untouched).
+    let head_after_ask = harness.ask(journal, &GetHead)?;
+    let Answered::Yes(HeadIs { head: head_after }) = harness.answer(head_after_ask)? else {
+        panic!("GetHead failed");
+    };
+    assert_eq!(head_after, head_before, "diff_branch must be strictly read-only and never append to Journal");
     Ok(())
 }

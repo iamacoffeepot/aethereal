@@ -1,0 +1,892 @@
+//! `StageBus` projection and command vocabulary connecting host `SwarmDirector` and `Desk`'s Swarm Topology Map
+//! and Right Swarm Inspector (Bloomery ADR-0006 Phase 2B).
+
+use aethereal_bloomery_journal::{Blob, Ref};
+use aethereal_bloomery_swarm::{
+    CritiqueCard, EdgeCondition, EdgeId, InfoFence, Node, NodeId, NodeKind, NodePhase, OracleRef, PauseReason,
+    QuorumRule, RoundMemoryMode, RunStatus, SlotConfig, SlotTransport, StageId, SuggestionCategory, SuggestionRecord,
+    SuggestionResolution, SuggestionStatus, SwarmBlueprint, SwarmGraph, SwarmState, adversarial_code_reviewer, atelier,
+    council, creature_silhouette_panel, crystallize, foundry, offered_tools, painterly_medium_panel, pixel_parity_gate,
+    portrait_autopsy_panel,
+};
+use aethereal_data::{Digest, Plain, Str, text};
+
+/// High-level lifecycle status of one swarm run projected onto [`StageSwarmSummary`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.swarm_status")]
+pub enum StageSwarmStatus {
+    #[default]
+    Running,
+    Paused,
+    Completed,
+    Failed,
+}
+
+impl StageSwarmStatus {
+    /// Short display label rendered in the Center Overlay Control Pill and Swarm Tab Strip.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Running => "Running",
+            Self::Paused => "Paused",
+            Self::Completed => "Completed",
+            Self::Failed => "Failed",
+        }
+    }
+}
+
+/// Compact node kind tag mirrored from [`NodeKind`] for declarative Desk rendering.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.swarm_node_kind")]
+pub enum StageSwarmNodeKind {
+    Oracle,
+    #[default]
+    Worker,
+    ExpertGate,
+    Watcher,
+    OwnerGate,
+    Board,
+}
+
+impl StageSwarmNodeKind {
+    /// Short display badge shown on Topology Map cards and focused inspectors.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Oracle => "Oracle",
+            Self::Worker => "Worker",
+            Self::ExpertGate => "ExpertGate",
+            Self::Watcher => "Watcher",
+            Self::OwnerGate => "OwnerGate",
+            Self::Board => "Board",
+        }
+    }
+}
+
+/// Projected stage rollup rendered as both a spatial Stage container on the Topology Map and a collapsible Stage
+/// Outcome card in the Right Swarm Inspector.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.swarm_stage")]
+pub struct StageSwarmStage {
+    pub id: StageId,
+    pub title: Str,
+    pub order: u16,
+    pub status: Str,
+    pub branch: Option<Str>,
+    pub summary: Str,
+    pub rework_rounds: u16,
+    pub artifact_digests: Vec<Digest>,
+}
+
+/// Projected node state rendered on the Topology Map and inside focused node inspectors.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.swarm_node")]
+pub struct StageSwarmNode {
+    pub id: NodeId,
+    pub stage_id: StageId,
+    pub title: Str,
+    pub kind: StageSwarmNodeKind,
+    pub phase: NodePhase,
+    pub branch: Option<Str>,
+    pub target_slice: Str,
+    pub provider: Str,
+    pub model: Str,
+    pub effort: Str,
+    pub fence_label: Str,
+    pub critique_title: Str,
+    pub critique_checklist: Vec<Str>,
+    pub last_verdict: Str,
+    pub last_summary: Str,
+    pub oracles: Vec<Str>,
+    pub turns_run: u32,
+    pub rework_count: u16,
+    pub artifact_digests: Vec<Digest>,
+}
+
+/// Directed baton edge between two projected nodes.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.swarm_edge")]
+pub struct StageSwarmEdge {
+    pub id: EdgeId,
+    pub from: NodeId,
+    pub to: NodeId,
+    pub condition: EdgeCondition,
+}
+
+/// One chronological Swarm Board entry with optional visual blob thumbnail reference.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.swarm_board_post")]
+pub struct StageSwarmBoardPost {
+    pub seq: u64,
+    pub author: Str,
+    pub kind: Str,
+    pub body: Str,
+    pub image_blob: Option<Ref<Blob>>,
+    pub artifact_digests: Vec<Digest>,
+}
+
+impl StageSwarmBoardPost {
+    /// Returns the primary image digest attached to this board post, preferring an explicit `image_blob` ref.
+    #[must_use]
+    pub fn primary_image_digest(&self) -> Option<Digest> {
+        self.image_blob.as_ref().map(Ref::digest).or_else(|| self.artifact_digests.first().copied())
+    }
+}
+
+/// Waiting `TasteFork` owner decision projected for inline Swarm Board buttons.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.swarm_fork")]
+pub struct StageSwarmFork {
+    pub fork_id: Str,
+    pub gate_id: NodeId,
+    pub prompt: Str,
+    pub options: Vec<Str>,
+    pub artifact_digests: Vec<Digest>,
+}
+
+/// Complete projected view of one swarm run carried inside [`StageSwarmSnapshot`].
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.swarm_summary")]
+pub struct StageSwarmSummary {
+    pub run_id: Str,
+    pub project_id: Str,
+    pub title: Str,
+    pub goal: Str,
+    pub blueprint: SwarmBlueprint,
+    pub graph_version: u32,
+    pub status: StageSwarmStatus,
+    pub pause_reason: Str,
+    pub archived: bool,
+    pub total_turns: u32,
+    pub rework_rounds: u16,
+    pub max_rework_rounds: u16,
+    pub stages: Vec<StageSwarmStage>,
+    pub nodes: Vec<StageSwarmNode>,
+    pub edges: Vec<StageSwarmEdge>,
+    pub board: Vec<StageSwarmBoardPost>,
+    pub suggestions: Vec<SuggestionRecord>,
+    pub active_forks: Vec<StageSwarmFork>,
+}
+
+impl StageSwarmSummary {
+    /// Count of suggestions currently in [`SuggestionStatus::Open`].
+    #[must_use]
+    pub fn open_suggestion_count(&self) -> usize {
+        self.suggestions.iter().filter(|item| item.status == SuggestionStatus::Open).count()
+    }
+
+    /// Count of suggestions currently in [`SuggestionStatus::Dismissed`].
+    #[must_use]
+    pub fn dismissed_suggestion_count(&self) -> usize {
+        self.suggestions.iter().filter(|item| item.status == SuggestionStatus::Dismissed).count()
+    }
+
+    /// Whether this run is actively executing (neither archived nor completed/failed).
+    #[must_use]
+    pub const fn is_active(&self) -> bool {
+        !self.archived && matches!(self.status, StageSwarmStatus::Running | StageSwarmStatus::Paused)
+    }
+}
+
+/// All projected swarm runs pushed from `SwarmDirector` into [`StageBus`](crate::StageBus) and observed by `Desk`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.swarm_snapshot")]
+pub struct StageSwarmSnapshot {
+    pub runs: Vec<StageSwarmSummary>,
+}
+
+impl StageSwarmSnapshot {
+    /// Count of non-archived running or paused swarms owned by `project_id`.
+    #[must_use]
+    pub fn active_count_for_project(&self, project_id: &str) -> usize {
+        self.runs.iter().filter(|run| run.project_id.as_str() == project_id && run.is_active()).count()
+    }
+
+    /// Count of archived swarms owned by `project_id`.
+    #[must_use]
+    pub fn archived_count_for_project(&self, project_id: &str) -> usize {
+        self.runs.iter().filter(|run| run.project_id.as_str() == project_id && run.archived).count()
+    }
+}
+
+/// Desk-originated swarm control commands routed through [`StageBusCommand::Swarm`](crate::StageBusCommand::Swarm) to
+/// `SwarmDirector`.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.swarm_action")]
+pub enum StageSwarmAction {
+    /// Launches a real swarm run from a lazy `DraftSwarmTab` (allocating zero ACP sessions until invoked).
+    Launch { project_id: Str, blueprint: SwarmBlueprint, title: Str, goal: Str, branch: Str },
+    /// Pauses an active run and hibernates running ACP slots.
+    Pause { run_id: Str },
+    /// Resumes a paused run.
+    Resume { run_id: Str },
+    /// Permanently stops a run and cancels its active ACP slots.
+    Stop { run_id: Str },
+    /// Posts an owner steering directive to the Swarm Board or directly to `target_node`.
+    PostDirective { run_id: Str, target_node: Option<NodeId>, message: Str },
+    /// Live-injects a Critique Library `ExpertGate` after `after_node` via `SwarmGraphMutated`.
+    InjectExpertGate { run_id: Str, stage_id: StageId, after_node: NodeId, role: Str },
+    /// Updates a node's provider/profile, model, and reasoning effort via `SwarmGraphMutated`.
+    UpdateNodeModel { run_id: Str, node_id: NodeId, provider: Str, model: Str, effort: Str },
+    /// Promotes or dismisses a background `Watcher` suggestion row.
+    ResolveSuggestion { run_id: Str, suggestion_id: Str, resolution: SuggestionResolution },
+    /// Answers a waiting `TasteFork` checkpoint.
+    AnswerTasteFork { run_id: Str, fork_id: Str, choice: Str, approve_advance: bool },
+    /// Moves a run into the project's `Archived (N)` drawer without losing journal history.
+    ArchiveRun { run_id: Str },
+    /// Restores an archived run to the active Swarm tab strip.
+    UnarchiveRun { run_id: Str },
+}
+
+/// Sent by host `SwarmDirector` on startup so [`StageBus`](crate::StageBus) forwards [`StageSwarmAction`] commands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.subscribe_swarm_bridge")]
+pub struct SubscribeSwarmBridge;
+
+/// Authoritative swarm snapshot pushed from host `SwarmDirector` into [`StageBus`](crate::StageBus).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage.swarm_sync")]
+pub struct StageSwarmSync {
+    pub snapshot: StageSwarmSnapshot,
+}
+
+/// Human-readable display label for a [`SwarmBlueprint`].
+#[must_use]
+pub const fn blueprint_display_label(blueprint: SwarmBlueprint) -> &'static str {
+    match blueprint {
+        SwarmBlueprint::Foundry => "Foundry",
+        SwarmBlueprint::Atelier => "Atelier",
+        SwarmBlueprint::Crystallize => "Crystallize",
+        SwarmBlueprint::Council => "Council",
+        SwarmBlueprint::Custom => "Custom",
+    }
+}
+
+/// Builds a starter [`SwarmGraph`] for `blueprint`, `target_slice`, and `oracles`.
+#[must_use]
+pub fn build_blueprint_graph(blueprint: SwarmBlueprint, target_slice: Str, oracles: Vec<OracleRef>) -> SwarmGraph {
+    let slice = if target_slice.as_str().trim().is_empty() {
+        Str::from_static("workspace")
+    } else {
+        target_slice
+    };
+    let resolved_oracles = if oracles.is_empty() {
+        vec![OracleRef::labeled(Str::from_static("Zero clippy warnings & clean UiSandbox audit"))]
+    } else {
+        oracles
+    };
+
+    match blueprint {
+        SwarmBlueprint::Foundry | SwarmBlueprint::Custom => foundry(slice, resolved_oracles),
+        SwarmBlueprint::Atelier => atelier(slice, resolved_oracles),
+        SwarmBlueprint::Crystallize => crystallize(slice, resolved_oracles),
+        SwarmBlueprint::Council => council(resolved_oracles),
+    }
+}
+
+/// Maps a Critique Library role name into its starter [`CritiqueCard`].
+#[must_use]
+pub fn critique_card_for_role(role: &str) -> CritiqueCard {
+    let lower = role.trim().to_ascii_lowercase();
+    if lower.contains("portrait") {
+        return portrait_autopsy_panel();
+    }
+    if lower.contains("silhouette") || lower.contains("creature") {
+        return creature_silhouette_panel();
+    }
+    if lower.contains("painterly") || lower.contains("medium") {
+        return painterly_medium_panel();
+    }
+    if lower.contains("parity") || lower.contains("pixel") {
+        return pixel_parity_gate();
+    }
+    if lower.contains("code") || lower.contains("adversarial") || lower.is_empty() {
+        return adversarial_code_reviewer();
+    }
+
+    CritiqueCard {
+        id: text!("custom-gate-{}", lower.replace(' ', "-")),
+        title: Str::copy_str(role.trim()),
+        checklist: vec![
+            Str::from_static("Verify observable quality and functional invariants against the locked Oracle."),
+            Str::from_static("Report only concrete, reproducible defects with file or visual locations."),
+        ],
+        calibration_anchor: Str::from_static("Pass only when zero blocking defects remain."),
+        fence: InfoFence::CodeReadOnly,
+        panel_size: 1,
+        quorum: QuorumRule::default(),
+        round_memory: RoundMemoryMode::ChecklistDelta,
+    }
+}
+
+/// Concise human-readable MCP tool-fence summary displayed inside focused node inspectors.
+#[must_use]
+pub fn fence_summary(fence: InfoFence) -> Str {
+    let count = offered_tools(fence).len();
+    match fence {
+        InfoFence::VisualOnly => text!("VisualOnly ({count} tools · blind to source)"),
+        InfoFence::CodeReadOnly => text!("CodeReadOnly ({count} tools · read + build + verdict)"),
+        InfoFence::ReadOnlyWatcher => text!("ReadOnlyWatcher ({count} tools · strictly read-only)"),
+        InfoFence::ScopedWorker => text!("ScopedWorker ({count} tools · isolated branch writes)"),
+        InfoFence::CouncilSynthesizer => text!("CouncilSynthesizer ({count} tools · read + report)"),
+    }
+}
+
+/// Human-readable description of a [`PauseReason`].
+#[must_use]
+pub fn pause_reason_label(reason: &PauseReason) -> Str {
+    match reason {
+        PauseReason::OwnerRequested => Str::from_static("Paused by owner"),
+        PauseReason::TasteFork { fork_id } => text!("TasteFork awaiting decision ({})", fork_id.as_str()),
+        PauseReason::ReworkLimitReached { node_id } => text!("Rework limit reached on {}", node_id.as_str()),
+        PauseReason::TurnLimitReached => Str::from_static("Turn limit reached"),
+        PauseReason::RoundCheckpoint { gate_id } => text!("Round checkpoint at {}", gate_id.as_str()),
+        PauseReason::AwaitingFederatedArtifact { request_id } => {
+            text!("Waiting on artifact {}", request_id.as_str())
+        }
+    }
+}
+
+/// Projects a [`SwarmGraph`] (for live Draft preview or an active [`SwarmState`]) into [`StageSwarmSummary`].
+#[must_use]
+pub fn project_blueprint_preview(
+    blueprint: SwarmBlueprint,
+    project_id: Str,
+    title: Str,
+    goal: Str,
+) -> StageSwarmSummary {
+    let graph = build_blueprint_graph(blueprint, goal.clone(), Vec::new());
+    let mut state = SwarmState::new(graph);
+    state.run_id = Str::from_static("draft-preview");
+    state.project_id = project_id;
+    state.goal = goal;
+    let resolved_title = if title.as_str().trim().is_empty() {
+        text!("{} Draft", blueprint_display_label(blueprint))
+    } else {
+        title
+    };
+    project_swarm_state(&state, resolved_title, false)
+}
+
+/// Projects one folded [`SwarmState`] into a `StageBus` [`StageSwarmSummary`].
+#[must_use]
+pub fn project_swarm_state(state: &SwarmState, title: Str, archived: bool) -> StageSwarmSummary {
+    let (status, pause_reason) = match &state.status {
+        RunStatus::Idle | RunStatus::Running => (StageSwarmStatus::Running, Str::empty()),
+        RunStatus::Paused(reason) => (StageSwarmStatus::Paused, pause_reason_label(reason)),
+        RunStatus::Completed => (StageSwarmStatus::Completed, Str::empty()),
+    };
+
+    let mut stages: Vec<StageSwarmStage> = state
+        .graph
+        .stages
+        .iter()
+        .map(|stage| {
+            let receipt = state.stage_receipts.get(&stage.id);
+            let status_text = receipt.map_or_else(|| Str::from_static("idle"), |r| r.status.clone());
+            let branch = receipt.and_then(|r| r.branch.clone());
+            let summary = receipt.map_or_else(Str::empty, |r| r.summary.clone());
+            let rework_rounds = receipt.map_or(0, |r| r.rework_rounds);
+            let artifact_digests = receipt.map_or_else(Vec::new, |r| r.artifact_digests.clone());
+            StageSwarmStage {
+                id: stage.id.clone(),
+                title: stage.title.clone(),
+                order: stage.order,
+                status: status_text,
+                branch,
+                summary,
+                rework_rounds,
+                artifact_digests,
+            }
+        })
+        .collect();
+    stages.sort_by_key(|stage| stage.order);
+
+    let rework_rounds = stages.iter().map(|stage| stage.rework_rounds).max().unwrap_or(0);
+    let nodes: Vec<StageSwarmNode> = state.graph.nodes.iter().map(|node| project_node(node, state)).collect();
+    let edges: Vec<StageSwarmEdge> = state
+        .graph
+        .edges
+        .iter()
+        .map(|edge| StageSwarmEdge {
+            id: edge.id.clone(),
+            from: edge.from.clone(),
+            to: edge.to.clone(),
+            condition: edge.condition,
+        })
+        .collect();
+    let board: Vec<StageSwarmBoardPost> = state
+        .board
+        .iter()
+        .map(|post| StageSwarmBoardPost {
+            seq: post.seq,
+            author: post.author.clone(),
+            kind: post.kind.clone(),
+            body: post.body.clone(),
+            image_blob: None,
+            artifact_digests: post.artifact_digests.clone(),
+        })
+        .collect();
+    let active_forks: Vec<StageSwarmFork> = state
+        .active_forks
+        .values()
+        .map(|fork| StageSwarmFork {
+            fork_id: fork.fork_id.clone(),
+            gate_id: fork.gate_id.clone(),
+            prompt: fork.prompt.clone(),
+            options: fork.options.clone(),
+            artifact_digests: fork.artifact_digests.clone(),
+        })
+        .collect();
+
+    let blueprint = SwarmBlueprint::parse(state.graph.blueprint_name.as_str()).unwrap_or(SwarmBlueprint::Custom);
+    let resolved_title = if title.as_str().trim().is_empty() {
+        text!("{} · {}", blueprint_display_label(blueprint), state.run_id.as_str())
+    } else {
+        title
+    };
+
+    StageSwarmSummary {
+        run_id: state.run_id.clone(),
+        project_id: state.project_id.clone(),
+        title: resolved_title,
+        goal: state.goal.clone(),
+        blueprint,
+        graph_version: state.graph.version,
+        status,
+        pause_reason,
+        archived,
+        total_turns: state.total_turns,
+        rework_rounds,
+        max_rework_rounds: state.graph.limits.max_rework_rounds,
+        stages,
+        nodes,
+        edges,
+        board,
+        suggestions: state.suggestions.clone(),
+        active_forks,
+    }
+}
+
+fn project_node(node: &Node, state: &SwarmState) -> StageSwarmNode {
+    let runtime = state.nodes.get(&node.id);
+    let phase = runtime.map_or(NodePhase::Idle, |rt| rt.phase);
+    let branch = runtime.and_then(|rt| rt.branch.clone());
+    let last_summary = runtime.map_or_else(Str::empty, |rt| rt.last_summary.clone());
+    let turns_run = runtime.map_or(0, |rt| rt.turns_run);
+    let rework_count = runtime.map_or(0, |rt| rt.rework_count);
+    let artifact_digests = runtime.map_or_else(Vec::new, |rt| rt.artifact_digests.clone());
+
+    let (kind, target_slice, slot_opt, critique_opt, oracles) = match &node.kind {
+        NodeKind::Oracle { oracles } => {
+            let labels = oracles.iter().map(|oracle| oracle.label.clone()).collect();
+            (StageSwarmNodeKind::Oracle, Str::empty(), None, None, labels)
+        }
+        NodeKind::Worker { target_slice, slot } => {
+            (StageSwarmNodeKind::Worker, target_slice.clone(), Some(slot), None, Vec::new())
+        }
+        NodeKind::ExpertGate { card, slot } => {
+            (StageSwarmNodeKind::ExpertGate, Str::empty(), Some(slot), Some(card), Vec::new())
+        }
+        NodeKind::Watcher { card, slot } => {
+            (StageSwarmNodeKind::Watcher, Str::empty(), Some(slot), Some(card), Vec::new())
+        }
+        NodeKind::OwnerGate { .. } => (StageSwarmNodeKind::OwnerGate, Str::empty(), None, None, Vec::new()),
+        NodeKind::Board => (StageSwarmNodeKind::Board, Str::empty(), None, None, Vec::new()),
+    };
+
+    let (provider, model, effort, fence_label) =
+        slot_opt.map_or_else(|| (Str::empty(), Str::empty(), Str::empty(), Str::empty()), extract_slot_fields);
+    let (critique_title, critique_checklist) =
+        critique_opt.map_or_else(|| (Str::empty(), Vec::new()), |card| (card.title.clone(), card.checklist.clone()));
+    let last_verdict = if kind == StageSwarmNodeKind::ExpertGate {
+        infer_verdict_label(&last_summary)
+    } else {
+        Str::empty()
+    };
+
+    StageSwarmNode {
+        id: node.id.clone(),
+        stage_id: node.stage_id.clone(),
+        title: node.title.clone(),
+        kind,
+        phase,
+        branch,
+        target_slice,
+        provider,
+        model,
+        effort,
+        fence_label,
+        critique_title,
+        critique_checklist,
+        last_verdict,
+        last_summary,
+        oracles,
+        turns_run,
+        rework_count,
+        artifact_digests,
+    }
+}
+
+fn extract_slot_fields(slot: &SlotConfig) -> (Str, Str, Str, Str) {
+    let provider = match &slot.transport {
+        SlotTransport::LocalProfile { profile } => profile.clone(),
+        SlotTransport::RemoteHttp { endpoint } => endpoint.clone(),
+    };
+    let model = if slot.model.as_str().trim().is_empty() {
+        Str::from_static("default")
+    } else {
+        slot.model.clone()
+    };
+    let effort = if slot.effort.as_str().trim().is_empty() {
+        Str::from_static("high")
+    } else {
+        slot.effort.clone()
+    };
+    let fence = fence_summary(slot.fence);
+    (provider, model, effort, fence)
+}
+
+fn infer_verdict_label(summary: &Str) -> Str {
+    let lower = summary.as_str().to_ascii_lowercase();
+    if lower.contains("taste") {
+        Str::from_static("TasteFork")
+    } else if lower.contains("rework") {
+        Str::from_static("Rework")
+    } else if lower.contains("analysis") {
+        Str::from_static("Analysis")
+    } else if lower.contains("pass") {
+        Str::from_static("Pass")
+    } else {
+        Str::empty()
+    }
+}
+
+/// Applies one [`StageSwarmAction`] purely in memory when no host `SwarmDirector` is subscribed (standalone
+/// `StageBus` or offscreen `UiSandbox` mode). Returns `true` when `snapshot` changed.
+pub fn apply_stage_swarm_action(snapshot: &mut StageSwarmSnapshot, action: &StageSwarmAction) -> bool {
+    match action {
+        StageSwarmAction::Launch { project_id, blueprint, title, goal, branch } => {
+            apply_launch_action(snapshot, project_id, *blueprint, title, goal, branch)
+        }
+        StageSwarmAction::Pause { run_id } => apply_pause_action(snapshot, run_id),
+        StageSwarmAction::Resume { run_id } => apply_resume_action(snapshot, run_id),
+        StageSwarmAction::Stop { run_id } => apply_stop_action(snapshot, run_id),
+        StageSwarmAction::PostDirective { run_id, target_node, message } => {
+            apply_directive_action(snapshot, run_id, target_node.as_ref(), message)
+        }
+        StageSwarmAction::InjectExpertGate { run_id, stage_id, after_node, role } => {
+            apply_inject_gate_action(snapshot, run_id, stage_id, after_node, role)
+        }
+        StageSwarmAction::UpdateNodeModel { run_id, node_id, provider, model, effort } => {
+            apply_update_model_action(snapshot, run_id, node_id, provider, model, effort)
+        }
+        StageSwarmAction::ResolveSuggestion { run_id, suggestion_id, resolution } => {
+            apply_resolve_suggestion_action(snapshot, run_id, suggestion_id, *resolution)
+        }
+        StageSwarmAction::AnswerTasteFork { run_id, fork_id, choice, approve_advance } => {
+            apply_answer_fork_action(snapshot, run_id, fork_id, choice, *approve_advance)
+        }
+        StageSwarmAction::ArchiveRun { run_id } => apply_archive_flag(snapshot, run_id, true),
+        StageSwarmAction::UnarchiveRun { run_id } => apply_archive_flag(snapshot, run_id, false),
+    }
+}
+
+fn apply_launch_action(
+    snapshot: &mut StageSwarmSnapshot,
+    project_id: &Str,
+    blueprint: SwarmBlueprint,
+    title: &Str,
+    goal: &Str,
+    branch: &Str,
+) -> bool {
+    let next_id = snapshot.runs.len() + 1;
+    let run_id = text!("swarm-{next_id}");
+    let graph = build_blueprint_graph(blueprint, goal.clone(), Vec::new());
+    let mut state = SwarmState::new(graph);
+    state.run_id = run_id;
+    state.project_id = project_id.clone();
+    state.goal = goal.clone();
+    state.status = RunStatus::Running;
+
+    let resolved_title = if title.as_str().trim().is_empty() {
+        text!("{} #{next_id}", blueprint_display_label(blueprint))
+    } else {
+        title.clone()
+    };
+    let mut summary = project_swarm_state(&state, resolved_title, false);
+    let default_branch = if branch.as_str().trim().is_empty() {
+        text!("branch/swarm-{next_id}-worker")
+    } else {
+        branch.clone()
+    };
+    for node in &mut summary.nodes {
+        if node.kind == StageSwarmNodeKind::Worker {
+            node.phase = NodePhase::Working;
+            node.branch = Some(default_branch.clone());
+        }
+    }
+    if let Some(first_stage) = summary.stages.first_mut() {
+        first_stage.status = Str::from_static("working");
+        first_stage.branch = Some(default_branch);
+    }
+    summary.board.push(StageSwarmBoardPost {
+        seq: 1,
+        author: Str::from_static("director"),
+        kind: Str::from_static("launch"),
+        body: text!("Swarm launched ({}) · {}", blueprint_display_label(blueprint), goal.as_str()),
+        image_blob: None,
+        artifact_digests: Vec::new(),
+    });
+    snapshot.runs.push(summary);
+    true
+}
+
+fn apply_pause_action(snapshot: &mut StageSwarmSnapshot, run_id: &Str) -> bool {
+    let Some(run) = snapshot.runs.iter_mut().find(|r| r.run_id == *run_id) else {
+        return false;
+    };
+    if run.status != StageSwarmStatus::Running {
+        return false;
+    }
+    run.status = StageSwarmStatus::Paused;
+    run.pause_reason = Str::from_static("Paused by owner");
+    for node in &mut run.nodes {
+        if node.phase == NodePhase::Working {
+            node.phase = NodePhase::Hibernated;
+        }
+    }
+    true
+}
+
+fn apply_resume_action(snapshot: &mut StageSwarmSnapshot, run_id: &Str) -> bool {
+    let Some(run) = snapshot.runs.iter_mut().find(|r| r.run_id == *run_id) else {
+        return false;
+    };
+    if run.status != StageSwarmStatus::Paused {
+        return false;
+    }
+    run.status = StageSwarmStatus::Running;
+    run.pause_reason = Str::empty();
+    for node in &mut run.nodes {
+        if node.phase == NodePhase::Hibernated {
+            node.phase = NodePhase::Working;
+        }
+    }
+    true
+}
+
+fn apply_stop_action(snapshot: &mut StageSwarmSnapshot, run_id: &Str) -> bool {
+    let Some(run) = snapshot.runs.iter_mut().find(|r| r.run_id == *run_id) else {
+        return false;
+    };
+    if run.status == StageSwarmStatus::Completed {
+        return false;
+    }
+    run.status = StageSwarmStatus::Completed;
+    run.pause_reason = Str::empty();
+    for node in &mut run.nodes {
+        if matches!(node.phase, NodePhase::Working | NodePhase::Hibernated | NodePhase::Queued) {
+            node.phase = NodePhase::Done;
+        }
+    }
+    true
+}
+
+fn apply_directive_action(
+    snapshot: &mut StageSwarmSnapshot,
+    run_id: &Str,
+    target_node: Option<&NodeId>,
+    message: &Str,
+) -> bool {
+    let trimmed = message.as_str().trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let Some(run) = snapshot.runs.iter_mut().find(|r| r.run_id == *run_id) else {
+        return false;
+    };
+    let seq = run.board.last().map_or(1, |post| post.seq.saturating_add(1));
+    let body = target_node.map_or_else(|| Str::copy_str(trimmed), |node| text!("@{}: {trimmed}", node.as_str()));
+    run.board.push(StageSwarmBoardPost {
+        seq,
+        author: Str::from_static("owner"),
+        kind: Str::from_static("directive"),
+        body,
+        image_blob: None,
+        artifact_digests: Vec::new(),
+    });
+    true
+}
+
+fn apply_inject_gate_action(
+    snapshot: &mut StageSwarmSnapshot,
+    run_id: &Str,
+    stage_id: &StageId,
+    after_node: &NodeId,
+    role: &Str,
+) -> bool {
+    let Some(run) = snapshot.runs.iter_mut().find(|r| r.run_id == *run_id) else {
+        return false;
+    };
+    let card = critique_card_for_role(role.as_str());
+    let gate_num = run.nodes.len() + 1;
+    let gate_id = NodeId(text!("injected-gate-{gate_num}"));
+    let slot = SlotConfig {
+        transport: SlotTransport::default(),
+        model: Str::from_static("default"),
+        effort: Str::from_static("high"),
+        fence: card.fence,
+    };
+    let (provider, model, effort, fence_label) = extract_slot_fields(&slot);
+    run.graph_version = run.graph_version.saturating_add(1);
+    run.nodes.push(StageSwarmNode {
+        id: gate_id.clone(),
+        stage_id: stage_id.clone(),
+        title: card.title.clone(),
+        kind: StageSwarmNodeKind::ExpertGate,
+        phase: NodePhase::Idle,
+        branch: None,
+        target_slice: Str::empty(),
+        provider,
+        model,
+        effort,
+        fence_label,
+        critique_title: card.title,
+        critique_checklist: card.checklist,
+        last_verdict: Str::empty(),
+        last_summary: Str::from_static("Injected live via + edge control"),
+        oracles: Vec::new(),
+        turns_run: 0,
+        rework_count: 0,
+        artifact_digests: Vec::new(),
+    });
+
+    let split_edge =
+        run.edges.iter().position(|edge| edge.from == *after_node && edge.condition != EdgeCondition::Rework);
+    if let Some(pos) = split_edge {
+        let existing = run.edges.remove(pos);
+        run.edges.push(StageSwarmEdge {
+            id: EdgeId(text!("edge-in-{gate_num}")),
+            from: existing.from,
+            to: gate_id.clone(),
+            condition: existing.condition,
+        });
+        run.edges.push(StageSwarmEdge {
+            id: EdgeId(text!("edge-out-{gate_num}")),
+            from: gate_id,
+            to: existing.to,
+            condition: EdgeCondition::Pass,
+        });
+    } else {
+        run.edges.push(StageSwarmEdge {
+            id: EdgeId(text!("edge-in-{gate_num}")),
+            from: after_node.clone(),
+            to: gate_id,
+            condition: EdgeCondition::Always,
+        });
+    }
+    true
+}
+
+fn apply_update_model_action(
+    snapshot: &mut StageSwarmSnapshot,
+    run_id: &Str,
+    node_id: &NodeId,
+    provider: &Str,
+    model: &Str,
+    effort: &Str,
+) -> bool {
+    let Some(run) = snapshot.runs.iter_mut().find(|r| r.run_id == *run_id) else {
+        return false;
+    };
+    let Some(node) = run.nodes.iter_mut().find(|n| n.id == *node_id) else {
+        return false;
+    };
+    node.provider = provider.clone();
+    node.model = model.clone();
+    node.effort = effort.clone();
+    run.graph_version = run.graph_version.saturating_add(1);
+    true
+}
+
+fn apply_resolve_suggestion_action(
+    snapshot: &mut StageSwarmSnapshot,
+    run_id: &Str,
+    suggestion_id: &Str,
+    resolution: SuggestionResolution,
+) -> bool {
+    let Some(run) = snapshot.runs.iter_mut().find(|r| r.run_id == *run_id) else {
+        return false;
+    };
+    let Some(suggestion) = run.suggestions.iter_mut().find(|item| item.suggestion_id == *suggestion_id) else {
+        return false;
+    };
+    let next_status = match resolution {
+        SuggestionResolution::Promoted => SuggestionStatus::Promoted,
+        SuggestionResolution::Dismissed => SuggestionStatus::Dismissed,
+    };
+    if suggestion.status == next_status {
+        return false;
+    }
+    suggestion.status = next_status;
+    true
+}
+
+fn apply_answer_fork_action(
+    snapshot: &mut StageSwarmSnapshot,
+    run_id: &Str,
+    fork_id: &Str,
+    choice: &Str,
+    approve_advance: bool,
+) -> bool {
+    let Some(run) = snapshot.runs.iter_mut().find(|r| r.run_id == *run_id) else {
+        return false;
+    };
+    let before = run.active_forks.len();
+    run.active_forks.retain(|fork| fork.fork_id != *fork_id);
+    if run.active_forks.len() == before {
+        return false;
+    }
+    let seq = run.board.last().map_or(1, |post| post.seq.saturating_add(1));
+    let verb = if approve_advance {
+        "Approved"
+    } else {
+        "Rework"
+    };
+    run.board.push(StageSwarmBoardPost {
+        seq,
+        author: Str::from_static("owner"),
+        kind: Str::from_static("taste-fork"),
+        body: text!("{verb} fork {}: {}", fork_id.as_str(), choice.as_str()),
+        image_blob: None,
+        artifact_digests: Vec::new(),
+    });
+    if run.status == StageSwarmStatus::Paused {
+        run.status = StageSwarmStatus::Running;
+        run.pause_reason = Str::empty();
+    }
+    true
+}
+
+fn apply_archive_flag(snapshot: &mut StageSwarmSnapshot, run_id: &Str, archived: bool) -> bool {
+    let Some(run) = snapshot.runs.iter_mut().find(|r| r.run_id == *run_id) else {
+        return false;
+    };
+    if run.archived == archived {
+        return false;
+    }
+    run.archived = archived;
+    true
+}
+
+/// Returns the short category label for an Advisor Suggestion Table row.
+#[must_use]
+pub const fn suggestion_category_label(category: SuggestionCategory) -> &'static str {
+    match category {
+        SuggestionCategory::Perf => "Perf",
+        SuggestionCategory::Boilerplate => "Boilerplate",
+        SuggestionCategory::Simplify => "Simplify",
+        SuggestionCategory::Consistency => "Consistency",
+    }
+}

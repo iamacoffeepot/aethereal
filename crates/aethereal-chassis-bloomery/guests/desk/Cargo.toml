@@ -33,6 +33,7 @@ aethereal-bloomery-llm = { path = "../../../aethereal-bloomery-llm" }
 aethereal-bloomery-program = { path = "../../../aethereal-bloomery-program", default-features = false }
 aethereal-bloomery-reactor = { path = "../../../aethereal-bloomery-reactor", default-features = false, features = ["mail"] }
 aethereal-bloomery-stage = { path = "../stage" }
+aethereal-bloomery-swarm = { path = "../../../aethereal-bloomery-swarm", default-features = false }
 aethereal-bloomery-tree = { path = "../../../aethereal-bloomery-tree", default-features = false, features = ["git", "programs"] }
 aethereal-bloomery-views = { path = "../views", default-features = false }
 aethereal-data = { path = "../../../aethereal-data" }

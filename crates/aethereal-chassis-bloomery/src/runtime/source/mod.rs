@@ -42,6 +42,7 @@
 
 mod cache;
 mod deploy;
+mod diff;
 mod links;
 
 pub use deploy::linked as linked_build;
@@ -58,6 +59,7 @@ use aethereal_bloomery_programs::{
     PublishBuild, WorkspaceCommitted,
 };
 use aethereal_bloomery_reactor::{QueryView, Reactors, View, ViewName, ViewQueried, to_bare};
+use aethereal_bloomery_stage::DiffBranch;
 use aethereal_bloomery_tree::{Commit, MergeStep, Tree, TreeMerge, is_ancestor, merge_base, merge_trees};
 use aethereal_bloomery_views::{
     BRANCH_PREFIX, BranchHead, BranchQuery, BranchSnapshot, BranchView, BuildDeployed, BuildQuery, BuildView,
@@ -69,6 +71,7 @@ use aethereal_library::{BytesPublished, Library, PublishBytes};
 use aethereal_tools::{Call, Called, Tool, ToolSheet, ToolSpec, Tooling};
 use core::fmt::{Display, Write as _};
 use core::mem;
+use diff::DiffStage;
 use links::{LinkStage, ListLinksStage, SyncLinksStage, UnlinkStage};
 use std::collections::BTreeMap;
 
@@ -107,6 +110,8 @@ enum Wanted {
     Commit(Ref<Commit>),
     /// A directory a merge walks.
     Tree(Ref<Tree>),
+    /// A file blob read during `diff_branch`.
+    Blob(Ref<Blob>),
     /// The module of a deploy's build, by its place among the deploy's modules.
     Module(u32),
     /// The release a rollback deploys the screens of.
@@ -173,6 +178,8 @@ enum Work {
         follow_only: bool,
         stage: Box<SyncLinksStage>,
     },
+    /// `diff_branch` (strictly read-only).
+    Diffing { branch: Symbol, base: Symbol, stage: Box<DiffStage> },
     /// Appending `batch`, to answer `output` once committed.
     Appending { batch: Bytes, output: Vec<u8> },
 }
@@ -186,6 +193,7 @@ impl Work {
             Self::Unlinking { stage, .. } => stage.cache_mut(),
             Self::ListingLinks { stage, .. } => stage.cache_mut(),
             Self::SyncingLinks { stage, .. } => stage.cache_mut(),
+            Self::Diffing { stage, .. } => stage.cache_mut(),
             Self::Deploying {
                 stage: DeployStage::Tracing { cache, .. } | DeployStage::Sourcing { cache, .. }, ..
             } => Some(cache),
@@ -336,6 +344,14 @@ impl SourceTools {
                 committable(branch)?;
                 Ok(Work::Unlinking { branch, local_path, stage: Box::new(UnlinkStage::Heads) })
             }),
+            DiffBranch::NAME => read::<DiffBranch>(input).and_then(|DiffBranch { branch, base }| {
+                let branch = symbol(&branch)?;
+                let base = match base {
+                    Some(name) if !name.as_str().trim().is_empty() => symbol(&name)?,
+                    _ => MAIN_SOURCE.symbol(),
+                };
+                Ok(Work::Diffing { branch, base, stage: Box::new(DiffStage::Heads) })
+            }),
             other => Err(text!("Bloomery's source has no tool named `{other}`")),
         };
         let work = match work {
@@ -401,7 +417,8 @@ impl SourceTools {
             | Work::Linking { .. }
             | Work::Unlinking { .. }
             | Work::ListingLinks { .. }
-            | Work::SyncingLinks { .. } => {
+            | Work::SyncingLinks { .. }
+            | Work::Diffing { .. } => {
                 let heads = match turn.view_answer::<BranchView>(answered) {
                     Ok(heads) => heads,
                     Err(why) => return refuse(held, &why, turn),
@@ -430,7 +447,7 @@ impl SourceTools {
         turn: &mut Turn<'_, Self>,
     ) -> Result<(), Fault> {
         match wanted {
-            Wanted::Commit(_) | Wanted::Tree(_) => self.kept(call, wanted, answered, turn),
+            Wanted::Commit(_) | Wanted::Tree(_) | Wanted::Blob(_) => self.kept(call, wanted, answered, turn),
             Wanted::Module(index) => self.fetched(call, index, answered, turn),
             Wanted::Release(release) => self.shipped(call, release, answered, turn),
         }
@@ -534,6 +551,9 @@ impl SourceTools {
             }
             Wanted::Tree(tree) => {
                 turn.artifact::<Tree>(tree.digest(), answered).map(|read| cache.keep_tree(tree, read))
+            }
+            Wanted::Blob(blob) => {
+                turn.artifact::<Blob>(blob.digest(), answered).map(|read| cache.keep_blob(blob, read))
             }
             Wanted::Module(_) | Wanted::Release(_) => Ok(()),
         };
@@ -683,6 +703,7 @@ impl Tool for SourceTools {
             ToolSheet::json_spec::<LinkBranch>(),
             ToolSheet::json_spec::<SyncLink>(),
             ToolSheet::json_spec::<UnlinkBranch>(),
+            ToolSheet::json_spec::<DiffBranch>(),
         ]
     }
 
@@ -791,6 +812,10 @@ fn headed(work: Work, heads: &BranchSnapshot, call: u64, turn: &mut Turn<'_, Sou
             let next = links::start_sync_links(branch, local_path.clone(), follow_only, heads)?;
             Ok(Headed::Work(Box::new(Work::SyncingLinks { branch, local_path, follow_only, stage: Box::new(next) })))
         }
+        Work::Diffing { branch, base, stage } if matches!(*stage, DiffStage::Heads) => {
+            let next = diff::start_diff(branch, base, heads)?;
+            Ok(Headed::Work(Box::new(Work::Diffing { branch, base, stage: Box::new(next) })))
+        }
         other => Ok(Headed::Work(Box::new(other))),
     }
 }
@@ -804,6 +829,7 @@ fn step(work: &mut Work, call: u64, turn: &mut Turn<'_, SourceTools>) -> Result<
         Work::Unlinking { stage, .. } => links::step_unlink(stage, call, turn),
         Work::ListingLinks { stage, .. } => links::step_list_links(stage, call, turn),
         Work::SyncingLinks { stage, .. } => links::step_sync_links(stage, call, turn),
+        Work::Diffing { stage, .. } => diff::step_diff(stage, call, turn),
         Work::Listing | Work::Creating { .. } | Work::Committing { .. } | Work::Appending { .. } => Ok(Next::Wait),
     }
 }

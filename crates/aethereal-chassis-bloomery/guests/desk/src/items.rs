@@ -102,6 +102,8 @@ pub enum StageLens {
     Game,
     /// Isolated UI Scratchpad / Corkboard `Pinned` guest crate (`guests/scratchpad`) fills the Stage Well.
     Scratchpad,
+    /// Interactive Center Stage Swarm Topology Map (`SwarmStage`).
+    Swarm,
     /// Full-width Stage Well Code Review for `patch_id`, toggled between `Diff` (`false`) and `Live Preview` (`true`).
     Review { patch_id: u64, live_preview: bool },
     /// Full-width Stage Well Agent transcript view for `agent_id` while the dock snaps back to Main.
@@ -119,6 +121,8 @@ pub enum DrawerTab {
     /// Multi-tab project agent chat.
     #[default]
     Chat,
+    /// Multi-stage swarm graph inspector, Stage Outcomes, Board, and Advisor table.
+    Swarm,
     /// Background workers & ready-to-review patches.
     Queue,
     /// Live workspace source tree & file viewer.
@@ -208,6 +212,8 @@ pub struct ProjectSidebarItem {
     pub dot_colour: Colour,
     pub meta: Str,
     pub has_meta: bool,
+    pub swarm_badge: Str,
+    pub has_swarm_badge: bool,
     pub subtabs: Vec<ProjectSubtabItem>,
     pub agents: Vec<SidebarAgentItem>,
 }

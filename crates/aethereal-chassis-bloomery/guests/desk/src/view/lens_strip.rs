@@ -37,6 +37,18 @@ aethereal_ui::subview! { LensStrip for Desk, ui,
                 }
             }
             Column { style: lens_tab_divider(self.theme) }
+            Column { style: lens_tab_shell(self.theme, self.is_swarm_lens_active()),
+                Column { style: lens_tab_top_bar(self.theme, self.is_swarm_lens_active()) }
+                Row { style: lens_tab_body,
+                    Button {
+                        name: lens_swarm_tab,
+                        style: lens_tab_btn { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                        click => self.select_swarm_lens(),
+                        Text { style: lens_tab_text(self.theme, self.is_swarm_lens_active()), "Swarm" }
+                    }
+                }
+            }
+            Column { style: lens_tab_divider(self.theme) }
             Column { show: self.has_open_review_tab(), style: lens_tab_shell(self.theme, self.is_review_lens_active()) { hover_background: self.sidebar_hover_bg() },
                 Column { style: lens_tab_top_bar(self.theme, self.is_review_lens_active()) }
                 Row { style: lens_tab_body,
