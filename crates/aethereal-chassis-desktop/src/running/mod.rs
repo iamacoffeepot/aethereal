@@ -17,7 +17,7 @@ use crate::audio::{AudioInactiveReason, AudioOutput};
 use crate::gpu::{Screen, ServedScreen};
 use crate::redrawing::Hold;
 use crate::serving::{Acquired, Drawing};
-use aethereal_chassis_headless::{Exit, Monotonic};
+use aethereal_chassis_headless::{Exit, Monotonic, Timer};
 use aethereal_substrate::{Clock, Lifecycle, ProgramError, Settled};
 use aethereal_window::{Hosting, MadeCursors, WindowId as AetherealWindowId};
 use core::error::Error;
@@ -266,6 +266,7 @@ struct Running {
     pacing: Pacing,
     redraws: Redraws,
     undrawn: Undrawn,
+    idle_pacing: Option<Timer>,
     flight: Flight,
     snapshot: EngineSnapshot,
     deferred: DeferredEvents,
@@ -441,6 +442,7 @@ impl App {
             pacing,
             redraws: Redraws::Unheard,
             undrawn: Undrawn::Unplanned,
+            idle_pacing: None,
             flight: Flight::Idle,
             snapshot,
             deferred: DeferredEvents::default(),
@@ -501,23 +503,33 @@ impl Running {
     /// surface events, and records whether lookahead or another settle pass is needed.
     fn on_done(&mut self, done: Done) {
         self.flight = Flight::Idle;
-        if done.resumed() && self.pacing.follows() {
-            self.drawing.ask_next();
+        if done.resumed() {
+            self.idle_pacing = None;
+            if self.pacing.follows() {
+                self.drawing.ask_next();
+            }
         }
         match done {
             Done::Frame { acquired, snapshot, .. } => {
                 self.snapshot = snapshot;
-                self.drawing.serve(self.clock.nanos());
+                let now = self.clock.nanos();
+                let presented = self.drawing.serve(now);
                 self.undrawn.drawn();
-                if self.pacing.follows() {
-                    self.drawing.ask_next();
-                }
                 let had_resize = self.flush_deferred();
-                let steady = acquired == Acquired::Steady && !had_resize;
-                let undrawn = self.drawing.awaits_undrawn();
-                let follows = self.pacing.follows();
-                if steady && undrawn && follows {
-                    self.lookahead_due = true;
+                if presented || had_resize || self.drawing.is_dirty() {
+                    self.idle_pacing = None;
+                    if self.pacing.follows() {
+                        self.drawing.ask_next();
+                    }
+                    let steady = presented && acquired == Acquired::Steady && !had_resize;
+                    let undrawn = self.drawing.awaits_undrawn();
+                    let follows = self.pacing.follows();
+                    if steady && undrawn && follows {
+                        self.lookahead_due = true;
+                    }
+                } else {
+                    let budget_nanos = self.drawing.budget.nanos();
+                    self.idle_pacing = Some(Timer::new(now.saturating_add(budget_nanos), budget_nanos));
                 }
                 self.settle_need = SettleNeed::Due;
                 self.woken_while_busy = false;
@@ -525,7 +537,7 @@ impl Running {
             Done::Held { drawn, snapshot, .. } => {
                 self.snapshot = snapshot;
                 if drawn {
-                    self.drawing.serve(self.clock.nanos());
+                    let _ = self.drawing.serve(self.clock.nanos());
                     self.drawing.finish();
                 }
                 let _ = self.flush_deferred();
@@ -538,6 +550,12 @@ impl Running {
                     self.drawing.finish();
                 }
                 let _ = self.flush_deferred();
+                if self.idle_pacing.is_some() && self.drawing.is_dirty() {
+                    self.idle_pacing = None;
+                    if self.pacing.follows() {
+                        self.drawing.ask_next();
+                    }
+                }
                 self.settle_need = SettleNeed::Due;
                 self.woken_while_busy = false;
             }
@@ -547,6 +565,12 @@ impl Running {
                     self.drawing.finish();
                 }
                 let _ = self.flush_deferred();
+                if self.idle_pacing.is_some() && self.drawing.is_dirty() {
+                    self.idle_pacing = None;
+                    if self.pacing.follows() {
+                        self.drawing.ask_next();
+                    }
+                }
                 self.last_settled = settled;
                 let woke = mem::take(&mut self.woken_while_busy);
                 self.settle_need = if !settled || woke {
@@ -596,8 +620,14 @@ impl Running {
             if !is_lookahead {
                 self.redraws = Redraws::Unheard;
             }
-            if self.try_start_frame(now) {
-                return Next::Wait;
+            let skip_idle_redraw = !is_lookahead && self.idle_pacing.is_some() && !self.drawing.is_dirty();
+            if !skip_idle_redraw {
+                if self.drawing.is_dirty() {
+                    self.idle_pacing = None;
+                }
+                if self.try_start_frame(now) {
+                    return Next::Wait;
+                }
             }
         }
 
@@ -694,6 +724,24 @@ impl Running {
 
     /// What the loop does next while the program runs on its real clock.
     fn paced(&mut self, now: u64) -> Next {
+        if self.idle_pacing.is_some() {
+            if self.drawing.is_dirty() {
+                self.idle_pacing = None;
+                if self.pacing.follows() {
+                    self.drawing.ask_next();
+                    return Next::Wait;
+                }
+            } else if let Some(timer) = &mut self.idle_pacing {
+                if timer.fires(now) {
+                    if self.engine.send(Order::UndrawnCycle { now }) {
+                        self.flight = Flight::Settling { started_nanos: now };
+                        return Next::Wait;
+                    }
+                    return Next::End(Err(Failed::Unended));
+                }
+                return Next::LookAt(timer.due());
+            }
+        }
         match self.pacing.due(now) {
             Due::Asked => self.unasked(now),
             Due::Now => {

@@ -292,7 +292,10 @@ impl Renderer {
             (fits, desc)
         });
         let (made, (width, height, depth), format) = match written {
-            Owned::Mine((true, desc)) => desc,
+            Owned::Mine((true, desc)) => {
+                kept.mark_dirty();
+                desc
+            }
             Owned::Mine((false, _)) => {
                 turn.log(
                     Level::Warn,
@@ -426,7 +429,10 @@ impl Renderer {
             length.map(|_| (instances.buffer.clone(), instances.held.stride))
         });
         let (buffer, stride) = match written {
-            Owned::Mine(Ok(written)) => written,
+            Owned::Mine(Ok(written)) => {
+                kept.mark_dirty();
+                written
+            }
             Owned::Mine(Err(why)) => {
                 turn.log(Level::Warn, format_args!("{:?} was not written: {why:?}", write.instances));
                 return Ok(());
@@ -486,7 +492,10 @@ impl Renderer {
             (fits, uniforms.buffer.clone())
         });
         let buffer = match written {
-            Owned::Mine((true, buffer)) => buffer,
+            Owned::Mine((true, buffer)) => {
+                kept.mark_uniform_dirty(write.uniforms.id);
+                buffer
+            }
             Owned::Mine((false, _)) => {
                 turn.log(Level::Warn, format_args!("{:?} was not written: it lies outside them", write.uniforms));
                 return Ok(());
@@ -551,7 +560,10 @@ impl Renderer {
             (fits, storage.buffer.clone())
         });
         let buffer = match written {
-            Owned::Mine((true, buffer)) => buffer,
+            Owned::Mine((true, buffer)) => {
+                kept.mark_dirty();
+                buffer
+            }
             Owned::Mine((false, _)) => {
                 turn.log(Level::Warn, format_args!("{:?} was not written: it lies outside it", write.storage));
                 return Ok(());
@@ -607,6 +619,7 @@ impl Renderer {
         let released = kept.release(release, by);
         if matches!(released, Owned::Mine(())) {
             kept.mark_queue_release();
+            kept.mark_dirty();
         }
         let held = kept.reorder_after_release();
         log_held(turn, &held);

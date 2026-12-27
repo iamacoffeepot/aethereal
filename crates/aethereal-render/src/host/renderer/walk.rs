@@ -28,9 +28,11 @@ pub(super) struct Walk {
     binds: Vec<u64>,
     stored: Vec<(PassName, u64)>,
     textures_3d: Vec<(PassName, u64)>,
+    uniforms: Vec<u64>,
     targets: Vec<Image>,
     targets_bytes: u64,
     size: Size,
+    dirty: bool,
 }
 
 /// One target of a frame, made: one texture, which a pass draws into and a later pass reads, or for a target of
@@ -218,11 +220,11 @@ impl Walk {
             steps.push(step);
             written.extend(pass.does.written_targets());
         }
-        let EffectBindings { binds, stored, textures_3d } = effect_bindings(&create.passes);
+        let EffectBindings { binds, stored, textures_3d, uniforms } = effect_bindings(&create.passes);
 
         let targets_bytes = bytes_of(&targets);
 
-        Ok(Self { create, end, steps, binds, stored, textures_3d, targets, targets_bytes, size })
+        Ok(Self { create, end, steps, binds, stored, textures_3d, uniforms, targets, targets_bytes, size, dirty: true })
     }
 
     /// The texture it ends on, by its id: none for a window's main frame or a compute-only frame.
@@ -278,6 +280,37 @@ impl Walk {
     /// The 3D textures its effects bind, by id, each beside the pass that binds it, which reads it.
     pub fn textures_3d(&self) -> &[(PassName, u64)] {
         &self.textures_3d
+    }
+
+    /// Whether every pass in this offscreen texture frame is a pure uniform-driven effect with no external texture or
+    /// storage reads, so its output is unchanged until one of its bound uniform buffers or its size changes.
+    pub fn is_pure_uniform_effect(&self) -> bool {
+        matches!(self.end, End::Texture { .. })
+            && !self.steps.is_empty()
+            && self.steps.iter().all(|step| matches!(step, Step::Effect { .. }))
+            && self.binds.is_empty()
+            && self.stored.is_empty()
+            && self.textures_3d.is_empty()
+    }
+
+    /// Whether this offscreen frame needs to execute in the current render cycle.
+    pub fn should_run(&self) -> bool {
+        self.dirty || !self.is_pure_uniform_effect()
+    }
+
+    /// Whether any effect pass in this frame binds the uniform buffer `uniforms`.
+    pub fn uses_uniform(&self, uniforms: u64) -> bool {
+        self.uniforms.contains(&uniforms)
+    }
+
+    /// Marks this frame as needing re-execution on the next render cycle.
+    pub const fn mark_dirty(&mut self) {
+        self.dirty = true;
+    }
+
+    /// Marks this frame clean after its passes have been recorded and submitted.
+    pub const fn mark_clean(&mut self) {
+        self.dirty = false;
     }
 
     /// How many passes it runs.
@@ -385,6 +418,7 @@ impl Walk {
         if let End::Texture { view: ended, .. } = &mut self.end {
             *ended = view;
         }
+        self.dirty = true;
         self.fit(device, size);
     }
 
@@ -417,18 +451,20 @@ impl Walk {
     }
 }
 
-/// Resources bound by effect passes of a frame: 2D textures, storage buffers, and 3D textures.
+/// Resources bound by effect passes of a frame: 2D textures, storage buffers, 3D textures, and uniform buffers.
 struct EffectBindings {
     binds: Vec<u64>,
     stored: Vec<(PassName, u64)>,
     textures_3d: Vec<(PassName, u64)>,
+    uniforms: Vec<u64>,
 }
 
-/// Collects the 2D textures, storage buffers, and 3D textures bound by effect passes of a frame.
+/// Collects the 2D textures, storage buffers, 3D textures, and uniform buffers bound by effect passes of a frame.
 fn effect_bindings(passes: &[PassSpec]) -> EffectBindings {
     let mut binds = Vec::new();
     let mut stored = Vec::new();
     let mut textures_3d = Vec::new();
+    let mut uniforms = Vec::new();
     for pass in passes {
         let Does::Effect { bindings, .. } = &pass.does else {
             continue;
@@ -438,12 +474,13 @@ fn effect_bindings(passes: &[PassSpec]) -> EffectBindings {
                 Resource::Texture(texture) => binds.push(texture.id),
                 Resource::Storage(storage) => stored.push((pass.name, storage.id)),
                 Resource::Texture3d(texture) => textures_3d.push((pass.name, texture.raw())),
-                Resource::Uniforms(_) | Resource::Sampler(_) | Resource::ComparisonSampler(_) => {}
+                Resource::Uniforms(uniform) => uniforms.push(uniform.id),
+                Resource::Sampler(_) | Resource::ComparisonSampler(_) => {}
             }
         }
     }
 
-    EffectBindings { binds, stored, textures_3d }
+    EffectBindings { binds, stored, textures_3d, uniforms }
 }
 
 /// The bytes of `targets`, each texture of each (ADR-0053).

@@ -209,6 +209,8 @@ pub struct Desk {
     expanded_worker: ExpandedWorker,
     #[upgrade(reset = StageRectSync::Unsynced)]
     stage_rect_sync: StageRectSync,
+    #[upgrade(reset = true)]
+    backdrop_visible: bool,
     pub state: DeskState,
     pub now_nanos: u64,
     wall_now_secs: u64,
@@ -662,6 +664,7 @@ impl Desk {
             active_lens: StageLens::Game,
             expanded_worker: ExpandedWorker::None,
             stage_rect_sync: StageRectSync::Unsynced,
+            backdrop_visible: true,
             state: DeskState::default(),
             now_nanos: 0,
             wall_now_secs: turn.wall_time().secs(),

@@ -66,8 +66,7 @@ impl Renderer {
         // exist and none was handed a frame, the cycle is skipped (ADR-0026, ADR-0045). When no windows are open at all
         // (headless), offscreen texture and compute-only frames still run on `Render`.
         let frames = kept.ordered(handed);
-        let has_headless_work = kept.windows.is_empty() && !kept.order.is_empty();
-        if frames.is_empty() && !has_headless_work {
+        if !self.needs_render(kept, &frames) {
             kept.flush_undrawn_queue(&device, &queue);
             return self.handle_undrawn_cycle(render.elapsed_nanos, budget, now, turn);
         }
@@ -133,6 +132,7 @@ impl Renderer {
             let timings = mem::take(&mut self.owed.timings);
             self.owed.timing.extend(timings.into_iter().map(|held| (read, held)));
         }
+        self.settle_dirty(kept, &frames, wanted.is_none(), empty_timings);
         // Asked once the frames are submitted, so a frame drawn is presented however its answers fare.
         let presenting = turn.open(&mut self.presenting)?;
         for (window, _) in &frames {
@@ -171,6 +171,43 @@ pub(super) enum Told {
 }
 
 impl Renderer {
+    /// Whether this `Render` cycle has pending mutations, dispatches, probes, readbacks, timings, or window size
+    /// changes that require recording and submitting GPU work.
+    fn needs_render(&self, kept: &Kept, frames: &[(WindowId, wgpu::Texture)]) -> bool {
+        let has_headless_work = kept.windows.is_empty() && !kept.order.is_empty();
+        if frames.is_empty() && !has_headless_work {
+            return false;
+        }
+        kept.is_dirty()
+            || kept.has_active_dispatches()
+            || kept.has_pending_probes(frames)
+            || !self.owed.frames.is_empty()
+            || !self.owed.timings.is_empty()
+            || frames.iter().any(|(window, frame)| {
+                kept.window_needs_draw(*window, Size { width: frame.width(), height: frame.height() })
+            })
+    }
+
+    /// Marks offscreen frames clean and clears the renderer's dirty flag when no further work remains queued.
+    fn settle_dirty(
+        &self,
+        kept: &mut Kept,
+        frames: &[(WindowId, wgpu::Texture)],
+        text_idle: bool,
+        empty_timings: bool,
+    ) {
+        kept.mark_offscreen_clean();
+        if text_idle
+            && !kept.has_active_dispatches()
+            && !kept.has_pending_probes(frames)
+            && self.owed.frames.is_empty()
+            && (self.owed.timings.is_empty() || empty_timings)
+            && kept.all_shown_drawn(frames)
+        {
+            kept.clear_dirty();
+        }
+    }
+
     /// Prepares timestamp queries for this `Render` when any caller asked or subscribed to GPU times.
     pub(super) fn prepare_timings(
         &self,
@@ -184,6 +221,9 @@ impl Renderer {
         let timing = asked || subscribed;
         if !timing {
             return FrameTiming::Untimed;
+        }
+        if asked {
+            kept.mark_all_offscreen_dirty();
         }
         let passes = kept.stamps.prepare(device, kept.passes(views));
         if passes == 0 {
@@ -391,7 +431,7 @@ impl Kept {
     ) -> impl Iterator<Item = (Frame, &'a Walk)> + 'a {
         let offscreen = self.order.iter().filter_map(|id| {
             let walk = self.frames.get(*id)?;
-            Some((walk.frame(*id), walk))
+            walk.should_run().then(|| (walk.frame(*id), walk))
         });
         let mains = self.shown(windows).map(|(window, main)| (Frame::Main(window), main));
 

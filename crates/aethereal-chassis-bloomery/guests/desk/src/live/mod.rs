@@ -288,8 +288,19 @@ impl Desk {
         self.send_stage_command(&StageBusCommand::SetPaused(paused), turn)
     }
 
+    /// Notifies [`StageBus`] when an opaque center-stage overlay covers or reveals the back-layer void backdrop.
+    pub fn sync_backdrop_visibility(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let visible = !self.has_stage_well_overlay();
+        if self.backdrop_visible == visible {
+            return Ok(());
+        }
+        self.backdrop_visible = visible;
+        self.send_stage_command(&StageBusCommand::SetBackdropVisible(visible), turn)
+    }
+
     /// Synchronizes the logical-pixel [`StageRect`] with [`StageBus`] whenever framing state or viewport size changes.
     pub fn sync_stage_rect(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.sync_backdrop_visibility(turn)?;
         let next = self.computed_stage_rect();
         if self.stage_rect_sync.matches_rect(next) {
             return Ok(());

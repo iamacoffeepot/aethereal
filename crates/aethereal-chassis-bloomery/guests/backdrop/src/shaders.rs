@@ -75,20 +75,11 @@ fn trochoid(x: f32) -> f32 {
     return sin(x + 0.68 * s + 0.16 * sin(2.0 * x));
 }
 
-fn wave_profile(wx: f32, phase: f32, kx: f32, sr: f32, sl: f32, seed: f32) -> vec2<f32> {
-    let eps = 0.04;
-    let r0 = trochoid(wx * kx - phase * sr + seed);
-    let l0 = trochoid(wx * (kx * 0.76) + phase * sl - seed * 0.6);
-    let b0 = 0.58 + 0.42 * sin(wx * 0.29 + phase * 0.22 + seed);
-    let h0 = (0.64 * r0 + 0.36 * l0) * b0;
-
-    let wx1 = wx + eps;
-    let r1 = trochoid(wx1 * kx - phase * sr + seed);
-    let l1 = trochoid(wx1 * (kx * 0.76) + phase * sl - seed * 0.6);
-    let b1 = 0.58 + 0.42 * sin(wx1 * 0.29 + phase * 0.22 + seed);
-    let h1 = (0.64 * r1 + 0.36 * l1) * b1;
-
-    return vec2<f32>(h0, (h1 - h0) / eps);
+fn wave_height(wx: f32, phase: f32, kx: f32, sr: f32, sl: f32, seed: f32) -> f32 {
+    let r = trochoid(wx * kx - phase * sr + seed);
+    let l = trochoid(wx * (kx * 0.76) + phase * sl - seed * 0.6);
+    let b = 0.58 + 0.42 * sin(wx * 0.29 + phase * 0.22 + seed);
+    return (0.64 * r + 0.36 * l) * b;
 }
 
 fn eval_ukiyo_layer(
@@ -105,18 +96,26 @@ fn eval_ukiyo_layer(
     strength: f32,
     foam_scale: f32,
 ) -> vec4<f32> {
-    let prof = wave_profile(wx, phase, kx, sr, sl, seed);
+    let spray_reach = 0.045 * foam_scale;
+    if (v < base_v - amp - 0.020 - spray_reach) {
+        return vec4<f32>(-1.0, 0.0, 0.0, 0.0);
+    }
+
+    let h0 = wave_height(wx, phase, kx, sr, sl, seed);
+    let approx_dy = v - (base_v - amp * h0);
+    let spray_band = select(0.0, spray_reach, h0 > 0.35);
+    if (approx_dy < -0.020 - spray_band) {
+        return vec4<f32>(-1.0, 0.0, 0.0, 0.0);
+    }
+
     let detail = 0.014 * sin(wx * kx * 2.3 + phase * (sr + 0.15) + seed * 2.0)
                + 0.008 * (fbm(vec2<f32>(wx * 1.4 - phase * 0.22, seed)) - 0.5);
-    let crest_v = base_v - amp * prof.x - detail;
-    let slope = -amp * prof.y;
-
-    let dy = v - crest_v;
+    let dy = approx_dy + detail;
 
     if (dy < 0.0) {
-        if (dy > -0.045 * foam_scale && prof.x > 0.35) {
-            let spray_n = fbm(vec2<f32>(wx * 8.5 - phase * 1.2, (v - crest_v) * 45.0 + seed));
-            let falloff = 1.0 - smoothstep(0.0, 0.045 * foam_scale, -dy);
+        if (dy > -spray_reach && h0 > 0.35) {
+            let spray_n = fbm(vec2<f32>(wx * 8.5 - phase * 1.2, dy * 45.0 + seed));
+            let falloff = 1.0 - smoothstep(0.0, spray_reach, -dy);
             if (spray_n * falloff > 0.56) {
                 return vec4<f32>(0.22, 0.0, 0.0, 0.25);
             }
@@ -124,9 +123,13 @@ fn eval_ukiyo_layer(
         return vec4<f32>(-1.0, 0.0, 0.0, 0.0);
     }
 
+    let eps = 0.04;
+    let h1 = wave_height(wx + eps, phase, kx, sr, sl, seed);
+    let slope = -amp * ((h1 - h0) / eps);
+
     let angle = fract(atan2(slope * 2.2, 1.0) / 3.14159265 + 1.0);
     let foam_noise = fbm(vec2<f32>(wx * 4.2 - phase * 0.75 + seed, dy * 18.0));
-    let crest_energy = clamp(0.45 + 0.65 * prof.x, 0.2, 1.15);
+    let crest_energy = clamp(0.45 + 0.65 * h0, 0.2, 1.15);
     let foam_thick = (0.020 + 0.026 * foam_noise * crest_energy) * foam_scale;
 
     if (dy < foam_thick) {
@@ -139,7 +142,7 @@ fn eval_ukiyo_layer(
 
     let body = (dy - foam_thick) / depth;
     let under_crest_shadow = exp(-body * 2.4);
-    let rib_phase = dy * 82.0 - prof.x * 5.6 - sin(wx * 2.1 - phase * 0.45 + seed) * 2.6;
+    let rib_phase = dy * 82.0 - h0 * 5.6 - sin(wx * 2.1 - phase * 0.45 + seed) * 2.6;
     let ribs = 0.5 + 0.5 * sin(rib_phase);
     let rib_pattern = 0.42 + 0.58 * pow(ribs, 1.3);
 
@@ -339,29 +342,12 @@ fn shade(between: Between) -> @location(0) vec4<f32> {
         vec3<f32>(0.948, 0.936, 0.908) + vec3<f32>(grain * 0.014),
         is_soft,
     );
-    let washi_ink = select(
-        vec3<f32>(0.135, 0.130, 0.122),
-        vec3<f32>(0.340, 0.328, 0.308),
-        is_soft,
-    );
     let sumi_ground = select(
         vec3<f32>(0.086, 0.098, 0.133) + vec3<f32>(grain * 0.010),
         vec3<f32>(0.090, 0.102, 0.138) + vec3<f32>(grain * 0.008),
         is_soft,
     );
-    let sumi_ink = select(
-        vec3<f32>(0.480, 0.540, 0.660),
-        vec3<f32>(0.350, 0.400, 0.500),
-        is_soft,
-    );
     let ground_srgb = select(washi_ground, sumi_ground, is_dark);
-    let ink_srgb = select(washi_ink, sumi_ink, is_dark);
-    let focus_contrast = select(
-        select(0.92, 0.68, is_soft),
-        select(0.86, 0.64, is_soft),
-        is_dark,
-    );
-    let eff_contrast = clamp(focus_contrast * params.contrast, 0.10, 1.0);
 
     let cell_h = max(params.cell_height * params.scale, 6.0);
     let cell_w = cell_h * 0.54;
@@ -372,14 +358,17 @@ fn shade(between: Between) -> @location(0) vec4<f32> {
     let center_uv = clamp(((cell_idx + vec2<f32>(0.5, 0.5)) * cell_size) / res, vec2<f32>(0.0), vec2<f32>(1.0));
     let du = (cell_w * 0.26) / res.x;
     let dv = (cell_h * 0.26) / res.y;
-    let s0 = textureSample(field_tex, linear_sampler, center_uv);
-    let s1 = textureSample(field_tex, linear_sampler, clamp(center_uv + vec2<f32>( du,  dv), vec2<f32>(0.0), vec2<f32>(1.0)));
-    let s2 = textureSample(field_tex, linear_sampler, clamp(center_uv + vec2<f32>(-du,  dv), vec2<f32>(0.0), vec2<f32>(1.0)));
-    let s3 = textureSample(field_tex, linear_sampler, clamp(center_uv + vec2<f32>( du, -dv), vec2<f32>(0.0), vec2<f32>(1.0)));
-    let s4 = textureSample(field_tex, linear_sampler, clamp(center_uv + vec2<f32>(-du, -dv), vec2<f32>(0.0), vec2<f32>(1.0)));
-
-    let density = (s0.r * 2.0 + s1.r + s2.r + s3.r + s4.r) / 6.0;
-    let contour = max(s0.g, max(max(s1.g, s2.g), max(s3.g, s4.g)));
+    let s0 = textureSampleLevel(field_tex, linear_sampler, center_uv, 0.0);
+    var density = s0.r;
+    var contour = s0.g;
+    if (center_uv.y + dv >= 0.23) {
+        let s1 = textureSampleLevel(field_tex, linear_sampler, clamp(center_uv + vec2<f32>( du,  dv), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
+        let s2 = textureSampleLevel(field_tex, linear_sampler, clamp(center_uv + vec2<f32>(-du,  dv), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
+        let s3 = textureSampleLevel(field_tex, linear_sampler, clamp(center_uv + vec2<f32>( du, -dv), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
+        let s4 = textureSampleLevel(field_tex, linear_sampler, clamp(center_uv + vec2<f32>(-du, -dv), vec2<f32>(0.0), vec2<f32>(1.0)), 0.0);
+        density = (s0.r * 2.0 + s1.r + s2.r + s3.r + s4.r) / 6.0;
+        contour = max(s0.g, max(max(s1.g, s2.g), max(s3.g, s4.g)));
+    }
     let angle = s0.b;
     let semantic_row = i32(clamp(floor(s0.a * 6.0), 0.0, 5.0));
 
@@ -418,6 +407,10 @@ fn shade(between: Between) -> @location(0) vec4<f32> {
         }
     }
 
+    if (code <= 32u || ink_weight <= 0.0) {
+        return vec4<f32>(srgb_to_linear(ground_srgb), 1.0);
+    }
+
     let var_bold = select(
         0.0,
         mix(-0.025, 0.115, clamp(max(density, contour * 0.85), 0.0, 1.0)),
@@ -425,7 +418,27 @@ fn shade(between: Between) -> @location(0) vec4<f32> {
     );
     let optical_bias = params.weight_bias + var_bold;
     let cov = sample_msdf_ascii(code, local_uv, cell_h, optical_bias);
+    if (cov <= 0.0) {
+        return vec4<f32>(srgb_to_linear(ground_srgb), 1.0);
+    }
 
+    let washi_ink = select(
+        vec3<f32>(0.135, 0.130, 0.122),
+        vec3<f32>(0.340, 0.328, 0.308),
+        is_soft,
+    );
+    let sumi_ink = select(
+        vec3<f32>(0.480, 0.540, 0.660),
+        vec3<f32>(0.350, 0.400, 0.500),
+        is_soft,
+    );
+    let ink_srgb = select(washi_ink, sumi_ink, is_dark);
+    let focus_contrast = select(
+        select(0.92, 0.68, is_soft),
+        select(0.86, 0.64, is_soft),
+        is_dark,
+    );
+    let eff_contrast = clamp(focus_contrast * params.contrast, 0.10, 1.0);
     let blended_srgb = mix(ground_srgb, ink_srgb, cov * ink_weight * eff_contrast);
     return vec4<f32>(srgb_to_linear(blended_srgb), 1.0);
 }

@@ -21,6 +21,7 @@ use crate::host::Gpu;
 use crate::host::check::draw_list::Lists;
 use crate::rendering::{Release, Renderer};
 
+use crate::frame::Size;
 use crate::host::check::storage;
 use crate::host::made::{Ids, Made, Makers, Weighed, Weighs};
 use crate::mapping::{Mapped, Mapping};
@@ -37,6 +38,8 @@ use aethereal_data::{ActorId, Bound};
 use aethereal_window::{Probed, SubscribeProbes, Window, WindowId};
 use picking::Picker;
 use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use text::Texts;
 use walk::Walk;
 use watching::Watch;
@@ -116,6 +119,9 @@ pub struct Kept {
     /// Tracks whether `wgpu::Queue` has unflushed staging writes or deferred resource drops waiting for a submit/poll
     /// during undrawn window cycles.
     queue_work: QueueWork,
+    /// Shared dirty flag mirrored to [`Fronting`](crate::surface::Fronting): see [`Front`](crate::surface::Front) for
+    /// why cross-thread chassis pacing uses an atomic alongside the frame queue.
+    dirty: Arc<AtomicBool>,
 }
 
 /// Pending `wgpu::Queue` flush state across undrawn window cycles.
@@ -147,7 +153,7 @@ impl Renderer {
         // (ADR-0052), avoiding eager parsing and metrics encoding of unused faces during startup.
         let faces = Faces::lazy();
         let mut gpu = turn.take(config.gpu)?;
-        let front = turn.take(config.front)?;
+        let mut front = turn.take(config.front)?;
         let presenting = turn.take(config.presenting)?;
         let mapping = turn.take(config.mapping)?;
         let mapped = turn.take(config.mapped)?;
@@ -162,7 +168,8 @@ impl Renderer {
         }
         let probed: Vec<WindowId> = windows.iter().map(|windowed| windowed.window).collect();
         // Made before it is kept, as keeping it ends the borrow of the GPU opened.
-        let kept = Kept::new(opened.device(), windows, config.roots, faces);
+        let mut kept = Kept::new(opened.device(), windows, config.roots, faces);
+        kept.dirty = turn.open(&mut front)?.dirty_flag();
         let kept = turn.keep(kept)?;
         turn.subscribe::<Render>();
         for window in probed {
@@ -208,6 +215,7 @@ impl Renderer {
             return Ok(());
         }
         let held = kept.ended(maker);
+        kept.mark_dirty();
         log_held(turn, &held);
         // What the ended actor made to run once went with all it made, and no one is left to tell.
         self.untell_gone(turn)?;
@@ -228,6 +236,7 @@ impl Renderer {
         let kept = turn.open(&mut self.kept)?;
         if let Some(windowed) = kept.windows.iter_mut().find(|windowed| windowed.window == probed.window) {
             windowed.probing.heard(&probed);
+            kept.mark_dirty();
         }
 
         Ok(())
@@ -273,6 +282,7 @@ impl Kept {
             picker,
             stamps: StampPool::Unmade,
             queue_work: QueueWork::Clean,
+            dirty: Arc::new(AtomicBool::new(true)),
         }
     }
 
@@ -302,6 +312,68 @@ impl Kept {
         if matches!(device.poll(wgpu::PollType::Poll), Ok(wgpu::PollStatus::QueueEmpty) | Err(_)) {
             self.queue_work = QueueWork::Clean;
         }
+    }
+
+    /// Marks the renderer dirty so the next `Render` cycle draws and presents instead of skipping as idle.
+    pub fn mark_dirty(&self) {
+        self.dirty.store(true, Ordering::Release);
+    }
+
+    /// Clears the renderer dirty flag once all pending work has been drawn and submitted.
+    pub fn clear_dirty(&self) {
+        self.dirty.store(false, Ordering::Release);
+    }
+
+    /// Whether visual state changed since the last submitted frame.
+    #[must_use]
+    pub fn is_dirty(&self) -> bool {
+        self.dirty.load(Ordering::Acquire)
+    }
+
+    /// Marks the renderer and any offscreen pure-effect frame binding `uniforms` dirty.
+    pub fn mark_uniform_dirty(&mut self, uniforms: u64) {
+        self.mark_dirty();
+        self.frames.change_each(|walk| {
+            if walk.uses_uniform(uniforms) {
+                walk.mark_dirty();
+            }
+        });
+    }
+
+    /// Marks every offscreen frame dirty so an explicit `TimeFrame` ask records all offscreen passes.
+    pub fn mark_all_offscreen_dirty(&mut self) {
+        self.frames.change_each(Walk::mark_dirty);
+    }
+
+    /// Marks every offscreen frame clean after a submitted render cycle.
+    pub fn mark_offscreen_clean(&mut self) {
+        self.frames.change_each(Walk::mark_clean);
+    }
+
+    /// Whether any compute dispatch is alive (continuous or one-shot not yet executed).
+    #[must_use]
+    pub fn has_active_dispatches(&self) -> bool {
+        self.dispatches.iter().next().is_some()
+    }
+
+    /// Whether any window handed a frame this cycle has pending pinned pointer or pixel-inspect probes.
+    #[must_use]
+    pub fn has_pending_probes(&self, frames: &[(WindowId, wgpu::Texture)]) -> bool {
+        frames.iter().any(|(window, _)| self.windowed(*window).is_some_and(|w| w.probing.has_pending()))
+    }
+
+    /// Whether `window` has never been drawn or its handed swapchain `size` changed since its last draw.
+    #[must_use]
+    pub fn window_needs_draw(&self, window: WindowId, size: Size) -> bool {
+        self.windowed(window).is_some_and(|windowed| !windowed.drawn_once || self.main_of(windowed).size() != size)
+    }
+
+    /// Whether every currently shown window was handed a frame in `frames`.
+    #[must_use]
+    pub fn all_shown_drawn(&self, frames: &[(WindowId, wgpu::Texture)]) -> bool {
+        self.windows.iter().all(|windowed| {
+            windowed.shown == frames::Shown::Hidden || frames.iter().any(|(window, _)| *window == windowed.window)
+        })
     }
 }
 
@@ -333,6 +405,7 @@ impl Renderer {
         self.kept_for(turn, |kept, maker| {
             let id = kept.ids.next();
             keep(kept, id, maker);
+            kept.mark_dirty();
             id
         })
     }

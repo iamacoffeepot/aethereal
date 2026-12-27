@@ -6,6 +6,7 @@ use aethereal_actor::Resource;
 use aethereal_window::WindowId;
 use crossbeam_queue::{ArrayQueue, SegQueue};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The render root's end of the front its chassis hands it each frame through: a slot for each window, keyed by the
 /// window's id, each holding at most one frame, the texture of that window's surface to draw this cycle into (ADR-0019:
@@ -22,6 +23,10 @@ pub struct Front {
     slots: Vec<(WindowId, Slot)>,
     budget: FrameBudget,
     changes: Arc<SegQueue<Change>>,
+    /// Cross-thread dirty flag shared with [`Fronting`]: the renderer's turns run on the engine thread while the
+    /// chassis polls whether to acquire a swapchain frame on its own event-loop thread, so one-mail-at-a-time does not
+    /// bridge them (ADR-0019).
+    dirty: Arc<AtomicBool>,
 }
 
 /// The chassis's end of the front: it adds a window's slot as it makes the window's surface, and takes it out as it
@@ -29,6 +34,7 @@ pub struct Front {
 /// the order made, so it never meets a slot half made, and neither end waits on the other.
 pub struct Fronting {
     changes: Arc<SegQueue<Change>>,
+    dirty: Arc<AtomicBool>,
 }
 
 /// One window's slot: at most one frame.
@@ -62,8 +68,19 @@ impl Front {
     #[must_use]
     pub fn new(budget: FrameBudget) -> (Self, Fronting) {
         let changes = Arc::new(SegQueue::new());
+        let dirty = Arc::new(AtomicBool::new(true));
 
-        (Self { slots: Vec::new(), budget, changes: Arc::clone(&changes) }, Fronting { changes })
+        (
+            Self { slots: Vec::new(), budget, changes: Arc::clone(&changes), dirty: Arc::clone(&dirty) },
+            Fronting { changes, dirty },
+        )
+    }
+
+    /// Shared dirty flag mirrored into the renderer's kept state so the chassis knows between steps whether visual
+    /// state changed since the last rendered frame.
+    #[must_use]
+    pub fn dirty_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.dirty)
     }
 
     /// The frame time the program aims at, as the chassis last said it by the last take.
@@ -116,6 +133,17 @@ impl Fronting {
     /// display changed: the render root reads it from its next take (ADR-0053).
     pub fn budget(&self, budget: FrameBudget) {
         self.changes.push(Change::Budget(budget));
+    }
+
+    /// Whether the renderer has pending visual mutations, readbacks, or dispatches that require drawing a frame.
+    #[must_use]
+    pub fn is_dirty(&self) -> bool {
+        self.dirty.load(Ordering::Acquire)
+    }
+
+    /// Notes from the chassis thread (for example on window resize or exposure) that the next frame must be drawn.
+    pub fn mark_dirty(&self) {
+        self.dirty.store(true, Ordering::Release);
     }
 }
 

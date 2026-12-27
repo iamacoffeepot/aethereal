@@ -1328,7 +1328,10 @@ impl Renderer {
         let written = kept.text.write(write, by);
         let wanted = kept.text.wanted();
         match written {
-            Owned::Mine(Ok(unlogged)) => log_missing(turn, &unlogged),
+            Owned::Mine(Ok(unlogged)) => {
+                kept.mark_dirty();
+                log_missing(turn, &unlogged);
+            }
             Owned::Mine(Err(why)) => turn.log(Level::Warn, format_args!("{:?} was not written: {why:?}", write.text)),
             Owned::NotOwner => turn.log(Level::Warn, format_args!("{:?} was not written: another made it", write.text)),
             Owned::Unknown => turn.log(Level::Warn, format_args!("{:?} was not written: no such thing", write.text)),
@@ -1345,7 +1348,7 @@ impl Renderer {
         let rewrapped = kept.text.rewrap(rewrap, by);
         let wanted = kept.text.wanted();
         match rewrapped {
-            Owned::Mine(Ok(())) => {}
+            Owned::Mine(Ok(())) => kept.mark_dirty(),
             Owned::Mine(Err(why)) => {
                 turn.log(Level::Warn, format_args!("{:?} was not rewrapped: {why:?}", rewrap.text));
             }
@@ -1370,7 +1373,10 @@ impl Renderer {
         let updated = kept.text.update(update, by);
         let wanted = kept.text.wanted();
         match updated {
-            Owned::Mine(Ok(unlogged)) => log_missing(turn, &unlogged),
+            Owned::Mine(Ok(unlogged)) => {
+                kept.mark_dirty();
+                log_missing(turn, &unlogged);
+            }
             Owned::Mine(Err(why)) => {
                 turn.log(Level::Warn, format_args!("{:?} was not updated: {why:?}", update.text));
             }
@@ -1417,7 +1423,7 @@ impl Renderer {
         let kept = turn.open(&mut self.kept)?;
         let owned = kept.text.move_placement(placement.id, by, placing);
         match owned {
-            Owned::Mine(()) => {}
+            Owned::Mine(()) => kept.mark_dirty(),
             Owned::NotOwner => turn.log(Level::Warn, format_args!("{placement:?} was not moved: another made it")),
             Owned::Unknown => turn.log(Level::Warn, format_args!("{placement:?} was not moved: no such text placed")),
         }
@@ -1459,6 +1465,7 @@ impl Renderer {
         let (device, queue) = (gpu.device().clone(), gpu.queue().clone());
         let kept = turn.open(&mut self.kept)?;
         let unfit = kept.text.generated((&device, &queue), batch, &fields, &pixels);
+        kept.mark_dirty();
         let (waiting, ready): (Vec<_>, Vec<_>) =
             mem::take(&mut self.owed.texts).into_iter().partition(|(id, _)| kept.text.waits(*id));
         self.owed.texts = waiting;
@@ -1516,6 +1523,7 @@ impl Renderer {
         let texture = uploaded((&device, &queue), (packed.width, packed.height), TextureFormat::Rgba8, &packed.rgba);
         let id = kept.ids.next();
         kept.textures.keep(id, maker, texture);
+        kept.mark_dirty();
         self.watch.uploaded(packed.rgba.len());
         #[allow(clippy::cast_precision_loss)]
         let range_pixels = 2.0 * DEFAULT_PADDING as f32;
