@@ -49,9 +49,15 @@ fn starter_blueprints_validate_and_roundtrip_plain() {
 #[test]
 fn info_fences_enforce_blind_visual_and_readonly_watcher_boundaries() {
     let visual = offered_tools(InfoFence::VisualOnly);
-    assert!(visual.contains(&"bloomery.read_artifact_image"));
-    assert!(visual.contains(&"bloomery.swarm_submit_verdict"));
-    assert!(!visual.iter().any(|tool| tool.contains("source_") || tool.contains("write") || tool.contains("build")));
+    assert_eq!(
+        visual,
+        &["bloomery.read_artifact_image", "bloomery.capture_ui_sandbox", "bloomery.swarm_submit_verdict"]
+    );
+    assert!(!visual.iter().any(|tool| tool.contains("board")
+        || tool.contains("source_")
+        || tool.contains("write")
+        || tool.contains("build")
+        || tool.contains("enqueue")));
 
     let watcher = offered_tools(InfoFence::ReadOnlyWatcher);
     assert!(watcher.contains(&"bloomery.swarm_propose_suggestion"));
@@ -549,4 +555,131 @@ fn taste_fork_and_federated_artifact_request_pause_and_resume_cleanly() {
     );
     assert_eq!(state.status, RunStatus::Running);
     assert!(answer_effects.iter().any(|e| matches!(e, SwarmEffect::EnqueuePatch { .. })));
+}
+
+fn find_visual_panel_prompt(effects: &[SwarmEffect]) -> &str {
+    effects
+        .iter()
+        .find_map(|effect| match effect {
+            SwarmEffect::PromptSlot { node_id, fence, directive }
+                if node_id.as_str() == "blind-visual-panel" && *fence == InfoFence::VisualOnly =>
+            {
+                Some(directive.as_str())
+            }
+            _ => None,
+        })
+        .expect("must prompt blind-visual-panel under VisualOnly")
+}
+
+fn submit_lookdev_round(
+    state: &mut SwarmState,
+    digest: Digest,
+    prose: &str,
+    tris: &str,
+    millis: &str,
+) -> Vec<SwarmEffect> {
+    use crate::visual::{MetricReadout, format_summary_with_metrics};
+    let summary = format_summary_with_metrics(
+        prose,
+        &[
+            MetricReadout::lower_is_better(text!("triangles"), text!("tris"), text!("{tris}")),
+            MetricReadout::lower_is_better(text!("frame_millis"), text!("millis"), text!("{millis}")),
+        ],
+    );
+    advance(
+        state,
+        &SwarmEvent::NodeTransitioned(SwarmNodeTransitioned {
+            run_id: text!("atelier-visual"),
+            node_id: NodeId::from_static("lookdev-lane"),
+            phase: NodePhase::Done,
+            branch: Some(text!("branch/swarm-atelier-visual-lookdev")),
+            summary,
+            artifact_digests: vec![digest],
+        }),
+    )
+}
+
+#[test]
+fn visual_gate_binds_blind_fresh_r1_and_checklist_delta_r2_without_builder_prose() {
+    // Catches builder prose leaking into blind VisualOnly evaluator directives, or Round 2+ failing to carry
+    // previous-round digests alongside prior must_fix and do_not_regress checklists under ChecklistDelta.
+    use crate::blueprints::atelier;
+    use crate::critique::PanelVerdict;
+
+    let ref_digest = Digest::of(b"oracle-reference-sheet");
+    let r1_digest = Digest::of(b"lookdev-round-1-render");
+    let r2_digest = Digest::of(b"lookdev-round-2-render");
+    let graph = atelier(
+        text!("assets/hero"),
+        vec![
+            OracleRef::pinned(text!("refs/hero_canon.png"), text!("canon"), ref_digest),
+            OracleRef::labeled(text!("max_triangles = 260000")),
+            OracleRef::labeled(text!("frame_budget_millis = 1.0")),
+        ],
+    );
+    let mut state = SwarmState::new(graph.clone());
+    let _ = advance(
+        &mut state,
+        &SwarmEvent::RunStarted(SwarmRunStarted {
+            run_id: text!("atelier-visual"),
+            project_id: text!("hero"),
+            goal: text!("Lookdev hero portrait"),
+            graph,
+        }),
+    );
+
+    let r1_effects = submit_lookdev_round(
+        &mut state,
+        r1_digest,
+        "BUILDER_PROSE_R1_SECRET: I tweaked the rim shader and think it looks awesome",
+        "274000",
+        "1.15",
+    );
+    let r1_prompt = find_visual_panel_prompt(&r1_effects);
+    assert!(r1_prompt.contains("Round 1 · BlindFresh"));
+    assert!(r1_prompt.contains(text!("{r1_digest}").as_str()));
+    assert!(r1_prompt.contains(text!("{ref_digest}").as_str()));
+    assert!(r1_prompt.contains("Triangles <= 260000"));
+    assert!(r1_prompt.contains("Frame Time <= 1.0"));
+    assert!(!r1_prompt.contains("BUILDER_PROSE_R1_SECRET"), "VisualOnly prompt must never leak builder prose");
+    assert!(!r1_prompt.contains("Previous round artifacts"), "Round 1 BlindFresh must not include prior round section");
+
+    let _ = advance(
+        &mut state,
+        &SwarmEvent::VerdictRecorded(SwarmVerdictRecorded {
+            run_id: text!("atelier-visual"),
+            gate_id: NodeId::from_static("blind-visual-panel"),
+            verdict: PanelVerdict {
+                kind: VerdictKind::Rework,
+                pass_votes: 0,
+                rework_votes: 3,
+                taste_fork_votes: 0,
+                must_fix: vec![MustFixItem {
+                    location: text!("view:three-quarter"),
+                    observable_defect: text!("Jawline shadow too faint"),
+                    concrete_fix_target: text!("Deepen chin cast shadow by 15%"),
+                }],
+                do_not_regress: vec![text!("Crisp eye binocular convergence")],
+            },
+        }),
+    );
+
+    let r2_effects = submit_lookdev_round(
+        &mut state,
+        r2_digest,
+        "BUILDER_PROSE_R2_SECRET: fixed the jaw lighting",
+        "248000",
+        "0.82",
+    );
+    let r2_prompt = find_visual_panel_prompt(&r2_effects);
+    assert!(r2_prompt.contains("Round 2 · ChecklistDelta"));
+    assert!(r2_prompt.contains(text!("{r2_digest}").as_str()));
+    assert!(r2_prompt.contains(text!("{r1_digest}").as_str()));
+    assert!(r2_prompt.contains("Jawline shadow too faint"));
+    assert!(r2_prompt.contains("Crisp eye binocular convergence"));
+    assert!(!r2_prompt.contains("BUILDER_PROSE_R2_SECRET"), "R2 VisualOnly prompt must never leak builder prose");
+    assert_eq!(state.visual_rounds.len(), 2);
+    assert_eq!(state.visual_rounds[0].round, 1);
+    assert_eq!(state.visual_rounds[1].round, 2);
+    assert_eq!(state.visual_rounds[1].metrics.len(), 2);
 }

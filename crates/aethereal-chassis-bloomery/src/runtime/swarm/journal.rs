@@ -3,6 +3,7 @@
 
 use crate::runtime::swarm::effects::{execute_effects, flush_deferred_effects};
 use crate::runtime::swarm::fences::swarm_slot_session_id;
+use crate::runtime::swarm::tools::finish_read_artifact_image;
 use crate::runtime::swarm::{
     AppendAck, ArtifactReadContext, MainSourceState, PendingAppend, PendingEvent, ReadingSwarmSchema, ReleaseState,
     SCAN_PAGE_ENTRIES, ScanState, ScanningJournal, StartupPhase, SwarmDirector, SwarmNotification, SwarmSlotBinding,
@@ -12,7 +13,7 @@ use aethereal_bloomery_journal::{
     ArtifactRead, EntriesRead, Entry, HeadIs, HeadMoved, Journal, ReadArtifact, ReadEntries, ReadSchema, Ref,
     SchemaRead, Seq,
 };
-use aethereal_bloomery_llm::{SessionFaulted, TurnCompleted};
+use aethereal_bloomery_llm::{MediaType, SessionFaulted, ToolCallSettled, TurnCompleted};
 use aethereal_bloomery_program::unpack;
 use aethereal_bloomery_swarm::{
     NodeKind, NodePhase, RunStatus, SwarmArtifactRequested, SwarmBoardPosted, SwarmEffect, SwarmEvent,
@@ -189,6 +190,9 @@ impl SwarmDirector {
                 };
                 self.main_source_state = next_state;
             }
+            ArtifactReadContext::ImageTool { read_id, digest } => {
+                return finish_read_artifact_image(self, read_id, digest, answered, turn);
+            }
         }
         flush_deferred_effects(self, turn)
     }
@@ -335,6 +339,7 @@ impl SwarmDirector {
                 self.fold_swarm_event(&run_id, &SwarmEvent::HeadAdvanced(event), live, batch);
             })
             .on(|moved: HeadMoved| fold_head_moved(&moved, live, batch))
+            .on(|settled: ToolCallSettled| self.fold_tool_call_settled(&settled))
             .on(|completed: TurnCompleted| self.fold_turn_completed(&completed, live, batch))
             .on(|faulted: SessionFaulted| self.fold_session_faulted(&faulted, live))
             .finish();
@@ -367,7 +372,25 @@ impl SwarmDirector {
         }
     }
 
-    fn fold_turn_completed(&self, completed: &TurnCompleted, live: bool, batch: &mut FoldBatch) {
+    fn fold_tool_call_settled(&mut self, settled: &ToolCallSettled) {
+        if settled.is_error || settled.tool_name.as_str() != "capture_ui_sandbox" {
+            return;
+        }
+        if !self.session_to_slot.contains_key(&settled.session) {
+            return;
+        }
+        let bucket = self.session_captured_digests.entry(settled.session.clone()).or_default();
+        for media in &settled.attachments {
+            if matches!(media.media_type, MediaType::ImagePng | MediaType::ImageJpeg | MediaType::ImageWebp) {
+                let digest = media.data.digest();
+                if !bucket.contains(&digest) {
+                    bucket.push(digest);
+                }
+            }
+        }
+    }
+
+    fn fold_turn_completed(&mut self, completed: &TurnCompleted, live: bool, batch: &mut FoldBatch) {
         if !live {
             return;
         }
@@ -398,7 +421,7 @@ impl SwarmDirector {
             phase: NodePhase::Done,
             branch,
             summary,
-            artifact_digests: Vec::new(),
+            artifact_digests: self.take_session_captured_digests(&completed.session),
         });
     }
 

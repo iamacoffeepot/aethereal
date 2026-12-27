@@ -203,6 +203,15 @@ aethereal_ui::subview! { SwarmPane for Desk, ui,
                         Text { style: swarm_body_text(self.theme), text: fork.prompt }
                         Row { style: swarm_wrap_row,
                             Button {
+                                show: fork.has_visual_review,
+                                style: swarm_action_btn {
+                                    hover_background: self.sidebar_hover_bg(),
+                                    press_background: self.sidebar_press_bg(),
+                                },
+                                click => self.open_swarm_fork_review(fork.key),
+                                Text { style: swarm_action_btn_text(self.theme, true), "Open Visual Review" }
+                            }
+                            Button {
                                 style: swarm_action_btn {
                                     hover_background: self.sidebar_hover_bg(),
                                     press_background: self.sidebar_press_bg(),
@@ -280,6 +289,18 @@ aethereal_ui::subview! { SwarmPane for Desk, ui,
                                         show: !stage.thumb_ready,
                                         style: swarm_muted_text(self.theme),
                                         "Loading stage preview…"
+                                    }
+                                }
+                                Row {
+                                    show: stage.has_visual_review,
+                                    style: swarm_wrap_row,
+                                    Button {
+                                        style: swarm_action_btn {
+                                            hover_background: self.sidebar_hover_bg(),
+                                            press_background: self.sidebar_press_bg(),
+                                        },
+                                        click => self.open_swarm_stage_review(stage.key),
+                                        Text { style: swarm_action_btn_text(self.theme, true), "Open Visual Review" }
                                     }
                                 }
                             }

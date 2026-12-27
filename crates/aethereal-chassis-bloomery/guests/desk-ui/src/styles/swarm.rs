@@ -214,6 +214,18 @@ aethereal_ui::style! {
         text_flow: Flow::Ellipsis,
     }
 
+    /// Clickable header block inside a Topology Map node card (kept separate from inline thumbnail button).
+    pub swarm_node_header_btn {
+        width: fill,
+        min_width: px(0),
+        padding: xy(0, 0),
+        gap: xy(0, 4),
+        radius: 4.0,
+        background: Colour::CLEAR,
+        align_items: Alignment::Stretch,
+        shrink: 0.0,
+    }
+
     /// Secondary monospace metadata line inside a node card (model/effort or branch).
     pub swarm_node_meta(theme: WorkbenchTheme) {
         let palette = chrome(theme);
@@ -221,6 +233,47 @@ aethereal_ui::style! {
         min_width: px(0),
         font: Font::Mono,
         font_size: 10.5,
+        colour: palette.ink_secondary,
+        text_flow: Flow::Ellipsis,
+    }
+
+    /// Quiet inline thumbnail button rendered directly on visual Worker, `VisualGate`, and Oracle nodes on the
+    /// Topology Map (opens Desk's unified `#1161` Lightbox for multi-round scrubbing).
+    pub swarm_node_thumb_btn(theme: WorkbenchTheme) {
+        let palette = chrome(theme);
+        width: fill,
+        min_width: px(0),
+        padding: xy(4, 4),
+        gap: xy(0, 4),
+        radius: 5.0,
+        background: palette.drawer_card_bg,
+        border: border(1, palette.deck_rim),
+        align_items: Alignment::Stretch,
+        shrink: 0.0,
+    }
+
+    /// Compact aspect-contained GPU-viewport-resident `Picture` slot inside [`swarm_node_thumb_btn`].
+    pub swarm_node_thumb_picture {
+        width: fill,
+        min_width: px(0),
+        height: px(68),
+        shrink: 0.0,
+    }
+
+    /// Compact footer row beneath an inline Topology Map node thumbnail (`R2 · Rework` + `Lightbox`).
+    pub swarm_node_thumb_footer {
+        width: fill,
+        min_width: px(0),
+        gap: xy(4, 0),
+        align_items: Alignment::Center,
+        shrink: 0.0,
+    }
+
+    /// Quiet monospace round/verdict caption inside [`swarm_node_thumb_footer`].
+    pub swarm_node_thumb_caption(theme: WorkbenchTheme) {
+        let palette = chrome(theme);
+        font: Font::Mono,
+        font_size: 10.0,
         colour: palette.ink_secondary,
         text_flow: Flow::Ellipsis,
     }

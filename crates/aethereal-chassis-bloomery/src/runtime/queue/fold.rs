@@ -10,7 +10,10 @@ use aethereal_bloomery_llm::{
 use aethereal_bloomery_programs::EnqueuePatch;
 use aethereal_bloomery_reactor::{ReactorFault, ViewFault};
 use aethereal_bloomery_stage::{DomainReviewAttached, MergeStatus, StageRuntimeFault, WorkerJob, WorkerPhase};
-use aethereal_bloomery_swarm::{SwarmGraphMutated, SwarmNodeTransitioned, SwarmRunStarted, SwarmVerdictRecorded};
+use aethereal_bloomery_swarm::{
+    SwarmGraphMutated, SwarmNodeTransitioned, SwarmRunStarted, SwarmTasteForkAnswered, SwarmTasteForkRaised,
+    SwarmVerdictRecorded,
+};
 use aethereal_bloomery_tree::Commit;
 use aethereal_bloomery_views::{AgentCreated, MAIN_SOURCE, is_agent_session};
 use aethereal_data::{KindId, SchemaNodes, Str, text};
@@ -54,6 +57,11 @@ impl QueueBridge {
                 false
             })
             .on(|event: SwarmVerdictRecorded| review::apply_swarm_verdict_recorded(self, &event))
+            .on(|event: SwarmTasteForkRaised| review::apply_swarm_taste_fork_raised(self, &event))
+            .on(|event: SwarmTasteForkAnswered| {
+                self.review_store.record_swarm_taste_fork_answered(&event);
+                false
+            })
             .finish();
         let missing = agent_missing.or_else(|| worker_outcome.needs_schema());
         let worker_changed = worker_outcome.into_handled().unwrap_or(false);

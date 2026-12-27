@@ -19,6 +19,7 @@ pub mod graph;
 pub mod machine;
 #[cfg(feature = "manifest")]
 pub mod manifest;
+pub mod visual;
 
 pub use blueprints::{SwarmBlueprint, atelier, council, crystallize, foundry};
 pub use critique::{
@@ -42,3 +43,8 @@ pub use machine::{
 };
 #[cfg(feature = "manifest")]
 pub use manifest::{SWARM_TOML_NAME, SwarmManifest, SwarmManifestError, parse_swarm_toml};
+pub use visual::{
+    MetricReadout, OracleBound, VisualRound, build_parity_gate_directive, build_visual_gate_directive,
+    canonical_metric_key, collect_graph_oracles, format_summary_with_metrics, graph_has_visual_or_metric_oracles,
+    metric_display_name, parse_metric_readouts, parse_oracle_bounds, select_gate_visual_rounds,
+};

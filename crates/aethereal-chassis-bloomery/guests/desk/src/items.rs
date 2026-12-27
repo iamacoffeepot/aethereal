@@ -106,6 +106,8 @@ pub enum StageLens {
     Swarm,
     /// Full-width Stage Well Code Review for `patch_id`, toggled between `Diff` (`false`) and `Live Preview` (`true`).
     Review { patch_id: u64, live_preview: bool },
+    /// Full-width Stage Well Visual Review for a Swarm `TasteFork` or visual Stage Outcome (`DomainReviewCard`).
+    SwarmReview,
     /// Full-width Stage Well Agent transcript view for `agent_id` while the dock snaps back to Main.
     Agent { agent_id: u64 },
     /// Full-width Stage Well searchable `Recent` vs `Archived` agent history browser.

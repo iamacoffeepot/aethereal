@@ -3,10 +3,13 @@
 //! `swarm_propose_suggestion`, and `swarm_publish_report`; Bloomery ADR-0006, ADR-0070).
 
 use aethereal_bloomery_effects::tools::{CallToolEnv as _, CallToolRequest};
+use aethereal_bloomery_journal::Blob;
+use aethereal_bloomery_llm::{MediaRef, MediaResult, MediaType};
 use aethereal_bloomery_program::{Env, FaultError, Program, ProgramName, Sampled};
-use aethereal_bloomery_swarm::{MustFixItem, NodeId, SuggestionCategory, SwarmBoardPosted, VerdictKind};
+use aethereal_bloomery_swarm::{MetricReadout, MustFixItem, NodeId, SuggestionCategory, SwarmBoardPosted, VerdictKind};
 use aethereal_data::{Digest, Plain, Str};
 use aethereal_tools::ToolSpec;
+use alloc::vec;
 use alloc::vec::Vec;
 
 /// Input for `swarm_read_board`.
@@ -82,6 +85,8 @@ pub struct SwarmSubmitArtifact {
     pub summary: Str,
     /// Emitted visual or build artifact digests.
     pub artifact_digests: Vec<Digest>,
+    /// Optional quantitative metric readouts (for example triangles, frame millis, pixel diff).
+    pub metrics: Vec<MetricReadout>,
 }
 
 /// Output of `swarm_submit_artifact`.
@@ -312,5 +317,60 @@ impl Program for SwarmPublishReportProgram {
 
     async fn run(&self, input: &SwarmPublishReport, env: &mut Env<Self::Mode>) -> Result<SwarmReportAck, FaultError> {
         Ok(env.call_typed(input).await?)
+    }
+}
+
+/// Input for `read_artifact_image`: fetches a single content-addressed image `Blob` by `Digest` from the project
+/// `Journal` (strictly never accepting file paths or source text).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.swarm.read_artifact_image")]
+pub struct ReadArtifactImage {
+    /// Content-addressed BLAKE3 digest of the PNG, JPEG, or WebP `Blob` in `Journal`.
+    pub digest: Digest,
+}
+
+/// Output of `read_artifact_image` carrying validated image metadata and raw encoded image bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.swarm.read_artifact_image_output")]
+pub struct ReadArtifactImageOutput {
+    /// Validated image MIME media type (`ImagePng`, `ImageJpeg`, or `ImageWebp`).
+    pub media_type: MediaType,
+    /// Validated image width in pixels.
+    pub width_pixels: u32,
+    /// Validated image height in pixels.
+    pub height_pixels: u32,
+    /// Validated image byte size.
+    pub bytes_length: u64,
+    /// Concise caption describing the image format, dimensions, and digest prefix.
+    pub text: Str,
+    /// Validated encoded image bytes (PNG, JPEG, or WebP) staged into a `MediaResult` attachment.
+    pub bytes: Vec<u8>,
+}
+
+impl ToolSpec for ReadArtifactImage {
+    const NAME: &'static str = "read_artifact_image";
+    const DOC: &'static str = "Reads a validated PNG, JPEG, or WebP visual artifact blob by BLAKE3 digest from the                                project Journal for blind visual evaluation (never reads file paths or source text).";
+    type Input = Self;
+    type Output = ReadArtifactImageOutput;
+}
+
+/// Program wrapper forwarding `read_artifact_image` to the host `SwarmDirector` and staging the validated image into a
+/// [`MediaResult`] for ACP/MCP visual evaluators.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ReadArtifactImageProgram;
+
+impl Program for ReadArtifactImageProgram {
+    const NAME: ProgramName = ProgramName::new("bloomery.swarm.read_artifact_image");
+    const DOC: &'static str = ReadArtifactImage::DOC;
+
+    type Mode = Sampled<(CallToolRequest,)>;
+    type Input = ReadArtifactImage;
+    type Result = MediaResult;
+
+    async fn run(&self, input: &ReadArtifactImage, env: &mut Env<Self::Mode>) -> Result<MediaResult, FaultError> {
+        let image = env.call_typed(input).await?;
+        let data = env.stage(&Blob(image.bytes))?;
+
+        Ok(MediaResult { text: image.text, attachments: vec![MediaRef { media_type: image.media_type, data }] })
     }
 }

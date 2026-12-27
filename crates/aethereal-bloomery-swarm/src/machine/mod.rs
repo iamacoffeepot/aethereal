@@ -16,6 +16,10 @@ use crate::events::{
 use crate::graph::{
     EdgeCondition, NodeId, NodeKind, OracleRef, PausePolicy, SlotConfig, StageId, SwarmGraph, SwarmGraphOp,
 };
+use crate::visual::{
+    VisualRound, build_parity_gate_directive, build_visual_gate_directive, graph_has_visual_or_metric_oracles,
+    parse_metric_readouts, select_gate_visual_rounds,
+};
 use aethereal_data::{Digest, Plain, Str, text};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
@@ -153,6 +157,10 @@ pub struct SwarmState {
     pub last_watcher_wave_millis: Option<u64>,
     /// Nodes for which `SpawnAcpSlot` has already been emitted.
     pub spawned_slots: BTreeSet<NodeId>,
+    /// Ordered per-round visual artifact and metric submissions across the run (`R1`, `R2`, ...).
+    pub visual_rounds: Vec<VisualRound>,
+    /// Historical aggregated verdicts recorded per `ExpertGate` node (enabling `ChecklistDelta` on Round 2+).
+    pub gate_verdicts: BTreeMap<NodeId, Vec<PanelVerdict>>,
 }
 
 impl SwarmState {
@@ -176,6 +184,8 @@ impl SwarmState {
             queued_prompts: Vec::new(),
             last_watcher_wave_millis: None,
             spawned_slots: BTreeSet::new(),
+            visual_rounds: Vec::new(),
+            gate_verdicts: BTreeMap::new(),
         }
     }
 
@@ -239,6 +249,8 @@ fn on_run_started(state: &mut SwarmState, started: &SwarmRunStarted, effects: &m
     state.artifact_waits.clear();
     state.queued_prompts.clear();
     state.spawned_slots.clear();
+    state.visual_rounds.clear();
+    state.gate_verdicts.clear();
 
     for stage in &state.graph.stages {
         state.stage_receipts.insert(
@@ -309,6 +321,19 @@ fn on_node_transitioned(state: &mut SwarmState, transition: &SwarmNodeTransition
     }
 
     if let Some(stage_id) = stage_id {
+        let parsed_metrics = parse_metric_readouts(transition.summary.as_str());
+        if !transition.artifact_digests.is_empty() || !parsed_metrics.is_empty() {
+            let prior_count = state.visual_rounds.iter().filter(|round| round.node_id == transition.node_id).count();
+            let round_number = u16::try_from(prior_count.saturating_add(1)).unwrap_or(u16::MAX);
+            state.visual_rounds.push(VisualRound {
+                round: round_number,
+                node_id: transition.node_id.clone(),
+                stage_id: stage_id.clone(),
+                artifact_digests: transition.artifact_digests.clone(),
+                summary: transition.summary.clone(),
+                metrics: parsed_metrics,
+            });
+        }
         if let Some(receipt) = state.stage_receipts.get_mut(&stage_id) {
             receipt.status = match transition.phase {
                 NodePhase::Working => text!("working"),
@@ -360,9 +385,20 @@ fn on_node_transitioned(state: &mut SwarmState, transition: &SwarmNodeTransition
 }
 
 fn on_verdict_recorded(state: &mut SwarmState, recorded: &SwarmVerdictRecorded, effects: &mut Vec<SwarmEffect>) {
+    state.gate_verdicts.entry(recorded.gate_id.clone()).or_default().push(recorded.verdict.clone());
+    let evaluated_digests = select_gate_visual_rounds(state, &recorded.gate_id)
+        .0
+        .map_or_else(Vec::new, |round| round.artifact_digests.clone());
+    let verdict_summary = format_verdict_summary(&recorded.verdict);
     if let Some(runtime) = state.nodes.get_mut(&recorded.gate_id) {
         runtime.phase = NodePhase::Done;
         runtime.turns_run = runtime.turns_run.saturating_add(1);
+        runtime.last_summary = verdict_summary;
+        for digest in evaluated_digests {
+            if !runtime.artifact_digests.contains(&digest) {
+                runtime.artifact_digests.push(digest);
+            }
+        }
     }
     flush_ready_mutations(state);
 
@@ -465,8 +501,18 @@ fn route_into_target(
             }
             effects.push(SwarmEffect::NotifyOwner { title: node.title, detail: directive });
         }
-        NodeKind::Worker { .. } | NodeKind::ExpertGate { .. } => {
+        NodeKind::Worker { .. } => {
             dispatch_or_queue_node(state, target, directive, effects);
+        }
+        NodeKind::ExpertGate { slot, .. } => {
+            let resolved_directive = if slot.fence == InfoFence::VisualOnly {
+                build_visual_gate_directive(state, target)
+            } else if !state.visual_rounds.is_empty() || graph_has_visual_or_metric_oracles(&state.graph) {
+                build_parity_gate_directive(state, target, directive.as_str())
+            } else {
+                directive
+            };
+            dispatch_or_queue_node(state, target, resolved_directive, effects);
         }
         NodeKind::Oracle { .. } | NodeKind::Watcher { .. } | NodeKind::Board => {}
     }
@@ -484,6 +530,22 @@ fn find_latest_branch(state: &SwarmState, preferred: &NodeId) -> Option<Str> {
         }
     }
     state.nodes.values().find_map(|runtime| runtime.branch.clone())
+}
+
+fn format_verdict_summary(verdict: &PanelVerdict) -> Str {
+    match verdict.kind {
+        VerdictKind::Pass => text!("Pass ({} pass)", verdict.pass_votes),
+        VerdictKind::Rework => {
+            text!("Rework ({} pass / {} rework)", verdict.pass_votes, verdict.rework_votes)
+        }
+        VerdictKind::Analysis => text!("Analysis ({} findings)", verdict.must_fix.len()),
+        VerdictKind::TasteFork => text!(
+            "TasteFork ({} pass / {} rework / {} split)",
+            verdict.pass_votes,
+            verdict.rework_votes,
+            verdict.taste_fork_votes
+        ),
+    }
 }
 
 fn format_rework_directive(verdict: &PanelVerdict) -> Str {

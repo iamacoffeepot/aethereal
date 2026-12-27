@@ -5,13 +5,14 @@ use crate::Desk;
 use crate::desk_state::OpenFile;
 use crate::items::{DrawerTab, StageLens};
 use crate::live::{DeskArtifactRead, DeskToolCall};
+use crate::review::OpenSwarmReview;
 use aethereal_actor::{Answered, Fault, Turn, path};
 use aethereal_bloomery_desk_ui::styles::{SabiTone, chrome};
 use aethereal_bloomery_journal::{Journal, ReadArtifact};
 use aethereal_bloomery_stage::{
-    BranchDiff, BranchDiffStatus, DiffBranch, StageBusCommand, StageSwarmAction, StageSwarmNode, StageSwarmNodeKind,
-    StageSwarmStage, StageSwarmStatus, StageSwarmSummary, blueprint_display_label, project_blueprint_preview,
-    suggestion_category_label,
+    BranchDiff, BranchDiffStatus, DiffBranch, DomainReviewCard, ReviewDomain, StageBusCommand, StageSwarmAction,
+    StageSwarmNode, StageSwarmNodeKind, StageSwarmStage, StageSwarmStatus, StageSwarmSummary, VisualComparison,
+    blob_ref_from_digest, blueprint_display_label, project_blueprint_preview, suggestion_category_label,
 };
 use aethereal_bloomery_swarm::{
     NodeId, NodePhase, StageId, SuggestionCategory, SuggestionResolution, SuggestionStatus, SwarmBlueprint,
@@ -21,6 +22,7 @@ use aethereal_lattice::controls::{LightboxItem, SegmentItem, SegmentItems};
 use aethereal_render::text::Colour;
 use aethereal_tools::{CallTool, Called, Caller, ToolSpec as _, Tools};
 use aethereal_ui::pixels::Pixels;
+use std::collections::BTreeMap;
 
 /// Segment id for the `Foundry` blueprint inside `DraftSwarmTab`.
 const DRAFT_BLUEPRINT_FOUNDRY: u32 = 0;
@@ -54,6 +56,9 @@ const SWARM_DRAFT_TAB_TAG: u64 = 1 << 62;
 
 /// High-bit tag distinguishing board-post Lightbox thumbnails from stage-outcome thumbnails.
 const SWARM_BOARD_THUMB_TAG: u64 = 1 << 61;
+
+/// High-bit tag distinguishing Topology Map inline node thumbnails from stage/board thumbnails.
+const SWARM_NODE_THUMB_TAG: u64 = 1 << 60;
 
 /// Local unlaunched draft swarm tab (zero ACP sessions allocated until the owner clicks **Launch**).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,7 +125,7 @@ pub struct SwarmArchivedItem {
 
 /// View projection of one node card inside a Stage container on the Center Topology Map.
 #[allow(clippy::struct_excessive_bools, reason = "flat declarative UI flags for view! bindings")]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SwarmNodeCardItem {
     pub key: u64,
     pub title: Str,
@@ -131,6 +136,12 @@ pub struct SwarmNodeCardItem {
     pub meta: Str,
     pub has_meta: bool,
     pub selected: bool,
+    pub has_thumb: bool,
+    pub thumb_ready: bool,
+    pub thumb_pixels: Pixels,
+    pub thumb_key: u64,
+    pub round_badge: Str,
+    pub has_round_badge: bool,
 }
 
 /// View projection of one spatial Stage container on the Center Topology Map and Stage Outcome Disclosure.
@@ -156,6 +167,7 @@ pub struct SwarmStageCardItem {
     pub thumb_ready: bool,
     pub thumb_pixels: Pixels,
     pub thumb_key: u64,
+    pub has_visual_review: bool,
 }
 
 /// View projection of one chronological Swarm Board post.
@@ -179,6 +191,7 @@ pub struct SwarmForkItem {
     pub prompt: Str,
     pub approve_label: Str,
     pub rework_label: Str,
+    pub has_visual_review: bool,
 }
 
 /// View projection of one Advisor Suggestion Table row inside the focused `Watcher` inspector.
@@ -467,31 +480,66 @@ impl Desk {
         }
     }
 
-    /// Opens a Swarm Stage Outcome or Board post thumbnail inside Desk's unified `#1161` `Lightbox` with stepping
-    /// across all loaded visual artifacts in the active swarm.
+    /// Opens a Swarm Topology Map node, Stage Outcome, or Board post thumbnail inside Desk's unified `#1161`
+    /// `Lightbox` loaded with the run's multi-round visual sequence (`R1 -> R2 -> R3`) and attached verdict captions.
     pub fn open_swarm_lightbox(&mut self, thumb_key: u64) {
         let Some(run) = self.displayed_swarm_summary() else {
             return;
         };
         let is_board = (thumb_key & SWARM_BOARD_THUMB_TAG) != 0;
-        let target_idx = usize::try_from(thumb_key & !SWARM_BOARD_THUMB_TAG).unwrap_or(usize::MAX);
+        let is_node = (thumb_key & SWARM_NODE_THUMB_TAG) != 0;
+        let raw_idx = thumb_key & !(SWARM_BOARD_THUMB_TAG | SWARM_NODE_THUMB_TAG);
+        let target_idx = usize::try_from(raw_idx).unwrap_or(usize::MAX);
         let target_digest = if is_board {
             run.board.get(target_idx).and_then(aethereal_bloomery_stage::StageSwarmBoardPost::primary_image_digest)
+        } else if is_node {
+            run.nodes.get(target_idx).and_then(|node| {
+                node.visual_rounds.last().map(|r| r.digest).or_else(|| node.artifact_digests.last().copied())
+            })
         } else {
-            run.stages.get(target_idx).and_then(|stage| stage.artifact_digests.first().copied())
+            run.stages.get(target_idx).and_then(|stage| stage.artifact_digests.last().copied())
         };
         let Some(clicked_digest) = target_digest else {
             return;
         };
 
         let mut items = Vec::new();
+        let mut seen_digests = Vec::new();
         let mut start_index = None;
+
+        for round in &run.visual_rounds {
+            if let Some(pixels) = self.drawer_cache.domain_review.images.get(&round.digest).cloned() {
+                if round.digest == clicked_digest && start_index.is_none() {
+                    start_index = Some(items.len());
+                }
+                seen_digests.push(round.digest);
+                items.push(LightboxItem::new(pixels, round.caption.clone()).with_badge(round.badge.clone()));
+            }
+        }
+        for node in &run.nodes {
+            for round in &node.visual_rounds {
+                if seen_digests.contains(&round.digest) {
+                    continue;
+                }
+                if let Some(pixels) = self.drawer_cache.domain_review.images.get(&round.digest).cloned() {
+                    if round.digest == clicked_digest && start_index.is_none() {
+                        start_index = Some(items.len());
+                    }
+                    seen_digests.push(round.digest);
+                    items.push(LightboxItem::new(pixels, round.caption.clone()).with_badge(round.badge.clone()));
+                }
+            }
+        }
         for stage in &run.stages {
             for (round_idx, digest) in stage.artifact_digests.iter().enumerate() {
+                if seen_digests.contains(digest) {
+                    continue;
+                }
                 if let Some(pixels) = self.drawer_cache.domain_review.images.get(digest).cloned() {
                     if *digest == clicked_digest && start_index.is_none() {
                         start_index = Some(items.len());
                     }
+                    seen_digests.push(*digest);
                     let caption = text!("{} · R{}", stage.title.as_str(), round_idx + 1);
                     items.push(LightboxItem::new(pixels, caption).with_badge(stage.status.clone()));
                 }
@@ -499,10 +547,14 @@ impl Desk {
         }
         for post in &run.board {
             if let Some(digest) = post.primary_image_digest() {
+                if seen_digests.contains(&digest) {
+                    continue;
+                }
                 if let Some(pixels) = self.drawer_cache.domain_review.images.get(&digest).cloned() {
                     if digest == clicked_digest && start_index.is_none() {
                         start_index = Some(items.len());
                     }
+                    seen_digests.push(digest);
                     let caption = text!("Board #{} · {}", post.seq, post.author.as_str());
                     items.push(LightboxItem::new(pixels, caption).with_badge(post.kind.clone()));
                 }
@@ -512,6 +564,110 @@ impl Desk {
             return;
         };
         self.review_lightbox.open_at(items, index);
+    }
+
+    /// Opens a waiting `TasteFork`'s visual [`DomainReviewCard`] inside Desk's Center `Review` surface so the owner
+    /// can compare Before/After sheets, check Oracle metric deltas & blind panel verdicts, and approve or request
+    /// rework directly.
+    pub fn open_swarm_fork_review(&mut self, turn: &mut Turn<'_, Self>, key: u64) -> Result<(), Fault> {
+        let index = usize::try_from(key).unwrap_or(usize::MAX);
+        let Some(run) = self.displayed_swarm_summary() else {
+            return Ok(());
+        };
+        let Some(fork) = run.active_forks.get(index).cloned() else {
+            return Ok(());
+        };
+        let card = fork
+            .review_card
+            .or_else(|| run.review_card.clone())
+            .or_else(|| fallback_visual_card_from_digests(&fork.prompt, &fork.artifact_digests));
+        let Some(card) = card else {
+            return Ok(());
+        };
+        let approve_label = fork.options.first().cloned().unwrap_or_else(|| Str::from_static("Approve & Advance"));
+        let rework_label = fork.options.get(1).cloned().unwrap_or_else(|| Str::from_static("Request Changes"));
+        let subtitle = text!(
+            "{} · {} · {}",
+            blueprint_display_label(run.blueprint),
+            run.title.as_str(),
+            card.badge_text().as_str()
+        );
+        let review = OpenSwarmReview {
+            run_id: run.run_id,
+            title: text!("Visual TasteFork · {}", fork.gate_id.as_str()),
+            subtitle,
+            badge_label: Str::from_static("TasteFork"),
+            fork_id: Some(fork.fork_id),
+            approve_label,
+            rework_label,
+            card,
+        };
+        self.open_swarm_visual_review(review, turn)
+    }
+
+    /// Opens a visual Stage Outcome card in Desk's Center `Review` surface (routing to the matching queued Patch
+    /// Queue review when one exists on that branch, or opening a direct Swarm Visual Review card otherwise).
+    pub fn open_swarm_stage_review(&mut self, turn: &mut Turn<'_, Self>, stage_key: u64) -> Result<(), Fault> {
+        let index = usize::try_from(stage_key).unwrap_or(usize::MAX);
+        let Some(run) = self.displayed_swarm_summary() else {
+            return Ok(());
+        };
+        let Some(stage) = run.stages.get(index).cloned() else {
+            return Ok(());
+        };
+        if let Some(branch) = &stage.branch {
+            if let Some(patch_id) =
+                self.stage_hub.patches.iter().find(|patch| &patch.branch == branch).map(|patch| patch.id)
+            {
+                return self.open_patch_review_impl(turn, patch_id);
+            }
+        }
+        let card = stage
+            .review_card
+            .or_else(|| run.review_card.clone())
+            .or_else(|| fallback_visual_card_from_digests(&stage.title, &stage.artifact_digests));
+        let Some(card) = card else {
+            return Ok(());
+        };
+        let branch_label = stage.branch.as_deref().unwrap_or(run.title.as_str());
+        let subtitle =
+            text!("{} · {} · {}", blueprint_display_label(run.blueprint), branch_label, card.badge_text().as_str());
+        let matching_fork = run.active_forks.iter().find(|fork| {
+            run.nodes.iter().any(|n| n.id == fork.gate_id && n.stage_id == stage.id)
+                || run
+                    .edges
+                    .iter()
+                    .any(|e| e.to == fork.gate_id && run.nodes.iter().any(|n| n.id == e.from && n.stage_id == stage.id))
+        });
+        let (badge_label, fork_id, approve_label, rework_label) = matching_fork.map_or_else(
+            || {
+                (
+                    Str::from_static("Visual"),
+                    None,
+                    Str::from_static("Approve & Advance"),
+                    Str::from_static("Request Changes"),
+                )
+            },
+            |fork| {
+                (
+                    Str::from_static("TasteFork"),
+                    Some(fork.fork_id.clone()),
+                    fork.options.first().cloned().unwrap_or_else(|| Str::from_static("Approve & Advance")),
+                    fork.options.get(1).cloned().unwrap_or_else(|| Str::from_static("Request Changes")),
+                )
+            },
+        );
+        let review = OpenSwarmReview {
+            run_id: run.run_id,
+            title: text!("{} · Visual Review", stage.title.as_str()),
+            subtitle,
+            badge_label,
+            fork_id,
+            approve_label,
+            rework_label,
+            card,
+        };
+        self.open_swarm_visual_review(review, turn)
     }
 
     /// Jumps from a Stage Outcome card directly to `DrawerTab::Files` pinned to that stage's isolated branch.
@@ -1033,14 +1189,23 @@ impl Desk {
                     .iter()
                     .enumerate()
                     .filter(|(_, node)| node.stage_id == stage.id)
-                    .map(|(node_idx, node)| build_node_card_item(node_idx, node, &self.drawer_cache.swarm.selection))
+                    .map(|(node_idx, node)| {
+                        build_node_card_item(
+                            node_idx,
+                            node,
+                            &self.drawer_cache.swarm.selection,
+                            &self.drawer_cache.domain_review.images,
+                            &fallback,
+                        )
+                    })
                     .collect();
                 let open = if self.drawer_cache.swarm.stage_outcomes_initialized {
                     self.drawer_cache.swarm.open_stage_outcomes.contains(&stage.id)
                 } else {
                     stage_idx == 0
                 };
-                let thumb_digest = stage.artifact_digests.first().copied();
+                let thumb_digest = stage.artifact_digests.last().copied();
+                let has_visual_review = stage.review_card.is_some() || !stage.artifact_digests.is_empty();
                 let thumb_pixels_opt =
                     thumb_digest.and_then(|digest| self.drawer_cache.domain_review.images.get(&digest).cloned());
                 let branch = stage.branch.clone().unwrap_or_default();
@@ -1071,6 +1236,7 @@ impl Desk {
                     thumb_ready: thumb_pixels_opt.is_some(),
                     thumb_pixels: thumb_pixels_opt.unwrap_or_else(|| fallback.clone()),
                     thumb_key: u64::try_from(stage_idx).unwrap_or(0),
+                    has_visual_review,
                 }
             })
             .collect()
@@ -1117,11 +1283,14 @@ impl Desk {
                 let approve_label =
                     fork.options.first().cloned().unwrap_or_else(|| Str::from_static("Approve & Advance"));
                 let rework_label = fork.options.get(1).cloned().unwrap_or_else(|| Str::from_static("Request Rework"));
+                let has_visual_review =
+                    fork.review_card.is_some() || !fork.artifact_digests.is_empty() || run.review_card.is_some();
                 SwarmForkItem {
                     key: u64::try_from(idx).unwrap_or(0),
                     prompt: fork.prompt.clone(),
                     approve_label,
                     rework_label,
+                    has_visual_review,
                 }
             })
             .collect()
@@ -1586,6 +1755,39 @@ impl Desk {
                     digests.push(*digest);
                 }
             }
+            if let Some(card) = &stage.review_card {
+                collect_card_image_digests(card, &mut digests);
+            }
+        }
+        for node in &run.nodes {
+            for digest in &node.artifact_digests {
+                if !digests.contains(digest) {
+                    digests.push(*digest);
+                }
+            }
+            for round in &node.visual_rounds {
+                if !digests.contains(&round.digest) {
+                    digests.push(round.digest);
+                }
+            }
+        }
+        for round in &run.visual_rounds {
+            if !digests.contains(&round.digest) {
+                digests.push(round.digest);
+            }
+        }
+        for fork in &run.active_forks {
+            for digest in &fork.artifact_digests {
+                if !digests.contains(digest) {
+                    digests.push(*digest);
+                }
+            }
+            if let Some(card) = &fork.review_card {
+                collect_card_image_digests(card, &mut digests);
+            }
+        }
+        if let Some(card) = &run.review_card {
+            collect_card_image_digests(card, &mut digests);
         }
         for post in &run.board {
             if let Some(digest) = post.primary_image_digest() {
@@ -1722,7 +1924,58 @@ impl Desk {
     }
 }
 
-fn build_node_card_item(node_idx: usize, node: &StageSwarmNode, selection: &SwarmSelection) -> SwarmNodeCardItem {
+fn collect_card_image_digests(card: &DomainReviewCard, digests: &mut Vec<Digest>) {
+    for comp in &card.comparisons {
+        if let Some(before) = comp.before_blob {
+            let digest = before.digest();
+            if !digests.contains(&digest) {
+                digests.push(digest);
+            }
+        }
+        let after = comp.after_blob.digest();
+        if !digests.contains(&after) {
+            digests.push(after);
+        }
+    }
+}
+
+fn fallback_visual_card_from_digests(title: &Str, digests: &[Digest]) -> Option<DomainReviewCard> {
+    let comparisons: Vec<VisualComparison> = digests
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, digest)| {
+            let after_blob = blob_ref_from_digest(*digest)?;
+            Some(VisualComparison {
+                label: text!("View {}", idx + 1),
+                before_blob: None,
+                after_blob,
+                diff_note: Str::empty(),
+                width_pixels: 0,
+                height_pixels: 0,
+            })
+        })
+        .collect();
+    if comparisons.is_empty() {
+        return None;
+    }
+    Some(DomainReviewCard {
+        title: title.clone(),
+        domain: ReviewDomain::Visual,
+        summary: Str::empty(),
+        comparisons,
+        metrics: Vec::new(),
+        critiques: Vec::new(),
+        audio_ab: None,
+    })
+}
+
+fn build_node_card_item(
+    node_idx: usize,
+    node: &StageSwarmNode,
+    selection: &SwarmSelection,
+    images: &BTreeMap<Digest, Pixels>,
+    fallback: &Pixels,
+) -> SwarmNodeCardItem {
     let selected = matches!(selection, SwarmSelection::Node(id) if id == &node.id);
     let kind_tone = match node.kind {
         StageSwarmNodeKind::Worker => SabiTone::Clean,
@@ -1742,6 +1995,30 @@ fn build_node_card_item(node_idx: usize, node: &StageSwarmNode, selection: &Swar
     );
     let has_meta = !meta.is_empty();
 
+    let is_visual_node =
+        matches!(node.kind, StageSwarmNodeKind::Worker | StageSwarmNodeKind::ExpertGate | StageSwarmNodeKind::Oracle);
+    let latest_round = node.visual_rounds.last();
+    let thumb_digest = if is_visual_node {
+        latest_round.map(|r| r.digest).or_else(|| node.artifact_digests.last().copied())
+    } else {
+        None
+    };
+    let thumb_pixels_opt = thumb_digest.and_then(|digest| images.get(&digest).cloned());
+    let round_badge = latest_round.map_or_else(
+        || {
+            if thumb_digest.is_some() {
+                if node.kind == StageSwarmNodeKind::Oracle {
+                    Str::from_static("Oracle")
+                } else {
+                    text!("{} view(s)", node.artifact_digests.len())
+                }
+            } else {
+                Str::empty()
+            }
+        },
+        |round| round.badge.clone(),
+    );
+
     SwarmNodeCardItem {
         key: u64::try_from(node_idx).unwrap_or(0),
         title: node.title.clone(),
@@ -1752,6 +2029,12 @@ fn build_node_card_item(node_idx: usize, node: &StageSwarmNode, selection: &Swar
         meta,
         has_meta,
         selected,
+        has_thumb: thumb_digest.is_some(),
+        thumb_ready: thumb_pixels_opt.is_some(),
+        thumb_pixels: thumb_pixels_opt.unwrap_or_else(|| fallback.clone()),
+        thumb_key: SWARM_NODE_THUMB_TAG | u64::try_from(node_idx).unwrap_or(0),
+        has_round_badge: !round_badge.is_empty(),
+        round_badge,
     }
 }
 

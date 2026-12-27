@@ -325,13 +325,36 @@ aethereal_ui::subview! { ReviewStage for Desk, ui,
             }
             Row { style: review_header_actions,
                 Button {
+                    name: review_swarm_back_btn,
+                    show: self.is_swarm_review_active(),
+                    style: review_discard_btn { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                    click => self.back_to_swarm_from_review(),
+                    Text { style: review_discard_text(self.theme), "<- Swarm" }
+                }
+                Button {
+                    name: review_swarm_rework_btn,
+                    show: self.is_swarm_review_fork_open(),
+                    style: review_discard_btn { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                    click => self.rework_open_swarm_review(),
+                    Text { style: review_discard_text(self.theme), "{self.swarm_review_rework_label()}" }
+                }
+                Button {
+                    name: review_swarm_approve_btn,
+                    show: self.is_swarm_review_fork_open(),
+                    style: review_merge_btn(self.theme, true),
+                    click => self.approve_open_swarm_review(),
+                    Text { style: review_merge_text(self.theme, true), "{self.swarm_review_approve_label()}" }
+                }
+                Button {
                     name: review_discard_btn,
+                    show: self.is_patch_review_active(),
                     style: review_discard_btn { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                     click => self.discard_open_review_patch(),
                     Text { style: review_discard_text(self.theme), "Discard" }
                 }
                 Button {
                     name: review_preview_btn,
+                    show: self.is_patch_review_active(),
                     style: review_preview_btn(self.theme, self.is_review_patch_previewing()) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                     click => self.toggle_review_preview(),
                     Text {
@@ -341,6 +364,7 @@ aethereal_ui::subview! { ReviewStage for Desk, ui,
                 }
                 Button {
                     name: review_merge_btn,
+                    show: self.is_patch_review_active(),
                     style: review_merge_btn(self.theme, self.review_patch_clean()),
                     click => self.merge_open_review_patch(),
                     Text { style: review_merge_text(self.theme, self.review_patch_clean()), "{self.review_merge_action_label()}" }
@@ -348,7 +372,7 @@ aethereal_ui::subview! { ReviewStage for Desk, ui,
             }
         }
         Column { style: horizontal_rim(self.header_rim()) }
-        Row { name: review_sabi_bar, style: review_sabi_bar(self.theme),
+        Row { name: review_sabi_bar, show: self.is_patch_review_active(), style: review_sabi_bar(self.theme),
             Column {
                 name: review_surface_mode_switch,
                 show: self.review_has_domain_cards(),
@@ -533,7 +557,7 @@ aethereal_ui::subview! { ReviewStage for Desk, ui,
                     }
                 }
             }
-            Column { style: review_md_card(self.theme),
+            Column { show: self.is_patch_review_active(), style: review_md_card(self.theme),
                 Text { style: review_section_label(self.theme), "SUMMARY" }
                 Column { style: review_md_body,
                     Markdown {
@@ -544,7 +568,7 @@ aethereal_ui::subview! { ReviewStage for Desk, ui,
                     }
                 }
             }
-            Column { style: review_diff_card(self.theme),
+            Column { show: self.is_patch_review_active(), style: review_diff_card(self.theme),
                 Row { style: review_diff_header(self.theme),
                     Text { style: xray_headline(self.theme), "FILES CHANGED · {self.review_patch_files()}" }
                     Column { style: spacer }

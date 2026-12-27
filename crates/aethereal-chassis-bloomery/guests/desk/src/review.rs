@@ -2,12 +2,14 @@
 //! `CritiqueCard` disclosures, and Audio A/B preview controls for [`Desk`].
 
 use crate::Desk;
+use crate::items::StageLens;
 use crate::live::DeskArtifactRead;
 use aethereal_actor::{Fault, Turn, path};
 use aethereal_bloomery_desk_ui::styles::SabiTone;
 use aethereal_bloomery_journal::{Blob, Journal, ReadArtifact};
 use aethereal_bloomery_stage::{
     CritiqueVerdict, DomainReviewCard, MetricStatus, QueuedPatch, ReviewAudioCommand, ReviewDomain, StageBusCommand,
+    StageSwarmAction,
 };
 use aethereal_data::{Budget, Digest, Str, from_bytes, text};
 use aethereal_lattice::controls::{LightboxAction, LightboxItem, LightboxState, SegmentItem, SegmentItems};
@@ -33,10 +35,25 @@ pub enum ReviewAudioPlayState {
     PlayingAfter(usize),
 }
 
+/// Active Swarm visual review (`Atelier` / `Crystallize` `TasteFork` or visual Stage Outcome) opened inside Desk's
+/// Center `Review` surface reusing `#1163`'s `DomainReviewCard` and `#1161`'s `Lightbox`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenSwarmReview {
+    pub run_id: Str,
+    pub title: Str,
+    pub subtitle: Str,
+    pub badge_label: Str,
+    pub fork_id: Option<Str>,
+    pub approve_label: Str,
+    pub rework_label: Str,
+    pub card: DomainReviewCard,
+}
+
 /// Ephemeral derived cache and interaction state for Domain Review Cards inside `DrawerViewCache`.
 #[derive(Debug, Default)]
 pub struct DomainReviewState {
     pub surface_mode: u32,
+    pub swarm_review: Option<OpenSwarmReview>,
     pub cards: Vec<ReviewDomainCardItem>,
     pub images: BTreeMap<Digest, Pixels>,
     pub in_flight_images: Vec<Digest>,
@@ -48,6 +65,7 @@ impl DomainReviewState {
     /// Resets per-patch transient state when switching or closing the open review patch.
     pub fn reset_for_patch(&mut self) {
         self.surface_mode = REVIEW_SURFACE_MODE_REVIEW;
+        self.swarm_review = None;
         self.open_critiques.clear();
         self.audio_state = ReviewAudioPlayState::Idle;
     }
@@ -146,12 +164,24 @@ impl Desk {
         let Some((card_index, comp_index, is_after)) = decode_frame_key(frame_key) else {
             return;
         };
-        let Some(patch) = self.open_review_patch() else {
-            return;
+        let card_owned: DomainReviewCard = if self.is_swarm_review_active() {
+            let Some(active) = &self.drawer_cache.domain_review.swarm_review else {
+                return;
+            };
+            if card_index != 0 {
+                return;
+            }
+            active.card.clone()
+        } else {
+            let Some(patch) = self.open_review_patch() else {
+                return;
+            };
+            let Some(card) = patch.review_cards.get(card_index) else {
+                return;
+            };
+            card.clone()
         };
-        let Some(card) = patch.review_cards.get(card_index) else {
-            return;
-        };
+        let card = &card_owned;
 
         let mut items = Vec::new();
         let mut clicked_index = None;
@@ -243,6 +273,25 @@ impl Desk {
         self.refresh_review_domain_cache();
         self.send_stage_command(&StageBusCommand::ReviewAudioPreview(ReviewAudioCommand::Stop), turn)
     }
+
+    /// Approves and advances the waiting Swarm `TasteFork` currently open in Center `Review`.
+    pub fn approve_open_swarm_review(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.answer_open_swarm_review(true, turn)
+    }
+
+    /// Requests changes (rework) on the waiting Swarm `TasteFork` currently open in Center `Review`.
+    pub fn rework_open_swarm_review(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.answer_open_swarm_review(false, turn)
+    }
+
+    /// Returns from Center Visual Review back to the Center Stage `Swarm` Topology Map.
+    pub fn back_to_swarm_from_review(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.review_lightbox.close();
+        self.set_active_lens(StageLens::Swarm, turn)?;
+        self.sync_stage_rect(turn)?;
+        self.settle_focus();
+        Ok(())
+    }
 }
 
 impl Desk {
@@ -314,20 +363,69 @@ impl Desk {
         self.review_lightbox.clone()
     }
 
-    /// Requests any uncached `Journal` PNG/JPEG blobs for the currently selected Review patch only.
+    /// Opens a Swarm visual review card inside Desk's Center `Review` surface reusing `#1163`'s `DomainReviewCard`.
+    pub fn open_swarm_visual_review(
+        &mut self,
+        review: OpenSwarmReview,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.review_lightbox.close();
+        self.drawer_cache.domain_review.surface_mode = REVIEW_SURFACE_MODE_REVIEW;
+        self.drawer_cache.domain_review.open_critiques.clear();
+        self.drawer_cache.domain_review.audio_state = ReviewAudioPlayState::Idle;
+        self.drawer_cache.domain_review.swarm_review = Some(review);
+        self.refresh_review_domain_cache();
+        self.request_open_review_images(turn);
+        self.set_active_lens(StageLens::SwarmReview, turn)?;
+        self.sync_stage_rect(turn)?;
+        self.settle_focus();
+        Ok(())
+    }
+
+    fn answer_open_swarm_review(&mut self, approve_advance: bool, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(active) = self.drawer_cache.domain_review.swarm_review.clone() else {
+            return Ok(());
+        };
+        let Some(fork_id) = active.fork_id else {
+            return Ok(());
+        };
+        let choice = if approve_advance {
+            active.approve_label
+        } else {
+            active.rework_label
+        };
+        self.drawer_cache.domain_review.swarm_review = None;
+        self.review_lightbox.close();
+        self.refresh_review_domain_cache();
+        self.set_active_lens(StageLens::Swarm, turn)?;
+        let action = StageSwarmAction::AnswerTasteFork { run_id: active.run_id, fork_id, choice, approve_advance };
+        self.send_stage_command(&StageBusCommand::Swarm(action), turn)?;
+        self.sync_stage_rect(turn)?;
+        self.settle_focus();
+        Ok(())
+    }
+
+    /// Requests any uncached `Journal` PNG/JPEG blobs for the currently selected Review patch or Swarm Visual Review.
     pub fn request_open_review_images(&mut self, turn: &mut Turn<'_, Self>) {
-        let digests: Vec<Digest> = self.open_review_patch().map_or_else(Vec::new, |patch| {
-            let mut out = Vec::new();
+        let mut digests: Vec<Digest> = Vec::new();
+        if let Some(active) = &self.drawer_cache.domain_review.swarm_review {
+            for comp in &active.card.comparisons {
+                if let Some(before) = comp.before_blob {
+                    digests.push(before.digest());
+                }
+                digests.push(comp.after_blob.digest());
+            }
+        }
+        if let Some(patch) = self.open_review_patch() {
             for card in &patch.review_cards {
                 for comp in &card.comparisons {
                     if let Some(before) = comp.before_blob {
-                        out.push(before.digest());
+                        digests.push(before.digest());
                     }
-                    out.push(comp.after_blob.digest());
+                    digests.push(comp.after_blob.digest());
                 }
             }
-            out
-        });
+        }
 
         for digest in digests {
             if self.drawer_cache.domain_review.images.contains_key(&digest)
@@ -359,8 +457,22 @@ impl Desk {
         self.drawer_cache.domain_review.in_flight_images.retain(|pending| *pending != digest);
     }
 
-    /// Rebuilds the cached `ReviewDomainCardItem` list for the currently open Review patch.
+    /// Rebuilds the cached `ReviewDomainCardItem` list for the currently open Swarm Visual Review or Review patch.
     pub fn refresh_review_domain_cache(&mut self) {
+        if let Some(active) = self.drawer_cache.domain_review.swarm_review.clone() {
+            let state = &self.drawer_cache.domain_review;
+            let fallback = placeholder_pixels();
+            let card_item = build_one_card_item(
+                0,
+                &active.card,
+                &state.images,
+                &state.open_critiques,
+                state.audio_state,
+                &fallback,
+            );
+            self.drawer_cache.domain_review.cards = vec![card_item];
+            return;
+        }
         let Some(patch) = self.open_review_patch().cloned() else {
             self.drawer_cache.domain_review.cards.clear();
             return;
