@@ -64,6 +64,7 @@ pub mod bundle;
 mod data;
 #[cfg(test)]
 mod desk_reactor;
+pub mod git;
 pub mod queue;
 pub mod release;
 pub mod sandbox;
@@ -78,6 +79,7 @@ pub use bundle::{
     BundleTools, BundleToolsConfig, ExportBloom, ExportBloomOutcome, ImportBloom, ImportBloomOutcome, InspectBloom,
 };
 pub use data::Platform;
+pub use git::{GitBridge, GitBridgeConfig};
 pub use queue::{PatchRecord, QueueBridge, QueueBridgeConfig};
 pub use release::{
     ACTIVE_REACTORS, DEFAULT_SHELL_SCREEN, DEPLOYED_SOURCE, GenesisError, GenesisPrepared, GenesisPreparer,

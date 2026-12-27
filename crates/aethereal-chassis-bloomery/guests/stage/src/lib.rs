@@ -5,6 +5,7 @@
 //! and worker/patch queue visibility routed through the Main orchestrator.
 
 mod agent;
+mod git;
 mod review;
 mod sabi;
 mod tools;
@@ -13,6 +14,13 @@ pub use agent::{
     StageAgentAction, StageAgentApplyOutcome, StageAgentPhase, StageAgentRole, StageAgentRoster,
     StageAgentRuntimeSettings, StageAgentScope, StageAgentSummary, StageHibernationPolicy, StageThoughtLevel,
     apply_stage_agent_action,
+};
+pub use git::{
+    ConfigureGitRemote, GitPullOutcome, GitPushOutcome, GitRemoteConfig, GitRemoteConfigured, GitRemoteRemoved,
+    GitRemoteRemovedOutcome, GitRemoteStatus, GitRemoteStatusOutcome, GitSyncDirection, GitSynced, HEADS_REF_PREFIX,
+    ParsedGitUrl, PullGitRemote, PushGitRemote, RemoveGitRemote, StageGitAction, StageGitPhase, StageGitRemoteStatus,
+    StageGitSync, SubscribeGitBridge, apply_stage_git_action, normalize_remote_branch, parse_remote_url,
+    validate_author_identity, validate_remote_config, validate_secret_name,
 };
 pub use review::{
     AttachReviewCard, AudioComparison, AudioComparisonInput, CritiqueVerdict, DomainReviewAttached, DomainReviewCard,
@@ -173,6 +181,7 @@ pub struct StageHubSnapshot {
     pub steering_cadence: SteeringCadence,
     pub available_profiles: Vec<Str>,
     pub runtime_settings: StageAgentRuntimeSettings,
+    pub git_remotes: Vec<StageGitRemoteStatus>,
 }
 
 impl Default for StageHubSnapshot {
@@ -186,6 +195,7 @@ impl Default for StageHubSnapshot {
             steering_cadence: SteeringCadence::default(),
             available_profiles: Vec::new(),
             runtime_settings: StageAgentRuntimeSettings::default(),
+            git_remotes: Vec::new(),
         }
     }
 }
@@ -250,6 +260,7 @@ pub enum StageBusCommand {
     ReviewAudioPreview(ReviewAudioCommand),
     SetThemeDark(bool),
     Agent(StageAgentAction),
+    Git(StageGitAction),
 }
 
 /// Native host layout commands forwarded from [`StageBus`] to `StageFrameBridge` / `CorkBoard`.
@@ -331,6 +342,7 @@ type StageHearing = (StageControl,);
 type ObserverHearing = (StageHubSnapshot, StageRuntimeFault);
 type FrameBridgeHearing = (StageFrameUpdate,);
 type QueueBridgeHearing = (StageQueueAction,);
+type GitBridgeHearing = (StageGitAction,);
 
 /// Optional lens pin override tracked by [`StageBus`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
@@ -382,6 +394,7 @@ pub struct StageBus {
     observers: Subscribers<ObserverHearing>,
     frame_bridges: Subscribers<FrameBridgeHearing>,
     queue_bridges: Subscribers<QueueBridgeHearing>,
+    git_bridges: Subscribers<GitBridgeHearing>,
     stage_tools: tools::StageToolsRegistry,
     active_stage: Str,
     lens_pin: LensPinOverride,
@@ -393,6 +406,7 @@ pub struct StageBus {
     steering_cadence: SteeringCadence,
     available_profiles: Vec<Str>,
     runtime_settings: StageAgentRuntimeSettings,
+    git_remotes: Vec<StageGitRemoteStatus>,
     title_overrides: Vec<(Str, Str)>,
     next_blank_stage: u32,
     theme_dark: bool,
@@ -430,7 +444,19 @@ impl StageBus {
             steering_cadence: self.steering_cadence,
             available_profiles: self.available_profiles.clone(),
             runtime_settings: self.runtime_settings,
+            git_remotes: self.git_remotes.clone(),
         }
+    }
+
+    fn dispatch_git_action(&mut self, action: &StageGitAction, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        if !self.git_bridges.references().is_empty() {
+            turn.to(&self.git_bridges).send(action)?;
+            return Ok(());
+        }
+        if apply_stage_git_action(&mut self.git_remotes, action) {
+            self.broadcast_snapshot(turn)?;
+        }
+        Ok(())
     }
 
     fn apply_standalone_agent_action(&mut self, agent_action: &StageAgentAction) -> bool {
@@ -595,6 +621,7 @@ impl StageBus {
             observers: Subscribers::new(),
             frame_bridges: Subscribers::new(),
             queue_bridges: Subscribers::new(),
+            git_bridges: Subscribers::new(),
             stage_tools: tools::StageToolsRegistry::new(),
             active_stage: Str::from_static(VOID_STAGE_ID),
             lens_pin: LensPinOverride::None,
@@ -606,6 +633,7 @@ impl StageBus {
             steering_cadence: SteeringCadence::default(),
             available_profiles: Vec::new(),
             runtime_settings: StageAgentRuntimeSettings::default(),
+            git_remotes: Vec::new(),
             title_overrides: Vec::new(),
             next_blank_stage: 1,
             theme_dark: true,
@@ -668,6 +696,23 @@ impl StageBus {
         let who = *turn.from();
         let _ = self.queue_bridges.subscribe(turn, who);
         Ok(())
+    }
+
+    #[tell]
+    fn subscribe_git_bridge(
+        &mut self,
+        _: SubscribeGitBridge,
+        turn: &mut Turn<'_, Self, Speaks<GitBridgeHearing>>,
+    ) -> Result<(), Fault> {
+        let who = *turn.from();
+        let _ = self.git_bridges.subscribe(turn, who);
+        Ok(())
+    }
+
+    #[tell]
+    fn sync_git(&mut self, sync: StageGitSync, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.git_remotes = sync.remotes;
+        self.broadcast_snapshot(turn)
     }
 
     #[tell]
@@ -801,6 +846,9 @@ impl StageBus {
             StageBusCommand::Agent(action) => {
                 self.dispatch_queue_action(StageQueueAction::Agent(action), turn)?;
             }
+            StageBusCommand::Git(action) => {
+                self.dispatch_git_action(&action, turn)?;
+            }
         }
         Ok(())
     }
@@ -863,6 +911,7 @@ impl StageBus {
         self.observers.ended(&ended);
         self.frame_bridges.ended(&ended);
         self.queue_bridges.ended(&ended);
+        self.git_bridges.ended(&ended);
         self.stage_tools.ended(&ended, turn)
     }
 }

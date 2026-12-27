@@ -27,6 +27,7 @@ use aethereal_bloomery_reactor::{
     ReactorFault, ReactorFaultReason, ReactorName, ViewFault, ViewFaultReason, ViewFoldResume, ViewFoldStep, ViewName,
     ViewQueryReply, ViewRun,
 };
+use aethereal_bloomery_stage::{GitRemoteConfig, GitRemoteConfigured, GitRemoteRemoved, GitSyncDirection, GitSynced};
 use aethereal_bloomery_swarm::{
     NodeId, NodePhase, OracleRef, PanelVerdict, PauseReason as SwarmPauseReason, SuggestionCategory,
     SuggestionResolution, SwarmArtifactRequested, SwarmBoardPosted, SwarmGraphMutated, SwarmGraphOp, SwarmHeadAdvanced,
@@ -34,6 +35,8 @@ use aethereal_bloomery_swarm::{
     SwarmSuggestionProposed, SwarmSuggestionResolved, SwarmTasteForkAnswered, SwarmTasteForkRaised,
     SwarmVerdictRecorded, VerdictKind, foundry,
 };
+use aethereal_bloomery_tree::git::GitOid;
+use aethereal_bloomery_tree::git::pack::GitLinkPolicy;
 use aethereal_bloomery_tree::{Commit, Tree};
 use aethereal_bloomery_views::{
     AgentConfig, AgentConfigChanged, AgentCreated, AgentGenerationOpened, AgentId, AgentModelChoice, AgentPatchClosed,
@@ -640,6 +643,33 @@ fn verify_swarm_execution_kinds(ledger: &SchemaLedger) {
                 must_fix: Vec::new(),
                 do_not_regress: Vec::new(),
             },
+        },
+        &[],
+    );
+    verify_and_evolve_kind(
+        ledger,
+        &GitRemoteConfigured {
+            config: GitRemoteConfig {
+                head: Symbol::new("project/ichor"),
+                url: text!("https://github.com/owner/ichor.git"),
+                remote_branch: text!("refs/heads/main"),
+                secret_name: Some(text!("git/github")),
+                author_name: text!("Ada Lovelace"),
+                author_email: text!("ada@example.com"),
+                link_policy: GitLinkPolicy::Refuse,
+            },
+        },
+        &[],
+    );
+    verify_and_evolve_kind(ledger, &GitRemoteRemoved { head: Symbol::new("project/ichor") }, &[]);
+    verify_and_evolve_kind(
+        ledger,
+        &GitSynced {
+            direction: GitSyncDirection::Push,
+            head: Symbol::new("project/ichor"),
+            remote_oid: GitOid::ZERO,
+            bloomery_commit: dummy_ref::<Commit>(),
+            updated: true,
         },
         &[],
     );

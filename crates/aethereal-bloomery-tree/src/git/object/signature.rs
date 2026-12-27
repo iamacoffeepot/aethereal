@@ -1,7 +1,7 @@
 //! `GitSignature`: who made a Git commit and when, as its `author` and `committer` headers hold it (ADR-0068).
 
 use super::GitObjectError;
-use aethereal_data::Str;
+use aethereal_data::{Plain, Str};
 use alloc::string::{String, ToString};
 use core::fmt;
 
@@ -11,6 +11,16 @@ const DEFAULT_NAME: &str = "Bloomery";
 const DEFAULT_EMAIL: &str = "bloomery@local";
 /// The widest offset `+HHMM` holds: 99 hours and 59 minutes.
 const MAX_OFFSET_MINUTES: i32 = 99 * 60 + 59;
+
+/// Explicit Git author and committer identity (`Name` and `email`) applied when exporting commits (ADR-0068).
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.tree.git.identity")]
+pub struct GitIdentity {
+    /// The author and committer display name.
+    pub name: Str,
+    /// The author and committer email address.
+    pub email: Str,
+}
 
 /// Who made a Git commit and when: `Name <email> <unix seconds> <+|-><HHMM>` (ADR-0068).
 ///
@@ -39,6 +49,16 @@ pub struct GitSignature {
 }
 
 impl GitSignature {
+    /// The signature Git writes for an explicit [`GitIdentity`], recorded at `recorded_at_millis` since the Unix
+    /// epoch in UTC.
+    #[must_use]
+    pub fn from_identity(identity: &GitIdentity, recorded_at_millis: u64) -> Self {
+        let name = sanitized(identity.name.as_str().trim(), DEFAULT_NAME);
+        let email = sanitized(identity.email.as_str().trim(), DEFAULT_EMAIL);
+        let timestamp_seconds = i64::try_from(recorded_at_millis / 1000).unwrap_or(i64::MAX);
+        Self { name, email, timestamp_seconds, utc_offset_minutes: 0 }
+    }
+
     /// The signature Git writes for a Bloomery commit by `author`, recorded at `recorded_at_millis` since the Unix
     /// epoch.
     ///

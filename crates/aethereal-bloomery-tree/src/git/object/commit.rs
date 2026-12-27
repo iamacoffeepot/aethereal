@@ -1,6 +1,6 @@
 //! The text body of a Git commit: its headers, a blank line, and its message (ADR-0068).
 
-use super::{GitObjectError, GitSignature};
+use super::{GitIdentity, GitObjectError, GitSignature};
 use crate::git::GitOid;
 use crate::{Commit, Tree};
 use aethereal_bloomery_journal::Ref;
@@ -41,7 +41,23 @@ impl GitCommit {
     /// at `recorded_at_millis` since the Unix epoch: its author both authors and commits it, at that time, in UTC.
     #[must_use]
     pub fn from_bloomery(commit: &Commit, tree_oid: GitOid, parent_oids: Vec<GitOid>, recorded_at_millis: u64) -> Self {
-        let author = GitSignature::from_bloomery_author(commit.author.as_deref(), recorded_at_millis);
+        Self::from_bloomery_with_identity(commit, tree_oid, parent_oids, recorded_at_millis, None)
+    }
+
+    /// The Git commit of the Bloomery `commit`, applying an explicit [`GitIdentity`] override when provided so exported
+    /// commits carry clean author and committer attribution.
+    #[must_use]
+    pub fn from_bloomery_with_identity(
+        commit: &Commit,
+        tree_oid: GitOid,
+        parent_oids: Vec<GitOid>,
+        recorded_at_millis: u64,
+        identity: Option<&GitIdentity>,
+    ) -> Self {
+        let author = identity.map_or_else(
+            || GitSignature::from_bloomery_author(commit.author.as_deref(), recorded_at_millis),
+            |explicit| GitSignature::from_identity(explicit, recorded_at_millis),
+        );
         Self {
             tree: tree_oid,
             parents: parent_oids,

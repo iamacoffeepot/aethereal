@@ -21,8 +21,8 @@ mod sha1;
 pub mod wire;
 
 pub use object::{
-    GitCommit, GitMode, GitObjectError, GitSignature, GitTreeEntry, decode_commit, decode_tree, encode_commit,
-    encode_tree, frame_object, git_tree_name_cmp, unframe_object,
+    GitCommit, GitIdentity, GitMode, GitObjectError, GitSignature, GitTreeEntry, decode_commit, decode_tree,
+    encode_commit, encode_tree, frame_object, git_tree_name_cmp, unframe_object,
 };
 pub use oid::{GitOid, GitOidError, HEX_LENGTH, ObjectKind};
 pub use sha1::{DIGEST_BYTES, Sha1};

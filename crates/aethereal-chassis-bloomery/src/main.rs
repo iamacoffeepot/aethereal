@@ -43,10 +43,11 @@ mod native {
     use aethereal_bloomery_program::Driver;
     use aethereal_bloomery_reactor::Reactors;
     use aethereal_bloomery_stage::{StageFrameUpdate, SubscribeFrameBridge};
+    use aethereal_bloomery_tree::git::remote::GitRemote;
     use aethereal_chassis_bloomery::runtime::bundle::cli::{self, CliAction};
     use aethereal_chassis_bloomery::runtime::{
-        Boot, BuildSandboxTool, BuildTools, BundleTools, MOST_BLOB_BYTES, QueueBridge, RuntimeSettings, SabiSeed,
-        SourceTools, SwarmDirector,
+        Boot, BuildSandboxTool, BuildTools, BundleTools, GitBridge, MOST_BLOB_BYTES, QueueBridge, RuntimeSettings,
+        SabiSeed, SourceTools, SwarmDirector,
     };
     use aethereal_chassis_bloomery::{Desk, Scratchpad, StageBus, VoidBackdrop};
     use aethereal_chassis_desktop::{Desktop, WindowSettings, WindowsSettings};
@@ -236,6 +237,7 @@ mod native {
             .root::<Http>()
             .root::<Secrets>()
             .root_with::<Journal>(runtime.journal)
+            .root::<GitRemote>()
             .root_with::<Wasi>(runtime.wasi)
             .root_with::<BuildDriver>(runtime.build)
             .root_with::<SabiSeed>(runtime.sabi)
@@ -259,7 +261,7 @@ mod native {
                     (LibraryTool, LogsTool, InputTool, WindowTool, PaceTool),
                     (CaptureTool, RecordTool, TargetTool, StatsTool, BuildSandboxTool),
                     (BuildTools, SourceTools, QueueBridge, BundleTools<StudioPins>, EngineStatsTool),
-                    (RecentStallsTool,),
+                    (RecentStallsTool, GitBridge),
                 ),
                 Tools,
             >>()
