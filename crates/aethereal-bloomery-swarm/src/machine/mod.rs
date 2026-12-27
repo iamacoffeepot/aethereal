@@ -734,7 +734,9 @@ fn on_run_resumed(state: &mut SwarmState, effects: &mut Vec<SwarmEffect>) {
 
 fn on_run_completed(state: &mut SwarmState, completed: &SwarmRunCompleted, effects: &mut Vec<SwarmEffect>) {
     state.status = RunStatus::Completed;
-    hibernate_active_slots(state, effects);
+    state.active_forks.clear();
+    state.queued_prompts.clear();
+    hibernate_all_slots_on_completion(state, effects);
     effects.push(SwarmEffect::NotifyOwner { title: text!("Swarm completed"), detail: completed.summary.clone() });
 }
 
@@ -800,6 +802,26 @@ fn hibernate_active_slots(state: &mut SwarmState, effects: &mut Vec<SwarmEffect>
                 runtime.phase = NodePhase::Hibernated;
                 effects.push(SwarmEffect::HibernateSlot { node_id: node_id.clone() });
             }
+        }
+    }
+}
+
+fn hibernate_all_slots_on_completion(state: &mut SwarmState, effects: &mut Vec<SwarmEffect>) {
+    for (node_id, runtime) in &mut state.nodes {
+        let is_slot_node = state.graph.node(node_id).is_some_and(|node| {
+            matches!(node.kind, NodeKind::Worker { .. } | NodeKind::ExpertGate { .. } | NodeKind::Watcher { .. })
+        });
+        if !is_slot_node || runtime.phase == NodePhase::Hibernated {
+            continue;
+        }
+        let executed_or_active = state.spawned_slots.contains(node_id)
+            || runtime.turns_run > 0
+            || matches!(runtime.phase, NodePhase::Working | NodePhase::Waiting | NodePhase::Done | NodePhase::Failed);
+        if executed_or_active {
+            if !matches!(runtime.phase, NodePhase::Done | NodePhase::Failed) {
+                runtime.phase = NodePhase::Hibernated;
+            }
+            effects.push(SwarmEffect::HibernateSlot { node_id: node_id.clone() });
         }
     }
 }

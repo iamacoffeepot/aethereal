@@ -9,8 +9,8 @@ use crate::critique::{
 };
 use crate::events::{
     NodePhase, PauseReason, SuggestionCategory, SuggestionResolution, SuggestionStatus, SwarmArtifactRequested,
-    SwarmEffect, SwarmEvent, SwarmGraphMutated, SwarmHeadAdvanced, SwarmNodeTransitioned, SwarmRunStarted,
-    SwarmSuggestionProposed, SwarmSuggestionResolved, SwarmTasteForkAnswered, SwarmTasteForkRaised,
+    SwarmEffect, SwarmEvent, SwarmGraphMutated, SwarmHeadAdvanced, SwarmNodeTransitioned, SwarmRunCompleted,
+    SwarmRunStarted, SwarmSuggestionProposed, SwarmSuggestionResolved, SwarmTasteForkAnswered, SwarmTasteForkRaised,
     SwarmVerdictRecorded,
 };
 use crate::graph::{
@@ -719,4 +719,104 @@ fn council_lenses_fence_avoids_deadlock_and_blueprint_parse_is_case_insensitive(
     assert_eq!(crate::SwarmBlueprint::parse("Crystallize"), Some(crate::SwarmBlueprint::Crystallize));
     assert_eq!(crate::SwarmBlueprint::parse("Custom"), Some(crate::SwarmBlueprint::Custom));
     assert_eq!(crate::SwarmBlueprint::parse("unknown"), None);
+}
+
+#[test]
+fn run_completion_hibernates_all_executed_slots_without_clobbering_done_or_failed_phases() {
+    // Catches orphan ACP subprocess leaks where Stage 1 (already NodePhase::Done) was skipped by
+    // on_run_completed, and catches completion clobbering Done/Failed display status into Hibernated.
+    let graph = council(sample_oracles());
+    let mut state = SwarmState::new(graph.clone());
+    let run_id = text!("run-council-reap");
+    let lenses_id = NodeId::from_static("read-only-lenses");
+    let synth_id = NodeId::from_static("synthesizer");
+
+    let _ = advance(
+        &mut state,
+        &SwarmEvent::RunStarted(SwarmRunStarted {
+            run_id: run_id.clone(),
+            project_id: text!("proj-audit"),
+            goal: text!("Audit swarm lifecycle"),
+            graph,
+        }),
+    );
+
+    let verdict = aggregate_panel_verdicts(
+        QuorumRule::DiagnosticAnalysisOnly,
+        &[Verdict {
+            judge_id: text!("lens-1"),
+            kind: VerdictKind::Analysis,
+            summary: text!("Found lifecycle issue"),
+            must_fix: vec![MustFixItem {
+                location: text!("machine/mod.rs"),
+                observable_defect: text!("Stage 1 ACP slot stays alive after completion"),
+                concrete_fix_target: text!("Emit HibernateSlot for every executed slot"),
+            }],
+            do_not_regress: vec![text!("Preserve Done status")],
+        }],
+    );
+    let _ = advance(
+        &mut state,
+        &SwarmEvent::VerdictRecorded(SwarmVerdictRecorded {
+            run_id: run_id.clone(),
+            gate_id: lenses_id.clone(),
+            verdict,
+        }),
+    );
+    let _ = advance(
+        &mut state,
+        &SwarmEvent::NodeTransitioned(SwarmNodeTransitioned {
+            run_id: run_id.clone(),
+            node_id: synth_id.clone(),
+            phase: NodePhase::Done,
+            branch: None,
+            summary: text!("Published final report"),
+            artifact_digests: Vec::new(),
+        }),
+    );
+
+    let completed_effects = advance(
+        &mut state,
+        &SwarmEvent::RunCompleted(SwarmRunCompleted { run_id, summary: text!("Published final report") }),
+    );
+    assert_eq!(state.status, RunStatus::Completed);
+    assert!(
+        completed_effects.iter().any(|e| matches!(e, SwarmEffect::HibernateSlot { node_id } if node_id == &lenses_id))
+    );
+    assert!(
+        completed_effects.iter().any(|e| matches!(e, SwarmEffect::HibernateSlot { node_id } if node_id == &synth_id))
+    );
+    assert_eq!(state.nodes.get(&lenses_id).map(|rt| rt.phase), Some(NodePhase::Done));
+    assert_eq!(state.nodes.get(&synth_id).map(|rt| rt.phase), Some(NodePhase::Done));
+
+    let foundry_graph = foundry(text!("crates/example"), sample_oracles());
+    let mut aborted = SwarmState::new(foundry_graph.clone());
+    let aborted_run = text!("run-abort-reap");
+    let _ = advance(
+        &mut aborted,
+        &SwarmEvent::RunStarted(SwarmRunStarted {
+            run_id: aborted_run.clone(),
+            project_id: text!("proj-engine"),
+            goal: text!("Stop mid-flight"),
+            graph: foundry_graph,
+        }),
+    );
+    let architect_id = NodeId::from_static("architect");
+    let builder_id = NodeId::from_static("builder");
+    aborted.spawned_slots.insert(builder_id.clone());
+    if let Some(rt) = aborted.nodes.get_mut(&builder_id) {
+        rt.phase = NodePhase::Failed;
+    }
+    let abort_effects = advance(
+        &mut aborted,
+        &SwarmEvent::RunCompleted(SwarmRunCompleted { run_id: aborted_run, summary: text!("Stopped by owner") }),
+    );
+    assert!(
+        abort_effects.iter().any(|e| matches!(e, SwarmEffect::HibernateSlot { node_id } if node_id == &architect_id))
+    );
+    assert!(
+        abort_effects.iter().any(|e| matches!(e, SwarmEffect::HibernateSlot { node_id } if node_id == &builder_id))
+    );
+    assert_eq!(aborted.nodes.get(&architect_id).map(|rt| rt.phase), Some(NodePhase::Hibernated));
+    assert_eq!(aborted.nodes.get(&builder_id).map(|rt| rt.phase), Some(NodePhase::Failed));
 }

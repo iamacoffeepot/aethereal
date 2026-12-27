@@ -23,12 +23,12 @@ pub use federation::{
     mount_pinned_links_in_tree, pinned_mount_to_branch_link,
 };
 pub use fences::{
-    build_slot_system_prompt, build_swarm_session_opened, expected_session_tool_names, session_stage_for_fence,
-    slot_session_configs, swarm_slot_session_id, swarm_worker_branch,
+    build_slot_system_prompt, build_swarm_session_opened, expected_session_tool_names, is_swarm_slot_session,
+    session_stage_for_fence, slot_session_configs, swarm_slot_session_id, swarm_worker_branch,
 };
 
 use aethereal_actor::{Answered, Beginning, Ending, Fault, Held, Level, Reply, Turn, actor, path};
-use aethereal_bloomery_acp::{AcpSessions, RemoteEndpointTarget, SessionStage};
+use aethereal_bloomery_acp::{AcpSessions, HibernateSession, RemoteEndpointTarget, SessionStage};
 use aethereal_bloomery_journal::{
     Advanced, Append, Appended, ArtifactRead, Batch, Blob, Cause, EntriesRead, Entry, GetHead, HeadIs, HeadMoved,
     Journal, Listen, Ref, SchemaRead, Seq, Symbol,
@@ -559,6 +559,23 @@ impl SwarmDirector {
         ]
     }
 
+    /// Sends `HibernateSession` for every ACP slot session bound to `run_id` so zero child processes survive stop.
+    fn hibernate_run_slot_sessions(&mut self, run_id: &Str, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let sessions: Vec<SessionId> = self
+            .slot_sessions
+            .values()
+            .filter(|binding| &binding.run_id == run_id)
+            .map(|binding| binding.session.clone())
+            .collect();
+        for session in sessions {
+            if !self.hibernated_sessions.contains(&session) {
+                self.hibernated_sessions.push(session.clone());
+            }
+            turn.to(path::<AcpSessions>(())).send(&HibernateSession { session })?;
+        }
+        Ok(())
+    }
+
     fn alloc_board_seq(&mut self, run_id: &Str) -> u64 {
         let entry = self.next_board_seq.entry(run_id.clone()).or_insert(1);
         let assigned = *entry;
@@ -1057,6 +1074,7 @@ impl SwarmDirector {
             events.push(PendingEvent::SessionCancelled(SessionCancelled { session, reason: cancel_reason.clone() }));
         }
         events.push(PendingEvent::RunCompleted(SwarmRunCompleted { run_id: request.run_id, summary: request.summary }));
+        self.hibernate_run_slot_sessions(&run_id, turn)?;
         let (held, later) = turn.hold();
         self.enqueue_append(PendingAppend { events, ack: AppendAck::Command { held, run_id } }, turn)?;
         Ok(Reply::Later(later))

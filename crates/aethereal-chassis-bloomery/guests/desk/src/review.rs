@@ -698,6 +698,7 @@ const fn critique_verdict_tone(verdict: CritiqueVerdict) -> SabiTone {
         CritiqueVerdict::Approve => SabiTone::Clean,
         CritiqueVerdict::NeedsWork => SabiTone::Warn,
         CritiqueVerdict::Block => SabiTone::Danger,
+        CritiqueVerdict::Analysis => SabiTone::Muted,
     }
 }
 

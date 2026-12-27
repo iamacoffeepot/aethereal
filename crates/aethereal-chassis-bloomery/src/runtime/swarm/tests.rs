@@ -2606,3 +2606,193 @@ fn bloomery_swarm_cli_help_exits_cleanly_and_default_max_steps_handles_loopback_
     assert_eq!(parse_cli_args(["-h"]), Ok(CliCommand::Help(USAGE_TEXT)));
     assert!(RunnerOptions::default().max_steps >= 200);
 }
+
+fn verify_council_analysis_board_and_report_reap(harness: &mut Harness<Headless>) -> Result<(), Unheard> {
+    use aethereal_bloomery_swarm::{MustFixItem, NodePhase};
+
+    let director = harness.root::<SwarmDirector>();
+    let council_start = harness.ask(
+        director,
+        &StartSwarmRun {
+            run_id: text!("council-r2"),
+            project_id: text!("audit"),
+            goal: text!("Audit Swarm Round 2 polish"),
+            graph: council(vec![OracleRef::labeled(text!("ADR-0006"))]),
+        },
+    )?;
+    settle_swarm(harness);
+    assert_eq!(
+        harness.answer(council_start)?,
+        Answered::Yes(SwarmCommandAck::Accepted { run_id: text!("council-r2") })
+    );
+
+    let verdict_ack = call_swarm_tool::<SwarmSubmitVerdict>(
+        harness,
+        &SwarmSubmitVerdict {
+            run_id: text!("council-r2"),
+            gate_id: NodeId::from_static("read-only-lenses"),
+            judge_id: text!("lens-1"),
+            kind: VerdictKind::Analysis,
+            summary: text!("Stage 1 completed architectural pass."),
+            must_fix: vec![MustFixItem {
+                location: text!("machine/mod.rs"),
+                observable_defect: text!("Stage 1 ACP process remained alive"),
+                concrete_fix_target: text!("Emit HibernateSlot for Done slots on completion"),
+            }],
+            do_not_regress: vec![text!("Keep Done status badges green")],
+        },
+    )?;
+    assert!(verdict_ack.quorum_reached);
+
+    let board_slice = call_swarm_tool::<SwarmReadBoard>(
+        harness,
+        &SwarmReadBoard { run_id: text!("council-r2"), since_seq: 0, limit: 16 },
+    )?;
+    assert_eq!(board_slice.posts.len(), 1, "settled single-panel Analysis verdict must post to Swarm Board");
+    assert_eq!(board_slice.posts[0].kind.as_str(), "analysis");
+    assert_eq!(board_slice.posts[0].author.as_str(), "read-only-lenses");
+    assert!(board_slice.posts[0].body.as_str().contains("Stage 1 completed architectural pass."));
+    assert!(board_slice.posts[0].body.as_str().contains("machine/mod.rs"));
+    assert!(board_slice.posts[0].body.as_str().contains("Keep Done status badges green"));
+
+    let report_ack = call_swarm_tool::<SwarmPublishReport>(
+        harness,
+        &SwarmPublishReport {
+            run_id: text!("council-r2"),
+            node_id: NodeId::from_static("synthesizer"),
+            title: text!("Round 2 Polish Report"),
+            body: text!("All findings synthesized cleanly."),
+        },
+    )?;
+    assert_eq!(report_ack.seq, 2);
+
+    let lenses_session =
+        swarm_slot_session_id("council-r2", &NodeId::from_static("read-only-lenses")).expect("lenses session");
+    let synth_session =
+        swarm_slot_session_id("council-r2", &NodeId::from_static("synthesizer")).expect("synth session");
+    let dir_snap = query_director(harness)?;
+    assert!(dir_snap.hibernated_sessions.contains(&lenses_session), "Stage 1 Done slot must be hibernated");
+    assert!(dir_snap.hibernated_sessions.contains(&synth_session), "Stage 2 Done slot must be hibernated");
+
+    let stage_snap = read_stage_snapshot(harness)?;
+    let council_view =
+        stage_snap.swarm.runs.iter().find(|run| run.run_id.as_str() == "council-r2").expect("council stage view");
+    assert_eq!(council_view.stages[1].status.as_str(), "done", "Stage 2 must display done, never paused");
+    let lenses_view = council_view.nodes.iter().find(|n| n.id.as_str() == "read-only-lenses").expect("lenses view");
+    let synth_view = council_view.nodes.iter().find(|n| n.id.as_str() == "synthesizer").expect("synth view");
+    assert_eq!(lenses_view.phase, NodePhase::Done);
+    assert_eq!(synth_view.phase, NodePhase::Done);
+    Ok(())
+}
+
+fn verify_atelier_blind_quorum_board_and_stop_reap(harness: &mut Harness<Headless>) -> Result<(), Unheard> {
+    use aethereal_bloomery_swarm::MustFixItem;
+
+    let director = harness.root::<SwarmDirector>();
+    let bus = harness.root::<StageBus>();
+    let atelier_start = harness.ask(
+        director,
+        &StartSwarmRun {
+            run_id: text!("atelier-r2"),
+            project_id: text!("art"),
+            goal: text!("Verify blind panel quorum board visibility"),
+            graph: atelier(text!("assets/hero"), vec![OracleRef::labeled(text!("silhouette"))]),
+        },
+    )?;
+    settle_swarm(harness);
+    assert_eq!(
+        harness.answer(atelier_start)?,
+        Answered::Yes(SwarmCommandAck::Accepted { run_id: text!("atelier-r2") })
+    );
+
+    let _ = call_swarm_tool::<SwarmSubmitArtifact>(
+        harness,
+        &SwarmSubmitArtifact {
+            run_id: text!("atelier-r2"),
+            node_id: NodeId::from_static("lookdev-lane"),
+            branch: Some(text!("branch/atelier-r2")),
+            summary: text!("Round 1 lookdev sheet"),
+            artifact_digests: Vec::new(),
+            metrics: Vec::new(),
+        },
+    )?;
+
+    for (idx, judge_id) in [(1, "panel-1"), (2, "panel-2")] {
+        let partial_ack = call_swarm_tool::<SwarmSubmitVerdict>(
+            harness,
+            &SwarmSubmitVerdict {
+                run_id: text!("atelier-r2"),
+                gate_id: NodeId::from_static("blind-visual-panel"),
+                judge_id: text!("{judge_id}"),
+                kind: VerdictKind::Rework,
+                summary: text!("Judge {idx} noticed flat shadow"),
+                must_fix: vec![MustFixItem {
+                    location: text!("view:front"),
+                    observable_defect: text!("Shadow plane too bright"),
+                    concrete_fix_target: text!("Darken AO by 15%"),
+                }],
+                do_not_regress: vec![text!("Silhouette contour")],
+            },
+        )?;
+        assert!(!partial_ack.quorum_reached);
+        let blind_slice = call_swarm_tool::<SwarmReadBoard>(
+            harness,
+            &SwarmReadBoard { run_id: text!("atelier-r2"), since_seq: 0, limit: 16 },
+        )?;
+        assert!(
+            blind_slice.posts.is_empty(),
+            "3-panel VisualGate must keep Board empty after panelist {idx} to preserve panelist blindness"
+        );
+    }
+
+    let final_panel_ack = call_swarm_tool::<SwarmSubmitVerdict>(
+        harness,
+        &SwarmSubmitVerdict {
+            run_id: text!("atelier-r2"),
+            gate_id: NodeId::from_static("blind-visual-panel"),
+            judge_id: text!("panel-3"),
+            kind: VerdictKind::Rework,
+            summary: text!("Judge 3 confirmed shadow issue"),
+            must_fix: vec![MustFixItem {
+                location: text!("view:front"),
+                observable_defect: text!("Shadow plane too bright"),
+                concrete_fix_target: text!("Darken AO by 15%"),
+            }],
+            do_not_regress: vec![text!("Silhouette contour")],
+        },
+    )?;
+    assert!(final_panel_ack.quorum_reached);
+
+    let settled_slice = call_swarm_tool::<SwarmReadBoard>(
+        harness,
+        &SwarmReadBoard { run_id: text!("atelier-r2"), since_seq: 0, limit: 16 },
+    )?;
+    assert_eq!(settled_slice.posts.len(), 1, "settling 3-panel quorum must publish aggregated verdict to Board");
+    assert_eq!(settled_slice.posts[0].kind.as_str(), "verdict");
+    assert!(settled_slice.posts[0].body.as_str().contains("Rework verdict"));
+    assert!(settled_slice.posts[0].body.as_str().contains("view:front"));
+    assert!(settled_slice.posts[0].body.as_str().contains("Silhouette contour"));
+
+    harness.tell(bus, &StageBusCommand::Swarm(StageSwarmAction::Stop { run_id: text!("atelier-r2") }))?;
+    settle_swarm(harness);
+    let after_stop = query_director(harness)?;
+    let builder_session =
+        swarm_slot_session_id("atelier-r2", &NodeId::from_static("lookdev-lane")).expect("builder session");
+    let panel_session =
+        swarm_slot_session_id("atelier-r2", &NodeId::from_static("blind-visual-panel")).expect("panel session");
+    assert!(after_stop.hibernated_sessions.contains(&builder_session));
+    assert!(after_stop.hibernated_sessions.contains(&panel_session));
+    Ok(())
+}
+
+#[test]
+fn submit_verdict_posts_to_board_after_quorum_and_publish_report_marks_done_and_reaps_slots() -> Result<(), Unheard> {
+    // Catches single-panel Analysis verdicts missing from swarm_read_board, multi-panel blind leaks before quorum,
+    // swarm_publish_report leaving Stage 2 paused/hibernated instead of Done, and orphan ACP slots surviving completion
+    // or manual Stop.
+    let (mut harness, _dir) = build_swarm_harness("r2-verdict-board-and-reap")?;
+    let _ = seed_genesis_heads(&mut harness)?;
+    verify_council_analysis_board_and_report_reap(&mut harness)?;
+    verify_atelier_blind_quorum_board_and_stop_reap(&mut harness)?;
+    Ok(())
+}

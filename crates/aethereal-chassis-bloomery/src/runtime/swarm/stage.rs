@@ -183,6 +183,7 @@ impl SwarmDirector {
             }
             events.push(PendingEvent::SessionCancelled(SessionCancelled { session, reason: cancel_reason.clone() }));
         }
+        self.hibernate_run_slot_sessions(&run_id, turn)?;
         events.push(PendingEvent::RunCompleted(SwarmRunCompleted {
             run_id,
             summary: Str::from_static("Stopped by owner"),
