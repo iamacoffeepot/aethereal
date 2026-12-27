@@ -27,7 +27,7 @@ use aethereal_data::{FixedStr, Str, text, to_bytes};
 use aethereal_tools::ToolScope;
 use core::mem;
 use core::time::Duration;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The most entries the root asks for in one read of the log.
 const PAGE_ENTRIES: u32 = 256;
@@ -53,6 +53,7 @@ impl AcpSessions {
             session_stages: BTreeMap::new(),
             session_remotes: BTreeMap::new(),
             stage_tools: BTreeMap::new(),
+            hibernated: BTreeSet::new(),
             next: 0,
         })
     }
@@ -296,7 +297,8 @@ impl AcpSessions {
         }
 
         if self.settings.prewarm {
-            let idle: Vec<SessionId> = self.tracker.idle_sessions().cloned().collect();
+            let idle: Vec<SessionId> =
+                self.tracker.idle_sessions().filter(|session| !self.hibernated.contains(*session)).cloned().collect();
             for session in idle {
                 if let Ok(worker) = self.worker(&session, turn) {
                     let _ = turn.to(worker).send(&Prewarm);
@@ -367,13 +369,14 @@ impl AcpSessions {
         match folded {
             Folded::Nothing => Ok(()),
             Folded::Opened { session } => {
-                if self.settings.prewarm {
+                if self.settings.prewarm && !self.hibernated.contains(&session) {
                     let worker = self.worker(&session, turn)?;
                     turn.to(worker).send(&Prewarm)?;
                 }
                 Ok(())
             }
             Folded::Prompted { session, trigger, prompted } => {
+                self.hibernated.remove(&session);
                 let worker = self.worker(&session, turn)?;
                 self.mark_worker_active(&session, turn);
                 turn.to(worker).send(&RunPrompt { trigger, prompted })?;
@@ -473,6 +476,7 @@ impl AcpSessions {
 
     /// Hibernates an idle session's ACP subprocess without cancelling the durable journal session.
     pub fn handle_hibernate_session(&mut self, session: &SessionId, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        self.hibernated.insert(session.clone());
         self.mark_worker_active(session, turn);
         let Some(worker) = self.workers.values_mut().find(|worker| worker.session == *session) else {
             return Ok(());

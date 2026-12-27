@@ -22,7 +22,7 @@ use aethereal_bloomery_journal::{Advanced, Lane, Seq};
 use aethereal_bloomery_llm::SessionId;
 use aethereal_data::{Bound, Plain, Str};
 use aethereal_tools::ToolScope;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 // What only the running root names: the workers it spawns, what it reaches, what it is brought, and the stack's
 // kinds it lets in, none of which a build without `host` has or needs.
 #[cfg(feature = "host")]
@@ -171,6 +171,7 @@ pub struct AcpSessions {
     pub session_stages: BTreeMap<SessionId, Str>,
     pub session_remotes: BTreeMap<SessionId, RemoteEndpointTarget>,
     pub stage_tools: BTreeMap<Str, StageToolSnapshot>,
+    pub(crate) hibernated: BTreeSet<SessionId>,
     pub(crate) next: u64,
 }
 

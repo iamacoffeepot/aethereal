@@ -1340,3 +1340,219 @@ fn desk_swarm_analysis_critique_labels_projects_dot_and_hairline_buttons_audit_f
     audit_all_four_themes(&mut harness, desk, "Swarm Critique Review surface with Analysis badge")?;
     Ok(())
 }
+
+fn rect_overlaps(a: aethereal_math::Rect2, b: aethereal_math::Rect2) -> bool {
+    let overlap_x = a.min.x.max(b.min.x) < a.max.x.min(b.max.x) - 0.5;
+    let overlap_y = a.min.y.max(b.min.y) < a.max.y.min(b.max.y) - 0.5;
+    overlap_x && overlap_y
+}
+
+fn make_council_tab_run(project_id: &str, run_id: &str, title: &str, status: StageSwarmStatus) -> StageSwarmSummary {
+    use aethereal_bloomery_stage::project_swarm_state;
+
+    let mut state = build_council_analysis_state(project_id);
+    state.run_id = Str::copy_str(run_id);
+    let mut summary = project_swarm_state(&state, Str::copy_str(title), false);
+    summary.run_id = Str::copy_str(run_id);
+    summary.status = status;
+    summary
+}
+
+fn assert_swarm_tab_strip_disjoint(report: &ScreenInspected, expected_tab_count: usize, label: &str) {
+    let tab_list_path = DeskNode::swarm(SwarmPaneNode::SwarmTabList).path().format_str();
+    let new_btn_path = DeskNode::swarm(SwarmPaneNode::SwarmNewDraftBtn).path().format_str();
+    let archived_disabled_path = DeskNode::swarm(SwarmPaneNode::SwarmArchivedDisabledBtn).path().format_str();
+    let archived_btn_path = DeskNode::swarm(SwarmPaneNode::SwarmArchivedBtn).path().format_str();
+
+    let tab_list_prefix = format!("{tab_list_path}/");
+    let mut controls: Vec<(&str, aethereal_math::Rect2)> = Vec::new();
+    let mut tab_count = 0usize;
+    for node in &report.nodes {
+        if node.interactive && node.path.starts_with(&tab_list_prefix) {
+            let tail = &node.path[tab_list_prefix.len()..];
+            if !tail.contains('/') {
+                tab_count += 1;
+                controls.push((node.path.as_str(), node.rect));
+            }
+        }
+    }
+    assert_eq!(tab_count, expected_tab_count, "{label}: expected {expected_tab_count} swarm tabs");
+
+    let new_btn = report
+        .nodes
+        .iter()
+        .find(|n| n.path == new_btn_path)
+        .unwrap_or_else(|| panic!("{label}: missing swarm_new_draft_btn"));
+    controls.push((new_btn.path.as_str(), new_btn.rect));
+
+    let archived_btn = report
+        .nodes
+        .iter()
+        .find(|n| n.path == archived_disabled_path || n.path == archived_btn_path)
+        .unwrap_or_else(|| panic!("{label}: missing archived button"));
+    controls.push((archived_btn.path.as_str(), archived_btn.rect));
+
+    for (path, rect) in &controls {
+        assert!(rect.max.x > rect.min.x, "{label}: zero width for {path}");
+        assert!(rect.max.y > rect.min.y, "{label}: zero height for {path}");
+        assert!(
+            rect.min.x >= 0.0 && rect.max.x <= 1440.0 && rect.min.y >= 0.0 && rect.max.y <= 900.0,
+            "{label}: control {path} overflowed viewport: {rect:?}"
+        );
+    }
+
+    for i in 0..controls.len() {
+        for j in (i + 1)..controls.len() {
+            assert!(
+                !rect_overlaps(controls[i].1, controls[j].1),
+                "{label}: overlapping controls {} ({:?}) and {} ({:?})",
+                controls[i].0,
+                controls[i].1,
+                controls[j].0,
+                controls[j].1,
+            );
+        }
+    }
+}
+
+#[test]
+fn desk_swarm_tab_strip_four_tabs_zero_findings_and_disjoint_rects_across_four_themes() -> Result<(), Unheard> {
+    // Catches Row 2 Swarm Tab Strip buttons overflowing over `+` / `Archived (0)` or past the right viewport edge
+    // when 2..6 active Swarm tabs are open inside the Right Panel.
+    use aethereal_ui::{Resize, Viewport};
+
+    let mut harness = program()?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+    let bus = harness.root::<StageBus>();
+
+    harness.tell(desk, &Resize { viewport: Viewport::window(1440, 900, 1.0) })?;
+    harness.settle();
+    run(&mut harness, 3);
+
+    let active_project = harness.state(desk)?.active_stage_id().to_owned();
+    let runs: Vec<StageSwarmSummary> = (1..=4)
+        .map(|idx| {
+            make_council_tab_run(
+                &active_project,
+                &format!("swarm-{idx}"),
+                &format!("Council · swarm-{idx}"),
+                if idx == 4 {
+                    StageSwarmStatus::Running
+                } else {
+                    StageSwarmStatus::Completed
+                },
+            )
+        })
+        .collect();
+
+    harness.tell(bus, &StageSwarmSync { snapshot: StageSwarmSnapshot { runs, artifact_requests: Vec::new() } })?;
+    harness.settle();
+    run(&mut harness, 3);
+
+    click_desk_node(&mut harness, desk, DeskNode::RightPanel(RightPanelNode::PanelTabSwarm))?;
+    harness.settle();
+    run(&mut harness, 3);
+
+    let themes = [
+        ("Sumi", TitlebarNode::ThemeSumiBtn),
+        ("Obsidian", TitlebarNode::ThemeObsidianBtn),
+        ("Kuro", TitlebarNode::ThemeKuroBtn),
+        ("Washi", TitlebarNode::ThemeWashiBtn),
+    ];
+    for (theme_name, theme_btn) in themes {
+        click_desk_node(&mut harness, desk, DeskNode::Titlebar(TitlebarNode::PrefsBtn))?;
+        click_desk_node(&mut harness, desk, DeskNode::Titlebar(theme_btn))?;
+        key(
+            &mut harness,
+            KeyEvent::KeyDown { code: Str::from_static("Escape"), key: Str::from_static("Escape"), repeat: false },
+        )?;
+        let report = inspect(&mut harness, desk)?;
+        assert!(
+            report.findings.is_empty(),
+            "Swarm 4-tab strip ({theme_name}): expected 0 Screen::inspect findings, got: {:?}",
+            report.findings
+        );
+        assert_swarm_tab_strip_disjoint(&report, 4, &format!("Swarm 4-tab strip ({theme_name})"));
+    }
+
+    let six_runs: Vec<StageSwarmSummary> = (1..=6)
+        .map(|idx| {
+            make_council_tab_run(
+                &active_project,
+                &format!("swarm-{idx}"),
+                &format!("Council · swarm-{idx}"),
+                StageSwarmStatus::Completed,
+            )
+        })
+        .collect();
+    harness.tell(
+        bus,
+        &StageSwarmSync { snapshot: StageSwarmSnapshot { runs: six_runs, artifact_requests: Vec::new() } },
+    )?;
+    harness.settle();
+    run(&mut harness, 3);
+    let six_report = inspect(&mut harness, desk)?;
+    assert!(
+        six_report.findings.is_empty(),
+        "Swarm 6-tab strip: expected 0 Screen::inspect findings, got: {:?}",
+        six_report.findings
+    );
+    assert_swarm_tab_strip_disjoint(&six_report, 6, "Swarm 6-tab strip");
+    Ok(())
+}
+
+#[test]
+fn desk_swarm_launch_auto_selects_newly_created_run_instead_of_older_run() -> Result<(), Unheard> {
+    // Catches launching a 3rd swarm from a DraftSwarmTab prematurely clearing the pending-launch marker onto
+    // an older existing run (`swarm-2`) instead of switching to the newly created `swarm-3` once it arrives.
+    use aethereal_ui::{Resize, Viewport};
+
+    let mut harness = program()?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+    let bus = harness.root::<StageBus>();
+
+    harness.tell(desk, &Resize { viewport: Viewport::window(1440, 900, 1.0) })?;
+    harness.settle();
+    run(&mut harness, 3);
+
+    let active_project = harness.state(desk)?.active_stage_id().to_owned();
+    let run_one = make_council_tab_run(&active_project, "swarm-1", "Council · swarm-1", StageSwarmStatus::Completed);
+    let run_two = make_council_tab_run(&active_project, "swarm-2", "Council · swarm-2", StageSwarmStatus::Completed);
+
+    harness.tell(
+        bus,
+        &StageSwarmSync {
+            snapshot: StageSwarmSnapshot { runs: vec![run_one, run_two], artifact_requests: Vec::new() },
+        },
+    )?;
+    harness.settle();
+    run(&mut harness, 3);
+
+    click_desk_node(&mut harness, desk, DeskNode::RightPanel(RightPanelNode::PanelTabSwarm))?;
+    harness.settle();
+    run(&mut harness, 3);
+
+    click_desk_node(&mut harness, desk, DeskNode::swarm(SwarmPaneNode::SwarmNewDraftBtn))?;
+    harness.settle();
+    run(&mut harness, 3);
+    assert!(harness.state(desk)?.is_swarm_draft_selected(), "clicking + must open and select a DraftSwarmTab");
+
+    click_desk_node(&mut harness, desk, DeskNode::swarm(SwarmPaneNode::SwarmLaunchBtn))?;
+    harness.settle();
+    run(&mut harness, 3);
+    assert!(!harness.state(desk)?.is_swarm_draft_selected(), "Launch must close the DraftSwarmTab");
+
+    let active_summary =
+        harness.state(desk)?.displayed_swarm_summary().expect("Desk must select the newly launched swarm run");
+    assert_eq!(
+        active_summary.run_id.as_str(),
+        "swarm-3",
+        "Desk must auto-select the newly launched swarm-3 instead of falling back to swarm-2"
+    );
+    let active_tab =
+        harness.state(desk)?.swarm_tab_items().into_iter().find(|tab| tab.active).expect("active swarm tab item");
+    assert_eq!(active_tab.title.as_str(), "Foundry #3");
+    Ok(())
+}
