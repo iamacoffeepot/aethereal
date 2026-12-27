@@ -180,6 +180,7 @@ pub struct SwarmStageCardItem {
     pub thumb_pixels: Pixels,
     pub thumb_key: u64,
     pub has_visual_review: bool,
+    pub review_button_label: Str,
 }
 
 /// View projection of one chronological Swarm Board post.
@@ -204,6 +205,7 @@ pub struct SwarmForkItem {
     pub approve_label: Str,
     pub rework_label: Str,
     pub has_visual_review: bool,
+    pub review_button_label: Str,
 }
 
 /// View projection of one inbound or outbound federated `ArtifactRequest` row in Desk's Right `Swarm` Tab.
@@ -670,15 +672,19 @@ impl Desk {
                     .iter()
                     .any(|e| e.to == fork.gate_id && run.nodes.iter().any(|n| n.id == e.from && n.stage_id == stage.id))
         });
+        let has_visuals = card.has_visuals();
+        let review_suffix = if has_visuals {
+            "Visual Review"
+        } else {
+            "Critique Review"
+        };
+        let default_badge = if has_visuals {
+            Str::from_static("Visual")
+        } else {
+            Str::from_static("Critique")
+        };
         let (badge_label, fork_id, approve_label, rework_label) = matching_fork.map_or_else(
-            || {
-                (
-                    Str::from_static("Visual"),
-                    None,
-                    Str::from_static("Approve & Advance"),
-                    Str::from_static("Request Changes"),
-                )
-            },
+            || (default_badge, None, Str::from_static("Approve & Advance"), Str::from_static("Request Changes")),
             |fork| {
                 (
                     Str::from_static("TasteFork"),
@@ -690,7 +696,7 @@ impl Desk {
         );
         let review = OpenSwarmReview {
             run_id: run.run_id,
-            title: text!("{} · Visual Review", stage.title.as_str()),
+            title: text!("{} · {review_suffix}", stage.title.as_str()),
             subtitle,
             badge_label,
             fork_id,
@@ -1301,6 +1307,13 @@ impl Desk {
                 };
                 let thumb_digest = stage.artifact_digests.last().copied();
                 let has_visual_review = stage.review_card.is_some() || !stage.artifact_digests.is_empty();
+                let has_visual_sheets = stage.review_card.as_ref().is_some_and(DomainReviewCard::has_visuals)
+                    || !stage.artifact_digests.is_empty();
+                let review_button_label = if has_visual_sheets {
+                    Str::from_static("Open Visual Review")
+                } else {
+                    Str::from_static("Open Critique Review")
+                };
                 let thumb_pixels_opt =
                     thumb_digest.and_then(|digest| self.drawer_cache.domain_review.images.get(&digest).cloned());
                 let branch = stage.branch.clone().unwrap_or_default();
@@ -1332,6 +1345,7 @@ impl Desk {
                     thumb_pixels: thumb_pixels_opt.unwrap_or_else(|| fallback.clone()),
                     thumb_key: u64::try_from(stage_idx).unwrap_or(0),
                     has_visual_review,
+                    review_button_label,
                 }
             })
             .collect()
@@ -1380,12 +1394,21 @@ impl Desk {
                 let rework_label = fork.options.get(1).cloned().unwrap_or_else(|| Str::from_static("Request Rework"));
                 let has_visual_review =
                     fork.review_card.is_some() || !fork.artifact_digests.is_empty() || run.review_card.is_some();
+                let has_visual_sheets =
+                    fork.review_card.as_ref().or(run.review_card.as_ref()).is_some_and(DomainReviewCard::has_visuals)
+                        || !fork.artifact_digests.is_empty();
+                let review_button_label = if has_visual_sheets {
+                    Str::from_static("Open Visual Review")
+                } else {
+                    Str::from_static("Open Critique Review")
+                };
                 SwarmForkItem {
                     key: u64::try_from(idx).unwrap_or(0),
                     prompt: fork.prompt.clone(),
                     approve_label,
                     rework_label,
                     has_visual_review,
+                    review_button_label,
                 }
             })
             .collect()

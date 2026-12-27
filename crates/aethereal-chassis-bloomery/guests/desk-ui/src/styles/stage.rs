@@ -333,12 +333,15 @@ aethereal_ui::style! {
         colour: chrome(theme).ink_muted,
         text_flow: Flow::Unbroken,
     }
-    /// Quiet borderless `Discard` action inside the Full-Stage Review header.
-    pub review_discard_btn {
+    /// Secondary Review header action (`<- Swarm`, `Discard`, `Request Changes`) with a quiet neutral hairline outline.
+    pub review_discard_btn(theme: WorkbenchTheme) {
+        let palette = chrome(theme);
         height: Length::Pixels(26.0),
         radius: 6.0,
         padding: pad(10.0, 10.0, 0.0, 0.0),
         background: Colour::CLEAR,
+        border: Border { width: 1.0, colour: palette.card_border },
+        hover_border: Border { width: 1.0, colour: palette.ink_muted },
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
         shrink: 0.0,

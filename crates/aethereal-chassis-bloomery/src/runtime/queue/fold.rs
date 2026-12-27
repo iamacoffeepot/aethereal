@@ -2,6 +2,7 @@
 
 use super::artifacts::BuildAnalyseStep;
 use super::{MAX_RECENT_STEPS, QueueBridge, WorkerOrigin, WorkerRecord, review};
+use crate::runtime::swarm::is_swarm_slot_session;
 use aethereal_bloomery_build::{BuildCompleted, BuildFailed, BuildRequested, BuildStage, StepCompleted, StepFailed};
 use aethereal_bloomery_journal::{DispatchOutcome, Entry, HeadMoved, Ref};
 use aethereal_bloomery_llm::{
@@ -100,6 +101,9 @@ impl QueueBridge {
     }
 
     fn on_user_prompted(&mut self, entry: &Entry, prompted: UserPrompted) -> bool {
+        if is_swarm_slot_session(&prompted.session) {
+            return false;
+        }
         if is_agent_session(&prompted.session) {
             if let Some(record) = self.workers.iter_mut().find(|w| w.origin.has_session(&prompted.session)) {
                 record.started_at_millis = entry.recorded_at_millis;

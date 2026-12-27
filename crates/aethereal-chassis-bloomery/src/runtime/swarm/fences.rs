@@ -96,6 +96,15 @@ pub fn session_stage_for_fence(project_id: &Str, fence: InfoFence) -> SessionSta
     }
 }
 
+/// Whether `session` belongs to a `SwarmDirector`-managed slot (`swarm-*`).
+///
+/// `QueueBridge` skips these sessions when building standalone workspace worker cards so Swarm slots never leak
+/// phantom `workspace` workers past `HibernateSession`.
+#[must_use]
+pub fn is_swarm_slot_session(session: &SessionId) -> bool {
+    session.as_str().starts_with("swarm-")
+}
+
 /// Deterministically derives the bounded [`SessionId`] for `(run_id, node_id)` (`swarm-<run>-<node>`).
 ///
 /// Sanitizes disallowed bytes into `'-'` and shortens overlong keys with a deterministic FNV-1a 64-bit suffix so

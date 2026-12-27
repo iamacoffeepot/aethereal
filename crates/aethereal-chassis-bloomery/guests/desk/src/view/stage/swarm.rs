@@ -34,7 +34,7 @@ aethereal_ui::subview! { SwarmStage for Desk, ui,
                 Button {
                     name: swarm_pause_btn,
                     disabled: !self.swarm_can_pause_or_resume(),
-                    style: swarm_action_btn {
+                    style: swarm_action_btn(self.theme, self.swarm_can_pause_or_resume()) {
                         hover_background: self.sidebar_hover_bg(),
                         press_background: self.sidebar_press_bg(),
                     },
@@ -47,7 +47,7 @@ aethereal_ui::subview! { SwarmStage for Desk, ui,
                 Button {
                     name: swarm_stop_btn,
                     disabled: !self.swarm_can_stop(),
-                    style: swarm_action_btn {
+                    style: swarm_action_btn(self.theme, self.swarm_can_stop()) {
                         hover_background: self.sidebar_hover_bg(),
                         press_background: self.sidebar_press_bg(),
                     },
@@ -60,7 +60,7 @@ aethereal_ui::subview! { SwarmStage for Desk, ui,
             Button {
                 name: swarm_canvas_board_btn,
                 show: self.is_swarm_focused_view(),
-                style: swarm_action_btn {
+                style: swarm_action_btn(self.theme, true) {
                     hover_background: self.sidebar_hover_bg(),
                     press_background: self.sidebar_press_bg(),
                 },

@@ -642,7 +642,6 @@ fn project_stage(stage: &aethereal_bloomery_swarm::Stage, swarm: &SwarmState) ->
     let summary = receipt.map_or_else(Str::empty, |r| r.summary.clone());
     let rework_rounds = receipt.map_or(0, |r| r.rework_rounds);
     let artifact_digests = receipt.map_or_else(Vec::new, |r| r.artifact_digests.clone());
-    let stage_title = text!("{} · Visual Review", stage.title.as_str());
     let has_gate_verdict = swarm.graph.nodes.iter().any(|node| {
         node.stage_id == stage.id
             && matches!(node.kind, NodeKind::ExpertGate { .. })
@@ -651,7 +650,15 @@ fn project_stage(stage: &aethereal_bloomery_swarm::Stage, swarm: &SwarmState) ->
     let review_card = if artifact_digests.is_empty() && !has_gate_verdict {
         None
     } else {
-        build_swarm_visual_review_card(swarm, Some(&stage_title), Some(&stage.id), None)
+        build_swarm_visual_review_card(swarm, None, Some(&stage.id), None).map(|mut card| {
+            let suffix = if card.has_visuals() {
+                "Visual Review"
+            } else {
+                "Critique Review"
+            };
+            card.title = text!("{} · {suffix}", stage.title.as_str());
+            card
+        })
     };
     StageSwarmStage {
         id: stage.id.clone(),

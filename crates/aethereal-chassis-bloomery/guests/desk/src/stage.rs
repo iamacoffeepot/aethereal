@@ -9,7 +9,9 @@ use aethereal_actor::{Fault, Tick, Turn};
 use aethereal_bloomery_desk_ui::state::Visibility;
 use aethereal_bloomery_desk_ui::styles;
 use aethereal_bloomery_llm::MediaRef;
-use aethereal_bloomery_stage::{StageBusCommand, StageRect, StageState, VOID_STAGE_ID, WorkerPhase, is_void_stage};
+use aethereal_bloomery_stage::{
+    StageArtifactRequestStatus, StageBusCommand, StageRect, StageState, VOID_STAGE_ID, WorkerPhase, is_void_stage,
+};
 use aethereal_data::{Str, text};
 use aethereal_lattice::icons::Icon;
 use aethereal_render::text::Colour;
@@ -216,10 +218,26 @@ impl Desk {
     #[must_use]
     pub fn other_stage_has_activity(&self) -> bool {
         let current = self.active_stage_id();
-        self.stage_hub.workers.iter().any(|job| {
+        let other_worker_or_patch = self.stage_hub.workers.iter().any(|job| {
             matches!(job.phase, WorkerPhase::Editing | WorkerPhase::Compiling | WorkerPhase::Verifying)
                 && job.stage.as_str() != current
-        }) || self.stage_hub.patches.iter().any(|patch| patch.stage.as_str() != current)
+        }) || self.stage_hub.patches.iter().any(|patch| patch.stage.as_str() != current);
+        if other_worker_or_patch {
+            return true;
+        }
+        let other_active_swarm = self.stage_hub.swarm.runs.iter().any(|run| {
+            run.is_active()
+                && run.project_id.as_str() != current
+                && !self.is_stage_archived(run.project_id.as_str())
+                && !self.is_stage_deleted(run.project_id.as_str())
+        });
+        let other_inbound_request = self.stage_hub.swarm.artifact_requests.iter().any(|req| {
+            req.target_project.as_str() != current
+                && !self.is_stage_archived(req.target_project.as_str())
+                && !self.is_stage_deleted(req.target_project.as_str())
+                && matches!(req.status, StageArtifactRequestStatus::Pending | StageArtifactRequestStatus::InProgress)
+        });
+        other_active_swarm || other_inbound_request
     }
 
     #[must_use]

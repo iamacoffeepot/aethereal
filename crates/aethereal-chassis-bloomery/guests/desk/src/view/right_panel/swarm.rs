@@ -39,7 +39,7 @@ aethereal_ui::subview! { SwarmPane for Desk, ui,
             }
             Button {
                 name: swarm_new_draft_btn,
-                style: swarm_action_btn {
+                style: swarm_action_btn(self.theme, true) {
                     hover_background: self.sidebar_hover_bg(),
                     press_background: self.sidebar_press_bg(),
                 },
@@ -51,7 +51,7 @@ aethereal_ui::subview! { SwarmPane for Desk, ui,
                 name: swarm_archived_disabled_btn,
                 show: !self.swarm_has_archived(),
                 disabled: true,
-                style: swarm_action_btn,
+                style: swarm_action_btn(self.theme, false),
                 click => self.clear_swarm_selection(),
                 Text {
                     style: swarm_action_btn_text(self.theme, false),
@@ -63,7 +63,7 @@ aethereal_ui::subview! { SwarmPane for Desk, ui,
                 show: self.swarm_has_archived(),
                 side: Side::Below,
                 inside: Inside::Closes,
-                style: swarm_action_btn {
+                style: swarm_action_btn(self.theme, true) {
                     hover_background: self.sidebar_hover_bg(),
                     press_background: self.sidebar_press_bg(),
                 },
@@ -121,7 +121,7 @@ aethereal_ui::subview! { SwarmPane for Desk, ui,
                             style: swarm_wrap_row,
                             Button {
                                 show: req.can_launch,
-                                style: swarm_action_btn {
+                                style: swarm_action_btn(self.theme, true) {
                                     hover_background: self.sidebar_hover_bg(),
                                     press_background: self.sidebar_press_bg(),
                                 },
@@ -129,7 +129,7 @@ aethereal_ui::subview! { SwarmPane for Desk, ui,
                                 Text { style: swarm_action_btn_text(self.theme, true), "Launch Swarm" }
                             }
                             Button {
-                                style: swarm_action_btn {
+                                style: swarm_action_btn(self.theme, true) {
                                     hover_background: self.sidebar_hover_bg(),
                                     press_background: self.sidebar_press_bg(),
                                 },
@@ -137,7 +137,7 @@ aethereal_ui::subview! { SwarmPane for Desk, ui,
                                 Text { style: swarm_action_btn_text(self.theme, true), "Fulfill" }
                             }
                             Button {
-                                style: swarm_action_btn {
+                                style: swarm_action_btn(self.theme, true) {
                                     hover_background: self.sidebar_hover_bg(),
                                     press_background: self.sidebar_press_bg(),
                                 },
@@ -177,7 +177,7 @@ aethereal_ui::subview! { SwarmPane for Desk, ui,
                 Row { style: swarm_wrap_row,
                     Button {
                         name: swarm_empty_new_btn,
-                        style: swarm_action_btn {
+                        style: swarm_action_btn(self.theme, true) {
                             hover_background: self.sidebar_hover_bg(),
                             press_background: self.sidebar_press_bg(),
                         },
@@ -258,7 +258,7 @@ aethereal_ui::subview! { SwarmPane for Desk, ui,
                     }
                     Button {
                         name: swarm_discard_draft_btn,
-                        style: swarm_action_btn {
+                        style: swarm_action_btn(self.theme, true) {
                             hover_background: self.sidebar_hover_bg(),
                             press_background: self.sidebar_press_bg(),
                         },
@@ -282,15 +282,15 @@ aethereal_ui::subview! { SwarmPane for Desk, ui,
                         Row { style: swarm_wrap_row,
                             Button {
                                 show: fork.has_visual_review,
-                                style: swarm_action_btn {
+                                style: swarm_action_btn(self.theme, true) {
                                     hover_background: self.sidebar_hover_bg(),
                                     press_background: self.sidebar_press_bg(),
                                 },
                                 click => self.open_swarm_fork_review(fork.key),
-                                Text { style: swarm_action_btn_text(self.theme, true), "Open Visual Review" }
+                                Text { style: swarm_action_btn_text(self.theme, true), text: fork.review_button_label }
                             }
                             Button {
-                                style: swarm_action_btn {
+                                style: swarm_action_btn(self.theme, true) {
                                     hover_background: self.sidebar_hover_bg(),
                                     press_background: self.sidebar_press_bg(),
                                 },
@@ -298,7 +298,7 @@ aethereal_ui::subview! { SwarmPane for Desk, ui,
                                 Text { style: swarm_action_btn_text(self.theme, true), text: fork.approve_label }
                             }
                             Button {
-                                style: swarm_action_btn {
+                                style: swarm_action_btn(self.theme, true) {
                                     hover_background: self.sidebar_hover_bg(),
                                     press_background: self.sidebar_press_bg(),
                                 },
@@ -313,7 +313,7 @@ aethereal_ui::subview! { SwarmPane for Desk, ui,
                     Column { style: spacer }
                     Button {
                         name: swarm_archive_run_btn,
-                        style: swarm_action_btn {
+                        style: swarm_action_btn(self.theme, true) {
                             hover_background: self.sidebar_hover_bg(),
                             press_background: self.sidebar_press_bg(),
                         },
@@ -342,7 +342,7 @@ aethereal_ui::subview! { SwarmPane for Desk, ui,
                                     style: swarm_wrap_row,
                                     Text { style: agent_dropdown_meta(self.theme), text: stage.branch }
                                     Button {
-                                        style: swarm_action_btn {
+                                        style: swarm_action_btn(self.theme, true) {
                                             hover_background: self.sidebar_hover_bg(),
                                             press_background: self.sidebar_press_bg(),
                                         },
@@ -373,12 +373,12 @@ aethereal_ui::subview! { SwarmPane for Desk, ui,
                                     show: stage.has_visual_review,
                                     style: swarm_wrap_row,
                                     Button {
-                                        style: swarm_action_btn {
+                                        style: swarm_action_btn(self.theme, true) {
                                             hover_background: self.sidebar_hover_bg(),
                                             press_background: self.sidebar_press_bg(),
                                         },
                                         click => self.open_swarm_stage_review(stage.key),
-                                        Text { style: swarm_action_btn_text(self.theme, true), "Open Visual Review" }
+                                        Text { style: swarm_action_btn_text(self.theme, true), text: stage.review_button_label }
                                     }
                                 }
                             }
@@ -426,7 +426,7 @@ aethereal_ui::subview! { SwarmPane for Desk, ui,
                 Row { style: swarm_wrap_row,
                     Button {
                         name: swarm_back_to_board_btn,
-                        style: swarm_action_btn {
+                        style: swarm_action_btn(self.theme, true) {
                             hover_background: self.sidebar_hover_bg(),
                             press_background: self.sidebar_press_bg(),
                         },
@@ -452,7 +452,7 @@ aethereal_ui::subview! { SwarmPane for Desk, ui,
                         Text { style: agent_dropdown_meta(self.theme), "{self.swarm_focus_branch_label()}" }
                         Button {
                             name: swarm_focus_inspect_branch_btn,
-                            style: swarm_action_btn {
+                            style: swarm_action_btn(self.theme, true) {
                                 hover_background: self.sidebar_hover_bg(),
                                 press_background: self.sidebar_press_bg(),
                             },
@@ -479,7 +479,7 @@ aethereal_ui::subview! { SwarmPane for Desk, ui,
                     Row { style: swarm_wrap_row,
                         Button {
                             name: swarm_node_provider_btn,
-                            style: swarm_action_btn {
+                            style: swarm_action_btn(self.theme, true) {
                                 hover_background: self.sidebar_hover_bg(),
                                 press_background: self.sidebar_press_bg(),
                             },
@@ -488,7 +488,7 @@ aethereal_ui::subview! { SwarmPane for Desk, ui,
                         }
                         Button {
                             name: swarm_node_model_btn,
-                            style: swarm_action_btn {
+                            style: swarm_action_btn(self.theme, true) {
                                 hover_background: self.sidebar_hover_bg(),
                                 press_background: self.sidebar_press_bg(),
                             },
@@ -497,7 +497,7 @@ aethereal_ui::subview! { SwarmPane for Desk, ui,
                         }
                         Button {
                             name: swarm_node_effort_btn,
-                            style: swarm_action_btn {
+                            style: swarm_action_btn(self.theme, true) {
                                 hover_background: self.sidebar_hover_bg(),
                                 press_background: self.sidebar_press_bg(),
                             },
@@ -582,7 +582,7 @@ aethereal_ui::subview! { SwarmPane for Desk, ui,
                                 show: sug.is_open,
                                 style: swarm_wrap_row,
                                 Button {
-                                    style: swarm_action_btn {
+                                    style: swarm_action_btn(self.theme, true) {
                                         hover_background: self.sidebar_hover_bg(),
                                         press_background: self.sidebar_press_bg(),
                                     },
@@ -590,7 +590,7 @@ aethereal_ui::subview! { SwarmPane for Desk, ui,
                                     Text { style: swarm_action_btn_text(self.theme, true), "Promote" }
                                 }
                                 Button {
-                                    style: swarm_action_btn {
+                                    style: swarm_action_btn(self.theme, true) {
                                         hover_background: self.sidebar_hover_bg(),
                                         press_background: self.sidebar_press_bg(),
                                     },

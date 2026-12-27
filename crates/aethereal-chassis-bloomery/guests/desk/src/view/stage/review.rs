@@ -135,7 +135,7 @@ aethereal_ui::subview! { ReviewPreviewBar for Desk, ui,
         }
         Button {
             name: review_preview_discard_btn,
-            style: review_discard_btn { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+            style: review_discard_btn(self.theme) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
             click => self.discard_open_review_patch(),
             Text { style: review_discard_text(self.theme), "Discard" }
         }
@@ -327,14 +327,14 @@ aethereal_ui::subview! { ReviewStage for Desk, ui,
                 Button {
                     name: review_swarm_back_btn,
                     show: self.is_swarm_review_active(),
-                    style: review_discard_btn { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                    style: review_discard_btn(self.theme) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                     click => self.back_to_swarm_from_review(),
                     Text { style: review_discard_text(self.theme), "<- Swarm" }
                 }
                 Button {
                     name: review_swarm_rework_btn,
                     show: self.is_swarm_review_fork_open(),
-                    style: review_discard_btn { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                    style: review_discard_btn(self.theme) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                     click => self.rework_open_swarm_review(),
                     Text { style: review_discard_text(self.theme), "{self.swarm_review_rework_label()}" }
                 }
@@ -348,7 +348,7 @@ aethereal_ui::subview! { ReviewStage for Desk, ui,
                 Button {
                     name: review_discard_btn,
                     show: self.is_patch_review_active(),
-                    style: review_discard_btn { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                    style: review_discard_btn(self.theme) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
                     click => self.discard_open_review_patch(),
                     Text { style: review_discard_text(self.theme), "Discard" }
                 }

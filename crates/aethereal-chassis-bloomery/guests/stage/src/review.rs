@@ -251,6 +251,7 @@ pub enum CritiqueVerdict {
     #[default]
     NeedsWork,
     Block,
+    Analysis,
 }
 
 impl CritiqueVerdict {
@@ -261,15 +262,17 @@ impl CritiqueVerdict {
             Self::Approve => "Approve",
             Self::NeedsWork => "Needs Work",
             Self::Block => "Block",
+            Self::Analysis => "Analysis",
         }
     }
 
-    /// Returns the stricter of two critique verdicts (`Block > NeedsWork > Approve`).
+    /// Returns the stricter of two critique verdicts (`Block > NeedsWork > Analysis > Approve`).
     #[must_use]
     pub const fn worst(self, other: Self) -> Self {
         match (self, other) {
             (Self::Block, _) | (_, Self::Block) => Self::Block,
             (Self::NeedsWork, _) | (_, Self::NeedsWork) => Self::NeedsWork,
+            (Self::Analysis, _) | (_, Self::Analysis) => Self::Analysis,
             (Self::Approve, Self::Approve) => Self::Approve,
         }
     }
@@ -307,7 +310,8 @@ impl ReviewCritique {
         let verdict = match panel.kind {
             VerdictKind::Pass => CritiqueVerdict::Approve,
             VerdictKind::Rework => CritiqueVerdict::Block,
-            VerdictKind::Analysis | VerdictKind::TasteFork => CritiqueVerdict::NeedsWork,
+            VerdictKind::TasteFork => CritiqueVerdict::NeedsWork,
+            VerdictKind::Analysis => CritiqueVerdict::Analysis,
         };
         let total_votes = panel.pass_votes.saturating_add(panel.rework_votes).saturating_add(panel.taste_fork_votes);
         let score_percent = panel
@@ -343,12 +347,14 @@ impl ReviewCritique {
         let verdict = match single.kind {
             VerdictKind::Pass => CritiqueVerdict::Approve,
             VerdictKind::Rework => CritiqueVerdict::Block,
-            VerdictKind::Analysis | VerdictKind::TasteFork => CritiqueVerdict::NeedsWork,
+            VerdictKind::TasteFork => CritiqueVerdict::NeedsWork,
+            VerdictKind::Analysis => CritiqueVerdict::Analysis,
         };
         let score_percent = match single.kind {
             VerdictKind::Pass => Some(100),
             VerdictKind::Rework => Some(0),
-            VerdictKind::Analysis | VerdictKind::TasteFork => Some(50),
+            VerdictKind::TasteFork => Some(50),
+            VerdictKind::Analysis => None,
         };
         let mut findings = format_must_fix_findings(&single.must_fix);
         for keep in &single.do_not_regress {
@@ -623,10 +629,15 @@ pub fn build_swarm_visual_review_card(
     }
 
     let domain = infer_swarm_review_domain(state, &comparisons, &metrics, &critiques);
+    let default_suffix = if comparisons.is_empty() {
+        "Critique Review"
+    } else {
+        "Visual Review"
+    };
     let title = title_override
         .filter(|text| !text.as_str().trim().is_empty())
         .cloned()
-        .unwrap_or_else(|| text!("{} Visual Review", state.graph.blueprint_name.as_str()));
+        .unwrap_or_else(|| text!("{} {default_suffix}", state.graph.blueprint_name.as_str()));
     let summary = fork.map_or_else(
         || {
             if let Some(latest) = visual_rounds.last() {
@@ -1006,5 +1017,63 @@ mod tests {
         assert_eq!(card.badge_text().as_str(), "Visual · 1 view · 1 metric · 1 critique · A/B audio");
         assert_eq!(card.worst_metric_status(), MetricStatus::Pass);
         assert_eq!(card.worst_critique_verdict(), Some(CritiqueVerdict::NeedsWork));
+    }
+
+    #[test]
+    fn analysis_verdict_maps_to_analysis_critique_and_text_only_card_uses_critique_review_title() {
+        // Catches diagnostic Analysis verdicts rendering as Needs Work and text-only cards titling as Visual Review.
+        use aethereal_bloomery_swarm::{
+            NodeId, SwarmEvent, SwarmRunStarted, SwarmState, SwarmVerdictRecorded, advance, council,
+        };
+        use core::slice;
+
+        let card = portrait_autopsy_panel();
+        let single = Verdict {
+            judge_id: Str::from_static("lens-1"),
+            kind: VerdictKind::Analysis,
+            summary: Str::from_static("Identified two architecture seams."),
+            must_fix: vec![MustFixItem {
+                location: Str::from_static("session/lifecycle"),
+                observable_defect: Str::from_static("Stale session handle"),
+                concrete_fix_target: Str::from_static("Reap on completion"),
+            }],
+            do_not_regress: vec![Str::from_static("Keep deterministic replay")],
+        };
+        let panel = aggregate_panel_verdicts(QuorumRule::DiagnosticAnalysisOnly, slice::from_ref(&single));
+
+        let from_panel = ReviewCritique::from_panel_verdict(&card, &panel);
+        assert_eq!(from_panel.verdict, CritiqueVerdict::Analysis);
+        assert_eq!(from_panel.verdict.label(), "Analysis");
+        assert_eq!(from_panel.score_percent, None);
+
+        let from_single = ReviewCritique::from_verdict(&card, &single);
+        assert_eq!(from_single.verdict, CritiqueVerdict::Analysis);
+        assert_eq!(from_single.score_percent, None);
+        assert_eq!(CritiqueVerdict::Analysis.worst(CritiqueVerdict::Approve), CritiqueVerdict::Analysis);
+        assert_eq!(CritiqueVerdict::Analysis.worst(CritiqueVerdict::NeedsWork), CritiqueVerdict::NeedsWork);
+
+        let graph = council(Vec::new());
+        let mut state = SwarmState::new(graph.clone());
+        let _ = advance(
+            &mut state,
+            &SwarmEvent::RunStarted(SwarmRunStarted {
+                run_id: text!("swarm-council"),
+                project_id: text!("void"),
+                goal: text!("Audit"),
+                graph,
+            }),
+        );
+        let _ = advance(
+            &mut state,
+            &SwarmEvent::VerdictRecorded(SwarmVerdictRecorded {
+                run_id: text!("swarm-council"),
+                gate_id: NodeId::from_static("read-only-lenses"),
+                verdict: panel,
+            }),
+        );
+        let built = build_swarm_visual_review_card(&state, None, None, None).expect("critique card");
+        assert!(!built.has_visuals());
+        assert_eq!(built.title.as_str(), "Council Critique Review");
+        assert_eq!(built.critiques[0].verdict, CritiqueVerdict::Analysis);
     }
 }

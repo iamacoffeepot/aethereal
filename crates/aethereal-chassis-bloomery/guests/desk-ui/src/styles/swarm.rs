@@ -61,12 +61,15 @@ aethereal_ui::style! {
         text_flow: Flow::Ellipsis,
     }
 
-    /// Borderless action button used for Pause/Resume, Stop, Inspect Branch, Promote, Dismiss, and `<- Board`.
-    pub swarm_action_btn {
+    /// Inline action button with a quiet neutral hairline outline so its button role reads clearly next to labels.
+    pub swarm_action_btn(theme: WorkbenchTheme, enabled: bool) {
+        let palette = chrome(theme);
         height: px(24),
         padding: xy(8, 0),
         radius: 5.0,
         background: Colour::CLEAR,
+        border: border(1, if enabled { palette.card_border } else { palette.deck_rim }),
+        hover_border: border(1, if enabled { palette.ink_muted } else { palette.deck_rim }),
         align_items: Alignment::Center,
         justify_content: Distribute::Start,
         shrink: 0.0,
@@ -596,12 +599,23 @@ aethereal_ui::style! {
     }
 
     /// Quiet `Diff vs. main` toggle button placed inside `FilesPane`'s existing header controls row.
-    pub file_diff_toggle_btn(theme: WorkbenchTheme, active: bool) {
+    pub file_diff_toggle_btn(theme: WorkbenchTheme, active: bool, enabled: bool) {
         let palette = chrome(theme);
         height: px(24),
         padding: xy(7, 0),
         radius: 5.0,
         background: if active { palette.drawer_card_bg } else { Colour::CLEAR },
+        border: border(
+            1,
+            if !enabled {
+                palette.deck_rim
+            } else if active {
+                palette.ink_muted
+            } else {
+                palette.card_border
+            },
+        ),
+        hover_border: border(1, if enabled { palette.ink_muted } else { palette.deck_rim }),
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
         shrink: 0.0,

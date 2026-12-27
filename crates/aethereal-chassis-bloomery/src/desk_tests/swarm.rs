@@ -1102,3 +1102,241 @@ fn desk_swarm_horizontal_pipeline_unclipped_draft_blueprints_and_live_activity_a
     audit_all_four_themes(&mut harness, desk, "Swarm live activity card and failed stage rendering")?;
     Ok(())
 }
+
+fn build_council_analysis_state(active_project: &str) -> aethereal_bloomery_swarm::SwarmState {
+    use aethereal_bloomery_swarm::{
+        MustFixItem, NodeId, OracleRef, QuorumRule, SwarmEvent, SwarmRunStarted, SwarmState, SwarmVerdictRecorded,
+        Verdict, VerdictKind, advance, aggregate_panel_verdicts, council,
+    };
+
+    let graph = council(vec![OracleRef::labeled(Str::from_static("ADR-0006"))]);
+    let mut state = SwarmState::new(graph.clone());
+    let _ = advance(
+        &mut state,
+        &SwarmEvent::RunStarted(SwarmRunStarted {
+            run_id: Str::from_static("swarm-council-ui"),
+            project_id: Str::copy_str(active_project),
+            goal: Str::from_static("Audit Round 2"),
+            graph,
+        }),
+    );
+    let analysis_panel = aggregate_panel_verdicts(
+        QuorumRule::DiagnosticAnalysisOnly,
+        &[Verdict {
+            judge_id: Str::from_static("lens-1"),
+            kind: VerdictKind::Analysis,
+            summary: Str::from_static("Identified two seams"),
+            must_fix: vec![MustFixItem {
+                location: Str::from_static("review.rs"),
+                observable_defect: Str::from_static("Analysis labeled as Needs Work"),
+                concrete_fix_target: Str::from_static("Use CritiqueVerdict::Analysis"),
+            }],
+            do_not_regress: vec![Str::from_static("Visual cards keep Open Visual Review")],
+        }],
+    );
+    let _ = advance(
+        &mut state,
+        &SwarmEvent::VerdictRecorded(SwarmVerdictRecorded {
+            run_id: Str::from_static("swarm-council-ui"),
+            gate_id: NodeId::from_static("read-only-lenses"),
+            verdict: analysis_panel,
+        }),
+    );
+    state
+}
+
+fn verify_projects_dot_tracks_only_active_other_stage_swarms(
+    harness: &mut Harness<Bench>,
+    desk: ActorRef<Desk>,
+    state: &mut aethereal_bloomery_swarm::SwarmState,
+    active_project: &str,
+    other_project: &Str,
+) -> Result<(), Unheard> {
+    use aethereal_bloomery_stage::{
+        StageArtifactRequest, StageArtifactRequestStatus, StageSwarmStatus, project_swarm_state,
+    };
+    use aethereal_bloomery_swarm::{NodeId, SwarmEvent, SwarmRunCompleted, advance};
+
+    let bus = harness.root::<StageBus>();
+    let council_running = project_swarm_state(state, Str::from_static("Council · Round 2"), false);
+    let mut other_running = council_running.clone();
+    other_running.run_id = Str::from_static("swarm-other-running");
+    other_running.project_id = other_project.clone();
+    other_running.status = StageSwarmStatus::Running;
+
+    harness.tell(
+        bus,
+        &StageSwarmSync {
+            snapshot: StageSwarmSnapshot {
+                runs: vec![council_running.clone(), other_running.clone()],
+                artifact_requests: Vec::new(),
+            },
+        },
+    )?;
+    harness.settle();
+    run(harness, 3);
+    assert!(
+        harness.state(desk)?.other_stage_has_activity(),
+        "Projects activity dot must light up while another project has a Running swarm"
+    );
+
+    let _ = advance(
+        state,
+        &SwarmEvent::RunCompleted(SwarmRunCompleted {
+            run_id: Str::from_static("swarm-council-ui"),
+            summary: Str::from_static("Completed"),
+        }),
+    );
+    let council_completed = project_swarm_state(state, Str::from_static("Council · Round 2"), false);
+    let mut other_completed = other_running;
+    other_completed.status = StageSwarmStatus::Completed;
+    let mut other_archived = council_running;
+    other_archived.run_id = Str::from_static("swarm-other-archived");
+    other_archived.project_id = other_project.clone();
+    other_archived.archived = true;
+
+    harness.tell(
+        bus,
+        &StageSwarmSync {
+            snapshot: StageSwarmSnapshot {
+                runs: vec![council_completed, other_completed.clone(), other_archived],
+                artifact_requests: Vec::new(),
+            },
+        },
+    )?;
+    harness.settle();
+    run(harness, 3);
+    assert!(
+        !harness.state(desk)?.other_stage_has_activity(),
+        "Projects activity dot must clear once all swarms are Completed or Archived"
+    );
+
+    let pending_req = StageArtifactRequest {
+        request_id: Str::from_static("req-other-1"),
+        source_run_id: Str::from_static("swarm-council-ui"),
+        source_project: Str::copy_str(active_project),
+        requesting_node: NodeId::from_static("read-only-lenses"),
+        target_project: other_project.clone(),
+        specification: Str::from_static("Verify shader"),
+        oracle_constraints: Vec::new(),
+        mount_path: None,
+        status: StageArtifactRequestStatus::Pending,
+        fulfillment_run_id: None,
+        fulfilled_digest: None,
+        source_head: None,
+        decline_reason: None,
+    };
+    harness.tell(
+        bus,
+        &StageSwarmSync {
+            snapshot: StageSwarmSnapshot { runs: vec![other_completed], artifact_requests: vec![pending_req] },
+        },
+    )?;
+    harness.settle();
+    run(harness, 3);
+    assert!(
+        harness.state(desk)?.other_stage_has_activity(),
+        "Projects activity dot must light up for a pending inbound ArtifactRequest in another project"
+    );
+    Ok(())
+}
+
+#[test]
+fn desk_swarm_analysis_critique_labels_projects_dot_and_hairline_buttons_audit_four_themes() -> Result<(), Unheard> {
+    // Catches text-only Council Analysis cards showing "Open Visual Review" / "Needs Work", catches the Projects
+    // titlebar activity dot staying lit after all swarms complete or archive, and audits the quiet hairline button
+    // outlines across all four workbench themes.
+    use aethereal_bloomery_stage::{
+        CritiqueVerdict, DomainReviewCard, ReviewCritique, ReviewDomain, project_swarm_state,
+    };
+    use aethereal_ui::{Resize, Viewport};
+
+    let mut harness = program()?;
+    report_demo_stages(&mut harness)?;
+    let desk = desk_of(&mut harness)?;
+    let bus = harness.root::<StageBus>();
+
+    harness.tell(desk, &Resize { viewport: Viewport::window(1440, 900, 1.0) })?;
+    harness.settle();
+    run(&mut harness, 3);
+
+    let active_project = harness.state(desk)?.active_stage_id().to_owned();
+    let other_project = harness
+        .state(desk)?
+        .all_project_entries()
+        .into_iter()
+        .map(|(id, _, _)| id)
+        .find(|id| id.as_str() != active_project.as_str())
+        .unwrap_or_else(|| Str::from_static("stage-other"));
+
+    let mut state = build_council_analysis_state(&active_project);
+    verify_projects_dot_tracks_only_active_other_stage_swarms(
+        &mut harness,
+        desk,
+        &mut state,
+        &active_project,
+        &other_project,
+    )?;
+
+    let mut active_council_done = project_swarm_state(&state, Str::from_static("Council · Round 2"), false);
+    active_council_done.stages[0].review_card = Some(DomainReviewCard {
+        title: Str::from_static("Stage 1: Read-Only Lenses · Critique Review"),
+        domain: ReviewDomain::General,
+        summary: Str::from_static("Diagnostic review"),
+        comparisons: Vec::new(),
+        metrics: Vec::new(),
+        critiques: vec![ReviewCritique {
+            card_id: Str::from_static("council-lenses"),
+            reviewer_role: Str::from_static("Orthogonal Lenses"),
+            verdict: CritiqueVerdict::Analysis,
+            score_percent: None,
+            summary: Str::from_static("Diagnostic panel analysis (1 findings)"),
+            findings: vec![Str::from_static(
+                "[review.rs] Analysis labeled as Needs Work -> Use CritiqueVerdict::Analysis",
+            )],
+        }],
+        audio_ab: None,
+    });
+    harness.tell(
+        bus,
+        &StageSwarmSync {
+            snapshot: StageSwarmSnapshot { runs: vec![active_council_done], artifact_requests: Vec::new() },
+        },
+    )?;
+    harness.settle();
+    run(&mut harness, 3);
+
+    click_desk_node(&mut harness, desk, DeskNode::RightPanel(RightPanelNode::PanelTabSwarm))?;
+    harness.settle();
+    run(&mut harness, 3);
+
+    let board_report = inspect(&mut harness, desk)?;
+    assert!(
+        board_report.nodes.iter().any(|n| n.text.as_str() == "Open Critique Review"),
+        "Text-only Stage Outcome must show 'Open Critique Review' instead of 'Open Visual Review'"
+    );
+    assert!(
+        !board_report.nodes.iter().any(|n| n.text.as_str() == "Open Visual Review"),
+        "Text-only Stage Outcome must not display 'Open Visual Review'"
+    );
+    audit_all_four_themes(&mut harness, desk, "Swarm Board text-only Critique Review & hairline buttons")?;
+
+    let _ = click_button_containing(&mut harness, desk, "Open Critique Review")?;
+    harness.settle();
+    run(&mut harness, 3);
+    let review_report = inspect(&mut harness, desk)?;
+    assert!(
+        review_report.nodes.iter().any(|n| n.text.contains("Critique Review")),
+        "Opening text-only stage review must title as Critique Review"
+    );
+    assert!(
+        review_report.nodes.iter().any(|n| n.text.contains("Orthogonal Lenses · Analysis")),
+        "Analysis verdict must display 'Orthogonal Lenses · Analysis', never 'Needs Work'"
+    );
+    assert!(
+        !review_report.nodes.iter().any(|n| n.text.contains("Needs Work")),
+        "Diagnostic Analysis critique card must never display 'Needs Work'"
+    );
+    audit_all_four_themes(&mut harness, desk, "Swarm Critique Review surface with Analysis badge")?;
+    Ok(())
+}

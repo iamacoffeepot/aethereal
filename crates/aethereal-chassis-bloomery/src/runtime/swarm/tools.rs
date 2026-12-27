@@ -17,9 +17,9 @@ use aethereal_bloomery_programs::{
     SwarmSubmissionAck, SwarmSubmitArtifact, SwarmSubmitVerdict, SwarmSuggestionAck, SwarmVerdictAck,
 };
 use aethereal_bloomery_swarm::{
-    NodeId, NodeKind, NodePhase, QuorumRule, SwarmArtifactRequested, SwarmBoardPosted, SwarmNodeTransitioned,
-    SwarmRunCompleted, SwarmSuggestionProposed, SwarmTasteForkRaised, SwarmVerdictRecorded, Verdict, VerdictKind,
-    aggregate_panel_verdicts, format_summary_with_metrics, select_gate_visual_rounds,
+    NodeId, NodeKind, NodePhase, PanelVerdict, QuorumRule, SwarmArtifactRequested, SwarmBoardPosted,
+    SwarmNodeTransitioned, SwarmRunCompleted, SwarmSuggestionProposed, SwarmTasteForkRaised, SwarmVerdictRecorded,
+    Verdict, VerdictKind, aggregate_panel_verdicts, format_summary_with_metrics, select_gate_visual_rounds,
 };
 use aethereal_data::{Budget, Digest, Str, from_bytes, text, to_bytes};
 use aethereal_tools::{Call, Called, ToolSpec};
@@ -284,6 +284,21 @@ fn finalize_panel_quorum(
         aggregated.rework_votes,
         aggregated.taste_fork_votes
     );
+    let board_seq = director.alloc_board_seq(&run_id);
+    let board_kind = if aggregated.kind == VerdictKind::Analysis {
+        Str::from_static("analysis")
+    } else {
+        Str::from_static("verdict")
+    };
+    let board_body = format_verdict_board_body(verdict_label, &aggregated, verdicts);
+    events.push(PendingEvent::BoardPosted(SwarmBoardPosted {
+        run_id: run_id.clone(),
+        seq: board_seq,
+        author: gate_id.0.clone(),
+        kind: board_kind,
+        body: board_body,
+        artifact_digests: stage_digests.clone(),
+    }));
     events.push(PendingEvent::VerdictRecorded(SwarmVerdictRecorded {
         run_id: run_id.clone(),
         gate_id: gate_id.clone(),
@@ -309,6 +324,71 @@ fn finalize_panel_quorum(
     let (held, later) = turn.hold();
     director.enqueue_append(PendingAppend { events, ack: AppendAck::ToolCall { held, output_bytes } }, turn)?;
     Ok(Reply::Later(later))
+}
+
+fn format_verdict_board_body(verdict_label: &str, aggregated: &PanelVerdict, verdicts: &[Verdict]) -> Str {
+    use core::fmt::Write as _;
+
+    let mut out = String::new();
+    if aggregated.kind == VerdictKind::Analysis {
+        if verdicts.len() > 1 {
+            let _ = write!(&mut out, "{verdict_label} verdict ({} panelists)", verdicts.len());
+        } else {
+            out.push_str(verdict_label);
+            out.push_str(" verdict");
+        }
+    } else {
+        let _ = write!(
+            &mut out,
+            "{verdict_label} verdict ({} pass / {} rework / {} taste-fork)",
+            aggregated.pass_votes, aggregated.rework_votes, aggregated.taste_fork_votes
+        );
+    }
+
+    let summaries: Vec<(&str, &str)> = verdicts
+        .iter()
+        .filter_map(|item| {
+            let trimmed = item.summary.as_str().trim();
+            (!trimmed.is_empty()).then_some((item.judge_id.as_str(), trimmed))
+        })
+        .collect();
+    if summaries.len() == 1 && verdicts.len() == 1 {
+        out.push_str("\n\n");
+        out.push_str(summaries[0].1);
+    } else if !summaries.is_empty() {
+        out.push('\n');
+        for (judge_id, summary) in summaries {
+            let _ = write!(&mut out, "\n- {judge_id}: {summary}");
+        }
+    }
+
+    if !aggregated.must_fix.is_empty() {
+        if aggregated.kind == VerdictKind::Analysis {
+            out.push_str("\n\nFindings:");
+        } else {
+            out.push_str("\n\nMust fix:");
+        }
+        for item in &aggregated.must_fix {
+            let _ = write!(
+                &mut out,
+                "\n- [{}] {} -> {}",
+                item.location.as_str(),
+                item.observable_defect.as_str(),
+                item.concrete_fix_target.as_str()
+            );
+        }
+    }
+
+    let keeps: Vec<&str> =
+        aggregated.do_not_regress.iter().map(|item| item.as_str().trim()).filter(|item| !item.is_empty()).collect();
+    if !keeps.is_empty() {
+        out.push_str("\n\nDo not regress:");
+        for keep in keeps {
+            let _ = write!(&mut out, "\n- {keep}");
+        }
+    }
+
+    Str::from_owned(out)
 }
 
 fn handle_propose_suggestion(
@@ -391,9 +471,17 @@ fn handle_publish_report(
     let board_post = SwarmBoardPosted {
         run_id: request.run_id.clone(),
         seq,
-        author: request.node_id.0,
+        author: request.node_id.0.clone(),
         kind: Str::from_static("report"),
         body: text!("# {}\n\n{}", request.title.as_str(), request.body.as_str()),
+        artifact_digests: Vec::new(),
+    };
+    let node_done = SwarmNodeTransitioned {
+        run_id: request.run_id.clone(),
+        node_id: request.node_id,
+        phase: NodePhase::Done,
+        branch: None,
+        summary: request.title.clone(),
         artifact_digests: Vec::new(),
     };
     let completed = SwarmRunCompleted { run_id: request.run_id, summary: request.title };
@@ -401,7 +489,11 @@ fn handle_publish_report(
     let (held, later) = turn.hold();
     director.enqueue_append(
         PendingAppend {
-            events: vec![PendingEvent::BoardPosted(board_post), PendingEvent::RunCompleted(completed)],
+            events: vec![
+                PendingEvent::BoardPosted(board_post),
+                PendingEvent::NodeTransitioned(node_done),
+                PendingEvent::RunCompleted(completed),
+            ],
             ack: AppendAck::ToolCall { held, output_bytes },
         },
         turn,

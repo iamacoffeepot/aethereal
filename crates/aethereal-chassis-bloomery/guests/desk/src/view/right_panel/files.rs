@@ -69,7 +69,7 @@ aethereal_ui::subview! { FilesPane for Desk, ui,
                 Button {
                     name: file_diff_vs_main_btn,
                     disabled: !self.file_can_diff_vs_main(),
-                    style: file_diff_toggle_btn(self.theme, self.file_diff_vs_main_active()) {
+                    style: file_diff_toggle_btn(self.theme, self.file_diff_vs_main_active(), self.file_can_diff_vs_main()) {
                         hover_background: self.sidebar_hover_bg(),
                         press_background: self.sidebar_press_bg(),
                     },
@@ -163,7 +163,7 @@ aethereal_ui::subview! { FilesPane for Desk, ui,
                     Column { style: spacer }
                     Button {
                         name: git_configure_btn,
-                        style: git_action_btn {
+                        style: git_action_btn(self.theme, true) {
                             hover_background: self.sidebar_hover_bg(),
                             press_background: self.sidebar_press_bg(),
                         },
@@ -183,7 +183,7 @@ aethereal_ui::subview! { FilesPane for Desk, ui,
                     Button {
                         name: git_pull_btn,
                         disabled: !self.git_can_sync(),
-                        style: git_action_btn {
+                        style: git_action_btn(self.theme, self.git_can_sync()) {
                             hover_background: self.git_sync_hover_bg(),
                             press_background: self.git_sync_press_bg(),
                         },
@@ -193,7 +193,7 @@ aethereal_ui::subview! { FilesPane for Desk, ui,
                     Button {
                         name: git_push_btn,
                         disabled: !self.git_can_sync(),
-                        style: git_action_btn {
+                        style: git_action_btn(self.theme, self.git_can_sync()) {
                             hover_background: self.git_sync_hover_bg(),
                             press_background: self.git_sync_press_bg(),
                         },
@@ -203,7 +203,7 @@ aethereal_ui::subview! { FilesPane for Desk, ui,
                     Button {
                         name: git_remove_btn,
                         disabled: !self.git_can_remove(),
-                        style: git_action_btn {
+                        style: git_action_btn(self.theme, self.git_can_remove()) {
                             hover_background: self.git_sync_hover_bg(),
                             press_background: self.git_sync_press_bg(),
                         },
@@ -306,7 +306,7 @@ aethereal_ui::subview! { FilesPane for Desk, ui,
                     Row { style: git_form_footer_row,
                         Button {
                             name: git_save_btn,
-                            style: git_action_btn {
+                            style: git_action_btn(self.theme, true) {
                                 hover_background: self.sidebar_hover_bg(),
                                 press_background: self.sidebar_press_bg(),
                             },
@@ -315,7 +315,7 @@ aethereal_ui::subview! { FilesPane for Desk, ui,
                         }
                         Button {
                             name: git_cancel_btn,
-                            style: git_action_btn {
+                            style: git_action_btn(self.theme, true) {
                                 hover_background: self.sidebar_hover_bg(),
                                 press_background: self.sidebar_press_bg(),
                             },
@@ -342,7 +342,7 @@ aethereal_ui::subview! { FilesPane for Desk, ui,
                         }
                         Button {
                             show: link.needs_update,
-                            style: file_link_action_btn {
+                            style: file_link_action_btn(self.theme) {
                                 hover_background: self.sidebar_hover_bg(),
                                 press_background: self.sidebar_press_bg(),
                             },
@@ -350,7 +350,7 @@ aethereal_ui::subview! { FilesPane for Desk, ui,
                             Text { style: file_link_action_text(self.theme), "Update" }
                         }
                         Button {
-                            style: file_link_action_btn {
+                            style: file_link_action_btn(self.theme) {
                                 hover_background: self.sidebar_hover_bg(),
                                 press_background: self.sidebar_press_bg(),
                             },

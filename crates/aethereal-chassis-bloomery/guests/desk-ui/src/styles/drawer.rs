@@ -531,12 +531,15 @@ aethereal_ui::style! {
         colour: if needs_update { chrome(theme).ink_primary } else { chrome(theme).ink_muted },
         text_flow: Flow::Ellipsis,
     }
-    /// Restrained borderless action control (`Update` / `Follow` / `Pinned`) filling cleanly on hover.
-    pub file_link_action_btn {
+    /// Inline link action control (`Update` / `Follow` / `Pinned`) with a quiet neutral hairline outline.
+    pub file_link_action_btn(theme: WorkbenchTheme) {
+        let palette = chrome(theme);
         height: Length::Pixels(22.0),
         radius: 5.0,
         padding: pad(6.0, 6.0, 0.0, 0.0),
         background: Colour::CLEAR,
+        border: Border { width: 1.0, colour: palette.card_border },
+        hover_border: Border { width: 1.0, colour: palette.ink_muted },
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
         shrink: 0.0,

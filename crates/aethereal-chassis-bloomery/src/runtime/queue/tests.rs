@@ -2066,3 +2066,31 @@ fn resolve_stage_pin_layer_coerces_non_void_back_pins_to_board() {
     assert_eq!(resolve_stage_pin_layer(&PinName::new("void"), Some(PinLayer::Back)), Some(PinLayer::Back));
     assert_eq!(resolve_stage_pin_layer(&PinName::new("desk"), Some(PinLayer::Top)), Some(PinLayer::Top));
 }
+
+#[test]
+fn queue_bridge_ignores_swarm_slot_user_prompted_sessions() -> Result<(), Unheard> {
+    // Catches SwarmDirector slot prompts (`swarm-*`) creating phantom `workspace` WorkerJobs in QueueBridge that
+    // survive HibernateSession and keep Desk's `Projects` activity dot lit amber after Swarm completion.
+    use aethereal_bloomery_llm::{SessionId, UserPrompted};
+
+    let (mut harness, _dir) = harness_with_queue("swarm_slot_ignore")?;
+    let observer = harness.root::<Observer>();
+
+    let swarm_session = SessionId::parse("swarm-swarm-2-synthesizer").expect("swarm session id");
+    let prompted = UserPrompted {
+        session: swarm_session,
+        content: Str::from_static("Synthesize Stage 1 findings"),
+        attachments: Vec::new(),
+    };
+    let mut batch = Batch::new();
+    batch.event(&prompted, Cause::Seed).map_err(|why| Unheard::Program(format!("{why}")))?;
+    let _ = append_batch(&mut harness, Seq::ZERO, &batch)?;
+    harness.settle();
+
+    let workers = &harness.state(observer)?.latest.workers;
+    assert!(
+        workers.is_empty(),
+        "swarm-* ACP slot prompts must not create standalone workspace QueueBridge workers: {workers:?}"
+    );
+    Ok(())
+}

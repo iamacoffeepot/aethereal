@@ -76,12 +76,15 @@ aethereal_ui::style! {
         wrap: true,
         shrink: 0.0,
     }
-    /// Restrained borderless action button that fills cleanly on hover when enabled.
-    pub git_action_btn {
+    /// Inline Git action button with a quiet neutral hairline outline so its button role reads clearly next to labels.
+    pub git_action_btn(theme: WorkbenchTheme, enabled: bool) {
+        let palette = chrome(theme);
         height: Length::Pixels(24.0),
         padding: pad(8.0, 8.0, 0.0, 0.0),
         radius: 5.0,
         background: Colour::CLEAR,
+        border: Border { width: 1.0, colour: if enabled { palette.card_border } else { palette.deck_rim } },
+        hover_border: Border { width: 1.0, colour: if enabled { palette.ink_muted } else { palette.deck_rim } },
         align_items: Alignment::Center,
         justify_content: Distribute::Start,
         shrink: 0.0,
