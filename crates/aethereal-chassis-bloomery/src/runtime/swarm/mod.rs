@@ -63,6 +63,22 @@ const SCAN_PAGE_ENTRIES: u32 = 64;
 /// Default ACP agent profile name used when a slot transport omits or carries an invalid local profile.
 const DEFAULT_ACP_PROFILE: &str = "agy";
 
+/// Maximum recent tool activity lines retained per swarm slot for live Node Inspector updates.
+pub const MAX_RECENT_SLOT_ACTIVITY: usize = 8;
+
+/// Ephemeral per-slot live ACP tool activity and output excerpt projected onto `StageSwarmNode`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SlotLiveActivity {
+    /// Total settled tool calls observed for this slot.
+    pub tool_calls_count: u32,
+    /// Currently executing tool name when a wave is in flight.
+    pub active_tool: Str,
+    /// Most recent concise tool settlement or fault lines (bounded to [`MAX_RECENT_SLOT_ACTIVITY`]).
+    pub recent_activity: Vec<Str>,
+    /// Bounded excerpt of the slot's latest assistant output or fault detail.
+    pub last_output_excerpt: Str,
+}
+
 /// Configuration for [`SwarmDirector`].
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 #[kind(name = "bloomery.swarm_director.config")]
@@ -508,6 +524,7 @@ pub struct SwarmDirector {
     next_request_seq: BTreeMap<Str, u64>,
     pending_panel_verdicts: Ephemeral<BTreeMap<(Str, NodeId), Vec<Verdict>>>,
     slot_sessions: Ephemeral<BTreeMap<(Str, NodeId), SwarmSlotBinding>>,
+    slot_activity: Ephemeral<BTreeMap<(Str, NodeId), SlotLiveActivity>>,
     session_to_slot: BTreeMap<SessionId, (Str, NodeId)>,
     bound_session_stages: BTreeMap<SessionId, SessionStage>,
     bound_session_remotes: BTreeMap<SessionId, RemoteEndpointTarget>,
@@ -802,6 +819,7 @@ impl SwarmDirector {
             next_request_seq: BTreeMap::new(),
             pending_panel_verdicts: Ephemeral::default(),
             slot_sessions: Ephemeral::default(),
+            slot_activity: Ephemeral::default(),
             session_to_slot: BTreeMap::new(),
             bound_session_stages: BTreeMap::new(),
             bound_session_remotes: BTreeMap::new(),

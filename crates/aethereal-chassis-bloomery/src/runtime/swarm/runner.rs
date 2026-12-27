@@ -78,9 +78,23 @@ impl Default for RunnerOptions {
             auth_secret: None,
             dry_run: false,
             loopback_acp: false,
-            max_steps: 256,
+            max_steps: 512,
         }
     }
+}
+
+/// Usage string printed on `--help` / `-h`.
+pub const USAGE_TEXT: &str = "Usage: bloomery-swarm [--manifest <swarm.toml>] [--journal <dir>] [--project <id>] \
+    [--run-id <id>] [--goal <text>] [--profile <name>] [--remote-endpoint <url>] \
+    [--auth-secret <name>] [--loopback-acp] [--dry-run | --inspect] [--max-steps <n>]";
+
+/// Parsed CLI action returned by [`parse_cli_args`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CliCommand {
+    /// Print [`USAGE_TEXT`] to stdout and exit with status 0.
+    Help(&'static str),
+    /// Execute the headless swarm runner with the parsed options.
+    Run(Box<RunnerOptions>),
 }
 
 /// Structured output returned by [`run_headless`].
@@ -96,8 +110,8 @@ pub struct RunnerOutcome {
     pub loopback_prompts: u32,
 }
 
-/// Parses CLI arguments (excluding `argv[0]`) into [`RunnerOptions`].
-pub fn parse_cli_args<I, S>(args: I) -> Result<RunnerOptions, String>
+/// Parses CLI arguments (excluding `argv[0]`) into [`CliCommand`].
+pub fn parse_cli_args<I, S>(args: I) -> Result<CliCommand, String>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
@@ -149,17 +163,13 @@ where
                     .map_err(|_| format!("invalid --max-steps integer: {}", val.as_ref()))?;
             }
             "--help" | "-h" => {
-                return Err(String::from(
-                    "Usage: bloomery-swarm [--manifest <swarm.toml>] [--journal <dir>] [--project <id>] \
-                     [--run-id <id>] [--goal <text>] [--profile <name>] [--remote-endpoint <url>] \
-                     [--auth-secret <name>] [--loopback-acp] [--dry-run | --inspect] [--max-steps <n>]",
-                ));
+                return Ok(CliCommand::Help(USAGE_TEXT));
             }
             other if !other.starts_with('-') => opts.manifest_path = PathBuf::from(other),
             unknown => return Err(format!("unknown flag: {unknown}")),
         }
     }
-    Ok(opts)
+    Ok(CliCommand::Run(Box::new(opts)))
 }
 
 #[allow(clippy::disallowed_methods, reason = "standalone headless CLI reads the user's swarm.toml before actor boot")]

@@ -21,7 +21,18 @@ impl SwarmDirector {
         for state in self.runs.values() {
             let title = self.run_titles.get(&state.run_id).cloned().unwrap_or_default();
             let archived = self.archived_runs.contains(&state.run_id);
-            runs.push(project_swarm_state(state, title, archived));
+            let mut projected = project_swarm_state(state, title, archived);
+            for node in &mut projected.nodes {
+                if let Some(activity) = self.slot_activity.get(&(state.run_id.clone(), node.id.clone())) {
+                    node.tool_calls_count = activity.tool_calls_count;
+                    node.active_tool = activity.active_tool.clone();
+                    node.recent_activity.clone_from(&activity.recent_activity);
+                    if node.last_summary.is_empty() && !activity.last_output_excerpt.is_empty() {
+                        node.last_summary = activity.last_output_excerpt.clone();
+                    }
+                }
+            }
+            runs.push(projected);
         }
         let artifact_requests =
             self.federated_requests.values().map(federation::FederatedArtifactRecord::to_stage_request).collect();
@@ -233,8 +244,18 @@ impl SwarmDirector {
             state.graph.node(&after_node).map_or_else(|| stage_id.clone(), |node| node.stage_id.clone())
         };
         let card = critique_card_for_role(role.as_str());
-        let suffix = state.graph.nodes.len() + 1;
-        let gate_id = NodeId(text!("gate-injected-{suffix}"));
+        let mut suffix = u64::from(state.graph.version).saturating_add(1);
+        let (gate_id, incoming_edge_id, outgoing_edge_id) = loop {
+            let candidate_gate = NodeId(text!("gate-injected-{suffix}"));
+            let candidate_in = EdgeId(text!("edge-in-injected-{suffix}"));
+            let candidate_out = EdgeId(text!("edge-out-injected-{suffix}"));
+            let node_taken = state.graph.node(&candidate_gate).is_some();
+            let edge_taken = state.graph.edges.iter().any(|edge| edge.id == candidate_in || edge.id == candidate_out);
+            if !node_taken && !edge_taken {
+                break (candidate_gate, candidate_in, candidate_out);
+            }
+            suffix = suffix.saturating_add(1);
+        };
         let slot = SlotConfig {
             transport: SlotTransport::LocalProfile { profile: self.config.default_profile.clone() },
             model: Str::empty(),
@@ -254,15 +275,15 @@ impl SwarmDirector {
             vec![SwarmGraphOp::InsertGateOnEdge {
                 target_edge: target_edge.id.clone(),
                 gate,
-                incoming_edge_id: EdgeId(text!("edge-in-injected-{suffix}")),
-                outgoing_edge_id: EdgeId(text!("edge-out-injected-{suffix}")),
+                incoming_edge_id,
+                outgoing_edge_id,
                 outgoing_condition: EdgeCondition::Pass,
             }]
         } else {
             vec![
                 SwarmGraphOp::AddNode(gate),
                 SwarmGraphOp::ConnectEdge(Edge {
-                    id: EdgeId(text!("edge-in-injected-{suffix}")),
+                    id: incoming_edge_id,
                     from: after_node,
                     to: gate_id,
                     condition: EdgeCondition::Always,

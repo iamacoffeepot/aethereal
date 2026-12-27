@@ -2,7 +2,8 @@
 //! multi-stage [`SwarmGraph`]s without blank-canvas guesswork (Bloomery ADR-0006).
 
 use crate::critique::{
-    InfoFence, adversarial_code_reviewer, code_advisor_watchers, pixel_parity_gate, portrait_autopsy_panel,
+    InfoFence, adversarial_code_reviewer, code_advisor_watchers, council_lenses_panel, pixel_parity_gate,
+    portrait_autopsy_panel,
 };
 use crate::graph::{
     Edge, EdgeCondition, EdgeId, Node, NodeId, NodeKind, OracleRef, PausePolicy, SlotConfig, Stage, StageId,
@@ -30,16 +31,23 @@ pub enum SwarmBlueprint {
 }
 
 impl SwarmBlueprint {
-    /// Parses a `swarm.toml` blueprint slug (`"foundry"`, `"atelier"`, `"crystallize"`, `"council"`, `"custom"`).
+    /// Parses a `swarm.toml` or display blueprint name case-insensitively (`"foundry"`, `"atelier"`, `"crystallize"`,
+    /// `"council"`, `"custom"`).
     #[must_use]
     pub fn parse(input: &str) -> Option<Self> {
-        match input.trim() {
-            "foundry" => Some(Self::Foundry),
-            "atelier" => Some(Self::Atelier),
-            "crystallize" => Some(Self::Crystallize),
-            "council" => Some(Self::Council),
-            "custom" => Some(Self::Custom),
-            _ => None,
+        let trimmed = input.trim();
+        if trimmed.eq_ignore_ascii_case("foundry") {
+            Some(Self::Foundry)
+        } else if trimmed.eq_ignore_ascii_case("atelier") {
+            Some(Self::Atelier)
+        } else if trimmed.eq_ignore_ascii_case("crystallize") {
+            Some(Self::Crystallize)
+        } else if trimmed.eq_ignore_ascii_case("council") {
+            Some(Self::Council)
+        } else if trimmed.eq_ignore_ascii_case("custom") {
+            Some(Self::Custom)
+        } else {
+            None
         }
     }
 
@@ -372,8 +380,8 @@ pub fn council(oracles: Vec<OracleRef>) -> SwarmGraph {
                 stage_id: stage_audit,
                 title: text!("Orthogonal Lenses"),
                 kind: NodeKind::ExpertGate {
-                    card: code_advisor_watchers(),
-                    slot: SlotConfig::local(InfoFence::ReadOnlyWatcher),
+                    card: council_lenses_panel(),
+                    slot: SlotConfig::local(InfoFence::CodeReadOnly),
                 },
             },
             Node {

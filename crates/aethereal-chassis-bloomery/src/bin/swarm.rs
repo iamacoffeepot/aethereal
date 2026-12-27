@@ -10,11 +10,15 @@ use std::process::ExitCode;
 
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> ExitCode {
-    use aethereal_chassis_bloomery::runtime::swarm::runner::{parse_cli_args, run_headless};
+    use aethereal_chassis_bloomery::runtime::swarm::runner::{CliCommand, parse_cli_args, run_headless};
     use std::env;
 
     let opts = match parse_cli_args(env::args().skip(1)) {
-        Ok(opts) => opts,
+        Ok(CliCommand::Help(usage)) => {
+            println!("{usage}");
+            return ExitCode::SUCCESS;
+        }
+        Ok(CliCommand::Run(opts)) => opts,
         Err(message) => {
             eprintln!("{message}");
             return ExitCode::FAILURE;
