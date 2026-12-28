@@ -15,9 +15,10 @@ mod stream;
 use crate::desk_state::StageRectSync;
 use crate::{Desk, Moment};
 use aethereal_actor::{Beginning, Bytes, Fault, Turn, path};
+use aethereal_bloomery_acp::{AcpSessions, QueryProfileModels};
 use aethereal_bloomery_bundle::InspectBloom;
 use aethereal_bloomery_journal::{Journal, Listen, Ref};
-use aethereal_bloomery_llm::{SessionCancelled, SessionId};
+use aethereal_bloomery_llm::{AgentProfileName, SessionCancelled, SessionId};
 use aethereal_bloomery_reactor::{QueryView, Reactors, View};
 use aethereal_bloomery_stage::{AgentId, StageBus, StageBusCommand, StageRect, SubscribeObserver};
 use aethereal_bloomery_tree::Tree;
@@ -82,6 +83,13 @@ pub enum DeskQuery {
     Branches,
     /// Querying `AgentView` for one agent's append-only timeline (dock or full-stage `StageLens::Agent`).
     AgentDetail { agent_id: AgentId, for_stage: bool },
+}
+
+/// Context kept while asking `AcpSessions` for one provider profile's live model catalog.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.desk.model_query")]
+pub struct DeskModelQuery {
+    pub profile: Str,
 }
 
 /// Context kept while asking `StageBus` -> `QueueBridge` to load one omitted/truncated patch file's full diff.
@@ -234,6 +242,10 @@ impl Desk {
                 turn.to(path::<Reactors>(()))
                     .ask(&QueryView { view: GenesisView::NAME, query }, &DeskQuery::Genesis)?;
             }
+        }
+        if let Ok(profile) = AgentProfileName::parse("agy") {
+            turn.to(path::<AcpSessions>(()))
+                .ask(&QueryProfileModels { profile }, &DeskModelQuery { profile: Str::from_static("agy") })?;
         }
 
         Ok(())

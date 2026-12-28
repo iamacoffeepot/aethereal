@@ -25,7 +25,7 @@ aethereal_ui::subview! { AgentStage for Desk, ui,
             Column { style: spacer }
             Button {
                 name: agent_stage_dock_btn,
-                style: agent_notice_action_btn(self.theme) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                style: agent_notice_action_btn(self.theme),
                 click => self.open_stage_agent_in_dock(),
                 Text { style: agent_action_btn_text(self.theme), "Open in Dock" }
             }

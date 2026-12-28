@@ -39,19 +39,13 @@ aethereal_ui::subview! { RightPanel for Desk, ui,
                 Row { style: drawer_tab_strip(self.theme),
                     Button {
                         name: panel_tab_chat,
-                        style: drawer_tab_btn(self.theme, self.is_drawer_chat()) {
-                            hover_background: self.sidebar_hover_bg(),
-                            press_background: self.sidebar_press_bg(),
-                        },
+                        style: drawer_tab_btn(self.theme, self.is_drawer_chat()),
                         click => self.select_drawer_chat(),
                         Text { style: drawer_tab_text(self.theme, self.is_drawer_chat()), "Chat" }
                     }
                     Button {
                         name: panel_tab_swarm,
-                        style: drawer_tab_btn(self.theme, self.is_drawer_swarm()) {
-                            hover_background: self.sidebar_hover_bg(),
-                            press_background: self.sidebar_press_bg(),
-                        },
+                        style: drawer_tab_btn(self.theme, self.is_drawer_swarm()),
                         click => self.select_drawer_swarm(),
                         Row { style: queue_card_top_row,
                             Text { style: drawer_tab_text(self.theme, self.is_drawer_swarm()), "Swarm" }
@@ -62,10 +56,7 @@ aethereal_ui::subview! { RightPanel for Desk, ui,
                     }
                     Button {
                         name: panel_tab_queue,
-                        style: drawer_tab_btn(self.theme, self.is_drawer_queue()) {
-                            hover_background: self.sidebar_hover_bg(),
-                            press_background: self.sidebar_press_bg(),
-                        },
+                        style: drawer_tab_btn(self.theme, self.is_drawer_queue()),
                         click => self.select_drawer_queue(),
                         Row { style: queue_card_top_row,
                             Text { style: drawer_tab_text(self.theme, self.is_drawer_queue()), "Queue" }
@@ -76,19 +67,13 @@ aethereal_ui::subview! { RightPanel for Desk, ui,
                     }
                     Button {
                         name: panel_tab_files,
-                        style: drawer_tab_btn(self.theme, self.is_drawer_files()) {
-                            hover_background: self.sidebar_hover_bg(),
-                            press_background: self.sidebar_press_bg(),
-                        },
+                        style: drawer_tab_btn(self.theme, self.is_drawer_files()),
                         click => self.select_drawer_files(),
                         Text { style: drawer_tab_text(self.theme, self.is_drawer_files()), "Files" }
                     }
                     Button {
                         name: panel_tab_export,
-                        style: drawer_tab_btn(self.theme, self.is_drawer_export()) {
-                            hover_background: self.sidebar_hover_bg(),
-                            press_background: self.sidebar_press_bg(),
-                        },
+                        style: drawer_tab_btn(self.theme, self.is_drawer_export()),
                         click => self.select_drawer_export(),
                         Text { style: drawer_tab_text(self.theme, self.is_drawer_export()), "Export" }
                     }

@@ -8,8 +8,8 @@ use aethereal_acp::protocol::SessionUpdate;
 use aethereal_actor::{ActorRef, Answered};
 use aethereal_bloomery_acp::StreamEvent;
 use aethereal_bloomery_desk::code::{CODE_BLOCK_MAX_HEIGHT_PIXELS, unpack_code_block_key};
-use aethereal_bloomery_desk::{ComposerNode, DeskNode, TitlebarNode};
-use aethereal_bloomery_llm::SessionId;
+use aethereal_bloomery_desk::{ChatPaneNode, ComposerNode, DeskNode, TitlebarNode};
+use aethereal_bloomery_llm::{ExternalSessionId, SessionId};
 use aethereal_data::{Budget, Json, Str, text};
 use aethereal_substrate::harness::{Harness, Unheard};
 use aethereal_ui::widgets::{Drag, Scroll};
@@ -425,5 +425,42 @@ fn bench_chat_prepare_400_line_json() -> Result<(), Unheard> {
         expanded_millis / 40.0,
     );
 
+    Ok(())
+}
+
+#[test]
+fn detached_notice_banner_passes_four_theme_audit_without_clipping_continue() -> Result<(), Unheard> {
+    let mut harness = program()?;
+    run(&mut harness, 16);
+    let desk = desk_of(&mut harness)?;
+
+    type_text(&mut harness, "check detached banner")?;
+    enter(&mut harness)?;
+    run(&mut harness, 3);
+
+    let session = desk_session("desk", 1)?;
+    let ext_id = ExternalSessionId::parse("ext-detached-1").map_err(|why| Unheard::Program(format!("{why:?}")))?;
+    streamed(
+        &mut harness,
+        &session,
+        StreamEvent::SessionDetached {
+            external_session_id: ext_id,
+            detail: Str::from_static("view bloomery.agents — schema changed"),
+        },
+    )?;
+    run(&mut harness, 4);
+
+    let state = harness.state(desk)?;
+    assert_eq!(state.agent_notice_action_label(), "Continue");
+    let action_path = DeskNode::chat(ChatPaneNode::AgentNoticeActionBtn).path();
+    let laid = state.ui.laid(&action_path).expect("agent_notice_action_btn laid out");
+    let action_width = laid.rect.width();
+    let label_width = laid.content.width();
+    assert!(
+        action_width >= 60.0 && label_width >= 44.0,
+        "detached Continue button must never shrink/truncate under a long notice (got rect={action_width:.1}px content={label_width:.1}px)"
+    );
+
+    audit_all_four_themes(&mut harness, desk, "detached notice banner")?;
     Ok(())
 }

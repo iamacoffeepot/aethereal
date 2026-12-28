@@ -11,11 +11,20 @@ use core::fmt::Write as _;
 impl Desk {
     /// Handles a live [`AcpStreamEvent`] streamed from `AcpSessions` outside the journal.
     pub fn on_stream_event(&mut self, event: AcpStreamEvent, turn: &mut Turn<'_, Self>) {
-        if let StreamEvent::SessionConnected { profile, models: ReportedModels::Known { available, .. }, .. } =
-            &event.event
-        {
-            let available_models: Vec<Str> = available.iter().map(|model| Str::copy_str(model.as_str())).collect();
-            self.cache_provider_models(profile.as_str(), &available_models);
+        match &event.event {
+            StreamEvent::SessionConnected { profile, models: ReportedModels::Known { available, .. }, .. } => {
+                let available_models: Vec<Str> = available.iter().map(|model| Str::copy_str(model.as_str())).collect();
+                self.cache_provider_models(profile.as_str(), &available_models);
+                self.clear_profile_model_probe(profile.as_str());
+            }
+            StreamEvent::ProviderUnavailable { profile, .. } => {
+                self.mark_profile_models_unavailable(profile.as_str());
+            }
+            StreamEvent::AuthRequired { .. } => {
+                let active_profile = self.effective_profile_name();
+                self.mark_profile_models_unavailable(active_profile.as_str());
+            }
+            _ => {}
         }
         let matches_main = self.active_agent.is_main() && self.link.session.follows(&event.session);
         let matches_agent = !self.active_agent.is_main() && self.followed_agent_session.matches(&event.session);

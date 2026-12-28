@@ -54,7 +54,8 @@ pub use items::{
     WorkerStepItem,
 };
 pub use live::{
-    DeskAppend, DeskArtifactRead, DeskHead, DeskLink, DeskPatchFileDiff, DeskQuery, DeskStageMedia, DeskToolCall,
+    DeskAppend, DeskArtifactRead, DeskHead, DeskLink, DeskModelQuery, DeskPatchFileDiff, DeskQuery, DeskStageMedia,
+    DeskToolCall,
 };
 pub use pins::HeldPin;
 pub use sandbox::DeskStageSnapshot;
@@ -74,7 +75,7 @@ pub use view::{
 use xray::{DeskDescribeEntry, DeskInspectPixel, XrayRuntime};
 
 use aethereal_actor::{Answered, Anywhere, Beginning, Fault, Portability, Tick, Turn, Upgrades, actor, path};
-use aethereal_bloomery_acp::{AcpSessions, AcpStreamEvent};
+use aethereal_bloomery_acp::{AcpSessions, AcpStreamEvent, ProfileModels};
 use aethereal_bloomery_journal::{Advanced, Appended, ArtifactRead, HeadIs, Journal, Ref, Staged};
 use aethereal_bloomery_reactor::{Reactors, ViewQueried};
 use aethereal_bloomery_stage::{
@@ -155,10 +156,22 @@ struct DrawerViewCache {
 
 /// Ephemeral in-flight guard that coalesces bursts of `Journal::Advanced` notifications into at most one
 /// concurrent `GenesisView` query so heavy tool/build bursts do not flood synchronous view runners.
+/// Live ACP model-catalog discovery state for one provider profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModelProbeStatus {
+    /// Live `QueryProfileModels` RPC is currently in flight to `AcpSessions`.
+    Loading,
+    /// Waiting for a live `SessionConnected` stream event (e.g. standalone UI bench without `AcpSessions`).
+    AwaitingStream,
+    /// Provider reported auth-required or unavailable; stop spinning and show `"Default"`.
+    Unavailable,
+}
+
 #[derive(Debug, Default)]
 struct RuntimeSync {
     genesis_in_flight: bool,
     genesis_dirty: bool,
+    model_probes: Vec<(Str, ModelProbeStatus)>,
 }
 
 /// Bloomery Studio v5 workbench actor.
@@ -758,6 +771,8 @@ impl Desk {
             }
             Self::connect_runtime(&desk.id, initial_rect, theme.is_dark(), turn)?;
             desk.runtime_sync.genesis_in_flight = true;
+            desk.runtime_sync.model_probes.push((Str::from_static("agy"), ModelProbeStatus::Loading));
+            turn.subscribe::<Tick>();
         }
 
         Ok(desk)
@@ -885,6 +900,10 @@ impl Desk {
             && self.active_agent.is_main()
             && self.thread.is_empty()
             && !self.state.waits();
+        if !self.is_sandbox() && !self.stage_hub.available_profiles.is_empty() {
+            let active_profile = self.effective_profile_name();
+            self.ensure_profile_models_queried(active_profile.as_str(), turn)?;
+        }
         if next_stage != prev_stage || live_boot_sync {
             self.drawer_cache.boot_stage_synced = true;
             self.sync_active_agent_for_stage(prev_stage, next_stage, turn)?;
@@ -916,6 +935,11 @@ impl Desk {
     #[tell]
     fn stream_event(&mut self, event: AcpStreamEvent, turn: &mut Turn<'_, Self>) {
         self.on_stream_event(event, turn);
+    }
+
+    #[answer]
+    fn profile_models_queried(&mut self, (answered, query): (Answered<ProfileModels>, DeskModelQuery)) {
+        self.on_profile_models_queried(answered, &query);
     }
 
     #[answer]

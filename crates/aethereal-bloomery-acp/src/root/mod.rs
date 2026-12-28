@@ -11,15 +11,16 @@
 mod tests;
 
 use crate::mail::{
-    BindSessionRemote, BindSessionStage, HibernateSession, McpListening, Register, Registered, RemoteEndpointTarget,
-    SessionConfig, SessionKey, SetSessionConfig, SetThoughtLevel, StageToolSnapshot, UpdateStageTools,
+    BindSessionRemote, BindSessionStage, HibernateSession, McpListening, ProfileModels, QueryProfileModels, Register,
+    Registered, RemoteEndpointTarget, SessionConfig, SessionKey, SetSessionConfig, SetThoughtLevel, StageToolSnapshot,
+    UpdateStageTools,
 };
-use crate::stream::{AcpStreamEvent, AcpStreamEvents, SubscribeStream, UnsubscribeStream};
+use crate::stream::{AcpStreamEvent, AcpStreamEvents, ReportedModels, SubscribeStream, UnsubscribeStream};
 use crate::tracker::Tracker;
 use crate::{AcpSessionsSettings, Token};
 use aethereal_actor::{ActorRef, Held, JobId, ProtocolRef, Reply, Time, Top, actor};
 use aethereal_bloomery_journal::{Advanced, Lane, ProjectId, Seq};
-use aethereal_bloomery_llm::SessionId;
+use aethereal_bloomery_llm::{AgentProfileName, SessionId};
 use aethereal_data::{Bound, Plain, Str};
 use aethereal_tools::ToolScope;
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,7 +29,8 @@ use std::collections::{BTreeMap, BTreeSet};
 #[cfg(feature = "host")]
 use {
     crate::AcpSession,
-    aethereal_acp::Acp,
+    aethereal_acp::protocol::{Initialized, SessionOpened as AcpSessionOpened},
+    aethereal_acp::{Acp, AcpConnection, AcpEvent, Opened},
     aethereal_actor::{Answered, Beginning, Ended, Fault, Slept, Turn},
     aethereal_bloomery_journal::{Appended, EntriesRead, HeadIs, Journal},
     aethereal_http::stack::{FromStack, Inbound, Inward, Outbound, Outward},
@@ -137,6 +139,31 @@ pub struct Subscriber {
     pub(crate) listener: ProtocolRef<AcpStreamEvents>,
 }
 
+/// Correlation token carried across one live [`QueryProfileModels`] ACP probe step.
+#[derive(Debug, Clone, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.acp.model_probe_key")]
+pub struct ModelProbeKey {
+    pub profile: AgentProfileName,
+}
+
+/// Lifecycle stage of one in-flight live [`QueryProfileModels`] probe connection.
+#[aethereal_data::kind(name = "bloomery.acp.model_probe_phase", erase(without = "host"))]
+#[derive(Debug, Clone, PartialEq, Eq, Bound)]
+pub enum ModelProbePhase {
+    Opening,
+    Initializing { connection: ActorRef<AcpConnection> },
+    Joining { connection: ActorRef<AcpConnection> },
+}
+
+/// One coalesced in-flight [`QueryProfileModels`] probe and every caller awaiting its answer.
+#[derive(Bound)]
+#[kind(name = "bloomery.acp.model_probe")]
+pub struct ModelProbe {
+    pub profile: AgentProfileName,
+    pub phase: ModelProbePhase,
+    pub waiters: Vec<Held<ProfileModels>>,
+}
+
 /// The peer driver of Bloomery sessions an external agent drives over the Agent Client Protocol (ADR-0069, ADR-0070).
 ///
 /// It follows the journal from its first entry, folding every session whose `SessionOpened` names an `Acp` driver:
@@ -167,6 +194,9 @@ pub struct AcpSessions {
     pub(crate) workers: BTreeMap<SessionKey, Worker>,
     pub(crate) waiting: Vec<Waiting>,
     pub(crate) subscribers: Vec<Subscriber>,
+    pub last_connected: BTreeMap<SessionId, AcpStreamEvent>,
+    pub cached_profile_models: BTreeMap<AgentProfileName, ReportedModels>,
+    pub model_probes: Vec<ModelProbe>,
     pub desired_configs: BTreeMap<SessionId, Vec<SessionConfig>>,
     pub session_stages: BTreeMap<SessionId, ProjectId>,
     pub session_remotes: BTreeMap<SessionId, RemoteEndpointTarget>,
@@ -214,12 +244,22 @@ impl AcpSessions {
         Ok(self.handle_register(&register, turn))
     }
 
-    /// Tells `listener` what the session's agent says from now on.
+    /// Tells `listener` what the session's agent says from now on, replaying any cached `SessionConnected` snapshot.
     #[tell]
     fn subscribe_stream(&mut self, subscribe: SubscribeStream, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
-        self.handle_subscribe_stream(subscribe, turn);
+        self.handle_subscribe_stream(&subscribe, turn);
 
         Ok(())
+    }
+
+    /// Queries the live model catalog of `query.profile` via cached connected state or a short-lived ACP probe.
+    #[request]
+    fn query_profile_models(
+        &mut self,
+        query: QueryProfileModels,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<ProfileModels>, Fault> {
+        self.handle_query_profile_models(query, turn)
     }
 
     /// Stops telling `listener` about `session`'s live agent stream.
@@ -308,4 +348,39 @@ impl AcpSessions {
     fn outbound(&mut self, outbound: Outbound, _: &mut Turn<'_, Self, FromStack>) -> Result<Outward, Fault> {
         Ok(Outward::Pass(outbound.response))
     }
+
+    /// One-shot model probe connection opened, or refused.
+    #[answer]
+    fn probe_opened(
+        &mut self,
+        answer: (Answered<Opened>, ModelProbeKey),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.handle_probe_opened(answer, turn)
+    }
+
+    /// One-shot model probe connection initialized, or failed.
+    #[answer]
+    fn probe_initialized(
+        &mut self,
+        answer: (Answered<Initialized>, ModelProbeKey),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.handle_probe_initialized(answer, turn)
+    }
+
+    /// One-shot model probe session opened with live `available_models`, or failed.
+    #[answer]
+    fn probe_session_opened(
+        &mut self,
+        answer: (Answered<AcpSessionOpened>, ModelProbeKey),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        self.handle_probe_session_opened(answer, turn)
+    }
+
+    /// Discards asynchronous `AcpEvent` notifications emitted on short-lived model probe connections.
+    #[cfg(feature = "host")]
+    #[tell]
+    fn probe_acp_event(&mut self, _: AcpEvent) {}
 }

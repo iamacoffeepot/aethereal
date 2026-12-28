@@ -712,7 +712,7 @@ fn draft_agent_tab_initializes_lazily_on_first_send_and_persists_last_used_confi
     assert!(draft_state.stage_hub().agents.is_empty(), "Draft tab must not eagerly spawn an ACP agent");
 
     let default_model_popup =
-        DeskNode::composer(ComposerNode::ModelPickerList).path().child(Segment::Item(ItemKey::new(1)));
+        DeskNode::composer(ComposerNode::ModelPickerList).path().child(Segment::Item(ItemKey::new(0)));
     let default_model_btn = default_model_popup.child(Segment::Place(0));
     let effort_low = default_model_popup.child(Segment::Place(1)).child(Segment::Place(3));
     click_node(&mut harness, DeskNode::composer(ComposerNode::EffortBtn))?;

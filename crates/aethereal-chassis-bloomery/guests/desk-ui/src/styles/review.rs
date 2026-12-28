@@ -197,12 +197,21 @@ aethereal_ui::style! {
         wrap: true,
         shrink: 0.0,
     }
-    /// Restrained borderless audio transport button that fills cleanly on hover or active playback.
+    /// Quiet 1px neutral hairline audio transport button that fills cleanly on hover or active playback.
     pub review_audio_btn(theme: WorkbenchTheme, active: bool) {
+        let palette = chrome(theme);
         height: Length::Pixels(24.0),
         radius: 5.0,
         padding: pad(8.0, 8.0, 0.0, 0.0),
-        background: if active { chrome(theme).accent_bg } else { Colour::CLEAR },
+        background: if active { palette.accent_bg } else { palette.btn_bg },
+        border: Border {
+            width: 1.0,
+            colour: if active { palette.accent_border } else { palette.btn_border },
+        },
+        hover_border: Border {
+            width: 1.0,
+            colour: if active { palette.accent_border } else { palette.ink_muted },
+        },
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
         shrink: 0.0,

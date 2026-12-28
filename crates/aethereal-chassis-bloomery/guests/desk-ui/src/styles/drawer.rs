@@ -294,26 +294,31 @@ aethereal_ui::style! {
         colour: chrome(theme).dot_danger,
         text_flow: Flow::Unbroken,
     }
-    /// Segmented tab strip (`Queue | Review | Files`) inside the generalized right-side Studio Drawer header.
+    /// Segmented tab strip (`Chat | Swarm | Queue | Files | Export`) inside the right-side Studio Drawer header.
     pub drawer_tab_strip(theme: WorkbenchTheme) {
+        let palette = chrome(theme);
         height: Length::Pixels(26.0),
         radius: 7.0,
-        padding: pad(2.0, 2.0, 0.0, 0.0),
-        gap: gap(2.0, 0.0),
-        background: chrome(theme).sidebar_bg,
-        border: Border { width: 1.0, colour: chrome(theme).btn_border },
+        padding: if theme.is_dark() { pad(0.0, 0.0, 0.0, 0.0) } else { pad(2.0, 2.0, 0.0, 0.0) },
+        gap: if theme.is_dark() { gap(3.0, 0.0) } else { gap(2.0, 0.0) },
+        background: if theme.is_dark() { Colour::CLEAR } else { palette.sidebar_bg },
+        border: Border {
+            width: if theme.is_dark() { 0.0 } else { 1.0 },
+            colour: if theme.is_dark() { Colour::CLEAR } else { palette.btn_border },
+        },
         align_items: Alignment::Center,
         shrink: 0.0,
     }
-    /// One tab button inside `drawer_tab_strip`.
+    /// One tab button inside `drawer_tab_strip` (calm borderless fill on dark, bordered pill on Washi Light).
     pub drawer_tab_btn(theme: WorkbenchTheme, active: bool) {
-        height: Length::Pixels(22.0),
-        radius: 5.0,
-        padding: pad(7.0, 7.0, 0.0, 0.0),
-        background: if active { chrome(theme).accent_bg } else { Colour::CLEAR },
+        let palette = chrome(theme);
+        height: Length::Pixels(if theme.is_dark() { 23.0 } else { 22.0 }),
+        radius: if theme.is_dark() { 6.0_f32 } else { 5.0_f32 },
+        padding: pad(8.0, 8.0, 0.0, 0.0),
+        background: if active { palette.accent_bg } else { Colour::CLEAR },
         border: Border {
-            width: if active { 1.0 } else { 0.0 },
-            colour: if active { chrome(theme).accent_border } else { Colour::CLEAR },
+            width: if active && !theme.is_dark() { 1.0 } else { 0.0 },
+            colour: if active && !theme.is_dark() { palette.accent_border } else { Colour::CLEAR },
         },
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
@@ -321,9 +326,16 @@ aethereal_ui::style! {
     }
     /// Label inside `drawer_tab_btn`.
     pub drawer_tab_text(theme: WorkbenchTheme, active: bool) {
+        let palette = chrome(theme);
         font: Font::Mono,
         font_size: 11.5,
-        colour: if active { chrome(theme).accent_ink } else { chrome(theme).ink_secondary },
+        colour: if active {
+            if theme.is_dark() { palette.ink_primary } else { palette.accent_ink }
+        } else if theme.is_dark() {
+            palette.ink_muted
+        } else {
+            palette.ink_secondary
+        },
         text_flow: Flow::Unbroken,
     }
     /// Full-height vertical column inside the Files drawer tab keeping the navigation header pinned above scrolling code.

@@ -6,6 +6,7 @@
 mod driver;
 mod layer;
 mod locks;
+mod probe;
 mod stack;
 mod worker;
 

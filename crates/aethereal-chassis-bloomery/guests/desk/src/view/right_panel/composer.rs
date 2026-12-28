@@ -8,11 +8,12 @@ use crate::styles::{
     composer_transport_row, composer_utility_bar, drawer_sep, drawer_tool_style, dropdown_caption, dropdown_list,
     effort_muted_text, effort_option_btn, effort_popover_panel, effort_submenu_panel, full_width_popup, glyph_slot,
     grip_slot, horizontal_rim, input_well, markup_chip, markup_chip_label, markup_chip_remove_btn, markup_chips_row,
-    md_body, md_label, md_preview, md_preview_scroll, md_style, model_effort_btn, model_primary_text, paint_drawer,
-    pending_config_badge_text, placeholder, prefs_option_text, project_row_inner, prompt_input, provider_chip_btn,
-    provider_chip_text, provider_option_row, provider_option_subtitle, remove_x_text, spacer, stage_picker_row,
-    status_dot, stop_square_icon, submit_style, swatch_btn, tiny_glyph_slot, tip_box, tip_detail, tip_text,
-    tool_chevron, tool_style, tool_tip, transport_icon_btn, transport_text, well_body,
+    md_body, md_label, md_preview, md_preview_scroll, md_style, model_effort_btn, model_loading_row,
+    model_loading_text, model_primary_text, paint_drawer, pending_config_badge_text, placeholder, prefs_option_text,
+    project_row_inner, prompt_input, provider_chip_btn, provider_chip_text, provider_option_row,
+    provider_option_subtitle, remove_x_text, spacer, stage_picker_row, status_dot, stop_square_icon, submit_style,
+    swatch_btn, tiny_glyph_slot, tip_box, tip_detail, tip_text, tool_chevron, tool_style, tool_tip, transport_icon_btn,
+    transport_text, well_body,
 };
 use aethereal_lattice::icons::Icon;
 use aethereal_ui::markdown::Markdown;
@@ -275,10 +276,7 @@ aethereal_ui::subview! { Composer for Desk, ui,
                                     name: provider_btn,
                                     side: Side::Above,
                                     inside: Inside::Closes,
-                                    style: provider_chip_btn(self.theme, self.is_active_provider_locked()) {
-                                        hover_background: self.sidebar_hover_bg(),
-                                        press_background: self.sidebar_press_bg(),
-                                    },
+                                    style: provider_chip_btn(self.theme, self.is_active_provider_locked()),
                                     Row { style: stage_picker_row,
                                         Svg { ..,
                                             style: tiny_glyph_slot(self.composer_provider_icon_colour()),
@@ -331,13 +329,21 @@ aethereal_ui::subview! { Composer for Desk, ui,
                                     name: effort_btn,
                                     side: Side::Above,
                                     inside: Inside::Closes,
-                                    style: model_effort_btn {
-                                        hover_background: self.sidebar_hover_bg(),
-                                        press_background: self.sidebar_press_bg(),
-                                    },
+                                    style: model_effort_btn(self.theme),
                                     Row { style: stage_picker_row,
+                                        Svg {
+                                            show: self.is_loading_models(),
+                                            style: tiny_glyph_slot(self.muted_chevron_colour()),
+                                            source: self.model_spinner_icon(),
+                                            fit: PictureFit::Contain,
+                                            angle: self.model_spinner_angle(),
+                                        }
                                         Text { style: model_primary_text(self.theme), "{self.composer_model_label()}" }
-                                        Text { style: effort_muted_text(self.theme), "{self.composer_effort_label()}" }
+                                        Text {
+                                            show: !self.is_loading_models(),
+                                            style: effort_muted_text(self.theme),
+                                            "{self.composer_effort_label()}"
+                                        }
                                         Svg { ..,
                                             style: tool_chevron(self.chevron_colour()),
                                             source: self.icon(Icon::ChevronDown),
@@ -348,8 +354,21 @@ aethereal_ui::subview! { Composer for Desk, ui,
                                         name: effort_popover,
                                         style: effort_popover_panel(self.theme),
                                         Text { style: dropdown_caption(self.theme), "MODEL · HOVER FOR EFFORT" }
+                                        Row {
+                                            name: model_loading_row,
+                                            show: self.show_model_loading_row(),
+                                            style: model_loading_row,
+                                            Svg {
+                                                style: tiny_glyph_slot(self.muted_chevron_colour()),
+                                                source: self.model_spinner_icon(),
+                                                fit: PictureFit::Contain,
+                                                angle: self.model_spinner_angle(),
+                                            }
+                                            Text { style: model_loading_text(self.theme), "Loading models…" }
+                                        }
                                         Column {
                                             name: model_picker_list,
+                                            show: self.show_model_picker_list(),
                                             style: dropdown_list,
                                             items: self.model_submenu_items() as item key item.id,
                                             Popup { ..,

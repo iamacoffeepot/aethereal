@@ -16,10 +16,6 @@ const fn is_light_theme(theme: WorkbenchTheme) -> bool {
     matches!(theme, WorkbenchTheme::Washi)
 }
 
-fn quiet_dark_rim(theme: WorkbenchTheme) -> Colour {
-    Colour { alpha: 0.45, ..chrome(theme).sidebar_rim }
-}
-
 aethereal_ui::style! {
     /// Full-viewport transparent container.
     pub whole {
@@ -324,16 +320,39 @@ aethereal_ui::style! {
         justify_content: Distribute::Center,
         shrink: 0.0,
     }
-    /// Square icon-only header button for Preferences and Collapse Rail.
+    /// Square icon-only header button for Preferences, matching `topbar_panel_toggle_btn` on dark themes.
     pub header_icon_btn(theme: WorkbenchTheme, active: bool) {
+        let palette = chrome(theme);
         min_width: Length::Pixels(26.0),
         height: Length::Pixels(26.0),
         padding: pad(5.0, 5.0, 0.0, 0.0),
         radius: 6.0,
-        background: if active { chrome(theme).accent_bg } else { Colour::CLEAR },
+        background: if active {
+            palette.accent_bg
+        } else if is_light_theme(theme) {
+            Colour::CLEAR
+        } else {
+            palette.btn_bg
+        },
         border: Border {
-            width: if active { 1.0 } else { 0.0 },
-            colour: if active { chrome(theme).accent_border } else { Colour::CLEAR },
+            width: if active || !is_light_theme(theme) { 1.0 } else { 0.0 },
+            colour: if active {
+                palette.accent_border
+            } else if is_light_theme(theme) {
+                Colour::CLEAR
+            } else {
+                palette.btn_border
+            },
+        },
+        hover_border: Border {
+            width: if active || !is_light_theme(theme) { 1.0 } else { 0.0 },
+            colour: if active {
+                palette.accent_border
+            } else if is_light_theme(theme) {
+                Colour::CLEAR
+            } else {
+                palette.ink_muted
+            },
         },
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
@@ -432,9 +451,9 @@ aethereal_ui::style! {
             colour: if is_light_theme(theme) {
                 if active { chrome(theme).accent_border } else { chrome(theme).btn_border }
             } else if active {
-                chrome(theme).sidebar_rim
+                chrome(theme).input_border
             } else {
-                quiet_dark_rim(theme)
+                chrome(theme).btn_border
             },
         },
         align_items: Alignment::Center,
@@ -449,14 +468,16 @@ aethereal_ui::style! {
         align_items: Alignment::Center,
         shrink: 0.0,
     }
-    /// Full-width borderless left-aligned `+ New Project` button inside `projects_sidebar_header` (solid fill on hover).
-    pub projects_new_btn(width_pixels: f32) {
+    /// Full-width left-aligned `+ New Project` hairline button inside `projects_sidebar_header`.
+    pub projects_new_btn(theme: WorkbenchTheme, width_pixels: f32) {
+        let palette = chrome(theme);
         width: Length::Pixels((width_pixels - 18.0).max(0.0)),
-        height: Length::Pixels(22.0),
-        radius: 5.0,
-        padding: pad(6.0, 6.0, 0.0, 0.0),
-        background: Colour::CLEAR,
-        border: Border { width: 0.0, colour: Colour::CLEAR },
+        height: Length::Pixels(24.0),
+        radius: 6.0,
+        padding: pad(8.0, 8.0, 0.0, 0.0),
+        background: palette.btn_bg,
+        border: Border { width: 1.0, colour: palette.btn_border },
+        hover_border: Border { width: 1.0, colour: palette.ink_muted },
         align_items: Alignment::Center,
         justify_content: Distribute::Start,
         shrink: 0.0,
@@ -465,7 +486,7 @@ aethereal_ui::style! {
     pub projects_new_text(theme: WorkbenchTheme) {
         font: Font::Mono,
         font_size: 11.0,
-        colour: chrome(theme).ink_secondary,
+        colour: if is_light_theme(theme) { chrome(theme).ink_secondary } else { chrome(theme).ink_primary },
         text_flow: Flow::Unbroken,
     }
     /// Scrollable list region holding active projects and their nested workspaces.
@@ -593,7 +614,7 @@ aethereal_ui::style! {
     pub project_subtab_guide(theme: WorkbenchTheme) {
         width: Length::Pixels(1.0),
         height: Length::Share(1.0),
-        background: if is_light_theme(theme) { chrome(theme).header_rim } else { quiet_dark_rim(theme) },
+        background: chrome(theme).sidebar_rim,
         shrink: 0.0,
     }
     /// Vertical list of nested workspace rows (`Game`, open `Review` tab, etc.) beneath a project.
@@ -702,10 +723,14 @@ aethereal_ui::style! {
         height: Length::Pixels(19.0),
         radius: 4.0,
         padding: pad(5.0, 5.0, 0.0, 0.0),
-        background: if is_light_theme(theme) { chrome(theme).sidebar_bg } else { chrome(theme).header_bg },
+        background: if is_light_theme(theme) { chrome(theme).sidebar_bg } else { chrome(theme).btn_bg },
         border: Border {
             width: 1.0,
-            colour: if is_light_theme(theme) { chrome(theme).btn_border } else { quiet_dark_rim(theme) },
+            colour: chrome(theme).btn_border,
+        },
+        hover_border: Border {
+            width: 1.0,
+            colour: chrome(theme).ink_muted,
         },
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
@@ -859,13 +884,32 @@ aethereal_ui::style! {
         padding: pad(8.0, 8.0, 8.0, 8.0),
         gap: gap(0.0, 4.0),
     }
-    /// Borderless labeled topbar panel toggle (`Projects` on left, `Panel` on right).
+    /// Labeled topbar panel toggle (`Projects` on left, `Panel` on right), sharing a quiet 1px hairline on dark themes.
     pub topbar_panel_toggle_btn(theme: WorkbenchTheme, active: bool) {
-        height: Length::Pixels(24.0),
-        padding: pad(7.0, 8.0, 0.0, 0.0),
+        let palette = chrome(theme);
+        height: Length::Pixels(26.0),
+        padding: pad(8.0, 9.0, 0.0, 0.0),
         gap: gap(5.0, 0.0),
         radius: 6.0,
-        background: if active { chrome(theme).btn_bg } else { Colour::CLEAR },
+        background: if is_light_theme(theme) {
+            if active { palette.btn_bg } else { Colour::CLEAR }
+        } else {
+            palette.btn_bg
+        },
+        border: Border {
+            width: if is_light_theme(theme) { 0.0 } else { 1.0 },
+            colour: if is_light_theme(theme) {
+                Colour::CLEAR
+            } else if active {
+                palette.input_border
+            } else {
+                palette.btn_border
+            },
+        },
+        hover_border: Border {
+            width: if is_light_theme(theme) { 0.0 } else { 1.0 },
+            colour: if is_light_theme(theme) { Colour::CLEAR } else { palette.ink_muted },
+        },
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
         shrink: 0.0,

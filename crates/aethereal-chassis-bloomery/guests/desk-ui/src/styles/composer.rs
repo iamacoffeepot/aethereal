@@ -190,17 +190,26 @@ aethereal_ui::style! {
         justify_content: Distribute::Center,
         shrink: 0.0,
     }
-    /// Borderless provider selector chip (`AGY ▾`), muted when locked after an agent session initializes.
+    /// Provider selector hairline chip (`Antigravity`), muted when locked after an agent session initializes.
     pub provider_chip_btn(theme: WorkbenchTheme, locked: bool) {
+        let palette = chrome(theme);
         height: Length::Pixels(24.0),
-        radius: 5.0,
-        padding: pad(6.0, 6.0, 0.0, 0.0),
+        radius: 6.0,
+        padding: pad(7.0, 7.0, 0.0, 0.0),
         gap: gap(4.0, 0.0),
-        background: Colour::CLEAR,
+        background: if locked { Colour::CLEAR } else { palette.btn_bg },
+        border: Border {
+            width: 1.0,
+            colour: if locked { palette.deck_rim } else { palette.btn_border },
+        },
+        hover_border: Border {
+            width: 1.0,
+            colour: if locked { palette.deck_rim } else { palette.ink_muted },
+        },
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
         shrink: 0.0,
-        colour: if locked { chrome(theme).ink_muted } else { chrome(theme).ink_secondary },
+        colour: if locked { palette.ink_muted } else { palette.ink_secondary },
     }
     /// Text inside `provider_chip_btn`.
     pub provider_chip_text(theme: WorkbenchTheme, locked: bool) {
@@ -223,13 +232,16 @@ aethereal_ui::style! {
         text_flow: Flow::Unbroken,
         shrink: 0.0,
     }
-    /// Borderless model + effort picker trigger (`Gemini Neon  High ▾`).
-    pub model_effort_btn {
+    /// Model + effort hairline picker trigger (`Model · High ▾` or `Loading…`).
+    pub model_effort_btn(theme: WorkbenchTheme) {
+        let palette = chrome(theme);
         height: Length::Pixels(24.0),
-        radius: 5.0,
-        padding: pad(6.0, 6.0, 0.0, 0.0),
+        radius: 6.0,
+        padding: pad(7.0, 7.0, 0.0, 0.0),
         gap: gap(5.0, 0.0),
-        background: Colour::CLEAR,
+        background: palette.btn_bg,
+        border: Border { width: 1.0, colour: palette.btn_border },
+        hover_border: Border { width: 1.0, colour: palette.ink_muted },
         align_items: Alignment::Center,
         justify_content: Distribute::Center,
         shrink: 0.0,
@@ -245,6 +257,23 @@ aethereal_ui::style! {
     pub effort_muted_text(theme: WorkbenchTheme) {
         font: Font::Sans,
         font_size: 11.0,
+        colour: chrome(theme).ink_muted,
+        text_flow: Flow::Unbroken,
+    }
+    /// Quiet loading row inside the model picker popover while awaiting the live ACP catalog.
+    pub model_loading_row {
+        width: Length::Share(1.0),
+        height: Length::Pixels(28.0),
+        padding: pad(8.0, 8.0, 0.0, 0.0),
+        gap: gap(7.0, 0.0),
+        align_items: Alignment::Center,
+        justify_content: Distribute::Start,
+        shrink: 0.0,
+    }
+    /// Label inside `model_loading_row`.
+    pub model_loading_text(theme: WorkbenchTheme) {
+        font: Font::Sans,
+        font_size: 11.5,
         colour: chrome(theme).ink_muted,
         text_flow: Flow::Unbroken,
     }

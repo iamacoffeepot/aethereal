@@ -593,7 +593,7 @@ impl Desk {
     /// Whether [`Desk`] currently needs `Tick` updates (active turn, recording pulse, or animated step playback).
     #[must_use]
     pub fn needs_tick(&self) -> bool {
-        self.state.waits() || self.step_pending.is_active() || self.recording.active
+        self.state.waits() || self.step_pending.is_active() || self.recording.active || self.has_in_flight_model_probe()
     }
 
     /// Swirl phase `[0.0, 1.0)` for the cherry blossom stamp while Bloomery works on a request.

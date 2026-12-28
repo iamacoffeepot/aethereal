@@ -238,11 +238,15 @@ fn serve_acp(mut input: impl BufRead, out: &mut impl Write, mode: FakeMode) {
                 }
                 FakeMode::EditWorkspace => {
                     if let Some(params) = root.field("params") {
-                        endpoint = Some(parse_mcp_endpoint(params));
+                        if params.field("mcpServers").and_then(|servers| servers.elements()?.next()).is_some() {
+                            endpoint = Some(parse_mcp_endpoint(params));
+                        }
                     }
                     send_frame(
                         out,
-                        &format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{{"sessionId":"{AGENT_SESSION}"}}}}"#),
+                        &format!(
+                            r#"{{"jsonrpc":"2.0","id":{id},"result":{{"sessionId":"{AGENT_SESSION}","models":{{"currentModelId":"gemini-live-pro","availableModels":[{{"modelId":"gemini-live-pro","name":"Gemini Live Pro"}},{{"modelId":"claude-live-opus","name":"Claude Live Opus"}}]}} }}}}"#
+                        ),
                     );
                 }
             },
@@ -707,6 +711,47 @@ fn desk_auth_required_faults_session_and_next_request_opens_fresh_session() -> R
     assert!(
         opened_second.is_ok(),
         "DeskReactor did not open the desk's second session after its first faulted: {opened_second:?}"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn desk_query_profile_models_discovers_live_acp_catalog() -> Result<(), Unheard> {
+    use aethereal_bloomery_acp::{ProfileModels, QueryProfileModels};
+    use aethereal_bloomery_llm::{AgentProfileName, ModelId};
+
+    let dir = TestDir::new("probe_models");
+    let mut harness = build_harness(&dir, FakeMode::EditWorkspace)?;
+    let acp_sessions = harness.root::<AcpSessions>();
+    let profile = AgentProfileName::parse("agy").map_err(|why| Unheard::Program(format!("{why:?}")))?;
+
+    let asked = harness.ask(acp_sessions, &QueryProfileModels { profile: profile.clone() })?;
+    let Answered::Yes(reply) = harness.answer(asked)? else {
+        panic!("QueryProfileModels unanswered");
+    };
+
+    let expected_pro = ModelId::parse("gemini-live-pro").map_err(|why| Unheard::Program(format!("{why:?}")))?;
+    let expected_opus = ModelId::parse("claude-live-opus").map_err(|why| Unheard::Program(format!("{why:?}")))?;
+    assert_eq!(
+        reply,
+        ProfileModels::Known {
+            profile: profile.clone(),
+            current: Some(expected_pro.clone()),
+            available: vec![expected_pro.clone(), expected_opus.clone()],
+        }
+    );
+
+    // Second query returns immediately from AcpSessions's live profile cache without re-opening a subprocess.
+    let cached_ask = harness.ask(acp_sessions, &QueryProfileModels { profile: profile.clone() })?;
+    harness.settle();
+    assert_eq!(
+        harness.answer(cached_ask)?,
+        Answered::Yes(ProfileModels::Known {
+            profile,
+            current: Some(expected_pro.clone()),
+            available: vec![expected_pro, expected_opus],
+        })
     );
 
     Ok(())

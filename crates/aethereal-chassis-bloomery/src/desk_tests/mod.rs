@@ -932,7 +932,7 @@ fn studio_v5_flush_composer_md_alignment_and_effort_chip() -> Result<(), Unheard
     assert_eq!(harness.state(desk)?.effort(), EffortLevel::High);
 
     let default_model_popup =
-        DeskNode::composer(ComposerNode::ModelPickerList).path().child(Segment::Item(aethereal_ui::ItemKey::new(1)));
+        DeskNode::composer(ComposerNode::ModelPickerList).path().child(Segment::Item(aethereal_ui::ItemKey::new(0)));
     let default_model_btn = default_model_popup.child(Segment::Place(0));
     let effort_high = default_model_popup.child(Segment::Place(1)).child(Segment::Place(1));
     let effort_med = default_model_popup.child(Segment::Place(1)).child(Segment::Place(2));
@@ -2569,7 +2569,7 @@ fn multi_agent_switcher_stage_lens_and_degraded_banners_work_end_to_end() -> Res
     run(&mut harness, 2);
     let detached = harness.state(desk)?;
     assert!(matches!(detached.agent_notice(), AgentConnectionNotice::Detached { .. }));
-    assert_eq!(detached.agent_notice_action_label(), "Continue from Journal");
+    assert_eq!(detached.agent_notice_action_label(), "Continue");
     let _ = OpenAgentStage::None;
     Ok(())
 }
@@ -3054,9 +3054,8 @@ fn file_search_regex_toggle_invalid_pattern_and_clean_audit() -> Result<(), Unhe
 
 #[test]
 fn provider_names_icons_and_two_tiered_model_catalog_survive_draft_tabs() -> Result<(), Unheard> {
-    // Catches raw `"AGY"` provider chips, missing vendor subtitles or distinct geometric marks, model pickers
-    // collapsing to `Default`-only before ACP connects or on new Draft tabs, and live ACP models failing to cache
-    // per provider profile across subsequent Draft tabs.
+    // Catches raw `"AGY"` provider chips, missing vendor subtitles or geometric marks, fabricated hardcoded models on
+    // startup, live ACP models failing to cache across Draft tabs, and stuck loading spinners on unavailable providers.
     use aethereal_bloomery_acp::{AcpStreamEvent, ReportedModels, ReportedModes, StreamEvent};
     use aethereal_bloomery_llm::{AgentProfileName, ExternalSessionId, ModelId};
     use aethereal_bloomery_stage::{StageBus, StageQueueSync};
@@ -3065,38 +3064,27 @@ fn provider_names_icons_and_two_tiered_model_catalog_survive_draft_tabs() -> Res
     report_demo_stages(&mut harness)?;
     let desk = desk_of(&mut harness)?;
     let bus = harness.root::<StageBus>();
-
-    harness.tell(
-        bus,
-        &StageQueueSync {
-            available_profiles: vec![
-                Str::from_static("agy"),
-                Str::from_static("claude"),
-                Str::from_static("codex"),
-                Str::from_static("gemini"),
-            ],
-            ..Default::default()
-        },
-    )?;
+    let profiles = ["agy", "claude", "codex", "gemini"].map(Str::from_static).to_vec();
+    harness.tell(bus, &StageQueueSync { available_profiles: profiles, ..Default::default() })?;
     run(&mut harness, 3);
 
-    // 1. Friendly display names, vendor subtitles, distinct geometric marks, and non-collapsed fallback models on startup.
+    // 1. Friendly display names, vendor subtitles, distinct geometric marks, and zero hardcoded fallback models.
     let initial = harness.state(desk)?;
     assert_eq!(initial.composer_provider_label().as_str(), "Antigravity");
     let providers = initial.profile_picker_items();
-    assert_eq!(providers.len(), 4);
-    assert_eq!((providers[0].label.as_str(), providers[0].subtitle.as_str()), ("Antigravity", "Google"));
-    assert_eq!((providers[1].label.as_str(), providers[1].subtitle.as_str()), ("Claude", "Anthropic"));
-    assert_eq!((providers[2].label.as_str(), providers[2].subtitle.as_str()), ("Codex", "OpenAI"));
-    assert_eq!((providers[3].label.as_str(), providers[3].subtitle.as_str()), ("Gemini", "Google"));
+    let labels: Vec<_> = providers.iter().map(|p| (p.label.as_str(), p.subtitle.as_str())).collect();
+    assert_eq!(
+        labels,
+        vec![("Antigravity", "Google"), ("Claude", "Anthropic"), ("Codex", "OpenAI"), ("Gemini", "Google")]
+    );
     let mut icon_ids: Vec<_> = providers.iter().map(|p| p.icon.id()).collect();
     icon_ids.sort_unstable();
     icon_ids.dedup();
     assert_eq!(icon_ids.len(), 4, "each known provider has a distinct geometric vector mark");
-
-    let startup_models = initial.model_submenu_items();
-    assert!(startup_models.len() >= 3, "fallback model catalog must not collapse to Default-only: {startup_models:?}");
-    assert_ne!(startup_models[0].label.as_str(), "Default");
+    assert!(!initial.is_loading_models(), "unavailable startup probe settles out of loading state");
+    assert_eq!(initial.composer_model_label().as_str(), "Default");
+    let initial_models: Vec<_> = initial.model_submenu_items().into_iter().map(|m| m.label).collect();
+    assert_eq!(initial_models, vec![Str::from_static("Default")], "cold boot must never fabricate hardcoded models");
 
     // 2. Live ACP SessionConnected models cache per provider profile and stay available on brand-new Draft tabs.
     type_text(&mut harness, "hello")?;
@@ -3135,11 +3123,36 @@ fn provider_names_icons_and_two_tiered_model_catalog_survive_draft_tabs() -> Res
     assert!(draft_state.active_agent.is_draft(), "+ New chat opens a clean Draft tab");
     assert!(draft_state.thread.is_empty(), "new Draft tab starts with an empty thread");
     let draft_models = draft_state.model_submenu_items();
+    assert!(!draft_state.is_loading_models(), "cached live ACP models must clear loading state");
     assert_eq!(
         draft_models.iter().map(|m| m.label.as_str()).collect::<Vec<_>>(),
         vec!["gemini-3-pro-live", "claude-opus-live"],
         "cached live ACP models for Antigravity must persist onto new Draft tabs"
     );
+
+    // 3. Switching to a provider whose models are unavailable stops loading cleanly and falls back to `"Default"`.
+    let claude_profile = AgentProfileName::parse("claude").map_err(|why| Unheard::Program(format!("{why:?}")))?;
+    harness.tell(
+        desk,
+        &AcpStreamEvent {
+            session: desk_session("desk", 1)?,
+            event: StreamEvent::ProviderUnavailable {
+                profile: claude_profile,
+                detail: Str::from_static("claude CLI not installed"),
+            },
+        },
+    )?;
+    run(&mut harness, 2);
+    click(&mut harness, &DeskNode::composer(ComposerNode::ProviderBtn).path())?;
+    run(&mut harness, 2);
+    // Select Claude (profile index 1) via direct click in the provider list.
+    let claude_row =
+        DeskNode::composer(ComposerNode::ProfilePickerList).path().child(Segment::Item(aethereal_ui::ItemKey::new(1)));
+    click(&mut harness, &claude_row)?;
+    run(&mut harness, 2);
+    let unavailable = harness.state(desk)?;
+    assert!(!unavailable.is_loading_models(), "unavailable provider must stop loading spinner");
+    assert_eq!(unavailable.composer_model_label().as_str(), "Default");
 
     Ok(())
 }

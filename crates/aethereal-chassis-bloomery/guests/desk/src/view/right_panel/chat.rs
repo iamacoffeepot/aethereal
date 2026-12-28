@@ -6,16 +6,17 @@ use crate::styles::{
     MINI_STAMP, THINKING_STAMP, VOID_HERO_STAMP, active_agent_card, active_agent_card_meta, active_agent_card_title,
     active_agents_strip, agent_bar, agent_bar_icon_btn, agent_bar_icon_text, agent_context_branch_header,
     agent_context_branch_text, agent_dropdown_label, agent_dropdown_meta, agent_dropdown_panel, agent_dropdown_row,
-    agent_history_popover_panel, agent_history_popover_scroll, agent_notice_action_btn, agent_notice_banner,
-    agent_notice_text, agent_readonly_footer, agent_rename_bar, agent_rename_input, agent_tab_inline_btn,
-    agent_tab_select_btn, agent_tab_shell, agent_tab_title, agent_tabs_row, aside_slot, attach_badge, attach_text,
-    bubble_meta, chat_row, chat_scroll, chat_zone, code_action_btn, code_action_text, code_card, code_card_divider,
-    code_card_header, code_card_line, code_card_scroll, code_card_toggle, code_card_toggle_row, code_lang_pill,
-    code_lang_text, code_stats_text, compact_glyph_slot, dropdown_caption, dropdown_list, empty_state_body,
-    empty_state_card, empty_state_hint, empty_state_title, empty_state_wrap, file_search_box, file_search_field_wrap,
-    file_search_input, file_search_placeholder, horizontal_rim, md_bubble_body, md_bubble_segments, mini_blossom,
-    msg_bubble, note_text, preview_banner, preview_banner_text, preview_stop_btn, preview_stop_text, project_row_inner,
-    queue_card_top_row, queue_empty_text, queue_inline_x_btn, queue_row_stack, queue_row_trigger, queued_message_body,
+    agent_history_popover_panel, agent_history_popover_scroll, agent_notice_action_btn, agent_notice_action_text,
+    agent_notice_banner, agent_notice_banner_btn, agent_notice_banner_wrap, agent_notice_text, agent_readonly_footer,
+    agent_rename_bar, agent_rename_input, agent_tab_inline_btn, agent_tab_select_btn, agent_tab_shell, agent_tab_title,
+    agent_tabs_row, aside_slot, attach_badge, attach_text, bubble_meta, chat_row, chat_scroll, chat_zone,
+    code_action_btn, code_action_text, code_card, code_card_divider, code_card_header, code_card_line,
+    code_card_scroll, code_card_toggle, code_card_toggle_row, code_lang_pill, code_lang_text, code_stats_text,
+    compact_glyph_slot, dropdown_caption, dropdown_list, empty_state_body, empty_state_card, empty_state_hint,
+    empty_state_title, empty_state_wrap, file_search_box, file_search_field_wrap, file_search_input,
+    file_search_placeholder, horizontal_rim, md_bubble_body, md_bubble_segments, mini_blossom, msg_bubble, note_text,
+    preview_banner, preview_banner_text, preview_stop_btn, preview_stop_text, project_row_inner, queue_card_top_row,
+    queue_empty_text, queue_inline_x_btn, queue_row_stack, queue_row_trigger, queued_message_body,
     queued_message_index, queued_message_remove_btn, queued_message_row, queued_messages_caption,
     queued_messages_thread, queued_send_btn, remove_x_text, review_merge_btn, review_merge_text, right_panel_tab_body,
     spacer, stage_upgrade_action_btn, stage_upgrade_action_row, stage_upgrade_action_text, stage_upgrade_card,
@@ -84,18 +85,12 @@ aethereal_ui::subview! { ChatThread for Desk, ui,
                                     }
                                 }
                                 Button {
-                                    style: code_action_btn {
-                                        hover_background: self.sidebar_hover_bg(),
-                                        press_background: self.sidebar_press_bg(),
-                                    },
+                                    style: code_action_btn(self.theme),
                                     click => self.toggle_code_block(seg.code_key),
                                     Text { style: code_action_text(self.theme), text: seg.toggle_label }
                                 }
                                 Button {
-                                    style: code_action_btn {
-                                        hover_background: self.sidebar_hover_bg(),
-                                        press_background: self.sidebar_press_bg(),
-                                    },
+                                    style: code_action_btn(self.theme),
                                     click => self.copy_code_block(seg.code_key),
                                     Text { style: code_action_text(self.theme), text: seg.copy_label }
                                 }
@@ -316,7 +311,7 @@ aethereal_ui::subview! { ChatPane for Desk, ui,
                 Tooltip { side: Side::Below, delay: self.tip_delay(),
                     Button {
                         name: agent_new_btn,
-                        style: agent_bar_icon_btn(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                        style: agent_bar_icon_btn(self.theme, false),
                         click => self.new_agent_clicked(),
                         Text { style: agent_bar_icon_text(self.theme, false), "+" }
                     }
@@ -329,10 +324,7 @@ aethereal_ui::subview! { ChatPane for Desk, ui,
                         name: agent_history_btn,
                         side: Side::Below,
                         inside: Inside::Stays,
-                        style: agent_bar_icon_btn(self.theme, self.agent_history_popover_open()) {
-                            hover_background: self.sidebar_hover_bg(),
-                            press_background: self.sidebar_press_bg(),
-                        },
+                        style: agent_bar_icon_btn(self.theme, self.agent_history_popover_open()),
                         Svg { .., style: compact_glyph_slot(self.chevron_colour()), source: self.mark_history(), fit: PictureFit::Contain }
                         Column {
                             name: agent_history_popover,
@@ -405,9 +397,9 @@ aethereal_ui::subview! { ChatPane for Desk, ui,
                 blur: Raises::Nothing,
             }
             Button {
-                style: agent_notice_action_btn(self.theme) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                style: agent_notice_action_btn(self.theme),
                 click => self.submit_agent_rename(),
-                Text { style: agent_dropdown_label(self.theme, true), "Save" }
+                Text { style: agent_notice_action_text(self.theme, false), "Save" }
             }
             Button {
                 style: queue_inline_x_btn { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
@@ -415,17 +407,20 @@ aethereal_ui::subview! { ChatPane for Desk, ui,
                 Text { style: remove_x_text(self.theme), "×" }
             }
         }
-        Row {
-            name: agent_notice_banner,
+        Column {
             show: self.show_agent_notice_banner(),
-            style: agent_notice_banner(self.theme, self.agent_notice_severe()),
-            Text { style: agent_notice_text(self.theme, self.agent_notice_severe()), "{self.agent_notice_text()}" }
-            Button {
-                name: agent_notice_action_btn,
-                show: self.show_agent_notice_action(),
-                style: agent_notice_action_btn(self.theme) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
-                click => self.recover_agent_clicked(),
-                Text { style: agent_dropdown_label(self.theme, true), "{self.agent_notice_action_label()}" }
+            style: agent_notice_banner_wrap(),
+            Row {
+                name: agent_notice_banner,
+                style: agent_notice_banner(self.theme, self.agent_notice_severe()),
+                Text { style: agent_notice_text(self.theme, self.agent_notice_severe()), "{self.agent_notice_text()}" }
+                Button {
+                    name: agent_notice_action_btn,
+                    show: self.show_agent_notice_action(),
+                    style: agent_notice_banner_btn(self.theme, self.agent_notice_severe()),
+                    click => self.recover_agent_clicked(),
+                    Text { style: agent_notice_action_text(self.theme, self.agent_notice_severe()), "{self.agent_notice_action_label()}" }
+                }
             }
         }
     }
@@ -589,7 +584,7 @@ aethereal_ui::subview! { ChatPane for Desk, ui,
                     }
                 }
                 Button {
-                    style: agent_bar_icon_btn(self.theme, false) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                    style: agent_bar_icon_btn(self.theme, false),
                     click => self.pop_agent_card_to_stage(agent.id),
                     Svg { .., style: compact_glyph_slot(self.agent_pop_glyph_colour()), source: self.mark_pop_out(), fit: PictureFit::Contain }
                 }
@@ -604,12 +599,9 @@ aethereal_ui::subview! { ChatPane for Desk, ui,
             Text { style: agent_notice_text(self.theme, false), "{self.readonly_footer_label()}" }
             Button {
                 name: agent_readonly_action_btn,
-                style: agent_notice_action_btn(self.theme) {
-                    hover_background: self.sidebar_hover_bg(),
-                    press_background: self.sidebar_press_bg(),
-                },
+                style: agent_notice_action_btn(self.theme),
                 click => self.readonly_footer_clicked(),
-                Text { style: agent_dropdown_label(self.theme, true), "{self.readonly_footer_action_label()}" }
+                Text { style: agent_notice_action_text(self.theme, false), "{self.readonly_footer_action_label()}" }
             }
         }
     }
