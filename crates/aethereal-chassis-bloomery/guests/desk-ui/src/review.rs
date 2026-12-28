@@ -4,6 +4,7 @@
 
 use aethereal_bloomery_stage::{MergeStatus, QueuedPatch};
 use aethereal_data::{Str, text};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 /// Semantic kind of one unified diff line inside the full-width Stage Well Code Review surface.
@@ -26,6 +27,102 @@ pub fn classify_diff_line(line: &str) -> DiffLineKind {
         DiffLineKind::Removed
     } else {
         DiffLineKind::Context
+    }
+}
+
+/// Whether a parsed file section in `QueuedPatch.diff_lines` is complete or missing lines due to size/line caps.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DiffCompleteness {
+    #[default]
+    Complete,
+    Binary,
+    Omitted,
+    Truncated,
+}
+
+impl DiffCompleteness {
+    /// Whether loading the full single-file diff on demand from `Journal` can expand this file.
+    #[must_use]
+    pub const fn needs_full_diff(self) -> bool {
+        matches!(self, Self::Omitted | Self::Truncated)
+    }
+}
+
+/// On-demand full-diff loading state for one omitted or truncated file inside the active Review patch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileDiffLoadState {
+    /// Request is currently in flight to `StageBus` -> `QueueBridge`.
+    Loading,
+    /// Full unified diff lines loaded from `Journal` and ready to splice into the file section.
+    Loaded { added: u32, removed: u32, lines: Vec<ParsedDiffLine> },
+    /// File cannot be diffed inline as text (binary, non-UTF-8, non-file, or exceeds single-file byte limit).
+    Notice(Str),
+    /// On-demand load failed and may be retried by the user.
+    Failed(Str),
+}
+
+/// Inline action or status row rendered inside an omitted or truncated diff file section.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum ReviewLoadRow {
+    /// Regular file header or source diff line.
+    #[default]
+    None,
+    /// Clickable `Load full diff` button for an omitted or truncated file not yet loaded.
+    Load { status: Str, button_label: Str },
+    /// Disabled `Loading full diff…` button while the host reads blobs and computes the unified diff.
+    Loading { status: Str, button_label: Str },
+    /// Clickable `Retry full diff` button beside a load error reason.
+    Retry { status: Str, button_label: Str },
+    /// Non-actionable informational notice (for example, binary or oversized file).
+    Notice { status: Str },
+}
+
+impl ReviewLoadRow {
+    /// Whether this row is a normal file header or diff line rather than a loader row.
+    #[must_use]
+    pub const fn is_none(&self) -> bool {
+        matches!(self, Self::None)
+    }
+
+    /// Whether this row renders the inline loader/status bar.
+    #[must_use]
+    pub const fn is_active(&self) -> bool {
+        !self.is_none()
+    }
+
+    /// Whether the inline loader row shows an action button (`Load`, `Loading…`, or `Retry`).
+    #[must_use]
+    pub const fn has_button(&self) -> bool {
+        matches!(self, Self::Load { .. } | Self::Loading { .. } | Self::Retry { .. })
+    }
+
+    /// Whether the inline loader button is currently disabled while a load is in flight.
+    #[must_use]
+    pub const fn is_disabled(&self) -> bool {
+        matches!(self, Self::Loading { .. })
+    }
+
+    /// Status caption shown on the left of the inline loader row.
+    #[must_use]
+    pub fn status_text(&self) -> Str {
+        match self {
+            Self::None => Str::empty(),
+            Self::Load { status, .. }
+            | Self::Loading { status, .. }
+            | Self::Retry { status, .. }
+            | Self::Notice { status } => status.clone(),
+        }
+    }
+
+    /// Label shown inside the quiet hairline outline button when `has_button()` is true.
+    #[must_use]
+    pub fn button_label(&self) -> Str {
+        match self {
+            Self::Load { button_label, .. } | Self::Loading { button_label, .. } | Self::Retry { button_label, .. } => {
+                button_label.clone()
+            }
+            Self::None | Self::Notice { .. } => Str::empty(),
+        }
     }
 }
 
@@ -60,6 +157,8 @@ pub struct ReviewDiffRow {
     pub text: Str,
     /// Diff styling classification (`Add`, `Remove`, `Hunk`, `Context`).
     pub kind: DiffLineKind,
+    /// Inline on-demand full-diff action/status payload when this row is a loader bar.
+    pub load_row: ReviewLoadRow,
 }
 
 /// One parsed file inside a unified patch diff.
@@ -68,6 +167,7 @@ pub struct ParsedDiffFile {
     pub path: Str,
     pub added: u32,
     pub removed: u32,
+    pub completeness: DiffCompleteness,
     pub lines: Vec<ParsedDiffLine>,
 }
 
@@ -151,7 +251,13 @@ pub fn parse_patch_files(patch: &QueuedPatch) -> Vec<ParsedDiffFile> {
             if let Some(clean) = clean_diff_path(target) {
                 current_path = Some(clean.clone());
                 if files.last().is_none_or(|f| f.path != clean) {
-                    files.push(ParsedDiffFile { path: clean, added: 0, removed: 0, lines: Vec::new() });
+                    files.push(ParsedDiffFile {
+                        path: clean,
+                        added: 0,
+                        removed: 0,
+                        completeness: DiffCompleteness::Complete,
+                        lines: Vec::new(),
+                    });
                 }
             }
             continue;
@@ -170,62 +276,32 @@ pub fn parse_patch_files(patch: &QueuedPatch) -> Vec<ParsedDiffFile> {
                 clean_diff_path(rest).or_else(|| current_path.clone()).unwrap_or_else(|| Str::from_static("patch.rs"));
             current_path = Some(file_path.clone());
             if files.last().is_none_or(|f| f.path != file_path) {
-                files.push(ParsedDiffFile { path: file_path, added: 0, removed: 0, lines: Vec::new() });
+                files.push(ParsedDiffFile {
+                    path: file_path,
+                    added: 0,
+                    removed: 0,
+                    completeness: DiffCompleteness::Complete,
+                    lines: Vec::new(),
+                });
             }
             continue;
         }
         if files.is_empty() {
             let fallback = fallback_file_path(patch);
-            files.push(ParsedDiffFile { path: fallback, added: 0, removed: 0, lines: Vec::new() });
+            files.push(ParsedDiffFile {
+                path: fallback,
+                added: 0,
+                removed: 0,
+                completeness: DiffCompleteness::Complete,
+                lines: Vec::new(),
+            });
         }
         let file = files.last_mut().expect("files non-empty");
-        if s.starts_with("@@") {
-            if let Some((old_start, new_start)) = parse_hunk_starts(s) {
-                old_line = old_start;
-                new_line = new_start;
-            }
-            if let Some((summary_added, summary_removed)) = parse_truncated_summary_counts(s) {
-                file.added = file.added.max(summary_added);
-                file.removed = file.removed.max(summary_removed);
-            }
-            file.lines.push(ParsedDiffLine {
-                kind: DiffLineKind::Hunk,
-                line_number: None,
-                gutter: Str::from_static("@@"),
-                text: raw.clone(),
-            });
-        } else if let Some(body) = s.strip_prefix('+') {
-            let ln = new_line;
-            new_line = new_line.saturating_add(1);
-            file.added = file.added.saturating_add(1);
-            file.lines.push(ParsedDiffLine {
-                kind: DiffLineKind::Added,
-                line_number: Some(ln),
-                gutter: text!("{ln:>4} +"),
-                text: Str::copy_str(body),
-            });
-        } else if let Some(body) = s.strip_prefix('-') {
-            let ln = old_line;
-            old_line = old_line.saturating_add(1);
-            file.removed = file.removed.saturating_add(1);
-            file.lines.push(ParsedDiffLine {
-                kind: DiffLineKind::Removed,
-                line_number: Some(ln),
-                gutter: text!("{ln:>4} -"),
-                text: Str::copy_str(body),
-            });
-        } else {
-            let ln = new_line;
-            old_line = old_line.saturating_add(1);
-            new_line = new_line.saturating_add(1);
-            let body = s.strip_prefix(' ').unwrap_or(s);
-            file.lines.push(ParsedDiffLine {
-                kind: DiffLineKind::Context,
-                line_number: Some(ln),
-                gutter: text!("{ln:>4}  "),
-                text: Str::copy_str(body),
-            });
+        if let Some(placeholder) = classify_placeholder_hunk(s) {
+            file.completeness = placeholder;
         }
+        let parsed = parse_diff_body_line(raw, &mut old_line, &mut new_line, &mut file.added, &mut file.removed);
+        file.lines.push(parsed);
     }
 
     if files.len() > 1 {
@@ -235,14 +311,56 @@ pub fn parse_patch_files(patch: &QueuedPatch) -> Vec<ParsedDiffFile> {
     files
 }
 
+/// Parses raw unified diff hunks (`@@ -old,n +new,m @@` and `+`/`-`/` ` lines) for one file into [`ParsedDiffLine`]s.
+#[must_use]
+pub fn parse_single_file_hunks(patch_text: &str) -> Vec<ParsedDiffLine> {
+    let mut lines = Vec::new();
+    let mut old_line: u32 = 1;
+    let mut new_line: u32 = 1;
+    let mut added: u32 = 0;
+    let mut removed: u32 = 0;
+
+    for raw in patch_text.lines() {
+        if raw.starts_with("diff --git ")
+            || raw.starts_with("index ")
+            || raw.starts_with("new file mode ")
+            || raw.starts_with("deleted file mode ")
+            || raw.starts_with("--- ")
+            || raw.starts_with("+++ ")
+        {
+            continue;
+        }
+        let owned = Str::copy_str(raw);
+        lines.push(parse_diff_body_line(&owned, &mut old_line, &mut new_line, &mut added, &mut removed));
+    }
+
+    lines
+}
+
 /// Flattens parsed files into renderable rows, hiding line rows for any file path present in `collapsed_files`.
 #[must_use]
 pub fn build_collapsible_diff_rows(patch: &QueuedPatch, collapsed_files: &[Str]) -> Vec<ReviewDiffRow> {
+    build_collapsible_diff_rows_with_loaded(patch, collapsed_files, &BTreeMap::new())
+}
+
+/// Flattens parsed files into renderable rows, splicing any on-demand loaded per-file diffs from `loaded_files`
+/// and emitting inline loader/retry rows for omitted or truncated files not yet loaded.
+#[must_use]
+pub fn build_collapsible_diff_rows_with_loaded(
+    patch: &QueuedPatch,
+    collapsed_files: &[Str],
+    loaded_files: &BTreeMap<Str, FileDiffLoadState>,
+) -> Vec<ReviewDiffRow> {
     let files = parse_patch_files(patch);
     let mut rows = Vec::new();
     let mut next_id: u64 = 1;
     for (file_index, file) in files.into_iter().enumerate() {
         let collapsed = collapsed_files.iter().any(|p| p == &file.path);
+        let override_state = loaded_files.get(&file.path);
+        let (added_count, removed_count) = match override_state {
+            Some(FileDiffLoadState::Loaded { added, removed, .. }) if *added > 0 || *removed > 0 => (*added, *removed),
+            _ => (file.added, file.removed),
+        };
         let chevron = if collapsed {
             ">"
         } else {
@@ -256,40 +374,187 @@ pub fn build_collapsible_diff_rows(patch: &QueuedPatch, collapsed_files: &[Str])
             is_file_header: true,
             collapsed,
             file_path: file.path.clone(),
-            added_count: file.added,
-            removed_count: file.removed,
-            added_label: text!("+{}", file.added),
-            removed_label: text!("-{}", file.removed),
+            added_count,
+            removed_count,
+            added_label: text!("+{added_count}"),
+            removed_label: text!("-{removed_count}"),
             can_pin: false,
             line_number: None,
             gutter: Str::from_static(chevron),
-            text: text!("{}  (+{} -{})", file.path, file.added, file.removed),
+            text: text!("{}  (+{added_count} -{removed_count})", file.path),
             kind: DiffLineKind::Hunk,
+            load_row: ReviewLoadRow::None,
         });
-        if !collapsed {
-            for line in file.lines {
-                let row_id = next_id;
-                next_id += 1;
-                rows.push(ReviewDiffRow {
-                    id: row_id,
-                    file_index,
-                    is_file_header: false,
-                    collapsed: false,
-                    file_path: file.path.clone(),
-                    added_count: 0,
-                    removed_count: 0,
-                    added_label: Str::empty(),
-                    removed_label: Str::empty(),
-                    can_pin: line.line_number.is_some(),
-                    line_number: line.line_number,
-                    gutter: line.gutter,
-                    text: line.text,
-                    kind: line.kind,
-                });
+        if collapsed {
+            continue;
+        }
+        if let Some(FileDiffLoadState::Loaded { lines, .. }) = override_state {
+            for line in lines {
+                push_diff_line_row(&mut rows, &mut next_id, file_index, &file.path, line.clone());
             }
+            continue;
+        }
+        if file.completeness.needs_full_diff() {
+            if file.completeness == DiffCompleteness::Truncated {
+                for line in file.lines {
+                    if classify_placeholder_hunk(line.text.as_str()).is_none() {
+                        push_diff_line_row(&mut rows, &mut next_id, file_index, &file.path, line);
+                    }
+                }
+            }
+            let load_row = build_load_row(file.completeness, added_count, removed_count, override_state);
+            let row_id = next_id;
+            next_id += 1;
+            rows.push(ReviewDiffRow {
+                id: row_id,
+                file_index,
+                is_file_header: false,
+                collapsed: false,
+                file_path: file.path.clone(),
+                added_count,
+                removed_count,
+                added_label: Str::empty(),
+                removed_label: Str::empty(),
+                can_pin: false,
+                line_number: None,
+                gutter: Str::empty(),
+                text: Str::empty(),
+                kind: DiffLineKind::Hunk,
+                load_row,
+            });
+            continue;
+        }
+        for line in file.lines {
+            push_diff_line_row(&mut rows, &mut next_id, file_index, &file.path, line);
         }
     }
     rows
+}
+
+fn push_diff_line_row(
+    rows: &mut Vec<ReviewDiffRow>,
+    next_id: &mut u64,
+    file_index: usize,
+    file_path: &Str,
+    line: ParsedDiffLine,
+) {
+    let row_id = *next_id;
+    *next_id += 1;
+    rows.push(ReviewDiffRow {
+        id: row_id,
+        file_index,
+        is_file_header: false,
+        collapsed: false,
+        file_path: file_path.clone(),
+        added_count: 0,
+        removed_count: 0,
+        added_label: Str::empty(),
+        removed_label: Str::empty(),
+        can_pin: line.line_number.is_some(),
+        line_number: line.line_number,
+        gutter: line.gutter,
+        text: line.text,
+        kind: line.kind,
+        load_row: ReviewLoadRow::None,
+    });
+}
+
+fn build_load_row(
+    completeness: DiffCompleteness,
+    added: u32,
+    removed: u32,
+    state: Option<&FileDiffLoadState>,
+) -> ReviewLoadRow {
+    match state {
+        Some(FileDiffLoadState::Loading) => ReviewLoadRow::Loading {
+            status: Str::from_static("Loading full diff from journal…"),
+            button_label: Str::from_static("Loading full diff…"),
+        },
+        Some(FileDiffLoadState::Failed(reason)) => {
+            ReviewLoadRow::Retry { status: reason.clone(), button_label: Str::from_static("Retry full diff") }
+        }
+        Some(FileDiffLoadState::Notice(reason)) => ReviewLoadRow::Notice { status: reason.clone() },
+        Some(FileDiffLoadState::Loaded { .. }) | None => {
+            let status = match completeness {
+                DiffCompleteness::Omitted => text!("Diff omitted for size (+{added} -{removed} lines)"),
+                DiffCompleteness::Truncated => text!("Diff truncated for display (+{added} -{removed} total lines)"),
+                DiffCompleteness::Complete | DiffCompleteness::Binary => Str::empty(),
+            };
+            ReviewLoadRow::Load { status, button_label: text!("Load full diff (+{added} -{removed})") }
+        }
+    }
+}
+
+fn parse_diff_body_line(
+    raw: &Str,
+    old_line: &mut u32,
+    new_line: &mut u32,
+    added: &mut u32,
+    removed: &mut u32,
+) -> ParsedDiffLine {
+    let s = raw.as_str();
+    if s.starts_with("@@") {
+        if let Some((old_start, new_start)) = parse_hunk_starts(s) {
+            *old_line = old_start;
+            *new_line = new_start;
+        }
+        if let Some((summary_added, summary_removed)) = parse_truncated_summary_counts(s) {
+            *added = (*added).max(summary_added);
+            *removed = (*removed).max(summary_removed);
+        }
+        ParsedDiffLine {
+            kind: DiffLineKind::Hunk,
+            line_number: None,
+            gutter: Str::from_static("@@"),
+            text: raw.clone(),
+        }
+    } else if let Some(body) = s.strip_prefix('+') {
+        let ln = *new_line;
+        *new_line = new_line.saturating_add(1);
+        *added = added.saturating_add(1);
+        ParsedDiffLine {
+            kind: DiffLineKind::Added,
+            line_number: Some(ln),
+            gutter: text!("{ln:>4} +"),
+            text: Str::copy_str(body),
+        }
+    } else if let Some(body) = s.strip_prefix('-') {
+        let ln = *old_line;
+        *old_line = old_line.saturating_add(1);
+        *removed = removed.saturating_add(1);
+        ParsedDiffLine {
+            kind: DiffLineKind::Removed,
+            line_number: Some(ln),
+            gutter: text!("{ln:>4} -"),
+            text: Str::copy_str(body),
+        }
+    } else {
+        let ln = *new_line;
+        *old_line = old_line.saturating_add(1);
+        *new_line = new_line.saturating_add(1);
+        let body = s.strip_prefix(' ').unwrap_or(s);
+        ParsedDiffLine {
+            kind: DiffLineKind::Context,
+            line_number: Some(ln),
+            gutter: text!("{ln:>4}  "),
+            text: Str::copy_str(body),
+        }
+    }
+}
+
+fn classify_placeholder_hunk(line: &str) -> Option<DiffCompleteness> {
+    if !line.starts_with("@@") {
+        return None;
+    }
+    if line.contains("binary file changed") {
+        Some(DiffCompleteness::Binary)
+    } else if line.contains("diff omitted for size") {
+        Some(DiffCompleteness::Omitted)
+    } else if line.contains("diff truncated for display") {
+        Some(DiffCompleteness::Truncated)
+    } else {
+        None
+    }
 }
 
 /// Returns exact `(files_touched, added_lines, removed_lines)` for `patch`, preferring pre-truncation
@@ -370,6 +635,7 @@ fn parse_truncated_summary_counts(hunk: &str) -> Option<(u32, u32)> {
 mod tests {
     use super::*;
     use aethereal_bloomery_stage::{AttentionSummary, CostSummary, MergeStatus, PatchDiffStats};
+    use core::fmt::Write as _;
 
     #[test]
     fn parse_patch_files_drops_empty_directory_entry_when_files_exist() {
@@ -454,5 +720,93 @@ mod tests {
         assert_eq!(parsed[0].added, 19);
         assert_eq!(parsed[1].added, 1200);
         assert_eq!(parsed.iter().map(|file| file.added).sum::<u32>(), 4500);
+        assert_eq!(parsed[0].completeness, DiffCompleteness::Complete);
+        assert_eq!(parsed[1].completeness, DiffCompleteness::Omitted);
+        assert!(parsed[1].completeness.needs_full_diff());
+    }
+
+    #[test]
+    fn on_demand_loaded_diff_replaces_omitted_and_truncated_rows_preserving_lines_and_collapse() {
+        // Catches omitted/truncated placeholders failing to splice full diff lines with real line numbers, pin flags,
+        // loading/retry states, or file fold/unfold toggling.
+        let patch = QueuedPatch {
+            id: 3,
+            stage: Str::from_static("stage-1"),
+            title: Str::from_static("Large module"),
+            summary: Str::from_static("Adds large lib.rs and edits main.rs."),
+            branch: Str::from_static("branch/large"),
+            files_touched: Str::from_static("2 files"),
+            merge_status: MergeStatus::Clean,
+            merge_error: Str::empty(),
+            previewing: false,
+            diff_stats: PatchDiffStats { files: 2, added: 1105, removed: 1 },
+            diff_lines: vec![
+                Str::from_static("diff --git a/demo/main.rs b/demo/main.rs"),
+                Str::from_static("@@ -1,2 +1,5 @@"),
+                Str::from_static(" fn main() {}"),
+                Str::from_static("+fn helper_1() {}"),
+                Str::from_static("@@ -0,0 +0,0 @@ (+5 -1 total lines — diff truncated for display)"),
+                Str::from_static("diff --git a/demo/engine.rs b/demo/engine.rs"),
+                Str::from_static("@@ -0,0 +0,0 @@ (+1100 -0 lines — diff omitted for size)"),
+            ],
+            cost: CostSummary::default(),
+            attention: AttentionSummary::default(),
+            review_cards: Vec::new(),
+        };
+
+        let parsed = parse_patch_files(&patch);
+        assert_eq!(parsed[0].completeness, DiffCompleteness::Truncated);
+        assert_eq!(parsed[1].completeness, DiffCompleteness::Omitted);
+
+        // Unloaded state renders inline Load buttons for both truncated and omitted files.
+        let unloaded_rows = build_collapsible_diff_rows(&patch, &[]);
+        let load_rows: Vec<&ReviewDiffRow> = unloaded_rows.iter().filter(|r| r.load_row.is_active()).collect();
+        assert_eq!(load_rows.len(), 2);
+        assert_eq!(load_rows[0].file_path.as_str(), "demo/main.rs");
+        assert_eq!(load_rows[0].load_row.button_label().as_str(), "Load full diff (+5 -1)");
+        assert_eq!(load_rows[1].file_path.as_str(), "demo/engine.rs");
+        assert_eq!(load_rows[1].load_row.button_label().as_str(), "Load full diff (+1100 -0)");
+
+        // Loading + Failed states show disabled Loading button and clickable Retry button.
+        let mut states = BTreeMap::new();
+        states.insert(Str::from_static("demo/main.rs"), FileDiffLoadState::Failed(Str::from_static("Journal timeout")));
+        states.insert(Str::from_static("demo/engine.rs"), FileDiffLoadState::Loading);
+        let pending_rows = build_collapsible_diff_rows_with_loaded(&patch, &[], &states);
+        let pending_loaders: Vec<&ReviewDiffRow> = pending_rows.iter().filter(|r| r.load_row.is_active()).collect();
+        assert_eq!(pending_loaders[0].load_row.button_label().as_str(), "Retry full diff");
+        assert!(!pending_loaders[0].load_row.is_disabled());
+        assert_eq!(pending_loaders[1].load_row.button_label().as_str(), "Loading full diff…");
+        assert!(pending_loaders[1].load_row.is_disabled());
+
+        // Splicing full 1,100-line unified hunks into demo/engine.rs restores exact line numbers and pinning.
+        let mut full_patch_text = String::from("@@ -0,0 +1,1100 @@\n");
+        for idx in 1..=1100 {
+            let _ = writeln!(full_patch_text, "+pub const LINE_{idx}: u32 = {idx};");
+        }
+        let full_lines = parse_single_file_hunks(&full_patch_text);
+        assert_eq!(full_lines.len(), 1101);
+        states.insert(
+            Str::from_static("demo/engine.rs"),
+            FileDiffLoadState::Loaded { added: 1100, removed: 0, lines: full_lines },
+        );
+
+        let loaded_rows = build_collapsible_diff_rows_with_loaded(&patch, &[], &states);
+        let lib_rows: Vec<&ReviewDiffRow> =
+            loaded_rows.iter().filter(|r| r.file_path.as_str() == "demo/engine.rs" && !r.is_file_header).collect();
+        assert_eq!(lib_rows.len(), 1101, "header hunk + all 1100 added lines spliced");
+        assert!(lib_rows.iter().all(|r| r.load_row.is_none()));
+        let line_900 = lib_rows.iter().find(|r| r.line_number == Some(900)).expect("line 900 present");
+        assert!(line_900.can_pin);
+        assert_eq!(line_900.text.as_str(), "pub const LINE_900: u32 = 900;");
+        assert_eq!(line_900.kind, DiffLineKind::Added);
+
+        // Collapsing demo/engine.rs hides all 1,101 spliced rows cleanly while leaving its header row.
+        let collapsed_rows =
+            build_collapsible_diff_rows_with_loaded(&patch, &[Str::from_static("demo/engine.rs")], &states);
+        let lib_collapsed: Vec<&ReviewDiffRow> =
+            collapsed_rows.iter().filter(|r| r.file_path.as_str() == "demo/engine.rs").collect();
+        assert_eq!(lib_collapsed.len(), 1);
+        assert!(lib_collapsed[0].is_file_header);
+        assert!(lib_collapsed[0].collapsed);
     }
 }

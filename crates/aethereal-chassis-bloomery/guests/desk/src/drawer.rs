@@ -89,9 +89,13 @@ impl Desk {
             Document::new(md.as_str()).blocks()
         };
         self.drawer_cache.review_attention_rows = self.open_review_patch().map_or_else(Vec::new, build_attention_rows);
-        self.drawer_cache.review_collapsible_rows = self
-            .open_review_patch()
-            .map_or_else(Vec::new, |patch| review::build_collapsible_diff_rows(patch, &self.collapsed_review_files));
+        self.drawer_cache.review_collapsible_rows = self.open_review_patch().map_or_else(Vec::new, |patch| {
+            review::build_collapsible_diff_rows_with_loaded(
+                patch,
+                &self.collapsed_review_files,
+                &self.drawer_cache.review_file_diffs.files,
+            )
+        });
         self.refresh_review_domain_cache();
     }
 

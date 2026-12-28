@@ -3,13 +3,15 @@
 
 use crate::Desk;
 use crate::items::StageLens;
-use crate::live::DeskArtifactRead;
+use crate::live::{DeskArtifactRead, DeskPatchFileDiff};
+use aethereal_actor::Answered;
 use aethereal_actor::{Fault, Turn, path};
+use aethereal_bloomery_desk_ui::review::{self as diff_review, FileDiffLoadState};
 use aethereal_bloomery_desk_ui::styles::SabiTone;
 use aethereal_bloomery_journal::{Blob, Journal, ReadArtifact};
 use aethereal_bloomery_stage::{
-    CritiqueVerdict, DomainReviewCard, MetricStatus, QueuedPatch, ReviewAudioCommand, ReviewDomain, StageBusCommand,
-    StageSwarmAction,
+    CritiqueVerdict, DomainReviewCard, LoadPatchFileDiff, MetricStatus, PatchFileDiffLoaded, QueuedPatch,
+    ReviewAudioCommand, ReviewDomain, StageBus, StageBusCommand, StageSwarmAction,
 };
 use aethereal_data::{Budget, Digest, Str, from_bytes, text};
 use aethereal_lattice::controls::{LightboxAction, LightboxItem, LightboxState, SegmentItem, SegmentItems};
@@ -25,6 +27,105 @@ pub const REVIEW_SURFACE_MODE_DIFF: u32 = 1;
 
 /// Maximum Journal PNG/JPEG blob decode budget when loading a selected patch's review sheet.
 const REVIEW_IMAGE_BUDGET_BYTES: usize = 16 << 20;
+
+/// Maximum omitted or truncated files auto-loaded when a patch opens in `ReviewStage`.
+pub const MAX_AUTO_LOAD_REVIEW_FILES: usize = 8;
+
+/// Maximum on-demand full file diffs cached simultaneously for the active Review patch.
+const MAX_CACHED_REVIEW_FILE_DIFFS: usize = 32;
+
+/// Maximum total parsed diff lines retained across all on-demand loaded files for the active Review patch.
+const MAX_CACHED_REVIEW_DIFF_LINES: usize = 50_000;
+
+/// Bounded ephemeral cache of on-demand full single-file diffs for the currently open Review patch.
+#[derive(Debug, Default)]
+pub struct ReviewFileDiffCache {
+    patch_id: Option<u64>,
+    pub files: BTreeMap<Str, FileDiffLoadState>,
+    loaded_order: Vec<Str>,
+    cached_lines: usize,
+}
+
+impl ReviewFileDiffCache {
+    /// Resets the cache for a newly opened Review patch.
+    pub fn reset_for_patch(&mut self, patch_id: u64) {
+        self.clear();
+        self.patch_id = Some(patch_id);
+    }
+
+    /// Evicts all cached on-demand file diffs and line storage.
+    pub fn clear(&mut self) {
+        self.patch_id = None;
+        self.files.clear();
+        self.loaded_order.clear();
+        self.cached_lines = 0;
+    }
+
+    /// Patch id currently associated with this cache, if any.
+    #[must_use]
+    pub const fn patch_id(&self) -> Option<u64> {
+        self.patch_id
+    }
+
+    /// Whether an on-demand load for `path` is currently in flight.
+    #[must_use]
+    pub fn is_loading(&self, path: &Str) -> bool {
+        matches!(self.files.get(path), Some(FileDiffLoadState::Loading))
+    }
+
+    /// Number of files currently holding full loaded diff lines in memory.
+    #[must_use]
+    pub fn loaded_file_count(&self) -> usize {
+        self.loaded_order.len()
+    }
+
+    /// Total parsed diff lines currently retained across loaded files.
+    #[must_use]
+    pub const fn cached_line_count(&self) -> usize {
+        self.cached_lines
+    }
+
+    /// Marks `path` as in flight for `patch_id`.
+    pub fn mark_loading(&mut self, patch_id: u64, path: Str) {
+        if self.patch_id != Some(patch_id) {
+            self.reset_for_patch(patch_id);
+        }
+        self.remove_loaded_accounting(&path);
+        self.files.insert(path, FileDiffLoadState::Loading);
+    }
+
+    /// Stores a completed, notice, or failed on-demand diff load result while enforcing cache caps.
+    pub fn insert_state(&mut self, patch_id: u64, path: Str, state: FileDiffLoadState) {
+        if self.patch_id != Some(patch_id) {
+            return;
+        }
+        self.remove_loaded_accounting(&path);
+        if let FileDiffLoadState::Loaded { ref lines, .. } = state {
+            let incoming = lines.len();
+            while !self.loaded_order.is_empty()
+                && (self.loaded_order.len() >= MAX_CACHED_REVIEW_FILE_DIFFS
+                    || self.cached_lines.saturating_add(incoming) > MAX_CACHED_REVIEW_DIFF_LINES)
+            {
+                let evicted = self.loaded_order.remove(0);
+                if let Some(FileDiffLoadState::Loaded { lines: old_lines, .. }) = self.files.remove(&evicted) {
+                    self.cached_lines = self.cached_lines.saturating_sub(old_lines.len());
+                }
+            }
+            self.cached_lines = self.cached_lines.saturating_add(incoming);
+            self.loaded_order.push(path.clone());
+        }
+        self.files.insert(path, state);
+    }
+
+    fn remove_loaded_accounting(&mut self, path: &Str) {
+        if let Some(pos) = self.loaded_order.iter().position(|entry| entry == path) {
+            self.loaded_order.remove(pos);
+        }
+        if let Some(FileDiffLoadState::Loaded { lines, .. }) = self.files.get(path) {
+            self.cached_lines = self.cached_lines.saturating_sub(lines.len());
+        }
+    }
+}
 
 /// Active audio A/B playback state tracked in Desk's Review surface.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -282,6 +383,104 @@ impl Desk {
     /// Requests changes (rework) on the waiting Swarm `TasteFork` currently open in Center `Review`.
     pub fn rework_open_swarm_review(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.answer_open_swarm_review(false, turn)
+    }
+
+    /// Automatically requests full single-file diffs for up to `MAX_AUTO_LOAD_REVIEW_FILES` omitted or truncated
+    /// files in the currently open Review patch.
+    pub fn auto_load_open_review_diffs(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+        let Some(patch) = self.open_review_patch().cloned() else {
+            return Ok(());
+        };
+        if self.drawer_cache.review_file_diffs.patch_id() != Some(patch.id) {
+            self.drawer_cache.review_file_diffs.reset_for_patch(patch.id);
+        }
+        let files = diff_review::parse_patch_files(&patch);
+        let mut dispatched = false;
+        let mut attempted = self.drawer_cache.review_file_diffs.files.len();
+        for file in files {
+            if attempted >= MAX_AUTO_LOAD_REVIEW_FILES {
+                break;
+            }
+            if !file.completeness.needs_full_diff() {
+                continue;
+            }
+            if self.drawer_cache.review_file_diffs.files.contains_key(&file.path) {
+                continue;
+            }
+            self.drawer_cache.review_file_diffs.mark_loading(patch.id, file.path.clone());
+            turn.to(path::<StageBus>(())).ask(
+                &LoadPatchFileDiff { patch_id: patch.id, path: file.path.clone() },
+                &DeskPatchFileDiff { patch_id: patch.id, path: file.path },
+            )?;
+            attempted += 1;
+            dispatched = true;
+        }
+        if dispatched {
+            self.refresh_review_view_cache();
+        }
+        Ok(())
+    }
+
+    /// Manually requests (or retries) the full single-file unified diff for `file_index` in the open Review patch.
+    pub fn load_review_file_diff_impl(&mut self, turn: &mut Turn<'_, Self>, file_index: usize) -> Result<(), Fault> {
+        let Some(patch) = self.open_review_patch().cloned() else {
+            return Ok(());
+        };
+        let files = diff_review::parse_patch_files(&patch);
+        let Some(file) = files.get(file_index) else {
+            return Ok(());
+        };
+        if self.drawer_cache.review_file_diffs.is_loading(&file.path) {
+            return Ok(());
+        }
+        self.drawer_cache.review_file_diffs.mark_loading(patch.id, file.path.clone());
+        self.refresh_review_view_cache();
+        turn.to(path::<StageBus>(())).ask(
+            &LoadPatchFileDiff { patch_id: patch.id, path: file.path.clone() },
+            &DeskPatchFileDiff { patch_id: patch.id, path: file.path.clone() },
+        )?;
+        Ok(())
+    }
+
+    /// Applies an answered on-demand full single-file diff into `Desk`'s Review diff cache, ignoring stale replies.
+    pub fn on_patch_file_diff_loaded(
+        &mut self,
+        answered: Answered<PatchFileDiffLoaded>,
+        ctx: DeskPatchFileDiff,
+        turn: &mut Turn<'_, Self>,
+    ) {
+        if self.open_review.patch_id() != Some(ctx.patch_id) {
+            return;
+        }
+        let next_state = match answered {
+            Answered::Yes(PatchFileDiffLoaded::Loaded { patch_id, added_lines, removed_lines, patch, .. })
+                if patch_id == ctx.patch_id =>
+            {
+                let raw = turn.read_utf8(&patch);
+                let lines = diff_review::parse_single_file_hunks(raw);
+                FileDiffLoadState::Loaded { added: added_lines, removed: removed_lines, lines }
+            }
+            Answered::Yes(PatchFileDiffLoaded::BinaryOrOversized { reason, .. }) => FileDiffLoadState::Notice(reason),
+            Answered::Yes(PatchFileDiffLoaded::Unchanged { .. }) => {
+                FileDiffLoadState::Notice(Str::from_static("No textual changes in this file"))
+            }
+            Answered::Yes(PatchFileDiffLoaded::Unavailable { reason, .. }) => FileDiffLoadState::Failed(reason),
+            _ => FileDiffLoadState::Failed(Str::from_static("Full diff loader did not respond")),
+        };
+        self.drawer_cache.review_file_diffs.insert_state(ctx.patch_id, ctx.path, next_state);
+        self.refresh_review_view_cache();
+    }
+
+    /// Number of files currently holding full on-demand loaded diff lines in the active Review cache.
+    #[must_use]
+    pub fn review_loaded_diff_file_count(&self) -> usize {
+        self.drawer_cache.review_file_diffs.loaded_file_count()
+    }
+
+    /// Total parsed diff lines currently held in the active Review on-demand diff cache.
+    #[must_use]
+    pub fn review_loaded_diff_line_count(&self) -> usize {
+        self.drawer_cache.review_file_diffs.cached_line_count()
     }
 
     /// Returns from Center Visual Review back to the Center Stage `Swarm` Topology Map.

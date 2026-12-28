@@ -549,6 +549,10 @@ impl Desk {
         self.pin_review_diff_row(row_id);
     }
 
+    pub fn load_review_file_diff(&mut self, turn: &mut Turn<'_, Self>, file_index: usize) -> Result<(), Fault> {
+        self.load_review_file_diff_impl(turn, file_index)
+    }
+
     pub fn select_drawer_files(&mut self, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
         self.drawer_tab = DrawerTab::Files;
         self.queue_open = true;

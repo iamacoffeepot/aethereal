@@ -10,13 +10,14 @@ use crate::styles::{
     review_diff_line, review_diff_pin_btn, review_diff_pin_spacer, review_diff_pin_text, review_diff_text,
     review_discard_btn, review_discard_text, review_domain_card, review_domain_card_body, review_domain_card_header,
     review_domain_list, review_domain_note, review_domain_sublabel, review_file_header_btn, review_file_header_text,
-    review_header, review_header_stack, review_header_title_row, review_md_card, review_merge_btn, review_merge_text,
-    review_metric_name, review_metric_pill, review_metric_strip, review_metric_value, review_sabi_bar,
-    review_sabi_bounds, review_sabi_cadence_text, review_sabi_card, review_sabi_card_header, review_sabi_cert,
-    review_sabi_fn_name, review_sabi_list, review_sabi_note, review_sabi_override_btn, review_sabi_override_callout,
-    review_sabi_override_text, review_sabi_pill, review_sabi_pill_text, review_sabi_row, review_sabi_row_top,
-    review_sabi_toggle_btn, review_sabi_toggle_text, review_scroll_body, review_section_label, review_verdict_btn,
-    review_verdict_row, review_verdict_text, review_visual_block, review_visual_frame_btn, review_visual_frame_header,
+    review_header, review_header_stack, review_header_title_row, review_load_diff_btn, review_load_diff_btn_text,
+    review_load_diff_row, review_md_card, review_merge_btn, review_merge_text, review_metric_name, review_metric_pill,
+    review_metric_strip, review_metric_value, review_sabi_bar, review_sabi_bounds, review_sabi_cadence_text,
+    review_sabi_card, review_sabi_card_header, review_sabi_cert, review_sabi_fn_name, review_sabi_list,
+    review_sabi_note, review_sabi_override_btn, review_sabi_override_callout, review_sabi_override_text,
+    review_sabi_pill, review_sabi_pill_text, review_sabi_row, review_sabi_row_top, review_sabi_toggle_btn,
+    review_sabi_toggle_text, review_scroll_body, review_section_label, review_verdict_btn, review_verdict_row,
+    review_verdict_text, review_visual_block, review_visual_frame_btn, review_visual_frame_header,
     review_visual_frames_row, review_visual_list, review_visual_picture, review_visual_placeholder, spacer,
     stage_well_overlay, tool_chevron, xray_headline, xray_mono,
 };
@@ -604,7 +605,7 @@ aethereal_ui::subview! { ReviewStage for Desk, ui,
                             }
                         }
                         Row {
-                            show: !row.is_file_header,
+                            show: !row.is_file_header && row.load_row.is_none(),
                             style: review_diff_line(self.theme, row.kind),
                             Button {
                                 show: row.can_pin,
@@ -615,6 +616,22 @@ aethereal_ui::subview! { ReviewStage for Desk, ui,
                             Column { show: !row.can_pin, style: review_diff_pin_spacer }
                             Text { style: review_diff_gutter(self.theme), text: row.gutter }
                             Text { style: review_diff_text(self.theme, row.kind), text: row.text }
+                        }
+                        Row {
+                            show: row.load_row.is_active(),
+                            style: review_load_diff_row(self.theme),
+                            Text { style: review_domain_note(self.theme), text: row.load_row.status_text() }
+                            Column { style: spacer }
+                            Button {
+                                show: row.load_row.has_button(),
+                                disabled: row.load_row.is_disabled(),
+                                style: review_load_diff_btn(self.theme, row.load_row.is_disabled()) { hover_background: self.sidebar_hover_bg(), press_background: self.sidebar_press_bg() },
+                                click => self.load_review_file_diff(row.file_index),
+                                Text {
+                                    style: review_load_diff_btn_text(self.theme, row.load_row.is_disabled()),
+                                    text: row.load_row.button_label()
+                                }
+                            }
                         }
                     }
                 }

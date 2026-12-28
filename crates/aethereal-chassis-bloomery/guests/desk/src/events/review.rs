@@ -54,6 +54,7 @@ impl Desk {
         }
         self.open_review = OpenReview::Patch(id);
         self.review_lightbox.close();
+        self.drawer_cache.review_file_diffs.reset_for_patch(id);
         self.drawer_cache.domain_review.reset_for_patch();
         if patch.attention.has_overrides() {
             self.review_sabi_panel.open_attention();
@@ -62,6 +63,7 @@ impl Desk {
         }
         self.refresh_review_view_cache();
         self.request_open_review_images(turn);
+        self.auto_load_open_review_diffs(turn)?;
         self.set_active_lens(StageLens::Review { patch_id: id, live_preview: false }, turn)?;
         self.sync_stage_rect(turn)?;
         self.settle_focus();
@@ -216,6 +218,7 @@ impl Desk {
         }
         if let Some(patch_id) = self.open_review.close() {
             self.review_lightbox.close();
+            self.drawer_cache.review_file_diffs.clear();
             self.drawer_cache.domain_review.reset_for_patch();
             self.review_sabi_panel.close();
             self.refresh_review_view_cache();
@@ -254,6 +257,7 @@ impl Desk {
         if self.open_review.is_patch(id) {
             let _ = self.open_review.close();
             self.review_lightbox.close();
+            self.drawer_cache.review_file_diffs.clear();
             self.drawer_cache.domain_review.reset_for_patch();
             self.review_sabi_panel.close();
             if matches!(self.active_lens, StageLens::Review { .. }) {

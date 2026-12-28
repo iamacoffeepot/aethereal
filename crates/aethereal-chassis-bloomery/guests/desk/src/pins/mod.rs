@@ -117,7 +117,7 @@ impl Desk {
             .drawer_cache
             .review_collapsible_rows
             .iter()
-            .find(|item| item.id == row_id && !item.is_file_header)
+            .find(|item| item.id == row_id && !item.is_file_header && item.load_row.is_none())
             .cloned();
         let Some(row) = row else {
             return;

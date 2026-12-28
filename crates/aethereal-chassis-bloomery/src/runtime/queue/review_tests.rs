@@ -721,3 +721,143 @@ fn atelier_visual_rounds_and_verdict_auto_attach_side_by_side_domain_review_card
     assert_eq!(card.critiques[0].verdict, CritiqueVerdict::Approve);
     assert!(card.critiques[0].findings.iter().any(|f| f.as_str().contains("Warm jawline shadow plane")));
 }
+
+fn seed_large_diff_fixture(harness: &mut Harness<Headless>) -> Result<(Ref<Commit>, Ref<Tree>), Unheard> {
+    use aethereal_bloomery_journal::HeadMoved;
+    use aethereal_bloomery_tree::{Name, Node};
+    use aethereal_bloomery_views::MAIN_SOURCE;
+    use core::fmt::Write as _;
+
+    let mut base_modified = String::new();
+    for line in 1..=1200 {
+        let _ = writeln!(base_modified, "pub const MOD_{line}: u32 = {line};");
+    }
+    let mut next_modified = String::new();
+    for line in 1..=1200 {
+        if line == 50 {
+            let _ = writeln!(next_modified, "pub const MOD_50: u32 = 5050;");
+        } else if line == 1100 {
+            let _ = writeln!(next_modified, "pub const MOD_1100: u32 = 110_000;");
+        } else {
+            let _ = writeln!(next_modified, "pub const MOD_{line}: u32 = {line};");
+        }
+    }
+    let mut large_lib = String::new();
+    for line in 1..=1150 {
+        let _ = writeln!(large_lib, "pub fn generated_item_{line:04}() -> u32 {{ {line} * 7 + 3 }}");
+    }
+    assert!(large_lib.len() > 40 * 1024, "large_lib must exceed diff_trees_in 32 KiB cap");
+
+    let mut batch = Batch::new();
+    let base_mod_blob =
+        batch.stage(&Blob(base_modified.into_bytes())).map_err(|why| Unheard::Program(format!("{why}")))?;
+    let base_src = batch
+        .stage(&Tree::new(BTreeMap::from([(
+            Name::parse("modified.rs").expect("valid name"),
+            Node::File(base_mod_blob),
+        )])))
+        .map_err(|why| Unheard::Program(format!("{why}")))?;
+    let base_tree = batch
+        .stage(&Tree::new(BTreeMap::from([(Name::parse("src").expect("valid name"), Node::Directory(base_src))])))
+        .map_err(|why| Unheard::Program(format!("{why}")))?;
+    let base_commit = batch
+        .stage(&Commit { tree: base_tree, parents: Vec::new(), message: text!("base main"), author: None })
+        .map_err(|why| Unheard::Program(format!("{why}")))?;
+
+    let next_mod_blob =
+        batch.stage(&Blob(next_modified.into_bytes())).map_err(|why| Unheard::Program(format!("{why}")))?;
+    let lib_blob = batch.stage(&Blob(large_lib.into_bytes())).map_err(|why| Unheard::Program(format!("{why}")))?;
+    let bin_blob = batch
+        .stage(&Blob(vec![0x89, b'P', b'N', b'G', 0x00, 0x01, 0x02]))
+        .map_err(|why| Unheard::Program(format!("{why}")))?;
+    let huge_blob = batch.stage(&Blob(vec![b'x'; 520 * 1024])).map_err(|why| Unheard::Program(format!("{why}")))?;
+
+    let next_src = batch
+        .stage(&Tree::new(BTreeMap::from([
+            (Name::parse("lib.rs").expect("valid name"), Node::File(lib_blob)),
+            (Name::parse("modified.rs").expect("valid name"), Node::File(next_mod_blob)),
+        ])))
+        .map_err(|why| Unheard::Program(format!("{why}")))?;
+    let assets_dir = batch
+        .stage(&Tree::new(BTreeMap::from([
+            (Name::parse("icon.bin").expect("valid name"), Node::File(bin_blob)),
+            (Name::parse("huge.txt").expect("valid name"), Node::File(huge_blob)),
+        ])))
+        .map_err(|why| Unheard::Program(format!("{why}")))?;
+    let patch_tree = batch
+        .stage(&Tree::new(BTreeMap::from([
+            (Name::parse("src").expect("valid name"), Node::Directory(next_src)),
+            (Name::parse("assets").expect("valid name"), Node::Directory(assets_dir)),
+        ])))
+        .map_err(|why| Unheard::Program(format!("{why}")))?;
+    let patch_commit = batch
+        .stage(&Commit { tree: patch_tree, parents: vec![base_commit], message: text!("large patch"), author: None })
+        .map_err(|why| Unheard::Program(format!("{why}")))?;
+    batch
+        .event(&HeadMoved { symbol: MAIN_SOURCE.symbol(), to: base_commit.erase() }, Cause::Seed)
+        .map_err(|why| Unheard::Program(format!("{why}")))?;
+    let _head = append_batch(harness, Seq::ZERO, &batch)?;
+    harness.settle();
+    Ok((patch_commit, patch_tree))
+}
+
+#[test]
+fn queue_bridge_loads_full_single_file_diff_on_demand_and_enforces_binary_and_size_bounds() -> Result<(), Unheard> {
+    // Catches on-demand single-file diff loading failing on >1,100-line added/modified files, forgetting `base_tree`
+    // comparison on edits, or letting binary / >512 KiB blobs bypass safety bounds.
+    use aethereal_bloomery_stage::{LoadPatchFileDiff, PatchFileDiffLoaded};
+    use core::str;
+
+    let temp = TempReviewJournalDir::new("on-demand-diff");
+    let mut harness = boot_harness_on_journal(temp.journal_root())?;
+    let bus = harness.root::<StageBus>();
+    let (patch_commit, patch_tree) = seed_large_diff_fixture(&mut harness)?;
+    let patch_id = enqueue_sample_patch(&mut harness, "branch/large-diff", patch_commit, patch_tree)?;
+
+    // 1. Newly added 1,150-line file loads completely without truncation.
+    let lib_ask = harness.ask(bus, &LoadPatchFileDiff { patch_id, path: Str::from_static("src/lib.rs") })?;
+    harness.settle();
+    match harness.answer(lib_ask)? {
+        Answered::Yes(PatchFileDiffLoaded::Loaded { added_lines, removed_lines, patch, .. }) => {
+            assert_eq!(added_lines, 1150);
+            assert_eq!(removed_lines, 0);
+            let bytes = harness.read(patch.as_bytes()).expect("patch utf8 blob readable");
+            let diff_text = str::from_utf8(bytes).expect("valid utf8");
+            assert!(diff_text.contains("+pub fn generated_item_0001() -> u32 { 1 * 7 + 3 }"));
+            assert!(diff_text.contains("+pub fn generated_item_1150() -> u32 { 1150 * 7 + 3 }"));
+        }
+        other => panic!("expected Loaded for src/lib.rs, got {other:?}"),
+    }
+
+    // 2. Modified 1,200-line file diffs accurately against base_tree at both edited hunks.
+    let mod_ask = harness.ask(bus, &LoadPatchFileDiff { patch_id, path: Str::from_static("src/modified.rs") })?;
+    harness.settle();
+    match harness.answer(mod_ask)? {
+        Answered::Yes(PatchFileDiffLoaded::Loaded { added_lines, removed_lines, patch, .. }) => {
+            assert_eq!(added_lines, 2);
+            assert_eq!(removed_lines, 2);
+            let bytes = harness.read(patch.as_bytes()).expect("modified patch readable");
+            let diff_text = str::from_utf8(bytes).expect("valid utf8");
+            assert!(diff_text.contains("-pub const MOD_50: u32 = 50;"));
+            assert!(diff_text.contains("+pub const MOD_50: u32 = 5050;"));
+            assert!(diff_text.contains("-pub const MOD_1100: u32 = 1100;"));
+            assert!(diff_text.contains("+pub const MOD_1100: u32 = 110_000;"));
+        }
+        other => panic!("expected Loaded for src/modified.rs, got {other:?}"),
+    }
+
+    // 3. Binary file, >512 KiB file, and unknown patch id return typed bounds/unavailable replies.
+    let bin_ask = harness.ask(bus, &LoadPatchFileDiff { patch_id, path: Str::from_static("assets/icon.bin") })?;
+    harness.settle();
+    assert!(matches!(harness.answer(bin_ask)?, Answered::Yes(PatchFileDiffLoaded::BinaryOrOversized { .. })));
+
+    let huge_ask = harness.ask(bus, &LoadPatchFileDiff { patch_id, path: Str::from_static("assets/huge.txt") })?;
+    harness.settle();
+    assert!(matches!(harness.answer(huge_ask)?, Answered::Yes(PatchFileDiffLoaded::BinaryOrOversized { .. })));
+
+    let missing_ask = harness.ask(bus, &LoadPatchFileDiff { patch_id: 999, path: Str::from_static("src/lib.rs") })?;
+    harness.settle();
+    assert!(matches!(harness.answer(missing_ask)?, Answered::Yes(PatchFileDiffLoaded::Unavailable { .. })));
+
+    Ok(())
+}

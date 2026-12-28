@@ -9,6 +9,7 @@ mod actions;
 mod agents;
 mod append;
 mod artifacts;
+mod diff;
 mod fold;
 mod journal;
 mod review;
@@ -27,6 +28,7 @@ pub use sabi::AttentionVerdictRecorded;
 
 use actions::{ActionState, ActionStep, ListingTools, PreviewState};
 use artifacts::SabiOutputSlot;
+use diff::FileDiffLoader;
 use review::ReviewCardStore;
 use sabi::SabiEvaluator;
 
@@ -97,6 +99,9 @@ pub enum ArtifactContext {
     AnalyseResult { call: u64 },
     OutputBlob { call: u64, slot: SabiOutputSlot },
     ReviewAudio { blob: Ref<Blob> },
+    PatchDiffBaseCommit { request_id: u64 },
+    PatchDiffTree { request_id: u64, is_target: bool },
+    PatchDiffBlob { request_id: u64, is_target: bool },
 }
 
 /// Ask context for reading the journal head before appending a queued journal event.
@@ -168,6 +173,7 @@ pub enum PendingEnqueue {
         held: Held<Called>,
         request: EnqueuePatch,
         main_commit: Option<Ref<Commit>>,
+        base_tree: Option<Ref<Tree>>,
         ancestors: Vec<Ref<Commit>>,
         frontier: Vec<Ref<Commit>>,
         hops_left: u32,
@@ -176,6 +182,7 @@ pub enum PendingEnqueue {
         held: Held<Called>,
         request: EnqueuePatch,
         parents: Vec<Ref<Commit>>,
+        base_tree: Option<Ref<Tree>>,
         clean: bool,
     },
     LoadingSteerArtifacts {
@@ -276,6 +283,25 @@ pub struct WorkerRecord {
     pub job: WorkerJob,
 }
 
+/// Last observed `engine/main` commit head tracked from journal `HeadMoved` events.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.queue_bridge.main_commit_head")]
+pub enum MainCommitHead {
+    #[default]
+    Unknown,
+    At(Ref<Commit>),
+}
+
+impl MainCommitHead {
+    #[must_use]
+    pub const fn commit(self) -> Option<Ref<Commit>> {
+        match self {
+            Self::Unknown => None,
+            Self::At(commit) => Some(commit),
+        }
+    }
+}
+
 /// Full metadata for one queued patch awaiting review, preview, merge, or discard.
 #[derive(Debug, Clone, PartialEq, Bound)]
 #[kind(name = "bloomery.queue_bridge.patch_record")]
@@ -284,6 +310,8 @@ pub struct PatchRecord {
     pub crate_dir: Str,
     pub commit: Ref<Commit>,
     pub parents: Vec<Ref<Commit>>,
+    pub base_commit: Option<Ref<Commit>>,
+    pub base_tree: Option<Ref<Tree>>,
     pub tree: Ref<Tree>,
     pub build: Seq,
     pub pin: Option<DeployPin>,
@@ -308,6 +336,7 @@ pub struct QueueBridge {
     next_worker_id: u64,
     next_patch_id: u64,
     calls: BTreeMap<u64, PendingEnqueue>,
+    main_commit: MainCommitHead,
     pub workers: Vec<WorkerRecord>,
     patches: Vec<PatchRecord>,
     preview_state: PreviewState,
@@ -315,6 +344,7 @@ pub struct QueueBridge {
     pending_actions: VecDeque<StageQueueAction>,
     sabi: Ephemeral<SabiEvaluator>,
     pub review_store: Ephemeral<ReviewCardStore>,
+    pub file_diffs: Ephemeral<FileDiffLoader>,
     pub agent_view: Ephemeral<AgentView>,
     schemas: Ephemeral<BTreeMap<KindId, SchemaNodes>>,
     pending_schema_entries: Ephemeral<BTreeMap<KindId, Vec<(Entry, bool)>>>,
@@ -343,6 +373,7 @@ impl QueueBridge {
             next_worker_id: 1,
             next_patch_id: 1,
             calls: BTreeMap::new(),
+            main_commit: MainCommitHead::Unknown,
             workers: Vec::new(),
             patches: Vec::new(),
             preview_state: PreviewState::Inactive,
@@ -350,6 +381,7 @@ impl QueueBridge {
             pending_actions: VecDeque::new(),
             sabi: Ephemeral::default(),
             review_store: Ephemeral::default(),
+            file_diffs: Ephemeral::default(),
             agent_view: Ephemeral::default(),
             schemas: Ephemeral::default(),
             pending_schema_entries: Ephemeral::default(),

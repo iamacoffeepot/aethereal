@@ -2,7 +2,7 @@
 //! deterministic `Merge` (`merge_branch` + `publish_build`, rebuilding cleanly on 3-way merge commits), and `Discard`
 //! with automatic Live Preview rollback.
 
-use super::{INPUT_BYTES, PendingJournalEvent, QueueBridge, ViewCheck, agents, review};
+use super::{INPUT_BYTES, PendingJournalEvent, QueueBridge, ViewCheck, agents, diff, review};
 use aethereal_actor::{Answered, Fault, Turn, path};
 use aethereal_bloomery_build::{BuildGraph, BuildStatus};
 use aethereal_bloomery_journal::{Blob, Ref, Seq};
@@ -195,6 +195,9 @@ pub fn handle_queue_action(
         StageQueueAction::ReviewAudioPreview(command) => {
             return review::handle_audio_preview_command(bridge, command, turn);
         }
+        StageQueueAction::LoadPatchFileDiff { request_id, patch_id, path } => {
+            return diff::start_load_patch_file_diff(bridge, request_id, patch_id, path, turn);
+        }
         StageQueueAction::Agent(agent_action) => {
             return agents::handle_stage_agent_action(bridge, agent_action, turn);
         }
@@ -232,6 +235,10 @@ pub fn pump_next_action(bridge: &mut QueueBridge, turn: &mut Turn<'_, QueueBridg
             }
             StageQueueAction::ReviewAudioPreview(command) => {
                 review::handle_audio_preview_command(bridge, command, turn)?;
+                false
+            }
+            StageQueueAction::LoadPatchFileDiff { request_id, patch_id, path } => {
+                diff::start_load_patch_file_diff(bridge, request_id, patch_id, path, turn)?;
                 false
             }
             StageQueueAction::Agent(agent_action) => {
