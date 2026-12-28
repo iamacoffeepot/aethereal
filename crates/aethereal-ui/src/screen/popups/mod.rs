@@ -24,7 +24,7 @@ mod tests;
 pub(super) use exit::{POPUP_ENTER_MOTION, PopupExits, SCRIM_OPACITY_SLOT};
 #[cfg(test)]
 pub(super) use layer::place;
-pub(super) use layer::{Layers, Pending, lift, past_anchor, spans};
+pub(super) use layer::{Layers, Pending, lift, past_anchor, spans, spans_into};
 
 use super::input::Heard;
 use super::orders::Orders;
@@ -263,7 +263,14 @@ fn conceal((node, flat): (&Flat<'_>, &[Flat<'_>]), ends: &[usize], surfaces: &mu
 /// The places among `flat` of the roots of the content of each open popup, `surfaces` where each stands: each child of
 /// a popup laid out in its layer.
 pub(super) fn tops(flat: &[Flat<'_>], surfaces: &[Surface]) -> Vec<usize> {
-    let mut tops = Vec::new();
+    let mut out = Vec::new();
+    tops_into(flat, surfaces, &mut out);
+
+    out
+}
+
+pub fn tops_into(flat: &[Flat<'_>], surfaces: &[Surface], tops: &mut Vec<usize>) {
+    tops.clear();
     for (at, node) in flat.iter().enumerate() {
         for child in node.children {
             let rooted = surfaces[*child].stands == Stands::Top { popup: at };
@@ -272,8 +279,6 @@ pub(super) fn tops(flat: &[Flat<'_>], surfaces: &[Surface]) -> Vec<usize> {
             }
         }
     }
-
-    tops
 }
 
 /// Returns `focus_trap` only when its target node is mounted and reachable in `flat`.

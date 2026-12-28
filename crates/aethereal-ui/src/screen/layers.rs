@@ -353,23 +353,23 @@ impl Screen {
     ///   sweep timer is armed if any dormant layers remain.
     pub(super) fn draw(
         &mut self,
-        drawn: Vec<(DrawKey, Content)>,
-        order: Vec<Slot>,
-        mut active_draws: Vec<DrawKey>,
-        mut dormant_paths: Vec<KeyPath>,
+        drawn: &mut Vec<(DrawKey, Content)>,
+        order: &mut Vec<Slot>,
+        active_draws: &mut Vec<DrawKey>,
+        dormant_paths: &mut Vec<KeyPath>,
         now: Time,
         orders: &mut Orders,
     ) {
-        if order != self.order {
-            self.order = order;
+        if *order != self.order {
+            mem::swap(&mut self.order, order);
             self.sent = Sent::Stale;
         }
         // The layers, the active draws and the dormant paths are each sorted, so one walk over all three settles every
         // layer's residency, where a search for each layer compared deep key paths a dozen times over.
         active_draws.sort_unstable();
         dormant_paths.sort_unstable();
-        let mut active = Ahead { sorted: &active_draws, next: 0 };
-        let mut dormant = Ahead { sorted: &dormant_paths, next: 0 };
+        let mut active = Ahead { sorted: active_draws, next: 0 };
+        let mut dormant = Ahead { sorted: dormant_paths, next: 0 };
         let leaving = self.layers.extract_if(.., |layer| {
             if active.reaches(&layer.key) {
                 layer.residency = Residency::Active;
@@ -386,7 +386,7 @@ impl Screen {
         self.retired.extend(leaving);
 
         let (mut next, mut fresh) = (0, Vec::new());
-        for (key, content) in drawn {
+        for (key, content) in drawn.drain(..) {
             let found = find_near(&self.layers, next, &key);
             // A new layer waits in `fresh`, so the kept layer it would go before is still next.
             next = found.map_or_else(|at| at, |at| at + 1);
@@ -431,33 +431,33 @@ impl Screen {
         });
         self.retired.extend(expired);
 
-        let mut dormant: Vec<(Time, usize)> = self
-            .layers
-            .iter()
-            .enumerate()
-            .filter_map(|(index, layer)| match layer.residency {
-                Residency::Active => None,
-                Residency::Dormant { since } => Some((since, index)),
-            })
-            .collect();
-        if dormant.len() <= MAX_DORMANT_LAYERS {
+        let dormant_count =
+            self.layers.iter().filter(|layer| matches!(layer.residency, Residency::Dormant { .. })).count();
+        if dormant_count <= MAX_DORMANT_LAYERS {
             return;
         }
-        let excess = dormant.len() - MAX_DORMANT_LAYERS;
+
+        let mut dormant = Vec::with_capacity(dormant_count);
+        for (index, layer) in self.layers.iter().enumerate() {
+            if let Residency::Dormant { since } = layer.residency {
+                dormant.push((since, index));
+            }
+        }
+
+        let excess = dormant_count - MAX_DORMANT_LAYERS;
         dormant.sort_unstable();
         let mut evict = vec![false; self.layers.len()];
         for &(_, index) in &dormant[..excess] {
             evict[index] = true;
         }
-        let mut retained = Vec::with_capacity(self.layers.len() - excess);
-        for (index, layer) in self.layers.drain(..).enumerate() {
-            if evict[index] {
-                self.retired.push(layer);
-            } else {
-                retained.push(layer);
-            }
-        }
-        self.layers = retained;
+
+        let mut index = 0_usize;
+        let evicted = self.layers.extract_if(.., |_| {
+            let drop_layer = evict[index];
+            index += 1;
+            drop_layer
+        });
+        self.retired.extend(evicted);
     }
 
     /// Arms a single sleep job for the earliest dormant layer's expiry when dormant layers exist and no sweep is

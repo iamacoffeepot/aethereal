@@ -47,18 +47,234 @@ use crate::table::{Focus, Made, Mark, Selection};
 use crate::tree::{Element, ItemKey, KeyPath, Node, Segment};
 use crate::widget::{Arrange, Axis, Jump, Keeps, Lines, Stand};
 use aethereal_math::{Rect2, Vec2};
-use core::iter;
+use core::iter::{self, FusedIterator};
+use core::ops::{Range, RangeInclusive};
+use std::vec;
 use window::items;
 
 /// How many items past those that can show a list in a scroll builds each way.
 pub const MARGIN: u32 = 2;
+
+/// Compact sorted set of item indices to build for a windowed scroll or flex section.
+///
+/// Stores the contiguous visible window plus up to three out-of-window items (focus and selection endpoints) inline on
+/// the stack so steady-state scrolling allocates zero heap buffers for item indices.
+#[derive(Debug, Clone)]
+enum PlaceSet {
+    Inline { before: [u32; 3], before_len: u8, window: Range<u32>, after: [u32; 3], after_len: u8 },
+    Spilled(Vec<u32>),
+}
+
+impl PlaceSet {
+    /// Creates an inline place set covering the contiguous range `start..end`.
+    const fn from_range(start: u32, end: u32) -> Self {
+        Self::Inline { before: [0; 3], before_len: 0, window: start..end, after: [0; 3], after_len: 0 }
+    }
+
+    /// Creates an empty inline place set.
+    const fn empty() -> Self {
+        Self::from_range(0, 0)
+    }
+
+    /// Number of distinct item indices held by this set.
+    fn len(&self) -> usize {
+        match self {
+            Self::Inline { before_len, window, after_len, .. } => {
+                usize::from(*before_len) + window.len() + usize::from(*after_len)
+            }
+            Self::Spilled(vec) => vec.len(),
+        }
+    }
+
+    /// Inserts `at` in sorted order, returning `true` when `at` was newly added.
+    fn insert(&mut self, at: u32) -> bool {
+        match self {
+            Self::Inline { before, before_len, window, after, after_len } => {
+                let in_window = at >= window.start && at < window.end;
+                if in_window {
+                    return false;
+                }
+                if at < window.start {
+                    if let Some(inserted) = insert_small(before, before_len, at) {
+                        return inserted;
+                    }
+                } else if let Some(inserted) = insert_small(after, after_len, at) {
+                    return inserted;
+                }
+                self.spill();
+                self.insert(at)
+            }
+            Self::Spilled(vec) => {
+                let pos = vec.partition_point(|place| *place < at);
+                if vec.get(pos) == Some(&at) {
+                    return false;
+                }
+                vec.insert(pos, at);
+                true
+            }
+        }
+    }
+
+    /// Merges every index in `range` into the sorted set, deduplicating automatically.
+    fn extend_range(&mut self, range: RangeInclusive<u32>) {
+        if range.is_empty() {
+            return;
+        }
+        self.spill();
+        if let Self::Spilled(vec) = self {
+            vec.extend(range);
+            vec.sort_unstable();
+            vec.dedup();
+        }
+    }
+
+    /// Converts an inline place set into a heap-backed sorted vector when extra indices overflow inline storage.
+    fn spill(&mut self) {
+        let Self::Inline { before, before_len, window, after, after_len } = self else {
+            return;
+        };
+        let b_len = usize::from(*before_len);
+        let a_len = usize::from(*after_len);
+        let mut vec = Vec::with_capacity(b_len + window.len() + a_len);
+        vec.extend_from_slice(&before[..b_len]);
+        vec.extend(window.clone());
+        vec.extend_from_slice(&after[..a_len]);
+        *self = Self::Spilled(vec);
+    }
+
+    /// Produces an owned iterator over the item indices in ascending order without borrowing `self`.
+    fn iter_places(&self) -> RowPlaces {
+        match self {
+            Self::Inline { before, before_len, window, after, after_len } => RowPlaces {
+                inner: PlaceIter::Inline {
+                    before: *before,
+                    before_pos: 0,
+                    before_len: *before_len,
+                    window: window.clone(),
+                    after: *after,
+                    after_pos: 0,
+                    after_len: *after_len,
+                },
+            },
+            Self::Spilled(vec) => RowPlaces { inner: PlaceIter::Spilled(vec.clone().into_iter()) },
+        }
+    }
+}
+
+/// Inserts `value` into a sorted 3-slot inline array; returns `Some(true)` if added, `Some(false)` if already present,
+/// or `None` if the inline array is full and must spill.
+fn insert_small(slots: &mut [u32; 3], len: &mut u8, value: u32) -> Option<bool> {
+    let count = usize::from(*len);
+    let pos = slots[..count].partition_point(|place| *place < value);
+    if pos < count && slots[pos] == value {
+        return Some(false);
+    }
+    if count == slots.len() {
+        return None;
+    }
+    slots.copy_within(pos..count, pos + 1);
+    slots[pos] = value;
+    *len += 1;
+
+    Some(true)
+}
+
+/// Backing iterator state for [`RowPlaces`].
+#[derive(Debug, Clone)]
+enum PlaceIter {
+    Inline {
+        before: [u32; 3],
+        before_pos: u8,
+        before_len: u8,
+        window: Range<u32>,
+        after: [u32; 3],
+        after_pos: u8,
+        after_len: u8,
+    },
+    Spilled(vec::IntoIter<u32>),
+}
+
+/// Owned iterator over the list indices that [`Rows`] should build in ascending order.
+#[derive(Debug, Clone)]
+pub struct RowPlaces {
+    inner: PlaceIter,
+}
+
+impl Iterator for RowPlaces {
+    type Item = usize;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let place = match &mut self.inner {
+            PlaceIter::Inline { before, before_pos, before_len, window, after, after_pos, after_len } => {
+                if *before_pos < *before_len {
+                    let value = before[usize::from(*before_pos)];
+                    *before_pos += 1;
+                    Some(value)
+                } else if let Some(value) = window.next() {
+                    Some(value)
+                } else if *after_pos < *after_len {
+                    let value = after[usize::from(*after_pos)];
+                    *after_pos += 1;
+                    Some(value)
+                } else {
+                    None
+                }
+            }
+            PlaceIter::Spilled(iter) => iter.next(),
+        };
+
+        place.map(|value| usize::try_from(value).unwrap_or(usize::MAX))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let len = self.len();
+
+        (len, Some(len))
+    }
+}
+
+impl DoubleEndedIterator for RowPlaces {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        let place = match &mut self.inner {
+            PlaceIter::Inline { before, before_pos, before_len, window, after, after_pos, after_len } => {
+                if *after_len > *after_pos {
+                    *after_len -= 1;
+                    Some(after[usize::from(*after_len)])
+                } else if let Some(value) = window.next_back() {
+                    Some(value)
+                } else if *before_len > *before_pos {
+                    *before_len -= 1;
+                    Some(before[usize::from(*before_len)])
+                } else {
+                    None
+                }
+            }
+            PlaceIter::Spilled(iter) => iter.next_back(),
+        };
+
+        place.map(|value| usize::try_from(value).unwrap_or(usize::MAX))
+    }
+}
+
+impl ExactSizeIterator for RowPlaces {
+    fn len(&self) -> usize {
+        match &self.inner {
+            PlaceIter::Inline { before_pos, before_len, window, after_pos, after_len, .. } => {
+                usize::from(*before_len - *before_pos) + window.len() + usize::from(*after_len - *after_pos)
+            }
+            PlaceIter::Spilled(iter) => iter.len(),
+        }
+    }
+}
+
+impl FusedIterator for RowPlaces {}
 
 /// What a list in a scroll builds in this view: the places of the items in its window, and of the item that has its
 /// screen's focus wherever it stands, in order; then each item built, beside its place in the list.
 #[derive(Debug)]
 pub struct Rows {
     count: u32,
-    places: Vec<u32>,
+    places: PlaceSet,
     at: Vec<u32>,
     built: Vec<Node>,
     spacers: RowSpacers,
@@ -67,17 +283,18 @@ pub struct Rows {
 impl Rows {
     /// Rows that will build the items at `places`, in a list of `count`. Each place builds one item, so the built
     /// vectors are sized for them all and never grow.
-    fn of(count: u32, places: Vec<u32>, spacers: RowSpacers) -> Self {
-        let at = Vec::with_capacity(places.len());
-        let built = Vec::with_capacity(places.len());
+    fn of(count: u32, places: PlaceSet, spacers: RowSpacers) -> Self {
+        let len = places.len();
+        let at = Vec::with_capacity(len);
+        let built = Vec::with_capacity(len);
 
         Self { count, places, at, built, spacers }
     }
 
     /// The places in the list of the items to build, in order.
     #[must_use]
-    pub fn places(&self) -> Vec<usize> {
-        self.places.iter().map(|place| usize::try_from(*place).unwrap_or(usize::MAX)).collect()
+    pub fn places(&self) -> RowPlaces {
+        self.places.iter_places()
     }
 
     /// Builds `row`, the node of the item at `at` in the list, after those built before it.
@@ -108,6 +325,21 @@ impl Rows {
                     };
                     return (Lines::Window { count: self.count, at: Vec::new() }, children);
                 }
+                let all_inside = self.at.iter().all(|&item_at| item_at >= window_start && item_at < window_end);
+                if all_inside {
+                    let spacer_count = usize::from(lead_logical_pixels > 0.0) + usize::from(tail_logical_pixels > 0.0);
+                    let mut children = Vec::with_capacity(self.built.len() + spacer_count);
+                    if lead_logical_pixels > 0.0 {
+                        children.push(spacer_node(axis, Segment::Place(0), lead_logical_pixels));
+                    }
+                    children.extend(self.built);
+                    if tail_logical_pixels > 0.0 {
+                        children.push(spacer_node(axis, Segment::Place(1), tail_logical_pixels));
+                    }
+
+                    return (Lines::Window { count: self.count, at: self.at }, children);
+                }
+
                 let mut before = Vec::new();
                 let mut inside = Vec::new();
                 let mut after = Vec::new();
@@ -245,29 +477,25 @@ impl Screen {
             },
             Windowing::Whole | Windowing::Wraps | Windowing::Every(_) => (0, count),
         };
-        let mut places: Vec<u32> = (first..end).collect();
+        let mut places = PlaceSet::from_range(first, end);
         let focused = match self.table.focus() {
             Focus::On(path) => path.item_of(list),
             Focus::Nowhere => None,
         };
-        let marked: Vec<ItemKey> = match self.table.selection() {
-            Selection::Made(made) => made.marked().filter_map(|path| path.item_of(list)).collect(),
-            Selection::Nothing => Vec::new(),
-        };
-        for key in focused.into_iter().chain(marked) {
-            if let Some(at) = held(key, found, count, &keyed) {
-                let before = places.partition_point(|place| *place < at);
-                let built = places.get(before) == Some(&at);
-                if !built {
-                    places.insert(before, at);
+        if let Some(at) = focused.and_then(|key| held(key, found, count, &keyed)) {
+            places.insert(at);
+        }
+        if let Selection::Made(made) = self.table.selection() {
+            for key in made.marked().filter_map(|path| path.item_of(list)) {
+                if let Some(at) = held(key, found, count, &keyed) {
+                    places.insert(at);
                 }
             }
-        }
-        if let (Building::Selection, Selection::Made(made)) = (self.building, self.table.selection()) {
-            let between = between(made, list, (found, count), &keyed);
-            places.extend(between);
-            places.sort_unstable();
-            places.dedup();
+            if self.building == Building::Selection {
+                if let Some(range) = between(made, list, (found, count), &keyed) {
+                    places.extend_range(range);
+                }
+            }
         }
 
         Rows::of(count, places, RowSpacers::None)
@@ -279,7 +507,7 @@ impl Screen {
     fn section_rows(&self, list: &KeyPath, axis: Axis, count: usize, key: impl Fn(usize) -> ItemKey) -> Rows {
         let count = place(count);
         if count == 0 {
-            return Rows::of(0, Vec::new(), RowSpacers::None);
+            return Rows::of(0, PlaceSet::empty(), RowSpacers::None);
         }
         let keyed = |at: u32| Segment::Item(key(usize::try_from(at).unwrap_or(usize::MAX)));
         let (window_start, window_end, mut lead_px, mut tail_px, whole_px, scale, spacers_active, section_win) =
@@ -304,40 +532,47 @@ impl Screen {
                 }
             };
 
-        let mut places: Vec<u32> = (window_start..window_end).collect();
+        let mut places = PlaceSet::from_range(window_start, window_end);
+        let mut insert_extra = |at: u32| {
+            let added = places.insert(at);
+            if !added || !spacers_active {
+                return;
+            }
+            let Some(sec) = section_win else {
+                return;
+            };
+            let pitch = sec.item_pitch(at, count);
+            if at < window_start {
+                lead_px = (lead_px - pitch).max(0.0);
+            } else if at >= window_end {
+                tail_px = (tail_px - pitch).max(0.0);
+            }
+        };
+
         let focused = match self.table.focus() {
             Focus::On(path) => path.item_of(list),
             Focus::Nowhere => None,
         };
-        let marked: Vec<ItemKey> = match self.table.selection() {
-            Selection::Made(made) => made.marked().filter_map(|path| path.item_of(list)).collect(),
-            Selection::Nothing => Vec::new(),
-        };
-        let held = focused
-            .into_iter()
-            .chain(marked)
-            .filter_map(|item_key| held_in_section(item_key, section_win, count, &keyed));
-        let unmeasured = section_win.map_or_else(Vec::new, |sec| sec.unmeasured(count));
-        for at in held.chain(unmeasured) {
-            let before = places.partition_point(|p| *p < at);
-            if places.get(before) != Some(&at) {
-                places.insert(before, at);
-                if spacers_active && let Some(sec) = section_win {
-                    let pitch = sec.item_pitch(at, count);
-                    if at < window_start {
-                        lead_px = (lead_px - pitch).max(0.0);
-                    } else if at >= window_end {
-                        tail_px = (tail_px - pitch).max(0.0);
-                    }
+        if let Some(at) = focused.and_then(|item_key| held_in_section(item_key, section_win, count, &keyed)) {
+            insert_extra(at);
+        }
+        if let Selection::Made(made) = self.table.selection() {
+            for item_key in made.marked().filter_map(|path| path.item_of(list)) {
+                if let Some(at) = held_in_section(item_key, section_win, count, &keyed) {
+                    insert_extra(at);
                 }
             }
         }
-        if let (Building::Selection, Selection::Made(made)) = (self.building, self.table.selection()) {
-            let sel_places = between_in_section(made, list, (section_win, count), &keyed);
-            if !sel_places.is_empty() {
-                places.extend(sel_places);
-                places.sort_unstable();
-                places.dedup();
+        if let Some(sec) = section_win {
+            for at in sec.unmeasured(count) {
+                insert_extra(at);
+            }
+        }
+        if self.building == Building::Selection {
+            if let Selection::Made(made) = self.table.selection() {
+                if let Some(range) = between_in_section(made, list, (section_win, count), &keyed) {
+                    places.extend_range(range);
+                }
             }
         }
 
@@ -380,9 +615,7 @@ impl Screen {
             return Stand::Unplaced;
         };
         let widget = node.widget();
-        let state = self.table.bytes(path).map_or_else(|| widget.first_state(), <[u8]>::to_vec);
-
-        widget.stand(&state)
+        self.table.bytes(path).map_or_else(|| widget.stand(&widget.first_state()), |state| widget.stand(state))
     }
 
     /// Sends the scroll at `path` to `to`: its end, or the start of the item at a place in what it holds, which the
@@ -500,11 +733,11 @@ fn between(
     list: &KeyPath,
     (found, count): (Option<&Window>, u32),
     keyed: &impl Fn(u32) -> Segment,
-) -> Vec<u32> {
+) -> Option<RangeInclusive<u32>> {
     let ours = made.scope == *list;
     let empty = count == 0;
     if !ours || empty {
-        return Vec::new();
+        return None;
     }
     let place = |mark: &Mark, missing: u32| match mark {
         Mark::Start => 0,
@@ -513,7 +746,7 @@ fn between(
     };
     let (anchor, caret) = (place(&made.anchor, 0), place(&made.caret, count - 1));
 
-    (anchor.min(caret)..=anchor.max(caret)).collect()
+    Some(anchor.min(caret)..=anchor.max(caret))
 }
 
 /// The place in a list of `count`, each keyed as `keyed` says, of the item keyed `key`, looked for outward from where the
@@ -541,9 +774,9 @@ fn between_in_section(
     list: &KeyPath,
     (section, count): (Option<&sections::SectionWindow>, u32),
     keyed: &impl Fn(u32) -> Segment,
-) -> Vec<u32> {
+) -> Option<RangeInclusive<u32>> {
     if count == 0 || (made.scope != *list && !made.scope.holds(list)) {
-        return Vec::new();
+        return None;
     }
     let place = |mark: &Mark, missing: u32| match mark {
         Mark::Start => 0,
@@ -553,7 +786,8 @@ fn between_in_section(
         }
     };
     let (anchor, caret) = (place(&made.anchor, 0), place(&made.caret, count - 1));
-    (anchor.min(caret)..=anchor.max(caret)).collect()
+
+    Some(anchor.min(caret)..=anchor.max(caret))
 }
 
 fn held(key: ItemKey, found: Option<&Window>, count: u32, keyed: &impl Fn(u32) -> Segment) -> Option<u32> {

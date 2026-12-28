@@ -1142,3 +1142,33 @@ fn scrollbar_thumb_keeps_at_least_28px_height_on_very_long_content() {
         "pressing at y = 26.0 on 50,000px content must grab the >=28px thumb in place without jumping, got {state:?}"
     );
 }
+
+#[test]
+fn place_set_inline_spill_and_reverse_iteration_preserve_sorted_order() {
+    // Catches misordered/duplicate row places, broken ExactSizeIterator/DoubleEndedIterator, or spill bugs.
+    let mut set = super::PlaceSet::from_range(10, 14);
+    assert!(!set.insert(11), "in-window item must not report newly inserted");
+    assert!(set.insert(2), "before-window item must be inserted");
+    assert!(!set.insert(2), "duplicate before-window item must be ignored");
+    assert!(set.insert(0), "earlier before-window item must sort before existing");
+    assert!(set.insert(20), "after-window item must be inserted");
+    assert!(set.insert(18), "earlier after-window item must sort before existing");
+
+    let forward = set.iter_places();
+    assert_eq!(forward.len(), 8);
+    let forward_vec: Vec<usize> = forward.collect();
+    assert_eq!(forward_vec, vec![0, 2, 10, 11, 12, 13, 18, 20]);
+
+    let backward_vec: Vec<usize> = set.iter_places().rev().collect();
+    assert_eq!(backward_vec, vec![20, 18, 13, 12, 11, 10, 2, 0]);
+
+    // Insert two more before-window items to trigger spill past the 3-slot inline buffer.
+    assert!(set.insert(1));
+    assert!(set.insert(3));
+    set.extend_range(12..=19);
+
+    let spilled_forward: Vec<usize> = set.iter_places().collect();
+    let spilled_backward: Vec<usize> = set.iter_places().rev().collect();
+    assert_eq!(spilled_forward, vec![0, 1, 2, 3, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
+    assert_eq!(spilled_backward, vec![20, 19, 18, 17, 16, 15, 14, 13, 12, 11, 10, 3, 2, 1, 0]);
+}

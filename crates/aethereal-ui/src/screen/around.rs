@@ -27,6 +27,7 @@ use aethereal_render::text::Colour;
 /// it slid it, and what they cut it to, in the screen's own coordinates; how far the coordinates it is listed in are
 /// from the screen's, and what it is cut to in them; how far it is drawn from where it was laid out, which only an open
 /// popup's content is; and whether a widget around it blocks the pointer.
+#[derive(Debug, Default)]
 pub(super) struct Around {
     shifts: Vec<Vec2>,
     clips: Vec<Rect2>,
@@ -72,23 +73,42 @@ pub(super) enum Holding {
 }
 
 impl Around {
-    /// `count` nodes, each in the screen's own coordinates, cut to `screen`, and covered by nothing, until its parent
-    /// hands it on.
-    pub(super) fn new(count: usize, screen: Rect2) -> Self {
-        Self {
-            shifts: vec![Vec2::ZERO; count],
-            clips: vec![screen; count],
-            moved: vec![Vec2::ZERO; count],
-            cuts: vec![screen; count],
-            culls: vec![grown(screen); count],
-            lifted: vec![Vec2::ZERO; count],
-            covered: vec![false; count],
-            backdrops: vec![Colour::CLEAR; count],
-            parent_hovered: vec![false; count],
-            parent_pressed: vec![false; count],
-            opacities: vec![1.0; count],
-            transforms: vec![VisualTransform::IDENTITY; count],
-        }
+    /// Resets all per-node scratch arrays in place for `count` nodes in `screen`, reusing existing heap capacities.
+    pub fn reset(&mut self, count: usize, screen: Rect2) {
+        let cull = grown(screen);
+        reset_fill(&mut self.shifts, count, Vec2::ZERO);
+        reset_fill(&mut self.clips, count, screen);
+        reset_fill(&mut self.moved, count, Vec2::ZERO);
+        reset_fill(&mut self.cuts, count, screen);
+        reset_fill(&mut self.culls, count, cull);
+        reset_fill(&mut self.lifted, count, Vec2::ZERO);
+        reset_fill(&mut self.covered, count, false);
+        reset_fill(&mut self.backdrops, count, Colour::CLEAR);
+        reset_fill(&mut self.parent_hovered, count, false);
+        reset_fill(&mut self.parent_pressed, count, false);
+        reset_fill(&mut self.opacities, count, 1.0);
+        reset_fill(&mut self.transforms, count, VisualTransform::IDENTITY);
+    }
+
+    /// Current allocated node capacity of the per-node arrays.
+    pub fn capacity(&self) -> usize {
+        self.shifts.capacity()
+    }
+
+    /// Shrinks all per-node arrays down toward `min_capacity` after sustained post-spike downsizing.
+    pub fn shrink_to(&mut self, min_capacity: usize) {
+        shrink_buf(&mut self.shifts, min_capacity);
+        shrink_buf(&mut self.clips, min_capacity);
+        shrink_buf(&mut self.moved, min_capacity);
+        shrink_buf(&mut self.cuts, min_capacity);
+        shrink_buf(&mut self.culls, min_capacity);
+        shrink_buf(&mut self.lifted, min_capacity);
+        shrink_buf(&mut self.covered, min_capacity);
+        shrink_buf(&mut self.backdrops, min_capacity);
+        shrink_buf(&mut self.parent_hovered, min_capacity);
+        shrink_buf(&mut self.parent_pressed, min_capacity);
+        shrink_buf(&mut self.opacities, min_capacity);
+        shrink_buf(&mut self.transforms, min_capacity);
     }
 
     /// Where `flat`, at `at` in tree order, laid out as `boxed` at `scale`, stands, a scroll sliding what it holds as
@@ -300,6 +320,18 @@ fn scrolled(drawing: &Laid) -> Rect2 {
 /// How far what a scroll holds may reach each way from its content box's top left, in pixels: past any window's base
 /// and any screen, and a whole number an `f32` holds exactly.
 const UNCUT: f32 = 16_777_216.0;
+
+/// Clears `buf` and fills it with `count` copies of `value`, preserving allocated capacity.
+fn reset_fill<T: Copy>(buf: &mut Vec<T>, count: usize, value: T) {
+    buf.clear();
+    buf.resize(count, value);
+}
+
+/// Clears `buf` and shrinks its allocation toward `min_capacity`.
+fn shrink_buf<T>(buf: &mut Vec<T>, min_capacity: usize) {
+    buf.clear();
+    buf.shrink_to(min_capacity);
+}
 
 /// `rect` grown by half its size on each side (the culling margin): empty when `rect` is empty.
 fn grown(rect: Rect2) -> Rect2 {

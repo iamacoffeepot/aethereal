@@ -573,7 +573,7 @@ impl<'markup> Emitter<'markup> {
         }
         let Listing { widget, children, built, lines } = listing(widget, children, listed, span);
         let (relay_setup, base_node) =
-            self.widget_node(element, &widget, &place.segment, &children, styling, scope, carries_payload, span);
+            self.widget_node(element, &widget, place, &children, styling, scope, carries_payload, span);
         let node = match lines {
             Some(lines) => quote_spanned!(span=> (#base_node).with_lines(#lines)),
             None => base_node,
@@ -618,20 +618,44 @@ impl<'markup> Emitter<'markup> {
         (event_setup, first_event_local)
     }
 
-    /// Builds the `Element::node`, `Element::styled`, or `Element::build_relayed` expression for a widget element.
+    /// Builds the `Element::node`, `Element::styled`, `Element::node_in_screen`, or `Element::build_relayed`
+    /// expression for a widget element.
     #[allow(clippy::too_many_arguments)]
     fn widget_node(
         &self,
         element: &Element,
         widget: &TokenStream,
-        segment: &TokenStream,
+        place: &Place,
         children: &TokenStream,
         styling: &Styling,
         scope: &Scope,
         carries_payload: bool,
         span: Span,
     ) -> (TokenStream, TokenStream) {
+        let segment = &place.segment;
         if !carries_payload {
+            let screen = self.owner.screen();
+            let plain_repeat = matches!(element.repeat, Repeat::Once);
+            if plain_repeat {
+                if let Some(screen) = screen {
+                    let segments = self.owner.segments(&place.path);
+                    let path_fn = quote_spanned!(span=> || ::aethereal_ui::KeyPath::of(#segments));
+                    let node = match (styling, &element.look) {
+                        (Styling::Own, Look::Unstyled) => {
+                            quote_spanned!(span=> ::aethereal_ui::node_in_screen(#widget, #segment, #children, &#screen, #path_fn))
+                        }
+                        (Styling::Own, look) => {
+                            let style = Self::look(look);
+                            quote_spanned!(span=> ::aethereal_ui::styled_in_screen(#widget, #segment, #style, #children, &#screen, #path_fn))
+                        }
+                        (Styling::Given(style), _) => {
+                            quote_spanned!(span=> ::aethereal_ui::styled_in_screen(#widget, #segment, #style, #children, &#screen, #path_fn))
+                        }
+                    };
+
+                    return (TokenStream::new(), node);
+                }
+            }
             let node = match (styling, &element.look) {
                 (Styling::Own, Look::Unstyled) => {
                     quote_spanned!(span=> ::aethereal_ui::Element::node(#widget, #segment, #children))

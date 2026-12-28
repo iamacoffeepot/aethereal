@@ -4,7 +4,7 @@
 
 use super::{
     Checkbox, NumberField, SegmentItem, SegmentItems, SegmentedControl, SplitCollapse, SplitPane, TreeItem, TreeRow,
-    TreeSelect, Vec2Field, Vec3Field, tree_scroll_style,
+    TreeSelect, TreeView, Vec2Field, Vec3Field, tree_scroll_style,
 };
 use crate::icons::Icon;
 use crate::palette::{Ink, Opacity, Palette, Surface, Theme};
@@ -791,5 +791,240 @@ fn bench_1000_row_windowed_tree_view() -> Result<(), Unheard> {
         report.avg_toggle_us,
         report.avg_toggle_orders,
     );
+    Ok(())
+}
+
+desk!(
+    struct TreeWindowDesk(Kept);
+);
+
+impl Bootstrap<TreeWindowDesk> for Windows {
+    const SECTION: &'static str = "windows";
+    type Settings = ();
+    type Needs = ();
+    type Provides = (InitialWindows,);
+
+    async fn bootstrap(
+        (): (),
+        (): (),
+        cx: &mut Bootstrapping<'_, TreeWindowDesk, Self>,
+    ) -> Result<(InitialWindows,), Unbuilt> {
+        let mut opening = Opening::new(cx.source(), cx.controller());
+        let surface = WinSurface { width: WIDTH, height: HEIGHT, scale: 1.0 };
+        let window = opening.open(text!("lattice-tree-window"), surface, Mode::Windowed, true);
+        let (config, hosting) = opening.config();
+        cx.begin(&(), config)?;
+        let windows = InitialWindows::found(cx, window.window(), &[])?;
+        cx.host().windows.push(window);
+        cx.host().ends.push(Box::new(hosting));
+        Ok((windows,))
+    }
+}
+
+impl Bootstrap<TreeWindowDesk> for Renderer {
+    const SECTION: &'static str = "renderer";
+    type Settings = ();
+    type Needs = (InitialWindows,);
+    type Provides = ();
+
+    async fn bootstrap(
+        (): (),
+        (windows,): (InitialWindows,),
+        cx: &mut Bootstrapping<'_, TreeWindowDesk, Self>,
+    ) -> Result<(), Unbuilt> {
+        let (device, queue) = wgpu::Device::noop(&wgpu::DeviceDescriptor::default());
+        let gpu = cx.hand(Gpu::new(device, queue));
+        let (front, fronting) = Front::new(FrameBudget::UNTOLD);
+        let front = cx.hand(front);
+        let (presenting, presents) = cx.controller();
+        let (mapping, mapping_requests) = cx.controller();
+        let (mapped, mapped_feed) = cx.source();
+        let (surfaced, surfaced_feed) = cx.source();
+        let drawn = vec![WindowFormat { window: windows.first().id(), format: ColourFormat::Bgra8 }];
+        let renderer =
+            RendererConfig { gpu, front, presenting, windows: drawn, mapping, mapped, surfaced, roots: Vec::new() };
+        cx.begin(&(), renderer)?;
+        let ends: [Box<dyn Any>; 5] = [
+            Box::new(fronting),
+            Box::new(presents),
+            Box::new(mapping_requests),
+            Box::new(mapped_feed),
+            Box::new(surfaced_feed),
+        ];
+        cx.host().ends.extend(ends);
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Plain)]
+#[kind(name = "lattice.studio_test.set_tree_count")]
+struct SetTreeCount(u32);
+
+#[derive(Debug, Bound)]
+#[kind(name = "lattice.studio_test.tree_window_screen")]
+struct TreeWindowScreen {
+    palette: Palette,
+    labels: Vec<Str>,
+    selected_id: u32,
+    ui: Screen,
+}
+
+aethereal_ui::view! { TreeWindowScreen, ui,
+    Column { style: studio_root(&self.palette),
+        TreeView {
+            ..,
+            name: direct_tree_view,
+            palette: self.palette,
+            rows: self.items(),
+            empty_label: "No hierarchy items",
+            select => self.on_select(),
+        }
+    }
+}
+
+impl Controls for TreeWindowScreen {}
+
+#[aethereal_ui::events]
+impl TreeWindowScreen {
+    const fn on_select(&mut self, sel: TreeSelect) {
+        self.selected_id = sel.id;
+    }
+}
+
+impl TreeWindowScreen {
+    fn items(&self) -> Vec<TreeItem> {
+        self.labels
+            .iter()
+            .enumerate()
+            .map(|(index, label)| {
+                let id = u32::try_from(index).unwrap_or(0);
+                let depth = u16::try_from(id % 4).unwrap_or(0);
+                TreeItem::new(id, depth, label.clone()).selected(id == self.selected_id)
+            })
+            .collect()
+    }
+}
+
+#[actor(with(aethereal_ui::screen))]
+impl TreeWindowScreen {
+    fn begin(config: StudioConfig, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+        let target = Target::of::<Interface>(Frame::Main(config.window));
+        let viewport = Viewport::window(WIDTH, HEIGHT, 1.0);
+        let ui = Screen::begin(target, viewport, turn)?;
+        let labels = (0..500_u32).map(|index| text!("Item {index:04}")).collect();
+        Ok(Self { palette: Palette::of(Theme::Lichen, Opacity::Solid), labels, selected_id: 0, ui })
+    }
+
+    #[tell]
+    fn set_count(&mut self, msg: SetTreeCount) -> Result<(), Fault> {
+        self.labels = (0..msg.0).map(|index| text!("Item {index:04}")).collect();
+        Ok(())
+    }
+}
+
+impl Bootstrap<TreeWindowDesk> for TreeWindowScreen {
+    const SECTION: &'static str = "tree_window";
+    type Settings = ();
+    type Needs = (InitialWindows,);
+    type Provides = ();
+
+    async fn bootstrap(
+        (): (),
+        (windows,): (InitialWindows,),
+        cx: &mut Bootstrapping<'_, TreeWindowDesk, Self>,
+    ) -> Result<(), Unbuilt> {
+        cx.begin(&(), StudioConfig { window: windows.first().id() })?;
+        Ok(())
+    }
+}
+
+#[test]
+fn tree_view_in_view_macro_windows_500_rows_automatically() -> Result<(), Unheard> {
+    // Catches TreeView eagerly building all 500 TreeRow subtrees in view! instead of windowing through Screen::rows.
+    let settings = EngineSettings { blob_bytes: 1 << 24, ..Default::default() };
+    let program = TreeWindowDesk::program()
+        .with_cycle::<(Tick, Prepare, Render)>()
+        .with_engine(settings)
+        .root::<Windows>()
+        .root::<Renderer>()
+        .root::<TreeWindowScreen>();
+    let built = program.build().map_err(|error| Unheard::Program(error.to_string()))?;
+    let mut harness = Harness::over(built)?;
+    Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(Services::none()))));
+    Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
+    let actor = harness.root::<TreeWindowScreen>();
+    harness.settle();
+    for _ in 0..4 {
+        harness.advance(Duration::from_millis(16));
+        harness.settle();
+    }
+
+    let inspected = assert_screen_clean(&harness.state(actor)?.ui);
+    let tree_path = find_named_path(&inspected, "direct_tree_view");
+    let row_prefix = format!("{tree_path}/#");
+    let initial_rows = inspected
+        .nodes
+        .iter()
+        .filter(|node| node.path.as_str().strip_prefix(row_prefix.as_str()).is_some_and(|rest| !rest.contains('/')))
+        .count();
+    assert!(initial_rows > 15 && initial_rows < 60, "expected windowed slice of 500 TreeView rows, saw {initial_rows}");
+    assert!(
+        inspected.nodes.iter().any(|node| node.text.as_str() == ("Item 0000")),
+        "top visible row must be present before scrolling"
+    );
+    assert!(
+        !inspected.nodes.iter().any(|node| node.text.as_str() == ("Item 0200")),
+        "offscreen row 200 must not be built before scrolling"
+    );
+
+    // Wheel down past row 0 and confirm the window slides to mount later items.
+    for _ in 0..10 {
+        let asked = harness.ask(
+            actor,
+            &SandboxInput {
+                action: SandboxAction::WheelAt { at: Vec2::new(200.0, 200.0), delta: Vec2::new(0.0, 240.0) },
+            },
+        )?;
+        let _ = harness.answer(asked)?;
+        harness.advance(Duration::from_millis(16));
+        harness.settle();
+    }
+    let scrolled = assert_screen_clean(&harness.state(actor)?.ui);
+    assert!(
+        !scrolled.nodes.iter().any(|node| node.text.as_str() == ("Item 0000")),
+        "row 0 must leave the windowed tree after scrolling down"
+    );
+    let scrolled_rows = scrolled
+        .nodes
+        .iter()
+        .filter(|node| node.path.as_str().strip_prefix(row_prefix.as_str()).is_some_and(|rest| !rest.contains('/')))
+        .count();
+    assert!(
+        scrolled_rows > 15 && scrolled_rows < 60,
+        "windowed slice must remain bounded after scrolling, saw {scrolled_rows}"
+    );
+    let max_visible_id = scrolled
+        .nodes
+        .iter()
+        .filter_map(|node| node.text.as_str().strip_prefix("Item ").and_then(|num| num.parse::<u32>().ok()))
+        .max()
+        .unwrap_or(0);
+    assert!(
+        max_visible_id >= 60,
+        "later rows must enter the windowed tree after scrolling down, max visible id was {max_visible_id}"
+    );
+
+    // Clearing rows renders the empty_label fallback cleanly.
+    harness.tell(actor, &SetTreeCount(0))?;
+    for _ in 0..3 {
+        harness.advance(Duration::from_millis(16));
+        harness.settle();
+    }
+    let empty = assert_screen_clean(&harness.state(actor)?.ui);
+    assert!(
+        empty.nodes.iter().any(|node| node.text.as_str() == ("No hierarchy items")),
+        "empty TreeView must render its empty_label"
+    );
+
     Ok(())
 }

@@ -25,6 +25,7 @@ use crate::tree::KeyPath;
 use crate::widget::Laid;
 use aethereal_actor::ProtocolRef;
 use aethereal_data::Bound;
+use core::mem;
 
 /// A size a child was told: the child, by the reference its size is mailed through, and the viewport it lays out to.
 #[derive(Debug, Clone, Copy, PartialEq, Bound)]
@@ -46,14 +47,14 @@ impl Screen {
     /// told that size by the layout before: a child resized, or shown again after it was left out, is told, and one
     /// moved is not. What this layout told is kept, so a child left out of it is told again when it shows, as it may
     /// have missed a change while it was hidden.
-    pub(super) fn tell(&mut self, told: Vec<Told>, orders: &mut Orders) {
-        for size in &told {
+    pub(super) fn tell(&mut self, told: &mut Vec<Told>, orders: &mut Orders) {
+        for size in told.iter() {
             let known = self.told.contains(size);
             if !known {
                 orders.tell_size(size.child, Resize { viewport: size.viewport });
             }
         }
-        self.told = told;
+        mem::swap(&mut self.told, told);
     }
 
     /// Each child the list last sent calls, by its slot's path, with the reference it is mailed through.

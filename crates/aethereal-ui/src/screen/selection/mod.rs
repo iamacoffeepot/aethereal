@@ -157,20 +157,27 @@ fn spanned(flat: &[Flat<'_>], made: &Made) -> Vec<(usize, u32, u32)> {
 
 /// What part of each of `flat`'s texts `selection` holds as it is drawn, by place in tree order, in the colour of its
 /// scope's style.
+#[cfg(test)]
 pub(super) fn parts(flat: &[Flat<'_>], selection: &Selection) -> Vec<Selected> {
-    let mut parts = vec![Selected::Nothing; flat.len()];
+    let mut out = Vec::with_capacity(flat.len());
+    parts_into(flat, selection, &mut out);
+
+    out
+}
+
+pub fn parts_into(flat: &[Flat<'_>], selection: &Selection, parts: &mut Vec<Selected>) {
+    parts.clear();
+    parts.resize(flat.len(), Selected::Nothing);
     let Selection::Made(made) = selection else {
-        return parts;
+        return;
     };
     let colour = flat.iter().find(|node| *node.path == made.scope).map(|scope| scope.node.style().colour);
     let Some(colour) = colour else {
-        return parts;
+        return;
     };
     for (at, start, end) in spanned(flat, made) {
         parts[at] = Selected::Part { start, end, colour };
     }
-
-    parts
 }
 
 /// The text `made` holds of `flat`'s texts: each one's part, joined by newlines in tree order.
