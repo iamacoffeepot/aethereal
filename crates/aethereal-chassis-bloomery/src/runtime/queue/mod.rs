@@ -36,8 +36,8 @@ use aethereal_acp::{Acp, ListProfiles, ProfileList};
 use aethereal_actor::{ActorRef, Answered, Anywhere, Fault, Held, ProtocolRef, Reply, Turn, actor, path};
 use aethereal_bloomery_acp::{AcpSessions, SessionStage, StageToolsWorker, UpdateStageTools};
 use aethereal_bloomery_journal::{
-    Advanced, Appended, ArtifactRead, Batch, Blob, EntriesRead, Entry, HeadIs, HeadRef, Journal, Listen, ReadEntries,
-    Ref, SchemaRead, Seq,
+    Advanced, Appended, ArtifactRead, Batch, Blob, EntriesRead, Entry, HeadIs, HeadRef, Journal, Listen, ProjectId,
+    ReadEntries, Ref, SchemaRead, Seq,
 };
 use aethereal_bloomery_llm::{SessionCancelled, SessionId};
 use aethereal_bloomery_programs::{
@@ -346,6 +346,7 @@ pub struct QueueBridge {
     pub review_store: Ephemeral<ReviewCardStore>,
     pub file_diffs: Ephemeral<FileDiffLoader>,
     pub agent_view: Ephemeral<AgentView>,
+    pub stage_pins: Ephemeral<BTreeMap<ProjectId, StagePinned>>,
     pub swarm_sessions: Ephemeral<BTreeSet<SessionId>>,
     schemas: Ephemeral<BTreeMap<KindId, SchemaNodes>>,
     pending_schema_entries: Ephemeral<BTreeMap<KindId, Vec<(Entry, bool)>>>,
@@ -384,6 +385,7 @@ impl QueueBridge {
             review_store: Ephemeral::default(),
             file_diffs: Ephemeral::default(),
             agent_view: Ephemeral::default(),
+            stage_pins: Ephemeral::default(),
             swarm_sessions: Ephemeral::default(),
             schemas: Ephemeral::default(),
             pending_schema_entries: Ephemeral::default(),

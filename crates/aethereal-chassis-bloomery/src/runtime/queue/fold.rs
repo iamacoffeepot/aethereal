@@ -16,7 +16,7 @@ use aethereal_bloomery_swarm::{
     SwarmTasteForkRaised, SwarmVerdictRecorded,
 };
 use aethereal_bloomery_tree::Commit;
-use aethereal_bloomery_views::{AgentCreated, AgentScope, MAIN_SOURCE};
+use aethereal_bloomery_views::{AgentCreated, AgentScope, MAIN_SOURCE, StagePinned};
 use aethereal_data::{KindId, SchemaNodes, Str, text};
 use std::collections::BTreeMap;
 
@@ -44,6 +44,10 @@ impl QueueBridge {
             .on(|event: BuildCompleted| self.on_build_completed(entry, &event))
             .on(|event: BuildFailed| self.on_build_failed(entry, &event))
             .on(|event: HeadMoved| self.on_head_moved(&event))
+            .on(|event: StagePinned| {
+                self.stage_pins.insert(event.stage, event);
+                false
+            })
             .on(|event: DomainReviewAttached| review::apply_domain_review_attached(self, &event))
             .on(|event: SwarmRunStarted| {
                 for node in &event.graph.nodes {
@@ -238,7 +242,7 @@ impl QueueBridge {
 
     fn on_build_requested(&mut self, entry: &Entry, req: &BuildRequested) -> bool {
         self.sabi.record_build_target(entry.seq, req.target.clone());
-        let stage = infer_stage_from_target(req.target.as_str());
+        let stage = self.stage_for_build_target(req.target.as_str()).map_or(StageId::Void, StageId::Project);
         let target_idx = self
             .workers
             .iter()
@@ -246,7 +250,9 @@ impl QueueBridge {
             .or_else(|| self.workers.iter().position(|w| w.origin.is_session()));
         if let Some(record) = target_idx.and_then(|idx| self.workers.get_mut(idx)) {
             record.origin.attach_build(entry.seq);
-            record.job.stage = stage;
+            if record.job.stage.is_void() && !stage.is_void() {
+                record.job.stage = stage;
+            }
             record.job.phase = WorkerPhase::Compiling;
             record.job.detail = text!("Compiling {} via Sabi", req.target);
             push_step(&mut record.job.recent_steps, text!("Build {} (#{})", req.target, entry.seq.value()));
@@ -374,13 +380,60 @@ pub fn elapsed_seconds(started_at_millis: u64, now_millis: u64) -> u32 {
     u32::try_from(delta_millis / 1000).unwrap_or(u32::MAX)
 }
 
-/// Infers a short stage tag from a compiled guest crate name (for example `aethereal-bloomery-pong` -> `pong`).
-fn infer_stage_from_target(target: &str) -> StageId {
-    match target.strip_prefix("aethereal-bloomery-").unwrap_or(target) {
-        "pong" => StageId::Project(ProjectId::PONG),
-        "sandbox" => StageId::Project(ProjectId::SANDBOX),
-        _ => StageId::Void,
+impl QueueBridge {
+    /// Matches a Sabi/Cargo build target name (such as `aethereal-bloomery-pong`) against the journal's durable
+    /// [`StagePinned`] actor kind records, never assuming hardcoded project IDs.
+    #[must_use]
+    pub fn stage_for_build_target(&self, target: &str) -> Option<ProjectId> {
+        let normalized = normalize_build_target_token(target);
+        if normalized.is_empty() {
+            return None;
+        }
+        self.stage_pins.values().find_map(|pinned| {
+            let full = pinned.kind.as_str();
+            let suffix = full.rsplit('.').next().unwrap_or(full);
+            (normalize_build_target_token(full) == normalized || normalize_build_target_token(suffix) == normalized)
+                .then_some(pinned.stage)
+        })
     }
+
+    /// Allocates the next unused [`ProjectId`] strictly above every project known to this bridge.
+    #[must_use]
+    pub fn next_unused_project_id(&self) -> ProjectId {
+        let mut next = ProjectId::new(1);
+        let bump = |project: ProjectId, acc: &mut ProjectId| {
+            *acc = (*acc).max(project.next());
+        };
+        for &project in self.stage_pins.keys() {
+            bump(project, &mut next);
+        }
+        for record in &self.patches {
+            if let Some(project) = record.patch.stage.project() {
+                bump(project, &mut next);
+            }
+        }
+        for record in &self.workers {
+            if let Some(project) = record.job.stage.project() {
+                bump(project, &mut next);
+            }
+        }
+        next
+    }
+}
+
+fn normalize_build_target_token(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let stripped = trimmed.strip_prefix("aethereal-bloomery-").unwrap_or(trimmed);
+    stripped
+        .chars()
+        .map(|ch| {
+            if ch == '-' {
+                '_'
+            } else {
+                ch.to_ascii_lowercase()
+            }
+        })
+        .collect()
 }
 
 /// Extracts a concise single-line title from a user prompt for the active worker card.

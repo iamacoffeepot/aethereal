@@ -37,9 +37,9 @@ pub use aethereal_bloomery_sandbox::Sandbox;
 #[cfg(not(target_arch = "wasm32"))]
 pub use aethereal_bloomery_scratchpad::Scratchpad;
 pub use aethereal_bloomery_stage::{
-    BackdropControl, MergeStatus, PatchDiffStats, QueuedPatch, StageAction, StageBus, StageBusCommand, StageControl,
-    StageFrameUpdate, StageGuest, StageHubSnapshot, StageRect, StageState, StageUpgradeNotice, StageUpgradeState,
-    SubscribeBackdrop, WorkerJob, WorkerPhase,
+    AllocateProjectId, BackdropControl, BindStageActor, MergeStatus, PatchDiffStats, PublishStageState, QueuedPatch,
+    StageAction, StageBus, StageBusCommand, StageControl, StageFrameUpdate, StageGuest, StageHubSnapshot, StageRect,
+    StageState, StageUpgradeNotice, StageUpgradeState, SubscribeBackdrop, WorkerJob, WorkerPhase,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use splash::{BootSplash, BootSplashConfig, BootSplashControl, DismissBootSplash, UpdateBootSplash};

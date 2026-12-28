@@ -4,11 +4,11 @@
 use crate::build::{PlanCrateGraph, RequestBuild, WaitForBuild};
 use aethereal_bloomery_build::BuildStatus;
 use aethereal_bloomery_effects::tools::{CallToolEnv as _, CallToolRequest};
-use aethereal_bloomery_journal::{Ref, Seq};
+use aethereal_bloomery_journal::{Ref, Seq, StageId};
 use aethereal_bloomery_program::{Env, FaultError, Program, ProgramName, Sampled};
 use aethereal_bloomery_tree::Tree;
 use aethereal_bloomery_tree::programs::{EditFileInput, edit_file_in, find_enclosing_crate_dir};
-use aethereal_data::{Plain, Str, text};
+use aethereal_data::{Plain, Str};
 use aethereal_tools::ToolSpec;
 
 /// Timeout budget (in milliseconds) for opportunistic Per-Edit Sabi steering checks after `edit_file`.
@@ -43,8 +43,9 @@ impl ToolSpec for CheckSteeringCadence {
 pub struct EvaluateBuildSteering {
     /// Completed Sabi build sequence number whose `AnalyseResult.outputs` hold Sabi artifacts.
     pub build: Seq,
-    /// Stage name used to resolve the stage's baseline `sabi-attention.json` snapshot.
-    pub stage: Str,
+    /// Optional target stage identifier used to resolve the stage's baseline `sabi-attention.json` snapshot; resolved
+    /// from the build's target crate when omitted.
+    pub stage: Option<StageId>,
 }
 
 /// Concise steering feedback returned by [`EvaluateBuildSteering`] for Per-Edit agent guidance.
@@ -147,18 +148,7 @@ async fn maybe_steer_rust_edit(
         return None;
     }
 
-    let stage = infer_stage_from_crate_dir(crate_dir.as_str());
-    let steer_req = EvaluateBuildSteering { build: queued.build, stage };
+    let steer_req = EvaluateBuildSteering { build: queued.build, stage: None };
     let outcome = env.call_typed(&steer_req).await.ok()?;
     outcome.findings_card
-}
-
-fn infer_stage_from_crate_dir(crate_dir: &str) -> Str {
-    let trimmed = crate_dir.trim_end_matches('/');
-    let leaf = trimmed.rsplit('/').next().unwrap_or("workspace");
-    if leaf.is_empty() {
-        Str::from_static("workspace")
-    } else {
-        text!("{leaf}")
-    }
 }

@@ -936,7 +936,7 @@ impl Desk {
                 let has_stream_preview = !stream_preview.is_empty();
                 WorkerItem {
                     id: job.id,
-                    stage: stage_display_name(job.stage, &self.stage_hub.stages),
+                    stage_label: stage_display_name(job.stage, &self.stage_hub.stages),
                     intent: job.intent.clone(),
                     phase: job.phase,
                     failed: job.phase == WorkerPhase::Failed,
@@ -976,7 +976,7 @@ impl Desk {
                 let has_sabi_row = has_override_alert || has_sabi_meta;
                 PatchItem {
                     id: patch.id,
-                    stage: stage_display_name(patch.stage, &self.stage_hub.stages),
+                    stage_label: stage_display_name(patch.stage, &self.stage_hub.stages),
                     title: patch.title.clone(),
                     files_touched: patch.files_touched.clone(),
                     clean,

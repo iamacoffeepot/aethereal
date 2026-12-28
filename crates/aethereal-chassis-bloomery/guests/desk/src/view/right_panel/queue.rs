@@ -66,7 +66,7 @@ aethereal_ui::subview! { QueuePane for Desk, ui,
                                 }
                                 Row { style: queue_row_meta,
                                     Column { show: self.show_queue_stage_pills(), style: stage_tag(self.theme),
-                                        Text { style: stage_tag_text(self.theme), text: patch.stage }
+                                        Text { style: stage_tag_text(self.theme), text: patch.stage_label }
                                     }
                                     Text { style: queue_card_files(self.theme), text: patch.files_touched }
                                     Text { show: patch.has_diff_stats, style: patch_diff_add_text(self.theme), text: patch.added_label }

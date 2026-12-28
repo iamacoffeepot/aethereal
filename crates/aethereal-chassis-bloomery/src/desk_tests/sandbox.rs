@@ -160,8 +160,8 @@ fn sandboxed_desk_clones_live_stage_bus_and_never_mutates_live_state_or_journal(
     // Seed live StageBus with a stage and a queued patch.
     harness.tell(
         bus,
-        &StageState {
-            id: aethereal_bloomery_stage::StageId::Project(aethereal_bloomery_stage::ProjectId::PONG),
+        &StageBusCommand::UpsertStageState(StageState {
+            id: aethereal_bloomery_stage::StageId::Project(aethereal_bloomery_stage::ProjectId::new(1)),
             title: Str::from_static("Live Pong"),
             summary: Str::from_static("Score 2 - 1"),
             actions: Vec::new(),
@@ -169,7 +169,7 @@ fn sandboxed_desk_clones_live_stage_bus_and_never_mutates_live_state_or_journal(
             active: true,
             tick: 10,
             is_blank: false,
-        },
+        }),
     )?;
     harness.tell(
         bus,
@@ -178,7 +178,7 @@ fn sandboxed_desk_clones_live_stage_bus_and_never_mutates_live_state_or_journal(
             workers: Vec::new(),
             patches: vec![QueuedPatch {
                 id: 42,
-                stage: aethereal_bloomery_stage::StageId::Project(aethereal_bloomery_stage::ProjectId::PONG),
+                stage: aethereal_bloomery_stage::StageId::Project(aethereal_bloomery_stage::ProjectId::new(1)),
                 title: Str::from_static("Live patch must stay untouched"),
                 summary: Str::from_static("Do not discard from sandbox"),
                 branch: aethereal_bloomery_stage::HeadRef::Branch(Str::from_static("patch-42")),
@@ -199,7 +199,7 @@ fn sandboxed_desk_clones_live_stage_bus_and_never_mutates_live_state_or_journal(
     harness.tell(
         bus,
         &StageBusCommand::SelectStage(aethereal_bloomery_stage::StageId::Project(
-            aethereal_bloomery_stage::ProjectId::PONG,
+            aethereal_bloomery_stage::ProjectId::new(1),
         )),
     )?;
     run(&mut harness, 2);

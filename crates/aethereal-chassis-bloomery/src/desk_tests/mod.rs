@@ -708,7 +708,7 @@ fn demo_pong_stage_state() -> aethereal_bloomery_stage::StageState {
     use aethereal_bloomery_stage::{ProjectId, StageAction, StageId, StageState};
 
     StageState {
-        id: StageId::Project(ProjectId::PONG),
+        id: StageId::Project(ProjectId::new(1)),
         title: Str::from_static("Pong"),
         summary: Str::from_static("Title · 0 - 0"),
         actions: vec![
@@ -728,7 +728,7 @@ fn demo_sandbox_stage_state() -> aethereal_bloomery_stage::StageState {
     use aethereal_bloomery_stage::{ProjectId, StageAction, StageId, StageState};
 
     StageState {
-        id: StageId::Project(ProjectId::SANDBOX),
+        id: StageId::Project(ProjectId::new(2)),
         title: Str::from_static("Particle Sandbox"),
         summary: Str::from_static("18 orbs · Gravity ON"),
         actions: vec![
@@ -747,12 +747,12 @@ fn report_demo_stages(harness: &mut Harness<Bench>) -> Result<(), Unheard> {
     use aethereal_bloomery_stage::{StageBus, StageBusCommand};
 
     let bus = harness.root::<StageBus>();
-    harness.tell(bus, &demo_pong_stage_state())?;
-    harness.tell(bus, &demo_sandbox_stage_state())?;
+    harness.tell(bus, &StageBusCommand::UpsertStageState(demo_pong_stage_state()))?;
+    harness.tell(bus, &StageBusCommand::UpsertStageState(demo_sandbox_stage_state()))?;
     harness.tell(
         bus,
         &StageBusCommand::SelectStage(aethereal_bloomery_stage::StageId::Project(
-            aethereal_bloomery_stage::ProjectId::PONG,
+            aethereal_bloomery_stage::ProjectId::new(1),
         )),
     )?;
     run(harness, 2);
@@ -1092,7 +1092,7 @@ fn sample_review_snapshot(
     let mut snapshot = base.clone();
     snapshot.workers = vec![WorkerJob {
         id: 1,
-        stage: aethereal_bloomery_stage::StageId::Project(aethereal_bloomery_stage::ProjectId::PONG),
+        stage: aethereal_bloomery_stage::StageId::Project(aethereal_bloomery_stage::ProjectId::new(1)),
         intent: Str::from_static("Tune paddle response curve"),
         phase: WorkerPhase::Compiling,
         detail: Str::from_static("compiling pong"),
@@ -1102,7 +1102,7 @@ fn sample_review_snapshot(
     }];
     snapshot.patches = vec![QueuedPatch {
         id: 10,
-        stage: aethereal_bloomery_stage::StageId::Project(aethereal_bloomery_stage::ProjectId::PONG),
+        stage: aethereal_bloomery_stage::StageId::Project(aethereal_bloomery_stage::ProjectId::new(1)),
         title: Str::from_static("Paddle response curve"),
         summary: Str::from_static("Smooths paddle acceleration across frames."),
         branch: aethereal_bloomery_stage::HeadRef::Branch(Str::from_static("paddle-curve")),
@@ -1341,7 +1341,7 @@ fn projects_sidebar_pushes_stage_and_supports_archiving() -> Result<(), Unheard>
     click(&mut harness, &archive_sandbox)?;
     run(&mut harness, 2);
     assert_eq!(harness.state(desk)?.archived_stages().len(), 1);
-    assert_eq!(harness.state(desk)?.archived_stages()[0], aethereal_bloomery_stage::ProjectId::SANDBOX);
+    assert_eq!(harness.state(desk)?.archived_stages()[0], aethereal_bloomery_stage::ProjectId::new(2));
 
     click(&mut harness, &DeskNode::ProjectsSidebar(ProjectsSidebarNode::ProjectsArchivedToggle).path())?;
     run(&mut harness, 2);
@@ -1369,7 +1369,7 @@ fn projects_sidebar_pushes_stage_and_supports_archiving() -> Result<(), Unheard>
     click(&mut harness, &delete_sandbox)?;
     run(&mut harness, 2);
     assert!(harness.state(desk)?.archived_stages().is_empty(), "soft-deleted project removed from archived list");
-    assert_eq!(harness.state(desk)?.deleted_stages(), &[aethereal_bloomery_stage::ProjectId::SANDBOX]);
+    assert_eq!(harness.state(desk)?.deleted_stages(), &[aethereal_bloomery_stage::ProjectId::new(2)]);
 
     click(&mut harness, &DeskNode::composer(ComposerNode::Prompt).path())?;
     type_text(&mut harness, "/restore-project 2")?;
@@ -2261,7 +2261,7 @@ fn sample_sabi_review_patch() -> aethereal_bloomery_stage::QueuedPatch {
 
     QueuedPatch {
         id: 77,
-        stage: aethereal_bloomery_stage::StageId::Project(aethereal_bloomery_stage::ProjectId::PONG),
+        stage: aethereal_bloomery_stage::StageId::Project(aethereal_bloomery_stage::ProjectId::new(1)),
         title: Str::from_static("Batch paddle trail updates"),
         summary: Str::from_static("Caches trail vertices per tick and avoids per-frame heap churn."),
         branch: aethereal_bloomery_stage::HeadRef::Branch(Str::from_static("pong-trail-batch")),
@@ -2441,7 +2441,7 @@ fn sample_stage_agents() -> Vec<aethereal_bloomery_stage::StageAgentSummary> {
         StageAgentSummary {
             id: AgentId::new(1),
             role: StageAgentRole::Agent,
-            scope: StageAgentScope::Project(ProjectId::PONG),
+            scope: StageAgentScope::Project(ProjectId::new(1)),
             title: Str::from_static("Polish Pong HUD"),
             session: AgentId::new(1).session(1),
             branch: HeadRef::DeskAgent(AgentId::new(1)),
@@ -2494,8 +2494,8 @@ fn multi_agent_switcher_stage_lens_and_degraded_banners_work_end_to_end() -> Res
     let mut harness = program()?;
     let desk = desk_of(&mut harness)?;
     let bus = harness.root::<StageBus>();
-    harness.tell(bus, &demo_pong_stage_state())?;
-    harness.tell(bus, &demo_sandbox_stage_state())?;
+    harness.tell(bus, &aethereal_bloomery_stage::StageBusCommand::UpsertStageState(demo_pong_stage_state()))?;
+    harness.tell(bus, &aethereal_bloomery_stage::StageBusCommand::UpsertStageState(demo_sandbox_stage_state()))?;
     harness.tell(
         bus,
         &StageQueueSync {
@@ -2515,7 +2515,7 @@ fn multi_agent_switcher_stage_lens_and_degraded_banners_work_end_to_end() -> Res
     harness.tell(
         bus,
         &aethereal_bloomery_stage::StageBusCommand::SelectStage(aethereal_bloomery_stage::StageId::Project(
-            aethereal_bloomery_stage::ProjectId::PONG,
+            aethereal_bloomery_stage::ProjectId::new(1),
         )),
     )?;
     run(&mut harness, 3);
@@ -2531,7 +2531,7 @@ fn multi_agent_switcher_stage_lens_and_degraded_banners_work_end_to_end() -> Res
     assert_eq!(
         state
             .project_sidebar_agents(aethereal_bloomery_stage::StageId::Project(
-                aethereal_bloomery_stage::ProjectId::PONG
+                aethereal_bloomery_stage::ProjectId::new(1)
             ))
             .len(),
         1
@@ -2584,7 +2584,7 @@ fn sample_pr4_agents() -> Vec<aethereal_bloomery_stage::StageAgentSummary> {
     agents.push(StageAgentSummary {
         id: AgentId::new(3),
         role: StageAgentRole::Agent,
-        scope: StageAgentScope::Project(ProjectId::PONG),
+        scope: StageAgentScope::Project(ProjectId::new(1)),
         title: Str::from_static("Tune Physics Tick"),
         session: AgentId::new(3).session(1),
         branch: HeadRef::DeskAgent(AgentId::new(3)),
@@ -3175,7 +3175,7 @@ fn archiving_project_archives_agents_new_project_gets_fresh_codename_and_restore
     // Seed `stage-1` (Pong) + an active project-scoped agent on `stage-1`, plus a cold-restored `stage-2`.
     harness.tell(
         bus,
-        &StageState {
+        &StageBusCommand::UpsertStageState(StageState {
             id: StageId::Project(ProjectId::new(1)),
             title: Str::from_static("Pong"),
             summary: Str::from_static("Classic Pong"),
@@ -3184,7 +3184,7 @@ fn archiving_project_archives_agents_new_project_gets_fresh_codename_and_restore
             active: true,
             tick: 0,
             is_blank: false,
-        },
+        }),
     )?;
     harness.tell(bus, &StageBusCommand::RegisterRestoredStage { id: ProjectId::new(2), title: Str::empty() })?;
     harness.tell(

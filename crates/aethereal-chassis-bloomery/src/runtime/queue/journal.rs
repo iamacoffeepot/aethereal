@@ -12,8 +12,8 @@ use super::{
 use aethereal_acp::ProfileList;
 use aethereal_actor::{Answered, Fault, Held, Turn, path};
 use aethereal_bloomery_journal::{
-    ArtifactRead, DispatchOutcome, EntriesRead, Entry, HeadRef, Journal, ProjectId, ReadArtifact, ReadEntries,
-    ReadSchema, Ref, SchemaRead, Seq, StageId,
+    ArtifactRead, DispatchOutcome, EntriesRead, Entry, HeadRef, Journal, ReadArtifact, ReadEntries, ReadSchema, Ref,
+    SchemaRead, Seq, StageId,
 };
 use aethereal_bloomery_programs::{EnqueuePatch, PatchEnqueued};
 use aethereal_bloomery_reactor::ViewQueried;
@@ -426,7 +426,12 @@ impl QueueBridge {
                 self.finish_enqueue_patch(held, request, parents, base_tree, clean, turn)
             }
             PendingEnqueue::LoadingSteerArtifacts { held, request } => {
-                let stage = parse_stage_boundary(request.stage.as_str());
+                let stage = request.stage.unwrap_or_else(|| {
+                    self.sabi
+                        .build_target(request.build)
+                        .and_then(|target| self.stage_for_build_target(target))
+                        .map_or(StageId::Void, StageId::Project)
+                });
                 let outcome = self.sabi.evaluate_build_steering(stage, artifacts);
                 let bytes = to_bytes(&outcome)?;
                 let called = Called::output(turn, bytes);
@@ -435,6 +440,34 @@ impl QueueBridge {
             }
             PendingEnqueue::CheckingBranches { .. } | PendingEnqueue::ReadingCommit { .. } => Ok(()),
         }
+    }
+
+    fn resolve_enqueue_stage(&self, branch: &HeadRef, request: &EnqueuePatch) -> StageId {
+        let crate_leaf = request
+            .crate_dir
+            .as_str()
+            .trim()
+            .trim_end_matches('/')
+            .rsplit('/')
+            .next()
+            .filter(|segment| !segment.is_empty());
+        self.agent_view
+            .agent_by_branch(branch)
+            .and_then(|agent_id| self.agent_view.detail(agent_id, 0))
+            .map(|detail| match detail.summary.scope {
+                aethereal_bloomery_views::AgentScope::General => StageId::Void,
+                aethereal_bloomery_views::AgentScope::Project(project) => StageId::Project(project),
+            })
+            .filter(|resolved| !resolved.is_void())
+            .or(request.stage)
+            .or_else(|| {
+                self.sabi
+                    .build_target(request.build)
+                    .or(crate_leaf)
+                    .and_then(|target| self.stage_for_build_target(target))
+                    .map(StageId::Project)
+            })
+            .unwrap_or(StageId::Void)
     }
 
     fn finish_enqueue_patch(
@@ -453,16 +486,7 @@ impl QueueBridge {
         };
 
         let branch = parse_head_ref_boundary(request.branch.as_str());
-        let stage = self
-            .agent_view
-            .agent_by_branch(&branch)
-            .and_then(|agent_id| self.agent_view.detail(agent_id, 0))
-            .map(|detail| match detail.summary.scope {
-                aethereal_bloomery_views::AgentScope::General => StageId::Void,
-                aethereal_bloomery_views::AgentScope::Project(project) => StageId::Project(project),
-            })
-            .filter(|resolved| !resolved.is_void())
-            .unwrap_or_else(|| parse_stage_boundary(request.stage.as_str()));
+        let stage = self.resolve_enqueue_stage(&branch, &request);
         let commit_sha = format!("{}", request.commit.digest());
         let evaluation = self.sabi.evaluate_enqueue(&request, stage, &commit_sha);
         let (cost, attention, tracked_frames) = match evaluation {
@@ -535,7 +559,7 @@ impl QueueBridge {
 
         let result = PatchEnqueued::Queued {
             patch_id,
-            stage: request.stage,
+            stage,
             files_touched: request.files_touched,
             clean,
             open_hotspots,
@@ -569,22 +593,6 @@ impl QueueBridge {
         }
         Ok(())
     }
-}
-
-fn parse_stage_boundary(raw: &str) -> StageId {
-    let trimmed = raw.trim();
-    if trimmed.eq_ignore_ascii_case("pong") {
-        return StageId::Project(ProjectId::PONG);
-    }
-    if trimmed.eq_ignore_ascii_case("sandbox") {
-        return StageId::Project(ProjectId::SANDBOX);
-    }
-    if let Ok(number) = trimmed.parse::<u32>() {
-        if number > 0 {
-            return StageId::Project(ProjectId::new(number));
-        }
-    }
-    StageId::Void
 }
 
 fn parse_head_ref_boundary(raw: &str) -> HeadRef {

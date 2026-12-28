@@ -3,7 +3,9 @@
 
 use super::QueueBridge;
 use aethereal_acp::{Acp, AcpSettings};
-use aethereal_actor::{Actor, ActorRef, Answered, Beginning, Declared, Fault, Root, Table as _, Turn, actor};
+use aethereal_actor::{
+    Actor, ActorRef, Answered, Beginning, Declared, Fault, Held, Reply, Root, Table as _, Turn, actor, path,
+};
 use aethereal_bloomery_acp::{
     AcpSessions, AcpSessionsSettings, AcpStack, CALL_STAGE_TOOL_NAME, LIST_STAGE_TOOLS_NAME,
     defaults as acp_stack_defaults,
@@ -12,14 +14,14 @@ use aethereal_bloomery_journal::{Append, Appended, Batch, Cause, Journal, Journa
 use aethereal_bloomery_llm::{AcpDriver, AgentProfileName, SessionDriver, SessionId, SessionOpened};
 use aethereal_bloomery_program::Driver;
 use aethereal_bloomery_reactor::{ReactorSettings, Reactors};
-use aethereal_bloomery_stage::{OfferStageTools, StageBus, StageToolsOffered};
+use aethereal_bloomery_stage::{BindStageActor, BoardStage, OfferStageTools, StageBus, StageGuest, StageToolsOffered};
 use aethereal_bloomery_views::{
     AgentConfig, AgentCreated, AgentId, AgentModelChoice, AgentRescoped, AgentRole, AgentScope, AgentThoughtLevel,
 };
 use aethereal_chassis_headless::Headless;
 use aethereal_chassis_headless::waiting::{self, BUDGET};
 use aethereal_data::{
-    ActorPath, Bound, Budget, JsonView, PathSegment, Plain, Str, from_bytes, read_json, text, to_bytes,
+    ActorPath, Bound, Budget, JsonView, Kind, PathSegment, Plain, Str, from_bytes, read_json, text, to_bytes,
 };
 use aethereal_mcp::Mcp;
 use aethereal_process::Processes;
@@ -27,6 +29,7 @@ use aethereal_substrate::harness::{Harness, Steps, Unheard};
 use aethereal_substrate::{EngineSettings, Host as _};
 use aethereal_tcp::Tcp;
 use aethereal_tools::{Call, Called, Caller, ToolError, ToolRouter, Toolbox, Tools};
+use core::mem;
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
@@ -94,12 +97,28 @@ struct LiveStageConfig {
 #[kind(name = "bloomery.stage_tools_test.close_stage")]
 struct CloseStage;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage_tools_test.offer_tools_now")]
+struct OfferToolsNow;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+#[kind(name = "bloomery.stage_tools_test.offering_tools")]
+struct OfferingTools;
+
+#[derive(Bound)]
+#[kind(name = "bloomery.stage_tools_test.pending_offer")]
+enum PendingOffer {
+    Idle,
+    Waiting(Held<StageToolsOffered>),
+}
+
 #[derive(Bound)]
 #[kind(name = "bloomery.stage_tools_test.live_stage")]
 struct LivePianoStage {
     version: u32,
     notes: Vec<(u8, u32)>,
     total_transpose: i32,
+    pending_offer: PendingOffer,
 }
 
 impl LivePianoStage {
@@ -135,16 +154,46 @@ impl LivePianoStage {
     }
 }
 
-#[actor(key = u64, depends(StageBus))]
+#[actor(key = u64, depends(StageBus: StageGuest))]
 impl LivePianoStage {
     #[allow(clippy::unnecessary_wraps, reason = "actor begin returns Result")]
     fn begin(config: LiveStageConfig, _: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
-        Ok(Self { version: config.version, notes: Vec::new(), total_transpose: 0 })
+        Ok(Self { version: config.version, notes: Vec::new(), total_transpose: 0, pending_offer: PendingOffer::Idle })
     }
 
     #[request]
     fn call(&mut self, call: Call, turn: &mut Turn<'_, Self>) -> Result<Called, Fault> {
         Self::router_for_version(self.version).dispatch(self, &call, turn)
+    }
+
+    #[request]
+    fn offer_tools_now(
+        &mut self,
+        _: OfferToolsNow,
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<Reply<StageToolsOffered>, Fault> {
+        let (held, later) = turn.hold();
+        self.pending_offer = PendingOffer::Waiting(held);
+        let offer =
+            OfferStageTools { tools: Self::router_for_version(self.version).sheets(), worker: turn.me().protocol() };
+        turn.to(path::<StageBus>(()).protocol::<StageGuest>()).ask(&offer, &OfferingTools)?;
+        Ok(Reply::Later(later))
+    }
+
+    #[answer]
+    fn on_tools_offered(
+        &mut self,
+        (answered, OfferingTools): (Answered<StageToolsOffered>, OfferingTools),
+        turn: &mut Turn<'_, Self>,
+    ) -> Result<(), Fault> {
+        if let PendingOffer::Waiting(held) = mem::replace(&mut self.pending_offer, PendingOffer::Idle) {
+            let reply = match answered {
+                Answered::Yes(reply) => reply,
+                Answered::No(why) => StageToolsOffered::Refused(text!("unanswered: {why:?}")),
+            };
+            turn.answer(held, &reply)?;
+        }
+        Ok(())
     }
 
     #[tell]
@@ -185,6 +234,23 @@ fn build_stage_tools_harness(label: &str) -> Result<(Harness<Headless>, Isolated
     )?;
     harness.add_root::<LivePianoStage>(&1, LiveStageConfig { version: 1 })?;
     harness.add_root::<LivePianoStage>(&2, LiveStageConfig { version: 2 })?;
+    harness.settle();
+    let bus = harness.root::<StageBus>();
+    let project_one = BoardStage::Project(aethereal_bloomery_journal::ProjectId::new(1));
+    harness.tell(
+        bus,
+        &BindStageActor {
+            actor: ActorPath::from_root(&PathSegment::new(LivePianoStage::NAME, &1_u64)),
+            stage: project_one,
+        },
+    )?;
+    harness.tell(
+        bus,
+        &BindStageActor {
+            actor: ActorPath::from_root(&PathSegment::new(LivePianoStage::NAME, &2_u64)),
+            stage: project_one,
+        },
+    )?;
     harness.settle();
     Ok((harness, dir))
 }
@@ -325,16 +391,10 @@ fn stage_tools_are_strictly_scoped_per_chat_and_callable_directly_and_via_bridge
     // Catches stage tools leaking across stages or into Void chats, broken `StageBus -> QueueBridge -> AcpSessions ->
     // Mcp` synchronization, or broken direct / `call_stage_tool` dispatch to live stage actors.
     let (mut harness, _dir) = build_stage_tools_harness("isolation")?;
-    let bus = harness.root::<StageBus>();
     let stage1_actor = keyed_root::<LivePianoStage>(&mut harness, 1);
 
     // 1. stage-1 offers piano_insert_note on StageBus.
-    let offer = OfferStageTools {
-        project: aethereal_bloomery_journal::ProjectId::new(1),
-        tools: LivePianoStage::router_for_version(1).sheets(),
-        worker: stage1_actor.protocol(),
-    };
-    let offered = harness.ask(bus, &offer)?;
+    let offered = harness.ask(stage1_actor, &OfferToolsNow)?;
     harness.settle();
     assert_eq!(harness.answer(offered)?, Answered::Yes(StageToolsOffered::Accepted { revision: 1 }));
 
@@ -441,18 +501,12 @@ fn stage_tools_hot_reload_and_withdraw_mid_session_without_chat_restart() -> Res
     // Catches mid-session hot-reload failing to withdraw old tools and offer new tools on an already-open session, or
     // ending a stage actor leaving stale tools registered in Mcp or callable through call_stage_tool.
     let (mut harness, _dir) = build_stage_tools_harness("hot_reload_and_withdraw")?;
-    let bus = harness.root::<StageBus>();
     let sessions = harness.root::<AcpSessions>();
     let stage_v1 = keyed_root::<LivePianoStage>(&mut harness, 1);
     let stage_v2 = keyed_root::<LivePianoStage>(&mut harness, 2);
 
     // 1. Register v1 (`piano_insert_note`) and open stage-1 chat session.
-    let offer_v1 = OfferStageTools {
-        project: aethereal_bloomery_journal::ProjectId::new(1),
-        tools: LivePianoStage::router_for_version(1).sheets(),
-        worker: stage_v1.protocol(),
-    };
-    let offered = harness.ask(bus, &offer_v1)?;
+    let offered = harness.ask(stage_v1, &OfferToolsNow)?;
     harness.settle();
     assert_eq!(harness.answer(offered)?, Answered::Yes(StageToolsOffered::Accepted { revision: 1 }));
 
@@ -467,12 +521,7 @@ fn stage_tools_hot_reload_and_withdraw_mid_session_without_chat_restart() -> Res
     let initial_worker_actor = harness.state(sessions)?.session_worker(&stage1_session).expect("worker alive");
 
     // 2. Hot-reload stage-1 mid-session onto stage_v2 with a brand-new tool (`piano_transpose`), zero chat restart!
-    let offer_v2 = OfferStageTools {
-        project: aethereal_bloomery_journal::ProjectId::new(1),
-        tools: LivePianoStage::router_for_version(2).sheets(),
-        worker: stage_v2.protocol(),
-    };
-    let offered_v2 = harness.ask(bus, &offer_v2)?;
+    let offered_v2 = harness.ask(stage_v2, &OfferToolsNow)?;
     harness.settle();
     assert_eq!(harness.answer(offered_v2)?, Answered::Yes(StageToolsOffered::Accepted { revision: 2 }));
 
@@ -540,12 +589,7 @@ fn stage_tools_hot_reload_and_withdraw_mid_session_without_chat_restart() -> Res
     assert!(matches!(ended_refused, Called::Refused(_)), "ended stage tool must be refused: {ended_refused:?}");
 
     // 4. Re-register on stage_v1 and verify AgentRescoped to General immediately revokes stage tools from Mcp.
-    let reoffer = OfferStageTools {
-        project: aethereal_bloomery_journal::ProjectId::new(1),
-        tools: LivePianoStage::router_for_version(1).sheets(),
-        worker: stage_v1.protocol(),
-    };
-    let reoffered = harness.ask(bus, &reoffer)?;
+    let reoffered = harness.ask(stage_v1, &OfferToolsNow)?;
     harness.settle();
     assert_eq!(harness.answer(reoffered)?, Answered::Yes(StageToolsOffered::Accepted { revision: 4 }));
     wait_until_mcp_has_tool(&mut harness, &stage1_session, "piano_insert_note", true);

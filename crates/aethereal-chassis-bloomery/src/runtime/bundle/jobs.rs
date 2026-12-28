@@ -14,10 +14,11 @@ use aethereal_bloomery_bundle::{
     ExportBloomOutcome,
 };
 use aethereal_bloomery_bundle::{BloomInspection, BundleMode, inspect_bloom};
-use aethereal_bloomery_journal::{Batch, Cause, Head, HeadRef, ProjectId};
+use aethereal_bloomery_journal::{Batch, Blob, Cause, Head, HeadRef, ProjectId};
 use aethereal_bloomery_tree::MemoryStore;
 use aethereal_bloomery_tree::archive::import_archive;
 use aethereal_bloomery_tree::{Commit, CommitWrite, LandedBlob, LandedHistory, land_tree_and_commits};
+use aethereal_bloomery_views::{StagePinLayer, StagePinned};
 use aethereal_data::{Bound, KindName, Plain, Str, text, to_bytes};
 use std::env;
 use std::fs;
@@ -129,15 +130,39 @@ fn prepare_import(path: &Path, stage: ProjectId, turn: &mut BlockingTurn<'_, Bun
         Err(why) => return LoadedFile::Failed(text!("{why}")),
     };
 
+    let mut batch_value = Batch::new();
+    let mut has_batch_events = false;
+
     let wasm = match bundle.wasm {
-        Some(bytes) => match turn.put(bytes) {
-            Ok(blob) => Some(blob),
-            Err(_) => return LoadedFile::Failed(text!("engine had no room to store bundle .wasm bytes")),
-        },
+        Some(bytes) => {
+            let wasm_ref = match batch_value.stage(&Blob(bytes.clone())) {
+                Ok(reference) => reference,
+                Err(why) => return LoadedFile::Failed(text!("failed to stage imported .wasm artifact: {why}")),
+            };
+            let persisted_pin = StagePinned {
+                stage,
+                kind: inspection.manifest.entry.actor_kind.clone(),
+                layer: match inspection.manifest.entry.layer {
+                    BloomLayer::Back => StagePinLayer::Back,
+                    BloomLayer::Board => StagePinLayer::Board,
+                    BloomLayer::Top => StagePinLayer::Top,
+                },
+                at: None,
+                modules: vec![wasm_ref],
+            };
+            if let Err(why) = batch_value.event(&persisted_pin, Cause::Seed) {
+                return LoadedFile::Failed(text!("failed to stage imported StagePinned event: {why}"));
+            }
+            has_batch_events = true;
+            match turn.put(bytes) {
+                Ok(blob) => Some(blob),
+                Err(_) => return LoadedFile::Failed(text!("engine had no room to store bundle .wasm bytes")),
+            }
+        }
         None => None,
     };
 
-    let (branch, blobs, batch) = match &bundle.source {
+    let (branch, blobs) = match &bundle.source {
         Some(tree) => {
             let head_ref = HeadRef::Project(stage);
             let symbol = match head_ref.to_symbol() {
@@ -159,7 +184,6 @@ fn prepare_import(path: &Path, stage: ProjectId, turn: &mut BlockingTurn<'_, Bun
                 Ok(commit) => commit,
                 Err(why) => return LoadedFile::Failed(text!("failed to write import commit: {why}")),
             };
-            let mut batch_value = Batch::new();
             let LandedHistory { blobs: landed, .. } = match land_tree_and_commits(&store, commit, &mut batch_value) {
                 Ok(history) => history,
                 Err(why) => return LoadedFile::Failed(text!("failed to land imported tree: {why}")),
@@ -168,6 +192,7 @@ fn prepare_import(path: &Path, stage: ProjectId, turn: &mut BlockingTurn<'_, Bun
             if let Err(why) = batch_value.event(&head.move_to(commit).into_event(), Cause::Seed) {
                 return LoadedFile::Failed(text!("failed to stage branch head move: {why}"));
             }
+            has_batch_events = true;
             let mut staged = Vec::with_capacity(landed.len());
             for LandedBlob { bytes, .. } in landed {
                 let Ok(payload) = turn.put(bytes) else {
@@ -175,16 +200,22 @@ fn prepare_import(path: &Path, stage: ProjectId, turn: &mut BlockingTurn<'_, Bun
                 };
                 staged.push(payload);
             }
-            let encoded_batch = match to_bytes(&batch_value) {
-                Ok(bytes) => bytes,
-                Err(why) => return LoadedFile::Failed(text!("failed to encode journal batch: {why}")),
-            };
-            let Ok(batch_blob) = turn.put(encoded_batch) else {
-                return LoadedFile::Failed(text!("engine had no room to store journal batch"));
-            };
-            (Some(head_ref), staged, Some(batch_blob))
+            (Some(head_ref), staged)
         }
-        None => (None, Vec::new(), None),
+        None => (None, Vec::new()),
+    };
+
+    let batch = if has_batch_events {
+        let encoded_batch = match to_bytes(&batch_value) {
+            Ok(bytes) => bytes,
+            Err(why) => return LoadedFile::Failed(text!("failed to encode journal batch: {why}")),
+        };
+        let Ok(batch_blob) = turn.put(encoded_batch) else {
+            return LoadedFile::Failed(text!("engine had no room to store journal batch"));
+        };
+        Some(batch_blob)
+    } else {
+        None
     };
 
     LoadedFile::Ready { inspection, wasm, branch, blobs, batch }

@@ -275,7 +275,7 @@ fn foundry_run_spawns_architect_with_exact_scoped_worker_tool_allowlist() -> Res
         director,
         &StartSwarmRun {
             run_id: SwarmRunId::new(22),
-            stage: WorkspaceStageId::Project(ProjectId::PONG),
+            stage: WorkspaceStageId::Project(ProjectId::new(1)),
             goal: text!("Build Lightbox widget"),
             graph,
         },
@@ -329,7 +329,7 @@ fn foundry_run_spawns_architect_with_exact_scoped_worker_tool_allowlist() -> Res
     assert_eq!(prompts[0].content.as_str(), "Build Lightbox widget");
 
     let state = harness.state(director)?;
-    assert_eq!(state.bound_session_stages.get(&expected_session), Some(&SessionStage::Project(ProjectId::PONG)));
+    assert_eq!(state.bound_session_stages.get(&expected_session), Some(&SessionStage::Project(ProjectId::new(1))));
 
     Ok(())
 }
@@ -729,7 +729,7 @@ fn pause_swarm_run_hibernates_active_slots_without_cancelling() -> Result<(), Un
         director,
         &StartSwarmRun {
             run_id: SwarmRunId::new(27),
-            stage: WorkspaceStageId::Project(ProjectId::PONG),
+            stage: WorkspaceStageId::Project(ProjectId::new(1)),
             goal: text!("Tune paddle physics"),
             graph: foundry(text!("pong-core"), Vec::new()),
         },
@@ -939,7 +939,7 @@ fn stage_bus_swarm_bridge_launch_pause_resume_directive_gate_suggestion_and_stop
     harness.tell(
         bus,
         &StageBusCommand::Swarm(StageSwarmAction::Launch {
-            stage: WorkspaceStageId::Project(ProjectId::PONG),
+            stage: WorkspaceStageId::Project(ProjectId::new(1)),
             blueprint: aethereal_bloomery_swarm::SwarmBlueprint::Foundry,
             title: Str::from_static("Pong Polish"),
             goal: Str::from_static("Tighten paddle physics and add audio"),
@@ -952,10 +952,10 @@ fn stage_bus_swarm_bridge_launch_pause_resume_directive_gate_suggestion_and_stop
     assert_eq!(after_launch.swarm.runs.len(), 1, "Launch must publish one active swarm run onto StageBus");
     let run = &after_launch.swarm.runs[0];
     let run_id = run.run_id;
-    assert_eq!(run.stage, WorkspaceStageId::Project(ProjectId::PONG));
+    assert_eq!(run.stage, WorkspaceStageId::Project(ProjectId::new(1)));
     assert_eq!(run.title.as_str(), "Pong Polish");
     assert_eq!(run.status, StageSwarmStatus::Running);
-    assert_eq!(after_launch.swarm.active_count_for_stage(WorkspaceStageId::Project(ProjectId::PONG)), 1);
+    assert_eq!(after_launch.swarm.active_count_for_stage(WorkspaceStageId::Project(ProjectId::new(1))), 1);
 
     // 2. Pause -> Resume via StageBusCommand::Swarm.
     harness.tell(bus, &StageBusCommand::Swarm(StageSwarmAction::Pause { run_id }))?;
@@ -1075,20 +1075,20 @@ fn verify_stage_bus_suggestions_archive_and_stop(
     harness.tell(bus, &StageBusCommand::Swarm(StageSwarmAction::ArchiveRun { run_id }))?;
     settle_swarm(harness);
     let archived_snap = read_stage_snapshot(harness)?;
-    assert_eq!(archived_snap.swarm.archived_count_for_stage(WorkspaceStageId::Project(ProjectId::PONG)), 1);
-    assert_eq!(archived_snap.swarm.active_count_for_stage(WorkspaceStageId::Project(ProjectId::PONG)), 0);
+    assert_eq!(archived_snap.swarm.archived_count_for_stage(WorkspaceStageId::Project(ProjectId::new(1))), 1);
+    assert_eq!(archived_snap.swarm.active_count_for_stage(WorkspaceStageId::Project(ProjectId::new(1))), 0);
 
     harness.tell(bus, &StageBusCommand::Swarm(StageSwarmAction::UnarchiveRun { run_id }))?;
     settle_swarm(harness);
     let unarchived_snap = read_stage_snapshot(harness)?;
-    assert_eq!(unarchived_snap.swarm.archived_count_for_stage(WorkspaceStageId::Project(ProjectId::PONG)), 0);
-    assert_eq!(unarchived_snap.swarm.active_count_for_stage(WorkspaceStageId::Project(ProjectId::PONG)), 1);
+    assert_eq!(unarchived_snap.swarm.archived_count_for_stage(WorkspaceStageId::Project(ProjectId::new(1))), 0);
+    assert_eq!(unarchived_snap.swarm.active_count_for_stage(WorkspaceStageId::Project(ProjectId::new(1))), 1);
 
     harness.tell(bus, &StageBusCommand::Swarm(StageSwarmAction::Stop { run_id }))?;
     settle_swarm(harness);
     let stopped_snap = read_stage_snapshot(harness)?;
     assert_eq!(stopped_snap.swarm.runs[0].status, StageSwarmStatus::Completed, "Stop must complete the swarm run");
-    assert_eq!(stopped_snap.swarm.active_count_for_stage(WorkspaceStageId::Project(ProjectId::PONG)), 0);
+    assert_eq!(stopped_snap.swarm.active_count_for_stage(WorkspaceStageId::Project(ProjectId::new(1))), 0);
     Ok(())
 }
 

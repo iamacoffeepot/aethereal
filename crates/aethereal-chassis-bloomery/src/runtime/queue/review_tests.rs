@@ -224,7 +224,7 @@ fn enqueue_sample_patch(
     tree: Ref<Tree>,
 ) -> Result<u64, Unheard> {
     let req = EnqueuePatch {
-        stage: Str::from_static("pong"),
+        stage: Some(aethereal_bloomery_journal::StageId::Project(aethereal_bloomery_journal::ProjectId::new(1))),
         title: Str::from_static("Shader & audio refinement"),
         summary: Str::from_static("Updated turntable shadows and reverb tail."),
         branch: Str::from_static(branch),
@@ -515,7 +515,7 @@ fn swarm_verdict_recorded_auto_attaches_critique_card_to_queued_patch() -> Resul
         .event(
             &SwarmRunStarted {
                 run_id: aethereal_bloomery_journal::SwarmRunId::new(1),
-                stage: aethereal_bloomery_journal::StageId::Project(aethereal_bloomery_journal::ProjectId::PONG),
+                stage: aethereal_bloomery_journal::StageId::Project(aethereal_bloomery_journal::ProjectId::new(1)),
                 goal: Str::from_static("Sculpt hero character portrait"),
                 graph,
             },

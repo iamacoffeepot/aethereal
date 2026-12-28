@@ -29,11 +29,6 @@ const STAGE_CODENAME_NOUNS: [&str; 23] = [
 pub struct ProjectId(pub u32);
 
 impl ProjectId {
-    /// Well-known built-in Pong demo project stage identifier.
-    pub const PONG: Self = Self(1);
-    /// Well-known built-in Particle Sandbox demo project stage identifier.
-    pub const SANDBOX: Self = Self(2);
-
     /// Constructs a project identifier from its 1-based ordinal number.
     #[must_use]
     pub const fn new(number: u32) -> Self {

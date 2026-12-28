@@ -128,7 +128,7 @@ impl Desk {
             let project_num = stage_id.project().map_or(1, ProjectId::number);
             let pin_label = stage_id.pin_label().unwrap_or_else(|| Str::from_static("project-1"));
             text!(
-                "[Active project: Blank stage \"{stage_title}\" (project_id: `{project_num}`). To build a new playable game/app here: create a crate under `crates/aethereal-chassis-bloomery/guests/<slug>/` (matching `guests/pong/Cargo.toml` and `src/lib.rs`, declaring `#[actor(..., depends(StageBus: StageGuest))]`, addressing `StageBus` through `path::<StageBus>(()).protocol::<StageGuest>()` to send `SubscribeStage` and `StageState {{ id: StageId::Project(ProjectId::new({project_num})), title: \"<Game Name>\", is_blank: false, .. }}`, and handling `StageControl`), compile with `plan_crate_graph` + `request_build` + `wait_for_build`, verify in `open_build_ui_sandbox`, and submit via `submit_patch` with `pin: {{ name: \"{pin_label}\", kind: \"bloomery.<slug>\", layer: \"Board\" }}`. Interactive stage screens can also implement `Tooling` and ask `path::<StageBus>(()).protocol::<StageGuest>()` with `OfferStageTools` from `begin` and `upgrade` to expose live hot-reloadable tools scoped strictly to this project's chat (`list_stage_tools` / `call_stage_tool`) without recompiling for every state edit.]\n\n{}",
+                "[Active project: Blank stage \"{stage_title}\" (project_id: `{project_num}`). To build a new playable game/app here: create a crate under `crates/aethereal-chassis-bloomery/guests/<slug>/` (matching `guests/pong/Cargo.toml` and `src/lib.rs`, declaring `#[actor(..., depends(StageBus: StageGuest))]`, addressing `StageBus` through `path::<StageBus>(()).protocol::<StageGuest>()` to send `SubscribeStage` and `PublishStageState {{ title: \"<Game Name>\", is_blank: false, .. }}` — never hardcode `STAGE_ID` or `ProjectId`, as the host assigns and persists it durably — and handling targeted `StageControl::{{SetActive, SetPaused, StepFrames, TriggerAction, SetThemeDark}}`), compile with `plan_crate_graph` + `request_build` + `wait_for_build`, verify in `open_build_ui_sandbox`, and submit via `submit_patch` with `pin: {{ name: \"{pin_label}\", kind: \"bloomery.<slug>\", layer: \"Board\" }}`. Interactive stage screens can also implement `Tooling` and ask `path::<StageBus>(()).protocol::<StageGuest>()` with `OfferStageTools {{ tools, worker }}` from `begin` and `upgrade` to expose live hot-reloadable tools scoped strictly to this project's chat (`list_stage_tools` / `call_stage_tool`) without recompiling for every state edit.]\n\n{}",
                 prompt.as_str()
             )
         } else {
@@ -591,13 +591,7 @@ impl Desk {
             }
         });
         for seq in &self.recordings {
-            let _ = write!(
-                out,
-                "\n[Recorded sequence #{} on {} ({} frames):",
-                seq.id,
-                seq.stage.as_str(),
-                seq.frames.len()
-            );
+            let _ = write!(out, "\n[Recorded sequence #{} on {} ({} frames):", seq.id, seq.stage, seq.frames.len());
             for frame in &seq.frames {
                 let pins_label = if frame.pin_labels.is_empty() {
                     String::from("none")

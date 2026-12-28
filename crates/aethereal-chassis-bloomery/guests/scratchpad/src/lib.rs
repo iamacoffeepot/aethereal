@@ -207,13 +207,13 @@ impl Scratchpad {
     #[allow(clippy::unnecessary_wraps, reason = "actor tell handler returns Result")]
     fn stage_control(&mut self, control: StageControl, _: &mut Turn<'_, Self>) -> Result<(), Fault> {
         match control {
-            StageControl::SetActiveStage(target) => {
-                self.active = target.is_scratchpad();
+            StageControl::SetActive(active) => {
+                self.active = active;
             }
             StageControl::SetThemeDark(dark) => {
                 self.theme_dark = dark;
             }
-            StageControl::SetPaused { .. } | StageControl::StepFrames { .. } | StageControl::TriggerAction { .. } => {}
+            StageControl::SetPaused(_) | StageControl::StepFrames(_) | StageControl::TriggerAction(_) => {}
         }
         Ok(())
     }

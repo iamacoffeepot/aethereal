@@ -9,7 +9,7 @@ use aethereal_actor::{Fault, Reply, Turn, path};
 use aethereal_bloomery_acp::{
     AcpSessions, BindSessionStage, HibernateSession, SessionConfig, SessionStage, SetSessionConfig, ThoughtLevel,
 };
-use aethereal_bloomery_journal::{HeadRef, ProjectId, StageId};
+use aethereal_bloomery_journal::{HeadRef, StageId};
 use aethereal_bloomery_llm::{AgentProfileName, SessionId};
 use aethereal_bloomery_programs::{
     AgentSnapshotList, AgentSpawned, AgentToolSnapshot, AgentTranscript, AgentTranscriptEntry, ListAgents,
@@ -62,7 +62,7 @@ pub fn handle_spawn_agent(
         Err(reason) => return Ok(Reply::Now(Called::Refused(reason))),
     };
 
-    let scope = parse_agent_scope_boundary(request.scope.as_deref());
+    let scope = request.scope.unwrap_or(AgentScope::General);
     let agent_id = bridge.alloc_agent_id();
     let worker_id = u64::from(agent_id.raw());
     let session = match agent_wire_session_id(agent_id.session(1)) {
@@ -71,7 +71,6 @@ pub fn handle_spawn_agent(
     };
     let branch = HeadRef::DeskAgent(agent_id);
     let title_str = truncate_utf8(title, 72);
-    let scope_label = scope.label();
     let stage = match scope {
         AgentScope::General => StageId::Void,
         AgentScope::Project(project) => StageId::Project(project),
@@ -112,7 +111,7 @@ pub fn handle_spawn_agent(
         session: Str::copy_str(session.as_str()),
         generation: 1,
         branch: branch.to_ref_name(),
-        scope: scope_label,
+        scope,
         title: title_str,
         profile: Str::copy_str(config.profile.as_str()),
     };
@@ -154,7 +153,7 @@ pub fn handle_list_agents(
             AgentToolSnapshot {
                 agent_id: u64::from(summary.agent_id.raw()),
                 role: Str::from_static(summary.role.as_str()),
-                scope: summary.scope.label(),
+                scope: summary.scope,
                 title: summary.title,
                 session: Str::copy_str(summary.session.as_str()),
                 generation: u64::from(summary.generation),
@@ -769,20 +768,4 @@ const fn agent_scope_to_session_stage(scope: AgentScope) -> SessionStage {
         AgentScope::Project(project) => SessionStage::Project(project),
         AgentScope::General => SessionStage::Unscoped,
     }
-}
-
-fn parse_agent_scope_boundary(raw: Option<&str>) -> AgentScope {
-    let Some(trimmed) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
-        return AgentScope::General;
-    };
-    if trimmed.eq_ignore_ascii_case("pong") {
-        return AgentScope::Project(ProjectId::PONG);
-    }
-    if trimmed.eq_ignore_ascii_case("sandbox") {
-        return AgentScope::Project(ProjectId::SANDBOX);
-    }
-    if let Ok(number) = trimmed.parse::<u32>() {
-        return AgentScope::from_project_number(Some(number));
-    }
-    AgentScope::General
 }

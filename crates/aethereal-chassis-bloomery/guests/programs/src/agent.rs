@@ -2,6 +2,7 @@
 
 use aethereal_bloomery_effects::tools::{CallToolEnv as _, CallToolRequest};
 use aethereal_bloomery_program::{Env, FaultError, Program, ProgramName, Sampled};
+use aethereal_bloomery_views::AgentScope;
 use aethereal_data::{Plain, Str};
 use aethereal_tools::ToolSpec;
 use alloc::vec::Vec;
@@ -12,22 +13,16 @@ use alloc::vec::Vec;
 #[kind(name = "bloomery.spawn_agent")]
 pub struct SpawnAgent {
     /// Short 4-10 word title shown in the sidebar and agent switcher (e.g. `Polish Review screen markdown`).
-    #[flag(position)]
     pub title: Str,
     /// Self-contained task instructions for the agent, including target files, X-Ray hints, and acceptance criteria.
-    #[flag(position)]
     pub prompt: Str,
-    /// Optional project scope (`desk`, `pong`, `sandbox`, `scratchpad`, or `general`). Defaults to `general`.
-    #[flag(short = 's')]
-    pub scope: Option<Str>,
+    /// Optional project scope (`AgentScope::General` or `AgentScope::Project(ProjectId)`). Defaults to `AgentScope::General`.
+    pub scope: Option<AgentScope>,
     /// Optional ACP provider profile name (e.g. `agy`, `claude`, `codex`). Defaults to `agy`.
-    #[flag(short = 'p')]
     pub profile: Option<Str>,
     /// Optional explicit model identifier for the chosen provider profile.
-    #[flag(short = 'm')]
     pub model: Option<Str>,
     /// Optional reasoning effort (`low`, `medium`, `high`, or `default`).
-    #[flag(short = 't')]
     pub thought_level: Option<Str>,
 }
 
@@ -39,7 +34,7 @@ pub struct AgentSpawned {
     pub session: Str,
     pub generation: u64,
     pub branch: Str,
-    pub scope: Str,
+    pub scope: AgentScope,
     pub title: Str,
     pub profile: Str,
 }
@@ -69,7 +64,7 @@ pub struct ListAgents {
 pub struct AgentToolSnapshot {
     pub agent_id: u64,
     pub role: Str,
-    pub scope: Str,
+    pub scope: AgentScope,
     pub title: Str,
     pub session: Str,
     pub generation: u64,
