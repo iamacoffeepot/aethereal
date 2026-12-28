@@ -533,7 +533,7 @@ impl Engine {
     /// The root of type `T` keyed `key`, which stands.
     fn keyed<T: Actor<Key = u64> + Root>(&mut self, key: u64) -> ActorRef<T> {
         let path = ActorPath::from_root(&PathSegment::new(T::NAME, &key));
-        let Some(seated) = Steps::engine(self.harness.host()).table().found(&path, DeclaredActor::of::<T>().id())
+        let Some(seated) = Steps::engine(self.harness.host()).table().found(&path, DeclaredActor::of::<T>().key())
         else {
             panic!("the root {} keyed {key} stands", T::NAME);
         };

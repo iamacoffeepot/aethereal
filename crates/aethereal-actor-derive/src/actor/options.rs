@@ -5,10 +5,32 @@ use core::mem;
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::meta::{self, ParseNestedMeta};
-use syn::parse::Parser;
+use syn::parse::{Parse, ParseStream, Parser};
 use syn::punctuated::Punctuated;
 use syn::token::Paren;
 use syn::{LitInt, LitStr, Path, Token, Type, parenthesized, parse_quote};
+
+/// One entry in `depends(…)`: either a concrete actor type (`StageBus`) or a target narrowed to a protocol
+/// (`StageBus: StageGuest`) (ADR-0022, ADR-0059).
+pub enum DepEntry {
+    /// A concrete actor type, freezing its full public handler surface.
+    Concrete(Type),
+    /// A target actor type narrowed to a protocol, freezing only that protocol's reliances.
+    Protocol { target: Type, protocol: Box<Type> },
+}
+
+impl Parse for DepEntry {
+    fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
+        let target: Type = input.parse()?;
+        if input.peek(Token![:]) {
+            let _: Token![:] = input.parse()?;
+            let protocol: Type = input.parse()?;
+            Ok(Self::Protocol { target, protocol: Box::new(protocol) })
+        } else {
+            Ok(Self::Concrete(target))
+        }
+    }
+}
 
 /// The options of an actor block, each its default when left out.
 pub struct Options {
@@ -16,8 +38,8 @@ pub struct Options {
     pub key: Type,
     /// The type it stands beneath: `Top` for a root.
     pub parent: Type,
-    /// The types it reaches by typed path.
-    pub depends: Vec<Type>,
+    /// The types (or narrowed target:protocol pairs) it reaches by typed path.
+    pub depends: Vec<DepEntry>,
     /// The types it spawns.
     pub spawns: Vec<Type>,
     /// Whose handlers it takes in beside its own.
@@ -86,7 +108,7 @@ pub enum Library {
 enum Written {
     Key(Type),
     Parent(Type),
-    Depends(Vec<Type>),
+    Depends(Vec<DepEntry>),
     Spawns(Vec<Type>),
     With(Path),
     Run(LitStr),
@@ -104,7 +126,7 @@ impl Written {
             return Ok(Self::Parent(meta.value()?.parse()?));
         }
         if meta.path.is_ident("depends") {
-            return Ok(Self::Depends(types(meta)?));
+            return Ok(Self::Depends(dep_entries(meta)?));
         }
         if meta.path.is_ident("spawns") {
             return Ok(Self::Spawns(types(meta)?));
@@ -218,6 +240,15 @@ fn nanos(millis: &LitInt) -> syn::Result<u64> {
     }
 
     count.checked_mul(1_000_000).ok_or_else(too_long)
+}
+
+/// The dependency entries in the parentheses after `depends`.
+fn dep_entries(meta: &ParseNestedMeta<'_>) -> syn::Result<Vec<DepEntry>> {
+    let content;
+    parenthesized!(content in meta.input);
+    let entries = Punctuated::<DepEntry, Token![,]>::parse_terminated(&content)?;
+
+    Ok(entries.into_iter().collect())
 }
 
 /// The types in the parentheses after `meta`'s name.

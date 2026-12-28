@@ -36,10 +36,10 @@ pub use to::{Leaves, Lives, Toward, Vantage};
 
 use crate::guard::{Anyone, Guard, Sender, SenderType};
 use crate::{
-    Actor, ActorRef, Actors, ChildOf, Children, Declared, DependsOn, Due, Effect, Ended, EngineStats, ErasedActorRef,
-    Fault, Given, Handle, Held, Instances, Keeps, Later, Level, Line, Listed, Logged, MailId, Moves, NotOwed, On,
-    ParentOf, Parented, Path, PathTo, ProtocolRef, Reachable, Receives, Recent, RecentStalls, Resource, Seated, Stage,
-    Table, Tie, Time, Unreadable, Untaken, Watchable, What, Within,
+    Actor, ActorRef, Actors, ChildOf, Children, Declared, Due, Effect, Ended, EngineStats, ErasedActorRef, Fault,
+    Findable, Given, Handle, Held, Instances, Keeps, Later, Level, Line, Listed, Logged, MailId, Moves, NotOwed, On,
+    ParentOf, Parented, ProtocolRef, Reachable, Receives, Recent, RecentStalls, Resource, Seated, Stage, Table, Tie,
+    Time, Unreadable, Untaken, Watchable, What, Within,
 };
 use crate::{Answer, Cancels, Job, JobId, Uncancellable, Unrun};
 #[cfg(feature = "std")]
@@ -809,7 +809,7 @@ impl<Me, F: Guard<Me>> Doing<'_, Me, F, SyncTurn> {
     #[must_use]
     pub fn child<C: ChildOf>(&self, parent: impl ParentOf<C>, key: &C::Key) -> Option<ActorRef<C>> {
         let segment = PathSegment::new(C::NAME, key);
-        let found = self.seat.found_child(parent.seated().id, &segment, KindId::of::<C>())?;
+        let found = self.seat.found_child(parent.seated().id, &segment, C::KEY)?;
 
         Some(ActorRef::new(found))
     }
@@ -1006,11 +1006,8 @@ impl<Me, F: Guard<Me>> Doing<'_, Me, F, SyncTurn> {
     /// when nothing live stands there, or an actor of another type does. A tool reaches a root it lists by its type
     /// so (ADR-0050).
     #[must_use]
-    pub fn found<L: ChildOf + PathTo, I>(&self, path: &Path<L>) -> Option<ActorRef<L>>
-    where
-        Me: DependsOn<L, I>,
-    {
-        self.seat.found(path.names(), KindId::of::<L>()).map(ActorRef::new)
+    pub fn found<P: Findable<Me, I>, I>(&self, path: &P) -> Option<P::Found> {
+        path.find(&Vantage::new(&self.seat))
     }
 
     /// What the actor `path` names has logged, live or ended, as the log view stood when the step began (ADR-0044).

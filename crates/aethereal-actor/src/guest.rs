@@ -47,8 +47,8 @@ use crate::{HandledList, HeldAt, TakeOverError, Upgrade, Upgrades};
 use crate::{holders, pins};
 use aethereal_data::Digest;
 use aethereal_data::{
-    ActorId, ActorPath, Budget, Decode, DecodeError, Encode, EncodeError, FieldBytes, KindId, KindName, NamedFields,
-    NamedSchema, PathSegment, Reader, SchemaNodes, Shape, from_bytes, to_bytes,
+    ActorId, ActorPath, Budget, Decode, DecodeError, Encode, EncodeError, FieldBytes, KindId, KindKey, KindName,
+    NamedFields, NamedSchema, PathSegment, Reader, SchemaNodes, Shape, from_bytes, to_bytes,
 };
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -260,11 +260,11 @@ pub struct Calls {
     /// Whether the path written at the address, of the length, names a live actor: one when it does, and then its
     /// id and seat are written at the third address, as 16 bytes.
     pub resolve: extern "C" fn(u32, u32, u32) -> u32,
-    /// The actor the path written at the address, of the length, names, when one of the kind of the id is live there,
+    /// The actor the path written at the address, of the length, names, when one of the key is live there,
     /// or the place's id in no seat: its id and seat written at the fourth address, as 16 bytes.
     pub reach: extern "C" fn(u32, u32, u64, u32),
     /// Whether the child the [`Naming`] written at the second address, of the length, names beneath the actor of the
-    /// id is live and of the kind of the second id: one when it is, and then its id and seat are written at the third
+    /// id is live and of the key: one when it is, and then its id and seat are written at the fifth
     /// address, as 16 bytes.
     pub reach_child: extern "C" fn(u64, u32, u32, u64, u32) -> u32,
     /// Whether the actor of the id is live: one when it is.
@@ -272,6 +272,9 @@ pub struct Calls {
     /// Whether the type of the actor of the id lists every kind of the ids written at the address, of the length:
     /// one when it does.
     pub lists: extern "C" fn(u64, u32, u32) -> u32,
+    /// Whether the type of the actor of the id keeps every [`Relying`] written at the address, of the length:
+    /// one when it does (ADR-0022, ADR-0054).
+    pub keeps: extern "C" fn(u64, u32, u32) -> u32,
     /// Whether the sender of the item of the batch handed in at the index sent it as the type of the id, as its host
     /// holds the stamp the engine put on it at the send: one when it did (ADR-0058).
     pub sent_is: extern "C" fn(u32, u64) -> u32,
@@ -1787,7 +1790,7 @@ impl Table for Host {
     }
 
     /// The place `path` names, asked of the host, which holds every actor's type and alone computes an id.
-    fn reach(&self, path: &ActorPath, kind: KindId) -> Seated {
+    fn reach(&self, path: &ActorPath, key: KindKey) -> Seated {
         let nowhere = Seated { id: ActorId::new(0), seat: SeatNumber::NOWHERE };
         let Ok(path) = to_bytes(path) else {
             return nowhere;
@@ -1796,7 +1799,7 @@ impl Table for Host {
         (self.calls.reach)(
             address(path.as_ptr()),
             count(path.len()),
-            u64::from_le_bytes(kind.plain_bytes()),
+            u64::from_le_bytes(key.plain_bytes()),
             address(seated.as_mut_ptr()),
         );
         let (id, seat) = seated.split_at(8);
@@ -1808,13 +1811,13 @@ impl Table for Host {
     }
 
     /// The child, asked of the host in one call out, which holds every actor's type and alone computes an id.
-    fn reach_child(&self, parent: ActorId, segment: &PathSegment, kind: KindId) -> Option<Seated> {
+    fn reach_child(&self, parent: ActorId, segment: &PathSegment, key: KindKey) -> Option<Seated> {
         let naming = to_bytes(&Naming::of(segment)).ok()?;
         let mut seated = [0u8; 16];
         let at = address(seated.as_mut_ptr());
-        let kind = u64::from_le_bytes(kind.plain_bytes());
+        let key = u64::from_le_bytes(key.plain_bytes());
         let is_live =
-            (self.calls.reach_child)(parent.bits(), address(naming.as_ptr()), count(naming.len()), kind, at) == 1;
+            (self.calls.reach_child)(parent.bits(), address(naming.as_ptr()), count(naming.len()), key, at) == 1;
         if !is_live {
             return None;
         }
@@ -1841,6 +1844,23 @@ impl Table for Host {
         };
 
         (self.calls.lists)(id.bits(), address(kinds.as_ptr()), count(kinds.len())) == 1
+    }
+
+    /// Whether the type of the actor `id` stands for keeps every reliance in `relying`, asked of the host in
+    /// stack-buffered chunks of up to 64 reliances without recording a holder reliance (ADR-0022, ADR-0054).
+    fn keeps(&self, id: ActorId, relying: &[Relying]) -> bool {
+        if relying.is_empty() {
+            return self.is_live(id);
+        }
+        for chunk in relying.chunks(64) {
+            let mut written = [MaybeUninit::uninit(); Relying::ROOM];
+            let len = Relying::write_all(chunk, &mut written);
+            if (self.calls.keeps)(id.bits(), address(written.as_ptr().cast()), count(len)) != 1 {
+                return false;
+            }
+        }
+
+        true
     }
 
     /// Asks the host whether the type of the actor `id` stands for keeps every kind `proving` reads, or it has ended,
@@ -2035,10 +2055,11 @@ macro_rules! guest {
                 safe fn aethereal_child_seat(id: u64) -> u64;
                 safe fn aethereal_has_made(id: u64) -> u32;
                 safe fn aethereal_resolve(path: u32, len: u32, seated: u32) -> u32;
-                safe fn aethereal_reach(path: u32, len: u32, kind: u64, seated: u32);
-                safe fn aethereal_reach_child(parent: u64, naming: u32, len: u32, kind: u64, seated: u32) -> u32;
+                safe fn aethereal_reach(path: u32, len: u32, key: u64, seated: u32);
+                safe fn aethereal_reach_child(parent: u64, naming: u32, len: u32, key: u64, seated: u32) -> u32;
                 safe fn aethereal_is_live(id: u64) -> u32;
                 safe fn aethereal_lists(id: u64, kinds: u32, len: u32) -> u32;
+                safe fn aethereal_keeps(id: u64, relying: u32, len: u32) -> u32;
                 safe fn aethereal_sent_is(item: u32, actor_type: u64) -> u32;
                 safe fn aethereal_sent_proves(item: u32, source: u64, relying: u32, len: u32) -> u32;
                 safe fn aethereal_proves(turn: u32, by: u64, id: u64, relying: u32, len: u32) -> u32;
@@ -2089,6 +2110,7 @@ macro_rules! guest {
                 reach_child: aethereal_reach_child,
                 is_live: aethereal_is_live,
                 lists: aethereal_lists,
+                keeps: aethereal_keeps,
                 sent_is: aethereal_sent_is,
                 sent_proves: aethereal_sent_proves,
                 proves: aethereal_proves,

@@ -9,9 +9,12 @@ mod state;
 #[cfg(test)]
 mod tests;
 
-use crate::{AnsweredWith, Beneath, Declared, DeclaredRef, Handler, Spawner, StateSchema, TypeSegment, Unfit};
+use crate::{
+    AnsweredWith, Beneath, Declared, DeclaredRef, Handler, Relying, RelyingSlice, Spawner, StateSchema, TypeSegment,
+    Unfit,
+};
 use aethereal_data::constant::{count, put, text};
-use aethereal_data::{Budget, Keyed, KindId, KindName, Plain, SchemaNodes, Shape, from_bytes};
+use aethereal_data::{Budget, Keyed, KindId, KindKey, KindName, Plain, SchemaNodes, Shape, from_bytes};
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
@@ -23,6 +26,8 @@ pub const NAME: &str = "aethereal.declared";
 pub struct Made {
     pub name: KindName,
     pub id: KindId,
+    /// The type's key: name-based for named non-generic actors, id-based for generic actors (ADR-0006, ADR-0022).
+    pub key: KindKey,
     /// The kind an actor of it is configured by (ADR-0059).
     pub config: KindId,
     pub keyed: Key,
@@ -64,20 +69,28 @@ pub enum Spawned {
     Type { id: KindId },
 }
 
-/// The typed path to a type a type depends on, as a section holds it: its last segment, then those above it to its
-/// root (ADR-0059).
+/// The typed path to a type a type depends on, as a section holds it: its last segment, those above it to its
+/// root, and the frozen protocol reliances expected of the actor at `last` (ADR-0022, ADR-0059).
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 pub struct Depended {
     pub last: Segment,
     pub above: Vec<Segment>,
+    pub relying: Vec<Expected>,
 }
 
 /// One segment of a typed path, as a section holds it.
 #[derive(Debug, Clone, PartialEq, Eq, Plain)]
 pub struct Segment {
     pub name: KindName,
-    pub kind: KindId,
+    pub key: KindKey,
     pub keyed: Key,
+}
+
+/// One protocol reliance frozen onto a dependency in a guest section: a message kind and its optional answer kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Plain)]
+pub struct Expected {
+    pub kind: KindId,
+    pub answers: Answers,
 }
 
 /// What a handler handles, as a section holds it: for mail of a kind, with what it answers with (ADR-0059), and for
@@ -168,7 +181,10 @@ pub fn of(declared: &Declared) -> Vec<u8> {
 /// another layout than its id's.
 pub fn read(section: &[u8], budget: &mut Budget) -> Result<Vec<Made>, Unfit> {
     let made = from_bytes::<Vec<Made>>(section, budget).map_err(|_| Unfit::Undeclared)?;
-    let misstated = made.iter().find(|made| !made.states_its_layout());
+    if made.iter().any(|entry| !entry.has_valid_answers()) {
+        return Err(Unfit::Undeclared);
+    }
+    let misstated = made.iter().find(|entry| !entry.states_its_layout() || !entry.states_its_key());
     if let Some(misstated) = misstated {
         return Err(Unfit::Misstated(misstated.name.clone()));
     }
@@ -195,6 +211,7 @@ const fn write<const ROOM: usize>(types: &[&Declared], out: &mut [u8]) -> usize 
 const fn declared_type_header(out: &mut [u8], at: usize, declared: &Declared) -> usize {
     let mut at = name(out, at, declared.name());
     at = id(out, at, declared.id());
+    at = key(out, at, declared.key());
     at = id(out, at, declared.config());
     at = match declared.keyed() {
         Keyed::Singleton => count(out, at, 0),
@@ -249,6 +266,7 @@ fn depends_any(out: &mut [u8], at: usize, depends: crate::DependsIter<'_>) -> us
             at = segment(out, at, above);
             below = above;
         }
+        at = relying(out, at, last.relying.as_slice());
     }
 
     at
@@ -287,6 +305,10 @@ const fn id(out: &mut [u8], at: usize, id: KindId) -> usize {
     put(out, at, &id.plain_bytes())
 }
 
+const fn key(out: &mut [u8], at: usize, key: KindKey) -> usize {
+    put(out, at, &key.plain_bytes())
+}
+
 const fn name(out: &mut [u8], at: usize, name: &KindName) -> usize {
     text(out, at, name.as_str())
 }
@@ -305,6 +327,20 @@ const fn depends(out: &mut [u8], at: usize, depends: &[&TypeSegment]) -> usize {
             at = segment(out, at, above);
             below = above;
         }
+        at = relying(out, at, last.relying.built());
+        index += 1;
+    }
+
+    at
+}
+
+/// Writes each frozen protocol reliance of a dependency, as [`Depended::relying`] reads them.
+const fn relying(out: &mut [u8], at: usize, entries: &[Relying]) -> usize {
+    let mut at = count(out, at, entries.len());
+    let mut index = 0;
+    while index < entries.len() {
+        at = id(out, at, entries[index].kind);
+        at = answer(out, at, entries[index].answer);
         index += 1;
     }
 
@@ -347,10 +383,10 @@ const fn answer(out: &mut [u8], at: usize, answer: AnsweredWith) -> usize {
     }
 }
 
-/// Writes one segment of a typed path: its type's name and kind, and whether it is keyed, as [`Segment`] reads them.
+/// Writes one segment of a typed path: its type's name and key, and whether it is keyed, as [`Segment`] reads them.
 const fn segment(out: &mut [u8], at: usize, segment: &TypeSegment) -> usize {
     let at = name(out, at, &segment.name);
-    let at = id(out, at, segment.kind);
+    let at = key(out, at, segment.key);
     let keyed = match segment.keyed {
         Keyed::Singleton => 0,
         Keyed::Instanced => 1,
@@ -400,6 +436,26 @@ impl Made {
         KindId::from_description(&self.name, &self.state) == self.id
     }
 
+    /// Whether its key is either its name-based key or its id-based key (ADR-0006).
+    fn states_its_key(&self) -> bool {
+        self.key == KindKey::name(&self.name) || self.key == KindKey::id(self.id)
+    }
+
+    /// Whether every answer id in its handlers and dependency reliances is a real kind id (never the internal sentinel).
+    fn has_valid_answers(&self) -> bool {
+        let valid = |answers: Answers| match answers {
+            Answers::Nothing => true,
+            Answers::Kind { id } => AnsweredWith::named(id).is_some(),
+        };
+        let handlers_ok = self.handlers.iter().all(|handled| match handled {
+            Handled::Kind { answers, .. } => valid(*answers),
+            Handled::Ended | Handled::Others | Handled::Answer { .. } | Handled::Stage { .. } => true,
+        });
+        let depends_ok = self.depends.iter().all(|dep| dep.relying.iter().all(|exp| valid(exp.answers)));
+
+        handlers_ok && depends_ok
+    }
+
     /// What the type declares, as the engine reads it, owned in a reference-counted handle freed once its blob and
     /// actors unload (ADR-0015).
     #[must_use]
@@ -432,8 +488,7 @@ impl Made {
             Spawned::Own => Spawner::Own,
             Spawned::Type { id } => Spawner::Type(id),
         };
-        let depends: Box<[TypeSegment]> =
-            self.depends.iter().map(|depended| build_path(&depended.last, &depended.above)).collect();
+        let depends: Box<[TypeSegment]> = self.depends.iter().map(build_path).collect();
         let spawns: Box<[KindId]> = self.spawns.clone().into_boxed_slice();
         let state = StateSchema::Read(Box::new(self.state.clone()));
         let (blocking, deadline_nanos) = match self.turns {
@@ -443,6 +498,7 @@ impl Made {
         let declared = Declared::from_guest(
             self.name.clone(),
             self.id,
+            self.key,
             state,
             self.config,
             keyed,
@@ -457,20 +513,29 @@ impl Made {
     }
 }
 
-/// The path whose last segment is `last`, and those above it to its root are `above`, owned by its declaration.
-fn build_path(last: &Segment, above: &[Segment]) -> TypeSegment {
-    let beneath =
-        above.iter().rev().fold(Beneath::Top, |beneath, above| Beneath::Owned(Box::new(build_segment(above, beneath))));
+/// The path `depended` spells, owned by its declaration, with its frozen protocol reliances on the leaf segment.
+fn build_path(depended: &Depended) -> TypeSegment {
+    let beneath = depended.above.iter().rev().fold(Beneath::Top, |beneath, above| {
+        Beneath::Owned(Box::new(build_segment(above, beneath, RelyingSlice::Static(&[]))))
+    });
+    let relying: Box<[Relying]> = depended
+        .relying
+        .iter()
+        .map(|expected| match expected.answers {
+            Answers::Nothing => Relying::told(expected.kind),
+            Answers::Kind { id } => Relying { kind: expected.kind, answer: AnsweredWith::kind(id) },
+        })
+        .collect();
 
-    build_segment(last, beneath)
+    build_segment(&depended.last, beneath, RelyingSlice::Owned(relying))
 }
 
 /// One segment of a typed path, standing beneath `beneath`, owned by its declaration.
-fn build_segment(segment: &Segment, beneath: Beneath) -> TypeSegment {
+fn build_segment(segment: &Segment, beneath: Beneath, relying: RelyingSlice) -> TypeSegment {
     let keyed = match segment.keyed {
         Key::Singleton => Keyed::Singleton,
         Key::Instanced => Keyed::Instanced,
     };
 
-    TypeSegment { name: segment.name.clone(), kind: segment.kind, keyed, beneath }
+    TypeSegment { name: segment.name.clone(), key: segment.key, keyed, beneath, relying }
 }

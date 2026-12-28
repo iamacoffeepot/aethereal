@@ -933,9 +933,9 @@ fn a_child_is_found_in_the_table_only_of_its_kind() {
     let three = PathSegment::new(Node::NAME, &3u64);
     let child = seated(&engine, child_id(root, &two));
 
-    assert_eq!(Table::reach_child(engine.table(), root, &two, KindId::of::<Node>()), Some(child));
-    assert_eq!(Table::reach_child(engine.table(), root, &two, KindId::of::<Note>()), None);
-    assert_eq!(Table::reach_child(engine.table(), root, &three, KindId::of::<Node>()), None);
+    assert_eq!(Table::reach_child(engine.table(), root, &two, Node::KEY), Some(child));
+    assert_eq!(Table::reach_child(engine.table(), root, &two, Note::KEY), None);
+    assert_eq!(Table::reach_child(engine.table(), root, &three, Node::KEY), None);
 }
 
 #[test]
@@ -1395,7 +1395,7 @@ fn run_sees_its_own_spawns_and_endings_and_no_other_turn_does() {
         child.id.bits(),
         (child_path.clone(), child.seat, aethereal_actor::DeclaredRef::from_static(Declared::of::<Node>())),
     );
-    let node = KindId::of::<Node>();
+    let node = Node::KEY;
     let nowhere = |path: &ActorPath| Seated { id: path_id(path), seat: SeatNumber::NOWHERE };
 
     let in_run = Since {
@@ -1416,10 +1416,10 @@ fn run_sees_its_own_spawns_and_endings_and_no_other_turn_does() {
     assert_eq!(Table::resolve(&in_run, &root_path), None);
     assert!(!Table::is_live(&in_run, root));
     assert_eq!(Table::reach(&in_run, &child_path, node), child);
-    assert_eq!(Table::reach(&in_run, &child_path, KindId::of::<Note>()), nowhere(&child_path));
+    assert_eq!(Table::reach(&in_run, &child_path, Note::KEY), nowhere(&child_path));
     assert_eq!(Table::reach(&in_run, &root_path, node), nowhere(&root_path));
     assert_eq!(Table::reach_child(&in_run, root, &segment, node), Some(child));
-    assert_eq!(Table::reach_child(&in_run, root, &segment, KindId::of::<Note>()), None);
+    assert_eq!(Table::reach_child(&in_run, root, &segment, Note::KEY), None);
 
     let outside = Since {
         table: engine.table(),
@@ -1453,7 +1453,7 @@ fn a_child_that_ended_in_a_run_is_not_found_by_its_later_turns() {
     let mut run = fuse::Run::default();
     run.end(child.id);
     let stood = ByActor::default();
-    let node = KindId::of::<Node>();
+    let node = Node::KEY;
     let since = |sees| Since {
         table: engine.table(),
         stood: &stood,
@@ -2930,5 +2930,364 @@ mod adaptive_aside {
         for key in (0_u64..24).chain(100_u64..124) {
             assert_eq!(burst_leaf_seat(&one, key), burst_leaf_seat(&four, key), "child {key} seat matches");
         }
+    }
+}
+
+mod path_compat {
+    use super::*;
+    use aethereal_actor::{Answered, ProtocolRef, protocol};
+    use aethereal_data::{Kind, KindKey, Plain, Str, text};
+
+    #[derive(Plain)]
+    #[kind(name = "aether.test.compat.ping")]
+    struct CompatPing {
+        value: u32,
+    }
+
+    #[derive(Plain)]
+    #[kind(name = "aether.test.compat.ask")]
+    struct CompatAsk {
+        value: u32,
+    }
+
+    #[derive(Plain)]
+    #[kind(name = "aether.test.compat.reply")]
+    struct CompatReply {
+        doubled: u32,
+    }
+
+    #[derive(Plain)]
+    #[kind(name = "aether.test.compat.extra")]
+    struct CompatExtra;
+
+    #[derive(Plain)]
+    #[kind(name = "aether.test.compat.new_cmd")]
+    struct CompatNewCmd;
+
+    #[protocol(CompatAsk(answers = CompatReply))]
+    struct CompatAskProto;
+
+    #[derive(Plain, Default)]
+    #[kind(name = "aether.test.compat.root")]
+    struct RootV1 {
+        base: u32,
+    }
+
+    #[actor]
+    impl RootV1 {
+        fn begin(root: Self) -> Result<Self, Fault> {
+            Ok(root)
+        }
+
+        #[tell]
+        fn ping(&mut self, ping: CompatPing) -> Result<(), Fault> {
+            self.base += ping.value;
+
+            Ok(())
+        }
+
+        #[request]
+        fn ask(&mut self, ask: CompatAsk) -> Result<CompatReply, Fault> {
+            Ok(CompatReply { doubled: ask.value * 2 + self.base })
+        }
+
+        #[tell]
+        fn extra(&mut self, _: CompatExtra) -> Result<(), Fault> {
+            Ok(())
+        }
+    }
+
+    #[derive(Plain, Default)]
+    #[kind(name = "aether.test.compat.root")]
+    struct RootV2ExtraFieldAndHandler {
+        base: u32,
+        extra_private: Str,
+    }
+
+    #[actor]
+    impl RootV2ExtraFieldAndHandler {
+        fn begin(root: Self) -> Result<Self, Fault> {
+            Ok(root)
+        }
+
+        #[tell]
+        fn ping(&mut self, ping: CompatPing) -> Result<(), Fault> {
+            self.base += ping.value;
+
+            Ok(())
+        }
+
+        #[request]
+        fn ask(&mut self, ask: CompatAsk) -> Result<CompatReply, Fault> {
+            Ok(CompatReply { doubled: ask.value * 2 + self.base })
+        }
+
+        #[tell]
+        fn extra(&mut self, _: CompatExtra) -> Result<(), Fault> {
+            self.extra_private = text!("seen");
+
+            Ok(())
+        }
+
+        #[tell]
+        fn new_cmd(&mut self, _: CompatNewCmd) -> Result<(), Fault> {
+            Ok(())
+        }
+    }
+
+    #[derive(Plain, Default)]
+    #[kind(name = "aether.test.compat.root")]
+    struct RootV2DroppedExtra {
+        base: u32,
+    }
+
+    #[actor]
+    impl RootV2DroppedExtra {
+        fn begin(root: Self) -> Result<Self, Fault> {
+            Ok(root)
+        }
+
+        #[tell]
+        fn ping(&mut self, ping: CompatPing) -> Result<(), Fault> {
+            self.base += ping.value;
+
+            Ok(())
+        }
+
+        #[request]
+        fn ask(&mut self, ask: CompatAsk) -> Result<CompatReply, Fault> {
+            Ok(CompatReply { doubled: ask.value * 2 + self.base })
+        }
+    }
+
+    #[derive(Plain, Default)]
+    #[kind(name = "aether.test.compat.root")]
+    struct RootV2WrongAnswer {
+        base: u32,
+    }
+
+    #[actor]
+    impl RootV2WrongAnswer {
+        fn begin(root: Self) -> Result<Self, Fault> {
+            Ok(root)
+        }
+
+        #[tell]
+        fn ping(&mut self, _: CompatPing) -> Result<(), Fault> {
+            Ok(())
+        }
+
+        #[request]
+        fn ask(&mut self, _: CompatAsk) -> Result<CompatExtra, Fault> {
+            Ok(CompatExtra)
+        }
+
+        #[tell]
+        fn extra(&mut self, _: CompatExtra) -> Result<(), Fault> {
+            Ok(())
+        }
+    }
+
+    #[derive(Plain, Default)]
+    #[kind(name = "aether.test.compat.concrete_caller")]
+    struct ConcreteCaller {
+        got: u32,
+    }
+
+    #[actor(depends(RootV1))]
+    impl ConcreteCaller {
+        fn begin(caller: Self, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+            turn.to(path::<RootV1>(()))
+                .send(&CompatPing { value: 3 })?
+                .send(&CompatExtra)?
+                .ask_bare(&CompatAsk { value: 10 })?;
+
+            Ok(caller)
+        }
+
+        #[answer]
+        fn replied(&mut self, answered: Answered<CompatReply>) -> Result<(), Fault> {
+            if let Answered::Yes(reply) = answered {
+                self.got = reply.doubled;
+            }
+
+            Ok(())
+        }
+    }
+
+    #[derive(Plain, Default)]
+    #[kind(name = "aether.test.compat.narrow_ask_caller")]
+    struct NarrowAskCaller {
+        got: u32,
+        found_proto: bool,
+    }
+
+    #[actor(depends(RootV1: CompatAskProto))]
+    impl NarrowAskCaller {
+        fn begin(_: Self, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+            let narrowed = path::<RootV1>(()).protocol::<CompatAskProto>();
+            let found: Option<ProtocolRef<CompatAskProto>> = turn.found(&narrowed);
+            turn.to(narrowed).ask_bare(&CompatAsk { value: 12 })?;
+
+            Ok(Self { got: 0, found_proto: found.is_some() })
+        }
+
+        #[answer]
+        fn replied(&mut self, answered: Answered<CompatReply>) -> Result<(), Fault> {
+            if let Answered::Yes(reply) = answered {
+                self.got = reply.doubled;
+            }
+
+            Ok(())
+        }
+    }
+
+    #[derive(Plain, Default)]
+    #[kind(name = "aether.test.compat.narrow_tuple_caller")]
+    struct NarrowTupleCaller;
+
+    #[actor(depends(RootV1: (CompatPing,)))]
+    impl NarrowTupleCaller {
+        fn begin(caller: Self, turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+            turn.to(path::<RootV1>(()).protocol::<(CompatPing,)>()).send(&CompatPing { value: 5 })?;
+
+            Ok(caller)
+        }
+    }
+
+    #[derive(Plain, Default)]
+    #[kind(name = "aether.test.compat.generic_root")]
+    struct GenericRoot<T> {
+        marker: T,
+    }
+
+    #[actor]
+    impl<T> GenericRoot<T>
+    where
+        T: aethereal_data::Schema
+            + aethereal_data::Encode<aethereal_actor::Actors>
+            + aethereal_data::Decode<aethereal_actor::Actors>
+            + aethereal_data::Encode<aethereal_actor::Within>
+            + aethereal_data::Decode<aethereal_actor::Within>
+            + Send
+            + 'static,
+    {
+        fn begin(root: Self) -> Result<Self, Fault> {
+            Ok(root)
+        }
+
+        #[tell]
+        fn ping(&mut self, _: CompatPing) -> Result<(), Fault> {
+            Ok(())
+        }
+    }
+
+    #[derive(Plain, Default)]
+    #[kind(name = "aether.test.compat.generic_caller")]
+    struct GenericCaller;
+
+    #[actor(depends(GenericRoot<u32>))]
+    impl GenericCaller {
+        fn begin(caller: Self) -> Result<Self, Fault> {
+            Ok(caller)
+        }
+    }
+
+    #[test]
+    fn adding_private_state_fields_or_new_handlers_keeps_typed_paths_compatible() {
+        // Catches typed paths resolving by state `KindId` instead of `KindKey`, which broke callers whenever a root
+        // gained a private field or an additional handler (ADR-0006, ADR-0022).
+        let mut engine = Engine::new(NonZeroUsize::MIN, 1024, 0, 1 << 20, 0).ready();
+        let Ok(_) = engine.add_root::<RootV2ExtraFieldAndHandler>(&(), RootV2ExtraFieldAndHandler::default()) else {
+            panic!("root v2 begins");
+        };
+        let Ok(caller_id) = engine.add_root::<ConcreteCaller>(&(), ConcreteCaller::default()) else {
+            panic!("caller compiled against root v1 spawns cleanly against root v2");
+        };
+        for _ in 0..4 {
+            engine.step(Time::ZERO, WallTime::ZERO, &Stopped);
+        }
+
+        let seat = engine.table().seat(caller_id).expect("caller seated");
+        let caller = engine.state::<ConcreteCaller>(Seated { id: caller_id, seat }).expect("caller state");
+        assert_eq!(caller.got, 23);
+    }
+
+    #[test]
+    fn removing_a_handler_or_changing_an_answer_schema_refuses_spawn_before_begin() {
+        // Catches a spawn check that accepts an actor with the right `KindKey` even when it dropped a handler or
+        // changed a request's answer schema (ADR-0022, ADR-0054).
+        let mut dropped = Engine::new(NonZeroUsize::MIN, 1024, 0, 1 << 20, 0).ready();
+        let Ok(_) = dropped.add_root::<RootV2DroppedExtra>(&(), RootV2DroppedExtra::default()) else {
+            panic!("dropped root begins");
+        };
+        assert_eq!(
+            dropped.add_root::<ConcreteCaller>(&(), ConcreteCaller::default()).map(|_| ()),
+            Err(Refused::Incompatible(RootV1::NAME)),
+            "concrete caller relying on removed handler is refused before begin"
+        );
+
+        let mut wrong_answer = Engine::new(NonZeroUsize::MIN, 1024, 0, 1 << 20, 0).ready();
+        let Ok(_) = wrong_answer.add_root::<RootV2WrongAnswer>(&(), RootV2WrongAnswer::default()) else {
+            panic!("wrong-answer root begins");
+        };
+        assert_eq!(
+            wrong_answer.add_root::<ConcreteCaller>(&(), ConcreteCaller::default()).map(|_| ()),
+            Err(Refused::Incompatible(RootV1::NAME)),
+            "concrete caller relying on changed answer schema is refused before begin"
+        );
+        assert_eq!(
+            wrong_answer.add_root::<NarrowAskCaller>(&(), NarrowAskCaller::default()).map(|_| ()),
+            Err(Refused::Incompatible(RootV1::NAME)),
+            "narrow protocol caller is also refused when its protocol's answer schema changed"
+        );
+    }
+
+    #[test]
+    fn narrow_protocol_dependency_survives_unrelated_handler_removal_and_resolves_to_protocol_ref() {
+        // Catches a narrowed dependency freezing all of the target's handlers instead of only its protocol's
+        // `RELYING`, or failing to resolve `turn.found` to `ProtocolRef<P>` (ADR-0016, ADR-0022).
+        let mut engine = Engine::new(NonZeroUsize::MIN, 1024, 0, 1 << 20, 0).ready();
+        let Ok(root_id) = engine.add_root::<RootV2DroppedExtra>(&(), RootV2DroppedExtra { base: 1 }) else {
+            panic!("root without extra handler begins");
+        };
+        let Ok(ask_id) = engine.add_root::<NarrowAskCaller>(&(), NarrowAskCaller::default()) else {
+            panic!("narrow named-protocol caller spawns despite dropped unrelated handler");
+        };
+        for _ in 0..4 {
+            engine.step(Time::ZERO, WallTime::ZERO, &Stopped);
+        }
+        let Ok(_) = engine.add_root::<NarrowTupleCaller>(&(), NarrowTupleCaller) else {
+            panic!("narrow tuple-protocol caller spawns despite dropped unrelated handler");
+        };
+        for _ in 0..2 {
+            engine.step(Time::ZERO, WallTime::ZERO, &Stopped);
+        }
+
+        let ask_seat = engine.table().seat(ask_id).expect("ask caller seated");
+        let ask_caller = engine.state::<NarrowAskCaller>(Seated { id: ask_id, seat: ask_seat }).expect("state");
+        assert!(ask_caller.found_proto);
+        assert_eq!(ask_caller.got, 25);
+
+        let root_seat = engine.table().seat(root_id).expect("root seated");
+        let root = engine.state::<RootV2DroppedExtra>(Seated { id: root_id, seat: root_seat }).expect("root state");
+        assert_eq!(root.base, 6);
+    }
+
+    #[test]
+    fn generic_actor_types_remain_keyed_by_kind_id() {
+        // Catches generic actor types mistakenly sharing a name-based `KindKey` instead of `KindKey::id` (ADR-0006).
+        assert_eq!(GenericRoot::<u32>::KEY, KindKey::id(KindId::of::<GenericRoot<u32>>()));
+        assert_ne!(GenericRoot::<u32>::KEY, GenericRoot::<u64>::KEY);
+
+        let mut engine = Engine::new(NonZeroUsize::MIN, 1024, 0, 1 << 20, 0).ready();
+        let Ok(_) = engine.add_root::<GenericRoot<u64>>(&(), GenericRoot { marker: 0u64 }) else {
+            panic!("generic root u64 begins");
+        };
+        assert_eq!(
+            engine.add_root::<GenericCaller>(&(), GenericCaller).map(|_| ()),
+            Err(Refused::Missing(GenericRoot::<u32>::NAME)),
+            "generic root of another type parameter does not satisfy typed path"
+        );
     }
 }

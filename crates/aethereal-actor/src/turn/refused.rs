@@ -29,6 +29,9 @@ pub enum Refused {
     /// The child's type sends at a typed path of singletons that holds no live actor of the path's type, of this
     /// name (ADR-0022).
     Missing(KindName),
+    /// A live actor matching the dependency's [`KindKey`](aethereal_data::KindKey) stands at a singleton typed path
+    /// the child depends on, but its declaration does not keep every frozen protocol reliance (ADR-0022, ADR-0054).
+    Incompatible(KindName),
     /// The child was to be made from its kind's head, and the heads view shows its kind none: nothing has published
     /// code for it (ADR-0054).
     NoHead,
@@ -78,6 +81,13 @@ impl fmt::Display for Refused {
                 write!(
                     f,
                     "spawn: the child's type reaches {}, which no live actor of that type stands for",
+                    name.as_str()
+                )
+            }
+            Self::Incompatible(name) => {
+                write!(
+                    f,
+                    "spawn: the child's type reaches {}, whose live actor does not keep the protocol it relies on",
                     name.as_str()
                 )
             }

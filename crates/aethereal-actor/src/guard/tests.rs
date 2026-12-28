@@ -22,11 +22,11 @@ impl Table for Typed {
         None
     }
 
-    fn reach(&self, _: &ActorPath, _: KindId) -> Seated {
+    fn reach(&self, _: &ActorPath, _: aethereal_data::KindKey) -> Seated {
         Seated { id: ActorId::new(0), seat: SeatNumber::NOWHERE }
     }
 
-    fn reach_child(&self, _: ActorId, _: &PathSegment, _: KindId) -> Option<Seated> {
+    fn reach_child(&self, _: ActorId, _: &PathSegment, _: aethereal_data::KindKey) -> Option<Seated> {
         None
     }
 
@@ -370,8 +370,13 @@ fn a_guard_of_listed_native_types_admits_only_the_programs_own_actor_of_one() {
     let unseal = KindId::of::<Unseal>();
     let forged = hall_by_guest();
     let id = KindId::of::<Hall>();
-    let outside =
-        crate::DeclaredRef::shared(Declared::taking_every_kind(Hall::NAME, id, StateSchema::of::<Hall>(), id));
+    let outside = crate::DeclaredRef::shared(Declared::taking_every_kind(
+        Hall::NAME,
+        id,
+        Hall::KEY,
+        StateSchema::of::<Hall>(),
+        id,
+    ));
 
     let native =
         handed_as(vault(), unseal, HALL, &SentAs::Actor(crate::DeclaredRef::from_static(Declared::of::<Hall>())));
@@ -415,8 +420,13 @@ fn native_actor_admits_only_the_programs_own_actor_of_its_type() {
     // the hall's id, or the outside stamped with it; and one that admits another native type, or mail the engine sent.
     let unseal = KindId::of::<Unseal>();
     let id = KindId::of::<Hall>();
-    let outside =
-        crate::DeclaredRef::shared(Declared::taking_every_kind(Hall::NAME, id, StateSchema::of::<Hall>(), id));
+    let outside = crate::DeclaredRef::shared(Declared::taking_every_kind(
+        Hall::NAME,
+        id,
+        Hall::KEY,
+        StateSchema::of::<Hall>(),
+        id,
+    ));
 
     let native =
         handed_as(Strongroom, unseal, HALL, &SentAs::Actor(crate::DeclaredRef::from_static(Declared::of::<Hall>())));

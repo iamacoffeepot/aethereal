@@ -10,15 +10,15 @@ use crate::held::Debt;
 use crate::holders;
 use crate::{
     BlobId, DeclaredRef, Effect, EngineStats, Logged, Moves, Proof, Proving, Recent, RecentStalls, Relying, SeatNumber,
-    Seated, Time, WallTime,
+    Seated, Time, Unreached, WallTime,
 };
 use aethereal_data::Digest;
 #[cfg(feature = "std")]
 use aethereal_data::KindName;
 use aethereal_data::Rope;
 use aethereal_data::{
-    ActorId, ActorPath, Boundary, Decode, DecodeError, Element, Encode, EncodeError, KindId, PathSegment, Reader,
-    Writer, read_text,
+    ActorId, ActorPath, Boundary, Decode, DecodeError, Element, Encode, EncodeError, KindId, KindKey, PathSegment,
+    Reader, Writer, read_text,
 };
 use alloc::string::String;
 #[cfg(feature = "std")]
@@ -35,27 +35,40 @@ pub trait Table {
     /// The actor `path` names, and its seat, when that actor is live.
     fn resolve(&self, path: &ActorPath) -> Option<Seated>;
 
-    /// The actor `path` names, and its seat, when one of kind `kind` is live there; otherwise the place's id in
-    /// [`SeatNumber::NOWHERE`], where mail is dropped and a request answered `Ended` (ADR-0022). What a typed path
-    /// reaches at each send.
-    fn reach(&self, path: &ActorPath, kind: KindId) -> Seated;
+    /// The actor `path` names, and its seat, when one of key `key` is live there; otherwise the place's id in
+    /// [`SeatNumber::NOWHERE`], where mail is dropped and a request answered `Ended` (ADR-0006, ADR-0022). What a
+    /// typed path reaches at each send.
+    fn reach(&self, path: &ActorPath, key: KindKey) -> Seated;
 
-    /// The actor `path` names, and its seat, when one of kind `kind` is live there: none when nothing live stands
-    /// there, or an actor of another kind does, as [`Self::reach`] reads it (ADR-0022).
-    fn found(&self, path: &ActorPath, kind: KindId) -> Option<Seated> {
-        let reached = self.reach(path, kind);
+    /// The actor `path` names, and its seat, when one of key `key` is live there: none when nothing live stands
+    /// there, or an actor of another key does, as [`Self::reach`] reads it (ADR-0006, ADR-0022).
+    fn found(&self, path: &ActorPath, key: KindKey) -> Option<Seated> {
+        let reached = self.reach(path, key);
 
         (reached.seat != SeatNumber::NOWHERE).then_some(reached)
     }
 
-    /// Whether an actor of kind `kind` is live at `path`, as [`Self::found`] finds it (ADR-0022).
-    fn holds(&self, path: &ActorPath, kind: KindId) -> bool {
-        self.found(path, kind).is_some()
+    /// Whether an actor of key `key` is live at `path`, as [`Self::found`] finds it (ADR-0006, ADR-0022).
+    fn holds(&self, path: &ActorPath, key: KindKey) -> bool {
+        self.found(path, key).is_some()
     }
 
-    /// The child `segment` names beneath the actor `parent` stands for, and its seat, when one of kind `kind` is live
-    /// there, as a resolve sees it (ADR-0022). What `turn.child` reads, in one call out from a guest.
-    fn reach_child(&self, parent: ActorId, segment: &PathSegment, kind: KindId) -> Option<Seated>;
+    /// Whether a live actor of key `key` stands at `path` whose declaration keeps every reliance in `relying`, or why
+    /// not (ADR-0022, ADR-0054).
+    fn holds_protocol(&self, path: &ActorPath, key: KindKey, relying: &[Relying]) -> Result<(), Unreached> {
+        let Some(seated) = self.found(path, key) else {
+            return Err(Unreached::Missing);
+        };
+        if relying.is_empty() || self.keeps(seated.id, relying) {
+            Ok(())
+        } else {
+            Err(Unreached::Incompatible)
+        }
+    }
+
+    /// The child `segment` names beneath the actor `parent` stands for, and its seat, when one of key `key` is live
+    /// there, as a resolve sees it (ADR-0006, ADR-0022). What `turn.child` reads, in one call out from a guest.
+    fn reach_child(&self, parent: ActorId, segment: &PathSegment, key: KindKey) -> Option<Seated>;
 
     /// The id of the child `segment` names beneath the actor `parent` stands for. Only the engine computes an id.
     fn child(&self, parent: ActorId, segment: &PathSegment) -> ActorId;
@@ -72,6 +85,16 @@ pub trait Table {
     /// a turn's cast to a protocol reads (ADR-0016). A table that holds no other actor's type asks whoever does.
     fn lists(&self, id: ActorId, kinds: &[KindId]) -> bool {
         self.declared(id).is_some_and(|declared| declared.lists_all(kinds))
+    }
+
+    /// Whether the type of the actor `id` stands for keeps every reliance in `relying`, as [`Self::declared`] finds it
+    /// (ADR-0022, ADR-0054). A table that holds no other actor's type asks whoever does.
+    fn keeps(&self, id: ActorId, relying: &[Relying]) -> bool {
+        if relying.is_empty() {
+            return self.is_live(id);
+        }
+
+        self.declared(id).is_some_and(|declared| declared.keeps_all(relying))
     }
 
     /// The path the actor `id` stands for, when the table can name it: what a refusal names its sender by (ADR-0058).

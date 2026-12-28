@@ -366,7 +366,7 @@ impl<H: Steps> Harness<H> {
     /// Panics when the program has no such root: a test that names one the program it built does not hold.
     pub fn root<T: Actor<Key = ()> + Root>(&mut self) -> ActorRef<T> {
         let path = ActorPath::from_root(&PathSegment::new(T::NAME, &()));
-        let Some(seated) = self.host.engine().table().found(&path, Declared::of::<T>().id()) else {
+        let Some(seated) = self.host.engine().table().found(&path, Declared::of::<T>().key()) else {
             panic!("the program has no root {}", T::NAME);
         };
 

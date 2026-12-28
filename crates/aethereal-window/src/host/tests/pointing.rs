@@ -424,7 +424,7 @@ impl Widget {
 ///
 /// Panics when no actor of the type is live there.
 pub fn found<T: Kind>(harness: &mut Harness<Bench>, place: &ActorPath) -> Seated {
-    let found = harness.host().engine().table().found(place, KindId::of::<T>());
+    let found = harness.host().engine().table().found(place, T::KEY);
 
     found.expect("a live actor of the type stands at the place")
 }

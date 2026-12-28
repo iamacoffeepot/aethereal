@@ -3,10 +3,11 @@
 #[cfg(feature = "std")]
 use crate::Bytes;
 use crate::boundary::Tickets;
-use crate::declared::{Carries, DependsOn, Handled, Lists, Protocol, Role, Takes, Untaken};
+use crate::declared::{Carries, DependsOn, DependsOnProtocol, Handled, Lists, Protocol, Role, Takes, Untaken};
 use crate::decoded::Refs;
 use crate::{
-    ActorRef, Actors, Admits, ChildOf, Due, Item, Mail, Path, PathTo, ProtocolRef, Receives, Turning, Within, Written,
+    ActorRef, Actors, Admits, ChildOf, Due, Item, Mail, Path, PathTo, ProtocolPath, ProtocolRef, Receives, Turning,
+    Within, Written,
 };
 use aethereal_data::{Decode, DecodeError, Kind, KindId, Plain};
 #[cfg(feature = "std")]
@@ -499,6 +500,22 @@ where
     K: Kind + Handled,
 {
     type Answer = <L as AnswersByType<K>>::Answer;
+}
+
+/// A narrowed typed path is asked as its named protocol `P` carries `K`, from an actor depending on `L: P` (or `L`),
+/// whose receiver's guard admits the asker's type (ADR-0016, ADR-0022, ADR-0059).
+impl<Me, L, P, K, A, C, I, J, M> Askable<Me, K, C, (I, J, M)> for ProtocolPath<L, P>
+where
+    Me: DependsOnProtocol<L, P, I> + Receives<Answer<A, C>>,
+    L: ChildOf + PathTo + Takes<K>,
+    L::From: Admits<L, Me, J>,
+    P: Protocol + Carries<K, Answers = (A,)>,
+    P::Kinds: Lists<K, M>,
+    K: Kind,
+    A: Kind + Decode<Actors> + 'static,
+    C: Kind + Decode<Within> + 'static,
+{
+    type Answer = A;
 }
 
 /// A reference to a type is proven to reach it, so it is asked as the type says it answers, by an asker whose type its

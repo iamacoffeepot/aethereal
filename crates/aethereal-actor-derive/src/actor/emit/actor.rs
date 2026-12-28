@@ -5,6 +5,7 @@ use super::super::block::{Block, End};
 use super::super::handler::Handler;
 use super::super::lists;
 use super::super::options::{Library, Options};
+use super::super::role::Role;
 use super::{ReturnForm, as_trait_method};
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -18,12 +19,27 @@ pub fn emit(block: &Block, options: &Options) -> TokenStream {
 
     let listed: Vec<TokenStream> = handlers.iter().map(Handler::listed).collect();
     let (handles, depends) = match library {
-        Library::Own => (lists::tuple(&listed), lists::types(depends, generics)),
+        Library::Own => (lists::tuple(&listed), lists::depends_types(depends, generics)),
         Library::With(library) => {
-            let depends = lists::entries(depends, generics);
+            let depends = lists::depends_entries(depends, generics);
             (quote!(#library::handles!(#(#listed),*)), quote!(#library::depends!(#(#depends),*)))
         }
     };
+    let relying: Vec<TokenStream> = handlers
+        .iter()
+        .filter(|handler| matches!(handler.role, Role::Request | Role::Tell))
+        .map(|handler| {
+            let kind = handler.listed();
+            let gates: Vec<_> = handler.gates().collect();
+            quote! {
+                #(#gates)*
+                ::aethereal_actor::Relying::answered(
+                    ::aethereal_data::KindId::of::<#kind>(),
+                    <<Self as ::aethereal_actor::Carries<#kind>>::Answers as ::aethereal_actor::Kinds>::KINDS,
+                )
+            }
+        })
+        .collect();
     let spawns = lists::types(spawns, generics);
     let (mode, deadline) = (color.mode(), color.deadline());
     let config = &begin.config;
@@ -54,6 +70,8 @@ pub fn emit(block: &Block, options: &Options) -> TokenStream {
         impl #impl_generics ::aethereal_actor::ChildOf for #self_ty #where_clause {
             type Key = #key;
             type Parent = #parent;
+
+            const RELYING: &'static [::aethereal_actor::Relying] = &[#(#relying),*];
         }
 
         #(#attrs)*

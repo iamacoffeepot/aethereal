@@ -92,9 +92,10 @@ pub use buffer::{Buffer, BufferGroup, Pool, Utf8Buffer, Utf8BufferGroup};
 pub use controller::{Controller, Requests};
 pub use declared::{
     AnsweredAlike, At, ByName, CarriedBy, Carries, Conforms, Covers, Declared, DeclaredRef, Depends, DependsIter,
-    DependsOn, Down, Each, Handled, HandledBy, HandledList, Handler, Handles, Kinds, Last, Listed, Listing, Lists,
-    Many, One, Others, Pick, Protocol, Reached, Received, Receives, Role, RootIs, RootsHold, Spawns, StateSchema,
-    Takes, Through, TypeList, Untaken, Whole,
+    DependsOn, DependsOnProtocol, Down, Each, Handled, HandledBy, HandledList, Handler, Handles, Kinds, Last,
+    LastProtocol, Listed, Listing, Lists, Many, Narrow, One, Others, Pick, Protocol, ProtocolRootsHold, Reached,
+    Received, Receives, Role, RootIs, RootsHold, Spawns, StateSchema, Takes, Through, TypeList, Unreached, Untaken,
+    Whole,
 };
 pub use due::Due;
 pub use effect::{BlobType, Code, Effect, Level, Line, Mailed, Seen, Tie, Tied, What};
@@ -122,7 +123,7 @@ pub use mail::{Mail, MailId, SentAs};
 pub use moves::{Behind, HeadMoves, Moves, Standing, Standings, WaitsOn};
 pub use path::{
     Beneath, Child, Fits, Follow, HasRoot, Here, HoldsRoot, MadeAfter, NeedsIn, Ordered, Parent, Path, PathTo, Placed,
-    RootAbove, Rooted, Skip, There, TypeSegment, Walked, child, parent, path,
+    ProtocolPath, RelyingSlice, RootAbove, Rooted, Skip, There, TypeSegment, Walked, child, parent, path,
 };
 pub use placement::{
     Anywhere, AtTop, ChildOf, ListsChild, ParentOf, Parented, Placement, PlacesBeneath, Recursive, Root, Spawner, Top,
@@ -133,7 +134,7 @@ pub use portable::{
 pub use publisher::Publisher;
 #[cfg(feature = "std")]
 pub use randomness::{DRAWN_BYTES, Draw, Drawn, Randomness, Unfilled};
-pub use reference::{ActorRef, ErasedActorRef, ProtocolRef, Proven, Reachable, Reaches, Watchable};
+pub use reference::{ActorRef, ErasedActorRef, Findable, ProtocolRef, Proven, Reachable, Reaches, Watchable};
 pub use relied::{
     AnsweredWith, HeldBy, HolderSet, LiveGuest, Proof, ProtocolId, Proving, Reliance, Reliances, Reliant, Relied,
     Relies, Relying, Unkept,

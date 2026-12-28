@@ -19,9 +19,9 @@ mod state;
 #[cfg(test)]
 mod tests;
 
-pub use depends::{Depends, DependsOn, Last, RootIs, RootsHold};
+pub use depends::{Depends, DependsOn, DependsOnProtocol, Last, LastProtocol, ProtocolRootsHold, RootIs, RootsHold};
 pub use handles::{Handled, HandledList, Handles, Others, Reached, Received, Receives, Takes, Untaken};
-pub use list::{ByName, Down, Each, Many, One, Pick, Through, TypeList, Whole};
+pub use list::{ByName, Down, Each, Many, Narrow, One, Pick, Through, TypeList, Whole};
 pub use lists::{At, Lists};
 pub use protocols::{AnsweredAlike, CarriedBy, Carries, Conforms, Covers, HandledBy, Kinds, Listed, Protocol};
 pub use spawns::Spawns;
@@ -29,7 +29,7 @@ pub use state::StateSchema;
 
 use crate::{Actor, TurnMode};
 use crate::{AnsweredWith, Placement, Proving, Relying, Spawner, TypeSegment};
-use aethereal_data::{ActorKey, ActorPath, Keyed, KindId, KindName};
+use aethereal_data::{ActorKey, ActorPath, Keyed, KindId, KindKey, KindName};
 use alloc::boxed::Box;
 use alloc::sync::{Arc, Weak};
 use core::hint;
@@ -238,11 +238,24 @@ impl ExactSizeIterator for DependsIter<'_> {
 
 /// What an actor type declares, as the engine reads it: its name, its state's schema, the kind it is configured by,
 /// what it reaches by typed path, what it spawns, and what it handles and answers (ADR-0013, ADR-0054, ADR-0059).
+/// Why a singleton typed-path dependency was not satisfied at spawn time (ADR-0022).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unreached {
+    /// No live actor matching the dependency's [`KindKey`] stands at the path.
+    Missing,
+    /// A live actor matching the dependency's [`KindKey`] stands at the path, but its declaration does not keep every
+    /// [`Relying`] frozen on the dependency.
+    Incompatible,
+}
+
 #[derive(Debug)]
 pub struct Declared {
     name: KindName,
-    /// The type's id, made from its name and layout when the program is built: what the engine knows its kind by.
+    /// The type's id, made from its name and layout when the program is built: what the engine knows its own state by.
     id: KindId,
+    /// The type's key: name-based for named non-generic actors, id-based for generic actors: what typed paths resolve
+    /// it by (ADR-0006, ADR-0022).
+    key: KindKey,
     /// The schema of an actor's state, its names included, of the layout `id` is made from: what its state is read by
     /// when it moves onto new code (ADR-0054).
     state: StateSchema,
@@ -309,6 +322,7 @@ impl Declared {
     pub const fn new(
         name: KindName,
         id: KindId,
+        key: KindKey,
         state: StateSchema,
         config: KindId,
         keyed: Keyed,
@@ -322,6 +336,7 @@ impl Declared {
         Self {
             name,
             id,
+            key,
             state,
             config,
             keyed,
@@ -340,6 +355,7 @@ impl Declared {
     pub fn from_guest(
         name: KindName,
         id: KindId,
+        key: KindKey,
         state: StateSchema,
         config: KindId,
         keyed: Keyed,
@@ -351,6 +367,7 @@ impl Declared {
         Self {
             name,
             id,
+            key,
             state,
             config,
             keyed,
@@ -405,12 +422,19 @@ impl Declared {
     /// the kind `config`, that handles nothing and depends on nothing, and that every kind may be cast to: for the
     /// engine's outside (ADR-0036).
     #[must_use]
-    pub const fn taking_every_kind(name: KindName, id: KindId, state: StateSchema, config: KindId) -> Self {
+    pub const fn taking_every_kind(
+        name: KindName,
+        id: KindId,
+        key: KindKey,
+        state: StateSchema,
+        config: KindId,
+    ) -> Self {
         let (keyed, spawner, takes, running) = (Keyed::Singleton, Spawner::Nobody, Casts::Every, Running::InSteps);
 
         Self {
             name,
             id,
+            key,
             state,
             config,
             keyed,
@@ -441,10 +465,16 @@ impl Declared {
         &self.name
     }
 
-    /// The type's id: the kind of every actor of it, as the engine knows it.
+    /// The type's id: the kind of every actor of it, as the engine knows its own state.
     #[must_use]
     pub const fn id(&self) -> KindId {
         self.id
+    }
+
+    /// The type's key: name-based for named non-generic actors, id-based for generic actors (ADR-0006, ADR-0022).
+    #[must_use]
+    pub const fn key(&self) -> KindKey {
+        self.key
     }
 
     /// The schema of an actor's state, its names included: what its state is read by when it moves onto new code
@@ -599,6 +629,12 @@ impl Declared {
         self.takes == Casts::Every || self.keeps_listed(relying)
     }
 
+    /// Whether the type keeps every reliance in `relying`, each as [`Self::keeps`] reads it (ADR-0022, ADR-0054).
+    #[must_use]
+    pub fn keeps_all(&self, relying: &[Relying]) -> bool {
+        self.takes == Casts::Every || relying.iter().all(|entry| self.keeps_listed(*entry))
+    }
+
     /// Whether the type lists the kind of `relying`, and answers it as `relying` allows, as [`Self::keeps`] reads it.
     #[allow(clippy::inline_always, reason = "read by every cast, where the protocol's kinds are constants to fold")]
     #[inline(always)]
@@ -699,16 +735,17 @@ impl Declared {
         })
     }
 
-    /// The first typed path of singletons the type depends on whose place `live` does not hold, handed its path and
-    /// the kind the actor there must be, when there is one: what an actor of it is refused for where it is made
+    /// The first typed path of singletons the type depends on whose place `check` refuses, handed its path, its
+    /// [`KindKey`], and its frozen protocol reliances: what an actor of it is refused for where it is made
     /// (ADR-0022, ADR-0059). A path with a key is a place actors fill and empty as the program runs, and is not checked.
-    pub fn missing(&self, live: impl Fn(&ActorPath, KindId) -> bool) -> Option<&TypeSegment> {
-        self.depends.iter().find(|segment| {
-            let Some(path) = segment.singletons() else {
-                return false;
-            };
+    pub fn missing(
+        &self,
+        check: impl Fn(&ActorPath, KindKey, &[Relying]) -> Result<(), Unreached>,
+    ) -> Option<(&TypeSegment, Unreached)> {
+        self.depends.iter().find_map(|segment| {
+            let path = segment.singletons()?;
 
-            !live(&path, segment.kind)
+            check(&path, segment.key, segment.relying()).err().map(|why| (segment, why))
         })
     }
 
@@ -723,12 +760,13 @@ impl PartialEq for Declared {
     /// each id holds its state's layout (ADR-0006), and whether a guest's section or the program declared it, which is
     /// where it was read, not what it declares.
     fn eq(&self, other: &Self) -> bool {
-        let Self { name, id, state: _, config, keyed, spawner, depends, spawns, handlers, takes, running } = self;
+        let Self { name, id, key, state: _, config, keyed, spawner, depends, spawns, handlers, takes, running } = self;
         let takes_every = *takes == Casts::Every;
         let other_takes_every = other.takes == Casts::Every;
 
         *name == other.name
             && *id == other.id
+            && *key == other.key
             && *config == other.config
             && *keyed == other.keyed
             && *spawner == other.spawner
@@ -749,6 +787,7 @@ impl<A: Actor> Of<A> {
     const DECLARED: &'static Declared = &Declared::new(
         A::NAME,
         KindId::of::<A>(),
+        A::KEY,
         StateSchema::of::<A>(),
         KindId::of::<A::Config>(),
         <A::Key as ActorKey>::KEYED,
@@ -800,10 +839,10 @@ impl Declared {
 /// Whether the type whose path ends in the segment at `index` of `depends` is of the root of a later one's: two
 /// entries a typed path beneath that root could be found at.
 const fn rooted_after(depends: &[&TypeSegment], index: usize) -> bool {
-    let root = depends[index].const_root().kind;
+    let root = depends[index].const_root().key;
     let mut later = index + 1;
     while later < depends.len() {
-        if depends[later].const_root().kind.same(root) {
+        if depends[later].const_root().key.same(root) {
             return true;
         }
         later += 1;

@@ -69,6 +69,7 @@ fn section_of_a_point(state: SchemaNodes) -> Vec<u8> {
     let point = Made {
         name: Point::NAME,
         id: KindId::of::<Point>(),
+        key: Point::KEY,
         config: KindId::of::<Point>(),
         keyed: Key::Singleton,
         spawner: Spawned::Anyone,
@@ -205,4 +206,115 @@ fn a_section_written_by_its_host_reads_back_as_the_constant_wrote_it() {
     };
 
     assert_eq!(again, BYTES.to_vec());
+}
+
+#[test]
+fn a_section_with_a_forged_key_is_refused() {
+    // Catches a guest section claiming a `KindKey` that matches neither its name-based key nor its state-id key,
+    // which would allow impersonating another actor's typed-path identity (ADR-0006, ADR-0022).
+    let forged = Made {
+        name: Point::NAME,
+        id: KindId::of::<Point>(),
+        key: KindKey::name(&KindName::new("aether.test.other")),
+        config: KindId::of::<Point>(),
+        keyed: Key::Singleton,
+        spawner: Spawned::Anyone,
+        depends: vec![],
+        spawns: vec![],
+        handlers: vec![],
+        turns: Turns::InSteps,
+        state: SchemaNodes::of(&Point::SHAPE),
+    };
+    let Ok(written) = to_bytes(&vec![forged]) else {
+        panic!("forged section encodes");
+    };
+    let mut budget = Budget::new(1 << 16);
+
+    assert_eq!(read(&written, &mut budget).err(), Some(Unfit::Misstated(Point::NAME)));
+}
+
+#[test]
+fn concrete_and_narrowed_depends_round_trip_their_frozen_reliances_through_a_section() {
+    // Catches `section::bytes` / `section::read` dropping or scrambling frozen `Relying` entries on concrete vs
+    // narrowed typed-path dependencies (ADR-0022, ADR-0059).
+    #[derive(Plain)]
+    #[kind(name = "aether.test.sec.ping")]
+    struct Ping;
+
+    #[derive(Plain)]
+    #[kind(name = "aether.test.sec.ask")]
+    struct Ask;
+
+    #[derive(Plain)]
+    #[kind(name = "aether.test.sec.reply")]
+    struct Reply;
+
+    #[crate::protocol(Ask(answers = Reply))]
+    struct OnlyAsk;
+
+    #[derive(Plain)]
+    #[kind(name = "aether.test.sec.target")]
+    struct Target;
+
+    #[actor]
+    impl Target {
+        fn begin(target: Self) -> Result<Self, Fault> {
+            Ok(target)
+        }
+
+        #[tell]
+        fn ping(&mut self, _: Ping) -> Result<(), Fault> {
+            Ok(())
+        }
+
+        #[request]
+        fn ask(&mut self, _: Ask) -> Result<Reply, Fault> {
+            Ok(Reply)
+        }
+    }
+
+    #[derive(Plain)]
+    #[kind(name = "aether.test.sec.concrete_dep")]
+    struct ConcreteDep;
+
+    #[actor(depends(Target))]
+    impl ConcreteDep {
+        fn begin(dep: Self) -> Result<Self, Fault> {
+            Ok(dep)
+        }
+    }
+
+    #[derive(Plain)]
+    #[kind(name = "aether.test.sec.narrow_dep")]
+    struct NarrowDep;
+
+    #[actor(depends(Target: OnlyAsk))]
+    impl NarrowDep {
+        fn begin(dep: Self) -> Result<Self, Fault> {
+            Ok(dep)
+        }
+    }
+
+    const TYPES: &[&Declared] = &[Declared::of::<ConcreteDep>(), Declared::of::<NarrowDep>()];
+    const ROOM: usize = room(TYPES);
+    const LEN: usize = len::<ROOM>(TYPES);
+    const BYTES: [u8; LEN] = bytes::<LEN, ROOM>(TYPES);
+
+    let mut budget = Budget::new(1 << 16);
+    let Ok(made) = read(&BYTES, &mut budget) else {
+        panic!("section reads back");
+    };
+    let built: Vec<DeclaredRef> = made.iter().map(Made::to_declared).collect();
+    let concrete = built[0].depends().next().expect("concrete depends entry");
+    let narrow = built[1].depends().next().expect("narrow depends entry");
+
+    assert_eq!(concrete.key, Target::KEY);
+    assert_eq!(
+        concrete.relying(),
+        &[Relying::told(KindId::of::<Ping>()), Relying::answered(KindId::of::<Ask>(), &[KindId::of::<Reply>()])]
+    );
+    assert_eq!(narrow.key, Target::KEY);
+    assert_eq!(narrow.relying(), &[Relying::answered(KindId::of::<Ask>(), &[KindId::of::<Reply>()])]);
+    assert_eq!(built[0].as_declared(), Declared::of::<ConcreteDep>());
+    assert_eq!(built[1].as_declared(), Declared::of::<NarrowDep>());
 }

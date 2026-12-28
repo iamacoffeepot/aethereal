@@ -138,7 +138,7 @@ fn deploy_until_seated(
     loop {
         harness.step();
         let engine = Steps::engine(harness.host());
-        if engine.table().found(path.names(), KindId::of::<ViewRunner>()).is_some() {
+        if engine.table().found(path.names(), ViewRunner::KEY).is_some() {
             return Ok(());
         }
 

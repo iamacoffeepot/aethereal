@@ -3,7 +3,7 @@
 
 use crate::Vantage;
 use crate::{Admits, Anywhere, ChildOf, Handled, Listed, Lists, PlacesBeneath, Reachable, Reaches, Seated, Takes};
-use aethereal_data::{Kind, KindId, PathSegment, Then};
+use aethereal_data::{Kind, PathSegment, Then};
 use alloc::vec::Vec;
 use core::marker::PhantomData;
 
@@ -275,10 +275,10 @@ where
 
     /// A child of the sender's own is found among those it made; a place beneath one, as a typed path is found.
     fn at(self, from: &Vantage<'_, '_>) -> Seated {
-        let kind = KindId::of::<D::Last>();
+        let key = <D::Last as Kind>::KEY;
         match self.above.as_slice() {
-            [] => from.child(&self.last, kind),
-            above => from.beneath(above, &self.last, kind),
+            [] => from.child(&self.last, key),
+            above => from.beneath(above, &self.last, key),
         }
     }
 }

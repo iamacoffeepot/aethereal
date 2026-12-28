@@ -1429,7 +1429,7 @@ fn answered<A: Kind + Decode<Bare>>(
 /// The runner of the view `name`, beneath the reactors' root.
 fn runner(harness: &mut Harness<Desk>, name: ViewName) -> ActorRef<ViewRunner> {
     let path = aethereal_actor::path::<ViewRunner>(name);
-    let found = Steps::engine(harness.host()).table().found(path.names(), KindId::of::<ViewRunner>());
+    let found = Steps::engine(harness.host()).table().found(path.names(), ViewRunner::KEY);
     let Some(seated) = found else {
         panic!("the view {name} has a runner");
     };

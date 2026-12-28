@@ -15,7 +15,7 @@ use aethereal_actor::{
     Relying, SeatNumber, Seated, Stored, Table, Time, WallTime,
 };
 use aethereal_data::Digest;
-use aethereal_data::{ActorId, ActorPath, KindId, KindName, PathSegment};
+use aethereal_data::{ActorId, ActorPath, KindId, KindKey, KindName, PathSegment};
 use std::sync::Arc;
 
 /// The table as one actor's turn reads it (ADR-0009, ADR-0013).
@@ -81,24 +81,24 @@ impl Table for Since<'_> {
         (!has_ended).then_some(resolved)
     }
 
-    fn reach(&self, path: &ActorPath, kind: KindId) -> Seated {
-        reach(self, path, kind)
+    fn reach(&self, path: &ActorPath, key: KindKey) -> Seated {
+        reach(self, path, key)
     }
 
-    fn reach_child(&self, parent: ActorId, segment: &PathSegment, kind: KindId) -> Option<Seated> {
+    fn reach_child(&self, parent: ActorId, segment: &PathSegment, key: KindKey) -> Option<Seated> {
         let Some(run) = self.run() else {
-            return self.table.reach_child(parent, segment, kind);
+            return self.table.reach_child(parent, segment, key);
         };
         let id = self.table.child(parent, segment);
         if run.has_ended(id) {
             return None;
         }
         let Some(seat) = run.stood(id) else {
-            return self.table.reach_child(parent, segment, kind);
+            return self.table.reach_child(parent, segment, key);
         };
-        let is_kind = Table::declared(self, id).is_some_and(|declared| declared.id() == kind);
+        let is_key = Table::declared(self, id).is_some_and(|declared| declared.key() == key);
 
-        is_kind.then_some(Seated { id, seat })
+        is_key.then_some(Seated { id, seat })
     }
 
     fn child(&self, parent: ActorId, segment: &PathSegment) -> ActorId {

@@ -1,12 +1,11 @@
 //! A reference to an actor the engine has established exists (ADR-0008).
 
 use crate::{
-    Admits, ChildOf, Conforms, Covers, DependsOn, Handled, Listed, Lists, Path, PathTo, Proves, Refers, SeatNumber,
-    Seated, Table, Takes, Vantage,
+    Admits, ChildOf, Conforms, Covers, DependsOn, DependsOnProtocol, Handled, Listed, Lists, Path, PathTo,
+    ProtocolPath, Proves, Refers, SeatNumber, Seated, Table, Takes, Vantage,
 };
 use aethereal_data::{
-    ActorId, Boundary, Decode, DecodeError, Element, Encode, EncodeError, Field, Kind, KindId, Reader, Schema, Shape,
-    Writer,
+    ActorId, Boundary, Decode, DecodeError, Element, Encode, EncodeError, Field, Kind, Reader, Schema, Shape, Writer,
 };
 use alloc::vec::Vec;
 use core::fmt;
@@ -508,6 +507,19 @@ where
 {
 }
 
+/// A narrowed typed path reaches only kinds listed in `P`, from an actor depending on `L: P` (or `L`), whose
+/// receiver's guard admits the sender's type (ADR-0016, ADR-0022, ADR-0059).
+impl<Me, L, P, K, I, J, M> Reaches<Me, K, (I, J, M)> for ProtocolPath<L, P>
+where
+    Me: DependsOnProtocol<L, P, I>,
+    L: PathTo + Takes<K>,
+    L::From: Admits<L, Me, J>,
+    P: Listed,
+    P::Kinds: Lists<K, M>,
+    K: Kind,
+{
+}
+
 /// What a turn's `to` takes, from an actor of type `Me`: one actor, through a reference, at a typed path, or at a
 /// place relative to the sender ([`parent`](crate::parent), [`child`](crate::child)), or several references at once,
 /// each found once, as the target is made (ADR-0016, ADR-0022).
@@ -548,7 +560,49 @@ impl<Me, L: ChildOf + PathTo> Reachable<Me> for Path<L> {
     type At = Seated;
 
     fn at(self, from: &Vantage<'_, '_>) -> Seated {
-        from.table().reach(self.names(), KindId::of::<L>())
+        from.table().reach(self.names(), L::KEY)
+    }
+}
+
+/// A narrowed typed path is found once, as the target is made, resolving by `L`'s [`KindKey`](aethereal_data::KindKey).
+impl<Me, L: ChildOf + PathTo, P: Listed> Reachable<Me> for ProtocolPath<L, P> {
+    type Through = Self;
+    type At = Seated;
+
+    fn at(self, from: &Vantage<'_, '_>) -> Seated {
+        from.table().reach(self.names(), L::KEY)
+    }
+}
+
+/// A typed path that `turn.found` resolves to a reference when live and conforming: [`Path<L>`] yields
+/// [`ActorRef<L>`], and [`ProtocolPath<L, P>`] yields [`ProtocolRef<P>`] (ADR-0016, ADR-0022).
+pub trait Findable<Me, I> {
+    /// The reference handed back when the actor at the path is live and conforms.
+    type Found;
+
+    /// Finds the actor from `from`, checking its key and frozen protocol reliances.
+    fn find(&self, from: &Vantage<'_, '_>) -> Option<Self::Found>;
+}
+
+impl<Me, L: ChildOf + PathTo, I> Findable<Me, I> for Path<L>
+where
+    Me: DependsOn<L, I>,
+{
+    type Found = ActorRef<L>;
+
+    fn find(&self, from: &Vantage<'_, '_>) -> Option<ActorRef<L>> {
+        from.found(self.names(), L::KEY, L::RELYING).map(ActorRef::new)
+    }
+}
+
+impl<Me, L: ChildOf + PathTo, P: Listed, I> Findable<Me, I> for ProtocolPath<L, P>
+where
+    Me: DependsOnProtocol<L, P, I>,
+{
+    type Found = ProtocolRef<P>;
+
+    fn find(&self, from: &Vantage<'_, '_>) -> Option<ProtocolRef<P>> {
+        from.found(self.names(), L::KEY, P::RELYING).map(ProtocolRef::new)
     }
 }
 
@@ -607,7 +661,13 @@ impl<P> Watchable for ProtocolRef<P> {
 
 impl<L: ChildOf + PathTo> Watchable for Path<L> {
     fn watched(self, table: &dyn Table) -> ErasedActorRef {
-        ErasedActorRef::new(table.reach(self.names(), KindId::of::<L>()))
+        ErasedActorRef::new(table.reach(self.names(), L::KEY))
+    }
+}
+
+impl<L: ChildOf + PathTo, P: Listed> Watchable for ProtocolPath<L, P> {
+    fn watched(self, table: &dyn Table) -> ErasedActorRef {
+        ErasedActorRef::new(table.reach(self.names(), L::KEY))
     }
 }
 

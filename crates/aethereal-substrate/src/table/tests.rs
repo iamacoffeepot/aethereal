@@ -32,6 +32,7 @@ const LAYER: KindName = Layer::NAME;
 const WINDOW_TYPE: &Declared = &Declared::new(
     WINDOW,
     KindId::of::<Window>(),
+    Window::KEY,
     StateSchema::of::<Window>(),
     KindId::of::<Window>(),
     Keyed::Singleton,
@@ -43,6 +44,7 @@ const WINDOW_TYPE: &Declared = &Declared::new(
 const SURFACE_TYPE: &Declared = &Declared::new(
     SURFACE,
     KindId::of::<Surface>(),
+    Surface::KEY,
     StateSchema::of::<Surface>(),
     KindId::of::<Surface>(),
     Keyed::Instanced,
@@ -54,6 +56,7 @@ const SURFACE_TYPE: &Declared = &Declared::new(
 const LAYER_TYPE: &Declared = &Declared::new(
     LAYER,
     KindId::of::<Layer>(),
+    Layer::KEY,
     StateSchema::of::<Layer>(),
     KindId::of::<Layer>(),
     Keyed::Singleton,

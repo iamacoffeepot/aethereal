@@ -1,8 +1,8 @@
 //! What a turn's `to` hands back: a target, found once, that sends and asks chain on (ADR-0016, ADR-0022).
 
 use super::Seat;
-use crate::{Actors, Askable, Due, Kinds, NoContext, Proven, Reaches, SeatNumber, Seated, Table, Within};
-use aethereal_data::{ActorId, Encode, EncodeError, Kind, KindId, PathSegment};
+use crate::{Actors, Askable, Due, Kinds, NoContext, Proven, Reaches, Relying, SeatNumber, Seated, Table, Within};
+use aethereal_data::{ActorId, ActorPath, Encode, EncodeError, Kind, KindId, KindKey, PathSegment};
 use core::marker::PhantomData;
 
 /// The target a turn's [`to`](crate::Turn::to) was given, found once: one actor, through a reference or at a typed path, or several
@@ -162,33 +162,39 @@ impl<'s, 'a> Vantage<'s, 'a> {
         }
     }
 
-    /// The place `above` then `last` name beneath the sender, from a child of its own down, when one of kind `kind` is
+    /// The live actor `path` names, when its type has key `key` and keeps every reliance in `relying`.
+    #[must_use]
+    pub fn found(&self, path: &ActorPath, key: KindKey, relying: &[Relying]) -> Option<Seated> {
+        self.seat.found(path, key, relying)
+    }
+
+    /// The place `above` then `last` name beneath the sender, from a child of its own down, when one of key `key` is
     /// live there, as a typed path is found: otherwise its place in [`SeatNumber::NOWHERE`], and the place in no seat
     /// at all when it would be deeper than any path.
-    pub(crate) fn beneath(&self, above: &[PathSegment], last: &PathSegment, kind: KindId) -> Seated {
+    pub(crate) fn beneath(&self, above: &[PathSegment], last: &PathSegment, key: KindKey) -> Seated {
         let path = above.iter().chain([last]).try_fold(self.seat.path.clone(), |path, segment| path.child(segment));
         let Ok(path) = path else {
             return Seated { id: ActorId::new(0), seat: SeatNumber::NOWHERE };
         };
 
-        self.seat.table.reach(&path, kind)
+        self.seat.table.reach(&path, key)
     }
 
     /// The child `segment` names beneath the sender, when the sender made it, in this step or before, live or not,
-    /// and it is of kind `kind`: otherwise its place in [`SeatNumber::NOWHERE`]. A guest, which holds no other code's
+    /// and it is of key `key`: otherwise its place in [`SeatNumber::NOWHERE`]. A guest, which holds no other code's
     /// types, has its host find one it cannot check, live.
-    pub(crate) fn child(&self, segment: &PathSegment, kind: KindId) -> Seated {
+    pub(crate) fn child(&self, segment: &PathSegment, key: KindKey) -> Seated {
         let me = self.seat.me.id;
         let nowhere = Seated { id: self.seat.table.child(me, segment), seat: SeatNumber::NOWHERE };
         let Some(made) = self.seat.child(segment) else {
             return nowhere;
         };
         let Some(declared) = self.seat.declared_at(made.id) else {
-            return self.seat.found_child(me, segment, kind).unwrap_or(nowhere);
+            return self.seat.found_child(me, segment, key).unwrap_or(nowhere);
         };
-        let is_kind = declared.id() == kind;
+        let is_key = declared.key() == key;
 
-        if is_kind {
+        if is_key {
             made
         } else {
             nowhere
