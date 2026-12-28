@@ -101,6 +101,7 @@ impl Renderer {
             return Ok(());
         };
         if let Marked::Made(_) = marked {
+            turn.open(&mut self.kept)?.mark_queue_write();
             self.watch.uploaded(field.rgba.len());
         }
         turn.answer(held, &marked)?;

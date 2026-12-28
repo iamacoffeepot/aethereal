@@ -5,6 +5,7 @@ mod tests;
 
 use super::orders::Orders;
 use super::pictures::{Making, Pictures};
+use super::popups::{Stands, Surface};
 use super::{Fresh, Screen};
 use crate::marks::{MarkOutcome, Marking, Marks};
 use crate::pixels::PictureId;
@@ -23,16 +24,19 @@ pub struct Shown {
 }
 
 impl Shown {
-    /// Asks for a texture of each picture and a mark of each document `flat` shows that is not kept, in `pictures` and
-    /// `marks`, each making numbered from `serial` on.
+    /// Asks for a texture of each picture and a mark of each document shown on visible `surfaces` of `flat` that is
+    /// not kept, in `pictures` and `marks`, each making numbered from `serial` on. Hidden popup/tooltip subtrees are
+    /// skipped so closed overlays do not eagerly upload and pin GPU textures.
     pub fn ask(
         (pictures, marks): (&mut Pictures, &mut Marks),
         flat: &[Flat<'_>],
+        surfaces: &[Surface],
         serial: &mut u64,
         orders: &mut Orders,
     ) -> Self {
-        let (pictures_making, pictures) = pictures.ask(flat, serial, orders);
-        let marks_asked = marks.ask(flat, serial);
+        let visible = |at: usize| surfaces[at].stands != Stands::Hidden;
+        let (pictures_making, pictures) = pictures.ask(flat, visible, serial, orders);
+        let marks_asked = marks.ask_where(flat, visible, serial);
         for (context, source) in marks_asked.asks {
             orders.ask_mark(context, source);
         }

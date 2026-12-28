@@ -19,7 +19,7 @@
 #[cfg(test)]
 mod tests;
 
-use super::{Slot, Standing};
+use super::{Slot, Standing, shrink_if_oversized};
 use crate::tree::{Flattened, Shape, Stamps, Was};
 use crate::widget::{Laid, VisualTransform};
 use aethereal_math::Rect2;
@@ -335,6 +335,8 @@ impl Listings {
         if waited {
             self.by.clear();
         }
+        shrink_if_oversized(&mut self.by);
+        shrink_if_oversized(&mut self.next);
     }
 
     /// Lets go of what the widget at `at` in the last flattening kept, as its draws were not made.

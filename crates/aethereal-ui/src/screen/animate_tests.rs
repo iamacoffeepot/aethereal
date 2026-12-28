@@ -809,6 +809,54 @@ fn targeted_repaint_matches_full_layout_for_custom_widget_scalar() {
 }
 
 #[test]
+fn reused_static_path_sweeps_untouched_custom_slots_while_cached_widgets_keep_baselines() {
+    // Catches `NodeAnim.custom` leaking forever when a custom-animated widget's path is reused by a static
+    // `Motion::Instant` widget, while ensuring `Listings`-cached custom widgets preserve their settled baselines.
+    let style = Style { width: Length::Pixels(80.0), height: Length::Pixels(20.0), ..Style::default() };
+    let build_with_custom = |ratio: f32, sibling_colour: Colour| {
+        let gauge = Node::new(
+            Segment::Place(0),
+            CustomAnimBox { target_ratio: ratio, motion: Transition::fast().into() },
+            style.clone(),
+            Vec::new(),
+        );
+        let sibling =
+            Node::new(Segment::Place(1), Column, Style { background: sibling_colour, ..style.clone() }, Vec::new());
+        Tree::new(Node::new(Segment::Place(0), Column, Style::default(), vec![gauge, sibling]))
+    };
+
+    let mut screen = screen();
+    let mount = screen.prepare_at(build_with_custom(0.0, Colour::opaque(0.1, 0.1, 0.1)), &[], millis(0));
+    let _ = answered(&mut screen, &mount.orders, false);
+    assert_eq!(screen.unkept.animator.baseline_count(), 1, "custom widget must seed one custom baseline");
+
+    // Mutate only the sibling so `Place(0)` hits the Listings cache without running `widget.draw`: its baseline must stay.
+    let sibling_only = screen.prepare_at(build_with_custom(0.0, Colour::opaque(0.2, 0.2, 0.2)), &[], millis(20));
+    let _ = answered(&mut screen, &sibling_only.orders, false);
+    assert_eq!(
+        screen.unkept.animator.baseline_count(),
+        1,
+        "Listings-cached custom widget must preserve its settled custom baseline",
+    );
+
+    // Changing the custom widget's target must still animate smoothly from the preserved baseline.
+    let animate = screen.prepare_at(build_with_custom(1.0, Colour::opaque(0.2, 0.2, 0.2)), &[], millis(40));
+    let _ = answered(&mut screen, &animate.orders, false);
+    assert!(screen.has_active_animations(), "preserved baseline must start a smooth custom transition");
+
+    // Now replace the entire tree with a single static `Column` at the same root `Place(0)` and no custom widgets.
+    let static_tree = Tree::new(Node::new(Segment::Place(0), Column, style, Vec::new()));
+    let replaced = screen.prepare_at(static_tree, &[], millis(500));
+    let _ = answered(&mut screen, &replaced.orders, false);
+    assert_eq!(
+        screen.unkept.animator.baseline_count(),
+        0,
+        "reused static path must sweep untouched custom animation slots and drop its NodeAnim",
+    );
+    assert!(!screen.has_active_animations());
+}
+
+#[test]
 fn targeted_repaint_falls_back_cleanly_on_translate_and_layer_count() {
     // 1. Translate emits Entry::Shift -> must fall back cleanly to full lay_out both while shifting and when returning to 0.
     let build_translate = |dx: f32| {

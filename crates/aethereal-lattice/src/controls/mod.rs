@@ -86,7 +86,8 @@ pub use structure::{HeaderBar, ListRow};
 pub use tab::TabButton;
 pub use tag_editor::{TagEditor, TagEditorOut, TagEditorProps, TagSuggestion, tag_key};
 pub use toast::{
-    DEFAULT_MAX_VISIBLE_TOASTS, DEFAULT_TOAST_DURATION_MILLIS, ToastItem, ToastQueue, ToastStack, ToastTone,
+    DEFAULT_MAX_QUEUED_TOASTS, DEFAULT_MAX_VISIBLE_TOASTS, DEFAULT_TOAST_DURATION_MILLIS, ToastItem, ToastQueue,
+    ToastStack, ToastTone,
 };
 pub use tone::Tone;
 pub use tree::{

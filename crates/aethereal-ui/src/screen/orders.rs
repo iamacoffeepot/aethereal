@@ -259,7 +259,11 @@ impl Orders {
             let renderer = path::<Renderer>(());
             match order {
                 Order::Mesh(context) => {
-                    let (Ok(vertices), Ok(indices)) = (turn.put(corners()), turn.put(triangles())) else {
+                    let Ok(vertices) = put_pooled(turn, &corners()) else {
+                        turn.log(Level::Error, "the screen's square was not made: its bytes were not put");
+                        continue;
+                    };
+                    let Ok(indices) = put_pooled(turn, &triangles()) else {
                         turn.log(Level::Error, "the screen's square was not made: its bytes were not put");
                         continue;
                     };
@@ -267,21 +271,21 @@ impl Orders {
                     turn.to(renderer).ask(&mesh, &context)?;
                 }
                 Order::Program(context) => {
-                    let Ok(wgsl) = turn.put(Vec::from(context.asked.wgsl())) else {
+                    let Ok(wgsl) = put_pooled(turn, context.asked.wgsl().as_bytes()) else {
                         turn.log(Level::Error, "the screen's program was not made: its text was not put");
                         continue;
                     };
                     turn.to(renderer).ask(&program(wgsl, context.shape, context.asked), &context)?;
                 }
                 Order::Uniforms(context, bytes) => {
-                    let Ok(bytes) = turn.put(bytes) else {
+                    let Ok(bytes) = put_pooled(turn, &bytes) else {
                         turn.log(Level::Error, "the screen's uniform was not made: its bytes were not put");
                         continue;
                     };
                     turn.to(renderer).ask(&CreateUniforms { bytes }, &context)?;
                 }
                 Order::White(context) => {
-                    let Ok(pixels) = turn.put(vec![u8::MAX; 4]) else {
+                    let Ok(pixels) = put_pooled(turn, &[u8::MAX; 4]) else {
                         turn.log(Level::Error, "the screen's white pixel was not made: its bytes were not put");
                         continue;
                     };
@@ -289,7 +293,7 @@ impl Orders {
                     turn.to(renderer).ask(&white, &Texturing::White(context))?;
                 }
                 Order::Picture(context, pixels) => {
-                    let Ok(texture) = turn.put(pixels.rgba().to_vec()).map(|bytes| texture_of(&pixels, bytes)) else {
+                    let Ok(texture) = put_pooled(turn, pixels.rgba()).map(|bytes| texture_of(&pixels, bytes)) else {
                         turn.log(Level::Error, "a picture of the screen was not made: its pixels were not put");
                         continue;
                     };
@@ -300,7 +304,7 @@ impl Orders {
                     turn.to(renderer).ask(&ReadMetrics { face: context.face }, &context)?;
                 }
                 Order::Instances { context, layout, capacity, records } => {
-                    let Ok(records) = turn.put(records) else {
+                    let Ok(records) = put_pooled(turn, &records) else {
                         turn.log(Level::Error, "a draw of the screen was not made: its records were not put");
                         continue;
                     };
@@ -316,14 +320,14 @@ impl Orders {
                     turn.to(renderer).ask(&place, &context)?;
                 }
                 Order::WriteInstances { instances, first, records } => {
-                    let Ok(records) = turn.put(records) else {
+                    let Ok(records) = put_pooled(turn, &records) else {
                         turn.log(Level::Error, "a draw of the screen was not written: its records were not put");
                         continue;
                     };
                     turn.to(renderer).send(&WriteInstances { instances, first, records })?;
                 }
                 Order::WriteUniforms { uniforms, bytes } => {
-                    let Ok(bytes) = turn.put(bytes) else {
+                    let Ok(bytes) = put_pooled(turn, &bytes) else {
                         turn.log(Level::Error, "the screen's frame size was not written: its bytes were not put");
                         continue;
                     };
@@ -363,6 +367,19 @@ impl Orders {
 
         Ok(())
     }
+}
+
+/// Copies `bytes` into a buffer drawn from `turn`'s spares pool and puts it as a blob so the buffer returns to the
+/// screen's pool and is reused across uploads rather than hoarding unwithdrawn allocations (ADR-0042).
+fn put_pooled<A: Ordering<R, W>, R, W>(
+    turn: &mut Turn<'_, A>,
+    bytes: &[u8],
+) -> Result<aethereal_actor::Bytes, aethereal_actor::Refused> {
+    let (doing, pool) = turn.split();
+    let mut buffer = pool.buffer(bytes.len());
+    buffer.extend_from_slice(bytes);
+
+    doing.put(buffer)
 }
 
 /// Asks the renderer through `turn` for the mark of `source`, its text written into a buffer of text the turn's pool
@@ -416,5 +433,198 @@ fn program(wgsl: aethereal_actor::Bytes, shape: Shape, asked: Asked) -> CreatePr
         reads: Vec::new(),
         state: Fixed::uniform(Blend::Alpha, Depth::Off, Cull::None, Coverage::Off),
         shape,
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::Orders;
+    use crate::desk::Desk;
+    use crate::marks::Marking;
+    use crate::pixels::Pixels;
+    use crate::screen::input::ImeAsked;
+    use crate::screen::layers::{Instancing, Placing, TextPlacing, Texting};
+    use crate::screen::pictures::{Picturing, Texturing};
+    use crate::screen::popups::Tipping;
+    use crate::screen::program::{Meshing, MetricsAsked, Programming, Uniforming};
+    use aethereal_actor::{Answered, Beginning, Fault, Prepare, Render, Services, Slept, Tick, Turn, actor, path};
+    use aethereal_data::Plain;
+    use aethereal_render::instances::Instanced;
+    use aethereal_render::mark::Marked;
+    use aethereal_render::mesh::Meshed;
+    use aethereal_render::placement::Placed;
+    use aethereal_render::program::Programmed;
+    use aethereal_render::text::{FontMetrics, TextMade, TextPlaced};
+    use aethereal_render::texture::Textured;
+    use aethereal_render::uniforms::Uniformed;
+    use aethereal_render::{Release, Renderer};
+    use aethereal_substrate::harness::{Harness, Steps};
+    use aethereal_substrate::{Bootstrap, Bootstrapping, Host, Inline, InlineBlocking, Jobs, Unbuilt};
+    use aethereal_window::{ImeAllowed, Windows};
+    use std::sync::Arc;
+
+    #[derive(Debug, Clone, Copy, Plain)]
+    #[kind(name = "aether.ui.orders_test_blank")]
+    struct Blank;
+
+    #[derive(Debug, Clone, Plain)]
+    #[kind(name = "aether.ui.orders_test_upload")]
+    enum ProbeCmd {
+        Upload(u8),
+        InspectPool,
+    }
+
+    #[derive(Debug, Default, Plain)]
+    #[kind(name = "aether.ui.orders_test_screen")]
+    struct PoolProbeScreen {
+        pool_capacities: [u64; 2],
+        uploaded: u32,
+    }
+
+    #[actor(depends(Renderer, Windows))]
+    impl PoolProbeScreen {
+        fn begin(_: Blank, _turn: &mut Beginning<'_, Self>) -> Result<Self, Fault> {
+            Ok(Self::default())
+        }
+
+        #[tell]
+        fn command(&mut self, cmd: ProbeCmd, turn: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            let byte_len = 64 * 1024;
+            match cmd {
+                ProbeCmd::Upload(seed) => {
+                    let pixels = Pixels::new(128, 128, vec![seed; byte_len]).expect("128x128 pixels");
+                    let mut orders = Orders::default();
+                    orders.ask_picture(Picturing::new(pixels.id(), u64::from(seed)), pixels);
+                    orders.send(turn)?;
+                    self.uploaded += 1;
+                }
+                ProbeCmd::InspectPool => {
+                    let (_, pool) = turn.split();
+                    let caps = pool.buffers::<2>(byte_len).each_ref().map(|buf| buf.capacity() as u64);
+                    self.pool_capacities = caps;
+                }
+            }
+            Ok(())
+        }
+
+        #[answer]
+        fn on_textured(
+            &mut self,
+            (answered, _): (Answered<Textured>, Texturing),
+            turn: &mut Turn<'_, Self>,
+        ) -> Result<(), Fault> {
+            if let Answered::Yes(Textured::Made(texture)) = answered {
+                turn.to(path::<Renderer>(())).send(&Release::Texture(texture))?;
+            }
+            Ok(())
+        }
+
+        #[answer]
+        fn on_meshed(&mut self, _: (Answered<Meshed>, Meshing), _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            Ok(())
+        }
+
+        #[answer]
+        fn on_programmed(
+            &mut self,
+            _: (Answered<Programmed>, Programming),
+            _: &mut Turn<'_, Self>,
+        ) -> Result<(), Fault> {
+            Ok(())
+        }
+
+        #[answer]
+        fn on_uniformed(&mut self, _: (Answered<Uniformed>, Uniforming), _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            Ok(())
+        }
+
+        #[answer]
+        fn on_marked(&mut self, _: (Answered<Marked>, Marking), _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            Ok(())
+        }
+
+        #[answer]
+        fn on_metrics(
+            &mut self,
+            _: (Answered<FontMetrics>, MetricsAsked),
+            _: &mut Turn<'_, Self>,
+        ) -> Result<(), Fault> {
+            Ok(())
+        }
+
+        #[answer]
+        fn on_instanced(&mut self, _: (Answered<Instanced>, Instancing), _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            Ok(())
+        }
+
+        #[answer]
+        fn on_placed(&mut self, _: (Answered<Placed>, Placing), _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            Ok(())
+        }
+
+        #[answer]
+        fn on_text(&mut self, _: (Answered<TextMade>, Texting), _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            Ok(())
+        }
+
+        #[answer]
+        fn on_text_placed(
+            &mut self,
+            _: (Answered<TextPlaced>, TextPlacing),
+            _: &mut Turn<'_, Self>,
+        ) -> Result<(), Fault> {
+            Ok(())
+        }
+
+        #[answer]
+        fn on_ime(&mut self, _: (Answered<ImeAllowed>, ImeAsked), _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            Ok(())
+        }
+
+        #[answer]
+        fn on_slept(&mut self, _: (Answered<Slept>, Tipping), _: &mut Turn<'_, Self>) -> Result<(), Fault> {
+            Ok(())
+        }
+    }
+
+    impl Bootstrap<Desk> for PoolProbeScreen {
+        const SECTION: &'static str = "pool_probe_screen";
+        type Settings = ();
+        type Needs = ();
+        type Provides = ();
+
+        async fn bootstrap((): (), (): (), cx: &mut Bootstrapping<'_, Desk, Self>) -> Result<(), Unbuilt> {
+            cx.begin(&(), Blank)?;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn orders_send_reuses_pooled_spares_for_repeated_picture_uploads() {
+        // Catches `Orders::send` bypassing the actor's `Spares` pool on `Order::Picture` uploads and hoarding
+        // unwithdrawn 64 KiB+ buffers up to the per-actor 16 MiB ceiling.
+        let program = Desk::program()
+            .with_cycle::<(Tick, Prepare, Render)>()
+            .root::<Windows>()
+            .root::<Renderer>()
+            .root::<PoolProbeScreen>();
+        let mut harness = Harness::of(program).expect("desk harness");
+        Steps::engine(harness.host()).set_jobs(Arc::new(Inline::new(Arc::new(Services::none()))) as Arc<dyn Jobs>);
+        Steps::engine(harness.host()).set_blocking(Arc::new(InlineBlocking));
+        let screen = harness.root::<PoolProbeScreen>();
+
+        for seed in 1..=20_u8 {
+            harness.tell(screen, &ProbeCmd::Upload(seed)).expect("send upload");
+            harness.settle();
+        }
+        harness.tell(screen, &ProbeCmd::InspectPool).expect("inspect spares pool");
+        harness.settle();
+        let state = harness.state(screen).expect("probe state");
+        assert_eq!(state.uploaded, 20);
+        assert_eq!(
+            state.pool_capacities,
+            [64 * 1024, 0],
+            "repeated sequential Order::Picture uploads must reuse a single pooled Spares buffer instead of hoarding",
+        );
     }
 }

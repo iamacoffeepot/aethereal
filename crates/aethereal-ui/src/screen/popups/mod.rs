@@ -21,7 +21,7 @@ mod layer;
 #[cfg(test)]
 mod tests;
 
-pub(super) use exit::{POPUP_ENTER_MOTION, PopupExits};
+pub(super) use exit::{POPUP_ENTER_MOTION, PopupExits, SCRIM_OPACITY_SLOT};
 #[cfg(test)]
 pub(super) use layer::place;
 pub(super) use layer::{Layers, Pending, lift, past_anchor, spans};

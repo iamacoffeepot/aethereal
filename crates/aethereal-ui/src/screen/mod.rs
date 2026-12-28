@@ -1092,13 +1092,10 @@ impl Screen {
     /// there, and told its size when it changed. The source of a drag under way lists its hit with the drag's cursor,
     /// and the target the drag is over draws lit.
     fn lay_out(&mut self, orders: &mut Orders, hotkeys: &[&'static str], (now, prune): (Time, bool)) -> Outcome {
-        let unmade = self.program.made().is_none();
-        if unmade {
+        if self.program.made().is_none() {
             return Outcome::Waiting;
         }
-        let scale = self.scale();
-        let lit = self.lit();
-        let builds = (self.unkept.builds, self.unkept.relaid);
+        let (scale, lit, builds) = (self.scale(), self.lit(), (self.unkept.builds, self.unkept.relaid));
         let worked = &mut *self.unkept;
         let Last::Built(tree) = &worked.last else {
             return Outcome::Waiting;
@@ -1112,14 +1109,15 @@ impl Screen {
             &mut worked.sections,
             &mut worked.sections_stale,
         );
-        let (culls, animator, popup_exits) = (&mut worked.culls, &mut worked.animator, &mut worked.popup_exits);
+        let (culls, hovered, animator, popup_exits) =
+            (&mut worked.culls, &mut worked.hovered, &mut worked.animator, &mut worked.popup_exits);
         let Ok(flattened) = flattened(tree, shape, orders) else {
             return Outcome::Refused;
         };
         let flat = flattened.nodes.as_slice();
-        let shown = Shown::ask((&mut self.pictures, &mut self.marks), flat, &mut self.serial, orders);
         let mut surfaces = popups::stood(flat, &mut self.table);
-        prune_reached(&mut self.reached, &mut self.hover, flat, &surfaces);
+        let shown = Shown::ask((&mut self.pictures, &mut self.marks), flat, &surfaces, &mut self.serial, orders);
+        prune_reached(&mut self.reached, hovered, &mut self.hover, flat, &surfaces);
         let (focus, selected) = (self.table.focus().clone(), selection::parts(flat, self.table.selection()));
         let tops = popups::tops(flat, &surfaces);
         let viewport = Viewport { scale, ..self.viewport };
@@ -1259,6 +1257,21 @@ impl Screen {
         for texture in self.marks.drain_releasing() {
             orders.release(Release::Texture(texture));
         }
+        self.shrink_oversized_buffers();
+    }
+
+    /// Reclaims peak-water-mark backing capacities after transient large-tree spikes settle down, using hysteresis so
+    /// steady-state layouts never thrash.
+    fn shrink_oversized_buffers(&mut self) {
+        shrink_if_oversized(&mut self.layers);
+        shrink_if_oversized(&mut self.retired);
+        shrink_if_oversized(&mut self.order);
+        shrink_if_oversized(&mut self.listed);
+        shrink_if_oversized(&mut self.listing);
+        shrink_if_oversized(&mut self.moved);
+        shrink_if_oversized(&mut self.unkept.placed);
+        shrink_if_oversized(&mut self.unkept.pieces);
+        shrink_if_oversized(&mut self.unkept.hovered);
     }
 
     /// Sends the list the screen draws by when it is not the list last sent: the keys it declares, then each draw the
@@ -1322,6 +1335,10 @@ impl Screen {
         self.moved = moved;
         let reached = self.reached.len();
         self.reached.retain(|path| self.listing.contains(&Listed::Hit(path.clone())));
+        self.unkept.hovered.retain(|(_, listed, _)| match listed {
+            Listed::Hit(path) => self.reached.contains(path),
+            other => self.listing.contains(other),
+        });
         // A hit gone from the list is one the pointer has left, as surely as if it had told the screen so: the next
         // `Prepare` looks at the tooltips, since a tree that changed no more no longer would.
         if self.reached.len() < reached {
@@ -1347,19 +1364,25 @@ fn lift_if_open(
     (table, flat, boxes, ends, popup_exits): (&Table, &[Flat<'_>], &[Boxed], &[usize], &PopupExits),
     (at, node, laid, screen, now): (usize, &Flat<'_>, &Laid, Rect2, Time),
 ) -> bool {
-    popper(node.node.widget()).filter(|popper| popper.open(table, node.path)).is_some_and(|popper| {
-        let anchor_at = popper.anchor_at(table, node.path);
-        let already_open = popup_exits.was_open(node.path);
-        let lifted = lift(
-            (out, surfaces, around, animator),
-            (flat, boxes, ends),
-            (at, popper, laid, anchor_at, screen, already_open, now),
-        );
-        if !lifted {
-            concealed.push(node.path.clone());
-        }
-        true
-    })
+    let Some(popper) = popper(node.node.widget()) else {
+        return false;
+    };
+    if !popper.open(table, node.path) {
+        animator.clear_custom_slot(node.path, popups::SCRIM_OPACITY_SLOT);
+        return false;
+    }
+    let anchor_at = popper.anchor_at(table, node.path);
+    let already_open = popup_exits.was_open(node.path);
+    let lifted = lift(
+        (out, surfaces, around, animator),
+        (flat, boxes, ends),
+        (at, popper, laid, anchor_at, screen, already_open, now),
+    );
+    if !lifted {
+        concealed.push(node.path.clone());
+    }
+
+    true
 }
 
 /// Emits a GPU `Slot::Shift` / `Slot::Unshift` pair when `translate_px` is non-zero, then lists `node`.
@@ -1738,6 +1761,7 @@ fn listed<'flat>(
         .with_visual_transform(visual.transform.scale, visual.transform.offset, visual.outer_clip)
         .with_animator(animator, node.path, at, now);
     widget.draw(state, drawn_style, &laid, &mut widget_draws);
+    animator.sweep_untouched_custom(node.path);
     let mut above = if over {
         pieces.split_off(beneath)
     } else {
@@ -1918,16 +1942,40 @@ fn reading_of<'state>(
     (reading, translate_px)
 }
 
-/// Drops any previously reached hit paths whose widget is no longer in a live surface of `flat`, marking `hover` moved
-/// whenever a hit leaves so the next `Prepare` settles any waiting tooltip or hover submenu.
-fn prune_reached(reached: &mut Vec<KeyPath>, hover: &mut Hover, flat: &[Flat<'_>], surfaces: &[popups::Surface]) {
-    if reached.is_empty() {
-        return;
+/// Minimum vector capacity above which post-spike hysteresis shrinking engages.
+const SHRINK_MIN_CAPACITY: usize = 256;
+
+/// Shrinks `vec` to `max(len * 2, SHRINK_MIN_CAPACITY / 2)` when its capacity exceeds both `SHRINK_MIN_CAPACITY`
+/// and `4 * len`, reclaiming transient peak allocations without thrashing in steady state.
+fn shrink_if_oversized<T>(vec: &mut Vec<T>) {
+    let cap = vec.capacity();
+    if cap > SHRINK_MIN_CAPACITY && cap > vec.len().saturating_mul(4) {
+        vec.shrink_to(vec.len().saturating_mul(2).max(SHRINK_MIN_CAPACITY / 2));
     }
-    let before = reached.len();
-    reached.retain(|hit| flat.iter().enumerate().any(|(at, node)| *node.path == *hit && surfaces[at].reaches()));
-    if reached.len() < before {
-        *hover = Hover::Moved;
+}
+
+/// Drops any previously reached hit paths and stale hovered-entry bindings whose widget is no longer in a live
+/// surface of `flat`, marking `hover` moved whenever a hit leaves so the next `Prepare` settles any waiting tooltip or
+/// hover submenu.
+fn prune_reached(
+    reached: &mut Vec<KeyPath>,
+    hovered: &mut Vec<(u32, Listed, Vec2)>,
+    hover: &mut Hover,
+    flat: &[Flat<'_>],
+    surfaces: &[popups::Surface],
+) {
+    if !reached.is_empty() {
+        let before = reached.len();
+        reached.retain(|hit| flat.iter().enumerate().any(|(at, node)| *node.path == *hit && surfaces[at].reaches()));
+        if reached.len() < before {
+            *hover = Hover::Moved;
+        }
+    }
+    if !hovered.is_empty() {
+        hovered.retain(|(_, listed, _)| match listed {
+            Listed::Hit(path) => reached.contains(path),
+            _ => true,
+        });
     }
 }
 

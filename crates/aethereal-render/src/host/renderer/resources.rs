@@ -220,7 +220,10 @@ impl Renderer {
             counted,
             layout: create.layout,
         };
-        let id = self.made(turn, |kept, id, maker| kept.meshes.keep(id, maker, mesh))?;
+        let id = self.made(turn, |kept, id, maker| {
+            kept.mark_queue_write();
+            kept.meshes.keep(id, maker, mesh);
+        })?;
 
         Ok(Meshed::Made(MeshId { id }))
     }
@@ -240,7 +243,10 @@ impl Renderer {
         let gpu = turn.open(&mut self.gpu)?;
         let texture = uploaded((gpu.device(), gpu.queue()), (width, height), format, &pixels);
         self.watch.uploaded(pixels.len());
-        let id = self.made(turn, |kept, id, maker| kept.textures.keep(id, maker, texture))?;
+        let id = self.made(turn, |kept, id, maker| {
+            kept.mark_queue_write();
+            kept.textures.keep(id, maker, texture);
+        })?;
 
         Ok(Textured::Made(TextureId { id }))
     }
@@ -264,7 +270,13 @@ impl Renderer {
         if !pixels.is_empty() {
             self.watch.uploaded(pixels.len());
         }
-        let id = self.made(turn, |kept, id, maker| kept.textures_3d.keep(id, maker, made))?;
+        let wrote_pixels = !pixels.is_empty();
+        let id = self.made(turn, |kept, id, maker| {
+            if wrote_pixels {
+                kept.mark_queue_write();
+            }
+            kept.textures_3d.keep(id, maker, made);
+        })?;
 
         Ok(Textured3d::Made(Texture3dId::new(id)))
     }
@@ -305,6 +317,7 @@ impl Renderer {
             rows_per_image: Some(height),
         };
         turn.open(&mut self.gpu)?.queue().write_texture(made.as_image_copy(), &pixels, layout, size);
+        turn.open(&mut self.kept)?.mark_queue_write();
         self.watch.uploaded(pixels.len());
 
         Ok(())
@@ -389,7 +402,10 @@ impl Renderer {
         self.watch.uploaded(records.len());
         let held = instances::Held { stride: layout.stride, capacity, length };
         let made = Instances { buffer, held, layout };
-        let id = self.made(turn, |kept, id, maker| kept.instances.keep(id, maker, made))?;
+        let id = self.made(turn, |kept, id, maker| {
+            kept.mark_queue_write();
+            kept.instances.keep(id, maker, made);
+        })?;
 
         Ok(Instanced::Made(InstancesId { id }))
     }
@@ -427,6 +443,7 @@ impl Renderer {
 
         let at = u64::from(write.first) * u64::from(stride);
         turn.open(&mut self.gpu)?.queue().write_buffer(&buffer, at, &records);
+        turn.open(&mut self.kept)?.mark_queue_write();
         self.watch.uploaded(records.len());
 
         Ok(())
@@ -448,7 +465,10 @@ impl Renderer {
         let gpu = turn.open(&mut self.gpu)?;
         let buffer = upload(gpu, &bytes, wgpu::BufferUsages::UNIFORM);
         let made = Uniforms { buffer, size };
-        let id = self.made(turn, |kept, id, maker| kept.uniforms.keep(id, maker, made))?;
+        let id = self.made(turn, |kept, id, maker| {
+            kept.mark_queue_write();
+            kept.uniforms.keep(id, maker, made);
+        })?;
 
         Ok(Uniformed::Made(UniformsId { id }))
     }
@@ -482,6 +502,7 @@ impl Renderer {
         };
 
         turn.open(&mut self.gpu)?.queue().write_buffer(&buffer, u64::from(write.first), &bytes);
+        turn.open(&mut self.kept)?.mark_queue_write();
         self.watch.uploaded(bytes.len());
 
         Ok(())
@@ -494,7 +515,11 @@ impl Renderer {
     ) -> Result<Stored, Fault> {
         let bytes = turn.read(&create.bytes).to_vec();
         self.watch.uploaded(bytes.len());
-        self.store(turn, bytes.len() as u64, |gpu| upload(gpu, &bytes, STORAGE_USAGE))
+        let stored = self.store(turn, bytes.len() as u64, |gpu| upload(gpu, &bytes, STORAGE_USAGE))?;
+        if matches!(stored, Stored::Made(_)) {
+            turn.open(&mut self.kept)?.mark_queue_write();
+        }
+        Ok(stored)
     }
 
     pub(crate) fn handle_create_zeroed_storage(
@@ -542,6 +567,7 @@ impl Renderer {
         };
 
         turn.open(&mut self.gpu)?.queue().write_buffer(&buffer, write.first, &bytes);
+        turn.open(&mut self.kept)?.mark_queue_write();
         self.watch.uploaded(bytes.len());
 
         Ok(())
@@ -579,6 +605,9 @@ impl Renderer {
         let by = turn.sender().id();
         let kept = turn.open(&mut self.kept)?;
         let released = kept.release(release, by);
+        if matches!(released, Owned::Mine(())) {
+            kept.mark_queue_release();
+        }
         let held = kept.reorder_after_release();
         log_held(turn, &held);
         match released {
@@ -649,6 +678,7 @@ impl Kept {
     /// Releases everything `maker`, which ended, made, with its lists, and answers each dispatch that ran before and
     /// is held now.
     pub(super) fn ended(&mut self, maker: ActorId) -> Vec<u64> {
+        self.mark_queue_release();
         self.meshes.release_all(maker);
         self.textures.release_all(maker);
         self.textures_3d.release_all(maker);

@@ -1306,3 +1306,38 @@ fn hover_border_and_hover_colour_update_button_and_passive_child_on_hover_and_pr
     assert_eq!(drawn_quad_colours(&screen, &btn_path)[0].1, Some(press_border));
     assert_eq!(drawn_quad_colours(&screen, &bar_path)[0].0, press_ink);
 }
+
+#[test]
+fn hovered_entries_prune_when_hovered_widgets_unmount_without_pointer_left() {
+    // Catches `Screen::unkept.hovered` retaining stale `(entry, Listed::Hit, Vec2)` records forever when hovered
+    // widgets unmount without delivering a matching `PointerLeft`.
+    use crate::tree::ItemKey;
+
+    let mut screen = screen();
+    let build = |count: u32, offset: u32| {
+        let buttons = (0..count)
+            .map(|idx| {
+                let key = ItemKey::new(u64::from(offset + idx));
+                Node::new(Segment::Item(key), Button::new(Ev::Click(offset + idx)), sized(80.0, 24.0), Vec::new())
+            })
+            .collect();
+        Tree::new(Node::new(Segment::Place(0), Column, sized(200.0, 480.0), buttons))
+    };
+
+    for round in 0..15_u32 {
+        let count = 15 - round;
+        laid(&mut screen, build(count, round), &[]);
+        let target = KeyPath::of(&[Segment::Place(0), Segment::Item(ItemKey::new(u64::from(round)))]);
+        let entry = hit(&screen, &target);
+        point(&mut screen, entry, PointerEvent::PointerEntered);
+    }
+
+    // Now replace with a single unrelated key so every previously hovered button unmounts without `PointerLeft`.
+    laid(&mut screen, build(1, 999), &[]);
+    assert!(screen.reached.is_empty(), "unmounted hits must leave reached");
+    assert!(
+        screen.unkept.hovered.is_empty(),
+        "stale hovered entries must prune alongside reached: {:?}",
+        screen.unkept.hovered,
+    );
+}

@@ -152,9 +152,12 @@ impl LightboxState {
         self.reset_view();
     }
 
-    /// Closes the lightbox and resets zoom, pan, and fit mode.
+    /// Closes the lightbox, releasing the retained image deck and resetting active index, zoom, pan, and fit mode.
     pub fn close(&mut self) {
         self.open = false;
+        self.items.clear();
+        self.items.shrink_to_fit();
+        self.active_index = 0;
         self.reset_view();
     }
 

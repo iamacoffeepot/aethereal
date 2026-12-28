@@ -77,11 +77,14 @@ enum Stage {
 }
 
 impl Marks {
-    /// The documents `flat` shows, each once, in the order of their ids: a widget of no text shows none.
-    fn shown<'flat>(flat: &[Flat<'flat>]) -> Vec<&'flat SvgSource> {
+    /// The documents `flat` shows for nodes passing `include`, each once, in the order of their ids: a widget of no
+    /// text shows none.
+    fn shown_where<'flat>(flat: &[Flat<'flat>], include: impl Fn(usize) -> bool) -> Vec<&'flat SvgSource> {
         let mut shown: Vec<&SvgSource> = flat
             .iter()
-            .filter_map(|node| node.node.widget().svg_source())
+            .enumerate()
+            .filter(|(at, _)| include(*at))
+            .filter_map(|(_, node)| node.node.widget().svg_source())
             .filter(|source| !source.is_empty())
             .collect();
         shown.sort_unstable_by_key(|source| source.id());
@@ -93,7 +96,13 @@ impl Marks {
     /// Collects the mark requests needed for every document `flat` shows that is not yet kept, numbering each new
     /// request from `serial` on.
     pub fn ask(&mut self, flat: &[Flat<'_>], serial: &mut u64) -> MarksAsked {
-        let shown = Self::shown(flat);
+        self.ask_where(flat, |_| true, serial)
+    }
+
+    /// Collects the mark requests needed for every document shown by nodes in `flat` matching `include` that is not
+    /// yet kept, numbering each new request from `serial` on.
+    pub fn ask_where(&mut self, flat: &[Flat<'_>], include: impl Fn(usize) -> bool, serial: &mut u64) -> MarksAsked {
+        let shown = Self::shown_where(flat, include);
         let mut waiting = false;
         let mut asks = Vec::new();
         for source in &shown {
